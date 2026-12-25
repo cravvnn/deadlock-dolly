@@ -1,0 +1,110 @@
+namespace dolly_replay.lift.stream_client
+
+/// FakeStreamHost scripts ready/reply lines and records sent control lines.
+priv struct FakeStreamHost {
+    /// launched_args stores the command line passed to stream_client_launch.
+    launched_args: Vec<str> = [],
+    /// ready_line is returned by stream_client_read_ready.
+    ready_line: str = r#"{"ready":true,"abi":1,"pipe":"pipe://test","shm":"shm://test","sha256":"abc123"}"#,
+    /// replies is the queue of control replies returned in FIFO order.
+    replies: Vec<str> = [],
+    /// reply_at tracks the next reply index.
+    reply_at: u64 = 0,
+    /// sent records every JSON request line sent by the client.
+    sent: Vec<str> = [],
+    /// closed_count counts stream_client_close calls.
+    closed_count: u64 = 0,
+    /// connected tracks whether connect succeeded.
+    connected: bool = false,
+}
+
+impl StreamClientHost for FakeStreamHost {
+    /// stream_client_launch stores the launch arguments.
+    fn stream_client_launch(mut host: Self, args: [str]) fails { StreamClientError } { host.launched_args = args.to_vec() }
+    /// stream_client_read_ready returns the scripted ready JSON line.
+    fn stream_client_read_ready(mut host: Self) -> str fails { StreamClientError } { host.ready_line.clone() }
+    /// stream_client_connect marks the fake transport connected.
+    fn stream_client_connect(mut host: Self, _pipe: str, _shm: str) fails { StreamClientError } { host.connected = true }
+    /// stream_client_send_line appends the sent JSON request line.
+    fn stream_client_send_line(mut host: Self, line: str) fails { StreamClientError } { host.sent.push(line.clone()) }
+    /// stream_client_recv_line returns the next queued reply line.
+    fn stream_client_recv_line(mut host: Self) -> str fails { StreamClientError } {
+        if host.reply_at >= host.replies.len() { fail stream_err("No scripted reply") }
+        let line = host.replies[host.reply_at].clone()
+        host.reply_at += 1
+        line
+    }
+    /// stream_client_close increments the close counter.
+    fn stream_client_close(mut host: Self) { host.closed_count += 1 }
+}
+
+test "parse_ring_header decodes fields and read_ring_slice wraps power-of-two ring" {
+    let head: Vec<u8> = [0u8 for _ in 0..1280]
+    for i in 0..8u64 { head[i] = STREAM_MAGIC[i] }
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(STREAM_ABI)
+    b.push_u32_le(STREAM_HEADER_BYTES.to_u32())
+    b.push_u64_le(8192)
+    b.push_u64_le(STREAM_HEADER_BYTES)
+    let meta = std.bytes.Bytes.into_vec(move b)
+    for i in 0..meta.len() { head[8 + i] = meta[i] }
+    head[80] = (FLAG_SERVER_READY | FLAG_PAUSED).to_u8()
+    head[256] = 's'
+    head[257] = 't'
+    let parsed = parse_ring_header(head)?
+    assert parsed.ring_capacity == 8192 && parsed.stub_name == "st"
+    assert parsed.flag_names() == ["paused", "server_ready"]
+
+    // Wrap-around read from byte 6 across an 8-byte ring.
+    let ring: [u8; 8] = [0, 1, 2, 3, 4, 5, 6, 7]
+    assert read_ring_slice(ring, 6, 4)? == [6, 7, 0, 1]
+    assert (try read_ring_slice(ring, 0, 9)).is_err()
+}
+
+test "validate_fx_filter sorts deduplicates and rejects zero ids" {
+    let checked = validate_fx_filter(true, [9, 3, 9, 1], 3)?
+    assert checked.hide_all && checked.hidden == [1, 3, 9] && checked.solo == 3
+    assert (try validate_fx_filter(false, [0, 2], 0)).is_err()
+}
+
+test "stream client runs full lifecycle with monotonic seq and idempotent close" {
+    let host = FakeStreamHost {
+        replies: [
+            r#"{"ok":true,"info":{"ticks":256}}"#,
+            r#"{"ok":true}"#,
+            r#"{"ok":true}"#,
+            r#"{"ok":true,"fx":{"total":1}}"#,
+            r#"{"ok":true,"status":{"paused":true}}"#,
+            r#"{"ok":true}"#,
+        ],
+    }
+    let client = StreamClient {
+        config: ClientConfig { replay_path: "/match.dem", owner_pid: 99, stub_path: "/stub.dem", attach_sync: .Delta },
+        epoch: 4,
+    }
+    let ready = client.start(mut host)?
+    assert ready.abi == STREAM_ABI && host.connected && client.state == .Ready
+    assert host.launched_args.contains("--attach-sync=delta")
+
+    let _ = client.open(mut host)?
+    assert client.state == .Open && client.seq == 0
+    let _ = client.seek(mut host, 64, true, true)?
+    let _ = client.set_fx_filter(mut host, false, [7, 2, 7], 0)?
+    assert client.seq == 2
+    assert host.sent[1].contains(r#""seq":1"#) && host.sent[1].contains(r#""epoch":4"#)
+    assert host.sent[2].contains(r#""seq":2"#) && host.sent[2].contains("[2,7]")
+    assert client.fx_list(mut host, .Some(64))?.is_object()
+    assert client.status(mut host)?.is_object()
+    assert client.seq == 2
+
+    client.close(mut host)
+    client.close(mut host)
+    assert client.state == .Closed && host.closed_count == 2
+}
+
+test "stream client cleans up transport on ABI mismatch" {
+    let host = FakeStreamHost { ready_line: r#"{"ready":true,"abi":99,"pipe":"p","shm":"s"}"# }
+    let client = StreamClient { config: ClientConfig { replay_path: "/a.dem", owner_pid: 1, stub_path: "/b.dem" } }
+    assert (try client.start(mut host)).is_err()
+    assert client.state == .Closed && host.closed_count == 1
+}

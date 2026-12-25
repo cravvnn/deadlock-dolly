@@ -1,0 +1,62 @@
+namespace dolly_bridge
+
+/// digest returns the 64-bit FNV-1a hash of a message.
+/// The expected hashes in these tests come from the messages that Dolly's Python modules pack from the same values.
+priv fn digest(data: [u8]) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in data { hash = (hash ^ byte.to_u64()).wrapping_mul(0x100_0000_01b3) }
+    hash
+}
+
+/// refusal returns the message of a failed result, or empty text.
+priv fn refusal<T>(result: Result<T, BridgeError>) -> str {
+    match result {
+        .Ok(_) => "",
+        .Err(error) => error.message.clone(),
+    }
+}
+
+/// zeros returns this many zero bytes.
+priv fn zeros(count: u64) -> Vec<u8> { [0 for _ in 0..count] }
+
+/// is_near reports whether two numbers differ by less than a millionth.
+priv fn is_near(a: f64, b: f64) -> bool { (a - b).abs() < 0.000001 }
+
+test "the messages do not overlap in the shared memory" {
+    // Each row is where a message starts and its size, in order.
+    let areas: [[u64; 2]; 25] = [
+        [CONFIG_OFFSET, 448], [STATUS_OFFSET, STATUS_BYTES], [DOF_OFFSET, 112], [CITADEL_DOF_OFFSET, 40], [ATTACH_OFFSET, 228], [ROSTER_OFFSET, ROSTER_BYTES],
+        [ATTACH_RESULT_OFFSET, ATTACH_RESULT_BYTES], [BONES_OFFSET, BONES_BYTES], [PICKER_OFFSET, PICKER_BYTES], [FOLLOW_OFFSET, 48],
+        [CAMERA_LIST_OFFSET, 1064], [FRAMING_GRID_OFFSET, 24], [LEVEL_VIEW_OFFSET, 32], [CINEMATIC_OFFSET, 1], [DEBUG_VIEW_OFFSET, 24],
+        [SCENE_KEYS_OFFSET, 64], [EXTRA_KEYS_OFFSET, 32], [ANIM_AUDIO_OFFSET, ANIM_AUDIO_BYTES], [ANIM_WAVE_OFFSET, ANIM_WAVE_BYTES],
+        [ANIM_BUS_OFFSET, ANIM_BUS_BYTES], [DEMO_WORKSPACE_OFFSET, DEMO_WORKSPACE_BYTES], [POST_FX_OFFSET, POST_FX_BYTES], [CAMERA_EXT_OFFSET, CAMERA_EXT_BYTES],
+        [SHADER_CURVES_OFFSET, SHADER_CURVES_BYTES], [CUT_ATTACH_OFFSET, CUT_ATTACH_BYTES],
+    ]
+    for row in 1..areas.len() { assert areas[row - 1][0] + areas[row - 1][1] <= areas[row][0] }
+    assert CUT_ATTACH_OFFSET + CUT_ATTACH_BYTES <= 2297856
+}
+
+test "every action keeps its number" {
+    assert ACTIONS.len() == 262
+    assert action_id("capture") == .Some(0)
+    assert action_id("roll_right") == .Some(KEY_ACTIONS.to_u32() - 1)
+    assert action_id("scene_sandbox_place_prop") == .Some(150)
+    assert action_id("scene_sandbox_rig_ik") == .Some(177)
+    assert action_id("collab_command") == .Some(218)
+    assert action_id("pip_camera_edit") == .Some(245)
+    assert action_id("set_video_aov") == .Some(257)
+    assert action_id("set_post_fx_optics") == .Some(258)
+    assert action_id("set_hud_preset") == .Some(259)
+    assert action_id("set_attach_dead_eyes") == .Some(260)
+    assert action_id("viewport_pick_commit") == .Some(261)
+    assert action_id("fly_home") == .None
+}
+
+test "a text field cuts at a character and ends with a zero" {
+    let out = new_block("")
+    out.text("aéé", 5)
+    let bytes = out.finish()
+    assert bytes.len() == 5
+    assert text_at(bytes, 0, 5) == "aé"
+    assert bytes[3] == 0 && bytes[4] == 0
+}

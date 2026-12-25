@@ -1,0 +1,46 @@
+namespace dolly_ui.sound_browser
+
+/// sample_line returns a line of Haze or, for an even turn, of Vindicta.
+priv fn sample_line(talk: str, turn: u64) -> SoundItem {
+    let is_haze = turn % 2 == 1
+    SoundItem {
+        path: "vo/$talk/$turn", name: "Line $turn", category: .Voicelines, hero: if is_haze { "haze" } else { "vindicta" },
+        hero_name: if is_haze { "Haze" } else { "Vindicta" }, turn, conversation: .Some(ConversationLink { id: talk.clone(), title: "Haze ↔ Vindicta · Greeting" }),
+    }
+}
+
+/// sample_talk returns a conversation of Haze and Vindicta, who take turns.
+priv fn sample_talk(id: str, turns: u64) -> ConversationItem {
+    ConversationItem {
+        link: ConversationLink { id: id.clone(), title: "Haze ↔ Vindicta · Greeting" },
+        speakers: [ConversationSpeaker { hero: "haze", name: "Haze" }, ConversationSpeaker { hero: "vindicta", name: "Vindicta" }],
+        turns: [sample_line(id, turn) for turn in 1..turns + 1],
+    }
+}
+
+/// sample_shot returns the sound of a gun without a conversation.
+priv fn sample_shot() -> SoundItem { SoundItem { path: "weapons/gun", name: "Gun", category: .Weapons, hero: "haze", hero_name: "Haze" } }
+
+/// sample_clip returns a clip on a lane.
+priv fn sample_clip(id: u32, bus: TrackBus, start: f64, duration: f64) -> TrackClip {
+    TrackClip { id, path: "C:/clips/$id.wav", name: "Haze (0$id): Hello", bus, start, duration }
+}
+
+/// sample_track returns a song of 10 seconds, a voice line from 2 to 4 seconds and a sound effect from 6 to 7 seconds.
+priv fn sample_track() -> StageTrack {
+    StageTrack { clips: [sample_clip(MAIN_CLIP, .Music, 0.0, 10.0), sample_clip(1, .Voice, 2.0, 2.0), sample_clip(2, .Sfx, 6.0, 1.0)] }
+}
+
+/// sample_view returns the lanes of a track on a canvas on which a second is 100 pixels wide. Time 0 lies at 132 pixels.
+priv fn sample_view(track: StageTrack) -> TrackView {
+    let view = TrackView.new(1.0)
+    view.resize(1136.0, TRACK_HEIGHT)
+    view.show(.Some(track.clone()), 0.0)
+    view
+}
+
+/// at returns a point.
+priv fn at(x: f64, y: f64) -> Point { Point { x, y } }
+
+/// is_near reports whether two numbers are the same but for the last digits.
+priv fn is_near(left: f64, right: f64) -> bool { (left - right).abs() < 1e-9 }

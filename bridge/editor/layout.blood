@@ -1,0 +1,42 @@
+namespace dolly_bridge
+
+/// CONFIG_OFFSET is where the editor's configuration starts in the shared memory.
+pub const CONFIG_OFFSET: u64 = 576
+/// STATUS_OFFSET is where the game reports the editor's state.
+pub const STATUS_OFFSET: u64 = 2099200
+/// DOF_OFFSET is where the depth of field settings start.
+pub const DOF_OFFSET: u64 = 2100864
+/// CITADEL_DOF_OFFSET is where the game's own depth of field settings start.
+pub const CITADEL_DOF_OFFSET: u64 = 2100976
+/// ATTACH_OFFSET is where the attach camera's settings start.
+pub const ATTACH_OFFSET: u64 = 2101016
+/// ROSTER_OFFSET is where the game lists the players.
+pub const ROSTER_OFFSET: u64 = 2101248
+/// ATTACH_RESULT_OFFSET is where the game reports a placed attach camera.
+pub const ATTACH_RESULT_OFFSET: u64 = 2103064
+/// BONES_OFFSET is where the game lists a character's bones.
+pub const BONES_OFFSET: u64 = 2103168
+/// PICKER_OFFSET is where the game reports the bone picker.
+pub const PICKER_OFFSET: u64 = 2119680
+/// FOLLOW_OFFSET is where the follow camera's settings start.
+pub const FOLLOW_OFFSET: u64 = 2120192
+/// CAMERA_LIST_OFFSET is where the list of camera keys starts.
+pub const CAMERA_LIST_OFFSET: u64 = 2120512
+/// FRAMING_GRID_OFFSET is where the framing guide starts.
+pub const FRAMING_GRID_OFFSET: u64 = 2121576
+/// LEVEL_VIEW_OFFSET is where the level view settings start.
+pub const LEVEL_VIEW_OFFSET: u64 = 2121600
+/// CINEMATIC_OFFSET is where the game reports whether it is ready for a cinematic.
+pub const CINEMATIC_OFFSET: u64 = 2157152
+/// DEBUG_VIEW_OFFSET is where the debug view starts.
+pub const DEBUG_VIEW_OFFSET: u64 = 2157184
+/// SCENE_KEYS_OFFSET is where the keys of the scene builder start.
+pub const SCENE_KEYS_OFFSET: u64 = 2157216
+/// EXTRA_KEYS_OFFSET is where the extra camera and export keys start.
+pub const EXTRA_KEYS_OFFSET: u64 = 2158192
+/// ANIM_AUDIO_OFFSET is where the timeline's audio starts.
+pub const ANIM_AUDIO_OFFSET: u64 = 2187776
+/// ANIM_WAVE_OFFSET is where the timeline's detailed waveform starts.
+pub const ANIM_WAVE_OFFSET: u64 = 2269184
+/// ANIM_BUS_OFFSET is where the timeline's voice and effect clips start.
+pub const ANIM_BUS_OFFSET: u64 = 2275008

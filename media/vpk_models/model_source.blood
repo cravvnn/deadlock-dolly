@@ -1,0 +1,158 @@
+namespace dolly_media.vpk_models
+
+/// MAX_MODEL_BYTES is the largest file of a model that Dolly reads.
+pub const MAX_MODEL_BYTES: u64 = 67108864
+
+/// FilePlace is where the content of a game file lies.
+@derive(Eq)
+priv enum FilePlace {
+    /// Packed means that an archive holds the content.
+    Packed {
+        /// data_start is where the own data of the archive's index starts.
+        data_start: u64,
+        /// entry is the file in the archive's list.
+        entry: dolly_media.vpk_particles.ArchiveEntry,
+    },
+    /// Loose means that the file is not in an archive.
+    Loose,
+}
+
+/// SourceFile is a game file that Dolly can read.
+@derive(Eq)
+priv struct SourceFile {
+    /// file is the file on disk: an archive's index or the file itself.
+    file: str,
+    /// place is where the content lies.
+    place: FilePlace,
+}
+
+/// ModelSource finds the content of models, materials and textures in the game and its mods.
+/// Open a new one after the game or a mod changed.
+pub struct ModelSource {
+    /// signature is the state of the mods.
+    signature: str,
+    /// stock maps the paths of the game's own files in lower case.
+    stock: Map<str, SourceFile> = Map.new<str, SourceFile>(),
+    /// modded maps the paths of the mods' files in lower case.
+    modded: Map<str, SourceFile> = Map.new<str, SourceFile>(),
+}
+
+/// add_archive adds the files of an archive.
+priv fn add_archive(mut files: Map<str, SourceFile>, path: str) needs { std.sys.Fs } fails { dolly_media.vpk_particles.CatalogError } {
+    let tree = dolly_media.vpk_particles.ArchiveTree.read(path)?
+    let filter = dolly_media.vpk_particles.NameFilter { folders: [""], extensions: ["vmdl_c", "vmat_c", "vtex_c"], limit: std.u64.MAX }
+    for entry in dolly_media.vpk_particles.list_entries(tree.bytes, filter)? {
+        let key = std.text.lower(entry.path)
+        files.insert(key, SourceFile { file: path.clone(), place: .Packed { data_start: tree.data_start, entry: entry.clone() } })
+    }
+}
+
+/// open lists the files of the game and its mods. It leaves out a damaged mod.
+pub fn ModelSource.open(
+    archive: dolly_media.vpk_particles.StockArchive, mods: GameMods,
+) -> ModelSource needs { std.sys.Fs } fails { dolly_media.vpk_particles.CatalogError } {
+    // Later mods replace the files of earlier ones.
+    let source = ModelSource { signature: mods.signature.clone() }
+    add_archive(mut source.stock, archive.path)?
+    for path in mods.archives {
+        let added: Map<str, SourceFile> = Map.new<str, SourceFile>()
+        if !has_list(path) || (try add_archive(mut added, path)).is_err() { continue }
+        for key in added.keys_view() { if added.lookup(key) is .Some(file) { if !is_stock_copy(key) { source.modded.insert(key.clone(), file) } } }
+    }
+
+    // Files outside archives win.
+    for model in mods.models { source.modded.insert(std.text.lower(model.path), SourceFile { file: model.file.clone(), place: .Loose }) }
+    for folder in mods.folders {
+        for below in ["models", "materials"] {
+            for path in files_below(folder, below, [".vmat_c", ".vtex_c"]) {
+                source.modded.insert(std.text.lower(path), SourceFile { file: std.path.join(folder, path), place: .Loose })
+            }
+        }
+    }
+    source
+}
+
+/// lookup returns the file with a path in lower case. A mod's file counts first, unless only the game's own files count.
+priv fn ModelSource.lookup(source: ModelSource, key: str, is_stock: bool) -> Option<SourceFile> {
+    if !is_stock { if source.modded.lookup(key) is .Some(found) { return .Some(found) } }
+    source.stock.lookup(key)
+}
+
+/// is_modded says whether a mod changes or adds a model.
+pub fn ModelSource.is_modded(source: ModelSource, path: str) -> bool { has_end(path, MODEL_ENDING) && source.modded.contains(std.text.lower(path)) }
+
+/// mod_stamp returns text that changes when the mod's version of a model changes, or empty text if no mod has the model.
+pub fn ModelSource.mod_stamp(source: ModelSource, path: str) -> str needs { std.sys.Fs } {
+    // Only a mod's file has a state.
+    if !source.is_modded(path) { return "" }
+    let .Some(found) = source.modded.lookup(std.text.lower(path)) else { return "" }
+    let state = match found.place {
+        .Packed { entry, .. } => entry.crc.to_u64(),
+        .Loose => if dolly_media.vpk_particles.file_stat(found.file) is .Some(stat) { (stat.modified.ns & 0xFFFFFFFF).to_u64() } else { 0 },
+    }
+
+    // Write the state with eight digits.
+    let digits = std.bytes.Bytes.new()
+    digits.push_hex(state, 8, .Lower)
+    "${source.signature}:${std.text.from_utf8_lossy(digits)}:${std.path.file_name(found.file) ?? ""}"
+}
+
+/// read_model returns the content of a model. The path of one of Dolly's copies gives the game's own model, as does `is_stock`.
+pub fn ModelSource.read_model(
+    source: ModelSource, path: str, is_stock: bool, max_bytes: u64,
+) -> Vec<u8> needs { std.sys.Fs } fails { ModelError, dolly_media.vpk_particles.CatalogError } {
+    // Find the file.
+    if !is_plain_path(path) { fail ModelError.InvalidPath }
+    let key = std.text.lower(original_path(path))
+    let .Some(found) = source.lookup(key, is_stock || is_stock_copy(path)) else { fail ModelError.Missing { path: original_path(path) } }
+
+    // Read one byte more than allowed from a file that is not in an archive.
+    let .Packed { entry, .. } = found.place else {
+        let content = found.read_start(max_bytes + 1)?
+        if content.len() > max_bytes { fail ModelError.TooLarge }
+        return content
+    }
+    let total = entry.held.len() + entry.length.to_u64()
+    if total > max_bytes { fail ModelError.TooLarge }
+
+    // Check the content.
+    let content = found.read_start(total)?
+    if content.len() != total { fail dolly_media.vpk_particles.CatalogError.Archive { detail: "Truncated VPK resource payload" } }
+    if std.hash.crc32(content) != entry.crc { fail dolly_media.vpk_particles.CatalogError.Archive { detail: "VPK payload CRC mismatch" } }
+    content
+}
+
+/// read_start returns at most the given number of bytes from the start of the content.
+priv fn SourceFile.read_start(found: SourceFile, bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { dolly_media.vpk_particles.CatalogError } {
+    // The list holds the first part.
+    let .Packed { data_start, entry } = found.place else { return dolly_media.vpk_particles.read_range(found.file, 0, bytes)? }
+    let content = std.bytes.Bytes.new()
+    content.push_bytes(entry.held[..std.num.min(entry.held.len(), bytes)])
+    let left = std.num.min(entry.length.to_u64(), bytes - content.len())
+
+    // The index or a numbered part next to it holds the rest.
+    let is_inline = entry.volume == dolly_media.vpk_particles.INLINE_ARCHIVE
+    let part = "${found.file[..found.file.len() - std.num.min(found.file.len(), 8)]}_${three_digits(entry.volume)}.vpk"
+    let start = entry.offset.to_u64() + if is_inline { data_start } else { 0 }
+    if left > 0 { content.push_bytes(dolly_media.vpk_particles.read_range(if is_inline { found.file.clone() } else { part }, start, left)?) }
+    std.bytes.Bytes.into_vec(move content)
+}
+
+/// three_digits returns a number with at least three digits.
+priv fn three_digits(number: u16) -> str { "${if number < 100 { "0" } else { "" }}${if number < 10 { "0" } else { "" }}$number" }
+
+/// read_asset_start returns the first bytes of a material or a texture, or none if there is no such file.
+/// The path can name the source file, such as "materials/a.vmat".
+pub fn ModelSource.read_asset_start(source: ModelSource, path: str, is_stock: bool, max_bytes: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    // Make the path plain.
+    let plain = std.text.trim(path.replace("\\", "/"))
+    let parts = path_parts(std.text.lower(plain))
+    if plain.starts_with("/") || parts.contains("..") || max_bytes == 0 { return .None }
+    let key = std.text.join(parts, "/")
+    if key.ends_with(".vmat") || key.ends_with(".vtex") { key.push("_c") }
+    if !key.ends_with(".vmat_c") && !key.ends_with(".vtex_c") { return .None }
+
+    // Read the mod's file first.
+    let .Some(found) = source.lookup(key, is_stock) else { return .None }
+    (try found.read_start(max_bytes)).ok()
+}

@@ -1,0 +1,79 @@
+namespace dolly_ui.curve
+
+/// Tangent sets how fast a position moves through a key, in units per second.
+@derive(Copy, Eq)
+pub enum Tangent {
+    /// Auto works out the speed from the keys around.
+    Auto,
+    /// Flat stops at the key.
+    Flat,
+    /// Linked uses one speed on both sides.
+    Linked {
+        /// slope is the speed.
+        slope: f64,
+    },
+    /// Broken uses a speed for each side.
+    Broken {
+        /// incoming is the speed before the key.
+        incoming: f64,
+        /// outgoing is the speed after the key.
+        outgoing: f64,
+    },
+}
+
+/// TangentArm is the end of a tangent handle on the canvas.
+@derive(Copy, Eq)
+pub struct TangentArm {
+    /// x is the canvas x.
+    pub x: f64,
+    /// y is the canvas y.
+    pub y: f64,
+    /// delta is the time from the key to the end of the handle, in seconds.
+    pub delta: f64,
+}
+
+/// is_finite reports whether the speeds are finite numbers.
+pub fn Tangent.is_finite(tangent: Tangent) -> bool {
+    match tangent {
+        .Auto | .Flat => true,
+        .Linked { slope } => slope.is_finite(),
+        .Broken { incoming, outgoing } => incoming.is_finite() && outgoing.is_finite(),
+    }
+}
+
+/// tangent_handle returns where a tangent handle ends. `delta` is the time that the handle stands for, and is negative before the key.
+/// It returns none when there is no time, the key is outside the plot or the handle would be too short to grab.
+pub fn tangent_handle(plot: PlotBounds, time: f64, value: f64, delta: Option<f64>, slope: f64, scale: f64) -> Option<TangentArm> {
+    // Find the key and the direction of the handle.
+    let .Some(reach) = delta else { return .None }
+    if reach == 0.0 || !slope.is_finite() { return .None }
+    let rect = plot.rect
+    let (key_x, key_y) = plot.point(time, value)
+    if !(rect.left <= key_x && key_x <= rect.right && rect.top <= key_y && key_y <= rect.bottom) { return .None }
+    let per_second = (rect.right - rect.left) / plot.duration()
+    let dx = reach * per_second
+    let dy = -reach * slope * ((rect.bottom - rect.top) / (plot.range.high - plot.range.low))
+
+    // Choose a length that a person can grab.
+    let length = std.f64.hypot(dx, dy)
+    if !length.is_finite() || length == 0.0 { return .None }
+    let (ux, uy) = (dx / length, dy / length)
+    let inset = 7.0 * scale
+    let arm = std.num.min(56.0 * scale, std.num.max(28.0 * scale, length))
+
+    // Stop inside the plot.
+    arm = std.num.min(arm, room_ahead(ux, key_x, rect.left + inset, rect.right - inset))
+    arm = std.num.min(arm, room_ahead(uy, key_y, rect.top + inset, rect.bottom - inset))
+    if arm < 18.0 * scale { return .None }
+    let x = key_x + ux * arm
+    let covered = (x - key_x) / per_second
+    if covered == 0.0 || !covered.is_finite() { return .None }
+    .Some(TangentArm { x, y: key_y + uy * arm, delta: covered })
+}
+
+/// room_ahead returns how far a point can move in a direction before it leaves a range.
+priv fn room_ahead(direction: f64, origin: f64, low: f64, high: f64) -> f64 {
+    if direction > 0.0 { return (high - origin) / direction }
+    if direction < 0.0 { return (low - origin) / direction }
+    std.f64.INFINITY
+}

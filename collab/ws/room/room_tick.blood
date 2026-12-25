@@ -1,0 +1,32 @@
+namespace dolly_collab
+
+/// tick does what is due without a message. The caller calls it when next_deadline has come.
+pub fn ServerRoom.tick(mut room: ServerRoom, now: Moment) {
+    // Silent connections do not keep a place.
+    while !room.newcomers.is_empty() && now.seconds >= room.newcomers[0].give_up_at { room.evict_newcomer() }
+
+    // Show what the others have not seen.
+    for at in 0..room.peers.len() {
+        if presence_at(room, at) is .Some(due_at) { if now.seconds >= due_at { show_presence(mut room, at, now) } }
+    }
+    expire_locks(mut room, now)
+
+    // Nobody came back.
+    if room.forget_at is .Some(forget_at) {
+        if now.seconds >= forget_at {
+            room.forget_at = .None
+            room.is_created = false
+            forget_state(mut room)
+        }
+    }
+}
+
+/// next_deadline returns when tick has something to do without another message, on the clock of Moment.seconds.
+pub fn ServerRoom.next_deadline(room: ServerRoom, now: Moment) -> Option<f64> {
+    // Every timer of the room counts.
+    let next = room.forget_at
+    if !room.newcomers.is_empty() { next = sooner(next, room.newcomers[0].give_up_at) }
+    for at in 0..room.peers.len() { if presence_at(room, at) is .Some(due_at) { next = sooner(next, due_at) } }
+    if lost_lock_at(room, now) is .Some(lost_at) { next = sooner(next, lost_at) }
+    next
+}

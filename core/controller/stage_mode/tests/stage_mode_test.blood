@@ -1,0 +1,124 @@
+namespace dolly_core.controller
+
+/// error_of returns the message of a fault, or "-".
+priv fn error_of<T>(result: Result<T, GameFault>) -> str { if result is .Err(fault) { fault.message.clone() } else { "-" } }
+
+/// open_rig returns a stage with an open map.
+priv fn open_rig(setup: StageSetup) -> StageRig {
+    let rig = stage_rig(setup)
+    rig.stage.open(.Midtown)
+    rig.sim.map = .Some(.Midtown)
+    rig
+}
+
+test "nothing works without an open map" {
+    // The game hears nothing of it.
+    let rig = stage_rig(StageSetup {})
+    let checked = try rig.stage.check_stage(mut rig.sim)
+    assert checked is .Err(_)
+    if checked is .Err(fault) { assert fault == StageFault { kind: .Refused, message: NO_STAGE } }
+
+    // Nor does any other part ask it.
+    assert error_of(try rig.stage.enter_map(mut rig.sim)) == NO_STAGE
+    assert error_of(try rig.stage.check_camera(StageStatus {}, true)) == NO_STAGE
+    assert error_of(try rig.stage.start_hero_take(mut rig.sim, StageTakeStart { actor: 1, hero: "" })) == "Live hero take recording is a Stage feature."
+    assert error_of(try rig.stage.set_map_events(mut rig.sim, false)) == "Pause map events is a Stage setting."
+    assert rig.sim.log.is_empty()
+    assert rig.stage.pauses_events
+}
+
+test "a closed stage keeps the user's wish and values" {
+    // Open the map and hide the display.
+    let rig = open_rig(StageSetup {})
+    assert (try rig.stage.set_map_events(mut rig.sim, false)) is .Ok(_)
+    assert (try rig.stage.hide_hud(mut rig.sim)) is .Ok(_)
+    assert rig.stage.particles_hidden_at.is_some()
+    let journal = rig.stage.journal.clone()
+    assert journal.rows.len() == CAMERA_HUD.len()
+
+    // The values stay until they are back. A prepared recording does not.
+    assert (try rig.stage.prepare_recording(mut rig.sim, mut rig.ui, false)) is .Ok(_)
+    assert rig.stage.prepared.is_some()
+    rig.stage.close()
+    assert rig.stage.prepared.is_none()
+    assert rig.stage.map.is_none() && rig.stage.particles_hidden_at.is_none()
+    assert rig.stage.journal == journal && !rig.stage.pauses_events
+
+    // Another game has its own values.
+    rig.stage.open(.Hideout)
+    assert rig.stage.journal.rows.is_empty() && !rig.stage.pauses_events
+}
+
+test "a shot with a wrong speed key does not start" {
+    // Dolly refuses it before the plugin gets the shot.
+    let rig = open_rig(StageSetup {})
+    let shot = StageShot { duration: 2.0, speed_keys: [dolly_core.speed.SpeedKey { time_s: 0.0, speed: 9.0 }] }
+    let result = try rig.stage.play(mut rig.sim, mut rig.ui, mut rig.timing, shot)
+    assert error_of(result).starts_with("Speed key 0 must be 0.05x to 4x")
+    assert !rig.sim.log.any({ line => line.starts_with("prepare") })
+    assert !rig.sim.setup.owns
+}
+
+test "a shot that has ended does nothing more" {
+    // Play it to its end.
+    let rig = open_rig(StageSetup { advance: 5.0 })
+    let result = try rig.stage.play(mut rig.sim, mut rig.ui, mut rig.timing, StageShot { duration: 0.0 })
+    let .Ok(playback) = result else {
+        assert false
+        return
+    }
+    rig.sim.duration = 0.0
+    assert playback.step(mut rig.sim, rig.stage, rig.timing).is_none()
+    assert playback.state == .Finished
+
+    // The host can ask again.
+    rig.sim.log = []
+    assert playback.step(mut rig.sim, rig.stage, rig.timing).is_none()
+    assert rig.sim.log.is_empty()
+}
+
+test "each step and each state has the name that the plugin and the panel know" {
+    // The panel shows the steps of a start.
+    let steps = [StartupStep.WaitingConsole, .WaitingHideout, .InitializingUnlocker, .LoadingStage, .StageReady, .EnteringEditor, .EditingReady]
+    let names: Vec<str> = [step.name() for step in steps]
+    let wanted = "waiting_console waiting_hideout initializing_unlocker loading_stage stage_ready entering_editor editing_ready"
+    assert std.text.join(names, " ") == wanted
+
+    // The plugin reports the states.
+    let states = [StageCameraState.Starting, .Probe, .Armed, .Playing, .Completed, .Stopped, .Fault, .Unsupported]
+    let known: Vec<str> = [state.name() for state in states]
+    assert std.text.join(known, " ") == "starting probe armed playing completed stopped fault unsupported"
+}
+
+test "a plugin that says nothing has nothing ready" {
+    // It has no camera, no effects and no map.
+    let status = StageStatus {}
+    assert status.state == .Probe && !status.has_effect_error && status.applied_pose.is_none() && status.original_pose.is_none()
+    assert (status.phase, status.effect_phase, status.effect_count, status.frame_count) == (0.0, -1.0, 0, 0)
+    assert StageWorld {} == StageWorld { generation: .None, is_ready: false }
+
+    // A start changes only what the user asks for.
+    let launch = StageLaunch { game_path: "/g", map: "dl_midtown" }
+    assert launch.uses_native && launch.protocol == "netcon" && launch.options.is_empty() && launch.graphics_profile.is_empty()
+    assert !launch.allows_mods && !launch.uses_dlss && !launch.skips_mods && !launch.has_no_snow
+}
+
+test "a new map forgets everything about the old one" {
+    // Use a map until everything is noted.
+    let rig = stage_rig(StageSetup { frame_step: 70 })
+    assert (try rig.stage.start(mut rig.sim, mut rig.ui, StageLaunch { game_path: "/g", map: "dl_midtown" })) is .Ok(_)
+    assert (try rig.stage.prepare_recording(mut rig.sim, mut rig.ui, false)) is .Ok(_)
+    let used = rig.stage.clone()
+    assert used.entry.is_some() && used.controls.is_some() && used.particles_hidden_at.is_some() && used.prepared.is_some()
+
+    // Only the new map is left.
+    rig.stage.open(.Hideout)
+    assert rig.stage == StageMode { map: .Some(.Hideout) }
+}
+
+test "the game gets the camera without a player to follow" {
+    let rig = open_rig(StageSetup {})
+    assert (try rig.stage.play_hero(mut rig.sim, mut rig.ui)) is .Ok(_)
+    assert rig.sim.keeps_follow == .Some(false)
+    assert StageShot { duration: 1.0 }.start == 0.0
+}

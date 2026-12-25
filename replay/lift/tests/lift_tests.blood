@@ -1,0 +1,183 @@
+namespace dolly_replay.lift
+
+/// FakeLiftHost captures lift request writes and serves canned .dlylift JSON in memory.
+priv struct FakeLiftHost {
+    /// home is the fake local data directory.
+    home: str = "/local",
+    /// now_ms is the fake Unix clock in milliseconds.
+    now_ms: i64 = 1700000123456,
+    /// written holds (path, content) pairs written by write_lift_request.
+    written: Vec<(str, str)> = [],
+    /// files holds canned UTF-8 file contents keyed by path.
+    files: Map<str, str> = Map.new(),
+    /// cancelled controls lift_is_cancelled.
+    cancelled: bool = false,
+}
+
+impl LiftHost for FakeLiftHost {
+    /// lift_home_dir returns the fake home folder.
+    fn lift_home_dir(mut host: Self) -> str { host.home.clone() }
+    /// lift_now_ms returns the fake clock value.
+    fn lift_now_ms(mut host: Self) -> i64 { host.now_ms }
+    /// lift_write_request records the written request content.
+    fn lift_write_request(mut host: Self, request_path: str, content: str) fails { LiftError } {
+        host.written.push((request_path.clone(), content.clone()))
+    }
+    /// lift_read_file returns canned file text or fails.
+    fn lift_read_file(mut host: Self, path: str) -> str fails { LiftError } {
+        host.files.lookup(path) ?? fail lift_err("Missing file: $path")
+    }
+    /// lift_is_cancelled returns the fake cancellation flag.
+    fn lift_is_cancelled(mut host: Self) -> bool { host.cancelled }
+}
+
+/// DummyStageRules implements StageRules purely for stage build testing.
+priv struct DummyStageRules {}
+
+impl dolly_replay.to_stage.StageRules for DummyStageRules {
+    /// read_pose returns the pose unchanged.
+    fn read_pose(_rules: Self, pose: std.json.Value, _is_old: bool) -> std.json.Value fails { dolly_replay.to_stage.StageError } { pose.clone() }
+    /// pose_rows returns a constant row estimate.
+    fn pose_rows(_rules: Self, _pose: std.json.Value) -> u64 fails { dolly_replay.to_stage.StageError } { 1 }
+    /// capture_keys records key count and duration into a minimal timeline object.
+    fn capture_keys(
+        _rules: Self, _timeline: std.json.Value, keys: [dolly_replay.to_stage.StageKey], duration_s: f64,
+    ) -> std.json.Value fails { dolly_replay.to_stage.StageError } {
+        let out = std.json.object()
+        out.push("key_count", std.json.Value.from_u64(keys.len()))
+        out.push("duration_s", std.json.Value.from_f64(duration_s))
+        out.finish()
+    }
+}
+
+test "filter and camera modes normalize aliases and ids" {
+    assert normalize_filter_mode("Selected") == .Selected
+    assert normalize_filter_mode("all") == .All
+    assert normalize_filter_mode("Near camera") == .NearCamera
+    assert normalize_filter_mode("unknown") == .NearCamera
+    assert filter_mode_from_id(1) == .Selected && FilterMode.Selected.id() == 1
+    assert FilterMode.NearCamera.label() == "Near camera"
+
+    assert normalize_camera_source("camera path") == .Campath
+    assert normalize_camera_source("replay_campath") == .Campath
+    assert normalize_camera_source("anything else") == .LiveF9
+    assert camera_source_from_id(1) == .Campath && CameraSource.Campath.id() == 1
+}
+
+test "resolve_lift_span honors loop bounds and default centering" {
+    let loop_span = resolve_lift_span(500, 64.0, .Some(100), .Some(300))
+    assert loop_span == LiftSpan { start_tick: 100, end_tick: 300, source: .Loop }
+
+    // Tiny loop falls back to default span centered on current tick.
+    let short_loop = resolve_lift_span(500, 64.0, .Some(100), .Some(110), 2.0)
+    assert short_loop.source == .Default && short_loop.end_tick - short_loop.start_tick == 128
+
+    // Near zero clamps start_tick at zero.
+    let near_zero = resolve_lift_span(10, 64.0, .None, .None, 3.0)
+    assert near_zero.start_tick == 0 && near_zero.end_tick == 192
+}
+
+test "write_lift_request clamps values and formats offsets" {
+    let host = FakeLiftHost {}
+    let offsets = LiftOffsets {
+        scene_node: 8, owner: 16, player_origin: 24, player_angles: 32,
+        eye_offset: 40, eye_angles: 48, scene_child: 56, scene_sibling: 64,
+    }
+    let written = write_lift_request(mut host, LiftRequest {
+        start_tick: -5, end_tick: 320, sample_hz: 999, max_heroes: 50, max_samples: 0,
+        filter_mode: .Selected, selected_handle: 42, scene_radius: 100.0, offsets: .Some(offsets),
+    })?
+    assert written.request_id == 1700000123456
+    assert written.request_path == "/local/DeadlockDolly/cache/replay_lift/request.txt"
+    let text = host.written[0].1
+    assert text.contains("start_tick=0\n") && text.contains("sample_hz=30\n")
+    assert text.contains("max_heroes=12\n") && text.contains("max_samples=1\n")
+    assert text.contains("filter_mode=1\n") && text.contains("scene_radius=256.0\n")
+    assert text.contains("offsets=8,16,24,32,40,48,56,64\n")
+}
+
+test "load_lift_file validates version and evaluates oracle report" {
+    let host = FakeLiftHost {}
+    let json = r#"{"version":1,"demo_name":"match.dem","start_tick":10,"end_tick":100,"tick_rate":64,"heroes":[
+        {"handle":7,"model_path":"models/heroes/atlas.vmdl","raw_validation":{
+            "total_samples":40,"finite_samples":40,"unit_quat_samples":40,"non_zero_motion_samples":12,
+            "max_bone_motion_u":18.5,"max_root_motion_u":44.0}},
+        {"handle":8,"model_path":"models/heroes/bad.vmdl","raw_validation":{
+            "total_samples":10,"finite_samples":10,"unit_quat_samples":10,"non_zero_motion_samples":5}}
+    ]}"#
+    host.files.insert("/lift.dlylift", json)
+    let payload = load_lift_file(mut host, "/lift.dlylift")?
+    let report = validate_lift_oracle(payload, 31)
+    assert report.ok && report.hero_count == 2 && report.passing_heroes.len() == 1
+    assert report.passing_heroes[0].handle == 7 && report.max_bone_motion_u == 18.5
+
+    host.files.insert("/bad.dlylift", r#"{"version":2}"#)
+    assert (try load_lift_file(mut host, "/bad.dlylift")).is_err()
+}
+
+test "rdp decimation simplifies straight motion and keeps sharp turns" {
+    // Linear move samples collapse to just endpoints.
+    let straight: Vec<LiftSample> = [
+        LiftSample { time_s: 0.0, origin: [0.0, 0.0, 0.0], angles: [0.0, 0.0, 0.0] },
+        LiftSample { time_s: 1.0, origin: [50.0, 0.0, 0.0], angles: [0.0, 0.0, 0.0] },
+        LiftSample { time_s: 2.0, origin: [100.0, 0.0, 0.0], angles: [0.0, 0.0, 0.0] },
+    ]
+    assert rdp_decimate_move_samples(straight) == [0, 2]
+
+    // Sharp midpoint deviation is preserved.
+    let bent: Vec<LiftSample> = [
+        LiftSample { time_s: 0.0, origin: [0.0, 0.0, 0.0], angles: [0.0, 0.0, 0.0] },
+        LiftSample { time_s: 1.0, origin: [50.0, 80.0, 0.0], angles: [0.0, 45.0, 0.0] },
+        LiftSample { time_s: 2.0, origin: [100.0, 0.0, 0.0], angles: [0.0, 0.0, 0.0] },
+    ]
+    assert rdp_decimate_move_samples(bent) == [0, 1, 2]
+
+    // Shortest angle wrap-around checks 359 vs 1 degree.
+    assert (angle_diff_deg(359.0, 1.0) - 2.0).abs() < 1e-9
+    assert (lerp_angle_deg(350.0, 10.0, 0.5) - 360.0).abs() < 1e-9
+    assert rdp_decimate_camera_samples([
+        LiftCameraSample { time_s: 0.0, position: [0.0, 0.0, 0.0], angles: [0.0, 0.0, 0.0], fov: 90.0 },
+        LiftCameraSample { time_s: 0.5, position: [10.0, 0.0, 0.0], angles: [0.0, 0.0, 0.0], fov: 90.0 },
+        LiftCameraSample { time_s: 1.0, position: [20.0, 0.0, 0.0], angles: [0.0, 0.0, 0.0], fov: 90.0 },
+    ]) == [0, 2]
+}
+
+test "build_stage_from_lift materializes project and session tracks lifecycle" {
+    let payload = LiftPayload {
+        demo_name: "/demos/match.dem", start_tick: 100, end_tick: 228, tick_rate: 64.0, sample_hz: 15.0,
+        camera: LiftCameraSample { position: [0.0, 0.0, 100.0], angles: [0.0, 0.0, 0.0], fov: 90.0 },
+        heroes: [LiftHero {
+            handle: 11, model_path: "models/heroes/atlas.vmdl",
+            raw_validation: LiftRawValidation { total_samples: 32, finite_samples: 32, unit_quat_samples: 32, non_zero_motion_samples: 4 },
+            has_raw_validation: true,
+            samples: [
+                LiftSample {
+                    tick: 100, time_s: 1.0, origin: [10.0, 0.0, 0.0], angles: [0.0, 0.0, 0.0],
+                    pose_bones: [LiftBone { name: "spine", angles: [0.0, 5.0, 0.0] }],
+                },
+                LiftSample {
+                    tick: 164, time_s: 2.0, origin: [60.0, 0.0, 0.0], angles: [0.0, 15.0, 0.0],
+                    pose_bones: [LiftBone { name: "spine", angles: [0.0, 25.0, 0.0] }],
+                },
+                LiftSample {
+                    tick: 228, time_s: 3.0, origin: [110.0, 0.0, 0.0], angles: [0.0, 30.0, 0.0],
+                    pose_bones: [LiftBone { name: "spine", angles: [0.0, 45.0, 0.0] }],
+                },
+            ],
+        }],
+    }
+    let stage = build_stage_from_lift(DummyStageRules {}, payload.clone(), LiftOptions { name: "Midtown Lift" })?
+    assert stage.is_object()
+    let timeline = stage.get_view("anim_timeline")
+    assert timeline is .Some(t) && (if t.get_view("key_count") is .Some(v) { v.as_u64() ?? 0 } else { 0 }) > 0
+
+    // Verify LiftSession transitions and double-begin refusal.
+    let session = LiftSession {}
+    let span = resolve_lift_span(164, 64.0, .Some(100), .Some(228))
+    session.begin(7, span)?
+    assert (try session.begin(8, span)).is_err()
+    let report = session.finish_capture(payload, 31)?
+    assert report.ok && session.state == .Ready { request_id: 7, passing_heroes: 1 }
+    session.cancel()
+    assert session.state == .Cancelled
+}

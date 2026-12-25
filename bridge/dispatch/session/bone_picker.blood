@@ -1,0 +1,34 @@
+namespace dolly_bridge
+
+/// BoneChoice is a bone that the person has clicked in the Bone Picker.
+@derive(Copy, Eq)
+pub struct BoneChoice {
+    /// request is the number of the picker's session.
+    pub request: f64,
+    /// selected is the place of the bone in the picker's list.
+    pub selected: f64,
+}
+
+/// route_bone_picker handles the actions of the Bone Picker, and keeps others away while it is open.
+/// It returns nothing when another route must handle the action.
+priv fn route_bone_picker<H: EditorHost>(mut host: H, action: str, event: EditorEvent) -> Option<Handling> fails { BridgeError } {
+    // The game can need a moment to finish, so the event waits.
+    match action {
+        "open_bone_picker" => host.open_bone_picker()?,
+        "cancel_bone_picker" => host.close_bone_picker(true),
+        "finish_bone_picker" => {
+            let choice = BoneChoice { request: pose_at(event, 0), selected: event.value }
+            return .Some(if host.finish_bone_picker(choice)? { .Handled } else { .Busy })
+        },
+        _ => {
+            // These actions need the keyboard and the mouse, so they close the picker.
+            if !host.editor_activity().is_picking_bone { return .None }
+            if !(["game_ui", "console", "stop", "flight", "panel"].any({ name => name == action })) {
+                fail refused("Finish or cancel Bone Picker before using other camera controls.")
+            }
+            host.close_bone_picker(false)
+            return .None
+        },
+    }
+    .Some(.Handled)
+}

@@ -1,0 +1,58 @@
+namespace dolly_bridge
+
+/// DEFINITIONS_URL is where the project publishes definitions. Dolly must not follow a redirect to another host.
+pub const DEFINITIONS_URL: str = "https://raw.githubusercontent.com/cravvnn/deadlock-dolly/main/definitions.json"
+/// DEFINITIONS_BYTES is the largest document that Dolly reads.
+pub const DEFINITIONS_BYTES: u64 = 524288
+/// EDITING_MODULES lists the game modules that the editing configuration depends on.
+pub const EDITING_MODULES: [str; 4] = [
+    "bin/win64/engine2.dll", "bin/win64/tier0.dll", "bin/win64/filesystem_stdio.dll", "bin/win64/rendersystemdx11.dll",
+]
+
+/// Definitions lists game builds that the project reviewed after a release.
+/// They only add to what the release accepts and never remove or change any of it.
+@derive(Eq)
+pub struct Definitions {
+    /// updated is when the document changed, or empty.
+    pub updated: str = "",
+    /// notes is a remark by the person who published it.
+    pub notes: str = "",
+    /// modules lists more accepted SHA-256 hashes by the module's path in the game folder.
+    pub modules: Map<str, Vec<str>> = Map.new(),
+    /// engine_layouts lists the layouts of `engine2.dll`.
+    pub engine_layouts: Vec<EngineLayout> = [],
+    /// engine_builds lists builds of `engine2.dll`.
+    pub engine_builds: Vec<BuildProfile> = [],
+    /// tier0_layouts lists the layouts of `tier0.dll`.
+    pub tier0_layouts: Vec<Tier0Layout> = [],
+    /// tier0_builds lists builds of `tier0.dll`.
+    pub tier0_builds: Vec<BuildProfile> = [],
+    /// client_profiles lists builds of `client.dll`.
+    pub client_profiles: Vec<ClientProfile> = [],
+    /// editing_modules lists more accepted hashes for `EDITING_MODULES`.
+    pub editing_modules: Map<str, Vec<str>> = Map.new(),
+    /// stock_files lists more accepted versions of the game's configuration files by their path.
+    pub stock_files: Map<str, Vec<StockFile>> = Map.new(),
+    /// fog_profiles lists builds with fog volumes.
+    pub fog_profiles: Vec<FogVolumeProfile> = [],
+}
+
+/// is_empty reports whether the definitions add no build. Layouts without a build add nothing.
+pub fn Definitions.is_empty(definitions: Definitions) -> bool {
+    let has_builds = !definitions.client_profiles.is_empty() || !definitions.engine_builds.is_empty() || !definitions.tier0_builds.is_empty()
+    let has_files = !definitions.modules.is_empty() || !definitions.editing_modules.is_empty() || !definitions.stock_files.is_empty()
+    !has_builds && !has_files && definitions.fog_profiles.is_empty()
+}
+
+/// describe counts what the definitions add, for the log.
+pub fn Definitions.describe(definitions: Definitions) -> str {
+    // Leave out what the document does not add.
+    let parts: Vec<str> = []
+    if !definitions.client_profiles.is_empty() { parts.push("${definitions.client_profiles.len()} client") }
+    if !definitions.engine_builds.is_empty() { parts.push("${definitions.engine_builds.len()} engine") }
+    if !definitions.tier0_builds.is_empty() { parts.push("${definitions.tier0_builds.len()} tier0") }
+    if !definitions.modules.is_empty() { parts.push("${definitions.modules.len()} module") }
+    if !definitions.editing_modules.is_empty() { parts.push("editing") }
+    if !definitions.fog_profiles.is_empty() { parts.push("${definitions.fog_profiles.len()} fog_volume") }
+    if parts.is_empty() { "empty" } else { std.text.join(parts, ", ") }
+}

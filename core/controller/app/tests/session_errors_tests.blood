@@ -1,0 +1,117 @@
+namespace dolly_core.controller.app.tests
+
+test "ControllerError hierarchy matches Python exception inheritance" {
+    let cam = dolly_core.controller.app.session.camera_position_error("pos")
+    let to = dolly_core.controller.app.session.startup_timeout("wait")
+    let preload = dolly_core.controller.app.session.preload_unavailable_error("stalled")
+    let ack = dolly_core.controller.app.session.startup_acknowledgement_required("screen")
+    assert cam.is_camera_position() && cam.type_name() == "CameraPositionError"
+    assert to.is_startup_timeout() && to.type_name() == "StartupTimeout"
+    assert preload.is_preload_unavailable() && !preload.is_acknowledgement_required()
+    assert preload.type_name() == "PreloadUnavailableError"
+    assert ack.is_preload_unavailable() && ack.is_acknowledgement_required()
+    assert ack.type_name() == "StartupAcknowledgementRequired"
+}
+
+test "scene_appearance_flags packs all seven bits identically to Python" {
+    let empty = dolly_core.controller.app.session.AppearanceState {}
+    assert dolly_core.controller.app.session.scene_appearance_flags(empty) == 0
+    assert dolly_core.controller.app.session.scene_appearance_flags(dolly_core.controller.app.session.AppearanceState { glow_disabled: true }) == 1
+    assert dolly_core.controller.app.session.scene_appearance_flags(dolly_core.controller.app.session.AppearanceState { healthbars_hidden: true }) == 2
+    assert dolly_core.controller.app.session.scene_appearance_flags(dolly_core.controller.app.session.AppearanceState { near_opacity_pending: true }) == 4
+    assert dolly_core.controller.app.session.scene_appearance_flags(dolly_core.controller.app.session.AppearanceState { stage_map_events_paused: true }) == 8
+    assert dolly_core.controller.app.session.scene_appearance_flags(dolly_core.controller.app.session.AppearanceState { no_pop_in_pending: true }) == 16
+    assert dolly_core.controller.app.session.scene_appearance_flags(dolly_core.controller.app.session.AppearanceState { ae_lock_pending: true }) == 32
+    assert dolly_core.controller.app.session.scene_appearance_flags(dolly_core.controller.app.session.AppearanceState { exposure_pin_pending: true }) == 64
+    let combo = dolly_core.controller.app.session.AppearanceState { glow_disabled: true, stage_map_events_paused: true, exposure_pin_pending: true }
+    assert dolly_core.controller.app.session.scene_appearance_flags(combo) == 73
+    let all = dolly_core.controller.app.session.AppearanceState {
+        glow_disabled: true,
+        healthbars_hidden: true,
+        near_opacity_pending: true,
+        stage_map_events_paused: true,
+        no_pop_in_pending: true,
+        ae_lock_pending: true,
+        exposure_pin_pending: true,
+    }
+    assert dolly_core.controller.app.session.scene_appearance_flags(all) == 127
+}
+
+test "elapsed_text matches Python round-half-to-even formatting" {
+    let cases: [(f64, str); 13] = [
+        (0.0, "0s"),
+        (0.4, "0s"),
+        (0.5, "0s"),
+        (1.5, "2s"),
+        (2.5, "2s"),
+        (44.6, "45s"),
+        (119.4, "119s"),
+        (119.9, "120s"),
+        (120.0, "2 min"),
+        (150.0, "2 min"),
+        (180.0, "3 min"),
+        (210.0, "4 min"),
+        (900.0, "15 min"),
+    ]
+    for (sec, expected) in cases {
+        assert dolly_core.controller.app.session.elapsed_text(sec) == expected
+    }
+}
+
+test "appearance and startup text parsers handle valid and edge inputs" {
+    assert dolly_core.controller.app.session.recorded_replay_build("citadel_v6801") == .Some(6801)
+    assert dolly_core.controller.app.session.recorded_replay_build("citadel") == .None
+    assert dolly_core.controller.app.session.console_hideout_evidence("   ") == .None
+    assert dolly_core.controller.app.session.console_hideout_evidence("Waiting for first spawn") == .None
+    let named = dolly_core.controller.app.session.console_hideout_evidence("[Server] map: maps/dl_hideout.vpk")
+    assert named == .Some(dolly_core.controller.app.session.HideoutEvidence { method: "named_hideout_status", map_name: "maps/dl_hideout.vpk" })
+    assert dolly_core.controller.app.session.unlocker_confirmation_counts(
+        "Removed hidden flags from 12 concommands\nRemoved hidden flags from 34 cvars",
+    ) == .Some((12, 34))
+    assert dolly_core.controller.app.session.unlocker_confirmation_counts("Removed hidden flags from 12 concommands") == .None
+    assert dolly_core.controller.app.session.renderer_warning("dx11", "dx11") == .None
+    assert dolly_core.controller.app.session.renderer_warning("vulkan", "") is .Some(_)
+}
+
+test "game_death_message covers crash hex, steam, fatal, and post-replay details" {
+    let crash = dolly_core.controller.app.session.game_death_message(dolly_core.controller.app.session.GameDeathInfo {
+        exit_code: .Some(-1073741819),
+        context: "loading replay",
+        replay_requested: true,
+        replay_name: "demo.dem",
+        recorded_build: .Some(6801),
+        map_name: "dl_midtown",
+        game_build: .Some(6810),
+    })
+    assert crash.contains("0xC0000005")
+    assert crash.contains("recorded on game build 6801")
+    assert crash.contains("Installed game build: 6810.")
+    let steam = dolly_core.controller.app.session.game_death_message(dolly_core.controller.app.session.GameDeathInfo {
+        exit_code: .Some(1),
+        context: "waiting for the game console",
+        steam_failed: true,
+    })
+    assert steam.contains("Steam needs to be running")
+    let exit_msg = dolly_core.controller.app.session.game_exit_message(
+        "spec_goto 1 2 3\nignored",
+        "closed",
+        dolly_core.controller.app.session.GameDeathInfo { exit_code: .Some(0), context: "" },
+    )
+    assert exit_msg.contains("Dolly was running 'spec_goto 1 2 3'")
+    assert exit_msg.contains("Console reported: closed")
+}
+
+test "decide_preload_verdict distinguishes intro stall, active job extend, silence, and ceiling" {
+    let idle = dolly_core.controller.app.session.PreloadSample { coherent: true, started: false, ready: false }
+    assert dolly_core.controller.app.session.decide_preload_verdict(idle, 44.0, false, false, 0, false, false) == .Wait
+    assert dolly_core.controller.app.session.decide_preload_verdict(idle, 45.0, false, false, 0, false, false) == .IntroStall
+    let busy = dolly_core.controller.app.session.PreloadSample { coherent: true, started: true, ready: false, job_active: true, completed: .Some(2), total: .Some(10) }
+    assert dolly_core.controller.app.session.decide_preload_verdict(busy, 120.0, true, true, 0, true, false) == .Extend
+    assert dolly_core.controller.app.session.decide_preload_verdict(busy, 900.0, true, true, 0, true, false) == .Ceiling
+    let stuck = dolly_core.controller.app.session.PreloadSample { coherent: true, started: true, ready: false }
+    assert dolly_core.controller.app.session.decide_preload_verdict(stuck, 120.0, true, true, 0, true, false) == .NoProgress
+    let done = dolly_core.controller.app.session.PreloadSample { coherent: true, started: true, ready: true }
+    assert dolly_core.controller.app.session.decide_preload_verdict(done, 10.0, true, true, 3, false, false) == .Ready
+    let err = dolly_core.controller.app.session.preload_unavailable_error_for(busy, 900.0, true, false)
+    assert err.is_preload_unavailable() && err.message.contains("15 min") && err.message.contains("2 of 10")
+}

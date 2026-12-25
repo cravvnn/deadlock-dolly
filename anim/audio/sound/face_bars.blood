@@ -1,0 +1,81 @@
+namespace dolly_anim.audio
+
+/// FACE_GROUPS lists the details that move a face.
+priv const FACE_GROUPS: [dolly_anim.rig.DetailGroup; 3] = [dolly_anim.rig.DetailGroup.Face, dolly_anim.rig.DetailGroup.Expression, dolly_anim.rig.DetailGroup.Sides]
+/// ACTIVE is the level above which a face counts as moving.
+priv const ACTIVE: f64 = 0.02
+
+/// FaceBars is how much the face of a character moves along the timeline.
+@derive(Eq)
+pub struct FaceBars {
+    /// levels holds the amount from 0 to 1 at even steps.
+    pub levels: Vec<f64>,
+    /// spans holds the start and the end of each time in which the face moves, in seconds.
+    pub spans: Vec<(f64, f64)> = [],
+}
+
+/// from_timeline measures the pose keys of a character over a length of the timeline in seconds, with at least one step.
+pub fn FaceBars.from_timeline(timeline: dolly_anim.timeline.Timeline, uid: u32, duration: f64, steps: u64) -> FaceBars {
+    // Collect the keys that hold a face.
+    let count = std.num.max(1u64, steps)
+    let keys: Vec<(f64, f64)> = []
+    for key in timeline.poses {
+        if key.uid == uid && FACE_GROUPS.any({ group => key.pose.details.has(group) }) { keys.push((key.time, face_level(key.pose.details))) }
+    }
+    if keys.is_empty() || !(duration > 0.0) { return FaceBars { levels: Vec.filled(count, 0.0) } }
+    keys.sort_by_key { key => key.0 }
+
+    // Take the highest of three levels in each step.
+    let width = duration / count.to_f64()
+    let levels: Vec<f64> = []
+    for at in 0..count {
+        let start = at.to_f64()
+        let level = std.num.max(level_at(keys, start * width), level_at(keys, (start + 0.5) * width))
+        levels.push(dolly_anim.rounded(std.num.max(level, level_at(keys, std.num.min(duration, (start + 1.0) * width))), 3))
+    }
+
+    // Join the steps in which the face moves.
+    let spans: Vec<(f64, f64)> = []
+    let begun: Option<u64> = .None
+    for at in 0..count + 1 {
+        let is_active = at < count && levels[at] > ACTIVE
+        if is_active && begun is .None { begun = .Some(at) }
+        if !is_active && begun is .Some(start) {
+            spans.push((dolly_anim.rounded(start.to_f64() * width, 4), dolly_anim.rounded(std.num.min(duration, at.to_f64() * width), 4)))
+            begun = .None
+        }
+    }
+    FaceBars { levels, spans }
+}
+
+/// face_level returns the strongest detail of a face as a share of its range. Where the eyes look and which expression it is do not count.
+priv fn face_level(details: dolly_anim.rig.Details) -> f64 {
+    let best: f64 = 0.0
+    for group in FACE_GROUPS {
+        for at in 0..dolly_anim.rig.GROUP_SIZE {
+            // The strength means nothing without an expression.
+            let detail = group.detail(at)
+            if detail == .LookAt || detail == .HeadFollow || detail == .EyeYaw || detail == .EyePitch || detail == .Preset { continue }
+            if detail == .Strength && details.get(.Preset) == 0 { continue }
+            let info = dolly_anim.rig.DETAILS[detail.index()]
+            best = std.num.max(best, details.get(detail).to_f64().abs() / std.num.max(info.low.to_f64().abs(), info.high.to_f64().abs()))
+        }
+    }
+    best
+}
+
+/// level_at returns the level at a time between keys that are in order.
+priv fn level_at(keys: [(f64, f64)], time: f64) -> f64 {
+    // Before the first key and after the last one the level stays.
+    let last = keys[keys.len() - 1]
+    if time <= keys[0].0 { return keys[0].1 }
+    if time >= last.0 { return last.1 }
+
+    // Move evenly between two keys.
+    for at in 1..keys.len() {
+        let (from, to) = (keys[at - 1], keys[at])
+        if time > to.0 { continue }
+        return if to.0 - from.0 <= 1e-9 { from.1 } else { from.1 + (to.1 - from.1) * (time - from.0) / (to.0 - from.0) }
+    }
+    last.1
+}

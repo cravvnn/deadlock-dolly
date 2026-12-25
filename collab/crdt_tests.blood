@@ -1,0 +1,258 @@
+namespace dolly_collab
+
+/// stamp returns a stamp.
+priv fn stamp(ts_ms: u64, counter: u64, peer_id: u64) -> Hlc { Hlc { ts_ms, counter, peer_id } }
+
+/// write returns the operation that writes JSON text.
+priv fn write(key: str, hlc: Hlc, text: str) -> CrdtOp fails { ProtocolError } { CrdtOp.set(key, hlc, parse_json(text)?)? }
+
+/// merged returns the exported state of a new document after some operations.
+priv fn merged(ops: [CrdtOp]) -> str {
+    let doc = CollabDocument.new()
+    let _ = doc.apply_ops(ops, 0)
+    doc.export_state()
+}
+
+/// next_random advances a linear congruential generator and returns a number below a bound.
+priv fn next_random(mut state: u64, bound: u64) -> u64 {
+    state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407)
+    (state >> 33) % bound
+}
+
+/// permute calls back with every order of the operations from an index on.
+priv fn permute(mut ops: Vec<CrdtOp>, from: u64, mut seen: Set<str>) {
+    if from == ops.len() { seen.insert(merged(ops)) }
+    for index in from..ops.len() {
+        ops.swap(from, index)
+        permute(mut ops, from + 1, mut seen)
+        ops.swap(from, index)
+    }
+}
+
+test "clock: stamps order by time, counter and peer" {
+    assert stamp(1, 9, 26) < stamp(2, 0, 1)
+    assert stamp(1, 0, 26) < stamp(1, 1, 1)
+    assert stamp(1, 1, 1) < stamp(1, 1, 2)
+    assert hlc_from_json(parse_json("[5,2,1]")?)? == stamp(5, 2, 1)
+    assert hlc_from_json(parse_json("[-0,0,1]")?)? == stamp(0, 0, 1)
+    assert hlc_to_wire(stamp(5, 2, 1)) == "[5,2,1]"
+    for bad in ["[1,0]", "[-1,0,1]", "[1,0,\"p\"]", "[1,true,1]", "[1,0,1.0]", "[1,0,9007199254740992]", "{}", "null"] {
+        assert (try hlc_from_json(parse_json(bad)?)).is_err()
+    }
+}
+
+test "clock: it is monotonic and passes remote stamps" {
+    let clock = HybridClock.new(1)
+    let first = clock.tick(100)
+    let second = clock.tick(100)
+    assert first < second && second == stamp(100, 1, 1)
+    assert clock.tick(50) > second
+    clock.observe(stamp(500, 7, 2), 50)
+    assert clock.tick(50) > stamp(500, 7, 2)
+    assert clock.tick(1000) == stamp(1000, 0, 1)
+}
+
+test "clock: observing picks the counter of the newest time" {
+    let clock = HybridClock.new(1)
+    clock.observe(stamp(1000, 5, 2), 1000)
+    assert clock.last() == stamp(1000, 6, 1)
+    clock.observe(stamp(900, 50, 2), 1000)
+    assert clock.last() == stamp(1000, 7, 1)
+    clock.observe(stamp(1000, 3, 2), 1000)
+    assert clock.last() == stamp(1000, 8, 1)
+    clock.observe(stamp(2000, 5, 2), 1000)
+    assert clock.last() == stamp(2000, 6, 1)
+    clock.observe(stamp(2000, 5, 2), 3000)
+    clock.rebind(4)
+    assert clock.last() == stamp(3000, 0, 4)
+}
+
+test "op: wire operations are validated" {
+    let good = CrdtOp.from_json(parse_json("{\"key\":\"scene:1\",\"hlc\":[1,0,2],\"value\":{},\"deleted\":false}")?)?
+    assert good == write("scene:1", stamp(1, 0, 2), "{}")?
+    let bad_ops = [
+        "{\"key\":\"\",\"hlc\":[1,0,2]}", "{\"key\":5,\"hlc\":[1,0,2]}", "{\"hlc\":[1,0,2]}", "{\"key\":\"a\"}", "{\"key\":\"a\",\"hlc\":[1,0]}", "[]", "null",
+        "{\"key\":\"a\",\"hlc\":[1,0,2],\"value\":1e400}",
+    ]
+    for bad in bad_ops { assert (try CrdtOp.from_json(parse_json(bad)?)).is_err() }
+    let loose = CrdtOp.from_json(parse_json("{\"key\":\"a\",\"hlc\":[1,0,2],\"deleted\":\"yes\"}")?)?
+    assert !loose.deleted && loose.value == "null"
+    let tombstone = CrdtOp.from_json(parse_json("{\"key\":\"a\",\"hlc\":[1,0,2],\"value\":7,\"deleted\":true}")?)?
+    assert tombstone == CrdtOp.delete("a", stamp(1, 0, 2))?
+    assert (try CrdtOp.delete("", stamp(1, 0, 1))).is_err()
+}
+
+test "op: encodings match the reference text" {
+    let doc = CollabDocument.new()
+    let _ = doc.apply_ops([write("scene:2", stamp(5, 0, 1), "{\"v\":1.50,\"a\":\"é\"}")?, CrdtOp.delete("cam:k", stamp(6, 1, 2))?], 0)
+    let state = "{\"cam:k\":{\"deleted\":true,\"hlc\":[6,1,2],\"value\":null},\"scene:2\":{\"deleted\":false,\"hlc\":[5,0,1],\"value\":{\"a\":\"é\",\"v\":1.5}}}"
+    assert doc.export_state() == state
+    assert canonical_json(parse_json(state)?)? == state
+    assert doc.flat_state().to_json() == "{\"scene:2\":{\"a\":\"é\",\"v\":1.5}}"
+
+    let ops = doc.entries()
+    let first = "{\"key\":\"cam:k\",\"hlc\":[6,1,2],\"value\":null,\"deleted\":true}"
+    let second = "{\"key\":\"scene:2\",\"hlc\":[5,0,1],\"value\":{\"a\":\"é\",\"v\":1.5},\"deleted\":false}"
+    assert encode_ops_message(ops)? == "{\"t\":\"op\",\"ops\":[$first,$second]}"
+    assert ops[1].to_wire().len() == 74
+    assert encode_state_message(.Snapshot, ops)? == "{\"t\":\"snapshot\",\"state\":$state}"
+    assert encode_state_message(.Push, [])? == "{\"t\":\"snapshot_push\",\"state\":{}}"
+    assert encode_state_message(.Replace, [])? == "{\"t\":\"snapshot_push\",\"state\":{},\"replace\":true}"
+}
+
+test "op: states list their operations in key order" {
+    let state = parse_json("{\"scene:2\":{\"hlc\":[1,0,1],\"value\":2,\"deleted\":false},\"scene:1\":{\"hlc\":[1,0,1],\"value\":null,\"deleted\":true}}")?
+    let ops = state_to_ops(state)?
+    assert ops.len() == 2 && ops[0].key == "scene:1" && ops[1].key == "scene:2"
+    assert ops_to_state(ops) == canonical_json(state)?
+}
+
+test "op: chunks hold every entry within the budget" {
+    let ops: Vec<CrdtOp> = []
+    let blob = std.text.repeat("x", 1000)
+    for index in 1..101 { ops.push(write("scene:$index", stamp(index, 0, 1), "{\"blob\":\"$blob\"}")?) }
+    let all = CollabDocument.new()
+    let _ = all.apply_ops(ops, 0)
+    let chunks = chunk_ops(all.entries(), 10_000)?
+    assert chunks.len() > 5
+    let copy = CollabDocument.new()
+    for chunk in chunks {
+        let text = encode_state_message(.Snapshot, chunk)?
+        assert text.len() <= 10_100
+        let message = decode_message(text)?
+        if json_field(message, "state") is .Some(state) { let _ = copy.import_state(state, 0)? }
+    }
+    assert copy.export_state() == all.export_state()
+    assert chunk_ops([], 10_000)?.is_empty()
+    let huge = std.text.repeat("x", 20_000)
+    assert (try chunk_ops([write("scene:a", stamp(1, 0, 1), "\"$huge\"")?], 10_000)).is_err()
+}
+
+test "document: only newer operations win" {
+    let doc = CollabDocument.new()
+    let first = write("scene:a", stamp(10, 0, 1), "{\"name\":\"a\"}")?
+    assert doc.apply_op(first, 0)
+    assert !doc.apply_op(first, 0)
+    assert !doc.apply_op(write("scene:a", stamp(9, 5, 9), "{\"old\":true}")?, 0)
+    assert doc.apply_op(write("scene:a", stamp(10, 0, 2), "{\"tie\":\"p2\"}")?, 0)
+    assert doc.get("scene:a") == .Some("{\"tie\":\"p2\"}")
+}
+
+test "document: a tombstone blocks older writes and a newer write recreates the key" {
+    let doc = CollabDocument.new()
+    assert doc.apply_op(write("scene:a", stamp(1, 0, 1), "{\"v\":1}")?, 0)
+    assert doc.apply_op(CrdtOp.delete("scene:a", stamp(3, 0, 2))?, 0)
+    assert !doc.contains("scene:a") && doc.len() == 0
+    assert !doc.apply_op(write("scene:a", stamp(2, 0, 1), "{\"v\":2}")?, 0)
+    assert doc.get("scene:a").is_none() && doc.entry("scene:a").is_some()
+    assert doc.apply_op(write("scene:a", stamp(4, 0, 1), "{\"v\":3}")?, 0)
+    assert doc.get("scene:a") == .Some("{\"v\":3}")
+}
+
+test "document: equal stamps still pick one winner" {
+    let a = write("cam:k", stamp(5, 0, 1), "{\"fov\":70}")?
+    let b = write("cam:k", stamp(5, 0, 1), "{\"fov\":90}")?
+    let gone = CrdtOp.delete("cam:k", stamp(5, 0, 1))?
+    assert merged([a.clone(), b.clone()]) == merged([b.clone(), a.clone()])
+    assert merged([a.clone(), gone.clone()]) == merged([gone.clone(), a.clone()])
+    assert gone.beats(b) && b.beats(a)
+}
+
+test "document: concurrent edits go to the greater peer" {
+    let docs: Vec<CollabDocument> = []
+    let ops: Vec<CrdtOp> = []
+    for peer in 1..4 {
+        let doc = CollabDocument.with_clock(HybridClock.new(peer))
+        ops.push(doc.local_set("scene:shared", json_from_uint(peer), 1000)?)
+        assert doc.last_stamp() == .Some(stamp(1000, 1, peer))
+        docs.push(move doc)
+    }
+    for index in 0..docs.len() {
+        let _ = docs[index].apply_ops(ops, 1000)
+        assert docs[index].get("scene:shared") == .Some("3")
+    }
+}
+
+test "document: every order of a small history converges" {
+    let ops: Vec<CrdtOp> = [
+        write("scene:x", stamp(1, 0, 1), "{\"v\":\"a\"}")?, write("scene:x", stamp(1, 0, 2), "{\"v\":\"b\"}")?, CrdtOp.delete("scene:x", stamp(2, 0, 1))?,
+        write("scene:y", stamp(1, 1, 1), "1")?, write("scene:x", stamp(1, 5, 3), "{\"v\":\"c\"}")?,
+    ]
+    let seen: Set<str> = Set.new()
+    permute(mut ops, 0, mut seen)
+    assert seen.len() == 1
+}
+
+test "document: replicas converge under reordering and duplicates" (seed: u64) {
+    let random = seed
+    let keys = ["scene:a", "scene:b", "rig:r", "cam:k1", "weather:preset", "anim_meta", "stage:meta"]
+    let authors: Vec<CollabDocument> = []
+    for peer in 1..4 { authors.push(CollabDocument.with_clock(HybridClock.new(peer))) }
+
+    let ops: Vec<CrdtOp> = []
+    let now: u64 = 10_000
+    for step in 0..150 {
+        now = now + [0u64, 0, 1, 7][next_random(mut random, 4)]
+        let author = next_random(mut random, 3)
+        if !ops.is_empty() && next_random(mut random, 10) < 3 {
+            let known = ops[next_random(mut random, ops.len())].clone()
+            let _ = authors[author].apply_op(known, now)
+        }
+        let key = keys[next_random(mut random, keys.len())]
+        if next_random(mut random, 4) == 0 {
+            ops.push(authors[author].local_delete(key, now)?)
+        } else {
+            ops.push(authors[author].local_set(key, json_from_uint(step), now)?)
+        }
+    }
+    let reference = merged(ops)
+
+    for _ in 0..25 {
+        let shuffled = ops.clone()
+        for _ in 0..40 { shuffled.push(ops[next_random(mut random, ops.len())].clone()) }
+        for index in 1..shuffled.len() { shuffled.swap(index, next_random(mut random, index + 1)) }
+        assert merged(shuffled) == reference
+    }
+    for index in 0..authors.len() {
+        let _ = authors[index].apply_ops(ops, now)
+        assert authors[index].export_state() == reference
+    }
+
+    let even = CollabDocument.new()
+    let odd = CollabDocument.new()
+    for index in 0..ops.len() {
+        if index % 2 == 0 { let _ = even.apply_op(ops[index], 0) } else { let _ = odd.apply_op(ops[index], 0) }
+    }
+    let _ = even.import_state(parse_json(odd.export_state())?, 0)?
+    assert even.export_state() == reference
+}
+
+test "document: a bad state changes nothing" {
+    let doc = CollabDocument.new()
+    let _ = doc.apply_ops([write("scene:1", stamp(5, 0, 1), "{\"v\":1}")?, CrdtOp.delete("scene:2", stamp(5, 0, 1))?], 0)
+    let before = doc.export_state()
+    for bad in ["{\"scene:3\":{\"hlc\":[9,0,1],\"value\":1},\"scene:a\":{\"value\":1}}", "[]", "{\"a\":1}", "{\"__proto__\":{\"hlc\":[1,0,1],\"value\":1}}"] {
+        let state = parse_json(bad)?
+        assert (try doc.import_state(state, 0)).is_err()
+        assert (try doc.replace_state(state, 0)).is_err()
+        assert doc.export_state() == before
+    }
+    doc.replace_state(parse_json("{\"scene:3\":{\"hlc\":[1,0,2],\"value\":{\"v\":3},\"deleted\":false}}")?, 0)?
+    assert doc.flat_state().keys() == ["scene:3"]
+    assert doc.entry("scene:2").is_none()
+}
+
+test "document: a refused edit can be undone" {
+    let doc = CollabDocument.with_clock(HybridClock.new(1))
+    let first = doc.local_set("scene:1", json_from_uint(1), 10)?
+    let _ = doc.local_set("scene:1", json_from_uint(2), 11)?
+    doc.restore_entry("scene:1", .Some(first.clone()))
+    assert doc.get("scene:1") == .Some("1")
+    doc.restore_entry("scene:1", .None)
+    assert doc.entry("scene:1").is_none()
+    doc.rebind(9)
+    assert doc.local_delete("scene:1", 12)?.hlc == stamp(12, 0, 9)
+    let unclocked = CollabDocument.new()
+    assert (try unclocked.local_update(FlatState.new(), 0)) == .Err(NoClock {})
+    assert unclocked.last_stamp().is_none()
+}

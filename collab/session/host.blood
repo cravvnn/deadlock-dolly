@@ -1,0 +1,34 @@
+namespace dolly_collab
+
+/// request_as_host sends a message that the room accepts only from its host.
+priv fn CollabSession.request_as_host(mut session: CollabSession, text: str) fails { SessionError } {
+    if session.is_connected() && !session.is_online() { fail SessionError.NotConnected }
+    if !session.is_host() { fail SessionError.NotHost }
+    send_request(mut session, text)
+}
+
+/// assignable returns the role that a host may give in place of a wanted one.
+priv fn assignable(role: Role) -> Role { if role.is_assignable() { role } else { .Editor } }
+
+/// set_peer_role changes what a peer may do.
+pub fn CollabSession.set_peer_role(mut session: CollabSession, peer_id: u64, role: Role) fails { SessionError } {
+    session.request_as_host("{\"t\":\"role\",\"target_peer_id\":$peer_id,\"role\":\"${assignable(role).name()}\"}")?
+}
+
+/// set_default_role changes the role that new peers get, and that of everybody but the host if wanted.
+pub fn CollabSession.set_default_role(mut session: CollabSession, role: Role, is_for_all: bool) fails { SessionError } {
+    session.request_as_host("{\"t\":\"workshop\",\"default_role\":\"${assignable(role).name()}\",\"apply_to_existing\":$is_for_all}")?
+}
+
+/// kick removes a peer from the room.
+pub fn CollabSession.kick(mut session: CollabSession, peer_id: u64, reason: str) fails { SessionError } {
+    let clean = clamp_string(json_from_text(reason), MAX_REASON_CHARS, "")
+    session.request_as_host("{\"t\":\"kick\",\"target_peer_id\":$peer_id,\"reason\":${quoted(clean)}}")?
+}
+
+/// summon moves every camera to the host's.
+pub fn CollabSession.summon(mut session: CollabSession) fails { SessionError } {
+    if !session.is_host() { fail SessionError.NotHost }
+    if session.room.camera.is_none() { fail SessionError.NoView }
+    session.request_as_host("{\"t\":\"summon\",\"pose\":${pose_text(session.room.camera)}}")?
+}

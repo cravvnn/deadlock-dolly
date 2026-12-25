@@ -1,0 +1,157 @@
+namespace dolly_ui.pages
+
+/// ColumnSpec sets the design widths of a two-column page before scaling.
+@derive(Copy, Eq)
+pub struct ColumnSpec {
+    /// main is the preferred width of the main column in design pixels.
+    pub main: i64 = 613,
+    /// side is the preferred width of the side column in design pixels.
+    pub side: i64 = 297,
+    /// gap is the gutter between columns in design pixels.
+    pub gap: i64 = 20,
+    /// main_min is the narrowest width the main column accepts before stacking.
+    pub main_min: i64 = 613,
+    /// side_min is the narrowest width the side column accepts before stacking.
+    pub side_min: i64 = 297,
+}
+
+/// ColumnLayout holds the resolved geometry of a page after scaling to device pixels.
+@derive(Copy, Eq)
+pub struct ColumnLayout {
+    /// two_columns is true when main and side sit next to each other.
+    pub two_columns: bool,
+    /// main_width is the device-pixel width of the main column.
+    pub main_width: i64,
+    /// side_x is the left edge of the side column in device pixels, or 0 when stacked.
+    pub side_x: i64,
+    /// total_width is the right edge of the layout in device pixels.
+    pub total_width: i64,
+}
+
+/// SIDE_EXTRA_LIMIT caps the extra width the side column absorbs from wide windows.
+priv const SIDE_EXTRA_LIMIT: f64 = 160.0
+
+/// column_layout computes responsive column widths matching kit_page.column_layout.
+pub fn column_layout(spec: ColumnSpec, content: i64, scale: f64) -> ColumnLayout {
+    // Convert available device width into design pixels and compare with the full pair.
+    let c = content.to_f64() / scale
+    let need = (spec.main + spec.gap + spec.side).to_f64()
+    let is_full = c >= need - 1e-6
+
+    // Distribute surplus width (quarter to side, capped) or shrink side before main.
+    let main: f64 = spec.main.to_f64()
+    let side: f64 = spec.side.to_f64()
+    if is_full {
+        let extra = std.num.max(0.0, c - need)
+        if extra > 1.0 {
+            let side_extra = std.num.min(SIDE_EXTRA_LIMIT, extra * 0.25)
+            main = spec.main.to_f64() + (extra - side_extra)
+            side = spec.side.to_f64() + side_extra
+        }
+    } else {
+        side = std.num.max(spec.side_min.to_f64(), c - spec.gap.to_f64() - spec.main.to_f64())
+        main = std.num.min(spec.main.to_f64(), c - spec.gap.to_f64() - side)
+    }
+
+    // Keep two columns when both minimums fit, otherwise stack into one column.
+    if is_full || main >= spec.main_min.to_f64() - 1e-6 {
+        let main_px = dolly_ui.px(scale, main)
+        let side_x = dolly_ui.px(scale, main + spec.gap.to_f64())
+        let total = std.num.min(content, dolly_ui.px(scale, main + spec.gap.to_f64() + side))
+        return ColumnLayout { two_columns: true, main_width: main_px, side_x, total_width: total }
+    }
+    let one = std.num.min(content, dolly_ui.px(scale, spec.main.to_f64()))
+    ColumnLayout { two_columns: false, main_width: one, side_x: 0, total_width: one }
+}
+
+/// is_blank reports whether text is empty once leading and trailing spaces are removed.
+pub fn is_blank(text: str) -> bool { std.text.trim(text) == "" }
+
+/// trim_lower trims whitespace and folds ASCII letters to lowercase.
+pub fn trim_lower(text: str) -> str { std.text.lower(std.text.trim(text)) }
+
+/// path_basename returns the final path component across both slash and backslash separators.
+pub fn path_basename(path: str) -> str {
+    // Strip trailing separators first so directory paths still return their folder name.
+    let trimmed = std.text.trim(path)
+    let end = trimmed.len()
+    while end > 0 {
+        let ch = trimmed.byte(end - 1)
+        if ch == '/' || ch == '\\' { end -= 1 } else { break }
+    }
+    if end == 0 { return "" }
+
+    // Scan backward to the last separator.
+    let start = end
+    while start > 0 {
+        let ch = trimmed.byte(start - 1)
+        if ch == '/' || ch == '\\' { break }
+        start -= 1
+    }
+    trimmed[start..end].clone()
+}
+
+/// path_has_extension reports whether path ends with ext, ignoring ASCII case.
+pub fn path_has_extension(path: str, ext: str) -> bool {
+    let base = std.text.lower(path_basename(path))
+    let suffix = std.text.lower(ext)
+    base.len() > suffix.len() && base.ends_with(suffix)
+}
+
+/// path_has_control reports whether path contains NUL, CR, or LF bytes.
+pub fn path_has_control(path: str) -> bool {
+    for at in 0..path.len() {
+        let ch = path.byte(at)
+        if ch == 0 || ch == '\r' || ch == '\n' { return true }
+    }
+    false
+}
+
+/// path_parent returns the parent directory portion of path, or empty when no separator exists.
+pub fn path_parent(path: str) -> str {
+    let end = path.len()
+    while end > 0 {
+        let ch = path.byte(end - 1)
+        if ch == '/' || ch == '\\' { return path[0..end - 1].clone() }
+        end -= 1
+    }
+    ""
+}
+
+/// format_bytes renders a byte count using compact binary units matching desktop file tables.
+pub fn format_bytes(bytes: u64) -> str {
+    // Format using binary KiB/MiB/GiB steps matching desktop tables.
+    if bytes < 1024 { return "$bytes B" }
+    let kib = bytes.to_f64() / 1024.0
+    if kib < 1024.0 { return "${std.text.fmt_f64_fixed_ties_even(kib, 1)} KB" }
+    let mib = kib / 1024.0
+    if mib < 1024.0 { return "${std.text.fmt_f64_fixed_ties_even(mib, 1)} MB" }
+    let gib = mib / 1024.0
+    "${std.text.fmt_f64_fixed_ties_even(gib, 2)} GB"
+}
+
+/// format_duration_clock renders seconds as "12.3 s" under 100 s or "M:SS" at or above 100 s.
+pub fn format_duration_clock(seconds: f64) -> str {
+    // Show tenths under 100 s and M:SS at or above 100 s.
+    if !seconds.is_finite() || seconds < 0.0 { return "0.0 s" }
+    if seconds < 100.0 { return "${std.text.fmt_f64_fixed_ties_even(seconds, 1)} s" }
+    let whole = std.f64.round_ties_even(seconds).to_i64()
+    let mins = whole / 60
+    let secs = whole % 60
+    let pad = if secs < 10 { "0" } else { "" }
+    "$mins:$pad$secs"
+}
+
+/// clamp_step snaps value to the nearest multiple of step and clamps within [low, high].
+pub fn clamp_step(value: f64, low: f64, high: f64, step: f64) -> f64 {
+    let clamped = std.num.clamp(value, low, high)
+    if step <= 0.0 { return clamped }
+    let snapped = std.f64.round_ties_even(clamped / step) * step
+    std.num.clamp(snapped, low, high)
+}
+
+/// ln_value computes the natural logarithm of a positive finite number via base-2 log.
+pub fn ln_value(value: f64) -> f64 { value.log2() * 0.6931471805599453 }
+
+/// exp_value computes e raised to x via base-2 power.
+pub fn exp_value(value: f64) -> f64 { 2.0f64.pow(value * 1.4426950408889634) }

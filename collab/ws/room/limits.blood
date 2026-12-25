@@ -1,0 +1,65 @@
+namespace dolly_collab
+
+/// SHOW_INTERVAL_S is the shortest time between two presence messages of one peer.
+priv const SHOW_INTERVAL_S: f64 = 1.0 / 30.0
+
+/// RoomLimits holds the numbers that keep one peer from using up a room.
+@derive(Eq, Show)
+pub struct RoomLimits {
+    /// max_peers is the number of peers in the room.
+    pub max_peers: u64 = MAX_PEERS,
+    /// max_keys is the number of keys that the room stores, tombstones included.
+    pub max_keys: u64 = MAX_STATE_KEYS,
+    /// max_bytes is the largest encoded state.
+    pub max_bytes: u64 = MAX_STATE_BYTES,
+    /// lock_ttl_ms is the lifetime of a lock that nobody renews.
+    pub lock_ttl_ms: u64 = LOCK_TTL_MS,
+    /// presence_interval_s is the shortest time between two presence messages of one peer.
+    pub presence_interval_s: f64 = SHOW_INTERVAL_S,
+    /// hello_timeout_s is how long a connection may take to say hello.
+    pub hello_timeout_s: f64 = 60.0,
+    /// idle_cleanup_s is how long an empty room keeps its state for its host.
+    pub idle_cleanup_s: f64 = 1800.0,
+    /// burst is the number of messages that a peer may send at once.
+    pub burst: f64 = 240.0,
+    /// refill_per_s is the sustained number of messages that a peer may send each second.
+    pub refill_per_s: f64 = RATE_REFILL_PER_SEC,
+    /// max_dropped is the number of dropped messages in a row after which the room disconnects a peer.
+    pub max_dropped: u64 = RATE_MAX_DROPPED,
+}
+
+/// RateBucket holds the messages that a peer may still send.
+@derive(Copy, Eq, Show)
+priv struct RateBucket {
+    /// tokens is the number of messages.
+    tokens: f64,
+    /// at is when the bucket was last filled.
+    at: f64,
+    /// dropped counts the messages in a row that found it empty.
+    dropped: u64 = 0,
+}
+
+/// take_token pays for one message. When the bucket is empty it counts the message as dropped.
+priv fn take_token(mut bucket: RateBucket, limits: RoomLimits, seconds: f64) {
+    // Time fills the bucket.
+    bucket.tokens = std.num.min(limits.burst, bucket.tokens + (seconds - bucket.at) * limits.refill_per_s)
+    bucket.at = seconds
+    if bucket.tokens < 1.0 {
+        bucket.dropped = bucket.dropped + 1
+        return
+    }
+
+    // A message that gets through ends the row.
+    bucket.tokens = bucket.tokens - 1.0
+    bucket.dropped = 0
+}
+
+/// is_sendable reports whether an operation fits into a message by itself.
+/// A room that stored a larger one could not show its state to anybody who joins.
+priv fn is_sendable(op: CrdtOp) -> bool { op.to_wire().len() + 3 <= STATE_CHUNK_BYTES }
+
+/// stored_bytes returns what an operation adds to the size of a state: its key and its entry as compact JSON.
+priv fn stored_bytes(op: CrdtOp) -> u64 {
+    let deleted: u64 = if op.deleted { 4 } else { 5 }
+    op.key.len() + "{\"hlc\":,\"value\":,\"deleted\":}".len() + hlc_to_wire(op.hlc).len() + op.value.len() + deleted
+}

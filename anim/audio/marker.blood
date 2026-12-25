@@ -1,0 +1,47 @@
+namespace dolly_anim.audio
+
+/// MAX_MARKERS is the most markers of a track.
+pub const MAX_MARKERS: u64 = 64
+/// MAX_LABEL is the most characters of a marker's label. The rest is cut off.
+priv const MAX_LABEL: u64 = 32
+/// SAME_MARKER is the time in seconds below which two markers are one.
+priv const SAME_MARKER: f64 = 0.05
+/// MARKER_TIME is the range of a marker's time in seconds. It holds every time that a sound of the track can have.
+pub const MARKER_TIME: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 4200.0 }
+
+/// Marker is a named point on the timeline. It stays there when the audio file moves.
+@derive(Eq)
+pub struct Marker {
+    /// time is the time of the timeline in seconds.
+    pub time: f64,
+    /// label is the name.
+    pub label: str = "",
+}
+
+/// checked_label returns a label without control characters and white space at its ends, and short enough.
+priv fn checked_label(label: str) -> str {
+    let out = ""
+    for char in label.chars() {
+        if char >= ' ' { std.text.push_char(mut out, char) }
+    }
+    trimmed(first_chars(trimmed(out), MAX_LABEL))
+}
+
+/// checked_markers returns the markers in order of time. Of markers at almost the same time, the last one stays.
+priv fn checked_markers(markers: [Marker]) -> Vec<Marker> fails { AudioError } {
+    // Check each marker.
+    let ready: Vec<Marker> = []
+    for at in 0..markers.len() {
+        let marker = markers[at]
+        ready.push(Marker { time: fitted(marker.time, MARKER_TIME, 4, "Audio marker $at time")?, label: checked_label(marker.label) })
+    }
+    ready.sort_by_key { marker => marker.time }
+
+    // Merge those that are too close.
+    let out: Vec<Marker> = []
+    for marker in ready {
+        if !out.is_empty() && marker.time - out[out.len() - 1].time < SAME_MARKER { out[out.len() - 1] = marker.clone() } else { out.push(marker.clone()) }
+    }
+    out.truncate(MAX_MARKERS)
+    out
+}

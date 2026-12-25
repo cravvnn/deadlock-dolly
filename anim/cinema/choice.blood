@@ -1,0 +1,131 @@
+namespace dolly_anim.cinema
+
+/// ANCHORS lists the anchors in wire order. Append only.
+pub const ANCHORS: [Anchor; 4] = [Anchor.Origin, Anchor.Pelvis, Anchor.Chest, Anchor.Head]
+/// SHAKE_PRESETS lists the shake presets in wire order. Append only.
+pub const SHAKE_PRESETS: [ShakePreset; 5] = [ShakePreset.Off, ShakePreset.Handheld, ShakePreset.Breath, ShakePreset.Walk, ShakePreset.Impact]
+
+/// Anchor is the part of a target that the camera aims at.
+@derive(Copy, Eq)
+pub enum Anchor {
+    /// Origin is the target's own position.
+    Origin,
+    /// Pelvis is hip height.
+    Pelvis,
+    /// Chest is chest height.
+    Chest,
+    /// Head is head height.
+    Head,
+}
+
+/// name returns the saved name.
+pub fn Anchor.name(anchor: Anchor) -> str {
+    match anchor {
+        .Origin => "origin",
+        .Pelvis => "pelvis",
+        .Chest => "chest",
+        .Head => "head",
+    }
+}
+
+/// label returns the name shown to the user.
+pub fn Anchor.label(anchor: Anchor) -> str {
+    match anchor {
+        .Origin => "Origin",
+        .Pelvis => "Pelvis",
+        .Chest => "Chest",
+        .Head => "Head",
+    }
+}
+
+/// height returns how far above the origin the anchor is on a character of scale 1.
+pub fn Anchor.height(anchor: Anchor) -> f64 {
+    match anchor {
+        .Origin => 0.0,
+        .Pelvis => 36.0,
+        .Chest => 52.0,
+        .Head => 66.0,
+    }
+}
+
+/// index returns the wire number.
+pub fn Anchor.index(anchor: Anchor) -> u32 {
+    match anchor {
+        .Origin => 0,
+        .Pelvis => 1,
+        .Chest => 2,
+        .Head => 3,
+    }
+}
+
+/// from_name returns the anchor with a saved name.
+pub fn Anchor.from_name(name: str) -> Option<Anchor> {
+    for anchor in ANCHORS {
+        if anchor.name() == name { return .Some(anchor) }
+    }
+    .None
+}
+
+/// from_index returns the anchor with a wire number.
+pub fn Anchor.from_index(index: u32) -> Option<Anchor> { if index.to_u64() < ANCHORS.len() { .Some(ANCHORS[index.to_u64()]) } else { .None } }
+
+/// ShakePreset is the character of the camera shake.
+@derive(Copy, Eq)
+pub enum ShakePreset {
+    /// Off keeps the camera still.
+    Off,
+    /// Handheld drifts like a held camera.
+    Handheld,
+    /// Breath rises and falls slowly.
+    Breath,
+    /// Walk bobs and sways with footsteps.
+    Walk,
+    /// Impact rattles quickly.
+    Impact,
+}
+
+/// name returns the saved name.
+pub fn ShakePreset.name(preset: ShakePreset) -> str {
+    match preset {
+        .Off => "off",
+        .Handheld => "handheld",
+        .Breath => "breath",
+        .Walk => "walk",
+        .Impact => "impact",
+    }
+}
+
+/// label returns the name shown to the user.
+pub fn ShakePreset.label(preset: ShakePreset) -> str {
+    match preset {
+        .Off => "Off",
+        .Handheld => "Handheld",
+        .Breath => "Breath",
+        .Walk => "Walk",
+        .Impact => "Impact",
+    }
+}
+
+/// index returns the wire number.
+pub fn ShakePreset.index(preset: ShakePreset) -> u32 {
+    match preset {
+        .Off => 0,
+        .Handheld => 1,
+        .Breath => 2,
+        .Walk => 3,
+        .Impact => 4,
+    }
+}
+
+/// from_name returns the preset with a saved name.
+pub fn ShakePreset.from_name(name: str) -> Option<ShakePreset> {
+    for preset in SHAKE_PRESETS {
+        if preset.name() == name { return .Some(preset) }
+    }
+    .None
+}
+
+/// from_index returns the preset with a wire number.
+pub fn ShakePreset.from_index(index: u32) -> Option<ShakePreset> {
+    if index.to_u64() < SHAKE_PRESETS.len() { .Some(SHAKE_PRESETS[index.to_u64()]) } else { .None }
+}

@@ -1,0 +1,393 @@
+namespace dolly_bridge
+
+/// EFFECT_COUNT is the number of events about effects on the timeline.
+priv const EFFECT_COUNT: u64 = 132
+
+/// PYTHON_EFFECT_EVENTS is a recording of events about effects on the timeline.
+/// It starts with the shots that the events share. Each event holds the action, the value, the pose, the host, the steps and the message.
+priv const PYTHON_EFFECT_EVENTS: str = r##"{"scenes":[[[1,"Bebop","character",1,0,0,10,20,30,0,0,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2
+,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Bebop","character",1,0,0,5,5,5,0,45,0,
+"models/heroes_staging/bebop/bebop.vmdl_c"],[4,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,0,0,
+"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Spot light",
+"light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,90,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,
+0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,
+90,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Bebop",
+"character",1,0,0,5,5,5,0,45,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[4,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0
+,0,10,20,30,0,-37.5,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,
+"models/props_street/citi_crate_01.vmdl_c"],[3,"Bebop","character",1,0,0,5,5,5,0,45,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[4,"Spot light",
+"light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,-37.5,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop"
+,1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Spot light","light",1,0,0,1,2,30,0,0,0,""]]],"timelines":[[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1,1,1],[2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,300,0,0,[[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,300,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/idle.vnmclip_c"],[1,
+"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[],
+[],[]],[0,15,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/idle.vnmclip_c"],[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1,1],[1,2,2,1],[]],[0,15,0,0,[[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,
+"models/heroes/clips/idle.vnmclip_c"]],[],[],[]]],"cameras":[[1,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0],[0,3.5,2,0]]],[0,[[0,"Cam A"]],[]],[0,[[0,"Cam A"
+],[1,"Cam B"]],[[1,2,1,0],[0,3.5,2,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0]]]],"audios":[],"cases":[[["scene_anim_fx_edit",0,[1,0,0,0,0,0,0],{
+"items":0,"timeline":[0],"cameras":[0],"audio":[-1],"selected":2,"images":false,"clock":100,"changed":false,"cues":[]},[],
+"Choose an effect on the timeline first"],["scene_anim_fx_edit",0,[7,0,2,0,0,0.5,0],{"items":0,"timeline":[0],"cameras":[0],"audio":[-1],"selected":2,
+"clock":100.25,"position":1.75,"changed":false,"cues":[]},[],"The effect edit is invalid"],["scene_anim_fx_edit",0,[4,0,0,0,0,0,0],{"items":0,
+"timeline":[0],"cameras":[0],"audio":[-1],"selected":2,"clock":100.5,"changed":false,"cues":[],"clipfx":["Clips Hero Walk Fast",[]]},[["message",[
+"No stock FX events in this clip."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[4,5,0,0,0,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio"
+:[-1],"selected":2,"clock":102,"position":1.75,"changed":false,"cues":[]},[],"Choose a clip strip first"],["scene_anim_fx_edit",0.5,[4,0,0,0,0,0,0],{
+"items":0,"timeline":[0],"cameras":[0],"audio":[-1],"selected":2,"clock":102.25,"changed":false,"cues":[]},[],"The effect edit is invalid"],[
+"scene_anim_fx_edit",0,[1,0,0,0,0,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio":[-1],"selected":2,"clock":103.75,"changed":false,"cues":[]},[],
+"Choose an effect on the timeline first"],["scene_anim_fx_edit",0,[5,99,1.5,6,0.25,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio":[-1],
+"selected":2,"images":false,"clock":106.75,"position":1.75,"changed":false,"cues":[]},[],"The effect's target is not in the scene"],[
+"scene_anim_fx_edit",0,[0,300,0.05,0,0,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio":[-1],"selected":2,"images":false,"busy":true,"clock"
+:108.25,"changed":false,"cues":[]},[],"not handled"]],[["scene_anim_fx_edit",0,[7,0,0,1,3,4,0],{"items":1,"timeline":[1],"cameras":[1],"audio":[-1],
+"selected":1,"images":false,"clock":109.75,"cues":[[1,"Bebop muzzle flash",2,0]]},[["timeline",["cue_link","origin"],[0,0,1,3]],["record",["scene","-"
+],[]],["message",["Bebop muzzle flash CP0 updated."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[0,300,0.1,0,0,0,0],{"items":1,"timeline":[1,
+2],"cameras":[1],"audio":[-1],"selected":1,"clock":111.25,"position":1.75,"cues":[[1,"Bebop muzzle flash",2,0]]},[["timeline",["cue_move"],[0,300,
+0.1]],["record",["scene","-"],[]],["message",["Bebop muzzle flash plays 300.00 s to 300.10 s."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[4,
+5,0,0,0,0,0],{"items":1,"timeline":[2],"cameras":[1],"audio":[-1],"selected":1,"clock":114.25,"changed":false,"cues":[[1,"Bebop muzzle flash",2,0]]},
+[],"Choose a clip strip first"],["scene_anim_fx_edit",0,[5,2,0,7,0.25,0,0],{"items":1,"timeline":[2],"cameras":[1],"audio":[-1],"selected":1,"clock"
+:117.25,"position":1.75,"changed":false,"cues":[[1,"Bebop muzzle flash",2,0]]},[],"A muzzle flash rides a character"],["scene_anim_fx_edit",0,[1,0,0,0
+,0,0,0],{"items":1,"timeline":[2],"cameras":[1],"audio":[-1],"selected":1,"clock":120.25,"position":1.75,"cues":[[1,"Bebop muzzle flash",2,0]]},[[
+"timeline",["cue_remove"],[0]],["record",["scene","-"],[]],["message",["Removed Bebop muzzle flash from the timeline."],[]],["publish",[],[]]],""],[
+"scene_anim_fx_edit",0,[7,3,2,0,0,0,0],{"items":1,"timeline":[2],"cameras":[1],"audio":[-1],"selected":1,"clock":121.75,"changed":false,"cues":[]},[],
+"Choose an effect on the timeline first"],["scene_anim_fx_edit",0,[4,0,0,0,0,0,0],{"items":1,"timeline":[2],"cameras":[1],"audio":[-1],"selected":1,
+"clock":122,"cues":[],"clipfx":["Clips Idle",[["particles/world/steam_vent.vpcf","Steam Vent",0,1,"muzzle_l",1.76,0.5],[
+"particles/weapon/bebop_muzzle_flash.vpcf","Bebop Muzzle Flash",1,1,"muzzle_l",2.05,1]]]},[["timeline",["cues","particles/world/steam_vent.vpcf",
+"Steam Vent","muzzle_l","particles/weapon/bebop_muzzle_flash.vpcf","Bebop Muzzle Flash","muzzle_l"],[1,1.76,0.5,1,2.05,1]],["record",["scene","-"],[]]
+,["message",["Added 2 FX cues from Clips Idle."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[4,1,0,0,0,0,0],{"items":1,"timeline":[2],
+"cameras":[1],"audio":[-1],"selected":1,"clock":122.25,"position":1.75,"cues":[[1,"Steam Vent",1,0],[2,"Bebop Muzzle Flash",1,0]],"clipfx":[
+"Clips Hero Walk Fast",[["particles/world/steam_vent.vpcf","Steam Vent",0,1,"origin",1.76,1]]]},[["timeline",["cues","particles/world/steam_vent.vpcf"
+,"Steam Vent","origin"],[1,1.76,1]],["record",["scene","-"],[]],["message",["Added 1 FX cue from Clips Hero Walk Fast."],[]],["publish",[],[]]],""]],
+[["scene_anim_fx_edit",0,[6,3,0.5,0,1,2,1],{"items":2,"timeline":[1],"cameras":[1],"audio":[-1],"clock":123.75,"cues":[[1,"Orb",1,0]]},[["timeline",[
+"cue_point"],[0,3,0.5,0,1,2,1]],["record",["scene","-"],[]],["message",["Orb CP3 key set at 0.50 s."],[]],["publish",[],[]]],""],["scene_anim_fx_edit"
+,0,[6,1,0.5,5,1,2,1],{"items":2,"timeline":[1],"cameras":[1],"audio":[-1],"clock":124,"cues":[[1,"Orb",1,0]]},[["timeline",["cue_point"],[0,1,0.5,5,1,
+2,1]],["record",["scene","-"],[]],["message",["Orb CP1 key set at 0.50 s."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[7,3,0,0,1,3,0],{
+"items":2,"timeline":[1],"cameras":[1],"audio":[-1],"clock":124.25,"cues":[[1,"Orb",1,0]]},[["timeline",["cue_link","head"],[0,3,0,1]],["record",[
+"scene","-"],[]],["message",["Orb CP3 updated."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",1,[7,0,2,0,0,0,0],{"items":2,"timeline":[1],
+"cameras":[1],"audio":[-1],"clock":127.25,"position":1.75,"changed":false,"cues":[[1,"Orb",1,0]],"path":true},[],
+"Choose an effect on the timeline first"],["scene_anim_fx_edit",0,[6,0,1.25,0,1,2,0],{"items":2,"timeline":[1],"cameras":[1],"audio":[-1],"clock"
+:127.5,"cues":[[1,"Orb",1,0]]},[["timeline",["cue_point"],[0,0,1.25,0,1,2,0]],["record",["scene","-"],[]],["message",["Orb CP0 key set at 1.25 s."],
+[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[3,5,1,2,0,0,"nan"],{"items":2,"timeline":[1],"cameras":[1],"audio":[-1],"images":false,"clock"
+:127.75,"changed":false,"cues":[[1,"Orb",1,0]]},[],"Scene sandbox value is invalid"],["scene_anim_fx_edit",0,[5,99,1.5,7,0.25,0,0],{"items":2,
+"timeline":[1],"cameras":[1],"audio":[-1],"clock":130.75,"changed":false,"cues":[[1,"Orb",1,0]]},[],"The effect's target is not in the scene"],[
+"scene_anim_fx_edit",0,[2,999,6,0.5,1000000000,0,0],{"items":2,"timeline":[1],"cameras":[1],"audio":[-1],"clock":131,"changed":false,"cues":[[1,"Orb",
+1,0]]},[],"The effect edit is invalid"]],[["scene_anim_fx_edit",2,[0,300,0.05,0,0,0,0],{"items":2,"timeline":[3],"cameras":[1],"audio":[-1],"selected"
+:1,"images":false,"clock":134,"position":1.75,"changed":false,"cues":[[1,"Bebop muzzle flash",2,0],[2,"Steam vent",0,0],[3,"Steam vent",3,0]]},[],
+"The effect edit is invalid"],["scene_anim_fx_edit",2,[7,1,0,1,1,3,0],{"items":2,"timeline":[3],"cameras":[1],"audio":[-1],"selected":1,"clock":134.25
+,"cues":[[1,"Bebop muzzle flash",2,0],[2,"Steam vent",0,0],[3,"Steam vent",3,0]]},[["timeline",["cue_link","head"],[2,1,1,1]],["record",["scene","-"],
+[]],["message",["Steam vent CP1 updated."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[5,3,1.5,7,1,0,0],{"items":2,"timeline":[3],"cameras"
+:[1],"audio":[-1],"selected":1,"clock":137.25,"position":1.75,"changed":false,"cues":[[1,"Bebop muzzle flash",2,0],[2,"Steam vent",0,0],[3,
+"Steam vent",3,0]]},[],"A muzzle flash rides a character"],["scene_anim_fx_edit",0,[5,99,0,7,0.25,0,0],{"items":2,"timeline":[3],"cameras":[1],"audio"
+:[-1],"selected":1,"clock":137.5,"changed":false,"cues":[[1,"Bebop muzzle flash",2,0],[2,"Steam vent",0,0],[3,"Steam vent",3,0]]},[],
+"The effect's target is not in the scene"],["scene_anim_fx_edit",1,[0,0,1,0,0,0,0],{"items":2,"timeline":[3],"cameras":[1],"audio":[-1],"selected":1,
+"clock":140.5,"cues":[[1,"Bebop muzzle flash",2,0],[2,"Steam vent",0,0],[3,"Steam vent",3,0]]},[["timeline",["cue_move"],[1,0,1]],["record",["scene",
+"-"],[]],["message",["Steam vent plays 0.00 s to 1.00 s."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[0,300,2.5,0,0,0,0],{"items":2,
+"timeline":[3,4],"cameras":[1],"audio":[-1],"selected":1,"images":false,"clock":140.75,"position":1.75,"cues":[[1,"Bebop muzzle flash",2,0],[2,
+"Steam vent",0,0],[3,"Steam vent",3,0]]},[["timeline",["cue_move"],[0,300,2.5]],["record",["scene","-"],[]],["message",[
+"Bebop muzzle flash plays 300.00 s to 302.50 s."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",2,[7,0,0,0,3,4,0],{"items":2,"timeline":[4],
+"cameras":[1],"audio":[-1],"selected":1,"clock":142.25,"cues":[[1,"Bebop muzzle flash",2,0],[2,"Steam vent",0,0],[3,"Steam vent",3,0]]},[["timeline",[
+"cue_link","origin"],[2,0,0,3]],["record",["scene","-"],[]],["message",["Steam vent CP0 updated."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,
+[2,0,3,10,0,0,0],{"items":2,"timeline":[4],"cameras":[1],"audio":[-1],"selected":1,"clock":143.75,"position":1.75,"cues":[[1,"Bebop muzzle flash",2,0]
+,[2,"Steam vent",0,0],[3,"Steam vent",3,0]]},[["timeline",["cue_target","origin","world"],[0,0,10,0,0]],["record",["scene","-"],[]],["message",[
+"Bebop muzzle flash stays in the world."],[]],["publish",[],[]]],""]],[["scene_anim_fx_edit",0,[5,1,0,7,0.25,0,0],{"items":1,"timeline":[5],"cameras"
+:[1],"audio":[-1],"images":false,"clock":146.75,"position":1.75,"cues":[[1,"Steam vent",3,0],[2,"Bebop muzzle flash",3,0],[3,"Bebop muzzle flash",3,
+0]],"flash":["particles/weapon_fx/bebop/bebop_muzzle_flash.vpcf","Bebop Muzzle Flash"]},[["timeline",["cues",
+"particles/weapon_fx/bebop/bebop_muzzle_flash.vpcf","Bebop Muzzle Flash","muzzle_l"],[1,0,0.25]],["record",["scene","queue:1"],[]],["message",[
+"Added a muzzle flash on Bebop at 0.00 s."],[]],["publish",[],[]]],"",["queue:1"]],["scene_anim_fx_edit",3,[2,1,3,0.5,0,0,0],{"items":1,"timeline":[5]
+,"cameras":[1],"audio":[-1],"images":false,"busy":true,"clock":148.25,"position":1.75,"changed":false,"cues":[[1,"Steam vent",3,0],[2,
+"Bebop muzzle flash",3,0],[3,"Bebop muzzle flash",3,0],[4,"Bebop Muzzle Flash",1,0]]},[],"not handled"],["scene_anim_fx_edit",0,[7,3,1,0,0,0,0],{
+"items":1,"timeline":[5],"cameras":[1],"audio":[-1],"clock":149.75,"changed":false,"cues":[[1,"Steam vent",3,0],[2,"Bebop muzzle flash",3,0],[3,
+"Bebop muzzle flash",3,0],[4,"Bebop Muzzle Flash",1,0]]},[["timeline",["cue_unkey"],[0,3,0]]],""],["scene_anim_fx_edit",2,[6,0,1.25,0,1,2,1],{"items"
+:1,"timeline":[5],"cameras":[1],"audio":[-1],"clock":152.75,"cues":[[1,"Steam vent",3,0],[2,"Bebop muzzle flash",3,0],[3,"Bebop muzzle flash",3,0],[4,
+"Bebop Muzzle Flash",1,0]]},[["timeline",["cue_point"],[2,0,1.25,0,1,2,1]],["record",["scene","queue:1"],[]],["message",[
+"Bebop muzzle flash CP0 key set at 1.25 s."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[3,5,1,1500,1,0,0],{"items":1,"timeline":[5],"cameras"
+:[1],"audio":[-1],"clock":153,"cues":[[1,"Steam vent",3,0],[2,"Bebop muzzle flash",3,0],[3,"Bebop muzzle flash",3,0],[4,"Bebop Muzzle Flash",1,0]]},[[
+"timeline",["cue_turn"],[0,5,1,1500]],["record",["scene","queue:1"],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[5,3,0,6,1,0,0],{"items":1,
+"timeline":[5],"cameras":[1],"audio":[-1],"clock":154.5,"changed":false,"cues":[[1,"Steam vent",3,0],[2,"Bebop muzzle flash",3,0],[3,
+"Bebop muzzle flash",3,0],[4,"Bebop Muzzle Flash",1,0]]},[],"A muzzle flash rides a character"],["scene_anim_fx_edit",1,[2,2,0,10,64,0,0],{"items":1,
+"timeline":[5],"cameras":[1],"audio":[-1],"clock":156,"cues":[[1,"Steam vent",3,0],[2,"Bebop muzzle flash",3,0],[3,"Bebop muzzle flash",3,0],[4,
+"Bebop Muzzle Flash",1,0]]},[["timeline",["cue_target","origin","anchor"],[1,2,10,64,0]],["record",["scene","queue:1"],[]],["message",[
+"Bebop muzzle flash rides Citi Crate 01."],[]],["publish",[],[]]],""]],[["scene_anim_fx_edit",1,[2,1,6,1,0,0,0],{"items":2,"timeline":[6],"cameras"
+:[1],"audio":[-1],"selected":1,"clock":160.5,"changed":false,"cues":[[1,"Orb",3,0],[2,"Bebop muzzle flash",1,0],[3,"Bebop muzzle flash",1,0]]},[[
+"timeline",["cue_target","muzzle","keep"],[1,1,1,0,0]]],"",["queue:1"]],["scene_anim_fx_edit",1,[7,1,0,1,99,1,0],{"items":2,"timeline":[6],"cameras"
+:[1],"audio":[-1],"selected":1,"clock":162,"changed":false,"cues":[[1,"Orb",3,0],[2,"Bebop muzzle flash",1,0],[3,"Bebop muzzle flash",1,0]]},[],
+"The effect's target is not in the scene"]],[["scene_anim_fx_edit",1,[0,2.345,0.05,0,0,0,0],{"items":3,"timeline":[7],"cameras":[1],"audio":[-1],
+"selected":2,"clock":166.25,"changed":false,"cues":[[1,"Orb",0,0],[2,"Steam vent",2,0],[3,"Bebop muzzle flash",1,0]]},[],"The effect edit is invalid"]
+,["scene_anim_fx_edit",1,[2,2,0,10,0,0,0],{"items":3,"timeline":[7],"cameras":[1],"audio":[-1],"selected":2,"clock":167.75,"cues":[[1,"Orb",0,0],[2,
+"Steam vent",2,0],[3,"Bebop muzzle flash",1,0]]},[["timeline",["cue_target","origin","keep"],[1,2,10,0,0]],["record",["scene","fx:2:tune"],[]],[
+"publish",[],[]]],""],["scene_anim_fx_edit",0,[5,1,0,6,1,0,0],{"items":3,"timeline":[7],"cameras":[1],"audio":[-1],"selected":2,"images":false,"clock"
+:170.75,"cues":[[1,"Orb",0,0],[2,"Steam vent",2,0],[3,"Bebop muzzle flash",1,0]],"flash":["particles/weapon_fx/bebop/bebop_muzzle_flash.vpcf",
+"Bebop Muzzle Flash"]},[["timeline",["cues","particles/weapon_fx/bebop/bebop_muzzle_flash.vpcf","Bebop Muzzle Flash","muzzle"],[1,0,1]],["record",[
+"scene","-"],[]],["message",["Added a muzzle flash on Bebop at 0.00 s."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",3,[7,0,0,1,0,0,0],{"items":3
+,"timeline":[7],"cameras":[1],"audio":[-1],"selected":2,"clock":171,"changed":false,"cues":[[1,"Orb",0,0],[2,"Steam vent",2,0],[3,"Bebop muzzle flash"
+,1,0],[4,"Bebop Muzzle Flash",1,0]]},[["timeline",["cue_link","origin"],[3,0,1,0]]],""],["scene_anim_fx_edit",2,[2,1,6,10,0,0,0.5],{"items":3,
+"timeline":[7],"cameras":[1],"audio":[-1],"selected":2,"busy":true,"clock":171.25,"changed":false,"cues":[[1,"Orb",0,0],[2,"Steam vent",2,0],[3,
+"Bebop muzzle flash",1,0],[4,"Bebop Muzzle Flash",1,0]]},[],"not handled"],["scene_anim_fx_edit",3,[0,2.345,0.1,0,0,0,0],{"items":3,"timeline":[7],
+"cameras":[1],"audio":[-1],"selected":2,"images":false,"clock":172.75,"position":1.75,"cues":[[1,"Orb",0,0],[2,"Steam vent",2,0],[3,
+"Bebop muzzle flash",1,0],[4,"Bebop Muzzle Flash",1,0]]},[["timeline",["cue_move"],[3,2.345,0.1]],["record",["scene","-"],[]],["message",[
+"Bebop Muzzle Flash plays 2.35 s to 2.45 s."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",3,[6,0,0,5,1,2,1],{"items":3,"timeline":[7],"cameras"
+:[1],"audio":[-1],"selected":2,"clock":173,"cues":[[1,"Orb",0,0],[2,"Steam vent",2,0],[3,"Bebop muzzle flash",1,0],[4,"Bebop Muzzle Flash",1,0]]},[[
+"timeline",["cue_point"],[3,0,0,5,1,2,1]],["record",["scene","-"],[]],["message",["Bebop Muzzle Flash CP0 key set at 0.00 s."],[]],["publish",[],[]]],
+""],["scene_anim_fx_edit",3,[3,5,1,2,0,0,0],{"items":3,"timeline":[7],"cameras":[1],"audio":[-1],"selected":2,"clock":173.25,"position":1.75,"cues"
+:[[1,"Orb",0,0],[2,"Steam vent",2,0],[3,"Bebop muzzle flash",1,0],[4,"Bebop Muzzle Flash",1,0]]},[["timeline",["cue_offset"],[3,5,1,2]],["record",[
+"scene","-"],[]],["publish",[],[]]],""]],[["scene_anim_fx_edit",0,[7,1,2,0,0,0,0],{"items":4,"timeline":[7],"cameras":[1],"audio":[-1],"selected":1,
+"clock":176.25,"changed":false,"cues":[],"path":true},[],"Choose an effect on the timeline first"],["scene_anim_fx_edit",0,[4,0,0,0,0,0,0],{"items":4,
+"timeline":[7],"cameras":[1],"audio":[-1],"selected":1,"clock":176.5,"position":1.75,"cues":[],"clipfx":["Clips Idle",[["particles/hero/orb.vpcf",
+"Orb",0,1,"hand_r",0.57,0.5]]]},[["timeline",["cues","particles/hero/orb.vpcf","Orb","hand_r"],[1,0.57,0.5]],["record",["scene","-"],[]],["message",[
+"Added 1 FX cue from Clips Idle."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[4,0,0,0,0,0,0],{"items":4,"timeline":[7],"cameras":[1],"audio"
+:[-1],"selected":1,"clock":178,"cues":[[1,"Orb",1,0]],"clipfx":["Clips Idle",[["particles/hero/orb.vpcf","Orb",0,1,"origin",0.95,1],[
+"particles/world/steam_vent.vpcf","Steam Vent",0,1,"origin",3,0.5],["particles/world/steam_vent.vpcf","Steam Vent",0,1,"muzzle_l",0.44,1],[
+"particles/weapon/bebop_muzzle_flash.vpcf","Bebop Muzzle Flash",1,1,"origin",1.36,0.5]]]},[["timeline",["cues","particles/hero/orb.vpcf","Orb",
+"origin","particles/world/steam_vent.vpcf","Steam Vent","origin","particles/world/steam_vent.vpcf","Steam Vent","muzzle_l",
+"particles/weapon/bebop_muzzle_flash.vpcf","Bebop Muzzle Flash","muzzle"],[1,0.95,1,1,3,0.5,1,0.44,1,1,1.36,0.5]],["record",["scene","-"],[]],[
+"message",["Added 4 FX cues from Clips Idle."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[2,1,0,1,0,1,0],{"items":4,"timeline":[7],"cameras"
+:[1],"audio":[-1],"selected":1,"clock":181,"cues":[[1,"Orb",1,0],[2,"Orb",1,0],[3,"Steam Vent",1,0],[4,"Steam Vent",1,0],[5,"Bebop Muzzle Flash",1,
+0]]},[["timeline",["cue_target","origin","keep"],[0,1,1,0,1]],["record",["scene","-"],[]],["message",["Orb moved to FX 2."],[]],["publish",[],[]]],""]
+,["scene_anim_fx_edit",1,[3,-20,1,1500,0,0,1],{"items":4,"timeline":[7],"cameras":[1],"audio":[-1],"selected":1,"clock":182.5,"refuse":
+"Stage FX cue 1 offset must be between -1000 and 1000","changed":false,"cues":[[1,"Orb",1,1],[2,"Orb",1,0],[3,"Steam Vent",1,0],[4,"Steam Vent",1,0],
+[5,"Bebop Muzzle Flash",1,0]]},[["timeline",["cue_offset"],[1,-20,1,1500]]],"Stage FX cue 1 offset must be between -1000 and 1000"],[
+"scene_anim_fx_edit",0,[4,0,0,0,0,0,0],{"items":4,"timeline":[7],"cameras":[1],"audio":[-1],"selected":1,"images":false,"clock":184,"cues":[[1,"Orb",1
+,1],[2,"Orb",1,0],[3,"Steam Vent",1,0],[4,"Steam Vent",1,0],[5,"Bebop Muzzle Flash",1,0]],"clipfx":["Clips Idle",[[
+"particles/weapon/bebop_muzzle_flash.vpcf","Bebop Muzzle Flash",1,1,"hand_r",0.44,1],["particles/world/steam_vent.vpcf","Steam Vent",0,1,"hand_r",1.65
+,1]]]},[["timeline",["cues","particles/weapon/bebop_muzzle_flash.vpcf","Bebop Muzzle Flash","muzzle","particles/world/steam_vent.vpcf","Steam Vent",
+"hand_r"],[1,0.44,1,1,1.65,1]],["record",["scene","-"],[]],["message",["Added 2 FX cues from Clips Idle."],[]],["publish",[],[]]],""],[
+"scene_anim_fx_edit",4,[2,0,3,1,64,0,0],{"items":4,"timeline":[7],"cameras":[1],"audio":[-1],"selected":1,"clock":184.25,"cues":[[1,"Orb",1,1],[2,
+"Orb",1,0],[3,"Steam Vent",1,0],[4,"Steam Vent",1,0],[5,"Bebop Muzzle Flash",1,0],[6,"Bebop Muzzle Flash",1,0],[7,"Steam Vent",1,0]]},[["timeline",[
+"cue_target","origin","world"],[4,0,1,64,0]],["record",["scene","-"],[]],["message",["Bebop Muzzle Flash stays in the world."],[]],["publish",[],[]]],
+""],["scene_anim_fx_edit",7,[3,0,1,1500,0,0,1],{"items":4,"timeline":[7],"cameras":[1],"audio":[-1],"selected":1,"clock":187.25,"position":1.75,
+"changed":false,"cues":[[1,"Orb",1,1],[2,"Orb",1,0],[3,"Steam Vent",1,0],[4,"Steam Vent",1,0],[5,"Bebop Muzzle Flash",0,0],[6,"Bebop Muzzle Flash",1,
+0],[7,"Steam Vent",1,0]]},[],"Choose an effect on the timeline first"]],[["scene_anim_fx_edit",0,[-1,0,0.5,5,1,2,1],{"items":3,"timeline":[7],
+"cameras":[2],"audio":[-1],"clock":276,"changed":false,"cues":[[1,"Steam vent",0,0]]},[],"The effect edit is invalid"],["scene_anim_fx_edit",0,[6,1,
+1.25,5,1,2,1],{"items":3,"timeline":[7],"cameras":[2],"audio":[-1],"clock":279,"cues":[[1,"Steam vent",0,0]]},[["timeline",["cue_point"],[0,1,1.25,5,1
+,2,1]],["record",["scene","-"],[]],["message",["Steam vent CP1 key set at 1.25 s."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[0,2.345,0.05,0
+,0,0,0],{"items":3,"timeline":[7],"cameras":[2],"audio":[-1],"clock":282,"position":1.75,"changed":false,"cues":[[1,"Steam vent",0,0]]},[],
+"The effect edit is invalid"],["scene_anim_fx_edit",0,[6,1000000000,0.5,0,1,2,0],{"items":3,"timeline":[7],"cameras":[2],"audio":[-1],"images":false,
+"clock":282.25,"changed":false,"cues":[[1,"Steam vent",0,0]]},[],"The effect edit is invalid"],["scene_anim_fx_edit",0.5,[2,0,8,10,64,0,0],{"items":3,
+"timeline":[7],"cameras":[2],"audio":[-1],"clock":282.5,"changed":false,"cues":[[1,"Steam vent",0,0]]},[],"The effect edit is invalid"],[
+"scene_anim_fx_edit",0,[2,0,6,0.5,64,1,0],{"items":3,"timeline":[7],"cameras":[2],"audio":[-1],"clock":282.75,"position":1.75,"cues":[[1,"Steam vent",
+0,0]]},[["timeline",["cue_target","origin","keep"],[0,0,0.5,64,1]],["record",["scene","-"],[]],["message",["Steam vent moved to FX 2."],[]],["publish"
+,[],[]]],""],["scene_anim_fx_edit",1000000000000,[7,3,0,1,3,4,0],{"items":3,"timeline":[7],"cameras":[2],"audio":[-1],"images":false,"clock":285.75,
+"changed":false,"cues":[[1,"Steam vent",0,1]]},[],"The effect edit is invalid"],["scene_anim_fx_edit",0.5,[5,2,1.5,8,1,0,0],{"items":3,"timeline":[7],
+"cameras":[2],"audio":[-1],"clock":286,"changed":false,"cues":[[1,"Steam vent",0,1]]},[],"The effect edit is invalid"]],[["scene_anim_fx_edit",30,[3,5
+,1,1500,0,0,0],{"items":3,"timeline":[8],"cameras":[1],"audio":[-1],"clock":307.25,"refuse":"Stage FX cue 30 offset must be between -1000 and 1000",
+"changed":false,"cues":[[1,"Steam vent",1,0],[2,"Steam vent",3,0],[3,"Orb",1,0],[4,"Bebop muzzle flash",3,0],[5,"Bebop muzzle flash",2,0],[6,
+"Steam vent",1,0],[7,"Steam vent",0,0],[8,"Bebop muzzle flash",2,0],[9,"Orb",0,0],[10,"Steam vent",1,0],[11,"Steam vent",2,0],[12,"Bebop muzzle flash"
+,3,0],[13,"Bebop muzzle flash",0,0],[14,"Steam vent",2,0],[15,"Steam vent",3,0],[16,"Orb",3,0],[17,"Orb",2,0],[18,"Steam vent",1,0],[19,"Orb",1,0],[20
+,"Orb",0,0],[21,"Orb",3,0],[22,"Steam vent",1,0],[23,"Bebop muzzle flash",3,0],[24,"Steam vent",0,0],[25,"Orb",3,0],[26,"Steam vent",0,0],[27,
+"Bebop muzzle flash",1,0],[28,"Steam vent",0,0],[29,"Steam vent",0,0],[30,"Bebop muzzle flash",3,0],[31,"Steam vent",2,0]]},[["timeline",["cue_offset"
+],[30,5,1,1500]]],"Stage FX cue 30 offset must be between -1000 and 1000"],["scene_anim_fx_edit",9,[3,0,1,1500,1,0,1],{"items":3,"timeline":[8],
+"cameras":[1],"audio":[-1],"clock":310.25,"position":1.75,"cues":[[1,"Steam vent",1,0],[2,"Steam vent",3,0],[3,"Orb",1,0],[4,"Bebop muzzle flash",3,0]
+,[5,"Bebop muzzle flash",2,0],[6,"Steam vent",1,0],[7,"Steam vent",0,0],[8,"Bebop muzzle flash",2,0],[9,"Orb",0,0],[10,"Steam vent",1,0],[11,
+"Steam vent",2,0],[12,"Bebop muzzle flash",3,0],[13,"Bebop muzzle flash",0,0],[14,"Steam vent",2,0],[15,"Steam vent",3,0],[16,"Orb",3,0],[17,"Orb",2,
+0],[18,"Steam vent",1,0],[19,"Orb",1,0],[20,"Orb",0,0],[21,"Orb",3,0],[22,"Steam vent",1,0],[23,"Bebop muzzle flash",3,0],[24,"Steam vent",0,0],[25,
+"Orb",3,0],[26,"Steam vent",0,0],[27,"Bebop muzzle flash",1,0],[28,"Steam vent",0,0],[29,"Steam vent",0,0],[30,"Bebop muzzle flash",3,0],[31,
+"Steam vent",2,0]]},[["timeline",["cue_turn"],[9,0,1,1500]],["record",["scene","fx:10:place:1"],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[5,
+99,1.5,6,1,0,0],{"items":3,"timeline":[8],"cameras":[1],"audio":[-1],"clock":310.5,"changed":false,"cues":[[1,"Steam vent",1,0],[2,"Steam vent",3,0],
+[3,"Orb",1,0],[4,"Bebop muzzle flash",3,0],[5,"Bebop muzzle flash",2,0],[6,"Steam vent",1,0],[7,"Steam vent",0,0],[8,"Bebop muzzle flash",2,0],[9,
+"Orb",0,0],[10,"Steam vent",1,0],[11,"Steam vent",2,0],[12,"Bebop muzzle flash",3,0],[13,"Bebop muzzle flash",0,0],[14,"Steam vent",2,0],[15,
+"Steam vent",3,0],[16,"Orb",3,0],[17,"Orb",2,0],[18,"Steam vent",1,0],[19,"Orb",1,0],[20,"Orb",0,0],[21,"Orb",3,0],[22,"Steam vent",1,0],[23,
+"Bebop muzzle flash",3,0],[24,"Steam vent",0,0],[25,"Orb",3,0],[26,"Steam vent",0,0],[27,"Bebop muzzle flash",1,0],[28,"Steam vent",0,0],[29,
+"Steam vent",0,0],[30,"Bebop muzzle flash",3,0],[31,"Steam vent",2,0]]},[],"The effect's target is not in the scene"],["scene_anim_fx_edit",-1,[3,0,0,
+0,2,0,0],{"items":3,"timeline":[8],"cameras":[1],"audio":[-1],"clock":313.5,"changed":false,"cues":[[1,"Steam vent",1,0],[2,"Steam vent",3,0],[3,"Orb"
+,1,0],[4,"Bebop muzzle flash",3,0],[5,"Bebop muzzle flash",2,0],[6,"Steam vent",1,0],[7,"Steam vent",0,0],[8,"Bebop muzzle flash",2,0],[9,"Orb",0,0],
+[10,"Steam vent",1,0],[11,"Steam vent",2,0],[12,"Bebop muzzle flash",3,0],[13,"Bebop muzzle flash",0,0],[14,"Steam vent",2,0],[15,"Steam vent",3,0],
+[16,"Orb",3,0],[17,"Orb",2,0],[18,"Steam vent",1,0],[19,"Orb",1,0],[20,"Orb",0,0],[21,"Orb",3,0],[22,"Steam vent",1,0],[23,"Bebop muzzle flash",3,0],
+[24,"Steam vent",0,0],[25,"Orb",3,0],[26,"Steam vent",0,0],[27,"Bebop muzzle flash",1,0],[28,"Steam vent",0,0],[29,"Steam vent",0,0],[30,
+"Bebop muzzle flash",3,0],[31,"Steam vent",2,0]]},[],"The effect edit is invalid"],["scene_anim_fx_edit",14,[0,0,1,0,0,0,0],{"items":3,"timeline":[8],
+"cameras":[1],"audio":[-1],"clock":316.5,"position":1.75,"cues":[[1,"Steam vent",1,0],[2,"Steam vent",3,0],[3,"Orb",1,0],[4,"Bebop muzzle flash",3,0],
+[5,"Bebop muzzle flash",2,0],[6,"Steam vent",1,0],[7,"Steam vent",0,0],[8,"Bebop muzzle flash",2,0],[9,"Orb",0,0],[10,"Steam vent",1,0],[11,
+"Steam vent",2,0],[12,"Bebop muzzle flash",3,0],[13,"Bebop muzzle flash",0,0],[14,"Steam vent",2,0],[15,"Steam vent",3,0],[16,"Orb",3,0],[17,"Orb",2,
+0],[18,"Steam vent",1,0],[19,"Orb",1,0],[20,"Orb",0,0],[21,"Orb",3,0],[22,"Steam vent",1,0],[23,"Bebop muzzle flash",3,0],[24,"Steam vent",0,0],[25,
+"Orb",3,0],[26,"Steam vent",0,0],[27,"Bebop muzzle flash",1,0],[28,"Steam vent",0,0],[29,"Steam vent",0,0],[30,"Bebop muzzle flash",3,0],[31,
+"Steam vent",2,0]]},[["timeline",["cue_move"],[14,0,1]],["record",["scene","-"],[]],["message",["Steam vent plays 0.00 s to 1.00 s."],[]],["publish",
+[],[]]],""],["scene_anim_fx_edit",29,[2,999,8,10,0,0,0],{"items":3,"timeline":[8],"cameras":[1],"audio":[-1],"clock":318,"changed":false,"cues":[[1,
+"Steam vent",1,0],[2,"Steam vent",3,0],[3,"Orb",1,0],[4,"Bebop muzzle flash",3,0],[5,"Bebop muzzle flash",2,0],[6,"Steam vent",1,0],[7,"Steam vent",0,
+0],[8,"Bebop muzzle flash",2,0],[9,"Orb",0,0],[10,"Steam vent",1,0],[11,"Steam vent",2,0],[12,"Bebop muzzle flash",3,0],[13,"Bebop muzzle flash",0,0],
+[14,"Steam vent",2,0],[15,"Steam vent",3,0],[16,"Orb",3,0],[17,"Orb",2,0],[18,"Steam vent",1,0],[19,"Orb",1,0],[20,"Orb",0,0],[21,"Orb",3,0],[22,
+"Steam vent",1,0],[23,"Bebop muzzle flash",3,0],[24,"Steam vent",0,0],[25,"Orb",3,0],[26,"Steam vent",0,0],[27,"Bebop muzzle flash",1,0],[28,
+"Steam vent",0,0],[29,"Steam vent",0,0],[30,"Bebop muzzle flash",3,0],[31,"Steam vent",2,0]]},[],"The effect's target is not in the scene"]],[[
+"scene_anim_fx_edit",1,[7,0,2,0,0,0,0],{"items":4,"timeline":[9],"cameras":[1],"audio":[-1],"selected":0,"clock":322.75,"position":1.75,"changed"
+:false,"cues":[[1,"Bebop muzzle flash",0,0],[2,"Bebop muzzle flash",0,0],[3,"Orb",3,0]]},[["timeline",["cue_clear"],[1,0]]],"",["queue:o","queue:d"]],
+["scene_anim_fx_edit",1,[0,2.345,2.5,0,0,0,0],{"items":4,"timeline":[9],"cameras":[1],"audio":[-1],"selected":0,"clock":325.75,"cues":[[1,
+"Bebop muzzle flash",0,0],[2,"Bebop muzzle flash",0,0],[3,"Orb",3,0]]},[["timeline",["cue_move"],[1,2.345,2.5]],["record",["scene","queue:o"],[]],[
+"message",["Bebop muzzle flash plays 2.35 s to 4.85 s."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",2,[7,3,0,0,2,0,0],{"items":4,"timeline":[9],
+"cameras":[1],"audio":[-1],"selected":0,"clock":326,"position":1.75,"cues":[[1,"Bebop muzzle flash",0,0],[2,"Bebop muzzle flash",0,0],[3,"Orb",3,0]]},
+[["timeline",["cue_link","origin"],[2,3,0,2]],["record",["scene","queue:o"],[]],["message",["Orb CP3 updated."],[]],["publish",[],[]]],""],[
+"scene_anim_fx_edit",1,[7,0,0,1,0,0,0],{"items":4,"timeline":[9],"cameras":[1],"audio":[-1],"selected":0,"clock":329,"changed":false,"cues":[[1,
+"Bebop muzzle flash",0,0],[2,"Bebop muzzle flash",0,0],[3,"Orb",3,0]]},[["timeline",["cue_link","origin"],[1,0,1,0]]],""],["scene_anim_fx_edit",1,[2,0
+,3,10,64,0,0],{"items":4,"timeline":[9],"cameras":[1],"audio":[-1],"selected":0,"clock":332,"position":1.75,"cues":[[1,"Bebop muzzle flash",0,0],[2,
+"Bebop muzzle flash",0,0],[3,"Orb",3,0]]},[["timeline",["cue_target","origin","keep"],[1,0,10,64,0]],["record",["scene","queue:d"],[]],["publish",[],
+[]]],""],["scene_anim_fx_edit",1,[3,0,0,0.5,2,0,0],{"items":4,"timeline":[9],"cameras":[1],"audio":[-1],"selected":0,"clock":335,"changed":false,
+"cues":[[1,"Bebop muzzle flash",0,0],[2,"Bebop muzzle flash",0,0],[3,"Orb",3,0]]},[],"The effect edit is invalid"],["scene_anim_fx_edit",2,[1,0,0,0,0,
+0,0],{"items":4,"timeline":[9],"cameras":[1],"audio":[-1],"selected":0,"clock":335.25,"cues":[[1,"Bebop muzzle flash",0,0],[2,"Bebop muzzle flash",0,
+0],[3,"Orb",3,0]]},[["timeline",["cue_remove"],[2]],["record",["scene","queue:o"],[]],["message",["Removed Orb from the timeline."],[]],["publish",[],
+[]]],""]],[["scene_anim_fx_edit",0,[5,99,1.5,8,0.25,0,0],{"items":2,"timeline":[5],"cameras":[1],"audio":[-1],"selected":0,"clock":390.25,"position"
+:1.75,"changed":false,"cues":[[1,"Bebop muzzle flash",3,0]]},[],"The effect's target is not in the scene"],["scene_anim_fx_edit",0,[0.5,0,1,0,0,0,0],{
+"items":2,"timeline":[5],"cameras":[1],"audio":[-1],"selected":0,"clock":391.75,"changed":false,"cues":[[1,"Bebop muzzle flash",3,0]]},[],
+"The effect edit is invalid"]],[["scene_anim_fx_edit",0,[6,3,1.25,5,1,2,1],{"items":5,"timeline":[7],"cameras":[1],"audio":[-1],"clock":465.75,"cues"
+:[[1,"Steam vent",3,0]]},[["timeline",["cue_point"],[0,3,1.25,5,1,2,1]],["record",["scene","-"],[]],["message",["Steam vent CP3 key set at 1.25 s."],
+[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[1,0,0,0,0,0,0],{"items":5,"timeline":[7],"cameras":[1],"audio":[-1],"clock":467.25,"position":1.75
+,"cues":[[1,"Steam vent",3,0]]},[["timeline",["cue_remove"],[0]],["record",["scene","-"],[]],["message",["Removed Steam vent from the timeline."],[]],
+["publish",[],[]]],""],["scene_anim_fx_edit",0,[7,3,1,1.25,0,0,0],{"items":5,"timeline":[7],"cameras":[1],"audio":[-1],"images":false,"clock":468.75,
+"changed":false,"cues":[]},[],"Choose an effect on the timeline first"],["scene_anim_fx_edit",0,[2,0,8,10,64,0,0],{"items":5,"timeline":[7],"cameras"
+:[1],"audio":[-1],"clock":469,"changed":false,"cues":[]},[],"Choose an effect on the timeline first"],["scene_anim_fx_edit",0,[3,5,1,1500,1,0,1],{
+"items":5,"timeline":[7],"cameras":[1],"audio":[-1],"clock":470.5,"changed":false,"cues":[]},[],"Choose an effect on the timeline first"],[
+"scene_anim_fx_edit",0,[6,1,0.5,0,1,2,1],{"items":5,"timeline":[7],"cameras":[1],"audio":[-1],"clock":473.5,"changed":false,"cues":[]},[],
+"Choose an effect on the timeline first"]],[["scene_anim_fx_edit",0,[4,0,0,0,0,0,0],{"items":4,"timeline":[10],"cameras":[1],"audio":[-1],"selected":0
+,"capture":"F6","clock":521.25,"cues":[],"clipfx":["Clips Run N",[["particles/hero/orb.vpcf","Orb",0,1,"muzzle_l",2.09,0.5],["particles/hero/orb.vpcf"
+,"Orb",0,1,"hand_r",2.73,0.5],["particles/world/steam_vent.vpcf","Steam Vent",0,1,"hand_r",0.32,0.5],["particles/hero/orb.vpcf","Orb",0,1,"origin",
+1.71,1],["particles/world/steam_vent.vpcf","Steam Vent",0,1,"hand_r",2.66,0.5]]]},[["timeline",["cues","particles/hero/orb.vpcf","Orb","muzzle_l",
+"particles/hero/orb.vpcf","Orb","hand_r","particles/world/steam_vent.vpcf","Steam Vent","hand_r","particles/hero/orb.vpcf","Orb","origin",
+"particles/world/steam_vent.vpcf","Steam Vent","hand_r"],[1,2.09,0.5,1,2.73,0.5,1,0.32,0.5,1,1.71,1,1,2.66,0.5]],["record",["scene","queue:o"],[]],[
+"message",["Added 5 FX cues from Clips Run N."],[]],["publish",[],[]]],"",["queue:o","queue:d"]],["scene_anim_fx_edit",0,[5,2,1.5,8,1,0,0],{"items":4,
+"timeline":[10],"cameras":[1],"audio":[-1],"selected":0,"capture":"F6","clock":522.75,"position":1.75,"changed":false,"cues":[[1,"Orb",1,0],[2,"Orb",1
+,0],[3,"Steam Vent",1,0],[4,"Orb",1,0],[5,"Steam Vent",1,0]]},[],"A muzzle flash rides a character"],["scene_anim_fx_edit",1,[3,0,0,0,2,0,1],{"items"
+:4,"timeline":[10],"cameras":[1],"audio":[-1],"selected":0,"capture":"F6","clock":525.75,"position":1.75,"changed":false,"cues":[[1,"Orb",1,0],[2,
+"Orb",1,0],[3,"Steam Vent",1,0],[4,"Orb",1,0],[5,"Steam Vent",1,0]]},[["timeline",["cue_reset"],[1]]],""],["scene_anim_fx_edit",1,[7,3,1,0.5,0,0,0],{
+"items":4,"timeline":[10],"cameras":[1],"audio":[-1],"selected":0,"images":false,"capture":"F6","clock":527.25,"changed":false,"cues":[[1,"Orb",1,0],
+[2,"Orb",1,0],[3,"Steam Vent",1,0],[4,"Orb",1,0],[5,"Steam Vent",1,0]]},[["timeline",["cue_unkey"],[1,3,0.5]]],""],["scene_anim_fx_edit",3,[2,0,8,10,
+64,0,0],{"items":4,"timeline":[10],"cameras":[1],"audio":[-1],"selected":0,"images":false,"capture":"F6","clock":528.75,"cues":[[1,"Orb",1,0],[2,"Orb"
+,1,0],[3,"Steam Vent",1,0],[4,"Orb",1,0],[5,"Steam Vent",1,0]]},[["timeline",["cue_target","origin","world"],[3,0,10,64,0]],["record",["scene",
+"queue:o"],[]],["message",["Orb stays in the world."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",2,[6,0,0,0,1,2,1],{"items":4,"timeline":[10],
+"cameras":[1],"audio":[-1],"selected":0,"capture":"F6","clock":530.25,"cues":[[1,"Orb",1,0],[2,"Orb",1,0],[3,"Steam Vent",1,0],[4,"Orb",0,0],[5,
+"Steam Vent",1,0]]},[["timeline",["cue_point"],[2,0,0,0,1,2,1]],["record",["scene","queue:o"],[]],["message",["Steam Vent CP0 key set at 0.00 s."],[]]
+,["publish",[],[]]],""]],[["scene_anim_fx_edit",2,[0,2.345,1,0,0,0,0],{"items":3,"timeline":[11],"cameras":[1],"audio":[-1],"selected":1,"clock":621,
+"position":1.75,"cues":[[1,"Bebop muzzle flash",3,0],[2,"Bebop muzzle flash",3,0],[3,"Orb",0,0],[4,"Bebop muzzle flash",3,0]]},[["timeline",[
+"cue_move"],[2,2.345,1]],["record",["scene","-"],[]],["message",["Orb plays 2.35 s to 3.35 s."],[]],["publish",[],[]]],""]],[["scene_anim_fx_edit",0,
+[4,"nan",0,0,0,0,0],{"items":3,"timeline":[5],"cameras":[0],"audio":[-1],"selected":1,"clock":674.5,"changed":false,"cues":[[1,"Orb",0,0],[2,
+"Bebop muzzle flash",2,0],[3,"Bebop muzzle flash",1,0],[4,"Bebop muzzle flash",1,0],[5,"Orb",1,0],[6,"Steam vent",2,0],[7,"Orb",1,0],[8,"Steam vent",0
+,0],[9,"Bebop muzzle flash",0,0],[10,"Orb",0,0],[11,"Steam vent",1,0],[12,"Orb",2,0],[13,"Orb",3,0],[14,"Bebop muzzle flash",3,0],[15,
+"Bebop muzzle flash",2,0],[16,"Steam vent",0,0],[17,"Orb",2,0],[18,"Steam vent",3,0],[19,"Orb",0,0],[20,"Orb",1,0],[21,"Bebop muzzle flash",0,0],[22,
+"Orb",1,0],[23,"Steam vent",1,0],[24,"Steam vent",1,0],[25,"Bebop muzzle flash",1,0],[26,"Bebop muzzle flash",2,0],[27,"Bebop muzzle flash",1,0],[28,
+"Orb",1,0],[29,"Orb",3,0],[30,"Orb",1,0],[31,"Steam vent",2,0]]},[],"Scene sandbox value is invalid"],["scene_anim_fx_edit",30,[2,999,3,1,0,0,0],{
+"items":3,"timeline":[5],"cameras":[0],"audio":[-1],"selected":1,"images":false,"clock":677.5,"changed":false,"cues":[[1,"Orb",0,0],[2,
+"Bebop muzzle flash",2,0],[3,"Bebop muzzle flash",1,0],[4,"Bebop muzzle flash",1,0],[5,"Orb",1,0],[6,"Steam vent",2,0],[7,"Orb",1,0],[8,"Steam vent",0
+,0],[9,"Bebop muzzle flash",0,0],[10,"Orb",0,0],[11,"Steam vent",1,0],[12,"Orb",2,0],[13,"Orb",3,0],[14,"Bebop muzzle flash",3,0],[15,
+"Bebop muzzle flash",2,0],[16,"Steam vent",0,0],[17,"Orb",2,0],[18,"Steam vent",3,0],[19,"Orb",0,0],[20,"Orb",1,0],[21,"Bebop muzzle flash",0,0],[22,
+"Orb",1,0],[23,"Steam vent",1,0],[24,"Steam vent",1,0],[25,"Bebop muzzle flash",1,0],[26,"Bebop muzzle flash",2,0],[27,"Bebop muzzle flash",1,0],[28,
+"Orb",1,0],[29,"Orb",3,0],[30,"Orb",1,0],[31,"Steam vent",2,0]]},[],"The effect's target is not in the scene"],["scene_anim_fx_edit",2,[7,3,1,0.5,0,0,
+0],{"items":3,"timeline":[5],"cameras":[0],"audio":[-1],"selected":1,"images":false,"clock":679,"changed":false,"cues":[[1,"Orb",0,0],[2,
+"Bebop muzzle flash",2,0],[3,"Bebop muzzle flash",1,0],[4,"Bebop muzzle flash",1,0],[5,"Orb",1,0],[6,"Steam vent",2,0],[7,"Orb",1,0],[8,"Steam vent",0
+,0],[9,"Bebop muzzle flash",0,0],[10,"Orb",0,0],[11,"Steam vent",1,0],[12,"Orb",2,0],[13,"Orb",3,0],[14,"Bebop muzzle flash",3,0],[15,
+"Bebop muzzle flash",2,0],[16,"Steam vent",0,0],[17,"Orb",2,0],[18,"Steam vent",3,0],[19,"Orb",0,0],[20,"Orb",1,0],[21,"Bebop muzzle flash",0,0],[22,
+"Orb",1,0],[23,"Steam vent",1,0],[24,"Steam vent",1,0],[25,"Bebop muzzle flash",1,0],[26,"Bebop muzzle flash",2,0],[27,"Bebop muzzle flash",1,0],[28,
+"Orb",1,0],[29,"Orb",3,0],[30,"Orb",1,0],[31,"Steam vent",2,0]]},[["timeline",["cue_unkey"],[2,3,0.5]]],""],["scene_anim_fx_edit",2,[6,3,0.5,5,1,2,1],
+{"items":3,"timeline":[5],"cameras":[0],"audio":[-1],"selected":1,"clock":682,"position":1.75,"cues":[[1,"Orb",0,0],[2,"Bebop muzzle flash",2,0],[3,
+"Bebop muzzle flash",1,0],[4,"Bebop muzzle flash",1,0],[5,"Orb",1,0],[6,"Steam vent",2,0],[7,"Orb",1,0],[8,"Steam vent",0,0],[9,"Bebop muzzle flash",0
+,0],[10,"Orb",0,0],[11,"Steam vent",1,0],[12,"Orb",2,0],[13,"Orb",3,0],[14,"Bebop muzzle flash",3,0],[15,"Bebop muzzle flash",2,0],[16,"Steam vent",0,
+0],[17,"Orb",2,0],[18,"Steam vent",3,0],[19,"Orb",0,0],[20,"Orb",1,0],[21,"Bebop muzzle flash",0,0],[22,"Orb",1,0],[23,"Steam vent",1,0],[24,
+"Steam vent",1,0],[25,"Bebop muzzle flash",1,0],[26,"Bebop muzzle flash",2,0],[27,"Bebop muzzle flash",1,0],[28,"Orb",1,0],[29,"Orb",3,0],[30,"Orb",1,
+0],[31,"Steam vent",2,0]]},[["timeline",["cue_point"],[2,3,0.5,5,1,2,1]],["record",["scene","-"],[]],["message",[
+"Bebop muzzle flash CP3 key set at 0.50 s."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[5,99,1.5,6,0.25,0,0],{"items":3,"timeline":[5],
+"cameras":[0],"audio":[-1],"selected":1,"clock":685,"position":1.75,"changed":false,"cues":[[1,"Orb",0,0],[2,"Bebop muzzle flash",2,0],[3,
+"Bebop muzzle flash",1,0],[4,"Bebop muzzle flash",1,0],[5,"Orb",1,0],[6,"Steam vent",2,0],[7,"Orb",1,0],[8,"Steam vent",0,0],[9,"Bebop muzzle flash",0
+,0],[10,"Orb",0,0],[11,"Steam vent",1,0],[12,"Orb",2,0],[13,"Orb",3,0],[14,"Bebop muzzle flash",3,0],[15,"Bebop muzzle flash",2,0],[16,"Steam vent",0,
+0],[17,"Orb",2,0],[18,"Steam vent",3,0],[19,"Orb",0,0],[20,"Orb",1,0],[21,"Bebop muzzle flash",0,0],[22,"Orb",1,0],[23,"Steam vent",1,0],[24,
+"Steam vent",1,0],[25,"Bebop muzzle flash",1,0],[26,"Bebop muzzle flash",2,0],[27,"Bebop muzzle flash",1,0],[28,"Orb",1,0],[29,"Orb",3,0],[30,"Orb",1,
+0],[31,"Steam vent",2,0]]},[],"The effect's target is not in the scene"],["scene_anim_fx_edit",21,[3,0,1,1500,0,0,1],{"items":3,"timeline":[5],
+"cameras":[0],"audio":[-1],"selected":1,"clock":688,"position":1.75,"refuse":"Stage FX cue 21 offset must be between -1000 and 1000","changed":false,
+"cues":[[1,"Orb",0,0],[2,"Bebop muzzle flash",2,0],[3,"Bebop muzzle flash",1,0],[4,"Bebop muzzle flash",1,0],[5,"Orb",1,0],[6,"Steam vent",2,0],[7,
+"Orb",1,0],[8,"Steam vent",0,0],[9,"Bebop muzzle flash",0,0],[10,"Orb",0,0],[11,"Steam vent",1,0],[12,"Orb",2,0],[13,"Orb",3,0],[14,
+"Bebop muzzle flash",3,0],[15,"Bebop muzzle flash",2,0],[16,"Steam vent",0,0],[17,"Orb",2,0],[18,"Steam vent",3,0],[19,"Orb",0,0],[20,"Orb",1,0],[21,
+"Bebop muzzle flash",0,0],[22,"Orb",1,0],[23,"Steam vent",1,0],[24,"Steam vent",1,0],[25,"Bebop muzzle flash",1,0],[26,"Bebop muzzle flash",2,0],[27,
+"Bebop muzzle flash",1,0],[28,"Orb",1,0],[29,"Orb",3,0],[30,"Orb",1,0],[31,"Steam vent",2,0]]},[["timeline",["cue_offset"],[21,0,1,1500]]],
+"Stage FX cue 21 offset must be between -1000 and 1000"],["scene_anim_fx_edit",14,[3,0,0,0,2,0,1],{"items":3,"timeline":[5],"cameras":[0],"audio":[-1]
+,"selected":1,"clock":688.25,"cues":[[1,"Orb",0,0],[2,"Bebop muzzle flash",2,0],[3,"Bebop muzzle flash",1,0],[4,"Bebop muzzle flash",1,0],[5,"Orb",1,
+0],[6,"Steam vent",2,0],[7,"Orb",1,0],[8,"Steam vent",0,0],[9,"Bebop muzzle flash",0,0],[10,"Orb",0,0],[11,"Steam vent",1,0],[12,"Orb",2,0],[13,"Orb",
+3,0],[14,"Bebop muzzle flash",3,0],[15,"Bebop muzzle flash",2,0],[16,"Steam vent",0,0],[17,"Orb",2,0],[18,"Steam vent",3,0],[19,"Orb",0,0],[20,"Orb",1
+,0],[21,"Bebop muzzle flash",0,0],[22,"Orb",1,0],[23,"Steam vent",1,0],[24,"Steam vent",1,0],[25,"Bebop muzzle flash",1,0],[26,"Bebop muzzle flash",2,
+0],[27,"Bebop muzzle flash",1,0],[28,"Orb",1,0],[29,"Orb",3,0],[30,"Orb",1,0],[31,"Steam vent",2,0]]},[["timeline",["cue_reset"],[14]],["record",[
+"scene","-"],[]],["message",["Bebop muzzle flash is back on its anchor."],[]],["publish",[],[]]],""]],[["scene_anim_fx_edit",2,[7,1,2,0,0,0,0],{
+"items":3,"timeline":[8],"cameras":[1],"audio":[-1],"clock":692.75,"position":1.75,"changed":false,"cues":[[1,"Bebop muzzle flash",1,0],[2,
+"Bebop muzzle flash",1,0],[3,"Steam vent",3,0],[4,"Orb",2,0]]},[["timeline",["cue_clear"],[2,1]]],""],["scene_anim_fx_edit",2,[3,0,0,0,2,0,0],{"items"
+:3,"timeline":[8],"cameras":[1],"audio":[-1],"clock":695.75,"position":1.75,"cues":[[1,"Bebop muzzle flash",1,0],[2,"Bebop muzzle flash",1,0],[3,
+"Steam vent",3,0],[4,"Orb",2,0]]},[["timeline",["cue_reset"],[2]],["record",["scene","-"],[]],["message",["Steam vent is back on its anchor."],[]],[
+"publish",[],[]]],""]],[["scene_anim_fx_edit",1,[6,1,0,5,1,2,0],{"items":4,"timeline":[8],"cameras":[1],"audio":[-1],"capture":"F6","clock":763.5,
+"cues":[[1,"Bebop muzzle flash",3,0],[2,"Steam vent",2,0],[3,"Orb",2,0]]},[["timeline",["cue_point"],[1,1,0,5,1,2,0]],["record",["scene","queue:1"],
+[]],["message",["Steam vent CP1 key set at 0.00 s."],[]],["publish",[],[]]],"",["queue:1"]],["scene_anim_fx_edit",0,[7,0,0,1,2,0,0],{"items":4,
+"timeline":[8],"cameras":[1],"audio":[-1],"capture":"F6","clock":763.75,"cues":[[1,"Bebop muzzle flash",3,0],[2,"Steam vent",2,0],[3,"Orb",2,0]]},[[
+"timeline",["cue_link","origin"],[0,0,1,2]],["record",["scene","queue:1"],[]],["message",["Bebop muzzle flash CP0 updated."],[]],["publish",[],[]]],""
+],["scene_anim_fx_edit",1,[2,999,6,1,0,0,0],{"items":4,"timeline":[8],"cameras":[1],"audio":[-1],"busy":true,"capture":"F6","clock":764,"changed"
+:false,"cues":[[1,"Bebop muzzle flash",3,0],[2,"Steam vent",2,0],[3,"Orb",2,0]]},[],"not handled"],["scene_anim_fx_edit",1,[2,0,3,1,64,7,0],{"items":4
+,"timeline":[8],"cameras":[1],"audio":[-1],"images":false,"capture":"F6","clock":765.5,"cues":[[1,"Bebop muzzle flash",3,0],[2,"Steam vent",2,0],[3,
+"Orb",2,0]]},[["timeline",["cue_target","origin","world"],[1,0,1,64,7]],["record",["scene","queue:1"],[]],["message",["Steam vent stays in the world."
+],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[4,0,0,0,0,0,0],{"items":4,"timeline":[8],"cameras":[1],"audio":[-1],"capture":"F6","clock"
+:765.75,"cues":[[1,"Bebop muzzle flash",3,0],[2,"Steam vent",0,7],[3,"Orb",2,0]],"clipfx":["Clips Run N",[["particles/hero/orb.vpcf","Orb",0,1,
+"origin",0.39,1]]]},[["timeline",["cues","particles/hero/orb.vpcf","Orb","origin"],[1,0.39,1]],["record",["scene","queue:1"],[]],["message",[
+"Added 1 FX cue from Clips Run N."],[]],["publish",[],[]]],""]],[["scene_anim_fx_edit",0,[6,3,0.5,5,1,2,0],{"items":0,"timeline":[7],"cameras":[1],
+"audio":[-1],"busy":true,"clock":892.5,"position":1.75,"changed":false,"cues":[]},[],"not handled"]],[["scene_anim_fx_edit",0,[4,0,0,0,0,0,0],{"items"
+:4,"timeline":[6],"cameras":[1],"audio":[-1],"selected":1,"clock":1015.75,"position":1.75,"changed":false,"cues":[],"clipfx":["Clips Idle",[]]},[[
+"message",["No stock FX events in this clip."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[0,300,0.1,0,0,0,0],{"items":4,"timeline":[6],
+"cameras":[1],"audio":[-1],"selected":1,"clock":1016,"changed":false,"cues":[]},[],"Choose an effect on the timeline first"]],[["scene_anim_fx_edit",0
+,[7,1,0,1,3,"nan",0],{"items":5,"timeline":[11],"cameras":[1],"audio":[-1],"selected":0,"clock":1027.25,"position":1.75,"changed":false,"cues":[[1,
+"Orb",0,0]]},[],"Scene sandbox value is invalid",["queue:o","queue:d"]],["scene_anim_fx_edit",0,[4,1,0,0,0,0,0],{"items":5,"timeline":[11],"cameras"
+:[1],"audio":[-1],"selected":0,"busy":true,"clock":1028.75,"changed":false,"cues":[[1,"Orb",0,0]],"clipfx":["Clips Hero Walk Fast",[[
+"particles/hero/orb.vpcf","Orb",0,1,"origin",0.4,1],["particles/world/steam_vent.vpcf","Steam Vent",0,1,"muzzle_l",2.52,0.5],[
+"particles/world/steam_vent.vpcf","Steam Vent",0,1,"origin",0.37,1]]]},[],"not handled"]],[["scene_anim_fx_edit",0,[4,0,0,0,0,0,0],{"items":4,
+"timeline":[7],"cameras":[0],"audio":[-1],"selected":1,"clock":1061.75,"position":1.75,"changed":false,"cues":[[1,"Orb",2,0],[2,"Steam vent",1,0],[3,
+"Orb",2,0]]},[],"The stock Deadlock VPK is needed to read the clip's FX events"],["scene_anim_fx_edit",0,[7,3,0,0,3,4,0],{"items":4,"timeline":[7],
+"cameras":[0],"audio":[-1],"selected":1,"clock":1062,"cues":[[1,"Orb",2,0],[2,"Steam vent",1,0],[3,"Orb",2,0]]},[["timeline",["cue_link","hand_r"],[0,
+3,0,3]],["record",["scene","-"],[]],["message",["Orb CP3 updated."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",1,[1,0,0,0,0,"nan",0],{"items":4,
+"timeline":[7],"cameras":[0],"audio":[-1],"selected":1,"images":false,"clock":1062.25,"changed":false,"cues":[[1,"Orb",2,0],[2,"Steam vent",1,0],[3,
+"Orb",2,0]]},[],"Scene sandbox value is invalid"]],[["scene_anim_fx_edit",0,[2,999,8,1,64,0,0],{"items":5,"timeline":[12],"cameras":[1],"audio":[-1],
+"selected":1,"clock":1071.75,"position":1.75,"changed":false,"cues":[[1,"Steam vent",0,0]]},[],"The effect's target is not in the scene"],[
+"scene_anim_fx_edit",-1,[1,0,0,0,0,0,0],{"items":5,"timeline":[12],"cameras":[1],"audio":[-1],"selected":1,"clock":1072,"position":1.75,"changed"
+:false,"cues":[[1,"Steam vent",0,0]]},[],"The effect edit is invalid"]],[["scene_anim_fx_edit",9,[6,3,0.5,5,1,2,0],{"items":3,"timeline":[5],"cameras"
+:[2],"audio":[-1],"selected":2,"clock":1133.5,"position":1.75,"cues":[[1,"Orb",2,0],[2,"Orb",1,0],[3,"Bebop muzzle flash",0,0],[4,"Bebop muzzle flash"
+,3,0],[5,"Orb",2,0],[6,"Steam vent",0,0],[7,"Bebop muzzle flash",2,0],[8,"Bebop muzzle flash",3,0],[9,"Orb",1,0],[10,"Steam vent",1,0],[11,"Orb",0,0],
+[12,"Steam vent",2,0],[13,"Bebop muzzle flash",1,0],[14,"Bebop muzzle flash",3,0],[15,"Steam vent",2,0],[16,"Bebop muzzle flash",3,0],[17,
+"Bebop muzzle flash",3,0],[18,"Bebop muzzle flash",3,0],[19,"Orb",3,0],[20,"Orb",1,0],[21,"Bebop muzzle flash",0,0],[22,"Orb",0,0],[23,"Orb",1,0],[24,
+"Orb",3,0],[25,"Steam vent",2,0],[26,"Bebop muzzle flash",3,0],[27,"Orb",2,0],[28,"Orb",1,0],[29,"Steam vent",2,0],[30,"Bebop muzzle flash",1,0],[31,
+"Orb",2,0]]},[["timeline",["cue_point"],[9,3,0.5,5,1,2,0]],["record",["scene","-"],[]],["message",["Steam vent CP3 key set at 0.50 s."],[]],["publish"
+,[],[]]],""],["scene_anim_fx_edit",13,[2,1,0,1,64,0,0],{"items":3,"timeline":[5],"cameras":[2],"audio":[-1],"selected":2,"images":false,"clock":1136.5
+,"cues":[[1,"Orb",2,0],[2,"Orb",1,0],[3,"Bebop muzzle flash",0,0],[4,"Bebop muzzle flash",3,0],[5,"Orb",2,0],[6,"Steam vent",0,0],[7,
+"Bebop muzzle flash",2,0],[8,"Bebop muzzle flash",3,0],[9,"Orb",1,0],[10,"Steam vent",1,0],[11,"Orb",0,0],[12,"Steam vent",2,0],[13,
+"Bebop muzzle flash",1,0],[14,"Bebop muzzle flash",3,0],[15,"Steam vent",2,0],[16,"Bebop muzzle flash",3,0],[17,"Bebop muzzle flash",3,0],[18,
+"Bebop muzzle flash",3,0],[19,"Orb",3,0],[20,"Orb",1,0],[21,"Bebop muzzle flash",0,0],[22,"Orb",0,0],[23,"Orb",1,0],[24,"Orb",3,0],[25,"Steam vent",2,
+0],[26,"Bebop muzzle flash",3,0],[27,"Orb",2,0],[28,"Orb",1,0],[29,"Steam vent",2,0],[30,"Bebop muzzle flash",1,0],[31,"Orb",2,0]]},[["timeline",[
+"cue_target","origin","anchor"],[13,1,1,64,0]],["record",["scene","-"],[]],["message",["Bebop muzzle flash rides Bebop."],[]],["publish",[],[]]],""],[
+"scene_anim_fx_edit",4,[3,0,0,0,2,0,0],{"items":3,"timeline":[5],"cameras":[2],"audio":[-1],"selected":2,"clock":1136.75,"cues":[[1,"Orb",2,0],[2,
+"Orb",1,0],[3,"Bebop muzzle flash",0,0],[4,"Bebop muzzle flash",3,0],[5,"Orb",2,0],[6,"Steam vent",0,0],[7,"Bebop muzzle flash",2,0],[8,
+"Bebop muzzle flash",3,0],[9,"Orb",1,0],[10,"Steam vent",1,0],[11,"Orb",0,0],[12,"Steam vent",2,0],[13,"Bebop muzzle flash",1,0],[14,
+"Bebop muzzle flash",1,0],[15,"Steam vent",2,0],[16,"Bebop muzzle flash",3,0],[17,"Bebop muzzle flash",3,0],[18,"Bebop muzzle flash",3,0],[19,"Orb",3,
+0],[20,"Orb",1,0],[21,"Bebop muzzle flash",0,0],[22,"Orb",0,0],[23,"Orb",1,0],[24,"Orb",3,0],[25,"Steam vent",2,0],[26,"Bebop muzzle flash",3,0],[27,
+"Orb",2,0],[28,"Orb",1,0],[29,"Steam vent",2,0],[30,"Bebop muzzle flash",1,0],[31,"Orb",2,0]]},[["timeline",["cue_reset"],[4]],["record",["scene","-"]
+,[]],["message",["Orb is back on its anchor."],[]],["publish",[],[]]],""]],[["scene_anim_fx_edit",0,[1,0,0,0,0,0,0],{"items":0,"timeline":[9],
+"cameras":[1],"audio":[-1],"selected":0,"clock":1564.5,"cues":[[1,"Steam vent",1,0],[2,"Bebop muzzle flash",0,0],[3,"Steam vent",1,0]]},[["timeline",[
+"cue_remove"],[0]],["record",["scene","-"],[]],["message",["Removed Steam vent from the timeline."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",1
+,[2,4,3,1,64,0,0],{"items":0,"timeline":[9],"cameras":[1],"audio":[-1],"selected":0,"images":false,"clock":1567.5,"position":1.75,"cues":[[2,
+"Bebop muzzle flash",0,0],[3,"Steam vent",1,0]]},[["timeline",["cue_target","origin","anchor"],[1,4,1,64,0]],["record",["scene","-"],[]],["message",[
+"Steam vent rides Spot light."],[]],["publish",[],[]]],""]],[["scene_anim_fx_edit",0,[4,0,0,0,0,0,0],{"items":2,"timeline":[9],"cameras":[0],"audio"
+:[-1],"selected":1,"capture":"F6","clock":1630,"cues":[[1,"Bebop muzzle flash",0,0],[2,"Steam vent",1,0],[3,"Bebop muzzle flash",0,0],[4,"Orb",1,0],[5
+,"Steam vent",2,0],[6,"Bebop muzzle flash",3,0],[7,"Orb",1,0],[8,"Bebop muzzle flash",3,0],[9,"Orb",2,0],[10,"Steam vent",2,0],[11,"Steam vent",3,0],
+[12,"Bebop muzzle flash",2,0],[13,"Bebop muzzle flash",2,0],[14,"Orb",3,0],[15,"Bebop muzzle flash",0,0],[16,"Bebop muzzle flash",0,0],[17,"Orb",0,0],
+[18,"Steam vent",0,0],[19,"Bebop muzzle flash",2,0],[20,"Orb",1,0],[21,"Orb",2,0],[22,"Bebop muzzle flash",1,0],[23,"Orb",0,0],[24,"Steam vent",3,0],
+[25,"Bebop muzzle flash",2,0],[26,"Bebop muzzle flash",3,0],[27,"Steam vent",0,0],[28,"Orb",2,0],[29,"Orb",2,0],[30,"Bebop muzzle flash",1,0],[31,
+"Bebop muzzle flash",0,0]],"clipfx":["Clips Run N",[["particles/world/steam_vent.vpcf","Steam Vent",0,1,"muzzle_l",1.23,1],[
+"particles/weapon/bebop_muzzle_flash.vpcf","Bebop Muzzle Flash",1,1,"origin",0.45,0.5]]]},[["timeline",["cues","particles/world/steam_vent.vpcf",
+"Steam Vent","muzzle_l"],[1,1.23,1]],["record",["scene","-"],[]],["message",["Added 1 FX cue from Clips Run N (1 more did not fit)."],[]],["publish",
+[],[]]],""]],[["scene_anim_fx_edit",0,[6,1,0.5,5,1,2,0],{"items":3,"timeline":[8],"cameras":[1],"audio":[-1],"selected":1,"clock":1750.5,"cues":[[1,
+"Bebop muzzle flash",1,0]]},[["timeline",["cue_point"],[0,1,0.5,5,1,2,0]],["record",["scene","-"],[]],["message",[
+"Bebop muzzle flash CP1 key set at 0.50 s."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[2,1000000000,6,0.5,64,0,0],{"items":3,"timeline":[8],
+"cameras":[1],"audio":[-1],"selected":1,"clock":1750.75,"position":1.75,"changed":false,"cues":[[1,"Bebop muzzle flash",1,0]],"path":true},[],
+"The effect's target is not in the scene"],["scene_anim_fx_edit",0.5,[1,0,0,0,0,0,0],{"items":3,"timeline":[8],"cameras":[1],"audio":[-1],"selected":1
+,"clock":1753.75,"position":1.75,"changed":false,"cues":[[1,"Bebop muzzle flash",1,0]]},[],"The effect edit is invalid"],["scene_anim_fx_edit",0,[6,1,
+0.5,5,1,2,0],{"items":3,"timeline":[8],"cameras":[1],"audio":[-1],"selected":1,"clock":1755.25,"changed":false,"cues":[[1,"Bebop muzzle flash",1,0]]},
+[["timeline",["cue_point"],[0,1,0.5,5,1,2,0]]],""],["scene_anim_fx_edit",0,[7,1,2,0,0,0,0],{"items":3,"timeline":[8],"cameras":[1],"audio":[-1],
+"selected":1,"clock":1758.25,"position":1.75,"cues":[[1,"Bebop muzzle flash",1,0]]},[["timeline",["cue_clear"],[0,1]],["record",["scene","-"],[]],[
+"message",["Cleared Bebop muzzle flash CP1."],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[2,4,0,1,0,0,0],{"items":3,"timeline":[8],"cameras"
+:[1],"audio":[-1],"selected":1,"clock":1761.25,"position":1.75,"cues":[[1,"Bebop muzzle flash",1,0]]},[["timeline",["cue_target","origin","anchor"],[0
+,4,1,0,0]],["record",["scene","-"],[]],["message",["Bebop muzzle flash rides Spot light."],[]],["publish",[],[]]],""]],[["scene_anim_fx_edit",6,[2,1,6
+,0.5,64,7,0],{"items":4,"timeline":[10],"cameras":[0],"audio":[-1],"selected":2,"clock":1974.5,"cues":[[1,"Bebop muzzle flash",0,0],[2,
+"Bebop muzzle flash",0,0],[3,"Orb",2,0],[4,"Bebop muzzle flash",2,0],[5,"Steam vent",1,0],[6,"Orb",2,0],[7,"Bebop muzzle flash",1,0],[8,
+"Bebop muzzle flash",0,0],[9,"Orb",3,0],[10,"Bebop muzzle flash",1,0],[11,"Orb",2,0],[12,"Bebop muzzle flash",2,0],[13,"Steam vent",0,0],[14,"Orb",3,
+0],[15,"Bebop muzzle flash",0,0],[16,"Bebop muzzle flash",1,0],[17,"Steam vent",1,0],[18,"Bebop muzzle flash",2,0],[19,"Bebop muzzle flash",1,0],[20,
+"Bebop muzzle flash",0,0],[21,"Bebop muzzle flash",1,0],[22,"Steam vent",1,0],[23,"Bebop muzzle flash",0,0],[24,"Steam vent",3,0],[25,"Orb",0,0],[26,
+"Orb",2,0],[27,"Bebop muzzle flash",2,0],[28,"Steam vent",1,0],[29,"Bebop muzzle flash",0,0],[30,"Orb",0,0],[31,"Bebop muzzle flash",1,0]]},[[
+"timeline",["cue_target","muzzle","keep"],[6,1,0.5,64,7]],["record",["scene","-"],[]],["message",["Bebop muzzle flash moved to FX 8."],[]],["publish",
+[],[]]],""]],[["scene_anim_fx_edit",0,[3,0,1,1500,1,0,0],{"items":5,"timeline":[6],"cameras":[3],"audio":[-1],"selected":2,"clock":1985.75,"cues":[[1,
+"Steam vent",0,0]]},[["timeline",["cue_turn"],[0,0,1,1500]],["record",["scene","-"],[]],["publish",[],[]]],""],["scene_anim_fx_edit",0,[2,0,0],{
+"items":5,"timeline":[6],"cameras":[3],"audio":[-1],"selected":2,"clock":1987.25,"position":1.75,"changed":false,"cues":[[1,"Steam vent",0,0]]},[],
+"Scene sandbox value is missing"]]]}"##

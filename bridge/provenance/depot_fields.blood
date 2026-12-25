@@ -1,0 +1,85 @@
+namespace dolly_bridge
+
+/// DEPOT_FIELD_LIMIT is the number of fields that one message in a file list may have.
+priv const DEPOT_FIELD_LIMIT: u64 = 1000000
+
+/// DepotField is one field of a message in Steam's file lists, which use the Protocol Buffers encoding.
+@derive(Copy)
+priv struct DepotField {
+    /// number identifies the field.
+    number: u64,
+    /// wire is the encoding: 0 for a number and 2 for bytes. Dolly reads no field with another one.
+    wire: u64,
+    /// value is the number, or zero for bytes.
+    value: u64 = 0,
+    /// start is where the bytes start.
+    start: u64 = 0,
+    /// end is where they end.
+    end: u64 = 0,
+}
+
+/// read_varint reads a number of up to 64 bits in groups of seven.
+priv fn read_varint(data: [u8], mut at: u64) -> u64 fails { BridgeError } {
+    let value: u64 = 0
+    for index in 0u32..10 {
+        // The tenth group has room for one bit.
+        if at >= data.len() { fail refused("Truncated depot varint") }
+        let byte = data[at].to_u64()
+        at += 1
+        if index == 9 && byte > 1 { fail refused("Overflowing depot varint") }
+        value = value | (byte & 127) << 7 * index
+
+        // The last group has no mark.
+        if byte < 128 { return value }
+    }
+    fail refused("Oversized depot varint")
+}
+
+/// read_depot_field reads the field at `at` and moves past it.
+priv fn read_depot_field(data: [u8], mut at: u64) -> DepotField fails { BridgeError } {
+    // Read the field's number and encoding.
+    let tag = read_varint(data, mut at)?
+    let number = tag >> 3
+    let wire = tag & 7
+    if number == 0 || number >= 1 << 29 { fail refused("Invalid depot field number") }
+    if wire == 0 { return DepotField { number, wire, value: read_varint(data, mut at)? } }
+
+    // The other encodings are bytes of a known size.
+    let size = match wire {
+        1 => 8,
+        2 => read_varint(data, mut at)?,
+        5 => 4,
+        _ => { fail refused("Unsupported or truncated depot field") },
+    }
+    if size > data.len() - at { fail refused("Unsupported or truncated depot field") }
+    let start = at
+    at += size
+    DepotField { number, wire, start, end: at }
+}
+
+/// read_known_fields returns the fields of a message whose numbers are in `numbers`. Each may appear once and must have the encoding in `wires`.
+priv fn read_known_fields(data: [u8], numbers: [u64], wires: [u64]) -> Vec<DepotField> fails { BridgeError } {
+    // Walk through the message.
+    let fields: Vec<DepotField> = []
+    let at: u64 = 0
+    let count: u64 = 0
+    while at < data.len() {
+        // Limit the work.
+        count += 1
+        if count > DEPOT_FIELD_LIMIT { fail refused("Depot field limit exceeded") }
+        let field = read_depot_field(data, mut at)?
+
+        // Skip the fields that Dolly does not need.
+        let .Some(index) = numbers.find_index({ number => number == field.number }) else { continue }
+        let is_repeated = fields.any({ other => other.number == field.number })
+        if is_repeated || field.wire != wires[index] { fail refused("Duplicate or wrongly typed depot scalar") }
+        fields.push(field)
+    }
+    fields
+}
+
+/// find_field returns the field with a number, if the message has it.
+priv fn find_field(fields: [DepotField], number: u64) -> Option<DepotField> {
+    for field in fields { if field.number == number { return .Some(field) } }
+    .None
+}

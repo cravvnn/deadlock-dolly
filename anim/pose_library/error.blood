@@ -1,0 +1,11 @@
+namespace dolly_anim.pose_library
+
+/// LibraryError is a refused name, pose, picture or edit of the Pose Library, worded for the person making it.
+@derive(Eq)
+pub struct LibraryError {
+    /// message says what is wrong.
+    pub message: str,
+}
+
+/// refused creates an error with this message.
+priv fn refused(message: str) -> LibraryError { LibraryError { message: message.clone() } }

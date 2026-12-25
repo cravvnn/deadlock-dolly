@@ -1,0 +1,94 @@
+namespace dolly_bridge.publication.fx
+
+/// DofPreflightReport summarizes Native DOF precompiled shader and compiler checks.
+@derive(Eq)
+pub struct DofPreflightReport {
+    /// ok is true when shipped precompiled DOF shaders and materials are verified.
+    pub ok: bool,
+    /// renderer names the checked renderer ("dx11", "vulkan", etc.).
+    pub renderer: str = "dx11",
+    /// game_build records the detected installed build number, if any.
+    pub game_build: Option<i64> = .None,
+    /// has_dynamic_compiler reports whether vfx_dx11.dll and slang.dll are both present.
+    pub has_dynamic_compiler: bool = false,
+    /// missing_compiler_files lists missing dynamic compiler DLLs.
+    pub missing_compiler_files: Vec<str> = [],
+    /// has_precompiled_shader reports whether the shipped precompiled DOF shader was found.
+    pub has_precompiled_shader: bool = false,
+    /// has_material reports whether the shipped DOF material entry was found.
+    pub has_material: bool = false,
+    /// problems lists human-readable errors preventing Native DOF verification.
+    pub problems: Vec<str> = [],
+}
+
+/// DofCheckFs abstracts installation filesystem checks so bridge stays pure.
+pub trait DofCheckFs {
+    /// pub_dof_file_exists reports whether path exists as a readable regular file.
+    fn pub_dof_file_exists(mut fs: Self, path: str) -> bool
+    /// pub_dof_read_build returns the installed build number from steam.inf, if readable.
+    fn pub_dof_read_build(mut fs: Self, citadel_dir: str) -> Option<i64>
+    /// pub_dof_has_precompiled_shader reports whether the shipped DOF shader variant exists for renderer.
+    fn pub_dof_has_precompiled_shader(mut fs: Self, citadel_dir: str, renderer: str) -> bool
+    /// pub_dof_has_material reports whether the shipped DOF material entry exists.
+    fn pub_dof_has_material(mut fs: Self, citadel_dir: str) -> bool
+}
+
+/// check_dof_installation inspects a Deadlock installation via fs and returns a DofPreflightReport.
+pub fn check_dof_installation<F: DofCheckFs>(
+    mut fs: F,
+    game_dir: str,
+    renderer: str = "dx11",
+) -> DofPreflightReport {
+    // Check dynamic compiler DLLs beside the game executable.
+    let norm = std.text.lower(renderer)
+    let win64 = "$game_dir/bin/win64"
+    let citadel = "$game_dir/citadel"
+    let missing: Vec<str> = []
+    let compiler_files: [str; 2] = ["vfx_dx11.dll", "slang.dll"]
+    for dll in compiler_files {
+        if !fs.pub_dof_file_exists("$win64/$dll") { missing.push(dll.clone()) }
+    }
+
+    // Check shipped precompiled shader and material entries.
+    let has_shader = fs.pub_dof_has_precompiled_shader(citadel, norm)
+    let has_mat = fs.pub_dof_has_material(citadel)
+    let problems: Vec<str> = []
+    if !has_shader { problems.push("Missing shipped precompiled DOF shader for $norm.") }
+    if !has_mat { problems.push("Missing shipped DOF material entry.") }
+    DofPreflightReport {
+        ok: has_shader && has_mat && problems.is_empty(),
+        renderer: norm,
+        game_build: fs.pub_dof_read_build(citadel),
+        has_dynamic_compiler: missing.is_empty(),
+        missing_compiler_files: missing,
+        has_precompiled_shader: has_shader,
+        has_material: has_mat,
+        problems,
+    }
+}
+
+/// dof_preflight_summary returns a concise one-line status summary for a DofPreflightReport.
+pub fn dof_preflight_summary(report: DofPreflightReport) -> str {
+    if report.ok {
+        let mode = if report.has_dynamic_compiler { "precompiled + dynamic compiler" } else { "precompiled shader ready" }
+        "Native DOF supported (${report.renderer}, $mode)."
+    } else if !report.problems.is_empty() {
+        "Native DOF unavailable: ${std.text.join(report.problems, " ")}"
+    } else {
+        "Native DOF unavailable."
+    }
+}
+
+/// format_dof_preflight_report renders a multi-line human-readable diagnostic report.
+pub fn format_dof_preflight_report(report: DofPreflightReport) -> str {
+    // Assemble summary, metadata lines, and missing compiler diagnostics.
+    let lines: Vec<str> = [dof_preflight_summary(report)]
+    if report.game_build is .Some(b) { lines.push("Game build: $b") }
+    lines.push("Renderer: ${report.renderer}")
+    lines.push("Precompiled shader: ${if report.has_precompiled_shader { "ok" } else { "missing" }}")
+    lines.push("Material entry: ${if report.has_material { "ok" } else { "missing" }}")
+    if !report.missing_compiler_files.is_empty() {
+        lines.push("Dynamic compiler DLLs missing (expected on retail): ${std.text.join(report.missing_compiler_files, ", ")}")
+    }
+    std.text.join(lines, "\n")
+}

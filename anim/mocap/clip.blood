@@ -1,0 +1,52 @@
+namespace dolly_anim.mocap
+
+/// Joint is a joint of a captured skeleton with its motion, in the axes and units of the file.
+@derive(Eq)
+pub struct Joint {
+    /// name is the name in the file.
+    pub name: str,
+    /// parent is the position of the parent in the list of joints, which comes before this one. A root has none.
+    pub parent: Option<u64> = .None,
+    /// offset is the rest position relative to the parent.
+    pub offset: dolly_anim.cinema.Vec3 = dolly_anim.cinema.Vec3 {},
+    /// rest is the rest rotation relative to the parent.
+    pub rest: dolly_anim.constraints.Quat = dolly_anim.constraints.Quat {},
+    /// turns holds the rotation relative to the parent for each frame. It is empty when the joint keeps its rest rotation.
+    pub turns: Vec<dolly_anim.constraints.Quat> = [],
+    /// places holds the position relative to the parent for each frame. It is empty when the joint keeps its offset.
+    pub places: Vec<dolly_anim.cinema.Vec3> = [],
+}
+
+/// Clip is a captured motion.
+@derive(Eq)
+pub struct Clip {
+    /// times holds the time of each frame in seconds, in ascending order.
+    priv times: Vec<f64>,
+    /// joints holds the skeleton with parents before their children.
+    priv joints: Vec<Joint>,
+}
+
+/// new creates a clip. Each joint must come after its parent and have motion for every frame or for none.
+pub fn Clip.new(move times: Vec<f64>, move joints: Vec<Joint>) -> Clip fails { MocapError } {
+    // Check the times.
+    if times.len() > MAX_FRAMES { fail invalid("A mocap clip holds at most $MAX_FRAMES frames") }
+    for at in 0..times.len() {
+        if !times[at].is_finite() || at > 0 && times[at] < times[at - 1] { fail invalid("Mocap frame times must be finite and in order") }
+    }
+
+    // Check the joints.
+    if joints.is_empty() || joints.len() > MAX_JOINTS { fail invalid("A mocap clip needs from 1 to $MAX_JOINTS joints") }
+    for at in 0..joints.len() {
+        if joints[at].parent is .Some(parent) && parent >= at { fail invalid("Mocap joint ${joints[at].name} comes before its parent") }
+        for count in [joints[at].turns.len(), joints[at].places.len()] {
+            if count != 0 && count != times.len() { fail invalid("Mocap joint ${joints[at].name} does not have motion for every frame") }
+        }
+    }
+    Clip { times: move times, joints: move joints }
+}
+
+/// duration returns the time from the first frame to the last in seconds.
+pub fn Clip.duration(clip: Clip) -> f64 { if clip.times.is_empty() { 0.0 } else { clip.times[clip.times.len() - 1] - clip.times[0] } }
+
+/// joint_names returns the name of every joint in order.
+pub fn Clip.joint_names(clip: Clip) -> Vec<str> { [joint.name.clone() for joint in clip.joints] }

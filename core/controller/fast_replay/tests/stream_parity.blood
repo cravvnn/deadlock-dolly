@@ -1,0 +1,171 @@
+namespace dolly_core.controller
+
+/// StreamRun is a list of actions with one stream. The stream runs once without a failure and then once for each call, which fails.
+@derive(Eq)
+priv struct StreamRun {
+    /// setup is the server and the game.
+    setup: StreamSetup = StreamSetup {},
+    /// steps are the actions with their values.
+    steps: Vec<str>,
+    /// runs is how often it runs.
+    runs: u64,
+    /// digest is the FNV-1a hash of everything that the Python app does in those runs.
+    digest: u64,
+}
+
+/// StreamRig is a stream with its fake host.
+priv struct StreamRig {
+    /// sim is the host.
+    sim: FakeStream,
+    /// fast is the stream.
+    fast: FastReplay,
+}
+
+/// stream_rig creates a stream.
+priv fn stream_rig(setup: StreamSetup, fail_at: u64 = 0) -> StreamRig {
+    let known_ticks: Option<i64> = if setup.known != 0 { .Some(setup.known) } else { .None }
+    StreamRig { sim: FakeStream { setup: setup.clone(), fail_at }, fast: FastReplay { replay: "/r/My Replay.dem", folder: "/c", known_ticks } }
+}
+
+/// rest_of returns the words from a place on.
+priv fn rest_of(w: [str], from: u64) -> str {
+    let words: Vec<str> = [w[at].clone() for at in from..w.len()]
+    std.text.join(words, " ")
+}
+
+/// place_text writes where a stream is.
+priv fn place_text(place: StreamPlace) -> str {
+    let total = if place.total_ticks is .Some(ticks) { "$ticks" } else { "-" }
+    let rate = if place.tick_rate is .Some(value) { four(value) } else { "-" }
+    "${place.tick} $total ${place.name} ${flag(place.is_paused)} $rate"
+}
+
+/// drag_to_end does the steps of a drag. An action such as "2:play_-_0" comes in the second wait.
+priv fn drag_to_end(mut rig: StreamRig, actions: [str]) {
+    let (waits, next) = (0i64, 0u64)
+    while rig.fast.scrub_step(mut rig.sim) is .Some(seconds) {
+        // A jump needs no wait. The user can end the wait for a drag, but not the wait for the game.
+        if seconds <= 0.0 { continue }
+        let is_drag = seconds > 0.01
+        waits += 1
+        let is_due = next < actions.len() && whole(std.text.split(actions[next], ":")[0]) <= waits
+        if !is_drag || !is_due { rig.sim.rest_seconds(seconds) }
+        if !is_due { continue }
+        stream_action(mut rig, std.text.split(actions[next], ":")[1].replace("_", " "))
+        next += 1
+    }
+}
+
+/// stream_step_result does an action and returns what it says.
+priv fn stream_step_result(mut rig: StreamRig, w: [str]) -> str fails { FastReplayError } {
+    let is_on = w.len() > 1 && w[1] == "1"
+    match w[0] {
+        "start" => { return rig.fast.start(mut rig.sim)? },
+        "attach" => rig.fast.attach(mut rig.sim, real(w[1]))?,
+        "pause" => rig.fast.pause(mut rig.sim)?,
+        "play" => rig.fast.play(mut rig.sim, speed_of(w[1]), whole(w[2]))?,
+        "seek" => { return "${rig.fast.seek(mut rig.sim, whole_number(w[1]), w[2] == "1", 3.0, w[3] == "1")?}" },
+        "step" => {
+            rig.sim.wanted = 0
+            return "${rig.fast.step(mut rig.sim, whole_number(w[1]), w[2] == "1")?}"
+        },
+        "scrub" => rig.fast.scrub(whole(w[1]))?,
+        "loop" => rig.fast.set_loop(mut rig.sim, StreamLoop { is_on, first_tick: whole_number(w[2]), last_tick: whole(w[3]) })?,
+        "suspend" => rig.fast.suspend_loop(mut rig.sim)?,
+        "resume" => rig.fast.resume_loop(mut rig.sim)?,
+        "filter" => rig.fast.set_filter(mut rig.sim, whole(w[1]).to_u32())?,
+        "fx" => {
+            let hidden: Vec<i64> = [whole_number(text) for text in std.text.split(w[2], ",") if text != ""]
+            rig.fast.set_particles(mut rig.sim, ParticleFilter { hides_all: is_on, hidden, solo: whole(w[3]) })?
+        },
+        "list" => { return rig.fast.list_effects(mut rig.sim)? },
+        "export" => rig.fast.begin_export(mut rig.sim, whole(w[1]))?,
+        "end" => rig.fast.end_export(mut rig.sim)?,
+        "run" => { return rig.fast.run(mut rig.sim, rest_of(w, 1))? },
+        "follow" => {
+            rig.sim.is_player_running = !is_on
+            return flag(rig.fast.follow_player(mut rig.sim, is_on)?)
+        },
+        "where" => { return place_text(rig.fast.current(mut rig.sim)?) },
+        _ => { return stream_change(mut rig, w, is_on) },
+    }
+    ""
+}
+
+/// stream_change does an action that cannot fail.
+priv fn stream_change(mut rig: StreamRig, w: [str], is_on: bool) -> str {
+    match w[0] {
+        "is" => { return flag(rig.fast.matches(rest_of(w, 1))) },
+        "drag" => {
+            let actions: Vec<str> = [w[at].clone() for at in 1..w.len()]
+            drag_to_end(mut rig, actions)
+        },
+        "note" => {
+            rig.fast.note_player(is_on)
+            rig.sim.is_player_running = !is_on
+        },
+        "close" => rig.fast.close(mut rig.sim),
+        "stuck" => rig.sim.setup.is_stuck = is_on,
+        "lag" => rig.sim.setup.lag = whole(w[1]),
+        _ => rig.sim.setup.is_pending = is_on,
+    }
+    ""
+}
+
+/// whole_number reads a whole number with a sign.
+priv fn whole_number(text: str) -> i64 { std.num.parse_i64(text) ?? std.i64.MIN }
+
+/// stream_action does an action and notes the result.
+priv fn stream_action(mut rig: StreamRig, action: str) {
+    let result: Result<str, FastReplayError> = try stream_step_result(mut rig, std.text.split(action, " "))
+    rig.sim.log.push(match result {
+        .Ok(answer) => "= $answer",
+        .Err(problem) => "! ${problem.message}",
+    })
+}
+
+/// stream_state writes the state of a stream.
+priv fn stream_state(mut rig: StreamRig) -> str {
+    // The calls of this function are not in the log.
+    let fast = rig.fast.clone()
+    let flags = "${flag(fast.is_attached(mut rig.sim))} ${flag(fast.is_running(mut rig.sim))} ${flag(fast.is_paused(mut rig.sim))}"
+    let hidden: str = if fast.particles is .Some(filter) { numbers_text(filter.hidden) } else { "-" }
+    let export: str = if fast.export_ticks is .Some(ticks) { "$ticks" } else { "-" }
+    let total: str = if fast.total_ticks(mut rig.sim) is .Some(ticks) { " $ticks" } else { "" }
+
+    // Write everything in one line.
+    let range = "${flag(fast.range.is_on)} ${fast.range.first_tick} ${fast.range.last_tick} ${flag(fast.is_loop_suspended)}"
+    let first = "~ $flags ${flag(fast.is_player_paused())} ${four(fast.rate)} ${fast.hide_mask} $hidden $range $export"
+    let error: str = fast.scrub_error.clone() ?? "-"
+    "$first ${flag(fast.is_drag_running())} $error ${fast.stub() ?? "-"}$total${if fast.was_attached { " a" } else { "" }}"
+}
+
+/// stream_log runs the actions of a row and returns the log.
+priv fn stream_log(row: StreamRun, fail_at: u64) -> Vec<str> {
+    let rig = stream_rig(row.setup, fail_at)
+    for action in row.steps {
+        stream_action(mut rig, action)
+        let state = stream_state(mut rig)
+        rig.sim.log.push(state)
+    }
+    rig.sim.log.clone()
+}
+
+/// replay_streams runs each fourth row from the given one, and compares what Dolly does with the Python app.
+priv fn replay_streams(part: u64) {
+    for at in 0..STREAM_RUNS.len() {
+        if at % 4 != part { continue }
+        let row = STREAM_RUNS[at]
+        let hash: u64 = 0xcbf29ce484222325
+        for fail_at in 0..row.runs { for line in stream_log(row, fail_at) { hash = hash_line(hash, line) } }
+        assert (at, hash) == (at, row.digest)
+    }
+}
+
+test "a stream matches the Python app at each failure, part 1" { replay_streams(0) }
+
+test "a stream matches the Python app at each failure, part 2" { replay_streams(1) }
+
+test "a stream matches the Python app at each failure, part 3" { replay_streams(2) }
+
+test "a stream matches the Python app at each failure, part 4" { replay_streams(3) }

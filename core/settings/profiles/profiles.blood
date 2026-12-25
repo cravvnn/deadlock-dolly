@@ -1,0 +1,237 @@
+namespace dolly_core.settings.profiles
+
+/// ProfileStore abstracts graphics profile library and journal I/O so core stays pure.
+pub trait ProfileStore {
+    /// cfg_read_profile_library loads raw JSON text for graphics-profiles.json.
+    fn cfg_read_profile_library(store: Self) -> Result<Option<str>, str>
+    /// cfg_write_profile_library persists raw JSON text for graphics-profiles.json.
+    fn cfg_write_profile_library(mut store: Self, text: str) -> Result<bool, str>
+}
+
+/// KeyVal represents one key/value setting inside a profile or video.cfg file.
+@derive(Eq)
+pub struct KeyVal {
+    /// key is the lowercased setting key.
+    pub key: str,
+    /// value is the string setting value.
+    pub value: str,
+}
+
+/// GraphicsProfile represents a validated saved graphics profile.
+@derive(Eq)
+pub struct GraphicsProfile {
+    /// id is a 32-character lowercase hex identifier.
+    pub id: str,
+    /// name is the unique profile name (1..64 chars, not CURRENT).
+    pub name: str,
+    /// video_version must match VIDEO_VERSION ("20").
+    pub video_version: str = VIDEO_VERSION,
+    /// values lists the stored field overrides.
+    pub values: Vec<KeyVal> = [],
+}
+
+/// ProfileLibrary holds the graphics-profiles.json document.
+@derive(Eq)
+pub struct ProfileLibrary {
+    /// format is 1 or 2 (2 on save).
+    pub format: u32 = 2,
+    /// selected is the active profile id or empty for CURRENT.
+    pub selected: str = "",
+    /// profiles lists all saved graphics profiles (max MAX_PROFILES).
+    pub profiles: Vec<GraphicsProfile> = [],
+}
+
+/// RestoreDecision describes whether a pending video.txt backup can safely be restored.
+@derive(Eq)
+pub enum RestoreDecision {
+    /// NoPending means no recovery journal is open.
+    NoPending,
+    /// RestoreOriginal means current matches original or applied and original should be written back.
+    RestoreOriginal,
+    /// Conflict means video.txt diverged during the session and must be left untouched.
+    Conflict(str),
+}
+
+/// find_field returns the FieldSpec for a setting key, if supported.
+pub fn find_field(key: str) -> Option<FieldSpec> {
+    let lower = std.text.lower(key)
+    for spec in PROFILE_FIELDS {
+        if spec.key == lower { return .Some(spec.clone()) }
+    }
+    .None
+}
+
+/// is_plain_number reports whether text matches -?\d+(?:\.\d+)?.
+pub fn is_plain_number(text: str) -> bool {
+    // Reject empty strings and allow one optional leading minus sign.
+    if text.len() == 0 { return false }
+    let at: u64 = if text.byte(0) == '-' { 1 } else { 0 }
+    if at >= text.len() { return false }
+
+    // Require at least one integer digit and optional fraction digits after a dot.
+    let int_digits: u64 = 0
+    while at < text.len() && text.byte(at) >= '0' && text.byte(at) <= '9' {
+        int_digits += 1
+        at += 1
+    }
+    if int_digits == 0 { return false }
+    if at == text.len() { return true }
+
+    // Validate optional decimal fraction digits.
+    if text.byte(at) != '.' { return false }
+    at += 1
+    let frac_digits: u64 = 0
+    while at < text.len() && text.byte(at) >= '0' && text.byte(at) <= '9' {
+        frac_digits += 1
+        at += 1
+    }
+    frac_digits > 0 && at == text.len()
+}
+
+/// same_value compares two video.cfg values numerically when both are plain decimals, else case-insensitively.
+pub fn same_value(first: str, second: str) -> bool {
+    if first == second { return true }
+    if is_plain_number(first) && is_plain_number(second) {
+        let a = std.num.parse_f64(first) ?? std.f64.NAN
+        let b = std.num.parse_f64(second) ?? std.f64.NAN
+        if a.is_finite() && b.is_finite() { return a == b }
+    }
+    std.text.lower(first) == std.text.lower(second)
+}
+
+/// is_hex_id32 checks whether id is 32 lowercase hexadecimal characters.
+pub fn is_hex_id32(id: str) -> bool {
+    if id.len() != 32 { return false }
+    for at in 0..32 {
+        let ch = id.byte(at)
+        let ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')
+        if !ok { return false }
+    }
+    true
+}
+
+/// is_uint_digits reports whether text is 1..7 ASCII digits.
+priv fn is_uint_digits(text: str) -> bool {
+    if text.len() == 0 || text.len() > 7 { return false }
+    for at in 0..text.len() {
+        let ch = text.byte(at)
+        if ch < '0' || ch > '9' { return false }
+    }
+    true
+}
+
+/// validate_quality_values validates all profile entries against PROFILE_FIELDS.
+pub fn validate_quality_values(values: [KeyVal]) -> Result<bool, str> {
+    if values.len() == 0 { return .Err("Graphics profile has missing or unsupported quality fields.") }
+    for kv in values {
+        let .Some(spec) = find_field(kv.key) else {
+            return .Err("Graphics profile has missing or unsupported quality fields.")
+        }
+        if kv.value.len() > 32 { return .Err("Invalid graphics value: ${kv.key}") }
+        if spec.is_display {
+            if !is_uint_digits(kv.value) { return .Err("Invalid display value: ${kv.key}") }
+            let num = std.num.parse_i64(kv.value) ?? -1
+            if num < spec.min_val || num > spec.max_val { return .Err("Invalid display value: ${kv.key}") }
+            continue
+        }
+        let low = std.text.lower(kv.value)
+        if low == "true" || low == "false" { continue }
+        if !is_plain_number(kv.value) { return .Err("Invalid numeric graphics value: ${kv.key}") }
+        let num = std.num.parse_f64(kv.value) ?? std.f64.NAN
+        if !num.is_finite() || num.abs() > 10000.0 { return .Err("Invalid numeric graphics value: ${kv.key}") }
+    }
+    .Ok(true)
+}
+
+/// validate_profile validates profile id, name, video_version, and field values.
+pub fn validate_profile(profile: GraphicsProfile) -> Result<bool, str> {
+    // Validate id format, name bounds, reserved label, and version.
+    if !is_hex_id32(profile.id) { return .Err("Invalid graphics profile ID.") }
+    let trimmed = std.text.trim(profile.name)
+    if profile.name.len() == 0
+        || profile.name.len() > 64
+        || profile.name != trimmed
+        || std.text.lower(profile.name) == std.text.lower(CURRENT) {
+        return .Err("Use a unique graphics profile name of 1–64 characters.")
+    }
+    for at in 0..profile.name.len() {
+        if profile.name.byte(at) < 32 { return .Err("Use a unique graphics profile name of 1–64 characters.") }
+    }
+    if profile.video_version != VIDEO_VERSION {
+        return .Err("Graphics profile format is no longer supported; save a new profile.")
+    }
+    validate_quality_values(profile.values)
+}
+
+/// validate_library checks library format, unique ids/names, profile count, and selection.
+pub fn validate_library(library: ProfileLibrary) -> Result<bool, str> {
+    // Verify format version and profile count limit.
+    if (library.format != 1 && library.format != 2) || library.profiles.len() > MAX_PROFILES {
+        return .Err("Unrecognized graphics profile library format.")
+    }
+
+    // Verify each profile and enforce unique ids and case-insensitive names.
+    let seen_ids: Vec<str> = []
+    let seen_names: Vec<str> = []
+    for profile in library.profiles {
+        let _ = validate_profile(profile)?
+        let lower_name = std.text.lower(profile.name)
+        if seen_ids.contains(profile.id) || seen_names.contains(lower_name) {
+            return .Err("Duplicate graphics profile ID or name.")
+        }
+        seen_ids.push(profile.id.clone())
+        seen_names.push(lower_name)
+    }
+
+    // Ensure selected is either empty (default) or matches a stored profile id.
+    if library.selected != "" && !seen_ids.contains(library.selected) {
+        return .Err("Selected graphics profile is missing.")
+    }
+    .Ok(true)
+}
+
+/// patch_video_values applies profile overrides onto base entries and returns patched pairs plus diff lines.
+pub fn patch_video_values(base: [KeyVal], profile: GraphicsProfile) -> Result<(Vec<KeyVal>, Vec<str>), str> {
+    // Validate the profile and confirm base contains every key the profile edits.
+    let _ = validate_profile(profile)?
+    let next: Vec<KeyVal> = [item.clone() for item in base]
+    let lines: Vec<str> = []
+    for target in profile.values {
+        let lower_key = std.text.lower(target.key)
+        let spec_label = match find_field(lower_key) {
+            .Some(spec) => spec.label,
+            .None => target.key.clone(),
+        }
+        let found = false
+        for item in mut next {
+            if std.text.lower(item.key) == lower_key {
+                lines.push("$spec_label: ${item.value} → ${target.value}")
+                item.value = target.value.clone()
+                found = true
+                break
+            }
+        }
+        if !found { return .Err("Current video.txt lacks profile settings; save a new profile: $lower_key") }
+    }
+    .Ok((next, lines))
+}
+
+/// excluded_fields returns keys present in base that are not covered by profile.
+pub fn excluded_fields(base: [KeyVal], profile: GraphicsProfile) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in base {
+        let lower = std.text.lower(item.key)
+        let covered = profile.values.any({ kv => std.text.lower(kv.key) == lower })
+        if !covered { out.push(lower) }
+    }
+    out
+}
+
+/// restore_decision determines whether a pending session backup may safely overwrite current.
+pub fn restore_decision(state: str, current_hash: str, original_hash: str, applied_hash: str) -> RestoreDecision {
+    if state == "" || state == "restored" { return .NoPending }
+    if current_hash == original_hash || current_hash == applied_hash {
+        return .RestoreOriginal
+    }
+    .Conflict("video.txt changed during the Dolly session. Newer settings were left untouched.")
+}

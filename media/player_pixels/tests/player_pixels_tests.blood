@@ -1,0 +1,102 @@
+namespace dolly_media.player_pixels
+
+/// approx reports whether two float32 values match within tol.
+priv fn approx(a: f32, b: f32, tol: f32) -> bool {
+    let diff = if a >= b { a - b } else { b - a }
+    diff <= tol
+}
+
+/// pack_f16_rgba packs RGBA float32 pixels into little-endian RGBA16F bytes.
+priv fn pack_f16_rgba(values: [f32]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for v in values { push_u16_le(mut out, v.to_f16().to_bits()) }
+    out
+}
+
+/// set_pixel sets one RGBA pixel in a flat float32 frame buffer.
+priv fn set_pixel(mut buf: Vec<f32>, width: u64, x: u64, y: u64, r: f32, g: f32, b: f32, a: f32) {
+    let base = (y * width + x) * 4
+    buf[base] = r
+    buf[base + 1] = g
+    buf[base + 2] = b
+    buf[base + 3] = a
+}
+
+test "straight vertical interior edges stay pixel exact" {
+    let buf: Vec<f32> = [0.0f32 for _ in 0..144u64]
+    for y in 0..6u64 {
+        set_pixel(mut buf, 6, 0, y, 2.0, 1.0, 0.5, 1.0)
+        set_pixel(mut buf, 6, 1, y, 2.0, 1.0, 0.5, 1.0)
+        set_pixel(mut buf, 6, 2, y, 2.0, 1.0, 0.5, 1.0)
+    }
+    let smoothed = edge_aa_rgba16f(6, 6, buf)?
+
+    // Interior rows at least two pixels from the false-padded frame border remain untouched.
+    for y in 2..4u64 {
+        for x in 0..6u64 {
+            let base: u64 = (y * 6 + x) * 4
+            for ch in 0..4u64 { assert smoothed[base + ch] == buf[base + ch] }
+        }
+    }
+}
+
+test "diagonal and shallow L corners smooth coverage and extend linear HDR RGB" {
+    // Shallow slope stairstep produces an outer L-corner (0.40) next to a 1-step run (0.16).
+    let buf: Vec<f32> = [0.0f32 for _ in 0..64u64]
+    set_pixel(mut buf, 4, 2, 0, 4.0, 2.0, 1.0, 1.0)
+    set_pixel(mut buf, 4, 2, 1, 4.0, 2.0, 1.0, 1.0)
+    set_pixel(mut buf, 4, 1, 2, 4.0, 2.0, 1.0, 1.0)
+    set_pixel(mut buf, 4, 2, 2, 4.0, 2.0, 1.0, 1.0)
+    set_pixel(mut buf, 4, 3, 2, 4.0, 2.0, 1.0, 1.0)
+    let smoothed = edge_aa_rgba16f(4, 4, buf)?
+    let outer: u64 = (1 * 4 + 1) * 4
+    let run: u64 = (0 * 4 + 1) * 4
+    let strand: u64 = (1 * 4 + 2) * 4
+    assert approx(smoothed[outer + 3], 0.40f32, 0.001f32)
+    assert approx(smoothed[outer], 4.0f32 * 0.40f32, 0.005f32)
+    assert approx(smoothed[run + 3], 0.16f32, 0.001f32)
+    assert approx(smoothed[strand + 3], 1.0f32, 0.001f32)
+
+    // Pure diagonal L-corner with no adjacent 1-opaque run receives 0.35 coverage.
+    let diag: Vec<f32> = [0.0f32 for _ in 0..64u64]
+    set_pixel(mut diag, 4, 2, 0, 4.0, 2.0, 1.0, 1.0)
+    set_pixel(mut diag, 4, 1, 1, 4.0, 2.0, 1.0, 1.0)
+    set_pixel(mut diag, 4, 0, 2, 4.0, 2.0, 1.0, 1.0)
+    let diag_out = edge_aa_rgba16f(4, 4, diag)?
+    let diag_corner: u64 = (0 * 4 + 1) * 4
+    assert approx(diag_out[diag_corner + 3], 0.35f32, 0.001f32)
+    assert approx(diag_out[diag_corner + 1], 2.0f32 * 0.35f32, 0.005f32)
+}
+
+test "apply_edge_aa_bytes validates shape, alpha, and color finiteness" {
+    let valid_f32: Vec<f32> = [0.0f32 for _ in 0..36u64]
+    let valid = pack_f16_rgba(valid_f32)
+    assert apply_edge_aa_bytes(3, 3, valid)?.len() == 3 * 3 * 8
+
+    // Truncated buffer is rejected.
+    assert (try apply_edge_aa_bytes(3, 3, [0u8])).is_err()
+
+    // Alpha > 1.0 (0x4000 == 2.0f16) is rejected.
+    let bad_alpha_f32: Vec<f32> = [0.0f32, 0.0, 0.0, 2.0]
+    let bad_alpha = pack_f16_rgba(bad_alpha_f32)
+    assert (try apply_edge_aa_bytes(1, 1, bad_alpha)).is_err()
+
+    // Visible pixel with NaN/Inf RGB (0x7C00) is rejected.
+    let bad_color: Vec<u8> = [0x00, 0x7C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3C]
+    assert (try apply_edge_aa_bytes(1, 1, bad_color)).is_err()
+}
+
+test "encode worker request serializes edge_aa and active shutter plan" {
+    let off = dolly_media.video.Shutter {}
+    let req_off = EncodeWorkerRequest {
+        ffmpeg: "/ff", bundle: "/b", output: "/o.mov", partial: "/p.mov",
+        fps: 60, resource_mode: "Background", edge_aa: true, shutter_plan: shutter_payload_from(off),
+    }
+    let off_json = std.json.encode(req_off.to_json())
+    assert off_json.contains("\"edge_aa\":true") && !off_json.contains("\"shutter_plan\"")
+
+    let active = dolly_media.video.Shutter { samples: 8, angle: 180, profile: .Trapezoid, centered: true }
+    let req_on = EncodeWorkerRequest { shutter_plan: shutter_payload_from(active), ..req_off }
+    let on_json = std.json.encode(req_on.to_json())
+    assert on_json.contains("\"shutter_plan\"") && on_json.contains("\"profile\":\"trapezoid\"") && on_json.contains("\"centered\":true")
+}

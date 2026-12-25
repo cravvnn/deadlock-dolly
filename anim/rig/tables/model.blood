@@ -1,0 +1,122 @@
+namespace dolly_anim.rig
+
+/// STOCK_FOLDER is where Dolly keeps its copies of stock models.
+priv const STOCK_FOLDER: str = "models/dolly_stock/"
+/// CHARACTER_FOLDERS lists the folders that hold characters.
+priv const CHARACTER_FOLDERS: [str; 5] = ["models/heroes/", "models/heroes_wip/", "models/heroes_staging/", "models/npc/", "models/npc_units/"]
+/// PROP_MODELS lists the models in the character folders that are props, in order.
+priv const PROP_MODELS: [str; 23] = [
+    "models/heroes_staging/archer/archer_arrow.vmdl_c",
+    "models/heroes_staging/astro/astro_hat.vmdl_c",
+    "models/heroes_staging/atlas_detective_v2/book_fx_model.vmdl_c",
+    "models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c",
+    "models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c",
+    "models/heroes_staging/chrono/chrono_hourglass.vmdl_c",
+    "models/heroes_staging/shiv/shiv_dagger_model.vmdl_c",
+    "models/heroes_wip/baba/baba_pigeon.vmdl_c",
+    "models/heroes_wip/bookworm/bookworm_shield.vmdl_c",
+    "models/heroes_wip/bookworm/bookworm_sword.vmdl_c",
+    "models/heroes_wip/chessmaster/chessmaster_knightshield.vmdl_c",
+    "models/heroes_wip/doorman/doorman_bell.vmdl_c",
+    "models/heroes_wip/familiar/familiar_pillow.vmdl_c",
+    "models/heroes_wip/mcginnis/healing_canister/healing_canister.vmdl_c",
+    "models/heroes_wip/nurse/nurse_ampoule.vmdl_c",
+    "models/heroes_wip/nurse/nurse_leech_jar.vmdl_c",
+    "models/heroes_wip/punkgoat/punkgoat_bat_base.vmdl_c",
+    "models/heroes_wip/punkgoat/punkgoat_chain.vmdl_c",
+    "models/heroes_wip/punkgoat/punkgoat_nail.vmdl_c",
+    "models/heroes_wip/ratking/ratking_grenade.vmdl_c",
+    "models/heroes_wip/ratking/ratking_pizza_prop.vmdl_c",
+    "models/heroes_wip/werewolf/werewolf_bola.vmdl_c",
+    "models/heroes_wip/werewolf/werewolf_bottle.vmdl_c",
+]
+/// IDLE_MODELS lists the models with a built-in standing idle, in order.
+pub const IDLE_MODELS: [str; 56] = [
+    "models/heroes_staging/archer/archer.vmdl",
+    "models/heroes_staging/astro/astro.vmdl",
+    "models/heroes_staging/bebop/bebop.vmdl",
+    "models/heroes_staging/chrono/chrono.vmdl",
+    "models/heroes_staging/digger/digger.vmdl",
+    "models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner.vmdl",
+    "models/heroes_staging/haze/haze.vmdl",
+    "models/heroes_staging/hornet_v3/hornet.vmdl",
+    "models/heroes_staging/kelvin_v2/kelvin.vmdl",
+    "models/heroes_staging/magician_v2/magician.vmdl",
+    "models/heroes_staging/mirage_v2/mirage.vmdl",
+    "models/heroes_staging/nano/nano_v2/nano.vmdl",
+    "models/heroes_staging/shiv/shiv.vmdl",
+    "models/heroes_staging/viper/viper.vmdl",
+    "models/heroes_staging/viscous/viscous.vmdl",
+    "models/heroes_staging/warden/warden.vmdl",
+    "models/heroes_staging/yamato_v2/yamato.vmdl",
+    "models/heroes_wip/abrams/abrams.vmdl",
+    "models/heroes_wip/artist/artist.vmdl",
+    "models/heroes_wip/baba/baba.vmdl",
+    "models/heroes_wip/bookworm/bookworm.vmdl",
+    "models/heroes_wip/chessmaster/chessmaster.vmdl",
+    "models/heroes_wip/deadpack/deadpack.vmdl",
+    "models/heroes_wip/doorman_v2/doorman.vmdl",
+    "models/heroes_wip/drifter/drifter.vmdl",
+    "models/heroes_wip/dynamo/dynamo.vmdl",
+    "models/heroes_wip/familiar/familiar_wip.vmdl",
+    "models/heroes_wip/fencer/fencer.vmdl",
+    "models/heroes_wip/frank/frank.vmdl",
+    "models/heroes_wip/geist/geist.vmdl",
+    "models/heroes_wip/inferno/inferno.vmdl",
+    "models/heroes_wip/ivy/ivy.vmdl",
+    "models/heroes_wip/lash/lash.vmdl",
+    "models/heroes_wip/mcginnis/mcginnis.vmdl",
+    "models/heroes_wip/necro/necro.vmdl",
+    "models/heroes_wip/nurse/nurse.vmdl",
+    "models/heroes_wip/pocket/pocket.vmdl",
+    "models/heroes_wip/priest/priest.vmdl",
+    "models/heroes_wip/punkgoat/punkgoat.vmdl",
+    "models/heroes_wip/ratking/ratking.vmdl",
+    "models/heroes_wip/unicorn/unicorn.vmdl",
+    "models/heroes_wip/vampirebat/vampirebat.vmdl",
+    "models/heroes_wip/werewolf/transform/werewolf_transform.vmdl",
+    "models/heroes_wip/werewolf/werewolf.vmdl",
+    "models/heroes_wip/wraith/wraith.vmdl",
+    "models/npc/boss_tier_01_brazier_guardian/boss_tier_01_brazier_guardian.vmdl",
+    "models/npc/boss_tier_02_sun_walker_v2/boss_tier_02_sun_walker.vmdl",
+    "models/npc/midboss/midboss.vmdl",
+    "models/npc/patron_amber/patron_amber.vmdl",
+    "models/npc/patron_sapphire/patron_sapphire.vmdl",
+    "models/npc_units/troopers/amber_medic_01/amber_medic_01.vmdl",
+    "models/npc_units/troopers/amber_trooper_01/amber_trooper_01.vmdl",
+    "models/npc_units/troopers/amber_trooper_01_melee/amber_trooper_01_melee.vmdl",
+    "models/npc_units/troopers/sapphire_medic_01/sapphire_medic_01.vmdl",
+    "models/npc_units/troopers/sapphire_trooper_01/sapphire_trooper_01.vmdl",
+    "models/npc_units/troopers/sapphire_trooper_01_melee/sapphire_trooper_01_melee.vmdl",
+]
+
+/// folded returns a model path in lower case with forward slashes, and with the folder of a stock copy replaced by the original.
+priv fn folded(model: str) -> str {
+    let path = std.text.lower(model.replace("\\", "/"))
+    if path.starts_with(STOCK_FOLDER) { "models/${path[STOCK_FOLDER.len()..path.len()]}" } else { path }
+}
+
+/// model_key returns the form of a model path that IDLE_MODELS lists.
+pub fn model_key(model: str) -> str {
+    let path = folded(model)
+    if path.ends_with(".vmdl_c") { path[0..path.len() - 2].clone() } else { path }
+}
+
+/// has_idle reports whether a model has a built-in standing idle.
+pub fn has_idle(model: str) -> bool { position(IDLE_MODELS, model_key(model)) is .Some(_) }
+
+/// is_character reports whether a model is a hero or another character that can be posed.
+pub fn is_character(model: str) -> bool {
+    // Props and menu models share the character folders.
+    let path = folded(model)
+    if path.contains("/helper/") || path.contains("_hero_select") || position(PROP_MODELS, path) is .Some(_) { return false }
+
+    // Look for a character folder.
+    for folder in CHARACTER_FOLDERS {
+        if path.starts_with(folder) { return true }
+    }
+    false
+}
+
+/// of_model returns the pose that a newly placed model starts in: Posed for a character and empty for a prop.
+pub fn Pose.of_model(model: str) -> Pose { if has_idle(model) || is_character(model) { Pose { stated_mode: .Some(.Posed) } } else { Pose {} } }

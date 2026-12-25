@@ -1,0 +1,192 @@
+namespace dolly_anim.rig
+
+/// ATTACH_POINTS lists the attach points in wire order. Append only.
+pub const ATTACH_POINTS: [AttachPoint; 5] = [AttachPoint.HandR, AttachPoint.HandL, AttachPoint.Head, AttachPoint.Pelvis, AttachPoint.Chest]
+/// BONE_POINT is the point number of a row that names a bone instead.
+priv const BONE_POINT: u32 = 5
+/// REQUEST_SLOTS is the number of objects a request can name.
+priv const REQUEST_SLOTS: u64 = 64
+
+/// AttachPoint is a place on a character that props are often attached to.
+@derive(Copy, Eq)
+pub enum AttachPoint {
+    /// HandR is the right hand.
+    HandR,
+    /// HandL is the left hand.
+    HandL,
+    /// Head is the head.
+    Head,
+    /// Pelvis is the pelvis.
+    Pelvis,
+    /// Chest is the chest.
+    Chest,
+}
+
+/// index returns the wire number.
+pub fn AttachPoint.index(point: AttachPoint) -> u32 {
+    match point {
+        .HandR => 0,
+        .HandL => 1,
+        .Head => 2,
+        .Pelvis => 3,
+        .Chest => 4,
+    }
+}
+
+/// name returns the saved name.
+pub fn AttachPoint.name(point: AttachPoint) -> str {
+    match point {
+        .HandR => "hand_R",
+        .HandL => "hand_L",
+        .Head => "head",
+        .Pelvis => "pelvis",
+        .Chest => "chest",
+    }
+}
+
+/// AttachTarget is where on its character a prop is attached.
+@derive(Copy, Eq)
+pub enum AttachTarget {
+    /// Point is one of the usual places.
+    Point {
+        /// point is the place.
+        point: AttachPoint,
+    },
+    /// Bone is any bone of the character.
+    Bone {
+        /// key identifies the bone.
+        key: BoneKey,
+    },
+}
+
+/// from_name reads the saved form, which is the name of an attach point or the text of a bone key.
+pub fn AttachTarget.from_name(name: str) -> Option<AttachTarget> {
+    for point in ATTACH_POINTS {
+        if point.name() == name { return .Some(.Point { point }) }
+    }
+    let .Some(key) = BoneKey.parse(name) else { return .None }
+    if key.to_bits() == BONE_KEY_BIT { .None } else { .Some(.Bone { key }) }
+}
+
+/// name returns the saved form.
+pub fn AttachTarget.name(target: AttachTarget) -> str {
+    match target {
+        .Point { point } => point.name(),
+        .Bone { key } => key.text(),
+    }
+}
+
+/// from_number returns the target with a number in an attachment request, which is a point number or a bone key.
+pub fn AttachTarget.from_number(number: u32) -> Option<AttachTarget> {
+    if number.to_u64() < ATTACH_POINTS.len() { return .Some(.Point { point: ATTACH_POINTS[number.to_u64()] }) }
+    if number > BONE_KEY_BIT { .Some(.Bone { key: BoneKey { bits: number } }) } else { .None }
+}
+
+/// number returns the number of the target in an attachment request.
+pub fn AttachTarget.number(target: AttachTarget) -> u32 {
+    match target {
+        .Point { point } => point.index(),
+        .Bone { key } => key.to_bits(),
+    }
+}
+
+/// attach_to_row returns the row that attaches a prop to a character. The key holds the point, and a bone key is split between the key and the last value.
+pub fn attach_to_row(character: u32, target: AttachTarget) -> Row fails { RigError } {
+    if character == 0 { fail invalid("An attached prop needs its character's uid") }
+    let (low, high) = ((character & 0xFFFF).to_f64(), (character >> 16).to_f64())
+    match target {
+        .Point { point } => Row { key: ATTACH_KEY | point.index() << 16, values: [low, high, 0.0] },
+        .Bone { key } => Row { key: ATTACH_KEY | BONE_POINT << 16 | (key.to_bits() >> 24 & 0x7F) << 24, values: [low, high, (key.to_bits() & 0xFFFFFF).to_f64()] },
+    }
+}
+
+/// is_attach_key reports whether a row key attaches a prop.
+pub fn is_attach_key(key: u32) -> bool { key & BONE_KEY_BIT == 0 && key & 0xFFFF == ATTACH_KEY }
+
+/// attach_from_row returns the uid of the character in an attach row, and the target on it.
+pub fn attach_from_row(row: Row) -> (u32, AttachTarget) fails { RigError } {
+    // Read the target before the character.
+    if !is_attach_key(row.key) { fail invalid("Bad attach row") }
+    let target = target_from_row(row)?
+
+    // Join the halves of the uid.
+    if !are_whole(row.values[0..2], 65536.0) { fail invalid("Bad attach row parent") }
+    let character = row.values[0].to_u32() | row.values[1].to_u32() << 16
+    if character == 0 { fail invalid("Bad attach row parent") }
+    (character, target)
+}
+
+/// target_from_row returns the target in an attach row.
+priv fn target_from_row(row: Row) -> AttachTarget fails { RigError } {
+    // A bone key has its low 24 bits in the last value.
+    let (point, rest) = (row.key >> 16 & 0xFF, row.values[2])
+    if point == BONE_POINT {
+        if !is_whole(rest, 16777216.0) { fail invalid("Bad attach row bone") }
+        let bits = BONE_KEY_BIT | (row.key >> 24 & 0x7F) << 24 | rest.to_u32()
+        if bits == BONE_KEY_BIT { fail invalid("Bad attach row bone") }
+        return .Bone { key: BoneKey { bits } }
+    }
+
+    // A point uses nothing but its number.
+    if row.key >> 24 != 0 || point > BONE_POINT || rest != 0.0 { fail invalid("Bad attach row") }
+    .Point { point: ATTACH_POINTS[point.to_u64()] }
+}
+
+/// AttachRequest is the drawer's message when the user attaches or detaches a prop. Objects are numbered by their place in the scene.
+@derive(Copy, Eq)
+pub enum AttachRequest {
+    /// Detach leaves the prop on its own.
+    Detach {
+        /// prop is the number of the prop.
+        prop: u32,
+    },
+    /// Attach puts the prop on a character.
+    Attach {
+        /// prop is the number of the prop.
+        prop: u32,
+        /// character is the number of the character.
+        character: u32,
+        /// target is the place on the character.
+        target: AttachTarget,
+    },
+}
+
+/// pack returns the request as one whole number, which a double holds exactly.
+pub fn AttachRequest.pack(request: AttachRequest) -> u64 fails { RigError } {
+    // Join the fields.
+    let packed = match request {
+        .Detach { prop } => prop.to_u64(),
+        .Attach { prop, character, target } => {
+            if character.to_u64() >= REQUEST_SLOTS { fail invalid("The attachment request field is out of range") }
+            prop.to_u64() + 64 + 4096 * character.to_u64() + 262144 * target.number().to_u64()
+        }
+    }
+
+    // Check the prop, and that it is not attached to itself.
+    let prop = match request {
+        .Detach { prop } => prop,
+        .Attach { prop, .. } => prop,
+    }
+    if prop.to_u64() >= REQUEST_SLOTS { fail invalid("The attachment request field is out of range") }
+    AttachRequest.unpack(packed.to_f64())?
+    packed
+}
+
+/// unpack reads a packed request.
+pub fn AttachRequest.unpack(value: f64) -> AttachRequest fails { RigError } {
+    // Split the number.
+    if !is_whole(value, 1125899906842624.0) { fail invalid("The attachment request is invalid") }
+    let packed = value.to_u64()
+    let (prop, action) = ((packed % 64).to_u32(), packed / 64 % 64)
+    let (character, number) = ((packed / 4096 % 64).to_u32(), (packed / 262144).to_u32())
+
+    // A detach request names only the prop.
+    if action > 1 { fail invalid("Unknown attachment op") }
+    if action == 0 && (character != 0 || number != 0) { fail invalid("A detach request carries no parent or target") }
+    if action == 0 { return .Detach { prop } }
+
+    // A prop cannot be attached to itself.
+    let .Some(target) = AttachTarget.from_number(number) else { fail invalid("The attachment target is invalid") }
+    if character == prop { fail invalid("The attachment target is invalid") }
+    .Attach { prop, character, target }
+}

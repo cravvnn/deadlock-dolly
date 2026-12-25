@@ -1,0 +1,113 @@
+namespace dolly_media.vpk_models
+
+/// MAX_MODELS is the largest number of models in a list.
+priv const MAX_MODELS: u64 = 200000
+
+/// ModelRow is one model that the model browser offers.
+@derive(Eq)
+pub struct ModelRow {
+    /// id is the place of the row in the list. It stays the same for one version of the game and its mods.
+    pub id: u64,
+    /// category is the group of the model.
+    pub category: ModelCategory,
+    /// is_favorite says whether the model has a star.
+    pub is_favorite: bool,
+    /// name is the name to show.
+    pub name: str,
+    /// path is where the game finds the model.
+    pub path: str,
+    /// mod_name is the name of the mod that changes or adds the model, or empty text.
+    pub mod_name: str,
+}
+
+/// ModdedModel is a model that a mod changes or adds.
+@derive(Eq)
+pub struct ModdedModel {
+    /// path is where the game finds the model.
+    pub path: str,
+    /// mod_name is the name to show for the mod.
+    pub mod_name: str,
+}
+
+/// ModelCatalog lists the models of one version of the game and its mods.
+@derive(Eq)
+pub struct ModelCatalog {
+    /// archive is the game's archive that holds the models.
+    pub archive: dolly_media.vpk_particles.StockArchive,
+    /// rows are the models, the first favorites first.
+    pub rows: Vec<ModelRow>,
+}
+
+/// thumbnail_path returns where Dolly's cache keeps the picture of a model.
+pub fn thumbnail_path(path: str) -> str { "thumbs/${std.enc.hex_str(std.crypto.sha1(std.bytes.of_str(path)))[..16]}.png" }
+
+/// from_paths lists the models among the game's paths and those of its mods. The last mod with a model gives it its name.
+/// If a mod changes a character, the list also offers Dolly's copy of the game's own model.
+pub fn ModelCatalog.from_paths(archive: dolly_media.vpk_particles.StockArchive, stock: [str], modded: [ModdedModel]) -> ModelCatalog {
+    // Collect the paths. Case does not matter, and the game's own spelling counts.
+    let paths: Vec<str> = [path.clone() for path in stock]
+    let stock_paths: Map<str, str> = Map.new<str, str>()
+    for path in stock { stock_paths.insert(std.text.lower(path), path.clone()) }
+    let mod_names: Map<str, str> = Map.new<str, str>()
+    for model in modded {
+        let key = std.text.lower(model.path)
+        if is_stock_copy(key) { continue }
+        if !stock_paths.contains(key) && !mod_names.contains(key) { paths.push(model.path.clone()) }
+        mod_names.insert(key, model.mod_name.clone())
+    }
+
+    // Add Dolly's copies.
+    let copies: Set<str> = Set.new<str>()
+    for key in mod_names.keys_view() {
+        let .Some(path) = stock_paths.lookup(key) else { continue }
+        if !needs_stock_copy(path) || stock_paths.contains(std.text.lower(stock_copy_path(path))) { continue }
+        paths.push(stock_copy_path(path))
+        let _ = copies.insert(stock_copy_path(path))
+    }
+
+    // Number the rows. Several models with one name also show their folder.
+    let ordered = in_order(paths)
+    let names = [library_name(path) for path in ordered]
+    let counts: Map<str, u64> = Map.new<str, u64>()
+    for i in 0..ordered.len() { if !copies.contains(ordered[i]) { counts.insert(names[i].clone(), (counts.lookup(names[i]) ?? 0) + 1) } }
+    let rows: Vec<ModelRow> = []
+    for path in ordered {
+        let is_copy = copies.contains(path)
+        let folder = if (counts.lookup(names[rows.len()]) ?? 0) > 1 { folder_label(path) } else { "" }
+        let name = "${names[rows.len()]}${if folder.is_empty() { "" } else { " · $folder" }}${if is_copy { " (Stock)" } else { "" }}"
+        let mod_name = if is_copy { "" } else { mod_names.lookup(std.text.lower(path)) ?? "" }
+        rows.push(ModelRow { id: rows.len(), category: .of_path(path), is_favorite: favorite_rank(path).is_some(), name, path: path.clone(), mod_name })
+    }
+    ModelCatalog { archive: archive.clone(), rows }
+}
+
+/// needs_stock_copy says whether Dolly keeps a copy of the game's own model when a mod changes it.
+priv fn needs_stock_copy(path: str) -> bool { is_placeable(path) && is_character(path) && is_short(stock_copy_path(path)) }
+
+/// in_order returns the models to offer. The first favorites come in their own order, the others by path in any case.
+priv fn in_order(paths: [str]) -> Vec<str> {
+    let keyed: Vec<(u64, str, str)> = []
+    for path in paths { if is_placeable(path) { keyed.push((favorite_rank(path) ?? FAVORITE_MODELS.len(), std.text.lower(path), path.clone())) } }
+    keyed.sort_by({ a, b => a.0.cmp(b.0).then(a.1.cmp(b.1)).then(a.2.cmp(b.2)) })
+    [key.2.clone() for key in keyed]
+}
+
+/// scan lists the models in the game's archive and its mods. It leaves out a damaged mod.
+pub fn ModelCatalog.scan(
+    archive: dolly_media.vpk_particles.StockArchive, mods: GameMods,
+) -> ModelCatalog needs { std.sys.Fs } fails { dolly_media.vpk_particles.CatalogError } {
+    // Later mods win, and unpacked files win over archives.
+    let filter = dolly_media.vpk_particles.NameFilter { folders: [""], extensions: ["vmdl_c"], limit: MAX_MODELS }
+    let stock = archive.list(filter)?
+    let modded: Vec<ModdedModel> = []
+    for path in mods.archives {
+        if !has_list(path) { continue }
+        let tree = try dolly_media.vpk_particles.ArchiveTree.read(path)
+        let .Ok(list) = tree else { continue }
+        let names = try dolly_media.vpk_particles.list_names(list.bytes, filter)
+        let .Ok(models) = names else { continue }
+        for model in models { modded.push(ModdedModel { path: model.clone(), mod_name: archive_label(path) }) }
+    }
+    for file in mods.models { modded.push(ModdedModel { path: file.path.clone(), mod_name: mod_label(file.folder, "addons") }) }
+    ModelCatalog.from_paths(archive, stock, modded)
+}

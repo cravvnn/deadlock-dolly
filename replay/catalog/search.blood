@@ -1,0 +1,180 @@
+namespace dolly_replay.catalog
+
+/// MAX_RESULTS is how many results one search can return.
+pub const MAX_RESULTS: u64 = 1000
+
+/// MomentQuery says which moments to find. A moment must meet every condition. An empty text or none sets no condition.
+@derive(Eq)
+pub struct MomentQuery {
+    /// text holds words. Each must appear in the description, hero, player, kind, file name, map or match of a moment.
+    pub text: str = "",
+    /// hero is the whole name of a hero or a player.
+    pub hero: str = "",
+    /// kind is the kind of the moment.
+    pub kind: Option<MomentKind> = .None,
+    /// map_name is the whole name of the map.
+    pub map_name: str = "",
+    /// match_id is the whole number of the match.
+    pub match_id: str = "",
+    /// demo_sha256 is the hash of the replay.
+    pub demo_sha256: str = "",
+    /// first_tick is the first tick at which the moment can start.
+    pub first_tick: Option<i64> = .None,
+    /// last_tick is the last tick at which the moment can start.
+    pub last_tick: Option<i64> = .None,
+    /// limit is how many moments to return, from 1 to MAX_RESULTS.
+    pub limit: u64 = 50,
+}
+
+/// MomentMatch is a moment that a search found.
+@derive(Eq)
+pub struct MomentMatch {
+    /// moment_id is the number of the moment. It changes when Dolly reads the replay again.
+    pub moment_id: i64,
+    /// demo_sha256 is the hash of the replay.
+    pub demo_sha256: str,
+    /// demo_path is the path of the replay.
+    pub demo_path: str,
+    /// demo_name is the file name of the replay.
+    pub demo_name: str,
+    /// match_id is the number of the match, or empty.
+    pub match_id: str,
+    /// map_name is the name of the map, or empty.
+    pub map_name: str,
+    /// duration_s is the length of the replay in seconds.
+    pub duration_s: f64,
+    /// moment is what happens.
+    pub moment: MomentEvent,
+}
+
+/// DemoQuery says which replays to list. An empty text sets no condition.
+@derive(Eq)
+pub struct DemoQuery {
+    /// map_name is the whole name of the map.
+    pub map_name: str = "",
+    /// hero is the whole name of a hero or a player on the roster.
+    pub hero: str = "",
+    /// limit is how many replays to return, from 1 to MAX_RESULTS.
+    pub limit: u64 = 100,
+}
+
+/// search_moments returns the moments with the highest scores first. Among equals, those of the replay that Dolly read last come first.
+/// Upper and lower case do not matter. The search looks at every moment of the catalog.
+pub fn ReplayCatalog.search_moments(catalog: ReplayCatalog, query: MomentQuery) -> Vec<MomentMatch> {
+    // Tidy the conditions.
+    let words = words_of(query.text)
+    let wanted = MomentQuery { hero: std.text.trim(query.hero), map_name: std.text.trim(query.map_name), match_id: std.text.trim(query.match_id), ..query.clone() }
+    let key = demo_key(query.demo_sha256)
+
+    // Note the places of the moments that fit.
+    let demos: [DemoRecord] = catalog.demos.values_view()
+    let hits: Vec<(u64, u64)> = []
+    for d in 0..demos.len() {
+        if !key.is_empty() && demos[d].sha256 != key { continue }
+        if !has_name(demos[d].details.map_name, wanted.map_name) { continue }
+        if !wanted.match_id.is_empty() && demos[d].details.match_id != wanted.match_id { continue }
+        let about_demo = std.text.lower("${demos[d].file.name()}\n${demos[d].details.map_name}\n${demos[d].details.match_id}")
+        for m in 0..demos[d].details.moments.len() {
+            let moment: view MomentEvent = demos[d].details.moments[m]
+            if fits(moment, wanted) && has_words(words, about_demo, moment) { hits.push((d, m)) }
+        }
+    }
+
+    // Copy only the best ones.
+    hits.sort_by { a, b => compare_moments(demos[a.0], a.1, demos[b.0], b.1) }
+    let found: Vec<MomentMatch> = []
+    for (d, m) in hits[..std.num.min(hits.len(), std.num.clamp(query.limit, 1, MAX_RESULTS))] { found.push(match_of(demos[d], m)) }
+    found
+}
+
+/// list_demos returns the replays that Dolly read last first.
+pub fn ReplayCatalog.list_demos(catalog: ReplayCatalog, query: DemoQuery) -> Vec<DemoRecord> {
+    // Note the places of the replays that fit.
+    let map_name = std.text.trim(query.map_name)
+    let hero = std.text.trim(query.hero)
+    let demos: [DemoRecord] = catalog.demos.values_view()
+    let hits: Vec<u64> = []
+    for d in 0..demos.len() {
+        if has_name(demos[d].details.map_name, map_name) && has_player_named(demos[d].details.roster, hero) { hits.push(d) }
+    }
+
+    // Copy only the first ones.
+    hits.sort_by { a, b => compare_demos(demos[a], demos[b]) }
+    let found: Vec<DemoRecord> = []
+    for d in hits[..std.num.min(hits.len(), std.num.clamp(query.limit, 1, MAX_RESULTS))] { found.push(demos[d].clone()) }
+    found
+}
+
+/// escape_like escapes the characters that have a meaning in an SQL LIKE pattern. The pattern must name the backslash as its escape.
+/// It is for callers that search the saved catalog with SQL.
+pub fn escape_like(word: str) -> str { word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") }
+
+/// fits says whether a moment meets the conditions that do not depend on its replay.
+priv fn fits(moment: MomentEvent, query: MomentQuery) -> bool {
+    let is_kind = query.kind.is_none() || query.kind == .Some(moment.kind)
+    let is_in_range = moment.tick >= (query.first_tick ?? std.i64.MIN) && moment.tick <= (query.last_tick ?? std.i64.MAX)
+    is_kind && is_in_range && (has_name(moment.hero, query.hero) || has_name(moment.player_name, query.hero))
+}
+
+/// words_of returns the words of a text in lower case. Any white space separates them.
+priv fn words_of(text: str) -> Vec<str> {
+    let spaced = ""
+    for c in text.chars() { std.text.push_scalar(mut spaced, if std.text.is_whitespace(c) { 0x20 } else { c }) }
+    std.text.split_whitespace(std.text.lower(spaced))
+}
+
+/// has_words says whether each word appears in some text of a moment or in the texts about its replay, which are in lower case.
+/// Each text has its own line. No word can match across two lines, because words hold no white space.
+priv fn has_words(words: [str], about_demo: str, moment: MomentEvent) -> bool {
+    if words.is_empty() { return true }
+    let about_moment = std.text.lower("${moment.description}\n${moment.hero}\n${moment.player_name}\n${moment.kind.name()}")
+    for word in words {
+        if !about_moment.contains(word) && !about_demo.contains(word) { return false }
+    }
+    true
+}
+
+/// has_name says whether a name equals the wanted one in any case. Every name will do if none is wanted.
+priv fn has_name(name: str, wanted: str) -> bool { wanted.is_empty() || std.text.eq_fold(name, wanted) }
+
+/// has_player_named says whether a roster has a hero or a player with a name. Every roster will do if none is wanted.
+priv fn has_player_named(roster: [RosterEntry], wanted: str) -> bool {
+    if wanted.is_empty() { return true }
+    for entry in roster {
+        if has_name(entry.hero, wanted) || has_name(entry.player_name, wanted) { return true }
+    }
+    false
+}
+
+/// compare_moments orders two moments by score, time of indexing and tick. The number of the moment settles the rest.
+priv fn compare_moments(a: DemoRecord, at_a: u64, b: DemoRecord, at_b: u64) -> std.Ordering {
+    // A higher score comes first.
+    let first: view MomentEvent = a.details.moments[at_a]
+    let second: view MomentEvent = b.details.moments[at_b]
+    if first.score > second.score { return .Less }
+    if first.score < second.score { return .Greater }
+
+    // A later replay comes first, and then an earlier tick.
+    let by_time = std.text.cmp(b.indexed_utc, a.indexed_utc).then(first.tick.cmp(second.tick))
+    by_time.then((a.first_moment_id + at_a.to_i64()).cmp(b.first_moment_id + at_b.to_i64()))
+}
+
+/// compare_demos orders two replays by time of indexing and name. The hash settles the rest.
+priv fn compare_demos(a: DemoRecord, b: DemoRecord) -> std.Ordering {
+    let by_time = std.text.cmp(b.indexed_utc, a.indexed_utc)
+    by_time.then(std.text.cmp(a.file.name(), b.file.name())).then(std.text.cmp(a.sha256, b.sha256))
+}
+
+/// match_of returns one moment of a replay with what a list shows about the replay.
+priv fn match_of(demo: DemoRecord, at: u64) -> MomentMatch {
+    MomentMatch {
+        moment_id: demo.first_moment_id + at.to_i64(),
+        demo_sha256: demo.sha256.clone(),
+        demo_path: demo.file.path.clone(),
+        demo_name: demo.file.name(),
+        match_id: demo.details.match_id.clone(),
+        map_name: demo.details.map_name.clone(),
+        duration_s: demo.details.duration_s,
+        moment: demo.details.moments[at].clone(),
+    }
+}

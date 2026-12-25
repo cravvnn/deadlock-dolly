@@ -1,0 +1,58 @@
+namespace dolly_replay.rebase
+
+/// MAX_TIME is the first time that counts as a marker instead of a moment in the match.
+priv const MAX_TIME: f32 = 1e7
+
+/// FIRST_MARKER_TICK is the first tick that counts as a marker, such as 0xFFFFFFFF.
+priv const FIRST_MARKER_TICK: u64 = 0x80000000
+
+/// Shift moves match times from the tick of a recording to the tick at which a client sees it.
+/// A moment that would fall before the match moves to its first tick, because the old value could lie in the client's future.
+@derive(Copy, Eq)
+pub struct Shift {
+    /// ticks is how many server ticks a value moves.
+    pub ticks: i32,
+    /// interval is the length of a server tick in seconds.
+    pub interval: f64,
+}
+
+/// seconds returns how far a time moves.
+pub fn Shift.seconds(s: Shift) -> f64 { s.ticks.to_f64() * s.interval }
+
+/// time moves a time in seconds. Zero, negative times and markers stay.
+pub fn Shift.time(s: Shift, value: f32) -> f32 {
+    // NaN fails the first comparison.
+    if !(value > 0.0) || value >= MAX_TIME { return value }
+    let moved = (value.to_f64() + s.seconds()).to_f32()
+    if moved > 0.0 { return moved }
+
+    // One tick is the earliest time, or a millisecond when the tick length is unknown.
+    if s.interval > 0.0 { s.interval.to_f32() } else { 0.001 }
+}
+
+/// tick moves an unsigned tick. Zero and markers stay.
+pub fn Shift.tick(s: Shift, value: u64) -> u64 {
+    if value == 0 || value >= FIRST_MARKER_TICK { return value }
+    std.num.max(value.to_i64() + s.ticks.to_i64(), 1i64).to_u64()
+}
+
+/// signed_tick moves a signed tick. Zero, negative ticks and ticks that would no longer fit stay.
+pub fn Shift.signed_tick(s: Shift, value: i32) -> i32 {
+    if value <= 0 { return value }
+    let moved = std.num.max(value.to_i64() + s.ticks.to_i64(), 1i64)
+    if moved > std.i32.MAX.to_i64() { value } else { moved.to_i32() }
+}
+
+/// value moves the stored value of an entity field.
+/// A Time holds the bits of its float, and a SignedTick holds its sign in the lowest bit.
+pub fn Shift.value(s: Shift, kind: Kind, stored: u64) -> u64 {
+    match kind {
+        .Time => s.time(std.f32.from_bits((stored & 0xFFFFFFFF).to_u32())).to_bits().to_u64(),
+        .Tick => s.tick(stored),
+        .SimTime => s.tick(stored),
+        .SignedTick => {
+            let tick = dolly_replay.bitio.unzigzag64(stored & 0xFFFFFFFF).to_i32()
+            dolly_replay.bitio.zigzag64(s.signed_tick(tick).to_i64())
+        },
+    }
+}

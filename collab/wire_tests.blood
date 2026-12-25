@@ -1,0 +1,131 @@
+namespace dolly_collab
+
+/// REFERENCE_BLOCK is the header and first two rows of a block written by the Python desktop, in hex.
+priv const REFERENCE_BLOCK: [str; 9] = [
+    "444c595045523031040000000200000002000000010000000300000001000000010000001f0000000200000002000000444f4c4c592d41423358595a",
+    "2d4c4f006f6b20c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3",
+    "a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a900000003000000020000000f000000ffb8c18b07000000",
+    "ffffffff09000000000000000000f83f00000000000002c0000000000000084000000000000010400000000000001440000000000000000000000000",
+    "008051405a6fc3ab00000000000000000000000000000000000000000000000000000000787878787878787878787878787878787878787878787878",
+    "787878787878787878787878787878787878787878787800cdcc8c3f00c0a84700000000000000000f000000050000000000000000000000ffffc800",
+    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+    "0000000000805640c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a9c3a900006162000000000000000000000000000000000000",
+    "000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+]
+
+/// reference_block returns the block that the desktop wrote for reference_state.
+priv fn reference_block() -> Vec<u8> {
+    let bytes: Vec<u8> = []
+    for line in REFERENCE_BLOCK { let _ = bytes.push_hex_decoded(line) ?? 0 }
+    bytes.resize_u8(COLLAB_BLOCK_BYTES, 0)
+    bytes
+}
+
+/// reference_state returns a block whose fields need cutting, clamping and masking.
+priv fn reference_state() -> CollabBlock {
+    let host = CollabPeer {
+        peer_id: 3, role: .Host, flags: 0xff, color: parse_rgba("#8BC1B8"), selected_uid: 7, dragging_uid: MAX_SAFE_INT, follow_peer_id: 9,
+        pose: .Some([1.5, -2.25, 3.0, 4.0, 5.0, std.f64.NAN, 70.0]), name: "Zoë", activity: std.text.repeat("x", 60), playhead_s: 1.1, duration_s: 1e9,
+        timeline_flags: 0xff,
+    }
+    let guest = CollabPeer { peer_id: 4294967301, flags: 1, color: 0x00C8FFFF, name: std.text.repeat("é", 20), activity: "a\0b", playhead_s: -4.0 }
+    CollabBlock {
+        sequence: 4, state: .Connected, mode: .Lan, local_peer_id: 3, local_role: .Editor, default_role: .Host, flags: 0xffff, follow_peer_id: 2,
+        room_code: "DOLLY-AB3XYZ-LONGER", notice: "ok ${std.text.repeat("é", 60)}", peers: [move host, move guest],
+    }
+}
+
+/// decode_error returns the error of decoding a block after replacing one word, or none when it decodes.
+priv fn decode_error(at: u64, word: u32) -> Option<WireError> {
+    let bytes = reference_block()
+    bytes.put_u32_le(at, word)
+    let decoded = try CollabBlock.decode(bytes)
+    if decoded is .Err(error) { .Some(error) } else { .None }
+}
+
+/// cut returns the part of a text that fits a field.
+priv fn cut(text: str, size: u64) -> str {
+    let field: Vec<u8> = []
+    push_text(mut field, text, size)
+    assert field.len() == size && field[size - 1] == 0
+    text_at(field, 0, size)
+}
+
+test "wire: a block matches the desktop's bytes" {
+    let bytes = reference_state().encode()
+    assert bytes.len() == 1632
+    assert bytes == reference_block()
+    let empty = CollabBlock.disconnected("bye").encode()
+    assert empty.len() == 1632 && empty[12] == 2 && empty[32] == 1 && text_at(empty, 64, NOTICE_BYTES) == "bye"
+}
+
+test "wire: a block decodes to what the panel sees" {
+    let block = CollabBlock.decode(reference_block())?
+    assert block.sequence == 4 && block.state == .Connected && block.mode == .Lan && block.local_peer_id == 3 && block.follow_peer_id == 2
+    assert block.local_role == .Editor && block.default_role == .Editor && block.flags == 31
+    assert block.room_code == "DOLLY-AB3XYZ-LO" && block.notice == "ok ${std.text.repeat("é", 45)}"
+    assert block.peers.len() == 2
+    assert block.peers[0] == CollabPeer {
+        peer_id: 3, role: .Host, flags: 15, color: 0x8BC1B8FF, selected_uid: 7, dragging_uid: 0xffff_ffff, follow_peer_id: 9,
+        pose: .Some([1.5, -2.25, 3.0, 4.0, 5.0, 0.0, 70.0]), name: "Zoë", activity: std.text.repeat("x", 47), playhead_s: 1.100000023841858,
+        duration_s: 86400.0, timeline_flags: 15,
+    }
+    assert block.peers[1] == CollabPeer { peer_id: 5, color: 0x00C8FFFF, name: std.text.repeat("é", 15), activity: "ab" }
+    assert block.encode() == reference_block()
+}
+
+test "wire: dragging and pose decide their own flags" {
+    let playing = PEER_TL_PLAYING | PEER_TL_HAS_TIMELINE
+    let peer = CollabPeer { peer_id: 1, flags: PEER_FOLLOWING_ME, dragging_uid: 7, playhead_s: 12.25, duration_s: 30.0, timeline_flags: playing }
+    let bytes = CollabBlock { peers: [move peer] }.encode()
+    let read = CollabBlock.decode(bytes)?
+    assert read.peers[0].flags == PEER_FOLLOWING_ME | PEER_DRAGGING && read.peers[0].pose.is_none()
+    assert read.peers[0].playhead_s == 12.25 && read.peers[0].duration_s == 30.0 && read.peers[0].timeline_flags == 5
+    assert word_at(bytes, 160 + 164) == (12.25f32).to_bits() && word_at(bytes, 160 + 172) == 0 && word_at(bytes, 160 + 176) == 0
+    let row = CollabPeer { peer_id: 1 }
+    let many: Vec<CollabPeer> = []
+    for _ in 0..10 { many.push(row.clone()) }
+    assert CollabBlock.decode(CollabBlock { peers: move many }.encode())?.peers.len() == 8
+}
+
+test "wire: malformed blocks are refused" {
+    let short = try CollabBlock.decode(reference_block()[..1631])
+    assert short == .Err(WireError.Truncated)
+    assert decode_error(8, 6).is_none()
+    assert decode_error(0, 0) == .Some(.UnknownFormat) && decode_error(12, 1) == .Some(.UnknownFormat)
+    assert decode_error(8, 5) == .Some(.WriteInProgress)
+    for case in [(16u64, 4u32), (20, 2), (28, 3), (32, 2), (36, 32), (44, 9)] { assert decode_error(case.0, case.1) == .Some(.InvalidField) }
+    assert decode_error(160 + 32, 0x7ff0_0000) == .Some(.InvalidCamera)
+    assert decode_error(160 + 164, (-1.0f32).to_bits()) == .Some(.InvalidPlayback)
+    assert decode_error(160 + 168, 0x7fc0_0000) == .Some(.InvalidPlayback)
+    assert decode_error(160 + 180, 16) == .Some(.InvalidTimelineFlags)
+    assert decode_error(160 + 184 * 2 + 180, 16).is_none()
+}
+
+test "wire: texts are cut between characters" {
+    for case in [("abé", 5u64, "abé"), ("abéc", 5, "ab"), ("€€", 7, "€€"), ("€€", 6, "€"), ("€€x", 7, "€"), ("abcd", 4, "abc"), ("a\0b", 4, "ab"), ("€", 1, "")] {
+        std.r#test.assert_eq_str(case.0, cut(case.0, case.1), case.2)
+    }
+    let bad = std.text.from_scalar(0xfffd)
+    assert text_at(b"a\xe2\x82z\xff\xc3\x28\xf0\x9f\x98", 0, 10) == "a${bad}z$bad${bad}($bad"
+}
+
+test "wire: colors read as RRGGBBAA" {
+    for text in ["#8BC1B8", "8BC1B8FF", " #8bc1b8ff "] { assert parse_rgba(text) == 0x8BC1B8FF }
+    for text in ["#12", "zz", "", "#12345g"] { assert parse_rgba(text) == 0 }
+    assert parse_rgba("#00C8FFFF") == 0x00C8FFFF
+}
+
+test "wire: room codes travel as four numbers" {
+    for code in ["", "AB3XYZ", "DOLLY-AB3XYZ", "123456789012345678", "192.168.100.200:47830", std.text.repeat("x", 24)] {
+        let chunks = encode_code_chunks(code)?
+        assert decode_code_chunks(chunks)? == code
+    }
+    let chunks = encode_code_chunks("DOLLY-AB3XYZ")?
+    assert chunks == [49861555408708.0, 99339778343489.0, 0.0, 0.0]
+    assert decode_code_chunks([chunks[0], chunks[1], chunks[2]])? == "DOLLY-AB3XYZ"
+    assert encode_code_chunks("AB")?[0] == 16961.0
+    for bad in [std.text.repeat("x", 25), "é", "a\0b"] { assert (try encode_code_chunks(bad)).is_err() }
+    for bad in [-1.0f64, 0.5, CODE_CHUNK_LIMIT, std.f64.NAN, std.f64.INFINITY, 200.0] { assert (try decode_code_chunks([bad])).is_err() }
+    assert (try decode_code_chunks([0.0, 0.0, 0.0, 0.0, 0.0])).is_err() && (try decode_code_chunks([])).is_err()
+}

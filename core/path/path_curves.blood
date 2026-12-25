@@ -1,0 +1,222 @@
+namespace dolly_core
+
+/// CameraPose is the camera at one moment. Yaw and roll may leave -180 to 180, so that they never jump.
+@derive(Eq)
+pub struct CameraPose {
+    /// position is the camera position in game units.
+    pub position: Vec3,
+    /// pitch is the vertical angle in degrees.
+    pub pitch: f64,
+    /// yaw is the horizontal angle in degrees.
+    pub yaw: f64,
+    /// roll is the tilt in degrees.
+    pub roll: f64,
+    /// fov is the field of view in degrees.
+    pub fov: f64,
+    /// aspect_ratio is the framing width divided by its height.
+    pub aspect_ratio: f64,
+    /// lens_scale is the lens scale, or none when no key of the shot sets one.
+    pub lens_scale: Option<f64>,
+}
+
+/// PathCurves is a checked camera path that is ready to sample. It does not follow later changes to the path.
+@derive(Eq)
+pub struct PathCurves {
+    /// axes holds the X, Y and Z channels.
+    priv axes: Vec<PathChannel>,
+    /// pitch is the vertical angle.
+    priv pitch: PathChannel,
+    /// yaw is the horizontal angle.
+    priv yaw: PathChannel,
+    /// roll is the tilt.
+    priv roll: PathChannel,
+    /// fov is the field of view.
+    priv fov: PathChannel,
+    /// aspect_ratio is the framing.
+    priv aspect_ratio: PathChannel,
+    /// lens_scale is the lens scale, if any key sets one.
+    priv lens_scale: Option<PathChannel>,
+}
+
+/// compile checks the path and returns its curves. It fails for a path without keys.
+/// The work grows with the number of keys, so keep the result until the path changes.
+pub fn CameraPath.compile(path: CameraPath) -> PathCurves fails { PathError } {
+    path.validate()?
+    if path.keys.len() == 0 { fail no_keys() }
+    build_curves(path)
+}
+
+/// no_keys is the error for a shot that nothing can play.
+priv fn no_keys() -> PathError { refused("Add a camera keyframe before evaluating the shot") }
+
+/// build_curves builds the channels of a valid path.
+priv fn build_curves(path: CameraPath) -> PathCurves requires path.keys.len() > 0 {
+    // Take the angles that the curves use.
+    let pitch: Vec<f64> = [key.curve_pitch ?? key.pitch for key in path.keys]
+    let yaw: Vec<f64> = [key.curve_yaw ?? key.yaw for key in path.keys]
+    let roll: Vec<f64> = [key.curve_roll ?? key.roll for key in path.keys]
+    if path.style.rotation == .Shortest {
+        yaw = shortest_turns(yaw)
+        roll = shortest_turns(roll)
+    }
+
+    // The lens scale has a curve only when a key sets it.
+    let has_lens = path.has_lens_scale()
+    let lens: Vec<f64> = [key.lens_scale ?? DEFAULT_LENS_SCALE for key in path.keys]
+    PathCurves {
+        axes: axis_channels(path),
+        pitch: path.turn_channel(move pitch),
+        yaw: path.turn_channel(move yaw),
+        roll: path.turn_channel(move roll),
+        fov: path.turn_channel([key.fov for key in path.keys]),
+        aspect_ratio: path.lens_channel([key.aspect_ratio for key in path.keys]),
+        lens_scale: if has_lens { .Some(path.lens_channel(move lens)) } else { .None },
+    }
+}
+
+/// pose returns the camera at a finite shot time, holding the first and last keys outside the path.
+pub fn PathCurves.pose(c: PathCurves, time: f64) -> CameraPose {
+    CameraPose {
+        position: Vec3 { x: c.axes[0].at(time), y: c.axes[1].at(time), z: c.axes[2].at(time) },
+        pitch: c.pitch.at(time),
+        yaw: c.yaw.at(time),
+        roll: c.roll.at(time),
+        fov: c.fov.at(time),
+        aspect_ratio: c.aspect_ratio.at(time),
+        lens_scale: if c.lens_scale is .Some(lens) { .Some(lens.at(time)) } else { .None },
+    }
+}
+
+/// shortest_turns rewrites angles so that each step turns the shorter way. A half turn keeps its authored direction.
+pub fn shortest_turns(angles: [f64]) -> Vec<f64> {
+    // Reduce first, so that very large angles cannot overflow.
+    let turns: Vec<f64> = []
+    for i in 0..angles.len() {
+        let angle = half_turn(angles[i])
+        if i == 0 {
+            turns.push(angle)
+            continue
+        }
+
+        // Step from the previous angle.
+        let step = half_turn(angle - turns[i - 1])
+        if step == -180.0 && angles[i] > angles[i - 1] { step = 180.0 }
+        turns.push(turns[i - 1] + step)
+    }
+    turns
+}
+
+/// half_turn reduces an angle to -180 up to but not including 180.
+priv fn half_turn(angle: f64) -> f64 { (angle + 180.0).rem_euclid(360.0) - 180.0 }
+
+/// path_times returns the key times in seconds.
+priv fn path_times(path: CameraPath) -> Vec<f64> { [key.time for key in path.keys] }
+
+/// has_lens_scale says whether any key sets a lens scale.
+priv fn CameraPath.has_lens_scale(path: CameraPath) -> bool {
+    for key in path.keys {
+        if key.lens_scale.is_some() { return true }
+    }
+    false
+}
+
+/// sets_tangent says whether any key sets the slope of an axis.
+priv fn sets_tangent(path: CameraPath, axis: PathAxis) -> bool {
+    for key in path.keys {
+        if key.tangent(axis) != .Auto { return true }
+    }
+    false
+}
+
+/// turn_channel builds the channel of an angle or the field of view.
+priv fn CameraPath.turn_channel(path: CameraPath, move values: Vec<f64>) -> PathChannel {
+    let c = match path.style.interpolation {
+        .Linear => value_channel(path_times(path), values.clone(), .Linear),
+        .Smooth | .Track => value_channel(path_times(path), values.clone(), .Smooth),
+        .Spline => curved_channel(path_times(path), values.clone(), .Spline),
+    }
+    path.with_eases(move c, move values, false)
+}
+
+/// lens_channel builds the channel of the aspect ratio or the lens scale, which eases never carry past a key's value.
+priv fn CameraPath.lens_channel(path: CameraPath, move values: Vec<f64>) -> PathChannel {
+    let c = value_channel(path_times(path), values.clone(), path.style.lens)
+    path.with_eases(move c, move values, true)
+}
+
+/// value_channel builds a channel that never passes a key's value.
+priv fn value_channel(move times: Vec<f64>, move values: Vec<f64>, interpolation: ValueInterpolation) -> PathChannel {
+    match interpolation {
+        .Linear => PathChannel { times: move times, values: move values, curve: ChannelCurve.Lines },
+        .Step => PathChannel { times: move times, values: move values, curve: ChannelCurve.Steps },
+        .Smooth => curved_channel(move times, move values, .Monotone),
+    }
+}
+
+/// with_eases lets the keys' eases take over their intervals. An ease on the last key has nothing to shape.
+priv fn CameraPath.with_eases(path: CameraPath, move c: PathChannel, move values: Vec<f64>, is_clamped: bool) -> PathChannel {
+    let is_eased = false
+    for i in 1..path.keys.len() {
+        if path.keys[i - 1].ease.is_some() { is_eased = true }
+    }
+    if is_eased { c.eased = .Some(EasedKeys { times: path_times(path), values: move values, eases: [key.ease for key in path.keys], is_clamped }) }
+    c
+}
+
+/// axis_channels builds the X, Y and Z channels.
+priv fn axis_channels(path: CameraPath) -> Vec<PathChannel> {
+    // Keys that no rail can join are joined with lines.
+    if path.style.interpolation != .Track || path.keys.len() < 2 { return [axis_channel(path, axis) for axis in PATH_AXES] }
+    let points: Vec<TrackKey> = [TrackKey { time: key.time, point: key.position } for key in path.keys]
+    let table = build_track(points)
+    [path.rail_channel(table, axis) for axis in PATH_AXES]
+}
+
+/// axis_channel builds one position channel of a path that does not follow a rail.
+priv fn axis_channel(path: CameraPath, axis: PathAxis) -> PathChannel {
+    let values: Vec<f64> = [coordinate(key.position, axis) for key in path.keys]
+    let c = match path.style.interpolation {
+        .Linear | .Track => value_channel(path_times(path), values.clone(), .Linear),
+        .Spline => curved_channel(path_times(path), values.clone(), .Spline),
+        .Smooth => if sets_tangent(path, axis) { path.shaped_channel(values, axis) } else { curved_channel(path_times(path), values.clone(), .Average) },
+    }
+    path.with_eases(move c, move values, false)
+}
+
+/// shaped_channel builds a position channel whose keys set some of the slopes. It draws lines when the other slopes do not exist.
+priv fn CameraPath.shaped_channel(path: CameraPath, values: [f64], axis: PathAxis) -> PathChannel {
+    // Start from the automatic slopes.
+    let times = path_times(path)
+    let slopes: Option<Vec<f64>> = if times.len() > 1 { auto_slopes(times, values, .Average) } else { .None }
+    let .Some(incoming) = move slopes else { return PathChannel { times: move times, values: values.to_vec(), curve: ChannelCurve.Lines } }
+    let outgoing = incoming.clone()
+
+    // Replace the authored ones.
+    for i in 0..times.len() {
+        let (arrive, depart): (f64, f64) = match path.keys[i].tangent(axis) {
+            .Auto => (incoming[i], outgoing[i]),
+            .Flat => (0.0, 0.0),
+            .Linked { slope } => (slope, slope),
+            .Broken { incoming: before, outgoing: after } => (before, after),
+        }
+        incoming[i] = arrive
+        outgoing[i] = depart
+    }
+    let curve = ChannelCurve.Hermite { incoming: move incoming, outgoing: move outgoing, is_clamped: false }
+    PathChannel { times: move times, values: values.to_vec(), curve: move curve }
+}
+
+/// rail_channel reads one position channel from a rail.
+priv fn CameraPath.rail_channel(path: CameraPath, table: Option<TrackTable>, axis: PathAxis) -> PathChannel {
+    // Read the axis from each knot of the rail, or join the keys with lines without one.
+    let .Some(rail) = table else { return axis_channel(path, axis) }
+    let times: Vec<f64> = [knot.time for knot in rail.knots]
+    let values: Vec<f64> = [coordinate(knot.point, axis) for knot in rail.knots]
+    let slopes: Vec<f64> = [coordinate(knot.velocity, axis) for knot in rail.knots]
+
+    // Two knots are a camera that stands still.
+    let is_still = times.len() == 2
+    let curve = if is_still { ChannelCurve.Lines } else { ChannelCurve.Hermite { incoming: slopes.clone(), outgoing: move slopes, is_clamped: false } }
+    let c = PathChannel { times: move times, values: move values, curve: move curve }
+    path.with_eases(move c, [coordinate(key.position, axis) for key in path.keys], false)
+}

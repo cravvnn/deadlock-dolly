@@ -1,0 +1,11 @@
+namespace dolly_replay.to_stage
+
+/// StageError says why a moment of a replay cannot become a stage, worded for the user.
+@derive(Eq, Show)
+pub struct StageError {
+    /// message says what is wrong.
+    pub message: str,
+}
+
+/// refused returns an error with a message.
+priv fn refused(message: str) -> StageError { StageError { message: message.clone() } }

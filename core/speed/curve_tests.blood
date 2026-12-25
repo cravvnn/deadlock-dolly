@@ -1,0 +1,195 @@
+namespace dolly_core.speed
+
+/// curve_a is a smooth slow down, a linear speed up and a smooth return.
+priv fn curve_a() -> SpeedCurve fails { SpeedError } {
+    SpeedCurve.from_keys([
+        SpeedKey { time_s: 0.0, speed: 1.0 }, SpeedKey { time_s: 3.0, speed: 0.1 },
+        SpeedKey { time_s: 6.0, speed: 2.5, ease: .Linear }, SpeedKey { time_s: 9.0, speed: 1.0 },
+    ])?
+}
+
+/// curve_b is a step and a linear slow down.
+priv fn curve_b() -> SpeedCurve fails { SpeedError } {
+    SpeedCurve.from_keys([
+        SpeedKey { time_s: 2.0, speed: 0.25, ease: .Step }, SpeedKey { time_s: 4.0, speed: 2.0, ease: .Linear }, SpeedKey { time_s: 7.0, speed: 0.5 },
+    ])?
+}
+
+/// near says whether two times agree to a nanosecond.
+priv fn near(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 1e-9 }
+
+/// Golden is one shared reference case for a compiled map.
+@derive(Copy)
+priv struct Golden {
+    /// gain is the global speed.
+    gain: f64,
+    /// pieces is the expected number of pieces.
+    pieces: u64,
+    /// total is the expected output length.
+    total: f64,
+    /// out is a shot time and its output time.
+    out: (f64, f64),
+    /// back is an output time and its shot time.
+    back: (f64, f64),
+    /// frames is the expected frame count at 60 fps.
+    frames: u64,
+}
+
+/// expect_golden checks a curve against a reference case.
+priv fn expect_golden(label: str, c: SpeedCurve, duration: f64, want: Golden) needs { std.r#test.Asserts } fails { SpeedError } {
+    let map = c.compile(duration, want.gain)?
+    std.r#test.assert_eq(label, map.piece_count(), want.pieces)
+    std.r#test.assert_eq(label, near(map.out_seconds(), want.total), true)
+    std.r#test.assert_eq(label, near(map.out_time(want.out.0), want.out.1), true)
+    std.r#test.assert_eq(label, near(map.shot_time(want.back.0), want.back.1), true)
+    std.r#test.assert_eq(label, map.frames(60.0), want.frames)
+}
+
+test "speed map matches the shared reference cases" {
+    let a = curve_a()?
+    let normal = Golden { gain: 1.0, pieces: 34, total: 17.818311486793093, out: (5.0, 14.542925769585308), back: (8.0, 2.868714955536103), frames: 1070 }
+    expect_golden("a at 1x", a, 10.0, normal)?
+    let half = Golden { gain: 0.5, pieces: 34, total: 35.636622973586185, out: (5.0, 29.085851539170616), back: (8.0, 2.27262420219659), frames: 2139 }
+    expect_golden("a at 0.5x", a, 10.0, half)?
+    let fast = Golden { gain: 4.0, pieces: 35, total: 4.939311449017222, out: (5.0, 3.6893114490172216), back: (8.0, 22.242754203931113), frames: 297 }
+    expect_golden("a at 4x", a, 10.0, fast)?
+    let step = Golden { gain: 1.0, pieces: 4, total: 20.77258872223978, out: (3.0, 12.0), back: (10.0, 2.5), frames: 1247 }
+    expect_golden("b at 1x", curve_b()?, 8.0, step)?
+}
+
+test "speed map converts both ways" {
+    let map = curve_a()?.compile(10.0)?
+    for step in 0..=50 {
+        let t = step.to_f64() / 5.0
+        assert near(map.shot_time(map.out_time(t)), t)
+        assert map.speed_at(t) >= MIN_SPEED - 1e-12 && map.speed_at(t) <= MAX_SPEED + 1e-12
+    }
+    assert map.min_speed() == 0.1
+    assert map.max_speed() == 2.5
+}
+
+test "speed map steps frame by frame without drift" {
+    let map = curve_a()?.compile(10.0)?
+    let phase: f64 = 0.0
+    for frame in 1..1071 {
+        phase = map.advance(phase, 1.0 / 60.0)
+        assert near(phase, map.shot_time(frame.to_f64() / 60.0))
+    }
+}
+
+test "speed map carries on outside the shot" {
+    let map = curve_b()?.compile(8.0)?
+    assert map.out_time(-1.0) == -4.0
+    assert near(map.out_time(9.0), map.out_seconds() + 2.0)
+    assert map.shot_time(-4.0) == -1.0
+    assert near(map.shot_time(map.out_seconds() + 2.0), 9.0)
+}
+
+test "smooth segments are sixteen pieces" {
+    let map = curve_a()?.compile(10.0)?
+    assert map.piece(0).begin == 0.0
+    assert map.piece(0).end == 0.1875
+    assert map.piece(15).end == 3.0
+}
+
+test "bad lengths and gains" {
+    let map = curve_b()?.compile(std.f64.NAN)?
+    assert map.shot_seconds() == 7.0
+    assert SpeedCurve.new().compile(0.0)?.shot_seconds() == KEY_GAP
+    for gain in [0.0f64, -1.0, std.f64.NAN, std.f64.INFINITY] {
+        let made = try curve_b()?.compile(8.0, gain)
+        assert made.is_err()
+    }
+}
+
+test "lengths with and without keys" {
+    let plain = SpeedCurve.new()
+    assert plain.out_duration(10.0, 2.0)? == 5.0
+    assert plain.window_seconds(10.0, 2.0, 4.0, 0.5)? == 4.0
+    assert near(curve_a()?.out_duration(10.0)?, 17.818311486793093)
+    assert near(curve_a()?.window_seconds(10.0, 0.0, 10.0)?, 17.818311486793093)
+}
+
+test "format_seconds writes seconds then minutes" {
+    assert format_seconds(17.82) == "17.8 s"
+    assert format_seconds(0.25) == "0.2 s"
+    assert format_seconds(125.0) == "2:05"
+    assert format_seconds(100.5) == "1:40"
+}
+
+test "invalid speed keys are refused" {
+    let cases: Vec<(Vec<SpeedKey>, SpeedError)> = [
+        ([SpeedKey { time_s: 1.0, speed: 0.01 }], .KeySpeed { index: 0 }),
+        ([SpeedKey { time_s: 1.0, speed: 5.0 }], .KeySpeed { index: 0 }),
+        ([SpeedKey { time_s: -1.0, speed: 1.0 }], .KeyTime { index: 0 }),
+        ([SpeedKey { time_s: 1.0, speed: 1.0 }, SpeedKey { time_s: 1.005, speed: 1.0 }], .KeyOrder),
+        ([SpeedKey { time_s: i.to_f64() * 0.1, speed: 1.0 } for i in 0..MAX_KEYS + 1], .TooManyKeys),
+        ([SpeedKey { time_s: std.f64.NAN, speed: 1.0 }], .NotFinite { what: "Speed key 0 time" }),
+    ]
+    for case in cases {
+        let made = try SpeedCurve.from_keys(case.0.clone())
+        assert made is .Err(e) && e == case.1
+    }
+}
+
+test "speed edits" {
+    let c = SpeedCurve.new()
+    assert c.value_at(10.0, 4.0) == 1.0
+    assert c.add_key(10.0, 3.0, .Some(0.5))? == AddedKey { index: 0, changed: true }
+    assert c.add_key(10.0, 6.0)? == AddedKey { index: 1, changed: true }
+    assert c.keys_view()[1].speed == 0.5
+    assert c.edit_key(1, 2.0, 3.0)?
+    assert c.keys_view()[1] == SpeedKey { time_s: 3.01, speed: 3.0 }
+    assert c.set_ease(0, .Step)?
+    assert !c.set_ease(0, .Step)?
+    c.delete_key(0)?
+    assert c.keys_view().len() == 1
+    assert c.add_key(10.0, 3.01, .Some(3.0))? == AddedKey { index: 0, changed: false }
+    assert c.add_key(10.0, 1.0, .Some(9.0), .Linear)? == AddedKey { index: 0, changed: true }
+    assert c.keys_view()[0] == SpeedKey { time_s: 1.0, speed: MAX_SPEED, ease: .Linear }
+    assert c.reset()
+    assert !c.reset()
+}
+
+test "failed speed edits change nothing" {
+    let c = curve_b()?
+    let removed = try c.delete_key(4)
+    assert removed is .Err(e) && e == .NoSuchKey
+    let moved = try c.edit_key(0, std.f64.NAN, 1.0)
+    assert moved is .Err(e) && e == .NotFinite { what: "Speed key time" }
+    let added = try c.add_key(10.0, 1.0, .Some(std.f64.NAN))
+    assert added.is_err()
+    assert c == curve_b()?
+}
+
+test "a full curve refuses another key" {
+    let keys: Vec<SpeedKey> = [SpeedKey { time_s: i.to_f64(), speed: 1.0 } for i in 0..MAX_KEYS]
+    let c = SpeedCurve.from_keys(move keys)?
+    let added = try c.add_key(100.0, 0.5, .Some(2.0))
+    assert added is .Err(e) && e == .TooManyKeys
+    assert c.add_key(100.0, 5.0, .Some(2.0))? == AddedKey { index: 5, changed: true }
+}
+
+test "editor actions are checked" {
+    assert parse_action(0.0, [0.0, 2.5, 0.0, 1.0, 0.0, 0.0, 0.0]) == .Some(.Add { time_s: 2.5, speed: .None, ease: .Smooth })
+    assert parse_action(0.0, [0.0, 2.5, 0.25, 2.0, 0.0, 0.0, 0.0]) == .Some(.Add { time_s: 2.5, speed: .Some(0.25), ease: .Step })
+    assert parse_action(3.0, [1.0, 2.0, 0.5, 0.0, 0.0, 0.0, 1.0]) == .Some(.Edit { index: 3, time_s: 2.0, speed: 0.5, merge: true })
+    assert parse_action(2.0, [2.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0]) == .Some(.SetEase { index: 2, ease: .Step })
+    assert parse_action(4.0, [3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]) == .Some(.Delete { index: 4 })
+    assert parse_action(0.0, [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]) == .Some(.Reset)
+}
+
+test "bad editor actions are refused" {
+    let cases: Vec<(f64, Vec<f64>)> = [
+        (1.0, [0.0, 2.5, 0.0, 1.0, 0.0, 0.0, 0.0]), (0.0, [0.0, 1.0, 5.0, 1.0, 0.0, 0.0, 0.0]), (0.0, [0.0, 1.0, 0.0, 3.0, 0.0, 0.0, 0.0]),
+        (3.0, [1.0, 2.0, 0.5, 0.0, 0.0, 0.0, 2.0]), (64.0, [1.0, 2.0, 0.5, 0.0, 0.0, 0.0, 0.0]), (2.0, [2.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        (4.0, [3.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]), (0.0, [5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), (std.f64.NAN, [4.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        (0.5, [3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), (0.0, [4.0]),
+    ]
+    for case in cases { assert parse_action(case.0, case.1).is_none() }
+}
+
+test "ease names round trip" {
+    for ease in [SpeedEase.Linear, SpeedEase.Smooth, SpeedEase.Step] { assert SpeedEase.from_name(ease.name()) == .Some(ease) }
+    assert SpeedEase.from_name("bounce") == .None
+}

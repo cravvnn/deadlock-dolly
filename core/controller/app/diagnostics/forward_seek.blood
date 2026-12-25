@@ -1,0 +1,114 @@
+namespace dolly_core.controller.app.diagnostics
+
+/// MAX_SIGNED_TICK is the largest 32-bit signed tick accepted in forward-seek reports.
+priv const MAX_SIGNED_TICK: i64 = 0x7fffffff
+
+/// SEEK_PREFIX starts every engine forward-skip confirmation line (compared case-insensitively).
+priv const SEEK_PREFIX: str = "demo skipping:"
+
+/// SEEK_MIDDLE separates the requested demo tick from the game tick.
+priv const SEEK_MIDDLE: str = "skipping forward to demo tick "
+
+/// SEEK_GAME_OPEN introduces the target game tick.
+priv const SEEK_GAME_OPEN: str = "(game tick "
+
+/// SEEK_PREV_OPEN introduces the previous demo tick.
+priv const SEEK_PREV_OPEN: str = "from current "
+
+/// ForwardSeekReport holds one parsed "skipping forward to demo tick ..." line from console output.
+@derive(Copy, Eq)
+pub struct ForwardSeekReport {
+    /// requested is the target demo tick reported by the engine.
+    pub requested: i64,
+    /// game_target is the target game tick reported by the engine.
+    pub game_target: i64,
+    /// previous is the demo tick before the skip.
+    pub previous: i64,
+    /// game_previous is the game tick before the skip.
+    pub game_previous: i64,
+}
+
+/// is_space returns whether byte b is ASCII whitespace matching Python's \s.
+priv fn is_space(b: u8) -> bool { b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 0x0b || b == 0x0c }
+
+/// skip_spaces advances index past any ASCII whitespace bytes.
+priv fn skip_spaces(text: str, start: u64) -> u64 {
+    let idx = start
+    while idx < text.len() && is_space(text.byte(idx)) { idx += 1 }
+    idx
+}
+
+/// read_digits parses a non-empty run of ASCII decimal digits starting at start.
+priv fn read_digits(text: str, start: u64) -> Option<(i64, u64)> {
+    // Require at least one digit before accepting the run.
+    let end = start
+    while end < text.len() && std.text.is_ascii_digit(text.byte(end)) { end += 1 }
+    if end == start { return .None }
+    let value = (try std.num.parse_i64(text[start..end].clone())).ok()?
+    .Some((value, end))
+}
+
+/// match_literal checks whether lower_text contains lower_lit at pos and returns the end index.
+priv fn match_literal(lower_text: str, pos: u64, lower_lit: str) -> Option<u64> {
+    if pos + lower_lit.len() > lower_text.len() { return .None }
+    if lower_text[pos..pos + lower_lit.len()] == lower_lit { .Some(pos + lower_lit.len()) } else { .None }
+}
+
+/// parse_report_at tries to parse one forward-seek confirmation starting at pos in lower_text.
+priv fn parse_report_at(lower_text: str, pos: u64) -> Option<(ForwardSeekReport, u64)> {
+    // Match the prefix and optional whitespace before the demo tick.
+    let at = match_literal(lower_text, pos, SEEK_PREFIX)?
+    at = skip_spaces(lower_text, at)
+    at = match_literal(lower_text, at, SEEK_MIDDLE)?
+    let (requested, after_req) = read_digits(lower_text, at)?
+
+    // Require at least one whitespace byte between the demo tick and "(game tick".
+    let ws1 = skip_spaces(lower_text, after_req)
+    if ws1 == after_req { return .None }
+    at = match_literal(lower_text, ws1, SEEK_GAME_OPEN)?
+    let (game_target, after_gt) = read_digits(lower_text, at)?
+    at = match_literal(lower_text, after_gt, ")")?
+
+    // Require at least one whitespace byte before "from current".
+    let ws2 = skip_spaces(lower_text, at)
+    if ws2 == at { return .None }
+    at = match_literal(lower_text, ws2, SEEK_PREV_OPEN)?
+    let (previous, after_prev) = read_digits(lower_text, at)?
+
+    // Require whitespace and a parenthesized previous game tick.
+    let ws3 = skip_spaces(lower_text, after_prev)
+    if ws3 == after_prev { return .None }
+    at = match_literal(lower_text, ws3, "(")?
+    let (game_previous, after_gp) = read_digits(lower_text, at)?
+    let end = match_literal(lower_text, after_gp, ")")?
+
+    .Some((ForwardSeekReport { requested, game_target, previous, game_previous }, end))
+}
+
+/// parse_forward_seek_reports extracts every non-overlapping forward-seek report from console output.
+pub fn parse_forward_seek_reports(output: str) -> Vec<ForwardSeekReport> {
+    // Scan lowercase output for non-overlapping forward-skip confirmations.
+    let lower = std.text.lower(output)
+    let reports: Vec<ForwardSeekReport> = []
+    let idx: u64 = 0
+    while idx < lower.len() {
+        if parse_report_at(lower, idx) is .Some((report, next_idx)) {
+            reports.push(report)
+            idx = next_idx
+        } else {
+            idx += 1
+        }
+    }
+    reports
+}
+
+/// reported_forward_seek verifies that output holds exactly one consistent forward-seek report matching target.
+pub fn reported_forward_seek(output: str, target: i64) -> bool {
+    // Require exactly one parsed report and validate demo/game tick ordering and deltas.
+    let reports = parse_forward_seek_reports(output)
+    if reports.len() != 1 { return false }
+    let r = reports[0]
+    let demo_ok = r.requested == target && r.previous >= 0 && r.previous < r.requested && r.requested <= MAX_SIGNED_TICK
+    let game_ok = r.game_previous >= 0 && r.game_previous <= r.game_target && r.game_target <= MAX_SIGNED_TICK
+    demo_ok && game_ok && (r.game_target - r.game_previous) == (r.requested - r.previous)
+}

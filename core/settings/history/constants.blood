@@ -1,0 +1,49 @@
+namespace dolly_core.settings.history
+
+/// MAX_ENTRIES caps stored render take history records.
+pub const MAX_ENTRIES: u64 = 20
+
+/// MAX_PASSES caps pass names stored on one take entry.
+pub const MAX_PASSES: u64 = 16
+
+/// MAX_PASS_LEN caps individual pass name length.
+pub const MAX_PASS_LEN: u64 = 32
+
+/// MAX_CODEC_LEN caps codec string length.
+pub const MAX_CODEC_LEN: u64 = 64
+
+/// MAX_RESOLUTION_LEN caps resolution string length.
+pub const MAX_RESOLUTION_LEN: u64 = 32
+
+/// MAX_OUTPUT_PATH_LEN caps output path length.
+pub const MAX_OUTPUT_PATH_LEN: u64 = 512
+
+/// MAX_SHOT_NAME_LEN caps shot name length.
+pub const MAX_SHOT_NAME_LEN: u64 = 256
+
+/// MAX_PRESET_SUMMARY_LEN caps preset summary string length.
+pub const MAX_PRESET_SUMMARY_LEN: u64 = 256
+
+/// MIN_FPS is the lowest allowed integer frame rate.
+pub const MIN_FPS: u32 = 1
+
+/// MAX_FPS is the highest allowed integer frame rate.
+pub const MAX_FPS: u32 = 1000
+
+/// MIN_RESOLUTION_DIM is the smallest allowed pixel width or height.
+pub const MIN_RESOLUTION_DIM: u32 = 16
+
+/// MAX_RESOLUTION_DIM is the largest allowed pixel width or height.
+pub const MAX_RESOLUTION_DIM: u32 = 16384
+
+/// DEFAULT_SHUTTER_ANGLE is the default shutter angle in degrees.
+pub const DEFAULT_SHUTTER_ANGLE: u32 = 180
+
+/// SHUTTER_SAMPLES lists valid shutter sample counts matching dolly/shutter.py.
+pub const SHUTTER_SAMPLES: [u32; 5] = [1, 4, 8, 16, 32]
+
+/// SHUTTER_ANGLES lists valid shutter angles in degrees matching dolly/shutter.py.
+pub const SHUTTER_ANGLES: [u32; 3] = [90, 180, 360]
+
+/// LAYER_PASSES lists layer pass identifiers recalled into Export layers.
+pub const LAYER_PASSES: [str; 4] = ["world", "players", "effects", "sky"]

@@ -1,0 +1,42 @@
+namespace dolly_anim.audio
+
+/// Bus is a group of sounds with its own switches.
+@derive(Copy, Eq)
+pub enum Bus {
+    /// Voice is speech.
+    Voice,
+    /// Sfx is sound effects.
+    Sfx,
+    /// Music is music, and the usual group of the main file.
+    Music,
+}
+
+/// BUSES lists the groups in the order in which they are saved.
+pub const BUSES: [Bus; 3] = [Bus.Voice, Bus.Sfx, Bus.Music]
+
+/// name returns the saved name.
+pub fn Bus.name(bus: Bus) -> str {
+    match bus {
+        .Voice => "voice",
+        .Sfx => "sfx",
+        .Music => "music",
+    }
+}
+
+/// label returns the name shown to the user.
+pub fn Bus.label(bus: Bus) -> str {
+    match bus {
+        .Voice => "Voice",
+        .Sfx => "SFX",
+        .Music => "Music",
+    }
+}
+
+/// from_name returns the group with a name, in small or capital letters.
+pub fn Bus.from_name(name: str) -> Option<Bus> {
+    let wanted = std.text.lower(trimmed(name))
+    for bus in BUSES {
+        if bus.name() == wanted { return .Some(bus) }
+    }
+    .None
+}

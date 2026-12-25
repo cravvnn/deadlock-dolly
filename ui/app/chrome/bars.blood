@@ -1,0 +1,240 @@
+namespace dolly_ui.app.chrome
+
+/// Rect holds screen coordinates (left, top, right, bottom).
+@derive(Copy, Eq)
+pub struct Rect {
+    /// left is the left edge pixel coordinate.
+    pub left: i64,
+    /// top is the top edge pixel coordinate.
+    pub top: i64,
+    /// right is the exclusive right edge pixel coordinate.
+    pub right: i64,
+    /// bottom is the exclusive bottom edge pixel coordinate.
+    pub bottom: i64,
+}
+
+/// WindowBounds holds origin and size (x, y, width, height).
+@derive(Copy, Eq)
+pub struct WindowBounds {
+    /// x is the left coordinate.
+    pub x: i64,
+    /// y is the top coordinate.
+    pub y: i64,
+    /// width is the rectangle width.
+    pub width: i64,
+    /// height is the rectangle height.
+    pub height: i64,
+}
+
+/// AutohideEdges indicates which screen edges hold an auto-hiding taskbar.
+@derive(Copy, Eq)
+pub struct AutohideEdges {
+    /// left is true when an auto-hide bar sits on the left edge.
+    pub left: bool = false,
+    /// top is true when an auto-hide bar sits on the top edge.
+    pub top: bool = false,
+    /// right is true when an auto-hide bar sits on the right edge.
+    pub right: bool = false,
+    /// bottom is true when an auto-hide bar sits on the bottom edge.
+    pub bottom: bool = false,
+}
+
+/// maximized_rect adjusts the work area by 1 px for auto-hiding taskbars matching window_chrome.py.
+pub fn maximized_rect(work: Rect, screen: Rect, autohide: AutohideEdges) -> WindowBounds {
+    // Inset any edge touching an auto-hiding taskbar by one pixel.
+    let left = if work.left == screen.left && autohide.left { work.left + 1 } else { work.left }
+    let top = if work.top == screen.top && autohide.top { work.top + 1 } else { work.top }
+    let right = if work.right == screen.right && autohide.right { work.right - 1 } else { work.right }
+    let bottom = if work.bottom == screen.bottom && autohide.bottom { work.bottom - 1 } else { work.bottom }
+    WindowBounds { x: left, y: top, width: right - left, height: bottom - top }
+}
+
+/// bars_px returns the combined top and bottom bar height in device pixels matching window_bars.py.
+pub fn bars_px(scale: f64) -> i64 {
+    dolly_ui.px(scale, TOP_HEIGHT.to_f64()) + dolly_ui.px(scale, BOTTOM_HEIGHT.to_f64())
+}
+
+/// colorref packs RGB channels into Win32 0x00BBGGRR format matching window_chrome._colorref.
+pub fn colorref(red: u8, green: u8, blue: u8) -> u32 {
+    red.to_u32() | (green.to_u32() << 8) | (blue.to_u32() << 16)
+}
+
+/// link_url returns the external URL for a footer link or icon name.
+pub fn link_url(name: str) -> Option<str> {
+    match name {
+        "youtube" => .Some(YOUTUBE_URL),
+        "discord" => .Some(DISCORD_URL),
+        "cravvnn" => .Some(CRAVVNN_URL),
+        "kara" => .Some(KARA_URL),
+        _ => .None,
+    }
+}
+
+/// notes_ease applies smoothstep easing matching update_notice._notes_ease.
+pub fn notes_ease(t: f64) -> f64 {
+    let clamped = std.num.clamp(t, 0.0, 1.0)
+    clamped * clamped * (3.0 - 2.0 * clamped)
+}
+
+/// wrap_words wraps text into lines fitting within max_chars columns per line.
+pub fn wrap_words(text: str, max_chars: u64) -> Vec<str> {
+    // Handle empty limit gracefully and split paragraphs on newlines.
+    let limit = std.num.max(1u64, max_chars)
+    let lines: Vec<str> = []
+    let para_start: u64 = 0
+    let text_len = text.len()
+    for at in 0..(text_len + 1) {
+        let is_break = at == text_len || text.byte(at) == '\n'
+        if !is_break { continue }
+        let para = text[para_start..at]
+        para_start = at + 1
+        let line = ""
+        let w_start: u64 = 0
+        for j in 0..(para.len() + 1) {
+            let is_space = j == para.len() || para.byte(j) == ' '
+            if !is_space { continue }
+            let word = para[w_start..j]
+            w_start = j + 1
+            if word == "" { continue }
+            let candidate = if line == "" { word.clone() } else { "$line $word" }
+            if candidate.len() <= limit {
+                line = candidate
+            } else {
+                if line != "" { lines.push(line) }
+                line = word.clone()
+            }
+        }
+        lines.push(line)
+    }
+    lines
+}
+
+/// RestartBlockers summarizes active conditions that block restarting for an update.
+@derive(Copy, Eq)
+pub struct RestartBlockers {
+    /// is_busy indicates a running operation.
+    pub is_busy: bool = false,
+    /// is_playing indicates active playback.
+    pub is_playing: bool = false,
+    /// is_dirty indicates unsaved shot changes.
+    pub is_dirty: bool = false,
+    /// game_running indicates Deadlock is running.
+    pub game_running: bool = false,
+    /// has_modal_grab indicates an open modal dialog grab.
+    pub has_modal_grab: bool = false,
+    /// is_exporting indicates an active video export.
+    pub is_exporting: bool = false,
+    /// is_starting indicates an active startup sequence.
+    pub is_starting: bool = false,
+}
+
+/// safe_to_restart mirrors update_ui.UpdateUI.safe_to_restart.
+pub fn safe_to_restart(blockers: RestartBlockers) -> bool {
+    !(blockers.is_busy
+        || blockers.is_playing
+        || blockers.is_dirty
+        || blockers.game_running
+        || blockers.has_modal_grab
+        || blockers.is_exporting
+        || blockers.is_starting)
+}
+
+/// UpdateNote holds one Before/After release highlight item.
+@derive(Eq)
+pub struct UpdateNote {
+    /// title is the highlight heading.
+    pub title: str,
+    /// before describes the previous behavior.
+    pub before: str,
+    /// after describes the new behavior.
+    pub after: str,
+}
+
+/// UpdateBannerPhase tracks the update banner display mode.
+@derive(Copy, Eq)
+pub enum UpdateBannerPhase {
+    /// Hidden means no update notice is shown.
+    Hidden,
+    /// Banner means the full 70 px update bar is shown.
+    Banner,
+    /// Collapsed means the reminder chip is shown after clicking Later.
+    Collapsed,
+}
+
+/// UpdateNoticeState holds pure banner and release-notes state matching update_ui.py + update_notice.py.
+@derive(Eq)
+pub struct UpdateNoticeState {
+    /// enabled reports whether packaged auto-updates are active.
+    pub enabled: bool = false,
+    /// is_running reports whether an update check or download is active.
+    pub is_running: bool = false,
+    /// is_error reports whether message represents an error.
+    pub is_error: bool = false,
+    /// version holds the available release version string, or empty.
+    pub version: str = "",
+    /// notes_url holds the external release notes URL.
+    pub notes_url: str = "",
+    /// message holds the current status line.
+    pub message: str = "",
+    /// notes holds structured Before/After highlight cards.
+    pub notes: Vec<UpdateNote> = [],
+    /// phase tracks Hidden, Banner, or Collapsed.
+    pub phase: UpdateBannerPhase = .Hidden,
+    /// notes_open toggles the expanded release highlights pane.
+    pub notes_open: bool = false,
+}
+
+/// show_available populates release metadata and displays the full banner.
+pub fn UpdateNoticeState.show_available(
+    mut state: UpdateNoticeState,
+    version: str,
+    notes_url: str,
+    notes: [UpdateNote],
+    message: str,
+) {
+    // Store release metadata, clear any error state, and display the banner.
+    state.version = version.clone()
+    state.notes_url = notes_url.clone()
+    state.notes = [note.clone() for note in notes]
+    state.message = message.clone()
+    state.is_error = false
+    state.phase = .Banner
+}
+
+/// later collapses the banner into the reminder chip and closes notes.
+pub fn UpdateNoticeState.later(mut state: UpdateNoticeState) {
+    if state.version == "" { return }
+    state.phase = .Collapsed
+    state.notes_open = false
+}
+
+/// reopen expands a collapsed reminder back into the full banner.
+pub fn UpdateNoticeState.reopen(mut state: UpdateNoticeState) {
+    if state.version == "" { return }
+    state.phase = .Banner
+}
+
+/// toggle_notes opens or closes the release highlights drawer when an update is available.
+pub fn UpdateNoticeState.toggle_notes(mut state: UpdateNoticeState) {
+    if state.version == "" || state.phase == .Hidden { return }
+    state.notes_open = !state.notes_open
+}
+
+/// notes_summary returns the fallback copy when a release supplies no short notes.
+pub fn UpdateNoticeState.notes_summary(state: UpdateNoticeState) -> str {
+    if state.notes.len() == 0 { NOTES_FALLBACK } else { EYEBROW }
+}
+
+/// request_update checks restart blockers before permitting an update restart.
+pub fn UpdateNoticeState.request_update(mut state: UpdateNoticeState, blockers: RestartBlockers) -> bool {
+    // Refuse restart while busy, hidden, or blocked by active work.
+    if state.version == "" || state.is_running { return false }
+    if !safe_to_restart(blockers) {
+        state.is_error = false
+        state.message = "Save your shot and close Deadlock, then click Update now. Dolly will stay open."
+        return false
+    }
+    state.is_running = true
+    state.is_error = false
+    true
+}

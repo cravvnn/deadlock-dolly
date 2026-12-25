@@ -1,0 +1,122 @@
+namespace dolly_replay.wire
+
+/// WireError says why an encoded Protobuf message could not be read.
+@derive(Copy, Eq)
+pub enum WireError {
+    /// Malformed means the message is cut short, corrupt or uses groups, which this package does not read.
+    /// A field with a number that Protobuf does not allow is corrupt too.
+    Malformed,
+}
+
+/// MAX_NUMBER is the highest number that Protobuf allows for a field.
+priv const MAX_NUMBER: u64 = 0x1FFFFFFF
+
+/// WireType says how a field is stored.
+@derive(Copy, Eq)
+pub enum WireType {
+    /// Varint is a number of one to ten bytes.
+    Varint,
+    /// Fixed64 is a number of eight bytes.
+    Fixed64,
+    /// Bytes is a length and that many bytes. It also holds text and messages.
+    Bytes,
+    /// Fixed32 is a number of four bytes.
+    Fixed32,
+}
+
+/// Field is the place of one field inside an encoded message.
+@derive(Copy, Eq)
+pub struct Field {
+    /// number is the field's number.
+    pub number: u64,
+    /// wire says how the field is stored.
+    pub wire: WireType,
+    /// value is the number that the field stores, or the length of its bytes.
+    pub value: u64,
+    /// start is the position of the field's tag.
+    pub start: u64,
+    /// tag_end is the position after the tag.
+    pub tag_end: u64,
+    /// body is the position of the content. The content of a Bytes field starts after its length.
+    pub body: u64,
+    /// end is the position after the field.
+    pub end: u64,
+}
+
+/// read_field reads the field at a position. The next field starts at its end.
+pub fn read_field(data: [u8], start: u64) -> Field fails { WireError } {
+    // The tag holds the number and the wire type.
+    let (tag, tag_end) = read_uvarint(data, start)?
+    let number = tag >> 3
+    if number == 0 || number > MAX_NUMBER { fail WireError.Malformed }
+    let left = data.len() - tag_end
+
+    // The wire type says where the content ends.
+    match tag & 7 {
+        0 => {
+            let (value, end) = read_uvarint(data, tag_end)?
+            Field { number, wire: .Varint, value, start, tag_end, body: tag_end, end }
+        },
+        1 => {
+            if left < 8 { fail WireError.Malformed }
+            Field { number, wire: .Fixed64, value: std.bytes.load_u64_le(data, tag_end), start, tag_end, body: tag_end, end: tag_end + 8 }
+        },
+        2 => {
+            let (value, body) = read_uvarint(data, tag_end)?
+            if value > data.len() - body { fail WireError.Malformed }
+            Field { number, wire: .Bytes, value, start, tag_end, body, end: body + value }
+        },
+        5 => {
+            if left < 4 { fail WireError.Malformed }
+            Field { number, wire: .Fixed32, value: std.bytes.load_u32_le(data, tag_end).to_u64(), start, tag_end, body: tag_end, end: tag_end + 4 }
+        },
+        _ => fail WireError.Malformed,
+    }
+}
+
+/// last_field returns the last field with a number, which is the one that counts when a message repeats it.
+/// It reads the whole message and fails when any field is malformed or the wanted one has another wire type.
+pub fn last_field(data: [u8], number: u64, wire: WireType) -> Option<Field> fails { WireError } {
+    let found: Option<Field> = .None
+    let at: u64 = 0
+    while at < data.len() {
+        let field = read_field(data, at)?
+        if field.number == number {
+            if field.wire != wire { fail WireError.Malformed }
+            found = .Some(field)
+        }
+        at = field.end
+    }
+    found
+}
+
+/// last_value returns the number in the last field with a number, or zero when the message has none.
+pub fn last_value(data: [u8], number: u64, wire: WireType) -> u64 fails { WireError } {
+    if last_field(data, number, wire)? is .Some(field) { field.value } else { 0 }
+}
+
+/// first_varint returns the first varint field with a number. It stops there and does not check the rest of the message.
+pub fn first_varint(data: [u8], number: u64) -> Option<u64> {
+    let at: u64 = 0
+    while at < data.len() {
+        let .Ok(field) = try read_field(data, at) else { return .None }
+        if field.number == number && field.wire == .Varint { return .Some(field.value) }
+        at = field.end
+    }
+    .None
+}
+
+/// read_uvarint reads a variable length number and returns it with the position after it.
+priv fn read_uvarint(data: [u8], start: u64) -> (u64, u64) fails { WireError } {
+    let value: u64 = 0
+    for i in 0u64..10 {
+        if start + i >= data.len() { fail WireError.Malformed }
+        let byte = data[start + i].to_u64()
+
+        // The tenth byte has room for one bit only.
+        if i == 9 && byte > 1 { fail WireError.Malformed }
+        value = value | ((byte & 0x7F) << (i * 7))
+        if byte < 0x80 { return (value, start + i + 1) }
+    }
+    fail WireError.Malformed
+}

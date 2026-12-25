@@ -1,0 +1,66 @@
+namespace dolly_ui.shell
+
+/// is_near says whether two numbers agree within a relative 1e-10.
+priv fn is_near(got: f64, want: f64) -> bool { (got - want).abs() <= 1e-10 * std.num.max(1.0, want.abs()) }
+
+test "numbers read like the Python app shows them" {
+    for (value, three, four, nine, fixed) in NUMBER_ROWS {
+        assert short_number(value, 3) == three
+        assert short_number(value, 4) == four
+        assert short_number(value, 9) == nine
+        assert trimmed_decimals(fixed_text(value, 3)) == fixed
+    }
+    for (value, text) in GROUPED_ROWS { assert grouped(value) == text }
+    assert short_number(1.7976931348623157e308, 9) == "1.79769313e+308"
+    assert short_number(std.f64.NAN, 9) == "nan" && short_number(std.f64.INFINITY, 9) == "inf" && short_number(-std.f64.INFINITY, 9) == "-inf"
+}
+
+test "typed numbers give the value or the message of the Python app" {
+    for (text, is_number, value, error) in TYPED_ROWS {
+        match parse_number(text, "T") {
+            .Ok(got) => { assert is_number && got == value },
+            .Err(message) => { assert !is_number && message == error },
+        }
+    }
+}
+
+test "a speed field shows an x and reads without it" {
+    for (text, label, value) in SPEED_ROWS {
+        assert speed_label(text) == label
+        assert speed_value(text) == value
+    }
+}
+
+test "the slider and the names of the camera feel match the Python app" {
+    for (value, position, name) in FEEL_ROWS {
+        assert is_near(feel_position(value), position)
+        assert feel_name(value) == name
+    }
+    assert feel_name(std.f64.NAN) == "Custom" && feel_name(std.f64.INFINITY) == "Custom"
+}
+
+test "letting go of the feel slider rounds the field" {
+    for (position, value, field, summary) in FEEL_POSITIONS {
+        assert is_near(feel_value(position), value)
+        let feel = CameraFeel.new("0.12")
+        feel.drag(position)
+        assert feel.field == "0.12" && feel.summary == feel_summary(value)
+        feel.release()
+        assert feel.field == field && feel.summary == summary
+    }
+}
+
+test "a typed sensitivity moves the slider and keeps its text" {
+    let feel = CameraFeel.new(" 0.5 ")
+    assert feel.field == " 0.5 " && feel.summary == "Current: 0.5 (Very fast)" && is_near(feel.position, feel_position(0.5))
+    feel.type_text("9")
+    assert feel.field == "9" && feel.position == FEEL_TICKS && feel.summary == "Current: 9 (Custom)"
+
+    // Text that is no positive number stands for the normal speed.
+    for text in ["", "abc", "0", "-1", "inf"] {
+        feel.type_text(text)
+        assert feel.field == text && feel.summary == "Current: 0.12 (Normal)"
+    }
+    feel.choose(50.0)
+    assert feel.field == "2" && feel.position == FEEL_TICKS
+}

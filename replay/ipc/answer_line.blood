@@ -1,0 +1,66 @@
+namespace dolly_replay.ipc
+
+/// Served describes the replay that a server serves.
+@derive(Eq)
+pub struct Served {
+    /// digest is the SHA-256 of the replay file as hexadecimal text.
+    pub digest: str,
+    /// info is a JSON object for the client that opens the stream.
+    pub info: str,
+}
+
+/// Answer is what the server sends back for a line.
+@derive(Eq)
+pub struct Answer {
+    /// line holds the bytes to send.
+    pub line: Vec<u8>,
+    /// is_last says that the server must close the connection afterwards.
+    pub is_last: bool = false,
+}
+
+/// answer_line carries out a request line for a session.
+/// The caller reads lines with a LineBuffer, sends each answer back, and answers an error of the buffer with failed_line.
+/// The session does not see a request that names no command, so such a request takes no place in the order.
+pub fn answer_line<S, L: dolly_replay.stream.Live<S> + ?Discard, R: dolly_replay.stream.Ring>(
+    mut session: dolly_replay.stream.Session<S, L, R>, served: Served, line: [u8],
+) -> Answer {
+    // A line that cannot be read ends the connection.
+    let read = try read_message(line)
+    let message = match read {
+        .Ok(message) => message,
+        .Err(error) => return failed_line(error),
+    }
+
+    // The client can expect another replay.
+    if !message.digest.is_empty() && !std.text.eq_ignore_ascii_case(message.digest, served.digest) {
+        return Answer { line: error_line(message, "replay_sha256 does not match the served replay"), is_last: message.op == "close" }
+    }
+
+    // Carry the request out.
+    Answer { line: carry_out(mut session, served, message), is_last: message.op == "close" }
+}
+
+/// carry_out hands a request to the session and returns the line that answers it.
+priv fn carry_out<S, L: dolly_replay.stream.Live<S> + ?Discard, R: dolly_replay.stream.Ring>(
+    mut session: dolly_replay.stream.Session<S, L, R>, served: Served, message: Message,
+) -> Vec<u8> {
+    // Find the command.
+    let named = try message.command()
+    let command = match named {
+        .Ok(command) => command,
+        .Err(error) => return error_line(message, error.message()),
+    }
+
+    // Run it.
+    let handled = try session.handle(dolly_replay.stream.Request { command, seq: message.seq, epoch: message.epoch })
+    match handled {
+        .Ok(reply) => {
+            let info: Option<str> = if message.op == "open" { .Some(served.info.clone()) } else { .None }
+            reply_line(message, reply, info) ?? error_line(message, "ipc: the description of the replay is not JSON")
+        },
+        .Err(error) => error_line(message, error.message()),
+    }
+}
+
+/// failed_line returns the answer to a connection whose requests cannot be read.
+pub fn failed_line(error: RequestError) -> Answer { Answer { line: error_line(Message {}, error.message()), is_last: true } }

@@ -1,0 +1,321 @@
+namespace dolly_bridge
+
+/// PYTHON_RIG_EVENTS holds cases for poses: action, value, pose, host, steps and message of each event.
+priv const PYTHON_RIG_EVENTS: str = r##"[[["scene_sandbox_rig_control",1,[0,12.5],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[[
+"rig",["control","head_pitch","keyed"],[1,12.5]],["record",["scene","sandbox:rig:head_pitch:2"],[]],[
+"publish",[],[]]],""],["scene_sandbox_rig_control",1,[7,12.5],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,
+0],"changed":true},[["rig",["control","arm_r_swing","keyed"],[1,12.5]],["record",["scene",
+"sandbox:rig:arm_r_swing:2"],[]],["publish",[],[]]],""],["scene_sandbox_rig_control",1,[15,12.5],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",["control","spine_lean","keyed"],[1,12.5]],[
+"record",["scene","sandbox:rig:spine_lean:2"],[]],["publish",[],[]]],""],["scene_sandbox_rig_control",0,[0,5],
+{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true,
+"refuse":"Only a placed character can be posed"},[["rig",["control","head_pitch","keyed"],[0,5]]],
+"Only a placed character can be posed"],["scene_sandbox_rig_control",1,[0,0],{"items":0,"camera":[5,6,7,1,30,
+0],"looks":[0,0],"changed":true},[["rig",["control","head_pitch","keyed"],[1,0]],["record",["scene",
+"sandbox:rig:head_pitch:2"],[]],["publish",[],[]]],""],["scene_sandbox_rig_bone",1,[2147488308,1,2,3],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",["bone","keyed"],[1,2147488308,1,2,
+3]],["record",["scene","sandbox:rig:80001234:2"],[]],["publish",[],[]]],""],["scene_sandbox_rig_bone",2,[
+2147488308,1,2,3],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true,
+"refuse":"Only a placed character can be posed"},[["rig",["bone","keyed"],[2,2147488308,1,2,3]]],
+"Only a placed character can be posed"],["scene_sandbox_rig_reset",1,[2147488308],{"items":0,"camera":[5,6,7,
+1,30,0],"looks":[0,0],"changed":true},[["rig",["reset_bone","keyed"],[1,2147488308]],["record",["scene","-"],[
+]],["message",["Reset one bone of Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_rig_control",1,[0,9],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",["control","head_pitch","keyed"],[1,
+9]],["record",["scene","sandbox:rig:head_pitch:2"],[]],["publish",[],[]]],""],["scene_sandbox_rig_reset",1,[
+0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",["reset","keyed"],[1]],["record",[
+"scene","-"],[]],["message",["Reset the pose of Abrams."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_preset",1,[1],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",[
+"preset","idle"],[1]],["record",["scene","-"],[]],["message",["Abrams shows its pose."],[]],["publish",[],[
+]]],""],["scene_sandbox_rig_preset",1,[0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[[
+"rig",["preset","bind"],[1]],["record",["scene","-"],[]],["message",[
+"Abrams previews its bind pose; the pose is kept."],[]],["publish",[],[]]],""]],[["scene_sandbox_rig_reset",1,
+[0],{"items":25,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":false},[["rig",["reset","keyed"],[1]],[
+"record",["scene","-"],[]],["message",["Reset the pose of the character."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_preset",1,[1],{"items":25,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",[
+"preset","idle"],[1]],["record",["scene","-"],[]],["message",["the character shows its pose."],[]],["publish",
+[],[]]],""],["scene_sandbox_rig_preset",0,[1],{"items":25,"camera":[5,6,7,1,30,0],"looks":[0,0],
+"changed":true,"refuse":"Only a placed character can be posed"},[["rig",["preset","idle"],[0]]],
+"Only a placed character can be posed"]],[["scene_sandbox_rig_clip",1,[0,0,1,0,0],{"items":0,"camera":[5,6,7,
+1,30,0],"looks":[0,-1]},[],""],["scene_sandbox_rig_clip",1,[3592704190,1.5,1,3,0],{"items":0,"camera":[5,6,7,
+1,30,0],"looks":[0,1],"clip":"models/heroes/haze/clips/haze_run_fast.vnmclip_c","changed":true},[["rig",[
+"clip","models/heroes/haze/clips/haze_run_fast.vnmclip_c"],[1,0,1.5,1,1,1,0]],["record",["scene","-"],[]],[
+"message",["Abrams plays Haze Run Fast."],[]],["publish",[],[]]],""],["scene_sandbox_rig_clip",1,[3592704190,
+2,1.25,4,1],{"items":0,"camera":[5,6,7,1,30,0],"looks":[1,1],"changed":true},[["rig",["clip",
+"models/heroes/haze/clips/haze_run_fast.vnmclip_c"],[1,0,2,1.25,0,0,1]],["record",["scene",
+"sandbox:rig:clip:2"],[]],["publish",[],[]]],""],["scene_sandbox_rig_clip",1,[2466088194,0,1,1,1],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[1,2],"clip":"models/x/idle__loop.vnmclip_c","changed":true},[["rig",["clip",
+"models/x/idle__loop.vnmclip_c"],[1,0,0,1,1,0,0]],["record",["scene","sandbox:rig:clip:2"],[]],["message",[
+"Abrams plays Idle Loop."],[]],["publish",[],[]]],""],["scene_sandbox_rig_clip",1,[77,0,1,2,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[2,3],"clip":null,"changed":true},[["rig",["clip",""],[1,77,0,1,0,1,0]],[
+"record",["scene","-"],[]],["message",["Abrams plays the clip."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_clip",1,[77,0,1,2,1],{"items":0,"camera":[5,6,7,1,30,0],"looks":[3,3],"changed":false},[[
+"rig",["clip",""],[1,77,0,1,0,1,0]],["record",["scene","sandbox:rig:clip:2"],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_clip",1,[0,0,1,0,1],{"items":0,"camera":[5,6,7,1,30,0],"looks":[3,0],"changed":true},[[
+"rig",["stop_clip"],[1]],["record",["scene","-"],[]],["message",["Abrams stopped its clip."],[]],["publish",[
+],[]]],""],["scene_sandbox_rig_clip",0,[3592704190,1.5,1,3,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,
+1],"clip":"models/heroes/haze/clips/haze_run_fast.vnmclip_c","changed":true,
+"refuse":"Only a placed character can be posed"},[["rig",["clip",
+"models/heroes/haze/clips/haze_run_fast.vnmclip_c"],[0,0,1.5,1,1,1,0]]],
+"Only a placed character can be posed"]],[["scene_sandbox_rig_freeze",1,[5,0,2,2147488308,1,2,3],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],""],["scene_sandbox_rig_freeze",1,[5,1,2,2147488309,4,5,6],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",["freeze","keyed"],[1,2147488308,1,2,
+3,2147488309,4,5,6]],["record",["scene","-"],[]],["message",["Froze Abrams's clip frame into 2 bones."],[]],[
+"publish",[],[]]],""],["scene_sandbox_rig_freeze",1,[6,0,1,2147488308,1,2,3],{"items":0,"camera":[5,6,7,1,30,
+0],"looks":[0,0],"changed":true},[["rig",["freeze","keyed"],[1,2147488308,1,2,3]],["record",["scene","-"],[]],
+["message",["Froze Abrams's clip frame into 1 bone."],[]],["publish",[],[]]],""],["scene_sandbox_rig_freeze",
+1,[7,0,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",["freeze","keyed"],
+[1]],["record",["scene","-"],[]],["message",["Froze Abrams's clip frame into 0 bones."],[]],["publish",[],[
+]]],""],["scene_sandbox_rig_freeze",1,[7,0,0,1,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"The frozen pose is invalid"],["scene_sandbox_rig_freeze",1,[8,0,3,2147488308,1,2,3],{"items":0,"camera":[5,6,
+7,1,30,0],"looks":[0,-1]},[],""],["scene_sandbox_rig_freeze",1,[8,2,3,2147488308,1,2,3],{"items":0,"camera":[
+5,6,7,1,30,0],"looks":[0,-1]},[],"The frozen pose arrived out of order; freeze again"],[
+"scene_sandbox_rig_freeze",1,[8,1,3,2147488308,1,2,3],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"The frozen pose arrived out of order; freeze again"],["scene_sandbox_rig_freeze",1,[9,0,3,2147488308,1,2,3],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],""],["scene_sandbox_rig_freeze",1,[9,1,3,2147488308,7,7,
+7],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],""],["scene_sandbox_rig_freeze",1,[9,2,3,2147488310,
+1,2,3],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"The frozen pose arrived out of order; freeze again"]],[["scene_sandbox_rig_freeze",1,[5,0,2,2147488308,1,2,
+3],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],""],["scene_sandbox_rig_freeze",1,[6,1,2,2147488309,
+0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"The frozen pose arrived out of order; freeze again"],["scene_sandbox_rig_freeze",1,[5,1,2,2147488309,4,5,6],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"The frozen pose arrived out of order; freeze again"]],[[
+"scene_sandbox_rig_freeze",1,[5,0,2,2147488308,1,2,3],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+""],["scene_sandbox_rig_freeze",1,[5,1,3,2147488309,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},
+[],"The frozen pose arrived out of order; freeze again"],["scene_sandbox_rig_freeze",1,[5,1,2,2147488309,4,5,
+6],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"The frozen pose arrived out of order; freeze again"]],[["scene_sandbox_rig_freeze",1,[5,0,2,2147488308,1,2,
+3],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],""],["scene_sandbox_rig_freeze",0,[5,1,2,2147488309,
+0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"The frozen pose arrived out of order; freeze again"],["scene_sandbox_rig_freeze",1,[5,1,2,2147488309,4,5,6],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"The frozen pose arrived out of order; freeze again"]],[[
+"scene_sandbox_rig_freeze",1,[5,0,2,2147488308,1,2,3],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+""],["scene_sandbox_rig_freeze",1,[5,-1,2,2147488309,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,
+-1]},[],"The frozen pose arrived out of order; freeze again"],["scene_sandbox_rig_freeze",1,[5,1,2,2147488309,
+4,5,6],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"The frozen pose arrived out of order; freeze again"]],[["scene_sandbox_rig_freeze",1,[5,0,2,2147488308,1,2,
+3],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],""],["scene_sandbox_rig_freeze",1,[5,1,0,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"The frozen pose arrived out of order; freeze again"],[
+"scene_sandbox_rig_freeze",1,[5,1,2,2147488309,4,5,6],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"The frozen pose arrived out of order; freeze again"]],[["scene_sandbox_rig_freeze",1,[5,0,2,2147488308,1,2,
+3],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],""],["scene_sandbox_rig_freeze",1,[5,1,2,3,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"Choose a bone from the list"],[
+"scene_sandbox_rig_freeze",1,[5,1,2,2147488309,4,5,6],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],
+"changed":true},[["rig",["freeze","keyed"],[1,2147488308,1,2,3,2147488309,4,5,6]],["record",["scene","-"],[]],
+["message",["Froze Abrams's clip frame into 2 bones."],[]],["publish",[],[]]],""]],[[
+"scene_sandbox_rig_cloth",1,[1,0.45,0.65,0.55,0.5,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],
+"changed":false},[],""],["scene_sandbox_rig_cloth",1,[1,0.5,0.65,0.55,0.5,1],{"items":0,"camera":[5,6,7,1,30,
+0],"looks":[0,4],"changed":true},[["rig",["cloth","cloth"],[1,1,0,0,0.5,0.65,0.55,0.5]],["record",["scene",
+"sandbox:rig:cloth:2"],[]],["publish",[],[]]],""],["scene_sandbox_rig_cloth",1,[0,0.5,0.65,0.55,0.5,0],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[4,5],"changed":true},[["rig",["cloth","cloth"],[1,0,0,0,0.5,0.65,
+0.55,0.5]],["record",["scene","-"],[]],["message",["Cloth simulation off for Abrams."],[]],["publish",[],[]]],
+""],["scene_sandbox_rig_cloth",1,[3,0.5,0.65,0.55,0.5,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[5,6],
+"changed":true},[["rig",["cloth","cloth"],[1,1,1,0,0.5,0.65,0.55,0.5]],["record",["scene","-"],[]],["message",
+["Cloth simulation on for Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_rig_cloth",1,[7,0.5,0.65,0.55,
+0.5,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[6,7],"changed":true},[["rig",["cloth","cloth"],[1,1,1,1,
+0.5,0.65,0.55,0.5]],["record",["scene","-"],[]],["message",["Tail physics on for Abrams."],[]],["publish",[],[
+]]],""],["scene_sandbox_rig_cloth",1,[5,0.5,0.65,2,2,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[7,8],
+"changed":true},[["rig",["cloth","cloth"],[1,1,0,1,0.5,0.65,2,2]],["record",["scene","-"],[]],["message",[
+"Released the drape of Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_rig_cloth",1,[1,0.5,0.65,2,2,1],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[8,9],"changed":true},[["rig",["cloth","cloth"],[1,1,0,0,0.5,0.65,2,
+2]],["record",["scene","sandbox:rig:cloth:2"],[]],["message",["Tail physics off for Abrams."],[]],["publish",[
+],[]]],""],["scene_sandbox_rig_cloth",0,[0,0.5,0.65,0.55,0.5,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,
+5],"changed":true,"refuse":"Only a placed character can be posed"},[["rig",["cloth","cloth"],[0,0,0,0,0.5,
+0.65,0.55,0.5]]],"Only a placed character can be posed"]],[["scene_sandbox_rig_detail",1,[0,2155905152,
+2155905152,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":false},[],""],[
+"scene_sandbox_rig_detail",1,[0,2155912834,2155905152,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,
+10],"changed":true},[["rig",["details","keyed"],[1,0,2,30,0,0,0,0,0,0]],["record",["scene","-"],[]],[
+"publish",[],[]]],""],["scene_sandbox_rig_detail",1,[0,2155915394,2155905152,1,0,0,0],{"items":0,"camera":[5,
+6,7,1,30,0],"looks":[10,11],"changed":true},[["rig",["details","keyed"],[1,0,2,40,0,0,0,0,0,0]],["record",[
+"scene","sandbox:rig:detail:hands:2"],[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[0,2155905152,
+2155905152,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[11,0],"changed":true},[["rig",["details",
+"keyed"],[1,0,0,0,0,0,0,0,0,0]],["record",["scene","-"],[]],["message",["Reset the hands of Abrams."],[]],[
+"publish",[],[]]],""],["scene_sandbox_rig_detail",1,[1,2155912833,2155905152,0,0,0,0],{"items":0,"camera":[5,
+6,7,1,30,0],"looks":[0,12],"changed":true},[["rig",["details","keyed"],[1,1,1,30,0,0,0,0,0,0]],["record",[
+"scene","-"],[]],["message",["Abrams looks at the camera."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_detail",1,[1,2155913089,2155905152,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[12,
+13],"changed":true},[["rig",["details","keyed"],[1,1,1,31,0,0,0,0,0,0]],["record",["scene","-"],[]],[
+"publish",[],[]]],""],["scene_sandbox_rig_detail",1,[1,2155913088,2155905152,0,0,0,0],{"items":0,"camera":[5,
+6,7,1,30,0],"looks":[13,14],"changed":true},[["rig",["details","keyed"],[1,1,0,31,0,0,0,0,0,0]],["record",[
+"scene","-"],[]],["message",["Abrams stops looking at the camera."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_detail",1,[1,2155905152,2155905152,1,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[14,
+0],"changed":true},[["rig",["details","keyed"],[1,1,0,0,0,0,0,0,0,0]],["record",["scene",
+"sandbox:rig:detail:face:2"],[]],["message",["Reset the face of Abrams."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_detail",1,[1,2155906432,2155905152,2,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,
+15],"changed":true},[["rig",["details","keyed"],[1,1,0,5,0,0,0,0,0,0]],["record",["scene",
+"sandbox:rig:detail:face_reset:2"],[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[1,2155905152,
+2155905152,2,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[15,0],"changed":true},[["rig",["details",
+"keyed"],[1,1,0,0,0,0,0,0,0,0]],["record",["scene","sandbox:rig:detail:face_reset:2"],[]],["message",[
+"Reset the face of Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[2,2155905162,
+2155905152,1,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,16],"changed":true},[["rig",["details",
+"keyed"],[1,2,10,0,0,0,0,0,0,0]],["record",["scene","sandbox:rig:detail:extras:2"],[]],["publish",[],[]]],""],
+["scene_sandbox_rig_detail",1,[2,2155905152,2155905152,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[
+16,0],"changed":true},[["rig",["details","keyed"],[1,2,0,0,0,0,0,0,0,0]],["record",["scene","-"],[]],[
+"message",["Reset the extras of Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[3,
+2155917953,2155905152,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,17],"changed":true},[["rig",[
+"details","keyed"],[1,3,1,50,0,0,0,0,0,0]],["record",["scene","-"],[]],["message",[
+"Happy expression on Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[3,2155917960,
+2155905152,1,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[17,18],"changed":true},[["rig",["details",
+"keyed"],[1,3,8,50,0,0,0,0,0,0]],["record",["scene","sandbox:rig:detail:face_expr:2"],[]],["message",[
+"Wink expression on Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[3,2155917952,
+2155905152,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[18,19],"changed":true},[["rig",["details",
+"keyed"],[1,3,0,50,0,0,0,0,0,0]],["record",["scene","-"],[]],["message",["Cleared the expression of Abrams."],
+[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[3,2155905152,2155905152,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[19,0],"changed":true},[["rig",["details","keyed"],[1,3,0,0,0,0,0,0,0,0]],[
+"record",["scene","-"],[]],["message",["Reset the expression of Abrams."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_detail",1,[3,2155917954,2155905152,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,
+20],"changed":true},[["rig",["details","keyed"],[1,3,2,50,0,0,0,0,0,0]],["record",["scene","-"],[]],[
+"message",["Angry expression on Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[3,
+2155905152,2155905152,2,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[20,0],"changed":true},[["rig",[
+"details","keyed"],[1,3,0,0,0,0,0,0,0,0]],["record",["scene","sandbox:rig:detail:face_reset:2"],[]],[
+"message",["Reset the face of Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[7,
+2155905157,2155905152,1,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,21],"changed":true},[["rig",[
+"details","keyed"],[1,4,5,0,0,0,0,0,0,0]],["record",["scene","sandbox:rig:detail:face_lr:2"],[]],["publish",[
+],[]]],""],["scene_sandbox_rig_detail",1,[7,2155905152,2155905152,2,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],
+"looks":[21,0],"changed":true},[["rig",["details","keyed"],[1,4,0,0,0,0,0,0,0,0]],["record",["scene",
+"sandbox:rig:detail:face_reset:2"],[]],["message",["Reset the face of Abrams."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_detail",1,[0,2155905153,2155905152,2,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,
+-1]},[],"The hands, face, extras or expression settings are invalid"],["scene_sandbox_rig_detail",1,[2,
+2155905153,2155905152,2,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"The hands, face, extras or expression settings are invalid"],["scene_sandbox_rig_detail",1,[4,2155905153,
+2155905152,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"The look target is invalid"],[
+"scene_sandbox_rig_detail",0,[0,2155905154,2155905152,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,
+22],"changed":true,"refuse":"Only a placed character can be posed"},[["rig",["details","keyed"],[0,0,2,0,0,0,
+0,0,0,0]]],"Only a placed character can be posed"],["scene_sandbox_rig_detail",1,[1,2155905155,2155905152,0,0,
+0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1],
+"rigrefuse":"look_at must be a whole number between 0 and 1"},[],
+"look_at must be a whole number between 0 and 1"]],[["scene_sandbox_rig_detail",1,[5,1,2,3,4,5,6],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[0,23],"changed":true},[["rig",["root","keyed"],[1,1,2,3,4,5,6]],["record",[
+"scene","-"],[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[6,1,2,3,4,5,7],{"items":0,"camera":[5,
+6,7,1,30,0],"looks":[23,23],"changed":true},[["rig",["root","keyed"],[1,1,2,3,4,5,7]],["record",["scene",
+"sandbox:rig:root:2"],[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[6,1,2,3,4,5,7],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[23,23],"changed":false},[],""],["scene_sandbox_rig_detail",1,[6,0,0,0,0,0,0],
+{"items":0,"camera":[5,6,7,1,30,0],"looks":[23,0],"changed":true},[["rig",["root","keyed"],[1,0,0,0,0,0,0]],[
+"record",["scene","sandbox:rig:root:2"],[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[5,1,0,0,0,0,
+0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,23],"changed":true},[["rig",["root","keyed"],[1,1,0,0,0,0,
+0]],["record",["scene","-"],[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[5,0,0,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[23,0],"changed":true},[["rig",["root","keyed"],[1,0,0,0,0,0,0]],[
+"record",["scene","-"],[]],["message",["Reset the Root of Abrams."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_detail",0,[5,0,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"Only a character has a Root"],["scene_sandbox_rig_detail",1,[5,2048.5,0,0,0,0,0],{"items":0,"camera":[5,6,7,
+1,30,0],"looks":[0,-1]},[],"The Root is out of range"],["scene_sandbox_rig_detail",1,[5,0,0,0,0,0,-180.5],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"The Root is out of range"]],[[
+"scene_sandbox_rig_detail",1,[4,0,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],
+"changed":false},[["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[4,1,1,0,0,0,0],{"items":0,"camera":[5,
+6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",["look"],[1,1]],["record",["scene","-"],[]],["message",[
+"Abrams looks at Crate."],[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[4,1,9,0,0,1,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",["look"],[1,9]],["record",["scene",
+"sandbox:rig:look_target:2"],[]],["message",["Abrams looks at Cane."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_detail",1,[4,1,2,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"Choose another placed object to look at"],["scene_sandbox_rig_detail",1,[4,1,55,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"Choose another placed object to look at"],[
+"scene_sandbox_rig_detail",1,[4,2,1.23456,2,3,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],
+"changed":true},[["rig",["look"],[1,1.2346,2,3]],["record",["scene","-"],[]],["message",[
+"Abrams looks at a world point."],[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[4,2,1,2,3,1,0],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",["look"],[1,1,2,3]],["record",[
+"scene","sandbox:rig:look_target:2"],[]],["publish",[],[]]],""],["scene_sandbox_rig_detail",1,[4,0,0,0,0,0,0],
+{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",["look"],[1]],["record",["scene",
+"-"],[]],["message",["Abrams looks at the viewport camera."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_detail",1,[4,0,1,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"The camera look target carries no values"],["scene_sandbox_rig_detail",1,[4,1,0,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"The look target object is invalid"],["scene_sandbox_rig_detail",1,
+[4,3,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"The look target is invalid"],[
+"scene_sandbox_rig_detail",1,[4,2,1,2,3,2,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"The look target is invalid"],["scene_sandbox_rig_detail",1,[4,2,1,2,3,0,1],{"items":0,"camera":[5,6,7,1,30,
+0],"looks":[0,-1]},[],"The look target is invalid"],["scene_sandbox_rig_detail",1,[4,2,2000000,2,3,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1],
+"rigrefuse":"Look target point is outside the reviewed range"},[],
+"Look target point is outside the reviewed range"],["scene_sandbox_rig_detail",0,[4,1,2,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true,"refuse":"Only a placed character can be posed"},[["rig",
+["look"],[0,2]]],"Only a placed character can be posed"]],[["scene_sandbox_rig_detail",1,[4,1,1,0,0,0,0],{
+"items":25,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",["look"],[1,1]],["record",["scene",
+"-"],[]],["message",["the character looks at the placed object."],[]],["publish",[],[]]],""]],[[
+"scene_sandbox_rig_ik",1,[0,1,2,3,10,1,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,24],"changed":true},[[
+"rig",["limb","arm_l","keyed"],[1,10,1,2,3]],["record",["scene","-"],[]],["message",[
+"L Arm IK on for Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_rig_ik",1,[0,1,2,3,10,1,1],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[24,24],"changed":false},[],""],["scene_sandbox_rig_ik",1,[1,1,2,3,10,1,5],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[24,25],"changed":true},[["rig",["limb","arm_r","keyed"],[1,10,1,2,
+3]],["record",["scene","sandbox:rig:ik:batch:5:2"],[]],["message",["R Arm IK on for Abrams."],[]],["publish",[
+],[]]],""],["scene_sandbox_rig_ik",1,[2,1,2,3,10,1,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[25,26],
+"changed":true},[["rig",["limb","leg_l","keyed"],[1,10,1,2,3]],["record",["scene","-"],[]],["message",[
+"L Leg IK on for Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_rig_ik",1,[3,1,2,3,10,1,1],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[26,27],"changed":true},[["rig",["limb","leg_r","keyed"],[1,10,1,2,3]],[
+"record",["scene","sandbox:rig:ik:2"],[]],["message",["R Leg IK on for Abrams."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_ik",1,[0,0,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[27,28],"changed":true},[[
+"rig",["limb","arm_l","keyed"],[1,0]],["record",["scene","-"],[]],["message",["L Arm IK off for Abrams."],[]],
+["publish",[],[]]],""],["scene_sandbox_rig_ik",1,[0,0,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[
+28,28],"changed":false},[],""],["scene_sandbox_rig_ik",1,[4,-12,0,0,0,0,1],{"items":0,"camera":[5,6,7,1,30,0],
+"looks":[28,28],"changed":true},[["rig",["pelvis","keyed"],[1,-12]],["record",["scene","sandbox:rig:ik:2"],[
+]],["publish",[],[]]],""],["scene_sandbox_rig_ik",1,[7,1,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],
+"looks":[28,28],"changed":true},[["rig",["stretch","keyed"],[1,1]],["record",["scene","-"],[]],["message",[
+"Legs stretch for Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_rig_ik",1,[7,0,0,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[28,28],"changed":true},[["rig",["stretch","keyed"],[1,0]],["record",["scene",
+"-"],[]],["message",["Legs lock to their limit for Abrams."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_ik",1,[6,2147488308,1,2,3,0,9],{"items":0,"camera":[5,6,7,1,30,0],"looks":[28,28],
+"changed":true},[["rig",["bone","keyed"],[1,2147488308,1,2,3]],["record",["scene","sandbox:rig:ik:batch:9:2"],
+[]],["publish",[],[]]],""],["scene_sandbox_rig_ik",1,[5,0,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],
+"looks":[28,0],"changed":true},[["rig",["reset_limbs","keyed"],[1]],["record",["scene","-"],[]],["message",[
+"Reset the limb IK of Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_rig_ik",1,[5,0,0,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":false},[],""],["scene_sandbox_rig_ik",1,[0,4097,0,0,
+0,1,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"The limb IK settings are invalid"],[
+"scene_sandbox_rig_ik",1,[0,0,0,0,121,1,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"The limb IK settings are invalid"],["scene_sandbox_rig_ik",1,[0,0,0,0,0,2,0],{"items":0,"camera":[5,6,7,1,30,
+0],"looks":[0,-1]},[],"The limb IK settings are invalid"],["scene_sandbox_rig_ik",1,[4,41,0,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"The pelvis height is invalid"],["scene_sandbox_rig_ik",
+1,[4,1,1,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"The pelvis height is invalid"],[
+"scene_sandbox_rig_ik",1,[5,1,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"The limb IK reset is invalid"],["scene_sandbox_rig_ik",1,[6,2147488308,1,2,3,1,0],{"items":0,"camera":[5,6,7,
+1,30,0],"looks":[0,-1]},[],"The baked bone is invalid"],["scene_sandbox_rig_ik",1,[6,5,1,2,3,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"Choose a bone from the list"],["scene_sandbox_rig_ik",1,[7,2,0,0,
+0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"The leg stretch setting is invalid"],[
+"scene_sandbox_rig_ik",1,[7,1,1,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"The leg stretch setting is invalid"],["scene_sandbox_rig_ik",0,[0,1,2,3,10,1,0],{"items":0,"camera":[5,6,7,1,
+30,0],"looks":[0,24],"changed":true,"refuse":"Only a placed character can be posed"},[["rig",["limb","arm_l",
+"keyed"],[0,10,1,2,3]]],"Only a placed character can be posed"]],[["scene_sandbox_rig_mesh_groups",1,[1,0,0,0,
+0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],""],["scene_sandbox_rig_mesh_groups",1,[0,5,1,0,
+0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",["meshes"],[1,5,1]],["record",
+["scene","-"],[]],["publish",[],[]]],""],["scene_sandbox_rig_mesh_groups",1,[0,5,1,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],""],["scene_sandbox_rig_mesh_groups",1,[0,0,0,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",["meshes"],[1,0,0]],["record",["scene","-"],[]],
+["publish",[],[]]],""],["scene_sandbox_rig_mesh_groups",1,[1,0,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],
+"looks":[0,0],"changed":true},[["rig",["meshes"],[1]],["record",["scene","-"],[]],["message",[
+"Reset the bodygroups of Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_rig_mesh_groups",0,[0,5,1,0,0,0,
+0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true,
+"refuse":"Only a placed character can be posed"},[["rig",["meshes"],[0,5,1]]],
+"Only a placed character can be posed"],["scene_sandbox_rig_mesh_groups",1,[1,0,1,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"The bodygroup settings are invalid"],[
+"scene_sandbox_rig_mesh_groups",1,[0,0.5,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"The bodygroup settings are invalid"],["scene_sandbox_rig_mesh_groups",1,[0,1,4294967296,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"The bodygroup settings are invalid"]],[[
+"scene_sandbox_rig_mirror",1,[0,0,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],
+"changed":false},[],""],["scene_sandbox_rig_control",1,[4,20],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,
+0],"changed":true},[["rig",["control","arm_l_raise","keyed"],[1,20]],["record",["scene",
+"sandbox:rig:arm_l_raise:2"],[]],["publish",[],[]]],""],["scene_sandbox_rig_mirror",1,[0,0,0,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"looks":[0,0],"changed":true},[["rig",["mirror","keyed"],[1]],["record",[
+"scene","-"],[]],["message",["Mirrored the pose of Abrams."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_mirror",0,[0,0,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],
+"Only a placed character can be posed"]],[["scene_sandbox_rig_pose_lib",1,[1,0,0,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[0,-1]},[["message",["Pose Abrams first before saving to the library."],[]],[
+"publish",[],[]]],""],["scene_sandbox_rig_pose_lib",1,[0,0,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],
+"looks":[0,29],"library":"Heroic Stance"},[["rig",["library","keyed"],[1,0]],["record",["scene","-"],[]],[
+"message",["Applied 'Heroic Stance' to Abrams."],[]],["publish",[],[]]],""],["scene_sandbox_rig_pose_lib",1,[
+1,0,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[29,-1],"library":"Abrams Pose 1"},[["save_pose",[
+"Abrams Pose"],[1]],["message",["Saved 'Abrams Pose 1' to Pose Library."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_pose_lib",1,[1,0,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[29,-1],
+"library":"Abrams Pose 2"},[["save_pose",["Abrams Pose"],[1]],["message",[
+"Saved 'Abrams Pose 2' to Pose Library."],[]],["publish",[],[]]],""],["scene_sandbox_rig_pose_lib",1,[2,100,0,
+0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[29,-1],"library":"Abrams Pose 1"},[["remove_pose",[],[
+100]],["message",["Removed 'Abrams Pose 1' from Pose Library."],[]],["publish",[],[]]],""],[
+"scene_sandbox_rig_pose_lib",1,[2,100,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[29,-1],
+"librefuse":"That pose is no longer in the Pose Library"},[["remove_pose",[],[100]]],
+"That pose is no longer in the Pose Library"],["scene_sandbox_rig_pose_lib",1,[2,1,0,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[29,-1],"librefuse":"Built-in poses cannot be removed"},[["remove_pose",[],[
+1]]],"Built-in poses cannot be removed"],["scene_sandbox_rig_pose_lib",1,[0,999,0,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[29,-1],"librefuse":"That pose is no longer in the Pose Library"},[],
+"That pose is no longer in the Pose Library"],["scene_sandbox_rig_pose_lib",0,[0,0,0,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[0,-1]},[],"Only a placed character can be posed"],[
+"scene_sandbox_rig_pose_lib",1,[1,3,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"looks":[29,-1]},[],
+"The Pose Library request is invalid"],["scene_sandbox_rig_pose_lib",1,[0,65536,0,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"looks":[29,-1]},[],"The Pose Library request is invalid"]]]"##
+
+/// RIG_COUNT is the number of events for poses.
+priv const RIG_COUNT: u64 = 158

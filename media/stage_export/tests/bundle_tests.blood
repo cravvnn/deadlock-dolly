@@ -1,0 +1,54 @@
+namespace dolly_media.stage_export.tests
+
+test "safe_filename, infer_match_id, and compute_tick_span match Python parity" {
+    assert dolly_media.stage_export.shot_pack.safe_filename("my:bad*name?.wav", "audio", ".wav") == "my_bad_name_.wav"
+    assert dolly_media.stage_export.shot_pack.safe_filename("CON.wav", "audio", ".wav") == "audio_CON.wav"
+    assert dolly_media.stage_export.shot_pack.safe_filename("../a..b.cube", "lut", ".cube") == "a_b.cube"
+    assert dolly_media.stage_export.shot_pack.safe_filename("   .json", "prefab", ".json") == "prefab.json"
+
+    assert dolly_media.stage_export.shot_pack.infer_match_id("match_12345678.dem") == .Some("12345678")
+    assert dolly_media.stage_export.shot_pack.infer_match_id("replay_42.dem") == .None
+    assert dolly_media.stage_export.shot_pack.infer_match_id("2026_9876543210_mid.dem") == .Some("9876543210")
+    assert dolly_media.stage_export.shot_pack.infer_match_id("") == .None
+
+    let span = dolly_media.stage_export.shot_pack.compute_tick_span(100, 64.0, 2.5, 4.0)
+    assert span.start_tick == 100 && span.end_tick == 356 && span.duration_s == 4.0
+}
+
+test "validate_member_name and is_game_asset_path enforce strict allowlist" {
+    assert (try dolly_media.stage_export.shot_pack.validate_member_name("shot.json")) is .Ok(_)
+    assert (try dolly_media.stage_export.shot_pack.validate_member_name("manifest.json")) is .Ok(_)
+    assert (try dolly_media.stage_export.shot_pack.validate_member_name("SHA256SUMS")) is .Ok(_)
+    assert (try dolly_media.stage_export.shot_pack.validate_member_name("assets/luts/warm.cube")) is .Ok(_)
+    assert (try dolly_media.stage_export.shot_pack.validate_member_name("assets/poses/poses.json")) is .Ok(_)
+    assert (try dolly_media.stage_export.shot_pack.validate_member_name("assets/audio/voice.wav")) is .Ok(_)
+    assert (try dolly_media.stage_export.shot_pack.validate_member_name("assets/sky/dusk.hdr")) is .Ok(_)
+
+    assert (try dolly_media.stage_export.shot_pack.validate_member_name("../shot.json")) is .Err(_)
+    assert (try dolly_media.stage_export.shot_pack.validate_member_name("assets/poses/other.json")) is .Err(_)
+    assert (try dolly_media.stage_export.shot_pack.validate_member_name("assets/audio/cheat.exe")) is .Err(_)
+    assert (try dolly_media.stage_export.shot_pack.validate_member_name("assets/audio/CON.wav")) is .Err(_)
+    assert (try dolly_media.stage_export.shot_pack.validate_member_name("C:/windows/shot.json")) is .Err(_)
+    assert (try dolly_media.stage_export.shot_pack.validate_member_name("random.txt")) is .Err(_)
+
+    assert dolly_media.stage_export.shot_pack.is_game_asset_path("/steamapps/common/Deadlock/game/citadel/x.wav")
+    assert dolly_media.stage_export.shot_pack.is_game_asset_path("models/heroes/atlas.vmdl_c")
+    assert !dolly_media.stage_export.shot_pack.is_game_asset_path("/users/artist/luts/film.cube")
+}
+
+test "parse_sha256sums and parse_json_strict reject malformed, duplicate, and self-listed entries" {
+    let members = [
+        dolly_media.stage_export.shot_pack.BundleMember { name: "shot.json", data: dolly_media.stage_export.shot_pack.str_bytes("{}") },
+        dolly_media.stage_export.shot_pack.BundleMember { name: "manifest.json", data: dolly_media.stage_export.shot_pack.str_bytes("{}") },
+    ]
+    let sums = dolly_media.stage_export.shot_pack.format_sha256sums(members)
+    let parsed = dolly_media.stage_export.shot_pack.parse_sha256sums(sums)?
+    assert parsed.len() == 2 && parsed[0].0 == "manifest.json" && parsed[1].0 == "shot.json"
+
+    let digest = dolly_media.stage_export.shot_pack.sha256_hex(dolly_media.stage_export.shot_pack.str_bytes("x"))
+    let self_list = dolly_media.stage_export.shot_pack.str_bytes("$digest  SHA256SUMS\n")
+    assert (try dolly_media.stage_export.shot_pack.parse_sha256sums(self_list)) is .Err(_)
+
+    let dup_json = dolly_media.stage_export.shot_pack.str_bytes("{\"a\":1,\"a\":2}")
+    assert (try dolly_media.stage_export.shot_pack.parse_json_strict(dup_json, "test")) is .Err(_)
+}

@@ -1,0 +1,32 @@
+namespace dolly_core
+
+test "format version 30 enforces 40 MiB sidecar cap and dead eyes options" {
+    assert AOV_PROFILE_FORMAT_VERSION == 29
+    assert CINEMA_CRAFT_FORMAT_VERSION == 30
+    assert LATEST_FORMAT_VERSION == 30
+    assert MAX_SHOT_SIDECAR_BYTES == 40 * 1024 * 1024
+
+    // Sidecar read budget accepts 12 MiB and exact 40 MiB, rejects 0 and 40 MiB + 1.
+    validate_shot_sidecar_size(12 * 1024 * 1024)?
+    validate_shot_sidecar_size(MAX_SHOT_SIDECAR_BYTES)?
+    assert (try validate_shot_sidecar_size(0)).is_err()
+    assert (try validate_shot_sidecar_size(MAX_SHOT_SIDECAR_BYTES + 1)).is_err()
+
+    // Orientation and dead eyes validators match upstream v30 enums.
+    for mode in ["legacy", "rigid", "free"] { validate_attach_orientation_mode(mode)? }
+    assert (try validate_attach_orientation_mode("locked")).is_err()
+    for mode in ["off", "hold", "ragdoll"] { validate_dead_eyes_mode(mode)? }
+    assert (try validate_dead_eyes_mode("freeze")).is_err()
+    for mode in ["hold", "reacquire"] { validate_dead_eyes_on_respawn(mode)? }
+    assert (try validate_dead_eyes_on_respawn("reset")).is_err()
+}
+
+test "cinema craft flags select format version 30 only when needed" {
+    assert format_version_for_cinema_craft(CinemaCraftFlags {}) == 29
+    assert format_version_for_cinema_craft(CinemaCraftFlags { hud_presets_used: true }) == 30
+    assert format_version_for_cinema_craft(CinemaCraftFlags { optical_dof_used: true }) == 30
+    assert format_version_for_cinema_craft(CinemaCraftFlags { post_fx_optics_used: true }) == 30
+    assert format_version_for_cinema_craft(CinemaCraftFlags { aov_cinema_craft_used: true }) == 30
+    assert format_version_for_cinema_craft(CinemaCraftFlags { attach_free_or_dead_eyes: true }) == 30
+    assert !attach_allows_dead_eyes_fields(29) && attach_allows_dead_eyes_fields(30)
+}

@@ -1,0 +1,137 @@
+namespace dolly_anim.cinema
+
+/// FIELDS lists the members a saved cinematography object may have.
+priv const FIELDS: [str; 13] = [
+    "look_at_uid", "look_at_anchor", "look_at_weight", "look_at_offset", "focus_uid", "focus_anchor", "focus_offset", "focus_smoothing",
+    "shake_preset", "shake_intensity", "shake_speed", "shake_seed", "shake_keys",
+]
+
+/// to_json returns the saved form and fails when a setting is out of range. Shake keys are left out when there are none.
+pub fn CinemaSettings.to_json(settings: CinemaSettings) -> std.json.Value fails { CinemaError } {
+    // Write the targets.
+    settings.validate()?
+    let out = std.json.object()
+    let offset = settings.look_at_offset
+    out.push("look_at_uid", std.json.Value.from_u64(settings.look_at_uid.to_u64()))
+    out.push("look_at_anchor", dolly_anim.text_value(settings.look_at_anchor.name()))
+    out.push("look_at_weight", std.json.Value.from_f64(settings.look_at_weight))
+    out.push("look_at_offset", dolly_anim.number_list([offset.x, offset.y, offset.z]))
+
+    // Write the focus.
+    out.push("focus_uid", std.json.Value.from_u64(settings.focus_uid.to_u64()))
+    out.push("focus_anchor", dolly_anim.text_value(settings.focus_anchor.name()))
+    out.push("focus_offset", std.json.Value.from_f64(settings.focus_offset))
+    out.push("focus_smoothing", std.json.Value.from_f64(settings.focus_smoothing))
+
+    // Write the shake.
+    out.push("shake_preset", dolly_anim.text_value(settings.shake_preset.name()))
+    out.push("shake_intensity", std.json.Value.from_f64(settings.shake_intensity))
+    out.push("shake_speed", std.json.Value.from_f64(settings.shake_speed))
+    out.push("shake_seed", std.json.Value.from_u64(settings.shake_seed.to_u64()))
+    if settings.shake_keys.len() > 0 {
+        let keys: buf<std.json.Value> = std.buf.new()
+        for key in settings.shake_keys { keys.push(dolly_anim.number_list([key.time, key.intensity, key.speed])) }
+        out.push("shake_keys", std.json.Value.List { items: move keys })
+    }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// from_json reads the saved form. Missing members take the defaults, and unknown members are refused.
+pub fn CinemaSettings.from_json(value: std.json.Value) -> CinemaSettings fails { CinemaError } {
+    // Check the shape first.
+    if !value.is_object() { fail invalid("Cinematography settings must be an object") }
+    if dolly_anim.first_unknown(value, FIELDS) is .Some(name) { fail invalid("Unknown cinematography setting: $name") }
+    let offset = read_offset(value)?
+    let keys = read_keys(value)?
+
+    // Read each member, taking the defaults from an untouched shot.
+    let settings = CinemaSettings {
+        look_at_uid: read_whole(value, "look_at_uid", "Look-At target", 0, 0, 0xFFFFFFFF)?,
+        look_at_anchor: read_anchor(value, "look_at_anchor", "Choose a Look-At anchor")?,
+        look_at_weight: read_number(value, "look_at_weight", "Look-At blend", 1.0, WEIGHT)?,
+        look_at_offset: checked_offset(offset)?,
+        focus_uid: read_whole(value, "focus_uid", "Focus target", 0, 0, 0xFFFFFFFF)?,
+        focus_anchor: read_anchor(value, "focus_anchor", "Choose a focus anchor")?,
+        focus_offset: read_number(value, "focus_offset", "Focus offset", 0.0, FOCUS_OFFSET)?,
+        focus_smoothing: read_number(value, "focus_smoothing", "Focus pull smoothing", 0.0, SMOOTHING)?,
+        shake_preset: read_preset(value)?,
+        shake_intensity: read_number(value, "shake_intensity", "Shake intensity", 1.0, INTENSITY)?,
+        shake_speed: read_number(value, "shake_speed", "Shake speed", 1.0, SPEED)?,
+        shake_seed: read_whole(value, "shake_seed", "Shake seed", 1, SEED_MIN, SEED_MAX)?,
+        shake_keys: move keys,
+    }
+    settings.validate()?
+    settings
+}
+
+/// loose_number returns a number, or NaN for any other value, which every range check then refuses.
+priv fn loose_number(value: std.json.Value) -> f64 { dolly_anim.number_of(value) ?? std.f64.NAN }
+
+/// read_number returns a member's number, or `fallback` when it is missing.
+priv fn read_number(value: std.json.Value, key: str, name: str, fallback: f64, range: dolly_anim.Range) -> f64 fails { CinemaError } {
+    let .Some(member) = value.get_view(key) else { return fallback }
+    let number = loose_number(member)
+    check_number(number, name, range)?
+    number
+}
+
+/// read_whole returns a member's whole number, or `fallback` when it is missing. A number with a fraction or exponent is refused.
+priv fn read_whole(value: std.json.Value, key: str, name: str, fallback: u32, low: u32, high: u32) -> u32 fails { CinemaError } {
+    let .Some(member) = value.get_view(key) else { return fallback }
+    let number = member.as_i64() ?? -1
+    if number < low.to_i64() || number > high.to_i64() { fail invalid("$name must be a whole number between $low and $high") }
+    number.to_u32()
+}
+
+/// read_anchor returns a member's anchor, or the head when it is missing.
+priv fn read_anchor(value: std.json.Value, key: str, refusal: str) -> Anchor fails { CinemaError } {
+    let .Some(member) = value.get_view(key) else { return .Head }
+    let .Some(anchor) = Anchor.from_name(member.as_str() ?? "") else { fail invalid(refusal) }
+    anchor
+}
+
+/// read_preset returns the shake preset, or off when it is missing.
+priv fn read_preset(value: std.json.Value) -> ShakePreset fails { CinemaError } {
+    let .Some(member) = value.get_view("shake_preset") else { return .Off }
+    let .Some(preset) = ShakePreset.from_name(member.as_str() ?? "") else { fail invalid("Choose a camera shake preset") }
+    preset
+}
+
+/// read_offset returns the Look-At offset before its range check, or zero when it is missing.
+priv fn read_offset(value: std.json.Value) -> Vec3 fails { CinemaError } {
+    let .Some(member) = value.get_view("look_at_offset") else { return Vec3 {} }
+    if !dolly_anim.is_triple(member) { fail invalid("Look-At offset must be three numbers") }
+    let at: Vec<f64> = list_numbers(member)
+    Vec3 { x: at[0], y: at[1], z: at[2] }
+}
+
+/// checked_offset returns a Look-At offset whose components are all in range.
+priv fn checked_offset(offset: Vec3) -> Vec3 fails { CinemaError } {
+    check_number(offset.x, "Look-At offset", LOOK_OFFSET)?
+    check_number(offset.y, "Look-At offset", LOOK_OFFSET)?
+    check_number(offset.z, "Look-At offset", LOOK_OFFSET)?
+    offset
+}
+
+/// list_numbers returns a list's numbers, with NaN for its other elements.
+priv fn list_numbers(value: std.json.Value) -> Vec<f64> {
+    let .List { items } = value else { return [] }
+    [loose_number(items[at]) for at in 0..value.len()]
+}
+
+/// read_keys returns the shake keys before their range check. A key without a speed moves at normal speed.
+priv fn read_keys(value: std.json.Value) -> Vec<ShakeKey> fails { CinemaError } {
+    // Refuse anything but a short list.
+    let .Some(member) = value.get_view("shake_keys") else { return [] }
+    let .List { items } = member else { fail invalid("Shake keys must be a list of at most $MAX_SHAKE_KEYS entries") }
+    if member.len() > MAX_SHAKE_KEYS { fail invalid("Shake keys must be a list of at most $MAX_SHAKE_KEYS entries") }
+
+    // Read each key as two or three numbers.
+    let keys: Vec<ShakeKey> = []
+    for index in 0..member.len() {
+        let at = list_numbers(items[index])
+        if at.len() < 2 || at.len() > 3 { fail invalid("Each shake key must be [time, intensity, speed]") }
+        keys.push(ShakeKey { time: at[0], intensity: at[1], speed: if at.len() == 3 { at[2] } else { 1.0 } })
+    }
+    keys
+}

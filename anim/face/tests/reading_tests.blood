@@ -1,0 +1,178 @@
+namespace dolly_anim.face
+
+/// Scene is a reading with what the reference makes of it.
+priv struct Scene {
+    /// settings says how the reading moves the character.
+    settings: CaptureSettings,
+    /// has_eyeballs reports whether the reading holds the angles of the eyeballs.
+    has_eyeballs: bool,
+    /// values holds the value of each channel in order.
+    values: [f64; 64],
+    /// head is the expected angle of the head.
+    head: HeadPose,
+    /// lean is the expected angle of the spine.
+    lean: Option<Lean>,
+    /// root is the expected position of the skeleton.
+    root: Option<dolly_anim.cinema.Vec3>,
+    /// eyes is the expected direction of the eyes.
+    eyes: Eyes,
+    /// morphs holds the expected face details in the order of MORPHS.
+    morphs: [i32; 18],
+    /// facs holds the expected left and right value of each facial controller.
+    facs: [f64; 48],
+}
+
+/// SCENES holds random readings, computed by the Python editor.
+priv const SCENES: [Scene; 4] = [
+    Scene {
+        settings: CaptureSettings {
+            gain: 1.0, head_gain: 1.0, eye_gain: 1.0, travel_gain: 1.0, deadzone: 0.02, travel: Travel.Lean,
+        },
+        has_eyeballs: true,
+        values: [
+            0.62, 0.84, 0.65, 0.26, 0.54, 0.73, 0.92, 0.02, 0.13, 0.21, 0.87, 0.54, 0.18, 0.27, 0.02, 0.26,
+            0.6, 0.25, 0.06, 0.7, 0.11, 0.24, 0.25, 0.05, 0.07, 0.11, 0.03, 0.86, 0.15, 0.92, 0.31, 0.19,
+            1.0, 0.18, 0.22, 0.14, 0.15, 0.8, 0.13, 0.63, 0.17, 0.09, 0.92, 0.14, 0.1, 0.29, 0.11, 0.15,
+            0.15, 0.24, 0.2, 0.21, 20.1, -14.1, 28.9, 13.0, 27.4, -9.6, -19.3, 21.1, -1.5, 7.7, -4.9, -6.3,
+        ],
+        head: HeadPose { yaw: 20.1, pitch: -14.1, roll: .Some(28.9) },
+        lean: .Some(Lean { bend: -6.68, side: 9.49 }),
+        root: .None,
+        eyes: Eyes { yaw: -3, pitch: 24 },
+        morphs: [31, -1, -30, 23, -14, 22, -2, -6, 35, 19, 31, -5, 35, -5, 13, 13, 26, 29],
+        facs: [
+            0.30000000000000004, 0.25, 0.62, 0.02, 0.92, 0.27, 0.14, 0.14,
+            0.1, 0.29, 0.09, 0.92, 0.0675, 0.6900000000000001, 0.73, 0.18,
+            0.15, 0.15, 0.05, 0.07, 0.11, 0.03, 0.92, 0.31,
+            0.18, 0.18, 0.63, 0.17, 0.24, 0.2, 0.156, 0.13,
+            0.11, 0.11, 0.14, 0.15, 0.19, 0.19, 0.7, 0.7,
+            0.595, 0.595, 0.8, 0.13, 0.24475, 0.24475, -0.05600000000000001, -0.05600000000000001,
+        ],
+    },
+    Scene {
+        settings: CaptureSettings {
+            gain: 2.0, head_gain: 1.5, eye_gain: 0.5, travel_gain: 2.0, deadzone: 0.1, travel: Travel.Both,
+        },
+        has_eyeballs: true,
+        values: [
+            0.15, 0.19, 0.25, 0.98, 0.05, 0.94, 0.72, 0.28, 0.17, 0.72, 0.59, 0.22, 0.99, 0.04, 0.97, 0.42,
+            0.07, 0.12, 0.26, 0.16, 0.16, 0.09, 0.13, 0.05, 0.56, 0.61, 0.38, 0.26, 0.29, 0.29, 0.38, 0.08,
+            0.12, 0.09, 0.01, 0.25, 0.0, 0.24, 0.25, 0.09, 0.61, 0.04, 0.1, 0.01, 0.36, 0.08, 0.69, 0.23,
+            0.21, 0.25, 0.39, 0.9, -11.8, -29.8, 16.7, 4.9, 8.9, -1.7, -11.3, -20.1, 11.7, 10.9, 13.2, 1.1,
+        ],
+        head: HeadPose { yaw: -17.7, pitch: -44.7, roll: .Some(25.05) },
+        lean: .Some(Lean { bend: -4.55, side: 17.75 }),
+        root: .Some(dolly_anim.cinema.Vec3 { x: 0.331, y: -4.961, z: 6.047 }),
+        eyes: Eyes { yaw: -2, pitch: -3 },
+        morphs: [26, -37, 29, 4, 100, 64, -39, -29, -71, 100, -14, -77, 29, -74, 29, 24, 40, 32],
+        facs: [
+            0.57, -0.24000000000000002, 0.15, 0.28, 0.72, 0.04, 0.01, 0.01,
+            0.36, 0.08, 0.04, 0.1, 0.03, 0.07500000000000001, 0.94, 0.99,
+            0.23, 0.21, 0.05, 0.56, 0.61, 0.38, 0.29, 0.38,
+            0.09, 0.09, 0.09, 0.61, 0.25, 0.39, 0.1625, 0.2535,
+            0.16, 0.16, 0.25, 0.0, 0.08, 0.08, 0.16, 0.16,
+            0.136, 0.136, 0.24, 0.25, 0.10908, 0.10908, 0.938, 0.938,
+        ],
+    },
+    Scene {
+        settings: CaptureSettings {
+            gain: 0.6, head_gain: 0.8, eye_gain: 2.0, travel_gain: 1.5, deadzone: 0.0, travel: Travel.Root,
+        },
+        has_eyeballs: true,
+        values: [
+            0.43, 0.07, 0.79, 0.33, 1.0, 0.12, 0.04, 0.71, 0.61, 0.07, 0.22, 0.17, 0.04, 0.21, 0.28, 0.04,
+            0.19, 0.91, 0.17, 0.83, 0.26, 0.74, 0.66, 0.04, 0.26, 0.96, 0.54, 0.94, 0.03, 0.04, 0.07, 0.21,
+            0.22, 0.24, 0.96, 0.59, 0.4, 0.06, 0.14, 0.14, 0.32, 0.05, 0.26, 0.08, 0.82, 0.27, 0.92, 0.2,
+            0.05, 0.29, 0.03, 0.19, 10.8, -18.9, -8.3, -26.0, 29.6, -1.9, 16.6, -19.5, -17.5, -12.8, 3.0, 6.3,
+        ],
+        head: HeadPose { yaw: 8.64, pitch: -15.12, roll: .Some(-6.64) },
+        lean: .None,
+        root: .Some(dolly_anim.cinema.Vec3 { x: 3.484, y: 7.323, z: 1.535 }),
+        eyes: Eyes { yaw: -9, pitch: 10 },
+        morphs: [34, -36, 23, 51, -3, 17, 39, -28, 9, 11, -8, -19, 23, 7, 12, 3, -16, -8],
+        facs: [
+            -0.39, -0.5, 0.43, 0.71, 0.04, 0.21, 0.08, 0.08,
+            0.82, 0.27, 0.05, 0.26, 0.037500000000000006, 0.195, 0.12, 0.04,
+            0.2, 0.05, 0.04, 0.26, 0.96, 0.54, 0.04, 0.07,
+            0.24, 0.24, 0.14, 0.32, 0.29, 0.03, 0.1885, 0.0195,
+            0.26, 0.26, 0.59, 0.4, 0.21, 0.21, 0.83, 0.83,
+            0.7054999999999999, 0.7054999999999999, 0.06, 0.14, 0.855855, 0.855855, 0.196, 0.196,
+        ],
+    },
+    Scene {
+        settings: CaptureSettings {
+            gain: 1.3, head_gain: 2.0, eye_gain: 1.2, travel_gain: 0.7, deadzone: 0.25, travel: Travel.Off,
+        },
+        has_eyeballs: false,
+        values: [
+            0.14, 0.78, 0.25, 0.94, 0.15, 0.05, 0.5, 0.12, 0.64, 0.15, 0.07, 0.79, 0.6, 0.13, 0.17, 0.52,
+            0.09, 0.89, 0.14, 0.82, 0.54, 0.8, 0.28, 0.06, 0.88, 0.42, 0.9, 0.57, 0.21, 0.11, 0.32, 0.2,
+            0.03, 0.03, 0.13, 0.95, 0.53, 0.33, 0.73, 0.04, 0.04, 0.07, 0.17, 0.53, 0.24, 0.69, 0.17, 0.11,
+            0.22, 0.3, 0.37, 0.62, -21.4, -15.7, -7.1, -24.4, -6.2, 15.2, -13.1, 25.3, 17.8, 7.1, -0.6, -0.8,
+        ],
+        head: HeadPose { yaw: -42.8, pitch: -31.4, roll: .Some(-14.2) },
+        lean: .None,
+        root: .None,
+        eyes: Eyes { yaw: -22, pitch: -9 },
+        morphs: [0, -16, 62, 100, 9, 21, 78, 10, -47, 64, 0, -13, -14, -52, 0, 0, -85, 49],
+        facs: [
+            0.36, 0.010000000000000009, 0.14, 0.12, 0.5, 0.13, 0.53, 0.53,
+            0.24, 0.69, 0.07, 0.17, 0.052500000000000005, 0.1275, 0.05, 0.6,
+            0.11, 0.22, 0.06, 0.88, 0.42, 0.9, 0.11, 0.32,
+            0.03, 0.03, 0.04, 0.04, 0.3, 0.37, 0.195, 0.2405,
+            0.54, 0.54, 0.95, 0.53, 0.2, 0.2, 0.82, 0.82,
+            0.697, 0.697, 0.33, 0.73, 0.84639, 0.84639, 0.09, 0.09,
+        ],
+    },
+]
+
+test "readings move a character like the reference" {
+    for scene in SCENES {
+        // Fill in the reading.
+        let reading = FaceReading.new()
+        for at in 0..CHANNEL_COUNT {
+            let is_eyeball = at >= 55 && at < 61
+            if !is_eyeball || scene.has_eyeballs { reading.values[at] = .Some(scene.values[at]) }
+        }
+
+        // Compare the patch.
+        let patch = reading.to_patch(scene.settings)
+        assert patch.head == .Some(scene.head)
+        assert patch.lean == scene.lean
+        assert patch.root == scene.root
+        assert patch.eyes == .Some(scene.eyes)
+        assert patch.morphs == .Some(Morphs { values: scene.morphs })
+
+        // Compare the facial controllers.
+        let facs = reading.facs()
+        for at in 0..24 { assert facs[at] == Sides { left: scene.facs[2 * at], right: scene.facs[2 * at + 1] } }
+    }
+}
+
+test "switches leave parts of the pose alone" {
+    // Switch off every part.
+    let reading = FaceReading.new()
+    for at in 0..CHANNEL_COUNT { reading.values[at] = .Some(0.8) }
+    let off = CaptureSettings { head: false, eyes: false, morphs: false }
+    assert reading.to_patch(off) == FacePatch {}
+
+    // A reading without angles leaves the head alone, and one without a roll keeps the roll.
+    let jaw = FaceReading.new()
+    jaw.set(.JawOpen, 1.0)
+    assert jaw.to_patch(CaptureSettings {}).head is .None
+    jaw.set(.HeadYaw, 90.0)
+    assert jaw.to_patch(CaptureSettings {}).head == .Some(HeadPose { yaw: 80.0 })
+}
+
+test "channels keep their order and names" {
+    for at in 0..CHANNEL_COUNT {
+        let .Some(channel) = Channel.at(at) else {
+            assert false
+            return
+        }
+        assert channel.index() == at
+        assert Channel.from_name(std.text.ascii_upper_str(channel.name())) == .Some(channel)
+    }
+    assert Channel.at(CHANNEL_COUNT) is .None
+    assert Channel.from_name("jaw") is .None
+}

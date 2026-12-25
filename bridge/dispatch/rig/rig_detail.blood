@@ -1,0 +1,128 @@
+namespace dolly_bridge
+
+/// DETAIL_LOOK is the number that chooses what a character looks at instead of a group.
+priv const DETAIL_LOOK: f64 = 4.0
+/// DETAIL_ROOT is the number that moves the whole character instead of a group.
+priv const DETAIL_ROOT: f64 = 5.0
+/// DETAIL_ROOT_DRAG is the same while the person drags.
+priv const DETAIL_ROOT_DRAG: f64 = 6.0
+/// DETAIL_FACE_SIDES is the number of the last group, because the numbers before it were taken.
+priv const DETAIL_FACE_SIDES: f64 = 7.0
+/// FACE_NAMES lists the expressions. The first one is no expression.
+priv const FACE_NAMES: [str; 9] = ["", "Happy", "Angry", "Sad", "Surprised", "Smirk", "Focused", "Shout", "Wink"]
+/// NO_DETAIL is what Dolly says about wrong numbers for a group.
+priv const NO_DETAIL: str = "The hands, face, extras or expression settings are invalid"
+
+/// set_rig_detail changes one group of small controls, what the character looks at, or its place.
+priv fn set_rig_detail<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Two of the numbers are not groups.
+    let index = scene_index(event)?
+    let values = scene_values(event, 7)?
+    if values[0] == DETAIL_LOOK { return set_look_target(mut host, state, index, values[1..7])? }
+    if values[0] == DETAIL_ROOT || values[0] == DETAIL_ROOT_DRAG { return set_rig_root(mut host, state, index, values)? }
+
+    // Check the group, its eight bytes and the kind of undo step.
+    let is_sides = values[0] == DETAIL_FACE_SIDES
+    if !is_sides && !is_whole_in(values[0], 0.0, 3.0) { fail refused(NO_DETAIL) }
+    let group = if is_sides { 4 } else { values[0].to_u64() }
+    let is_face_reset = values[3] == 2.0
+    let is_step_valid = is_switch(values[3]) || is_face_reset && (group == 1 || group == 3 || group == 4)
+    if !is_step_valid || !all_rest(values[4..7]) || !is_whole_in(values[1], 0.0, 4294967295.0) || !is_whole_in(values[2], 0.0, 4294967295.0) {
+        fail refused(NO_DETAIL)
+    }
+
+    // Each control travels as a byte, with 128 for zero.
+    let packed = values[1].to_u64() | values[2].to_u64() << 32
+    let controls = [(packed >> 8 * at & 255).to_i64() - 128 for at in 0..8]
+    let target = rig_target(host, index)?
+
+    // The same controls need no undo step.
+    let before = host.rig_look(target.index)
+    let edit: RigEdit = .SetDetails { group, values: controls }
+    let preview = host.preview_rig(target.index, edit)?
+    if !preview.is_changed { return }
+
+    // A drag and a reset of the whole face are one undo step each.
+    let name = DETAIL_GROUPS[group]
+    let key: Option<str> = if is_face_reset { rig_key(target, "detail:face_reset") } else if values[3] == 1.0 { rig_key(target, "detail:$name") } else { .None }
+    let message: Option<str> = if is_face_reset && is_group_empty(preview.look, group) {
+        .Some("Reset the face of ${target.label}.")
+    } else { detail_message(before, preview.look, group, target.label) }
+    commit_rig(mut host, state, target, edit, message, key)?
+}
+
+/// detail_of returns one control of a group, which is zero at rest.
+priv fn detail_of(look: RigLook, group: u64, at: u64) -> i64 { if group < look.details.len() && at < look.details[group].len() { look.details[group][at] } else { 0 } }
+
+/// is_group_empty reports whether every control of a group is at rest.
+priv fn is_group_empty(look: RigLook, group: u64) -> bool {
+    for at in 0..8 { if detail_of(look, group, at) != 0 { return false } }
+    true
+}
+
+/// detail_message says what a change of a group means, or nothing when the person can see it.
+priv fn detail_message(before: RigLook, after: RigLook, group: u64, label: str) -> Option<str> {
+    // The first control of the expressions is the expression itself.
+    let name = DETAIL_GROUPS[group]
+    let choice = detail_of(after, group, 0)
+    if name == "face_expr" && choice != detail_of(before, group, 0) {
+        if choice <= 0 || choice.to_u64() >= FACE_NAMES.len() { return .Some("Cleared the expression of $label.") }
+        return .Some("${FACE_NAMES[choice.to_u64()]} expression on $label.")
+    }
+    if is_group_empty(after, group) { return .Some("Reset the ${if name == "face_expr" { "expression" } else { name.clone() }} of $label.") }
+
+    // The first control of the face makes it look at the camera.
+    let looks = choice != 0
+    if name != "face" || looks == (detail_of(before, group, 0) != 0) { return .None }
+    .Some("$label ${if looks { "looks at" } else { "stops looking at" }} the camera.")
+}
+
+/// set_rig_root moves the whole character from its place.
+priv fn set_rig_root<H: EditorHost>(mut host: H, state: DispatchState, index: i64, values: [f64]) fails { BridgeError } {
+    // Check the numbers before the character.
+    let is_far = values[1..4].any({ value => value.abs() > 2048.0 })
+    if is_far || values[4..7].any({ value => value.abs() > 180.0 }) { fail refused("The Root is out of range") }
+    let target = rig_target(host, index)?
+    if !target.is_character { fail refused("Only a character has a Root") }
+
+    // The same place needs no undo step.
+    let edit: RigEdit = .SetRoot { position: triple_at(values, 1), angles: triple_at(values, 4) }
+    let preview = host.preview_rig(target.index, edit)?
+    if !preview.is_changed { return }
+    let is_drag = values[0] == DETAIL_ROOT_DRAG
+    let message: Option<str> = if is_drag || preview.look.has_root { .None } else { .Some("Reset the Root of ${target.label}.") }
+    commit_rig(mut host, state, target, edit, message, if is_drag { rig_key(target, "root") } else { .None })?
+}
+
+/// set_look_target chooses what a character looks at.
+/// The numbers are the choice, three numbers for it, whether the person drags, and a zero.
+priv fn set_look_target<H: EditorHost>(mut host: H, state: DispatchState, index: i64, values: [f64]) fails { BridgeError } {
+    // Check the choice before the character.
+    let is_drag = values[4] == 1.0
+    if !is_whole_in(values[0], 0.0, 2.0) || !is_switch(values[4]) || values[5] != 0.0 { fail refused("The look target is invalid") }
+    let items = host.stage_items()
+    let target = rig_target(host, index)?
+    let label = target.label.clone()
+
+    // The first choice is the camera of the view, the second an object and the third a place.
+    let look: LookTarget = .Camera
+    let message: Option<str> = .Some("$label looks at the viewport camera.")
+    if values[0] == 0.0 {
+        if !all_rest(values[1..4]) { fail refused("The camera look target carries no values") }
+    } else if values[0] == 1.0 {
+        if !is_whole_in(values[1], 1.0, 4294967295.0) || !all_rest(values[2..4]) { fail refused("The look target object is invalid") }
+        let uid = values[1].to_u32()
+        let found = index_of_uid(items, uid)
+        if found.is_none() || uid == target.uid { fail refused("Choose another placed object to look at") }
+        look = .Item { uid }
+        message = .Some("$label looks at ${items[found ?? 0].label_or("the placed object")}.")
+    } else {
+        look = .Point { position: [tidy(values[1], 4), tidy(values[2], 4), tidy(values[3], 4)] }
+        message = if is_drag { .None } else { .Some("$label looks at a world point.") }
+    }
+
+    // The game shows its own choice until it hears from Dolly, so Dolly answers even without a change.
+    let edit: RigEdit = .LookAt { target: look }
+    if !host.preview_rig(target.index, edit)?.is_changed { return host.publish_editor() }
+    commit_rig(mut host, state, target, edit, message, if is_drag { rig_key(target, "look_target") } else { .None })?
+}

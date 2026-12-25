@@ -1,0 +1,143 @@
+namespace dolly_replay.rebase
+
+/// shift returns a shift by a number of ticks at 64 ticks per second.
+priv fn shift(ticks: i32) -> Shift { Shift { ticks, interval: 1.0 / 64.0 } }
+
+/// is_close says whether two times differ by no more than the rounding of the larger time that a value passed through.
+priv fn is_close(got: f32, want: f32, via: f32) -> bool {
+    let top = std.num.max(want, via)
+    let step = std.f32.from_bits(top.to_bits() + 1) - top
+    std.num.max(got - want, want - got) <= step
+}
+
+test "a shift and its inverse cancel" {
+    // A linear congruential generator picks the values.
+    let state: u32 = 10
+    for _ in 0..20000 {
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+        let ticks = (state >> 8).to_i32() % 400000 - 200000
+        state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+        let tick = (state >> 12).to_i32() + 1
+        let there = shift(ticks)
+        let back = shift(-ticks)
+
+        // Values that would fall before the match cannot come back.
+        if tick + ticks <= 0 { continue }
+        assert back.tick(there.tick(tick.to_u64())) == tick.to_u64()
+        assert back.signed_tick(there.signed_tick(tick)) == tick
+
+        // A time on a tick is exact, and any other rounds by one step at most.
+        let aligned = tick.to_f32() / 64.0
+        assert back.time(there.time(aligned)) == aligned
+        let between = aligned + 0.007
+        let moved = there.time(between)
+        assert is_close(back.time(moved), between, moved)
+    }
+}
+
+test "markers stay" {
+    let later = shift(1000)
+    for time in [0.0f32, -1.0, 1e7, 1e8, std.f32.from_bits(0x7F800000), std.f32.from_bits(0x7F7FFFFF)] { assert later.time(time) == time }
+    assert later.time(std.f32.from_bits(0x7FC00000)).to_bits() == 0x7FC00000
+    for tick in [0u64, 0x80000000, 0xFFFFFFFF] { assert later.tick(tick) == tick }
+    assert later.signed_tick(-1) == -1 && later.signed_tick(0) == 0
+    assert later.signed_tick(std.i32.MAX) == std.i32.MAX
+}
+
+test "moments before the match move to its first tick" {
+    assert shift(-100).tick(50) == 1
+    assert shift(-100).signed_tick(50) == 1
+    assert shift(-6400).time(10.0) == 0.015625
+    assert Shift { ticks: -6400, interval: 0.0 }.time(10.0) == 10.0
+    assert shift(-640).time(10.0) == 0.015625
+}
+
+test "names and types decide how a field moves" {
+    // A typed time moves even when its name speaks of a scale. A duration never does.
+    assert kind_of("m_flLatchedTimeScaleFracChangeTime", .Float32, .GameTime) == .Some(.Time)
+    assert kind_of("m_flShotTimeScaleEndTime", .Float32, .GameTime) == .Some(.Time)
+    assert kind_of("m_flTimeScale", .Float32, .Untyped) == .None
+    assert kind_of("m_flGlowStartTime", .Float32, .Untyped) == .Some(.Time)
+    assert kind_of("m_flLifeTime", .Float32, .GameTime) == .None
+    assert kind_of("m_nTotalPausedTicks", .SimTime, .GameTick) == .None
+
+    // Ticks follow their encoding.
+    assert kind_of("m_flSimulationTime", .SimTime, .Untyped) == .Some(.SimTime)
+    assert kind_of("m_nTickBase", .Uvarint, .Untyped) == .Some(.Tick)
+    assert kind_of("m_nTickBase", .Varint, .Untyped) == .Some(.SignedTick)
+    assert kind_of("m_nAnything", .Varint, .GameTick) == .Some(.SignedTick)
+    assert kind_of("m_nTickBase", .Float32, .Untyped) == .None
+    assert kind_of("m_flStartTime", .Uvarint, .Untyped) == .None
+    assert kind_of("m_iHealth", .Varint, .Untyped) == .None
+}
+
+test "stored field values move by their kind" {
+    let later = shift(640)
+    assert later.value(.Time, 100.5f32.to_bits().to_u64()) == 110.5f32.to_bits().to_u64()
+    assert later.value(.Tick, 5000) == 5640
+    assert later.value(.SimTime, 5000) == 5640
+    assert later.value(.SignedTick, 10000) == 11280
+    assert later.value(.SignedTick, 9999) == 9999
+}
+
+test "only the times in a message move" {
+    // CNETMsg_Tick
+    let later = shift(640)
+    let tick = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut tick, 1, 5000)
+    dolly_replay.wire.push_varint_field(mut tick, 4, 77)
+    let moved = later.message(4, std.bytes.Bytes.into_vec(move tick))? ?? Vec.new<u8>()
+    assert dolly_replay.wire.last_value(moved, 1, .Varint)? == 5640
+    assert dolly_replay.wire.last_value(moved, 4, .Varint)? == 77
+
+    // CMsgSosStartSoundEvent, alone and inside a CCitadelUserMsg_ParticipantStartSoundEvent
+    let sound = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut sound, 1, 9)
+    dolly_replay.wire.push_bytes_field(mut sound, 5, [1, 2, 3])
+    dolly_replay.wire.push_f32_field(mut sound, 6, 100.5)
+    let event = std.bytes.Bytes.into_vec(move sound)
+    let expected: Vec<u8> = event.clone()
+    expected.truncate(event.len() - 4)
+    let bits = 110.5f32.to_bits()
+    for i in 0u32..4 { expected.push(((bits >> (i * 8)) & 0xFF).to_u8()) }
+    assert later.message(208, event)? == .Some(expected.clone())
+    let outer = std.bytes.Bytes.new()
+    dolly_replay.wire.push_bytes_field(mut outer, 1, event)
+    dolly_replay.wire.push_varint_field(mut outer, 2, 4)
+    let outer_expected = std.bytes.Bytes.new()
+    dolly_replay.wire.push_bytes_field(mut outer_expected, 1, expected)
+    dolly_replay.wire.push_varint_field(mut outer_expected, 2, 4)
+    assert later.message(340, std.bytes.Bytes.into_vec(move outer))? == .Some(std.bytes.Bytes.into_vec(move outer_expected))
+}
+
+test "messages without times stay as they are" {
+    // The message is not even read, so it may be malformed.
+    assert shift(640).message(9999, [0x08])? == .None
+    assert shift(0).message(4, [0x08])? == .None
+    assert shift(0).modifier([0x08])? == .None
+
+    // A message with a rule must be well formed, and so must the message inside it.
+    assert (try shift(640).message(4, [0x08])).err() == .Some(dolly_replay.wire.WireError.Malformed)
+    assert (try shift(640).message(340, [0x0A, 1, 0x08])).err() == .Some(dolly_replay.wire.WireError.Malformed)
+}
+
+test "a modifier entry moves its last applied time" {
+    // CModifierTableEntry
+    let entry = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut entry, 3, 42)
+    dolly_replay.wire.push_varint_field(mut entry, 5, 3)
+    dolly_replay.wire.push_f32_field(mut entry, 7, 812.25)
+    dolly_replay.wire.push_f32_field(mut entry, 8, 4.5)
+    dolly_replay.wire.push_varint_field(mut entry, 9, 1234)
+    let data = std.bytes.Bytes.into_vec(move entry)
+
+    // The shift changes one field, and the opposite shift restores the entry.
+    for ticks in [6400i32, -6400, 37] {
+        let moved = shift(ticks).modifier(data)? ?? Vec.new<u8>()
+        let want = (812.25 + ticks.to_f64() / 64.0).to_f32()
+        assert dolly_replay.wire.last_value(moved, 7, .Fixed32)? == want.to_bits().to_u64()
+        assert dolly_replay.wire.last_value(moved, 8, .Fixed32)? == 4.5f32.to_bits().to_u64()
+        assert dolly_replay.wire.last_value(moved, 9, .Varint)? == 1234
+        assert shift(-ticks).modifier(moved)? == .Some(data.clone())
+    }
+}

@@ -1,0 +1,170 @@
+namespace dolly_collab
+
+/// sent_count returns how many messages of a type a session has sent.
+priv fn sent_count(room: FakeRoom, index: u64, kind: str) -> u64 {
+    let count: u64 = 0
+    for frame in room.peers[index].sent { if frame.starts_with("{\"t\":\"$kind\"") { count = count + 1 } }
+    count
+}
+
+/// two_peers joins a Host and a Guest into a fresh room.
+priv fn two_peers() -> FakeRoom fails { ProtocolError, SessionError } {
+    let room = empty_fake_room()
+    enter_fake_room(mut room, "Host", r#"{"scene:1":{"x":1.0},"scene:2":{"x":2.0},"cam:0":{"name":"A"}}"#)?
+    enter_fake_room(mut room, "Guest", r#"{"cam:0":{"name":"B"}}"#)?
+    pass(mut room, 0.1)
+    room
+}
+
+test "session: edits batch" {
+    let room = two_peers()?
+    let before = sent_count(room, 1, "op")
+    edit_project(mut room, 1, r#"{"scene:1":{"x":5.0}}"#)?
+    edit_project(mut room, 1, r#"{"scene:1":{"x":6.0}}"#)?
+    edit_project(mut room, 1, r#"{"scene:1":{"x":7.0}}"#)?
+    let first = sent_count(room, 1, "op")
+    assert first == before + 1
+    pass(mut room, 0.1)
+    let batched = sent_count(room, 1, "op")
+    assert batched == before + 2
+    pass(mut room, 0.1)
+    assert room.peers[0].project.get("scene:1") == .Some(r#"{"x":7.0}"#)
+}
+
+test "session: an edit during a remote one keeps both" {
+    let room = two_peers()?
+    edit_project(mut room, 1, r#"{"scene:1":{"x":5.0}}"#)?
+    edit_project(mut room, 1, r#"{"scene:1":{"x":6.0}}"#)?
+    edit_project(mut room, 0, r#"{"scene:2":{"x":9.0}}"#)?
+    pass(mut room, 0.1)
+    pass(mut room, 0.1)
+    assert room.peers[0].project.get("scene:1") == .Some(r#"{"x":6.0}"#)
+    assert room.peers[0].project.get("scene:2") == .Some(r#"{"x":9.0}"#)
+    assert room.peers[1].project.get("scene:1") == .Some(r#"{"x":6.0}"#)
+    assert room.peers[1].project.get("scene:2") == .Some(r#"{"x":9.0}"#)
+}
+
+test "session: a viewer gets the stage back" {
+    let room = two_peers()?
+    room.peers[0].session.set_peer_role(2, .Viewer)?
+    pass(mut room, 0.1)
+    edit_project(mut room, 1, r#"{"scene:1":{"x":5.0}}"#)?
+    pass(mut room, 0.1)
+    assert room.peers[1].project.get("scene:1") == .Some(r#"{"x":1.0}"#)
+    assert room.peers[0].project.get("scene:1") == .Some(r#"{"x":1.0}"#)
+    assert room.peers[1].session.notice() == "Read-only: you are a Viewer in this room."
+    edit_project(mut room, 1, r#"{"cam:0":{"name":"C"}}"#)?
+    pass(mut room, 0.1)
+    assert room.peers[1].project.get("cam:0") == .Some(r#"{"name":"C"}"#)
+    assert room.document.get("tl:2:cam:0") == .Some(r#"{"name":"B"}"#)
+    room.peers[0].session.set_peer_role(2, .Editor)?
+    pass(mut room, 0.1)
+    pass(mut room, 0.1)
+    assert room.document.get("tl:2:cam:0") == .Some(r#"{"name":"C"}"#)
+}
+
+test "session: a locked object goes back" {
+    let room = two_peers()?
+    room.peers[0].session.acquire_lock(1, "Crate", room.now)?
+    pass(mut room, 0.1)
+    edit_project(mut room, 1, r#"{"scene:1":{"x":5.0},"scene:2":{"x":5.0}}"#)?
+    pass(mut room, 0.1)
+    assert room.peers[1].project.get("scene:1") == .Some(r#"{"x":1.0}"#)
+    assert room.peers[1].project.get("scene:2") == .Some(r#"{"x":5.0}"#)
+    assert room.peers[1].session.notice() == "Locked: P1 is moving that object."
+    assert refusal(try room.peers[1].session.acquire_lock(1, "", room.now)) == SessionError.Locked { name: "P1" }.message()
+    let block = room.peers[1].session.block()
+    let row = block.peers[0].clone()
+    assert row.name == "Host" && row.activity == "Moving Crate" && row.dragging_uid == 1
+    room.peers[0].session.release_lock(room.now)
+    pass(mut room, 0.1)
+    assert room.peers[1].session.lock_owner(1).is_none()
+}
+
+test "session: a drag ends by itself" {
+    let room = two_peers()?
+    room.peers[1].session.note_drag(1, "", room.now)
+    pass(mut room, 0.5)
+    room.peers[1].session.note_drag(1, "", room.now)
+    pass(mut room, 0.5)
+    assert room.peers[0].session.lock_owner(1) == .Some(2)
+    pass(mut room, 0.2)
+    assert room.peers[0].session.lock_owner(1).is_none()
+}
+
+test "session: a still drag renews its lock" {
+    let room = two_peers()?
+    room.peers[1].session.acquire_lock(1, "Crate", room.now)?
+    pass(mut room, 0.1)
+    let base = sent_count(room, 1, "presence")
+    pass(mut room, 1.0)
+    let early = sent_count(room, 1, "presence")
+    assert early == base
+    pass(mut room, 5.0)
+    let late = sent_count(room, 1, "presence")
+    assert late == base + 1
+}
+
+test "session: coming back keeps unsent edits and moves the timeline" {
+    let room = two_peers()?
+    let connection = room.peers[1].connection
+    room.peers[1].connection = 0
+    edit_project(mut room, 1, r#"{"scene:1":{"x":5.0}}"#)?
+    pass(mut room, 0.1)
+    assert room.document.get("scene:1") == .Some(r#"{"x":1.0}"#)
+    room.peers[1].connection = connection
+    break_socket(mut room, 1, 1006)
+    pass(mut room, 0.1)
+    pass(mut room, 0.1)
+    assert room.peers[1].peer_id == 3
+    assert room.peers[1].opens == [0.0, 0.0]
+    assert room.document.get("tl:3:cam:0") == .Some(r#"{"name":"B"}"#)
+    assert room.peers[0].project.get("scene:1") == .Some(r#"{"x":5.0}"#)
+    assert room.peers[1].session.state() == .Connected
+}
+
+test "session: it gives up after three attempts" {
+    let room = two_peers()?
+    room.is_down = true
+    break_socket(mut room, 1, 1006)
+    pass(mut room, 0.1)
+    pass(mut room, 0.3)
+    pass(mut room, 0.6)
+    pass(mut room, 0.1)
+    assert room.peers[1].opens == [0.0, 0.0, 0.25, 0.5]
+    assert room.peers[1].session.state() == .Disconnected
+    assert room.peers[1].session.notice() == "Lost the room: refused"
+    assert room.peers[1].log[room.peers[1].log.len() - 1] == "lane 0"
+}
+
+test "session: a flapping connection ends" {
+    let room = two_peers()?
+    for _ in 0..5 {
+        break_socket(mut room, 1, 1006)
+        pass(mut room, 1.0)
+        assert room.peers[1].session.state() == .Connected
+    }
+    break_socket(mut room, 1, 1006)
+    assert room.peers[1].session.state() == .Disconnected
+    assert room.peers[1].session.notice() == "Disconnected: room connection kept dropping."
+}
+
+test "session: drops that lie a minute apart do not add up" {
+    let room = two_peers()?
+    for _ in 0..8 {
+        break_socket(mut room, 1, 1006)
+        pass(mut room, 13.0)
+    }
+    assert room.peers[1].session.state() == .Connected && room.peers[1].peer_id == 10
+}
+
+test "session: a closed room and a kick end it" {
+    let room = two_peers()?
+    break_socket(mut room, 1, 1000)
+    pass(mut room, 0.1)
+    assert room.peers[1].session.notice() == "The room closed."
+    let fresh = two_peers()?
+    break_socket(mut fresh, 1, 4003)
+    pass(mut fresh, 0.1)
+    assert fresh.peers[1].session.notice() == "The host removed you from the room."
+}

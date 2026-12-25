@@ -1,0 +1,77 @@
+namespace dolly_replay.to_stage
+
+/// HeroSnapshot is a hero at the frozen moment.
+pub struct HeroSnapshot {
+    /// slot is the player's place in the match.
+    pub slot: i64,
+    /// hero_id is the hero's number or name in the game.
+    pub hero_id: HeroId = .Name(""),
+    /// hero_name is any name of the hero.
+    pub hero_name: str = "",
+    /// model_path is the path of the hero's model, or empty to find one.
+    pub model_path: str = "",
+    /// team is the number of the team.
+    pub team: i64 = 0,
+    /// position is the place in the world.
+    pub position: [f64; 3] = [0.0, 0.0, 0.0],
+    /// angles are pitch, yaw and roll in degrees.
+    pub angles: [f64; 3] = [0.0, 0.0, 0.0],
+    /// is_alive says whether the hero lives.
+    pub is_alive: bool = true,
+    /// pose is the saved form of the pose, or null.
+    pub pose: std.json.Value = .Null,
+    /// clip_path is the path of the animation that the hero plays, or none.
+    pub clip_path: Option<str> = .None,
+    /// clip_time is the time inside the animation in seconds.
+    pub clip_time: Option<f64> = .None,
+}
+
+/// hero_query returns what the snapshot says about which hero this is.
+priv fn hero_query(hero: HeroSnapshot) -> HeroQuery {
+    HeroQuery { name: hero.hero_name.clone(), id: hero.hero_id.clone(), model_path: hero.model_path.clone() }
+}
+
+/// to_json returns the saved form.
+pub fn HeroSnapshot.to_json(hero: HeroSnapshot) -> std.json.Value {
+    // Write who the hero is.
+    let out = std.json.object()
+    out.push("slot", std.json.Value.from_i64(hero.slot))
+    out.push("hero_id", hero.hero_id.to_json())
+    out.push("hero_name", text_value(hero.hero_name))
+    out.push("model_path", text_value(hero.model_path))
+    out.push("team", std.json.Value.from_i64(hero.team))
+
+    // Write where and how the hero is.
+    out.push("position", triple_value(hero.position))
+    out.push("angles", triple_value(hero.angles))
+    out.push("alive", flag_value(hero.is_alive))
+    if !is_empty_object(hero.pose) { out.push("pose_patch", hero.pose) }
+    if hero.clip_path is .Some(path) && !path.is_empty() { out.push("clip_path", text_value(path)) }
+    if hero.clip_time is .Some(time) { out.push("clip_time", std.json.Value.from_f64(time)) }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// from_json reads the saved form.
+pub fn HeroSnapshot.from_json(value: std.json.Value) -> HeroSnapshot fails { StageError } {
+    // Read the numbers that must be right.
+    if !value.is_object() { fail refused("A hero must be a JSON object") }
+    let slot = read_whole(value, "slot", 0)?
+    let team = read_whole(value, "team", 0)?
+
+    // Everything else has a value to fall back to.
+    let clip = member(value, "clip_path").as_str() ?? ""
+    let time = member(value, "clip_time")
+    HeroSnapshot {
+        slot: if slot < 0 { 0 } else { slot },
+        hero_id: HeroId.from_json(member(value, "hero_id")),
+        hero_name: text_or(value, "hero_name", ""),
+        model_path: text_or(value, "model_path", ""),
+        team,
+        position: triple(member(value, "position")),
+        angles: triple(member(value, "angles")),
+        is_alive: !has_member(value, "alive") || is_set(member(value, "alive")),
+        pose: set_object(member(value, "pose_patch")),
+        clip_path: if trim_space(clip).is_empty() { .None } else { .Some(clip) },
+        clip_time: if time.is_null() { .None } else { .Some(decimal_number(time) ?? 0.0) },
+    }
+}

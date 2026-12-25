@@ -1,0 +1,142 @@
+namespace dolly_media.stage_export.audio
+
+/// STEM_SAMPLE_RATE is the output sample rate in Hz for multi-bus stems and master mixes.
+pub const STEM_SAMPLE_RATE: u32 = 48000
+
+/// SOURCE_MOVIE_SAMPLE_RATE is the engine movie WAV sample rate recorded by Source 2.
+pub const SOURCE_MOVIE_SAMPLE_RATE: i64 = 44100
+
+/// STEM_CHANNELS is the stereo channel count for all exported WAV stems.
+pub const STEM_CHANNELS: u32 = 2
+
+/// STEM_MANIFEST_FORMAT identifies the multi-bus stem manifest JSON format.
+pub const STEM_MANIFEST_FORMAT: str = "deadlock-dolly-audio-stems"
+
+/// STEM_MANIFEST_VERSION is the supported stem manifest schema version.
+pub const STEM_MANIFEST_VERSION: i64 = 1
+
+/// SHOT_SIDECAR_FORMAT identifies the shot.json sidecar carrying movie_audio sample maps.
+pub const SHOT_SIDECAR_FORMAT: str = "deadlock-dolly-shot"
+
+/// MAX_SAMPLE_MAP_BYTES caps shot.json reads when verifying movie audio sample maps (40 MiB).
+pub const MAX_SAMPLE_MAP_BYTES: u64 = 41943040
+
+/// MAX_VIDEO_FRAMES caps the number of frames accepted in a movie audio sample map.
+pub const MAX_VIDEO_FRAMES: i64 = 262144
+
+/// MAX_MOTION_BLUR_SPAN caps frames_per_video_frame for motion-blur audio windows.
+pub const MAX_MOTION_BLUR_SPAN: i64 = 128
+
+/// MAX_MOVIE_FPS caps movie_fps for frame-locked audio capture.
+pub const MAX_MOVIE_FPS: i64 = 10000
+
+/// AUDIO_BUSES lists the canonical bus mixing order.
+pub const AUDIO_BUSES: [str; 3] = ["voice", "sfx", "music"]
+
+/// MOVIE_AUDIO_UNAVAILABLE explains when sample alignment falls back to silent video and source WAV.
+pub const MOVIE_AUDIO_UNAVAILABLE: str = "Movie audio sample alignment is unavailable; the silent video and source WAV were kept."
+
+/// AudioExportError describes a validation, alignment, or mix command error.
+@derive(Eq)
+pub struct AudioExportError {
+    /// message explains why movie audio export failed.
+    pub message: str,
+}
+
+/// audio_error creates an AudioExportError with message.
+pub fn audio_error(message: str) -> AudioExportError { AudioExportError { message: message.clone() } }
+
+/// AudioClipSpec describes one active audio clip fed into a bus mix.
+@derive(Eq)
+pub struct AudioClipSpec {
+    /// path is the source audio file path.
+    pub path: str,
+    /// bus is "voice", "sfx", or "music".
+    pub bus: str = "sfx",
+    /// start_s is the timeline start offset in seconds (negative trims the clip head).
+    pub start_s: f64 = 0.0,
+    /// gain_db is the clip gain adjustment in decibels.
+    pub gain_db: f64 = 0.0,
+    /// muted excludes this clip from export when true.
+    pub muted: bool = false,
+}
+
+/// SidechainDuckParams holds FFmpeg sidechaincompress parameters derived from duck_amount_db.
+@derive(Copy, Eq)
+pub struct SidechainDuckParams {
+    /// threshold is the compressor detection threshold rounded to 4 decimal places.
+    pub threshold: f64,
+    /// ratio is the compression ratio rounded to 2 decimal places.
+    pub ratio: f64,
+    /// attack is the attack time in milliseconds.
+    pub attack: f64,
+    /// release is the release time in milliseconds.
+    pub release: f64,
+    /// makeup is the post-compression makeup gain.
+    pub makeup: f64,
+}
+
+/// MovieSampleWindow represents one half-open [start, end) PCM frame range at the target rate.
+@derive(Copy, Eq)
+pub struct MovieSampleWindow {
+    /// start is the inclusive starting sample index.
+    pub start: i64,
+    /// end is the exclusive ending sample index.
+    pub end: i64,
+}
+
+/// SampleMapCheck holds the validated video status metadata passed alongside shot.json.
+@derive(Eq)
+pub struct SampleMapCheck {
+    /// video_name is the basename of the exported video file.
+    pub video_name: str,
+    /// frames_written is the count of video frames recorded.
+    pub frames_written: i64,
+    /// fps is the video frame rate in frames per second.
+    pub fps: i64,
+    /// duration is the reported video duration in seconds.
+    pub duration: f64,
+    /// take_name is the dolly_audio_<10 hex> capture name.
+    pub take_name: str,
+}
+
+/// SampleWindowPlan holds the verified target sample rate and per-frame PCM intervals.
+@derive(Eq)
+pub struct SampleWindowPlan {
+    /// sample_rate is the aligned output sample rate (48000 Hz).
+    pub sample_rate: i64,
+    /// windows holds one (start, end) interval per video frame.
+    pub windows: Vec<MovieSampleWindow>,
+}
+
+/// StemEntry describes one written bus WAV stem or master mix in the stem manifest.
+@derive(Eq)
+pub struct StemEntry {
+    /// bus is "voice", "sfx", "music", or "master".
+    pub bus: str,
+    /// file_name is the basename of the written WAV file.
+    pub file_name: str,
+    /// clip_count is the number of clips mixed into this bus.
+    pub clip_count: u64,
+    /// sha256 is the lowercase hex SHA-256 digest of the WAV file.
+    pub sha256: str,
+}
+
+/// StemManifest summarizes the metadata written to <prefix>_stems.json.
+@derive(Eq)
+pub struct StemManifest {
+    /// duration_s is the mix duration in seconds.
+    pub duration_s: f64,
+    /// auto_duck_requested records whether auto-ducking was enabled.
+    pub auto_duck_requested: bool,
+    /// auto_duck_applied records whether both voice and music stems were present to apply ducking.
+    pub auto_duck_applied: bool,
+    /// duck_amount_db is the configured ducking depth in dB.
+    pub duck_amount_db: f64,
+    /// stems lists exported bus stem entries in canonical order.
+    pub stems: Vec<StemEntry> = [],
+    /// master describes the combined master WAV file.
+    pub master: StemEntry,
+    /// warnings lists skipped missing clips or non-fatal notices.
+    pub warnings: Vec<str> = [],
+}

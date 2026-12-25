@@ -1,0 +1,91 @@
+namespace dolly_media.blender_map.gltf
+
+/// MAX_COUNT is the largest number that a world's file can use to count or to point. Larger ones are damage.
+priv const MAX_COUNT: u64 = 1099511627776
+
+/// list_length returns the number of items of a list in an object. A missing list is empty.
+priv fn list_length(value: std.json.Value, name: str) -> u64 {
+    if value.get_view(name) is .Some(found) { if found.is_array() { return found.len() } }
+    0
+}
+
+/// entry returns an item of a list that another part of the file points to.
+priv fn entry(document: std.json.Value, list: str, at: u64) -> view std.json.Value from { document } fails { dolly_media.blender_map.MapError } {
+    let .Some(items) = document.get_view(list) else { fail dolly_media.blender_map.bad_world("$list is missing") }
+    let .Some(item) = items.at_view(at) else { fail dolly_media.blender_map.bad_world("$list has no item $at") }
+    item
+}
+
+/// count_at returns a member that counts or points, or none if there is no such member.
+priv fn count_at(value: std.json.Value, name: str) -> Option<u64> fails { dolly_media.blender_map.MapError } {
+    let .Some(found) = value.get_view(name) else { return .None }
+    let .Some(count) = found.as_u64() else { fail dolly_media.blender_map.bad_world("$name is not a count") }
+    if count > MAX_COUNT { fail dolly_media.blender_map.bad_world("$name is too large") }
+    .Some(count)
+}
+
+/// needed_count returns a member that counts or points and has to be there.
+priv fn needed_count(value: std.json.Value, name: str) -> u64 fails { dolly_media.blender_map.MapError } {
+    let .Some(count) = count_at(value, name)? else { fail dolly_media.blender_map.bad_world("$name is missing") }
+    count
+}
+
+/// counts_of returns a list of places, such as the children of a node.
+priv fn counts_of(value: std.json.Value, name: str) -> Vec<u64> fails { dolly_media.blender_map.MapError } {
+    let counts: Vec<u64> = []
+    for i in 0..list_length(value, name) {
+        let item = entry(value, name, i)?
+        let .Some(count) = item.as_u64() else { fail dolly_media.blender_map.bad_world("$name does not hold counts") }
+        counts.push(count)
+    }
+    counts
+}
+
+/// numbers_of returns the first numbers in a list, or none if there is no such list.
+priv fn numbers_of(value: std.json.Value, name: str, count: u64) -> Option<Vec<f64>> fails { dolly_media.blender_map.MapError } {
+    // The list has to hold enough numbers.
+    if value.get_view(name).is_none() { return .None }
+    if list_length(value, name) < count { fail dolly_media.blender_map.bad_world("$name is too short") }
+    let numbers: Vec<f64> = []
+    for i in 0..count {
+        let .Some(number) = entry(value, name, i)?.as_f64() else { fail dolly_media.blender_map.bad_world("$name does not hold numbers") }
+        numbers.push(number)
+    }
+    .Some(numbers)
+}
+
+/// text_of returns a text, or empty text.
+priv fn text_of(value: std.json.Value, name: str) -> str { if value.get_view(name) is .Some(found) { found.as_str() ?? "" } else { "" } }
+
+/// text_json returns a JSON string.
+priv fn text_json(text: str) -> std.json.Value { std.json.Value.Str { value: text.clone() } }
+
+/// count_json returns a JSON number without a fraction.
+priv fn count_json(count: u64) -> std.json.Value { std.json.Value.from_u64(count) }
+
+/// list_json returns a JSON list.
+priv fn list_json(move values: Vec<std.json.Value>) -> std.json.Value { std.json.Value.List { items: values.items } }
+
+/// with_member returns an object with another value for one member. It adds a missing member.
+priv fn with_member(object: std.json.Value, name: str, value: std.json.Value) -> std.json.Value {
+    // Keep the order of the members.
+    let out = std.json.object()
+    let is_new = true
+    if object is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != name { out.push(keys[i], values[i].clone()) } else if is_new {
+                out.push(name, value)
+                is_new = false
+            }
+        }
+    }
+    if is_new { out.push(name, value) }
+    out.finish()
+}
+
+/// without_member returns an object without one of its members.
+priv fn without_member(object: std.json.Value, name: str) -> std.json.Value {
+    let out = std.json.object()
+    if object is .Object { keys, values } { for i in 0..keys.len() { if keys[i] != name { out.push(keys[i], values[i].clone()) } } }
+    out.finish()
+}

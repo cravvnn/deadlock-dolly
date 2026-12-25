@@ -1,0 +1,83 @@
+namespace dolly_replay.microdemo
+
+/// Snapshot is what the client of a stream holds after a record. It holds no entities, because the replay has them,
+/// and only the position of the string tables. Live.rewind fails when that position is too old.
+pub struct Snapshot {
+    /// output_tick is the output tick of the record.
+    priv output_tick: u32,
+    /// tick is the tick of the replay that the client shows.
+    priv tick: u32,
+    /// last_server is the server tick that the client holds.
+    priv last_server: u32,
+    /// shift_ticks is how far its match times have moved.
+    priv shift_ticks: i32,
+    /// tables is the position of its string tables.
+    priv tables: u64,
+    /// particles holds its particles.
+    priv particles: dolly_replay.particles.Client,
+    /// sounds holds its sound events.
+    priv sounds: dolly_replay.sounds.Client,
+    /// raised holds the counters that jumps have raised.
+    priv raised: dolly_replay.entity.Held,
+    /// dormants holds its dormant entities.
+    priv dormants: Dormants,
+    /// gone holds the entities that it may still destroy.
+    priv gone: Gone,
+    /// template holds the fields for new entity messages.
+    priv template: Vec<u8>,
+    /// sent says which spawn group messages it has.
+    priv sent: Vec<bool>,
+    /// client_mask holds the kinds of entities that it does not have.
+    priv client_mask: u8,
+    /// pending holds the particle messages for its next packet.
+    priv pending: Vec<Vec<u8>>,
+    /// sync says what the next record must repair.
+    priv sync: Sync,
+    /// lineage is the number of the seek that led to the record.
+    priv lineage: u64,
+}
+
+/// Sync says what the next record of a stream must repair.
+@derive(Copy, Eq)
+priv struct Sync {
+    /// is_needed says whether records without a tick of the replay came last.
+    priv is_needed: bool = false,
+    /// is_attaching says whether the client has only the stub.
+    priv is_attaching: bool = false,
+    /// is_after_flush says whether a flush followed a seek, so the next idle record must move the match times.
+    priv is_after_flush: bool = false,
+}
+
+/// take_snapshot returns what the client of a writer holds.
+priv fn take_snapshot(w: Writer, output_tick: u32, sync: Sync, lineage: u64) -> Snapshot {
+    Snapshot {
+        output_tick, tick: w.now.tick, last_server: w.last_server, shift_ticks: w.shift_ticks, tables: table_position(w.client), particles: w.particles.clone(),
+        sounds: w.sounds.clone(), raised: w.raised.clone(), dormants: w.dormants.clone(), gone: w.gone.clone(), template: w.template.clone(),
+        sent: w.groups.sent.clone(), client_mask: w.client_mask, pending: w.pending.clone(), sync, lineage,
+    }
+}
+
+/// restore_snapshot returns a writer to a snapshot. Target is the match at the tick of the snapshot.
+/// It changes nothing when the string tables cannot return.
+priv fn restore_snapshot(mut w: Writer, ix: dolly_replay.index.Index, snapshot: Snapshot, move target: Target) fails { DemoError } {
+    // The match comes from the replay.
+    if !rewind_tables(mut w.client, snapshot.tables) { fail DemoError.Forgotten }
+    w.now = target
+
+    // Everything else is in the snapshot.
+    w.last_server = snapshot.last_server
+    w.shift_ticks = snapshot.shift_ticks
+    w.particles = snapshot.particles.clone()
+    w.sounds = snapshot.sounds.clone()
+    w.raised = snapshot.raised.clone()
+    w.dormants = snapshot.dormants.clone()
+    w.gone = snapshot.gone.clone()
+    w.template = snapshot.template.clone()
+
+    // Start a new packet.
+    w.groups.sent = snapshot.sent.clone()
+    w.client_mask = snapshot.client_mask
+    w.client_hidden = dolly_replay.index.hidden_classes(ix.signon.model.schema, snapshot.client_mask)
+    w.pending = snapshot.pending.clone()
+    w.packet = dolly_replay.demofile.PacketWriter.new()
+}

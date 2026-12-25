@@ -1,0 +1,289 @@
+namespace dolly_bridge
+
+/// ShotScript holds the prepared answers about the path, the look of the picture, the game and the room.
+priv struct ShotScript {
+    /// path is the path of the camera.
+    path: ShotPath = ShotPath {},
+    /// next_path is the path after the next edit.
+    next_path: ShotPath = ShotPath {},
+    /// is_changed is true when an edit changes the path.
+    is_changed: bool = true,
+    /// tick is the tick that the game shows.
+    tick: Option<f64> = .None,
+    /// panel says who uses the keyboard and the mouse.
+    panel: PanelState = PanelState { is_enabled: true, is_ready: true, is_focused: true, is_paused: true, owner: .Panel },
+    /// players lists the players for an attached camera.
+    players: Vec<RosterPlayer> = [],
+    /// bones is the list of bones.
+    bones: Option<BoneList> = .None,
+    /// attached is the player that carries the camera.
+    attached: u32 = 0,
+    /// is_picker_done is false while the Bone Picker has not answered.
+    is_picker_done: bool = true,
+    /// picture is the look of the picture.
+    picture: PictureLook = PictureLook {},
+    /// window is the answer to a request for a window.
+    window: WindowRequest = .Opened,
+    /// filter says which effects are hidden.
+    filter: EffectFilter = EffectFilter {},
+    /// listed lists the effects near the camera.
+    listed: Vec<ListedEffect> = [],
+    /// particles is what falls around the camera.
+    particles: Particles = Particles {},
+    /// weather is the weather.
+    weather: WeatherLook = WeatherLook {},
+    /// clip_effects lists the effects of a strip.
+    clip_effects: Option<ClipEffects> = .None,
+    /// flash is the flash of a gun.
+    flash: GameEffect = GameEffect { path: "particles/flash.vpcf", name: "Muzzle flash", is_muzzle_flash: true },
+    /// has_pose is true when the library has the pose.
+    has_pose: bool = true,
+    /// marks is what Dolly remembers about the replay.
+    marks: ReplayMarks = ReplayMarks { is_available: true },
+    /// numbers lists the players in the replay.
+    numbers: Vec<u32> = [],
+    /// follow is how the camera has followed a player.
+    follow: Option<FollowLook> = .None,
+    /// guide is the framing guide.
+    guide: FramingGuide = FramingGuide {},
+    /// source says whose view a video shows.
+    source: VideoSource = VideoSource {},
+    /// export holds the settings of a video.
+    export: ExportConfig = ExportConfig {},
+    /// has_lift is true when a shot waits to be opened.
+    has_lift: bool = false,
+    /// has_collab is true when the build has rooms.
+    has_collab: bool = true,
+    /// room is the room of this person.
+    room: Option<CollabRoom> = .None,
+    /// share is what others need to join.
+    share: str = "",
+    /// name is the name that the room accepts, or empty for the wanted one.
+    name: str = "",
+}
+
+/// attach_step describes how a camera rides on a player.
+priv fn attach_step(what: str, at: f64, attach: CameraAttach) -> HostStep {
+    let (part, bone): (str, str) = match attach.part { .Eyes => ("eyes", ""), .Weapon => ("weapon", ""), .Bone(name) => ("bone", name.clone()) }
+    let switches: Vec<f64> = [attach.smoothing, number_of(attach.hides_body), number_of(attach.keeps_clear), number_of(attach.locks_vertical_aim)]
+    let player: Vec<f64> = [at, attach.handle.to_f64(), attach.entity_id.to_f64()]
+    step_of(what, [attach.model.clone(), part, bone], numbers_of([player, attach.offsets.to_vec(), switches]))
+}
+
+/// ease_numbers returns the number of an ease and its handles.
+priv fn ease_numbers(ease: SegmentEase) -> Vec<f64> {
+    match ease { .Shot => [0.0], .Linear => [1.0], .Smooth => [2.0], .Step => [3.0], .Curve { handles } => numbers_of([[4.0], handles.to_vec()]) }
+}
+
+/// mode_number returns the number of a tangent mode.
+priv fn mode_number(mode: TangentMode) -> f64 { match mode { .Auto => 0.0, .Flat => 1.0, .Linked => 2.0, .Broken => 3.0 } }
+
+/// shot_step describes a change to the path.
+priv fn shot_step(edit: ShotEdit) -> HostStep {
+    match edit {
+        .Clear => step_of("shot", ["clear"], []),
+        .SetTime { at, time } => step_of("shot", ["time"], [at.to_f64(), time]),
+        .SetChannel { at, channel, value } => step_of("shot", ["channel"], [at.to_f64(), channel.to_f64(), value]),
+        .SetTangent { at, axis, mode, slopes } => step_of("shot", ["tangent"], [at.to_f64(), axis.to_f64(), mode_number(mode), slopes[0], slopes[1]]),
+        .SetEase { at, ease } => step_of("shot", ["ease"], numbers_of([[at.to_f64()], ease_numbers(ease)])),
+        .SetView { at, view } => step_of("shot", ["view"], numbers_of([[at.to_f64()], view_numbers(view)])),
+        .SetAttach { at, attach, makes_attached } => {
+            // The words of the player follow the name of the edit.
+            let step = attach_step("shot", at.to_f64(), attach)
+            let words: Vec<str> = [if makes_attached { "ride" } else { "attach" }]
+            for word in step.words { words.push(word.clone()) }
+            HostStep { what: "shot", words, numbers: step.numbers.clone() }
+        },
+        .Detach { at } => step_of("shot", ["detach"], [at.to_f64()]),
+        .SetSourceBlend { at, seconds } => step_of("shot", ["blend"], [at.to_f64(), seconds]),
+        .ApplyRig { rig } => step_of("shot", ["rig", rig.kind.label(), rig.ease.clone()], numbers_of([
+            rig.anchor.to_vec(), [rig.yaw, rig.start, rig.duration, rig.span, rig.sweep, rig.lift, rig.samples.to_f64(), rig.fov, rig.aspect, rig.lens_scale ?? -1.0],
+        ])),
+        .RemoveRig { id } => step_of("shot", ["remove_rig", id.clone()], []),
+        .AddBoneKeys { ride } => step_of("shot", ["bone_keys"], numbers_of([
+            [ride.uid.to_f64(), ride.start, ride.length, ride.samples.to_f64()], ride.offsets.to_vec(),
+            [number_of(ride.locks_vertical_aim), ride.bone_height, ride.fov, ride.aspect],
+        ])),
+    }
+}
+
+/// follow_numbers returns how the camera follows a player.
+priv fn follow_numbers(look: FollowLook) -> Vec<f64> {
+    [if look.mode == .HeroChase { 2.0 } else { 3.0 }, number_of(look.uses_offsets), look.distance, look.shoulder, look.height]
+}
+
+/// owner_word returns the name of what receives the keyboard and the mouse.
+priv fn owner_word(owner: InputOwner) -> str {
+    match owner {
+        .Disabled => "disabled", .Flight => "flight", .Panel => "panel", .GameUi => "game_ui", .Console => "console", .Unfocused => "unfocused", .Reshade => "reshade",
+    }
+}
+
+/// request_step describes a request to the game.
+priv fn request_step(request: GameRequest) -> HostStep {
+    let (word, numbers): (str, Vec<f64>) = match request {
+        .ViewCamera { index } => ("view", [index.to_f64()]),
+        .SeekCamera { time } => ("seek_camera", [time]),
+        .ShowMoment { time, .. } => ("moment", [time]),
+        .SeekTick { tick } => ("tick", [tick.to_f64()]),
+        .SeekBy { seconds } => ("seek_by", [seconds]),
+        .TogglePlayback => ("toggle_replay", []),
+        .ClearRagdolls => ("destroy_ragdolls", []),
+        .ToggleGlow => ("toggle_citadel_glow", []),
+        .ToggleHealthBars => ("toggle_healthbars", []),
+        .ToggleNearPlayers => ("near_player_opacity_fix", []),
+        .TogglePopIn => ("toggle_no_pop_in", []),
+        .ToggleExposureLock => ("toggle_auto_exposure_lock", []),
+        .SetReplayHud { is_visible } => ("hud", [number_of(is_visible)]),
+        .SetMapEvents { are_paused } => ("map_events", [number_of(are_paused)]),
+        .PinExposure { exposure } => ("pin", [exposure]),
+        .SetPlaybackSpeed { speed } => ("speed", [speed]),
+        .Stop => ("stop", []),
+        .SetConsole { is_open } => ("console", [number_of(is_open)]),
+        .SetGameUi { is_visible } => ("game_ui", [number_of(is_visible)]),
+        .Fly { owner } => (owner_word(owner), []),
+        .LetGo => ("let_go", []),
+        .OpenPanel { keeps_player_view } => ("open_panel", [number_of(keeps_player_view)]),
+        .StartFollow { look, player } => ("start_follow", numbers_of([follow_numbers(look), [player.handle.to_f64()]])),
+        .UpdateFollow { look } => ("update_follow", follow_numbers(look)),
+        .StopFollow => ("stop_game_follow", []),
+    }
+    HostStep { what: "game", words: [word], numbers }
+}
+
+/// mark_step describes a change to the loop or the bookmarks.
+priv fn mark_step(edit: MarkEdit) -> HostStep {
+    match edit {
+        .SetLoopStart { tick } => step_of("mark", ["in"], [tick_or_none(tick)]),
+        .SetLoopEnd { tick } => step_of("mark", ["out"], [tick_or_none(tick)]),
+        .TurnLoop { is_on } => step_of("mark", ["toggle"], [if is_on is .Some(on) { number_of(on) } else { 2.0 }]),
+        .ClearLoop => step_of("mark", ["clear"], []),
+        .SetLoop { start, end } => step_of("mark", ["range"], [start.to_f64(), end.to_f64()]),
+        .AddBookmark { tick, label, color } => step_of("mark", ["add", label.clone()], [tick.to_f64(), color.to_f64()]),
+        .RemoveBookmark { tick } => step_of("mark", ["remove"], [tick.to_f64()]),
+        .ExportLoop { is_on } => step_of("mark", ["export"], [number_of(is_on)]),
+        .DismissResume => step_of("mark", ["dismiss"], []),
+    }
+}
+
+/// tick_or_none returns a tick, or -1 for none.
+priv fn tick_or_none(tick: Option<u32>) -> f64 { if tick is .Some(known) { known.to_f64() } else { -1.0 } }
+
+/// work_step describes a task in the background with what Dolly shows and whether a failure gives the input back.
+priv fn work_step(task: EditorTask) -> HostStep {
+    // Two tasks are older than these numbers.
+    let step = plain_work_step(task)
+    match task {
+        .FocusCamera { .. } | .SaveFramingGuide { .. } => {},
+        _ => {
+            step.words.push(task.label())
+            step.numbers.push(number_of(task.restores_input()))
+        },
+    }
+    step
+}
+
+/// plain_work_step describes a task in the background.
+priv fn plain_work_step(task: EditorTask) -> HostStep {
+    match task {
+        .FocusCamera { position, angles, label } => step_of("focus", [label.clone()], numbers_of([position.to_vec(), angles.to_vec()])),
+        .SaveFramingGuide { .. } => step_of("save_guide", [], []),
+        .SaveGuideSwitch { is_on } => step_of("save_switch", [], [number_of(is_on)]),
+        .SaveCapturePause { pauses } => step_of("save_pause", [], [number_of(pauses)]),
+        .SaveMoveSpeed { speed } => step_of("save_speed", [], [speed]),
+        .Game { request } => request_step(request),
+        .PreviewDepth { edit } => {
+            let control = match edit.control { .Range { index } => index.to_f64(), .Lens => 100.0, .LensSensor => 101.0, .LensFocus => 102.0 }
+            step_of("preview_depth", [], [control, edit.time, edit.value])
+        },
+        .StepReplay { ticks, .. } => step_of("step", [], [ticks.to_f64()]),
+        .FollowPlayer { player } => step_of("focus_player", [], [player.to_f64()]),
+        .ShowDebugView { view } => step_of("show_view", [], [view.to_f64()]),
+        .LeaveFollow { .. } => step_of("leave_follow", [], []),
+        .PrepareCinematic { .. } => step_of("prepare", [], []),
+        .EditMarks { edit } => mark_step(edit),
+        .LiftReplay { lift } => step_of("lift", [
+            match lift.heroes { .NearCamera => "near_camera", .Selected => "selected", .All => "all" }, if lift.uses_path { "campath" } else { "live_f9" },
+        ], [
+            if lift.start is .Some(tick) { tick.to_f64() } else { -1.0 }, if lift.end is .Some(tick) { tick.to_f64() } else { -1.0 },
+            lift.handle.to_f64(), number_of(lift.has_objects),
+        ]),
+        .OpenLiftedShot => step_of("open_lift", [], []),
+    }
+}
+
+/// export_numbers returns the settings of a video.
+priv fn export_numbers(export: ExportConfig) -> Vec<f64> {
+    // The choices come before the switches.
+    let depth = match export.depth { .Off => 0.0, .Master => 1.0, .MasterAndExr => 2.0 }
+    let normals = match export.passes.normals { .Off => 0.0, .World => 1.0, .Geometric => 2.0 }
+    let compression = match export.passes.compression { .Zip => 0.0, .Zips => 1.0, .Uncompressed => 2.0 }
+    let passes = export.passes
+    let video: Vec<f64> = [
+        export.fps.to_f64(), export.bitrate_mbps.to_f64(), export.encoder.to_f64(), export.speed, export.shutter_samples.to_f64(), export.shutter_angle.to_f64(),
+        depth, normals, compression,
+    ]
+    let switches = [
+        export.is_fixed_step, passes.beauty_hdr, passes.players_hdr, passes.emission, passes.shadows, passes.shadow_ao, passes.multipart, export.layer_world,
+        export.layer_players, export.layer_effects, export.layer_sky, export.clean_world_plate, export.ae_camera, export.usd_camera, export.sfx_reference,
+    ]
+    let flags: Vec<f64> = [number_of(is_on) for is_on in switches]
+    numbers_of([video, flags])
+}
+
+/// room_step describes a request to the room.
+priv fn room_step(request: RoomRequest) -> HostStep {
+    let (words, numbers): (Vec<str>, Vec<f64>) = match request {
+        .Open { is_local, lets_edit } => (["open"], [number_of(is_local), number_of(lets_edit)]),
+        .SetAddress { address } => (["address", address.clone()], []),
+        .Join { is_local, code } => (["join", code.clone()], [number_of(is_local)]),
+        .Leave => (["leave"], []),
+        .JumpTo { peer } => (["jump"], [peer.to_f64()]),
+        .Follow { peer } => (["follow"], [peer.to_f64()]),
+        .SetRole { peer, can_edit } => (["role"], [peer.to_f64(), number_of(can_edit)]),
+        .SetUsualRole { can_edit, is_for_all } => (["usual_role"], [number_of(can_edit), number_of(is_for_all)]),
+        .Remove { peer } => (["kick"], [peer.to_f64()]),
+        .CallAll => (["call"], []),
+        .Lock { uid, label } => (["lock", label.clone()], [uid.to_f64()]),
+        .Unlock { uid } => (["unlock"], [uid.to_f64()]),
+        .CopyTimeline { peer } => (["copy_timeline"], [peer.to_f64()]),
+        .PushTimeline => (["push_timeline"], []),
+        .SetPasscode { passcode } => (["passcode", passcode.clone()], []),
+        .MirrorTimeline { is_on } => (["mirror"], [number_of(is_on)]),
+        .ShowPlayback { playback } => (["playback"], [
+            number_of(playback.is_playing), playback.playhead, number_of(playback.is_looping), playback.duration, number_of(playback.has_clean_view),
+        ]),
+    }
+    HostStep { what: "room", words, numbers }
+}
+
+/// effect_step describes a change to an effect on the timeline.
+priv fn effect_step(at: u64, edit: EffectEdit) -> HostStep {
+    let (words, numbers): (Vec<str>, Vec<f64>) = match edit {
+        .Remove => (["cue_remove"], []),
+        .Move { start, length } => (["cue_move"], [start, length]),
+        .Offset { position } => (["cue_offset"], position.to_vec()),
+        .Turn { angles } => (["cue_turn"], angles.to_vec()),
+        .ResetPlace => (["cue_reset"], []),
+        .Retarget { uid, anchor, place, scale, radius, row } => {
+            let word = match place { .Keep => "keep", .AtAnchor => "anchor", .InWorld => "world" }
+            (["cue_target", anchor.clone(), word], [uid.to_f64(), scale, radius, row.to_f64()])
+        },
+        .SetPointKey { point, time, value, is_cubic } => (["cue_point"], numbers_of([[point.to_f64(), time], value.to_vec(), [number_of(is_cubic)]])),
+        .LinkPoint { point, is_cubic, uid, anchor } => (["cue_link", anchor.clone()], [point.to_f64(), number_of(is_cubic), uid.to_f64()]),
+        .RemovePointKey { point, time } => (["cue_unkey"], [point.to_f64(), time]),
+        .ClearPoint { point } => (["cue_clear"], [point.to_f64()]),
+    }
+    HostStep { what: "timeline", words, numbers: numbers_of([[at.to_f64()], numbers]) }
+}
+
+/// effects_step describes several new effects.
+priv fn effects_step(effects: [NewEffect]) -> HostStep {
+    let words: Vec<str> = ["cues"]
+    let numbers: Vec<f64> = []
+    for effect in effects {
+        for word in [effect.effect.path.clone(), effect.effect.name.clone(), effect.anchor.clone()] { words.push(word.clone()) }
+        for value in [effect.uid.to_f64(), effect.start, effect.length] { numbers.push(value) }
+    }
+    HostStep { what: "timeline", words, numbers }
+}

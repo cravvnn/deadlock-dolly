@@ -1,0 +1,184 @@
+namespace dolly_ui.app
+
+/// MERGE_WINDOW_S is the coalescing window in seconds matching dolly/shot_history.py.
+pub const MERGE_WINDOW_S: f64 = 0.35
+
+/// DEFAULT_MAX_HISTORY is the default maximum number of undo entries.
+pub const DEFAULT_MAX_HISTORY: u64 = 100
+
+/// DEFAULT_MAX_HISTORY_BYTES is the default byte budget (16 MiB) for undo history.
+pub const DEFAULT_MAX_HISTORY_BYTES: u64 = 16 * 1024 * 1024
+
+/// ShotSnapshot stores one serialized shot revision inside ShotHistory.
+@derive(Eq)
+pub struct ShotSnapshot {
+    /// payload is the opaque shot text snapshot.
+    pub payload: str,
+    /// selected_time is the selected camera arrival time in seconds, if any.
+    pub selected_time: Option<f64> = .None,
+    /// size_bytes is the tracked byte footprint of payload.
+    pub size_bytes: u64 = 0,
+}
+
+/// ShotHistory implements bounded in-memory undo/redo matching dolly/shot_history.py.
+@derive(Eq)
+pub struct ShotHistory {
+    /// max_entries caps the number of retained snapshots (>= 2).
+    pub max_entries: u64 = DEFAULT_MAX_HISTORY,
+    /// max_bytes caps the cumulative snapshot byte budget (>= 1).
+    pub max_bytes: u64 = DEFAULT_MAX_HISTORY_BYTES,
+    /// revision increments (wrapping non-zero u32) on reset, record, move, and collapsed rebase.
+    pub revision: u32 = 1,
+    /// states holds the ordered timeline of snapshots.
+    states: Vec<ShotSnapshot> = [],
+    /// index points at the currently active snapshot inside states.
+    index: u64 = 0,
+    /// saved_payload holds the last saved payload for dirty detection.
+    saved_payload: str = "",
+    /// merge_key identifies the active continuous edit stream, or empty for none.
+    merge_key: str = "",
+    /// merge_time_s records the timestamp of the last merged edit.
+    merge_time_s: f64 = 0.0,
+}
+
+/// make_snapshot constructs a ShotSnapshot with tracked UTF-8 byte length.
+priv fn make_snapshot(payload: str, selected_time: Option<f64>) -> ShotSnapshot {
+    ShotSnapshot { payload: payload.clone(), selected_time, size_bytes: payload.len() }
+}
+
+/// advance_revision increments revision as a non-zero 32-bit counter.
+priv fn advance_revision(mut history: ShotHistory) {
+    let next = (history.revision + 1) & 0xffffffff
+    history.revision = if next == 0 { 1 } else { next }
+}
+
+/// new creates a ShotHistory initialized with initial_payload as saved state.
+pub fn ShotHistory.new(initial_payload: str, max_entries: u64, max_bytes: u64) -> ShotHistory {
+    let entries = std.num.max(2u64, max_entries)
+    let budget = std.num.max(1u64, max_bytes)
+    let snap = make_snapshot(initial_payload, .None)
+    ShotHistory {
+        max_entries: entries,
+        max_bytes: budget,
+        revision: 1,
+        states: [snap],
+        index: 0,
+        saved_payload: initial_payload.clone(),
+    }
+}
+
+/// reset replaces the history stack with a fresh saved snapshot.
+pub fn ShotHistory.reset(mut history: ShotHistory, payload: str) {
+    // Replace the timeline with one saved snapshot and clear merge tracking.
+    history.states = [make_snapshot(payload, .None)]
+    history.index = 0
+    history.saved_payload = payload.clone()
+    history.merge_key = ""
+    history.merge_time_s = 0.0
+    advance_revision(mut history)
+}
+
+/// can_undo reports whether at least one earlier snapshot exists.
+pub fn ShotHistory.can_undo(history: ShotHistory) -> bool { history.index > 0 }
+
+/// can_redo reports whether at least one later snapshot exists.
+pub fn ShotHistory.can_redo(history: ShotHistory) -> bool { history.index + 1 < history.states.len() }
+
+/// len returns the number of retained snapshots.
+pub fn ShotHistory.len(history: ShotHistory) -> u64 { history.states.len() }
+
+/// current returns the active snapshot.
+pub fn ShotHistory.current(history: ShotHistory) -> ShotSnapshot { history.states[history.index].clone() }
+
+/// select updates selected_time on the active snapshot.
+pub fn ShotHistory.select(mut history: ShotHistory, selected_time: Option<f64>) {
+    history.states[history.index].selected_time = selected_time
+}
+
+/// is_dirty reports whether payload differs from the last saved marker.
+pub fn ShotHistory.is_dirty(history: ShotHistory, payload: str) -> bool { payload != history.saved_payload }
+
+/// mark_saved updates the saved marker to payload and ends any active merge stream.
+pub fn ShotHistory.mark_saved(mut history: ShotHistory, payload: str) {
+    history.saved_payload = payload.clone()
+    history.merge_key = ""
+}
+
+/// record pushes a new snapshot, coalescing matching merge_key edits within MERGE_WINDOW_S.
+pub fn ShotHistory.record(
+    mut history: ShotHistory,
+    payload: str,
+    selected_time: Option<f64>,
+    merge_key: str,
+    now_s: f64,
+) -> bool {
+    // Skip no-op records matching the active snapshot.
+    if payload == history.states[history.index].payload { return false }
+    let snap = make_snapshot(payload, selected_time)
+    let can_merge = merge_key != ""
+        && merge_key == history.merge_key
+        && history.index > 0
+        && history.index + 1 == history.states.len()
+        && now_s - history.merge_time_s <= MERGE_WINDOW_S
+
+    // Either coalesce in place or truncate redo entries and append.
+    if can_merge {
+        history.states[history.index] = snap
+    } else {
+        let kept: Vec<ShotSnapshot> = []
+        for at in 0..(history.index + 1) { kept.push(history.states[at].clone()) }
+        kept.push(snap)
+        history.states = kept
+        history.index += 1
+    }
+    history.merge_key = merge_key.clone()
+    history.merge_time_s = now_s
+
+    // Prune oldest entries until both count and byte limits are satisfied.
+    let total: u64 = 0
+    for item in history.states { total += item.size_bytes }
+    while history.states.len() > 1 && (history.states.len() > history.max_entries || total > history.max_bytes) {
+        total -= history.states[0].size_bytes
+        let next: Vec<ShotSnapshot> = []
+        for at in 1..history.states.len() { next.push(history.states[at].clone()) }
+        history.states = next
+        if history.index > 0 { history.index -= 1 }
+    }
+    advance_revision(mut history)
+    true
+}
+
+/// move_step steps backward (redo=false) or forward (redo=true) and returns the target snapshot.
+pub fn ShotHistory.move_step(mut history: ShotHistory, redo: bool) -> Option<ShotSnapshot> {
+    // Verify bounds, clear merge state, advance revision, and return the snapshot.
+    let ok = if redo { history.can_redo() } else { history.can_undo() }
+    if !ok { return .None }
+    history.merge_key = ""
+    if redo { history.index += 1 } else { history.index -= 1 }
+    advance_revision(mut history)
+    .Some(history.states[history.index].clone())
+}
+
+/// collapse_duplicates removes adjacent snapshots with identical payloads after a rebase.
+pub fn ShotHistory.collapse_duplicates(mut history: ShotHistory, force_advance: bool) -> bool {
+    // Keep the first snapshot and drop any neighbor whose payload equals its predecessor.
+    let next: Vec<ShotSnapshot> = [history.states[0].clone()]
+    let new_index: u64 = 0
+    let collapsed = false
+    for at in 1..history.states.len() {
+        let cur = history.states[at].clone()
+        if cur.payload == next[next.len() - 1].payload {
+            collapsed = true
+        } else {
+            if at <= history.index { new_index = next.len() }
+            next.push(cur)
+        }
+    }
+
+    // Update merge stream and revision when anything collapsed or force_advance is set.
+    history.states = next
+    history.index = std.num.min(new_index, history.states.len() - 1)
+    if collapsed { history.merge_key = "" }
+    if force_advance || collapsed { advance_revision(mut history) }
+    collapsed
+}

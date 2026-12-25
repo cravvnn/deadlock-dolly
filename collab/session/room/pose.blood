@@ -1,0 +1,63 @@
+namespace dolly_collab
+
+/// FOLLOW_SHARE is the part of the way to the followed camera that one step covers.
+priv const FOLLOW_SHARE: f64 = 0.5
+
+/// FOLLOW_REST is the distance in each number of a pose at which a step goes all the way.
+priv const FOLLOW_REST: f64 = 0.5
+
+/// clean_pose rounds a camera to two decimals, or returns none when a number is not finite.
+/// The pose is x, y, z, pitch, yaw, roll and field of view. A field of view that no camera has becomes 90 degrees.
+pub fn clean_pose(pose: [f64; 7]) -> Option<[f64; 7]> {
+    let out = pose
+    for number in mut out {
+        if !number.is_finite() { return .None }
+        number = round_decimals(number, 2)
+    }
+    if out[6] < 1.0 || out[6] > 179.0 { out[6] = 90.0 }
+    .Some(out)
+}
+
+/// round_decimals rounds a number to the nearest one with so many decimals.
+priv fn round_decimals(value: f64, decimals: u64) -> f64 { std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(value, decimals)) ?? value }
+
+/// pose_from_json reads a camera from a list of numbers. The field of view may be missing.
+priv fn pose_from_json(value: std.json.Value) -> Option<[f64; 7]> {
+    // Every number that is there must be one.
+    let .List { items } = value else { return .None }
+    if items.len() < 6 { return .None }
+    let pose = DEFAULT_POSE
+    for index in 0..std.num.min(items.len(), pose.len()) {
+        let .Some(number) = json_float(items[index]) else { return .None }
+        pose[index] = number
+    }
+    clean_pose(pose)
+}
+
+/// PoseStep is one step of a camera towards another.
+@derive(Copy, Eq)
+priv struct PoseStep {
+    /// pose is the camera after the step.
+    pose: [f64; 7],
+    /// is_last says that the camera has arrived.
+    is_last: bool,
+}
+
+/// ease_pose moves a camera part of the way to another. Angles turn the short way around.
+priv fn ease_pose(from: [f64; 7], target: [f64; 7]) -> PoseStep {
+    // Move every number.
+    let pose = from
+    let is_last = true
+    for index in 0..pose.len() {
+        let way = target[index] - from[index]
+        if index >= 3 && index < 6 { way = way - 360.0 * std.f64.round_ties_even(way / 360.0) }
+        pose[index] = from[index] + way * FOLLOW_SHARE
+        let rest = way * (1.0 - FOLLOW_SHARE)
+        if std.num.max(rest, -rest) >= FOLLOW_REST { is_last = false }
+    }
+
+    // Arrive, or round the place in between.
+    if is_last { return PoseStep { pose: target, is_last } }
+    for number in mut pose { number = round_decimals(number, 2) }
+    PoseStep { pose, is_last }
+}

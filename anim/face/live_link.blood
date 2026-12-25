@@ -1,0 +1,138 @@
+namespace dolly_anim.face
+
+/// VERSIONS is the range of the packet versions that are read.
+priv const VERSIONS: (u8, u8) = (2, 6)
+/// MAX_NAME is the longest device id or subject in bytes.
+priv const MAX_NAME: i32 = 256
+/// FRAME_TIME is the length of the time of the frame, which nothing here needs.
+priv const FRAME_TIME: u64 = 16
+/// MAX_VALUES is the most values that a packet may hold.
+priv const MAX_VALUES: u64 = 80
+/// SHORTEST is the length of a packet with empty names and only the blend shapes.
+priv const SHORTEST: u64 = 1 + 4 + 4 + FRAME_TIME + 1 + BLEND_SHAPES * 4
+/// SHAPE_LIMITS is how far a blend shape may lie outside of 0 to 1 in a packet that is read.
+priv const SHAPE_LIMITS: dolly_anim.Range = dolly_anim.Range { low: -0.25, high: 1.5 }
+/// ANGLE_LIMITS is the range of an angle in radians in a packet that is read.
+priv const ANGLE_LIMITS: dolly_anim.Range = dolly_anim.Range { low: -3.5, high: 3.5 }
+
+/// DeviceId is how a packet names the phone. Apps differ in this.
+@derive(Eq)
+pub enum DeviceId {
+    /// Sized is an id of any length with its length in front. The app of Unreal sends it.
+    Sized {
+        /// id names the phone.
+        id: str,
+    },
+    /// Fixed is an id that fills 37 bytes. A longer one is cut off and a shorter one filled up with zeros.
+    Fixed {
+        /// id names the phone in ASCII.
+        id: str,
+    },
+}
+
+/// LiveLinkHeader is what a packet of Live Link Face says besides the face.
+@derive(Eq)
+pub struct LiveLinkHeader {
+    /// version is the version of the packet. Versions 2 to 6 can be read again.
+    pub version: u8 = 6,
+    /// device names the phone.
+    pub device: DeviceId = DeviceId.Sized { id: "00000000-0000-0000-0000-000000000000" },
+    /// subject is the name that the person gave the face in the app.
+    pub subject: str = "iPhone",
+}
+
+/// encode_live_link returns the packet that a phone would send for a reading. The packet has no place for the position of the head.
+pub fn encode_live_link(reading: FaceReading, header: LiveLinkHeader) -> Vec<u8> {
+    // Write the version and the names.
+    let packet = std.bytes.Bytes.new()
+    packet.push_byte(header.version)
+    match header.device {
+        .Sized { id } => push_name(mut packet, id),
+        .Fixed { id } => push_fixed_id(mut packet, id),
+    }
+    push_name(mut packet, header.subject)
+
+    // Write frame 0 at 60 frames a second.
+    for word in [0u32, 0, 60, 1] { packet.push_u32_be(word) }
+
+    // Write the blend shapes, then the angles.
+    packet.push_byte((BLEND_SHAPES + ANGLES).to_u8())
+    for at in 0..BLEND_SHAPES { push_f32_be(mut packet, clamped(reading.values[at] ?? 0.0, 0.0, 1.0)) }
+    for at in BLEND_SHAPES..BLEND_SHAPES + ANGLES { push_f32_be(mut packet, (reading.values[at] ?? 0.0) * (std.f64.PI / 180.0)) }
+    std.bytes.Bytes.into_vec(move packet)
+}
+
+/// push_name appends a string with its length in front.
+priv fn push_name(mut packet: std.bytes.Bytes, name: str) {
+    packet.push_u32_be(name.len().to_u32())
+    packet.push_str(name)
+}
+
+/// push_fixed_id appends an id of 37 bytes. Characters outside ASCII become question marks.
+priv fn push_fixed_id(mut packet: std.bytes.Bytes, id: str) {
+    let end = packet.len() + 37
+    for char in id.chars() {
+        if packet.len() < end { packet.push_byte(if char < 128 { char.to_u8() } else { 0x3F }) }
+    }
+    while packet.len() < end { packet.push_byte(0x30) }
+}
+
+/// decode_live_link returns the reading of a packet of Live Link Face, with its angles in degrees, and the subject.
+/// The id of the phone has its length in front in some apps and fills 36 or 37 bytes in others, so each form is tried until the rest of the packet fits.
+pub fn decode_live_link(data: [u8]) -> (FaceReading, str) fails { FaceError } {
+    // Check the length and version.
+    if data.len() < SHORTEST { fail invalid("Packet too short for Live Link Face binary format") }
+    let version = data[0]
+    if version < VERSIONS.0 || version > VERSIONS.1 { fail invalid("Unsupported Live Link Face binary version: $version") }
+
+    // Try the form with a length first.
+    let size = load_i32_be(data, 1)
+    if size >= 0 && size <= MAX_NAME && read_subject(data, 5 + size.to_u64()) is .Some(found) { return found }
+
+    // Try the fixed lengths. The longer id starts with a dollar sign.
+    let lengths: [u64; 2] = if data[1] == 0x24 { [37, 36] } else { [36, 37] }
+    for length in lengths {
+        if read_subject(data, 1 + length) is .Some(found) { return found }
+    }
+    fail invalid("Packet does not match Unreal Live Link Face binary layout")
+}
+
+/// read_subject reads a packet from the subject on, or returns none when the rest does not fit exactly.
+priv fn read_subject(data: [u8], start: u64) -> Option<(FaceReading, str)> {
+    // Read the subject.
+    if start + 4 > data.len() { return .None }
+    let size = load_i32_be(data, start)
+    if size < 0 || size > MAX_NAME { return .None }
+    let name = start + 4
+    let after = name + size.to_u64() + FRAME_TIME
+    if after + 1 > data.len() { return .None }
+
+    // Read the values.
+    let count = data[after].to_u64()
+    if count < BLEND_SHAPES || count > MAX_VALUES || after + 1 + count * 4 != data.len() { return .None }
+    let .Some(reading) = read_values(data[after + 1..data.len()], count) else { return .None }
+    .Some((reading, std.text.from_utf8_lossy(data[name..name + size.to_u64()])))
+}
+
+/// read_values reads the blend shapes, and the angles when the packet has them. It returns none when a value is out of range.
+priv fn read_values(data: [u8], count: u64) -> Option<FaceReading> {
+    // Read the blend shapes.
+    let reading = FaceReading {}
+    for at in 0..BLEND_SHAPES {
+        let value = load_f32_be(data, at * 4)
+        if !SHAPE_LIMITS.contains(value) { return .None }
+        reading.values[at] = .Some(clamped(value, 0.0, 1.0))
+    }
+
+    // Read the angles.
+    if count < BLEND_SHAPES + ANGLES { return .Some(reading) }
+    for at in BLEND_SHAPES..BLEND_SHAPES + ANGLES {
+        let value = load_f32_be(data, at * 4)
+        if !ANGLE_LIMITS.contains(value) { return .None }
+        reading.values[at] = .Some(degrees(value))
+    }
+    .Some(reading)
+}
+
+/// degrees converts an angle from radians.
+priv fn degrees(radians: f64) -> f64 { radians * (180.0 / std.f64.PI) }

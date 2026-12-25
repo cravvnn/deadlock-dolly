@@ -1,0 +1,116 @@
+namespace dolly_media.vpk_clips
+
+/// MAX_EVENTS is how many events of a clip count, and how often a strip can repeat one.
+pub const MAX_EVENTS: u64 = 256
+
+/// ParticleEvent is an effect that a clip starts.
+@derive(Eq)
+pub struct ParticleEvent {
+    /// time_s is when it starts, in seconds from the start of the clip.
+    pub time_s: f64,
+    /// duration_s is how long it lasts. Zero means that the clip does not say.
+    pub duration_s: f64,
+    /// path is where the game finds the effect.
+    pub path: str,
+    /// attachment is the name of the point that the effect follows, or empty text.
+    pub attachment: str,
+}
+
+/// SoundEvent is a sound that a clip starts.
+@derive(Eq)
+pub struct SoundEvent {
+    /// time_s is when it starts, in seconds from the start of the clip.
+    pub time_s: f64,
+    /// name is the tag that the hero's sound list turns into a sound.
+    pub name: str,
+    /// attachment is the name of the point that the sound comes from, or empty text.
+    pub attachment: str,
+}
+
+/// ClipEvents holds what a clip starts while it plays.
+@derive(Eq)
+pub struct ClipEvents {
+    /// duration_s is the length of the clip in seconds.
+    pub duration_s: f64,
+    /// particles are the effects, sorted by time.
+    pub particles: Vec<ParticleEvent>,
+    /// sounds are the sounds, sorted by time.
+    pub sounds: Vec<SoundEvent>,
+}
+
+/// finite_number returns a JSON number that is not too large.
+priv fn finite_number(value: std.json.Value) -> Option<f64> {
+    let .Number { value: number } = value else { return .None }
+    let parsed = std.num.parse_f64(number.text) ?? std.f64.NAN
+    if parsed.is_finite() { .Some(parsed) } else { .None }
+}
+
+/// clip_seconds returns the length of a clip, which must be above zero.
+priv fn clip_seconds(root: std.json.Value) -> Option<f64> {
+    let .Some(member) = root.get_view("m_flDuration") else { return .None }
+    let .Some(seconds) = finite_number(member) else { return .None }
+    if seconds > 0.0 { .Some(seconds) } else { .None }
+}
+
+/// rounded_4 rounds a time to 0.1 ms and never returns negative zero.
+priv fn rounded_4(value: f64) -> f64 { (std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(value, 4)) ?? value) + 0.0 }
+
+/// clip_part returns a member that holds a part of the clip's length, from 0 to 1. The game wraps the number in an object.
+priv fn clip_part(event: std.json.Value, name: str) -> Option<f64> {
+    let .Some(member) = event.get_view(name) else { return .None }
+    let number = if member is .Object { .. } {
+        let .Some(inner) = member.get_view("m_flValue") else { return .None }
+        finite_number(inner)
+    } else { finite_number(member) }
+    if number is .Some(part) { .Some(std.num.clamp(part, 0.0, 1.0)) } else { .None }
+}
+
+/// text_member returns a text member, or empty text.
+priv fn text_member(event: std.json.Value, name: str) -> str { if event.get_view(name) is .Some(member) { member.as_str() ?? "" } else { "" } }
+
+/// trimmed_member returns a text member without outer spaces, or empty text.
+priv fn trimmed_member(event: std.json.Value, name: str) -> str { std.text.trim(text_member(event, name)) }
+
+/// parse reads the events from the decoded DATA block of a clip. It returns none for a block without a length.
+/// It leaves out effects that make no sense on a stage.
+pub fn ClipEvents.parse(root: std.json.Value) -> Option<ClipEvents> {
+    // Without a list there are no events.
+    let .Some(duration) = clip_seconds(root) else { return .None }
+    let events = ClipEvents { duration_s: duration, particles: [], sounds: [] }
+    let .Some(member) = root.get_view("m_events") else { return .Some(events) }
+    let .List { items } = member else { return .Some(events) }
+
+    // Read each event.
+    for i in 0..std.num.min(items.len(), MAX_EVENTS) {
+        let .Some(start) = clip_part(items[i], "m_flStartTime") else { continue }
+        match text_member(items[i], "_class") {
+            "CNmParticleEvent" => { if particle_event(items[i], start, duration) is .Some(event) { events.particles.push(event) } },
+            "CNmTaggedSoundEvent" => {
+                let name = trimmed_member(items[i], "m_name")
+                if name.is_empty() { continue }
+                events.sounds.push(SoundEvent { time_s: rounded_4(start * duration), name, attachment: trimmed_member(items[i], "m_attachmentName") })
+            },
+            _ => {},
+        }
+    }
+
+    // Sort both lists.
+    events.particles.sort_by({ a, b => a.time_s.cmp(b.time_s).then(a.path.cmp(b.path)) })
+    events.sounds.sort_by({ a, b => a.time_s.cmp(b.time_s).then(a.name.cmp(b.name)) })
+    .Some(events)
+}
+
+/// particle_event reads an event that creates an effect.
+priv fn particle_event(event: std.json.Value, start: f64, duration: f64) -> Option<ParticleEvent> {
+    // Other events move or stop an effect.
+    let kind = text_member(event, "m_type")
+    if kind != "Create" && kind != "Create_CFG" { return .None }
+
+    // The path can name the compiled file.
+    let path = trimmed_member(event, "m_hParticleSystem")
+    if path.ends_with(".vpcf_c") { path = path[..path.len() - 2].clone() }
+    if !dolly_media.vpk_particles.is_stageable(path) { return .None }
+    let length = clip_part(event, "m_flDuration") ?? 0.0
+    let attachment = trimmed_member(event, "m_attachmentPoint0")
+    .Some(ParticleEvent { time_s: rounded_4(start * duration), duration_s: rounded_4(length * duration), path, attachment })
+}

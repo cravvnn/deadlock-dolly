@@ -1,0 +1,44 @@
+namespace dolly_media.blender_map
+
+/// MapError says why Dolly could not prepare a map for Blender.
+@derive(Eq)
+pub enum MapError {
+    /// NoMap means that the game has no file for the map.
+    NoMap {
+        /// path is where the map should be.
+        path: str,
+    },
+    /// NoClassicMap means that the map from before the winter was not downloaded.
+    NoClassicMap,
+    /// ViewerFailed means that Source2Viewer could not export the map.
+    ViewerFailed {
+        /// map is the name of the map.
+        map: str,
+        /// detail is the end of what Source2Viewer wrote.
+        detail: str,
+    },
+    /// BadWorld means that the exported map is damaged.
+    BadWorld {
+        /// detail says what is wrong.
+        detail: str,
+    },
+    /// File means that a file could not be read or written.
+    File {
+        /// path is the file.
+        path: str,
+    },
+}
+
+/// message returns the sentence shown to the user.
+pub fn MapError.message(e: MapError) -> str {
+    match e {
+        .NoMap { path } => "The map was not found: $path",
+        .NoClassicMap => "The classic map (no snow) is not downloaded yet. Download it under Settings > Classic map (no snow) > Full map, or export the current map.",
+        .ViewerFailed { map, detail } => "Source2Viewer could not export $map: $detail",
+        .BadWorld { detail } => "The exported map is damaged: $detail",
+        .File { path } => "The file could not be read or written: $path",
+    }
+}
+
+/// bad_world returns the error for a damaged map.
+pub fn bad_world(detail: str) -> MapError { MapError.BadWorld { detail: detail.clone() } }

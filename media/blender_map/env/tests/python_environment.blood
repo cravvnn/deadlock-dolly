@@ -1,0 +1,147 @@
+namespace dolly_media.blender_map.env
+
+/// entities_text returns a list of entities as Source2Viewer writes it.
+priv fn entities_text() -> str {
+    r#"classname "ignored_header"
+====0====
+classname                      "light_environment"
+angles                         [ 42.5, 200.0, 0.0 ]
+color                          [ 255, 230, 200 ]
+brightness                     1.5
+brightnessscale                1.2
+skycolor                       [ 90, 120, 180 ]
+skyintensity                   9
+====1====
+classname "env_sky"
+skyname resource_name:"materials/skybox/winter.vmat"
+startdisabled true
+====2====
+classname "env_sky"
+skyname resource_name:"materials/skybox/day.vmat"
+local.angles "[ 0, 35.5, 0 ]"
+tint_color "[ 255, 220, 200 ]"
+brightnessscale 1.25
+====3====
+classname "env_sky"
+skyname "materials/skybox/off.vmat"
+enabled 0
+====4====
+classname "env_gradient_fog"
+fogcolor "[ 0.5 0.25 1.5e0 ]"
+fogstart -20
+fogend 50
+====5====
+classname "light_omni2"
+origin "[ -10.5, 20, 3e1 ]"
+colormode 1
+colortemperature 2700
+brightness_candelas 40
+brightnessscale 0.5
+size_params "[ 16.0, -24.0, 0.1 ]"
+castshadows 0
+inner_angle 30
+outer_angle 60
+====6====
+classname "LIGHT_BARN"
+origin "[ 600.0, 0.0, 200.0 ]"
+angles "[ 45.0, 0.0, 0.0 ]"
+color "[ 209, 134, 213 ]"
+brightness_lumens "6400.0"
+range "800.0"
+soft_x 0.8
+soft_y 0.1
+skirt 0.4
+directlight 3
+shape 1
+fog "2"
+fogstrength "0.28"
+====7====
+classname light_spot
+brightness 0
+brightness_nits 12
+size_params "[ 2000 4000 0 ]"
+range 3
+outerconeangle 300
+====8====
+classname light_rect
+brightness_legacy 2.5
+colormode 1
+colortemperature 9000
+====9====
+classname light_omni
+enabled false
+====10====
+classname light_omni
+brightness 0
+====11====
+classname "env_volumetric_fog_volume"
+targetname "alley_fog"
+origin "[ 600.0, 0.0, 120.0 ]"
+box_mins "[ -128.0, -128.0, -96.0 ]"
+fogstrength "0.25"
+tintcolor "[ 255, 148, 0 ]"
+overridetintcolor "true"
+shape "1"
+falloffexponent 0.01
+====12====
+classname "env_volumetric_fog_volume"
+fogstrength 0.001
+====13====
+classname "info_particle_system"
+effect_name "particles/environmental/Street_Light_Glow_01.vpcf"
+origin "[ 500.0, 0.0, 320.0 ]"
+tint_cp_color "[ 8, 27, 43 ]"
+====14====
+classname "info_particle_system"
+effect_name "storm_glow_01b.vpcf"
+tint_cp_color "[ 0, 1, 2 ]"
+====15====
+classname "info_particle_system"
+effect_name "particles/other.vpcf"
+====16====
+classname "info_particle_system"
+effect_name "particles/storm_glow_01.vpcf"
+start_active 0
+====17====
+classname "env_combined_light_probe_volume"
+origin "[ 128.0, -256.0, 96.0 ]"
+box_mins "[ -512.0, -512.0, -128.0 ]"
+box_maxs "[ 512.0, 512.0, 256.0 ]"
+edge_fade_dists "[ 32.0, 32.0, 16.0 ]"
+angles "[ 0.0, 90.0, 0.0 ]"
+array_index 7
+indoor_outdoor_level 1
+startdisabled 1
+====18====
+classname env_cubemap
+====19====
+classname env_cubemap
+array_index "3.9"
+origin "[ 1 2 ]"
+"#
+}
+
+/// python_environment returns what the Python version reads from the same list.
+priv fn python_environment() -> str {
+    r#"{"sun_angles":[42.5,200.0,0.0],"sun_direction_source":[0.6928140728731604,0.25216370040656594,0.6755902076156602],"sun_color":[1.0,0.7912979403326302,
+0.5775804404296506],"sun_brightness":1.7999999999999998,"sky_color":[0.35294117647058826,0.47058823529411764,0.7058823529411765],"sky_intensity":5.0,
+"sky_name":"materials/skybox/day.vmat","skybox_exr":"","sky_tint":[1.0,0.7156935005064807,0.5775804404296506],"sky_yaw":35.5,"sky_brightness_scale"
+:1.25,"sky_exposure_bias":0.0,"lightmap_dc_exr":"","lightmap_lum_png":"","fog_color":[0.00196078431372549,0.000980392156862745,0.0058823529411764705],
+"fog_start_u":0.0,"fog_end_u":100.0,"lights":[{"classname":"light_omni2","origin":[-10.5,20.0,30.0],"angles":[0.0,0.0,0.0],"color":[1.0,
+0.38499633252299703,0.09622815041292494],"brightness":0.5,"lumens":251.32741228718345,"range_u":512.0,"outer_angle":60.0,"cast_shadows":false,
+"spot_blend":0.5,"size_m":[0.4064,0.6095999999999999],"area_shape":0,"directlight":1,"fog_mode":0,"fog_strength":0.0},{"classname":"light_barn",
+"origin":[600.0,0.0,200.0],"angles":[45.0,0.0,0.0],"color":[0.6375968739940326,0.238397573812271,0.665387298282272],"brightness":1.0,"lumens":6400.0,
+"range_u":800.0,"outer_angle":121.0,"cast_shadows":true,"spot_blend":0.8,"size_m":[0.508,0.508],"area_shape":1,"directlight":3,"fog_mode":2,
+"fog_strength":0.28},{"classname":"light_spot","origin":[0.0,0.0,0.0],"angles":[0.0,0.0,0.0],"color":[1.0,0.8900054069935289,0.7874122893956174],
+"brightness":0.0,"lumens":94247.7796076938,"range_u":64.0,"outer_angle":175.0,"cast_shadows":true,"spot_blend":0.45,"size_m":[50.0,50.0],"area_shape"
+:0,"directlight":1,"fog_mode":0,"fog_strength":0.0},{"classname":"light_rect","origin":[0.0,0.0,0.0],"angles":[0.0,0.0,0.0],"color"
+:[0.6416097515636188,0.7368646519426596,1.0],"brightness":1.0,"lumens":250.0,"range_u":512.0,"outer_angle":90.0,"cast_shadows":true,"spot_blend":0.45,
+"size_m":[0.508,0.508],"area_shape":0,"directlight":1,"fog_mode":0,"fog_strength":0.0}],"probes":[{"array_index":7,"origin":[128.0,-256.0,96.0],
+"indoor_level":1,"exr_path":"","box_mins":[-512.0,-512.0,-128.0],"box_maxs":[512.0,512.0,256.0],"edge_fade_dists":[32.0,32.0,16.0],"angles":[0.0,90.0,
+0.0]},{"array_index":3,"origin":[0.0,0.0,0.0],"indoor_level":0,"exr_path":"","box_mins":[-256.0,-256.0,-256.0],"box_maxs":[256.0,256.0,256.0],
+"edge_fade_dists":[0.0,0.0,0.0],"angles":[0.0,0.0,0.0]}],"fog_volumes":[{"name":"alley_fog","origin":[600.0,0.0,120.0],"angles":[0.0,0.0,0.0],
+"box_mins":[-128.0,-128.0,-96.0],"box_maxs":[256.0,256.0,256.0],"fog_strength":0.25,"tint_color":[1.0,0.2961382707983211,0.0],"override_tint":true,
+"shape":1,"falloff_exponent":0.1}],"glow_sprites":[{"effect":"street_light_glow_01.vpcf","origin":[500.0,0.0,320.0],"tint_color":[0.03137254901960784,
+0.10588235294117647,0.16862745098039217],"is_beam":true},{"effect":"storm_glow_01b.vpcf","origin":[0.0,0.0,0.0],"tint_color":[0.6,0.7,0.9],"is_beam"
+:false}]}"#
+}

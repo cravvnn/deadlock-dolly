@@ -1,0 +1,69 @@
+namespace dolly_bridge
+
+/// DEPTH_LIMIT is the greatest distance that the game can store.
+priv const DEPTH_LIMIT: f64 = 3.4028234663852886e38
+
+/// DepthControl is a control for what the game shows sharply.
+@derive(Copy, Eq)
+pub enum DepthControl {
+    /// Range is a control of the blur by distance, at the number that the game sends for it. The first two are switches:
+    /// 0 turns the blur on with useful distances and the lens off, and 1 only chooses who sets the distances.
+    /// Then come four numbers of one setting, the four distances from near blurry to far blurry, and the tilt to the ground.
+    Range {
+        /// index is the number of the control, from 0 to 10.
+        index: u32,
+    },
+    /// Lens turns the blur of a real lens on, and the blur by distance off.
+    Lens,
+    /// LensSensor is the size of the lens's sensor, from 0.5 to 3.
+    LensSensor,
+    /// LensFocus is the distance in focus of the lens, from 0 to 10,000.
+    LensFocus,
+}
+
+/// DepthEdit is a new value for a control at a moment of the shot.
+/// If the control has keys, the host sets one there. Otherwise the value counts for the whole shot.
+@derive(Copy, Eq)
+pub struct DepthEdit {
+    /// control is the control.
+    pub control: DepthControl,
+    /// time is the moment in seconds.
+    pub time: f64,
+    /// value is the new number, which is 0 or 1 for a switch.
+    pub value: f64,
+}
+
+/// depth_control returns the control of an action, or nothing for another action.
+priv fn depth_control(action: str) -> Option<DepthControl> {
+    for index in 0..11u32 { if action == "set_dof_$index" { return .Some(.Range { index }) } }
+    match action {
+        "set_citadel_dof_enabled" => .Some(.Lens),
+        "set_citadel_dof_sensor_size" => .Some(.LensSensor),
+        "set_citadel_dof_focus_distance" => .Some(.LensFocus),
+        _ => .None,
+    }
+}
+
+/// route_depth handles the actions for what the game shows sharply. It returns false for other actions.
+priv fn route_depth<H: EditorHost>(mut host: H, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // A playing shot shows its own values.
+    let control = depth_control(action) ?? { return false }
+    let activity = host.editor_activity()
+    if activity.is_replay_playing || activity.is_path_playing { fail refused("Pause shot playback before editing DOF.") }
+
+    // Each control has its limits.
+    let value = event.value
+    match control {
+        .Range { index } => {
+            let is_allowed = if index < 2 { is_switch(value) } else { value.is_finite() && value.abs() <= DEPTH_LIMIT }
+            if !is_allowed { fail refused("DOF value is outside the native control's range") }
+        },
+        .Lens => { let _ = need_switch(value, "Citadel DOF switch must be on or off")? },
+        .LensSensor => { let _ = need_number(value, 0.5, 3.0, "Citadel DOF value is outside the native control's range")? },
+        .LensFocus => { let _ = need_number(value, 0.0, 10000.0, "Citadel DOF value is outside the native control's range")? },
+    }
+
+    // The shot changes when the game has shown the value. A refused task says why by itself.
+    let _ = host.start_task(.PreviewDepth { edit: DepthEdit { control, time: host.shot_path().time, value } })
+    true
+}

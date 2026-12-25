@@ -1,0 +1,58 @@
+namespace dolly_core.settings.history
+
+/// sample_take builds a valid RenderTakeEntry for tests.
+priv fn sample_take(path: str, ts: str) -> RenderTakeEntry {
+    RenderTakeEntry {
+        codec: "libx264",
+        passes: ["color", "depth_exr", "world", "audio"],
+        fps: 60,
+        shutter_samples: 4,
+        shutter_angle: 180,
+        resolution: "1920x1080",
+        output_path: path.clone(),
+        timestamp_utc: ts.clone(),
+        shot_name: "Opening",
+    }
+}
+
+test "validation, sanitization, summary, and recall match render_history.py" {
+    assert is_valid_resolution("") && is_valid_resolution("1920x1080")
+    assert !is_valid_resolution("10x10") && !is_valid_resolution("1920×1080")
+    assert is_valid_timestamp("2026-12-25T13:50:00Z") && !is_valid_timestamp("2026-13-25T13:50:00Z")
+
+    let raw = RenderTakeEntry {
+        codec: "libx264\n",
+        passes: ["COLOR", "depth_exr", "color", "world", "audio"],
+        fps: 60,
+        shutter_samples: 4,
+        shutter_angle: 180,
+        resolution: "1920×1080",
+        output_path: "  /renders/take.mp4  ",
+        timestamp_utc: "2026-12-25T13:50:00Z",
+        shot_name: "Intro\t",
+    }
+    let .Ok(clean) = sanitize_entry(raw) else { assert false; return }
+    assert clean.codec == "libx264" && clean.passes == ["color", "depth_exr", "world", "audio"]
+    assert clean.resolution == "1920x1080" && clean.output_path == "/renders/take.mp4"
+    assert clean.preset_summary == "libx264 · 60 FPS · 1920x1080 · 4x 180deg · color+depth_exr+world+audio"
+
+    let .Ok(recalled) = recall_settings(clean) else { assert false; return }
+    assert recalled.depth && recalled.depth_exr && recalled.bundle_audio && !recalled.camera_track
+    assert recalled.layers == ["world"]
+}
+
+test "add_entry prunes oldest entries and JSON round trip succeeds" {
+    let items: Vec<RenderTakeEntry> = []
+    for i in 0..5u64 {
+        let .Ok(next) = add_entry(items, sample_take("/out/$i.mp4", "2026-12-25T13:50:0${i}Z"), 3) else {
+            assert false; return
+        }
+        items = next
+    }
+    assert items.len() == 3 && items[0].output_path == "/out/2.mp4" && items[2].output_path == "/out/4.mp4"
+
+    let .Ok(encoded) = encode_history_json(items) else { assert false; return }
+    let .Ok(decoded) = decode_history_json(encoded, 3) else { assert false; return }
+    assert decoded == items
+    assert decode_history_json(encoded, 2).is_err()
+}

@@ -1,0 +1,67 @@
+namespace dolly_camera
+
+/// AttachPurpose is what the attach camera uses a field of the game's memory for.
+@derive(Copy, Eq)
+pub enum AttachPurpose {
+    /// SceneNode links a player to its place in the scene.
+    SceneNode,
+    /// Owner links a place in the scene back to its player.
+    Owner,
+    /// PlayerOrigin is the player's position.
+    PlayerOrigin,
+    /// PlayerAngles is the player's rotation.
+    PlayerAngles,
+    /// EyeOffset is the eyes' height above the player's position.
+    EyeOffset,
+    /// EyeAngles is where the player looks.
+    EyeAngles,
+    /// SceneChild is the first part attached to a scene node.
+    SceneChild,
+    /// SceneSibling is the next part attached to the same scene node.
+    SceneSibling,
+    /// WorldTransform is a scene node's full placement.
+    WorldTransform,
+    /// AttachBone is the bone that a part is attached to.
+    AttachBone,
+    /// OwnerEntity is the entity that owns another.
+    OwnerEntity,
+    /// PawnController is the player that controls a character.
+    PawnController,
+    /// LifeState reports whether an entity is alive for dead eyes handling.
+    LifeState,
+}
+
+/// AttachField is one field that the attach camera reads from the game.
+@derive(Eq)
+pub struct AttachField {
+    /// purpose is what the camera uses it for.
+    pub purpose: AttachPurpose,
+    /// class_name is the game class that holds it.
+    pub class_name: str,
+    /// field is its name in the class.
+    pub field: str,
+    /// expected_type must appear in the type that the game reports.
+    pub expected_type: str,
+    /// is_required is true when no attach camera works without it.
+    pub is_required: bool = true,
+}
+
+/// NODE is the class of a place in the scene.
+priv const NODE: str = "CGameSceneNode"
+
+/// attach_fields returns the fields whose types the attach camera checks.
+/// An optional field only serves the features that need it.
+pub fn attach_fields() -> Vec<AttachField> {
+    [
+        AttachField { purpose: .PlayerOrigin, class_name: NODE, field: "m_vecAbsOrigin", expected_type: "VectorWS" },
+        AttachField { purpose: .PlayerAngles, class_name: NODE, field: "m_angAbsRotation", expected_type: "QAngle" },
+        AttachField { purpose: .EyeOffset, class_name: "C_BaseModelEntity", field: "m_vecViewOffset", expected_type: "CNetworkViewOffsetVector" },
+        AttachField { purpose: .EyeAngles, class_name: "C_CitadelPlayerPawn", field: "m_angEyeAngles", expected_type: "QAngle" },
+        AttachField { purpose: .SceneChild, class_name: NODE, field: "m_pChild", expected_type: "CGameSceneNode*" },
+        AttachField { purpose: .SceneSibling, class_name: NODE, field: "m_pNextSibling", expected_type: "CGameSceneNode*" },
+        AttachField { purpose: .WorldTransform, class_name: NODE, field: "m_nodeToWorld", expected_type: "CTransformWS", is_required: false },
+        AttachField { purpose: .AttachBone, class_name: NODE, field: "m_nParentAttachmentOrBone", expected_type: "int16", is_required: false },
+        AttachField { purpose: .OwnerEntity, class_name: "C_BaseEntity", field: "m_hOwnerEntity", expected_type: "CHandle", is_required: false },
+        AttachField { purpose: .PawnController, class_name: "C_BasePlayerPawn", field: "m_hController", expected_type: "CHandle", is_required: false },
+    ]
+}

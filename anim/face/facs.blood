@@ -1,0 +1,44 @@
+namespace dolly_anim.face
+
+/// Sides holds the value of a facial controller for each half of the face.
+@derive(Copy, Eq)
+pub struct Sides {
+    /// left is the value of the character's left half.
+    pub left: f64 = 0.0,
+    /// right is the value of the character's right half.
+    pub right: f64 = 0.0,
+}
+
+/// facs returns the value of each facial controller of the game's own characters, in the order of lipsync.FACS_NAMES.
+/// The two controllers of the jaw have the same value on both sides. The first and last controllers run from -1 to 1 and the others from 0 to 1.
+pub fn FaceReading.facs(reading: FaceReading) -> [Sides; 24] {
+    // Read the parts that need more than a copy.
+    let (closed, raised) = (pair(reading, .EyeBlinkLeft, .EyeBlinkRight), pair(reading, .EyeWideLeft, .EyeWideRight))
+    let (lowered, sneer) = (pair(reading, .BrowDownLeft, .BrowDownRight), pair(reading, .NoseSneerLeft, .NoseSneerRight))
+    let (funnel, tuck) = (both(reading, .MouthFunnel), both(reading, .MouthRollLower))
+    let lids = Sides { left: clamped(raised.left - closed.left, -1.0, 1.0), right: clamped(raised.right - closed.right, -1.0, 1.0) }
+    let jaw = clamped(unit(reading, .JawOpen) * (1.0 - 0.35 * unit(reading, .MouthClose)), 0.0, 1.0)
+    let thrust = clamped(unit(reading, .JawForward) - tuck.left * 0.4, -1.0, 1.0)
+
+    // Fill the controllers from the eyes to the jaw.
+    [
+        lids, closed, raised, both(reading, .BrowInnerUp), pair(reading, .BrowOuterUpLeft, .BrowOuterUpRight), lowered, lowered.scaled(0.75),
+        pair(reading, .EyeSquintLeft, .EyeSquintRight), pair(reading, .CheekSquintLeft, .CheekSquintRight), pair(reading, .MouthSmileLeft, .MouthSmileRight),
+        pair(reading, .MouthFrownLeft, .MouthFrownRight), pair(reading, .MouthStretchLeft, .MouthStretchRight), both(reading, .MouthShrugLower),
+        pair(reading, .MouthUpperUpLeft, .MouthUpperUpRight), sneer, sneer.scaled(0.65), both(reading, .MouthPucker),
+        pair(reading, .MouthPressLeft, .MouthPressRight), tuck, funnel, funnel.scaled(0.85), pair(reading, .MouthLowerDownLeft, .MouthLowerDownRight),
+        Sides { left: jaw, right: jaw }, Sides { left: thrust, right: thrust },
+    ]
+}
+
+/// unit returns a blend shape moved into the range from 0 to 1.
+priv fn unit(reading: FaceReading, channel: Channel) -> f64 { clamped(reading.value(channel), 0.0, 1.0) }
+
+/// pair returns the blend shapes of the two halves.
+priv fn pair(reading: FaceReading, left: Channel, right: Channel) -> Sides { Sides { left: unit(reading, left), right: unit(reading, right) } }
+
+/// both returns one blend shape for both halves.
+priv fn both(reading: FaceReading, channel: Channel) -> Sides { pair(reading, channel, channel) }
+
+/// scaled returns both values times a number.
+priv fn Sides.scaled(sides: Sides, by: f64) -> Sides { Sides { left: sides.left * by, right: sides.right * by } }

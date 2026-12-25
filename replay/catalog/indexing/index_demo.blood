@@ -1,0 +1,82 @@
+namespace dolly_replay.catalog
+
+/// IndexOptions says how to read replays.
+@derive(Eq)
+pub struct IndexOptions {
+    /// force reads a replay again even if the catalog has it.
+    pub force: bool = false,
+    /// helper_sha256 is the hash of the helper program, or none to do without it.
+    pub helper_sha256: Option<str> = .None,
+}
+
+/// index_demo puts one replay into the catalog unless it is there already.
+/// A caller that reads several replays at once calls the functions below instead, in the same order.
+pub fn ReplayCatalog.index_demo<T: ReplayTools>(mut catalog: ReplayCatalog, mut tools: T, file: DemoFile, options: IndexOptions) -> IndexResult {
+    // An unchanged file needs no work.
+    if !options.force && catalog.recall_file(file) is .Some(known) { return known }
+    if ReplayTools.is_cancelled(mut tools) { return IndexResult { demo_path: file.path.clone(), status: .Cancelled } }
+
+    // The file may have moved, have a new time, or be a copy.
+    let hashed = try tools.hash_file(file.path)
+    if hashed is .Err(error) { return IndexResult { demo_path: file.path.clone(), status: .Failed, error: error.detail.clone() } }
+    let sha256 = demo_key(hashed.ok() ?? "")
+    if !options.force && catalog.demo(sha256) is .Some(demo) {
+        let is_copy = demo.file.path != file.path && tools.is_present(demo.file.path)
+        return catalog.recall_content(demo, file, is_copy)
+    }
+
+    // Read the replay.
+    let extraction = extract_replay(mut tools, file.path, catalog.wants_helper(file, options))
+    if ReplayTools.is_cancelled(mut tools) { extraction = .Cancelled }
+    catalog.store_extraction(file, sha256, extraction, options, tools.now())
+}
+
+/// recall_file returns the result for a file that has not changed since the catalog got it.
+pub fn ReplayCatalog.recall_file(catalog: ReplayCatalog, file: DemoFile) -> Option<IndexResult> {
+    for demo in catalog.demos.values_view() {
+        if demo.file == file { return .Some(result_of(.Skipped, file.path, demo)) }
+    }
+    .None
+}
+
+/// recall_content returns the result for a file with the content of a known replay.
+/// Unless the file is a copy of one that is still there, the catalog follows it, so that recall_file knows it next time.
+pub fn ReplayCatalog.recall_content(mut catalog: ReplayCatalog, demo: DemoRecord, file: DemoFile, is_copy: bool) -> IndexResult {
+    if !is_copy { change(mut catalog, .PutDemo { demo: DemoRecord { file: file.clone(), ..demo.clone() } }) }
+    result_of(.Skipped, file.path, demo)
+}
+
+/// wants_helper says whether to run the helper on a file. The same helper gets only one chance, unless the user insists.
+pub fn ReplayCatalog.wants_helper(catalog: ReplayCatalog, file: DemoFile, options: IndexOptions) -> bool {
+    let .Some(helper) = options.helper_sha256 else { return false }
+    options.force || !catalog.has_failed(file, helper)
+}
+
+/// store_extraction puts a replay into the catalog. It also remembers whether the helper failed.
+pub fn ReplayCatalog.store_extraction(
+    mut catalog: ReplayCatalog, file: DemoFile, sha256: str, extraction: Extraction, options: IndexOptions, now: str,
+) -> IndexResult {
+    // Nothing changes after the user cancels.
+    let .Read { details, helper_failure, warnings } = extraction else {
+        return IndexResult { demo_path: file.path.clone(), sha256: sha256.clone(), status: .Cancelled }
+    }
+
+    // Remember a failure until the helper succeeds.
+    if helper_failure is .Some(reason) {
+        catalog.record_failure(file, options.helper_sha256 ?? "", reason, now)
+    } else if details.source == .Indexer {
+        let _ = catalog.clear_failures(.Some(file.path.clone()))
+    }
+
+    // Store the replay.
+    catalog.upsert_demo(sha256, file, details, now)
+    IndexResult {
+        demo_path: file.path.clone(),
+        sha256: demo_key(sha256),
+        status: .Indexed,
+        source: .Some(details.source),
+        moment_count: details.moments.len(),
+        roster_count: details.roster.len(),
+        warnings: warnings.clone(),
+    }
+}

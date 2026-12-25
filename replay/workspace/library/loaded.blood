@@ -1,0 +1,54 @@
+namespace dolly_replay.workspace
+
+/// ReplayFile identifies the replay that a workspace belongs to.
+@derive(Eq)
+pub struct ReplayFile {
+    /// key is the replay's demo_key.
+    pub key: str,
+    /// name is the file name without folders.
+    pub name: str,
+    /// size is the size of the file in bytes.
+    pub size: i64,
+    /// sha256 is the hash of the whole file in lowercase hexadecimal, or empty if unknown.
+    pub sha256: str = "",
+}
+
+/// LoadState says what a workspace file was like.
+@derive(Copy, Eq)
+pub enum LoadState {
+    /// Ready means the workspace comes from its file.
+    Ready,
+    /// Missing means there is no file yet.
+    Missing,
+    /// Newer means a later version of Dolly wrote the file. The workspace is empty and nobody can save it.
+    Newer,
+    /// Invalid means the file could not be read. The workspace is empty, and the next save backs up the file first.
+    Invalid,
+    /// Unavailable means the replay has no workspace, because its key is unknown.
+    Unavailable,
+}
+
+/// Loaded is a workspace with the key that it is stored under.
+@derive(Eq)
+pub struct Loaded {
+    /// workspace is the content, with the present name and size of the replay.
+    pub workspace: DemoWorkspace,
+    /// key is the key of the file. It differs from the replay's when another replay already uses that one.
+    pub key: str,
+    /// state says what the file was like.
+    pub state: LoadState,
+}
+
+/// LegacyOutcome is the result of importing an old sidecar.
+@derive(Eq)
+pub struct LegacyOutcome {
+    /// loaded is the new workspace.
+    pub loaded: Loaded,
+    /// dropped describes what did not fit into the workspace.
+    pub dropped: Vec<str>,
+    /// error says why the workspace could not be saved, if it was not.
+    pub error: Option<WorkspaceError>,
+}
+
+/// may_remove_sidecar says whether the workspace file now holds everything that the sidecar does.
+pub fn LegacyOutcome.may_remove_sidecar(outcome: LegacyOutcome) -> bool { outcome.error.is_none() && outcome.dropped.is_empty() }

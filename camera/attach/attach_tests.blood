@@ -1,0 +1,89 @@
+namespace dolly_camera
+
+/// game_layouts returns the console's replies for a game that has every required field.
+priv fn game_layouts() -> Map<str, str> {
+    let layouts: Map<str, str> = Map.new()
+    let node: Vec<str> = [
+        "  0  48 CGameSceneNode m_pOwner CEntityInstance*", "  0  64 CGameSceneNode m_pChild CGameSceneNode*",
+        "  0  72 CGameSceneNode m_pNextSibling CGameSceneNode*", "  0 200 CGameSceneNode m_vecAbsOrigin VectorWS",
+        "  0 212 CGameSceneNode m_angAbsRotation QAngle",
+    ]
+    layouts.insert("CGameSceneNode", std.text.join(node, "\n"))
+    layouts.insert("C_BaseModelEntity", "0 3400 C_BaseModelEntity m_vecViewOffset CNetworkViewOffsetVector")
+    layouts.insert("C_CitadelPlayerPawn", "0 5000 C_CitadelPlayerPawn m_angEyeAngles QAngle")
+    layouts.insert("C_BaseEntity", "0 816 C_BaseEntity m_pGameSceneNode CGameSceneNode*\n0 1300 C_BaseEntity m_hOwnerEntity CHandle< C_BaseEntity >")
+    layouts
+}
+
+/// model_key creates a key that follows a player's model.
+priv fn model_key(model: str, point: AttachPoint) -> Keyframe {
+    Keyframe { source: CameraSource.Attach(AttachKey { model: model.clone(), point: point.clone() }), ..key_at(0.0, 0.0, 0.0) }
+}
+
+test "the game's own layout locates every field" {
+    let layouts = game_layouts()
+    let offsets = parse_fields(layouts)?
+    assert offsets.get(.EyeAngles) == .Some(5000) && offsets.get(.OwnerEntity) == .Some(1300)
+    assert offsets.get(.PawnController).is_none()
+    assert resolve_attach_block(layouts)? == [816, 48, 200, 212, 3400, 5000, 64, 72]
+    for query in attach_queries() { assert layouts.contains(query.class_name) && query.command.ends_with(query.class_name) }
+}
+
+test "inlined and nested members are not the class's own" {
+    let layout = "+ 0 100 C m_a int\n+0 100 C m_a int\n8 104 C m_a int\n0 108 C m_ab int\n0 112 C m_a\n0 116 C m_a  unsigned int  \n0 120 C m_a int"
+    assert parse_field(layout, "m_a")? == LayoutField { offset: 116, type_name: "unsigned int" }
+    assert refusal(try parse_field(layout, "m_b")) == "The game did not report m_b."
+}
+
+test "an implausible offset is refused" {
+    for offset in ["7", "32769", "99999999999999999999999"] {
+        assert refusal(try parse_field("0 ${offset} C m_a int", "m_a")) == "m_a is outside the reviewed offset range."
+    }
+    assert parse_field("0 8 C m_a int", "m_a")?.offset == 8
+    assert parse_field("0 32768 C m_a int", "m_a")?.offset == 32768
+}
+
+test "every unusable required field is named" {
+    let layouts = game_layouts()
+    layouts.insert("C_CitadelPlayerPawn", "0 5000 C_CitadelPlayerPawn m_angEyeAngles Vector")
+    layouts.insert("C_BaseModelEntity", "0 4 C_BaseModelEntity m_vecViewOffset CNetworkViewOffsetVector")
+    let message = "C_BaseModelEntity.m_vecViewOffset is outside the reviewed range; C_CitadelPlayerPawn.m_angEyeAngles is 'Vector', expected QAngle"
+    assert refusal(try parse_fields(layouts)) == "Attach camera fields are unavailable: ${message}"
+    assert report_fields(layouts)[9].status == .NoLayout
+}
+
+test "a missing link between players and scene nodes is refused" {
+    let layouts = game_layouts()
+    layouts.insert("C_BaseEntity", "")
+    assert refusal(try resolve_attach_block(layouts)) == "The game did not report m_pGameSceneNode; the player layer is unavailable."
+}
+
+test "a view offset holds three plausible numbers" {
+    let bytes: Vec<u8> = [0 for _ in 0..36]
+    bytes[34] = 128
+    bytes[35] = 66
+    assert decode_view_offset(bytes) == .Some(Vec3 { z: 64.0 })
+    bytes[35] = 68
+    assert decode_view_offset(bytes).is_none()
+    bytes[34] = 192
+    bytes[35] = 127
+    assert decode_view_offset(bytes).is_none()
+    assert decode_view_offset(bytes[0..35]).is_none()
+}
+
+test "heroes have their official names" {
+    assert hero_name("models/heroes_staging/astro/astro.vmdl_c") == "Holliday"
+    assert hero_name("models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner.vmdl_c") == "Seven"
+    assert hero_name("models/heroes_wip/familiar/familiar_wip.vmdl_c") == "Rem"
+    assert hero_name("models\\x\\new_thing.vmdl_c") == "New Thing"
+    assert hero_name("") == "Unknown"
+}
+
+test "a camera's summary names its sources" {
+    let astro = "models/heroes_staging/astro/astro.vmdl_c"
+    assert camera_summary([]) == "Free path"
+    let keys: Vec<Keyframe> = [key_at(0.0, 0.0, 0.0), model_key(astro, .Eyes), model_key(astro, .Eyes)]
+    assert camera_summary(keys) == "Free path / Attach — Holliday, Eyes"
+    keys.push(model_key(astro, AttachPoint.Bone("head")))
+    assert camera_summary(keys) == "3 camera sources · 4 keys"
+}

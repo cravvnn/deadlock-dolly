@@ -1,0 +1,107 @@
+namespace dolly_core.controller
+
+/// GameFault says why the game did not do something.
+@derive(Eq)
+pub struct GameFault {
+    /// message is the text for the user.
+    pub message: str,
+}
+
+/// GameContext names the replay that is open in a run of the game.
+@derive(Eq)
+pub struct GameContext {
+    /// session is a number that no two runs of the game share.
+    pub session: u64,
+    /// demo is the replay.
+    pub demo: str,
+}
+
+/// GameConsole is the console of the game.
+pub trait GameConsole {
+    /// send_commands sends commands, with "; " between them, and returns what the game prints.
+    fn send_commands(mut console: Self, command: str) -> str fails { GameFault }
+    /// is_connected says whether the console answers.
+    fn is_connected(mut console: Self) -> bool
+    /// is_alive says whether the game runs.
+    fn is_alive(mut console: Self) -> bool
+}
+
+/// GameState is what several parts of the controller have to know about the game.
+pub trait GameState {
+    /// context returns the replay that is open now.
+    fn context(mut game: Self) -> GameContext
+    /// require_connection fails when the console does not answer.
+    fn require_connection(mut game: Self) fails { GameFault }
+    /// is_stage says whether a map without a replay is open.
+    fn is_stage(mut game: Self) -> bool
+    /// is_recording says whether a video is being recorded.
+    fn is_recording(mut game: Self) -> bool
+    /// has_native_flight says whether Dolly's plugin in the game can hold and move the camera itself.
+    fn has_native_flight(mut game: Self) -> bool
+    /// forget_camera drops the paused camera, because nobody knows where it is any more.
+    fn forget_camera(mut game: Self)
+    /// now_seconds returns the seconds of a clock that never goes back.
+    fn now_seconds(mut game: Self) -> f64
+    /// wait_seconds waits, or returns early when the user cancels.
+    fn wait_seconds(mut game: Self, seconds: f64)
+}
+
+/// refused creates a fault with a message.
+priv fn refused(message: str) -> GameFault { GameFault { message: message.clone() } }
+
+/// value_in reads the number of a cvar from what the game printed.
+priv fn value_in(name: str, output: str) -> f64 fails { GameFault } {
+    let answer = try dolly_core.read_cvar_value(name, output)
+    if answer is .Ok(.Scalar(value)) { return value }
+    fail refused((dolly_core.UnreadableCvar { name: name.clone() }).message())
+}
+
+/// read_number asks the game for the number of a cvar.
+priv fn read_number<C: GameConsole>(mut console: C, name: str) -> f64 fails { GameFault } {
+    let output = console.send_commands(name)?
+    value_in(name, output)?
+}
+
+/// can_reach says whether the game runs and its console answers.
+priv fn can_reach<C: GameConsole>(mut console: C) -> bool { console.is_connected() && console.is_alive() }
+
+/// is_near says whether two numbers differ by no more than a millionth, or by no more than the margin.
+priv fn is_near(a: f64, b: f64, margin: f64 = 0.0) -> bool {
+    a == b || (a - b).abs() <= dolly_core.greater(1e-6 * dolly_core.greater(a.abs(), b.abs()), margin)
+}
+
+/// numeric writes a number for a console command with at most nine digits, as "%.9g" does in C.
+pub fn numeric(value: f64) -> str fails { GameFault } {
+    // Find the power of ten.
+    if !value.is_finite() { fail refused("A camera value is not finite.") }
+    let text = std.text.fmt_f64_sci(value.abs(), 8)
+    let mark = text.find("e") ?? text.len()
+    let size = std.num.parse_i64(text[mark + 2..text.len()]) ?? 0
+    let power = if text.byte(mark + 1) == '-' { -size } else { size }
+    if power >= -4 && power < 9 { return trimmed(std.text.fmt_f64_fixed_ties_even(value, (8 - power).to_u64())) }
+
+    // A number that lies between two others goes to the even one. fmt_f64_sci rounds it up.
+    let digits: str = text[0..mark].clone()
+    let last = digits.byte(digits.len() - 1)
+    if last % 2 == 1 && is_halfway(value) { digits = "${digits[0..digits.len() - 1]}${last - '1'}" }
+
+    // Write the power with at least two digits.
+    let sign = if value < 0.0 { "-" } else { "" }
+    "$sign${trimmed(digits)}e${if power < 0 { "-" } else { "+" }}${if size < 10 { "0" } else { "" }}$size"
+}
+
+/// is_halfway says whether a number lies halfway between two numbers of nine digits.
+priv fn is_halfway(value: f64) -> bool {
+    let text = std.text.fmt_f64_sci(value.abs(), 18)
+    text[10..text.find("e") ?? text.len()] == "5000000000"
+}
+
+/// trimmed drops the zeros at the end of a decimal number.
+priv fn trimmed(text: str) -> str {
+    // A whole number keeps its zeros.
+    if !text.contains(".") { return text.clone() }
+    let end = text.len()
+    while text.byte(end - 1) == '0' { end -= 1 }
+    if text.byte(end - 1) == '.' { end -= 1 }
+    text[0..end].clone()
+}

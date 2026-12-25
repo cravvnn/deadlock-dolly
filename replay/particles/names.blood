@@ -1,0 +1,99 @@
+namespace dolly_replay.particles
+
+/// HASH_SEED is the seed that the engine uses for resource ids.
+priv const HASH_SEED: u32 = 0xEDABCDEF
+
+/// HASH_FACTOR is the multiplier of MurmurHash64B.
+priv const HASH_FACTOR: u32 = 0x5BD1E995
+
+/// MAX_NAMES is how many particle systems a listing may name.
+priv const MAX_NAMES: u64 = 400000
+
+/// NamesError says why a listing could not be read.
+@derive(Copy, Eq)
+pub enum NamesError {
+    /// TooMany means the listing names more than 400000 particle systems.
+    TooMany,
+}
+
+/// Names maps the resource ids of particle systems to their paths.
+/// A replay holds only the ids, so the paths come from a listing of the game's files.
+pub struct Names {
+    /// paths maps each resource id to a path.
+    priv paths: Map<u64, str>,
+}
+
+/// new returns names for a game whose files are unknown, so every path is made up.
+pub fn Names.new() -> Names { Names { paths: Map.new<u64, str>() } }
+
+/// read returns the particle systems in a listing with one path per line. It skips other files.
+pub fn Names.read(listing: str) -> Names fails { NamesError } {
+    let paths = Map.new<u64, str>()
+    for line in listing.lines() {
+        let path = normalize_path(line)
+        if !path.ends_with(".vpcf") { continue }
+        if paths.len() >= MAX_NAMES { fail NamesError.TooMany }
+        paths.insert(hash_bytes(std.bytes.of_str(path)), path)
+    }
+    Names { paths }
+}
+
+/// len returns the number of particle systems.
+pub fn Names.len(n: Names) -> u64 { n.paths.len() }
+
+/// path returns the path for a resource id, or a made up one when the listing did not have it.
+pub fn Names.path(n: Names, system: u64) -> str { n.paths.lookup(system) ?? fallback_path(system) }
+
+/// fallback_path returns the path that stands for an unknown resource id.
+pub fn fallback_path(system: u64) -> str { "fx_${std.text.fmt_hex_u64(system, 16)}.vpcf" }
+
+/// normalize_path returns a path as the engine hashes it: in lower case, with forward slashes and without the suffix of compiled files.
+pub fn normalize_path(path: str) -> str {
+    let plain = path.trim().replace("\\", "/").lower()
+    without_suffix(plain, "_c")
+}
+
+/// without_suffix returns text without its ending, or the whole text when it ends in another way.
+priv fn without_suffix(text: str, suffix: str) -> str {
+    let .Ok(rest) = try text.strip_suffix(suffix) else { return text.clone() }
+    rest
+}
+
+/// resource_id returns the id by which a replay names the resource with a path.
+pub fn resource_id(path: str) -> u64 { hash_bytes(std.bytes.of_str(normalize_path(path))) }
+
+/// hash_bytes returns the MurmurHash64B of some bytes.
+priv fn hash_bytes(data: [u8]) -> u64 {
+    // Mix four bytes into each half in turn.
+    let high = HASH_SEED ^ data.len().to_u32()
+    let low: u32 = 0
+    let at: u64 = 0
+    while at + 8 <= data.len() {
+        high = mix_word(high, std.bytes.load_u32_le(data, at))
+        low = mix_word(low, std.bytes.load_u32_le(data, at + 4))
+        at += 8
+    }
+    if at + 4 <= data.len() {
+        high = mix_word(high, std.bytes.load_u32_le(data, at))
+        at += 4
+    }
+
+    // Mix the last bytes into the low half.
+    if at < data.len() {
+        for i in at..data.len() { low = low ^ (data[i].to_u32() << ((i - at) * 8).to_u32()) }
+        low = low.wrapping_mul(HASH_FACTOR)
+    }
+
+    // Let each half change the other.
+    high = (high ^ (low >> 18)).wrapping_mul(HASH_FACTOR)
+    low = (low ^ (high >> 22)).wrapping_mul(HASH_FACTOR)
+    high = (high ^ (low >> 17)).wrapping_mul(HASH_FACTOR)
+    low = (low ^ (high >> 19)).wrapping_mul(HASH_FACTOR)
+    (high.to_u64() << 32) | low.to_u64()
+}
+
+/// mix_word mixes four bytes into half of the hash.
+priv fn mix_word(hash: u32, word: u32) -> u32 {
+    let mixed = word.wrapping_mul(HASH_FACTOR)
+    hash.wrapping_mul(HASH_FACTOR) ^ (mixed ^ (mixed >> 24)).wrapping_mul(HASH_FACTOR)
+}

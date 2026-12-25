@@ -1,0 +1,44 @@
+namespace dolly_anim.ragdoll
+
+/// Plane is a flat surface that is solid behind it, used for ramps and walls.
+@derive(Copy, Eq)
+pub struct Plane {
+    /// origin is a point on the plane.
+    priv origin: dolly_anim.cinema.Vec3,
+    /// normal is the unit vector that points out of the plane.
+    priv normal: dolly_anim.cinema.Vec3,
+}
+
+/// ramp creates a slope through a point. A normal that points down is turned around, and one without a direction points up.
+pub fn Plane.ramp(origin: dolly_anim.cinema.Vec3, normal: dolly_anim.cinema.Vec3) -> Plane {
+    let out = finite_vec3(normal, UP).unit(UP)
+    if out.z < 0.0 { out = out.scaled(-1.0) }
+    Plane { origin: finite_vec3(origin, dolly_anim.cinema.Vec3 {}), normal: out }
+}
+
+/// graded creates a slope through a point that rises by the given heights per unit along X and Y.
+pub fn Plane.graded(origin: dolly_anim.cinema.Vec3, rise_x: f64, rise_y: f64) -> Plane {
+    Plane.ramp(origin, (dolly_anim.cinema.Vec3 { x: -finite_or(rise_x, 0.0), y: -finite_or(rise_y, 0.0), z: 1.0 }).unit(UP))
+}
+
+/// wall creates a wall through a point that faces along a normal. A normal without a direction points along X.
+pub fn Plane.wall(origin: dolly_anim.cinema.Vec3, normal: dolly_anim.cinema.Vec3) -> Plane {
+    let east = dolly_anim.cinema.Vec3 { x: 1.0 }
+    Plane { origin: finite_vec3(origin, dolly_anim.cinema.Vec3 {}), normal: finite_vec3(normal, east).unit(east) }
+}
+
+/// height_at returns the height of the plane above a point of the ground, or the origin's height when the plane is vertical.
+pub fn Plane.height_at(plane: Plane, x: f64, y: f64) -> f64 {
+    let (from, normal) = (plane.origin, plane.normal)
+    if normal.z.abs() < 1e-6 { return from.z }
+    from.z - (normal.x * (x - from.x) + normal.y * (y - from.y)) / normal.z
+}
+
+impl Surface for Plane {
+    /// contact pushes the ball out along the normal.
+    fn contact(surface: Plane, center: dolly_anim.cinema.Vec3, radius: f64) -> Contact {
+        let distance = center.minus(surface.origin).dot(surface.normal)
+        if distance < radius { return Contact { position: center.plus(surface.normal.scaled(radius - distance)), touches: true, normal: surface.normal } }
+        Contact { position: center, touches: false, normal: surface.normal }
+    }
+}

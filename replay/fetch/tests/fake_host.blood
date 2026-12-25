@@ -1,0 +1,150 @@
+namespace dolly_replay.fetch
+
+/// FakeHost is a computer with a network in memory. It notes what the fetch does.
+priv struct FakeHost {
+    /// files holds the content of each file by path.
+    files: std.BTreeMap<str, Vec<u8>>,
+    /// folders holds the folders that exist.
+    folders: Vec<str> = [],
+    /// listed holds the files that list_files returns, by the start of their path.
+    listed: Vec<FolderFile> = [],
+    /// pages holds the status and the body behind each address.
+    pages: std.BTreeMap<str, (u16, Vec<u8>)>,
+    /// helper is how the Steam helper ends.
+    helper: HelperRun = .Missing,
+    /// parts holds what the pieces of the archive unpack to.
+    parts: Vec<Unpacked> = [],
+    /// broken names the operation that fails, such as "append", or is empty.
+    broken: str = "",
+    /// cancel_at is the start of the note at which the user cancels, or empty.
+    cancel_at: str = "",
+    /// is_raced says that another program publishes the replay first.
+    is_raced: bool = false,
+    /// body holds what is left of the open answer.
+    body: Vec<u8> = [],
+    /// open_answers counts the answers that are open.
+    open_answers: u64 = 0,
+    /// notes holds what happened, in order.
+    notes: Vec<str> = [],
+}
+
+/// new_host returns a computer without files and with nobody to reach.
+priv fn new_host() -> FakeHost { FakeHost { files: std.BTreeMap.new(), pages: std.BTreeMap.new() } }
+
+/// serve puts a page on the network.
+priv fn serve(mut host: FakeHost, url: str, status: u16, body: [u8]) { host.pages.insert(url.clone(), (status, body.to_vec())) }
+
+/// check_works fails if the operation is broken.
+priv fn check_works(host: FakeHost, operation: str) fails { HostError } { if host.broken == operation { fail HostError { detail: "$operation failed" } } }
+
+/// take_front removes bytes from the start and returns them.
+priv fn take_front(mut bytes: Vec<u8>, limit: u64) -> Vec<u8> {
+    let count = std.num.min(limit, bytes.len())
+    let front = bytes[..count].to_vec()
+    bytes.drop_front(count)
+    front
+}
+
+impl ReplayNetwork for FakeHost {
+    /// is_cancelled looks for the note at which the user cancels.
+    fn is_cancelled(mut host: FakeHost) -> bool {
+        if host.cancel_at.is_empty() { return false }
+        for note in host.notes { if note.starts_with(host.cancel_at) { return true } }
+        host.cancel_at == "start"
+    }
+    /// unix_time returns a time in November 2023.
+    fn unix_time(mut host: FakeHost) -> u64 { 1_700_000_000 }
+    /// log_line notes the line.
+    fn log_line(mut host: FakeHost, line: str) { host.notes.push("log $line") }
+    /// run_helper notes the command line.
+    fn run_helper(mut host: FakeHost, program: str, arguments: [str], timeout_s: f64) -> HelperRun {
+        let line = program.clone()
+        for argument in arguments { line = "$line $argument" }
+        host.notes.push("run $line in $timeout_s s")
+        host.helper.clone()
+    }
+    /// open_url looks up a page.
+    fn open_url(mut host: FakeHost, request: HttpRequest) -> HttpHead fails { HostError } {
+        // Note the request, which can lead nowhere.
+        host.notes.push("open ${request.url} as ${request.user_agent} for ${request.accept}")
+        let .Some(page) = host.pages.get_cloned(request.url) else { fail HostError { detail: "no route" } }
+
+        // Start the answer.
+        host.body = page.1.clone()
+        host.open_answers += 1
+        HttpHead { status: page.0, content_length: .Some(page.1.len()) }
+    }
+    /// read_body returns the next bytes of the page.
+    fn read_body(mut host: FakeHost, limit: u64) -> Vec<u8> fails { HostError } {
+        check_works(host, "read_body")?
+        take_front(mut host.body, limit)
+    }
+    /// close_body counts.
+    fn close_body(mut host: FakeHost) { host.open_answers -= 1 }
+    /// report_progress notes the numbers.
+    fn report_progress(mut host: FakeHost, done: u64, total: Option<u64>) { host.notes.push("progress $done of ${total ?? 0}") }
+}
+
+impl ReplayFiles for FakeHost {
+    /// list_files returns the listed files of the folder.
+    fn list_files(mut host: FakeHost, folder: str) -> Vec<FolderFile> { [file.clone() for file in host.listed if file.path == "$folder/${file.name}"] }
+    /// is_folder looks for the folder.
+    fn is_folder(mut host: FakeHost, path: str) -> bool { host.folders.contains(path) }
+    /// make_folder adds a folder.
+    fn make_folder(mut host: FakeHost, path: str) fails { HostError } {
+        check_works(host, "make_folder")?
+        host.folders.push(path.clone())
+    }
+    /// size_at returns the size of a file.
+    fn size_at(mut host: FakeHost, path: str) -> Option<u64> { if host.files.get_cloned(path) is .Some(data) { .Some(data.len()) } else { .None } }
+    /// create_temp creates a file whose name has an X in the middle.
+    fn create_temp(mut host: FakeHost, folder: str, prefix: str, suffix: str) -> str fails { HostError } {
+        check_works(host, "create_temp$suffix")?
+        let path = "$folder/${prefix}X$suffix"
+        host.files.insert(path.clone(), [])
+        path
+    }
+    /// append_temp adds bytes to a file.
+    fn append_temp(mut host: FakeHost, path: str, data: [u8]) fails { HostError } {
+        check_works(host, "append_temp")?
+        let content = host.files.get_cloned(path) ?? []
+        content.push_bytes(data)
+        host.files.insert(path.clone(), move content)
+    }
+    /// finish_temp returns the digest of a file.
+    fn finish_temp(mut host: FakeHost, path: str) -> str fails { HostError } {
+        check_works(host, "finish_temp")?
+        host.notes.push("finish $path")
+        digest_of(host.files.get_cloned(path) ?? [])
+    }
+    /// read_temp returns a part of a file.
+    fn read_temp(mut host: FakeHost, path: str, offset: u64, limit: u64) -> Vec<u8> fails { HostError } {
+        let rest = (host.files.get_cloned(path) ?? [])[offset..].to_vec()
+        take_front(mut rest, limit)
+    }
+    /// publish_temp copies a file unless the name is taken.
+    fn publish_temp(mut host: FakeHost, temp: str, path: str) -> bool fails { HostError } {
+        check_works(host, "publish_temp")?
+        if host.is_raced { host.files.insert(path.clone(), std.bytes.of_str("other")) } else { host.files.insert(path.clone(), host.files.get_cloned(temp) ?? []) }
+        !host.is_raced
+    }
+    /// remove_temp removes a file.
+    fn remove_temp(mut host: FakeHost, path: str) { let _ = host.files.remove(path) }
+}
+
+impl Unpacker for FakeHost {
+    /// begin_unpack notes the format.
+    fn begin_unpack(mut host: FakeHost, compression: Compression) fails { HostError } {
+        check_works(host, "begin_unpack")?
+        host.notes.push("unpack ${compression.name()}")
+    }
+    /// unpack_piece returns the next part.
+    fn unpack_piece(mut host: FakeHost, piece: [u8]) -> Unpacked fails { HostError } {
+        host.notes.push("piece ${piece.len()}")
+        if host.parts.try_remove(0) is .Some(part) { return part.clone() }
+        fail HostError { detail: "Invalid data stream" }
+    }
+}
+
+/// digest_of returns the SHA-256 of bytes in lowercase hexadecimal digits.
+priv fn digest_of(data: [u8]) -> str { std.enc.hex_32(std.crypto.sha256(data)) }

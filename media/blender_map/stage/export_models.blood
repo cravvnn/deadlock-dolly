@@ -1,0 +1,61 @@
+namespace dolly_media.blender_map.stage
+
+/// COPIES_FOLDER is the folder with Dolly's copies of the game's own models. The game's archive has the originals.
+priv const COPIES_FOLDER: str = "models/dolly_stock/"
+
+/// ExportedModel is a hero or a thing on the stage as a GLB file.
+@derive(Eq)
+pub struct ExportedModel {
+    /// name is the path that the caller asked for.
+    pub name: str,
+    /// path is the GLB file.
+    pub path: str,
+}
+
+/// model_path returns the path of a compiled model in the game's archive, or none for a path that leaves its folder.
+priv fn model_path(name: str) -> Option<str> {
+    let path = compiled_path(name)
+    if std.text.lower(path).starts_with(COPIES_FOLDER) { path = "models/${path[COPIES_FOLDER.len()..]}" }
+    if std.text.split(path, "/").contains("..") || path.contains(":") { .None } else { .Some(path) }
+}
+
+/// export_models returns models as GLB files. It leaves out a model that Source2Viewer cannot export. cache is the folder for exported maps.
+pub fn export_models(game_path: str, names: [str], cache: str) -> Vec<ExportedModel> needs { std.sys.Fs, dolly_media.blender_map.MapTools } {
+    // The folder's name changes when the game updates its archive.
+    let archive = stock_archive(game_path)
+    let .Some(key) = archive_key(archive) else { return [] }
+    let folder = join_all(cache, ["hero_glbs", key])
+    let wanted: Vec<str> = []
+    for name in names { if !name.is_empty() && !wanted.contains(name) { wanted.push(name.clone()) } }
+
+    // Export the ones that are not there yet.
+    let out: Vec<ExportedModel> = []
+    for i in 0..wanted.len() {
+        let .Some(path) = model_path(wanted[i]) else { continue }
+        let stem = path[..std.text.rfind(path, ".") ?? path.len()].clone()
+        let target = std.path.join(folder, "$stem.glb")
+        if !dolly_media.blender_map.gltf.is_ready_model(target) {
+            dolly_media.blender_map.MapTools.report("Extracting hero/prop model (${i + 1}/${wanted.len()}): ${std.path.file_name(stem) ?? ""}...")
+            if !export_model(archive, path, folder, target) { continue }
+        }
+        out.push(ExportedModel { name: wanted[i].clone(), path: target })
+    }
+    out
+}
+
+/// export_model writes the GLB file of a model. It says whether the file is ready for Blender.
+priv fn export_model(archive: str, path: str, folder: str, target: str) -> bool needs { std.sys.Fs, dolly_media.blender_map.MapTools } {
+    // Leave out the animations, because Dolly makes its own.
+    let options: Vec<str> = [
+        "--gltf_export_format", "glb", "--gltf_export_materials", "--gltf_textures_adapt", "--gltf_export_extras", "--gltf_export_animations",
+        "--gltf_animation_list", "__none__",
+    ]
+    if !extract(archive, path, options, folder, 90) { return false }
+    let read: Option<Vec<u8>> = (try std.sys.Fs.read(target)).ok()
+    let .Some(bytes) = read else { return false }
+
+    // Prepare it for Blender.
+    let hidden = if read_data(archive, path, 30) is .Some(data) { dolly_media.blender_map.gltf.hidden_meshes(data) } else { Set.new() }
+    let cleaned: Option<Option<Vec<u8>>> = (try dolly_media.blender_map.gltf.clean_model(bytes, hidden)).ok()
+    if (cleaned ?? .None) is .Some(model) { (try std.sys.Fs.write_atomic(target, model)).is_ok() } else { false }
+}

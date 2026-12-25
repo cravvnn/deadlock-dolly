@@ -1,0 +1,47 @@
+namespace dolly_media.blender
+
+/// OLDEST_BLENDER is the oldest version that can draw Dolly's scenes.
+pub const OLDEST_BLENDER: BlenderVersion = BlenderVersion { major: 5, minor: 3, patch: 0 }
+
+/// BlenderVersion is a version such as 5.3.1.
+@derive(Copy, Eq)
+pub struct BlenderVersion {
+    /// major is the first number.
+    pub major: u32,
+    /// minor is the second number.
+    pub minor: u32,
+    /// patch is the third number.
+    pub patch: u32,
+}
+
+/// cmp orders two versions.
+pub fn BlenderVersion.cmp(a: BlenderVersion, b: BlenderVersion) -> Ordering { a.major.cmp(b.major).then(a.minor.cmp(b.minor)).then(a.patch.cmp(b.patch)) }
+
+/// is_supported says whether a version can draw Dolly's scenes.
+pub fn BlenderVersion.is_supported(version: BlenderVersion) -> bool { version.cmp(OLDEST_BLENDER) != .Less }
+
+/// version_number reads a number and moves past it.
+priv fn version_number(text: str, mut at: u64) -> Option<u32> {
+    let end = std.text.skip_bytes(text, at, { b => std.text.is_ascii_digit(b) })
+    let number: Option<u64> = try std.num.parse_u64(text[at..end])
+    at = end
+    if number is .Some(value) && value <= std.u32.MAX.to_u64() { .Some(value.to_u32()) } else { .None }
+}
+
+/// parse finds the version in what Blender writes for "--version", such as "Blender 5.3.1".
+pub fn BlenderVersion.parse(output: str) -> Option<BlenderVersion> {
+    let from: u64 = 0
+    while (try output.find_from("Blender", from)).ok() is .Some(mark) {
+        // Spaces and two numbers follow the name. The third number can be missing.
+        from = mark + 7
+        let at = std.text.skip_bytes(output, from, { b => b == ' ' || (b >= 0x09 && b <= 0x0D) })
+        if at == from { continue }
+        let .Some(major) = version_number(output, mut at) else { continue }
+        if at == output.len() || output.byte(at) != '.' { continue }
+        at += 1
+        let .Some(minor) = version_number(output, mut at) else { continue }
+        if at < output.len() && output.byte(at) == '.' { at += 1 }
+        return .Some(BlenderVersion { major, minor, patch: version_number(output, mut at) ?? 0 })
+    }
+    .None
+}

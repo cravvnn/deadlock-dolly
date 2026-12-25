@@ -1,0 +1,169 @@
+namespace dolly_camera
+
+/// MAX_CAMERAS is the most cameras a shot may hold.
+pub const MAX_CAMERAS: u64 = 8
+/// CAMERA_NAME_BYTES is the size of a camera name on the wire, including its NUL.
+pub const CAMERA_NAME_BYTES: u64 = 24
+
+/// ShotCamera is a named camera of a shot.
+@derive(Eq)
+pub struct ShotCamera {
+    /// id is the camera's number, from 0 for the primary camera.
+    pub id: u64,
+    /// name is what the editor calls the camera.
+    pub name: str,
+    /// keyframes holds the keys while another camera is being edited; the active camera's are in the shot.
+    pub keyframes: Vec<Keyframe> = [],
+}
+
+/// RotationMode selects how a camera turns between two keys.
+@derive(Copy, Eq)
+pub enum RotationMode {
+    /// Shortest turns the shorter way around.
+    Shortest,
+    /// Unwrapped turns through every degree between the authored angles.
+    Unwrapped,
+}
+
+/// Shot is the camera part of a project: its cameras, their keys, the cuts between them, and the rigs that made the keys.
+@derive(Eq)
+pub struct Shot {
+    /// keyframes holds the keys of the camera being edited.
+    pub keyframes: Vec<Keyframe> = [],
+    /// cameras lists the cameras by ascending id; it is empty for a shot with only a default Cam A.
+    pub cameras: Vec<ShotCamera> = [],
+    /// camera_cuts lists the cut strips in time order.
+    pub camera_cuts: Vec<CameraCut> = [],
+    /// active_camera_id is the camera being edited.
+    pub active_camera_id: u64 = 0,
+    /// camera_rigs lists the parametric rigs, which stay editable after they compile to keys.
+    pub camera_rigs: Vec<CameraRig> = [],
+    /// rotation_mode selects how the camera turns between keys.
+    pub rotation_mode: RotationMode = RotationMode.Shortest,
+    /// start_tick is the replay tick at shot time zero.
+    pub start_tick: u64 = 0,
+    /// tick_rate is the number of replay ticks in a second.
+    pub tick_rate: f64 = 64.0,
+}
+
+/// default_camera_name returns the name of a camera that nobody has renamed, such as "Cam A".
+pub fn default_camera_name(cam_id: u64) -> str requires cam_id < 8 { "Cam ${"ABCDEFGH"[cam_id..cam_id + 1]}" }
+
+/// validate_camera_name fails when a name is blank, holds control characters, or does not fit the wire block.
+pub fn validate_camera_name(name: str) fails { CameraError } {
+    if is_blank(name) { fail invalid("Camera names must be nonempty text") }
+    for byte in std.bytes.of_str(name) {
+        if byte < 32 || byte == 127 { fail invalid("Camera names cannot contain control characters") }
+    }
+    if name.len() >= CAMERA_NAME_BYTES { fail invalid("Camera names must be shorter than ${CAMERA_NAME_BYTES} UTF-8 bytes") }
+}
+
+/// camera_ids returns the ids of the shot's cameras in ascending order.
+pub fn Shot.camera_ids(shot: Shot) -> Vec<u64> { if shot.cameras.is_empty() { [0] } else { [camera.id for camera in shot.cameras] } }
+
+/// has_camera reports whether the shot holds this camera.
+pub fn Shot.has_camera(shot: Shot, cam_id: u64) -> bool { shot.camera_ids().contains(cam_id) }
+
+/// is_multicam reports whether the shot uses more than an unnamed Cam A.
+pub fn Shot.is_multicam(shot: Shot) -> bool {
+    !shot.camera_cuts.is_empty() || shot.cameras.len() > 1 || shot.cameras.len() == 1 && shot.cameras[0].name != default_camera_name(0)
+}
+
+/// camera_name returns a camera's name, or its default name when the shot does not hold it.
+pub fn Shot.camera_name(shot: Shot, cam_id: u64) -> str requires cam_id < 8 {
+    for camera in shot.cameras {
+        if camera.id == cam_id { return camera.name.clone() }
+    }
+    default_camera_name(cam_id)
+}
+
+/// camera_keys returns a camera's keys, wherever the shot keeps them.
+pub fn Shot.camera_keys(shot: Shot, cam_id: u64) -> Vec<Keyframe> fails { CameraError } {
+    if cam_id == shot.active_camera_id { return shot.keyframes.clone() }
+    for camera in shot.cameras {
+        if camera.id == cam_id { return camera.keyframes.clone() }
+    }
+    fail invalid("That camera is not in the shot")
+}
+
+/// with_active_camera returns the shot with another camera's keys swapped in for editing.
+pub fn Shot.with_active_camera(shot: Shot, cam_id: u64) -> Shot fails { CameraError } {
+    // Find the keys to edit.
+    if !shot.has_camera(cam_id) { fail invalid("That camera is not in the shot") }
+    let next = shot.clone()
+    if cam_id == shot.active_camera_id { return next }
+    let keys = shot.camera_keys(cam_id)?
+
+    // Put the edited keys back and take the new camera's out.
+    for camera in mut next.cameras {
+        if camera.id == shot.active_camera_id { camera.keyframes = shot.keyframes.clone() }
+        if camera.id == cam_id { camera.keyframes = [] }
+    }
+    next.keyframes = move keys
+    next.active_camera_id = cam_id
+    next
+}
+
+/// validate checks the shot's clock, keys, cameras, cuts, and rigs.
+pub fn Shot.validate(shot: Shot) fails { CameraError } {
+    // Check the clock.
+    check_finite(shot.tick_rate, "Tick rate")?
+    if shot.tick_rate <= 0.0 { fail invalid("Tick rate must be positive") }
+
+    // Check what the shot holds.
+    validate_keyframes(shot.keyframes)?
+    validate_cameras(shot)?
+    validate_rigs(shot.camera_rigs)?
+}
+
+/// validate_cameras checks that the cameras are ordered, named, and keep their keys in one place.
+priv fn validate_cameras(shot: Shot) fails { CameraError } {
+    // The ids start with Cam A and ascend.
+    if shot.cameras.len() > MAX_CAMERAS { fail invalid("A shot holds at most ${MAX_CAMERAS} cameras") }
+    for index in 0..shot.cameras.len() {
+        let camera: view ShotCamera = shot.cameras[index]
+        if camera.id >= MAX_CAMERAS { fail invalid("Camera ${index} id must be a camera id from 0 to 7") }
+        validate_camera_name(camera.name)?
+        let ordered = if index == 0 { camera.id == 0 } else { camera.id > shot.cameras[index - 1].id }
+        if !ordered { fail invalid("Cameras must start with Cam A and have unique, ascending ids") }
+    }
+
+    // The active camera exists, and only the others hold keys.
+    if !shot.has_camera(shot.active_camera_id) { fail invalid("The active camera is not in the shot") }
+    for camera in shot.cameras {
+        if camera.id == shot.active_camera_id {
+            if !camera.keyframes.is_empty() { fail invalid("The active camera keeps its keys in the shot's keyframes") }
+            continue
+        }
+        try { validate_keyframes(camera.keyframes)? } catch { CameraError { message } => { fail invalid("${camera.name}: ${message}") } }
+    }
+
+    // The cuts name those cameras.
+    validate_cuts(shot)?
+}
+
+/// validate_cuts checks that the cut strips name the shot's cameras, are in time order, and do not overlap.
+priv fn validate_cuts(shot: Shot) fails { CameraError } {
+    // Walk the strips, remembering where the previous one ended.
+    if shot.camera_cuts.len() > MAX_CAMERA_CUTS { fail invalid("A shot holds at most ${MAX_CAMERA_CUTS} camera cuts") }
+    let previous_end = -1.0
+    for index in 0..shot.camera_cuts.len() {
+        // The camera and the times must be valid.
+        let cut = shot.camera_cuts[index]
+        let label = "Camera cut ${index}"
+        if !shot.has_camera(cut.cam_id) { fail invalid("${label} names a camera that is not in the shot") }
+        check_finite(cut.start_s, "${label} start")?
+        check_finite(cut.duration_s, "${label} length")?
+        if cut.start_s < 0.0 || cut.duration_s < CUT_MIN - TIME_SLACK || cut.end_s() > CUT_TIME_LIMIT {
+            fail invalid("${label} must start at 0 s or later and last at least 0.05 s")
+        }
+
+        // The strip must follow the previous one and contain its blend.
+        if cut.start_s < previous_end - TIME_SLACK { fail invalid("Camera cuts must be sorted and must not overlap") }
+        previous_end = cut.end_s()
+        check_finite(cut.blend_s, "${label} blend")?
+        if cut.blend_s < 0.0 || cut.blend_s > BLEND_MAX.min(cut.duration_s) + TIME_SLACK {
+            fail invalid("${label} blend must be 0 to 5 s and fit inside its strip")
+        }
+    }
+}

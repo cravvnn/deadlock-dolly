@@ -1,0 +1,117 @@
+namespace dolly_bridge
+
+/// is_space reports whether a character is white space, including the four old separator characters.
+priv fn is_space(c: u32) -> bool { c >= 28 && c <= 31 || std.text.is_whitespace(std.text.Char(c)) }
+
+/// is_word_char reports whether a character can be part of a name or a number.
+priv fn is_word_char(c: u32) -> bool { c == '_' || std.text.is_alphanumeric(std.text.Char(c)) }
+
+/// is_blank reports whether a byte is a space or a tab.
+priv fn is_blank(byte: u8) -> bool { byte == ' ' || byte == '\t' }
+
+/// skip_space returns where the white space that starts at `at` ends.
+priv fn skip_space(text: str, at: u64) -> u64 {
+    let end = at
+    while end < text.len() {
+        let next = std.text.decode_char(text, end)
+        if !is_space(next.c) { break }
+        end += next.len
+    }
+    end
+}
+
+/// skip_digits returns where the decimal digits that start at `at` end.
+priv fn skip_digits(text: str, at: u64) -> u64 { std.text.skip_bytes(text, at, { byte => is_ascii_digit(byte) }) }
+
+/// skip_blanks returns where the spaces and tabs that start at `at` end.
+priv fn skip_blanks(text: str, at: u64) -> u64 { std.text.skip_bytes(text, at, { byte => is_blank(byte) }) }
+
+/// char_start returns where the character before `at` starts. There must be one.
+priv fn char_start(text: str, at: u64) -> u64 { text.floor_char_boundary(at - 1) }
+
+/// trim_space returns a text without the white space around it.
+priv fn trim_space(text: str) -> str {
+    let start = skip_space(text, 0)
+    let end = text.len()
+    while end > start && is_space(std.text.decode_char(text, char_start(text, end)).c) { end = char_start(text, end) }
+    text[start..end].clone()
+}
+
+/// is_word_edge reports whether a word may start or end at `at`, because one of the characters beside it is not part of a word.
+priv fn is_word_edge(text: str, at: u64) -> bool {
+    let is_before = at > 0 && is_word_char(std.text.decode_char(text, char_start(text, at)).c)
+    let is_after = at < text.len() && is_word_char(std.text.decode_char(text, at).c)
+    is_before != is_after
+}
+
+/// parse_count reads a whole number, or returns nothing when the text is not one that fits 64 bits.
+priv fn parse_count(text: str) -> Option<u64> { (try std.num.parse_u64(text)).ok() }
+
+/// find_after returns where `part` first appears at or after `from`.
+priv fn find_after(text: str, part: str, from: u64) -> Option<u64> { try { .Some(text.find_from(part, from)?) } catch { NotFound { .. } => .None } }
+
+/// is_line_start reports whether only white space separates `at` from the start of its line or of the text.
+priv fn is_line_start(text: str, at: u64) -> bool {
+    let start = at
+    while start > 0 && text.byte(start - 1) != '\n' {
+        start = char_start(text, start)
+        if !is_space(std.text.decode_char(text, start).c) { return false }
+    }
+    true
+}
+
+/// find_line returns where a line after `from` starts with `label`, ignoring the white space before it.
+priv fn find_line(text: str, label: str, from: u64) -> Option<u64> {
+    let at = from
+    while find_after(text, label, at) is .Some(found) {
+        if is_line_start(text, found) { return .Some(found) }
+        at = found + label.len()
+    }
+    .None
+}
+
+/// ends_line reports whether only white space separates `at` from the end of its line or of the text.
+priv fn ends_line(text: str, at: u64) -> bool {
+    let end = skip_space(text, at)
+    end == text.len() || text[at..end].contains("\n")
+}
+
+/// TextLine is one line of a text.
+@derive(Copy)
+priv struct TextLine {
+    /// start is where the line starts.
+    start: u64,
+    /// end is where its content ends.
+    end: u64,
+    /// next is where the next line starts.
+    next: u64,
+}
+
+/// text_lines splits a text into lines at every character that ends one, as Python does.
+priv fn text_lines(text: str) -> Vec<TextLine> {
+    // Look for the characters that end a line.
+    let lines: Vec<TextLine> = []
+    let start: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let next = std.text.decode_char(text, at)
+        let end = at
+        at += next.len
+        if next.c >= 10 && next.c <= 13 || next.c >= 28 && next.c <= 30 || next.c == 0x85 || next.c == 0x2028 || next.c == 0x2029 {
+            if next.c == '\r' && std.text.matches_at(text, at, "\n") { at += 1 }
+            lines.push(TextLine { start, end, next: at })
+            start = at
+        }
+    }
+
+    // The last line may have no end.
+    if start < text.len() { lines.push(TextLine { start, end: text.len(), next: text.len() }) }
+    lines
+}
+
+/// text_tail returns the end of a text in at most `limit` bytes without splitting a character.
+priv fn text_tail(text: str, limit: u64) -> str {
+    let start = text.len() - std.num.min(text.len(), limit)
+    while !text.is_char_boundary(start) { start += 1 }
+    text[start..text.len()].clone()
+}

@@ -1,0 +1,109 @@
+namespace dolly_camera.object_picker
+
+/// PLUME_JET_MAX is the jet speed of a plume with a softness of 1.
+priv const PLUME_JET_MAX: f64 = 2000.0
+
+/// FogShape is the shape of a fog volume.
+@derive(Copy, Eq)
+pub enum FogShape {
+    /// Box is a box.
+    Box,
+    /// Sphere is a ball, or an egg when its sides differ.
+    Sphere,
+}
+
+/// FogVolume is how a fog volume looks.
+@derive(Eq)
+pub struct FogVolume {
+    /// shape is its shape.
+    pub shape: FogShape = FogShape.Box,
+    /// half_extents are half its lengths.
+    pub half_extents: [f64; 3] = [256.0, 256.0, 128.0],
+    /// color is its red, green and blue from 0 to 1.
+    pub color: [f64; 3] = [0.72, 0.78, 0.86],
+    /// density is how thick it is.
+    pub density: f64 = 0.85,
+    /// edge_falloff is how gently its edge ends, from 0 to 1.
+    pub edge_falloff: f64 = 0.35,
+    /// height_falloff is how fast it thins out upward, from 0 to 1.
+    pub height_falloff: f64 = 0.25,
+}
+
+/// PLUME_PRESETS lists the plume presets: the name, the color, the density, the jet speed and the cone.
+pub const PLUME_PRESETS: [(str, [f64; 3], f64, f64, f64); 4] = [
+    ("smoke", [0.42, 0.42, 0.44], 1.6, 420.0, 45.0),
+    ("steam", [0.92, 0.94, 0.97], 1.0, 900.0, 28.0),
+    ("mist", [0.76, 0.80, 0.86], 0.55, 120.0, 89.5),
+    ("ember", [1.0, 0.52, 0.22], 1.2, 650.0, 35.0),
+]
+
+/// FOG_PRESETS lists the fog volume presets by name.
+pub const FOG_PRESETS: [(str, FogVolume); 4] = [
+    ("alley_haze", FogVolume { half_extents: [280.0, 180.0, 140.0], color: [0.68, 0.75, 0.86], density: 0.75, edge_falloff: 0.4, height_falloff: 0.3 }),
+    ("street_mist", FogVolume { half_extents: [420.0, 420.0, 96.0], color: [0.78, 0.82, 0.88], density: 0.6, edge_falloff: 0.5, height_falloff: 0.55 }),
+    ("crypt_fog", FogVolume {
+        shape: FogShape.Sphere, half_extents: [240.0, 240.0, 160.0], color: [0.48, 0.58, 0.62], density: 1.35, edge_falloff: 0.45, height_falloff: 0.4,
+    }),
+    ("neon_smoke", FogVolume {
+        shape: FogShape.Sphere, half_extents: [200.0, 200.0, 140.0], color: [0.92, 0.54, 0.72], density: 1.05, edge_falloff: 0.55, height_falloff: 0.15,
+    }),
+]
+
+/// round_4 rounds a number to four decimals, as the shot file keeps it.
+priv fn round_4(value: f64) -> f64 { (std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(value, 4)) ?? value) + 0.0 }
+
+/// light_type returns how an object stores the shape.
+pub fn FogShape.light_type(shape: FogShape) -> LightType { if shape == .Box { .Omni } else { .Spot } }
+
+/// fog_changes returns the settings of an object for a fog volume.
+priv fn fog_changes(fog: FogVolume, y_part: f64, z_part: f64) -> Vec<ObjectChange> {
+    [
+        .Type(fog.shape.light_type()), .Color(fog.color), .Intensity(fog.density), .Radius(fog.half_extents[0]), .InnerCone(y_part), .OuterCone(z_part),
+        .Softness(fog.edge_falloff), .FogHeightFalloff(fog.height_falloff),
+    ]
+}
+
+/// plume_preset_changes returns the settings of a plume preset.
+pub fn plume_preset_changes(preset: str) -> Vec<ObjectChange> fails { dolly_camera.CameraError } {
+    for (name, color, density, jet, cone) in PLUME_PRESETS {
+        if name == preset { return [.Color(color), .Intensity(density), .Softness(round_4(jet / PLUME_JET_MAX)), .InnerCone(0.0), .OuterCone(cone)] }
+    }
+    fail refused("Choose a plume preset")
+}
+
+/// fog_preset_changes returns the settings of a fog volume preset.
+pub fn fog_preset_changes(preset: str) -> Vec<ObjectChange> fails { dolly_camera.CameraError } {
+    for (name, fog) in FOG_PRESETS {
+        let size = fog.half_extents
+        if name == preset { return fog_changes(fog, round_4(size[1] / size[0]), round_4(size[2] / size[0])) }
+    }
+    fail refused("Choose a fog volume preset")
+}
+
+/// free_name returns a name that no object has, with a number behind it if needed.
+priv fn free_name(objects: [PlacedObject], name: str) -> str {
+    let number: u64 = 1
+    let found = name.clone()
+    while objects.any({ object => object.name == found }) {
+        number += 1
+        found = "$name $number"
+    }
+    found
+}
+
+/// place_plume returns the stage with a new plume at the end. It points up unless the options have angles.
+pub fn Stage.place_plume(stage: Stage, position: [f64; 3], options: PlaceOptions) -> Stage fails { dolly_camera.CameraError } {
+    let chosen = PlaceOptions { angles: .Some(options.angles ?? [-90.0, 0.0, 0.0]), ..options.clone() }
+    if chosen.name == "" { chosen.name = free_name(stage.objects, LibraryObject.Plume.label()) }
+    stage.place(.Plume, position, chosen)?
+}
+
+/// place_fog_volume returns the stage with a new fog volume at the end.
+pub fn Stage.place_fog_volume(stage: Stage, position: [f64; 3], fog: FogVolume, options: PlaceOptions) -> Stage fails { dolly_camera.CameraError } {
+    // Name it, place it, and then shape it.
+    let chosen = options.clone()
+    if chosen.name == "" { chosen.name = free_name(stage.objects, LibraryObject.FogVolume.label()) }
+    let next = stage.place(.FogVolume, position, chosen)?
+    let size = fog.half_extents
+    next.with_changes(next.objects.len() - 1, fog_changes(fog, size[1] / size[0], size[2] / size[0]))?
+}

@@ -1,0 +1,153 @@
+namespace dolly_media.vpk_particles
+
+/// sample_stock returns an archive that no test opens.
+priv fn sample_stock() -> StockArchive { StockArchive { path: "/g/pak01_dir.vpk", size: 5, modified_ns: 6 } }
+
+/// SAMPLE_PATHS are effects of every kind: a favorite, an effect with a part, and effects to leave out.
+priv const SAMPLE_PATHS: [str; 9] = [
+    "particles/weapon_fx/zap.vpcf", "particles/weapon_fx/zap_glow.vpcf", "particles/weapon_fx/zap_glow_core.vpcf", "particles/fire/zap_glow.vpcf",
+    "particles/environment/candle_flame.vpcf", "particles/ui/ring.vpcf", "particles/npc/ring_hud.vpcf", "particles/npc/guard.vpcf",
+    "particles/template/template_water_splash_vertical_burst.vpcf",
+]
+
+/// sample_catalog returns the list of the sample effects.
+priv fn sample_catalog() -> EffectCatalog { EffectCatalog.from_paths(sample_stock(), SAMPLE_PATHS) }
+
+/// paths returns the paths of rows.
+priv fn paths(rows: [EffectRow]) -> Vec<str> { [row.path.clone() for row in rows] }
+
+test "effect paths use plain characters in one folder" {
+    assert is_effect_path("particles/a-b/c_1.vpcf") && FAVORITE_EFFECTS.all({ path => is_effect_path(path) })
+    let long = "particles/${"a".repeat(168)}.vpcf"
+    assert long.len() == 183 && is_effect_path(long) && !is_effect_path("particles/${"a".repeat(169)}.vpcf")
+    for path in ["", "particles/", "models/a.vpcf", "particles/a.vpcf_c", "particles//a.vpcf", "particles/../a.vpcf"] { assert !is_effect_path(path) }
+    for path in ["particles/a/.vpcf", "particles/a b.vpcf", "particles/é.vpcf"] { assert !is_effect_path(path) }
+}
+
+test "names are readable" {
+    assert readable_name("particles/x/haze_aoe-fx_02_BIG.vpcf_c") == "Haze AOE FX 02 Big"
+    assert readable_name("a/__.vpcf") == "__" && readable_name("") == "Effect" && readable_name("ab_".repeat(40)).len() == 64
+    assert effect_name("particles/template/template_water_splash_vertical_burst.vpcf") == "Water splash"
+}
+
+test "parts and interface effects are left out" {
+    let catalog = sample_catalog()
+    assert paths(catalog.rows) == [
+        "particles/environment/candle_flame.vpcf", "particles/template/template_water_splash_vertical_burst.vpcf", "particles/fire/zap_glow.vpcf",
+        "particles/npc/guard.vpcf", "particles/weapon_fx/zap.vpcf",
+    ]
+    assert [row.id for row in catalog.rows] == [0, 1, 2, 3, 4]
+    assert [row.is_favorite for row in catalog.rows] == [true, true, false, false, false]
+    let groups: Vec<str> = [row.category.label() for row in catalog.rows]
+    assert groups == ["Environment", "Environment", "Environment", "NPC", "Weapons"]
+    assert !is_stageable("particles/fire/./a.vpcf") && !is_stageable("particles/template/other.vpcf")
+}
+
+test "a favorite is listed even as a part of another effect" {
+    let first = "particles/abilities/dynamo/dynamo_singularity.vpcf"
+    let whole = "particles/abilities/dynamo/dynamo.vpcf"
+    assert standalone_effects([whole.clone(), first.clone(), "particles/abilities/dynamo/dynamo_x.vpcf"]) == [whole, first]
+}
+
+test "search needs every word" {
+    let catalog = sample_catalog()
+    assert paths(catalog.search("ZAP  glow", .All, 9)) == ["particles/fire/zap_glow.vpcf"]
+    assert catalog.search("", .Favorites, 9).len() == 2 && catalog.search("", .Only(.Weapons), 9).len() == 1
+    assert catalog.search("", .All, 2).len() == 2 && catalog.search("", .All, 0).is_empty() && catalog.search("zap none", .All, 9).is_empty()
+}
+
+test "a saved list is read back" {
+    let catalog = sample_catalog()
+    let text = catalog.to_index()
+    assert text.starts_with("DLYVPIDX\t2\t5\t6\t5\t/g/pak01_dir.vpk\n0\tEnvironment\t1\tCandle Flame\tparticles/environment/candle_flame.vpcf\n")
+    assert EffectCatalog.from_index(text) == .Some(catalog)
+    assert index_field("a\tb\u{7f}\né") == "a b  é"
+}
+
+test "a damaged list is refused" {
+    let text = sample_catalog().to_index()
+    assert EffectCatalog.from_index("").is_none() && EffectCatalog.from_index("\n").is_none()
+    for end in 0..text.len() { assert EffectCatalog.from_index(text[..end]).is_none() }
+    let changes = [
+        ("DLYVPIDX", "DLYVSIDX"), ("\t2\t5", "\t1\t5"), ("\t5\t6\t", "\t-5\t6\t"), ("\t5\t6\t", "\t5\tx\t"), ("\t5\t/g", "\t4\t/g"),
+        ("/g/pak01_dir.vpk", ""), ("\n0\t", "\n1\t"), ("NPC", "Npc"), ("Environment\t1", "Environment\t2"), ("Guard", ""), ("npc/guard", "npc//guard"),
+        ("Guard\t", "Guard\r\n"),
+    ]
+    for change in changes {
+        assert text.contains(change.0)
+        assert EffectCatalog.from_index(text.replace(change.0, change.1)).is_none()
+    }
+}
+
+test "only changes to the first favorites are kept" {
+    // Change a first favorite and another effect.
+    let first = FAVORITE_EFFECTS[0].clone()
+    let other = "particles/npc/guard.vpcf"
+    let favorites = EffectFavorites {}
+    assert favorites.has(first) && !favorites.has(other)
+    favorites.set(first, false)
+    favorites.set(other, true)
+    assert !favorites.has(first) && favorites.has(other)
+    let text = favorites.to_json()
+    assert text == "{\"format\":1,\"added\":[\"$other\"],\"removed\":[\"$first\"]}"
+    assert EffectFavorites.from_json(text).to_json() == text
+
+    // Change both back.
+    favorites.set(first, true)
+    favorites.set(other, false)
+    assert favorites.to_json() == r#"{"format":1,"added":[],"removed":[]}"#
+}
+
+test "damaged favorites count as none" {
+    for text in ["", "[]", "{", r#"{"added":["particles/a.vpcf"]}"#, r#"{"format":2,"added":["particles/a.vpcf"]}"#, r#"{"format":true,"added":["particles/a.vpcf"]}"#] {
+        assert EffectFavorites.from_json(text).added.is_empty()
+    }
+    let mixed = EffectFavorites.from_json(r#"{"format":1,"added":["particles/b.vpcf",3,"../x","particles/a.vpcf"],"removed":"all"}"#)
+    assert mixed.to_json() == r#"{"format":1,"added":["particles/a.vpcf","particles/b.vpcf"],"removed":[]}"#
+}
+
+test "the list is made again only when the game changes" {
+    provide { std.sys.MemFs } {
+        // Make the list.
+        let path = "/game/citadel/pak01_dir.vpk"
+        std.sys.Fs.make_dir_all("/game/citadel")?
+        std.sys.Fs.write(path, sample_archive("vpcf_c", [SampleFile { folder: "particles/fire", name: "a" }]))?
+        let archive = StockArchive.open(path)?
+        assert read_effect_index("/cache").is_none()
+        assert paths(load_effects(archive, "/cache", false)?.rows) == ["particles/fire/a.vpcf"]
+
+        // The saved list answers without the archive.
+        let saved = read_effect_index("/cache")
+        std.sys.Fs.remove(path)?
+        assert saved == .Some(load_effects(archive, "/cache", false)?)
+        assert (try load_effects(archive, "/cache", true)) == .Err(file_error(path))
+
+        // A new version of the game needs a new list.
+        std.sys.Fs.write(path, sample_archive("vpcf_c", [SampleFile { folder: "particles/fire", name: "b" }, SampleFile { folder: "particles/fire", name: "c" }]))?
+        let update = StockArchive.open(path)?
+        assert !update.is_same(archive) && load_effects(update, "/cache", false)?.rows.len() == 2
+    }
+}
+
+test "a star survives a new list" {
+    provide { std.sys.MemFs } {
+        // Give an effect a star.
+        let path = "/game/pak01_dir.vpk"
+        let effect = "particles/fire/a.vpcf"
+        std.sys.Fs.make_dir_all("/game")?
+        std.sys.Fs.write(path, sample_archive("vpcf_c", [SampleFile { folder: "particles/fire", name: "a" }]))?
+        let archive = StockArchive.open(path)?
+        assert (try toggle_favorite("/cache", effect)) == .Err(CatalogError.NoList)
+        let _ = load_effects(archive, "/cache", false)?
+        assert (try toggle_favorite("/cache", "particles/fire/none.vpcf")) == .Err(CatalogError.UnknownEffect)
+        assert toggle_favorite("/cache", effect)?
+
+        // Make the list again, from the archive and from the saved list.
+        assert load_effects(archive, "/cache", true)?.rows[0].is_favorite
+        assert !toggle_favorite("/cache", effect)?
+        std.sys.Fs.write("/cache/user_fx_favorites.json", std.bytes.of_str("{\"format\":1,\"added\":[\"$effect\"]}"))?
+        assert load_effects(archive, "/cache", false)?.rows[0].is_favorite
+        let .Some(saved) = read_effect_index("/cache") else { fail std.NotFound {} }
+        assert saved.rows[0].is_favorite
+    }
+}

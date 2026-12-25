@@ -1,0 +1,182 @@
+namespace dolly_media.blender
+
+/// at_path returns the member of a JSON value at a path such as "camera/samples/0/fov", or null.
+priv fn at_path(value: std.json.Value, path: str) -> std.json.Value {
+    let found = value.clone()
+    for part in std.text.split(path, "/") {
+        let index: Option<u64> = try std.num.parse_u64(part)
+        found = if index is .Some(i) { found.at(i) ?? std.json.Value.Null } else { found.get(part) ?? std.json.Value.Null }
+    }
+    found
+}
+
+/// sample_scene returns a scene with a hero, a thing, two lamps and smoke.
+priv fn sample_scene() -> BlenderScene fails { std.json.Bad } {
+    // The hero moves and has a focus at the start.
+    let hero = SceneObject { uid: 1, model: "models/heroes_staging/astro/astro.vmdl_c", position: [1.0, 0.0, 0.0] }
+    let crate_model = " models/props/crate.vmdl_c "
+    let lamp = SceneKind.Lamp { kind: .Barn, color: [1.0, 0.5, 0.25], intensity: 2.0, outer_cone: 30.0 }
+    let focus = CameraFocus { distance_u: 0.25, aperture_cm: 0.9 }
+    let first = CameraFrame { frame: 0, position: [1.0, 2.0, 3.0], angles: [4.0, 5.0, 6.0], fov: 90.0, focus: .Some(focus) }
+    let last = CameraFrame { frame: 1, position: [0.0, 0.0, 0.0], angles: [0.0, 0.0, 0.0], fov: 60.0 }
+
+    // The lamps have no model.
+    let objects: Vec<SceneObject> = [
+        hero, SceneObject { uid: 2, name: "Box", model: crate_model, scale: 0.0 }, SceneObject { uid: 3, kind: lamp },
+        SceneObject { uid: 4, name: "Sun", kind: .Lamp { kind: .Ortho, color: [1.0, 1.0, 1.0], intensity: 0.0, outer_cone: 0.0 } },
+        SceneObject { uid: 5, kind: .Smoke, position: [9.0, 9.0, 9.0] }, SceneObject { uid: 6 },
+    ]
+    let timeline = std.json.Value.parse(r#"{"moves": [{"uid": 1, "time_s": 1, "position": [5,0,0]}, {"uid": 2, "time_s": 1, "position": [6,0,0]}]}"#)?
+    let camera = CameraTrack { frames: [first, last], cuts: [CameraCut { frame: 1, camera: "Side" }], first_camera: "Main" }
+    BlenderScene { options: BlenderOptions { engine: .Cycles, map_variant: .Classic, map_name: "maps/dl_x.vmap" }, camera, objects, timeline }
+}
+
+test "the version is found in Blender's answer" {
+    // Two numbers are enough.
+    let answers = [("Blender 5.3.1\n\tbuild date", 1u32), ("warning\nBlender  5.3", 0), ("Blender Blender 5.3.7 LTS", 7), ("Blender 5.3.x", 0)]
+    for (answer, patch) in answers { assert BlenderVersion.parse(answer) == .Some(BlenderVersion { major: 5, minor: 3, patch }) }
+    for answer in ["", "Blender", "Blender5.3", "blender 5.3", "Blender 5", "Blender x.3", "Blender 5.x", "Blender 99999999999.1"] {
+        assert BlenderVersion.parse(answer).is_none()
+    }
+    assert OLDEST_BLENDER.is_supported() && BlenderVersion { major: 6, minor: 0, patch: 0 }.is_supported()
+    assert !BlenderVersion { major: 5, minor: 2, patch: 9 }.is_supported()
+}
+
+test "Blender is looked for in every place" {
+    provide { std.sys.MemFs } {
+        // The two programs that differ only in case count once.
+        for folder in ["/pf/Blender Foundation/Blender 5.3", "/pf/Blender Foundation/Blender 6.0", "/steam", "/own", "/OWN"] {
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.Fs.write("$folder/blender.exe", b"program")?
+        }
+        std.sys.Fs.make_dir_all("/pf/Blender Foundation/Empty")?
+        let places = BlenderPlaces { override: " /OWN/blender.exe ", program_folders: ["/missing", "/pf"], others: ["/steam/blender.exe", "/own/blender.exe"] }
+        let installed = ["/OWN/blender.exe", "/pf/Blender Foundation/Blender 6.0/blender.exe", "/pf/Blender Foundation/Blender 5.3/blender.exe", "/steam/blender.exe"]
+        assert find_programs(places) == installed
+
+        // The launcher stands for the program next to it.
+        let preferred = BlenderPlaces { preferred: "/own/Blender-Launcher.exe", others: ["/own/blender.exe"] }
+        assert find_programs(preferred) == ["/own/blender.exe"] && find_programs(BlenderPlaces {}).is_empty()
+    }
+}
+
+test "the selected or the newest Blender is used" {
+    let old = BlenderInstall { path: "/old", version: BlenderVersion { major: 4, minor: 5, patch: 2 } }
+    let good = BlenderInstall { path: "/good", version: OLDEST_BLENDER }
+    let new = BlenderInstall { path: "/new", version: BlenderVersion { major: 5, minor: 4, patch: 0 } }
+    let twin = BlenderInstall { path: "/twin", ..new.clone() }
+    let all = [old.clone(), good.clone(), new.clone(), twin]
+    assert choose_blender(all, "")? == new && choose_blender(all, "/good")? == good && choose_blender(all, "/old")? == new
+    assert (try choose_blender([], "")) == .Err(BlenderError.NotFound)
+    assert (try choose_blender([old.clone(), old], "/old")) == .Err(BlenderError.TooOld { found: "/old (4.5.2), /old (4.5.2)" })
+}
+
+test "names of maps and scenes are completed" {
+    let maps = [("", "dl_midtown"), ("maps/dl_x.vmap", "dl_x"), ("a\\b", "b"), (".x", ".x")]
+    for (name, slug) in maps { assert BlenderOptions { map_name: name.clone() }.map_slug() == slug }
+    let paths = [("/a.b/c", "/a.b/c.blend"), ("/a/b.txt", "/a/b.blend"), ("/a/b.BLEND", "/a/b.BLEND"), ("/a/.blend", "/a/.blend.blend")]
+    for (path, scene) in paths { assert scene_path(path) == scene }
+}
+
+test "a stage without a camera path gets a still camera" {
+    assert CameraTrack.still(.None).frames[0].position == [0.0, -240.0, 96.0]
+    let track = CameraTrack.still(.Some([1000.0, 5.0, 10.0]))
+    assert track.frames[0].position == [800.0, 5.0, 82.0] && track.frames[0].fov == 75.0 && track.frames.len() == 1
+}
+
+test "the scene file describes the camera" {
+    let file = sample_scene()?.to_json(MapScene {}, Map.new<str, str>(), "/o.blend", "/r.json")
+    let texts = [
+        ("output_blend", "/o.blend"), ("report_path", "/r.json"), ("render_engine", "cycles"), ("map_slug", "dl_x_classic_no_snow"),
+        ("camera/initial_camera", "Main"), ("camera/cuts/0/camera", "Side"),
+    ]
+    for (path, text) in texts { assert at_path(file, path).as_str() == .Some(text.clone()) }
+    let numbers: Vec<(str, f64)> = [
+        ("camera/fps", 60.0), ("camera/width", 1920.0), ("camera/samples/0/position/2", 3.0), ("camera/samples/0/pitch", 4.0),
+        ("camera/samples/0/roll", 6.0), ("camera/samples/0/focus_distance_u", 1.0), ("camera/samples/1/focus_distance_u", 256.0),
+        ("camera/samples/1/fstop", 4.0), ("map_texture_max_size", 1024.0),
+    ]
+    for (path, number) in numbers { assert at_path(file, path).as_f64() == .Some(number) }
+
+    // At 90 degrees the lens has 18 mm, so an opening of 9 mm gives f/2.
+    assert ((at_path(file, "camera/samples/0/fstop").as_f64() ?? 0.0) - 2.0).abs() < 0.000001
+    assert at_path(file, "camera/samples/0/dof_enabled").as_bool() == .Some(true) && at_path(file, "camera/samples/1/dof_enabled").as_bool() == .Some(false)
+    assert f_stop(CameraFocus { distance_u: 1.0, aperture_cm: 0.0 }, 90.0) == 64.0 && f_stop(CameraFocus { distance_u: 1.0, aperture_cm: 99.0 }, 90.0) == 0.5
+    assert at_path(file, "preview_samples").is_null() && at_path(file, "occlusion_cull").as_bool() == .Some(true)
+}
+
+test "the scene file describes the objects" {
+    // Only the hero moves, and smoke is left out.
+    let scene = sample_scene()?
+    let hero = "models/heroes_staging/astro/astro.vmdl_c"
+    assert scene.models() == [hero.clone(), "models/props/crate.vmdl_c"]
+    assert scene.actor_positions() == [[1.0, 0.0, 0.0], [5.0, 0.0, 0.0], [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
+    let files: Map<str, str> = Map.new<str, str>()
+    files.insert(hero.clone(), "/glb/astro.glb")
+    let file = scene.to_json(MapScene {}, files, "/o.blend", "/r.json")
+    let texts = [
+        ("heroes/0/name", "astro"), ("heroes/0/model", hero.clone()), ("heroes/0/glb_path", "/glb/astro.glb"), ("props/0/name", "Box"), ("props/0/glb_path", ""),
+        ("lights/0/name", "3"), ("lights/0/kind", "AREA"), ("lights/1/kind", "SUN"),
+    ]
+    for (path, text) in texts { assert at_path(file, path).as_str() == .Some(text.clone()) }
+    let numbers: Vec<(str, f64)> = [
+        ("heroes/0/root_keyframes/0/frame", 60.0), ("heroes/0/root_keyframes/0/position/0", 5.0), ("props/0/scale/0", 1.0), ("lights/0/energy", 200.0),
+        ("lights/0/spot_angle_deg", 60.0), ("lights/1/energy", 10000.0), ("lights/1/spot_angle_deg", 84.0), ("lights/0/color/1", 0.5),
+    ]
+    for (path, number) in numbers { assert at_path(file, path).as_f64() == .Some(number) }
+    assert at_path(file, "heroes").len() == 1 && at_path(file, "props").len() == 1 && at_path(file, "lights").len() == 2
+}
+
+test "the scene file describes the map" {
+    let light = MapLight {
+        classname: "light_barn", origin: [1.0, 2.0, 3.0], angles: [0.0, 0.0, 0.0], color: [1.0, 1.0, 1.0], brightness: 1.0, lumens: 800.0, range_u: 9.0,
+        outer_angle: 75.0, casts_shadows: true,
+    }
+    let probe = MapProbe { index: 7, origin: [0.0, 0.0, 0.0], picture_path: "/p.exr" }
+    let glow = MapGlow { effect: "glow", origin: [0.0, 0.0, 0.0], tint: [0.0, 0.5, 1.0], is_beam: true }
+    let fog = MapFog { name: "alley", origin: [0.0, 0.0, 0.0], angles: [0.0, 0.0, 0.0], box_mins: [-1.0, -1.0, -1.0], box_maxs: [1.0, 1.0, 1.0], shape: 1 }
+    let map = MapScene {
+        folder: "/w", visible_path: "/w/1.gltf", sky: MapSky { name: "winter" }, lights: [light.clone()], probes: [probe], fogs: [fog],
+        fog_lights: [light], glows: [glow],
+    }
+    let file = sample_scene()?.to_json(map, Map.new<str, str>(), "/o.blend", "/r.json")
+    let texts = [
+        ("world_dir", "/w"), ("ring1_gltf", "/w/1.gltf"), ("ring2_gltf", ""), ("environment/sky_name", "winter"), ("environment/active_probes/0/exr_path", "/p.exr"),
+        ("environment/active_fog_volumes/0/name", "alley"), ("environment/active_volumetric_lights/0/classname", "light_barn"),
+    ]
+    for (path, text) in texts { assert at_path(file, path).as_str() == .Some(text.clone()) }
+    let numbers: Vec<(str, f64)> = [
+        ("environment/active_lights/0/lumens", 800.0), ("environment/active_probes/0/array_index", 7.0), ("environment/active_glow_sprites/0/tint_color/1", 0.5),
+        ("environment/fog_end_u", 18000.0), ("environment/active_fog_volumes/0/box_maxs/2", 1.0),
+    ]
+    for (path, number) in numbers { assert at_path(file, path).as_f64() == .Some(number) }
+}
+
+test "a run writes the scene file and reads the report" {
+    provide { std.sys.MemFs } {
+        // Prepare the run.
+        std.sys.Fs.make_dir_all("/tmp/job")?
+        let job = BlenderJob { folder: "/tmp/job", output: "/out/a.blend" }
+        job.prepare(sample_scene()?, MapScene {}, Map.new<str, str>())?
+        let file = std.json.Value.parse(std.sys.Fs.read_text("/tmp/job/scene_manifest.json")?)?
+        assert at_path(file, "report_path").as_str() == .Some("/tmp/job/scene_report.json") && std.sys.Fs.exists("/out")?
+        let arguments = std.text.join(job.arguments("/d/script.py"), " ")
+        assert arguments == "--background --factory-startup --python-exit-code 1 --python /d/script.py -- /tmp/job/scene_manifest.json"
+
+        // Every missing part is a failure.
+        let failed = BlenderError.Failed { exit_code: 0, output: "bad\nlog" }
+        assert (try job.finish(OLDEST_BLENDER, 0, "bad", "log ")) == .Err(failed.clone())
+        let report = r#"{"blender_version": [5,4,1], "render_engine": "CYCLES", "heroes": 1, "frame_end": 30, "seconds": 2.5, "parity_audit": {"a": 1}}"#
+        std.sys.Fs.write("/tmp/job/scene_report.json", std.bytes.of_str(report))?
+        assert (try job.finish(OLDEST_BLENDER, 0, "bad", "log")) == .Err(failed)
+        std.sys.Fs.write("/out/a.blend", b"scene")?
+        assert (try job.finish(OLDEST_BLENDER, 1, "x", "${"y".repeat(2600)}")) == .Err(BlenderError.Failed { exit_code: 1, output: "y".repeat(2500) })
+
+        // Read a whole report and an empty one.
+        let result = job.finish(OLDEST_BLENDER, 0, "", "")?
+        assert result.output == "/out/a.blend" && result.version == BlenderVersion { major: 5, minor: 4, patch: 1 } && result.engine == "CYCLES"
+        assert result.heroes == 1 && result.props == 0 && result.frame_end == 30 && result.seconds == 2.5 && at_path(result.audit, "a").as_i64() == .Some(1)
+        std.sys.Fs.write("/tmp/job/scene_report.json", b"{}")?
+        assert job.finish(OLDEST_BLENDER, 0, "", "")?.version == OLDEST_BLENDER
+    }
+}

@@ -1,0 +1,132 @@
+namespace dolly_anim.timeline
+
+/// KEY_SCALE is the range of the factor that stretches selected keys.
+pub const KEY_SCALE: dolly_anim.Range = dolly_anim.Range { low: 0.25, high: 4.0 }
+
+/// NewTime is a time that a key is about to take.
+@derive(Copy)
+priv struct NewTime {
+    /// key is the key.
+    key: KeyRef,
+    /// time is its new time in seconds.
+    time: f64,
+}
+
+/// chosen_keys returns the selected keys in their order without repeats.
+priv fn chosen_keys(timeline: Timeline, keys: [KeyRef]) -> Vec<KeyRef> fails { TimelineError } {
+    let out: Vec<KeyRef> = []
+    for key in keys {
+        check_key(timeline, key)?
+        let is_new = true
+        for known in out {
+            if known == key { is_new = false }
+        }
+        if is_new { out.push(key) }
+    }
+    out
+}
+
+/// time_span returns the earliest and the latest time among some keys.
+priv fn time_span(timeline: Timeline, keys: [KeyRef]) -> (f64, f64) {
+    let (first, last) = (TIME.high, TIME.low)
+    for key in keys {
+        first = std.num.min(first, key_time(timeline, key))
+        last = std.num.max(last, key_time(timeline, key))
+    }
+    (first, last)
+}
+
+/// with_times returns the timeline with keys moved. It fails when a time is out of range or two keys of one object would meet.
+priv fn with_times(timeline: Timeline, times: [NewTime], doing: str) -> Timeline fails { TimelineError } {
+    // Move the keys.
+    let out = timeline.clone()
+    for moved in times {
+        if !TIME.contains(moved.time) { fail invalid("$doing would move a key outside 0 .. 300 s") }
+        set_key_time(mut out, moved.key, moved.time)
+    }
+
+    // Look for keys that meet.
+    check_apart(out.poses, doing)?
+    check_apart(out.moves, doing)?
+    out
+}
+
+/// check_apart fails when two keys of one object are less than a thousandth of a second apart.
+priv fn check_apart<K: Keyed>(keys: [K], doing: str) fails { TimelineError } {
+    // Sort the keys by object and time.
+    let order: Vec<u64> = [at for at in 0..keys.len()]
+    order.sort_by_key { at => (keys[at].owner(), std.f64.floor(keys[at].seconds() * 10000.0 + 0.5).to_i64()) }
+
+    // Compare each with the one before it.
+    for at in 1..std.num.max(1u64, order.len()) {
+        let (before, after) = (order[at - 1], order[at])
+        if keys[before].owner() == keys[after].owner() && (keys[after].seconds() - keys[before].seconds()).abs() < SAME_TIME {
+            fail invalid("$doing would overlap two keys on the same track")
+        }
+    }
+}
+
+/// reverse_keys returns the timeline with the order of the selected keys turned around in time.
+pub fn Timeline.reverse_keys(timeline: Timeline, keys: [KeyRef]) -> Timeline fails { TimelineError } {
+    // Measure the selection.
+    let chosen = chosen_keys(timeline, keys)?
+    if chosen.len() < 2 { fail invalid("Select at least two keys to reverse timing") }
+    let (first, last) = time_span(timeline, chosen)
+    if last - first < SAME_TIME { return timeline.checked()? }
+
+    // Mirror every time.
+    let times: Vec<NewTime> = [NewTime { key, time: clamped_setting(first + last - key_time(timeline, key), TIME) } for key in chosen]
+    with_times(timeline, times, "Reversing keys")?.checked()?
+}
+
+/// space_keys returns the timeline with the selected keys of each object at even distances between its first and last one.
+/// Fewer than three keys of an object stay where they are.
+pub fn Timeline.space_keys(timeline: Timeline, keys: [KeyRef]) -> Timeline fails { TimelineError } {
+    // Sort the selection by list, object and time.
+    let chosen = chosen_keys(timeline, keys)?
+    chosen.sort_by_key { key => (key.track == .Moves, key_uid(timeline, key), std.f64.floor(key_time(timeline, key) * 10000.0 + 0.5).to_i64(), key.at) }
+
+    // Space each object's keys.
+    let times: Vec<NewTime> = []
+    let start: u64 = 0
+    while start < chosen.len() {
+        let end = start + 1
+        while end < chosen.len() && chosen[end].track == chosen[start].track && key_uid(timeline, chosen[end]) == key_uid(timeline, chosen[start]) { end += 1 }
+        push_spaced(mut times, timeline, chosen[start..end])
+        start = end
+    }
+    if times.is_empty() { fail invalid("Select at least three keys on a track to space evenly") }
+    with_times(timeline, times, "Spacing keys")?.checked()?
+}
+
+/// push_spaced adds even times for the sorted keys of one object, unless they are too few or too close together.
+priv fn push_spaced(mut times: Vec<NewTime>, timeline: Timeline, keys: [KeyRef]) {
+    // Measure the keys.
+    if keys.len() < 3 { return }
+    let last = keys.len() - 1
+    let (first_time, last_time) = (key_time(timeline, keys[0]), key_time(timeline, keys[last]))
+    if last_time - first_time < SAME_TIME * last.to_f64() { return }
+
+    // Leave the first and last where they are.
+    let step = (last_time - first_time) / last.to_f64()
+    for at in 0..keys.len() {
+        let time = if at == last { last_time } else { first_time + step * at.to_f64() }
+        times.push(NewTime { key: keys[at], time: dolly_anim.rounded(time, 4) })
+    }
+}
+
+/// scale_keys returns the timeline with the selected keys stretched away from the first of them by a factor. The duration grows to hold them.
+pub fn Timeline.scale_keys(timeline: Timeline, keys: [KeyRef], factor: f64) -> Timeline fails { TimelineError } {
+    // Measure the selection.
+    if !KEY_SCALE.contains(factor) || (factor - 1.0).abs() < 1e-4 { fail invalid("Choose a timing scale between 0.25x and 4.0x") }
+    let chosen = chosen_keys(timeline, keys)?
+    if chosen.len() < 2 { fail invalid("Select at least two keys to scale timing") }
+    let (first, last) = time_span(timeline, chosen)
+    if last - first < SAME_TIME { return timeline.checked()? }
+
+    // Stretch every time.
+    let times: Vec<NewTime> = [NewTime { key, time: dolly_anim.rounded(first + (key_time(timeline, key) - first) * factor, 4) } for key in chosen]
+    let out = with_times(timeline, times, "Scaling keys")?
+    for moved in times { out.duration = grown(out.duration, moved.time) }
+    out.checked()?
+}

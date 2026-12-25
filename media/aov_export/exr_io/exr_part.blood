@@ -1,0 +1,70 @@
+namespace dolly_media.aov_export.exr_io
+
+/// REC709_CHROMATICITIES holds x and y of red, green, blue and white for the colors of HD video.
+pub const REC709_CHROMATICITIES: [f32; 8] = [0.64, 0.33, 0.30, 0.60, 0.15, 0.06, 0.3127, 0.3290]
+
+/// MAX_EXR_PIXELS is the largest picture that is read or written, 16384 by 16384 pixels.
+pub const MAX_EXR_PIXELS: u64 = 268435456
+
+/// ExrPart is one picture of an OpenEXR file. A file with several parts holds one picture for each.
+pub struct ExrPart {
+    /// name tells the parts of a file apart. A file with one part does not store it, so it reads back as "main".
+    pub name: str = "main",
+    /// width is the number of pixels in a line.
+    pub width: u64,
+    /// height is the number of lines.
+    pub height: u64,
+    /// channels holds the layers of values. A file stores them in the order of their names.
+    pub channels: Vec<ExrChannel>,
+    /// compression is how the lines are stored.
+    pub compression: ExrCompression = .Zip,
+    /// texts holds the names and values of further text attributes.
+    pub texts: Vec<(str, str)> = [],
+    /// numbers holds the names and values of further number attributes.
+    pub numbers: Vec<(str, f32)> = [],
+    /// chromaticities says what the colors mean. Data that is not a color has none.
+    pub chromaticities: Option<[f32; 8]> = .Some(REC709_CHROMATICITIES),
+}
+
+/// channel returns the channel with a name.
+pub fn ExrPart.channel(part: ExrPart, name: str) -> Option<view ExrChannel> {
+    for i in 0..part.channels.len() {
+        if part.channels[i].name == name { return part.channels.get_view(i) }
+    }
+    .None
+}
+
+/// text returns the value of a text attribute.
+pub fn ExrPart.text(part: ExrPart, name: str) -> Option<str> {
+    for (key, value) in part.texts { if key == name { return .Some(value.clone()) } }
+    .None
+}
+
+/// number returns the value of a number attribute.
+pub fn ExrPart.number(part: ExrPart, name: str) -> Option<f32> {
+    for (key, value) in part.numbers { if key == name { return .Some(value) } }
+    .None
+}
+
+/// from_pixels makes a part with the channels R, G and B from rows of pixels with three or four values each.
+/// With `keeps_alpha`, the fourth value becomes the channel A.
+pub fn ExrPart.from_pixels(width: u64, height: u64, pixels: [f16], keeps_alpha: bool = true) -> ExrPart fails { ExrError } {
+    // Three or four values must belong to each pixel.
+    let count = checked_pixels(width, height)?
+    let stride: u64 = if pixels.len() == count * 4 { 4 } else { 3 }
+    if pixels.len() != count * stride { fail ExrError.Dimensions }
+
+    // Take the values apart.
+    let channels: Vec<ExrChannel> = []
+    for (at, name) in [(0u64, "R"), (1, "G"), (2, "B"), (3, "A")] {
+        if at == 3 && (stride == 3 || !keeps_alpha) { continue }
+        channels.push(ExrChannel { name: name.clone(), samples: .Half([pixels[i * stride + at] for i in 0..count]) })
+    }
+    ExrPart { width, height, channels }
+}
+
+/// checked_pixels returns the number of pixels of a picture and refuses one that is empty or too large.
+priv fn checked_pixels(width: u64, height: u64) -> u64 fails { ExrError } {
+    if width == 0 || height == 0 || width > MAX_EXR_PIXELS || height > MAX_EXR_PIXELS || width * height > MAX_EXR_PIXELS { fail ExrError.Dimensions }
+    width * height
+}

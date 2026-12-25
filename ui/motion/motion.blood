@@ -1,0 +1,77 @@
+namespace dolly_ui
+
+/// CLOCK_SLACK_MS is the rounding error allowed when a motion checks for its end.
+priv const CLOCK_SLACK_MS: f64 = 0.000001
+
+/// MotionFrame is what a motion needs to know about the frame being drawn.
+@derive(Copy, Eq)
+pub struct MotionFrame {
+    /// now_ms is the time on a clock that only goes forward.
+    pub now_ms: f64,
+    /// frame_ms is the time between frames.
+    pub frame_ms: f64,
+    /// is_smooth is false when the person turned motion off or nobody can see the window. Every motion then ends at once.
+    pub is_smooth: bool,
+}
+
+/// MotionRun is a motion in progress.
+@derive(Copy, Eq)
+priv struct MotionRun {
+    /// start is the value at the beginning.
+    start: f64,
+    /// began_ms is when the motion began.
+    began_ms: f64,
+    /// duration_ms is how long the motion takes.
+    duration_ms: f64,
+}
+
+/// Motion is a number that moves to its target over time. Each frame computes the value from the clock, so a late frame skips ahead.
+@derive(Copy, Eq)
+pub struct Motion {
+    /// value is the number to draw now.
+    pub value: f64,
+    /// target is where the value ends.
+    pub target: f64,
+    /// run is the motion in progress, if there is one.
+    run: Option<MotionRun>,
+}
+
+/// value_at returns the value of a run at a time.
+priv fn MotionRun.value_at(run: MotionRun, target: f64, now_ms: f64) -> f64 {
+    let part = (now_ms - run.began_ms) / run.duration_ms
+    if part >= 1.0 { target } else { run.start + (target - run.start) * ease_out(part) }
+}
+
+/// at_rest returns a motion that stands still at a value.
+pub fn Motion.at_rest(value: f64) -> Motion { Motion { value, target: value, run: .None } }
+
+/// is_moving reports whether the value still needs frames.
+pub fn Motion.is_moving(motion: Motion) -> bool { motion.run.is_some() }
+
+/// move_to starts for a new target from where the value is now. The first step already counts one frame, so the person sees a change at once.
+pub fn Motion.move_to(mut motion: Motion, target: f64, duration_ms: f64, frame: MotionFrame) {
+    // Leave from the value of this moment.
+    if motion.run is .Some(run) { motion.value = run.value_at(motion.target, frame.now_ms) }
+    motion.target = target
+    if duration_ms <= frame.frame_ms || motion.value == target || !frame.is_smooth {
+        motion.finish()
+        return
+    }
+
+    // Take the first step.
+    let run = MotionRun { start: motion.value, began_ms: frame.now_ms - frame.frame_ms, duration_ms }
+    motion.run = .Some(run)
+    motion.value = run.value_at(target, frame.now_ms)
+}
+
+/// tick moves the value to where it belongs at a time.
+pub fn Motion.tick(mut motion: Motion, now_ms: f64) {
+    let .Some(run) = motion.run else { return }
+    if now_ms - run.began_ms + CLOCK_SLACK_MS < run.duration_ms { motion.value = run.value_at(motion.target, now_ms) } else { motion.finish() }
+}
+
+/// finish puts the value on its target.
+pub fn Motion.finish(mut motion: Motion) {
+    motion.value = motion.target
+    motion.run = .None
+}

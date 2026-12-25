@@ -1,0 +1,68 @@
+namespace dolly_replay.to_stage
+
+/// ABRAMS is the path of a hero's model.
+priv const ABRAMS: str = "models/heroes_wip/abrams/abrams.vmdl_c"
+
+/// HAZE is the path of another hero's model.
+priv const HAZE: str = "models/heroes_staging/haze/haze.vmdl_c"
+
+/// json reads JSON with single quotes, which keeps the tests readable.
+priv fn json(text: str) -> std.json.Value { std.json.Value.parse(text.replace("'", "\"")) ?? std.json.Value.Str { value: "broken JSON in a test" } }
+
+/// FakeRules stands for the rig and the timeline. It refuses a pose with "bad" and counts "rows" of a pose.
+@derive(Copy)
+priv struct FakeRules {
+    /// limit is the longest timeline that it accepts.
+    priv limit: f64 = 300.0,
+}
+
+impl StageRules for FakeRules {
+    /// read_pose adds the mode and the number of the clip in the same places as the real rig.
+    fn read_pose(_rules: FakeRules, pose: std.json.Value, is_old: bool) -> std.json.Value fails { StageError } {
+        // Keep the order of the members.
+        if has_member(pose, "bad") { fail refused("bad pose") }
+        let out = std.json.object()
+        if has_member(pose, "preset") { out.push("preset", member(pose, "preset")) } else if is_old { out.push("preset", text_value("idle")) }
+        if has_member(pose, "clip") { out.push("clip", with_member(member(pose, "clip"), "clip_id", json("7"))) }
+        for name in ["rows", "look_target"] { if has_member(pose, name) { out.push(name, member(pose, name)) } }
+        std.json.ObjectBuilder.finish(move out)
+    }
+    /// pose_rows returns what the pose says.
+    fn pose_rows(_rules: FakeRules, pose: std.json.Value) -> u64 fails { StageError } { member(pose, "rows").as_u64() ?? 1 }
+    /// capture_keys writes down what it was asked to do.
+    fn capture_keys(rules: FakeRules, timeline: std.json.Value, keys: [StageKey], duration_s: f64) -> std.json.Value fails { StageError } {
+        if duration_s > rules.limit { fail refused("too long") }
+        let lines: Vec<std.json.Value> = []
+        for key in keys {
+            let change = match key.change {
+                .Pose(pose) => "pose ${pose.encode()}",
+                .Move { position, angles, scale, is_visible } => "move ${position[0]} ${angles[1]} $scale $is_visible",
+            }
+            lines.push(text_value("${key.uid} at ${key.time_s} ${key.ease.name()}: $change"))
+        }
+        with_member(with_member(timeline, "duration_s", std.json.Value.from_f64(duration_s)), "keys", list_value(lines))
+    }
+}
+
+/// key_lines returns the keys that FakeRules wrote down.
+priv fn key_lines(project: std.json.Value) -> Vec<str> { [text_of(line) for line in list_of(member(member(project, "anim_timeline"), "keys"))] }
+
+/// hero_at returns a hero with a slot.
+priv fn hero_at(slot: i64, name: str) -> HeroSnapshot { HeroSnapshot { slot, hero_name: name.clone(), position: [1.0, 2.0, 3.0], angles: [4.0, 5.0, 6.0] } }
+
+/// moment_of returns a moment with heroes.
+priv fn moment_of(heroes: Vec<HeroSnapshot>) -> MomentSnapshot {
+    MomentSnapshot {
+        map_name: "street_test", demo_path: "d/match_1.dem", tick: 24000, match_time_s: 375.0, camera_position: [1.0, 2.0, 3.0],
+        camera_angles: [4.0, 5.0, 6.0], camera_fov: 70.0, heroes: heroes.clone(),
+    }
+}
+
+/// stage_of returns the stage for a moment without any options.
+priv fn stage_of(moment: MomentSnapshot) -> StageProject fails { StageError } { build_stage(FakeRules {}, moment, StageOptions {})? }
+
+/// refusal_of returns the message for a moment that cannot become a stage, or empty text.
+priv fn refusal_of(moment: MomentSnapshot, options: StageOptions) -> str {
+    let built = try build_stage(FakeRules {}, moment, options)
+    if built is .Err(error) { error.message.clone() } else { "" }
+}

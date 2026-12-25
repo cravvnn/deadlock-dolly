@@ -1,0 +1,224 @@
+namespace dolly_bridge.publication.fx
+
+/// PI is used for degree-to-radian conversions in fog volume basis math.
+priv const PI: f64 = 3.14159265358979323846
+
+/// FOG_VOLUME_ID is the library identifier for localized fog volumes.
+pub const FOG_VOLUME_ID: str = "fog_volume"
+
+/// MAX_FOG_VOLUMES caps localized fog volumes per scene.
+pub const MAX_FOG_VOLUMES: u64 = 16
+
+/// FOG_DENSITY_MIN is the lowest allowed fog density.
+pub const FOG_DENSITY_MIN: f64 = 0.0
+
+/// FOG_DENSITY_MAX is the highest allowed fog density.
+pub const FOG_DENSITY_MAX: f64 = 4.0
+
+/// FOG_EXTENT_MIN is the smallest allowed half extent in Source units.
+pub const FOG_EXTENT_MIN: f64 = 16.0
+
+/// FOG_EXTENT_MAX is the largest allowed half extent in Source units.
+pub const FOG_EXTENT_MAX: f64 = 16384.0
+
+/// FOG_ASPECT_MIN is the smallest allowed Y/X or Z/X extent aspect ratio.
+pub const FOG_ASPECT_MIN: f64 = 0.05
+
+/// FOG_ASPECT_MAX is the largest allowed Y/X or Z/X extent aspect ratio.
+pub const FOG_ASPECT_MAX: f64 = 20.0
+
+/// FOG_NAME_MAX is the maximum fog volume name length.
+pub const FOG_NAME_MAX: u64 = 64
+
+/// FogVolumeError reports validation failures in localized fog volume definitions.
+@derive(Eq)
+pub struct FogVolumeError {
+    /// message describes the fog volume validation error.
+    pub message: str,
+}
+
+/// fog_error creates a FogVolumeError with message.
+priv fn fog_error(message: str) -> FogVolumeError { FogVolumeError { message: message.clone() } }
+
+/// source_basis returns (forward, left, up) vectors matching fog_volumes.source_basis.
+pub fn source_basis(angles: [f64; 3]) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    // Convert Euler angles (pitch, yaw, roll) to orthonormal basis vectors.
+    let scale = PI / 180.0
+    let (sp, cp) = std.f64.sin_cos(angles[0] * scale)
+    let (sy, cy) = std.f64.sin_cos(angles[1] * scale)
+    let (sr, cr) = std.f64.sin_cos(angles[2] * scale)
+    let forward: [f64; 3] = [cp * cy, cp * sy, -sp]
+    let left: [f64; 3] = [sr * sp * cy - cr * sy, sr * sp * sy + cr * cy, sr * cp]
+    let up: [f64; 3] = [cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp]
+    (forward, left, up)
+}
+
+/// smoothstep evaluates cubic Hermite interpolation on [edge0, edge1].
+pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
+    if edge1 <= edge0 { return if x >= edge1 { 1.0 } else { 0.0 } }
+    let t = dolly_common.clamp_f64((x - edge0) / (edge1 - edge0), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// FogVolume models an oriented box or ellipsoid fog volume in Source world space.
+@derive(Eq)
+pub struct FogVolume {
+    /// shape is "box" or "sphere".
+    pub shape: str = "box",
+    /// position is the world-space center (x, y, z).
+    pub position: [f64; 3] = [0.0, 0.0, 0.0],
+    /// angles holds (pitch, yaw, roll) in degrees.
+    pub angles: [f64; 3] = [0.0, 0.0, 0.0],
+    /// half_extents holds (hx, hy, hz) dimensions in Source units.
+    pub half_extents: [f64; 3] = [256.0, 256.0, 128.0],
+    /// scale is the uniform volume scale multiplier.
+    pub scale: f64 = 1.0,
+    /// density is the peak fog density in [0, 4].
+    pub density: f64 = 0.85,
+    /// color holds RGB scatter tint in [0, 1].
+    pub color: [f64; 3] = [0.72, 0.78, 0.86],
+    /// edge_falloff softens volume borders in [0, 1].
+    pub edge_falloff: f64 = 0.35,
+    /// height_falloff attenuates upper fog density in [0, 1].
+    pub height_falloff: f64 = 0.25,
+    /// visible hides the volume when false.
+    pub visible: bool = true,
+    /// uid identifies the owning scene object.
+    pub uid: u32 = 0,
+    /// name is the optional display label (<= 64 chars).
+    pub name: str = "",
+}
+
+/// validate verifies shape, bounds, aspect ratios, density, color, falloffs, and name.
+pub fn FogVolume.validate(vol: FogVolume) fails { FogVolumeError } {
+    // Validate shape and transform bounds.
+    if vol.shape != "box" && vol.shape != "sphere" { fail fog_error("Fog volume shape must be box or sphere") }
+    for v in vol.position {
+        if !std.f64.is_finite(v) || std.f64.abs(v) > 1000000.0 { fail fog_error("Fog volume position is outside the reviewed range") }
+    }
+    for v in vol.angles {
+        if !std.f64.is_finite(v) || std.f64.abs(v) > 100000.0 { fail fog_error("Fog volume angles are outside the reviewed range") }
+    }
+
+    // Validate half extents and aspect ratios.
+    for e in vol.half_extents {
+        if !std.f64.is_finite(e) || e < FOG_EXTENT_MIN || e > FOG_EXTENT_MAX {
+            fail fog_error("Fog volume extents must be between $FOG_EXTENT_MIN and $FOG_EXTENT_MAX")
+        }
+    }
+    let yx = vol.half_extents[1] / vol.half_extents[0]
+    let zx = vol.half_extents[2] / vol.half_extents[0]
+    if yx < FOG_ASPECT_MIN || yx > FOG_ASPECT_MAX || zx < FOG_ASPECT_MIN || zx > FOG_ASPECT_MAX {
+        fail fog_error("Fog volume aspect ratio must be between $FOG_ASPECT_MIN and $FOG_ASPECT_MAX")
+    }
+
+    // Validate scale, density, color channels, falloffs, and name length.
+    if !std.f64.is_finite(vol.scale) || vol.scale < 0.05 || vol.scale > 20.0 { fail fog_error("Fog volume scale must be between 0.05 and 20") }
+    if !std.f64.is_finite(vol.density) || vol.density < FOG_DENSITY_MIN || vol.density > FOG_DENSITY_MAX {
+        fail fog_error("Fog volume density must be between $FOG_DENSITY_MIN and $FOG_DENSITY_MAX")
+    }
+    for c in vol.color {
+        if !std.f64.is_finite(c) || c < 0.0 || c > 1.0 { fail fog_error("Fog volume color must be between 0 and 1") }
+    }
+    if !std.f64.is_finite(vol.edge_falloff) || vol.edge_falloff < 0.0 || vol.edge_falloff > 1.0 {
+        fail fog_error("Fog volume edge falloff must be between 0 and 1")
+    }
+    if !std.f64.is_finite(vol.height_falloff) || vol.height_falloff < 0.0 || vol.height_falloff > 1.0 {
+        fail fog_error("Fog volume height falloff must be between 0 and 1")
+    }
+    if vol.name.len() > FOG_NAME_MAX { fail fog_error("Fog volume name must be text no longer than $FOG_NAME_MAX characters") }
+}
+
+/// fog_volume_preset returns one of the four built-in localized fog presets by ID.
+pub fn fog_volume_preset(preset_id: str) -> Option<FogVolume> {
+    match preset_id {
+        "alley_haze" => .Some(FogVolume {
+            shape: "box", half_extents: [280.0, 180.0, 140.0],
+            color: [0.68, 0.75, 0.86], density: 0.75, edge_falloff: 0.40, height_falloff: 0.30,
+        }),
+        "street_mist" => .Some(FogVolume {
+            shape: "box", half_extents: [420.0, 420.0, 96.0],
+            color: [0.78, 0.82, 0.88], density: 0.60, edge_falloff: 0.50, height_falloff: 0.55,
+        }),
+        "crypt_fog" => .Some(FogVolume {
+            shape: "sphere", half_extents: [240.0, 240.0, 160.0],
+            color: [0.48, 0.58, 0.62], density: 1.35, edge_falloff: 0.45, height_falloff: 0.40,
+        }),
+        "neon_smoke" => .Some(FogVolume {
+            shape: "sphere", half_extents: [200.0, 200.0, 140.0],
+            color: [0.92, 0.54, 0.72], density: 1.05, edge_falloff: 0.55, height_falloff: 0.15,
+        }),
+        _ => .None,
+    }
+}
+
+/// to_placed_object converts a validated FogVolume into a wire PlacedObject.
+pub fn FogVolume.to_placed_object(vol: FogVolume) -> dolly_bridge.publication.wire.PlacedObject fails { FogVolumeError } {
+    vol.validate()?
+    let hx = vol.half_extents[0]
+    dolly_bridge.publication.wire.PlacedObject {
+        library_id: FOG_VOLUME_ID,
+        kind: FOG_VOLUME_ID,
+        position: vol.position,
+        angles: vol.angles,
+        scale: vol.scale,
+        name: vol.name.clone(),
+        light_type: if vol.shape == "sphere" { "spot" } else { "omni" },
+        color: vol.color,
+        intensity: vol.density,
+        radius: hx,
+        inner_cone: vol.half_extents[1] / hx,
+        outer_cone: vol.half_extents[2] / hx,
+        softness: vol.edge_falloff,
+        cast_shadows: false,
+        include_in_players: false,
+        visible: vol.visible,
+        uid: vol.uid,
+        fog_height_falloff: vol.height_falloff,
+    }
+}
+
+/// evaluate_sdf_density computes localized fog density at point matching fog_volumes.evaluate_sdf_density.
+pub fn evaluate_sdf_density(vol: FogVolume, point: [f64; 3]) -> f64 {
+    // Reject hidden or zero-density volumes early.
+    if !vol.visible || vol.density <= 0.0 { return 0.0 }
+
+    // Transform query point into volume-local basis coordinates.
+    let hx = dolly_common.clamp_f64(vol.half_extents[0] * vol.scale, 1.0, 1e9)
+    let hy = dolly_common.clamp_f64(vol.half_extents[1] * vol.scale, 1.0, 1e9)
+    let hz = dolly_common.clamp_f64(vol.half_extents[2] * vol.scale, 1.0, 1e9)
+    let rel: [f64; 3] = [point[0] - vol.position[0], point[1] - vol.position[1], point[2] - vol.position[2]]
+
+    // Build local basis and project relative position onto volume axes.
+    let (ax, ay, az) = source_basis(vol.angles)
+    let lx = rel[0] * ax[0] + rel[1] * ax[1] + rel[2] * ax[2]
+    let ly = rel[0] * ay[0] + rel[1] * ay[1] + rel[2] * ay[2]
+    let lz = rel[0] * az[0] + rel[1] * az[1] + rel[2] * az[2]
+
+    // Evaluate box or ellipsoid signed distance.
+    let min_ext = if hx < hy { if hx < hz { hx } else { hz } } else if hy < hz { hy } else { hz }
+    let signed_dist = if vol.shape == "sphere" {
+        let nx = lx / hx
+        let ny = ly / hy
+        let nz = lz / hz
+        (std.f64.sqrt(nx * nx + ny * ny + nz * nz) - 1.0) * min_ext
+    } else {
+        let qx = std.f64.abs(lx) - hx
+        let qy = std.f64.abs(ly) - hy
+        let qz = std.f64.abs(lz) - hz
+        let ox = if qx > 0.0 { qx } else { 0.0 }
+        let oy = if qy > 0.0 { qy } else { 0.0 }
+        let oz = if qz > 0.0 { qz } else { 0.0 }
+        let max_q = if qx > qy { if qx > qz { qx } else { qz } } else if qy > qz { qy } else { qz }
+        let in_d = if max_q < 0.0 { max_q } else { 0.0 }
+        std.f64.sqrt(ox * ox + oy * oy + oz * oz) + in_d
+    }
+    if signed_dist >= 0.0 { return 0.0 }
+
+    // Apply smooth edge feather and exponential height attenuation.
+    let feather = if vol.edge_falloff * min_ext > 1e-3 { vol.edge_falloff * min_ext } else { 1e-3 }
+    let edge_w = smoothstep(0.0, feather, -signed_dist)
+    let h_norm = dolly_common.clamp_f64((lz + hz) / (2.0 * hz), 0.0, 1.0)
+    let height_w = if vol.height_falloff > 0.0 { std.f64.exp(-vol.height_falloff * 4.0 * h_norm) } else { 1.0 }
+    vol.density * edge_w * height_w
+}

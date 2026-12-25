@@ -1,0 +1,15 @@
+namespace dolly_bridge
+
+/// PE_PREFIX_BYTES is how much of the start of a module `pe_timestamp` needs at most.
+pub const PE_PREFIX_BYTES: u64 = 0x100000 + 12
+
+/// pe_timestamp returns the link time in the start of a Windows module in Unix seconds, or nothing when the bytes are not one.
+pub fn pe_timestamp(start: [u8]) -> Option<u32> {
+    // The first header locates the second one.
+    if start.len() < 64 || !has_magic(start, "MZ") { return .None }
+    let at = word_at(start, 60).to_u64()
+    if at < 64 || at > 0x100000 || at + 12 > start.len() { return .None }
+
+    // The second header holds the time.
+    if has_magic(start[at..start.len()], "PE\0\0") { .Some(word_at(start, at + 8)) } else { .None }
+}

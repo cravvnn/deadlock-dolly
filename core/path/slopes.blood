@@ -1,0 +1,122 @@
+namespace dolly_core
+
+/// SlopeRule picks how a curve's slopes at the keys follow from the keys.
+@derive(Copy, Eq)
+priv enum SlopeRule {
+    /// Average takes the slope between the two neighbouring keys. The curve may pass a key's value.
+    Average,
+    /// Monotone never lets the curve pass a key's value.
+    Monotone,
+    /// Spline makes the acceleration continuous. The curve may pass a key's value.
+    Spline,
+}
+
+/// auto_slopes returns the slope at each key, or none when keys are too close or values too large to have one.
+priv fn auto_slopes(times: [f64], values: [f64], rule: SlopeRule) -> Option<Vec<f64>> requires times.len() > 1 && values.len() == times.len() {
+    let slopes = try { key_slopes(times, values, rule)? } catch { std.DivByZero { .. } => { return .None } }
+    for slope in slopes {
+        if !slope.is_finite() { return .None }
+    }
+    .Some(move slopes)
+}
+
+/// key_slopes applies the rule and fails when two key times coincide. Two keys share the slope between them.
+priv fn key_slopes(times: [f64], values: [f64], rule: SlopeRule) -> Vec<f64> fails { std.DivByZero } {
+    // Two keys need no rule.
+    if times.len() == 2 {
+        let slope = divide(values[1] - values[0], times[1] - times[0])?
+        return [slope, slope]
+    }
+
+    // More keys follow it.
+    match rule {
+        .Average => average_slopes(times, values)?,
+        .Monotone => monotone_slopes(times, values)?,
+        .Spline => spline_tangents(times, values)?,
+    }
+}
+
+/// secant returns the slope of the line from key `i` to the next.
+priv fn secant(times: [f64], values: [f64], i: u64) -> f64 fails { std.DivByZero } { divide(values[i + 1] - values[i], times[i + 1] - times[i])? }
+
+/// average_slopes returns the slope between each key's neighbours, and the end intervals' slopes at the ends.
+priv fn average_slopes(times: [f64], values: [f64]) -> Vec<f64> fails { std.DivByZero } {
+    // Only the end keys lack a neighbour on one side.
+    let last = times.len() - 1
+    let slopes: Vec<f64> = [secant(times, values, 0)?]
+    for i in 1..last { slopes.push(divide(values[i + 1] - values[i - 1], times[i + 1] - times[i - 1])?) }
+    slopes.push(secant(times, values, last - 1)?)
+    slopes
+}
+
+/// monotone_slopes returns the slopes of the shape preserving cubic (PCHIP), which are zero where the values turn.
+priv fn monotone_slopes(times: [f64], values: [f64]) -> Vec<f64> fails { std.DivByZero } {
+    // Measure the intervals.
+    let last = times.len() - 1
+    let spacing: Vec<f64> = [times[i + 1] - times[i] for i in 0..last]
+    let secants: Vec<f64> = []
+    for i in 0..last { secants.push(secant(times, values, i)?) }
+
+    // Weigh the two neighbouring slopes by their intervals.
+    let slopes: Vec<f64> = [end_slope(spacing[0], spacing[1], secants[0], secants[1])?]
+    for i in 1..last {
+        let left = secants[i - 1]
+        let right = secants[i]
+        let turns = left == 0.0 || right == 0.0 || (left > 0.0) != (right > 0.0)
+        let w1 = 2.0 * spacing[i] + spacing[i - 1]
+        let w2 = spacing[i] + 2.0 * spacing[i - 1]
+        slopes.push(if turns { 0.0 } else { divide(w1 + w2, w1 / left + w2 / right)? })
+    }
+    slopes.push(end_slope(spacing[last - 1], spacing[last - 2], secants[last - 1], secants[last - 2])?)
+    slopes
+}
+
+/// end_slope returns the slope at an end key from its own interval and the one after it, limited so the curve does not turn.
+priv fn end_slope(here: f64, next: f64, here_secant: f64, next_secant: f64) -> f64 fails { std.DivByZero } {
+    let slope = divide((2.0 * here + next) * here_secant - here * next_secant, here + next)?
+    if here_secant == 0.0 || (slope > 0.0) != (here_secant > 0.0) { return 0.0 }
+    if (here_secant > 0.0) != (next_secant > 0.0) && slope.abs() > (3.0 * here_secant).abs() { 3.0 * here_secant } else { slope }
+}
+
+/// check_segment fails when authored slopes carry the camera past POSITION_LIMIT between two keys `span` seconds apart.
+priv fn check_segment(near: f64, far: f64, span: f64, outgoing: f64, incoming: f64, label: str) fails { PathError } {
+    // Turn the slopes into derivatives by the fraction of the interval.
+    let depart = span * outgoing
+    let arrive = span * incoming
+    if !depart.is_finite() || !arrive.is_finite() { fail refused("$label slopes are too large for this camera interval") }
+
+    // Check the ends and every place where the curve turns.
+    for u in turning_points(near, far, depart, arrive) {
+        if u >= 0.0 && u <= 1.0 {
+            let value = blend(value_weights(u), near, far, depart, arrive, 1.0)
+            if !value.is_finite() || value.abs() > POSITION_LIMIT {
+                fail refused("$label leaves the supported camera position range (±1e+08 units); reduce the slopes")
+            }
+        }
+    }
+}
+
+/// turning_points returns 0, 1 and the fractions at which a cubic piece turns. Some may lie outside 0 to 1.
+priv fn turning_points(near: f64, far: f64, depart: f64, arrive: f64) -> Vec<f64> {
+    // Scale first, because the coefficients of large finite slopes can overflow.
+    let scale = greater(greater(greater(greater(near.abs(), far.abs()), depart.abs()), arrive.abs()), 1.0)
+    let (p0, p1, m0, m1) = (near / scale, far / scale, depart / scale, arrive / scale)
+    let quadratic = 3.0 * (2.0 * p0 - 2.0 * p1 + m0 + m1)
+    let linear = 2.0 * (-3.0 * p0 + 3.0 * p1 - 2.0 * m0 - m1)
+
+    // A derivative without a square term has one zero at most.
+    let points: Vec<f64> = [0.0, 1.0]
+    if quadratic == 0.0 {
+        if linear != 0.0 { points.push(-m0 / linear) }
+        return points
+    }
+
+    // Otherwise solve for both zeros without cancellation.
+    let discriminant = linear * linear - 4.0 * quadratic * m0
+    if discriminant < 0.0 { return points }
+    let root = discriminant.sqrt()
+    let q = -0.5 * (if linear < 0.0 { linear - root } else { linear + root })
+    points.push(q / quadratic)
+    if q != 0.0 { points.push(m0 / q) }
+    points
+}

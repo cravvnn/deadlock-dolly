@@ -1,0 +1,97 @@
+namespace dolly_ui.curve
+
+/// paper returns a plot with round numbers.
+priv fn paper() -> PlotBounds {
+    PlotBounds { rect: PlotRect { left: 100.0, top: 10.0, right: 500.0, bottom: 210.0 }, start: 2.0, end: 6.0, range: ValueRange { low: -1.0, high: 1.0 } }
+}
+
+test "the grid has three lines across and five down" {
+    let lines = paper().grid_lines()
+    assert lines.len() == 8 && lines[1] == GridLine { from: (100.0, 110.0), to: (500.0, 110.0) }
+    assert lines[3] == GridLine { from: (100.0, 10.0), to: (100.0, 210.0) } && lines[6].from.0 == 400.0 && lines[7].to.0 == 500.0
+}
+
+test "axis labels say the time and the value of their line" {
+    let times = paper().time_labels(2.0)
+    assert times[0] == AxisLabel { x: 100.0, y: 240.0, side: .Start, text: "2.00s" }
+    assert times[2] == AxisLabel { x: 300.0, y: 240.0, side: .Middle, text: "4.00s" }
+    assert times[4] == AxisLabel { x: 500.0, y: 240.0, side: .End, text: "6.00s" }
+    let values = paper().value_labels(2.0, { value => Channel.AspectRatio.axis_text(value) })
+    assert values.len() == 3 && values[0] == AxisLabel { x: 84.0, y: 10.0, side: .End, text: "1.000" }
+    assert values[1].text == "0.000" && values[2].text == "-1.000" && values[2].y == 210.0
+}
+
+test "the playhead shows only at a visible time" {
+    assert paper().playhead_line(3.0) == .Some(GridLine { from: (200.0, 10.0), to: (200.0, 210.0) })
+    assert paper().playhead_line(2.0).is_some() && paper().playhead_line(6.0).is_some()
+    assert paper().playhead_line(1.99).is_none() && paper().playhead_line(6.01).is_none()
+}
+
+test "keys show at the edge of the values and not outside the time" {
+    let points = paper().key_points([(1.0, 0.0), (2.0, 9.0), (4.0, 0.0), (6.0, -9.0)], 1.0)
+    assert points == [(0.0, 110.0), (100.0, 12.0), (300.0, 110.0), (500.0, 208.0)]
+    let marks = paper().key_marks(points, .Some(2), 0.0, 2.0)
+    assert marks.len() == 3 && marks[0].index == 1 && !marks[0].is_selected && marks[0].radius == 9.0
+    assert marks[1].is_selected && marks[1].radius == 10.0 && paper().key_marks(points, .None, 100.0, 1.0).len() == 4
+}
+
+test "another curve fits the middle of the plot" {
+    let pairs = paper().normalized_pairs([(2.0, 30.0), (3.0, 50.0), (4.0, 40.0)])
+    assert is_near(pairs[0].1, -0.8) && is_near(pairs[1].1, 0.8) && is_near(pairs[2].1, 0.0) && pairs[2].0 == 4.0
+    assert paper().normalized_pairs([(2.0, 7.0), (3.0, 7.0)]) == [(2.0, 0.0), (3.0, 0.0)] && paper().normalized_pairs([]).len() == 0
+}
+
+test "a handle outside the plot has no knob" {
+    let plot = paper()
+    let span = curve_span(plot, plot.point(3.0, -0.9), plot.point(4.0, 0.9), 1.0)
+    let .Some(inside) = plot.handle_arm(span, .In, LINEAR_HANDLES, 1.0) else {
+        assert false
+        return
+    }
+    assert inside.has_knob && inside.key == span.to
+    let .Some(outside) = plot.handle_arm(span, .Out, [0.5, 1.5, 0.5, 0.5], 1.0) else {
+        assert false
+        return
+    }
+    assert !outside.has_knob && outside.key == span.from
+
+    // Keys that are too close show no handle.
+    let tight = CurveSpan { to: (span.from.0 + 11.9, span.to.1), ..span }
+    assert plot.handle_arm(tight, .Out, LINEAR_HANDLES, 1.0).is_none() && tight.has_room(0.9)
+}
+
+test "the closest point within reach is found" {
+    let points: [(f64, f64); 3] = [(0.0, 0.0), (10.0, 0.0), (10.0, 0.0)]
+    assert nearest_point(points, 6.0, 0.0, 12.0) == .Some(1) && nearest_point(points, 4.0, 0.0, 12.0) == .Some(0)
+    assert nearest_point(points, 22.0, 0.0, 12.0) == .Some(1) && nearest_point(points, 22.1, 0.0, 12.0).is_none() && nearest_point([], 0.0, 0.0, 12.0).is_none()
+}
+
+test "a small canvas has no plot" {
+    assert fits_plot(110.0, 65.0, 1.0) && !fits_plot(109.0, 65.0, 1.0) && !fits_plot(110.0, 64.0, 1.0) && !fits_plot(110.0, 65.0, 1.5)
+}
+
+test "each doubling of the speed is the same distance" {
+    let plot = speed_plot(TimelineView {}, 10.0, 640.0, 220.0, 1.0)
+    let step = plot.speed_y(1.0) - plot.speed_y(2.0)
+    assert step > 1.0 && is_near(plot.speed_y(2.0) - plot.speed_y(4.0), step) && is_near(plot.speed_y(0.25) - plot.speed_y(0.5), step)
+    assert plot.speed_y(4.0) == plot.rect.top && plot.speed_y(0.01) == plot.rect.bottom
+    assert plot.speed_at(plot.speed_y(0.25)) == 0.25 && plot.speed_at(plot.speed_y(1.02)) == 1.0
+    let labels = plot.speed_labels(1.0)
+    let texts: Vec<str> = [label.text.clone() for label in labels]
+    assert texts == ["0.05x", "0.1x", "0.25x", "0.5x", "2x", "4x", "1x"] && labels[6].y == plot.speed_y(1.0) && labels[0].x == 44.0
+}
+
+test "curves use the colors of the desktop" {
+    assert Channel.X.color() != Channel.Y.color() && Channel.Pitch.color() == dolly_ui.DESKTOP.curve_rotation && Channel.AspectRatio.color() == dolly_ui.DESKTOP.accent
+    assert EASE_GOLD.text() == "#f2c14e"
+}
+
+test "a level curve borrows a height for its handles" {
+    let plot = paper()
+    let span = curve_span(plot, (200.0, 150.0), (300.0, 126.1), 1.0)
+    assert span.is_flat && span.rise == -48.0 && !curve_span(plot, (200.0, 150.0), (300.0, 126.0), 1.0).is_flat
+    assert is_near(span.handle_point(.Out, [0.5, 0.5, 0.0, 0.0]).1, 126.0) && is_near(span.handle_point(.In, [0.0, 0.0, 0.5, 0.5]).1, 102.1)
+
+    // The handles go down when there is no room above.
+    assert curve_span(plot, (200.0, 73.9), (300.0, 73.9), 1.0).rise == 48.0 && curve_span(plot, (200.0, 74.0), (300.0, 74.0), 1.0).rise == -48.0
+}

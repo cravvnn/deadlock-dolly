@@ -1,0 +1,213 @@
+namespace dolly_bridge
+
+/// RIG_CONTROLS lists the sliders of a character's pose, at the number that the game sends for them.
+pub const RIG_CONTROLS: [str; 16] = [
+    "head_pitch", "head_yaw", "spine_bend", "spine_twist", "arm_l_raise", "arm_l_swing", "arm_r_raise", "arm_r_swing", "elbow_l", "elbow_r",
+    "leg_l_stride", "leg_r_stride", "knee_l", "knee_r", "head_roll", "spine_lean",
+]
+/// DETAIL_GROUPS lists the groups of small controls, at the number that the game sends for them.
+pub const DETAIL_GROUPS: [str; 5] = ["hands", "face", "extras", "face_expr", "face_lr"]
+/// RIG_LIMBS lists the limbs that can reach for a point, at the number that the game sends for them.
+pub const RIG_LIMBS: [str; 4] = ["arm_l", "arm_r", "leg_l", "leg_r"]
+
+/// PosePreset is what a character shows.
+@derive(Copy, Eq)
+pub enum PosePreset {
+    /// Bind is the pose in which the model was made. The character keeps its own pose for later.
+    Bind,
+    /// Posed is the character's own pose.
+    Posed,
+}
+
+/// ClipSource says which clip to play.
+@derive(Eq)
+pub enum ClipSource {
+    /// Path is a clip with a known path.
+    Path {
+        /// path is the path in the game's files.
+        path: str,
+    },
+    /// Id is a clip that Dolly cannot find in the game's files.
+    Id {
+        /// clip_id is the number of the clip.
+        clip_id: u32,
+    },
+}
+
+/// ClipPlay is how a clip plays.
+@derive(Eq)
+pub struct ClipPlay {
+    /// source is the clip.
+    pub source: ClipSource,
+    /// time is the position in the clip in seconds.
+    pub time: f64,
+    /// speed is how fast it plays, where 1 is the usual speed.
+    pub speed: f64,
+    /// is_looping is true when the clip starts again at its end.
+    pub is_looping: bool,
+    /// is_in_place is true when the character stays where it is.
+    pub is_in_place: bool,
+    /// is_paused is true when the clip stands still.
+    pub is_paused: bool,
+}
+
+/// ClothLook is how a character's cloth moves.
+@derive(Copy, Eq)
+pub struct ClothLook {
+    /// is_on is true when the cloth moves.
+    pub is_on: bool = true,
+    /// is_frozen is true when the folds stay as they are.
+    pub is_frozen: bool = false,
+    /// has_tails is true when tails move too.
+    pub has_tails: bool = false,
+    /// stiffness is how stiff the cloth is, from 0 to 1.
+    pub stiffness: f64 = 0.45,
+    /// damping is how fast it comes to rest, from 0 to 1.
+    pub damping: f64 = 0.65,
+    /// gravity is how heavy it is, from 0 to 2.
+    pub gravity: f64 = 0.55,
+    /// wind is how strong the wind is, from 0 to 2.
+    pub wind: f64 = 0.5,
+}
+
+/// LookTarget is what a character looks at.
+@derive(Copy, Eq)
+pub enum LookTarget {
+    /// Camera is the camera of the view.
+    Camera,
+    /// Item is a placed object.
+    Item {
+        /// uid is the identity of the object.
+        uid: u32,
+    },
+    /// Point is a place in the world.
+    Point {
+        /// position holds x, y and z.
+        position: [f64; 3],
+    },
+}
+
+/// RigEdit is a change to a character's pose. The host keeps the numbers in the limits of the model.
+/// Except for UsePreset, PlayClip, StopClip, SetMeshes and LookAt, an edit starts from the pose at the playhead and may set a key on the timeline.
+@derive(Eq)
+pub enum RigEdit {
+    /// SetControl moves a slider.
+    SetControl {
+        /// control is a name from `RIG_CONTROLS`.
+        control: str,
+        /// degrees is the new angle.
+        degrees: f64,
+    },
+    /// SetBone turns a bone.
+    SetBone {
+        /// bone is the new pose of the bone.
+        bone: FrozenBone,
+    },
+    /// ResetBone puts a bone back.
+    ResetBone {
+        /// key is the number of the bone.
+        key: u32,
+    },
+    /// ResetPose puts everything back.
+    ResetPose,
+    /// UsePreset selects what the character shows.
+    UsePreset {
+        /// preset is the choice.
+        preset: PosePreset,
+    },
+    /// StopClip removes the clip.
+    StopClip,
+    /// PlayClip sets the clip. If it is not paused, the feet are free again.
+    PlayClip {
+        /// clip says how to play it.
+        clip: ClipPlay,
+    },
+    /// Freeze replaces the clip with the pose of its bones.
+    Freeze {
+        /// bones lists the bones.
+        bones: Vec<FrozenBone>,
+    },
+    /// SetCloth changes the cloth. It can also set a key for the cloth.
+    SetCloth {
+        /// cloth holds the settings.
+        cloth: ClothLook,
+    },
+    /// SetDetails sets one group of small controls.
+    SetDetails {
+        /// group is a number from `DETAIL_GROUPS`.
+        group: u64,
+        /// values holds the controls of the group in order.
+        values: Vec<i64>,
+    },
+    /// SetRoot moves the whole character from its place.
+    SetRoot {
+        /// position holds x, y and z.
+        position: [f64; 3],
+        /// angles holds pitch, yaw and roll.
+        angles: [f64; 3],
+    },
+    /// LookAt chooses what the character looks at.
+    LookAt {
+        /// target is the choice.
+        target: LookTarget,
+    },
+    /// SetLimb makes a limb reach for a point.
+    SetLimb {
+        /// limb is a name from `RIG_LIMBS`.
+        limb: str,
+        /// target is the point, or nothing to let the limb go.
+        target: Option<[f64; 3]>,
+        /// roll turns the elbow or the knee.
+        roll: f64,
+    },
+    /// SetPelvis moves the pelvis up or down.
+    SetPelvis {
+        /// height is the distance.
+        height: f64,
+    },
+    /// ResetLimbs lets every limb go.
+    ResetLimbs,
+    /// SetStretch lets the legs get longer to reach their points.
+    SetStretch {
+        /// is_on is true when they may.
+        is_on: bool,
+    },
+    /// SetMeshes chooses which parts of the model are visible.
+    SetMeshes {
+        /// mask has a bit for each part, or is empty for the usual parts.
+        mask: Option<u64>,
+    },
+    /// Mirror swaps left and right.
+    Mirror,
+    /// UseLibraryPose applies a pose of the Pose Library.
+    UseLibraryPose {
+        /// id is the number of the pose.
+        id: u32,
+    },
+}
+
+/// RigLook is what the routes need to know about a pose.
+@derive(Eq)
+pub struct RigLook {
+    /// clip_id is the number of the clip, or nothing without a clip.
+    pub clip_id: Option<u32> = .None,
+    /// clip_path is the path of the clip, if Dolly knows it.
+    pub clip_path: Option<str> = .None,
+    /// cloth holds the settings of the cloth.
+    pub cloth: ClothLook = ClothLook {},
+    /// details holds the eight controls of each group in `DETAIL_GROUPS`.
+    pub details: Vec<Vec<i64>> = [],
+    /// has_root is true when the character is moved from its place.
+    pub has_root: bool = false,
+    /// limbs lists the limbs that reach for a point.
+    pub limbs: Vec<str> = [],
+}
+
+/// RigPreview is what an edit would do to a pose.
+@derive(Eq)
+pub struct RigPreview {
+    /// is_changed is true when the pose would not be the same.
+    pub is_changed: bool,
+    /// look is the pose after the edit.
+    pub look: RigLook,
+}

@@ -1,0 +1,149 @@
+namespace dolly_anim.mocap
+
+/// ANGLE_STEPS is the number of steps in a degree that an angle is rounded to.
+priv const ANGLE_STEPS: f64 = 100.0
+/// SMALL_ANGLE is the angle in degrees below which a bone counts as unturned.
+priv const SMALL_ANGLE: f64 = 0.05
+/// SMALL_MOVE is the offset in units below which the root counts as unmoved.
+priv const SMALL_MOVE: f64 = 1e-3
+
+/// Options says how to turn a clip into poses.
+@derive(Eq)
+pub struct Options {
+    /// rate is the number of poses per second before keys are dropped.
+    pub rate: f64 = 12.0,
+    /// longest is the length in seconds after which the clip is cut, or none to keep all of it.
+    pub longest: Option<f64> = .None,
+    /// floor is the height that no foot may be under. The root is lifted where one is. None leaves the feet where they are.
+    pub floor: Option<f64> = .Some(0.0),
+    /// overrides assigns joints to bones in place of the built-in choice.
+    pub overrides: Vec<BoneOverride> = [],
+    /// tolerance is how far in degrees or units a dropped key may lie from the blend of its neighbors. Zero drops none unless the budget is short.
+    pub tolerance: f64 = 1.5,
+    /// unit_scale is the size of a unit of the file in game units.
+    pub unit_scale: f64 = 1.0,
+    /// up is the axis that points up in the file.
+    pub up: UpAxis = UpAxis.Y,
+}
+
+/// Retargeted is a clip as poses of a character.
+@derive(Eq)
+pub struct Retargeted {
+    /// keys holds the poses in order of time.
+    pub keys: Vec<RetargetedKey> = [],
+    /// map says which joints moved which bones.
+    pub map: BoneMap,
+    /// dropped is the number of poses left out by the tolerance and the budget.
+    pub dropped: u64 = 0,
+}
+
+/// retarget returns the clip as poses within a budget. Each bone turns as far from rest as its joint does.
+pub fn Clip.retarget(clip: Clip, options: Options, budget: Budget) -> Retargeted fails { MocapError } {
+    // Check the options and assign the joints.
+    if options.floor is .Some(floor) && !floor.is_finite() { fail invalid("floor_z must be finite") }
+    if !options.unit_scale.is_finite() || options.unit_scale <= 0.0 { fail invalid("unit_scale must be positive and finite") }
+    let names = clip.joint_names()
+    let map = map_joints(names, options.overrides)?
+    let feet = [at for at in 0..names.len() if is_foot(map, at, names[at])]
+
+    // Create a pose for each moment.
+    let keys: Vec<RetargetedKey> = []
+    let rows: Vec<u64> = []
+    for moment in moments_of(clip, options.rate, options.longest)? {
+        let stance = stance_of(clip, moment)
+        let foot_z = clip.lowest_foot(stance, feet, options)
+        let pose = dolly_anim.rig.Pose { bones: clip.turned_bones(stance, map, options.up), root: clip.moved_root(stance, foot_z, options)? }
+        keys.push(RetargetedKey { time: moment.time, pose: checked_pose(pose)?, foot_z })
+        rows.push(row_count(pose)?)
+    }
+
+    // Drop the keys that the timeline can do without.
+    let kept = chosen_keys(keys, rows, budget, options.tolerance)
+    let out = Retargeted { map, dropped: keys.len() - kept.len() }
+    for at in kept { out.keys.push(keys[at].clone()) }
+    if out.keys.is_empty() && !keys.is_empty() && budget.keys > 0 && budget.rows > 0 {
+        out.keys.push(trimmed_key(keys[0], out.map, budget.rows - (rows[0] - keys[0].pose.bones.len()))?)
+        out.dropped -= 1
+    }
+    out
+}
+
+/// turned_bones returns how far each bone is from its rest rotation. Only the most important ones stay when a pose has no room for all.
+priv fn Clip.turned_bones(clip: Clip, stance: Stance, map: BoneMap, up: UpAxis) -> Vec<dolly_anim.rig.BonePose> {
+    let out: Vec<dolly_anim.rig.BonePose> = []
+    for bone in map.bones {
+        if clip.joints[bone.joint].turns.is_empty() { continue }
+        let turn = game_turn(up, clip.joints[bone.joint].rest.inverse().times(stance.turns[bone.joint])).to_angles()
+        let angles = dolly_anim.cinema.Angles { pitch: settled_angle(turn.pitch), yaw: settled_angle(turn.yaw), roll: settled_angle(turn.roll) }
+        if angles != (dolly_anim.cinema.Angles {}) { out.push(dolly_anim.rig.BonePose { key: bone.key, angles }) }
+    }
+    important(out, map, dolly_anim.rig.MAX_BONES)
+}
+
+/// settled_angle returns an angle rounded to two decimals, or zero when it is small.
+priv fn settled_angle(degrees: f64) -> f64 {
+    let out = dolly_anim.rounded(degrees, 2)
+    if out.abs() < SMALL_ANGLE { 0.0 } else { out }
+}
+
+/// important returns at most `limit` bones: core bones first, then the ones that turn the farthest.
+priv fn important(bones: [dolly_anim.rig.BonePose], map: BoneMap, limit: u64) -> Vec<dolly_anim.rig.BonePose> {
+    // Leave a short list alone.
+    let out = bones.to_vec()
+    if out.len() <= limit { return out }
+
+    // Rank the bones of the map.
+    let ranks: std.Map<u32, u64> = std.Map.new()
+    for bone in map.bones { ranks.insert(bone.key.to_bits(), rank_of(bone)) }
+
+    // Compare the largest angle in whole steps, because a sort key cannot be a float.
+    out.sort_by_key { bone =>
+        let turn = std.num.max(bone.angles.pitch.abs(), std.num.max(bone.angles.yaw.abs(), bone.angles.roll.abs()))
+        (ranks.lookup(bone.key.to_bits()) ?? CORE_BONES.len(), -std.f64.round(turn * ANGLE_STEPS).to_i64(), bone.key.to_bits())
+    }
+    out.truncate(limit)
+    out
+}
+
+/// lowest_foot returns the height of the lowest foot joint in game units.
+priv fn Clip.lowest_foot(clip: Clip, stance: Stance, feet: [u64], options: Options) -> Option<f64> {
+    // A skeleton without feet has none.
+    if feet.len() == 0 { return .None }
+
+    // Compare the feet.
+    let places = world_places(clip, stance)
+    let out = std.f64.INFINITY
+    for foot in feet { out = std.num.min(out, game_place(options.up, places[foot]).z * options.unit_scale) }
+    .Some(out)
+}
+
+/// moved_root returns how far the first root joint is from its rest position, lifted by as much as the lowest foot is under the floor.
+priv fn Clip.moved_root(clip: Clip, stance: Stance, foot_z: Option<f64>, options: Options) -> dolly_anim.rig.Root fails { MocapError } {
+    // Measure the first joint, which never has a parent.
+    let at = dolly_anim.cinema.Vec3 {}
+    if !clip.joints[0].places.is_empty() {
+        let rest = game_place(options.up, clip.joints[0].offset).scaled(options.unit_scale)
+        at = game_place(options.up, stance.places[0]).scaled(options.unit_scale).minus(rest)
+    }
+
+    // Lift it.
+    if options.floor is .Some(floor) && foot_z is .Some(foot) && foot < floor { at.z += floor - foot }
+    if at.x.abs() < SMALL_MOVE && at.y.abs() < SMALL_MOVE && at.z.abs() < SMALL_MOVE { return dolly_anim.rig.Root {} }
+    try { (dolly_anim.rig.Root { position: at }).within_limits()? } catch { dolly_anim.rig.RigError { message } => fail invalid(message) }
+}
+
+/// checked_pose returns a pose in its saved form.
+priv fn checked_pose(pose: dolly_anim.rig.Pose) -> dolly_anim.rig.Pose fails { MocapError } {
+    try { pose.checked()? } catch { dolly_anim.rig.RigError { message } => fail invalid(message) }
+}
+
+/// row_count returns the number of rows that send a pose to the game.
+priv fn row_count(pose: dolly_anim.rig.Pose) -> u64 fails { MocapError } {
+    try { pose.to_rows()?.len() } catch { dolly_anim.rig.RigError { message } => fail invalid(message) }
+}
+
+/// trimmed_key returns a key with at most `limit` bones.
+priv fn trimmed_key(key: RetargetedKey, map: BoneMap, limit: u64) -> RetargetedKey fails { MocapError } {
+    let bones = important(key.pose.bones, map, limit)
+    RetargetedKey { pose: checked_pose(dolly_anim.rig.Pose { bones, ..key.pose.clone() })?, ..key.clone() }
+}

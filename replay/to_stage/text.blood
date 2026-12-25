@@ -1,0 +1,74 @@
+namespace dolly_replay.to_stage
+
+/// trim_space removes white space from both ends.
+priv fn trim_space(text: str) -> str {
+    // Find where the first and last other characters lie.
+    let start = text.len()
+    let end: u64 = 0
+    let at: u64 = 0
+    for c in text.chars() {
+        let next = at + std.text.scalar_len(text.byte(at))
+        if !std.text.is_whitespace(c) && !(c >= 0x1C && c <= 0x1F) {
+            if end == 0 { start = at }
+            end = next
+        }
+        at = next
+    }
+
+    // Blank text has no other characters.
+    if end == 0 { return "" }
+    text[start..end].clone()
+}
+
+/// first_characters returns at most the given number of characters from the start.
+priv fn first_characters(text: str, limit: u64) -> str {
+    let end: u64 = 0
+    for _ in 0..limit {
+        if end == text.len() { break }
+        end += std.text.scalar_len(text.byte(end))
+    }
+    text[..end].clone()
+}
+
+/// normalized returns text as a key for a lookup: in lower case, with one underscore for other characters in a row and none at the ends.
+priv fn normalized(text: str) -> str {
+    // Replace everything but letters, digits and underscores.
+    let out = ""
+    let in_gap = false
+    for c in std.text.lower(trim_space(text)).chars() {
+        let is_kept = (c >= 0x61 && c <= 0x7A) || (c >= 0x30 && c <= 0x39) || c == 0x5F
+        if is_kept { std.text.push_scalar(mut out, c) } else if !in_gap { out.push("_") }
+        in_gap = !is_kept
+    }
+
+    // Cut the ends.
+    std.text.trim_matches(out, "_")
+}
+
+/// titled returns text with a capital at the start of each word and spaces for underscores.
+priv fn titled(text: str) -> str {
+    let out = ""
+    let in_word = false
+    for c in text.replace("_", " ").chars() {
+        let letter = ""
+        std.text.push_scalar(mut letter, c)
+        let (lower, upper) = (std.text.lower(letter), std.text.upper(letter))
+        out.push(if in_word { lower } else { upper })
+        in_word = lower != upper
+    }
+    out
+}
+
+/// plain_lower returns text in lower case with forward slashes, which is how paths are compared.
+priv fn plain_lower(path: str) -> str { std.text.lower(path.replace("\\", "/")) }
+
+/// is_digits says whether text has ASCII digits and nothing else.
+priv fn is_digits(text: str) -> bool {
+    for byte in std.bytes.of_str(text) {
+        if !std.text.is_ascii_digit(byte) { return false }
+    }
+    !text.is_empty()
+}
+
+/// has_text says whether a list holds a text.
+priv fn has_text(list: [str], text: str) -> bool { list.any({ item => item == text }) }

@@ -1,0 +1,50 @@
+namespace dolly_media.aov_export.exr_io
+
+/// ExrSamples holds one value for each pixel, in lines from the top.
+pub enum ExrSamples {
+    /// Half holds numbers of 16 bits.
+    Half(Vec<f16>),
+    /// Float holds numbers of 32 bits.
+    Float(Vec<f32>),
+}
+
+/// count returns the number of values.
+pub fn ExrSamples.count(samples: ExrSamples) -> u64 {
+    match samples {
+        .Half(values) => values.len(),
+        .Float(values) => values.len(),
+    }
+}
+
+/// at returns one value and traps outside the picture.
+pub fn ExrSamples.at(samples: ExrSamples, index: u64) -> f32 {
+    match samples {
+        .Half(values) => values[index].to_f32(),
+        .Float(values) => values[index],
+    }
+}
+
+/// type_code returns the number that a file stores for the type of the values.
+priv fn type_code(samples: ExrSamples) -> u32 { if samples is .Half(_) { TYPE_HALF } else { TYPE_FLOAT } }
+
+/// push_line appends the values of one line to a file.
+priv fn push_line(samples: ExrSamples, first: u64, width: u64, mut out: std.bytes.Bytes) {
+    match samples {
+        .Half(values) => { for value in values.view_of()[first..first + width] { out.push_u16_le(value.to_bits()) } },
+        .Float(values) => { for value in values.view_of()[first..first + width] { out.push_u32_le(value.to_bits()) } },
+    }
+}
+
+/// TYPE_HALF is the stored number for values of 16 bits.
+priv const TYPE_HALF: u32 = 1
+
+/// TYPE_FLOAT is the stored number for values of 32 bits.
+priv const TYPE_FLOAT: u32 = 2
+
+/// ExrChannel is one named layer of values, such as "R" or "normal.X".
+pub struct ExrChannel {
+    /// name is the name that other programs show.
+    pub name: str,
+    /// samples holds the values.
+    pub samples: ExrSamples,
+}

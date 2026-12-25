@@ -1,0 +1,29 @@
+namespace dolly_core
+
+/// PositionBounds maps position values without overflow when the range spans most of f64.
+@derive(Copy, Eq)
+pub struct PositionBounds {
+    /// plot holds the canvas rectangle and the visible ranges.
+    pub plot: PlotBounds,
+}
+
+/// point returns the canvas position of a value at a time, and fails when the value range is empty.
+pub fn PositionBounds.point(b: PositionBounds, time: f64, value: f64) -> (f64, f64) fails { std.DivByZero } {
+    let p = b.plot
+    let scale = b.scale()
+    let fraction = divide(value / scale - p.low / scale, p.high / scale - p.low / scale)?
+    (p.x_at(time), p.bottom - fraction * (p.bottom - p.top))
+}
+
+/// value_at returns the value under a canvas y, and fails when the plot has no height.
+pub fn PositionBounds.value_at(b: PositionBounds, y: f64) -> f64 fails { std.DivByZero } {
+    let p = b.plot
+    let scale = b.scale()
+    let fraction = divide(p.bottom - y, p.bottom - p.top)?
+    scale * (p.low / scale + fraction * (p.high / scale - p.low / scale))
+}
+
+/// scale returns the largest magnitude in the value range, and at least 1.
+priv fn PositionBounds.scale(b: PositionBounds) -> f64 {
+    greater(greater(std.f64.abs(b.plot.low), std.f64.abs(b.plot.high)), 1.0)
+}

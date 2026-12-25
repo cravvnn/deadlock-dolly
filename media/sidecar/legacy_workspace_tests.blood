@@ -1,0 +1,134 @@
+namespace dolly_media.sidecar
+
+/// SAMPLE is a complete sidecar.
+priv const SAMPLE: str = r#"{"format":"deadlock-dolly-demo-workspace","version":1,"loop_enabled":true,"loop_in":1200,"loop_out":2400,"hide_mask":2,"#
+
+/// SAMPLE_LISTS is the second half of the complete sidecar.
+priv const SAMPLE_LISTS: str = r#""markers":[{"tick":1800,"label":"Teamfight ult"},{"tick":900,"label":"Intro pan"}],"notes":"Midtown push","hero_renames":{},"#
+
+/// SAMPLE_SHOTS is the end of the complete sidecar.
+priv const SAMPLE_SHOTS: str = r#""linked_shots":["C:\\shots\\midboss.json"]}"#
+
+/// read parses text as a sidecar.
+priv fn read(text: str) -> LegacyWorkspace fails { std.json.Bad, std.NotFound } {
+    let .Some(workspace) = LegacyWorkspace.from_json(std.json.Value.parse(text)?) else { fail std.NotFound {} }
+    workspace
+}
+
+/// is_refused says whether text holds another kind of document.
+priv fn is_refused(text: str) -> bool fails { std.json.Bad } { LegacyWorkspace.from_json(std.json.Value.parse(text)?).is_none() }
+
+test "a complete sidecar is read" {
+    let workspace = read("$SAMPLE$SAMPLE_LISTS$SAMPLE_SHOTS")?
+    assert workspace == LegacyWorkspace {
+        loop_enabled: true,
+        loop_in: 1200,
+        loop_out: 2400,
+        hide_mask: 2,
+        markers: [DemoMarker { tick: 900, label: "Intro pan" }, DemoMarker { tick: 1800, label: "Teamfight ult" }],
+        notes: "Midtown push",
+        linked_shots: ["C:\\shots\\midboss.json"],
+    }
+    assert !workspace.is_empty()
+    assert LegacyWorkspace.from_json(workspace.to_json()) == .Some(workspace)
+}
+
+test "other documents are refused" {
+    for text in ["[]", "1", r#"{"format":"other"}"#, r#"{"format":1}"#, r#"{"version":2}"#, r#"{"version":1.0}"#, r#"{"version":true}"#, r#"{"version":null}"#] {
+        assert is_refused(text)?
+    }
+    for text in ["{}", r#"{"format":null}"#, r#"{"version":1}"#] { assert read(text)?.is_empty() }
+}
+
+test "loops are kept within the replay" {
+    let clamped = read(r#"{"loop_enabled":1,"loop_in":-5,"loop_out":99999999999999999999999}"#)?
+    assert (clamped.loop_enabled, clamped.loop_in, clamped.loop_out) == (true, 0, MAX_TICK)
+    let decimal = read(r#"{"loop_enabled":true,"loop_in":1.0,"loop_out":true}"#)?
+    assert decimal.is_empty()
+    assert !read(r#"{"loop_enabled":true,"loop_in":5,"loop_out":5}"#)?.loop_enabled
+    for flag in ["0", "0.0", "\"\"", "[]", "{}", "null", "false"] { assert !read("{\"loop_enabled\":$flag,\"loop_out\":5}")?.loop_enabled }
+}
+
+test "the hide mask keeps only known bits" {
+    assert read(r#"{"hide_mask":255}"#)?.hide_mask == 14
+    assert read(r#"{"hide_mask":-1}"#)?.hide_mask == 14
+    assert read(r#"{"hide_mask":1}"#)?.hide_mask == 0
+    assert read(r#"{"hide_mask":true}"#)?.hide_mask == 0
+}
+
+test "unusable markers are left out" {
+    let workspace = read(r#"{"markers":[3,{"tick":-1},{"tick":true},{"tick":2147483648},{"tick":7,"label":"a"},{"tick":7,"label":" b\u0001 "},{"tick":2,"label":5}]}"#)?
+    assert workspace.markers == [DemoMarker { tick: 2, label: "" }, DemoMarker { tick: 7, label: "b" }]
+    let entries = std.text.join(["{\"tick\":${200 - i}}" for i in 0u64..150], ",")
+    let many = read("{\"markers\":[$entries]}")?
+    assert many.markers.len() == 128
+    assert many.markers[0].tick == 73
+}
+
+test "text is cleaned and shortened by characters" {
+    let long = std.text.join(["é" for _ in 0u64..5000], "")
+    let workspace = read("{\"notes\":\"$long\",\"markers\":[{\"tick\":1,\"label\":\"$long\"}]}")?
+    assert workspace.notes.len() == 8000
+    assert workspace.markers[0].label.len() == 128
+    assert read(r#"{"notes":" a\r\nb\rc\u0007\td "}"#)?.notes == " a\nb\nc\td "
+    assert read(r#"{"notes":" \n "}"#)?.is_empty()
+}
+
+test "hero names need both sides" {
+    let workspace = read(r#"{"hero_renames":{"hero_a":"First"," ":"x","hero_b":4,"hero_c":"C","hero_a":"Last"}}"#)?
+    assert workspace.hero_renames == [("hero_a", "Last"), ("hero_c", "C")]
+    let entries = std.text.join(["\"h$i\":\"n\"" for i in 0u64..40], ",")
+    assert read("{\"hero_renames\":{$entries}}")?.hero_renames.len() == 32
+}
+
+test "hero names that clean up alike are written once" {
+    let workspace = read(r#"{"hero_renames":{"a":"1","b":"2"," a":"3"}}"#)?
+    assert workspace.hero_renames.len() == 3
+    assert workspace.to_json().get("hero_renames")?.encode() == r#"{"a":"3","b":"2"}"#
+}
+
+test "shots are distinct and not too long" {
+    let fits = std.text.join(["é" for _ in 0u64..512], "")
+    let workspace = read("{\"linked_shots\":[\" a \",\"a\",\"\",7,\"$fits\",\"${fits}x\",\"b\"]}")?
+    assert workspace.linked_shots == ["a", fits, "b"]
+    let entries = std.text.join(["\"s$i\"" for i in 0u64..80], ",")
+    assert read("{\"linked_shots\":[$entries]}")?.linked_shots.len() == 64
+}
+
+test "the sidecar lies beside the replay" {
+    assert sidecar_path("/r/match.dem") == .Some("/r/match.dem.dolly-demo.json")
+    assert sidecar_path("C:\\r\\match.dem") == .Some("C:\\r\\match.dem.dolly-demo.json")
+    for nothing in ["", "/", "."] { assert sidecar_path(nothing) == .None }
+}
+
+test "sidecar files are read once they are usable" {
+    provide { std.sys.MemFs } {
+        // A missing or broken file counts as empty.
+        assert load_for_import("/match.dem") == .None
+        std.sys.write_text("/match.dem.dolly-demo.json", "{not json")?
+        assert load_for_import("/match.dem") == .None
+        assert load("/match.dem").is_empty()
+        std.sys.Fs.write("/match.dem.dolly-demo.json", [0xFF, 0xFE])?
+        assert load_for_import("/match.dem") == .None
+
+        // A good file is read, also at the largest size.
+        let text = "$SAMPLE$SAMPLE_LISTS$SAMPLE_SHOTS"
+        std.sys.write_text("/match.dem.dolly-demo.json", text)?
+        assert load("/match.dem").loop_out == 2400
+        let padded = std.bytes.of_str(text)
+        while padded.len() < MAX_SIDECAR_BYTES { padded.push(0x20) }
+        std.sys.Fs.write("/match.dem.dolly-demo.json", padded)?
+        assert load_for_import("/match.dem").is_some()
+        padded.push(0x20)
+        std.sys.Fs.write("/match.dem.dolly-demo.json", padded)?
+        assert load_for_import("/match.dem") == .None
+    }
+}
+
+test "a folder is not a sidecar" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/match.dem.dolly-demo.json")?
+        assert load_for_import("/match.dem") == .None
+        assert load_for_import("") == .None
+    }
+}

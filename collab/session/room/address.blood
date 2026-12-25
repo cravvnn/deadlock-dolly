@@ -1,0 +1,60 @@
+namespace dolly_collab
+
+/// LanRoom is a room on the local network.
+@derive(Eq, Show)
+pub struct LanRoom {
+    /// url is the web socket address of the host, without the room.
+    pub url: str,
+    /// code is the bare room code.
+    pub code: str,
+}
+
+/// parse_lan_room reads what a person types to join a room on the local network: host, host:port or a ws:// address that may name the room.
+/// The code is for an address that does not. The port is for one without a port.
+pub fn parse_lan_room(text: str, code: str, port: u16) -> LanRoom fails { SessionError } {
+    // Split the address.
+    let clean = trim_space(text)
+    if clean.is_empty() { fail SessionError.NoAddress }
+    let mark = clean.find("://") ?? clean.len()
+    let scheme = if mark == clean.len() { "ws" } else { std.text.lower(clean[..mark]) }
+    if scheme != "ws" && scheme != "wss" { fail SessionError.BadAddress }
+
+    // The host ends at the path.
+    let start = if mark == clean.len() { 0 } else { mark + 3 }
+    let end = start
+    while end < clean.len() && !(clean.byte(end) is '/' | '?' | '#') { end = end + 1 }
+    let host = parse_host(clean[start..end], port)?
+
+    // The path ends before the query.
+    let path_end = end
+    while path_end < clean.len() && !(clean.byte(path_end) is '?' | '#') { path_end = path_end + 1 }
+    let path: view str = clean[end..path_end]
+
+    // It may name the room.
+    let room = path.find("/room/") ?? path.len()
+    let named = code.clone()
+    if room < path.len() { named = path[room + 6..].clone() }
+    named = std.text.trim_matches(named, "/")
+    if room == path.len() && trim_space(code).is_empty() { fail SessionError.NoCode }
+    let .Some(bare) = normalize_room_code(named) else { fail SessionError.BadCode }
+    LanRoom { url: "$scheme://$host", code: bare.clone() }
+}
+
+/// parse_host returns a host with its port, or with the fallback when it names none. An IPv6 address needs brackets.
+priv fn parse_host(text: str, fallback: u16) -> str fails { SessionError } {
+    // The port follows the last colon outside brackets.
+    let close = text.find("]") ?? 0
+    if text.starts_with("[") != (close > 0) || close == 1 { fail SessionError.BadAddress }
+    let colon = text.find_from(":", close) ?? text.len()
+    let host: view str = text[..colon]
+    if host.is_empty() || host.contains("@") || host.contains(" ") || (close > 0 && close + 1 != colon) { fail SessionError.BadAddress }
+
+    // Port zero means none.
+    let digits: view str = if colon < text.len() { text[colon + 1..] } else { "" }
+    let port = if digits.is_empty() { 0 } else { parse_uid(digits).unwrap_or(if digits == "0" { 0 } else { 65536 }) }
+    if port > 65535 { fail SessionError.BadAddress }
+    "${std.text.lower(host)}:${if port == 0 { fallback.to_u64() } else { port }}"
+}
+
+/// room_url returns the web socket address of a room.
+pub fn room_url(url: str, code: str) -> str { "${std.text.trim_matches(url, "/")}/room/$code" }

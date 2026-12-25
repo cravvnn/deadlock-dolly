@@ -1,0 +1,96 @@
+namespace dolly_anim.constraints
+
+/// ConstraintOrder holds the active constraints in the order that solves every target before the objects that follow it.
+/// It depends only on the constraints, so one order serves every time of the shot.
+@derive(Eq)
+pub struct ConstraintOrder {
+    /// ordered holds the constraints to solve. The ones on one object are together, in order of their ids.
+    pub ordered: Vec<Constraint> = [],
+    /// rejected_ids holds the ids of the constraints that are part of a cycle or depend on one, in order.
+    pub rejected_ids: Vec<u32> = [],
+    /// cycle_uids holds the objects of those cycles and the objects that depend on them, in order.
+    pub cycle_uids: Vec<u32> = [],
+}
+
+/// of returns the order of a shot's constraints. Muted constraints are left out.
+pub fn ConstraintOrder.of(constraints: [Constraint]) -> ConstraintOrder fails { ConstraintError } {
+    // Set aside the constraints that make an object follow itself.
+    let out = ConstraintOrder {}
+    let active: Vec<Constraint> = []
+    for item in checked(constraints)? {
+        if item.muted { continue }
+        if item.target_uid != item.slave_uid {
+            active.push(item.clone())
+            continue
+        }
+        out.rejected_ids.push(item.id)
+        insert_uid(mut out.cycle_uids, item.slave_uid)
+    }
+    active.sort_by_key { item => item.id }
+
+    // Take the objects that follow nothing still unsolved, lowest uid first.
+    let waiting = uids_of(active)
+    while next_ready(waiting, active) is .Some(at) {
+        let uid = waiting[at]
+        waiting.retain { other => other != uid }
+        for item in active {
+            if item.slave_uid == uid { out.ordered.push(item.clone()) }
+        }
+    }
+
+    // Whatever still waits is in a cycle or behind one.
+    for uid in waiting { insert_uid(mut out.cycle_uids, uid) }
+    for item in active {
+        if holds_uid(waiting, item.slave_uid) { out.rejected_ids.push(item.id) }
+    }
+    out.rejected_ids.sort()
+    out
+}
+
+/// uids_of returns every object that constraints name, in order.
+priv fn uids_of(constraints: [Constraint]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for item in constraints {
+        insert_uid(mut out, item.slave_uid)
+        if item.target_uid != 0 { insert_uid(mut out, item.target_uid) }
+    }
+    out
+}
+
+/// next_ready returns the place of the first waiting object that follows no waiting object.
+priv fn next_ready(waiting: [u32], constraints: [Constraint]) -> Option<u64> {
+    // Mark the objects that must wait.
+    let blocked: Vec<bool> = [false for _ in 0..waiting.len()]
+    for item in constraints {
+        if holds_uid(waiting, item.target_uid) { blocked[uid_place(waiting, item.slave_uid)] = true }
+    }
+
+    // Take the first of the others.
+    for at in 0..waiting.len() {
+        if !blocked[at] { return .Some(at) }
+    }
+    .None
+}
+
+/// uid_place returns how many uids of an ordered list are below a uid.
+priv fn uid_place(uids: [u32], uid: u32) -> u64 {
+    let (low, high) = (0u64, uids.len())
+    while low < high {
+        let middle = (low + high) / 2
+        if uids[middle] < uid { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// holds_uid reports whether an ordered list holds a uid.
+priv fn holds_uid(uids: [u32], uid: u32) -> bool {
+    let at = uid_place(uids, uid)
+    at < uids.len() && uids[at] == uid
+}
+
+/// insert_uid adds a uid to an ordered list unless it is there.
+priv fn insert_uid(mut uids: Vec<u32>, uid: u32) {
+    if holds_uid(uids, uid) { return }
+    uids.push(uid)
+    uids.sort()
+}

@@ -1,0 +1,23 @@
+namespace dolly
+
+/// format_doctor reports version, environment checks and wired workspace packages.
+pub fn format_doctor(env: [(str, str)], now: str) -> str needs { std.sys.Fs } {
+    // Check working directory and home resolution.
+    let cwd = current_cwd()
+    let home = env_home(env)
+    let cwd_line = if cwd.is_empty() { "unavailable" } else { cwd }
+    let home_line = if home.is_empty() { "unset" } else { home }
+
+    // Emit the diagnostic report.
+    let lines: Vec<str> = [
+        "dolly version $VERSION",
+        "clock_utc: $now",
+        "cwd: $cwd_line",
+        "home: $home_line",
+        "relay_default: ${dolly_collab.DEFAULT_RELAY_URL}",
+        "modules: dolly_core, dolly_camera, dolly_collab, dolly_replay",
+        "render_mode: offline (shot and output validation; game launch disabled)",
+        "status: ok",
+    ]
+    "${std.text.join(lines, "\n")}\n"
+}

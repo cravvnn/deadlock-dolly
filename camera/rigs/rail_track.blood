@@ -1,0 +1,113 @@
+namespace dolly_camera
+
+/// ARC_SUBDIVISIONS is how many straight pieces approximate a curved track.
+priv const ARC_SUBDIVISIONS: u64 = 128
+
+/// RailTrack is a rail's track as straight pieces that can be measured.
+priv struct RailTrack {
+    /// distances holds how far along the track each point lies.
+    distances: Vec<f64>,
+    /// points holds the ends of the pieces.
+    points: Vec<Vec3>,
+}
+
+/// TrackPoint is a place on a track.
+@derive(Copy)
+priv struct TrackPoint {
+    /// position is the place in the world.
+    position: Vec3,
+    /// tangent is the unit direction of travel.
+    tangent: Vec3,
+}
+
+/// arc_value returns one component of the quadratic curve from `a` to `c` that `b` pulls on.
+priv fn arc_value(a: f64, b: f64, c: f64, u: f64) -> f64 { (1.0 - u) * (1.0 - u) * a + 2.0 * (1.0 - u) * u * b + u * u * c }
+
+/// spline_value returns one component of the Catmull-Rom curve from `b` to `c` that `a` and `d` surround.
+priv fn spline_value(a: f64, b: f64, c: f64, d: f64, t: f64) -> f64 {
+    let t2 = t * t
+    let t3 = t2 * t
+    0.5 * (2.0 * b + (-a + c) * t + (2.0 * a - 5.0 * b + 4.0 * c - d) * t2 + (-a + 3.0 * b - 3.0 * c + d) * t3)
+}
+
+/// spline_point returns the point at fraction `t` of the curve piece that starts at the second of four guides.
+priv fn spline_point(guides: [Vec3], t: f64) -> Vec3 {
+    // Name the guides in order.
+    let a = guides[0]
+    let b = guides[1]
+    let c = guides[2]
+    let d = guides[3]
+    Vec3 { x: spline_value(a.x, b.x, c.x, d.x, t), y: spline_value(a.y, b.y, c.y, d.y, t), z: spline_value(a.z, b.z, c.z, d.z, t) }
+}
+
+/// arc_points returns the points of an arc whose middle control point is raised by `arc_height`.
+priv fn arc_points(from: Vec3, to: Vec3, arc_height: f64) -> Vec<Vec3> {
+    let middle = Vec3 { x: (from.x + to.x) * 0.5, y: (from.y + to.y) * 0.5, z: (from.z + to.z) * 0.5 + arc_height }
+    let points: Vec<Vec3> = []
+    for at in 0..ARC_SUBDIVISIONS + 1 {
+        let u = at.to_f64() / ARC_SUBDIVISIONS.to_f64()
+        points.push(Vec3 { x: arc_value(from.x, middle.x, to.x, u), y: arc_value(from.y, middle.y, to.y, u), z: arc_value(from.z, middle.z, to.z, u) })
+    }
+    points
+}
+
+/// spline_points returns the points of a smooth curve through every control point.
+priv fn spline_points(points: [Vec3]) -> Vec<Vec3> {
+    // Extend the ends in a straight line so that the curve reaches them.
+    let last = points.len() - 1
+    let guides: Vec<Vec3> = [points[0].scaled(2.0).minus(points[1])]
+    for point in points { guides.push(point) }
+    guides.push(points[last].scaled(2.0).minus(points[last - 1]))
+
+    // Divide every piece equally, and close the last one.
+    let steps = std.num.max(8u64, ARC_SUBDIVISIONS / last)
+    let curve: Vec<Vec3> = []
+    for piece in 0..last {
+        for step in 0..steps { curve.push(spline_point(guides.view_of()[piece..piece + 4], step.to_f64() / steps.to_f64())) }
+    }
+    curve.push(spline_point(guides.view_of()[last - 1..last + 3], 1.0))
+    curve
+}
+
+/// new_rail_track measures a rail's track.
+priv fn new_rail_track(rail: Rail) -> RailTrack {
+    // Replace a curved track with short straight pieces.
+    let points = rail.points.clone()
+    if rail.track_mode == .Arc {
+        points = if points.len() == 2 { arc_points(points[0], points[1], rail.arc_height) } else { spline_points(points) }
+    }
+
+    // Add up their lengths.
+    let distances: Vec<f64> = [0.0]
+    for index in 1..points.len() { distances.push(distances[index - 1] + points[index].minus(points[index - 1]).length()) }
+    RailTrack { distances: move distances, points: move points }
+}
+
+/// track_at returns the place a fraction of the track's length from its start.
+/// A track or piece without length points along +X.
+priv fn track_at(track: RailTrack, fraction: f64) -> TrackPoint {
+    // A track without length has only one place.
+    let still = Vec3 { x: 1.0 }
+    let total = track.distances[track.distances.len() - 1]
+    if total < 1e-6 { return TrackPoint { position: track.points[0], tangent: still } }
+
+    // Bisect for the last piece that starts at or before the distance.
+    let distance = (fraction * total).max(0.0).min(total)
+    let low: u64 = 0
+    let high = track.distances.len() - 2
+    while low < high {
+        let middle = (low + high + 1) / 2
+        if track.distances[middle] <= distance { low = middle } else { high = middle - 1 }
+    }
+
+    // Interpolate within that piece.
+    let from = track.points[low]
+    let to = track.points[low + 1]
+    let length = track.distances[low + 1] - track.distances[low]
+    if length < 1e-9 { return TrackPoint { position: from, tangent: still } }
+    let ahead = to.minus(from)
+    TrackPoint {
+        position: mix_points(from, to, (distance - track.distances[low]) / length),
+        tangent: Vec3 { x: ahead.x / length, y: ahead.y / length, z: ahead.z / length },
+    }
+}

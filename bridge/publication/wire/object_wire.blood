@@ -1,0 +1,317 @@
+namespace dolly_bridge.publication.wire
+
+/// OBJECT_CONFIG_ROW_SIZE is the packed byte size of one DLYOBJ01 row (40 bytes).
+priv const OBJECT_CONFIG_ROW_SIZE: u64 = 40
+
+/// OBJECT_CONFIG_HEADER_SIZE is the packed header plus distance size in DLYOBJ01 (40 bytes).
+priv const OBJECT_CONFIG_HEADER_SIZE: u64 = 40
+
+/// ObjectStatusBlock holds decoded DLYOBS01 native status telemetry.
+@derive(Copy, Eq)
+pub struct ObjectStatusBlock {
+    /// sequence is the even seqlock sequence number.
+    pub sequence: u32,
+    /// flags holds status bitmask (available, active, etc.).
+    pub flags: u32,
+    /// active_count counts placed objects active in the game.
+    pub active_count: u32,
+    /// selected holds the selected object index, or -1 if none.
+    pub selected: i32,
+    /// error holds the native status error code.
+    pub error: u32,
+}
+
+/// SandboxStatusBlock holds decoded DLYSNS01 native scene sandbox status telemetry.
+@derive(Eq)
+pub struct SandboxStatusBlock {
+    /// sequence is the even seqlock sequence number.
+    pub sequence: u32,
+    /// available reports whether the native sandbox is ready.
+    pub available: bool,
+    /// active reports whether the sandbox overlay is open.
+    pub active: bool,
+    /// active_count counts live sandbox entities.
+    pub active_count: u32,
+    /// selected holds the selected index or SCENE_SANDBOX_ALL_SELECTED.
+    pub selected: u32,
+    /// error_code holds the native sandbox error code.
+    pub error_code: u32,
+    /// message holds the NUL-terminated status text.
+    pub message: str,
+}
+
+/// SandboxRow holds one decoded DLYSCN01 scene sandbox row.
+@derive(Eq)
+pub struct SandboxRow {
+    /// uid uniquely identifies the placed object.
+    pub uid: u32,
+    /// flags holds the DLYSCN01 row flag bitmask.
+    pub flags: u32,
+    /// library_index indexes OBJECT_IDS.
+    pub library_index: u32,
+    /// light_type indexes LIGHT_TYPES.
+    pub light_type: u32,
+    /// position holds world coordinates (x, y, z).
+    pub position: [f64; 3],
+    /// angles holds (pitch, yaw, roll) degrees.
+    pub angles: [f64; 3],
+    /// scale holds uniform object scale.
+    pub scale: f64,
+    /// color holds RGB tint channels.
+    pub color: [f64; 3],
+    /// intensity holds light intensity or plume density.
+    pub intensity: f64,
+    /// radius holds light range or plume radius.
+    pub radius: f64,
+    /// inner_cone holds spotlight inner cone angle.
+    pub inner_cone: f64,
+    /// outer_cone holds spotlight outer cone or plume cone angle.
+    pub outer_cone: f64,
+    /// model holds the VPK model path.
+    pub model: str,
+    /// name holds the display name.
+    pub name: str,
+    /// softness holds light softness in [0, 1].
+    pub softness: f64,
+}
+
+/// SandboxBlock holds the decoded DLYSCN01 header and rows.
+@derive(Eq)
+pub struct SandboxBlock {
+    /// sequence is the even seqlock sequence number.
+    pub sequence: u32,
+    /// active reports header flag bit 0.
+    pub active: bool,
+    /// thumbs_warmed reports header flag bit 1.
+    pub thumbs_warmed: bool,
+    /// selected holds the selected object index or SCENE_SANDBOX_ALL_SELECTED.
+    pub selected: u32,
+    /// cache_dir holds the thumbnail cache directory path.
+    pub cache_dir: str,
+    /// rows lists decoded scene sandbox rows.
+    pub rows: Vec<SandboxRow>,
+}
+
+/// pack_config encodes the DLYOBJ01 object picker configuration block (2600 bytes).
+pub fn pack_config(
+    sequence: u32,
+    objects: [PlacedObject],
+    active: bool = false,
+    preview: bool = false,
+    selected: i32 = -1,
+    distance: f64 = 600.0,
+) -> Vec<u8> fails { WireError } {
+    // Validate object list, distance range, and selection index.
+    if objects.len() > MAX_OBJECTS { fail wire_error("At most $MAX_OBJECTS objects can be placed") }
+    if !std.f64.is_finite(distance) || distance < 10.0 || distance > 20000.0 {
+        fail wire_error("Aim distance must be between 10 and 20000")
+    }
+    let flags: u32 = (if active { 1 } else { 0 }) | (if preview { 2 } else { 0 })
+    let buf = zeros(OBJECT_CONFIG_SIZE)
+
+    // Write the 40-byte DLYOBJ01 header and aim distance at offset 32.
+    put_magic(mut buf, 0, OBJECT_CONFIG_MAGIC)
+    put_u32_le(mut buf, 8, sequence)
+    put_u32_le(mut buf, 12, 1)
+    put_u32_le(mut buf, 16, flags)
+    put_u32_le(mut buf, 20, objects.len().to_u32())
+    put_u32_le(mut buf, 24, selected.to_u32())
+    put_u32_le(mut buf, 28, 0)
+    put_f64_le(mut buf, 32, distance)
+
+    // Encode each object row in DLYOBJ01 order.
+    let off = OBJECT_CONFIG_HEADER_SIZE
+    for i in 0..objects.len() {
+        let obj = objects[i].clone()
+        obj.validate("Object[$i]")?
+        let lib_idx = library_index(obj.library_id) ?? 0
+        let uid = if obj.uid != 0 { obj.uid } else { (i + 1).to_u32() }
+        put_u32_le(mut buf, off, lib_idx)
+        put_u64_le(mut buf, off + 4, uid.to_u64())
+        put_f32_le(mut buf, off + 12, obj.position[0])
+        put_f32_le(mut buf, off + 16, obj.position[1])
+        put_f32_le(mut buf, off + 20, obj.position[2])
+        put_f32_le(mut buf, off + 24, obj.angles[0])
+        put_f32_le(mut buf, off + 28, obj.angles[1])
+        put_f32_le(mut buf, off + 32, obj.angles[2])
+        put_f32_le(mut buf, off + 36, obj.scale)
+        off += OBJECT_CONFIG_ROW_SIZE
+    }
+    buf
+}
+
+/// unpack_status decodes a 32-byte DLYOBS01 object status block.
+pub fn unpack_status(data: [u8]) -> Option<ObjectStatusBlock> fails { WireError } {
+    // Reject wrong-sized blocks and return none for all-zero uninitialized pages.
+    if data.len() != OBJECT_STATUS_SIZE { fail wire_error("Object status block returned the wrong size") }
+    let any_nonzero = false
+    for b in data {
+        if b != 0 { any_nonzero = true }
+    }
+    if !any_nonzero { return .None }
+
+    // Unpack and validate header magic, ABI, flags, and indices.
+    let magic = read_magic(data, 0, 8)
+    let sequence = get_u32_le(data, 8)
+    let abi = get_u32_le(data, 12)
+    let flags = get_u32_le(data, 16)
+    let active_count = get_u32_le(data, 20)
+    let selected = get_u32_le(data, 24).to_i32()
+    let error = get_u32_le(data, 28)
+
+    // Check build compatibility and index ranges.
+    if magic != OBJECT_STATUS_MAGIC || abi != 1 || (sequence & 1) != 0 || (flags & ~OBJECT_STATUS_FLAGS) != 0 {
+        fail wire_error("Object status block does not match this build")
+    }
+    if active_count > MAX_OBJECTS.to_u32() || selected < -1 || selected >= MAX_OBJECTS.to_i32() {
+        fail wire_error("Object status block has an out-of-range index")
+    }
+    .Some(ObjectStatusBlock { sequence, flags, active_count, selected, error })
+}
+
+/// pack_sandbox encodes the 25640-byte DLYSCN01 ABI-2 scene sandbox block.
+pub fn pack_sandbox(
+    sequence: u32,
+    objects: [PlacedObject],
+    active: bool = false,
+    selected: u32 = SCENE_SANDBOX_ALL_SELECTED,
+    cache_dir: str = "",
+    thumbs_warmed: bool = false,
+) -> Vec<u8> fails { WireError } {
+    // Validate count and cache directory capacity.
+    if objects.len() > MAX_OBJECTS { fail wire_error("At most $MAX_OBJECTS objects can be placed") }
+    if cache_dir.len() >= 260 { fail wire_error("Cache directory path exceeds 259 bytes") }
+    let flags: u32 = (if active { 1 } else { 0 }) | (if thumbs_warmed { 2 } else { 0 })
+    let buf = zeros(SCENE_SANDBOX_SIZE)
+
+    // Write magic, sequence, ABI, and flags.
+    put_magic(mut buf, 0, SCENE_SANDBOX_MAGIC)
+    put_u32_le(mut buf, 8, sequence)
+    put_u32_le(mut buf, 12, 2)
+    put_u32_le(mut buf, 16, flags)
+
+    // Write counts, selection, capacity, reserved word, and cache directory.
+    put_u32_le(mut buf, 20, objects.len().to_u32())
+    put_u32_le(mut buf, 24, selected)
+    put_u32_le(mut buf, 28, MAX_OBJECTS.to_u32())
+    put_u32_le(mut buf, 32, 0)
+    put_fixed_str(mut buf, 36, 260, cache_dir)
+
+    // Write each 396-byte object row in order.
+    let off = SCENE_SANDBOX_HEADER_SIZE
+    for i in 0..objects.len() {
+        let obj = objects[i].clone()
+        obj.validate("Object[$i]")?
+        let uid = if obj.uid != 0 { obj.uid } else { (i + 1).to_u32() }
+        let row_flags = scene_row_flags(obj)?
+        let lib_idx = library_index(obj.library_id) ?? 0
+        let lt_idx = light_type_id(obj.light_type) ?? 1
+
+        // Pack integer header and transform fields.
+        put_u32_le(mut buf, off, uid)
+        put_u32_le(mut buf, off + 4, row_flags)
+        put_u32_le(mut buf, off + 8, lib_idx)
+        put_u32_le(mut buf, off + 12, lt_idx)
+        put_f32_le(mut buf, off + 16, obj.position[0])
+        put_f32_le(mut buf, off + 20, obj.position[1])
+        put_f32_le(mut buf, off + 24, obj.position[2])
+        put_f32_le(mut buf, off + 28, obj.angles[0])
+        put_f32_le(mut buf, off + 32, obj.angles[1])
+        put_f32_le(mut buf, off + 36, obj.angles[2])
+        put_f32_le(mut buf, off + 40, obj.scale)
+
+        // Pack color, light parameters, fixed strings, and softness.
+        put_f32_le(mut buf, off + 44, obj.color[0])
+        put_f32_le(mut buf, off + 48, obj.color[1])
+        put_f32_le(mut buf, off + 52, obj.color[2])
+        put_f32_le(mut buf, off + 56, obj.intensity)
+        put_f32_le(mut buf, off + 60, obj.radius)
+        put_f32_le(mut buf, off + 64, obj.inner_cone)
+        put_f32_le(mut buf, off + 68, obj.outer_cone)
+        put_fixed_str(mut buf, off + 72, 256, obj.model)
+        put_fixed_str(mut buf, off + 328, 64, obj.name)
+        put_f32_le(mut buf, off + 392, obj.softness)
+        off += SCENE_SANDBOX_ROW_SIZE
+    }
+    buf
+}
+
+/// unpack_sandbox decodes and validates a 25640-byte DLYSCN01 ABI-2 block.
+pub fn unpack_sandbox(data: [u8]) -> Option<SandboxBlock> fails { WireError } {
+    // Reject wrong-sized blocks and return none for all-zero uninitialized pages.
+    if data.len() != SCENE_SANDBOX_SIZE { fail wire_error("Scene sandbox block returned the wrong size") }
+    let any_nonzero = false
+    for b in data {
+        if b != 0 { any_nonzero = true }
+    }
+    if !any_nonzero { return .None }
+
+    // Validate header magic, ABI 2, even sequence parity, capacity, and count.
+    let magic = read_magic(data, 0, 8)
+    let sequence = get_u32_le(data, 8)
+    let abi = get_u32_le(data, 12)
+    let flags = get_u32_le(data, 16)
+    let count = get_u32_le(data, 20).to_u64()
+
+    // Read selection, capacity, and cache directory slot and verify compatibility.
+    let selected = get_u32_le(data, 24)
+    let capacity = get_u32_le(data, 28).to_u64()
+    let cache_dir = get_fixed_str(data, 36, 260, "cache_dir")?
+    if magic != SCENE_SANDBOX_MAGIC || abi != 2 || (sequence & 1) != 0 || capacity != MAX_OBJECTS || count > MAX_OBJECTS {
+        fail wire_error("Scene sandbox block does not match this build")
+    }
+
+    // Decode every active row with strict bounds checks.
+    let rows: Vec<SandboxRow> = []
+    let off = SCENE_SANDBOX_HEADER_SIZE
+    for _ in 0..count {
+        let row = decode_sandbox_row(data, off)?
+        rows.push(row)
+        off += SCENE_SANDBOX_ROW_SIZE
+    }
+    .Some(SandboxBlock {
+        sequence,
+        active: (flags & 1) != 0,
+        thumbs_warmed: (flags & 2) != 0,
+        selected,
+        cache_dir,
+        rows,
+    })
+}
+
+/// decode_sandbox_row parses and validates a single 396-byte DLYSCN01 row.
+priv fn decode_sandbox_row(data: [u8], off: u64) -> SandboxRow fails { WireError } {
+    // Read integer identity fields and verify library/light indices.
+    let uid = get_u32_le(data, off)
+    let flags = get_u32_le(data, off + 4)
+    let lib_idx = get_u32_le(data, off + 8)
+    let lt_idx = get_u32_le(data, off + 12)
+    if lib_idx.to_u64() >= OBJECT_IDS.len() || lt_idx.to_u64() >= LIGHT_TYPES.len() {
+        fail wire_error("Scene sandbox row has an unknown object or light type")
+    }
+
+    // Read transform and color floats.
+    let pos: [f64; 3] = [get_f32_le(data, off + 16), get_f32_le(data, off + 20), get_f32_le(data, off + 24)]
+    let ang: [f64; 3] = [get_f32_le(data, off + 28), get_f32_le(data, off + 32), get_f32_le(data, off + 36)]
+    let scale = get_f32_le(data, off + 40)
+    let col: [f64; 3] = [get_f32_le(data, off + 44), get_f32_le(data, off + 48), get_f32_le(data, off + 52)]
+
+    // Read lighting floats and verify key scalars are finite.
+    let intensity = get_f32_le(data, off + 56)
+    let radius = get_f32_le(data, off + 60)
+    let inner_cone = get_f32_le(data, off + 64)
+    let outer_cone = get_f32_le(data, off + 68)
+    let softness = get_f32_le(data, off + 392)
+    if !std.f64.is_finite(scale) || !std.f64.is_finite(intensity) || !std.f64.is_finite(softness) {
+        fail wire_error("Scene sandbox row contains a non-finite number")
+    }
+
+    // Decode fixed UTF-8 model and name slots.
+    let model = get_fixed_str(data, off + 72, 256, "model")?
+    let name = get_fixed_str(data, off + 328, 64, "name")?
+    SandboxRow {
+        uid, flags, library_index: lib_idx, light_type: lt_idx,
+        position: pos, angles: ang, scale, color: col,
+        intensity, radius, inner_cone, outer_cone, model, name, softness,
+    }
+}

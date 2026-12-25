@@ -1,0 +1,75 @@
+namespace dolly_anim.mocap
+
+/// Placement says where a clip goes on a timeline.
+@derive(Copy, Eq)
+pub struct Placement {
+    /// uid is the character.
+    pub uid: u32,
+    /// start is the time of the first key in seconds.
+    pub start: f64 = 0.0,
+    /// ease says how each pose moves on to the next.
+    pub ease: dolly_anim.timeline.Ease = dolly_anim.timeline.LINEAR,
+    /// replaces reports whether the clip replaces the pose keys that the character has in the same stretch of time.
+    pub replaces: bool = true,
+}
+
+/// place_on returns the timeline with the clip as pose keys of a character. The clip is cut at the latest time a key can have, and the keys
+/// take no more room than the timeline has left. The duration grows when the keys need it.
+pub fn Clip.place_on(
+    clip: Clip, timeline: dolly_anim.timeline.Timeline, placement: Placement, options: Options,
+) -> dolly_anim.timeline.Timeline fails { MocapError } {
+    // Check where the clip goes.
+    let (uid, start) = (placement.uid, placement.start)
+    if uid == 0 { fail invalid("uid must be a valid placed character uid") }
+    if !dolly_anim.timeline.TIME.contains(start) { fail invalid("start_s must be ${dolly_anim.timeline.TIME.text()} s") }
+    let longest = dolly_anim.timeline.TIME.high - start
+    if options.longest is .Some(limit) {
+        if !limit.is_finite() || limit < 0.0 { fail invalid("max_duration_s must be non-negative") }
+        longest = std.num.min(longest, limit)
+    }
+
+    // Clear the stretch of time that the clip covers.
+    let out = checked_timeline(timeline)?
+    let (from, to) = (start - dolly_anim.timeline.SAME_TIME, start + std.num.min(clip.duration(), longest) + dolly_anim.timeline.SAME_TIME)
+    if placement.replaces { out.poses.retain { key => key.uid != uid || key.time < from || key.time > to } }
+
+    // Fit the clip into the room that is left.
+    let rows = 0u64
+    for key in out.poses { rows += row_count(key.pose)? + (if key.cloth is .Some(_) { 1 } else { 0 }) }
+    if out.poses.len() >= dolly_anim.timeline.MAX_POSE_KEYS || rows >= dolly_anim.timeline.MAX_POSE_ROWS {
+        fail invalid("Animation timeline has no remaining pose key or bone row budget")
+    }
+    let room = Budget { keys: dolly_anim.timeline.MAX_POSE_KEYS - out.poses.len(), rows: dolly_anim.timeline.MAX_POSE_ROWS - rows }
+    let found = clip.retarget(Options { longest: .Some(longest), ..options.clone() }, room)?
+    if found.keys.is_empty() { fail invalid("Mocap clip produced no retargetable pose keyframes") }
+
+    // Add the keys.
+    let last: Option<f64> = .None
+    for key in found.keys {
+        let time = dolly_anim.rounded(std.num.min(dolly_anim.timeline.TIME.high, start + key.time), 4)
+        if last is .Some(before) && time - before < dolly_anim.timeline.SAME_TIME { continue }
+        put_key(mut out, dolly_anim.timeline.PoseKey { uid, time, ease: placement.ease, pose: key.pose.clone() })
+        last = .Some(time)
+    }
+
+    // Make room for the last one.
+    let end = last ?? 0.0
+    let duration = dolly_anim.timeline.DURATION
+    if end > out.duration { out.duration = std.num.clamp(std.f64.ceil(end - 1e-4), duration.low, duration.high) }
+    checked_timeline(out)?
+}
+
+/// put_key adds a pose key, or replaces the one that the character has at that time but keeps its ease.
+priv fn put_key(mut timeline: dolly_anim.timeline.Timeline, key: dolly_anim.timeline.PoseKey) {
+    if timeline.key_at(.Poses, key.uid, key.time) is .Some(found) {
+        let ease = timeline.poses[found.at].ease
+        timeline.poses[found.at] = dolly_anim.timeline.PoseKey { ease, ..key.clone() }
+        return
+    }
+    timeline.poses.push(key.clone())
+}
+
+/// checked_timeline returns a timeline in its saved form.
+priv fn checked_timeline(timeline: dolly_anim.timeline.Timeline) -> dolly_anim.timeline.Timeline fails { MocapError } {
+    try { timeline.checked()? } catch { dolly_anim.timeline.TimelineError { message } => fail invalid(message) }
+}

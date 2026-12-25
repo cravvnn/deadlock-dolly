@@ -1,0 +1,147 @@
+namespace dolly_anim.mocap
+
+/// GLB_MAGIC is the first number of a GLB file, which spells "glTF".
+priv const GLB_MAGIC: u32 = 0x46546C67
+/// JSON_CHUNK marks the chunk of a GLB file that holds the JSON text.
+priv const JSON_CHUNK: u32 = 0x4E4F534A
+/// BINARY_CHUNK marks the chunk of a GLB file that holds the first buffer.
+priv const BINARY_CHUNK: u32 = 0x004E4942
+
+/// BufferSource says where the data of a glTF buffer is.
+@derive(Eq)
+priv enum BufferSource {
+    /// Held is data inside the file itself.
+    Held {
+        /// at is the position in the held blocks.
+        at: u64,
+    },
+    /// Outside is a file beside the glTF file.
+    Outside {
+        /// path is the path from the folder of the glTF file.
+        path: str,
+    },
+}
+
+/// OutsideFile is a buffer that the caller read for a glTF file.
+pub struct OutsideFile {
+    /// path is the path as the glTF file writes it.
+    pub path: str,
+    /// data is the content.
+    pub data: Vec<u8>,
+}
+
+/// Gltf is a parsed glTF or GLB file.
+pub struct Gltf {
+    /// root is the JSON object.
+    priv root: std.json.Value,
+    /// sources says where each buffer is.
+    priv sources: Vec<BufferSource>,
+    /// blocks holds the binary chunk of a GLB file, if there is one, and the data written in the JSON text.
+    priv blocks: Vec<Vec<u8>>,
+}
+
+/// from_text reads the JSON text of a .gltf file.
+pub fn Gltf.from_text(text: str) -> Gltf fails { MocapError } {
+    check_size(text.len(), "glTF file")?
+    Gltf.build(text, .None)?
+}
+
+/// from_glb reads a binary .glb file.
+pub fn Gltf.from_glb(data: [u8]) -> Gltf fails { MocapError } {
+    // Check the header.
+    if data.len() < 12 { fail invalid("GLB file is truncated (smaller than 12-byte header)") }
+    check_size(data.len(), "GLB file")?
+    if std.bytes.load_u32_le(data, 0) != GLB_MAGIC || std.bytes.load_u32_le(data, 4) != 2 { fail invalid("Not a valid glTF 2.0 GLB binary file") }
+    let end = std.bytes.load_u32_le(data, 8).to_u64()
+    if end > data.len() || end < 12 { fail invalid("GLB header length exceeds available data") }
+
+    // Find the first chunk of each kind.
+    let text: Option<str> = .None
+    let chunk: Option<Vec<u8>> = .None
+    let at = 12u64
+    while at + 8 <= end {
+        let (size, kind) = (std.bytes.load_u32_le(data, at).to_u64(), std.bytes.load_u32_le(data, at + 4))
+        at += 8
+        if at + size > end { fail invalid("GLB chunk length exceeds file bounds") }
+        if kind == JSON_CHUNK && text is .None {
+            text = .Some(try { std.text.from_utf8_slice(data[at..at + size])? } catch { std.Malformed => fail invalid("GLB JSON chunk is not UTF-8 text") })
+        }
+        if kind == BINARY_CHUNK && chunk is .None { chunk = .Some(data[at..at + size].to_vec()) }
+        at += size
+    }
+    let .Some(json) = text else { fail invalid("GLB file is missing its JSON chunk") }
+    Gltf.build(json, move chunk)?
+}
+
+/// build parses the JSON text and finds every buffer.
+priv fn Gltf.build(text: str, move chunk: Option<Vec<u8>>) -> Gltf fails { MocapError } {
+    // Parse the text.
+    let root = try { std.json.Value.parse(text)? } catch { std.json.Bad => fail invalid("glTF file is not valid JSON") }
+    if !root.is_object() { fail invalid("glTF JSON root must be an object") }
+
+    // Find the buffers.
+    let sources: Vec<BufferSource> = []
+    let has_chunk = chunk is .Some(_)
+    let blocks: Vec<Vec<u8>> = []
+    if chunk is .Some(data) { blocks.push(data) }
+    for at in 0..entries(root, "buffers") {
+        let .Some(buffer) = entry(root, "buffers", at) else { break }
+        let .Some(uri) = buffer.get_view("uri") else {
+            if !has_chunk { fail invalid("glTF buffer has no uri and no GLB BIN chunk") }
+            sources.push(.Held { at: 0 })
+            continue
+        }
+        let .Some(link) = uri.as_str() else { fail invalid("glTF buffer uri must be a string") }
+        if link.starts_with("data:") {
+            sources.push(.Held { at: blocks.len() })
+            blocks.push(inline_data(link)?)
+        } else {
+            sources.push(.Outside { path: outside_path(link)? })
+        }
+    }
+    Gltf { root: move root, sources, blocks }
+}
+
+/// inline_data decodes a link that holds the data of a buffer.
+priv fn inline_data(link: str) -> Vec<u8> fails { MocapError } {
+    let comma = try { link.find(",")? } catch { std.NotFound => fail invalid("Malformed glTF data URI buffer") }
+    if !std.text.lower(link[0..comma]).contains(";base64") { fail invalid("Only base64 glTF data URIs are supported") }
+    let payload = std.bytes.of_str(link[comma + 1..link.len()])
+    try { std.enc.base64_decode_vec_with(payload, .Standard, .Lenient)? } catch { std.Malformed => fail invalid("Malformed glTF data URI buffer") }
+}
+
+/// outside_path returns the path of a buffer in another file. It may not leave the folder of the glTF file. A colon is refused because it
+/// starts a web address or follows a drive letter.
+priv fn outside_path(link: str) -> str fails { MocapError } {
+    let is_unsafe = link.is_empty() || link.starts_with("/") || link.contains(":") || link.contains("\\")
+    if is_unsafe || link.split("/").contains("..") { fail invalid("Unsafe external glTF buffer URI: $link") }
+    link.clone()
+}
+
+/// outside_paths returns the paths of the files that the caller must read for `Gltf.clip`. Each is relative to the folder of the glTF file and
+/// has no ".." in it. The caller must still refuse a symbolic link that leads out of the folder.
+pub fn Gltf.outside_paths(gltf: Gltf) -> Vec<str> {
+    let out: Vec<str> = []
+    for source in gltf.sources {
+        if source is .Outside { path } && !out.contains(path) { out.push(path.clone()) }
+    }
+    out
+}
+
+/// buffer_data returns the content of a buffer. An outside one must be among the files.
+priv fn buffer_data(gltf: Gltf, files: [OutsideFile], buffer: u64) -> view Vec<u8> fails { MocapError } {
+    // Look in the file itself.
+    if buffer >= gltf.sources.len() { fail invalid("glTF bufferView references missing buffer") }
+    let wanted = match gltf.sources[buffer] {
+        .Held { at } => return gltf.blocks[at],
+        .Outside { path } => path,
+    }
+
+    // Look among the outside files.
+    for at in 0..files.len() {
+        if files[at].path != wanted { continue }
+        check_size(files[at].data.len(), "External glTF buffer")?
+        return files[at].data
+    }
+    fail invalid("External glTF buffer was not read: $wanted")
+}

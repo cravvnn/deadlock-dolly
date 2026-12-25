@@ -1,0 +1,127 @@
+namespace dolly_core.controller
+
+/// STAGE_HERO is the hero that the user plays at first.
+pub const STAGE_HERO: str = "hero_atlas"
+
+/// HERO_LIMIT is how long the hero may take to appear in seconds.
+priv const HERO_LIMIT: f64 = 10.0
+
+/// SELECT_SECONDS is the time between two attempts to choose the hero.
+priv const SELECT_SECONDS: f64 = 2.0
+
+/// enter_map brings a new game to the open map and gives the user a hero there. The game shows the hideout before.
+pub fn StageMode.enter_map<H: GameConsole + GameState + StageHost>(mut stage: StageMode, mut host: H) fails { GameFault } {
+    // The hideout has a hero already.
+    let map = open_map(stage)?
+    if map == .Hideout {
+        stage.entry = .Some(StageEntry { map })
+        return silence_events(mut stage, mut host)?
+    }
+
+    // Load the map without characters.
+    keep_npcs_away(mut stage, mut host, false)?
+    load_map(mut stage, mut host, map)?
+    wait_for(mut stage, mut host, .Answer, "waiting for the Midtown console", 60.0)?
+    let _ = host.ask_game(StageRequest { command: "sv_cheats 1", limit_seconds: 4.0, allows_errors: true }) catch {
+        StageFault { message, .. } => { fail refused(message) }
+    }
+
+    // The game crashes if a hero appears while it still removes characters.
+    keep_npcs_away(mut stage, mut host, true)?
+    host.wait_seconds(0.3)
+    host.check_startup()?
+    if !host.is_alive() { fail refused(host.death_message("clearing Midtown NPCs")) }
+    let hero = spawn_hero(mut host)?
+    host.check_startup()?
+    if !host.is_alive() { fail refused(host.death_message("spawning the playable stage hero")) }
+
+    // The hero and the controls for another one bring some events back.
+    tell(mut host, "spawn_hero_testing_controller")?
+    silence_events(mut stage, mut host)?
+    tell(mut host, "citadel_destroy_all_npcs")?
+    if stage.entry is .Some(entry) { stage.entry = .Some(StageEntry { has_hero: hero == .Some(STAGE_HERO), ..entry }) }
+}
+
+/// load_map loads a map and waits for it.
+priv fn load_map<H: GameConsole + GameState + StageHost>(mut stage: StageMode, mut host: H, map: StageMap) fails { GameFault } {
+    // Remember the old one.
+    let before = host.stage_world()?
+    let frame = host.camera_status()?.frame_count
+    show_step(mut host, .LoadingStage, "Loading the Midtown stage...")
+
+    // The game often answers only after the load.
+    let request = StageRequest { command: "map ${map.name()}", limit_seconds: 8.0, allows_errors: true }
+    let answer: Result<str, StageFault> = try host.ask_game(request)
+    if answer is .Err(fault) {
+        if fault.kind != .TimedOut { fail refused(fault.message) }
+        host.log_stage("Map load did not answer the console in time; waiting for the new world")
+    }
+    wait_for(mut stage, mut host, .NewWorld(before.generation, frame), "loading the Midtown stage", 240.0)?
+}
+
+/// hero_in returns the name of the user's hero from the answer to "ent_find player". The name is empty while the user has none.
+priv fn hero_in(output: str) -> Option<str> {
+    let parts = std.text.split(output, "'player'")
+    for at in 1..parts.len() {
+        // The name comes after a colon.
+        let .Some(value) = after(after_spaces(parts[at]), ":") else { continue }
+        let .Some(name) = after(after_spaces(value), "'") else { continue }
+        let end = name.find("'") ?? name.len()
+        let hero: str = name[0..end].clone()
+        if end < name.len() && (hero.is_empty() || std.bytes.of_str(hero).all({ byte => is_hero_byte(byte) })) { return .Some(hero) }
+    }
+    .None
+}
+
+/// is_hero_byte says whether the name of a hero can have a character.
+priv fn is_hero_byte(byte: u8) -> bool { byte >= 'a' && byte <= 'z' || std.text.is_ascii_digit(byte) || byte == '_' }
+
+/// player_hero asks the game for the user's hero, or returns none if it does not tell.
+priv fn player_hero<H: StageHost>(mut host: H) -> Option<str> fails { GameFault } {
+    let request = StageRequest { command: "ent_find player", limit_seconds: 4.0, allows_errors: true }
+    let answer: Result<str, StageFault> = try host.ask_game(request)
+    match answer {
+        .Ok(output) => hero_in(output),
+        .Err(fault) => {
+            if fault.kind == .Refused { fail refused(fault.message) }
+            .None
+        },
+    }
+}
+
+/// select_hero asks the game for the hero.
+priv fn select_hero<H: StageHost>(mut host: H) fails { GameFault } { tell(mut host, "selecthero $STAGE_HERO")? }
+
+/// spawn_hero gives the user a hero and returns which one it is. Without a team the game would ignore the choice. The start goes on without a
+/// hero.
+priv fn spawn_hero<H: GameConsole + GameState + StageHost>(mut host: H) -> Option<str> fails { GameFault } {
+    // Join a team.
+    show_step(mut host, .LoadingStage, "Spawning the playable stage hero...")
+    tell(mut host, "changeteam 2")?
+    let deadline = host.now_seconds() + HERO_LIMIT
+    let (hero, selected_at) = (Option<str>.None, Option<f64>.None)
+
+    // Choose the hero again and again, as soon as the game knows the user.
+    while host.now_seconds() < deadline {
+        host.check_startup()?
+        if !host.is_alive() { return hero }
+        hero = player_hero(mut host)?
+        if hero == .Some(STAGE_HERO) { return hero }
+        let now = host.now_seconds()
+        let is_due = if selected_at is .Some(before) { now - before >= SELECT_SECONDS } else { true }
+        if hero.is_some() && is_due {
+            select_hero(mut host)?
+            selected_at = .Some(now)
+        }
+        host.wait_seconds(0.25)
+    }
+
+    // Try once without knowing the user.
+    host.check_startup()?
+    if selected_at.is_none() && host.is_alive() {
+        select_hero(mut host)?
+        hero = player_hero(mut host)?
+    }
+    if hero != .Some(STAGE_HERO) { host.log_stage("Midtown stage hero did not spawn (player hero ${hero ?? "unknown"})") }
+    hero
+}

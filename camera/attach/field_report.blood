@@ -1,0 +1,53 @@
+namespace dolly_camera
+
+/// FieldStatus is whether the attach camera can use a field.
+@derive(Eq)
+pub enum FieldStatus {
+    /// Usable means that the field has the expected type at this plausible byte offset.
+    Usable(u64),
+    /// NoLayout means that the game did not report the class.
+    NoLayout,
+    /// Missing means that the class has no such field.
+    Missing,
+    /// WrongType means that the field has this other type.
+    WrongType(str),
+    /// OutOfRange means that the offset is implausible.
+    OutOfRange,
+}
+
+/// FieldReport is one field of the attach camera with its status in the running game.
+@derive(Eq)
+pub struct FieldReport {
+    /// field is what the camera expects.
+    pub field: AttachField,
+    /// status is what the game reports.
+    pub status: FieldStatus,
+}
+
+/// problem describes why the field cannot be used, or returns empty text.
+pub fn FieldReport.problem(report: FieldReport) -> str {
+    let name = "${report.field.class_name}.${report.field.field}"
+    match report.status {
+        .Usable(_) => "",
+        .NoLayout | .Missing => "${name} is not reported",
+        .WrongType(actual) => "${name} is '${actual}', expected ${report.field.expected_type}",
+        .OutOfRange => "${name} is outside the reviewed range",
+    }
+}
+
+/// field_status compares a field with the layout that the game reported for its class.
+priv fn field_status(field: AttachField, layouts: Map<str, str>) -> FieldStatus {
+    // Find the field.
+    let .Some(layout) = layouts.get_view(field.class_name) else { return .NoLayout }
+    if layout.is_empty() { return .NoLayout }
+    let .Some(found) = find_field(layout, field.field) else { return .Missing }
+
+    // Check its type before its place.
+    if !found.type_name.contains(field.expected_type) { return .WrongType(found.type_name.clone()) }
+    if found.offset < MIN_FIELD_OFFSET || found.offset > MAX_FIELD_OFFSET { .OutOfRange } else { .Usable(found.offset) }
+}
+
+/// report_fields returns the status of every attach camera field, given the console's layout text by class name.
+pub fn report_fields(layouts: Map<str, str>) -> Vec<FieldReport> {
+    [FieldReport { field: field.clone(), status: field_status(field, layouts) } for field in attach_fields()]
+}

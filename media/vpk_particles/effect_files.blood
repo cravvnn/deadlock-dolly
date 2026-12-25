@@ -1,0 +1,59 @@
+namespace dolly_media.vpk_particles
+
+/// read_effect_index reads the saved list from a folder. It returns none if there is no usable one.
+pub fn read_effect_index(folder: str) -> Option<EffectCatalog> needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(std.path.join(folder, EFFECT_INDEX))
+    if text is .Some(content) { EffectCatalog.from_index(content) } else { .None }
+}
+
+/// read_effect_favorites reads the person's changes from a folder. A missing file counts as no changes.
+pub fn read_effect_favorites(folder: str) -> EffectFavorites needs { std.sys.Fs } {
+    let text: Option<str> = try std.sys.Fs.read_text(std.path.join(folder, FAVORITES_FILE))
+    if text is .Some(content) { EffectFavorites.from_json(content) } else { EffectFavorites {} }
+}
+
+/// save_list replaces a file in one step, so a reader never sees half of it. It creates the folder if needed.
+pub fn save_list(folder: str, name: str, content: str) needs { std.sys.Fs } fails { CatalogError } {
+    let path = std.path.join(folder, name)
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(content))?
+    } catch { std.sys.IoError { .. } => fail file_error(path) }
+}
+
+/// load_effects returns the effects of the game. It reads the archive only if the saved list in `folder` is out of date or `is_forced` is true.
+/// It saves the list again when it changes.
+pub fn load_effects(archive: StockArchive, folder: str, is_forced: bool) -> EffectCatalog needs { std.sys.Fs } fails { CatalogError } {
+    // Use the saved list if the game has not changed.
+    let favorites = read_effect_favorites(folder)
+    if !is_forced {
+        if read_effect_index(folder) is .Some(saved) {
+            if saved.archive.is_same(archive) {
+                if favorites.mark(mut saved) { save_list(folder, EFFECT_INDEX, saved.to_index())? }
+                return saved
+            }
+        }
+    }
+
+    // Make a new one.
+    let catalog = EffectCatalog.scan(archive)?
+    let _ = favorites.mark(mut catalog)
+    save_list(folder, EFFECT_INDEX, catalog.to_index())?
+    catalog
+}
+
+/// toggle_favorite gives an effect a star or takes it away, and returns whether it has one now.
+/// It changes two files, so call it for one effect at a time.
+pub fn toggle_favorite(folder: str, path: str) -> bool needs { std.sys.Fs } fails { CatalogError } {
+    // Find the effect.
+    let .Some(catalog) = read_effect_index(folder) else { fail CatalogError.NoList }
+    let .Some(row) = catalog.find(path) else { fail CatalogError.UnknownEffect }
+
+    // Save the change first, because the list can be made again from it.
+    let favorites = read_effect_favorites(folder)
+    favorites.set(path, !row.is_favorite)
+    save_list(folder, FAVORITES_FILE, favorites.to_json())?
+    catalog.rows[row.id].is_favorite = !row.is_favorite
+    save_list(folder, EFFECT_INDEX, catalog.to_index())?
+    !row.is_favorite
+}

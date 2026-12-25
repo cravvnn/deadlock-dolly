@@ -1,0 +1,152 @@
+namespace dolly_anim.mocap
+
+/// NAMES pairs joint names of common rigs with the bones that the reference picks. An empty bone means none.
+priv const NAMES: [(str, str); 34] = [
+    ("mixamorig:Hips", "pelvis"), ("mixamorig1:Spine", "spine_0"), ("mixamorig:LeftShoulder", "clavicle_L"), ("mixamorig:LeftForeArm", "arm_lower_L"),
+    ("mixamorig:RightUpLeg", "leg_upper_R"), ("mixamorig:RightToeBase", "ball_R"), ("mixamorig:RightHandPinky3", "finger_pinky_2_R"),
+    ("Hip", "pelvis"), ("UpperChest", "spine_2"), ("LeftUpperArm", "arm_upper_L"), ("LeftShin", "leg_lower_L"), ("DEF-spine.003", "spine_3"),
+    ("DEF-upper_arm.L", "arm_upper_L"), ("DEF-upper_arm.L.001", "arm_upper_L"), ("DEF-f_index.01.L", "finger_index_0_L"),
+    ("DEF-thumb.02.R", "finger_thumb_1_R"), ("DEF-ORG-shin.R", "leg_lower_R"), ("rightLowerLeg", "leg_lower_R"), ("leftIndexProximal", "finger_index_0_L"),
+    ("rightLittleDistal", "finger_pinky_2_R"), ("leftThumbMetacarpal", "finger_thumb_0_L"), ("leftRingMetacarpal", "finger_ring_meta_L"),
+    ("J_Bip_L_UpperArm", "arm_upper_L"), ("J_Bip_R_Hand", "hand_R"), ("J_Bip_C_Hips", "pelvis"), ("ValveBiped.Bip01_Head", "head"),
+    ("rig:arm_upper_L", "arm_upper_L"), ("finger_index_meta_R", "finger_index_meta_R"), ("ankle_R", "ankle_R"),
+    ("", ""), ("Tail", ""), ("LeftWing", ""), ("fingerlittle0l", ""), ("fthumb01l", ""),
+]
+
+/// walker returns a BVH file with a hip, a thigh and a foot that touches the floor at rest. Each line of `rows` holds the numbers of a frame:
+/// the position of the hip, then the turn of the thigh about X.
+priv fn walker(frames: u64, rows: str) -> str {
+    std.text.join([
+        "HIERARCHY\nROOT Hips\n{\nOFFSET 0 90 0\nCHANNELS 3 Xposition Yposition Zposition\nJOINT LeftUpLeg\n{\nOFFSET 10 -10 0\nCHANNELS 1 Xrotation\n",
+        "JOINT LeftFoot\n{\nOFFSET 0 -80 0\nEnd Site\n{\nOFFSET 0 -5 10\n}\n}\n}\n}\nMOTION\nFrames: $frames\nFrame Time: 0.5\n$rows",
+    ], "")
+}
+
+/// arm_gltf returns a glTF file whose one node turns by 90 degrees about X in half a second. Its data is in "take 1/arm.bin".
+priv fn arm_gltf() -> str {
+    std.text.join([
+        "{\"nodes\":[{\"name\":\"LeftArm\"}],\"buffers\":[{\"uri\":\"take 1/arm.bin\"}],\"bufferViews\":[{\"buffer\":0}],\"accessors\":[",
+        "{\"bufferView\":0,\"componentType\":5126,\"count\":2,\"type\":\"SCALAR\"},",
+        "{\"bufferView\":0,\"byteOffset\":8,\"componentType\":5126,\"count\":2,\"type\":\"VEC4\"}],\"animations\":[{",
+        "\"channels\":[{\"sampler\":0,\"target\":{\"node\":0,\"path\":\"rotation\"}}],\"samplers\":[{\"input\":0,\"output\":1}]}]}",
+    ], "")
+}
+
+/// arm_file returns the data of that file, with `last` as the final number.
+priv fn arm_file(last: f64) -> OutsideFile {
+    let block = std.bytes.Bytes.new()
+    let numbers: [f64; 10] = [0.0, 0.5, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, last]
+    for number in numbers { dolly_anim.push_f32(mut block, number) }
+    OutsideFile { path: "take 1/arm.bin", data: std.bytes.Bytes.into_vec(move block) }
+}
+
+/// message_of returns the message of a refusal, or an empty text for a success.
+priv fn message_of<T>(result: std.Result<T, MocapError>) -> str {
+    if result is .Err(error) { return error.message.clone() }
+    ""
+}
+
+/// head_key returns a pose key that turns the head.
+priv fn head_key(uid: u32, time: f64) -> dolly_anim.timeline.PoseKey fails { dolly_anim.rig.RigError } {
+    let bone = dolly_anim.rig.BonePose { key: dolly_anim.rig.BoneKey.of_name("head")?, angles: dolly_anim.cinema.Angles { yaw: 20.0 } }
+    dolly_anim.timeline.PoseKey { uid, time, pose: dolly_anim.rig.Pose { bones: [bone] } }
+}
+
+/// key_times_of returns the times of the pose keys of a character.
+priv fn key_times_of(timeline: dolly_anim.timeline.Timeline, uid: u32) -> Vec<f64> { [key.time for key in timeline.poses if key.uid == uid] }
+
+test "mocap names find the bones of common rigs" {
+    for (name, bone) in NAMES { std.test.assert_eq("bone of $name", bone_for_joint(name) ?? "", bone.clone()) }
+}
+
+test "mocap operations match the reference" {
+    let cases = [case_map(), case_bvh(), case_gltf(), case_glb(), case_retarget(), case_gltf_retarget(), case_budget(), case_import()]
+    for line in cases { std.test.assert_eq("difference", verdict(line)?, "") }
+}
+
+test "mocap overrides choose before the names" {
+    let names = ["Hips", "CustomRoot", "LeftArm", "Wing", "wing_b"]
+    let plain = "{\" customroot \":\"pelvis\",\"LeftArm\":\"\",\"Wing\":\"Cape_1\",\"wing_b\":\"cape_1\",\"\":4}"
+    let map = map_joints(names, overrides_from_json(plain)?)?
+    assert [names[bone.joint].clone() for bone in map.bones] == ["CustomRoot", "Wing"]
+    assert map.unmapped == ["LeftArm", "Hips", "wing_b"]
+    assert map_joints(names, overrides_from_json("{\"bone_overrides\":$plain}")?)? == map
+    assert message_of(try overrides_from_json("[]")) == "bone_overrides JSON must be an object mapping source bones to target bones"
+    assert message_of(try overrides_from_json("{\"a\":3}")) == "Bone override target for 'a' must be a bone name string"
+    assert (try map_joints(names, [BoneOverride { joint: "Wing", bone: .Some("é") }])) is .Err(_)
+}
+
+test "mocap lifts the root so that no foot is under the floor" {
+    let clip = Clip.from_bvh(walker(3, "0 90 0 0\n0 78 0 0\n0 95 0 0"))?
+    let options = Options { rate: 2.0, tolerance: 0.0 }
+    let locked = clip.retarget(options, Budget {})?
+    assert [key.pose.root.position.z for key in locked.keys] == [0.0, 0.0, 5.0]
+    assert [key.foot_z ?? 99.0 for key in locked.keys] == [0.0, -12.0, 5.0]
+    let free = clip.retarget(Options { floor: .None, ..options.clone() }, Budget {})?
+    assert [key.pose.root.position.z for key in free.keys] == [0.0, -12.0, 5.0]
+}
+
+test "mocap reads BVH files that are cut short or written loosely" {
+    let clip = Clip.from_bvh(walker(9, "0 90 0 0 0 91\n0 10\n0 92 -"))?
+    assert clip.duration() == 0.5
+    let inline = walker(1, "0 90 0 0").replace("End Site\n{\nOFFSET 0 -5 10\n}", "End Site { OFFSET 0 -5 10 }")
+    assert Clip.from_bvh(inline)? == Clip.from_bvh(walker(1, "0 90 0 0"))?
+    assert message_of(try Clip.from_bvh(walker(2, "0 90"))) == "BVH MOTION data truncated: expected 8 values, got 2"
+    assert message_of(try Clip.from_bvh(walker(1, "0 90 nan 0"))) == "BVH frame 0 holds a value that is not a finite number"
+    assert message_of(try Clip.from_bvh("")) == "BVH input is empty"
+    assert message_of(try Clip.from_bvh("ROOT a")) == "BVH file must start with HIERARCHY"
+    assert message_of(try Clip.from_bvh("HIERARCHY\nJOINT a")) == "BVH JOINT declared outside ROOT hierarchy"
+    assert message_of(try Clip.from_bvh("HIERARCHY\n}")) == "Unmatched closing brace in BVH HIERARCHY"
+}
+
+test "mocap reads a glTF buffer from another file" {
+    let file = Gltf.from_text(arm_gltf())?
+    assert file.outside_paths() == ["take 1/arm.bin"]
+    assert message_of(try file.clip(0, [])) == "External glTF buffer was not read: take 1/arm.bin"
+    assert message_of(try file.clip(1, [arm_file(1.0)])) == "glTF animation_index 1 out of range"
+    assert message_of(try file.clip(0, [arm_file(std.f64.NAN)])) == "glTF accessor 1 holds a value that is not a finite number"
+    let keys = file.clip(0, [arm_file(1.0)])?.retarget(Options { rate: 4.0 }, Budget {})?.keys
+    assert keys[keys.len() - 1].pose.bones[0].angles.pitch == 90.0
+    for link in ["../arm.bin", "a/../../arm.bin", "/arm.bin", "C:arm.bin", "http://a/arm.bin", "a\\\\arm.bin", ""] {
+        let text = arm_gltf().replace("take 1/arm.bin", link)
+        assert message_of(try Gltf.from_text(text)).starts_with("Unsafe external glTF buffer URI")
+    }
+}
+
+test "mocap refuses a glTF node that is its own ancestor" {
+    let text = arm_gltf().replace("\"LeftArm\"}", "\"LeftArm\",\"children\":[1]},{\"children\":[0]}")
+    assert message_of(try { Gltf.from_text(text)?.clip(0, [arm_file(1.0)])? }) == "glTF node 0 is its own ancestor"
+}
+
+test "mocap refuses a rate that would give too many poses" {
+    let clip = Clip.from_bvh(walker(2, "0 90 0 0\n0 90 0 9"))?
+    assert message_of(try clip.retarget(Options { rate: 1e9 }, Budget {})) == "Sampling the mocap clip at this rate would exceed 60000 frames"
+    assert message_of(try clip.retarget(Options { rate: std.f64.NAN }, Budget {})) == "sample_hz must be a positive number"
+}
+
+test "mocap placed on a timeline keeps the other keys and settings" {
+    let clip = Clip.from_bvh(walker(5, "0 90 0 0\n0 90 0 40\n0 90 0 -30\n0 90 0 50\n0 90 0 0"))?
+    let before = dolly_anim.timeline.Timeline { duration: 4.0, loops: false }
+    for time in [0.0f64, 3.0, 4.0] { before.poses.push(head_key(7, time)?) }
+    before.poses.push(head_key(9, 3.0)?)
+    let after = clip.place_on(before, Placement { uid: 7, start: 2.5 }, Options { rate: 2.0 })?
+    assert key_times_of(after, 7) == [0.0, 2.5, 3.0, 3.5, 4.0, 4.5]
+    assert key_times_of(after, 9) == [3.0]
+    assert after.duration == 5.0 && !after.loops
+    let added = clip.place_on(before, Placement { uid: 7, start: 2.5, replaces: false }, Options { rate: 2.0 })?
+    assert key_times_of(added, 7) == [0.0, 3.0, 4.0, 2.5, 3.5, 4.5]
+    assert added.poses[1].ease == dolly_anim.timeline.SMOOTH
+    assert message_of(try clip.place_on(before, Placement { uid: 0 }, Options {})) == "uid must be a valid placed character uid"
+    assert message_of(try clip.place_on(before, Placement { uid: 7, start: 301.0 }, Options {})) == "start_s must be between 0 and 300 s"
+}
+
+test "mocap placed on a crowded timeline fits the room that is left" {
+    let before = dolly_anim.timeline.Timeline {}
+    for at in 0..125 { before.poses.push(head_key(9, at.to_f64() * 0.1)?) }
+    let rows: Vec<str> = ["0 90 0 ${at % 2 * 40}" for at in 0..30]
+    let clip = Clip.from_bvh(walker(30, std.text.join(rows, "\n")))?
+    let after = clip.place_on(before, Placement { uid: 7 }, Options { rate: 2.0 })?
+    assert after.poses.len() == 127 && key_times_of(after, 7) == [0.0, 14.5]
+    before.poses.append_move([head_key(9, 20.0)?, head_key(9, 21.0)?, head_key(9, 22.0)?])
+    assert message_of(try clip.place_on(before, Placement { uid: 7 }, Options {})) == "Animation timeline has no remaining pose key or bone row budget"
+}

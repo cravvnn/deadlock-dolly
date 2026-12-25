@@ -1,0 +1,336 @@
+namespace dolly_core.controller
+
+/// LayerMode is a part of the scene that an export shows on its own.
+@derive(Copy, Eq)
+pub enum LayerMode {
+    /// World is the map with its lights.
+    World,
+    /// Players are the characters.
+    Players,
+    /// Effects are the particles.
+    Effects,
+    /// Sky is the sky.
+    Sky,
+}
+
+/// LAYER_CLASSES lists the modes with their names, the classes of the scene that each one needs, and the classes that it also shows if the
+/// game has them. Every other class is hidden, so a class that a new build of the game adds never shows up in a layer by accident.
+priv const LAYER_CLASSES: [(LayerMode, str, str, str); 4] = [
+    (
+        .World, "world",
+        "AggregateDesc BarnLight OmniLight LightProbeVolume Default MeshBuilderObject ZipLineRopeSegment InstancedMesh EnvMap Skybox",
+        "DirectionalLight projectedDecal",
+    ),
+    (.Players, "players", "SkinnedObject", ""),
+    (.Effects, "effects", "ParticleSystem", ""),
+    (.Sky, "sky", "Skybox", "EnvMap"),
+]
+
+/// AppliedLayer is a layer that the game shows now.
+@derive(Eq)
+pub struct AppliedLayer {
+    /// hidden lists the hidden classes in the order of the game.
+    pub hidden: Vec<str>,
+    /// classes lists every class of the scene in the order of the game.
+    pub classes: Vec<str>,
+}
+
+/// RestoredClasses says how an attempt to show classes went.
+@derive(Eq)
+pub struct RestoredClasses {
+    /// remaining lists the classes to try again.
+    pub remaining: Vec<str> = [],
+    /// problems says what went wrong with each of them.
+    pub problems: Vec<str> = [],
+}
+
+/// SNOW_SUPPRESS_CVARS lists winter-map snow cvars suppressed during isolated Players, NPCs, and Effects passes.
+pub const SNOW_SUPPRESS_CVARS: [str; 2] = ["r_citadel_snow", "citadel_snow_footstep_material_enable"]
+/// WORLD_SHADOW_CVARS lists dynamic shadow cvars suppressed during shadowless World clean plate passes.
+pub const WORLD_SHADOW_CVARS: [str; 1] = ["r_shadows"]
+
+/// LayerModes remembers which classes of the scene may be hidden and any snow or shadow overrides pending restoration.
+@derive(Eq)
+pub struct LayerModes {
+    /// hidden lists the classes in order, or is none when nobody has hidden one.
+    hidden: Option<Vec<str>> = .None,
+    /// clean_session is the run of the game in which every class is known to show.
+    clean_session: Option<u64> = .None,
+    /// snow_restore holds nonzero snow cvar originals while snow suppression is active.
+    snow_restore: Option<Vec<(str, f64)>> = .None,
+    /// world_shadow_restore holds nonzero shadow cvar originals while world shadow hiding is active.
+    world_shadow_restore: Option<Vec<(str, f64)>> = .None,
+    /// world_shadow_cheats_owned is true when this layer pass enabled sv_cheats and must restore it to 0.
+    world_shadow_cheats_owned: bool = false,
+}
+
+/// layer_mode finds a mode by its name in a shot file.
+pub fn layer_mode(name: str) -> LayerMode fails { GameFault } {
+    for (mode, known, _, _) in LAYER_CLASSES { if known == name { return mode } }
+    fail refused("Unknown layer mode: $name")
+}
+
+/// name returns the name of a mode in a shot file.
+pub fn LayerMode.name(mode: LayerMode) -> str { layer_spec(mode).1 }
+
+/// layer_spec returns the row of a mode.
+priv fn layer_spec(mode: LayerMode) -> (LayerMode, str, str, str) {
+    for row in LAYER_CLASSES { if row.0 == mode { return row.clone() } }
+    LAYER_CLASSES[0].clone()
+}
+
+/// scene_classes asks the game for the classes of its scene. Each line starts with one.
+pub fn scene_classes<C: GameConsole>(mut console: C) -> Vec<str> fails { GameFault } {
+    let output = console.send_commands("sc_showclasses")?
+    let classes = first_words(output)
+    if classes.is_empty() { fail refused("The game did not list its scene classes; layer export is unavailable.") }
+    classes
+}
+
+/// first_words returns the first word of each line that has one.
+priv fn first_words(output: str) -> Vec<str> {
+    // Read one character after the other. A break ends the line, and a space ends the word.
+    let words: Vec<str> = []
+    let (word, is_done) = ("", false)
+    let at: u64 = 0
+    while at < output.len() {
+        let next = std.text.decode_char(output, at)
+        if is_line_break(next.c) {
+            if !word.is_empty() { words.push(word.clone()) }
+            word = ""
+            is_done = false
+        } else if is_space(next.c) { is_done = !word.is_empty() } else if !is_done { word.push(output[at..at + next.len]) }
+        at += next.len
+    }
+
+    // The last line has no break.
+    if !word.is_empty() { words.push(word) }
+    words
+}
+
+/// is_space says whether a character is Unicode white space or an ASCII separator control.
+priv fn is_space(c: std.text.Char) -> bool { std.text.is_whitespace(c) || (c >= 0x1C && c <= 0x1F) }
+
+/// is_line_break says whether a character ends a line of console text.
+priv fn is_line_break(c: std.text.Char) -> bool {
+    (c >= 0x0A && c <= 0x0D) || (c >= 0x1C && c <= 0x1E) || c == 0x85 || c == 0x2028 || c == 0x2029
+}
+
+/// set_flags shows or hides each class and returns the classes that failed with the reasons.
+priv fn set_flags<C: GameConsole>(mut console: C, names: [str], is_hidden: bool) -> Vec<(str, str)> {
+    let flag = if is_hidden { "8" } else { "0" }
+    let failed: Vec<(str, str)> = []
+    for name in names {
+        if (try console.send_commands("sc_setclassflags $name $flag")) is .Err(fault) { failed.push((name.clone(), fault.message.clone())) }
+    }
+    failed
+}
+
+/// together returns the classes of two lists in order, each of them once.
+priv fn together(first: [str], second: [str]) -> Vec<str> {
+    // Sort both lists as one.
+    let all: Vec<str> = [name.clone() for name in first]
+    for name in second { all.push(name.clone()) }
+    all.sort()
+
+    // Drop the repeats.
+    let out: Vec<str> = []
+    for name in all { if out.is_empty() || out[out.len() - 1] != name { out.push(name.clone()) } }
+    out
+}
+
+/// hidden returns the classes that may be hidden, in order.
+pub fn LayerModes.hidden(layers: LayerModes) -> Vec<str> { layers.hidden.clone() ?? [] }
+
+/// has_pending_overrides reports whether snow suppression, shadow hiding, or sv_cheats restoration remains pending.
+pub fn LayerModes.has_pending_overrides(layers: LayerModes) -> bool {
+    layers.snow_restore.is_some() || layers.world_shadow_restore.is_some() || layers.world_shadow_cheats_owned
+}
+
+/// apply shows only the classes of a mode. If a class that the mode needs is missing, it changes nothing.
+pub fn LayerModes.apply<C: GameConsole>(
+    mut layers: LayerModes, mut console: C, mode: LayerMode, hide_shadows: bool = false,
+) -> AppliedLayer fails { GameFault } {
+    // Compare the scene with the mode.
+    let classes = scene_classes(mut console)?
+    let (_, name, needed, optional) = layer_spec(mode)
+    let keep = std.text.split(needed, " ")
+    let missing: Vec<str> = [class.clone() for class in keep if !classes.contains(class)]
+    if !missing.is_empty() {
+        missing.sort()
+        fail refused("The game no longer reports the scene classes needed for the $name layer: ${std.text.join(missing, ", ")}")
+    }
+
+    // Note the classes to hide before the first command, so that a failure cannot leave one behind.
+    for class in std.text.split(optional, " ") { keep.push(class.clone()) }
+    let targets: Vec<str> = [class.clone() for class in classes if !keep.contains(class)]
+    layers.clean_session = .None
+    layers.hidden = .Some(together(targets, layers.hidden()))
+
+    // Show everything, and then hide the rest.
+    let failures: Vec<str> = []
+    for (class, why) in set_flags(mut console, classes, false) { failures.push("$class reset ($why)") }
+    for (class, why) in set_flags(mut console, targets, true) { failures.push("$class ($why)") }
+    if !failures.is_empty() { fail refused("Could not hide scene classes for the $name layer: ${std.text.join(failures, ", ")}") }
+    layers.hidden = .Some(together(targets, []))
+    if mode == .World && hide_shadows {
+        layers.begin_world_shadow_hide(mut console)?
+    } else if layers.world_shadow_restore.is_some() || layers.world_shadow_cheats_owned {
+        layers.end_world_shadow_hide(mut console)?
+    }
+    AppliedLayer { hidden: targets, classes }
+}
+
+/// begin_zeroed_cvars saves current values of names (skipping zeros when only_nonzero is true) and zeros them.
+priv fn begin_zeroed_cvars<C: GameConsole>(
+    mut console: C, names: [str], only_nonzero: bool,
+) -> Vec<(str, f64)> fails { GameFault } {
+    // Read and snapshot qualifying cvars before sending any writes.
+    let saved: Vec<(str, f64)> = []
+    for name in names {
+        if (try read_number(mut console, name)) is .Ok(value) {
+            if only_nonzero && value.abs() < 1e-6 { continue }
+            saved.push((name.clone(), value))
+        }
+    }
+    let commands: Vec<str> = ["$name 0" for (name, _) in saved]
+    if !commands.is_empty() { let _ = console.send_commands(std.text.join(commands, "; "))? }
+    saved
+}
+
+/// end_zeroed_cvars restores saved cvar values and verifies each readback within tolerance.
+priv fn end_zeroed_cvars<C: GameConsole>(mut console: C, saved: [(str, f64)], label: str) fails { GameFault } {
+    // Build restore commands and verify each cvar readback.
+    let commands: Vec<str> = []
+    for (name, value) in saved { commands.push("$name ${numeric(value)?}") }
+    if !commands.is_empty() { let _ = console.send_commands(std.text.join(commands, "; "))? }
+    for (name, value) in saved {
+        if !is_near(read_number(mut console, name)?, value, 1e-6) {
+            fail refused("Could not restore the $label setting for $name; use Stop / restore to retry")
+        }
+    }
+}
+
+/// begin_snow_suppression zeroes active winter snow cvars during isolated passes.
+pub fn LayerModes.begin_snow_suppression<C: GameConsole>(mut layers: LayerModes, mut console: C) fails { GameFault } {
+    if layers.snow_restore.is_some() { return }
+    let saved = begin_zeroed_cvars(mut console, SNOW_SUPPRESS_CVARS, true)?
+    layers.snow_restore = .Some(saved)
+}
+
+/// end_snow_suppression restores snow cvars saved by begin_snow_suppression.
+pub fn LayerModes.end_snow_suppression<C: GameConsole>(mut layers: LayerModes, mut console: C) fails { GameFault } {
+    let saved = layers.snow_restore.clone() ?? []
+    if !saved.is_empty() { end_zeroed_cvars(mut console, saved, "snow")? }
+    layers.snow_restore = .None
+}
+
+/// begin_world_shadow_hide enables sv_cheats if needed and zeroes active shadow cvars for a shadowless World pass.
+pub fn LayerModes.begin_world_shadow_hide<C: GameConsole>(mut layers: LayerModes, mut console: C) fails { GameFault } {
+    // Acquire sv_cheats only when it was previously zero.
+    if layers.world_shadow_restore.is_some() { return }
+    let cheats_owned = false
+    if (try read_number(mut console, "sv_cheats")) is .Ok(val) && val.abs() < 1e-6 {
+        if (try console.send_commands("sv_cheats 1")).is_ok() {
+            cheats_owned = true
+            layers.world_shadow_cheats_owned = true
+        }
+    }
+
+    // Zero active shadow cvars and roll back sv_cheats if nothing was saved or the write failed.
+    let attempt = try begin_zeroed_cvars(mut console, WORLD_SHADOW_CVARS, true)
+    if attempt is .Err(fault) {
+        if cheats_owned {
+            let _ = try console.send_commands("sv_cheats 0")
+            layers.world_shadow_cheats_owned = false
+        }
+        fail fault.clone()
+    }
+    let saved = attempt?
+    if saved.is_empty() && cheats_owned {
+        let _ = try console.send_commands("sv_cheats 0")
+        layers.world_shadow_cheats_owned = false
+    } else if !saved.is_empty() {
+        layers.world_shadow_restore = .Some(saved)
+    }
+}
+
+/// end_world_shadow_hide restores shadow cvars and sv_cheats when owned by this layer pass.
+pub fn LayerModes.end_world_shadow_hide<C: GameConsole>(mut layers: LayerModes, mut console: C) fails { GameFault } {
+    // Restore shadow cvars first, keeping the first failure while attempting sv_cheats cleanup.
+    let first_err: Option<GameFault> = .None
+    if layers.world_shadow_restore is .Some(saved) {
+        if !saved.is_empty() {
+            if (try end_zeroed_cvars(mut console, saved.clone(), "world shadow")) is .Err(fault) {
+                first_err = .Some(fault)
+            }
+        }
+        if first_err.is_none() { layers.world_shadow_restore = .None }
+    }
+    if layers.world_shadow_cheats_owned {
+        if (try console.send_commands("sv_cheats 0")) is .Err(fault) {
+            if first_err.is_none() { first_err = .Some(refused("Could not restore sv_cheats after world shadow pass: ${fault.message}")) }
+        } else {
+            layers.world_shadow_cheats_owned = false
+        }
+    }
+    if first_err is .Some(fault) { fail fault }
+}
+
+/// reset shows every class again and restores any pending shadow or snow overrides.
+pub fn LayerModes.reset<C: GameConsole>(mut layers: LayerModes, mut console: C, session: Option<u64>) fails { GameFault } {
+    // Skip work only when classes and all cvar overrides are already clean for this session.
+    let pending_overrides = layers.has_pending_overrides()
+    if layers.hidden.is_none() && session.is_some() && layers.clean_session == session && !pending_overrides { return }
+    let is_clean = layers.hidden.is_none() && session.is_some() && layers.clean_session == session
+    let known: Result<Vec<str>, GameFault> = if layers.hidden is .Some(hidden) {
+        .Ok(hidden.clone())
+    } else if is_clean {
+        .Ok([])
+    } else {
+        try scene_classes(mut console)
+    }
+
+    // Show hidden classes while retaining the first error across override restoration.
+    let first_err: Option<GameFault> = .None
+    if known is .Ok(classes) {
+        let failures: Vec<str> = ["$class ($why)" for (class, why) in set_flags(mut console, classes, false)]
+        if !failures.is_empty() {
+            first_err = .Some(refused("Could not restore scene classes: ${std.text.join(failures, ", ")}"))
+        } else {
+            layers.hidden = .None
+            if session.is_some() { layers.clean_session = session }
+        }
+    } else {
+        layers.hidden = .None
+    }
+
+    // Always attempt world shadow and snow restoration even if class restore failed.
+    if (try layers.end_world_shadow_hide(mut console)) is .Err(fault) && first_err.is_none() { first_err = .Some(fault) }
+    if (try layers.end_snow_suppression(mut console)) is .Err(fault) && first_err.is_none() { first_err = .Some(fault) }
+    if first_err is .Some(fault) { fail fault }
+}
+
+/// note_hidden is called before another part of Dolly hides classes, so that a reset shows them again.
+pub fn LayerModes.note_hidden(mut layers: LayerModes, classes: [str]) {
+    let names: Vec<str> = [name.clone() for name in classes if !name.is_empty()]
+    if names.is_empty() { return }
+    layers.clean_session = .None
+    layers.hidden = .Some(together(names, layers.hidden()))
+}
+
+/// show_classes shows classes that another part of Dolly has hidden.
+pub fn LayerModes.show_classes<C: GameConsole>(mut layers: LayerModes, mut console: C, classes: [str]) -> RestoredClasses {
+    // Send the commands.
+    let result = RestoredClasses {}
+    let names = together(classes, [])
+    for (class, why) in set_flags(mut console, names, false) {
+        result.problems.push("$class ($why)")
+        result.remaining.push(class.clone())
+    }
+
+    // Forget the classes that show now.
+    let left: Vec<str> = [name.clone() for name in layers.hidden() if !names.contains(name) || result.remaining.contains(name)]
+    layers.hidden = if left.is_empty() { .None } else { .Some(left) }
+    result
+}

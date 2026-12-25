@@ -1,0 +1,46 @@
+namespace dolly_bridge
+
+/// IpFamily is a version of the internet protocol.
+@derive(Copy, Eq)
+pub enum IpFamily {
+    /// V4 has addresses of four bytes.
+    V4,
+    /// V6 has addresses of sixteen bytes.
+    V6,
+}
+
+/// TcpListener is a port at which a process accepts connections from this computer.
+@derive(Copy, Eq)
+pub struct TcpListener {
+    /// port is the port's number.
+    pub port: u16,
+    /// pid is the number of the process.
+    pub pid: u32,
+}
+
+/// parse_listener_table reads the table of listeners with their owners that Windows returns from GetExtendedTcpTable.
+/// It leaves out listeners at other addresses than any address and, for version 4, 127.0.0.1.
+pub fn parse_listener_table(data: [u8], family: IpFamily) -> Vec<TcpListener> fails { BridgeError } {
+    // The table starts with the number of its rows.
+    if data.len() < 4 { fail refused("Windows returned an incomplete TCP listener table.") }
+    let is_v4 = family == .V4
+    let row_size: u64 = if is_v4 { 24 } else { 56 }
+    let count = word_at(data, 0).to_u64()
+    if count > (data.len() - 4) / row_size { fail refused("Windows returned a truncated TCP listener table.") }
+
+    // Version 4 rows hold the state, the address, the port, the remote end and the owner.
+    // Version 6 rows hold the address, its scope, the port, the remote end, the state and the owner.
+    let listeners: Vec<TcpListener> = []
+    for index in 0..count {
+        let start = 4 + index * row_size
+        let address = if is_v4 { data[start + 4..start + 8] } else { data[start..start + 16] }
+        let port_at = start + (if is_v4 { 8 } else { 20 })
+        let is_any = address.all({ byte => byte == 0 })
+        let is_loopback = is_v4 && address[0] == 127 && address[1] == 0 && address[2] == 0 && address[3] == 1
+        if !is_any && !is_loopback { continue }
+
+        // Windows stores the port with its high byte first.
+        listeners.push(TcpListener { port: data[port_at].to_u16() << 8 | data[port_at + 1].to_u16(), pid: word_at(data, start + row_size - 4) })
+    }
+    listeners
+}

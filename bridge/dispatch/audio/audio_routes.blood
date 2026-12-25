@@ -1,0 +1,200 @@
+namespace dolly_bridge
+
+/// NO_AUDIO is what Dolly says when an action needs a sound.
+priv const NO_AUDIO: str = "Import audio on the Anim timeline first"
+/// BAD_MARKER_TIME is what Dolly says when a marker would be too far away.
+priv const BAD_MARKER_TIME: str = "The marker time is out of range"
+/// LAST_SOUND_TIME is the greatest time of a marker or a sound in seconds.
+priv const LAST_SOUND_TIME: f64 = 4200.0
+
+/// is_playback reports whether an event starts or stops the sound of the timeline. That works even while Dolly runs a task.
+priv fn is_playback(action: str, event: EditorEvent) -> bool { action == "scene_anim_audio" && event.pose.len() > 0 && event.pose[0] == 9.0 }
+
+/// route_audio handles the actions for sound, and the one that opens Face Capture. It returns false for other actions.
+priv fn route_audio<H: EditorHost>(mut host: H, mut state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    match action {
+        "scene_anim_audio" => edit_audio(mut host, mut state, event)?,
+        "scene_open_face_capture" => {
+            if event.value != 0.0 || !all_rest(event.pose) { fail refused("The Face Capture request is invalid") }
+            let is_open = host.open_face_capture()
+            tell(mut host, if is_open { "Opening Face Capture on the desktop." } else { "Open Face Capture from the desktop File menu." })
+        },
+        _ => return false,
+    }
+    true
+}
+
+/// edit_audio handles the action for the sound of the timeline. The pose holds a number from `ANIM_AUDIO_OPS` and up to five numbers for it.
+priv fn edit_audio<H: EditorHost>(mut host: H, mut state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // The name of the operation selects the function.
+    let refusal = "The audio request is invalid"
+    if event.value != 0.0 { fail refused(refusal) }
+    let values = scene_values(event, 7)?
+    let op = ANIM_AUDIO_OPS[need_whole(values[0], 0, ANIM_AUDIO_OPS.len().to_i64() - 1, refusal)?.to_u64()]
+    match op {
+        "playback" => play_timeline_sound(mut host, mut state, values[1] >= 0.5, values[2], [values[3], values[4]]),
+        "import" => {
+            let is_open = host.choose_audio_file()
+            tell(mut host, if is_open { "Choose an audio file for the Anim timeline." } else { "Import Anim audio from the desktop File menu." })
+        },
+        "add_marker" | "remove_marker" | "move_marker" | "rename_marker" => edit_marker(mut host, mut state, op, values)?,
+        "set_gain" | "toggle_mute" | "toggle_export" => edit_main_sound(mut host, mut state, op, values)?,
+        "toggle_snap" | "toggle_stems" | "cycle_duck" => toggle_sound_option(mut host, mut state, op, values)?,
+        "toggle_bus_mute" | "toggle_bus_solo" => toggle_bus(mut host, mut state, op == "toggle_bus_solo", values[1])?,
+        "detect_beats" => {
+            let path = if host.stage_audio() is .Some(audio) { audio.path.clone() } else { "" }
+            if path.is_empty() { tell(mut host, "$NO_AUDIO.") } else { host.start_sound_job(.DetectBeats { path }) }
+        },
+        "scan_sounds" => {
+            if state.is_scanning_sounds { return }
+            state.is_scanning_sounds = true
+            host.start_sound_job(.ScanSounds)
+        },
+        "drop_sound" => drop_sound(mut host, values)?,
+        "drop_convo" => drop_conversation(mut host, values)?,
+        "audition_sound" => audition(mut host, mut state, cut_whole(values[1]), cut_whole(values[2])),
+        "remove_clip" | "move_clip" => edit_sound(mut host, mut state, op == "move_clip", values)?,
+        _ => {
+            if host.stage_audio().is_none() { return host.publish_editor() }
+            // The timeline itself plays on. A sound that still loads must not start any more.
+            state.sound_ticket += 1
+            host.stop_sound()
+            let _ = commit_audio(mut host, mut state, .Clear, { _audio => "Cleared the Anim audio and its markers." }, .None)?
+        },
+    }
+}
+
+/// commit_audio changes the sound of the shot, lets a playing timeline go on with it and returns the new sound.
+/// If nothing changes, it only tells the game and returns nothing. The message can depend on the new sound.
+priv fn commit_audio<H: EditorHost>(
+    mut host: H, mut state: DispatchState, edit: AudioEdit, message: (StageAudio) -> str, key: Option<str>,
+) -> Option<StageAudio> fails { BridgeError } {
+    // The same sound needs no undo step.
+    if !host.edit_stage_audio(edit)? {
+        host.publish_editor()
+        return .None
+    }
+    let after = host.stage_audio() ?? StageAudio {}
+    finish_scene(mut host, state, .Some(message(after)), key)
+    follow_sound(mut host, mut state)
+    .Some(after)
+}
+
+/// edit_marker adds, removes, moves or renames a marker.
+priv fn edit_marker<H: EditorHost>(mut host: H, mut state: DispatchState, op: str, values: [f64]) fails { BridgeError } requires values.len() == 7 {
+    // A new marker needs only a time.
+    if op == "add_marker" {
+        let time = need_number(values[1], 0.0, LAST_SOUND_TIME, BAD_MARKER_TIME)?
+        let _ = commit_audio(mut host, mut state, .AddMarker { time }, { after => "Marker ${label_at(after, time)} at ${two_places(time)} s." }, .None)?
+        return
+    }
+
+    // The others name one of the markers.
+    let markers = if host.stage_audio() is .Some(audio) { audio.markers.clone() } else { [] }
+    let at = need_whole(values[1], 0, markers.len().to_i64() - 1, "That marker is no longer on the timeline")?.to_u64()
+    let label = markers[at].label.clone()
+    if op == "remove_marker" {
+        let _ = commit_audio(mut host, mut state, .RemoveMarker { at }, { _after => "Removed marker $label." }, .None)?
+    } else if op == "move_marker" {
+        let time = need_number(values[2], 0.0, LAST_SOUND_TIME, BAD_MARKER_TIME)?
+        let _ = commit_audio(mut host, mut state, .MoveMarker { at, time }, { _after => "Moved marker $label to ${two_places(time)} s." }, .None)?
+    } else {
+        // An empty name keeps the old one.
+        let name = marker_label(values)?
+        if name.is_empty() { return host.publish_editor() }
+        let _ = commit_audio(mut host, mut state, .RenameMarker { at, label: name.clone() }, { _after => "Renamed marker to $name." }, .None)?
+    }
+}
+
+/// label_at returns the name of the marker at a moment.
+priv fn label_at(audio: StageAudio, time: f64) -> str {
+    for marker in audio.markers { if (marker.time - round_decimals(time, 4)).abs() < 0.000001 { return marker.label.clone() } }
+    "Marker"
+}
+
+/// marker_label reads a name of at most 24 bytes from four numbers that hold six bytes each.
+/// The game may cut a name in the middle of a letter, so broken letters do not matter.
+priv fn marker_label(values: [f64]) -> str fails { BridgeError } requires values.len() == 7 {
+    // A zero ends the name.
+    let raw: Vec<u8> = []
+    for word in values[2..6] {
+        if word < 0.0 || word >= MASK_LIMIT { fail refused("The marker label payload is invalid") }
+        let rest = word.to_u64()
+        for _ in 0..6 {
+            raw.push((rest & 0xff).to_u8())
+            rest = rest >> 8
+        }
+    }
+    let end = std.bytes.find_byte(raw, 0, raw.len(), 0)
+    std.text.trim(std.text.from_utf8_lossy(raw[0..end]))
+}
+
+/// edit_main_sound changes how loud the main file is, or whether it plays or goes into videos.
+priv fn edit_main_sound<H: EditorHost>(mut host: H, mut state: DispatchState, op: str, values: [f64]) fails { BridgeError } requires values.len() == 7 {
+    // Videos can also use a timeline that has only other sounds.
+    let audio = host.stage_audio() ?? StageAudio {}
+    if audio.path.is_empty() && (op != "toggle_export" || audio.clip_ids.is_empty()) { fail refused(NO_AUDIO) }
+    if op == "toggle_export" {
+        let _ = commit_audio(mut host, mut state, .ToggleExport, { after =>
+            if after.is_exported { "Anim audio will be added to MP4 exports." } else { "Anim audio stays out of MP4 exports." }
+        }, .None)?
+        return
+    }
+
+    // The player follows at once. A mix with other sounds has to be made again instead.
+    if op == "set_gain" {
+        let after = commit_audio(mut host, mut state, .SetGain { gain_db: values[1] }, { after =>
+            "Audio gain ${with_sign(std.text.fmt_f64_fixed_ties_even(after.gain_db, 1))} dB."
+        }, .Some("anim_audio:gain"))? ?? { return }
+        if after.clip_ids.is_empty() { host.set_sound_gain(after.gain_db) }
+        return
+    }
+    let after = commit_audio(mut host, mut state, .ToggleMute, { after => if after.is_muted { "Audio muted." } else { "Audio unmuted." } }, .None)? ?? { return }
+    if after.clip_ids.is_empty() { host.set_sound_muted(after.is_muted) }
+}
+
+/// toggle_sound_option turns the jump to beats, the files for each group or the quieter music on or off.
+priv fn toggle_sound_option<H: EditorHost>(mut host: H, mut state: DispatchState, op: str, values: [f64]) fails { BridgeError } requires values.len() == 7 {
+    // The button for quieter music has a second use.
+    let is_step = op == "cycle_duck" && cut_whole(values[1]) == 1
+    let edit: AudioEdit = match op { "toggle_snap" => .ToggleSnap, "toggle_stems" => .ToggleStems, _ => if is_step { .NextDuckStep } else { .ToggleDuck } }
+    let _ = commit_audio(mut host, mut state, edit, { after =>
+        match op {
+            "toggle_snap" => if after.snaps_to_beats { "Snap to beats on." } else { "Snap to beats off." },
+            "toggle_stems" => if after.exports_stems { "Multi-bus WAV stems will be written on export." } else { "Multi-bus WAV stem export disabled." },
+            _ => if is_step {
+                "Music auto-duck set to ${with_sign(no_places(after.duck_db))} dB."
+            } else if after.ducks_music { "Music auto-ducking enabled." } else { "Music auto-ducking disabled." },
+        }
+    }, .None)?
+}
+
+/// toggle_bus turns a group off or on, or lets it play alone.
+priv fn toggle_bus<H: EditorHost>(mut host: H, mut state: DispatchState, is_solo: bool, number: f64) fails { BridgeError } {
+    // The main file can become silent or audible with its group.
+    let bus = AUDIO_BUSES[need_whole(number, 0, 2, "Audio bus index is out of range")?.to_u64()]
+    let edit: AudioEdit = if is_solo { .ToggleBusSolo { bus } } else { .ToggleBusMute { bus } }
+    let after = commit_audio(mut host, mut state, edit, { after =>
+        if is_solo {
+            if after.solo is .Some(alone) { "Soloing ${alone.label()} bus." } else { "Audio bus solo cleared." }
+        } else { "${bus.label()} bus ${if after.is_silent(bus) { "muted" } else { "unmuted" }}." }
+    }, .None)? ?? { return }
+    if after.clip_ids.is_empty() { host.set_sound_muted(after.is_silent(after.bus)) }
+}
+
+/// edit_sound moves or removes a sound. A sound that is gone already is no mistake.
+priv fn edit_sound<H: EditorHost>(mut host: H, mut state: DispatchState, is_move: bool, values: [f64]) fails { BridgeError } requires values.len() == 7 {
+    // Check the time before the sound.
+    let start = if is_move { need_number(values[2], 0.0, LAST_SOUND_TIME, "Clip start time is out of range")? } else { 0.0 }
+    let ids = if host.stage_audio() is .Some(audio) { audio.clip_ids.clone() } else { [] }
+    let number = cut_whole(values[1])
+    let .Some(id) = ids.find({ known => known.to_i64() == number }) else { return host.publish_editor() }
+
+    // A drag is one undo step.
+    if is_move {
+        let edit: AudioEdit = .MoveSound { id, start: round_decimals(start, 4) }
+        let _ = commit_audio(mut host, mut state, edit, { _after => "Moved audio clip to ${two_places(start)} s." }, .Some("anim_audio:move_clip:$id"))?
+        return
+    }
+    let _ = commit_audio(mut host, mut state, .RemoveSound { id }, { _after => "Removed audio clip from timeline." }, .None)?
+}

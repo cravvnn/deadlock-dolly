@@ -1,0 +1,190 @@
+namespace dolly_bridge
+
+/// CAMERA_CHANGED is what Dolly says when the game shows an old list.
+priv const CAMERA_CHANGED: str = "The camera list changed. Select the camera again."
+/// NO_SUCH_CAMERA is what Dolly says when a key is gone.
+priv const NO_SUCH_CAMERA: str = "Selected in-game camera no longer exists"
+
+/// CaptureKind says what to do with the view of the game.
+@derive(Copy, Eq)
+pub enum CaptureKind {
+    /// Start makes the first key of a new path.
+    Start,
+    /// Append adds a key.
+    Append,
+    /// Replace changes the selected key.
+    Replace,
+}
+
+/// ViewCapture is the view of the game at the moment when a person pressed a key.
+@derive(Eq)
+pub struct ViewCapture {
+    /// kind says what to do with it.
+    pub kind: CaptureKind,
+    /// event holds the pose and the tick of the game.
+    pub event: EditorEvent,
+    /// fov is the horizontal field of view in degrees, or nothing when the game did not send it.
+    pub fov: Option<f64> = .None,
+    /// is_confirmed is true when the person knows that a new path replaces the old one.
+    pub is_confirmed: bool = false,
+}
+
+/// ShotCommand is something that Dolly does with the whole shot. The host shows what became of it.
+@derive(Copy, Eq)
+pub enum ShotCommand {
+    /// Save saves the shot.
+    Save,
+    /// Undo takes the last step back.
+    Undo,
+    /// Redo repeats a step that was taken back.
+    Redo,
+    /// DeleteCamera removes the selected key.
+    DeleteCamera,
+    /// Play plays the shot.
+    Play,
+    /// StartVideo records a video of it.
+    StartVideo,
+    /// StopVideo ends the video and saves it.
+    StopVideo,
+    /// ExportBlender writes a scene for Blender to the usual place.
+    ExportBlender,
+    /// CancelBlender ends that export.
+    CancelBlender,
+    /// TakeScreenshot saves a still picture.
+    TakeScreenshot,
+}
+
+/// pose_at returns a number of an event's pose, or one that no check accepts if the pose is too short.
+priv fn pose_at(event: EditorEvent, at: u64) -> f64 { if at < event.pose.len() { event.pose[at] } else { std.f64.NAN } }
+
+/// route_camera_list handles the actions for the list of the keys. It returns false for other actions.
+priv fn route_camera_list<H: EditorHost>(mut host: H, mut state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    match action {
+        "clear_camera_path" => clear_cameras(mut host, event)?,
+        "reset_camera_path" => {
+            if host.editor_activity().is_path_playing { fail refused("Stop path playback before resetting the camera path.") }
+            host.capture_view(ViewCapture { kind: .Start, event: event.clone(), is_confirmed: true })
+        },
+        "capture" | "replace" => {
+            let kind: CaptureKind = if action == "replace" { .Replace } else if host.shot_path().keys.is_empty() { .Start } else { .Append }
+            host.capture_view(ViewCapture { kind, event: event.clone(), fov: if event.value != 0.0 { .Some(event.value) } else { .None } })
+        },
+        "select_camera" | "view_camera" | "seek_camera" | "delete_camera" | "undo_shot" | "redo_shot" | "camera_page" | "set_camera_time"
+            | "set_camera_roll" => use_camera_list(mut host, mut state, action, event)?,
+        "previous_view" | "next_view" | "select_view" => view_camera(mut host, action, event)?,
+        "set_framing" => set_framing(mut host, event)?,
+        _ => return false,
+    }
+    true
+}
+
+/// clear_cameras removes every key.
+priv fn clear_cameras<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // A playing path needs its keys.
+    if host.editor_activity().is_path_playing { return tell(mut host, "Stop path playback before clearing cameras.") }
+    if !host.is_shot_editable() { return host.publish_editor() }
+    let path = host.shot_path()
+    if !path.has_revision(pose_at(event, 0)) { fail refused("The camera list changed. Try again.") }
+    let count = path.keys.len()
+    if count == 0 { return tell(mut host, "No cameras to clear.") }
+
+    // The list starts at its first page again.
+    let _ = commit_shot(mut host, .Clear, .None, .None)?
+    host.set_camera_page(0)
+    tell(mut host, "Cleared $count ${if count == 1 { "camera" } else { "cameras" }}. Ctrl+Z to undo.")
+}
+
+/// is_exact_target reports whether an event names a camera of the whole path and its moment.
+priv fn is_exact_target(event: EditorEvent) -> bool { pose_at(event, 4) == 1.0 }
+
+/// use_camera_list handles the actions that name a state of the list.
+/// The game can send a selection and then a replacement. If the selection fails, the replacement must not hit another camera.
+priv fn use_camera_list<H: EditorHost>(mut host: H, mut state: DispatchState, action: str, event: EditorEvent) fails { BridgeError } {
+    let has_replacement = action == "select_camera" && is_exact_target(event) && pose_at(event, 2) == 1.0
+    let is_done = change_camera_list(mut host, action, event) catch { BridgeError { message } => {
+        if has_replacement { state.skips_replace = true }
+        fail refused(message)
+    } }
+    if !is_done && has_replacement { state.skips_replace = true }
+}
+
+/// change_camera_list does what an action asks for. It returns false when the shot cannot change now.
+priv fn change_camera_list<H: EditorHost>(mut host: H, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // The person must have seen this list.
+    let path = host.shot_path()
+    if !path.has_revision(pose_at(event, 0)) { fail refused("The camera list changed. Select the camera again.") }
+    if !host.is_shot_editable() { return false }
+    if !is_whole(event.value) { fail refused("Invalid in-game camera selection") }
+    if is_exact_target(event) { check_exact_target(path, action, event)? }
+
+    // Some actions need no camera.
+    let count = path.keys.len()
+    if action == "undo_shot" || action == "redo_shot" {
+        if event.value != 0.0 { fail refused("Invalid shot history action") }
+        host.run_command(if action == "redo_shot" { .Redo } else { .Undo })
+        return true
+    }
+    if action == "camera_page" {
+        host.set_camera_page(camera_page(event.value, count)?)
+        host.publish_editor()
+        return true
+    }
+
+    // The others need one that is in the list.
+    if !(event.value >= 0.0 && event.value < count.to_f64()) { fail refused(NO_SUCH_CAMERA) }
+    let at = event.value.to_u64()
+    match action {
+        "set_camera_time" => set_camera_time(mut host, path, at, pose_at(event, 1), pose_at(event, 2) == 1.0)?,
+        "set_camera_roll" => set_camera_roll(mut host, path, at, pose_at(event, 1), event.value)?,
+        "seek_camera" => {
+            if host.editor_activity().is_replay_playing { fail refused("Pause shot playback before seeking a saved camera.") }
+            host.select_camera(at)
+            let _ = host.start_task(.Game { request: .SeekCamera { time: path.keys[at].time } })
+        },
+        "view_camera" => show_camera(mut host, at)?,
+        _ => {
+            host.select_camera(at)
+            if action == "delete_camera" { host.run_command(.DeleteCamera) }
+        },
+    }
+    host.publish_editor()
+    true
+}
+
+/// check_exact_target fails when the camera at a place of the list is not the one that the person saw.
+priv fn check_exact_target(path: ShotPath, action: str, event: EditorEvent) fails { BridgeError } {
+    if !(["select_camera", "delete_camera", "set_camera_time"].any({ name => name == action })) { fail refused("Invalid in-game camera selection") }
+    let is_there = event.value >= 0.0 && event.value < path.keys.len().to_f64()
+    if !is_there || !((path.keys[event.value.to_u64()].time - pose_at(event, 3)).abs() <= 0.000001) { fail refused(CAMERA_CHANGED) }
+}
+
+/// camera_page returns the first camera of a page. The last page is full, so it can start between two others.
+priv fn camera_page(value: f64, count: u64) -> u64 fails { BridgeError } {
+    let last = if count > CAMERA_LIST_ROWS { count - CAMERA_LIST_ROWS } else { 0 }
+    let is_start = value % CAMERA_LIST_ROWS.to_f64() == 0.0 || value == last.to_f64()
+    if value < 0.0 || value > std.num.max(count, 1).to_f64() - 1.0 || !is_start { fail refused("Invalid camera list page") }
+    value.to_u64()
+}
+
+/// show_camera selects a key and moves the camera of the game there.
+priv fn show_camera<H: EditorHost>(mut host: H, at: u64) fails { BridgeError } {
+    if host.editor_activity().is_camera_attached { fail refused("Detach the camera before changing views.") }
+    host.select_camera(at)
+    let _ = host.start_task(.Game { request: .ViewCamera { index: at } })
+}
+
+/// view_camera shows the camera with a number, or a neighbor of the selected one.
+priv fn view_camera<H: EditorHost>(mut host: H, action: str, event: EditorEvent) fails { BridgeError } {
+    // The list does not start again at its end.
+    let path = host.shot_path()
+    let count = path.keys.len()
+    let selected = path.selected ?? 0
+    if action == "select_view" && !is_whole_in(event.value, 0.0, count.to_f64() - 1.0) { fail refused(NO_SUCH_CAMERA) }
+    if count == 0 { return EditorHost.show_message(mut host, "Capture a camera first.") }
+    let at = match action {
+        "select_view" => event.value.to_u64(),
+        "previous_view" => if selected > 0 { selected - 1 } else { 0 },
+        _ => std.num.min(selected + 1, count - 1),
+    }
+    show_camera(mut host, at)?
+}

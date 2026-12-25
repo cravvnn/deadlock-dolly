@@ -1,0 +1,44 @@
+namespace dolly_replay.demofile
+
+/// Message is one network message inside a packet.
+@derive(Eq)
+pub struct Message {
+    /// kind is the number of the message type.
+    pub kind: u32,
+    /// data is the encoded message.
+    pub data: Vec<u8>,
+}
+
+/// read_messages splits the data of a packet into messages. Up to eight bits at the end are padding.
+pub fn read_messages(data: [u8]) -> Vec<Message> fails { dolly_replay.bitio.BitError } {
+    let messages: Vec<Message> = []
+    let reader = dolly_replay.bitio.BitReader.new(data)
+    while reader.remaining() > 8 {
+        let kind = reader.read_ubitvar()?
+        let size = reader.read_uvarint32()?.to_u64()
+        messages.push(Message { kind, data: reader.read_bytes(size)? })
+    }
+    messages
+}
+
+/// PacketWriter builds the data of a packet.
+pub struct PacketWriter {
+    /// bits holds the messages written so far.
+    priv bits: dolly_replay.bitio.BitWriter,
+}
+
+/// new returns an empty packet.
+pub fn PacketWriter.new() -> PacketWriter { PacketWriter { bits: dolly_replay.bitio.BitWriter.new() } }
+
+/// len returns the size of the packet in bits.
+pub fn PacketWriter.len(p: PacketWriter) -> u64 { p.bits.len() }
+
+/// add appends a message.
+pub fn PacketWriter.add(mut p: PacketWriter, kind: u32, data: [u8]) {
+    p.bits.write_ubitvar(kind)
+    p.bits.write_uvarint(data.len())
+    p.bits.write_bytes(data)
+}
+
+/// finish returns the data of the packet and leaves the writer empty.
+pub fn PacketWriter.finish(mut p: PacketWriter) -> Vec<u8> { p.bits.finish() }

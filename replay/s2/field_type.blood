@@ -1,0 +1,144 @@
+namespace dolly_replay.s2
+
+/// FieldSettings is what a schema message says about a field, apart from its name.
+priv struct FieldSettings {
+    /// type_name is the type in the game's source code, such as "CUtlVector< GameTime_t >".
+    priv type_name: str,
+    /// encoder names a special encoding, or is empty.
+    priv encoder: str,
+    /// serializer is the number of the serializer with the fields below this one, or none.
+    priv serializer: Option<u64>,
+    /// bits is the number of bits, or none when the message does not say.
+    priv bits: Option<u64>,
+    /// flags holds the options of a quantized float.
+    priv flags: u32,
+    /// low is the lowest value of a quantized float.
+    priv low: f32,
+    /// high is its highest value.
+    priv high: f32,
+}
+
+/// TypeName is a type name taken apart.
+@derive(Eq)
+priv struct TypeName {
+    /// base is the name without the parts below.
+    priv base: str,
+    /// inner is the text between angle brackets, or empty.
+    priv inner: str,
+    /// is_pointer says whether the game stores the value behind a pointer.
+    priv is_pointer: bool,
+    /// is_array says whether a count follows in square brackets.
+    priv is_array: bool,
+}
+
+/// shape_and_time returns what lies below a field, and the time type of its values.
+priv fn shape_and_time(field: FieldSettings) -> (Shape, dolly_replay.rebase.TimeType) {
+    // A field with a serializer is a part or a list of parts.
+    let name = parse_type(field.type_name)
+    if field.serializer is .Some(inner) { return (if name.is_pointer { .FixedTable(inner) } else { .VariableTable(inner) }, .Untyped) }
+
+    // The type inside a vector counts for its elements.
+    if name.base is "CUtlVector" | "CNetworkUtlVectorBase" | "CUtlVectorEmbeddedNetworkVar" {
+        if name.inner.is_empty() { return (.VariableArray(.Uvarint32), .Untyped) }
+        let element = parse_type(name.inner).base
+        return (.VariableArray(decoder_for(field, element)), time_of(element))
+    }
+
+    // Text is one value although it has a count.
+    let decoder = decoder_for(field, name.base)
+    (if name.is_array && name.base != "char" { .FixedArray(decoder) } else { .Simple(decoder) }, time_of(name.base))
+}
+
+/// parse_type takes a type name apart.
+priv fn parse_type(text: str) -> TypeName {
+    // The base ends at the first special character. A star or a count can also belong to the inner type.
+    let name: str = text.trim()
+    let end = name.len()
+    let inner = ""
+    if (try name.find("<")) is .Ok(open) {
+        end = open
+        inner = between(name, open, 0x3E).trim()
+    }
+    let is_pointer = false
+    if (try name.find("*")) is .Ok(star) && star < end {
+        end = star
+        is_pointer = true
+    }
+    let is_array = false
+    if (try name.find("[")) is .Ok(open) {
+        end = std.num.min(end, open)
+        is_array = !between(name, open, 0x5D).is_empty()
+    }
+
+    // The game stores some types behind a pointer although their names do not say so. A single character is a number.
+    let base: str = name[0..end].clone()
+    if base is "CBodyComponent" | "CLightComponent" | "CPhysicsComponent" | "CRenderComponent" | "CPlayerLocalData" { is_pointer = true }
+    if base == "char" && !is_array { base = "uint8" }
+    TypeName { base, inner, is_pointer, is_array }
+}
+
+/// between returns the text from after an opening bracket to the last closing one, or no text.
+priv fn between(text: str, open: u64, close: u8) -> str {
+    let at = text.len()
+    while at > open + 1 {
+        at -= 1
+        if text.byte(at) == close { return text[open + 1..at].clone() }
+    }
+    ""
+}
+
+/// time_of returns the time type with a name.
+priv fn time_of(name: str) -> dolly_replay.rebase.TimeType {
+    if name == "GameTime_t" { return .GameTime }
+    if name == "GameTick_t" { .GameTick } else { .Untyped }
+}
+
+/// decoder_for returns how the game stores one value of a type.
+priv fn decoder_for(field: FieldSettings, base: str) -> Decoder {
+    let is_signed = base is "int8" | "int16" | "int32" | "int64"
+    if field.encoder == "fixed8" { return if is_signed { .SignedFixed8 } else { .Fixed8 } }
+    if is_signed { return .Varint32 }
+    match base {
+        "float32" => .Float(float_decoder(field)),
+        "CNetworkedQuantizedFloat" => .Float(quantized_decoder(field)),
+        "Vector" | "VectorWS" => if field.encoder == "normal" { .Normal } else { .Vector { count: 3, part: float_decoder(field) } },
+        "Vector2D" => .Vector { count: 2, part: float_decoder(field) },
+        "Vector4D" => .Vector { count: 4, part: float_decoder(field) },
+        "uint64" | "CStrongHandle" | "HeroFacetKey_t" | "ResourceId_t" => if field.encoder == "fixed64" { .Fixed64 } else { .Uvarint64 },
+        "EAbilitySlots_t" => .AbilitySlot,
+        "bool" => .Bool,
+        "char" | "CUtlString" | "CUtlSymbolLarge" => .Text,
+        "CUtlBinaryBlock" => .Block,
+        "GameTime_t" => .Float(.Float32),
+        "QAngle" => angle_decoder(field),
+        "CBodyComponent" | "CPhysicsComponent" | "CRenderComponent" => .Component,
+        _ => .Uvarint32,
+    }
+}
+
+/// float_decoder returns how the game stores a float, or a part of a vector.
+priv fn float_decoder(field: FieldSettings) -> FloatDecoder {
+    match field.encoder {
+        "coord" => .Coord,
+        "simtime" => .SimTime,
+        "runetime" => .RuneTime,
+        _ => quantized_decoder(field),
+    }
+}
+
+/// quantized_decoder returns the encoding with the field's number of bits. Without a number below 32 the float is plain.
+priv fn quantized_decoder(field: FieldSettings) -> FloatDecoder {
+    let bits = field.bits ?? 0
+    if bits == 0 || bits >= 32 { .Float32 } else { .Quantized(Quantized.new(bits, field.flags, field.low, field.high)) }
+}
+
+/// angle_decoder returns how the game stores three angles.
+priv fn angle_decoder(field: FieldSettings) -> Decoder {
+    if field.encoder == "qangle_pitch_yaw" && field.bits is .Some(bits) { return .PitchYaw(bits) }
+    if field.encoder == "qangle_precise" { return .PreciseAngles }
+    match field.bits ?? 0 {
+        0 => .CoordAngles,
+        32 => .FloatAngles,
+        bits => .Angles(bits),
+    }
+}

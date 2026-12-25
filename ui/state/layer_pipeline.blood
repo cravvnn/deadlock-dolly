@@ -1,0 +1,139 @@
+namespace dolly_ui
+
+/// LayerPass is what a take records for a layer.
+@derive(Eq)
+pub enum LayerPass {
+    /// Capture records the players on their own.
+    Capture,
+    /// White records the layer on white, the last pass that its transparency needs.
+    White,
+    /// Named records any other pass.
+    Named(str),
+}
+
+/// LayerTake is one more recording of the shot.
+@derive(Eq)
+pub struct LayerTake {
+    /// layer is the name of the layer.
+    pub layer: str,
+    /// pass is what to record.
+    pub pass: LayerPass,
+}
+
+/// LayerWork is the next job of a layered export.
+@derive(Eq)
+pub enum LayerWork {
+    /// Capture builds the players layer from its recording.
+    Capture(str),
+    /// Combine builds the transparency of a layer.
+    Combine(str),
+    /// Take records the next take.
+    Take(LayerTake),
+    /// Restore puts the scene back after the last take. It holds the name of the export, whose layers to check first.
+    Restore(str),
+}
+
+/// LayerPipeline decides what a layered export does next.
+@derive(Eq)
+pub struct LayerPipeline {
+    /// export is the name of the export, until the scene is back to normal.
+    export: Option<str> = .None,
+    /// takes are the takes to record.
+    takes: Vec<LayerTake> = [],
+    /// active is the take that the recorder has.
+    active: Option<LayerTake> = .None,
+    /// capture is the layer whose recording waits to be built.
+    capture: Option<str> = .None,
+    /// combine is the layer whose transparency waits to be built.
+    combine: Option<str> = .None,
+    /// is_ready is whether the pipeline can take its next step.
+    is_ready: bool = false,
+}
+
+/// label returns the text to show while the job runs.
+pub fn LayerWork.label(work: LayerWork) -> str {
+    match work {
+        .Capture(_) => "Building players layer",
+        .Combine(_) => "Building layer alpha",
+        .Take(_) => "Recording layer take",
+        .Restore(_) => "Restoring scene layers",
+    }
+}
+
+/// new returns a pipeline without an export.
+pub fn LayerPipeline.new() -> LayerPipeline { LayerPipeline {} }
+
+/// begin starts an export with the takes to record after the first one.
+pub fn LayerPipeline.begin(mut pipeline: LayerPipeline, export: str, move takes: Vec<LayerTake>) {
+    pipeline = LayerPipeline { export: .Some(export.clone()), takes }
+}
+
+/// clear forgets the export.
+pub fn LayerPipeline.clear(mut pipeline: LayerPipeline) { pipeline = .new() }
+
+/// is_active reports whether the export has anything left to do.
+pub fn LayerPipeline.is_active(pipeline: LayerPipeline) -> bool {
+    pipeline.export.is_some() || pipeline.takes.len() > 0 || pipeline.active.is_some() || pipeline.capture.is_some() || pipeline.combine.is_some()
+}
+
+/// next returns the next job without changing anything, so a job that the queue refuses stays next.
+pub fn LayerPipeline.next(pipeline: LayerPipeline, is_recording: bool) -> Option<LayerWork> {
+    // Build what the recorder has finished.
+    if !pipeline.is_ready { return .None }
+    if pipeline.capture is .Some(layer) { return .Some(.Capture(layer.clone())) }
+    if pipeline.combine is .Some(layer) { return .Some(.Combine(layer.clone())) }
+
+    // Record the next take, or finish the export.
+    if pipeline.takes.len() > 0 { return if is_recording { .None } else { .Some(.Take(pipeline.takes[0].clone())) } }
+    if pipeline.export is .Some(export) { return .Some(.Restore(export.clone())) }
+    .None
+}
+
+/// start removes a job from the plan because the queue has it. A take stays until the recorder starts it.
+pub fn LayerPipeline.start(mut pipeline: LayerPipeline, work: LayerWork) {
+    pipeline.is_ready = false
+    match work {
+        .Capture(_) => { pipeline.capture = .None },
+        .Combine(_) => { pipeline.combine = .None },
+        .Take(_) => {},
+        .Restore(_) => { pipeline.export = .None },
+    }
+}
+
+/// put_back returns a job to the plan because the worker never got it.
+pub fn LayerPipeline.put_back(mut pipeline: LayerPipeline, work: LayerWork) {
+    pipeline.is_ready = true
+    match work {
+        .Capture(layer) => { pipeline.capture = .Some(layer.clone()) },
+        .Combine(layer) => { pipeline.combine = .Some(layer.clone()) },
+        .Take(_) => {},
+        .Restore(export) => { pipeline.export = .Some(export.clone()) },
+    }
+}
+
+/// take_started takes the news that the recorder started the next take.
+pub fn LayerPipeline.take_started(mut pipeline: LayerPipeline) {
+    if (try pipeline.takes.remove(0)).ok() is .Some(take) { pipeline.active = .Some(take) }
+}
+
+/// take_completed takes the news that the recorder saved a recording. It returns true after the first recording if more takes follow.
+pub fn LayerPipeline.take_completed(mut pipeline: LayerPipeline) -> bool {
+    pipeline.is_ready = true
+    let .Some(take) = pipeline.active.take() else { return pipeline.export.is_some() && pipeline.takes.len() > 0 }
+    match take.pass {
+        .Capture => { pipeline.capture = .Some(take.layer.clone()) },
+        .White => { pipeline.combine = .Some(take.layer.clone()) },
+        .Named(_) => {},
+    }
+    false
+}
+
+/// build_completed takes the news that the worker built the players layer or the transparency of a layer.
+pub fn LayerPipeline.build_completed(mut pipeline: LayerPipeline) { pipeline.is_ready = true }
+
+/// fail takes the news that a recording or a build failed, or that the person canceled it. It drops the export and returns whether to restore the scene.
+pub fn LayerPipeline.fail(mut pipeline: LayerPipeline) -> bool {
+    let is_layered = pipeline.export.is_some() || pipeline.takes.len() > 0
+    pipeline.clear()
+    is_layered
+}

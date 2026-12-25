@@ -1,0 +1,85 @@
+namespace dolly_bridge
+
+/// LIBRARY_OBJECTS lists what the Object Picker can place, at the number that the game sends for it.
+pub const LIBRARY_OBJECTS: [str; 17] = [
+    "marker", "arrow", "sphere", "crate", "barrel", "pillar", "poster", "flat_light", "point_light", "omni_light", "spot_light", "directional_light",
+    "ortho_light", "barn_light", "stock_prop", "plume", "fog_volume",
+]
+
+/// route_picker handles the actions of the Object Picker. It returns false for other actions.
+priv fn route_picker<H: EditorHost>(mut host: H, state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    match action {
+        "object_picker_open" => open_picker(mut host, state)?,
+        "object_picker_cancel" => {
+            host.set_picker_open(false)
+            tell(mut host, "Object Picker closed.")
+        },
+        "object_place" => place_picked(mut host, event)?,
+        "object_select" => {
+            let index = picked_index(event, "Object selection is invalid")?
+            let selected = item_in(host.stage_items(), index)
+            host.select_picked(selected)
+            host.publish_editor()
+        },
+        "object_delete" => delete_picked(mut host, event)?,
+        "object_transform" => move_picked(mut host, event)?,
+        _ => return false,
+    }
+    true
+}
+
+/// open_picker opens the Object Picker if this build has it.
+priv fn open_picker<H: EditorHost>(mut host: H, state: DispatchState) fails { BridgeError } {
+    if !state.has_object_picker { fail refused("The Object Picker is not available in this build.") }
+    host.set_picker_open(true)
+    tell(mut host, "Object Picker open. Click in the scene to place the selected object.")
+}
+
+/// picked_index returns the number of an object, or fails with `message` when it is not whole.
+priv fn picked_index(event: EditorEvent, message: str) -> i64 fails { BridgeError } {
+    if !is_whole(event.value) { fail refused(message) }
+    whole_of(event.value)
+}
+
+/// place_picked places an object from the library where the person clicked. It looks the same way as the last camera key.
+priv fn place_picked<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // Check the point and the object.
+    if event.pose.len() < 3 || !all_finite(event.pose[0..3]) { fail refused("Object placement point is invalid") }
+    let last = LIBRARY_OBJECTS.len().to_i64() - 1
+    let library = LIBRARY_OBJECTS[need_whole(event.value, 0, last, "Choose an object from the library")?.to_u64()]
+    let yaw = if host.last_camera() is .Some(camera) { camera.angles[1] } else { 0.0 }
+
+    // Place it and select it.
+    host.edit_scene(.PlaceObject { library: library.clone(), position: triple_at(event.pose, 0), yaw })?
+    let placed = last_item(host.stage_items())
+    host.select_picked(placed)
+    host.record_edit(.PickedObjects, .None)
+    tell(mut host, "Placed $library. Click again to add another, or press Delete.")
+}
+
+/// delete_picked removes an object and selects the one that takes its place.
+priv fn delete_picked<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // The next object moves into the free place.
+    let index = picked_index(event, "Object deletion index is invalid")?
+    let at = need_item(host.stage_items(), index)?
+    host.edit_scene(.Remove { index: at })?
+    let next = item_in(host.stage_items(), index)
+    host.select_picked(next)
+    host.record_edit(.PickedObjects, .None)
+    tell(mut host, "Removed the placed object.")
+}
+
+/// move_picked moves an object to where the person dragged it.
+priv fn move_picked<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // Check the object and the seven numbers.
+    let index = picked_index(event, "Object transform index is invalid")?
+    if event.pose.len() < 7 || !all_finite(event.pose[0..7]) { fail refused("Object transform is invalid") }
+    let at = need_item(host.stage_items(), index)?
+
+    // This drag never makes a key on the timeline.
+    let place = ItemPlace { position: triple_at(event.pose, 0), angles: triple_at(event.pose, 3), scale: event.pose[6] }
+    host.edit_scene(.Move { index: at, place, is_keyed: false })?
+    host.resend_picked()
+    host.record_edit(.PickedObjects, .None)
+    host.publish_editor()
+}

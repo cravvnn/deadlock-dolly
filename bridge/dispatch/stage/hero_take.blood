@@ -1,0 +1,90 @@
+namespace dolly_bridge
+
+/// HERO_FOLDERS lists the folders of the game's files that hold a folder for each hero.
+priv const HERO_FOLDERS: [str; 3] = ["heroes_staging", "heroes_wip", "heroes"]
+
+/// HeroTakeStart says what to record.
+@derive(Eq)
+pub struct HeroTakeStart {
+    /// uid is the object that gets the take.
+    pub uid: u32,
+    /// start is the moment of the timeline at which the take begins, in seconds.
+    pub start: f64,
+    /// hero is the folder of the hero in the game's files, or empty when Dolly does not know it.
+    pub hero: str,
+}
+
+/// HeroTakeBake is what a take has left on the timeline.
+@derive(Copy, Eq)
+pub struct HeroTakeBake {
+    /// uid is the object that got the take.
+    pub uid: u32,
+    /// samples is the number of recorded moments.
+    pub samples: u64,
+    /// move_keys is the number of new move keys.
+    pub move_keys: u64,
+    /// clips is the number of new clip strips.
+    pub clips: u64,
+}
+
+/// stage_actor returns the object for a take: the one at `index`, or else the selected character, or else the first character.
+priv fn stage_actor<H: EditorHost>(host: H, index: Option<u64>) -> u64 fails { BridgeError } {
+    // The person's choice counts first.
+    if index is .Some(at) { return at }
+    let items = host.stage_items()
+    if host.selected_item() is .Some(selected) && items[selected].kind == .Character { return selected }
+    for at in 0..items.len() { if items[at].kind == .Character { return at } }
+    fail refused("Place or select a Stage hero actor before recording a live take.")
+}
+
+/// hero_folder returns the folder of the hero that a model belongs to, or empty text.
+priv fn hero_folder(model: str) -> str {
+    let parts = std.text.split(std.text.replace(model, "\\", "/"), "/")
+    for at in 0..parts.len() { if at + 1 < parts.len() && HERO_FOLDERS.any({ folder => folder == parts[at] }) { return parts[at + 1].clone() } }
+    ""
+}
+
+/// edit_hero_take starts, keeps or drops a take of the hero that the person plays.
+priv fn edit_hero_take<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    match cut_whole(scene_values(event, 1)?[0]) {
+        0 => {
+            let index = item_in(host.stage_items(), scene_index(event)?)
+            start_hero_take(mut host, index)?
+        },
+        1 => stop_hero_take(mut host, state, false)?,
+        2 => stop_hero_take(mut host, state, true)?,
+        other => fail refused("Unknown hero take operation $other."),
+    }
+}
+
+/// start_hero_take starts to record how the person plays, for an object from the playhead on.
+/// Without an index, it takes the selected character or the first one.
+pub fn start_hero_take<H: EditorHost>(mut host: H, index: Option<u64>) fails { BridgeError } {
+    let actor = host.stage_items()[stage_actor(host, index)?].clone()
+    let start = host.stage_timeline().playhead
+    host.start_take(HeroTakeStart { uid: actor.uid, start, hero: hero_folder(actor.model) })?
+    tell(mut host, "Recording live hero take for ${actor.label_or("the actor")} from ${two_places(start)} s.")
+}
+
+/// stop_hero_take ends the take and puts it on the timeline, unless the person cancels it.
+pub fn stop_hero_take<H: EditorHost>(mut host: H, state: DispatchState, is_cancelled: bool) fails { BridgeError } {
+    // A take without a single moment changes nothing.
+    if is_cancelled {
+        host.cancel_take()
+        tell(mut host, "Live hero take cancelled.")
+        return
+    }
+    let .Some(bake) = host.bake_take()? else {
+        tell(mut host, "Live hero take stopped (no samples captured).")
+        return
+    }
+
+    // A hero that did not move leaves nothing either.
+    let label = uid_label(host, bake.uid)
+    if bake.move_keys == 0 && bake.clips == 0 {
+        tell(mut host, "Live hero take for $label produced no timeline tracks.")
+        return
+    }
+    let parts = "${bake.move_keys} move keys, ${bake.clips} clip strips"
+    finish_scene(mut host, state, .Some("Baked live take onto $label: $parts (from ${bake.samples} samples)."), .None)
+}

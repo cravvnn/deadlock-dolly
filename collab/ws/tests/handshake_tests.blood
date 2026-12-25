@@ -1,0 +1,192 @@
+namespace dolly_collab
+
+/// head_of parses one complete request or response head from text.
+priv fn head_of(text: str) -> HttpHead fails { HandshakeError } {
+    let buffer = std.bytes.of_str(text)
+    let .Some(head) = take_head(mut buffer)? else { fail HandshakeError { message: "the test head did not end" } }
+    head
+}
+
+test "handshake: accept_key answers the RFC example key" {
+    assert accept_key("dGhlIHNhbXBsZSBub25jZQ==") == "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="
+}
+
+test "handshake: take_head waits for a whole head and leaves the bytes behind it" {
+    let buffer = std.bytes.of_str("GET /room/A HTTP/1.1\r\nUpgrade: websocket\r\n")
+    assert take_head(mut buffer)?.is_none()
+    let rest = std.bytes.of_str("Connection: keep-alive, Upgrade\r\n")
+    rest.push_bytes(std.bytes.of_str("Sec-WebSocket-Version: 13\r\nX-Note: one\r\n"))
+    rest.push_bytes(std.bytes.of_str("x-note: two\r\n\r\nLEFT"))
+    buffer.push_bytes(rest)
+    if take_head(mut buffer)? is .Some(head) {
+        assert head.start == "GET /room/A HTTP/1.1"
+        assert head.header("upgrade") == "websocket"
+        assert head.header("connection") == "keep-alive, Upgrade"
+        assert head.header("sec-websocket-version") == "13"
+        assert head.header("x-note") == "one, two"
+        assert head.header("missing") == ""
+    } else { assert false }
+    assert buffer == std.bytes.of_str("LEFT")
+    let broken = std.bytes.of_str("GET / HTTP/1.1\r\nBroken\r\n\r\n")
+    let bad = try take_head(mut broken)
+    if bad is .Err(error) {
+        assert error.message == "bad header line: \"Broken\""
+    } else { assert false }
+    let pad = std.text.repeat("a", MAX_HEAD_BYTES)
+    let open = std.bytes.of_str("GET / HTTP/1.1\r\nX: ${pad}")
+    let open_result = try take_head(mut open)
+    if open_result is .Err(error) {
+        assert error.message == "handshake headers too large"
+    } else { assert false }
+    let closed = std.bytes.of_str("GET / HTTP/1.1\r\nX: ${pad}\r\n\r\n")
+    let closed_result = try take_head(mut closed)
+    if closed_result is .Err(error) {
+        assert error.message == "handshake headers too large"
+    } else { assert false }
+}
+
+test "handshake: has_token finds a token in a comma list" {
+    assert has_token("keep-alive, Upgrade", "upgrade")
+    assert has_token("Upgrade", "upgrade")
+    assert !has_token("keep-alive", "upgrade")
+    assert !has_token("", "upgrade")
+    assert has_token("close, upgrade ", "upgrade")
+    assert !has_token("upgraded", "upgrade")
+}
+
+test "handshake: read_upgrade_request accepts one request and refuses bad ones" {
+    let good = "GET /room/A?x=1 HTTP/1.1\r\nHost: h\r\nUpgrade: websocket\r\n"
+    good = "${good}Connection: keep-alive, Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+    good = "${good}Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    let request = read_upgrade_request(head_of(good)?)?
+    assert request.path == "/room/A?x=1"
+    assert request.key == "dGhlIHNhbXBsZSBub25jZQ=="
+    let bad_line = try read_upgrade_request(head_of("POST /room/A HTTP/1.1\r\n\r\n")?)
+    if bad_line is .Err(refusal) {
+        assert refusal.status == .BadRequest
+        assert refusal.body == "expected GET over HTTP/1.1"
+        assert refusal.header == ""
+    } else { assert false }
+    let no_upgrade = "GET /room/A HTTP/1.1\r\nHost: h\r\nSec-WebSocket-Version: 13\r\n"
+    no_upgrade = "${no_upgrade}Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    let not_ws = try read_upgrade_request(head_of(no_upgrade)?)
+    if not_ws is .Err(refusal) {
+        assert refusal.status == .UpgradeRequired
+        assert refusal.body == "websocket only"
+        assert refusal.header == "Upgrade: websocket"
+    } else { assert false }
+    let old_version = "GET /room/A HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+    old_version = "${old_version}Sec-WebSocket-Version: 12\r\n"
+    old_version = "${old_version}Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"
+    let version = try read_upgrade_request(head_of(old_version)?)
+    if version is .Err(refusal) {
+        assert refusal.status == .UpgradeRequired
+        assert refusal.body == "websocket version 13 only"
+        assert refusal.header == "Sec-WebSocket-Version: 13"
+    } else { assert false }
+    let short_key = "GET /room/A HTTP/1.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+    short_key = "${short_key}Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: c2hvcnQ=\r\n\r\n"
+    let key_refusal = try read_upgrade_request(head_of(short_key)?)
+    if key_refusal is .Err(refusal) {
+        assert refusal.status == .BadRequest
+        assert refusal.body == "bad Sec-WebSocket-Key"
+        assert refusal.header == ""
+    } else { assert false }
+}
+
+test "handshake: HttpRefusal.encode writes the exact refusal bytes" {
+    let plain = HttpRefusal { status: .BadRequest, body: "expected GET over HTTP/1.1", header: "" }
+    let plain_text = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\n"
+    plain_text = "${plain_text}Content-Length: 26\r\nConnection: close\r\n\r\n"
+    plain_text = "${plain_text}expected GET over HTTP/1.1"
+    assert HttpRefusal.encode(plain) == plain_text
+    let hardened = HttpRefusal { status: .UpgradeRequired, body: "at capacity", header: "Sec-WebSocket-Version: 13" }
+    let hard_text = "HTTP/1.1 426 Upgrade Required\r\nContent-Type: text/plain; charset=utf-8\r\n"
+    hard_text = "${hard_text}Content-Length: 11\r\nConnection: close\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    hard_text = "${hard_text}at capacity"
+    assert HttpRefusal.encode(hardened) == hard_text
+}
+
+test "handshake: upgrade_response and upgrade_request write exact text" {
+    let key = "dGhlIHNhbXBsZSBub25jZQ=="
+    let response = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+    response = "${response}Connection: Upgrade\r\n"
+    response = "${response}Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+    assert upgrade_response(key) == response
+    let address = SocketAddress.parse("ws://h:99/room/A?x=1")?
+    let request = "GET /room/A?x=1 HTTP/1.1\r\nHost: h:99\r\nUpgrade: websocket\r\n"
+    request = "${request}Connection: Upgrade\r\nSec-WebSocket-Key: ${key}\r\n"
+    request = "${request}Sec-WebSocket-Version: 13\r\n"
+    request = "${request}User-Agent: DeadlockDolly-Collab/1\r\n\r\n"
+    assert upgrade_request(address, key) == request
+}
+
+test "handshake: check_upgrade_response rejects a refusal or a bad upgrade" {
+    let key = "dGhlIHNhbXBsZSBub25jZQ=="
+    let good = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+    good = "${good}Connection: Upgrade\r\n"
+    good = "${good}Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+    check_upgrade_response(head_of(good)?, key)?
+    let refused = try check_upgrade_response(head_of("HTTP/1.1 403 Forbidden\r\n\r\n")?, key)
+    if refused is .Err(error) {
+        assert error.message == "server refused the upgrade: 403 Forbidden"
+    } else { assert false }
+    let plain = "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\n"
+    plain = "${plain}Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK+xOo=\r\n\r\n"
+    let missing = try check_upgrade_response(head_of(plain)?, key)
+    if missing is .Err(error) {
+        assert error.message == "server did not upgrade to websocket"
+    } else { assert false }
+    let wrong = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+    wrong = "${wrong}Connection: Upgrade\r\n"
+    wrong = "${wrong}Sec-WebSocket-Accept: AAAAAAAAAAAAAAAAAAAAAAAAAAA=\r\n\r\n"
+    let rejected = try check_upgrade_response(head_of(wrong)?, key)
+    if rejected is .Err(error) {
+        assert error.message == "bad Sec-WebSocket-Accept"
+    } else { assert false }
+}
+
+test "handshake: room_in_path accepts only a bare room code" {
+    assert room_in_path("/room/dolly-ab3xyz/?a=1") == .Some("AB3XYZ")
+    assert room_in_path("/room/") == .None
+    assert room_in_path("/room/AB3XYZ/x") == .None
+    assert room_in_path("/room/AB3XYZ#a") == .None
+    assert room_in_path("/rooms/AB3XYZ") == .None
+    assert room_in_path("/room/AB3XY0") == .None
+}
+
+test "handshake: SocketAddress.parse and lan_url name ws and wss addresses" {
+    let plain = SocketAddress.parse("ws://h")?
+    assert plain.host == "h"
+    assert plain.port == 80
+    assert !plain.is_secure
+    assert plain.host_header == "h"
+    assert plain.path == "/"
+    let secure = SocketAddress.parse("wss://H.example/room/A?x=1#f")?
+    assert secure.host == "h.example"
+    assert secure.port == 443
+    assert secure.is_secure
+    assert secure.host_header == "h.example"
+    assert secure.path == "/room/A?x=1"
+    let six = SocketAddress.parse("ws://[::1]:80/room/x")?
+    assert six.host == "::1"
+    assert six.port == 80
+    assert !six.is_secure
+    assert six.host_header == "[::1]:80"
+    assert six.path == "/room/x"
+    let wrong_scheme = try SocketAddress.parse("http://x")
+    if wrong_scheme is .Err(error) {
+        assert error.message.starts_with("not a ws:// or wss:// address: ")
+    } else { assert false }
+    let no_host = try SocketAddress.parse("ws://")
+    if no_host is .Err(error) {
+        assert error.message.starts_with("not a ws:// or wss:// address: ")
+    } else { assert false }
+    let big_port = try SocketAddress.parse("ws://a:99999")
+    if big_port is .Err(error) {
+        assert error.message.starts_with("not a ws:// or wss:// address: ")
+    } else { assert false }
+    assert lan_url("0.0.0.0", 47830, false) == "ws://127.0.0.1:47830"
+    assert lan_url("::", 47830, true) == "wss://[::1]:47830"
+    assert lan_url("10.0.0.2", 47830, false) == "ws://10.0.0.2:47830"
+}

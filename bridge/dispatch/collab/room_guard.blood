@@ -1,0 +1,89 @@
+namespace dolly_bridge
+
+/// uid_at returns the identity of the object at a place of the scene, or zero.
+priv fn uid_at(items: [StageItem], index: i64) -> u32 { if item_in(items, index) is .Some(at) { items[at].uid } else { 0 } }
+
+/// touched_uids lists the objects that an event changes one by one.
+priv fn touched_uids(items: [StageItem], action: str, event: EditorEvent) -> Vec<u32> {
+    // An attachment changes the object and the character.
+    let indexes: Vec<i64> = []
+    if action == "scene_sandbox_attach" {
+        let request = read_attach_request(event.value) catch { BridgeError { .. } => return [] }
+        match request {
+            .Detach { index } => indexes.push(index),
+            .Attach { index, parent, .. } => {
+                indexes.push(index)
+                indexes.push(parent)
+            },
+        }
+    } else if (is_listed(LOCKABLE_ACTIONS, action) || action == "object_delete") && is_whole(event.value) { indexes.push(whole_of(event.value)) }
+    [uid_at(items, index) for index in indexes if uid_at(items, index) != 0]
+}
+
+/// guard_room fails when an event would change what this person may not change in the room.
+/// The room itself refuses such a change too, but only after the person has seen it.
+priv fn guard_room<H: EditorHost>(host: H, action: str, event: EditorEvent) fails { BridgeError } {
+    // A viewer may look around.
+    let .Some(room) = host.collab_room() else { return }
+    let is_shared = is_shared_edit(action, event)
+    let is_camera = is_camera_action(action)
+    if !is_shared && !is_camera && !is_editor_action(action) { return }
+    if room.is_viewer { fail refused("Read-only: the host made you a Viewer in this Stage Collab room.") }
+
+    // The timeline of somebody else is only a picture.
+    if room.is_mirroring && (is_camera || is_shared && action.starts_with("scene_anim_")) {
+        let name = if room.mirrored.is_empty() { "the followed collaborator" } else { room.mirrored.clone() }
+        fail refused("Viewing $name's timeline — click Copy to mine or Stop following to edit your own.")
+    }
+
+    // The host of the room can move everything.
+    if !is_shared || room.is_host { return }
+    let items = host.stage_items()
+    for uid in touched_uids(items, action, event) {
+        for lock in room.locks { if lock.uid == uid { fail refused("Locked: ${lock.owner} is moving that object.") } }
+    }
+    if action != "scene_sandbox_clear_all" { return }
+
+    // Clearing the stage would change every object, so one lock is enough. The message names the oldest object.
+    let first: Option<HeldLock> = .None
+    for lock in room.locks {
+        let is_older = if first is .Some(known) { lock.uid < known.uid } else { true }
+        if is_older && lock.uid != 0 && index_of_uid(items, lock.uid).is_some() { first = .Some(lock.clone()) }
+    }
+    if first is .Some(lock) { fail refused("Locked: ${lock.owner} is moving an object; clear the Stage once they let go.") }
+}
+
+/// share_with_room tells the others in the room what an event has changed.
+priv fn share_with_room<H: EditorHost>(mut host: H, action: str, event: EditorEvent) {
+    // A selection changes nothing on the stage.
+    if host.collab_room().is_none() { return }
+    let items = host.stage_items()
+    if action == "scene_sandbox_select" || action == "object_select" {
+        if is_whole(event.value) { host.note_in_room(.Selected { uid: uid_at(items, whole_of(event.value)) }) }
+        return
+    }
+    if !is_shared_edit(action, event) {
+        if is_camera_action(action) { host.sync_room() }
+        return
+    }
+
+    // A drag also locks the object.
+    if action == "scene_sandbox_transform" || action == "object_transform" {
+        let uid = if is_whole(event.value) { uid_at(items, whole_of(event.value)) } else { 0 }
+        if uid != 0 { host.note_in_room(.Dragging { uid, label: items[event.value.to_u64()].label_or("object $uid") }) }
+    } else if room_activity(action) is .Some(activity) { host.note_in_room(.Doing { activity: activity.clone() }) }
+    host.sync_room()
+}
+
+/// room_activity says in a few words what a person does with a shared edit, or returns nothing for one without a name.
+priv fn room_activity(action: str) -> Option<str> {
+    // The first match counts.
+    if action.starts_with("scene_sandbox_rig") { return .Some("Posing a character") }
+    if is_weather_action(action) { return .Some("Tweaking weather") }
+    if action.starts_with("set_fog_") || action.starts_with("set_sky") || action == "reset_atmosphere" { return .Some("Tweaking sky & fog") }
+    if action.contains("post_fx") { return .Some("Grading the look") }
+    if action.starts_with("set_fx_") || action == "reset_fx_filter" { return .Some("Filtering effects") }
+    if action.starts_with("scene_anim_") { return .Some("Animating") }
+    if action.starts_with("scene_sandbox_set_") || action.starts_with("scene_sandbox_place_light") { return .Some("Lighting") }
+    .None
+}

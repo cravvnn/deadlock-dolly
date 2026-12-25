@@ -1,0 +1,146 @@
+namespace dolly_anim.ragdoll
+
+/// FAR is the distance at which a step without an edge ends.
+priv const FAR: f64 = 100000.0
+/// DEPTH is how far a step reaches below the floor.
+priv const DEPTH: f64 = 1000.0
+
+/// StepBox is a solid block with a level top.
+@derive(Copy, Eq)
+pub struct StepBox {
+    /// min_x is the smallest X.
+    pub min_x: f64,
+    /// max_x is the largest X.
+    pub max_x: f64,
+    /// min_y is the smallest Y.
+    pub min_y: f64 = -100000.0,
+    /// max_y is the largest Y.
+    pub max_y: f64 = 100000.0,
+    /// top_z is the height of the top.
+    pub top_z: f64,
+    /// min_z is the height of the underside.
+    pub min_z: f64 = -10000.0,
+}
+
+/// UpperSide says on which side of a ledge the ground is higher.
+@derive(Copy, Eq)
+pub enum UpperSide {
+    /// BelowX has the higher ground where X is smaller than at the edge.
+    BelowX,
+    /// AboveX has the higher ground where X is larger than at the edge.
+    AboveX,
+}
+
+/// Flight describes a straight staircase along X.
+@derive(Copy, Eq)
+pub struct Flight {
+    /// start_x is where the first step begins.
+    pub start_x: f64 = 0.0,
+    /// run is the depth of a step, at least one unit.
+    pub run: f64 = 16.0,
+    /// rise is the height of a step, at least half a unit.
+    pub rise: f64 = 10.0,
+    /// count is the number of steps, at least one.
+    pub count: u64 = 4,
+    /// base_z is the height of the floor below.
+    pub base_z: f64 = 0.0,
+    /// descends is whether the steps go down as X grows. The ground before the first step is then level with the top.
+    pub descends: bool = true,
+}
+
+/// Stairs is a set of solid steps above a level floor.
+@derive(Eq)
+pub struct Stairs {
+    /// steps holds the blocks. A ball is pushed out of each one in turn.
+    pub steps: Vec<StepBox>,
+    /// floor_z is the height of the floor.
+    pub floor_z: f64 = 0.0,
+}
+
+/// ledge creates two levels that meet at an edge.
+pub fn Stairs.ledge(edge_x: f64, upper_z: f64, lower_z: f64, side: UpperSide) -> Stairs {
+    let edge = finite_or(edge_x, 0.0)
+    let floor = finite_or(lower_z, 0.0)
+    let (min_x, max_x) = if side == .AboveX { (edge, FAR) } else { (-FAR, edge) }
+    Stairs { steps: [StepBox { min_x, max_x, top_z: finite_or(upper_z, 24.0), min_z: floor - DEPTH }], floor_z: floor }
+}
+
+/// flight creates a staircase.
+pub fn Stairs.flight(flight: Flight) -> Stairs {
+    // Bring the settings into range.
+    let start = finite_or(flight.start_x, 0.0)
+    let run = std.num.max(1.0f64, finite_or(flight.run, 16.0))
+    let rise = std.num.max(0.5f64, finite_or(flight.rise, 10.0))
+    let count = std.num.max(1u64, flight.count)
+    let base = finite_or(flight.base_z, 0.0)
+
+    // A staircase that goes down starts with a landing and ends on the floor.
+    let steps: Vec<StepBox> = []
+    if flight.descends { steps.push(StepBox { min_x: -FAR, max_x: start, top_z: base + count.to_f64() * rise, min_z: base - DEPTH }) }
+    for at in 0..count {
+        let min_x = start + at.to_f64() * run
+        let level = if flight.descends { count - 1 - at } else { at + 1 }
+        let max_x = if flight.descends || at + 1 < count { min_x + run } else { FAR }
+        if level > 0 { steps.push(StepBox { min_x, max_x, top_z: base + level.to_f64() * rise, min_z: base - DEPTH }) }
+    }
+    Stairs { steps: move steps, floor_z: base }
+}
+
+impl Surface for Stairs {
+    /// contact pushes the ball out of each step and then lifts it onto the floor.
+    fn contact(surface: Stairs, center: dolly_anim.cinema.Vec3, radius: f64) -> Contact {
+        let out = Contact { position: center, touches: false }
+        for step in surface.steps {
+            if push_out(step, out.position, radius) is .Some(contact) { out = contact }
+        }
+        let contact = (Floor { z: surface.floor_z }).contact(out.position, radius)
+        if contact.touches { contact } else { out }
+    }
+}
+
+/// push_out returns where a ball comes to lie beside or on a block, or none when the two do not overlap.
+priv fn push_out(step: StepBox, center: dolly_anim.cinema.Vec3, radius: f64) -> Option<Contact> {
+    // Find the point of the block closest to the center.
+    let nearest = dolly_anim.cinema.Vec3 {
+        x: bounded(center.x, step.min_x, step.max_x),
+        y: bounded(center.y, step.min_y, step.max_y),
+        z: bounded(center.z, step.min_z, step.top_z),
+    }
+    let away = center.minus(nearest)
+    let squared = away.dot(away)
+    if squared >= radius * radius { return .None }
+    if squared <= 1e-10 { return .Some(leave_block(step, center, radius)) }
+
+    // Push the ball straight away from that point.
+    let distance = std.f64.sqrt(squared)
+    let normal = away.scaled(1.0 / distance)
+    .Some(Contact { position: center.plus(normal.scaled(radius - distance)), touches: true, normal })
+}
+
+/// leave_block moves a ball whose center is inside a block out through the nearest face. The underside is never used.
+priv fn leave_block(step: StepBox, center: dolly_anim.cinema.Vec3, radius: f64) -> Contact {
+    // Measure the way out through each face.
+    let top = step.top_z - center.z + radius
+    let (west, east) = (center.x - step.min_x + radius, step.max_x - center.x + radius)
+    let (south, north) = (center.y - step.min_y + radius, step.max_y - center.y + radius)
+    let best = std.num.min(top, std.num.min(std.num.min(west, east), std.num.min(south, north)))
+
+    // Leave through the shortest one, trying the top first.
+    let (at, normal) = (center, UP)
+    if best == top {
+        at.z = step.top_z + radius
+    } else if best == east {
+        at.x = step.max_x + radius
+        normal = dolly_anim.cinema.Vec3 { x: 1.0 }
+    } else if best == west {
+        at.x = step.min_x - radius
+        normal = dolly_anim.cinema.Vec3 { x: -1.0 }
+    } else if best == north {
+        at.y = step.max_y + radius
+        normal = dolly_anim.cinema.Vec3 { y: 1.0 }
+    } else {
+        at.y = step.min_y - radius
+        normal = dolly_anim.cinema.Vec3 { y: -1.0 }
+    }
+    Contact { position: at, touches: true, normal }
+}

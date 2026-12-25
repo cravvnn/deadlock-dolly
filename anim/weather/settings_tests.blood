@@ -1,0 +1,155 @@
+namespace dolly_anim.weather
+
+/// REFUSALS pairs members added to a good saved form with the reference's error text. The last of two equal members counts.
+priv const REFUSALS: [(str, str); 31] = [
+    ("\"zz\": 1, \"aa\": 2", "Unknown weather field: aa"),
+    ("\"gusts\": true", "Weather gusts must be a number"),
+    ("\"wind_direction\": 361", "Weather wind direction must be between 0 and 360"),
+    ("\"preset\": \"hail\"", "Choose a weather preset from the library"),
+    ("\"preset\": 1", "Choose a weather preset from the library"),
+    ("\"hero_wakes\": 1", "Weather hero wakes must be true or false"),
+    ("\"include_in_effects\": \"y\"", "Weather include in effects must be true or false"),
+    ("\"lens_rain\": 1", "Weather lens rain must be true or false"),
+    ("\"hero_tracks\": null", "Weather hero tracks must be true or false"),
+    ("\"quality\": \"ultra\"", "Weather quality must be standard or high"),
+    ("\"lens_amount\": 2", "Weather lens amount must be between 0 and 1"),
+    ("\"lens_size\": true", "Weather lens size must be a number"),
+    ("\"wet_ground\": 1.01", "Weather wet ground must be between 0 and 1"),
+    ("\"fog_color\": [1, 2]", "Fog colour must be three numbers"),
+    ("\"fog_color\": [0, 0, 1.5]", "Weather fog colour must be between 0 and 1"),
+    ("\"fog_alpha\": \"x\"", "Weather fog alpha must be a number"),
+    ("\"fog_alpha\": 2", "Weather fog opacity must be between 0 and 1"),
+    ("\"fog_start\": 4000, \"fog_end\": 4000", "Fog end must be farther than fog start"),
+    ("\"fog_end\": 50", "Weather fog end must be between 100 and 40000"),
+    ("\"sky\": 3", "Weather sky must be text"),
+    ("\"sky\": \"nowhere\"", "Choose a sky from the list"),
+    ("\"sky_path\": 3", "Weather sky path must be text"),
+    ("\"sky_path\": \"relative.png\"", "The sky image path must be a full path"),
+    ("\"sky_yaw\": 400", "Weather sky yaw must be between 0 and 360"),
+    ("\"sky_exposure\": 0", "Weather sky exposure must be between 0.1 and 4"),
+    ("\"fog_clear_indoors\": 1", "Clear indoors fog must be true or false"),
+    ("\"sky_tint\": [1]", "Sky tint must be three numbers"),
+    ("\"sky_tint\": [1, 1, 2]", "Weather sky tint must be between 0 and 1"),
+    ("\"build_up\": 601", "Weather build-up must be between 0 and 600"),
+    ("\"height_ceiling\": 10", "Weather height ceiling must be between 32 and 800"),
+    ("\"intensity\": 0", "Weather intensity must be between 0.1 and 3"),
+]
+
+/// stormy_json returns the reference's saved form of `stormy`.
+priv fn stormy_json() -> str {
+    std.text.join([
+        "{\"preset\":\"rain_storm\",\"intensity\":2.0,\"wind_direction\":45.0,\"wind_speed\":260.0,\"gusts\":1.1,\"coating\":0.6,\"height_ceiling\":140.0,",
+        "\"build_up\":30.0,\"flake_size\":1.5,\"density\":2.2,\"hero_wakes\":false,\"include_in_effects\":true,\"lens_rain\":true,\"hero_tracks\":true,",
+        "\"quality\":\"high\",\"lens_amount\":0.5,\"lens_size\":1.7,\"lens_slide\":1.0,\"lens_trails\":0.35,\"lens_refraction\":0.75,\"lens_softness\":0.5,",
+        "\"lens_motion_reaction\":0.4,\"wet_ground\":0.7,\"fog_color\":[0.2,0.4,0.6],\"fog_alpha\":0.5,\"fog_start\":300.0,\"fog_end\":5000.0,",
+        "\"fog_clear_indoors\":true,\"sky\":\"stock_midtown_dusk\",\"sky_yaw\":90.0,\"sky_exposure\":1.5,\"sky_tint\":[1.0,0.9,0.8]}",
+    ], "")
+}
+
+/// off_json returns the reference's saved form of an untouched shot.
+priv fn off_json() -> str {
+    std.text.join([
+        "{\"preset\":\"off\",\"intensity\":1.0,\"wind_direction\":30.0,\"wind_speed\":180.0,\"gusts\":1.0,\"coating\":0.0,\"height_ceiling\":180.0,",
+        "\"build_up\":0.0,\"flake_size\":1.0,\"density\":1.0,\"hero_wakes\":true,\"include_in_effects\":true,\"lens_rain\":false,\"hero_tracks\":true,",
+        "\"quality\":\"standard\",\"lens_amount\":0.35,\"lens_size\":1.0,\"lens_slide\":1.0,\"lens_trails\":0.35,\"lens_refraction\":0.75,\"lens_softness\":0.5}",
+    ], "")
+}
+
+/// stormy is a shot that changes most settings.
+priv fn stormy() -> WeatherSettings {
+    WeatherSettings {
+        preset: .RainStorm, intensity: 2.0, wind_direction: 45.0, wind_speed: 260.0, gusts: 1.1, coating: 0.6, height_ceiling: 140.0,
+        build_up: 30.0, flake_size: 1.5, density: 2.2, hero_wakes: false, quality: .High, lens_rain: true, lens_amount: 0.5, lens_size: 1.7,
+        lens_motion_reaction: 0.4, wet_ground: 0.7, fog_color: Color { r: 0.2, g: 0.4, b: 0.6 }, fog_alpha: 0.5, fog_start: 300.0, fog_end: 5000.0,
+        fog_clear_indoors: true, sky: .MidtownDusk, sky_yaw: 90.0, sky_exposure: 1.5, sky_tint: Color { r: 1.0, g: 0.9, b: 0.8 },
+    }
+}
+
+/// refusal returns why saved settings are refused, or nothing when they are accepted.
+priv fn refusal(text: str) -> str fails { std.json.Bad } {
+    let value = std.json.Value.parse(text)?
+    if (try WeatherSettings.from_json(value)) is .Err(e) { e.message.clone() } else { "" }
+}
+
+test "weather settings save and load as the reference does" {
+    std.r#test.assert_eq("stormy", stormy().to_json()?.encode(), stormy_json())
+    std.r#test.assert_eq("off", (WeatherSettings {}).to_json()?.encode(), off_json())
+    assert WeatherSettings.from_json(std.json.Value.parse(stormy_json())?)? == stormy()
+    assert WeatherSettings.from_json(std.json.Value.parse(off_json())?)? == (WeatherSettings {})
+}
+
+test "every weather preset round trips and keeps its wire order" {
+    for at in 0..PRESETS.len() {
+        let preset = PRESETS[at].preset
+        assert preset.index().to_u64() == at
+        let settings = WeatherSettings.from_preset(preset)
+        assert settings.wind_speed == PRESETS[at].wind_speed
+        assert WeatherSettings.from_json(settings.to_json()?)? == settings
+    }
+}
+
+test "weather settings refuse bad saved forms with the reference's text" {
+    let good = WeatherSettings.from_preset(.RainStorm).to_json()?.encode()
+    for case in REFUSALS {
+        let text = "${good[0..good.len() - 1]},${case.0}}"
+        std.r#test.assert_eq(case.0, refusal(text)?, case.1)
+    }
+    std.r#test.assert_eq("list", refusal("[]")?, "Weather must be an object")
+    std.r#test.assert_eq("missing", refusal(good.replace("\"coating\":0.6,", ""))?, "Weather is missing required field: coating")
+}
+
+test "weather saved before later members existed takes their defaults" {
+    let old = std.json.object()
+    let .Object { keys, values } = WeatherSettings.from_preset(.Blizzard).to_json()? else { fail std.NotFound {} }
+    for at in 0..REQUIRED.len() { old.push(keys[at], values[at]) }
+    assert WeatherSettings.from_json(std.json.ObjectBuilder.finish(move old))? == WeatherSettings.from_preset(.Blizzard)
+}
+
+test "a new weather preset keeps the user's other choices" {
+    let base = WeatherSettings { intensity: 1.8, wind_direction: 123.0, include_in_effects: false, lens_rain: true, lens_softness: 0.9, wet_ground: 0.7 }
+    let got = base.with_preset(.Blizzard)
+    assert got.intensity == 1.8 && got.wind_direction == 123.0 && !got.include_in_effects
+    assert got.lens_rain && got.lens_softness == 0.9 && got.wet_ground == 0.7
+    assert got.wind_speed == 420.0 && got.gusts == 1.4 && got.coating == 0.7 && got.height_ceiling == 320.0
+}
+
+test "fog and sky resets touch only their own settings" {
+    let fogless = stormy().with_fog_reset()
+    assert !fogless.fog_on() && !fogless.fog_clear_indoors
+    assert fogless.sky == .MidtownDusk && fogless.sky_yaw == 90.0
+    let skyless = stormy().with_sky_reset()
+    assert !skyless.sky_on() && skyless.sky_yaw == 0.0 && skyless.sky_exposure == 1.0
+    assert skyless.fog_alpha == 0.5
+    assert !skyless.with_fog_reset().atmosphere_used()
+}
+
+test "weather reports which parts a shot uses" {
+    let off = WeatherSettings {}
+    assert !off.is_enabled() && !off.lens_used() && !off.atmosphere_used() && !off.surface_extras() && !off.tracks_shown()
+    assert WeatherSettings { lens_slide: 0.25 }.lens_used()
+    assert WeatherSettings { lens_motion_reaction: 0.6 }.lens_used()
+    assert WeatherSettings { fog_start: 100.0 }.atmosphere_used()
+    assert !WeatherSettings { sky: .Custom }.sky_on()
+    assert WeatherSettings { sky: .Custom, sky_path: "C:\\a.png" }.sky_on()
+}
+
+test "hero tracks need a coating that takes them or wet ground" {
+    let snow = WeatherSettings.from_preset(.Blizzard)
+    assert snow.tracks_shown()
+    assert !WeatherSettings { hero_tracks: false, ..snow.clone() }.tracks_shown()
+    assert !WeatherSettings { coating: 0.0, ..snow.clone() }.tracks_shown()
+    assert !WeatherSettings.from_preset(.RainStorm).tracks_shown()
+    assert WeatherSettings { wet_ground: 0.65 }.tracks_shown()
+}
+
+test "retired particles map to weather" {
+    let pairs: [(str, WeatherPreset); 5] = [
+        ("snow_flakes", .LightSnow), ("snow_long_fall", .LightSnow), ("snow_machine", .LightSnow), ("snow_heavy", .Blizzard), ("rain", .RainStorm),
+    ]
+    for pair in pairs {
+        assert legacy_particle_weather(pair.0, 1.5) is .Some(got) && got.preset == pair.1 && got.intensity == 1.5
+    }
+    assert legacy_particle_weather("rain", 0.01) is .Some(got) && got.intensity == 0.1
+    assert legacy_particle_weather("rain", 9.0) is .Some(got) && got.intensity == 3.0
+    assert legacy_particle_weather("confetti", 1.0) is .None
+}

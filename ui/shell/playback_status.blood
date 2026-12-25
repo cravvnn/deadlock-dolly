@@ -1,0 +1,41 @@
+namespace dolly_ui.shell
+
+/// PlaybackStatus is what the app does while the card is open.
+@derive(Copy, Eq)
+pub struct PlaybackStatus {
+    /// is_busy says whether an operation runs.
+    pub is_busy: bool = false,
+    /// is_playing says whether the shot plays.
+    pub is_playing: bool = false,
+    /// is_connected says whether the app can talk to the game.
+    pub is_connected: bool = false,
+    /// is_replay_live says whether the fast replay engine runs.
+    pub is_replay_live: bool = false,
+    /// is_native says whether the native driver moves the camera. It needs no smoothing.
+    pub is_native: bool = false,
+    /// is_on_stage says whether the game shows the stage map, which has no replay.
+    pub is_on_stage: bool = false,
+}
+
+/// PlaybackControls says which controls are on.
+@derive(Copy, Eq)
+pub struct PlaybackControls {
+    /// can_set_speed turns on the speed and the update rate.
+    pub can_set_speed: bool,
+    /// can_smooth turns on the smoothing dropdown.
+    pub can_smooth: bool,
+    /// shows_smoothing shows the smoothing row.
+    pub shows_smoothing: bool,
+    /// can_seek turns on the seek button.
+    pub can_seek: bool,
+}
+
+/// controls returns which controls are on.
+pub fn PlaybackStatus.controls(status: PlaybackStatus) -> PlaybackControls {
+    PlaybackControls {
+        can_set_speed: !status.is_busy && !status.is_playing,
+        can_smooth: !status.is_native && !status.is_playing,
+        shows_smoothing: !status.is_native,
+        can_seek: !status.is_on_stage,
+    }
+}

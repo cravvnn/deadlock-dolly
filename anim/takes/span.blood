@@ -1,0 +1,130 @@
+namespace dolly_anim.takes
+
+/// GaitSettings says how the gaits of a take become clips.
+@derive(Eq)
+pub struct GaitSettings {
+    /// limits holds the speeds that tell the gaits apart.
+    pub limits: GaitLimits = GaitLimits {},
+    /// shortest is the length in seconds below which a gait counts as a flicker. The gait beside it takes its place.
+    pub shortest: f64 = 0.18,
+    /// hero is the name of the hero, or empty to take it from the samples.
+    pub hero: str = "",
+    /// clips holds the paths of the clips in the game's files, or nothing when they are not at hand.
+    pub clips: Vec<str> = [],
+}
+
+/// GaitSpan is a time in which a hero moves in one way, with the clip that shows it.
+@derive(Eq)
+pub struct GaitSpan {
+    /// gait is how the hero moves.
+    pub gait: Gait,
+    /// start is when it begins, in seconds.
+    pub start: f64,
+    /// end is when it ends, in seconds.
+    pub end: f64,
+    /// clip is the path of the clip.
+    pub clip: str,
+    /// speed is the average speed of the hero in units per second.
+    pub speed: f64,
+}
+
+/// Run is a time in which neither the gait nor the clip that the game played changes.
+@derive(Eq)
+priv struct Run {
+    /// gait is how the hero moves.
+    gait: Gait,
+    /// clip is the clip that the game played, or empty.
+    clip: str,
+    /// start is when the run begins, in seconds.
+    start: f64,
+    /// end is when it ends, in seconds.
+    end: f64,
+    /// speed is the average speed.
+    speed: f64,
+}
+
+/// length returns how long the span lasts, in seconds.
+pub fn GaitSpan.length(span: GaitSpan) -> f64 { std.num.max(0.0f64, span.end - span.start) }
+
+/// gait_spans returns the gaits of a take in order with a clip for each. Flickers are gone. A take that is shorter than any strip has none.
+pub fn gait_spans(samples: [HeroSample], settings: GaitSettings) -> Vec<GaitSpan> fails { dolly_anim.rig.RigError } {
+    // Find the hero.
+    let ordered = in_order(samples)
+    let shortest = dolly_anim.timeline.STRIP_DURATION.low
+    if ordered.len() < 2 || ordered[ordered.len() - 1].time - ordered[0].time < shortest { return [] }
+    let hero = settings.hero.clone()
+    for sample in ordered {
+        if hero.is_empty() { hero = sample.hero.clone() }
+    }
+
+    // Choose a clip for each run.
+    let out: Vec<GaitSpan> = []
+    for run in settled(runs_of(ordered, settings.limits), at_least(settings.shortest, shortest)) {
+        if run.end - run.start < shortest { continue }
+        let clip = valid_clip(run.clip) ?? find_clip(hero, run.gait, settings.clips)?
+        out.push(GaitSpan { gait: run.gait, start: run.start, end: run.end, clip, speed: run.speed })
+    }
+    out
+}
+
+/// runs_of returns the runs of samples in order of time. A sample lasts until the next one.
+priv fn runs_of(samples: [HeroSample], limits: GaitLimits) -> Vec<Run> {
+    let out: Vec<Run> = []
+    for at in 1..samples.len() {
+        let sample = samples[at - 1].clone()
+        push_run(mut out, Run { gait: sample.gait(limits), clip: sample.clip, start: sample.time, end: samples[at].time, speed: sample.speed })
+    }
+    out
+}
+
+/// push_run appends a run, or makes the last one longer when nothing changes between them.
+priv fn push_run(mut runs: Vec<Run>, run: Run) {
+    if !runs.is_empty() && runs[runs.len() - 1].is_like(run) { runs[runs.len() - 1] = joined(runs[runs.len() - 1], run) } else { runs.push(run.clone()) }
+}
+
+/// is_like reports whether two runs have the same gait and clip.
+priv fn Run.is_like(a: Run, b: Run) -> bool { a.gait == b.gait && a.clip == b.clip }
+
+/// joined returns one run from two that follow each other.
+priv fn joined(first: Run, next: Run) -> Run {
+    let (a, b) = (first.end - first.start, next.end - next.start)
+    Run { end: next.end, speed: (first.speed * a + next.speed * b) / (a + b), ..first.clone() }
+}
+
+/// settled returns the runs without those shorter than a length. The shortest one goes first, and the longer of its neighbors takes its place.
+priv fn settled(move runs: Vec<Run>, shortest: f64) -> Vec<Run> {
+    while runs.len() > 1 {
+        // Find the shortest run.
+        let (length, found) = (shortest, Option<u64>.None)
+        for at in 0..runs.len() {
+            if runs[at].end - runs[at].start < length {
+                length = runs[at].end - runs[at].start
+                found = .Some(at)
+            }
+        }
+        let .Some(at) = found else { break }
+
+        // Give its time to a neighbor.
+        if goes_left(runs, at) { runs[at - 1].end = runs[at].end } else { runs[at + 1].start = runs[at].start }
+        let _ = drop_run(mut runs, at)
+
+        // Join its neighbors when they are alike now.
+        if at > 0 && at < runs.len() && runs[at - 1].is_like(runs[at]) {
+            runs[at - 1] = joined(runs[at - 1], runs[at])
+            let _ = drop_run(mut runs, at)
+        }
+    }
+    runs
+}
+
+/// drop_run removes the run at a position and returns it, or none when there is no such run.
+priv fn drop_run(mut runs: Vec<Run>, at: u64) -> Option<Run> {
+    try { Option.Some(runs.remove(at)?) } catch { std.NotFound { .. } => .None }
+}
+
+/// goes_left reports whether the time of a run goes to the one before it, given at least two runs.
+priv fn goes_left(runs: [Run], at: u64) -> bool {
+    if at == 0 { return false }
+    if at == runs.len() - 1 || runs[at - 1].is_like(runs[at + 1]) { return true }
+    runs[at - 1].end - runs[at - 1].start >= runs[at + 1].end - runs[at + 1].start
+}

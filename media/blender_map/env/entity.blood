@@ -1,0 +1,122 @@
+namespace dolly_media.blender_map.env
+
+/// Entity is a thing in the map's list of entities.
+pub struct Entity {
+    /// fields maps names in lower case to values without their outer quotes.
+    fields: Map<str, str>,
+}
+
+/// skip_digits returns where the digits that start at a place end.
+priv fn skip_digits(text: str, from: u64) -> u64 { std.text.skip_bytes(text, from, { b => std.text.is_ascii_digit(b) }) }
+
+/// number_end returns where the number that starts at a place ends, or none if there is no number.
+priv fn number_end(text: str, start: u64) -> Option<u64> {
+    // The sign and the whole part.
+    let first = start + if start < text.len() && (text.byte(start) == '-' || text.byte(start) == '+') { 1u64 } else { 0 }
+    let end = skip_digits(text, first)
+    if end == first { return .None }
+
+    // The fraction needs a digit.
+    if end < text.len() && text.byte(end) == '.' {
+        let stop = skip_digits(text, end + 1)
+        if stop > end + 1 { end = stop }
+    }
+
+    // The exponent needs one as well.
+    if end < text.len() && (text.byte(end) == 'e' || text.byte(end) == 'E') {
+        let digits = end + 1
+        if digits < text.len() && (text.byte(digits) == '-' || text.byte(digits) == '+') { digits += 1 }
+        let stop = skip_digits(text, digits)
+        if stop > digits { end = stop }
+    }
+    .Some(end)
+}
+
+/// parse_vector returns the first three numbers in a text.
+priv fn parse_vector(text: str, fallback: [f64; 3]) -> [f64; 3] {
+    // Skip everything between the numbers.
+    let found: [f64; 3] = [0.0, 0.0, 0.0]
+    let count: u64 = 0
+    let at: u64 = 0
+    while at < text.len() && count < 3 {
+        let .Some(end) = number_end(text, at) else {
+            at += 1
+            continue
+        }
+        found[count] = parse_number(text[at..end], std.f64.INFINITY)
+        count += 1
+        at = end
+    }
+
+    // A number that is too large spoils all three.
+    let is_whole = count == 3 && std.f64.is_finite(found[0]) && std.f64.is_finite(found[1]) && std.f64.is_finite(found[2])
+    if is_whole { found } else { fallback }
+}
+
+/// parse_number returns a finite number.
+priv fn parse_number(text: str, fallback: f64) -> f64 {
+    let plain = std.text.trim(std.text.trim_matches(std.text.trim(text), "\""))
+    let number = std.num.parse_f64(if plain.starts_with("+") { plain[1..].clone() } else { plain }) ?? fallback
+    if std.f64.is_finite(number) { number } else { fallback }
+}
+
+/// is_heading says whether a line such as "====12====" starts an entity.
+priv fn is_heading(line: str) -> bool {
+    let plain = std.text.trim_end(line)
+    if !plain.starts_with("====") { return false }
+    let end = skip_digits(plain, 4)
+    end > 4 && plain[end..] == "===="
+}
+
+/// read_entities returns the entities in a list.
+priv fn read_entities(text: str) -> Vec<Entity> {
+    // An entity ends where the next one starts.
+    let entities: Vec<Entity> = []
+    let fields: Map<str, str> = Map.new()
+    for line in std.text.split(text.replace("\r", "\n"), "\n") {
+        if is_heading(line) {
+            if fields.len() > 0 { entities.push(Entity { fields: std.mem.replace(mut fields, Map.new()) }) }
+            continue
+        }
+
+        // The first space ends the name.
+        let plain = std.text.trim(line)
+        let end = std.text.skip_bytes(plain, 0, { b => b != ' ' && b != '\t' })
+        let value = std.text.trim(plain[end..])
+        if !value.is_empty() { fields.insert(std.text.lower(plain[..end]), std.text.trim_matches(value, "\"")) }
+    }
+    if fields.len() > 0 { entities.push(Entity { fields: move fields }) }
+    entities
+}
+
+/// text returns a field, or empty text.
+pub fn Entity.text(entity: Entity, name: str) -> str { entity.fields.lookup(name) ?? "" }
+
+/// first_text returns the first of several fields that the entity has, or empty text.
+pub fn Entity.first_text(entity: Entity, names: [str]) -> str {
+    for name in names { if entity.fields.contains(name) { return entity.text(name) } }
+    ""
+}
+
+/// number returns a field that is a number.
+pub fn Entity.number(entity: Entity, name: str, fallback: f64) -> f64 { parse_number(entity.text(name), fallback) }
+
+/// positive returns a field that is a number, but at least zero.
+pub fn Entity.positive(entity: Entity, name: str, fallback: f64) -> f64 { std.num.max(0.0, entity.number(name, fallback)) }
+
+/// whole returns the first of several fields as a number without its fraction.
+pub fn Entity.whole(entity: Entity, names: [str], fallback: f64) -> i64 {
+    std.num.clamp(parse_number(entity.first_text(names), fallback), -9.0e15, 9.0e15).to_i64()
+}
+
+/// vector returns a field with three numbers.
+pub fn Entity.vector(entity: Entity, name: str, fallback: [f64; 3]) -> [f64; 3] { parse_vector(entity.text(name), fallback) }
+
+/// has_flag returns a field that is yes or no.
+pub fn Entity.has_flag(entity: Entity, name: str, fallback: bool) -> bool {
+    let value = std.text.lower(entity.text(name))
+    if fallback { value != "false" && value != "0" } else { value == "true" || value == "1" }
+}
+
+/// is_disabled says whether the map starts with the entity off.
+pub fn Entity.is_disabled(entity: Entity) -> bool { !entity.has_flag("enabled", true) || entity.has_flag("startdisabled", false) }

@@ -1,0 +1,159 @@
+namespace dolly_core.cli_render
+
+/// MemoryFiles is a folder "/w" in memory, which is also the current folder. The user's folder is "/w/home".
+priv struct MemoryFiles {
+    /// contents holds the files.
+    contents: Map<str, str>,
+    /// shots holds the names of the files that are shots.
+    shots: Map<str, str>,
+    /// opened is the number of times that Dolly opened a shot.
+    opened: u64 = 0,
+    /// stop_after is the number of shots after which the user stops, or none.
+    stop_after: Option<u64> = .None,
+}
+
+/// python_files returns the files that the Python version had.
+priv fn python_files() -> MemoryFiles fails { std.json.Bad, std.NotFound } {
+    // Text stands for itself, and other values for their JSON.
+    let files = MemoryFiles { contents: Map.new(), shots: Map.new() }
+    let queues = std.json.Value.parse(QUEUE_FILES)?
+    for i in 0..queues.len() {
+        let row = queues.at(i)?
+        let content = row.at(1)?
+        files.contents.insert("/w/${row.at(0)?.as_str() ?? ""}", content.as_str() ?? content.encode())
+    }
+    let shots = std.json.Value.parse(SHOT_FILES)?
+    for i in 0..shots.len() { files.shots.insert("/w/${shots.at(i)?.at(0)?.as_str() ?? ""}", shots.at(i)?.at(1)?.as_str() ?? "") }
+    files
+}
+
+impl RenderFiles for MemoryFiles {
+    /// whole_path joins the folder and the path.
+    fn whole_path(mut _files: Self, folder: str, path: str) -> str {
+        if path.starts_with("~/") { return std.path.normalize("/w/home/${path[2..]}") }
+        std.path.normalize(if path.starts_with("/") { path.clone() } else { "${if folder.is_empty() { "/w" } else { folder }}/$path" })
+    }
+
+    /// path_kind looks for the file.
+    fn path_kind(mut files: Self, path: str) -> PathKind {
+        if files.contents.contains(path) || files.shots.contains(path) { return .File }
+        if (["/", "/w", "/w/out", "/w/q", "/w/home"].any({ folder => folder == path })) { .Folder } else { .Missing }
+    }
+
+    /// read_start returns the content. A shot is an empty object.
+    fn read_start(mut files: Self, path: str, limit: u64) -> Vec<u8> fails { FileFault } {
+        let content = files.contents.lookup(path) ?? "{}"
+        if content == "locked" { fail FileFault { detail: "no permission" } }
+        std.bytes.of_str(content)[..std.num.min(limit, content.len())].to_vec()
+    }
+
+    /// shot_name returns the name of a shot. Other files are not shots.
+    fn shot_name(mut files: Self, path: str) -> str fails { FileFault } {
+        files.opened += 1
+        files.shots.lookup(path) ?? { fail FileFault { detail: "This is not a Deadlock Dolly project" } }
+    }
+
+    /// is_stopped counts the shots.
+    fn is_stopped(mut files: Self) -> bool { if files.stop_after is .Some(limit) { files.opened >= limit } else { false } }
+}
+
+/// MemoryOutput keeps the lines.
+priv struct MemoryOutput {
+    /// lines are the lines so far.
+    lines: Vec<str> = [],
+    /// clock is the time in seconds.
+    clock: f64 = 100.0,
+    /// step is how far the clock moves each time somebody looks at it.
+    step: f64 = 0.0,
+    /// lost_after is the number of lines after which nobody reads any more, or none.
+    lost_after: Option<u64> = .None,
+}
+
+impl RenderOutput for MemoryOutput {
+    /// write_line keeps a line.
+    fn write_line(mut out: Self, line: str) fails { OutputLost } {
+        if out.lost_after is .Some(limit) { if out.lines.len() >= limit { fail OutputLost {} } }
+        out.lines.push(line.clone())
+    }
+
+    /// now_utc returns the same time always.
+    fn now_utc(mut _out: Self) -> str { "2026-12-23T08:30:00Z" }
+
+    /// clock_seconds moves the clock.
+    fn clock_seconds(mut out: Self) -> f64 {
+        out.clock += out.step
+        out.clock
+    }
+}
+
+/// ScriptedRunner does what its script says.
+priv struct ScriptedRunner {
+    /// script is "done", "fail", "stop" or "report", as in the Python script that made the events.
+    script: str,
+    /// seen are the items that started.
+    seen: Vec<str> = [],
+    /// has_told says whether the item has sent its message.
+    has_told: bool = false,
+    /// stopped is the number of items that Dolly gave up.
+    stopped: u64 = 0,
+}
+
+impl ItemRunner for ScriptedRunner {
+    /// start_item remembers the item.
+    fn start_item(mut runner: Self, item: QueueItem) {
+        runner.seen.push(item.item_id.clone())
+        runner.has_told = false
+    }
+
+    /// next_step follows the script. Only the first item fails, and only the second one stops.
+    fn next_step(mut runner: Self) -> RunStep {
+        // Two of the scripts send a message first. The runner's own members win.
+        let is_first = runner.seen.len() == 1
+        if !runner.has_told && (runner.script == "fail" || runner.script == "report") {
+            runner.has_told = true
+            let fields = std.json.object()
+            if runner.script == "fail" { fields.push("progress", std.json.Value.from_f64(0.25)) } else {
+                fields.push("event", text("note"))
+                fields.push("index", count(9))
+                fields.push("text", text("é"))
+            }
+            return .Progress { fields: fields.finish() }
+        }
+
+        // End the item.
+        if runner.script == "fail" && is_first { return .Failed { message: "encoder unavailable" } }
+        if runner.script == "stop" && !is_first { return .Stopped }
+        if runner.script != "report" { return .Done }
+        let message = if is_first { "" } else { "fine" }
+        let item_id = runner.seen[runner.seen.len() - 1].clone()
+        .Reported { result: ItemResult { item_id, ok: !is_first, output_path: "/x.mp4", status: "custom", message, duration_s: 2.5 } }
+    }
+
+    /// stop_item counts.
+    fn stop_item(mut runner: Self) { runner.stopped += 1 }
+}
+
+/// is_same says whether two JSON values are equal. The order of members does not matter, and 1 is equal to 1.0.
+priv fn is_same(a: std.json.Value, b: std.json.Value) -> bool {
+    // Numbers compare by value.
+    if a.is_number() && b.is_number() { return a.as_f64() == b.as_f64() }
+    if a.is_array() && b.is_array() {
+        if a.len() != b.len() { return false }
+        for i in 0..a.len() {
+            let .Some(x) = a.at_view(i) else { return false }
+            let .Some(y) = b.at_view(i) else { return false }
+            if !is_same(x, y) { return false }
+        }
+        return true
+    }
+
+    // Objects compare by name.
+    let .Object { keys, .. } = a else { return a.encode() == b.encode() }
+    if !b.is_object() || a.len() != b.len() { return false }
+    for i in 0..keys.len() {
+        let .Some(x) = a.get_view(keys[i]) else { return false }
+        let .Some(y) = b.get_view(keys[i]) else { return false }
+        if !is_same(x, y) { return false }
+    }
+    true
+}

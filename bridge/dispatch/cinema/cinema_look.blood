@@ -1,0 +1,50 @@
+namespace dolly_bridge
+
+/// CAMERA_ANCHORS lists the parts of an object that the camera can look at, at the number that the game sends for them.
+pub const CAMERA_ANCHORS: [str; 4] = ["origin", "pelvis", "chest", "head"]
+/// SHAKE_KINDS lists the kinds of camera shake, at the number that the game sends for them.
+pub const SHAKE_KINDS: [str; 5] = ["off", "handheld", "breath", "walk", "impact"]
+/// MAX_SHAKE_KEYS is the largest number of keys for the camera shake.
+pub const MAX_SHAKE_KEYS: u64 = 16
+
+/// CameraShakeKey is how the camera shakes from a moment on.
+@derive(Copy, Eq)
+pub struct CameraShakeKey {
+    /// time is the moment in seconds.
+    pub time: f64,
+    /// intensity is how strong the shake is, from 0 to 3.
+    pub intensity: f64,
+    /// speed is how fast it is, from 0.25 to 4.
+    pub speed: f64,
+}
+
+/// CinemaLook is what the shot's camera looks at, what it keeps sharp and how it shakes.
+@derive(Eq)
+pub struct CinemaLook {
+    /// look_at_uid is the identity of the object to look at, or zero for none.
+    pub look_at_uid: u32 = 0,
+    /// look_at_anchor is a name from `CAMERA_ANCHORS`.
+    pub look_at_anchor: str = "head",
+    /// look_at_weight is how much the camera turns to it, from 0 to 1.
+    pub look_at_weight: f64 = 1.0,
+    /// look_at_offset moves the point to look at.
+    pub look_at_offset: [f64; 3] = [0.0, 0.0, 0.0],
+    /// focus_uid is the identity of the object to keep sharp, or zero for none.
+    pub focus_uid: u32 = 0,
+    /// focus_anchor is a name from `CAMERA_ANCHORS`.
+    pub focus_anchor: str = "head",
+    /// focus_offset moves the sharp distance.
+    pub focus_offset: f64 = 0.0,
+    /// focus_smoothing is how long the focus takes to follow, in seconds.
+    pub focus_smoothing: f64 = 0.0,
+    /// shake_kind is a name from `SHAKE_KINDS`.
+    pub shake_kind: str = "off",
+    /// shake_intensity is how strong the shake is, from 0 to 3.
+    pub shake_intensity: f64 = 1.0,
+    /// shake_speed is how fast it is, from 0.25 to 4.
+    pub shake_speed: f64 = 1.0,
+    /// shake_seed selects one of many movements of the same kind.
+    pub shake_seed: u32 = 1,
+    /// shake_keys lists the keys in the order of their times.
+    pub shake_keys: Vec<CameraShakeKey> = [],
+}

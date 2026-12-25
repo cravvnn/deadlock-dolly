@@ -1,0 +1,147 @@
+namespace dolly_bridge
+
+/// TEST_FILES lists the files of the smallest release.
+priv const TEST_FILES: [str; 4] = ["_internal/third_party/ffmpeg/bin/ffmpeg.exe", "_internal/native/bin/win64/DollyNative.dll", "Dolly.exe", "_internal/DollyApp.exe"]
+
+/// test_hashes returns a hash for each file of the smallest release and one more.
+priv fn test_hashes(extra: str) -> Map<str, str> {
+    let found: Map<str, str> = Map.new()
+    for name in TEST_FILES { found.insert(name.clone(), "a".repeat(64)) }
+    found.insert(extra.clone(), "b".repeat(64))
+    found
+}
+
+/// test_release_json describes a release with one package.
+priv fn test_release_json(tag: str, digest: str) -> Vec<u8> {
+    let name = "Deadlock_Dolly_${without_v(tag)}_Windows_x64.zip"
+    let url = "https://github.com/cravvnn/deadlock-dolly/releases/download/${tag}/${name}"
+    let asset = "{\"name\":\"${name}\",\"state\":\"uploaded\",\"size\":10,\"browser_download_url\":\"${url}\",\"digest\":\"${digest}\"}"
+    std.bytes.of_str("{\"tag_name\":\"${tag}\",\"draft\":false,\"prerelease\":false,\"assets\":[${asset}],\"body\":\"\"}")
+}
+
+test "versions compare by number and stage" {
+    let order = ["0.7.26-alpha", "0.7.26-beta", "0.7.26-beta.2", "0.7.26-beta.10", "0.7.26-rc1", "v0.7.26", "0.10.0"]
+    for index in 1..order.len() { assert parse_release_version(order[index - 1])? < parse_release_version(order[index])? }
+    for text in ["1.0", "1.0.0-gamma", "1.0.0-beta.", "vv1.0.0", "1.0.0 ", ""] { assert refusal(try parse_release_version(text)) == "Unsupported release version" }
+}
+
+test "an update path stays in the folder" {
+    for name in ["Dolly.exe", "_internal/a b/c.txt"] { assert is_release_file(name)? }
+    assert !is_release_file("settings.json")?
+    assert refusal(try is_release_file("")) == "Unsafe update path"
+    for name in ["/a", "a//b", "_internal/../x", "a\\b", "C:x", "_internal/con", "_internal/Nul.txt", "_internal/LPT9", "_internal/x.", "_internal/x "] {
+        assert refusal(try is_release_file(name)) == "Unsafe update path"
+    }
+    assert is_release_file("_internal/console")? && is_release_file("_internal/com0")?
+}
+
+test "a new list reads back the same" {
+    let manifest = new_update_manifest("1.0.1", test_hashes("_internal/é.txt"))?
+    assert manifest.schema == 2 && manifest.text().contains("\\u00e9")
+    assert parse_update_manifest(std.bytes.of_str(manifest.text()))? == manifest
+    assert !new_update_manifest("1.0.1", test_hashes("notes.txt"))?.files.contains("notes.txt")
+    assert refusal(try new_update_manifest("1.0.1", test_hashes("_internal/dollyapp.exe"))) == "Invalid update manifest file"
+}
+
+test "an incomplete or unknown list is refused" {
+    let found = test_hashes("LICENSE.txt")
+    let _ = found.shift_remove("Dolly.exe")
+    assert refusal(try new_update_manifest("1.0.1", found)) == "Update is missing required application files"
+    let text = new_update_manifest("1.0.1", test_hashes("LICENSE.txt"))?.text()
+    for schema in ["3", "2.0", "true", "\"2\""] {
+        let changed = text.replace("\"schema\": 2", "\"schema\": ${schema}")
+        assert refusal(try parse_update_manifest(std.bytes.of_str(changed))) == "Unsupported update manifest"
+    }
+    assert refusal(try parse_update_manifest(std.bytes.of_str("[".repeat(10000)))) == "Update manifest is not valid JSON"
+}
+
+test "unpacked files must match the list" {
+    let manifest = new_update_manifest("1.0.1", test_hashes("LICENSE.txt"))?
+    manifest.check_files("1.0.1", test_hashes("LICENSE.txt"))?
+    assert refusal(try manifest.check_files("1.0.2", test_hashes("LICENSE.txt"))) == "Release version disagrees with package"
+    assert refusal(try manifest.check_files("1.0.1", test_hashes("other"))) == "Update package file checksum mismatch: LICENSE.txt"
+}
+
+test "only a newer finished release with a hash is offered" {
+    let digest = "sha256:${"b".repeat(64)}"
+    let .Some(release) = select_release(test_release_json("v1.0.1", digest), "1.0.0")? else { assert false; return }
+    assert release.version == "1.0.1" && release.size == 10 && release.sha256 == "b".repeat(64)
+    assert select_release(test_release_json("v1.0.0", digest), "1.0.0")?.is_none()
+    assert select_release(test_release_json("v1.0.0-rc1", digest), "1.0.0")?.is_none()
+    assert refusal(try select_release(test_release_json("v1.0.1", ""), "1.0.0")).starts_with("Latest release is missing its GitHub SHA-256 digest")
+    let draft = std.text.from_utf8_lossy(test_release_json("v1.0.1", digest)).replace("\"draft\":false", "\"draft\":true")
+    assert select_release(std.bytes.of_str(draft), "1.0.0")?.is_none()
+    let moved = std.text.from_utf8_lossy(test_release_json("v1.0.1", digest)).replace("github.com/cravvnn", "github.com/other")
+    assert refusal(try select_release(std.bytes.of_str(moved), "1.0.0")) == "Invalid Windows release asset"
+}
+
+test "a download may only move to known servers" {
+    check_redirect("https://release-assets.githubusercontent.com/a?b=c")?
+    check_redirect("HTTPS://GitHub.com/a")?
+    for url in ["http://github.com/a", "https://github.com.evil.com/a", "https://github.com@evil.com/a", "https://github.com\\@evil.com/a", "file:///a", ""] {
+        assert refusal(try check_redirect(url)) == "Unexpected update download redirect"
+    }
+}
+
+test "release notes keep the wanted version's changes as plain text" {
+    // Entries can take several lines and other versions are left out.
+    let first = "- **Space *plays* tabs.**  \n  **Before:** It [paused](http://x) `once`.  \n  **After:** It snake_case_works.\n\n"
+    let second = "- **Legacy.** *Before:* Old. *After:* New.\n"
+    let body = "### Deadlock Dolly v0.9.9-beta\n\n${first}${second}#### Details\n- **Hidden.** **Before:** a **After:** b\n"
+    let notes = parse_release_notes(body, "v0.9.9-beta")
+    assert notes.len() == 2
+    assert notes[0] == ReleaseNote { title: "Space plays tabs.", before: "It paused once.", after: "It snake_case_works." }
+    assert notes[1].after == "New."
+
+    // An entry with too many labels is left out.
+    assert parse_release_notes("**0.9.9**\n- **Bad.** **Before:** One **Before:** two. **After:** Three.\n", "0.9.9").is_empty()
+    assert parse_release_notes(body, "0.9.9").is_empty()
+    let long = parse_release_notes("**1.0.0**\n- **${"é".repeat(130)}** **Before:** a **After:** b", "1.0.0")
+    assert std.text.char_count(long[0].title) == 120 && long[0].title.ends_with("…")
+}
+
+/// test_entry creates an archive entry of one byte.
+priv fn test_entry(name: str) -> ArchiveEntry { ArchiveEntry { name: name.clone(), size: 1, flags: 8, attributes: 0x81a4_0000 } }
+
+test "an archive cannot write outside its folder" {
+    // Files and folders lose the archive's own folder.
+    let plan = plan_unpacking([test_entry("DeadlockDolly/_internal/"), test_entry("DeadlockDolly/Dolly.exe")])?
+    assert plan == [UnpackedEntry { path: "_internal", is_folder: true, size: 1 }, UnpackedEntry { path: "Dolly.exe", is_folder: false, size: 1 }]
+    for name in ["DeadlockDolly/", "Dolly.exe", "Other/Dolly.exe"] { assert refusal(try plan_unpacking([test_entry(name)])) == "Unexpected archive layout" }
+    for name in ["DeadlockDolly/../x", "/DeadlockDolly/x", "../x"] { assert refusal(try plan_unpacking([test_entry(name)])) == "Unsafe update path" }
+
+    // Links, encrypted files, and repeated names are refused.
+    let problem = "Duplicate, linked or encrypted archive entry"
+    assert refusal(try plan_unpacking([ArchiveEntry { attributes: 0xa1ff_0000, ..test_entry("DeadlockDolly/x") }])) == problem
+    assert refusal(try plan_unpacking([ArchiveEntry { flags: 1, ..test_entry("DeadlockDolly/x") }])) == problem
+    assert refusal(try plan_unpacking([test_entry("DeadlockDolly/x"), test_entry("DeadlockDolly/X")])) == problem
+
+    // The declared sizes are limited, even when their sum does not fit 64 bits.
+    let huge = ArchiveEntry { size: std.u64.MAX, ..test_entry("DeadlockDolly/x") }
+    assert refusal(try plan_unpacking([test_entry("DeadlockDolly/y"), huge])) == "Update expands beyond allowed size"
+}
+
+test "a download must have the announced size and hash" {
+    let release = Release { version: "1.0.1", url: "", sha256: "b".repeat(64), size: 10, notes_url: "", notes: [] }
+    let download = new_update_download(release.clone())
+    assert download.receive(4)? == "Downloading Dolly 1.0.1: 40%"
+    assert refusal(try download.finish(release.sha256)) == "Incomplete update download"
+    assert refusal(try download.receive(7)) == "Update download exceeds advertised size"
+    assert download.receive(6)? == "Downloading Dolly 1.0.1: 100%"
+    assert refusal(try download.finish("c".repeat(64))) == "Update download checksum mismatch"
+    download.finish(release.sha256)?
+}
+
+test "a checked download is used again" {
+    // Both files must name the release.
+    let release = Release { version: "1.0.1", url: "", sha256: "b".repeat(64), size: 10, notes_url: "", notes: [] }
+    let marker = std.bytes.of_str(release.verified_text())
+    let manifest = std.bytes.of_str(new_update_manifest("1.0.1", test_hashes("LICENSE.txt"))?.text())
+    assert release.is_downloaded(marker, manifest)
+    assert !Release { version: "1.0.2", ..release.clone() }.is_downloaded(marker, manifest)
+    assert !Release { sha256: "c".repeat(64), ..release.clone() }.is_downloaded(marker, manifest)
+
+    // A broken file means that Dolly downloads the release again.
+    assert !release.is_downloaded(std.bytes.of_str("{"), manifest)
+    assert !release.is_downloaded(marker, std.bytes.of_str("[".repeat(10000)))
+}

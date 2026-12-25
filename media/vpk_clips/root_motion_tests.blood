@@ -1,0 +1,67 @@
+namespace dolly_media.vpk_clips
+
+/// QUARTER is the sine and the cosine of an eighth of a turn, which a quarter turn uses.
+priv const QUARTER: f64 = 0.7071067811865476
+
+/// is_near says whether two numbers differ only by rounding.
+priv fn is_near(a: f64, b: f64) -> bool { (a - b).abs() < 0.000001 }
+
+/// is_at says whether a place lies at a point and has a direction.
+priv fn is_at(place: RootPlace, x: f64, y: f64, yaw: f64) -> bool { is_near(place.x, x) && is_near(place.y, y) && is_near(place.yaw, yaw) }
+
+/// motion_of reads the movement of a clip of two seconds from its members.
+priv fn motion_of(members: str) -> Option<RootMotion> fails { std.json.Bad } {
+    RootMotion.parse(std.json.Value.parse("{\"m_flDuration\": 2, \"m_rootMotion\": {$members}}")?)
+}
+
+test "a transform and its inverse cancel out" {
+    let base = BoneTransform { x: 3.0, y: -2.0, z: 1.0, scale: 2.0, turn: Quaternion { z: QUARTER, w: QUARTER } }
+    let moved = base.then(BoneTransform { x: 1.0 })
+    assert is_near(moved.x, 3.0) && is_near(moved.y, 0.0) && is_near(moved.z, 1.0) && is_near(moved.yaw(), std.f64.PI / 2.0)
+    for none in [base.then(base.inverse()), base.repeated(3).then(base.repeated(-3)), base.repeated(0)] {
+        assert is_near(none.x, 0.0) && is_near(none.y, 0.0) && is_near(none.z, 0.0) && is_near(none.scale, 1.0) && is_near(none.yaw(), 0.0)
+    }
+}
+
+test "a turn takes the short way around" {
+    // Both rotations stand for a quarter turn, but one has the opposite signs.
+    let opposite = BoneTransform { turn: Quaternion { z: -QUARTER, w: -QUARTER } }
+    assert is_near(BoneTransform {}.between(opposite, 0.5).yaw(), std.f64.PI / 4.0)
+}
+
+test "a hero walks on when the clip starts again" {
+    let text = r#""m_transforms": [[0,0,0,1,0,0,0,1],[10,0,0,1,0,0,0,1],[20,4,0,1,0,0,0,1]], "m_flAverageLinearVelocity": 10"#
+    let .Some(motion) = motion_of(text)? else { fail std.NotFound {} }
+    assert motion.is_moving && motion.duration_s == 2.0 && motion.frames.len() == 3
+    assert is_at(motion.place_at(0.5, true), 5.0, 0.0, 0.0) && is_at(motion.place_at(1.5, true), 15.0, 2.0, 0.0)
+    assert is_at(motion.place_at(5.0, true), 50.0, 8.0, 0.0) && is_at(motion.place_at(-1.0, true), -10.0, -4.0, 0.0)
+    assert is_at(motion.place_at(5.0, false), 20.0, 4.0, 0.0) && is_at(motion.place_at(-1.0, false), 0.0, 0.0, 0.0)
+}
+
+test "a hero who turns walks in the new direction" {
+    let text = "\"m_transforms\": [[0,0,0,1,0,0,0,1],[10,0,0,1,0,0,$QUARTER,$QUARTER]]"
+    let .Some(motion) = motion_of(text)? else { fail std.NotFound {} }
+    assert motion.is_moving && is_at(motion.place_at(2.0, true), 10.0, 0.0, std.f64.PI / 2.0)
+    assert is_at(motion.place_at(4.0, true), 10.0, 10.0, std.f64.PI) || is_at(motion.place_at(4.0, true), 10.0, 10.0, -std.f64.PI)
+    assert is_at(motion.place_at(3.0, true), 10.0, 5.0, std.f64.PI * 0.75)
+}
+
+test "a given total replaces the last place" {
+    let text = r#""m_transforms": [[0,0,0,1,0,0,0,1],[10,0,0,1,0,0,0,1]], "m_totalDelta": [12,0,0,1,0,0,0,1]"#
+    let .Some(motion) = motion_of(text)? else { fail std.NotFound {} }
+    assert is_at(motion.place_at(3.0, true), 17.0, 0.0, 0.0)
+}
+
+test "a clip that stands still does not move the hero" {
+    let .Some(empty) = motion_of("")? else { fail std.NotFound {} }
+    assert !empty.is_moving && is_at(empty.place_at(9.0, true), 0.0, 0.0, 0.0)
+    let .Some(shaking) = motion_of(r#""m_transforms": [[5,0,0,1,0,0,0,1],[5.5,0,9,1,0,0,0,1]]"#)? else { fail std.NotFound {} }
+    assert !shaking.is_moving && is_at(shaking.place_at(std.f64.NAN, true), 5.0, 0.0, 0.0)
+}
+
+test "damaged movement is refused" {
+    for list in ["[0,0,0,1,0,0,0]", "[0,0,0,1,0,0,0,0.4]", "[0,0,0,1,0,0,0,1.6]", "[0,0,0,1,0,0,0,null]", "[1e999,0,0,1,0,0,0,1]", "7"] {
+        assert motion_of("\"m_transforms\": [$list]")?.is_none()
+    }
+    assert RootMotion.parse(std.json.Value.parse(r#"{"m_flDuration": 2}"#)?).is_none() && RootMotion.parse(std.json.Value.parse(r#"{"m_rootMotion": {}}"#)?).is_none()
+}

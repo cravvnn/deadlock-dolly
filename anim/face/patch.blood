@@ -1,0 +1,149 @@
+namespace dolly_anim.face
+
+/// MORPHS lists the face details that a captured face moves, in the order in which Morphs holds them.
+pub const MORPHS: [dolly_anim.rig.Detail; 18] = [
+    dolly_anim.rig.Detail.Blink, dolly_anim.rig.Detail.Smile, dolly_anim.rig.Detail.Brows, dolly_anim.rig.Detail.Jaw,
+    dolly_anim.rig.Detail.Squint, dolly_anim.rig.Detail.Sneer, dolly_anim.rig.Detail.Pucker, dolly_anim.rig.Detail.BrowTilt,
+    dolly_anim.rig.Detail.JawSide, dolly_anim.rig.Detail.Tongue, dolly_anim.rig.Detail.BlinkDelta, dolly_anim.rig.Detail.SmileDelta,
+    dolly_anim.rig.Detail.BrowsDelta, dolly_anim.rig.Detail.SquintDelta, dolly_anim.rig.Detail.CheekL, dolly_anim.rig.Detail.CheekR,
+    dolly_anim.rig.Detail.UpperLip, dolly_anim.rig.Detail.LowerLip,
+]
+
+/// HeadPose is the angle of the head in degrees.
+@derive(Copy, Eq)
+pub struct HeadPose {
+    /// yaw is the value of the head yaw control.
+    pub yaw: f64 = 0.0,
+    /// pitch is the value of the head pitch control.
+    pub pitch: f64 = 0.0,
+    /// roll is the value of the head roll control, or none when the phone does not measure it.
+    pub roll: Option<f64> = .None,
+}
+
+/// Lean is the angle of the spine in degrees.
+@derive(Copy, Eq)
+pub struct Lean {
+    /// bend is the value of the spine bend control.
+    pub bend: f64 = 0.0,
+    /// side is the value of the spine lean control.
+    pub side: f64 = 0.0,
+}
+
+/// Eyes is the direction of the eyes in degrees. The eyes stop looking at the camera to follow it.
+@derive(Copy, Eq)
+pub struct Eyes {
+    /// yaw is the value of the eye yaw detail.
+    pub yaw: i32 = 0,
+    /// pitch is the value of the eye pitch detail.
+    pub pitch: i32 = 0,
+}
+
+/// FacePatch is what one captured frame changes in a pose. A part that is none leaves the pose as it is.
+@derive(Eq)
+pub struct FacePatch {
+    /// head turns the head.
+    pub head: Option<HeadPose> = .None,
+    /// lean bends the spine.
+    pub lean: Option<Lean> = .None,
+    /// eyes turns the eyes.
+    pub eyes: Option<Eyes> = .None,
+    /// morphs moves the face.
+    pub morphs: Option<Morphs> = .None,
+    /// root is the position of the skeleton in units.
+    pub root: Option<dolly_anim.cinema.Vec3> = .None,
+}
+
+/// onto returns a pose with the patch applied. A facial expression of the pose is removed when the patch moves the face, because it would add to the captured one.
+pub fn FacePatch.onto(patch: FacePatch, base: dolly_anim.rig.Pose) -> dolly_anim.rig.Pose fails { dolly_anim.rig.RigError } {
+    // Turn the head and the spine, and move the skeleton.
+    let out = base.clone()
+    if patch.head is .Some(head) {
+        out.controls[dolly_anim.rig.Control.HeadYaw.index()] = head.yaw
+        out.controls[dolly_anim.rig.Control.HeadPitch.index()] = head.pitch
+        if head.roll is .Some(roll) { out.controls[dolly_anim.rig.Control.HeadRoll.index()] = roll }
+    }
+    if patch.lean is .Some(lean) {
+        out.controls[dolly_anim.rig.Control.SpineBend.index()] = lean.bend
+        out.controls[dolly_anim.rig.Control.SpineLean.index()] = lean.side
+    }
+    if patch.root is .Some(place) { out.root.position = place }
+
+    // Turn the eyes and move the face.
+    if patch.eyes is .Some(eyes) { out.details = out.details.with(.LookAt, 0)?.with(.EyeYaw, eyes.yaw)?.with(.EyePitch, eyes.pitch)? }
+    if patch.morphs is .Some(morphs) {
+        out.details = out.details.with(.Preset, 0)?.with(.Strength, 0)?
+        for at in 0..MORPHS.len() { out.details = out.details.with(MORPHS[at], morphs.values[at])? }
+    }
+    out.checked()?
+}
+
+/// between returns the patch part of the way from one to another. A part that only one of them has starts or ends at rest.
+pub fn FacePatch.between(from: FacePatch, to: FacePatch, part: f64) -> FacePatch {
+    // Blend the angles.
+    let out = FacePatch {}
+    if from.head is .Some(_) || to.head is .Some(_) { out.head = .Some(blended_head(from.head ?? HeadPose {}, to.head ?? HeadPose {}, part)) }
+    if from.lean is .Some(_) || to.lean is .Some(_) {
+        let (a, b) = (from.lean ?? Lean {}, to.lean ?? Lean {})
+        out.lean = .Some(Lean { bend: control_value(.SpineBend, mixed(a.bend, b.bend, part)), side: control_value(.SpineLean, mixed(a.side, b.side, part)) })
+    }
+
+    // Blend the face.
+    if from.eyes is .Some(_) || to.eyes is .Some(_) {
+        let (a, b) = (from.eyes ?? Eyes {}, to.eyes ?? Eyes {})
+        out.eyes = .Some(Eyes { yaw: blended_detail(.EyeYaw, a.yaw, b.yaw, part), pitch: blended_detail(.EyePitch, a.pitch, b.pitch, part) })
+    }
+    if from.morphs is .Some(_) || to.morphs is .Some(_) {
+        let (a, b) = (from.morphs ?? Morphs {}, to.morphs ?? Morphs {})
+        let morphs = Morphs {}
+        for at in 0..MORPHS.len() { morphs.values[at] = blended_detail(MORPHS[at], a.values[at], b.values[at], part) }
+        out.morphs = .Some(morphs)
+    }
+
+    // Blend the position.
+    if from.root is .Some(_) || to.root is .Some(_) {
+        let (a, b) = (from.root ?? dolly_anim.cinema.Vec3 {}, to.root ?? dolly_anim.cinema.Vec3 {})
+        let (x, y, z) = (mixed(a.x, b.x, part), mixed(a.y, b.y, part), mixed(a.z, b.z, part))
+        out.root = .Some(dolly_anim.cinema.Vec3 { x: dolly_anim.rounded(x, 3), y: dolly_anim.rounded(y, 3), z: dolly_anim.rounded(z, 3) })
+    }
+    out
+}
+
+/// blended_head returns the head part of the way from one angle to another. It rolls when either end does.
+priv fn blended_head(from: HeadPose, to: HeadPose, part: f64) -> HeadPose {
+    let out = HeadPose { yaw: control_value(.HeadYaw, mixed(from.yaw, to.yaw, part)), pitch: control_value(.HeadPitch, mixed(from.pitch, to.pitch, part)) }
+    if from.roll is .Some(_) || to.roll is .Some(_) { out.roll = .Some(control_value(.HeadRoll, mixed(from.roll ?? 0.0, to.roll ?? 0.0, part))) }
+    out
+}
+
+/// blended_detail returns a detail part of the way from one value to another.
+priv fn blended_detail(detail: dolly_anim.rig.Detail, from: i32, to: i32, part: f64) -> i32 { detail_value(detail, mixed(from.to_f64(), to.to_f64(), part)) }
+
+/// mixed returns the number part of the way from one to another.
+priv fn mixed(from: f64, to: f64, part: f64) -> f64 { from + (to - from) * part }
+
+/// control_value returns an angle moved into the range of a control and rounded to two decimals.
+priv fn control_value(control: dolly_anim.rig.Control, degrees: f64) -> f64 {
+    let range = control.range()
+    dolly_anim.rounded(clamped(degrees, range.low, range.high), 2)
+}
+
+/// detail_value returns the whole number nearest to a value in the range of a detail, or the even one of two that are equally near.
+priv fn detail_value(detail: dolly_anim.rig.Detail, value: f64) -> i32 {
+    let info = dolly_anim.rig.DETAILS[detail.index()]
+    std.f64.round_ties_even(clamped(value, info.low.to_f64(), info.high.to_f64())).to_i32()
+}
+
+/// numbers_of returns every number of a patch, to compare two of them. A part that is none counts as zero.
+priv fn numbers_of(patch: FacePatch) -> [f64; 28] {
+    // List the head, the spine, the skeleton and the eyes.
+    let out: [f64; 28] = [0.0; 28]
+    let (head, lean) = (patch.head ?? HeadPose {}, patch.lean ?? Lean {})
+    let (place, eyes) = (patch.root ?? dolly_anim.cinema.Vec3 {}, patch.eyes ?? Eyes {})
+    let first: [f64; 10] = [head.yaw, head.pitch, head.roll ?? 0.0, lean.bend, lean.side, place.x, place.y, place.z, eyes.yaw.to_f64(), eyes.pitch.to_f64()]
+    for at in 0..first.len() { out[at] = first[at] }
+
+    // Add the face.
+    let morphs = patch.morphs ?? Morphs {}
+    for at in 0..MORPHS.len() { out[first.len() + at] = morphs.values[at].to_f64() }
+    out
+}

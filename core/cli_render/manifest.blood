@@ -1,0 +1,113 @@
+namespace dolly_core.cli_render
+
+/// QUEUE_FORMAT is the name of the format in the file of a queue.
+pub const QUEUE_FORMAT: str = "dolly-render-queue"
+
+/// QUEUE_VERSION is the version of the format.
+pub const QUEUE_VERSION: i64 = 1
+
+/// MAX_QUEUE_BYTES is the size of the largest file of a queue.
+pub const MAX_QUEUE_BYTES: u64 = 2097152
+
+/// MAX_QUEUE_ITEMS is the number of items in the longest queue.
+pub const MAX_QUEUE_ITEMS: u64 = 500
+
+/// QUEUE_FIELDS are the members of the file.
+priv const QUEUE_FIELDS: [str; 4] = ["format", "version", "defaults", "items"]
+
+/// DEFAULT_FIELDS are the settings that a queue can give to all of its items.
+priv const DEFAULT_FIELDS: [str; 7] = ["codec", "fps", "shutter_samples", "shutter_angle", "resolution", "passes", "output_dir"]
+
+/// Manifest is the file of a queue while Dolly reads it.
+priv struct Manifest {
+    /// path is its whole path.
+    path: str,
+    /// defaults holds the settings for all items. It is an object.
+    defaults: std.json.Value,
+}
+
+/// load_queue_manifest reads the file of a queue and checks every item and its shot.
+pub fn load_queue_manifest<F: RenderFiles>(mut files: F, raw: str) -> RenderQueue fails { ValidationError, Interrupted } {
+    // Find the file.
+    if is_blank(raw) || has_control(raw) { fail ValidationError { code: "invalid_queue_path", message: "Queue path is invalid.", path: raw.clone() } }
+    let path = files.whole_path("", raw)
+    let kind = files.path_kind(path)
+    if kind == .Missing { fail in_queue(path, "queue_not_found", "Queue manifest not found: $path") }
+    if kind != .File { fail in_queue(path, "queue_not_file", "Queue manifest is not a file: $path") }
+
+    // Read one byte more than allowed to notice a file that is too large.
+    let read = try files.read_start(path, MAX_QUEUE_BYTES + 1)
+    match read {
+        .Ok(bytes) => parse_queue(mut files, path, bytes)?,
+        .Err(fault) => fail in_queue(path, "queue_read_error", "Could not read queue manifest: ${fault.detail}"),
+    }
+}
+
+/// parse_queue reads the content of a queue's file. The paths in it start in the folder with the file.
+pub fn parse_queue<F: RenderFiles>(mut files: F, path: str, bytes: [u8]) -> RenderQueue fails { ValidationError, Interrupted } {
+    // Read the members.
+    let payload = queue_json(path, bytes, MAX_QUEUE_BYTES)?
+    let manifest = Manifest { path: path.clone(), defaults: checked_defaults(path, payload)? }
+    let items: std.json.Value = if payload.get_view("items") is .Some(list) { list.to_owned() } else { .Null }
+    if !items.is_array() || items.len() == 0 { fail in_queue(path, "empty_queue", "Queue manifest must include a non-empty 'items' list.") }
+    if items.len() > MAX_QUEUE_ITEMS { fail in_queue(path, "queue_too_many_items", "Queue manifest exceeds maximum of $MAX_QUEUE_ITEMS items.") }
+
+    // Check the items in order. Two items cannot share a name.
+    let queue = RenderQueue { source: path.clone(), items: [] }
+    let seen: Set<str> = Set.new()
+    for i in 0..items.len() {
+        let .Some(item) = items.at_view(i) else { continue }
+        queue.items.push(read_item(manifest, mut files, item, i + 1, mut seen)?)
+    }
+    queue
+}
+
+/// in_queue returns the error for the file of a queue.
+priv fn in_queue(path: str, code: str, message: str) -> ValidationError { ValidationError { code: code.clone(), message: message.clone(), path: path.clone() } }
+
+/// queue_json parses a file of at most some bytes and checks its format and its version. Both can be missing.
+priv fn queue_json(path: str, bytes: [u8], limit: u64) -> std.json.Value fails { ValidationError } {
+    // A member that is there twice is a mistake, and one of the two would get lost.
+    if bytes.len() > limit { fail in_queue(path, "queue_too_large", "Queue manifest exceeds $limit bytes.") }
+    let .Some(payload) = parse_json(bytes) else { fail in_queue(path, "invalid_queue_json", "Queue manifest is not valid JSON.") }
+    if repeated_field(payload) is .Some(name) {
+        fail in_queue(path, "invalid_queue_json", "Queue manifest is not valid JSON: Duplicate field: $name.")
+    }
+
+    // Check the members.
+    if !payload.is_object() { fail in_queue(path, "invalid_queue", "Queue manifest must be a JSON object.") }
+    let unknown = unknown_fields(payload, QUEUE_FIELDS)
+    if !unknown.is_empty() { fail in_queue(path, "unknown_queue_field", "Unknown queue manifest field(s): $unknown") }
+    if payload.get_view("format") is .Some(format) {
+        if format.as_str() != .Some(QUEUE_FORMAT) { fail in_queue(path, "unsupported_queue_format", "Unsupported queue manifest format: ${shown(format)}") }
+    }
+    if payload.get_view("version") is .Some(version) {
+        if whole_number(version) != .Some(QUEUE_VERSION) {
+            fail in_queue(path, "unsupported_queue_version", "Unsupported queue manifest version: ${shown(version)}")
+        }
+    }
+    payload
+}
+
+/// checked_defaults returns the settings for all items. A queue without them gives an empty object.
+priv fn checked_defaults(path: str, payload: std.json.Value) -> std.json.Value fails { ValidationError } {
+    // An unknown name is a typing mistake that would otherwise do nothing.
+    let .Some(defaults) = payload.get_view("defaults") else { return std.json.object().finish() }
+    if !defaults.is_object() { fail in_queue(path, "invalid_defaults", "Queue defaults must be a JSON object.") }
+    let unknown = unknown_fields(defaults, DEFAULT_FIELDS)
+    if !unknown.is_empty() { fail in_queue(path, "unknown_defaults_field", "Unknown queue defaults field(s): $unknown") }
+    defaults.to_owned()
+}
+
+/// looks_like_queue says whether a file is a queue and not a shot, by its name or by its content.
+priv fn looks_like_queue<F: RenderFiles>(mut files: F, path: str) -> bool {
+    // Reading a shot to find out is fine, because Dolly opens it next.
+    if is_queue_name(path) { return true }
+    let read: Option<Vec<u8>> = (try files.read_start(path, MAX_QUEUE_BYTES)).ok()
+    let .Some(payload) = parse_json(read ?? []) else { return false }
+    let format = if payload.get_view("format") is .Some(found) { found.as_str() ?? "" } else { "" }
+    format == QUEUE_FORMAT || payload.get_view("items").is_some()
+}
+
+/// is_queue_name says whether the name of a file is that of a queue, such as "queue.json" or "night_queue.json".
+priv fn is_queue_name(path: str) -> bool { std.text.lower(file_name(path)).ends_with("queue.json") }

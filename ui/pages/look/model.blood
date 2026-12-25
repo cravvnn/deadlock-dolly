@@ -1,0 +1,270 @@
+namespace dolly_ui.pages.look
+
+/// TrackValue holds a single time/value key on an animated Look track.
+@derive(Eq)
+pub struct TrackValue {
+    /// time_s is the shot timestamp in seconds.
+    pub time_s: f64,
+    /// value_text is the raw string value (number or 4-number Range DOF tuple).
+    pub value_text: str,
+}
+
+/// LookTrack represents one animated variable track in the Look page.
+@derive(Eq)
+pub struct LookTrack {
+    /// name is the console variable or setting name.
+    pub name: str,
+    /// mode is step, linear, or smooth.
+    pub mode: str = "smooth",
+    /// restore_value is the optional value restored when the shot ends.
+    pub restore_value: str = "",
+    /// values are the keyframes ordered by time_s.
+    pub values: Vec<TrackValue> = [],
+}
+
+/// ParticleState holds the Particles card fields.
+@derive(Eq)
+pub struct ParticleState {
+    /// enabled toggles particle spawning.
+    pub enabled: bool = false,
+    /// preset is the selected particle preset label.
+    pub preset: str = "Confetti",
+    /// intensity is the intensity field text.
+    pub intensity: str = "0.25",
+    /// spawn_height is the spawn height field text in units (100-1500).
+    pub spawn_height: str = "400",
+    /// despawn_on_ground removes particles when they hit the ground.
+    pub despawn_on_ground: bool = true,
+}
+
+/// CitadelDofState holds the Citadel Depth of Field card values.
+@derive(Copy, Eq)
+pub struct CitadelDofState {
+    /// enabled toggles Citadel depth of field.
+    pub enabled: bool = false,
+    /// sensor_size is clamped to [0.5, 3.0] in 0.05 increments.
+    pub sensor_size: f64 = 1.0,
+    /// focus_distance is clamped to [0.0, 10000.0] inches.
+    pub focus_distance: f64 = 200.0,
+}
+
+/// AtmosphereState holds weather, fog, sky, and post-FX sliders and presets.
+@derive(Eq)
+pub struct AtmosphereState {
+    /// weather_preset names the active weather preset.
+    pub weather_preset: str = "Clear",
+    /// weather_intensity ranges from 0.0 to 1.0.
+    pub weather_intensity: f64 = 0.0,
+    /// fog_enabled toggles atmospheric fog.
+    pub fog_enabled: bool = false,
+    /// fog_density ranges from 0.0 to 1.0.
+    pub fog_density: f64 = 0.15,
+    /// fog_start_distance is the fog start distance in units.
+    pub fog_start_distance: f64 = 400.0,
+    /// fog_end_distance is the fog end distance in units.
+    pub fog_end_distance: f64 = 4500.0,
+    /// sky_preset names the active skybox preset.
+    pub sky_preset: str = "Default",
+    /// sky_exposure ranges from -3.0 to 3.0 EV.
+    pub sky_exposure: f64 = 0.0,
+    /// post_fx_preset names the active post-FX preset.
+    pub post_fx_preset: str = "Neutral",
+    /// bloom ranges from 0.0 to 2.0.
+    pub bloom: f64 = 0.35,
+    /// contrast ranges from 0.5 to 2.0.
+    pub contrast: f64 = 1.0,
+    /// saturation ranges from 0.0 to 2.0.
+    pub saturation: f64 = 1.0,
+    /// vignette ranges from 0.0 to 1.0.
+    pub vignette: f64 = 0.0,
+    /// film_grain ranges from 0.0 to 1.0.
+    pub film_grain: f64 = 0.0,
+}
+
+/// LN_10001 is math.log(10001.0) used by Citadel DoF slider mapping in dolly/gui.py.
+priv const LN_10001: f64 = 9.210440366976517
+
+/// focus_to_slider maps focus distance (inches) onto the logarithmic 0..1 slider range.
+pub fn focus_to_slider(focus_in: f64) -> f64 {
+    let safe = std.num.max(0.0, if focus_in.is_finite() { focus_in } else { 0.0 })
+    std.num.clamp(dolly_ui.pages.ln_value(1.0 + safe) / LN_10001, 0.0, 1.0)
+}
+
+/// slider_to_focus maps a 0..1 slider position back to focus distance in inches.
+pub fn slider_to_focus(position: f64) -> f64 {
+    let safe = std.num.clamp(if position.is_finite() { position } else { 0.0 }, 0.0, 1.0)
+    dolly_ui.pages.exp_value(safe * LN_10001) - 1.0
+}
+
+/// sensor_label formats the Citadel DoF sensor caption matching dolly/ui/look_page.py.
+pub fn sensor_label(sensor_size: f64) -> str {
+    "Sensor size · ${std.text.fmt_f64_fixed_ties_even(sensor_size, 2)}"
+}
+
+/// focus_label formats the Citadel DoF focus caption matching dolly/ui/look_page.py.
+pub fn focus_label(focus_in: f64) -> str {
+    "Focus distance · ${std.text.fmt_f64_fixed_ties_even(focus_in, 0)} in"
+}
+
+/// commit_sensor snaps sensor size to 0.05 increments within [0.5, 3.0].
+pub fn commit_sensor(value: f64) -> f64 {
+    dolly_ui.pages.clamp_step(value, DOF_SENSOR_MIN, DOF_SENSOR_MAX, DOF_SENSOR_STEP)
+}
+
+/// commit_focus rounds focus distance to whole inches within [0.0, 10000.0].
+pub fn commit_focus(slider_position: f64) -> f64 {
+    let raw = slider_to_focus(slider_position)
+    std.num.clamp(std.f64.round_ties_even(raw), DOF_FOCUS_MIN, DOF_FOCUS_MAX)
+}
+
+/// parse_range_dof parses four non-decreasing space-separated finite numbers for Range DOF.
+pub fn parse_range_dof(text: str) -> Result<[f64; 4], str> {
+    // Split on spaces and tabs while skipping empty runs.
+    let parts: Vec<str> = []
+    let trimmed = std.text.trim(text)
+    let start: u64 = 0
+    for at in 0..trimmed.len() {
+        let ch = trimmed.byte(at)
+        if ch == ' ' || ch == '\t' {
+            if at > start { parts.push(trimmed[start..at].clone()) }
+            start = at + 1
+        }
+    }
+    if trimmed.len() > start { parts.push(trimmed[start..trimmed.len()].clone()) }
+    if parts.len() != 4 { return .Err("Range DOF needs four numbers separated by spaces.") }
+
+    // Parse each plane and ensure non-decreasing order.
+    let values: [f64; 4] = [0.0, 0.0, 0.0, 0.0]
+    for at in 0..4 {
+        let parsed = match dolly_ui.shell.parse_number(parts[at], "Range DOF") {
+            .Ok(v) => v,
+            .Err(err) => return .Err(err),
+        }
+        if parsed < 0.0 { return .Err("Range DOF distances must be 0 or greater.") }
+        if at > 0 && parsed < values[at - 1] {
+            return .Err("Range DOF distances must be in non-decreasing order.")
+        }
+        values[at] = parsed
+    }
+    .Ok(values)
+}
+
+/// format_range_dof formats four Range DOF planes as a space-separated string.
+pub fn format_range_dof(planes: [f64; 4]) -> str {
+    // Format each plane cleanly without trailing zeros.
+    let a = dolly_ui.shell.short_number(planes[0], 5)
+    let b = dolly_ui.shell.short_number(planes[1], 5)
+    let c = dolly_ui.shell.short_number(planes[2], 5)
+    let d = dolly_ui.shell.short_number(planes[3], 5)
+    "$a $b $c $d"
+}
+
+/// validate_particle_intensity validates a non-negative finite particle intensity.
+pub fn validate_particle_intensity(text: str) -> Result<f64, str> {
+    // Parse intensity and keep it within [0, 10].
+    let value = match dolly_ui.shell.parse_number(text, "Intensity") {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    if value < 0.0 || value > 10.0 { return .Err("Intensity must be between 0 and 10.") }
+    .Ok(value)
+}
+
+/// validate_spawn_height validates particle spawn height in [100, 1500].
+pub fn validate_spawn_height(text: str) -> Result<f64, str> {
+    // Parse the height entry and verify it sits within [SPAWN_HEIGHT_MIN, SPAWN_HEIGHT_MAX].
+    let value = match dolly_ui.shell.parse_number(text, "Height") {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    if value < SPAWN_HEIGHT_MIN || value > SPAWN_HEIGHT_MAX {
+        return .Err("Height must be between 100 and 1500 units.")
+    }
+    .Ok(value)
+}
+
+/// clamp_atmosphere clamps every weather, fog, sky, and post-FX slider into its valid range.
+pub fn clamp_atmosphere(state: AtmosphereState) -> AtmosphereState {
+    // Clamp weather, fog, and sky sliders while keeping fog_end >= fog_start.
+    let weather_intensity = std.num.clamp(state.weather_intensity, 0.0, 1.0)
+    let fog_density = std.num.clamp(state.fog_density, 0.0, 1.0)
+    let fog_start_distance = std.num.max(0.0, state.fog_start_distance)
+    let fog_end_distance = std.num.max(fog_start_distance, state.fog_end_distance)
+    let sky_exposure = std.num.clamp(state.sky_exposure, -3.0, 3.0)
+
+    // Clamp post-FX sliders into their supported grading ranges.
+    let bloom = std.num.clamp(state.bloom, 0.0, 2.0)
+    let contrast = std.num.clamp(state.contrast, 0.5, 2.0)
+    let saturation = std.num.clamp(state.saturation, 0.0, 2.0)
+    let vignette = std.num.clamp(state.vignette, 0.0, 1.0)
+    let film_grain = std.num.clamp(state.film_grain, 0.0, 1.0)
+    AtmosphereState {
+        weather_preset: state.weather_preset.clone(),
+        weather_intensity,
+        fog_enabled: state.fog_enabled,
+        fog_density,
+        fog_start_distance,
+        fog_end_distance,
+        sky_preset: state.sky_preset.clone(),
+        sky_exposure,
+        post_fx_preset: state.post_fx_preset.clone(),
+        bloom,
+        contrast,
+        saturation,
+        vignette,
+        film_grain,
+    }
+}
+
+/// apply_post_fx_preset applies a named post-FX grading preset onto state.
+pub fn apply_post_fx_preset(state: AtmosphereState, preset: str) -> AtmosphereState {
+    let next = state.clone()
+    next.post_fx_preset = preset.clone()
+    match preset {
+        "Warm Cinema" => {
+            next.bloom = 0.55; next.contrast = 1.15; next.saturation = 1.10; next.vignette = 0.28; next.film_grain = 0.12
+        },
+        "Cool Noir" => {
+            next.bloom = 0.20; next.contrast = 1.35; next.saturation = 0.35; next.vignette = 0.45; next.film_grain = 0.25
+        },
+        "Crisp Broadcast" => {
+            next.bloom = 0.15; next.contrast = 1.08; next.saturation = 1.05; next.vignette = 0.05; next.film_grain = 0.0
+        },
+        "High Contrast" => {
+            next.bloom = 0.40; next.contrast = 1.45; next.saturation = 1.15; next.vignette = 0.20; next.film_grain = 0.05
+        },
+        _ => {
+            next.post_fx_preset = "Neutral"
+            next.bloom = 0.35; next.contrast = 1.0; next.saturation = 1.0; next.vignette = 0.0; next.film_grain = 0.0
+        },
+    }
+    clamp_atmosphere(next)
+}
+
+/// apply_weather_preset applies a named weather preset onto state.
+pub fn apply_weather_preset(state: AtmosphereState, preset: str) -> AtmosphereState {
+    let next = state.clone()
+    next.weather_preset = preset.clone()
+    match preset {
+        "Rain" => { next.weather_intensity = 0.45; next.fog_enabled = true; next.fog_density = 0.25 },
+        "Heavy Rain" => { next.weather_intensity = 0.80; next.fog_enabled = true; next.fog_density = 0.42 },
+        "Storm" => { next.weather_intensity = 1.0; next.fog_enabled = true; next.fog_density = 0.60 },
+        "Snow" => { next.weather_intensity = 0.55; next.fog_enabled = true; next.fog_density = 0.30 },
+        _ => { next.weather_preset = "Clear"; next.weather_intensity = 0.0; next.fog_enabled = false; next.fog_density = 0.15 },
+    }
+    clamp_atmosphere(next)
+}
+
+/// apply_sky_preset applies a named sky mood preset onto state.
+pub fn apply_sky_preset(state: AtmosphereState, preset: str) -> AtmosphereState {
+    let next = state.clone()
+    next.sky_preset = preset.clone()
+    next.sky_exposure = match preset {
+        "Dusk" => -0.6,
+        "Sunset" => 0.25,
+        "Overcast" => -0.25,
+        "Night" => -1.5,
+        _ => { next.sky_preset = "Default"; 0.0 },
+    }
+    clamp_atmosphere(next)
+}

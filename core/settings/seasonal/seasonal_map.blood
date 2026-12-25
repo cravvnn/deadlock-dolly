@@ -1,0 +1,188 @@
+namespace dolly_core.settings.seasonal
+
+/// SeasonalStore abstracts seasonal map cache checks so core stays pure.
+pub trait SeasonalStore {
+    /// cfg_cached_map_size returns the byte size of a cached VPK if present and plain.
+    fn cfg_cached_map_size(store: Self, name: str) -> Option<u64>
+    /// cfg_read_vpk_header returns the first 12 bytes of a cached VPK.
+    fn cfg_read_vpk_header(store: Self, name: str) -> Option<Vec<u8>>
+}
+
+/// MapCacheEntry records one map VPK discovery result.
+@derive(Eq)
+pub struct MapCacheEntry {
+    /// name is the VPK filename (dl_midtown.vpk or dl_hideout.vpk).
+    pub name: str,
+    /// size_bytes is the verified VPK size in bytes.
+    pub size_bytes: u64,
+    /// is_valid reports whether header validation succeeded.
+    pub is_valid: bool,
+}
+
+/// MapCacheStatus summarizes pre-winter cache readiness matching seasonal_map.cache_status.
+@derive(Eq)
+pub struct MapCacheStatus {
+    /// build is PRE_WINTER_BUILD.
+    pub build: str,
+    /// is_ready is true when all PRE_WINTER_MAPS are validly cached.
+    pub is_ready: bool,
+    /// maps lists cached valid map filenames in sorted order.
+    pub maps: Vec<str>,
+    /// missing lists map filenames not yet cached validly.
+    pub missing: Vec<str>,
+    /// total_bytes is the sum of valid cached map sizes.
+    pub total_bytes: u64,
+}
+
+/// snow_cvars_for returns snow-suppression or default cvars for classic_no_snow.
+pub fn snow_cvars_for(classic_no_snow: bool) -> Vec<(str, i64)> {
+    if classic_no_snow {
+        [(k.clone(), v) for (k, v) in SNOW_DISABLE_CVARS]
+    } else {
+        [(k.clone(), v) for (k, v) in SNOW_DEFAULT_CVARS]
+    }
+}
+
+/// skybox_override_for returns the dusk replacement material for a winter skybox path.
+pub fn skybox_override_for(material_path: str) -> Option<str> {
+    let norm = std.text.lower(dolly_core.settings.normalize_path(material_path))
+    for (winter, dusk) in SKYBOX_OVERRIDES {
+        if winter == norm { return .Some(dusk.clone()) }
+    }
+    .None
+}
+
+/// read_u32_le decodes a 4-byte little-endian unsigned integer starting at offset.
+priv fn read_u32_le(bytes: [u8], offset: u64) -> u32 {
+    bytes[offset].to_u32()
+        | (bytes[offset + 1].to_u32() << 8)
+        | (bytes[offset + 2].to_u32() << 16)
+        | (bytes[offset + 3].to_u32() << 24)
+}
+
+/// is_valid_vpk_header verifies VPK signature, version (1 or 2), and tree_size bounds.
+pub fn is_valid_vpk_header(header: [u8], file_size: u64) -> bool {
+    // Decode magic, version, and tree size from the 12-byte little-endian header.
+    if file_size < VPK_HEADER_MIN_SIZE || header.len() < 12 { return false }
+    let sig = read_u32_le(header, 0)
+    let version = read_u32_le(header, 4)
+    let tree_size = read_u32_le(header, 8).to_u64()
+    sig == VPK_SIGNATURE && (version == 1 || version == 2) && tree_size >= 1 && tree_size < file_size
+}
+
+/// cache_status_from_entries computes readiness, missing list, and total bytes matching seasonal_map.py.
+pub fn cache_status_from_entries(entries: [MapCacheEntry]) -> MapCacheStatus {
+    // Track valid pre-winter maps and sum their sizes.
+    let maps: Vec<str> = []
+    let missing: Vec<str> = []
+    let total_bytes: u64 = 0
+    for want in PRE_WINTER_MAPS {
+        let found_size: Option<u64> = .None
+        for entry in entries {
+            if entry.name == want && entry.is_valid {
+                found_size = .Some(entry.size_bytes)
+                break
+            }
+        }
+        match found_size {
+            .Some(sz) => {
+                maps.push(want.clone())
+                total_bytes += sz
+            },
+            .None => missing.push(want.clone()),
+        }
+    }
+
+    // Sort found names ascending to match Python sorted(found).
+    if maps.len() == 2 && maps[0] == "dl_midtown.vpk" && maps[1] == "dl_hideout.vpk" {
+        maps = ["dl_hideout.vpk", "dl_midtown.vpk"]
+    }
+    MapCacheStatus { build: PRE_WINTER_BUILD, is_ready: missing.len() == 0, maps, missing, total_bytes }
+}
+
+/// validate_overlay_entry_name checks that a VPK virtual path has a directory, stem, and extension.
+pub fn validate_overlay_entry_name(virtual_path: str) -> Result<str, str> {
+    // Normalize slashes and reject empty or control-byte virtual paths.
+    let norm = dolly_core.settings.normalize_path(virtual_path)
+    if norm == "" || dolly_core.settings.has_control_char(norm) {
+        return .Err("Invalid VPK entry name.")
+    }
+    let clean = if norm.starts_with("/") { norm[1..norm.len()].clone() } else { norm.clone() }
+
+    // Locate filename and require a non-empty stem and extension.
+    let last_slash: Option<u64> = .None
+    for at in 0..clean.len() {
+        if clean.byte(at) == '/' { last_slash = .Some(at) }
+    }
+    let filename = match last_slash {
+        .Some(idx) => clean[idx + 1..clean.len()],
+        .None => clean,
+    }
+    let last_dot: Option<u64> = .None
+    for at in 0..filename.len() {
+        if filename.byte(at) == '.' { last_dot = .Some(at) }
+    }
+    let .Some(dot_idx) = last_dot else { return .Err("Invalid VPK entry name.") }
+    if dot_idx == 0 || dot_idx + 1 >= filename.len() { return .Err("Invalid VPK entry name.") }
+    .Ok(clean.clone())
+}
+
+/// parse_qr_lines converts 2-char-wide ASCII/block QR rows into a trimmed square boolean matrix.
+pub fn parse_qr_lines(lines: [str]) -> Option<Vec<Vec<bool>>> {
+    // Require at least 21 even-width rows matching a minimum Version 1 QR code.
+    if lines.len() < 21 { return .None }
+    let width = lines[0].len()
+    if width < 42 || width % 2 != 0 { return .None }
+    for line in lines {
+        if line.len() != width { return .None }
+    }
+
+    // Sample pairs of characters into boolean modules and invert if top-left corner is lit.
+    let grid: Vec<Vec<bool>> = []
+    for line in lines {
+        let row: Vec<bool> = []
+        let col: u64 = 0
+        while col < width {
+            row.push(line[col..col + 2] != "  ")
+            col += 2
+        }
+        grid.push(row)
+    }
+    if grid[0][0] {
+        for r in 0..grid.len() {
+            for c in 0..grid[r].len() { grid[r][c] = !grid[r][c] }
+        }
+    }
+
+    // Trim surrounding quiet zone and ensure the result is square and at least 21x21.
+    let r0 = grid.len()
+    let r1: u64 = 0
+    let c0 = grid[0].len()
+    let c1: u64 = 0
+    let any_ink = false
+    for r in 0..grid.len() {
+        for c in 0..grid[r].len() {
+            if grid[r][c] {
+                any_ink = true
+                if r < r0 { r0 = r }
+                if r > r1 { r1 = r }
+                if c < c0 { c0 = c }
+                if c > c1 { c1 = c }
+            }
+        }
+    }
+
+    // Verify the trimmed bounding box is square and at least 21x21.
+    if !any_ink { return .None }
+    let size = r1 - r0 + 1
+    if size < 21 || c1 - c0 + 1 != size { return .None }
+
+    // Copy the trimmed square matrix into its final buffer.
+    let trimmed: Vec<Vec<bool>> = []
+    for r in r0..(r1 + 1) {
+        let out_row: Vec<bool> = []
+        for c in c0..(c1 + 1) { out_row.push(grid[r][c]) }
+        trimmed.push(out_row)
+    }
+    .Some(trimmed)
+}

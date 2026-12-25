@@ -1,0 +1,153 @@
+namespace dolly_core
+
+/// key builds a track key from its time and coordinates.
+priv fn key(time: f64, x: f64, y: f64, z: f64) -> TrackKey { TrackKey { time, point: Vec3 { x, y, z } } }
+
+/// uneven_keys is a fast move, two close keys far apart in time, then another fast move.
+priv fn uneven_keys() -> Vec<TrackKey> {
+    [key(0.0, 0.0, 0.0, 100.0), key(1.0, 800.0, 0.0, 100.0), key(5.0, 840.0, 30.0, 100.0), key(6.0, 1600.0, 400.0, 100.0)]
+}
+
+/// table_for builds a track that the test expects to exist.
+priv fn table_for(keys: [TrackKey]) -> TrackTable { build_track(keys) ?? TrackTable { knots: [] } }
+
+/// point_at evaluates a table the way playback does.
+priv fn point_at(table: TrackTable, time: f64) -> Vec3 {
+    // Hold the first and last points outside the table.
+    let last = table.knots.len() - 1
+    if time <= table.knots[0].time { return table.knots[0].point }
+    if time >= table.knots[last].time { return table.knots[last].point }
+
+    // Evaluate the piece that covers the time.
+    let times: Vec<f64> = [knot.time for knot in table.knots]
+    let i = interval_at(times, time, last - 1)
+    let a = table.knots[i]
+    let b = table.knots[i + 1]
+    let span = b.time - a.time
+    blend_points(value_weights((time - a.time) / span), a.point, b.point, a.velocity, b.velocity, span)
+}
+
+/// expect_near checks two points component by component within a relative 1e-9.
+priv fn expect_near(label: str, got: Vec3, want: Vec3) needs { std.r#test.Asserts } {
+    let limit = 1e-9 * largest_magnitude([want])
+    let gap = largest_component(got.minus(want))
+    std.r#test.assert_eq(label, gap <= limit, true)
+}
+
+/// largest_component returns the largest absolute component.
+priv fn largest_component(v: Vec3) -> f64 { greater(greater(std.f64.abs(v.x), std.f64.abs(v.y)), std.f64.abs(v.z)) }
+
+/// expect_knot checks one knot against its reference time, point and velocity.
+priv fn expect_knot(label: str, got: TrackKnot, time: f64, point: Vec3, velocity: Vec3) needs { std.r#test.Asserts } {
+    std.r#test.assert_eq(label, got.time, time)
+    expect_near(label, got.point, point)
+    expect_near(label, got.velocity, velocity)
+}
+
+/// excursion returns how far sampled points leave the box around the keys.
+priv fn excursion(table: TrackTable, keys: [TrackKey]) -> f64 {
+    // Find the box around the keys.
+    let low = keys[0].point
+    let high = low
+    for k in keys {
+        low = Vec3 { x: lesser(low.x, k.point.x), y: lesser(low.y, k.point.y), z: lesser(low.z, k.point.z) }
+        high = Vec3 { x: greater(high.x, k.point.x), y: greater(high.y, k.point.y), z: greater(high.z, k.point.z) }
+    }
+
+    // Measure the worst sample.
+    let worst: f64 = 0.0
+    for n in 0..=2000 {
+        let p = point_at(table, 6.0 * n.to_f64() / 2000.0)
+        let under = low.minus(p)
+        let above = p.minus(high)
+        worst = greater(worst, greater(greater(under.x, under.y), under.z))
+        worst = greater(worst, greater(greater(above.x, above.y), above.z))
+    }
+    worst
+}
+
+test "track stays close where the spline swings wide" {
+    let keys = uneven_keys()
+    let times: Vec<f64> = [k.time for k in keys]
+    let east: Vec<f64> = [k.point.x for k in keys]
+    let north: Vec<f64> = [k.point.y for k in keys]
+    let xs = spline_tangents(times, east)?
+    let ys = spline_tangents(times, north)?
+    let spline = TrackTable { knots: [TrackKnot { time: times[i], point: keys[i].point, velocity: Vec3 { x: xs[i], y: ys[i], z: 0.0 } } for i in 0..keys.len()] }
+    let swing = excursion(spline, keys)
+    assert swing > 100.0
+    assert excursion(table_for(keys), keys) < swing / 5.0
+}
+
+test "track reaches every key at its time" {
+    let table = table_for(uneven_keys())
+    for k in uneven_keys() { assert point_at(table, k.time) == k.point }
+}
+
+test "track never backtracks along a line" {
+    let keys = [key(0.0, 0.0, 0.0, 0.0), key(1.0, 100.0, 0.0, 0.0), key(4.0, 200.0, 0.0, 0.0), key(5.0, 600.0, 0.0, 0.0)]
+    let table = table_for(keys)
+    assert table.knots.len() == 7
+    let previous: f64 = 0.0
+    for n in 0..=2000 {
+        let x = point_at(table, 5.0 * n.to_f64() / 2000.0).x
+        assert x >= previous - 1e-9
+        previous = x
+    }
+}
+
+test "repeated positions hold still" {
+    let keys = [key(0.0, 0.0, 0.0, 0.0), key(1.0, 300.0, 100.0, 0.0), key(3.0, 300.0, 100.0, 0.0), key(4.0, 600.0, 0.0, 0.0)]
+    let table = table_for(keys)
+    assert table.knots.len() == 18
+    for step in 0..=20 { expect_near("hold", point_at(table, 1.0 + 2.0 * step.to_f64() / 20.0), keys[1].point) }
+}
+
+test "track matches reference knots" {
+    let knots = table_for(uneven_keys()).knots
+    assert knots.len() == 25
+    expect_knot("first", knots[0], 0.0, Vec3 { x: 0.0, y: 0.0, z: 100.0 }, Vec3 { x: 934.7838127842062, y: 0.0, z: 0.0 })
+    expect_knot(
+        "second", knots[1], 0.125, Vec3 { x: 123.35665868509483, y: -1.6820021967770646, z: 100.0 },
+        Vec3 { x: 1029.0259649408913, y: -24.25181599709992, z: 0.0 },
+    )
+    expect_knot("middle", knots[12], 3.0, Vec3 { x: 821.0191954599397, y: 13.431219577442814, z: 100.0 }, Vec3.zero())
+    expect_knot(
+        "late", knots[23], 5.875, Vec3 { x: 1483.061342517184, y: 343.67820850315934, z: 100.0 },
+        Vec3 { x: 978.2180832042659, y: 467.42597026382475, z: 0.0 },
+    )
+    expect_knot("last", knots[24], 6.0, Vec3 { x: 1600.0, y: 400.0, z: 100.0 }, Vec3 { x: 883.0064273885172, y: 429.8847080707254, z: 0.0 })
+}
+
+test "track knots are finite and strictly in time order" {
+    let knots = table_for(uneven_keys()).knots
+    for i in 0..knots.len() {
+        assert knots[i].point.is_finite() && knots[i].velocity.is_finite()
+        assert i == 0 || knots[i].time > knots[i - 1].time
+    }
+}
+
+test "two keys move in a straight line at constant speed" {
+    let knots = table_for([key(0.0, 0.0, 0.0, 100.0), key(1.0, 800.0, 0.0, 100.0)]).knots
+    assert knots.len() == 3
+    expect_knot("half", knots[1], 0.5, Vec3 { x: 400.0, y: 0.0, z: 100.0 }, Vec3 { x: 800.0, y: 0.0, z: 0.0 })
+}
+
+test "a still camera keeps its keys" {
+    let knots = table_for([key(0.0, 5.0, 6.0, 7.0), key(2.0, 5.0, 6.0, 7.0)]).knots
+    assert knots.len() == 2
+    expect_knot("still", knots[1], 2.0, Vec3 { x: 5.0, y: 6.0, z: 7.0 }, Vec3.zero())
+}
+
+test "track refuses keys it cannot join" {
+    let empty: Vec<TrackKey> = []
+    assert build_track(empty).is_none()
+    assert build_track([key(0.0, 0.0, 0.0, 0.0)]).is_none()
+    assert build_track([key(0.0, 0.0, 0.0, 0.0), key(0.0, 1.0, 0.0, 0.0)]).is_none()
+    assert build_track([key(0.0, 0.0, 0.0, 0.0), key(1.0, 5.0, 0.0, 0.0), key(1.0, 9.0, 0.0, 0.0)]).is_none()
+}
+
+test "track refuses motion that overflows" {
+    assert build_track([key(0.0, 0.0, 0.0, 0.0), key(1.0, 1e200, 0.0, 0.0), key(2.0, 0.0, 1e200, 0.0)]).is_none()
+    assert build_track([key(0.0, 0.0, 0.0, 0.0), key(1e-300, 1e10, 0.0, 0.0), key(2e-300, 0.0, 0.0, 0.0), key(1.0, 1e10, 0.0, 0.0)]).is_none()
+}

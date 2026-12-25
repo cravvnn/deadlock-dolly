@@ -1,0 +1,22 @@
+namespace dolly_ui
+
+/// CameraEdit is a change to a shot that the person has not finished. The original stays as it was, so undo can return to it.
+@derive(Eq)
+pub struct CameraEdit<S> {
+    /// original is the shot before the edit.
+    original: S,
+    /// draft is the shot to change.
+    pub draft: S,
+}
+
+/// begin starts an edit on a copy of a shot.
+pub fn CameraEdit.begin<S: std.Clone>(shot: S) -> CameraEdit<S> { CameraEdit { original: shot.clone(), draft: shot.clone() } }
+
+/// original returns the shot before the edit.
+pub fn CameraEdit.original<S: std.Clone>(edit: CameraEdit<S>) -> S { edit.original.clone() }
+
+/// has_changed reports whether the edit changed anything.
+pub fn CameraEdit.has_changed<S: std.Eq>(edit: CameraEdit<S>) -> bool { edit.draft != edit.original }
+
+/// revert undoes the edit so far.
+pub fn CameraEdit.revert<S: std.Clone>(mut edit: CameraEdit<S>) { edit.draft = edit.original.clone() }

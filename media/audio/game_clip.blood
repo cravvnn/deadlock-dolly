@@ -1,0 +1,37 @@
+namespace dolly_media.audio
+
+/// save_game_clip cuts a video's part out of a recording and writes it beside the video.
+/// It also writes the timing file beside the recording, and returns the clip's path.
+pub fn save_game_clip(video: str, reference: str, status: VideoStatus) -> str needs { std.sys.Fs } fails { AudioError } {
+    // Place the video inside the recording.
+    let clock: Option<str> = try std.sys.Fs.read_text(clock_path(reference))
+    let .Some(text) = clock else { fail AudioError.NoCaptureClock }
+    let timing = CaptureTiming.new(status, text)?
+    let data = try { std.sys.Fs.read(reference)? } catch { std.sys.IoError { .. } => fail file_error(reference) }
+    let layout = WaveLayout.parse(data)?
+    let window = timing.window(layout.frames)?
+
+    // Write the timing and the clip.
+    write_file(timing_path(reference), std.bytes.of_str(timing.to_json()))?
+    let clip = game_clip_path(video)
+    write_file(clip, cut_wave(data, layout, window)?)?
+    clip
+}
+
+/// save_movie_clip copies the sound of a movie take beside the video and returns the copy's path.
+/// The engine has already matched its length to the video.
+pub fn save_movie_clip(video: str, reference: str, duration: f64) -> str needs { std.sys.Fs } fails { AudioError } {
+    // The video must have reported its length. NaN fails the comparison too.
+    if !(duration > 0.0) { fail AudioError.NoVideoDuration }
+
+    // Replace any earlier copy.
+    let clip = game_clip_path(video)
+    let copied = try std.sys.Fs.copy_file_with(reference, clip, std.sys.CopyOptions {})
+    if copied.is_err() { fail file_error(reference) }
+    clip
+}
+
+/// write_file replaces a file.
+priv fn write_file(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { AudioError } {
+    try { std.sys.Fs.write(path, bytes)? } catch { std.sys.IoError { .. } => fail file_error(path) }
+}

@@ -1,0 +1,242 @@
+namespace dolly_core.controller
+
+impl FlightHost for FakeGame {
+    /// read_motion returns the next step of the setup and then ends the flight.
+    fn read_motion(mut game: Self) -> CameraMotion fails { GameFault } {
+        // The last step ends it.
+        call(mut game, "motion")?
+        if game.motions.is_empty() { return CameraMotion { is_stop: true } }
+        let first = game.motions[0].clone()
+        game.motions = [game.motions[at].clone() for at in 1..game.motions.len()]
+        motion_of(first)
+    }
+
+    /// is_flight_stopped follows the setup.
+    fn is_flight_stopped(mut game: Self) -> bool { is_at(game, game.setup.stop_at) }
+
+    /// allow_motion notes the call.
+    fn allow_motion(mut game: Self) { game.log.push("allow") }
+
+    /// check_tick notes the call and forgets the camera after a failure.
+    fn check_tick(mut game: Self, answer: Option<str>) fails { GameFault } {
+        if (try call(mut game, if answer.is_some() { "tick answer" } else { "tick" })) is .Err(fault) {
+            game.log.push("forget")
+            fail fault.clone()
+        }
+    }
+
+    /// pose_commands writes a camera.
+    fn pose_commands(mut _game: Self, pose: CameraPose) -> str fails { GameFault } { "spec_goto ${pose_text(pose)}" }
+
+    /// note_pose keeps a camera.
+    fn note_pose(mut game: Self, written: WrittenPose) fails { GameFault } {
+        call(mut game, "note ${four(written.sent_at)} ${four(written.received_at)} ${flag(written.is_sampled)}")?
+        game.pose = written.pose.clone()
+    }
+
+    /// paused_pose returns the camera.
+    fn paused_pose(mut game: Self) -> CameraPose { game.pose.clone() }
+
+    /// halt notes the call.
+    fn halt(mut game: Self, holds: bool) fails { GameFault } { call(mut game, "halt ${flag(holds)}")? }
+
+    /// native_pose returns some camera.
+    fn native_pose(mut game: Self) -> CameraPose fails { GameFault } {
+        call(mut game, "native_pose")?
+        CameraPose { x: 1.0, y: 2.0, z: 3.0, pitch: 4.0, yaw: 5.0, roll: 6.0, aspect_ratio: 1.25 }
+    }
+
+    /// enter_native_flight keeps the camera.
+    fn enter_native_flight(mut game: Self, pose: Option<CameraPose>) fails { GameFault } {
+        let text = if pose is .Some(start) { pose_text(start) } else { "-" }
+        call(mut game, "native $text")?
+        if pose is .Some(start) { game.pose = start.clone() }
+    }
+}
+
+impl WarmupHost for FakeGame {
+    /// check_cancelled notes the call.
+    fn check_cancelled(mut game: Self) fails { GameFault } { call(mut game, "cancelled?")? }
+
+    /// has_command follows the setup.
+    fn has_command(mut game: Self, _name: str) -> bool { game.setup.has_command }
+
+    /// packet_total follows the setup.
+    fn packet_total(mut game: Self) -> Option<i64> fails { GameFault } {
+        call(mut game, "packets")?
+        if game.setup.packets == "" { .None } else { .Some(game.setup.total) }
+    }
+
+    /// packet_after looks in the setup.
+    fn packet_after(mut game: Self, tick: i64) -> Option<i64> {
+        let ticks: Vec<i64> = [whole(word) for word in words(game.setup.packets)]
+        if tick < ticks[0] { return .None }
+        for known in ticks { if known >= tick { return .Some(known) } }
+        .None
+    }
+
+    /// require_replay returns where the replay is.
+    fn require_replay(mut game: Self, needs_tick: bool, limit_seconds: Option<f64>) -> ReplayState fails { GameFault } {
+        let limit = if limit_seconds is .Some(seconds) { " ${four(seconds)}" } else { "" }
+        call(mut game, "demo ${flag(needs_tick)}$limit")?
+        ReplayState {
+            tick: if game.tick >= 0 { .Some(game.tick) } else { .None },
+            total_ticks: if game.setup.live_total > 0 { .Some(game.setup.live_total) } else { .None },
+        }
+    }
+
+    /// seek_replay jumps.
+    fn seek_replay(mut game: Self, tick: i64) -> i64 fails { GameFault } {
+        // The clock of the game can change with a jump.
+        call(mut game, "seek $tick")?
+        game.tick = tick
+        let offset = game.setup.offset + (if game.setup.strange { 1 } else { 0 })
+        game.seek = SeekReport { is_verified: game.setup.verified, tick: .Some(tick), offset: if offset != 0 { .Some(offset) } else { .None } }
+        tick
+    }
+
+    /// last_seek returns how the last jump ended.
+    fn last_seek(mut game: Self) -> SeekReport { game.seek }
+
+    /// note_settled moves the last jump.
+    fn note_settled(mut game: Self, tick: i64) { game.seek = SeekReport { is_verified: true, tick: .Some(tick), offset: game.seek.offset } }
+
+    /// calibrate_camera notes the call.
+    fn calibrate_camera(mut game: Self, _start: f64, tick: i64) fails { GameFault } { call(mut game, "calibrate $tick")? }
+
+    /// release_camera notes the call.
+    fn release_camera(mut game: Self) fails { GameFault } { call(mut game, "release")? }
+
+    /// hold_start notes the call.
+    fn hold_start(mut game: Self, start: f64) fails { GameFault } { call(mut game, "hold ${four(start)}")? }
+
+    /// detach_view notes the call.
+    fn detach_view(mut game: Self) fails { GameFault } { call(mut game, "detach")? }
+
+    /// native_status lets the replay run on for a moment.
+    fn native_status(mut game: Self) -> NativeStatus fails { GameFault } {
+        // Move the replay up to its goal.
+        game.time += game.setup.cost
+        call(mut game, "status")?
+        game.frame += game.setup.frame_step
+        if game.is_running {
+            game.tick += game.setup.speed
+            if game.goal != 0 && game.tick >= game.goal {
+                game.tick = game.goal + game.setup.overshoot
+                game.is_running = false
+            }
+        }
+
+        // Report it.
+        let fault = if is_at(game, game.setup.fault_at) { "Native camera is unavailable: fault" } else { "" }
+        NativeStatus { tick: game.tick, is_paused: !game.is_running, frame: game.frame, fault }
+    }
+
+    /// note_speed_changed does nothing.
+    fn note_speed_changed(mut _game: Self) {}
+
+    /// suspend_debug_view notes the call.
+    fn suspend_debug_view(mut game: Self, is_suspended: bool) { game.log.push(if is_suspended { "debug off" } else { "debug on" }) }
+
+    /// show_message does nothing.
+    fn show_message(mut _game: Self, _message: str) {}
+}
+
+/// handle_of returns the present handle of a hero.
+priv fn handle_of(game: FakeGame, index: u32) -> u32 { if index == 2 && is_at(game, game.setup.hero_move_at) { 0x10002 } else { index } }
+
+impl GameUiHost for FakeGame {
+    /// is_fast_replay follows the setup.
+    fn is_fast_replay(mut game: Self) -> bool { game.setup.is_fast }
+
+    /// owns_camera returns the present owner.
+    fn owns_camera(mut game: Self) -> bool { game.owns_camera }
+
+    /// is_flying follows the setup.
+    fn is_flying(mut game: Self) -> bool { game.owns_camera && game.setup.is_flying }
+
+    /// require_camera notes the call.
+    fn require_camera(mut game: Self) fails { GameFault } { call(mut game, "camera?")? }
+
+    /// check_replay notes the call.
+    fn check_replay(mut game: Self) fails { GameFault } { call(mut game, "replay?")? }
+
+    /// original_value follows the setup.
+    fn original_value(mut game: Self, setting: UiSetting) -> Option<f64> {
+        if setting == .Hud && game.setup.original_hud >= 0.0 { .Some(game.setup.original_hud) } else { .None }
+    }
+
+    /// set_owner notes the call.
+    fn set_owner(mut game: Self, owner: UiOwner) fails { GameFault } { call(mut game, if owner == .GameUi { "owner game_ui" } else { "owner flight" })? }
+
+    /// is_console_open returns whether it is open.
+    fn is_console_open(mut game: Self) -> bool { game.has_console }
+
+    /// close_console notes the call.
+    fn close_console(mut game: Self) fails { GameFault } {
+        call(mut game, "close")?
+        game.has_console = false
+    }
+
+    /// hand_over_camera notes the call.
+    fn hand_over_camera(mut game: Self, mut _ui: GameUi, keeps_follow: bool) fails { GameFault } {
+        call(mut game, "hand_over ${flag(keeps_follow)}")?
+        game.owns_camera = false
+    }
+
+    /// restore_playback notes the call.
+    fn restore_playback(mut game: Self, mut _ui: GameUi) fails { GameFault } { call(mut game, "playback")? }
+
+    /// start_flight notes the call.
+    fn start_flight(mut game: Self, mut _ui: GameUi) fails { GameFault } {
+        call(mut game, "fly")?
+        game.owns_camera = true
+    }
+
+    /// play_hero notes the call.
+    fn play_hero(mut game: Self, mut _ui: GameUi) fails { GameFault } { call(mut game, "hero")? }
+
+    /// hide_stage_ui notes the call.
+    fn hide_stage_ui(mut game: Self) fails { GameFault } { call(mut game, "stage_ui")? }
+
+    /// own_health_value returns the cvar.
+    fn own_health_value(mut game: Self) -> Option<f64> {
+        if !game.setup.panel || is_at(game, game.setup.panel_gone_at) { return .None }
+        value_of(game, "citadel_hud_hide_own_health")
+    }
+
+    /// can_find_heroes follows the setup.
+    fn can_find_heroes(mut game: Self) -> bool { game.setup.heroes }
+
+    /// followed_hero returns the hero that the game follows.
+    fn followed_hero(mut game: Self) -> u32 fails { GameFault } {
+        call(mut game, "followed")?
+        if game.shown == 0 { fail refused("nobody") }
+        handle_of(game, game.shown)
+    }
+
+    /// check_selection notes the call.
+    fn check_selection(mut game: Self) fails { GameFault } { call(mut game, "select?")? }
+
+    /// shown_hero returns the same hero.
+    fn shown_hero(mut game: Self) -> u32 fails { GameFault } {
+        // An unknown build of the game has its own message.
+        game.time += game.setup.cost
+        call(mut game, "shown")?
+        if game.setup.strange { fail refused("Code Differs from the Reviewed Build.") }
+        if game.shown == 0 { fail refused("nobody") }
+        handle_of(game, game.shown)
+    }
+
+    /// players returns five heroes. Two of them look the same, and the last one has a handle that does not fit.
+    fn players(mut game: Self) -> Option<Vec<ReplayPlayer>> fails { GameFault } {
+        // The second hero can come back to life.
+        call(mut game, "players")?
+        let rows: Vec<ReplayPlayer> = []
+        for (index, name) in [(1u32, "a"), (2, "b"), (3, "c"), (4, "c"), (5, "e")] {
+            let handle = if index == 5 { 0x8006 } else { handle_of(game, index) }
+            rows.push(ReplayPlayer { handle, entity_index: index, model: "m$name", model_path: "p/$name" })
+        }
+        .Some(rows)
+    }
+}

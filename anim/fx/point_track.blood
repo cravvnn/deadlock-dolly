@@ -1,0 +1,63 @@
+namespace dolly_anim.fx
+
+/// POINT_TRACKS is the number of control points that a cue can animate, starting at control point 0.
+pub const POINT_TRACKS: u64 = 4
+/// MAX_POINT_KEYS is the most control point keys that a shot may hold.
+pub const MAX_POINT_KEYS: u64 = 512
+/// POINT_VALUE is the range of each number of a control point.
+pub const POINT_VALUE: dolly_anim.Range = dolly_anim.Range { low: -1000000.0, high: 1000000.0 }
+/// SAME_POINT_TIME is the difference in seconds up to which two keys of a control point are at one time.
+priv const SAME_POINT_TIME: f64 = 1e-4
+
+/// Curve says how a control point moves from one key to the next.
+@derive(Copy, Eq)
+pub enum Curve {
+    /// Linear moves in a straight line.
+    Linear,
+    /// Cubic follows a smooth curve through the keys.
+    Cubic,
+}
+
+/// PointKey sets a control point at one time.
+@derive(Copy, Eq)
+pub struct PointKey {
+    /// time is the time in seconds from the start of the cue.
+    pub time: f64,
+    /// value holds the three numbers of the control point.
+    pub value: [f64; 3],
+}
+
+/// PointTrack drives one control point of an effect.
+@derive(Eq)
+pub struct PointTrack {
+    /// curve says how the control point moves between keys.
+    pub curve: Curve = Curve.Linear,
+    /// target_uid is the object that the control point follows, or zero for none.
+    pub target_uid: u32 = 0,
+    /// target_anchor is the part of the target that the control point follows.
+    pub target_anchor: Anchor = Anchor.Origin,
+    /// keys holds the keys in order of time.
+    pub keys: Vec<PointKey> = [],
+}
+
+/// is_empty reports whether the track neither follows an object nor has a key.
+pub fn PointTrack.is_empty(track: PointTrack) -> bool { track.target_uid == 0 && track.keys.is_empty() }
+
+/// checked_track returns a track in its saved form: numbers rounded, keys in order, and no anchor without a target.
+priv fn checked_track(track: PointTrack, label: str) -> PointTrack fails { CueError } {
+    // Check each key.
+    if track.keys.len() > MAX_POINT_KEYS { fail invalid("$label holds at most $MAX_POINT_KEYS keys") }
+    let out = track.clone()
+    if out.target_uid == 0 { out.target_anchor = .Origin }
+    for at in 0..track.keys.len() {
+        let key = track.keys[at]
+        out.keys[at] = PointKey { time: setting(key.time, START, "$label key $at time")?, value: settings(key.value, POINT_VALUE, "$label key $at value")? }
+    }
+
+    // Sort them and look for two at one time.
+    out.keys.sort_by_key { key => std.f64.floor(key.time * 10000.0 + 0.5).to_i64() }
+    for at in 1..std.num.max(1u64, out.keys.len()) {
+        if out.keys[at].time - out.keys[at - 1].time <= SAME_POINT_TIME { fail invalid("$label holds two keys at the same time") }
+    }
+    out
+}

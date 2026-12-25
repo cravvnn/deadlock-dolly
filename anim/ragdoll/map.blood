@@ -1,0 +1,140 @@
+namespace dolly_anim.ragdoll
+
+/// NO_FLOOR is the height that marks an unused floor layer. Every real floor is above it.
+pub const NO_FLOOR: f64 = -100000.0
+/// OPEN_AIR is the largest number of a cell that is not a wall.
+priv const OPEN_AIR: u8 = 127
+/// CELL_UNITS is the size of a cell whose own size is not finite.
+priv const CELL_UNITS: f64 = 32.0
+
+/// MapGrid holds the floors and walls of a map in square cells, row by row from the smallest Y.
+pub struct MapGrid {
+    /// width is the number of cells along X.
+    pub width: u64,
+    /// height is the number of cells along Y.
+    pub height: u64,
+    /// origin_x is where the first column begins.
+    pub origin_x: f64 = 0.0,
+    /// origin_y is where the first row begins.
+    pub origin_y: f64 = 0.0,
+    /// cell_units is the size of a cell in units.
+    pub cell_units: f64,
+    /// floor_z holds the heights of up to four floors above each other for each cell. NO_FLOOR or less marks an unused one.
+    pub floor_z: Vec<[f64; 4]>,
+    /// street_z holds the height of the street for each cell without a floor. It is ignored unless it covers every cell.
+    pub street_z: Vec<f64> = [],
+    /// air holds a number for each cell. A cell with more than 127 is a wall. It is ignored unless it covers every cell.
+    pub air: Vec<u8> = [],
+    /// step_up is how far above a joint a floor may lie and still count as the one below it.
+    pub step_up: f64 = 28.0,
+    /// fallback_z is the height of the ground where nothing else is known.
+    pub fallback_z: f64 = 0.0,
+}
+
+/// MapSurface is a map grid that can be landed on.
+pub struct MapSurface {
+    /// grid is the checked grid. Its unused lists are empty.
+    priv grid: MapGrid,
+}
+
+/// new checks a grid. It must have cells of a positive size and floors for each of them.
+pub fn MapSurface.new(move grid: MapGrid) -> MapSurface fails { RagdollError } {
+    // Check the size.
+    if grid.width < 1 || grid.height < 1 || grid.cell_units <= 0.0 { fail invalid("A map grid needs a positive width, height and cell size") }
+    let count = grid.floor_z.len()
+    if count % grid.width != 0 || count / grid.width != grid.height { fail invalid("A map grid of ${grid.width} by ${grid.height} cells has floors for $count") }
+
+    // Replace numbers that are not finite, and drop lists that do not cover the map.
+    grid.origin_x = finite_or(grid.origin_x, 0.0)
+    grid.origin_y = finite_or(grid.origin_y, 0.0)
+    grid.cell_units = finite_or(grid.cell_units, CELL_UNITS)
+    grid.step_up = std.num.max(0.0f64, finite_or(grid.step_up, 28.0))
+    grid.fallback_z = finite_or(grid.fallback_z, 0.0)
+    if grid.street_z.len() != count { grid.street_z = [] }
+    if grid.air.len() != count { grid.air = [] }
+    MapSurface { grid: move grid }
+}
+
+/// column returns the column of a point. A point beyond the edge belongs to the last cell before it.
+priv fn MapSurface.column(map: MapSurface, x: f64) -> u64 { cell_of((x - map.grid.origin_x) / map.grid.cell_units, map.grid.width) }
+
+/// row returns the row of a point, in the same way.
+priv fn MapSurface.row(map: MapSurface, y: f64) -> u64 { cell_of((y - map.grid.origin_y) / map.grid.cell_units, map.grid.height) }
+
+/// cell_of returns the whole number of cells before a point, which must be one of `count`.
+priv fn cell_of(cells: f64, count: u64) -> u64 { bounded(std.f64.floor(cells), 0.0, (count - 1).to_f64()).to_u64() }
+
+/// is_wall reports whether a cell is solid.
+priv fn MapSurface.is_wall(map: MapSurface, column: u64, row: u64) -> bool {
+    if map.grid.air.is_empty() { false } else { map.grid.air[row * map.grid.width + column] > OPEN_AIR }
+}
+
+/// is_open reports whether a cell is on the map and not solid.
+priv fn MapSurface.is_open(map: MapSurface, column: i64, row: i64) -> bool {
+    if column < 0 || row < 0 || column >= map.grid.width.to_i64() || row >= map.grid.height.to_i64() { return false }
+    !map.is_wall(column.to_u64(), row.to_u64())
+}
+
+/// floor_at returns the height of the floor for something at a point: the highest floor below it, or the lowest one when all are above.
+pub fn MapSurface.floor_at(map: MapSurface, at: dolly_anim.cinema.Vec3) -> f64 {
+    // Look through the floors of the cell.
+    let cell = map.row(at.y) * map.grid.width + map.column(at.x)
+    let lowest: Option<f64> = .None
+    let below: Option<f64> = .None
+    for floor in map.grid.floor_z[cell] {
+        if !floor.is_finite() || floor <= NO_FLOOR { continue }
+        lowest = .Some(std.num.min(lowest ?? floor, floor))
+        if floor <= at.z + map.grid.step_up { below = .Some(std.num.max(below ?? floor, floor)) }
+    }
+    if below is .Some(floor) { return floor }
+    if lowest is .Some(floor) { return floor }
+
+    // Fall back to the street.
+    if map.grid.street_z.is_empty() { return map.grid.fallback_z }
+    let street = map.grid.street_z[cell]
+    if street.is_finite() && street > NO_FLOOR { street } else { map.grid.fallback_z }
+}
+
+/// leave_wall moves a ball out of a solid cell through the nearest side with an open cell behind it. The ball stays when there is none.
+priv fn MapSurface.leave_wall(map: MapSurface, center: dolly_anim.cinema.Vec3, radius: f64) -> Contact {
+    // Find the cell and its edges.
+    let out = Contact { position: center, touches: false }
+    let (column, row) = (map.column(center.x), map.row(center.y))
+    if !map.is_wall(column, row) { return out }
+    let size = map.grid.cell_units
+    let west = map.grid.origin_x + column.to_f64() * size
+    let south = map.grid.origin_y + row.to_f64() * size
+
+    // Compare the four ways out.
+    let nearest = std.f64.INFINITY
+    let sides: [(i64, i64); 4] = [(1, 0), (-1, 0), (0, 1), (0, -1)]
+    for (dx, dy) in sides {
+        if !map.is_open(column.to_i64() + dx, row.to_i64() + dy) { continue }
+        let at = center
+        if dx != 0 { at.x = if dx > 0 { west + size + radius } else { west - radius } }
+        if dy != 0 { at.y = if dy > 0 { south + size + radius } else { south - radius } }
+        let distance = std.f64.hypot(at.x - center.x, at.y - center.y)
+        if distance >= nearest { continue }
+        nearest = distance
+        out = Contact { position: at, touches: true, normal: dolly_anim.cinema.Vec3 { x: dx.to_f64(), y: dy.to_f64() } }
+    }
+    out
+}
+
+impl Surface for MapSurface {
+    /// contact moves the ball out of a wall and then lifts it onto the floor.
+    fn contact(surface: MapSurface, center: dolly_anim.cinema.Vec3, radius: f64) -> Contact {
+        // Leave the wall first, because the floor behind it may differ.
+        let out = surface.leave_wall(center, radius)
+        let at = out.position
+        let floor = surface.floor_at(at)
+        if !(at.z < floor + radius) { return out }
+
+        // Take the slope from the cells beside it.
+        let size = surface.grid.cell_units
+        let ahead = surface.floor_at(dolly_anim.cinema.Vec3 { x: at.x + size, y: at.y, z: at.z })
+        let beside = surface.floor_at(dolly_anim.cinema.Vec3 { x: at.x, y: at.y + size, z: at.z })
+        let normal = slope_normal(ahead - floor, beside - floor, size)
+        Contact { position: dolly_anim.cinema.Vec3 { x: at.x, y: at.y, z: floor + radius }, touches: true, normal }
+    }
+}

@@ -1,0 +1,114 @@
+namespace dolly_core.controller
+
+/// FastReplayError says why the stream did not start or did not do something.
+@derive(Eq)
+pub struct FastReplayError {
+    /// message is the text for the user.
+    pub message: str,
+}
+
+/// stream_error creates an error with a message.
+priv fn stream_error(message: str) -> FastReplayError { FastReplayError { message: message.clone() } }
+
+/// StreamStart is the server's answer to a start.
+@derive(Eq)
+pub struct StreamStart {
+    /// stub is the path of the file that the game plays until it takes the stream, or empty if there is none.
+    pub stub: str,
+    /// total_ticks is the length of the replay.
+    pub total_ticks: Option<i64> = .None,
+    /// start_tick is the first tick of the replay.
+    pub start_tick: i64 = 0,
+    /// tick_interval is the length of a tick in seconds, or 0 if nobody knows.
+    pub tick_interval: f64 = 0.0,
+}
+
+/// StreamSeek is the server's answer to a jump.
+@derive(Copy, Eq)
+pub struct StreamSeek {
+    /// tick is where the replay is after the jump, or none if the server does not tell.
+    pub tick: Option<i64> = .None,
+    /// mark says how to recognize the jump.
+    pub mark: StreamMark = StreamMark {},
+    /// is_pending says whether the server jumps later.
+    pub is_pending: bool = false,
+}
+
+/// StreamFill says how much of the replay waits for the game.
+@derive(Copy, Eq)
+pub struct StreamFill {
+    /// unread_records counts the ticks that the game has not read.
+    pub unread_records: i64 = 0,
+    /// is_at_end says whether the replay is over.
+    pub is_at_end: bool = false,
+}
+
+/// StreamLoop is a part of the replay that plays again and again.
+@derive(Copy, Eq)
+pub struct StreamLoop {
+    /// is_on says whether it does.
+    pub is_on: bool = false,
+    /// first_tick is where it starts.
+    pub first_tick: i64 = 0,
+    /// last_tick is where it ends.
+    pub last_tick: i64 = 0,
+}
+
+/// ParticleFilter says which particle effects the server leaves out.
+@derive(Eq)
+pub struct ParticleFilter {
+    /// hides_all leaves out all of them.
+    pub hides_all: bool = false,
+    /// hidden are the numbers of the effects to leave out.
+    pub hidden: Vec<i64> = [],
+    /// solo is the number of the only effect to keep, or 0.
+    pub solo: i64 = 0,
+}
+
+/// StreamHost is DollyReplayServer.exe with the game that plays its stream, and a clock.
+pub trait StreamHost {
+    /// make_stub_folder creates the folder for the stubs if it is not there.
+    fn make_stub_folder(mut host: Self, folder: str) fails { FastReplayError }
+    /// start_stream starts the server for a replay. It writes a stub into the folder, and ends with the game or when nobody uses it.
+    fn start_stream(mut host: Self, replay: str, folder: str) -> StreamStart fails { FastReplayError }
+    /// is_stub_in says whether a file lies in a folder itself, after every link is followed.
+    fn is_stub_in(mut host: Self, stub: str, folder: str) -> bool
+    /// is_stream_running says whether the server runs.
+    fn is_stream_running(mut host: Self) -> bool
+    /// stream_header reads the shared memory, or returns none if nobody can read it.
+    fn stream_header(mut host: Self) -> Option<StreamHeader>
+    /// stream_fill asks the server how much waits for the game.
+    fn stream_fill(mut host: Self) -> StreamFill fails { FastReplayError }
+    /// stream_play makes the server run at a speed. It answers when some ticks wait for the game.
+    fn stream_play(mut host: Self, rate: f64) fails { FastReplayError }
+    /// stream_pause makes the server stand still.
+    fn stream_pause(mut host: Self) fails { FastReplayError }
+    /// stream_seek jumps to a tick. A full jump sends everything again instead of the changes.
+    fn stream_seek(mut host: Self, tick: i64, is_full: bool) -> StreamSeek fails { FastReplayError }
+    /// stream_step queues some ticks, and returns the last tick of the server if it tells.
+    fn stream_step(mut host: Self, count: i64) -> Option<u32> fails { FastReplayError }
+    /// stream_loop sets the loop.
+    fn stream_loop(mut host: Self, range: StreamLoop) fails { FastReplayError }
+    /// stream_filter leaves out some entities. It returns a mark if the server sent the present tick again.
+    fn stream_filter(mut host: Self, mask: u32) -> Option<StreamMark> fails { FastReplayError }
+    /// stream_particles leaves out some particle effects. It returns a mark if the server sent the present tick again.
+    fn stream_particles(mut host: Self, filter: ParticleFilter) -> Option<StreamMark> fails { FastReplayError }
+    /// stream_effects returns the server's JSON list of the particle effects around the present tick.
+    fn stream_effects(mut host: Self) -> str fails { FastReplayError }
+    /// stream_export makes the server produce only the ticks that Dolly asks for.
+    fn stream_export(mut host: Self, is_on: bool) fails { FastReplayError }
+    /// close_stream ends the server.
+    fn close_stream(mut host: Self) fails { FastReplayError }
+    /// pause_player sends demo_pause to the game itself.
+    fn pause_player(mut host: Self) fails { GameFault }
+    /// resume_player sends demo_resume to the game itself.
+    fn resume_player(mut host: Self) fails { GameFault }
+    /// is_loading_cancelled says whether the user no longer wants this replay.
+    fn is_loading_cancelled(mut host: Self) -> bool
+    /// warn_stream writes a warning into the log.
+    fn warn_stream(mut host: Self, message: str)
+    /// stream_seconds returns the seconds of a clock that never goes back.
+    fn stream_seconds(mut host: Self) -> f64
+    /// rest_seconds waits.
+    fn rest_seconds(mut host: Self, seconds: f64)
+}

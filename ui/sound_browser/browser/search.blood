@@ -1,0 +1,87 @@
+namespace dolly_ui.sound_browser
+
+/// CONVERSATION_LIMIT is the most conversations that the list shows.
+priv const CONVERSATION_LIMIT: u64 = 300
+
+/// SOUND_LIMIT is the most sounds that the list shows.
+priv const SOUND_LIMIT: u64 = 400
+
+/// SearchRequest is what the person looks for.
+@derive(Eq)
+pub struct SearchRequest {
+    /// category is the chosen category.
+    pub category: SoundCategory,
+    /// text holds the words to find, without space around them.
+    pub text: str,
+    /// hero is the folder of the chosen hero, or empty for all heroes.
+    pub hero: str,
+    /// limit is the most results to return.
+    pub limit: u64,
+}
+
+/// SearchResults is what a search found, in the order to show.
+@derive(Eq)
+pub enum SearchResults {
+    /// Conversations answer a search for conversations.
+    Conversations(Vec<ConversationItem>),
+    /// Sounds answer a search in any other category.
+    Sounds(Vec<SoundItem>),
+}
+
+/// HeroChoice is a row of the hero filter.
+@derive(Eq)
+pub struct HeroChoice {
+    /// hero is the folder of the hero, or empty for all heroes.
+    pub hero: str,
+    /// label is the text to show.
+    pub label: str,
+}
+
+/// CatalogState is how far the caller got with the sounds of the game.
+@derive(Eq)
+pub enum CatalogState {
+    /// Loading means that the caller still reads the sounds.
+    Loading,
+    /// Missing means that the caller did not find the game.
+    Missing,
+    /// Failed holds why the caller could not read the sounds.
+    Failed(str),
+    /// Ready means that the person can search.
+    Ready {
+        /// sounds is the number of sounds.
+        sounds: u64,
+        /// conversations is the number of conversations.
+        conversations: u64,
+    },
+}
+
+/// len returns the number of results.
+pub fn SearchResults.len(results: SearchResults) -> u64 {
+    match results {
+        .Conversations(found) => found.len(),
+        .Sounds(found) => found.len(),
+    }
+}
+
+/// hero_choices returns the rows of the hero filter for the folder and the name of each hero. The folder tells heroes with the same name apart.
+pub fn hero_choices(heroes: [(str, str)]) -> Vec<HeroChoice> {
+    let out = [HeroChoice { hero: "", label: "All heroes" }]
+    for (hero, name) in heroes {
+        let is_taken = out.any({ choice => choice.label == name })
+        out.push(HeroChoice { hero: hero.clone(), label: if is_taken { "$name ($hero)" } else { name.clone() } })
+    }
+    out
+}
+
+/// count_text returns a number of things with a comma between each three digits.
+priv fn count_text(count: u64) -> str { dolly_ui.shell.grouped(count.to_i64()) }
+
+/// pill returns the short text beside the title of the window.
+pub fn CatalogState.pill(state: CatalogState) -> str {
+    match state {
+        .Loading => "Indexing…",
+        .Missing => "VPK missing",
+        .Failed(_) => "Index failed",
+        .Ready { sounds, .. } => "${count_text(sounds)} sounds",
+    }
+}

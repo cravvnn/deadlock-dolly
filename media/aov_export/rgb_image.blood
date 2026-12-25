@@ -1,0 +1,67 @@
+namespace dolly_media.aov_export
+
+/// RgbImage is a picture of linear light.
+@derive(Eq)
+pub struct RgbImage {
+    /// width is the number of pixels in a line.
+    priv width: u64,
+    /// height is the number of lines.
+    priv height: u64,
+    /// values holds red, green and blue of each pixel, in lines from the top.
+    priv values: Vec<f32>,
+}
+
+/// new checks the length of the values and returns the picture.
+pub fn RgbImage.new(width: u64, height: u64, move values: Vec<f32>) -> RgbImage fails { AovExportError } {
+    if values.len() != width * height * 3 { fail AovExportError.SizeMismatch { name: "RGB" } }
+    RgbImage { width, height, values: move values }
+}
+
+/// from_part returns the channels R, G and B of a part.
+pub fn RgbImage.from_part(part: dolly_media.aov_export.exr_io.ExrPart) -> RgbImage fails { dolly_media.aov_export.exr_io.ExrError } {
+    // Data without these channels is not a picture.
+    let red = color_channel(part, "R")?
+    let green = color_channel(part, "G")?
+    let blue = color_channel(part, "B")?
+
+    // Put the three values of each pixel together.
+    let values: Vec<f32> = Vec.with_capacity(part.width * part.height * 3)
+    for i in 0..part.width * part.height {
+        values.push(red.samples.at(i))
+        values.push(green.samples.at(i))
+        values.push(blue.samples.at(i))
+    }
+    RgbImage { width: part.width, height: part.height, values }
+}
+
+/// columns returns the number of pixels in a line.
+pub fn RgbImage.columns(image: RgbImage) -> u64 { image.width }
+
+/// rows returns the number of lines.
+pub fn RgbImage.rows(image: RgbImage) -> u64 { image.height }
+
+/// at returns a pixel and traps outside the picture.
+pub fn RgbImage.at(image: RgbImage, column: u64, row: u64) -> (f32, f32, f32) {
+    let i = (row * image.width + column) * 3
+    (image.values[i], image.values[i + 1], image.values[i + 2])
+}
+
+/// has_size_of says whether two pictures have the same size.
+pub fn RgbImage.has_size_of(image: RgbImage, other: RgbImage) -> bool { image.width == other.width && image.height == other.height }
+
+/// view_values returns red, green and blue of each pixel, in lines from the top.
+pub fn RgbImage.view_values(image: RgbImage) -> [f32] { image.values.view_of() }
+
+/// half_channel returns one color (0 for red, 1 for green, 2 for blue) as the values of 16 bits that a file stores.
+pub fn RgbImage.half_channel(image: RgbImage, color: u64) -> Vec<f16> requires color < 3 {
+    [image.values[i * 3 + color].to_f16() for i in 0..image.width * image.height]
+}
+
+/// color_channel returns a channel that a color picture must have.
+priv fn color_channel(part: dolly_media.aov_export.exr_io.ExrPart, name: str) -> view dolly_media.aov_export.exr_io.ExrChannel from { part }
+    fails { dolly_media.aov_export.exr_io.ExrError } {
+    let .Some(channel) = part.channel(name) else {
+        fail dolly_media.aov_export.exr_io.ExrError.MissingChannel { part: part.name.clone(), channel: name.clone() }
+    }
+    channel
+}

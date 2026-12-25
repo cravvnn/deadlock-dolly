@@ -1,0 +1,436 @@
+namespace dolly_media.blender_rig
+
+/// SIDEBAR_SCRIPT is the Python script of the sidebar in Blender. It matches the two ways of moving a limb, resets the pose and shows layers.
+priv const SIDEBAR_SCRIPT: str = r##""""Dolly Rig sidebar for the 3D viewport. Press N and choose Dolly Rig."""
+import json
+import math
+import bpy
+from mathutils import Matrix, Vector
+
+
+def _active_dolly_armature(context):
+    obj = context.active_object
+    if obj and obj.type == "ARMATURE" and obj.get("dolly_rig_version"):
+        return obj
+    if obj and obj.parent and obj.parent.type == "ARMATURE" and obj.parent.get("dolly_rig_version"):
+        return obj.parent
+    return None
+
+
+def _get_rig_meta(arm):
+    raw = arm.get("dolly_rig_meta")
+    if not raw:
+        return {}
+    try:
+        return json.loads(raw)
+    except Exception:
+        return {}
+
+
+def _snap_rest_delta(arm, src_mat, src_name: str, dst_pb):
+    eb_src, eb_dst = arm.data.bones[src_name], arm.data.bones[dst_pb.name]
+    dst_pb.matrix = src_mat @ (eb_src.matrix_local.inverted() @ eb_dst.matrix_local)
+
+
+def _snap_limb_ik_to_fk(arm, meta, limb_key: str):
+    info = (meta.get("limbs") or {}).get(limb_key)
+    if not info:
+        return False
+    pbs = arm.pose.bones
+    fk_u, fk_l, fk_e = (pbs.get(info["fk"][i]) for i in range(3))
+    ik_tgt, pole = pbs.get(info["ik_target"]), pbs.get(info["pole"])
+    if not (fk_u and fk_l and fk_e and ik_tgt):
+        return False
+    mw = arm.matrix_world
+    if info.get("foot_roll") and info["foot_roll"] in pbs:
+        fr = pbs[info["foot_roll"]]
+        fr.rotation_euler, fr.rotation_quaternion = (0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0)
+    _snap_rest_delta(arm, fk_e.matrix, fk_e.name, ik_tgt)
+    if info.get("ik_toe") and len(info["fk"]) >= 4 and info["fk"][3] in pbs and info["ik_toe"] in pbs:
+        fk_t = pbs[info["fk"][3]]
+        _snap_rest_delta(arm, fk_t.matrix, fk_t.name, pbs[info["ik_toe"]])
+    if pole is not None:
+        a, b, c = mw @ fk_u.head, mw @ fk_l.head, mw @ fk_e.head
+        bend = b - (a + c) * 0.5
+        if bend.length < 1e-3:
+            bend = mw.to_3x3() @ fk_u.matrix.to_3x3() @ Vector((1.0, 0.0, 0.0))
+        pole_dist = ((b - a).length + (c - b).length) * (0.55 if limb_key.startswith("leg_") else 0.45)
+        pm = pole.matrix.copy()
+        pm.translation = mw.inverted() @ (b + bend.normalized() * pole_dist)
+        pole.matrix = pm
+    bpy.context.view_layer.update()
+    return True
+
+
+def _snap_limb_fk_to_ik(arm, meta, limb_key: str):
+    info = (meta.get("limbs") or {}).get(limb_key)
+    if not info:
+        return False
+    pbs = arm.pose.bones
+    mchs = [pbs.get(n) for n in info["mch"]]
+    fks = [pbs.get(n) for n in info["fk"]]
+    if any(x is None for x in mchs) or any(x is None for x in fks):
+        return False
+    for mch_pb, fk_pb in zip(mchs, fks):
+        _snap_rest_delta(arm, mch_pb.matrix, mch_pb.name, fk_pb)
+        bpy.context.view_layer.update()
+    return True
+
+
+class DOLLY_OT_rig_reset_pose(bpy.types.Operator):
+    bl_idname = "dolly.rig_reset_pose"
+    bl_label = "Reset Pose"
+    bl_description = "Reset transforms on all visible Dolly Rig controls (or selected controls only)"
+    bl_options = {"REGISTER", "UNDO"}
+
+    selected_only: bpy.props.BoolProperty(default=False)
+
+    def execute(self, context):
+        arm = _active_dolly_armature(context)
+        if not arm:
+            return {"CANCELLED"}
+        bones = context.selected_pose_bones if (self.selected_only and context.mode == "POSE") else arm.pose.bones
+        for pb in bones:
+            if not self.selected_only and not pb.name.startswith("CTRL_"):
+                continue
+            pb.location = (0.0, 0.0, 0.0)
+            pb.rotation_quaternion = (1.0, 0.0, 0.0, 0.0)
+            pb.rotation_euler = (0.0, 0.0, 0.0)
+            pb.scale = (1.0, 1.0, 1.0)
+        return {"FINISHED"}
+
+
+class DOLLY_OT_rig_snap_limb(bpy.types.Operator):
+    bl_idname = "dolly.rig_snap_limb"
+    bl_label = "Snap IK / FK"
+    bl_description = "Snap IK controls to FK pose or FK controls to IK pose with zero pop"
+    bl_options = {"REGISTER", "UNDO"}
+
+    limb_key: bpy.props.StringProperty()
+    direction: bpy.props.EnumProperty(
+        items=[("IK_TO_FK", "IK -> FK", ""), ("FK_TO_IK", "FK -> IK", "")],
+        default="IK_TO_FK",
+    )
+    switch_after: bpy.props.BoolProperty(default=True)
+
+    def execute(self, context):
+        arm = _active_dolly_armature(context)
+        if not arm:
+            return {"CANCELLED"}
+        meta = _get_rig_meta(arm)
+        info = (meta.get("limbs") or {}).get(self.limb_key)
+        if not info:
+            return {"CANCELLED"}
+        prop = info["ik_prop"]
+        if self.direction == "IK_TO_FK":
+            _snap_limb_ik_to_fk(arm, meta, self.limb_key)
+            if self.switch_after:
+                arm[prop] = 1.0
+                col_on = "Arms IK" if self.limb_key.startswith("arm_") else "Legs IK"
+                if arm.data.collections.get(col_on):
+                    arm.data.collections[col_on].is_visible = True
+        else:
+            _snap_limb_fk_to_ik(arm, meta, self.limb_key)
+            if self.switch_after:
+                arm[prop] = 0.0
+                col_on = "Arms FK" if self.limb_key.startswith("arm_") else "Legs FK"
+                if arm.data.collections.get(col_on):
+                    arm.data.collections[col_on].is_visible = True
+        arm.update_tag()
+        context.view_layer.update()
+        return {"FINISHED"}
+
+
+class DOLLY_OT_rig_toggle_pose_mode(bpy.types.Operator):
+    bl_idname = "dolly.rig_toggle_pose_mode"
+    bl_label = "Toggle Pose Mode"
+    bl_description = "Select the Dolly Rig armature and switch cleanly between Pose Mode and Object Mode"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        arm = _active_dolly_armature(context)
+        if not arm:
+            return {"CANCELLED"}
+        if context.mode == "POSE" and context.active_object == arm:
+            bpy.ops.object.mode_set(mode="OBJECT")
+        else:
+            if context.mode != "OBJECT":
+                bpy.ops.object.mode_set(mode="OBJECT")
+            for o in list(context.selected_objects):
+                o.select_set(False)
+            arm.hide_viewport = False
+            arm.select_set(True)
+            context.view_layer.objects.active = arm
+            bpy.ops.object.mode_set(mode="POSE")
+        return {"FINISHED"}
+
+
+class DOLLY_OT_rig_key_visible(bpy.types.Operator):
+    bl_idname = "dolly.rig_key_visible"
+    bl_label = "Key Visible Controls"
+    bl_description = "Insert location and rotation keyframes on all visible Dolly Rig controls at the current frame"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        arm = _active_dolly_armature(context)
+        if not arm:
+            return {"CANCELLED"}
+        frame = context.scene.frame_current
+        vis_names = {b.name for c in arm.data.collections if c.is_visible for b in c.bones}
+        keyed = 0
+        for pb in arm.pose.bones:
+            if pb.name not in vis_names or not pb.name.startswith("CTRL_"):
+                continue
+            if not all(pb.lock_location):
+                pb.keyframe_insert(data_path="location", frame=frame)
+            if not all(pb.lock_rotation):
+                dp = "rotation_quaternion" if pb.rotation_mode == "QUATERNION" else "rotation_euler"
+                pb.keyframe_insert(data_path=dp, frame=frame)
+            keyed += 1
+        self.report({"INFO"}, f"Keyframed {keyed} controls on frame {frame}")
+        return {"FINISHED"}
+
+
+class DOLLY_OT_rig_snap_to_game_pose(bpy.types.Operator):
+    bl_idname = "dolly.rig_snap_to_game_pose"
+    bl_label = "Snap Controls to Game Pose"
+    bl_description = "Match all Dolly Rig FK/IK controls to the current Source 2 deform pose so you can edit it cleanly"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        arm = _active_dolly_armature(context)
+        if not arm:
+            return {"CANCELLED"}
+        meta = _get_rig_meta(arm)
+        # Temporarily evaluate pure Source 2 deform pose
+        arm["dolly_rig_influence"] = 0.0
+        arm.update_tag()
+        context.view_layer.update()
+
+        pbs = arm.pose.bones
+        # Snapshot world-space matrices of every mapped Source 2 deform bone
+        bind_map = meta.get("ctrl_to_deform") or []
+        deform_mats = {}
+        for item in bind_map:
+            dname = item["deform"]
+            if dname in pbs:
+                deform_mats[dname] = pbs[dname].matrix.copy()
+
+        for item in bind_map:
+            cname, dname = item["ctrl"], item["deform"]
+            if cname in pbs and dname in deform_mats:
+                _snap_rest_delta(arm, deform_mats[dname], dname, pbs[cname])
+                context.view_layer.update()
+
+        # Snap IK targets & poles to match the newly snapped FK limbs
+        for limb_key in (meta.get("limbs") or {}):
+            _snap_limb_ik_to_fk(arm, meta, limb_key)
+
+        arm["dolly_rig_influence"] = 1.0
+        arm.update_tag()
+        context.view_layer.update()
+        return {"FINISHED"}
+
+
+class DOLLY_OT_rig_toggle_collection(bpy.types.Operator):
+    bl_idname = "dolly.rig_toggle_collection"
+    bl_label = "Toggle Bone Collection"
+    bl_description = "Show or hide this rig bone collection"
+    bl_options = {"REGISTER", "UNDO"}
+
+    col_name: bpy.props.StringProperty()
+
+    def execute(self, context):
+        arm = _active_dolly_armature(context)
+        if not arm:
+            return {"CANCELLED"}
+        col = arm.data.collections.get(self.col_name)
+        if col is not None:
+            col.is_visible = not col.is_visible
+        return {"FINISHED"}
+
+
+class DOLLY_OT_rig_toggle_mesh(bpy.types.Operator):
+    bl_idname = "dolly.rig_toggle_mesh"
+    bl_label = "Toggle Mesh Bodygroup"
+    bl_description = "Toggle viewport and render visibility for this hero mesh/accessory"
+    bl_options = {"REGISTER", "UNDO"}
+
+    obj_name: bpy.props.StringProperty()
+
+    def execute(self, context):
+        obj = bpy.data.objects.get(self.obj_name)
+        if obj is None:
+            return {"CANCELLED"}
+        nv = not obj.hide_viewport
+        obj.hide_viewport = nv
+        obj.hide_render = nv
+        return {"FINISHED"}
+
+
+class DOLLY_PT_rig_main(bpy.types.Panel):
+    bl_label = "Dolly Rig"
+    bl_idname = "DOLLY_PT_rig_main"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "Dolly Rig"
+
+    @classmethod
+    def poll(cls, context):
+        return _active_dolly_armature(context) is not None
+
+    def draw(self, context):
+        layout = self.layout
+        arm = _active_dolly_armature(context)
+        meta = _get_rig_meta(arm)
+        hero_name = meta.get("hero_name") or arm.name
+
+        # Header & Quick Actions
+        box = layout.box()
+        row = box.row(align=True)
+        row.label(text=f"{hero_name}", icon="ARMATURE_DATA")
+        row.prop(arm, "show_in_front", text="X-Ray", toggle=True)
+        in_pose = (context.mode == "POSE" and context.active_object == arm)
+        box.operator(
+            "dolly.rig_toggle_pose_mode",
+            text="Exit Pose Mode" if in_pose else "Pose Character",
+            icon="POSE_HLT",
+            depress=in_pose,
+        )
+        row2 = box.row(align=True)
+        op_all = row2.operator("dolly.rig_reset_pose", text="Reset Pose", icon="LOOP_BACK")
+        op_all.selected_only = False
+        op_sel = row2.operator("dolly.rig_reset_pose", text="Reset Sel", icon="RESTRICT_SELECT_OFF")
+        op_sel.selected_only = True
+        row2.operator("dolly.rig_key_visible", text="Key All", icon="KEY_HLT")
+
+        # Rig Influence / Game Animation Blend
+        if "dolly_rig_influence" in arm:
+            anim_box = layout.box()
+            anim_box.label(text="Control Rig / Animation", icon="ACTION")
+            anim_box.prop(arm, '["dolly_rig_influence"]', text="Control Rig Blend", slider=True)
+            anim_box.operator("dolly.rig_snap_to_game_pose", text="Snap Controls to Pose", icon="SNAP_ON")
+
+        # Limb IK/FK Controls
+        limbs = meta.get("limbs") or {}
+        if limbs:
+            lbox = layout.box()
+            lbox.label(text="IK / FK Limbs", icon="CON_KINEMATIC")
+            for label, key in (("Left Arm", "arm_L"), ("Right Arm", "arm_R"), ("Left Leg", "leg_L"), ("Right Leg", "leg_R")):
+                info = limbs.get(key)
+                if not info:
+                    continue
+                prop = info["ik_prop"]
+                if prop not in arm:
+                    continue
+                col = lbox.column(align=True)
+                r = col.row(align=True)
+                r.prop(arm, f'["{prop}"]', text=f"{label} IK", slider=True)
+                op1 = r.operator("dolly.rig_snap_limb", text="->IK")
+                op1.limb_key = key
+                op1.direction = "IK_TO_FK"
+                op2 = r.operator("dolly.rig_snap_limb", text="->FK")
+                op2.limb_key = key
+                op2.direction = "FK_TO_IK"
+                sp_prop = info.get("space_prop")
+                if sp_prop and sp_prop in arm:
+                    col.prop(arm, f'["{sp_prop}"]', text=f"  {label} Follow Chest", slider=True)
+
+        pbs = arm.pose.bones
+        hf_rows = [
+            (pref, lbl) for pref, lbl in (("CTRL_Fingers_Curl_", "Grip"), ("CTRL_FootRoll_", "Roll"))
+            if f"{pref}L" in pbs or f"{pref}R" in pbs
+        ]
+        if hf_rows:
+            qbox = layout.box()
+            qbox.label(text="Hands & Feet", icon="VIEW_PAN")
+            for pref, lbl in hf_rows:
+                r = qbox.row(align=True)
+                for s in ("L", "R"):
+                    if f"{pref}{s}" in pbs:
+                        r.prop(pbs[f"{pref}{s}"], "rotation_euler", index=0, text=f"{lbl} {s}")
+
+        he_props = [(k, lbl) for k, lbl in (("head_follow", "Head Follow Neck"), ("eye_follow_head", "Eyes Follow Head")) if k in arm]
+        if he_props:
+            fbox = layout.box()
+            fbox.label(text="Head & Eyes", icon="HIDE_OFF")
+            for k, lbl in he_props:
+                fbox.prop(arm, f'["{k}"]', text=lbl, slider=True)
+
+        # Clean Bone Collection Toggles (2-column grid)
+        cbox = layout.box()
+        cbox.label(text="Rig Layers", icon="OUTLINER_COLLECTION")
+        grid = cbox.grid_flow(row_major=True, columns=2, even_columns=True, align=True)
+        for cname in (
+            "Main", "Face & Eyes",
+            "Arms IK", "Arms FK",
+            "Legs IK", "Legs FK",
+            "Fingers", "Fingers Detail",
+            "Face Detail", "Weapons & Props",
+            "Cloth & Hair", "Deform (Source 2)",
+        ):
+            bc = arm.data.collections.get(cname)
+            if bc is None or len(bc.bones) == 0:
+                continue
+            op = grid.operator("dolly.rig_toggle_collection", text=cname, depress=bc.is_visible)
+            op.col_name = cname
+
+        # Hero Bodygroups / Accessories
+        meshes = [o for o in arm.children if o.type == "MESH"]
+        if len(meshes) > 1:
+            mbox = layout.box()
+            mbox.label(text="Meshes & Accessories", icon="MESH_DATA")
+            for mo in meshes:
+                short = mo.name.split(" | ", 1)[-1].rsplit(".", 1)[-1]
+                r = mbox.row(align=True)
+                op = r.operator(
+                    "dolly.rig_toggle_mesh",
+                    text=short,
+                    icon="HIDE_OFF" if not mo.hide_viewport else "HIDE_ON",
+                    depress=not mo.hide_viewport,
+                )
+                op.obj_name = mo.name
+
+        # Hero Shader Quick Controls (Rim / No-Fresnel / Shadow Lift)
+        rim_grp = bpy.data.node_groups.get(f"Dolly | {hero_name} Rim Controls")
+        if rim_grp is not None:
+            sbox = layout.box()
+            sbox.label(text="Hero Shader Controls", icon="SHADING_RENDERED")
+            for n in rim_grp.nodes:
+                if n.type == "VALUE" and any(k in n.label for k in ("Rim Strength", "Shadow Lift", "Rim Wrap")):
+                    lbl = n.label.split(" (", 1)[0]
+                    sbox.prop(n.outputs[0], "default_value", text=lbl)
+
+
+_CLASSES = (
+    DOLLY_OT_rig_reset_pose,
+    DOLLY_OT_rig_snap_limb,
+    DOLLY_OT_rig_snap_to_game_pose,
+    DOLLY_OT_rig_toggle_pose_mode,
+    DOLLY_OT_rig_key_visible,
+    DOLLY_OT_rig_toggle_collection,
+    DOLLY_OT_rig_toggle_mesh,
+    DOLLY_PT_rig_main,
+)
+
+
+def register():
+    for cls in _CLASSES:
+        try:
+            bpy.utils.unregister_class(cls)
+        except Exception:
+            pass
+        bpy.utils.register_class(cls)
+
+
+def unregister():
+    for cls in reversed(_CLASSES):
+        try:
+            bpy.utils.unregister_class(cls)
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    register()
+"##

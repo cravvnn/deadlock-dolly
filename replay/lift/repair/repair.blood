@@ -1,0 +1,229 @@
+namespace dolly_replay.lift.repair
+
+/// MAX_REPLAY_FILE is the 32-bit maximum replay file size accepted by repair.
+pub const MAX_REPLAY_FILE: u64 = 0xFFFFFFFF
+
+/// FileStamp identifies one unmodified state of a replay file for TOCTOU verification.
+@derive(Copy, Eq)
+pub struct FileStamp {
+    /// dev is the filesystem device id.
+    pub dev: u64,
+    /// ino is the inode number.
+    pub ino: u64,
+    /// size is the byte length.
+    pub size: u64,
+    /// mtime_ns is the modification timestamp in nanoseconds.
+    pub mtime_ns: i64,
+}
+
+/// RepairHost abstracts file reading, stamping and publishing for pure replay repair.
+pub trait RepairHost {
+    /// repair_file_stamp returns the current FileStamp for path.
+    fn repair_file_stamp(mut host: Self, path: str) -> FileStamp fails { RepairError }
+    /// repair_read_all reads the complete bytes of path.
+    fn repair_read_all(mut host: Self, path: str) -> Vec<u8> fails { RepairError }
+    /// repair_write_new publishes repaired bytes to a new path without overwriting an existing file.
+    fn repair_write_new(mut host: Self, path: str, bytes: [u8]) fails { RepairError }
+}
+
+/// RepairStats summarizes the edits applied to a repaired replay byte slice.
+@derive(Copy, Eq)
+pub struct RepairStats {
+    /// patched_records counts demo records rewritten.
+    pub patched_records: u64,
+    /// cleared_flags counts incomplete manifest bits cleared.
+    pub cleared_flags: u64,
+    /// byte_delta is the signed change in total file size.
+    pub byte_delta: i64,
+}
+
+/// RepairedReplay holds the verified repaired bytes and summary statistics.
+@derive(Eq)
+pub struct RepairedReplay {
+    /// bytes holds the complete repaired .dem file.
+    pub bytes: Vec<u8>,
+    /// stats summarizes what changed.
+    pub stats: RepairStats,
+}
+
+/// RecordLocation remembers the header and payload bounds of a scanned packet record.
+@derive(Copy, Eq)
+priv struct RecordLocation {
+    /// command is the raw command varint including the compression bit.
+    command: u32,
+    /// size_pos is the byte offset where the payload length varint begins.
+    size_pos: u64,
+    /// body is the byte offset where the payload begins.
+    body: u64,
+    /// end is the exclusive byte offset after the record.
+    end: u64,
+}
+
+/// never_cancelled always returns false during synchronous packet index validation.
+priv fn never_cancelled() -> bool { false }
+
+/// inspect_repair scans a replay byte slice and returns its repair patches without rewriting it.
+pub fn inspect_repair(replay: [u8]) -> Vec<RecordPatch> fails { RepairError } {
+    let (patches, _) = scan_replay_bytes(replay)?
+    patches
+}
+
+/// repair_bytes applies the incomplete-manifest workaround to a Source 2 demo byte slice and verifies the result.
+pub fn repair_bytes(replay: [u8]) -> RepairedReplay fails { RepairError } {
+    // Validate the original replay through PacketIndex before scanning.
+    let index = try { dolly_replay.workspace.packets.PacketIndex.read(replay, never_cancelled)? } catch {
+        _ => fail repair_err("This is not a completed, supported replay file."),
+    }
+    let (patches, locations) = scan_replay_bytes(replay)?
+    if patches.is_empty() { fail repair_err("This replay does not contain the incomplete-manifest pattern this repair recognizes.") }
+
+    // Build replacement records for every patched offset.
+    let (replacements, cleared) = build_replacements(replay, patches, locations)?
+    let fixed = assemble_repaired(replay, replacements)?
+
+    // Re-verify the repaired bytes match the original packet index identically.
+    let verified = try { dolly_replay.workspace.packets.PacketIndex.read(fixed, never_cancelled)? } catch {
+        _ => fail repair_err("The repaired copy did not pass its replay checks."),
+    }
+    if verified.ticks != index.ticks || verified.total_ticks != index.total_ticks || verified.playback_seconds != index.playback_seconds {
+        fail repair_err("The repaired copy did not pass its replay checks.")
+    }
+    let delta = fixed.len().to_i64() - replay.len().to_i64()
+    RepairedReplay {
+        bytes: fixed,
+        stats: RepairStats { patched_records: replacements.len(), cleared_flags: cleared, byte_delta: delta },
+    }
+}
+
+/// repair_replay reads source, checks TOCTOU file stamps, repairs bytes and writes a new output .dem file.
+pub fn repair_replay<H: RepairHost>(mut host: H, source: str, output: str) -> RepairStats fails { RepairError } {
+    // Refuse overwriting the source or choosing non-.dem paths.
+    let lower_src = std.text.lower(source)
+    let lower_out = std.text.lower(output)
+    if source == output || !lower_src.ends_with(".dem") || !lower_out.ends_with(".dem") {
+        fail repair_err("Choose a new .dem filename for the repaired copy.")
+    }
+
+    // Read source with before/after stamps to detect concurrent replacement.
+    let before = host.repair_file_stamp(source)?
+    let original = host.repair_read_all(source)?
+    let after_read = host.repair_file_stamp(source)?
+    if before != after_read || before.size != original.len() {
+        fail repair_err("The original replay changed while it was being checked.")
+    }
+
+    // Repair and verify the bytes, re-checking the source stamp before publishing.
+    let repaired = repair_bytes(original)?
+    let before_publish = host.repair_file_stamp(source)?
+    if before != before_publish { fail repair_err("The original replay was replaced while the copy was made.") }
+    host.repair_write_new(output, repaired.bytes)?
+    repaired.stats
+}
+
+/// scan_replay_bytes walks every record in replay and collects qualifying patches and locations.
+priv fn scan_replay_bytes(replay: [u8]) -> (Vec<RecordPatch>, Vec<(u64, RecordLocation)>) fails { RepairError } {
+    // Validate the 16-byte Source 2 demo header.
+    if replay.len() < dolly_replay.demofile.HEADER_SIZE || replay.len() > MAX_REPLAY_FILE {
+        fail repair_err("This is not a supported replay file.")
+    }
+    if dolly_replay.demofile.DemoHeader.parse(replay).is_none() { fail repair_err("This is not a supported replay file.") }
+
+    // Walk every demo record and inspect packet, signon packet and full packet records.
+    let scan = RepairScan {}
+    let locations: Vec<(u64, RecordLocation)> = []
+    let at = dolly_replay.demofile.HEADER_SIZE
+    while at < replay.len() {
+        let record_start = at
+        let (command, after_cmd) = read_varint(replay, at, 5)?
+        let (_, size_pos) = read_varint(replay, after_cmd, 5)?
+        let (length, body) = read_varint(replay, size_pos, 5)?
+        if length > replay.len() || body > replay.len() - length { fail repair_err("The replay has a truncated record.") }
+        let record_end = body + length
+        let kind = (command & (0xFFFFFFFF - dolly_replay.demofile.COMPRESSED.to_u64())).to_u32()
+        if kind == dolly_replay.demofile.PACKET || kind == dolly_replay.demofile.SIGNON_PACKET || kind == dolly_replay.demofile.FULL_PACKET {
+            let decoded = decode_packet(replay[body..record_end], (command & dolly_replay.demofile.COMPRESSED.to_u64()) != 0)?
+            scan_packet(mut scan, decoded, kind, record_start)?
+            locations.push((record_start, RecordLocation { command: command.to_u32(), size_pos, body, end: record_end }))
+        }
+        at = record_end
+    }
+    (manifest_patches(scan), locations)
+}
+
+/// find_location looks up a cached RecordLocation by its byte offset.
+priv fn find_location(locations: [(u64, RecordLocation)], offset: u64) -> Option<RecordLocation> {
+    for entry in locations { if entry.0 == offset { return .Some(entry.1) } }
+    .None
+}
+
+/// build_replacements clears each targeted incomplete flag bit and re-encodes affected records.
+priv fn build_replacements(
+    replay: [u8], patches: [RecordPatch], locations: [(u64, RecordLocation)],
+) -> (Vec<(u64, u64, Vec<u8>)>, u64) fails { RepairError } {
+    // Apply every record patch after rejecting duplicate bit offsets.
+    let replacements: Vec<(u64, u64, Vec<u8>)> = []
+    let cleared: u64 = 0
+    for patch in patches {
+        let .Some(loc) = find_location(locations, patch.record_offset) else { fail repair_err("Missing scanned replay record.") }
+        let seen: Set<u64> = Set.new()
+        for bit in patch.bits {
+            if !seen.insert(bit) { fail repair_err("The replay has overlapping manifest flags.") }
+        }
+
+        // Clear each targeted incomplete bit and re-encode the payload.
+        let is_compressed = (loc.command & dolly_replay.demofile.COMPRESSED) != 0
+        let fixed = decode_packet(replay[loc.body..loc.end], is_compressed)?
+        for bit in patch.bits {
+            let byte_at = bit / 8
+            let mask = (1u8 << (bit % 8).to_u8())
+            if byte_at >= fixed.len() || (fixed[byte_at] & mask) == 0 {
+                fail repair_err("A replay manifest changed during repair.")
+            }
+            fixed[byte_at] = fixed[byte_at] & (0xFF - mask)
+            cleared += 1
+        }
+        let encoded = if is_compressed { compress_literal(fixed) } else { fixed }
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(replay[patch.record_offset..loc.size_pos])
+        for b in write_varint(encoded.len()) { out.push_byte(b) }
+        out.push_bytes(encoded)
+        replacements.push((patch.record_offset, loc.end, std.bytes.Bytes.into_vec(move out)))
+    }
+    (replacements, cleared)
+}
+
+/// assemble_repaired splices replacement records into replay and shifts the header offsets safely.
+priv fn assemble_repaired(replay: [u8], replacements: [(u64, u64, Vec<u8>)]) -> Vec<u8> fails { RepairError } {
+    // Compute total byte delta and verify the footer offsets remain valid.
+    let .Some(header) = dolly_replay.demofile.DemoHeader.parse(replay) else { fail repair_err("This is not a supported replay file.") }
+    let delta: i64 = 0
+    for rep in replacements { delta += rep.2.len().to_i64() - (rep.1 - rep.0).to_i64() }
+
+    // Verify shifted footer offsets stay inside the 32-bit file limit.
+    let last_end = replacements[replacements.len() - 1].1
+    let new_info = header.file_info.to_i64() + delta
+    let new_spawn = header.spawn_groups.to_i64() + delta
+    let new_size = replay.len().to_i64() + delta
+    let valid_footer = header.file_info.to_u64() >= last_end && header.spawn_groups.to_u64() >= last_end
+        && new_info >= 16 && new_info <= MAX_REPLAY_FILE.to_i64()
+        && new_spawn >= 16 && new_spawn <= MAX_REPLAY_FILE.to_i64()
+        && new_size <= MAX_REPLAY_FILE.to_i64()
+    if !valid_footer { fail repair_err("The replay's footer cannot be adjusted safely.") }
+
+    // Write the updated header followed by unmodified spans and replacement records.
+    let out = std.bytes.Bytes.new()
+    let encoded_header = dolly_replay.demofile.DemoHeader {
+        file_info: new_info.to_u32(), spawn_groups: new_spawn.to_u32(),
+    }.encode()
+    out.push_bytes(encoded_header)
+
+    // Splice unmodified spans around each replacement record.
+    let previous = dolly_replay.demofile.HEADER_SIZE
+    for rep in replacements {
+        out.push_bytes(replay[previous..rep.0])
+        out.push_bytes(rep.2)
+        previous = rep.1
+    }
+    out.push_bytes(replay[previous..])
+    std.bytes.Bytes.into_vec(move out)
+}

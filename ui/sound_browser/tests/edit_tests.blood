@@ -1,0 +1,136 @@
+namespace dolly_ui.sound_browser
+
+test "a sound goes to its own lane at the playhead" {
+    // Add a line and a sound effect.
+    let browser = sound_browser()
+    browser.show_track(.Some(sample_track()), 2.5)
+    let line = InsertJob { sounds: [sample_line("c2", 2)], conversation: .None, bus: .Voice, start: 2.5, gap: 0.0 }
+    assert browser.add_open() == [.Insert(line.clone())] && browser.message() == "Adding Vindicta: Line 2…"
+    let shot = InsertJob { sounds: [sample_shot()], conversation: .None, bus: .Sfx, start: 2.5, gap: 0.0 }
+    assert browser.on_list(.Add(1)) == [.Insert(shot.clone())] && shot.note() == "Added Haze at 2.50 s (SFX)."
+
+    // Say how it went.
+    browser.insert_failed(line, "bad")
+    assert browser.message() == "Could not add line: bad"
+    browser.track_saved(.Some(sample_track()), 4.0, shot.note())
+    assert browser.message() == "Added Haze at 2.50 s (SFX)." && browser.tracks.playhead() == 4.0
+}
+
+test "a conversation goes to the voice lane with its pause" {
+    // Allow a longer pause than for listening.
+    let browser = ready_browser()
+    browser.gap_field = "9"
+    let job = InsertJob { sounds: sample_talk("c1", 2).turns, conversation: .Some("Haze ↔ Vindicta · Greeting"), bus: .Voice, start: 0.0, gap: 5.0 }
+    assert browser.add_open() == [.Insert(job.clone())] && browser.message() == "Adding Haze ↔ Vindicta · Greeting (2 turns)…"
+    assert job.note() == "Added Haze ↔ Vindicta · Greeting (2 turns) at 0.00 s."
+    browser.insert_failed(job, "bad")
+    assert browser.message() == "Could not add conversation: bad"
+
+    // Add a single line without a pause.
+    assert browser.on_script(.Add(1)) == [.Insert(InsertJob { sounds: [sample_line("c1", 2)], conversation: .None, bus: .Voice, start: 0.0, gap: 0.0 })]
+}
+
+/// ghost_of returns the lane and the edges of the ghost on the lanes.
+priv fn ghost_of(browser: SoundBrowser) -> Option<(TrackBus, f64, f64)> {
+    let .Some(layout) = browser.tracks.layout() else { return .None }
+    for lane in layout.lanes { if lane.ghost is .Some(ghost) { return .Some((lane.bus, ghost.left, ghost.right)) } }
+    .None
+}
+
+test "a dragged row shows its place and lands there" {
+    // Drag a conversation over the lanes.
+    let browser = ready_browser()
+    browser.drag_to(at(332.0, 100.0))
+    assert ghost_of(browser).is_none() && browser.on_list(.Drag(1)).is_empty()
+    browser.drag_to(at(332.0, 100.0))
+    assert ghost_of(browser) == .Some((.Sfx, 332.0, 732.0))
+    browser.drag_to(at(332.0, 40.0))
+    assert ghost_of(browser).is_none()
+
+    // It lands on the voice lane.
+    browser.drag_to(at(332.0, 100.0))
+    let job = InsertJob { sounds: sample_talk("c2", 3).turns, conversation: .Some("Haze ↔ Vindicta · Greeting"), bus: .Voice, start: 2.0, gap: 0.25 }
+    assert browser.drop(at(332.0, 100.0)) == [.Insert(job)] && ghost_of(browser).is_none() && browser.drop(at(332.0, 100.0)).is_empty()
+}
+
+test "a dragged line lands on the lane under the pointer" {
+    // Drag a line of the conversation to the lane for effects.
+    let browser = ready_browser()
+    let _ = browser.on_script(.Drag(0))
+    browser.drag_to(at(332.0, 100.0))
+    assert ghost_of(browser) == .Some((.Sfx, 332.0, 512.0))
+    let job = InsertJob { sounds: [sample_line("c1", 1)], conversation: .None, bus: .Sfx, start: 2.0, gap: 0.0 }
+    assert browser.drop(at(332.0, 100.0)) == [.Insert(job)]
+
+    // A place left of the lanes counts as the start, and other places take nothing.
+    let _ = browser.on_script(.Drag(0))
+    let commands = browser.drop(at(20.0, 70.0))
+    assert commands.len() == 1 && commands[0] is .Insert(early) && early.start == 0.0 && early.bus == .Voice
+    let _ = browser.on_script(.Drag(0))
+    assert browser.drop(at(332.0, 40.0)).is_empty() && browser.drop(at(332.0, 70.0)).is_empty()
+}
+
+test "the strip shows the marked clip" {
+    // Show a hint without a clip.
+    let browser = ready_browser()
+    let hint = Inspector { label: "Select a clip to edit, or drag directly on lanes.", bus: .None, gain: "+0.0 dB", is_muted: false }
+    assert browser.inspector() == hint && browser.start_field == "0.00" && browser.commit_start().is_none() && browser.commit_gain().is_none()
+    assert browser.commit_mute(true).is_none() && browser.remove_clip().is_none()
+
+    // Show the clip.
+    let track = sample_track()
+    track.clips[1].gain_db = -4.55
+    track.clips[1].is_muted = true
+    browser.show_track(.Some(track), 0.0)
+    let marked = browser.tracks.press(at(400.0, 70.0))
+    assert marked is .Some(event) && browser.on_track(event).is_empty()
+    assert browser.inspector() == Inspector { label: "Haze (01): Hello", bus: .Some(.Voice), gain: "-4.5 dB", is_muted: true } && browser.start_field == "2.00"
+
+    // Show the hint again.
+    let _ = browser.tracks.press(at(1000.0, 70.0))
+    let _ = browser.on_track(.Select(.None))
+    assert browser.inspector() == hint && browser.start_field == "0.00" && browser.gain_field == 0.0
+}
+
+/// marked_browser returns a window with the voice line marked. The line starts at 2.004 seconds.
+priv fn marked_browser() -> SoundBrowser {
+    let browser = ready_browser()
+    let track = sample_track()
+    track.clips[1].start = 2.004
+    browser.show_track(.Some(track), 0.0)
+    let _ = browser.tracks.press(at(400.0, 70.0))
+    let _ = browser.on_track(.Select(.Some(1)))
+    browser
+}
+
+test "the strip changes a clip only when the person changed a field" {
+    // Leave the clip alone while its fields hold what it showed.
+    let browser = marked_browser()
+    assert browser.start_field == "2.00" && browser.commit_start().is_none() && browser.commit_gain().is_none()
+
+    // Change the start, and ignore a text that is not a number.
+    browser.start_field = " -1.5 "
+    assert browser.commit_start() == .Some(.Edit(.Start { id: 1, start: -1.5 }))
+    browser.start_field = "soon"
+    assert browser.commit_start().is_none()
+
+    // Change the loudness in steps of 0.1.
+    browser.gain_field = 3.26
+    assert browser.commit_gain() == .Some(.Edit(.Gain { id: 1, gain_db: 3.3 })) && browser.inspector().gain == "+3.3 dB"
+
+    // Silence and remove it.
+    assert browser.commit_mute(true) == .Some(.Edit(.Mute { id: 1, is_muted: true })) && browser.remove_clip() == .Some(.Edit(.Remove(1)))
+}
+
+test "the mix changes only for a shot with a track" {
+    let browser = ready_browser()
+    let mix = MixSettings { is_exported: true, ducks_music: true, duck_db: -6.0 }
+    assert browser.commit_mix(mix) == .Some(.Edit(.Mix(mix)))
+    browser.show_track(.None, 0.0)
+    assert browser.commit_mix(mix).is_none()
+}
+
+test "the lanes pass on edits and the playhead" {
+    let browser = ready_browser()
+    assert browser.on_track(.Scrub(3.0)) == [.MovePlayhead(3.0)] && browser.on_track(.Edit(.Remove(2))) == [.Edit(.Remove(2))]
+}

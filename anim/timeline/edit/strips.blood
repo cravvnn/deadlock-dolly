@@ -1,0 +1,135 @@
+namespace dolly_anim.timeline
+
+/// CHAIN_BLEND is the range of the length of a crossfade between chained strips in seconds.
+pub const CHAIN_BLEND: dolly_anim.Range = dolly_anim.UNIT
+/// CHAIN_SHARE is the largest part of either strip that the crossfade may take.
+priv const CHAIN_SHARE: f64 = 0.4
+/// TOUCHING is the gap in seconds up to which two strips count as one run.
+priv const TOUCHING: f64 = 1e-4
+
+/// ChainPlan is where a chained strip would go.
+@derive(Copy, Eq)
+pub struct ChainPlan {
+    /// start is when the strip would start, in seconds.
+    pub start: f64,
+    /// duration is how long it would play, in seconds. It is cut short at the end of the longest timeline.
+    pub duration: f64,
+    /// blend is how long it would overlap the strip before it, in seconds.
+    pub blend: f64,
+    /// timeline_duration is the length that the timeline would need, in seconds.
+    pub timeline_duration: f64,
+    /// after is the position of the strip that it would follow, or none when it starts on its own.
+    pub after: Option<u64>,
+}
+
+/// check_strip fails when no strip has a position.
+priv fn check_strip(strips: [Strip], at: u64) fails { TimelineError } {
+    if at >= strips.len() { fail invalid("Choose a clip strip first") }
+}
+
+/// add_strip returns the timeline with a strip added at the end of the list, and its position.
+pub fn Timeline.add_strip(timeline: Timeline, strip: Strip) -> (Timeline, u64) fails { TimelineError } {
+    if timeline.strips.len() >= MAX_STRIPS { fail invalid("The timeline holds at most $MAX_STRIPS clip strips") }
+    let out = timeline.clone()
+    out.strips.push(strip.clone())
+    (out.checked()?, timeline.strips.len())
+}
+
+/// replace_strip returns the timeline with one strip replaced.
+pub fn Timeline.replace_strip(timeline: Timeline, at: u64, strip: Strip) -> Timeline fails { TimelineError } {
+    check_strip(timeline.strips, at)?
+    let out = timeline.clone()
+    out.strips[at] = strip.clone()
+    out.checked()?
+}
+
+/// delete_strip returns the timeline without one strip.
+pub fn Timeline.delete_strip(timeline: Timeline, at: u64) -> Timeline fails { TimelineError } {
+    check_strip(timeline.strips, at)?
+    let out = timeline.clone()
+    out.strips = without(timeline.strips, at)
+    out.checked()?
+}
+
+/// strip_count returns the number of strips on a character.
+pub fn Timeline.strip_count(timeline: Timeline, uid: u32) -> u64 {
+    let count: u64 = 0
+    for strip in timeline.strips {
+        if strip.uid == uid { count += 1 }
+    }
+    count
+}
+
+/// chain_blend returns the length of the crossfade between two strips, given the length that is wanted and the lengths of both.
+pub fn chain_blend(blend: f64, before: f64, after: f64) -> f64 {
+    if !blend.is_finite() || !before.is_finite() || !after.is_finite() { return 0.0 }
+    let wanted = std.num.clamp(blend, CHAIN_BLEND.low, CHAIN_BLEND.high)
+    std.num.max(0.0f64, std.num.min(wanted, std.num.min(before * CHAIN_SHARE, after * CHAIN_SHARE)))
+}
+
+/// last_strip returns the strip of a character that ends last. Of two that end together, the later one in the list wins.
+priv fn last_strip(strips: [Strip], uid: u32) -> Option<u64> {
+    let found: Option<u64> = .None
+    for at in 0..strips.len() {
+        if strips[at].uid != uid { continue }
+        if found is .Some(best) && strips[at].end() < strips[best].end() { continue }
+        found = .Some(at)
+    }
+    found
+}
+
+/// run_end returns the last strip of the run that plays at a time, or none in a gap. The strips of a run touch or overlap.
+priv fn run_end(strips: [Strip], uid: u32, time: f64) -> Option<u64> {
+    // Find the strip at the time that ends last.
+    let hit: Option<u64> = .None
+    for at in 0..strips.len() {
+        if strips[at].uid != uid || time < strips[at].start - TOUCHING || time > strips[at].end() + TOUCHING { continue }
+        if hit is .Some(best) && strips[at].end() < strips[best].end() { continue }
+        hit = .Some(at)
+    }
+
+    // Go on to the strip that touches it and ends last, until none reaches further.
+    while hit is .Some(best) {
+        let reach = strips[best].end()
+        let next: Option<u64> = .None
+        for at in 0..strips.len() {
+            let is_next = strips[at].uid == uid && strips[at].start <= reach + TOUCHING && strips[at].end() > reach + TOUCHING
+            if !is_next { continue }
+            if next is .Some(far) && strips[at].end() <= strips[far].end() { continue }
+            next = .Some(at)
+        }
+        if next is .None { break }
+        hit = next
+    }
+    hit
+}
+
+/// plan_chain returns where a strip of a length would go when it is chained on a character, or none when the timeline has no room.
+/// Without a time, it follows the strip that ends last. With one, it follows the run that plays then, or starts right there in a gap.
+pub fn Timeline.plan_chain(timeline: Timeline, uid: u32, length: f64, blend: f64, time: Option<f64>) -> Option<ChainPlan> {
+    // Find the strip to follow.
+    let wanted = if length.is_finite() { std.num.max(STRIP_DURATION.low, length) } else { STRIP_DURATION.low }
+    let playhead: Option<f64> = if time is .Some(at) && at.is_finite() { .Some(clamped_setting(at, TIME)) } else { .None }
+    let after = if playhead is .Some(at) { run_end(timeline.strips, uid, at) } else { last_strip(timeline.strips, uid) }
+
+    // Start before its end by the length of the crossfade.
+    let (start, overlap) = (playhead ?? 0.0, 0.0f64)
+    if after is .Some(at) {
+        let end = timeline.strips[at].end()
+        start = dolly_anim.rounded(std.num.max(0.0f64, end - chain_blend(blend, timeline.strips[at].duration, wanted)), 4)
+        overlap = std.num.max(0.0f64, end - start)
+    }
+
+    // Cut it at the end of the longest timeline.
+    if start > TIME.high - STRIP_DURATION.low { return .None }
+    let duration = std.num.min(wanted, TIME.high - start)
+    let timeline_duration = std.num.max(DURATION.low, grown(timeline.duration, start + duration))
+    .Some(ChainPlan { start, duration, blend: overlap, timeline_duration, after })
+}
+
+/// chain_strip returns the timeline with a strip placed by `plan_chain`, and its position. The start of the strip is ignored.
+pub fn Timeline.chain_strip(timeline: Timeline, strip: Strip, blend: f64, time: Option<f64>) -> (Timeline, u64) fails { TimelineError } {
+    let .Some(plan) = timeline.plan_chain(strip.uid, strip.duration, blend, time) else { fail invalid("The timeline ends at 300 s; there is no room to chain") }
+    let longer = Timeline { duration: plan.timeline_duration, ..timeline.clone() }
+    longer.add_strip(Strip { start: plan.start, duration: plan.duration, ..strip.clone() })?
+}

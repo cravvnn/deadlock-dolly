@@ -1,0 +1,146 @@
+namespace dolly_bridge
+
+/// HERO_BIT marks the identity of a hero in the replay. The rest of the number is the hero's number in the game.
+priv const HERO_BIT: u32 = 0x8000_0000
+/// ASPECT_NAMES lists the shapes of the matte.
+priv const ASPECT_NAMES: [str; 8] = ["Off", "2.39:1 Scope", "2.00:1", "1.85:1", "16:9", "9:16", "4:3", "1:1 Square"]
+/// SHAKE_NAMES lists what people call the kinds of camera shake.
+priv const SHAKE_NAMES: [str; 5] = ["Off", "Handheld", "Breath", "Walk", "Impact"]
+
+/// route_cinema handles the actions for framing and camera targets. It returns false for other actions.
+priv fn route_cinema<H: EditorHost>(mut host: H, state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    match action {
+        "set_framing_guide" => change_framing_guide(mut host, event)?,
+        "set_camera_look_at" => set_look_at(mut host, state, event)?,
+        "set_camera_focus_target" => set_focus_target(mut host, state, event)?,
+        "set_camera_shake" => set_shake(mut host, state, event)?,
+        _ => return false,
+    }
+    true
+}
+
+/// is_guide_on reports whether a guide draws something.
+priv fn is_guide_on(guide: FramingGuide) -> bool { guide.guides != 0 || guide.aspect != 0 }
+
+/// show_guide shows a guide and says so.
+priv fn show_guide<H: EditorHost>(mut host: H, guide: FramingGuide) {
+    host.set_framing_guide(guide)
+    let matte = if guide.aspect == 0 { "" } else { " (${ASPECT_NAMES[guide.aspect.to_u64()]} matte)" }
+    tell(mut host, if is_guide_on(guide) { "Viewport guides on$matte." } else { "Viewport guides off." })
+}
+
+/// change_framing_guide shows other guides. The settings only remember whether there are any.
+priv fn change_framing_guide<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // The pose holds the matte, its opacity, the lines and the phone app.
+    let values = scene_values(event, 7)?
+    let is_valid = event.value == 0.0 && all_rest(values[4..7]) && is_whole_in(values[0], 0.0, 7.0) && is_whole_in(values[1], 0.0, 100.0)
+        && is_whole_in(values[2], 0.0, 7.0) && is_whole_in(values[3], 0.0, 3.0)
+    if !is_valid { fail refused("The viewport guide request is invalid") }
+    let guide = FramingGuide { guides: values[2].to_u32(), aspect: values[0].to_u32(), opacity: values[1].to_u32(), social_safe: values[3].to_u32() }
+
+    // Saving the settings takes a while, so the guide follows later. A refused task says why by itself.
+    if host.has_framing_guide() == is_guide_on(guide) { return show_guide(mut host, guide) }
+    let _ = host.start_task(.SaveFramingGuide { guide })
+}
+
+/// hero_entity returns the number of a hero in the replay, or zero for a placed object.
+priv fn hero_entity(uid: u32) -> u32 { if uid >= HERO_BIT { uid - HERO_BIT } else { 0 } }
+
+/// camera_target returns the identity of the object that an event names, or zero for none.
+priv fn camera_target<H: EditorHost>(host: H, event: EditorEvent, purpose: str) -> u32 fails { BridgeError } {
+    if !is_whole_in(event.value, 0.0, 4294967295.0) { fail refused("Choose a $purpose target") }
+    let uid = event.value.to_u32()
+    if uid != 0 && hero_entity(uid) == 0 && index_of_uid(host.stage_items(), uid).is_none() { fail refused("The $purpose target is not in the scene") }
+    uid
+}
+
+/// camera_anchor returns the part of an object that the camera should look at.
+priv fn camera_anchor(value: f64) -> str fails { BridgeError } {
+    if !is_whole_in(value, 0.0, 3.0) { fail refused("Choose an anchor: Origin, Pelvis, Chest or Head") }
+    CAMERA_ANCHORS[value.to_u64()].clone()
+}
+
+/// finish_cinema changes the look and ends the edit. The same look needs no undo step.
+priv fn finish_cinema<H: EditorHost>(mut host: H, state: DispatchState, look: CinemaLook, message: str, key: Option<str>) {
+    if look == host.cinema_look() { return host.publish_editor() }
+    host.set_cinema_look(look)
+    finish_scene(mut host, state, .Some(message.clone()), key)
+}
+
+/// set_look_at makes the camera look at an object.
+/// The pose holds the part of the object, how much the camera turns, and an offset.
+priv fn set_look_at<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Check the numbers before the object.
+    let values = scene_values(event, 7)?
+    let is_far = values[2..5].any({ value => value.abs() > 1000.0 })
+    if is_far || !all_rest(values[5..7]) || values[1] < 0.0 || values[1] > 1.0 { fail refused("The Look-At request is invalid") }
+    let uid = camera_target(host, event, "Look-At")?
+
+    // Change only this part of the look.
+    let look = host.cinema_look()
+    look.look_at_uid = uid
+    look.look_at_anchor = camera_anchor(values[0])?
+    look.look_at_weight = tidy(values[1], 4)
+    look.look_at_offset = triple_at(values, 2)
+    let message = if uid == 0 { "Camera Look-At off." } else { "Camera looks at ${target_name(host, uid)}." }
+    finish_cinema(mut host, state, look, message, .Some("cinema:look_at"))
+}
+
+/// set_focus_target keeps an object sharp.
+/// The pose holds the part of the object, an offset for the distance, and how long the focus takes to follow.
+priv fn set_focus_target<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Check the numbers before the object.
+    let values = scene_values(event, 7)?
+    if !all_rest(values[3..7]) || values[1].abs() > 500.0 || values[2] < 0.0 || values[2] > 2.0 { fail refused("The focus target request is invalid") }
+    let uid = camera_target(host, event, "focus")?
+
+    // Change only this part of the look.
+    let look = host.cinema_look()
+    look.focus_uid = uid
+    look.focus_anchor = camera_anchor(values[0])?
+    look.focus_offset = tidy(values[1], 3)
+    look.focus_smoothing = tidy(values[2], 3)
+    let message = if uid == 0 { "Manual focus." } else { "Focus follows ${target_name(host, uid)}." }
+    finish_cinema(mut host, state, look, message, .Some("cinema:focus"))
+}
+
+/// target_name returns what Dolly calls a camera target.
+priv fn target_name<H: EditorHost>(host: H, uid: u32) -> str {
+    // A placed object has its own name.
+    let entity = hero_entity(uid)
+    if entity == 0 {
+        let items = host.stage_items()
+        let at = index_of_uid(items, uid) ?? { return "the object" }
+        return items[at].label_or("the object")
+    }
+
+    // A hero can be known by several names. The number tells two of the same kind apart.
+    for hero in host.replay_heroes() {
+        if hero.entity != entity { continue }
+        let label = hero_label(hero)
+        if !label.is_empty() { return "$label ($entity)" }
+    }
+    "hero ($entity)"
+}
+
+/// hero_label returns the best name of a hero, or empty text.
+priv fn hero_label(hero: ReplayHero) -> str {
+    for name in [hero.label.clone(), hero.hero.clone(), hero.name.clone()] { if !name.is_empty() { return name.clone() } }
+    title_words(std.text.trim(std.text.replace(file_stem(std.text.replace(hero.model_path, "\\", "/")), "_", " ")))
+}
+
+/// title_words returns text in which every letter after something else than a letter is a capital and all others are small.
+priv fn title_words(text: str) -> str {
+    // Go through the characters.
+    let title: Vec<str> = []
+    let is_inside = false
+    let at = 0
+    while at < text.len() {
+        let end = at + std.text.scalar_len(text.byte(at))
+        let letter = text[at..end]
+        title.push(if is_inside { std.text.lower(letter) } else { std.text.upper(letter) })
+        is_inside = std.text.lower(letter) != std.text.upper(letter)
+        at = end
+    }
+    std.text.join(title, "")
+}

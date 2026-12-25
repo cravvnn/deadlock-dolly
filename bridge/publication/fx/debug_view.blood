@@ -1,0 +1,237 @@
+namespace dolly_bridge.publication.fx
+
+/// DEBUG_VIEW_DEFAULT is the initial and recovered debug view mode ID.
+pub const DEBUG_VIEW_DEFAULT: str = "normal"
+
+/// VIS_GRID_UNKNOWN_MESSAGE explains when vis_debug_show toggle state cannot be inferred safely.
+pub const VIS_GRID_UNKNOWN_MESSAGE: str = "Visibility grid state is unknown; load the replay again to clear it."
+
+/// DebugViewError reports unknown debug views or console failures.
+@derive(Eq)
+pub struct DebugViewError {
+    /// message describes the debug view failure.
+    pub message: str,
+}
+
+/// debug_view_error builds a DebugViewError with message.
+priv fn debug_view_error(message: str) -> DebugViewError { DebugViewError { message: message.clone() } }
+
+/// PubDebugConsole abstracts console commands and cvar reads for DebugViewState.
+pub trait PubDebugConsole {
+    /// pub_dbg_send sends one console command, optionally ignoring engine error replies.
+    fn pub_dbg_send(mut console: Self, command: str, allow_error: bool) fails { DebugViewError }
+    /// pub_dbg_read_cvar reads the numeric value of cvar name.
+    fn pub_dbg_read_cvar(mut console: Self, name: str) -> f64 fails { DebugViewError }
+}
+
+/// DebugViewOption describes one session-only rendering debug view.
+@derive(Eq)
+pub struct DebugViewOption {
+    /// id is the canonical option identifier.
+    pub id: str,
+    /// label is the human-readable menu label.
+    pub label: str,
+    /// apply_commands lists commands sent when enabling this view.
+    pub apply_commands: Vec<str> = [],
+    /// undo_commands lists commands sent when leaving this view.
+    pub undo_commands: Vec<str> = [],
+    /// needs_cheats requires sv_cheats 1 while active.
+    pub needs_cheats: bool = false,
+    /// is_toggle marks concommands like vis_debug_show without readable state.
+    pub is_toggle: bool = false,
+    /// suspend_while_positioning hides the overlay while positioning the camera.
+    pub suspend_while_positioning: bool = false,
+}
+
+/// debug_view_options returns all 12 session-only debug views matching debug_view.DEBUG_VIEW_OPTIONS.
+pub fn debug_view_options() -> Vec<DebugViewOption> {
+    [
+        DebugViewOption { id: "normal", label: "Normal" },
+        DebugViewOption { id: "albedo", label: "Albedo", apply_commands: ["mat_debug ALBEDO"], undo_commands: ["mat_debug NONE"] },
+        DebugViewOption { id: "normals", label: "Normals", apply_commands: ["mat_debug NORMAL_WS"], undo_commands: ["mat_debug NONE"] },
+        DebugViewOption { id: "roughness", label: "Roughness", apply_commands: ["mat_debug ROUGHNESS"], undo_commands: ["mat_debug NONE"] },
+        DebugViewOption { id: "lighting_complexity", label: "Lighting complexity", apply_commands: ["mat_debug LIGHTING_COMPLEXITY"], undo_commands: ["mat_debug NONE"] },
+        DebugViewOption { id: "fullbright", label: "Fullbright", apply_commands: ["mat_debug FULLBRIGHT"], undo_commands: ["mat_debug NONE"] },
+        DebugViewOption { id: "wireframe", label: "Wireframe", apply_commands: ["mat_wireframe 1"], undo_commands: ["mat_wireframe 0"], needs_cheats: true },
+        DebugViewOption {
+            id: "objects",
+            label: "Objects",
+            apply_commands: ["sc_visualize_sceneobjects SCENEOBJECT_VIS_OBJECT"],
+            undo_commands: ["sc_visualize_sceneobjects SCENEOBJECT_VIS_NONE"],
+        },
+        DebugViewOption {
+            id: "materials",
+            label: "Materials",
+            apply_commands: ["sc_visualize_sceneobjects SCENEOBJECT_VIS_MATERIAL"],
+            undo_commands: ["sc_visualize_sceneobjects SCENEOBJECT_VIS_NONE"],
+        },
+        DebugViewOption {
+            id: "lod",
+            label: "Detail levels (LOD)",
+            apply_commands: ["sc_visualize_sceneobjects SCENEOBJECT_VIS_LOD"],
+            undo_commands: ["sc_visualize_sceneobjects SCENEOBJECT_VIS_NONE"],
+        },
+        DebugViewOption {
+            id: "visibility_grid",
+            label: "Visibility grid",
+            apply_commands: ["vis_debug_show"],
+            undo_commands: ["vis_debug_show"],
+            is_toggle: true,
+            suspend_while_positioning: true,
+        },
+        DebugViewOption {
+            id: "particle_overlays",
+            label: "Particle overlays",
+            apply_commands: ["r_showdebugoverlays 1", "r_particle_debug_show_control_points 1", "r_particle_debug_show_sort_position 1"],
+            undo_commands: ["r_particle_debug_show_control_points 0", "r_particle_debug_show_sort_position 0", "r_showdebugoverlays 0"],
+            needs_cheats: true,
+            suspend_while_positioning: true,
+        },
+    ]
+}
+
+/// find_debug_option returns the DebugViewOption matching id, if known.
+priv fn find_debug_option(option_id: str) -> Option<DebugViewOption> {
+    for opt in debug_view_options() {
+        if opt.id == option_id { return .Some(opt.clone()) }
+    }
+    .None
+}
+
+/// debug_view_id resolves either an option ID or display label to its canonical ID.
+pub fn debug_view_id(value: str) -> str fails { DebugViewError } {
+    for opt in debug_view_options() {
+        if opt.id == value || opt.label == value { return opt.id.clone() }
+    }
+    fail debug_view_error("Unknown debug view: '$value'")
+}
+
+/// debug_view_label returns the display label for option_id, defaulting to "Normal".
+pub fn debug_view_label(option_id: str) -> str {
+    match find_debug_option(option_id) {
+        .Some(opt) => opt.label,
+        .None => "Normal",
+    }
+}
+
+/// DebugViewState tracks session-only debug view mode, toggle parity, and sv_cheats ownership.
+@derive(Eq)
+pub struct DebugViewState {
+    /// current holds the active debug view ID.
+    pub current: str = "normal",
+    /// vis_grid_active tracks whether vis_debug_show is toggled on.
+    pub vis_grid_active: bool = false,
+    /// cheats_owned tracks whether Dolly enabled sv_cheats 1.
+    pub cheats_owned: bool = false,
+    /// suspended tracks whether a heavy view is temporarily hidden during positioning.
+    pub suspended: bool = false,
+}
+
+/// is_heavy reports whether the current debug view should be suspended while positioning.
+pub fn DebugViewState.is_heavy(state: DebugViewState) -> bool {
+    match find_debug_option(state.current) {
+        .Some(opt) => opt.suspend_while_positioning,
+        .None => false,
+    }
+}
+
+/// reset_local resets all tracked debug view flags without issuing console commands.
+pub fn DebugViewState.reset_local(mut state: DebugViewState) {
+    state.current = DEBUG_VIEW_DEFAULT
+    state.vis_grid_active = false
+    state.cheats_owned = false
+    state.suspended = false
+}
+
+/// undo_active clears the current view and disables sv_cheats if owned by Dolly.
+priv fn undo_active<C: PubDebugConsole>(mut state: DebugViewState, mut console: C) {
+    if find_debug_option(state.current) is .Some(opt) {
+        for cmd in opt.undo_commands {
+            let _ = try console.pub_dbg_send(cmd, true)
+        }
+    }
+    if state.current == "visibility_grid" { state.vis_grid_active = false }
+    if state.cheats_owned {
+        let _ = try console.pub_dbg_send("sv_cheats 0", true)
+        state.cheats_owned = false
+    }
+    state.suspended = false
+}
+
+/// apply switches cleanly from the current view to target, enabling sv_cheats only when needed.
+pub fn DebugViewState.apply<C: PubDebugConsole>(
+    mut state: DebugViewState,
+    target: str,
+    mut console: C,
+) -> str fails { DebugViewError } {
+    // Reject unknown views or short-circuit when already active.
+    let resolved = debug_view_id(target)?
+    if resolved == state.current && !state.suspended { return resolved }
+
+    // Undo the previous view before applying the new one so modes never stack.
+    undo_active(mut state, mut console)
+    let .Some(opt) = find_debug_option(resolved) else { fail debug_view_error("Unknown debug view: '$resolved'") }
+    if opt.needs_cheats {
+        let cheats_val = (try console.pub_dbg_read_cvar("sv_cheats")).ok() ?? 0.0
+        if cheats_val == 0.0 {
+            console.pub_dbg_send("sv_cheats 1", false)?
+            state.cheats_owned = true
+        }
+    }
+    for cmd in opt.apply_commands { console.pub_dbg_send(cmd, false)? }
+    state.current = resolved.clone()
+    state.vis_grid_active = resolved == "visibility_grid"
+    state.suspended = false
+    resolved
+}
+
+/// suspend temporarily hides a heavy debug view while keeping state.current intact.
+pub fn DebugViewState.suspend<C: PubDebugConsole>(mut state: DebugViewState, mut console: C) -> bool {
+    // Undo the heavy overlay commands and mark the view suspended.
+    if !state.is_heavy() || state.suspended { return false }
+    if find_debug_option(state.current) is .Some(opt) {
+        for cmd in opt.undo_commands {
+            let _ = try console.pub_dbg_send(cmd, true)
+        }
+    }
+    if state.current == "visibility_grid" { state.vis_grid_active = false }
+    state.suspended = true
+    true
+}
+
+/// resume re-applies a suspended heavy debug view.
+pub fn DebugViewState.resume<C: PubDebugConsole>(mut state: DebugViewState, mut console: C) -> bool {
+    // Re-send the suspended view's commands and restore local toggle state.
+    if !state.suspended { return false }
+    if find_debug_option(state.current) is .Some(opt) {
+        for cmd in opt.apply_commands {
+            let _ = try console.pub_dbg_send(cmd, true)
+        }
+    }
+    state.vis_grid_active = state.current == "visibility_grid"
+    state.suspended = false
+    true
+}
+
+/// reset_best_effort clears every known non-toggle view and drops owned cheats.
+pub fn DebugViewState.reset_best_effort<C: PubDebugConsole>(mut state: DebugViewState, mut console: C) {
+    // Clear every known overlay command ignoring replies, then reset local state.
+    if state.vis_grid_active {
+        let _ = try console.pub_dbg_send("vis_debug_show", true)
+    }
+    let resets: [str; 6] = [
+        "mat_debug NONE",
+        "mat_wireframe 0",
+        "sc_visualize_sceneobjects SCENEOBJECT_VIS_NONE",
+        "r_particle_debug_show_control_points 0",
+        "r_particle_debug_show_sort_position 0",
+        "r_showdebugoverlays 0",
+    ]
+    for cmd in resets {
+        let _ = try console.pub_dbg_send(cmd, true)
+    }
+    if state.cheats_owned {
+        let _ = try console.pub_dbg_send("sv_cheats 0", true)
+    }
+    state.reset_local()
+}

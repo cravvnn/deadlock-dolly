@@ -1,0 +1,303 @@
+namespace dolly_bridge
+
+/// PAYLOAD_OFFSET is where the shot itself starts.
+pub const PAYLOAD_OFFSET: u64 = 1024
+
+/// ControlMode is what the game's camera should do.
+@derive(Copy, Eq)
+priv enum ControlMode {
+    /// Release gives the camera back to the game.
+    Release,
+    /// Prepare loads a shot.
+    Prepare,
+    /// Play plays it.
+    Play,
+    /// Hold stops at the current moment.
+    Hold,
+    /// Flight lets the user fly the camera.
+    Flight,
+}
+
+/// CONTROL_MODES lists the modes by the number that the game uses.
+priv const CONTROL_MODES: [ControlMode; 5] = [.Release, .Prepare, .Play, .Hold, .Flight]
+
+/// NativeFault is the last command that the game refused.
+@derive(Eq)
+pub struct NativeFault {
+    /// command is the number of the command.
+    pub command: u32,
+    /// status is the game's whole report at that time.
+    pub status: NativeStatus,
+}
+
+/// NativeBridge is one session with the game's camera. It has no thread and no clock of its own:
+/// the host starts a command, calls `poll` until the command ends, and gives the same memory to every call.
+/// The host's lock covers one call, never a whole command, so the editor stays usable while the game works.
+pub struct NativeBridge {
+    /// editor_pid is Dolly's process, which the game watches.
+    priv editor_pid: u32,
+    /// game_pid is the game's process, or zero before it started.
+    priv game_pid: u32 = 0,
+    /// is_closed is true after the session ended.
+    priv is_closed: bool = false,
+    /// command counts the commands.
+    priv command: u32 = 0,
+    /// sequence is the even sequence of the last control message.
+    priv sequence: u32 = 0,
+    /// mode is what the last command asked for.
+    priv mode: ControlMode = ControlMode.Release,
+    /// flags holds the switches of the last control message.
+    priv flags: u32 = 0,
+    /// start is where the shot starts in seconds.
+    priv start: f64 = 0.0,
+    /// speed is how fast it plays.
+    priv speed: f64 = 1.0,
+    /// session_name is the replay or the stage of the shot.
+    priv session_name: str = "",
+    /// is_frozen keeps the replay paused.
+    priv is_frozen: bool = false,
+    /// follows_pov leaves the view to the player whom the game shows.
+    priv follows_pov: bool = false,
+    /// has_relief lowers the game's load after a seek.
+    priv has_relief: bool = true,
+    /// particles is what falls around the camera.
+    priv particles: Particles = Particles {},
+    /// is_prepared is true while a shot can play.
+    priv is_prepared: bool = false,
+    /// is_manual is true while the user flies.
+    priv is_manual: bool = false,
+    /// editor is the last configuration of the editor in the game.
+    priv editor: EditorConfig,
+    /// owner_sequence counts the changes of who receives the input.
+    priv owner_sequence: u32 = 0,
+    /// ack_event is the last event of the editor that Dolly handled.
+    priv ack_event: u32 = 0,
+    /// block_sequences holds the sequence of the last block of each kind.
+    priv block_sequences: [u32; 42] = [0u32; 42],
+    /// is_shader_loading is true while the game loads ReShade's shaders.
+    priv is_shader_loading: bool = false,
+    /// has_seen_capabilities is true once the game reported what it can do.
+    priv has_seen_capabilities: bool = false,
+    /// last_fault is the last refused command, if there is one.
+    priv last_fault: Option<NativeFault> = .None,
+    /// editor_polled_at is when the editor's report last included the camera's.
+    priv editor_polled_at: Option<f64> = .None,
+    /// graphics is the history of the game's drawing.
+    priv graphics: ReportHistory<GraphicsReport>,
+    /// input is the history of the mouse.
+    priv input: ReportHistory<InputReport>,
+    /// views is the history of the camera.
+    priv views: ReportHistory<NativeStatus>,
+    /// operation is the command that waits for the game, if there is one.
+    priv operation: Option<NativeOperation> = .None,
+}
+
+/// new_native_bridge clears the shared memory and starts a session, before the game can open it.
+/// The host then keeps a `Heartbeat` going. `editor` is the editor's first configuration, which is sent later.
+pub fn new_native_bridge<M: SharedMemory>(mut memory: M, editor_pid: u32, editor: EditorConfig) -> NativeBridge fails { NativeError } {
+    // Check everything before the memory changes.
+    let pid = check_process(editor_pid)?
+    if memory.mapped_size() != NATIVE_MEMORY_BYTES { fail NativeError.Refused("Native camera mapping has an unexpected size") }
+    let bridge = NativeBridge { editor_pid: pid, editor: editor.clone(), graphics: new_history(), input: new_history(), views: new_history() }
+
+    // The game sees a complete message from the start.
+    memory.copy_in(0, zeros_of(NATIVE_MEMORY_BYTES))
+    let _ = send_control(mut bridge, mut memory, .Release, [], false)?
+    bridge
+}
+
+/// check_open fails after the session ended.
+priv fn check_open(bridge: NativeBridge) fails { NativeError } {
+    if bridge.is_closed { fail NativeError.Refused("Native camera session is closed") }
+}
+
+/// check_idle fails while a command waits for the game, because a change would mix with it.
+priv fn check_idle(bridge: NativeBridge) fails { NativeError } {
+    check_open(bridge)?
+    if bridge.operation.is_some() { fail NativeError.Refused("Native camera is still answering the previous command") }
+}
+
+/// send_control writes the control message and returns the number of the last command.
+/// Without `is_command` the game only sees new settings and does not start anything again.
+priv fn send_control<M: SharedMemory>(
+    mut bridge: NativeBridge, mut memory: M, mode: ControlMode, payload: [u8], is_command: bool,
+) -> u32 fails { NativeError } {
+    // Check the message.
+    check_open(bridge)?
+    check_payload(payload)?
+    if is_command && bridge.command == 0xffff_ffff { fail NativeError.Refused("Native camera command counter exhausted; relaunch the session") }
+
+    // Write the header.
+    let command = if is_command { bridge.command + 1 } else { bridge.command }
+    let number = CONTROL_MODES.find_index({ known => known == mode }) ?? 0
+    let odd = bridge.sequence.wrapping_add(1)
+    let header = new_block("DLYCAM01")
+    header.words([NATIVE_ABI, odd, command, number.to_u32(), bridge.editor_pid, bridge.game_pid, 0, 0, bridge.flags, payload.len().to_u32()])
+    header.doubles([bridge.start, bridge.speed])
+    header.field(std.bytes.of_str(bridge.session_name), 512)
+
+    // Send everything except the heartbeat, which has an owner of its own.
+    let bytes = header.finish()
+    memory.set_atomic_word(12, odd)
+    memory.copy_in(0, bytes[0..12])
+    memory.copy_in(16, bytes[16..32])
+    memory.copy_in(40, bytes[40..bytes.len()])
+    if !payload.is_empty() { memory.copy_in(PAYLOAD_OFFSET, payload) }
+    memory.set_atomic_word(12, odd.wrapping_add(1))
+
+    // Remember it.
+    bridge.sequence = odd.wrapping_add(1)
+    bridge.command = command
+    bridge.mode = mode
+    command
+}
+
+/// check_payload fails when a shot does not fit the memory.
+priv fn check_payload(payload: [u8]) fails { NativeError } {
+    if payload.len() > CONTROL_BYTES - PAYLOAD_OFFSET { fail NativeError.Invalid("Native camera path exceeds the shared-memory capacity") }
+}
+
+/// update_flags works out the switches again.
+priv fn update_flags(mut bridge: NativeBridge) {
+    bridge.flags = flag(bridge.is_frozen, 1) | flag(bridge.follows_pov, 16) | flag(!bridge.follows_pov, 2) | flag(!bridge.has_relief, 4) |
+        particle_flags(bridge.particles)
+}
+
+/// resend_control sends new settings with the last mode.
+priv fn resend_control<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M) fails { NativeError } {
+    let mode = bridge.mode
+    let _ = send_control(mut bridge, mut memory, mode, [], false)?
+}
+
+/// bind_game says which process the game is. A session belongs to one process until it ends.
+pub fn NativeBridge.bind_game<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, pid: u32) fails { NativeError } {
+    // The same process again changes nothing.
+    let checked = check_process(pid)?
+    check_idle(bridge)?
+    if bridge.game_pid == checked { return }
+    if bridge.game_pid != 0 { fail NativeError.Refused("Native camera cannot attach to another game process") }
+
+    // Tell the game that this session is for it.
+    bridge.game_pid = checked
+    bridge.last_fault = .None
+    resend_control(mut bridge, mut memory)?
+}
+
+/// set_seek_relief switches the lower load after a seek.
+pub fn NativeBridge.set_seek_relief<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, is_enabled: bool) fails { NativeError } {
+    check_idle(bridge)?
+    bridge.has_relief = is_enabled
+    update_flags(mut bridge)
+    resend_control(mut bridge, mut memory)?
+}
+
+/// set_particles changes what falls around the camera.
+pub fn NativeBridge.set_particles<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, particles: Particles) fails { NativeError } {
+    // Wrong numbers change nothing.
+    check_particles(particles)?
+    check_idle(bridge)?
+    bridge.particles = particles
+    update_flags(mut bridge)
+    resend_control(mut bridge, mut memory)?
+}
+
+/// write_row writes a checked block at the place of its row and returns its sequence.
+priv fn write_row<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, row: u64, block: [u8]) -> u32 {
+    let even = write_block(mut memory, BLOCK_PLACES[row].offset, block, bridge.block_sequences[row].wrapping_add(1))
+    bridge.block_sequences[row] = even
+    even
+}
+
+/// send_block sends a packed block and returns its sequence. The bridge finds its place and numbers it,
+/// so the sequence that it was packed with does not matter.
+pub fn NativeBridge.send_block<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, block: [u8]) -> u32 fails { NativeError } {
+    let sent = bridge.send_blocks(mut memory, [block.to_vec()])?
+    sent[0]
+}
+
+/// send_blocks sends blocks in this order and returns their sequences. It checks all of them first, so a wrong one changes nothing.
+/// For a scene the order is lights, objects, poses, animation, effects, effect points, constraints, cuts, and timing:
+/// a game that sees new objects then also sees their lights.
+pub fn NativeBridge.send_blocks<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, blocks: [Vec<u8>]) -> Vec<u32> fails { NativeError } {
+    // Check the blocks.
+    check_open(bridge)?
+    let rows: Vec<u64> = []
+    for block in blocks {
+        let row = block_row(block)?
+        if row == EDITOR_ROW || row == FOLLOW_ROW { fail NativeError.Invalid("This native block has a function of its own") }
+        rows.push(row)
+    }
+
+    // Send them. The block about the replay also says whether shaders load.
+    let sent: Vec<u32> = []
+    for index in 0..rows.len() {
+        let block = blocks[index].clone()
+        if bridge.is_shader_loading && has_magic(block, "DLYLITE1") { block[REPLAY_FLAGS_AT] = block[REPLAY_FLAGS_AT] | SHADER_LOADING }
+        sent.push(write_row(mut bridge, mut memory, rows[index], block))
+    }
+    sent
+}
+
+/// set_shader_loading says whether the game still loads shaders, without changing what it knows about the replay.
+pub fn NativeBridge.set_shader_loading<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, is_loading: bool) fails { NativeError } {
+    // Start from the last block, or from an empty one.
+    check_open(bridge)?
+    let empty = empty_replay_block()
+    let row = block_row(empty)?
+    let last = memory.copy_out(BLOCK_PLACES[row].offset, empty.len())
+    let block = if has_magic(last, "DLYLITE1") { last } else { empty }
+
+    // Change only the bit.
+    bridge.is_shader_loading = is_loading
+    let others = block[REPLAY_FLAGS_AT] & ~SHADER_LOADING
+    block[REPLAY_FLAGS_AT] = if is_loading { others | SHADER_LOADING } else { others }
+    let _ = write_row(mut bridge, mut memory, row, block)
+}
+
+/// send_follow sends the camera that follows a player, which is only available when the game could start it.
+pub fn NativeBridge.send_follow<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, follow: FollowCamera) fails { NativeError } {
+    // The game's own report has the last word.
+    check_open(bridge)?
+    let is_available = follow.is_available && has_feature(bridge.capabilities(mut memory)?, .Follow)
+    let block = or_invalid(try pack_follow(1, FollowCamera { is_available, ..follow }))?
+    let _ = write_row(mut bridge, mut memory, FOLLOW_ROW, block)
+}
+
+/// write_editor sends a configuration of the editor. The bridge remembers it only when it is valid.
+priv fn write_editor<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, config: EditorConfig, changes_owner: bool) fails { NativeError } {
+    // The game only takes an owner over when this number changes.
+    check_open(bridge)?
+    if changes_owner && bridge.owner_sequence == 0xffff_ffff { fail NativeError.Refused("Editor owner counter exhausted; relaunch Dolly") }
+    let owner_sequence = if changes_owner { bridge.owner_sequence + 1 } else { bridge.owner_sequence }
+    let block = or_invalid(try config.pack(1, owner_sequence, bridge.ack_event))?
+
+    // Send it.
+    let _ = write_row(mut bridge, mut memory, EDITOR_ROW, block)
+    bridge.owner_sequence = owner_sequence
+    bridge.editor = config.clone()
+}
+
+/// editor_config returns the last configuration of the editor. A flight switches the editor on, so the host changes this one and sends it back.
+pub fn NativeBridge.editor_config(bridge: NativeBridge) -> EditorConfig { bridge.editor.clone() }
+
+/// send_editor replaces the editor's configuration, except who receives the input.
+pub fn NativeBridge.send_editor<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, config: EditorConfig) fails { NativeError } {
+    let owner = bridge.editor.owner
+    write_editor(mut bridge, mut memory, EditorConfig { owner, ..config.clone() }, false)?
+}
+
+/// set_input_owner says who receives the keyboard and the mouse.
+pub fn NativeBridge.set_input_owner<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, owner: InputOwner) fails { NativeError } {
+    let config = EditorConfig { owner, ..bridge.editor.clone() }
+    write_editor(mut bridge, mut memory, config, true)?
+}
+
+/// acknowledge_event says that Dolly handled the next event of the editor, so that the game can forget it.
+pub fn NativeBridge.acknowledge_event<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, event: u32) fails { NativeError } {
+    // The game drops every event up to this one, so none may be skipped.
+    check_open(bridge)?
+    if event == 0 || event - 1 != bridge.ack_event { fail NativeError.Refused("Native editor actions must be acknowledged in order") }
+    bridge.ack_event = event
+    let config = bridge.editor.clone()
+    write_editor(mut bridge, mut memory, config, false)?
+}

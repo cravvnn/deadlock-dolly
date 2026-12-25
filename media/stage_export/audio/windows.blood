@@ -1,0 +1,222 @@
+namespace dolly_media.stage_export.audio
+
+/// is_hex_lower checks whether b is a lowercase ASCII hexadecimal digit.
+priv fn is_hex_lower(b: u8) -> bool { std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'f') }
+
+/// validate_capture_name verifies that name matches "dolly_audio_<10 lowercase hex chars>".
+pub fn validate_capture_name(name: str) -> bool {
+    if name.len() != 22 || !name.starts_with("dolly_audio_") { return false }
+    for i in 12..22 {
+        if !is_hex_lower(name.byte(i)) { return false }
+    }
+    true
+}
+
+/// parse_capture_identity parses the hexadecimal take ID from "dolly_audio_<hex>".
+pub fn parse_capture_identity(name: str) -> Option<u64> {
+    // Decode the 10-character lowercase hex suffix into an integer take ID.
+    if !validate_capture_name(name) { return .None }
+    let hex_part = name[12..22].clone()
+    let acc: u64 = 0
+    for i in 0..hex_part.len() {
+        let b = hex_part.byte(i)
+        let digit: u64 = if std.text.is_ascii_digit(b) { (b - '0').to_u64() } else { (b - 'a').to_u64() + 10 }
+        acc = acc * 16 + digit
+    }
+    .Some(acc)
+}
+
+/// is_timestamp_folder checks whether segment matches YYYY_MM_DD_HH_MM_SS (19 bytes).
+priv fn is_timestamp_folder(seg: str) -> bool {
+    // Verify YYYY_MM_DD_HH_MM_SS length, underscore positions, and digit bytes.
+    if seg.len() != 19 { return false }
+    let underscores: [u64; 5] = [4, 7, 10, 13, 16]
+    for pos in underscores {
+        if seg.byte(pos) != '_' { return false }
+    }
+    for i in 0..19 {
+        if i == 4 || i == 7 || i == 10 || i == 13 || i == 16 { continue }
+        if !std.text.is_ascii_digit(seg.byte(i)) { return false }
+    }
+    true
+}
+
+/// parse_movie_start_folder extracts the timestamp folder from "Started recording movie: movie/<ts>/".
+pub fn parse_movie_start_folder(response: str) -> Option<str> {
+    // Search for the literal prefix followed by whitespace and "movie/<19-char timestamp>/".
+    let prefix = "Started recording movie:"
+    let pos: u64 = 0
+    while pos + prefix.len() <= response.len() {
+        let .Some(rel) = (try std.text.find(response[pos..response.len()].clone(), prefix)).ok() else { break }
+        let at = pos + rel + prefix.len()
+        let ws = at
+        while ws < response.len() && (response.byte(ws) == ' ' || response.byte(ws) == '\t') { ws += 1 }
+        if ws > at && ws + 26 <= response.len() && response[ws..ws + 6] == "movie/" {
+            let folder = response[ws + 6..ws + 25].clone()
+            if response.byte(ws + 25) == '/' && is_timestamp_folder(folder) {
+                return .Some(folder)
+            }
+        }
+        pos = at
+    }
+    .None
+}
+
+/// parse_demo_goto_tick extracts the current tick from "Currently playing <digits> of".
+pub fn parse_demo_goto_tick(response: str) -> Option<i64> {
+    // Read decimal digits bounded by "Currently playing " and " of".
+    let prefix = "Currently playing "
+    let start = (try std.text.find(response, prefix)).ok()? + prefix.len()
+    let end = start
+    while end < response.len() && std.text.is_ascii_digit(response.byte(end)) { end += 1 }
+    if end == start { return .None }
+    if end + 3 > response.len() || response[end..end + 3] != " of" { return .None }
+    (try std.num.parse_i64(response[start..end].clone())).ok()
+}
+
+/// json_obj_get returns a cloned member from a JSON object, or none.
+priv fn json_obj_get(obj: std.json.Value, key: str) -> Option<std.json.Value> {
+    let .Object { keys, values } = obj else { return .None }
+    for i in 0..keys.len() {
+        if keys[i] == key { return .Some(values[i].clone()) }
+    }
+    .None
+}
+
+/// json_exact_int returns an integer value without decimal point or exponent, matching Python type(v) is int.
+priv fn json_exact_int(value: std.json.Value) -> Option<i64> {
+    let .Number { value: num } = value else { return .None }
+    (try std.num.parse_i64(num.text)).ok()
+}
+
+/// json_exact_bool returns a boolean value without coercing numbers or strings.
+priv fn json_exact_bool(value: std.json.Value) -> Option<bool> {
+    match value {
+        .Bool { value: b } => .Some(b),
+        _ => .None,
+    }
+}
+
+/// json_exact_str returns a string value.
+priv fn json_exact_str(value: std.json.Value) -> Option<str> {
+    value.as_str()
+}
+
+/// fail_unavailable returns the standard movie audio alignment error.
+priv fn fail_unavailable() -> AudioExportError { audio_error(MOVIE_AUDIO_UNAVAILABLE) }
+
+/// validate_sample_row checks one 5-element [identity, first, end, movie_frame, sample_rate] row.
+priv fn validate_sample_row(
+    row: std.json.Value,
+    take_id: i64,
+    previous_end: i64,
+    previous_frame: i64,
+    movie_fps: i64,
+    span: i64,
+    blur: bool,
+) -> (MovieSampleWindow, i64, i64) fails { AudioExportError } {
+    // Require exactly five strict integer entries.
+    let .List { items } = row else { fail fail_unavailable() }
+    if items.len() != 5 { fail fail_unavailable() }
+    let .Some(identity) = json_exact_int(items[0]) else { fail fail_unavailable() }
+    let .Some(first) = json_exact_int(items[1]) else { fail fail_unavailable() }
+    let .Some(end) = json_exact_int(items[2]) else { fail fail_unavailable() }
+    let .Some(movie_frame) = json_exact_int(items[3]) else { fail fail_unavailable() }
+    let .Some(src_rate) = json_exact_int(items[4]) else { fail fail_unavailable() }
+
+    // Enforce identity, monotonicity, source sample rate, and exact rounded PCM boundaries.
+    let exp_first = (movie_frame * src_rate + movie_fps / 2) / movie_fps
+    let exp_end = ((movie_frame + span) * src_rate + movie_fps / 2) / movie_fps
+    let ok = identity == take_id && first >= 0 && first < end && first >= previous_end
+        && movie_frame > previous_frame && src_rate == SOURCE_MOVIE_SAMPLE_RATE
+        && first == exp_first && end == exp_end
+    if !ok { fail fail_unavailable() }
+    if blur && previous_frame >= 0 && movie_frame != previous_frame + span { fail fail_unavailable() }
+
+    // Map frame window into target 48 kHz sample coordinates.
+    let target_rate = STEM_SAMPLE_RATE.to_i64()
+    let win_start = (movie_frame * target_rate + movie_fps / 2) / movie_fps
+    let win_end = ((movie_frame + span) * target_rate + movie_fps / 2) / movie_fps
+    (MovieSampleWindow { start: win_start, end: win_end }, end, movie_frame)
+}
+
+/// compute_movie_sample_windows verifies shot.json's movie_audio map and computes 48 kHz PCM windows.
+pub fn compute_movie_sample_windows(
+    sidecar_json: str,
+    check: SampleMapCheck,
+) -> SampleWindowPlan fails { AudioExportError } {
+    // Reject oversized sidecar payloads and malformed JSON.
+    if sidecar_json.len() > MAX_SAMPLE_MAP_BYTES { fail fail_unavailable() }
+    let data = match (try std.json.Value.parse(sidecar_json)).ok() {
+        .Some(v) => v,
+        .None => fail fail_unavailable(),
+    }
+
+    // Validate video status metadata and extract shot.json header fields.
+    if check.frames_written <= 0 || check.frames_written > MAX_VIDEO_FRAMES || check.fps <= 0 { fail fail_unavailable() }
+    if !std.f64.is_finite(check.duration) { fail fail_unavailable() }
+    if std.f64.abs(check.duration - check.frames_written.to_f64() / check.fps.to_f64()) > 1e-5 { fail fail_unavailable() }
+    let .Some(fmt_v) = json_obj_get(data, "format") else { fail fail_unavailable() }
+    let .Some(ver_v) = json_obj_get(data, "version") else { fail fail_unavailable() }
+    let .Some(vid_v) = json_obj_get(data, "video_file") else { fail fail_unavailable() }
+
+    // Compare the remaining header fields strictly against check.
+    let .Some(fps_v) = json_obj_get(data, "fps") else { fail fail_unavailable() }
+    let .Some(fs_v) = json_obj_get(data, "fixed_step") else { fail fail_unavailable() }
+    let .Some(fw_v) = json_obj_get(data, "frames_written") else { fail fail_unavailable() }
+    let header_ok = json_exact_str(fmt_v) == .Some(SHOT_SIDECAR_FORMAT)
+        && json_exact_int(ver_v) == .Some(1)
+        && json_exact_str(vid_v) == .Some(check.video_name.clone())
+        && json_exact_int(fps_v) == .Some(check.fps)
+        && json_exact_bool(fs_v) == .Some(true)
+        && json_exact_int(fw_v) == .Some(check.frames_written)
+    if !header_ok { fail fail_unavailable() }
+
+    // Validate movie_audio section version, completeness, and frame row count.
+    let .Some(mapping) = json_obj_get(data, "movie_audio") else { fail fail_unavailable() }
+    let .Some(mver_v) = json_obj_get(mapping, "version") else { fail fail_unavailable() }
+    let .Some(comp_v) = json_obj_get(mapping, "complete") else { fail fail_unavailable() }
+    let .Some(rows_v) = json_obj_get(mapping, "frames") else { fail fail_unavailable() }
+    if json_exact_int(mver_v) != .Some(1) || json_exact_bool(comp_v) != .Some(true) { fail fail_unavailable() }
+    let .List { items: rows } = rows_v else { fail fail_unavailable() }
+    if rows.len() != check.frames_written.to_u64() { fail fail_unavailable() }
+
+    // Validate motion-blur frame ratio and fps limits.
+    let opt_movie_fps = json_obj_get(mapping, "movie_fps")
+    let opt_span = json_obj_get(mapping, "frames_per_video_frame")
+    let blur = opt_movie_fps.is_some() || opt_span.is_some()
+    let movie_fps = match opt_movie_fps {
+        .Some(v) => json_exact_int(v) ?? -1,
+        .None => check.fps,
+    }
+    let span = match opt_span {
+        .Some(v) => json_exact_int(v) ?? -1,
+        .None => 1,
+    }
+    if span < 1 || span > MAX_MOTION_BLUR_SPAN || movie_fps != check.fps * span || movie_fps > MAX_MOVIE_FPS {
+        fail fail_unavailable()
+    }
+    if blur && span < 2 { fail fail_unavailable() }
+
+    // Parse take identity and validate every per-frame sample row.
+    let .Some(take_u64) = parse_capture_identity(check.take_name) else { fail fail_unavailable() }
+    let take_id = take_u64.to_i64()
+    let windows: Vec<MovieSampleWindow> = []
+    let previous_end: i64 = 0
+    let previous_frame: i64 = -1
+    let covered_total: i64 = 0
+    for i in 0..rows.len() {
+        let (win, next_end, next_frame) = validate_sample_row(
+            rows[i], take_id, previous_end, previous_frame, movie_fps, span, blur,
+        )?
+        covered_total += win.end - win.start
+        windows.push(win)
+        previous_end = next_end
+        previous_frame = next_frame
+    }
+
+    // Confirm aligned sample total matches duration within 1 sample.
+    let expected_samples = std.f64.round_ties_even(check.duration * STEM_SAMPLE_RATE.to_f64()).to_i64()
+    if (covered_total - expected_samples).abs() > 1 { fail fail_unavailable() }
+    SampleWindowPlan { sample_rate: STEM_SAMPLE_RATE.to_i64(), windows }
+}

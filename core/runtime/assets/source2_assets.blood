@@ -1,0 +1,110 @@
+namespace dolly_core.runtime.assets
+
+/// STOCK_VPK_NAME is the standard Source 2 directory archive filename.
+pub const STOCK_VPK_NAME: str = "pak01_dir.vpk"
+/// MAX_TREE_BYTES caps VPK directory tree reads at 64 MiB.
+pub const MAX_TREE_BYTES: u64 = 64 * 1024 * 1024
+/// MAX_RESOURCE_BYTES caps compiled resource reads at 64 MiB.
+pub const MAX_RESOURCE_BYTES: u64 = 64 * 1024 * 1024
+
+/// ResourceBlock describes one typed block inside a compiled Source 2 resource file.
+@derive(Eq)
+pub struct ResourceBlock {
+    /// tag is the 4-byte ASCII block identifier such as DATA or REDI.
+    pub tag: str,
+    /// offset is the absolute byte offset of the block payload.
+    pub offset: u64,
+    /// size is the block length in bytes.
+    pub size: u64,
+}
+
+/// ModelAttachment describes a single-influence attachment extracted from m_attachments.
+@derive(Eq)
+pub struct ModelAttachment {
+    /// name is the attachment identifier.
+    pub name: str,
+    /// bone is the single influencing bone name.
+    pub bone: str,
+    /// offset is the local translation offset [x, y, z].
+    pub offset: [f64; 3],
+    /// rotation is the normalized unit quaternion [x, y, z, w].
+    pub rotation: [f64; 4],
+}
+
+/// MuzzleSockets holds resolved main, left and right weapon muzzle attachments.
+@derive(Eq)
+pub struct MuzzleSockets {
+    /// main holds the primary muzzle attachment when present.
+    pub main: Option<ModelAttachment> = .None,
+    /// left holds the left muzzle attachment when present.
+    pub left: Option<ModelAttachment> = .None,
+    /// right holds the right muzzle attachment when present.
+    pub right: Option<ModelAttachment> = .None,
+}
+
+/// parse_resource_blocks parses the block directory header of a compiled Source 2 resource.
+pub fn parse_resource_blocks(payload: [u8]) -> Vec<ResourceBlock> fails { AssetsError } {
+    // Validate the 16-byte resource header and block table offset.
+    if payload.len() < 16 { fail asset_err("Truncated Source 2 resource header") }
+    let file_size = std.bytes.load_u32_le(payload, 0).to_u64()
+    if file_size > payload.len() { fail asset_err("Truncated Source 2 resource payload") }
+    let table_rel = std.bytes.load_u32_le(payload, 8).to_u64()
+    let count = std.bytes.load_u32_le(payload, 12).to_u64()
+    let table_at = 8 + table_rel
+    if count > 256 || table_at > payload.len() || count * 12 > payload.len() - table_at {
+        fail asset_err("Invalid Source 2 resource block table")
+    }
+
+    // Decode each 12-byte (tag, relative_offset, size) descriptor.
+    let blocks: Vec<ResourceBlock> = []
+    for i in 0..count {
+        let entry = table_at + i * 12
+        let tag = std.text.from_utf8_lossy(payload[entry..entry + 4])
+        let rel = std.bytes.load_u32_le(payload, entry + 4).to_u64()
+        let size = std.bytes.load_u32_le(payload, entry + 8).to_u64()
+        let offset = entry + 4 + rel
+        if size > payload.len() || offset > payload.len() - size {
+            fail asset_err("Source 2 resource block out of bounds")
+        }
+        blocks.push(ResourceBlock { tag, offset, size })
+    }
+    blocks
+}
+
+/// trailing_payload returns any raw bytes appended after the declared Source 2 file size.
+pub fn trailing_payload(payload: [u8]) -> Vec<u8> {
+    if payload.len() < 4 { return [] }
+    let declared = std.bytes.load_u32_le(payload, 0).to_u64()
+    if declared >= payload.len() { return [] }
+    payload[declared..].to_vec()
+}
+
+/// resolve_muzzle_sockets selects main, left and right muzzle attachments using priority aliases.
+pub fn resolve_muzzle_sockets(attachments: [ModelAttachment]) -> MuzzleSockets {
+    // Match primary, left and right muzzle sockets using priority alias lists.
+    let main_names: [str; 4] = ["muzzle_flash", "muzzle_fx", "muzzle_flash_r", "muzzle_flash_right"]
+    let left_names: [str; 3] = ["muzzle_flash_l", "muzzle_flash_left", "muzzle_fx_l"]
+    let right_names: [str; 3] = ["muzzle_flash_r", "muzzle_flash_right", "muzzle_fx_r"]
+    let main: Option<ModelAttachment> = if find_by_aliases(attachments, main_names) is .Some(found) { .Some(found) } else { find_by_prefix(attachments, "muzzle") }
+    let left = find_by_aliases(attachments, left_names)
+    let right = find_by_aliases(attachments, right_names)
+    MuzzleSockets { main, left, right }
+}
+
+/// find_by_aliases returns the first attachment matching any alias case-insensitively.
+priv fn find_by_aliases(attachments: [ModelAttachment], aliases: [str]) -> Option<ModelAttachment> {
+    for alias in aliases {
+        for item in attachments {
+            if std.text.lower(item.name) == alias { return .Some(item.clone()) }
+        }
+    }
+    .None
+}
+
+/// find_by_prefix returns the first attachment whose lowercased name starts with prefix.
+priv fn find_by_prefix(attachments: [ModelAttachment], prefix: str) -> Option<ModelAttachment> {
+    for item in attachments {
+        if std.text.lower(item.name).starts_with(prefix) { return .Some(item.clone()) }
+    }
+    .None
+}

@@ -1,0 +1,83 @@
+namespace dolly_anim.ragdoll
+
+/// RagdollResult is a body after its fall.
+@derive(Eq)
+pub struct RagdollResult {
+    /// joints holds the position of each joint, rounded to four decimals.
+    pub joints: [dolly_anim.cinema.Vec3; 17],
+    /// bone_lengths holds the length of the bone that ends at each joint, rounded to four decimals. The pelvis has zero.
+    pub bone_lengths: [f64; 17],
+    /// length_error is the largest change in a bone's length as a share of that length.
+    pub length_error: f64,
+    /// position is the place of the character: below the pelvis, at the height of the lowest joint.
+    pub position: dolly_anim.cinema.Vec3,
+    /// yaw is the direction of the character in degrees.
+    pub yaw: f64,
+    /// scale is the size of the body.
+    pub scale: f64,
+    /// pose is the pose that bends the character into the shape of the body.
+    pub pose: dolly_anim.rig.Pose,
+    /// steps is the number of steps taken.
+    pub steps: u64,
+    /// settled is whether the body came to rest before it ran out of steps.
+    pub settled: bool,
+    /// energy is the kinetic energy at the end.
+    pub energy: f64,
+    /// speed is the speed of the fastest joint at the end in units per second.
+    pub speed: f64,
+    /// seconds is the simulated time.
+    pub seconds: f64,
+}
+
+/// joint returns the position of a joint.
+pub fn RagdollResult.joint(result: RagdollResult, joint: Joint) -> dolly_anim.cinema.Vec3 { result.joints[joint.index()] }
+
+/// onto returns a character's pose with the controls and bones of the fall.
+/// Pinned limbs and the root offset would pull the body out of place, so they are removed. Every other edit stays.
+pub fn RagdollResult.onto(result: RagdollResult, base: dolly_anim.rig.Pose) -> dolly_anim.rig.Pose fails { dolly_anim.rig.RigError } {
+    (dolly_anim.rig.Pose {
+        stated_mode: .Some(.Posed),
+        controls: result.pose.controls,
+        bones: result.pose.bones.clone(),
+        ik: dolly_anim.rig.LimbIk {},
+        root: dolly_anim.rig.Root {},
+        ..base.clone()
+    }).checked()?
+}
+
+/// result_of returns the body as a character with a pose.
+priv fn result_of(body: Body, settings: Settings, steps: u64, settled: bool, motion: Motion) -> RagdollResult fails { dolly_anim.rig.RigError } {
+    // Measure the bones.
+    let lengths: [f64; 17] = [0.0; 17]
+    let error: f64 = 0.0
+    for bone in body.bones {
+        let length = body.at[bone.to].minus(body.at[bone.from]).length()
+        lengths[bone.to] = dolly_anim.rounded(length, 4)
+        error = std.num.max(error, (length - bone.length).abs() / bone.length)
+    }
+
+    // Round the joints and find the lowest point.
+    let joints = body.at
+    let lowest = std.f64.INFINITY
+    for i in 0..JOINT_COUNT {
+        joints[i] = rounded_vec3(body.at[i])
+        lowest = std.num.min(lowest, body.at[i].z - body.radii[i])
+    }
+
+    // Turn the shape into a pose.
+    let yaw = facing(pelvis_frame(body.at))
+    RagdollResult {
+        joints,
+        bone_lengths: lengths,
+        length_error: dolly_anim.rounded(error, 6),
+        position: rounded_vec3(dolly_anim.cinema.Vec3 { x: body.at[0].x, y: body.at[0].y, z: lowest }),
+        yaw,
+        scale: dolly_anim.rounded(settings.scale, 4),
+        pose: pose_of(body.at, yaw)?,
+        steps,
+        settled,
+        energy: dolly_anim.rounded(motion.energy, 4),
+        speed: dolly_anim.rounded(motion.speed, 4),
+        seconds: dolly_anim.rounded(steps.to_f64() * settings.step_seconds, 4),
+    }
+}

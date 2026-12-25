@@ -1,0 +1,108 @@
+namespace dolly_anim.cinema
+
+/// FOCUS_MIN is the nearest focus distance.
+pub const FOCUS_MIN: f64 = 1.0
+/// FOCUS_MAX is the farthest focus distance.
+pub const FOCUS_MAX: f64 = 10000.0
+/// REPLAY_HERO is the uid bit that marks a hero of the replay instead of a placed object.
+pub const REPLAY_HERO: u32 = 0x80000000
+/// ENTITY_MASK selects the entity index of a replay hero's uid.
+priv const ENTITY_MASK: u32 = 0x7FFFFFFF
+
+/// is_replay_hero reports whether a uid names a hero of the replay.
+pub fn is_replay_hero(uid: u32) -> bool { uid & REPLAY_HERO != 0 && uid & ENTITY_MASK != 0 }
+
+/// replay_hero_uid returns the uid of a replay hero, or zero without an entity.
+pub fn replay_hero_uid(entity_index: u32) -> u32 { if entity_index == 0 { 0 } else { REPLAY_HERO | entity_index & ENTITY_MASK } }
+
+/// replay_hero_entity returns the entity index of a replay hero's uid, or zero for any other uid.
+pub fn replay_hero_entity(uid: u32) -> u32 { if is_replay_hero(uid) { uid & ENTITY_MASK } else { 0 } }
+
+/// Target is an object the camera can follow, posed at the moment being rendered.
+/// The caller applies the object's animated move, if it has one, to the position and scale.
+@derive(Copy)
+pub struct Target {
+    /// uid identifies the object.
+    pub uid: u32,
+    /// position is the world position of its origin.
+    pub position: Vec3,
+    /// scale is its size relative to the model.
+    pub scale: f64 = 1.0,
+    /// is_character reports whether it has a body with anchors above its origin.
+    pub is_character: bool = false,
+}
+
+/// anchor_position returns the world position of a target's anchor, or none when no target has the uid.
+/// Only characters have anchors away from their origin.
+pub fn anchor_position(targets: [Target], uid: u32, anchor: Anchor) -> Option<Vec3> {
+    if uid == 0 { return .None }
+    for target in targets {
+        if target.uid != uid { continue }
+        let rise = if target.is_character { anchor.height() * target.scale } else { 0.0 }
+        return .Some(target.position.plus(Vec3 { z: rise }))
+    }
+    .None
+}
+
+/// look_at_target returns the point that Look-At aims at.
+pub fn CinemaSettings.look_at_target(settings: CinemaSettings, targets: [Target]) -> Option<Vec3> {
+    let .Some(anchor) = anchor_position(targets, settings.look_at_uid, settings.look_at_anchor) else { return .None }
+    .Some(anchor.plus(settings.look_at_offset))
+}
+
+/// focus_target returns the point that rack focus measures to.
+pub fn CinemaSettings.focus_target(settings: CinemaSettings, targets: [Target]) -> Option<Vec3> {
+    anchor_position(targets, settings.focus_uid, settings.focus_anchor)
+}
+
+/// apply applies Look-At and then the shake to the authored pose at a shot time.
+/// The shake comes second so that the handheld feel survives while the camera tracks a target.
+pub fn CinemaSettings.apply(settings: CinemaSettings, targets: [Target], t: f64, pose: Pose) -> Pose {
+    let out = pose
+    if settings.look_at_enabled() && settings.look_at_target(targets) is .Some(target) { out.angles = pose.look_at(target, settings.look_at_weight) }
+    if settings.shake_enabled() { out.shaken(settings.shake_at(t)) } else { out }
+}
+
+/// without_missing clears the targets that are neither placed objects nor heroes of the replay.
+pub fn CinemaSettings.without_missing(settings: CinemaSettings, uids: [u32]) -> CinemaSettings {
+    let out = settings.clone()
+    if !is_present(settings.look_at_uid, uids) { out.look_at_uid = 0 }
+    if !is_present(settings.focus_uid, uids) { out.focus_uid = 0 }
+    out
+}
+
+/// is_present reports whether a uid names a replay hero or one of `uids`.
+priv fn is_present(uid: u32, uids: [u32]) -> bool {
+    if is_replay_hero(uid) { return true }
+    for known in uids {
+        if known == uid { return true }
+    }
+    false
+}
+
+/// rack_focus_distance returns the focus distance from the camera to a target plus an offset.
+pub fn rack_focus_distance(camera: Vec3, target: Vec3, offset: f64) -> f64 {
+    let to = target.minus(camera)
+    std.num.clamp(std.f64.sqrt(to.x * to.x + to.y * to.y + to.z * to.z) + offset, FOCUS_MIN, FOCUS_MAX)
+}
+
+/// FocusPull smooths the focus distance from frame to frame.
+@derive(Copy)
+pub struct FocusPull {
+    /// last is the previous distance, or none before the first frame.
+    priv last: Option<f64> = .None,
+}
+
+/// reset makes the next sample take its distance at once.
+pub fn FocusPull.reset(mut pull: FocusPull) { pull.last = .None }
+
+/// sample returns the smoothed distance `dt` seconds after the previous sample.
+/// The first sample, a backward step and zero smoothing take the raw distance at once, and a repeated time keeps the last one.
+pub fn FocusPull.sample(mut pull: FocusPull, raw: f64, dt: f64, smoothing: f64) -> f64 {
+    let next = raw
+    if pull.last is .Some(last) && smoothing > 0.0 && std.f64.is_finite(dt) && dt >= 0.0 {
+        next = if dt == 0.0 { last } else { last + (raw - last) * (1.0 - std.f64.exp(-dt / smoothing)) }
+    }
+    pull.last = .Some(next)
+    next
+}

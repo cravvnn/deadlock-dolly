@@ -1,0 +1,251 @@
+namespace dolly_anim.audio
+
+/// song returns a checked track with a beat grid and two markers.
+priv fn song() -> AudioTrack fails { AudioError } {
+    let raw = AudioTrack {
+        path: "C:/a/song.wav", offset: 1.5, snaps_to_beats: true, beats: [0.5, 1.0, 2.0],
+        markers: [Marker { time: 2.56 }, Marker { time: 4.03, label: "Later" }],
+    }
+    raw.checked()?
+}
+
+/// voice_line returns the clip of a voice at two seconds.
+priv fn voice_line() -> AudioClip {
+    AudioClip { id: 1, path: "v.wav", name: "v.wav", bus: Bus.Voice, start: 2.0, gain_db: -3.0 }
+}
+
+/// crowd returns a track with a main file, a voice and a muted sound effect.
+priv fn crowd() -> AudioTrack fails { AudioError } {
+    let raw = AudioTrack { path: "C:/a/song.wav", offset: 1.5, clips: [voice_line(), AudioClip { path: "s.wav", bus: Bus.Sfx, start: 3.0, is_muted: true }] }
+    raw.checked()?
+}
+
+test "times snap to the beats and the markers" {
+    // The beats and the markers pull a time that is close enough.
+    let track = song()?
+    let beats = track.beat_times()
+    assert beats.len() == 3 && beats[0] == 2.0
+    assert beats[1] == 2.5 && beats[2] == 3.5
+    let range = SNAP_DISTANCE
+    assert track.snapped(2.1, range) == 2.0 && track.snapped(2.3, range) == 2.3
+    assert track.snapped(2.54, range) == 2.56 && track.snapped(3.63, range) == 3.63
+    assert track.snapped(4.1, range) == 4.03
+
+    // Without the switch the time stays as it is.
+    let loose = AudioTrack { snaps_to_beats: false, ..track.clone() }
+    assert loose.snapped(2.1, range) == 2.1
+}
+
+test "a marker is added next to the others" {
+    // The first two markers get the names M1 and M2.
+    let first = (AudioTrack {}).with_marker(1.0, "")?
+    assert first.markers == [Marker { time: 1.0, label: "M1" }]
+    let second = first.with_marker(3.0, "")?
+    assert second.markers == [Marker { time: 1.0, label: "M1" }, Marker { time: 3.0, label: "M2" }]
+
+    // A marker placed almost at another one moves it.
+    let moved = second.with_marker(1.04, "")?
+    assert moved.markers == [Marker { time: 1.04, label: "M1" }, Marker { time: 3.0, label: "M2" }]
+    let named = moved.with_marker(1.0, "New")?
+    assert named.markers == [Marker { time: 1.0, label: "New" }, Marker { time: 3.0, label: "M2" }]
+    let between = named.with_marker(2.0, "")?
+    assert between.markers[1] == Marker { time: 2.0, label: "M1" }
+
+    // A time that is not a number is refused.
+    let refused = try (AudioTrack {}).with_marker(std.f64.NAN, "")
+    assert refused is .Err(e) && e.message == "Marker time must be finite"
+
+    // A full track refuses a new marker, but still takes one that lands on a marker.
+    let marks: Vec<Marker> = []
+    for i in 0..64 {
+        marks.push(Marker { time: i.to_f64() })
+    }
+    let full = (AudioTrack { path: "a", markers: marks }).checked()?
+    let over = try full.with_marker(100.0, "")
+    assert over is .Err(e) && e.message == "A track holds at most 64 markers"
+    let on = full.with_marker(5.0, "x")?
+    assert on.markers.len() == 64 && on.markers[5].label == "x"
+}
+
+test "markers can be edited one at a time" {
+    // The track holds three markers and no file.
+    let marks: Vec<Marker> = [Marker { time: 1.0, label: "A" }, Marker { time: 2.0, label: "B" }, Marker { time: 3.0, label: "C" }]
+    let track = (AudioTrack { markers: marks }).checked()?
+
+    // Removing a marker by position drops it, and a high position changes nothing.
+    let dropped = track.without_marker(1)?
+    assert dropped.markers == [Marker { time: 1.0, label: "A" }, Marker { time: 3.0, label: "C" }]
+    assert track.without_marker(9)?.markers == track.markers
+
+    // A time almost at a marker finds it, and one farther does not.
+    assert track.marker_near(2.04) == .Some(1) && track.marker_near(2.06) == .None
+    let pair: Vec<Marker> = [Marker { time: 1.0, label: "A" }, Marker { time: 1.06, label: "B" }]
+    assert AudioTrack { markers: pair }.checked()?.marker_near(1.04) == .Some(1)
+
+    // A label is trimmed of its spaces, and an empty label changes nothing.
+    let named = track.with_marker_label(0, " Z ")?
+    assert named.markers[0].label == "Z"
+    assert track.with_marker_label(0, "")?.markers == track.markers
+
+    // A position outside the list is refused by both edits.
+    let bad_label = try track.with_marker_label(9, "x")
+    assert bad_label is .Err(e) && e.message == "No marker at that index"
+    let bad_time = try track.with_marker_time(9, 1.0)
+    assert bad_time is .Err(e) && e.message == "No marker at that index"
+
+    // Moving a marker past its neighbour puts it in the right order.
+    assert track.with_marker_time(0, 2.5)?.markers == [Marker { time: 2.0, label: "B" }, Marker { time: 2.5, label: "A" }, Marker { time: 3.0, label: "C" }]
+    assert track.with_marker_time(0, 3.01)?.markers == [Marker { time: 2.0, label: "B" }, Marker { time: 3.01, label: "A" }]
+}
+
+test "only the markers can stay" {
+    // A track without a file is empty again once its last marker goes.
+    let bare = (AudioTrack { markers: [Marker { time: 1.0, label: "A" }] }).checked()?
+    assert bare.without_marker(0)? == AudioTrack {}
+
+    // Only the markers copies the two markers of the song.
+    let marks: Vec<Marker> = [Marker { time: 2.56 }, Marker { time: 4.03, label: "Later" }]
+    assert song()?.only_markers()? == AudioTrack { markers: marks }
+}
+
+test "clips are added and removed by id" {
+    // The first clip gets id 1 and the second id 2.
+    let one = (AudioTrack {}).with_clip(AudioClip { id: 55, path: "v.wav", start: 2.0 })?
+    assert one.clips[0].id == 1 && one.clips[0].name == "v.wav"
+    let two = one.with_clip(AudioClip { path: "w.wav", start: 3.0 })?
+    assert two.clips[1].id == 2
+
+    // Removing the first clip leaves the second, and a new clip gets id 3.
+    let removed = two.without_clip(1)?
+    assert removed.clips.len() == 1 && removed.clips[0].path == "w.wav"
+    let next = removed.with_clip(AudioClip { path: "x.wav", start: 4.0 })?
+    assert next.clips[1].id == 3
+
+    // A changed clip replaces the old one whole, and a missing one is refused.
+    let changed = two.with_changed_clip(AudioClip { id: 2, path: "w.wav", gain_db: -5.0, bus: Bus.Sfx })?
+    assert changed.clips.len() == 2 && changed.clips[0] == AudioClip { id: 2, path: "w.wav", name: "w.wav", gain_db: -5.0, bus: Bus.Sfx }
+    let missing = try two.with_changed_clip(AudioClip { id: 9, path: "w.wav" })
+    assert missing is .Err(e) && e.message == "No audio clip with id 9"
+    assert two.without_clip(9)?.clips == two.clips
+
+    // A full track refuses another clip.
+    let many: Vec<AudioClip> = []
+    for i in 0..64 {
+        many.push(AudioClip { id: i.to_u32() + 1, path: "a.wav" })
+    }
+    let full = (AudioTrack { clips: many }).checked()?
+    let over = try full.with_clip(AudioClip { path: "b.wav" })
+    assert over is .Err(e) && e.message == "A track holds at most 64 audio clips"
+}
+
+test "the buses of a track are muted as a group" {
+    // Muting the music bus also mutes the main file of the track.
+    let track = song()?
+    let quiet = track.with_bus_muted(Bus.Music, true)?
+    assert quiet.is_muted && quiet.muted_buses == [Bus.Music]
+    let loud = quiet.with_bus_muted(Bus.Music, false)?
+    assert !loud.is_muted && loud.muted_buses.len() == 0
+
+    // A muted main file counts as a muted music bus only.
+    let muted = (AudioTrack { path: "a", is_muted: true }).checked()?
+    assert muted.is_bus_muted(Bus.Music) && !muted.is_bus_muted(Bus.Voice)
+
+    // A main file on another bus is left alone when the music bus is muted.
+    let sound = (AudioTrack { path: "a", bus: Bus.Sfx }).checked()?
+    let sfx_quiet = sound.with_bus_muted(Bus.Music, true)?
+    assert !sfx_quiet.is_muted && sfx_quiet.is_bus_muted(Bus.Music)
+
+    // A muted voice bus silences the voice clips only.
+    let voice = song()?.with_bus_muted(Bus.Voice, true)?
+    assert !voice.is_muted && voice.is_silent(Bus.Voice) && !voice.is_silent(Bus.Sfx)
+}
+
+test "a solo bus silences the others" {
+    // A solo on the voice bus silences the music and keeps the voice.
+    let track = song()?
+    let solo = track.with_solo_toggled(Bus.Voice)?
+    assert solo.solo == .Some(Bus.Voice)
+    assert solo.is_silent(Bus.Music) && !solo.is_silent(Bus.Voice)
+
+    // Toggling the same bus again clears the solo.
+    assert solo.with_solo_toggled(Bus.Voice)?.solo == .None
+
+    // Toggling another bus moves the solo to that bus.
+    assert solo.with_solo_toggled(Bus.Sfx)?.solo == .Some(Bus.Sfx)
+
+    // An empty track is never silent.
+    let empty = AudioTrack {}
+    assert !empty.is_silent(Bus.Music) && !empty.is_silent(Bus.Voice)
+}
+
+test "ducking walks through its steps" {
+    // The steps start over after the last one.
+    let start = AudioTrack { path: "a" }
+    let two = start.with_next_duck_step()?
+    assert two.duck_db == -18.0
+    let three = two.with_next_duck_step()?
+    assert three.duck_db == -24.0
+    let four = three.with_next_duck_step()?
+    assert four.duck_db == -6.0 && four.ducks_music
+    let five = four.with_next_duck_step()?
+    assert five.duck_db == -12.0
+
+    // A value that is not on the steps moves to minus six.
+    let odd = AudioTrack { path: "a", duck_db: -9.0 }
+    assert odd.with_next_duck_step()?.duck_db == -6.0
+}
+
+test "the sources are the main file and the clips" {
+    // The main file comes first, then the clips in order.
+    let track = crowd()?
+    let want: Vec<AudioClip> = [
+        AudioClip { id: 0, path: "C:/a/song.wav", name: "song.wav", bus: Bus.Music, start: 1.5 },
+        voice_line(),
+        AudioClip { id: 2, path: "s.wav", name: "s.wav", bus: Bus.Sfx, start: 3.0, is_muted: true },
+    ]
+    let sources = track.sources()
+    assert sources == want
+
+    // A solo on the voice bus mutes the main file.
+    let solo = track.with_solo_toggled(Bus.Voice)?
+    assert solo.sources()[0].is_muted && !solo.sources()[1].is_muted
+
+    // A track with only markers has no sources.
+    let marks = (AudioTrack { markers: [Marker { time: 1.0 }] }).checked()?
+    assert marks.sources().len() == 0
+}
+
+test "only exported files go to the export" {
+    // A track with files but no export flag has no export paths.
+    let track = crowd()?
+    assert track.export_paths().len() == 0
+
+    // With the export flag only the files that are not muted go out.
+    let paths = (AudioTrack { is_exported: true, ..track.clone() }).export_paths()
+    let want: Vec<str> = ["C:/a/song.wav", "v.wav"]
+    assert paths == want
+
+    // An export of the groups needs the same files.
+    let stems = AudioTrack { exports_stems: true, ..track.clone() }
+    assert stems.export_paths() == want
+
+    // A single file track without clips or ducking uses no buses.
+    assert !song()?.uses_buses()
+    assert track.uses_buses() && (AudioTrack { exports_stems: true, ..song()? }).uses_buses() && (AudioTrack { ducks_music: true, ..song()? }).uses_buses()
+}
+
+test "the mix key names the track and its clips" {
+    // A ducking song with one voice clip and a solo voice bus gives its key.
+    let raw = AudioTrack {
+        path: "C:/a/song.wav", offset: 1.5, ducks_music: true, solo: .Some(Bus.Voice),
+        clips: [voice_line()],
+    }
+    let track = raw.checked()?
+    let key = "multibus::duck=1:-12.0;main=C:/a/song.wav|music|1.5000|0.00|1;clip=1|v.wav|voice|2.0000|-3.00|0"
+    assert track.mix_key() == key
+    assert (AudioTrack {}).mix_key() == ""
+
+    // Another name for the same file gives the same key.
+    let renamed = AudioTrack { name: "Other", ..track.clone() }
+    assert renamed.mix_key() == key
+}

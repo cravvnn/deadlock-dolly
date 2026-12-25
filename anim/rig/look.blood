@@ -1,0 +1,120 @@
+namespace dolly_anim.rig
+
+/// LOOK_POINT is the range of each coordinate of a look point.
+pub const LOOK_POINT: dolly_anim.Range = dolly_anim.Range { low: -1000000.0, high: 1000000.0 }
+
+/// LookTarget is what the eyes follow while look_at is on.
+@derive(Copy, Eq)
+pub enum LookTarget {
+    /// Camera is the viewport camera.
+    Camera,
+    /// Object is a placed object.
+    Object {
+        /// uid identifies the object.
+        uid: u32,
+    },
+    /// Point is a place in the world.
+    Point {
+        /// at is the place.
+        at: dolly_anim.cinema.Vec3,
+    },
+}
+
+/// checked_look returns a look target, which must name an object or lie in range.
+priv fn checked_look(target: LookTarget, label: str) -> LookTarget fails { RigError } {
+    match target {
+        .Camera => {}
+        .Object { uid } => { if uid == 0 { fail invalid("$label object needs a placed object's uid") } }
+        .Point { at } => { check_look_point([at.x, at.y, at.z], "$label point", "$label point")? }
+    }
+    target
+}
+
+/// check_look_point fails unless every coordinate is a number in range.
+priv fn check_look_point(at: [f64; 3], number_label: str, range_label: str) fails { RigError } {
+    for value in at { check_finite(value, number_label)? }
+    for value in at {
+        if !LOOK_POINT.contains(value) { fail invalid("$range_label is outside the reviewed range") }
+    }
+}
+
+/// from_json reads the saved form. The label names the target in error messages.
+pub fn LookTarget.from_json(value: std.json.Value, label: str) -> LookTarget fails { RigError } {
+    // Null and an empty object mean the camera.
+    if value is .Null || value.is_object() && value.len() == 0 { return .Camera }
+    let mode = if value.get_view("mode") is .Some(member) { member.as_str() ?? "" } else { "" }
+
+    // Read the members of each mode.
+    match mode {
+        "camera" => {
+            if dolly_anim.first_unknown(value, ["mode"]) is .Some(_) { fail invalid("$label camera mode takes no other fields") }
+            .Camera
+        }
+        "object" => {
+            let uid = if value.get_view("uid") is .Some(member) { member.as_u64() ?? 0 } else { 0 }
+            if dolly_anim.first_unknown(value, ["mode", "uid"]) is .Some(_) || uid == 0 || uid > 0xFFFFFFFF {
+                fail invalid("$label object needs a placed object's uid")
+            }
+            .Object { uid: uid.to_u32() }
+        }
+        "point" => {
+            let place: Option<[f64; 3]> = if value.get_view("pos") is .Some(member) { dolly_anim.triple(member) } else { .None }
+            if dolly_anim.first_unknown(value, ["mode", "pos"]) is .Some(_) { fail invalid("$label point needs x, y and z") }
+            let .Some(at) = place else { fail invalid("$label point needs x, y and z") }
+            check_look_point(at, "$label point", "$label point")?
+            .Point { at: dolly_anim.cinema.Vec3 { x: at[0], y: at[1], z: at[2] } }
+        }
+        _ => { fail invalid("$label must be the camera, a placed object or a world point") }
+    }
+}
+
+/// to_json returns the saved form, which is an empty object for the camera.
+pub fn LookTarget.to_json(target: LookTarget) -> std.json.Value {
+    let out = std.json.object()
+    match target {
+        .Camera => {}
+        .Object { uid } => {
+            out.push("mode", dolly_anim.text_value("object"))
+            out.push("uid", std.json.Value.from_u64(uid.to_u64()))
+        }
+        .Point { at } => {
+            out.push("mode", dolly_anim.text_value("point"))
+            out.push("pos", dolly_anim.number_list([at.x, at.y, at.z]))
+        }
+    }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// to_rows returns the rows of the target. The camera has none, and a point has one row for its kind and one for its place.
+pub fn LookTarget.to_rows(target: LookTarget) -> Vec<Row> fails { RigError } {
+    match checked_look(target, "Look target")? {
+        .Camera => [],
+        .Object { uid } => [Row { key: LOOK_TARGET_KEY, values: [1.0, (uid & 0xFFFF).to_f64(), (uid >> 16).to_f64()] }],
+        .Point { at } => [Row { key: LOOK_TARGET_KEY, values: [2.0, 0.0, 0.0] }, Row { key: LOOK_POINT_KEY, values: [at.x, at.y, at.z] }],
+    }
+}
+
+/// from_row reads the row of a target's kind. A point starts at the origin until with_point_row adds its place.
+pub fn LookTarget.from_row(row: Row) -> LookTarget fails { RigError } {
+    // Only whole numbers below 65536 are valid.
+    if !are_whole(row.values, 65536.0) { fail invalid("Bad look target row") }
+    let (kind, low, high) = (row.values[0].to_u32(), row.values[1].to_u32(), row.values[2].to_u32())
+
+    // An object's uid is in two halves.
+    let uid = low | high << 16
+    if kind == 1 && uid == 0 { fail invalid("Bad look target row uid") }
+    if kind == 1 { return .Object { uid } }
+    if kind != 2 || uid != 0 { fail invalid("Bad look target row") }
+    .Point { at: dolly_anim.cinema.Vec3 {} }
+}
+
+/// with_point_row returns a world point at the place in its second row. Any other target is refused.
+pub fn LookTarget.with_point_row(target: LookTarget, row: Row) -> LookTarget fails { RigError } {
+    if !(target is .Point { .. }) { fail invalid("Look point belongs to no point target") }
+    let at = row.values
+    check_look_point(at, "Look point", "Look point")?
+    .Point { at: dolly_anim.cinema.Vec3 { x: at[0], y: at[1], z: at[2] } }
+}
+
+/// uid returns the uid of the object looked at, or zero for any other target.
+pub fn LookTarget.uid(target: LookTarget) -> u32 { if target is .Object { uid } { uid } else { 0 } }

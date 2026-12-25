@@ -1,0 +1,207 @@
+namespace dolly_replay.to_stage
+
+/// CaptureOptions says how to freeze a moment. What it leaves out comes from the status.
+pub struct CaptureOptions {
+    /// roster is the list of players or an object that holds it, or none to take the one in the status.
+    pub roster: Option<std.json.Value> = .None,
+    /// demo_path is the path of the replay, or empty.
+    pub demo_path: str = "",
+    /// map_name is the map, or empty.
+    pub map_name: str = "",
+    /// tick is the frozen tick.
+    pub tick: Option<i64> = .None,
+    /// match_time_s is the time in the match in seconds.
+    pub match_time_s: Option<f64> = .None,
+    /// tick_rate is how many ticks a second has.
+    pub tick_rate: f64 = DEFAULT_TICK_RATE,
+    /// include_dead keeps heroes that are dead.
+    pub include_dead: bool = false,
+    /// catalog holds the paths of the models in the game's files. It can stay empty.
+    pub catalog: Vec<str> = [],
+}
+
+/// StatusCamera is the camera in a status.
+@derive(Copy)
+priv struct StatusCamera {
+    /// position is the place.
+    priv position: [f64; 3] = [0.0, 0.0, 0.0],
+    /// angles are pitch, yaw and roll in degrees.
+    priv angles: [f64; 3] = [0.0, 0.0, 0.0],
+    /// fov is the field of view in degrees.
+    priv fov: f64 = DEFAULT_CAMERA_FOV,
+}
+
+/// first_member returns the first of some members that an object has, even if it is null.
+priv fn first_member(value: std.json.Value, names: [str]) -> Option<std.json.Value> {
+    for name in names { if has_member(value, name) { return .Some(member(value, name)) } }
+    .None
+}
+
+/// is_pose says whether a value is a list with at least a position and angles.
+priv fn is_pose(value: std.json.Value) -> bool { value.is_array() && value.len() >= 6 }
+
+/// is_real_pose says whether a pose has six numbers that are not all zero. The game reports zeros before it has a camera.
+priv fn is_real_pose(value: std.json.Value) -> bool {
+    // Look at each number.
+    if !is_pose(value) { return false }
+    let has_place = false
+    for at in 0..6 {
+        let .Some(number) = decimal_number(value.at(at) ?? std.json.Value.Null) else { return false }
+        if number.abs() > 0.000001 { has_place = true }
+    }
+    has_place
+}
+
+/// pose_camera returns the camera of a pose. The field of view can stand beside the pose or at its end.
+priv fn pose_camera(pose: std.json.Value, fov: std.json.Value) -> StatusCamera {
+    let numbers = [decimal_number(item) ?? 0.0 for item in list_of(pose)]
+    let field = if fov.is_null() { pose.at(6) ?? std.json.Value.Null } else { fov.clone() }
+    StatusCamera {
+        position: [numbers[0], numbers[1], numbers[2]],
+        angles: [numbers[3], numbers[4], numbers[5]],
+        fov: valid_fov(decimal_number(field) ?? DEFAULT_CAMERA_FOV),
+    }
+}
+
+/// status_camera returns the camera that Dolly applied, or else the one of the game.
+priv fn status_camera(status: std.json.Value) -> StatusCamera {
+    // A camera with its own members wins.
+    if has_member(status, "camera_position") || has_member(status, "camera_angles") {
+        let fov = first_member(status, ["camera_fov", "applied_fov", "original_fov"]) ?? std.json.Value.Null
+        return StatusCamera {
+            position: triple(member(status, "camera_position")),
+            angles: triple(member(status, "camera_angles")),
+            fov: valid_fov(decimal_number(fov) ?? DEFAULT_CAMERA_FOV),
+        }
+    }
+
+    // Prefer a pose that says something, and then any pose.
+    let (applied, original) = (member(status, "applied_pose"), member(status, "original_pose"))
+    if is_real_pose(applied) { return pose_camera(applied, member(status, "applied_fov")) }
+    if is_real_pose(original) || is_pose(original) { return pose_camera(original, member(status, "original_fov")) }
+    if is_pose(applied) { return pose_camera(applied, member(status, "applied_fov")) }
+    StatusCamera {}
+}
+
+/// is_alive says whether a player lives. A player that says nothing about it does.
+priv fn is_alive(entry: std.json.Value) -> bool {
+    if first_member(entry, ["alive", "is_alive"]) is .Some(flag) { return is_set(flag) }
+    if whole_number(member(entry, "life_state")) is .Some(state) { return state == 0 }
+    if decimal_number(member(entry, "health")) is .Some(health) { return health > 0.0 }
+    true
+}
+
+/// roster_entries returns the players in a roster, or in the status if there is no roster.
+priv fn roster_entries(status: std.json.Value, roster: Option<std.json.Value>) -> Vec<std.json.Value> {
+    // Find the list.
+    let source = std.json.Value.Null
+    if roster is .Some(given) && !given.is_null() {
+        source = if given.is_object() { first_member(given, ["players", "heroes"]) ?? std.json.Value.Null } else { given.clone() }
+    } else if member(status, "roster").is_object() {
+        source = member(member(status, "roster"), "players")
+    } else {
+        source = if member(status, "players").is_array() { member(status, "players") } else { member(status, "heroes") }
+    }
+
+    // Skip what is no player.
+    [item.clone() for item in list_of(source) if item.is_object()]
+}
+
+/// vector_in returns the first of two members that is there, or else three single members. Missing numbers are zero.
+priv fn vector_in(entry: std.json.Value, names: [str], parts: [str; 3]) -> [f64; 3] {
+    if first_member(entry, names) is .Some(list) { return triple(list) }
+    [decimal_number(member(entry, parts[0])) ?? 0.0, decimal_number(member(entry, parts[1])) ?? 0.0, decimal_number(member(entry, parts[2])) ?? 0.0]
+}
+
+/// MAX_CLIP_CHARACTERS is the longest path of an animation.
+priv const MAX_CLIP_CHARACTERS: u64 = 255
+
+/// clip_path returns the path of an animation of the game in the form that the game loads, or none for any other text.
+priv fn clip_path(path: str) -> Option<str> {
+    // Check the ends and the length.
+    let text = std.text.lower(trim_space(path.replace("\\", "/")))
+    let ending = ".vnmclip_c"
+    if text.len() > MAX_CLIP_CHARACTERS || text.len() <= ending.len() || !text.ends_with(ending) || text.contains("..") || text.starts_with("/") { return .None }
+
+    // Check the characters.
+    for c in text.chars() {
+        let is_word = (c >= 0x61 && c <= 0x7A) || (c >= 0x30 && c <= 0x39) || c == 0x5F
+        if !is_word && c != 0x2E && c != 0x2F && c != 0x2B && c != 0x2D { return .None }
+    }
+    .Some(text)
+}
+
+/// read_hero returns the hero of a player, or none if the player has no known hero.
+priv fn read_hero<R: StageRules>(rules: R, entry: std.json.Value, index: i64, catalog: [str]) -> Option<HeroSnapshot> fails { StageError } {
+    // Find out which hero it is.
+    let id = HeroId.from_json(first_member(entry, ["hero_id", "hero_codename", "codename"]) ?? std.json.Value.Null)
+    let given = trim_space(member(entry, "model_path").as_str() ?? "")
+    if given.is_empty() { given = trim_space(member(entry, "model").as_str() ?? "") }
+    let query = HeroQuery { name: trim_space(text_of(first_set(entry, ["hero_name", "hero", "name"]))), id: id.clone(), model_path: given }
+    let .Some(model) = resolve_hero_model(query, catalog) else { return .None }
+    query.model_path = model.clone()
+
+    // Read the player's place in the match.
+    let slot = whole_number(first_member(entry, ["slot", "player_slot", "entity_index"]) ?? std.json.Value.Null) ?? index
+    let team = whole_number(first_member(entry, ["team", "team_num"]) ?? std.json.Value.Null) ?? 0
+
+    // Read the pose and the animation.
+    let raw_pose = set_object(first_set(entry, ["pose_patch", "rig_pose"]))
+    let pose = if raw_pose.is_null() { raw_pose } else { rules.read_pose(raw_pose, false)? }
+    let time = member(entry, "clip_time")
+    .Some(HeroSnapshot {
+        slot: if slot < 0 { index } else { slot },
+        hero_id: if id == HeroId.Name("") { .Name(hero_codename(model)) } else { id },
+        hero_name: hero_display_name(query),
+        model_path: model,
+        team,
+        position: vector_in(entry, ["position", "origin"], ["x", "y", "z"]),
+        angles: vector_in(entry, ["angles", "eye_angles"], ["pitch", "yaw", "roll"]),
+        is_alive: is_alive(entry),
+        pose: set_object(pose),
+        clip_path: clip_path(member(entry, "clip_path").as_str() ?? ""),
+        clip_time: if time.is_null() { .None } else { .Some(not_negative(decimal_number(time) ?? 0.0)) },
+    })
+}
+
+/// freeze_moment captures a moment from what the bridge reports about the running replay. It leaves out players without a known hero.
+pub fn freeze_moment<R: StageRules>(rules: R, status: std.json.Value, options: CaptureOptions) -> MomentSnapshot fails { StageError } {
+    // Find the tick and the time.
+    if !status.is_object() { fail refused("The status of the bridge must be a JSON object") }
+    let tick_rate = valid_rate(options.tick_rate)
+    let tick = options.tick ?? truncated(decimal_number(member(status, "tick")) ?? 0.0)
+    if tick < 0 { tick = 0 }
+    let time = tick.to_f64() / tick_rate
+    if options.match_time_s is .Some(given) {
+        time = if std.f64.is_finite(given) { given } else { 0.0 }
+    } else if first_member(status, ["match_time_s", "engine_time"]) is .Some(reported) {
+        time = decimal_number(reported) ?? 0.0
+    }
+
+    // Read the heroes.
+    let heroes: Vec<HeroSnapshot> = []
+    let index: i64 = 0
+    for entry in roster_entries(status, options.roster) {
+        if options.include_dead || is_alive(entry) {
+            if read_hero(rules, entry, index, options.catalog)? is .Some(hero) { heroes.push(hero) }
+        }
+        index += 1
+    }
+
+    // Put it together with the camera.
+    let camera = status_camera(status)
+    let demo = if options.demo_path.is_empty() { text_of(first_set(status, ["demo_path", "demo_name"])) } else { options.demo_path.clone() }
+    let map = if options.map_name.is_empty() { text_of(first_set(status, ["map_name", "stage_map"])) } else { options.map_name.clone() }
+    MomentSnapshot {
+        map_name: trim_space(if map.is_empty() { MIDTOWN_MAP } else { map }),
+        demo_path: trim_space(demo),
+        tick,
+        match_time_s: not_negative(time),
+        camera_position: camera.position,
+        camera_angles: camera.angles,
+        camera_fov: camera.fov,
+        heroes,
+        tick_rate,
+        aspect_ratio: valid_aspect(decimal_number(member(status, "aspect_ratio")) ?? STANDARD_ASPECT),
+    }
+}

@@ -1,0 +1,58 @@
+namespace dolly_bridge
+
+/// GamePaths holds the places of an installed game. The host checks that they exist and gives them as absolute paths without links.
+@derive(Eq)
+pub struct GamePaths {
+    /// root is the installation folder.
+    pub root: str,
+    /// game_dir is the folder `game`.
+    pub game_dir: str,
+    /// citadel_dir is the folder `game/citadel`.
+    pub citadel_dir: str,
+    /// executable is the program that starts the game.
+    pub executable: str,
+    /// gameinfo is the configuration file `gameinfo.gi`.
+    pub gameinfo: str,
+}
+
+/// without_end_slash returns a path with forward slashes and none at its end.
+priv fn without_end_slash(path: str) -> str {
+    let plain = path.replace("\\", "/")
+    let end = plain.len()
+    while end > 0 && plain.byte(end - 1) == '/' { end -= 1 }
+    plain[0..end].clone()
+}
+
+/// path_key returns a form of an absolute Windows path that is equal for equal paths.
+priv fn path_key(path: str) -> str { std.text.lower(without_end_slash(path)) }
+
+/// is_same_path reports whether two absolute Windows paths name one place.
+priv fn is_same_path(a: str, b: str) -> bool { path_key(a) == path_key(b) }
+
+/// path_parts returns the names in a path.
+priv fn path_parts(path: str) -> Vec<str> { [part.clone() for part in path.replace("\\", "/").split("/") if !part.is_empty()] }
+
+/// path_name returns the last name in a path, or empty text.
+priv fn path_name(path: str) -> str {
+    let parts = path_parts(path)
+    if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
+}
+
+/// path_parent returns the folder of a path without the slash that follows it.
+priv fn path_parent(path: str) -> str {
+    let plain = without_end_slash(path)
+    let end = plain.len()
+    while end > 0 && plain.byte(end - 1) != '/' { end -= 1 }
+    if end == 0 { "" } else { path[0..end - 1].clone() }
+}
+
+/// is_absolute_path reports whether a path starts at a drive, a share, or the root.
+priv fn is_absolute_path(path: str) -> bool {
+    let plain = path.replace("\\", "/")
+    plain.starts_with("/") || plain.len() >= 3 && plain.byte(1) == ':' && plain.byte(2) == '/'
+}
+
+/// is_console_safe reports whether a path can be part of a console command.
+priv fn is_console_safe(path: str) -> bool {
+    std.bytes.of_str(path).all({ byte => !(byte == '\r' || byte == '\n' || byte == 0 || byte == '"' || byte == ';' || byte == '+') })
+}

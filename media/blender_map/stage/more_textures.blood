@@ -1,0 +1,102 @@
+namespace dolly_media.blender_map.stage
+
+/// TEXTURES_MARK is the file that says that a map has its additional textures.
+priv const TEXTURES_MARK: str = ".vmat_extra_v2.json"
+
+/// MAX_REQUEST is the largest number of textures to ask for at once. The system limits the length of a command.
+priv const MAX_REQUEST: u64 = 50
+
+/// WANTED_TEXTURES are the textures that Blender's script uses but that a glTF file cannot hold.
+priv const WANTED_TEXTURES: [str; 21] = [
+    "g_tColorWorldOverlay", "g_tColorOverlay", "g_tRevealOverlay", "g_tNormalRoughnessOverlay", "g_tRevealMask2", "g_tRevealMask3", "g_tColor2",
+    "g_tColor3", "g_tNormalRoughness2", "g_tNormalRoughness3", "g_tMask", "g_tMask2", "g_tReflectionOcclusionMask", "g_tTintMask", "g_tGlass",
+    "g_tAmbientOcclusion", "g_tMetalness", "g_tSelfIllumMask", "g_tSelfIllumTintMask", "g_tTintMaskRimLightMask", "g_tNprTransmissiveColor",
+]
+
+/// has_more_textures says whether a map already has its additional textures.
+priv fn has_more_textures(world_folder: str) -> bool needs { std.sys.Fs } {
+    dolly_media.vpk_particles.file_stat(join_all(world_folder, ["extra_textures", TEXTURES_MARK])).is_some()
+}
+
+/// layer_glows says whether a layer of a material gives light.
+priv fn layer_glows(numbers: Option<std.json.Value>, layer: str) -> bool {
+    let .Some(values) = numbers else { return false }
+    if values.get_view("g_fLayerSelfIllumScale$layer") is .Some(value) { (value.as_f64() ?? 0.0) > 0.05 } else { false }
+}
+
+/// wanted_textures returns the paths of the textures that the map's materials name and that the map lacks. present holds the names it has.
+priv fn wanted_textures(document: std.json.Value, present: Set<str>) -> Vec<str> {
+    // The facts from Source2Viewer name the textures.
+    let paths: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    let .Some(materials) = document.get_view("materials") else { return paths }
+    for i in 0..materials.len() {
+        let .Some(material) = materials.at_view(i) else { continue }
+        let .Some(extras) = material.get_view("extras") else { continue }
+        let .Some(vmat) = extras.get_view("vmat") else { continue }
+        let .Some(textures) = vmat.get_view("TextureParams") else { continue }
+        let numbers: Option<std.json.Value> = if vmat.get_view("FloatParams") is .Some(found) { .Some(found.to_owned()) } else { .None }
+        let .Object { keys, values } = textures else { continue }
+        for j in 0..keys.len() {
+            // A packed texture only matters for a layer that glows.
+            let key: view str = keys[j]
+            let is_layer = (key == "g_tPacked1" && layer_glows(numbers, "1")) || (key == "g_tPacked2" && layer_glows(numbers, "2"))
+            let is_wanted = is_layer || WANTED_TEXTURES.any({ wanted => key == wanted })
+            let name = values[j].as_str() ?? ""
+            if !is_wanted || name.is_empty() || std.text.lower(name).contains("default_") { continue }
+            let stem = dolly_media.blender_map.gltf.name_stem(name)
+            if !present.contains(stem) && seen.insert(stem) { paths.push(compiled_path(name)) }
+        }
+    }
+    paths
+}
+
+/// picture_stems returns the names of the PNG files below a folder.
+priv fn picture_stems(folder: str) -> Set<str> needs { std.sys.Fs } {
+    let stems: Set<str> = Set.new()
+    for path in dolly_media.blender_map.gltf.files_below(folder) {
+        if std.text.lower(path).ends_with(".png") { let _ = stems.insert(dolly_media.blender_map.gltf.name_stem(path)) }
+    }
+    stems
+}
+
+/// add_more_textures exports the additional textures of a map once. The map works without them.
+/// It tries again the next time if Source2Viewer did not run to its end.
+priv fn add_more_textures(files: MapFiles, world_path: str) needs { std.sys.Fs, dolly_media.blender_map.MapTools } {
+    // Read the materials.
+    let world_folder = std.path.parent(world_path) ?? "."
+    if has_more_textures(world_folder) { return }
+    let read: Option<Vec<u8>> = (try std.sys.Fs.read(world_path)).ok()
+    let parsed: Option<std.json.Value> = (try std.json.Value.parse_bytes(read ?? [])).ok()
+    let .Some(document) = parsed else { return }
+
+    // Say how many there are.
+    let missing = wanted_textures(document, picture_stems(world_folder))
+    let folder = std.path.join(world_folder, "extra_textures")
+    let asked = missing.len()
+    if asked > 0 { dolly_media.blender_map.MapTools.report("Extracting $asked secondary Source 2 vmat textures (cached once per map)...") }
+
+    // Look in the game's main archive first and in the map's archive after that.
+    let is_whole = (try std.sys.Fs.make_dir_all(folder)).is_ok()
+    for archive in [stock_archive(files.game_path), files.archive.clone()] {
+        if missing.is_empty() || dolly_media.vpk_particles.file_stat(archive).is_none() { continue }
+        let start: u64 = 0
+        while start < missing.len() {
+            let end = std.num.min(start + MAX_REQUEST, missing.len())
+            let names = std.text.join(missing[start..end].to_vec(), ",")
+            let run = dolly_media.blender_map.MapTools.run_viewer(["-i", archive.clone(), "-f", names, "-d", "--threads", "4", "-o", folder.clone()], 180)
+            if !(run is .Exited { .. }) { is_whole = false }
+            start = end
+        }
+        let found = picture_stems(folder)
+        missing = [path.clone() for path in missing if !found.contains(dolly_media.blender_map.gltf.name_stem(path))]
+    }
+
+    // Leave a mark for the next time.
+    if !is_whole { return }
+    let mark = std.json.object()
+    mark.push("extracted", std.json.Value.from_u64(picture_stems(folder).len()))
+    mark.push("requested", std.json.Value.from_u64(asked))
+    mark.push("unfound", std.json.Value.from_u64(missing.len()))
+    let _ = try std.sys.Fs.write_atomic(std.path.join(folder, TEXTURES_MARK), std.bytes.of_str(std.json.encode_pretty(mark.finish())))
+}

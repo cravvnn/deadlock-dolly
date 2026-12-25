@@ -1,0 +1,201 @@
+namespace dolly_ui.shell
+
+/// SPEEDS lists the speeds that the dropdown offers.
+pub const SPEEDS: [str; 7] = ["0.05", "0.1", "0.25", "0.5", "1", "2", "4"]
+
+/// RATES lists how often a second playback can move the camera.
+pub const RATES: [u32; 3] = [30, 60, 120]
+
+/// SMOOTHING_NOTE explains the smoothing dropdown.
+pub const SMOOTHING_NOTE: str = "Light 80 ms / Balanced 160 ms / Strong 280 ms"
+
+/// SLOWEST is the lowest playback speed.
+priv const SLOWEST: f64 = 0.05
+
+/// FASTEST is the highest playback speed.
+priv const FASTEST: f64 = 4.0
+
+/// Smoothing says how long the console camera averages the time of a shot.
+@derive(Copy, Eq)
+pub enum Smoothing {
+    /// Off follows the shot at once.
+    Off,
+    /// Light averages 80 ms.
+    Light,
+    /// Balanced averages 160 ms.
+    Balanced,
+    /// Strong averages 280 ms.
+    Strong,
+}
+
+/// SMOOTHINGS lists the choices in the order of the dropdown.
+pub const SMOOTHINGS: [Smoothing; 4] = [.Off, .Light, .Balanced, .Strong]
+
+/// PlayRequest says how to play a shot.
+@derive(Copy, Eq)
+pub struct PlayRequest {
+    /// start is the shot time to start from, in seconds.
+    pub start: f64,
+    /// speed is the playback speed.
+    pub speed: f64,
+    /// rate is how often a second to move the camera.
+    pub rate: u32,
+    /// is_frozen says whether to hold the replay while the camera moves.
+    pub is_frozen: bool,
+    /// hides_hud says whether to hide the HUD.
+    pub hides_hud: bool,
+    /// smoothing is how to smooth the console camera.
+    pub smoothing: Smoothing,
+}
+
+/// PlaybackCard is the state of the shot playback card.
+@derive(Eq)
+pub struct PlaybackCard {
+    /// time is where the slider stands, in seconds.
+    pub time: f64 = 0.0,
+    /// limit is the time at the right end of the slider.
+    pub limit: f64 = 10.0,
+    /// time_field is the text of the time field.
+    pub time_field: str = "0",
+    /// speed_field is the text of the speed field, such as "0.5x".
+    pub speed_field: str = "1x",
+    /// is_dragging says whether the person holds the slider.
+    pub is_dragging: bool = false,
+    /// is_open says whether the playback options show.
+    pub is_open: bool = false,
+    /// hides_hud hides the HUD during playback.
+    pub hides_hud: bool = true,
+    /// is_frozen holds the replay during playback.
+    pub is_frozen: bool = false,
+    /// relieves_seeks lets the renderer rest while the replay seeks.
+    pub relieves_seeks: bool = true,
+    /// rate is one of RATES.
+    pub rate: u32 = 120,
+    /// smoothing is how to smooth the console camera.
+    pub smoothing: Smoothing = Smoothing.Balanced,
+}
+
+/// title returns the choice in the dropdown.
+pub fn Smoothing.title(smoothing: Smoothing) -> str {
+    match smoothing {
+        .Off => "Off",
+        .Light => "Light",
+        .Balanced => "Balanced",
+        .Strong => "Strong",
+    }
+}
+
+/// window_ms returns how many milliseconds to average.
+pub fn Smoothing.window_ms(smoothing: Smoothing) -> u32 {
+    match smoothing {
+        .Off => 0,
+        .Light => 80,
+        .Balanced => 160,
+        .Strong => 280,
+    }
+}
+
+/// speed_label returns a speed with an x behind it.
+pub fn speed_label(text: str) -> str {
+    let speed = std.text.trim(text)
+    if speed == "" || std.text.lower(speed).ends_with("x") { speed.clone() } else { "${speed}x" }
+}
+
+/// speed_value returns the text of a speed without the x behind it.
+pub fn speed_value(text: str) -> str {
+    let speed = std.text.trim(text)
+    if std.text.lower(speed).ends_with("x") { std.text.trim(speed[0..speed.len() - 1]).clone() } else { speed.clone() }
+}
+
+/// show_time moves the slider and the time field.
+pub fn PlaybackCard.show_time(mut card: PlaybackCard, time: f64, clock: ShotClock) {
+    card.limit = clock.limit_for(time)
+    card.time = time
+    card.time_field = short_number(time, 9)
+}
+
+/// follow shows the time that playback reached. It leaves the slider alone while the person holds it.
+pub fn PlaybackCard.follow(mut card: PlaybackCard, time: f64, clock: ShotClock, status: PlaybackStatus) {
+    if status.is_playing && !card.is_dragging { card.show_time(time, clock) }
+}
+
+/// press starts a drag of the slider.
+pub fn PlaybackCard.press(mut card: PlaybackCard) { card.is_dragging = true }
+
+/// release ends a drag of the slider.
+pub fn PlaybackCard.release(mut card: PlaybackCard) { card.is_dragging = false }
+
+/// slide moves the slider. It returns the replay tick to show while the person drags over a live replay.
+pub fn PlaybackCard.slide(mut card: PlaybackCard, time: f64, clock: ShotClock, status: PlaybackStatus) -> Option<i64> {
+    card.time = time
+    card.time_field = trimmed_decimals(fixed_text(time, 3))
+    if card.is_dragging && !status.is_playing && status.is_replay_live { .Some(clock.tick_at(time)) } else { .None }
+}
+
+/// read_time reads the time field and moves the slider there. The error is the message to show.
+pub fn PlaybackCard.read_time(mut card: PlaybackCard, clock: ShotClock) -> Result<f64, str> {
+    // Read the field.
+    let time = match parse_number(card.time_field, "Shot time") {
+        .Ok(number) => number,
+        .Err(message) => return .Err(message.clone()),
+    }
+
+    // Move there.
+    if time < 0.0 { return .Err("Shot time must be non-negative.") }
+    card.show_time(time, clock)
+    .Ok(time)
+}
+
+/// speed returns the text of the speed without the x.
+pub fn PlaybackCard.speed(card: PlaybackCard) -> str { speed_value(card.speed_field) }
+
+/// show_speed shows a speed from the app. It keeps the text that the person typed if it says the same.
+pub fn PlaybackCard.show_speed(mut card: PlaybackCard, speed: str) {
+    if card.speed() != std.text.trim(speed) { card.speed_field = speed_label(speed) }
+}
+
+/// new_speed returns the speed to send to the game after the person chose one. It returns none while that is not possible.
+pub fn PlaybackCard.new_speed(card: PlaybackCard, status: PlaybackStatus) -> Option<f64> {
+    if status.is_busy || !status.is_connected { return .None }
+    match card.checked_speed() {
+        .Ok(speed) => .Some(speed),
+        .Err(_) => .None,
+    }
+}
+
+/// checked_speed reads the speed field.
+priv fn PlaybackCard.checked_speed(card: PlaybackCard) -> Result<f64, str> {
+    let speed = match parse_number(card.speed(), "Playback speed") {
+        .Ok(number) => number,
+        .Err(message) => return .Err(message.clone()),
+    }
+    if SLOWEST <= speed && speed <= FASTEST { .Ok(speed) } else { .Err("Playback speed must be between 0.05 and 4.") }
+}
+
+/// choose_rate chooses how often a second to move the camera. It ignores a rate that is not in RATES.
+pub fn PlaybackCard.choose_rate(mut card: PlaybackCard, rate: u32) { for known in RATES { if known == rate { card.rate = rate } } }
+
+/// play returns how to play the shot from its start. The error is the message to show. Call show_time with 0 when playback starts.
+pub fn PlaybackCard.play(card: PlaybackCard) -> Result<PlayRequest, str> {
+    match card.checked_speed() {
+        .Ok(speed) => .Ok(PlayRequest {
+            start: 0.0, speed, rate: card.rate, is_frozen: card.is_frozen, hides_hud: card.hides_hud, smoothing: card.smoothing,
+        }),
+        .Err(message) => .Err(message.clone()),
+    }
+}
+
+/// tick_label returns the line that names the replay tick, or nothing while it is unknown.
+pub fn tick_label(tick: Option<i64>) -> str { if tick is .Some(value) { "Replay tick ${grouped(value)}" } else { "" } }
+
+/// height returns the height of the card in pixels.
+pub fn PlaybackCard.height(card: PlaybackCard, status: PlaybackStatus, scale: f64) -> i64 {
+    // Add the rows that always show.
+    let (row, gap, line, space) = (dolly_ui.px(scale, 30.0), dolly_ui.px(scale, 10.0), dolly_ui.px(scale, 18.0), dolly_ui.px(scale, 15.0))
+    let closed = row + gap + row + space + line
+    if !card.is_open { return closed }
+
+    // Add the options.
+    let open = closed + space + line + gap + row
+    if status.controls().shows_smoothing { open + gap + row } else { open }
+}

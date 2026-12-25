@@ -1,0 +1,67 @@
+namespace dolly_core
+
+/// POSITION_LIMIT is the largest camera coordinate an edit can author, in game units.
+pub const POSITION_LIMIT: f64 = 1e8
+/// MIN_SAMPLES is the fewest evenly spaced samples a curve is drawn with.
+priv const MIN_SAMPLES: u64 = 2
+/// MAX_SAMPLES is the most evenly spaced samples a curve is drawn with.
+priv const MAX_SAMPLES: u64 = 256
+
+/// ChannelKey is what the sampler needs to know about one camera keyframe.
+@derive(Copy, Eq)
+pub struct ChannelKey {
+    /// time is the key's shot time in seconds.
+    pub time: f64,
+    /// holds is true when the key keeps its value until the next key.
+    pub holds: bool,
+}
+
+/// sample_channel returns (time, value) points for drawing one channel between two times.
+/// The points are evenly spaced, plus one at each visible key and one just before each jump.
+/// `stepped` says every key jumps, and `empty_value` is the flat line drawn for a shot without keys.
+pub fn sample_channel(
+    keys: [ChannelKey], stepped: bool, empty_value: f64, start: f64, end: f64, evaluate: f64 -> f64, samples: u64 = 160,
+) -> Vec<(f64, f64)> {
+    // An empty time range shows one second, and a shot without keys is flat.
+    let stop = if end <= start { start + 1.0 } else { end }
+    if keys.len() == 0 { return [(start, empty_value), (stop, empty_value)] }
+
+    // Space the samples evenly, then add the keys and the instants before jumps.
+    let count = std.num.clamp(samples, MIN_SAMPLES, MAX_SAMPLES)
+    let times: Vec<f64> = [start + (stop - start) * i.to_f64() / (count - 1).to_f64() for i in 0..count]
+    let jumps = stepped
+    for key in keys {
+        if start <= key.time && key.time <= stop {
+            times.push(key.time)
+            if jumps && key.time > start { times.push(next_down(key.time)) }
+        }
+        jumps = stepped || key.holds
+    }
+
+    // Evaluate each distinct time once, in order.
+    times.sort()
+    let points: Vec<(f64, f64)> = Vec.with_capacity(times.len())
+    for i in 0..times.len() {
+        if i == 0 || times[i] != times[i - 1] { points.push((times[i], evaluate(times[i]))) }
+    }
+    points
+}
+
+/// hit_key returns the index of the point nearest to (x, y) when it lies within `radius`.
+pub fn hit_key(points: [(f64, f64)], x: f64, y: f64, radius: f64 = 12.0) -> Option<u64> {
+    // Find the nearest point; the earliest wins a tie.
+    let nearest: Option<u64> = .None
+    let best: f64 = 0.0
+    for i in 0..points.len() {
+        let dx = points[i].0 - x
+        let dy = points[i].1 - y
+        let distance = dx * dx + dy * dy
+        if nearest.is_none() || distance < best {
+            nearest = .Some(i)
+            best = distance
+        }
+    }
+
+    // Reject it when it is out of reach.
+    if best <= radius * radius { nearest } else { .None }
+}

@@ -1,0 +1,329 @@
+namespace dolly_ui.curve
+
+/// CurveContext says which state of the open shot the app shows.
+@derive(Copy, Eq)
+pub struct CurveContext {
+    /// session changes when the app opens another shot.
+    pub session: u64 = 0,
+    /// revision changes with every edit of the shot.
+    pub revision: u64 = 0,
+}
+
+/// CurveGoal is what an edit in progress changes.
+@derive(Copy, Eq)
+pub enum CurveGoal {
+    /// Value changes the number of a key.
+    Value {
+        /// original is the number before the edit.
+        original: f64,
+    },
+    /// Handles changes the tangent of a key.
+    Handles {
+        /// original is the tangent before the edit.
+        original: Tangent,
+        /// slopes are the speeds before and after the key, in units per second.
+        slopes: (f64, f64),
+    },
+}
+
+/// CurveGesture is an edit in progress. It ends when anything around it changes.
+@derive(Eq)
+pub struct CurveGesture {
+    /// shot is the shot when the edit began.
+    shot: CurveShot,
+    /// context is the state of the app when the edit began.
+    context: CurveContext,
+    /// index is the key to change.
+    pub index: u64,
+    /// channel is the channel to change.
+    pub channel: Channel,
+    /// goal is what to change.
+    pub goal: CurveGoal,
+}
+
+/// ValueEdit is a finished change of a number, for the app to save.
+@derive(Copy, Eq)
+pub struct ValueEdit {
+    /// index is the key.
+    pub index: u64,
+    /// channel is the channel.
+    pub channel: Channel,
+    /// value is the new number.
+    pub value: f64,
+}
+
+/// TangentEdit is a finished change of a tangent, for the app to save.
+@derive(Copy, Eq)
+pub struct TangentEdit {
+    /// index is the key.
+    pub index: u64,
+    /// channel is the channel.
+    pub channel: Channel,
+    /// tangent is the new tangent.
+    pub tangent: Tangent,
+}
+
+/// CurveWorkspace is the state of the camera curve editor. It never changes the shot: it returns edits for the app to save.
+@derive(Eq)
+pub struct CurveWorkspace {
+    /// view is the visible time.
+    pub view: TimelineView = TimelineView {},
+    /// is_enabled says whether the person can edit now.
+    pub is_enabled: bool = true,
+    /// shot is the shot to show.
+    shot: CurveShot = CurveShot {},
+    /// context is the state of the app.
+    context: CurveContext = CurveContext {},
+    /// selected is the selected key.
+    selected: Option<u64> = .None,
+    /// current_time is the time of the playhead in seconds.
+    current_time: f64 = 0.0,
+    /// gesture is the edit in progress, if there is one.
+    gesture: Option<CurveGesture> = .None,
+    /// ranges are the value ranges of the plots, in the order of CHANNELS. A plot without one fits its curve when it is drawn.
+    ranges: [Option<ValueRange>; 7] = [.None, .None, .None, .None, .None, .None, .None],
+    /// tangent_error says why the shot refused a tangent, or is empty.
+    tangent_error: str = "",
+}
+
+/// shot returns the shot to show.
+pub fn CurveWorkspace.shot(state: CurveWorkspace) -> CurveShot { state.shot.clone() }
+
+/// selected returns the selected key.
+pub fn CurveWorkspace.selected(state: CurveWorkspace) -> Option<u64> { state.selected }
+
+/// current_time returns the time of the playhead in seconds.
+pub fn CurveWorkspace.current_time(state: CurveWorkspace) -> f64 { state.current_time }
+
+/// gesture returns the edit in progress.
+pub fn CurveWorkspace.gesture(state: CurveWorkspace) -> Option<CurveGesture> { state.gesture.clone() }
+
+/// tangent_error says why the shot refused the last tangent, or is empty.
+pub fn CurveWorkspace.tangent_error(state: CurveWorkspace) -> str { state.tangent_error.clone() }
+
+/// refresh shows a shot as it is now. The plots keep their ranges unless the curve no longer fits or makes no sense in them.
+/// `evaluate` plays the shot that it gets.
+pub fn CurveWorkspace.refresh(
+    mut state: CurveWorkspace, move shot: CurveShot, selected: Option<u64>, current_time: f64, context: CurveContext,
+    evaluate: |CurveShot, Channel, f64| -> f64,
+) {
+    // Fit another shot or camera again. Make room for a curve that an ease or a tangent changed.
+    if context.session != state.context.session { state.frame_all() }
+    if shot.keys.len() != state.shot.keys.len() || shot.camera != state.shot.camera {
+        state.ranges = [.None, .None, .None, .None, .None, .None, .None]
+    } else if has_other_shape(shot, state.shot) { state.widen_ranges(shot, evaluate) }
+
+    // Fit an angle again when it turns to another branch.
+    if shot.keys.len() > 0 && state.shot.keys.len() > 0 {
+        for channel in [Channel.Yaw, Channel.Roll] {
+            let turn = shot.display_values(channel)[0] - state.shot.display_values(channel)[0]
+            if shot.turns_shortest != state.shot.turns_shortest || shot.turns_shortest && turn.abs() >= 180.0 { state.refit(channel) }
+        }
+    }
+
+    // Show the shot.
+    if state.view.end > state.view.start && state.view.start >= shot.shown_duration() { state.view.reset() }
+    state.selected = if selected is .Some(index) { if index < shot.keys.len() { selected } else { .None } } else { .None }
+    state.current_time = std.num.max(0.0, current_time)
+    state.context = context
+    state.shot = shot
+    if !state.is_current() { state.cancel() }
+}
+
+/// has_other_shape reports whether an ease or a tangent differs between two shots with the same number of keys.
+priv fn has_other_shape(shot: CurveShot, other: CurveShot) -> bool {
+    for at in 0..shot.keys.len() {
+        if shot.keys[at].ease != other.keys[at].ease || shot.keys[at].tangents != other.keys[at].tangents { return true }
+    }
+    false
+}
+
+/// curve_values returns the values that a plot of a channel has to show.
+priv fn CurveWorkspace.curve_values(
+    state: CurveWorkspace, shot: CurveShot, channel: Channel, evaluate: |CurveShot, Channel, f64| -> f64,
+) -> Vec<f64> {
+    let (start, end) = state.view.window(shot.shown_duration())
+    let values: Vec<f64> = [pair.1 for pair in shot.samples(channel, start, end, evaluate)]
+    for value in shot.display_values(channel) { values.push(value) }
+    values
+}
+
+/// widen_ranges makes room in the plots for a curve that left them.
+priv fn CurveWorkspace.widen_ranges(mut state: CurveWorkspace, shot: CurveShot, evaluate: |CurveShot, Channel, f64| -> f64) {
+    if shot.keys.len() == 0 { return }
+    for channel in CHANNELS {
+        let .Some(old) = state.ranges[channel.index()] else { continue }
+        let .Some(shown) = range_of(state.curve_values(shot, channel, evaluate)) else { continue }
+        if shown.low >= old.low && shown.high <= old.high { continue }
+
+        // Add room only on the side that the curve left.
+        let (low, high) = (std.num.min(old.low, shown.low), std.num.max(old.high, shown.high))
+        let room = std.num.max((high - low) * 0.12, 1e-6)
+        state.ranges[channel.index()] = .Some(ValueRange {
+            low: if shown.low < old.low { low - room } else { low }, high: if shown.high > old.high { high + room } else { high },
+        })
+    }
+}
+
+/// frame_all shows the whole shot and fits every plot again.
+pub fn CurveWorkspace.frame_all(mut state: CurveWorkspace) {
+    state.view.reset()
+    state.ranges = [.None, .None, .None, .None, .None, .None, .None]
+}
+
+/// refit fits the plot of a channel again when it is next drawn.
+pub fn CurveWorkspace.refit(mut state: CurveWorkspace, channel: Channel) { state.ranges[channel.index()] = .None }
+
+/// bounds returns the plot of a channel on a canvas. It fits the curve, and for an angle also the curve from before any edit, unless the plot
+/// already has a range.
+pub fn CurveWorkspace.bounds(
+    mut state: CurveWorkspace, channel: Channel, width: f64, height: f64, scale: f64, evaluate: |CurveShot, Channel, f64| -> f64,
+) -> PlotBounds {
+    // Fit the curve once.
+    let range = state.ranges[channel.index()] ?? state.fitted(channel, evaluate)
+    state.ranges[channel.index()] = .Some(range)
+
+    // Place the plot.
+    let (start, end) = state.view.window(state.shot.shown_duration())
+    PlotBounds { rect: plot_rect(width, height, scale), start, end, range }
+}
+
+/// fitted returns a range that shows the whole curve of a channel.
+priv fn CurveWorkspace.fitted(state: CurveWorkspace, channel: Channel, evaluate: |CurveShot, Channel, f64| -> f64) -> ValueRange {
+    // Collect the curve and, for an angle, the curve from before any edit.
+    let values = state.curve_values(state.shot, channel, evaluate)
+    if channel.is_angle() {
+        let captured = state.shot.captured()
+        let offset = state.shot.branch_offset(captured, channel)
+        let (start, end) = state.view.window(state.shot.shown_duration())
+        for pair in captured.samples(channel, start, end, evaluate) { values.push(pair.1 + offset) }
+    }
+
+    // Leave room around them.
+    fit_range(range_of(values) ?? ValueRange { low: 0.0, high: 0.0 }, least_room(channel))
+}
+
+/// select selects a key and ends an edit of another one. It ignores a key that does not exist.
+pub fn CurveWorkspace.select(mut state: CurveWorkspace, index: u64) {
+    if index < state.shot.keys.len() { state.selected = .Some(index) }
+    if !state.is_current() { state.cancel() }
+}
+
+/// is_editable reports whether the person can change a channel of a key now.
+pub fn CurveWorkspace.is_editable(state: CurveWorkspace, index: u64, channel: Channel) -> bool {
+    if !is_free_key(state, index) { return false }
+    channel.is_valid(state.shot.keys[index].value(channel))
+}
+
+/// is_free_key reports whether the person can edit now and a key exists and is free.
+priv fn is_free_key(state: CurveWorkspace, index: u64) -> bool {
+    state.is_enabled && index < state.shot.keys.len() && state.shot.keys[index].is_free
+}
+
+/// is_tangent_editable reports whether the person can change the tangent of a key now. Only a smooth position has tangents.
+pub fn CurveWorkspace.is_tangent_editable(state: CurveWorkspace, index: u64, channel: Channel) -> bool {
+    state.shot.interpolation == .Smooth && channel.is_position() && state.is_editable(index, channel)
+}
+
+/// begin starts to change the number of a key. It ends any other edit, and returns whether it started.
+pub fn CurveWorkspace.begin(mut state: CurveWorkspace, index: u64, channel: Channel) -> bool {
+    state.cancel()
+    if !state.is_editable(index, channel) { return false }
+    state.start_gesture(index, channel, .Value { original: state.shot.keys[index].value(channel) })
+    true
+}
+
+/// begin_tangent starts to change the tangent of a key. `slopes` are the speeds that the shot plays before and after the key.
+pub fn CurveWorkspace.begin_tangent(mut state: CurveWorkspace, index: u64, channel: Channel, slopes: (f64, f64)) -> bool {
+    // End any other edit.
+    state.cancel()
+    state.tangent_error = ""
+    if !state.is_tangent_editable(index, channel) { return false }
+
+    // Start this one.
+    state.start_gesture(index, channel, .Handles { original: state.shot.keys[index].tangent(channel), slopes })
+    true
+}
+
+/// start_gesture remembers the state of the app at the start of an edit.
+priv fn CurveWorkspace.start_gesture(mut state: CurveWorkspace, index: u64, channel: Channel, goal: CurveGoal) {
+    state.gesture = .Some(CurveGesture { shot: state.shot.clone(), context: state.context, index, channel, goal })
+}
+
+/// is_current reports whether an edit is in progress and nothing around it changed.
+pub fn CurveWorkspace.is_current(state: CurveWorkspace) -> bool {
+    let .Some(edit) = state.gesture else { return false }
+    if state.selected != .Some(edit.index) || state.context != edit.context || state.shot != edit.shot { return false }
+    match edit.goal {
+        .Value { .. } => state.is_editable(edit.index, edit.channel),
+        .Handles { .. } => state.is_tangent_editable(edit.index, edit.channel),
+    }
+}
+
+/// dragged_value returns the number that a drag from one canvas y to another gives the key. It returns none when the drag has to stop.
+pub fn CurveWorkspace.dragged_value(state: CurveWorkspace, plot: PlotBounds, from_y: f64, to_y: f64) -> Option<f64> {
+    // Move the number by the distance of the drag.
+    if !state.is_current() { return .None }
+    let .Some(edit) = state.gesture else { return .None }
+    let .Value { original } = edit.goal else { return .None }
+    let value = original + (plot.value_at(to_y) - plot.value_at(from_y))
+    if !value.is_finite() { return .None }
+
+    // Keep the aspect ratio in range.
+    let kept = if edit.channel == .AspectRatio { std.num.clamp(value, ASPECT.low, ASPECT.high) } else { value }
+    if edit.channel.is_valid(kept) { .Some(kept) } else { .None }
+}
+
+/// commit ends the edit and returns the change to save. It returns none when the number is not valid or did not change.
+pub fn CurveWorkspace.commit(mut state: CurveWorkspace, value: f64) -> Option<ValueEdit> {
+    // End the edit.
+    let is_current = state.is_current()
+    let .Some(edit) = state.gesture.take() else { return .None }
+    let .Value { original } = edit.goal else { return .None }
+
+    // Return the change.
+    if !is_current || !edit.channel.is_valid(value) || value == original { return .None }
+    .Some(ValueEdit { index: edit.index, channel: edit.channel, value })
+}
+
+/// tangent_draft returns a draft of the shot with another tangent. `refusal` says why the shot cannot play a draft, or none if it can.
+/// A refused tangent sets the tangent error and keeps the edit going.
+pub fn CurveWorkspace.tangent_draft(mut state: CurveWorkspace, tangent: Tangent, refusal: CurveShot -> Option<str>) -> Option<CurveShot> {
+    // Find the edit.
+    state.tangent_error = ""
+    if !state.is_current() { state.cancel() }
+    let .Some(edit) = state.gesture else { return .None }
+    let .Handles { original, .. } = edit.goal else {
+        state.cancel()
+        return .None
+    }
+    if !tangent.is_finite() {
+        state.tangent_error = "Camera tangent must be a finite number"
+        return .None
+    }
+
+    // Change the tangent.
+    let draft = state.shot.clone()
+    draft.keys[edit.index].tangents[edit.channel.index()] = tangent
+    if tangent == original { return .Some(draft) }
+    if refusal(draft) is .Some(reason) {
+        state.tangent_error = reason.clone()
+        return .None
+    }
+    .Some(draft)
+}
+
+/// commit_tangent ends the edit and returns the change to save. It returns none when the shot refuses the tangent or it did not change.
+pub fn CurveWorkspace.commit_tangent(mut state: CurveWorkspace, tangent: Tangent, refusal: CurveShot -> Option<str>) -> Option<TangentEdit> {
+    // End the edit.
+    let is_accepted = state.tangent_draft(tangent, refusal).is_some()
+    let .Some(edit) = state.gesture.take() else { return .None }
+    let .Handles { original, .. } = edit.goal else { return .None }
+
+    // Return the change.
+    if !is_accepted || tangent == original { return .None }
+    .Some(TangentEdit { index: edit.index, channel: edit.channel, tangent })
+}
+
+/// cancel ends the edit without a change.
+pub fn CurveWorkspace.cancel(mut state: CurveWorkspace) { state.gesture = .None }

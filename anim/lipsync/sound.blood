@@ -1,0 +1,99 @@
+namespace dolly_anim.lipsync
+
+/// ANALYSIS_RATE is the number of samples in a second that the analysis aims for, which is enough for its highest band.
+pub const ANALYSIS_RATE: f64 = 16000.0
+/// WAVEFORM_BARS is the usual number of bars in a waveform.
+pub const WAVEFORM_BARS: u64 = 180
+/// BANDS lists the lowest and highest frequency of the three bands. Vowels open the first, wide vowels the second and hissing sounds the third.
+priv const BANDS: [(f64, f64); 3] = [(150.0, 650.0), (650.0, 2200.0), (2200.0, 6000.0)]
+
+/// FrameSound is what one frame of a recording sounds like.
+@derive(Copy)
+priv struct FrameSound {
+    /// loudness is the level in decibels. A frame without sound has -120.
+    priv loudness: f64 = -120.0,
+    /// bands holds the share of the energy in each band.
+    priv bands: [f64; 3] = [0.0; 3],
+    /// crossings is the share of samples at which the sound changes sign.
+    priv crossings: f64 = 0.0,
+}
+
+/// waveform returns the peak of each of some equal parts of a recording, scaled so that the loudest is one. A silent recording has only zeros.
+pub fn waveform(samples: [f64], bars: u64) -> Vec<f64> {
+    // Take up to a few hundred samples from each part.
+    let peaks: Vec<f64> = []
+    let count = samples.len()
+    for bar in 0..bars {
+        let start = bar * count / bars
+        let end = std.num.min(count, std.num.max(start + 1, (bar + 1) * count / bars))
+        let step = std.num.max(1u64, (end - std.num.min(start, end)) / 256)
+        let peak: f64 = 0.0
+        let at = start
+        while at < end {
+            peak = std.num.max(peak, samples[at].abs())
+            at += step
+        }
+        peaks.push(peak)
+    }
+
+    // Scale them.
+    let top: f64 = 0.0
+    for peak in peaks { top = std.num.max(top, peak) }
+    [if top <= 1e-6 { 0.0 } else { dolly_anim.rounded(std.num.min(1.0f64, peak / top), 4) } for peak in peaks]
+}
+
+/// from_recording moves a face along with the sound of a voice. A quiet recording moves it as much as a loud one.
+pub fn LipSync.from_recording(recording: Recording, settings: LipSyncSettings) -> LipSync fails { LipSyncError } {
+    // Listen to every frame.
+    if recording.rate == 0 { fail invalid("Invalid sample rate.") }
+    let ready = checked_settings(settings)
+    let length = recording.seconds()
+    let sounds = listen(recording, ready.fps, frame_count(length, ready.fps))
+    let levels = levels_of(sounds, ready.sensitivity)
+
+    // Shape the mouth to each sound.
+    let animator = animator_for(SOUND_STYLE, ready, length)
+    let frames: Vec<FaceFrame> = Vec.with_capacity(sounds.len())
+    for at in 0..sounds.len() {
+        let time = dolly_anim.rounded(at.to_f64() / ready.fps, 4)
+        frames.push(FaceFrame { time, patch: next_patch(mut animator, time, mouth_of(sounds[at], levels[at]), levels[at]) })
+    }
+    LipSync { seconds: dolly_anim.rounded(length, 4), rate: recording.rate, peaks: waveform(recording.samples, WAVEFORM_BARS), frames: move frames }
+}
+
+/// mouth_of returns the shape of the mouth that makes a sound at a level from 0 to 1.
+priv fn mouth_of(sound: FrameSound, level: f64) -> Mouth {
+    // Find how much of the sound is a hiss.
+    let (low, middle, high) = (sound.bands[0], sound.bands[1], sound.bands[2])
+    let hiss = if level > SOUND_STYLE.quiet { bounded(std.num.max((high - 0.38) * 2.4, (sound.crossings - 0.22) * 3.0), 0.0, 1.0) } else { 0.0 }
+
+    // Open the jaw for vowels, widen the mouth for bright ones and round it for dark ones.
+    let open = bounded(0.35 + low * 0.95 + middle * 0.35 - high * 0.6, 0.18, 1.0)
+    let wide = bounded((middle - 0.3) * 2.2, -0.25, 1.0)
+    let round = bounded((low - middle - 0.35) * 1.8, 0.0, 1.0) * (1.0 - hiss)
+    Mouth {
+        jaw: level * open * (1.0 - 0.6 * hiss) * 100.0,
+        smile: level * (wide * 55.0 + hiss * 22.0),
+        pucker: level * (round * 70.0 - hiss * 18.0),
+        sneer: level * hiss * 38.0,
+    }
+}
+
+/// levels_of returns how loud each frame is from 0 to 1, compared with the quiet and loud parts of the recording.
+priv fn levels_of(sounds: [FrameSound], sensitivity: f64) -> Vec<f64> {
+    // Find the noise floor and the loud parts.
+    let loudness = [sound.loudness for sound in sounds]
+    loudness.sort()
+    let floor = std.num.max(-80.0f64, quantile(loudness, 0.10))
+    let loud = quantile(loudness, 0.95)
+    let span = loud - floor
+    if loud < -60.0 || span < 4.0 { return [0.0 for sound in sounds] }
+
+    // Measure each frame from just above the floor.
+    let gate = floor + std.num.max(3.0f64, std.num.min(9.0f64, span * 0.18))
+    let range = std.num.max(12.0f64, loud - gate)
+    [bounded(std.f64.pow(bounded((sound.loudness - gate) / range, 0.0, 1.25), 0.75) * sensitivity, 0.0, 1.0) for sound in sounds]
+}
+
+/// quantile returns the number at a share of the way through a sorted list, or zero when the list is empty.
+priv fn quantile(sorted: [f64], share: f64) -> f64 { if sorted.is_empty() { 0.0 } else { sorted[round_even(share * (sorted.len() - 1).to_f64()).to_u64()] } }

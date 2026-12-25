@@ -1,0 +1,57 @@
+namespace dolly_replay.catalog
+
+/// DemoRecord is what the catalog knows about one replay.
+@derive(Eq)
+pub struct DemoRecord {
+    /// sha256 is the hash of the whole file in lowercase hexadecimal. It is the key of the record.
+    pub sha256: str,
+    /// file is where the replay was last seen.
+    pub file: DemoFile,
+    /// indexed_utc is when Dolly read the replay, such as 2026-12-24T18:04:11Z.
+    pub indexed_utc: str,
+    /// first_moment_id is the number of the first moment. The others have the numbers after it.
+    pub first_moment_id: i64,
+    /// details is what Dolly read.
+    pub details: ReplayDetails,
+}
+
+/// moment_count returns how many moments the replay has.
+pub fn DemoRecord.moment_count(demo: DemoRecord) -> u64 { demo.details.moments.len() }
+
+/// FailedDemo remembers that a helper program could not read a file, so that Dolly does not run it again in vain.
+@derive(Eq)
+pub struct FailedDemo {
+    /// file is the file that the helper could not read.
+    pub file: DemoFile,
+    /// helper_sha256 is the hash of the helper. A new helper gets a new chance.
+    pub helper_sha256: str = "",
+    /// reason says what went wrong in one word, such as timeout.
+    pub reason: str = "",
+    /// failed_utc is when the helper failed.
+    pub failed_utc: str,
+}
+
+/// CatalogChange is one change to the catalog. The caller saves changes in order, each in one step.
+@derive(Eq)
+pub enum CatalogChange {
+    /// PutDemo adds a replay, or replaces the one with the same hash.
+    PutDemo {
+        /// demo is the new record.
+        demo: DemoRecord,
+    },
+    /// RemoveDemo removes a replay and its moments.
+    RemoveDemo {
+        /// sha256 is the key of the record.
+        sha256: str,
+    },
+    /// PutFailure adds a failure, or replaces the one of the same file and helper.
+    PutFailure {
+        /// failure is the new record.
+        failure: FailedDemo,
+    },
+    /// ClearFailures removes failures.
+    ClearFailures {
+        /// path is the path of the file whose failures to remove, or none for all files.
+        path: Option<str>,
+    },
+}

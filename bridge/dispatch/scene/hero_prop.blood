@@ -1,0 +1,47 @@
+namespace dolly_bridge
+
+/// HERO_PROPS lists what a character can hold, at the number that the game sends for it.
+pub const HERO_PROPS: [str; 27] = [
+    "Hook Hand", "Sticky Bomb", "Chain", "Nail", "Bat Base", "Hat", "Hourglass", "Dagger", "Knight Shield", "Bell", "Sword", "Shield", "Bottle", "Bola",
+    "Ampoule", "Leech Jar", "Pizza", "Grenade", "Canister", "Arrow", "Pillow", "Pigeon", "Haze Dagger", "Riot Shield", "Frag Grenade", "Vindicta Drone",
+    "Abrams Tome",
+]
+
+/// toggle_hero_prop gives a character a prop, or removes the prop if the character holds it. The character stays selected.
+priv fn toggle_hero_prop<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Check the prop before the character.
+    let index = scene_index(event)?
+    let values = scene_values(event, 7)?
+    let last = HERO_PROPS.len().to_f64() - 1.0
+    if !is_whole_in(values[0], 0.0, last) || !all_rest(values[1..7]) { fail refused("Choose a valid hero prop or weapon") }
+    let prop = whole_of(values[0]).to_u64()
+    let before = host.stage_items()
+    let at = need_item(before, index)?
+
+    // An old shot gets its identities during this edit, counted from one.
+    host.edit_scene(.ToggleHeroProp { index: at, prop })?
+    let after = host.stage_items()
+    let uid = if before[at].uid != 0 { before[at].uid } else { at.to_u32() + 1 }
+    let found = index_of_uid(after, uid)
+    host.select_item(if found.is_some() { found } else { item_in(after, index) })
+
+    // Say what the character did.
+    let deed = if after.len() > before.len() { "holds" } else { "put away" }
+    finish_scene(mut host, state, .Some("${before[at].label_or("the character")} $deed the ${HERO_PROPS[prop]}."), .None)
+}
+
+/// add_light_rig puts three lights around a character, which stays selected.
+priv fn add_light_rig<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Check the mood before the character.
+    let index = scene_index(event)?
+    let values = scene_values(event, 7)?
+    if !is_whole_in(values[0], 0.0, 2.0) || !all_rest(values[1..7]) { fail refused("Choose a 3-point rig mood") }
+    let mood = whole_of(values[0]).to_u64()
+    let items = host.stage_items()
+    let at = item_in(items, index) ?? { fail refused("Choose a placed character first") }
+
+    // Add the lights.
+    host.edit_scene(.AddLightRig { index: at, mood })?
+    host.select_item(.Some(at))
+    finish_scene(mut host, state, .Some("Added ${RIG_MOODS[mood]} 3-point rig around ${items[at].label_or("the character")}."), .None)
+}

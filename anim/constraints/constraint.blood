@@ -1,0 +1,163 @@
+namespace dolly_anim.constraints
+
+/// MAX_CONSTRAINTS is the most constraints that a shot may hold.
+pub const MAX_CONSTRAINTS: u64 = 64
+/// MAX_KEYS is the most influence keys that all constraints may hold together.
+pub const MAX_KEYS: u64 = 512
+/// MAX_BONE_NAME is the longest bone name in bytes.
+pub const MAX_BONE_NAME: u64 = 47
+/// OFFSET_POSITION is the range of each coordinate of an offset.
+pub const OFFSET_POSITION: dolly_anim.Range = dolly_anim.Range { low: -1000000.0, high: 1000000.0 }
+/// OFFSET_ROTATION is the range of each angle of an offset in degrees.
+pub const OFFSET_ROTATION: dolly_anim.Range = dolly_anim.Range { low: -3600.0, high: 3600.0 }
+
+/// Constraint makes one placed object follow another, or a point fixed in the world.
+@derive(Eq)
+pub struct Constraint {
+    /// id identifies the constraint in its shot and is never zero.
+    pub id: u32 = 0,
+    /// slave_uid is the object that follows.
+    pub slave_uid: u32,
+    /// target_uid is the object it follows, or zero for the origin of the world.
+    pub target_uid: u32 = 0,
+    /// kind says what the object takes from its target.
+    pub kind: Kind = Kind.Parent,
+    /// anchor is the part of the target that it follows.
+    pub anchor: Anchor = Anchor.Origin,
+    /// bone names the bone when the anchor is a bone, and is empty otherwise.
+    pub bone: str = "",
+    /// influence is how strongly the constraint acts when there are no keys, from 0 to 1.
+    pub influence: f64 = 1.0,
+    /// keeps_offset reports whether the offsets apply.
+    pub keeps_offset: bool = true,
+    /// offset_position is where the object is relative to the target.
+    pub offset_position: dolly_anim.cinema.Vec3 = dolly_anim.cinema.Vec3 {},
+    /// offset_rotation is how the object is turned relative to the target.
+    pub offset_rotation: dolly_anim.cinema.Angles = dolly_anim.cinema.Angles {},
+    /// muted reports whether the constraint is switched off.
+    pub muted: bool = false,
+    /// keys animates the influence, in order of time.
+    pub keys: Vec<InfluenceKey> = [],
+}
+
+/// check_anchor fails unless the bone name fits the anchor and the anchor fits the target.
+priv fn check_anchor(target_uid: u32, anchor: Anchor, bone: str, label: str) fails { ConstraintError } {
+    if anchor == .Bone && bone.is_empty() { fail invalid("$label target_bone is required when target_anchor is 'bone'") }
+    if target_uid == 0 && anchor != .Origin { fail invalid("$label world target (target_uid=0) must use target_anchor='origin'") }
+}
+
+/// checked_bone returns a bone name without the spaces around it. It must be short, printable ASCII.
+priv fn checked_bone(name: str, label: str) -> str fails { ConstraintError } {
+    // Find the characters that no bone name has.
+    let text = name.trim()
+    let (is_ascii, is_printable) = (true, true)
+    for at in 0..text.len() {
+        if text.byte(at) > 127 { is_ascii = false }
+        if text.byte(at) < 32 || text.byte(at) == 127 { is_printable = false }
+    }
+
+    // Report the first problem.
+    if !is_ascii { fail invalid("$label must be ASCII") }
+    if text.len() > MAX_BONE_NAME { fail invalid("$label must be at most $MAX_BONE_NAME bytes") }
+    if !is_printable { fail invalid("$label holds control characters") }
+    text
+}
+
+/// checked_position returns the position part of an offset, checked and rounded.
+priv fn checked_position(at: [f64; 3], label: str) -> dolly_anim.cinema.Vec3 fails { ConstraintError } {
+    dolly_anim.cinema.Vec3 {
+        x: setting(at[0], OFFSET_POSITION, "$label offset_pos[0]")?,
+        y: setting(at[1], OFFSET_POSITION, "$label offset_pos[1]")?,
+        z: setting(at[2], OFFSET_POSITION, "$label offset_pos[2]")?,
+    }
+}
+
+/// checked_rotation returns the rotation part of an offset, checked and rounded.
+priv fn checked_rotation(turn: [f64; 3], label: str) -> dolly_anim.cinema.Angles fails { ConstraintError } {
+    dolly_anim.cinema.Angles {
+        pitch: setting(turn[0], OFFSET_ROTATION, "$label offset_rot[0]")?,
+        yaw: setting(turn[1], OFFSET_ROTATION, "$label offset_rot[1]")?,
+        roll: setting(turn[2], OFFSET_ROTATION, "$label offset_rot[2]")?,
+    }
+}
+
+/// checked_constraint returns a constraint in its saved form, with its numbers rounded and its keys in order.
+priv fn checked_constraint(item: Constraint, label: str) -> Constraint fails { ConstraintError } {
+    // Check the objects and the anchor.
+    let out = item.clone()
+    if item.id == 0 { fail invalid("$label id is out of range") }
+    if item.slave_uid == 0 { fail invalid("$label slave_uid is out of range") }
+    out.bone = if item.anchor == .Bone { checked_bone(item.bone, "$label target_bone")? } else { "" }
+    check_anchor(item.target_uid, item.anchor, out.bone, label)?
+
+    // Check the numbers.
+    let (at, turn) = (item.offset_position, item.offset_rotation)
+    out.influence = setting(item.influence, dolly_anim.UNIT, "$label influence")?
+    out.offset_position = checked_position([at.x, at.y, at.z], label)?
+    out.offset_rotation = checked_rotation([turn.pitch, turn.yaw, turn.roll], label)?
+
+    // Check the keys.
+    for index in 0..item.keys.len() { out.keys[index] = checked_key(item.keys[index], "$label influence_keys[$index]")? }
+    sort_keys(mut out.keys, label)?
+    out
+}
+
+/// checked returns a shot's constraints in their saved form. It fails when one is out of range, two share an id, or there are too many.
+pub fn checked(constraints: [Constraint]) -> Vec<Constraint> fails { ConstraintError } {
+    // Check each constraint before comparing them.
+    if constraints.len() > MAX_CONSTRAINTS { fail invalid("Stage constraints holds at most $MAX_CONSTRAINTS constraints") }
+    let out: Vec<Constraint> = []
+    for at in 0..constraints.len() { out.push(checked_constraint(constraints[at], "Stage constraints[$at]")?) }
+    check_totals(out)?
+    out
+}
+
+/// check_totals fails when two constraints share an id or there are too many keys.
+priv fn check_totals(constraints: [Constraint]) fails { ConstraintError } {
+    // Look for an id among the ones before it, and count the keys.
+    let keys: u64 = 0
+    for at in 0..constraints.len() {
+        for earlier in 0..at {
+            if constraints[earlier].id == constraints[at].id { fail invalid("Stage constraints holds duplicate constraint id ${constraints[at].id}") }
+        }
+        keys += constraints[at].keys.len()
+    }
+
+    // Check the count last.
+    if keys > MAX_KEYS { fail invalid("Stage constraints holds at most $MAX_KEYS influence keys total") }
+}
+
+/// influence_at returns how strongly the constraint acts at a time, from 0 to 1. A muted constraint does not act.
+pub fn Constraint.influence_at(item: Constraint, t: f64) -> f64 {
+    // Without keys the influence is fixed.
+    if item.muted { return 0.0 }
+    let count = item.keys.len()
+    if count == 0 { return std.num.clamp(item.influence, 0.0f64, 1.0) }
+
+    // Hold the first and last keys beyond the ends.
+    let value = item.keys[count - 1].influence
+    if t <= item.keys[0].time {
+        value = item.keys[0].influence
+    } else if t < item.keys[count - 1].time {
+        for at in 1..count {
+            if t <= item.keys[at].time {
+                value = eased(item.keys[at - 1], item.keys[at], t)
+                break
+            }
+        }
+    }
+    std.num.clamp(value, 0.0f64, 1.0)
+}
+
+/// with_key returns the constraint with an influence key added, or replaced when it has one at that time.
+pub fn Constraint.with_key(item: Constraint, key: InfluenceKey) -> Constraint fails { ConstraintError } {
+    // Check the key on its own.
+    let time = setting(key.time, TIME, "Influence key time")?
+    let next = InfluenceKey { time, influence: setting(key.influence, dolly_anim.UNIT, "Influence")?, easing: key.easing }
+
+    // Put it in the place of the old one.
+    let out = item.clone()
+    out.keys.retain { old => std.f64.abs(old.time - time) >= SAME_TIME }
+    out.keys.push(next)
+    checked_constraint(out, "Constraint")?
+}

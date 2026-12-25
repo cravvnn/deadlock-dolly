@@ -1,0 +1,76 @@
+namespace dolly_ui
+
+/// IDLE_ROUNDS is how many times the page has to come to rest before a step counts as drawn.
+priv const IDLE_ROUNDS: u32 = 2
+
+/// ProbeWait is a measurement in progress.
+@derive(Copy, Eq)
+priv struct ProbeWait {
+    /// timer is the number of the timer that the probe waits for.
+    timer: u64,
+    /// began_ms is when the page began the step.
+    began_ms: f64,
+    /// rounds is how many timers are left, counting this one.
+    rounds: u32,
+}
+
+/// ProbeStep is what to do after a timer fires.
+@derive(Copy, Eq)
+pub enum ProbeStep {
+    /// Ignore means that the timer no longer matters.
+    Ignore,
+    /// Wait asks for a timer with this number, to fire when the page is idle.
+    Wait(u64),
+    /// Measured holds the time that the step took in milliseconds.
+    Measured(f64),
+}
+
+/// ScrollProbe measures how long a page takes to draw one step of a scroll. It has at most one timer, and none after the page is gone.
+@derive(Copy, Eq)
+pub struct ScrollProbe {
+    /// wait is the measurement in progress, if there is one.
+    wait: Option<ProbeWait> = .None,
+    /// last_timer is the number of the latest timer.
+    last_timer: u64 = 0,
+    /// is_removed is whether the page is gone.
+    is_removed: bool = false,
+}
+
+/// new returns a probe that measures nothing yet.
+pub fn ScrollProbe.new() -> ScrollProbe { ScrollProbe {} }
+
+/// timer returns the number of the timer that the probe waits for.
+pub fn ScrollProbe.timer(probe: ScrollProbe) -> Option<u64> { if probe.wait is .Some(wait) { .Some(wait.timer) } else { .None } }
+
+/// start_timer waits for a new timer and returns its number.
+priv fn ScrollProbe.start_timer(mut probe: ScrollProbe, began_ms: f64, rounds: u32) -> u64 {
+    probe.last_timer += 1
+    probe.wait = .Some(ProbeWait { timer: probe.last_timer, began_ms, rounds })
+    probe.last_timer
+}
+
+/// begin starts to measure a step. It returns the timer to start, to fire when the page is idle. While it measures one step, it skips the others.
+pub fn ScrollProbe.begin(mut probe: ScrollProbe, began_ms: f64) -> Option<u64> {
+    if probe.is_removed || probe.wait.is_some() { return .None }
+    .Some(probe.start_timer(began_ms, IDLE_ROUNDS))
+}
+
+/// fired takes the news that a timer fired.
+pub fn ScrollProbe.fired(mut probe: ScrollProbe, timer: u64, now_ms: f64) -> ProbeStep {
+    // Ignore an old timer.
+    let .Some(wait) = probe.wait else { return .Ignore }
+    if wait.timer != timer { return .Ignore }
+
+    // Wait for the next round, or finish.
+    if wait.rounds > 1 { return .Wait(probe.start_timer(wait.began_ms, wait.rounds - 1)) }
+    probe.wait = .None
+    .Measured(now_ms - wait.began_ms)
+}
+
+/// remove ends the probe because the page is gone. It returns the timer to cancel.
+pub fn ScrollProbe.remove(mut probe: ScrollProbe) -> Option<u64> {
+    let timer = probe.timer()
+    probe.wait = .None
+    probe.is_removed = true
+    timer
+}

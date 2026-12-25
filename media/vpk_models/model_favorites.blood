@@ -1,0 +1,111 @@
+namespace dolly_media.vpk_models
+
+/// FAVORITE_FILE is the name of the file with the person's changes to the favorites.
+pub const FAVORITE_FILE: str = "user_favorites.json"
+
+/// MAX_FAVORITES is the largest number of changes of one kind.
+priv const MAX_FAVORITES: u64 = 4096
+
+/// FAVORITE_MODELS lists the models that are favorites from the start, in the order to show them.
+pub const FAVORITE_MODELS: [str; 15] = [
+    "models/props_street/citi_crate_01.vmdl_c",
+    "models/props_street/citi_crate_02.vmdl_c",
+    "models/props_street/barrel_01.vmdl_c",
+    "models/props_street/bin.vmdl_c",
+    "models/props_street/citi_trashcan_01.vmdl_c",
+    "models/props_street/ac_tall.vmdl_c",
+    "models/props_street/atm_default_01.vmdl_c",
+    "models/props_vehicles/car_01.vmdl_c",
+    "models/props_vehicles/bus_front_01.vmdl_c",
+    "models/foliage/fir_tree_01.vmdl_c",
+    "models/foliage/fern_01/fern_01.vmdl_c",
+    "models/props_gameplay/gold_crate.vmdl_c",
+    "models/architecture/campus_01/campus_01_bench_01.vmdl_c",
+    "models/architecture/arch_gov/chair_bank_01.vmdl_c",
+    "models/architecture/arch_chinatown_01/chinatown_tea_barrel_01.vmdl_c",
+]
+
+/// ModelFavorites are the person's changes to the first favorites.
+@derive(Eq)
+pub struct ModelFavorites {
+    /// added are the models that the person gave a star.
+    pub added: Set<str> = Set.new<str>(),
+    /// removed are the models whose star the person took away.
+    pub removed: Set<str> = Set.new<str>(),
+}
+
+/// favorite_rank returns the place of a model among the first favorites.
+priv fn favorite_rank(path: str) -> Option<u64> {
+    for i in 0..FAVORITE_MODELS.len() { if FAVORITE_MODELS[i] == path { return .Some(i) } }
+    .None
+}
+
+/// path_set returns the valid paths in a member that holds a list.
+priv fn path_set(value: std.json.Value, name: str) -> Set<str> {
+    // Only a list counts.
+    let paths: Set<str> = Set.new<str>()
+    let .Some(member) = value.get_view(name) else { return paths }
+    let .List { items } = member else { return paths }
+
+    // Leave out what is no model.
+    for i in 0..std.num.min(items.len(), MAX_FAVORITES) {
+        if items[i].as_str() is .Some(path) { if is_model_path(path) { let _ = paths.insert(path) } }
+    }
+    paths
+}
+
+/// path_values returns the paths of a set as a sorted JSON list.
+priv fn path_values(paths: Set<str>) -> std.json.Value {
+    // The order does not depend on the clicks.
+    let sorted: Vec<str> = paths.items_view().to_vec()
+    sorted.sort()
+    sorted.truncate(std.num.min(sorted.len(), MAX_FAVORITES))
+    let items: Vec<std.json.Value> = [std.json.Value.Str { value: path.clone() } for path in sorted]
+    std.json.Value.List { items: items.items }
+}
+
+/// from_json reads the person's changes. Damaged text or another format counts as no changes.
+pub fn ModelFavorites.from_json(text: str) -> ModelFavorites {
+    // Check the format before reading the lists.
+    let parsed = try std.json.Value.parse(text)
+    let .Ok(value) = parsed else { return ModelFavorites {} }
+    let format: Option<i64> = if value.get_view("format") is .Some(member) { member.as_i64() } else { .None }
+    if format != .Some(1) { return ModelFavorites {} }
+    ModelFavorites { added: path_set(value, "added"), removed: path_set(value, "removed") }
+}
+
+/// to_json returns the content of the file with the changes.
+pub fn ModelFavorites.to_json(favorites: ModelFavorites) -> str {
+    // The Python app writes the members in this order.
+    let out = std.json.object()
+    out.push("format", std.json.Value.from_i64(1))
+    out.push("added", path_values(favorites.added))
+    out.push("removed", path_values(favorites.removed))
+    std.json.encode(out.finish())
+}
+
+/// has says whether a model has a star.
+pub fn ModelFavorites.has(favorites: ModelFavorites, path: str) -> bool {
+    favorites.added.contains(path) || (favorite_rank(path).is_some() && !favorites.removed.contains(path))
+}
+
+/// toggle gives a model a star or takes it away, and returns whether it has one now.
+pub fn ModelFavorites.toggle(mut favorites: ModelFavorites, path: str) -> bool {
+    // Forget the earlier change.
+    let is_favorite = !favorites.has(path)
+    let _ = favorites.added.remove(path)
+    let _ = favorites.removed.remove(path)
+    let _ = if is_favorite { favorites.added.insert(path.clone()) } else { favorites.removed.insert(path.clone()) }
+    is_favorite
+}
+
+/// mark updates the stars in a list. It returns whether any star changed.
+pub fn ModelFavorites.mark(favorites: ModelFavorites, mut catalog: ModelCatalog) -> bool {
+    let has_changed = false
+    for row in mut catalog.rows {
+        let is_favorite = favorites.has(row.path)
+        if row.is_favorite != is_favorite { has_changed = true }
+        row.is_favorite = is_favorite
+    }
+    has_changed
+}

@@ -1,0 +1,244 @@
+namespace dolly_camera
+
+/// track_text joins the camera track members with commas and replaces old with new.
+priv fn track_text(old: str, new: str) -> str {
+    let members: Vec<str> = [
+        "{\"format\":\"deadlock-dolly-camera-track\"",
+        "\"version\":2",
+        "\"fps\":60",
+        "\"fixed_step\":true",
+        "\"complete\":true",
+        "\"width\":2560",
+        "\"height\":1440",
+        "\"first_qpc\":5",
+        "\"qpc_frequency\":10000000",
+        "\"source\":\"native-view-hook\"",
+        "\"depth\":true",
+        "\"frames_written\":1",
+        "\"fields\":[\"frame\",\"video_time\",\"phase\",\"x\",\"y\",\"z\",\"pitch\",\"yaw\",\"roll\",\"horizontal_fov\",\"capture_time\"]",
+        "\"frames\":[[0,0,12.5,0,0,0,90,0,-90,16.260204708311957,0]]}"
+    ]
+    let joined = std.text.join(members, ",")
+    joined.replace(old, new)
+}
+
+/// read_track parses the edited camera track at sixty frames per second.
+priv fn read_track(old: str, new: str) -> CameraTake fails { CameraError } {
+    parse_camera_track(std.bytes.of_str(track_text(old, new)), 60.0, .None)?
+}
+
+/// track_message returns the parse failure message of the edited camera track.
+priv fn track_message(old: str, new: str, fps: f64) -> str {
+    refusal(try parse_camera_track(std.bytes.of_str(track_text(old, new)), fps, .None))
+}
+
+/// legacy_track returns a version one camera track text without recording details.
+priv fn legacy_track() -> str {
+    let members: Vec<str> = [
+        "{\"format\":\"deadlock-dolly-camera-track\"",
+        "\"version\":1",
+        "\"fps\":60",
+        "\"fixed_step\":true",
+        "\"frames_written\":1",
+        "\"fields\":[\"frame\",\"video_time\",\"phase\",\"x\",\"y\",\"z\",\"pitch\",\"yaw\",\"roll\",\"horizontal_fov\"]",
+        "\"frames\":[[0,0,12.5,0,0,0,90,0,-90,16.260204708311957]]}"
+    ]
+    std.text.join(members, ",")
+}
+
+/// recording_status returns a recording status with the given counter and rate.
+priv fn recording_status(qpc: i64, rate: i64) -> RecordingStatus {
+    RecordingStatus { frames_written: 1, first_qpc: qpc, qpc_frequency: 10000000, width: 2560, height: 1440, fps: rate }
+}
+
+/// attach_json decodes JSON text into a JSON value.
+priv fn attach_json(text: str) -> std.json.Value {
+    try {
+        std.json.decode<std.json.Value>(text)?
+    } catch {
+        std.json.Bad { .. } => std.json.Value.Null
+    }
+}
+
+/// export_sample_take returns a take with one frame and one cut for export checks.
+priv fn export_sample_take() -> CameraTake {
+    let frames: Vec<TakeFrame> = [reference_frame(0, 10.123456, 0.0)]
+    let cuts: Vec<TakeCut> = [TakeCut { frame: 0, camera: "B" }]
+    CameraTake { frames: frames, video_frames: 1, cuts: cuts }
+}
+
+/// export_sample_options returns export options named s at twenty four fps.
+priv fn export_sample_options() -> ExportOptions {
+    ExportOptions { name: "s", fps: 24.0 }
+}
+
+/// valid_bundle returns the bundle that matches the camera track.
+priv fn valid_bundle() -> CameraBundle fails { CameraError } {
+    changed_bundle("\"projection\":[1,0,0,0,0,1", "\"projection\":[7,0,0,0,0,12.444444444444445")?
+}
+
+test "valid track parses into a camera take" {
+    let take = read_track("", "")?
+    assert take.frames.len() == 1
+    assert take.video_frames == 1
+    assert take.source == TakeSource.NativeViewHook
+    assert take.size == .Some(PictureSize { width: 2560, height: 1440 })
+    assert take.first_qpc == .Some(5)
+    assert take.is_fixed_step == .Some(true)
+    assert take.has_depth
+    assert near(take.frames[0].phase, 12.5)
+    assert near(take.frames[0].angles.pitch, 90.0)
+    assert near(take.frames[0].angles.yaw, 0.0)
+    assert near(take.frames[0].angles.roll, -90.0)
+    assert near(take.frames[0].fov, 16.260204708311957)
+}
+
+test "matching recording status is accepted" {
+    let status = recording_status(5, 60)
+    let take = parse_camera_track(std.bytes.of_str(track_text("", "")), 60.0, .Some(status))?
+    assert take.frames.len() == 1
+}
+
+test "recording status qpc mismatch is refused" {
+    let status = recording_status(6, 60)
+    let text = track_text("", "")
+    assert refusal(try parse_camera_track(std.bytes.of_str(text), 60.0, .Some(status))) == "Camera data belongs to a different recording (first_qpc)"
+}
+
+test "recording status fps mismatch is refused" {
+    let status = recording_status(5, 30)
+    let text = track_text("", "")
+    assert refusal(try parse_camera_track(std.bytes.of_str(text), 60.0, .Some(status))) == "Camera data belongs to a different recording (fps)"
+}
+
+test "legacy track parses without recording details" {
+    let legacy = parse_camera_track(std.bytes.of_str(legacy_track()), 60.0, .None)?
+    assert legacy.frames.len() == 1
+    assert legacy.size.is_none()
+    assert !legacy.has_depth
+    assert legacy.frames[0].capture_time == legacy.frames[0].video_time
+}
+
+test "legacy track with recording status is refused" {
+    let status = recording_status(5, 60)
+    assert refusal(try parse_camera_track(std.bytes.of_str(legacy_track()), 60.0, .Some(status))) == "Legacy camera data cannot identify this recording"
+}
+
+test "empty camera data is refused" {
+    let empty: Vec<u8> = []
+    assert refusal(try parse_camera_track(empty, 60.0, .None)) == "Camera data is empty or exceeds the 128 MiB limit"
+}
+
+test "invalid json camera data is refused" {
+    assert refusal(try parse_camera_track(std.bytes.of_str("{"), 60.0, .None)) == "The camera data is not valid JSON"
+}
+
+test "unsupported camera track shapes are refused" {
+    assert track_message("deadlock-dolly-camera-track", "deadlock-dolly-camera-path", 60.0) == "Not a supported camera track"
+    assert track_message("\"version\":2", "\"version\":3", 60.0) == "Not a supported camera track"
+    assert track_message("\"pitch\"", "\"tilt\"", 60.0) == "Not a supported camera track"
+}
+
+test "track recorded at another fps is refused" {
+    assert track_message("", "", 30.0) == "The camera data was recorded at 60 fps, not 30 fps"
+}
+
+test "invalid time policy is refused" {
+    assert track_message("\"fixed_step\":true", "\"fixed_step\":1", 60.0) == "The camera data has no valid time policy"
+}
+
+test "incomplete camera data is refused" {
+    assert track_message("\"complete\":true", "\"complete\":false", 60.0) == "Incomplete camera data: unknown reason"
+    assert track_message("\"frames_written\":1", "\"frames_written\":2", 60.0) == "Incomplete camera data: every encoded frame needs a camera row"
+}
+
+test "zero width camera data is refused" {
+    assert track_message("\"width\":2560", "\"width\":0", 60.0) == "Camera data has no valid width"
+}
+
+test "authored camera data source is refused" {
+    assert track_message("\"source\":\"native-view-hook\"", "\"source\":\"authored\"", 60.0) == "Camera data has no valid source"
+}
+
+test "camera data with invalid frames is refused" {
+    assert track_message("12.5,0,0,0", "true,0,0,0", 60.0) == "The camera data has an invalid frame"
+    assert track_message("[[0,0,", "[[0,", 60.0) == "The camera data has an invalid frame"
+    assert track_message("[[0,0,", "[[1,0,", 60.0) == "The camera data has an invalid or missing frame"
+    assert track_message("[[0,0,", "[[0,-1,", 60.0) == "The camera data has an invalid or missing frame"
+    assert track_message("16.260204708311957", "179", 60.0) == "The camera data has an invalid or missing frame"
+}
+
+test "bundle produces a renderer camera take" {
+    let bundle = valid_bundle()?
+    let take = take_from_bundle(bundle, 60.0)?
+    assert take.source == TakeSource.RendererBundle
+    assert take.has_depth
+    assert take.warnings.is_empty()
+    assert take.frames.len() >= 1
+    assert near(take.frames[0].fov, 16.260204708311957)
+    let expected_axes = ViewAxes {
+        forward: Vec3 { x: 0.0, y: 0.0, z: -1.0 },
+        right: Vec3 { x: 1.0, y: 0.0, z: 0.0 },
+        up: Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+    }
+    assert take.frames[0].axes == .Some(expected_axes)
+    assert near(take.frames[0].angles.pitch, 90.0)
+}
+
+test "bundle with mismatched projection aspect is refused" {
+    let bundle = changed_bundle("", "")?
+    assert refusal(try take_from_bundle(bundle, 60.0)) == "Camera bundle projection and output aspect ratio disagree"
+}
+
+test "incomplete bundle is refused" {
+    let bundle = changed_bundle("\"complete\":true", "\"complete\":false")?
+    let message = refusal(try take_from_bundle(bundle, 60.0))
+    assert message.starts_with("Camera bundle cannot provide a complete camera: incomplete bundle has no partial_reason")
+}
+
+test "calibrate merges a matching bundle" {
+    let track = read_track("", "")?
+    let bundle = valid_bundle()?
+    let calibrated = track.calibrate(bundle, 60.0)?
+    assert calibrated.first_qpc == .Some(5)
+    assert calibrated.source == TakeSource.RendererBundle
+}
+
+test "calibrate refuses mismatched frame positions" {
+    let track = read_track("12.5,0,0,0", "12.5,1,0,0")?
+    let bundle = valid_bundle()?
+    assert refusal(try track.calibrate(bundle, 60.0)) == "Recorded camera sources disagree at encoded frame 0"
+}
+
+test "calibrate refuses mismatched dimensions" {
+    let track = read_track("\"height\":1440", "\"height\":1080")?
+    let bundle = valid_bundle()?
+    assert refusal(try track.calibrate(bundle, 60.0)) == "Recorded camera sources disagree on frame count or dimensions"
+}
+
+test "track export writes camera metadata" {
+    let exported = track_export(export_sample_take(), export_sample_options(), .None)?
+    assert exported.contains("\"fps\": 24.0")
+    assert exported.contains("\"width\": 1920")
+    assert exported.contains("\"height\": 1080")
+    assert exported.contains("10.1235")
+    assert exported.contains("\"source\": \"authored\"")
+    assert !exported.contains("cut_attach")
+}
+
+test "exported track fails camera parsing" {
+    let exported = track_export(export_sample_take(), export_sample_options(), .None)?
+    assert refusal(try parse_camera_track(std.bytes.of_str(exported), 24.0, .None)) == "Camera data has no valid first_qpc"
+}
+
+test "cut attach adds role data to export" {
+    let attach = attach_json("{\"1\":{\"role\":2}}")
+    let exported = track_export(export_sample_take(), export_sample_options(), .Some(attach))?
+    assert exported.contains("\"role\": 2")
+}
+
+test "empty cut attach leaves export without attachment" {
+    let attach = attach_json("{}")
+    let exported = track_export(export_sample_take(), export_sample_options(), .Some(attach))?
+    assert !exported.contains("cut_attach")
+}

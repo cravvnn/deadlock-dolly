@@ -1,0 +1,60 @@
+namespace dolly_media.sidecar
+
+/// clean_text returns a one line string value without control characters, or empty text for other values.
+priv fn clean_text(value: std.json.Value, limit: u64) -> str { if value.as_str_view() is .Some(text) { clean_name(text, limit) } else { "" } }
+
+/// clean_name removes control characters except tabs, then outer spaces, and keeps the first characters.
+priv fn clean_name(text: str, limit: u64) -> str {
+    let kept = ""
+    for c in text.chars() {
+        if c >= 0x20 || c == 0x09 { std.text.push_scalar(mut kept, c) }
+    }
+    first_characters(trim_space(kept), limit)
+}
+
+/// clean_lines returns a string value with plain line breaks and without other control characters, or empty text for other values.
+priv fn clean_lines(value: std.json.Value, limit: u64) -> str {
+    // Every line break becomes a line feed.
+    let .Some(text) = value.as_str() else { return "" }
+    let lines = text.replace("\r\n", "\n").replace("\r", "\n")
+
+    // Keep tabs and line breaks, but no other control characters.
+    let kept = ""
+    for c in lines.chars() {
+        if c >= 0x20 || c == 0x09 || c == 0x0A { std.text.push_scalar(mut kept, c) }
+    }
+    first_characters(kept, limit)
+}
+
+/// first_characters returns at most the given number of characters from the start.
+priv fn first_characters(text: str, limit: u64) -> str {
+    let end: u64 = 0
+    for _ in 0..limit {
+        if end == text.len() { break }
+        end += std.text.scalar_len(text.byte(end))
+    }
+    text[..end].clone()
+}
+
+/// trim_space removes white space from both ends.
+priv fn trim_space(text: str) -> str {
+    // Find where the first and last other characters lie.
+    let start = text.len()
+    let end: u64 = 0
+    let at: u64 = 0
+    for c in text.chars() {
+        let next = at + std.text.scalar_len(text.byte(at))
+        if !is_space(c) {
+            if end == 0 { start = at }
+            end = next
+        }
+        at = next
+    }
+
+    // Blank text has no other characters.
+    if end == 0 { return "" }
+    text[start..end].clone()
+}
+
+/// is_space says whether a character is Unicode white space or an ASCII separator control.
+priv fn is_space(c: std.text.Char) -> bool { std.text.is_whitespace(c) || (c >= 0x1C && c <= 0x1F) }

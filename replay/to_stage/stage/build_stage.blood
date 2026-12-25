@@ -1,0 +1,178 @@
+namespace dolly_replay.to_stage
+
+/// DEFAULT_HOLD_S is how long the camera of a new stage stays, in seconds.
+pub const DEFAULT_HOLD_S: f64 = 5.0
+
+/// DEVICE_NAMES lists the names that Windows reserves for devices. It also reserves COM and LPT with a digit.
+priv const DEVICE_NAMES: [str; 6] = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
+
+/// StageOptions says how to build a stage.
+pub struct StageOptions {
+    /// name is the name of the shot, or empty to make one from the replay and the tick.
+    pub name: str = "",
+    /// stage_map is the map of the stage, or none for the one that fits the replay.
+    pub stage_map: Option<str> = .None,
+    /// include_dead also places heroes that are dead.
+    pub include_dead: bool = false,
+    /// hold_s is how long the camera stays, in seconds. Zero gives a single key.
+    pub hold_s: f64 = DEFAULT_HOLD_S,
+    /// keep_tilt keeps the pitch and roll of characters, which otherwise stand upright.
+    pub keep_tilt: bool = false,
+    /// poses replaces the poses of heroes. Each pose follows the slot of its hero.
+    pub poses: Vec<(i64, std.json.Value)> = [],
+    /// catalog holds the paths of the models in the game's files, or none if the caller does not know them.
+    pub catalog: Option<Vec<str>> = .None,
+}
+
+/// is_device_name says whether Windows reserves the name of a file, whatever its ending.
+priv fn is_device_name(name: str) -> bool {
+    // The name ends at the first dot, and spaces before it do not count.
+    let start = std.text.upper(std.text.split(name, ".")[0].clone())
+    while start.ends_with(" ") { start = start[..start.len() - 1].clone() }
+
+    // Compare it with the names and the numbered ports.
+    if has_text(DEVICE_NAMES, start) { return true }
+    let port = without_start(start, "COM") ?? without_start(start, "LPT") ?? ""
+    (port.len() == 1 && is_digits(port)) || port == "¹" || port == "²" || port == "³"
+}
+
+/// file_segment returns text that is safe as part of a file name on Windows. It has at most 48 characters.
+priv fn file_segment(text: str) -> str {
+    // Replace what a file name cannot have.
+    let safe = ""
+    for c in text.chars() {
+        let is_bad = c < 0x20 || c == 0x7F || c == 0x3C || c == 0x3E || c == 0x3A || c == 0x22 || c == 0x2F || c == 0x5C || c == 0x7C || c == 0x3F || c == 0x2A
+        if is_bad { safe.push("_") } else { std.text.push_scalar(mut safe, c) }
+    }
+    while safe.contains("..") { safe = safe.replace("..", "_") }
+
+    // A name cannot start or end with dots or spaces.
+    safe = std.text.trim_matches(first_characters(std.text.trim_matches(safe, " ."), 48), " .")
+    if safe.is_empty() { return "Replay" }
+    if is_device_name(safe) { "_$safe" } else { safe }
+}
+
+/// default_stage_name returns the name of a shot that shows a tick of a replay.
+priv fn default_stage_name(demo_path: str, tick: i64) -> str { "${file_segment(path_stem(demo_path.replace("\\", "/")))}_tick_${tick}_stage" }
+
+/// unique_name returns a name that no other actor has, and remembers it. A second Haze becomes "Haze (2)".
+priv fn unique_name(name: str, mut used: Vec<str>) -> str {
+    // Try the name as it is.
+    let base = first_characters(trim_space(name.replace("\0", "")), NAME_MAX)
+    if base.is_empty() { base = "Hero" }
+    let candidate = base.clone()
+
+    // Count up until it is free.
+    let count: u64 = 2
+    while has_text(used, candidate) {
+        let tag = " ($count)"
+        candidate = "${first_characters(base, NAME_MAX - tag.len())}$tag"
+        count += 1
+    }
+    used.push(candidate.clone())
+    candidate
+}
+
+/// hero_pose returns the checked pose of a hero, with the hero's animation stopped at its time. It is null if the hero has neither.
+priv fn hero_pose<R: StageRules>(rules: R, hero: HeroSnapshot, options: StageOptions) -> std.json.Value fails { StageError } {
+    // Take the pose of the caller, or else the one of the replay.
+    let raw = hero.pose.clone()
+    for (slot, pose) in options.poses { if slot == hero.slot && !pose.is_null() { raw = pose.clone() } }
+    let pose = set_object(raw)
+    if !pose.is_null() { pose = rules.read_pose(pose, true)? }
+
+    // Add the animation.
+    let .Some(path) = clip_path(hero.clip_path ?? "") else { return pose }
+    rules.read_pose(with_member(pose, "clip", stopped_clip(path, not_negative(hero.clip_time ?? 0.0))), true)?
+}
+
+/// stopped_clip returns the saved form of an animation that stands still at a time.
+priv fn stopped_clip(path: str, time_s: f64) -> std.json.Value {
+    // Write the members in the order of the older versions.
+    let clip = std.json.object()
+    clip.push("path", text_value(path))
+    clip.push("time", std.json.Value.from_f64(time_s))
+    clip.push("speed", std.json.Value.from_f64(1.0))
+    clip.push("loop", flag_value(false))
+    clip.push("in_place", flag_value(true))
+    clip.push("paused", flag_value(true))
+    std.json.ObjectBuilder.finish(move clip)
+}
+
+/// upright returns angles without pitch and roll unless they should stay.
+priv fn upright(angles: [f64; 3], keep_tilt: bool) -> [f64; 3] { if keep_tilt { angles } else { [0.0, angles[1], 0.0] } }
+
+/// next_uid returns the number for the next actor.
+priv fn next_uid(actors: [StageActor]) -> u32 { actors.len().to_u32() + 1 }
+
+/// build_stage turns a moment of a replay into a stage that the user can edit. It leaves out heroes and things without a known model,
+/// and everything beyond MAX_ACTORS.
+pub fn build_stage<R: StageRules>(rules: R, snapshot: MomentSnapshot, options: StageOptions) -> StageProject fails { StageError } {
+    // Place the heroes.
+    let actors: Vec<StageActor> = []
+    let used: Vec<str> = []
+    let heroes: Vec<HeroRecord> = []
+    for hero in snapshot.heroes {
+        if actors.len() >= MAX_ACTORS { break }
+        if !hero.is_alive && !options.include_dead { continue }
+        let query = hero_query(hero)
+        let .Some(model) = resolve_hero_model(query, options.catalog ?? []) else { continue }
+        query.model_path = model.clone()
+        let (uid, name) = (next_uid(actors), unique_name(hero_display_name(query), mut used))
+        let pose = hero_pose(rules, hero, options)?
+        actors.push(StageActor {
+            uid, name: name.clone(), model: model.clone(), position: hero.position, angles: upright(hero.angles, options.keep_tilt), is_player: true, pose,
+        })
+        heroes.push(HeroRecord { uid, slot: hero.slot, hero_id: hero.hero_id.clone(), hero_name: name, model_path: model, team: hero.team })
+    }
+
+    // Place everything else.
+    let entities: Vec<EntityRecord> = []
+    for entity in snapshot.scene_entities {
+        if actors.len() >= MAX_ACTORS { break }
+        let query = EntityQuery { kind: entity.kind.clone(), designer_name: entity.designer_name.clone(), model_path: entity.model_path.clone() }
+        let .Some(model) = resolve_entity_model(query, options.catalog) else { continue }
+        query.model_path = model.clone()
+        query.display_name = entity.display_name.clone()
+        let (uid, name) = (next_uid(actors), unique_name(entity_display_name(query), mut used))
+        let has_pose = is_character(model) && !set_object(entity.pose).is_null()
+        actors.push(StageActor {
+            uid,
+            name: name.clone(),
+            model: model.clone(),
+            position: entity.position,
+            angles: upright(entity.angles, options.keep_tilt || !is_character(model)),
+            scale: clamped_scale(entity.scale),
+            pose: if has_pose { rules.read_pose(entity.pose, true)? } else { .Null },
+        })
+        let kind = if entity.kind.is_empty() { "prop" } else { entity.kind.clone() }
+        entities.push(EntityRecord { uid, entity_slot: entity.entity_slot, kind, name, model_path: model })
+    }
+
+    // Remember where the stage comes from.
+    let moment = ReplayMoment {
+        source_demo: snapshot.demo_path.clone(),
+        source_tick: snapshot.tick,
+        source_map: snapshot.map_name.clone(),
+        stage_map: normalize_stage_map(options.stage_map ?? snapshot.map_name.clone()),
+        match_time_s: snapshot.match_time_s,
+        heroes,
+        scene_entities: if entities.is_empty() { .None } else { .Some(entities) },
+    }
+
+    // Put it together with the camera.
+    let name = if options.name.is_empty() { default_stage_name(snapshot.demo_path, snapshot.tick) } else { trim_space(options.name) }
+    let project = StageProject {
+        name: if name.is_empty() { "Frozen Moment" } else { name },
+        actors,
+        camera_position: snapshot.camera_position,
+        camera_angles: snapshot.camera_angles,
+        camera_fov: valid_fov(snapshot.camera_fov),
+        aspect_ratio: valid_aspect(snapshot.aspect_ratio),
+        hold_s: if std.f64.is_finite(options.hold_s) { options.hold_s } else { DEFAULT_HOLD_S },
+        tick_rate: snapshot.tick_rate,
+        moment: checked_moment(moment)?,
+    }
+    check_stage(rules, project)?
+    project
+}

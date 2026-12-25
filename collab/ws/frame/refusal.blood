@@ -1,0 +1,39 @@
+namespace dolly_collab
+
+/// HttpStatus is the status with which a server refuses an upgrade.
+@derive(Copy, Eq, Show)
+pub enum HttpStatus {
+    /// BadRequest means that the request is malformed.
+    BadRequest,
+    /// NotFound means that the path names no room.
+    NotFound,
+    /// UpgradeRequired means that the request does not ask for a web socket of a known version.
+    UpgradeRequired,
+}
+
+/// text returns the status as it stands in a response.
+pub fn HttpStatus.text(status: HttpStatus) -> str {
+    match status {
+        .BadRequest => "400 Bad Request",
+        .NotFound => "404 Not Found",
+        .UpgradeRequired => "426 Upgrade Required",
+    }
+}
+
+/// HttpRefusal is the answer to a request that opens no web socket.
+@derive(Eq, Show)
+pub struct HttpRefusal {
+    /// status is the kind of refusal.
+    pub status: HttpStatus,
+    /// body explains it to a person.
+    pub body: str,
+    /// header is one more header line, or empty.
+    pub header: str = "",
+}
+
+/// encode returns the response, after which the server hangs up.
+pub fn HttpRefusal.encode(refusal: HttpRefusal) -> str {
+    let extra = if refusal.header.is_empty() { "" } else { "${refusal.header}\r\n" }
+    let about = "Content-Type: text/plain; charset=utf-8\r\nContent-Length: ${refusal.body.len()}\r\nConnection: close\r\n"
+    "HTTP/1.1 ${refusal.status.text()}\r\n$about$extra\r\n${refusal.body}"
+}

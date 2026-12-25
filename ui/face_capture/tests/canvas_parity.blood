@@ -1,0 +1,191 @@
+namespace dolly_ui.face_capture
+
+/// PILL_TEXTS are some texts of a status.
+priv const PILL_TEXTS: [str; 4] = ["Idle", "", "Listening · UDP 11111", "LIVE 60 Hz · LiveLink · calibrated"]
+
+/// EVEN_VALUES are values that all meters show at once.
+priv const EVEN_VALUES: [f64; 12] = [0.0, 0.4, 0.5, -0.5, -0.49, 1.5, 2.5, 100.0, -100.0, 250.0, -250.0, 99.5]
+
+/// METER_WIDTHS are widths of the meters.
+priv const METER_WIDTHS: [i64; 11] = [1, 16, 17, 200, 228, 229, 300, 365, 487, 730, 1213]
+
+/// WAVE_SIZES are sizes of the waveform.
+priv const WAVE_SIZES: [(i64, i64); 8] = [(1, 1), (16, 42), (17, 42), (100, 42), (365, 42), (565, 63), (1130, 85), (565, 5)]
+
+/// CURSORS are places of the preview.
+priv const CURSORS: [f64; 6] = [0.0, 0.333, 0.5, 1.0, 1.5, -1.0]
+
+/// hex writes a color.
+priv fn hex(color: dolly_ui.Color) -> str {
+    let digits = "0123456789abcdef"
+    let text = "#"
+    for part in [color.red, color.green, color.blue] {
+        let (high, low) = ((part / 16).to_u64(), (part % 16).to_u64())
+        text = "$text${digits[high..high + 1]}${digits[low..low + 1]}"
+    }
+    text
+}
+
+/// spots writes some numbers.
+priv fn spots(values: [f64]) -> str {
+    let texts: Vec<str> = [four(value) for value in values]
+    std.text.join(texts, " ")
+}
+
+/// box_text writes a rectangle.
+priv fn box_text(box: dolly_ui.sound_browser.Rect) -> str { spots([box.left, box.top, box.right, box.bottom]) }
+
+/// corner_lines writes the four round corners of a rectangle.
+priv fn corner_lines(mut lines: Vec<str>, head: str, box: dolly_ui.sound_browser.Rect, radius: i64, fill: dolly_ui.Color, surface: dolly_ui.Color) {
+    let (right, bottom) = (box.right - radius.to_f64(), box.bottom - radius.to_f64())
+    let tail = hex(fill)
+    for (name, x, y) in [("nw", box.left, box.top), ("ne", right, box.top), ("sw", box.left, bottom), ("se", right, bottom)] {
+        lines.push("$head${spots([x, y])} corner $radius $tail $name ${hex(surface)}")
+    }
+}
+
+/// pill_lines draws a status like the Python app.
+priv fn pill_lines(mut lines: Vec<str>, scale: f64, name: str, surface: dolly_ui.Color, status: StatusPill) {
+    // Write its size.
+    let letters: i64 = 0
+    for _ in status.text.chars() { letters += 1 }
+    let size = pill_layout(scale, 7 * letters)
+    let fill = pill_plate(surface)
+    let text = status.text.clone()
+    lines.push("$name $text ${size.width} ${size.height} $text ${hex(status.ink())}")
+
+    // Two rectangles and four corners make the plate.
+    lines.push("${box_text(rect(size.radius, 0, size.width - size.radius, size.height))} ${hex(fill)}")
+    lines.push("${box_text(rect(0, size.radius, size.width, size.height - size.radius))} ${hex(fill)}")
+    corner_lines(mut lines, "", rect(0, 0, size.width, size.height), size.radius, fill, surface)
+
+    // Write the dot and the text.
+    lines.push("${spots([size.dot_x.to_f64(), size.middle.to_f64()])} dot ${size.dot_size} ${hex(status.dot())}")
+    lines.push(spots([size.text_x.to_f64(), size.middle.to_f64()]))
+}
+
+/// all_pills draws each status on each surface.
+priv fn all_pills(scale: f64) -> Vec<str> {
+    let lines: Vec<str> = []
+    let surfaces = [("bg", dolly_ui.DESKTOP.bg), ("panel", dolly_ui.DESKTOP.panel), ("field", dolly_ui.DESKTOP.field)]
+    for (name, surface) in surfaces {
+        for tone in [PillTone.Idle, .Wait, .Live, .Recording, .Error] {
+            for text in PILL_TEXTS { pill_lines(mut lines, scale, name, surface, pill(tone, text)) }
+        }
+    }
+    lines
+}
+
+/// meter_lines draws a meter like the Python app.
+priv fn meter_lines(mut lines: Vec<str>, row: MeterRow, value: f64) {
+    // Write the groove.
+    let (middle, radius, panel) = (row.middle.to_f64(), row.radius.to_f64(), dolly_ui.DESKTOP.panel)
+    let track = row.track
+    lines.push("${row.meter.title()} ${spots([row.title_x.to_f64(), middle])}")
+    lines.push(spots([track.left + radius, track.top, track.right - radius, track.bottom]))
+    corner_lines(mut lines, "", track, row.radius, dolly_ui.DESKTOP.track, panel)
+
+    // Write the zero, or the round end in the color of the bar.
+    let bar = row.bar(value)
+    if row.tick is .Some(tick) { lines.push("tick ${box_text(tick)}") } else {
+        for (name, y) in [("nw", track.top), ("sw", track.bottom - radius)] {
+            let face: str = if bar.is_some() { "corner ${row.radius} ${hex(dolly_ui.DESKTOP.accent)} $name ${hex(panel)}" } else { "-" }
+            lines.push("cap ${spots([track.left, y])} $face")
+        }
+    }
+
+    // Write the value.
+    lines.push(if bar is .Some(box) { "bar ${box_text(box)}" } else { "bar -" })
+    lines.push("${row.meter.value_text(value)} ${spots([row.value_x.to_f64(), middle])}")
+}
+
+/// all_meters draws the meters with several widths and faces.
+priv fn all_meters(scale: f64) -> Vec<str> {
+    // List the faces.
+    let lines: Vec<str> = ["height ${meters_height(scale)}"]
+    let faces: Vec<[f64; 10]> = [sample_face(number).levels for number in 0..9i64]
+    for value in EVEN_VALUES { faces.push([value; 10]) }
+
+    // Draw them.
+    for width in METER_WIDTHS {
+        let rows = meter_rows(scale, width)
+        lines.push("width $width ${rows.len()}")
+        for face in faces {
+            lines.push("values")
+            for at in 0..rows.len() { meter_lines(mut lines, rows[at], face[at]) }
+        }
+    }
+    lines
+}
+
+/// wave_samples returns some clips.
+priv fn wave_samples() -> Vec<Vec<f64>> {
+    // Some clips are silent.
+    let key = CaptureSettings {}.voice_key(.None)
+    let clips: Vec<Vec<f64>> = [[], [0.0, 0.0, 0.0, 0.0, 0.0], [0.001, 0.002], [0.002, 0.0021, 0.5]]
+    for number in 0..3u64 { clips.push(sample_clip(number, key).peaks.clone()) }
+
+    // Some have more parts than there are pixels.
+    for size in [37u64, 300, 900] {
+        let peaks: Vec<f64> = [(at * 13 % 29).to_f64() / 28.0 for at in 0..size]
+        clips.push(peaks)
+    }
+    clips.push([1.5, -2.0, 0.3])
+    clips
+}
+
+/// plate_lines draws a waveform like the Python app.
+priv fn plate_lines(mut lines: Vec<str>, wave: AudioWaveform, space: WaveformSpace) {
+    // Two rectangles and four corners make the plate.
+    let .Some(drawn) = wave.layout(space) else { return }
+    let (field, radius) = (hex(dolly_ui.DESKTOP.field), drawn.radius)
+    lines.push("rect ${box_text(rect(radius, 0, space.width - radius, space.height))} $field")
+    lines.push("rect ${box_text(rect(0, radius, space.width, space.height - radius))} $field")
+    corner_lines(mut lines, "image ", rect(0, 0, space.width, space.height), radius, dolly_ui.DESKTOP.field, dolly_ui.DESKTOP.panel)
+
+    // Write the sound.
+    lines.push("rect ${box_text(drawn.line)} ${hex(dolly_ui.DESKTOP.track)}")
+    if drawn.note_at is .Some(place) { lines.push("text ${spots([place.x, place.y])} ${wave.note}") }
+    for bar in drawn.bars { lines.push("rect ${box_text(bar)} ${hex(dolly_ui.DESKTOP.accent)}") }
+}
+
+/// all_waves draws the clips with several sizes and places of the preview.
+priv fn all_waves(scale: f64) -> Vec<str> {
+    let lines: Vec<str> = []
+    for (width, height) in WAVE_SIZES {
+        for peaks in wave_samples() {
+            // Draw the clip.
+            let wave = AudioWaveform {}
+            wave.set_peaks(peaks)
+            let space = WaveformSpace { scale, width, height }
+            lines.push("wave $width $height ${peaks.len()} ${dolly_ui.px(scale, WAVEFORM_HEIGHT)}")
+            plate_lines(mut lines, wave, space)
+
+            // Move the line.
+            lines.push(if wave.cursor_rect(space).is_none() { "cursor -" } else { "cursor ?" })
+            for part in CURSORS {
+                wave.set_cursor(.Some(part))
+                lines.push(if wave.cursor_rect(space) is .Some(box) { "cursor ${box_text(box)}" } else { "cursor -" })
+            }
+        }
+    }
+    lines
+}
+
+/// compare_canvases compares what a kind of canvas shows with the Python app at each scale.
+priv fn compare_canvases(kind: str, draw_all: fn(f64) -> Vec<str>) {
+    // Each kind has a row for each scale.
+    let seen: u64 = 0
+    for (name, scale, digest) in CANVAS_DIGESTS {
+        if name != kind { continue }
+        assert (scale, log_digest(draw_all(scale))) == (scale, digest)
+        seen += 1
+    }
+    assert seen == 9
+}
+
+test "the status looks like in the Python app" { compare_canvases("pills", all_pills) }
+
+test "the meters look like in the Python app" { compare_canvases("meters", all_meters) }
+
+test "the waveform looks like in the Python app" { compare_canvases("waves", all_waves) }

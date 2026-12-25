@@ -1,0 +1,108 @@
+namespace dolly_bridge
+
+/// VPK_TREE_BYTES is the largest list of files that Dolly reads from an archive.
+pub const VPK_TREE_BYTES: u64 = 67108864
+
+/// VpkEntry locates one file in an archive.
+@derive(Eq)
+pub struct VpkEntry {
+    /// name is the file's path in the archive.
+    pub name: str,
+    /// crc is the CRC-32 of its content.
+    pub crc: u32,
+    /// preload is the start of its content, which the index holds.
+    pub preload: Vec<u8>,
+    /// archive is the number of the archive part with the rest, or nothing when the index file holds it.
+    pub archive: Option<u32>,
+    /// start is where the rest starts in that file.
+    pub start: u64,
+    /// length is the size of the rest.
+    pub length: u64,
+}
+
+/// vpk_part_name returns the file name of an archive part next to the index `pak01_dir.vpk`.
+pub fn vpk_part_name(archive: u32) -> str {
+    let digits = "${archive}"
+    "pak01_${if digits.len() < 3 { "0".repeat(3 - digits.len()) } else { "" }}${digits}.vpk"
+}
+
+/// next_vpk_text returns where the text at `at` ends and moves past its zero byte.
+priv fn next_vpk_text(tree: [u8], mut at: u64) -> u64 fails { BridgeError } {
+    let end = text_end(tree, at, tree.len() - at)
+    if end == tree.len() { fail refused("Unterminated VPK tree string.") }
+    at = end + 1
+    end
+}
+
+/// vpk_text decodes a part of the list.
+priv fn vpk_text(tree: [u8], start: u64, end: u64) -> str fails { BridgeError } {
+    try { std.text.from_utf8_slice(tree[start..end])? } catch { std.Malformed { .. } => { fail refused("Invalid VPK entry.") } }
+}
+
+/// parse_vpk_files returns the files with one extension in the list at the start of an archive's index.
+/// `index` needs to hold only the header and the list. The whole list must be valid.
+pub fn parse_vpk_files(index: [u8], extension: str) -> Vec<VpkEntry> fails { BridgeError } {
+    // Check that this version knows the format.
+    if index.len() < 12 { fail refused("Truncated VPK header.") }
+    let version = word_at(index, 4)
+    let size = word_at(index, 8).to_u64()
+    let is_known = word_at(index, 0) == 0x55aa_1234 && (version == 1 || version == 2)
+    if !is_known || size == 0 || size > VPK_TREE_BYTES { fail refused("Unsupported or invalid VPK header.") }
+    let header: u64 = if version == 2 { 28 } else { 12 }
+    if index.len() < header + size { fail refused("Truncated VPK directory tree.") }
+
+    // The list groups the files by extension.
+    let tree = index[header..header + size]
+    let entries: Vec<VpkEntry> = []
+    let at: u64 = 0
+    loop {
+        let start = at
+        let end = next_vpk_text(tree, mut at)?
+        if end == start { break }
+        let is_wanted = vpk_text(tree, start, end)? == extension
+        read_vpk_folders(tree, mut at, header + size, if is_wanted { .Some(extension.clone()) } else { .None }, mut entries)?
+    }
+    if at != tree.len() { fail refused("VPK tree length mismatch.") }
+    entries
+}
+
+/// read_vpk_folders reads the folders of one extension and adds their files when the extension is given.
+/// `content` is where the content starts that the index file holds.
+priv fn read_vpk_folders(tree: [u8], mut at: u64, content: u64, extension: Option<str>, mut entries: Vec<VpkEntry>) fails { BridgeError } {
+    loop {
+        // A folder named with a space is the top one.
+        let start = at
+        let end = next_vpk_text(tree, mut at)?
+        if end == start { return }
+        let folder = if extension.is_some() { vpk_text(tree, start, end)? } else { "" }
+        let prefix = if folder == " " { "" } else { "${folder}/" }
+
+        // Read its files.
+        loop {
+            let name_start = at
+            let name_end = next_vpk_text(tree, mut at)?
+            if name_end == name_start { break }
+            let entry = read_vpk_entry(tree, mut at, content)?
+            if extension is .Some(suffix) { entries.push(VpkEntry { name: "${prefix}${vpk_text(tree, name_start, name_end)?}.${suffix}", ..entry }) }
+        }
+    }
+}
+
+/// read_vpk_entry reads what follows a file's name.
+priv fn read_vpk_entry(tree: [u8], mut at: u64, content: u64) -> VpkEntry fails { BridgeError } {
+    // Check the entry's end and its preloaded bytes.
+    if at + 18 > tree.len() { fail refused("Truncated VPK entry.") }
+    let from = at
+    let preload = half_at(tree, from + 4).to_u64()
+    if half_at(tree, from + 16) != 0xffff || from + 18 + preload > tree.len() { fail refused("Invalid VPK entry.") }
+    at = from + 18 + preload
+
+    // One number stands for the index file.
+    let archive = half_at(tree, from + 6)
+    let offset = word_at(tree, from + 8).to_u64()
+    let is_inside = archive == 0x7fff
+    VpkEntry {
+        name: "", crc: word_at(tree, from), preload: tree[from + 18..at].to_vec(), archive: if is_inside { .None } else { .Some(archive) },
+        start: if is_inside { offset + content } else { offset }, length: word_at(tree, from + 12).to_u64(),
+    }
+}

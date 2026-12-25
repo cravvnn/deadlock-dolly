@@ -1,0 +1,88 @@
+namespace dolly_anim.audio
+
+/// SNAP_DISTANCE is the usual time in seconds from which a beat or marker attracts a time.
+pub const SNAP_DISTANCE: f64 = 0.12
+
+/// with_marker adds a marker, or moves one that is almost there and gives it the label if there is one.
+/// A new marker without a label is called M1, M2 and so on.
+pub fn AudioTrack.with_marker(track: AudioTrack, time: f64, label: str) -> AudioTrack fails { AudioError } {
+    // Move a marker that is almost there.
+    let out = track.checked()?
+    let (at_time, text) = (fitted(time, MARKER_TIME, 4, "Marker time")?, checked_label(label))
+    for at in 0..out.markers.len() {
+        if (out.markers[at].time - at_time).abs() >= SAME_MARKER { continue }
+        out.markers[at].time = at_time
+        if !text.is_empty() { out.markers[at].label = text }
+        return out.checked()?
+    }
+
+    // Add a new one.
+    if out.markers.len() >= MAX_MARKERS { fail invalid("A track holds at most $MAX_MARKERS markers") }
+    let number: u64 = 1
+    while text.is_empty() {
+        let name = "M$number"
+        if !out.markers.any({ marker => marker.label == name }) { text = name }
+        number += 1
+    }
+    out.markers.push(Marker { time: at_time, label: text })
+    out.checked()?
+}
+
+/// without_marker removes the marker at a position. A position without a marker changes nothing.
+pub fn AudioTrack.without_marker(track: AudioTrack, position: u64) -> AudioTrack fails { AudioError } {
+    let out = track.checked()?
+    let _ = out.markers.try_remove(position)
+    out.checked()?
+}
+
+/// marker_near returns the position of the marker at almost a time, the nearest one if there are two.
+pub fn AudioTrack.marker_near(track: AudioTrack, time: f64) -> Option<u64> {
+    let (found, nearest): (Option<u64>, f64) = (.None, SAME_MARKER)
+    for at in 0..track.markers.len() {
+        let distance = (track.markers[at].time - time).abs()
+        if distance >= nearest { continue }
+        found = .Some(at)
+        nearest = distance
+    }
+    found
+}
+
+/// with_marker_label renames the marker at a position. An empty label changes nothing.
+pub fn AudioTrack.with_marker_label(track: AudioTrack, position: u64, label: str) -> AudioTrack fails { AudioError } {
+    // An empty label keeps the old one.
+    let out = track.checked()?
+    if position >= out.markers.len() { fail invalid("No marker at that index") }
+    let text = checked_label(label)
+    if !text.is_empty() { out.markers[position].label = text }
+    out.checked()?
+}
+
+/// with_marker_time moves the marker at a position. It replaces another marker that is almost at the new time.
+pub fn AudioTrack.with_marker_time(track: AudioTrack, position: u64, time: f64) -> AudioTrack fails { AudioError } {
+    let out = track.checked()?
+    let .Some(marker) = out.markers.try_remove(position) else { fail invalid("No marker at that index") }
+    out.markers.push(Marker { time: fitted(time, MARKER_TIME, 4, "Marker time")?, label: marker.label })
+    out.checked()?
+}
+
+/// only_markers returns a track that keeps nothing but the markers.
+pub fn AudioTrack.only_markers(track: AudioTrack) -> AudioTrack fails { AudioError } { (AudioTrack { markers: track.markers.clone() }).checked()? }
+
+/// beat_times returns the times of the timeline at which the beats of a checked track fall.
+pub fn AudioTrack.beat_times(track: AudioTrack) -> Vec<f64> { [dolly_anim.rounded(beat + track.offset, 4) for beat in track.beats] }
+
+/// snapped returns the beat or marker nearest to a time, or the time itself when none is within a distance or the track does not snap.
+pub fn AudioTrack.snapped(track: AudioTrack, time: f64, distance: f64) -> f64 {
+    // Collect the times that attract.
+    if !track.snaps_to_beats { return time }
+    let times = track.beat_times()
+    for marker in track.markers { times.push(marker.time) }
+
+    // Find the nearest one.
+    let best: Option<f64> = .None
+    for candidate in times {
+        if best is .Some(known) && (known - time).abs() <= (candidate - time).abs() { continue }
+        best = .Some(candidate)
+    }
+    if best is .Some(found) && (found - time).abs() <= distance { found } else { time }
+}

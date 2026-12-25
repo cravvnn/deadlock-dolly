@@ -1,0 +1,151 @@
+namespace dolly_replay.microdemo
+
+/// number_of returns the change that sets a number.
+priv fn number_of(place: u64, value: u64) -> dolly_replay.entity.Change {
+    dolly_replay.entity.Change { path: dolly_replay.s2.Path.of([place]), value: dolly_replay.s2.Value.of_uvarint(value) }
+}
+
+/// pause_of returns the change that starts or ends a pause.
+priv fn pause_of(is_paused: bool) -> dolly_replay.entity.Change {
+    let value = dolly_replay.s2.Value { size: 1, word: if is_paused { 1 } else { 0 } }
+    dolly_replay.entity.Change { path: dolly_replay.s2.Path.of([8]), value }
+}
+
+/// time_of returns the change that sets a match time to that of a tick.
+priv fn time_of(place: u64, tick: u32) -> dolly_replay.entity.Change {
+    let value = dolly_replay.s2.Value { size: 32, word: time_at(tick).to_bits().to_u64() }
+    dolly_replay.entity.Change { path: dolly_replay.s2.Path.of([place]), value }
+}
+
+/// body_at returns the changes that move an entity and give it the pose of a tick.
+priv fn body_at(tick: u32) -> Vec<dolly_replay.entity.Change> {
+    let changes: Vec<dolly_replay.entity.Change> = [number_of(CELL, (tick / 8).to_u64()), number_of(POSE, 5)]
+    let stored = (tick + LEAD).to_u64()
+    for at in 0u64..5 {
+        let value = dolly_replay.s2.Value.of_byte(if at < 4 { stored >> (at * 8) } else { 9 })
+        changes.push(dolly_replay.entity.Change { path: dolly_replay.s2.Path.of([POSE, at]), value })
+    }
+    changes
+}
+
+/// created returns the entry that creates an entity at a tick.
+priv fn created(index: u32, class: u32, serial: u32, tick: u32) -> dolly_replay.entity.Op {
+    let changes: Vec<dolly_replay.entity.Change> = [number_of(HEALTH, 50), time_of(START_TIME, tick)]
+    if class == PLAYER || class == TROOPER { for change in body_at(tick) { changes.push(change.clone()) } }
+    dolly_replay.entity.Op { index, action: .Create { class, serial, extra: 0, changes } }
+}
+
+/// rules_op returns the entry that changes the rules of the match.
+priv fn rules_op(move changes: Vec<dolly_replay.entity.Change>) -> dolly_replay.entity.Op {
+    dolly_replay.entity.Op { index: 1, action: .Update { class: RULES, changes } }
+}
+
+/// ops_at returns the entity entries of a tick. The match starts at tick 60 and pauses from tick 200 to 240.
+priv fn ops_at(tick: u32) -> Vec<dolly_replay.entity.Op> {
+    // The rules are the first entity.
+    let ops: Vec<dolly_replay.entity.Op> = []
+    match tick {
+        10 => return [created(1, RULES, 1, 10), created(5, PLAYER, 1, 10), created(6, TRIGGER, 2, 10), created(9, TROOPER, 4, 10)],
+        60 => ops.push(rules_op([number_of(5, 7), time_of(6, 60)])),
+        200 => ops.push(rules_op([pause_of(true), number_of(9, (tick + LEAD).to_u64() * 2)])),
+        240 => ops.push(rules_op([number_of(7, 80), pause_of(false)])),
+        _ => {},
+    }
+
+    // The player changes at every tick.
+    let changes: Vec<dolly_replay.entity.Change> = [number_of(HEALTH, tick.to_u64())]
+    if tick % 8 == 0 { for change in body_at(tick) { changes.push(change.clone()) } }
+    ops.push(dolly_replay.entity.Op { index: 5, action: .Update { class: PLAYER, changes } })
+
+    // The others come and go. Two different entities use index 7.
+    match tick {
+        50 => ops.push(created(7, PLAYER, 2, 50)),
+        70 => ops.push(dolly_replay.entity.Op { index: 7, action: .Delete }),
+        80 => ops.push(created(7, TROOPER, 3, 80)),
+        120 => ops.push(dolly_replay.entity.Op { index: 6, action: .Leave }),
+        160 => ops.push(dolly_replay.entity.Op { index: 9, action: .Leave }),
+        190 => ops.push(created(9, TROOPER, 4, 190)),
+        300 => ops.push(dolly_replay.entity.Op { index: 9, action: .Delete }),
+        _ => {},
+    }
+    ops
+}
+
+/// entities_at returns the entity message of a tick.
+priv fn entities_at(model: dolly_replay.entity.Model, tick: u32) -> dolly_replay.demofile.Message {
+    // Tick 160 also has a list of dormant entities, and tick 190 takes the trooper off it.
+    let ops = ops_at(tick)
+    let encoded = dolly_replay.entity.encode(model, ops, .None)
+
+    // Encode the fields in order.
+    let out = std.bytes.Bytes.new()
+    for (number, value) in [(1u64, 2048u64), (2, ops.len()), (3, if tick == FIRST { 0 } else { 1 }), (6, (tick + LEAD - 1).to_u64())] {
+        dolly_replay.wire.push_varint_field(mut out, number, value)
+    }
+    dolly_replay.wire.push_bytes_field(mut out, 7, encoded.data)
+    dolly_replay.wire.push_varint_field(mut out, 12, (tick + LEAD).to_u64())
+    dolly_replay.wire.push_bytes_field(mut out, 13, encoded.serialized_entities())
+    if tick == 160 || tick == 190 { dolly_replay.wire.push_bytes_field(mut out, 19, encode_sleeps([Sleep { index: 9, is_asleep: tick == 160 }])) }
+    message_of(dolly_replay.index.PACKET_ENTITIES, std.bytes.Bytes.into_vec(move out))
+}
+
+/// messages_at returns what the server sends at a tick.
+priv fn messages_at(model: dolly_replay.entity.Model, tick: u32) -> Vec<dolly_replay.demofile.Message> {
+    // Some messages come before the entities.
+    let messages: Vec<dolly_replay.demofile.Message> = [message_of(dolly_replay.index.TICK, message_with([(1, (tick + LEAD).to_u64()), (8, 15625)]))]
+    match tick {
+        20 => messages.push(particle_of(1, 0x1234)),
+        30 => messages.push(load_group(60, 60, (30 + LEAD).to_u64(), "", [0xAA])),
+        90 => messages.push(table_change(1, 0, "1", modifier_at(90))),
+        100 => messages.push(sound_of(dolly_replay.sounds.START, 500)),
+        110 => messages.push(table_change(2, 1, "one", [1, 2, 3])),
+        130 => messages.push(message_of(dolly_replay.particles.KIND, dolly_replay.particles.release_message(1))),
+        140 => messages.push(load_group(61, 61, (140 + LEAD).to_u64(), "dl_extra", [0xCC])),
+        150 => messages.push(particle_of(2, 0x5678)),
+        180 => messages.push(sound_of(dolly_replay.sounds.STOP, 500)),
+        210 => messages.push(table_change(1, 1, "2", modifier_at(210))),
+        250 => messages.push(unload_group(60, (250 + LEAD).to_u64())),
+        _ => {},
+    }
+    messages.push(entities_at(model, tick))
+    messages
+}
+
+/// sample returns the replay. It has no packets from tick 340 to 345.
+priv fn sample() -> dolly_replay.index.ReplayBytes fails { dolly_replay.wire.WireError } {
+    // The records before the match come in the order of a real replay.
+    let writer = dolly_replay.demofile.RecordWriter.new()
+    let info = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut info, 11, CLASSES.len() + 1)
+    dolly_replay.wire.push_f32_field(mut info, 13, 0.015625)
+    let server_info = std.bytes.Bytes.into_vec(move info)
+
+    // Players have a baseline.
+    let baseline = dolly_replay.entity.Fields.new()
+    baseline.apply([number_of(HEALTH, 100)])
+    let first = dolly_replay.tables.TableItem { index: 0, key: .Some(b"1".to_vec()), value: .Some(baseline.pack()) }
+    let other = dolly_replay.tables.TableItem { index: 0, key: .Some(b"zero".to_vec()) }
+    let tables = [table_of(BASELINES, [first]), table_of(MODIFIERS, []), table_of("other", [other])]
+    for (kind, payload) in [
+        (dolly_replay.demofile.FILE_HEADER, file_header()),
+        (dolly_replay.demofile.SIGNON_PACKET, packet_of([message_of(dolly_replay.index.SERVER_INFO, server_info.clone())])),
+        (dolly_replay.demofile.SEND_TABLES, send_classes()), (dolly_replay.demofile.CLASS_INFO, class_info()),
+        (dolly_replay.demofile.SIGNON_PACKET, packet_of(tables)), (dolly_replay.demofile.SYNC_TICK, Vec.new<u8>()),
+    ] { let _ = writer.write(kind, dolly_replay.demofile.SIGNON_TICK, payload) }
+
+    // The match follows.
+    let schema = dolly_replay.s2.Schema {}
+    schema.read_server_info(server_info)?
+    schema.read_class_info(class_info())?
+    let classes = send_classes()
+    if dolly_replay.wire.last_field(classes, 1, .Bytes)? is .Some(field) { schema.read_send_tables(classes[field.body..field.end])? }
+    let model = dolly_replay.entity.Model.new(schema)
+    for tick in FIRST..LAST + 1 {
+        if tick < 340 || tick > 345 { let _ = writer.write(dolly_replay.demofile.PACKET, tick, packet_of(messages_at(model, tick))) }
+    }
+
+    // The recording ends.
+    let _ = writer.write(dolly_replay.demofile.STOP, LAST + 1, [])
+    let _ = writer.write(dolly_replay.demofile.FILE_INFO, LAST + 1, message_with([(2, 401), (3, 402)]))
+    dolly_replay.index.ReplayBytes { bytes: writer.take_bytes() }
+}

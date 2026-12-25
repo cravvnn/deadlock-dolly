@@ -1,0 +1,39 @@
+namespace dolly_anim.rig
+
+/// RigError is a refused pose, edit or row, worded for the person making it.
+@derive(Eq)
+pub struct RigError {
+    /// message says what is wrong.
+    pub message: str,
+}
+
+/// invalid creates a rig error with this message.
+priv fn invalid(message: str) -> RigError { RigError { message: message.clone() } }
+
+/// check_finite fails when a value is infinite or not a number.
+priv fn check_finite(value: f64, label: str) fails { RigError } {
+    if !value.is_finite() { fail invalid("$label must be a finite number") }
+}
+
+/// clamped returns a finite value moved into a range. It never returns negative zero.
+priv fn clamped(value: f64, range: dolly_anim.Range, label: str) -> f64 fails { RigError } {
+    check_finite(value, label)?
+    std.num.clamp(value, range.low, range.high) + 0.0
+}
+
+/// half_up rounds a value to a tenth or hundredth, given 10 or 100 steps, and rounds a half upward.
+priv fn half_up(value: f64, steps: f64) -> f64 { std.f64.floor(value * steps + 0.5) / steps }
+
+/// read_flag returns a member's truth value, or a fallback when it is missing or null.
+priv fn read_flag(value: std.json.Value, key: str, fallback: bool, label: str) -> bool fails { RigError } {
+    let .Some(member) = value.get_view(key) else { return fallback }
+    if member is .Null { return fallback }
+    let .Bool { value: flag } = member else { fail invalid("$label must be true or false") }
+    flag
+}
+
+/// present returns a member that is neither missing nor null.
+priv fn present(value: std.json.Value, key: str) -> Option<view std.json.Value> {
+    let .Some(member) = value.get_view(key) else { return .None }
+    if member is .Null { .None } else { .Some(member) }
+}

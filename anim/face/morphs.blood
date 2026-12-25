@@ -1,0 +1,45 @@
+namespace dolly_anim.face
+
+/// Morphs holds the values of the face details in MORPHS. Those that apply to both halves of the face come with a difference between the halves.
+@derive(Eq)
+pub struct Morphs {
+    /// values holds the values in the order of MORPHS.
+    priv values: [i32; 18] = [0; 18],
+}
+
+/// get returns the value of a detail, or zero when a captured face does not move it.
+pub fn Morphs.get(morphs: Morphs, detail: dolly_anim.rig.Detail) -> i32 {
+    for at in 0..MORPHS.len() {
+        if MORPHS[at] == detail { return morphs.values[at] }
+    }
+    0
+}
+
+/// Difference is a part of the face that looks different on the two halves.
+@derive(Eq)
+pub struct Difference {
+    /// label is the name of the part shown to the user.
+    pub label: str,
+    /// left is the percentage on the left half.
+    pub left: i32,
+    /// right is the percentage on the right half.
+    pub right: i32,
+}
+
+/// differences returns the parts that differ between the halves, for the user to see that a wink arrives as a wink.
+pub fn Morphs.differences(morphs: Morphs) -> Vec<Difference> {
+    // Compare the parts that hold one value and the difference to it.
+    let parts: [(str, dolly_anim.rig.Detail, dolly_anim.rig.Detail); 4] = [
+        ("Blink", .Blink, .BlinkDelta), ("Smile", .Smile, .SmileDelta), ("Brows", .Brows, .BrowsDelta), ("Squint", .Squint, .SquintDelta),
+    ]
+    let out: Vec<Difference> = []
+    for (label, detail, delta) in parts {
+        let (middle, half) = (morphs.get(detail), morphs.get(delta))
+        if half != 0 { out.push(Difference { label: label.clone(), left: std.num.clamp(middle + half, -100, 100), right: std.num.clamp(middle - half, -100, 100) }) }
+    }
+
+    // Compare the cheeks, which hold a value for each half.
+    let (left, right) = (morphs.get(.CheekL), morphs.get(.CheekR))
+    if left != right { out.push(Difference { label: "Cheek", left, right }) }
+    out
+}

@@ -1,0 +1,56 @@
+namespace dolly_media.blender
+
+/// HALF is the sine and the cosine of an eighth of a turn, which a quarter turn uses.
+priv const HALF: f64 = 0.7071067811865476
+
+/// sample_object returns an object with the number 3.
+priv fn sample_object() -> SceneObject { SceneObject { uid: 3, position: [1.0, 2.0, 3.0], angles: [0.0, 90.0, 0.0], scale: 2.0 } }
+
+/// motion_of reads a timeline written as JSON at ten frames in a second.
+priv fn motion_of(text: str) -> ObjectMotion fails { std.json.Bad } { ObjectMotion.from_timeline(std.json.Value.parse(text)?, sample_object(), 10.0) }
+
+/// is_turn says whether a key has a rotation, apart from rounding.
+priv fn is_turn(key: BoneKey, turn: [f64; 4]) -> bool {
+    let found = key.turn ?? [9.0, 9.0, 9.0, 9.0]
+    for i in 0..4 { if (found[i] - turn[i]).abs() > 0.000001 { return false } }
+    true
+}
+
+test "angles turn into a rotation" {
+    // One angle at a time shows the axis.
+    let cases: Vec<([f64; 3], [f64; 4])> = [
+        ([90.0, 0.0, 0.0], [HALF, 0.0, HALF, 0.0]), ([0.0, 90.0, 0.0], [HALF, 0.0, 0.0, HALF]), ([0.0, 0.0, 90.0], [HALF, HALF, 0.0, 0.0]),
+    ]
+    for (angles, turn) in cases { assert is_turn(BoneKey { frame: 0, turn: .Some(turn_of(angles)) }, turn) }
+    assert is_turn(BoneKey { frame: 0, turn: .Some(turn_of([90.0, 90.0, 90.0])) }, [HALF, 0.0, HALF, 0.0])
+}
+
+test "an object moves with its own keys" {
+    // Other objects do not count, and the last key in a frame does.
+    let motion = motion_of(r#"{"moves": [{"uid": 3, "time_s": 1, "position": [7,8,9], "angles": [1,2,3], "scale": [1,2,3]}, {"uid": 4, "time_s": 0},
+        {"uid": "3", "time_s": 0.25, "scale": 5}, {"uid": 3, "time_s": 0.35, "position": null}, {"uid": "3", "time_s": 0.21, "position": [0,0,0]}, 7]}"#)?
+    assert motion.roots == [
+        RootKey { frame: 2, position: [0.0, 0.0, 0.0], angles: [0.0, 90.0, 0.0], scale: [2.0, 2.0, 2.0] },
+        RootKey { frame: 4, position: [1.0, 2.0, 3.0], angles: [0.0, 90.0, 0.0], scale: [2.0, 2.0, 2.0] },
+        RootKey { frame: 10, position: [7.0, 8.0, 9.0], angles: [1.0, 2.0, 3.0], scale: [1.0, 2.0, 3.0] },
+    ]
+    assert motion.bones.len() == 0
+}
+
+test "a bone that a pose leaves out returns to rest" {
+    let motion = motion_of(r#"{"poses": [{"uid": 3, "time_s": 2, "pose": {}}, {"uid": 3, "time_s": 1, "pose": {"bones": {"head": [0,90,0], "bad": [1,2]}}},
+        {"uid": 3, "time_s": 0, "pose": {"bones": {"hand": {"quat": [0.5,0.5,-0.5,0.5], "pos": [1,2,3]}}}}, {"uid": 4, "time_s": 9, "pose": {}}]}"#)?
+    assert motion.bones.len() == 2
+    let head = motion.bones.lookup("head") ?? []
+    assert [key.frame for key in head] == [0, 10, 20] && is_turn(head[0], [1.0, 0.0, 0.0, 0.0]) && is_turn(head[1], [HALF, 0.0, 0.0, HALF])
+    let hand = motion.bones.lookup("hand") ?? []
+    assert hand[0] == BoneKey { frame: 0, turn: .Some([0.5, 0.5, -0.5, 0.5]), position: .Some([1.0, 2.0, 3.0]) } && hand.len() == 3
+}
+
+test "an object without pose keys keeps its own pose" {
+    let object = SceneObject { pose: std.json.Value.parse(r#"{"bones": {"head": {"angles": [90,0,0]}, "tail": {"pos": [1,2,3]}, "none": {}}}"#)?, ..sample_object() }
+    let motion = ObjectMotion.from_timeline(.Null, object, 10.0)
+    let head = motion.bones.lookup("head") ?? []
+    assert motion.bones.len() == 2 && head.len() == 1 && head[0].frame == 0 && is_turn(head[0], [HALF, 0.0, HALF, 0.0])
+    assert motion.bones.lookup("tail") == .Some([BoneKey { frame: 0, position: .Some([1.0, 2.0, 3.0]) }])
+}

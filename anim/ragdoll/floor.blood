@@ -1,0 +1,17 @@
+namespace dolly_anim.ragdoll
+
+/// Floor is level ground.
+@derive(Copy, Eq)
+pub struct Floor {
+    /// z is its height. A height that is not finite counts as zero.
+    pub z: f64 = 0.0,
+}
+
+impl Surface for Floor {
+    /// contact lifts the ball onto the floor.
+    fn contact(surface: Floor, center: dolly_anim.cinema.Vec3, radius: f64) -> Contact {
+        let lowest = finite_or(surface.z, 0.0) + radius
+        if center.z < lowest { return Contact { position: dolly_anim.cinema.Vec3 { x: center.x, y: center.y, z: lowest }, touches: true } }
+        Contact { position: center, touches: false }
+    }
+}

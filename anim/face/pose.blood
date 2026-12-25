@@ -1,0 +1,121 @@
+namespace dolly_anim.face
+
+/// STILL is how far the head may move from its place in centimeters before the character follows.
+priv const STILL: f64 = 0.4
+/// UNITS_PER_CM converts centimeters to units.
+priv const UNITS_PER_CM: f64 = 0.3937
+
+/// to_patch returns what a reading changes in a pose.
+pub fn FaceReading.to_patch(reading: FaceReading, settings: CaptureSettings) -> FacePatch {
+    // Move the head and the body.
+    let out = FacePatch {}
+    if settings.head {
+        out.head = head_of(reading, limited(settings.head_gain, TURN_GAIN))
+        if reading.has([.HeadX, .HeadY, .HeadZ]) { travel(mut out, reading, settings) }
+    }
+
+    // Move the eyes and the face.
+    let shapes = reading.above(limited(settings.deadzone, DEADZONE))
+    if settings.eyes { out.eyes = .Some(eyes_of(shapes, reading, limited(settings.eye_gain, TURN_GAIN))) }
+    if settings.morphs { out.morphs = .Some(morphs_of(shapes, limited(settings.gain, GAIN))) }
+    out
+}
+
+/// above returns the blend shapes with those below a value at zero and the others stretched over the whole range.
+priv fn FaceReading.above(reading: FaceReading, deadzone: f64) -> FaceReading {
+    let out = FaceReading {}
+    for at in 0..BLEND_SHAPES {
+        let value = clamped(reading.values[at] ?? 0.0, 0.0, 1.0)
+        out.values[at] = .Some(clamped((value - deadzone) / (1.0 - deadzone), 0.0, 1.0))
+    }
+    out
+}
+
+/// head_of returns the angle of the head, or none when the phone does not measure it.
+priv fn head_of(reading: FaceReading, gain: f64) -> Option<HeadPose> {
+    if !reading.has([.HeadYaw, .HeadPitch, .HeadRoll]) { return .None }
+    let out = HeadPose { yaw: control_value(.HeadYaw, reading.value(.HeadYaw) * gain), pitch: control_value(.HeadPitch, reading.value(.HeadPitch) * gain) }
+    if reading.get(.HeadRoll) is .Some(roll) { out.roll = .Some(control_value(.HeadRoll, roll * gain)) }
+    .Some(out)
+}
+
+/// travel adds the movement of the head through the room to a patch.
+priv fn travel(mut patch: FacePatch, reading: FaceReading, settings: CaptureSettings) {
+    // Read the movement.
+    let gain = limited(settings.travel_gain, GAIN)
+    let (x, y, z) = (moved(reading.value(.HeadX)), moved(reading.value(.HeadY)), moved(reading.value(.HeadZ)))
+    let is_shared = settings.travel == .Both
+
+    // Bend the spine forward and to the side.
+    if settings.travel == .Lean || is_shared {
+        let scale = if is_shared { 0.65 } else { 1.0 }
+        let bend = (z * 1.4 - y * 0.35) * gain * scale
+        let side = x * 1.3 * gain * scale
+        patch.lean = .Some(Lean { bend: dolly_anim.rounded(clamped(bend, -30.0, 42.0), 2), side: dolly_anim.rounded(clamped(side, -28.0, 28.0), 2) })
+    }
+
+    // Move the skeleton. Its X axis points forward and its Y axis to the left.
+    if settings.travel == .Root || is_shared {
+        let scale = UNITS_PER_CM * gain * (if is_shared { 0.6 } else { 1.0 })
+        let place: [f64; 3] = [clamped(z * scale, -48.0, 48.0), clamped(-x * scale, -48.0, 48.0), clamped(y * scale, -36.0, 36.0)]
+        patch.root = .Some(dolly_anim.cinema.Vec3 { x: dolly_anim.rounded(place[0], 3), y: dolly_anim.rounded(place[1], 3), z: dolly_anim.rounded(place[2], 3) })
+    }
+}
+
+/// moved returns a movement without the part that counts as still.
+priv fn moved(distance: f64) -> f64 { if !distance.is_finite() || distance.abs() < STILL { 0.0 } else { distance - std.f64.copysign(STILL, distance) } }
+
+/// eyes_of returns the direction of the eyes. It prefers the angles of the eyeballs, which only some phones measure, to the blend shapes.
+priv fn eyes_of(shapes: FaceReading, reading: FaceReading, gain: f64) -> Eyes {
+    // Read the direction from the blend shapes.
+    let (right, left) = (mean(shapes, .EyeLookInLeft, .EyeLookOutRight), mean(shapes, .EyeLookOutLeft, .EyeLookInRight))
+    let (up, down) = (mean(shapes, .EyeLookUpLeft, .EyeLookUpRight), mean(shapes, .EyeLookDownLeft, .EyeLookDownRight))
+    let yaw = (right - left) * 40.0 * gain
+    let pitch = (up - down) * 30.0 * gain
+
+    // Prefer the angles.
+    if reading.has([.LeftEyeYaw, .RightEyeYaw]) { yaw = mean(reading, .LeftEyeYaw, .RightEyeYaw) * gain }
+    if reading.has([.LeftEyePitch, .RightEyePitch]) { pitch = mean(reading, .LeftEyePitch, .RightEyePitch) * gain }
+    Eyes { yaw: detail_value(.EyeYaw, yaw), pitch: detail_value(.EyePitch, pitch) }
+}
+
+/// morphs_of returns the values of the face details.
+priv fn morphs_of(b: FaceReading, gain: f64) -> Morphs {
+    // Measure each half where the character can differ.
+    let smile = Sides { left: b.value(.MouthSmileLeft) - b.value(.MouthFrownLeft), right: b.value(.MouthSmileRight) - b.value(.MouthFrownRight) }
+    let squint = Sides { left: b.value(.EyeSquintLeft) - b.value(.EyeWideLeft), right: b.value(.EyeSquintRight) - b.value(.EyeWideRight) }
+    let blink = Sides { left: b.value(.EyeBlinkLeft), right: b.value(.EyeBlinkRight) }
+    let inner = b.value(.BrowInnerUp)
+    let brows = Sides {
+        left: std.num.max(inner, b.value(.BrowOuterUpLeft)) - b.value(.BrowDownLeft),
+        right: std.num.max(inner, b.value(.BrowOuterUpRight)) - b.value(.BrowDownRight),
+    }
+
+    // Measure what both halves share.
+    let jaw = b.value(.JawOpen) * (1.0 - 0.35 * b.value(.MouthClose))
+    let sneer = std.num.max(b.value(.NoseSneerLeft), b.value(.NoseSneerRight))
+    let pucker = std.num.max(b.value(.MouthPucker), b.value(.MouthFunnel) * 0.85) - mean(b, .MouthStretchLeft, .MouthStretchRight)
+    let tilt = inner - mean(b, .BrowOuterUpLeft, .BrowOuterUpRight)
+    let jaw_side = b.value(.JawRight) - b.value(.JawLeft)
+    let upper_lip = mean(b, .MouthUpperUpLeft, .MouthUpperUpRight) - mean(b, .MouthPressLeft, .MouthPressRight)
+    let lower_lip = mean(b, .MouthLowerDownLeft, .MouthLowerDownRight) - b.value(.MouthShrugLower)
+
+    // Turn them into percentages in the order of MORPHS.
+    let parts: [f64; 18] = [
+        blink.middle(), smile.middle(), brows.middle(), jaw, squint.middle(), sneer, pucker, tilt, jaw_side, b.value(.TongueOut),
+        blink.half_difference(), smile.half_difference(), brows.half_difference(), squint.half_difference(),
+        b.value(.CheekSquintLeft), b.value(.CheekSquintRight), upper_lip, lower_lip,
+    ]
+    let out = Morphs {}
+    for at in 0..MORPHS.len() { out.values[at] = detail_value(MORPHS[at], parts[at] * 100.0 * gain) }
+    out
+}
+
+/// mean returns the average of two channels.
+priv fn mean(reading: FaceReading, left: Channel, right: Channel) -> f64 { 0.5 * (reading.value(left) + reading.value(right)) }
+
+/// middle returns the average of both halves.
+priv fn Sides.middle(sides: Sides) -> f64 { 0.5 * (sides.left + sides.right) }
+
+/// half_difference returns how far each half is from the average.
+priv fn Sides.half_difference(sides: Sides) -> f64 { 0.5 * (sides.left - sides.right) }

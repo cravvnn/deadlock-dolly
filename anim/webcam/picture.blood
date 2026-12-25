@@ -1,0 +1,54 @@
+namespace dolly_anim.webcam
+
+/// PREVIEW_WIDTH is the width of the preview in pixels.
+pub const PREVIEW_WIDTH: u64 = 160
+/// PREVIEW_HEIGHT is the height of the preview in pixels.
+pub const PREVIEW_HEIGHT: u64 = 120
+
+/// PictureError is a picture that cannot be used.
+@derive(Eq)
+pub struct PictureError {
+    /// message says what is wrong.
+    pub message: str,
+}
+
+/// Picture is a frame of the camera with three bytes for the red, green and blue of each pixel, row by row from the top left.
+@derive(Eq)
+pub struct Picture {
+    /// width is the number of pixels in a row.
+    pub width: u64,
+    /// height is the number of rows.
+    pub height: u64,
+    /// pixels holds the bytes.
+    pub pixels: Vec<u8>,
+}
+
+/// check fails unless the number of bytes fits the size.
+priv fn check(picture: Picture) fails { PictureError } {
+    // Divide instead of multiplying, so that no size overflows.
+    let count = picture.pixels.len() / 3
+    let is_whole = picture.pixels.len() % 3 == 0 && picture.width > 0 && picture.height > 0
+    if !is_whole || count % picture.width != 0 || count / picture.width != picture.height { fail PictureError { message: "Invalid RGB preview buffer dimensions" } }
+}
+
+/// to_ppm returns the picture as a binary PPM file.
+pub fn Picture.to_ppm(picture: Picture) -> Vec<u8> fails { PictureError } {
+    // Write the header, then the pixels as they are.
+    check(picture)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("P6\n${picture.width} ${picture.height}\n255\n")
+    out.push_bytes(picture.pixels)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// mirrored returns the picture with left and right exchanged, so that a person sees it like a mirror.
+pub fn Picture.mirrored(picture: Picture) -> Picture fails { PictureError } {
+    check(picture)?
+    let out = picture.clone()
+    for at in 0..picture.width * picture.height {
+        let (row, column) = (at / picture.width, at % picture.width)
+        let from = 3 * (row * picture.width + picture.width - 1 - column)
+        for color in 0..3 { out.pixels[3 * at + color] = picture.pixels[from + color] }
+    }
+    out
+}

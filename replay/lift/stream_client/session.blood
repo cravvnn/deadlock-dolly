@@ -1,0 +1,201 @@
+namespace dolly_replay.lift.stream_client
+
+/// StreamClientState tracks the lifecycle state of a replay stream client session.
+@derive(Copy, Eq)
+pub enum StreamClientState {
+    /// Idle means the client has not started yet.
+    Idle,
+    /// Ready means the handshake succeeded and the control pipe is connected.
+    Ready,
+    /// Open means a replay has been opened on the server.
+    Open,
+    /// Closed means the session closed cleanly or after a startup error.
+    Closed,
+}
+
+/// StreamClientHost abstracts process launch, control pipe I/O and ring reads.
+pub trait StreamClientHost {
+    /// stream_client_launch starts the replay server with args.
+    fn stream_client_launch(mut host: Self, args: [str]) fails { StreamClientError }
+    /// stream_client_read_ready reads the initial ready handshake JSON line.
+    fn stream_client_read_ready(mut host: Self) -> str fails { StreamClientError }
+    /// stream_client_connect attaches the control pipe and ring endpoints from ReadyInfo.
+    fn stream_client_connect(mut host: Self, pipe: str, shm: str) fails { StreamClientError }
+    /// stream_client_send_line sends one JSON request line over the control pipe.
+    fn stream_client_send_line(mut host: Self, line: str) fails { StreamClientError }
+    /// stream_client_recv_line receives one JSON reply line from the control pipe.
+    fn stream_client_recv_line(mut host: Self) -> str fails { StreamClientError }
+    /// stream_client_close closes the pipe, ring and server process idempotently.
+    fn stream_client_close(mut host: Self)
+}
+
+/// StreamClient manages handshake, request framing, sequence numbers and teardown.
+@derive(Eq)
+pub struct StreamClient {
+    /// config holds the session launch configuration.
+    pub config: ClientConfig,
+    /// state tracks the current client lifecycle state.
+    pub state: StreamClientState = .Idle,
+    /// seq is the monotonic sequence counter for ordered requests.
+    pub seq: u64 = 0,
+    /// epoch is the optional epoch sent alongside ordered requests.
+    pub epoch: u64 = 0,
+    /// info holds the decoded ReadyInfo once started.
+    pub info: Option<ReadyInfo> = .None,
+}
+
+/// start launches the server, verifies the ready ABI handshake and connects endpoints.
+pub fn StreamClient.start<H: StreamClientHost>(mut client: StreamClient, mut host: H) -> ReadyInfo fails { StreamClientError } {
+    // Return cached ReadyInfo if already started.
+    if client.info is .Some(existing) { return existing.clone() }
+    let args = build_server_args(client.config)
+    let started = try {
+        host.stream_client_launch(args)?
+        let ready = decode_ready(host.stream_client_read_ready()?)?
+        host.stream_client_connect(ready.pipe, ready.shm)?
+        ready
+    } catch {
+        error => {
+            host.stream_client_close()
+            client.state = .Closed
+            client.info = .None
+            fail error
+        },
+    }
+    client.info = .Some(started.clone())
+    client.state = .Ready
+    started
+}
+
+/// request frames, sends and validates a single control request reply.
+pub fn StreamClient.request<H: StreamClientHost>(
+    mut client: StreamClient, mut host: H, op: str, ordered: bool, move fields: std.json.ObjectBuilder,
+) -> std.json.Value fails { StreamClientError } {
+    // Assign the next monotonic sequence number for ordered requests.
+    if client.state != .Ready && client.state != .Open { fail stream_err("The replay stream is not running") }
+    let seq_num: Option<u64> = if ordered {
+        client.seq += 1
+        .Some(client.seq)
+    } else { .None }
+    let line = encode_request(op, seq_num, client.epoch, move fields)
+    host.stream_client_send_line(line)?
+    decode_reply(op, host.stream_client_recv_line()?)?
+}
+
+/// open opens the configured replay on the running server.
+pub fn StreamClient.open<H: StreamClientHost>(
+    mut client: StreamClient, mut host: H, replay_sha256: str = "",
+) -> std.json.Value fails { StreamClientError } {
+    // Forward the explicit or handshake sha256 digest and mark the client open.
+    let fields = std.json.object()
+    let digest = if !replay_sha256.is_empty() { replay_sha256.clone() } else if client.info is .Some(info) { info.sha256.clone() } else { "" }
+    if !digest.is_empty() { fields.push("replay_sha256", .Str { value: digest }) }
+    let reply = client.request(mut host, "open", false, fields)?
+    client.state = .Open
+    if reply.get_view("info") is .Some(info) { info.to_owned() } else { .Null }
+}
+
+/// seek moves playback to replay_tick.
+pub fn StreamClient.seek<H: StreamClientHost>(
+    mut client: StreamClient, mut host: H, replay_tick: u32, snap: bool = true, full: bool = false,
+) -> std.json.Value fails { StreamClientError } {
+    // Send the seek tick and optional full-snapshot flag.
+    let fields = std.json.object()
+    fields.push("replay_tick", std.json.Value.from_u64(replay_tick.to_u64()))
+    fields.push("snap", .Bool { value: snap })
+    if full { fields.push("full", .Bool { value: true }) }
+    client.request(mut host, "seek", true, fields)?
+}
+
+/// play resumes playback at the requested rate.
+pub fn StreamClient.play<H: StreamClientHost>(
+    mut client: StreamClient, mut host: H, rate: f64 = 1.0,
+) -> std.json.Value fails { StreamClientError } {
+    let fields = std.json.object()
+    fields.push("rate", std.json.Value.from_f64(rate))
+    client.request(mut host, "play", true, fields)?
+}
+
+/// pause pauses replay playback.
+pub fn StreamClient.pause<H: StreamClientHost>(mut client: StreamClient, mut host: H) -> std.json.Value fails { StreamClientError } {
+    client.request(mut host, "pause", true, std.json.object())?
+}
+
+/// step advances playback by count ticks.
+pub fn StreamClient.step<H: StreamClientHost>(mut client: StreamClient, mut host: H, count: i64 = 1) -> std.json.Value fails { StreamClientError } {
+    let fields = std.json.object()
+    fields.push("count", std.json.Value.from_i64(count))
+    client.request(mut host, "step", true, fields)?
+}
+
+/// set_loop configures loop playback between in_tick and out_tick.
+pub fn StreamClient.set_loop<H: StreamClientHost>(
+    mut client: StreamClient, mut host: H, in_tick: u32, out_tick: u32, enabled: bool = true,
+) -> std.json.Value fails { StreamClientError } {
+    // Forward loop bounds and enable flag.
+    let fields = std.json.object()
+    fields.push("in_tick", std.json.Value.from_u64(in_tick.to_u64()))
+    fields.push("out_tick", std.json.Value.from_u64(out_tick.to_u64()))
+    fields.push("enabled", .Bool { value: enabled })
+    client.request(mut host, "set_loop", true, fields)?
+}
+
+/// set_filter updates the entity hide bitmask.
+pub fn StreamClient.set_filter<H: StreamClientHost>(
+    mut client: StreamClient, mut host: H, hide_mask: u32,
+) -> std.json.Value fails { StreamClientError } {
+    let fields = std.json.object()
+    fields.push("hide_mask", std.json.Value.from_u64(hide_mask.to_u64()))
+    client.request(mut host, "set_filter", true, fields)?
+}
+
+/// set_fx_filter validates and sends a particle system visibility filter.
+pub fn StreamClient.set_fx_filter<H: StreamClientHost>(
+    mut client: StreamClient, mut host: H, hide_all: bool, hidden: [u64], solo: u64 = 0,
+) -> std.json.Value fails { StreamClientError } {
+    // Validate particle ids before encoding the control request.
+    let checked = validate_fx_filter(hide_all, hidden, solo)?
+    let fields = std.json.object()
+    fields.push("hide_all", .Bool { value: checked.hide_all })
+    if !checked.hidden.is_empty() {
+        let items: Vec<std.json.Value> = [std.json.Value.from_u64(id) for id in checked.hidden]
+        fields.push("hidden", .List { items: items.items })
+    }
+    if checked.solo != 0 { fields.push("solo", std.json.Value.from_u64(checked.solo)) }
+    client.request(mut host, "set_fx_filter", true, fields)?
+}
+
+/// fx_list queries active particle systems optionally at replay_tick.
+pub fn StreamClient.fx_list<H: StreamClientHost>(
+    mut client: StreamClient, mut host: H, replay_tick: Option<u32> = .None,
+) -> std.json.Value fails { StreamClientError } {
+    let fields = std.json.object()
+    if replay_tick is .Some(tick) { fields.push("replay_tick", std.json.Value.from_u64(tick.to_u64())) }
+    let reply = client.request(mut host, "fx_list", false, fields)?
+    if reply.get_view("fx") is .Some(fx) { fx.to_owned() } else { std.json.object().finish() }
+}
+
+/// set_export toggles lockstep export mode on the server.
+pub fn StreamClient.set_export<H: StreamClientHost>(
+    mut client: StreamClient, mut host: H, enabled: bool,
+) -> std.json.Value fails { StreamClientError } {
+    let fields = std.json.object()
+    fields.push("enabled", .Bool { value: enabled })
+    client.request(mut host, "set_export", true, fields)?
+}
+
+/// status queries the server's current status object without consuming a sequence number.
+pub fn StreamClient.status<H: StreamClientHost>(mut client: StreamClient, mut host: H) -> std.json.Value fails { StreamClientError } {
+    let reply = client.request(mut host, "status", false, std.json.object())?
+    if reply.get_view("status") is .Some(st) { st.to_owned() } else { .Null }
+}
+
+/// close sends a close request when running and tears down host transport idempotently.
+pub fn StreamClient.close<H: StreamClientHost>(mut client: StreamClient, mut host: H) {
+    if client.state == .Ready || client.state == .Open {
+        let _ = try client.request(mut host, "close", false, std.json.object())
+    }
+    host.stream_client_close()
+    client.info = .None
+    client.state = .Closed
+}

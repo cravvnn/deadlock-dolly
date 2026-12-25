@@ -1,0 +1,337 @@
+namespace dolly_media.aov_export
+
+/// FakeConsole records the commands a session sends and answers its cvar reads.
+priv struct FakeConsole {
+    /// sent holds every command in the order the session requested it.
+    priv sent: Vec<str>,
+    /// failing lists the commands that fail until they are removed.
+    priv failing: Vec<str>,
+    /// cvars holds the readable cvar name and value pairs.
+    priv cvars: Vec<(str, str)>,
+    /// noted records the classes the session reported hidden.
+    priv noted: Vec<str>,
+}
+
+/// new_console builds a FakeConsole with the default cvar values.
+priv fn new_console() -> FakeConsole {
+    // empty logs for the commands sent, the failing commands and the noted classes
+    let sent: Vec<str> = []
+    let failing: Vec<str> = []
+    let noted: Vec<str> = []
+
+    // the readable cvars the session starts with
+    let cvars: Vec<(str, str)> = [
+        ("sv_cheats", "0"),
+        ("r_indirectlighting", "1"),
+        ("r_citadel_shadow_quality", "2"),
+        ("r_citadel_distancefield_shadows", "1"),
+        ("r_shadows", "1"),
+        ("r_citadel_ssao_quality", "3"),
+        ("r_citadel_distancefield_ao_quality", "1"),
+    ]
+
+    // hand back a console with nothing sent yet
+    FakeConsole { sent: sent, failing: failing, cvars: cvars, noted: noted }
+}
+
+impl PassConsole for FakeConsole {
+    /// request records the command and fails while the command is listed as failing.
+    fn request(mut console: FakeConsole, command: str) -> str fails { ConsoleError } {
+        console.sent.push(command.clone())
+
+        // a command that is still listed as failing aborts the request
+        for bad in console.failing {
+            if bad == command {
+                fail ConsoleError { detail: "dropped" }
+            }
+        }
+
+        ""
+    }
+
+    /// read_cvar returns the value of a readable cvar or None when it is unknown.
+    fn read_cvar(mut console: FakeConsole, name: str) -> Option<str> {
+        // scan the cvar table and keep the value of a matching name
+        let found: Option<str> = .None
+
+        for pair in console.cvars {
+            if pair.0 == name {
+                found = .Some(pair.1.clone())
+            }
+        }
+
+        found
+    }
+
+    /// scene_classes lists the classes that are present in the fake scene.
+    fn scene_classes(mut _console: FakeConsole) -> Vec<str> fails { ConsoleError } {
+        let classes: Vec<str> = ["BarnLight", "OmniLight", "EnvMap", "Skybox", "ShadowDecal", "Default"]
+
+        classes
+    }
+
+    /// note_hidden records the hidden classes on the console.
+    fn note_hidden(mut console: FakeConsole, classes: [str]) {
+        for name in classes {
+            console.noted.push(name.clone())
+        }
+    }
+}
+
+/// refusal returns why a step was refused.
+priv fn refusal(result: Result<(), PassSessionError>) -> Option<PassSessionError> { if result is .Err(e) { .Some(e.clone()) } else { .None } }
+
+test "no pass starts before the scale is pinned" {
+    let session = PassSession.new()
+    let console = new_console()
+
+    // without a pinned scale every begin fails and the console stays silent
+    let blocked = try session.begin_normals(mut console)
+    assert refusal(blocked) == .Some(PassSessionError.UnpinnedScale)
+    assert session.active_pass() == .None
+    assert !session.needs_restore()
+
+    let nothing: Vec<str> = []
+    assert console.sent == nothing
+}
+
+test "normals are drawn and restored" {
+    let session = PassSession.new()
+    session.pin_render_scale()
+    let console = new_console()
+
+    // starting normals turns cheats on and selects the normal debug view
+    let started = try session.begin_normals(mut console)
+    assert !started.is_err()
+    assert session.active_pass() == .Some(SessionPass.NormalWs)
+    assert session.is_render_scale_pinned()
+
+    // restoring turns the debug view off and drops cheats again
+    let restored = try session.restore(mut console)
+    assert !restored.is_err()
+    assert session.active_pass() == .None
+    assert !session.needs_restore()
+
+    let expected: Vec<str> = ["sv_cheats 1", "mat_debug NORMAL_WS", "mat_debug NONE", "sv_cheats 0"]
+    assert console.sent == expected
+}
+
+test "a pass restores the one before it" {
+    let session = PassSession.new()
+    session.pin_render_scale()
+    let console = new_console()
+
+    // emission hides its classes and turns indirect lighting off
+    let emission = try session.begin_emission(mut console)
+    assert !emission.is_err()
+
+    let hidden: Vec<str> = ["BarnLight", "OmniLight", "EnvMap", "Skybox"]
+    assert emission == .Ok(PassChanges { hidden_classes: hidden.clone(), cvars: ["r_indirectlighting"] })
+    assert console.noted == hidden
+
+    // unshadowed first restores emission and then turns shadows and ao off
+    let unseen = try session.begin_unshadowed(mut console, true)
+    assert !unseen.is_err()
+    assert session.active_pass() == .Some(SessionPass.Unshadowed)
+
+    // the final restore also releases the render scale
+    let finished = try session.restore(mut console, true)
+    assert !finished.is_err()
+    assert !session.is_render_scale_pinned()
+    assert !session.needs_restore()
+
+    let expected: Vec<str> = [
+        "sc_setclassflags BarnLight 8", "sc_setclassflags OmniLight 8", "sc_setclassflags EnvMap 8", "sc_setclassflags Skybox 8",
+        "sv_cheats 1", "r_indirectlighting 0", "sc_setclassflags BarnLight 0", "sc_setclassflags EnvMap 0", "sc_setclassflags OmniLight 0",
+        "sc_setclassflags Skybox 0", "r_indirectlighting 1", "sv_cheats 0", "sv_cheats 1", "r_citadel_shadow_quality 0",
+        "r_citadel_distancefield_shadows 0", "r_shadows 0", "r_citadel_ssao_quality 0", "r_citadel_distancefield_ao_quality 0",
+        "sc_setclassflags ShadowDecal 8", "sc_setclassflags ShadowDecal 0", "r_citadel_shadow_quality 2",
+        "r_citadel_distancefield_shadows 1", "r_shadows 1", "r_citadel_ssao_quality 3", "r_citadel_distancefield_ao_quality 1",
+        "sv_cheats 0",
+    ]
+    assert console.sent == expected
+}
+
+test "a failed debug view restore keeps cheats on and is retried" {
+    let session = PassSession.new()
+    session.pin_render_scale()
+    let console = new_console()
+    let started = try session.begin_normals(mut console)
+    assert !started.is_err()
+
+    // a failing mat_debug NONE leaves the debug view and cheats pending
+    console.failing.push("mat_debug NONE")
+    let blocked = try session.restore(mut console)
+    assert blocked.is_err()
+    assert session.active_pass() == .None
+    assert session.needs_restore()
+    let waiting: Vec<PendingRestore> = [PendingRestore.DebugView, PendingRestore.Cheats]
+    assert session.pending_restores() == waiting
+
+    // a second restore after the failure is cleared finishes the job
+    let clear: Vec<str> = []
+    console.failing = clear
+    let finished = try session.restore(mut console)
+    assert !finished.is_err()
+    assert !session.needs_restore()
+    let none: Vec<PendingRestore> = []
+    assert session.pending_restores() == none
+
+    let expected: Vec<str> = ["sv_cheats 1", "mat_debug NORMAL_WS", "mat_debug NONE", "mat_debug NONE", "sv_cheats 0"]
+    assert console.sent == expected
+}
+
+test "a new pass retries a failed restore first" {
+    let session = PassSession.new()
+    session.pin_render_scale()
+    let console = new_console()
+    let started = try session.begin_normals(mut console)
+    assert !started.is_err()
+
+    // break the restore so the session keeps the debug view and cheats pending
+    console.failing.push("mat_debug NONE")
+    let blocked = try session.restore(mut console)
+    assert blocked.is_err()
+
+    // beginning emission retries the restore before it hides anything
+    let clear: Vec<str> = []
+    console.failing = clear
+    let emission = try session.begin_emission(mut console)
+    assert !emission.is_err()
+    assert session.active_pass() == .Some(SessionPass.Emission)
+    let none: Vec<PendingRestore> = []
+    assert session.pending_restores() == none
+
+    let expected: Vec<str> = [
+        "sv_cheats 1", "mat_debug NORMAL_WS", "mat_debug NONE", "mat_debug NONE", "sv_cheats 0", "sc_setclassflags BarnLight 8",
+        "sc_setclassflags OmniLight 8", "sc_setclassflags EnvMap 8", "sc_setclassflags Skybox 8", "sv_cheats 1", "r_indirectlighting 0",
+    ]
+    assert console.sent == expected
+}
+
+test "a mid pass failure still restores the noted cvars" {
+    let session = PassSession.new()
+    session.pin_render_scale()
+    let console = new_console()
+
+    // r_shadows 0 fails halfway through the unshadowed pass
+    console.failing.push("r_shadows 0")
+    let broken = try session.begin_unshadowed(mut console, true)
+    assert broken.is_err()
+    assert session.needs_restore()
+
+    // the restore still hands back every cvar the pass had noted
+    let restored = try session.restore(mut console)
+    assert !restored.is_err()
+    assert !session.needs_restore()
+
+    let expected: Vec<str> = [
+        "sv_cheats 1", "r_citadel_shadow_quality 0", "r_citadel_distancefield_shadows 0", "r_shadows 0", "r_citadel_shadow_quality 2",
+        "r_citadel_distancefield_shadows 1", "r_shadows 1", "sv_cheats 0",
+    ]
+    assert console.sent == expected
+}
+
+test "unreadable cvars are left alone" {
+    let session = PassSession.new()
+    session.pin_render_scale()
+    let console = new_console()
+
+    // drop r_indirectlighting from the readable cvars
+    let kept: Vec<(str, str)> = []
+    for pair in console.cvars {
+        if pair.0 != "r_indirectlighting" {
+            kept.push(pair.clone())
+        }
+    }
+    console.cvars = kept
+
+    // the emission pass skips the unreadable cvar and so does its restore
+    let emission = try session.begin_emission(mut console)
+    assert !emission.is_err()
+    let restored = try session.restore(mut console)
+    assert !restored.is_err()
+
+    let expected: Vec<str> = [
+        "sc_setclassflags BarnLight 8", "sc_setclassflags OmniLight 8", "sc_setclassflags EnvMap 8", "sc_setclassflags Skybox 8",
+        "sv_cheats 1", "sc_setclassflags BarnLight 0", "sc_setclassflags EnvMap 0", "sc_setclassflags OmniLight 0",
+        "sc_setclassflags Skybox 0", "sv_cheats 0",
+    ]
+    assert console.sent == expected
+}
+
+test "cheats that were already on stay on" {
+    let session = PassSession.new()
+    session.pin_render_scale()
+    let console = new_console()
+
+    // pre-enable cheats on the console
+    let cvars: Vec<(str, str)> = []
+    for pair in console.cvars {
+        if pair.0 == "sv_cheats" {
+            cvars.push(("sv_cheats", "1"))
+        } else {
+            cvars.push(pair.clone())
+        }
+    }
+    console.cvars = cvars
+
+    // neither begin nor restore touch sv_cheats when cheats were already on
+    let started = try session.begin_normals(mut console)
+    assert !started.is_err()
+    let restored = try session.restore(mut console)
+    assert !restored.is_err()
+    assert !session.needs_restore()
+
+    let expected: Vec<str> = ["mat_debug NORMAL_WS", "mat_debug NONE"]
+    assert console.sent == expected
+}
+
+test "a class that cannot be shown stays pending while others are shown" {
+    let session = PassSession.new()
+    session.pin_render_scale()
+    let console = new_console()
+    let emission = try session.begin_emission(mut console)
+    assert !emission.is_err()
+
+    // the restore of EnvMap fails while the other classes come back
+    console.failing.push("sc_setclassflags EnvMap 0")
+    let blocked = try session.restore(mut console)
+    assert blocked.is_err()
+    assert refusal(blocked) == .Some(PassSessionError.Pending { problems: ["classes:EnvMap (dropped)"] })
+    let waiting: Vec<PendingRestore> = [PendingRestore.Classes, PendingRestore.Cheats]
+    assert session.pending_restores() == waiting
+
+    let expected: Vec<str> = [
+        "sc_setclassflags BarnLight 8", "sc_setclassflags OmniLight 8", "sc_setclassflags EnvMap 8", "sc_setclassflags Skybox 8",
+        "sv_cheats 1", "r_indirectlighting 0", "sc_setclassflags BarnLight 0", "sc_setclassflags EnvMap 0", "sc_setclassflags OmniLight 0",
+        "sc_setclassflags Skybox 0", "r_indirectlighting 1",
+    ]
+    assert console.sent == expected
+}
+
+test "a failed sv_cheats 0 is retried and then nothing needs restoring" {
+    let session = PassSession.new()
+    session.pin_render_scale()
+    let console = new_console()
+    let started = try session.begin_normals(mut console)
+    assert !started.is_err()
+
+    // a failing sv_cheats 0 leaves only cheats pending
+    console.failing.push("sv_cheats 0")
+    let blocked = try session.restore(mut console)
+    assert blocked.is_err()
+    let waiting: Vec<PendingRestore> = [PendingRestore.Cheats]
+    assert session.pending_restores() == waiting
+    assert session.needs_restore()
+
+    // once the command works again the retry finishes the restore
+    let clear: Vec<str> = []
+    console.failing = clear
+    let finished = try session.restore(mut console)
+    assert !finished.is_err()
+    assert !session.needs_restore()
+
+    let expected: Vec<str> = ["sv_cheats 1", "mat_debug NORMAL_WS", "mat_debug NONE", "sv_cheats 0", "sv_cheats 0"]
+    assert console.sent == expected
+}

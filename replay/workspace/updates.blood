@@ -1,0 +1,185 @@
+namespace dolly_replay.workspace
+
+/// RESUME_GUARD_SECONDS is how close to either end of a replay a stop is not worth resuming.
+pub const RESUME_GUARD_SECONDS: f64 = 5.0
+
+/// PointChange says what happens to one end of the loop.
+@derive(Copy, Eq)
+pub enum PointChange {
+    /// Keep leaves the end as it is.
+    Keep,
+    /// Clear removes the end.
+    Clear,
+    /// Set moves the end to a tick.
+    Set {
+        /// tick is the new tick. A tick outside the replay moves to the nearest one inside.
+        tick: i64,
+    },
+}
+
+/// of returns the change that sets a tick, or clears the end when there is none.
+pub fn PointChange.of(tick: Option<i64>) -> PointChange { if tick is .Some(present) { .Set { tick: present } } else { .Clear } }
+
+/// LoopChange says what happens to the loop.
+@derive(Copy, Eq)
+pub struct LoopChange {
+    /// start is the change to the first tick.
+    pub start: PointChange = .Keep,
+    /// end is the change to the last tick.
+    pub end: PointChange = .Keep,
+    /// enabled turns the loop on or off. Without it, a loop turns on when it becomes complete and off when it no longer is.
+    pub enabled: Option<bool> = .None,
+}
+
+/// with_loop changes the loop. An end that moves past the other one clears it, unless the caller sets both.
+/// Both ends stay inside a replay of known length.
+pub fn DemoWorkspace.with_loop(w: DemoWorkspace, change: LoopChange, total_ticks: Option<i64> = .None) -> DemoWorkspace fails { WorkspaceError } {
+    // Move the ends. The end that the caller moves wins.
+    let start = moved_point(w.loop_in, change.start, total_ticks)
+    let end = moved_point(w.loop_out, change.end, total_ticks)
+    if start is .Some(first) && end is .Some(last) && last <= first {
+        if change.start != .Keep && change.end != .Keep { fail refused("Loop Out must come after In.") }
+        if change.start != .Keep { end = .None } else { start = .None }
+    }
+    let is_complete = is_loop(start, end)
+    if start.is_some() && end.is_some() && !is_complete { fail refused("Loop region must be at least $MIN_LOOP_TICKS ticks.") }
+
+    // Turn the loop on or off.
+    if change.enabled == .Some(true) && !is_complete { fail refused(LOOP_INCOMPLETE) }
+    let becomes_complete = is_complete && !w.is_loop_complete()
+    let is_on = is_complete && (change.enabled ?? (w.loop_enabled || becomes_complete))
+    checked(DemoWorkspace { loop_in: start, loop_out: end, loop_enabled: is_on, ..w.clone() })?
+}
+
+/// with_marker adds a bookmark or replaces the one at the tick. Without a label, a new bookmark gets a number and an old one keeps its label.
+pub fn DemoWorkspace.with_marker(w: DemoWorkspace, tick: i64, label: str = "", color: i64 = 0) -> DemoWorkspace fails { WorkspaceError } {
+    // Look for a bookmark at the tick.
+    if !is_tick(tick) { fail refused("Bookmark tick must be a whole non-negative replay tick.") }
+    if !is_marker_color(color) { fail refused("Choose one of the eight bookmark colours.") }
+    let markers: Vec<Marker> = []
+    let old_label = ""
+    for marker in w.markers {
+        if marker.tick == tick { old_label = marker.label.clone() } else { markers.push(marker.clone()) }
+    }
+
+    // Choose a label and put the bookmark there.
+    let text = clean_label(label)
+    if text.is_empty() { text = if old_label.is_empty() { auto_label(markers) } else { old_label } }
+    markers.push(Marker { tick, label: text, color })
+    markers.sort_by({ (a: Marker, b: Marker) -> std.Ordering => a.tick.cmp(b.tick) })
+    checked(DemoWorkspace { markers, ..w.clone() })?
+}
+
+/// without_marker removes the bookmark at a tick, if there is one.
+pub fn DemoWorkspace.without_marker(w: DemoWorkspace, tick: i64) -> DemoWorkspace fails { WorkspaceError } {
+    let markers: Vec<Marker> = []
+    for marker in w.markers {
+        if marker.tick != tick { markers.push(marker.clone()) }
+    }
+    checked(DemoWorkspace { markers, ..w.clone() })?
+}
+
+/// resume_tick_for returns the tick to offer when the replay opens again, or none if it is near an end or the tick rate is unknown.
+pub fn resume_tick_for(tick: i64, total_ticks: Option<i64>, tick_rate: Option<f64>) -> Option<i64> {
+    // Both ends are too close to be worth an offer.
+    let rate = tick_rate ?? 0.0
+    if !is_tick(tick) || !(rate > 0.0) { return .None }
+    let seconds = tick.to_f64() / rate
+    if seconds < RESUME_GUARD_SECONDS { return .None }
+    if total_ticks is .Some(total) && seconds > total.to_f64() / rate - RESUME_GUARD_SECONDS { return .None }
+    .Some(tick)
+}
+
+/// with_last_tick remembers where the user stopped watching, or forgets it if that is not worth resuming.
+pub fn DemoWorkspace.with_last_tick(
+    w: DemoWorkspace, tick: i64, total_ticks: Option<i64>, tick_rate: Option<f64>,
+) -> DemoWorkspace fails { WorkspaceError } {
+    checked(DemoWorkspace { last_tick: resume_tick_for(tick, total_ticks, tick_rate), ..w.clone() })?
+}
+
+/// with_fx_filter remembers which effects are hidden.
+pub fn DemoWorkspace.with_fx_filter(w: DemoWorkspace, fx: FxFilter) -> DemoWorkspace fails { WorkspaceError } {
+    checked(DemoWorkspace { fx_filter: fx.clone(), ..w.clone() })?
+}
+
+/// with_recent_shot puts a shot in front of the others. It changes nothing for a path that is not an absolute path of a JSON file.
+pub fn DemoWorkspace.with_recent_shot(w: DemoWorkspace, path: str) -> DemoWorkspace fails { WorkspaceError } {
+    // The new shot replaces an older entry for the same file.
+    let clean = trim_space(path)
+    if !is_shot_path(clean) { return w.clone() }
+    let shots: Vec<str> = [clean.clone()]
+    for shot in w.recent_shots {
+        if shots.len() < MAX_RECENT_SHOTS && path_identity(shot) != path_identity(clean) { shots.push(shot.clone()) }
+    }
+    checked(DemoWorkspace { recent_shots: shots, ..w.clone() })?
+}
+
+/// without_missing_shots forgets the shots that a function does not find.
+pub fn DemoWorkspace.without_missing_shots(w: DemoWorkspace, is_file: str -> bool) -> DemoWorkspace {
+    let shots: Vec<str> = []
+    for shot in w.recent_shots {
+        if is_file(shot) { shots.push(shot.clone()) }
+    }
+    DemoWorkspace { recent_shots: shots, ..w.clone() }
+}
+
+/// with_notes replaces the notes. It drops control characters and what goes beyond MAX_NOTES.
+pub fn DemoWorkspace.with_notes(w: DemoWorkspace, text: str) -> DemoWorkspace fails { WorkspaceError } {
+    checked(DemoWorkspace { notes: clean_notes(text), ..w.clone() })?
+}
+
+/// with_hide_mask remembers which kinds of entities are hidden.
+pub fn DemoWorkspace.with_hide_mask(w: DemoWorkspace, mask: i64) -> DemoWorkspace fails { WorkspaceError } {
+    if !is_hide_mask(mask) { fail refused("Unknown entity filter.") }
+    checked(DemoWorkspace { hide_mask: mask, ..w.clone() })?
+}
+
+/// with_render_take adds a finished take and forgets the oldest one beyond MAX_RENDER_TAKES. The time now dates a take without one.
+pub fn DemoWorkspace.with_render_take(w: DemoWorkspace, take: RenderTake, now: str) -> DemoWorkspace fails { WorkspaceError } {
+    let takes = w.render_history.clone()
+    takes.push(take.cleaned(now)?)
+    if takes.len() > MAX_RENDER_TAKES { takes = takes[takes.len() - MAX_RENDER_TAKES..].to_vec() }
+    checked(DemoWorkspace { render_history: takes, ..w.clone() })?
+}
+
+/// without_render_history forgets the finished takes.
+pub fn DemoWorkspace.without_render_history(w: DemoWorkspace) -> DemoWorkspace fails { WorkspaceError } {
+    checked(DemoWorkspace { render_history: [], ..w.clone() })?
+}
+
+/// with_demo notes facts about the replay. It ignores unknown and impossible ones.
+pub fn DemoWorkspace.with_demo(w: DemoWorkspace, total_ticks: Option<i64> = .None, tick_rate: Option<f64> = .None, sha256: str = "") -> DemoWorkspace {
+    // Keep what is known when a fact makes no sense.
+    let out = w.clone()
+    if total_ticks is .Some(ticks) && is_length(ticks) { out.total_ticks = total_ticks }
+    if tick_rate is .Some(rate) && is_tick_rate(rate) { out.tick_rate = tick_rate }
+    if is_sha256(sha256) { out.sha256 = sha256.clone() }
+    out
+}
+
+/// checked returns a workspace if it can be stored.
+priv fn checked(w: DemoWorkspace) -> DemoWorkspace fails { WorkspaceError } {
+    w.check()?
+    w.clone()
+}
+
+/// moved_point returns one end of the loop after a change. The first tick is 1, because a seek to tick 0 does not work.
+priv fn moved_point(point: Option<i64>, change: PointChange, total_ticks: Option<i64>) -> Option<i64> {
+    match change {
+        .Keep => point,
+        .Clear => .None,
+        .Set { tick } => .Some(std.num.clamp(tick, 1i64, last_loop_tick(total_ticks))),
+    }
+}
+
+/// last_loop_tick returns the last tick at which a loop can end.
+priv fn last_loop_tick(total_ticks: Option<i64>) -> i64 { if total_ticks is .Some(total) { std.num.max(1i64, total - 1) } else { MAX_TICK } }
+
+/// path_identity returns text that is equal for two paths to the same file. Windows ignores case and accepts both slashes.
+priv fn path_identity(path: str) -> str { if is_windows_path(path) { std.text.lower(path.replace("/", "\\")) } else { path.clone() } }
+
+/// clean_notes returns notes with plain line breaks that a workspace can hold.
+priv fn clean_notes(text: str) -> str {
+    let lines = text.replace("\r\n", "\n").replace("\r", "\n")
+    first_characters(without_control(lines, true), MAX_NOTES)
+}

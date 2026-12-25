@@ -1,0 +1,138 @@
+namespace dolly_replay.microdemo
+
+/// tell sends a line to the session of a viewer and returns the answer.
+priv fn tell(mut v: Viewer, line: str) -> dolly_replay.ipc.Answer {
+    let served = dolly_replay.ipc.Served { digest: "00ff", info: "{\"ticks\":401}" }
+    dolly_replay.ipc.answer_line(mut v.session, served, std.bytes.of_str(line))
+}
+
+/// part returns the raw JSON text of a part of an answer, or no text when it is missing.
+priv fn part(answer: dolly_replay.ipc.Answer, name: str) -> str {
+    let text = std.text.from_utf8_lossy(answer.line)
+    for word in name.split(".") {
+        let found: Option<str> = try inner_part(text, word)
+        text = found ?? ""
+    }
+    text
+}
+
+/// inner_part returns the raw JSON text of the named field of an object.
+priv fn inner_part(json: str, name: str) -> str fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(json)
+    std.text.from_utf8_lossy(std.json.Cursor.new(bytes).field(name)?.raw()?)
+}
+
+test "JSON lines drive a session of a real replay" {
+    // The first answer describes the replay.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let viewer = open_viewer(index, file, LiveOptions { idle_ticks: 8 })?
+    defer close_viewer(move viewer)
+    let opened = tell(mut viewer, "{\"op\":\"open\"}")
+    assert part(opened, "ok") == "true" && part(opened, "info.ticks") == "401"
+    assert part(opened, "status.attached") == "false"
+
+    // A seek before the attach waits, and the attach then shows its tick.
+    let waiting = tell(mut viewer, "{\"op\":\"seek\",\"seq\":1,\"replay_tick\":200}")
+    assert part(waiting, "ok") == "true" && part(waiting, "pending") == "true"
+    attach(mut viewer)?
+    let _ = watch(mut viewer, 8)?
+    assert viewer.shown.replay_tick == 200
+
+    // A status line shows the attached client, and play starts it at the rate asked for.
+    let first = tell(mut viewer, "{\"op\":\"status\"}")
+    assert part(first, "status.attached") == "true"
+    let playing = tell(mut viewer, "{\"op\":\"play\",\"seq\":2,\"rate\":0.5}")
+    assert part(playing, "status.playing") == "true" && part(playing, "status.rate") == "0.5"
+    let _ = watch(mut viewer, 20)?
+
+    // Each answer names the tick and the number of its seek.
+    for (seq, tick) in [(3u32, 300u32), (4, 45), (5, 250)] {
+        let sought = tell(mut viewer, "{\"op\":\"seek\",\"seq\":$seq,\"replay_tick\":$tick}")
+        assert part(sought, "seek.replay_tick") == "$tick" && part(sought, "seek.seq") == "$seq"
+        assert watch(mut viewer, 20)?.len() == 20 && problem(viewer) == ""
+    }
+
+    // A filter hides entities, and an empty one brings them back.
+    for (seq, mask) in [(6u32, 15u32), (7, 0)] {
+        let filtered = tell(mut viewer, "{\"op\":\"set_filter\",\"seq\":$seq,\"hide_mask\":$mask}")
+        assert part(filtered, "ok") == "true" && part(filtered, "status.hide_mask") == "$mask"
+        assert watch(mut viewer, 20)?.len() == 20 && problem(viewer) == ""
+    }
+}
+
+test "JSON lines pause, step and loop a real replay" {
+    // Attach the viewer and start playback.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let viewer = open_viewer(index, file, LiveOptions { idle_ticks: 8 })?
+    defer close_viewer(move viewer)
+    attach(mut viewer)?
+    let started = tell(mut viewer, "{\"op\":\"play\",\"seq\":1}")
+    assert part(started, "status.playing") == "true"
+    let _ = watch(mut viewer, 20)?
+
+    // Remember the tick and pause, taking unread records back.
+    let tick = viewer.shown.replay_tick
+    let paused = tell(mut viewer, "{\"op\":\"pause\",\"seq\":2}")
+    assert part(paused, "status.playing") == "false" && std.num.parse_i64(part(paused, "status.discarded"))? > 0
+    let _ = watch(mut viewer, 5)?
+    assert viewer.shown.replay_tick == tick
+
+    // Four steps move the client exactly four ticks on.
+    let stepped = tell(mut viewer, "{\"op\":\"step\",\"seq\":3,\"count\":4}")
+    assert part(stepped, "ok") == "true"
+    let _ = watch(mut viewer, 10)?
+    assert viewer.shown.replay_tick == tick + 4
+
+    // A full seek to 60 names its tick and its full flag.
+    let seek = tell(mut viewer, "{\"op\":\"seek\",\"seq\":4,\"replay_tick\":60,\"full\":true}")
+    assert part(seek, "seek.replay_tick") == "60" && part(seek, "seek.full") == "true"
+    let _ = watch(mut viewer, 20)?
+
+    // A loop from 60 to 90 is enabled in the status.
+    let looped = tell(mut viewer, "{\"op\":\"set_loop\",\"seq\":5,\"in_tick\":60,\"out_tick\":90}")
+    assert part(looped, "status.loop_enabled") == "true"
+    let _ = watch(mut viewer, 20)?
+
+    // The client returns to the start once. The session writes ahead, so it can have counted more loops.
+    let play = tell(mut viewer, "{\"op\":\"play\",\"seq\":6}")
+    assert part(play, "status.playing") == "true"
+    assert count_of(watch(mut viewer, 40)?, dolly_replay.stream.RECORD_LOOP) == 1
+    let status = tell(mut viewer, "{\"op\":\"status\"}")
+    assert std.num.parse_i64(part(status, "status.loops"))? > 0
+
+    // The client still has no problem.
+    assert problem(viewer) == ""
+}
+
+test "a bad line does not harm a session of a real replay" {
+    // A step before the attach is refused with the reason.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let viewer = open_viewer(index, file, LiveOptions { idle_ticks: 8 })?
+    defer close_viewer(move viewer)
+    let bad = tell(mut viewer, "{\"op\":\"step\",\"seq\":1,\"count\":4}")
+    assert part(bad, "ok") == "false"
+    assert part(bad, "error") == "\"step: the stream is not attached\""
+
+    // The attach and play still work and the client plays on.
+    attach(mut viewer)?
+    let play = tell(mut viewer, "{\"op\":\"play\",\"seq\":2}")
+    assert part(play, "status.playing") == "true"
+    let _ = watch(mut viewer, 10)?
+
+    // A pause with an older sequence number is stale.
+    let late = tell(mut viewer, "{\"op\":\"pause\",\"seq\":1}")
+    assert part(late, "stale") == "true"
+    let status = tell(mut viewer, "{\"op\":\"status\"}")
+    assert part(status, "status.playing") == "true"
+
+    // The session stays fine, and its close line is the last one.
+    assert problem(viewer) == ""
+    let closed = tell(mut viewer, "{\"op\":\"close\"}")
+    assert closed.is_last
+}

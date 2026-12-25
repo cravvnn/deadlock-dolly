@@ -1,0 +1,122 @@
+namespace dolly_ui.curve
+
+/// EaseHandle names a handle on the camera plot.
+@derive(Copy, Eq)
+pub struct EaseHandle {
+    /// side is the end of the curve.
+    pub side: HandleSide,
+    /// first is the key that the curve starts at.
+    pub first: u64,
+}
+
+/// EaseEdit is a finished change of an ease, for the app to save.
+@derive(Copy, Eq)
+pub struct EaseEdit {
+    /// index is the key that the curve starts at.
+    pub index: u64,
+    /// ease is the new ease.
+    pub ease: CurveEase,
+}
+
+/// EaseDrag is a drag of an ease handle in the camera plot.
+@derive(Eq)
+pub struct EaseDrag {
+    /// handle is the handle under the pointer.
+    pub handle: EaseHandle,
+    /// handles are the handles to draw.
+    pub handles: [f64; 4],
+    /// original is the ease before the drag.
+    original: Option<CurveEase>,
+    /// has_moved says whether the pointer moved.
+    has_moved: bool = false,
+}
+
+/// plays_linear reports whether keys without an ease move at a constant speed.
+pub fn CurveShot.plays_linear(shot: CurveShot) -> bool { shot.keys.len() == 2 || shot.interpolation == .Linear }
+
+/// ease_handles returns the handles to draw for the curve after a key. A curve without an ease shows the preset closest to how it plays.
+pub fn CurveShot.ease_handles(shot: CurveShot, index: u64) -> [f64; 4] {
+    let plain: CurveEase = if shot.plays_linear() { .Linear } else { .Smooth }
+    quantize_handles((shot.keys[index].ease ?? plain).handles() ?? SMOOTH_HANDLES)
+}
+
+/// ease_target returns the key whose ease the buttons change: the selected key, or the one before it at the end of the shot.
+pub fn CurveShot.ease_target(shot: CurveShot, selected: Option<u64>) -> Option<u64> {
+    let .Some(index) = selected else { return .None }
+    let count = shot.keys.len()
+    if count < 2 || index >= count { return .None }
+    .Some(if index + 1 < count { index } else { index - 1 })
+}
+
+/// ease_choice returns the preset that an ease plays, or none for a custom curve or a key without an ease.
+pub fn ease_choice(ease: Option<CurveEase>) -> Option<CurveEase> {
+    let .Some(known) = ease else { return .None }
+    if known is .Custom { handles } { preset_of(handles) } else { .Some(known) }
+}
+
+/// ease_edges returns the handles to show for a selected key. The first and last keys show both handles of their only curve.
+/// The caller leaves out a curve whose ease is a step.
+pub fn CurveShot.ease_edges(shot: CurveShot, selected: Option<u64>) -> Vec<EaseHandle> {
+    // Find the curves next to the key.
+    let .Some(index) = selected else { return [] }
+    let count = shot.keys.len()
+    if count < 2 || index >= count { return [] }
+    let edges: Vec<EaseHandle> = []
+
+    // Show the curve after the key and then the one before it.
+    if index + 1 < count {
+        edges.push(EaseHandle { side: .Out, first: index })
+        if index == 0 { edges.push(EaseHandle { side: .In, first: 0 }) }
+    }
+    if index > 0 {
+        edges.push(EaseHandle { side: .In, first: index - 1 })
+        if index + 1 == count { edges.push(EaseHandle { side: .Out, first: index - 1 }) }
+    }
+    edges
+}
+
+/// span_after returns where the curve after a key is on the canvas. `offset` is added to the values.
+pub fn CurveShot.span_after(shot: CurveShot, channel: Channel, first: u64, plot: PlotBounds, offset: f64, scale: f64) -> CurveSpan {
+    let values = shot.display_values(channel)
+    let (start, end) = (shot.keys[first].time, shot.keys[first + 1].time)
+    curve_span(plot, plot.point(start, values[first] + offset), plot.point(end, values[first + 1] + offset), scale)
+}
+
+/// is_ease_editable reports whether the person can change the ease next to the selected key now.
+pub fn CurveWorkspace.is_ease_editable(state: CurveWorkspace) -> bool {
+    let .Some(index) = state.selected else { return false }
+    is_free_key(state, index) && state.shot.ease_target(state.selected).is_some()
+}
+
+/// chosen_ease returns the edit for an ease button, or none when the ease is already chosen or cannot change.
+pub fn CurveWorkspace.chosen_ease(state: CurveWorkspace, ease: CurveEase) -> Option<EaseEdit> {
+    if !state.is_ease_editable() { return .None }
+    let .Some(index) = state.shot.ease_target(state.selected) else { return .None }
+    if ease_choice(state.shot.keys[index].ease) == .Some(ease) { .None } else { .Some(EaseEdit { index, ease }) }
+}
+
+/// begin_ease starts to drag an ease handle. It ends any other edit. It returns none when the handle is not one that the person can drag now.
+pub fn CurveWorkspace.begin_ease(mut state: CurveWorkspace, handle: EaseHandle) -> Option<EaseDrag> {
+    // Check the handle.
+    state.cancel()
+    if !state.is_ease_editable() || !state.shot.ease_edges(state.selected).contains(handle) { return .None }
+    let original = state.shot.keys[handle.first].ease
+    if original == .Some(CurveEase.Step) { return .None }
+
+    // Start the drag.
+    .Some(EaseDrag { handle, handles: state.shot.ease_handles(handle.first), original })
+}
+
+/// move_to moves the handle to a canvas position. A position that is not finite changes nothing.
+pub fn EaseDrag.move_to(mut drag: EaseDrag, span: CurveSpan, x: f64, y: f64, scale: f64) {
+    if !x.is_finite() || !y.is_finite() { return }
+    drag.handles = span.drag_handle(drag.handle.side, drag.handles, x, y, scale)
+    drag.has_moved = true
+}
+
+/// finish returns the change to save, or none when the curve plays as before. Handles on a preset save the preset.
+pub fn EaseDrag.finish(drag: EaseDrag) -> Option<EaseEdit> {
+    if !drag.has_moved || drag.original == .Some(CurveEase.Custom { handles: drag.handles }) { return .None }
+    let ease = preset_of(drag.handles) ?? CurveEase.Custom { handles: drag.handles }
+    if drag.original == .Some(ease) { .None } else { .Some(EaseEdit { index: drag.handle.first, ease }) }
+}

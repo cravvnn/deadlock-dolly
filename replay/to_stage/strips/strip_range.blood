@@ -1,0 +1,17 @@
+namespace dolly_replay.to_stage
+
+/// StripRange is the part of the replay that the strips cover.
+@derive(Copy)
+pub struct StripRange {
+    /// start_tick is where it starts, or none to take the first tick of the strips.
+    pub start_tick: Option<i64> = .None,
+    /// end_tick is where it ends, or none to take the last tick of the strips.
+    pub end_tick: Option<i64> = .None,
+}
+
+/// widen widens the range by a strip.
+priv fn widen(mut range: StripRange, strip: BoneStrip) {
+    let (start, end) = (strip.source_start_tick, strip.source_end_tick)
+    if start != 0 && start < (range.start_tick ?? std.i64.MAX) { range.start_tick = .Some(start) }
+    if end != 0 && end > (range.end_tick ?? std.i64.MIN) { range.end_tick = .Some(end) }
+}

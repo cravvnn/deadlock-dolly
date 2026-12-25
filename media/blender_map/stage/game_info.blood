@@ -1,0 +1,132 @@
+namespace dolly_media.blender_map.stage
+
+/// SKYBOX_ARCHIVE is the archive that shows the classic sky in place of the winter's.
+priv const SKYBOX_ARCHIVE: str = "pak04_dir.vpk"
+
+/// CLASSIC_SKIES maps the winter's skies to those from before the winter.
+priv const CLASSIC_SKIES: [(str, str); 3] = [
+    ("materials/skybox/dl_midtown_winter_01.vmat_c", "materials/skybox/dl_midtown_dusk_02.vmat_c"),
+    ("materials/skybox/sky_dl_hideout_storm_01.vmat_c", "materials/skybox/sky_dl_hideout_sunset_clouds_01.vmat_c"),
+    ("materials/skybox/sky_dl_hideout_sunset_clouds_01_winter.vmat_c", "materials/skybox/sky_dl_hideout_sunset_clouds_01.vmat_c"),
+]
+
+/// PreparedGame is what Source2Viewer reads to export a map.
+@derive(Eq)
+pub struct PreparedGame {
+    /// map_path is the map's archive to export.
+    pub map_path: str,
+    /// info_path is the file that tells Source2Viewer where the game's archives are.
+    pub info_path: str,
+    /// source_path is the archive that the map comes from.
+    pub source_path: str,
+}
+
+/// classic_sky returns the sky from before the winter for a sky, or the sky itself.
+priv fn classic_sky(path: str) -> str {
+    for (winter, classic) in CLASSIC_SKIES { if winter == path { return classic.clone() } }
+    path.clone()
+}
+
+/// stock_archive returns the path of the game's main archive.
+priv fn stock_archive(game_path: str) -> str { join_all(game_path, ["game", "citadel", dolly_media.vpk_particles.STOCK_ARCHIVE]) }
+
+/// join_all returns a path below a folder.
+priv fn join_all(folder: str, parts: [str]) -> str {
+    let path = folder.clone()
+    for part in parts { path = std.path.join(path, part) }
+    path
+}
+
+/// prepare_game writes the file that tells Source2Viewer where the game's archives are. It never changes the game's own files.
+/// The classic map needs a folder of its own with links to the archives. classic_folder holds the downloaded maps, or is none without them.
+pub fn prepare_game(
+    game_path: str, map: str, classic_folder: Option<str>, variant: dolly_media.blender.MapVariant, staging: str,
+) -> PreparedGame needs { std.sys.Fs, dolly_media.blender_map.MapTools } fails { dolly_media.blender_map.MapError } {
+    // Find the map.
+    let citadel = join_all(game_path, ["game", "citadel"])
+    let core = join_all(game_path, ["game", "core"])
+    let is_classic = variant == .Classic
+    let folder = std.path.join(citadel, "maps")
+    if is_classic {
+        let .Some(found) = classic_folder else { fail dolly_media.blender_map.MapError.NoClassicMap }
+        folder = found.clone()
+    }
+    let source_path = std.path.join(folder, "$map.vpk")
+    if dolly_media.vpk_particles.file_stat(source_path).is_none() { fail dolly_media.blender_map.MapError.NoMap { path: source_path } }
+
+    // The current map stays where it is.
+    let info_path = std.path.join(staging, "clean_gameinfo.gi")
+    if !is_classic {
+        write_game_info(info_path, [citadel, core])?
+        return PreparedGame { map_path: source_path.clone(), info_path, source_path }
+    }
+
+    // Link to the archives from a folder with the classic map.
+    let staged_citadel = join_all(staging, ["game", "citadel"])
+    let staged_core = join_all(staging, ["game", "core"])
+    let map_path = join_all(staged_citadel, ["maps", "$map.vpk"])
+    link_archives(citadel, staged_citadel)?
+    link_archives(core, staged_core)?
+    link_or_copy(source_path, map_path)?
+
+    // Show the classic sky.
+    if !save_classic_skies(game_path, std.path.join(staged_citadel, SKYBOX_ARCHIVE)) {
+        dolly_media.blender_map.MapTools.report("The classic sky is not available, so the map keeps its own sky.")
+    }
+    write_game_info(info_path, [staged_citadel, staged_core])?
+    PreparedGame { map_path, info_path, source_path }
+}
+
+/// write_game_info writes the list of the folders with the game's archives.
+priv fn write_game_info(path: str, folders: [str]) needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    // The game's format puts tabs before each level.
+    let text = "\"GameInfo\"\n{\n\tgame \"citadel\"\n\tFileSystem\n\t{\n\t\tSearchPaths\n\t\t{\n"
+    for folder in folders {
+        let whole = std.sys.Fs.resolve(folder) ?? folder.clone()
+        text.push("\t\t\tGame \"${if std.path.host_flavor() == .Windows { whole.replace("\\", "/") } else { whole }}\"\n")
+    }
+    text.push("\t\t}\n\t}\n}\n")
+
+    // Write it in one step.
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?
+    } catch { std.sys.IoError { .. } => fail dolly_media.blender_map.file_error(path) }
+}
+
+/// link_archives links to every archive in a folder.
+priv fn link_archives(from: str, to: str) needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    let items = std.sys.Fs.list(from) catch { std.sys.IoError { .. } => fail dolly_media.blender_map.file_error(from) }
+    for item in items {
+        if item.kind != .Dir && std.text.lower(item.name).ends_with(".vpk") { link_or_copy(std.path.join(from, item.name), std.path.join(to, item.name))? }
+    }
+}
+
+/// link_or_copy makes a file appear at a second path. A link takes no space, but it cannot lead to another drive.
+priv fn link_or_copy(from: str, to: str) needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(to) ?? ".")?
+        if std.sys.Fs.exists(to)? { std.sys.Fs.remove(to)? }
+        let linked = try std.sys.Fs.link_os(std.path.OsPath.from_str(from), std.path.OsPath.from_str(to))
+        if linked.is_err() { let _ = std.sys.Fs.copy_file(from, to)? }
+    } catch { std.sys.IoError { .. } => fail dolly_media.blender_map.file_error(to) }
+}
+
+/// save_classic_skies writes an archive that shows the classic skies in place of the winter's. It says whether the game has at least one of them.
+priv fn save_classic_skies(game_path: str, path: str) -> bool needs { std.sys.Fs } {
+    // Read the skies.
+    let opened = try {
+        dolly_media.vpk_models.ModelSource.open(dolly_media.vpk_particles.StockArchive.open(stock_archive(game_path))?, dolly_media.vpk_models.GameMods {})?
+    }
+    let .Ok(source) = opened else { return false }
+    let files: Vec<dolly_media.vpk_models.PackedFile> = []
+    for (winter, classic) in CLASSIC_SKIES {
+        if source.read_asset_start(classic, true, dolly_media.vpk_models.MAX_MODEL_BYTES) is .Some(content) {
+            files.push(dolly_media.vpk_models.PackedFile { path: winter.clone(), content })
+        }
+    }
+
+    // Write them under the names of the winter's.
+    if files.is_empty() { return false }
+    (try std.sys.Fs.write_atomic(path, dolly_media.vpk_models.pack_archive(files))).is_ok()
+}

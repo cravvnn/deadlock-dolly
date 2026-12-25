@@ -1,0 +1,61 @@
+namespace dolly_media.blender_map.gltf
+
+/// TriangleCut says which triangles to keep.
+@derive(Eq)
+pub struct TriangleCut {
+    /// frustums are the views. A triangle stays if one of them sees it.
+    pub frustums: Vec<Frustum>,
+    /// actors are the places of the heroes in meters. A triangle near one of them stays as well.
+    pub actors: Vec<[f64; 3]>,
+    /// aspect is the width of the picture divided by its height.
+    pub aspect: f64,
+    /// side_margin is how far a triangle can be outside the picture, in meters.
+    pub side_margin: f64,
+    /// behind_margin is how far it can be behind the camera, in meters.
+    pub behind_margin: f64,
+    /// far is how far it can be ahead, in meters.
+    pub far: f64,
+    /// actor_radius is how far it can be from a hero, in meters.
+    pub actor_radius: f64,
+}
+
+/// kept_triangles returns the places of the corners of the triangles to keep, three for each.
+priv fn kept_triangles(cut: TriangleCut, positions: [f32], corners: [u32]) -> Vec<u32> {
+    // Without a view, every triangle stays.
+    if cut.frustums.is_empty() { return corners.to_vec() }
+    let slopes: Vec<ViewSlopes> = [view_slopes(frustum, cut.aspect) for frustum in cut.frustums]
+
+    // A ball around the triangle stands for it.
+    let kept: Vec<u32> = []
+    for t in 0..corners.len() / 3 {
+        let box = NOTHING
+        for i in 0..3 {
+            let at = corners[t * 3 + i].to_u64() * 3
+            let corner: [f64; 3] = [positions[at].to_f64(), positions[at + 1].to_f64(), positions[at + 2].to_f64()]
+            box = box.join(Bounds { low: corner, high: corner })
+        }
+        if !keeps(cut, slopes, box.center(), box.radius()) { continue }
+        for i in 0..3 { kept.push(corners[t * 3 + i]) }
+    }
+    kept
+}
+
+/// keeps says whether a ball is in one of the views or near a hero.
+priv fn keeps(cut: TriangleCut, slopes: [ViewSlopes], center: [f64; 3], radius: f64) -> bool {
+    // Check the views.
+    for i in 0..cut.frustums.len() {
+        let (camera, slope) = (cut.frustums[i], slopes[i])
+        let way = minus(center, camera.position)
+        let depth = dot(way, camera.basis.forward)
+        if depth + radius < -cut.behind_margin || depth - radius > cut.far { continue }
+        let ahead = std.num.max(0.0, depth)
+        let side_limit = ahead * slope.side + (radius + cut.side_margin) / slope.side_cos
+        let height_limit = ahead * slope.height + (radius + cut.side_margin) / slope.height_cos
+        if dot(way, camera.basis.right).abs() <= side_limit && dot(way, camera.basis.up).abs() <= height_limit { return true }
+    }
+
+    // Check the heroes.
+    if cut.actor_radius <= 0.0 { return false }
+    for actor in cut.actors { if length(minus(center, actor)) <= radius + cut.actor_radius { return true } }
+    false
+}

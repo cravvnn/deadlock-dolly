@@ -1,0 +1,3 @@
+Workspace {
+    members: ["common", "core", "camera", "collab", "anim", "media", "bridge", "replay", "ui", "cmd/dolly"]
+}

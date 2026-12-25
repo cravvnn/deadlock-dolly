@@ -1,0 +1,414 @@
+namespace dolly_ui.pages.library
+
+/// LibraryMode selects between opening a replay file and opening a live Stage map.
+@derive(Copy, Eq)
+pub enum LibraryMode {
+    /// Replay opens a .dem replay file.
+    Replay,
+    /// Stage opens a live map with no replay.
+    Stage,
+}
+
+/// key returns the serialized mode name.
+pub fn LibraryMode.key(mode: LibraryMode) -> str {
+    match mode {
+        .Replay => "replay",
+        .Stage => "stage",
+    }
+}
+
+/// label returns the switch button label.
+pub fn LibraryMode.label(mode: LibraryMode) -> str {
+    match mode {
+        .Replay => "Replay",
+        .Stage => "Stage",
+    }
+}
+
+/// start_title returns the START sticker action text for the active mode.
+pub fn LibraryMode.start_title(mode: LibraryMode) -> str {
+    match mode {
+        .Replay => "Open replay in Dolly",
+        .Stage => "Open stage in Dolly",
+    }
+}
+
+/// page_title returns the header title for the active mode.
+pub fn LibraryMode.page_title(mode: LibraryMode) -> str {
+    match mode {
+        .Replay => TITLE,
+        .Stage => STAGE_TITLE,
+    }
+}
+
+/// page_subtitle returns the header subtitle for the active mode.
+pub fn LibraryMode.page_subtitle(mode: LibraryMode) -> str {
+    match mode {
+        .Replay => SUBTITLE,
+        .Stage => STAGE_SUBTITLE,
+    }
+}
+
+/// StartupPhase tracks the launch lifecycle reflected by the footer stickers.
+@derive(Eq)
+pub enum StartupPhase {
+    /// Idle means no session is starting or running.
+    Idle,
+    /// Starting reports a launch in progress with progress message.
+    Starting(str),
+    /// Running means a replay or stage session is active.
+    Running,
+}
+
+/// SeasonalMapView holds the derived text and visibility for the seasonal snow header controls.
+@derive(Eq)
+pub struct SeasonalMapView {
+    /// is_button_visible is true when Classic map (no snow) is turned on.
+    pub is_button_visible: bool,
+    /// status_text is the inline status string.
+    pub status_text: str,
+    /// button_label is the action label for the seasonal button.
+    pub button_label: str,
+    /// is_enabled reflects whether mode controls are unlocked.
+    pub is_enabled: bool,
+}
+
+/// WorkspaceStripView holds the collapsed recent-shot chips for the selected replay.
+@derive(Eq)
+pub struct WorkspaceStripView {
+    /// is_visible is true when summary or at least one shot chip exists.
+    pub is_visible: bool,
+    /// summary is the summary label text.
+    pub summary: str,
+    /// visible_shots holds up to MAX_WORKSPACE_CHIPS file paths.
+    pub visible_shots: Vec<str>,
+    /// overflow_count counts extra shots collapsed behind "+N".
+    pub overflow_count: u64,
+    /// overflow_label is "+N" when overflow_count > 0, or empty.
+    pub overflow_label: str,
+}
+
+/// LibraryAction enumerates user intents handled by LibraryPage.
+@derive(Eq)
+pub enum LibraryAction {
+    /// SetMode switches between Replay and Stage.
+    SetMode(LibraryMode),
+    /// SetDriver changes the selected camera driver label.
+    SetDriver(str),
+    /// SetStageMap changes the selected live map id or label.
+    SetStageMap(str),
+    /// SetSkipMods toggles vanilla assets launch mode.
+    SetSkipMods(bool),
+    /// SetClassicMap toggles seasonal snow removal.
+    SetClassicMap(bool),
+    /// SetSearch updates the library search query.
+    SetSearch(str),
+    /// SetSort updates the library sort id or label.
+    SetSort(str),
+    /// SelectReplay chooses a replay path without opening it.
+    SelectReplay(str),
+    /// OpenSelected requests opening the selected replay.
+    OpenSelected,
+    /// DeleteReplay removes a replay path from the library list and requests deletion.
+    DeleteReplay(str),
+    /// Refresh requests rescanning the replay folder.
+    Refresh,
+    /// BrowseDemo opens the replay file chooser.
+    BrowseDemo,
+    /// BrowseGame opens the Deadlock executable chooser.
+    BrowseGame,
+    /// RepairSelected opens the replay repair dialog.
+    RepairSelected,
+    /// FetchMatch opens the match-ID replay fetcher.
+    FetchMatch,
+    /// OpenReplayControls opens the live replay controls panel.
+    OpenReplayControls,
+    /// StartSession starts the Replay or Stage session.
+    StartSession,
+    /// CancelStartup aborts an active startup.
+    CancelStartup,
+    /// StopSession stops a running session.
+    StopSession,
+    /// OpenRecentShot opens a workspace shot chip.
+    OpenRecentShot(str),
+    /// OpenSeasonalDialog opens the pre-winter map download dialog.
+    OpenSeasonalDialog,
+    /// ToggleHotkey toggles the in-game capture hotkey.
+    ToggleHotkey(bool),
+}
+
+/// LibraryCommand describes the side effect requested of the host shell.
+@derive(Eq)
+pub enum LibraryCommand {
+    /// None means the state updated without needing host I/O.
+    None,
+    /// RefreshReplays asks the host to rescan the replay directory.
+    RefreshReplays,
+    /// OpenDemoPicker asks the host to browse for a .dem file.
+    OpenDemoPicker,
+    /// OpenGamePicker asks the host to browse for the Deadlock executable.
+    OpenGamePicker,
+    /// OpenReplay asks the host to load the replay path.
+    OpenReplay(str),
+    /// DeleteReplayFile asks the host to delete the replay file.
+    DeleteReplayFile(str),
+    /// RepairReplay asks the host to repair the selected replay.
+    RepairReplay(str),
+    /// OpenMatchFetcher asks the host to open the match-ID downloader.
+    OpenMatchFetcher,
+    /// OpenFastReplayPanel asks the host to open live replay controls.
+    OpenFastReplayPanel,
+    /// StartEditingSession asks the host to launch Replay or Stage mode.
+    StartEditingSession {
+        /// mode is Replay or Stage.
+        mode: LibraryMode,
+        /// stage_map is the selected Stage map id.
+        stage_map: str,
+        /// demo_path is the selected replay path.
+        demo_path: str,
+    },
+    /// CancelStartup asks the host to cancel startup.
+    CancelStartup,
+    /// StopSession asks the host to stop the active session.
+    StopSession,
+    /// OpenShot asks the host to load a recent shot file.
+    OpenShot(str),
+    /// SaveSkipMods persists the vanilla-assets toggle.
+    SaveSkipMods(bool),
+    /// SaveClassicMap persists the classic-map toggle.
+    SaveClassicMap(bool),
+    /// OpenSeasonalMapDialog opens the pre-winter map dialog.
+    OpenSeasonalMapDialog,
+    /// SetCaptureHotkey updates the global capture hotkey state.
+    SetCaptureHotkey(bool),
+}
+
+/// LibraryPage holds the complete pure view-model state of the Library page.
+@derive(Eq)
+pub struct LibraryPage {
+    /// mode selects Replay or Stage.
+    pub mode: LibraryMode = .Replay,
+    /// game_path is the selected Deadlock executable path.
+    pub game_path: str = "",
+    /// camera_driver is the selected camera driver label.
+    pub camera_driver: str = "",
+    /// stage_map is the selected Stage map id (default dl_hideout).
+    pub stage_map: str = "dl_hideout",
+    /// demo_path is the currently chosen replay path.
+    pub demo_path: str = "",
+    /// search is the Replay Library search box text.
+    pub search: str = "",
+    /// sort_label is the active Replay Library sort label.
+    pub sort_label: str = DEFAULT_REPLAY_SORT,
+    /// entries are the discovered replay entries.
+    pub entries: Vec<ReplayEntry> = [],
+    /// skip_game_mods enables vanilla assets launch.
+    pub skip_game_mods: bool = false,
+    /// classic_map_no_snow enables seasonal snow removal.
+    pub classic_map_no_snow: bool = false,
+    /// seasonal_cache_ready reports whether pre-winter map files are cached.
+    pub seasonal_cache_ready: bool = false,
+    /// hotkey_enabled reflects whether the in-game capture hotkey is active.
+    pub hotkey_enabled: bool = false,
+    /// startup_phase tracks Idle, Starting, or Running.
+    pub startup_phase: StartupPhase = .Idle,
+    /// workspace_summary is the summary label above the recent-shot chips.
+    pub workspace_summary: str = "",
+    /// workspace_shots holds the existing recent shot file paths.
+    pub workspace_shots: Vec<str> = [],
+    /// visible_rows is the current fitted row count for the replay table.
+    pub visible_rows: i64 = TABLE_ROWS,
+    /// last_error holds any validation message from the most recent action.
+    pub last_error: str = "",
+}
+
+/// new creates a default LibraryPage in Replay mode with the default sort order.
+pub fn LibraryPage.new() -> LibraryPage { LibraryPage {} }
+
+/// selected_replay_text returns the basename of the chosen replay or "Choose a replay".
+pub fn LibraryPage.selected_replay_text(page: LibraryPage) -> str {
+    let name = dolly_ui.pages.path_basename(page.demo_path)
+    if name == "" { EMPTY_SELECTED_LABEL } else { name }
+}
+
+/// stage_map_label returns the display label for the selected stage map id.
+pub fn LibraryPage.stage_map_label(page: LibraryPage) -> str {
+    for spec in STAGE_MAPS {
+        if spec.id == page.stage_map { return spec.label.clone() }
+    }
+    STAGE_MAPS[0].label.clone()
+}
+
+/// is_mode_enabled reports whether mode, map, skip-mods, and seasonal controls are unlocked.
+pub fn LibraryPage.is_mode_enabled(page: LibraryPage) -> bool { page.startup_phase == .Idle }
+
+/// is_stage_driver_note_visible reports whether Stage mode warns about requiring the Native driver.
+pub fn LibraryPage.is_stage_driver_note_visible(page: LibraryPage) -> bool {
+    page.mode == .Stage && page.camera_driver != NATIVE_DRIVER
+}
+
+/// is_start_enabled reports whether the START sticker can be clicked right now.
+pub fn LibraryPage.is_start_enabled(page: LibraryPage) -> bool {
+    if page.startup_phase != .Idle { return false }
+    if page.mode == .Stage { return page.camera_driver == NATIVE_DRIVER }
+    !dolly_ui.pages.is_blank(page.demo_path)
+}
+
+/// is_cancel_enabled reports whether the CANCEL sticker is active.
+pub fn LibraryPage.is_cancel_enabled(page: LibraryPage) -> bool {
+    if page.startup_phase is .Starting(_) { true } else { false }
+}
+
+/// seasonal_map_view computes the header status text, button label, and visibility.
+pub fn LibraryPage.seasonal_map_view(page: LibraryPage) -> SeasonalMapView {
+    let enabled = page.is_mode_enabled()
+    if !page.classic_map_no_snow {
+        return SeasonalMapView { is_button_visible: false, status_text: "", button_label: SEASONAL_DEFAULT_BUTTON, is_enabled: enabled }
+    }
+    if page.seasonal_cache_ready {
+        return SeasonalMapView { is_button_visible: true, status_text: SEASONAL_READY_STATUS, button_label: SEASONAL_READY_BUTTON, is_enabled: enabled }
+    }
+    SeasonalMapView { is_button_visible: true, status_text: SEASONAL_DEFAULT_STATUS, button_label: SEASONAL_DEFAULT_BUTTON, is_enabled: enabled }
+}
+
+/// workspace_strip computes the capped shot-chip bar and "+N" overflow indicator.
+pub fn LibraryPage.workspace_strip(page: LibraryPage) -> WorkspaceStripView {
+    // Hide the strip when empty, otherwise cap visible chips and compute "+N" overflow.
+    if page.workspace_summary == "" && page.workspace_shots.len() == 0 {
+        return WorkspaceStripView { is_visible: false, summary: "", visible_shots: [], overflow_count: 0, overflow_label: "" }
+    }
+    let visible: Vec<str> = []
+    let count = std.num.min(MAX_WORKSPACE_CHIPS, page.workspace_shots.len())
+    for at in 0..count { visible.push(page.workspace_shots[at].clone()) }
+    let overflow = if page.workspace_shots.len() > MAX_WORKSPACE_CHIPS { page.workspace_shots.len() - MAX_WORKSPACE_CHIPS } else { 0 }
+    let overflow_label = if overflow > 0 { "+$overflow" } else { "" }
+    WorkspaceStripView { is_visible: true, summary: page.workspace_summary.clone(), visible_shots: visible, overflow_count: overflow, overflow_label }
+}
+
+/// rows returns the filtered, sorted, and badge-annotated replay rows.
+pub fn LibraryPage.rows(page: LibraryPage) -> Vec<ReplayRow> {
+    filter_and_sort_replays(page.entries, page.search, page.sort_label, page.demo_path)
+}
+
+/// set_entries replaces the discovered replay list.
+pub fn LibraryPage.set_entries(mut page: LibraryPage, entries: [ReplayEntry]) {
+    page.entries = [entry.clone() for entry in entries]
+}
+
+/// set_workspace updates the workspace summary and recent shots list.
+pub fn LibraryPage.set_workspace(mut page: LibraryPage, summary: str, shots: [str]) {
+    page.workspace_summary = summary.clone()
+    page.workspace_shots = [shot.clone() for shot in shots if !dolly_ui.pages.is_blank(shot)]
+}
+
+/// set_startup_phase updates the session launch lifecycle.
+pub fn LibraryPage.set_startup_phase(mut page: LibraryPage, phase: StartupPhase) { page.startup_phase = phase.clone() }
+
+/// fit_table_rows adjusts visible_rows using available spare vertical pixels and row pitch.
+pub fn LibraryPage.fit_table_rows(mut page: LibraryPage, spare_px: i64, row_pitch_px: i64) -> i64 {
+    let pitch = std.num.max(1i64, row_pitch_px)
+    let delta = std.f64.floor(spare_px.to_f64() / pitch.to_f64()).to_i64()
+    page.visible_rows = std.num.clamp(page.visible_rows + delta, TABLE_MIN_ROWS, TABLE_ROWS)
+    page.visible_rows
+}
+
+/// resolve_stage_map maps a map id or label to a known stage map id, defaulting to dl_hideout.
+pub fn resolve_stage_map(value: str) -> str {
+    for spec in STAGE_MAPS {
+        if value == spec.id || value == spec.label { return spec.id.clone() }
+    }
+    STAGE_MAPS[0].id.clone()
+}
+
+/// dispatch applies a LibraryAction to page and returns the resulting host LibraryCommand.
+pub fn LibraryPage.dispatch(mut page: LibraryPage, action: LibraryAction) -> LibraryCommand {
+    page.last_error = ""
+    match action {
+        .SetMode(mode) => {
+            if !page.is_mode_enabled() {
+                page.last_error = "Stop the active session before switching modes."
+                return .None
+            }
+            page.mode = mode
+            .None
+        },
+        .SetDriver(driver) => { page.camera_driver = driver.clone(); .None },
+        .SetStageMap(value) => {
+            if !page.is_mode_enabled() {
+                page.last_error = "Stop the active session before changing the Stage map."
+                return .None
+            }
+            page.stage_map = resolve_stage_map(value)
+            .None
+        },
+        .SetSkipMods(enabled) => {
+            if !page.is_mode_enabled() { return .None }
+            page.skip_game_mods = enabled
+            .SaveSkipMods(enabled)
+        },
+        .SetClassicMap(enabled) => {
+            if !page.is_mode_enabled() { return .None }
+            page.classic_map_no_snow = enabled
+            .SaveClassicMap(enabled)
+        },
+        .SetSearch(query) => { page.search = query.clone(); .None },
+        .SetSort(sort) => {
+            let label = match replay_sort_id(sort) {
+                .Some(_) => sort.clone(),
+                .None => replay_sort_label(sort),
+            }
+            page.sort_label = label
+            .None
+        },
+        .SelectReplay(path) => { page.demo_path = path.clone(); .None },
+        .OpenSelected => {
+            if dolly_ui.pages.is_blank(page.demo_path) {
+                page.last_error = "Choose a replay before opening."
+                return .None
+            }
+            .OpenReplay(page.demo_path.clone())
+        },
+        .DeleteReplay(path) => {
+            page.entries = [entry.clone() for entry in page.entries if entry.path != path]
+            if page.demo_path == path { page.demo_path = "" }
+            .DeleteReplayFile(path.clone())
+        },
+        .Refresh => .RefreshReplays,
+        .BrowseDemo => .OpenDemoPicker,
+        .BrowseGame => .OpenGamePicker,
+        .RepairSelected => {
+            if dolly_ui.pages.is_blank(page.demo_path) {
+                page.last_error = "Choose a replay before repairing."
+                return .None
+            }
+            .RepairReplay(page.demo_path.clone())
+        },
+        .FetchMatch => .OpenMatchFetcher,
+        .OpenReplayControls => .OpenFastReplayPanel,
+        .StartSession => {
+            if page.mode == .Stage && page.camera_driver != NATIVE_DRIVER {
+                page.last_error = STAGE_DRIVER_NOTE
+                return .None
+            }
+            if page.mode == .Replay && dolly_ui.pages.is_blank(page.demo_path) {
+                page.last_error = "Choose a replay before starting."
+                return .None
+            }
+            if !page.is_mode_enabled() { return .None }
+            page.startup_phase = .Starting("Starting...")
+            .StartEditingSession { mode: page.mode, stage_map: page.stage_map.clone(), demo_path: page.demo_path.clone() }
+        },
+        .CancelStartup => {
+            if !page.is_cancel_enabled() { return .None }
+            page.startup_phase = .Idle
+            .CancelStartup
+        },
+        .StopSession => {
+            page.startup_phase = .Idle
+            .StopSession
+        },
+        .OpenRecentShot(path) => .OpenShot(path.clone()),
+        .OpenSeasonalDialog => .OpenSeasonalMapDialog,
+        .ToggleHotkey(enabled) => { page.hotkey_enabled = enabled; .SetCaptureHotkey(enabled) },
+    }
+}

@@ -1,0 +1,59 @@
+namespace dolly_camera
+
+/// ProjectedPoint is where a world point appears in a depth image.
+@derive(Copy, Eq)
+pub struct ProjectedPoint {
+    /// x is the horizontal pixel, counted from the left edge.
+    pub x: f64,
+    /// y is the vertical pixel, counted from the top edge.
+    pub y: f64,
+    /// device_z is the stored depth.
+    pub device_z: f64,
+    /// distance is the distance along the camera's axis in game units.
+    pub distance: f64,
+}
+
+/// linearize returns the distance that a record's device depth stands for, which may be infinite.
+/// It returns nothing for a depth outside the viewport or behind the camera.
+pub fn CameraRecord.linearize(record: CameraRecord, device_z: f64) -> Option<f64> {
+    // Undo the viewport.
+    let span = record.viewport_max - record.viewport_min
+    if !(device_z >= record.viewport_min && device_z <= record.viewport_max) || span <= 0.0 { return .None }
+    let z = (device_z - record.viewport_min) / span
+
+    // Undo the projection.
+    let inverse = record.inverse_z
+    let denominator = inverse[2] * z + inverse[3]
+    if denominator == 0.0 { return .Some(std.f64.INFINITY) }
+    let distance = -(inverse[0] * z + inverse[1]) / denominator
+    if distance.is_finite() && distance > 0.0 { .Some(distance) } else { .None }
+}
+
+/// project returns where a world point appears in the depth image of one of the bundle's records.
+/// It returns nothing for a point that the camera does not see in depth or a record without a view.
+pub fn CameraBundle.project(bundle: CameraBundle, record: CameraRecord, point: Vec3) -> Option<ProjectedPoint> {
+    // Move the point into the camera's axes.
+    let .Some(seen) = record.view else { return .None }
+    let m = seen.matrix
+    let vw = point.x * m[3] + point.y * m[7] + point.z * m[11] + m[15]
+    let vx = point.x * m[0] + point.y * m[4] + point.z * m[8] + m[12]
+    let vy = point.x * m[1] + point.y * m[5] + point.z * m[9] + m[13]
+    let vz = point.x * m[2] + point.y * m[6] + point.z * m[10] + m[14]
+    if !(vx.is_finite() && vy.is_finite() && vz.is_finite() && vw.is_finite()) || vw.abs() < 1e-12 { return .None }
+
+    // Project it.
+    let p = record.projection
+    let at = Vec3 { x: vx / vw, y: vy / vw, z: vz / vw }
+    let cx = p[0] * at.x + p[1] * at.y + p[2] * at.z + p[3]
+    let cy = p[4] * at.x + p[5] * at.y + p[6] * at.z + p[7]
+    let cz = p[8] * at.x + p[9] * at.y + p[10] * at.z + p[11]
+    let cw = p[12] * at.x + p[13] * at.y + p[14] * at.z + p[15]
+    if !(cx.is_finite() && cy.is_finite() && cz.is_finite() && cw.is_finite()) || cw <= 0.0 { return .None }
+
+    // Convert it to pixels and a distance.
+    let device_z = record.viewport_min + cz / cw * (record.viewport_max - record.viewport_min)
+    let .Some(distance) = record.linearize(device_z) else { return .None }
+    let x = (cx / cw + 1.0) * 0.5 * bundle.width.to_f64()
+    let y = (1.0 - cy / cw) * 0.5 * bundle.height.to_f64()
+    if x.is_finite() && y.is_finite() { .Some(ProjectedPoint { x, y, device_z, distance }) } else { .None }
+}

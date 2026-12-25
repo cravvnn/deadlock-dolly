@@ -1,0 +1,182 @@
+namespace dolly_ui.pages.export
+
+/// TITLE is the Export page heading.
+pub const TITLE: str = "Export"
+
+/// SUBTITLE explains the Export page under the heading.
+pub const SUBTITLE: str = "Set the camera source, output file and passes, then record the shot as video or take a high-res still."
+
+/// EXPORT_COLUMNS defines the two-column bento widths for the Export page.
+pub const EXPORT_COLUMNS: dolly_ui.pages.ColumnSpec = dolly_ui.pages.ColumnSpec { main: 613, side: 297, gap: 20, main_min: 520, side_min: 297 }
+
+/// BENTO_GAP is the gutter between cards in design pixels.
+pub const BENTO_GAP: i64 = 20
+
+/// LABEL_WIDTH is the shared form label width in design pixels.
+pub const LABEL_WIDTH: i64 = 85
+
+/// POV_INFO explains Player POV capture setup.
+pub const POV_INFO: str = "Select a hero with Game Follow or F9, then pause at the start. F8: return to Export. HUD hides automatically."
+
+/// POV_HINT is shown under Camera Source while Player POV is active.
+pub const POV_HINT: str = "Player POV (F9 / normal replay): records Deadlock's live F9 / hero view without a camera path."
+
+/// AUDIO_INFO describes automatic helper installation for reconstructed audio.
+pub const AUDIO_INFO: str = "Reconstructed audio installs a verified helper automatically on first use."
+
+/// PROCESSING_INFO describes Players MOV CPU scheduling modes.
+pub const PROCESSING_INFO: str = "Background leaves more CPU time for editing while building the Players MOV. Faster modes use more CPU."
+
+/// SCRATCH_INFO_P1 stores a wrapped segment of SCRATCH_INFO.
+priv const SCRATCH_INFO_P1: str = "Blank uses the output folder. Raw Players files need a fast drive with free space. Failed or cancelled "
+
+/// SCRATCH_INFO_P2 stores a wrapped segment of SCRATCH_INFO.
+priv const SCRATCH_INFO_P2: str = "captures are kept in their own folders."
+
+/// SCRATCH_INFO describes the Players scratch folder.
+pub const SCRATCH_INFO: str = "${SCRATCH_INFO_P1}${SCRATCH_INFO_P2}"
+
+/// SCREENSHOT_INFO_P1 stores a wrapped segment of SCREENSHOT_INFO.
+priv const SCREENSHOT_INFO_P1: str = "Captures the current paused view: plate.png, hero_alpha.png, hero_rgba.png, hero_isolated.png and "
+
+/// SCREENSHOT_INFO_P2 stores a wrapped segment of SCREENSHOT_INFO.
+priv const SCREENSHOT_INFO_P2: str = "depth.exr in one folder beside the output file. Hero = every player and their equipment, no NPCs."
+
+/// SCREENSHOT_INFO describes the Screenshot card outputs.
+pub const SCREENSHOT_INFO: str = "${SCREENSHOT_INFO_P1}${SCREENSHOT_INFO_P2}"
+
+/// LAUNCH_HINT prompts the user to open a replay before exporting.
+pub const LAUNCH_HINT: str = "Launch a replay to export a camera."
+
+/// BLENDER_EXPORT_INFO_P1 stores a wrapped segment of BLENDER_EXPORT_INFO.
+priv const BLENDER_EXPORT_INFO_P1: str = "Exports the current Stage or Replay shot directly to an editable Blender (.blend) scene for Cycles and "
+
+/// BLENDER_EXPORT_INFO_P2 stores a wrapped segment of BLENDER_EXPORT_INFO.
+priv const BLENDER_EXPORT_INFO_P2: str = "EEVEE, including rigged heroes, shot-sliced map geometry, and a behind-camera shadow & reflection shell. "
+
+/// BLENDER_EXPORT_INFO_P3 stores a wrapped segment of BLENDER_EXPORT_INFO.
+priv const BLENDER_EXPORT_INFO_P3: str = "Requires Blender 4.2 LTS or newer."
+
+/// BLENDER_EXPORT_INFO describes Blender (.blend) scene export.
+pub const BLENDER_EXPORT_INFO: str = "${BLENDER_EXPORT_INFO_P1}${BLENDER_EXPORT_INFO_P2}${BLENDER_EXPORT_INFO_P3}"
+
+/// BLENDER_READY_STATUS is the initial status line in the Blender export card.
+pub const BLENDER_READY_STATUS: str = "Ready: exports Stage or Replay shots to .blend."
+
+/// PASSES_INFO explains automatic extra pass recording.
+pub const PASSES_INFO: str = "Color video always records first. Ticked passes are extra takes recorded automatically after it."
+
+/// AOV_INFO_P1 stores a wrapped segment of AOV_INFO.
+priv const AOV_INFO_P1: str = "Scene-linear 16-bit half-float OpenEXR passes captured pre-tonemap from Deadlock DX11 for Nuke, Blender, "
+
+/// AOV_INFO_P2 stores a wrapped segment of AOV_INFO.
+priv const AOV_INFO_P2: str = "After Effects, and DaVinci Resolve compositing."
+
+/// AOV_INFO describes scene-linear OpenEXR AOV passes.
+pub const AOV_INFO: str = "${AOV_INFO_P1}${AOV_INFO_P2}"
+
+/// DEPTH_INFO_P1 stores a wrapped segment of DEPTH_INFO.
+priv const DEPTH_INFO_P1: str = "Depth and its extra passes use 100% render scale; your scale is restored afterward. EXR sequences write "
+
+/// DEPTH_INFO_P2 stores a wrapped segment of DEPTH_INFO.
+priv const DEPTH_INFO_P2: str = "lossless ZIP16-compressed 32-bit float Z OpenEXR frames."
+
+/// DEPTH_INFO describes the Depth master and EXR sequence options.
+pub const DEPTH_INFO: str = "${DEPTH_INFO_P1}${DEPTH_INFO_P2}"
+
+/// PLAYERS_ALPHA_INFO_P1 stores a wrapped segment of PLAYERS_ALPHA_INFO.
+priv const PLAYERS_ALPHA_INFO_P1: str = "Exports players.mov in Apple ProRes 4444 (ap4h) with straight alpha transparency. Open in After Effects, "
+
+/// PLAYERS_ALPHA_INFO_P2 stores a wrapped segment of PLAYERS_ALPHA_INFO.
+priv const PLAYERS_ALPHA_INFO_P2: str = "Premiere Pro, DaVinci Resolve, Blender, or VLC (Windows Media Player does not decode ProRes 4444)."
+
+/// PLAYERS_ALPHA_INFO describes the ProRes 4444 alpha output.
+pub const PLAYERS_ALPHA_INFO: str = "${PLAYERS_ALPHA_INFO_P1}${PLAYERS_ALPHA_INFO_P2}"
+
+/// RECORDING_INFO_P1 stores a wrapped segment of RECORDING_INFO.
+priv const RECORDING_INFO_P1: str = "With passes ticked: Record video records the color take. When it finishes, Dolly records each ticked "
+
+/// RECORDING_INFO_P2 stores a wrapped segment of RECORDING_INFO.
+priv const RECORDING_INFO_P2: str = "pass in turn; you do not need to press Finish again."
+
+/// RECORDING_INFO describes how passes run after the color take.
+pub const RECORDING_INFO: str = "${RECORDING_INFO_P1}${RECORDING_INFO_P2}"
+
+/// CLEAN_PLATE_INFO describes the Clean World plate option.
+pub const CLEAN_PLATE_INFO: str = "Records the World layer without Lens Rain or ReShade."
+
+/// MOTION_BLUR_INFO_P1 stores a wrapped segment of MOTION_BLUR_INFO.
+priv const MOTION_BLUR_INFO_P1: str = "Blends several game frames into each video frame. The game renders more frames per video frame, so the "
+
+/// MOTION_BLUR_INFO_P2 stores a wrapped segment of MOTION_BLUR_INFO.
+priv const MOTION_BLUR_INFO_P2: str = "take takes longer to record."
+
+/// MOTION_BLUR_INFO describes multi-sample motion blur.
+pub const MOTION_BLUR_INFO: str = "${MOTION_BLUR_INFO_P1}${MOTION_BLUR_INFO_P2}"
+
+/// BLUR_NEEDS_FIXED explains why motion blur is disabled without fixed-step export.
+pub const BLUR_NEEDS_FIXED: str = "Requires Fixed-step export"
+
+/// BLUR_NO_PLAYERS explains why motion blur is disabled with the Players layer.
+pub const BLUR_NO_PLAYERS: str = "Not available with the Players layer"
+
+/// BLUR_NO_HDR_AOV explains why motion blur is disabled with HDR EXR AOVs.
+pub const BLUR_NO_HDR_AOV: str = "Not available with HDR EXR AOVs"
+
+/// AOV_WORLD_NORMALS is the mat_debug normal mode option that conflicts with motion blur.
+pub const AOV_WORLD_NORMALS: str = "World Normals (mat_debug)"
+
+/// SOURCES lists the export camera sources.
+pub const SOURCES: [str; 2] = ["Camera path", "Player POV"]
+
+/// POV_SECONDS lists the duration presets for Player POV recording.
+pub const POV_SECONDS: [str; 8] = ["1", "2", "5", "10", "15", "30", "60", "120"]
+
+/// PROCESSING_MODES lists CPU priority modes for Players MOV assembly.
+pub const PROCESSING_MODES: [str; 3] = ["Background", "Balanced", "Fast"]
+
+/// FPS_CHOICES lists supported output frame rates.
+pub const FPS_CHOICES: [str; 5] = ["30", "60", "120", "300", "600"]
+
+/// SPEED_CHOICES lists supported export speed multipliers.
+pub const SPEED_CHOICES: [str; 7] = ["0.05", "0.1", "0.25", "0.5", "1", "2", "4"]
+
+/// BLUR_CHOICES lists supported motion-blur sample counts.
+pub const BLUR_CHOICES: [str; 5] = ["Off", "4×", "8×", "16×", "32×"]
+
+/// SHUTTER_CHOICES lists supported shutter angles.
+pub const SHUTTER_CHOICES: [str; 3] = ["90°", "180°", "360°"]
+
+/// SHUTTER_PROFILE_CHOICES lists supported shutter weighting profiles.
+pub const SHUTTER_PROFILE_CHOICES: [str; 3] = ["Box", "Trapezoid", "Bell"]
+
+/// ODT_CHOICES lists supported output display transforms for linear shutter integration.
+pub const ODT_CHOICES: [str; 4] = ["Deadlock", "AgX", "ACES", "Custom LUT"]
+
+/// LUT_SHAPER_CHOICES lists supported custom LUT shaper curves.
+pub const LUT_SHAPER_CHOICES: [str; 3] = ["sRGB", "AgX Log", "ACEScct"]
+
+/// AOV_NORMAL_CHOICES lists supported world-normal AOV modes.
+pub const AOV_NORMAL_CHOICES: [str; 3] = ["Off", "World Normals (mat_debug)", "Depth Normals (0-pass)"]
+
+/// AOV_COMPRESSION_CHOICES lists supported OpenEXR compression codecs.
+pub const AOV_COMPRESSION_CHOICES: [str; 3] = ["ZIP16", "ZIPS", "None"]
+
+/// ResolutionPreset pairs a label with pixel width and height.
+pub struct ResolutionPreset {
+    /// label is the dropdown text.
+    pub label: str,
+    /// width is the horizontal pixel count.
+    pub width: u32,
+    /// height is the vertical pixel count.
+    pub height: u32,
+}
+
+/// RESOLUTION_PRESETS lists common output resolutions.
+pub const RESOLUTION_PRESETS: [ResolutionPreset; 5] = [
+    ResolutionPreset { label: "1920×1080 (1080p)", width: 1920, height: 1080 },
+    ResolutionPreset { label: "2560×1440 (1440p)", width: 2560, height: 1440 },
+    ResolutionPreset { label: "3840×2160 (4K)", width: 3840, height: 2160 },
+    ResolutionPreset { label: "1280×720 (720p)", width: 1280, height: 720 },
+    ResolutionPreset { label: "1080×1920 (Vertical)", width: 1080, height: 1920 },
+]

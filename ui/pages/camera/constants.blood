@@ -1,0 +1,76 @@
+namespace dolly_ui.pages.camera
+
+/// TITLE is the Camera page heading.
+pub const TITLE: str = "Camera"
+
+/// SUBTITLE explains the Camera page under the heading.
+pub const SUBTITLE: str = "Capture cameras from the replay, then edit their timing, curves and attachment."
+
+/// CAMERA_COLUMNS defines the two-column bento widths for the Camera page.
+pub const CAMERA_COLUMNS: dolly_ui.pages.ColumnSpec = dolly_ui.pages.ColumnSpec { main: 613, side: 297, gap: 20, main_min: 460, side_min: 297 }
+
+/// ATTACH_INFO describes the Attach Camera card.
+pub const ATTACH_INFO: str = "Player point of view or weapon camera"
+
+/// CLEARANCE_INFO describes the automatic clearance option.
+pub const CLEARANCE_INFO: str = "Automatic clearance keeps head POV close and forward; other bones use wider spacing. Animated limbs may still cross the view."
+
+/// CURVES_INFO summarizes the Camera Curves controls.
+pub const CURVES_INFO: str = "Drag keys | Up/Down fine tune | Wheel zoom | Right-drag pan"
+
+/// NO_SELECTION is shown when no camera keyframe is selected.
+pub const NO_SELECTION: str = "No camera selected"
+
+/// BONE_PICKER_OPTION is the dropdown entry that opens the Bone Picker.
+pub const BONE_PICKER_OPTION: str = "Bone Picker..."
+
+/// TABLE_MIN_ROWS is the minimum number of visible camera rows.
+pub const TABLE_MIN_ROWS: i64 = 3
+
+/// TABLE_MAX_ROWS is the maximum number of visible camera rows before scrolling.
+pub const TABLE_MAX_ROWS: i64 = 8
+
+/// TABLE_HEADING is the heading row height in design pixels.
+pub const TABLE_HEADING: i64 = 26
+
+/// TABLE_ROW is the height of one camera table row in design pixels.
+pub const TABLE_ROW: i64 = 36
+
+/// LANE_HEIGHT is the minimum height of the curve lanes in design pixels.
+pub const LANE_HEIGHT: i64 = 240
+
+/// BENTO_GAP is the spacing between cards in design pixels.
+pub const BENTO_GAP: i64 = 20
+
+/// STRETCH_LIMIT caps how much spare height the Attach Camera card absorbs in design pixels.
+pub const STRETCH_LIMIT: i64 = 40
+
+/// SETTLE_PASSES limits idle layout passes when fitting curve lanes.
+pub const SETTLE_PASSES: i64 = 4
+
+/// DEFAULT_ASPECT is the fallback standard aspect ratio (16:9).
+pub const DEFAULT_ASPECT: f64 = 16.0 / 9.0
+
+/// MIN_ASPECT is the lowest valid aspect ratio.
+pub const MIN_ASPECT: f64 = 0.5
+
+/// MAX_ASPECT is the highest valid aspect ratio.
+pub const MAX_ASPECT: f64 = 4.0
+
+/// CAPTURE_MODES lists the capture timing dropdown options.
+pub const CAPTURE_MODES: [str; 2] = ["Replay timing", "Timed shot"]
+
+/// ATTACH_POINTS lists the attach point dropdown options.
+pub const ATTACH_POINTS: [str; 3] = ["Eyes", "Weapon", "Bone Picker..."]
+
+/// CLEARANCES lists the clearance dropdown options.
+pub const CLEARANCES: [str; 2] = ["Exact offset", "Automatic clearance"]
+
+/// INTERPOLATIONS lists the path interpolation dropdown options.
+pub const INTERPOLATIONS: [str; 4] = ["spline", "smooth", "linear", "track"]
+
+/// LENS_INTERPOLATIONS lists the framing/lens interpolation dropdown options.
+pub const LENS_INTERPOLATIONS: [str; 3] = ["smooth", "linear", "step"]
+
+/// ASPECT_PRESETS lists standard aspect ratio labels offered in the Normal dropdown.
+pub const ASPECT_PRESETS: [str; 5] = ["16:9", "21:9", "4:3", "1:1", "9:16"]

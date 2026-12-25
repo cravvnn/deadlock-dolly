@@ -1,0 +1,205 @@
+namespace dolly_media.player_pixels
+
+/// PlayerPixelsError reports malformed Players RGBA16F frames.
+@derive(Copy, Eq)
+pub enum PlayerPixelsError {
+    /// Truncated means the input buffer length does not match width * height.
+    Truncated,
+    /// InvalidAlpha means a pixel alpha half-float falls outside [0, 1] or is non-finite.
+    InvalidAlpha,
+    /// InvalidColor means a visible pixel contains an infinite or NaN RGB channel.
+    InvalidColor,
+}
+
+/// message returns the user-facing message matching player_pixels.py.
+pub fn PlayerPixelsError.message(err: PlayerPixelsError) -> str {
+    match err {
+        .Truncated => "Truncated Players pixels.",
+        .InvalidAlpha => "Invalid Players alpha.",
+        .InvalidColor => "Invalid Players color.",
+    }
+}
+
+/// dilate4 computes the 4-connected boolean dilation of a width x height mask.
+priv fn dilate4(mask: [bool], width: u64, height: u64) -> Vec<bool> {
+    let out: Vec<bool> = [false for _ in 0..mask.len()]
+    for y in 0..height {
+        let row = y * width
+        for x in 0..width {
+            let idx = row + x
+            let hit = (y > 0 && mask[idx - width])
+                || (y + 1 < height && mask[idx + width])
+                || (x > 0 && mask[idx - 1])
+                || (x + 1 < width && mask[idx + 1])
+            out[idx] = hit
+        }
+    }
+    out
+}
+
+/// edge_aa_rgba16f applies zero-extra-pass morphological edge AA on linear premultiplied RGBA float32 frames.
+/// Pure horizontal/vertical edges, 1-px slits, and 1-px thin strands stay exact while HDR (>1.0) RGB extends cleanly.
+pub fn edge_aa_rgba16f(width: u64, height: u64, rgba_f32: [f32]) -> Vec<f32> fails { PlayerPixelsError } {
+    // Validate frame shape and skip frames too small to hold an L-corner.
+    let total = width * height
+    if rgba_f32.len() != total * 4 { fail PlayerPixelsError.Truncated }
+    let out: Vec<f32> = [v for v in rgba_f32]
+    if width < 3 || height < 3 { return out }
+
+    // Sanitize alpha and classify opaque pixels.
+    let alpha: Vec<f32> = []
+    let mask: Vec<bool> = []
+    let any_opaque = false
+    let all_opaque = true
+    for i in 0..total {
+        let raw_a = rgba_f32[i * 4 + 3]
+        let clamped = if raw_a.is_finite() { std.num.max(0.0f32, std.num.min(1.0f32, raw_a)) } else { 0.0f32 }
+        let is_opaque = clamped > 0.5f32
+        alpha.push(clamped)
+        mask.push(is_opaque)
+        if is_opaque { any_opaque = true } else { all_opaque = false }
+    }
+    if !any_opaque || all_opaque { return out }
+
+    // Detect strict L-corners and adjacent 1-step slope runs without touching 1-px slits or strands.
+    let outer_l: Vec<bool> = [false for _ in 0..total]
+    let inner_l: Vec<bool> = [false for _ in 0..total]
+    let n_opaque: Vec<u8> = [0u8 for _ in 0..total]
+    let any_corner = false
+    for y in 0..height {
+        let row = y * width
+        for x in 0..width {
+            let idx = row + x
+            let up = y > 0 && mask[idx - width]
+            let dn = y + 1 < height && mask[idx + width]
+            let lt = x > 0 && mask[idx - 1]
+            let rt = x + 1 < width && mask[idx + 1]
+            let count = (if up { 1u8 } else { 0u8 }) + (if dn { 1u8 } else { 0u8 }) + (if lt { 1u8 } else { 0u8 }) + (if rt { 1u8 } else { 0u8 })
+            n_opaque[idx] = count
+            let a = alpha[idx]
+            if !mask[idx] && a < 0.02f32 && (up != dn) && (lt != rt) {
+                outer_l[idx] = true
+                any_corner = true
+            }
+            if mask[idx] && a > 0.98f32 && ((!up) != (!dn)) && ((!lt) != (!rt)) {
+                inner_l[idx] = true
+                any_corner = true
+            }
+        }
+    }
+    if !any_corner { return out }
+
+    // Expand 1-step slope continuations adjacent to strict L-corners.
+    let dil_outer_l = dilate4(outer_l, width, height)
+    let dil_inner_l = dilate4(inner_l, width, height)
+    let outer_run: Vec<bool> = [false for _ in 0..total]
+    let inner_run: Vec<bool> = [false for _ in 0..total]
+    for i in 0..total {
+        let a = alpha[i]
+        if !mask[i] && a < 0.02f32 && n_opaque[i] == 1 && dil_outer_l[i] { outer_run[i] = true }
+        if mask[i] && a > 0.98f32 && (4 - n_opaque[i]) == 1 && dil_inner_l[i] { inner_run[i] = true }
+    }
+    let dil_outer_run = dilate4(outer_run, width, height)
+    let dil_inner_run = dilate4(inner_run, width, height)
+
+    // Compute unpremultiplied straight linear HDR RGB for opaque pixels.
+    let straight: Vec<f32> = [0.0f32 for _ in 0..total * 3]
+    for i in 0..total {
+        if !mask[i] { continue }
+        let denom = std.num.max(alpha[i], 0.00001f32)
+        for ch in 0..3u64 {
+            let v = rgba_f32[i * 4 + ch]
+            let safe = if v.is_finite() && v > 0.0f32 { v } else { 0.0f32 }
+            straight[i * 3 + ch] = safe / denom
+        }
+    }
+
+    // Blend sub-pixel coverage and premultiplied RGB along detected L-corners and shallow slope runs.
+    for y in 0..height {
+        let row = y * width
+        for x in 0..width {
+            let idx = row + x
+            let is_outer_l = outer_l[idx]
+            let is_outer_run = outer_run[idx]
+            let is_inner_l = inner_l[idx]
+            let is_inner_run = inner_run[idx]
+            if is_outer_l || is_outer_run {
+                let out_a = if is_outer_l { if dil_outer_run[idx] { 0.40f32 } else { 0.35f32 } } else { 0.16f32 }
+                let sr = 0.0f32
+                let sg = 0.0f32
+                let sb = 0.0f32
+                let count = 0.0f32
+                if y > 0 && mask[idx - width] {
+                    let n = (idx - width) * 3
+                    sr += straight[n]; sg += straight[n + 1]; sb += straight[n + 2]; count += 1.0f32
+                }
+                if y + 1 < height && mask[idx + width] {
+                    let n = (idx + width) * 3
+                    sr += straight[n]; sg += straight[n + 1]; sb += straight[n + 2]; count += 1.0f32
+                }
+                if x > 0 && mask[idx - 1] {
+                    let n = (idx - 1) * 3
+                    sr += straight[n]; sg += straight[n + 1]; sb += straight[n + 2]; count += 1.0f32
+                }
+                if x + 1 < width && mask[idx + 1] {
+                    let n = (idx + 1) * 3
+                    sr += straight[n]; sg += straight[n + 1]; sb += straight[n + 2]; count += 1.0f32
+                }
+                let denom = std.num.max(count, 1.0f32)
+                out[idx * 4] = (sr / denom) * out_a
+                out[idx * 4 + 1] = (sg / denom) * out_a
+                out[idx * 4 + 2] = (sb / denom) * out_a
+                out[idx * 4 + 3] = out_a
+            } else if is_inner_l || is_inner_run {
+                let out_a = if is_inner_l { if dil_inner_run[idx] { 0.64f32 } else { 0.68f32 } } else { 0.85f32 }
+                let s = idx * 3
+                out[idx * 4] = straight[s] * out_a
+                out[idx * 4 + 1] = straight[s + 1] * out_a
+                out[idx * 4 + 2] = straight[s + 2] * out_a
+                out[idx * 4 + 3] = out_a
+            }
+        }
+    }
+    out
+}
+
+/// read_u16_le decodes a little-endian unsigned 16-bit integer from bytes at offset.
+priv fn read_u16_le(bytes: [u8], offset: u64) -> u16 {
+    bytes[offset].to_u16() | (bytes[offset + 1].to_u16() << 8)
+}
+
+/// push_u16_le appends a little-endian unsigned 16-bit integer to out.
+priv fn push_u16_le(mut out: Vec<u8>, value: u16) {
+    out.push((value & 0xFF).to_u8())
+    out.push(((value >> 8) & 0xFF).to_u8())
+}
+
+/// apply_edge_aa_bytes validates raw little-endian RGBA16F pixels and applies morphological edge AA.
+pub fn apply_edge_aa_bytes(width: u64, height: u64, pixels: [u8]) -> Vec<u8> fails { PlayerPixelsError } {
+    // Reject truncated buffers and non-finite or out-of-range alpha/visible RGB half-floats.
+    let total = width * height
+    if pixels.len() != total * 8 { fail PlayerPixelsError.Truncated }
+    let rgba_f32: Vec<f32> = []
+    for i in 0..total {
+        let base = i * 8
+        let r_bits = read_u16_le(pixels, base)
+        let g_bits = read_u16_le(pixels, base + 2)
+        let b_bits = read_u16_le(pixels, base + 4)
+        let a_bits = read_u16_le(pixels, base + 6)
+        if a_bits > 0x3C00 && a_bits != 0x8000 { fail PlayerPixelsError.InvalidAlpha }
+        let visible = a_bits > 0 && a_bits <= 0x3C00
+        if visible && (((r_bits & 0x7C00) == 0x7C00) || ((g_bits & 0x7C00) == 0x7C00) || ((b_bits & 0x7C00) == 0x7C00)) {
+            fail PlayerPixelsError.InvalidColor
+        }
+        rgba_f32.push(std.f16.from_bits(r_bits).to_f32())
+        rgba_f32.push(std.f16.from_bits(g_bits).to_f32())
+        rgba_f32.push(std.f16.from_bits(b_bits).to_f32())
+        rgba_f32.push(std.f16.from_bits(a_bits).to_f32())
+    }
+
+    // Filter in float32 and pack the result back as little-endian RGBA16F bytes.
+    let smoothed = edge_aa_rgba16f(width, height, rgba_f32)?
+    let out: Vec<u8> = []
+    for v in smoothed { push_u16_le(mut out, v.to_f16().to_bits()) }
+    out
+}

@@ -1,0 +1,134 @@
+namespace dolly_replay.stream
+
+/// SeekResult describes a seek that the session has written.
+@derive(Copy, Eq)
+pub struct SeekResult {
+    /// seq is the number of the request.
+    pub seq: u32,
+    /// replay_tick is the tick that the client shows afterwards.
+    pub replay_tick: u32,
+    /// server_tick is the server tick of the record.
+    pub server_tick: u32,
+    /// delta_from is the server tick that the client holds before the record.
+    pub delta_from: u32,
+    /// demo_tick is the demo tick of the record.
+    pub demo_tick: u32,
+    /// is_full says whether the record does not depend on what the client holds.
+    pub is_full: bool,
+    /// was_flushed says whether a flush record comes before it.
+    pub was_flushed: bool,
+    /// is_flushed_after says whether a flush record comes after it.
+    pub is_flushed_after: bool,
+    /// size is the size of the payload in bytes.
+    pub size: u64,
+}
+
+/// FxList holds the particle systems around a tick, and the filter.
+@derive(Eq)
+pub struct FxList {
+    /// tick is the tick.
+    pub tick: u32,
+    /// hide_all says whether the filter hides every system.
+    pub hide_all: bool,
+    /// solo is the only system that the filter shows, or none.
+    pub solo: Option<u64>,
+    /// hidden holds the systems that the filter hides, in ascending order.
+    pub hidden: Vec<u64>,
+    /// items holds the systems.
+    pub items: Vec<dolly_replay.particles.CatalogItem>,
+}
+
+/// Position is a moment in the stream.
+@derive(Copy, Eq)
+pub struct Position {
+    /// server_tick is the server tick.
+    pub server_tick: u32,
+    /// replay_tick is the tick of the replay.
+    pub replay_tick: u32,
+}
+
+/// Loop is the part of the replay that repeats.
+@derive(Copy, Eq)
+pub struct Loop {
+    /// start is the tick to return to.
+    pub start: u32 = 0,
+    /// end is the last tick before that.
+    pub end: u32 = 0,
+    /// is_enabled says whether the playback repeats the part.
+    pub is_enabled: bool = false,
+    /// is_armed says whether the playback returns when it reaches the end. A seek past the end disarms the loop.
+    pub is_armed: bool = false,
+}
+
+/// Counters counts what a session has done.
+@derive(Copy, Eq)
+pub struct Counters {
+    /// records counts the records that the session has written.
+    pub records: u64 = 0,
+    /// seeks counts the seeks, including those of a loop.
+    pub seeks: u64 = 0,
+    /// discarded counts the records that the session took back.
+    pub discarded: u64 = 0,
+    /// loops counts the returns to the start of a loop.
+    pub loops: u64 = 0,
+}
+
+/// Status describes a session.
+@derive(Eq)
+pub struct Status {
+    /// is_playing says whether the session plays.
+    pub is_playing: bool,
+    /// is_export says whether it only advances by steps.
+    pub is_export: bool,
+    /// rate is the last rate that a request gave.
+    pub rate: f64,
+    /// handed is the last record that the client claimed, or none before it attaches.
+    pub handed: Option<Position>,
+    /// produced is the last record that the session wrote, or none before the client attaches.
+    pub produced: Option<Position>,
+    /// unread is the number of records that the client has not claimed.
+    pub unread: u64,
+    /// ring is the state of the ring.
+    pub ring: RingState,
+    /// seq is the number of the last request in the order.
+    pub seq: u32,
+    /// epoch is its epoch.
+    pub epoch: u32,
+    /// seek_seq is the number of the request that caused the last seek.
+    pub seek_seq: u32,
+    /// hide_mask holds the kinds of entities that the client does not see.
+    pub hide_mask: u8,
+    /// loop_range is the loop.
+    pub loop_range: Loop,
+    /// step_queue is the number of steps left.
+    pub step_queue: u32,
+    /// has_pending_seek says whether a seek waits for the client to attach.
+    pub has_pending_seek: bool,
+    /// counters counts what the session has done.
+    pub counters: Counters,
+    /// flushes counts the flush records.
+    pub flushes: u64,
+    /// last_error is the last error, or none.
+    pub last_error: Option<StreamError>,
+    /// fx_hide_all says whether the filter hides every particle system.
+    pub fx_hide_all: bool,
+    /// fx_hidden is the number of systems that the filter hides.
+    pub fx_hidden: u64,
+    /// fx_solo is the only system that the filter shows, or none.
+    pub fx_solo: Option<u64>,
+}
+
+/// Reply answers a request.
+@derive(Eq)
+pub struct Reply {
+    /// is_stale says that the session ignored the request because a newer one came first.
+    pub is_stale: bool = false,
+    /// is_pending says that a seek waits for the client to attach.
+    pub is_pending: bool = false,
+    /// seek describes the seek that the request caused, or is none.
+    pub seek: Option<SeekResult> = .None,
+    /// fx holds the particle systems that the request asked for, or none.
+    pub fx: Option<FxList> = .None,
+    /// status is the status after the request.
+    pub status: Status,
+}

@@ -1,0 +1,19 @@
+namespace dolly_common
+
+/// clamp_f64 restricts `value` to the closed interval [`lo`, `hi`].
+pub fn clamp_f64(value: f64, lo: f64, hi: f64) -> f64 {
+    if value < lo { return lo }
+    if value > hi { return hi }
+    return value
+}
+
+/// lerp_f64 linearly interpolates between `a` and `b` by factor `t`.
+pub fn lerp_f64(a: f64, b: f64, t: f64) -> f64 {
+    a + (b - a) * t
+}
+
+test "clamp_f64 and lerp_f64 handle bounds and interpolation" {
+    std.r#test.assert_eq("below", clamp_f64(-1.0, 0.0, 1.0), 0.0)
+    std.r#test.assert_eq("above", clamp_f64(2.0, 0.0, 1.0), 1.0)
+    std.r#test.assert_eq("mid", lerp_f64(10.0, 20.0, 0.25), 12.5)
+}

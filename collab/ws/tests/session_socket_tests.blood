@@ -1,0 +1,222 @@
+namespace dolly_collab
+
+/// Cable joins a connection of a session to one of the server.
+@derive(Copy)
+priv struct Cable {
+    /// seat is the position of the session.
+    seat: u64,
+    /// line is the connection as the session numbers it.
+    line: u64,
+    /// remote is the connection as the server numbers it.
+    remote: u64,
+}
+
+/// Seat is a session with its socket and its project.
+priv struct Seat {
+    /// session is the session.
+    session: CollabSession,
+    /// socket carries its messages.
+    socket: SessionSocket,
+    /// project is what its user edits.
+    project: FlatState,
+}
+
+/// LanStage is a server with sessions that reach it over bytes alone.
+priv struct LanStage {
+    /// server is the server.
+    server: LanServer,
+    /// seats holds the sessions.
+    seats: Vec<Seat> = [],
+    /// cables holds the open connections.
+    cables: Vec<Cable> = [],
+    /// now is the time.
+    now: Moment,
+}
+
+/// new_seat returns a session that starts to enter a room.
+priv fn new_seat(name: str, url: str, is_new: bool, project: FlatState) -> Seat fails { SessionError } {
+    let session = CollabSession.new(name, false)
+    session.start(RoomOrder { mode: .Lan, url: url.clone(), code: "ABC234", is_new }, project)?
+    Seat { session: move session, socket: SessionSocket.new(), project: project.clone() }
+}
+
+/// moves runs a session until nothing is left to do but to move bytes. It applies the patches to the project.
+priv fn moves(mut seat: Seat, now: Moment) -> Vec<LineEffect> {
+    for effect in seat.socket.run(mut seat.session, now) {
+        if effect is .Patch { shared, timeline } {
+            seat.project.patch(shared)
+            seat.project.patch(timeline)
+        }
+    }
+    let noise: Vec<u8> = [(index * 7 % 251).to_u8() for index in 0..seat.socket.entropy_len()]
+    seat.socket.take_effects(noise, now)
+}
+
+/// carry_line does one effect of a session.
+priv fn carry_line(mut stage: LanStage, at: u64, effect: LineEffect) {
+    match effect {
+        .Connect { connection, .. } => {
+            let salt: Vec<u8> = [9u8 for _ in 0..SALT_BYTES]
+            stage.cables.push(Cable { seat: at, line: connection, remote: stage.server.accept(salt, stage.now) })
+            stage.seats[at].socket.connected(connection, salt)
+        },
+        .Write { connection, bytes } => {
+            for cable in stage.cables.clone() { if cable.seat == at && cable.line == connection { stage.server.received(cable.remote, bytes, FakeHasher {}, stage.now) } }
+        },
+        .Hangup { connection } => {
+            for cable in stage.cables.clone() { if cable.seat == at && cable.line == connection { stage.server.lost(cable.remote, stage.now) } }
+            stage.cables.retain { cable => cable.seat != at || cable.line != connection }
+        },
+    }
+}
+
+/// deliver hands bytes of the server to the session on a connection.
+priv fn deliver(mut stage: LanStage, remote: u64, bytes: [u8]) {
+    stage.server.written(remote)
+    for cable in stage.cables.clone() {
+        if cable.remote == remote { stage.seats[cable.seat].socket.received(mut stage.seats[cable.seat].session, cable.line, bytes, stage.now) }
+    }
+}
+
+/// carry_on moves bytes both ways until nobody has any left.
+priv fn carry_on(mut stage: LanStage) {
+    let is_busy = true
+    while is_busy {
+        is_busy = false
+        for at in 0..stage.seats.len() {
+            for effect in moves(mut stage.seats[at], stage.now) {
+                is_busy = true
+                carry_line(mut stage, at, effect)
+            }
+        }
+        for effect in stage.server.take_effects() {
+            is_busy = true
+            if effect is .Write { connections, bytes } { for remote in connections { deliver(mut stage, remote, bytes) } }
+        }
+    }
+}
+
+/// two_seats returns a server with a host whose scene has one entry, and a guest.
+priv fn two_seats() -> LanStage fails { SessionError, ProtocolError } {
+    let stage = LanStage { server: LanServer.new(RoomLimits {}), now: at_time(100.0) }
+    let project = FlatState.new()
+    project.set("scene:1", json_from_text("seed"))?
+    stage.seats.push(new_seat("Ann", "ws://h", true, project)?)
+    carry_on(mut stage)
+    stage.seats.push(new_seat("Bob", "ws://h", false, FlatState.new())?)
+    carry_on(mut stage)
+    let_pass(mut stage, 100)
+    stage
+}
+
+/// let_pass lets time go by for everybody.
+priv fn let_pass(mut stage: LanStage, ms: u64) {
+    stage.now = Moment { seconds: stage.now.seconds + ms.to_f64() / 1000.0, wall_ms: stage.now.wall_ms + ms }
+    for seat in mut stage.seats {
+        seat.socket.tick(mut seat.session, stage.now)
+        seat.session.tick(stage.now)
+    }
+    stage.server.tick(stage.now)
+    carry_on(mut stage)
+}
+
+/// change edits the project of a session and lets the others see it.
+priv fn change(mut stage: LanStage, at: u64, key: str, text: str) fails { ProtocolError } {
+    stage.seats[at].project.set(key, json_from_text(text))?
+    stage.seats[at].session.sync(stage.seats[at].project.clone(), stage.now)
+    carry_on(mut stage)
+    let_pass(mut stage, 100)
+}
+
+test "session socket: edits travel over bytes and outlive a broken connection" {
+    let stage = two_seats()?
+    assert stage.seats[0].session.is_host() && stage.seats[1].session.is_online() && stage.seats[1].session.peer_id() == 2
+    assert stage.seats[1].project.get("scene:1") == .Some("\"seed\"")
+    change(mut stage, 1, "scene:1", "from Bob")?
+    change(mut stage, 0, "scene:2", std.text.repeat("é", 40_000))?
+    assert stage.seats[0].project.get("scene:1") == .Some("\"from Bob\"")
+    assert stage.seats[1].project.get("scene:2") == stage.seats[0].project.get("scene:2")
+
+    // Both sides notice the break, and Bob edits before he is back.
+    let cable = stage.cables[1]
+    stage.cables.retain { row => row.remote != cable.remote }
+    stage.server.lost(cable.remote, stage.now)
+    stage.seats[1].socket.lost(mut stage.seats[1].session, cable.line, "connection reset", stage.now)
+    assert !stage.seats[1].session.is_online()
+    change(mut stage, 1, "scene:3", "while away")?
+    assert stage.seats[1].session.is_online() && stage.cables.len() == 2 && stage.cables[1].line == cable.line + 1
+    assert stage.seats[0].project.get("scene:3") == .Some("\"while away\"")
+}
+
+test "session socket: leaving says goodbye, and a silent server cannot hold it up" {
+    // The server answers at once.
+    let stage = two_seats()?
+    stage.seats[1].session.leave("")
+    carry_on(mut stage)
+    assert stage.cables.len() == 1 && stage.seats[1].socket.next_deadline() == .None && stage.seats[0].session.peers().len() == 1
+
+    // This one does not.
+    stage.seats[0].session.leave("")
+    let line = stage.cables[0].line
+    let noise = [0u8, 0, 0, 0]
+    let farewell = Frame { opcode: .Close, payload: SocketClose { code: 1000 }.encode() }.encode(.Some(noise))
+    assert stage.seats[0].socket.run(mut stage.seats[0].session, stage.now).len() > 0 && stage.seats[0].socket.entropy_len() == 4
+    assert stage.seats[0].socket.take_effects(noise, stage.now) == [.Write { connection: line, bytes: farewell }]
+    let ends_at = stage.now.seconds + 2.0
+    assert stage.seats[0].socket.next_deadline() == .Some(ends_at)
+    stage.seats[0].socket.tick(mut stage.seats[0].session, at_time(ends_at))
+    assert stage.seats[0].socket.take_effects([], at_time(ends_at)) == [.Hangup { connection: line }]
+}
+
+test "session socket: a server that does not answer is given up after ten seconds" {
+    let seat = new_seat("Ann", "wss://Example.com:444/base", true, FlatState.new())?
+    let address = SocketAddress.parse("wss://example.com:444/base/room/ABC234")?
+    assert moves(mut seat, at_time(100.0)) == [.Connect { connection: 1, address: address.clone(), delay_s: 0.0 }]
+    let salt: Vec<u8> = [0u8 for _ in 0..SOCKET_KEY_BYTES]
+    seat.socket.connected(1, salt)
+    let request = std.bytes.of_str(upgrade_request(address, "AAAAAAAAAAAAAAAAAAAAAA=="))
+    assert moves(mut seat, at_time(100.0)) == [.Write { connection: 1, bytes: move request }]
+
+    // The session hears of it once and stays out.
+    assert seat.socket.next_deadline() == .Some(110.0)
+    seat.socket.tick(mut seat.session, at_time(109.9))
+    assert moves(mut seat, at_time(109.9)).is_empty() && seat.session.state() == .Connecting
+    seat.socket.tick(mut seat.session, at_time(110.0))
+    assert moves(mut seat, at_time(110.0)) == [.Hangup { connection: 1 }] && seat.session.state() == .Error
+    assert seat.socket.next_deadline() == .None
+}
+
+test "session socket: an address that makes no sense fails without a connection" {
+    let seat = new_seat("Ann", "http://h", false, FlatState.new())?
+    assert moves(mut seat, at_time(100.0)).is_empty() && seat.session.state() == .Error && seat.socket.lines.is_empty()
+}
+
+/// live_line returns a connection whose server sent a text right behind its answer to the handshake.
+priv fn live_line(connection: u64) -> Line fails { HandshakeError } {
+    let address = SocketAddress.parse("ws://h/room/ABC234")?
+    let client = ClientSocket.new(address, 100)
+    let salt: Vec<u8> = [0u8 for _ in 0..SOCKET_KEY_BYTES]
+    client.connected(salt)
+    let _ = client.take_output([])
+    let answer = std.bytes.of_str(upgrade_response("AAAAAAAAAAAAAAAAAAAAAA=="))
+    answer.push_bytes(reply("early"))
+    assert client.receive(answer[..30]).is_empty() && client.receive(answer[30..]) == [.Opened, text_event("early")]
+    Line { connection, address: move address, stage: .Live, client: move client }
+}
+
+test "session socket: every connection masks with random bytes of its own" {
+    let socket = SessionSocket { lines: [live_line(1)?, live_line(2)?] }
+    for line in mut socket.lines { line.client.send_text("x")? }
+    let noise = [1u8, 2, 3, 4, 5, 6, 7, 8]
+    let frame = Frame { opcode: .Text, payload: std.bytes.of_str("x") }
+    assert socket.entropy_len() == 8 && socket.take_effects(noise, at_time(100.0)) == [
+        .Write { connection: 1, bytes: frame.encode(.Some([1, 2, 3, 4])) }, .Write { connection: 2, bytes: frame.encode(.Some([5, 6, 7, 8])) },
+    ]
+}
+
+test "session socket: the wait before an attempt does not count against its server" {
+    let line = live_line(1)?
+    line.stage = .Wanted { delay_s: 2.0 }
+    let socket = SessionSocket { lines: [move line] }
+    assert socket.take_effects([], at_time(100.0)).len() == 1 && socket.next_deadline() == .Some(112.0)
+}

@@ -1,0 +1,107 @@
+namespace dolly_bridge
+
+/// Handling says what became of an event.
+@derive(Copy, Eq)
+pub enum Handling {
+    /// Handled means that Dolly did what the person asked for.
+    Handled,
+    /// Busy means that another task is running. The event stays in the queue for later.
+    Busy,
+}
+
+/// EditBatch says how the edits of several waiting events become undo steps.
+@derive(Eq)
+pub enum EditBatch {
+    /// Separate keeps the undo steps that each action chooses.
+    Separate,
+    /// Together makes all edits one undo step.
+    Together {
+        /// key names the step.
+        key: str,
+    },
+    /// Sorted makes one step of the drags and another one of the other edits.
+    Sorted {
+        /// drag names the step for drags.
+        drag: str,
+        /// once names the step for the other edits.
+        once: str,
+    },
+}
+
+/// batch_key returns the undo step of an edit that would choose `key` by itself.
+priv fn batch_key(batch: EditBatch, key: Option<str>) -> Option<str> {
+    match batch {
+        .Separate => key.clone(),
+        .Together { key: shared } => .Some(shared.clone()),
+        .Sorted { drag, once } => .Some(if key.is_some() { drag.clone() } else { once.clone() }),
+    }
+}
+
+/// FrozenBone is the pose of one bone in a frozen clip frame.
+@derive(Copy, Eq)
+pub struct FrozenBone {
+    /// key is the number of the bone.
+    pub key: u32,
+    /// angles holds pitch, yaw and roll.
+    pub angles: [f64; 3],
+}
+
+/// FrozenPose is a frozen clip frame of which the game has sent some bones.
+@derive(Eq)
+pub struct FrozenPose {
+    /// index is the place of the character in the scene.
+    pub index: u64,
+    /// uid is the character's identity.
+    pub uid: u32,
+    /// token tells this frame from others.
+    pub token: f64,
+    /// total is the number of bones to come.
+    pub total: u64,
+    /// bones lists the bones so far.
+    pub bones: Vec<FrozenBone> = [],
+}
+
+/// DispatchState is what the routes remember between events.
+@derive(Eq)
+pub struct DispatchState {
+    /// has_object_picker turns on the Object Picker, which the released app does not offer yet.
+    pub has_object_picker: bool = false,
+    /// batch says how the edits of waiting events become undo steps. Whoever hands over the events sets it.
+    pub batch: EditBatch = .Separate,
+    /// frozen is a clip frame that has not arrived completely.
+    pub frozen: Option<FrozenPose> = .None,
+    /// staged lists the selected items of the timeline that the game has sent for the next action of the clipboard.
+    pub staged: Vec<StagedItem> = [],
+    /// clipboard lists the copied items of the timeline.
+    pub clipboard: Vec<CopiedItem> = [],
+    /// preview_drag is the last drag in the camera preview that had a number, or nothing after an edit without one.
+    pub preview_drag: Option<PreviewDrag> = .None,
+    /// playing says how the timeline plays, or is nothing while it stands still.
+    pub playing: Option<PlayingTimeline> = .None,
+    /// sound_ticket is the number of the last request to play or stop the sound of the timeline.
+    pub sound_ticket: u64 = 0,
+    /// failed_sound is the last file that Dolly could not read, or empty.
+    pub failed_sound: str = "",
+    /// is_scanning_sounds is true while the host reads the list of the game's sounds.
+    pub is_scanning_sounds: bool = false,
+    /// audition_ticket is the number of the last request to the second player.
+    pub audition_ticket: u64 = 0,
+    /// audition_changes counts what the second player has shown.
+    pub audition_changes: u32 = 0,
+    /// skips_replace is true after a selection failed, so that the replacement that comes with it changes no other camera.
+    pub skips_replace: bool = false,
+    /// view_aids holds the light shafts and the marks in the view, which last as long as the session.
+    pub view_aids: PostFx = PostFx {},
+    /// camera_guard holds what keeps the camera away from walls and what moves it.
+    pub camera_guard: CameraExt = CameraExt {},
+    /// shader_curves lists the ReShade settings that change over time.
+    pub shader_curves: Vec<ShaderCurve> = [],
+    /// cut_attach lists the cameras that a player carries, in the order of their numbers.
+    pub cut_attach: Vec<CutAttach> = [],
+    /// ride_offsets holds the offsets that the game has sent for the next ride on a character.
+    pub ride_offsets: [f64; 6] = [-95.0, 0.0, 12.0, 0.0, 0.0, 0.0],
+    /// cinematic is the last request of the game to prepare the shot.
+    pub cinematic: Option<CinematicRequest> = .None,
+    /// lift is how far Dolly is with turning a part of the replay into a shot.
+    pub lift: LiftPhase = .Idle,
+}

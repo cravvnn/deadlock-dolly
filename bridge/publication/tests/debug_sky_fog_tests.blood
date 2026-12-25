@@ -1,0 +1,72 @@
+namespace dolly_bridge.publication.tests
+
+test "debug view transitions cheats and suspend" {
+    let console = FakeDebugConsole {}
+    let state = dolly_bridge.publication.fx.DebugViewState {}
+    assert dolly_bridge.publication.fx.debug_view_options().len() == 12
+
+    let next = state.apply("Wireframe", mut console)?
+    assert next == "wireframe"
+    assert state.cheats_owned
+    assert console.commands[0] == "sv_cheats 1"
+    assert console.commands[1] == "mat_wireframe 1"
+
+    let _ = state.apply("visibility_grid", mut console)?
+    assert !state.cheats_owned
+    assert state.vis_grid_active
+    assert state.is_heavy()
+    assert state.suspend(mut console)
+    assert state.suspended
+    assert !state.vis_grid_active
+    assert state.resume(mut console)
+    assert !state.suspended
+    assert state.vis_grid_active
+
+    state.reset_best_effort(mut console)
+    assert state.current == "normal"
+    assert !state.vis_grid_active
+}
+
+test "skybox choices paths and bc6h cache header" {
+    let (pk, pi) = dolly_bridge.publication.fx.sky_wire_choice("studio_neutral")?
+    assert pk == 1 && pi == 0
+    let (sk, si) = dolly_bridge.publication.fx.sky_wire_choice("stock_dl_dusk")?
+    assert sk == 2 && si == 0
+    assert dolly_bridge.publication.fx.is_stock_sky("stock_dl_dusk")
+    assert !dolly_bridge.publication.fx.is_stock_sky("studio_neutral")
+    assert (try dolly_bridge.publication.fx.sky_wire_choice("nonexistent")).is_err()
+
+    assert (try dolly_bridge.publication.fx.validate_custom_sky_path("/skies/sunset.hdr")).is_ok()
+    assert (try dolly_bridge.publication.fx.validate_custom_sky_path("relative/sky.png")).is_err()
+    assert (try dolly_bridge.publication.fx.validate_custom_sky_path("/skies/sky.bmp")).is_err()
+
+    assert dolly_bridge.publication.fx.bc6h_bytes(16) == 256
+    assert dolly_bridge.publication.fx.bc6h_bytes(512) == 262144
+    assert dolly_bridge.publication.fx.bc6h_bytes(10) == 144
+
+    let hdr = dolly_bridge.publication.fx.pack_sky_cache_header(256, 4, 6, 9999)
+    let dec = dolly_bridge.publication.fx.read_sky_cache_header(hdr).get()?
+    assert dec.face == 256
+    assert dec.mip_count == 4
+    assert dec.face_count == 6
+    assert dec.source_length == 9999
+}
+
+test "fog volume basis sdf parity and presets" {
+    let (fwd, left, up) = dolly_bridge.publication.fx.source_basis([30.0, 60.0, 0.0])
+    assert std.f64.abs(fwd[0] - 0.4330127) < 1e-5
+    assert std.f64.abs(fwd[1] - 0.75) < 1e-5
+    assert std.f64.abs(fwd[2] + 0.5) < 1e-5
+    assert std.f64.abs(left[0] + 0.8660254) < 1e-5
+    assert std.f64.abs(up[2] - 0.8660254) < 1e-5
+
+    let vol = dolly_bridge.publication.fx.FogVolume {}
+    let center = dolly_bridge.publication.fx.evaluate_sdf_density(vol.clone(), [0.0, 0.0, 0.0])
+    assert std.f64.abs(center - 0.5155510607557384) < 1e-6
+    assert dolly_bridge.publication.fx.evaluate_sdf_density(vol, [1000.0, 0.0, 0.0]) == 0.0
+
+    let preset = dolly_bridge.publication.fx.fog_volume_preset("alley_haze").get()?
+    let obj = preset.to_placed_object()?
+    assert obj.is_fog_volume()
+    assert dolly_bridge.publication.fx.fog_volume_preset("missing").is_none()
+}

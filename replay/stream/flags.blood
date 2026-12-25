@@ -1,0 +1,38 @@
+namespace dolly_replay.stream
+
+/// PAUSED is the ring flag for a session that does not play.
+pub const PAUSED: u32 = 4
+
+/// EXPORTING is the ring flag for a session that only advances by steps.
+pub const EXPORTING: u32 = 8
+
+/// CLOSING is the ring flag that tells the client to leave the stream.
+pub const CLOSING: u32 = 16
+
+/// AT_END is the ring flag for a session with no more ticks to play.
+pub const AT_END: u32 = 64
+
+/// SEEKING is the ring flag for a session that has discarded records and not yet written new ones.
+/// It tells the client to wait, because an empty ring means a stall otherwise.
+pub const SEEKING: u32 = 256
+
+/// RECORD_SEEK marks a record that moves the client to another tick.
+pub const RECORD_SEEK: u32 = 1
+
+/// RECORD_LOOP marks a seek from the end of the loop to its start.
+pub const RECORD_LOOP: u32 = 2
+
+/// RECORD_STEP marks a tick that a step asked for.
+pub const RECORD_STEP: u32 = 4
+
+/// RECORD_FILTER marks a seek that shows a changed filter.
+pub const RECORD_FILTER: u32 = 8
+
+/// RECORD_IDLE marks a record that moves server time but not the replay.
+pub const RECORD_IDLE: u32 = 16
+
+/// STRIPPED_MESSAGE is the kind of the messages with players' input (svc_UserCmds). A source for this stream leaves them out.
+pub const STRIPPED_MESSAGE: u32 = 76
+
+/// PRESERVED is the part of a hide mask for classes that must always be there. A request cannot hide them.
+pub const PRESERVED: u8 = 16

@@ -1,0 +1,142 @@
+namespace dolly_core.controller
+
+/// NO_CAMERA is the message when Dolly's plugin does not run in the game.
+priv const NO_CAMERA: str = "Stage mode needs the native camera bridge."
+
+/// NO_STAGE is the message while no map is open.
+priv const NO_STAGE: str = "Launch the local replay from Dolly first."
+
+/// StageEntry says how the game came to the map.
+@derive(Copy, Eq)
+pub struct StageEntry {
+    /// map is the map.
+    pub map: StageMap,
+    /// is_loaded says whether Dolly has loaded it. The game starts with the hideout.
+    pub is_loaded: bool = false,
+    /// world_generation is the number of the loaded map in the plugin.
+    pub world_generation: Option<i64> = .None,
+    /// frame_count is the number of the first frame that Dolly has seen there.
+    pub frame_count: i64 = 0,
+    /// has_hero says whether the user has a hero.
+    pub has_hero: bool = false,
+}
+
+/// PreparedTake is a recording that waits for its shot.
+@derive(Eq)
+priv struct PreparedTake {
+    /// session is the run of the game.
+    session: u64,
+    /// name is the name of the session on the map.
+    name: str,
+}
+
+/// StageMode lets the user build, animate and record on a live map without a replay. The user either plays a hero with the display of the game,
+/// or has Dolly's camera without it. The plugin in the game knows the session by the name of the map and refuses it while a replay plays.
+@derive(Eq)
+pub struct StageMode {
+    /// map is the open map, or none while a replay is open.
+    pub map: Option<StageMap> = .None,
+    /// pauses_events says whether the events of a match stay off.
+    pub pauses_events: bool = true,
+    /// entry says how the game came to the map.
+    pub entry: Option<StageEntry> = .None,
+    /// controls is what the last check has found.
+    pub controls: Option<StageControls> = .None,
+    /// journal holds the user's own values.
+    priv journal: CvarJournal = CvarJournal {},
+    /// particles_hidden_at is when the particles around the hero have started to fade.
+    priv particles_hidden_at: Option<f64> = .None,
+    /// prepared is a recording that waits for its shot.
+    priv prepared: Option<PreparedTake> = .None,
+    /// take_hero is the hero of the last recording of a movement, or none before the first.
+    priv take_hero: Option<str> = .None,
+}
+
+/// open starts a session on a map in a new game, or switches to another one. What Dolly has noted about an earlier map does not count any more.
+pub fn StageMode.open(mut stage: StageMode, map: StageMap) {
+    // Nothing is known about the new map.
+    stage.map = .Some(map)
+    stage.entry = .None
+    stage.controls = .None
+
+    // The new game has its own values.
+    stage.journal = CvarJournal {}
+    stage.particles_hidden_at = .None
+    stage.prepared = .None
+}
+
+/// close ends the session after the game has its settings back.
+pub fn StageMode.close(mut stage: StageMode) {
+    stage.map = .None
+    stage.particles_hidden_at = .None
+    stage.prepared = .None
+}
+
+/// open_map returns the map, and fails while a replay is open.
+priv fn open_map(stage: StageMode) -> StageMap fails { GameFault } {
+    if stage.map is .Some(map) { map } else { fail refused(NO_STAGE) }
+}
+
+/// check_stage asks the game whether it still has no replay. It fails when no map is open.
+pub fn StageMode.check_stage<H: StageHost>(stage: StageMode, mut host: H, limit_seconds: f64 = 3.0) fails { StageFault } {
+    if stage.map.is_none() { fail StageFault { kind: .Refused, message: NO_STAGE } }
+    if host.plays_replay(limit_seconds)? != .Some(true) { return }
+    fail StageFault { kind: .Refused, message: "A replay started during the stage session. Close the game and start the stage again." }
+}
+
+/// need_stage does the same for a caller that does not have to know how it failed.
+priv fn need_stage<H: StageHost>(stage: StageMode, mut host: H) fails { GameFault } {
+    stage.check_stage(mut host) catch { StageFault { message, .. } => { fail refused(message) } }
+}
+
+/// check_camera fails when a status of the plugin does not belong to the open map, or when the plugin does not have the camera. An idle plugin
+/// is only fine if the caller says so.
+pub fn StageMode.check_camera(stage: StageMode, status: StageStatus, allows_idle: bool = false) fails { GameFault } {
+    // The plugin forgets the name while it does nothing.
+    let is_idle = status.state == .Probe || status.state == .Stopped
+    let is_nameless = allows_idle && is_idle && status.session.is_empty()
+    if status.session != open_map(stage)?.session_name() && !is_nameless {
+        fail refused("The native stage camera lost its session. Camera playback stopped; start the stage again through Dolly.")
+    }
+
+    // Some states have no camera.
+    let is_broken = status.state == .Fault || status.state == .Unsupported || status.state == .Starting
+    if is_broken || is_idle && !allows_idle { fail refused("Native camera is unavailable: ${explain(status)}") }
+}
+
+/// valid_pose returns a camera from a status, and fails if it is not there or not whole.
+priv fn valid_pose(pose: Option<CameraPose>) -> CameraPose fails { GameFault } {
+    let .Some(known) = pose else { fail refused("Native camera telemetry has no valid view pose.") }
+    let numbers = [known.x, known.y, known.z, known.pitch, known.yaw, known.roll, known.aspect_ratio]
+    if !numbers.all({ number => number.is_finite() }) { fail refused("Native camera telemetry contains a non-finite view pose.") }
+    known.clone()
+}
+
+/// StageHandoff is what became of the camera at the end of a shot.
+@derive(Copy, Eq)
+pub enum StageHandoff {
+    /// Free means that the plugin does not have the camera.
+    Free,
+    /// Held means that the plugin holds the last view.
+    Held,
+}
+
+/// hand_off holds the last view of a shot. If the plugin has lost the session, the game gets the camera.
+pub fn StageMode.hand_off<H: GameConsole + GameUiHost + StageHost>(stage: StageMode, mut host: H) -> StageHandoff fails { GameFault } {
+    // Only a plugin with the camera can hold it.
+    if !host.has_stage_camera() || !host.owns_camera() { return .Free }
+    if !host.is_alive() {
+        host.drop_stage_camera()
+        return .Free
+    }
+
+    // Hold it if it is still the same map.
+    let status = host.camera_status()?
+    if (try stage.check_camera(status)) is .Err(_) {
+        host.release_stage_camera()?
+        host.drop_stage_camera()
+        return .Free
+    }
+    if status.state == .Playing { host.hold_stage_camera()? }
+    .Held
+}

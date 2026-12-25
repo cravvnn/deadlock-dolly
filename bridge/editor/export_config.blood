@@ -1,0 +1,189 @@
+namespace dolly_bridge
+
+/// DepthExport selects the depth files that a video export writes.
+@derive(Copy, Eq)
+pub enum DepthExport {
+    /// Off writes no depth.
+    Off,
+    /// Master writes the depth video.
+    Master,
+    /// MasterAndExr also writes a file with exact distances for every frame.
+    MasterAndExr,
+}
+
+/// NormalExport selects how an export finds the direction of surfaces.
+@derive(Copy, Eq)
+pub enum NormalExport {
+    /// Off writes no directions.
+    Off,
+    /// World reads them from the game.
+    World,
+    /// Geometric derives them from depth.
+    Geometric,
+}
+
+/// ExrCompression selects how EXR files are compressed.
+@derive(Copy, Eq)
+pub enum ExrCompression {
+    /// Zip compresses blocks of 16 lines.
+    Zip,
+    /// Zips compresses every line on its own.
+    Zips,
+    /// Uncompressed stores the pixels as they are.
+    Uncompressed,
+}
+
+/// PassExport selects the separate render passes that an export writes.
+@derive(Copy)
+pub struct PassExport {
+    /// beauty_hdr writes the full picture with its whole range.
+    pub beauty_hdr: bool = false,
+    /// players_hdr writes the players with their whole range.
+    pub players_hdr: bool = false,
+    /// emission writes the light that surfaces give off.
+    pub emission: bool = false,
+    /// shadows writes the shadows.
+    pub shadows: bool = false,
+    /// shadow_ao writes the shading in corners.
+    pub shadow_ao: bool = false,
+    /// multipart collects the passes in one file for each frame.
+    pub multipart: bool = false,
+    /// normals selects the surface directions.
+    pub normals: NormalExport = NormalExport.Off,
+    /// compression selects how the files are compressed.
+    pub compression: ExrCompression = ExrCompression.Zip,
+    /// crypto_hero enables the Cryptomatte hero ID plate.
+    pub crypto_hero: bool = false,
+    /// crypto_object enables the Cryptomatte object ID plate.
+    pub crypto_object: bool = false,
+    /// crypto_material enables the Cryptomatte material ID plate.
+    pub crypto_material: bool = false,
+    /// shutter_linear accumulates motion blur in linear HDR space.
+    pub shutter_linear: bool = false,
+    /// odt_mode selects 0 deadlock, 1 agx, 2 aces, or 3 custom_lut.
+    pub odt_mode: u32 = 0,
+}
+
+/// ExportConfig is what the export panel shows.
+pub struct ExportConfig {
+    /// fps is the frame rate: 30, 60, 120, 300, or 600.
+    pub fps: u32 = 60,
+    /// bitrate_mbps is the bitrate: 10, 20, or 40.
+    pub bitrate_mbps: u32 = 20,
+    /// encoder is the number of the video encoder, from 0 to 10.
+    pub encoder: u32 = 0,
+    /// speed is the replay speed in the video, from 0.05 to 4.
+    pub speed: f64 = 1.0,
+    /// is_fixed_step renders every frame however long it takes.
+    pub is_fixed_step: bool = false,
+    /// shutter_samples is the number of pictures blended into one frame: 1, 4, 8, 16, or 32.
+    pub shutter_samples: u32 = 1,
+    /// shutter_angle is the length of the motion blur: 90, 180, or 360 degrees.
+    pub shutter_angle: u32 = 180,
+    /// shutter_profile selects 0 box, 1 triangle, or 2 gaussian shutter weighting.
+    pub shutter_profile: u32 = 0,
+    /// shutter_centered centers shutter samples around the frame timestamp.
+    pub shutter_centered: bool = false,
+    /// pov_seconds is the length of a video from a player's view, from 0.1 to 120, when that is the source.
+    pub pov_seconds: Option<f64> = .None,
+    /// depth selects the depth files.
+    pub depth: DepthExport = DepthExport.Off,
+    /// passes selects the separate render passes.
+    pub passes: PassExport = PassExport {},
+    /// layer_world writes the world without players and effects.
+    pub layer_world: bool = false,
+    /// layer_players writes only the players.
+    pub layer_players: bool = false,
+    /// layer_effects writes only the effects.
+    pub layer_effects: bool = false,
+    /// layer_sky writes only the sky.
+    pub layer_sky: bool = false,
+    /// world_hide_shadows suppresses shadows in the world layer plate.
+    pub world_hide_shadows: bool = false,
+    /// layer_npcs writes only NPCs into a separate layer.
+    pub layer_npcs: bool = false,
+    /// players_edge_aa enables edge anti-aliasing on player layer captures.
+    pub players_edge_aa: bool = false,
+    /// clean_world_plate writes the world without anything that moves.
+    pub clean_world_plate: bool = false,
+    /// ae_camera writes the camera for After Effects.
+    pub ae_camera: bool = false,
+    /// usd_camera writes the camera as USD.
+    pub usd_camera: bool = false,
+    /// sfx_reference writes the sound effects as a reference track.
+    pub sfx_reference: bool = false,
+    /// is_exporting_blender is true while a Blender export runs.
+    pub is_exporting_blender: bool = false,
+}
+
+/// check_export fails when a number is not one of the choices.
+priv fn check_export(export: ExportConfig) fails { BridgeError } {
+    // Check the video.
+    if !is_one_of(export.fps, [30u32, 60, 120, 300, 600]) { fail refused("Native editor video FPS must be 30, 60, 120, 300, or 600") }
+    if !is_one_of(export.bitrate_mbps, [10u32, 20, 40]) { fail refused("Native editor video bitrate must be 10, 20, or 40 Mbps") }
+    if export.encoder > 10 { fail refused("Unknown native editor video encoder") }
+
+    // Check the motion blur.
+    if !is_one_of(export.shutter_samples, [1u32, 4, 8, 16, 32]) { fail refused("Motion blur samples must be 1, 4, 8, 16 or 32") }
+    if !is_one_of(export.shutter_angle, [90u32, 180, 360]) { fail refused("Shutter angle must be 90, 180 or 360 degrees") }
+    if export.shutter_profile > 2 { fail refused("Invalid shutter profile") }
+    if export.passes.odt_mode > 3 { fail refused("Invalid ODT mode") }
+}
+
+/// shutter_flags returns the motion blur as bits 8 through 12 of the editor's flags.
+priv fn shutter_flags(export: ExportConfig) -> u32 {
+    let samples: u32 = match export.shutter_samples {
+        4 => 1,
+        8 => 2,
+        16 => 3,
+        32 => 4,
+        _ => 0,
+    }
+    let angle: u32 = match export.shutter_angle {
+        90 => 1,
+        360 => 2,
+        _ => 0,
+    }
+    samples << 8 | angle << 11 | export.shutter_profile << 13 | flag(export.shutter_centered, 1 << 15)
+}
+
+/// pass_flags returns the render passes as bits 16 through 25 of the editor's flags.
+priv fn pass_flags(passes: PassExport) -> u32 {
+    // Each pass has a bit.
+    let colors = flag(passes.beauty_hdr, 1) | flag(passes.players_hdr, 2) | flag(passes.emission, 4)
+    let shading = flag(passes.shadows, 8) | flag(passes.shadow_ao, 16) | flag(passes.multipart, 32)
+
+    // Two choices follow them.
+    let normals: u32 = match passes.normals {
+        .Off => 0,
+        .World => 1,
+        .Geometric => 2,
+    }
+    let compression: u32 = match passes.compression {
+        .Zip => 0,
+        .Zips => 1,
+        .Uncompressed => 2,
+    }
+    let crypto = flag(passes.crypto_hero, 1 << 10) | flag(passes.crypto_object, 1 << 11) | flag(passes.crypto_material, 1 << 12)
+    let linear = flag(passes.shutter_linear, 1 << 13)
+    (colors | shading | normals << 6 | compression << 8 | crypto | linear | passes.odt_mode << 14) << 16
+}
+
+/// push_export appends the video settings in the last part of the configuration.
+priv fn push_export(mut out: Block, export: ExportConfig) fails { BridgeError } {
+    // Write the encoder's settings.
+    let has_depth = export.depth != .Off
+    let output = flag(export.is_fixed_step, 1) | flag(has_depth, 2) | flag(export.depth == .MasterAndExr, 4)
+    let layers = flag(export.layer_world, 8) | flag(export.layer_players, 16) | flag(export.layer_effects, 32)
+    out.half(export.fps.to_u16())
+    out.half(export.bitrate_mbps.to_u16())
+    out.byte(export.encoder.to_u8())
+    out.byte((output | layers | flag(export.pov_seconds.is_some(), 64) | flag(export.ae_camera, 128)).to_u8())
+
+    // Write the speed, the length, and the other files.
+    out.float(check_range(export.speed, 0.05, 4.0, "video export speed")?)?
+    out.float(if export.pov_seconds is .Some(seconds) { check_range(seconds, 0.1, 120.0, "POV duration")? } else { 0.0 })?
+    let cameras = flag(export.usd_camera, 1) | flag(export.is_exporting_blender, 2) | flag(export.sfx_reference, 4)
+    let extra_layers = flag(export.world_hide_shadows, 32) | flag(export.layer_npcs, 64) | flag(export.players_edge_aa, 128)
+    out.byte((cameras | flag(export.clean_world_plate, 8) | flag(export.layer_sky, 16) | extra_layers).to_u8())
+}

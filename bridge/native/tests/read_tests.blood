@@ -1,0 +1,212 @@
+namespace dolly_bridge
+
+test "a report is read again while the game changes it" {
+    // Four looks fail, two for each try, and then the report stays.
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    report_state(mut game, 5)
+    game.torn_at = CONTROL_BYTES + 8
+    game.torn_looks = 4
+    assert bridge.status(mut game)?.state == .Stopped
+    assert game.seconds == 0.001
+
+    // After eight tries the caller has to come back.
+    game.torn_looks = 100
+    let result = try bridge.status(mut game)
+    assert native_refusal(result) == "Native camera status is busy; retry the operation" && result is .Err(.StatusBusy(_))
+    assert is_near(game.seconds, 0.005)
+}
+
+test "each reply says when it is busy" {
+    // An odd sequence never becomes a reply.
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    for at in [ROSTER_OFFSET, BONES_OFFSET, ATTACH_RESULT_OFFSET, PICKER_OFFSET, OBJECT_REPORT_OFFSET, SCENE_REPORT_OFFSET, STATUS_OFFSET, CAPABILITIES_OFFSET] {
+        place(mut game, at + 8, [1])
+    }
+    assert native_refusal(try bridge.roster(mut game)) == "The native attach roster is busy; retry in a moment."
+    assert native_refusal(try bridge.bones(mut game)) == "The native bone picker is busy; retry in a moment."
+    assert native_refusal(try bridge.attach_result(mut game)) == "The native attach result is busy; retry in a moment."
+    assert native_refusal(try bridge.bone_picker(mut game)) == "The Bone Picker is updating; retry in a moment."
+    assert native_refusal(try bridge.object_report(mut game)) == "The Object Picker is updating; retry in a moment."
+    assert native_refusal(try bridge.scene_report(mut game)) == "Native scene sandbox status is updating."
+    let editor = try bridge.editor_status(mut game)
+    assert native_refusal(editor) == "Native editor status is being updated" && editor is .Err(.EditorStatusBusy(_))
+    assert bridge.capabilities(mut game)? == .Failed("Native capability report is busy; retry the feature")
+}
+
+test "each reply is empty before the game writes it" {
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    assert bridge.bones(mut game)?.is_none() && bridge.attach_result(mut game)?.is_none() && bridge.bone_picker(mut game)?.is_none()
+    assert bridge.object_report(mut game)?.is_none() && bridge.scene_report(mut game)?.is_none() && bridge.editor_status(mut game)?.is_none()
+    place(mut game, SCENE_REPORT_OFFSET, scene_bytes(2, 1))
+    assert bridge.scene_report(mut game)?.is_some()
+}
+
+test "a report of the features must not disappear" {
+    // An older game module never writes one.
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    assert bridge.capabilities(mut game)? == .Missing
+    bridge.require_feature(mut game, .Follow)?
+    place(mut game, CAPABILITIES_OFFSET, capability_bytes([1, 0, 3, 2, 3, 4]))
+    let expected = "camera effects: unavailable (signature mismatch), follow anchor: unavailable (initialization exception)"
+    assert native_refusal(try bridge.require_feature(mut game, .Follow)) == "Game Follow is unavailable: ${expected}"
+    assert native_refusal(try bridge.require_feature(mut game, .Camera)) == "Native camera is unavailable: ${expected}"
+    place(mut game, CAPABILITIES_OFFSET, capability_bytes([1, 0, 1, 0, 2, 0]))
+    bridge.require_feature(mut game, .Follow)?
+    place(mut game, CAPABILITIES_OFFSET, zeros_of(CAPABILITIES_BYTES))
+    assert native_refusal(try bridge.require_feature(mut game, .Camera)) == "Native camera is unavailable: Native capability report disappeared"
+}
+
+test "the camera only follows a player when the game can" {
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    bridge.send_follow(mut game, FollowCamera { is_available: true })?
+    assert control_word(game, FOLLOW_OFFSET + 16) == 1
+    place(mut game, CAPABILITIES_OFFSET, capability_bytes([1, 0, 1, 0, 3, 2]))
+    bridge.send_follow(mut game, FollowCamera { is_available: true, shows_hud: true })?
+    assert control_word(game, FOLLOW_OFFSET + 16) == 8 && control_word(game, FOLLOW_OFFSET + 8) == 4
+}
+
+test "a part of a report that is wrong does not hide the others" {
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    report_state(mut game, 5)
+    place(mut game, PARTICLE_REPORT_OFFSET, particle_bytes(2, 0, 0))
+    place(mut game, FOLLOW_REPORT_OFFSET, follow_bytes(1, 1))
+    let status = bridge.status(mut game)?
+    assert status.particles == .Failed("Native confetti diagnostics do not match this editor build")
+    assert status.follow is .Found(_) && status.capabilities == .Missing
+}
+
+test "the histories keep one report for each second and two minutes of them" {
+    // The same report again is not new.
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    report_state(mut game, 5)
+    place(mut game, GRAPHICS_REPORT_OFFSET, graphics_bytes(3, 1, 0, 1, ""))
+    let _ = bridge.status(mut game)?
+    game.seconds = 0.5
+    place(mut game, GRAPHICS_REPORT_OFFSET, graphics_bytes(3, 1, 0, 2, ""))
+    let _ = bridge.status(mut game)?
+    assert bridge.graphics_history().samples.len() == 1 && bridge.view_history().samples.len() == 1
+    for second in 1u64..125 {
+        game.seconds = second.to_f64()
+        place(mut game, GRAPHICS_REPORT_OFFSET, graphics_bytes(3, 1, 0, 1 + second / 2, ""))
+        let _ = bridge.status(mut game)?
+    }
+    let views = bridge.view_history().samples
+    assert views.len() == 120 && views[0].seconds == 5.0 && views[119].seconds == 124.0
+    let graphics = bridge.graphics_history().samples
+    assert graphics.len() == 63 && graphics[62].seconds == 124.0 && graphics[62].report.sample == 63
+}
+
+test "a history keeps its reports when the next one cannot be read" {
+    // The editor's report also keeps the histories going.
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    report_state(mut game, 5)
+    place(mut game, INPUT_REPORT_OFFSET, input_bytes(2, 1, 0))
+    place(mut game, GRAPHICS_REPORT_OFFSET, graphics_bytes(3, 1, 0, 1, ""))
+    let _ = bridge.editor_status(mut game)?
+    assert bridge.input_history().samples.len() == 1 && bridge.view_history().samples.len() == 1 && bridge.graphics_history().samples.len() == 1
+
+    // A busy report and a wrong one say so.
+    place(mut game, INPUT_REPORT_OFFSET + 8, [3])
+    place(mut game, GRAPHICS_REPORT_OFFSET + 8, [3])
+    bridge.refresh_histories(mut game)
+    assert bridge.input_history().problem == "Input snapshot was being updated; retained previous samples."
+    assert bridge.graphics_history().problem == "Graphics snapshot was being updated; retained previous samples."
+    place(mut game, INPUT_REPORT_OFFSET, input_bytes(2, 2, 0))
+    place(mut game, GRAPHICS_REPORT_OFFSET, graphics_bytes(9, 1, 0, 1, ""))
+    bridge.refresh_histories(mut game)
+    assert bridge.input_history().problem == "Unrecognized input diagnostic snapshot" && bridge.input_history().samples.len() == 1
+    assert bridge.graphics_history().problem == "Unrecognized graphics diagnostic snapshot" && bridge.graphics_history().samples.len() == 1
+    place(mut game, INPUT_REPORT_OFFSET, input_bytes(4, 1, 0))
+    bridge.refresh_histories(mut game)
+    assert bridge.input_history().problem == "" && bridge.input_history().samples.len() == 2
+}
+
+test "the editor's report only waits for the camera's once in a second" {
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    place(mut game, CONTROL_BYTES + 8, [1])
+    let _ = bridge.editor_status(mut game)?
+    let waited = game.seconds
+    assert is_near(waited, 0.004)
+    let _ = bridge.editor_status(mut game)?
+    assert game.seconds == waited
+    game.seconds = 1.5
+    let _ = bridge.editor_status(mut game)?
+    assert game.seconds > 1.5
+}
+
+test "the diagnostics have every part that can be read" {
+    // The roster is wrong, and everything else is there or missing.
+    let game = new_fake_game()
+    let bridge = bound_bridge(mut game)?
+    report_state(mut game, 5)
+    place(mut game, INPUT_REPORT_OFFSET, input_bytes(2, 1, 0))
+    place(mut game, ROSTER_OFFSET, [1])
+    let found = bridge.diagnostics(mut game)
+    assert found.status is .Found(_) && found.editor == .Missing && found.bones == .Missing && found.attach_result == .Missing
+    assert found.roster is .Failed(_) && found.last_fault.is_none() && found.input.samples.len() == 1 && found.views.samples.len() == 1
+
+    // The histories stay after the end.
+    bridge.is_closed = true
+    let last = bridge.diagnostics(mut game)
+    assert last.status == .Failed("Native camera session is closed") && last.input == found.input
+}
+
+test "a side channel opens with its first guides and hides them after a mistake" {
+    // Nothing has to be hidden before.
+    let memory = new_plain_memory(VIEWER_BYTES)
+    memory.bytes[200] = 9
+    memory.bytes[VIEWER_BYTES - 1] = 9
+    let channel = new_viewer_channel()
+    assert channel.send_visualization(mut memory, .None, VIEW_OPTIONS)? && !channel.is_open() && memory.bytes[200] == 9
+    assert channel.send_visualization(mut memory, .Some(two_keys()), VIEW_OPTIONS)? && channel.is_open() && channel.is_shown()
+    assert memory.bytes[VIEWER_BYTES - 1] == 0
+    let expected = pack_visualization(two_keys(), ViewerOptions { sequence: 2, ..VIEW_OPTIONS })?
+    assert channel.sequence() == 2 && memory.copy_out(0, expected.len()) == expected
+
+    // A shot that cannot be drawn must not leave the old one.
+    let wrong = ViewerOptions { selected_camera: 9, ..VIEW_OPTIONS }
+    assert !channel.send_visualization(mut memory, .Some(two_keys()), wrong)?
+    assert !channel.problem().is_empty() && !channel.is_shown() && word_at(memory.bytes, 8) == 4 && word_at(memory.bytes, 16) == 0
+
+    // The end leaves nothing but a sequence.
+    assert channel.send_visualization(mut memory, .Some(two_keys()), VIEW_OPTIONS)? && channel.problem() == ""
+    channel.close_visualization(mut memory)
+    assert !channel.is_open() && !channel.is_shown() && word_at(memory.bytes, 8) == 8
+    memory.bytes[8] = 0
+    assert memory.bytes == zeros_of(VIEWER_BYTES)
+
+    // The host may have freed the memory, so nothing writes to it again.
+    assert !channel.send_visualization(mut memory, .Some(two_keys()), VIEW_OPTIONS)? && channel.problem() == "Native camera session is closed"
+    assert memory.bytes == zeros_of(VIEWER_BYTES)
+}
+
+test "a preview channel follows the same rules" {
+    // The guides are the bytes of a complete visualization.
+    let memory = new_plain_memory(VIEWER_BYTES)
+    let channel = new_preview_channel()
+    let guides = pack_visualization(two_keys(), VIEW_OPTIONS)?
+    assert channel.send_preview(mut memory, .None, .None)? && !channel.is_open()
+    assert channel.send_preview(mut memory, .Some(GESTURE), .Some(guides.clone()))? && channel.is_shown() && channel.sequence() == 2
+    let expected = pack_preview(2, .Some(GESTURE), .Some(guides))?
+    assert memory.copy_out(0, expected.len()) == expected
+    assert !channel.send_preview(mut memory, .Some(GESTURE), .Some([1]))? && !channel.is_shown() && channel.sequence() == 4
+
+    // Closing leaves an empty message.
+    channel.close_preview(mut memory)?
+    let closed = pack_preview(6, .None, .None)?
+    closed.resize_u8(VIEWER_BYTES, 0)
+    assert memory.bytes == closed && !channel.is_open()
+    let small = new_plain_memory(64)
+    let other = new_preview_channel()
+    assert !other.send_preview(mut small, .Some(GESTURE), .Some(pack_visualization(two_keys(), VIEW_OPTIONS)?))?
+    assert other.problem() == "Path preview mapping has an unexpected size"
+}

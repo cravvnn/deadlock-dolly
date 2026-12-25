@@ -1,0 +1,238 @@
+namespace dolly_media.aov_export
+
+/// EMISSION_HIDDEN_CLASSES lists the classes that light the scene from outside its surfaces.
+pub const EMISSION_HIDDEN_CLASSES: [str; 6] = ["BarnLight", "OmniLight", "DirectionalLight", "LightProbeVolume", "EnvMap", "Skybox"]
+
+/// UNSHADOWED_HIDDEN_CLASSES lists the classes that draw shadows as decals.
+pub const UNSHADOWED_HIDDEN_CLASSES: [str; 1] = ["ShadowDecal"]
+
+/// EMISSION_CVARS lists the cvars that are 0 while the game draws emitted light.
+priv const EMISSION_CVARS: [str; 1] = ["r_indirectlighting"]
+
+/// SHADOW_CVARS lists the cvars that are 0 while the game draws no shadows.
+priv const SHADOW_CVARS: [str; 3] = ["r_citadel_shadow_quality", "r_citadel_distancefield_shadows", "r_shadows"]
+
+/// AO_CVARS lists the cvars that are 0 while the game draws no ambient occlusion.
+priv const AO_CVARS: [str; 2] = ["r_citadel_ssao_quality", "r_citadel_distancefield_ao_quality"]
+
+/// SessionPass is a recording for which the game draws something else than usual.
+@derive(Copy, Eq)
+pub enum SessionPass {
+    /// NormalWs draws the normals.
+    NormalWs,
+    /// Emission draws the light that surfaces give off.
+    Emission,
+    /// Unshadowed draws the picture without shadows.
+    Unshadowed,
+}
+
+/// PendingRestore is a part of the game that a failed restore left changed.
+@derive(Copy, Eq)
+pub enum PendingRestore {
+    /// DebugView means the game still draws a debug view.
+    DebugView,
+    /// Classes means classes of the scene are still hidden.
+    Classes,
+    /// Cvars means cvars do not have their own values.
+    Cvars,
+    /// Cheats means sv_cheats is still on.
+    Cheats,
+}
+
+/// PassSessionError says why a pass could not start or the game could not be restored.
+@derive(Eq)
+pub enum PassSessionError {
+    /// UnpinnedScale means the render scale was not set to 100% first.
+    UnpinnedScale,
+    /// Console means the game did not carry out a command. The caller must restore the game.
+    Console {
+        /// detail is the sentence of the console.
+        detail: str,
+    },
+    /// Pending means that parts of the game are still changed. The session knows them, so the caller can try again.
+    Pending {
+        /// problems says what went wrong.
+        problems: Vec<str>,
+    },
+}
+
+/// message returns the sentence shown to the user.
+pub fn PassSessionError.message(e: PassSessionError) -> str {
+    match e {
+        .UnpinnedScale => "AOV passes require render scale pinned to 100% before capture.",
+        .Console { detail } => detail.clone(),
+        .Pending { problems } => "AOV pass restoration remains pending: ${std.text.join(problems, "; ")}",
+    }
+}
+
+/// PassChanges says what a pass changed in the game.
+@derive(Eq)
+pub struct PassChanges {
+    /// hidden_classes lists the classes that the pass hid.
+    pub hidden_classes: Vec<str> = [],
+    /// cvars lists the cvars that the pass set to 0. A cvar that could not be read is left alone.
+    pub cvars: Vec<str> = [],
+}
+
+/// PassSession changes the game for one pass after the other and restores it.
+/// It notes each change before it asks for it, so a failure at any point loses nothing that must be restored.
+@derive(Eq)
+pub struct PassSession {
+    /// has_debug_view says whether the game may draw a debug view.
+    priv has_debug_view: bool = false,
+    /// hidden_classes lists the classes that may be hidden, in order.
+    priv hidden_classes: Vec<str> = [],
+    /// cvars holds the names and the own values of the cvars that may be changed.
+    priv cvars: Vec<(str, str)> = [],
+    /// has_cheats says whether the session turned sv_cheats on.
+    priv has_cheats: bool = false,
+    /// is_scale_pinned says whether the render scale is 100%.
+    priv is_scale_pinned: bool = false,
+    /// pass is the pass that has started, until the next restore.
+    priv pass: Option<SessionPass> = .None,
+}
+
+/// new returns a session for a game that nothing has changed.
+pub fn PassSession.new() -> PassSession { PassSession {} }
+
+/// active_pass returns the pass that has started, until the next restore.
+pub fn PassSession.active_pass(session: PassSession) -> Option<SessionPass> { session.pass }
+
+/// is_render_scale_pinned says whether passes can start.
+pub fn PassSession.is_render_scale_pinned(session: PassSession) -> bool { session.is_scale_pinned }
+
+/// needs_restore says whether a pass has started or a part of the game is still changed.
+pub fn PassSession.needs_restore(session: PassSession) -> bool { session.pass.is_some() || session.changed_parts().len() > 0 }
+
+/// pending_restores lists what a failed restore left changed. It is empty during a pass.
+pub fn PassSession.pending_restores(session: PassSession) -> Vec<PendingRestore> { if session.pass.is_some() { [] } else { session.changed_parts() } }
+
+/// changed_parts lists the parts of the game that may be changed.
+priv fn PassSession.changed_parts(session: PassSession) -> Vec<PendingRestore> {
+    // The order is the order of a restore.
+    let parts: Vec<PendingRestore> = []
+    if session.has_debug_view { parts.push(.DebugView) }
+    if session.hidden_classes.len() > 0 { parts.push(.Classes) }
+    if session.cvars.len() > 0 { parts.push(.Cvars) }
+    if session.has_cheats { parts.push(.Cheats) }
+    parts
+}
+
+/// pin_render_scale notes that the render scale is 100%. No pass starts without it.
+pub fn PassSession.pin_render_scale(mut session: PassSession) { session.is_scale_pinned = true }
+
+/// begin_normals makes the game draw normals.
+pub fn PassSession.begin_normals<C: PassConsole>(mut session: PassSession, mut console: C) fails { PassSessionError } {
+    // The debug view needs cheats.
+    session.enter(mut console, .NormalWs)?
+    session.turn_cheats_on(mut console)?
+
+    // Note the view before asking for it.
+    session.has_debug_view = true
+    send(mut console, "mat_debug NORMAL_WS")?
+}
+
+/// begin_emission makes the game draw only the light that surfaces give off.
+pub fn PassSession.begin_emission<C: PassConsole>(mut session: PassSession, mut console: C) -> PassChanges fails { PassSessionError } {
+    session.enter(mut console, .Emission)?
+    let hidden_classes = session.hide_classes(mut console, EMISSION_HIDDEN_CLASSES)?
+    let cvars = session.zero_cvars(mut console, EMISSION_CVARS)?
+    PassChanges { hidden_classes, cvars }
+}
+
+/// begin_unshadowed makes the game draw no shadows and, if they count as shadow, no ambient occlusion.
+pub fn PassSession.begin_unshadowed<C: PassConsole>(mut session: PassSession, mut console: C, includes_ao: bool) -> PassChanges fails { PassSessionError } {
+    // Turn the shadows off.
+    session.enter(mut console, .Unshadowed)?
+    let cvars = session.zero_cvars(mut console, SHADOW_CVARS)?
+    if includes_ao { for name in session.zero_cvars(mut console, AO_CVARS)? { cvars.push(name.clone()) } }
+
+    // Hide the shadows that are decals.
+    let hidden_classes = session.hide_classes(mut console, UNSHADOWED_HIDDEN_CLASSES)?
+    PassChanges { hidden_classes, cvars }
+}
+
+/// restore tries to undo every change, even after one of them fails. What failed stays noted for the next attempt.
+/// Cheats stay on until everything else is restored, because some commands need them.
+pub fn PassSession.restore<C: PassConsole>(mut session: PassSession, mut console: C, releases_scale: bool = false) fails { PassSessionError } {
+    // Leave the debug view.
+    let problems: Vec<str> = []
+    if session.has_debug_view {
+        if (try console.request("mat_debug NONE")) is .Err(e) { problems.push("debug_view (${e.detail})") } else { session.has_debug_view = false }
+    }
+
+    // Show the classes.
+    if session.hidden_classes.len() > 0 {
+        let result = console.restore_classes(session.hidden_classes)
+        for problem in result.problems { problems.push(problem.clone()) }
+        if result.problems.len() == 0 && result.remaining.len() > 0 { problems.push("classes (${std.text.join(result.remaining, ", ")})") }
+        session.hidden_classes = result.remaining.clone()
+    }
+
+    // Give the cvars their own values.
+    let failed: Vec<(str, str)> = []
+    for (name, value) in session.cvars {
+        if (try console.request("$name $value")) is .Err(e) {
+            problems.push("$name (${e.detail})")
+            failed.push((name.clone(), value.clone()))
+        }
+    }
+    session.cvars = failed
+
+    // Turn cheats off last.
+    if session.has_cheats && session.changed_parts() == [PendingRestore.Cheats] {
+        if (try console.request("sv_cheats 0")) is .Err(e) { problems.push("sv_cheats (${e.detail})") } else { session.has_cheats = false }
+    }
+
+    // The pass is over in any case.
+    session.pass = .None
+    if releases_scale { session.is_scale_pinned = false }
+    if problems.len() > 0 { fail PassSessionError.Pending { problems } }
+}
+
+/// enter starts a pass once the game is as it was before the last one.
+priv fn PassSession.enter<C: PassConsole>(mut session: PassSession, mut console: C, pass: SessionPass) fails { PassSessionError } {
+    if !session.is_scale_pinned { fail PassSessionError.UnpinnedScale }
+    if session.needs_restore() { session.restore(mut console)? }
+    session.pass = .Some(pass)
+}
+
+/// turn_cheats_on turns sv_cheats on, unless it is on already.
+priv fn PassSession.turn_cheats_on<C: PassConsole>(mut session: PassSession, mut console: C) fails { PassSessionError } {
+    if session.has_cheats || console.read_cvar("sv_cheats") == .Some("1") { return }
+    session.has_cheats = true
+    send(mut console, "sv_cheats 1")?
+}
+
+/// zero_cvars notes the values of cvars and sets them to 0. It returns the names of those that it set.
+priv fn PassSession.zero_cvars<C: PassConsole>(mut session: PassSession, mut console: C, names: [str]) -> Vec<str> fails { PassSessionError } {
+    session.turn_cheats_on(mut console)?
+    let changed: Vec<str> = []
+    for name in names {
+        let .Some(value) = console.read_cvar(name) else { continue }
+        session.cvars.push((name.clone(), value))
+        send(mut console, "$name 0")?
+        changed.push(name.clone())
+    }
+    changed
+}
+
+/// hide_classes hides the classes that the scene has. It returns their names.
+priv fn PassSession.hide_classes<C: PassConsole>(mut session: PassSession, mut console: C, names: [str]) -> Vec<str> fails { PassSessionError } {
+    // Ask for the classes of the scene.
+    let present = try { console.scene_classes()? } catch { ConsoleError { detail } => fail PassSessionError.Console { detail } }
+    let targets: Vec<str> = [name.clone() for name in names if present.contains(name)]
+    if targets.len() == 0 { return targets }
+
+    // Note all of them before hiding the first.
+    for name in targets { session.hidden_classes.push(name.clone()) }
+    session.hidden_classes.sort()
+    console.note_hidden(targets)
+    for name in targets { send(mut console, "sc_setclassflags $name 8")? }
+    targets
+}
+
+/// send sends a command whose answer does not matter.
+priv fn send<C: PassConsole>(mut console: C, command: str) fails { PassSessionError } {
+    try { let _ = console.request(command)? } catch { ConsoleError { detail } => fail PassSessionError.Console { detail } }
+}

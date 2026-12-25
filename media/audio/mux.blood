@@ -1,0 +1,65 @@
+namespace dolly_media.audio
+
+/// MUX_SECONDS is the shortest time FFmpeg gets to add sound.
+priv const MUX_SECONDS: f64 = 300.0
+
+/// MUX_SECONDS_PER_SECOND is the time FFmpeg gets for each second of video.
+priv const MUX_SECONDS_PER_SECOND: f64 = 2.0
+
+/// MAX_DETAIL is how many characters of FFmpeg's output an error keeps.
+priv const MAX_DETAIL: u64 = 1000
+
+/// mux_target returns the file FFmpeg writes inside a scratch folder. It keeps the video's ending, which picks the format.
+pub fn mux_target(folder: str, video: str) -> str { "$folder/with_audio${path_suffix(video)}" }
+
+/// mux_command returns the FFmpeg command that copies a video and adds one sound track for each audio file.
+pub fn mux_command(ffmpeg: str, video: str, audios: [str], target: str) -> Vec<str> {
+    // Name the inputs.
+    let command: Vec<str> = [ffmpeg.clone(), "-hide_banner", "-loglevel", "error", "-n", "-i", video.clone()]
+    for audio in audios {
+        command.push("-i")
+        command.push(audio.clone())
+    }
+
+    // Take the picture from the video and the sound from the other inputs.
+    command.push("-map")
+    command.push("0:v:0")
+    for index in 0..audios.len() {
+        command.push("-map")
+        command.push("${index + 1}:a:0")
+    }
+
+    // Leave the picture as it is.
+    for word in ["-c:v", "copy", "-c:a", "aac", "-b:a", "256k"] { command.push(word.clone()) }
+    command.push(target.clone())
+    command
+}
+
+/// mux_timeout returns how many seconds FFmpeg gets for a video of a length.
+pub fn mux_timeout(duration: f64) -> f64 {
+    let scaled = MUX_SECONDS_PER_SECOND * duration
+    if scaled > MUX_SECONDS { scaled } else { MUX_SECONDS }
+}
+
+/// finish_mux replaces the silent video with FFmpeg's result. After any failure the silent video is still there.
+pub fn finish_mux(code: i64, stderr: str, target: str, video: str) needs { std.sys.Fs } fails { AudioError } {
+    // Check what FFmpeg reported and wrote.
+    if code != 0 { fail AudioError.MuxFailed { detail: last_characters(stderr, MAX_DETAIL) } }
+    let found = try std.sys.Fs.stat(target)
+    let .Ok(stat) = found else { fail AudioError.MuxEmpty }
+    if stat.kind != .File || stat.len == 0 { fail AudioError.MuxEmpty }
+
+    // Moving within one disk replaces the video in one step.
+    try { std.sys.Fs.rename(target, video)? } catch { std.sys.IoError { .. } => fail file_error(video) }
+}
+
+/// last_characters returns at most the given number of characters from the end.
+priv fn last_characters(text: str, limit: u64) -> str {
+    let start = text.len()
+    for _ in 0..limit {
+        if start == 0 { break }
+        start -= 1
+        while start > 0 && text.byte(start) >= 0x80 && text.byte(start) < 0xC0 { start -= 1 }
+    }
+    text[start..].clone()
+}

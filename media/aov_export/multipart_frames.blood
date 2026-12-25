@@ -1,0 +1,114 @@
+namespace dolly_media.aov_export
+
+/// MultipartManifest describes a pass whose files hold several pictures. Its fields are the saved form.
+@derive(Eq, std.Json)
+pub struct MultipartManifest {
+    /// format names the kind of file.
+    pub format: str = "deadlock-dolly-aov",
+    /// version is the version of the form.
+    pub version: u64 = 1,
+    /// pass is the name of the pass.
+    pub pass: str = "multipart",
+    /// parts lists the names of the pictures in each file.
+    pub parts: Vec<str>,
+    /// width is the number of pixels in a line of the first picture.
+    pub width: u64 = 0,
+    /// height is the number of lines of the first picture.
+    pub height: u64 = 0,
+    /// frames_written is the number of frames.
+    pub frames_written: u64 = 0,
+    /// compression is the name of the compression.
+    pub compression: str,
+    /// pattern is the form of the file names.
+    pub pattern: str = "frame_%06d.exr",
+}
+
+/// join_passes writes one file for each frame, with a picture from every pass that has a folder. The first of them sets the frames.
+/// A depth folder adds the distances as a last picture. Its frames count from zero, so frame 1 of a pass belongs to "00000000.exr".
+/// The caller can cancel before each frame.
+pub fn join_passes(
+    passes: [PassFolder], depth: Option<str>, output: str, compression: dolly_media.aov_export.exr_io.ExrCompression, cancelled: () -> bool,
+) -> MultipartManifest needs { std.sys.Fs } fails { AovExportError } {
+    // Leave out the passes without a folder.
+    let present: Vec<PassFolder> = []
+    for pass in passes { if is_folder(pass.folder) { present.push(pass.clone()) } }
+    if present.len() == 0 { fail AovExportError.NoPasses }
+    let names = frame_files(present[0].folder)
+    if names.len() == 0 { fail AovExportError.NoFrames { folder: present[0].folder.clone() } }
+
+    // List the parts.
+    let depth_folder: Option<str> = if depth is .Some(folder) && is_folder(folder) { .Some(folder.clone()) } else { .None }
+    let manifest = MultipartManifest { parts: [pass.name.clone() for pass in present], compression: compression.name() }
+    if depth_folder.is_some() { manifest.parts.push("depth") }
+
+    // Join the frames. Every pass must have each of them.
+    for i in 0..names.len() {
+        if cancelled() { fail AovExportError.Cancelled }
+        let parts: Vec<dolly_media.aov_export.exr_io.ExrPart> = []
+        for pass in present {
+            let file_parts = read_pass_parts(pass, names[i], compression)?
+            for part in move file_parts { parts.push(move part) }
+        }
+        if depth_folder is .Some(folder) {
+            let number = frame_number(names[i], "frame_") ?? i + 1
+            parts.push(read_depth(folder, names[i], number.saturating_sub(1), compression)?)
+        }
+        if i == 0 {
+            manifest.width = parts[0].width
+            manifest.height = parts[0].height
+        }
+        write_frame(std.path.join(output, names[i]), parts)?
+        manifest.frames_written += 1
+    }
+    write_manifest(output, std.json.encode_pretty(manifest))?
+    manifest
+}
+
+/// read_pass_parts reads every part of a pass frame, preserving embedded names when the file has multiple parts.
+priv fn read_pass_parts(
+    pass: PassFolder, name: str, compression: dolly_media.aov_export.exr_io.ExrCompression,
+) -> Vec<dolly_media.aov_export.exr_io.ExrPart> needs { std.sys.Fs } fails { AovExportError } {
+    // Every pass must have the frame.
+    let path = std.path.join(pass.folder, name)
+    if !is_present(path) { fail AovExportError.MissingFrame { name: name.clone(), folder: pass.folder.clone() } }
+
+    // Override the part name only for single-part files so multi-rank Cryptomatte parts stay intact.
+    let file_parts = read_frame_parts(path)?
+    let rename_single = file_parts.len() == 1
+    let out: Vec<dolly_media.aov_export.exr_io.ExrPart> = []
+    for part in move file_parts {
+        let next = part
+        if rename_single { next.name = pass.name.clone() }
+        next.compression = compression
+        out.push(move next)
+    }
+    out
+}
+
+/// read_depth reads the distances that belong to a frame.
+priv fn read_depth(
+    folder: str, frame: str, number: u64, compression: dolly_media.aov_export.exr_io.ExrCompression,
+) -> dolly_media.aov_export.exr_io.ExrPart needs { std.sys.Fs } fails { AovExportError } {
+    // Find the frame.
+    let digits = ""
+    std.text.push_u64_pad_start(mut digits, number, 8, std.text.Char(0x30))
+    let path = std.path.join(folder, "$digits.exr")
+    if !is_present(path) { fail AovExportError.MissingFrame { name: "$digits.exr ($frame)", folder: folder.clone() } }
+
+    // Distances are data, so they have no chromaticities.
+    let dolly_media.exr.DepthFrame { width, height, distances } = read_distances(path)?
+    let channels: Vec<dolly_media.aov_export.exr_io.ExrChannel> = []
+    channels.push(dolly_media.aov_export.exr_io.ExrChannel { name: "Z", samples: .Float(move distances) })
+    dolly_media.aov_export.exr_io.ExrPart {
+        name: "depth", width, height, channels, compression, texts: [("dollyAovPass", "depth"), ("dollyColorSpace", "data_linear")], chromaticities: .None,
+    }
+}
+
+/// read_distances reads a depth frame.
+priv fn read_distances(path: str) -> dolly_media.exr.DepthFrame needs { std.sys.Fs } fails { AovExportError } {
+    let read = try dolly_media.exr.DepthFrame.read(path)
+    match move read {
+        .Ok(frame) => frame,
+        .Err(reason) => fail AovExportError.Depth { path: path.clone(), reason },
+    }
+}

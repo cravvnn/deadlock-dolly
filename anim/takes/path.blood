@@ -1,0 +1,116 @@
+namespace dolly_anim.takes
+
+/// ATTEMPTS is how often the tolerances grow to make a path fit its number of keys.
+priv const ATTEMPTS: u64 = 12
+/// LARGEST_TURN is the range of the turn between two keys, in degrees. Beyond half a circle, playback would turn the other way.
+priv const LARGEST_TURN: dolly_anim.Range = dolly_anim.Range { low: 15.0, high: 175.0 }
+/// SMALLEST_TOLERANCE is the smallest tolerance for a distance or an angle.
+priv const SMALLEST_TOLERANCE: f64 = 1e-3
+
+/// PathSettings says how many samples of a path become keys.
+@derive(Copy, Eq)
+pub struct PathSettings {
+    /// distance is how far the path may be from the walked one between two keys, in units.
+    pub distance: f64 = 6.0,
+    /// turn is how far the yaw may be from the recorded one between two keys, in degrees.
+    pub turn: f64 = 4.0,
+    /// gap is the smallest distance between two keys in seconds. The last key ignores it.
+    pub gap: f64 = 0.05,
+    /// max_turn is the largest turn between two keys in degrees, from 15 to 175.
+    pub max_turn: f64 = 120.0,
+    /// max_keys is the most keys that the path may have, at least 2.
+    pub max_keys: u64 = dolly_anim.timeline.MAX_MOVE_KEYS,
+}
+
+/// thinned_path returns the samples in order of time without those that straight movement between their neighbors replaces.
+/// It keeps the first, the last, the corners and the stops. The tolerances grow when the path has too many keys.
+pub fn thinned_path(samples: [HeroSample], settings: PathSettings) -> Vec<HeroSample> {
+    // Measure the path.
+    let ordered = in_order(samples)
+    if ordered.len() <= 2 { return ordered }
+    let raw: Vec<f64> = [sample.angles.yaw for sample in ordered]
+    let yaws = unwrapped(raw)
+    let budget = std.num.max(2u64, settings.max_keys)
+
+    // Thin it out until it fits.
+    let (distance, turn) = (at_least(settings.distance, SMALLEST_TOLERANCE), at_least(settings.turn, SMALLEST_TOLERANCE))
+    let max_turn = std.num.min(LARGEST_TURN.high, at_least(settings.max_turn, LARGEST_TURN.low))
+    let chosen: Vec<u64> = []
+    for _ in 0..ATTEMPTS {
+        chosen = spaced(ordered, corners(ordered, yaws, (distance, turn), max_turn), settings.gap)
+        if chosen.len() <= budget { break }
+        distance *= 1.5
+        turn *= 1.5
+    }
+
+    // Pick keys at even steps when it never fits.
+    if chosen.len() > budget { chosen = evenly(chosen, budget) }
+    let out: Vec<HeroSample> = []
+    for at in chosen { out.push(ordered[at].clone()) }
+    out
+}
+
+/// corners returns the positions of the samples that are needed to follow the path, in order.
+/// It splits each straight movement at the sample that is furthest from it, until every sample is near enough and no movement turns too far.
+priv fn corners(samples: [HeroSample], yaws: [f64], tolerance: (f64, f64), max_turn: f64) -> Vec<u64> {
+    // Start with one movement over the whole path.
+    let last = samples.len() - 1
+    let kept: Vec<u64> = [0, last]
+    let spans: Vec<(u64, u64)> = [(0, last)]
+
+    // Split the movements.
+    let done: u64 = 0
+    while done < spans.len() {
+        let (from, to) = spans[done]
+        done += 1
+        let .Some((at, miss)) = furthest(samples, yaws, (from, to), tolerance) else { continue }
+        if miss <= 1.0 && (yaws[to] - yaws[from]).abs() <= max_turn { continue }
+        kept.push(at)
+        spans.push((from, at))
+        spans.push((at, to))
+    }
+    kept.sort()
+    kept
+}
+
+/// furthest returns the sample between two others that is furthest from the straight movement between them, or none when they are neighbors.
+/// With it comes how far that is, as a multiple of the tolerance for distances or for angles.
+priv fn furthest(samples: [HeroSample], yaws: [f64], span: (u64, u64), tolerance: (f64, f64)) -> Option<(u64, f64)> {
+    // Measure the movement.
+    let (from, to) = span
+    let (a, b) = (samples[from].position, samples[to].position)
+    let start = samples[from].time
+    let seconds = std.num.max(1e-6f64, samples[to].time - start)
+
+    // Compare each sample with it.
+    let found: Option<(u64, f64)> = .None
+    for at in from + 1..to {
+        let part = (samples[at].time - start) / seconds
+        let place = samples[at].position
+        let (x, y, z) = (place.x - (a.x + (b.x - a.x) * part), place.y - (a.y + (b.y - a.y) * part), place.z - (a.z + (b.z - a.z) * part))
+        let turned = (yaws[at] - (yaws[from] + (yaws[to] - yaws[from]) * part)).abs()
+        let miss = std.num.max(std.f64.sqrt(x * x + y * y + z * z) / tolerance.0, turned / tolerance.1)
+        if found is .Some(best) && miss <= best.1 { continue }
+        found = .Some((at, miss))
+    }
+    found
+}
+
+/// spaced drops the positions of samples too close to the one before, but never the last.
+priv fn spaced(samples: [HeroSample], kept: [u64], gap: f64) -> Vec<u64> {
+    let (same, nearest) = (dolly_anim.timeline.SAME_TIME, at_least(gap, dolly_anim.timeline.SAME_TIME * 2.0))
+    let out: Vec<u64> = []
+    for at in kept {
+        let since = if out.is_empty() { nearest } else { samples[at].time - samples[out[out.len() - 1]].time }
+        let is_last = at == samples.len() - 1
+        if is_last && since < same { out[out.len() - 1] = at } else if is_last || since >= nearest { out.push(at) }
+    }
+    out
+}
+
+/// evenly returns at most a number of positions at even steps, with the first and the last.
+priv fn evenly(chosen: [u64], budget: u64) -> Vec<u64> {
+    let step = (chosen.len() - 1).to_f64() / (budget - 1).to_f64()
+    let places: Vec<u64> = [std.f64.round_ties_even(at.to_f64() * step).to_u64() for at in 0..budget]
+    [chosen[place] for place in places]
+}

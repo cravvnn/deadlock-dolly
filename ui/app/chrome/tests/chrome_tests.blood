@@ -1,0 +1,40 @@
+namespace dolly_ui.app.chrome
+
+test "window chrome and bar metrics match Python parity" {
+    assert bars_px(1.0) == 58 && bars_px(1.25) == 72 && bars_px(1.5) == 88 && bars_px(2.0) == 116
+    assert colorref(0x12, 0x34, 0x56) == 0x563412
+    assert link_url("discord") == .Some(DISCORD_URL) && link_url("kara") == .Some(KARA_URL)
+    assert link_url("unknown") == .None
+
+    let work = Rect { left: 0, top: 0, right: 1920, bottom: 1080 }
+    let screen = Rect { left: 0, top: 0, right: 1920, bottom: 1080 }
+    let adjusted = maximized_rect(work, screen, AutohideEdges { bottom: true, right: true })
+    assert adjusted == WindowBounds { x: 0, y: 0, width: 1919, height: 1079 }
+
+    assert (notes_ease(0.0) - 0.0).abs() < 1e-6
+    assert (notes_ease(0.25) - 0.15625).abs() < 1e-6
+    assert (notes_ease(0.5) - 0.5).abs() < 1e-6
+    assert (notes_ease(0.75) - 0.84375).abs() < 1e-6
+    assert (notes_ease(1.0) - 1.0).abs() < 1e-6
+    assert wrap_words("one two three four", 9) == ["one two", "three", "four"]
+}
+
+test "update notice banner, release notes, and restart blockers behave properly" {
+    let notice = UpdateNoticeState {}
+    assert notice.phase == .Hidden && notice.notes_summary() == NOTES_FALLBACK
+    notice.show_available("2.0.0", "https://example.com/notes", [], "Update ready.")
+    assert notice.phase == .Banner && notice.version == "2.0.0"
+
+    notice.toggle_notes()
+    assert notice.notes_open
+    notice.later()
+    assert notice.phase == .Collapsed && !notice.notes_open
+    notice.reopen()
+    assert notice.phase == .Banner
+
+    assert safe_to_restart(RestartBlockers {})
+    assert !safe_to_restart(RestartBlockers { is_dirty: true })
+    assert !safe_to_restart(RestartBlockers { game_running: true })
+    assert !notice.request_update(RestartBlockers { is_exporting: true }) && !notice.is_running
+    assert notice.request_update(RestartBlockers {}) && notice.is_running
+}

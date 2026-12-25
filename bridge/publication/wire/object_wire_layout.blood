@@ -1,0 +1,353 @@
+namespace dolly_bridge.publication.wire
+
+/// OBJECT_CONFIG_MAGIC identifies the DLYOBJ01 object configuration header.
+pub const OBJECT_CONFIG_MAGIC: str = "DLYOBJ01"
+
+/// OBJECT_STATUS_MAGIC identifies the DLYOBS01 object status header.
+pub const OBJECT_STATUS_MAGIC: str = "DLYOBS01"
+
+/// SCENE_SANDBOX_MAGIC identifies the DLYSCN01 scene sandbox header.
+pub const SCENE_SANDBOX_MAGIC: str = "DLYSCN01"
+
+/// SCENE_SANDBOX_STATUS_MAGIC identifies the DLYSNS01 scene sandbox status header.
+pub const SCENE_SANDBOX_STATUS_MAGIC: str = "DLYSNS01"
+
+/// SCENE_LIGHT_EXT_MAGIC identifies the DLYLGT01 barn light extension header.
+pub const SCENE_LIGHT_EXT_MAGIC: str = "DLYLGT01"
+
+/// SCENE_RIG_MAGIC identifies the DLYRIG01 character rig pose header.
+pub const SCENE_RIG_MAGIC: str = "DLYRIG01"
+
+/// OBJECT_CONFIG_OFFSET is the byte offset of DLYOBJ01 inside the shared memory mapping.
+pub const OBJECT_CONFIG_OFFSET: u64 = 2121728
+
+/// SCENE_SANDBOX_OFFSET is the byte offset of DLYSCN01 inside the shared memory mapping.
+pub const SCENE_SANDBOX_OFFSET: u64 = 2158592
+
+/// SCENE_LIGHT_EXT_OFFSET is the byte offset of DLYLGT01 inside the sandbox page tail.
+pub const SCENE_LIGHT_EXT_OFFSET: u64 = 2184256
+
+/// SCENE_RIG_OFFSET is the byte offset of DLYRIG01.
+pub const SCENE_RIG_OFFSET: u64 = 2191360
+
+/// SCENE_ANIM_OFFSET is the byte offset of DLYANM01.
+pub const SCENE_ANIM_OFFSET: u64 = 2203648
+
+/// SCENE_FX_FILTER_OFFSET is the byte offset of DLYFXF01.
+pub const SCENE_FX_FILTER_OFFSET: u64 = 2281472
+
+/// SCENE_DEMO_WORKSPACE_OFFSET is the byte offset of DLYDWS01 inside the FX filter tail.
+pub const SCENE_DEMO_WORKSPACE_OFFSET: u64 = 2294784
+
+/// SCENE_CONSTRAINTS_MAPPING_BYTES is the total shared memory mapping length.
+pub const SCENE_CONSTRAINTS_MAPPING_BYTES: u64 = 2330624
+
+/// OBJECT_CONFIG_SIZE is the packed byte length of DLYOBJ01 (40 + 64 * 40 = 2600).
+pub const OBJECT_CONFIG_SIZE: u64 = 2600
+
+/// OBJECT_STATUS_SIZE is the packed byte length of DLYOBS01 (<8s4IiI = 32 bytes).
+pub const OBJECT_STATUS_SIZE: u64 = 32
+
+/// OBJECT_STATUS_FLAGS masks valid DLYOBS01 status bits (available, active, preview).
+pub const OBJECT_STATUS_FLAGS: u32 = 7
+
+/// SCENE_SANDBOX_HEADER_SIZE is the packed header size of DLYSCN01.
+pub const SCENE_SANDBOX_HEADER_SIZE: u64 = 296
+
+/// SCENE_SANDBOX_ROW_SIZE is the packed size of one DLYSCN01 row.
+pub const SCENE_SANDBOX_ROW_SIZE: u64 = 396
+
+/// SCENE_SANDBOX_SIZE is the total packed size of DLYSCN01 (296 + 64 * 396 = 25640).
+pub const SCENE_SANDBOX_SIZE: u64 = 25640
+
+/// SCENE_LIGHT_EXT_HEADER_SIZE is the packed header size of DLYLGT01.
+pub const SCENE_LIGHT_EXT_HEADER_SIZE: u64 = 16
+
+/// SCENE_LIGHT_EXT_ROW_SIZE is the packed size of one DLYLGT01 row.
+pub const SCENE_LIGHT_EXT_ROW_SIZE: u64 = 16
+
+/// SCENE_LIGHT_EXT_SIZE is the total packed size of DLYLGT01 (16 + 64 * 16 = 1040).
+pub const SCENE_LIGHT_EXT_SIZE: u64 = 1040
+
+/// SCENE_LIGHT_EXT_LINKED encodes an un-overridden vertical softness sentinel.
+pub const SCENE_LIGHT_EXT_LINKED: f64 = -1.0
+
+/// SCENE_SANDBOX_ALL_SELECTED marks no selected object.
+pub const SCENE_SANDBOX_ALL_SELECTED: u32 = 0xFFFFFFFF
+
+/// SCENE_SANDBOX_ROW_FLAG_VISIBLE marks a visible row.
+pub const SCENE_SANDBOX_ROW_FLAG_VISIBLE: u32 = 1
+
+/// SCENE_SANDBOX_ROW_FLAG_SHADOWS marks shadow-casting rows.
+pub const SCENE_SANDBOX_ROW_FLAG_SHADOWS: u32 = 2
+
+/// SCENE_SANDBOX_ROW_FLAG_PLAYERS marks rows included in Players capture.
+pub const SCENE_SANDBOX_ROW_FLAG_PLAYERS: u32 = 4
+
+/// SCENE_SANDBOX_ROW_FLAG_LIGHT marks light rows.
+pub const SCENE_SANDBOX_ROW_FLAG_LIGHT: u32 = 8
+
+/// SCENE_SANDBOX_ROW_FLAG_RIG marks character rig rows.
+pub const SCENE_SANDBOX_ROW_FLAG_RIG: u32 = 16
+
+/// SCENE_SANDBOX_ROW_FLAG_PLUME marks volumetric plume rows.
+pub const SCENE_SANDBOX_ROW_FLAG_PLUME: u32 = 128
+
+/// SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG marks volumetric fog-scattering lights.
+pub const SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG: u32 = 256
+
+/// SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA marks camera-attached lights.
+pub const SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA: u32 = 512
+
+/// SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF marks inverse-square lights.
+pub const SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF: u32 = 1024
+
+/// SCENE_SANDBOX_ROW_FLAG_FOG_VOLUME marks localized fog volume rows.
+pub const SCENE_SANDBOX_ROW_FLAG_FOG_VOLUME: u32 = 2048
+
+/// SCENE_SANDBOX_ROW_FOG_HEIGHT_SHIFT locates the 8-bit fog height falloff field inside row flags.
+pub const SCENE_SANDBOX_ROW_FOG_HEIGHT_SHIFT: u32 = 16
+
+/// object_payload_bytes returns the combined DLYOBJ01 + DLYOBS01 byte length (2632).
+pub fn object_payload_bytes() -> u64 { OBJECT_CONFIG_SIZE + OBJECT_STATUS_SIZE }
+
+/// scene_sandbox_payload_bytes returns the DLYSCN01 byte length (25640).
+pub fn scene_sandbox_payload_bytes() -> u64 { SCENE_SANDBOX_SIZE }
+
+/// zeros allocates a zero-filled byte buffer of length size.
+pub fn zeros(size: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..size { out.push(0) }
+    out
+}
+
+/// put_magic writes an ASCII magic string into buf at offset.
+pub fn put_magic(mut buf: Vec<u8>, offset: u64, magic: str) {
+    for i in 0..magic.len() { buf[offset + i] = magic.byte(i) }
+}
+
+/// read_magic reads length bytes from buf starting at offset as ASCII text.
+pub fn read_magic(buf: [u8], offset: u64, length: u64) -> str {
+    let out: Vec<u8> = []
+    for i in 0..length { out.push(buf[offset + i]) }
+    (try std.text.from_utf8(out)).unwrap_or("")
+}
+
+/// put_u16_le writes a little-endian u16 into buf at offset.
+pub fn put_u16_le(mut buf: Vec<u8>, offset: u64, value: u16) {
+    buf[offset] = (value & 0xFF).to_u8()
+    buf[offset + 1] = ((value >> 8) & 0xFF).to_u8()
+}
+
+/// get_u16_le reads a little-endian u16 from buf at offset.
+pub fn get_u16_le(buf: [u8], offset: u64) -> u16 {
+    buf[offset].to_u16() | (buf[offset + 1].to_u16() << 8)
+}
+
+/// put_u32_le writes a little-endian u32 into buf at offset.
+pub fn put_u32_le(mut buf: Vec<u8>, offset: u64, value: u32) {
+    buf[offset] = (value & 0xFF).to_u8()
+    buf[offset + 1] = ((value >> 8) & 0xFF).to_u8()
+    buf[offset + 2] = ((value >> 16) & 0xFF).to_u8()
+    buf[offset + 3] = ((value >> 24) & 0xFF).to_u8()
+}
+
+/// get_u32_le reads a little-endian u32 from buf at offset.
+pub fn get_u32_le(buf: [u8], offset: u64) -> u32 {
+    buf[offset].to_u32()
+        | (buf[offset + 1].to_u32() << 8)
+        | (buf[offset + 2].to_u32() << 16)
+        | (buf[offset + 3].to_u32() << 24)
+}
+
+/// put_u64_le writes a little-endian u64 into buf at offset.
+pub fn put_u64_le(mut buf: Vec<u8>, offset: u64, value: u64) {
+    for i in 0..8 {
+        buf[offset + i] = ((value >> (i * 8)) & 0xFF).to_u8()
+    }
+}
+
+/// get_u64_le reads a little-endian u64 from buf at offset.
+pub fn get_u64_le(buf: [u8], offset: u64) -> u64 {
+    let out: u64 = 0
+    for i in 0..8 {
+        out |= buf[offset + i].to_u64() << (i * 8)
+    }
+    out
+}
+
+/// put_f32_le writes an IEEE-754 little-endian f32 into buf at offset.
+pub fn put_f32_le(mut buf: Vec<u8>, offset: u64, value: f64) {
+    put_u32_le(mut buf, offset, std.f32.to_bits(value.to_f32()))
+}
+
+/// get_f32_le reads an IEEE-754 little-endian f32 as f64 from buf at offset.
+pub fn get_f32_le(buf: [u8], offset: u64) -> f64 {
+    std.f32.from_bits(get_u32_le(buf, offset)).to_f64()
+}
+
+/// put_f64_le writes an IEEE-754 little-endian f64 into buf at offset.
+pub fn put_f64_le(mut buf: Vec<u8>, offset: u64, value: f64) {
+    put_u64_le(mut buf, offset, std.f64.to_bits(value))
+}
+
+/// get_f64_le reads an IEEE-754 little-endian f64 from buf at offset.
+pub fn get_f64_le(buf: [u8], offset: u64) -> f64 {
+    std.f64.from_bits(get_u64_le(buf, offset))
+}
+
+/// put_fixed_str writes NUL-terminated UTF-8 text into a fixed capacity slot.
+pub fn put_fixed_str(mut buf: Vec<u8>, offset: u64, capacity: u64, text: str) {
+    let limit = if capacity > 0 { capacity - 1 } else { 0 }
+    let copy_len = if text.len() < limit { text.len() } else { limit }
+    for i in 0..copy_len { buf[offset + i] = text.byte(i) }
+}
+
+/// get_fixed_str reads a strictly NUL-terminated UTF-8 string from a fixed slot.
+pub fn get_fixed_str(buf: [u8], offset: u64, capacity: u64, label: str) -> str fails { WireError } {
+    // Locate the first NUL terminator inside the fixed slot.
+    let nul_pos: Option<u64> = .None
+    for i in 0..capacity {
+        if buf[offset + i] == 0 {
+            nul_pos = .Some(i)
+            break
+        }
+    }
+    let .Some(nul) = nul_pos else { fail wire_error("$label is not NUL-terminated") }
+    for i in nul..capacity {
+        if buf[offset + i] != 0 { fail wire_error("$label has trailing bytes after terminator") }
+    }
+    let bytes: Vec<u8> = []
+    for i in 0..nul { bytes.push(buf[offset + i]) }
+    match (try std.text.from_utf8(bytes)).ok() {
+        .Some(text) => text,
+        .None => fail wire_error("$label is not valid UTF-8"),
+    }
+}
+
+/// scene_row_flags computes the DLYSCN01 row flag bitmask for obj.
+pub fn scene_row_flags(obj: PlacedObject) -> u32 fails { WireError } {
+    // Pack common visibility, shadow, and player-pass bits.
+    let flags: u32 = 0
+    if obj.visible { flags |= SCENE_SANDBOX_ROW_FLAG_VISIBLE }
+    if obj.cast_shadows { flags |= SCENE_SANDBOX_ROW_FLAG_SHADOWS }
+    if obj.include_in_players { flags |= SCENE_SANDBOX_ROW_FLAG_PLAYERS }
+
+    // Add kind-specific flag bits and packed fog height falloff.
+    if obj.is_light() {
+        flags |= SCENE_SANDBOX_ROW_FLAG_LIGHT
+        if obj.volumetric_fog { flags |= SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG }
+        if obj.attach_camera { flags |= SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA }
+        if obj.natural_falloff { flags |= SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF }
+    } else if obj.is_plume() {
+        flags |= SCENE_SANDBOX_ROW_FLAG_PLUME
+    } else if obj.is_fog_volume() {
+        flags |= SCENE_SANDBOX_ROW_FLAG_FOG_VOLUME
+        if !std.f64.is_finite(obj.fog_height_falloff) || obj.fog_height_falloff < 0.0 || obj.fog_height_falloff > 1.0 {
+            fail wire_error("fog height falloff must be between 0 and 1")
+        }
+        let q = std.f64.round_ties_even(obj.fog_height_falloff * 255.0).to_u32() & 0xFF
+        flags |= q << SCENE_SANDBOX_ROW_FOG_HEIGHT_SHIFT
+    } else if is_character_model(obj.model) {
+        flags |= SCENE_SANDBOX_ROW_FLAG_RIG
+    }
+    flags
+}
+
+/// LightExtRow holds one decoded DLYLGT01 extension record.
+@derive(Copy, Eq)
+pub struct LightExtRow {
+    /// uid identifies the owning light object.
+    pub uid: u32,
+    /// soft_y holds vertical softness override in [0, 1], or none when linked.
+    pub soft_y: Option<f64>,
+    /// luminaire_scale holds the emitter size multiplier in [0.1, 10.0].
+    pub luminaire_scale: f64,
+}
+
+/// LightExtBlock holds the decoded DLYLGT01 sequence and rows.
+@derive(Eq)
+pub struct LightExtBlock {
+    /// sequence is the even seqlock sequence number.
+    pub sequence: u32,
+    /// rows holds decoded light extension rows.
+    pub rows: Vec<LightExtRow>,
+}
+
+/// pack_light_ext encodes the DLYLGT01 block for lights with non-default soft_y or luminaire_scale.
+pub fn pack_light_ext(sequence: u32, objects: [PlacedObject]) -> Vec<u8> fails { WireError } {
+    // Collect light rows with non-default vertical softness or luminaire scale.
+    if objects.len() > MAX_OBJECTS { fail wire_error("At most $MAX_OBJECTS objects can be placed") }
+    let rows: Vec<LightExtRow> = []
+    for i in 0..objects.len() {
+        let obj = objects[i].clone()
+        let flags = scene_row_flags(obj)?
+        if (flags & SCENE_SANDBOX_ROW_FLAG_LIGHT) == 0 { continue }
+        if obj.soft_y.is_none() && obj.luminaire_scale == 1.0 { continue }
+        if obj.soft_y is .Some(sy) && (!std.f64.is_finite(sy) || sy < 0.0 || sy > 1.0) {
+            fail wire_error("vertical softness must be between 0 and 1")
+        }
+        if !std.f64.is_finite(obj.luminaire_scale) || obj.luminaire_scale < 0.1 || obj.luminaire_scale > 10.0 {
+            fail wire_error("luminaire scale must be between 0.1 and 10")
+        }
+        let uid = if obj.uid != 0 { obj.uid } else { (i + 1).to_u32() }
+        rows.push(LightExtRow { uid, soft_y: obj.soft_y, luminaire_scale: obj.luminaire_scale })
+    }
+
+    // Write header and rows into the fixed 1040-byte buffer.
+    let buf = zeros(SCENE_LIGHT_EXT_SIZE)
+    put_magic(mut buf, 0, SCENE_LIGHT_EXT_MAGIC)
+    put_u32_le(mut buf, 8, sequence)
+    put_u16_le(mut buf, 12, 1)
+    put_u16_le(mut buf, 14, rows.len().to_u16())
+    let off = SCENE_LIGHT_EXT_HEADER_SIZE
+    for row in rows {
+        put_u32_le(mut buf, off, row.uid)
+        put_f32_le(mut buf, off + 4, row.soft_y ?? SCENE_LIGHT_EXT_LINKED)
+        put_f32_le(mut buf, off + 8, row.luminaire_scale)
+        put_f32_le(mut buf, off + 12, 0.0)
+        off += SCENE_LIGHT_EXT_ROW_SIZE
+    }
+    buf
+}
+
+/// unpack_light_ext decodes a DLYLGT01 block or returns none when completely zeroed.
+pub fn unpack_light_ext(data: [u8]) -> Option<LightExtBlock> fails { WireError } {
+    // Reject wrong-sized blocks and return none for all-zero uninitialized pages.
+    if data.len() != SCENE_LIGHT_EXT_SIZE { fail wire_error("Light extension block returned the wrong size") }
+    let any_nonzero = false
+    for b in data {
+        if b != 0 { any_nonzero = true }
+    }
+    if !any_nonzero { return .None }
+
+    // Validate magic, ABI, even sequence parity, and count bound.
+    let magic = read_magic(data, 0, 8)
+    let sequence = get_u32_le(data, 8)
+    let abi = get_u16_le(data, 12)
+    let count = get_u16_le(data, 14).to_u64()
+    if magic != SCENE_LIGHT_EXT_MAGIC || abi != 1 || (sequence & 1) != 0 || count > MAX_OBJECTS {
+        fail wire_error("Light extension block does not match this build")
+    }
+
+    // Decode and validate each row with unique nonzero uid.
+    let rows: Vec<LightExtRow> = []
+    let off = SCENE_LIGHT_EXT_HEADER_SIZE
+    for _ in 0..count {
+        let uid = get_u32_le(data, off)
+        let sy = get_f32_le(data, off + 4)
+        let scale = get_f32_le(data, off + 8)
+        let reserved = get_f32_le(data, off + 12)
+        off += SCENE_LIGHT_EXT_ROW_SIZE
+        let dup = false
+        for prev in rows {
+            if prev.uid == uid { dup = true }
+        }
+        let sy_ok = sy == SCENE_LIGHT_EXT_LINKED || (sy >= 0.0 && sy <= 1.0)
+        let valid = uid != 0 && !dup && reserved == 0.0 && std.f64.is_finite(sy) && std.f64.is_finite(scale) && scale >= 0.1 && scale <= 10.0 && sy_ok
+        if !valid { fail wire_error("Light extension row is invalid") }
+        let soft_y: Option<f64> = if sy == SCENE_LIGHT_EXT_LINKED { Option.None } else { Option.Some(sy) }
+        rows.push(LightExtRow { uid, soft_y, luminaire_scale: scale })
+    }
+    .Some(LightExtBlock { sequence, rows })
+}

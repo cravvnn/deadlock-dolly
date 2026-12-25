@@ -1,0 +1,201 @@
+namespace dolly_camera
+
+/// MAX_ANGLE_STEP_DEG is the widest turn between two keys of a crane or an orbit.
+pub const MAX_ANGLE_STEP_DEG: f64 = 30.0
+
+/// RigPose is a rig's camera at one moment.
+@derive(Copy)
+priv struct RigPose {
+    /// position is the camera's place in the world.
+    position: Vec3,
+    /// angles is the camera's direction, whose yaw keeps counting past a full turn.
+    angles: Angles,
+}
+
+/// RigMoment is what a mechanism needs to place its camera.
+priv struct RigMoment {
+    /// progress is how far along its move the rig is, from 0 to 1.
+    progress: f64,
+    /// elapsed is the time in seconds since the previous key.
+    elapsed: f64,
+    /// character is where the rig's target character is, with the offset added.
+    character: Option<Vec3>,
+    /// point is the rig's fixed target, with the offset added.
+    point: Option<Vec3>,
+    /// previous is the camera's direction at the previous key.
+    previous: Option<Angles>,
+}
+
+/// target returns the point to aim at, preferring the character.
+priv fn RigMoment.target(moment: RigMoment) -> Option<Vec3> { if moment.character.is_some() { moment.character } else { moment.point } }
+
+/// sample_count returns how many keys a rig compiles to, adding keys when a turn would otherwise take steps that are too wide.
+priv fn sample_count(rig: CameraRig, requested: Option<u64>) -> u64 fails { CameraError } {
+    if requested is .Some(count) { check_samples(count, "Sample count")? }
+    let needed = (rig_sweep(rig) / MAX_ANGLE_STEP_DEG).ceil().to_u64() + 1
+    std.num.min(std.num.max(requested ?? rig.samples, needed), MAX_SAMPLES)
+}
+
+/// offset_point adds an offset to a point, if there is one.
+priv fn offset_point(point: Option<Vec3>, offset: Vec3) -> Option<Vec3> { if point is .Some(found) { .Some(found.plus(offset)) } else { .None } }
+
+/// compile_rig returns the camera keys of a rig's move.
+/// `requested` overrides the rig's own number of keys.
+/// `anchor_of` returns where a placed character's anchor is at a shot time, or nothing when the shot does not hold the character.
+pub fn compile_rig(rig: CameraRig, requested: Option<u64>, anchor_of: (RigTarget, f64) -> Option<Vec3>) -> Vec<Keyframe> fails { CameraError } {
+    // Measure a rail's track once.
+    rig.validate()?
+    let count = sample_count(rig, requested)?
+    let track: Option<RailTrack> = if rig.shape is .Rail(rail) { .Some(new_rail_track(rail)) } else { .None }
+    let point = offset_point(rig.look_at_pos, rig.look_at_offset)
+
+    // Step through the move, carrying each direction into the next key.
+    let keys: Vec<Keyframe> = []
+    let previous: Option<Angles> = .None
+    let elapsed_to = rig.start_time
+    for index in 0..count {
+        // Find the moment and the target character's place in it.
+        let u = index.to_f64() / (count - 1).to_f64()
+        let time = rig.start_time + u * rig.duration
+        let found: Option<Vec3> = if rig.look_at is .Some(target) { anchor_of(target, time) } else { .None }
+        let character = offset_point(found, rig.look_at_offset)
+        let moment = RigMoment { progress: rig.ease.progress(u), elapsed: time - elapsed_to, character, point, previous }
+
+        // Place the camera and record its key.
+        let pose = rig_pose(rig, track, moment, count)
+        previous = .Some(pose.angles)
+        elapsed_to = time
+        keys.push(new_rig_key(rig, time, pose))
+    }
+    keys
+}
+
+/// rig_pose places a rig's camera at one moment.
+priv fn rig_pose(rig: CameraRig, track: Option<RailTrack>, moment: RigMoment, count: u64) -> RigPose {
+    match rig.shape {
+        .Rail(rail) => {
+            if track is .Some(measured) { return pose_rail(rail, measured, moment, count) }
+            pose_rail(rail, new_rail_track(rail), moment, count)
+        },
+        .Crane(crane) => pose_crane(crane, moment),
+        .Orbit(orbit) => pose_orbit(orbit, moment),
+        .Tripod(tripod) => pose_tripod(tripod, moment),
+    }
+}
+
+/// new_rig_key creates the key of one pose, with its time rounded to a microsecond.
+priv fn new_rig_key(rig: CameraRig, time: f64, pose: RigPose) -> Keyframe {
+    Keyframe {
+        time: round_decimals(time, 6) + 0.0, x: pose.position.x, y: pose.position.y, z: pose.position.z,
+        pitch: pose.angles.pitch, yaw: pose.angles.yaw, roll: pose.angles.roll,
+        fov: rig.fov, aspect_ratio: rig.aspect_ratio, lens_scale: rig.lens_scale,
+    }
+}
+
+/// continue_yaw returns the angle equal to `yaw` that is nearest to the previous key's, if there is one.
+priv fn continue_yaw(previous: Option<Angles>, yaw: f64) -> f64 { if previous is .Some(angles) { unwrap_near(angles.yaw, yaw) } else { yaw } }
+
+/// pose_rail places a camera on its track.
+priv fn pose_rail(rail: Rail, track: RailTrack, moment: RigMoment, count: u64) -> RigPose {
+    // Look at the target, along the track, or at a fixed angle.
+    let base = rail.base_angles
+    let place = track_at(track, moment.progress)
+    let pitch = base.pitch
+    let yaw = base.yaw
+    if moment.target() is .Some(target) {
+        let aim = aim_angles(place.position, target) ?? Aim { pitch: base.pitch, yaw: .None }
+        pitch = aim.pitch
+        yaw = aim.yaw ?? base.yaw
+    } else if rail.aim_mode == .Tangent {
+        let level = place.tangent.x.hypot(place.tangent.y)
+        pitch = degrees((-place.tangent.z).atan2(level)) + base.pitch
+        if level >= 1e-4 { yaw = degrees(place.tangent.y.atan2(place.tangent.x)) + base.yaw }
+    }
+
+    // Lean into the turn around this place.
+    let roll = base.roll
+    if rail.bank_limit > 0.0 {
+        let reach = 1.0 / std.num.max(count * 4, 64).to_f64()
+        let before = track_at(track, (moment.progress - reach).max(0.0)).tangent
+        let after = track_at(track, (moment.progress + reach).min(1.0)).tangent
+        let turn = wrap_half_turn(degrees(after.y.atan2(after.x)) - degrees(before.y.atan2(before.x)))
+        roll = (roll + turn * rail.bank_gain).min(rail.bank_limit).max(-rail.bank_limit)
+    }
+    RigPose { position: place.position, angles: Angles { pitch, yaw: continue_yaw(moment.previous, yaw), roll } }
+}
+
+/// pose_crane places a camera at the end of its boom.
+priv fn pose_crane(crane: Crane, moment: RigMoment) -> RigPose {
+    // Swing the boom.
+    let base = crane.base_angles
+    let heading = mix(crane.start_yaw, crane.end_yaw, moment.progress)
+    let elevation = mix(crane.start_pitch, crane.end_pitch, moment.progress)
+    let level = crane.boom_length * radians(elevation).cos()
+    let boom = Vec3 { x: level * radians(heading).cos(), y: level * radians(heading).sin(), z: crane.boom_length * radians(elevation).sin() }
+    let position = crane.pivot.plus(boom)
+
+    // Without a target the camera follows the boom, whose heading is already continuous.
+    let roll = if crane.stabilize_head { 0.0 } else { base.roll }
+    let along = heading + base.yaw
+    let .Some(target) = moment.target() else {
+        let pitch = if crane.stabilize_head { base.pitch } else { -elevation + base.pitch }
+        return RigPose { position, angles: Angles { pitch, yaw: along, roll } }
+    }
+
+    // Aim at the target.
+    let aim = aim_angles(position, target) ?? Aim { pitch: base.pitch, yaw: .None }
+    RigPose { position, angles: Angles { pitch: aim.pitch, yaw: continue_yaw(moment.previous, aim.yaw ?? along), roll } }
+}
+
+/// pose_orbit places a camera on its circle, whose center follows the target character.
+/// The camera looks at the rig's fixed target when there is one, and otherwise at the center.
+priv fn pose_orbit(orbit: Orbit, moment: RigMoment) -> RigPose {
+    // Circle the center.
+    let center = moment.character ?? orbit.center
+    let angle = mix(orbit.start_angle, orbit.end_angle, moment.progress)
+    let height = orbit.height_offset + orbit.helix_lift * moment.progress
+    let around = Vec3 { x: orbit.radius * radians(angle).cos(), y: orbit.radius * radians(angle).sin(), z: height }
+    let position = center.plus(around)
+
+    // Face inward, which keeps the yaw continuous.
+    let inward = angle + 180.0
+    let .Some(target) = moment.point else {
+        let pitch = degrees(height.atan2(orbit.radius)) + orbit.pitch_offset
+        return RigPose { position, angles: Angles { pitch, yaw: inward + orbit.yaw_offset, roll: orbit.roll } }
+    }
+
+    // Or aim at the fixed target.
+    let aim = aim_angles(position, target) ?? Aim { pitch: 0.0, yaw: .None }
+    let yaw = continue_yaw(moment.previous, (aim.yaw ?? inward) + orbit.yaw_offset)
+    RigPose { position, angles: Angles { pitch: aim.pitch + orbit.pitch_offset, yaw, roll: orbit.roll } }
+}
+
+/// pose_tripod turns a camera in place toward its target or its last angles.
+priv fn pose_tripod(tripod: Tripod, moment: RigMoment) -> RigPose {
+    // Find the angles that a camera without lag would have.
+    let base = tripod.base_angles
+    let end = tripod.end_angles ?? base
+    let current = moment.previous ?? base
+    let u = moment.progress
+    let wanted = Angles { pitch: mix(base.pitch, end.pitch, u), yaw: mix(base.yaw, end.yaw, u), roll: mix(base.roll, end.roll, u) }
+    if moment.target() is .Some(target) {
+        let aim = aim_angles(tripod.position, target) ?? Aim { pitch: current.pitch, yaw: .None }
+        wanted.pitch = aim.pitch
+        wanted.yaw = if aim.yaw is .Some(yaw) { unwrap_near(current.yaw, yaw) } else { current.yaw }
+    }
+
+    // The first key starts there; the others lag behind.
+    if moment.previous.is_none() { return RigPose { position: tripod.position, angles: wanted } }
+    let angles = Angles {
+        pitch: damp(current.pitch, wanted.pitch, moment.elapsed, tripod.tilt_damping),
+        yaw: damp(current.yaw, wanted.yaw, moment.elapsed, tripod.pan_damping),
+        roll: damp(current.roll, wanted.roll, moment.elapsed, tripod.roll_damping),
+    }
+    RigPose { position: tripod.position, angles }
+}
+
+/// damp moves an angle toward the wanted one with an exponential lag of `lag` seconds.
+priv fn damp(current: f64, wanted: f64, elapsed: f64, lag: f64) -> f64 {
+    if lag <= 0.0 || elapsed <= 0.0 { return wanted }
+    mix(current, wanted, 1.0 - (-elapsed / lag).exp())
+}

@@ -1,0 +1,88 @@
+namespace dolly_media.vpk_thumbs
+
+/// MAX_TILES is how many tiles the cache keeps.
+pub const MAX_TILES: u64 = 4096
+
+/// STAMP_FILE is the name of the file with the key of the tiles.
+priv const STAMP_FILE: str = ".particle_thumb_build"
+
+/// TileCache keeps tiles on disk for one version of the game. Call it from one task at a time.
+/// It removes only PNG files, and only from its own folder. The tiles of models, lights and portraits lie elsewhere.
+@derive(Eq)
+pub struct TileCache {
+    /// folder is the cache folder.
+    pub folder: str,
+    /// key is the build key of the game.
+    pub key: str,
+}
+
+/// path returns where an effect's tile lies.
+pub fn TileCache.path(cache: TileCache, effect: str) -> str fails { ThumbError } { std.path.join(cache.folder, tile_path(effect)?) }
+
+/// has says whether an effect has a tile. A file too short for a PNG does not count.
+pub fn TileCache.has(cache: TileCache, effect: str) -> bool needs { std.sys.Fs } fails { ThumbError } {
+    if dolly_media.vpk_particles.file_stat(cache.path(effect)?) is .Some(stat) { stat.len > PNG_MARK.len() } else { false }
+}
+
+/// refresh removes the tiles of another version of the game and returns how many it removed. It does nothing if the key is the same.
+pub fn TileCache.refresh(cache: TileCache) -> u64 needs { std.sys.Fs } fails { ThumbError } {
+    // Compare the keys.
+    let folder = std.path.join(cache.folder, TILE_FOLDER)
+    let stamp = std.path.join(folder, STAMP_FILE)
+    let saved: Option<str> = try std.sys.Fs.read_text(stamp)
+    if std.text.trim(saved ?? "") == cache.key { return 0 }
+
+    // Write the key last, so that an interrupted run starts again.
+    let removed: u64 = 0
+    for name in tile_files(folder) { if (try std.sys.Fs.remove(std.path.join(folder, name))).is_ok() { removed += 1 } }
+    save_file(stamp, std.bytes.of_str("${cache.key}\n"))?
+    removed
+}
+
+/// ensure returns the path of an effect's tile and draws it if it is missing. Empty content leaves the path and the group to decide the look.
+pub fn TileCache.ensure(
+    cache: TileCache, effect: str, category: Option<dolly_media.vpk_particles.EffectCategory>, content: [u8],
+) -> str needs { std.sys.Fs } fails { ThumbError } {
+    // Keep a tile of this version.
+    let path = cache.path(effect)?
+    let _ = cache.refresh()?
+    if cache.has(effect)? { return path }
+
+    // Draw a new one and make room for it.
+    save_file(path, render_tile(effect, category, content)?)?
+    let _ = prune_tiles(std.path.join(cache.folder, TILE_FOLDER), MAX_TILES)
+    path
+}
+
+/// prune_tiles removes the oldest tiles in a folder above a limit and returns how many it removed.
+priv fn prune_tiles(folder: str, limit: u64) -> u64 needs { std.sys.Fs } {
+    // Count first, because most calls remove nothing.
+    let names = tile_files(folder)
+    if names.len() <= limit { return 0 }
+    let excess = names.len() - limit
+
+    // Sort by age.
+    let aged: Vec<(i64, str)> = []
+    for name in names { if dolly_media.vpk_particles.file_stat(std.path.join(folder, name)) is .Some(stat) { aged.push((stat.modified.ns, name.clone())) } }
+    aged.sort()
+
+    // Remove the oldest.
+    let removed: u64 = 0
+    for i in 0..std.num.min(excess, aged.len()) { if (try std.sys.Fs.remove(std.path.join(folder, aged[i].1))).is_ok() { removed += 1 } }
+    removed
+}
+
+/// tile_files returns the names of the PNG files in a folder.
+priv fn tile_files(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let entries = try std.sys.Fs.list(folder)
+    let .Ok(found) = entries else { return [] }
+    [entry.name.clone() for entry in found if entry.kind == .File && std.text.lower(entry.name).ends_with(".png")]
+}
+
+/// save_file replaces a file in one step, so a reader never sees half of it. It creates the folder if needed.
+priv fn save_file(path: str, content: [u8]) needs { std.sys.Fs } fails { ThumbError } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        std.sys.Fs.write_atomic(path, content)?
+    } catch { std.sys.IoError { .. } => fail ThumbError.File { path: path.clone() } }
+}

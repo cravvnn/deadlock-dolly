@@ -1,0 +1,89 @@
+namespace dolly_media.blender
+
+/// BlenderScene is everything that Dolly's script needs to build a scene in Blender.
+@derive(Eq)
+pub struct BlenderScene {
+    /// options are the choices of the person.
+    pub options: BlenderOptions = BlenderOptions {},
+    /// camera is the camera of the shot.
+    pub camera: CameraTrack,
+    /// objects are the objects on the stage.
+    pub objects: Vec<SceneObject> = [],
+    /// timeline holds the movements as the project stores them: the lists "moves" and "poses".
+    pub timeline: std.json.Value = .Null,
+}
+
+/// models returns the models that the scene needs. The caller turns them into GLB files.
+pub fn BlenderScene.models(scene: BlenderScene) -> Vec<str> {
+    let models: Vec<str> = []
+    for object in scene.objects {
+        let model = std.text.trim(object.model)
+        if object.kind == .Model && !model.is_empty() && !models.contains(model) { models.push(model) }
+    }
+    models
+}
+
+/// actor_positions returns the places of the characters and things, and every place that a character moves to.
+/// The caller keeps the parts of the map around them.
+pub fn BlenderScene.actor_positions(scene: BlenderScene) -> Vec<[f64; 3]> {
+    let positions: Vec<[f64; 3]> = []
+    for object in scene.objects {
+        if object.kind != .Model { continue }
+        positions.push(object.position)
+        if scene.motion_of(object) is .Some(motion) { for root in motion.roots { positions.push(root.position) } }
+    }
+    positions
+}
+
+/// motion_of returns how a character moves. A thing has no motion.
+priv fn BlenderScene.motion_of(scene: BlenderScene, object: SceneObject) -> Option<ObjectMotion> {
+    if object.kind != .Model || !dolly_media.vpk_models.is_character(object.model) { return .None }
+    .Some(ObjectMotion.from_timeline(scene.timeline, object, scene.options.fps))
+}
+
+/// to_json returns the file that Dolly's script reads. `files` maps each model to its GLB file.
+pub fn BlenderScene.to_json(scene: BlenderScene, map: MapScene, files: Map<str, str>, output: str, report: str) -> std.json.Value {
+    // The choices.
+    let options: view BlenderOptions = scene.options
+    let out = std.json.object()
+    out.push("output_blend", text_json(output))
+    out.push("report_path", text_json(report))
+    out.push("render_engine", text_json(options.engine.id()))
+    out.push("map_slug", text_json("${options.map_slug()}_${options.map_variant.id()}"))
+
+    // The files of the map and the camera.
+    out.push("world_dir", text_json(map.folder))
+    out.push("ring1_gltf", text_json(map.visible_path))
+    out.push("ring2_gltf", text_json(map.shell_path))
+    out.push("camera", camera_json(scene.camera, options))
+
+    // The map.
+    let positions = [numbers_json(position) for position in scene.actor_positions()]
+    out.push("environment", environment_json(map))
+    out.push("occlusion_cull", flag_json(options.map_mode == .StrictFrustum))
+    out.push("actor_positions_source", list_json(positions))
+    out.push("lightmap_max_size", whole_json(options.lightmap_max_size.to_i64()))
+    out.push("map_texture_max_size", whole_json(options.texture_max_size.to_i64()))
+
+    // The objects.
+    let (heroes, props, lights): (Vec<std.json.Value>, Vec<std.json.Value>, Vec<std.json.Value>) = ([], [], [])
+    for object in scene.objects {
+        if lamp_json(object) is .Some(lamp) { lights.push(lamp) }
+        if object.kind != .Model { continue }
+        let motion = scene.motion_of(object)
+        let file = files.lookup(std.text.trim(object.model)) ?? ""
+        if motion.is_some() { heroes.push(model_json(object, motion, file)) } else if !std.text.trim(object.model).is_empty() {
+            props.push(model_json(object, .None, file))
+        }
+    }
+    out.push("heroes", list_json(heroes))
+    out.push("props", list_json(props))
+    out.push("lights", list_json(lights))
+
+    // The test picture.
+    if !options.preview_path.is_empty() {
+        out.push("preview_render_path", text_json(options.preview_path))
+        out.push("preview_samples", whole_json(options.preview_samples.to_i64()))
+    }
+    out.finish()
+}

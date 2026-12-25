@@ -1,0 +1,60 @@
+namespace dolly_core.runtime.assets
+
+/// SOURCE2VIEWER_ALLOWED_FILES lists the only files extracted from the viewer release archive.
+pub const SOURCE2VIEWER_ALLOWED_FILES: [str; 3] = [
+    "Source2Viewer-CLI.exe", "libSkiaSharp.dll", "spirv-cross.dll",
+]
+/// SOURCE2VIEWER_ALLOWED_HOSTS lists HTTPS hosts allowed for downloading Source2Viewer-CLI.
+pub const SOURCE2VIEWER_ALLOWED_HOSTS: [str; 3] = [
+    "github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com",
+]
+
+/// ViewerHost abstracts caching, downloading and verifying Source2Viewer-CLI.exe.
+pub trait ViewerHost {
+    /// rt_s2v_exists reports whether path exists on disk.
+    fn rt_s2v_exists(mut host: Self, path: str) -> bool
+    /// rt_s2v_sha256 returns the lowercase SHA-256 hex digest of path.
+    fn rt_s2v_sha256(mut host: Self, path: str) -> str fails { AssetsError }
+    /// rt_s2v_download downloads url to archive_path.
+    fn rt_s2v_download(mut host: Self, url: str, archive_path: str) fails { AssetsError }
+}
+
+/// is_allowed_viewer_file checks whether an archive entry basename is permitted.
+pub fn is_allowed_viewer_file(filename: str) -> bool {
+    SOURCE2VIEWER_ALLOWED_FILES.any({ allowed => allowed == filename })
+}
+
+/// is_allowed_viewer_host checks that url uses HTTPS and an approved GitHub host.
+pub fn is_allowed_viewer_host(url: str) -> bool {
+    // Extract the hostname and check against the GitHub release allowlist.
+    if !url.starts_with("https://") { return false }
+    let rest = url[8..].clone()
+    let end = std.text.find(rest, "/") ?? rest.len()
+    let authority = rest[..end].clone()
+    let colon = std.text.find(authority, ":") ?? authority.len()
+    let host = std.text.lower(authority[..colon].clone())
+    SOURCE2VIEWER_ALLOWED_HOSTS.any({ allowed => allowed == host })
+}
+
+/// validate_viewer_entry rejects path traversal and unapproved filenames from the viewer archive.
+pub fn validate_viewer_entry(raw_name: str) -> str fails { AssetsError } {
+    if raw_name.is_empty() || raw_name.starts_with("/") || raw_name.contains("\\") || raw_name.contains("..") {
+        fail asset_err("Unsafe Source 2 Viewer archive entry")
+    }
+    let base = std.path.file_name(raw_name) ?? ""
+    if !is_allowed_viewer_file(base) { fail asset_err("Unexpected file in Source 2 Viewer archive: $base") }
+    base
+}
+
+/// find_or_stage_viewer returns a verified cached viewer path or downloads and validates it.
+pub fn find_or_stage_viewer<H: ViewerHost>(
+    mut host: H, exe_path: str, archive_path: str, url: str, expected_sha256: str,
+) -> str fails { AssetsError } {
+    // Reuse the cached executable when its digest already matches.
+    if host.rt_s2v_exists(exe_path) && std.text.lower(host.rt_s2v_sha256(exe_path)?) == std.text.lower(expected_sha256) {
+        return exe_path.clone()
+    }
+    if !is_allowed_viewer_host(url) { fail asset_err("Unapproved Source 2 Viewer download host") }
+    host.rt_s2v_download(url, archive_path)?
+    exe_path.clone()
+}

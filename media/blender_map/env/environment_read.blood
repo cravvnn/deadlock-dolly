@@ -1,0 +1,152 @@
+namespace dolly_media.blender_map.env
+
+/// BadCache means that a saved environment misses a fact or holds something else in its place.
+@derive(Eq)
+pub struct BadCache {
+    /// field is the name of the fact.
+    pub field: str,
+}
+
+/// SavedEnvironment is an environment from the cache.
+@derive(Eq)
+pub struct SavedEnvironment {
+    /// version is the version of the program that saved it.
+    pub version: i64,
+    /// environment is what it saved.
+    pub environment: MapEnvironment,
+}
+
+/// number_field returns a number.
+priv fn number_field(row: std.json.Value, name: str, fallback: Option<f64>) -> f64 fails { BadCache } {
+    let .Some(value) = row.get_view(name) else { if fallback is .Some(number) { return number } else { fail BadCache { field: name.clone() } } }
+    let .Some(number) = value.as_f64() else { fail BadCache { field: name.clone() } }
+    number
+}
+
+/// whole_field returns a number without a fraction.
+priv fn whole_field(row: std.json.Value, name: str, fallback: Option<i64>) -> i64 fails { BadCache } {
+    let .Some(value) = row.get_view(name) else { if fallback is .Some(number) { return number } else { fail BadCache { field: name.clone() } } }
+    let .Some(number) = value.as_i64() else { fail BadCache { field: name.clone() } }
+    number
+}
+
+/// text_field returns a text. A missing one is empty.
+priv fn text_field(row: std.json.Value, name: str) -> str fails { BadCache } {
+    let .Some(value) = row.get_view(name) else { return "" }
+    let .Some(text) = value.as_str() else { fail BadCache { field: name.clone() } }
+    text
+}
+
+/// flag_field returns yes or no. A missing one is no.
+priv fn flag_field(row: std.json.Value, name: str) -> bool fails { BadCache } {
+    let .Some(value) = row.get_view(name) else { return false }
+    let .Some(flag) = value.as_bool() else { fail BadCache { field: name.clone() } }
+    flag
+}
+
+/// vector_field returns three numbers.
+priv fn vector_field(row: std.json.Value, name: str, fallback: Option<[f64; 3]>) -> [f64; 3] fails { BadCache } {
+    // Three numbers, no more and no less.
+    let .Some(value) = row.get_view(name) else { if fallback is .Some(v) { return v } else { fail BadCache { field: name.clone() } } }
+    if !value.is_array() || value.len() != 3 { fail BadCache { field: name.clone() } }
+    let out: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3 {
+        let .Some(item) = value.at_view(i) else { fail BadCache { field: name.clone() } }
+        let .Some(number) = item.as_f64() else { fail BadCache { field: name.clone() } }
+        out[i] = number
+    }
+    out
+}
+
+/// size_field returns a width and a height in meters.
+priv fn size_field(row: std.json.Value, name: str) -> [f64; 2] fails { BadCache } {
+    let .Some(value) = row.get_view(name) else { return [0.5, 0.5] }
+    let .Some(width) = value.at_view(0) else { fail BadCache { field: name.clone() } }
+    let .Some(height) = value.at_view(1) else { fail BadCache { field: name.clone() } }
+    [width.as_f64() ?? 0.5, height.as_f64() ?? 0.5]
+}
+
+/// rows returns the records in a list. A missing list is empty.
+priv fn rows(value: std.json.Value, name: str) -> Vec<std.json.Value> fails { BadCache } {
+    // Something else in place of the list is damage.
+    let .Some(list) = value.get_view(name) else { return [] }
+    if !list.is_array() { fail BadCache { field: name.clone() } }
+    let found: Vec<std.json.Value> = []
+    for i in 0..list.len() { if list.at_view(i) is .Some(row) { found.push(row.to_owned()) } }
+    found
+}
+
+/// read_sky_record returns the sun, the sky and the distant fog.
+priv fn read_sky_record(value: std.json.Value) -> dolly_media.blender.MapSky fails { BadCache } {
+    dolly_media.blender.MapSky {
+        sun_direction: vector_field(value, "sun_direction_source", .None)?, sun_color: vector_field(value, "sun_color", .None)?,
+        sun_brightness: number_field(value, "sun_brightness", .None)?, color: vector_field(value, "sky_color", .None)?,
+        intensity: number_field(value, "sky_intensity", .None)?, name: text_field(value, "sky_name")?, picture_path: text_field(value, "skybox_exr")?,
+        tint: vector_field(value, "sky_tint", .Some([1.0, 1.0, 1.0]))?, yaw: number_field(value, "sky_yaw", .Some(0.0))?,
+        brightness_scale: number_field(value, "sky_brightness_scale", .Some(1.0))?, exposure_bias: number_field(value, "sky_exposure_bias", .Some(0.0))?,
+        lightmap_path: text_field(value, "lightmap_dc_exr")?, lightmap_shape_path: text_field(value, "lightmap_lum_png")?,
+        fog_color: vector_field(value, "fog_color", .None)?, fog_start_u: number_field(value, "fog_start_u", .None)?,
+        fog_end_u: number_field(value, "fog_end_u", .None)?,
+    }
+}
+
+/// read_light_record returns a lamp.
+priv fn read_light_record(row: std.json.Value) -> dolly_media.blender.MapLight fails { BadCache } {
+    dolly_media.blender.MapLight {
+        classname: text_field(row, "classname")?, origin: vector_field(row, "origin", .None)?, angles: vector_field(row, "angles", .None)?,
+        color: vector_field(row, "color", .None)?, brightness: number_field(row, "brightness", .None)?, lumens: number_field(row, "lumens", .None)?,
+        range_u: number_field(row, "range_u", .None)?, outer_angle: number_field(row, "outer_angle", .None)?,
+        casts_shadows: flag_field(row, "cast_shadows")?, spot_blend: number_field(row, "spot_blend", .Some(0.45))?, size_m: size_field(row, "size_m")?,
+        area_shape: whole_field(row, "area_shape", .Some(0))?, direct_light: whole_field(row, "directlight", .Some(1))?,
+        fog_mode: whole_field(row, "fog_mode", .Some(0))?, fog_strength: number_field(row, "fog_strength", .Some(0.0))?,
+    }
+}
+
+/// read_probe_record returns a place with a picture.
+priv fn read_probe_record(row: std.json.Value) -> dolly_media.blender.MapProbe fails { BadCache } {
+    dolly_media.blender.MapProbe {
+        index: whole_field(row, "array_index", .None)?, origin: vector_field(row, "origin", .None)?, indoor_level: whole_field(row, "indoor_level", .Some(0))?,
+        picture_path: text_field(row, "exr_path")?, box_mins: vector_field(row, "box_mins", .Some(BOX_MINS))?,
+        box_maxs: vector_field(row, "box_maxs", .Some(BOX_MAXS))?, edge_fades: vector_field(row, "edge_fade_dists", .Some([0.0, 0.0, 0.0]))?,
+        angles: vector_field(row, "angles", .Some([0.0, 0.0, 0.0]))?,
+    }
+}
+
+/// read_fog_record returns a box with fog.
+priv fn read_fog_record(row: std.json.Value) -> dolly_media.blender.MapFog fails { BadCache } {
+    dolly_media.blender.MapFog {
+        name: text_field(row, "name")?, origin: vector_field(row, "origin", .None)?, angles: vector_field(row, "angles", .Some([0.0, 0.0, 0.0]))?,
+        box_mins: vector_field(row, "box_mins", .Some(BOX_MINS))?, box_maxs: vector_field(row, "box_maxs", .Some(BOX_MAXS))?,
+        strength: number_field(row, "fog_strength", .Some(0.1))?, tint: vector_field(row, "tint_color", .Some([1.0, 1.0, 1.0]))?,
+        has_tint: flag_field(row, "override_tint")?, shape: whole_field(row, "shape", .Some(0))?,
+        falloff: number_field(row, "falloff_exponent", .Some(1.0))?,
+    }
+}
+
+/// read_glow_record returns a glowing picture.
+priv fn read_glow_record(row: std.json.Value) -> dolly_media.blender.MapGlow fails { BadCache } {
+    dolly_media.blender.MapGlow {
+        effect: text_field(row, "effect")?, origin: vector_field(row, "origin", .None)?, tint: vector_field(row, "tint_color", .Some([0.6, 0.7, 0.9]))?,
+        is_beam: flag_field(row, "is_beam")?,
+    }
+}
+
+/// saved_version returns the version of the program that wrote a cache file, or none if the file is damaged. The first versions did not write it.
+pub fn saved_version(text: str) -> Option<i64> {
+    let value = std.json.Value.parse(text) catch { std.json.Bad { .. } => return .None }
+    if value.is_object() { (try whole_field(value, "_env_cache_version", .Some(1))).ok() } else { .None }
+}
+
+/// from_json returns the environment in the text of a cache file. The first versions did not write their number.
+pub fn SavedEnvironment.from_json(text: str) -> SavedEnvironment fails { BadCache } {
+    // Read the facts about the whole map.
+    let value = std.json.Value.parse(text) catch { std.json.Bad { .. } => fail BadCache { field: "" } }
+    let environment = MapEnvironment { sun_angles: vector_field(value, "sun_angles", .None)?, sky: read_sky_record(value)? }
+
+    // Read the records.
+    for row in rows(value, "lights")? { environment.lights.push(read_light_record(row)?) }
+    for row in rows(value, "probes")? { environment.probes.push(read_probe_record(row)?) }
+    for row in rows(value, "fog_volumes")? { environment.fogs.push(read_fog_record(row)?) }
+    for row in rows(value, "glow_sprites")? { environment.glows.push(read_glow_record(row)?) }
+    SavedEnvironment { version: whole_field(value, "_env_cache_version", .Some(1))?, environment }
+}

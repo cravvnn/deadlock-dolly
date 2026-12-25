@@ -1,0 +1,197 @@
+namespace dolly_core
+
+/// STANDARD_ASPECT is the aspect ratio of a key without an authored one.
+pub const STANDARD_ASPECT: f64 = 16.0 / 9.0
+/// ASPECT_MIN is the narrowest aspect ratio of a key.
+pub const ASPECT_MIN: f64 = 0.5
+/// ASPECT_MAX is the widest aspect ratio of a key.
+pub const ASPECT_MAX: f64 = 4.0
+/// DEFAULT_LENS_SCALE is the lens scale of a key without an authored one.
+pub const DEFAULT_LENS_SCALE: f64 = 0.75
+/// SOURCE_BLEND_MAX is the longest blend from one camera source to the next, in seconds.
+pub const SOURCE_BLEND_MAX: f64 = 10.0
+/// MAX_PATH_KEYS is the most keys that one camera or value track holds.
+pub const MAX_PATH_KEYS: u64 = 100000
+
+/// PathError says why camera keys, cuts or value tracks were refused.
+@derive(Eq)
+pub struct PathError {
+    /// message says what is wrong and, where possible, what to do.
+    pub message: str,
+    /// camera is the id of the camera at fault when it is not the one being edited.
+    pub camera: Option<u64> = .None,
+}
+
+/// KeyTangent sets how fast one position axis passes a key. Slopes are in game units per second.
+@derive(Copy, Eq)
+pub enum KeyTangent {
+    /// Auto takes the slope from the neighbouring keys.
+    Auto,
+    /// Flat stops the axis at the key.
+    Flat,
+    /// Linked uses one slope on both sides of the key.
+    Linked {
+        /// slope is the slope on both sides.
+        slope: f64,
+    },
+    /// Broken uses a different slope on each side of the key.
+    Broken {
+        /// incoming is the slope on arrival.
+        incoming: f64,
+        /// outgoing is the slope on departure.
+        outgoing: f64,
+    },
+}
+
+/// PathAxis is one of the camera's position axes.
+@derive(Copy, Eq)
+pub enum PathAxis {
+    /// X is the first world axis.
+    X,
+    /// Y is the second world axis.
+    Y,
+    /// Z is the vertical world axis.
+    Z,
+}
+
+/// name returns the axis letter.
+pub fn PathAxis.name(axis: PathAxis) -> str {
+    match axis {
+        .X => "X",
+        .Y => "Y",
+        .Z => "Z",
+    }
+}
+
+/// PATH_AXES lists the axes in order.
+priv const PATH_AXES: [PathAxis; 3] = [PathAxis.X, PathAxis.Y, PathAxis.Z]
+
+/// CameraKey is what the path needs to know about one authored camera pose.
+@derive(Eq)
+pub struct CameraKey {
+    /// time is when the camera reaches the pose, in shot seconds.
+    pub time: f64,
+    /// position is the camera position in game units.
+    pub position: Vec3,
+    /// pitch is the vertical angle in degrees.
+    pub pitch: f64 = 0.0,
+    /// yaw is the horizontal angle in degrees.
+    pub yaw: f64 = 0.0,
+    /// roll is the tilt in degrees.
+    pub roll: f64 = 0.0,
+    /// fov is the field of view in degrees.
+    pub fov: f64 = 90.0,
+    /// aspect_ratio is the framing width divided by its height.
+    pub aspect_ratio: f64 = STANDARD_ASPECT,
+    /// lens_scale is the authored lens scale, if any.
+    pub lens_scale: Option<f64> = .None,
+    /// is_attached is true when the key follows a player. A cut never blends into or out of a camera with such a key.
+    pub is_attached: bool = false,
+    /// source_blend is the time in seconds to blend from the previous source.
+    pub source_blend: f64 = 0.0,
+    /// curve_pitch replaces `pitch` in the curves, if set.
+    pub curve_pitch: Option<f64> = .None,
+    /// curve_yaw replaces `yaw` in the curves, if set.
+    pub curve_yaw: Option<f64> = .None,
+    /// curve_roll replaces `roll` in the curves, if set.
+    pub curve_roll: Option<f64> = .None,
+    /// tangent_x sets the X slope. Slopes apply only to a path with smooth interpolation.
+    pub tangent_x: KeyTangent = KeyTangent.Auto,
+    /// tangent_y sets the Y slope.
+    pub tangent_y: KeyTangent = KeyTangent.Auto,
+    /// tangent_z sets the Z slope.
+    pub tangent_z: KeyTangent = KeyTangent.Auto,
+    /// ease shapes the move to the next key, or is none to follow the path's interpolation.
+    pub ease: Option<KeyEase> = .None,
+}
+
+/// coordinate returns the vector's component along an axis.
+priv fn coordinate(v: Vec3, axis: PathAxis) -> f64 {
+    match axis {
+        .X => v.x,
+        .Y => v.y,
+        .Z => v.z,
+    }
+}
+
+/// tangent returns the key's setting for one axis.
+pub fn CameraKey.tangent(key: CameraKey, axis: PathAxis) -> KeyTangent {
+    match axis {
+        .X => key.tangent_x,
+        .Y => key.tangent_y,
+        .Z => key.tangent_z,
+    }
+}
+
+/// with_tangent returns the key with another setting for one axis.
+pub fn CameraKey.with_tangent(key: CameraKey, axis: PathAxis, tangent: KeyTangent) -> CameraKey {
+    match axis {
+        .X => CameraKey { tangent_x: tangent, ..key.clone() },
+        .Y => CameraKey { tangent_y: tangent, ..key.clone() },
+        .Z => CameraKey { tangent_z: tangent, ..key.clone() },
+    }
+}
+
+/// refused creates an error with this message.
+priv fn refused(message: str) -> PathError { PathError { message: message.clone() } }
+
+/// check_number fails when a value is infinite or not a number.
+priv fn check_number(value: f64, label: str) fails { PathError } {
+    if !value.is_finite() { fail refused("$label must be a finite number") }
+}
+
+/// four_decimals rounds to the float nearest the four decimal text of `x`, resolving exact ties to the even digit.
+/// It never returns negative zero.
+priv fn four_decimals(x: f64) -> f64 { (std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(x, 4)) ?? x) + 0.0 }
+
+/// check_times fails unless the times are finite, start at zero or later, and increase.
+priv fn check_times(times: [f64], label: str) fails { PathError } {
+    if times.len() > MAX_PATH_KEYS { fail refused("$label exceeds the 100,000 key limit") }
+    for i in 0..times.len() {
+        check_number(times[i], "$label[$i].time")?
+        if times[i] < 0.0 { fail refused("$label timestamps must be nonnegative") }
+        if i > 0 && times[i] <= times[i - 1] { fail refused("$label timestamps must be strictly increasing; duplicates are not allowed") }
+    }
+}
+
+/// check_key checks everything in the key but its time; `index` names it in the error.
+priv fn check_key(key: CameraKey, index: u64) fails { PathError } {
+    // Every pose number must be finite.
+    let label = "Camera keyframe $index"
+    let numbers = [
+        ("x", key.position.x), ("y", key.position.y), ("z", key.position.z), ("pitch", key.pitch), ("yaw", key.yaw), ("roll", key.roll),
+        ("fov", key.fov), ("aspect_ratio", key.aspect_ratio),
+    ]
+    for (name, value) in numbers { check_number(value, "$label.$name")? }
+
+    // The lens must be one the game can show.
+    if key.fov < 1.0 || key.fov > 179.0 { fail refused("$label.fov must be between 1 and 179 degrees") }
+    let lens = key.lens_scale ?? DEFAULT_LENS_SCALE
+    check_number(lens, "Camera lens scale")?
+    if lens < 0.001 || lens > 100.0 { fail refused("Camera lens scale must be between 0.001 and 100") }
+    if key.aspect_ratio < ASPECT_MIN || key.aspect_ratio > ASPECT_MAX {
+        fail refused("$label.aspect_ratio must be between 0.5 and 4; use the shot's standard aspect ratio instead of automatic 0")
+    }
+
+    // The source blend must fit its range.
+    check_number(key.source_blend, "$label source blend")?
+    if key.source_blend < 0.0 || key.source_blend > SOURCE_BLEND_MAX { fail refused("Source blend must be between 0 and 10 seconds") }
+
+    // Curve angles and slopes must be finite.
+    for (name, angle) in [("pitch", key.curve_pitch), ("yaw", key.curve_yaw), ("roll", key.curve_roll)] {
+        if angle is .Some(value) { check_number(value, "$label.curve_$name")? }
+    }
+    for (name, tangent) in [("x", key.tangent_x), ("y", key.tangent_y), ("z", key.tangent_z)] { check_tangent(tangent, "$label.$name tangent")? }
+}
+
+/// check_tangent fails when a slope is infinite or not a number.
+priv fn check_tangent(tangent: KeyTangent, label: str) fails { PathError } {
+    match tangent {
+        .Auto | .Flat => {},
+        .Linked { slope } => check_number(slope, "$label.incoming")?,
+        .Broken { incoming, outgoing } => {
+            check_number(incoming, "$label.incoming")?
+            check_number(outgoing, "$label.outgoing")?
+        },
+    }
+}

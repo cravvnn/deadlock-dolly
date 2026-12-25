@@ -1,0 +1,158 @@
+namespace dolly_replay.workspace.packets
+
+/// MAX_REPLAY_BYTES is the size of the largest replay that can have an index.
+pub const MAX_REPLAY_BYTES: u64 = 0xFFFFFFFF
+
+/// MAX_RECORDS is how many records a replay with an index can have.
+priv const MAX_RECORDS: u64 = 2000000
+
+/// MAX_PAYLOAD is the size of the largest record.
+priv const MAX_PAYLOAD: u64 = 0x8000000
+
+/// MAX_METADATA is the size of the largest FILE_INFO record.
+priv const MAX_METADATA: u64 = 0x100000
+
+/// CANCEL_INTERVAL is how many records go by between two questions whether to stop.
+priv const CANCEL_INTERVAL: u64 = 1024
+
+/// PacketError says why a replay has no index.
+@derive(Eq)
+pub enum PacketError {
+    /// Cancelled means that the caller asked to stop.
+    Cancelled,
+    /// Unsupported means that the file is not a complete replay of the known form. The caller can still seek without an index.
+    Unsupported {
+        /// reason says what is wrong, for a log.
+        reason: str,
+    },
+}
+
+/// PacketIndex knows at which ticks a complete replay has packets.
+@derive(Eq)
+pub struct PacketIndex {
+    /// ticks holds the ticks with packets in ascending order.
+    pub ticks: Vec<u32>,
+    /// total_ticks is the length of the replay in ticks.
+    pub total_ticks: u32,
+    /// playback_seconds is the length of the replay in seconds, if the replay says.
+    pub playback_seconds: Option<f64> = .None,
+}
+
+/// tick_rate returns the number of ticks for each second, if known.
+pub fn PacketIndex.tick_rate(index: PacketIndex) -> Option<f64> {
+    let seconds = index.playback_seconds ?? 0.0
+    if !(seconds > 0.0) || index.total_ticks == 0 { return .None }
+    .Some(index.total_ticks.to_f64() / seconds)
+}
+
+/// following returns the first tick with a packet at or after a tick. There is none before the first packet or after the last.
+pub fn PacketIndex.following(index: PacketIndex, tick: i64) -> Option<u32> {
+    if index.ticks.is_empty() || tick <= 0 || tick < index.ticks[0].to_i64() { return .None }
+    let at = std.slice.partition_point(index.ticks, { (known: u32) -> bool => known.to_i64() < tick })
+    if at < index.ticks.len() { .Some(index.ticks[at]) } else { .None }
+}
+
+/// preceding returns the last tick with a packet at or before a tick, if there is one.
+pub fn PacketIndex.preceding(index: PacketIndex, tick: i64) -> Option<u32> {
+    if tick <= 0 { return .None }
+    let at = std.slice.partition_point(index.ticks, { (known: u32) -> bool => known.to_i64() <= tick })
+    if at > 0 { .Some(index.ticks[at - 1]) } else { .None }
+}
+
+/// Scan is what the records so far have shown.
+priv struct Scan {
+    /// ticks holds the ticks with packets.
+    priv ticks: Vec<u32> = [],
+    /// last_tick is the tick of the last record after the signon.
+    priv last_tick: u32 = 0,
+    /// stop_tick is the tick of the STOP record, once it was there.
+    priv stop_tick: Option<u32> = .None,
+    /// has_spawn_groups says whether the SPAWN_GROUPS record was there.
+    priv has_spawn_groups: bool = false,
+    /// info_tick is the tick of the FILE_INFO record, once it was there.
+    priv info_tick: Option<u32> = .None,
+    /// playback_seconds is the length that the FILE_INFO record says.
+    priv playback_seconds: Option<f64> = .None,
+}
+
+/// read returns the index of a whole replay file. It skips the payloads of the packets, so it costs little for a mapped file.
+/// It accepts only a complete recording whose parts agree with each other.
+/// It asks from time to time whether to stop.
+pub fn PacketIndex.read(replay: [u8], is_cancelled: () -> bool) -> PacketIndex fails { PacketError } {
+    // The header says where two of the records are.
+    if replay.len() > MAX_REPLAY_BYTES { fail unsupported("Unsupported replay size") }
+    let .Some(header) = dolly_replay.demofile.DemoHeader.parse(replay) else { fail unsupported("Unsupported replay header") }
+    if !has_places(header, replay.len()) { fail unsupported("Incomplete replay header") }
+
+    // Follow the records to the end of the file.
+    let scan = Scan {}
+    let at = dolly_replay.demofile.HEADER_SIZE
+    let records: u64 = 0
+    while at < replay.len() {
+        if records >= MAX_RECORDS { fail unsupported("Replay record limit exceeded") }
+        if records % CANCEL_INTERVAL == 0 && is_cancelled() { fail PacketError.Cancelled }
+        let record = read_record(replay, at)?
+        if records == 0 { check_first(record, replay)? }
+        add_record(mut scan, record, header, records == 0, replay)?
+        records += 1
+        at = record.end
+    }
+
+    // The recording must have ended properly.
+    let .Some(total) = scan.info_tick else { fail unsupported("Incomplete replay packet index") }
+    if !scan.has_spawn_groups || scan.ticks.is_empty() || scan.stop_tick != .Some(total) || scan.ticks[scan.ticks.len() - 1] > total {
+        fail unsupported("Incomplete replay packet index")
+    }
+    PacketIndex { ticks: scan.ticks.clone(), total_ticks: total, playback_seconds: scan.playback_seconds }
+}
+
+/// add_record checks a record against the ones before it and takes what the index needs.
+priv fn add_record(mut scan: Scan, record: Record, header: dolly_replay.demofile.DemoHeader, is_first: bool, replay: [u8]) fails { PacketError } {
+    // Ticks never go back, and the signon comes first.
+    let is_signon = record.tick == dolly_replay.demofile.SIGNON_TICK
+    if !is_first && record.kind == dolly_replay.demofile.FILE_HEADER { fail unsupported("Repeated file header") }
+    if !is_signon {
+        if record.tick > 0x7FFFFFFF || record.tick < scan.last_tick { fail unsupported("Nonmonotonic replay ticks") }
+        scan.last_tick = record.tick
+    } else if scan.ticks.len() > 0 {
+        fail unsupported("Signon record after playback")
+    }
+
+    // Only two kinds of records may follow the end.
+    let is_info = record.kind == dolly_replay.demofile.FILE_INFO
+    let is_spawn_groups = record.kind == dolly_replay.demofile.SPAWN_GROUPS
+    if scan.stop_tick.is_some() && !is_info && !is_spawn_groups { fail unsupported("Playback data after Stop") }
+    if record.kind == dolly_replay.demofile.PACKET {
+        if is_signon || record.size == 0 { fail unsupported("Invalid packet record") }
+        if scan.ticks.is_empty() || record.tick > scan.ticks[scan.ticks.len() - 1] { scan.ticks.push(record.tick) }
+    } else if record.kind == dolly_replay.demofile.STOP {
+        if record.is_compressed || record.size > 0 || is_signon { fail unsupported("Invalid Stop record") }
+        scan.stop_tick = .Some(record.tick)
+    }
+
+    // The two records that the header names must be where it says.
+    if record.start == header.spawn_groups.to_u64() {
+        if !is_spawn_groups { fail unsupported("Mismatched spawn-groups offset") }
+        scan.has_spawn_groups = true
+    }
+    if record.start == header.file_info.to_u64() {
+        if !is_info || record.is_compressed || scan.stop_tick.is_none() || record.size > MAX_METADATA { fail unsupported("Invalid completed FileInfo") }
+        scan.playback_seconds = read_playback_seconds(replay[record.end - record.size..record.end], record.tick)?
+        scan.info_tick = .Some(record.tick)
+    } else if is_info {
+        fail unsupported("Mismatched FileInfo offset")
+    }
+}
+
+/// read_playback_seconds returns the length in seconds from a FILE_INFO payload, whose length in ticks must be the tick of the record.
+priv fn read_playback_seconds(payload: [u8], tick: u32) -> Option<f64> fails { PacketError } {
+    // The record repeats its tick.
+    let fields = read_metadata(payload)?
+    if fields.lookup(2) != .Some(MetaValue.Number { number: tick }) { fail unsupported("Mismatched playback tick count") }
+    let .Some(.Fixed32 { bits }) = fields.lookup(1) else { return .None }
+    let seconds = f32.from_bits(bits).to_f64()
+    if std.f64.is_finite(seconds) && seconds > 0.0 { .Some(seconds) } else { .None }
+}
+
+/// unsupported returns the error with a reason.
+priv fn unsupported(reason: str) -> PacketError { PacketError.Unsupported { reason: reason.clone() } }

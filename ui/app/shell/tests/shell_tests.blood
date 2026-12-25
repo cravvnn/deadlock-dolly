@@ -1,0 +1,78 @@
+namespace dolly_ui.app
+
+test "ShotHistory undo, redo, merge coalescing, pruning, and duplicate collapse match shot_history.py" {
+    let h = ShotHistory.new("s0", 3, 100)
+    assert !h.can_undo() && !h.can_redo() && !h.is_dirty("s0")
+
+    // Merge consecutive edits with the same merge_key inside 0.35 s.
+    assert h.record("s1", .Some(1.0), "drag", 1.0)
+    let rev1 = h.revision
+    assert h.record("s2", .Some(1.5), "drag", 1.2)
+    assert h.len() == 2 && h.current().payload == "s2" && h.revision != rev1
+
+    // Same merge_key after 0.35 s starts a new undo entry.
+    assert h.record("s3", .Some(2.0), "drag", 2.0)
+    assert h.len() == 3
+
+    // Count limit prunes the oldest snapshot.
+    assert h.record("s4", .Some(3.0), "", 3.0)
+    assert h.len() == 3 && h.current().payload == "s4"
+
+    // No-op record returns false without advancing revision.
+    let rev_before = h.revision
+    assert !h.record("s4", .Some(3.0), "", 4.0) && h.revision == rev_before
+
+    // Undo and redo step cleanly and clear active merge stream.
+    assert h.move_step(false) == .Some(ShotSnapshot { payload: "s3", selected_time: .Some(2.0), size_bytes: 2 })
+    assert h.can_redo()
+    assert h.move_step(true) == .Some(ShotSnapshot { payload: "s4", selected_time: .Some(3.0), size_bytes: 2 })
+    assert h.is_dirty("s4")
+    h.mark_saved("s4")
+    assert !h.is_dirty("s4")
+}
+
+test "AppShell router, title, undo guards, toasts, modals, and close lifecycle work" {
+    let shell = AppShell.new("Midtown Intro", "v0", 1.0)
+    assert shell.window_title() == "Deadlock Dolly — Midtown Intro" && shell.bar_title() == "Midtown Intro"
+
+    // Router ignores disabled pages and updates sidebar on enabled pages.
+    shell.sidebar.set_enabled(.Export, false)
+    assert shell.dispatch(.Navigate(.Export)) == .None && shell.active_page == .Home
+    assert shell.dispatch(.Navigate(.Camera)) == .None && shell.active_page == .Camera
+
+    // Edit marks dirty and updates title with asterisk.
+    let _ = shell.dispatch(.RecordEdit { payload: "v1", selected_time: .Some(2.0), merge_key: "", now_s: 1.0 })
+    assert shell.is_dirty && shell.window_title() == "Deadlock Dolly — Midtown Intro*"
+
+    // Viewer readonly and recording guards block undo/redo.
+    shell.is_viewer_readonly = true
+    assert shell.dispatch(.UndoShot) == .None
+    assert shell.status_text.contains("Viewer")
+    shell.is_viewer_readonly = false
+    shell.is_finalizing = true
+    assert shell.dispatch(.UndoShot) == .None
+    assert shell.status_text.contains("finish saving")
+    shell.is_finalizing = false
+
+    // Undo succeeds once guards clear.
+    let cmd = shell.dispatch(.UndoShot)
+    assert cmd == .RestoreShot(ShotSnapshot { payload: "v0", selected_time: .None, size_bytes: 2 })
+    assert !shell.is_dirty
+
+    // Toast queue enqueue, prune, and dismiss.
+    let _ = shell.dispatch(.PushToast { kind: .Info, message: "Saved", ttl_ms: 1000, now_ms: 100 })
+    let _ = shell.dispatch(.PushToast { kind: .Warn, message: "Keep", ttl_ms: 5000, now_ms: 100 })
+    let _ = shell.dispatch(.PruneToasts(1200))
+    assert shell.toasts.len() == 1 && shell.toasts[0].message == "Keep"
+
+    // Close lifecycle: dirty -> AwaitingDiscard -> Discard -> StoppingPlayback -> ClosingController -> Closed.
+    let _ = shell.dispatch(.RecordEdit { payload: "v2", selected_time: .None, merge_key: "", now_s: 2.0 })
+    shell.is_playing = true
+    assert shell.dispatch(.RequestClose { discard_confirmed: false }) == .None
+    assert shell.close_phase == .AwaitingDiscard && shell.active_modal().is_some()
+    assert shell.dispatch(.ResolveUnsaved(.Cancel)) == .None && shell.close_phase == .Open && shell.modals.len() == 0
+    assert shell.dispatch(.RequestClose { discard_confirmed: false }) == .None
+    assert shell.dispatch(.ResolveUnsaved(.Discard)) == .StopPlayback && shell.close_phase == .StoppingPlayback
+    assert shell.dispatch(.FinishStop) == .CloseController && shell.close_phase == .ClosingController
+    assert shell.dispatch(.FinishClose) == .DestroyWindow && shell.close_phase == .Closed
+}

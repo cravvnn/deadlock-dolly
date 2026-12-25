@@ -1,0 +1,71 @@
+namespace dolly_collab
+
+/// DRAG_RELEASE_S is how long the lock of a drag outlives its last step.
+priv const DRAG_RELEASE_S: f64 = 0.6
+
+/// lock_owner returns the peer that holds the lock of an object.
+pub fn CollabSession.lock_owner(session: CollabSession, uid: u64) -> Option<u64> {
+    if session.room.locks.get_view(uid) is .Some(holder) { .Some(holder.peer_id) } else { .None }
+}
+
+/// lock_owner_name returns the name of the peer that holds the lock of an object.
+pub fn CollabSession.lock_owner_name(session: CollabSession, uid: u64) -> str {
+    let .Some(holder) = session.room.locks.get_view(uid) else { return "Someone" }
+    if holder.name.is_empty() { "Someone" } else { holder.name.clone() }
+}
+
+/// is_locked_by_other reports whether another peer holds the lock of an object.
+pub fn CollabSession.is_locked_by_other(session: CollabSession, uid: u64) -> bool {
+    if session.lock_owner(uid) is .Some(owner) { owner != session.room.peer_id } else { false }
+}
+
+/// locked_by_others returns the objects that other peers have locked, in order.
+pub fn CollabSession.locked_by_others(session: CollabSession) -> Vec<u64> {
+    let uids: Vec<u64> = []
+    session.room.locks.for_each { uid, holder => if holder.peer_id != session.room.peer_id { uids.push(uid) } }
+    uids
+}
+
+/// acquire_lock takes the lock of an object until release_lock. The label names the object to others and may be empty.
+pub fn CollabSession.acquire_lock(mut session: CollabSession, uid: u64, label: str, now: Moment) fails { SessionError } {
+    // Only the host takes a lock from somebody.
+    if !session.can_edit() { fail SessionError.CannotMove }
+    if session.is_locked_by_other(uid) && !session.is_host() { fail SessionError.Locked { name: session.lock_owner_name(uid) } }
+
+    // Tell the room and the others.
+    session.room.drag = .Some(Drag { uid, ends_at: .None })
+    session.room.selected_uid = uid
+    session.room.activity = clean_activity(if label.is_empty() { "Moving object $uid" } else { "Moving $label" })
+    send_request(mut session, lock_message(uid, true))
+    send_presence(mut session, now, .Always)
+}
+
+/// release_lock gives back the lock of the object that the user moves.
+pub fn CollabSession.release_lock(mut session: CollabSession, now: Moment) {
+    // Forget the drag first, so that presence no longer shows it.
+    let .Some(drag) = session.room.drag else { return }
+    session.room.drag = .None
+    session.room.activity = "Idle"
+    send_request(mut session, lock_message(drag.uid, false))
+    send_presence(mut session, now, .Always)
+}
+
+/// note_drag takes one step of a live drag. It holds the lock of the object until the drag has been quiet for DRAG_RELEASE_S.
+/// It does nothing when the user may not move the object.
+pub fn CollabSession.note_drag(mut session: CollabSession, uid: u64, label: str, now: Moment) {
+    // Move on from another object.
+    if uid == 0 || !session.can_edit() { return }
+    let held = if session.room.drag is .Some(drag) { drag.uid } else { 0 }
+    if held != uid {
+        session.release_lock(now)
+        let taken = try session.acquire_lock(uid, label, now)
+        if taken.is_err() { return }
+    }
+    session.room.drag = .Some(Drag { uid, ends_at: .Some(now.seconds + DRAG_RELEASE_S) })
+}
+
+/// expire_drag gives back the lock of a drag that has gone quiet.
+priv fn expire_drag(mut session: CollabSession, now: Moment) {
+    let .Some(drag) = session.room.drag else { return }
+    if drag.ends_at is .Some(ends_at) { if now.seconds >= ends_at { session.release_lock(now) } }
+}

@@ -1,0 +1,136 @@
+namespace dolly_media.video
+
+/// check returns the options with every choice settled, or says what is wrong with them. Nothing is recorded or created.
+/// The encoders are those that FFmpeg listed. Without a list, the recorder finds out by itself.
+pub fn VideoOptions.check(options: VideoOptions, encoders: Option<Vec<str>>) -> VideoOptions needs { std.sys.Fs } fails { VideoError } {
+    // Settle the choices that follow from others.
+    options.check_numbers()?
+    let settled = options.clone()
+    settled.container = .resolve(options.codec, options.container, options.ffmpeg.is_some())
+    let adds_depth = options.passes.needs_depth && !options.is_pass_take
+    settled.has_depth = options.has_depth || adds_depth
+    settled.has_depth_exr = options.has_depth_exr || adds_depth
+    settled.is_full_resolution =
+        options.is_full_resolution || settled.has_depth || options.layers.players || options.layers.npcs || options.passes.is_enabled
+
+    // Check the file and the settings that depend on each other.
+    settled.check_path()?
+    settled.check_parts()?
+    settled.check_shutter()?
+    settled.check_encoder(encoders)?
+
+    // The folder of the take must be new, and its files need short paths.
+    if settled.needs_folder() {
+        if is_taken(settled.take_folder()) { fail VideoError.TakeFolderExists }
+        settled.check_folder_length()?
+    }
+    settled
+}
+
+/// check_numbers refuses numbers that are not offered.
+priv fn VideoOptions.check_numbers(options: VideoOptions) fails { VideoError } {
+    // The recorder's message has limited room for these numbers.
+    if options.max_frames > 65535 { fail refused("Video frame limit must be an integer between 0 and 65535.") }
+    check_fps(options.fps)?
+    let is_offered = options.bitrate == 10000000 || options.bitrate == 20000000 || options.bitrate == 40000000
+    if !is_offered { fail refused("Choose a video bitrate of 10, 20, or 40 Mbps.") }
+    if options.quality > 51 { fail refused("Choose a video quality between 0 and 51.") }
+    if options.preset > 7 { fail refused("Choose a supported encoder preset.") }
+}
+
+/// check_fps refuses a frame rate that is not offered.
+priv fn check_fps(fps: u32) fails { VideoError } {
+    if ![30u32, 60, 120, 300, 600].any({ offered => offered == fps }) { fail refused("Choose a video frame rate of 30, 60, 120, 300 or 600 FPS.") }
+}
+
+/// check_path refuses a path that is taken or that no video can have. The recorder never replaces a file either; this check only explains it early.
+priv fn VideoOptions.check_path(options: VideoOptions) needs { std.sys.Fs } fails { VideoError } {
+    // Check the text.
+    let path = options.path
+    let is_control = std.text.find_byte_from(path, 0, { b => b < 0x20 }).is_some()
+    if std.text.trim_view(path).is_empty() || is_control { fail refused("Choose an output file without control characters.") }
+    let suffix = ".${options.container.key()}"
+    if std.text.lower(suffix_of(path)) != suffix { fail VideoError.Suffix { suffix } }
+
+    // Some takes create the last folder.
+    let folder = folder_of(path)
+    let makes_folder = options.has_depth || options.layers.is_any() || options.passes.is_enabled
+    if !is_folder(folder) && !(makes_folder && is_folder(folder_of(folder))) { fail VideoError.NoFolder }
+
+    // Check what is there.
+    if is_taken(path) { fail VideoError.Exists }
+    let partial = partial_path(path)
+    if is_taken(partial) { fail VideoError.Unfinished { name: partial[name_start(partial)..].clone() } }
+}
+
+/// check_parts refuses passes, depth and layers that do not go together with the rest.
+priv fn VideoOptions.check_parts(options: VideoOptions) fails { VideoError } {
+    // Check the passes.
+    if options.passes.is_piz && options.passes.needs_processing {
+        let problem = "PIZ compression is only supported for standalone native Beauty HDR or World Normals EXR;"
+        fail refused("$problem choose ZIP16, ZIPS, or None for multi-pass AOVs.")
+    }
+    if options.passes.has_several && !options.is_fixed_step { fail refused("Multi-pass AOV exports need Fixed-step export so every pass stays aligned.") }
+
+    // Check depth, layers and speed. NaN fails the comparison too.
+    if options.has_depth_exr && !options.has_depth { fail refused("Choose the depth master before adding its EXR sequence.") }
+    if options.layers.is_any() && !options.is_fixed_step { fail refused("Layer exports need Fixed-step export so every take stays aligned.") }
+    if !(options.speed >= 0.05 && options.speed <= 4.0) { fail refused("Export speed must be between 0.05 and 4.") }
+}
+
+/// check_shutter refuses motion blur that does not go together with the rest or asks too much of the game.
+priv fn VideoOptions.check_shutter(options: VideoOptions) fails { VideoError } {
+    // Check the values. NaN fails the comparison too.
+    options.shutter.check()?
+    let slowest = options.slowest_speed
+    if !(slowest >= 0.0 && slowest <= 16.0) { fail refused("The slowest export speed must be a number between 0 and 16.") }
+    if !options.shutter.is_active() { return }
+
+    // Check the other settings. Players, NPCs, and Players HDR use the 600 Hz cap.
+    if !options.is_fixed_step { fail refused("Motion blur requires fixed-step export.") }
+    let uses_players = options.layers.players || options.layers.npcs || options.passes.players_hdr
+    options.shutter.check_rate_for(options.fps, if slowest > 0.0 { slowest } else { options.speed }, uses_players)?
+}
+
+/// check_encoder refuses a codec that cannot write this video.
+priv fn VideoOptions.check_encoder(options: VideoOptions, encoders: Option<Vec<str>>) fails { VideoError } {
+    // FFmpeg must be there and have the encoder.
+    if options.codec.needs_ffmpeg() && options.ffmpeg.is_none() { fail refused("Select an ffmpeg.exe for the chosen encoder.") }
+    let codec = options.recorded_codec()
+    if codec.needs_ffmpeg() {
+        let name = codec.encoder_name()
+        if encoders is .Some(names) { if !names.contains(name) { fail VideoError.NoEncoder { name } } }
+        return
+    }
+
+    // The writer of Windows is slower and writes no transparency.
+    if options.fps > 120 {
+        let problem = "Built-in Windows Media Foundation does not support ${options.fps} FPS H.264. Choose 30, 60, or 120 FPS,"
+        fail refused("$problem or install/select FFmpeg (included in the Windows release ZIP) for ${options.fps} FPS export.")
+    }
+    if options.has_depth { fail refused("The depth master needs an FFmpeg encoder; choose Auto or a hardware encoder, or clear the depth master.") }
+    if options.layers.is_any() { fail refused("Layer exports need an FFmpeg encoder for the alpha matte; choose Auto or a hardware encoder.") }
+}
+
+/// CameraExport is a recording of the camera without a picture. It always runs at normal speed and ends after a number of frames.
+@derive(Eq)
+pub struct CameraExport {
+    /// path is the full path of the JSON file.
+    pub path: str,
+    /// fps is the frame rate: 30, 60, 120, 300 or 600.
+    pub fps: u32 = 60,
+    /// max_frames is the number of frames, from 1 to 65535.
+    pub max_frames: u32,
+}
+
+/// check says what is wrong with the recording. Nothing is recorded or created.
+pub fn CameraExport.check(export: CameraExport) needs { std.sys.Fs } fails { VideoError } {
+    // Check the file and then the numbers.
+    if !is_folder(folder_of(export.path)) || is_taken(export.path) {
+        fail refused("Camera-only export requires normal speed, no media/layers, and a new JSON path.")
+    }
+    if export.max_frames > 65535 { fail refused("Video frame limit must be an integer between 0 and 65535.") }
+    check_fps(export.fps)?
+    let is_json = std.text.lower(export.path).ends_with(".json")
+    if export.max_frames == 0 || !is_json { fail refused("Camera-only capture requires a bounded fixed-step camera shot and .json output") }
+}

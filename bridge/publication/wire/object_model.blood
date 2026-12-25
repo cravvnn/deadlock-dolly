@@ -1,0 +1,386 @@
+namespace dolly_bridge.publication.wire
+
+/// OBJECT_IDS lists every allowed library identifier in wire index order.
+pub const OBJECT_IDS: [str; 17] = [
+    "marker", "arrow", "sphere", "crate", "barrel", "pillar", "poster",
+    "flat_light", "point_light", "omni_light", "spot_light",
+    "directional_light", "ortho_light", "barn_light",
+    "stock_prop", "plume", "fog_volume",
+]
+
+/// LIGHT_TYPES lists supported light mode names in wire ID order.
+pub const LIGHT_TYPES: [str; 5] = ["omni", "spot", "directional", "ortho", "barn"]
+
+/// MAX_OBJECTS is the maximum number of placed objects in one scene sandbox block.
+pub const MAX_OBJECTS: u64 = 64
+
+/// POSITION_LIMIT bounds world coordinates per axis.
+pub const POSITION_LIMIT: f64 = 1000000.0
+
+/// ANGLE_LIMIT bounds Euler angles in degrees per axis.
+pub const ANGLE_LIMIT: f64 = 100000.0
+
+/// SCALE_MIN is the smallest allowed uniform object scale.
+pub const SCALE_MIN: f64 = 0.05
+
+/// SCALE_MAX is the largest allowed uniform object scale.
+pub const SCALE_MAX: f64 = 20.0
+
+/// DEFAULT_COLOR is the default warm RGB light tint.
+pub const DEFAULT_COLOR: [f64; 3] = [1.0, 0.85, 0.65]
+
+/// DEFAULT_INTENSITY is the default light intensity.
+pub const DEFAULT_INTENSITY: f64 = 3.0
+
+/// DEFAULT_RADIUS is the default light range in Source units.
+pub const DEFAULT_RADIUS: f64 = 640.0
+
+/// DEFAULT_INNER_CONE is the default spotlight inner cone angle in degrees.
+pub const DEFAULT_INNER_CONE: f64 = 22.0
+
+/// DEFAULT_OUTER_CONE is the default spotlight outer cone angle in degrees.
+pub const DEFAULT_OUTER_CONE: f64 = 42.0
+
+/// DEFAULT_SOFTNESS is the default light softness.
+pub const DEFAULT_SOFTNESS: f64 = 0.0
+
+/// DEFAULT_LUMINAIRE_SCALE is the default barn light emitter scale.
+pub const DEFAULT_LUMINAIRE_SCALE: f64 = 1.0
+
+/// FOG_DEFAULT_HEIGHT_FALLOFF is the default vertical falloff stored in fog volume row flags.
+pub const FOG_DEFAULT_HEIGHT_FALLOFF: f64 = 0.25
+
+/// KELVIN_MIN is the lowest supported light color temperature.
+pub const KELVIN_MIN: f64 = 2000.0
+
+/// KELVIN_MAX is the highest supported light color temperature.
+pub const KELVIN_MAX: f64 = 10000.0
+
+/// KELVIN_DEFAULT is the daylight color temperature default.
+pub const KELVIN_DEFAULT: f64 = 5600.0
+
+/// WireError reports validation or codec failures across publication wire types.
+@derive(Eq)
+pub struct WireError {
+    /// message describes the validation or decode failure.
+    pub message: str,
+}
+
+/// wire_error builds a WireError with message.
+pub fn wire_error(message: str) -> WireError { WireError { message: message.clone() } }
+
+/// round_decimals rounds value to places fractional digits using ties-to-even rounding.
+priv fn round_decimals(value: f64, places: u32) -> f64 {
+    let scale: f64 = 1.0
+    for _ in 0..places { scale *= 10.0 }
+    let rounded = std.f64.round_ties_even(value * scale) / scale
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+/// is_light_id reports whether library_id refers to a light entry.
+pub fn is_light_id(library_id: str) -> bool {
+    let ids: [str; 7] = [
+        "flat_light", "point_light", "omni_light", "spot_light",
+        "directional_light", "ortho_light", "barn_light",
+    ]
+    for id in ids {
+        if library_id == id { return true }
+    }
+    false
+}
+
+/// is_plume_id reports whether library_id is the volumetric plume emitter.
+pub fn is_plume_id(library_id: str) -> bool { library_id == "plume" }
+
+/// is_fog_volume_id reports whether library_id is a localized fog volume.
+pub fn is_fog_volume_id(library_id: str) -> bool { library_id == "fog_volume" }
+
+/// library_index returns the wire index for library_id, or none if unknown.
+pub fn library_index(library_id: str) -> Option<u32> {
+    for i in 0..OBJECT_IDS.len() {
+        if OBJECT_IDS[i] == library_id { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// light_type_id returns the wire light type ID for name, or none if unknown.
+pub fn light_type_id(name: str) -> Option<u32> {
+    for i in 0..LIGHT_TYPES.len() {
+        if LIGHT_TYPES[i] == name { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// inferred_kind derives the canonical object kind from library_id.
+pub fn inferred_kind(library_id: str) -> str {
+    if is_light_id(library_id) { return "light" }
+    if is_plume_id(library_id) { return "plume" }
+    if is_fog_volume_id(library_id) { return "fog_volume" }
+    "prop"
+}
+
+/// is_character_model checks whether a Source 2 model path names a posable character or NPC.
+pub fn is_character_model(model: str) -> bool {
+    // Normalize slashes and case, stripping the optional dolly_stock prefix.
+    let bytes: Vec<u8> = []
+    for i in 0..model.len() {
+        let b = model.byte(i)
+        bytes.push(if b == '\\' { '/' } else { b })
+    }
+    let low = std.text.lower((try std.text.from_utf8(bytes)).unwrap_or(""))
+    if low.starts_with("models/dolly_stock/") {
+        let rest = low[19..low.len()].clone()
+        low = "models/$rest"
+    }
+
+    // Match canonical character prefixes and reject helper or hero-select models.
+    let prefixes: [str; 5] = [
+        "models/heroes/", "models/heroes_wip/", "models/heroes_staging/",
+        "models/npc/", "models/npc_units/",
+    ]
+    let matched = false
+    for prefix in prefixes {
+        if low.starts_with(prefix) { matched = true }
+    }
+    if !matched { return false }
+    !low.contains("/helper/") && !low.contains("_hero_select")
+}
+
+/// PlacedObject represents one scene prop, light, plume, fog volume, or character actor.
+@derive(Eq)
+pub struct PlacedObject {
+    /// library_id names an entry in OBJECT_IDS.
+    pub library_id: str = "marker",
+    /// model is the optional Source 2 VPK model path (<= 255 UTF-8 bytes).
+    pub model: str = "",
+    /// position holds world coordinates (x, y, z).
+    pub position: [f64; 3] = [0.0, 0.0, 0.0],
+    /// angles holds Euler rotation (pitch, yaw, roll) in degrees.
+    pub angles: [f64; 3] = [0.0, 0.0, 0.0],
+    /// scale is the uniform object scale in [SCALE_MIN, SCALE_MAX].
+    pub scale: f64 = 1.0,
+    /// kind optionally pins "prop", "light", "plume", or "fog_volume".
+    pub kind: str = "",
+    /// name is the optional display name (<= 63 UTF-8 bytes on wire).
+    pub name: str = "",
+    /// light_type names the light emitter shape from LIGHT_TYPES.
+    pub light_type: str = "spot",
+    /// color holds linear/sRGB tint channels in [0, 1].
+    pub color: [f64; 3] = [1.0, 0.85, 0.65],
+    /// intensity holds light intensity or plume density.
+    pub intensity: f64 = 3.0,
+    /// radius holds light range or plume radius.
+    pub radius: f64 = 640.0,
+    /// inner_cone holds spotlight inner cone angle in degrees.
+    pub inner_cone: f64 = 22.0,
+    /// outer_cone holds spotlight outer cone angle or plume jet cone angle.
+    pub outer_cone: f64 = 42.0,
+    /// softness holds light softness in [0, 1].
+    pub softness: f64 = 0.0,
+    /// cast_shadows enables shadow casting when true.
+    pub cast_shadows: bool = true,
+    /// include_in_players includes the object in player pass exports when true.
+    pub include_in_players: bool = false,
+    /// visible hides the object when false.
+    pub visible: bool = true,
+    /// uid uniquely identifies this object inside a scene.
+    pub uid: u32 = 0,
+    /// attach_uid names the parent character uid when attached.
+    pub attach_uid: u32 = 0,
+    /// attach_bone names the parent bone when attached.
+    pub attach_bone: str = "",
+    /// volumetric_fog enables volumetric fog scattering for barn lights.
+    pub volumetric_fog: bool = false,
+    /// soft_y optionally overrides vertical softness for barn lights.
+    pub soft_y: Option<f64> = .None,
+    /// luminaire_scale scales barn light emitter size in [0.1, 10.0].
+    pub luminaire_scale: f64 = 1.0,
+    /// attach_camera locks a light to the active camera when true.
+    pub attach_camera: bool = false,
+    /// natural_falloff enables inverse-square falloff when true.
+    pub natural_falloff: bool = false,
+    /// fog_height_falloff sets localized fog volume height falloff in [0, 1].
+    pub fog_height_falloff: f64 = 0.25,
+}
+
+/// resolved_kind returns the explicit kind when valid or infers it from library_id.
+pub fn PlacedObject.resolved_kind(obj: PlacedObject) -> str {
+    let valid: [str; 4] = ["prop", "light", "plume", "fog_volume"]
+    for k in valid {
+        if obj.kind == k { return obj.kind.clone() }
+    }
+    inferred_kind(obj.library_id)
+}
+
+/// is_light reports whether this object is a light emitter.
+pub fn PlacedObject.is_light(obj: PlacedObject) -> bool { obj.resolved_kind() == "light" }
+
+/// is_plume reports whether this object is a volumetric plume emitter.
+pub fn PlacedObject.is_plume(obj: PlacedObject) -> bool { obj.resolved_kind() == "plume" }
+
+/// is_fog_volume reports whether this object is a localized fog volume.
+pub fn PlacedObject.is_fog_volume(obj: PlacedObject) -> bool { obj.resolved_kind() == "fog_volume" }
+
+/// is_attached reports whether this object attaches to another object's bone.
+pub fn PlacedObject.is_attached(obj: PlacedObject) -> bool { obj.attach_uid != 0 }
+
+/// is_character reports whether this object represents a posable character model.
+pub fn PlacedObject.is_character(obj: PlacedObject) -> bool {
+    !obj.is_light() && !obj.is_plume() && !obj.is_fog_volume() && is_character_model(obj.model)
+}
+
+/// validate checks object library id, path length, transforms, scale, and kind agreement.
+pub fn PlacedObject.validate(obj: PlacedObject, label: str = "Object") fails { WireError } {
+    // Check library identifier and wire model length limit.
+    if library_index(obj.library_id).is_none() {
+        fail wire_error("$label must name an object from the library")
+    }
+    if obj.model.len() >= 256 {
+        fail wire_error("$label model path must be text no longer than 255 bytes")
+    }
+
+    // Check finite position and angle vectors within reviewed bounds.
+    for v in obj.position {
+        if !std.f64.is_finite(v) || std.f64.abs(v) > POSITION_LIMIT {
+            fail wire_error("$label position is outside the reviewed range")
+        }
+    }
+    for v in obj.angles {
+        if !std.f64.is_finite(v) || std.f64.abs(v) > ANGLE_LIMIT {
+            fail wire_error("$label angles are outside the reviewed range")
+        }
+    }
+
+    // Check uniform scale, kind consistency, color channels, and fog height falloff.
+    if !std.f64.is_finite(obj.scale) || obj.scale < SCALE_MIN || obj.scale > SCALE_MAX {
+        fail wire_error("$label scale must be between $SCALE_MIN and $SCALE_MAX")
+    }
+    let inf = inferred_kind(obj.library_id)
+    if !obj.kind.is_empty() && obj.kind != inf {
+        fail wire_error("$label kind does not match its library entry")
+    }
+    for c in obj.color {
+        if !std.f64.is_finite(c) || c < 0.0 || c > 1.0 {
+            fail wire_error("$label color channels must be between 0 and 1")
+        }
+    }
+    if !std.f64.is_finite(obj.fog_height_falloff) || obj.fog_height_falloff < 0.0 || obj.fog_height_falloff > 1.0 {
+        fail wire_error("$label fog height falloff must be between 0 and 1")
+    }
+    if obj.soft_y is .Some(sy) && (!std.f64.is_finite(sy) || sy < 0.0 || sy > 1.0) {
+        fail wire_error("$label vertical softness must be between 0 and 1")
+    }
+    if !std.f64.is_finite(obj.luminaire_scale) || obj.luminaire_scale < 0.1 || obj.luminaire_scale > 10.0 {
+        fail wire_error("$label luminaire scale must be between 0.1 and 10")
+    }
+}
+
+/// validate_objects checks count cap, per-object validity, and unique nonzero uids.
+pub fn validate_objects(objects: [PlacedObject], label: str = "Objects") fails { WireError } {
+    if objects.len() > MAX_OBJECTS {
+        fail wire_error("$label can contain at most $MAX_OBJECTS objects")
+    }
+    let seen: Vec<u32> = []
+    for i in 0..objects.len() {
+        let obj = objects[i].clone()
+        obj.validate("$label[$i]")?
+        if obj.uid != 0 {
+            for prev in seen {
+                if prev == obj.uid { fail wire_error("$label contains duplicate object uid ${obj.uid}") }
+            }
+            seen.push(obj.uid)
+        }
+    }
+}
+
+/// assign_uids assigns unique positive uids to any object with uid == 0 or duplicate uid.
+pub fn assign_uids(mut objects: Vec<PlacedObject>) {
+    // Track existing unique uids and find the next free positive uid.
+    let seen: Vec<u32> = []
+    let next_uid: u32 = 1
+    for obj in objects {
+        if obj.uid != 0 && obj.uid >= next_uid { next_uid = if obj.uid < 0xFFFFFFFF { obj.uid + 1 } else { 0xFFFFFFFF } }
+    }
+
+    // Reassign missing or colliding uids monotonically.
+    for i in 0..objects.len() {
+        let current = objects[i].uid
+        let dup = false
+        for s in seen {
+            if s == current { dup = true }
+        }
+        if current == 0 || dup {
+            while contains_u32(seen, next_uid) && next_uid < 0xFFFFFFFF { next_uid += 1 }
+            let assigned = next_uid
+            objects[i] = PlacedObject { uid: assigned, ..objects[i].clone() }
+            seen.push(assigned)
+            if next_uid < 0xFFFFFFFF { next_uid += 1 }
+        } else {
+            seen.push(current)
+        }
+    }
+}
+
+/// contains_u32 reports whether list contains target.
+priv fn contains_u32(list: [u32], target: u32) -> bool {
+    for item in list {
+        if item == target { return true }
+    }
+    false
+}
+
+/// kelvin_rgb_exact implements Tanner Helland's blackbody RGB approximation on [2000, 10000] K.
+priv fn kelvin_rgb_exact(kelvin: f64) -> [f64; 3] {
+    // Compute raw red and green channels in [0, 255].
+    let temp = kelvin / 100.0
+    let red = if temp <= 66.0 { 255.0 } else { 329.698727446 * std.f64.pow(temp - 60.0, -0.1332047592) }
+    let green = if temp <= 66.0 {
+        99.4708025861 * std.f64.ln(temp) - 161.1195681661
+    } else {
+        288.1221695283 * std.f64.pow(temp - 60.0, -0.0755148492)
+    }
+
+    // Compute raw blue channel and normalize all three channels to [0, 1].
+    let blue = if temp >= 66.0 {
+        255.0
+    } else if temp <= 19.0 {
+        0.0
+    } else {
+        138.5177312231 * std.f64.ln(temp - 10.0) - 305.0447927307
+    }
+    [
+        dolly_common.clamp_f64(red, 0.0, 255.0) / 255.0,
+        dolly_common.clamp_f64(green, 0.0, 255.0) / 255.0,
+        dolly_common.clamp_f64(blue, 0.0, 255.0) / 255.0,
+    ]
+}
+
+/// kelvin_to_rgb converts a finite Kelvin temperature clamped to [2000, 10000] into RGB rounded to 4 decimals.
+pub fn kelvin_to_rgb(kelvin: f64) -> [f64; 3] fails { WireError } {
+    if !std.f64.is_finite(kelvin) {
+        fail wire_error("Colour temperature must be a finite number of kelvin")
+    }
+    let clamped = dolly_common.clamp_f64(kelvin, KELVIN_MIN, KELVIN_MAX)
+    let rgb = kelvin_rgb_exact(clamped)
+    [round_decimals(rgb[0], 4), round_decimals(rgb[1], 4), round_decimals(rgb[2], 4)]
+}
+
+/// rgb_to_kelvin estimates the closest color temperature in [2000, 10000] K from the blue/red ratio.
+pub fn rgb_to_kelvin(rgb: [f64; 3]) -> f64 {
+    // Clamp input channels and compute blue-to-red ratio with floor against division by zero.
+    let r_in = if std.f64.is_finite(rgb[0]) { dolly_common.clamp_f64(rgb[0], 0.0, 1.0) } else { 0.0 }
+    let b_in = if std.f64.is_finite(rgb[2]) { dolly_common.clamp_f64(rgb[2], 0.0, 1.0) } else { 0.0 }
+    let denom = if r_in > 1e-6 { r_in } else { 1e-6 }
+    let ratio = b_in / denom
+
+    // Run 48 binary-search iterations over [KELVIN_MIN, KELVIN_MAX].
+    let low = KELVIN_MIN
+    let high = KELVIN_MAX
+    for _ in 0..48 {
+        let mid = (low + high) * 0.5
+        let sample = kelvin_rgb_exact(mid)
+        let s_denom = if sample[0] > 1e-6 { sample[0] } else { 1e-6 }
+        if sample[2] / s_denom < ratio { low = mid } else { high = mid }
+    }
+    round_decimals((low + high) * 0.5, 1)
+}

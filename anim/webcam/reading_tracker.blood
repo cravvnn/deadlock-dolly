@@ -1,0 +1,25 @@
+// This file belongs to the namespace of the face capture, because it drives the filters of a tracker, which are private there.
+namespace dolly_anim.face
+
+/// receive_reading takes a reading that holds the whole face, and returns the new face. A channel that it lacks is at rest, where receive would keep the last value.
+/// The status counts it like a packet, but names no protocol.
+pub fn FaceTracker.receive_reading(mut tracker: FaceTracker, reading: FaceReading, sender: str, time: f64) -> FaceFrame {
+    // Smooth the channels.
+    tracker.raw = reading.clone()
+    tracker.smooth = FaceReading {}
+    for at in 0..CHANNEL_COUNT {
+        if reading.values[at] is .Some(value) { smooth_channel(mut tracker, at, value, time) }
+    }
+
+    // Count it.
+    tracker.arrivals.push(time)
+    tracker.arrivals.retain { arrival => arrival >= time - 1.0 }
+    tracker.status = CaptureStatus {
+        received: tracker.status.received + 1, sender: sender.clone(), time, rate: tracker.arrivals.len(), ..tracker.status.clone()
+    }
+
+    // Pose the face and record it.
+    let frame = FaceFrame { time, patch: tracker.smooth.to_patch(tracker.settings), facs: tracker.smooth.facs() }
+    if tracker.is_recording && tracker.recorded.len() < MAX_SAMPLES { tracker.recorded.push(FaceSample { time, patch: frame.patch.clone() }) }
+    frame
+}

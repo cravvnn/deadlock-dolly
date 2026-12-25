@@ -1,0 +1,236 @@
+namespace dolly_replay.microdemo
+
+test "every record of a stream shows the same match as the replay" {
+    // The steps cover seeks in both directions, flush records, filters and pauses.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let steps: [Move; 18] = [
+        .Play(25), .Seek(250, true, false), .Play(3), .Seek(45, true, false), .Play(12), .Idle(2), .Play(20), .Seek(165, false, false), .Play(30),
+        .Seek(75, true, true), .Idle(1), .Play(8), .Hide(15), .Play(6), .Hide(0), .Play(4), .Seek(330, true, false), .Play(20),
+    ]
+    for options in [LiveOptions { idle_ticks: 4 }, LiveOptions { start: 50, idle_ticks: 4, hide_mask: 1, attaches_by_change: true }] {
+        // The client leaves the stub in the middle.
+        let live = Live.new(index, file.clone(), options)?
+        defer live.release()
+        let stub = live.write_stub()?
+        let client = play_stub(index, stub, 3)?
+        live.attach(stub.stub.base + 3)?
+        for step in steps { for record in make(mut live, step)? { follow(mut client, live, mut file, record)? } }
+        assert std.text.join(client.check.mismatches, "; ") == ""
+        assert client.check.moved > 0 && live.flushes() > 0
+    }
+}
+
+test "a rewind returns to the same records" {
+    // Remember the records after a snapshot.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let live = Live.new(index, file.clone(), LiveOptions { idle_ticks: 4 })?
+    defer live.release()
+    let stub = live.write_stub()?
+    live.attach(stub.stub.base)?
+    let _ = make(mut live, .Play(70))?
+    let snapshot = live.snapshot()
+    let steps: [Move; 5] = [.Play(20), .Seek(300, true, false), .Play(5), .Seek(40, true, false), .Play(9)]
+    let first: Vec<dolly_replay.stream.Record> = []
+    for step in steps { for record in make(mut live, step)? { first.push(record.clone()) } }
+
+    // The work ahead changes nothing, whether it fits or not.
+    let later = live.snapshot()
+    for prepares in [false, true] {
+        if prepares { live.prepare_rewind(snapshot) }
+        live.rewind(snapshot)?
+        assert live.replay_tick() == snapshot.tick
+        let again: Vec<dolly_replay.stream.Record> = []
+        for step in steps { for record in make(mut live, step)? { again.push(record.clone()) } }
+        assert again == first
+    }
+
+    // A snapshot from records that a rewind has taken back is gone, and the stream goes on.
+    live.rewind(snapshot)?
+    let _ = make(mut live, .Play(25))?
+    assert (try live.rewind(later)) is .Err(error) && error == stream_error(DemoError.Forgotten)
+    assert make(mut live, .Play(1))?.len() == 1
+}
+
+test "a rewind can start from the match a little before the snapshot" {
+    // The snapshots lie on one line of ticks.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let live = Live.new(index, file.clone(), LiveOptions { idle_ticks: 4 })?
+    defer live.release()
+    let stub = live.write_stub()?
+    live.attach(stub.stub.base)?
+    let _ = make(mut live, .Play(60))?
+    let early = live.snapshot()
+    let _ = make(mut live, .Play(50))?
+    let late = live.snapshot()
+    let first = make(mut live, .Play(40))?
+
+    // A wrong base from another line is of no use.
+    live.prepare_rewind(early)
+    live.rewind(late)?
+    assert make(mut live, .Play(40))? == first
+    let _ = make(mut live, .Seek(20, true, false))?
+    live.prepare_rewind(live.snapshot())
+    live.rewind(late)?
+    assert make(mut live, .Play(40))? == first
+}
+
+test "a flush comes before entities that the client still has to destroy" {
+    // The trooper at index 9 is gone at tick 310.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let live = Live.new(index, file.clone(), LiveOptions { start: 200, idle_ticks: 4 })?
+    defer live.release()
+    let stub = live.write_stub()?
+    live.attach(stub.stub.base)?
+    let _ = make(mut live, .Play(1))?
+    let _ = make(mut live, .Seek(310, true, false))?
+    let snapshot = live.snapshot()
+    let held = live.server_tick()
+
+    // The flush record is an empty change that lies after every pending removal. It also creates the particles of the last seek.
+    live.prepare_seek(200)?
+    let .Some(flush) = live.flush_before_seek()? else { fail DemoError.NoTarget }
+    assert flush.is_flush && flush.replay_tick == 310 && flush.server_tick == held + 320 && live.flushes() == 1
+    let messages = messages_in(flush)?
+    let last = messages.len() - 1
+    for at in 0..last - 1 { assert messages[at].kind == dolly_replay.particles.KIND }
+    assert messages[last - 1].kind == dolly_replay.index.TICK && messages[last].kind == dolly_replay.index.PACKET_ENTITIES
+    let entities = dolly_replay.index.read_entities(messages[last].data)?
+    assert entities.is_delta && entities.count == 0 && entities.server_tick == flush.server_tick
+    assert dolly_replay.wire.last_value(messages[last - 1].data, 1, .Varint)? == flush.server_tick.to_u64()
+    assert dolly_replay.wire.last_value(messages[last].data, 6, .Varint)? == held.to_u64()
+    let seek = live.seek(true, false)?
+    assert !seek.is_flush && seek.server_tick == flush.server_tick + 1 && seek.replay_tick == 200
+
+    // A rewind brings the pending removals back.
+    live.rewind(snapshot)?
+    live.prepare_seek(200)?
+    assert live.flush_before_seek()?.is_some()
+
+    // After enough server time nothing is pending.
+    live.rewind(snapshot)?
+    let _ = make(mut live, .Idle(320))?
+    live.prepare_seek(200)?
+    assert live.flush_before_seek()?.is_none()
+}
+
+test "a seek stops the sounds and later messages about them are left out" {
+    // The sound with guid 500 plays from tick 100 to 180.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let live = Live.new(index, file.clone(), LiveOptions { start: 90, idle_ticks: 4 })?
+    defer live.release()
+    let stub = live.write_stub()?
+    live.attach(stub.stub.base)?
+    let _ = make(mut live, .Play(20))?
+    let snapshot = live.snapshot()
+    assert sound_stops(make(mut live, .Play(75))?)? == 1
+
+    // The seek stops it instead.
+    live.rewind(snapshot)?
+    assert sound_stops([seek_record(mut live, 170)?])? == 1
+    assert sound_stops(make(mut live, .Play(20))?)? == 0 && live.state.writer.counts.sounds_dropped == 1
+}
+
+/// sound_stops counts the messages that stop the sound 500.
+priv fn sound_stops(records: [dolly_replay.stream.Record]) -> u64 fails { dolly_replay.index.IndexError } {
+    let count: u64 = 0
+    for record in records { for message in messages_in(record)? { if message == sound_of(dolly_replay.sounds.STOP, 500) { count += 1 } } }
+    count
+}
+
+test "a seek loads the spawn groups on its way once" {
+    // Group 60 has no map, so the stub has it. Group 61 waits for tick 140.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let live = Live.new(index, file.clone(), LiveOptions { idle_ticks: 4 })?
+    defer live.release()
+    let stub = live.write_stub()?
+    live.attach(stub.stub.base)?
+    assert live.state.writer.groups.early.len() == 1
+    let snapshot = live.snapshot()
+    assert group_places(seek_record(mut live, 200)?)? == [61]
+    assert group_places(seek_record(mut live, 220)?)? == [] && group_places(seek_record(mut live, 20)?)? == []
+
+    // After a rewind the client needs it again. The unload of group 60 never reaches the client.
+    live.rewind(snapshot)?
+    assert group_places(seek_record(mut live, 245)?)? == [61]
+    for record in make(mut live, .Play(10))? { for message in messages_in(record)? { assert message.kind != dolly_replay.index.SPAWN_GROUP_UNLOAD } }
+}
+
+/// group_places returns the groups that a record loads before its entities.
+priv fn group_places(record: dolly_replay.stream.Record) -> Vec<u32> fails { dolly_replay.index.IndexError } {
+    let groups: Vec<u32> = []
+    for message in messages_in(record)? {
+        if message.kind == dolly_replay.index.PACKET_ENTITIES { break }
+        if message.kind == dolly_replay.index.SPAWN_GROUP_LOAD && read_load(message.data) is .Some(load) { groups.push(load.group) }
+    }
+    groups
+}
+
+test "the match clock stands still before the match and in a pause" {
+    // The match starts at tick 60 and pauses for 40 ticks at tick 200.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let live = Live.new(index, file.clone(), LiveOptions { idle_ticks: 4 })?
+    defer live.release()
+    let stub = live.write_stub()?
+    live.attach(stub.stub.base)?
+    assert live.match_clock() == .Some(dolly_replay.stream.MatchClock { replay_tick: 10, seconds: 0.0, is_pre_game: true })
+    for (tick, seconds, is_paused) in [(60u32, 0.0f32, false), (124, 1.0, false), (220, 2.1875, true), (304, 3.1875, false)] {
+        let _ = seek_record(mut live, tick)?
+        assert live.match_clock() == .Some(dolly_replay.stream.MatchClock { replay_tick: tick, seconds, is_paused })
+    }
+}
+
+test "a stream needs a stub and a seek needs a target" {
+    // Nothing works before the client has the stub.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let live = Live.new(index, file.clone(), LiveOptions { idle_ticks: 4 })?
+    defer live.release()
+    assert (try live.attach(64000)) is .Err(error) && error == stream_error(DemoError.NoStub)
+    assert (try live.play()) == .Err(stream_error(DemoError.NoStub)) && (try live.idle()) == .Err(stream_error(DemoError.NoStub))
+
+    // The client must hold a tick of the stub.
+    let stub = live.write_stub()?.stub
+    assert stub.base == 64000 && stub.idle_ticks == 4 && stub.marks.len() == 5
+    assert (try live.attach(63999)) is .Err(error) && error == stream_error(DemoError.OutsideStub(63999))
+    assert (try live.attach(64005)) is .Err(error) && error == stream_error(DemoError.OutsideStub(64005))
+    live.attach(64004)?
+
+    // A target serves one seek.
+    assert (try live.seek(true, false)) == .Err(stream_error(DemoError.NoTarget))
+    assert (try live.flush_before_seek()) == .Err(stream_error(DemoError.NoTarget))
+    live.prepare_seek(50)?
+    assert live.seek(true, false)?.replay_tick == 50
+    assert (try live.seek(true, false)) == .Err(stream_error(DemoError.NoTarget))
+
+    // A start or a length that does not fit fails at once.
+    let last = live.last_tick()
+    for options in [LiveOptions { start: last + 1, idle_ticks: 4 }, LiveOptions { idle_ticks: 2147483647 }] { assert !can_open(index, file, options) }
+    assert index.strong_count() == 2
+}
+
+/// can_open says whether a stream starts with some options.
+priv fn can_open(index: Shared<dolly_replay.index.Index>, file: dolly_replay.index.ReplayBytes, options: LiveOptions) -> bool {
+    let opened = try Live.new(index, file.clone(), options)
+    match move opened {
+        .Ok(live) => {
+            live.release()
+            true
+        },
+        .Err(_) => false,
+    }
+}

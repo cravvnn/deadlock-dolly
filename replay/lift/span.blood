@@ -1,0 +1,207 @@
+namespace dolly_replay.lift
+
+/// SpanSource records whether a lift span came from loop markers or default duration.
+@derive(Copy, Eq)
+pub enum SpanSource {
+    /// Loop means the span came from loop_in and loop_out markers.
+    Loop,
+    /// Default means the span was centered on the current tick.
+    Default,
+}
+
+/// name returns the canonical label of a span source.
+pub fn SpanSource.name(source: SpanSource) -> str {
+    match source {
+        .Loop => "loop",
+        .Default => "default",
+    }
+}
+
+/// LiftSpan holds the clamped tick range selected for a replay lift capture.
+@derive(Copy, Eq)
+pub struct LiftSpan {
+    /// start_tick is the inclusive first replay tick.
+    pub start_tick: i64,
+    /// end_tick is the inclusive last replay tick.
+    pub end_tick: i64,
+    /// source records whether loop bounds or default centering produced the span.
+    pub source: SpanSource,
+}
+
+/// resolve_lift_span picks a bounded tick range around current_tick or from loop markers.
+pub fn resolve_lift_span(
+    current_tick: i64, tick_rate: f64, loop_in: Option<i64>, loop_out: Option<i64>, default_seconds: f64 = DEFAULT_SPAN_SECONDS,
+) -> LiftSpan {
+    // Clamp the tick rate and derive minimum and maximum tick spans.
+    let rate = if tick_rate.is_finite() && tick_rate > 1.0 { tick_rate } else { 64.0 }
+    let min_ticks = std.num.max(8, std.f64.round_ties_even(MIN_SPAN_SECONDS * rate).to_i64())
+    let max_ticks = std.num.max(min_ticks, std.f64.round_ties_even(MAX_SPAN_SECONDS * rate).to_i64())
+    let cur = std.num.max(0, current_tick)
+
+    // Prefer a valid loop range when both loop markers are supplied.
+    if loop_in is .Some(raw_in) && loop_out is .Some(raw_out) {
+        let in_t = std.num.max(0, raw_in)
+        let out_t = std.num.max(0, raw_out)
+        if out_t - in_t >= min_ticks {
+            let clamped_out = if out_t - in_t > max_ticks { in_t + max_ticks } else { out_t }
+            return LiftSpan { start_tick: in_t, end_tick: clamped_out, source: .Loop }
+        }
+    }
+
+    // Center the default span around current_tick without going below zero.
+    let span_s = clamp_f64(if default_seconds > 0.0 { default_seconds } else { DEFAULT_SPAN_SECONDS }, MIN_SPAN_SECONDS, MAX_SPAN_SECONDS)
+    let span_ticks = std.num.max(min_ticks, std.f64.round_ties_even(span_s * rate).to_i64())
+    let start = std.num.max(0, cur - span_ticks / 2)
+    LiftSpan { start_tick: start, end_tick: start + span_ticks, source: .Default }
+}
+
+/// LiftOffsets carries optional game memory offsets serialized into a lift request file.
+@derive(Copy, Eq)
+pub struct LiftOffsets {
+    /// scene_node is the pawn scene node pointer offset.
+    pub scene_node: i64,
+    /// owner is the scene node owner backpointer offset.
+    pub owner: i64,
+    /// player_origin is the scene node origin offset.
+    pub player_origin: i64,
+    /// player_angles is the scene node rotation offset.
+    pub player_angles: i64,
+    /// eye_offset is the pawn eye offset field offset.
+    pub eye_offset: i64,
+    /// eye_angles is the pawn eye angle field offset.
+    pub eye_angles: i64,
+    /// scene_child is the scene graph child pointer offset.
+    pub scene_child: i64,
+    /// scene_sibling is the scene graph sibling pointer offset.
+    pub scene_sibling: i64,
+}
+
+/// LiftRequest configures a .dlylift capture request written for the native helper.
+@derive(Eq)
+pub struct LiftRequest {
+    /// request_id identifies the capture, or zero to request a timestamp id from the host.
+    pub request_id: i64 = 0,
+    /// start_tick is the first tick to sample.
+    pub start_tick: i64,
+    /// end_tick is the last tick to sample.
+    pub end_tick: i64,
+    /// sample_hz is the requested sampling rate in Hz.
+    pub sample_hz: i64 = DEFAULT_SAMPLE_HZ,
+    /// max_heroes is the hero count limit.
+    pub max_heroes: i64 = MAX_HEROES,
+    /// max_samples is the sample count limit.
+    pub max_samples: i64 = 180,
+    /// filter_mode selects which heroes to keep.
+    pub filter_mode: FilterMode = .NearCamera,
+    /// selected_handle is the hero entity handle for Selected mode.
+    pub selected_handle: i64 = 0,
+    /// include_scene_entities requests non-hero scene actors when true.
+    pub include_scene_entities: bool = true,
+    /// max_scene_entities caps the number of scene actors captured.
+    pub max_scene_entities: i64 = DEFAULT_MAX_SCENE_ENTITIES,
+    /// scene_radius bounds scene entity distance in game units.
+    pub scene_radius: f64 = DEFAULT_SCENE_RADIUS,
+    /// output_path overrides the output .dlylift path when non-empty.
+    pub output_path: str = "",
+    /// cache_dir overrides the request cache folder when non-empty.
+    pub cache_dir: str = "",
+    /// offsets optionally pins memory offsets for the capture helper.
+    pub offsets: Option<LiftOffsets> = .None,
+}
+
+/// WrittenRequest returns the id and paths produced by write_lift_request.
+@derive(Eq)
+pub struct WrittenRequest {
+    /// request_id is the identifier written into request.txt.
+    pub request_id: i64,
+    /// request_path is the path of request.txt.
+    pub request_path: str,
+    /// output_path is the path where the .dlylift capture will be written.
+    pub output_path: str,
+}
+
+/// LiftHost abstracts filesystem, clock and cancellation calls for pure replay lift orchestration.
+pub trait LiftHost {
+    /// lift_home_dir returns the base local data or home folder path.
+    fn lift_home_dir(mut host: Self) -> str
+    /// lift_now_ms returns the current Unix timestamp in milliseconds.
+    fn lift_now_ms(mut host: Self) -> i64
+    /// lift_write_request atomically writes content to request_path and creates parent folders as needed.
+    fn lift_write_request(mut host: Self, request_path: str, content: str) fails { LiftError }
+    /// lift_read_file reads a UTF-8 file from disk.
+    fn lift_read_file(mut host: Self, path: str) -> str fails { LiftError }
+    /// lift_is_cancelled reports whether the user cancelled the active lift.
+    fn lift_is_cancelled(mut host: Self) -> bool
+}
+
+/// default_cache_dir computes the platform replay lift cache path from a base directory.
+pub fn default_cache_dir(base_dir: str) -> str {
+    let trimmed = std.text.trim(base_dir)
+    while trimmed.ends_with("/") || trimmed.ends_with("\\") { trimmed = trimmed[..trimmed.len() - 1].clone() }
+    if trimmed.is_empty() { return "DeadlockDolly/cache/replay_lift" }
+    "${trimmed}/DeadlockDolly/cache/replay_lift"
+}
+
+/// format_lift_request serializes a clamped LiftRequest as key=value lines for request.txt.
+pub fn format_lift_request(request: LiftRequest, req_id: i64, out_file: str) -> str {
+    // Clamp numeric limits to the documented safe bounds.
+    let hz = clamp_i64(request.sample_hz, MIN_SAMPLE_HZ, MAX_SAMPLE_HZ)
+    let heroes_cap = clamp_i64(request.max_heroes, 1, MAX_HEROES)
+    let samples_cap = clamp_i64(request.max_samples, 1, MAX_SAMPLES)
+    let scene_cap = clamp_i64(request.max_scene_entities, 0, MAX_SCENE_ENTITIES)
+    let radius_u = clamp_f64(request.scene_radius, 256.0, 8000.0)
+
+    // Emit the key=value request lines.
+    let lines: Vec<str> = [
+        "id=$req_id",
+        "start_tick=${std.num.max(0i64, request.start_tick)}",
+        "end_tick=${std.num.max(0i64, request.end_tick)}",
+        "sample_hz=$hz",
+        "max_heroes=$heroes_cap",
+        "max_samples=$samples_cap",
+        "filter_mode=${request.filter_mode.id()}",
+        "selected_handle=${std.num.max(0i64, request.selected_handle)}",
+        "include_scene_entities=${if request.include_scene_entities { "1" } else { "0" }}",
+        "max_scene_entities=$scene_cap",
+        "scene_radius=${one_decimal(radius_u)}",
+        "output_path=$out_file",
+    ]
+    if request.offsets is .Some(off) {
+        let vals: [i64; 8] = [
+            off.scene_node, off.owner, off.player_origin, off.player_angles,
+            off.eye_offset, off.eye_angles, off.scene_child, off.scene_sibling,
+        ]
+        lines.push("offsets=${std.text.join(["$v" for v in vals], ",")}")
+    }
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// write_lift_request formats and publishes request.txt through LiftHost.
+pub fn write_lift_request<H: LiftHost>(mut host: H, request: LiftRequest) -> WrittenRequest fails { LiftError } {
+    // Resolve cache folder, request id and output artifact path.
+    let root = if request.cache_dir.is_empty() { default_cache_dir(host.lift_home_dir()) } else { request.cache_dir.clone() }
+    let req_id = if request.request_id != 0 { request.request_id } else { host.lift_now_ms() }
+    let out_file = if request.output_path.is_empty() { "$root/capture_$req_id.dlylift" } else { request.output_path.clone() }
+    let req_path = "$root/request.txt"
+
+    // Persist the request lines atomically through the host.
+    let text = format_lift_request(request, req_id, out_file)
+    host.lift_write_request(req_path, text)?
+    WrittenRequest { request_id: req_id, request_path: req_path, output_path: out_file }
+}
+
+/// load_lift_file reads and validates the header of a .dlylift JSON artifact through LiftHost.
+pub fn load_lift_file<H: LiftHost>(mut host: H, path: str) -> LiftPayload fails { LiftError } {
+    let text = host.lift_read_file(path)?
+    parse_lift_json(text)?
+}
+
+/// one_decimal formats a finite number with one decimal place.
+priv fn one_decimal(value: f64) -> str {
+    // Round to tenths and separate whole and fractional parts.
+    let scaled = std.f64.round_ties_even(value * 10.0).to_i64()
+    let sign = if scaled < 0 { "-" } else { "" }
+    let whole = (scaled / 10).abs()
+    let frac = (scaled % 10).abs()
+    "$sign$whole.$frac"
+}

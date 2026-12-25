@@ -1,0 +1,220 @@
+namespace dolly_bridge.publication.session
+
+/// SNAP_TIMEOUT_S is the maximum time to wait for an attach-snap acknowledgement.
+pub const SNAP_TIMEOUT_S: f64 = 5.0
+
+/// ROSTER_REFRESH_INTERVAL_S is the minimum interval between roster/bones reads.
+pub const ROSTER_REFRESH_INTERVAL_S: f64 = 2.0
+
+/// SNAP_FAILURE_TOO_FAR describes snap failure code 1.
+pub const SNAP_FAILURE_TOO_FAR: str = "Attach here could not keep this view: the camera is too far from the player. Fly closer and try again."
+
+/// SNAP_FAILURE_UNREADABLE describes snap failure code 2 and unknown codes.
+pub const SNAP_FAILURE_UNREADABLE: str = "Attach here could not read the player at this moment. Try again."
+
+/// snap_failure_message maps a native snap failure code to its user-facing error text.
+pub fn snap_failure_message(code: u32) -> str {
+    if code == 1 { SNAP_FAILURE_TOO_FAR } else { SNAP_FAILURE_UNREADABLE }
+}
+
+/// SnapContext tracks an in-flight attach-snap request for staleness checks.
+@derive(Eq)
+pub struct SnapContext {
+    /// bridge_id identifies the bridge that issued the snap.
+    pub bridge_id: u64 = 0,
+    /// project_id identifies the owning shot project.
+    pub project_id: u64 = 0,
+    /// camera_index identifies the targeted keyframe index.
+    pub camera_index: i64 = -1,
+    /// key_digest uniquely identifies the targeted keyframe snapshot.
+    pub key_digest: str = "",
+    /// sequence holds the first attach config sequence covering this snap.
+    pub sequence: Option<u32> = .None,
+    /// started_at records the monotonic start timestamp in seconds.
+    pub started_at: f64 = 0.0,
+    /// pending is true while awaiting native confirmation.
+    pub pending: bool = false,
+}
+
+/// snap_is_current checks whether an in-flight snap still matches the active bridge, project, and key.
+pub fn snap_is_current(
+    ctx: SnapContext,
+    bridge_id: u64,
+    project_id: u64,
+    selected_index: i64,
+    keyframe_count: u64,
+    selected_key_digest: str,
+) -> bool {
+    if !ctx.pending || ctx.bridge_id != bridge_id || ctx.project_id != project_id { return false }
+    if ctx.camera_index != selected_index || selected_index < 0 || selected_index.to_u64() >= keyframe_count {
+        return false
+    }
+    ctx.key_digest == selected_key_digest
+}
+
+/// snap_result_current checks modular 32-bit sequence ordering for a native snap result.
+pub fn snap_result_current(latest: Option<u32>, first: Option<u32>, config_sequence: Option<u32>) -> bool {
+    let .Some(lat) = latest else { return false }
+    let .Some(cfg) = config_sequence else { return false }
+    match first {
+        .None => cfg == lat,
+        .Some(f) => lat.wrapping_sub(cfg) <= lat.wrapping_sub(f),
+    }
+}
+
+/// cancel_snap clears pending snap state and returns any status message to show.
+pub fn cancel_snap(mut ctx: SnapContext, message: str) -> str {
+    ctx.pending = false
+    ctx.sequence = .None
+    ctx.started_at = 0.0
+    message.clone()
+}
+
+/// EditorEvent represents one queued native-editor event awaiting ordered acknowledgement.
+@derive(Eq)
+pub struct EditorEvent {
+    /// sequence is the monotonically increasing event ID to acknowledge.
+    pub sequence: u32,
+    /// action names the editor action to dispatch.
+    pub action: str,
+    /// value carries an optional integer argument for batch merge signatures.
+    pub value: i64 = 0,
+}
+
+/// PollResult summarizes what one poll_session tick processed.
+@derive(Eq)
+pub struct PollResult {
+    /// active reports whether the native editor is active after this tick.
+    pub active: bool = false,
+    /// acked lists event sequences acknowledged in order.
+    pub acked: Vec<u32> = [],
+    /// dropped_warning is true when dropped_events increased on this bridge.
+    pub dropped_warning: bool = false,
+    /// status_message records any snap cancellation or dropped-event message.
+    pub status_message: str = "",
+    /// refreshed_roster is true when roster/bones were polled this tick.
+    pub refreshed_roster: bool = false,
+    /// stopped_on_busy is true when dispatch paused because app.busy blocked an event.
+    pub stopped_on_busy: bool = false,
+}
+
+/// SessionPollHost abstracts bridge reads, event dispatch, and acks for poll_session.
+pub trait SessionPollHost {
+    /// pub_poll_enabled reports whether the native editor reports itself enabled.
+    fn pub_poll_enabled(mut host: Self) -> bool
+    /// pub_poll_dropped_events returns the cumulative dropped_events counter.
+    fn pub_poll_dropped_events(mut host: Self) -> u32
+    /// pub_poll_events returns pending native-editor events in sequence order.
+    fn pub_poll_events(mut host: Self) -> Vec<EditorEvent>
+    /// pub_poll_dispatch handles one event and returns false to halt further acks.
+    fn pub_poll_dispatch(mut host: Self, event: EditorEvent) -> bool
+    /// pub_poll_ack acknowledges a processed event sequence.
+    fn pub_poll_ack(mut host: Self, sequence: u32)
+    /// pub_poll_refresh_roster refreshes roster and bone tables when due.
+    fn pub_poll_refresh_roster(mut host: Self)
+    /// pub_poll_disable_external_input disables external hotkeys on recovery entry.
+    fn pub_poll_disable_external_input(mut host: Self)
+}
+
+/// SessionState holds persistent per-session polling trackers.
+@derive(Eq)
+pub struct SessionState {
+    /// active tracks whether the native editor overlay is active.
+    pub active: bool = false,
+    /// last_roster_at records the monotonic time of the last roster poll.
+    pub last_roster_at: f64 = -10.0,
+    /// dropped_bridge_id records which bridge produced last_dropped.
+    pub dropped_bridge_id: u64 = 0,
+    /// last_dropped records the last observed dropped_events count.
+    pub last_dropped: u32 = 0,
+    /// closed prevents polling after close_session.
+    pub closed: bool = false,
+    /// snap holds the current attach-snap transaction state.
+    pub snap: SnapContext = SnapContext {},
+}
+
+/// is_busy_allowed reports whether action may still dispatch while the app is busy.
+priv fn is_busy_allowed(action: str) -> bool {
+    action == "save_shot" || action == "collab_command"
+}
+
+/// poll_session runs one ordered poll tick for staleness checks, recovery, roster refresh, and acks.
+pub fn poll_session<H: SessionPollHost>(
+    mut state: SessionState,
+    mut cache: PublicationCache,
+    bridge_id: u64,
+    connected: bool,
+    busy: bool,
+    now_s: f64,
+    project_id: u64,
+    selected_index: i64,
+    keyframe_count: u64,
+    selected_key_digest: str,
+    mut host: H,
+) -> PollResult {
+    // Handle closed sessions or detached bridges first.
+    let result = PollResult {}
+    if state.closed { return result }
+    if bridge_id == 0 {
+        state.active = false
+        let _ = cancel_snap(mut state.snap, "")
+        cache.clear_for_detach()
+        return result
+    }
+
+    // Cancel stale or timed-out attach snaps before dispatching new actions.
+    if state.snap.pending {
+        let stale = !snap_is_current(state.snap, bridge_id, project_id, selected_index, keyframe_count, selected_key_digest)
+        if stale {
+            result.status_message = cancel_snap(mut state.snap, "Attach cancelled because the selected camera changed.")
+        } else if now_s - state.snap.started_at > SNAP_TIMEOUT_S {
+            result.status_message = cancel_snap(mut state.snap, "Attach here did not finish. Pause, check the player, and try again.")
+        }
+    }
+
+    // Recover active state if the native bridge reports itself enabled while idle.
+    if !state.active && !busy && connected && host.pub_poll_enabled() {
+        state.active = true
+        cache.active = true
+        host.pub_poll_disable_external_input()
+    }
+    result.active = state.active
+    if !state.active { return result }
+
+    // Throttle roster/bone reads and detect dropped_events increases across bridge swaps.
+    if now_s - state.last_roster_at >= ROSTER_REFRESH_INTERVAL_S {
+        state.last_roster_at = now_s
+        host.pub_poll_refresh_roster()
+        result.refreshed_roster = true
+    }
+    let dropped = host.pub_poll_dropped_events()
+    let dropped_inc = dropped > state.last_dropped || (state.dropped_bridge_id != bridge_id && dropped > 0 && dropped < state.last_dropped)
+    state.dropped_bridge_id = bridge_id
+    state.last_dropped = dropped
+    if dropped_inc {
+        result.dropped_warning = true
+        result.status_message = "The editor was busy; an in-game action was ignored. Retry the action."
+    }
+
+    // Dispatch events strictly in sequence order and stop acknowledging on busy or rejection.
+    let events = host.pub_poll_events()
+    for ev in events {
+        if busy && !is_busy_allowed(ev.action) {
+            result.stopped_on_busy = true
+            break
+        }
+        let seq = ev.sequence
+        if !host.pub_poll_dispatch(ev) { break }
+        host.pub_poll_ack(seq)
+        result.acked.push(seq)
+    }
+    result
+}
+
+/// close_session marks the editor closed and clears transient caches and pending snaps.
+pub fn close_session(mut state: SessionState, mut cache: PublicationCache) {
+    state.closed = true
+    state.active = false
+    let _ = cancel_snap(mut state.snap, "")
+    cache.clear_for_detach()
+}

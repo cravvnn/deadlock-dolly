@@ -1,0 +1,116 @@
+namespace dolly_replay.index
+
+/// FIRST is the first tick of the sample replay.
+priv const FIRST: u32 = 10
+
+/// LAST is the tick of its last packet.
+priv const LAST: u32 = 300
+
+/// STOP_TICK is the tick at which the recording ends.
+priv const STOP_TICK: u32 = 301
+
+/// GAP is the first tick of a pause without packets.
+priv const GAP: u32 = 150
+
+/// GAP_END is the tick after the pause.
+priv const GAP_END: u32 = 230
+
+/// FULL is the tick of a full packet, which starts the second segment in the middle of a stride of 64 ticks.
+priv const FULL: u32 = 100
+
+/// SYSTEM is the particle system of the only particle.
+priv const SYSTEM: u64 = 0x1234
+
+/// create_particle returns the message that creates particle 1.
+priv fn create_particle() -> dolly_replay.demofile.Message {
+    // The system and the entity are in a part of their own.
+    let part = std.bytes.Bytes.new()
+    dolly_replay.wire.push_fixed64_field(mut part, 1, SYSTEM)
+    dolly_replay.wire.push_varint_field(mut part, 3, dolly_replay.particles.NO_ENTITY.to_u64())
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut out, 1, 0)
+    dolly_replay.wire.push_varint_field(mut out, 2, 1)
+    dolly_replay.wire.push_bytes_field(mut out, 4, part)
+    message(dolly_replay.particles.KIND, std.bytes.Bytes.into_vec(move out))
+}
+
+/// messages_at returns what the server sends at a tick. The health of entity 5 is always the tick.
+priv fn messages_at(tick: u32) -> Vec<dolly_replay.demofile.Message> fails { dolly_replay.wire.WireError } {
+    // Some messages come before the entities.
+    let messages: Vec<dolly_replay.demofile.Message> = [message(TICK, [8, 1])]
+    match tick {
+        10 => messages.push(entities(tick, false, [created(5, 1, 1, [(KIND, 7)]), created(6, 2, 1, [(HEALTH, 1)])])?),
+        20 => messages.push(create_particle()),
+        30 => messages.push(message(SPAWN_GROUP_LOAD, [1, 2, 3])),
+        40 => messages.push(update_table(1, [baseline(500)])),
+        130 => messages.push(message(dolly_replay.particles.KIND, dolly_replay.particles.release_message(1))),
+        240 => messages.push(update_table(0, [dolly_replay.tables.TableItem { index: 2, key: .Some(b"two".to_vec()), value: .Some([9]) }])),
+        _ => {},
+    }
+
+    // The player changes at every tick, the others now and then. Entity 7 is a player first and a trooper later.
+    let ops: Vec<dolly_replay.entity.Op> = [updated(5, 1, [(HEALTH, tick.to_u64())])]
+    match tick {
+        50 => ops.push(created(7, 1, 2, [])),
+        70 => ops.push(dolly_replay.entity.Op { index: 7, action: .Delete }),
+        80 => ops.push(created(7, 3, 3, [(KIND, 9)])),
+        120 => ops.push(dolly_replay.entity.Op { index: 6, action: .Leave }),
+        _ => {},
+    }
+    messages.push(entities(tick, true, ops)?)
+    messages
+}
+
+/// sample returns the replay.
+priv fn sample() -> ReplayBytes fails { dolly_replay.wire.WireError } {
+    // The match has a packet at each tick outside the pause.
+    let writer = write_signon()
+    for tick in FIRST..LAST + 1 {
+        if tick >= GAP && tick < GAP_END { continue }
+        let _ = writer.write(dolly_replay.demofile.PACKET, tick, packet(messages_at(tick)?))
+        if tick != FULL { continue }
+
+        // The full packet repeats the match as it is after this tick.
+        let items: Vec<dolly_replay.tables.DemoItem> = [dolly_replay.tables.DemoItem { key: .Some(b"1".to_vec()), value: baseline(500).value }]
+        let other: Vec<dolly_replay.tables.DemoItem> = [dolly_replay.tables.DemoItem { key: .Some(b"zero".to_vec()) }]
+        let tables = [
+            dolly_replay.tables.DemoTable { name: "other", items: other }, dolly_replay.tables.DemoTable { name: "instancebaseline", items },
+        ]
+        let all = [created(5, 1, 1, [(HEALTH, 100), (KIND, 7)]), created(6, 2, 1, [(HEALTH, 1)]), created(7, 3, 3, [(KIND, 9)])]
+        let _ = writer.write(dolly_replay.demofile.FULL_PACKET, tick, full_packet(tables, [entities(tick, false, all)?]))
+    }
+
+    // The recording ends.
+    let _ = writer.write(dolly_replay.demofile.STOP, STOP_TICK, [])
+    let _ = writer.write(dolly_replay.demofile.FILE_INFO, STOP_TICK, [4, 5])
+    ReplayBytes { bytes: writer.take_bytes() }
+}
+
+/// describe returns the entities of a state as text: index, class, serial, health and kind of each.
+priv fn describe(model: dolly_replay.entity.Model, state: dolly_replay.entity.State) -> str fails { dolly_replay.entity.EntityError } {
+    let parts: Vec<str> = []
+    for at in 0..state.entities.len() {
+        let .Some(entity) = state.entities[at] else { continue }
+        let fields = match entity.content {
+            .Loaded(loaded) => loaded.clone(),
+            .Packed(bytes) => dolly_replay.entity.decode_fields(model, .Some(at.to_u32()), entity.class, bytes)?,
+        }
+        let sleep = if entity.is_active { "" } else { " asleep" }
+        parts.push("$at:${entity.class}.${entity.serial} ${text_at(fields, HEALTH)} ${text_at(fields, KIND)}$sleep")
+    }
+    std.text.join(parts, ", ")
+}
+
+/// text_at returns a value as text, or a dash when it is missing.
+priv fn text_at(fields: dolly_replay.entity.Fields, place: u64) -> str {
+    if fields.get(dolly_replay.s2.Path.of([place])) is .Some(value) { "${value.uvarint() ?? 0}" } else { "-" }
+}
+
+/// expected returns what describe should say about the sample at a tick from FIRST to LAST.
+priv fn expected(tick: u32) -> str {
+    // The player keeps its health during the pause.
+    let health = if tick >= GAP && tick < GAP_END { GAP - 1 } else { tick }
+    let sleep = if tick >= 120 { " asleep" } else { "" }
+    let third = if tick < 50 || tick >= 70 && tick < 80 { "" } else { if tick < 70 { ", 7:1.2 500 -" } else { ", 7:3.3 - 9" } }
+    "5:1.1 $health 7, 6:2.1 1 -$sleep$third"
+}

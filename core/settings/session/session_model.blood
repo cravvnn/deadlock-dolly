@@ -1,0 +1,292 @@
+namespace dolly_core.settings.session
+
+/// SessionFs abstracts overlay filesystem checks and cleanup execution so core stays pure.
+pub trait SessionFs {
+    /// sess_is_game_running reports whether Deadlock is currently active.
+    fn sess_is_game_running(fs: Self) -> bool
+    /// sess_read_marker reads .dolly-session.json from an overlay directory.
+    fn sess_read_marker(fs: Self, overlay_name: str) -> Result<Option<str>, str>
+    /// sess_remove_file removes a single owned relative file path.
+    fn sess_remove_file(mut fs: Self, overlay_name: str, rel_path: str) -> Result<bool, str>
+    /// sess_remove_dir removes an empty owned relative directory path.
+    fn sess_remove_dir(mut fs: Self, overlay_name: str, rel_path: str) -> Result<bool, str>
+}
+
+/// SessionMarker holds the ownership metadata read from .dolly-session.json.
+@derive(Eq)
+pub struct SessionMarker {
+    /// owner must equal OWNER ("Deadlock Dolly").
+    pub owner: str,
+    /// session_dir is the absolute session directory under logs/.
+    pub session_dir: str,
+    /// original_sha256 is the 64-char lowercase hex SHA-256 of the backed-up gameinfo.gi.
+    pub original_sha256: str,
+    /// original_gameinfo is the expected gameinfo.gi path.
+    pub original_gameinfo: str,
+}
+
+/// OverlayEntry describes one filesystem entry discovered inside a temporary overlay directory.
+@derive(Eq)
+pub struct OverlayEntry {
+    /// rel_path is the POSIX relative path under the overlay root.
+    pub rel_path: str,
+    /// is_dir reports whether the entry is a directory.
+    pub is_dir: bool = false,
+    /// is_link reports whether the entry is a symlink or reparse point.
+    pub is_link: bool = false,
+    /// is_empty_dir reports whether a directory currently has zero children.
+    pub is_empty_dir: bool = false,
+}
+
+/// CleanupDisposition describes the outcome of planning cleanup for one overlay.
+@derive(Copy, Eq)
+pub enum CleanupDisposition {
+    /// Delete means all entries are owned and safe to remove (marker removed last).
+    Delete,
+    /// PreserveUserData means replays, debugger cfg, or user session files were found.
+    PreserveUserData,
+    /// PreserveUnknown means unrecognized files exist; owned files may still be removed.
+    PreserveUnknown,
+    /// RefuseMounted means gameinfo.gi still references this overlay.
+    RefuseMounted,
+    /// RefuseLink means a symlink/reparse point was encountered inside the overlay.
+    RefuseLink,
+}
+
+/// CleanupPlan lists exact file removals, directory removals, preserved entries, and report removals.
+@derive(Eq)
+pub struct CleanupPlan {
+    /// disposition summarizes the overall safety decision.
+    pub disposition: CleanupDisposition,
+    /// files_to_remove lists owned relative file paths (excluding marker, removed last).
+    pub files_to_remove: Vec<str> = [],
+    /// dirs_to_remove lists owned relative directory paths to remove deepest-first.
+    pub dirs_to_remove: Vec<str> = [],
+    /// preserved_unknown lists unrecognized relative paths left untouched.
+    pub preserved_unknown: Vec<str> = [],
+    /// removed_reports lists game-written report files under cvar_unlocker/rpt.
+    pub removed_reports: Vec<str> = [],
+    /// should_remove_marker is true only when disposition is Delete.
+    pub should_remove_marker: bool = false,
+}
+
+/// is_hex_sha256 reports whether digest is 64 lowercase hexadecimal characters.
+priv fn is_hex_sha256(digest: str) -> bool {
+    if digest.len() != 64 { return false }
+    for at in 0..64 {
+        let ch = digest.byte(at)
+        let ok = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')
+        if !ok { return false }
+    }
+    true
+}
+
+/// is_digits reports whether text consists only of ASCII digits.
+priv fn is_digits(text: str) -> bool {
+    if text.len() == 0 { return false }
+    for at in 0..text.len() {
+        let ch = text.byte(at)
+        if ch < '0' || ch > '9' { return false }
+    }
+    true
+}
+
+/// is_owned_overlay_name checks citadel_dolly_[a-z0-9_]+ matching session_cleanup._owned_location.
+pub fn is_owned_overlay_name(name: str) -> bool {
+    if !name.starts_with(PREFIX) || name.len() <= PREFIX.len() { return false }
+    for at in PREFIX.len()..name.len() {
+        let ch = name.byte(at)
+        let ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+/// is_steam_cache_path checks session-files/cache_[0-9]{1,20}.soc matching session_cleanup._STEAM_CACHE.
+pub fn is_steam_cache_path(rel_path: str) -> bool {
+    // Match session-files/cache_<1..20 digits>.soc strictly.
+    let prefix = "session-files/cache_"
+    let suffix = ".soc"
+    if !rel_path.starts_with(prefix) || !rel_path.ends_with(suffix) { return false }
+    let digits = rel_path[prefix.len()..rel_path.len() - suffix.len()]
+    digits.len() >= 1 && digits.len() <= 20 && is_digits(digits)
+}
+
+/// is_atomic_temp_path checks .dolly-write-<token>.tmp matching session_cleanup._ATOMIC_TEMP.
+pub fn is_atomic_temp_path(rel_path: str) -> bool {
+    // Strip optional cvar_unlocker/cfg/ prefix before matching temp filename format.
+    let trimmed = if rel_path.starts_with("cvar_unlocker/cfg/") {
+        rel_path[18..rel_path.len()]
+    } else {
+        rel_path
+    }
+    let head = ".dolly-write-"
+    let tail = ".tmp"
+    if !trimmed.starts_with(head) || !trimmed.ends_with(tail) { return false }
+    let token = trimmed[head.len()..trimmed.len() - tail.len()]
+    if token.len() < 1 || token.len() > 32 { return false }
+    for at in 0..token.len() {
+        let ch = token.byte(at)
+        let ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+/// is_generated_file reports whether rel_path is in GENERATED_FILES.
+pub fn is_generated_file(rel_path: str) -> bool {
+    for item in GENERATED_FILES {
+        if item == rel_path { return true }
+    }
+    false
+}
+
+/// is_generated_dir reports whether rel_path is in GENERATED_DIRS.
+pub fn is_generated_dir(rel_path: str) -> bool {
+    for item in GENERATED_DIRS {
+        if item == rel_path { return true }
+    }
+    false
+}
+
+/// is_in_generated_tree reports whether rel_path equals or lies under a GENERATED_TREES root.
+pub fn is_in_generated_tree(rel_path: str) -> bool {
+    for root in GENERATED_TREES {
+        if rel_path == root || rel_path.starts_with("$root/") { return true }
+    }
+    false
+}
+
+/// is_audio_convar reports whether key is in AUDIO_CONVARS.
+pub fn is_audio_convar(key: str) -> bool {
+    for item in AUDIO_CONVARS {
+        if item == key { return true }
+    }
+    false
+}
+
+/// validate_marker verifies owner, overlay-session correspondence, SHA-256 format, and gameinfo path.
+pub fn validate_marker(marker: SessionMarker, overlay_name: str, expected_gameinfo: str) -> Result<bool, str> {
+    // Reject unexpected overlay names, owners, or gameinfo mismatches.
+    if !is_owned_overlay_name(overlay_name) { return .Err("unexpected or linked plugin directory") }
+    if marker.owner != OWNER { return .Err("unrecognized owner") }
+    if !is_hex_sha256(marker.original_sha256) { return .Err("unexpected game configuration") }
+    let norm_a = dolly_core.settings.normalize_path(marker.original_gameinfo)
+    let norm_b = dolly_core.settings.normalize_path(expected_gameinfo)
+    if std.text.lower(norm_a) != std.text.lower(norm_b) { return .Err("unexpected game configuration") }
+
+    // Ensure session_dir ends with /logs/<session_id> matching overlay_name after PREFIX.
+    let norm_sess = dolly_core.settings.normalize_path(marker.session_dir)
+    let expected_id = overlay_name[PREFIX.len()..overlay_name.len()]
+    let suffix = "/logs/$expected_id"
+    if !norm_sess.ends_with(suffix) { return .Err("unexpected session directory") }
+    .Ok(true)
+}
+
+/// quote_kv escapes backslashes and quotes for Valve KeyValues output.
+priv fn quote_kv(value: str) -> str {
+    let out = ""
+    for at in 0..value.len() {
+        let ch = value.byte(at)
+        out = if ch == '\\' {
+            "$out\\\\"
+        } else if ch == '"' {
+            "$out\\\""
+        } else {
+            "$out${value[at..at + 1]}"
+        }
+    }
+    "\"$out\""
+}
+
+/// format_convars_vcfg renders an isolated convars VCFG document matching editing_session._convars.
+pub fn format_convars_vcfg(pairs: [(str, str)]) -> str {
+    if pairs.len() == 0 { return EMPTY_CONVARS }
+    let out = "\"config\"\n{\n\t\"convars\"\n\t{\n"
+    for (name, value) in pairs {
+        out = "$out\t\t${quote_kv(name)}\t\t${quote_kv(value)}\n"
+    }
+    "$out\t}\n}\n"
+}
+
+/// format_video_cfg renders a video.cfg document matching editing_session._video.
+pub fn format_video_cfg(pairs: [(str, str)]) -> str {
+    let out = "\"video.cfg\"\n{\n"
+    for (name, value) in pairs {
+        out = "$out\t${quote_kv(name)}\t${quote_kv(value)}\n"
+    }
+    "$out}\n"
+}
+
+/// path_depth counts slash separators so directories can be sorted deepest-first.
+priv fn path_depth(path: str) -> u64 {
+    let depth: u64 = 0
+    for at in 0..path.len() {
+        if path.byte(at) == '/' { depth += 1 }
+    }
+    depth
+}
+
+/// plan_overlay_cleanup computes the safe removal plan matching session_cleanup.remove_overlay.
+pub fn plan_overlay_cleanup(entries: [OverlayEntry], is_mounted: bool) -> CleanupPlan {
+    // Never touch an overlay still referenced by gameinfo.gi.
+    if is_mounted { return CleanupPlan { disposition: .RefuseMounted } }
+
+    // Classify every discovered entry, refusing symlinks and preserving user data.
+    let files: Vec<str> = []
+    let dirs: Vec<str> = []
+    let unknown: Vec<str> = []
+    let reports: Vec<str> = []
+    let has_user_artifact = false
+    for entry in entries {
+        if entry.is_link { return CleanupPlan { disposition: .RefuseLink } }
+        let rel = entry.rel_path
+        if is_in_generated_tree(rel) {
+            if entry.is_dir {
+                dirs.push(rel.clone())
+            } else {
+                files.push(rel.clone())
+                reports.push(rel.clone())
+            }
+        } else if !entry.is_dir && is_steam_cache_path(rel) {
+            files.push(rel.clone())
+        } else if entry.is_dir && rel == "cvar_unlocker/save" && entry.is_empty_dir {
+            dirs.push(rel.clone())
+        } else if (entry.is_dir && rel == "cvar_unlocker/replays")
+            || (!entry.is_dir && rel == "cvar_unlocker/panorama_debugger.cfg") {
+            has_user_artifact = true
+        } else if entry.is_dir && is_generated_dir(rel) {
+            dirs.push(rel.clone())
+        } else if !entry.is_dir && (is_generated_file(rel) || is_atomic_temp_path(rel)) {
+            if rel != MARKER_FILE { files.push(rel.clone()) }
+        } else {
+            unknown.push(rel.clone())
+        }
+    }
+
+    // Abort deletion completely if replay/debugger user artifacts exist.
+    if has_user_artifact {
+        return CleanupPlan { disposition: .PreserveUserData }
+    }
+
+    // Sort directories deepest-first so rmdir succeeds cleanly.
+    for i in 1..dirs.len() {
+        let item = dirs[i].clone()
+        let depth = path_depth(item)
+        let j = i
+        while j > 0 && depth > path_depth(dirs[j - 1]) {
+            dirs[j] = dirs[j - 1].clone()
+            j -= 1
+        }
+        dirs[j] = item
+    }
+    let disposition: CleanupDisposition = if unknown.len() > 0 { .PreserveUnknown } else { .Delete }
+    CleanupPlan {
+        disposition,
+        files_to_remove: files,
+        dirs_to_remove: dirs,
+        preserved_unknown: unknown,
+        removed_reports: reports,
+        should_remove_marker: unknown.len() == 0,
+    }
+}

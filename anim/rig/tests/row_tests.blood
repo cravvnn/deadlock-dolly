@@ -1,0 +1,184 @@
+namespace dolly_anim.rig
+
+/// ROWS pairs saved poses with the reference's rows as text.
+priv const ROWS: [(str, str); 12] = [
+    ("{}", ""),
+    ("{}", ""),
+    ("{\"preset\":\"bind\",\"mesh_group_mask\":0}", "261:0 0 65536"),
+    ("{}", ""),
+    ("{\"clip\":{\"clip_id\":4294967295,\"time\":0.0,\"speed\":2.0,\"loop\":true,\"in_place\":true,\"paused\":false}}", "257:262143 13172735 0"),
+    ("{\"look_target\":{\"mode\":\"object\",\"uid\":74565}}", "263:1 9029 1"),
+    ("{}", ""),
+    ("{\"cloth\":{\"enabled\":true,\"freeze\":false,\"tails\":true,\"stiffness\":0.45,\"damping\":0.65,\"gravity\":0.55,\"wind\":0.5}}", "258:5 16685 12855"),
+    ("{}", ""),
+    ("{\"ik\":{\"pelvis_z\":-8.0,\"stretch\":true}}", "262404:-8 0 1"),
+    ("{\"face\":{\"look_at\":true}}", "259:8421633 8421504 8421504"),
+    ("{\"bones\":{\"b2694bc3\":[-0.0,1.0,0.0]}}", "2993245123:0 1 0"),
+]
+
+/// full_rows returns the reference's rows of a pose that uses every part.
+priv fn full_rows() -> str {
+    std.text.join([
+        "256:1 0 0;257:107450 8136808 1.25;258:3 16721 51255;259:14976000 8443264 8413824;259:12353793 8421464 8421404;259:8406018 8421504 10059904;259:1497600",
+        "3 8421504 8418432;259:8434180 13009024 8421514;629145860:3 16 38;693829892:1 -6 4.1235;262404:-16 0 1;261:16777215 16777215 131071;263:2 0 0;264:5.5 -",
+        "6 7;265:12.5 -3 0;266:0 90 -15;1:25.5 0 0;4:-30 0 0;12:20 0 0;2993245123:-180 0 0.25;3568718497:5 -10.5 20",
+    ], "")
+}
+
+/// full_pose returns the saved form of that pose.
+priv fn full_pose() -> str {
+    std.text.join([
+        "{\"preset\":\"idle\",\"clip\":{\"path\":\"models/heroes_wip/abrams/clips/hideout_stand_idle.vnmclip_c\",\"clip_id\":2746886248,\"time\":1.25,\"speed\":1.2",
+        "4,\"loop\":true,\"in_place\":false,\"paused\":false},\"cloth\":{\"enabled\":true,\"freeze\":true,\"tails\":false,\"stiffness\":0.81,\"damping\":0.65,\"gra",
+        "vity\":0.55,\"wind\":2.0},\"hands\":{\"preset_l\":\"point\",\"curl_l\":100,\"thumb_l\":85,\"spread_r\":-30},\"face\":{\"look_at\":true,\"head_follow\":60,",
+        "\"eye_yaw\":-40,\"smile\":-100},\"extras\":{\"krill_yaw\":-60,\"tail_sway\":25},\"face_expr\":{\"preset\":\"surprised\",\"strength\":100,\"jaw_side\":-12}",
+        ",\"face_lr\":{\"blink_delta\":50,\"cheek_l\":70,\"cheek_r\":10},\"ik\":{\"arm_l\":{\"target\":[3.0,16.0,38.0],\"roll\":0.0},\"leg_r\":{\"target\":[1.0,-6.",
+        "0,4.1235],\"roll\":12.3},\"pelvis_z\":-16.0,\"stretch\":true},\"mesh_group_mask\":18446744073709551615,\"look_target\":{\"mode\":\"point\",\"pos\":[5.5,-6",
+        ".0,7.0]},\"root_pos\":[12.5,-3.0,0.0],\"root_rot\":[0.0,90.0,-15.0],\"controls\":{\"head_yaw\":25.5,\"arm_l_raise\":-30.0,\"knee_l\":20.0},\"bones\":{\"b2",
+        "694bc3\":[-180.0,0.0,0.25],\"d4b652a1\":[5.0,-10.5,20.0]}}",
+    ], "")
+}
+
+/// rows_text returns rows as "key:a b c" joined with semicolons.
+priv fn rows_text(rows: [Row]) -> str {
+    let out = ""
+    for row in rows {
+        if !out.is_empty() { out.push(";") }
+        out.push("${row.key}:")
+        for at in 0..3 {
+            if at > 0 { out.push(" ") }
+            std.text.push_f64_shortest_compact(mut out, row.values[at] + 0.0)
+        }
+    }
+    out
+}
+
+/// row creates a row.
+priv fn row(key: u32, a: f64, b: f64, c: f64) -> Row { Row { key, values: [a, b, c] } }
+
+test "rig rows match the reference" {
+    let pose = Pose.from_json(std.json.Value.parse(full_pose())?)?
+    std.r#test.assert_eq("full", rows_text(pose.to_rows()?), full_rows())
+    for case in ROWS { std.r#test.assert_eq(case.0, rows_text(Pose.from_json(std.json.Value.parse(case.0)?)?.to_rows()?), case.1) }
+}
+
+test "rig rows read back into the same pose" {
+    let pose = Pose.from_json(std.json.Value.parse(full_pose())?)?
+    let back = Pose { stated_mode: pose.stated_mode, root: pose.root, controls: pose.controls, bones: pose.bones.clone() }
+    for next in pose.to_rows()? {
+        if next.key == CLIP_KEY { back.clip = .Some(Clip { path: "models/heroes_wip/abrams/clips/hideout_stand_idle.vnmclip_c", ..Clip.from_row(next)? }) }
+        if next.key == CLOTH_KEY { back.cloth = Cloth.from_row(next)? }
+        if next.key == DETAIL_KEY { back.details = back.details.with_row(next)?.0 }
+        if is_ik_key(next.key) { back.ik = back.ik.with_row(next)? }
+        if next.key == MESH_KEY { back.mesh_groups = .Some(mesh_from_row(next)?) }
+        if next.key == LOOK_TARGET_KEY { back.look = LookTarget.from_row(next)? }
+        if next.key == LOOK_POINT_KEY { back.look = back.look.with_point_row(next)? }
+    }
+    assert back == pose
+}
+
+test "rig ids match the reference" {
+    assert BoneKey.of_name("HEAD")?.to_bits() == 2993245123
+    assert BoneKey.of_name("head")?.text() == "b2694bc3"
+    assert clip_id("models/heroes_wip/abrams/clips/hideout_stand_idle.vnmclip_c") == 2746886248
+    assert (try BoneKey.from_bits(0x7FFFFFFF)) is .Err(_) && (try BoneKey.of_name("")) is .Err(_)
+    assert BoneKey.parse("7fffffff") is .None && BoneKey.parse("9A3C12EF") is .None && BoneKey.parse("9a3c12e") is .None
+}
+
+test "rig clip rows survive a float for every id" {
+    for id in [1u32, 0x7F800000, 0x7FC00001, 0xFF800000, 0xFFFFFFFF] {
+        for speed in [0.25f64, 1.37, 2.0] {
+            let clip = Clip { id, time: 12.5, speed, looping: false, paused: true }
+            let sent = clip.to_row()?
+            for value in sent.values { assert value.to_f32().to_f64() == value }
+            assert Clip.from_row(sent)? == clip
+        }
+    }
+}
+
+test "rig clip rows out of range are refused" {
+    for bad in [row(CLIP_KEY, 0.5, 6553600.0, 0.0), row(CLIP_KEY, 0.0, 6553600.0, 0.0), row(CLIP_KEY, 524288.0, 6553600.0, 0.0), row(CLIP_KEY, 1.0, 1572864.0, 0.0),
+        row(CLIP_KEY, 1.0, 13172736.0, 0.0), row(CLIP_KEY, 1.0, 6553600.0, -1.0), row(CLIP_KEY, 1.0, 6553600.0, std.f64.NAN), row(CLIP_KEY, 1.0, 6553600.0, 3601.0)] {
+        assert (try Clip.from_row(bad)) is .Err(_)
+    }
+}
+
+test "rig cloth rows out of range are refused" {
+    for bad in [row(CLOTH_KEY, 8.0, 0.0, 0.0), row(CLOTH_KEY, 1.0, 101.0, 0.0), row(CLOTH_KEY, 1.0, 0.0, 51456.0), row(CLOTH_KEY, 1.5, 0.0, 0.0),
+        row(CLOTH_KEY, 1.0, 65536.0, 0.0), row(CLOTH_KEY, -1.0, 0.0, 0.0)] {
+        assert (try Cloth.from_row(bad)) is .Err(e) && e.message == "Rig cloth row is out of range"
+    }
+}
+
+test "rig detail rows out of range or at rest are refused" {
+    let (rest, word) = (8421376.0f64, 8421504.0f64)
+    for bad in [(5.0 + rest, word, word), (3.0 + rest, word, word), (8423683.0, word, word), (rest, word, word), (8421889.0 + 256.0, word, word),
+        (rest + 0.5, word, word), (-1.0, word, word), (16777216.0, word, word), (2.0 + rest, word, 8421503.0 - 65536.0 * 128.0)] {
+        assert (try (Details {}).with_row(row(DETAIL_KEY, bad.0, bad.1, bad.2))) is .Err(_)
+    }
+}
+
+test "rig pin rows are refused when repeated or out of range" {
+    let arm: u32 = 0x104 | 1 << 16 | 1200 << 19
+    let pelvis: u32 = 0x104 | 4 << 16
+    let once = (LimbIk {}).with_row(row(arm, 1.0, 2.0, 3.0))?
+    assert once.pin(.ArmR) is .Some(pin) && pin.roll == 0.0
+    assert (try once.with_row(row(arm, 1.0, 2.0, 3.0))) is .Err(_)
+    for bad in [row(0x104 | 5 << 16, 0.0, 0.0, 0.0), row(0x104 | 1 << 16 | 2401 << 19, 0.0, 0.0, 0.0), row(pelvis, -16.05, 0.0, 0.0), row(pelvis, 0.0, 0.0, 0.0),
+        row(pelvis, 41.0, 0.0, 0.0), row(pelvis, 4.0, 1.0, 0.0), row(pelvis | 1 << 19, 4.0, 0.0, 0.0), row(arm, 4097.0, 0.0, 0.0), row(arm, std.f64.INFINITY, 0.0, 0.0),
+        row(pelvis, 0.0, 0.0, 2.0), row(pelvis, 0.0, 0.0, 0.5), row(DETAIL_KEY, 0.0, 0.0, 0.0)] {
+        assert (try (LimbIk {}).with_row(bad)) is .Err(_)
+    }
+    let stretched = (LimbIk {}).with_row(row(pelvis, 0.0, 0.0, 1.0))?
+    assert stretched == (LimbIk { stretches: true }) && (try stretched.with_row(row(pelvis, 4.0, 0.0, 0.0))) is .Err(_)
+}
+
+test "rig look and mesh rows out of range are refused" {
+    assert LookTarget.from_row(row(LOOK_TARGET_KEY, 1.0, 9029.0, 1.0))? == LookTarget.Object { uid: 0x12345 }
+    for bad in [row(LOOK_TARGET_KEY, 3.0, 0.0, 0.0), row(LOOK_TARGET_KEY, 1.0, 0.0, 0.0), row(LOOK_TARGET_KEY, 2.0, 1.0, 0.0), row(LOOK_TARGET_KEY, 1.5, 0.0, 0.0),
+        row(LOOK_TARGET_KEY, 1.0, 65536.0, 0.0)] {
+        assert (try LookTarget.from_row(bad)) is .Err(_)
+    }
+    assert (try LookTarget.Camera.with_point_row(row(LOOK_POINT_KEY, 1.0, 2.0, 3.0))) is .Err(_)
+    for bad in [row(MESH_KEY, 0.0, 0.0, 0.0), row(MESH_KEY, 0.0, 0.0, 196608.0), row(MESH_KEY, 16777216.0, 0.0, 65536.0)] { assert (try mesh_from_row(bad)) is .Err(_) }
+    assert mesh_from_row(mesh_to_row(0x8123456789ABCDEF))? == 0x8123456789ABCDEF
+}
+
+test "rig attach rows match the reference and round trip" {
+    for case in [(7u32, "hand_R", "262:7 0 0"), (305419896u32, "chest", "262406:22136 4660 0"), 
+        (65536u32, "9a3c12ef", "436535558:0 1 3937007"), (1u32, "ffffffff", "2131034374:1 0 16777215")] {
+        let .Some(target) = AttachTarget.from_name(case.1) else { fail std.NotFound {} }
+        let sent = attach_to_row(case.0, target)?
+        std.r#test.assert_eq(case.1, rows_text([sent]), case.2)
+        assert attach_from_row(sent)? == (case.0, target) && target.name() == case.1
+    }
+    for bad in [row(ATTACH_KEY, 0.0, 0.0, 0.0), row(ATTACH_KEY | 6 << 16, 1.0, 0.0, 0.0), row(ATTACH_KEY, 1.0, 0.0, 1.0), row(ATTACH_KEY | 1 << 24, 1.0, 0.0, 0.0),
+        row(ATTACH_KEY | 5 << 16, 1.0, 0.0, 0.0), row(ATTACH_KEY, 0.5, 0.0, 0.0), row(MESH_KEY, 1.0, 0.0, 0.0)] {
+        assert (try attach_from_row(bad)) is .Err(_)
+    }
+    assert AttachTarget.from_name("80000000") is .None && AttachTarget.from_name("hand_r") is .None
+}
+
+test "rig attach requests match the reference and round trip" {
+    let bone = AttachTarget.Bone { key: BoneKey.from_bits(0x9A3C12EF)? }
+    let cases: [(AttachRequest, u64); 3] = [
+        (AttachRequest.Detach { prop: 3 }, 3),
+        (AttachRequest.Attach { prop: 3, character: 5, target: AttachTarget.Point { point: AttachPoint.Head } }, 544835),
+        (AttachRequest.Attach { prop: 63, character: 0, target: bone }, 678331225473151),
+    ]
+    for case in cases {
+        assert case.0.pack()? == case.1
+        assert AttachRequest.unpack(case.1.to_f64())? == case.0
+    }
+    assert (try (AttachRequest.Detach { prop: 64 }).pack()) is .Err(_)
+    assert (try (AttachRequest.Attach { prop: 5, character: 5, target: bone }).pack()) is .Err(_)
+    for bad in [-1.0f64, 0.5, 4099.0, 131.0, 1311811.0, 21037123.0, 1125899906842624.0, std.f64.NAN] { assert (try AttachRequest.unpack(bad)) is .Err(_) }
+}
+
+test "rig tables keep their wire order" {
+    for at in 0..CONTROLS.len() { assert CONTROLS[at].control.index() == at && CONTROLS[CONTROLS[at].partner.index()].partner.index() == at }
+    for at in 0..DETAILS.len() { assert DETAILS[at].detail.index() == at && DETAILS[DETAILS[at].partner.index()].partner.index() == at }
+    for at in 0..DETAIL_GROUPS.len() { assert DETAIL_GROUPS[at].index() == at }
+    for at in 0..LIMBS.len() { assert LIMBS[at].index() == at && LIMBS[at].partner().partner() == LIMBS[at] }
+    for at in 0..ATTACH_POINTS.len() { assert ATTACH_POINTS[at].index().to_u64() == at }
+}

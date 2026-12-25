@@ -1,0 +1,405 @@
+namespace dolly_ui.scene_stage.stage
+
+/// StageAction enumerates user intents handled by StagePage.
+@derive(Eq)
+pub enum StageAction {
+    /// UpdateSetup replaces Stage map, hero, backdrop, lighting, or quiet-event settings.
+    UpdateSetup(StageSetup),
+    /// SetTimelineDuration sets timeline duration clamped to [1, 300] seconds.
+    SetTimelineDuration(f64),
+    /// SeekPlayhead moves the playhead clamped to [0, duration_s].
+    SeekPlayhead(f64),
+    /// TogglePlay toggles animation timeline playback.
+    TogglePlay,
+    /// ToggleLoop toggles animation timeline looping.
+    ToggleLoop(bool),
+    /// AddPoseKey records a pose key if under MAX_TIMELINE_POSES.
+    AddPoseKey,
+    /// AddMoveKey records a move key if under MAX_TIMELINE_MOVES.
+    AddMoveKey,
+    /// SetPoseMask changes the pose library application mask.
+    SetPoseMask(str),
+    /// SetPoseFilter updates the pose library search query.
+    SetPoseFilter(str),
+    /// SavePose validates and saves a new user pose into the library.
+    SavePose {
+        /// name is the new pose name.
+        name: str,
+        /// hero_tag is the optional hero tag.
+        hero_tag: str,
+    },
+    /// ApplyPose requests applying pose id with the active mask.
+    ApplyPose(u32),
+    /// DeletePose deletes a user pose (built-in poses are refused).
+    DeletePose(u32),
+    /// StartHeroTake begins recording a hero performance take.
+    StartHeroTake(str),
+    /// StopHeroTake finishes an active hero take.
+    StopHeroTake,
+    /// DiscardHeroTake discards an active or ready hero take.
+    DiscardHeroTake,
+    /// UpdateRagdollConfig replaces ragdoll physics parameters with clamping.
+    UpdateRagdollConfig(RagdollConfig),
+    /// StartRagdollSettle begins settling the active hero ragdoll.
+    StartRagdollSettle,
+    /// ResetRagdoll returns the ragdoll solver to Idle.
+    ResetRagdoll,
+    /// AddConstraint validates and appends a StageConstraint if under MAX_CONSTRAINTS.
+    AddConstraint(StageConstraint),
+    /// ToggleConstraintMute toggles muted state on constraint id.
+    ToggleConstraintMute(u32),
+    /// RemoveConstraint deletes constraint id.
+    RemoveConstraint(u32),
+    /// BakeConstraints requests baking active constraints into timeline keys.
+    BakeConstraints,
+    /// UpdateCollabRoom replaces projected collab room state.
+    UpdateCollabRoom(CollabRoomStatus),
+    /// SetCollabFilter updates the collab search filter.
+    SetCollabFilter(str),
+    /// SetCollabMode switches relay or lan mode.
+    SetCollabMode(str),
+    /// HostRoom requests hosting a Stage Collab room.
+    HostRoom,
+    /// JoinRoom requests joining a Stage Collab room by code.
+    JoinRoom(str),
+    /// LeaveRoom disconnects from the active collab room.
+    LeaveRoom,
+    /// TogglePeerRole asks host to flip a peer between Editor and Viewer.
+    TogglePeerRole(str),
+    /// KickPeer asks host to remove a peer from the room.
+    KickPeer(str),
+    /// FollowPeer sets the followed peer id.
+    FollowPeer(str),
+    /// SetMirrorTimeline toggles mirroring the followed peer's timeline.
+    SetMirrorTimeline(bool),
+    /// RunWorkshopAction triggers a host-only workshop action id.
+    RunWorkshopAction(str),
+}
+
+/// StageCommand describes host side effects emitted by StagePage.dispatch.
+@derive(Eq)
+pub enum StageCommand {
+    /// None means state changed without host side effects.
+    None,
+    /// ApplySetup pushes Stage map/backdrop/lighting/quiet-event settings.
+    ApplySetup,
+    /// TimelineSeek asks the host to scrub the timeline to seconds.
+    TimelineSeek(f64),
+    /// TimelinePlayToggle asks the host to play or pause the timeline.
+    TimelinePlayToggle(bool),
+    /// RecordPoseKey asks the host to capture a pose key at the playhead.
+    RecordPoseKey(f64),
+    /// RecordMoveKey asks the host to capture a move key at the playhead.
+    RecordMoveKey(f64),
+    /// ApplyPoseWithMask applies pose id using the named mask.
+    ApplyPoseWithMask {
+        /// pose_id is the pose identifier.
+        pose_id: u32,
+        /// mask is full, upper, face, or hands.
+        mask: str,
+    },
+    /// PersistPoseLibrary persists pose additions or deletions.
+    PersistPoseLibrary,
+    /// BeginHeroTake starts recording a take for hero_name.
+    BeginHeroTake(str),
+    /// EndHeroTake stops recording the active take.
+    EndHeroTake,
+    /// ClearHeroTake discards take data.
+    ClearHeroTake,
+    /// RunRagdollSettle launches XPBD settling with the active RagdollConfig.
+    RunRagdollSettle,
+    /// SyncConstraints pushes DLYCON01 constraint updates.
+    SyncConstraints,
+    /// BakeConstraintsToKeys bakes constraints into move/pose keys.
+    BakeConstraintsToKeys,
+    /// CollabHost hosts a room using mode ("relay" or "lan").
+    CollabHost(str),
+    /// CollabJoin joins a room code.
+    CollabJoin(str),
+    /// CollabLeave disconnects from the current room.
+    CollabLeave,
+    /// CollabSetPeerRole asks host to change peer_id role.
+    CollabSetPeerRole {
+        /// peer_id identifies the target peer.
+        peer_id: str,
+        /// role is the requested new role.
+        role: CollabRole,
+    },
+    /// CollabKick asks host to kick peer_id.
+    CollabKick(str),
+    /// CollabWorkshop triggers a host workshop action id.
+    CollabWorkshop(str),
+}
+
+/// StagePage holds the complete pure view-model state of Stage mode, timeline, poses, ragdoll, constraints, and collab.
+@derive(Eq)
+pub struct StagePage {
+    /// setup holds Stage map, hero, backdrop, lighting, and quiet-event flags.
+    pub setup: StageSetup = StageSetup {},
+    /// timeline holds animation transport state and key counts.
+    pub timeline: TimelineSummary = TimelineSummary {},
+    /// pose_mask is full, upper, face, or hands.
+    pub pose_mask: str = "full",
+    /// pose_filter holds the pose library search text.
+    pub pose_filter: str = "",
+    /// poses holds saved pose library entries.
+    pub poses: Vec<PoseEntry> = [],
+    /// next_pose_id assigns ids to user poses starting at 100.
+    next_pose_id: u32 = 100,
+    /// hero_take tracks live hero performance take recording.
+    pub hero_take: HeroTakeStatus = .Idle,
+    /// ragdoll_config holds XPBD settle parameters.
+    pub ragdoll_config: RagdollConfig = RagdollConfig {},
+    /// ragdoll_status tracks solver progress.
+    pub ragdoll_status: RagdollStatus = .Idle,
+    /// constraints holds active bone/object constraints.
+    pub constraints: Vec<StageConstraint> = [],
+    /// collab holds Stage Collab room status projection.
+    pub collab: CollabRoomStatus = CollabRoomStatus {},
+    /// last_error holds the latest validation or permission refusal message.
+    pub last_error: str = "",
+}
+
+/// new creates a default StagePage initialized for Hideout with default timeline and XPBD parameters.
+pub fn StagePage.new() -> StagePage { StagePage {} }
+
+/// identity returns the native bridge Stage identity ("stage:<map>").
+pub fn StagePage.identity(page: StagePage) -> str { stage_identity(page.setup.map_id) }
+
+/// visible_poses returns poses filtered by the active hero and pose_filter.
+pub fn StagePage.visible_poses(page: StagePage) -> Vec<PoseEntry> {
+    filter_poses(page.poses, page.setup.hero_name, page.pose_filter)
+}
+
+/// clamp_ragdoll_config clamps solver parameters to safe positive bounds.
+pub fn clamp_ragdoll_config(cfg: RagdollConfig) -> RagdollConfig {
+    // Clamp core integration, damping, and bounce parameters.
+    let gravity = std.num.clamp(cfg.gravity, 0.0, 5000.0)
+    let dt = std.num.clamp(cfg.dt, 1.0 / 240.0, 1.0 / 15.0)
+    let substeps = std.num.clamp(cfg.substeps, 1u32, 16u32)
+    let constraint_iters = std.num.clamp(cfg.constraint_iters, 1u32, 64u32)
+    let damping = std.num.clamp(cfg.damping, 0.0, 20.0)
+    let friction = std.num.clamp(cfg.friction, 0.0, 2.0)
+    let restitution = std.num.clamp(cfg.restitution, 0.0, 1.0)
+
+    // Clamp step budget and settle thresholds.
+    let max_steps = std.num.clamp(cfg.max_steps, 1u32, 3600u32)
+    let settle_energy = std.num.max(0.0, cfg.settle_energy)
+    let settle_speed = std.num.max(0.0, cfg.settle_speed)
+    let hold_steps = std.num.clamp(cfg.hold_steps, 1u32, 120u32)
+    RagdollConfig { gravity, dt, substeps, constraint_iters, damping, friction, restitution, max_steps, settle_energy, settle_speed, hold_steps }
+}
+
+/// find_peer returns the matching CollabPeer, if connected.
+priv fn find_peer(page: StagePage, peer_id: str) -> Option<CollabPeer> {
+    for peer in page.collab.peers {
+        if peer.id == peer_id { return .Some(peer.clone()) }
+    }
+    .None
+}
+
+/// dispatch applies a StageAction to page and returns the resulting StageCommand.
+pub fn StagePage.dispatch(mut page: StagePage, action: StageAction) -> StageCommand {
+    page.last_error = ""
+    match action {
+        .UpdateSetup(setup) => {
+            if !is_valid_stage_map(setup.map_id) {
+                page.last_error = "Invalid Stage map name."
+                return .None
+            }
+            page.setup = setup.clone()
+            .ApplySetup
+        },
+        .SetTimelineDuration(seconds) => {
+            let clamped = std.num.clamp(seconds, ANIM_DURATION_MIN, ANIM_DURATION_MAX)
+            page.timeline.duration_s = clamped
+            if page.timeline.playhead_s > clamped { page.timeline.playhead_s = clamped }
+            .None
+        },
+        .SeekPlayhead(seconds) => {
+            let target = std.num.clamp(seconds, 0.0, page.timeline.duration_s)
+            page.timeline.playhead_s = target
+            .TimelineSeek(target)
+        },
+        .TogglePlay => {
+            page.timeline.is_playing = !page.timeline.is_playing
+            .TimelinePlayToggle(page.timeline.is_playing)
+        },
+        .ToggleLoop(enabled) => { page.timeline.is_looping = enabled; .None },
+        .AddPoseKey => {
+            if page.timeline.pose_key_count >= MAX_TIMELINE_POSES {
+                page.last_error = "Pose key limit reached."
+                return .None
+            }
+            page.timeline.pose_key_count += 1
+            .RecordPoseKey(page.timeline.playhead_s)
+        },
+        .AddMoveKey => {
+            if page.timeline.move_key_count >= MAX_TIMELINE_MOVES {
+                page.last_error = "Move key limit reached."
+                return .None
+            }
+            page.timeline.move_key_count += 1
+            .RecordMoveKey(page.timeline.playhead_s)
+        },
+        .SetPoseMask(mask) => {
+            if !contains_str(POSE_MASK_MODES, mask) {
+                page.last_error = "Unknown pose mask."
+                return .None
+            }
+            page.pose_mask = mask.clone()
+            .None
+        },
+        .SetPoseFilter(query) => { page.pose_filter = query.clone(); .None },
+        .SavePose { name, hero_tag } => {
+            let valid_name = match validate_pose_name(name) {
+                .Ok(n) => n,
+                .Err(err) => { page.last_error = err.clone(); return .None },
+            }
+            let user_count: u64 = 0
+            for pose in page.poses {
+                if !pose.is_builtin { user_count += 1 }
+            }
+            if user_count >= MAX_USER_POSES {
+                page.last_error = "Pose library limit (128 user poses) reached."
+                return .None
+            }
+            let id = page.next_pose_id
+            page.next_pose_id += 1
+            page.poses.push(PoseEntry { id, name: valid_name, hero_tag: hero_tag.clone(), mask: page.pose_mask.clone() })
+            .PersistPoseLibrary
+        },
+        .ApplyPose(pose_id) => {
+            .ApplyPoseWithMask { pose_id, mask: page.pose_mask.clone() }
+        },
+        .DeletePose(pose_id) => {
+            let next: Vec<PoseEntry> = []
+            let removed = false
+            for pose in page.poses {
+                if pose.id == pose_id {
+                    if pose.is_builtin {
+                        page.last_error = "Built-in poses cannot be deleted."
+                        return .None
+                    }
+                    removed = true
+                } else {
+                    next.push(pose.clone())
+                }
+            }
+            if !removed { return .None }
+            page.poses = next
+            .PersistPoseLibrary
+        },
+        .StartHeroTake(hero_name) => {
+            if page.hero_take is .Recording { return .None }
+            let clean = std.text.trim(hero_name)
+            let name = if clean == "" { page.setup.hero_name.clone() } else { clean }
+            page.hero_take = .Recording { hero_name: name.clone(), frames: 0 }
+            .BeginHeroTake(name)
+        },
+        .StopHeroTake => {
+            if page.hero_take is .Recording { hero_name, frames } {
+                page.hero_take = .Ready("Captured $frames frames for $hero_name.")
+                return .EndHeroTake
+            }
+            .None
+        },
+        .DiscardHeroTake => {
+            if page.hero_take == .Idle { return .None }
+            page.hero_take = .Idle
+            .ClearHeroTake
+        },
+        .UpdateRagdollConfig(cfg) => { page.ragdoll_config = clamp_ragdoll_config(cfg); .None },
+        .StartRagdollSettle => {
+            if page.ragdoll_status is .Settling { return .None }
+            page.ragdoll_status = .Settling { step: 0, max_steps: page.ragdoll_config.max_steps }
+            .RunRagdollSettle
+        },
+        .ResetRagdoll => { page.ragdoll_status = .Idle; .None },
+        .AddConstraint(constraint) => {
+            if page.constraints.len() >= MAX_CONSTRAINTS {
+                page.last_error = "Constraint limit (64) reached."
+                return .None
+            }
+            if validate_constraint(constraint) is .Err(err) {
+                page.last_error = err.clone()
+                return .None
+            }
+            page.constraints.push(constraint.clone())
+            .SyncConstraints
+        },
+        .ToggleConstraintMute(id) => {
+            let found = false
+            for con in mut page.constraints {
+                if con.id == id {
+                    con.is_muted = !con.is_muted
+                    found = true
+                    break
+                }
+            }
+            if found { .SyncConstraints } else { .None }
+        },
+        .RemoveConstraint(id) => {
+            let next: Vec<StageConstraint> = [con.clone() for con in page.constraints if con.id != id]
+            if next.len() == page.constraints.len() { return .None }
+            page.constraints = next
+            .SyncConstraints
+        },
+        .BakeConstraints => {
+            if page.constraints.len() == 0 {
+                page.last_error = "No constraints to bake."
+                return .None
+            }
+            .BakeConstraintsToKeys
+        },
+        .UpdateCollabRoom(room) => { page.collab = room.clone(); .None },
+        .SetCollabFilter(query) => { page.collab.filter_query = query.clone(); .None },
+        .SetCollabMode(mode) => {
+            if mode == "relay" || mode == "lan" { page.collab.mode = mode.clone() }
+            .None
+        },
+        .HostRoom => .CollabHost(page.collab.mode.clone()),
+        .JoinRoom(code) => {
+            let trimmed = std.text.trim(code)
+            if trimmed == "" {
+                page.last_error = "Enter a room code to join."
+                return .None
+            }
+            .CollabJoin(trimmed)
+        },
+        .LeaveRoom => {
+            page.collab.is_connected = false
+            page.collab.is_host = false
+            page.collab.room_code = ""
+            page.collab.peers = []
+            .CollabLeave
+        },
+        .TogglePeerRole(peer_id) => {
+            if !page.collab.is_host {
+                page.last_error = "Only the host can change peer roles."
+                return .None
+            }
+            let .Some(peer) = find_peer(page, peer_id) else { return .None }
+            if peer.role == .Host { return .None }
+            .CollabSetPeerRole { peer_id: peer_id.clone(), role: role_toggle_target(peer.role) }
+        },
+        .KickPeer(peer_id) => {
+            if !page.collab.is_host {
+                page.last_error = "Only the host can kick peers."
+                return .None
+            }
+            let .Some(peer) = find_peer(page, peer_id) else { return .None }
+            if peer.role == .Host { return .None }
+            .CollabKick(peer_id.clone())
+        },
+        .FollowPeer(peer_id) => { page.collab.following_peer_id = peer_id.clone(); .None },
+        .SetMirrorTimeline(enabled) => { page.collab.mirror_followed_timeline = enabled; .None },
+        .RunWorkshopAction(action_id) => {
+            if !page.collab.is_host {
+                page.last_error = "Only the host can run workshop actions."
+                return .None
+            }
+            .CollabWorkshop(action_id.clone())
+        },
+    }
+}

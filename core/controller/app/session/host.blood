@@ -1,0 +1,261 @@
+namespace dolly_core.controller.app.session
+
+/// SessionProcessInfo describes a newly launched game process and its session directories.
+@derive(Eq)
+pub struct SessionProcessInfo {
+    /// pid is the operating system process identifier of the launched game.
+    pub pid: u64,
+    /// session_dir is the path to the session log directory.
+    pub session_dir: str,
+    /// overlay_dir is the temporary mod overlay directory, or empty when unused.
+    pub overlay_dir: str = "",
+    /// has_native is true when the session exposes a native camera bridge.
+    pub has_native: bool = false,
+    /// has_start_flight is true when the native bridge supports start_flight.
+    pub has_start_flight: bool = false,
+}
+
+/// LaunchConfig holds all caller parameters for launching a replay or stage session.
+@derive(Eq)
+pub struct LaunchConfig {
+    /// game_path is the path to the Deadlock install or executable.
+    pub game_path: str,
+    /// demo_path is the local .dem file path, or empty for a stage session.
+    pub demo_path: str = "",
+    /// protocol is the console transport ("netcon" or "vconsole").
+    pub protocol: str = "netcon",
+    /// native requests the Native camera driver instead of the legacy console driver.
+    pub native: bool = false,
+    /// launch_options holds optional extra command-line arguments.
+    pub launch_options: str = "",
+    /// graphics_profile names the requested graphics preset, or empty for default.
+    pub graphics_profile: str = "",
+    /// allow_mod_overrides permits non-standard mod overrides during launch.
+    pub allow_mod_overrides: bool = false,
+    /// nvidia_dlss requests DLSS support in the launched session.
+    pub nvidia_dlss: bool = false,
+    /// stage_map selects a live stage map instead of a replay when set.
+    pub stage_map: Option<str> = .None,
+    /// skip_game_mods skips loading game mods during launch.
+    pub skip_game_mods: bool = false,
+    /// classic_map_no_snow disables seasonal snow on classic maps.
+    pub classic_map_no_snow: bool = false,
+    /// port is the console TCP port to reserve for the launched session.
+    pub port: u32 = DEFAULT_CONSOLE_PORT,
+}
+
+/// LaunchAttempt records the latest launch request and its outcome for diagnostics.
+@derive(Eq)
+pub struct LaunchAttempt {
+    /// game_path is the requested game location.
+    pub game_path: str = "",
+    /// demo_path is the requested replay path, or empty.
+    pub demo_path: str = "",
+    /// protocol is the requested console transport.
+    pub protocol: str = "netcon",
+    /// status is "requested", "started", or "failed".
+    pub status: str = "",
+    /// launch_options holds extra launch flags, if any.
+    pub launch_options: str = "",
+    /// graphics_profile holds the selected graphics profile, if any.
+    pub graphics_profile: str = "",
+    /// camera_backend is "native" when native was requested, else empty.
+    pub camera_backend: str = "",
+    /// allow_mod_overrides echoes the mod override flag.
+    pub allow_mod_overrides: bool = false,
+    /// skip_game_mods echoes the skip_game_mods flag.
+    pub skip_game_mods: bool = false,
+    /// classic_map_no_snow echoes the seasonal snow flag.
+    pub classic_map_no_snow: bool = false,
+    /// nvidia_dlss echoes the DLSS flag.
+    pub nvidia_dlss: bool = false,
+    /// stage_map echoes the stage map name when set.
+    pub stage_map: Option<str> = .None,
+    /// pid is populated once the process starts.
+    pub pid: Option<u64> = .None,
+    /// session_dir is populated once the process starts.
+    pub session_dir: str = "",
+    /// error holds the failure text when status is "failed".
+    pub error: str = "",
+    /// error_type holds the error class name when status is "failed".
+    pub error_type: str = "",
+}
+
+/// DemoInfo summarizes demo_info output from the game console.
+@derive(Eq)
+pub struct DemoInfo {
+    /// playing is true while a replay is active, false in the hideout, or none when unknown.
+    pub playing: Option<bool> = .None,
+    /// name is the active replay name if reported.
+    pub name: str = "",
+    /// tick is the current demo tick if reported.
+    pub tick: Option<i64> = .None,
+    /// total_ticks is the total tick count of the replay if reported.
+    pub total_ticks: Option<i64> = .None,
+    /// tick_rate is the replay tick rate in ticks per second if reported.
+    pub tick_rate: Option<f64> = .None,
+    /// playback_time is the replay playback time in seconds if reported.
+    pub playback_time: Option<f64> = .None,
+}
+
+/// NativeBridgeStatus summarizes telemetry reported by the native camera plugin.
+@derive(Eq)
+pub struct NativeBridgeStatus {
+    /// state is one of "starting", "probe", "armed", "playing", "completed", "stopped", "fault", "unsupported".
+    pub state: str = "probe",
+    /// message explains the current plugin state.
+    pub message: str = "",
+    /// demo_name is the replay currently loaded in the engine.
+    pub demo_name: str = "",
+    /// frame_count counts rendered frames observed by the plugin.
+    pub frame_count: i64 = 0,
+    /// tick is the current replay tick reported by the plugin.
+    pub tick: i64 = 0,
+    /// paused is true when the replay is paused.
+    pub paused: bool = false,
+    /// phase is the active shot time in seconds.
+    pub phase: f64 = 0.0,
+    /// effect_count is the number of active shot effects.
+    pub effect_count: u64 = 0,
+    /// applied_pose is the 7-tuple pose applied by the plugin, if present.
+    pub applied_pose: Option<Vec<f64>> = .None,
+    /// original_pose is the 7-tuple underlying game camera pose, if present.
+    pub original_pose: Option<Vec<f64>> = .None,
+    /// applied_fov is the rendered horizontal FOV when the plugin owns the view.
+    pub applied_fov: Option<f64> = .None,
+    /// original_fov is the rendered horizontal FOV of the underlying game view.
+    pub original_fov: Option<f64> = .None,
+}
+
+/// PreloadSample captures one poll of Deadlock's hideout shader/map preload manager.
+@derive(Eq)
+pub struct PreloadSample {
+    /// coherent is true when the preload manager pointers and flags passed validation.
+    pub coherent: bool = false,
+    /// started is true once the preload job has begun.
+    pub started: bool = false,
+    /// ready is true once preload completion is confirmed.
+    pub ready: bool = false,
+    /// completed is the finished item count in the current batch.
+    pub completed: Option<i64> = .None,
+    /// total is the total item count in the current batch.
+    pub total: Option<i64> = .None,
+    /// intro_phase tracks the hideout intro state machine (1, 2, or 3 while active).
+    pub intro_phase: Option<i64> = .None,
+    /// scheduled is true when a preload batch is scheduled.
+    pub scheduled: bool = false,
+    /// job_active is true while a preload worker job handle is live.
+    pub job_active: bool = false,
+    /// resource_complete is true when resource loading finished.
+    pub resource_complete: bool = false,
+}
+
+/// NativeSnapshot carries a rendered camera snapshot awaiting validation and recording.
+@derive(Eq)
+pub struct NativeSnapshot {
+    /// pose is the 7-element pose array [x, y, z, pitch, yaw, roll, aspect_ratio].
+    pub pose: Option<Vec<f64>> = .None,
+    /// tick is the replay tick at which the snapshot was captured.
+    pub tick: Option<i64> = .None,
+    /// is_paused records whether the replay was paused at capture time.
+    pub is_paused: Option<bool> = .None,
+    /// horizontal_fov is the optional rendered horizontal field of view in degrees.
+    pub horizontal_fov: Option<f64> = .None,
+}
+
+/// EditorInfo describes the in-game editor overlay state reported by the native bridge.
+@derive(Eq)
+pub struct EditorInfo {
+    /// enabled is true when the in-game editor overlay is active.
+    pub enabled: bool = false,
+    /// owner is the current input owner ("panel", "flight", "console", "game_ui", or "disabled").
+    pub owner: str = "disabled",
+    /// console_open is true when the in-game console is currently open.
+    pub console_open: bool = false,
+}
+
+/// SessionHost abstracts process, console, native bridge, clock, and teardown effects so core stays pure.
+pub trait SessionHost {
+    /// ctrl_clock_now returns monotonic seconds.
+    fn ctrl_clock_now(mut host: Self) -> f64
+    /// ctrl_wait_seconds waits up to seconds or returns early on cancellation.
+    fn ctrl_wait_seconds(mut host: Self, seconds: f64)
+    /// ctrl_is_cancelled returns whether the active startup or playback operation was cancelled.
+    fn ctrl_is_cancelled(mut host: Self) -> bool
+    /// ctrl_log emits a status or diagnostic log line.
+    fn ctrl_log(mut host: Self, message: str)
+    /// ctrl_validate_stage_map validates and normalizes a stage map name.
+    fn ctrl_validate_stage_map(mut host: Self, name: str) -> str fails { ControllerError }
+    /// ctrl_validate_demo_file validates that path is an existing decompressed .dem file and returns its canonical path.
+    fn ctrl_validate_demo_file(mut host: Self, path: str) -> str fails { ControllerError }
+    /// ctrl_launch_process starts a new game process with the requested configuration.
+    fn ctrl_launch_process(mut host: Self, cfg: LaunchConfig) -> SessionProcessInfo fails { ControllerError }
+    /// ctrl_poll_exit_code returns the launched process exit code once exited, or none while running.
+    fn ctrl_poll_exit_code(mut host: Self) -> Option<i64>
+    /// ctrl_owns_console_port reports whether the launched game owns the configured console port.
+    fn ctrl_owns_console_port(mut host: Self) -> bool
+    /// ctrl_connect_console establishes the console connection on port using protocol.
+    fn ctrl_connect_console(mut host: Self, protocol: str, port: u32) fails { ControllerError }
+    /// ctrl_close_console closes the active console connection if any.
+    fn ctrl_close_console(mut host: Self)
+    /// ctrl_console_connected reports whether the console transport is currently connected.
+    fn ctrl_console_connected(mut host: Self) -> bool
+    /// ctrl_console_send sends a fire-and-forget console command such as playdemo.
+    fn ctrl_console_send(mut host: Self, command: str) fails { ControllerError }
+    /// ctrl_console_request sends a console command and returns its output.
+    fn ctrl_console_request(mut host: Self, command: str, timeout: f64, allow_error: bool) -> str fails { ControllerError }
+    /// ctrl_console_supports checks whether a command is registered, returning none if unknown.
+    fn ctrl_console_supports(mut host: Self, name: str) -> Option<bool>
+    /// ctrl_restore_gameinfo restores the game's original configuration file after unlocker setup or close.
+    fn ctrl_restore_gameinfo(mut host: Self)
+    /// ctrl_close_session cleans up session files and handles for a dead session.
+    fn ctrl_close_session(mut host: Self)
+    /// ctrl_native_status queries the native camera plugin, or returns none when using legacy console mode.
+    fn ctrl_native_status(mut host: Self) -> Option<NativeBridgeStatus>
+    /// ctrl_native_editor_status queries the in-game editor state when supported.
+    fn ctrl_native_editor_status(mut host: Self) -> Option<EditorInfo>
+    /// ctrl_native_configure_editor updates the in-game editor enabled flag and input owner.
+    fn ctrl_native_configure_editor(mut host: Self, enabled: Option<bool>, owner: str) fails { ControllerError }
+    /// ctrl_native_prepare arms the native camera bridge for shot playback.
+    fn ctrl_native_prepare(mut host: Self, start: f64, speed: f64, frozen: bool, session_name: str) fails { ControllerError }
+    /// ctrl_native_play starts native camera playback.
+    fn ctrl_native_play(mut host: Self) fails { ControllerError }
+    /// ctrl_native_hold pauses native playback while holding the current camera pose.
+    fn ctrl_native_hold(mut host: Self) fails { ControllerError }
+    /// ctrl_native_release returns camera ownership from the native bridge back to the game.
+    fn ctrl_native_release(mut host: Self) fails { ControllerError }
+    /// ctrl_native_start_flight enters paused native flight with the given editor owner.
+    fn ctrl_native_start_flight(mut host: Self, session_name: str, owner: str) -> NativeBridgeStatus fails { ControllerError }
+    /// ctrl_native_close_media closes any open native media handles during disconnect.
+    fn ctrl_native_close_media(mut host: Self)
+    /// ctrl_read_demo_info queries demo_info and parses it, requiring a tick when require_tick is true.
+    fn ctrl_read_demo_info(mut host: Self, require_tick: bool) -> DemoInfo fails { ControllerError }
+    /// ctrl_read_aspect_cvar reads the numeric value of r_aspectratio.
+    fn ctrl_read_aspect_cvar(mut host: Self) -> f64 fails { ControllerError }
+    /// ctrl_client_aspect_ratio returns the live game window client aspect ratio if available.
+    fn ctrl_client_aspect_ratio(mut host: Self, pid: u64) -> Option<f64>
+    /// ctrl_read_spec_pos parses the game's spec_pos reply using roll and aspect.
+    fn ctrl_read_spec_pos(mut host: Self, roll: f64, aspect: f64) -> dolly_core.controller.CameraPose fails { ControllerError }
+    /// ctrl_sample_preload polls the hideout preload manager once.
+    fn ctrl_sample_preload(mut host: Self) -> PreloadSample
+    /// ctrl_advance_intro sends the owned-window Escape cue when the hideout intro pauses on phase 2.
+    fn ctrl_advance_intro(mut host: Self) -> bool
+    /// ctrl_same_replay checks whether name refers to the currently selected replay.
+    fn ctrl_same_replay(mut host: Self, name: str) -> bool
+    /// ctrl_fatal_error_text returns the fatal log line for the current session, if any.
+    fn ctrl_fatal_error_text(mut host: Self) -> Option<str>
+    /// ctrl_steam_startup_failed reports whether session logs recorded a Steam startup failure.
+    fn ctrl_steam_startup_failed(mut host: Self) -> bool
+    /// ctrl_close_helpers tears down replay workspace, fast replay, and follow monitors.
+    fn ctrl_close_helpers(mut host: Self)
+    /// ctrl_restore_look_and_layers restores look journals, debug view, matte, layers, and AOV passes.
+    fn ctrl_restore_look_and_layers(mut host: Self) -> Option<str>
+    /// ctrl_restore_export_state clears pending export timing and render scale overrides.
+    fn ctrl_restore_export_state(mut host: Self) -> Option<str>
+    /// ctrl_is_recorder_active reports whether a video recorder is currently running.
+    fn ctrl_is_recorder_active(mut host: Self) -> bool
+    /// ctrl_read_replay_tick_rate returns the known replay tick rate if available.
+    fn ctrl_read_replay_tick_rate(mut host: Self) -> Option<f64>
+    /// ctrl_read_replay_build returns the installed game build parsed from console history, if available.
+    fn ctrl_read_replay_build(mut host: Self) -> Option<i64>
+}

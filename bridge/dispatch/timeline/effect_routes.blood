@@ -1,0 +1,64 @@
+namespace dolly_bridge
+
+/// EFFECT_ANCHORS lists the parts of an object that can carry an effect, at the number that the game sends for them.
+pub const EFFECT_ANCHORS: [str; 9] = ["origin", "pelvis", "chest", "head", "hand_r", "hand_l", "muzzle", "muzzle_l", "muzzle_r"]
+/// NO_EFFECT is what Dolly says when an action needs an effect from the list.
+priv const NO_EFFECT: str = "Choose an effect in Browse FX first"
+/// NO_EFFECT_TARGET is what Dolly says when an object is gone.
+priv const NO_EFFECT_TARGET: str = "The effect's target is not in the scene"
+/// EFFECT_LIMIT is a number that no effect reaches.
+priv const EFFECT_LIMIT: f64 = 200000.0
+
+/// GameEffect is an effect from the game's files.
+@derive(Eq)
+pub struct GameEffect {
+    /// path is the path of the effect.
+    pub path: str,
+    /// name is what people call it.
+    pub name: str,
+    /// is_muzzle_flash is true for the flash of a gun.
+    pub is_muzzle_flash: bool = false,
+}
+
+/// toggle_effect_favorite makes an effect a favorite or an ordinary effect again.
+priv fn toggle_effect_favorite<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // The list in the game shows the change at once.
+    if !is_whole_in(event.value, 0.0, EFFECT_LIMIT - 1.0) { fail refused(NO_EFFECT) }
+    if !all_rest(event.pose) { fail refused("The favorite request is invalid") }
+    let effect = host.game_effect(event.value.to_u32())?
+    let is_favorite = host.toggle_effect(effect)?
+    tell(mut host, if is_favorite { "${effect.name} is now a favorite." } else { "${effect.name} is no longer a favorite." })
+}
+
+/// add_effect puts an effect on the timeline.
+/// The pose holds the object or zero, the part of the object, the start, the length and a place.
+priv fn add_effect<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // An effect on an object stays closer than one in the world.
+    let values = scene_values(event, 7)?
+    let (uid_sent, anchor_sent, start, length) = (values[0], values[1], values[2], values[3])
+    let limit = if uid_sent != 0.0 { 1000.0 } else { 1000000.0 }
+    let are_choices = is_whole_in(event.value, 0.0, 4294967295.0) && is_whole_in(uid_sent, 0.0, 4294967295.0) && is_whole_in(anchor_sent, 0.0, 8.0)
+    let are_times = start >= 0.0 && start <= LONGEST_TIMELINE && length >= 0.1 && length <= LONGEST_TIMELINE
+    if !are_choices || !are_times || !values[4..7].all({ value => value.abs() <= limit }) { fail refused("The effect request is invalid") }
+    if event.value == 4294967295.0 { fail refused(NO_EFFECT) }
+
+    // Find the effect before the object. Only a character has parts.
+    let effect = host.game_effect(event.value.to_u32())?
+    let items = host.stage_items()
+    let uid = uid_sent.to_u32()
+    let index = index_of_uid(items, uid)
+    if uid != 0 && index.is_none() { fail refused(NO_EFFECT_TARGET) }
+    let is_character = uid != 0 && index is .Some(found) && items[found].kind == .Character
+    let anchor = if is_character { EFFECT_ANCHORS[anchor_sent.to_u64()].clone() } else { "origin" }
+
+    // The flash of a gun jumps to the gun.
+    let position = triple_at(values, 4)
+    if is_character && effect.is_muzzle_flash && !anchor.starts_with("muzzle") {
+        anchor = "muzzle"
+        position = [0.0, 0.0, 0.0]
+    }
+    let edit: TimelineEdit = .AddEffect { path: effect.path.clone(), name: effect.name.clone(), uid, anchor, start, length, position }
+    let _ = host.edit_timeline(edit)?
+    let place = if uid != 0 && index is .Some(at) { " on ${items[at].label_or("the object")}" } else { "" }
+    finish_scene(mut host, state, .Some("Added ${effect.name}$place at ${two_places(start)} s."), .None)
+}

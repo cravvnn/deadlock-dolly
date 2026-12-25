@@ -1,0 +1,129 @@
+namespace dolly_bridge
+
+/// SESSION_NAME is the name of a session's temporary folder.
+priv const SESSION_NAME: str = "citadel_dolly_a1"
+
+/// with_paths returns a configuration with these lines as its search paths.
+priv fn with_paths(before: str, lines: [str]) -> str {
+    let body: Vec<str> = ["\t\t\t${line}\n" for line in lines]
+    "${before}\tFileSystem\n\t{\n\t\tSearchPaths\n\t\t{\n${std.text.join(body, "")}\t\t}\n\t}\n}\n"
+}
+
+/// base_gameinfo returns a small configuration with one mod folder.
+priv fn base_gameinfo() -> str { with_paths(START, ["Game\tcitadel/addons", "Mod\tcitadel", "Write\tcitadel", "Game\tcitadel"]) }
+
+/// START is the start of a configuration.
+priv const START: str = "\"GameInfo\"\n{\n"
+/// MARKED is the start of a session's configuration.
+priv const MARKED: str = "// EXCLUSIVE_MOD_GAMEINFO: DOLLY\n\"GameInfo\"\n{\n"
+/// NOTE is the comment above the search paths that Dolly adds.
+priv const NOTE: str = "// Dolly temporary development mount; original bytes are backed up in this session's logs."
+/// ADDON_SETTINGS is a block of addon settings.
+priv const ADDON_SETTINGS: str = "\tAddonConfig\n\t{\n\t\tUse 1\n\t}\n"
+
+test "a session adds its own folder first and keeps the rest" {
+    let own = "Game\t\"citadel_dolly_a1/cvar_unlocker\""
+    let plain = with_paths(MARKED, [NOTE, own.clone(), "Game\tcitadel/addons", "Mod\tcitadel", "Write\tcitadel", "Game\tcitadel"])
+    assert make_gameinfo(base_gameinfo(), SESSION_NAME, false)? == plain
+
+    // With its own settings it also replaces the folders in which the game saves them.
+    let gone = "// Dolly session-only settings mount replaces this entry."
+    let isolated = with_paths(MARKED, [
+        NOTE, "Mod\t\"citadel_dolly_a1/cvar_unlocker\"", "Mod\t\"citadel\"", "Write\t\"citadel_dolly_a1/session-files\"", own.clone(),
+        "Game\tcitadel/addons", gone.clone(), gone.clone(), "Game\tcitadel",
+    ])
+    assert make_gameinfo(base_gameinfo(), SESSION_NAME, true)? == isolated
+
+    // A file without the folders for mods and saved files gets both.
+    let bare = make_gameinfo(with_paths(START, ["Game citadel"]), SESSION_NAME, false)?
+    assert bare == with_paths(MARKED, [NOTE, "Mod\t\"citadel\"", "Write\t\"citadel\"", own, "Game citadel"])
+}
+
+test "an older unlocker makes room and the file keeps its line endings" {
+    let unlocker = base_gameinfo().replace("citadel/addons", "\"Citadel\\cvar_unlocker/\"").replace("\n", "\r\n")
+    let replaced = "// Existing unlocker mount temporarily replaced by Dolly."
+    let lines = [NOTE, "Game\t\"citadel_dolly_a1/cvar_unlocker\"", replaced, "Mod\tcitadel", "Write\tcitadel", "Game\tcitadel"]
+    assert make_gameinfo("\u{feff}${unlocker}", SESSION_NAME, false)? == "\u{feff}${with_paths(MARKED, lines).replace("\n", "\r\n")}"
+
+    // A marker that is already there stays the only one.
+    let again = make_gameinfo(make_gameinfo(base_gameinfo(), SESSION_NAME, false)?, "citadel_dolly_b2", false)?
+    assert again.starts_with(MARKED) && !again[SESSION_MARKER.len()..again.len()].contains(SESSION_MARKER)
+}
+
+test "a configuration that Dolly does not understand is refused" {
+    let files = [
+        ("GameInfo {", "gameinfo.gi has an unclosed block."),
+        ("GameInfo { } }", "gameinfo.gi has an unmatched closing brace."),
+        ("GameInfo { }", "Expected one FileSystem block in the current gameinfo.gi."),
+        ("GameInfo { FileSystem { } }", "Expected one FileSystem/SearchPaths block in gameinfo.gi."),
+        ("", "Expected one GameInfo block in the current gameinfo.gi."),
+        ("GameInfo x", "Expected one GameInfo block in the current gameinfo.gi."),
+    ]
+    for (text, message) in files { assert refusal(try make_gameinfo(text, SESSION_NAME, false)) == message }
+
+    // The same holds for changes to a good file.
+    let two = "${base_gameinfo()}${base_gameinfo()}"
+    assert refusal(try make_gameinfo(two, SESSION_NAME, false)) == "Expected one GameInfo block in the current gameinfo.gi."
+    let nested = base_gameinfo().replace("Mod\tcitadel", "Mod { a b }")
+    assert refusal(try make_gameinfo(nested, SESSION_NAME, false)) == "Nested SearchPaths entries are not supported; original file was not changed."
+    let other = base_gameinfo().replace("Game\t", "Other\t")
+    assert refusal(try make_gameinfo(other, SESSION_NAME, false)) == "Current gameinfo.gi has no Game search path."
+}
+
+test "only a name that Dolly gives is a temporary folder" {
+    assert is_overlay_name("citadel_dolly_2026_a")
+    for name in ["", "citadel_dolly_", "citadel_dolly_A", "x_citadel_dolly_a", "citadel_dolly_a/b", "citadel_dolly_a\n"] {
+        assert !is_overlay_name(name)
+        assert refusal(try make_gameinfo(base_gameinfo(), name, false)) == "Invalid temporary plugin directory name."
+    }
+}
+
+test "the folders of mod managers are found once" {
+    let text = with_paths(START, [
+        "Game\tcitadel/addons", "Mod\tcitadel", "Write\tcore", "game \"/citadel/addons/\"", "Game citadel/é", "AddonRoot citadel_addons",
+        "Mod other", "Game \"citadel//x\"", "Game citadel", "Game core", "Game_Language x",
+    ])
+    let found: Vec<SearchMount> = [
+        SearchMount { kind: .Game, path: "citadel/addons" }, SearchMount { kind: .Mod, path: "citadel" }, SearchMount { kind: .Write, path: "core" },
+        SearchMount { kind: .Game, path: "citadel/é" }, SearchMount { kind: .AddonRoot, path: "citadel_addons" },
+    ]
+    assert mod_search_paths(text)? == found
+}
+
+test "mods move into the editing configuration" {
+    let lines = ["Game\tcitadel/addons", "Mod\tcitadel", "Write\tcitadel", "AddonRoot\tcitadel_addons", "Game\tcitadel"]
+    let installed = with_paths("${START}${ADDON_SETTINGS}", lines)
+    assert addon_config_block(installed)? == .Some("AddonConfig\n\t{\n\t\tUse 1\n\t}")
+    assert addon_config_block(base_gameinfo())? == .None
+    let editing = with_paths(START, ["Game\tcitadel"]).replace("\n", "\r\n")
+
+    // The settings come before the file system and use its line endings.
+    let start = "${START}${ADDON_SETTINGS}"
+    let mounts = [
+        "Game\t\"citadel/addons\"", "Mod\t\"citadel\"", "Write\t\"citadel\"", "AddonRoot\t\"citadel_addons\"", "Mod\t\"core\"",
+        "Write\t\"core\"", "Game\tcitadel",
+    ]
+    let merged = merge_addon_mounts(installed, editing, .None)?
+    assert merged == with_paths(start, mounts).replace("\tFileSystem", "FileSystem").replace("\n", "\r\n")
+    assert merge_addon_mounts(installed, merged, .None)? == merged
+
+    // The user can leave out mods.
+    assert merge_addon_mounts(installed, editing, .Some([]))? == editing
+    let one = merge_addon_mounts(installed, editing.replace("\r", ""), .Some([SearchMount { kind: .AddonRoot, path: "x\"y" }]))?
+    assert one == with_paths(start, ["AddonRoot\t\"x\\\"y\"", "Game\tcitadel"]).replace("\tFileSystem", "FileSystem")
+}
+
+test "the hashes of a release and the published ones are both accepted" {
+    let relative = GAME_MODULES[0]
+    let extra = "e".repeat(64)
+    let published: Map<str, Vec<str>> = Map.new()
+    published.insert(relative.clone(), [extra.clone()])
+    assert game_pins(.None, published)? == published
+
+    // The hashes of the release stay in front.
+    let own = known_manifest("")?.pins()
+    let first = own.lookup(relative) ?? []
+    let both = game_pins(.Some(known_manifest("")?), published)?.lookup(relative) ?? []
+    assert !first.is_empty() && both.len() == first.len() + 1
+    assert both[0] == first[0] && both[first.len()] == extra
+}

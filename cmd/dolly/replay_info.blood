@@ -1,0 +1,146 @@
+namespace dolly
+
+/// ReplaySummary holds the parsed header and optional packet index summary of a Source 2 demo file.
+@derive(Eq)
+pub struct ReplaySummary {
+    /// path is the file path inspected.
+    pub path: str,
+    /// size_bytes is the file length on disk.
+    pub size_bytes: u64,
+    /// file_info_offset is the FILE_INFO record offset from the demo header.
+    pub file_info_offset: u32,
+    /// spawn_groups_offset is the SPAWN_GROUPS record offset from the demo header.
+    pub spawn_groups_offset: u32,
+    /// header holds parsed FILE_HEADER fields when present.
+    pub header: Option<dolly_replay.workspace.packets.ReplayHeader>,
+    /// packet_index holds the complete packet index when built.
+    pub packet_index: Option<dolly_replay.workspace.packets.PacketIndex>,
+    /// index_note explains why packet_index is absent when not built.
+    pub index_note: str = "",
+}
+
+/// never_cancelled reports false when scanning a full replay from the CLI.
+priv fn never_cancelled() -> bool { false }
+
+/// inspect_replay reads a Source 2 .dem file via dolly_replay and summarizes its header and packet index.
+pub fn inspect_replay(path: str, build_index: bool) -> ReplaySummary needs { std.sys.Fs } fails { ShotError } {
+    // Check that the path is a regular file.
+    let stat = try { std.sys.Fs.stat(path)? } catch {
+        std.sys.IoError { .. } => fail shot_err("Could not stat replay file: $path"),
+    }
+    if stat.kind != .File { fail shot_err("Replay path is not a file: $path") }
+    let size = stat.len
+
+    // Read the start of the file and parse the Source 2 demo header.
+    let head = try { read_file_head(path, dolly_replay.workspace.packets.HEADER_BYTES)? } catch {
+        std.sys.IoError { .. } => fail shot_err("Could not read replay file: $path"),
+    }
+    let .Some(demo_header) = dolly_replay.demofile.DemoHeader.parse(head) else {
+        fail shot_err("Not a valid Source 2 replay file (bad PBDEMS2 header): $path")
+    }
+    let header = dolly_replay.workspace.packets.replay_header(head, size)
+
+    // Optionally scan the complete file to build a packet index summary.
+    let packet_index: Option<dolly_replay.workspace.packets.PacketIndex> = .None
+    let index_note = if !build_index { "skipped (--no-index)" } else if size > dolly_replay.workspace.packets.MAX_REPLAY_BYTES {
+        "skipped (file exceeds index size limit)"
+    } else {
+        let bytes = try { std.sys.Fs.read(path)? } catch {
+            std.sys.IoError { .. } => fail shot_err("Could not read replay file: $path"),
+        }
+        let scanned = try dolly_replay.workspace.packets.PacketIndex.read(bytes, never_cancelled)
+        match scanned {
+            .Ok(index) => {
+                packet_index = .Some(index)
+                ""
+            },
+            .Err(dolly_replay.workspace.packets.PacketError.Cancelled) => "cancelled",
+            .Err(dolly_replay.workspace.packets.PacketError.Unsupported { reason }) => reason.clone(),
+        }
+    }
+
+    ReplaySummary {
+        path: path.clone(), size_bytes: size, file_info_offset: demo_header.file_info,
+        spawn_groups_offset: demo_header.spawn_groups, header, packet_index, index_note,
+    }
+}
+
+/// format_replay_summary renders a human readable summary of a ReplaySummary.
+pub fn format_replay_summary(summary: ReplaySummary) -> str {
+    // Write basic file and header offset lines.
+    let lines: Vec<str> = [
+        "replay: ${summary.path}",
+        "size_bytes: ${summary.size_bytes}",
+        "file_info_offset: ${summary.file_info_offset}",
+        "spawn_groups_offset: ${summary.spawn_groups_offset}",
+    ]
+
+    // Append parsed FILE_HEADER metadata when available.
+    if summary.header is .Some(header) {
+        for entry in header.values {
+            let value_text = match entry.1 {
+                .Number { number } => "$number",
+                .Text { text } => text.clone(),
+            }
+            lines.push("${entry.0}: $value_text")
+        }
+        let recorder = header.recorded_by_player() ?? "SourceTV Demo"
+        lines.push("recorded_by: $recorder")
+    }
+
+    // Append packet index summary or the reason it was unavailable.
+    if summary.packet_index is .Some(index) {
+        lines.push("total_ticks: ${index.total_ticks}")
+        lines.push("packet_ticks: ${index.ticks.len()}")
+        if !index.ticks.is_empty() {
+            lines.push("first_tick: ${index.ticks[0]}")
+            lines.push("last_tick: ${index.ticks[index.ticks.len() - 1]}")
+        }
+        if index.playback_seconds is .Some(seconds) { lines.push("playback_seconds: ${fixed_three(seconds)}") }
+        if index.tick_rate() is .Some(rate) { lines.push("tick_rate: ${fixed_three(rate)}") }
+    } else if !summary.index_note.is_empty() {
+        lines.push("packet_index: ${summary.index_note}")
+    }
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// format_replay_json renders a JSON summary of a ReplaySummary.
+pub fn format_replay_json(summary: ReplaySummary) -> str {
+    // Encode file and offset fields.
+    let out = std.json.object()
+    out.push("ok", .Bool { value: true })
+    out.push("path", .Str { value: summary.path.clone() })
+    out.push("size_bytes", std.json.Value.from_u64(summary.size_bytes))
+    out.push("file_info_offset", std.json.Value.from_u64(summary.file_info_offset.to_u64()))
+    out.push("spawn_groups_offset", std.json.Value.from_u64(summary.spawn_groups_offset.to_u64()))
+
+    // Encode header metadata as a nested object.
+    let header_obj = std.json.object()
+    if summary.header is .Some(header) {
+        for entry in header.values {
+            let value = match entry.1 {
+                .Number { number } => std.json.Value.from_u64(number.to_u64()),
+                .Text { text } => std.json.Value.Str { value: text.clone() },
+            }
+            header_obj.push(entry.0, value)
+        }
+        if header.recorded_by_player() is .Some(player) { out.push("recorded_by", .Str { value: player }) }
+    }
+    out.push("header", header_obj.finish())
+
+    // Encode packet index details when present.
+    if summary.packet_index is .Some(index) {
+        let index_obj = std.json.object()
+        index_obj.push("total_ticks", std.json.Value.from_u64(index.total_ticks.to_u64()))
+        index_obj.push("packet_ticks", std.json.Value.from_u64(index.ticks.len()))
+        if !index.ticks.is_empty() {
+            index_obj.push("first_tick", std.json.Value.from_u64(index.ticks[0].to_u64()))
+            index_obj.push("last_tick", std.json.Value.from_u64(index.ticks[index.ticks.len() - 1].to_u64()))
+        }
+        if index.playback_seconds is .Some(seconds) { index_obj.push("playback_seconds", std.json.Value.from_f64(seconds)) }
+        if index.tick_rate() is .Some(rate) { index_obj.push("tick_rate", std.json.Value.from_f64(rate)) }
+        out.push("packet_index", index_obj.finish())
+    } else if !summary.index_note.is_empty() {
+        out.push("packet_index_note", .Str { value: summary.index_note.clone() })
+    }
+    "${std.json.encode(out.finish())}\n" }

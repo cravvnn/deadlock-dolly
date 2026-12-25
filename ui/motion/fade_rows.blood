@@ -1,0 +1,70 @@
+namespace dolly_ui
+
+// Portions adapted from RenderLock 0.3.0b16 (agr/gui_fade.py), Copyright (c) 2026 Cravvnn, MIT License
+
+/// FADE_HEIGHT is the height of a fade band in design pixels.
+priv const FADE_HEIGHT: f64 = 40.0
+
+/// FadeEdge is the edge of the page that a band covers.
+@derive(Copy, Eq)
+pub enum FadeEdge {
+    /// Top is the upper edge.
+    Top,
+    /// Bottom is the lower edge.
+    Bottom,
+}
+
+/// FadeRect is a rectangle in device pixels. It does not include its right and bottom edges.
+@derive(Copy, Eq)
+pub struct FadeRect {
+    /// left is the first column.
+    pub left: i64,
+    /// top is the first row.
+    pub top: i64,
+    /// right is the column after the last one.
+    pub right: i64,
+    /// bottom is the row after the last one.
+    pub bottom: i64,
+}
+
+/// fade_height returns the height of a band in device pixels. It takes at most a third of the visible part of the page.
+pub fn fade_height(scale: f64, viewport: i64) -> i64 { std.num.max(0, std.num.min(px(scale, FADE_HEIGHT), viewport / 3)) }
+
+/// fade_cards returns the parts of the cards inside a band that starts at a row of the page, measured from the top of the band.
+pub fn fade_cards(cards: [FadeRect], band_top: i64, height: i64) -> Vec<FadeRect> {
+    let parts: Vec<FadeRect> = []
+    for card in cards {
+        let top = std.num.max(0, card.top - band_top)
+        let bottom = std.num.min(height, card.bottom - band_top)
+        if bottom > top { parts.push(FadeRect { left: card.left, top, right: card.right, bottom }) }
+    }
+    parts
+}
+
+/// fade_alpha returns how opaque a row of a band is. The row at the cut edge is solid.
+pub fn fade_alpha(edge: FadeEdge, row: i64, height: i64) -> u8 {
+    if height <= 1 { return 255 }
+    let down = row.to_f64() / (height - 1).to_f64()
+    (255.0 * smoothstep(if edge == .Top { 1.0 - down } else { down })).round_ties_even().to_u8()
+}
+
+/// weaken multiplies a channel by an alpha and rounds to the nearest number.
+priv fn weaken(channel: u8, alpha: u8) -> u8 { ((channel.to_u32() * alpha.to_u32() + 127) / 255).to_u8() }
+
+/// fade_rows draws a band as rows of premultiplied BGRA pixels. It colors only the pixels over a card.
+pub fn fade_rows(width: i64, height: i64, cards: [FadeRect], color: Color, edge: FadeEdge) -> Vec<u8> {
+    let area = if width > 0 && height > 0 { width * height } else { 0 }
+    let pixels: Vec<u8> = std.Vec.filled((area * 4).to_u64(), 0)
+    for y in 0..height {
+        let alpha = fade_alpha(edge, y, height)
+        let ink: [u8; 4] = [weaken(color.blue, alpha), weaken(color.green, alpha), weaken(color.red, alpha), alpha]
+        for card in cards {
+            if y < card.top || y >= card.bottom { continue }
+            for x in std.num.max(0i64, card.left)..std.num.min(width, card.right) {
+                let at = ((y * width + x) * 4).to_u64()
+                for part in 0..4 { pixels[at + part] = ink[part] }
+            }
+        }
+    }
+    pixels
+}

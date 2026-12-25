@@ -1,0 +1,193 @@
+namespace dolly_ui
+
+/// near reports whether a value rounds to a figure that DESIGN.md gives.
+priv fn near(value: f64, figure: f64, step: f64) -> bool { (value - figure).abs() <= step / 2.0 + 0.000001 }
+
+/// check_colors checks each color against its value in DESIGN.md.
+priv fn check_colors(rows: [(str, str, Color)]) {
+    for row in rows {
+        let (name, value, color) = row
+        assert "${name} ${color.text()}" == "${name} ${value}"
+        assert parse_color(value) == .Ok(color)
+    }
+}
+
+test "desktop colors match DESIGN.md" {
+    check_colors([
+        ("bg", "#070809", DESKTOP.bg),
+        ("panel", "#0f1012", DESKTOP.panel),
+        ("panel-alt", "#17171a", DESKTOP.panel_alt),
+        ("field", "#17171a", DESKTOP.field),
+        ("notes-pane", "#151718", DESKTOP.notes_pane),
+        ("rail", "#0b0c0e", DESKTOP.rail),
+        ("rail-hover", "#1e1e1e", DESKTOP.rail_hover),
+        ("edge", "#29292d", DESKTOP.edge),
+        ("card-edge", "#161616", DESKTOP.card_edge),
+        ("card-edge-pinned", "#373737", DESKTOP.card_edge_pinned),
+        ("text", "#ffffff", DESKTOP.text),
+        ("strong", "#ffffff", DESKTOP.strong),
+        ("muted", "#a6a6a6", DESKTOP.muted),
+        ("dim", "#5d5d5d", DESKTOP.dim),
+        ("accent", "#2f5cb7", DESKTOP.accent),
+        ("accent-hover", "#3d6cc9", DESKTOP.accent_hover),
+        ("accent-active", "#284f9d", DESKTOP.accent_active),
+        ("accent-ink", "#ffffff", DESKTOP.accent_ink),
+        ("button", "#29292d", DESKTOP.button),
+        ("button-hover", "#34343a", DESKTOP.button_hover),
+        ("button-active", "#222226", DESKTOP.button_active),
+        ("selected", "#29293f", DESKTOP.selected),
+        ("selected-ink", "#ffffff", DESKTOP.selected_ink),
+        ("selected-edge", "#2f5cb7", DESKTOP.selected_edge),
+        ("selected-blue", "#2f5cb7", DESKTOP.selected_blue),
+        ("track", "#29292d", DESKTOP.track),
+        ("scroll-hover", "#34343a", DESKTOP.scroll_hover),
+        ("status-ready", "#a6a6a6", DESKTOP.status_ready),
+        ("status-busy", "#2f5cb7", DESKTOP.status_busy),
+        ("status-error", "#e0705f", DESKTOP.status_error),
+        ("danger", "#e0705f", DESKTOP.danger),
+        ("warn", "#d9bd76", DESKTOP.warn),
+        ("warn-bg", "#332f22", DESKTOP.warn_bg),
+        ("disabled-bg", "#17171a", DESKTOP.disabled_bg),
+        ("disabled-fg", "#5d5d5d", DESKTOP.disabled_fg),
+        ("field-disabled", "#131416", DESKTOP.field_disabled),
+        ("muted-disabled", "#5b5b5c", DESKTOP.muted_disabled),
+        ("text-disabled", "#878889", DESKTOP.text_disabled),
+        ("edge-disabled", "#1c1d20", DESKTOP.edge_disabled),
+        ("accent-disabled", "#1f3665", DESKTOP.accent_disabled),
+        ("curve-x", "#50aaff", DESKTOP.curve_x),
+        ("curve-y", "#a9c3a4", DESKTOP.curve_y),
+        ("curve-z", "#96b9d6", DESKTOP.curve_z),
+        ("curve-rotation", "#d7c27f", DESKTOP.curve_rotation),
+        ("curve-before", "#b8c5cb", DESKTOP.curve_before),
+        ("curve-key", "#6496fb", DESKTOP.curve_key),
+        ("camera-marker-selected", "#e8c879", DESKTOP.camera_marker_selected),
+        ("keycap", "#a2adb4", DESKTOP.keycap),
+        ("keycap-ink", "#12161a", DESKTOP.keycap_ink),
+        ("stage-top", "#111827", DESKTOP.stage_top),
+        ("backdrop", "#08090b", DESKTOP.backdrop),
+        ("backdrop-shard", "#0a0c10", DESKTOP.backdrop_shard),
+        ("backdrop-rim", "#111316", DESKTOP.backdrop_rim),
+        ("sidebar-top", "#121a2a", DESKTOP.sidebar_top),
+        ("sidebar-edge-top", "#2e2e2e", DESKTOP.sidebar_edge_top),
+        ("sidebar-edge-bottom", "#060709", DESKTOP.sidebar_edge_bottom),
+        ("nav-selected-to", "#101626", DESKTOP.nav_selected_to),
+        ("nav-idle-to", "#000000", DESKTOP.nav_idle_to),
+        ("titlebar-left", "#101827", DESKTOP.titlebar_left),
+        ("titlebar-right", "#0a0e14", DESKTOP.titlebar_right),
+        ("titlebar-line", "#252525", DESKTOP.titlebar_line),
+        ("bar-line-clear", "#2c2d30", DESKTOP.bar_line_clear),
+        ("linkbar-left", "#090a0b", DESKTOP.linkbar_left),
+        ("linkbar-right", "#050709", DESKTOP.linkbar_right),
+        ("linkbar-line", "#191919", DESKTOP.linkbar_line),
+        ("linkbar-ink", "#222222", DESKTOP.linkbar_ink),
+        ("caption-tint", "#ffffff", DESKTOP.caption_tint),
+        ("caption-close", "#c42b1c", DESKTOP.caption_close),
+        ("tab-dim", "#181d21", DESKTOP.tab_dim),
+        ("tab-dim-selected", "#243033", DESKTOP.tab_dim_selected),
+        ("tab-dim-overline", "#3d5f5a", DESKTOP.tab_dim_overline),
+    ])
+}
+
+test "overlay colors match DESIGN.md" {
+    check_colors([
+        ("field", "#0e0e0e", OVERLAY.field),
+        ("field-soft", "#17171a", OVERLAY.field_soft),
+        ("list-selected", "#1f2027", OVERLAY.list_selected),
+        ("list-hover", "#17171a", OVERLAY.list_hover),
+        ("tab-selected", "#29292d", OVERLAY.tab_selected),
+        ("thumb-placeholder", "#26272d", OVERLAY.thumb_placeholder),
+        ("text-dim", "#8b8b93", OVERLAY.text_dim),
+        ("text-hover", "#d4d4d8", OVERLAY.text_hover),
+        ("icon-disabled", "#5d5d5d", OVERLAY.icon_disabled),
+        ("primary-shortcut", "#9398a8", OVERLAY.primary_shortcut),
+        ("border-chip", "#1b1b1b", OVERLAY.border_chip),
+        ("check-rim", "#666972", OVERLAY.check_rim),
+        ("check-on-rim", "#5d5d5d", OVERLAY.check_on_rim),
+        ("key-gold", "#e8b44a", OVERLAY.key_gold),
+        ("pin-kill", "#d4d4d8", OVERLAY.pin_kill),
+        ("pin-death", "#ff727a", OVERLAY.pin_death),
+        ("playhead", "#ffffff", OVERLAY.playhead),
+        ("timeline-stroke", "#373737", OVERLAY.timeline_stroke),
+        ("axis-x", "#f0525a", OVERLAY.axis_x),
+        ("axis-y", "#7dc242", OVERLAY.axis_y),
+        ("axis-z", "#4c8df6", OVERLAY.axis_z),
+        ("axis-w", "#e9a23b", OVERLAY.axis_w),
+        ("curve-ninth", "#6fd3c8", OVERLAY.curve_ninth),
+    ])
+}
+
+test "a color is read and written as #rrggbb" {
+    assert parse_color(" #2F5cb7\n") == .Ok(DESKTOP.accent)
+    assert rgb(0x01020a).text() == "#01020a"
+    for text in ["", "#fff", "2f5cb7", "#2f5cb", "#2f5cb77", "#2f5cbg", "#+f5cb7", "# 2f5cb", "#ffffé"] {
+        assert parse_color(text) == .Err("not a #rrggbb color: ${text}")
+    }
+}
+
+test "mixing colors rounds a half up" {
+    let black = rgb(0x000000)
+    let white = rgb(0xffffff)
+    assert white.over(black, 0.5).text() == "#808080"
+    assert black.over(white, 0.5).text() == "#808080"
+    assert white.over(black, 0.0) == black && white.over(black, 1.0) == white
+    assert white.over(black, -1.0) == black && white.over(black, 2.0) == white
+    assert rgb(0x102030).over(rgb(0x304050), 0.25).text() == "#283848"
+}
+
+test "disabled colors are the normal ones at half strength over a panel" {
+    let panel = DESKTOP.panel
+    assert DESKTOP.field.over(panel, 0.5) == DESKTOP.field_disabled
+    assert DESKTOP.muted.over(panel, 0.5) == DESKTOP.muted_disabled
+    assert DESKTOP.text.over(panel, 0.5) == DESKTOP.text_disabled
+    assert DESKTOP.edge.over(panel, 0.5) == DESKTOP.edge_disabled
+    assert DESKTOP.accent.over(panel, 0.5) == DESKTOP.accent_disabled
+}
+
+test "contrast matches the figures in DESIGN.md" {
+    let panel = DESKTOP.panel
+    assert near(rgb(0xffffff).contrast(rgb(0x000000)), 21.0, 0.0)
+    assert near(DESKTOP.text.contrast(panel), 19.0, 0.1) && near(DESKTOP.muted.contrast(panel), 7.8, 0.1)
+    assert near(DESKTOP.dim.contrast(panel), 2.9, 0.1) && near(OVERLAY.text_dim.contrast(panel), 5.6, 0.1)
+    assert near(DESKTOP.field.contrast(panel), 1.06, 0.01) && near(DESKTOP.card_edge.contrast(panel), 1.05, 0.01)
+    assert near(DESKTOP.accent_ink.contrast(DESKTOP.accent), 6.3, 0.1) && near(DESKTOP.accent.contrast(panel), 3.0, 0.1)
+    assert near(DESKTOP.curve_key.contrast(panel), 6.6, 0.1) && near(DESKTOP.curve_key.contrast(DESKTOP.bg), 7.0, 0.1)
+    assert near(DESKTOP.curve_key.contrast(DESKTOP.accent), 2.2, 0.1)
+    assert panel.contrast(DESKTOP.text) == DESKTOP.text.contrast(panel)
+}
+
+test "text and controls stand out from what is behind them" {
+    for background in [DESKTOP.bg, DESKTOP.panel, DESKTOP.field, DESKTOP.backdrop] {
+        for ink in [DESKTOP.text, DESKTOP.muted, OVERLAY.text_dim, DESKTOP.danger, DESKTOP.warn, DESKTOP.curve_key] { assert ink.is_readable_on(background) }
+        assert !DESKTOP.dim.is_readable_on(background)
+    }
+    assert DESKTOP.accent_ink.is_readable_on(DESKTOP.accent) && DESKTOP.accent_ink.is_readable_on(DESKTOP.accent_hover)
+    assert DESKTOP.accent_ink.is_readable_on(DESKTOP.accent_active) && DESKTOP.warn.is_readable_on(DESKTOP.warn_bg)
+    assert DESKTOP.accent.is_distinct_on(DESKTOP.panel) && !DESKTOP.accent.is_readable_on(DESKTOP.panel)
+    assert !DESKTOP.linkbar_ink.is_distinct_on(DESKTOP.linkbar_left)
+}
+
+test "a role takes its first installed face" {
+    assert TypeRole.PageTitle.choose(["Segoe UI", "Inter SemiBold"]) == FontFace { family: "Inter SemiBold", size: 21, weight: .Normal }
+    assert TypeRole.Wordmark.choose(["Segoe UI", "VALVE Oracle Medium"]).family == "VALVE Oracle Medium"
+    assert TypeRole.CardTitle.choose(["Segoe UI"]) == FontFace { family: "Segoe UI", size: 15, weight: .Bold }
+    assert TypeRole.Sticker.choose(["Segoe UI", "Inter"]) == FontFace { family: "Inter", size: 16, weight: .Bold }
+    assert TypeRole.Sticker.choose(["Segoe UI Black"]).weight == .Normal
+    assert TypeRole.Body.choose(["Inter"]).size == 12 && TypeRole.Small.choose(["Inter"]).size == 11
+    assert TypeRole.Icon.choose([]) == FontFace { family: "Segoe MDL2 Assets", size: 13, weight: .Normal }
+}
+
+test "roles keep the line height, capitals and descent of the design" {
+    assert TypeRole.CardTitle.line_height() == .Some(18) && TypeRole.Body.line_height() == .None
+    assert TypeRole.Sticker.is_uppercase() && !TypeRole.PageTitle.is_uppercase()
+    assert true_descent(TypeRole.PageTitle.faces()[0].family) == .Some(0.3) && true_descent(TypeRole.CardTitle.faces()[0].family) == .Some(0.3)
+    assert true_descent(TypeRole.Sticker.faces()[0].family) == .Some(0.4) && true_descent("Inter") == .None
+}
+
+test "sizes match DESIGN.md" {
+    assert [ROUNDED_TAG, ROUNDED_CONTROL, ROUNDED_POPUP, ROUNDED_CARD, ROUNDED_BUBBLE, ROUNDED_MODAL, ROUNDED_RAIL_TAB] == [3, 4, 6, 6, 7, 10, 31]
+    assert [SPACE_TIGHT, SPACE_ROW, SPACE_CARD_GAP, SPACE_COLUMN_GAP, SPACE_CARD_PAD, SPACE_PAGE, SPACE_PAGE_NARROW] == [5, 10, 15, 20, 20, 40, 24]
+    assert [SIZE_WINDOW_WIDTH, SIZE_WINDOW_HEIGHT, SIZE_CONTROL, SIZE_CONTROL_OVERLAY, SIZE_TABLE_ROW, SIZE_MENU_ROW] == [1200, 810, 30, 34, 36, 28]
+    assert [SIZE_SIDEBAR, SIZE_NAV_ROW, SIZE_WINDOW_BAR, SIZE_MAIN_COLUMN, SIZE_SIDE_COLUMN] == [190, 40, 29, 613, 297]
+}
+
+test "a wide page keeps the full margin" { assert page_margin(940.0) == 40 && page_margin(939.9) == 24 }

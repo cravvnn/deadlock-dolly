@@ -1,0 +1,215 @@
+namespace dolly_camera
+
+/// line_pose returns a pose whose x follows the shot phase.
+priv fn line_pose(phase: f64) -> SampledPose {
+    SampledPose {
+        position: Vec3 { x: phase * 10.0, y: 0.0, z: 0.0 },
+        angles: Angles { yaw: 0.0, pitch: 0.0, roll: 0.0 },
+        aspect_ratio: 16.0 / 9.0,
+        lens_scale: .Some(1.0)
+    }
+}
+
+/// no_lens_line_pose returns line_pose without a captured lens.
+priv fn no_lens_line_pose(phase: f64) -> SampledPose {
+    let pose = line_pose(phase)
+    SampledPose { lens_scale: .None, ..pose }
+}
+
+/// no_camera_spans returns an empty list of camera spans.
+priv fn no_camera_spans() -> Vec<CameraSpan> { [] }
+
+/// two_camera_spans returns the spans of two_cameras.
+priv fn two_camera_spans() -> Vec<CameraSpan> {
+    [
+        CameraSpan { begin: 0.0, end: 2.0, cam_id: 0, offset: 0.0 },
+        CameraSpan { begin: 2.0, end: 3.0, cam_id: 1, offset: -2.0 },
+        CameraSpan { begin: 3.0, end: 4.0, cam_id: 0, offset: 0.0 }
+    ]
+}
+
+/// blended_two_camera_spans returns the spans with only the middle one blended.
+priv fn blended_two_camera_spans() -> Vec<CameraSpan> {
+    [
+        CameraSpan { begin: 0.0, end: 2.0, cam_id: 0, offset: 0.0 },
+        CameraSpan { begin: 2.0, end: 3.0, cam_id: 1, offset: -2.0, is_blended: true },
+        CameraSpan { begin: 3.0, end: 4.0, cam_id: 0, offset: 0.0 }
+    ]
+}
+
+/// reference_pair_frames returns reference frames at x zero and ten.
+priv fn reference_pair_frames() -> Vec<TakeFrame> {
+    [reference_frame(0, 0.0, 0.0), reference_frame(1, 10.0, 0.0)]
+}
+
+/// one_frame_camera_take returns a one-frame authored camera take.
+priv fn one_frame_camera_take() -> CameraTake {
+    let frames: Vec<TakeFrame> = [reference_frame(0, 0.0, 0.0)]
+    CameraTake { frames: frames, video_frames: 1 }
+}
+
+/// recorded_pair_camera_take returns a two-frame recorded camera take.
+priv fn recorded_pair_camera_take() -> CameraTake {
+    CameraTake { frames: reference_pair_frames(), video_frames: 2, source: TakeSource.NativeViewHook }
+}
+
+test "sample camera at half speed" {
+    let timing = SampleTiming.at_speed(2.0, 4.0, 0.5)?
+    assert near(timing.out_seconds, 8.0)
+    let take = sample_camera(single_camera(), no_camera_spans(), timing, { t => t * 0.5 }, { phase => line_pose(phase) })?
+    assert take.frames.len() == 17
+    assert near(take.frames[1].time, 0.5)
+    assert near(take.frames[1].phase, 0.25)
+    assert near(take.frames[1].position.x, 2.5)
+    assert near(take.frames[16].time, 8.0)
+    assert near(take.frames[16].phase, 4.0)
+    for index in 0..take.frames.len() {
+        assert near(take.frames[index].fov, 121.28449291441746)
+    }
+}
+
+test "shutter offset shifts first phase" {
+    let base = SampleTiming.at_speed(2.0, 4.0, 2.0)?
+    let timing = SampleTiming { shutter_offset: 0.25, ..base }
+    let take = sample_camera(single_camera(), no_camera_spans(), timing, { t => t * 2.0 }, { phase => line_pose(phase) })?
+    assert near(take.frames[0].phase, 0.5)
+}
+
+test "video frame limit keeps requested count" {
+    let base = SampleTiming.at_speed(1.0, 2.0, 1.0)?
+    let limited = SampleTiming { video_frames: .Some(3), ..base }
+    let take3 = sample_camera(single_camera(), no_camera_spans(), limited, { t => t }, { phase => line_pose(phase) })?
+    assert take3.frames.len() == 3
+    assert take3.video_frames == 3
+    let longer = SampleTiming { video_frames: .Some(10), ..base }
+    let take10 = sample_camera(single_camera(), no_camera_spans(), longer, { t => t }, { phase => line_pose(phase) })?
+    assert take10.frames.len() == 3
+    assert take10.video_frames == 10
+}
+
+test "invalid export timing is refused" {
+    let base = SampleTiming.at_speed(1.0, 2.0, 1.0)?
+    let zero_count = SampleTiming { video_frames: .Some(0), ..base }
+    let count_message = refusal(try sample_camera(single_camera(), no_camera_spans(), zero_count, { t => t }, { phase => line_pose(phase) }))
+    assert count_message == "Invalid frame count (0)"
+    let zero_fps = SampleTiming { fps: 0.0, ..base }
+    let fps_message = refusal(try sample_camera(single_camera(), no_camera_spans(), zero_fps, { t => t }, { phase => line_pose(phase) }))
+    assert fps_message == "Invalid fps (0.0)"
+    let speed_message = refusal(try SampleTiming.at_speed(2.0, 4.0, 0.0))
+    assert speed_message == "Invalid export speed (0.0)"
+}
+
+test "missing lens uses default lens and warns" {
+    let timing = SampleTiming.at_speed(2.0, 2.0, 1.0)?
+    let take = sample_camera(single_camera(), no_camera_spans(), timing, { t => t }, { phase => no_lens_line_pose(phase) })?
+    assert take.warnings.len() == 1
+    assert take.warnings[0] == "No captured lens, assuming a standard 90-degree lens."
+    assert near(take.frames[0].fov, 106.26020470831196)
+}
+
+test "empty shot export is refused" {
+    let timing = SampleTiming.at_speed(1.0, 1.0, 1.0)?
+    let message = refusal(try sample_camera(Shot {}, no_camera_spans(), timing, { t => t }, { phase => line_pose(phase) }))
+    assert message == "Add a camera keyframe before exporting the camera."
+}
+
+test "two cameras cut at span changes" {
+    let timing = SampleTiming.at_speed(24.0, 4.0, 1.0)?
+    let take = sample_camera(two_cameras()?, two_camera_spans(), timing, { t => t }, { phase => line_pose(phase) })?
+    assert take.cuts.len() == 2
+    assert take.cuts[0].frame == 48
+    assert take.cuts[0].camera == "Cam B"
+    assert take.cuts[1].frame == 72
+    assert take.cuts[1].camera == "Cam A"
+    let blended = find_cuts(two_cameras()?, blended_two_camera_spans(), take.frames)?
+    assert blended.len() == 1
+    assert blended[0].frame == 72
+    assert blended[0].camera == "Cam A"
+}
+
+test "authored key markers follow spans" {
+    let timing = SampleTiming.at_speed(24.0, 4.0, 1.0)?
+    let take = sample_camera(two_cameras()?, two_camera_spans(), timing, { t => t }, { phase => line_pose(phase) })?
+    let markers = key_markers(two_cameras()?, two_camera_spans(), take.frames, false)?
+    assert markers.len() == 3
+    assert markers[0].number == 1
+    assert near(markers[0].time, 0.0)
+    assert near(markers[0].position.x, 0.0)
+    assert markers[1].number == 2
+    assert near(markers[1].time, 2.0)
+    assert near(markers[1].position.x, 1000.0)
+    assert markers[2].number == 3
+    assert near(markers[2].time, 4.0)
+    assert near(markers[2].position.x, 40.0)
+}
+
+test "recorded markers use interpolated position" {
+    let recorded = key_markers(Shot { keyframes: [key_at(0.25, 999.0, 0.0)] }, no_camera_spans(), reference_pair_frames(), true)?
+    assert recorded.len() == 1
+    assert recorded[0].number == 1
+    assert near(recorded[0].time, 0.25)
+    assert near(recorded[0].position.x, 5.0)
+    let authored = key_markers(Shot { keyframes: [key_at(0.25, 999.0, 0.0)] }, no_camera_spans(), reference_pair_frames(), false)?
+    assert authored.len() == 1
+    assert near(authored[0].position.x, 999.0)
+}
+
+test "arrival at finds nearby frame times" {
+    let no_frames: Vec<TakeFrame> = []
+    assert arrival_at(no_frames, 0.0).is_none()
+    let early = arrival_at(reference_pair_frames(), -0.25)
+    if early is .Some(arrival) {
+        assert near(arrival.time, 0.0)
+    } else {
+        assert false
+    }
+    let late = arrival_at(reference_pair_frames(), 0.9)
+    if late is .Some(arrival) {
+        assert near(arrival.time, 0.5)
+    } else {
+        assert false
+    }
+    assert arrival_at(reference_pair_frames(), 1.1).is_none()
+}
+
+test "load take rejects missing camera data" {
+    let message = refusal(try load_take(single_camera(), no_camera_spans(), TakeInput.Missing, .None, false))
+    assert message == "Recording saved no camera data; video is preserved"
+}
+
+test "load take rejects pov authored data" {
+    let input = TakeInput.Authored(one_frame_camera_take())
+    let message = refusal(try load_take(single_camera(), no_camera_spans(), input, .None, true))
+    assert message == "Recording saved no camera data; video is preserved"
+}
+
+test "load take appends authored warning" {
+    let input = TakeInput.Authored(one_frame_camera_take())
+    let loaded = load_take(single_camera(), no_camera_spans(), input, .None, false)?
+    assert loaded.warnings.len() == 1
+    assert loaded.warnings[0] == "Camera sampled from authored keys, not a recorded view."
+}
+
+test "load take rejects video frame count mismatch" {
+    let input = TakeInput.Recorded(recorded_pair_camera_take())
+    let message = refusal(try load_take(single_camera(), no_camera_spans(), input, .Some(3), false))
+    assert message == "Camera and video frame counts disagree"
+}
+
+test "load take rejects attached authored camera keys" {
+    let base_key = key_at(0.0, 0.0, 0.0)
+    let attached_key = Keyframe { source: CameraSource.Attach(AttachKey { handle: 7 }), ..base_key }
+    let shot = Shot { keyframes: [attached_key] }
+    let input = TakeInput.Authored(one_frame_camera_take())
+    let message = refusal(try load_take(shot, no_camera_spans(), input, .None, false))
+    assert message == "Attached camera export needs recorded camera data"
+}
+
+test "recorded pov take has no markers" {
+    let shot_visible = Shot { keyframes: [key_at(0.25, 999.0, 0.0)] }
+    let visible = load_take(shot_visible, no_camera_spans(), TakeInput.Recorded(recorded_pair_camera_take()), .None, false)?
+    assert visible.markers.len() == 1
+    let shot_hidden = Shot { keyframes: [key_at(0.25, 999.0, 0.0)] }
+    let hidden = load_take(shot_hidden, no_camera_spans(), TakeInput.Recorded(recorded_pair_camera_take()), .None, true)?
+    assert hidden.markers.is_empty()
+}

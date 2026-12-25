@@ -1,0 +1,201 @@
+namespace dolly_replay.s2
+
+/// Shape says what lies below a field.
+@derive(Copy, Eq)
+pub enum Shape {
+    /// Simple is one value.
+    Simple(Decoder),
+    /// FixedArray is values that all belong to the entity from the start.
+    FixedArray(Decoder),
+    /// FixedTable is a bit that says whether the part exists, and the fields of the serializer with this number.
+    FixedTable(u64),
+    /// VariableArray is a length and that many values.
+    VariableArray(Decoder),
+    /// VariableTable is a length and that many parts, each with the fields of the serializer with this number.
+    VariableTable(u64),
+}
+
+/// Field is one field of a serializer. Several serializers can share it.
+@derive(Eq)
+pub struct Field {
+    /// node holds the names of the parts above the field, joined by dots, or no text.
+    pub node: str = "",
+    /// name is the name of the field.
+    pub name: str,
+    /// shape says what lies below the field.
+    pub shape: Shape,
+    /// time is the time type that the game declares for the value, or for each value of an array.
+    pub time: dolly_replay.rebase.TimeType = .Untyped,
+}
+
+/// Class is a kind of entity.
+@derive(Eq)
+pub struct Class {
+    /// name is the game's name for the class.
+    pub name: str,
+    /// serializer is the number of the serializer with its fields, or none when the replay has none.
+    pub serializer: Option<u64>,
+}
+
+/// Schema describes the entities of a replay.
+pub struct Schema {
+    /// fields holds every field by number.
+    pub fields: Vec<Field> = [],
+    /// serializers holds, for each serializer, the numbers of its fields.
+    pub serializers: Vec<Vec<u64>> = [],
+    /// classes maps the number of each class to the class.
+    pub classes: Map<u32, Class> = Map.new<u32, Class>(),
+    /// class_bits is how many bits the game uses for the number of a class, or zero while no message has said so.
+    pub class_bits: u64 = 0,
+    /// tick_interval is the length of a tick in seconds, or zero while no message has said so.
+    pub tick_interval: f32 = 0.0,
+    /// serializer_names maps a name to the number of the last serializer with that name.
+    pub serializer_names: Map<str, u64> = Map.new<str, u64>(),
+    /// class_names maps a name to the number of the last class with that name.
+    pub class_names: Map<str, u32> = Map.new<str, u32>(),
+}
+
+/// class_named returns the number of the class with a name, or none.
+pub fn Schema.class_named(schema: Schema, name: str) -> Option<u32> { schema.class_names.lookup(name) }
+
+/// Role says what a value means for the values below it.
+@derive(Copy, Eq)
+pub enum Role {
+    /// Value means that nothing depends on it.
+    Value,
+    /// Presence says whether a part exists.
+    Presence,
+    /// Length says how many elements exist.
+    Length,
+}
+
+/// Leaf is what a path leads to.
+@derive(Copy, Eq)
+pub struct Leaf {
+    /// field is the number of the field.
+    pub field: u64,
+    /// decoder says how the value is stored.
+    pub decoder: Decoder,
+    /// role says what the value means for the values below it.
+    pub role: Role,
+}
+
+/// Guard is a value that must allow a path to exist.
+@derive(Copy, Eq)
+pub struct Guard {
+    /// path is the place of the value.
+    pub path: Path,
+    /// role is Presence for a bit that must be set, or Length for a length that must be above element.
+    pub role: Role,
+    /// element is the element that the path leads through.
+    pub element: u64 = 0,
+}
+
+/// field_at returns the number of the field that one part of a path picks from a serializer, or none.
+priv fn field_at(schema: Schema, serializer: u64, path: Path, at: u64) -> Option<u64> {
+    let numbers: view Vec<u64> = schema.serializers[serializer]
+    if at < path.depth && path.part(at) < numbers.len() { .Some(numbers[path.part(at)]) } else { .None }
+}
+
+/// resolve returns what a path leads to, or none when the serializer has no such field.
+/// A path that leaves a fixed table leads to the bit of that table, as in the game.
+pub fn Schema.resolve(schema: Schema, serializer: u64, path: Path) -> Option<Leaf> {
+    // Follow the path from table to table.
+    let table = serializer
+    let found: Option<Leaf> = .None
+    let at: u64 = 0
+    while at < MAX_DEPTH {
+        let .Some(field) = field_at(schema, table, path, at) else { break }
+        at += 1
+        match schema.fields[field].shape {
+            .Simple(decoder) | .FixedArray(decoder) => return .Some(Leaf { field, decoder, role: .Value }),
+            .VariableArray(decoder) => {
+                return .Some(if path.depth == at + 1 { Leaf { field, decoder, role: .Value } } else { Leaf { field, decoder: .Uvarint32, role: .Length } })
+            },
+            .FixedTable(inner) => {
+                found = .Some(Leaf { field, decoder: .Bool, role: .Presence })
+                table = inner
+            },
+            .VariableTable(inner) => {
+                if path.depth < at + 2 { return .Some(Leaf { field, decoder: .Uvarint32, role: .Length }) }
+                table = inner
+                at += 1
+            },
+        }
+    }
+    found
+}
+
+/// guards returns the values that must allow a path to exist, the outermost first.
+pub fn Schema.guards(schema: Schema, serializer: u64, path: Path) -> Vec<Guard> {
+    // Follow the path from table to table.
+    let guards: Vec<Guard> = []
+    let table = serializer
+    let at: u64 = 0
+    while at + 1 < path.depth {
+        let .Some(field) = field_at(schema, table, path, at) else { break }
+        at += 1
+        let above = path.first(at)
+        match schema.fields[field].shape {
+            .Simple(_) | .FixedArray(_) => break,
+            .FixedTable(inner) => {
+                guards.push(Guard { path: above, role: .Presence })
+                table = inner
+            },
+            .VariableArray(_) => {
+                guards.push(Guard { path: above, role: .Length, element: path.part(at) })
+                break
+            },
+            .VariableTable(inner) => {
+                guards.push(Guard { path: above, role: .Length, element: path.part(at) })
+                table = inner
+                at += 1
+            },
+        }
+    }
+    guards
+}
+
+/// find returns the path of a field by its full name, such as "CBodyComponent.m_vecOrigin.m_cellX", or none.
+/// A number in the name picks an element of an array or a table.
+pub fn Schema.find(schema: Schema, serializer: u64, name: str) -> Option<Path> { find_below(schema, serializer, name.split("."), 0, Path {}) }
+
+/// find_below finds a name in a serializer, starting at one of its words and below a path.
+priv fn find_below(schema: Schema, serializer: u64, words: [str], start: u64, above: Path) -> Option<Path> {
+    if start >= words.len() || above.depth >= MAX_DEPTH { return .None }
+    for i in 0..schema.serializers[serializer].len() {
+        let field: view Field = schema.fields[schema.serializers[serializer][i]]
+        let .Some(next) = match_name(field, words, start) else { continue }
+        let path = above.child(i)
+        let left = words.len() - next
+        let found: Option<Path> = match field.shape {
+            .Simple(_) => if left == 0 { .Some(path) } else { .None },
+            .FixedArray(_) | .VariableArray(_) => if left == 1 { element_of(path, words[next]) } else { .None },
+            .FixedTable(inner) => if left == 0 { .Some(path) } else { find_below(schema, inner, words, next, path) },
+            .VariableTable(inner) => {
+                if left > 1 && element_of(path, words[next]) is .Some(element) { find_below(schema, inner, words, next + 1, element) } else { .None }
+            },
+        }
+        if found.is_some() { return found }
+    }
+    .None
+}
+
+/// match_name returns the place after a field's full name in a list of words, or none when the words differ.
+priv fn match_name(field: Field, words: [str], start: u64) -> Option<u64> {
+    // The parts above the field come first.
+    let at = start
+    if !field.node.is_empty() {
+        for word in field.node.split(".") {
+            if at >= words.len() || words[at] != word { return .None }
+            at += 1
+        }
+    }
+    if at < words.len() && words[at] == field.name { .Some(at + 1) } else { .None }
+}
+
+/// element_of returns the path of an element whose number is a word, or none.
+priv fn element_of(path: Path, word: str) -> Option<Path> {
+    let number: Option<u64> = try std.text.parse_u64(word)
+    if number is .Some(element) && element <= 0xFFFF && path.depth < MAX_DEPTH { .Some(path.child(element)) } else { .None }
+}

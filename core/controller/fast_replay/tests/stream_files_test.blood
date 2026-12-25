@@ -1,0 +1,140 @@
+namespace dolly_core.controller
+
+/// FakeDisk is a stub folder that records what it was asked and what it removed.
+priv struct FakeDisk {
+    /// names is the file names that the fake disk lists.
+    names: Vec<str>,
+    /// alive is the process numbers that the fake disk reports as running.
+    alive: Vec<i64>,
+    /// locked is the paths that the fake disk refuses to remove.
+    locked: Vec<str>,
+    /// removed is the paths that the fake disk removed, in order.
+    removed: Vec<str> = [],
+    /// asked is the process numbers that the fake disk was asked about, in order.
+    asked: Vec<i64> = []
+}
+
+impl StubFolder for FakeDisk {
+    /// list_stub_names returns the names that the fake disk holds.
+    fn list_stub_names(mut disk: Self, _folder: str) -> Vec<str> { disk.names.clone() }
+
+    /// is_process_alive records the process number and reports whether it is alive.
+    fn is_process_alive(mut disk: Self, pid: i64) -> bool {
+        disk.asked.push(pid)
+        disk.alive.contains(pid)
+    }
+
+    /// remove_stub keeps a locked path and otherwise records the path as removed.
+    fn remove_stub(mut disk: Self, path: str) -> bool {
+        if disk.locked.contains(path) { return false }
+        disk.removed.push(path.clone())
+        true
+    }
+}
+
+/// FakeEngine is an engine folder that records which engine files were read.
+priv struct FakeEngine {
+    /// is_windows says whether the fake runs on Windows.
+    is_windows: bool = true,
+    /// has_helper says whether the fake has the replay stream helper.
+    has_helper: bool = true,
+    /// digest is the engine digest that the fake returns when asked.
+    digest: Option<str> = .None,
+    /// profiles are the engine profiles that the fake returns.
+    profiles: Vec<str> = [],
+    /// paths are the engine paths that the fake was asked about, in order.
+    paths: Vec<str> = []
+}
+
+impl EngineFiles for FakeEngine {
+    /// is_windows returns whether the fake runs on Windows.
+    fn is_windows(mut files: Self) -> bool { files.is_windows }
+
+    /// has_stream_helper returns whether the fake has the replay stream helper.
+    fn has_stream_helper(mut files: Self) -> bool { files.has_helper }
+
+    /// engine_digest records the path and returns the fake digest.
+    fn engine_digest(mut files: Self, path: str) -> Option<str> {
+        files.paths.push(path.clone())
+        files.digest.clone()
+    }
+
+    /// engine_profiles returns the profiles that the fake holds.
+    fn engine_profiles(mut files: Self) -> Vec<str> { files.profiles.clone() }
+}
+
+test "only stubs of games that have ended are deleted" {
+    // The disk lists stubs in order, with process 7 alive and process 9 locked.
+    let disk = FakeDisk {
+        names: [
+            "dolly_stream_1_2.dem",
+            "dolly_stream_7_2.dem",
+            "DOLLY_STREAM_8_2_3.DEM",
+            "dolly_stream_9_2.dem",
+            "dolly_stream_0_1.dem",
+            "other.dem",
+            "dolly_stream_12.dem"
+        ],
+        alive: [7],
+        locked: ["/c/dolly_stream_9_2.dem"]
+    }
+
+    // Ended stubs are removed in order, while the live one and the locked one stay.
+    let removed = clean_stale_stubs(mut disk, "/c")
+    assert removed == ["/c/dolly_stream_1_2.dem", "/c/DOLLY_STREAM_8_2_3.DEM", "/c/dolly_stream_0_1.dem"]
+    assert disk.removed == ["/c/dolly_stream_1_2.dem", "/c/DOLLY_STREAM_8_2_3.DEM", "/c/dolly_stream_0_1.dem"]
+
+    // The dead stubs are asked about, including the locked one, but process 0 is not.
+    assert disk.asked == [1, 7, 8, 9]
+}
+
+test "a stub with a process number that is too large stays" {
+    // A process number past the 64-bit range cannot name a running process.
+    let disk = FakeDisk {
+        names: ["dolly_stream_99999999999999999999_1.dem"],
+        alive: [],
+        locked: []
+    }
+
+    // The file is left alone and no process is asked about.
+    let removed = clean_stale_stubs(mut disk, "/c")
+    assert removed.is_empty()
+    assert disk.asked.is_empty()
+    assert disk.removed.is_empty()
+}
+
+test "a folder on Windows keeps its separators" {
+    // A Windows folder joins the removed stub with a backslash.
+    let disk = FakeDisk { names: ["dolly_stream_1_2.dem"], alive: [], locked: [] }
+    let removed = clean_stale_stubs(mut disk, "C:\\g")
+    assert removed == ["C:\\g\\dolly_stream_1_2.dem"]
+    assert disk.removed == ["C:\\g\\dolly_stream_1_2.dem"]
+
+    // The core paths use backslashes for a Windows game and a drive root.
+    assert citadel_dir("C:\\g\\game\\bin\\win64\\deadlock.exe") == "C:\\g\\game\\citadel"
+    assert engine_dll("C:\\g") == "C:\\g\\game\\bin\\win64\\engine2.dll"
+    assert citadel_dir("C:\\") == "C:\\game\\citadel"
+}
+
+/// reason_of returns the reason of an engine, or "-".
+priv fn reason_of(mut files: FakeEngine, path: str) -> str { unavailable_reason(mut files, path) ?? "-" }
+
+test "each reason against a stream has its message" {
+    // Dolly needs Windows, its helper and a game.
+    let profile = "{\"engine\": {\"replay_stream\": {}, \"sha256\": \"$SECOND\"}}"
+    let engine = FakeEngine { is_windows: false }
+    assert reason_of(mut engine, "/g") == "The replay stream requires Windows."
+    engine = FakeEngine { has_helper: false }
+    assert reason_of(mut engine, "/g") == "DollyReplayServer.exe is not installed."
+    engine = FakeEngine {}
+    assert reason_of(mut engine, "") == "The game folder is unknown."
+
+    // The engine must be there, and somebody must have checked it.
+    assert reason_of(mut engine, "/g") == "The game's engine2.dll could not be read."
+    engine = FakeEngine { digest: .Some(FIRST.clone()), profiles: [profile.clone()] }
+    assert reason_of(mut engine, "/g") == "This game build has no reviewed replay stream profile."
+    engine.digest = .Some(SECOND.clone())
+    engine.profiles.push(profile.replace(SECOND, FIRST))
+    assert reason_of(mut engine, "/g") == "-"
+    assert engine.paths == ["/g/game/bin/win64/engine2.dll", "/g/game/bin/win64/engine2.dll"]
+}

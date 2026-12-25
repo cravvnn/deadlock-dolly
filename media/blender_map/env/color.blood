@@ -1,0 +1,36 @@
+namespace dolly_media.blender_map.env
+
+/// srgb_to_linear returns the amount of light for a color value from 0 to 1.
+pub fn srgb_to_linear(channel: f64) -> f64 {
+    let c = std.num.clamp(channel, 0.0, 1.0)
+    if c <= 0.04045 { c / 12.92 } else { std.f64.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+/// linear_color returns the amounts of red, green and blue light.
+priv fn linear_color(rgb: [f64; 3]) -> [f64; 3] { [srgb_to_linear(rgb[0]), srgb_to_linear(rgb[1]), srgb_to_linear(rgb[2])] }
+
+/// kelvin_to_linear returns the color of a glowing body by its temperature.
+pub fn kelvin_to_linear(kelvin: f64) -> [f64; 3] {
+    // Red is full below 6600 kelvins, and blue is full above.
+    let heat = std.num.max(1000.0, kelvin) / 100.0
+    if heat > 66.0 {
+        let red = 329.698727446 * std.f64.pow(heat - 60.0, -0.1332047592) / 255.0
+        let green = 288.1221695283 * std.f64.pow(heat - 60.0, -0.0755148492) / 255.0
+        return linear_color([red, green, 1.0])
+    }
+
+    // A dim body has no blue at all.
+    let green = (99.4708025861 * std.f64.ln(heat) - 161.1195681661) / 255.0
+    let blue = if heat <= 19.0 { 0.0 } else { (138.5177312231 * std.f64.ln(heat - 10.0) - 305.0447927307) / 255.0 }
+    linear_color([1.0, green, blue])
+}
+
+/// parse_color returns a color from the map's files. The files count to 1 or to 255.
+priv fn parse_color(text: str, fallback: [f64; 3]) -> [f64; 3] {
+    let v = parse_vector(text, fallback)
+    let scale = if std.num.max(v[0], std.num.max(v[1], v[2])) > 1.0 { 255.0 } else { 1.0 }
+    [std.num.clamp(v[0] / scale, 0.0, 1.0), std.num.clamp(v[1] / scale, 0.0, 1.0), std.num.clamp(v[2] / scale, 0.0, 1.0)]
+}
+
+/// parse_linear_color returns the amounts of light for a color from the map's files.
+priv fn parse_linear_color(text: str, fallback: [f64; 3]) -> [f64; 3] { linear_color(parse_color(text, fallback)) }

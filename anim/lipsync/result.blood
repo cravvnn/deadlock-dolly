@@ -1,0 +1,131 @@
+namespace dolly_anim.lipsync
+
+/// LAST_KEY is the latest time that a key may have in seconds.
+priv const LAST_KEY: f64 = 300.0
+/// SAME_TIME is the distance in seconds below which two keys have the same time.
+priv const SAME_TIME: f64 = 0.001
+/// KEY_GAP is the smallest distance between two keys in seconds.
+priv const KEY_GAP: f64 = 0.05
+
+/// FaceFrame is the face at one time.
+@derive(Eq)
+pub struct FaceFrame {
+    /// time is the time in seconds.
+    pub time: f64,
+    /// patch is what the frame changes in a pose.
+    pub patch: FacePatch,
+}
+
+/// KeySettings says how a lip-sync becomes keys.
+@derive(Copy, Eq)
+pub struct KeySettings {
+    /// start is the time of the shot at which the recording begins. A negative one leaves out the beginning of the recording.
+    pub start: f64 = 0.0,
+    /// tolerance is how far the face may be from the frames between two keys, at least 0.1.
+    pub tolerance: f64 = 3.0,
+    /// parts says what the keys move.
+    pub parts: Parts = Parts.Both,
+}
+
+/// LipSync is a face that speaks along with a recording.
+@derive(Eq)
+pub struct LipSync {
+    /// seconds is the length of the recording, rounded to four decimals.
+    pub seconds: f64,
+    /// rate is the number of samples in a second of the recording.
+    pub rate: u32,
+    /// peaks holds the bars of the waveform from 0 to 1.
+    pub peaks: Vec<f64>,
+    /// frames holds the face at every frame.
+    pub frames: Vec<FaceFrame>,
+    /// cues holds the cues that the face follows, in order of time, or nothing when it follows the sound.
+    pub cues: Vec<VisemeCue> = [],
+}
+
+/// patch_at returns the patch of the frame nearest to a time in seconds, or an empty one when there are no frames.
+pub fn LipSync.patch_at(sync: LipSync, time: f64) -> FacePatch {
+    // Find the first frame that is not earlier.
+    if sync.frames.is_empty() { return FacePatch {} }
+    let (low, high) = (0u64, sync.frames.len() - 1)
+    while low < high {
+        let middle = (low + high) / 2
+        if sync.frames[middle].time < time { low = middle + 1 } else { high = middle }
+    }
+
+    // Take the one before it when that is as near.
+    if low > 0 && (sync.frames[low - 1].time - time).abs() <= (sync.frames[low].time - time).abs() { low -= 1 }
+    sync.frames[low].patch.clone()
+}
+
+/// to_keys returns the few frames that are needed to follow the face, at their times in the shot. Frames past the end of the longest shot are left out.
+pub fn LipSync.to_keys(sync: LipSync, settings: KeySettings) -> Vec<FaceFrame> {
+    // Leave out the frames before the shot, and the parts that are not wanted.
+    let start = if settings.start.is_finite() { settings.start } else { 0.0 }
+    let skip = std.num.max(0.0f64, -start)
+    let frames: Vec<FaceFrame> = []
+    for frame in sync.frames {
+        if skip > 0.0 && frame.time < skip - 1e-6 { continue }
+        frames.push(FaceFrame { time: frame.time - skip, patch: frame.patch.only(settings.parts) })
+    }
+
+    // Thin them out, and place the first one at the start.
+    let kept = thinned(frames, settings.tolerance)
+    let out: Vec<FaceFrame> = []
+    for frame in kept {
+        let time = dolly_anim.rounded(std.num.max(0.0f64, start + skip + (frame.time - kept[0].time)), 4)
+        if time > LAST_KEY { break }
+        if !out.is_empty() && (time - out[out.len() - 1].time).abs() < SAME_TIME { continue }
+        out.push(FaceFrame { time, patch: frame.patch.clone() })
+    }
+    out
+}
+
+/// thinned returns the frames that a straight line between their neighbors would miss by more than a tolerance, together with the first and the last.
+priv fn thinned(frames: [FaceFrame], tolerance: f64) -> Vec<FaceFrame> {
+    // Mark the frames to keep, always splitting at the worst one.
+    if frames.len() <= 2 { return frames.to_vec() }
+    let allowed = if tolerance.is_nan() { 3.0 } else { std.num.max(0.1f64, tolerance) }
+    let last = frames.len() - 1
+    let kept: Vec<u64> = [0, last]
+    let spans: Vec<(u64, u64)> = [(0, last)]
+    let done = 0u64
+    while done < spans.len() {
+        let (from, to) = spans[done]
+        done += 1
+        let .Some(at) = worst_between(frames, from, to, allowed) else { continue }
+        kept.push(at)
+        spans.push((from, at))
+        spans.push((at, to))
+    }
+    kept.sort()
+
+    // Drop frames too close to the one before, but never the last.
+    let out: Vec<FaceFrame> = []
+    for at in kept {
+        let gap = if out.is_empty() { KEY_GAP } else { frames[at].time - out[out.len() - 1].time }
+        if at == last && gap < SAME_TIME {
+            out[out.len() - 1] = frames[at].clone()
+        } else if at == last || gap >= KEY_GAP {
+            out.push(frames[at].clone())
+        }
+    }
+    out
+}
+
+/// worst_between returns the frame between two others that is furthest from the line between them, or none when all are within a tolerance.
+priv fn worst_between(frames: [FaceFrame], from: u64, to: u64, allowed: f64) -> Option<u64> {
+    // Measure the line between the two.
+    let start = frames[from].time
+    let span = std.num.max(1e-6f64, frames[to].time - start)
+
+    // Compare every frame with it.
+    let (worst, found) = (allowed, Option<u64>.None)
+    for at in from + 1..to {
+        let distance = patch_distance(frames[at].patch, frames[from].patch, frames[to].patch, (frames[at].time - start) / span)
+        if distance > worst {
+            worst = distance
+            found = .Some(at)
+        }
+    }
+    found
+}

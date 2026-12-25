@@ -1,0 +1,293 @@
+namespace dolly_bridge
+
+/// USER_FILE is the user's own configuration.
+priv const USER_FILE: str = "user's own file"
+/// DOLLY_FILE is the configuration that the first session put in its place.
+priv const DOLLY_FILE: str = "Dolly's file with Citadel_Dolly_s1"
+/// NEWER_FILE is a configuration that Steam wrote during the session.
+priv const NEWER_FILE: str = "newer file from Steam"
+/// SESSION is the folder of the first session.
+priv const SESSION: str = "C:/Dolly/logs/s1"
+/// OVERLAY is its temporary folder.
+priv const OVERLAY: str = "C:/Deadlock/game/citadel_dolly_s1"
+/// TARGET is the game's configuration file.
+priv const TARGET: str = "C:/Deadlock/game/citadel/gameinfo.gi"
+
+/// fake_game returns an installation in a folder.
+priv fn fake_game(root: str) -> GamePaths {
+    GamePaths {
+        root: root.clone(), game_dir: "${root}/game", citadel_dir: "${root}/game/citadel",
+        executable: "${root}/game/bin/win64/deadlock.exe", gameinfo: "${root}/game/citadel/gameinfo.gi",
+    }
+}
+
+/// journal returns the `session.json` of the first session.
+priv fn journal(state: str) -> str {
+    let original = fake_sha256(bytes_of(USER_FILE))
+    let patched = fake_sha256(bytes_of(DOLLY_FILE))
+    let head = "{\"owner\":\"Deadlock Dolly\",\"session_dir\":\"${SESSION}\",\"note\":{\"é\":[1.50,\"\u{7f}\"]},\"original_gameinfo\":\"${TARGET}\""
+    let hashes = "\"original_sha256\":\"${original}\",\"patched_sha256\":\"${patched}\",\"original_mode\":420"
+    "${head},\"overlay_dir\":\"${OVERLAY}\",\"backup_name\":\"original.gameinfo.gi\",${hashes},\"config_state\":\"${state}\"}"
+}
+
+/// session_host returns a computer after a session that stopped in a state while the game had this configuration.
+priv fn session_host(state: str, current: str) -> FakeHost {
+    let host = FakeHost { games: [fake_game("C:/Deadlock"), fake_game("D:/Deadlock")], files: std.BTreeMap.new(), overlays: [OVERLAY.clone()] }
+    put(mut host, TARGET, current)
+    put(mut host, "${SESSION}/original.gameinfo.gi", USER_FILE)
+    put(mut host, "${SESSION}/session.json", journal(state))
+    host
+}
+
+/// saved returns the record of the first session.
+priv fn saved(host: FakeHost) -> SessionRecord fails { BridgeError } {
+    let bytes = host.files.get_cloned("${SESSION}/session.json") ?? { fail refused("no journal") }
+    parse_session_record(bytes, SESSION)? ?? { fail refused("no record") }
+}
+
+/// failure_of returns the message of a refused recovery, or empty text.
+priv fn failure_of(status: Option<RecoveryStatus>) -> str {
+    if status is .Some(end) { if end is .Refused(error) { return error.message.clone() } }
+    ""
+}
+
+/// recovered_by returns the sessions of a recovery that succeeded.
+priv fn recovered_by(status: Option<RecoveryStatus>) -> Vec<str> {
+    if status is .Some(end) { if end is .Recovered(sessions) { return sessions.clone() } }
+    ["refused: ${failure_of(status)}"]
+}
+
+test "a session that stopped is undone and keeps what its record says" {
+    for state in ["prepared", "mounted", "conflict", "something else"] {
+        let host = session_host(state, DOLLY_FILE)
+        assert recovered_by(run_recovery(mut host, .Recover(.None))) == [SESSION.clone()]
+        assert has_text(host, TARGET, USER_FILE) && host.overlays.is_empty() && !host.is_locked
+        assert host.cleaned == ["C:/Deadlock/game"]
+        let record = saved(host)?
+        assert record.state == .Restored && record.original_mode == .Some(420)
+        assert record_text(record.document, "restored_utc") == "2026-01-31T12:00:00Z"
+        assert member_names(record.document)[2] == "note"
+        assert contains_name(record.to_bytes(), "\"\\u00e9\": [\n      1.50,\n      \"\\u007f\"\n    ]")
+        assert recovered_by(run_recovery(mut host, .Recover(.None))).is_empty()
+    }
+}
+
+test "a newer file stays until the user chooses" {
+    let host = session_host("mounted", NEWER_FILE)
+    let status = run_recovery(mut host, .Startup) ?? { fail refused("stopped") }
+    let .Refused(error) = status else { fail refused("not refused") }
+    assert error.message.starts_with("Deadlock gameinfo.gi changed after Dolly mounted its plugin.")
+    assert error.conflict == .Some(ConfigConflict { session_dir: SESSION.clone(), target: TARGET.clone(), backup: "${SESSION}/original.gameinfo.gi" })
+    assert has_text(host, TARGET, NEWER_FILE) && saved(host)?.state == .Conflict && host.overlays.len() == 1
+
+    // Either choice settles the session and cleans up after it.
+    for keeps_current in [true, false] {
+        let copy = host.clone()
+        let ending = run_recovery(mut copy, .Resolve(ConflictChoice { session_dir: SESSION.clone(), keeps_current }))
+        assert recovered_by(ending) == [SESSION.clone()] && copy.overlays.is_empty()
+        assert has_text(copy, TARGET, if keeps_current { NEWER_FILE } else { USER_FILE })
+        assert record_text(saved(copy)?.document, "conflict_resolution") == if keeps_current { "kept_current" } else { "restored_original" }
+        assert saved(copy)?.state == .Restored && copy.unlocked_changes == 0 && !copy.is_locked
+    }
+}
+
+test "a file that loads the temporary folder cannot be kept" {
+    let host = session_host("conflict", DOLLY_FILE)
+    let status = run_recovery(mut host, .Resolve(ConflictChoice { session_dir: SESSION.clone(), keeps_current: true }))
+    assert failure_of(status).starts_with("The current gameinfo.gi still loads Dolly's temporary folder")
+    assert host == FakeHost { checks: host.checks, requests: host.requests, ..session_host("conflict", DOLLY_FILE) }
+}
+
+test "no fault loses a file or keeps the lock" {
+    let runs: u64 = 0
+    for current in [DOLLY_FILE, USER_FILE, NEWER_FILE] {
+        for fault in [Fault.Fail, Fault.Confuse, Fault.StopBefore, Fault.StopAfter] {
+            for at in 1..30 {
+                // Break one request.
+                let host = session_host("mounted", current)
+                host.graphics.push(SESSION.clone())
+                host.fault = fault
+                host.fault_at = at
+                let status = run_recovery(mut host, .Recover(.None))
+                assert !host.is_locked && host.unlocked_changes == 0
+                assert status.is_none() == host.is_stopped
+                if at <= host.requests { runs += 1 }
+
+                // The game has one of the known files, and the record is never ahead of it.
+                assert has_text(host, "${SESSION}/original.gameinfo.gi", USER_FILE)
+                assert has_text(host, TARGET, current) || current == DOLLY_FILE && has_text(host, TARGET, USER_FILE)
+                if saved(host)?.state == .Restored { assert has_text(host, TARGET, USER_FILE) }
+                if host.overlays.is_empty() { assert saved(host)?.state == .Restored }
+
+                // The next start finishes the work.
+                restart(mut host)
+                let second = run_recovery(mut host, .Startup)
+                if current == NEWER_FILE {
+                    assert failure_of(second).contains("newer bytes untouched") && has_text(host, TARGET, NEWER_FILE)
+                } else {
+                    assert failure_of(second) == "" && has_text(host, TARGET, USER_FILE)
+                    assert host.overlays.is_empty() && host.graphics.is_empty() && saved(host)?.state == .Restored
+                }
+            }
+        }
+    }
+    assert runs > 150
+}
+
+test "no fault while applying a choice loses the other file" {
+    for keeps_current in [true, false] {
+        for fault in [Fault.Fail, Fault.Confuse, Fault.StopBefore, Fault.StopAfter] {
+            for at in 1..12 {
+                let host = session_host("conflict", NEWER_FILE)
+                host.fault = fault
+                host.fault_at = at
+                let _ = run_recovery(mut host, .Resolve(ConflictChoice { session_dir: SESSION.clone(), keeps_current }))
+                assert !host.is_locked && host.unlocked_changes == 0
+                assert has_text(host, "${SESSION}/original.gameinfo.gi", USER_FILE)
+                assert has_text(host, TARGET, NEWER_FILE) || !keeps_current && has_text(host, TARGET, USER_FILE)
+                if saved(host)?.state == .Restored { assert has_text(host, TARGET, if keeps_current { NEWER_FILE } else { USER_FILE }) }
+            }
+        }
+    }
+}
+
+test "a running game stops every recovery before it changes anything" {
+    let answers: [Vec<bool>; 2] = [[true], [false, true]]
+    for running in answers {
+        let host = session_host("mounted", DOLLY_FILE)
+        host.running = running.clone()
+        assert failure_of(run_recovery(mut host, .Recover(.None))) == RECOVERY_NEEDS_EXIT
+        assert has_text(host, TARGET, DOLLY_FILE) && saved(host)?.state == .Mounted && !host.is_locked
+        host.checks = 0
+        let choice = ConflictChoice { session_dir: SESSION.clone(), keeps_current: false }
+        assert failure_of(run_recovery(mut host, .Resolve(choice))) == "Exit Deadlock before resolving the game configuration."
+        assert has_text(host, TARGET, DOLLY_FILE) && !host.is_locked
+    }
+    let host = session_host("mounted", DOLLY_FILE)
+    host.running = [true]
+    assert recovered_by(run_recovery(mut host, .Startup)).is_empty() && host.requests == 1
+}
+
+test "links and a damaged backup stop a restoration" {
+    for link in [TARGET.clone(), "${SESSION}/original.gameinfo.gi"] {
+        let host = session_host("mounted", DOLLY_FILE)
+        host.links = [link.clone()]
+        assert failure_of(run_recovery(mut host, .Recover(.None))) == "Linked game configuration or backup left untouched during recovery."
+        assert has_text(host, TARGET, DOLLY_FILE) && host.overlays.len() == 1
+    }
+    let host = session_host("mounted", DOLLY_FILE)
+    put(mut host, "${SESSION}/original.gameinfo.gi", "damaged")
+    assert failure_of(run_recovery(mut host, .Recover(.None))).contains("failed its hash check. Nothing was overwritten.")
+    assert has_text(host, TARGET, DOLLY_FILE) && saved(host)?.state == .Mounted
+}
+
+test "a restored session only loses its temporary folder" {
+    let host = session_host("restored", NEWER_FILE)
+    assert recovered_by(run_recovery(mut host, .Recover(.None))) == [SESSION.clone()]
+    assert host.overlays.is_empty() && has_text(host, TARGET, NEWER_FILE)
+
+    // Graphics settings can still wait while the configuration is back.
+    host.graphics = [SESSION.clone()]
+    assert recovered_by(run_recovery(mut host, .Recover(.None))) == [SESSION.clone()]
+    assert host.graphics.is_empty()
+}
+
+test "the graphics settings are restored after a conflict as well" {
+    let host = session_host("mounted", NEWER_FILE)
+    host.graphics = [SESSION.clone()]
+    assert failure_of(run_recovery(mut host, .Recover(.None))).contains("newer bytes untouched")
+    assert host.graphics.is_empty()
+    let running = session_host("mounted", DOLLY_FILE)
+    running.graphics = [SESSION.clone()]
+    running.running = [false, false, true]
+    assert failure_of(run_recovery(mut running, .Recover(.None))) == "Exit Deadlock before restoring this session's graphics settings."
+    assert has_text(running, TARGET, USER_FILE) && running.graphics.len() == 1 && running.overlays.len() == 1
+}
+
+test "only sessions of the selected installation are restored" {
+    let host = session_host("mounted", DOLLY_FILE)
+    host.is_known = true
+    assert recovered_by(run_recovery(mut host, .Recover(.Some("D:/Deadlock")))).is_empty()
+    assert has_text(host, TARGET, DOLLY_FILE) && host.cleaned == ["D:/Deadlock/game"]
+    assert recovered_by(run_recovery(mut host, .Recover(.Some("C:/Deadlock")))) == [SESSION.clone()]
+    assert failure_of(run_recovery(mut host, .Recover(.Some("E:/")))) == "Select the Deadlock installation folder."
+}
+
+test "a journal that cannot be read is never skipped" {
+    let host = session_host("mounted", DOLLY_FILE)
+    put(mut host, "C:/Dolly/logs/s0/session.json", "{")
+    let message = failure_of(run_recovery(mut host, .Recover(.None)))
+    assert message.starts_with("Unreadable Dolly session journal: C:/Dolly/logs/s0/session.json. Check this file before relaunching: ")
+    assert has_text(host, TARGET, DOLLY_FILE)
+
+    // Files of other programs and of older sessions do not matter.
+    for other in ["[]", "{\"owner\":\"Someone\"}", "{\"owner\":\"Deadlock Dolly\"}"] {
+        let copy = host.clone()
+        put(mut copy, "C:/Dolly/logs/s0/session.json", other)
+        assert recovered_by(run_recovery(mut copy, .Recover(.None))) == [SESSION.clone()]
+    }
+}
+
+test "a record that names other files is refused" {
+    let changes = [
+        (TARGET, "C:/Windows/win.ini", "Select the Deadlock installation folder."),
+        (TARGET, "D:/Deadlock/game/citadel/gameinfo.gi", "unexpected plugin mount directory"),
+        (TARGET, "C:/Deadlock/game/citadel/other.gi", "unexpected gameinfo target"),
+        (OVERLAY, "C:/Deadlock/game/citadel", "unexpected plugin mount directory"),
+        (OVERLAY, "C:/Deadlock/citadel_dolly_s1", "unexpected plugin mount directory"),
+        ("original.gameinfo.gi", "../other", "unexpected backup name"),
+        ("\"original_sha256\":\"", "\"original_sha256\":\"A", "invalid content hashes"),
+        ("logs/s1", "logs/s2", "unrecognized session owner or directory"),
+    ]
+    for (old, new, reason) in changes {
+        let host = session_host("mounted", DOLLY_FILE)
+        let text = journal("mounted").replace(old, new)
+        put(mut host, "${SESSION}/session.json", text)
+        assert failure_of(run_recovery(mut host, .Recover(.None))).ends_with(reason)
+        assert has_text(host, TARGET, DOLLY_FILE) && has_text(host, "${SESSION}/session.json", text) && host.overlays.len() == 1
+    }
+}
+
+test "a session moves with its folder of logs" {
+    let host = session_host("mounted", DOLLY_FILE)
+    put(mut host, "${SESSION}/session.json", journal("mounted").replace("C:/Dolly", "E:/Old"))
+    assert recovered_by(run_recovery(mut host, .Recover(.None))) == [SESSION.clone()]
+
+    // Once it is restored, only the copy that made the folder removes it.
+    let copy = session_host("restored", USER_FILE)
+    put(mut copy, "${SESSION}/session.json", journal("restored").replace("C:/Dolly", "E:/Old"))
+    assert recovered_by(run_recovery(mut copy, .Recover(.None))).is_empty()
+    assert copy.overlays.len() == 1 && copy.cleaned == ["C:/Deadlock/game"]
+}
+
+test "a file that changes just before the write is kept" {
+    let host = session_host("mounted", DOLLY_FILE)
+    host.late_file = NEWER_FILE.clone()
+    let first = failure_of(run_recovery(mut host, .Recover(.None)))
+    assert first.starts_with("Could not restore Deadlock gameinfo.gi: gameinfo.gi is still changing\nOriginal backup: ")
+    assert has_text(host, TARGET, NEWER_FILE) && saved(host)?.state == .Mounted && !host.is_locked
+
+    // The next start sees the newer file and leaves the choice to the user.
+    host.late_file = ""
+    assert failure_of(run_recovery(mut host, .Startup)).contains("newer bytes untouched") && has_text(host, TARGET, NEWER_FILE)
+
+    // Putting the older file back replaces only what was there when the user chose.
+    host.late_file = "newest file"
+    let choice = ConflictChoice { session_dir: SESSION.clone(), keeps_current: false }
+    assert failure_of(run_recovery(mut host, .Resolve(choice))).starts_with("Could not update Deadlock gameinfo.gi: gameinfo.gi is still changing")
+    assert has_text(host, TARGET, "newest file") && saved(host)?.state == .Conflict
+}
+
+test "a linked session stops a recovery only when it has something left to do" {
+    let host = session_host("mounted", DOLLY_FILE)
+    put(mut host, "C:/Dolly/logs/s0/session.json", journal("restored").replace("s1", "s0"))
+    host.links = ["C:/Dolly/logs/s0/session.json"]
+    assert recovered_by(run_recovery(mut host, .Recover(.None))) == [SESSION.clone()]
+
+    // Its files are never changed through the link.
+    let pending = session_host("mounted", DOLLY_FILE)
+    pending.links = ["${SESSION}/session.json"]
+    let message = "Could not read Dolly's recovery journal at ${SESSION}: linked session directory or journal"
+    assert failure_of(run_recovery(mut pending, .Recover(.None))) == message
+    assert has_text(pending, TARGET, DOLLY_FILE) && saved(pending)?.state == .Mounted
+}

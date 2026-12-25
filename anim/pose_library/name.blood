@@ -1,0 +1,74 @@
+namespace dolly_anim.pose_library
+
+/// MAX_NAME_CHARS is the most characters in the name of a pose.
+pub const MAX_NAME_CHARS: u64 = 64
+/// MAX_NAME_BYTES is the most bytes in the name of a pose. The game's pose drawer reads no longer name.
+pub const MAX_NAME_BYTES: u64 = 255
+/// MAX_HERO_CHARS is the most characters in a hero tag.
+pub const MAX_HERO_CHARS: u64 = 64
+/// NUMBER_CHARS is how much of a name to keep free for the number that makes it unique.
+priv const NUMBER_CHARS: u64 = 6
+
+/// is_space reports whether a character separates words: a Unicode space, an ASCII separator or a zero character.
+priv fn is_space(char: std.text.Char) -> bool { char == 0 || (char >= 28 && char <= 31) || std.text.is_whitespace(char) }
+
+/// is_plain reports whether a character is a lowercase ASCII letter or a digit.
+priv fn is_plain(char: std.text.Char) -> bool { (char >= 'a' && char <= 'z') || (char >= '0' && char <= '9') }
+
+/// clean_words returns the start of a text, with one space between words. It holds at most `limit` characters and MAX_NAME_BYTES bytes.
+priv fn clean_words(text: str, limit: u64) -> str {
+    // Put a space before a word once its first character fits.
+    let out = ""
+    let count: u64 = 0
+    let is_apart = false
+    for char in text.chars() {
+        if is_space(char) {
+            is_apart = !out.is_empty()
+            continue
+        }
+        let next = if is_apart { " " } else { "" }
+        next.push_char(char)
+        count += if is_apart { 2 } else { 1 }
+        if count > limit || out.len() + next.len() > MAX_NAME_BYTES { break }
+        out.push(next)
+        is_apart = false
+    }
+    out
+}
+
+/// clean_name returns the name to save a pose under. It has no line breaks or tabs and is cut to a length that the game can read.
+pub fn clean_name(name: str) -> str fails { LibraryError } {
+    let out = clean_words(name, MAX_NAME_CHARS)
+    if out.is_empty() { fail refused("A pose needs a name") }
+    out
+}
+
+/// clean_hero_tag returns a hero tag in lower case, with an underscore for each run of other characters.
+/// Empty text means that a pose suits every hero.
+pub fn clean_hero_tag(tag: str) -> str {
+    // Replace the other characters.
+    let out = ""
+    let is_run = false
+    for char in std.text.lower(tag).chars() {
+        let is_kept = is_plain(char) || char == '-' || char == '_'
+        if is_kept { out.push_char(char) } else if !is_run { out.push("_") }
+        is_run = !is_kept
+    }
+
+    // Every character left is one byte. Trim again after the cut, so that cleaning a clean tag changes nothing.
+    let bare = std.text.trim_bytes(out, { byte => byte == '_' })
+    std.text.trim_bytes(bare[0..std.num.min(MAX_HERO_CHARS, bare.len())], { byte => byte == '_' })
+}
+
+/// numbered_name returns a base name with the lowest number that no taken name has. Case does not matter.
+priv fn numbered_name(base: str, taken: [str]) -> str fails { LibraryError } {
+    // Cut the base so that the number fits.
+    let stem = clean_words(clean_name(base)?, MAX_NAME_CHARS - NUMBER_CHARS)
+
+    // One of the first numbers must be free, because each name can take only one.
+    for number in 1..taken.len() + 1 {
+        let name = "$stem $number"
+        if !taken.any({ other => std.text.eq_fold(other, name) }) { return name }
+    }
+    "$stem ${taken.len() + 1}"
+}

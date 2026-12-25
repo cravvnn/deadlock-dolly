@@ -1,0 +1,170 @@
+namespace dolly_replay.lift.stream_client
+
+/// READY_LIMIT bounds the ready handshake line length in bytes.
+pub const READY_LIMIT: u64 = 64 * 1024
+/// REPLY_LIMIT bounds a control reply line length in bytes.
+pub const REPLY_LIMIT: u64 = 1024 * 1024
+/// MAX_FX_HIDDEN bounds the number of hidden particle system ids in one filter request.
+pub const MAX_FX_HIDDEN: u64 = 1024
+
+/// StreamClientError reports a replay stream client refusal or transport failure.
+@derive(Eq)
+pub struct StreamClientError {
+    /// message describes the failure for the user.
+    pub message: str,
+}
+
+/// stream_err constructs a StreamClientError from message.
+priv fn stream_err(message: str) -> StreamClientError { StreamClientError { message: message.clone() } }
+
+/// AttachSync selects full or delta synchronization when attaching to a replay stream.
+@derive(Copy, Eq)
+pub enum AttachSync {
+    /// Full requests full packet synchronization.
+    Full,
+    /// Delta requests delta packet synchronization.
+    Delta,
+}
+
+/// name returns the CLI flag value for attach synchronization.
+pub fn AttachSync.name(sync: AttachSync) -> str {
+    match sync {
+        .Full => "full",
+        .Delta => "delta",
+    }
+}
+
+/// ClientConfig configures a ReplayStreamClient session.
+@derive(Eq)
+pub struct ClientConfig {
+    /// replay_path is the source .dem file path.
+    pub replay_path: str,
+    /// owner_pid identifies the owning Dolly process.
+    pub owner_pid: u32,
+    /// stub_path is the path of the stub .dem file generated for playdemo.
+    pub stub_path: str,
+    /// ring_mb is the shared-memory ring size in megabytes.
+    pub ring_mb: u32 = 8,
+    /// idle_seconds is the helper idle timeout in seconds.
+    pub idle_seconds: f64 = 15.0,
+    /// start_tick is the initial replay tick.
+    pub start_tick: u32 = 0,
+    /// hide_mask is the initial entity hide bitmask.
+    pub hide_mask: u32 = 0,
+    /// attach_sync selects full or delta attach synchronization.
+    pub attach_sync: AttachSync = .Full,
+    /// fx_names_path optionally supplies a particle name catalog path.
+    pub fx_names_path: str = "",
+}
+
+/// ReadyInfo holds the validated ready handshake fields reported by the replay server.
+@derive(Eq)
+pub struct ReadyInfo {
+    /// abi is the negotiated protocol version.
+    pub abi: u32,
+    /// pipe is the control pipe endpoint name.
+    pub pipe: str,
+    /// shm is the shared-memory ring mapping name.
+    pub shm: str,
+    /// sha256 is the replay file digest when reported.
+    pub sha256: str,
+    /// raw is the full decoded JSON object.
+    pub raw: std.json.Value,
+}
+
+/// FxFilter holds a validated particle system visibility filter request.
+@derive(Eq)
+pub struct FxFilter {
+    /// hide_all hides every particle system when true.
+    pub hide_all: bool = false,
+    /// hidden holds sorted, unique non-zero particle system ids.
+    pub hidden: Vec<u64> = [],
+    /// solo isolates a single particle system id when non-zero.
+    pub solo: u64 = 0,
+}
+
+/// build_server_args formats the command line passed to DollyReplayServer.exe.
+pub fn build_server_args(config: ClientConfig) -> Vec<str> {
+    let args: Vec<str> = [
+        "serve", config.replay_path.clone(),
+        "--pid", "${config.owner_pid}",
+        "--stub", config.stub_path.clone(),
+        "--ring-mb=${config.ring_mb}",
+        "--idle-seconds=${config.idle_seconds}",
+        "--start=${config.start_tick}",
+        "--hide=${config.hide_mask}",
+        "--attach-sync=${config.attach_sync.name()}",
+    ]
+    if !config.fx_names_path.is_empty() { args.push("--fx-names=${config.fx_names_path}") }
+    args
+}
+
+/// validate_fx_filter deduplicates, sorts and validates particle filter identifiers.
+pub fn validate_fx_filter(hide_all: bool, hidden: [u64], solo: u64) -> FxFilter fails { StreamClientError } {
+    // Reject zero ids and sort unique particle identifiers.
+    let unique: Vec<u64> = []
+    let seen: Set<u64> = Set.new()
+    for id in hidden {
+        if id == 0 { fail stream_err("set_fx_filter: invalid particle system ids") }
+        if seen.insert(id) { unique.push(id) }
+    }
+    if unique.len() > MAX_FX_HIDDEN { fail stream_err("set_fx_filter: invalid particle system ids") }
+    unique.sort()
+    FxFilter { hide_all, hidden: unique, solo }
+}
+
+/// encode_request serializes a control request object as a newline-terminated JSON line.
+pub fn encode_request(op: str, seq: Option<u64>, epoch: u64, move fields: std.json.ObjectBuilder) -> str {
+    fields.push("op", .Str { value: op.clone() })
+    if seq is .Some(n) {
+        fields.push("seq", std.json.Value.from_u64(n))
+        if epoch != 0 { fields.push("epoch", std.json.Value.from_u64(epoch)) }
+    }
+    "${std.json.encode(fields.finish())}\n"
+}
+
+/// decode_ready parses and validates the server's initial ready JSON line.
+pub fn decode_ready(line: str) -> ReadyInfo fails { StreamClientError } {
+    // Enforce ready size limit and decode JSON object.
+    if line.len() > READY_LIMIT { fail stream_err("DollyReplayServer.exe sent an invalid ready line") }
+    let trimmed = std.text.trim(line)
+    if trimmed.is_empty() { fail stream_err("DollyReplayServer.exe exited before it was ready") }
+    let doc = try { std.json.Value.parse(trimmed)? } catch {
+        std.json.Bad { .. } => fail stream_err("DollyReplayServer.exe sent an invalid ready line"),
+    }
+    if !doc.is_object() { fail stream_err("DollyReplayServer.exe sent an invalid ready line") }
+
+    // Check ready flag and ABI compatibility.
+    let is_ready = if doc.get_view("ready") is .Some(v) { v.as_bool() == .Some(true) } else { false }
+    if !is_ready {
+        let detail = read_str(doc, "error")
+        fail stream_err(if detail.is_empty() { "DollyReplayServer.exe did not start" } else { detail })
+    }
+    let abi = (if doc.get_view("abi") is .Some(v) { v.as_u64() ?? 0 } else { 0 }).to_u32()
+    if abi != STREAM_ABI { fail stream_err("DollyReplayServer.exe speaks an unsupported protocol") }
+    ReadyInfo {
+        abi, pipe: read_str(doc, "pipe"), shm: read_str(doc, "shm"), sha256: read_str(doc, "sha256"), raw: doc,
+    }
+}
+
+/// decode_reply parses a newline-delimited control reply and rejects error replies.
+pub fn decode_reply(op: str, line: str) -> std.json.Value fails { StreamClientError } {
+    // Parse the reply line and fail when ok is not true.
+    if line.len() > REPLY_LIMIT { fail stream_err("DollyReplayServer.exe sent an oversized reply") }
+    let doc = try { std.json.Value.parse(std.text.trim(line))? } catch {
+        std.json.Bad { .. } => fail stream_err("DollyReplayServer.exe sent an invalid reply"),
+    }
+    if !doc.is_object() { fail stream_err("DollyReplayServer.exe sent an invalid reply") }
+    let ok = if doc.get_view("ok") is .Some(v) { v.as_bool() == .Some(true) } else { false }
+    if !ok {
+        let detail = read_str(doc, "error")
+        fail stream_err("$op: ${if detail.is_empty() { "refused" } else { detail }}")
+    }
+    doc
+}
+
+/// read_str returns a string member of doc, or empty text when absent.
+priv fn read_str(doc: std.json.Value, key: str) -> str {
+    let .Some(value) = doc.get_view(key) else { return "" }
+    if value is .Str { value: text } { text.clone() } else { "" }
+}

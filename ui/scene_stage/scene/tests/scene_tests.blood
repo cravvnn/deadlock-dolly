@@ -1,0 +1,124 @@
+namespace dolly_ui.scene_stage.scene
+
+test "tile grid layout matches scene_page._redraw_tile_grid parity" {
+    let dflt = compute_tile_grid(571, 10, 1.0)
+    assert dflt == TileGridLayout { cols: 5, tile_w: 104, tile_h: 110, thumb_sz: 70, rows: 2, total_height: 244 }
+    let narrow = compute_tile_grid(300, 7, 1.0)
+    assert narrow == TileGridLayout { cols: 4, tile_w: 120, tile_h: 110, thumb_sz: 70, rows: 2, total_height: 244 }
+    let wide = compute_tile_grid(900, 12, 1.5)
+    assert wide == TileGridLayout { cols: 5, tile_w: 165, tile_h: 165, thumb_sz: 105, rows: 3, total_height: 543 }
+    let empty = compute_tile_grid(571, 0, 1.0)
+    assert empty == TileGridLayout { cols: 5, tile_w: 104, tile_h: 110, thumb_sz: 70, rows: 0, total_height: 100 }
+}
+
+test "catalog filtering, labels, scrollbar thumb, and favorite toggle work" {
+    let items: Vec<CatalogEntry> = [
+        CatalogEntry { id: 1, name: "Barrel", model: "models/barrel.vmdl", category: "Props", alias: "prop_barrel", mod_pack: "Autumn", is_favorite: true },
+        CatalogEntry { id: 2, name: "Lantern", model: "models/lantern.vmdl", category: "Street" },
+    ]
+    assert format_asset_label(items[0]) == "Barrel · Internal name: prop_barrel · Mod: Autumn"
+    assert format_light_asset_label(PLUME_LABEL) == "Volumetric plume"
+    assert format_light_asset_label(FOG_VOLUME_LABEL) == "Localized fog volume"
+    assert format_light_asset_label("Spot") == "Spot light"
+    assert catalog_status_text(1234, 200, "") == "1,234 models · 200 shown"
+    assert filter_catalog_entries(items, "Favorites", "").len() == 1
+    assert filter_catalog_entries(items, "All", "lantern").len() == 1
+
+    // Scrollbar thumb hides when full content fits and clamps when scrolled.
+    assert !scrollbar_thumb_span(200, 0.0, 1.0).is_visible
+    let mid = scrollbar_thumb_span(200, 0.25, 0.75)
+    assert mid.is_visible && mid.y0 > 2.0 && mid.y1 <= 198.0
+
+    // Favorite toggle flips entry state and emits SaveFavorite.
+    let page = ScenePage.new()
+    assert page.set_catalog(items, 2, "") == .RequestThumbnails(2)
+    assert page.favorite_view().label == "★ Favorited"
+    assert page.dispatch(.ToggleFavorite(1)) == .SaveFavorite(1)
+    assert page.favorite_view().label == "☆ Favorite"
+    assert page.dispatch(.SetCatalogSource(.Lights)) == .None
+    assert !page.favorite_view().is_enabled && !page.filter_spec().is_enabled
+}
+
+test "inspector enablement and slider labels match scene_page._set_inspector_enabled" {
+    let spot = PlacedObject { uid: 1, name: "Key", kind: .Light, light_type: "spot" }
+    let sun = PlacedObject { uid: 2, name: "Sun", kind: .Light, light_type: "directional" }
+    let plume = PlacedObject { uid: 3, name: "Steam", kind: .Plume }
+    let fog = PlacedObject { uid: 4, name: "Mist", kind: .FogVolume }
+    let prop = PlacedObject { uid: 5, name: "Crate", kind: .Prop }
+
+    // Outside Objects mode both cards stay hidden.
+    assert !inspector_enablement(.Weather, .Some(spot.clone())).show_inspector
+    let spot_en = inspector_enablement(.Objects, .Some(spot))
+    assert spot_en.show_inspector && spot_en.show_light_card && spot_en.soft_and_fog_enabled && spot_en.light_type_enabled
+    let sun_en = inspector_enablement(.Objects, .Some(sun))
+    assert sun_en.show_light_card && !sun_en.soft_and_fog_enabled && sun_en.light_type_enabled
+    let plume_en = inspector_enablement(.Objects, .Some(plume))
+    assert plume_en.show_light_card && !plume_en.shadows_and_players_enabled && !plume_en.light_type_enabled
+    let fog_en = inspector_enablement(.Objects, .Some(fog))
+    assert fog_en.show_light_card && !fog_en.shadows_and_players_enabled
+    let prop_en = inspector_enablement(.Objects, .Some(prop))
+    assert prop_en.show_inspector && !prop_en.show_light_card
+
+    // Dynamic slider captions swap cleanly for Plume and Fog volume.
+    assert light_slider_labels(.Light) == LightSliderLabels { intensity_label: "Intensity", softness_label: "Softness" }
+    assert light_slider_labels(.Plume) == LightSliderLabels { intensity_label: "Density", softness_label: "Jet speed" }
+    assert light_slider_labels(.FogVolume) == LightSliderLabels { intensity_label: "Density", softness_label: "Edge falloff" }
+}
+
+test "object CRUD, transform validation, soft reflection, and object cap work" {
+    let page = ScenePage.new()
+    page.max_objects = 2
+    let _ = page.dispatch(.SetMode(.Objects))
+    let _ = page.dispatch(.SetCatalogSource(.Lights))
+    let _ = page.dispatch(.SelectLightTile("Spot"))
+    assert page.dispatch(.AddSelectedAsset) == .SyncObjects
+    assert page.object_count_text() == "1 / 2"
+
+    // Duplicate succeeds once then cap refuses the third object.
+    assert page.dispatch(.DuplicateSelected) == .SyncObjects
+    assert page.object_count_text() == "2 / 2"
+    assert page.dispatch(.DuplicateSelected) == .None && page.last_error != ""
+
+    // Invalid transform is rejected without mutating the selected object.
+    let bad = PlacedObject { uid: 99, name: "Bad", scale: -1.0 }
+    assert page.dispatch(.UpdateSelected(bad)) == .None && page.last_error != ""
+
+    // Cone clamping, bone attachment, soft reflection, and camera framing work.
+    let edit = PlacedObject { uid: 0, name: "Rim", kind: .Light, light_type: "spot", inner_cone: 60.0, outer_cone: 40.0, intensity: 12.0 }
+    assert page.dispatch(.UpdateSelected(edit)) == .SyncObjects
+    let .Some(updated) = page.selected_object() else { assert false; return }
+    assert updated.inner_cone == 40.0 && updated.outer_cone == 40.0
+    assert page.dispatch(.SetSelectedBone("hand_r")) == .SyncObjects
+    assert page.dispatch(.ApplySoftReflection) == .SyncObjects
+    let .Some(soft) = page.selected_object() else { assert false; return }
+    assert soft.softness == 0.85 && soft.intensity == 2.5 && soft.natural_falloff
+    assert page.dispatch(.KeySoftness) == .KeyObjectChannel { uid: soft.uid, channel: "softness" }
+    assert page.dispatch(.FocusCamera) == .FocusCameraOn(soft.uid)
+    assert page.dispatch(.AimFromCamera) == .AimObjectFromCamera(soft.uid)
+
+    // Clear requires confirmation; delete drops selection cleanly.
+    assert page.dispatch(.ClearObjects { confirmed: false }) == .None && page.objects.len() == 2
+    assert page.dispatch(.DeleteSelected) == .SyncObjects && page.objects.len() == 1
+    assert page.dispatch(.ClearObjects { confirmed: true }) == .SyncObjects && page.objects.len() == 0
+}
+
+test "weather enablement matches scene_page.set_enabled for wet ground and lens rain" {
+    let off = WeatherSettings {}
+    let off_en = weather_enablement(off)
+    assert !off_en.weather_sliders_enabled && off_en.wet_ground_enabled && !off_en.tracks_checkbox_enabled
+
+    let wet_only = WeatherSettings { wet_ground: 0.4 }
+    assert !weather_enablement(wet_only).weather_sliders_enabled && weather_enablement(wet_only).tracks_checkbox_enabled
+
+    let rain = WeatherSettings { preset: "Rain", lens_rain: true }
+    let rain_en = weather_enablement(rain)
+    assert rain_en.weather_sliders_enabled && rain_en.lens_sliders_enabled && rain_en.tracks_checkbox_enabled
+    assert format_weather_caption("Wet ground", "0.40", "") == "Wet ground · 0.40"
+
+    let page = ScenePage.new()
+    assert page.weather_notice() == OFF_NOTICE
+    let _ = page.dispatch(.UpdateWeather(WeatherSettings { preset: "Snow", fog_density: 5.0, wind_speed: 9.0 }))
+    assert page.weather_notice() == ON_NOTICE && page.weather.fog_density == 1.0 && page.weather.wind_speed == 2.0
+    assert page.dispatch(.ResetFog) == .SyncWeather && page.weather.fog_density == 0.0
+    assert page.dispatch(.ResetSky) == .SyncWeather && page.weather.sky_preset == "Default"
+}

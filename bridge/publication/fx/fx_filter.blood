@@ -1,0 +1,604 @@
+namespace dolly_bridge.publication.fx
+
+/// FX_WIRE_MAGIC identifies the DLYFXF01 live FX filter wire block.
+pub const FX_WIRE_MAGIC: str = "DLYFXF01"
+
+/// FX_WIRE_ABI is the supported DLYFXF01 ABI version.
+pub const FX_WIRE_ABI: u32 = 1
+
+/// FX_WIRE_OFFSET is the shared-memory byte offset of DLYFXF01.
+pub const FX_WIRE_OFFSET: u64 = 2281472
+
+/// FX_HEADER_SIZE is the packed byte size of the DLYFXF01 header.
+pub const FX_HEADER_SIZE: u64 = 48
+
+/// FX_ITEM_SIZE is the packed byte size of one DLYFXF01 item row.
+pub const FX_ITEM_SIZE: u64 = 204
+
+/// FX_MAX_ITEMS is the maximum number of live FX items encoded in DLYFXF01.
+pub const FX_MAX_ITEMS: u64 = 64
+
+/// FX_BLOCK_BYTES is the total packed size of DLYFXF01 (48 + 64 * 204 = 13104).
+pub const FX_BLOCK_BYTES: u64 = 13104
+
+/// FX_PATH_BYTES is the fixed UTF-8 path buffer length.
+pub const FX_PATH_BYTES: u64 = 128
+
+/// FX_NAME_BYTES is the fixed UTF-8 display name buffer length.
+pub const FX_NAME_BYTES: u64 = 40
+
+/// FX_OWNER_BYTES is the fixed UTF-8 owner label buffer length.
+pub const FX_OWNER_BYTES: u64 = 24
+
+/// FX_MAX_HIDDEN is the maximum number of hidden effect paths saved in a shot.
+pub const FX_MAX_HIDDEN: u64 = 48
+
+/// FX_LINGER_TICKS is how long a particle system remains listed after ending.
+pub const FX_LINGER_TICKS: i64 = 256
+
+/// FX_FLAG_AVAILABLE marks live FX data as available.
+pub const FX_FLAG_AVAILABLE: u32 = 1
+
+/// FX_FLAG_HIDE_ALL marks hide-all-particles mode.
+pub const FX_FLAG_HIDE_ALL: u32 = 2
+
+/// FX_FLAG_STAGE marks Stage FX mode.
+pub const FX_FLAG_STAGE: u32 = 4
+
+/// FX_FLAG_SOLO marks active solo preview mode.
+pub const FX_FLAG_SOLO: u32 = 8
+
+/// FX_ITEM_EMITTING marks an actively emitting effect row.
+pub const FX_ITEM_EMITTING: u8 = 1
+
+/// FX_ITEM_HIDDEN marks a hidden effect row.
+pub const FX_ITEM_HIDDEN: u8 = 2
+
+/// FX_ITEM_SOLO marks the soloed effect row.
+pub const FX_ITEM_SOLO: u8 = 4
+
+/// FX_ITEM_ABILITY_SLOT_SHIFT locates the 3-bit Deadlock ability slot inside row flags.
+pub const FX_ITEM_ABILITY_SLOT_SHIFT: u8 = 3
+
+/// FX_ITEM_ABILITY_SLOT_MASK masks the 3-bit Deadlock ability slot inside row flags.
+pub const FX_ITEM_ABILITY_SLOT_MASK: u8 = 0x38
+
+/// MURMUR_SEED is the MurmurHash64B seed matching Source 2 particle resource IDs.
+priv const MURMUR_SEED: u64 = 0xEDABCDEF
+
+/// MURMUR_M is the MurmurHash64B mixing constant.
+priv const MURMUR_M: u32 = 0x5BD1E995
+
+/// FxError reports validation failures in FX filter state or paths.
+@derive(Eq)
+pub struct FxError {
+    /// message describes the FX filter validation failure.
+    pub message: str,
+}
+
+/// fx_error constructs an FxError with message.
+priv fn fx_error(message: str) -> FxError { FxError { message: message.clone() } }
+
+/// normalize_fx_path trims, converts backslashes, lowercases, and strips trailing "_c".
+pub fn normalize_fx_path(path: str) -> str {
+    let bytes: Vec<u8> = []
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        bytes.push(if b == '\\' { '/' } else { b })
+    }
+    let lowered = std.text.lower(std.text.trim((try std.text.from_utf8(bytes)).unwrap_or("")))
+    if lowered.ends_with("_c") { lowered[0..lowered.len() - 2].clone() } else { lowered }
+}
+
+/// murmur_mix mixes one 32-bit word into MurmurHash64B accumulator h.
+priv fn murmur_mix(h: u32, raw_k: u32) -> u32 {
+    let k = raw_k.wrapping_mul(MURMUR_M)
+    k ^= k >> 24
+    k = k.wrapping_mul(MURMUR_M)
+    h.wrapping_mul(MURMUR_M) ^ k
+}
+
+/// murmur64b computes the exact 64-bit MurmurHash64B digest matching fx_filter._murmur64b.
+pub fn murmur64b(data: [u8], seed: u64 = MURMUR_SEED) -> u64 {
+    // Initialize both 32-bit halves with the seed and payload length.
+    let h1 = (seed ^ data.len()).to_u32()
+    let h2 = (seed >> 32).to_u32()
+    let i: u64 = 0
+    let n = data.len()
+
+    // Process 8-byte blocks into h1 and h2.
+    while n - i >= 8 {
+        let w1 = data[i].to_u32() | (data[i + 1].to_u32() << 8) | (data[i + 2].to_u32() << 16) | (data[i + 3].to_u32() << 24)
+        let w2 = data[i + 4].to_u32() | (data[i + 5].to_u32() << 8) | (data[i + 6].to_u32() << 16) | (data[i + 7].to_u32() << 24)
+        h1 = murmur_mix(h1, w1)
+        h2 = murmur_mix(h2, w2)
+        i += 8
+    }
+
+    // Fold optional 4-byte word and remaining 1..3 tail bytes.
+    if n - i >= 4 {
+        let w = data[i].to_u32() | (data[i + 1].to_u32() << 8) | (data[i + 2].to_u32() << 16) | (data[i + 3].to_u32() << 24)
+        h1 = murmur_mix(h1, w)
+        i += 4
+    }
+    let rem = n - i
+    if rem == 3 { h2 ^= data[i + 2].to_u32() << 16 }
+    if rem >= 2 { h2 ^= data[i + 1].to_u32() << 8 }
+    if rem >= 1 {
+        h2 ^= data[i].to_u32()
+        h2 = h2.wrapping_mul(MURMUR_M)
+    }
+
+    // Final avalanche across both halves.
+    h1 = (h1 ^ (h2 >> 18)).wrapping_mul(MURMUR_M)
+    h2 = (h2 ^ (h1 >> 22)).wrapping_mul(MURMUR_M)
+    h1 = (h1 ^ (h2 >> 17)).wrapping_mul(MURMUR_M)
+    h2 = (h2 ^ (h1 >> 19)).wrapping_mul(MURMUR_M)
+    (h1.to_u64() << 32) | h2.to_u64()
+}
+
+/// parse_fallback_hex extracts the 64-bit id from "fx_<16 lower hex>.vpcf".
+priv fn parse_fallback_hex(text: str) -> Option<u64> {
+    if text.len() != 24 || !text.starts_with("fx_") || !text.ends_with(".vpcf") { return .None }
+    let acc: u64 = 0
+    for i in 3..19 {
+        let b = text.byte(i)
+        let digit: u64 = if std.text.is_ascii_digit(b) {
+            (b - '0').to_u64()
+        } else if b >= 'a' && b <= 'f' {
+            (b - 'a').to_u64() + 10
+        } else {
+            return .None
+        }
+        acc = (acc << 4) | digit
+    }
+    .Some(acc)
+}
+
+/// format_hex16 renders a u64 as 16 lowercase hexadecimal characters.
+priv fn format_hex16(value: u64) -> str {
+    // Emit 16 lowercase hexadecimal digits from most significant nibble to least.
+    let digits = "0123456789abcdef"
+    let out: Vec<u8> = []
+    let shift: i64 = 60
+    while shift >= 0 {
+        out.push(digits.byte((value >> shift.to_u64()) & 0xF))
+        shift -= 4
+    }
+    (try std.text.from_utf8(out)).unwrap_or("0000000000000000")
+}
+
+/// resource_hash returns the 64-bit particle resource ID for path.
+pub fn resource_hash(path: str) -> u64 {
+    // Reuse embedded fallback IDs verbatim or hash normalized UTF-8 bytes.
+    let text = normalize_fx_path(path)
+    if parse_fallback_hex(text) is .Some(id) { return id }
+    let bytes: Vec<u8> = []
+    for i in 0..text.len() { bytes.push(text.byte(i)) }
+    murmur64b(bytes, MURMUR_SEED)
+}
+
+/// fallback_path formats an unknown particle resource hash as "fx_<16 hex>.vpcf".
+pub fn fallback_path(hash_value: u64) -> str { "fx_${format_hex16(hash_value)}.vpcf" }
+
+/// valid_fx_path enforces canonical lowercase particles/.../*.vpcf paths or fallback IDs.
+pub fn valid_fx_path(path: str) -> bool {
+    // Enforce length, canonical particles/.../*.vpcf form, and allowed characters.
+    if path.is_empty() || path.len() >= FX_PATH_BYTES { return false }
+    if parse_fallback_hex(path).is_some() { return true }
+    if path != normalize_fx_path(path) { return false }
+    if !path.starts_with("particles/") || !path.ends_with(".vpcf") { return false }
+    if path.contains("..") || path.contains("//") { return false }
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || std.text.is_ascii_digit(b) || b == '_' || b == '.' || b == '/' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// format_fx_words capitalizes particle stem words while preserving acronyms like FX/UI/AOE.
+priv fn format_fx_words(text: str) -> str {
+    // Split on delimiters and capitalize each token preserving known acronyms.
+    let acronyms: [str; 8] = ["fx", "vfx", "ui", "hud", "aoe", "npc", "cp", "lod"]
+    let parts: Vec<str> = []
+    let word: Vec<u8> = []
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '_' || b == '-' || b == ' ' || b == '\t' {
+            if !word.is_empty() {
+                parts.push(capitalize_fx_word((try std.text.from_utf8(word)).unwrap_or(""), acronyms))
+                word = []
+            }
+        } else {
+            word.push(b)
+        }
+    }
+    if !word.is_empty() { parts.push(capitalize_fx_word((try std.text.from_utf8(word)).unwrap_or(""), acronyms)) }
+    std.text.join(parts, " ")
+}
+
+/// capitalize_fx_word uppercases known acronyms or capitalizes the first byte of word.
+priv fn capitalize_fx_word(word: str, acronyms: [str; 8]) -> str {
+    for ac in acronyms {
+        if word == ac { return std.text.upper(word) }
+    }
+    let head = std.text.upper(word[0..1].clone())
+    let tail = word[1..word.len()].clone()
+    "$head$tail"
+}
+
+/// classify_fx derives (display_name, owner, category_index) matching fx_filter.classify.
+pub fn classify_fx(path: str) -> (str, str, u8) {
+    // Check friendly overrides and fallback hash paths first.
+    let p = normalize_fx_path(path)
+    match p {
+        "particles/generic/holding_gold_neutral.vpcf" => return ("Souls Bag (Unsecured)", "Player", 2),
+        "particles/generic/holding_gold_neutral_model.vpcf" => return ("Souls Bag Model", "Player", 2),
+        "particles/generic/idol_carry.vpcf" => return ("Soul Urn (Carried)", "Player", 2),
+        "particles/generic/idol_carry_model.vpcf" => return ("Soul Urn Model", "Player", 2),
+        "particles/generic/holding_gold_idol.vpcf" => return ("Soul Urn Glow", "Player", 2),
+        _ => {}
+    }
+    if parse_fallback_hex(p).is_some() {
+        let short_id = p[3..11].clone()
+        return ("Effect $short_id", "Unknown", 2)
+    }
+
+    // Determine stem and category (0 Abilities, 1 Combat, 2 World).
+    let stem = match (try std.text.rfind(p, "/")).ok() {
+        .Some(slash) => p[slash + 1..p.len()].clone(),
+        .None => p.clone(),
+    }
+    if stem.ends_with(".vpcf") { stem = stem[0..stem.len() - 5].clone() }
+    let ability_prefixes: [str; 8] = [
+        "particles/abilities/", "particles/heroes/", "particles/items/", "particles/upgrades/",
+        "particles/modifiers/", "particles/status_fx/", "particles/dynamo/", "particles/familiar/",
+    ]
+    let combat_prefixes: [str; 4] = [
+        "particles/weapon_fx/", "particles/impact_fx/", "particles/blood_impact/", "particles/blood_fx/",
+    ]
+    let combat_tokens: [str; 12] = [
+        "muzzle", "tracer", "impact", "bullet", "headshot", "lifesteal",
+        "damage", "_dmg", "_hit", "crit", "melee", "ricochet",
+    ]
+    let category: u8 = 2
+
+    // Match ability prefixes first, then combat prefixes or stem tokens.
+    let is_ability = false
+    for pre in ability_prefixes {
+        if p.starts_with(pre) { is_ability = true }
+    }
+    if is_ability {
+        category = 0
+    } else {
+        let is_combat = false
+        for pre in combat_prefixes {
+            if p.starts_with(pre) { is_combat = true }
+        }
+        for tok in combat_tokens {
+            if stem.contains(tok) { is_combat = true }
+        }
+        if is_combat { category = 1 }
+    }
+
+    // Extract owner folder and strip redundant owner prefix from the stem.
+    let owner_folders: [str; 5] = [
+        "particles/abilities/", "particles/weapon_fx/", "particles/heroes/",
+        "particles/upgrades/", "particles/items/",
+    ]
+    let owner: str = ""
+    for folder in owner_folders {
+        if p.starts_with(folder) {
+            let rest = p[folder.len()..p.len()].clone()
+            if (try std.text.find(rest, "/")).ok() is .Some(slash) {
+                owner = rest[0..slash].clone()
+            }
+            break
+        }
+    }
+    if owner.is_empty() {
+        if p.starts_with("particles/npc/") { owner = "npc" }
+        else if p.starts_with("particles/trooper/") { owner = "trooper" }
+    }
+
+    // Drop redundant owner prefixes from the stem and format final display labels.
+    let name = stem.clone()
+    if !owner.is_empty() && owner != "npc" {
+        let owner_pre = "${owner}_"
+        if name.starts_with(owner_pre) && name.len() > owner_pre.len() {
+            name = name[owner_pre.len()..name.len()].clone()
+        }
+    }
+    let cat_labels: [str; 3] = ["Abilities", "Combat", "World"]
+    let disp_owner = if owner.is_empty() { cat_labels[category.to_u64()] } else { format_fx_words(owner) }
+    (format_fx_words(name), disp_owner, category)
+}
+
+/// FxFilter stores the saved hidden effect list plus transient hide-all and solo flags.
+@derive(Eq)
+pub struct FxFilter {
+    /// hide_all suppresses every particle system when true.
+    pub hide_all: bool = false,
+    /// hidden stores sorted unique normalized effect paths.
+    pub hidden: Vec<str> = [],
+    /// solo temporarily isolates a single effect path (never persisted).
+    pub solo: str = "",
+}
+
+/// is_active reports whether any filter rule is enabled.
+pub fn FxFilter.is_active(fx: FxFilter) -> bool {
+    fx.hide_all || !fx.hidden.is_empty() || !fx.solo.is_empty()
+}
+
+/// suppressed reports whether path is hidden under the current filter rules.
+pub fn FxFilter.suppressed(fx: FxFilter, path: str) -> bool {
+    // Check hide-all, solo isolation, and the explicit hidden list in order.
+    if fx.hide_all { return true }
+    let norm = normalize_fx_path(path)
+    if !fx.solo.is_empty() { return norm != fx.solo }
+    for item in fx.hidden {
+        if item == norm { return true }
+    }
+    false
+}
+
+/// with_hidden returns a validated filter with path added to or removed from hidden.
+pub fn FxFilter.with_hidden(fx: FxFilter, path: str, hidden: bool) -> FxFilter fails { FxError } {
+    // Validate the path and rebuild the sorted unique hidden list.
+    let norm = normalize_fx_path(path)
+    if !valid_fx_path(norm) { fail fx_error("That effect has no valid path") }
+    let next: Vec<str> = []
+    let present = false
+    for item in fx.hidden {
+        if item == norm {
+            present = true
+            if hidden { next.push(item.clone()) }
+        } else {
+            next.push(item.clone())
+        }
+    }
+    if hidden && !present {
+        if next.len() >= FX_MAX_HIDDEN {
+            fail fx_error("A shot can hide at most $FX_MAX_HIDDEN effects; show one first")
+        }
+        next.push(norm)
+    }
+    next.sort()
+    FxFilter { hidden: next, ..fx.clone() }
+}
+
+/// with_solo returns a validated filter isolating path (or clearing solo when empty).
+pub fn FxFilter.with_solo(fx: FxFilter, path: str) -> FxFilter fails { FxError } {
+    let norm = if path.is_empty() { "" } else { normalize_fx_path(path) }
+    if !norm.is_empty() && !valid_fx_path(norm) { fail fx_error("That effect has no valid path") }
+    FxFilter { solo: norm, ..fx.clone() }
+}
+
+/// saved strips the transient solo flag before writing to shot JSON.
+pub fn FxFilter.saved(fx: FxFilter) -> FxFilter {
+    if fx.solo.is_empty() { fx.clone() } else { FxFilter { solo: "", ..fx.clone() } }
+}
+
+/// split_hash splits a 64-bit hash into two exact 32-bit float carriers.
+pub fn split_hash(hash_value: u64) -> (f64, f64) {
+    ((hash_value & 0xFFFFFFFF).to_f64(), ((hash_value >> 32) & 0xFFFFFFFF).to_f64())
+}
+
+/// join_hash reconstructs a 64-bit hash from its two 32-bit halves.
+pub fn join_hash(lo: f64, hi: f64) -> u64 {
+    (lo.to_u64() & 0xFFFFFFFF) | ((hi.to_u64() & 0xFFFFFFFF) << 32)
+}
+
+/// FxItem summarizes one live or stage particle system row for DLYFXF01.
+@derive(Eq)
+pub struct FxItem {
+    /// path is the normalized particle path.
+    pub path: str,
+    /// hash is the 64-bit MurmurHash64B resource ID.
+    pub hash: u64,
+    /// name is the humanized display name.
+    pub name: str,
+    /// owner is the hero or category owner label.
+    pub owner: str,
+    /// category indexes 0 Abilities, 1 Combat, 2 World.
+    pub category: u8,
+    /// instances counts live active instances.
+    pub instances: u32 = 0,
+    /// emitting marks actively emitting instances.
+    pub emitting: bool = false,
+    /// ability_slot stores Deadlock signature ability slot 1..4, or 0 when unmapped.
+    pub ability_slot: u8 = 0,
+}
+
+/// is_slot_delim reports whether byte separates tokens inside a particle path.
+priv fn is_slot_delim(b: u8) -> bool { b == '/' || b == '_' || b == '-' }
+
+/// ability_slot_for infers Deadlock signature slot 1..4 from normalized ability effect paths.
+pub fn ability_slot_for(path: str) -> u8 {
+    // Only ability-prefixed particle paths map to signature slots 1..4.
+    let p = normalize_fx_path(path)
+    let prefixes: [str; 8] = [
+        "particles/abilities/", "particles/heroes/", "particles/items/", "particles/upgrades/",
+        "particles/modifiers/", "particles/status_fx/", "particles/dynamo/", "particles/familiar/",
+    ]
+    let ok = false
+    for pre in prefixes {
+        if p.starts_with(pre) { ok = true }
+    }
+    if !ok { return 0 }
+
+    // Ultimate keywords in the filename stem always map to slot 4.
+    let stem = match (try std.text.rfind(p, "/")).ok() {
+        .Some(slash) => p[slash + 1..p.len()].clone(),
+        .None => p.clone(),
+    }
+    if stem.ends_with(".vpcf") { stem = stem[0..stem.len() - 5].clone() }
+    if stem == "ult" || stem == "ultimate" || stem.contains("_ult") || stem.contains("ult_") || stem.contains("ultimate") {
+        return 4
+    }
+
+    // Match explicit ability/ab/slot/skill/a tokens followed by digit 1..4.
+    let n = p.len()
+    for i in 0..n {
+        if i > 0 && !is_slot_delim(p.byte(i - 1)) { continue }
+        let keys: [str; 5] = ["ability", "skill", "slot", "ab", "a"]
+        for k in keys {
+            let kl = k.len()
+            if i + kl >= n { continue }
+            if p[i..i + kl] != k { continue }
+            let pos = i + kl
+            if pos < n && (p.byte(pos) == '_' || p.byte(pos) == '-') { pos += 1 }
+            if pos >= n { continue }
+            let d = p.byte(pos)
+            if d >= '1' && d <= '4' && (pos + 1 == n || is_slot_delim(p.byte(pos + 1)) || p.byte(pos + 1) == '.') {
+                return d - '0'
+            }
+        }
+    }
+    0
+}
+
+/// item_for classifies path and builds an FxItem ready for wire packing.
+pub fn item_for(path: str, instances: u32 = 0, emitting: bool = false, ability_slot: Option<u8> = .None) -> FxItem {
+    // Normalize path, classify metadata, and clamp signature ability slot to 0..4.
+    let norm = normalize_fx_path(path)
+    let (name, owner, category) = classify_fx(norm)
+    let raw_slot = ability_slot ?? ability_slot_for(norm)
+    let slot: u8 = if raw_slot <= 4 { raw_slot } else { 0 }
+    FxItem { path: norm.clone(), hash: resource_hash(norm), name, owner, category, instances, emitting, ability_slot: slot }
+}
+
+/// FxFilterBlock holds a decoded DLYFXF01 live FX filter wire block.
+@derive(Eq)
+pub struct FxFilterBlock {
+    /// sequence is the even seqlock sequence number.
+    pub sequence: u32,
+    /// flags holds the FX_FLAG_* bitmask.
+    pub flags: u32,
+    /// revision records the published filter revision.
+    pub revision: u32,
+    /// live counts actively emitting rows.
+    pub live: u32,
+    /// hidden counts suppressed rows.
+    pub hidden: u32,
+    /// tick records the replay tick or stage playhead milliseconds.
+    pub tick: u32,
+    /// key packs the FX filter hotkey chord (vk | modifiers << 16).
+    pub key: u32,
+    /// items holds the decoded FX item rows.
+    pub items: Vec<FxItem>,
+}
+
+/// pack_fx_filter encodes the 13104-byte DLYFXF01 live FX filter wire block.
+pub fn pack_fx_filter(
+    sequence: u32,
+    items: [FxItem],
+    fx: FxFilter,
+    available: bool = true,
+    is_stage: bool = false,
+    revision: u32 = 0,
+    tick: u32 = 0,
+    key: u32 = 0,
+) -> Vec<u8> {
+    // Compute header counts and flags matching fx_filter.pack.
+    let buf = dolly_bridge.publication.wire.zeros(FX_BLOCK_BYTES)
+    let count = if !available { 0 } else if items.len() < FX_MAX_ITEMS { items.len() } else { FX_MAX_ITEMS }
+    let live: u32 = 0
+    let hidden_count: u32 = 0
+    let any_solo = false
+    for i in 0..count {
+        let item = items[i].clone()
+        if item.emitting { live += 1 }
+        if fx.suppressed(item.path) { hidden_count += 1 }
+        if !fx.solo.is_empty() && item.path == fx.solo { any_solo = true }
+    }
+    let flags: u32 = (if available { FX_FLAG_AVAILABLE } else { 0 })
+        | (if fx.hide_all { FX_FLAG_HIDE_ALL } else { 0 })
+        | (if is_stage { FX_FLAG_STAGE } else { 0 })
+        | (if any_solo { FX_FLAG_SOLO } else { 0 })
+
+    // Write the 48-byte <8s10I header magic and counts.
+    dolly_bridge.publication.wire.put_magic(mut buf, 0, FX_WIRE_MAGIC)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 8, sequence)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 12, FX_WIRE_ABI)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 16, flags)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 20, revision)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 24, count.to_u32())
+
+    // Write live, hidden, tick, key, and reserved header fields.
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 28, live)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 32, hidden_count)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 36, tick)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 40, key)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 44, 0)
+
+    // Encode each 204-byte <IIBBH128s40s24s FX item row.
+    let off = FX_HEADER_SIZE
+    for i in 0..count {
+        let item = items[i].clone()
+        let slot: u8 = if item.ability_slot <= 4 { item.ability_slot } else { 0 }
+        let row_flags: u8 = (if item.emitting { FX_ITEM_EMITTING } else { 0 })
+            | (if fx.suppressed(item.path) { FX_ITEM_HIDDEN } else { 0 })
+            | (if !fx.solo.is_empty() && item.path == fx.solo { FX_ITEM_SOLO } else { 0 })
+            | ((slot & 0x7) << FX_ITEM_ABILITY_SLOT_SHIFT)
+        let inst: u16 = if item.instances > 0xFFFF { 0xFFFF } else { item.instances.to_u16() }
+        dolly_bridge.publication.wire.put_u32_le(mut buf, off, (item.hash & 0xFFFFFFFF).to_u32())
+        dolly_bridge.publication.wire.put_u32_le(mut buf, off + 4, (item.hash >> 32).to_u32())
+        buf[off + 8] = item.category
+        buf[off + 9] = row_flags
+        dolly_bridge.publication.wire.put_u16_le(mut buf, off + 10, inst)
+        dolly_bridge.publication.wire.put_fixed_str(mut buf, off + 12, FX_PATH_BYTES, item.path)
+        dolly_bridge.publication.wire.put_fixed_str(mut buf, off + 140, FX_NAME_BYTES, item.name)
+        dolly_bridge.publication.wire.put_fixed_str(mut buf, off + 180, FX_OWNER_BYTES, item.owner)
+        off += FX_ITEM_SIZE
+    }
+    buf
+}
+
+/// unpack_fx_filter parses a 13104-byte DLYFXF01 block or returns none when all zero.
+pub fn unpack_fx_filter(data: [u8]) -> Option<FxFilterBlock> fails { FxError } {
+    // Reject wrong-sized blocks and return none for all-zero uninitialized pages.
+    if data.len() != FX_BLOCK_BYTES { fail fx_error("FX filter block returned the wrong size") }
+    let any_nonzero = false
+    for b in data {
+        if b != 0 { any_nonzero = true }
+    }
+    if !any_nonzero { return .None }
+
+    // Validate header magic, ABI, count bound, reserved word, and even sequence parity.
+    let magic = dolly_bridge.publication.wire.read_magic(data, 0, 8)
+    let sequence = dolly_bridge.publication.wire.get_u32_le(data, 8)
+    let abi = dolly_bridge.publication.wire.get_u32_le(data, 12)
+    let flags = dolly_bridge.publication.wire.get_u32_le(data, 16)
+    let revision = dolly_bridge.publication.wire.get_u32_le(data, 20)
+    let count = dolly_bridge.publication.wire.get_u32_le(data, 24).to_u64()
+
+    // Read remaining header counters and verify build compatibility.
+    let live = dolly_bridge.publication.wire.get_u32_le(data, 28)
+    let hidden = dolly_bridge.publication.wire.get_u32_le(data, 32)
+    let tick = dolly_bridge.publication.wire.get_u32_le(data, 36)
+    let key = dolly_bridge.publication.wire.get_u32_le(data, 40)
+    let reserved = dolly_bridge.publication.wire.get_u32_le(data, 44)
+    if magic != FX_WIRE_MAGIC || abi != FX_WIRE_ABI || count > FX_MAX_ITEMS || reserved != 0 || (sequence & 1) != 0 {
+        fail fx_error("FX filter block does not match this build")
+    }
+
+    // Decode each 204-byte row with NUL-terminated strings.
+    let items: Vec<FxItem> = []
+    let off = FX_HEADER_SIZE
+    for _ in 0..count {
+        let lo = dolly_bridge.publication.wire.get_u32_le(data, off).to_u64()
+        let hi = dolly_bridge.publication.wire.get_u32_le(data, off + 4).to_u64()
+        let category = data[off + 8]
+        let row_flags = data[off + 9]
+        let instances = dolly_bridge.publication.wire.get_u16_le(data, off + 10).to_u32()
+        let path = (try dolly_bridge.publication.wire.get_fixed_str(data, off + 12, FX_PATH_BYTES, "path")).unwrap_or("")
+        let name = (try dolly_bridge.publication.wire.get_fixed_str(data, off + 140, FX_NAME_BYTES, "name")).unwrap_or("")
+        let owner = (try dolly_bridge.publication.wire.get_fixed_str(data, off + 180, FX_OWNER_BYTES, "owner")).unwrap_or("")
+        let ability_slot = (row_flags & FX_ITEM_ABILITY_SLOT_MASK) >> FX_ITEM_ABILITY_SLOT_SHIFT
+        items.push(FxItem { path, hash: lo | (hi << 32), name, owner, category, instances, emitting: (row_flags & FX_ITEM_EMITTING) != 0, ability_slot })
+        off += FX_ITEM_SIZE
+    }
+    .Some(FxFilterBlock { sequence, flags, revision, live, hidden, tick, key, items })
+}

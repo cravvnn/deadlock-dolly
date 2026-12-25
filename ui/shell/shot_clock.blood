@@ -1,0 +1,26 @@
+namespace dolly_ui.shell
+
+/// ShotClock is what the card needs to know about the shot.
+@derive(Copy, Eq)
+pub struct ShotClock {
+    /// duration is the length in seconds.
+    pub duration: f64 = 0.0,
+    /// has_keys says whether the shot has a camera key.
+    pub has_keys: bool = false,
+    /// start_tick is the replay tick at time zero.
+    pub start_tick: i64 = 0,
+    /// tick_rate is the number of replay ticks in a second.
+    pub tick_rate: f64 = 64.0,
+}
+
+/// whole_even rounds to a whole number. A half goes to the even one.
+priv fn whole_even(value: f64) -> i64 { std.f64.round_ties_even(value).to_i64() }
+
+/// tick_at returns the replay tick closest to a shot time.
+pub fn ShotClock.tick_at(clock: ShotClock, time: f64) -> i64 { whole_even(clock.start_tick.to_f64() + time * clock.tick_rate) }
+
+/// limit_for returns the right end of the slider. An empty shot leaves room to place its first cameras.
+pub fn ShotClock.limit_for(clock: ShotClock, time: f64) -> f64 {
+    let length = std.num.max(0.0f64, clock.duration)
+    if clock.has_keys { std.num.max(1.0f64, length) } else { std.num.max(10.0f64, std.num.max(length, time)) }
+}

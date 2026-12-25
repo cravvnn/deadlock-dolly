@@ -1,0 +1,20 @@
+namespace dolly_media.audio
+
+/// DownloadProgress turns download counts into a few messages, one for each tenth.
+@derive(Copy, Eq)
+pub struct DownloadProgress {
+    /// tenth is the last tenth that was reported.
+    priv tenth: Option<u64> = .None,
+}
+
+/// report returns the message for a new tenth, or none when nothing worth saying has changed. The end is always reported.
+pub fn DownloadProgress.report(mut p: DownloadProgress, done: u64, total: u64) -> Option<str> {
+    // An unknown size counts as no progress.
+    let ratio = if total == 0 { 0.0 } else { std.f64.round_ties_even(done.to_f64() * 100.0 / total.to_f64()) }
+    let percent = if ratio > 100.0 { 100u64 } else { ratio.to_u64() }
+
+    // Report each tenth once.
+    if p.tenth == .Some(percent / 10) && percent < 100 { return .None }
+    p.tenth = .Some(percent / 10)
+    .Some("Downloading reconstructed-audio helper... $percent%")
+}

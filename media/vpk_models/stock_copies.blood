@@ -1,0 +1,103 @@
+namespace dolly_media.vpk_models
+
+/// COPIES_ARCHIVE is the name of the archive with Dolly's copies of the game's own models.
+pub const COPIES_ARCHIVE: str = "pak03_dir.vpk"
+
+/// PackedFile is a file to put in an archive.
+@derive(Eq)
+pub struct PackedFile {
+    /// path is where the game finds the file.
+    pub path: str,
+    /// content is what it holds.
+    pub content: Vec<u8>,
+}
+
+/// name_order returns the extension, the folder and the name of a path, in the order in which an archive sorts them.
+/// A space stands for the top folder. It returns none for a name without an extension.
+priv fn name_order(path: str) -> Option<(str, str, str)> {
+    // Split the path into its parts.
+    let parts = path_parts(path.replace("\\", "/"))
+    if parts.is_empty() { return .None }
+    let name = parts[parts.len() - 1].clone()
+    let dot: Option<u64> = try std.text.rfind(name, ".")
+    let .Some(at) = dot else { return .None }
+    let folder = if parts.len() == 1 { " " } else { std.text.join(parts[..parts.len() - 1].to_vec(), "/") }
+    .Some((name[at + 1..].clone(), folder, name[..at].clone()))
+}
+
+/// pack_archive returns an archive that holds all of its files in its index.
+pub fn pack_archive(files: [PackedFile]) -> Vec<u8> {
+    // Sort the files.
+    let sorted: Vec<((str, str, str), u64)> = []
+    for i in 0..files.len() { if name_order(files[i].path) is .Some(order) { sorted.push((order, i)) } }
+    sorted.sort_by({ a, b => a.0.0.cmp(b.0.0).then(a.0.1.cmp(b.0.1)).then(a.0.2.cmp(b.0.2)) })
+
+    // Write the list, which names each extension and each folder once, and the contents.
+    let tree = std.bytes.Bytes.new()
+    let data = std.bytes.Bytes.new()
+    for i in 0..sorted.len() {
+        let ((extension, folder, name), at) = sorted[i].clone()
+        let is_new_extension = i == 0 || sorted[i - 1].0.0 != extension
+        let is_new_folder = is_new_extension || sorted[i - 1].0.1 != folder
+        if i > 0 && is_new_folder { tree.push_byte(0) }
+        if i > 0 && is_new_extension { tree.push_byte(0) }
+        if is_new_extension { tree.push_str("$extension\0") }
+        if is_new_folder { tree.push_str("$folder\0") }
+        tree.push_str("$name\0")
+        push_entry(mut tree, data.len().to_u32(), files[at].content)
+        data.push_bytes(files[at].content)
+    }
+    for _ in 0..if sorted.is_empty() { 1u64 } else { 3 } { tree.push_byte(0) }
+
+    // Write the header of version 2. Three of its parts are empty.
+    let out = std.bytes.Bytes.new()
+    for number in [0x55AA1234u32, 2, tree.len().to_u32(), data.len().to_u32(), 0, 0, 0] { out.push_u32_le(number) }
+    out.push_bytes(tree)
+    out.push_bytes(data)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// push_entry adds what follows a file's name in the list.
+priv fn push_entry(mut tree: std.bytes.Bytes, offset: u32, content: [u8]) {
+    // The checksum, the bytes in the list, the archive part, the place, the length and the end mark.
+    tree.push_u32_le(std.hash.crc32(content))
+    tree.push_u16_le(0)
+    tree.push_u16_le(dolly_media.vpk_particles.INLINE_ARCHIVE)
+    tree.push_u32_le(offset)
+    tree.push_u32_le(content.len().to_u32())
+    tree.push_u16_le(0xFFFF)
+}
+
+/// copied_models returns the sorted paths of the game's own characters that a mod changes. Dolly keeps a copy of each one.
+pub fn ModelSource.copied_models(source: ModelSource) -> Vec<str> {
+    let paths: Vec<str> = []
+    for key in source.modded.keys_view() {
+        let .Some(found) = source.stock.lookup(key) else { continue }
+        let .Packed { entry, .. } = found.place else { continue }
+        if needs_stock_copy(entry.path) { paths.push(entry.path.clone()) }
+    }
+    paths.sort_by({ a, b => std.text.lower(a).cmp(std.text.lower(b)) })
+    paths
+}
+
+/// save_stock_copies writes an archive with a copy of each of the game's own characters that a mod changes. It returns how many.
+/// It leaves out a model that cannot be read, and writes nothing if there is no copy to make.
+pub fn ModelSource.save_stock_copies(
+    source: ModelSource, folder: str, name: str,
+) -> u64 needs { std.sys.Fs } fails { dolly_media.vpk_particles.CatalogError } {
+    // Read the models.
+    let files: Vec<PackedFile> = []
+    for path in source.copied_models() {
+        let content: Option<Vec<u8>> = try source.read_model(path, true, MAX_MODEL_BYTES)
+        if content is .Some(bytes) { files.push(PackedFile { path: stock_copy_path(path), content: bytes }) }
+    }
+    if files.is_empty() { return 0 }
+
+    // Write the archive in one step.
+    let path = std.path.join(folder, name)
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic(path, pack_archive(files))?
+    } catch { std.sys.IoError { .. } => fail dolly_media.vpk_particles.file_error(path) }
+    files.len()
+}

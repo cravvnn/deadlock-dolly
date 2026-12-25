@@ -1,0 +1,220 @@
+namespace dolly_ui.sound_browser
+
+// The digests in this file come from the canvases of dolly/sound_browser_ui.py, which did the same with the same numbers.
+
+/// CLIP_NAMES are the names of the clips.
+priv const CLIP_NAMES: [str; 4] = ["Haze (02): Hello", "Lady Geist: x", "Gun", "Mo & Krill (11): a"]
+
+/// drawn_track returns a track, or none if it would hold nothing.
+priv fn drawn_track(mut row: Draws) -> Option<StageTrack> {
+    // Add a song.
+    let track = StageTrack {}
+    if draw(mut row, 4) > 0 {
+        let start = draw_real(mut row, 40, 4.0) - 2.0
+        let duration = if draw_one_in(mut row, 5) { 0.0 } else { draw_real(mut row, 300, 10.0) }
+        let song = TrackClip { id: MAIN_CLIP, path: "C:/song.wav", name: "Song", bus: .Music, start, duration, is_muted: draw_one_in(mut row, 5) }
+        if draw_one_in(mut row, 2) { for _ in 0..16 { song.peaks.push(draw_real(mut row, 101, 100.0)) } }
+        track.clips.push(song)
+    }
+
+    // Add clips in the saved order, which is by their start. The song stays first.
+    let first = track.clips.len()
+    for index in 0..draw(mut row, 5) {
+        let bus = if draw_one_in(mut row, 8) { TrackBus.Music } else if draw(mut row, 2) == 0 { TrackBus.Voice } else { TrackBus.Sfx }
+        let name = CLIP_NAMES[draw(mut row, 4)].clone()
+        let start = draw_real(mut row, 240, 10.0)
+        let duration = if draw_one_in(mut row, 6) { 0.0 } else { rounded(draw_real(mut row, 60, 10.0) + 0.1, 4) }
+        track.clips.push(TrackClip { id: (index + 1).to_u32(), path: "C:/c.wav", name, bus, start, duration, is_muted: draw_one_in(mut row, 5) })
+        let place = track.clips.len() - 1
+        while place > first && track.clips[place - 1].start > start {
+            track.clips.swap(place - 1, place)
+            place -= 1
+        }
+    }
+
+    // A silent song silences its lane.
+    if track.clips.any({ clip => clip.id == MAIN_CLIP && clip.is_muted }) {
+        for clip in mut track.clips { if clip.bus == .Music { clip.is_muted = true } }
+    }
+
+    // Choose the settings.
+    track.mix.ducks_music = draw_one_in(mut row, 2)
+    track.mix.duck_db = DUCK_CHOICES[draw(mut row, 4)]
+    let time: f64 = 0.0
+    for _ in 0..draw(mut row, 4) {
+        time += 0.5 + draw_real(mut row, 40, 10.0)
+        track.snap_times.push(rounded(time, 4))
+    }
+    if track.clips.is_empty() && track.snap_times.is_empty() { .None } else { .Some(track) }
+}
+
+/// track_event writes what the person asks for with the lanes.
+priv fn track_event(event: Option<TrackEvent>) -> str {
+    match event {
+        .Some(.Select(id)) => if id is .Some(clip) { "select $clip" } else { "select -" },
+        .Some(.Scrub(time)) => "scrub ${real_text(time)}",
+        .Some(.Audition(id)) => "play $id",
+        .Some(.Edit(.Move { id, start, bus })) => "move $id ${real_text(start)} ${bus.label()}",
+        .Some(.Edit(.Mute { id, is_muted })) => "mute $id ${flag(is_muted)}",
+        .Some(.Edit(.MuteBus { bus, .. })) => "bus ${bus.label()}",
+        .Some(.Edit(.Remove(id))) => "remove $id",
+        .Some(.Edit(_)) => "other",
+        .None => "",
+    }
+}
+
+/// lane_lines writes what a lane shows.
+priv fn lane_lines(mut out: Vec<str>, lane: LaneBox) {
+    let place = "${lane.bus.label()} ${real_text(lane.rect.top)} ${real_text(lane.rect.bottom)}"
+    out.push("$place ${flag(lane.is_empty)} mute ${rect_text(lane.mute)} ${flag(lane.is_muted)} ${lane.duck ?? ""}")
+    let clips: Vec<str> = ["${clip.id} ${rect_text(clip.rect)}" for clip in lane.clips]
+    out.push(" clips ${joined(clips)} ghost ${if lane.ghost is .Some(ghost) { rect_text(ghost) } else { "" }}")
+}
+
+/// track_lines writes everything that the lanes show, apart from the waveforms.
+priv fn track_lines(mut out: Vec<str>, view: TrackView, title: str) {
+    // Write the state.
+    let (start, span) = view.window()
+    let selected = if view.selected is .Some(id) { "$id" } else { "-" }
+    out.push(title.clone())
+    out.push("view ${real_text(start)} ${real_text(span)} ${real_text(view.duration())} ${real_text(view.playhead())} $selected")
+
+    // Write the layout.
+    let .Some(layout) = view.layout() else { return }
+    let ticks: Vec<str> = ["${tick.text}@${real_text(tick.x)}${if tick.is_left { "e" } else { "w" }}" for tick in layout.ticks]
+    out.push("ticks ${std.text.join(ticks, " ")}")
+    for lane in layout.lanes { lane_lines(mut out, lane) }
+    out.push("bar ${rect_text(layout.bar)} thumb ${rect_text(layout.thumb)}")
+    out.push("head ${if layout.playhead is .Some(x) { real_text(x) } else { "-" }}")
+}
+
+/// letters_width returns the width of a text whose letters are all 6 pixels wide.
+priv fn letters_width(text: str) -> f64 {
+    let width: f64 = 0.0
+    for _ in text.chars() { width += 6.0 }
+    width
+}
+
+/// wave_lines writes the waveforms and the labels of the clips.
+priv fn wave_lines(mut out: Vec<str>, view: TrackView) {
+    // Write the music.
+    let .Some(track) = view.track() else { return }
+    for clip in track.clips {
+        if clip_place(view, clip).1 != .Music { continue }
+        for bar in view.music_bars(clip) {
+            let kind = if clip.is_muted { "m" } else if bar.is_played { "p" } else { "a" }
+            let full = if bar.is_ducked { reach_text(bar.full) } else { "-" }
+            out.push("${bar.x.to_i64()} ${reach_text(bar.envelope)} ${reach_text(bar.core)} $kind $full")
+        }
+    }
+
+    // Write the clips of the other lanes.
+    for bus in [TrackBus.Voice, TrackBus.Sfx] {
+        for clip in track.clips {
+            if clip_place(view, clip).1 != bus { continue }
+            let .Some(rect) = clip_rect(view, clip) else { continue }
+            let label = view.clip_label(clip, rect, letters_width)
+            let line = "clip ${real_text(rect.left)}"
+            if label.name != "" { line = "$line [${label.name}@${real_text(label.name_x)}]" }
+            if label.turn != "" { line = "$line [${label.turn}@${real_text(label.turn_x)}]" }
+            for bar in label.bars { line = "$line ${real_text(bar.x)}:${reach_text(bar.reach)}${if bar.is_played { "p" } else { "" }}" }
+            out.push(line)
+        }
+    }
+}
+
+/// drawn_ghost returns a place for a dragged sound, or none.
+priv fn drawn_ghost(mut row: Draws) -> Option<DropGhost> {
+    let lane = draw(mut row, 4)
+    if lane == 3 { return .None }
+    let start = draw_real(mut row, 200, 10.0)
+    .Some(DropGhost { bus: LANES[lane], start, duration: 0.4 + draw_real(mut row, 40, 10.0) })
+}
+
+/// track_step does something with the lanes.
+priv fn track_step(mut row: Draws, mut view: TrackView, width: u64, height: u64) -> str {
+    let kind = draw(mut row, 14)
+    match kind {
+        0 | 1 | 2 | 3 => {
+            let before = track_event(view.release())
+            let place = draw_point(mut row, width + 20, height + 10)
+            if kind == 0 { place = at(place.x, draw_real(mut row, px(view.scale, 22.0).to_u64(), 1.0)) }
+            let after = track_event(view.press(place))
+            return if before == "" || after == "" { "$before$after" } else { "$before; $after" }
+        },
+        4 | 5 | 6 | 7 => { return track_event(view.drag(draw_point(mut row, width + 20, height + 10))) },
+        8 => { return track_event(view.release()) },
+        9 => {
+            let x = draw_real(mut row, width, 1.0)
+            view.zoom(x, draw(mut row, 4) > 0)
+        },
+        10 => { view.pan(draw_one_in(mut row, 3)) },
+        11 => { return track_event(if draw(mut row, 2) == 0 { view.press_mute() } else { view.press_delete() }) },
+        12 => { return track_event(view.double_click(draw_point(mut row, width + 20, height + 10))) },
+        _ => { view.show_ghost(drawn_ghost(mut row)) },
+    }
+    ""
+}
+
+/// track_run writes what happens in a run of the lanes.
+priv fn track_run(run: u64) -> Vec<str> {
+    // Show a track.
+    let row = draws(run)
+    let view = TrackView.new(draw_scale(mut row))
+    let width = 600 + draw(mut row, 900)
+    let height = px(view.scale, TRACK_HEIGHT).to_u64()
+    let track = drawn_track(mut row)
+    view.resize(width.to_f64(), height.to_f64())
+    view.show(track, draw_real(mut row, 200, 10.0))
+
+    // Use it.
+    let out: Vec<str> = []
+    track_lines(mut out, view, "0 ")
+    for step in 1..15 {
+        let event = track_step(mut row, mut view, width, height)
+        track_lines(mut out, view, "$step $event")
+    }
+    wave_lines(mut out, view)
+    out
+}
+
+/// Canvas is a part of the window.
+@derive(Copy, Eq)
+priv enum Canvas {
+    /// Tracks are the lanes.
+    Tracks,
+    /// Results is the list.
+    Results,
+    /// Script is the conversation.
+    Script,
+}
+
+/// runs_digest returns the digest of each fourth run of a canvas below 60, starting from one of the first four.
+priv fn runs_digest(canvas: Canvas, first: u64) -> u64 {
+    let hash: u64 = 0xcbf29ce484222325
+    for run in 0..60 {
+        if run % 4 != first { continue }
+        let lines = match canvas {
+            .Tracks => track_run(run),
+            .Results => list_run(run),
+            .Script => script_run(run),
+        }
+        hash = digest(hash, lines)
+    }
+    hash
+}
+
+test "the lanes do what the Python app does" {
+    let known: [u64; 4] = [0xe5bf856bbaa31035, 0xf6376fd22e35422a, 0xbd85f5416a9d7a2b, 0x9990f4e58397a535]
+    for first in 0..4 { assert (first, runs_digest(.Tracks, first)) == (first, known[first]) }
+}
+
+test "the list does what the Python app does" {
+    let known: [u64; 4] = [0xdd024903bb4564f6, 0xdc04cc30f9ca679c, 0xe54a8c94a5020cf, 0x79b994706f1b42c1]
+    for first in 0..4 { assert (first, runs_digest(.Results, first)) == (first, known[first]) }
+}
+
+test "the script does what the Python app does" {
+    let known: [u64; 4] = [0x34e4e374daab8dea, 0xfa1ce27521b0af26, 0x77c0adb3aa8759da, 0xdb4281b0ecfe8243]
+    for first in 0..4 { assert (first, runs_digest(.Script, first)) == (first, known[first]) }
+}

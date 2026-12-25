@@ -1,0 +1,8 @@
+namespace dolly_replay.s2
+
+/// FieldError says why the paths or the values of an entity could not be read.
+@derive(Copy, Eq)
+pub enum FieldError {
+    /// BadPath means a path is too deep or has a part outside 0 to 65535.
+    BadPath,
+}

@@ -1,0 +1,179 @@
+namespace dolly_bridge
+
+/// TEST_NONCE is the random part of the marks in these tests.
+priv const TEST_NONCE: [u8; 24] = [1; 24]
+/// TEST_BEGIN is the first mark that it makes.
+priv const TEST_BEGIN: str = "DOLLY_BEGIN_010101010101010101010101"
+/// TEST_END is the second one.
+priv const TEST_END: str = "DOLLY_END_010101010101010101010101"
+
+/// test_request creates a request for the replay's status.
+priv fn test_request(allows_tail: bool) -> ConsoleRequest { ConsoleRequest { command: "demo_info", timeout: 2.0, completion: [], allows_tail } }
+
+/// open_console returns a connected console with the smallest limit and a request that started at zero.
+priv fn open_console(move request: ConsoleRequest) -> Console fails { BridgeError } {
+    let console = new_console(.NetCon, 1024, VCONSOLE_VERSION)?
+    console.open()
+    let _ = console.begin(move request, TEST_NONCE, 0.0)?
+    console
+}
+
+/// say sends text from the game.
+priv fn say(mut console: Console, text: str) { let _ = console.receive(std.bytes.of_str(text), WesternText {}) }
+
+/// print_packet wraps bytes in a VConsole print message.
+priv fn print_packet(text: [u8]) -> Vec<u8> {
+    let packet = new_block("PRNT")
+    packet.word(0)
+    packet.half((40 + text.len()).to_u16().swap_bytes())
+    packet.half(0)
+    packet.raw(zeros(28))
+    packet.raw(text)
+    packet.finish()
+}
+
+test "a console packet has the length and a zero at the end" {
+    let packet = encode_command("status", VCONSOLE_VERSION)?
+    assert std.text.to_hex(packet) == "434d4e4400d400000013000073746174757300"
+    assert refusal(try encode_command(" ", 0)) == "Command must be a nonempty string."
+    assert refusal(try encode_command("a\nquit", 0)) == "Console command cannot contain NUL or line breaks."
+    assert encode_command("x".repeat(65522), 0)?.len() == 65535
+    assert refusal(try encode_command("x".repeat(65523), 0)) == "Console command exceeds the VConsole packet limit."
+}
+
+test "print messages survive any split between reads" {
+    let stream = print_packet(std.bytes.of_str("one\n\0\0"))
+    stream.push_bytes(print_packet(std.bytes.of_str("two")))
+    let reader = new_vconsole_reader()
+    let texts: Vec<Vec<u8>> = []
+    for byte in stream { for text in reader.feed([byte])? { texts.push(text.clone()) } }
+    assert texts.len() == 2
+    assert texts[0] == std.bytes.of_str("one\n") && texts[1] == std.bytes.of_str("two")
+    let other = new_vconsole_reader()
+    assert refusal(try other.feed(std.bytes.of_str("prnt00000000"))) == "Invalid VConsole packet type. Check console protocol/launch port."
+}
+
+test "console text falls back to the older encoding" {
+    let reader = new_console_text_reader()
+    assert reader.feed([0x61, 0xc3], WesternText {}) == "a"
+    assert reader.feed([0xa9], WesternText {}) == "é"
+    assert reader.feed([0xe9, 0x20], WesternText {}) == "é "
+    assert decode_console_text([0x80], WesternText {}) == "€"
+}
+
+test "the first line with an error is found" {
+    assert error_text("Playing back demo: 'match.dem' at tick 100\n").is_none()
+    assert error_text("fine\n  Unknown command: foo_bar\n") == .Some("Unknown command: foo_bar")
+    assert error_text("[Net] Error: bad state\n") == .Some("[Net] Error: bad state")
+    assert error_text("\u{1b}[31mConVar x NOT FOUND\u{1b}[0m") == .Some("ConVar x NOT FOUND")
+    assert error_text("requires  sv_cheats 1").is_some() && error_text("requires sv_cheats2").is_none()
+    assert error_text("unknown commands").is_none() && error_text("terror: x").is_none()
+}
+
+test "a help reply tells whether a name exists" {
+    assert help_command("sv_cheats")? == "help sv_cheats"
+    assert refusal(try help_command("a;quit")) == "Expected one plain console variable/command name."
+    assert is_supported("fov", "> help fov\nfov : 90") == .Some(true)
+    assert is_supported("fov", "> help fov\nsv_fov : 90").is_none()
+    assert is_supported("fov", "Unknown command: fov") == .Some(false)
+}
+
+test "the replay's contents give its length but no tick" {
+    let info = parse_demo_info("Demo contents for C:\\a.dem:\nDemoFileHeader: \n x: 1\nDemoFileInfo: \n playback_time: 100.0\n playback_ticks: 6400\n")?
+    assert info.name == .Some("C:\\a.dem") && info.tick.is_none() && info.is_playing
+    assert info.total_ticks == .Some(6400) && info.tick_rate == .Some(64.0)
+    assert refusal(try parse_demo_info("Demo contents for a.dem:\nDemoFileInfo: \n")) == "Incomplete demo_info response: missing DemoFileHeader."
+    assert refusal(try parse_demo_info("Demo contents for a:\nDemoFileHeader:\nDemoFileInfo: playback_time: nan")) == "Invalid total playback_time in demo_info metadata."
+    assert !parse_demo_info("Error - Not currently playing back a demo.")?.is_playing
+}
+
+test "an older reply gives the tick and a matching pause" {
+    let line = "Playing back demo: 'it's.dem' at tick 100\n"
+    let paused = parse_demo_info("${line}Demo paused at engine time 1.5, demo tick 100\n")?
+    assert paused.name == .Some("it's.dem") && paused.tick == .Some(100) && paused.is_paused
+    assert !parse_demo_info("${line}Demo paused at engine time 1.5, demo tick 99\n")?.is_paused
+    assert !parse_demo_info("Demo paused at engine time 1.5, demo tick 100\n${line}")?.is_paused
+}
+
+test "the live tick is the first number of the status line" {
+    let info = parse_demo_tick("[Demo] Currently playing 5 of 10 ticks. Minutes:0.10 File:\"b c.dem\"\r\n")?
+    assert info.tick == .Some(5) && info.total_ticks == .Some(10) && info.name == .Some("b c.dem")
+    assert parse_demo_tick("Currently playing 5 of 10 ticks. Minutes:.5")?.name.is_none()
+    assert refusal(try parse_demo_tick("Currently playing 11 of 10 ticks. Minutes:1")) == "Invalid live replay tick range in demo_goto response."
+    assert refusal(try parse_demo_tick("> Currently playing 1 of 10 ticks. Minutes:1")).starts_with("Unrecognized live replay status")
+    assert parse_game_build("Build: 1 (revision 2)\n Build: 6801 (revision 12)\n") == .Some(6801)
+}
+
+test "only this computer's console is allowed" {
+    assert check_console_address("localhost", 29090)? == "127.0.0.1"
+    assert check_console_address("::1", 1)? == "::1"
+    assert refusal(try check_console_address("10.0.0.1", 1)) == "The dolly console must be on this computer's loopback address."
+    assert refusal(try check_console_address("example.com", 1)) == "Only numeric loopback console addresses are supported."
+    assert refusal(try check_console_address("127.0.0.1", 0)) == "Invalid console port."
+}
+
+test "a reply is the text between the printed marks" {
+    // The repeated command does not count as a mark, and the end of an older warning may come before one.
+    let console = open_console(test_request(false))?
+    say(mut console, "old\n> echo ${TEST_BEGIN}\n delta from${TEST_BEGIN}\r\nIgnoring CSVCMsg_UserCo")
+    say(mut console, "mmands_t with no command dataanswer\n")
+    assert console.poll(1.0).is_none()
+    say(mut console, "[Console] ${TEST_END}\nlater\n")
+    assert console.poll(1.0) == .Some(ConsoleReply.Text("answer"))
+    assert console.poll(1.0).is_none() && console.has_warnings()
+
+    // The history keeps everything.
+    assert console.recent_output(6)? == "later\n"
+}
+
+test "a request can wait for later messages" {
+    let request = ConsoleRequest { completion: [CountedMessage { before: "Removed ", after: " cvars" }], ..test_request(false) }
+    let console = open_console(move request)?
+    say(mut console, "${TEST_BEGIN}\n${TEST_END}\nRemoved  cvars\n")
+    assert console.poll(1.0).is_none()
+    say(mut console, "Removed 12 cvars\n")
+    assert console.poll(1.0) == .Some(ConsoleReply.Text("Removed  cvars\nRemoved 12 cvars"))
+}
+
+test "a request ends at its deadline" {
+    let console = open_console(test_request(false))?
+    assert console.next_deadline() == .Some(2.0)
+    assert refusal(try console.begin(test_request(false), TEST_NONCE, 1.0)) == "Another console request is not finished."
+    assert console.poll(1.9).is_none()
+    assert console.poll(2.0) == .Some(ConsoleReply.TimedOut("No complete netcon response to 'demo_info' within 2s."))
+    assert console.next_deadline().is_none() && console.is_connected()
+}
+
+test "a flood fails a request unless its end is enough" {
+    // Without permission, the reply is an error.
+    let flood = "${TEST_BEGIN}\n${"x".repeat(1500)}\nPlaying back demo: 'a' at tick 1\n${TEST_END}\n"
+    let strict = open_console(test_request(false))?
+    say(mut strict, flood)
+    assert strict.poll(0.0) is .Some(.Failed(_))
+
+    // With it, the reply starts at the last answer about the replay.
+    let tolerant = open_console(test_request(true))?
+    say(mut tolerant, flood)
+    assert tolerant.poll(0.0) == .Some(ConsoleReply.Text("Playing back demo: 'a' at tick 1"))
+    say(mut tolerant, "${"y".repeat(700)}\n")
+    assert tolerant.recent_output(4096)?.len() <= 2048
+}
+
+test "a lost connection fails the request and keeps the history" {
+    let console = open_console(test_request(false))?
+    say(mut console, "before\n")
+    console.lost("Game closed the console connection.")
+    assert console.poll(0.0) == .Some(ConsoleReply.Failed("Game closed the console connection."))
+    assert refusal(try console.send("status")) == "Game closed the console connection."
+    assert console.recent_output(100)? == "before\n"
+    console.open()
+    assert console.send("status")? == std.bytes.of_str("status\n") && console.recent_output(100)? == ""
+}
+
+test "invalid packets end the connection" {
+    let console = new_console(.VConsole, 1024, VCONSOLE_VERSION)?
+    assert refusal(try console.send("status")) == "Console is not connected."
+    console.open()
+    say(mut console, "SSH-2.0-OpenSSH")
+    assert !console.is_connected() && console.failure() == "Invalid VConsole packet type. Check console protocol/launch port."
+}

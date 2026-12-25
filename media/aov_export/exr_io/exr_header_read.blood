@@ -1,0 +1,199 @@
+namespace dolly_media.aov_export.exr_io
+
+/// ChannelKind is the name and the type of a channel in a file.
+@derive(Eq)
+priv struct ChannelKind {
+    /// name is the name of the channel.
+    priv name: str,
+    /// is_half says whether the values have 16 bits instead of 32.
+    priv is_half: bool,
+}
+
+/// PartHeader is what the header of a part says.
+priv struct PartHeader {
+    /// name is the name of the part.
+    priv name: str,
+    /// channels lists the channels in the order of their values.
+    priv channels: Vec<ChannelKind>,
+    /// width is the number of pixels in a line.
+    priv width: u64,
+    /// height is the number of lines.
+    priv height: u64,
+    /// first_line is the number of the top line.
+    priv first_line: i64,
+    /// compression is how the lines are stored.
+    priv compression: ExrCompression,
+    /// texts holds the further text attributes.
+    priv texts: Vec<(str, str)>,
+    /// numbers holds the further number attributes.
+    priv numbers: Vec<(str, f32)>,
+    /// chromaticities says what the colors mean.
+    priv chromaticities: Option<[f32; 8]>,
+}
+
+/// HeaderFields holds the attributes of a header as far as they have been read. The last of several with one name counts.
+priv struct HeaderFields {
+    /// name is the name of the part.
+    priv name: str = "main",
+    /// kind is what the part stores. A file with one part need not say it.
+    priv kind: str = "scanlineimage",
+    /// channels is the channel list.
+    priv channels: Option<Vec<ChannelKind>> = .None,
+    /// window holds the left, top, right and bottom pixel.
+    priv window: Option<(i64, i64, i64, i64)> = .None,
+    /// compression is the stored compression number.
+    priv compression: Option<u8> = .None,
+    /// chunk_count is the stored number of blocks.
+    priv chunk_count: Option<i32> = .None,
+    /// texts holds the further text attributes.
+    priv texts: Vec<(str, str)> = [],
+    /// numbers holds the further number attributes.
+    priv numbers: Vec<(str, f32)> = [],
+    /// chromaticities says what the colors mean.
+    priv chromaticities: Option<[f32; 8]> = .None,
+}
+
+/// parse_headers reads the start of a file up to the offset table. It also says whether the file has the form with parts.
+priv fn parse_headers(data: [u8], mut reader: std.bytes.Reader) -> (Vec<PartHeader>, bool) fails { ExrError } {
+    // Check the kind of file.
+    if data.len() < 12 || reader.u32_le() != .Some(MAGIC) { fail ExrError.NotExr }
+    let word = reader.u32_le() ?? 0
+    if word & 0xFF != VERSION { fail ExrError.Version { found: (word & 0xFF).to_i32() } }
+    if word & FLAG_TILED != 0 { fail ExrError.Tiled }
+    if word & FLAG_DEEP != 0 { fail ExrError.Deep }
+
+    // A plain file has one header.
+    let headers: Vec<PartHeader> = []
+    if word & FLAG_MULTIPART == 0 {
+        headers.push(parse_header(data, mut reader)?)
+        return (headers, false)
+    }
+
+    // An empty header ends the list of a file with parts.
+    while true {
+        let .Some(next) = reader.peek_u8() else { fail truncated("headers") }
+        if next == 0 { break }
+        headers.push(parse_header(data, mut reader)?)
+    }
+    let _ = reader.skip(1)
+    if headers.len() == 0 { fail ExrError.NoParts }
+    (headers, true)
+}
+
+/// parse_header reads the header of one part and refuses a part that does not store plain lines.
+priv fn parse_header(data: [u8], mut reader: std.bytes.Reader) -> PartHeader fails { ExrError } {
+    // An empty name ends the attributes.
+    let fields = HeaderFields {}
+    while true {
+        let .Some(next) = reader.peek_u8() else { fail truncated("header") }
+        if next == 0 { break }
+        read_attribute(data, mut reader, mut fields)?
+    }
+    let _ = reader.skip(1)
+
+    // Check what the part stores.
+    let HeaderFields { name, kind, channels: listed, window: corners, compression: stored, chunk_count: claimed, texts, numbers, chromaticities } = move fields
+    let .Some(channels) = move listed else { fail ExrError.MissingAttribute }
+    let .Some(window) = corners else { fail ExrError.MissingAttribute }
+    let .Some(code) = stored else { fail ExrError.MissingAttribute }
+    if kind != "scanlineimage" { fail ExrError.PartType { name: kind } }
+
+    // Check the size and the number of blocks.
+    let width = window.2 - window.0 + 1
+    let height = window.3 - window.1 + 1
+    if width <= 0 || height <= 0 { fail ExrError.Dimensions }
+    let _ = checked_pixels(width.to_u64(), height.to_u64())?
+    let compression = compression_from(code)?
+    let expected = chunk_count(compression, height.to_u64())
+    if claimed is .Some(found) && found.to_i64() != expected.to_i64() { fail ExrError.ChunkCount { found, expected } }
+    PartHeader {
+        name, channels, width: width.to_u64(), height: height.to_u64(), first_line: window.1, compression, texts, numbers, chromaticities,
+    }
+}
+
+/// read_attribute reads one attribute and keeps it if it is known, a text or a number.
+priv fn read_attribute(data: [u8], mut reader: std.bytes.Reader, mut fields: HeaderFields) fails { ExrError } {
+    // Read the name, the type and the value.
+    let name = read_name(data, mut reader, "attribute name")?
+    let kind = read_name(data, mut reader, "attribute type")?
+    let .Some(size) = reader.i32_le() else { fail truncated("attribute size") }
+    if size < 0 { fail truncated("attribute payload") }
+    let .Some(payload) = reader.take(size.to_u64()) else { fail truncated("attribute payload") }
+
+    // Keep the fields that describe the lines. One of another type or size counts as missing.
+    let value = std.bytes.Reader.new(payload)
+    match name {
+        "channels" => { if kind == "chlist" { fields.channels = .Some(parse_channels(payload)?) } },
+        "dataWindow" => { if kind == "box2i" && size == 16 { fields.window = .Some(read_window(mut value)) } },
+        "compression" => { if size == 1 { fields.compression = value.u8() } },
+        "chunkCount" => { if kind == "int" && size == 4 { fields.chunk_count = value.i32_le() } },
+        "name" => { if kind == "string" { fields.name = std.text.from_utf8_lossy(payload) } },
+        "type" => { if kind == "string" { fields.kind = std.text.from_utf8_lossy(payload) } },
+        "chromaticities" => { if kind == "chromaticities" && size == 32 { fields.chromaticities = .Some(read_chromaticities(mut value)) } },
+        _ => {
+            if !is_reserved(name) && kind == "string" { set_entry(mut fields.texts, name, std.text.from_utf8_lossy(payload)) }
+            if !is_reserved(name) && kind == "float" && size == 4 { set_entry(mut fields.numbers, name, next_float(mut value)) }
+        },
+    }
+}
+
+/// set_entry stores the value of an attribute in place of an earlier one with its name.
+priv fn set_entry<T>(mut entries: Vec<(str, T)>, name: str, move value: T) {
+    entries.retain({ entry => entry.0 != name })
+    entries.push((name.clone(), move value))
+}
+
+/// read_name reads text that ends with a zero byte.
+priv fn read_name(data: [u8], mut reader: std.bytes.Reader, piece: str) -> str fails { ExrError } {
+    // The zero byte must lie inside the bytes.
+    let start = reader.pos()
+    let end = std.bytes.find_byte(data, start, data.len(), 0)
+    if end == data.len() { fail truncated(piece) }
+
+    // Continue after it.
+    let _ = reader.seek(end + 1)
+    std.text.from_utf8_lossy(data[start..end])
+}
+
+/// parse_channels reads a channel list. Each channel needs its own name and one value for each pixel.
+priv fn parse_channels(payload: [u8]) -> Vec<ChannelKind> fails { ExrError } {
+    // An empty name ends the list.
+    let channels: Vec<ChannelKind> = []
+    let reader = std.bytes.Reader.new(payload)
+    while true {
+        let .Some(next) = reader.peek_u8() else { fail truncated("channel list") }
+        if next == 0 { break }
+        let name = read_name(payload, mut reader, "channel list")?
+
+        // Four bytes with a hint lie between the type and the steps across and down.
+        if reader.remaining() < 16 { fail truncated("channel list") }
+        let code = reader.i32_le() ?? 0
+        let _ = reader.skip(4)
+        let steps = (reader.i32_le(), reader.i32_le())
+        if steps.0 != .Some(1i32) || steps.1 != .Some(1i32) { fail ExrError.Subsampled { channel: name } }
+        if code != TYPE_HALF.to_i32() && code != TYPE_FLOAT.to_i32() { fail ExrError.PixelType { channel: name, code } }
+        if channels.any({ channel => channel.name == name }) { fail ExrError.RepeatedChannel { name } }
+        channels.push(ChannelKind { name, is_half: code == TYPE_HALF.to_i32() })
+    }
+    if channels.len() == 0 { fail ExrError.NoChannels }
+    channels
+}
+
+/// read_window reads the four corners of a data window.
+priv fn read_window(mut value: std.bytes.Reader) -> (i64, i64, i64, i64) {
+    let first = (next_corner(mut value), next_corner(mut value))
+    (first.0, first.1, next_corner(mut value), next_corner(mut value))
+}
+
+/// next_corner reads one coordinate.
+priv fn next_corner(mut value: std.bytes.Reader) -> i64 { (value.i32_le() ?? 0).to_i64() }
+
+/// next_float reads one number.
+priv fn next_float(mut value: std.bytes.Reader) -> f32 { std.f32.from_bits(value.u32_le() ?? 0) }
+
+/// read_chromaticities reads the eight numbers that say what the colors mean.
+priv fn read_chromaticities(mut value: std.bytes.Reader) -> [f32; 8] {
+    let numbers: [f32; 8] = [0.0; 8]
+    for i in 0..8 { numbers[i] = next_float(mut value) }
+    numbers
+}

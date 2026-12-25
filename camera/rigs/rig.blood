@@ -1,0 +1,188 @@
+namespace dolly_camera
+
+/// MAX_CAMERA_RIGS is the most rigs a shot may hold.
+pub const MAX_CAMERA_RIGS: u64 = 32
+/// MAX_RAIL_POINTS is the most points a rail may have.
+pub const MAX_RAIL_POINTS: u64 = 64
+/// MIN_SAMPLES is the fewest keys a rig compiles to.
+pub const MIN_SAMPLES: u64 = 2
+/// MAX_SAMPLES is the most keys a rig compiles to.
+pub const MAX_SAMPLES: u64 = 1000
+/// DEFAULT_SAMPLES is how many keys a rig compiles to unless it says otherwise.
+pub const DEFAULT_SAMPLES: u64 = 24
+/// MIN_DURATION is the shortest rig move in seconds.
+pub const MIN_DURATION: f64 = 0.05
+/// MAX_DURATION is the longest rig move in seconds.
+pub const MAX_DURATION: f64 = 3600.0
+/// MAX_TIME is the latest shot time in seconds that a rig may reach.
+pub const MAX_TIME: f64 = 86400.0
+/// COORD_LIMIT bounds every world coordinate of a rig.
+pub const COORD_LIMIT: f64 = 1e6
+/// LOOK_OFFSET_LIMIT bounds each component of the offset from a target.
+pub const LOOK_OFFSET_LIMIT: f64 = 1000.0
+/// MAX_RADIUS is the longest boom, orbit radius, or height change.
+pub const MAX_RADIUS: f64 = 1e5
+/// MAX_BANK_LIMIT is the steepest bank in degrees.
+pub const MAX_BANK_LIMIT: f64 = 60.0
+/// MAX_BANK_GAIN is the strongest response of the bank to a turn.
+pub const MAX_BANK_GAIN: f64 = 10.0
+/// MAX_DAMPING is the longest damping time in seconds.
+pub const MAX_DAMPING: f64 = 10.0
+/// MAX_SWEEP_DEGREES bounds every rig angle and sweep.
+pub const MAX_SWEEP_DEGREES: f64 = 3600.0
+/// RIG_TEXT_LIMIT is the length limit of a rig's id and name in characters.
+pub const RIG_TEXT_LIMIT: u64 = 64
+
+/// RigTarget is a placed character that a rig aims or focuses on.
+@derive(Copy, Eq)
+pub struct RigTarget {
+    /// uid identifies the character and is never zero.
+    pub uid: u32,
+    /// anchor is the part of the character to use.
+    pub anchor: Anchor = Anchor.Head,
+}
+
+/// Rail is a camera that follows a track.
+@derive(Eq)
+pub struct Rail {
+    /// points are the track's control points, from 2 to 64.
+    pub points: Vec<Vec3>,
+    /// track_mode selects how the points are joined.
+    pub track_mode: TrackMode = TrackMode.Polyline,
+    /// arc_height raises the middle of an arc between two points.
+    pub arc_height: f64 = 0.0,
+    /// aim_mode selects where the camera looks without a target.
+    pub aim_mode: AimMode = AimMode.Tangent,
+    /// base_angles are added to the track's direction, or used on their own.
+    pub base_angles: Angles = Angles {},
+    /// bank_limit is the steepest lean into a turn in degrees, or zero to stay level.
+    pub bank_limit: f64 = 0.0,
+    /// bank_gain multiplies the lean.
+    pub bank_gain: f64 = 1.0,
+}
+
+/// Crane is a camera at the end of a boom that swings around a pivot.
+@derive(Eq)
+pub struct Crane {
+    /// pivot is the fixed end of the boom.
+    pub pivot: Vec3 = Vec3 {},
+    /// boom_length is the distance from the pivot to the camera.
+    pub boom_length: f64 = 200.0,
+    /// start_yaw is the boom's first heading in degrees.
+    pub start_yaw: f64 = 0.0,
+    /// end_yaw is the boom's last heading in degrees.
+    pub end_yaw: f64 = 90.0,
+    /// start_pitch is the boom's first elevation in degrees.
+    pub start_pitch: f64 = 10.0,
+    /// end_pitch is the boom's last elevation in degrees.
+    pub end_pitch: f64 = 45.0,
+    /// stabilize_head keeps the camera level while the boom rises.
+    pub stabilize_head: bool = true,
+    /// base_angles are added to the boom's direction.
+    pub base_angles: Angles = Angles {},
+}
+
+/// Orbit is a camera that circles a center.
+@derive(Eq)
+pub struct Orbit {
+    /// center is the middle of the circle unless the rig has a target.
+    pub center: Vec3 = Vec3 {},
+    /// radius is the distance from the center.
+    pub radius: f64 = 200.0,
+    /// height_offset is the first height above the center.
+    pub height_offset: f64 = 64.0,
+    /// start_angle is the first position on the circle in degrees.
+    pub start_angle: f64 = 0.0,
+    /// end_angle is the last position on the circle in degrees.
+    pub end_angle: f64 = 360.0,
+    /// helix_lift is how far the camera rises during the move.
+    pub helix_lift: f64 = 0.0,
+    /// pitch_offset is added to the aim in degrees.
+    pub pitch_offset: f64 = 0.0,
+    /// yaw_offset is added to the aim in degrees.
+    pub yaw_offset: f64 = 0.0,
+    /// roll is the tilt in degrees.
+    pub roll: f64 = 0.0,
+}
+
+/// Tripod is a camera that turns in place.
+@derive(Eq)
+pub struct Tripod {
+    /// position is where the camera stands.
+    pub position: Vec3 = Vec3 {},
+    /// base_angles are the first angles.
+    pub base_angles: Angles = Angles {},
+    /// end_angles are the last angles, if the camera turns by itself.
+    pub end_angles: Option<Angles> = .None,
+    /// pan_damping is the yaw's lag in seconds.
+    pub pan_damping: f64 = 0.0,
+    /// tilt_damping is the pitch's lag in seconds.
+    pub tilt_damping: f64 = 0.0,
+    /// roll_damping is the roll's lag in seconds.
+    pub roll_damping: f64 = 0.0,
+}
+
+/// RigShape is the mechanism that moves a rig's camera.
+@derive(Eq)
+pub enum RigShape {
+    /// Rail follows a track.
+    Rail(Rail),
+    /// Crane swings on a boom.
+    Crane(Crane),
+    /// Orbit circles a center.
+    Orbit(Orbit),
+    /// Tripod turns in place.
+    Tripod(Tripod),
+}
+
+/// CameraRig is a parametric camera move that compiles to ordinary camera keys.
+@derive(Eq)
+pub struct CameraRig {
+    /// rig_id identifies the rig within its shot.
+    pub rig_id: str,
+    /// name is what the editor calls the rig, or empty text.
+    pub name: str = "",
+    /// shape is the mechanism that moves the camera.
+    pub shape: RigShape,
+    /// start_time is the shot time of the first key in seconds.
+    pub start_time: f64 = 0.0,
+    /// duration is the length of the move in seconds.
+    pub duration: f64 = 4.0,
+    /// samples is the number of keys; wide sweeps compile to more.
+    pub samples: u64 = DEFAULT_SAMPLES,
+    /// ease shapes the move over time.
+    pub ease: RigEase = RigEase.EaseInOut,
+    /// fov is the field of view in degrees.
+    pub fov: f64 = 90.0,
+    /// aspect_ratio is the framing width divided by its height.
+    pub aspect_ratio: f64 = STANDARD_ASPECT,
+    /// lens_scale is the authored lens scale, if any.
+    pub lens_scale: Option<f64> = .None,
+    /// look_at_pos is a fixed point to aim at.
+    pub look_at_pos: Option<Vec3> = .None,
+    /// look_at is a character to aim at, which wins over `look_at_pos` except on an orbit, whose center follows it.
+    pub look_at: Option<RigTarget> = .None,
+    /// look_at_offset is added to whatever the rig aims at.
+    pub look_at_offset: Vec3 = Vec3 {},
+    /// focus is a character to keep in focus; the editor copies it to the shot's focus settings.
+    pub focus: Option<RigTarget> = .None,
+}
+
+/// kind returns the rig's type.
+pub fn CameraRig.kind(rig: CameraRig) -> RigKind {
+    match rig.shape {
+        .Rail(_) => .Rail,
+        .Crane(_) => .Crane,
+        .Orbit(_) => .Orbit,
+        .Tripod(_) => .Tripod,
+    }
+}
+
+/// rig_sweep returns how many degrees a crane or an orbit turns; the other rigs return zero.
+priv fn rig_sweep(rig: CameraRig) -> f64 {
+    match rig.shape {
+        .Crane(crane) => (crane.end_yaw - crane.start_yaw).abs(),
+        .Orbit(orbit) => (orbit.end_angle - orbit.start_angle).abs(),
+        .Rail(_) | .Tripod(_) => 0.0,
+    }
+}

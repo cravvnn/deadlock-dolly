@@ -1,0 +1,66 @@
+namespace dolly_bridge
+
+/// READY_CURVES lists the ReShade settings that the game offers by number.
+priv const READY_CURVES: [str; 3] = ["Exposure", "BloomIntensity", "DOF_Blur"]
+/// SAME_MOMENT is how close two keys of a curve are when they count as one, in seconds.
+priv const SAME_MOMENT: f64 = 0.05
+/// LONGEST_UNIFORM is the greatest length of a ReShade setting's name.
+priv const LONGEST_UNIFORM: u64 = 31
+
+/// change_shader_curves changes how ReShade settings change over time. The first number of the pose says what to do.
+/// The value is the curve, or the base value of a curve for a setting that ReShade has reported.
+priv fn change_shader_curves(mut curves: Vec<ShaderCurve>, value: f64, pose: [f64; 7]) {
+    // Two operations add a curve.
+    let operation = nearest_whole(pose[0])
+    if operation == 0 {
+        let ready = fit(round_decimals(pose[1], 0), 0.0, READY_CURVES.len().to_f64() - 1.0, 0.0).to_u64()
+        return add_shader_curve(mut curves, READY_CURVES[ready], pose[2])
+    }
+    if operation == 4 { return add_shader_curve(mut curves, uniform_name(pose[1..7]), value) }
+
+    // The others need one that is there.
+    let at = nearest_row(value, curves.len()) ?? { return }
+    match operation {
+        1 => {
+            // The first keys win when there are too many.
+            let time = shader_time(pose[1])
+            remove_shader_key(mut curves[at], time)
+            curves[at].keys.push(ShaderKey { time, value: pose[2] })
+            curves[at].keys = sorted_keys(curves[at])
+            if curves[at].keys.len() > SHADER_KEY_ROWS { curves[at].keys = curves[at].keys[0..SHADER_KEY_ROWS].to_vec() }
+            curves[at].base_value = pose[2]
+        },
+        2 => curves = [curves[row].clone() for row in 0..curves.len() if row != at],
+        3 => remove_shader_key(mut curves[at], shader_time(pose[1])),
+        5 => curves[at].base_value = pose[1],
+        _ => {},
+    }
+}
+
+/// shader_time returns the moment of a key, to a thousandth of a second.
+priv fn shader_time(seconds: f64) -> f64 { round_decimals(seconds.max(0.0), 3) }
+
+/// remove_shader_key removes the keys at a moment.
+priv fn remove_shader_key(mut curve: ShaderCurve, time: f64) { curve.keys = [key for key in curve.keys if (key.time - time).abs() > SAME_MOMENT] }
+
+/// add_shader_curve adds a curve for a setting without one, if there is room.
+priv fn add_shader_curve(mut curves: Vec<ShaderCurve>, name: str, base_value: f64) {
+    if name.is_empty() || curves.len() >= SHADER_CURVE_ROWS || curves.any({ curve => curve.uniform_name == name }) { return }
+    curves.push(ShaderCurve { uniform_name: name.clone(), base_value })
+}
+
+/// uniform_name reads the name of a setting. Each number holds five bytes, with the first one at the low end, and a zero ends the name.
+priv fn uniform_name(words: [f64]) -> str {
+    // Other letters than the ones of ASCII go away.
+    let bytes: Vec<u8> = []
+    let sizes: [f64; 5] = [1.0, 256.0, 65536.0, 16777216.0, 4294967296.0]
+    for at in 0..words.len() * 5 {
+        // A negative number counts down from the highest byte, as it does in two's complement.
+        let rest = (round_decimals(words[at / 5], 0) / sizes[at % 5]).floor()
+        let byte = (rest - (rest / 256.0).floor() * 256.0).to_u32()
+        if byte == 0 { break }
+        if byte < 128 { bytes.push(byte.to_u8()) }
+    }
+    let name = std.text.trim(std.text.from_utf8_lossy(bytes.view_of()))
+    name[0..std.num.min(name.len(), LONGEST_UNIFORM)].clone()
+}

@@ -1,0 +1,166 @@
+namespace dolly_bridge
+
+/// GameinfoGoal is what to do with the `gameinfo.gi` of a session.
+@derive(Copy, Eq)
+pub enum GameinfoGoal {
+    /// Restore puts the user's file back unless someone else changed it.
+    Restore,
+    /// KeepCurrent keeps the file that someone else changed, because the user chose it.
+    KeepCurrent,
+    /// PutBack replaces that file with the user's older one, because the user chose it.
+    PutBack,
+}
+
+/// TaskStep is the reply that a `GameinfoTask` waits for.
+@derive(Copy, Eq)
+priv enum TaskStep {
+    /// Load waits for the record.
+    Load,
+    /// ReadBackup waits for the copy of the user's file.
+    ReadBackup,
+    /// ReadTarget waits for the game's file.
+    ReadTarget,
+    /// WriteTarget waits until the game's file is replaced.
+    WriteTarget,
+    /// SaveRestored waits until the record says that nothing is left to restore.
+    SaveRestored,
+    /// SaveConflict waits until the record says that the user must choose.
+    SaveConflict,
+}
+
+/// TaskStatus is what a `GameinfoTask` does next.
+@derive(Eq)
+priv enum TaskStatus {
+    /// Ask needs something from the host.
+    Ask(RecoveryRequest),
+    /// Done means that the session's file is settled.
+    Done,
+    /// Conflict means that the file changed since the session, and says so to the user.
+    Conflict(str),
+}
+
+/// GameinfoTask settles the `gameinfo.gi` of one session. The first request is `ReadJournal`.
+///
+/// These rules keep the user's file safe when the program stops at any point:
+/// - The task writes only bytes that have the hash of the user's file in the record.
+/// - It replaces the game's file only when that file is exactly Dolly's own, or when the user chose `PutBack`.
+/// - The host refuses the write when the file changed after the task read it.
+/// - The record says `restored` only after the game's file is safe, so an interrupted task starts over.
+/// - It never deletes or changes the backup.
+priv struct GameinfoTask {
+    /// goal is what to do.
+    goal: GameinfoGoal,
+    /// loader reads the record.
+    loader: RecordLoader,
+    /// step is what the task waits for.
+    step: TaskStep = .Load,
+    /// original is the user's file once its hash was checked.
+    original: Vec<u8> = [],
+}
+
+/// new_gameinfo_task creates the task for a session.
+priv fn new_gameinfo_task(session_dir: str, goal: GameinfoGoal) -> GameinfoTask {
+    GameinfoTask { goal, loader: RecordLoader { session_dir: session_dir.clone() } }
+}
+
+/// task_error returns the error for a step that the host could not do.
+priv fn task_error(goal: GameinfoGoal, record: SessionRecord, reply: HostReply) -> BridgeError {
+    // Links are never followed.
+    if reply is .Linked { return refused("Linked game configuration or backup left untouched during recovery.") }
+
+    // Name the backup, so that the user can copy it by hand.
+    let reason = reply_error(reply).message
+    let backup = record.backup_path()
+    if goal != .Restore { return refused("Could not update Deadlock gameinfo.gi: ${reason}\nOriginal backup: ${backup}") }
+    refused("Could not restore Deadlock gameinfo.gi: ${reason}\nOriginal backup: ${backup}. Exit Deadlock, then use File > Recover game configuration in Dolly.")
+}
+
+/// contains_name reports whether a file contains a name, ignoring the case of ASCII letters.
+priv fn contains_name(bytes: [u8], name: str) -> bool {
+    let wanted = std.bytes.of_str(name)
+    if bytes.len() < wanted.len() { return false }
+    for start in 0..bytes.len() - wanted.len() + 1 {
+        let count: u64 = 0
+        while count < wanted.len() && lower_byte(bytes[start + count]) == lower_byte(wanted[count]) { count += 1 }
+        if count == wanted.len() { return true }
+    }
+    false
+}
+
+/// lower_byte returns the lowercase form of an ASCII letter and other bytes as they are.
+priv fn lower_byte(byte: u8) -> u8 { if byte >= 'A' && byte <= 'Z' { byte + 32 } else { byte } }
+
+/// save_record creates the request that saves the record of a task with a new state at the UTC time `now`.
+priv fn save_record(mut task: GameinfoTask, state: ConfigState, now: str) -> TaskStatus fails { BridgeError } {
+    // Keep the user's choice.
+    let record = loaded_record(task.loader)?.record
+    if task.goal == .KeepCurrent { set_text(mut record, "conflict_resolution", "kept_current") }
+    if task.goal == .PutBack { set_text(mut record, "conflict_resolution", "restored_original") }
+
+    // A conflict stays pending, so it has no time of its end.
+    set_state(mut record, state)
+    if state == .Restored { set_text(mut record, "restored_utc", now) }
+    task.step = if state == .Restored { TaskStep.SaveRestored } else { TaskStep.SaveConflict }
+    .Ask(.SaveJournal(JournalWrite { session_dir: record.session_dir.clone(), bytes: record.to_bytes() }))
+}
+
+/// write_original creates the request that puts the user's file back.
+priv fn write_original(mut task: GameinfoTask, record: SessionRecord, current: HostFile) -> TaskStatus {
+    task.step = .WriteTarget
+    let expected_sha256 = current.sha256.clone()
+    .Ask(.WriteGameinfo(GameinfoWrite { path: record.gameinfo.clone(), expected_sha256, bytes: task.original.clone(), mode: record.original_mode }))
+}
+
+/// settle decides what to do once the game's file is known.
+priv fn settle(mut task: GameinfoTask, record: SessionRecord, current: HostFile, now: str) -> TaskStatus fails { BridgeError } {
+    match task.goal {
+        .KeepCurrent => {
+            // The game could not load a file that names a removed folder.
+            if contains_name(current.bytes, path_name(record.overlay_dir)) {
+                fail refused("The current gameinfo.gi still loads Dolly's temporary folder, so it cannot be kept as is. Choose to put your original back instead.")
+            }
+            save_record(mut task, .Restored, now)?
+        },
+        .PutBack => write_original(mut task, record, current),
+        .Restore => {
+            // Replace only Dolly's own file.
+            if current.sha256 == record.original_sha256 { return save_record(mut task, .Restored, now)? }
+            if current.sha256 == record.patched_sha256 { return write_original(mut task, record, current) }
+            save_record(mut task, .Conflict, now)?
+        },
+    }
+}
+
+/// task_step takes the reply to the task's last request at the UTC time `now` and says what comes next.
+priv fn task_step(mut task: GameinfoTask, reply: HostReply, now: str) -> TaskStatus fails { BridgeError } {
+    // Load the record first.
+    if task.step == .Load {
+        if load_step(mut task.loader, reply)? is .Some(request) { return .Ask(request.clone()) }
+        let found = loaded_record(task.loader)?.record
+        if found.state == .Restored { return .Done }
+        task.step = .ReadBackup
+        return .Ask(.ReadFile(found.backup_path()))
+    }
+
+    // Every other step works on the record.
+    let record = loaded_record(task.loader)?.record
+    if task.step == .ReadBackup || task.step == .ReadTarget {
+        let .File(file) = reply else { fail task_error(task.goal, record, reply) }
+        if task.step == .ReadTarget { return settle(mut task, record, file, now)? }
+        if file.sha256 != record.original_sha256 {
+            fail refused("Dolly's original gameinfo backup failed its hash check. Nothing was overwritten. Backup: ${record.backup_path()}")
+        }
+        task.original = file.bytes.clone()
+        task.step = .ReadTarget
+        return .Ask(.ReadFile(record.gameinfo.clone()))
+    }
+
+    // Save the record only after the host wrote the file.
+    if !(reply is .Done) { fail task_error(task.goal, record, reply) }
+    if task.step == .WriteTarget { return save_record(mut task, .Restored, now)? }
+    if task.step == .SaveRestored { return .Done }
+    .Conflict(std.text.join([
+        "Deadlock gameinfo.gi changed after Dolly mounted its plugin. Dolly left those newer bytes untouched. Original backup: ${record.backup_path()}",
+        "Compare the current file with this backup before another Dolly launch; recovery remains pending.",
+    ], "\n"))
+}

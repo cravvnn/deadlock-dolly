@@ -1,0 +1,106 @@
+namespace dolly_anim.fx
+
+/// REFUSALS pairs saved cues with the reference's error text.
+priv const REFUSALS: [(str, str); 27] = [
+    ("5", "Stage FX must be a list"),
+    ("[5]", "Stage FX cue 0 must hold only id, path, name, start_s, duration_s, uid, anchor, position, angles, scale, cp1_radius, track, cp_tracks"),
+    ("[{\"id\":1}]", "Choose a stock particle effect (particles/...vpcf)"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"x\":1}]",
+     "Stage FX cue 0 must hold only id, path, name, start_s, duration_s, uid, anchor, position, angles, scale, cp1_radius, track, cp_tracks"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"uid\":-1}]", "Stage FX cue 0 uid must be a whole number from 0 to 4294967295"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"anchor\":\"tail\"}]", "Choose an anchor: Origin, Pelvis, Chest, Head, Hand R, Hand L, Muzzle, Muzzle L, Muzzle R"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"start_s\":301}]", "Stage FX cue 0 start must be between 0 and 300"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"duration_s\":0}]", "Stage FX cue 0 duration must be between 0.1 and 300"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"uid\":3,\"position\":[1001,0,0]}]", "Stage FX cue 0 offset must be between -1000 and 1000"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"position\":[1000001,0,0]}]", "Stage FX cue 0 position must be between -1e+06 and 1e+06"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"position\":[1,2]}]", "Stage FX cue 0 position must hold three numbers"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"angles\":[3601,0,0]}]", "Stage FX cue 0 angles must be between -3600 and 3600"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"scale\":11}]", "Stage FX cue 0 scale must be between 0.1 and 10"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"cp1_radius\":-1}]", "Stage FX cue 0 CP1 radius must be between 0 and 2000"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"track\":8}]", "Stage FX cue 0 track must be a whole number from 0 to 7"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"name\":\"  \"}]", "Stage FX cue 0 name must be 1 to 64 printable characters"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"name\":5}]", "Stage FX cue 0 name must be 1 to 64 printable characters"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"cp_tracks\":[1]}]", "Stage FX cue 0 cp_tracks must be a dict"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"cp_tracks\":{\"4\":{}}}]", "Stage FX cue 0 cp_tracks index must be unique in 0..3"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"cp_tracks\":{\"1\":{\"interp\":\"x\"}}}]", "Stage FX cue 0 cp_tracks CP1 interp must be one of linear, cubic"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"cp_tracks\":{\"1\":{\"y\":0}}}]",
+     "Stage FX cue 0 cp_tracks CP1 must hold only interp, target_uid, target_anchor, keys"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"cp_tracks\":{\"1\":{\"keys\":{}}}}]", "Stage FX cue 0 cp_tracks CP1 keys must be a list"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"cp_tracks\":{\"1\":{\"keys\":[1]}}}]", "Stage FX cue 0 cp_tracks CP1 key 0 must hold only t, value"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"cp_tracks\":{\"1\":{\"keys\":[[1,0,0,0],[1.00005,0,0,0]]}}}]",
+     "Stage FX cue 0 cp_tracks CP1 holds two keys at the same time"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"cp_tracks\":{\"1\":{\"keys\":[{\"t\":-1,\"value\":[0,0,0]}]}}}]",
+     "Stage FX cue 0 cp_tracks CP1 key 0 time must be between 0 and 300"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\",\"cp_tracks\":{\"1\":{\"target_uid\":1.5}}}]",
+     "Stage FX cue 0 cp_tracks CP1 target_uid must be a whole number from 0 to 4294967295"),
+    ("[{\"id\":1,\"path\":\"particles/a.vpcf\"},{\"id\":1,\"path\":\"particles/a.vpcf\"}]", "Stage FX holds two cues with one id"),
+]
+
+/// refusal returns the message of refused cues, or an empty text.
+priv fn refusal(text: str) -> str fails { std.json.Bad } {
+    let value = std.json.Value.parse(text)?
+    try {
+        let _ = from_json(value)?
+        ""
+    } catch { CueError { message } => message }
+}
+
+/// riding returns a cue on an object with a control point that follows another.
+priv fn riding() -> Cue {
+    let track = PointTrack { target_uid: 5, target_anchor: .Head, keys: [PointKey { time: 1.0, value: [1.0, 2.0, 3.0] }] }
+    Cue { id: 1, path: "particles/a.vpcf", start: 2.0, uid: 3, anchor: .Muzzle, points: [.Some(track), .None, .None, .None] }
+}
+
+test "refusals match the reference" {
+    for (text, message) in REFUSALS { assert refusal(text)? == message }
+}
+
+test "only particle effects have a path" {
+    for path in ["particles/../a.vpcf", "particles//a.vpcf", "particles/.vpcf", "models/a.vpcf", "particles/a b.vpcf", "particles/a.vmat", ""] {
+        assert (try effect_path(path)) is .Err(_)
+    }
+    assert effect_path("particles/a.vpcf_c")? == "particles/a.vpcf"
+}
+
+test "a name is made from the file name" {
+    assert display_name("particles/a/dynamo_singularity.vpcf") == "Dynamo Singularity"
+    assert display_name("particles/ui/hud_aoe_FX-ring2.vpcf") == "HUD AOE FX Ring2"
+    assert display_name("particles/x/_.vpcf") == "_"
+    assert display_name("particles/x/12_ABC.vpcf") == "12 Abc"
+}
+
+test "a shot holds at most 32 cues and 512 control point keys" {
+    // Count the cues.
+    let cues = [Cue { id: at.to_u32() + 1, path: "particles/a.vpcf" } for at in 0..33]
+    assert (try checked(cues)) == .Err(CueError { message: "Stage FX holds at most 32 effects" })
+
+    // Count the keys of all cues together.
+    let keys = [PointKey { time: dolly_anim.rounded(at.to_f64() * 0.01, 4), value: [0.0, 0.0, 0.0] } for at in 0..257]
+    let track = PointTrack { keys }
+    let pair = [Cue { id, path: "particles/a.vpcf", points: [.Some(track.clone()), .None, .None, .None] } for id in [1u32, 2]]
+    assert (try checked(pair)) == .Err(CueError { message: "Stage FX holds at most 512 CP keys" })
+}
+
+test "a cue loses what it follows" {
+    // Its own object is gone.
+    assert prune([riding()], [5], [5])?.is_empty()
+
+    // The target of the control point is gone, and the object is not a character.
+    let left = prune([riding()], [3], [])?
+    assert left[0].anchor == .Origin
+    let .Some(track) = left[0].points[0] else { fail invalid("no track") }
+    assert track.target_uid == 0
+    assert track.target_anchor == .Origin
+}
+
+test "retiming moves a cue and its control points" {
+    // Double every time.
+    let slow = retime([riding()], 2.0)?
+    assert (slow[0].start, slow[0].duration, slow[0].end()) == (4.0, 6.0, 10.0)
+    let .Some(track) = slow[0].points[0] else { fail invalid("no track") }
+    assert track.keys[0].time == 2.0
+
+    // Refuse times that leave the range.
+    let message = "Retiming would put an effect's duration at 0.03 s, outside 0.1 .. 300.0 s."
+    assert (try retime([riding()], 0.01)) == .Err(CueError { message })
+}

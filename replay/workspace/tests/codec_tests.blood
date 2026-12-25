@@ -1,0 +1,121 @@
+namespace dolly_replay.workspace
+
+/// SAVED_PARTS holds what Dolly's Python version writes for full_sample, cut at line breaks.
+priv const SAVED_PARTS: [str; 11] = [
+    "{\n  \"format\": \"dolly-demo-workspace\",\n  \"version\": 1,\n  \"demo\": {\n    \"key\": \"0123456789abcdef01234567\",",
+    "    \"name\": \"1234567890.dem\",\n    \"size\": 412345678,\n    \"sha256\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",",
+    "    \"total_ticks\": 131072,\n    \"tick_rate\": 64.0\n  },\n  \"updated\": \"2026-12-09T18:04:11Z\",\n  \"loop\": {\n    \"in_tick\": 51200,",
+    "    \"out_tick\": 53120,\n    \"enabled\": true\n  },\n  \"markers\": [\n    {\n      \"tick\": 51840,\n      \"label\": \"Teamfight ült\",",
+    "      \"color\": 2\n    }\n  ],\n  \"last_tick\": 52011,\n  \"hide_mask\": 6,\n  \"fx_filter\": {\n    \"hide_all\": true,\n    \"hidden\": [",
+    "      \"fx_0123456789abcdef.vpcf\",\n      \"particles/a/b.vpcf\"\n    ]\n  },\n  \"recent_shots\": [",
+    "    \"C:\\\\Users\\\\me\\\\Documents\\\\Dolly\\\\midboss.json\"\n  ],\n  \"notes\": \"line\\n\\t\\\"indent\\\"\",\n  \"hero_renames\": {",
+    "    \"Zed\": \"Tank\",\n    \"Abrams\": \"Z\"\n  },\n  \"render_history\": [\n    {\n      \"codec\": \"h264\",\n      \"passes\": [",
+    "        \"color\",\n        \"depth\"\n      ],\n      \"fps\": 60,\n      \"shutter_samples\": 8,\n      \"shutter_angle\": 180,",
+    "      \"resolution\": \"1920x1080\",\n      \"output_path\": \"C:\\\\out\\\\a.mp4\",\n      \"timestamp_utc\": \"2026-12-09T18:00:00Z\",",
+    "      \"shot_name\": \"Midboss\",\n      \"preset_summary\": \"h264 · 60 FPS\"\n    }\n  ]\n}\n",
+]
+
+/// saved returns the whole file.
+priv fn saved() -> str { std.text.join(SAVED_PARTS[..].to_vec(), "\n") }
+
+/// changed_text returns the saved file with one part replaced.
+priv fn changed_text(old: str, new: str) -> Vec<u8> { std.bytes.of_str(saved().replace(old, new)) }
+
+test "a workspace has the same bytes as in Python" {
+    assert std.text.from_utf8_lossy(full_sample().encode()?) == saved()
+    assert DemoWorkspace.decode(std.bytes.of_str(saved()), KEY) == Decoded.Ready { workspace: full_sample() }
+}
+
+test "an empty workspace survives a round trip" {
+    let w = DemoWorkspace { updated: NOW, ..empty_sample() }
+    assert DemoWorkspace.decode(w.encode()?, KEY) == Decoded.Ready { workspace: w.clone() }
+    assert w.is_empty() && !full_sample().is_empty()
+    assert refusal(try empty_sample().encode()) == "The replay workspace timestamp is invalid."
+}
+
+test "a file from before the render history is sound" {
+    let start = saved().find(",\n  \"render_history\"") ?? 0
+    let old = "${saved()[..start]}\n}"
+    assert DemoWorkspace.decode(std.bytes.of_str(old), KEY) == Decoded.Ready { workspace: DemoWorkspace { render_history: [], ..full_sample() } }
+}
+
+test "a file from a later version is newer whatever else it holds" {
+    assert DemoWorkspace.decode(std.bytes.of_str("{\"format\": \"dolly-demo-workspace\", \"version\": 2}"), KEY) == .Newer
+    assert DemoWorkspace.decode(std.bytes.of_str("{\"format\": \"dolly-demo-workspace\", \"version\": 99999999999999999999}"), KEY) == .Newer
+    assert DemoWorkspace.decode(std.bytes.of_str("{\"format\": \"other\", \"version\": 2}"), KEY) == .Invalid
+    assert DemoWorkspace.decode(std.bytes.of_str("{\"format\": \"dolly-demo-workspace\", \"version\": 2.0}"), KEY) == .Invalid
+}
+
+test "a file that repeats a name is invalid even if it looks newer" {
+    assert DemoWorkspace.decode(std.bytes.of_str("{\"format\": \"dolly-demo-workspace\", \"version\": 2, \"version\": 2}"), KEY) == .Invalid
+    assert DemoWorkspace.decode(std.bytes.of_str("{\"format\": \"dolly-demo-workspace\", \"version\": 2, \"x\": [{\"a\": 1, \"a\": 1}]}"), KEY) == .Invalid
+    assert DemoWorkspace.decode(std.bytes.of_str("{\"format\": \"dolly-demo-workspace\", \"version\": 2, \"x\": [{\"a\": 1, \"b\": 1}]}"), KEY) == .Newer
+}
+
+test "every broken rule makes a file invalid" {
+    // Each pair replaces one part of a sound file.
+    let cases: Vec<(str, str)> = [
+        ("\"notes\":", "\"extra\":"), ("\"version\": 1,", "\"version\": true,"), ("\"version\": 1,", "\"version\": 0,"),
+        ("\"version\": 1,", "\"version\": 1.0,"), ("\"format\": \"dolly", "\"format\": \"other"), (KEY, "f".repeat(24)),
+        ("1234567890.dem", "a/b.dem"), ("1234567890.dem", ""), ("412345678", "-1"), ("412345678", "9223372036854775808"), ("412345678", "\"1\""), ("aaaa\"", "aaa\""),
+        ("\"total_ticks\": 131072", "\"total_ticks\": 0"), ("\"tick_rate\": 64.0", "\"tick_rate\": 1.0"),
+        ("\"tick_rate\": 64.0", "\"tick_rate\": \"64\""), ("2026-12-09T18:04:11Z", "yesterday"), ("2026-12-09T18:04:11Z", ""),
+        ("\"in_tick\": 51200", "\"in_tick\": true"), ("\"in_tick\": 51200", "\"in_tick\": -1"), ("\"out_tick\": 53120", "\"out_tick\": 51210"),
+        ("\"out_tick\": 53120", "\"out_tick\": null"), ("\"enabled\": true", "\"enabled\": 1"), ("Teamfight ült", "   "),
+        ("Teamfight ült", "x".repeat(33)), ("\"color\": 2", "\"color\": 8"), ("\"color\": 2", "\"color\": 2, \"extra\": 1"),
+        ("\"last_tick\": 52011", "\"last_tick\": false"), ("\"hide_mask\": 6", "\"hide_mask\": 1"), ("\"hide_mask\": 6", "\"hide_mask\": -2"),
+        ("\"hide_all\": true", "\"hide_all\": true, \"solo\": \"\""), ("particles/a/b.vpcf", "particles/a//b.vpcf"),
+        ("particles/a/b.vpcf", "aaa.vpcf"), ("fx_0123456789abcdef", "particles/z"), ("midboss.json", "midboss.txt"), ("C:\\\\Users", "Users"),
+        ("line\\n", "line\\u0007"), ("\"Zed\": \"Tank\"", "\"Zed\": \"\""), ("\"Zed\": \"Tank\"", "\"Zed\": 1"), ("\"fps\": 60", "\"fps\": 0"),
+        ("\"Zed\":", "\"Abrams\":"), ("\"shutter_samples\": 8", "\"shutter_samples\": 2"), ("1920x1080", "1920x8"), ("\"h264\"", "\"h 264\""),
+        ("2026-12-09T18:00:00Z", "2026-02-29T18:00:00Z"), ("\"depth\"", "\"color\""), ("\"notes\": \"", "\"notes\": \"${"n".repeat(4001)}"),
+    ]
+    let accepted: Vec<str> = []
+    for (old, new) in cases {
+        if !saved().contains(old) { accepted.push("missing: $old") }
+        if DemoWorkspace.decode(changed_text(old, new), KEY) != .Invalid { accepted.push("$old: $new") }
+    }
+    assert std.text.join(accepted, "; ") == ""
+
+    // The bytes as a whole can be wrong too.
+    assert DemoWorkspace.decode([0x7Bu8, 0xFF], KEY) == .Invalid
+    assert DemoWorkspace.decode(std.bytes.of_str("[]"), KEY) == .Invalid
+    assert DemoWorkspace.decode(std.bytes.of_str(saved()), "f".repeat(24)) == .Invalid
+}
+
+test "a file has at most 64 KiB" {
+    let padding = MAX_WORKSPACE_BYTES - std.bytes.of_str(saved()).len()
+    assert DemoWorkspace.decode(std.bytes.of_str("${saved()}${" ".repeat(padding)}"), KEY) == Decoded.Ready { workspace: full_sample() }
+    assert DemoWorkspace.decode(std.bytes.of_str("${saved()}${" ".repeat(padding + 1)}"), KEY) == .Invalid
+}
+
+test "a take must be at a time that exists" {
+    let wrong: Vec<str> = []
+    let cases: Vec<(str, bool)> = [
+        ("2024-02-29T00:00:00Z", true), ("2023-02-29T00:00:00Z", false), ("2026-04-31T00:00:00Z", false), ("2026-13-01T00:00:00Z", false),
+        ("0000-01-01T00:00:00Z", false), ("2026-01-01T24:00:00Z", false), ("2026-01-01T23:60:00Z", false), ("2026-01-01T23:59:60Z", false),
+        ("2026-12-31T23:59:59Z", true), ("2026-12-00T00:00:00Z", false),
+    ]
+    for (time, is_real) in cases {
+        if (try RenderTake { timestamp_utc: time.clone(), ..sample_take() }.check()).is_ok() != is_real { wrong.push(time.clone()) }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "a key depends on the size and both ends of a replay" {
+    // The expected keys come from Python.
+    let replay = Vec.filled<u8>(300000, 0x78)
+    let key = demo_key_of(replay)
+    assert key == "89f731f56f921588324d132f" && demo_key_of([]) == "27af09020d740bfb3c66e513"
+    assert demo_key_of(Vec.filled<u8>(65536, 0x78)) == "8d0ace15040e6aa737a637fb" && demo_key_of(Vec.filled<u8>(70000, 0x78)) == "ed2e1fee7d7ab04e47e55355"
+    replay[150000] = 0
+    assert demo_key_of(replay) == key
+    replay[299999] = 0
+    assert demo_key_of(replay) != key
+
+    // Both forms of a key are valid, and nothing else is.
+    assert is_demo_key(key) && is_demo_key("$key-0123abcd") && !is_demo_key("$key-0123abc") && !is_demo_key("$key-0123ABCD")
+    assert !is_demo_key(key[1..]) && !is_demo_key("../${key[3..]}") && !is_demo_key("${key}é1234567")
+    assert KeySamples.of_size(70000) == KeySamples { head_len: 65536, tail_start: 65536 }
+    assert KeySamples.of_size(10) == KeySamples { head_len: 10, tail_start: 10 }
+}

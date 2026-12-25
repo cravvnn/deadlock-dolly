@@ -1,0 +1,130 @@
+namespace dolly_anim.audio
+
+/// SLOWEST_LAG is the number of steps between two beats at 60 beats per minute.
+priv const SLOWEST_LAG: u64 = 100
+/// FASTEST_LAG is the number of steps between two beats at 190 beats per minute.
+priv const FASTEST_LAG: u64 = 31
+/// SNAP_STEPS is how many steps a beat may move to reach an onset.
+priv const SNAP_STEPS: f64 = 5.0
+
+/// Beats is the tempo of a recording and the times of its beats.
+@derive(Eq)
+pub struct Beats {
+    /// bpm is the tempo in beats per minute, or zero when there is no steady one.
+    pub bpm: f64 = 0.0,
+    /// times holds the beats in seconds. Without a steady tempo they are the times at which a sound begins.
+    pub times: Vec<f64> = [],
+}
+
+/// from_recording finds the tempo and the beats of a recording.
+pub fn Beats.from_recording(recording: dolly_anim.lipsync.Recording) -> Beats {
+    // Find where sounds begin.
+    let novelty = novelty_of(loudness_steps(recording))
+    let onsets = onsets_of(novelty)
+    let period = if onsets.len() < 4 { 0.0 } else { period_of(novelty) }
+    if period <= 0.0 {
+        let times: Vec<f64> = [dolly_anim.rounded(onset.to_f64() * HOP, 4) for onset in onsets]
+        times.truncate(MAX_BEATS)
+        return Beats { times: move times }
+    }
+
+    // Lay a grid of beats over them, and add loud sounds between its beats.
+    let strongest: f64 = 0.0
+    for onset in onsets { strongest = std.num.max(strongest, novelty[onset]) }
+    let strong: Vec<u64> = [onset for onset in onsets if novelty[onset] >= 0.35 * strongest]
+    let beats = snapped_grid(grid_of(novelty, onsets, period), strong)
+    for onset in onsets {
+        let step = onset.to_f64()
+        if novelty[onset] >= 0.8 * strongest && !beats.any({ beat => (step - beat).abs() <= 0.25 * period }) { beats.push(step) }
+    }
+
+    // Turn the steps into seconds.
+    let times: Vec<f64> = [dolly_anim.rounded(beat * HOP, 4) for beat in beats]
+    times.sort()
+    times.dedup()
+    times.truncate(MAX_BEATS)
+    Beats { bpm: dolly_anim.rounded(60.0 / (period * HOP), 2), times: move times }
+}
+
+/// likeness returns how alike a curve and the same curve some steps later are.
+priv fn likeness(curve: [f64], lag: u64) -> f64 {
+    if lag == 0 || lag >= curve.len() { return 0.0 }
+    let sum: f64 = 0.0
+    for at in 0..curve.len() - lag { sum += curve[at] * curve[at + lag] }
+    sum / (curve.len() - lag).to_f64()
+}
+
+/// period_of returns the number of steps between two beats, or zero when there is no steady tempo.
+priv fn period_of(novelty: [f64]) -> f64 {
+    // Center the curve around zero.
+    let count = novelty.len()
+    let slowest = if count < 2 * SLOWEST_LAG { count / 2 } else { SLOWEST_LAG }
+    if slowest <= FASTEST_LAG + 2 { return 0.0 }
+    let (sum, energy): (f64, f64) = (0.0, 0.0)
+    for value in novelty { sum += value }
+    let curve: Vec<f64> = [value - sum / count.to_f64() for value in novelty]
+    for value in curve { energy += value * value }
+    if energy <= 1e-12 { return 0.0 }
+
+    // Find the lag at which the curve repeats best. Tempos near 120 are more likely.
+    let (best, best_score): (u64, f64) = (0, 0.0)
+    for lag in FASTEST_LAG..slowest + 1 {
+        let octaves = std.f64.log2(60.0 / (lag.to_f64() * HOP) / 120.0)
+        let score = (likeness(curve, lag) + 0.5 * likeness(curve, 2 * lag)) * std.f64.exp(-0.5 * octaves * octaves)
+        if score > best_score {
+            best = lag
+            best_score = score
+        }
+    }
+    let middle = likeness(curve, best)
+    if middle <= 0.0 { return 0.0 }
+
+    // Look for the peak between the lags beside it.
+    let (before, after) = (likeness(curve, best - 1), likeness(curve, best + 1))
+    let bend = before - 2.0 * middle + after
+    let shift = if bend.abs() > 1e-12 { 0.5 * (before - after) / bend } else { 0.0 }
+    best.to_f64() + std.num.clamp(shift, -0.5, 0.5)
+}
+
+/// grid_of returns even beats from the first onset to the last one, placed where the sounds begin.
+priv fn grid_of(novelty: [f64], onsets: [u64], period: f64) -> Vec<f64> {
+    // Try each start within the first period.
+    let end = novelty.len().to_f64()
+    let steps = std.num.max(1.0f64, std.f64.ceil(period)).to_u64()
+    let (phase, best_score): (f64, f64) = (0.0, -1.0)
+    for step in 0..steps {
+        let start = step.to_f64() * period / steps.to_f64()
+        let (score, at): (f64, f64) = (0.0, start)
+        while at < end {
+            let near = std.f64.round_ties_even(at).to_u64()
+            score += highest(novelty[std.num.min(novelty.len(), near - std.num.min(near, 1))..std.num.min(novelty.len(), near + 2)])
+            at += period
+        }
+        if score > best_score {
+            phase = start
+            best_score = score
+        }
+    }
+
+    // Lay the beats.
+    let (first, last) = (onsets[0].to_f64(), onsets[onsets.len() - 1].to_f64())
+    let skipped = std.num.max(0.0f64, std.f64.ceil((first - 0.5 * period - phase) / period))
+    let out: Vec<f64> = []
+    let at = phase + skipped * period
+    while at <= last + 0.5 * period && at < end {
+        out.push(at)
+        at += period
+    }
+    out
+}
+
+/// snapped_grid returns the beats of a grid, each moved to a strong onset when one is near.
+priv fn snapped_grid(grid: [f64], strong: [u64]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    let next: u64 = 0
+    for beat in grid {
+        while next < strong.len() && strong[next].to_f64() < beat - SNAP_STEPS { next += 1 }
+        out.push(if next < strong.len() && (strong[next].to_f64() - beat).abs() <= SNAP_STEPS { strong[next].to_f64() } else { beat })
+    }
+    out
+}

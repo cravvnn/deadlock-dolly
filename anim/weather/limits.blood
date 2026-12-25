@@ -1,0 +1,46 @@
+namespace dolly_anim.weather
+
+/// INTENSITY is the range of the weather intensity.
+pub const INTENSITY: dolly_anim.Range = dolly_anim.Range { low: 0.1, high: 3.0 }
+/// WIND_DIRECTION is the range of the wind direction in degrees.
+pub const WIND_DIRECTION: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 360.0 }
+/// WIND_SPEED is the range of the wind speed.
+pub const WIND_SPEED: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 900.0 }
+/// GUSTS is the range of the gust strength.
+pub const GUSTS: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 2.5 }
+/// COATING is the range of the surface coating.
+pub const COATING: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 1.0 }
+/// HEIGHT_CEILING is the range of the height of the weather.
+pub const HEIGHT_CEILING: dolly_anim.Range = dolly_anim.Range { low: 32.0, high: 800.0 }
+/// BUILD_UP is the range of the coating build-up time in seconds.
+pub const BUILD_UP: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 600.0 }
+/// FLAKE_SIZE is the range of the flake size.
+pub const FLAKE_SIZE: dolly_anim.Range = dolly_anim.Range { low: 0.25, high: 3.0 }
+/// DENSITY is the range of the particle density.
+pub const DENSITY: dolly_anim.Range = dolly_anim.Range { low: 0.1, high: 4.0 }
+/// LENS_AMOUNT is the range of the amount of lens rain.
+pub const LENS_AMOUNT: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 1.0 }
+/// LENS_SIZE is the range of the lens drop size.
+pub const LENS_SIZE: dolly_anim.Range = dolly_anim.Range { low: 0.3, high: 3.0 }
+/// LENS_SLIDE is the range of the lens drop sliding speed.
+pub const LENS_SLIDE: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 2.0 }
+/// LENS_TRAILS is the range of the length of lens trails.
+pub const LENS_TRAILS: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 1.0 }
+/// LENS_REFRACTION is the range of the lens refraction.
+pub const LENS_REFRACTION: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 2.0 }
+/// LENS_SOFTNESS is the range of the lens softness.
+pub const LENS_SOFTNESS: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 1.0 }
+/// MOTION_REACTION is the range of the reaction of lens drops to camera motion.
+pub const MOTION_REACTION: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 1.0 }
+/// WET_GROUND is the range of the wetness of the ground.
+pub const WET_GROUND: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 1.0 }
+/// FOG_OPACITY is the range of the fog opacity.
+pub const FOG_OPACITY: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 1.0 }
+/// FOG_START is the range of the distance at which fog starts.
+pub const FOG_START: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 20000.0 }
+/// FOG_END is the range of the distance at which fog is full.
+pub const FOG_END: dolly_anim.Range = dolly_anim.Range { low: 100.0, high: 40000.0 }
+/// SKY_YAW is the range of the sky rotation in degrees.
+pub const SKY_YAW: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 360.0 }
+/// SKY_EXPOSURE is the range of the sky brightness.
+pub const SKY_EXPOSURE: dolly_anim.Range = dolly_anim.Range { low: 0.1, high: 4.0 }

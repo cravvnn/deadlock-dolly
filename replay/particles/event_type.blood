@@ -1,0 +1,34 @@
+namespace dolly_replay.particles
+
+/// KIND is the type number of the particle message (UM_ParticleManager).
+pub const KIND: u32 = 145
+
+/// CREATE makes a particle.
+pub const CREATE: i32 = 0
+
+/// DESTROY ends a particle.
+pub const DESTROY: i32 = 7
+
+/// DESTROY_INVOLVING ends every particle on an entity.
+pub const DESTROY_INVOLVING: i32 = 8
+
+/// RELEASE gives up a particle's index. The particle plays to its end.
+pub const RELEASE: i32 = 9
+
+/// DESTROY_NAMED ends an entity's particles of one system.
+pub const DESTROY_NAMED: i32 = 23
+
+/// SKIP_TO_TIME moves a particle ahead in its own time.
+pub const SKIP_TO_TIME: i32 = 24
+
+/// FREEZE_INVOLVING freezes every particle on an entity.
+pub const FREEZE_INVOLVING: i32 = 29
+
+/// is_cumulative says whether an event adds to the ones before it instead of replacing them.
+/// These are the events for model lists (30 and 31), physics simulations (32 and 33) and fans (36, 37 and 39).
+pub fn is_cumulative(event_type: i32) -> bool {
+    match event_type {
+        30 | 31 | 32 | 33 | 36 | 37 | 39 => true,
+        _ => false,
+    }
+}

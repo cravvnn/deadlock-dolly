@@ -1,0 +1,36 @@
+namespace dolly_bridge
+
+/// DiscordFrameReader splits the bytes from Discord into messages.
+pub struct DiscordFrameReader {
+    /// buffer holds the bytes of an unfinished message.
+    priv buffer: Vec<u8>,
+}
+
+/// new_discord_frame_reader starts reading a session.
+pub fn new_discord_frame_reader() -> DiscordFrameReader { DiscordFrameReader { buffer: [] } }
+
+/// feed adds bytes and returns the finished messages. After a failure, the caller must end the session.
+pub fn DiscordFrameReader.feed(mut reader: DiscordFrameReader, data: [u8]) -> Vec<DiscordFrame> fails { BridgeError } {
+    // Limit the memory.
+    if reader.buffer.len() + data.len() > 2 * (DISCORD_FRAME_BYTES + 8) { fail refused("Discord RPC buffer limit exceeded") }
+    reader.buffer.push_bytes(data)
+    let frames: Vec<DiscordFrame> = []
+    let at: u64 = 0
+    while at + 8 <= reader.buffer.len() {
+        // Check the header.
+        let opcode = word_at(reader.buffer, at).to_u64()
+        let start = at + 8
+        let size = word_at(reader.buffer, at + 4).to_u64()
+        if opcode >= DISCORD_OPCODES.len() || size > DISCORD_FRAME_BYTES { fail refused("Invalid Discord RPC frame") }
+        if start + size > reader.buffer.len() { break }
+
+        // Take the message.
+        if frames.len() == DISCORD_FRAMES { fail refused("Too many Discord RPC frames") }
+        frames.push(DiscordFrame { opcode: DISCORD_OPCODES[opcode], body: reader.buffer.view_of()[start..start + size].to_vec() })
+        at = start + size
+    }
+
+    // Keep the unfinished message.
+    reader.buffer = reader.buffer.view_of()[at..reader.buffer.len()].to_vec()
+    frames
+}

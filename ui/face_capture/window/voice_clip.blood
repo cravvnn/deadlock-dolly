@@ -1,0 +1,92 @@
+namespace dolly_ui.face_capture
+
+/// VoiceClip is the result of the analysis of a voice clip. The host keeps the shapes of the mouth.
+@derive(Eq)
+pub struct VoiceClip {
+    /// seconds is how long it is.
+    pub seconds: f64,
+    /// sample_rate is how many samples it has in a second.
+    pub sample_rate: u64,
+    /// frame_count is how many faces the analysis has found.
+    pub frame_count: u64,
+    /// peaks are how loud each part is, from 0 to 1.
+    pub peaks: Vec<f64> = [],
+    /// cue_count is how many sounds Rhubarb has found, or none if the built-in analyzer did the work.
+    pub cue_count: Option<u64> = .None,
+}
+
+/// summary describes a clip in a line.
+pub fn VoiceClip.summary(clip: VoiceClip) -> str {
+    let rate = if clip.sample_rate % 1000 != 0 { fixed_text(clip.sample_rate.to_f64() / 1000.0, 1) } else { "${clip.sample_rate / 1000}" }
+    let cues = if clip.cue_count is .Some(count) { " · Rhubarb ($count cues)" } else { "" }
+    "${fixed_text(clip.seconds, 2)} s · $rate kHz · ${clip.frame_count} frames analyzed$cues"
+}
+
+/// ReadyVoice is a clip that can be previewed and written.
+@derive(Eq)
+pub struct ReadyVoice {
+    /// path is the file.
+    pub path: str,
+    /// clip is the result of the analysis.
+    pub clip: VoiceClip,
+    /// key is the settings of that analysis. With other settings the window asks for a new one.
+    pub key: VoiceKey,
+}
+
+/// VoiceState is the voice clip of the window.
+@derive(Eq)
+pub enum VoiceState {
+    /// Empty means that nobody has chosen a file.
+    Empty,
+    /// Analyzing means that the host works on the file with a path.
+    Analyzing(str),
+    /// Ready means that the clip can be used.
+    Ready(ReadyVoice),
+    /// Unreadable means that the last file did not work.
+    Unreadable,
+}
+
+/// file_text returns the name of the file.
+pub fn VoiceState.file_text(voice: VoiceState) -> str {
+    match voice {
+        .Analyzing(path) => file_name(path),
+        .Ready(ready) => file_name(ready.path),
+        _ => "No file chosen",
+    }
+}
+
+/// note returns the text below the waveform.
+pub fn VoiceState.note(voice: VoiceState) -> str {
+    match voice {
+        .Empty => "WAV reads directly · MP3, OGG, FLAC, M4A and AAC decode through FFmpeg",
+        .Analyzing(_) => "Analyzing speech…",
+        .Ready(ready) => ready.clip.summary(),
+        .Unreadable => "Could not read that file.",
+    }
+}
+
+/// is_ready says whether the clip can be used.
+pub fn VoiceState.is_ready(voice: VoiceState) -> bool { voice is .Ready(_) }
+
+/// path returns the file of a clip that can be used.
+pub fn VoiceState.path(voice: VoiceState) -> Option<str> { if voice is .Ready(ready) { .Some(ready.path.clone()) } else { .None } }
+
+/// TimelineVoice is the voice clip on the timeline.
+@derive(Eq)
+pub struct TimelineVoice {
+    /// path is the file.
+    pub path: str,
+    /// offset is where it starts on the timeline in seconds.
+    pub offset: f64 = 0.0,
+}
+
+/// VoiceJob is an analysis for the host.
+@derive(Eq)
+pub struct VoiceJob {
+    /// ticket belongs to the answer.
+    pub ticket: u64,
+    /// path is the file.
+    pub path: str,
+    /// key is the settings.
+    pub key: VoiceKey,
+}

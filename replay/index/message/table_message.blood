@@ -1,0 +1,72 @@
+namespace dolly_replay.index
+
+/// read_create_table reads a CSVCMsg_CreateStringTable.
+pub fn read_create_table(data: [u8]) -> dolly_replay.tables.CreateMessage fails { dolly_replay.wire.WireError } {
+    dolly_replay.tables.CreateMessage {
+        name: std.text.from_utf8_lossy(bytes_in(data, 1)?), count: number_in(data, 2)?, fixed_size: number_in(data, 3)? != 0,
+        fixed_bits: number_in(data, 5)?, flags: number_in(data, 6)?, data: bytes_in(data, 7)?.to_vec(), compressed: number_in(data, 9)? != 0,
+        varint_sizes: number_in(data, 10)? != 0,
+    }
+}
+
+/// read_update_table reads a CSVCMsg_UpdateStringTable.
+pub fn read_update_table(data: [u8]) -> dolly_replay.tables.UpdateMessage fails { dolly_replay.wire.WireError } {
+    dolly_replay.tables.UpdateMessage { table: number_in(data, 1)?, count: number_in(data, 2)?, data: bytes_in(data, 3)?.to_vec() }
+}
+
+/// read_demo_tables reads a CDemoStringTables.
+pub fn read_demo_tables(data: [u8]) -> Vec<dolly_replay.tables.DemoTable> fails { dolly_replay.wire.WireError } {
+    let tables: Vec<dolly_replay.tables.DemoTable> = []
+    let at: u64 = 0
+    while at < data.len() {
+        let field = dolly_replay.wire.read_field(data, at)?
+        if field.number == 1 { tables.push(read_demo_table(bytes_of(data, field)?)?) }
+        at = field.end
+    }
+    tables
+}
+
+/// read_demo_table reads a CDemoStringTables.table_t.
+priv fn read_demo_table(data: [u8]) -> dolly_replay.tables.DemoTable fails { dolly_replay.wire.WireError } {
+    let table = dolly_replay.tables.DemoTable { name: "" }
+    let at: u64 = 0
+    while at < data.len() {
+        let field = dolly_replay.wire.read_field(data, at)?
+        match field.number {
+            1 => table.name = std.text.from_utf8_lossy(bytes_of(data, field)?),
+            2 => table.items.push(read_demo_item(bytes_of(data, field)?)?),
+            3 => table.clientside.push(read_demo_item(bytes_of(data, field)?)?),
+            4 => {
+                if field.wire != .Varint { fail dolly_replay.wire.WireError.Malformed }
+                table.flags = .Some(dolly_replay.wire.low_i32(field.value))
+            },
+            _ => {},
+        }
+        at = field.end
+    }
+    table
+}
+
+/// read_demo_item reads a CDemoStringTables.items_t.
+priv fn read_demo_item(data: [u8]) -> dolly_replay.tables.DemoItem fails { dolly_replay.wire.WireError } {
+    let item = dolly_replay.tables.DemoItem {}
+    if dolly_replay.wire.last_field(data, 1, .Bytes)? is .Some(field) { item.key = .Some(data[field.body..field.end].to_vec()) }
+    if dolly_replay.wire.last_field(data, 2, .Bytes)? is .Some(field) { item.value = .Some(data[field.body..field.end].to_vec()) }
+    item
+}
+
+/// bytes_of returns the content of a field that holds bytes.
+priv fn bytes_of(data: [u8], field: dolly_replay.wire.Field) -> [u8] from { data } fails { dolly_replay.wire.WireError } {
+    if field.wire != .Bytes { fail dolly_replay.wire.WireError.Malformed }
+    data[field.body..field.end]
+}
+
+/// bytes_in returns the bytes in the last field with a number, or no bytes when the message has none.
+priv fn bytes_in(data: [u8], number: u64) -> [u8] fails { dolly_replay.wire.WireError } {
+    if dolly_replay.wire.last_field(data, number, .Bytes)? is .Some(field) { data[field.body..field.end] } else { data[..0] }
+}
+
+/// number_in returns the int32 in the last field with a number, or zero when the message has none.
+priv fn number_in(data: [u8], number: u64) -> i32 fails { dolly_replay.wire.WireError } {
+    dolly_replay.wire.low_i32(dolly_replay.wire.last_value(data, number, .Varint)?)
+}

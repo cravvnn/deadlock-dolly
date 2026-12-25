@@ -1,0 +1,105 @@
+namespace dolly_media.video
+
+/// VideoCodec is a choice in the list of codecs.
+@derive(Copy, Eq)
+pub enum VideoCodec {
+    /// Auto takes the encoder of the graphics card.
+    Auto,
+    /// H264Nvenc is H.264 on an NVIDIA card.
+    H264Nvenc,
+    /// HevcNvenc is HEVC on an NVIDIA card.
+    HevcNvenc,
+    /// H264Qsv is H.264 on an Intel card.
+    H264Qsv,
+    /// HevcQsv is HEVC on an Intel card.
+    HevcQsv,
+    /// H264Amf is H.264 on an AMD card.
+    H264Amf,
+    /// HevcAmf is HEVC on an AMD card.
+    HevcAmf,
+    /// H264Mf is H.264 through the encoder that Windows offers to FFmpeg.
+    H264Mf,
+    /// Libx264 is H.264 on the processor.
+    Libx264,
+    /// Libx265 is HEVC on the processor.
+    Libx265,
+    /// Lossless keeps every pixel.
+    Lossless,
+    /// Builtin is the writer of Windows, without FFmpeg.
+    Builtin,
+}
+
+/// CodecFacts is what Dolly knows about a codec.
+priv struct CodecFacts {
+    /// codec is the codec.
+    codec: VideoCodec,
+    /// key is the name in saved settings. For most codecs, it is also FFmpeg's name.
+    key: str,
+    /// label is the name shown to the user.
+    label: str,
+    /// number is the codec's number in a message to the recorder. Zero is the writer of Windows.
+    number: u32,
+}
+
+/// CODECS lists the codecs in the order of the list on screen.
+priv const CODECS: [CodecFacts; 12] = [
+    CodecFacts { codec: .Auto, key: "auto", label: "Auto (hardware when available)", number: 0 },
+    CodecFacts { codec: .H264Nvenc, key: "h264_nvenc", label: "NVIDIA H.264 (NVENC)", number: 1 },
+    CodecFacts { codec: .HevcNvenc, key: "hevc_nvenc", label: "NVIDIA HEVC (NVENC)", number: 2 },
+    CodecFacts { codec: .H264Qsv, key: "h264_qsv", label: "Intel H.264 (Quick Sync)", number: 6 },
+    CodecFacts { codec: .HevcQsv, key: "hevc_qsv", label: "Intel HEVC (Quick Sync)", number: 7 },
+    CodecFacts { codec: .H264Amf, key: "h264_amf", label: "AMD H.264 (AMF)", number: 8 },
+    CodecFacts { codec: .HevcAmf, key: "hevc_amf", label: "AMD HEVC (AMF)", number: 9 },
+    CodecFacts { codec: .H264Mf, key: "h264_mf", label: "H.264 via ffmpeg Media Foundation", number: 3 },
+    CodecFacts { codec: .Libx264, key: "libx264", label: "Software H.264 (x264, GPL build)", number: 4 },
+    CodecFacts { codec: .Libx265, key: "libx265", label: "Software HEVC (x265, GPL build)", number: 5 },
+    CodecFacts { codec: .Lossless, key: "lossless", label: "Lossless FFV1 (.mkv)", number: 10 },
+    CodecFacts { codec: .Builtin, key: "builtin", label: "Built-in Windows Media Foundation", number: 0 },
+]
+
+/// video_codecs returns the codecs in the order of the list on screen.
+pub fn video_codecs() -> Vec<VideoCodec> { [facts.codec for facts in CODECS] }
+
+/// facts_of returns what Dolly knows about a codec.
+priv fn facts_of(codec: VideoCodec) -> CodecFacts {
+    for facts in CODECS { if facts.codec == codec { return facts.clone() } }
+    CODECS[0].clone()
+}
+
+/// key returns the name of a codec in saved settings.
+pub fn VideoCodec.key(codec: VideoCodec) -> str { facts_of(codec).key.clone() }
+
+/// label returns the name shown to the user.
+pub fn VideoCodec.label(codec: VideoCodec) -> str { facts_of(codec).label.clone() }
+
+/// number returns the codec's number in a message to the recorder. Zero is the writer of Windows.
+pub fn VideoCodec.number(codec: VideoCodec) -> u32 { facts_of(codec).number }
+
+/// from_key returns the codec with a saved name.
+pub fn VideoCodec.from_key(key: str) -> Option<VideoCodec> {
+    for facts in CODECS { if facts.key == key { return .Some(facts.codec) } }
+    .None
+}
+
+/// from_label returns the codec with a name on screen.
+pub fn VideoCodec.from_label(label: str) -> Option<VideoCodec> {
+    for facts in CODECS { if facts.label == label { return .Some(facts.codec) } }
+    .None
+}
+
+/// needs_ffmpeg says whether only FFmpeg can write the codec. Auto works without it.
+pub fn VideoCodec.needs_ffmpeg(codec: VideoCodec) -> bool { codec.number() != 0 }
+
+/// encoder_name returns FFmpeg's name for the encoder of a codec that needs FFmpeg.
+pub fn VideoCodec.encoder_name(codec: VideoCodec) -> str { if codec == .Lossless { "ffv1" } else { codec.key() } }
+
+/// preview_encoder returns FFmpeg's name for the encoder of a small preview. FFmpeg as Dolly ships it lacks the two encoders
+/// for the processor, so a free one replaces them.
+pub fn VideoCodec.preview_encoder(codec: VideoCodec) -> str {
+    match codec {
+        .Libx264 => "libopenh264",
+        .Libx265 => "hevc_mf",
+        .Auto | .Builtin => "h264_mf",
+        _ => codec.encoder_name(),
+    }
+}

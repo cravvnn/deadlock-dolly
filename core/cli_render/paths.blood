@@ -1,0 +1,126 @@
+namespace dolly_core.cli_render
+
+/// MAX_OUTPUT_CHARACTERS is the length of the longest output path.
+priv const MAX_OUTPUT_CHARACTERS: u64 = 512
+
+/// MAX_NAME_CHARACTERS is the length of the longest name of a shot.
+priv const MAX_NAME_CHARACTERS: u64 = 256
+
+/// NAMELESS is the message for a path without any text or with control characters in it.
+priv const NAMELESS: str = "path must be a non-empty path without control characters."
+
+/// Shot is a shot that passed every check.
+@derive(Eq)
+priv struct Shot {
+    /// path is its whole path.
+    path: str,
+    /// name is its name, or the name of its file if it has none.
+    name: str,
+}
+
+/// validate_output_path returns the whole path of a video to write. The path starts in a folder, or in the current folder if that text is empty.
+pub fn validate_output_path<F: RenderFiles>(mut files: F, raw: str, folder: str, item_id: str) -> str fails { ValidationError } {
+    // The text has to name a file.
+    let refused = ValidationError { code: "invalid_output_path", message: "Output $NAMELESS", path: raw.clone(), item_id: item_id.clone() }
+    if is_blank(raw) || has_control(raw) { fail refused }
+    let path = files.whole_path(folder, std.text.trim(raw))
+
+    // A folder in its place would make the render fail at its end.
+    refused.path = path.clone()
+    if files.path_kind(path) == .Folder {
+        refused.code = "output_is_directory"
+        refused.message = "Output path points to an existing directory: $path"
+        fail refused
+    }
+    if file_name(path).is_empty() {
+        refused.message = "Output path must include a filename."
+        fail refused
+    }
+    path
+}
+
+/// check_length fails for an output path that Dolly cannot keep in the history of a replay.
+priv fn check_length(path: str, item_id: str) fails { ValidationError } {
+    if std.text.char_count(path) <= MAX_OUTPUT_CHARACTERS && !has_control(path) { return }
+    fail bad_settings("output path must have at most 512 characters", path, item_id)
+}
+
+/// bad_settings returns the error for settings that do not work.
+priv fn bad_settings(detail: str, path: str, item_id: str) -> ValidationError {
+    ValidationError { code: "invalid_render_settings", message: "Invalid render settings: $detail", path: path.clone(), item_id: item_id.clone() }
+}
+
+/// open_shot checks a shot. The path starts in a folder, or in the current folder if that text is empty.
+priv fn open_shot<F: RenderFiles>(mut files: F, raw: str, folder: str, item_id: str) -> Shot fails { ValidationError, Interrupted } {
+    // The path has to lead to a file.
+    if files.is_stopped() { fail Interrupted {} }
+    let refused = ValidationError { code: "invalid_shot_path", message: "Shot $NAMELESS", path: raw.clone(), item_id: item_id.clone() }
+    if is_blank(raw) || has_control(raw) { fail refused }
+    let path = files.whole_path(folder, raw)
+    refused.path = path.clone()
+    let kind = files.path_kind(path)
+    if kind != .File {
+        refused.code = if kind == .Missing { "shot_not_found" } else { "shot_not_file" }
+        refused.message = if kind == .Missing { "Shot file not found: $path" } else { "Shot path is not a file: $path" }
+        fail refused
+    }
+
+    // The file has to be a shot.
+    let opened = try files.shot_name(path)
+    match opened {
+        .Ok(name) => Shot { name: if name.is_empty() { file_stem(path) } else { name.clone() }, path },
+        .Err(fault) => {
+            refused.code = "invalid_shot"
+            refused.message = "Invalid shot file ${file_name(path)}: ${fault.detail}"
+            fail refused
+        },
+    }
+}
+
+/// shown_name returns the name of a shot for the events, without control characters and with at most 256 characters.
+priv fn shown_name(shot: Shot) -> str {
+    let name = without_control(shot.name)
+    let end: u64 = 0
+    for _ in 0..MAX_NAME_CHARACTERS { if end < name.len() { end += std.text.scalar_len(name.byte(end)) } }
+    name[..end].clone()
+}
+
+/// file_name returns the last part of a path, or empty text for a drive or the top folder.
+priv fn file_name(path: str) -> str { std.path.file_name_in(std.path.host_flavor(), path) ?? "" }
+
+/// folder_of returns the folder with a file.
+priv fn folder_of(path: str) -> str { std.path.parent_in(std.path.host_flavor(), path) ?? "" }
+
+/// file_stem returns the name of a file without its last ending.
+priv fn file_stem(path: str) -> str {
+    let name = file_name(path)
+    let dot = std.text.rfind(name, ".") ?? 0
+    if dot == 0 || dot + 1 == name.len() { name } else { name[..dot].clone() }
+}
+
+/// video_in returns the path of a shot's video in a folder. Every system accepts this slash, and whole_path tidies it.
+priv fn video_in(folder: str, shot: Shot) -> str { "$folder${if folder.ends_with("/") { "" } else { "/" }}${safe_stem(shot.name)}.mp4" }
+
+/// safe_stem turns the name of a shot into the name of a file without an ending that every system accepts.
+priv fn safe_stem(name: str) -> str {
+    // Windows refuses these characters, and spaces and dots at the end.
+    let out = ""
+    for c in name.chars() {
+        let is_refused = c < 0x20 || (c < 0x7F && "<>:\"/\\|?*".contains(std.text.from_scalar(c)))
+        std.text.push_scalar(mut out, if is_refused { 0x5F } else { c })
+    }
+    let stem = std.text.trim_bytes(out, { b => b == ' ' || b == '.' })
+    if stem.is_empty() { return "shot" }
+    if is_device(stem) { "_$stem" } else { stem.clone() }
+}
+
+/// is_device says whether Windows keeps a name for a device, such as "con" or "COM1.txt".
+priv fn is_device(name: str) -> bool {
+    // Only the text before the first dot counts.
+    let base = std.text.upper(std.text.trim_end(std.text.split(name, ".")[0]))
+    if (["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].any({ device => device == base })) { return true }
+
+    // Ports have one digit.
+    if !base.starts_with("COM") && !base.starts_with("LPT") { return false }
+    ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"].any({ digit => digit == base[3..] })
+}

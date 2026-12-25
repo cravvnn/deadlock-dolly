@@ -1,0 +1,72 @@
+namespace dolly_bridge
+
+/// VCONSOLE_VERSION is the protocol version that Dolly sends unless the caller chooses another one.
+pub const VCONSOLE_VERSION: u32 = 0x00d4_0000
+/// VCONSOLE_PACKET_BYTES is the largest packet.
+pub const VCONSOLE_PACKET_BYTES: u64 = 65535
+/// VCONSOLE_HEADER_BYTES is the size of a packet's header: its type, version, length, and a handle.
+priv const VCONSOLE_HEADER_BYTES: u64 = 12
+/// PRINT_HEADER_BYTES is what a print message holds before its text: the channel, 20 unknown bytes, and a color.
+priv const PRINT_HEADER_BYTES: u64 = 28
+
+/// check_command fails when a text cannot be sent as one console command.
+priv fn check_command(command: str) fails { BridgeError } {
+    if trim_space(command).is_empty() { fail refused("Command must be a nonempty string.") }
+    if command.contains("\0") || command.contains("\r") || command.contains("\n") { fail refused("Console command cannot contain NUL or line breaks.") }
+    if VCONSOLE_HEADER_BYTES + command.len() + 1 > VCONSOLE_PACKET_BYTES { fail refused("Console command exceeds the VConsole packet limit.") }
+}
+
+/// encode_command returns the packet that runs a command.
+pub fn encode_command(command: str, version: u32) -> Vec<u8> fails { BridgeError } {
+    // The header's numbers start with the high byte. The handle is not used.
+    check_command(command)?
+    let packet = new_block("CMND")
+    packet.word(version.swap_bytes())
+    packet.half((VCONSOLE_HEADER_BYTES + command.len() + 1).to_u16().swap_bytes())
+    packet.half(0)
+
+    // A zero ends the command.
+    packet.raw(std.bytes.of_str(command))
+    packet.byte(0)
+    packet.finish()
+}
+
+/// VConsoleReader splits the bytes from the game into packets.
+pub struct VConsoleReader {
+    /// buffer holds the bytes of an unfinished packet.
+    priv buffer: Vec<u8>,
+}
+
+/// new_vconsole_reader starts reading a connection.
+pub fn new_vconsole_reader() -> VConsoleReader { VConsoleReader { buffer: [] } }
+
+/// feed adds bytes and returns the undecoded text of every finished print message. It ignores the other messages.
+pub fn VConsoleReader.feed(mut reader: VConsoleReader, data: [u8]) -> Vec<Vec<u8>> fails { BridgeError } {
+    // Walk through the finished packets.
+    let texts: Vec<Vec<u8>> = []
+    reader.buffer.push_bytes(data)
+    let at: u64 = 0
+    while at + VCONSOLE_HEADER_BYTES <= reader.buffer.len() {
+        // Check the header, whose numbers start with the high byte.
+        let packet = reader.buffer.view_of()[at..reader.buffer.len()]
+        let is_named = packet[0..4].all({ byte => is_ascii_digit(byte) || std.text.is_ascii_upper(byte) })
+        if !is_named { fail refused("Invalid VConsole packet type. Check console protocol/launch port.") }
+        let size = packet[8].to_u64() * 256 + packet[9].to_u64()
+        if size < VCONSOLE_HEADER_BYTES { fail refused("Invalid VConsole packet length.") }
+        if packet.len() < size { break }
+
+        // Keep the text of a print message without the zeros after it.
+        if has_magic(packet, "PRNT") {
+            let start = VCONSOLE_HEADER_BYTES + PRINT_HEADER_BYTES
+            if size < start { fail refused("Truncated VConsole PRNT metadata.") }
+            let end = size
+            while end > start && packet[end - 1] == 0 { end -= 1 }
+            texts.push(packet[start..end].to_vec())
+        }
+        at += size
+    }
+
+    // Keep the unfinished packet.
+    reader.buffer = reader.buffer.view_of()[at..reader.buffer.len()].to_vec()
+    texts
+}

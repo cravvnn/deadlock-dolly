@@ -1,0 +1,147 @@
+namespace dolly_replay.to_stage
+
+/// TIMELINE_MIN_S is the length of the shortest timeline in seconds.
+priv const TIMELINE_MIN_S: f64 = 1.0
+
+/// TIMELINE_MAX_S is the length of the longest timeline in seconds.
+priv const TIMELINE_MAX_S: f64 = 300.0
+
+/// TIMELINE_DEFAULT_S is the length of a timeline that does not say it, in seconds.
+priv const TIMELINE_DEFAULT_S: f64 = 15.0
+
+/// PlacedActor is an actor of a saved project.
+priv struct PlacedActor {
+    /// uid is the number of the actor.
+    priv uid: u32,
+    /// name is the name in lower case.
+    priv name: str,
+    /// is_character says whether the actor can hold a pose.
+    priv is_character: bool,
+    /// position is the place in the world.
+    priv position: [f64; 3],
+    /// angles are pitch, yaw and roll in degrees.
+    priv angles: [f64; 3],
+    /// scale is the size.
+    priv scale: f64,
+    /// is_visible says whether the actor shows.
+    priv is_visible: bool,
+}
+
+/// folded returns a name in the form in which strips and actors compare it.
+priv fn folded(name: str) -> str { std.text.lower(trim_space(name)) }
+
+/// placed_actors returns the actors of a project that have a number.
+priv fn placed_actors(project: std.json.Value) -> Vec<PlacedActor> fails { StageError } {
+    let actors: Vec<PlacedActor> = []
+    for item in list_of(member(project, "objects")) {
+        let uid = uid_of(item, "Placed object")?
+        if uid == 0 { continue }
+        actors.push(PlacedActor {
+            uid,
+            name: folded(text_of(member(item, "name"))),
+            is_character: text_or(item, "kind", "prop") == "prop" && is_character(text_of(member(item, "model"))),
+            position: triple(member(item, "position")),
+            angles: triple(member(item, "angles")),
+            scale: decimal_number(member(item, "scale")) ?? 1.0,
+            is_visible: !has_member(item, "visible") || is_set(member(item, "visible")),
+        })
+    }
+    actors
+}
+
+/// place_of returns where a list holds an actor, or none.
+priv fn place_of(actors: [PlacedActor], uid: u32, only_characters: bool) -> Option<u64> {
+    for at in 0..actors.len() { if actors[at].uid == uid && (actors[at].is_character || !only_characters) { return .Some(at) } }
+    .None
+}
+
+/// find_actor returns where a list holds the actor that a strip belongs to, or none if it is not on the stage.
+priv fn find_actor(actors: [PlacedActor], moment: ReplayMoment, strip: BoneStrip) -> Option<u64> {
+    // The number of the actor is the surest, and then the entity.
+    if strip.uid != 0 && place_of(actors, strip.uid, false) is .Some(at) { return .Some(at) }
+    if strip.entity_slot is .Some(slot) {
+        for entity in moment.scene_entities ?? [] { if entity.entity_slot == slot && place_of(actors, entity.uid, false) is .Some(at) { return .Some(at) } }
+    }
+
+    // Then look for a hero.
+    if strip.slot is .Some(slot) {
+        for hero in moment.heroes { if hero.slot == slot && place_of(actors, hero.uid, true) is .Some(at) { return .Some(at) } }
+    }
+    if strip.hero_name.is_empty() { return .None }
+    let name = folded(strip.hero_name)
+    for hero in moment.heroes { if folded(hero.hero_name) == name && place_of(actors, hero.uid, true) is .Some(at) { return .Some(at) } }
+
+    // The user may have renamed the actor.
+    for at in 0..actors.len() { if actors[at].name == name { return .Some(at) } }
+    .None
+}
+
+/// strip_keys returns the keys that a strip gives its actor, in the order of their times.
+priv fn strip_keys<R: StageRules>(rules: R, actor: PlacedActor, strip: BoneStrip) -> Vec<StageKey> fails { StageError } {
+    // Sort the samples. Those at the same time keep their order.
+    let order: Vec<u64> = [at for at in 0..strip.samples.len()]
+    order.sort_by({ (a: u64, b: u64) -> std.Ordering =>
+        let (first, second) = (strip.samples[a].time_s, strip.samples[b].time_s)
+        if first < second { .Less } else if first > second { .Greater } else { .Equal }
+    })
+
+    // Make a key for the pose and one for the place.
+    let keys: Vec<StageKey> = []
+    for at in order {
+        let sample = strip.samples[at].clone()
+        let time_s = if std.f64.is_finite(sample.time_s) { std.num.clamp(sample.time_s, 0.0, TIMELINE_MAX_S) } else { 0.0 }
+        if actor.is_character && !is_empty_object(sample.pose) {
+            keys.push(StageKey { uid: actor.uid, time_s, ease: sample.ease, change: .Pose(rules.read_pose(sample.pose, true)?) })
+        }
+        if sample.root_position.is_some() || sample.root_angles.is_some() {
+            let (position, angles) = (sample.root_position ?? actor.position, sample.root_angles ?? actor.angles)
+            keys.push(StageKey { uid: actor.uid, time_s, ease: sample.ease, change: .Move { position, angles, scale: actor.scale, is_visible: actor.is_visible } })
+        }
+    }
+    keys
+}
+
+/// moment_with_strips returns what a project remembers about its replay once it has strips.
+priv fn moment_with_strips(before: Option<ReplayMoment>, range: StripRange) -> ReplayMoment fails { StageError } {
+    // A project without a replay starts a new record.
+    let moment = before ?? ReplayMoment { source_tick: range.start_tick ?? 0, source_map: MIDTOWN_MAP }
+
+    // Remember the part of the replay.
+    moment.has_bone_strips = true
+    moment.source_start_tick = .Some(range.start_tick ?? moment.source_tick)
+    if range.end_tick is .Some(tick) { moment.source_end_tick = .Some(tick) }
+    checked_moment(moment)?
+}
+
+/// attach_bone_strips returns the document of a project whose actors move as they did in the replay. The project is one that Dolly saved, and
+/// everything that the strips do not touch stays as it is. A strip without an actor on the stage is left out.
+pub fn attach_bone_strips<R: StageRules>(
+    rules: R, project: std.json.Value, strips: [BoneStrip], range: StripRange = StripRange {},
+) -> std.json.Value fails { StageError } {
+    // Read what is on the stage.
+    if !project.is_object() { fail refused("The project must be a JSON object") }
+    let actors = placed_actors(project)?
+    let before = ReplayMoment.from_json(member(project, "replay_moment"))?
+    let timeline = member(project, "anim_timeline")
+
+    // Collect the keys of all strips.
+    let keys: Vec<StageKey> = []
+    let covered = range
+    for strip in strips {
+        let .Some(at) = find_actor(actors, before ?? ReplayMoment {}, strip) else { continue }
+        widen(mut covered, strip)
+        for key in strip_keys(rules, actors[at], strip)? { keys.push(key.clone()) }
+    }
+    if keys.is_empty() { return project.clone() }
+
+    // The timeline ends with a full second after the last key.
+    let end = if is_empty_object(timeline) { TIMELINE_MIN_S } else { decimal_number(member(timeline, "duration_s")) ?? TIMELINE_DEFAULT_S }
+    for key in keys { if key.time_s > end { end = key.time_s } }
+    let duration = std.num.clamp(end.ceil(), TIMELINE_MIN_S, TIMELINE_MAX_S)
+
+    // Put the results into the document. An older project gets the first version that can hold them.
+    let version = whole_number(member(project, "version")) ?? 0
+    let out = with_member(project, "version", std.json.Value.from_i64(if version < PROJECT_VERSION { PROJECT_VERSION } else { version }))
+    out = with_member(out, "anim_timeline", rules.capture_keys(timeline, keys, duration)?)
+    with_member(out, "replay_moment", moment_with_strips(before, covered)?.to_json())
+}

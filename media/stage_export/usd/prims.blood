@@ -1,0 +1,351 @@
+namespace dolly_media.stage_export.usd
+
+/// format_two_digit zero-pads small keyframe numbers to at least two digits.
+priv fn format_two_digit(value: u64) -> str { if value < 10 { "0$value" } else { "$value" } }
+
+/// format_basis_matrix4d renders a row-major 3x3 basis and world offset as a USD matrix4d literal.
+priv fn format_basis_matrix4d(basis: [f64; 9], offset: [f64; 3]) -> str {
+    // Emit three basis rows and the offset translation row.
+    let r0 = usd_tuple([basis[0], basis[1], basis[2], 0.0])
+    let r1 = usd_tuple([basis[3], basis[4], basis[5], 0.0])
+    let r2 = usd_tuple([basis[6], basis[7], basis[8], 0.0])
+    let r3 = usd_tuple([offset[0], offset[1], offset[2], 1.0])
+    "($r0, $r1, $r2, $r3)"
+}
+
+/// build_camera_and_keys renders /Dolly/Camera and /Dolly/Keys matching stage_usd_export._build_camera_and_keys.
+pub fn build_camera_and_keys(
+    take: StageCameraTake,
+    width: u64,
+    height: u64,
+    origin: [f64; 3],
+) -> str {
+    // Compute aperture, translations, rotations, and focal lengths for every frame.
+    let v_aperture = USD_APERTURE * height.to_f64() / width.to_f64()
+    let frame_indices: Vec<i64> = []
+    let trans_lits: Vec<str> = []
+    let angle_series: Vec<[f64; 3]> = []
+    let focal_lits: Vec<str> = []
+    for f in take.frames {
+        frame_indices.push(f.frame)
+        let off = usd_offset(f.position, origin)
+        trans_lits.push(usd_tuple([off[0], off[1], off[2]]))
+        angle_series.push(f.angles)
+        focal_lits.push(usd_number(focal_length_from_fov(f.fov)))
+    }
+
+    // Smooth Euler rotation continuity across frames.
+    let rot_series = light_rotations_xyz(angle_series)
+    let rot_lits: Vec<str> = []
+    for r in rot_series { rot_lits.push(usd_tuple([r[0], r[1], r[2]])) }
+
+    // Emit optional DOF focusDistance and fStop timeSamples when enabled.
+    let cam_lines: Vec<str> = [
+        "    def Camera \"Camera\"",
+        "    {",
+        "        token projection = \"perspective\"",
+        "        float2 clippingRange = (1, 1000000)",
+        "        float horizontalAperture = ${usd_number(USD_APERTURE)}",
+        "        float verticalAperture = ${usd_number(v_aperture)}",
+        "        float focalLength.timeSamples = ${usd_samples_at(frame_indices, focal_lits)}",
+    ]
+    if take.has_dof {
+        let focus_lits: Vec<str> = []
+        let stop_lits: Vec<str> = []
+        for idx in 0..take.frames.len() {
+            let f = take.frames[idx]
+            let fd = f.focus_distance ?? 0.0
+            let ap = f.aperture ?? 0.0
+            focus_lits.push(usd_number(fd))
+            let fl = focal_length_from_fov(f.fov)
+            stop_lits.push(if ap > 0.0 { usd_number(fl / 10.0 / ap) } else { "0" })
+        }
+        cam_lines.push("        float focusDistance.timeSamples = ${usd_samples_at(frame_indices, focus_lits)}")
+        cam_lines.push("        float fStop.timeSamples = ${usd_samples_at(frame_indices, stop_lits)}")
+    }
+
+    // Use matrix4d when every sample carries a basis override, otherwise translate + rotateXYZ.
+    let all_basis = !take.frames.is_empty()
+    for f in take.frames {
+        if f.basis.is_none() { all_basis = false }
+    }
+    if all_basis {
+        let mat_lits: Vec<str> = []
+        for f in take.frames {
+            if f.basis is .Some(b) {
+                mat_lits.push(format_basis_matrix4d(b, usd_offset(f.position, origin)))
+            }
+        }
+        cam_lines.push("        matrix4d xformOp:transform.timeSamples = ${usd_samples_at(frame_indices, mat_lits)}")
+        cam_lines.push("        uniform token[] xformOpOrder = [\"xformOp:transform\"]")
+    } else {
+        cam_lines.push("        double3 xformOp:translate.timeSamples = ${usd_samples_at(frame_indices, trans_lits)}")
+        cam_lines.push("        float3 xformOp:rotateXYZ.timeSamples = ${usd_samples_at(frame_indices, rot_lits)}")
+        cam_lines.push("        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]")
+    }
+    cam_lines.push("    }")
+    cam_lines.push("")
+    cam_lines.push("    def Xform \"Keys\"")
+    cam_lines.push("    {")
+
+    // Emit one Xform marker per camera keyframe.
+    for marker in take.markers {
+        let off = usd_offset(marker.position, origin)
+        let key_doc = "Dolly key ${marker.key} @ ${usd_number(marker.time)}s"
+        cam_lines.push("")
+        cam_lines.push("        def Xform \"Key_${format_two_digit(marker.key)}\" (")
+        cam_lines.push("            doc = ${usd_string(key_doc)}")
+        cam_lines.push("        )")
+        cam_lines.push("        {")
+        cam_lines.push("            double3 xformOp:translate = ${usd_tuple([off[0], off[1], off[2]])}")
+        cam_lines.push("            uniform token[] xformOpOrder = [\"xformOp:translate\"]")
+        cam_lines.push("        }")
+    }
+    cam_lines.push("    }")
+    std.text.join(cam_lines, "\n")
+}
+
+/// usd_light_kind maps a Dolly light_type to its (UsdLux type name, optional ShapingAPI flag).
+priv fn usd_light_kind(light_type: str) -> (str, bool) {
+    match light_type {
+        "spot" => ("SphereLight", true),
+        "barn" | "ortho" => ("RectLight", false),
+        "directional" => ("DistantLight", false),
+        _ => ("SphereLight", false),
+    }
+}
+
+/// build_light_prim renders a static or animated UsdLux prim under /Dolly/Lights.
+pub fn build_light_prim(
+    obj: StageObjectSpec,
+    prim_name: str,
+    origin: [f64; 3],
+    frame_indices: [i64],
+    map_name: str,
+) -> str {
+    // Build customData metadata and optional ShapingAPI schema.
+    let (usd_type, is_spot) = usd_light_kind(obj.light_type)
+    let custom: Vec<CustomDataEntry> = [
+        CustomDataEntry { usd_type: "int", key: "dollyUid", literal: "${obj.uid}" },
+        CustomDataEntry { usd_type: "string", key: "dollyLibraryId", literal: usd_string(obj.library_id) },
+        CustomDataEntry { usd_type: "string", key: "dollyLightType", literal: usd_string(obj.light_type) },
+        CustomDataEntry { usd_type: "double", key: "dollyRange", literal: usd_number(obj.radius) },
+        CustomDataEntry { usd_type: "double", key: "dollySoftness", literal: usd_number(obj.softness) },
+        CustomDataEntry { usd_type: "bool", key: "dollyCastShadows", literal: usd_bool(obj.cast_shadows) },
+    ]
+    if obj.volumetric_fog { custom.push(CustomDataEntry { usd_type: "bool", key: "dollyVolumetricFog", literal: "true" }) }
+    if obj.natural_falloff { custom.push(CustomDataEntry { usd_type: "bool", key: "dollyNaturalFalloff", literal: "true" }) }
+    if !map_name.is_empty() { custom.push(CustomDataEntry { usd_type: "string", key: "mapName", literal: usd_string(map_name) }) }
+    let meta_lines: Vec<str> = []
+    if is_spot { meta_lines.push("            prepend apiSchemas = [\"ShapingAPI\"]") }
+    meta_lines.push(format_custom_data(custom, "            "))
+
+    // Emit static or time-sampled attributes and transforms.
+    let body = if !obj.move_samples.is_empty() {
+        light_animated_body(obj, usd_type, is_spot, origin, frame_indices)
+    } else {
+        light_static_body(obj, usd_type, is_spot, origin)
+    }
+    let lines: Vec<str> = [
+        "        def $usd_type \"$prim_name\" (",
+        std.text.join(meta_lines, "\n"),
+        "        )",
+        "        {",
+        std.text.join(body, "\n"),
+        "        }",
+    ]
+    std.text.join(lines, "\n")
+}
+
+/// light_static_body emits attribute literals for a non-animated light prim.
+priv fn light_static_body(obj: StageObjectSpec, usd_type: str, is_spot: bool, origin: [f64; 3]) -> Vec<str> {
+    // Emit color, intensity, and light-type-specific shape parameters.
+    let body: Vec<str> = [
+        "            color3f inputs:color = ${usd_tuple([obj.color[0], obj.color[1], obj.color[2]])}",
+        "            float inputs:intensity = ${usd_number(obj.intensity)}",
+    ]
+    if usd_type == "SphereLight" {
+        body.push("            float inputs:radius = ${usd_number(sphere_light_radius(obj.luminaire_scale, obj.softness))}")
+        if is_spot {
+            body.push("            float inputs:shaping:cone:angle = ${usd_number(obj.outer_cone)}")
+            let soft = spot_cone_softness(obj.inner_cone, obj.outer_cone, obj.softness)
+            body.push("            float inputs:shaping:cone:softness = ${usd_number(soft)}")
+        }
+    } else if usd_type == "RectLight" {
+        body.push("            float inputs:width = ${usd_number(obj.rect_size[0] * obj.luminaire_scale * obj.scale)}")
+        body.push("            float inputs:height = ${usd_number(obj.rect_size[1] * obj.luminaire_scale * obj.scale)}")
+    } else if usd_type == "DistantLight" {
+        body.push("            float inputs:angle = ${usd_number(distant_light_angle(obj.softness))}")
+    }
+
+    // Emit visibility and static transform operations.
+    if !obj.visible { body.push("            token visibility = \"invisible\"") }
+    let off = usd_offset(obj.position, origin)
+    let rot = light_rotations_xyz([obj.angles])[0]
+    body.push("            double3 xformOp:translate = ${usd_tuple([off[0], off[1], off[2]])}")
+    body.push("            float3 xformOp:rotateXYZ = ${usd_tuple([rot[0], rot[1], rot[2]])}")
+    body.push("            uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]")
+    body
+}
+
+/// light_animated_body emits time-sampled attributes for an animated light prim.
+priv fn light_animated_body(
+    obj: StageObjectSpec,
+    usd_type: str,
+    is_spot: bool,
+    origin: [f64; 3],
+    frame_indices: [i64],
+) -> Vec<str> {
+    // Collect per-sample light channels and transforms.
+    let color_lits: Vec<str> = []
+    let int_lits: Vec<str> = []
+    let pos_lits: Vec<str> = []
+    let angle_series: Vec<[f64; 3]> = []
+    let vis_lits: Vec<str> = []
+    let any_hidden = false
+    for s in obj.move_samples {
+        color_lits.push(usd_tuple([s.color[0], s.color[1], s.color[2]]))
+        int_lits.push(usd_number(s.intensity))
+        let off = usd_offset(s.position, origin)
+        pos_lits.push(usd_tuple([off[0], off[1], off[2]]))
+        angle_series.push(s.angles)
+        if !s.visible { any_hidden = true }
+        vis_lits.push(if s.visible { "\"inherited\"" } else { "\"invisible\"" })
+    }
+    let body: Vec<str> = [
+        "            color3f inputs:color.timeSamples = ${usd_samples_at(frame_indices, color_lits, "            ")}",
+        "            float inputs:intensity.timeSamples = ${usd_samples_at(frame_indices, int_lits, "            ")}",
+    ]
+
+    // Emit shape-specific light attribute samples.
+    if usd_type == "SphereLight" {
+        let radii: Vec<str> = []
+        for s in obj.move_samples { radii.push(usd_number(sphere_light_radius(obj.luminaire_scale, s.softness))) }
+        body.push("            float inputs:radius.timeSamples = ${usd_samples_at(frame_indices, radii, "            ")}")
+        if is_spot {
+            let angles_out: Vec<str> = []
+            let softs_out: Vec<str> = []
+            for s in obj.move_samples {
+                angles_out.push(usd_number(s.outer_cone))
+                softs_out.push(usd_number(spot_cone_softness(s.inner_cone, s.outer_cone, s.softness)))
+            }
+            body.push("            float inputs:shaping:cone:angle.timeSamples = ${usd_samples_at(frame_indices, angles_out, "            ")}")
+            body.push("            float inputs:shaping:cone:softness.timeSamples = ${usd_samples_at(frame_indices, softs_out, "            ")}")
+        }
+    } else if usd_type == "RectLight" {
+        let widths: Vec<str> = []
+        let heights: Vec<str> = []
+        for s in obj.move_samples {
+            widths.push(usd_number(obj.rect_size[0] * obj.luminaire_scale * s.scale))
+            heights.push(usd_number(obj.rect_size[1] * obj.luminaire_scale * s.scale))
+        }
+        body.push("            float inputs:width.timeSamples = ${usd_samples_at(frame_indices, widths, "            ")}")
+        body.push("            float inputs:height.timeSamples = ${usd_samples_at(frame_indices, heights, "            ")}")
+    } else if usd_type == "DistantLight" {
+        let ang_lits: Vec<str> = []
+        for s in obj.move_samples { ang_lits.push(usd_number(distant_light_angle(s.softness))) }
+        body.push("            float inputs:angle.timeSamples = ${usd_samples_at(frame_indices, ang_lits, "            ")}")
+    }
+
+    // Append optional visibility samples and continuous transform samples.
+    if any_hidden {
+        body.push("            token visibility.timeSamples = ${usd_samples_at(frame_indices, vis_lits, "            ")}")
+    }
+    let rot_lits: Vec<str> = []
+    for r in light_rotations_xyz(angle_series) { rot_lits.push(usd_tuple([r[0], r[1], r[2]])) }
+    body.push("            double3 xformOp:translate.timeSamples = ${usd_samples_at(frame_indices, pos_lits, "            ")}")
+    body.push("            float3 xformOp:rotateXYZ.timeSamples = ${usd_samples_at(frame_indices, rot_lits, "            ")}")
+    body.push("            uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]")
+    body
+}
+
+/// build_xform_prim renders a static or animated prop or actor Xform prim (with SkelRoot for actors).
+pub fn build_xform_prim(
+    obj: StageObjectSpec,
+    prim_name: str,
+    origin: [f64; 3],
+    frame_indices: [i64],
+    map_name: str,
+    is_actor: bool,
+) -> str {
+    // Collect customData annotations including VPK path, hero ID, attachment, and clip paths.
+    let vpk_path = normalize_vpk_path(obj.model)
+    let hero_id = if is_actor { extract_hero_id(vpk_path) } else { "" }
+    let kind_label = if is_actor { "character" } else { obj.resolved_kind.clone() }
+    let custom: Vec<CustomDataEntry> = []
+    if !vpk_path.is_empty() { custom.push(CustomDataEntry { usd_type: "string", key: "vpkModelPath", literal: usd_string(vpk_path) }) }
+    custom.push(CustomDataEntry { usd_type: "int", key: "dollyUid", literal: "${obj.uid}" })
+    custom.push(CustomDataEntry { usd_type: "string", key: "dollyLibraryId", literal: usd_string(obj.library_id) })
+
+    // Append optional kind, map, hero, attachment, and clip metadata.
+    custom.push(CustomDataEntry { usd_type: "string", key: "dollyKind", literal: usd_string(kind_label) })
+    if !map_name.is_empty() { custom.push(CustomDataEntry { usd_type: "string", key: "mapName", literal: usd_string(map_name) }) }
+    if !hero_id.is_empty() { custom.push(CustomDataEntry { usd_type: "string", key: "heroId", literal: usd_string(hero_id) }) }
+    if obj.attach_uid != 0 {
+        custom.push(CustomDataEntry { usd_type: "int", key: "dollyAttachUid", literal: "${obj.attach_uid}" })
+        custom.push(CustomDataEntry { usd_type: "string", key: "dollyAttachBone", literal: usd_string(obj.attach_bone) })
+    }
+    if is_actor && !obj.clip_paths.is_empty() {
+        custom.push(CustomDataEntry { usd_type: "string[]", key: "dollyClipPaths", literal: usd_token_array(obj.clip_paths) })
+    }
+
+    // Build static or time-sampled transform body.
+    let body: Vec<str> = []
+    if !obj.move_samples.is_empty() {
+        let pos_lits: Vec<str> = []
+        let scale_lits: Vec<str> = []
+        let angle_series: Vec<[f64; 3]> = []
+        let vis_lits: Vec<str> = []
+        let any_hidden = false
+        for s in obj.move_samples {
+            let off = usd_offset(s.position, origin)
+            pos_lits.push(usd_tuple([off[0], off[1], off[2]]))
+            scale_lits.push(usd_tuple([s.scale, s.scale, s.scale]))
+            angle_series.push(s.angles)
+            if !s.visible { any_hidden = true }
+            vis_lits.push(if s.visible { "\"inherited\"" } else { "\"invisible\"" })
+        }
+        if any_hidden {
+            body.push("            token visibility.timeSamples = ${usd_samples_at(frame_indices, vis_lits, "            ")}")
+        }
+        let rot_lits: Vec<str> = []
+        for r in object_rotations_xyz(angle_series) { rot_lits.push(usd_tuple([r[0], r[1], r[2]])) }
+        body.push("            double3 xformOp:translate.timeSamples = ${usd_samples_at(frame_indices, pos_lits, "            ")}")
+        body.push("            float3 xformOp:rotateXYZ.timeSamples = ${usd_samples_at(frame_indices, rot_lits, "            ")}")
+        body.push("            float3 xformOp:scale.timeSamples = ${usd_samples_at(frame_indices, scale_lits, "            ")}")
+    } else {
+        if !obj.visible { body.push("            token visibility = \"invisible\"") }
+        let off = usd_offset(obj.position, origin)
+        let rot = object_rotations_xyz([obj.angles])[0]
+        body.push("            double3 xformOp:translate = ${usd_tuple([off[0], off[1], off[2]])}")
+        body.push("            float3 xformOp:rotateXYZ = ${usd_tuple([rot[0], rot[1], rot[2]])}")
+        body.push("            float3 xformOp:scale = ${usd_tuple([obj.scale, obj.scale, obj.scale])}")
+    }
+    body.push("            uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\", \"xformOp:scale\"]")
+
+    // Append child skeleton hierarchy for actor prims.
+    let skel = if is_actor { build_skel_block(obj, prim_name, frame_indices) } else { "" }
+    let lines: Vec<str> = [
+        "        def Xform \"$prim_name\" (",
+        format_custom_data(custom, "            "),
+        "        )",
+        "        {",
+        "${std.text.join(body, "\n")}$skel",
+        "        }",
+    ]
+    std.text.join(lines, "\n")
+}
+
+/// prim_base_name picks the preferred USD prim base name from object name, hero ID, model stem, or fallback prefix.
+pub fn prim_base_name(obj: StageObjectSpec, default_prefix: str) -> str {
+    if !obj.name.is_empty() { return obj.name.clone() }
+    if obj.is_character {
+        let hero = extract_hero_id(obj.model)
+        if !hero.is_empty() { return if obj.uid != 0 { "Hero_${hero}_${obj.uid}" } else { "Hero_$hero" } }
+    }
+    if !obj.model.is_empty() {
+        let stem = path_stem(obj.model)
+        if !stem.is_empty() { return if obj.uid != 0 { "${stem}_${obj.uid}" } else { stem } }
+    }
+    if obj.uid != 0 { "${default_prefix}_${obj.uid}" } else { default_prefix.clone() }
+}

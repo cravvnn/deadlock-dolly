@@ -1,0 +1,149 @@
+namespace dolly_collab
+
+/// NoClock reports a local edit to a document that only merges remote operations.
+@derive(Copy, Eq, Show)
+pub struct NoClock {}
+
+/// CollabDocument is a map in which the last writer of each key wins.
+/// Merging is commutative, associative and idempotent, so replicas that saw the same operations agree in any order.
+pub struct CollabDocument {
+    /// clock stamps local edits.
+    priv clock: Option<HybridClock>,
+    /// entries holds the winning operation of each key, tombstones included.
+    priv entries: std.BTreeMap<str, CrdtOp>,
+}
+
+/// new returns an empty document that merges operations but cannot stamp local edits.
+pub fn CollabDocument.new() -> CollabDocument { CollabDocument { clock: .None, entries: std.BTreeMap.new() } }
+
+/// with_clock returns an empty document that stamps local edits with a clock.
+pub fn CollabDocument.with_clock(move clock: HybridClock) -> CollabDocument {
+    CollabDocument { clock: .Some(move clock), entries: std.BTreeMap.new() }
+}
+
+/// apply_op merges an operation, given the wall time, and reports whether it won.
+pub fn CollabDocument.apply_op(mut doc: CollabDocument, op: CrdtOp, now_ms: u64) -> bool {
+    // The clock must pass even operations that lose.
+    if doc.clock.take() is .Some(clock) {
+        clock.observe(op.hlc, now_ms)
+        doc.clock = .Some(move clock)
+    }
+    if doc.entries.get_view(op.key) is .Some(current) {
+        if !op.beats(current) { return false }
+    }
+
+    doc.entries.insert(op.key.clone(), op.clone())
+    true
+}
+
+/// apply_ops merges operations and returns those that won.
+pub fn CollabDocument.apply_ops(mut doc: CollabDocument, ops: [CrdtOp], now_ms: u64) -> Vec<CrdtOp> {
+    let winners: Vec<CrdtOp> = []
+    for op in ops {
+        if doc.apply_op(op, now_ms) { winners.push(op.clone()) }
+    }
+    winners
+}
+
+/// import_state merges a state from a peer and returns the operations that won. A malformed state changes nothing.
+pub fn CollabDocument.import_state(mut doc: CollabDocument, state: std.json.Value, now_ms: u64) -> Vec<CrdtOp> fails { ProtocolError } {
+    doc.apply_ops(state_to_ops(state)?, now_ms)
+}
+
+/// replace_state discards every entry and takes over a state. A malformed state changes nothing.
+pub fn CollabDocument.replace_state(mut doc: CollabDocument, state: std.json.Value, now_ms: u64) fails { ProtocolError } {
+    let ops = state_to_ops(state)?
+    doc.entries.clear()
+    let _ = doc.apply_ops(ops, now_ms)
+}
+
+/// restore_entry puts back the entry a key had before a refused edit, or drops the key when it had none.
+pub fn CollabDocument.restore_entry(mut doc: CollabDocument, key: str, move entry: Option<CrdtOp>) {
+    match move entry {
+        .Some(op) => doc.entries.insert(key.clone(), move op),
+        .None => { let _ = doc.entries.remove(key) },
+    }
+}
+
+/// rebind gives the clock the peer ID that a room assigned.
+pub fn CollabDocument.rebind(mut doc: CollabDocument, peer_id: u64) {
+    let .Some(clock) = doc.clock.take() else { return }
+    clock.rebind(peer_id)
+    doc.clock = .Some(move clock)
+}
+
+/// last_stamp returns the newest stamp of the clock, or none for a document without one.
+pub fn CollabDocument.last_stamp(doc: CollabDocument) -> Option<Hlc> {
+    if doc.clock is .Some(clock) { .Some(clock.last()) } else { .None }
+}
+
+/// local_set writes a value at the wall time and returns the operation to send.
+pub fn CollabDocument.local_set(mut doc: CollabDocument, key: str, value: std.json.Value, now_ms: u64) -> CrdtOp fails { ProtocolError, NoClock } {
+    let op = CrdtOp.set(key, doc.stamp(now_ms)?, value)?
+    let _ = doc.apply_op(op, now_ms)
+    op
+}
+
+/// local_delete deletes a key at the wall time and returns the operation to send.
+pub fn CollabDocument.local_delete(mut doc: CollabDocument, key: str, now_ms: u64) -> CrdtOp fails { ProtocolError, NoClock } {
+    let op = CrdtOp.delete(key, doc.stamp(now_ms)?)?
+    let _ = doc.apply_op(op, now_ms)
+    op
+}
+
+/// stamp returns the stamp for a local edit.
+priv fn CollabDocument.stamp(mut doc: CollabDocument, now_ms: u64) -> Hlc fails { NoClock } {
+    let .Some(clock) = doc.clock.take() else { fail NoClock {} }
+    let hlc = clock.tick(now_ms)
+    doc.clock = .Some(move clock)
+    hlc
+}
+
+/// local_update edits the document until it equals a state and returns the operations to send.
+/// Keys that this version does not write stay as they are.
+pub fn CollabDocument.local_update(mut doc: CollabDocument, state: FlatState, now_ms: u64) -> Vec<CrdtOp> fails { NoClock } {
+    let .Some(clock) = doc.clock.take() else { fail NoClock {} }
+    let ops = diff_states(doc.flat_state(), state, mut clock, now_ms)
+    doc.clock = .Some(move clock)
+    doc.apply_ops(ops, now_ms)
+}
+
+/// entry returns the winning operation of a key, which can be a tombstone.
+pub fn CollabDocument.entry(doc: CollabDocument, key: str) -> Option<view CrdtOp> { doc.entries.get_view(key) }
+
+/// entries returns every winning operation in key order, tombstones included.
+pub fn CollabDocument.entries(doc: CollabDocument) -> Vec<CrdtOp> {
+    let ops: Vec<CrdtOp> = []
+    doc.entries.for_each { _, op => ops.push(op.clone()) }
+    ops
+}
+
+/// get returns the canonical JSON value of a key, or none when it is absent or deleted.
+pub fn CollabDocument.get(doc: CollabDocument, key: str) -> Option<str> {
+    let .Some(op) = doc.entries.get_view(key) else { return .None }
+    if op.deleted { .None } else { .Some(op.value.clone()) }
+}
+
+/// contains reports whether a key has a value.
+pub fn CollabDocument.contains(doc: CollabDocument, key: str) -> bool { doc.get(key).is_some() }
+
+/// len returns the number of keys that have a value.
+pub fn CollabDocument.len(doc: CollabDocument) -> u64 {
+    let count: u64 = 0
+    doc.entries.for_each { _, op => if !op.deleted { count = count + 1 } }
+    count
+}
+
+/// flat_state returns the keys that have a value, with their values.
+pub fn CollabDocument.flat_state(doc: CollabDocument) -> FlatState {
+    let items: std.BTreeMap<str, str> = std.BTreeMap.new()
+    doc.entries.for_each { key, op => if !op.deleted { items.insert(key.clone(), op.value.clone()) } }
+    FlatState { items }
+}
+
+/// export_state encodes every entry, tombstones included, as canonical state JSON.
+/// Replicas have converged when these texts are equal, so the SHA-256 of the text is the document's digest.
+pub fn CollabDocument.export_state(doc: CollabDocument) -> str { ops_to_state(doc.entries()) }
+
+/// stage_state encodes the values as a canonical stage state. Keys without a stage domain are left out.
+pub fn CollabDocument.stage_state(doc: CollabDocument) -> str { group_flat_state(doc.flat_state()) }

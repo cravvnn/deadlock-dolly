@@ -1,0 +1,63 @@
+namespace dolly_ui.pages.controls
+
+test "tab mapping and reference rows match controls_page.py" {
+    assert tab_of("capture") == .Replay && tab_of("move_forward") == .Replay
+    assert tab_of("scene_move") == .SceneBuilder && tab_of("scene_fx_filter") == .SceneBuilder
+    assert normalize_group("scene_move", "Other") == SCENE_BUILDER_GROUP
+    assert normalize_group("scene_outliner", "Other") == SCENE_STUDIO_GROUP
+    assert is_look_action("look_left") && is_look_action("roll_right") && !is_look_action("move_forward")
+    assert REFERENCE_ROWS.len() == 9 && REFERENCE_ROWS[0].label == "Orbit camera"
+}
+
+test "filtering switches between active tab and cross-tab search" {
+    let page = ControlsPage.new()
+    let replay_view = page.filtered()
+    assert replay_view.show_tabs && replay_view.show_feel_and_movement && !replay_view.show_reference && !replay_view.show_empty
+
+    let _ = page.dispatch(.SelectTab(.SceneBuilder))
+    let scene_view = page.filtered()
+    assert scene_view.show_reference && !scene_view.show_feel_and_movement
+    assert scene_view.visible_reference_labels.len() == 9
+
+    // Search spans both tabs and hides the tab bar.
+    let _ = page.dispatch(.SetSearch("Orbit camera"))
+    let hit = page.filtered()
+    assert !hit.show_tabs && hit.show_reference && hit.visible_reference_labels == ["Orbit camera"] && !hit.show_empty
+
+    let _ = page.dispatch(.SetSearch("zzzz-no-such-control"))
+    let miss = page.filtered()
+    assert miss.show_empty && !miss.show_reference
+}
+
+test "rebind refuses conflicts, reports conflict summary, and supports clear and reset" {
+    let page = ControlsPage.new()
+    assert !page.conflicts().has_conflicts
+
+    // Attempt to bind play_pause to F5 (already used by play_path).
+    let .Some(f5) = dolly_ui.shell.key_named("F5") else { assert false; return }
+    let chord_f5 = dolly_ui.shell.Shortcut { key: f5 }
+    assert page.dispatch(.Rebind { action_id: "play_pause", shortcut: chord_f5 }) == .None
+    assert page.last_error != ""
+
+    // Force a conflict directly on the BindingSet and verify conflict summary detects it.
+    let .Some(act) = dolly_ui.shell.find_action("play_pause") else { assert false; return }
+    page.bindings = page.bindings.with_shortcut(act, .Some(chord_f5))
+    let summary = page.conflicts()
+    assert summary.has_conflicts && summary.count >= 1
+
+    // Clear and reset restore clean defaults.
+    assert page.dispatch(.ClearBinding("play_pause")) == .PersistBindings
+    assert !page.conflicts().has_conflicts
+    assert page.dispatch(.ResetAll) == .PersistBindings
+    assert !page.conflicts().has_conflicts
+}
+
+test "movement speed validation and camera feel presets work" {
+    let page = ControlsPage.new()
+    let _ = page.dispatch(.SetMovementSpeed("-5"))
+    assert page.dispatch(.SaveMovement) == .None && page.last_error != ""
+    let _ = page.dispatch(.SetMovementSpeed("650"))
+    assert page.dispatch(.SaveMovement) == .PersistMovement(650.0)
+    assert page.dispatch(.ChooseSensitivityPreset(0.25)) == .PersistSensitivity("0.25")
+    assert page.feel.summary == "Current: 0.25 (Fast)"
+}

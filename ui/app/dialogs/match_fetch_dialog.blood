@@ -1,0 +1,101 @@
+namespace dolly_ui.app.dialogs
+
+/// format_fetch_mb formats download progress matching match_fetch_dialog._format_mb.
+pub fn format_fetch_mb(num_bytes: i64) -> str {
+    let mb = std.num.max(0i64, num_bytes).to_f64() / (1024.0 * 1024.0)
+    "${std.text.fmt_f64_fixed_ties_even(mb, 1)} MB"
+}
+
+/// parse_match_id trims and validates a positive numeric Deadlock match id.
+pub fn parse_match_id(raw: str) -> Result<u64, str> {
+    // Reject empty strings, non-digits, and zero.
+    let trimmed = std.text.trim(raw)
+    if trimmed == "" { return .Err("Enter a Deadlock Match ID.") }
+    for at in 0..trimmed.len() {
+        let ch = trimmed.byte(at)
+        if ch < '0' || ch > '9' { return .Err("Match ID must contain digits only.") }
+    }
+    let id = std.num.parse_u64(trimmed) ?? 0
+    if id == 0 { return .Err("Match ID must be greater than zero.") }
+    .Ok(id)
+}
+
+/// MatchFetchPhase tracks the match-ID replay fetcher dialog state machine.
+@derive(Eq)
+pub enum MatchFetchPhase {
+    /// Idle waits for a Match ID and Fetch click.
+    Idle,
+    /// Fetching tracks match id, status line, and optional percentage [0, 100].
+    Fetching {
+        /// match_id is the validated numeric Match ID.
+        match_id: u64,
+        /// status_text describes current download progress.
+        status_text: str,
+        /// progress_pct is 0..100 when total bytes are known, else none.
+        progress_pct: Option<f64>,
+    },
+    /// Completed holds the fetched replay filename.
+    Completed(str),
+    /// Failed holds the error message.
+    Failed(str),
+}
+
+/// MatchFetchDialogState holds the pure view model of match_fetch_dialog.py.
+@derive(Eq)
+pub struct MatchFetchDialogState {
+    /// match_id_input holds the user-typed Match ID text.
+    pub match_id_input: str = "",
+    /// phase tracks Idle, Fetching, Completed, or Failed.
+    pub phase: MatchFetchPhase = .Idle,
+    /// is_open is true while the modal stays open.
+    pub is_open: bool = true,
+    /// is_cancelled is set on Cancel or window close.
+    pub is_cancelled: bool = false,
+}
+
+/// is_busy reports whether a fetch is currently running.
+pub fn MatchFetchDialogState.is_busy(state: MatchFetchDialogState) -> bool {
+    state.phase is .Fetching { .. }
+}
+
+/// start validates match_id_input and transitions to Fetching, refusing duplicate starts.
+pub fn MatchFetchDialogState.start(mut state: MatchFetchDialogState) -> Result<u64, str> {
+    // Guard against duplicate starts and validate the entered Match ID.
+    if state.is_busy() { return .Err("Fetch already in progress.") }
+    let id = match parse_match_id(state.match_id_input) {
+        .Ok(v) => v,
+        .Err(err) => {
+            state.phase = .Failed(err.clone())
+            return .Err(err)
+        },
+    }
+    state.is_cancelled = false
+    state.phase = .Fetching {
+        match_id: id,
+        status_text: "Checking local replays and resolving match $id...",
+        progress_pct: .None,
+    }
+    .Ok(id)
+}
+
+/// update_progress formats byte progress matching match_fetch_dialog.py.
+pub fn MatchFetchDialogState.update_progress(mut state: MatchFetchDialogState, downloaded: i64, total: Option<i64>) {
+    let .Fetching { match_id, .. } = state.phase else { return }
+    match total {
+        .Some(t) if t > 0 => {
+            let pct = std.num.clamp(downloaded.to_f64() / t.to_f64() * 100.0, 0.0, 100.0)
+            let msg = "Downloading match $match_id... ${format_fetch_mb(downloaded)} / ${format_fetch_mb(t)}"
+            state.phase = .Fetching { match_id, status_text: msg, progress_pct: .Some(pct) }
+        },
+        _ => {
+            let msg = "Downloading match $match_id... ${format_fetch_mb(downloaded)}"
+            state.phase = .Fetching { match_id, status_text: msg, progress_pct: .None }
+        },
+    }
+}
+
+/// cancel cancels an active fetch and closes the dialog.
+pub fn MatchFetchDialogState.cancel(mut state: MatchFetchDialogState) {
+    state.is_cancelled = true
+    state.is_open = false
+}

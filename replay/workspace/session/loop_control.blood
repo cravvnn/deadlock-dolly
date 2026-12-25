@@ -1,0 +1,174 @@
+namespace dolly_replay.workspace
+
+/// ServerLoop is the loop that the replay server repeats.
+@derive(Copy, Eq)
+pub struct ServerLoop {
+    /// enabled says whether the server repeats it.
+    pub enabled: bool = false,
+    /// start is the first tick.
+    pub start: i64 = 0,
+    /// end is the last tick.
+    pub end: i64 = 0,
+}
+
+/// LoopRegion is the loop as far as it fits into the replay.
+@derive(Copy, Eq)
+pub struct LoopRegion {
+    /// start is the first tick, if set.
+    pub start: Option<i64> = .None,
+    /// end is the last tick, if set.
+    pub end: Option<i64> = .None,
+}
+
+/// is_complete says whether the region is long enough to repeat.
+pub fn LoopRegion.is_complete(span: LoopRegion) -> bool { is_loop(span.start, span.end) }
+
+/// set_loop_in sets the first tick of the loop, or clears it. It returns a sentence for the user.
+pub fn WorkspaceSession.set_loop_in(mut s: WorkspaceSession, tick: Option<i64>, playback: Playback) -> str fails { WorkspaceError } {
+    check_choice(tick)?
+    let updated = required(s)?.with_loop(LoopChange { start: PointChange.of(tick) }, known_total(s, playback))?
+    set_content(mut s, updated)
+    if updated.loop_in is .Some(at) { "Loop In at tick ${with_thousands(at)}." } else { "Loop In cleared." }
+}
+
+/// set_loop_out sets the last tick of the loop, or clears it. It returns a sentence for the user.
+pub fn WorkspaceSession.set_loop_out(mut s: WorkspaceSession, tick: Option<i64>, playback: Playback) -> str fails { WorkspaceError } {
+    check_choice(tick)?
+    let updated = required(s)?.with_loop(LoopChange { end: PointChange.of(tick) }, known_total(s, playback))?
+    set_content(mut s, updated)
+    if updated.loop_out is .Some(at) { "Loop Out at tick ${with_thousands(at)}." } else { "Loop Out cleared." }
+}
+
+/// set_loop_range sets both ends at once. It returns a sentence for the user if the loop is complete.
+pub fn WorkspaceSession.set_loop_range(
+    mut s: WorkspaceSession, start: Option<i64>, end: Option<i64>, playback: Playback,
+) -> Option<str> fails { WorkspaceError } {
+    // Change both ends.
+    check_choice(start)?
+    check_choice(end)?
+    let change = LoopChange { start: PointChange.of(start), end: PointChange.of(end) }
+    let updated = required(s)?.with_loop(change, known_total(s, playback))?
+    set_content(mut s, updated)
+
+    // Say where they are now.
+    if !updated.is_loop_complete() { return .None }
+    .Some("Loop ticks ${with_thousands(updated.loop_in ?? 0)}–${with_thousands(updated.loop_out ?? 0)}.")
+}
+
+/// toggle_loop turns the loop on or off, or switches it when the caller does not say which. It returns a sentence for the user.
+pub fn WorkspaceSession.toggle_loop(mut s: WorkspaceSession, enabled: Option<bool> = .None) -> str fails { WorkspaceError } {
+    // Only a complete loop can be on.
+    let w = required(s)?
+    if !w.is_loop_complete() { fail refused(LOOP_INCOMPLETE) }
+    let updated = w.with_loop(LoopChange { enabled: .Some(enabled ?? !w.loop_enabled) })?
+    set_content(mut s, updated)
+    if updated.loop_enabled { "Replay loop on." } else { "Replay loop off." }
+}
+
+/// clear_loop removes both ends. It returns a sentence for the user.
+pub fn WorkspaceSession.clear_loop(mut s: WorkspaceSession) -> str fails { WorkspaceError } {
+    let updated = required(s)?.with_loop(LoopChange { start: .Clear, end: .Clear, enabled: .Some(false) })?
+    set_content(mut s, updated)
+    "Loop region cleared."
+}
+
+/// set_replay_loop sets the ends that are not zero and then turns the loop on or off, as one command of the replay server does.
+pub fn WorkspaceSession.set_replay_loop(mut s: WorkspaceSession, wanted: ServerLoop, playback: Playback) fails { WorkspaceError } {
+    // Move the ends.
+    if wanted.start != 0 && wanted.end != 0 {
+        let _ = s.set_loop_range(.Some(wanted.start), .Some(wanted.end), playback)?
+    } else if wanted.start != 0 {
+        let _ = s.set_loop_in(.Some(wanted.start), playback)?
+    } else if wanted.end != 0 {
+        let _ = s.set_loop_out(.Some(wanted.end), playback)?
+    }
+
+    // Turn the loop on or off.
+    let w = required(s)?
+    if w.is_loop_complete() {
+        let _ = s.toggle_loop(.Some(wanted.enabled))?
+    } else if wanted.enabled {
+        fail refused(LOOP_INCOMPLETE)
+    }
+}
+
+/// loop_region returns the loop with its ends moved into the replay. A loop that is then too short has no ends.
+pub fn WorkspaceSession.loop_region(s: WorkspaceSession, playback: Playback) -> LoopRegion {
+    // A replay of unknown length moves nothing.
+    let .Some(replay) = s.open_replay else { return LoopRegion {} }
+    let span = LoopRegion { start: replay.workspace.loop_in, end: replay.workspace.loop_out }
+    let total = known_total(s, playback) ?? 0
+    if total <= 1 { return span }
+
+    // Move both ends.
+    let last = last_loop_tick(.Some(total))
+    if span.start is .Some(tick) { span.start = .Some(std.num.min(tick, last)) }
+    if span.end is .Some(tick) { span.end = .Some(std.num.min(tick, last)) }
+    if span.start.is_some() && span.end.is_some() && !span.is_complete() { LoopRegion {} } else { span }
+}
+
+/// is_looping says whether the game should repeat the loop now.
+pub fn WorkspaceSession.is_looping(s: WorkspaceSession, playback: Playback) -> bool {
+    let .Some(replay) = s.open_replay else { return false }
+    replay.workspace.loop_enabled && s.loop_region(playback).is_complete() && s.holds == 0 && !s.on_stage
+}
+
+/// loop_command returns the loop to send to the replay server, or none when the server already does the right thing.
+pub fn WorkspaceSession.loop_command(s: WorkspaceSession, server: ServerLoop, playback: Playback) -> Option<ServerLoop> {
+    if !s.is_looping(playback) { return if server.enabled { .Some(ServerLoop { enabled: false, ..server }) } else { .None } }
+    let span = s.loop_region(playback)
+    let wanted = ServerLoop { enabled: true, start: span.start ?? 0, end: span.end ?? 0 }
+    if wanted == server { .None } else { .Some(wanted) }
+}
+
+/// hold_loop keeps the loop off until release_loop. Several takes can hold it at once.
+pub fn WorkspaceSession.hold_loop(mut s: WorkspaceSession) { s.holds += 1 }
+
+/// release_loop ends one hold.
+pub fn WorkspaceSession.release_loop(mut s: WorkspaceSession) { s.holds = s.holds.saturating_sub(1) }
+
+/// hold_loop_for_play keeps the loop off while a shot plays. It also withdraws the offer to resume.
+pub fn WorkspaceSession.hold_loop_for_play(mut s: WorkspaceSession) {
+    s.dismiss_resume()
+    if s.has_play_hold { return }
+    s.has_play_hold = true
+    s.hold_loop()
+}
+
+/// release_play_hold ends the hold for playback, if there is one.
+pub fn WorkspaceSession.release_play_hold(mut s: WorkspaceSession) {
+    if !s.has_play_hold { return }
+    s.has_play_hold = false
+    s.release_loop()
+}
+
+/// set_exports_loop says whether an export covers only the loop.
+pub fn WorkspaceSession.set_exports_loop(mut s: WorkspaceSession, exports_loop: bool) fails { WorkspaceError } {
+    if exports_loop && !required(s)?.is_loop_complete() { fail refused(LOOP_INCOMPLETE) }
+    if s.open_replay.clone() is .Some(replay) { s.open_replay = .Some(OpenReplay { exports_loop, ..replay }) }
+}
+
+/// loop_export returns the loop if an export covers only that.
+pub fn WorkspaceSession.loop_export(s: WorkspaceSession, playback: Playback) -> Option<(i64, i64)> {
+    let .Some(replay) = s.open_replay else { return .None }
+    let span = s.loop_region(playback)
+    if !replay.exports_loop || !span.is_complete() || s.on_stage { return .None }
+    .Some((span.start ?? 0, span.end ?? 0))
+}
+
+/// resume_tick returns the tick to offer to the user, or none once the user has declined or the offer has run out.
+/// The time now comes from the clock that open got its time from.
+pub fn WorkspaceSession.resume_tick(s: WorkspaceSession, now: f64) -> Option<i64> {
+    let .Some(replay) = s.open_replay else { return .None }
+    if now - replay.opened_at > RESUME_OFFER_SECONDS { .None } else { replay.resume_tick }
+}
+
+/// dismiss_resume withdraws the offer to resume. The caller also calls it when the user seeks.
+pub fn WorkspaceSession.dismiss_resume(mut s: WorkspaceSession) {
+    if s.open_replay.clone() is .Some(replay) { s.open_replay = .Some(OpenReplay { resume_tick: .None, ..replay }) }
+}
+
+/// check_choice refuses a negative tick.
+priv fn check_choice(tick: Option<i64>) fails { WorkspaceError } {
+    if tick is .Some(at) && at < 0 { fail refused("Choose a whole replay tick.") }
+}

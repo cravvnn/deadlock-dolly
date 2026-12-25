@@ -1,0 +1,97 @@
+namespace dolly_core.controller
+
+/// DRAG_SECONDS is how long the user has to hold still before the replay stands still again.
+priv const DRAG_SECONDS: f64 = 0.15
+
+/// CLOCK_MARGIN is a time that is too short to wait for.
+priv const CLOCK_MARGIN: f64 = 1e-6
+
+/// DragPhase says whether a drag lets a paused player run.
+@derive(Copy, Eq)
+priv enum DragPhase {
+    /// Idle means that it does not.
+    Idle,
+    /// Running means that the player runs, and that the drag counts as over at this time.
+    Running(f64),
+    /// Settling means that the drag is over. The player stops when the game shows the last jump, or at this time.
+    Settling(f64),
+}
+
+/// StreamDrag is what the user does with the timeline.
+@derive(Copy, Eq)
+priv struct StreamDrag {
+    /// target is the tick under the mouse, until Dolly has jumped to it.
+    target: Option<i64> = .None,
+    /// phase says whether the player runs because of the drag.
+    phase: DragPhase = DragPhase.Idle,
+    /// mark is the last jump.
+    mark: StreamMark = StreamMark {},
+}
+
+/// is_drag_running says whether a drag lets a paused player run.
+pub fn FastReplay.is_drag_running(fast: FastReplay) -> bool { fast.drag.phase != .Idle }
+
+/// scrub notes the tick under the mouse. The host then calls scrub_step until it returns none. If the user is faster than the game, Dolly skips
+/// the ticks in between.
+pub fn FastReplay.scrub(mut fast: FastReplay, tick: i64) fails { FastReplayError } {
+    if fast.phase == .Closed { fail stream_error(NOT_RUNNING) }
+    fast.drag.target = .Some(tick)
+}
+
+/// scrub_step does the next part of a drag. It returns how many seconds the host has to wait before the next one, or none when there is nothing
+/// left to do. A new call of scrub ends the wait.
+pub fn FastReplay.scrub_step<H: StreamHost>(mut fast: FastReplay, mut host: H) -> Option<f64> {
+    // A new tick goes first.
+    if fast.drag.target is .Some(tick) {
+        fast.drag.target = .None
+        fast.scrub_error = .None
+        if (try fast.jump_in_drag(mut host, tick)) is .Err(problem) {
+            fast.scrub_error = .Some(problem.message.clone())
+            host.warn_stream("Fast Replay Engine scrub failed: ${problem.message}")
+        }
+        if fast.drag.phase != .Idle { fast.drag.phase = .Running(host.stream_seconds() + DRAG_SECONDS) }
+        return .Some(0.0)
+    }
+
+    // Wait for the end of the drag, and then for the game.
+    if fast.drag.phase is .Running(until) {
+        let now = host.stream_seconds()
+        if until - now > CLOCK_MARGIN { return .Some(until - now) }
+        fast.drag.phase = .Settling(now + SEEK_SECONDS)
+    }
+    let .Settling(deadline) = fast.drag.phase else { return .None }
+    if !fast.is_drag_shown(mut host) && host.stream_seconds() < deadline { return .Some(READ_WAIT) }
+    fast.drag.phase = .Idle
+    pause_again(mut fast, mut host)
+    .None
+}
+
+/// jump_in_drag jumps to the tick under the mouse and lets a paused player run.
+priv fn FastReplay.jump_in_drag<H: StreamHost>(mut fast: FastReplay, mut host: H, tick: i64) fails { FastReplayError } {
+    // A later jump has nothing to show yet.
+    let sent = send_seek(fast, mut host, tick)?
+    if sent.is_pending { return }
+
+    // Let the game read it.
+    let is_brief = resume_briefly(mut fast, mut host)?
+    fast.drag.mark = sent.mark
+    if is_brief { fast.drag.phase = .Running(0.0) }
+}
+
+/// is_drag_shown says whether the game shows the last jump of a drag, or never will.
+priv fn FastReplay.is_drag_shown<H: StreamHost>(fast: FastReplay, mut host: H) -> bool {
+    let .Some(header) = fast.header(mut host) else { return true }
+    !fast.is_running(mut host) || fast.drag.mark.seq.is_none() || is_shown(header, fast.drag.mark, SETTLE_TICKS)
+}
+
+/// settle_scrub finishes a drag now. It returns when Dolly has jumped to the last tick, or with until_paused when the player stands still again,
+/// and in any case at the end of the time.
+pub fn FastReplay.settle_scrub<H: StreamHost>(mut fast: FastReplay, mut host: H, until_paused: bool = false, limit_seconds: f64 = SEEK_SECONDS) {
+    let deadline = host.stream_seconds() + limit_seconds
+    while fast.drag.target.is_some() || until_paused && fast.is_drag_running() {
+        let left = deadline - host.stream_seconds()
+        if left <= 0.0 { return }
+        let wait = fast.scrub_step(mut host) ?? 0.0
+        if wait > 0.0 { host.rest_seconds(dolly_core.lesser(wait, left)) }
+    }
+}

@@ -1,0 +1,80 @@
+namespace dolly_core.capture
+
+/// CaptureStatus is what the recorder reports about a take.
+@derive(Copy, Eq)
+pub enum CaptureStatus {
+    /// Recording means frames are being written.
+    Recording {
+        /// frames_written is how many frames are on disk.
+        frames_written: u64,
+        /// video_first_qpc is the performance counter at the first frame, or 0 before it.
+        video_first_qpc: u64,
+        /// qpc_frequency is the counter's ticks per second, or 0 when unknown.
+        qpc_frequency: u64,
+    },
+    /// Saved means the recorder is finalizing the take or has completed it.
+    Saved,
+    /// Stopped means no take is recording: idle, failed or cancelled.
+    Stopped,
+}
+
+/// TakeProgress follows one take and learns its capture rate when it finishes.
+@derive(Copy, Eq)
+pub struct TakeProgress {
+    /// total is how many frames the take will write, when known.
+    priv total: Option<u64>,
+    /// kind is the kind of take whose rate it measures.
+    priv kind: TakeKind,
+    /// sub_steps is how many engine frames each output frame takes.
+    priv sub_steps: u64,
+    /// teaches is true while finishing the take would teach its rate.
+    priv teaches: bool,
+    /// rate is the last trusted output frames per second.
+    priv rate: Option<f64>,
+    /// recording is true after a report that frames are being written.
+    priv recording: bool,
+}
+
+/// begin starts following a take. Only a fixed-step take teaches a rate.
+pub fn TakeProgress.begin(total: Option<u64>, kind: TakeKind, fixed_step: bool, sub_steps: u64 = 1) -> TakeProgress {
+    TakeProgress { total, kind, sub_steps, teaches: fixed_step, rate: .None, recording: false }
+}
+
+/// total_frames returns how many frames the take will write, when known.
+pub fn TakeProgress.total_frames(p: TakeProgress) -> Option<u64> { p.total }
+
+/// layer_pass starts a layer of the same take, which keeps the length but teaches nothing.
+pub fn TakeProgress.layer_pass(mut p: TakeProgress) {
+    p.rate = .None
+    p.recording = false
+    p.teaches = false
+}
+
+/// update takes the recorder's report and returns the progress text while recording.
+/// `now` is the performance counter in seconds. A take that finishes stores its rate in `memory`.
+pub fn TakeProgress.update(mut p: TakeProgress, mut memory: RateMemory, status: CaptureStatus, now: f64) -> Option<str> {
+    match status {
+        .Recording { frames_written, video_first_qpc, qpc_frequency } => {
+            // Measure the rate, keeping the last trusted one.
+            p.recording = true
+            let elapsed = elapsed_since(video_first_qpc, qpc_frequency, now) ?? 0.0
+            let rate = capture_rate(frames_written, elapsed)
+            if rate.is_some() { p.rate = rate }
+
+            // Describe what is left.
+            let left: Option<f64> = if p.total is .Some(total) { seconds_left(frames_written, total, p.rate) } else { .None }
+            .Some(progress_line(frames_written, p.total, left))
+        },
+        .Saved => {
+            if p.recording && p.teaches {
+                if p.rate is .Some(rate) { memory.remember(p.kind, rate, p.sub_steps) }
+            }
+            p.recording = false
+            .None
+        },
+        .Stopped => {
+            p.recording = false
+            .None
+        },
+    }
+}

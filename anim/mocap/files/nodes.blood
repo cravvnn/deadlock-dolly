@@ -1,0 +1,158 @@
+namespace dolly_anim.mocap
+
+/// parents_of returns the parent of every node of a glTF file.
+priv fn parents_of(root: std.json.Value) -> Vec<Option<u64>> {
+    let count = entries(root, "nodes")
+    let parents: Vec<Option<u64>> = [.None for _ in 0..count]
+    for parent in 0..count {
+        let .Some(node) = entry(root, "nodes", parent) else { break }
+        for at in 0..entries(node, "children") {
+            let .Some(child) = entry(node, "children", at) else { break }
+            if child.as_u64() is .Some(index) && index < count { parents[index] = .Some(parent) }
+        }
+    }
+    parents
+}
+
+/// joint_nodes returns the nodes that become joints, with parents before their children: the animated ones, those of every skin, and all
+/// their ancestors. Nodes past MAX_JOINTS are left out.
+priv fn joint_nodes(root: std.json.Value, parents: [Option<u64>], animated: [u64]) -> Vec<u64> fails { MocapError } {
+    // Collect the animated nodes and the skins.
+    let seeds = animated.to_vec()
+    for at in 0..entries(root, "skins") {
+        let .Some(skin) = entry(root, "skins", at) else { break }
+        for joint in 0..entries(skin, "joints") {
+            let .Some(value) = entry(skin, "joints", joint) else { break }
+            if value.as_u64() is .Some(node) && node < parents.len() { seeds.push(node) }
+        }
+    }
+
+    // Mark them and their ancestors. A marked node has marked ancestors, so each node is visited once.
+    let marked: Vec<bool> = [false for _ in 0..parents.len()]
+    for seed in seeds {
+        let next: Option<u64> = .Some(seed)
+        while next is .Some(node) && !marked[node] {
+            marked[node] = true
+            next = parents[node]
+        }
+    }
+
+    // List the marked nodes in order, each after its ancestors.
+    let out: Vec<u64> = []
+    for first in 0..parents.len() {
+        let line: Vec<u64> = []
+        let next: Option<u64> = .Some(first)
+        while next is .Some(node) && marked[node] {
+            marked[node] = false
+            line.push(node)
+            next = parents[node]
+        }
+        if next is .Some(node) && line.contains(node) { fail invalid("glTF node $node is its own ancestor") }
+        for at in 0..line.len() { out.push(line[line.len() - 1 - at]) }
+    }
+    out.truncate(MAX_JOINTS)
+    out
+}
+
+/// joints_of returns the joints for some nodes, without motion. Two joints never share a name.
+priv fn joints_of(root: std.json.Value, parents: [Option<u64>], nodes: [u64]) -> Vec<Joint> fails { MocapError } {
+    // Note where each node goes.
+    let places: std.Map<u64, u64> = std.Map.new()
+    for at in 0..nodes.len() { places.insert(nodes[at], at) }
+
+    // Create each joint.
+    let used: std.Set<str> = std.Set.new()
+    let out: Vec<Joint> = []
+    for index in nodes {
+        let .Some(node) = entry(root, "nodes", index) else { break }
+        let given = text_of(node, "name").trim()
+        if given.is_empty() { given = "node_$index" }
+        let (name, suffix) = (given.clone(), 1u64)
+        while used.contains(name) {
+            name = "${given}_$suffix"
+            suffix += 1
+        }
+        let _ = used.insert(name.clone())
+        let (offset, rest) = rest_of(node, name)?
+        out.push(Joint { name, parent: if parents[index] is .Some(parent) { places.lookup(parent) } else { .None }, offset, rest })
+    }
+    out
+}
+
+/// rest_of returns the rest position and rotation of a node.
+priv fn rest_of(node: std.json.Value, name: str) -> (dolly_anim.cinema.Vec3, dolly_anim.constraints.Quat) fails { MocapError } {
+    // Read a matrix, which replaces the separate parts.
+    let label = "glTF node $name"
+    if node.get_view("matrix") is .Some(_) {
+        let m = numbers_of(node, "matrix", 16, label)?
+        return (dolly_anim.cinema.Vec3 { x: m[12], y: m[13], z: m[14] }, matrix_turn(m))
+    }
+
+    // Read the separate parts.
+    let (offset, rest) = (dolly_anim.cinema.Vec3 {}, dolly_anim.constraints.Quat {})
+    if node.get_view("translation") is .Some(_) {
+        let t = numbers_of(node, "translation", 3, label)?
+        offset = dolly_anim.cinema.Vec3 { x: t[0], y: t[1], z: t[2] }
+    }
+    if node.get_view("rotation") is .Some(_) {
+        let r = numbers_of(node, "rotation", 4, label)?
+        rest = unit_quat(r[0], r[1], r[2], r[3])
+    }
+    (offset, rest)
+}
+
+/// numbers_of returns a member that must be a list of finite numbers.
+priv fn numbers_of(value: std.json.Value, key: str, count: u64, label: str) -> Vec<f64> fails { MocapError } {
+    // Read the list.
+    let out: Vec<f64> = []
+    for at in 0..entries(value, key) {
+        if entry(value, key, at) is .Some(item) { out.push(dolly_anim.loose_number(item)) }
+    }
+
+    // Check it.
+    for number in out {
+        if !number.is_finite() { fail invalid("$label $key must hold finite numbers") }
+    }
+    if out.len() != count { fail invalid("$label $key must hold $count numbers") }
+    out
+}
+
+/// unit_quat returns the rotation for four numbers of any length. Numbers too small or too large to scale give no rotation.
+priv fn unit_quat(x: f64, y: f64, z: f64, w: f64) -> dolly_anim.constraints.Quat {
+    if !(x * x + y * y + z * z + w * w).is_finite() { return dolly_anim.constraints.Quat {} }
+    (dolly_anim.constraints.Quat { x, y, z, w }).normalized()
+}
+
+/// matrix_turn returns the rotation of a 4 by 4 matrix stored by columns, without its scale.
+priv fn matrix_turn(m: [f64]) -> dolly_anim.constraints.Quat {
+    // Take the scale out of each axis.
+    let x = unit_axis(m[0], m[1], m[2])
+    let y = unit_axis(m[4], m[5], m[6])
+    let z = unit_axis(m[8], m[9], m[10])
+
+    // Divide by the largest part of the quaternion.
+    let trace = x.x + y.y + z.z
+    if trace > 0.0 {
+        let s = std.f64.sqrt(trace + 1.0) * 2.0
+        return unit_quat((y.z - z.y) / s, (z.x - x.z) / s, (x.y - y.x) / s, 0.25 * s)
+    }
+    if x.x > y.y && x.x > z.z {
+        let s = std.f64.sqrt(1.0 + x.x - y.y - z.z) * 2.0
+        return unit_quat(0.25 * s, (y.x + x.y) / s, (z.x + x.z) / s, (y.z - z.y) / s)
+    }
+    if y.y > z.z {
+        let s = std.f64.sqrt(1.0 + y.y - x.x - z.z) * 2.0
+        return unit_quat((y.x + x.y) / s, 0.25 * s, (z.y + y.z) / s, (z.x - x.z) / s)
+    }
+
+    // Z has the largest part.
+    let s = std.f64.sqrt(1.0 + z.z - x.x - y.y) * 2.0
+    unit_quat((z.x + x.z) / s, (z.y + y.z) / s, 0.25 * s, (x.y - y.x) / s)
+}
+
+/// unit_axis returns a column of a matrix with length one. A column of zeros stays.
+priv fn unit_axis(x: f64, y: f64, z: f64) -> dolly_anim.cinema.Vec3 {
+    let axis = dolly_anim.cinema.Vec3 { x, y, z }
+    let length = axis.length()
+    if length == 0.0 { axis } else { dolly_anim.cinema.Vec3 { x: x / length, y: y / length, z: z / length } }
+}

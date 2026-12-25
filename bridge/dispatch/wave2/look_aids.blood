@@ -1,0 +1,129 @@
+namespace dolly_bridge
+
+/// GUARD_KINDS lists the modifiers of the camera, at the number that the game sends for them.
+priv const GUARD_KINDS: [ModifierKind; 6] = [.Nothing, .SpringDrag, .Handheld, .HorizonLock, .OrbitOffset, .SafeMath]
+
+/// need_aid_pose returns seven usable numbers. The game leaves out the ones that an action does not need.
+priv fn need_aid_pose(event: EditorEvent) -> [f64; 7] fails { BridgeError } {
+    if !event.value.is_finite() || !all_finite(event.pose) { fail refused("The editor request must hold finite numbers.") }
+    let pose = [0.0f64; 7]
+    for at in 0..std.num.min(event.pose.len(), 7) { pose[at] = event.pose[at] }
+    pose
+}
+
+/// nearest_whole returns the whole number nearest to a number. Between two, the even one counts.
+priv fn nearest_whole(value: f64) -> i64 { whole_of(round_decimals(value, 0)) }
+
+/// nearest_row returns the place that a number names in a list with `count` rows, or nothing.
+priv fn nearest_row(value: f64, count: u64) -> Option<u64> {
+    let row = nearest_whole(value)
+    if row >= 0 && row.to_u64() < count { .Some(row.to_u64()) } else { .None }
+}
+
+/// route_aids handles the actions for the aids beside the shot, which work even while Dolly runs a task. It returns false for other actions.
+priv fn route_aids<H: EditorHost>(mut host: H, mut state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    match action {
+        "set_wave2_post_fx" => {
+            change_view_aid(mut state.view_aids, need_aid_pose(event)?)
+            host.send_view_aids(state.view_aids)
+        },
+        "set_wave2_camera" => {
+            change_camera_guard(mut state.camera_guard, need_aid_pose(event)?)
+            host.send_camera_guard(state.camera_guard)
+        },
+        "set_shader_curve" => {
+            change_shader_curves(mut state.shader_curves, event.value, need_aid_pose(event)?)
+            host.send_shader_curves(state.shader_curves)
+        },
+        "set_cut_attach" => {
+            change_cut_attach(mut state.cut_attach, event.value, need_aid_pose(event)?)
+            host.set_cut_attach(state.cut_attach)
+        },
+        "move_spline_node" => move_path_node(mut host, event)?,
+        "scene_pose_library_v2" => use_masked_pose(mut host, event)?,
+        _ => return false,
+    }
+    host.publish_editor()
+    true
+}
+
+/// change_view_aid changes the light shafts, the marks for the focus or the marks for bright places. The first number says what.
+priv fn change_view_aid(mut aids: PostFx, pose: [f64; 7]) {
+    let is_on = pose[1] >= 0.5
+    match nearest_whole(pose[0]) {
+        0 => aids.has_god_rays = is_on,
+        1 => {
+            aids.intensity = pose[1]
+            aids.decay = pose[2]
+            aids.tint = pose[3]
+        },
+        2 => aids.has_peaking = is_on,
+        3 => aids.has_zebras = is_on,
+        4 => aids.peaking_color = fit(round_decimals(pose[1], 0), 0.0, 3.0, 0.0).to_u32(),
+        5 => {
+            aids.focus_distance = pose[1]
+            aids.focus_band = pose[2]
+            aids.peaking_strength = pose[3]
+        },
+        6 => aids.zebra_threshold = pose[1],
+        _ => {},
+    }
+}
+
+/// change_camera_guard changes how the camera keeps away from walls, how far it sees or what moves it. The first number says what.
+priv fn change_camera_guard(mut guard: CameraExt, pose: [f64; 7]) {
+    let is_on = pose[1] >= 0.5
+    match nearest_whole(pose[0]) {
+        0 => guard.has_guard = is_on,
+        1 => {
+            guard.cushion = pose[1]
+            guard.floor_clearance = pose[2]
+        },
+        2 => guard.overrides_clip = is_on,
+        3 => {
+            guard.near_clip = pose[1].min(128.0).max(1.0)
+            guard.far_clip = pose[2].min(65536.0).max(512.0)
+        },
+        5 => guard.drags_nodes = is_on,
+        6 => {
+            // Each kind of modifier is there only once.
+            let row = nearest_row(pose[1], GUARD_KINDS.len()) ?? { return }
+            let kind = GUARD_KINDS[row]
+            if kind == .Nothing { return }
+            let at = guard.modifiers.find_index({ modifier => modifier.kind == kind }) ?? guard.modifiers.len()
+            if at == guard.modifiers.len() { guard.modifiers.push(CameraModifier { kind }) }
+            guard.modifiers[at].is_enabled = pose[2] >= 0.5
+            guard.modifiers[at].weight = pose[3].min(1.0).max(0.0)
+        },
+        _ => {},
+    }
+}
+
+/// change_cut_attach chooses the player that carries a camera of the shot. The value is the camera.
+/// The pose holds the way to choose the player, the part, whether the aim is locked, and the player.
+priv fn change_cut_attach(mut cameras: Vec<CutAttach>, value: f64, pose: [f64; 7]) {
+    // The list has the order of the cameras.
+    let camera = fit(round_decimals(value, 0), 0.0, CUT_CAMERAS.to_f64() - 1.0, 0.0).to_u32()
+    let role = fit(round_decimals(pose[0], 0), 0.0, 4.0, 0.0).to_u32()
+    let others = [known.clone() for known in cameras if known.camera != camera]
+    if role != 0 {
+        let target_handle = fit(round_decimals(pose[3], 0), 0.0, 4294967295.0, 0.0).to_u32()
+        let part = fit(round_decimals(pose[1], 0), 0.0, 2.0, 0.0).to_u32()
+        others.push(CutAttach { camera, role, target_handle, part, locks_vertical_aim: pose[2] >= 0.5 })
+        others.sort_by({ (a: CutAttach, b: CutAttach) -> std.Ordering => a.camera.cmp(b.camera) })
+    }
+    cameras = others
+}
+
+/// move_path_node moves a key of the path that the person drags in the view.
+priv fn move_path_node<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // The camera cannot look over its back.
+    let pose = need_aid_pose(event)?
+    let at = nearest_row(event.value, host.shot_path().keys.len()) ?? { fail refused("Choose a valid camera spline node to move.") }
+    let yaw = (pose[4] + 180.0).rem_euclid(360.0) - 180.0
+    let view = CameraView {
+        position: [round_decimals(pose[0], 3), round_decimals(pose[1], 3), round_decimals(pose[2], 3)],
+        angles: [round_decimals(pose[3].min(89.0).max(-89.0), 3), round_decimals(yaw, 3), round_decimals(pose[5].min(180.0).max(-180.0), 3)],
+    }
+    let _ = commit_shot(mut host, .SetView { at, view }, .None, .None)?
+}

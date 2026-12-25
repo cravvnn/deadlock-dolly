@@ -1,0 +1,100 @@
+namespace dolly_replay.particles
+
+/// only returns a filter that shows one system.
+priv fn only(system: u64) -> Filter { Filter { solo: .Some(system) } }
+
+test "a filter hides systems" {
+    // Without settings it hides nothing.
+    assert !Filter {}.is_active() && !Filter {}.hides(1)
+    let hidden = Filter.hiding([9, 3, 5, 3])
+    assert hidden.is_active() && hidden.hides(3) && !hidden.hides(4)
+    assert hidden.hidden_list() == [3u64, 5, 9]
+
+    // A solo system shows even when it is also hidden, and hiding everything hides it too.
+    let solo = Filter.hiding([3])
+    solo.solo = .Some(3)
+    assert !solo.hides(3) && solo.hides(1)
+    assert Filter { hide_all: true, solo: .Some(3) }.hides(3)
+
+    // The order of the hidden systems does not matter.
+    assert hidden.is_same(Filter.hiding([5, 9, 3]))
+    assert !hidden.is_same(Filter.hiding([5, 9, 4])) && !hidden.is_same(solo) && !hidden.is_same(Filter {})
+}
+
+test "a hidden system does not reach the client" {
+    // Later messages for the particle are withheld too.
+    let client = Client.new(1000)
+    let mute = Filter.hiding([111])
+    assert client.translate(create_message(5, 111, 7), mute)? == .None
+    assert client.translate(transform_message(5, 0, 1.0), mute)? == .None
+    assert client.translate(create_message(6, 222, 7), mute)?.is_some()
+    assert client.len() == 1
+
+    // A solo system passes alone.
+    assert client.translate(create_message(7, 222, 7), only(333))? == .None
+    assert client.translate(create_message(8, 333, 7), only(333))?.is_some()
+    assert client.translate(create_message(9, 333, 7), Filter { hide_all: true })? == .None
+
+    // Messages about entities pass.
+    assert client.translate(involving_message(7), mute)? == .Some(involving_message(7))
+}
+
+test "hiding a system removes its particles and showing it brings them back" {
+    let index = small_index()?
+    let client = Client.new(1000)
+    assert created(client.plan_seek(index, 40, 64.0, Filter {})?)? == [111u64, 111, 222]
+
+    // The released particle goes at once, and the seek removes the others.
+    let mute = Filter.hiding([111, 222])
+    assert client.purge(mute) == [destroy_message(1000, true)]
+    assert client.purge(mute).is_empty()
+    let muted = client.plan_seek(index, 40, 64.0, mute)?
+    assert types(muted.teardown) == [DESTROY, RELEASE, DESTROY, RELEASE]
+    assert muted.count == 0 && created(muted)?.is_empty()
+
+    // Other filters bring back what they show.
+    assert created(client.plan_seek(index, 40, 64.0, Filter {})?)? == [111u64, 111, 222]
+    assert created(client.plan_seek(index, 40, 64.0, only(222))?)? == [222u64]
+    assert client.plan_seek(index, 40, 64.0, Filter { hide_all: true })?.count == 0
+}
+
+test "a copy of a client keeps its own released particles" {
+    let index = small_index()?
+    let client = Client.new(1000)
+    client.plan_seek(index, 40, 64.0, Filter {})?
+    let copy = client.clone()
+    assert client.purge(Filter.hiding([222])).len() == 1
+    assert copy.purge(Filter.hiding([222])).len() == 1
+}
+
+test "the catalog lists what shows and what the filter names" {
+    // Both systems show at tick 26, so their paths decide the order.
+    let index = small_index()?
+    let names = Names.read("particles/abilities/seven/seven_storm_cloud.vpcf")?
+    let storm = resource_id("particles/abilities/seven/seven_storm_cloud.vpcf")
+    let items = index.catalog(26, LINGER, names, Filter {})
+    assert items.len() == 2 && items[0].system == 111 && items[1].system == 222
+    assert items[0].instances == 2 && items[0].last_tick == 26 && items[0].entity == 8
+    assert items[1].path == fallback_path(222) && items[1].label.name == "Effect 00000000"
+
+    // The released particle ends at 158 and lingers until 414.
+    assert index.catalog(413, LINGER, names, Filter {}).len() == 2
+    assert index.catalog(414, LINGER, names, Filter {}).len() == 1
+
+    // The systems of a filter are listed although nothing of them shows.
+    let filter = Filter.hiding([222])
+    filter.solo = .Some(storm)
+    let named = index.catalog(5, LINGER, names, filter)
+    assert named.len() == 2 && named[0].instances == 0
+    assert named[0].path == "fx_00000000000000de.vpcf" && named[0].hidden
+    assert named[1].solo && named[1].label.name == "Storm Cloud" && named[1].label.owner == "Seven"
+}
+
+test "a full catalog keeps the systems that the filter names" {
+    // The hidden system never shows, so it would come last.
+    let builder = Builder.new()
+    for i in 0u32..200 { builder.add(i, create_message(i, 1000 + i.to_u64(), NO_ENTITY), false)? }
+    let items = builder.build().catalog(300, LINGER, Names.new(), Filter.hiding([5]))
+    assert items.len() == MAX_CATALOG
+    assert items[0].system == 1000 && items[126].system == 1126 && items[127].system == 5 && items[127].hidden
+}

@@ -1,0 +1,100 @@
+namespace dolly_ui.app.chrome
+
+/// EDGE is the custom chrome resize hit edge width in design pixels.
+pub const EDGE: i64 = 5
+
+/// CORNER is the custom chrome corner radius in design pixels.
+pub const CORNER: i64 = 14
+
+/// BORDER_TOKEN names the palette token used for the outer window border.
+pub const BORDER_TOKEN: str = "card_edge"
+
+/// TOP_HEIGHT is the custom title bar height in design pixels.
+pub const TOP_HEIGHT: i64 = 29
+
+/// BOTTOM_HEIGHT is the bottom link bar height in design pixels.
+pub const BOTTOM_HEIGHT: i64 = 29
+
+/// PAD_X is the horizontal outer bar padding in design pixels.
+pub const PAD_X: i64 = 15
+
+/// MENU_PAD is the horizontal padding inside File/Edit menu buttons.
+pub const MENU_PAD: i64 = 8
+
+/// BUTTON_WIDTH is the width of minimize/maximize/close caption buttons.
+pub const BUTTON_WIDTH: i64 = 42
+
+/// GLYPH is the caption button glyph size in design pixels.
+pub const GLYPH: i64 = 8
+
+/// ICON is the bottom bar icon size in design pixels.
+pub const ICON: i64 = 18
+
+/// ICON_Y is the bottom bar icon top offset in design pixels.
+pub const ICON_Y: i64 = 6
+
+/// ICON_REACH is the extra click hit padding around bottom bar icons.
+pub const ICON_REACH: i64 = 5
+
+/// YOUTUBE_X is the left offset of the YouTube icon.
+pub const YOUTUBE_X: i64 = 15
+
+/// DISCORD_X is the left offset of the Discord icon.
+pub const DISCORD_X: i64 = 43
+
+/// DIVIDER_X is the horizontal offset of the footer divider.
+pub const DIVIDER_X: i64 = 71
+
+/// CREDIT is the footer attribution text matching window_bars.py.
+pub const CREDIT: str = "Dolly by Cravvnn · UX/UI by Kara"
+
+/// DISCORD_URL is the Discord invite URL.
+pub const DISCORD_URL: str = "https://discord.gg/XTefeBUqX5"
+
+/// YOUTUBE_URL is the YouTube channel URL.
+pub const YOUTUBE_URL: str = "https://www.youtube.com/@Cravvnn"
+
+/// CRAVVNN_URL is the Cravvnn GitHub URL.
+pub const CRAVVNN_URL: str = "https://github.com/cravvnn"
+
+/// KARA_URL is the Kara YouTube channel URL.
+pub const KARA_URL: str = "https://www.youtube.com/@KaraMongus"
+
+/// FADE_MS is the update banner fade-in duration in milliseconds.
+pub const FADE_MS: u64 = 220
+
+/// NOTES_MS is the release highlights drawer transition duration in milliseconds.
+pub const NOTES_MS: u64 = 180
+
+/// BANNER_HEIGHT is the update banner height in design pixels.
+pub const BANNER_HEIGHT: i64 = 70
+
+/// CARD_RADIUS is the update notice corner radius in design pixels.
+pub const CARD_RADIUS: i64 = 6
+
+/// INSET is the left padding of the update banner in design pixels.
+pub const INSET: i64 = 17
+
+/// RIGHT_INSET is the right padding of the update banner in design pixels.
+pub const RIGHT_INSET: i64 = 21
+
+/// BADGE is the icon badge side length in design pixels.
+pub const BADGE: i64 = 36
+
+/// TEXT_X is the text start offset in the update banner.
+pub const TEXT_X: i64 = 67
+
+/// BUTTON_HEIGHT is the update banner button height in design pixels.
+pub const BUTTON_HEIGHT: i64 = 30
+
+/// EYEBROW is the release highlights heading label.
+pub const EYEBROW: str = "RELEASE HIGHLIGHTS"
+
+/// NOTES_FALLBACK is shown when a release has no short highlight cards.
+pub const NOTES_FALLBACK: str = "Short notes aren't available for this release. You can still read the full release notes."
+
+/// MENUS lists the title bar menu labels.
+pub const MENUS: [str; 2] = ["File", "Edit"]
+
+/// CAPTION_BUTTONS lists the caption button names in order.
+pub const CAPTION_BUTTONS: [str; 3] = ["minimize", "maximize", "close"]

@@ -1,0 +1,14 @@
+namespace dolly_anim.face
+
+/// FaceError is a packet that cannot be read or written.
+@derive(Eq)
+pub struct FaceError {
+    /// message says what is wrong.
+    pub message: str,
+}
+
+/// invalid creates an error with this message.
+priv fn invalid(message: str) -> FaceError { FaceError { message: message.clone() } }
+
+/// clamped returns a value moved into a range. One that is infinite or not a number becomes zero, so that a broken packet leaves the face at rest.
+priv fn clamped(value: f64, low: f64, high: f64) -> f64 { if value.is_finite() { std.num.clamp(value, low, high) } else { 0.0 } }

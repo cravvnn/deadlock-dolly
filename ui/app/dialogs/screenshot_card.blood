@@ -1,0 +1,47 @@
+namespace dolly_ui.app.dialogs
+
+/// ScreenshotCardState holds pure enablement and guard logic matching screenshot_ui.py.
+@derive(Copy, Eq)
+pub struct ScreenshotCardState {
+    /// include_depth toggles EXR depth capture alongside the still.
+    pub include_depth: bool = true,
+    /// is_ready reports whether a replay/stage session is ready.
+    pub is_ready: bool = false,
+    /// is_busy reports whether a still run, layer queue, or export is active.
+    pub is_busy: bool = false,
+    /// is_picking_bone reports whether Bone Picker is active.
+    pub is_picking_bone: bool = false,
+    /// has_ffmpeg reports whether FFmpeg is resolved or bundled.
+    pub has_ffmpeg: bool = true,
+}
+
+/// can_take_screenshot checks screenshot_ui.start preconditions.
+pub fn ScreenshotCardState.can_take_screenshot(state: ScreenshotCardState) -> Result<bool, str> {
+    // Reject screenshots while picking bones, busy, missing FFmpeg, or offline.
+    if state.is_picking_bone {
+        return .Err("Finish or cancel Bone Picker before taking a screenshot.")
+    }
+    if state.is_busy {
+        return .Err("Finish the current operation or recording before taking a screenshot.")
+    }
+    if !state.has_ffmpeg {
+        return .Err("Screenshots need FFmpeg. Choose it under Export > FFmpeg runtime.")
+    }
+    if !state.is_ready {
+        return .Err("Launch a replay to take a screenshot.")
+    }
+    .Ok(true)
+}
+
+/// screenshot_size_text formats the live render size caption matching screenshot_ui.refresh.
+pub fn screenshot_size_text(size: Option<(u32, u32)>) -> str {
+    match size {
+        .Some((w, h)) => "Game render size: $w x $h. Stills are saved at this size.",
+        .None => "Game render size: launch a replay to see it.",
+    }
+}
+
+/// finish_player_capture_warning returns the warning message when winter snow restoration fails after a screenshot layer run.
+pub fn finish_player_capture_warning(snow_end_ok: bool, layer: str) -> Option<str> {
+    if snow_end_ok { .None } else { .Some("Winter snow setting could not be restored after screenshot $layer capture") }
+}

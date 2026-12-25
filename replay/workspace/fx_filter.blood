@@ -1,0 +1,44 @@
+namespace dolly_replay.workspace
+
+/// MAX_HIDDEN_EFFECTS is how many effects a replay can hide one by one.
+pub const MAX_HIDDEN_EFFECTS: u64 = 48
+
+/// MAX_EFFECT_PATH is the length of the longest effect path in bytes.
+priv const MAX_EFFECT_PATH: u64 = 127
+
+/// FxFilter says which particle effects stay hidden when the user opens the replay again.
+/// It has no field for a soloed effect, because a solo lasts only for the session.
+@derive(Eq)
+pub struct FxFilter {
+    /// hide_all hides every effect.
+    pub hide_all: bool = false,
+    /// hidden holds the paths of the hidden effects, sorted and without repeats.
+    pub hidden: Vec<str> = [],
+}
+
+/// is_valid says whether a workspace can hold the filter.
+pub fn FxFilter.is_valid(fx: FxFilter) -> bool {
+    if fx.hidden.len() > MAX_HIDDEN_EFFECTS { return false }
+    for i in 0..fx.hidden.len() {
+        if !is_effect_path(fx.hidden[i]) { return false }
+        if i > 0 && fx.hidden[i - 1].cmp(fx.hidden[i]) != .Less { return false }
+    }
+    true
+}
+
+/// is_effect_path says whether text is the path of a particle system in the form that dolly_replay.particles.normalize_path returns.
+/// It also accepts the made up path of an unknown system, such as fx_0123456789abcdef.vpcf.
+pub fn is_effect_path(path: str) -> bool {
+    // An unknown system has a number instead of a path.
+    if path.len() > MAX_EFFECT_PATH || !path.ends_with(".vpcf") { return false }
+    if path.starts_with("fx_") && path.len() == 24 && is_lower_hex(path[3..19], 16) { return true }
+
+    // Other paths stay inside the particles folder.
+    if !path.starts_with("particles/") || path.contains("..") || path.contains("//") { return false }
+    for byte in std.bytes.of_str(path) {
+        let is_letter = byte >= 0x61 && byte <= 0x7A
+        let is_mark = byte >= 0x2D && byte <= 0x2F
+        if !is_letter && !is_mark && !std.text.is_ascii_digit(byte) && byte != 0x5F { return false }
+    }
+    true
+}

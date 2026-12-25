@@ -1,0 +1,161 @@
+namespace dolly_collab
+
+/// NULL_JSON is the value of a tombstone.
+priv const NULL_JSON: str = "null"
+
+/// CrdtOp is one stamped write or delete of a key.
+@derive(Eq, Show)
+pub struct CrdtOp {
+    /// key names what the operation writes.
+    priv key: str,
+    /// hlc is the stamp that decides which operation wins.
+    priv hlc: Hlc,
+    /// value is the written value as canonical JSON, or null in a tombstone.
+    priv value: str,
+    /// deleted marks a tombstone, which keeps late older writes from bringing the key back.
+    priv deleted: bool,
+}
+
+/// set returns the operation that writes a value.
+pub fn CrdtOp.set(key: str, hlc: Hlc, value: std.json.Value) -> CrdtOp fails { ProtocolError } {
+    validate_wire_key(key)?
+    new_op(key, hlc, .Some(canonical_json(value)?))
+}
+
+/// delete returns the operation that deletes a key.
+pub fn CrdtOp.delete(key: str, hlc: Hlc) -> CrdtOp fails { ProtocolError } {
+    validate_wire_key(key)?
+    new_op(key, hlc, .None)
+}
+
+/// new_op builds an operation from a checked key and a canonical value, or a tombstone from no value.
+priv fn new_op(key: str, hlc: Hlc, move value: Option<str>) -> CrdtOp {
+    match move value {
+        .Some(text) => CrdtOp { key: key.clone(), hlc, value: move text, deleted: false },
+        .None => CrdtOp { key: key.clone(), hlc, value: NULL_JSON.clone(), deleted: true },
+    }
+}
+
+/// from_json reads an operation from its wire object. Only a literal true marks a tombstone.
+pub fn CrdtOp.from_json(value: std.json.Value) -> CrdtOp fails { ProtocolError } {
+    let .Some(member) = json_field(value, "key") else { fail bad_request("op needs a key") }
+    let .Some(key) = json_text(member) else { fail bad_request("op key must be a string") }
+    op_from_entry(key, value)?
+}
+
+/// op_from_entry reads the stamp, value and tombstone mark of an entry stored under a key.
+priv fn op_from_entry(key: str, entry: std.json.Value) -> CrdtOp fails { ProtocolError } {
+    // The key and stamp are required.
+    validate_wire_key(key)?
+    let .Some(stamp) = json_field(entry, "hlc") else { fail bad_request("op needs an hlc") }
+    let hlc = hlc_from_json(stamp)?
+
+    // A missing value is null.
+    if json_field(entry, "deleted") is .Some(.Bool { value: true }) { return new_op(key, hlc, .None) }
+    let .Some(value) = json_field(entry, "value") else { return new_op(key, hlc, .Some(NULL_JSON.clone())) }
+    new_op(key, hlc, .Some(canonical_json(value)?))
+}
+
+/// beats reports whether the operation replaces another one for the same key.
+/// Tombstones win over writes with the same stamp, and the greater value wins between two writes.
+pub fn CrdtOp.beats(op: CrdtOp, other: CrdtOp) -> bool {
+    if op.hlc != other.hlc { return op.hlc > other.hlc }
+    if op.deleted != other.deleted { return op.deleted }
+    op.value > other.value
+}
+
+/// to_wire encodes the operation as it appears in an op message.
+pub fn CrdtOp.to_wire(op: CrdtOp) -> str {
+    let out = "{\"key\":"
+    push_string(mut out, op.key)
+    out.push(",\"hlc\":${hlc_to_wire(op.hlc)},\"value\":${op.value},\"deleted\":${op.deleted}}")
+    out
+}
+
+/// hlc_to_wire encodes a stamp as [ts_ms, counter, peer_id].
+priv fn hlc_to_wire(hlc: Hlc) -> str { "[${hlc.ts_ms},${hlc.counter},${hlc.peer_id}]" }
+
+/// ops_to_state encodes operations as canonical state JSON, an object from key to entry.
+/// The operations must be in key order and have distinct keys.
+pub fn ops_to_state(ops: [CrdtOp]) -> str {
+    let out = "{"
+    for index in 0..ops.len() {
+        // Entry members are in key order.
+        if index > 0 { out.push(",") }
+        push_string(mut out, ops[index].key)
+        out.push(":{\"deleted\":${ops[index].deleted},\"hlc\":${hlc_to_wire(ops[index].hlc)},\"value\":${ops[index].value}}")
+    }
+    out.push("}")
+    out
+}
+
+/// state_to_ops reads the operations of a state in key order. One bad entry rejects the whole state.
+pub fn state_to_ops(state: std.json.Value) -> Vec<CrdtOp> fails { ProtocolError } {
+    // The last of several entries with one key counts.
+    let .Object { keys, values } = state else { fail bad_request("state must be an object of key to entry") }
+    let positions: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for index in 0..keys.len() { positions.insert(keys[index].clone(), index) }
+
+    // Check every entry before returning any.
+    let ops: Vec<CrdtOp> = []
+    for position in positions.entries_cloned() {
+        if !(values[position.1] is .Object { .. }) { fail bad_request("state entry for ${std.text.fmt_quoted(position.0)} must be an object") }
+        ops.push(op_from_entry(position.0, values[position.1])?)
+    }
+    ops
+}
+
+/// chunk_ops splits operations into lists whose encoding stays within a budget in bytes.
+/// It fails when one operation alone exceeds the budget.
+pub fn chunk_ops(move ops: Vec<CrdtOp>, budget: u64) -> Vec<Vec<CrdtOp>> fails { ProtocolError } {
+    // Two bytes enclose a list, and a comma follows each item.
+    let chunks: Vec<Vec<CrdtOp>> = []
+    let current: Vec<CrdtOp> = []
+    let size: u64 = 2
+    for op in move ops {
+        let cost = op.to_wire().len() + 1
+        if cost + 2 > budget { fail ProtocolError { code: .TooLarge, message: "value for ${std.text.fmt_quoted(op.key)} exceeds $budget bytes" } }
+        if !current.is_empty() && size + cost > budget {
+            chunks.push(std.mem.take(mut current))
+            size = 2
+        }
+        current.push(move op)
+        size = size + cost
+    }
+
+    // The rest forms the last chunk.
+    if !current.is_empty() { chunks.push(move current) }
+    chunks
+}
+
+/// StateMessage selects the message that carries a state.
+@derive(Copy, Eq)
+pub enum StateMessage {
+    /// Snapshot is sent by the room and merges into a replica.
+    Snapshot,
+    /// Push is sent by a client and merges into the room.
+    Push,
+    /// Replace is sent by the host and first discards the room's state.
+    Replace,
+}
+
+/// encode_state_message encodes operations in key order as one state message.
+pub fn encode_state_message(kind: StateMessage, ops: [CrdtOp]) -> str fails { ProtocolError } {
+    let name = if kind == .Snapshot { MessageType.Snapshot.name() } else { MessageType.SnapshotPush.name() }
+    let suffix = if kind == .Replace { ",\"replace\":true}" } else { "}" }
+    check_message_size("{\"t\":\"$name\",\"state\":${ops_to_state(ops)}$suffix", name, MAX_FRAME_BYTES)?
+}
+
+/// encode_ops_message encodes operations as one op message.
+pub fn encode_ops_message(ops: [CrdtOp]) -> str fails { ProtocolError } {
+    // List the operations in the order given.
+    let name = MessageType.Op.name()
+    let out = "{\"t\":\"$name\",\"ops\":["
+    for index in 0..ops.len() {
+        if index > 0 { out.push(",") }
+        out.push(ops[index].to_wire())
+    }
+    out.push("]}")
+
+    check_message_size(move out, name, MAX_FRAME_BYTES)?
+}

@@ -1,0 +1,65 @@
+namespace dolly_core.controller
+
+/// MATTE_CVARS lists the effects that spoil a pass in black or white. Bloom spreads over the edge of a layer. The automatic exposure drifts one
+/// way in a black pass and the other way in a white one, which ruins the transparency. The tone mapping itself stays on, so white stays white.
+pub const MATTE_CVARS: [str; 4] = ["r_effects_bloom", "r_post_bloom", "r_post_bloom_strength", "mat_tonemap_force_rate"]
+
+/// MatteSettings remembers the values of MATTE_CVARS while they are turned off.
+@derive(Eq)
+pub struct MatteSettings {
+    /// saved lists the cvars that the game has with their values, or is none outside a matte pass.
+    saved: Option<Vec<(str, f64)>> = .None,
+}
+
+/// is_active says whether the effects are off or may be.
+pub fn MatteSettings.is_active(matte: MatteSettings) -> bool { matte.saved.is_some() }
+
+/// begin turns the effects off. It skips a cvar that the game does not have.
+pub fn MatteSettings.begin<C: GameConsole>(mut matte: MatteSettings, mut console: C) fails { GameFault } {
+    // Read the values.
+    if matte.saved.is_some() { return }
+    let saved: Vec<(str, f64)> = []
+    for name in MATTE_CVARS { if (try read_number(mut console, name)) is .Ok(value) { saved.push((name.clone(), value)) } }
+
+    // Remember them before the first change.
+    let commands: Vec<str> = ["$name 0" for (name, _) in saved]
+    matte.saved = .Some(saved)
+    if !commands.is_empty() { let _ = console.send_commands(std.text.join(commands, "; "))? }
+}
+
+/// end gives the effects their values back and checks each of them. After a failure it can run again.
+pub fn MatteSettings.end<C: GameConsole>(mut matte: MatteSettings, mut console: C) fails { GameFault } {
+    // Send the values.
+    let saved = matte.saved.clone() ?? []
+    let commands: Vec<str> = []
+    for (name, value) in saved { commands.push("$name ${numeric(value)?}") }
+    if !commands.is_empty() { let _ = console.send_commands(std.text.join(commands, "; "))? }
+
+    // Ask the game whether it took them.
+    for (name, value) in saved {
+        if !is_near(read_number(mut console, name)?, value, 1e-6) {
+            fail refused("Could not restore the matte setting for $name; use Stop / restore to retry")
+        }
+    }
+    matte.saved = .None
+}
+
+/// begin_with_snow disables bloom/exposure cvars and suppresses active winter snow cvars.
+pub fn MatteSettings.begin_with_snow<C: GameConsole>(
+    mut matte: MatteSettings, mut layers: LayerModes, mut console: C,
+) fails { GameFault } {
+    matte.begin(mut console)?
+    layers.begin_snow_suppression(mut console)?
+}
+
+/// end_with_snow restores matte cvars and snow suppression, preserving the first error.
+pub fn MatteSettings.end_with_snow<C: GameConsole>(
+    mut matte: MatteSettings, mut layers: LayerModes, mut console: C,
+) fails { GameFault } {
+    // Restore matte cvars first, then always attempt snow restoration.
+    let matte_err: Option<GameFault> = .None
+    if (try matte.end(mut console)) is .Err(fault) { matte_err = .Some(fault) }
+    let snow_res = try layers.end_snow_suppression(mut console)
+    if matte_err is .Some(fault) { fail fault }
+    snow_res?
+}

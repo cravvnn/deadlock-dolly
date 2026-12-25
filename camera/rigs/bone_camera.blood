@@ -1,0 +1,124 @@
+namespace dolly_camera
+
+/// HeroMove is a placed character's pose at one shot time.
+@derive(Copy)
+pub struct HeroMove {
+    /// time_s is the shot time in seconds.
+    pub time_s: f64,
+    /// position is the point between the feet.
+    pub position: Vec3,
+    /// angles is the direction the character faces.
+    pub angles: Angles,
+}
+
+/// StageHero is a placed character with its authored moves.
+pub struct StageHero {
+    /// position is the point between the feet before any move.
+    pub position: Vec3,
+    /// angles is the direction the character faces before any move.
+    pub angles: Angles = Angles {},
+    /// scale multiplies the character's size.
+    pub scale: f64 = 1.0,
+    /// moves lists the authored poses in any order.
+    pub moves: Vec<HeroMove> = [],
+}
+
+/// BoneCamera describes a camera that is carried by a placed character.
+pub struct BoneCamera {
+    /// start_s is the shot time of the first key in seconds.
+    pub start_s: f64,
+    /// duration_s is the length of the shot in seconds, held to 0.25 through 60.
+    pub duration_s: f64,
+    /// forward is the distance ahead of the bone.
+    pub forward: f64 = -95.0,
+    /// right is the distance to the right of the bone.
+    pub right: f64 = 0.0,
+    /// up is the distance above the bone.
+    pub up: f64 = 12.0,
+    /// turn is added to the character's direction.
+    pub turn: Angles = Angles {},
+    /// lock_vertical_aim ignores the character's pitch and roll.
+    pub lock_vertical_aim: bool = false,
+    /// bone_height is the bone's height above the feet at scale 1.
+    pub bone_height: f64 = 64.0,
+    /// sample_hz is the number of keys in a second, held to 2 through 30; zero means 12.
+    pub sample_hz: f64 = 12.0,
+    /// fov is the field of view in degrees, held to 1 through 179.
+    pub fov: f64 = 90.0,
+    /// aspect_ratio is the framing width divided by its height.
+    pub aspect_ratio: f64 = STANDARD_ASPECT,
+}
+
+/// turn_toward returns the angle a fraction `u` of the shorter way from `a` to `b`.
+priv fn turn_toward(a: f64, b: f64, u: f64) -> f64 { a + ((b - a + 180.0).rem_euclid(360.0) - 180.0) * u }
+
+/// hero_pose returns a character's place and direction at a shot time, given its moves in time order.
+priv fn hero_pose(hero: StageHero, moves: [HeroMove], time: f64) -> RigPose {
+    // Hold the first and last poses outside the moves.
+    if moves.is_empty() { return RigPose { position: hero.position, angles: hero.angles } }
+    let first = moves[0]
+    let last = moves[moves.len() - 1]
+    if time <= first.time_s { return RigPose { position: first.position, angles: first.angles } }
+    if time >= last.time_s { return RigPose { position: last.position, angles: last.angles } }
+
+    // Find the move that is under way.
+    let index: u64 = 0
+    while time > moves[index + 1].time_s { index += 1 }
+    let a = moves[index]
+    let b = moves[index + 1]
+
+    // Mix the poses on either side of it.
+    let u = (time - a.time_s) / (b.time_s - a.time_s).max(1e-6)
+    let pitch = turn_toward(a.angles.pitch, b.angles.pitch, u)
+    let yaw = turn_toward(a.angles.yaw, b.angles.yaw, u)
+    let roll = turn_toward(a.angles.roll, b.angles.roll, u)
+    RigPose { position: mix_points(a.position, b.position, u), angles: Angles { pitch, yaw, roll } }
+}
+
+/// bone_camera_key places the camera for one pose of its character.
+priv fn bone_camera_key(camera: BoneCamera, scale: f64, pose: RigPose, time: f64) -> Keyframe {
+    // Find the directions in which the character faces.
+    let pitch = if camera.lock_vertical_aim { 0.0 } else { pose.angles.pitch }
+    let roll = if camera.lock_vertical_aim { 0.0 } else { pose.angles.roll }
+    let yaw = pose.angles.yaw
+
+    // Turn the angles into directions.
+    let (sin_pitch, cos_pitch) = (radians(pitch).sin(), radians(pitch).cos())
+    let (sin_yaw, cos_yaw) = (radians(yaw).sin(), radians(yaw).cos())
+    let forward = Vec3 { x: cos_pitch * cos_yaw, y: cos_pitch * sin_yaw, z: -sin_pitch }
+    let right = Vec3 { x: sin_yaw, y: -cos_yaw }
+
+    // Point up at a right angle to both.
+    let up = Vec3 { x: sin_pitch * cos_yaw, y: sin_pitch * sin_yaw, z: cos_pitch }
+
+    // Offset the camera from the bone, rounded to a thousandth.
+    let bone = pose.position.plus(Vec3 { z: camera.bone_height * scale })
+    let place = bone.plus(forward.scaled(camera.forward)).plus(right.scaled(camera.right)).plus(up.scaled(camera.up))
+    Keyframe {
+        time, x: round_decimals(place.x, 3), y: round_decimals(place.y, 3), z: round_decimals(place.z, 3),
+        pitch: round_decimals((pitch + camera.turn.pitch).min(89.0).max(-89.0), 3),
+        yaw: round_decimals((yaw + camera.turn.yaw + 180.0).rem_euclid(360.0) - 180.0, 3),
+        roll: round_decimals((roll + camera.turn.roll).min(180.0).max(-180.0), 3),
+        fov: camera.fov.min(179.0).max(1.0), aspect_ratio: camera.aspect_ratio,
+    }
+}
+
+/// build_bone_camera returns the keys of a camera that a placed character carries.
+/// The keys are not yet validated against a shot.
+pub fn build_bone_camera(hero: StageHero, camera: BoneCamera) -> Vec<Keyframe> {
+    // Choose the times.
+    let start = camera.start_s.max(0.0)
+    let duration = camera.duration_s.min(60.0).max(0.25)
+    let rate = (if camera.sample_hz == 0.0 { 12.0 } else { camera.sample_hz }).min(30.0).max(2.0)
+    let steps = std.num.clamp((duration * rate).round_ties_even().to_u64() + 1, 2, 180)
+
+    // Follow the character through them.
+    let moves = hero.moves.clone()
+    moves.sort_by({ (a: HeroMove, b: HeroMove) -> std.Ordering => a.time_s.cmp(b.time_s) })
+    let keys: Vec<Keyframe> = []
+    for index in 0..steps {
+        let time = round_decimals(start + index.to_f64() / (steps - 1).to_f64() * duration, 4)
+        keys.push(bone_camera_key(camera, hero.scale, hero_pose(hero, moves, time), time))
+    }
+    keys
+}

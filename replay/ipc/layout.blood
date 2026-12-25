@@ -1,0 +1,144 @@
+namespace dolly_replay.ipc
+
+/// MAGIC is how a ring starts. The server writes it last, once the rest of the header is complete.
+priv const MAGIC: [u8; 8] = [0x44, 0x4C, 0x59, 0x52, 0x53, 0x4D, 0x30, 0x31]
+
+/// VERSION is the version of the layout.
+priv const VERSION: u32 = 1
+
+/// HEADER_BYTES is the size of the header, and so the offset of the records. All numbers are little endian.
+/// The client reads the same places, so they must not move without a new version.
+pub const HEADER_BYTES: u64 = 4096
+
+/// ENVELOPE_BYTES is the size of the numbers in front of each record.
+pub const ENVELOPE_BYTES: u64 = 24
+
+/// DEFAULT_CAPACITY is the size that a server gives a ring unless the user wants another.
+pub const DEFAULT_CAPACITY: u64 = 0x800000
+
+/// MIN_CAPACITY is the smallest size of a ring.
+pub const MIN_CAPACITY: u64 = 4096
+
+/// NO_TICK stands for a tick that nobody has written yet.
+priv const NO_TICK: u32 = 0xFFFFFFFF
+
+/// AT_VERSION is the place of the version.
+priv const AT_VERSION: u64 = 8
+
+/// AT_HEADER_BYTES is the place of the size of the header.
+priv const AT_HEADER_BYTES: u64 = 12
+
+/// AT_CAPACITY is the place of the size of the ring, in eight bytes.
+priv const AT_CAPACITY: u64 = 16
+
+/// AT_RING_OFFSET is the place of the offset of the records, in eight bytes.
+priv const AT_RING_OFFSET: u64 = 24
+
+/// AT_WRITE_POS is the place of the offset after the last record, in eight bytes. Only the server writes it.
+priv const AT_WRITE_POS: u64 = 32
+
+/// AT_READ_POS is the place of the offset up to which records are claimed or discarded, in eight bytes.
+/// The client and the server both move it, always with swap_u64.
+priv const AT_READ_POS: u64 = 40
+
+/// AT_GENERATION is the place of the number of discards, in eight bytes. Only the server writes it.
+priv const AT_GENERATION: u64 = 48
+
+/// AT_CANCEL is the place of the number of the request that caused the last discard, in eight bytes.
+priv const AT_CANCEL: u64 = 56
+
+/// AT_HANDED_SERVER_TICK is the place of the server tick of the last claimed record.
+priv const AT_HANDED_SERVER_TICK: u64 = 64
+
+/// AT_ACTIVE_REPLAY_TICK is the place of its replay tick.
+priv const AT_ACTIVE_REPLAY_TICK: u64 = 68
+
+/// AT_ACTIVE_REPLAY_TIME is the place of its time in seconds.
+priv const AT_ACTIVE_REPLAY_TIME: u64 = 72
+
+/// AT_ACTIVE_SEEK_SEQ is the place of its seek number.
+priv const AT_ACTIVE_SEEK_SEQ: u64 = 76
+
+/// AT_FLAGS is the place of the ring flags. Both sides set and clear bits.
+priv const AT_FLAGS: u64 = 80
+
+/// AT_TICK_INTERVAL is the place of the length of a tick in seconds.
+priv const AT_TICK_INTERVAL: u64 = 84
+
+/// AT_TOTAL_TICKS is the place of the last tick of the replay.
+priv const AT_TOTAL_TICKS: u64 = 88
+
+/// AT_HANDED_DEMO_TICK is the place of the demo tick of the last claimed record.
+priv const AT_HANDED_DEMO_TICK: u64 = 92
+
+/// AT_ATTACH_OFFSET is the place of the client's position in the stub, in eight bytes. The client writes it before it attaches.
+priv const AT_ATTACH_OFFSET: u64 = 96
+
+/// AT_ATTACH_DEMO_TICK is the place of the client's demo tick in the stub.
+priv const AT_ATTACH_DEMO_TICK: u64 = 104
+
+/// AT_SERVER_PID is the place of the number of the server's process.
+priv const AT_SERVER_PID: u64 = 108
+
+/// AT_STALLS is the place of the count of stalls.
+priv const AT_STALLS: u64 = 112
+
+/// AT_RECORDS_HANDED is the place of the count of claimed records.
+priv const AT_RECORDS_HANDED: u64 = 116
+
+/// AT_CLIENT_STATUS is the place of the client's result of the switch from the stub.
+priv const AT_CLIENT_STATUS: u64 = 120
+
+/// AT_STUB_BASE is the place of the server tick at demo tick zero of the stub.
+priv const AT_STUB_BASE: u64 = 124
+
+/// AT_SHORT_READS is the place of the count of reads past the end of a record.
+priv const AT_SHORT_READS: u64 = 128
+
+/// AT_REFUSED_SEEKS is the place of the count of seeks that the client could not follow.
+priv const AT_REFUSED_SEEKS: u64 = 132
+
+/// AT_UNEXPECTED_CALLS is the place of the count of calls that the game should never make.
+priv const AT_UNEXPECTED_CALLS: u64 = 136
+
+/// AT_EXECUTED_DEMO_TICK is the place of the demo tick that the game has executed.
+priv const AT_EXECUTED_DEMO_TICK: u64 = 140
+
+/// AT_EXECUTED_SERVER_TICK is the place of the server tick that the game has executed.
+priv const AT_EXECUTED_SERVER_TICK: u64 = 144
+
+/// AT_STUB_NAME is the place of the file name of the stub, which ends with a zero.
+priv const AT_STUB_NAME: u64 = 256
+
+/// AT_REPLAY_NAME is the place of the file name of the replay, which ends with a zero.
+priv const AT_REPLAY_NAME: u64 = 768
+
+/// NAME_BYTES is the room for a file name and its zero.
+priv const NAME_BYTES: u64 = 512
+
+/// AT_CLOCK_SEQ is the place of the number that guards the clock marks. It is odd while the server writes them.
+priv const AT_CLOCK_SEQ: u64 = 1280
+
+/// AT_CLOCK_COUNT is the place of the number of clock marks.
+priv const AT_CLOCK_COUNT: u64 = 1284
+
+/// AT_CLOCK_MARKS is the place of the clock marks. Each holds a tick, the seconds, flags and a zero.
+priv const AT_CLOCK_MARKS: u64 = 1296
+
+/// CLOCK_SLOTS is the number of clock marks that fit.
+priv const CLOCK_SLOTS: u64 = 16
+
+/// CLOCK_SLOT_BYTES is the size of a clock mark.
+priv const CLOCK_SLOT_BYTES: u64 = 16
+
+/// SERVER_READY is the ring flag for a server that serves the ring. The other ring flags are in dolly_replay.stream.
+pub const SERVER_READY: u32 = 1
+
+/// STREAM_ATTACHED is the ring flag that the client sets once it reads from the ring.
+pub const STREAM_ATTACHED: u32 = 2
+
+/// CLIENT_DETACHED is the ring flag that the client sets when it leaves the ring.
+pub const CLIENT_DETACHED: u32 = 32
+
+/// ARMED is the ring flag that lets the client switch from the stub to the ring.
+pub const ARMED: u32 = 128

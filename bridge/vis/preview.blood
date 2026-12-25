@@ -1,0 +1,92 @@
+namespace dolly_bridge
+
+/// PREVIEW_HEADER_BYTES is the size of the start of a preview message.
+pub const PREVIEW_HEADER_BYTES: u64 = 64
+
+/// PreviewSource is where a person drags a curve.
+@derive(Copy, Eq)
+pub enum PreviewSource {
+    /// Desktop is Dolly's window.
+    Desktop,
+    /// Native is the game.
+    Native,
+}
+
+/// PreviewGesture identifies one drag of a curve.
+@derive(Copy)
+pub struct PreviewGesture {
+    /// source is where the person drags.
+    pub source: PreviewSource,
+    /// token identifies the drag and is never zero.
+    pub token: u32,
+    /// revision is the shot's version before the drag and is never zero.
+    pub revision: u32,
+    /// session_id identifies the open shot and is never zero.
+    pub session_id: u64,
+    /// selected_camera is the index of the dragged key.
+    pub selected_camera: u32 = 0,
+    /// channel is the number of the dragged curve, from 0 to 6.
+    pub channel: u32 = 0,
+    /// key_time is the dragged key's shot time in seconds.
+    pub key_time: f64 = 0.0,
+}
+
+/// check_gesture fails when a gesture is incomplete.
+priv fn check_gesture(gesture: PreviewGesture) fails { BridgeError } {
+    if gesture.token == 0 || gesture.revision == 0 || gesture.session_id == 0 { fail refused("Preview requires a complete gesture identity") }
+    if gesture.selected_camera.to_u64() >= MAX_VIEWER_KEYS { fail refused("Preview camera must be an integer from 0 to 4095") }
+    if gesture.channel > 6 { fail refused("Preview channel must be an integer from 0 to 6") }
+    if !(gesture.key_time.is_finite() && gesture.key_time >= 0.0) { fail refused("Preview key time must be finite and nonnegative") }
+}
+
+/// check_guides fails when the guides do not draw the gesture's key.
+/// A preview only takes guides of one camera without cuts.
+priv fn check_guides(guides: [u8], gesture: PreviewGesture) fails { BridgeError } {
+    // The start must name the same shot and key.
+    if guides.len() < VIEWER_HEADER_BYTES { fail refused("Preview requires a compiled viewer packet") }
+    let sequence = word_at(guides, 8)
+    let count = word_at(guides, 24).to_u64()
+    let is_shown = has_magic(guides, "DLYVIS01") && sequence >= 2 && sequence % 2 == 0 && word_at(guides, 12) == 4 && word_at(guides, 16) == 1
+    let is_same = word_at(guides, 20) == gesture.selected_camera && word_at(guides, 40) == gesture.revision && long_at(guides, 44) == gesture.session_id
+
+    // The sizes must add up.
+    let is_counted = count > 0 && count <= MAX_VIEWER_KEYS && gesture.selected_camera.to_u64() < count
+    let is_plain = word_at(guides, 52).to_u64() == count * VIEWER_KEY_BYTES && word_at(guides, 56) <= 3 && word_at(guides, 60) == 0
+    let size = VIEWER_HEADER_BYTES + count * (8 + VIEWER_KEY_BYTES) + word_at(guides, 28).to_u64()
+    if !(is_shown && is_same && is_counted && is_plain) || guides.len() != size || size + PREVIEW_HEADER_BYTES > VIEWER_BYTES {
+        fail refused("Preview viewer packet does not match its gesture identity or bounds")
+    }
+
+    // The drag must not move the key in time.
+    let time = double_at(guides, VIEWER_HEADER_BYTES + gesture.selected_camera.to_u64() * 8)
+    if time != gesture.key_time { fail refused("Preview viewer packet changed the selected key time") }
+}
+
+/// pack_preview returns the message that shows `guides` while a curve is dragged.
+/// Without guides, a gesture tells the game that its drag has ended.
+/// Without a gesture, the message hides a preview whose drag goes on, and also clears it when the game disconnects.
+pub fn pack_preview(sequence: u32, gesture: Option<PreviewGesture>, guides: Option<Vec<u8>>) -> Vec<u8> fails { BridgeError } {
+    // Check the gesture before the guides.
+    if sequence < 2 || sequence % 2 == 1 { fail refused("Preview sequence must be even") }
+    if gesture is .Some(known) { check_gesture(known)? }
+    let payload: Vec<u8> = []
+    if guides is .Some(shown) {
+        let .Some(known) = gesture else { fail refused("Preview requires a compiled viewer packet") }
+        check_guides(shown, known)?
+        payload.push_bytes(shown)
+    }
+
+    // Write the gesture.
+    let source: u32 = if gesture is .Some(known) { if known.source == .Desktop { 1 } else { 2 } } else { 0 }
+    let named = gesture ?? (PreviewGesture { source: .Desktop, token: 0, revision: 0, session_id: 0 })
+    let out = new_block("DLYPRV01")
+    out.words([sequence, 1, flag(guides.is_some(), 1), source, named.token, named.revision])
+    out.long(named.session_id)
+    out.words([named.selected_camera, named.channel])
+    out.double(named.key_time)
+
+    // Write the guides.
+    out.words([payload.len().to_u32(), 0])
+    out.raw(payload)
+    out.finish()
+}

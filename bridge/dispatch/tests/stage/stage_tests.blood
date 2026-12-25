@@ -1,0 +1,127 @@
+namespace dolly_bridge
+
+/// sound_host returns a host whose shot has one file, which the player has loaded.
+priv fn sound_host() -> ScriptedHost {
+    let host = ScriptedHost {}
+    host.stage.audio = .Some(StageAudio { path: "song.wav" })
+    host.stage.next_audio = host.stage.audio.clone()
+    host.stage.loaded = "song.wav"
+    host.stage.next_loaded = "song.wav"
+    host
+}
+
+/// actor_host returns a host with a crate and two characters.
+priv fn actor_host() -> ScriptedHost {
+    let items = [
+        StageItem { uid: 4, name: "Crate", kind: .Prop }, StageItem { uid: 5, name: "", kind: .Character, model: "models/heroes_wip/lash/lash.vmdl_c" },
+        StageItem { uid: 6, name: "Bebop", kind: .Character, model: "models\\heroes_staging\\bebop\\bebop.vmdl_c" },
+    ]
+    ScriptedHost { items: items.to_vec(), after: items.to_vec() }
+}
+
+/// moved_key returns a copied move key.
+priv fn moved_key(start: f64) -> CopiedItem { CopiedItem { list: .Moves, owner: 4, start, end: start, content: "key" } }
+
+test "a start of the loaded sound makes an older load too late" {
+    // The first start needs another file.
+    let (host, state) = (sound_host(), DispatchState {})
+    host.stage.loaded = "old.wav"
+    play_timeline_sound(mut host, mut state, true, 1.0, [0.0, 0.0])
+    let .LoadFile { ticket, .. } = host.stage.jobs[0] else { assert false }
+
+    // By the time of the second start, the player has it.
+    host.stage.loaded = "song.wav"
+    play_timeline_sound(mut host, mut state, true, 5.0, [0.0, 0.0])
+    let count = host.steps.len()
+    finish_sound_load(mut host, mut state, ticket, .Ready)
+    assert names_of(host) == ["job", "play"] && host.steps.len() == count
+}
+
+test "a sound that does not fit is reported" {
+    let host = sound_host()
+    host.refusal = "The timeline holds at most 64 sounds"
+    let fetched = FetchedSound { sound: GameSound { name: "shot" }, path: "shot.wav", seconds: 1.0, bus: .Sfx }
+    finish_sound_drop(mut host, mut DispatchState {}, SoundDrop { start: 0.0 }, .Ok(fetched))
+    assert names_of(host) == ["audio", "message", "publish"]
+    assert host.steps[1].words == ["Could not add sound: The timeline holds at most 64 sounds"]
+}
+
+test "clearing the sound leaves the timeline playing" {
+    // A sound that arrives later starts by itself.
+    let (host, state) = (sound_host(), DispatchState {})
+    play_timeline_sound(mut host, mut state, true, 1.0, [0.0, 0.0])
+    host.stage.next_audio = .None
+    assert answer_to(mut host, mut state, event_of("scene_anim_audio", 0.0, [8.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])) == ""
+    assert host.stage.audio.is_none() && state.playing.is_some()
+
+    // Only the button for playing ends that.
+    stop_timeline_sound(mut host, mut state)
+    assert state.playing.is_none()
+}
+
+test "a timeline without strips has none to repeat" {
+    let pose = [4.0f64, 0.25, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert answer_to(mut actor_host(), mut DispatchState {}, event_of("scene_anim_clip", 0.0, pose)) == "Choose a timeline item first"
+}
+
+test "a take goes to the chosen character, or the selected one, or the first one" {
+    // The index of the caller counts, even for a crate.
+    let host = actor_host()
+    host.stage.selected = .Some(2)
+    start_hero_take(mut host, .Some(0))?
+    start_hero_take(mut host, .None)?
+
+    // A selected crate cannot act.
+    host.stage.selected = .Some(0)
+    start_hero_take(mut host, .None)?
+    let takes = [step.clone() for step in host.steps if step.what == "start_take"]
+    assert [take.numbers[0] for take in takes] == [4.0, 6.0, 5.0]
+    assert [take.words[0].clone() for take in takes] == ["", "bebop", "lash"]
+    assert host.steps[7].words == ["Recording live hero take for the actor from 0.00 s."]
+}
+
+test "without a character nobody falls" {
+    let host = ScriptedHost { items: [StageItem { uid: 4, name: "Crate", kind: .Prop }] }
+    let refusal = try {
+        settle_actor_ragdoll(mut host, DispatchState {}, .None, [0.0, 0.0, 0.0], 0.0)?
+        ""
+    } catch { BridgeError { message } => message.clone() }
+    assert refusal == "Place or select a Stage hero actor before recording a live take." && host.steps.is_empty()
+}
+
+test "copies of keys go to the playhead unless a key is there" {
+    let keys = [moved_key(1.0), moved_key(2.0)]
+    assert duplicate_target(keys, 3.0, 0.25) == 3.0
+    assert duplicate_target(keys, 2.0005, 0.25) == 1.25
+}
+
+test "copies of strips follow the last one" {
+    // Clips overlap by at most half of the shortest one.
+    let clip = CopiedItem { list: .Clips, owner: 5, start: 1.0, end: 2.0, content: "a" }
+    let short = CopiedItem { start: 2.0, end: 2.2, ..clip.clone() }
+    assert duplicate_target([clip.clone()], 9.0, 0.25) == 1.75
+    assert (duplicate_target([clip.clone(), short], 9.0, 0.25) - 2.1).abs() < 0.000000001
+
+    // One cut strip among them forbids the overlap.
+    assert duplicate_target([clip.clone(), CopiedItem { list: .Cuts, ..clip }], 9.0, 0.25) == 2.0
+}
+
+test "a key without an object cannot be pasted" {
+    let lost = CopiedItem { owner: 0, ..moved_key(1.0) }
+    let effect = CopiedItem { list: .Effects, ..lost.clone() }
+    assert kept_items(actor_host(), [lost, effect.clone(), moved_key(2.0)]) == [effect, moved_key(2.0)]
+}
+
+test "copies stay on the timeline" {
+    let keys = [moved_key(1.0), moved_key(4.0)]
+    assert paste_offset(keys, 2.0, 15.0) == 1.0
+    assert paste_offset(keys, 14.0, 15.0) == 11.0
+    assert paste_offset(keys, 14.0, 3.5) == -0.5
+    assert paste_offset(keys, 14.0, 2.0) == 13.0
+}
+
+test "numbers in messages are short" {
+    assert [short_number(value) for value in [0.5f64, 1.0, 1.3333333333, 10.25, 99.99999, 120.0, 300.0]] == ["0.5", "1", "1.33333", "10.25", "100", "120", "300"]
+    assert [clock_text(value) for value in [0.0f64, 99.9, 100.0, 119.5, 125.4, 3725.0]] == ["0.0 s", "99.9 s", "1:40", "2:00", "2:05", "62:05"]
+    assert with_sign("-3.0") == "-3.0" && with_sign("0.0") == "+0.0"
+}

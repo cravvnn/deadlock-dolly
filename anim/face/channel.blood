@@ -1,0 +1,251 @@
+namespace dolly_anim.face
+
+/// BLEND_SHAPES is the number of channels that shape the face. They come first in the order of the channels, which is the order in which a phone sends them.
+pub const BLEND_SHAPES: u64 = 52
+/// ANGLES is the number of head and eye angles, which follow the blend shapes.
+priv const ANGLES: u64 = 9
+/// CHANNEL_COUNT is the number of all channels. The three coordinates of the head come last.
+priv const CHANNEL_COUNT: u64 = 64
+
+/// CHANNELS lists every channel in order with the name that ARKit gives it.
+priv const CHANNELS: [(Channel, str); 64] = [
+    (Channel.EyeBlinkLeft, "eyeBlinkLeft"), (Channel.EyeLookDownLeft, "eyeLookDownLeft"), (Channel.EyeLookInLeft, "eyeLookInLeft"),
+    (Channel.EyeLookOutLeft, "eyeLookOutLeft"), (Channel.EyeLookUpLeft, "eyeLookUpLeft"), (Channel.EyeSquintLeft, "eyeSquintLeft"),
+    (Channel.EyeWideLeft, "eyeWideLeft"), (Channel.EyeBlinkRight, "eyeBlinkRight"), (Channel.EyeLookDownRight, "eyeLookDownRight"),
+    (Channel.EyeLookInRight, "eyeLookInRight"), (Channel.EyeLookOutRight, "eyeLookOutRight"), (Channel.EyeLookUpRight, "eyeLookUpRight"),
+    (Channel.EyeSquintRight, "eyeSquintRight"), (Channel.EyeWideRight, "eyeWideRight"), (Channel.JawForward, "jawForward"),
+    (Channel.JawLeft, "jawLeft"), (Channel.JawRight, "jawRight"), (Channel.JawOpen, "jawOpen"),
+    (Channel.MouthClose, "mouthClose"), (Channel.MouthFunnel, "mouthFunnel"), (Channel.MouthPucker, "mouthPucker"),
+    (Channel.MouthLeft, "mouthLeft"), (Channel.MouthRight, "mouthRight"), (Channel.MouthSmileLeft, "mouthSmileLeft"),
+    (Channel.MouthSmileRight, "mouthSmileRight"), (Channel.MouthFrownLeft, "mouthFrownLeft"), (Channel.MouthFrownRight, "mouthFrownRight"),
+    (Channel.MouthDimpleLeft, "mouthDimpleLeft"), (Channel.MouthDimpleRight, "mouthDimpleRight"), (Channel.MouthStretchLeft, "mouthStretchLeft"),
+    (Channel.MouthStretchRight, "mouthStretchRight"), (Channel.MouthRollLower, "mouthRollLower"), (Channel.MouthRollUpper, "mouthRollUpper"),
+    (Channel.MouthShrugLower, "mouthShrugLower"), (Channel.MouthShrugUpper, "mouthShrugUpper"), (Channel.MouthPressLeft, "mouthPressLeft"),
+    (Channel.MouthPressRight, "mouthPressRight"), (Channel.MouthLowerDownLeft, "mouthLowerDownLeft"), (Channel.MouthLowerDownRight, "mouthLowerDownRight"),
+    (Channel.MouthUpperUpLeft, "mouthUpperUpLeft"), (Channel.MouthUpperUpRight, "mouthUpperUpRight"), (Channel.BrowDownLeft, "browDownLeft"),
+    (Channel.BrowDownRight, "browDownRight"), (Channel.BrowInnerUp, "browInnerUp"), (Channel.BrowOuterUpLeft, "browOuterUpLeft"),
+    (Channel.BrowOuterUpRight, "browOuterUpRight"), (Channel.CheekPuff, "cheekPuff"), (Channel.CheekSquintLeft, "cheekSquintLeft"),
+    (Channel.CheekSquintRight, "cheekSquintRight"), (Channel.NoseSneerLeft, "noseSneerLeft"), (Channel.NoseSneerRight, "noseSneerRight"),
+    (Channel.TongueOut, "tongueOut"), (Channel.HeadYaw, "headYaw"), (Channel.HeadPitch, "headPitch"),
+    (Channel.HeadRoll, "headRoll"), (Channel.LeftEyeYaw, "leftEyeYaw"), (Channel.LeftEyePitch, "leftEyePitch"),
+    (Channel.LeftEyeRoll, "leftEyeRoll"), (Channel.RightEyeYaw, "rightEyeYaw"), (Channel.RightEyePitch, "rightEyePitch"),
+    (Channel.RightEyeRoll, "rightEyeRoll"), (Channel.HeadX, "headX"), (Channel.HeadY, "headY"),
+    (Channel.HeadZ, "headZ"),
+]
+
+/// Channel is one number that a phone measures on a face. A blend shape runs from 0 to 1, an angle is in degrees and a coordinate in centimeters.
+@derive(Copy, Eq)
+pub enum Channel {
+    /// EyeBlinkLeft closes the left eye.
+    EyeBlinkLeft,
+    /// EyeLookDownLeft turns the left eye down.
+    EyeLookDownLeft,
+    /// EyeLookInLeft turns the left eye toward the nose.
+    EyeLookInLeft,
+    /// EyeLookOutLeft turns the left eye away from the nose.
+    EyeLookOutLeft,
+    /// EyeLookUpLeft turns the left eye up.
+    EyeLookUpLeft,
+    /// EyeSquintLeft narrows the left eye.
+    EyeSquintLeft,
+    /// EyeWideLeft opens the left eye wide.
+    EyeWideLeft,
+    /// EyeBlinkRight closes the right eye.
+    EyeBlinkRight,
+    /// EyeLookDownRight turns the right eye down.
+    EyeLookDownRight,
+    /// EyeLookInRight turns the right eye toward the nose.
+    EyeLookInRight,
+    /// EyeLookOutRight turns the right eye away from the nose.
+    EyeLookOutRight,
+    /// EyeLookUpRight turns the right eye up.
+    EyeLookUpRight,
+    /// EyeSquintRight narrows the right eye.
+    EyeSquintRight,
+    /// EyeWideRight opens the right eye wide.
+    EyeWideRight,
+    /// JawForward pushes the jaw forward.
+    JawForward,
+    /// JawLeft moves the jaw to the left.
+    JawLeft,
+    /// JawRight moves the jaw to the right.
+    JawRight,
+    /// JawOpen opens the jaw.
+    JawOpen,
+    /// MouthClose closes the lips over an open jaw.
+    MouthClose,
+    /// MouthFunnel opens the lips into a funnel.
+    MouthFunnel,
+    /// MouthPucker rounds the closed lips.
+    MouthPucker,
+    /// MouthLeft moves the mouth to the left.
+    MouthLeft,
+    /// MouthRight moves the mouth to the right.
+    MouthRight,
+    /// MouthSmileLeft raises the left corner of the mouth.
+    MouthSmileLeft,
+    /// MouthSmileRight raises the right corner of the mouth.
+    MouthSmileRight,
+    /// MouthFrownLeft lowers the left corner of the mouth.
+    MouthFrownLeft,
+    /// MouthFrownRight lowers the right corner of the mouth.
+    MouthFrownRight,
+    /// MouthDimpleLeft pulls the left corner of the mouth back.
+    MouthDimpleLeft,
+    /// MouthDimpleRight pulls the right corner of the mouth back.
+    MouthDimpleRight,
+    /// MouthStretchLeft stretches the left corner of the mouth.
+    MouthStretchLeft,
+    /// MouthStretchRight stretches the right corner of the mouth.
+    MouthStretchRight,
+    /// MouthRollLower rolls the lower lip inward.
+    MouthRollLower,
+    /// MouthRollUpper rolls the upper lip inward.
+    MouthRollUpper,
+    /// MouthShrugLower pushes the lower lip up.
+    MouthShrugLower,
+    /// MouthShrugUpper pushes the upper lip up.
+    MouthShrugUpper,
+    /// MouthPressLeft presses the left half of the lips together.
+    MouthPressLeft,
+    /// MouthPressRight presses the right half of the lips together.
+    MouthPressRight,
+    /// MouthLowerDownLeft lowers the left half of the lower lip.
+    MouthLowerDownLeft,
+    /// MouthLowerDownRight lowers the right half of the lower lip.
+    MouthLowerDownRight,
+    /// MouthUpperUpLeft raises the left half of the upper lip.
+    MouthUpperUpLeft,
+    /// MouthUpperUpRight raises the right half of the upper lip.
+    MouthUpperUpRight,
+    /// BrowDownLeft lowers the left brow.
+    BrowDownLeft,
+    /// BrowDownRight lowers the right brow.
+    BrowDownRight,
+    /// BrowInnerUp raises the inner ends of both brows.
+    BrowInnerUp,
+    /// BrowOuterUpLeft raises the outer end of the left brow.
+    BrowOuterUpLeft,
+    /// BrowOuterUpRight raises the outer end of the right brow.
+    BrowOuterUpRight,
+    /// CheekPuff puffs both cheeks.
+    CheekPuff,
+    /// CheekSquintLeft raises the left cheek.
+    CheekSquintLeft,
+    /// CheekSquintRight raises the right cheek.
+    CheekSquintRight,
+    /// NoseSneerLeft wrinkles the left side of the nose.
+    NoseSneerLeft,
+    /// NoseSneerRight wrinkles the right side of the nose.
+    NoseSneerRight,
+    /// TongueOut sticks the tongue out.
+    TongueOut,
+    /// HeadYaw turns the head sideways.
+    HeadYaw,
+    /// HeadPitch turns the head up or down.
+    HeadPitch,
+    /// HeadRoll tilts the head to a shoulder.
+    HeadRoll,
+    /// LeftEyeYaw turns the left eyeball sideways.
+    LeftEyeYaw,
+    /// LeftEyePitch turns the left eyeball up or down.
+    LeftEyePitch,
+    /// LeftEyeRoll rolls the left eyeball.
+    LeftEyeRoll,
+    /// RightEyeYaw turns the right eyeball sideways.
+    RightEyeYaw,
+    /// RightEyePitch turns the right eyeball up or down.
+    RightEyePitch,
+    /// RightEyeRoll rolls the right eyeball.
+    RightEyeRoll,
+    /// HeadX moves the head sideways.
+    HeadX,
+    /// HeadY moves the head up or down.
+    HeadY,
+    /// HeadZ moves the head forward or back.
+    HeadZ,
+}
+
+/// index returns the position of a channel in the order of all channels.
+pub fn Channel.index(channel: Channel) -> u64 {
+    match channel {
+        .EyeBlinkLeft => 0,
+        .EyeLookDownLeft => 1,
+        .EyeLookInLeft => 2,
+        .EyeLookOutLeft => 3,
+        .EyeLookUpLeft => 4,
+        .EyeSquintLeft => 5,
+        .EyeWideLeft => 6,
+        .EyeBlinkRight => 7,
+        .EyeLookDownRight => 8,
+        .EyeLookInRight => 9,
+        .EyeLookOutRight => 10,
+        .EyeLookUpRight => 11,
+        .EyeSquintRight => 12,
+        .EyeWideRight => 13,
+        .JawForward => 14,
+        .JawLeft => 15,
+        .JawRight => 16,
+        .JawOpen => 17,
+        .MouthClose => 18,
+        .MouthFunnel => 19,
+        .MouthPucker => 20,
+        .MouthLeft => 21,
+        .MouthRight => 22,
+        .MouthSmileLeft => 23,
+        .MouthSmileRight => 24,
+        .MouthFrownLeft => 25,
+        .MouthFrownRight => 26,
+        .MouthDimpleLeft => 27,
+        .MouthDimpleRight => 28,
+        .MouthStretchLeft => 29,
+        .MouthStretchRight => 30,
+        .MouthRollLower => 31,
+        .MouthRollUpper => 32,
+        .MouthShrugLower => 33,
+        .MouthShrugUpper => 34,
+        .MouthPressLeft => 35,
+        .MouthPressRight => 36,
+        .MouthLowerDownLeft => 37,
+        .MouthLowerDownRight => 38,
+        .MouthUpperUpLeft => 39,
+        .MouthUpperUpRight => 40,
+        .BrowDownLeft => 41,
+        .BrowDownRight => 42,
+        .BrowInnerUp => 43,
+        .BrowOuterUpLeft => 44,
+        .BrowOuterUpRight => 45,
+        .CheekPuff => 46,
+        .CheekSquintLeft => 47,
+        .CheekSquintRight => 48,
+        .NoseSneerLeft => 49,
+        .NoseSneerRight => 50,
+        .TongueOut => 51,
+        .HeadYaw => 52,
+        .HeadPitch => 53,
+        .HeadRoll => 54,
+        .LeftEyeYaw => 55,
+        .LeftEyePitch => 56,
+        .LeftEyeRoll => 57,
+        .RightEyeYaw => 58,
+        .RightEyePitch => 59,
+        .RightEyeRoll => 60,
+        .HeadX => 61,
+        .HeadY => 62,
+        .HeadZ => 63,
+    }
+}
+
+/// at returns the channel at a position, or none past the last one.
+pub fn Channel.at(index: u64) -> Option<Channel> { if index < CHANNEL_COUNT { .Some(CHANNELS[index].0) } else { .None } }
+
+/// name returns the name that ARKit gives the channel.
+pub fn Channel.name(channel: Channel) -> str { CHANNELS[channel.index()].1.clone() }
+
+/// from_name returns the channel with a name. It takes capital and small ASCII letters as equal.
+pub fn Channel.from_name(name: str) -> Option<Channel> {
+    for (channel, known) in CHANNELS {
+        if std.text.eq_ignore_ascii_case(known, name) { return .Some(channel) }
+    }
+    .None
+}

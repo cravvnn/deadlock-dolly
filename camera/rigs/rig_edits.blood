@@ -1,0 +1,73 @@
+namespace dolly_camera
+
+/// RigUse selects what applying a rig changes in its shot.
+@derive(Copy)
+pub struct RigUse {
+    /// replaces_keys drops the camera's other keys instead of only those during the rig's move.
+    pub replaces_keys: bool = true,
+    /// saves_rig stores the rig in the shot, replacing one with the same id.
+    pub saves_rig: bool = true,
+}
+
+/// validate_rigs checks each rig of a shot and that their ids differ.
+priv fn validate_rigs(rigs: [CameraRig]) fails { CameraError } {
+    if rigs.len() > MAX_CAMERA_RIGS { fail invalid("A shot holds at most ${MAX_CAMERA_RIGS} camera rigs") }
+    let ids: Set<str> = Set.new()
+    for index in 0..rigs.len() {
+        try { rigs[index].validate()? } catch { CameraError { message } => { fail invalid("Camera rig ${index}: ${message}") } }
+        if !ids.insert(rigs[index].rig_id.clone()) { fail invalid("Duplicate camera rig id: ${rigs[index].rig_id}") }
+    }
+}
+
+/// save_rig stores a rig in a shot, replacing one with the same id.
+priv fn save_rig(mut shot: Shot, rig: CameraRig) fails { CameraError } {
+    shot.camera_rigs.retain({ saved => saved.rig_id != rig.rig_id })
+    if shot.camera_rigs.len() >= MAX_CAMERA_RIGS { fail invalid("A shot holds at most ${MAX_CAMERA_RIGS} camera rigs") }
+    shot.camera_rigs.push(rig.clone())
+}
+
+/// apply_rig returns the shot with a rig compiled into the active camera's keys.
+/// A crane or an orbit that turns more than half a circle also makes the shot turn through every degree.
+/// `anchor_of` is the same as for `compile_rig`.
+pub fn apply_rig(shot: Shot, rig: CameraRig, use_: RigUse, anchor_of: (RigTarget, f64) -> Option<Vec3>) -> Shot fails { CameraError } {
+    // Compile the keys and keep the ones outside the move.
+    let keys = compile_rig(rig, .None, { (target: RigTarget, time: f64) -> Option<Vec3> => anchor_of(target, time) })?
+    if !use_.replaces_keys {
+        for key in shot.keyframes {
+            if key.time < rig.start_time - 1e-6 || key.time > rig.start_time + rig.duration + 1e-6 { keys.push(key.clone()) }
+        }
+        keys.sort_by({ (a: Keyframe, b: Keyframe) -> std.Ordering => a.time.cmp(b.time) })
+    }
+
+    // Store the result.
+    let next = shot.clone()
+    next.keyframes = move keys
+    if use_.saves_rig { save_rig(mut next, rig)? }
+    if rig_sweep(rig) > 180.0 { next.rotation_mode = .Unwrapped }
+    next.validate()?
+    next
+}
+
+/// add_rig returns the shot with a rig stored but not yet compiled.
+pub fn add_rig(shot: Shot, rig: CameraRig) -> Shot fails { CameraError } {
+    let next = shot.clone()
+    save_rig(mut next, rig)?
+    next.validate()?
+    next
+}
+
+/// remove_rig returns the shot without a rig; the keys that it compiled to stay.
+pub fn remove_rig(shot: Shot, rig_id: str) -> Shot fails { CameraError } {
+    let next = shot.clone()
+    next.camera_rigs.retain({ rig => rig.rig_id != rig_id })
+    next.validate()?
+    next
+}
+
+/// recompile_rig returns the shot with one of its own rigs compiled again.
+pub fn recompile_rig(shot: Shot, rig_id: str, replaces_keys: bool, anchor_of: (RigTarget, f64) -> Option<Vec3>) -> Shot fails { CameraError } {
+    for rig in shot.camera_rigs {
+        if rig.rig_id == rig_id { return apply_rig(shot, rig, RigUse { replaces_keys }, { (target: RigTarget, time: f64) -> Option<Vec3> => anchor_of(target, time) })? }
+    }
+    fail invalid("Camera rig not found: ${rig_id}")
+}

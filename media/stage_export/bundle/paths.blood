@@ -1,0 +1,319 @@
+namespace dolly_media.stage_export.shot_pack
+
+/// is_reserved_stem reports whether a filename stem matches a reserved Windows device name.
+priv fn is_reserved_stem(stem: str) -> bool {
+    // Compare the stem prefix before the first dot against reserved Windows device names.
+    let head = match (try std.text.find(stem, ".")).ok() {
+        .Some(dot) => stem[0..dot].clone(),
+        .None => stem.clone(),
+    }
+    let up = std.text.upper(head)
+    let fixed: [str; 4] = ["CON", "PRN", "AUX", "NUL"]
+    for name in fixed {
+        if up == name { return true }
+    }
+    if up.len() == 4 && (up.starts_with("COM") || up.starts_with("LPT")) {
+        let d = up.byte(3)
+        return d >= '1' && d <= '9'
+    }
+    false
+}
+
+/// is_bad_filename_char reports whether byte b is forbidden in portable bundle filenames.
+priv fn is_bad_filename_char(b: u8) -> bool {
+    b == '/' || b == '\\' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|'
+}
+
+/// has_forbidden_suffix reports whether lower_suffix is banned from shot bundles.
+pub fn has_forbidden_suffix(lower_suffix: str) -> bool {
+    for banned in FORBIDDEN_SUFFIXES {
+        if lower_suffix == banned { return true }
+    }
+    for banned in EXTRA_FORBIDDEN_SUFFIXES {
+        if lower_suffix == banned { return true }
+    }
+    false
+}
+
+/// allowed_suffix_for returns whether lower_suffix is permitted under asset category kind.
+pub fn allowed_suffix_for(kind: str, lower_suffix: str) -> bool {
+    match kind {
+        "audio" => {
+            for ok in AUDIO_SUFFIXES {
+                if lower_suffix == ok { return true }
+            }
+            false
+        }
+        "luts" => lower_suffix == ".cube",
+        "poses" | "prefabs" => lower_suffix == ".json",
+        "sky" => {
+            for ok in SKY_SUFFIXES {
+                if lower_suffix == ok { return true }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+/// normalize_path replaces backslashes with forward slashes.
+pub fn normalize_path(path: str) -> str {
+    let out: Vec<u8> = []
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        out.push(if b == '\\' { '/' } else { b })
+    }
+    (try std.text.from_utf8(out)).unwrap_or("")
+}
+
+/// path_basename returns the final path segment after the last slash.
+pub fn path_basename(path: str) -> str {
+    let norm = normalize_path(path)
+    match (try std.text.rfind(norm, "/")).ok() {
+        .Some(idx) => norm[idx + 1..norm.len()].clone(),
+        .None => norm,
+    }
+}
+
+/// path_suffix returns the lowercase file extension starting at the last dot, or empty.
+pub fn path_suffix(path: str) -> str {
+    let name = path_basename(path)
+    match (try std.text.rfind(name, ".")).ok() {
+        .Some(dot) => if dot > 0 { std.text.lower(name[dot..name.len()].clone()) } else { "" },
+        .None => "",
+    }
+}
+
+/// path_stem returns the basename without its final extension.
+pub fn path_stem(path: str) -> str {
+    let name = path_basename(path)
+    match (try std.text.rfind(name, ".")).ok() {
+        .Some(dot) => if dot > 0 { name[0..dot].clone() } else { name },
+        .None => name,
+    }
+}
+
+/// path_join joins a parent directory and relative segment with one forward slash.
+pub fn path_join(parent: str, child: str) -> str {
+    // Normalize separators and trim redundant trailing slashes on parent.
+    let left = normalize_path(parent)
+    while left.len() > 1 && left.ends_with("/") { left = left[0..left.len() - 1].clone() }
+    if left.is_empty() { return child.clone() }
+    if left == "/" { return "/$child" }
+    "$left/$child"
+}
+
+/// valid_lut_basename validates a plain .cube basename under 64 bytes with no reserved names or path parts.
+pub fn valid_lut_basename(name: str) -> bool {
+    // Enforce non-empty, length under 64 bytes, and .cube suffix.
+    if name.is_empty() || name.len() >= LUT_FILE_BYTES || name.len() <= 5 { return false }
+    if std.text.lower(name[name.len() - 5..name.len()].clone()) != ".cube" { return false }
+
+    // Reject control bytes, illegal path chars, dot-dot, and edge dots/spaces.
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < 0x20 || b == 0x7F || is_bad_filename_char(b) { return false }
+    }
+    if name.contains("..") { return false }
+    let first = name.byte(0)
+    let last = name.byte(name.len() - 1)
+    if first == '.' || first == ' ' || last == '.' || last == ' ' { return false }
+    !is_reserved_stem(name)
+}
+
+/// replace_dot_dot replaces every ".." sequence with "_".
+priv fn replace_dot_dot(text: str) -> str {
+    // Replace every consecutive ".." pair with a single underscore.
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        if i + 1 < text.len() && text.byte(i) == '.' && text.byte(i + 1) == '.' {
+            out.push('_')
+            i += 2
+        } else {
+            out.push(text.byte(i))
+            i += 1
+        }
+    }
+    (try std.text.from_utf8(out)).unwrap_or("")
+}
+
+/// trim_spaces_and_dots trims leading and trailing spaces and periods.
+priv fn trim_spaces_and_dots(text: str) -> str {
+    // Advance start past leading spaces/dots and retreat end past trailing ones.
+    let start: u64 = 0
+    let end = text.len()
+    while start < end && (text.byte(start) == ' ' || text.byte(start) == '.') { start += 1 }
+    while end > start && (text.byte(end - 1) == ' ' || text.byte(end - 1) == '.') { end -= 1 }
+    text[start..end].clone()
+}
+
+/// safe_filename sanitizes raw_name to a safe portable filename ending with lowercase suffix.
+pub fn safe_filename(raw_name: str, fallback_stem: str, suffix: str) -> str {
+    // Strip directory components and the target suffix if already present.
+    let name = path_basename(raw_name)
+    let low_suffix = std.text.lower(suffix)
+    let stem = if !low_suffix.is_empty() && name.len() >= low_suffix.len()
+        && std.text.lower(name[name.len() - low_suffix.len()..name.len()].clone()) == low_suffix
+    {
+        name[0..name.len() - low_suffix.len()].clone()
+    } else {
+        path_stem(name)
+    }
+
+    // Scrub illegal/control characters, dot-dot segments, and reserved Windows names.
+    let clean_bytes: Vec<u8> = []
+    for i in 0..stem.len() {
+        let b = stem.byte(i)
+        if b < 0x20 || b == 0x7F || is_bad_filename_char(b) {
+            clean_bytes.push('_')
+        } else {
+            clean_bytes.push(b)
+        }
+    }
+    let scrubbed = trim_spaces_and_dots(replace_dot_dot((try std.text.from_utf8(clean_bytes)).unwrap_or("")))
+    if scrubbed.is_empty() { scrubbed = fallback_stem.clone() }
+    if is_reserved_stem(scrubbed) { scrubbed = "${fallback_stem}_$scrubbed" }
+
+    // Enforce the 80-byte total target length while preserving suffix.
+    let max_stem: u64 = if 80 > low_suffix.len() {
+        let avail = 80 - low_suffix.len()
+        if avail < 8 { 8 } else { avail }
+    } else {
+        8
+    }
+    if scrubbed.len() > max_stem { scrubbed = trim_spaces_and_dots(scrubbed[0..max_stem].clone()) }
+    if scrubbed.is_empty() { scrubbed = fallback_stem.clone() }
+    "$scrubbed$low_suffix"
+}
+
+/// contains_lower checks whether list contains target ignoring ASCII case.
+priv fn contains_lower(list: [str], target: str) -> bool {
+    let low = std.text.lower(target)
+    for item in list {
+        if std.text.lower(item) == low { return true }
+    }
+    false
+}
+
+/// unique_asset_name allocates a collision-free member path under assets/<kind>/.
+pub fn unique_asset_name(mut used: Vec<str>, kind: str, preferred: str) -> str fails { ShotBundleError } {
+    // Try the unnumbered member path first before scanning -2..-999.
+    let first = "assets/$kind/$preferred"
+    if !contains_lower(used, first) {
+        used.push(std.text.lower(first))
+        return first
+    }
+    let suffix = path_suffix(preferred)
+    let stem = path_stem(preferred)
+    let index: u64 = 2
+    while index < 1000 {
+        let candidate = "assets/$kind/$stem-$index$suffix"
+        if !contains_lower(used, candidate) {
+            used.push(std.text.lower(candidate))
+            return candidate
+        }
+        index += 1
+    }
+    fail bundle_error("Too many bundled $kind assets with name '$preferred'")
+}
+
+/// is_game_asset_path rejects Valve/Deadlock install directories and compiled Source 2 files.
+pub fn is_game_asset_path(raw_path: str) -> bool {
+    // Reject forbidden suffixes immediately.
+    let suffix = path_suffix(raw_path)
+    if has_forbidden_suffix(suffix) { return true }
+
+    // Inspect path segments for Deadlock/Source 2 directory markers.
+    let norm = std.text.lower(normalize_path(raw_path))
+    let parts = std.text.split(norm, "/")
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.ends_with(".vpk") || part == "pak01_dir.vpk" { return true }
+        if i + 1 < parts.len() {
+            let next = parts[i + 1]
+            if part == "deadlock" && next == "game" { return true }
+            if part == "game" && (next == "citadel" || next == "core") { return true }
+        }
+    }
+    false
+}
+
+/// validate_member_name enforces the strict allowlist, path-safety, Windows-name, and suffix rules.
+pub fn validate_member_name(name: str) -> str fails { ShotBundleError } {
+    // Check basic emptiness, separators, control chars, and byte length cap.
+    if name.is_empty() { fail bundle_error("Archive contains an empty member name") }
+    if name.contains("\\") || name.starts_with("/") || name.ends_with("/") {
+        fail bundle_error("Unsafe archive member path: '$name'")
+    }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < 0x20 || b == 0x7F { fail bundle_error("Control character in archive member path: '$name'") }
+    }
+    if name.len() > 240 { fail bundle_error("Archive member path is too long: '$name'") }
+
+    // Reject traversal segments, drive prefixes, trailing dots/spaces, illegal chars, and reserved names.
+    let parts = std.text.split(name, "/")
+    if parts[0].contains(":") { fail bundle_error("Drive-prefixed archive member: '$name'") }
+    for seg in parts {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            fail bundle_error("Path traversal in archive member: '$name'")
+        }
+        if seg.ends_with(" ") || seg.ends_with(".") {
+            fail bundle_error("Illegal path segment in archive member: '$name'")
+        }
+        for i in 0..seg.len() {
+            if is_bad_filename_char(seg.byte(i)) {
+                fail bundle_error("Illegal path segment in archive member: '$name'")
+            }
+        }
+        if is_reserved_stem(seg) {
+            fail bundle_error("Reserved Windows name in archive member: '$name'")
+        }
+    }
+
+    // Permit top-level metadata files or strictly validated assets/<kind>/<filename>.
+    if name == "manifest.json" || name == "shot.json" || name == "SHA256SUMS" {
+        return name.clone()
+    }
+    if parts.len() != 3 || parts[0] != "assets" {
+        fail bundle_error("Member outside allowlisted bundle layout: '$name'")
+    }
+
+    // Check category allowlist, file suffix, poses filename, and LUT basename rules.
+    let kind = parts[1]
+    let filename = parts[2]
+    let suffix = path_suffix(filename)
+    if has_forbidden_suffix(suffix) || !allowed_suffix_for(kind, suffix) {
+        fail bundle_error("Disallowed file type in bundle: '$name'")
+    }
+    if kind == "poses" && filename != "poses.json" {
+        fail bundle_error("Unexpected poses member: '$name'")
+    }
+    if kind == "luts" && !valid_lut_basename(filename) {
+        fail bundle_error("Invalid LUT filename in bundle: '$name'")
+    }
+    name.clone()
+}
+
+/// infer_match_id extracts a 6 to 12 digit Deadlock match id from a replay basename when present.
+pub fn infer_match_id(replay_name: str) -> Option<str> {
+    // Scan the replay basename stem for the first 6 to 12 digit run.
+    if replay_name.is_empty() { return .None }
+    let stem = path_stem(replay_name)
+    let i: u64 = 0
+    while i < stem.len() {
+        if std.text.is_ascii_digit(stem.byte(i)) {
+            let end = i
+            while end < stem.len() && std.text.is_ascii_digit(stem.byte(end)) { end += 1 }
+            let count = end - i
+            if count >= 6 && count <= 12 {
+                return .Some(stem[i..end].clone())
+            }
+            i = end
+        } else {
+            i += 1
+        }
+    }
+    .None
+}

@@ -1,0 +1,99 @@
+namespace dolly_replay.catalog
+
+/// clean_text returns the start of a text without control characters and without space around it.
+priv fn clean_text(text: str, limit: u64) -> str {
+    // Drop the control characters.
+    let kept = ""
+    for c in text.chars() {
+        if c >= 0x20 && c != 0x7F { std.text.push_scalar(mut kept, c) }
+    }
+
+    // Find the text between the spaces.
+    let start = kept.len()
+    let end: u64 = 0
+    let at: u64 = 0
+    for c in kept.chars() {
+        let next = at + std.text.scalar_len(kept.byte(at))
+        if !std.text.is_whitespace(c) {
+            if end == 0 { start = at }
+            end = next
+        }
+        at = next
+    }
+
+    // Keep the first characters.
+    if end == 0 { return "" }
+    first_characters(kept[start..end], limit)
+}
+
+/// first_characters returns at most the given number of characters from the start.
+priv fn first_characters(text: str, limit: u64) -> str {
+    let end: u64 = 0
+    for _ in 0..limit {
+        if end == text.len() { break }
+        end += std.text.scalar_len(text.byte(end))
+    }
+    text[..end].clone()
+}
+
+/// field returns a field of an object. The last one counts when the object repeats a name, as in Python.
+priv fn field(value: std.json.Value, name: str) -> Option<view std.json.Value> {
+    let .Object { keys, values } = value else { return .None }
+    for back in 1..keys.len() + 1 {
+        let at = keys.len() - back
+        if keys[at] == name { return .Some(values[at]) }
+    }
+    .None
+}
+
+/// field_or returns a field, or the one with an older name if there is no such field.
+priv fn field_or(value: std.json.Value, name: str, old_name: str) -> Option<view std.json.Value> {
+    let found = field(value, name)
+    if found.is_some() { found } else { field(value, old_name) }
+}
+
+/// filled_field_or returns a field, or the one with an older name if the first is absent or empty.
+priv fn filled_field_or(value: std.json.Value, name: str, old_name: str) -> Option<view std.json.Value> {
+    let found = field(value, name)
+    if clean_field(found, 1).is_empty() { field(value, old_name) } else { found }
+}
+
+/// clean_field returns the clean text of a string or a number, and empty text for anything else.
+priv fn clean_field(value: Option<view std.json.Value>, limit: u64) -> str {
+    match value {
+        .Some(.Str { value: text }) => clean_text(text, limit),
+        .Some(.Number { value: number }) => clean_text(number.text, limit),
+        _ => "",
+    }
+}
+
+/// whole_field returns a whole number that is not below a limit, or the fallback for anything else.
+/// A number beyond 64 bits becomes the nearest one that fits.
+priv fn whole_field(value: Option<view std.json.Value>, fallback: i64, least: i64 = 0) -> i64 {
+    // A fraction or an exponent makes a decimal number, even when its value is whole.
+    let .Some(.Number { value: number }) = value else { return fallback }
+    let text: view str = number.text
+    if text.contains(".") || text.contains("e") || text.contains("E") { return fallback }
+
+    // JSON has already checked the digits, so only the size can be wrong.
+    let nearest = if text.starts_with("-") { std.i64.MIN } else { std.i64.MAX }
+    std.num.max(std.num.parse_i64(text) ?? nearest, least)
+}
+
+/// decimal_field returns a finite number that is not below a limit, or none for anything else.
+priv fn decimal_field(value: Option<view std.json.Value>, least: f64 = 0.0) -> Option<f64> {
+    let .Some(.Number { value: number }) = value else { return .None }
+    let .Ok(parsed) = try std.num.parse_f64(number.text) else { return .None }
+    if std.f64.is_finite(parsed) { .Some(std.num.max(parsed, least)) } else { .None }
+}
+
+/// list_field returns the items of a list, or none for anything else.
+priv fn list_field(value: Option<view std.json.Value>) -> Option<Vec<std.json.Value>> {
+    if value is .Some(.List { items }) { .Some(Vec { items: items.clone() }) } else { .None }
+}
+
+/// to_seconds turns ticks into seconds with three decimals.
+priv fn to_seconds(ticks: i64, tick_rate: f64) -> f64 {
+    let seconds = ticks.to_f64() / tick_rate
+    std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(seconds, 3)) ?? seconds
+}

@@ -1,0 +1,63 @@
+namespace dolly_replay.particles
+
+/// REAL_PATHS holds paths from the game's files.
+priv const REAL_PATHS: [str; 5] = [
+    "particles/generic/sprint.vpcf", "particles/generic/headshot.vpcf", "particles/abilities/kelvin/ice_beam_dmg.vpcf",
+    "particles/weapon_fx/trooper/trooper_muzzle_flash.vpcf", "particles/trooper/trooper_death_sn.vpcf",
+]
+
+/// REAL_IDS holds the ids that a real replay uses for REAL_PATHS.
+priv const REAL_IDS: [u64; 5] = [0x82C84E544B1AB301, 0x6FB00B4FFB416D04, 0x8DB03FA97C3B43DD, 0x2B6ECFAC619C1C2E, 0x6FC231BC160F6595]
+
+test "resource ids match those in a real replay" {
+    for i in 0..REAL_PATHS.len() {
+        assert resource_id(REAL_PATHS[i]) == REAL_IDS[i]
+
+        // Case, slashes and the suffix of compiled files do not change the id.
+        let other = REAL_PATHS[i].replace("/", "\\").upper()
+        assert resource_id(" ${other}_c ") == REAL_IDS[i]
+    }
+}
+
+test "a listing names the particle systems" {
+    // Other files are skipped.
+    let listing: str = "\nmaterials/x.vtex\nnot a path\n"
+    for path in REAL_PATHS { listing.push("$path\r\n") }
+    let names = Names.read(listing)?
+    assert names.len() == 5
+    for i in 0..REAL_PATHS.len() { assert names.path(REAL_IDS[i]) == REAL_PATHS[i] }
+    assert names.path(0xABC) == "fx_0000000000000abc.vpcf"
+}
+
+/// is_labelled says whether a path gets a name, an owner and a category.
+priv fn is_labelled(path: str, name: str, owner: str, category: Category) -> bool {
+    label_for(path) == Label { name: name.clone(), owner: owner.clone(), category }
+}
+
+test "paths become labels" {
+    // Abilities
+    assert is_labelled("particles/abilities/kelvin/ice_beam_dmg.vpcf", "Ice Beam Dmg", "Kelvin", .Abilities)
+    assert is_labelled("particles/abilities/seven/seven_storm_cloud.vpcf", "Storm Cloud", "Seven", .Abilities)
+    assert is_labelled("particles/upgrades/mystical_piano_hit.vpcf", "Mystical Piano Hit", "Abilities", .Abilities)
+
+    // Combat
+    assert is_labelled("particles/weapon_fx/trooper/trooper_muzzle_flash.vpcf", "Muzzle Flash", "Trooper", .Combat)
+    assert is_labelled("particles/generic/headshot.vpcf", "Headshot", "Combat", .Combat)
+    assert is_labelled("particles/impact_glass.vpcf", "Impact Glass", "Combat", .Combat)
+
+    // World
+    assert is_labelled("particles/generic/sprint.vpcf", "Sprint", "World", .World)
+    assert is_labelled("particles/trooper/trooper_death_sn.vpcf", "Death Sn", "Trooper", .World)
+    assert is_labelled("particles/npc/neutrals/generic_neutral/neutral_ambient.vpcf", "Neutral Ambient", "NPC", .World)
+    assert is_labelled("particles/environment/creep_campfire.vpcf", "Creep Campfire", "World", .World)
+
+    // Effects with names that players know
+    assert is_labelled("particles/generic/holding_gold_neutral.vpcf", "Souls Bag (Unsecured)", "Player", .World)
+    assert is_labelled("particles/generic/holding_gold_neutral_model.vpcf", "Souls Bag Model", "Player", .World)
+    assert is_labelled("particles/generic/idol_carry.vpcf", "Soul Urn (Carried)", "Player", .World)
+
+    // Unknown ids, and paths that only look like one
+    assert is_labelled("fx_82c84e544b1ab301.vpcf", "Effect 82c84e54", "Unknown", .World)
+    assert is_labelled("fx_1.vpcf", "FX 1", "World", .World)
+    assert is_labelled("fx_zzzzzzzzzzzzzzzz.vpcf", "FX Zzzzzzzzzzzzzzzz", "World", .World)
+}

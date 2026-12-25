@@ -1,0 +1,102 @@
+namespace dolly_bridge
+
+/// ReleaseStage is how finished a release is, from the least to the most.
+@derive(Copy, Eq, Ord)
+pub enum ReleaseStage {
+    /// Alpha is an early test version.
+    Alpha,
+    /// Beta is a later test version.
+    Beta,
+    /// Candidate is a version that becomes final unless somebody finds a problem.
+    Candidate,
+    /// Final is a finished version.
+    Final,
+}
+
+/// ReleaseVersion is a version such as 0.7.26-beta.2. Versions compare by their fields in order.
+@derive(Copy, Eq, Ord)
+pub struct ReleaseVersion {
+    /// major is the first number.
+    pub major: u64,
+    /// minor is the second number.
+    pub minor: u64,
+    /// patch is the third number.
+    pub patch: u64,
+    /// stage is how finished the release is.
+    pub stage: ReleaseStage,
+    /// number counts the releases of a stage, or is zero without one.
+    pub number: u64,
+}
+
+/// VersionSpan tells where the parts of a version end in a text.
+@derive(Copy)
+priv struct VersionSpan {
+    /// core is where the three numbers end.
+    core: u64,
+    /// stage is where the name of the stage ends, or the same place without one.
+    stage: u64,
+    /// end is where the whole version ends.
+    end: u64,
+}
+
+/// STAGE_NAMES lists the names of the stages before the final one.
+priv const STAGE_NAMES: [str; 3] = ["alpha", "beta", "rc"]
+
+/// find_version returns the parts of the version that starts at `at`, if there is one.
+priv fn find_version(text: str, at: u64) -> Option<VersionSpan> {
+    // Read the three numbers.
+    let core = if std.text.matches_at(text, at, "v") { at + 1 } else { at }
+    for index in 0..3 {
+        if index > 0 {
+            if !std.text.matches_at(text, core, ".") { return .None }
+            core += 1
+        }
+        let end = skip_digits(text, core)
+        if end == core { return .None }
+        core = end
+    }
+
+    // Read the stage and its number.
+    let stage = core
+    for name in STAGE_NAMES { if std.text.matches_at(text, core, "-${name}") { stage = core + 1 + name.len() } }
+    if stage == core { return .Some(VersionSpan { core, stage, end: core }) }
+    let digits = if std.text.matches_at(text, stage, ".") || std.text.matches_at(text, stage, "-") { stage + 1 } else { stage }
+    let end = skip_digits(text, digits)
+    .Some(VersionSpan { core, stage, end: if end > digits { end } else { stage } })
+}
+
+/// is_version reports whether a text is a version and nothing else.
+priv fn is_version(text: str) -> bool { if find_version(text, 0) is .Some(span) { span.end == text.len() } else { false } }
+
+/// without_v returns a version without the letter that a tag may start with.
+priv fn without_v(text: str) -> str { text.strip_prefix("v") ?? text.clone() }
+
+/// parse_release_version reads a version such as v0.7.26-beta.2.
+pub fn parse_release_version(text: str) -> ReleaseVersion fails { BridgeError } {
+    // Find the parts.
+    let bad = refused("Unsupported release version")
+    let .Some(span) = find_version(text, 0) else { fail bad.clone() }
+    if span.end != text.len() { fail bad.clone() }
+
+    // Read the numbers.
+    let numbers = without_v(text[0..span.core].clone()).split(".")
+    let parts: Vec<u64> = []
+    for part in numbers {
+        let .Some(number) = parse_count(part) else { fail bad.clone() }
+        parts.push(number)
+    }
+
+    // Read the stage.
+    let name = text[span.core..span.stage].clone()
+    let stage = ReleaseStage.Final
+    if name == "-alpha" { stage = .Alpha } else if name == "-beta" { stage = .Beta } else if name == "-rc" { stage = .Candidate }
+
+    // Read the number after it.
+    let digits = std.text.trim_bytes(text[span.stage..span.end].clone(), { byte => byte == '.' || byte == '-' })
+    let number: u64 = 0
+    if !digits.is_empty() {
+        let .Some(count) = parse_count(digits) else { fail bad.clone() }
+        number = count
+    }
+    ReleaseVersion { major: parts[0], minor: parts[1], patch: parts[2], stage, number }
+}

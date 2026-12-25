@@ -1,0 +1,87 @@
+namespace dolly_anim.face
+
+/// FaceSample is a captured frame.
+@derive(Eq)
+pub struct FaceSample {
+    /// time is the time in seconds of any clock.
+    pub time: f64,
+    /// patch is what the frame changes in a pose.
+    pub patch: FacePatch,
+}
+
+/// Thinning says how many of the captured frames become keys.
+@derive(Copy, Eq)
+pub struct Thinning {
+    /// tolerance is how far the face may be from the captured one between two keys, in percent or degrees, at least 0.1.
+    pub tolerance: f64 = 3.0,
+    /// gap is the smallest distance between two keys in seconds. The last key ignores it.
+    pub gap: f64 = 0.05,
+}
+
+/// thinned returns the samples in order of time without those that a straight line between their neighbors replaces.
+/// It keeps the first and the last, and the peaks of blinks and syllables. Two samples or fewer stay as they are.
+pub fn thinned(samples: [FaceSample], thinning: Thinning) -> Vec<FaceSample> {
+    // Sort the samples.
+    if samples.len() <= 2 { return samples.to_vec() }
+    let ordered = samples.to_vec()
+    ordered.sort_by_key { sample => sample.time }
+
+    // Drop samples too close to the one before, but never the last.
+    let last = ordered.len() - 1
+    let gap = std.num.max(thinning.gap, dolly_anim.timeline.SAME_TIME * 2.0)
+    let out: Vec<FaceSample> = []
+    for at in peaks(ordered, std.num.max(0.1f64, thinning.tolerance)) {
+        let since = if out.is_empty() { gap } else { ordered[at].time - out[out.len() - 1].time }
+        if at == last && since < dolly_anim.timeline.SAME_TIME {
+            out[out.len() - 1] = ordered[at].clone()
+        } else if at == last || since >= gap {
+            out.push(ordered[at].clone())
+        }
+    }
+    out
+}
+
+/// peaks returns the positions of the first and last sample and of all that the lines between them would miss by more than a tolerance.
+/// It splits each line at the sample that is furthest from it until every sample is near enough.
+priv fn peaks(samples: [FaceSample], tolerance: f64) -> Vec<u64> {
+    // Start with one line through all samples.
+    let last = samples.len() - 1
+    let points: Vec<[f64; 28]> = []
+    for sample in samples { points.push(numbers_of(sample.patch)) }
+    let kept: Vec<u64> = [0, last]
+    let lines: Vec<(u64, u64)> = [(0, last)]
+
+    // Split the lines.
+    let done: u64 = 0
+    while done < lines.len() {
+        let (from, to) = lines[done]
+        done += 1
+        let .Some(at) = furthest(samples, points, from, to, tolerance) else { continue }
+        kept.push(at)
+        lines.push((from, at))
+        lines.push((at, to))
+    }
+    kept.sort()
+    kept
+}
+
+/// furthest returns the sample between two others that is furthest from the line between them, or none when all are within the tolerance.
+priv fn furthest(samples: [FaceSample], points: [[f64; 28]], from: u64, to: u64, tolerance: f64) -> Option<u64> {
+    // Measure the line.
+    let start = samples[from].time
+    let span = std.num.max(1e-6f64, samples[to].time - start)
+
+    // Compare each sample with it in every number.
+    let (worst, found) = (tolerance, Option<u64>.None)
+    for at in from + 1..to {
+        let part = (samples[at].time - start) / span
+        for which in 0..28 {
+            let distance = (points[at][which] - mixed(points[from][which], points[to][which], part)).abs()
+            if distance > worst {
+                worst = distance
+                found = .Some(at)
+            }
+        }
+    }
+    found
+}

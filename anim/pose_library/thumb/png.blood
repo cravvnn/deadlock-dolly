@@ -1,0 +1,94 @@
+namespace dolly_anim.pose_library
+
+/// THUMB_SIZE is the usual width and height of a thumbnail in pixels.
+pub const THUMB_SIZE: u64 = 96
+/// MIN_THUMB_SIZE is the smallest size that a thumbnail may be asked for.
+pub const MIN_THUMB_SIZE: u64 = 16
+/// MAX_THUMB_SIZE is the largest size that a thumbnail may be asked for.
+pub const MAX_THUMB_SIZE: u64 = 512
+/// MAX_THUMB_BYTES is the size of the largest thumbnail file.
+pub const MAX_THUMB_BYTES: u64 = 2097152
+/// PNG_MARK starts every PNG file.
+priv const PNG_MARK: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+/// PNG_LEVEL is how hard to compress. It is the usual level of zlib.
+priv const PNG_LEVEL: u8 = 6
+
+/// encode_png returns the PNG file of a picture, given its rows from top to bottom.
+/// Each pixel is red, green and blue, or red, green, blue and alpha. The number of bytes tells which.
+pub fn encode_png(width: u32, height: u32, pixels: [u8]) -> Vec<u8> fails { LibraryError } {
+    // Find the bytes in a pixel. Dividing cannot overflow.
+    let count = width.to_u64() * height.to_u64()
+    if count == 0 { fail refused("PNG dimensions must be positive") }
+    let depth = pixels.len() / count
+    if pixels.len() % count != 0 || (depth != 3 && depth != 4) { fail refused("Raw thumbnail byte count does not match width * height * channels") }
+
+    // Start each row with its filter: none.
+    let stride = width.to_u64() * depth
+    let rows = std.bytes.Bytes.with_capacity(pixels.len() + height.to_u64())
+    for y in 0..height.to_u64() {
+        rows.push_byte(0)
+        rows.push_bytes(pixels[y * stride..(y + 1) * stride])
+    }
+
+    // Write the size, 8 bits for each color, and the kind of pixel.
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(width)
+    header.push_u32_be(height)
+    header.push_bytes([8, if depth == 3 { 2 } else { 6 }, 0, 0, 0])
+
+    // Put the file together.
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(PNG_MARK)
+    push_chunk(mut out, "IHDR", header)
+    push_chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib_level(rows, PNG_LEVEL))
+    push_chunk(mut out, "IEND", [])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// push_chunk adds a part of a PNG file. Its checksum covers the name and the content.
+priv fn push_chunk(mut out: std.bytes.Bytes, kind: str, content: [u8]) {
+    // The length does not count the name.
+    let name = std.bytes.of_str(kind)
+    out.push_u32_be(content.len().to_u32())
+    out.push_bytes(name)
+    out.push_bytes(content)
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(name), content))
+}
+
+/// png_size returns the width and height of a PNG file. It reads only the header.
+pub fn png_size(file: [u8]) -> (u32, u32) fails { LibraryError } {
+    // The header follows the mark and the length of the header.
+    if file.len() < 24 || !std.bytes.starts_with(file, PNG_MARK) || !std.bytes.eq(file[12..16], std.bytes.of_str("IHDR")) {
+        fail refused("Not a valid PNG image")
+    }
+    let width = std.bytes.load_u32_be(file, 16)
+    let height = std.bytes.load_u32_be(file, 20)
+    if width == 0 || height == 0 { fail refused("PNG has invalid dimensions") }
+    (width, height)
+}
+
+/// thumbnail_png returns the thumbnail file for a picture. The picture is either a PNG file, which stays as it is, or the raw pixels
+/// of a square picture of the given size. The library does not scale a PNG file, so its size may differ.
+pub fn thumbnail_png(data: [u8], size: u64) -> Vec<u8> fails { LibraryError } {
+    // Accept a PNG file.
+    check_thumb_size(size)?
+    if data.len() > MAX_THUMB_BYTES { fail refused("Thumbnail exceeds maximum allowed size") }
+    if std.bytes.starts_with(data, PNG_MARK) {
+        png_size(data)?
+        return data.to_vec()
+    }
+
+    // Accept raw pixels.
+    let count = size * size
+    if data.len() != count * 3 && data.len() != count * 4 {
+        fail refused("Thumbnail bytes must be a valid PNG or ${size}x${size} RGB/RGBA buffer")
+    }
+    encode_png(size.to_u32(), size.to_u32(), data)?
+}
+
+/// check_thumb_size fails unless a thumbnail may have this size.
+priv fn check_thumb_size(size: u64) fails { LibraryError } {
+    if size < MIN_THUMB_SIZE || size > MAX_THUMB_SIZE {
+        fail refused("Thumbnail size must be an integer between $MIN_THUMB_SIZE and $MAX_THUMB_SIZE")
+    }
+}

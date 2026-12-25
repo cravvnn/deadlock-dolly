@@ -1,0 +1,444 @@
+namespace dolly_bridge
+
+/// EditedPart is the part of a shot that an edit changed.
+@derive(Copy, Eq)
+pub enum EditedPart {
+    /// Scene is the placed objects, with their poses, timeline and camera targets.
+    Scene,
+    /// Weather is the sky and the fog.
+    Weather,
+    /// PickedObjects is what the Object Picker placed.
+    PickedObjects,
+    /// Cameras is the path of the active camera.
+    Cameras,
+    /// Picture is the look of the picture.
+    Picture,
+    /// EffectFilter says which effects the shot hides.
+    EffectFilter,
+    /// Particles is what falls around the camera.
+    Particles,
+    /// Depth is what the game shows sharply.
+    Depth,
+}
+
+/// SceneMode selects the panel of the Scene page.
+@derive(Copy, Eq)
+pub enum SceneMode {
+    /// Objects shows the placed objects.
+    Objects,
+    /// Weather shows the weather.
+    Weather,
+}
+
+/// EditorActivity is what Dolly and the game are doing.
+@derive(Copy, Eq)
+pub struct EditorActivity {
+    /// is_busy is true while Dolly runs a task.
+    pub is_busy: bool = false,
+    /// is_path_playing is true while Dolly plays the camera path.
+    pub is_path_playing: bool = false,
+    /// is_camera_attached is true while the camera rides on something.
+    pub is_camera_attached: bool = false,
+    /// is_following is true while the camera follows a player.
+    pub is_following: bool = false,
+    /// is_replay_playing is true while the replay runs.
+    pub is_replay_playing: bool = false,
+    /// is_recording is true while Dolly records a video.
+    pub is_recording: bool = false,
+    /// is_recording_layers is true while Dolly records the layers of a video one after another.
+    pub is_recording_layers: bool = false,
+    /// is_taking_still is true while Dolly saves a still picture.
+    pub is_taking_still: bool = false,
+    /// is_exporting_scene is true while Dolly writes a scene for Blender.
+    pub is_exporting_scene: bool = false,
+    /// is_exporting_steps is true while an export moves the game in fixed steps.
+    pub is_exporting_steps: bool = false,
+    /// is_snapping is true while the camera is on its way to a player.
+    pub is_snapping: bool = false,
+    /// is_picking_bone is true while the Bone Picker is open.
+    pub is_picking_bone: bool = false,
+    /// is_on_stage is true when the game shows a stage instead of a replay.
+    pub is_on_stage: bool = false,
+    /// is_game_ready is true when the game has loaded a replay or a stage completely.
+    pub is_game_ready: bool = false,
+    /// has_fast_replay is true when Dolly uses its fast replay engine.
+    pub has_fast_replay: bool = false,
+    /// is_fast_replay_active is true while that engine shows the replay.
+    pub is_fast_replay_active: bool = false,
+    /// is_watching_player is true while the replay shows what a player sees.
+    pub is_watching_player: bool = false,
+    /// has_camera_fault is true when the camera in the game has stopped after an error or was never started.
+    pub has_camera_fault: bool = false,
+}
+
+/// CameraView is where a camera is and where it looks.
+@derive(Copy, Eq)
+pub struct CameraView {
+    /// position holds x, y and z.
+    pub position: [f64; 3],
+    /// angles holds pitch, yaw and roll.
+    pub angles: [f64; 3],
+}
+
+/// CameraReport is what one source says about the live camera. A missing pose is empty.
+@derive(Eq)
+pub struct CameraReport {
+    /// applied is the pose that Dolly gave to the game.
+    pub applied: Vec<f64> = [],
+    /// original is the pose that the game had by itself.
+    pub original: Vec<f64> = [],
+    /// pose is the pose in the editor's report.
+    pub pose: Vec<f64> = [],
+}
+
+/// CatalogModel is a model from the game's files.
+@derive(Eq)
+pub struct CatalogModel {
+    /// model is the path of the model.
+    pub model: str,
+    /// name is what people call it.
+    pub name: str,
+    /// category is the group in the catalog.
+    pub category: str,
+}
+
+/// ReplayHero is a player's hero in the replay.
+@derive(Eq)
+pub struct ReplayHero {
+    /// entity is the number of the hero in the game.
+    pub entity: u32,
+    /// label is the text in Dolly's list, or empty.
+    pub label: str = "",
+    /// hero is the name of the hero, or empty.
+    pub hero: str = "",
+    /// name is the name of the player, or empty.
+    pub name: str = "",
+    /// model_path is the path of the hero's model, or empty.
+    pub model_path: str = "",
+}
+
+/// EditorHost owns the shot and everything around it. The routes check what the person asked for and then call it.
+/// An edit that fails leaves the shot as it was, and the reason is a message for the person.
+/// The host only gets indexes of objects that are in the scene.
+pub trait EditorHost {
+    /// editor_activity returns what is going on.
+    fn editor_activity(host: Self) -> EditorActivity
+    /// show_message shows a message in the status line.
+    fn show_message(mut host: Self, message: str)
+    /// publish_editor sends the state of the editor to the game.
+    fn publish_editor(mut host: Self)
+    /// record_edit brings the lists up to date after an edit, drops what refers to missing objects and makes an undo step.
+    /// Edits in a row with the same key become one step.
+    fn record_edit(mut host: Self, part: EditedPart, merge_key: Option<str>)
+    /// start_task starts a task, or returns false when Dolly cannot start it now.
+    fn start_task(mut host: Self, task: EditorTask) -> bool
+
+    /// stage_items lists the placed objects as the shot stores them.
+    fn stage_items(host: Self) -> Vec<StageItem>
+    /// shown_item returns an object as the timeline shows it at the playhead.
+    fn shown_item(host: Self, index: u64) -> StageItem
+    /// move_key_count returns how many keys on the timeline move an object.
+    fn move_key_count(host: Self, uid: u32) -> u64
+    /// edit_scene changes the placed objects.
+    fn edit_scene(mut host: Self, edit: SceneEdit) fails { BridgeError }
+    /// select_item selects a placed object or nothing.
+    fn select_item(mut host: Self, index: Option<u64>)
+    /// set_scene_mode opens a panel of the Scene page.
+    fn set_scene_mode(mut host: Self, mode: SceneMode)
+    /// set_picker_open opens or closes the Object Picker with nothing selected and sends its objects to the game again.
+    fn set_picker_open(mut host: Self, is_open: bool)
+    /// select_picked selects an object in the Object Picker or nothing and sends its objects to the game again.
+    fn select_picked(mut host: Self, index: Option<u64>)
+    /// resend_picked sends the Object Picker's objects to the game again.
+    fn resend_picked(mut host: Self)
+
+    /// last_camera returns the shot's last camera key.
+    fn last_camera(host: Self) -> Option<CameraView>
+    /// camera_reports returns what is known about the live camera, with the best source first.
+    fn camera_reports(mut host: Self) -> Vec<CameraReport>
+
+    /// catalog_model returns a model by its number in the catalog.
+    fn catalog_model(mut host: Self, id: i64) -> CatalogModel fails { BridgeError }
+    /// request_thumbnail asks for a picture of a model.
+    fn request_thumbnail(mut host: Self, model: CatalogModel) fails { BridgeError }
+    /// warm_thumbnails asks for pictures of every favorite and every type of light.
+    fn warm_thumbnails(mut host: Self) fails { BridgeError }
+    /// toggle_favorite makes a model a favorite or an ordinary model again, and returns whether it is one now.
+    /// It also sends the catalog to the game again.
+    fn toggle_favorite(mut host: Self, model: CatalogModel) -> bool fails { BridgeError }
+
+    /// rig_look returns what the character's pose at the playhead looks like.
+    fn rig_look(host: Self, index: u64) -> RigLook
+    /// preview_rig returns what an edit would do to a pose, without a change to the shot.
+    fn preview_rig(host: Self, index: u64, edit: RigEdit) -> RigPreview fails { BridgeError }
+    /// edit_rig changes the pose of a character. It fails for other objects.
+    fn edit_rig(mut host: Self, index: u64, edit: RigEdit) fails { BridgeError }
+    /// clip_path returns the path of a clip in the game's files, or nothing when it is not there.
+    fn clip_path(mut host: Self, clip_id: u32) -> Option<str>
+    /// library_pose returns the name of a pose in the Pose Library.
+    fn library_pose(mut host: Self, id: u32) -> str fails { BridgeError }
+    /// save_library_pose adds a character's pose to the Pose Library and returns its final name, or nothing for an empty pose.
+    /// If the name is taken, the host changes it.
+    fn save_library_pose(mut host: Self, index: u64, name: str) -> Option<str> fails { BridgeError }
+    /// remove_library_pose removes a pose from the Pose Library and returns its name.
+    fn remove_library_pose(mut host: Self, id: u32) -> str fails { BridgeError }
+
+    /// sky_and_fog returns the shot's sky and fog.
+    fn sky_and_fog(host: Self) -> SkyAndFog
+    /// set_sky_and_fog changes them in the shot.
+    fn set_sky_and_fog(mut host: Self, look: SkyAndFog)
+    /// load_stock_sky prepares a sky from the game's files in the background.
+    fn load_stock_sky(mut host: Self, sky: str)
+    /// send_weather sends the shot's weather to the game.
+    fn send_weather(mut host: Self)
+    /// can_choose_sky_image says whether the host can open a window to choose an image.
+    fn can_choose_sky_image(host: Self) -> bool
+    /// choose_sky_image opens that window, unless it is open or about to open.
+    fn choose_sky_image(mut host: Self)
+
+    /// cinema_look returns the shot's camera targets and shake.
+    fn cinema_look(host: Self) -> CinemaLook
+    /// set_cinema_look changes them in the shot.
+    fn set_cinema_look(mut host: Self, look: CinemaLook)
+    /// replay_heroes lists the heroes in the replay.
+    fn replay_heroes(host: Self) -> Vec<ReplayHero>
+    /// has_framing_guide says whether the settings show a framing guide.
+    fn has_framing_guide(host: Self) -> bool
+    /// set_framing_guide shows a framing guide, or none when it has no lines and no matte.
+    fn set_framing_guide(mut host: Self, guide: FramingGuide)
+
+    /// selected_item returns the selected object, or nothing.
+    fn selected_item(host: Self) -> Option<u64>
+    /// stage_timeline returns what is on the shot's timeline.
+    fn stage_timeline(host: Self) -> StageTimeline
+    /// edit_timeline changes the timeline and returns whether it is another one now.
+    fn edit_timeline(mut host: Self, edit: TimelineEdit) -> bool fails { BridgeError }
+    /// set_playhead shows another moment of the timeline. The game must jump there even if the number stays the same.
+    fn set_playhead(mut host: Self, time: f64)
+    /// set_auto_key chooses whether every edit of an object sets a key.
+    fn set_auto_key(mut host: Self, is_on: bool)
+    /// bake_strip_motion turns the way that the clip of a strip walks into move keys. The strip then plays in place.
+    fn bake_strip_motion(mut host: Self, at: u64) -> MotionBake fails { BridgeError }
+    /// game_effect returns an effect by its number in the list.
+    fn game_effect(mut host: Self, id: u32) -> GameEffect fails { BridgeError }
+    /// toggle_effect makes an effect a favorite or an ordinary effect again, and returns whether it is a favorite now.
+    fn toggle_effect(mut host: Self, effect: GameEffect) -> bool fails { BridgeError }
+    /// copy_item returns a copy of something on the timeline, or nothing when the list has no such item.
+    fn copy_item(host: Self, list: ItemList, at: u64) -> Option<CopiedItem>
+    /// can_stack_effects says whether there are enough free rows for copies of effects below their originals.
+    fn can_stack_effects(host: Self, effects: [CopiedItem]) -> bool fails { BridgeError }
+    /// paste_items adds copies to the timeline and to the cut strips, all or none. It returns whether something has changed.
+    fn paste_items(mut host: Self, paste: ItemPaste) -> bool fails { BridgeError }
+
+    /// bake_constraints writes the way of an object as move keys and returns how many.
+    fn bake_constraints(mut host: Self, bake: ConstraintBake) -> u64 fails { BridgeError }
+    /// start_take starts to record how the person plays, 30 times in a second.
+    fn start_take(mut host: Self, take: HeroTakeStart) fails { BridgeError }
+    /// cancel_take ends the take and forgets it.
+    fn cancel_take(mut host: Self)
+    /// bake_take ends the take and puts it on the timeline. It returns nothing when the take is empty.
+    fn bake_take(mut host: Self) -> Option<HeroTakeBake> fails { BridgeError }
+    /// settle_ragdoll lets a character fall, and changes the character and the timeline to where it comes to rest.
+    fn settle_ragdoll(mut host: Self, drop: RagdollDrop) -> RagdollRest fails { BridgeError }
+
+    /// stage_cameras returns the cameras of the shot and their cut strips.
+    fn stage_cameras(host: Self) -> StageCameras
+    /// edit_cameras changes them and returns whether something is different now.
+    fn edit_cameras(mut host: Self, edit: CameraEdit) -> bool fails { BridgeError }
+    /// edit_speed_keys changes the speed of the shot.
+    fn edit_speed_keys(mut host: Self, edit: SpeedEdit) -> SpeedChange fails { BridgeError }
+    /// capture_key_label returns the name of the key that captures a camera, or empty text when there is none.
+    fn capture_key_label(host: Self) -> str
+    /// is_shot_editable says whether the keys of the cameras can change now. If not, it shows why.
+    fn is_shot_editable(mut host: Self) -> bool
+    /// camera_keys lists the keys of a camera in the shot, in the order of their times.
+    fn camera_keys(host: Self, camera: u32) -> Vec<CameraKey>
+    /// camera_aim_at returns where the path of a camera looks at a moment.
+    fn camera_aim_at(host: Self, camera: u32, time: f64) -> KeyAim
+    /// replay_tick_rate returns the number of ticks in a second of the replay, or nothing on a stage.
+    fn replay_tick_rate(host: Self) -> Option<f64>
+    /// show_camera_key selects the key at a moment in the list of the active camera.
+    fn show_camera_key(mut host: Self, time: f64)
+
+    /// stage_audio returns the sound of the shot, or nothing when it has no sound and no markers.
+    fn stage_audio(host: Self) -> Option<StageAudio>
+    /// edit_stage_audio changes the sound of the shot and returns whether it is different now.
+    fn edit_stage_audio(mut host: Self, edit: AudioEdit) -> bool fails { BridgeError }
+    /// choose_audio_file opens a window to choose a file, unless it is open already. It returns false if the host has no window.
+    fn choose_audio_file(mut host: Self) -> bool
+    /// open_face_capture opens Face Capture. It returns false if the host has no window.
+    fn open_face_capture(mut host: Self) -> bool
+    /// editor_clock returns the time of a clock that never goes back.
+    fn editor_clock(host: Self) -> f64
+    /// start_sound_job starts work in the background.
+    fn start_sound_job(mut host: Self, job: SoundJob)
+    /// loaded_sound returns the path or the key of the sound in the player, or empty text.
+    fn loaded_sound(host: Self) -> str
+    /// use_loaded_sound gives the player what the job with a ticket has made.
+    fn use_loaded_sound(mut host: Self, ticket: u64)
+    /// play_sound starts the player.
+    fn play_sound(mut host: Self, play: SoundPlay)
+    /// stop_sound stops the player, if there is one.
+    fn stop_sound(mut host: Self)
+    /// sound_position returns the moment of the timeline that the player plays, or nothing while it is silent.
+    fn sound_position(host: Self) -> Option<f64>
+    /// set_sound_gain changes how loud the player is, if there is one.
+    fn set_sound_gain(mut host: Self, gain_db: f64)
+    /// set_sound_muted makes the player silent or not, if there is one.
+    fn set_sound_muted(mut host: Self, is_muted: bool)
+    /// stop_audition stops the second player.
+    fn stop_audition(mut host: Self)
+    /// set_audition stores what the sound browser shows about the second player.
+    fn set_audition(mut host: Self, audition: Audition)
+
+    /// shot_path returns the path of the active camera.
+    fn shot_path(host: Self) -> ShotPath
+    /// edit_shot changes the path and returns whether it is another one now. For a roll it changes the number that the curve shows.
+    fn edit_shot(mut host: Self, edit: ShotEdit) -> bool fails { BridgeError }
+    /// select_camera selects a key of the path and shows its settings. The camera of the game stays where it is.
+    fn select_camera(mut host: Self, at: u64)
+    /// set_camera_page chooses the first key of the list in the game.
+    fn set_camera_page(mut host: Self, first: u64)
+    /// set_shot_time shows another moment of the shot in Dolly. The replay stays where it is.
+    fn set_shot_time(mut host: Self, time: f64)
+    /// capture_view turns the view of the game into a key and shows what became of it.
+    fn capture_view(mut host: Self, capture: ViewCapture)
+    /// run_command does something with the whole shot and shows what became of it.
+    fn run_command(mut host: Self, command: ShotCommand)
+    /// shown_tick returns the tick that the game shows, or nothing when Dolly cannot read it.
+    fn shown_tick(host: Self) -> Option<f64>
+    /// panel_state returns who uses the keyboard and the mouse in the game.
+    fn panel_state(host: Self) -> PanelState
+    /// preview_curve draws a curve that a person drags. The host drops one that is older than the last one,
+    /// and one that it cannot show because a video, the Bone Picker or an attached camera uses the view.
+    fn preview_curve(mut host: Self, preview: CurvePreview)
+    /// stop_curve_preview ends a drag, unless a newer one is there.
+    fn stop_curve_preview(mut host: Self, token: u32)
+    /// end_curve_preview ends every drag because an edit follows.
+    fn end_curve_preview(mut host: Self)
+
+    /// attach_players lists the players that the game offers for an attached camera.
+    fn attach_players(host: Self) -> Vec<RosterPlayer>
+    /// attach_bones returns the list of bones that the game shows, or nothing without one.
+    fn attach_bones(host: Self) -> Option<BoneList>
+    /// attached_player returns the handle of the player that carries the camera, or zero.
+    fn attached_player(host: Self) -> u32
+    /// set_camera_attached stores whether the camera of the game rides on its player.
+    fn set_camera_attached(mut host: Self, is_attached: bool)
+    /// forget_attach_target makes the host look for the player again instead of using the last answer.
+    fn forget_attach_target(mut host: Self)
+    /// start_snap selects a key and asks the game to put its camera on the player of that key. The answer comes later.
+    fn start_snap(mut host: Self, at: u64)
+    /// cancel_snap ignores the answer to the last request.
+    fn cancel_snap(mut host: Self)
+    /// start_attached_view starts a shot whose first key rides on a player.
+    fn start_attached_view(mut host: Self, attach: CameraAttach) fails { BridgeError }
+    /// open_bone_picker opens the Bone Picker for the selected key.
+    fn open_bone_picker(mut host: Self) fails { BridgeError }
+    /// close_bone_picker closes it without a choice, if it is open. With `resumes`, a replay that ran before runs again.
+    fn close_bone_picker(mut host: Self, resumes: bool)
+    /// finish_bone_picker uses the chosen bone. It returns false while the game has not finished its answer.
+    fn finish_bone_picker(mut host: Self, choice: BoneChoice) -> bool fails { BridgeError }
+
+    /// picture_look returns the look of the shot's picture.
+    fn picture_look(host: Self) -> PictureLook
+    /// set_picture_look changes it in the shot and in the game.
+    fn set_picture_look(mut host: Self, look: PictureLook)
+    /// choose_lut_file opens a window to choose a color table. The choice goes to `finish_lut_choice`.
+    fn choose_lut_file(mut host: Self) -> WindowRequest
+    /// import_lut checks a color table, copies it into Dolly's folder and returns the name of the copy.
+    fn import_lut(mut host: Self, path: str) -> str fails { BridgeError }
+    /// effect_filter returns which effects are hidden.
+    fn effect_filter(host: Self) -> EffectFilter
+    /// set_effect_filter changes it in the shot, except for the solo, and in the game.
+    fn set_effect_filter(mut host: Self, filter: EffectFilter)
+    /// listed_effects lists the effects that the game shows near this moment.
+    fn listed_effects(host: Self) -> Vec<ListedEffect>
+    /// edit_depth changes what the shot shows sharply.
+    fn edit_depth(mut host: Self, edit: DepthEdit) fails { BridgeError }
+    /// falling_particles returns what falls around the camera.
+    fn falling_particles(host: Self) -> Particles
+    /// set_falling_particles changes it in the shot.
+    fn set_falling_particles(mut host: Self, particles: Particles)
+    /// send_particles sends the shot's particles to the game.
+    fn send_particles(mut host: Self)
+    /// weather_look returns the shot's weather.
+    fn weather_look(host: Self) -> WeatherLook
+    /// set_weather_look changes it in the shot.
+    fn set_weather_look(mut host: Self, look: WeatherLook)
+    /// clip_effects returns the effects of a clip strip, or nothing when Dolly cannot read the files of the game.
+    fn clip_effects(mut host: Self, at: u64) -> Option<ClipEffects> fails { BridgeError }
+    /// muzzle_flash returns the flash of a character's gun.
+    fn muzzle_flash(mut host: Self, index: u64) -> GameEffect
+
+    /// send_view_aids shows the light shafts and the marks in the game.
+    fn send_view_aids(mut host: Self, aids: PostFx)
+    /// send_camera_guard gives the game the limits and the modifiers of the camera.
+    fn send_camera_guard(mut host: Self, guard: CameraExt)
+    /// send_shader_curves gives the game the ReShade settings that change over time.
+    fn send_shader_curves(mut host: Self, curves: [ShaderCurve])
+    /// set_cut_attach stores in the shot which cameras a player carries and sends them to the game.
+    fn set_cut_attach(mut host: Self, cameras: [CutAttach])
+    /// save_masked_pose adds a part of a character's pose with a picture to the Pose Library. The part is a name from `POSE_MASKS`.
+    fn save_masked_pose(mut host: Self, index: u64, name: str, mask: str) fails { BridgeError }
+    /// apply_masked_pose gives a part of a stored pose to a character. It returns false when the library has no such pose.
+    fn apply_masked_pose(mut host: Self, index: u64, id: u32, mask: str) -> bool fails { BridgeError }
+
+    /// replay_marks returns what Dolly remembers about the replay.
+    fn replay_marks(host: Self) -> ReplayMarks
+    /// edit_marks changes the loop or the bookmarks and saves them.
+    fn edit_marks(mut host: Self, edit: MarkEdit) fails { BridgeError }
+    /// publish_marks sends the loop and the bookmarks to the game.
+    fn publish_marks(mut host: Self)
+    /// scrub_replay moves the fast replay engine to a tick at once.
+    fn scrub_replay(mut host: Self, tick: u32)
+    /// replay_players lists the numbers of the players in the replay, or nobody while Dolly still reads it.
+    fn replay_players(host: Self) -> Vec<u32>
+    /// follow_look returns how the camera has followed a player the last time, or nothing.
+    fn follow_look(host: Self) -> Option<FollowLook>
+    /// report_cinematic answers a request of the game to prepare the shot.
+    fn report_cinematic(mut host: Self, request: CinematicRequest, answer: CinematicState)
+    /// framing_guide returns the framing guide, even while it is off.
+    fn framing_guide(host: Self) -> FramingGuide
+    /// set_debug_view shows in Dolly which debug view the game uses.
+    fn set_debug_view(mut host: Self, view: u32)
+    /// set_play_speed stores how fast the shot plays.
+    fn set_play_speed(mut host: Self, speed: f64)
+    /// set_play_rate stores how often the camera moves in a second.
+    fn set_play_rate(mut host: Self, rate: u32)
+    /// video_source returns whose view a video shows.
+    fn video_source(host: Self) -> VideoSource
+    /// set_video_source changes it.
+    fn set_video_source(mut host: Self, source: VideoSource)
+    /// export_settings returns the settings of a video. The host fills in the length of a player's view by itself.
+    fn export_settings(host: Self) -> ExportConfig
+    /// set_export_settings changes them.
+    fn set_export_settings(mut host: Self, export: ExportConfig)
+    /// has_lifted_shot says whether a shot from the replay waits to be opened.
+    fn has_lifted_shot(host: Self) -> bool
+    /// open_lifted_shot makes that shot the open one.
+    fn open_lifted_shot(mut host: Self)
+    /// drop_lifted_shot forgets it. Its file stays.
+    fn drop_lifted_shot(mut host: Self)
+
+    /// has_collab says whether this build can open a room.
+    fn has_collab(host: Self) -> bool
+    /// collab_room returns the room in which this person is, or nothing.
+    fn collab_room(host: Self) -> Option<CollabRoom>
+    /// ask_room asks the room for something.
+    fn ask_room(mut host: Self, request: RoomRequest) fails { BridgeError }
+    /// room_share_text returns what others need to join the room, or empty text without a room.
+    fn room_share_text(host: Self) -> str
+    /// copy_text puts text into the clipboard of the computer.
+    fn copy_text(mut host: Self, text: str)
+    /// open_room_window opens the window of the room. It returns false if the host has no window.
+    fn open_room_window(mut host: Self) -> bool
+    /// steam_name returns the name of the person on Steam, or another name that fits.
+    fn steam_name(host: Self) -> str
+    /// set_room_name chooses the name that the others see and returns what remains of it after the room has cleaned it.
+    fn set_room_name(mut host: Self, name: str) -> str fails { BridgeError }
+    /// note_in_room tells the others what this person does. An error of the room only goes to the log.
+    fn note_in_room(mut host: Self, note: RoomNote)
+    /// sync_room sends the changes of the stage to the others. An error of the room only goes to the log.
+    fn sync_room(mut host: Self)
+}

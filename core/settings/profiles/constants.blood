@@ -1,0 +1,78 @@
+namespace dolly_core.settings.profiles
+
+/// MAX_BYTES caps graphics profile JSON and video.txt sizes (128 KiB).
+pub const MAX_BYTES: u64 = 128 * 1024
+
+/// MAX_PROFILES caps saved graphics profiles in the library.
+pub const MAX_PROFILES: u64 = 32
+
+/// VIDEO_VERSION is the supported video.cfg format version string.
+pub const VIDEO_VERSION: str = "20"
+
+/// JOURNAL names the graphics recovery journal file.
+pub const JOURNAL: str = "graphics-session.json"
+
+/// ORIGINAL names the saved pre-session video.txt backup.
+pub const ORIGINAL: str = "original.video.txt"
+
+/// APPLIED names the applied video.txt snapshot.
+pub const APPLIED: str = "applied.video.txt"
+
+/// CURRENT names the built-in default profile option.
+pub const CURRENT: str = "Clean Dolly settings (default)"
+
+/// FieldSpec describes a supported video.cfg key and optional display integer bounds.
+pub struct FieldSpec {
+    /// key is the lowercased video.cfg setting name.
+    pub key: str,
+    /// label is the human-readable field label.
+    pub label: str,
+    /// is_display is true for integer display bounds in DISPLAY_FIELDS.
+    pub is_display: bool = false,
+    /// min_val is the lowest allowed integer for display fields.
+    pub min_val: i64 = 0,
+    /// max_val is the highest allowed integer for display fields.
+    pub max_val: i64 = 0,
+}
+
+/// PROFILE_FIELDS lists all 30 supported quality, upscaler, and display fields from graphics_profiles.py.
+pub const PROFILE_FIELDS: [FieldSpec; 30] = [
+    FieldSpec { key: "setting.r_citadel_ssao_quality", label: "Ambient occlusion" },
+    FieldSpec { key: "setting.r_citadel_distancefield_ao_quality", label: "Distance-field occlusion" },
+    FieldSpec { key: "setting.r_effects_bloom", label: "Effects bloom" },
+    FieldSpec { key: "setting.r_post_bloom", label: "Post-process bloom" },
+    FieldSpec { key: "setting.r_citadel_antialiasing", label: "Anti-aliasing" },
+    FieldSpec { key: "setting.r_depth_of_field", label: "Depth of field" },
+    FieldSpec { key: "setting.r_arealights", label: "Area lights" },
+    FieldSpec { key: "setting.r_texture_stream_mip_bias", label: "Texture detail bias" },
+    FieldSpec { key: "setting.r_dashboard_render_quality", label: "Dashboard quality" },
+    FieldSpec { key: "setting.r_particle_depth_feathering", label: "Soft particles" },
+    FieldSpec { key: "setting.shaderquality", label: "Shader quality" },
+    FieldSpec { key: "setting.r_citadel_fog_quality", label: "Fog quality" },
+    FieldSpec { key: "setting.r_citadel_motion_blur", label: "Motion blur" },
+    FieldSpec { key: "setting.r_citadel_shadow_quality", label: "Shadow quality" },
+    FieldSpec { key: "setting.useadvanced", label: "Advanced graphics controls" },
+    FieldSpec { key: "setting.r_citadel_upscaling", label: "Upscaler" },
+    FieldSpec { key: "setting.r_citadel_dlss_settings_mode", label: "DLSS mode" },
+    FieldSpec { key: "setting.r_dlss_preset", label: "DLSS preset" },
+    FieldSpec { key: "setting.mat_viewportscale", label: "Render scale" },
+    FieldSpec { key: "setting.r_citadel_fsr_rcas_sharpness", label: "FSR sharpness" },
+    FieldSpec { key: "setting.r_citadel_fsr2_sharpness", label: "FSR 2 sharpness" },
+    FieldSpec { key: "setting.defaultres", label: "Width", is_display: true, min_val: 320, max_val: 16384 },
+    FieldSpec { key: "setting.defaultresheight", label: "Height", is_display: true, min_val: 200, max_val: 16384 },
+    FieldSpec { key: "setting.refreshrate_numerator", label: "Refresh rate", is_display: true, min_val: 0, max_val: 1000000 },
+    FieldSpec { key: "setting.refreshrate_denominator", label: "Refresh rate divisor", is_display: true, min_val: 0, max_val: 1000000 },
+    FieldSpec { key: "setting.fullscreen", label: "Fullscreen", is_display: true, min_val: 0, max_val: 1 },
+    FieldSpec { key: "setting.coop_fullscreen", label: "Borderless fullscreen", is_display: true, min_val: 0, max_val: 1 },
+    FieldSpec { key: "setting.nowindowborder", label: "No window border", is_display: true, min_val: 0, max_val: 1 },
+    FieldSpec { key: "setting.mat_vsync", label: "Vertical sync", is_display: true, min_val: 0, max_val: 1 },
+    FieldSpec { key: "setting.aspectratiomode", label: "Aspect ratio", is_display: true, min_val: 0, max_val: 4 },
+]
+
+/// GAME_DEFAULT_PAIRS holds fallback upscaler defaults matching graphics_profiles.GAME_DEFAULTS.
+pub const GAME_DEFAULT_PAIRS: [(str, str); 4] = [
+    ("setting.r_citadel_dlss_settings_mode", "0"),
+    ("setting.r_dlss_preset", "5"),
+    ("setting.r_citadel_fsr_rcas_sharpness", "0.25"),
+    ("setting.r_citadel_fsr2_sharpness", "0.5"),
+]

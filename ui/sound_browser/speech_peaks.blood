@@ -1,0 +1,45 @@
+namespace dolly_ui.sound_browser
+
+/// SEED_BASIS is the number that a seed starts from.
+priv const SEED_BASIS: u64 = 2166136261
+
+/// SEED_PRIME is the factor for each letter of a seed.
+priv const SEED_PRIME: u64 = 16777619
+
+/// SEED_MASK keeps the low 32 bits of a seed.
+priv const SEED_MASK: u64 = 0xFFFFFFFF
+
+/// seed_of returns a number that is always the same for a text. It is the 32 bit FNV-1a hash of the code points.
+priv fn seed_of(text: str) -> u64 {
+    let seed = SEED_BASIS
+    for letter in text.chars() { seed = ((seed ^ letter.to_u64()) * SEED_PRIME) & SEED_MASK }
+    seed
+}
+
+/// speech_peaks returns bars from 0.1 to 0.95 that look like speech, for a sound that is not decoded yet. The same text always gives the same bars.
+pub fn speech_peaks(text: str, count: u64) -> Vec<f64> {
+    // Shift the two waves by the text.
+    let seed = seed_of(text)
+    let fast = (seed % 17).to_f64()
+    let slow = (seed % 11).to_f64()
+
+    // Shape the syllables so that the line rises and falls.
+    let out: Vec<f64> = []
+    for at in 0..count {
+        let place = at.to_f64()
+        let line = (std.f64.PI * place / std.num.max(1, count.to_i64() - 1).to_f64()).sin().pow(0.75)
+        let syllable = 0.45 + 0.55 * (((place + fast) * 0.62).sin() * ((place + slow) * 0.29).cos()).abs()
+        out.push(rounded(std.num.clamp(line * syllable, 0.10, 0.95), 3))
+    }
+    out
+}
+
+/// guessed_seconds returns a length from 1.6 to about 4 seconds for a line that is not decoded yet. The same text always gives the same length.
+priv fn guessed_seconds(text: str) -> f64 { 1.6 + (seed_of(text) % 18).to_f64() * 0.14 }
+
+/// peak_at returns the bar at a part of a waveform, from 0 at its start to 1 at its end. A part outside gives the bar at that end.
+/// A waveform without bars is flat.
+priv fn peak_at(peaks: [f64], part: f64) -> f64 {
+    if peaks.len() == 0 { return 0.0 }
+    peaks[std.num.min(peaks.len() - 1, (part * peaks.len().to_f64()).to_u64())]
+}

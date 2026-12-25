@@ -1,0 +1,110 @@
+namespace dolly_replay.to_stage
+
+/// HERO_IDS maps the numbers that the game gives its heroes to their names in the game's files.
+priv const HERO_IDS: [(i64, str); 38] = [
+    (1, "inferno"), (2, "gigawatt"), (3, "hornet"), (4, "geist"), (6, "abrams"), (7, "wraith"), (8, "mcginnis"), (10, "chrono"), (11, "dynamo"),
+    (12, "kelvin"), (13, "haze"), (14, "astro"), (15, "bebop"), (16, "nano"), (17, "archer"), (18, "digger"), (19, "shiv"), (20, "ivy"),
+    (25, "warden"), (27, "yamato"), (31, "lash"), (35, "viscous"), (50, "pocket"), (52, "mirage"), (58, "viper"), (60, "magician"),
+    (63, "vampirebat"), (64, "doorman"), (66, "punkgoat"), (67, "bookworm"), (68, "drifter"), (69, "frank"), (72, "familiar"), (73, "fencer"),
+    (74, "werewolf"), (75, "necro"), (76, "priest"), (77, "unicorn"),
+]
+
+/// HERO_MODELS maps the model of each hero, without "models/" and the ending, to the normalized names that find it.
+priv const HERO_MODELS: [(str, str); 61] = [
+    ("heroes_staging/archer/archer", "archer grey_talon greytalon orion"), ("heroes_staging/archer_v2/archer_v2", "archer_v2"),
+    ("heroes_staging/astro/astro", "astro holliday"),
+    ("heroes_staging/atlas_detective_v2/atlas_detective", "abrams_detective abramsdetective atlas_detective"),
+    ("heroes_staging/bebop/bebop", "bebop"), ("heroes_staging/chrono/chrono", "chrono paradox"),
+    ("heroes_staging/digger/digger", "digger krill mo_and_krill mo_krill mokrill"), ("heroes_staging/engineer/engineer", "engineer forge"),
+    ("heroes_staging/gen_man/gen_man", "gen_man"), ("heroes_staging/ghost/ghost", "ghost"),
+    ("heroes_staging/gigawatt_prisoner/gigawatt_prisoner", "gigawatt gigawatt_prisoner seven"), ("heroes_staging/haze/haze", "haze"),
+    ("heroes_staging/hornet_v3/hornet", "hornet vindicta"), ("heroes_staging/kelvin_v2/kelvin", "kelvin"),
+    ("heroes_staging/magician_v2/magician", "magician sinclair"), ("heroes_staging/mirage_v2/mirage", "mirage"),
+    ("heroes_staging/nano/nano_v2/nano", "calico kali nano"), ("heroes_staging/operative/operative", "operative raven"),
+    ("heroes_staging/prof_dynamo/prof_dynamo", "prof_dynamo profdynamo"), ("heroes_staging/shiv/shiv", "shiv"),
+    ("heroes_staging/shiv_ult/shiv_ult", "shiv_ult"), ("heroes_staging/synth/synth", "synth"), ("heroes_staging/tengu/tengu_v2/tengu", "tengu"),
+    ("heroes_staging/viper/viper", "viper vyper"), ("heroes_staging/viscous/viscous", "viscous"),
+    ("heroes_staging/viscous/viscous_inflated", "viscous_inflated"), ("heroes_staging/warden/warden", "warden"),
+    ("heroes_staging/wraith_gen_man/wraith_gen_man", "wraith_gen_man"), ("heroes_staging/wraith_magician/wraith_magician", "wraith_magician"),
+    ("heroes_staging/wrecker/wrecker", "wrecker"), ("heroes_staging/yamato_v2/yamato", "yamato"), ("heroes_wip/abrams/abrams", "abrams atlas"),
+    ("heroes_wip/artist/artist", "artist violet"), ("heroes_wip/baba/baba", "baba"), ("heroes_wip/bookworm/bookworm", "bookworm paige"),
+    ("heroes_wip/chessmaster/chessmaster", "chessmaster solomon"), ("heroes_wip/deadpack/deadpack", "deadman_danny deadmandanny deadpack"),
+    ("heroes_wip/doorman_v2/doorman", "doorman the_doorman thedoorman"), ("heroes_wip/drifter/drifter", "drifter"),
+    ("heroes_wip/dynamo/dynamo", "dynamo"), ("heroes_wip/familiar/familiar", "familiar rem"),
+    ("heroes_wip/familiar/familiar_wip", "familiar_wip rem_wip remwip"), ("heroes_wip/fencer/fencer", "apollo fencer"),
+    ("heroes_wip/frank/artsource/basebody/frank_basebody", "frank_basebody victor_basebody victorbasebody"),
+    ("heroes_wip/frank/frank", "frank victor"), ("heroes_wip/geist/geist", "geist lady_geist ladygeist"),
+    ("heroes_wip/inferno/inferno", "inferno infernus"), ("heroes_wip/ivy/ivy", "ivy"), ("heroes_wip/lash/lash", "lash"),
+    ("heroes_wip/mcginnis/mcginnis", "mcginnis"), ("heroes_wip/necro/necro", "graves necro"),
+    ("heroes_wip/nurse/nurse", "nurse nurse_harrow nurseharrow"), ("heroes_wip/pocket/pocket", "pocket"),
+    ("heroes_wip/priest/priest", "priest venator"), ("heroes_wip/punkgoat/punkgoat", "billy punkgoat"),
+    ("heroes_wip/ratking/ratking", "rat_king ratking"), ("heroes_wip/unicorn/unicorn", "celeste unicorn"),
+    ("heroes_wip/vampirebat/vampirebat", "mina vampirebat"),
+    ("heroes_wip/werewolf/transform/werewolf_transform", "silver_transformed silvertransformed werewolf_transform"),
+    ("heroes_wip/werewolf/werewolf", "silver werewolf"), ("heroes_wip/wraith/wraith", "wraith"),
+]
+
+/// HERO_NAMES maps the names of heroes in the game's files to the names that players see.
+priv const HERO_NAMES: [(str, str); 63] = [
+    ("abrams", "Abrams"), ("archer", "Grey Talon"), ("astro", "Holliday"), ("bebop", "Bebop"), ("bookworm", "Paige"), ("chrono", "Paradox"),
+    ("digger", "Mo & Krill"), ("doorman", "The Doorman"), ("drifter", "Drifter"), ("dynamo", "Dynamo"), ("familiar", "Rem"),
+    ("familiar_wip", "Rem (WIP)"), ("fencer", "Apollo"), ("frank", "Victor"), ("geist", "Lady Geist"), ("gigawatt", "Seven"),
+    ("gigawatt_prisoner", "Seven"), ("haze", "Haze"), ("hornet", "Vindicta"), ("inferno", "Infernus"), ("ivy", "Ivy"), ("kelvin", "Kelvin"),
+    ("lash", "Lash"), ("magician", "Sinclair"), ("mcginnis", "McGinnis"), ("mirage", "Mirage"), ("nano", "Calico"), ("necro", "Graves"),
+    ("pocket", "Pocket"), ("priest", "Venator"), ("punkgoat", "Billy"), ("shiv", "Shiv"), ("unicorn", "Celeste"), ("vampirebat", "Mina"),
+    ("viper", "Vyper"), ("viscous", "Viscous"), ("warden", "Warden"), ("werewolf", "Silver"), ("werewolf_transform", "Silver (Transformed)"),
+    ("wraith", "Wraith"), ("yamato", "Yamato"), ("archer_v2", "Grey Talon"), ("artist", "Violet"), ("atlas", "Abrams"),
+    ("atlas_detective", "Abrams Detective"), ("baba", "Baba"), ("chessmaster", "Solomon"), ("deadpack", "Deadman Danny"), ("engineer", "McGinnis"),
+    ("forge", "McGinnis"), ("frank_basebody", "Victor Basebody"), ("ghost", "Lady Geist"), ("krill", "Mo & Krill"), ("nurse", "Nurse Harrow"),
+    ("operative", "Raven"), ("orion", "Grey Talon"), ("prof_dynamo", "Prof. Dynamo"), ("ratking", "Rat King"), ("slork", "Fathom"),
+    ("synth", "Pocket"), ("tengu", "Ivy"), ("wrecker", "Wrecker"), ("yakuza", "The Boss"),
+]
+
+/// CURRENT_HEROES lists the models of the heroes in the game, without "models/" and the ending.
+priv const CURRENT_HEROES: [str; 40] = [
+    "heroes_staging/archer/archer", "heroes_staging/astro/astro", "heroes_staging/bebop/bebop", "heroes_staging/chrono/chrono",
+    "heroes_staging/digger/digger", "heroes_staging/gigawatt_prisoner/gigawatt_prisoner", "heroes_staging/haze/haze",
+    "heroes_staging/hornet_v3/hornet", "heroes_staging/kelvin_v2/kelvin", "heroes_staging/magician_v2/magician", "heroes_staging/mirage_v2/mirage",
+    "heroes_staging/nano/nano_v2/nano", "heroes_staging/shiv/shiv", "heroes_staging/viper/viper", "heroes_staging/viscous/viscous",
+    "heroes_staging/warden/warden", "heroes_staging/yamato_v2/yamato", "heroes_wip/abrams/abrams", "heroes_wip/bookworm/bookworm",
+    "heroes_wip/doorman_v2/doorman", "heroes_wip/drifter/drifter", "heroes_wip/dynamo/dynamo", "heroes_wip/familiar/familiar",
+    "heroes_wip/familiar/familiar_wip", "heroes_wip/fencer/fencer", "heroes_wip/frank/frank", "heroes_wip/geist/geist", "heroes_wip/inferno/inferno",
+    "heroes_wip/ivy/ivy", "heroes_wip/lash/lash", "heroes_wip/mcginnis/mcginnis", "heroes_wip/necro/necro", "heroes_wip/pocket/pocket",
+    "heroes_wip/priest/priest", "heroes_wip/punkgoat/punkgoat", "heroes_wip/unicorn/unicorn", "heroes_wip/vampirebat/vampirebat",
+    "heroes_wip/werewolf/transform/werewolf_transform", "heroes_wip/werewolf/werewolf", "heroes_wip/wraith/wraith",
+]
+
+/// OLDER_HEROES lists the models of older and unfinished heroes, without "models/" and the ending.
+priv const OLDER_HEROES: [str; 25] = [
+    "heroes_staging/archer_v2/archer_v2", "heroes_staging/atlas_detective_v2/atlas_detective", "heroes_staging/engineer/engineer",
+    "heroes_staging/gen_man/gen_man", "heroes_staging/ghost/ghost", "heroes_staging/inferno_v4/inferno", "heroes_staging/magician/magician",
+    "heroes_staging/operative/operative", "heroes_staging/prof_dynamo/prof_dynamo", "heroes_staging/shiv_ult/shiv_ult", "heroes_staging/synth/synth",
+    "heroes_staging/tengu/tengu_v2/tengu", "heroes_staging/viscous/viscous_inflated", "heroes_staging/wraith/wraith",
+    "heroes_staging/wraith_gen_man/wraith_gen_man", "heroes_staging/wraith_magician/wraith_magician", "heroes_staging/wrecker/wrecker",
+    "heroes_wip/artist/artist", "heroes_wip/baba/baba", "heroes_wip/chessmaster/chessmaster", "heroes_wip/deadpack/deadpack",
+    "heroes_wip/frank/artsource/basebody/frank_basebody", "heroes_wip/gen_man/gen_man", "heroes_wip/nurse/nurse", "heroes_wip/ratking/ratking",
+]
+
+/// HELD_THINGS lists the things that lie in the heroes' folders although a hero only holds them.
+priv const HELD_THINGS: [str; 23] = [
+    "models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c", "models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c",
+    "models/heroes_wip/punkgoat/punkgoat_chain.vmdl_c", "models/heroes_wip/punkgoat/punkgoat_nail.vmdl_c",
+    "models/heroes_wip/punkgoat/punkgoat_bat_base.vmdl_c", "models/heroes_staging/astro/astro_hat.vmdl_c",
+    "models/heroes_staging/chrono/chrono_hourglass.vmdl_c", "models/heroes_staging/shiv/shiv_dagger_model.vmdl_c",
+    "models/heroes_wip/chessmaster/chessmaster_knightshield.vmdl_c", "models/heroes_wip/doorman/doorman_bell.vmdl_c",
+    "models/heroes_wip/bookworm/bookworm_sword.vmdl_c", "models/heroes_wip/bookworm/bookworm_shield.vmdl_c",
+    "models/heroes_wip/werewolf/werewolf_bottle.vmdl_c", "models/heroes_wip/werewolf/werewolf_bola.vmdl_c",
+    "models/heroes_wip/nurse/nurse_ampoule.vmdl_c", "models/heroes_wip/nurse/nurse_leech_jar.vmdl_c",
+    "models/heroes_wip/ratking/ratking_pizza_prop.vmdl_c", "models/heroes_wip/ratking/ratking_grenade.vmdl_c",
+    "models/heroes_wip/mcginnis/healing_canister/healing_canister.vmdl_c", "models/heroes_staging/archer/archer_arrow.vmdl_c",
+    "models/heroes_wip/familiar/familiar_pillow.vmdl_c", "models/heroes_wip/baba/baba_pigeon.vmdl_c",
+    "models/heroes_staging/atlas_detective_v2/book_fx_model.vmdl_c",
+]
+
+/// GEAR_WORDS lists parts of a path that mark a weapon, a pet or an effect.
+priv const GEAR_WORDS: [str; 59] = [
+    "gun", "weapon", "sword", "bow", "arrow", "hat", "bomb", "projectile", "turret", "pet", "owl", "pigeon", "feather", "effect", "pickscreen",
+    "picker", "pillow", "helper", "stage", "bubble", "hourglass", "crane", "hand", "mortar", "crossbow", "statue", "prefab", "boulder", "swoosh",
+    "ability", "dagger", "spray", "bat", "chain", "nail", "bell", "door", "trolley", "key", "dragon", "horse", "shield", "canister", "gravestone",
+    "grave", "ampoule", "piece", "grenade", "armor", "knights", "boot", "scraps", "crow", "leaf", "bg", "wall", "roller", "nashala", "profanity",
+]

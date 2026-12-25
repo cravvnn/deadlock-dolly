@@ -1,0 +1,82 @@
+namespace dolly_media.video
+
+/// VideoError says why a video cannot be exported.
+@derive(Eq)
+pub enum VideoError {
+    /// Setting means that one setting has a value that is not offered, or that two settings do not go together.
+    Setting {
+        /// detail is the sentence shown to the user.
+        detail: str,
+    },
+    /// Suffix means that the file name has the wrong ending.
+    Suffix {
+        /// suffix is the right ending with its dot.
+        suffix: str,
+    },
+    /// NoFolder means that the output folder does not exist.
+    NoFolder,
+    /// Exists means that the output file is already there.
+    Exists,
+    /// Unfinished means that an earlier take that was not finished is in the way.
+    Unfinished {
+        /// name is its file name.
+        name: str,
+    },
+    /// TakeFolderExists means that the folder for the take's files is already there.
+    TakeFolderExists,
+    /// TakeFolderTooLong means that the files of the take would have paths that Windows refuses.
+    TakeFolderTooLong {
+        /// path is the folder.
+        path: str,
+        /// limit is the number of characters that its path can have.
+        limit: u64,
+    },
+    /// NoEncoder means that this FFmpeg cannot write the chosen format.
+    NoEncoder {
+        /// name is FFmpeg's name for the encoder.
+        name: str,
+    },
+    /// EncodeFailed means that FFmpeg did not write a usable file.
+    EncodeFailed {
+        /// detail is the last line that FFmpeg wrote.
+        detail: str,
+    },
+    /// File means that a file could not be read or written.
+    File {
+        /// path is the file.
+        path: str,
+    },
+}
+
+/// message returns the sentence shown to the user.
+pub fn VideoError.message(e: VideoError) -> str {
+    match e {
+        .Setting { detail } => detail.clone(),
+        .Suffix { suffix } => "The output filename must end in $suffix.",
+        .NoFolder => "Choose an existing output folder.",
+        .Exists => "That output file already exists. Choose a new filename.",
+        .Unfinished { name } => "An unfinished take named $name is in the way. Rename or delete it, or choose a new filename.",
+        .TakeFolderExists => "A take folder with this name already exists. Choose a new filename.",
+        .TakeFolderTooLong { path, limit } => {
+            let length = character_count(path)
+            let problem = "The take folder path is too long for Windows ($length characters; at most $limit for this export): $path."
+            "$problem Choose a shorter filename or save to a folder closer to the drive root."
+        },
+        .NoEncoder { name } => {
+            let problem = "The selected encoder '$name' is not available in the configured FFmpeg build."
+            "$problem Choose Auto, a hardware encoder, or the built-in writer, or point Dolly at an FFmpeg build that includes it."
+        },
+        .EncodeFailed { detail } => "FFmpeg failed: $detail",
+        .File { path } => "The file could not be read or written: $path",
+    }
+}
+
+/// refused returns the error for a setting.
+priv fn refused(detail: str) -> VideoError { VideoError.Setting { detail: detail.clone() } }
+
+/// character_count returns the number of characters in text.
+priv fn character_count(text: str) -> u64 {
+    let count: u64 = 0
+    for _ in text.chars() { count += 1 }
+    count
+}

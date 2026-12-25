@@ -1,0 +1,421 @@
+namespace dolly_core.settings
+
+/// SettingsStore abstracts settings.json and library.json persistence so core remains pure.
+pub trait SettingsStore {
+    /// cfg_read_settings returns raw UTF-8 bytes of settings.json when present.
+    fn cfg_read_settings(store: Self) -> Result<Option<str>, str>
+    /// cfg_write_settings persists validated JSON text to settings.json.
+    fn cfg_write_settings(mut store: Self, text: str) -> Result<bool, str>
+    /// cfg_read_library returns raw UTF-8 bytes of library.json when present.
+    fn cfg_read_library(store: Self) -> Result<Option<str>, str>
+    /// cfg_write_library persists validated JSON text to library.json.
+    fn cfg_write_library(mut store: Self, text: str) -> Result<bool, str>
+}
+
+/// CollabPrefs holds Stage Collab preferences stored beside session mode in library.json.
+@derive(Eq)
+pub struct CollabPrefs {
+    /// display_name is the user's visible collaborator name (1..32 chars).
+    pub display_name: str = "",
+    /// relay_url is the optional wss:// or ws:// relay URL.
+    pub relay_url: str = "",
+    /// lan_port is the LAN listening port (0 for default or 1024..65535).
+    pub lan_port: u32 = 0,
+}
+
+/// LibraryState holds Home/Library fields stored in library.json.
+@derive(Eq)
+pub struct LibraryState {
+    /// replay_sort is the persistent sort id (default modified_desc).
+    pub replay_sort: str = "modified_desc",
+    /// session_mode is "replay" or "stage".
+    pub session_mode: str = DEFAULT_SESSION_MODE,
+    /// stage_map is "dl_hideout" or "dl_midtown".
+    pub stage_map: str = DEFAULT_STAGE_MAP,
+    /// skip_game_mods launches with stock assets only.
+    pub skip_game_mods: bool = false,
+    /// classic_map_no_snow suppresses seasonal snow and uses dusk skybox.
+    pub classic_map_no_snow: bool = false,
+    /// ui_scale is "auto" or a supported scale id from UI_SCALE_IDS.
+    pub ui_scale: str = "auto",
+    /// collab holds Stage Collab preferences.
+    pub collab: CollabPrefs = CollabPrefs {},
+}
+
+/// SteamUser represents one parsed entry from Steam's loginusers.vdf.
+@derive(Eq)
+pub struct SteamUser {
+    /// steamid64 is the 17-digit SteamID64 value.
+    pub steamid64: u64,
+    /// account_name is the Steam login name.
+    pub account_name: str,
+    /// persona_name is the public display name.
+    pub persona_name: str,
+    /// is_most_recent is true when mostrecent == "1".
+    pub is_most_recent: bool = false,
+    /// timestamp is the last login unix timestamp (or -1 if unknown).
+    pub timestamp: i64 = -1,
+}
+
+/// AppSettings holds the full application configuration matching dolly/settings.py.
+@derive(Eq)
+pub struct AppSettings {
+    /// version is the schema version (SETTINGS_VERSION on save).
+    pub version: u32 = SETTINGS_VERSION,
+    /// game_path is the Deadlock executable path.
+    pub game_path: str = "",
+    /// replay_folder is the default replay directory.
+    pub replay_folder: str = "",
+    /// demo_path is the last selected replay file.
+    pub demo_path: str = "",
+    /// launch_options holds extra Deadlock command-line launch flags.
+    pub launch_options: str = "",
+    /// movement_speed is the free-camera speed in [1, 10000].
+    pub movement_speed: f64 = DEFAULT_MOVEMENT_SPEED,
+    /// mouse_sensitivity is the look sensitivity in [0.001, 10].
+    pub mouse_sensitivity: f64 = DEFAULT_MOUSE_SENSITIVITY,
+    /// reshade_runtime_path is the optional ReShade DLL path.
+    pub reshade_runtime_path: str = "",
+    /// full_editor toggles full editor mode.
+    pub full_editor: bool = false,
+    /// ffmpeg_path is the optional custom FFmpeg binary path.
+    pub ffmpeg_path: str = "",
+    /// export_folder is the default video export directory.
+    pub export_folder: str = "",
+    /// auto_updates toggles automatic update checks.
+    pub auto_updates: bool = true,
+    /// framing_grid_enabled toggles the framing guide overlay.
+    pub framing_grid_enabled: bool = false,
+    /// pause_after_capture pauses the replay after capturing a camera.
+    pub pause_after_capture: bool = false,
+    /// allow_mod_overrides permits loading installed mod overrides.
+    pub allow_mod_overrides: bool = false,
+    /// skip_game_mods launches with stock assets only (stored in library.json).
+    pub skip_game_mods: bool = false,
+    /// classic_map_no_snow removes seasonal snow (stored in library.json).
+    pub classic_map_no_snow: bool = false,
+    /// ui_scale selects display scaling (stored in library.json).
+    pub ui_scale: str = "auto",
+    /// nvidia_dlss enables NVIDIA DLSS support for next launch.
+    pub nvidia_dlss: bool = false,
+    /// discord_presence toggles Discord Rich Presence.
+    pub discord_presence: bool = true,
+    /// legacy_replay_sort captures replay_sort when migrating v12 files.
+    pub legacy_replay_sort: Option<str> = .None,
+    /// migration_warnings lists non-fatal notes emitted during decode.
+    pub migration_warnings: Vec<str> = [],
+}
+
+/// SettingsWire is the JSON-serializable snapshot of AppSettings.
+@derive(Eq, std.Json)
+pub struct SettingsWire {
+    /// version is SETTINGS_VERSION.
+    pub version: u32,
+    /// game_path is the Deadlock executable path.
+    pub game_path: str,
+    /// replay_folder is the replay directory.
+    pub replay_folder: str,
+    /// demo_path is the selected replay path.
+    pub demo_path: str,
+    /// launch_options holds extra launch flags.
+    pub launch_options: str,
+    /// movement_speed is free-camera speed.
+    pub movement_speed: f64,
+    /// mouse_sensitivity is look sensitivity.
+    pub mouse_sensitivity: f64,
+    /// reshade_runtime_path is the ReShade DLL path.
+    pub reshade_runtime_path: str,
+    /// full_editor toggles full editor mode.
+    pub full_editor: bool,
+    /// ffmpeg_path is the custom FFmpeg path.
+    pub ffmpeg_path: str,
+    /// export_folder is the export directory.
+    pub export_folder: str,
+    /// auto_updates toggles automatic update checks.
+    pub auto_updates: bool,
+    /// framing_grid_enabled toggles framing grid.
+    pub framing_grid_enabled: bool,
+    /// pause_after_capture pauses after capture.
+    pub pause_after_capture: bool,
+    /// allow_mod_overrides permits mods.
+    pub allow_mod_overrides: bool,
+    /// discord_presence toggles Discord Rich Presence.
+    pub discord_presence: bool,
+    /// nvidia_dlss toggles NVIDIA DLSS.
+    pub nvidia_dlss: bool,
+}
+
+/// has_str reports whether target occurs in items.
+priv fn has_str(items: [str], target: str) -> bool {
+    for item in items {
+        if item == target { return true }
+    }
+    false
+}
+
+/// has_control_char reports whether text contains any ASCII control byte (< 32).
+pub fn has_control_char(text: str) -> bool {
+    for at in 0..text.len() {
+        if text.byte(at) < 32 { return true }
+    }
+    false
+}
+
+/// normalize_session_mode returns value if valid, else DEFAULT_SESSION_MODE.
+pub fn normalize_session_mode(value: str) -> str {
+    if has_str(SESSION_MODES, value) { value.clone() } else { DEFAULT_SESSION_MODE }
+}
+
+/// normalize_stage_map returns value if valid, else DEFAULT_STAGE_MAP.
+pub fn normalize_stage_map(value: str) -> str {
+    if has_str(STAGE_MAP_IDS, value) { value.clone() } else { DEFAULT_STAGE_MAP }
+}
+
+/// normalize_path trims surrounding whitespace and unifies backslashes to forward slashes for comparison.
+pub fn normalize_path(path: str) -> str {
+    let trimmed = std.text.trim(path)
+    let out = ""
+    for at in 0..trimmed.len() {
+        let ch = trimmed.byte(at)
+        out = if ch == '\\' { "$out/" } else { "$out${trimmed[at..at + 1]}" }
+    }
+    out
+}
+
+/// validate_path rejects control bytes and paths longer than MAX_PATH_LEN.
+pub fn validate_path(path: str, field_name: str) -> Result<bool, str> {
+    if path.len() > MAX_PATH_LEN || has_control_char(path) {
+        return .Err("$field_name must be a path without control characters.")
+    }
+    .Ok(true)
+}
+
+/// clean_collab_name strips control characters, trims, and caps at COLLAB_NAME_MAX bytes.
+pub fn clean_collab_name(value: str) -> str {
+    // Keep printable Unicode scalars, trim, and cap at COLLAB_NAME_MAX.
+    let out = ""
+    for ch in value.chars() {
+        if ch >= 0x20 && ch != 0x7F { std.text.push_scalar(mut out, ch) }
+    }
+    let trimmed = std.text.trim(out)
+    let end: u64 = 0
+    for _ch in trimmed.chars() {
+        let next = end + std.text.scalar_len(trimmed.byte(end))
+        if next > COLLAB_NAME_MAX { break }
+        end = next
+    }
+    std.text.trim(trimmed[0..end]).clone()
+}
+
+/// valid_collab_pref validates collab_display_name, collab_relay_url, and collab_lan_port.
+pub fn valid_collab_pref(name: str, text: str, port: u32) -> bool {
+    match name {
+        "collab_display_name" => {
+            let cleaned = clean_collab_name(text)
+            cleaned != "" && cleaned == std.text.trim(text)
+        },
+        "collab_relay_url" => {
+            if text.len() > COLLAB_URL_MAX || has_control_char(text) { return false }
+            text == "" || text.starts_with("wss://") || text.starts_with("ws://")
+        },
+        "collab_lan_port" => port == 0 || (port >= 1024 && port <= 65535),
+        _ => false,
+    }
+}
+
+/// pick_steam_persona_name selects the best Steam persona name matching dolly/settings.py.
+pub fn pick_steam_persona_name(users: [SteamUser], active_uid3: u64, auto_login: str) -> str {
+    // Keep only entries with a non-empty cleaned persona name.
+    let valid: Vec<SteamUser> = []
+    for user in users {
+        if clean_collab_name(user.persona_name) != "" { valid.push(user.clone()) }
+    }
+    if valid.len() == 0 { return "" }
+
+    // Prefer active_uid3, then auto_login account, then mostrecent, then newest timestamp.
+    if active_uid3 > 0 {
+        for user in valid {
+            if user.steamid64 >= STEAM_ID64_BASE && user.steamid64 - STEAM_ID64_BASE == active_uid3 {
+                return clean_collab_name(user.persona_name)
+            }
+        }
+    }
+    if auto_login != "" {
+        let want = std.text.lower(auto_login)
+        for user in valid {
+            if std.text.lower(user.account_name) == want { return clean_collab_name(user.persona_name) }
+        }
+    }
+    for user in valid {
+        if user.is_most_recent { return clean_collab_name(user.persona_name) }
+    }
+
+    // Fall back to the highest login timestamp.
+    let best = 0
+    for at in 1..valid.len() {
+        if valid[at].timestamp > valid[best].timestamp { best = at }
+    }
+    clean_collab_name(valid[best].persona_name)
+}
+
+/// validate_settings validates all path, range, scale, and legacy_replay_sort constraints.
+pub fn validate_settings(settings: AppSettings) -> Result<bool, str> {
+    // Validate UI scale and optional legacy replay sort identifier.
+    if !has_str(UI_SCALE_IDS, settings.ui_scale) {
+        return .Err("ui_scale must be 'auto' or a supported display scale factor.")
+    }
+    if settings.legacy_replay_sort is .Some(sort_id) {
+        if !has_str(REPLAY_SORT_IDS, sort_id) {
+            return .Err("replay_sort must be a known replay library sort.")
+        }
+    }
+
+    // Validate all filesystem path fields against length and control characters.
+    let _ = validate_path(settings.game_path, "game_path")?
+    let _ = validate_path(settings.replay_folder, "replay_folder")?
+    let _ = validate_path(settings.demo_path, "demo_path")?
+    let _ = validate_path(settings.reshade_runtime_path, "reshade_runtime_path")?
+    let _ = validate_path(settings.ffmpeg_path, "ffmpeg_path")?
+    let _ = validate_path(settings.export_folder, "export_folder")?
+
+    // Validate numeric camera speed and sensitivity bounds.
+    if !settings.movement_speed.is_finite()
+        || settings.movement_speed < MOVEMENT_SPEED_MIN
+        || settings.movement_speed > MOVEMENT_SPEED_MAX {
+        return .Err("movement_speed must be a finite number between 1 and 10000.")
+    }
+    if !settings.mouse_sensitivity.is_finite()
+        || settings.mouse_sensitivity < MOUSE_SENSITIVITY_MIN
+        || settings.mouse_sensitivity > MOUSE_SENSITIVITY_MAX {
+        return .Err("mouse_sensitivity must be a finite number between 0.001 and 10.")
+    }
+    .Ok(true)
+}
+
+/// encode_settings_json validates and encodes AppSettings at SETTINGS_VERSION.
+pub fn encode_settings_json(settings: AppSettings) -> Result<str, str> {
+    let _ = validate_settings(settings)?
+    let wire = SettingsWire {
+        version: SETTINGS_VERSION,
+        game_path: settings.game_path.clone(),
+        replay_folder: settings.replay_folder.clone(),
+        demo_path: settings.demo_path.clone(),
+        launch_options: settings.launch_options.clone(),
+        movement_speed: settings.movement_speed,
+        mouse_sensitivity: settings.mouse_sensitivity,
+        reshade_runtime_path: settings.reshade_runtime_path.clone(),
+        full_editor: settings.full_editor,
+        ffmpeg_path: settings.ffmpeg_path.clone(),
+        export_folder: settings.export_folder.clone(),
+        auto_updates: settings.auto_updates,
+        framing_grid_enabled: settings.framing_grid_enabled,
+        pause_after_capture: settings.pause_after_capture,
+        allow_mod_overrides: settings.allow_mod_overrides,
+        discord_presence: settings.discord_presence,
+        nvidia_dlss: settings.nvidia_dlss,
+    }
+    .Ok(std.json.encode(wire))
+}
+
+/// json_str reads a string field or returns default when absent.
+priv fn json_str(obj: std.json.Value, name: str, fallback: str) -> str {
+    let val = obj.get(name) ?? std.json.Value.Null
+    match val.as_str() {
+        .Some(s) => s.clone(),
+        .None => fallback.clone(),
+    }
+}
+
+/// json_bool reads a boolean field or returns default when absent.
+priv fn json_bool(obj: std.json.Value, name: str, fallback: bool) -> bool {
+    let val = obj.get(name) ?? std.json.Value.Null
+    if val is .Bool(b) { b } else { fallback }
+}
+
+/// json_f64 reads a finite number field or returns default when absent.
+priv fn json_f64(obj: std.json.Value, name: str, fallback: f64) -> f64 {
+    let val = obj.get(name) ?? std.json.Value.Null
+    val.as_f64() ?? fallback
+}
+
+/// decode_settings_json decodes and migrates v1..v12 settings JSON into AppSettings.
+pub fn decode_settings_json(text: str) -> Result<AppSettings, str> {
+    // Enforce the 64 KiB cap and parse as a JSON object with an integer version.
+    if text.len() > MAX_SETTINGS_BYTES {
+        return .Err("Dolly settings exceed the 64 KiB size limit.")
+    }
+    let .Some(parsed) = (try std.json.Value.parse(text)).ok() else {
+        return .Err("Dolly settings are not valid UTF-8 JSON.")
+    }
+    if !(parsed is .Object { .. }) {
+        return .Err("Dolly settings must contain a version and preferences.")
+    }
+    let ver_val = parsed.get("version") ?? std.json.Value.Null
+    if ver_val is .Null {
+        return .Err("Dolly settings must contain a version and preferences.")
+    }
+    let .Some(ver_i64) = ver_val.as_i64() else {
+        return .Err("Unsupported Dolly settings version.")
+    }
+    if ver_i64 < 1 || ver_i64 > LEGACY_REPLAY_SORT_VERSION.to_i64() {
+        return .Err("Unsupported Dolly settings version: $ver_i64.")
+    }
+    let version = ver_i64.to_u32()
+
+    // Populate fields with migration defaults for older schema versions.
+    let settings = AppSettings { version: SETTINGS_VERSION }
+    let warnings: Vec<str> = []
+    if version == 1 {
+        warnings.push("Migrated version 1 settings to version 11 defaults.")
+        settings.migration_warnings = warnings
+        return .Ok(settings)
+    }
+
+    // Read core v2+ path and camera fields.
+    settings.game_path = json_str(parsed, "game_path", "")
+    settings.replay_folder = json_str(parsed, "replay_folder", "")
+    settings.demo_path = json_str(parsed, "demo_path", "")
+    settings.launch_options = json_str(parsed, "launch_options", "")
+    settings.movement_speed = json_f64(parsed, "movement_speed", DEFAULT_MOVEMENT_SPEED)
+    settings.mouse_sensitivity = json_f64(parsed, "mouse_sensitivity", DEFAULT_MOUSE_SENSITIVITY)
+
+    // Read version-gated preference fields matching dolly/settings.py.
+    // Apply version-gated defaults for v3 through v12 fields.
+    if version >= 3 { settings.reshade_runtime_path = json_str(parsed, "reshade_runtime_path", "") }
+    if version >= 4 { settings.full_editor = json_bool(parsed, "full_editor", false) }
+    if version >= 5 {
+        settings.ffmpeg_path = json_str(parsed, "ffmpeg_path", "")
+        settings.auto_updates = json_bool(parsed, "auto_updates", true)
+    }
+    if version >= 6 { settings.framing_grid_enabled = json_bool(parsed, "framing_grid_enabled", false) }
+    if version >= 7 { settings.export_folder = json_str(parsed, "export_folder", "") }
+    if version >= 8 { settings.pause_after_capture = json_bool(parsed, "pause_after_capture", false) }
+
+    // Apply v9+ flags and optional legacy v12 replay_sort migration.
+    if version >= 9 { settings.allow_mod_overrides = json_bool(parsed, "allow_mod_overrides", false) }
+    if version >= 10 { settings.discord_presence = json_bool(parsed, "discord_presence", true) }
+    if version >= 11 { settings.nvidia_dlss = json_bool(parsed, "nvidia_dlss", false) }
+    if version == LEGACY_REPLAY_SORT_VERSION {
+        let sort_id = json_str(parsed, "replay_sort", "")
+        if sort_id != "" {
+            settings.legacy_replay_sort = .Some(sort_id)
+            warnings.push("Migrated legacy replay_sort from version 12 settings.")
+        }
+    }
+    if version == 2 { warnings.push("Migrated version 2 settings; ReShade menu defaults to F11.") }
+
+    // Validate the resulting settings before returning them.
+    let _ = validate_settings(settings)?
+    settings.migration_warnings = warnings
+    .Ok(settings)
+}
+
+/// merge_library_state applies library.json fields onto AppSettings without touching settings.json.
+pub fn merge_library_state(settings: AppSettings, lib: LibraryState) -> AppSettings {
+    // Overlay library.json values onto a copy of settings without altering settings.json.
+    let next = settings.clone()
+    next.skip_game_mods = lib.skip_game_mods
+    next.classic_map_no_snow = lib.classic_map_no_snow
+    next.ui_scale = if has_str(UI_SCALE_IDS, lib.ui_scale) { lib.ui_scale.clone() } else { "auto" }
+    next
+}

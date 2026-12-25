@@ -1,0 +1,133 @@
+namespace dolly_camera.object_picker
+
+/// LibraryObject is an entry of the object library. The game reads its place in this list, so new entries go at the end.
+@derive(Copy, Eq)
+pub enum LibraryObject {
+    /// Marker marks a place.
+    Marker,
+    /// Arrow points in a direction.
+    Arrow,
+    /// Sphere marks a radius.
+    Sphere,
+    /// Crate stands in for a crate.
+    Crate,
+    /// Barrel stands in for a barrel.
+    Barrel,
+    /// Pillar stands in for a pillar.
+    Pillar,
+    /// Poster stands in for a poster.
+    Poster,
+    /// FlatLight is a spot light of an older shot.
+    FlatLight,
+    /// PointLight is an omni light of an older shot.
+    PointLight,
+    /// OmniLight shines in every direction.
+    OmniLight,
+    /// SpotLight shines in a cone.
+    SpotLight,
+    /// DirectionalLight shines from far away.
+    DirectionalLight,
+    /// OrthoLight shines in a straight beam.
+    OrthoLight,
+    /// BarnLight shines through barn doors.
+    BarnLight,
+    /// StockProp is a model of the game.
+    StockProp,
+    /// Plume is a jet of smoke.
+    Plume,
+    /// FogVolume is a box or a ball of fog.
+    FogVolume,
+}
+
+/// LIBRARY lists every entry with its name in the shot file and its label.
+pub const LIBRARY: [(LibraryObject, str, str); 17] = [
+    (.Marker, "marker", "Marker"),
+    (.Arrow, "arrow", "Arrow"),
+    (.Sphere, "sphere", "Sphere"),
+    (.Crate, "crate", "Crate"),
+    (.Barrel, "barrel", "Barrel"),
+    (.Pillar, "pillar", "Pillar"),
+    (.Poster, "poster", "Poster"),
+    (.FlatLight, "flat_light", "Flat light"),
+    (.PointLight, "point_light", "Point light"),
+    (.OmniLight, "omni_light", "Omni light"),
+    (.SpotLight, "spot_light", "Spot light"),
+    (.DirectionalLight, "directional_light", "Directional light"),
+    (.OrthoLight, "ortho_light", "Ortho light"),
+    (.BarnLight, "barn_light", "Barn light"),
+    (.StockProp, "stock_prop", "Stock prop"),
+    (.Plume, "plume", "Volumetric plume"),
+    (.FogVolume, "fog_volume", "Fog volume"),
+]
+
+/// ObjectKind says what an object is, which decides what its numbers mean.
+@derive(Copy, Eq)
+pub enum ObjectKind {
+    /// Prop is a model or a stand-in for one.
+    Prop,
+    /// Light is a lamp.
+    Light,
+    /// Plume is a jet of smoke.
+    Plume,
+    /// FogVolume is a box or a ball of fog.
+    FogVolume,
+}
+
+/// LightType is how a light shines. On a fog volume, Omni means a box and Spot means a ball.
+@derive(Copy, Eq)
+pub enum LightType {
+    /// Omni shines in every direction.
+    Omni,
+    /// Spot shines in a cone.
+    Spot,
+    /// Directional shines from far away.
+    Directional,
+    /// Ortho shines in a straight beam.
+    Ortho,
+    /// Barn shines through barn doors.
+    Barn,
+}
+
+/// find_library_object returns the entry with a name from the shot file.
+pub fn find_library_object(id: str) -> Option<LibraryObject> {
+    for (entry, known, _) in LIBRARY { if known == id { return .Some(entry) } }
+    .None
+}
+
+/// label returns the name to show for an entry.
+pub fn LibraryObject.label(object: LibraryObject) -> str {
+    for (entry, _, label) in LIBRARY { if entry == object { return label.clone() } }
+    ""
+}
+
+/// kind returns what an entry is.
+pub fn LibraryObject.kind(object: LibraryObject) -> ObjectKind {
+    match object {
+        .FlatLight | .PointLight | .OmniLight | .SpotLight | .DirectionalLight | .OrthoLight | .BarnLight => .Light,
+        .Plume => .Plume,
+        .FogVolume => .FogVolume,
+        _ => .Prop,
+    }
+}
+
+/// light_type returns how an entry shines at first. Every entry that is no light has Spot.
+pub fn LibraryObject.light_type(object: LibraryObject) -> LightType {
+    match object {
+        .PointLight | .OmniLight => .Omni,
+        .DirectionalLight => .Directional,
+        .OrthoLight => .Ortho,
+        .BarnLight => .Barn,
+        _ => .Spot,
+    }
+}
+
+/// library_object returns the entry of a light type.
+pub fn LightType.library_object(light_type: LightType) -> LibraryObject {
+    match light_type {
+        .Omni => .OmniLight,
+        .Spot => .SpotLight,
+        .Directional => .DirectionalLight,
+        .Ortho => .OrthoLight,
+        .Barn => .BarnLight,
+    }
+}

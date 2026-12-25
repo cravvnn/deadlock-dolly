@@ -1,0 +1,31 @@
+namespace dolly_media.sidecar
+
+/// field returns a member of an object. The last of several members with one name counts.
+priv fn field(value: std.json.Value, name: str) -> Option<view std.json.Value> { value.get_view(name) }
+
+/// text_value returns a JSON string.
+priv fn text_value(text: str) -> std.json.Value { std.json.Value.Str { value: text.clone() } }
+
+/// whole_number returns a number written without a fraction or an exponent. Numbers beyond 64 bits become the nearest one that fits.
+priv fn whole_number(value: std.json.Value) -> Option<i64> {
+    // A fraction or an exponent makes a decimal number, even when its value is whole.
+    let .Number { value: number } = value else { return .None }
+    let text: view str = number.text
+    if text.contains(".") || text.contains("e") || text.contains("E") { return .None }
+
+    // JSON has already checked the digits, so only the size can be wrong.
+    let limit = if text.starts_with("-") { std.i64.MIN } else { std.i64.MAX }
+    .Some(std.num.parse_i64(text) ?? limit)
+}
+
+/// is_truthy says whether a value counts as true: anything but false, zero, null and empty values.
+priv fn is_truthy(value: std.json.Value) -> bool {
+    match value {
+        .Null => false,
+        .Bool { value: flag } => flag,
+        .Number { value: number } => (std.num.parse_f64(number.text) ?? 1.0) != 0.0,
+        .Str { value: text } => !text.is_empty(),
+        .List { items } => items.len() > 0,
+        .Object { keys, .. } => keys.len() > 0,
+    }
+}

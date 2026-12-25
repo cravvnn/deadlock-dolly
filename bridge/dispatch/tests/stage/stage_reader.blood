@@ -1,0 +1,228 @@
+namespace dolly_bridge
+
+/// StageTables holds what the events of one recording share.
+priv struct StageTables {
+    /// scenes lists the scenes.
+    scenes: Vec<Vec<StageItem>>,
+    /// timelines lists the timelines.
+    timelines: Vec<StageTimeline>,
+    /// cameras lists the cameras of the shot.
+    cameras: Vec<StageCameras>,
+    /// audios lists the sounds of the shot.
+    audios: Vec<StageAudio>,
+}
+
+/// numbers_u32 reads a list of whole numbers.
+priv fn numbers_u32(value: std.json.Value) -> Vec<u32> fails { std.NotFound } { [number.to_u32() for number in reals(value)?] }
+
+/// read_stage_items reads objects. Each of them also has a model.
+priv fn read_stage_items(rows: std.json.Value) -> Vec<StageItem> fails { std.NotFound } {
+    let items = read_items(rows)?
+    for at in 0..items.len() { items[at].model = words_at(rows.at(at)?, 12)? }
+    items
+}
+
+/// read_timeline reads what is on a timeline.
+priv fn read_timeline(row: std.json.Value) -> StageTimeline fails { std.NotFound } {
+    // The strips come first.
+    let strips = row.at(4)?
+    let clips: Vec<TimelineClip> = []
+    for at in 0..strips.len() {
+        let strip = strips.at(at)?
+        clips.push(TimelineClip { uid: real(strip, 0)?.to_u32(), path: words_at(strip, 1)? })
+    }
+
+    // Everything else is one number or a list of numbers.
+    StageTimeline {
+        is_empty: real(row, 0)? == 1.0, duration: real(row, 1)?, playhead: real(row, 2)?, is_auto_key_on: real(row, 3)? == 1.0, clips,
+        pose_uids: numbers_u32(row.at(5)?)?, move_uids: numbers_u32(row.at(6)?)?, constraint_ids: numbers_u32(row.at(7)?)?,
+    }
+}
+
+/// read_cameras reads the cameras and their cut strips.
+priv fn read_cameras(row: std.json.Value) -> StageCameras fails { std.NotFound } {
+    // A camera has a number and a name, and a strip has four numbers.
+    let (names, strips) = (row.at(1)?, row.at(2)?)
+    let after = StageCameras { active: real(row, 0)?.to_u32() }
+    for at in 0..names.len() {
+        let name = names.at(at)?
+        after.cameras.push(StageCamera { id: real(name, 0)?.to_u32(), name: words_at(name, 1)? })
+    }
+    for at in 0..strips.len() {
+        let numbers = reals(strips.at(at)?)?
+        after.cuts.push(CutStrip { camera: numbers[0].to_u32(), start: numbers[1], length: numbers[2], blend: numbers[3] })
+    }
+    after
+}
+
+/// bus_named returns the group with a name.
+priv fn bus_named(name: str) -> AudioBus { match name { "Voice" => .Voice, "SFX" => .Sfx, _ => .Music } }
+
+/// read_audio reads the sound of a shot.
+priv fn read_audio(row: std.json.Value) -> StageAudio fails { std.NotFound } {
+    // Four of the numbers are switches.
+    let numbers = reals(row.at(2)?)?
+    let audio = StageAudio {
+        path: words_at(row, 0)?, bus: bus_named(words_at(row, 1)?), offset: numbers[0], gain_db: numbers[1], is_muted: numbers[2] == 1.0,
+        snaps_to_beats: numbers[3] == 1.0, is_exported: numbers[4] == 1.0, exports_stems: numbers[5] == 1.0, ducks_music: numbers[6] == 1.0,
+        duck_db: numbers[7], clip_ids: numbers_u32(row.at(6)?)?, mix_key: words_at(row, 7)?,
+    }
+    let solo = words_at(row, 3)?
+    if !solo.is_empty() { audio.solo = .Some(bus_named(solo)) }
+
+    // The lists.
+    let (silent, markers) = (row.at(4)?, row.at(5)?)
+    for at in 0..silent.len() { audio.silent_buses.push(bus_named(words_at(silent, at)?)) }
+    for at in 0..markers.len() {
+        let marker = markers.at(at)?
+        audio.markers.push(AudioMarker { time: real(marker, 0)?, label: words_at(marker, 1)? })
+    }
+    audio
+}
+
+/// read_stage_tables reads what the events share.
+priv fn read_stage_tables(whole: std.json.Value) -> StageTables fails { std.NotFound } {
+    let (scenes, timelines) = (whole.get("scenes")?, whole.get("timelines")?)
+    let (cameras, audios) = (whole.get("cameras")?, whole.get("audios")?)
+    StageTables {
+        scenes: [read_stage_items(scenes.at(at)?)? for at in 0..scenes.len()], timelines: [read_timeline(timelines.at(at)?)? for at in 0..timelines.len()],
+        cameras: [read_cameras(cameras.at(at)?)? for at in 0..cameras.len()], audios: [read_audio(audios.at(at)?)? for at in 0..audios.len()],
+    }
+}
+
+/// script_reals returns the numbers of a member, or none without it.
+priv fn script_reals(script: std.json.Value, name: str) -> Vec<f64> fails { std.NotFound } {
+    if script.get_view(name) is .Some(found) { reals(found)? } else { [] }
+}
+
+/// script_real returns a number of an object, or nothing.
+priv fn script_real(script: std.json.Value, name: str) -> Option<f64> { if script.get_view(name) is .Some(found) { found.as_f64() } else { .None } }
+
+/// shot_pair returns two places in a table: the one before an event and the one after it. The second is missing if both are the same.
+priv fn shot_pair(script: std.json.Value, name: str) -> (i64, i64) fails { std.NotFound } {
+    let places = script_reals(script, name)?
+    (places[0].to_i64(), places[places.len() - 1].to_i64())
+}
+
+/// read_stage_host prepares a host for one event.
+priv fn read_stage_host(script: std.json.Value, tables: StageTables) -> ScriptedHost fails { std.NotFound } {
+    // The shot before and after the event.
+    let items = tables.scenes[script.get("items")?.as_u64() ?? 0].clone()
+    let host = ScriptedHost { items: items.clone(), after: items.clone(), shown: items, models: catalog_of(), refusal: script_text(script, "refuse") }
+    let (timeline, next_timeline) = shot_pair(script, "timeline")?
+    let (cameras, next_cameras) = shot_pair(script, "cameras")?
+    let (audio, next_audio) = shot_pair(script, "audio")?
+
+    // An edit that the script allows brings the shot to its second state.
+    host.stage.timeline = tables.timelines[timeline.to_u64()].clone()
+    host.stage.next_timeline = tables.timelines[next_timeline.to_u64()].clone()
+    host.stage.cameras = tables.cameras[cameras.to_u64()].clone()
+    host.stage.next_cameras = tables.cameras[next_cameras.to_u64()].clone()
+    if audio >= 0 { host.stage.audio = .Some(tables.audios[audio.to_u64()].clone()) }
+    if next_audio >= 0 { host.stage.next_audio = .Some(tables.audios[next_audio.to_u64()].clone()) }
+
+    // What the person and the host do beside it.
+    if script_real(script, "selected") is .Some(at) { host.stage.selected = .Some(at.to_u64()) }
+    host.has_window = script_switch(script, "images", true)
+    host.is_favorite = script_switch(script, "favorite", true)
+    host.activity = EditorActivity { is_busy: script_switch(script, "busy", false), is_path_playing: script_switch(script, "path", false) }
+    host.stage.is_changed = script_switch(script, "changed", true)
+    host.stage.capture = script_text(script, "capture")
+
+    // The rest belongs to one group of routes each.
+    read_timeline_answers(mut host, script)?
+    read_camera_answers(mut host, script)?
+    read_sound_answers(mut host, script)?
+    host
+}
+
+/// read_effect_answers reads the effects on the timeline, and the ones that a clip or a gun would add.
+priv fn read_effect_answers(mut host: ScriptedHost, script: std.json.Value) fails { std.NotFound } {
+    // The effects on the timeline.
+    if script.get_view("cues") is .Some(rows) {
+        for at in 0..rows.len() {
+            let row = rows.at(at)?
+            host.stage.timeline.effects.push(TimelineEffect {
+                id: real(row, 0)?.to_u32(), name: words_at(row, 1)?, uid: real(row, 2)?.to_u32(), row: real(row, 3)?.to_u32(),
+            })
+        }
+    }
+
+    // A clip has a name and some effects.
+    if script.get_view("clipfx") is .Some(clip) {
+        let rows = clip.at(1)?
+        let found = ClipEffects { label: words_at(clip, 0)? }
+        for at in 0..rows.len() {
+            let row = rows.at(at)?
+            let effect = GameEffect { path: words_at(row, 0)?, name: words_at(row, 1)?, is_muzzle_flash: real(row, 2)? == 1.0 }
+            found.effects.push(NewEffect { effect, uid: real(row, 3)?.to_u32(), anchor: words_at(row, 4)?, start: real(row, 5)?, length: real(row, 6)? })
+        }
+        host.shot.clip_effects = .Some(found)
+    }
+    if script.get_view("flash") is .Some(flash) {
+        host.shot.flash = GameEffect { path: words_at(flash, 0)?, name: words_at(flash, 1)?, is_muzzle_flash: true }
+    }
+}
+
+/// read_timeline_answers reads what the host says about clips, effects, takes and the clipboard.
+priv fn read_timeline_answers(mut host: ScriptedHost, script: std.json.Value) fails { std.NotFound } {
+    // Clips and constraints.
+    let clip = script_text(script, "clip")
+    if !clip.is_empty() { host.clip = .Some(clip) }
+    if script_real(script, "own") is .Some(id) { host.look.clip_id = .Some(id.to_u32()) }
+    let motion = script_real(script, "motion") ?? 0.0
+    host.stage.motion = if motion == -1.0 { .NoGameFiles } else if motion == -2.0 { .NoMotion } else { .Baked { keys: motion.to_u64() } }
+    host.stage.baked = (script_real(script, "baked") ?? 0.0).to_u64()
+    host.stage.can_stack = script_switch(script, "stack", true)
+
+    // Takes and falls.
+    let take = script_reals(script, "take")?
+    if !take.is_empty() {
+        host.stage.take = .Some(HeroTakeBake { uid: take[0].to_u32(), samples: take[1].to_u64(), move_keys: take[2].to_u64(), clips: take[3].to_u64() })
+    }
+    let rest = script_reals(script, "rest")?
+    if !rest.is_empty() { host.stage.rest = RagdollRest { is_settled: rest[0] == 1.0, steps: rest[1].to_u64(), energy: rest[2] } }
+
+    // The effects are always the same three.
+    host.stage.effects = [
+        GameEffect { path: "particles/world/steam_vent.vpcf", name: "Steam vent" },
+        GameEffect { path: "particles/weapon/bebop_muzzle_flash.vpcf", name: "Bebop muzzle flash", is_muzzle_flash: true },
+        GameEffect { path: "particles/hero/orb.vpcf", name: "Orb" },
+    ]
+    read_effect_answers(mut host, script)?
+    if script.get_view("list") is .Some(rows) {
+        for at in 0..rows.len() {
+            let row = rows.at(at)?
+            let list: ItemList = match words_at(row, 0)? { "clips" => .Clips, "poses" => .Poses, "moves" => .Moves, "fx" => .Effects, _ => .Cuts }
+            let item = CopiedItem { list, owner: real(row, 2)?.to_u32(), start: real(row, 3)?, end: real(row, 4)?, content: words_at(row, 5)? }
+            host.stage.items.push(ListedItem { at: real(row, 1)?.to_u64(), item })
+        }
+    }
+}
+
+/// read_camera_answers reads what the host says about camera keys and the speed.
+priv fn read_camera_answers(mut host: ScriptedHost, script: std.json.Value) fails { std.NotFound } {
+    // The keys of the camera in the preview.
+    host.stage.is_editable = script_switch(script, "ready", true)
+    host.stage.ticks = script_real(script, "ticks")
+    if script.get_view("keys_seen") is .Some(rows) {
+        for at in 0..rows.len() {
+            let numbers = reals(rows.at(at)?)?
+            host.stage.keys.push(CameraKey { time: numbers[0], is_free: numbers[1] == 1.0, aim: KeyAim { pitch: numbers[2], yaw: numbers[3], aspect: numbers[4] } })
+        }
+    }
+
+    // Where the path looks, and what became of the speed.
+    let aim = script_reals(script, "aim")?
+    if !aim.is_empty() { host.stage.aim = KeyAim { pitch: aim[0], yaw: aim[1], aspect: aim[2] } }
+    let speed = script_reals(script, "speed")?
+    if !speed.is_empty() { host.stage.speed = SpeedChange { is_changed: speed[0] == 1.0, time: speed[1], speed: speed[2], seconds: speed[3] } }
+}
+
+/// read_sound_answers reads what the host says about the players.
+priv fn read_sound_answers(mut host: ScriptedHost, script: std.json.Value) fails { std.NotFound } {
+    host.stage.clock = script_real(script, "clock") ?? 0.0
+    host.stage.loaded = script_text(script, "loaded")
+    host.stage.next_loaded = script_text(script, "next_loaded")
+    host.stage.position = script_real(script, "position")
+}

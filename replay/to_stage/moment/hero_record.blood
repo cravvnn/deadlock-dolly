@@ -1,0 +1,62 @@
+namespace dolly_replay.to_stage
+
+/// HeroRecord links an actor to the hero in the replay.
+@derive(Eq, Show)
+pub struct HeroRecord {
+    /// uid is the number of the actor.
+    pub uid: u32 = 0,
+    /// slot is the player's place in the match.
+    pub slot: i64 = 0,
+    /// hero_id is the hero's number or name in the game.
+    pub hero_id: HeroId = .Name(""),
+    /// hero_name is the name of the actor.
+    pub hero_name: str = "",
+    /// model_path is the path of the actor's model.
+    pub model_path: str = "",
+    /// team is the number of the team.
+    pub team: i64 = 0,
+}
+
+/// uid_of returns the number of an actor, or zero if it is missing.
+priv fn uid_of(value: std.json.Value, label: str) -> u32 fails { StageError } {
+    if !has_member(value, "uid") { return 0 }
+    if whole_number(member(value, "uid")) is .Some(uid) && uid >= 0 && uid <= 0xFFFFFFFF { return uid.to_u32() }
+    fail refused("$label uid is invalid")
+}
+
+/// record_number returns a whole number of a record, or zero if it is missing.
+priv fn record_number(value: std.json.Value, name: str, can_be_negative: bool, label: str) -> i64 fails { StageError } {
+    if !has_member(value, name) { return 0 }
+    if whole_number(member(value, name)) is .Some(number) && (can_be_negative || number >= 0) { return number }
+    fail refused("$label $name is invalid")
+}
+
+/// from_json reads the link between an actor and a hero.
+pub fn HeroRecord.from_json(value: std.json.Value, label: str) -> HeroRecord fails { StageError } {
+    // Check the numbers.
+    if !value.is_object() { fail refused("$label must be an object") }
+    let uid = uid_of(value, label)?
+    let slot = record_number(value, "slot", false, label)?
+    let team = record_number(value, "team", true, label)?
+
+    // Check the names.
+    let id = first_member(value, ["hero_id"]) ?? text_value("")
+    if !id.is_str() && whole_number(id).is_none() { fail refused("$label hero_id is invalid") }
+    let name = first_member(value, ["hero_name"]) ?? text_value("")
+    let model = first_member(value, ["model_path"]) ?? text_value("")
+    if !name.is_str() || !model.is_str() { fail refused("$label name and model_path must be text") }
+    HeroRecord { uid, slot, hero_id: HeroId.from_json(id), hero_name: first_characters(text_of(name), NAME_MAX), model_path: text_of(model), team }
+}
+
+/// to_json returns the saved form.
+pub fn HeroRecord.to_json(hero: HeroRecord) -> std.json.Value {
+    // Write the members in the order of the older versions.
+    let out = std.json.object()
+    out.push("uid", std.json.Value.from_u64(hero.uid.to_u64()))
+    out.push("slot", std.json.Value.from_i64(hero.slot))
+    out.push("hero_id", hero.hero_id.to_json())
+    out.push("hero_name", text_value(hero.hero_name))
+    out.push("model_path", text_value(hero.model_path))
+    out.push("team", std.json.Value.from_i64(hero.team))
+    std.json.ObjectBuilder.finish(move out)
+}

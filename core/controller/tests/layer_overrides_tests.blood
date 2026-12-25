@@ -1,0 +1,78 @@
+namespace dolly_core.controller
+
+/// OverrideGame records commands and serves scripted cvar values for layer override tests.
+priv struct OverrideGame {
+    /// cvars maps console variable names to current float values.
+    cvars: Map<str, f64> = Map.new(),
+    /// commands records every command sent to the console.
+    commands: Vec<str> = [],
+}
+
+impl GameConsole for OverrideGame {
+    /// is_connected reports that the fake console answers.
+    fn is_connected(mut _game: Self) -> bool { true }
+    /// is_alive reports that the fake game runs.
+    fn is_alive(mut _game: Self) -> bool { true }
+    /// send_commands records the command and answers scene classes or cvar reads/writes.
+    fn send_commands(mut game: Self, commands: str) -> str fails { GameFault } {
+        game.commands.push(commands.clone())
+        if commands == "sc_showclasses" {
+            let rows: Vec<str> = [
+                "AggregateDesc 1", "BarnLight 1", "OmniLight 1", "LightProbeVolume 1",
+                "Default 1", "MeshBuilderObject 1", "ZipLineRopeSegment 1", "InstancedMesh 1",
+                "EnvMap 1", "Skybox 1", "SkinnedObject 1", "ParticleSystem 1",
+            ]
+            return "${std.text.join(rows, "\n")}\n"
+        }
+        if commands.starts_with("sc_setclassflags ") { return "" }
+        let out: Vec<str> = []
+        for raw in std.text.split(commands, ";") {
+            let cmd = std.text.trim(raw)
+            if cmd.is_empty() { continue }
+            let parts = std.text.split(cmd, " ")
+            if parts.len() == 1 {
+                let name = parts[0]
+                let val = game.cvars.lookup(name) ?? fail refused("Unknown cvar $name")
+                out.push("$name = $val")
+            } else if parts.len() >= 2 {
+                let val = (try std.num.parse_f64(parts[1])).ok() ?? 0.0
+                game.cvars.insert(parts[0].clone(), val)
+            }
+        }
+        std.text.join(out, "\n")
+    }
+}
+
+test "world shadow hide enables sv_cheats, zeroes r_shadows, and restores both on reset" {
+    let game = OverrideGame {}
+    game.cvars.insert("sv_cheats", 0.0)
+    game.cvars.insert("r_shadows", 1.0)
+    let layers = LayerModes {}
+    let _ = layers.apply(mut game, .World, true)?
+    assert game.cvars.lookup("sv_cheats") == .Some(1.0)
+    assert game.cvars.lookup("r_shadows") == .Some(0.0)
+    assert layers.has_pending_overrides()
+
+    // Reset restores both r_shadows and sv_cheats even after clean_session was tracked.
+    layers.reset(mut game, .Some(1))?
+    assert game.cvars.lookup("r_shadows") == .Some(1.0)
+    assert game.cvars.lookup("sv_cheats") == .Some(0.0)
+    assert !layers.has_pending_overrides()
+}
+
+test "matte with snow suppression skips zero snow cvars and restores nonzero ones" {
+    let game = OverrideGame {}
+    game.cvars.insert("r_effects_bloom", 1.0)
+    game.cvars.insert("r_citadel_snow", 1.0)
+    game.cvars.insert("citadel_snow_footstep_material_enable", 0.0)
+    let matte = MatteSettings {}
+    let layers = LayerModes {}
+    matte.begin_with_snow(mut layers, mut game)?
+    assert game.cvars.lookup("r_effects_bloom") == .Some(0.0)
+    assert game.cvars.lookup("r_citadel_snow") == .Some(0.0)
+    assert game.cvars.lookup("citadel_snow_footstep_material_enable") == .Some(0.0)
+    matte.end_with_snow(mut layers, mut game)?
+    assert game.cvars.lookup("r_effects_bloom") == .Some(1.0)
+    assert game.cvars.lookup("r_citadel_snow") == .Some(1.0)
+    assert !layers.has_pending_overrides()
+}

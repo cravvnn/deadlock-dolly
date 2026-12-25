@@ -1,0 +1,101 @@
+namespace dolly_bridge
+
+/// read_sounds reads the sounds that a job has copied.
+priv fn read_sounds(script: std.json.Value) -> Vec<FetchedSound> fails { std.NotFound } {
+    let rows = script.get("sounds")?
+    let sounds: Vec<FetchedSound> = []
+    for at in 0..rows.len() {
+        let row = rows.at(at)?
+        let sound = GameSound { name: words_at(row, 0)?, hero: words_at(row, 1)?, turn: real(row, 2)?.to_u32() }
+        sounds.push(FetchedSound { sound, path: words_at(row, 3)?, seconds: real(row, 4)?, bus: bus_named(words_at(row, 5)?) })
+    }
+    sounds
+}
+
+/// finish_job gives the routes the result of a job.
+priv fn finish_job(mut host: ScriptedHost, mut state: DispatchState, job: SoundJob, pose: [f64], script: std.json.Value) -> str fails { std.NotFound } {
+    let reason = script_text(script, "reason")
+    match job {
+        .LoadFile { ticket, .. } | .LoadMix { ticket, .. } => {
+            let result: LoadedSound = if pose[0] == 0.0 { .Ready } else if pose[0] == 1.0 { .Empty } else { .Failed { reason } }
+            finish_sound_load(mut host, mut state, ticket, result)
+        },
+        .DetectBeats { path } => {
+            let found: Option<FoundBeats> = if pose.len() == 0 { .None } else { .Some(FoundBeats { bpm: pose[0], beats: pose[1..].to_vec() }) }
+            finish_beats(mut host, mut state, path, found) catch { BridgeError { message } => return message.clone() }
+        },
+        .ScanSounds => finish_sound_scan(mut host, mut state),
+        .FetchSound { drop, .. } => {
+            let result: Result<FetchedSound, BridgeError> = if reason.is_empty() { .Ok(read_sounds(script)?[0].clone()) } else { .Err(refused(reason)) }
+            finish_sound_drop(mut host, mut state, drop, result)
+        },
+        .FetchConversation { drop, .. } => {
+            let talk = FetchedConversation { title: script_text(script, "title"), turns: read_sounds(script)? }
+            finish_conversation_drop(mut host, mut state, drop, if reason.is_empty() { .Ok(talk) } else { .Err(refused(reason)) })
+        },
+        .Audition { ticket, .. } => {
+            if reason.is_empty() { for sound in read_sounds(script)? { audition_plays(mut host, mut state, ticket, sound.sound, sound.seconds) } }
+            audition_ends(mut host, mut state, ticket)
+        },
+    }
+    ""
+}
+
+/// check_stage plays a recording from the Python version and returns the number of events.
+/// An event that begins with an exclamation mark is the end of a job, and its value is the number of the job in the case.
+priv fn check_stage(text: str) -> u64 needs { std.test.Asserts } fails { std.json.Bad, std.NotFound } {
+    // Each case is a list of events that share the state of the router and the jobs.
+    let whole = std.json.Value.parse(text)?
+    let tables = read_stage_tables(whole)?
+    let cases = whole.get("cases")?
+    let count = 0
+    for case_at in 0..cases.len() {
+        let events = cases.at(case_at)?
+        let state = DispatchState { batch: read_batch(events.at(0)?)? }
+        let jobs: Vec<SoundJob> = []
+        for at in 0..events.len() {
+            // Play the event.
+            let row = events.at(at)?
+            let action = words_at(row, 0)?
+            let name = "$action ${row.at(2)?.encode()} (case $case_at, event $at)"
+            let script = row.at(3)?
+            let host = read_stage_host(script, tables)?
+            let pose = reals(row.at(2)?)?
+            let value = real(row, 1)?
+            let message = if action.starts_with("!") {
+                finish_job(mut host, mut state, jobs[value.to_u64()], pose, script)?
+            } else { answer_to(mut host, mut state, event_of(action, value, pose)) }
+            for job in host.stage.jobs { jobs.push(job.clone()) }
+
+            // Every step must be the same.
+            std.r#test.assert_eq_str(name, message, words_at(row, 5)?)
+            check_steps(host.steps, row.at(4)?, name)?
+            count += 1
+        }
+    }
+    count
+}
+
+/// check_steps compares what the routes asked for with the recording.
+priv fn check_steps(found: [HostStep], steps: std.json.Value, name: str) needs { std.test.Asserts } fails { std.NotFound } {
+    for n in 0..steps.len() {
+        let step = steps.at(n)?
+        let words = step.at(1)?
+        let wanted = HostStep { what: words_at(step, 0)?, words: [words_at(words, w)? for w in 0..words.len()], numbers: reals(step.at(2)?)? }
+        let given = if n < found.len() { found[n].clone() } else { HostStep { what: "nothing" } }
+        if !is_same_step(given, wanted) { std.r#test.assert_eq_str("step $n of $name", step_text(given), step_text(wanted)) }
+    }
+    std.r#test.assert_eq("steps of $name", found.len(), steps.len())
+}
+
+test "the timeline changes as in the Python version" { assert check_stage(PYTHON_TIMELINE_EVENTS)? == TIMELINE_COUNT }
+
+test "effects change as in the Python version" { assert check_stage(PYTHON_EFFECT_EVENTS)? == EFFECT_COUNT }
+
+test "stage work goes as in the Python version" { assert check_stage(PYTHON_WORK_EVENTS)? == WORK_COUNT }
+
+test "cameras and cuts change as in the Python version" { assert check_stage(PYTHON_CAMERA_EVENTS)? == CAMERA_COUNT }
+
+test "the clipboard works as in the Python version" { assert check_stage(PYTHON_CLIPBOARD_EVENTS)? == CLIPBOARD_COUNT }
+
+test "sounds change and play as in the Python version" { assert check_stage(PYTHON_SOUND_EVENTS)? == SOUND_COUNT }

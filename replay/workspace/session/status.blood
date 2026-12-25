@@ -1,0 +1,67 @@
+namespace dolly_replay.workspace
+
+/// WorkspaceStatus is what a user interface shows about the open replay.
+@derive(Eq)
+pub struct WorkspaceStatus {
+    /// key is the key of the workspace.
+    pub key: str,
+    /// state says where the workspace comes from.
+    pub state: LoadState,
+    /// is_read_only says whether changes cannot be saved.
+    pub is_read_only: bool,
+    /// span is the loop as far as it fits into the replay.
+    pub span: LoopRegion,
+    /// loop_enabled says whether the user wants the loop and it is complete.
+    pub loop_enabled: bool,
+    /// is_loop_held says whether a take keeps the loop off.
+    pub is_loop_held: bool,
+    /// exports_loop says whether an export covers only the loop.
+    pub exports_loop: bool,
+    /// resume_tick is the tick to offer to the user.
+    pub resume_tick: Option<i64>,
+    /// markers holds the bookmarks inside the replay.
+    pub markers: Vec<Marker>,
+    /// notes is the user's text.
+    pub notes: str,
+    /// recent_shots holds the paths of the shots.
+    pub recent_shots: Vec<str>,
+    /// summary describes the workspace in one line.
+    pub summary: str,
+    /// total_ticks is the length of the replay, if known.
+    pub total_ticks: Option<i64>,
+    /// tick_rate is the number of ticks for each second, if known.
+    pub tick_rate: Option<f64>,
+}
+
+/// status returns what to show, or none on a stage or without a replay. The time now comes from the clock that open got its time from.
+pub fn WorkspaceSession.status(s: WorkspaceSession, playback: Playback, now: f64) -> Option<WorkspaceStatus> {
+    // Leave out the bookmarks after the end.
+    if s.on_stage { return .None }
+    let .Some(replay) = s.open_replay else { return .None }
+    let w: view DemoWorkspace = replay.workspace
+    let total_ticks = known_total(s, playback)
+    let markers: Vec<Marker> = []
+    for marker in w.markers {
+        if marker.tick < (total_ticks ?? std.i64.MAX) { markers.push(marker.clone()) }
+    }
+
+    // Describe the loop as the game can repeat it.
+    let span = s.loop_region(playback)
+    let loop_enabled = w.loop_enabled && span.is_complete()
+    .Some(WorkspaceStatus {
+        key: replay.key.clone(),
+        state: replay.state,
+        is_read_only: is_read_only(replay),
+        span,
+        loop_enabled,
+        is_loop_held: loop_enabled && s.holds > 0,
+        exports_loop: replay.exports_loop && span.is_complete(),
+        resume_tick: s.resume_tick(now),
+        markers,
+        notes: w.notes.clone(),
+        recent_shots: w.recent_shots.clone(),
+        summary: w.summary(),
+        total_ticks,
+        tick_rate: known_rate(s, playback),
+    })
+}

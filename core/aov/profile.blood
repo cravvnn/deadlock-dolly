@@ -1,0 +1,185 @@
+namespace dolly_core.aov
+
+/// NormalMode is where a take's normals come from.
+@derive(Copy, Eq)
+pub enum NormalMode {
+    /// Off writes no normals.
+    Off,
+    /// WorldSpace captures the game's own world normals.
+    WorldSpace,
+    /// DepthGeometric rebuilds normals from depth without another capture pass.
+    DepthGeometric,
+}
+
+/// name returns the mode's saved name.
+pub fn NormalMode.name(m: NormalMode) -> str {
+    match m {
+        .Off => "off",
+        .WorldSpace => "normal_ws",
+        .DepthGeometric => "depth_geometric",
+    }
+}
+
+/// from_name returns the mode with a saved name.
+pub fn NormalMode.from_name(name: str) -> Option<NormalMode> {
+    match name {
+        "off" => .Some(.Off),
+        "normal_ws" => .Some(.WorldSpace),
+        "depth_geometric" => .Some(.DepthGeometric),
+        _ => .None,
+    }
+}
+
+/// ExrCompression is how EXR files are compressed.
+@derive(Copy, Eq)
+pub enum ExrCompression {
+    /// Zip compresses blocks of sixteen lines.
+    Zip,
+    /// Zips compresses each line alone.
+    Zips,
+    /// Piz uses wavelet compression.
+    Piz,
+    /// Uncompressed stores plain samples.
+    Uncompressed,
+}
+
+/// name returns the compression's saved name.
+pub fn ExrCompression.name(c: ExrCompression) -> str {
+    match c {
+        .Zip => "zip",
+        .Zips => "zips",
+        .Piz => "piz",
+        .Uncompressed => "none",
+    }
+}
+
+/// from_name returns the compression with a saved name.
+pub fn ExrCompression.from_name(name: str) -> Option<ExrCompression> {
+    match name {
+        "zip" => .Some(.Zip),
+        "zips" => .Some(.Zips),
+        "piz" => .Some(.Piz),
+        "none" => .Some(.Uncompressed),
+        _ => .None,
+    }
+}
+
+/// HdrTapMode is which render target the HDR capture reads.
+@derive(Copy, Eq)
+pub enum HdrTapMode {
+    /// Auto lets the recorder choose.
+    Auto,
+    /// TapA reads the first target.
+    TapA,
+    /// TapB reads the second target.
+    TapB,
+}
+
+/// name returns the tap mode's saved name.
+pub fn HdrTapMode.name(m: HdrTapMode) -> str {
+    match m {
+        .Auto => "auto",
+        .TapA => "tap_a",
+        .TapB => "tap_b",
+    }
+}
+
+/// from_name returns the tap mode with a saved name.
+pub fn HdrTapMode.from_name(name: str) -> Option<HdrTapMode> {
+    match name {
+        "auto" => .Some(.Auto),
+        "tap_a" => .Some(.TapA),
+        "tap_b" => .Some(.TapB),
+        _ => .None,
+    }
+}
+
+/// AovPass is one image sequence a take delivers.
+@derive(Copy, Eq)
+pub enum AovPass {
+    /// BeautyHdr is the picture before tone mapping.
+    BeautyHdr,
+    /// PlayersHdr is the players alone.
+    PlayersHdr,
+    /// NormalWs is the game's world normals.
+    NormalWs,
+    /// NormalDepth is normals rebuilt from depth.
+    NormalDepth,
+    /// Emission is the light surfaces give off.
+    Emission,
+    /// Shadows is the ratio of lit to unshadowed light.
+    Shadows,
+}
+
+/// name returns the pass's folder and manifest name.
+pub fn AovPass.name(p: AovPass) -> str {
+    match p {
+        .BeautyHdr => "beauty_hdr",
+        .PlayersHdr => "players_hdr",
+        .NormalWs => "normal_ws",
+        .NormalDepth => "normal_depth",
+        .Emission => "emission",
+        .Shadows => "shadows",
+    }
+}
+
+/// AovProfile is a project's choice of HDR EXR passes. The default writes none.
+@derive(Copy, Eq)
+pub struct AovProfile {
+    /// beauty_hdr writes the picture before tone mapping.
+    pub beauty_hdr: bool = false,
+    /// players_hdr writes the players alone.
+    pub players_hdr: bool = false,
+    /// normal_mode chooses the source of normals.
+    pub normal_mode: NormalMode = .Off,
+    /// emission writes the light surfaces give off.
+    pub emission: bool = false,
+    /// shadows writes the shadow ratio.
+    pub shadows: bool = false,
+    /// include_ao_in_shadows counts ambient occlusion as shadow.
+    pub include_ao_in_shadows: bool = false,
+    /// compression is how the EXR files are compressed.
+    pub compression: ExrCompression = .Zip,
+    /// multipart also joins the passes into one file per frame.
+    pub multipart: bool = false,
+    /// tap_mode is which render target the HDR capture reads.
+    pub tap_mode: HdrTapMode = .Auto,
+}
+
+/// is_default says whether the profile can be left out of a saved project.
+pub fn AovProfile.is_default(p: AovProfile) -> bool { p == AovProfile {} }
+
+/// any_enabled says whether the profile writes any pass.
+pub fn AovProfile.any_enabled(p: AovProfile) -> bool { p.beauty_hdr || p.players_hdr || p.normal_mode != .Off || p.emission || p.shadows }
+
+/// needs_hdr_tap says whether any pass reads the HDR render target.
+pub fn AovProfile.needs_hdr_tap(p: AovProfile) -> bool { p.beauty_hdr || p.normal_mode == .WorldSpace || p.emission || p.shadows }
+
+/// needs_depth_exr says whether the take must also record depth as EXR files.
+pub fn AovProfile.needs_depth_exr(p: AovProfile) -> bool { p.normal_mode == .DepthGeometric }
+
+/// needs_players_capture says whether the take must also capture the players layer.
+pub fn AovProfile.needs_players_capture(p: AovProfile) -> bool { p.players_hdr }
+
+/// needs_exr_processing says whether EXR files must be read or written after the capture.
+pub fn AovProfile.needs_exr_processing(p: AovProfile) -> bool {
+    p.players_hdr || p.normal_mode == .DepthGeometric || p.emission || p.shadows || p.multipart
+}
+
+/// effective_passes returns the passes the take delivers, in order. Shadows also need the beauty pass.
+pub fn AovProfile.effective_passes(p: AovProfile) -> Vec<AovPass> {
+    // Color passes come first.
+    let passes: Vec<AovPass> = []
+    if p.beauty_hdr || p.shadows { passes.push(.BeautyHdr) }
+    if p.players_hdr { passes.push(.PlayersHdr) }
+
+    // Data passes follow.
+    match p.normal_mode {
+        .Off => {},
+        .WorldSpace => { passes.push(.NormalWs) },
+        .DepthGeometric => { passes.push(.NormalDepth) },
+    }
+    if p.emission { passes.push(.Emission) }
+    if p.shadows { passes.push(.Shadows) }
+    passes
+}

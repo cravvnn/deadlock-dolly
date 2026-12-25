@@ -1,0 +1,92 @@
+namespace dolly_bridge.publication.tests
+
+test "dof preflight ready and missing reports" {
+    let fs_ok = FakeDofFs {
+        present_files: [],
+        build: .Some(5432),
+        has_shader: true,
+        has_material: true,
+    }
+    let ok = dolly_bridge.publication.fx.check_dof_installation(mut fs_ok, "C:/Deadlock/game", "DX11")
+    assert ok.ok
+    assert ok.renderer == "dx11"
+    assert !ok.has_dynamic_compiler
+    assert ok.missing_compiler_files.len() == 2
+    assert dolly_bridge.publication.fx.dof_preflight_summary(ok).contains("precompiled shader ready")
+
+    let fs_bad = FakeDofFs {
+        present_files: ["C:/Deadlock/game/bin/win64/vfx_dx11.dll", "C:/Deadlock/game/bin/win64/slang.dll"],
+        build: .None,
+        has_shader: false,
+        has_material: true,
+    }
+    let bad = dolly_bridge.publication.fx.check_dof_installation(mut fs_bad, "C:/Deadlock/game", "vulkan")
+    assert !bad.ok
+    assert bad.has_dynamic_compiler
+    assert bad.problems.len() == 1
+    let text = dolly_bridge.publication.fx.format_dof_preflight_report(bad)
+    assert text.contains("Precompiled shader: missing")
+}
+
+test "editor actions defaults and vk codes" {
+    let defaults = dolly_bridge.publication.session.default_action_bindings()
+    assert defaults.len() == 49
+    let validated = dolly_bridge.publication.session.validate_action_bindings([])?
+    assert validated.len() == 49
+
+    assert dolly_bridge.publication.session.action_id("capture").get()? == 0
+    assert dolly_bridge.publication.session.action_id("roll_right").get()? == 25
+    assert dolly_bridge.publication.session.action_id("scene_move").is_none()
+
+    assert (try dolly_bridge.publication.session.new_binding("F7")).is_err()
+    assert (try dolly_bridge.publication.session.new_binding("Ctrl", true, false, false)).is_err()
+
+    let repl = dolly_bridge.publication.session.new_binding("R", true, true, false)?
+    assert repl.vk()? == 0x52
+    assert repl.modifiers() == 3
+    assert repl.packed_chord()? == 0x00030052
+    assert repl.label() == "Ctrl+Alt+R"
+}
+
+test "editor actions scope collisions and reserved keys" {
+    // Reserved viewport transform key fails.
+    let bad_reserved = [
+        dolly_bridge.publication.session.NamedBinding {
+            action: "scene_move",
+            binding: .Some(dolly_bridge.publication.session.EditorBinding { key: "Enter" }),
+        },
+    ]
+    assert (try dolly_bridge.publication.session.validate_action_bindings(bad_reserved)).is_err()
+
+    // Duplicate across Studio and Replay/Flight fails.
+    let bad_studio = [
+        dolly_bridge.publication.session.NamedBinding {
+            action: "scene_outliner",
+            binding: .Some(dolly_bridge.publication.session.EditorBinding { key: "P" }),
+        },
+    ]
+    assert (try dolly_bridge.publication.session.validate_action_bindings(bad_studio)).is_err()
+
+    // Unknown action name fails.
+    let bad_name = [
+        dolly_bridge.publication.session.NamedBinding { action: "unknown_action", binding: Option.None },
+    ]
+    assert (try dolly_bridge.publication.session.validate_action_bindings(bad_name)).is_err()
+
+    // Legacy object_picker binding is silently cleared while disabled.
+    let legacy_picker = [
+        dolly_bridge.publication.session.NamedBinding {
+            action: "object_picker",
+            binding: .Some(dolly_bridge.publication.session.EditorBinding { key: "R" }),
+        },
+    ]
+    let out = dolly_bridge.publication.session.validate_action_bindings(legacy_picker)?
+    let picker_found = false
+    for entry in out {
+        if entry.action == "object_picker" {
+            picker_found = true
+            assert entry.binding.is_none()
+        }
+    }
+    assert picker_found
+}

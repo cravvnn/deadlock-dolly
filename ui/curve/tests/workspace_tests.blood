@@ -1,0 +1,261 @@
+namespace dolly_ui.curve
+
+/// OPENED is the state of the app when it opens a shot.
+priv const OPENED: CurveContext = CurveContext { session: 1, revision: 1 }
+
+/// smooth_shot returns a smooth shot with four free keys.
+priv fn smooth_shot() -> CurveShot {
+    let shot = turning_shot([10.0, 20.0, 30.0, 40.0])
+    CurveShot { id: 1, interpolation: .Smooth, ..shot }
+}
+
+/// opened returns an editor that shows a shot with a selected key.
+priv fn opened(move shot: CurveShot, selected: Option<u64>) -> CurveWorkspace {
+    let state = CurveWorkspace {}
+    state.refresh(move shot, selected, 0.0, OPENED, play)
+    state
+}
+
+test "an edit returns the change once" {
+    let state = opened(smooth_shot(), .Some(1))
+    assert state.begin(1, .X) && state.is_current()
+    assert state.commit(12.5) == .Some(ValueEdit { index: 1, channel: .X, value: 12.5 })
+    assert state.gesture().is_none() && state.commit(13.0).is_none()
+}
+
+test "an edit without a change or with a bad number returns nothing" {
+    let state = opened(smooth_shot(), .Some(1))
+    let original = state.shot().keys[1].value(.X)
+    for value in [original, std.f64.NAN, std.f64.INFINITY, 1.0000001e8] {
+        assert state.begin(1, .X) && state.commit(value).is_none() && state.gesture().is_none()
+    }
+    for value in [0.49f64, 4.01] { assert state.begin(1, .AspectRatio) && state.commit(value).is_none() }
+    assert state.begin(1, .AspectRatio) && state.commit(4.0) == .Some(ValueEdit { index: 1, channel: .AspectRatio, value: 4.0 })
+    assert state.begin(1, .X) && state.commit(-1e8).is_some()
+}
+
+test "only a free key with a valid number can change" {
+    let shot = smooth_shot()
+    shot.keys[0].is_free = false
+    shot.keys[2].values[0] = 2e8
+    let state = opened(move shot, .Some(1))
+    assert !state.begin(0, .X) && !state.begin(2, .X) && state.begin(2, .Y) && !state.begin(4, .X)
+    assert state.begin(1, .X)
+    state.is_enabled = false
+    assert !state.is_current() && state.commit(1.0).is_none() && !state.begin(1, .X)
+}
+
+/// Upset is something that ends an edit.
+@derive(Copy, Eq)
+priv enum Upset { Nothing, Reload, OtherId, Revision, Session, Deselect, OtherKey, KeyMoved, KeyGone, Attached }
+
+/// after_upset returns whether an edit survives a refresh.
+priv fn after_upset(upset: Upset) -> bool {
+    let state = opened(smooth_shot(), .Some(1))
+    assert state.begin(1, .X)
+    let (shot, context, selected) = (smooth_shot(), OPENED, Option<u64>.Some(1))
+    match upset {
+        .Nothing | .Reload => {},
+        .OtherId => { shot.id = 2 },
+        .Revision => { context.revision = 2 },
+        .Session => { context.session = 2 },
+        .Deselect => { selected = .None },
+        .OtherKey => { selected = .Some(2) },
+        .KeyMoved => { shot.keys[1].time += 0.125 },
+        .KeyGone => { shot.keys = turning_shot([10.0, 20.0, 30.0]).keys.clone() },
+        .Attached => { shot.keys[1].is_free = false },
+    }
+    state.refresh(move shot, selected, 3.0, context, play)
+    assert state.gesture().is_some() == state.is_current()
+    state.is_current()
+}
+
+test "a refresh ends an edit when anything around it changed" {
+    assert after_upset(.Nothing) && after_upset(.Reload)
+    for upset in [Upset.OtherId, .Revision, .Session, .Deselect, .OtherKey, .KeyMoved, .KeyGone, .Attached] { assert !after_upset(upset) }
+}
+
+test "a drag moves the number by the distance of the pointer" {
+    let state = opened(smooth_shot(), .Some(1))
+    let plot = PlotBounds { rect: PlotRect { left: 0.0, top: 0.0, right: 100.0, bottom: 200.0 }, start: 0.0, end: 5.0, range: ValueRange { low: 0.0, high: 100.0 } }
+    assert state.dragged_value(plot, 100.0, 80.0).is_none() && state.begin(1, .Y)
+    assert is_near(state.dragged_value(plot, 100.0, 80.0) ?? 0.0, 7.0) && is_near(state.dragged_value(plot, 100.0, 120.0) ?? 0.0, -13.0)
+    assert state.dragged_value(plot, 100.0, std.f64.NAN).is_none()
+
+    // The aspect ratio stops at its limits.
+    assert state.begin(1, .AspectRatio)
+    assert state.dragged_value(plot, 100.0, 0.0) == .Some(4.0) && state.dragged_value(plot, 100.0, 200.0) == .Some(0.5)
+
+    // Another number stops the drag at the limit.
+    let high = PlotBounds { range: ValueRange { low: 0.0, high: 1e9 }, ..plot }
+    assert state.begin(1, .X) && state.dragged_value(high, 200.0, 0.0).is_none()
+}
+
+test "a tangent edit returns the change or the reason against it" {
+    let state = opened(smooth_shot(), .Some(1))
+    let fine = Tangent.Linked { slope: 4.0 }
+    assert state.begin_tangent(1, .Z, (1.0, 2.0))
+    let .Some(draft) = state.tangent_draft(fine, { shot => if shot.keys[1].tangent(.Z) == fine { .None } else { .Some("wrong draft") } }) else {
+        assert false
+        return
+    }
+    assert draft.keys[1].tangent(.Z) == fine && state.shot().keys[1].tangent(.Z) == .Auto
+
+    // A refused draft keeps the edit going.
+    assert state.tangent_draft(.Flat, { _ => .Some("too steep") }).is_none() && state.tangent_error() == "too steep" && state.is_current()
+    assert state.tangent_draft(.Broken { incoming: 1.0, outgoing: std.f64.NAN }, { _ => .None }).is_none()
+    assert state.tangent_error() == "Camera tangent must be a finite number"
+    assert state.commit_tangent(fine, { _ => .None }) == .Some(TangentEdit { index: 1, channel: .Z, tangent: fine })
+    assert state.tangent_error() == "" && state.gesture().is_none()
+
+    // The same tangent and a refused one change nothing.
+    assert state.begin_tangent(1, .Z, (1.0, 2.0)) && state.commit_tangent(.Auto, { _ => .None }).is_none()
+    assert state.begin_tangent(1, .Z, (1.0, 2.0)) && state.commit_tangent(fine, { _ => .Some("no") }).is_none() && state.gesture().is_none()
+}
+
+test "only a smooth position has a tangent" {
+    let state = opened(smooth_shot(), .Some(1))
+    for channel in CHANNELS { assert state.begin_tangent(1, channel, (0.0, 0.0)) == channel.is_position() }
+    for other in [Interpolation.Linear, .Spline, .Track, .Step] {
+        let changed = opened(CurveShot { interpolation: other, ..smooth_shot() }, .Some(1))
+        assert !changed.begin_tangent(1, .X, (0.0, 0.0)) && changed.begin(1, .X)
+    }
+}
+
+test "one kind of edit cannot finish the other" {
+    let state = opened(smooth_shot(), .Some(1))
+    assert state.begin(1, .X) && state.commit_tangent(.Flat, { _ => .None }).is_none() && state.gesture().is_none()
+    assert state.begin_tangent(1, .X, (0.0, 0.0)) && state.commit(3.0).is_none() && state.gesture().is_none()
+}
+
+/// ranged returns an editor whose plots all have a range that is easy to tell from a fitted one.
+priv fn ranged() -> CurveWorkspace {
+    let state = opened(smooth_shot(), .Some(1))
+    for at in 0..7 { state.ranges[at] = .Some(ValueRange { low: -5000.0, high: 5000.0 }) }
+    state
+}
+
+/// kept returns how many plots still have that range.
+priv fn kept(state: CurveWorkspace) -> u64 {
+    let count: u64 = 0
+    for range in state.ranges { if range == .Some(ValueRange { low: -5000.0, high: 5000.0 }) { count += 1 } }
+    count
+}
+
+test "plots keep their ranges until the curve makes no sense in them" {
+    // A changed number keeps every range.
+    let state = ranged()
+    state.view = TimelineView { start: 1.0, end: 2.0 }
+    state.refresh(smooth_shot().with_value(1, .X, 77.0), .Some(1), 0.0, CurveContext { session: 1, revision: 2 }, play)
+    assert kept(state) == 7 && state.view.start == 1.0
+
+    // Another shot, another camera and another number of keys fit again. Only another shot resets the time.
+    state.refresh(smooth_shot(), .Some(1), 0.0, CurveContext { session: 2, revision: 1 }, play)
+    assert kept(state) == 0 && state.view == TimelineView {}
+    let camera = ranged()
+    camera.view = TimelineView { start: 1.0, end: 2.0 }
+    camera.refresh(CurveShot { camera: 3, ..smooth_shot() }, .Some(1), 0.0, OPENED, play)
+    assert kept(camera) == 0 && camera.view.end == 2.0
+    let shorter = ranged()
+    let cut = smooth_shot()
+    cut.keys = turning_shot([10.0, 20.0, 30.0]).keys.clone()
+    shorter.refresh(move cut, .Some(1), 0.0, OPENED, play)
+    assert kept(shorter) == 0
+
+    // An angle that turns to another branch fits again.
+    let turned = ranged()
+    turned.refresh(smooth_shot().with_value(0, .Yaw, -175.0), .Some(1), 0.0, OPENED, play)
+    assert kept(turned) == 6 && turned.ranges[4].is_none()
+    let unwrapped = ranged()
+    unwrapped.refresh(CurveShot { turns_shortest: false, ..smooth_shot() }, .Some(1), 0.0, OPENED, play)
+    assert kept(unwrapped) == 5 && unwrapped.ranges[4].is_none() && unwrapped.ranges[5].is_none()
+}
+
+test "a refresh checks the selection, the playhead and the visible time" {
+    let state = opened(smooth_shot(), .Some(4))
+    assert state.selected().is_none()
+    state.select(3)
+    state.select(4)
+    assert state.selected() == .Some(3)
+    state.view = TimelineView { start: 3.0, end: 4.0 }
+    state.refresh(CurveShot { duration: 3.0, ..smooth_shot() }, .Some(0), -2.0, OPENED, play)
+    assert state.view == TimelineView {} && state.current_time() == 0.0 && state.selected() == .Some(0)
+}
+
+test "a shot without keys shows a level line" {
+    let state = CurveWorkspace {}
+    let plot = state.bounds(.X, 640.0, 220.0, 1.0, play)
+    assert (plot.start, plot.end) == (0.0, 1.0) && plot.range == ValueRange { low: -13.0, high: 13.0 }
+    let empty = CurveShot { standard_aspect: 2.0 }
+    assert empty.samples(.AspectRatio, 0.0, 1.0, play) == [(0.0, 2.0), (1.0, 2.0)] && empty.samples(.Yaw, 3.0, 3.0, play) == [(3.0, 0.0), (4.0, 0.0)]
+}
+
+test "the wheel zooms at the pointer and a drag moves the time" {
+    let plot = PlotBounds { rect: PlotRect { left: 0.0, top: 0.0, right: 100.0, bottom: 50.0 }, start: 0.0, end: 10.0, range: ValueRange { low: 0.0, high: 1.0 } }
+    let view = TimelineView {}
+    assert !view.wheel(plot, 50.0, -120.0, 10.0) && view == TimelineView {}
+    assert view.wheel(plot, 50.0, 120.0, 10.0) && is_near(view.start, 0.75) && is_near(view.end, 9.25)
+    let zoomed = PlotBounds { start: view.start, end: view.end, ..plot }
+    view.drag(zoomed, 50.0, 45.0, 10.0)
+    assert is_near(view.start, 1.175) && is_near(view.end, 9.675)
+    view.drag(zoomed, 50.0, -900.0, 10.0)
+    assert is_near(view.start, 1.5) && is_near(view.end, 10.0)
+}
+
+test "the ease buttons and handles belong to the selected key" {
+    let shot = smooth_shot()
+    shot.keys[1].ease = .Some(.Custom { handles: quantize_handles(LINEAR_HANDLES) })
+    shot.keys[2].ease = .Some(.Step)
+    assert shot.ease_target(.Some(3)) == .Some(2) && shot.ease_target(.Some(1)) == .Some(1) && shot.ease_target(.None).is_none()
+    assert shot.ease_edges(.Some(0)) == [EaseHandle { side: .Out, first: 0 }, EaseHandle { side: .In, first: 0 }]
+    assert shot.ease_edges(.Some(1)) == [EaseHandle { side: .Out, first: 1 }, EaseHandle { side: .In, first: 0 }]
+    assert shot.ease_edges(.Some(3)) == [EaseHandle { side: .In, first: 2 }, EaseHandle { side: .Out, first: 2 }]
+    assert shot.ease_handles(0) == quantize_handles(SMOOTH_HANDLES) && turning_shot([1.0, 2.0]).ease_handles(0) == quantize_handles(LINEAR_HANDLES)
+
+    // A button does nothing when its ease is chosen.
+    let state = opened(shot.clone(), .Some(1))
+    assert state.chosen_ease(.Linear).is_none() && state.chosen_ease(.Step) == .Some(EaseEdit { index: 1, ease: .Step })
+    state.select(0)
+    assert state.chosen_ease(.Smooth) == .Some(EaseEdit { index: 0, ease: .Smooth })
+    assert state.begin_ease(EaseHandle { side: .Out, first: 1 }).is_none()
+    state.select(3)
+    assert state.begin_ease(EaseHandle { side: .In, first: 2 }).is_none() && state.chosen_ease(.Step).is_none()
+    state.is_enabled = false
+    assert state.chosen_ease(.Linear).is_none()
+}
+
+test "a dragged ease saves a preset, custom handles or nothing" {
+    let state = opened(smooth_shot(), .Some(1))
+    let plot = PlotBounds { rect: PlotRect { left: 0.0, top: 0.0, right: 1000.0, bottom: 400.0 }, start: 0.0, end: 5.0, range: ValueRange { low: 0.0, high: 100.0 } }
+    let span = state.shot().span_after(.Yaw, 1, plot, 0.0, 1.0)
+    let handle = EaseHandle { side: .Out, first: 1 }
+    let .Some(drag) = state.begin_ease(handle) else {
+        assert false
+        return
+    }
+    assert drag.finish().is_none()
+
+    // Away from the presets the handles stay where the pointer is.
+    let far = span.handle_point(.Out, [0.8, 0.9, 0.0, 0.0])
+    drag.move_to(span, far.0, std.f64.NAN, 1.0)
+    assert drag.finish().is_none()
+    drag.move_to(span, far.0, far.1, 1.0)
+    let custom = CurveEase.Custom { handles: quantize_handles([0.8, 0.9, 2.0 / 3.0, 1.0]) }
+    assert drag.finish() == .Some(EaseEdit { index: 1, ease: custom })
+
+    // Close to a preset they snap to it.
+    let near = span.handle_point(.Out, SMOOTH_HANDLES)
+    drag.move_to(span, near.0 + 2.0, near.1 - 2.0, 1.0)
+    assert drag.finish() == .Some(EaseEdit { index: 1, ease: .Smooth })
+
+    // A curve that already plays the result does not change.
+    for ease in [CurveEase.Smooth, .Custom { handles: quantize_handles(SMOOTH_HANDLES) }] {
+        let same = opened(smooth_shot().with_ease(1, ease), .Some(1))
+        let .Some(again) = same.begin_ease(handle) else {
+            assert false
+            return
+        }
+        again.move_to(span, near.0, near.1, 1.0)
+        assert again.finish().is_none()
+    }
+}

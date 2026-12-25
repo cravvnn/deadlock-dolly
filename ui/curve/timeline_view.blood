@@ -1,0 +1,79 @@
+namespace dolly_ui.curve
+
+/// MIN_WINDOW is the shortest time that a plot shows, in seconds.
+priv const MIN_WINDOW: f64 = 0.001
+
+/// MAX_ZOOM is how many times shorter than the shot the visible time can get.
+priv const MAX_ZOOM: f64 = 500.0
+
+/// ZOOM_STEP is how much of the visible time is left after one notch of the wheel.
+priv const ZOOM_STEP: f64 = 0.85
+
+/// WHEEL_NOTCH is the wheel distance of one notch.
+priv const WHEEL_NOTCH: f64 = 120.0
+
+/// TimelineView is the visible time that the plots share. It shows the whole shot while the end is not after the start.
+@derive(Copy, Eq)
+pub struct TimelineView {
+    /// start is the first visible time in seconds.
+    pub start: f64 = 0.0,
+    /// end is the last visible time in seconds.
+    pub end: f64 = 0.0,
+}
+
+/// held raises a value to the low limit and then lowers it to the high one, so that the high limit wins when they cross.
+priv fn held(value: f64, low: f64, high: f64) -> f64 { std.num.min(std.num.max(value, low), high) }
+
+/// window returns the first and last visible times of a shot.
+pub fn TimelineView.window(view: TimelineView, duration: f64) -> (f64, f64) {
+    let full = std.num.max(duration, MIN_WINDOW)
+    if view.end <= view.start { return (0.0, full) }
+    let start = held(view.start, 0.0, full)
+    (start, held(view.end, start + MIN_WINDOW, full))
+}
+
+/// zoom multiplies the visible time by a factor and keeps the anchor time in place.
+pub fn TimelineView.zoom(mut view: TimelineView, factor: f64, anchor: f64, duration: f64) {
+    // Change the length.
+    let full = std.num.max(duration, MIN_WINDOW)
+    let (start, end) = view.window(full)
+    let span = end - start
+    let next = held(span * factor, full / MAX_ZOOM, full)
+
+    // Keep the anchor in place.
+    let fixed = held(anchor, start, end)
+    let part = if span > 0.0 { (fixed - start) / span } else { 0.0 }
+    view.start = held(fixed - part * next, 0.0, full - next)
+    view.end = view.start + next
+}
+
+/// pan moves the visible time by some seconds and stops at the ends of the shot.
+pub fn TimelineView.pan(mut view: TimelineView, delta: f64, duration: f64) {
+    let full = std.num.max(duration, MIN_WINDOW)
+    let (start, end) = view.window(full)
+    view.start = held(start + delta, 0.0, full - (end - start))
+    view.end = view.start + (end - start)
+}
+
+/// reset shows the whole shot.
+pub fn TimelineView.reset(mut view: TimelineView) { view = TimelineView {} }
+
+/// wheel zooms around the time under the pointer. It returns whether the visible time changed, and otherwise leaves the view as it was.
+pub fn TimelineView.wheel(mut view: TimelineView, plot: PlotBounds, x: f64, delta: f64, duration: f64) -> bool {
+    // Find the time under the pointer.
+    let rect = plot.rect
+    let part = (held(x, rect.left, rect.right) - rect.left) / std.num.max(1.0, rect.right - rect.left)
+    let before = view.window(duration)
+    let next = view
+
+    // Keep the zoom only if it shows something else.
+    next.zoom(ZOOM_STEP.pow(delta / WHEEL_NOTCH), before.0 + (before.1 - before.0) * part, duration)
+    if next.window(duration) == before { return false }
+    view = next
+    true
+}
+
+/// drag moves the visible time with the pointer, from one canvas x to another.
+pub fn TimelineView.drag(mut view: TimelineView, plot: PlotBounds, from: f64, to: f64, duration: f64) {
+    view.pan(-(to - from) / std.num.max(1.0, plot.rect.right - plot.rect.left) * plot.duration(), duration)
+}

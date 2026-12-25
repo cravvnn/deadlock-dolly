@@ -1,0 +1,142 @@
+namespace dolly_anim.cinema
+
+/// CINEMA_BYTES is the size of the cinematography block.
+pub const CINEMA_BYTES: u64 = 76
+/// CINEMA_OFFSET is the block's position in the shared mapping.
+pub const CINEMA_OFFSET: u64 = 2157280
+/// SHAKE_KEYS_BYTES is the size of a shake key block that has room for every key.
+pub const SHAKE_KEYS_BYTES: u64 = 208
+/// SHAKE_KEYS_OFFSET is the shake key block's position in the shared mapping.
+pub const SHAKE_KEYS_OFFSET: u64 = 2157356
+/// ABI is the layout version of both blocks.
+priv const ABI: u32 = 1
+/// KEYS_HEADER is the size of the shake key block before its first key.
+priv const KEYS_HEADER: u64 = 16
+/// KEY_BYTES is the size of one shake key.
+priv const KEY_BYTES: u64 = 12
+
+/// pack returns the 76-byte block that sends the settings to the game. The shake keys travel in their own block.
+pub fn CinemaSettings.pack(settings: CinemaSettings, sequence: u32) -> Vec<u8> fails { CinemaError } {
+    // Write the header, whose flags are reserved.
+    settings.validate()?
+    let block = std.bytes.Bytes.with_capacity(CINEMA_BYTES)
+    block.push_str("DLYCINE1")
+    block.push_u32_le(sequence)
+    block.push_u32_le(ABI)
+    block.push_u32_le(0)
+
+    // Write the Look-At target.
+    block.push_u32_le(settings.look_at_uid)
+    block.push_u32_le(settings.look_at_anchor.index())
+    dolly_anim.push_f32(mut block, settings.look_at_weight)
+    dolly_anim.push_f32(mut block, settings.look_at_offset.x)
+    dolly_anim.push_f32(mut block, settings.look_at_offset.y)
+    dolly_anim.push_f32(mut block, settings.look_at_offset.z)
+
+    // Write the focus target.
+    block.push_u32_le(settings.focus_uid)
+    block.push_u32_le(settings.focus_anchor.index())
+    dolly_anim.push_f32(mut block, settings.focus_offset)
+    dolly_anim.push_f32(mut block, settings.focus_smoothing)
+
+    // Write the shake.
+    block.push_u32_le(settings.shake_preset.index())
+    dolly_anim.push_f32(mut block, settings.shake_intensity)
+    dolly_anim.push_f32(mut block, settings.shake_speed)
+    block.push_u32_le(settings.shake_seed)
+    std.bytes.Bytes.into_vec(move block)
+}
+
+/// pack_shake_keys returns the block with only the keys in use, as a shot file holds it.
+pub fn CinemaSettings.pack_shake_keys(settings: CinemaSettings, sequence: u32) -> Vec<u8> fails { CinemaError } {
+    // Write the header.
+    settings.validate()?
+    let block = std.bytes.Bytes.with_capacity(SHAKE_KEYS_BYTES)
+    block.push_str("DLYSHK1\0")
+    block.push_u32_le(sequence)
+    block.push_u16_le(ABI.to_u16())
+    block.push_u16_le(settings.shake_keys.len().to_u16())
+
+    // Append the keys.
+    for key in settings.shake_keys {
+        dolly_anim.push_f32(mut block, key.time)
+        dolly_anim.push_f32(mut block, key.intensity)
+        dolly_anim.push_f32(mut block, key.speed)
+    }
+    std.bytes.Bytes.into_vec(move block)
+}
+
+/// pack_shake_slot returns the 208-byte block for the shared mapping, with the unused keys zeroed.
+pub fn CinemaSettings.pack_shake_slot(settings: CinemaSettings, sequence: u32) -> Vec<u8> fails { CinemaError } {
+    let block = settings.pack_shake_keys(sequence)?
+    block.resize_u8(SHAKE_KEYS_BYTES, 0)
+    block
+}
+
+/// pack_shot returns the settings as a shot file holds them: the settings block, then the shake keys if there are any.
+pub fn CinemaSettings.pack_shot(settings: CinemaSettings) -> Vec<u8> fails { CinemaError } {
+    let block = settings.pack(0)?
+    if settings.shake_keys.len() > 0 { block.append_move(settings.pack_shake_keys(0)?) }
+    block
+}
+
+/// unpack reads a settings block and the shake keys that may follow it.
+pub fn CinemaSettings.unpack(data: [u8]) -> CinemaSettings fails { CinemaError } {
+    // Check the header.
+    if data.len() < CINEMA_BYTES { fail invalid("Cinema block has the wrong size") }
+    let known = data[0..8].starts_with("DLYCINE1") && std.bytes.load_u32_le(data, 12) == ABI && std.bytes.load_u32_le(data, 16) == 0
+    let look_at = Anchor.from_index(std.bytes.load_u32_le(data, 24))
+    let focus = Anchor.from_index(std.bytes.load_u32_le(data, 48))
+    let shake = ShakePreset.from_index(std.bytes.load_u32_le(data, 60))
+    if !known { fail invalid("Cinema block does not match this build") }
+
+    // Every choice must be one this build knows.
+    let .Some(look_at_anchor) = look_at else { fail invalid("Cinema block does not match this build") }
+    let .Some(focus_anchor) = focus else { fail invalid("Cinema block does not match this build") }
+    let .Some(shake_preset) = shake else { fail invalid("Cinema block does not match this build") }
+
+    // Read the values and the keys after them.
+    let settings = CinemaSettings {
+        look_at_uid: std.bytes.load_u32_le(data, 20),
+        look_at_anchor,
+        look_at_weight: dolly_anim.load_f32(data, 28),
+        look_at_offset: load_vec3(data, 32),
+        focus_uid: std.bytes.load_u32_le(data, 44),
+        focus_anchor,
+        focus_offset: dolly_anim.load_f32(data, 52),
+        focus_smoothing: dolly_anim.load_f32(data, 56),
+        shake_preset,
+        shake_intensity: dolly_anim.load_f32(data, 64),
+        shake_speed: dolly_anim.load_f32(data, 68),
+        shake_seed: std.bytes.load_u32_le(data, 72),
+        shake_keys: if data.len() > CINEMA_BYTES { unpack_shake_keys(data[CINEMA_BYTES..data.len()])? } else { [] },
+    }
+    settings.validate()?
+    settings
+}
+
+/// load_vec3 reads three single-precision numbers.
+priv fn load_vec3(data: [u8], at: u64) -> Vec3 {
+    Vec3 { x: dolly_anim.load_f32(data, at), y: dolly_anim.load_f32(data, at + 4), z: dolly_anim.load_f32(data, at + 8) }
+}
+
+/// unpack_shake_keys reads a shake key block of either size. It checks each key but not their order, which belongs to the settings.
+pub fn unpack_shake_keys(data: [u8]) -> Vec<ShakeKey> fails { CinemaError } {
+    // Check the header and size.
+    if data.len() < KEYS_HEADER { fail invalid("Shake keys block is too small") }
+    let count = std.bytes.load_u16_le(data, 14).to_u64()
+    if !data[0..8].starts_with("DLYSHK1\0") || std.bytes.load_u16_le(data, 12).to_u32() != ABI || count > MAX_SHAKE_KEYS {
+        fail invalid("Shake keys block does not match this build")
+    }
+    if data.len() != KEYS_HEADER + count * KEY_BYTES && data.len() != SHAKE_KEYS_BYTES { fail invalid("Shake keys block has the wrong size") }
+
+    // Read the keys in use.
+    let keys: Vec<ShakeKey> = []
+    for index in 0..count {
+        let at = load_vec3(data, KEYS_HEADER + index * KEY_BYTES)
+        let key = ShakeKey { time: at.x, intensity: at.y, speed: at.z }
+        key.validate()?
+        keys.push(key)
+    }
+    keys
+}

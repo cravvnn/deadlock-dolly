@@ -1,0 +1,49 @@
+namespace dolly_replay.microdemo
+
+/// FLUSH_SECONDS is how far a flush record moves the server time. The client destroys an entity only after the delay of its interpolation,
+/// which is well below a second.
+priv const FLUSH_SECONDS: f64 = 5.0
+
+/// Gone remembers the entities that the client may still have to destroy. It destroys them by index and serial,
+/// so one that comes back too early would disappear again.
+@derive(Eq)
+priv struct Gone {
+    /// removed maps the index and serial of each entity to the server tick at which the client lost it.
+    priv removed: Map<u64, u32> = Map.new<u64, u32>(),
+    /// last_seek is the server tick of the last seek, or none before the first one.
+    priv last_seek: Option<u32> = .None,
+}
+
+/// flush_ticks returns FLUSH_SECONDS in ticks.
+priv fn flush_ticks(interval: f32) -> u32 { if interval > 0.0 { (FLUSH_SECONDS / interval.to_f64()).ceil().to_u32() } else { 320 } }
+
+/// handle_of joins an index and a serial.
+priv fn handle_of(index: u32, serial: u32) -> u64 { (index.to_u64() << 32) | serial.to_u64() }
+
+/// note_gone records that the client loses an entity at a server tick.
+priv fn note_gone(mut g: Gone, index: u32, serial: u32, server_tick: u32) { g.removed.insert(handle_of(index, serial), server_tick) }
+
+/// prune_gone forgets the entities that the client has destroyed before a server tick.
+priv fn prune_gone(mut g: Gone, server_tick: u32, delay: u32) {
+    for (handle, at) in g.removed.entries() { if server_tick.to_u64() >= at.to_u64() + delay.to_u64() { g.removed.remove(handle) } }
+}
+
+/// is_watching says whether playback after a seek can bring back an entity too early.
+priv fn is_watching(g: Gone, server_tick: u32, delay: u32) -> bool {
+    if g.last_seek is .Some(at) { !g.removed.is_empty() && server_tick.to_u64() < at.to_u64() + delay.to_u64() } else { false }
+}
+
+/// brings_back says whether a state has an entity again that the client may still destroy. Hidden classes do not count.
+priv fn brings_back(g: Gone, state: dolly_replay.entity.State, hidden: Set<u32>) -> bool {
+    for handle in g.removed.keys_view() {
+        let .Some(entity) = state.entities[handle >> 32] else { continue }
+        if entity.serial.to_u64() == handle & 0xFFFFFFFF && entity.is_active && !hidden.contains(entity.class) { return true }
+    }
+    false
+}
+
+/// creates_gone says whether some entries create an entity that the client may still destroy.
+priv fn creates_gone(g: Gone, ops: [dolly_replay.entity.Op]) -> bool {
+    for op in ops { if op.action is .Create { serial, .. } && g.removed.contains(handle_of(op.index, serial)) { return true } }
+    false
+}

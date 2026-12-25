@@ -1,0 +1,164 @@
+namespace dolly_ui.scene_stage.scene
+
+/// TITLE is the Scene page heading.
+pub const TITLE: str = "Scene"
+
+/// SUBTITLE explains the Scene page under the heading.
+pub const SUBTITLE: str = "Weather, props and lights for the shot, drawn by Dolly in game."
+
+/// SCENE_COLUMNS defines the two-column bento widths matching scene_page.py.
+pub const SCENE_COLUMNS: dolly_ui.pages.ColumnSpec = dolly_ui.pages.ColumnSpec { main: 613, side: 297, gap: 20, main_min: 520, side_min: 297 }
+
+/// BENTO_GAP is the gutter between Scene cards in design pixels.
+pub const BENTO_GAP: i64 = 20
+
+/// CAPTION_MIN is the minimum slider caption column width in design pixels.
+pub const CAPTION_MIN: i64 = 120
+
+/// TIGHT_GAP is the spacing inside an atomic cluster row in design pixels.
+pub const TIGHT_GAP: i64 = 4
+
+/// CLUSTER_GAP is the horizontal spacing inside tabs, XYZ, and RGB clusters.
+pub const CLUSTER_GAP: i64 = 6
+
+/// ROW_GAP is the spacing between sibling controls inside a section.
+pub const ROW_GAP: i64 = 6
+
+/// SECTION_GAP is the spacing between distinct control groups in one card.
+pub const SECTION_GAP: i64 = 12
+
+/// DEFAULT_MAX_OBJECTS caps the number of placed objects per shot.
+pub const DEFAULT_MAX_OBJECTS: u64 = 64
+
+/// MAX_CATALOG_ROWS caps the number of catalog tiles kept per refresh.
+pub const MAX_CATALOG_ROWS: u64 = 200
+
+/// MAX_THUMB_REQUESTS caps the initial batch of background thumbnail requests.
+pub const MAX_THUMB_REQUESTS: u64 = 120
+
+/// WEATHER_INFO explains weather persistence.
+pub const WEATHER_INFO: str = "Saved with the shot. Playback, scrubbing and export match exactly."
+
+/// QUALITY_INFO explains weather detail quality levels.
+pub const QUALITY_INFO: str = "Weather detail for live preview and video exports. High adds finer sand, reflections and puddle ripples."
+
+/// WIND_INFO explains wind direction and drift.
+pub const WIND_INFO: str = "Moves haze, flakes and drifts around the map. Direction is where the wind blows toward."
+
+/// PRECIP_INFO explains which presets emit flakes.
+pub const PRECIP_INFO: str = "Snow, rain, sand and ash flakes. Fog and haze presets have none."
+
+/// GROUND_INFO explains coating and haze behavior.
+pub const GROUND_INFO: str = "Coating settles where open sky is above; haze rises to the ceiling."
+
+/// BUILD_UP_INFO explains settling time from shot start.
+pub const BUILD_UP_INFO: str = "Seconds from the shot start for snow, sand or wetness to settle. 0 starts settled."
+
+/// SOFTNESS_INFO_P1 stores a wrapped segment of SOFTNESS_INFO.
+priv const SOFTNESS_INFO_P1: str = "Feathers the light, like Blender's light Radius and spot Blend: a softer cone edge, a larger source "
+/// SOFTNESS_INFO_P2 stores a wrapped segment of SOFTNESS_INFO.
+priv const SOFTNESS_INFO_P2: str = "and a gentler fade toward its range. 0 % is the hard light. ◆ keys the light's look at the Anim playhead."
+
+/// SOFTNESS_INFO explains light softness feathering and ◆ keying.
+pub const SOFTNESS_INFO: str = "${SOFTNESS_INFO_P1}${SOFTNESS_INFO_P2}"
+
+/// LENS_MOTION_INFO_P1 stores a wrapped segment of LENS_MOTION_INFO.
+priv const LENS_MOTION_INFO_P1: str = "Camera moves push the drops: dolly forward for more hits, strafe or turn to drag them, and fast "
+/// LENS_MOTION_INFO_P2 stores a wrapped segment of LENS_MOTION_INFO.
+priv const LENS_MOTION_INFO_P2: str = "moves streak and shed water. Follows the authored path, so every render matches. 0 is off."
+
+/// LENS_MOTION_INFO explains how camera motion pushes lens raindrops.
+pub const LENS_MOTION_INFO: str = "${LENS_MOTION_INFO_P1}${LENS_MOTION_INFO_P2}"
+
+/// WET_GROUND_INFO_P1 stores a wrapped segment of WET_GROUND_INFO.
+priv const WET_GROUND_INFO_P1: str = "Darkens flat ground with a glossy sky and sun sheen and fills puddles; hero footsteps ripple and "
+/// WET_GROUND_INFO_P2 stores a wrapped segment of WET_GROUND_INFO.
+priv const WET_GROUND_INFO_P2: str = "splash. Works with or without a weather preset; wetter in rain. 0 is off."
+
+/// WET_GROUND_INFO explains wet ground and puddle reflections.
+pub const WET_GROUND_INFO: str = "${WET_GROUND_INFO_P1}${WET_GROUND_INFO_P2}"
+
+/// SOFT_REFLECTION_INFO explains the one-click soft reflection preset.
+pub const SOFT_REFLECTION_INFO: str = "Sets a broad, soft highlight look with gentle intensity — great for subtle rim and specular reflections. One Undo step."
+
+/// HERO_INFO explains hero wake parting.
+pub const HERO_INFO: str = "Heroes part the wind, haze and flakes around them."
+
+/// EFFECTS_INFO explains weather export layers.
+pub const EFFECTS_INFO: str = "Weather is always in Color and World, never in Players or Depth."
+
+/// ATMOSPHERE_INFO_P1 stores a wrapped segment of ATMOSPHERE_INFO.
+priv const ATMOSPHERE_INFO_P1: str = "A fog layer and a swapped sky for the shot. Both work with the weather Off: the fog tints the far "
+/// ATMOSPHERE_INFO_P2 stores a wrapped segment of ATMOSPHERE_INFO.
+priv const ATMOSPHERE_INFO_P2: str = "scene (and any weather haze), the sky replaces only the map's far sky. Saved with the shot."
+
+/// ATMOSPHERE_INFO explains per-shot fog layer and sky swap.
+pub const ATMOSPHERE_INFO: str = "${ATMOSPHERE_INFO_P1}${ATMOSPHERE_INFO_P2}"
+
+/// LENS_INFO explains raindrops landing on the camera lens.
+pub const LENS_INFO: str = "Water drops land on the lens while the shot rains, run down and leave trails. Under a roof no new drops land. Drawn on Color and World only."
+
+/// TRAILS_INFO_P1 stores a wrapped segment of TRAILS_INFO.
+priv const TRAILS_INFO_P1: str = "Heroes leave footprints in snow, sand, dust and ash, and ripple and splash on wet ground. Dolly "
+/// TRAILS_INFO_P2 stores a wrapped segment of TRAILS_INFO.
+priv const TRAILS_INFO_P2: str = "reads where they walk from the replay when you open it, and keeps it in its own file beside the map "
+/// TRAILS_INFO_P3 stores a wrapped segment of TRAILS_INFO.
+priv const TRAILS_INFO_P3: str = "data. The replay itself is never changed."
+
+/// TRAILS_INFO explains hero footprints and puddle ripples.
+pub const TRAILS_INFO: str = "${TRAILS_INFO_P1}${TRAILS_INFO_P2}${TRAILS_INFO_P3}"
+
+/// TRAILS_NONE is shown before hero tracks are ready.
+pub const TRAILS_NONE: str = "Hero tracks: appear as the shot plays."
+
+/// OFF_NOTICE is shown while weather is turned off.
+pub const OFF_NOTICE: str = "Pick a preset to turn on wind, flakes and haze."
+
+/// ON_NOTICE is shown while weather is active.
+pub const ON_NOTICE: str = "Also in game: F8 → Scene. Both edit the same shot."
+
+/// CATALOG_INFO explains the stock VPK asset browser.
+pub const CATALOG_INFO: str = "Only Deadlock's stock pak01_dir.vpk is browsed. Models are cached in Dolly's local folder and thumbnails render in the background."
+
+/// PLACED_INFO explains shared editing with the in-game drawer.
+pub const PLACED_INFO: str = "Also in game: F8 → Scene → Objects and lights. Both edit the same shot."
+
+/// INSPECTOR_INFO explains lights versus props.
+pub const INSPECTOR_INFO: str = "Lights are drawn by Dolly; props place the stock model in the scene."
+
+/// CAMERA_INFO explains Focus camera and Aim from camera actions.
+pub const CAMERA_INFO: str = "Focus camera moves only the paused view to frame this object. Aim from camera points this object along your current view."
+
+/// PLAYERS_INFO explains the Players layer checkbox default.
+pub const PLAYERS_INFO: str = "Off by default: custom lights stay in Color and World, never the Players layer."
+
+/// PLUME_LABEL is the label for volumetric plumes.
+pub const PLUME_LABEL: str = "Plume"
+
+/// FOG_VOLUME_LABEL is the label for localized fog volumes.
+pub const FOG_VOLUME_LABEL: str = "Fog volume"
+
+/// DEFAULT_ASSET_PROMPT is shown before a catalog tile is chosen.
+pub const DEFAULT_ASSET_PROMPT: str = "Double-click a tile or click Add to place."
+
+/// QUALITY_LABELS lists weather detail quality dropdown choices.
+pub const QUALITY_LABELS: [str; 2] = ["Standard", "High"]
+
+/// PROP_CATEGORY_FILTERS lists prop filter choices matching vpk_models.PROP_CATEGORY_FILTERS.
+pub const PROP_CATEGORY_FILTERS: [str; 8] = [
+    "All", "Favorites", "Props", "Street", "Architecture", "Vehicles", "Foliage", "Misc",
+]
+
+/// CHARACTER_SUBCATEGORIES lists character filter choices matching vpk_models.CHARACTER_SUBCATEGORIES.
+pub const CHARACTER_SUBCATEGORIES: [str; 7] = [
+    "All", "Favorites", "Heroes", "Modded", "WIP / Legacy", "Weapons & Gear", "NPCs & Bosses",
+]
+
+/// LIGHT_LABELS lists light type labels matching vpk_thumbnails.LIGHT_TYPES order.
+pub const LIGHT_LABELS: [str; 5] = ["Omni", "Spot", "Directional", "Ortho", "Barn"]
+
+/// LIGHT_TILE_LABELS lists Lights tab tiles including Plume and Fog volume.
+pub const LIGHT_TILE_LABELS: [str; 7] = ["Omni", "Spot", "Directional", "Ortho", "Barn", "Plume", "Fog volume"]
+
+/// WEATHER_PRESETS lists built-in scene weather presets.
+pub const WEATHER_PRESETS: [str; 7] = ["Off", "Snow", "Rain", "Sandstorm", "Ash", "Fog", "Haze"]

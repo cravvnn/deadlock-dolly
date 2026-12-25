@@ -1,0 +1,113 @@
+namespace dolly_bridge.publication.wire
+
+/// FNV_OFFSET is the 64-bit FNV-1a basis offset used for native model tokens.
+priv const FNV_OFFSET: u64 = 14695981039346656037
+
+/// FNV_PRIME is the 64-bit FNV-1a prime multiplier.
+priv const FNV_PRIME: u64 = 1099511628211
+
+/// MAX_ATTACH_SEGMENTS caps compiled camera-attach segments.
+pub const MAX_ATTACH_SEGMENTS: u64 = 256
+
+/// MAX_SHOT_BYTES caps native shot effect wire payloads.
+pub const MAX_SHOT_BYTES: u64 = 2096128
+
+/// model_token computes the 64-bit FNV-1a hash of a UTF-8 model path matching native_effects.model_token.
+pub fn model_token(model: str) -> u64 {
+    let value = FNV_OFFSET
+    for i in 0..model.len() {
+        value ^= model.byte(i).to_u64()
+        value = value.wrapping_mul(FNV_PRIME)
+    }
+    value
+}
+
+/// attach_point_id maps a camera attach point name ("eyes", "weapon", "bone") to its wire integer ID.
+pub fn attach_point_id(name: str) -> Option<u32> {
+    match name {
+        "eyes" => .Some(0),
+        "weapon" => .Some(1),
+        "bone" => .Some(2),
+        _ => .None,
+    }
+}
+
+/// ATTACH_FLAG_DEAD_EYES_HOLD holds the camera on death.
+pub const ATTACH_FLAG_DEAD_EYES_HOLD: u32 = 32
+
+/// ATTACH_FLAG_DEAD_EYES_RAGDOLL follows the hero ragdoll on death.
+pub const ATTACH_FLAG_DEAD_EYES_RAGDOLL: u32 = 64
+
+/// ATTACH_FLAG_ORIENTATION_FREE leaves camera rotation free during attach.
+pub const ATTACH_FLAG_ORIENTATION_FREE: u32 = 128
+
+/// ATTACH_VERSION_DEAD_EYES is the DLYATT01 version required for dead-eyes or free-aim flags.
+pub const ATTACH_VERSION_DEAD_EYES: u32 = 5
+
+/// attach_segment_flags packs DLYATT01 attach segment flags including v0.9.23 dead-eyes bits.
+pub fn attach_segment_flags(
+    hide_body: bool,
+    clearance_auto: bool,
+    orientation_mode: str,
+    lock_vertical_aim: bool,
+    dead_eyes_mode: str,
+) -> u32 {
+    1
+        | (if hide_body { 2 } else { 0 })
+        | (if clearance_auto { 4 } else { 0 })
+        | (if orientation_mode == "rigid" { 8 } else { 0 })
+        | (if lock_vertical_aim { 16 } else { 0 })
+        | (if dead_eyes_mode == "hold" { ATTACH_FLAG_DEAD_EYES_HOLD } else { 0 })
+        | (if dead_eyes_mode == "ragdoll" { ATTACH_FLAG_DEAD_EYES_RAGDOLL } else { 0 })
+        | (if orientation_mode == "free" { ATTACH_FLAG_ORIENTATION_FREE } else { 0 })
+}
+
+/// attach_segment_version selects the minimum DLYATT01 segment format version for flags.
+pub fn attach_segment_version(any_dead_eyes: bool, any_extended: bool, any_blended: bool, any_bones: bool) -> u32 {
+    // Return the lowest segment ABI version covering the active features.
+    if any_dead_eyes { return ATTACH_VERSION_DEAD_EYES }
+    if any_extended { return 4 }
+    if any_blended { return 3 }
+    if any_bones { return 2 }
+    1
+}
+
+/// EffectCatalogEntry summarizes one supported native frame-synchronized effect command.
+@derive(Eq)
+pub struct EffectCatalogEntry {
+    /// command is the Source 2 convar or command name.
+    pub command: str,
+    /// components counts scalar components updated per frame (1 or 4).
+    pub components: u32,
+    /// value_type is "boolean", "integer", "float32", or "vector4".
+    pub value_type: str,
+    /// frame_synchronized reports whether the native plugin applies it each rendered frame.
+    pub frame_synchronized: bool,
+    /// min_value is the lower bound of the supported value range.
+    pub min_value: f64,
+    /// max_value is the upper bound of the supported value range.
+    pub max_value: f64,
+}
+
+/// supported_effects_catalog returns the core frame-synchronized native DOF and camera effect definitions.
+pub fn supported_effects_catalog() -> Vec<EffectCatalogEntry> {
+    [
+        EffectCatalogEntry { command: "r_citadel_depthoffield_enable", components: 1, value_type: "boolean", frame_synchronized: true, min_value: 0.0, max_value: 1.0 },
+        EffectCatalogEntry {
+            command: "r_citadel_depthoffield_focus_distance", components: 1,
+            value_type: "float32", frame_synchronized: true, min_value: 0.0, max_value: 10000.0,
+        },
+        EffectCatalogEntry {
+            command: "r_citadel_depthoffield_aperture_diameter", components: 1,
+            value_type: "float32", frame_synchronized: true, min_value: 0.0, max_value: 3.0,
+        },
+        EffectCatalogEntry {
+            command: "r_citadel_depthoffield_sensor_size", components: 1,
+            value_type: "float32", frame_synchronized: true, min_value: 0.5, max_value: 3.0,
+        },
+        EffectCatalogEntry { command: "r_citadel_depthoffield_mode", components: 1, value_type: "integer", frame_synchronized: true, min_value: 0.0, max_value: 2.0 },
+        EffectCatalogEntry { command: "r_citadel_depthoffield_debug", components: 1, value_type: "boolean", frame_synchronized: true, min_value: 0.0, max_value: 1.0 },
+        EffectCatalogEntry { command: "r_depth_of_field", components: 1, value_type: "boolean", frame_synchronized: true, min_value: 0.0, max_value: 1.0 },
+        EffectCatalogEntry { command: "r_dof_override", components: 1, value_type: "boolean", frame_synchronized: true, min_value: 0.0, max_value: 1.0 },
+    ]
+}

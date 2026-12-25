@@ -1,0 +1,322 @@
+namespace dolly_replay.lift
+
+/// LiftOptions configures stage construction from a parsed LiftPayload.
+@derive(Eq)
+pub struct LiftOptions {
+    /// name overrides the generated stage shot name when non-empty.
+    pub name: str = "",
+    /// filter_mode overrides the payload's filter_mode when set.
+    pub filter_mode: Option<FilterMode> = .None,
+    /// selected_handle identifies the chosen hero in Selected mode.
+    pub selected_handle: i64 = 0,
+    /// stage_map overrides the target stage map when set.
+    pub stage_map: Option<str> = .None,
+    /// pos_epsilon is the root move decimation tolerance in game units.
+    pub pos_epsilon: f64 = DEFAULT_POS_EPSILON,
+    /// yaw_epsilon is the root yaw decimation tolerance in degrees.
+    pub yaw_epsilon: f64 = DEFAULT_YAW_EPSILON,
+    /// camera_source selects live captured camera samples or authored replay keyframes.
+    pub camera_source: CameraSource = .LiveF9,
+    /// include_scene_entities includes non-hero entities when true.
+    pub include_scene_entities: bool = true,
+    /// max_scene_entities limits how many scene entities are lifted.
+    pub max_scene_entities: i64 = DEFAULT_MAX_SCENE_ENTITIES,
+    /// scene_radius bounds scene entity inclusion distance in game units.
+    pub scene_radius: f64 = DEFAULT_SCENE_RADIUS,
+}
+
+/// LiftSessionState tracks progress and cancellation for a replay lift workflow.
+@derive(Eq)
+pub enum LiftSessionState {
+    /// Idle means no lift is active.
+    Idle,
+    /// Requested holds the active capture request id and tick range.
+    Requested {
+        /// request_id is the identifier sent to the native capture helper.
+        request_id: i64,
+        /// span is the requested replay tick span.
+        span: LiftSpan,
+    },
+    /// Validating means a capture payload arrived and is undergoing oracle checks.
+    Validating {
+        /// request_id identifies the capture being validated.
+        request_id: i64,
+    },
+    /// Ready means the lift completed and produced an oracle report.
+    Ready {
+        /// request_id identifies the completed capture.
+        request_id: i64,
+        /// passing_heroes counts heroes that passed the raw bone oracle.
+        passing_heroes: u64,
+    },
+    /// Cancelled means the user aborted the lift before completion.
+    Cancelled,
+    /// Failed holds the error message from a rejected lift.
+    Failed {
+        /// message describes why the lift failed.
+        message: str,
+    },
+}
+
+/// LiftSession is the state machine coordinating request, validation and cancellation.
+@derive(Eq)
+pub struct LiftSession {
+    /// state is the current lifecycle state.
+    pub state: LiftSessionState = .Idle,
+}
+
+/// begin transitions Idle, Ready, Cancelled or Failed into Requested.
+pub fn LiftSession.begin(mut session: LiftSession, request_id: i64, span: LiftSpan) fails { LiftError } {
+    if session.state is .Requested { .. } | .Validating { .. } {
+        fail lift_err("A replay lift is already in progress.")
+    }
+    session.state = .Requested { request_id, span }
+}
+
+/// finish_capture transitions Requested to Validating and evaluates the oracle report.
+pub fn LiftSession.finish_capture(mut session: LiftSession, payload: LiftPayload, min_samples: i64 = 31) -> OracleReport fails { LiftError } {
+    // Transition Requested through Validating to Ready after running the oracle.
+    let .Requested { request_id, .. } = session.state else { fail lift_err("No active replay lift request to validate.") }
+    session.state = .Validating { request_id }
+    let report = validate_lift_oracle(payload, min_samples)
+    session.state = .Ready { request_id, passing_heroes: report.passing_heroes.len() }
+    report
+}
+
+/// cancel transitions an active lift into Cancelled.
+pub fn LiftSession.cancel(mut session: LiftSession) { session.state = .Cancelled }
+
+/// record_failure transitions the session into Failed with message.
+pub fn LiftSession.record_failure(mut session: LiftSession, message: str) { session.state = .Failed { message: message.clone() } }
+
+/// build_stage_from_lift converts a LiftPayload into a validated stage project JSON document.
+pub fn build_stage_from_lift<R: dolly_replay.to_stage.StageRules>(
+    rules: R, payload: LiftPayload, options: LiftOptions = LiftOptions {},
+) -> std.json.Value fails { LiftError } {
+    // Filter heroes and optional scene entities around the capture camera.
+    let mode = options.filter_mode ?? payload.filter_mode
+    let kept = filter_lifted_heroes(payload.heroes, payload.camera.position, mode, options.selected_handle)
+    if kept.is_empty() { fail lift_err("No animated hero tracks available in replay lift capture") }
+    let kept_scene = keep_scene_entities(payload, kept, options)
+
+    // Compute duration and key/bone budgets across all actors.
+    let (t0, t_end) = span_bounds(kept)
+    let span_s = clamp_f64(if t_end - t0 > 0.5 { t_end - t0 } else { 0.5 }, MIN_ANIM_DURATION, MAX_ANIM_DURATION)
+    let budgets = compute_budgets(kept, kept_scene)
+
+    // Build frozen snapshots and decimated bone strips for heroes and scene entities.
+    let (heroes, hero_strips) = build_hero_parts(kept, t0, payload, options, budgets)
+    let (scene_snaps, scene_strips) = build_scene_parts(kept_scene, t0, payload, options, budgets)
+    let strips = hero_strips
+    for strip in move scene_strips { strips.push(move strip) }
+
+    // Materialize the base stage project and attach bone strips via dolly_replay.to_stage.
+    let proj_name = if !std.text.trim(options.name).is_empty() { std.text.trim(options.name) } else {
+        "Lifted Span ${demo_stem(payload.demo_name)} t${payload.start_tick}-${payload.end_tick}"
+    }
+    let snapshot = dolly_replay.to_stage.MomentSnapshot {
+        demo_path: payload.demo_name.clone(), tick: payload.start_tick, tick_rate: payload.tick_rate,
+        map_name: options.stage_map.clone() ?? "dl_midtown", match_time_s: t0,
+        camera_position: payload.camera.position, camera_angles: payload.camera.angles,
+        camera_fov: payload.camera.fov, heroes, scene_entities: scene_snaps,
+    }
+    let stage_opts = dolly_replay.to_stage.StageOptions { name: proj_name, stage_map: options.stage_map.clone(), hold_s: span_s }
+    let project = try { dolly_replay.to_stage.build_stage(rules, snapshot, stage_opts)? } catch {
+        dolly_replay.to_stage.StageError { message } => fail lift_err(message.clone()),
+    }
+    let range = dolly_replay.to_stage.StripRange { start_tick: .Some(payload.start_tick), end_tick: .Some(payload.end_tick) }
+    try { dolly_replay.to_stage.attach_bone_strips(rules, project.to_json(), strips, range)? } catch {
+        dolly_replay.to_stage.StageError { message } => fail lift_err(message.clone()),
+    }
+}
+
+/// LiftBudgets holds the derived per-actor key and bone caps for one stage lift.
+@derive(Copy, Eq)
+priv struct LiftBudgets {
+    /// max_pose_hero caps pose keys per hero.
+    max_pose_hero: u64,
+    /// max_pose_npc caps pose keys per rigged scene entity.
+    max_pose_npc: u64,
+    /// max_move caps move keys per moving actor.
+    max_move: u64,
+    /// bones_per_key caps bones stored in each pose key.
+    bones_per_key: u64,
+    /// init_bones caps bones stored in each initial frozen pose.
+    init_bones: u64,
+}
+
+/// keep_scene_entities filters payload scene entities within the remaining stage actor budget.
+priv fn keep_scene_entities(payload: LiftPayload, kept: [LiftHero], options: LiftOptions) -> Vec<LiftSceneEntity> {
+    // Collect camera and hero anchor positions and keep nearby scene entities.
+    if !options.include_scene_entities || options.max_scene_entities <= 0 || payload.scene_entities.is_empty() { return [] }
+    let refs: Vec<[f64; 3]> = [payload.camera.position]
+    for hero in kept { refs.push(hero.samples[0].origin) }
+    let room = if MAX_STAGE_OBJECTS > kept.len() { MAX_STAGE_OBJECTS - kept.len() } else { 0 }
+    let cap = std.num.min(options.max_scene_entities, room.to_i64())
+    filter_lifted_scene_entities(payload.scene_entities, refs, cap, options.scene_radius)
+}
+
+/// span_bounds computes the earliest and latest sample timestamps across kept heroes.
+priv fn span_bounds(kept: [LiftHero]) -> (f64, f64) {
+    let t0 = kept[0].samples[0].time_s
+    let t_end = kept[0].samples[kept[0].samples.len() - 1].time_s
+    for hero in kept {
+        let first = hero.samples[0].time_s
+        let last = hero.samples[hero.samples.len() - 1].time_s
+        if first < t0 { t0 = first }
+        if last > t_end { t_end = last }
+    }
+    (t0, if t_end > t0 { t_end } else { t0 })
+}
+
+/// compute_budgets derives key and bone caps from the number of kept actors.
+priv fn compute_budgets(heroes: [LiftHero], scene: [LiftSceneEntity]) -> LiftBudgets {
+    // Count rigged and moving scene entities.
+    let rigged_scene: u64 = 0
+    let moving_scene: u64 = 0
+    for ent in scene {
+        if ent.samples.any({ s => !s.pose_bones.is_empty() }) { rigged_scene += 1 }
+        if entity_moves(ent.samples, DEFAULT_POS_EPSILON, DEFAULT_YAW_EPSILON) { moving_scene += 1 }
+    }
+
+    // Derive pose, move and bone caps within wire limits.
+    let total_pose_actors = std.num.max(1u64, heroes.len() + rigged_scene)
+    let max_pose_hero = std.num.max(2u64, std.num.min(32u64, MAX_POSE_KEYS / total_pose_actors))
+    let max_pose_npc = std.num.max(2u64, std.num.min(16u64, max_pose_hero))
+    let total_move_actors = std.num.max(1u64, heroes.len() + moving_scene)
+    let max_move = std.num.max(2u64, MAX_MOVE_KEYS / total_move_actors)
+
+    // Cap per-key and initial bone counts from total planned pose keys.
+    let planned: u64 = 0
+    for h in heroes { planned += std.num.min(h.samples.len(), max_pose_hero) }
+    for e in scene {
+        if e.samples.any({ s => !s.pose_bones.is_empty() }) { planned += std.num.min(e.samples.len(), max_pose_npc) }
+    }
+    let row_cap = MAX_POSE_ROWS / std.num.max(1u64, planned)
+    let bones_per_key = std.num.max(8u64, std.num.min(MAX_BONES_PER_OBJECT, if row_cap > 1 { row_cap - 1 } else { 0 }))
+    let init_cap = MAX_WIRE_ROWS / total_pose_actors
+    let init_bones = std.num.max(8u64, std.num.min(MAX_BONES_PER_OBJECT, if init_cap > 1 { init_cap - 1 } else { 0 }))
+    LiftBudgets { max_pose_hero, max_pose_npc, max_move, bones_per_key, init_bones }
+}
+
+/// entity_moves reports whether any sample moves beyond the position or yaw epsilon.
+priv fn entity_moves(samples: [LiftSample], pos_eps: f64, yaw_eps: f64) -> bool {
+    // Compare each sample against the initial origin and yaw.
+    if samples.len() < 2 { return false }
+    let p0 = samples[0].origin
+    let y0 = samples[0].angles[1]
+    for i in 1..samples.len() {
+        if dist3(samples[i].origin, p0) > pos_eps || angle_diff_deg(samples[i].angles[1], y0) > yaw_eps { return true }
+    }
+    false
+}
+
+/// build_hero_parts produces frozen hero snapshots and decimated bone strips.
+priv fn build_hero_parts(
+    kept: [LiftHero], t0: f64, payload: LiftPayload, options: LiftOptions, budgets: LiftBudgets,
+) -> (Vec<dolly_replay.to_stage.HeroSnapshot>, Vec<dolly_replay.to_stage.BoneStrip>) {
+    // Convert each kept hero into a snapshot and matching strip.
+    let snaps: Vec<dolly_replay.to_stage.HeroSnapshot> = []
+    let strips: Vec<dolly_replay.to_stage.BoneStrip> = []
+    for slot in 0..kept.len() {
+        let hero = kept[slot]
+        let first = hero.samples[0]
+        let init_pose = bones_to_pose_json(select_top_bones(first.pose_bones, budgets.init_bones))
+        snaps.push(dolly_replay.to_stage.HeroSnapshot {
+            slot: slot.to_i64(), model_path: hero.model_path.clone(), position: first.origin,
+            angles: [0.0, first.angles[1], 0.0], is_alive: true, pose: init_pose,
+        })
+        let strip_samples = build_strip_samples(hero.samples, t0, true, options, budgets.max_move, budgets.max_pose_hero, budgets.bones_per_key)
+        strips.push(dolly_replay.to_stage.BoneStrip {
+            slot: .Some(slot.to_i64()),
+            source_start_tick: if first.tick != 0 { first.tick } else { payload.start_tick },
+            source_end_tick: if hero.samples[hero.samples.len() - 1].tick != 0 { hero.samples[hero.samples.len() - 1].tick } else { payload.end_tick },
+            sample_rate_hz: payload.sample_hz,
+            samples: strip_samples,
+        })
+    }
+    (snaps, strips)
+}
+
+/// build_scene_parts produces frozen scene snapshots and optional strips for moving or rigged entities.
+priv fn build_scene_parts(
+    kept_scene: [LiftSceneEntity], t0: f64, payload: LiftPayload, options: LiftOptions, budgets: LiftBudgets,
+) -> (Vec<dolly_replay.to_stage.EntitySnapshot>, Vec<dolly_replay.to_stage.BoneStrip>) {
+    // Convert each kept scene entity into a snapshot and optional strip.
+    let snaps: Vec<dolly_replay.to_stage.EntitySnapshot> = []
+    let strips: Vec<dolly_replay.to_stage.BoneStrip> = []
+    for eslot in 0..kept_scene.len() {
+        let ent = kept_scene[eslot]
+        let first = ent.samples[0]
+        let init_pose = bones_to_pose_json(select_top_bones(first.pose_bones, budgets.init_bones))
+        snaps.push(dolly_replay.to_stage.EntitySnapshot {
+            entity_slot: eslot.to_i64(), kind: ent.kind.clone(), designer_name: ent.designer_name.clone(),
+            model_path: ent.model_path.clone(), position: first.origin, angles: first.angles,
+            scale: 1.0, priority: ent.priority, pose: init_pose,
+        })
+        let has_pose = ent.samples.any({ s => !s.pose_bones.is_empty() })
+        let moves = entity_moves(ent.samples, options.pos_epsilon, options.yaw_epsilon)
+        if !moves && !has_pose { continue }
+        let strip_samples = build_strip_samples(ent.samples, t0, false, options, budgets.max_move, budgets.max_pose_npc, budgets.bones_per_key)
+        if !strip_samples.is_empty() {
+            strips.push(dolly_replay.to_stage.BoneStrip {
+                entity_slot: .Some(eslot.to_i64()),
+                source_start_tick: if first.tick != 0 { first.tick } else { payload.start_tick },
+                source_end_tick: if ent.samples[ent.samples.len() - 1].tick != 0 { ent.samples[ent.samples.len() - 1].tick } else { payload.end_tick },
+                sample_rate_hz: payload.sample_hz,
+                samples: strip_samples,
+            })
+        }
+    }
+    (snaps, strips)
+}
+
+/// build_strip_samples decimates root motion and pose samples into BoneStripSample entries.
+priv fn build_strip_samples(
+    samples: [LiftSample], t0: f64, yaw_only: bool, options: LiftOptions, max_move: u64, max_pose: u64, bones_per_key: u64,
+) -> Vec<dolly_replay.to_stage.BoneStripSample> {
+    // Select move indices via RDP and cap uniformly if needed.
+    let rdp = rdp_decimate_move_samples(samples, options.pos_epsilon, options.yaw_epsilon)
+    let move_keep: Set<u64> = Set.new()
+    if rdp.len() > max_move {
+        for pos in uniform_sample_indices(rdp.len(), max_move) { move_keep.insert(rdp[pos]) }
+    } else {
+        for idx in rdp { move_keep.insert(idx) }
+    }
+    let pose_keep: Set<u64> = Set.new()
+    for idx in uniform_sample_indices(samples.len(), max_pose) { pose_keep.insert(idx) }
+
+    // Emit merged move and pose strip samples while suppressing unchanged poses.
+    let out: Vec<dolly_replay.to_stage.BoneStripSample> = []
+    let last_pose: Option<Vec<LiftBone>> = .None
+    for idx in 0..samples.len() {
+        let s = samples[idx]
+        let want_move = move_keep.contains(idx)
+        let changed = match last_pose {
+            .None => true,
+            .Some(prev) => idx == samples.len() - 1 || pose_differs(s.pose_bones, prev),
+        }
+        let want_pose = !s.pose_bones.is_empty() && pose_keep.contains(idx) && changed
+        if !want_move && !want_pose { continue }
+        let root_position: Option<[f64; 3]> = if want_move { .Some(s.origin) } else { .None }
+        let root_angles: Option<[f64; 3]> = if want_move {
+            .Some(if yaw_only { [0.0, s.angles[1], 0.0] } else { s.angles })
+        } else { .None }
+        let pose: std.json.Value = if want_pose {
+            let capped = select_top_bones(s.pose_bones, bones_per_key)
+            last_pose = .Some(capped.clone())
+            bones_to_pose_json(capped)
+        } else { .Null }
+        let rel_t = if s.time_s > t0 { s.time_s - t0 } else { 0.0 }
+        out.push(dolly_replay.to_stage.BoneStripSample { time_s: rel_t, pose, root_position, root_angles, ease: .Linear })
+    }
+    out
+}
+
+/// demo_stem extracts the base name of a demo path without its extension, defaulting to Replay.
+priv fn demo_stem(demo_name: str) -> str {
+    let base = std.path.file_name(demo_name) ?? ""
+    if base.is_empty() { return "Replay" }
+    let dot = std.text.rfind(base, ".") ?? 0
+    if dot == 0 { base } else { base[..dot].clone() }
+}

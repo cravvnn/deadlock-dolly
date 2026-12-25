@@ -1,0 +1,290 @@
+namespace dolly_ui.pages.tools
+
+/// ToolsMode selects between the three Studio Tools tabs.
+@derive(Copy, Eq)
+pub enum ToolsMode {
+    /// Catalog shows the Moment Finder and Selected Moment inspector.
+    Catalog,
+    /// Stage shows Replay-to-Stage, Mocap, Capture, Audio, and Collab launchers.
+    Stage,
+    /// History shows recent recorded takes and Take Details.
+    History,
+}
+
+/// key returns the serialized mode name matching studio_tools_page.py.
+pub fn ToolsMode.key(mode: ToolsMode) -> str {
+    match mode {
+        .Catalog => "catalog",
+        .Stage => "stage",
+        .History => "history",
+    }
+}
+
+/// label returns the tab caption.
+pub fn ToolsMode.label(mode: ToolsMode) -> str {
+    match mode {
+        .Catalog => "Replay Catalog",
+        .Stage => "Stage Workflows",
+        .History => "Render History",
+    }
+}
+
+/// ToolKind enumerates the studio workflow launchers and integrations.
+@derive(Copy, Eq)
+pub enum ToolKind {
+    /// Blender exports/opens editable .blend scenes.
+    Blender,
+    /// Usd exports USD camera/scene files (.usda).
+    Usd,
+    /// AfterEffects exports After Effects camera scripts (.jsx).
+    AfterEffects,
+    /// FaceCapture opens webcam/live face-capture tools.
+    FaceCapture,
+    /// SoundBrowser opens the Voiceline & Audio Studio.
+    SoundBrowser,
+    /// AnimAudio imports audio onto the Stage timeline.
+    AnimAudio,
+    /// HeroTake toggles hero performance take recording.
+    HeroTake,
+    /// Ragdoll settles a hero ragdoll pose.
+    Ragdoll,
+    /// Collab opens multi-user Stage Collab.
+    Collab,
+    /// FreezeMoment snapshots a live replay moment into Stage.
+    FreezeMoment,
+    /// LiftSpan extracts a timed replay span into Stage.
+    LiftSpan,
+    /// ImportMocap imports external .bvh or .glb motion capture.
+    ImportMocap,
+}
+
+/// label returns the launcher button caption.
+pub fn ToolKind.label(kind: ToolKind) -> str {
+    match kind {
+        .Blender => "Blender Scene (.blend)…",
+        .Usd => "USD Scene (.usda)…",
+        .AfterEffects => "After Effects (.jsx)…",
+        .FaceCapture => "Face Capture…",
+        .SoundBrowser => "Voiceline & Audio Studio…",
+        .AnimAudio => "Import Anim Audio…",
+        .HeroTake => "Record / Stop Hero Take",
+        .Ragdoll => "Settle Ragdoll Pose",
+        .Collab => "Stage Collab…",
+        .FreezeMoment => "Freeze…",
+        .LiftSpan => "Lift Span…",
+        .ImportMocap => "Import Mocap…",
+    }
+}
+
+/// ToolReadiness describes whether a studio launcher is currently ready to run.
+@derive(Eq)
+pub enum ToolReadiness {
+    /// Ready means the launcher can run immediately.
+    Ready,
+    /// NeedsSession means a live Replay or Stage session must be open first.
+    NeedsSession,
+    /// MissingDependency holds the missing tool or package description.
+    MissingDependency(str),
+    /// Busy holds the active operation keeping this launcher temporarily locked.
+    Busy(str),
+}
+
+/// is_ready reports whether the tool can be launched right now.
+pub fn ToolReadiness.is_ready(state: ToolReadiness) -> bool { state == .Ready }
+
+/// status_text returns a concise status caption for the readiness state.
+pub fn ToolReadiness.status_text(state: ToolReadiness) -> str {
+    match state {
+        .Ready => "Ready",
+        .NeedsSession => "Open a Replay or Stage session first",
+        .MissingDependency(msg) => msg.clone(),
+        .Busy(msg) => msg.clone(),
+    }
+}
+
+/// ToolLauncher pairs a tool kind with its current readiness state.
+@derive(Eq)
+pub struct ToolLauncher {
+    /// kind identifies the launcher.
+    pub kind: ToolKind,
+    /// readiness tracks whether the launcher is ready, waiting on a session, missing a dep, or busy.
+    pub readiness: ToolReadiness = .Ready,
+}
+
+/// MomentRecord holds raw metadata for one indexed replay moment.
+@derive(Eq)
+pub struct MomentRecord {
+    /// demo_path is the .dem replay file path.
+    pub demo_path: str,
+    /// hero is the hero name.
+    pub hero: str,
+    /// kind is the moment event category.
+    pub kind: str,
+    /// label is the optional human label for the event.
+    pub label: str = "",
+    /// tick is the replay tick number.
+    pub tick: i64 = 0,
+    /// match_id is the optional Deadlock match id.
+    pub match_id: str = "",
+}
+
+/// MomentRow holds formatted table cells for the Moment Finder tree.
+@derive(Eq)
+pub struct MomentRow {
+    /// demo is the basename of demo_path or "demo".
+    pub demo: str,
+    /// hero is the hero label or "Hero".
+    pub hero: str,
+    /// event_text combines kind and label when distinct.
+    pub event_text: str,
+    /// tick_text is the formatted tick string.
+    pub tick_text: str,
+}
+
+/// MomentDetail holds the Selected Moment inspector strings.
+@derive(Eq)
+pub struct MomentDetail {
+    /// demo is the selected replay filename or "None selected".
+    pub demo: str,
+    /// hero is the selected hero or "—".
+    pub hero: str,
+    /// event is the event kind or "—".
+    pub event: str,
+    /// tick is the tick string or "—".
+    pub tick: str,
+    /// meta is the summary detail line.
+    pub meta: str,
+}
+
+/// RenderTakeRecord holds raw metadata for one recent render take.
+@derive(Eq)
+pub struct RenderTakeRecord {
+    /// output_path is the exported video file path.
+    pub output_path: str,
+    /// fps is the frame rate.
+    pub fps: f64 = 60.0,
+    /// codec is the codec name.
+    pub codec: str = "h264",
+    /// width is the pixel width.
+    pub width: u32 = 1920,
+    /// height is the pixel height.
+    pub height: u32 = 1080,
+    /// passes lists exported extra passes.
+    pub passes: Vec<str> = [],
+}
+
+/// RenderTakeRow holds formatted table cells for Recent Takes.
+@derive(Eq)
+pub struct RenderTakeRow {
+    /// file is the basename of output_path or "render".
+    pub file: str,
+    /// fps_text is formatted as "{fps} fps".
+    pub fps_text: str,
+    /// codec is the codec name.
+    pub codec: str,
+    /// size_text is formatted as "{width}×{height}".
+    pub size_text: str,
+}
+
+/// TakeDetail holds the Take Details inspector strings.
+@derive(Eq)
+pub struct TakeDetail {
+    /// file is the output filename or "None selected".
+    pub file: str,
+    /// format is formatted as "{fps} fps · {codec} · {width}×{height}" or "—".
+    pub format: str,
+    /// passes is the comma-separated pass list, "Color", or "—".
+    pub passes: str,
+    /// meta is the full path or fallback prompt.
+    pub meta: str,
+}
+
+/// default_launchers returns all 12 studio tool launchers initialized to Ready.
+pub fn default_launchers() -> Vec<ToolLauncher> {
+    [
+        ToolLauncher { kind: .Blender },
+        ToolLauncher { kind: .Usd },
+        ToolLauncher { kind: .AfterEffects },
+        ToolLauncher { kind: .FaceCapture },
+        ToolLauncher { kind: .SoundBrowser },
+        ToolLauncher { kind: .AnimAudio },
+        ToolLauncher { kind: .HeroTake },
+        ToolLauncher { kind: .Ragdoll },
+        ToolLauncher { kind: .Collab },
+        ToolLauncher { kind: .FreezeMoment },
+        ToolLauncher { kind: .LiftSpan },
+        ToolLauncher { kind: .ImportMocap },
+    ]
+}
+
+/// format_moment_row formats one MomentRecord matching studio_tools_page.refresh_moments.
+pub fn format_moment_row(record: MomentRecord) -> MomentRow {
+    // Apply fallbacks and combine kind with label when they differ.
+    let base = dolly_ui.pages.path_basename(record.demo_path)
+    let demo = if base == "" { "demo" } else { base }
+    let hero = if dolly_ui.pages.is_blank(record.hero) { "Hero" } else { record.hero.clone() }
+    let kind = if dolly_ui.pages.is_blank(record.kind) { "moment" } else { record.kind.clone() }
+    let label = std.text.trim(record.label)
+    let event_text = if label != "" && std.text.lower(label) != std.text.lower(kind) { "$kind · $label" } else { kind }
+    MomentRow { demo, hero, event_text, tick_text: "${record.tick}" }
+}
+
+/// format_moment_detail formats the Selected Moment inspector matching studio_tools_page._sync_moment_detail.
+pub fn format_moment_detail(maybe_record: Option<MomentRecord>) -> MomentDetail {
+    // Return placeholder strings when no moment is selected.
+    let .Some(record) = maybe_record else {
+        return MomentDetail {
+            demo: "None selected",
+            hero: "—",
+            event: "—",
+            tick: "—",
+            meta: "Select a moment from the catalog to inspect or jump.",
+        }
+    }
+
+    // Reuse row fallbacks and join optional label and match id for the summary line.
+    let row = format_moment_row(record)
+    let kind = if dolly_ui.pages.is_blank(record.kind) { "moment" } else { record.kind.clone() }
+
+    // Combine optional label and match id for the summary line.
+    let parts: Vec<str> = []
+    let label = std.text.trim(record.label)
+    if label != "" { parts.push(label) }
+    let match_id = std.text.trim(record.match_id)
+    if match_id != "" { parts.push("Match $match_id") }
+    let meta = if parts.len() > 0 { std.text.join(parts, " · ") } else { "Double-click or press Jump to open this replay." }
+    MomentDetail { demo: row.demo, hero: row.hero, event: kind, tick: row.tick_text, meta }
+}
+
+/// format_take_row formats one RenderTakeRecord matching studio_tools_page.refresh_history.
+pub fn format_take_row(record: RenderTakeRecord) -> RenderTakeRow {
+    // Normalize missing metadata and format FPS and resolution columns.
+    let base = dolly_ui.pages.path_basename(record.output_path)
+    let file = if base == "" { "render" } else { base }
+    let fps = std.f64.round_ties_even(if record.fps > 0.0 { record.fps } else { 60.0 }).to_i64()
+    let codec = if dolly_ui.pages.is_blank(record.codec) { "h264" } else { record.codec.clone() }
+    let w = if record.width > 0 { record.width } else { 1920 }
+    let h = if record.height > 0 { record.height } else { 1080 }
+    RenderTakeRow { file, fps_text: "$fps fps", codec, size_text: "${w}×${h}" }
+}
+
+/// format_take_detail formats the Take Details inspector matching studio_tools_page._sync_history_detail.
+pub fn format_take_detail(maybe_record: Option<RenderTakeRecord>) -> TakeDetail {
+    // Return placeholder details when no take is selected, otherwise summarize format and passes.
+    let .Some(record) = maybe_record else {
+        return TakeDetail {
+            file: "None selected",
+            format: "—",
+            passes: "—",
+            meta: "Select a take to recall its Export settings or open its folder.",
+        }
+    }
+    let row = format_take_row(record)
+    let passes = if record.passes.len() > 0 { std.text.join(record.passes, ", ") } else { "Color" }
+    let meta = if record.output_path != "" {
+        record.output_path.clone()
+    } else {
+        "Recall Settings restores FPS, codec, and passes onto Export."
+    }
+    TakeDetail { file: row.file, format: "${row.fps_text} · ${row.codec} · ${row.size_text}", passes, meta }
+}

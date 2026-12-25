@@ -1,0 +1,138 @@
+namespace dolly_anim.weather
+
+/// SKIES describes the skies in the order of the sky action's values.
+pub const SKIES: [SkyInfo; 20] = [
+    SkyInfo { sky: Sky.Off, name: "off", label: "Off (map sky)", kind: SkyKind.Off, index: 0 },
+    SkyInfo { sky: Sky.StudioNeutral, name: "studio_neutral", label: "Studio Neutral", kind: SkyKind.Procedural, index: 0 },
+    SkyInfo { sky: Sky.SunsetDusk, name: "sunset_dusk", label: "Sunset Dusk", kind: SkyKind.Procedural, index: 1 },
+    SkyInfo { sky: Sky.MidnightMoon, name: "midnight_moon", label: "Midnight Moon", kind: SkyKind.Procedural, index: 2 },
+    SkyInfo { sky: Sky.OvercastSoft, name: "overcast_soft", label: "Overcast Soft", kind: SkyKind.Procedural, index: 3 },
+    SkyInfo { sky: Sky.NeonNight, name: "neon_night", label: "Neon Night", kind: SkyKind.Procedural, index: 4 },
+    SkyInfo { sky: Sky.DeadlockDusk, name: "stock_dl_dusk", label: "Deadlock: Deadlock Dusk", kind: SkyKind.Stock, index: 0 },
+    SkyInfo { sky: Sky.DeadlockLateDusk, name: "stock_dl_late_dusk", label: "Deadlock: Deadlock Late Dusk", kind: SkyKind.Stock, index: 1 },
+    SkyInfo { sky: Sky.MidtownDusk, name: "stock_midtown_dusk", label: "Deadlock: Midtown Dusk", kind: SkyKind.Stock, index: 2 },
+    SkyInfo { sky: Sky.MidtownHalloween, name: "stock_midtown_halloween", label: "Deadlock: Midtown Halloween", kind: SkyKind.Stock, index: 3 },
+    SkyInfo { sky: Sky.HideoutSunset, name: "stock_hideout_sunset", label: "Deadlock: Hideout Sunset Clouds", kind: SkyKind.Stock, index: 4 },
+    SkyInfo { sky: Sky.HideoutWinter, name: "stock_hideout_winter", label: "Deadlock: Hideout Winter Sunset", kind: SkyKind.Stock, index: 5 },
+    SkyInfo { sky: Sky.HideoutStorm, name: "stock_hideout_storm", label: "Deadlock: Hideout Storm", kind: SkyKind.Stock, index: 6 },
+    SkyInfo { sky: Sky.Sandbox, name: "stock_sandbox", label: "Deadlock: Sandbox Sky", kind: SkyKind.Stock, index: 7 },
+    SkyInfo { sky: Sky.NewYorkSunset, name: "stock_new_york_sunset", label: "Deadlock: New York Sunset", kind: SkyKind.Stock, index: 8 },
+    SkyInfo { sky: Sky.SpruitSunrise, name: "stock_spruit_sunrise", label: "Deadlock: Spruit Sunrise", kind: SkyKind.Stock, index: 9 },
+    SkyInfo { sky: Sky.Overcast, name: "stock_overcast", label: "Deadlock: Overcast", kind: SkyKind.Stock, index: 10 },
+    SkyInfo { sky: Sky.LowMoon, name: "stock_low_moon", label: "Deadlock: Low Moon", kind: SkyKind.Stock, index: 11 },
+    SkyInfo { sky: Sky.NightUrban, name: "stock_night_urban", label: "Deadlock: Night Urban", kind: SkyKind.Stock, index: 12 },
+    SkyInfo { sky: Sky.Custom, name: "custom", label: "Custom image", kind: SkyKind.Custom, index: 0 },
+]
+
+/// SkyKind is how the game gets a sky.
+@derive(Copy, Eq)
+pub enum SkyKind {
+    /// Off keeps the map's own sky.
+    Off,
+    /// Procedural is a sky that the game draws itself.
+    Procedural,
+    /// Stock is a sky from the game's files.
+    Stock,
+    /// Custom is an image that the user chose.
+    Custom,
+}
+
+/// index returns the wire number.
+pub fn SkyKind.index(kind: SkyKind) -> u32 {
+    match kind {
+        .Off => 0,
+        .Procedural => 1,
+        .Stock => 2,
+        .Custom => 3,
+    }
+}
+
+/// needs_file reports whether the game loads the sky from a file.
+pub fn SkyKind.needs_file(kind: SkyKind) -> bool { kind == .Stock || kind == .Custom }
+
+/// Sky is the sky behind the map.
+@derive(Copy, Eq)
+pub enum Sky {
+    /// Off is the map's own sky.
+    Off,
+    /// StudioNeutral is the procedural sky "Studio Neutral".
+    StudioNeutral,
+    /// SunsetDusk is the procedural sky "Sunset Dusk".
+    SunsetDusk,
+    /// MidnightMoon is the procedural sky "Midnight Moon".
+    MidnightMoon,
+    /// OvercastSoft is the procedural sky "Overcast Soft".
+    OvercastSoft,
+    /// NeonNight is the procedural sky "Neon Night".
+    NeonNight,
+    /// DeadlockDusk is the stock sky "Deadlock Dusk".
+    DeadlockDusk,
+    /// DeadlockLateDusk is the stock sky "Deadlock Late Dusk".
+    DeadlockLateDusk,
+    /// MidtownDusk is the stock sky "Midtown Dusk".
+    MidtownDusk,
+    /// MidtownHalloween is the stock sky "Midtown Halloween".
+    MidtownHalloween,
+    /// HideoutSunset is the stock sky "Hideout Sunset Clouds".
+    HideoutSunset,
+    /// HideoutWinter is the stock sky "Hideout Winter Sunset".
+    HideoutWinter,
+    /// HideoutStorm is the stock sky "Hideout Storm".
+    HideoutStorm,
+    /// Sandbox is the stock sky "Sandbox Sky".
+    Sandbox,
+    /// NewYorkSunset is the stock sky "New York Sunset".
+    NewYorkSunset,
+    /// SpruitSunrise is the stock sky "Spruit Sunrise".
+    SpruitSunrise,
+    /// Overcast is the stock sky "Overcast".
+    Overcast,
+    /// LowMoon is the stock sky "Low Moon".
+    LowMoon,
+    /// NightUrban is the stock sky "Night Urban".
+    NightUrban,
+    /// Custom is an image that the user chose.
+    Custom,
+}
+
+/// SkyInfo describes a sky.
+pub struct SkyInfo {
+    /// sky is the sky described.
+    pub sky: Sky,
+    /// name is the saved name.
+    pub name: str,
+    /// label is the name shown to the user.
+    pub label: str,
+    /// kind is how the game gets it.
+    pub kind: SkyKind,
+    /// index is its wire number among the skies of its kind.
+    pub index: u32,
+}
+
+/// name returns the saved name.
+pub fn Sky.name(sky: Sky) -> str { SKIES[position(sky)].name.clone() }
+
+/// label returns the name shown to the user.
+pub fn Sky.label(sky: Sky) -> str { SKIES[position(sky)].label.clone() }
+
+/// kind returns how the game gets the sky.
+pub fn Sky.kind(sky: Sky) -> SkyKind { SKIES[position(sky)].kind }
+
+/// index returns the wire number among the skies of the same kind.
+pub fn Sky.index(sky: Sky) -> u32 { SKIES[position(sky)].index }
+
+/// from_name returns the sky with a saved name.
+pub fn Sky.from_name(name: str) -> Option<Sky> {
+    for info in SKIES {
+        if info.name == name { return .Some(info.sky) }
+    }
+    .None
+}
+
+/// position returns a sky's place in the list, which holds every sky.
+priv fn position(sky: Sky) -> u64 {
+    for at in 0..SKIES.len() {
+        if SKIES[at].sky == sky { return at }
+    }
+    0
+}

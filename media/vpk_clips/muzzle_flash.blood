@@ -1,0 +1,79 @@
+namespace dolly_media.vpk_clips
+
+/// GENERIC_FLASH is the muzzle flash for a model without its own.
+pub const GENERIC_FLASH: str = "particles/weapon_fx/default_muzzle_flash.vpcf"
+
+/// MUZZLE_FLASHES maps a hero's model below "models/" to the flash of the hero's main weapon below "particles/weapon_fx/".
+/// The game's file "scripts/abilities.vdata" names the flashes.
+pub const MUZZLE_FLASHES: [(str, str); 42] = [
+    ("heroes_staging/archer/archer", "archer/archer_muzzle_flash"), ("heroes_staging/astro/astro", "astro/astro_muzzle_flash"),
+    ("heroes_staging/bebop/bebop", "bebop/bebop_muzzle_flash"), ("heroes_staging/chrono/chrono", "chrono/chrono_muzzle_flash"),
+    ("heroes_staging/gigawatt_prisoner/gigawatt_prisoner", "gigawatt/gigawatt_muzzle_flash"), ("heroes_staging/haze/haze", "haze/haze_muzzle_flash"),
+    ("heroes_staging/hornet_v3/hornet", "hornet/hornet_muzzle_flash"), ("heroes_staging/kelvin_v2/kelvin", "kelvin/kelvin_muzzle_flash"),
+    ("heroes_staging/magician_v2/magician", "magician/magician_muzzle_flash_wand"), ("heroes_staging/mirage_v2/mirage", "mirage/mirage_muzzle_flash"),
+    ("heroes_staging/nano/nano_v2/nano", "nano/nano_muzzle_flash"), ("heroes_staging/operative/operative", "operative/operative_muzzle_flash"),
+    ("heroes_staging/shiv/shiv", "shiv/shiv_shotgun_muzzle_flash"), ("heroes_staging/viper/viper", "haze/haze_muzzle_flash"),
+    ("heroes_staging/viscous/viscous", "viscous/viscous_muzzle_flash"), ("heroes_staging/warden/warden", "warden/warden_muzzle_flash"),
+    ("heroes_wip/abrams/abrams", "bull/bull_muzzle_flash"), ("heroes_wip/artist/artist", "artist/artist_weapon_firing"),
+    ("heroes_wip/baba/baba", "baba/baba_muzzle_flash"), ("heroes_wip/bookworm/bookworm", "bookworm/bookworm_muzzle_flash"),
+    ("heroes_wip/chessmaster/chessmaster", "chessmaster/chessmaster_muzzle_flash"),
+    ("heroes_wip/deadpack/deadpack", "airheart/airheart_muzzle_flash"), ("heroes_wip/doorman_v2/doorman", "doorman/doorman_muzzle_flash"),
+    ("heroes_wip/drifter/drifter", "drifter/drifter_muzzle_flash"), ("heroes_wip/dynamo/dynamo", "dynamo/dynamo_muzzle_flash"),
+    ("heroes_wip/familiar/familiar_wip", "familiar/familiar_muzzle_flash"), ("heroes_wip/fencer/fencer", "fencer/fencer_firing"),
+    ("heroes_wip/frank/frank", "frank/frank_muzzle_flash"), ("heroes_wip/geist/geist", "ghost/ghost_muzzle_flash"),
+    ("heroes_wip/inferno/inferno", "inferno/inferno_muzzle_flash"), ("heroes_wip/ivy/ivy", "tengu/tengu_muzzle_flash"),
+    ("heroes_wip/lash/lash", "lash/lash_muzzle_flash"), ("heroes_wip/mcginnis/mcginnis", "mcginnis/mcginnis_muzzle_flash"),
+    ("heroes_wip/nurse/nurse", "nurse/nurse_muzzle_flash"), ("heroes_wip/pocket/pocket", "pocket/pocket_muzzle_flash"),
+    ("heroes_wip/priest/priest", "priest/priest_muzzle_flash"), ("heroes_wip/punkgoat/punkgoat", "punkgoat/punkgoat_muzzle_flash"),
+    ("heroes_wip/ratking/ratking", "ratking/ratking_muzzle_flash"), ("heroes_wip/unicorn/unicorn", "unicorn/unicorn_muzzle_flash"),
+    ("heroes_wip/vampirebat/vampirebat", "vampirebat/vampirebat_muzzle_flash"),
+    ("heroes_wip/werewolf/werewolf", "werewolf/werewolf_shotgun_muzzle_flash"), ("heroes_wip/wraith/wraith", "wraith/wraith_muzzle_flash"),
+]
+
+/// OTHER_WORDS lists the words that mark an effect that is not at the weapon's end.
+priv const OTHER_WORDS: [str; 36] = [
+    "aoe", "blood", "buff", "bullet", "bullets", "casing", "death", "debuff", "decal", "detonation", "dmg", "explode", "explosion", "explosions",
+    "gore", "grenade", "ground", "hit", "impact", "impact2", "impacts", "proj", "projectile", "reload", "shell", "shockwave", "splat", "splatter",
+    "target", "tgt", "tracer", "tracers", "trail", "trails", "warning", "world",
+]
+
+/// WEAPON_WORDS lists the words that mark a muzzle flash inside the folder of weapon effects.
+priv const WEAPON_WORDS: [str; 7] = ["barrel", "fire", "firing", "flamethrower", "flash", "shotgun", "weapon"]
+
+/// SHOT_WORDS lists the words that mark a muzzle flash anywhere.
+priv const SHOT_WORDS: [str; 4] = ["muzzle", "shoot", "shooting", "gunfire"]
+
+/// listed_flash returns the muzzle flash that the game gives a model's main weapon, or the generic one.
+pub fn listed_flash(model: str) -> str {
+    let source = model_source(model)
+    for (known, flash) in MUZZLE_FLASHES { if source == "models/$known.vmdl" { return "particles/weapon_fx/$flash.vpcf" } }
+    GENERIC_FLASH
+}
+
+/// find_flash returns the muzzle flash for a model among the files of an archive. `exists` says whether the archive has a file.
+/// A model that is not listed can have a flash named after the hero.
+pub fn find_flash(model: str, exists: |str| -> bool) -> str {
+    let listed = listed_flash(model)
+    if listed != GENERIC_FLASH && exists("${listed}_c") { return listed }
+    for name in hero_folders(model) {
+        let path = "particles/weapon_fx/$name/${name}_muzzle_flash.vpcf"
+        if dolly_media.vpk_particles.is_effect_path(path) && exists("${path}_c") { return path }
+    }
+    GENERIC_FLASH
+}
+
+/// is_muzzle_flash says whether an effect belongs at the end of a weapon, judging by its path.
+pub fn is_muzzle_flash(path: str) -> bool {
+    // Split the file name into words.
+    let text = std.text.lower(std.text.trim(path.replace("\\", "/")))
+    if text.ends_with("_c") { text = text[..text.len() - 2].clone() }
+    if text.ends_with(".vpcf") { text = text[..text.len() - 5].clone() }
+    let slash: Option<u64> = try std.text.rfind(text, "/")
+    let start = if slash is .Some(at) { at + 1 } else { 0 }
+    let words = std.text.split(text[start..].clone().replace("-", "_"), "_")
+
+    // Judge by the words, and by the folder for the less clear ones.
+    if words.any({ word => OTHER_WORDS.any({ other => other == word }) }) { return false }
+    if words.any({ word => SHOT_WORDS.any({ shot => shot == word }) }) { return true }
+    "/${text[..start]}".contains("/weapon_fx/") && words.any({ word => WEAPON_WORDS.any({ known => known == word }) })
+}

@@ -1,0 +1,106 @@
+namespace dolly_bridge
+
+/// CONTROL_BYTES is the size of the part of the shared memory for the shot. Everything else comes after it.
+pub const CONTROL_BYTES: u64 = 2097152
+/// NATIVE_MEMORY_BYTES is the size of the memory that Dolly shares with the game's camera.
+pub const NATIVE_MEMORY_BYTES: u64 = 2330624
+/// READ_TRIES is how often Dolly reads a message that the game is changing.
+priv const READ_TRIES: u64 = 4
+
+/// SharedMemory is memory that Dolly shares with the game. All numbers are little endian.
+/// Each number starts at a multiple of its size, and the host stores and loads it in one atomic step with full order:
+/// whoever sees the new number also sees every byte that was written before it.
+pub trait SharedMemory {
+    /// mapped_size returns the number of bytes.
+    fn mapped_size(memory: Self) -> u64
+
+    /// atomic_word returns a number of four bytes. It may write the same number back, as an atomic exchange does.
+    fn atomic_word(mut memory: Self, offset: u64) -> u32
+
+    /// set_atomic_word stores a number of four bytes.
+    fn set_atomic_word(mut memory: Self, offset: u64, value: u32)
+
+    /// set_atomic_long stores a number of eight bytes.
+    fn set_atomic_long(mut memory: Self, offset: u64, value: u64)
+
+    /// copy_out returns a copy of some bytes.
+    fn copy_out(mut memory: Self, offset: u64, count: u64) -> Vec<u8>
+
+    /// copy_in stores some bytes.
+    fn copy_in(mut memory: Self, offset: u64, bytes: [u8])
+
+    /// seconds_now returns the seconds of a clock that never goes back.
+    fn seconds_now(mut memory: Self) -> f64
+
+    /// wait_briefly waits for about half a millisecond, so that the game can finish a message.
+    fn wait_briefly(mut memory: Self)
+}
+
+/// copy_message returns a message with its sequence, or nothing while the game changes it.
+/// The sequence is a number at `offset + 8` that is odd during a change.
+priv fn copy_message<M: SharedMemory>(mut memory: M, offset: u64, size: u64) -> Option<Vec<u8>> {
+    let before = memory.atomic_word(offset + 8)
+    if before & 1 == 1 { return .None }
+    let data = memory.copy_out(offset, size)
+    if memory.atomic_word(offset + 8) == before && word_at(data, 8) == before { .Some(move data) } else { .None }
+}
+
+/// read_message returns a message, or nothing when the game changes it during every one of `tries`.
+priv fn read_message<M: SharedMemory>(mut memory: M, offset: u64, size: u64, tries: u64) -> Option<Vec<u8>> {
+    for _ in 0..tries {
+        let found = copy_message(mut memory, offset, size)
+        if found.is_some() { return found }
+    }
+    .None
+}
+
+/// write_block writes a message under an odd sequence and ends it with the next even one, which it returns.
+/// The caller checks the message first, so that a wrong one changes nothing.
+priv fn write_block<M: SharedMemory>(mut memory: M, offset: u64, data: [u8], odd: u32) -> u32 {
+    // The odd sequence keeps the game from using a half-written message.
+    let even = odd.wrapping_add(1)
+    memory.set_atomic_word(offset + 8, odd)
+    memory.copy_in(offset, data[0..8])
+    memory.copy_in(offset + 12, data[12..data.len()])
+    memory.set_atomic_word(offset + 8, even)
+    even
+}
+
+/// next_even_sequence returns the sequence of the next message in a memory of its own. Zero is only for no message.
+priv fn next_even_sequence(current: u32) -> u32 { if current >= 0xffff_fffd { 2 } else { current + 2 } }
+
+/// PlainMemory is memory that only one thread uses, for tests and for a game in the same program.
+@derive(Eq)
+pub struct PlainMemory {
+    /// bytes holds the memory.
+    pub bytes: Vec<u8>,
+}
+
+/// new_plain_memory returns memory of zeros.
+pub fn new_plain_memory(size: u64) -> PlainMemory { PlainMemory { bytes: Vec.zeroed_u8(size) } }
+
+impl SharedMemory for PlainMemory {
+    /// mapped_size returns the number of bytes.
+    fn mapped_size(memory: PlainMemory) -> u64 { memory.bytes.len() }
+
+    /// atomic_word returns a number of four bytes.
+    fn atomic_word(mut memory: PlainMemory, offset: u64) -> u32 { std.bytes.load_u32_le(memory.bytes, offset) }
+
+    /// set_atomic_word stores a number of four bytes.
+    fn set_atomic_word(mut memory: PlainMemory, offset: u64, value: u32) { std.bytes.store_u32_le_slice(mut memory.bytes, offset, value) }
+
+    /// set_atomic_long stores a number of eight bytes.
+    fn set_atomic_long(mut memory: PlainMemory, offset: u64, value: u64) { std.bytes.store_u64_le_slice(mut memory.bytes, offset, value) }
+
+    /// copy_out returns a copy of some bytes.
+    fn copy_out(mut memory: PlainMemory, offset: u64, count: u64) -> Vec<u8> { memory.bytes.view_of()[offset..offset + count].to_vec() }
+
+    /// copy_in stores some bytes.
+    fn copy_in(mut memory: PlainMemory, offset: u64, bytes: [u8]) { memory.bytes.copy_from_slice(offset, bytes, 0, bytes.len()) }
+
+    /// seconds_now returns zero, because nothing changes over time.
+    fn seconds_now(mut memory: PlainMemory) -> f64 { 0.0 }
+
+    /// wait_briefly does nothing, because no one else writes.
+    fn wait_briefly(mut memory: PlainMemory) {}
+}

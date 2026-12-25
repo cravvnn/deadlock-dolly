@@ -1,0 +1,54 @@
+namespace dolly_replay.particles
+
+/// NEVER is the tick of something that does not happen in the replay.
+pub const NEVER: u32 = 0xFFFFFFFF
+
+/// LIFETIME is how many ticks this package lets a released particle show (2 seconds at 64 ticks per second). The replay does not say.
+pub const LIFETIME: u32 = 128
+
+/// Event is a change to a particle between its creation and its end.
+@derive(Eq)
+pub struct Event {
+    /// tick is when the event happens.
+    pub tick: u32,
+    /// event_type is what the event does.
+    pub event_type: i32,
+    /// key is the event_key of the message.
+    pub key: u64,
+    /// data is the encoded message.
+    pub data: Vec<u8>,
+}
+
+/// Record is the life of one particle in the replay.
+@derive(Eq)
+pub struct Record {
+    /// index is the number that the replay gives the particle. Later particles can have the same one.
+    pub index: u32,
+    /// create is the tick at which the server creates it.
+    pub create: u32,
+    /// release is the tick at which the server gives up its index, or NEVER.
+    pub release: u32 = NEVER,
+    /// destroy is the tick at which the server ends it, or NEVER.
+    pub destroy: u32 = NEVER,
+    /// immediate says whether its end removes it from view at once.
+    pub immediate: bool = false,
+    /// system is the resource id of its particle system.
+    pub system: u64,
+    /// entity is the handle of its entity, or NO_ENTITY.
+    pub entity: u32,
+    /// signon says whether it was created before the match started.
+    pub signon: bool,
+    /// data is the encoded message that creates it.
+    pub data: Vec<u8>,
+    /// events holds the changes in the order of the replay.
+    pub events: Vec<Event> = [],
+}
+
+/// end returns the first tick at which the particle no longer shows, or NEVER.
+pub fn Record.end(r: Record) -> u32 {
+    if r.destroy != NEVER { return r.destroy }
+    if r.release >= NEVER - LIFETIME { NEVER } else { r.release + LIFETIME }
+}
+
+/// is_controlled says whether the server can still change the particle at a tick.
+pub fn Record.is_controlled(r: Record, tick: u32) -> bool { r.create <= tick && r.release > tick && r.destroy > tick }

@@ -1,0 +1,142 @@
+namespace dolly_bridge
+
+/// PICTURE_BUSY is what Dolly says when the look of the picture cannot change now.
+priv const PICTURE_BUSY: str = "Stop playback or recording before changing Post-FX."
+/// PICTURE_OFF is what Dolly says after a reset.
+priv const PICTURE_OFF: str = "Post-FX reset; every effect is off."
+
+/// WindowRequest says what became of a request to open a window.
+@derive(Copy, Eq)
+pub enum WindowRequest {
+    /// Opened means that the window opens now.
+    Opened,
+    /// AlreadyOpen means that the person has not finished the last request.
+    AlreadyOpen,
+    /// Unavailable means that the host has no windows.
+    Unavailable,
+}
+
+/// is_shooting reports whether Dolly plays the shot or makes a video, its layers or a still.
+pub fn EditorActivity.is_shooting(activity: EditorActivity) -> bool {
+    activity.is_path_playing || activity.is_recording || activity.is_recording_layers || activity.is_taking_still
+}
+
+/// route_picture handles the actions for the look of the picture. It returns false for other actions.
+priv fn route_picture<H: EditorHost>(mut host: H, mut state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // The game holds the look of a video while it records.
+    let actions = [
+        "set_post_fx_toggle", "set_post_fx_scalar", "set_post_fx_warp_mode", "set_post_fx_lut_preset", "browse_post_fx_lut", "reset_post_fx",
+    ]
+    if !(actions.any({ name => name == action })) { return false }
+    if host.editor_activity().is_shooting() {
+        tell(mut host, PICTURE_BUSY)
+        return true
+    }
+
+    // Every action changes one thing.
+    let look = host.picture_look()
+    let sent = if event.pose.len() > 0 { event.pose[0] } else { std.f64.NAN }
+    match action {
+        "set_post_fx_toggle" => {
+            let at = picture_index(event, "Post-FX switch")?
+            let is_on = need_switch(sent, "Post-FX switches must be on or off.")?
+            if at < 0 || at >= 6 { fail refused("Unknown Post-FX switch") }
+            look.switches[at.to_u64()] = is_on
+            commit_picture(mut host, look, "${PICTURE_SWITCHES[at.to_u64()]} ${if is_on { "on" } else { "off" }}.", .None)
+        },
+        "set_post_fx_scalar" => {
+            // The game sends 32-bit numbers, which can miss a limit by a little.
+            let at = picture_index(event, "Post-FX control")?
+            if event.pose.len() == 0 { fail refused("Post-FX value is missing.") }
+            if at < 0 || at >= 15 { fail refused("Unknown Post-FX control") }
+            let slider = PICTURE_SLIDERS[at.to_u64()]
+            if !(sent >= slider.low - 0.000001 && sent <= slider.high + 0.000001) { fail refused("Post-FX ${slider.limits()}") }
+            look.amounts[at.to_u64()] = sent.max(slider.low).min(slider.high)
+            commit_picture(mut host, look, "Post-FX updated.", .Some("$action|${at}"))
+        },
+        "set_post_fx_warp_mode" => {
+            let at = picture_index(event, "Lens warp mode")?
+            if at < 0 || at >= 3 { fail refused("Lens warp must be off, fisheye or panini") }
+            look.warp = at.to_u32()
+            commit_picture(mut host, look, "Lens warp: ${WARP_NAMES[at.to_u64()]}.", .None)
+        },
+        "set_post_fx_lut_preset" => {
+            let at = picture_index(event, "LUT preset")?
+            if at < 0 || at >= 6 { fail refused("Choose a Post-FX LUT preset from the list") }
+            if at == OWN_LUT.to_i64() && look.lut_file.is_empty() { browse_lut(mut host) } else { use_lut(mut host, look, at.to_u32()) }
+        },
+        "browse_post_fx_lut" => {
+            if event.value != 0.0 { fail refused("Load .cube takes no value.") }
+            browse_lut(mut host)
+        },
+        _ => {
+            if event.value != 0.0 { fail refused("Reset Post-FX takes no value.") }
+            reset_picture(mut host, mut state, look)
+        },
+    }
+    true
+}
+
+/// picture_index returns the whole number in an event's value.
+priv fn picture_index(event: EditorEvent, label: str) -> i64 fails { BridgeError } {
+    if !is_whole(event.value) { fail refused("$label is invalid.") }
+    whole_of(event.value)
+}
+
+/// commit_picture stores a look in the shot and shows it. Every use is an undo step, even without a change.
+priv fn commit_picture<H: EditorHost>(mut host: H, look: PictureLook, message: str, key: Option<str>) {
+    host.set_picture_look(look)
+    host.record_edit(.Picture, key)
+    tell(mut host, message)
+}
+
+/// use_lut turns a color table on.
+priv fn use_lut<H: EditorHost>(mut host: H, look: PictureLook, lut: u32) requires lut < 6 {
+    let next = PictureLook { switches: look.switches, amounts: look.amounts, lut, lut_file: look.lut_file.clone(), warp: look.warp }
+    next.switches[0] = true
+    let label = if lut == OWN_LUT { look.lut_file.clone() } else { LUT_NAMES[lut.to_u64()].clone() }
+    commit_picture(mut host, next, "Color LUT: $label.", .None)
+}
+
+/// browse_lut opens a window to choose a color table, or says where to do it.
+priv fn browse_lut<H: EditorHost>(mut host: H) {
+    match host.choose_lut_file() {
+        .Opened => tell(mut host, "Choose a .cube LUT on the desktop."),
+        .AlreadyOpen => {},
+        .Unavailable => tell(mut host, "Load a .cube file from the desktop Look page."),
+    }
+}
+
+/// finish_lut_choice uses the color table that the person has chosen, or none when the window was closed.
+pub fn finish_lut_choice<H: EditorHost>(mut host: H, path: Option<str>) {
+    // Things can have changed while the window was open.
+    let .Some(chosen) = path else { return tell(mut host, "No .cube chosen; the LUT is unchanged.") }
+    if host.editor_activity().is_shooting() { return tell(mut host, PICTURE_BUSY) }
+    let event = EditorEvent { sequence: 0, action: 0, value: 0.0, pose: [], tick: 0, is_paused: true }
+    guard_room(host, "browse_post_fx_lut", event) catch { BridgeError { message } => return tell(mut host, message) }
+
+    // The host copies the file into Dolly's folder.
+    let name = host.import_lut(chosen) catch { BridgeError { message } => return tell(mut host, "LUT not loaded: $message") }
+    let look = host.picture_look()
+    look.lut_file = name
+    use_lut(mut host, look, OWN_LUT)
+}
+
+/// reset_picture turns every effect on the picture off, and the light shafts with them.
+priv fn reset_picture<H: EditorHost>(mut host: H, mut state: DispatchState, look: PictureLook) {
+    // The shafts belong to the session, so they make no undo step.
+    let had_rays = state.view_aids.has_god_rays
+    if had_rays {
+        let usual = PostFx {}
+        state.view_aids.has_god_rays = false
+        state.view_aids.intensity = usual.intensity
+        state.view_aids.decay = usual.decay
+        state.view_aids.tint = usual.tint
+        host.send_view_aids(state.view_aids)
+    }
+
+    // A look without a change needs no undo step.
+    let usual = PictureLook {}
+    if look == usual { return tell(mut host, if had_rays { PICTURE_OFF } else { "Post-FX is already off." }) }
+    commit_picture(mut host, usual, PICTURE_OFF, .None)
+}

@@ -1,0 +1,111 @@
+namespace dolly
+
+/// NOW is the fixed timestamp used by command tests.
+priv const NOW: str = "2026-12-23T08:30:00Z"
+
+/// ask runs one command line with an empty environment.
+priv fn ask(args: [str]) -> blood_cli.Report { provide { std.sys.MemFs } { run_with_fs(args, [], NOW) } }
+
+/// expect_failure checks exit code, stderr substring, and empty stdout.
+priv fn expect_failure(args: [str], code: u8, message: str) needs { std.r#test.Asserts } {
+    let report = ask(args)
+    std.r#test.assert_eq(message, report.code, code)
+    std.r#test.assert_eq(message, report.stderr.contains(message), true)
+    std.r#test.assert_eq_str(message, report.stdout, "")
+}
+
+test "version is printed three ways" {
+    for args in [["--version"], ["-v"], ["version"]] {
+        let report = ask(args)
+        assert report.code == 0
+        assert report.stdout == "dolly version 0.9.23-beta\n"
+        assert report.stderr == ""
+    }
+}
+
+test "help lists the commands" {
+    for args in [["--help"], ["-h"], ["help"]] {
+        let report = ask(args)
+        assert report.code == 0
+        for name in ["render", "inspect", "export-camera", "replay", "doctor", "version", "core", "camera", "collab", "0.9.23-beta"] {
+            assert report.stdout.contains(name)
+        }
+    }
+    let empty: Vec<str> = []
+    assert ask(empty) == ask(["--help"])
+}
+
+test "doctor reports environment and wired modules" {
+    provide { std.sys.MemFs } {
+        let report = run_with_fs(["doctor"], [("HOME", "/home/tester")], NOW)
+        assert report.code == 0
+        assert report.stderr == ""
+        for expected in ["dolly version 0.9.23-beta", "clock_utc: 2026-12-23T08:30:00Z", "dolly_core", "dolly_camera", "dolly_collab", "dolly_replay", "status: ok"] {
+            assert report.stdout.contains(expected)
+        }
+    }
+}
+
+test "render help lists its flags and hides the old switch" {
+    let report = ask(["render", "--help"])
+    assert report.code == 0
+    for name in ["--queue", "-q", "--shot", "-s", "--output", "-o", "--codec", "--fps", "--shutter-samples", "--shutter-angle", "--resolution", "--passes"] {
+        assert report.stdout.contains(name)
+    }
+    for name in ["--validate-only", "--dry-run", "--stop-on-error"] { assert report.stdout.contains(name) }
+    assert !report.stdout.contains("--no-ui")
+    assert ask(["dolly-render", "-h"]) == report
+    assert ask(["--no-ui", "-h"]) == report
+}
+
+test "bad usage exits with 2" {
+    expect_failure(["bogus"], 2, "bogus")
+    expect_failure(["--bogus"], 2, "--bogus")
+    expect_failure(["core", "bogus"], 2, "bogus")
+    expect_failure(["core", "estimate"], 2, "duration")
+    expect_failure(["core", "estimate", "--duration", "ten"], 2, "ten")
+    expect_failure(["collab", "room"], 2, "needs an argument")
+    expect_failure(["collab", "room", "A", "B"], 2, "too many arguments")
+    expect_failure(["version", "now"], 2, "too many arguments")
+}
+
+test "estimate describes a take" {
+    assert ask(["core", "estimate", "--duration", "10"]).stdout == "600 frames · 10.0 s of video\n"
+    assert ask(["core", "estimate", "-d", "6.55", "--fps=600", "--speed", "0.25"]).stdout == "15,720 frames · 26.2 s of video\n"
+    expect_failure(["core", "estimate", "-d", "0"], 3, "positive numbers")
+    expect_failure(["core", "estimate", "-d", "5", "--speed", "0"], 3, "positive numbers")
+}
+
+test "camera names are checked" {
+    assert ask(["camera", "check-name", "Cam A"]).stdout == "Cam A\n"
+    expect_failure(["camera", "check-name", "a name that is far too long to fit"], 3, "shorter than 24")
+}
+
+test "room codes are checked" {
+    assert ask(["collab", "room", "dolly-abc234"]).stdout == "DOLLY-ABC234\n"
+    expect_failure(["collab", "room", "ABC10O"], 3, "DOLLY-ABC234")
+}
+
+test "the relay address can be replaced" {
+    assert ask(["collab", "relay"]).stdout == "${dolly_collab.DEFAULT_RELAY_URL}\n"
+    provide { std.sys.MemFs } {
+        assert run_with_fs(["collab", "relay"], [("DOLLY_COLLAB_RELAY_URL", "wss://one")], NOW).stdout == "wss://one\n"
+        assert run_with_fs(["collab", "relay", "--url", "wss://two"], [("DOLLY_COLLAB_RELAY_URL", "wss://one")], NOW).stdout == "wss://two\n"
+    } }
+
+test "older render command lines still work" {
+    assert normalize_args(["dolly-render", "-q", "a"]) == ["render", "-q", "a"]
+    assert normalize_args(["--no-ui", "dolly-render", "-q", "a"]) == ["render", "-q", "a"]
+    assert normalize_args(["--no-ui", "render", "-q", "a"]) == ["render", "-q", "a"]
+    assert normalize_args(["--no-ui", "-q", "a"]) == ["render", "--no-ui", "-q", "a"]
+    assert normalize_args(["-q", "a", "--no-ui"]) == ["render", "-q", "a", "--no-ui"]
+    assert normalize_args(["render", "a", "--no-ui"]) == ["render", "a", "--no-ui"]
+    assert normalize_args(["version"]) == ["version"]
+    let empty: Vec<str> = []
+    assert normalize_args(empty) == empty
+}
+
+test "event times are written to the second" {
+    let time = std.time.parse_rfc3339("2026-12-23T08:30:00.25Z")?
+    assert format_utc(time) == NOW
+}

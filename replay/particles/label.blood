@@ -1,0 +1,141 @@
+namespace dolly_replay.particles
+
+/// Category groups particle systems in the list that the user sees.
+@derive(Copy, Eq)
+pub enum Category {
+    /// Abilities holds the effects of heroes, abilities and items.
+    Abilities,
+    /// Combat holds the effects of weapons and hits.
+    Combat,
+    /// World holds every other effect.
+    World,
+}
+
+/// name returns the category as the user reads it.
+pub fn Category.name(c: Category) -> str {
+    match c {
+        .Abilities => "Abilities",
+        .Combat => "Combat",
+        .World => "World",
+    }
+}
+
+/// Label says how to show a particle system to the user.
+@derive(Eq)
+pub struct Label {
+    /// name is the name of the effect.
+    pub name: str,
+    /// owner is the hero or the group that the effect belongs to.
+    pub owner: str,
+    /// category is the group for the list.
+    pub category: Category,
+}
+
+/// ABILITY_FOLDERS holds the folders of the Abilities category.
+priv const ABILITY_FOLDERS: [str; 8] = [
+    "particles/abilities/", "particles/heroes/", "particles/items/", "particles/upgrades/", "particles/modifiers/",
+    "particles/status_fx/", "particles/dynamo/", "particles/familiar/",
+]
+
+/// COMBAT_FOLDERS holds the folders of the Combat category.
+priv const COMBAT_FOLDERS: [str; 4] = ["particles/weapon_fx/", "particles/impact_fx/", "particles/blood_impact/", "particles/blood_fx/"]
+
+/// COMBAT_WORDS holds the parts of file names that mark an effect as Combat in any other folder.
+priv const COMBAT_WORDS: [str; 12] = [
+    "muzzle", "tracer", "impact", "bullet", "headshot", "lifesteal", "damage", "_dmg", "_hit", "crit", "melee", "ricochet",
+]
+
+/// OWNER_FOLDERS holds the folders with one folder for each owner.
+priv const OWNER_FOLDERS: [str; 5] = [
+    "particles/abilities/", "particles/weapon_fx/", "particles/heroes/", "particles/upgrades/", "particles/items/",
+]
+
+/// label_for returns the label of the particle system with a path.
+pub fn label_for(path: str) -> Label {
+    // Some effects have names that players know. An unknown system has only its id.
+    let plain = normalize_path(path)
+    if known_name(plain) is .Some(name) { return Label { name, owner: "Player", category: .World } }
+    if fallback_id(plain) is .Some(id) { return Label { name: "Effect $id", owner: "Unknown", category: .World } }
+
+    // The owner is often the start of the file name too, where it says nothing new.
+    let stem = stem_of(plain)
+    let owner = owner_of(plain)
+    let name = if owner == "npc" { stem.clone() } else { without_owner(stem, owner) }
+
+    // The category stands in for a missing owner.
+    let category = category_of(plain, stem)
+    let shown = title_of(owner)
+    Label { name: title_of(name), owner: if shown.is_empty() { category.name() } else { shown }, category }
+}
+
+/// known_name returns the name of an effect that players know under another name than its file.
+priv fn known_name(path: str) -> Option<str> {
+    match path {
+        "particles/generic/holding_gold_neutral.vpcf" => .Some("Souls Bag (Unsecured)"),
+        "particles/generic/holding_gold_neutral_model.vpcf" => .Some("Souls Bag Model"),
+        "particles/generic/idol_carry.vpcf" => .Some("Soul Urn (Carried)"),
+        "particles/generic/idol_carry_model.vpcf" => .Some("Soul Urn Model"),
+        "particles/generic/holding_gold_idol.vpcf" => .Some("Soul Urn Glow"),
+        _ => .None,
+    }
+}
+
+/// fallback_id returns the first eight digits of the id in a path from fallback_path, or none for any other path.
+priv fn fallback_id(path: str) -> Option<str> {
+    // The path has a fixed form.
+    let .Ok(rest) = try path.strip_prefix("fx_") else { return .None }
+    let .Ok(digits) = try rest.strip_suffix(".vpcf") else { return .None }
+    if digits.len() != 16 { return .None }
+
+    // The id is in lower case.
+    for byte in std.bytes.of_str(digits) { if !(byte >= 48 && byte <= 57 || byte >= 97 && byte <= 102) { return .None } }
+    .Some(digits[0..8].clone())
+}
+
+/// category_of returns the category of an effect.
+priv fn category_of(path: str, stem: str) -> Category {
+    for folder in ABILITY_FOLDERS { if path.starts_with(folder) { return .Abilities } }
+    for folder in COMBAT_FOLDERS { if path.starts_with(folder) { return .Combat } }
+    for word in COMBAT_WORDS { if stem.contains(word) { return .Combat } }
+    .World
+}
+
+/// owner_of returns the folder name of the effect's owner, or no text when the path does not tell.
+priv fn owner_of(path: str) -> str {
+    for folder in OWNER_FOLDERS {
+        let .Ok(rest) = try path.strip_prefix(folder) else { continue }
+        let parts = rest.split("/")
+        return if parts.len() > 1 { parts[0].clone() } else { "" }
+    }
+    if path.starts_with("particles/npc/") { "npc" } else if path.starts_with("particles/trooper/") { "trooper" } else { "" }
+}
+
+/// without_owner returns a file name without the owner at its start, or the whole name when nothing else is left.
+priv fn without_owner(stem: str, owner: str) -> str {
+    let .Ok(rest) = try stem.strip_prefix("${owner}_") else { return stem.clone() }
+    if owner.is_empty() || rest.is_empty() { stem.clone() } else { rest }
+}
+
+/// stem_of returns the file name without its folders and its suffix.
+priv fn stem_of(path: str) -> str {
+    let parts = path.split("/")
+    without_suffix(parts[parts.len() - 1], ".vpcf")
+}
+
+/// title_of returns a file name as words with capitals.
+priv fn title_of(name: str) -> str {
+    let words: Vec<str> = []
+    for word in name.replace("-", "_").replace(" ", "_").split("_") {
+        if word.is_empty() { continue }
+        words.push(if is_initialism(word) { word.upper() } else { "${word[0..1].upper()}${word[1..]}" })
+    }
+    std.text.join(words, " ")
+}
+
+/// is_initialism says whether a word is written in capitals.
+priv fn is_initialism(word: str) -> bool {
+    match word {
+        "fx" | "vfx" | "ui" | "hud" | "aoe" | "npc" | "cp" | "lod" => true,
+        _ => false,
+    }
+}

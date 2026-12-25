@@ -1,0 +1,155 @@
+namespace dolly_anim.timeline
+
+/// HANDLE_X is the range of the horizontal part of a Bezier handle.
+pub const HANDLE_X: dolly_anim.Range = dolly_anim.UNIT
+/// HANDLE_Y is the range of the vertical part. A handle outside 0 to 1 makes the movement overshoot.
+pub const HANDLE_Y: dolly_anim.Range = dolly_anim.Range { low: -0.5, high: 1.5 }
+/// BEZIER_BIT marks an easing word that holds Bezier handles.
+priv const BEZIER_BIT: u32 = 0x80000000
+/// GRID is the number of steps from 0 to 1 on the grid that the block stores handles on.
+priv const GRID: f64 = 127.0
+/// SOLVED is how close in x the solver has to come.
+priv const SOLVED: f64 = 1e-9
+
+/// Bezier is a custom ease: a cubic curve from (0, 0) to (1, 1) that two handles shape. It holds the handles on the grid of the block, so that
+/// the editor shows what the game plays.
+@derive(Copy, Eq)
+pub struct Bezier {
+    /// x1 is the horizontal part of the first handle in grid steps, from 0 to 127.
+    priv x1: u32,
+    /// y1 is the vertical part of the first handle in grid steps above -64, from 1 to 254.
+    priv y1: u32,
+    /// x2 is the horizontal part of the second handle.
+    priv x2: u32,
+    /// y2 is the vertical part of the second handle.
+    priv y2: u32,
+}
+
+/// Ease says how a value moves from one key to the next.
+@derive(Copy, Eq)
+pub enum Ease {
+    /// Preset uses one of the named easings.
+    Preset {
+        /// easing is the named easing.
+        easing: dolly_anim.constraints.Easing,
+    },
+    /// Custom uses a curve that the user shaped.
+    Custom {
+        /// curve is the curve.
+        curve: Bezier,
+    },
+}
+
+/// LINEAR moves at a constant speed.
+pub const LINEAR: Ease = Ease.Preset { easing: dolly_anim.constraints.Easing.Linear }
+/// SMOOTH starts and stops gently.
+pub const SMOOTH: Ease = Ease.Preset { easing: dolly_anim.constraints.Easing.Smooth }
+/// STEP holds the value until the next key.
+pub const STEP: Ease = Ease.Preset { easing: dolly_anim.constraints.Easing.Step }
+
+/// grid_x returns the grid step nearest to the horizontal part of a handle.
+priv fn grid_x(x: f64) -> u32 { std.f64.floor(std.num.clamp(x, 0.0f64, 1.0) * GRID + 0.5).to_u32() }
+
+/// grid_y returns the grid step nearest to the vertical part of a handle.
+priv fn grid_y(y: f64) -> u32 { std.num.clamp(std.f64.floor(std.num.clamp(y, -0.5f64, 1.5) * GRID + 64.5), 1.0f64, 254.0).to_u32() }
+
+/// of returns the curve with the handles [x1, y1, x2, y2] moved into range and onto the grid.
+pub fn Bezier.of(handles: [f64; 4]) -> Bezier fails { TimelineError } {
+    for value in handles {
+        if !value.is_finite() { fail invalid("Bezier handle must be a finite number") }
+    }
+    Bezier { x1: grid_x(handles[0]), y1: grid_y(handles[1]), x2: grid_x(handles[2]), y2: grid_y(handles[3]) }
+}
+
+/// exact returns the handles where the grid places them.
+priv fn Bezier.exact(curve: Bezier) -> [f64; 4] {
+    [curve.x1.to_f64() / GRID, (curve.y1.to_f64() - 64.0) / GRID, curve.x2.to_f64() / GRID, (curve.y2.to_f64() - 64.0) / GRID]
+}
+
+/// handles returns [x1, y1, x2, y2] with the four decimals that are saved.
+pub fn Bezier.handles(curve: Bezier) -> [f64; 4] {
+    let out = curve.exact()
+    for at in 0..4 { out[at] = dolly_anim.rounded(out[at], 4) }
+    out
+}
+
+/// at returns how much of the movement is done after a part of the time, both from 0 to 1. The result may overshoot.
+pub fn Bezier.at(curve: Bezier, part: f64) -> f64 { eased_by(curve.exact(), part) }
+
+/// at returns how much of the movement is done after a part of the time, both from 0 to 1. Only a custom curve may overshoot.
+pub fn Ease.at(ease: Ease, part: f64) -> f64 {
+    match ease {
+        .Preset { easing } => {
+            let u = if part.is_finite() { std.num.clamp(part, 0.0f64, 1.0) } else { 0.0 }
+            match easing {
+                .Linear => u,
+                .Smooth => u * u * (3.0 - 2.0 * u),
+                .Step => if u >= 1.0 { 1.0 } else { 0.0 },
+            }
+        }
+        .Custom { curve } => curve.at(part),
+    }
+}
+
+/// curve_at returns one coordinate of a cubic curve from 0 to 1 with these two control values.
+priv fn curve_at(p1: f64, p2: f64, t: f64) -> f64 {
+    let v = 1.0 - t
+    3.0 * v * v * t * p1 + 3.0 * v * t * t * p2 + t * t * t
+}
+
+/// slope_at returns how fast that coordinate changes.
+priv fn slope_at(p1: f64, p2: f64, t: f64) -> f64 {
+    let v = 1.0 - t
+    3.0 * v * v * p1 + 6.0 * v * t * (p2 - p1) + 3.0 * t * t * (1.0 - p2)
+}
+
+/// eased_by returns the height of the curve with these handles at a horizontal position from 0 to 1.
+priv fn eased_by(handles: [f64; 4], part: f64) -> f64 {
+    if !part.is_finite() { return 0.0 }
+    let u = std.num.clamp(part, 0.0f64, 1.0)
+    curve_at(handles[1], handles[3], newton(handles[0], handles[2], u) ?? bisected(handles[0], handles[2], u))
+}
+
+/// newton returns where a curve crosses a horizontal position. It returns none when eight steps are not enough or a step leaves the curve.
+priv fn newton(x1: f64, x2: f64, u: f64) -> Option<f64> {
+    // Start at the position itself.
+    let t = u
+    for _ in 0..8 {
+        let error = curve_at(x1, x2, t) - u
+        if error.abs() < SOLVED { return .Some(t) }
+
+        // A flat curve would send the next step far away.
+        let slope = slope_at(x1, x2, t)
+        if slope.abs() < 1e-6 { return .None }
+        t -= error / slope
+        if t < 0.0 || t > 1.0 { return .None }
+    }
+    .None
+}
+
+/// bisected returns where a curve crosses a horizontal position by halving the interval up to 60 times.
+priv fn bisected(x1: f64, x2: f64, u: f64) -> f64 {
+    let (low, high, t) = (0.0f64, 1.0f64, u)
+    for _ in 0..60 {
+        let x = curve_at(x1, x2, t)
+        if (x - u).abs() < SOLVED { break }
+        if x < u { low = t } else { high = t }
+        t = 0.5 * (low + high)
+    }
+    t
+}
+
+/// to_word returns the easing word of the block.
+pub fn Ease.to_word(ease: Ease) -> u32 {
+    match ease {
+        .Preset { easing } => easing.index(),
+        .Custom { curve } => BEZIER_BIT | curve.x1 | curve.y1 << 7 | curve.x2 << 15 | curve.y2 << 22,
+    }
+}
+
+/// from_word reads an easing word, or returns none for one that no ease has.
+pub fn Ease.from_word(word: u32) -> Option<Ease> {
+    if word & 0xC0000000 != BEZIER_BIT { return if dolly_anim.constraints.Easing.from_index(word) is .Some(easing) { .Some(.Preset { easing }) } else { .None } }
+    let (y1, y2) = (word >> 7 & 0xFF, word >> 22 & 0xFF)
+    .Some(.Custom { curve: Bezier { x1: word & 0x7F, y1: std.num.clamp(y1, 1u32, 254), x2: word >> 15 & 0x7F, y2: std.num.clamp(y2, 1u32, 254) } })
+}

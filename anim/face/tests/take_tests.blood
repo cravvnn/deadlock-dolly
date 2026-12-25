@@ -1,0 +1,285 @@
+namespace dolly_anim.face
+
+/// pose_of returns the pose that the saved JSON text holds.
+priv fn pose_of(text: str) -> dolly_anim.rig.Pose fails { dolly_anim.rig.RigError, std.json.Bad } {
+    dolly_anim.rig.Pose.from_json(std.json.Value.parse(text)?)?
+}
+
+/// blink_patch returns the face patch of a blink and a head yaw.
+priv fn blink_patch(blink: f64, yaw: f64) -> FacePatch {
+    // A reading holds both eyes and the head yaw.
+    let reading = FaceReading.new()
+    reading.set(.EyeBlinkLeft, blink)
+    reading.set(.EyeBlinkRight, blink)
+    reading.set(.HeadYaw, yaw)
+
+    // The default settings turn it into the patch.
+    reading.to_patch(CaptureSettings {})
+}
+
+/// blink_take returns a take of 21 samples, one every 0.05 s, that blinks and turns the head.
+priv fn blink_take() -> Vec<FaceSample> {
+    let samples: Vec<FaceSample> = []
+    for i in 0..21 {
+        let blink = std.num.max(0.0, 1.0 - (i.to_f64() - 10.0).abs() / 3.0)
+        let time = 10.0 + i.to_f64() / 20.0
+        samples.push(FaceSample { time: time, patch: blink_patch(blink, i.to_f64()) })
+    }
+    samples
+}
+
+/// old_keys returns a timeline that holds the keys of two characters.
+priv fn old_keys() -> dolly_anim.timeline.Timeline fails { dolly_anim.rig.RigError, std.json.Bad } {
+    // The key with a raised arm holds a smile and an expression as well.
+    let first = "{\"controls\":{\"arm_l_raise\":40},\"face\":{\"smile\":30},"
+    let second = "\"face_expr\":{\"preset\":1,\"strength\":50}}"
+    let raise = pose_of("$first$second")?
+
+    // The first and the last key hold nothing but a face.
+    let keys: Vec<dolly_anim.timeline.PoseKey> = [
+        dolly_anim.timeline.PoseKey { uid: 7, time: 2.0, ease: dolly_anim.timeline.LINEAR, pose: pose_of("{\"face\":{\"blink\":50}}")? },
+        dolly_anim.timeline.PoseKey { uid: 7, time: 2.3, ease: dolly_anim.timeline.STEP, pose: raise },
+        dolly_anim.timeline.PoseKey { uid: 7, time: 5.0, ease: dolly_anim.timeline.LINEAR, pose: pose_of("{\"controls\":{\"arm_l_raise\":80}}")? },
+        dolly_anim.timeline.PoseKey { uid: 8, time: 2.3, ease: dolly_anim.timeline.LINEAR, pose: pose_of("{\"face\":{\"blink\":9}}")? },
+    ]
+    dolly_anim.timeline.Timeline { poses: keys }
+}
+
+/// expect_key reports whether a whole key is the one with these values and the pose in the text.
+priv fn expect_key(
+    key: dolly_anim.timeline.PoseKey, uid: u32, time: f64, ease: dolly_anim.timeline.Ease, pose: str,
+) -> bool fails { dolly_anim.rig.RigError, std.json.Bad } {
+    key == dolly_anim.timeline.PoseKey { uid: uid, time: time, ease: ease, pose: pose_of(pose)? }
+}
+
+test "a take keeps its blink with few keys" {
+    // The blinking take thins to five samples with their own blink and yaw.
+    let kept = thinned(blink_take(), Thinning {})
+    assert kept.len() == 5
+    let times: [f64; 5] = [10.0, 10.35, 10.5, 10.65, 11.0]
+    let blinks: [i32; 5] = [0, 0, 100, 0, 0]
+    let yaws: [f64; 5] = [0.0, 7.0, 10.0, 13.0, 20.0]
+
+    // Each kept sample holds the blink and the yaw of its time.
+    for i in 0..5 {
+        assert (kept[i].time - times[i]).abs() < 1e-9
+        if kept[i].patch.morphs is .Some(morphs) {
+            assert morphs.get(.Blink) == blinks[i]
+        } else {
+            assert false
+        }
+        if kept[i].patch.head is .Some(head) {
+            assert (head.yaw - yaws[i]).abs() < 1e-9
+        } else {
+            assert false
+        }
+    }
+
+    // The samples in reverse order give the same result.
+    let samples = blink_take()
+    let backward: Vec<FaceSample> = []
+    for i in 0..samples.len() {
+        backward.push(samples[samples.len() - 1 - i].clone())
+    }
+    assert thinned(backward, Thinning {}) == kept
+}
+
+test "a take goes on top of the body" {
+    // Record the take over the old keys.
+    let (timeline, count) = with_face_take(old_keys()?, 7, blink_take(), TakeSettings { start: 2.0 })?
+    assert count == 5 && timeline.poses.len() == 8
+    let step = dolly_anim.timeline.STEP
+    let linear = dolly_anim.timeline.LINEAR
+    let smooth = dolly_anim.timeline.SMOOTH
+
+    // The key that held only a face is gone, and the one with the arm lost its expression.
+    assert expect_key(timeline.poses[0], 7, 2.3, step, "{\"controls\":{\"head_yaw\":6,\"arm_l_raise\":40}}")?
+    assert expect_key(timeline.poses[1], 7, 5.0, linear, "{\"controls\":{\"arm_l_raise\":80}}")?
+    assert expect_key(timeline.poses[2], 8, 2.3, linear, "{\"face\":{\"blink\":9}}")?
+    assert expect_key(timeline.poses[3], 7, 2.0, smooth, "{\"controls\":{\"arm_l_raise\":40}}")?
+
+    // The new keys follow, on top of the arm.
+    assert expect_key(timeline.poses[4], 7, 2.35, smooth, "{\"controls\":{\"head_yaw\":7,\"arm_l_raise\":40}}")?
+    assert expect_key(timeline.poses[5], 7, 2.5, smooth, "{\"face\":{\"blink\":100},\"controls\":{\"head_yaw\":10,\"arm_l_raise\":40}}")?
+    assert expect_key(timeline.poses[6], 7, 2.65, smooth, "{\"controls\":{\"head_yaw\":13,\"arm_l_raise\":40}}")?
+    assert expect_key(timeline.poses[7], 7, 3.0, smooth, "{\"controls\":{\"head_yaw\":20,\"arm_l_raise\":40}}")?
+}
+
+test "a take can use the base pose alone" {
+    // Record the take without the body.
+    let base = pose_of("{\"controls\":{\"spine_twist\":5}}")?
+    let settings = TakeSettings { start: 2.0, keeps_body: false, base: base }
+    let (timeline, count) = with_face_take(old_keys()?, 7, blink_take(), settings)?
+    assert count == 5 && timeline.poses.len() == 8
+    let step = dolly_anim.timeline.STEP
+    let linear = dolly_anim.timeline.LINEAR
+    let smooth = dolly_anim.timeline.SMOOTH
+
+    // The first new key replaces the one at its time and keeps its ease. The other old keys stay.
+    let raised = "{\"controls\":{\"arm_l_raise\":40},\"face\":{\"smile\":30},\"face_expr\":{\"preset\":1,\"strength\":50}}"
+    assert expect_key(timeline.poses[0], 7, 2.0, linear, "{\"controls\":{\"spine_twist\":5}}")?
+    assert expect_key(timeline.poses[1], 7, 2.3, step, raised)?
+    assert expect_key(timeline.poses[2], 7, 5.0, linear, "{\"controls\":{\"arm_l_raise\":80}}")?
+    assert expect_key(timeline.poses[3], 8, 2.3, linear, "{\"face\":{\"blink\":9}}")?
+
+    // The other new keys follow.
+    assert expect_key(timeline.poses[4], 7, 2.35, smooth, "{\"controls\":{\"head_yaw\":7,\"spine_twist\":5}}")?
+    assert expect_key(timeline.poses[5], 7, 2.5, smooth, "{\"face\":{\"blink\":100},\"controls\":{\"head_yaw\":10,\"spine_twist\":5}}")?
+    assert expect_key(timeline.poses[6], 7, 2.65, smooth, "{\"controls\":{\"head_yaw\":13,\"spine_twist\":5}}")?
+    assert expect_key(timeline.poses[7], 7, 3.0, smooth, "{\"controls\":{\"head_yaw\":20,\"spine_twist\":5}}")?
+}
+
+test "a take stops at the longest timeline" {
+    // A take that starts at 299 keys all five samples up to 300.
+    let (at, count) = with_face_take(dolly_anim.timeline.Timeline {}, 7, blink_take(), TakeSettings { start: 299.0 })?
+    assert count == 5 && at.poses.len() == 5
+    for i in 0..at.poses.len() {
+        assert at.poses[i].time <= 300.0
+    }
+    assert (at.poses[4].time - 300.0).abs() < 1e-9
+
+    // A take that starts at 299.5 keeps only the three samples up to 300.
+    let (late, late_count) = with_face_take(dolly_anim.timeline.Timeline {}, 7, blink_take(), TakeSettings { start: 299.5 })?
+    assert late_count == 3 && late.poses.len() == 3
+    assert (late.poses[2].time - 300.0).abs() < 1e-9
+
+    // A take without samples leaves the timeline as it was.
+    let none: Vec<FaceSample> = []
+    let (same, zero) = with_face_take(old_keys()?, 7, none, TakeSettings { start: 2.0 })?
+    assert zero == 0 && same == old_keys()?
+}
+
+test "a patch replaces only what it holds" {
+    // The empty patch leaves every field of the base pose.
+    let p1 = "{\"controls\":{\"head_roll\":7,\"arm_l_raise\":40},"
+    let p2 = "\"face\":{\"look_at\":1,\"eye_yaw\":5,\"blink\":9},"
+    let p3 = "\"face_expr\":{\"preset\":1,\"strength\":50}"
+    let base = pose_of("${p1}${p2}${p3}}")?
+    let empty = FacePatch {}
+    assert empty.onto(base)? == base
+
+    // A head patch adds the head yaw to the controls.
+    let h1 = "{\"controls\":{\"head_roll\":7,\"arm_l_raise\":40,\"head_yaw\":3},"
+    let head = FacePatch { head: .Some(HeadPose { yaw: 3.0 }) }
+    assert head.onto(base)? == pose_of("${h1}${p2}${p3}}")?
+
+    // An eyes patch turns the eyes away from the camera.
+    let e2 = "\"face\":{\"eye_yaw\":4,\"eye_pitch\":-2,\"blink\":9},"
+    let eyes = FacePatch { eyes: .Some(Eyes { yaw: 4, pitch: -2 }) }
+    assert eyes.onto(base)? == pose_of("${p1}${e2}${p3}}")?
+
+    // A face at rest removes the blink and the expression, and keeps the eyes.
+    let morphs = FacePatch { morphs: .Some(Morphs {}) }
+    let at_rest = "{\"controls\":{\"head_roll\":7,\"arm_l_raise\":40},\"face\":{\"look_at\":1,\"eye_yaw\":5}}"
+    assert morphs.onto(base)? == pose_of(at_rest)?
+
+    // A lean and a root position add their own fields to the base pose.
+    let l1 = "{\"controls\":{\"head_roll\":7,\"arm_l_raise\":40,\"spine_bend\":2,\"spine_lean\":-3},"
+    let root = dolly_anim.cinema.Vec3 { x: 1.0, y: 2.0, z: 3.0 }
+    let moved = FacePatch { lean: .Some(Lean { bend: 2.0, side: -3.0 }), root: .Some(root) }
+    assert moved.onto(base)? == pose_of("${l1}${p2}${p3},\"root_pos\":[1,2,3]}")?
+}
+
+test "patches blend part by part" {
+    // Each patch holds a part that the other one lacks.
+    let from = FacePatch { head: .Some(HeadPose { yaw: 10.0 }), eyes: .Some(Eyes { yaw: 4 }) }
+    let to = FacePatch {
+        head: .Some(HeadPose { yaw: 20.0, roll: .Some(8.0) }),
+        lean: .Some(Lean { bend: 4.0 }),
+        root: .Some(dolly_anim.cinema.Vec3 { x: 2.0, y: 0.0, z: 0.0 }),
+    }
+
+    // A missing part counts as rest.
+    let want = FacePatch {
+        head: .Some(HeadPose { yaw: 12.5, roll: .Some(2.0) }),
+        lean: .Some(Lean { bend: 1.0 }),
+        eyes: .Some(Eyes { yaw: 3 }),
+        root: .Some(dolly_anim.cinema.Vec3 { x: 0.5, y: 0.0, z: 0.0 }),
+    }
+    let got = from.between(to, 0.25)
+    assert got == want
+}
+
+test "the cloth of the body stays" {
+    // Two keys of the body carry the cloth that the body holds.
+    let start_pose = pose_of("{\"controls\":{\"arm_l_raise\":40}}")?
+    let first: Option<dolly_anim.rig.Cloth> = .Some(dolly_anim.rig.Cloth { wind: 0.5 })
+    let last: Option<dolly_anim.rig.Cloth> = .Some(dolly_anim.rig.Cloth { wind: 1.5 })
+    let keys: Vec<dolly_anim.timeline.PoseKey> = [
+        dolly_anim.timeline.PoseKey { uid: 7, time: 2.0, ease: dolly_anim.timeline.LINEAR, pose: start_pose.clone(), cloth: first },
+        dolly_anim.timeline.PoseKey { uid: 7, time: 4.0, ease: dolly_anim.timeline.LINEAR, pose: start_pose, cloth: last },
+    ]
+    let old = dolly_anim.timeline.Timeline { poses: keys }
+
+    // The take adds five keys, and every key still carries a cloth.
+    let (timeline, count) = with_face_take(old, 7, blink_take(), TakeSettings { start: 2.0 })?
+    assert count == 5 && timeline.poses.len() == 6
+    for i in 0..timeline.poses.len() {
+        if timeline.poses[i].cloth is .None {
+            assert false
+        }
+    }
+
+    // The key at 2.0 keeps the first wind, and at 3.0 the cloths blend half way.
+    let seen_early = false
+    let seen_late = false
+    for key in timeline.poses {
+        let .Some(cloth) = key.cloth else { continue }
+        if (key.time - 2.0).abs() < 1e-9 {
+            assert (cloth.wind - 0.5).abs() < 1e-9
+            seen_early = true
+        }
+        if (key.time - 3.0).abs() < 1e-9 {
+            assert (cloth.wind - 1.0).abs() < 1e-9
+            seen_late = true
+        }
+    }
+    assert seen_early && seen_late
+}
+
+test "a key with cloth stays and blinks along" {
+    // Put a key with nothing but a face and cloth on the edge of the blink.
+    let cloth = dolly_anim.rig.Cloth { wind: 0.5 }
+    let old = dolly_anim.timeline.PoseKey { uid: 7, time: 2.43, ease: dolly_anim.timeline.LINEAR, pose: pose_of("{\"face\":{\"smile\":30}}")?, cloth: .Some(cloth) }
+    let (timeline, count) = with_face_take(dolly_anim.timeline.Timeline { poses: [old] }, 7, blink_take(), TakeSettings { start: 2.0 })?
+
+    // It holds the captured face between two samples.
+    assert count == 5 && timeline.poses.len() == 6
+    let pose = pose_of("{\"face\":{\"blink\":52},\"controls\":{\"head_yaw\":8.6}}")?
+    assert timeline.poses[0] == dolly_anim.timeline.PoseKey { uid: 7, time: 2.43, ease: dolly_anim.timeline.LINEAR, pose, cloth: .Some(cloth) }
+}
+
+/// kept_times returns the times that stay of three samples, where the eyes close at the second one and open a little less at the third.
+priv fn kept_times(times: [f64; 3]) -> Vec<f64> {
+    // Blink between the first and the last sample.
+    let blinks: [f64; 3] = [0.0, 1.0, 0.2]
+    let samples: Vec<FaceSample> = []
+    for at in 0..3 { samples.push(FaceSample { time: times[at], patch: blink_patch(blinks[at], 0.0) }) }
+
+    // Read the times back.
+    let out: Vec<f64> = []
+    for sample in thinned(samples, Thinning {}) { out.push(sample.time) }
+    out
+}
+
+test "the last sample stays however near it is" {
+    // A sample near the last one stays beside it, unless both have the same time.
+    let near: Vec<f64> = [0.0, 1.0, 1.02]
+    assert kept_times([0.0, 1.0, 1.02]) == near
+    let same: Vec<f64> = [0.0, 1.0005]
+    assert kept_times([0.0, 1.0, 1.0005]) == same
+
+    // One near the first goes.
+    let first: Vec<f64> = [0.0, 1.0]
+    assert kept_times([0.0, 0.03, 1.0]) == first
+}
+
+test "only keys of the face give way to a take" {
+    // Each saved pose says whether a take may remove its key.
+    let poses: [(str, bool); 7] = [
+        ("{}", true), ("{\"face\":{\"smile\":30},\"face_lr\":{\"cheek_l\":4},\"controls\":{\"head_roll\":5}}", true),
+        ("{\"hands\":{\"curl_l\":5}}", false), ("{\"extras\":{\"tail_curl\":5}}", false), ("{\"controls\":{\"spine_lean\":5}}", false),
+        ("{\"root_pos\":[1,0,0]}", false), ("{\"ik\":{\"pelvis_z\":2}}", false),
+    ]
+    for (text, is_face) in poses { assert moves_only_face(dolly_anim.timeline.PoseKey { uid: 7, time: 1.0, pose: pose_of(text)? }) == is_face }
+}

@@ -1,0 +1,70 @@
+namespace dolly_ui
+
+// Portions adapted from RenderLock 0.3.0b16 (agr/gui_theme.py), Copyright (c) 2026 Cravvnn, MIT License
+
+/// SCALE_MIN is the smallest scale that the app draws at.
+priv const SCALE_MIN: f64 = 0.85
+
+/// SCALE_MAX is the largest scale that the app draws at.
+priv const SCALE_MAX: f64 = 2.0
+
+/// BASE_DPI is the monitor setting at which one design pixel is one device pixel.
+priv const BASE_DPI: f64 = 96.0
+
+/// LOWEST_DPI is the lowest monitor setting to believe.
+priv const LOWEST_DPI: u32 = 72
+
+/// ScaleChoice is a display scale that the person can pick.
+pub struct ScaleChoice {
+    /// id is the text to save in the settings.
+    pub id: str,
+    /// label is the text to show.
+    pub label: str,
+    /// factor is the scale, or none to follow the monitor.
+    pub factor: Option<f64>,
+}
+
+/// SCALE_CHOICES lists the display scales in the order to show them.
+pub const SCALE_CHOICES: [ScaleChoice; 8] = [
+    ScaleChoice { id: "auto", label: "Auto (Windows DPI)", factor: .None }, ScaleChoice { id: "0.85", label: "85%", factor: .Some(0.85) },
+    ScaleChoice { id: "1.0", label: "100%", factor: .Some(1.0) }, ScaleChoice { id: "1.15", label: "115%", factor: .Some(1.15) },
+    ScaleChoice { id: "1.25", label: "125%", factor: .Some(1.25) }, ScaleChoice { id: "1.5", label: "150%", factor: .Some(1.5) },
+    ScaleChoice { id: "1.75", label: "175%", factor: .Some(1.75) }, ScaleChoice { id: "2.0", label: "200%", factor: .Some(2.0) },
+]
+
+/// find_scale returns the index in SCALE_CHOICES of a saved id or a label, in any case. Anything else gives the automatic choice.
+pub fn find_scale(text: str) -> u64 {
+    let wanted = std.text.lower(std.text.trim(text))
+    for at in 0..SCALE_CHOICES.len() {
+        if wanted == SCALE_CHOICES[at].id || wanted == std.text.lower(SCALE_CHOICES[at].label) { return at }
+    }
+    0
+}
+
+/// monitor_scale returns the scale for a monitor setting. It never goes below 1, and an unknown setting gives 1.
+pub fn monitor_scale(dpi: Option<u32>) -> f64 {
+    let known = dpi ?? 0
+    if known >= LOWEST_DPI { std.num.max(1.0, known.to_f64() / BASE_DPI) } else { 1.0 }
+}
+
+/// ui_scale returns the scale to draw at. `preference` is a saved id or label from SCALE_CHOICES.
+pub fn ui_scale(preference: str, dpi: Option<u32>) -> f64 {
+    let factor = SCALE_CHOICES[find_scale(preference)].factor ?? monitor_scale(dpi)
+    std.num.clamp(factor, SCALE_MIN, SCALE_MAX)
+}
+
+/// px converts design pixels to device pixels. It adds a half and drops the fraction.
+pub fn px(scale: f64, value: f64) -> i64 { (value * scale + 0.5).to_i64() }
+
+/// even_px converts design pixels to device pixels and rounds a half to the even number.
+pub fn even_px(scale: f64, value: f64) -> i64 { (value * scale).round_ties_even().to_i64() }
+
+/// hairline returns the width of the thinnest line in device pixels.
+pub fn hairline(scale: f64) -> i64 { std.num.max(1, scale.to_i64()) }
+
+/// artwork_scale returns the scale of the artwork to use: the largest of 1, 1.5 and 2 that is not larger than the display scale.
+pub fn artwork_scale(scale: f64) -> f64 {
+    let chosen = 1.0
+    for size in [1.5f64, 2.0] { if size <= scale + 0.01 { chosen = size } }
+    chosen
+}

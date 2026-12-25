@@ -1,0 +1,48 @@
+namespace dolly_bridge
+
+/// KeyChord is a key with the modifiers that must be held.
+@derive(Copy, Eq)
+pub struct KeyChord {
+    /// vk is the Windows virtual key code.
+    pub vk: u16,
+    /// ctrl is true when Ctrl must be held.
+    pub ctrl: bool = false,
+    /// alt is true when Alt must be held.
+    pub alt: bool = false,
+    /// shift is true when Shift must be held.
+    pub shift: bool = false,
+}
+
+/// modifiers returns the held keys as bits.
+pub fn KeyChord.modifiers(chord: KeyChord) -> u16 { flag(chord.ctrl, 1).to_u16() | flag(chord.alt, 2).to_u16() | flag(chord.shift, 4).to_u16() }
+
+/// flag returns `bit` when a switch is on.
+priv fn flag(is_on: bool, bit: u32) -> u32 { if is_on { bit } else { 0 } }
+
+/// chord_word returns a chord as the single word that the smaller messages use, or zero for a cleared one.
+priv fn chord_word(chord: Option<KeyChord>) -> u32 { if chord is .Some(keys) { keys.vk.to_u32() | keys.modifiers().to_u32() << 16 } else { 0 } }
+
+/// push_chord appends a chord's key and modifiers, or zeros for a cleared one.
+priv fn push_chord(mut out: Block, chord: Option<KeyChord>) {
+    out.half(if chord is .Some(keys) { keys.vk } else { 0 })
+    out.half(if chord is .Some(keys) { keys.modifiers() } else { 0 })
+}
+
+/// SCENE_KEYS is the number of scene builder actions whose keys the game reads.
+pub const SCENE_KEYS: u64 = 12
+
+/// pack_scene_keys returns the message with the scene builder's keys in the order move, rotate, scale, X, Y, Z,
+/// outliner, timeline, search, drop, studio layout, and settings.
+pub fn pack_scene_keys(sequence: u32, chords: [Option<KeyChord>; 12]) -> Vec<u8> {
+    let out = new_block("DLYSCNK1")
+    out.words([sequence, 1])
+    for chord in chords { push_chord(mut out, chord) }
+    out.finish()
+}
+
+/// pack_extra_keys returns the message with the keys that start a recording and clear every camera.
+pub fn pack_extra_keys(sequence: u32, record: Option<KeyChord>, clear: Option<KeyChord>) -> Vec<u8> {
+    let out = new_block("DLYXKEY1")
+    out.words([sequence, 1, chord_word(record), chord_word(clear), 0, 0])
+    out.finish()
+}

@@ -1,0 +1,80 @@
+namespace dolly_media.video
+
+/// check_mux compares the command for a track with the reference's, written with spaces between the arguments.
+priv fn check_mux(track: SoundTrack, duration: Option<f64>, streams: u64, inputs: str, graph: str, rest: str) {
+    let command = std.text.join(track.command("ff", "v.mp4", "o.mp4", duration, streams), " ")
+    let start = "ff -hide_banner -nostdin -loglevel error -y -i v.mp4 $inputs-i C:/music/song.wav -filter_complex"
+    assert command == "$start [1:a:0]aresample=48000,aformat=channel_layouts=stereo$graph -map 0:v:0 -map [aout] $rest o.mp4"
+}
+
+test "the sound command matches the reference" {
+    let mix = "[anim];[0:a:0]aresample=48000,aformat=channel_layouts=stereo[game];[game][anim]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]"
+    let encode = "-c:v copy -c:a aac -b:a 256k"
+    check_mux(SoundTrack { path: "C:/music/song.wav", offset: 1.25, gain: -4.5 }, .Some(10.0), 0, "", ",adelay=1250:all=1,volume=-4.5dB,apad[aout]", "$encode -t 10.000")
+    check_mux(SoundTrack { path: "C:/music/song.wav", offset: -2.0 }, .None, 0, "-ss 2.000 ", "[aout]", "$encode -shortest")
+    check_mux(SoundTrack { path: "C:/music/song.wav", offset: 0.0 }, .Some(5.0), 2, "", mix, "-map 0:a:1 -c:v copy -c:a:0 aac -b:a:0 256k -c:a:1 copy")
+    check_mux(SoundTrack { path: "C:/music/song.wav", offset: 0.0002 }, .Some(5.0), 1, "", mix, "$encode")
+    check_mux(SoundTrack { path: "C:/music/song.wav", offset: 0.0025 }, .None, 0, "", ",adelay=2:all=1[aout]", "$encode -shortest")
+    check_mux(SoundTrack { path: "C:/music/song.wav", gain: -0.04 }, .None, 0, "", ",volume=-0.0dB[aout]", "$encode -shortest")
+}
+
+test "sound tracks are counted" {
+    let output = """
+Input #0, mov, from 'Stream #0:9: Audio: no.mp4':
+  Stream #0:0[0x1](und): Video: h264
+  Stream #0:1[0x2](eng): Audio: aac
+    Stream #0:2: Audio: aac
+  Stream #0:3(und): Audio: opus
+  Stream #0:: Audio: none
+  Stream #1:0: Audio: other
+"""
+    assert count_audio_streams(output) == 3 && count_audio_streams("") == 0 && count_audio_streams("Stream #0:1[0x2: Audio:") == 0
+    assert takes_sound("/v/a.MOV") && !takes_sound("/v/a.avi") && !takes_sound("mp4")
+    assert sound_target("/v.1/a.b.mp4", 7) == "/v.1/.a.b.anim-audio-7.mp4"
+    assert sound_timeout(.None) == 120.0 && sound_timeout(.Some(100.0)) == 200.0
+}
+
+test "failed sound keeps the video" {
+    provide { std.sys.MemFs } {
+        // An error, an empty file and a missing file are failures.
+        std.sys.write_text("/v.mp4", "silent")?
+        std.sys.write_text("/t.mp4", "half")?
+        assert failure(try finish_sound(1, "first\nboom\n", "/t.mp4", "/v.mp4")) == .Some(VideoError.EncodeFailed { detail: "boom" })
+        assert !std.sys.Fs.exists("/t.mp4")?
+        std.sys.write_text("/t.mp4", "")?
+        assert failure(try finish_sound(0, " ", "/t.mp4", "/v.mp4")) == .Some(VideoError.EncodeFailed { detail: "unknown error" })
+        assert (try finish_sound(0, "", "/t.mp4", "/v.mp4")).is_err() && std.sys.Fs.read_text("/v.mp4")? == "silent"
+
+        // A good result replaces the video.
+        std.sys.write_text("/t.mp4", "sound")?
+        finish_sound(0, "", "/t.mp4", "/v.mp4")?
+        assert std.sys.Fs.read_text("/v.mp4")? == "sound" && !std.sys.Fs.exists("/t.mp4")?
+    }
+}
+
+test "the depth preview is made from raw pixels" {
+    provide { std.sys.MemFs } {
+        // Find the pixels among other files.
+        std.sys.Fs.make_dir_all("/d")?
+        for name in ["preview_x2.raw", "preview_1x2x3.raw", "preview_0x4.raw", "preview_.raw", "depth.mov"] { std.sys.write_text("/d/$name", "")? }
+        assert DepthPreview.find("/d").is_none() && DepthPreview.find("/none").is_none()
+        std.sys.write_text("/d/preview_4x2.raw", "x".repeat(8 * 300))?
+        let .Some(preview) = DepthPreview.find("/d") else { fail std.NotFound {} }
+        assert preview == DepthPreview { source: "/d/preview_4x2.raw", width: 4, height: 2 } && preview.timeout() == 150.0
+
+        // Name the codec of the video.
+        let options = VideoOptions { path: "/v.mp4", ffmpeg: .Some("ff"), codec: .Libx264, bitrate: 10000000 }
+        let input = "ff -hide_banner -loglevel error -y -f rawvideo -pixel_format gray -video_size 4x2 -framerate 60 -i /d/preview_4x2.raw"
+        let size = "-vf pad=ceil(iw/2)*2:ceil(ih/2)*2 -pix_fmt yuv420p -b:v 10000000"
+        assert std.text.join(preview.command("ff", options), " ") == "$input -c:v libopenh264 $size /d/preview.mp4"
+        let lossless = VideoOptions { codec: .Lossless, ..options.clone() }
+        assert std.text.join(preview.command("ff", lossless), " ") == "$input -c:v ffv1 /d/preview.mkv"
+
+        // Only a good video replaces the pixels.
+        std.sys.write_text("/d/preview.mp4", "half")?
+        assert (try preview.finish(options, 1, "bad")) == .Err(VideoError.EncodeFailed { detail: "bad" })
+        assert std.sys.Fs.exists(preview.source)? && !std.sys.Fs.exists("/d/preview.mp4")?
+        std.sys.write_text("/d/preview.mp4", "video")?
+        assert preview.finish(options, 0, "")? == "/d/preview.mp4" && !std.sys.Fs.exists(preview.source)?
+    }
+}

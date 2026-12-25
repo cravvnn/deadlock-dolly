@@ -1,0 +1,34 @@
+namespace dolly_ui.sound_browser
+
+/// THUMB_WIDTH is the width of a scroll thumb.
+priv const THUMB_WIDTH: f64 = 4.0
+
+/// THUMB_MARGIN is the space at the right of a scroll thumb.
+priv const THUMB_MARGIN: f64 = 2.0
+
+/// ScrollSpace is the height of a list and of the window that shows it.
+@derive(Copy, Eq)
+priv struct ScrollSpace {
+    /// total is the height of the whole list in pixels.
+    total: f64,
+    /// height is the visible height in pixels.
+    height: f64,
+}
+
+/// scroll_limit returns how far the list can scroll.
+priv fn scroll_limit(space: ScrollSpace) -> f64 { std.num.max(0.0, space.total - std.num.max(1.0, space.height)) }
+
+/// held_offset returns the nearest place to which the list can scroll.
+priv fn held_offset(space: ScrollSpace, offset: f64) -> f64 { std.num.clamp(offset, 0.0, scroll_limit(space)) }
+
+/// scroll_thumb returns where to draw the scroll thumb, or nothing if the whole list fits. `low` is the smallest height of the thumb in the design.
+priv fn scroll_thumb(space: ScrollSpace, offset: f64, width: f64, scale: f64, low: f64) -> Option<Rect> {
+    // Size the thumb by the visible part.
+    if scroll_limit(space) <= 0.0 { return .None }
+    let size = std.num.max(px(scale, low), whole(space.height * (space.height / space.total)))
+
+    // Place it by the offset.
+    let top = whole(offset / scroll_limit(space) * (space.height - size))
+    let right = width - px(scale, THUMB_MARGIN)
+    .Some(Rect { left: right - px(scale, THUMB_WIDTH), top, right, bottom: top + size })
+}

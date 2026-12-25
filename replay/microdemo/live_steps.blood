@@ -1,0 +1,71 @@
+namespace dolly_replay.microdemo
+
+/// told returns a result for a session.
+/// The functions below lend the index to the state of a stream. They take the parts of a Live one by one,
+/// because Blood 0.0.19 does not let a closure change one field of a value while a call borrows another one.
+priv fn told<T>(move made: std.Result<T, DemoError>) -> T fails { dolly_replay.stream.StreamError } {
+    match move made {
+        .Ok(value) => value,
+        .Err(error) => fail stream_error(error),
+    }
+}
+
+/// clock_with returns the match clock at the current tick, or none when the replay does not tell.
+priv fn clock_with(index: Shared<dolly_replay.index.Index>, mut l: LiveState) -> Option<dolly_replay.stream.MatchClock> { index.with { ix => read_clock(mut l, ix) } }
+
+/// attach_with starts the stream for a client that holds a server tick of the stub.
+priv fn attach_with(index: Shared<dolly_replay.index.Index>, mut l: LiveState, server_tick: u32) fails { dolly_replay.stream.StreamError } {
+    told(index.with { ix => try attach_at(mut l, ix, server_tick) })?
+}
+
+/// play_with returns the record for the next tick, or a flush record that must come before it.
+priv fn play_with<F: dolly_replay.index.ReplayFile>(
+    index: Shared<dolly_replay.index.Index>, mut l: LiveState, mut file: F,
+) -> Option<dolly_replay.stream.Record> fails { dolly_replay.stream.StreamError } {
+    told(index.with { ix => try play_next(mut l, ix, mut file) })?
+}
+
+/// idle_with returns a record that keeps the client at its tick.
+priv fn idle_with(index: Shared<dolly_replay.index.Index>, mut l: LiveState) -> dolly_replay.stream.Record fails { dolly_replay.stream.StreamError } {
+    told(index.with { ix => try idle_next(mut l, ix) })?
+}
+
+/// prepare_with loads the match for a seek to a tick.
+priv fn prepare_with<F: dolly_replay.index.ReplayFile>(
+    index: Shared<dolly_replay.index.Index>, mut l: LiveState, mut file: F, tick: u32,
+) -> Prepared fails { dolly_replay.stream.StreamError } {
+    told(index.with { ix => try prepare_target(ix, mut file, mut l.cache, tick) })?
+}
+
+/// flush_before_with returns the flush record that must come before the prepared seek, if any.
+priv fn flush_before_with(index: Shared<dolly_replay.index.Index>, mut l: LiveState) -> Option<dolly_replay.stream.Record> fails { dolly_replay.stream.StreamError } {
+    told(index.with { ix => try flush_for_seek(mut l, ix) })?
+}
+
+/// seek_with returns the record for the prepared seek.
+priv fn seek_with(
+    index: Shared<dolly_replay.index.Index>, mut l: LiveState, is_jump: bool, is_full: bool,
+) -> dolly_replay.stream.Record fails { dolly_replay.stream.StreamError } {
+    told(index.with { ix => try seek_prepared(mut l, ix, is_jump, is_full) })?
+}
+
+/// flush_after_with returns the flush record that should follow a seek back from a tick, if any.
+priv fn flush_after_with(
+    index: Shared<dolly_replay.index.Index>, mut l: LiveState, previous_tick: u32,
+) -> Option<dolly_replay.stream.Record> fails { dolly_replay.stream.StreamError } {
+    told(index.with { ix => try flush_after(mut l, ix, previous_tick) })?
+}
+
+/// load_with loads the match at a tick.
+priv fn load_with<F: dolly_replay.index.ReplayFile>(
+    index: Shared<dolly_replay.index.Index>, mut l: LiveState, mut file: F, tick: u32,
+) -> Target fails { dolly_replay.stream.StreamError } {
+    told(index.with { ix => try load_target(ix, mut file, mut l.cache, tick) })?
+}
+
+/// rewind_with returns the stream to a snapshot.
+priv fn rewind_with<F: dolly_replay.index.ReplayFile>(
+    index: Shared<dolly_replay.index.Index>, mut l: LiveState, mut file: F, snapshot: Snapshot,
+) fails { dolly_replay.stream.StreamError } {
+    told(index.with { ix => try rewind_to(mut l, ix, mut file, snapshot) })?
+}

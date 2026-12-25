@@ -1,0 +1,147 @@
+namespace dolly_replay.fetch
+
+/// HostError says why the host could not do something.
+@derive(Eq, Show)
+pub struct HostError {
+    /// detail is the reason in words.
+    pub detail: str,
+}
+
+/// HttpRequest is a GET request.
+@derive(Eq, Show)
+pub struct HttpRequest {
+    /// url is the address.
+    pub url: str,
+    /// user_agent names this program. The Deadlock API refuses requests without a name of their own.
+    pub user_agent: str,
+    /// accept is the content type to ask for, or empty.
+    pub accept: str = "",
+    /// timeout_s is how long the server may stay silent, in seconds.
+    pub timeout_s: f64,
+}
+
+/// HttpHead is the start of an answer.
+@derive(Copy, Eq, Show)
+pub struct HttpHead {
+    /// status is the HTTP status.
+    pub status: u16,
+    /// content_length is the size of the body, or none if the server does not say.
+    pub content_length: Option<u64> = .None,
+}
+
+/// HelperRun is how a run of the Steam helper ended.
+@derive(Eq, Show)
+pub enum HelperRun {
+    /// Missing means that there is no such file.
+    Missing,
+    /// Failed means that the file does not run.
+    Failed {
+        /// detail is the reason in words.
+        detail: str,
+    },
+    /// TimedOut means that the host stopped the helper because it took too long.
+    TimedOut,
+    /// Cancelled means that the host stopped the helper because the user cancelled the fetch.
+    Cancelled,
+    /// Exited means that the helper ended by itself.
+    Exited {
+        /// status is the exit status.
+        status: i64,
+        /// stdout is what the helper wrote to its output.
+        stdout: Vec<u8>,
+        /// stderr is what the helper wrote to its error output.
+        stderr: Vec<u8>,
+    },
+}
+
+/// ReplayNetwork reaches the servers and the Steam helper. It has at most one open answer.
+pub trait ReplayNetwork {
+    /// is_cancelled says whether the user has stopped the fetch.
+    fn is_cancelled(mut host: Self) -> bool
+    /// unix_time returns the time in seconds since 1970.
+    fn unix_time(mut host: Self) -> u64
+    /// log_line takes a line for the log.
+    fn log_line(mut host: Self, line: str)
+    /// run_helper runs a program without a window until it ends. It stops the program with all its children after a time or when the user cancels.
+    fn run_helper(mut host: Self, program: str, arguments: [str], timeout_s: f64) -> HelperRun
+    /// open_url sends a request, follows redirects and returns the start of the answer. An error status is an answer too.
+    /// It checks the certificate of an https server.
+    fn open_url(mut host: Self, request: HttpRequest) -> HttpHead fails { HostError }
+    /// read_body returns the next bytes of the open answer, at most the limit, or none at the end.
+    fn read_body(mut host: Self, limit: u64) -> Vec<u8> fails { HostError }
+    /// close_body ends the open answer.
+    fn close_body(mut host: Self)
+    /// report_progress tells the user how many bytes of the archive have arrived, and of how many if that is known.
+    fn report_progress(mut host: Self, done: u64, total: Option<u64>)
+}
+
+/// FolderFile is a file in a folder.
+@derive(Eq, Show)
+pub struct FolderFile {
+    /// path is the whole path.
+    pub path: str,
+    /// name is the name without the folder.
+    pub name: str,
+    /// size is the number of bytes.
+    pub size: u64,
+    /// modified_ns is the time of the last change in nanoseconds since 1970.
+    pub modified_ns: i64,
+}
+
+/// ReplayFiles works on the folders of replays. It never changes a file that it did not create.
+pub trait ReplayFiles {
+    /// list_files returns the files in a folder, in any order. A folder that is missing or cannot be read has none.
+    fn list_files(mut host: Self, folder: str) -> Vec<FolderFile>
+    /// is_folder says whether a folder exists.
+    fn is_folder(mut host: Self, path: str) -> bool
+    /// make_folder creates a folder and those above it unless they exist.
+    fn make_folder(mut host: Self, path: str) fails { HostError }
+    /// size_at returns the size of a file, or none if there is no such file.
+    fn size_at(mut host: Self, path: str) -> Option<u64>
+    /// create_temp creates an empty file with a new name between a prefix and a suffix, and returns its path.
+    fn create_temp(mut host: Self, folder: str, prefix: str, suffix: str) -> str fails { HostError }
+    /// append_temp writes bytes to the end of a temporary file.
+    fn append_temp(mut host: Self, path: str, data: [u8]) fails { HostError }
+    /// finish_temp returns once a temporary file is safe on the disk, with its SHA-256 in lowercase hexadecimal digits.
+    fn finish_temp(mut host: Self, path: str) -> str fails { HostError }
+    /// read_temp returns bytes of a finished file from an offset, at most the limit, or none at the end.
+    fn read_temp(mut host: Self, path: str, offset: u64, limit: u64) -> Vec<u8> fails { HostError }
+    /// publish_temp makes a finished file read-only and gives it a name in one step. It returns false and changes nothing if the name is taken.
+    fn publish_temp(mut host: Self, temp: str, path: str) -> bool fails { HostError }
+    /// remove_temp deletes a temporary file, even a read-only one. It does nothing if the file is gone, and a published file stays read-only.
+    fn remove_temp(mut host: Self, path: str)
+}
+
+/// Compression is how an archive is packed.
+@derive(Copy, Eq, Show)
+pub enum Compression {
+    /// Bz2 is bzip2.
+    Bz2,
+    /// Zstd is Zstandard.
+    Zstd,
+}
+
+/// name returns the name of the format.
+pub fn Compression.name(compression: Compression) -> str { if compression == .Bz2 { "bz2" } else { "zstd" } }
+
+/// Unpacked is what a piece of an archive holds.
+@derive(Eq, Show)
+pub struct Unpacked {
+    /// data is the content.
+    pub data: Vec<u8>,
+    /// is_ended says whether the archive ends in this piece.
+    pub is_ended: bool = false,
+    /// unread is the number of bytes in the piece behind the end of the archive.
+    pub unread: u64 = 0,
+}
+
+/// Unpacker unpacks one archive at a time.
+pub trait Unpacker {
+    /// begin_unpack starts a new archive and forgets the one before.
+    fn begin_unpack(mut host: Self, compression: Compression) fails { HostError }
+    /// unpack_piece takes the next piece of the archive. The caller stops after the piece in which the archive ends.
+    fn unpack_piece(mut host: Self, piece: [u8]) -> Unpacked fails { HostError }
+}
+
+/// check_cancelled fails if the user has stopped the fetch.
+priv fn check_cancelled<H: ReplayNetwork>(mut host: H) fails { ReplayFetchError } { if ReplayNetwork.is_cancelled(mut host) { fail .Cancelled } }

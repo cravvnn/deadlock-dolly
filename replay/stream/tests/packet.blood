@@ -1,0 +1,76 @@
+namespace dolly_replay.stream
+
+/// Left says whether an entity became dormant or stopped being so.
+@derive(Copy, Eq)
+priv struct Left {
+    /// index is the number of the entity.
+    priv index: u32,
+    /// is_dormant says whether it is dormant now.
+    priv is_dormant: bool,
+}
+
+/// Packet is what the tests send in place of a CSVCMsg_PacketEntities. It leaves out the values of the entities.
+priv struct Packet {
+    /// server_tick is the server tick of the packet.
+    priv server_tick: u32,
+    /// delta_from is the server tick that the client must hold, or none for a full packet.
+    priv delta_from: Option<u32>,
+    /// ops holds the entries.
+    priv ops: Vec<dolly_replay.entity.Op> = [],
+    /// left holds the changes to the dormant entities.
+    priv left: Vec<Left> = [],
+}
+
+/// encode_packet returns the packet as a list of numbers.
+priv fn encode_packet(p: Packet) -> Vec<u8> {
+    // The first numbers say what the packet is.
+    let w = dolly_replay.bitio.BitWriter.new()
+    w.write_uvarint(p.server_tick.to_u64())
+    w.write_uvarint(if p.delta_from is .Some(tick) { tick.to_u64() + 1 } else { 0 })
+
+    // Each entry has an index, an action and a serial.
+    w.write_uvarint(p.ops.len())
+    for op in p.ops {
+        let (action, serial) = match op.action {
+            .Update { .. } => (0u64, 0u32),
+            .Leave => (1u64, 0u32),
+            .Create { serial, .. } => (2u64, serial),
+            .Delete => (3u64, 0u32),
+        }
+        for number in [op.index.to_u64(), action, serial.to_u64()] { w.write_uvarint(number) }
+    }
+    w.write_uvarint(p.left.len())
+    for left in p.left { for number in [left.index.to_u64(), if left.is_dormant { 1u64 } else { 0 }] { w.write_uvarint(number) } }
+    w.finish()
+}
+
+/// decode_packet reads what encode_packet has written.
+priv fn decode_packet(data: [u8]) -> Packet fails { dolly_replay.bitio.BitError } {
+    // The first numbers say what the packet is.
+    let r = dolly_replay.bitio.BitReader.new(data)
+    let server_tick = r.read_uvarint32()?
+    let from = r.read_uvarint32()?
+    let packet = Packet { server_tick, delta_from: if from == 0 { .None } else { .Some(from - 1) } }
+
+    // Read the entries.
+    for _ in 0..r.read_uvarint32()? {
+        let index = r.read_uvarint32()?
+        let code = r.read_uvarint32()?
+        packet.ops.push(dolly_replay.entity.Op { index, action: action_of(code, r.read_uvarint32()?) })
+    }
+    for _ in 0..r.read_uvarint32()? {
+        let index = r.read_uvarint32()?
+        packet.left.push(Left { index, is_dormant: r.read_uvarint32()? == 1 })
+    }
+    packet
+}
+
+/// action_of returns the action with a code.
+priv fn action_of(code: u32, serial: u32) -> dolly_replay.entity.Action {
+    match code {
+        0 => .Update { class: 1, changes: [] },
+        1 => .Leave,
+        2 => .Create { class: 1, serial, extra: 0, changes: [] },
+        _ => .Delete,
+    }
+}

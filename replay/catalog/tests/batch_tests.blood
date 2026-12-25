@@ -1,0 +1,91 @@
+namespace dolly_replay.catalog
+
+/// folder returns three replays and a stand in for a stream, in no order.
+priv fn folder() -> Vec<DemoFile> { [demo_at("/r/c.dem"), demo_at("/r/Dolly_Stream_1.dem"), demo_at("/r/B.dem"), demo_at("/r/a.dem")] }
+
+/// folder_tools returns a computer with these replays. One of them has no content.
+priv fn folder_tools() -> FakeTools {
+    let tools = FakeTools {}
+    put_file(mut tools, "/r/a.dem", "one")
+    put_file(mut tools, "/r/c.dem", "one")
+    tools
+}
+
+/// outcome returns a result for a task.
+priv fn outcome(task: IndexTask, status: IndexStatus) -> IndexResult { IndexResult { demo_path: task.file.path.clone(), status } }
+
+test "a batch reads the files of a folder in order" {
+    // One file is new, one is broken, and one is a copy.
+    let tools = folder_tools()
+    let catalog = ReplayCatalog.new()
+    let lines: Vec<str> = []
+    let summary = catalog.index_files(mut tools, folder(), IndexOptions {}) { done, total, result => lines.push("$done/$total ${result.demo_path}") }
+    assert lines == ["1/3 /r/a.dem", "2/3 /r/B.dem", "3/3 /r/c.dem"]
+    assert (summary.indexed, summary.skipped, summary.failed, summary.cancelled) == (1, 1, 1, false)
+
+    // The summary has the same order.
+    assert summary.results.len() == 3 && summary.results[1].error == "cannot read /r/B.dem" && summary.results[2].status == .Skipped
+}
+
+test "a batch stops when the user cancels" {
+    // The first replay is done before that.
+    let tools = folder_tools()
+    let catalog = ReplayCatalog.new()
+    let _ = catalog.index_demo(mut tools, demo_at("/r/a.dem"), IndexOptions {})
+    tools.cancel_after = .Some(1)
+    assert catalog.index_files(mut tools, folder(), IndexOptions {}) { _done, _total, _result => } == BatchIndexSummary { cancelled: true }
+
+    // A cancel during the second replay gives it no result and no progress.
+    tools.cancel_after = .Some(2)
+    let paths: Vec<str> = []
+    let files = [demo_at("/r/a.dem"), demo_at("/r/c.dem", 9)]
+    let summary = catalog.index_files(mut tools, files, IndexOptions { force: true }) { _done, _total, result => paths.push(result.demo_path.clone()) }
+    assert paths.is_empty() && summary == BatchIndexSummary { cancelled: true }
+}
+
+test "workers can finish in any order" {
+    // Hand out all three.
+    let batch = IndexBatch.new(folder())
+    let tasks: Vec<IndexTask> = []
+    for _ in 0..4 {
+        if batch.next() is .Some(task) { tasks.push(task) }
+    }
+    assert tasks.len() == 3 && batch.total() == 3 && batch.done() == 0
+
+    // The last one finishes first, and again.
+    batch.finish(tasks[2], outcome(tasks[2], .Indexed))
+    batch.finish(tasks[2], outcome(tasks[2], .Failed))
+    batch.finish(tasks[0], outcome(tasks[0], .Skipped))
+    assert batch.done() == 2 && !batch.summary().cancelled
+    batch.finish(tasks[1], outcome(tasks[1], .Failed))
+    assert batch.summary() == BatchIndexSummary {
+        indexed: 1, skipped: 1, failed: 1, results: [outcome(tasks[0], .Skipped), outcome(tasks[1], .Failed), outcome(tasks[2], .Indexed)],
+    }
+}
+
+test "a cancelled batch keeps the results of busy workers" {
+    // Two workers are busy when a third task is left.
+    let batch = IndexBatch.new(folder())
+    let first = batch.next() ?? IndexTask { number: 9, file: demo_at("") }
+    let second = batch.next() ?? IndexTask { number: 9, file: demo_at("") }
+    batch.finish(first, outcome(first, .Cancelled))
+    assert batch.next() == .None
+    batch.finish(second, outcome(second, .Indexed))
+    assert batch.summary() == BatchIndexSummary { indexed: 1, results: [outcome(second, .Indexed)], cancelled: true }
+
+    // A result for a task that nobody got changes nothing.
+    batch.finish(IndexTask { number: 2, file: demo_at("/r/c.dem") }, outcome(second, .Indexed))
+    assert batch.done() == 1
+}
+
+test "a cancel after the last replay cancels nothing" {
+    let batch = IndexBatch.new([demo_at("/r/a.dem")])
+    if batch.next() is .Some(task) { batch.finish(task, outcome(task, .Indexed)) }
+    batch.cancel()
+    assert batch.done() == 1 && !batch.summary().cancelled
+    assert !IndexBatch.new([]).summary().cancelled
+}
+
+test "one to three workers read replays" {
+    assert [worker_count(0), worker_count(1), worker_count(4), worker_count(6), worker_count(64)] == [1, 1, 2, 3, 3]
+}

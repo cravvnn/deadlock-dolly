@@ -1,0 +1,102 @@
+namespace dolly_replay.entity
+
+/// HeldValue is a counter as the client has it.
+@derive(Copy, Eq)
+priv struct HeldValue {
+    /// path is the place of the counter.
+    priv path: dolly_replay.s2.Path,
+    /// value is the number.
+    priv value: u64,
+}
+
+/// Held remembers the counters that jumps have raised in a client. The replay does not know these values,
+/// so without them a second jump could send a number that the client already has.
+@derive(Eq)
+pub struct Held {
+    /// values maps the index of each entity to its raised counters.
+    priv values: Map<u32, Vec<HeldValue>>,
+}
+
+/// new returns a tracker without counters.
+pub fn Held.new() -> Held { Held { values: Map.new<u32, Vec<HeldValue>>() } }
+
+/// len returns the number of entities with raised counters.
+pub fn Held.len(h: Held) -> u64 { h.values.len() }
+
+/// clear forgets every counter.
+pub fn Held.clear(mut h: Held) { h.values.clear() }
+
+/// get returns the value that the client has for a counter, or none when it has the value of the replay.
+pub fn Held.get(h: Held, index: u32, path: dolly_replay.s2.Path) -> Option<u64> {
+    let .Some(values) = h.values.get_view(index) else { return .None }
+    for i in 0..values.len() { if values[i].path == path { return .Some(values[i].value) } }
+    .None
+}
+
+/// follow_jump takes over the counters from the entries of a jump.
+pub fn Held.follow_jump(mut h: Held, model: Model, ops: [Op]) {
+    for op in ops {
+        let .Update { class, changes } = op.action else {
+            h.values.remove(op.index)
+            continue
+        }
+        let .Some(layout) = model.layouts.get_view(class) else { continue }
+        for counter in layout.counters {
+            if find_change(changes, counter.path) is .Some(value) { set_held(mut h, op.index, counter.path, value.word) }
+        }
+    }
+}
+
+/// follow takes over entries of the replay. It forgets the counters that they set.
+pub fn Held.follow(mut h: Held, ops: [Op]) {
+    for op in ops {
+        let values = h.values.remove(op.index) ?? Vec.new<HeldValue>()
+        let .Update { changes, .. } = op.action else { continue }
+        values.retain { held => find_change(changes, held.path).is_none() }
+        if !values.is_empty() { h.values.insert(op.index, values) }
+    }
+}
+
+/// set_held stores the value of a counter.
+priv fn set_held(mut h: Held, index: u32, path: dolly_replay.s2.Path, value: u64) {
+    let values = h.values.remove(index) ?? Vec.new<HeldValue>()
+    values.retain { held => held.path != path }
+    values.push(HeldValue { path, value })
+    h.values.insert(index, values)
+}
+
+/// has_moved says whether an entity stands or turns elsewhere.
+priv fn has_moved(layout: Layout, old: Fields, new: Fields) -> bool {
+    for path in layout.transform { if value_or_empty(old, path) != value_or_empty(new, path) { return true } }
+    false
+}
+
+/// value_or_empty returns a copy of a value, or one without bits when it is missing.
+priv fn value_or_empty(fields: Fields, path: dolly_replay.s2.Path) -> dolly_replay.s2.Value {
+    if fields.get(path) is .Some(value) { value.to_owned() } else { dolly_replay.s2.Value {} }
+}
+
+/// raised returns the next value of a counter for an entity, or none when a jump leaves it out.
+priv fn raised(counter: Counter, index: u32, old: Fields, new: Fields, held: Held) -> Option<u64> {
+    if counter.is_optional && new.get(counter.path).is_none() { return .None }
+    let current = held.get(index, counter.path) ?? value_or_empty(old, counter.path).word
+    .Some((current + 1) & counter.mask)
+}
+
+/// raise_counters raises the counters of an entity that moved, in the changes that a jump sends. It returns the raised ones.
+priv fn raise_counters(
+    model: Model, layout: Layout, index: u32, old: Fields, new: Fields, held: Held, mut changes: Vec<Change>,
+) -> Vec<Change> {
+    let sent: Vec<Change> = []
+    if layout.counters.is_empty() || !has_moved(layout, old, new) { return sent }
+    for counter in layout.counters {
+        let .Some(next) = raised(counter, index, old, new, held) else { continue }
+
+        // A counter that already changes is new to the client, unless the client happens to have that value.
+        if find_change(changes, counter.path) is .Some(value) && (value.word + 1) & counter.mask != next { continue }
+        let change = change_to(model, layout, counter.path, dolly_replay.s2.Value.of_byte(next))
+        put_change(mut changes, change.clone())
+        sent.push(change)
+    }
+    sent
+}

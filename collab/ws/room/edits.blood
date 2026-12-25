@@ -1,0 +1,189 @@
+namespace dolly_collab
+
+/// Refusals lists the edits of one message that the room does not take.
+priv struct Refusals {
+    /// locked holds the objects that another peer has locked.
+    locked: std.BTreeMap<u64, ()>,
+    /// bad holds the keys that the sender may not write, or whose stamps it may not use.
+    bad: Vec<str> = [],
+    /// large holds the keys whose values fit into no message.
+    large: Vec<str> = [],
+    /// full holds the keys for which the room has no space.
+    full: Vec<str> = [],
+}
+
+/// take_ops merges the edits of an op message and passes them on. Malformed ones are skipped.
+priv fn take_ops(mut room: ServerRoom, at: u64, message: std.json.Value, now: Moment) {
+    // Only writers edit.
+    let connection = room.peers[at].connection
+    if !room.peers[at].role.can_write() {
+        refuse(mut room, connection, .ReadOnly, "Viewers cannot edit")
+        return
+    }
+    let .Some(.List { items }) = json_field(message, "ops") else {
+        refuse(mut room, connection, .BadRequest, "op.ops must be an array")
+        return
+    }
+
+    // Skip what is no edit.
+    let refusals = Refusals { locked: std.BTreeMap.new() }
+    let ops: Vec<CrdtOp> = []
+    let peer_id = room.peers[at].peer_id
+    for index in 0..items.len() {
+        let read = try CrdtOp.from_json(items[index])
+        if read is .Ok(op) { ops.push(op.clone()) }
+    }
+
+    // Everybody else gets what won.
+    let accepted = merge_edits(mut room, screen_edits(mut room, at, ops, .Some(peer_id), mut refusals, now), mut refusals, now)
+    for chunk in pieces_of(accepted) {
+        let rows = [op.to_wire() for op in chunk]
+        send_all(mut room, "{\"t\":\"op\",\"from\":$peer_id,\"ops\":[${std.text.join(rows, ",")}]}", .Some(connection))
+    }
+    report_refusals(mut room, connection, refusals)
+}
+
+/// screen_edits returns the edits that the sender may make. Single edits carry the ID of one peer in their stamps, and a state those of many.
+priv fn screen_edits(mut room: ServerRoom, at: u64, ops: [CrdtOp], stamped_by: Option<u64>, mut refusals: Refusals, now: Moment) -> Vec<CrdtOp> {
+    // The same rules hold for single edits and for whole states.
+    let peer_id = room.peers[at].peer_id
+    let role = room.peers[at].role
+    let allowed: Vec<CrdtOp> = []
+    for op in ops {
+        // The host edits locked objects too.
+        let uid = lock_uid_for_key(op.key).unwrap_or(0)
+        if role != .Host && uid != 0 && room.locks.is_locked_by_other(uid, peer_id, now.wall_ms) {
+            refusals.locked.insert(uid, ())
+            continue
+        }
+
+        // A stamp from the future would win against every later edit.
+        let is_stamped = op.hlc.ts_ms <= now.wall_ms + MAX_CLOCK_SKEW_MS && (stamped_by.is_none() || stamped_by == .Some(op.hlc.peer_id))
+        if !is_stamped || !may_write_key(op.key, peer_id, role) {
+            refusals.bad.push(op.key.clone())
+            continue
+        }
+        if is_sendable(op) { allowed.push(op.clone()) } else { refusals.large.push(op.key.clone()) }
+    }
+    allowed
+}
+
+/// merge_edits stores the edits that are newer than what the room has, and returns them.
+priv fn merge_edits(mut room: ServerRoom, ops: [CrdtOp], mut refusals: Refusals, now: Moment) -> Vec<CrdtOp> {
+    let accepted: Vec<CrdtOp> = []
+    for op in ops {
+        // An older edit is no mistake.
+        let before: u64 = 0
+        let is_new = true
+        if room.document.entry(op.key) is .Some(current) {
+            if !op.beats(current) { continue }
+            before = stored_bytes(current)
+            is_new = false
+        }
+
+        // Keep the room within its limits.
+        let bytes = room.state_bytes - before + stored_bytes(op)
+        if bytes > room.limits.max_bytes || is_new && room.document.entries.len() >= room.limits.max_keys {
+            refusals.full.push(op.key.clone())
+            continue
+        }
+        let _ = room.document.apply_op(op, now.wall_ms)
+        room.state_bytes = bytes
+        accepted.push(op.clone())
+    }
+    accepted
+}
+
+/// pieces_of splits edits into lists that fit into messages. The room stores nothing that does not fit.
+priv fn pieces_of(ops: [CrdtOp]) -> Vec<Vec<CrdtOp>> {
+    let split = try chunk_ops(ops.to_vec(), STATE_CHUNK_BYTES)
+    match move split {
+        .Ok(pieces) => pieces,
+        .Err(_) => [],
+    }
+}
+
+/// state_pieces splits a state into at least one list.
+priv fn state_pieces(ops: [CrdtOp]) -> Vec<Vec<CrdtOp>> {
+    let pieces = pieces_of(ops)
+    if pieces.is_empty() { pieces.push([]) }
+    pieces
+}
+
+/// take_push merges a whole state into the room, or replaces the room's state when the host says so.
+priv fn take_push(mut room: ServerRoom, at: u64, message: std.json.Value, now: Moment) {
+    // A guest may only fill an empty room.
+    let connection = room.peers[at].connection
+    let role = room.peers[at].role
+    if !role.can_write() {
+        refuse(mut room, connection, .ReadOnly, "Viewers cannot push snapshots")
+        return
+    }
+    if role != .Host && !room.document.entries.is_empty() {
+        refuse(mut room, connection, .NotHost, "Only the host can push a snapshot into a non-empty room")
+        return
+    }
+
+    // One malformed entry spoils the state.
+    let ops: Vec<CrdtOp> = []
+    if json_field(message, "state") is .Some(state) {
+        let read = try state_to_ops(state)
+        match move read {
+            .Ok(entries) => ops = move entries,
+            .Err(error) => {
+                refuse(mut room, connection, .BadRequest, error.message)
+                return
+            },
+        }
+    } else {
+        refuse(mut room, connection, .BadRequest, "snapshot_push.state must be an object")
+        return
+    }
+
+    // A state that does not fit replaces nothing.
+    let refusals = Refusals { locked: std.BTreeMap.new() }
+    let allowed = screen_edits(mut room, at, ops, .None, mut refusals, now)
+    let is_replacing = role == .Host && is_true_field(message, "replace")
+    if is_replacing {
+        let bytes: u64 = 0
+        for op in allowed { bytes = bytes + stored_bytes(op) }
+        if bytes > room.limits.max_bytes || allowed.len() > room.limits.max_keys {
+            refuse(mut room, connection, .StateFull, full_text(room))
+            return
+        }
+        room.document = CollabDocument.new()
+        room.state_bytes = 0
+    }
+
+    // The first piece tells replicas to forget what they have.
+    let accepted = merge_edits(mut room, allowed, mut refusals, now)
+    if is_replacing || !accepted.is_empty() {
+        let pieces = state_pieces(accepted)
+        for index in 0..pieces.len() {
+            let mark = if is_replacing && index == 0 { ",\"replace\":true" } else { "" }
+            send_all(mut room, "{\"t\":\"snapshot\",\"state\":${ops_to_state(pieces[index])}$mark}", .Some(connection))
+        }
+    }
+    report_refusals(mut room, connection, refusals)
+}
+
+/// full_text says what the room can store.
+priv fn full_text(room: ServerRoom) -> str { "Room state is limited to ${room.limits.max_keys} keys and ${room.limits.max_bytes / 1_048_576} MiB" }
+
+/// report_refusals tells the sender which edits to take back.
+priv fn report_refusals(mut room: ServerRoom, connection: u64, refusals: Refusals) {
+    // Locks concern objects, and the rest concerns keys.
+    if !refusals.locked.is_empty() {
+        let uids = ["$uid" for uid in refusals.locked.keys_cloned()]
+        refuse_about(mut room, connection, .Locked, "Some ops target objects locked by another peer", ",\"uids\":[${std.text.join(uids, ",")}]")
+    }
+    refuse_keys(mut room, connection, .BadRequest, "Some keys belong to another peer or carry a stamp that is not yours or not current", refusals.bad)
+    refuse_keys(mut room, connection, .TooLarge, "A single value may not exceed $STATE_CHUNK_BYTES bytes", refusals.large)
+    refuse_keys(mut room, connection, .StateFull, full_text(room), refusals.full)
+}
+
+/// refuse_keys sends an error about keys, if there are any.
+priv fn refuse_keys(mut room: ServerRoom, connection: u64, code: ErrorCode, message: str, keys: [str]) {
+    let names = [quoted(key) for key in keys]
+    if !names.is_empty() { refuse_about(mut room, connection, code, message, ",\"keys\":[${std.text.join(names, ",")}]") }
+}

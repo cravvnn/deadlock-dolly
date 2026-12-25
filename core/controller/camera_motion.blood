@@ -1,0 +1,113 @@
+namespace dolly_core.controller
+
+/// MAX_MOVE_SPEED is the fastest flight in units each second.
+priv const MAX_MOVE_SPEED: f64 = 10000.0
+
+/// MAX_TURN_SPEED is the fastest turn in degrees each second.
+priv const MAX_TURN_SPEED: f64 = 720.0
+
+/// MAX_STEP_SECONDS is the longest time of a step. After a pause of the window the camera must not jump.
+priv const MAX_STEP_SECONDS: f64 = 0.1
+
+/// BOOST is how much faster the camera flies while the user holds the boost key.
+priv const BOOST: f64 = 4.0
+
+/// PITCH_LIMIT is how far the camera looks up or down in degrees. At 90 degrees it would lose its direction.
+priv const PITCH_LIMIT: f64 = 89.9
+
+/// CameraMotion is what the user holds down. Each number is from -1 to 1.
+@derive(Eq)
+pub struct CameraMotion {
+    /// forward moves along the view.
+    pub forward: f64 = 0.0,
+    /// right moves to the right.
+    pub right: f64 = 0.0,
+    /// up moves up in the world.
+    pub up: f64 = 0.0,
+    /// yaw turns to the left.
+    pub yaw: f64 = 0.0,
+    /// pitch turns down.
+    pub pitch: f64 = 0.0,
+    /// is_boosted says whether the user holds the boost key.
+    pub is_boosted: bool = false,
+    /// is_stop ends the flight.
+    pub is_stop: bool = false,
+}
+
+/// CameraPose is a place and a direction of the camera with its picture format.
+@derive(Eq)
+pub struct CameraPose {
+    /// x is the place on the first axis.
+    pub x: f64 = 0.0,
+    /// y is the place on the second axis.
+    pub y: f64 = 0.0,
+    /// z is the height.
+    pub z: f64 = 0.0,
+    /// pitch is how far it looks down in degrees.
+    pub pitch: f64 = 0.0,
+    /// yaw is its direction in degrees.
+    pub yaw: f64 = 0.0,
+    /// roll is its tilt in degrees.
+    pub roll: f64 = 0.0,
+    /// aspect_ratio is the width of the picture for a height of 1.
+    pub aspect_ratio: f64 = 1.7777777777777777,
+}
+
+/// FlightSpeed is how fast the camera moves.
+@derive(Copy, Eq)
+pub struct FlightSpeed {
+    /// units is the way in a second.
+    pub units: f64 = 240.0,
+    /// degrees is the turn in a second.
+    pub degrees: f64 = 60.0,
+}
+
+/// check_speed fails when the camera cannot fly at a speed.
+priv fn check_speed(speed: FlightSpeed) fails { GameFault } {
+    check_finite(speed.units, "Move speed")?
+    check_finite(speed.degrees, "Turn speed")?
+    if !(0.0 < speed.units && speed.units <= MAX_MOVE_SPEED) { fail refused("Move speed must be greater than 0 and at most 10000") }
+    if !(0.0 < speed.degrees && speed.degrees <= MAX_TURN_SPEED) { fail refused("Turn speed must be greater than 0 and at most 720") }
+}
+
+/// check_finite fails when a number is infinite or missing.
+priv fn check_finite(value: f64, label: str) fails { GameFault } { if !value.is_finite() { fail refused("$label must be a finite number") } }
+
+/// check fails when a number is not from -1 to 1.
+pub fn CameraMotion.check(motion: CameraMotion) fails { GameFault } {
+    for (value, name) in [(motion.forward, "forward"), (motion.right, "right"), (motion.up, "up"), (motion.yaw, "yaw"), (motion.pitch, "pitch")] {
+        check_finite(value, name)?
+        if value.abs() > 1.0 { fail refused("$name must be between -1 and 1") }
+    }
+}
+
+/// move_camera returns the camera after some seconds of real time. The replay stays paused.
+pub fn move_camera(pose: CameraPose, motion: CameraMotion, seconds: f64, speed: FlightSpeed) -> CameraPose fails { GameFault } {
+    // Check the numbers.
+    motion.check()?
+    for (value, name) in [(pose.x, "x"), (pose.y, "y"), (pose.z, "z"), (pose.pitch, "pitch"), (pose.yaw, "yaw")] { check_finite(value, "Camera $name")? }
+    check_finite(seconds, "Elapsed seconds")?
+    if seconds < 0.0 { fail refused("Elapsed seconds must be nonnegative") }
+    check_speed(speed)?
+    if motion.is_stop || seconds == 0.0 { return pose.clone() }
+
+    // Turn first, and then fly the new way.
+    let elapsed = dolly_core.lesser(seconds, MAX_STEP_SECONDS)
+    let pitch = dolly_core.bound(pose.pitch + motion.pitch * speed.degrees * elapsed, -PITCH_LIMIT, PITCH_LIMIT)
+    let yaw = pose.yaw + motion.yaw * speed.degrees * elapsed
+    let way = direction(motion, pitch * (std.f64.PI / 180.0), yaw % 360.0 * (std.f64.PI / 180.0))
+    let distance = speed.units * elapsed * (if motion.is_boosted { BOOST } else { 1.0 })
+    CameraPose { x: pose.x + way[0] * distance, y: pose.y + way[1] * distance, z: pose.z + way[2] * distance, pitch, yaw, ..pose.clone() }
+}
+
+/// direction returns the way of a motion in the world. Two keys at once do not make it longer than 1.
+priv fn direction(motion: CameraMotion, pitch: f64, yaw: f64) -> [f64; 3] {
+    // Add the keys.
+    let x = motion.forward * pitch.cos() * yaw.cos() + motion.right * yaw.sin()
+    let y = motion.forward * pitch.cos() * yaw.sin() - motion.right * yaw.cos()
+    let z = motion.up - motion.forward * pitch.sin()
+
+    // Shorten it if needed.
+    let size = (x * x + y * y + z * z).sqrt()
+    if size > 1.0 { [x / size, y / size, z / size] } else { [x, y, z] }
+}

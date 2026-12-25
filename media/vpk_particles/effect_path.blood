@@ -1,0 +1,55 @@
+namespace dolly_media.vpk_particles
+
+/// MAX_PATH_BYTES is the longest path of an effect that the game's side accepts.
+priv const MAX_PATH_BYTES: u64 = 183
+
+/// MAX_NAME_CHARACTERS is the longest name to show for an effect.
+priv const MAX_NAME_CHARACTERS: u64 = 64
+
+/// UPPER_WORDS lists the words that a name shows in capitals.
+priv const UPPER_WORDS: [str; 8] = ["fx", "vfx", "ui", "hud", "aoe", "npc", "cp", "lod"]
+
+/// is_effect_path says whether text is the path of an effect, such as "particles/environment/candle_flame.vpcf".
+pub fn is_effect_path(path: str) -> bool {
+    // Check the length and both ends.
+    if path.len() > MAX_PATH_BYTES || !path.starts_with("particles/") || !path.ends_with(".vpcf") { return false }
+    if path.contains("..") || path.contains("//") || path.ends_with("/.vpcf") { return false }
+
+    // Only plain letters, digits and four signs can appear.
+    let end = std.text.skip_bytes(path, 0, { b => std.text.is_ascii_alnum(b) || b == '_' || b == '.' || b == '/' || b == '-' })
+    end == path.len()
+}
+
+/// readable_name turns the file name of a path into words, such as "Candle Flame". It leaves out the ending of an effect.
+pub fn readable_name(path: str) -> str {
+    // Take the file name.
+    let slash = (try std.text.rfind(path, "/")).ok()
+    let stem = if slash is .Some(at) { path[at + 1..].clone() } else { path.clone() }
+    if stem.ends_with(".vpcf_c") { stem = stem[..stem.len() - 7].clone() } else if stem.ends_with(".vpcf") { stem = stem[..stem.len() - 5].clone() }
+
+    // Write each word with a capital.
+    let words: Vec<str> = []
+    for word in std.text.split_whitespace(stem.replace("_", " ").replace("-", " ")) {
+        let is_upper = UPPER_WORDS.any({ known => known == std.text.lower(word) })
+        words.push(if is_upper { std.text.upper(word) } else { capitalized(word) })
+    }
+    let name = std.text.join(words, " ")
+    first_characters(if !name.is_empty() { name } else if !stem.is_empty() { stem } else { "Effect" }, MAX_NAME_CHARACTERS)
+}
+
+/// capitalized returns a word with a capital first letter and small other letters.
+pub fn capitalized(word: str) -> str {
+    if word.is_empty() { return "" }
+    let end = std.text.scalar_len(word.byte(0))
+    "${std.text.upper(word[..end])}${std.text.lower(word[end..])}"
+}
+
+/// first_characters returns at most the given number of characters from the start.
+pub fn first_characters(text: str, limit: u64) -> str {
+    let end: u64 = 0
+    for _ in 0..limit {
+        if end == text.len() { break }
+        end += std.text.scalar_len(text.byte(end))
+    }
+    text[..end].clone()
+}

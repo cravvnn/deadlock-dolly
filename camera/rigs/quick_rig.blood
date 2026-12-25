@@ -1,0 +1,86 @@
+namespace dolly_camera
+
+/// QuickRig describes a rig by a few numbers around one point.
+pub struct QuickRig {
+    /// kind is the type of rig to build.
+    pub kind: RigKind,
+    /// anchor is the start of a rail, the pivot or center of a crane or orbit, or the place of a tripod.
+    pub anchor: Vec3,
+    /// yaw is the first heading in degrees.
+    pub yaw: f64 = 0.0,
+    /// start_time is the shot time of the first key in seconds; earlier times become zero.
+    pub start_time: f64 = 0.0,
+    /// duration is the length of the move in seconds.
+    pub duration: f64 = 4.0,
+    /// span is the length of a rail or a boom, or the radius of an orbit.
+    pub span: f64 = 220.0,
+    /// sweep is how many degrees the other rigs turn.
+    pub sweep: f64 = 360.0,
+    /// lift is how far a rail or an orbit rises.
+    pub lift: f64 = 0.0,
+    /// ease shapes the move over time.
+    pub ease: RigEase = RigEase.EaseInOut,
+    /// samples is the number of keys, or less than two to choose by the sweep.
+    pub samples: u64 = 0,
+    /// fov is the field of view in degrees.
+    pub fov: f64 = 90.0,
+    /// aspect_ratio is the framing width divided by its height.
+    pub aspect_ratio: f64 = STANDARD_ASPECT,
+    /// lens_scale is the authored lens scale, if any.
+    pub lens_scale: Option<f64> = .None,
+    /// rig_id identifies the rig, or is empty for the kind's first one.
+    pub rig_id: str = "",
+    /// name is what the editor calls the rig, or empty for the kind's label.
+    pub name: str = "",
+}
+
+/// check_quick fails when a number is out of range.
+priv fn check_quick(quick: QuickRig) fails { CameraError } {
+    // Check the place and the move.
+    check_point(quick.anchor, "Rig anchor", COORD_LIMIT)?
+    check_finite(quick.yaw, "Rig yaw")?
+    check_between(quick.sweep, "Rig sweep", -MAX_SWEEP_DEGREES, MAX_SWEEP_DEGREES)?
+    check_between(quick.span, "Rig span", 1.0, MAX_RADIUS)?
+    check_between(quick.lift, "Rig lift", -COORD_LIMIT, COORD_LIMIT)?
+
+    // Check the timing and the lens.
+    check_between(quick.duration, "Rig duration", MIN_DURATION, MAX_DURATION)?
+    check_finite(quick.start_time, "Rig start time")?
+    check_finite(quick.fov, "Rig FOV")?
+    check_between(quick.aspect_ratio, "Rig aspect ratio", ASPECT_MIN, ASPECT_MAX)?
+}
+
+/// quick_shape returns the mechanism that a quick rig describes.
+priv fn quick_shape(quick: QuickRig) -> RigShape {
+    let end = quick.yaw + quick.sweep
+    match quick.kind {
+        .Rail => {
+            let ahead = Vec3 { x: radians(quick.yaw).cos() * quick.span, y: radians(quick.yaw).sin() * quick.span, z: quick.lift }
+            let track_mode = if quick.lift.abs() > 1e-6 { TrackMode.Arc } else { TrackMode.Polyline }
+            RigShape.Rail(Rail { points: [quick.anchor, quick.anchor.plus(ahead)], track_mode, arc_height: quick.lift })
+        },
+        .Crane => RigShape.Crane(Crane { pivot: quick.anchor, boom_length: quick.span, start_yaw: quick.yaw, end_yaw: end }),
+        .Orbit => RigShape.Orbit(Orbit { center: quick.anchor, radius: quick.span, start_angle: quick.yaw, end_angle: end, helix_lift: quick.lift }),
+        .Tripod => RigShape.Tripod(Tripod {
+            position: quick.anchor, base_angles: Angles { yaw: quick.yaw }, end_angles: .Some(Angles { yaw: end }), pan_damping: 0.25, tilt_damping: 0.25,
+        }),
+    }
+}
+
+/// build returns the rig, with one key for every 15 degrees of its sweep and at least 24.
+/// The rig is not yet validated: its yaw, lift, or lens may still exceed a rig's limits.
+pub fn QuickRig.build(quick: QuickRig) -> CameraRig fails { CameraError } {
+    // Choose the number of keys.
+    check_quick(quick)?
+    let chosen = std.num.max(DEFAULT_SAMPLES, (quick.sweep.abs() / 15.0).floor().to_u64() + 1)
+    let samples = std.num.min(if quick.samples >= MIN_SAMPLES { quick.samples } else { chosen }, MAX_SAMPLES)
+
+    // Fill in the names that were left out.
+    let kind = quick.kind.name()
+    CameraRig {
+        rig_id: if quick.rig_id.is_empty() { "${kind}-1" } else { quick.rig_id.clone() },
+        name: if quick.name.is_empty() { quick.kind.label() } else { quick.name.clone() },
+        shape: quick_shape(quick), start_time: quick.start_time.max(0.0), duration: quick.duration, samples, ease: quick.ease,
+        fov: quick.fov, aspect_ratio: quick.aspect_ratio, lens_scale: quick.lens_scale,
+    }
+}

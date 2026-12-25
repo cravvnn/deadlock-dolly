@@ -1,0 +1,380 @@
+namespace dolly_core.controller
+
+// The digests in this file come from the methods of the same purpose in dolly/game_ui_handoff.py.
+
+/// UI_RUNS has runs of handoffs between Dolly and the game. The steps are in parity_tests.
+priv const UI_RUNS: [ParityRun; 76] = [
+    ParityRun {
+        setup: Setup { shown: 2, console_open: true, is_flying: true, obeys: false, cvars: "citadel_spectator_mode=4" },
+        steps: ["toggle 1 0 1", "detach", "toggle ? 0 0", "toggle ? 0 0", "held 1"],
+        runs: 48, digest: 0xb71199ca7ff583ee,
+    },
+    ParityRun {
+        setup: Setup { shown: 1, cost: 1.3, console_open: true, is_flying: true, is_stage: true, panel: false, original_hud: 0.0 },
+        steps: ["detach", "release", "restore", "held 0"],
+        runs: 1, digest: 0xcb0db6dcf27456e9,
+    },
+    ParityRun {
+        setup: Setup { shown: 1, cost: 0.6, original_hud: 1.0, gone_at: 27 },
+        steps: ["detach", "toggle 1 0 0", "restore"],
+        runs: 38, digest: 0x11e401ac3ed95f0a,
+    },
+    ParityRun {
+        setup: Setup { is_flying: true, heroes: false, original_hud: 0.0, cvars: "hud_free_cursor=1" },
+        steps: ["toggle 1 0 1", "detach", "toggle ? 0 0", "toggle ? 0 0", "held 1"],
+        runs: 39, digest: 0x1a3f3a904dc1a683,
+    },
+    ParityRun {
+        setup: Setup { cost: 0.6, cvars: "citadel_hide_replay_hud=1 citadel_hud_hide_own_health=1" },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 20, digest: 0xd19723fdebadaf2,
+    },
+    ParityRun {
+        setup: Setup { is_fast: true, is_flying: true, cvars: "citadel_hud_visible=0 citadel_hide_replay_hud=1", record_at: 10 },
+        steps: ["toggle 1 1 0", "toggle 0 0 0", "free x", "release", "restore", "restore"],
+        runs: 27, digest: 0x6f3b2fd988c805b,
+    },
+    ParityRun {
+        setup: Setup { shown: 3, is_fast: true, is_flying: true, cvars: "-citadel_spectator_mode" },
+        steps: ["detach", "toggle 1 0 0", "restore"],
+        runs: 32, digest: 0x3df2df10e65cbe94,
+    },
+    ParityRun {
+        setup: Setup { shown: 5, cost: 0.6, is_fast: true, is_flying: true, is_stage: true, obeys: false },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 1, digest: 0xd642d8d47a396155,
+    },
+    ParityRun {
+        setup: Setup { shown: 5, cost: 1.3, heroes: false, original_hud: 0.0, stuck: "citadel_hud_hide_own_health" },
+        steps: ["toggle 1 1 0", "toggle 0 0 0", "free x", "release", "restore", "restore"],
+        runs: 24, digest: 0xd019b2e4852a9991,
+    },
+    ParityRun {
+        setup: Setup { is_fast: true, visible: true, owns_camera: true, gone_at: 22, stuck: "citadel_hud_hide_own_health" },
+        steps: ["detach", "release", "restore", "held 0"],
+        runs: 17, digest: 0xcc8c6888a5c995ff,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, is_flying: true, owns_camera: true, record_at: 11 },
+        steps: ["toggle 1 1 0", "toggle 0 0 0", "free x", "release", "restore", "restore"],
+        runs: 24, digest: 0xbebf46b7af39c783,
+    },
+    ParityRun {
+        setup: Setup { shown: 5, visible: true, panel: false, obeys: false },
+        steps: ["detach", "toggle 1 0 0", "restore"],
+        runs: 18, digest: 0xeb23fa3fa2f171bc,
+    },
+    ParityRun {
+        setup: Setup { cost: 1.3, is_flying: true, owns_camera: true, strange: true, swap_at: 14 },
+        steps: ["detach", "release", "restore", "held 0"],
+        runs: 26, digest: 0x58f331fcae9ad036,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, console_open: true, owns_camera: true, original_hud: 0.0, cvars: "citadel_hud_visible=0", panel_gone_at: 18 },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 29, digest: 0x29d3cc3ffd9669e3,
+    },
+    ParityRun {
+        setup: Setup { is_fast: true, visible: true, heroes: false, original_hud: 1.0 },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 36, digest: 0x8f6b1f236703868c,
+    },
+    ParityRun {
+        setup: Setup { shown: 5, obeys: false, cvars: "citadel_hide_replay_hud=1 citadel_hud_hide_own_health=1" },
+        steps: ["toggle 0 0 0", "toggle ? 1 0", "show 0", "restore", "show 2", "restore"],
+        runs: 24, digest: 0xb7a981277bda83f5,
+    },
+    ParityRun {
+        setup: Setup { shown: 1, cost: 1.3, is_fast: true, visible: true, strange: true, panel_gone_at: 1 },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 24, digest: 0xf78d848e588da4c2,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, is_fast: true, is_flying: true, owns_camera: true, panel: false, obeys: false, original_hud: 1.0 },
+        steps: ["detach", "toggle 1 0 0", "restore"],
+        runs: 25, digest: 0x52779cf54d0db27,
+    },
+    ParityRun {
+        setup: Setup {
+            shown: 2, console_open: true, is_flying: true, heroes: false, original_hud: 1.0, cvars: "citadel_spectator_mode=4", stuck: "citadel_hud_visible",
+        },
+        steps: ["detach", "release", "restore", "held 0"],
+        runs: 11, digest: 0x2e204f138c3d49d,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, visible: true, is_stage: true, strange: true },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 1, digest: 0x2b036b6a6219e665,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, cost: 1.3, is_flying: true, owns_camera: true, stuck: "citadel_hud_hide_own_health" },
+        steps: ["detach", "toggle 1 0 0", "restore"],
+        runs: 41, digest: 0x698e3ecaf9d08f0f,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, is_fast: true, visible: true, owns_camera: true, panel: false, swap_at: 27 },
+        steps: ["toggle 1 0 1", "detach", "toggle ? 0 0", "toggle ? 0 0", "held 1"],
+        runs: 34, digest: 0xc6f7163ef25bf845,
+    },
+    ParityRun { setup: Setup { shown: 1 }, steps: ["toggle 1 1 0", "toggle 0 0 0", "free x", "release", "restore", "restore"], runs: 24, digest: 0x48e19bf03ec454cf },
+    ParityRun {
+        setup: Setup { is_fast: true, obeys: false, strange: true, original_hud: 0.0 },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 34, digest: 0xc349b329f0933d76,
+    },
+    ParityRun {
+        setup: Setup { shown: 5, is_flying: true, cvars: "-citadel_spectator_mode", record_at: 9 },
+        steps: ["detach", "release", "restore", "held 0"],
+        runs: 19, digest: 0x42ba313fc510b084,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, console_open: true, cvars: "citadel_hud_visible=0", hero_move_at: 9 },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 32, digest: 0x7bc0555ccdc4d7,
+    },
+    ParityRun {
+        setup: Setup { shown: 1, is_stage: true, stuck: "citadel_hud_visible" },
+        steps: ["toggle 0 0 0", "toggle ? 1 0", "show 0", "restore", "show 2", "restore"],
+        runs: 8, digest: 0x9843d5076504b22a,
+    },
+    ParityRun {
+        setup: Setup { is_fast: true, visible: true, heroes: false },
+        steps: ["toggle 0 0 0", "toggle ? 1 0", "show 0", "restore", "show 2", "restore"],
+        runs: 31, digest: 0x94e749abd6ee1766,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, cost: 1.3, console_open: true, is_flying: true, obeys: false, original_hud: 1.0 },
+        steps: ["toggle 0 0 0", "toggle ? 1 0", "show 0", "restore", "show 2", "restore"],
+        runs: 33, digest: 0xdfd9d6648d949b45,
+    },
+    ParityRun {
+        setup: Setup { cost: 1.3, is_fast: true, is_flying: true, owns_camera: true, gone_at: 17 },
+        steps: ["toggle 1 1 0", "toggle 0 0 0", "free x", "release", "restore", "restore"],
+        runs: 24, digest: 0x87af5bc4c204471d,
+    },
+    ParityRun {
+        setup: Setup { shown: 1, visible: true, owns_camera: true, cvars: "-citadel_spectator_mode" },
+        steps: ["toggle 1 0 1", "detach", "toggle ? 0 0", "toggle ? 0 0", "held 1"],
+        runs: 46, digest: 0x60f44db22b5052dc,
+    },
+    ParityRun {
+        setup: Setup {
+            shown: 5, console_open: true, is_fast: true, owns_camera: true, panel: false, strange: true, panel_gone_at: 23, stuck: "citadel_hide_replay_hud",
+        },
+        steps: ["toggle 0 0 0", "toggle ? 1 0", "show 0", "restore", "show 2", "restore"],
+        runs: 21, digest: 0x6ac6bd4047db37b1,
+    },
+    ParityRun {
+        setup: Setup { shown: 5, cost: 0.6, visible: true, owns_camera: true, gone_at: 10 },
+        steps: ["toggle 0 0 0", "toggle ? 1 0", "show 0", "restore", "show 2", "restore"],
+        runs: 17, digest: 0x25d68c30dbd621d5,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, cost: 0.6, is_fast: true, is_stage: true },
+        steps: ["toggle 1 1 0", "toggle 0 0 0", "free x", "release", "restore", "restore"],
+        runs: 8, digest: 0x40d23a12ee47f33e,
+    },
+    ParityRun {
+        setup: Setup { shown: 3, cost: 0.6, visible: true, is_stage: true, heroes: false, gone_at: 7 },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 1, digest: 0x2b036b6a6219e665,
+    },
+    ParityRun {
+        setup: Setup { shown: 1, cost: 1.3, visible: true, is_stage: true, cvars: "-citadel_spectator_mode", hero_move_at: 18 },
+        steps: ["toggle 1 0 1", "detach", "toggle ? 0 0", "toggle ? 0 0", "held 1"],
+        runs: 11, digest: 0xc7f432ecd1ed816b,
+    },
+    ParityRun {
+        setup: Setup { shown: 5, is_flying: true, cvars: "citadel_hud_visible=0", hero_move_at: 26 },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 37, digest: 0x81e7ce7dc14d90a4,
+    },
+    ParityRun {
+        setup: Setup {
+            shown: 3, console_open: true, visible: true, owns_camera: true, panel: false, strange: true, original_hud: 1.0,
+            cvars: "citadel_hide_replay_hud=1 citadel_hud_hide_own_health=1",
+        },
+        steps: ["detach", "release", "restore", "held 0"],
+        runs: 12, digest: 0xd30656f30a4ad9fd,
+    },
+    ParityRun {
+        setup: Setup { cost: 1.3, is_fast: true, is_stage: true },
+        steps: ["toggle 1 0 1", "detach", "toggle ? 0 0", "toggle ? 0 0", "held 1"],
+        runs: 10, digest: 0xad035fded7cbd982,
+    },
+    ParityRun {
+        setup: Setup { shown: 5, cost: 1.3, is_fast: true, is_stage: true },
+        steps: ["detach", "release", "restore", "held 0"],
+        runs: 1, digest: 0xcb0db6dcf27456e9,
+    },
+    ParityRun { steps: ["toggle 1 0 1", "detach", "toggle ? 0 0", "toggle ? 0 0", "held 1"], runs: 40, digest: 0x3e813a788e6bcb04 },
+    ParityRun {
+        setup: Setup { shown: 2, cost: 1.3, obeys: false, stuck: "citadel_hide_replay_hud" },
+        steps: ["toggle 0 0 0", "toggle ? 1 0", "show 0", "restore", "show 2", "restore"],
+        runs: 31, digest: 0x21dd016aa5855bd5,
+    },
+    ParityRun {
+        setup: Setup { is_flying: true, obeys: false, heroes: false, stuck: "citadel_hide_replay_hud" },
+        steps: ["toggle 1 0 1", "detach", "toggle ? 0 0", "toggle ? 0 0", "held 1"],
+        runs: 40, digest: 0x1b26577ec2a9cd0d,
+    },
+    ParityRun {
+        setup: Setup { shown: 1, cost: 1.3, heroes: false, panel_gone_at: 21, stuck: "citadel_hud_hide_own_health" },
+        steps: ["detach", "release", "restore", "held 0"],
+        runs: 16, digest: 0xd6eeb7afb3a34916,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, is_fast: true, obeys: false },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 60, digest: 0xfbf41092dcb98d0f,
+    },
+    ParityRun {
+        setup: Setup { cost: 1.3, is_fast: true, owns_camera: true, is_stage: true, obeys: false, cvars: "citadel_hud_visible=0" },
+        steps: ["detach", "toggle 1 0 0", "restore"],
+        runs: 4, digest: 0xc8f26bd0f673ad55,
+    },
+    ParityRun {
+        setup: Setup { shown: 3, is_flying: true },
+        steps: ["toggle 1 0 1", "detach", "toggle ? 0 0", "toggle ? 0 0", "held 1"],
+        runs: 42, digest: 0x56ddd9dda3e86a9a,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, cost: 1.3, is_fast: true, is_stage: true, cvars: "citadel_hud_visible=0 citadel_hide_replay_hud=1" },
+        steps: ["detach", "release", "restore", "held 0"],
+        runs: 1, digest: 0xcb0db6dcf27456e9,
+    },
+    ParityRun {
+        setup: Setup { shown: 5, cost: 1.3, is_fast: true, visible: true, original_hud: 1.0, cvars: "citadel_hud_visible=0 citadel_hide_replay_hud=1", gone_at: 13 },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 27, digest: 0xd33aa86b4470aac0,
+    },
+    ParityRun {
+        setup: Setup { shown: 5, is_flying: true, obeys: false, cvars: "citadel_hide_replay_hud=1 citadel_hud_hide_own_health=1" },
+        steps: ["toggle 0 0 0", "toggle ? 1 0", "show 0", "restore", "show 2", "restore"],
+        runs: 24, digest: 0xb7a981277bda83f5,
+    },
+    ParityRun {
+        setup: Setup { shown: 1, cost: 0.6, is_fast: true, is_flying: true, visible: true, obeys: false },
+        steps: ["toggle 0 0 0", "toggle ? 1 0", "show 0", "restore", "show 2", "restore"],
+        runs: 31, digest: 0x52d376635e9c4bfe,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, is_flying: true, visible: true, heroes: false },
+        steps: ["toggle 1 1 0", "toggle 0 0 0", "free x", "release", "restore", "restore"],
+        runs: 24, digest: 0x34f9ad2787843e0,
+    },
+    ParityRun {
+        setup: Setup { shown: 3, is_fast: true, is_flying: true, owns_camera: true, is_stage: true },
+        steps: ["toggle 1 0 1", "detach", "toggle ? 0 0", "toggle ? 0 0", "held 1"],
+        runs: 10, digest: 0xad035fded7cbd982,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, cost: 0.6, is_fast: true, original_hud: 0.0, cvars: "-citadel_spectator_mode" },
+        steps: ["toggle 1 1 0", "toggle 0 0 0", "free x", "release", "restore", "restore"],
+        runs: 24, digest: 0xa1efcbb7cc1cca99,
+    },
+    ParityRun {
+        setup: Setup { shown: 1, is_fast: true },
+        steps: ["toggle 1 1 0", "toggle 0 0 0", "free x", "release", "restore", "restore"],
+        runs: 24, digest: 0x82d72eb727844ef3,
+    },
+    ParityRun {
+        setup: Setup { shown: 5, cost: 0.6, visible: true, owns_camera: true },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 38, digest: 0x72a9323d1bfdeb11,
+    },
+    ParityRun {
+        setup: Setup { shown: 3, owns_camera: true, stuck: "hud_free_cursor" },
+        steps: ["detach", "toggle 1 0 0", "restore"],
+        runs: 38, digest: 0x815e3b0134b5ab72,
+    },
+    ParityRun {
+        setup: Setup { shown: 3, is_flying: true, owns_camera: true, cvars: "citadel_spectator_mode=4", stuck: "citadel_hide_replay_hud" },
+        steps: ["toggle 1 1 0", "toggle 0 0 0", "free x", "release", "restore", "restore"],
+        runs: 24, digest: 0x92f530c3bc071e4f,
+    },
+    ParityRun { setup: Setup { shown: 2, cost: 0.6, is_fast: true }, steps: ["detach", "release", "restore", "held 0"], runs: 34, digest: 0xe4184948d96cefaa },
+    ParityRun {
+        setup: Setup { shown: 2, cost: 1.3, is_flying: true, original_hud: 0.0, cvars: "citadel_hud_visible=0 citadel_hide_replay_hud=1" },
+        steps: ["toggle 1 1 0", "toggle 0 0 0", "free x", "release", "restore", "restore"],
+        runs: 24, digest: 0x2e46664ec0c33393,
+    },
+    ParityRun {
+        setup: Setup {
+            console_open: true, visible: true, owns_camera: true, is_stage: true, original_hud: 0.0, cvars: "citadel_hud_visible=0 citadel_hide_replay_hud=1",
+        },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 1, digest: 0x2b036b6a6219e665,
+    },
+    ParityRun {
+        setup: Setup { shown: 5, cost: 0.6, panel: false, original_hud: 0.0, gone_at: 10 },
+        steps: ["detach", "release", "restore", "held 0"],
+        runs: 9, digest: 0x42d327e87b6f6dc2,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, panel: false, obeys: false },
+        steps: ["toggle 0 0 0", "toggle ? 1 0", "show 0", "restore", "show 2", "restore"],
+        runs: 16, digest: 0x3f8544b3452f9cb2,
+    },
+    ParityRun {
+        setup: Setup { cost: 1.3, visible: true, panel: false, original_hud: 1.0, panel_gone_at: 21 },
+        steps: ["detach", "toggle 1 0 0", "restore"],
+        runs: 17, digest: 0x96da194353f09d0b,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, cost: 1.3, is_flying: true, obeys: false, cvars: "citadel_spectator_mode=4", stuck: "citadel_spectator_mode" },
+        steps: ["toggle 0 0 0", "toggle ? 1 0", "show 0", "restore", "show 2", "restore"],
+        runs: 31, digest: 0x1cfdaec25aba13a3,
+    },
+    ParityRun {
+        setup: Setup { shown: 5, cost: 1.3, console_open: true, is_flying: true, owns_camera: true },
+        steps: ["toggle 1 1 0", "toggle 0 0 0", "free x", "release", "restore", "restore"],
+        runs: 26, digest: 0x608dbf4bb8aafb90,
+    },
+    ParityRun {
+        setup: Setup { console_open: true, is_flying: true, cvars: "citadel_hud_visible=0" },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 36, digest: 0x62557e7faeaa47dc,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, cost: 1.3, console_open: true, owns_camera: true, original_hud: 1.0, cvars: "citadel_spectator_mode=4" },
+        steps: ["toggle 1 1 0", "toggle 0 0 0", "free x", "release", "restore", "restore"],
+        runs: 26, digest: 0x80c3f494d0f17bc,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, is_fast: true, is_flying: true, visible: true, is_stage: true, cvars: "hud_free_cursor=1", record_at: 21 },
+        steps: ["toggle 1 1 0", "toggle 0 0 0", "free x", "release", "restore", "restore"],
+        runs: 8, digest: 0x9f7db028ace64a6c,
+    },
+    ParityRun {
+        setup: Setup { shown: 3, original_hud: 0.0, cvars: "citadel_hud_visible=0", panel_gone_at: 7 },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 26, digest: 0x91c9eb2f3fce62df,
+    },
+    ParityRun {
+        setup: Setup { shown: 2, is_fast: true, is_flying: true, visible: true, owns_camera: true, panel_gone_at: 2 },
+        steps: ["detach", "toggle 1 0 0", "restore"],
+        runs: 25, digest: 0x311e105df00969aa,
+    },
+    ParityRun {
+        setup: Setup { shown: 5, cost: 1.3, is_fast: true, is_flying: true },
+        steps: ["toggle 1 1 0", "toggle 0 0 0", "free x", "release", "restore", "restore"],
+        runs: 24, digest: 0x82d72eb727844ef3,
+    },
+    ParityRun {
+        setup: Setup { shown: 3, console_open: true, stuck: "citadel_hide_replay_hud" },
+        steps: ["detach", "release", "restore", "held 0"],
+        runs: 19, digest: 0x20413f4128ed30cc,
+    },
+    ParityRun { setup: Setup { shown: 5, is_flying: true }, steps: ["detach", "toggle 1 0 0", "restore"], runs: 36, digest: 0xab9259b44db3b628 },
+    ParityRun {
+        setup: Setup { shown: 2, cost: 1.3, visible: true, owns_camera: true, is_stage: true },
+        steps: ["toggle 1 0 1", "detach", "toggle ? 0 0", "toggle ? 0 0", "held 1"],
+        runs: 11, digest: 0xc7f432ecd1ed816b,
+    },
+    ParityRun {
+        setup: Setup { shown: 3, cost: 0.6, is_flying: true, gone_at: 10 },
+        steps: ["detach", "release", "show 0", "restore", "held 0", "held 1", "set citadel_hud_visible 1", "held 0", "held 1", "show 2", "free x", "restore"],
+        runs: 14, digest: 0xd7b109597806f3cf,
+    },
+]

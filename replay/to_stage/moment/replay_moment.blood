@@ -1,0 +1,166 @@
+namespace dolly_replay.to_stage
+
+/// MIDTOWN_MAP is the map of the matches.
+pub const MIDTOWN_MAP: str = "dl_midtown"
+
+/// HIDEOUT_MAP is the map of the practice area.
+pub const HIDEOUT_MAP: str = "dl_hideout"
+
+/// MOMENT_VERSION is the version of the saved form.
+pub const MOMENT_VERSION: i64 = 1
+
+/// MAX_ACTORS is how many actors a stage can hold.
+pub const MAX_ACTORS: u64 = 64
+
+/// MOMENT_FIELDS lists the members that the saved form can have.
+priv const MOMENT_FIELDS: [str; 12] = [
+    "version", "source_demo", "source_tick", "source_map", "stage_map", "match_time_s", "heroes", "bone_strips_attached", "source_start_tick",
+    "source_end_tick", "camera_source", "scene_entities",
+]
+
+/// CAMERA_SOURCES lists where the camera of a stage can come from.
+priv const CAMERA_SOURCES: [str; 3] = ["live_f9", "campath", "static"]
+
+/// normalize_stage_map returns the map to build a stage on. Every map but the hideout becomes midtown.
+pub fn normalize_stage_map(map: str) -> str {
+    let name = normalized(map)
+    if name == HIDEOUT_MAP || name == "hideout" { HIDEOUT_MAP.clone() } else { MIDTOWN_MAP.clone() }
+}
+
+/// ReplayMoment says which moment of which replay a stage shows. The user only reads it.
+@derive(Eq, Show)
+pub struct ReplayMoment {
+    /// source_demo is the path or the name of the replay.
+    pub source_demo: str = "",
+    /// source_tick is the frozen tick.
+    pub source_tick: i64 = 0,
+    /// source_map is the map of the replay.
+    pub source_map: str = "",
+    /// stage_map is the map of the stage.
+    pub stage_map: str = MIDTOWN_MAP,
+    /// match_time_s is the time in the match in seconds.
+    pub match_time_s: f64 = 0.0,
+    /// heroes links the heroes.
+    pub heroes: Vec<HeroRecord> = [],
+    /// has_bone_strips says whether actors move as they did in the replay.
+    pub has_bone_strips: bool = false,
+    /// source_start_tick is where the movement starts.
+    pub source_start_tick: Option<i64> = .None,
+    /// source_end_tick is where the movement ends.
+    pub source_end_tick: Option<i64> = .None,
+    /// camera_source is live_f9, campath or static if the project says it.
+    pub camera_source: Option<str> = .None,
+    /// scene_entities links everything else, if the project has such a list.
+    pub scene_entities: Option<Vec<EntityRecord>> = .None,
+}
+
+/// tick_of returns a member with a tick, or refuses the document.
+priv fn tick_of(value: std.json.Value, name: str, label: str) -> i64 fails { StageError } {
+    if whole_number(member(value, name)) is .Some(tick) && tick >= 0 { return tick }
+    fail refused("$label $name must be a nonnegative integer")
+}
+
+/// optional_tick returns a member with a tick, or none if it is missing or null.
+priv fn optional_tick(value: std.json.Value, name: str, label: str) -> Option<i64> fails { StageError } {
+    if member(value, name).is_null() { .None } else { .Some(tick_of(value, name, label)?) }
+}
+
+/// short_text returns a member with text of limited length and without NUL, or empty text if it is missing.
+priv fn short_text(value: std.json.Value, name: str, limit: u64, label: str) -> str fails { StageError } {
+    if !has_member(value, name) { return "" }
+    if member(value, name).as_str() is .Some(text) && std.text.char_count(text) <= limit && !text.contains("\0") { return text }
+    fail refused("$label $name must be text")
+}
+
+/// check_fields refuses a document with members that this version does not know.
+priv fn check_fields(value: std.json.Value, label: str) fails { StageError } {
+    // Collect the other members.
+    let .Object { keys, .. } = value else { fail refused("$label metadata must be a JSON object") }
+    let extra: Vec<str> = []
+    for at in 0..value.len() { if !has_text(MOMENT_FIELDS, keys[at]) { extra.push(keys[at].clone()) } }
+
+    // Name them in a fixed order.
+    extra.sort()
+    if !extra.is_empty() { fail refused("$label has unknown fields: ${std.text.join(extra, ", ")}") }
+}
+
+/// record_list returns a member with at most MAX_ACTORS records, or none if it is missing.
+priv fn record_list(value: std.json.Value, name: str, label: str) -> Option<Vec<std.json.Value>> fails { StageError } {
+    if !has_member(value, name) { return .None }
+    let list = member(value, name)
+    if list.is_array() && list.len() <= MAX_ACTORS { return .Some(list_of(list)) }
+    fail refused("$label $name must be a list of at most $MAX_ACTORS records")
+}
+
+/// from_json reads the saved form and checks every member. Null and an empty object give none. The label starts each message.
+pub fn ReplayMoment.from_json(value: std.json.Value, label: str = "Replay moment") -> Option<ReplayMoment> fails { StageError } {
+    // Check the version before the rest.
+    if is_empty_object(value) { return .None }
+    check_fields(value, label)?
+    if has_member(value, "version") && whole_number(member(value, "version")) != .Some(MOMENT_VERSION) { fail refused("$label version must be $MOMENT_VERSION") }
+
+    // Read the source.
+    let source_demo = short_text(value, "source_demo", 512, label)?
+    let source_tick = if has_member(value, "source_tick") { tick_of(value, "source_tick", label)? } else { 0 }
+    let source_map = short_text(value, "source_map", 128, label)?
+    let stage_map = first_member(value, ["stage_map"]) ?? text_value(MIDTOWN_MAP)
+    if stage_map.as_str() != .Some(MIDTOWN_MAP) && stage_map.as_str() != .Some(HIDEOUT_MAP) { fail refused("Stage mode supports dl_hideout and dl_midtown.") }
+
+    // Read the time and the flag.
+    let time = if has_member(value, "match_time_s") { decimal_number(member(value, "match_time_s")) ?? -1.0 } else { 0.0 }
+    if time < 0.0 { fail refused("$label match_time_s must be nonnegative") }
+    let flag = first_member(value, ["bone_strips_attached"]) ?? flag_value(false)
+    let .Some(has_bone_strips) = flag.as_bool() else { fail refused("$label bone_strips_attached must be true or false") }
+
+    // Read the heroes.
+    let heroes: Vec<HeroRecord> = []
+    for item in record_list(value, "heroes", label)? ?? [] { heroes.push(HeroRecord.from_json(item, "$label hero ${heroes.len()}")?) }
+
+    // Read what newer versions added.
+    let source_start_tick = optional_tick(value, "source_start_tick", label)?
+    let source_end_tick = optional_tick(value, "source_end_tick", label)?
+    let camera = member(value, "camera_source")
+    if !camera.is_null() && !has_text(CAMERA_SOURCES, camera.as_str() ?? "") { fail refused("$label camera_source must be live_f9, campath, or static") }
+    let scene_entities: Option<Vec<EntityRecord>> = .None
+    if !member(value, "scene_entities").is_null() {
+        let records: Vec<EntityRecord> = []
+        for item in record_list(value, "scene_entities", label)? ?? [] { records.push(EntityRecord.from_json(item, "$label scene_entity ${records.len()}")?) }
+        scene_entities = .Some(records)
+    }
+
+    // Put it together.
+    .Some(ReplayMoment {
+        source_demo, source_tick, source_map, stage_map: text_of(stage_map), match_time_s: time, heroes, has_bone_strips, source_start_tick, source_end_tick,
+        camera_source: camera.as_str(), scene_entities,
+    })
+}
+
+/// to_json returns the saved form.
+pub fn ReplayMoment.to_json(moment: ReplayMoment) -> std.json.Value {
+    // Write what every version has.
+    let out = std.json.object()
+    out.push("version", std.json.Value.from_i64(MOMENT_VERSION))
+    out.push("source_demo", text_value(moment.source_demo))
+    out.push("source_tick", std.json.Value.from_i64(moment.source_tick))
+    out.push("source_map", text_value(moment.source_map))
+    out.push("stage_map", text_value(moment.stage_map))
+    out.push("match_time_s", std.json.Value.from_f64(moment.match_time_s))
+
+    // Write the heroes.
+    let heroes: Vec<std.json.Value> = [hero.to_json() for hero in moment.heroes]
+    out.push("heroes", list_value(heroes))
+    out.push("bone_strips_attached", flag_value(moment.has_bone_strips))
+
+    // Write what is only there sometimes.
+    if moment.source_start_tick is .Some(tick) { out.push("source_start_tick", std.json.Value.from_i64(tick)) }
+    if moment.source_end_tick is .Some(tick) { out.push("source_end_tick", std.json.Value.from_i64(tick)) }
+    if moment.camera_source is .Some(source) { out.push("camera_source", text_value(source)) }
+    if moment.scene_entities is .Some(entities) {
+        let records: Vec<std.json.Value> = [entity.to_json() for entity in entities]
+        out.push("scene_entities", list_value(records))
+    }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// checked_moment returns the moment if a project can hold it.
+priv fn checked_moment(moment: ReplayMoment) -> ReplayMoment fails { StageError } { ReplayMoment.from_json(moment.to_json())? ?? moment.clone() }

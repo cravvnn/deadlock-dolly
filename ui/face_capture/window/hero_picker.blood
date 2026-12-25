@@ -1,0 +1,33 @@
+namespace dolly_ui.face_capture
+
+/// HeroPicker is the list of characters with the chosen one.
+@derive(Eq)
+pub struct HeroPicker {
+    /// choices are the characters.
+    pub choices: Vec<HeroChoice> = [],
+    /// chosen is the text of the chosen one.
+    pub chosen: str = "",
+}
+
+/// refresh takes the characters from the scene. The choice stays if its character does.
+pub fn HeroPicker.refresh(mut picker: HeroPicker, scene: [SceneItem]) {
+    // List the characters.
+    picker.choices = []
+    for index in 0..scene.len() {
+        let item = scene[index].clone()
+        if !item.is_character || item.uid == 0 { continue }
+        let name: str = if item.name.is_empty() { "Character" } else { item.name.clone() }
+        picker.choices.push(HeroChoice { index, uid: item.uid, label: "$name (#${item.uid})" })
+    }
+
+    // Choose the first one if the old one is gone.
+    if picker.choices.is_empty() { picker.chosen = NO_HERO } else if !picker.choices.any({ hero => hero.label == picker.chosen }) {
+        picker.chosen = picker.choices[0].label.clone()
+    }
+}
+
+/// selected returns the chosen character, or the first one if nobody has chosen any.
+pub fn HeroPicker.selected(picker: HeroPicker) -> Option<HeroChoice> {
+    for hero in picker.choices { if hero.label == picker.chosen { return .Some(hero.clone()) } }
+    if picker.choices.is_empty() { .None } else { .Some(picker.choices[0].clone()) }
+}

@@ -1,0 +1,69 @@
+namespace dolly_media.vpk_sounds
+
+/// Speaker is a hero in a conversation.
+@derive(Eq)
+pub struct Speaker {
+    /// hero is the hero's folder.
+    pub hero: str,
+    /// name is the name to show.
+    pub name: str,
+}
+
+/// Conversation is an exchange between heroes.
+@derive(Eq)
+pub struct Conversation {
+    /// id is the name of the conversation.
+    pub id: str,
+    /// title is the text to show, such as "Abrams ↔ Bebop · Convo 01".
+    pub title: str,
+    /// speakers are the heroes in the order in which they first speak.
+    pub speakers: Vec<Speaker>,
+    /// rows are the ids of the lines in the order to play them.
+    pub rows: Vec<u64>,
+}
+
+/// find_conversations groups the lines of each conversation.
+priv fn find_conversations(rows: [SoundRow]) -> Vec<Conversation> {
+    // Collect the lines.
+    let groups: Map<str, Vec<u64>> = Map.new<str, Vec<u64>>()
+    for i in 0..rows.len() { if rows[i].turn is .Some(turn) { groups.push_entry(turn.conversation.clone(), i) } }
+
+    // Sort the conversations by the names of the speakers.
+    let sorted: Vec<(str, Conversation)> = []
+    for (id, members) in groups.entries() {
+        let conversation = Conversation.new(id, members, rows)
+        let names: Vec<str> = [speaker.name.clone() for speaker in conversation.speakers]
+        sorted.push(("${std.text.lower("${std.text.join(names, " & ")} · ${conversation_label(id)}")}\n${std.text.lower(id)}", conversation))
+    }
+    sorted.sort_by({ a, b => a.0.cmp(b.0) })
+    [entry.1.clone() for entry in sorted]
+}
+
+/// new builds a conversation from the places of its lines in the list.
+priv fn Conversation.new(id: str, members: [u64], rows: [SoundRow]) -> Conversation {
+    // Put the lines in order.
+    let order = members.to_vec()
+    order.sort_by({ a, b => turn_number(rows[a]).cmp(turn_number(rows[b])).then(rows[a].hero.cmp(rows[b].hero)).then(a.cmp(b)) })
+
+    // Find the speakers.
+    let speakers: Vec<Speaker> = []
+    for i in order {
+        let row = rows[i].clone()
+        if !speakers.any({ speaker => speaker.hero == row.hero }) { speakers.push(Speaker { hero: row.hero.clone(), name: row.hero_name.clone() }) }
+    }
+
+    // Name them in the title.
+    let names: Vec<str> = [speaker.name.clone() for speaker in speakers]
+    Conversation { id: id.clone(), title: "${std.text.join(names, " ↔ ")} · ${conversation_label(id)}", speakers, rows: order }
+}
+
+/// turn_number returns the number of a line in its conversation, or zero.
+priv fn turn_number(row: SoundRow) -> u64 { if row.turn is .Some(turn) { turn.turn } else { 0 } }
+
+/// conversation_label returns the number of a conversation as text, such as "Convo 01".
+priv fn conversation_label(id: str) -> str {
+    let mark: Option<u64> = try std.text.rfind(id, "convo")
+    let .Some(at) = mark else { return id.clone() }
+    let is_number = at + 5 < id.len() && std.text.skip_bytes(id, at + 5, { b => std.text.is_ascii_digit(b) }) == id.len()
+    if is_number { "Convo ${two_digits(id[at + 5..])}" } else { id.clone() }
+}

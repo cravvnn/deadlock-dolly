@@ -1,0 +1,25 @@
+namespace dolly_core
+
+/// ValueCurves is a checked track that is ready to sample.
+@derive(Eq)
+pub struct ValueCurves {
+    /// parts holds one channel for each component.
+    priv parts: Vec<PathChannel>,
+}
+
+/// compile checks the track and returns its curves, or none for a track without keys.
+pub fn ValueTrack.compile(track: ValueTrack) -> Option<ValueCurves> fails { PathError } {
+    // A track without keys leaves the variable alone.
+    track.validate()?
+    if track.keys.len() == 0 { return .None }
+
+    // Give each component its channel.
+    let parts: Vec<PathChannel> = []
+    for at in 0..track.keys[0].numbers.len() {
+        parts.push(value_channel([key.time for key in track.keys], [key.numbers[at] for key in track.keys], track.interpolation))
+    }
+    .Some(ValueCurves { parts: move parts })
+}
+
+/// at returns the components at a finite shot time, holding the first and last keys outside the track.
+pub fn ValueCurves.at(c: ValueCurves, time: f64) -> Vec<f64> { [part.at(time) for part in c.parts] }

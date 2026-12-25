@@ -1,0 +1,16 @@
+namespace dolly_anim.weather
+
+/// WeatherError is a refused weather setting, block or file, worded for the person making it.
+@derive(Eq)
+pub struct WeatherError {
+    /// message says what is wrong.
+    pub message: str,
+}
+
+/// invalid creates a weather error with this message.
+priv fn invalid(message: str) -> WeatherError { WeatherError { message: message.clone() } }
+
+/// check_range fails unless a value is in range, which NaN never is.
+priv fn check_range(value: f64, name: str, range: dolly_anim.Range) fails { WeatherError } {
+    if !range.contains(value) { fail invalid("Weather $name must be ${range.text()}") }
+}

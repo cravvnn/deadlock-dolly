@@ -1,0 +1,58 @@
+namespace dolly_core.aov
+
+/// NormalSource is how a file's normals were made.
+@derive(Copy, Eq)
+pub enum NormalSource {
+    /// Captured means the game drew them.
+    Captured,
+    /// DepthGeometric means they were rebuilt from depth.
+    DepthGeometric,
+}
+
+/// NormalManifest is the saved description of a sequence of normals.
+@derive(std.Json)
+priv struct NormalManifest {
+    /// format identifies the file type.
+    format: str,
+    /// version is the file type's version.
+    version: u64,
+    /// pass is the pass name.
+    pass: str,
+    /// source is how the normals were made.
+    source: str,
+    /// width is the picture's width in pixels.
+    width: u64,
+    /// height is the picture's height in pixels.
+    height: u64,
+    /// frames_written is how many files the sequence has.
+    frames_written: u64,
+    /// compression is the EXR compression's name.
+    compression: str,
+    /// normal_space names the axes.
+    normal_space: str,
+    /// pattern is the file name pattern.
+    pattern: str,
+}
+
+/// normal_attributes returns the text attributes of a normal EXR file as names and values.
+pub fn normal_attributes(source: NormalSource) -> Vec<(str, str)> {
+    let names: (str, str) = match source {
+        .Captured => ("normal_ws", "normal_ws"),
+        .DepthGeometric => ("normal_depth", "depth_geometric"),
+    }
+    [
+        ("dollyAovPass", names.0.clone()),
+        ("dollyNormalSource", names.1.clone()),
+        ("dollyNormalSpace", "world_z_up"),
+        ("dollyColorSpace", "data_linear"),
+    ]
+}
+
+/// depth_normal_manifest returns the text of aov_manifest.json for normals rebuilt from depth.
+pub fn depth_normal_manifest(width: u64, height: u64, frames_written: u64, compression: ExrCompression) -> str {
+    let manifest = NormalManifest {
+        format: "deadlock-dolly-aov", version: 1, pass: "normal_depth", source: "depth_geometric", width, height, frames_written,
+        compression: compression.name(), normal_space: "world_z_up", pattern: "frame_%06d.exr",
+    }
+    "${std.json.encode_pretty(manifest)}\n"
+}

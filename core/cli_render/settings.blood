@@ -1,0 +1,120 @@
+namespace dolly_core.cli_render
+
+/// MAX_FPS is the highest number of frames per second.
+priv const MAX_FPS: i64 = 1000
+
+/// MAX_PASSES is the largest number of passes.
+priv const MAX_PASSES: u64 = 16
+
+/// MAX_CODEC_BYTES is the length of the longest name of a codec.
+priv const MAX_CODEC_BYTES: u64 = 64
+
+/// MAX_PASS_BYTES is the length of the longest name of a pass.
+priv const MAX_PASS_BYTES: u64 = 32
+
+/// RenderSettings says how to render a shot.
+@derive(Eq)
+pub struct RenderSettings {
+    /// codec is the name of the video codec, or "auto".
+    pub codec: str = "auto",
+    /// fps is the number of frames per second.
+    pub fps: i64 = 60,
+    /// shutter_samples is the number of pictures that make up the motion blur of a frame.
+    pub shutter_samples: i64 = 1,
+    /// shutter_angle is the angle of the motion blur in degrees.
+    pub shutter_angle: i64 = 180,
+    /// resolution is a size such as "1920x1080", or empty text.
+    pub resolution: str = "",
+    /// passes are the names of the pictures to render, each once.
+    pub passes: Vec<str> = ["color"],
+}
+
+/// SettingsError says which setting was refused.
+@derive(Copy, Eq)
+pub enum SettingsError {
+    /// Codec means that the name of the codec is wrong.
+    Codec,
+    /// Passes means that the name of a pass is wrong or that there are too many.
+    Passes,
+    /// Fps means that the number of frames per second is wrong.
+    Fps,
+    /// ShutterSamples means that the number of samples is not one of the choices.
+    ShutterSamples,
+    /// ShutterAngle means that the angle is not one of the choices.
+    ShutterAngle,
+    /// Resolution means that the size is wrong.
+    Resolution,
+}
+
+/// message returns the text for the user.
+pub fn SettingsError.message(error: SettingsError) -> str {
+    match error {
+        .Codec => "codec must be 1 to 64 letters, digits, dots, dashes or underscores",
+        .Passes => "passes must be at most 16 names such as color or depth",
+        .Fps => "fps must be 1 to 1000",
+        .ShutterSamples => "shutter_samples must be 1, 4, 8, 16 or 32",
+        .ShutterAngle => "shutter_angle must be 90, 180 or 360",
+        .Resolution => "resolution must look like 1920x1080, with sides from 16 to 16384",
+    }
+}
+
+/// checked returns the settings with tidy names, or fails for the first one that is wrong.
+pub fn RenderSettings.checked(settings: RenderSettings) -> RenderSettings fails { SettingsError } {
+    // Check the names.
+    let codec = without_control(settings.codec)
+    if codec.is_empty() || codec.len() > MAX_CODEC_BYTES || !is_word(codec.replace(".", "_")) { fail .Codec }
+    let passes = tidy_passes(settings.passes)?
+
+    // Check the numbers.
+    if settings.fps < 1 || settings.fps > MAX_FPS { fail .Fps }
+    if (![1i64, 4, 8, 16, 32].any({ choice => choice == settings.shutter_samples })) { fail .ShutterSamples }
+    if (![90i64, 180, 360].any({ choice => choice == settings.shutter_angle })) { fail .ShutterAngle }
+
+    // People also write "1920 × 1080".
+    let resolution = std.text.lower(without_control(settings.resolution)).replace("×", "x").replace(" ", "")
+    if !resolution.is_empty() && !is_size(resolution) { fail .Resolution }
+    RenderSettings { codec, fps: settings.fps, shutter_samples: settings.shutter_samples, shutter_angle: settings.shutter_angle, resolution, passes }
+}
+
+/// tidy_passes returns the names of the passes in lower case, without empty ones and repeats.
+priv fn tidy_passes(names: [str]) -> Vec<str> fails { SettingsError } {
+    let passes: Vec<str> = []
+    for name in names {
+        let pass = std.text.lower(without_control(name))
+        if pass.is_empty() || passes.contains(pass) { continue }
+        if pass.len() > MAX_PASS_BYTES || !std.text.is_ascii_lower(pass.byte(0)) || !is_word(pass) { fail .Passes }
+        passes.push(pass)
+    }
+    if passes.len() > MAX_PASSES { fail .Passes }
+    passes
+}
+
+/// without_control returns text without control characters and without spaces at its ends.
+priv fn without_control(text: str) -> str {
+    let out = ""
+    for c in text.chars() { if c >= 32 && c != 127 { std.text.push_scalar(mut out, c) } }
+    std.text.trim(out)
+}
+
+/// is_word says whether text holds only ASCII letters, digits, dashes and underscores.
+priv fn is_word(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return false }
+    }
+    true
+}
+
+/// is_size says whether text is a width and a height with an "x" between them.
+priv fn is_size(text: str) -> bool {
+    let sides = std.text.split(text, "x")
+    sides.len() == 2 && is_side(sides[0]) && is_side(sides[1])
+}
+
+/// is_side says whether text is a number of pixels from 16 to 16384.
+priv fn is_side(text: str) -> bool {
+    if text.len() < 2 || text.len() > 5 { return false }
+    for i in 0..text.len() { if !std.text.is_ascii_digit(text.byte(i)) { return false } }
+    let pixels = std.num.parse_i64(text) ?? 0
+    pixels >= 16 && pixels <= 16384
+}

@@ -1,0 +1,64 @@
+namespace dolly_media.vpk_sounds
+
+/// SHORTEST_TURN_S is how long a line of a conversation takes at least.
+priv const SHORTEST_TURN_S: f64 = 0.2
+
+/// LONGEST_GAP_S is the longest pause between two lines.
+priv const LONGEST_GAP_S: f64 = 5.0
+
+/// MAX_CLIP_NAME is the longest name of a clip in characters.
+priv const MAX_CLIP_NAME: u64 = 128
+
+/// SoundBus is the part of the mix that plays a clip.
+@derive(Copy, Eq)
+pub enum SoundBus {
+    /// Voice plays speech.
+    Voice,
+    /// Sfx plays effects.
+    Sfx,
+}
+
+/// SoundClip is a sound to add to the audio track. The track checks its limits when it adds the clip.
+@derive(Eq)
+pub struct SoundClip {
+    /// path is the WAV file.
+    pub path: str,
+    /// name is the name to show.
+    pub name: str,
+    /// bus is the part of the mix that plays the clip.
+    pub bus: SoundBus,
+    /// start_s is where the clip starts, in seconds.
+    pub start_s: f64,
+    /// duration_s is its length in seconds.
+    pub duration_s: f64,
+}
+
+/// default_bus returns the part of the mix for a sound.
+pub fn SoundRow.default_bus(row: SoundRow) -> SoundBus { if row.category == .Voicelines { .Voice } else { .Sfx } }
+
+/// clip returns the clip that places a sound at a time.
+pub fn SoundRow.clip(row: SoundRow, sound: SavedSound, start_s: f64) -> SoundClip {
+    let name = dolly_media.vpk_particles.first_characters("${row.hero_name}: ${row.name}", MAX_CLIP_NAME)
+    SoundClip { path: sound.path.clone(), name, bus: row.default_bus(), start_s, duration_s: sound.duration_s }
+}
+
+/// conversation_clips returns the clips that place the lines of a conversation one after another, with a pause between them.
+pub fn conversation_clips(lines: [(SoundRow, SavedSound)], start_s: f64, gap_s: f64) -> Vec<SoundClip> {
+    // Keep the times in range.
+    let clips: Vec<SoundClip> = []
+    let at = std.num.max(0.0, start_s)
+    let gap = std.num.clamp(gap_s, 0.0, LONGEST_GAP_S)
+
+    // Place each line after the one before it.
+    for line in lines {
+        let (row, sound) = line
+        let number = turn_number(row)
+        let name = "${row.hero_name} (${if number < 10 { "0" } else { "" }}$number): ${row.name}"
+        clips.push(SoundClip {
+            path: sound.path.clone(), name: dolly_media.vpk_particles.first_characters(name, MAX_CLIP_NAME), bus: .Voice, start_s: at,
+            duration_s: std.num.max(0.0, sound.duration_s),
+        })
+        at += std.num.max(SHORTEST_TURN_S, sound.duration_s) + gap
+    }
+    clips
+}

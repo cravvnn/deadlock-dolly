@@ -1,0 +1,116 @@
+namespace dolly_media.blender_map.gltf
+
+/// SKIPPED_WORDS are parts of the names of things that do not keep snow off the ground.
+priv const SKIPPED_WORDS: [str; 34] = [
+    "overlay", "decal", "parallax", "sky", "nosnowocclusion", "wire", "cable", "foliage", "leaf", "leaves", "tree", "shrub", "bush", "stringlight",
+    "zipline", "vine", "ivy", "veil", "cloud", "funnel", "backdrop", "sign_frame", "broadway_sign", "traffic", "streetlight", "lamp", "pole", "banner",
+    "flag", "garland", "antenna", "pipe", "beacon", "cosmic_veil",
+]
+
+/// RoofKind says how a material keeps snow off the ground.
+@derive(Copy, Eq)
+priv enum RoofKind {
+    /// Solid is a wall, a roof or a road.
+    Solid,
+    /// Glass is a glass roof. Only its large and flat parts count.
+    Glass,
+    /// Open lets the snow through.
+    Open,
+}
+
+/// has_skipped_word says whether a name in lower case belongs to something that lets the snow through.
+priv fn has_skipped_word(name: str) -> bool { SKIPPED_WORDS.any({ word => name.contains(word) }) }
+
+/// has_switch says whether a material's shader has a switch on.
+priv fn has_switch(switches: std.json.Value, name: str) -> bool {
+    let .Some(value) = switches.get_view(name) else { return false }
+    if value.as_bool() is .Some(flag) { flag } else { (value.as_f64() ?? 0.0) != 0.0 }
+}
+
+/// roof_kind returns how a material keeps snow off the ground.
+priv fn roof_kind(material: std.json.Value) -> RoofKind {
+    // The name of glass counts more than its transparency.
+    let name = std.text.lower(text_of(material, "name"))
+    if name.contains("glass") || name.contains("skylight") { return .Glass }
+    let mode = std.text.upper(text_of(material, "alphaMode"))
+    if has_skipped_word(name) || mode == "BLEND" || mode == "MASK" { return .Open }
+
+    // The shader can say so as well.
+    let .Some(extras) = material.get_view("extras") else { return .Solid }
+    let .Some(vmat) = extras.get_view("vmat") else { return .Solid }
+    if has_skipped_word(std.text.lower(text_of(vmat, "ShaderName"))) { return .Open }
+    let .Some(switches) = vmat.get_view("IntParams") else { return .Solid }
+    let is_open = ["F_TRANSLUCENT", "F_ADDITIVE_BLEND", "F_ALPHA_TEST"].any({ switch => has_switch(switches, switch) })
+    if is_open { .Open } else { .Solid }
+}
+
+/// is_roof says whether a triangle keeps snow off the ground: it has to be large and flat enough, and not far above or below the map.
+/// The corners hold nine numbers, with the height as the third of each corner.
+priv fn is_roof(corners: [f64; 9], is_glass: bool) -> bool {
+    // The length of the normal is twice the area.
+    let a: [f64; 3] = [corners[3] - corners[0], corners[4] - corners[1], corners[5] - corners[2]]
+    let b: [f64; 3] = [corners[6] - corners[0], corners[7] - corners[1], corners[8] - corners[2]]
+    let normal: [f64; 3] = [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    let (area, size) = (normal[2].abs(), length(normal))
+    let flatness = if size > 0.000001 { area / size } else { 0.0 }
+    if area <= (if is_glass { 0.25 } else { 0.08 }) || flatness < (if is_glass { 0.5 } else { 0.25 }) { return false }
+
+    // The height of the map is limited.
+    std.num.max(corners[2], std.num.max(corners[5], corners[8])) <= 85.0 && std.num.min(corners[2], std.num.min(corners[5], corners[8])) >= -40.0
+}
+
+/// roof_triangles returns the triangles that keep snow off the ground, with nine numbers for each. The third number of a corner is its height.
+priv fn roof_triangles(world: World) -> Vec<f32> needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    // Sort the materials once.
+    let document: view std.json.Value = world.document
+    let kinds: Vec<RoofKind> = []
+    for i in 0..list_length(document, "materials") { kinds.push(roof_kind(entry(document, "materials", i)?)) }
+    let all: Vec<f32> = []
+    for at in 0..world.places.len() {
+        // Skip a node by its name.
+        let .Some(place) = world.places[at] else { continue }
+        let node = entry(document, "nodes", at)?
+        let .Some(mesh_at) = count_at(node, "mesh")? else { continue }
+        let volume = place.determinant()
+        if mesh_at >= list_length(document, "meshes") || has_skipped_word(std.text.lower(text_of(node, "name"))) { continue }
+        if !std.f64.is_finite(volume) || volume.abs() < 1e-12 { continue }
+
+        // Skip a part by its material.
+        let mesh = entry(document, "meshes", mesh_at)?
+        for i in 0..list_length(mesh, "primitives") {
+            let primitive = entry(mesh, "primitives", i)?
+            let material = count_at(primitive, "material")? ?? std.u64.MAX
+            let kind: RoofKind = if material < kinds.len() { kinds[material] } else { .Solid }
+            if kind != .Open { push_roofs(world, primitive, place, kind == .Glass, mut all)? }
+        }
+    }
+    all
+}
+
+/// push_roofs adds the triangles of a part of a mesh that keep snow off the ground.
+priv fn push_roofs(
+    world: World, primitive: std.json.Value, place: Matrix, is_glass: bool, mut all: Vec<f32>,
+) needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    // Only triangles count.
+    if (count_at(primitive, "mode")? ?? 4) != 4 { return }
+    let .Some(attributes) = primitive.get_view("attributes") else { return }
+    let .Some(positions_at) = count_at(attributes, "POSITION")? else { return }
+    let elements = read_elements(world, positions_at)?
+    let .Some(list) = triangle_corners(world, primitive, elements.count)? else { return }
+
+    // Move the corners to their place. In Blender, Z points up.
+    let (used, places) = compact(list, elements.count)
+    let raw = pick(elements, used, 3)?
+    let moved_corners: Vec<f32> = Vec.with_capacity(raw.len())
+    for i in 0..used.len() {
+        let p = place.place([raw[i * 3].to_f64(), raw[i * 3 + 1].to_f64(), raw[i * 3 + 2].to_f64()])
+        for number in [p[0], -p[2], p[1]] { moved_corners.push(number.to_f32()) }
+    }
+
+    // Keep the roofs.
+    for t in 0..places.len() / 3 {
+        let corners: [f64; 9] = [0.0; 9]
+        for i in 0..9 { corners[i] = moved_corners[places[t * 3 + i / 3].to_u64() * 3 + i % 3].to_f64() }
+        if is_roof(corners, is_glass) { for number in corners { all.push(number.to_f32()) } }
+    }
+}

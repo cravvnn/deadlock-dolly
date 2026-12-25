@@ -1,0 +1,160 @@
+namespace dolly_core.runtime.assets
+
+/// STILL_FPS is the fixed render frame rate used for still captures.
+pub const STILL_FPS: i64 = 60
+/// STILL_SPEED is the slow-motion speed factor used for still captures.
+pub const STILL_SPEED: f64 = 0.1
+/// STILL_FRAMES is the number of frames rendered to settle one still capture.
+pub const STILL_FRAMES: i64 = 12
+/// SETTLED_INDEX is the default settled frame extracted from a still capture.
+pub const SETTLED_INDEX: i64 = 8
+/// STILL_DURATION is the shot duration in seconds for a still capture.
+pub const STILL_DURATION: f64 = 0.02
+/// STILL_CODEC is the lossless codec name used for still plates.
+pub const STILL_CODEC: str = "lossless"
+/// MAX_DIMENSION is the largest supported render width or height in pixels.
+pub const MAX_DIMENSION: i64 = 8192
+/// FRAME_TIME_TOLERANCE is the maximum difference in seconds for aligned frame timestamps.
+pub const FRAME_TIME_TOLERANCE: f64 = 1e-6
+
+/// OUTPUT_NAMES lists the five artifact filenames produced by one still capture.
+pub const OUTPUT_NAMES: [str; 5] = [
+    "plate.png", "hero_alpha.png", "hero_rgba.png", "hero_isolated.png", "depth.exr",
+]
+
+/// AssetsError reports why an asset, screenshot, preload or ReShade helper refused an input.
+@derive(Eq)
+pub struct AssetsError {
+    /// message explains the failure for the user.
+    pub message: str,
+}
+
+/// asset_err constructs an AssetsError from message.
+priv fn asset_err(message: str) -> AssetsError { AssetsError { message: message.clone() } }
+
+/// StillProjectOptics records which optical settings still_project carries forward from the base shot.
+@derive(Copy, Eq)
+pub struct StillProjectOptics {
+    /// preserve_post_fx keeps base shot post_fx settings during still extraction.
+    pub preserve_post_fx: bool = true,
+    /// preserve_optical_dof keeps base shot optical_dof settings during still extraction.
+    pub preserve_optical_dof: bool = true,
+}
+
+/// default_still_project_optics returns the default optical preservation flags for still captures.
+pub fn default_still_project_optics() -> StillProjectOptics { StillProjectOptics {} }
+
+/// StillPlan holds the resolved output directory and artifact paths for one screenshot run.
+@derive(Eq)
+pub struct StillPlan {
+    /// folder is the target still output folder.
+    pub folder: str,
+    /// outputs holds the five full artifact paths in OUTPUT_NAMES order.
+    pub outputs: Vec<str>,
+}
+
+/// default_still_path builds a sanitized still capture directory path from shot_name and stamp.
+pub fn default_still_path(shot_name: str, directory: str, stamp: str) -> str {
+    let safe = sanitize_stem(shot_name)
+    let dir = trim_slashes(directory)
+    if dir.is_empty() { return "${safe}_still_$stamp" }
+    "$dir/${safe}_still_$stamp"
+}
+
+/// build_still_output_paths returns the five output artifact paths inside folder.
+pub fn build_still_output_paths(folder: str) -> StillPlan {
+    let base = trim_slashes(folder)
+    let outputs: Vec<str> = [if base.is_empty() { name.clone() } else { "$base/$name" } for name in OUTPUT_NAMES]
+    StillPlan { folder: base, outputs }
+}
+
+/// apply_render_size rewrites width, height and window flags in a launch option string.
+pub fn apply_render_size(launch_options: str, size: Option<(i64, i64)>) -> str fails { AssetsError } {
+    // Strip existing dimension flags (and window flags when setting a new size).
+    let tokens = split_tokens(launch_options)
+    let kept: Vec<str> = []
+    let i: u64 = 0
+    while i < tokens.len() {
+        let flag = std.text.lower(tokens[i])
+        if flag == "-w" || flag == "-width" || flag == "-h" || flag == "-height" {
+            i += 2
+            continue
+        }
+        if size.is_some() && (flag == "-fullscreen" || flag == "-windowed" || flag == "-window" || flag == "-sw" || flag == "-noborder") {
+            i += 1
+            continue
+        }
+        kept.push(tokens[i].clone())
+        i += 1
+    }
+
+    // Validate and append requested windowed resolution flags.
+    if size is .Some((width, height)) {
+        if width < 320 || width > MAX_DIMENSION || height < 200 || height > MAX_DIMENSION {
+            fail asset_err("Choose a render size up to $MAX_DIMENSION x $MAX_DIMENSION.")
+        }
+        kept.push("-windowed")
+        kept.push("-noborder")
+        kept.push("-w")
+        kept.push("$width")
+        kept.push("-h")
+        kept.push("$height")
+    }
+    std.text.join(kept, " ")
+}
+
+/// render_size_label extracts the WxH label from launch options, or "Default" when unset.
+pub fn render_size_label(launch_options: str) -> str {
+    // Read width and height pairs from launch options.
+    let tokens = split_tokens(launch_options)
+    let width = ""
+    let height = ""
+    let i: u64 = 0
+    while i + 1 < tokens.len() {
+        let flag = std.text.lower(tokens[i])
+        if flag == "-w" || flag == "-width" { width = tokens[i + 1].clone(); i += 2; continue }
+        if flag == "-h" || flag == "-height" { height = tokens[i + 1].clone(); i += 2; continue }
+        i += 1
+    }
+    if width.is_empty() || height.is_empty() { return "Default" }
+    "${width}x$height"
+}
+
+/// settled_frame_aligned reports whether player and color frame timestamps agree within tolerance.
+pub fn settled_frame_aligned(player_time: Option<f64>, color_time: Option<f64>) -> bool {
+    let .Some(pt) = player_time else { return false }
+    let .Some(ct) = color_time else { return false }
+    pt.is_finite() && ct.is_finite() && (pt - ct).abs() <= FRAME_TIME_TOLERANCE
+}
+
+/// sanitize_stem keeps ASCII alphanumerics, underscore and hyphen, defaulting to "Untitled".
+priv fn sanitize_stem(raw: str) -> str {
+    let out: str = ""
+    for b in std.bytes.of_str(std.text.trim(raw)) {
+        let is_ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        out.push(if is_ok { std.text.from_utf8_lossy([b]) } else { "_" })
+    }
+    while out.contains("__") { out = out.replace("__", "_") }
+    if out.is_empty() { "Untitled" } else { out }
+}
+
+/// trim_slashes trims trailing forward and backslashes from a path.
+priv fn trim_slashes(path: str) -> str {
+    let trimmed = std.text.trim(path)
+    while trimmed.ends_with("/") || trimmed.ends_with("\\") { trimmed = trimmed[..trimmed.len() - 1].clone() }
+    trimmed
+}
+
+/// split_tokens splits launch options on spaces and tabs while stripping surrounding quotes.
+priv fn split_tokens(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < text.len() {
+        while i < text.len() && (text.byte(i) == ' ' || text.byte(i) == '\t') { i += 1 }
+        if i >= text.len() { break }
+        let start = i
+        while i < text.len() && text.byte(i) != ' ' && text.byte(i) != '\t' { i += 1 }
+        out.push(text[start..i].clone())
+    }
+    out
+}

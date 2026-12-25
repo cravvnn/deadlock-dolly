@@ -1,0 +1,134 @@
+namespace dolly_bridge
+
+/// LiftPhase is how far Dolly is with turning a part of the replay into a shot on a stage.
+@derive(Copy, Eq)
+pub enum LiftPhase {
+    /// Idle means that nothing happens.
+    Idle,
+    /// Sampling means that Dolly reads the replay.
+    Sampling,
+    /// Ready means that a shot waits to be opened.
+    Ready,
+    /// Opening means that the game loads the stage.
+    Opening,
+    /// Failed means that the last step did not succeed.
+    Failed,
+}
+
+/// LiftHeroes says which heroes come along.
+@derive(Copy, Eq)
+pub enum LiftHeroes {
+    /// NearCamera takes the ones that the camera shows.
+    NearCamera,
+    /// Selected takes one hero.
+    Selected,
+    /// All takes every hero.
+    All,
+}
+
+/// LIFT_HEROES lists the choices, at the number that the game sends for them.
+priv const LIFT_HEROES: [LiftHeroes; 3] = [.NearCamera, .Selected, .All]
+
+/// ReplayLift says what to take from the replay.
+@derive(Copy, Eq)
+pub struct ReplayLift {
+    /// heroes says which heroes come along.
+    pub heroes: LiftHeroes,
+    /// start is the first tick, or nothing to let the host choose.
+    pub start: Option<i64>,
+    /// end is the last tick, or nothing to let the host choose.
+    pub end: Option<i64>,
+    /// handle identifies the selected hero, or is zero.
+    pub handle: u32,
+    /// uses_path is true to take the keys of the shot, and false to record the live camera.
+    pub uses_path: bool,
+    /// has_objects is true to take the other objects of the map too.
+    pub has_objects: bool,
+}
+
+/// LiftedShot is what the host has made of the replay.
+@derive(Eq)
+pub struct LiftedShot {
+    /// heroes is the number of heroes.
+    pub heroes: u64,
+    /// objects is the number of other objects.
+    pub objects: u64,
+    /// file is the name of the file with the shot, or empty when it is not saved.
+    pub file: str = "",
+}
+
+/// lift_replay handles the action that turns a part of the replay into a shot on a stage.
+/// The value 10 opens the shot, 11 takes it back, and smaller ones start with the heroes in `LIFT_HEROES`.
+priv fn lift_replay<H: EditorHost>(mut host: H, mut state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // The panel can close at any time.
+    let choice = need_choice(event.value, 11, "replay lift op")?
+    if choice == 11 {
+        state.lift = .Idle
+        host.drop_lifted_shot()
+        return host.publish_editor()
+    }
+    if choice == 10 { return open_lifted_shot(mut host, mut state) }
+    if host.editor_activity().is_on_stage { return EditorHost.show_message(mut host, "Lift to Stage is available only in Replay sessions.") }
+
+    // Zero means that the game leaves the choice to Dolly.
+    let heroes = LIFT_HEROES[need_choice(choice.to_f64(), 2, "hero filter")?.to_u64()]
+    let handle = if pose_at(event, 2) > 0.0 { cut_whole(event.pose[2].min(4294967295.0)).to_u32() } else { 0 }
+    let lift = ReplayLift {
+        heroes, start: lift_tick(event, 0), end: lift_tick(event, 1), handle: if heroes == .Selected && handle == 0 { host.attached_player() } else { handle },
+        uses_path: pose_at(event, 3) >= 1.0 && pose_at(event, 3) < 2.0, has_objects: !(pose_at(event, 4) >= 1.0 && pose_at(event, 4) < 2.0),
+    }
+    let before = state.lift
+    state.lift = .Sampling
+    tell(mut host, "Sampling replay span & camera motion...")
+    start_lift_step(mut host, mut state, .LiftReplay { lift }, before)
+}
+
+/// lift_tick returns a tick from the pose, or nothing when the host must choose.
+priv fn lift_tick(event: EditorEvent, at: u64) -> Option<i64> { if pose_at(event, at) > 0.0 { .Some(cut_whole(event.pose[at])) } else { .None } }
+
+/// start_lift_step starts a task. If Dolly is busy, the panel goes back to where it was.
+priv fn start_lift_step<H: EditorHost>(mut host: H, mut state: DispatchState, task: EditorTask, before: LiftPhase) {
+    if host.start_task(task) { return }
+    state.lift = before
+    host.publish_editor()
+}
+
+/// open_lifted_shot loads the stage for the shot that waits.
+priv fn open_lifted_shot<H: EditorHost>(mut host: H, mut state: DispatchState) {
+    // A shot can have been opened already.
+    if !host.has_lifted_shot() {
+        state.lift = .Idle
+        return tell(mut host, "No lifted Stage shot is waiting to open.")
+    }
+    let before = state.lift
+    state.lift = .Opening
+    tell(mut host, "Loading Midtown & spawning lifted heroes...")
+    start_lift_step(mut host, mut state, .OpenLiftedShot, before)
+}
+
+/// finish_lift shows what Dolly has taken from the replay.
+pub fn finish_lift<H: EditorHost>(mut host: H, mut state: DispatchState, lift: ReplayLift, shot: LiftedShot) {
+    // The name of the file tells the person where the shot is.
+    state.lift = .Ready
+    let objects = if shot.objects > 0 { " + ${shot.objects} map object(s)" } else { "" }
+    let camera = if lift.uses_path { "camera path" } else { "live F9 camera" }
+    let place = if shot.file.is_empty() { " to Stage." } else { ": ${shot.file}" }
+    tell(mut host, "Lifted ${shot.heroes} hero(es)$objects + $camera$place")
+}
+
+/// fail_lift shows why Dolly could not read the replay.
+pub fn fail_lift<H: EditorHost>(mut host: H, mut state: DispatchState, reason: str) {
+    state.lift = .Failed
+    tell(mut host, "Lift to Stage failed: $reason")
+}
+
+/// finish_opening_lift opens the shot when the game has loaded the stage. `refusal` says why it could not, or is nothing.
+pub fn finish_opening_lift<H: EditorHost>(mut host: H, mut state: DispatchState, refusal: Option<str>) {
+    if refusal is .Some(reason) {
+        state.lift = .Failed
+        return tell(mut host, "Open in Stage failed: $reason")
+    }
+    host.open_lifted_shot()
+    state.lift = .Idle
+    tell(mut host, "Stage ready with lifted replay shot.")
+}

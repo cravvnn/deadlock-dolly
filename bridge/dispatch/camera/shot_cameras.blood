@@ -1,0 +1,166 @@
+namespace dolly_bridge
+
+/// BLEND_EASES lists how one camera can blend into the next, at the number that the game sends for it.
+pub const BLEND_EASES: [str; 4] = ["linear", "smooth", "ease_in", "ease_out"]
+/// CAMERA_LIMIT is the greatest number of cameras in a shot.
+priv const CAMERA_LIMIT: u64 = 8
+/// CUT_LIMIT is the greatest number of cut strips in a shot.
+priv const CUT_LIMIT: u64 = 32
+/// LONGEST_SHOT is the greatest time in a shot in seconds.
+priv const LONGEST_SHOT: f64 = 86400.0
+
+/// StageCamera is a camera of the shot.
+@derive(Eq)
+pub struct StageCamera {
+    /// id is its number, from 0 to 7.
+    pub id: u32,
+    /// name is what people call it.
+    pub name: str,
+}
+
+/// CutStrip is a part of the shot that one camera shows.
+@derive(Copy, Eq)
+pub struct CutStrip {
+    /// camera is the number of the camera.
+    pub camera: u32,
+    /// start is where the strip begins in seconds.
+    pub start: f64,
+    /// length is how long it is in seconds.
+    pub length: f64,
+    /// blend is how long the camera before it fades into it in seconds, or zero for a hard cut.
+    pub blend: f64 = 0.0,
+}
+
+/// StageCameras is what the routes need to know about the cameras of the shot.
+@derive(Eq)
+pub struct StageCameras {
+    /// active is the number of the camera that the person edits.
+    pub active: u32 = 0,
+    /// cameras lists the cameras. There is always at least one.
+    pub cameras: Vec<StageCamera> = [],
+    /// cuts lists the cut strips in the order of their times.
+    pub cuts: Vec<CutStrip> = [],
+}
+
+/// name_of returns the name of a camera. A camera that is not in the shot has its usual name.
+pub fn StageCameras.name_of(cameras: StageCameras, id: u32) -> str {
+    for camera in cameras.cameras { if camera.id == id { return camera.name.clone() } }
+    let at = id.to_u64() % CAMERA_LIMIT
+    "Cam ${"ABCDEFGH"[at..at + 1]}"
+}
+
+/// has_camera reports whether a camera is in the shot.
+pub fn StageCameras.has_camera(cameras: StageCameras, id: u32) -> bool { cameras.cameras.any({ camera => camera.id == id }) }
+
+/// KeyAim is where a camera key looks and how much it shows.
+@derive(Copy, Eq)
+pub struct KeyAim {
+    /// pitch is the angle up or down in degrees. If the key has another angle for its curve, it is that one.
+    pub pitch: f64,
+    /// yaw is the angle to the side in degrees. If the key has another angle for its curve, it is that one.
+    pub yaw: f64,
+    /// aspect is the framing. A greater number shows more.
+    pub aspect: f64,
+}
+
+/// CameraKey is what the routes need to know about a key on the path of a camera.
+@derive(Copy, Eq)
+pub struct CameraKey {
+    /// time is the moment in seconds.
+    pub time: f64,
+    /// is_free is false when the camera rides on a player at this key.
+    pub is_free: bool = true,
+    /// aim is where the camera looks.
+    pub aim: KeyAim,
+}
+
+/// CameraEdit is a change to the cameras of the shot.
+/// If another camera becomes the one that the person edits, the host shows the keys of that camera from the start with none selected.
+@derive(Eq)
+pub enum CameraEdit {
+    /// Select edits another camera.
+    Select {
+        /// camera is its number.
+        camera: u32,
+    },
+    /// Add adds a camera and edits it.
+    Add,
+    /// Remove removes a camera and its cut strips.
+    Remove {
+        /// camera is its number.
+        camera: u32,
+    },
+    /// Rename gives a camera a name.
+    Rename {
+        /// camera is its number.
+        camera: u32,
+        /// name is the new name.
+        name: str,
+    },
+    /// AddCut adds a cut strip. The host shortens it to the free place.
+    AddCut {
+        /// camera is the number of the camera.
+        camera: u32,
+        /// start is where the strip begins in seconds.
+        start: f64,
+        /// length is how long it is in seconds.
+        length: f64,
+    },
+    /// MoveCut sets where a cut strip is. The host keeps it between its neighbors.
+    MoveCut {
+        /// at is the strip.
+        at: u64,
+        /// start is where the strip begins in seconds.
+        start: f64,
+        /// length is how long it is in seconds.
+        length: f64,
+    },
+    /// SwitchCut makes a cut strip show another camera.
+    SwitchCut {
+        /// at is the strip.
+        at: u64,
+        /// camera is the number of the camera.
+        camera: u32,
+    },
+    /// SplitCut cuts a strip in two.
+    SplitCut {
+        /// at is the strip.
+        at: u64,
+        /// time is where the second part begins in seconds.
+        time: f64,
+        /// camera is the camera of the second part, or nothing for the same one.
+        camera: Option<u32>,
+    },
+    /// BlendCut changes how the camera before a strip fades into it.
+    BlendCut {
+        /// at is the strip.
+        at: u64,
+        /// seconds is how long that takes.
+        seconds: f64,
+        /// ease is a name from `BLEND_EASES`.
+        ease: str,
+    },
+    /// RemoveCut removes a cut strip.
+    RemoveCut {
+        /// at is the strip.
+        at: u64,
+    },
+    /// AimKey turns a key. The angles go where the key keeps the angles for its curve.
+    AimKey {
+        /// camera is the number of the camera.
+        camera: u32,
+        /// at is the key.
+        at: u64,
+        /// aim is where the key looks after that.
+        aim: KeyAim,
+    },
+    /// InsertKey adds a key on the path of a camera.
+    InsertKey {
+        /// camera is the number of the camera.
+        camera: u32,
+        /// time is the moment in seconds. No other key is there.
+        time: f64,
+        /// aim is where the key looks. Everything else is as the path has it at that moment.
+        aim: KeyAim,
+    },
+}

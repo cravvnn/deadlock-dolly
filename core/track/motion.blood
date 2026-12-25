@@ -1,0 +1,57 @@
+namespace dolly_core
+
+/// Motion pairs the rail with the push, which maps shot time to distance along the rail.
+priv struct Motion {
+    /// times holds the key times in seconds.
+    times: Vec<f64>,
+    /// distances holds each key's distance along the rail.
+    distances: Vec<f64>,
+    /// push holds each key's speed along the rail.
+    push: Vec<f64>,
+    /// rail is the path through the distinct key positions.
+    rail: Rail,
+}
+
+/// time_rail pushes the camera along the rail so it reaches `distances` at `times` and never moves backwards.
+priv fn time_rail(move times: Vec<f64>, move distances: Vec<f64>, move rail: Rail) -> Motion fails { std.DivByZero } {
+    let push = push_tangents(times, distances)?
+    Motion { times: move times, distances: move distances, push: move push, rail: move rail }
+}
+
+/// sample_motion returns the position and velocity at time `t` within one key interval.
+priv fn sample_motion(m: Motion, t: f64, interval: u64) -> TrackKnot fails { std.DivByZero } {
+    // Read the distance and speed from the push.
+    let t0 = m.times[interval]
+    let span = m.times[interval + 1] - t0
+    let u = divide(t - t0, span)?
+    let near = m.distances[interval]
+    let far = m.distances[interval + 1]
+    let distance = bound(blend(value_weights(u), near, far, m.push[interval], m.push[interval + 1], span), near, far)
+    let speed = blend(slope_weights(u), near, far, m.push[interval], m.push[interval + 1], span) / span
+
+    // Find that distance on the rail and point the speed along it.
+    let place = locate_on_rail(m.rail, distance)
+    let point = segment_point(m.rail.segments[place.0], place.1)
+    let direction = segment_velocity(m.rail.segments[place.0], place.1)
+    let length = direction.norm()
+    let still = length <= 1e-12 || speed <= 0.0
+    let velocity = if still { Vec3.zero() } else { Vec3 { x: direction.x / length * speed, y: direction.y / length * speed, z: direction.z / length * speed } }
+    TrackKnot { time: t, point, velocity }
+}
+
+/// push_tangents returns the key speeds of a distance curve that stays monotone.
+priv fn push_tangents(times: [f64], distances: [f64]) -> Vec<f64> fails { std.DivByZero } {
+    // Measure the average speed of each interval.
+    let last = times.len() - 1
+    let secants: Vec<f64> = []
+    for i in 0..last { secants.push(divide(distances[i + 1] - distances[i], times[i + 1] - times[i])?) }
+
+    // Limit the spline's speeds to three times the slower neighbouring interval.
+    let slopes: Vec<f64> = if last > 1 { spline_tangents(times, distances)? } else { [secants[0], secants[0]] }
+    for i in 0..=last {
+        let slowest = if i == 0 { secants[0] } else if i == last { secants[last - 1] } else { lesser(secants[i - 1], secants[i]) }
+        let limit = 3.0 * slowest
+        slopes[i] = if limit <= 0.0 { 0.0 } else { bound(slopes[i], 0.0, limit) }
+    }
+    slopes
+}

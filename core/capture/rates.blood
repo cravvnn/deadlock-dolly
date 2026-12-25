@@ -1,0 +1,47 @@
+namespace dolly_core.capture
+
+/// TakeKind groups takes that record at about the same rate. EXR depth needs depth, so it is its own kind.
+@derive(Copy, Eq)
+pub enum TakeKind {
+    /// Color records the picture only.
+    Color,
+    /// Depth also records depth video.
+    Depth,
+    /// DepthExr also records depth as EXR files.
+    DepthExr,
+}
+
+/// RateMemory remembers how many engine frames per second this PC captured for each kind of take.
+@derive(Copy, Eq)
+pub struct RateMemory {
+    /// color is the rate of color takes.
+    priv color: Option<f64> = .None,
+    /// depth is the rate of depth takes.
+    priv depth: Option<f64> = .None,
+    /// depth_exr is the rate of depth EXR takes.
+    priv depth_exr: Option<f64> = .None,
+}
+
+/// new returns a memory without rates.
+pub fn RateMemory.new() -> RateMemory { RateMemory {} }
+
+/// remember stores a finished take's output rate and ignores one that is not a positive number.
+pub fn RateMemory.remember(mut m: RateMemory, kind: TakeKind, rate: f64, sub_steps: u64 = 1) {
+    if !is_positive(rate) { return }
+    let engine: Option<f64> = .Some(rate * std.num.max(1u64, sub_steps).to_f64())
+    match kind {
+        .Color => { m.color = engine },
+        .Depth => { m.depth = engine },
+        .DepthExr => { m.depth_exr = engine },
+    }
+}
+
+/// rate returns the expected output frames per second, or none until a take of that kind has finished.
+pub fn RateMemory.rate(m: RateMemory, kind: TakeKind, sub_steps: u64 = 1) -> Option<f64> {
+    let engine = match kind {
+        .Color => m.color,
+        .Depth => m.depth,
+        .DepthExr => m.depth_exr,
+    }
+    scaled_rate(engine, sub_steps)
+}

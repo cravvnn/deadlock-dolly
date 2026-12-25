@@ -1,0 +1,162 @@
+namespace dolly_core
+
+/// MAX_SHOT_CAMERAS is the most cameras a shot holds.
+pub const MAX_SHOT_CAMERAS: u64 = 8
+/// MAX_PATH_CUTS is the most cuts a shot holds.
+pub const MAX_PATH_CUTS: u64 = 32
+
+/// CameraKeys holds the keys of one camera.
+@derive(Eq)
+pub struct CameraKeys {
+    /// id is the camera's number, from 0 for Cam A.
+    pub id: u64,
+    /// keys holds the camera's keys in time order.
+    pub keys: Vec<CameraKey> = [],
+}
+
+/// ShotPath is the moving part of a shot: its cameras, the cuts between them and the values that change with them.
+@derive(Eq)
+pub struct ShotPath {
+    /// cameras lists the cameras by ascending id, starting with Cam A.
+    pub cameras: Vec<CameraKeys>,
+    /// active is the id of the camera being edited, which plays when there are no cuts.
+    pub active: u64 = 0,
+    /// style holds the settings that all cameras share.
+    pub style: PathStyle = PathStyle {},
+    /// cuts lists the cuts in time order. Time outside them shows Cam A.
+    pub cuts: Vec<PathCut> = [],
+    /// values lists the animated console variables.
+    pub values: Vec<ValueTrack> = [],
+    /// tick_rate is the number of replay ticks in a second.
+    pub tick_rate: f64 = 64.0,
+}
+
+/// validate checks the clock, the cameras, the cuts and the value tracks.
+pub fn ShotPath.validate(shot: ShotPath) fails { PathError } {
+    check_rate(shot.tick_rate)?
+    shot.check_cameras()?
+    shot.check_cuts()?
+    for i in 0..shot.values.len() {
+        shot.values[i].validate()?
+        for other in 0..i {
+            if shot.values[other].name == shot.values[i].name { fail refused("Duplicate cvar track: ${shot.values[i].name}") }
+        }
+    }
+}
+
+/// check_rate fails unless a tick rate is a positive number.
+priv fn check_rate(rate: f64) fails { PathError } {
+    check_number(rate, "Tick rate")?
+    if rate <= 0.0 { fail refused("Tick rate must be positive") }
+}
+
+/// check_cameras checks the order of the cameras and the path of each one.
+priv fn ShotPath.check_cameras(shot: ShotPath) fails { PathError } {
+    // The ids start with Cam A and ascend.
+    if shot.cameras.len() > MAX_SHOT_CAMERAS { fail refused("A shot holds at most $MAX_SHOT_CAMERAS cameras") }
+    for i in 0..shot.cameras.len() {
+        let id = shot.cameras[i].id
+        if id >= MAX_SHOT_CAMERAS { fail refused("Camera $i id must be a camera id from 0 to 7") }
+        let is_ordered = if i == 0 { id == 0 } else { id > shot.cameras[i - 1].id }
+        if !is_ordered { fail refused("Cameras must start with Cam A and have unique, ascending ids") }
+    }
+    if !shot.has_camera(shot.active) { fail refused("The active camera is not in the shot") }
+
+    // Every camera's keys form a valid path.
+    for camera in shot.cameras {
+        try { shot.path_of(camera.id).validate()? } catch {
+            PathError { message, .. } => { fail PathError { message, camera: if camera.id == shot.active { .None } else { .Some(camera.id) } } },
+        }
+    }
+}
+
+/// check_cuts checks that the cuts name cameras of the shot, are in time order and contain their blends.
+priv fn ShotPath.check_cuts(shot: ShotPath) fails { PathError } {
+    if shot.cuts.len() > MAX_PATH_CUTS { fail refused("A shot holds at most $MAX_PATH_CUTS camera cuts") }
+    for i in 0..shot.cuts.len() {
+        // The camera and the times must be valid.
+        let cut = shot.cuts[i]
+        let label = "Camera cut $i"
+        if !shot.has_camera(cut.camera) { fail refused("$label names a camera that is not in the shot") }
+        check_number(cut.start, "$label start")?
+        check_number(cut.length, "$label length")?
+        if cut.start < 0.0 || cut.length < PATH_CUT_MIN - CUT_SLACK || cut.end() > PATH_CUT_LIMIT {
+            fail refused("$label must start at 0 s or later and last at least 0.05 s")
+        }
+
+        // The cut must follow the previous one and contain its blend.
+        if i > 0 && cut.start < shot.cuts[i - 1].end() - CUT_SLACK { fail refused("Camera cuts must be sorted and must not overlap") }
+        check_number(cut.blend, "$label blend")?
+        if cut.blend < 0.0 || cut.blend > lesser(PATH_BLEND_MAX, cut.length) + CUT_SLACK {
+            fail refused("$label blend must be 0 to 5 s and fit inside its strip")
+        }
+    }
+}
+
+/// has_camera says whether the shot holds a camera.
+priv fn ShotPath.has_camera(shot: ShotPath, id: u64) -> bool {
+    for camera in shot.cameras {
+        if camera.id == id { return true }
+    }
+    false
+}
+
+/// path_of returns the path of one camera, which is empty when the shot does not hold it.
+pub fn ShotPath.path_of(shot: ShotPath, id: u64) -> CameraPath {
+    for camera in shot.cameras {
+        if camera.id == id { return CameraPath { keys: camera.keys.clone(), style: shot.style } }
+    }
+    CameraPath { style: shot.style }
+}
+
+/// duration returns the shot time in seconds of the last key or cut.
+pub fn ShotPath.duration(shot: ShotPath) -> f64 {
+    // Start with the cameras.
+    let end = 0.0
+    for camera in shot.cameras {
+        if camera.keys.len() > 0 { end = greater(end, camera.keys[camera.keys.len() - 1].time) }
+    }
+
+    // The value tracks and the cuts may run longer.
+    for track in shot.values {
+        if track.keys.len() > 0 { end = greater(end, track.keys[track.keys.len() - 1].time) }
+    }
+    for cut in shot.cuts { end = greater(end, cut.end()) }
+    end
+}
+
+/// is_playable says whether the shot has a stretch of time to play.
+/// One key is enough when animation lasts until `content_end` seconds, which is 0 without animation.
+pub fn ShotPath.is_playable(shot: ShotPath, content_end: f64) -> bool {
+    let keys = shot.path_of(shot.active).keys.len()
+    if keys > 1 || keys == 1 && content_end > 0.0 { return true }
+    shot.cuts.len() > 0 && shot.duration() > 0.0 && playable_camera(shot, 0).is_some()
+}
+
+/// held returns the shot with a lone key held until the shot or its animation ends, so that it has a stretch to play.
+pub fn ShotPath.held(shot: ShotPath, content_end: f64) -> ShotPath {
+    // Cuts already make a stretch.
+    let next = shot.clone()
+    if shot.cuts.len() > 0 { return next }
+
+    // Repeat the lone key at the end.
+    let end = greater(shot.duration(), content_end)
+    for camera in mut next.cameras {
+        if camera.id == shot.active && camera.keys.len() == 1 && end > camera.keys[0].time {
+            let hold = CameraKey { time: end, ..camera.keys[0].clone() }
+            camera.keys.push(hold)
+        }
+    }
+    next
+}
+
+/// playable_camera returns the camera to show when a cut asks for `id`.
+/// A camera without keys gives way to Cam A, then the active camera, then the first one with keys.
+priv fn playable_camera(shot: ShotPath, id: u64) -> Option<u64> {
+    let wanted: Vec<u64> = [id, 0, shot.active]
+    for camera in shot.cameras { wanted.push(camera.id) }
+    for candidate in wanted {
+        if shot.path_of(candidate).keys.len() > 0 { return .Some(candidate) }
+    }
+    .None
+}

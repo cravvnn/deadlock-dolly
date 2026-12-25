@@ -1,0 +1,55 @@
+namespace dolly_camera
+
+/// MAX_CAMERA_CUTS is the most cut strips a shot may hold.
+pub const MAX_CAMERA_CUTS: u64 = 32
+/// CUT_MIN is the shortest cut strip in seconds.
+pub const CUT_MIN: f64 = 0.05
+/// CUT_TIME_LIMIT is the latest shot time in seconds that a cut strip may reach.
+pub const CUT_TIME_LIMIT: f64 = 86400.0
+/// BLEND_MAX is the longest blend into a cut strip in seconds.
+pub const BLEND_MAX: f64 = 5.0
+/// TIME_SLACK absorbs floating point error when cut times are compared.
+priv const TIME_SLACK: f64 = 1e-9
+
+/// BlendEase shapes the blend into a cut strip.
+/// The variants are in the order of their wire identifiers, 0 to 3.
+@derive(Copy, Eq)
+pub enum BlendEase {
+    /// Linear blends at a constant rate.
+    Linear,
+    /// Smooth starts and ends slowly.
+    Smooth,
+    /// EaseIn starts slowly.
+    EaseIn,
+    /// EaseOut ends slowly.
+    EaseOut,
+}
+
+/// from_wire returns the ease with this wire identifier.
+pub fn BlendEase.from_wire(id: u64) -> Option<BlendEase> {
+    match id {
+        0 => .Some(BlendEase.Linear),
+        1 => .Some(BlendEase.Smooth),
+        2 => .Some(BlendEase.EaseIn),
+        3 => .Some(BlendEase.EaseOut),
+        _ => .None,
+    }
+}
+
+/// CameraCut is a strip of shot time that shows one camera.
+@derive(Copy, Eq)
+pub struct CameraCut {
+    /// cam_id is the camera to show.
+    pub cam_id: u64,
+    /// start_s is the shot time in seconds at which the strip starts.
+    pub start_s: f64,
+    /// duration_s is the length of the strip in seconds.
+    pub duration_s: f64,
+    /// blend_s is the time in seconds to blend in, or zero for an instant cut.
+    pub blend_s: f64 = 0.0,
+    /// blend_ease shapes the blend.
+    pub blend_ease: BlendEase = BlendEase.Smooth,
+}
+
+/// end_s returns the shot time at which the strip ends.
+pub fn CameraCut.end_s(cut: CameraCut) -> f64 { cut.start_s + cut.duration_s }

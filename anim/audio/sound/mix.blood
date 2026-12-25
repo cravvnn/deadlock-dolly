@@ -1,0 +1,109 @@
+namespace dolly_anim.audio
+
+/// SoundFile is a file of a track with its decoded sound.
+pub struct SoundFile {
+    /// path is the file as the track names it.
+    pub path: str,
+    /// sound is what the file holds.
+    pub sound: Sound,
+}
+
+/// Part is a sound of a mix with its place in it.
+priv struct Part {
+    /// source is the clip.
+    source: AudioClip,
+    /// file is the position of its sound in the list of files.
+    file: u64,
+    /// end is the time of the timeline at which it ends, in seconds.
+    end: f64,
+}
+
+/// mixed returns everything that is not muted as one stereo sound from the start of the timeline, for at most ten minutes.
+/// It leaves out files that are not in the list, because they could not be read. The track must be a checked one.
+pub fn AudioTrack.mixed(track: AudioTrack, files: [SoundFile]) -> Sound {
+    // Find what plays, and for how long.
+    let parts: Vec<Part> = []
+    let length: f64 = 0.0
+    for source in track.sources() {
+        if source.is_muted { continue }
+        let .Some(file) = position_of(files, source.path) else { continue }
+        let sound = files[file].sound
+        let end = source.start + sound.seconds()
+        if sound.frames() == 0 || end <= 0.0 || source.start >= LONGEST_RENDER { continue }
+        length = std.num.max(length, std.num.min(end, LONGEST_RENDER))
+        parts.push(Part { source: source.clone(), file, end: std.num.min(end, LONGEST_RENDER) })
+    }
+    if parts.is_empty() { return Sound.silence() }
+    let frames = std.f64.ceil(length * MIX_RATE.to_f64()).to_u64()
+
+    // Lower the music under speech.
+    let spans: Vec<(u64, u64)> = [(frame_at(part.source.start), std.num.min(frames, frame_at(part.end))) for part in parts if part.source.bus == .Voice]
+    let is_ducked = track.ducks_music && !spans.is_empty()
+    let (ducks, steady): (Vec<f32>, Vec<f32>) = (if is_ducked { ducking(frames, spans, loudness(track.duck_db)) } else { Vec.new() }, [])
+
+    // Add everything up.
+    let mix: Vec<f32> = Vec.filled(frames * 2, 0.0)
+    for part in parts { add_part(mut mix, files[part.file].sound, part.source, if part.source.bus == .Music { ducks } else { steady }) }
+    Sound { samples: [cut(value) for value in mix], rate: MIX_RATE, is_stereo: true }
+}
+
+/// position_of returns the position of a file in a list.
+priv fn position_of(files: [SoundFile], path: str) -> Option<u64> {
+    for at in 0..files.len() {
+        if files[at].path == path { return .Some(at) }
+    }
+    .None
+}
+
+/// frame_at returns the frame of the mix nearest to a time, or the first one for a time before it.
+priv fn frame_at(time: f64) -> u64 { std.f64.round_ties_even(std.num.max(0.0f64, time) * MIX_RATE.to_f64()).to_u64() }
+
+/// add_part adds a sound to a mix. It moves on evenly between its frames to reach the rate of the mix.
+priv fn add_part(mut mix: Vec<f32>, sound: Sound, source: AudioClip, ducks: [f32]) {
+    // Measure the sound in frames of the mix.
+    let frames = sound.frames()
+    if frames == 0 { return }
+    let count = if sound.rate == MIX_RATE { frames } else {
+        std.num.max(1.0f64, std.f64.round_ties_even(frames.to_f64() * MIX_RATE.to_f64() / sound.rate.to_f64())).to_u64()
+    }
+    let step = if count > 1 { (frames - 1).to_f64() / (count - 1).to_f64() } else { 0.0 }
+
+    // Leave out what lies before the start of the timeline.
+    let first = std.f64.round_ties_even(source.start * MIX_RATE.to_f64()).to_i64()
+    let (skipped, start) = (std.num.max(0i64, -first).to_u64(), std.num.max(0i64, first).to_u64())
+    let (factor, total) = (loudness(source.gain_db).to_f32(), mix.len() / 2)
+    for at in skipped..count {
+        // Stop at the end of the mix.
+        let frame = start + at - skipped
+        if frame >= total { break }
+        let duck: f32 = if ducks.is_empty() { 1.0 } else { ducks[frame] }
+        let place = if count == frames { at.to_f64() } else if at == count - 1 { (frames - 1).to_f64() } else { at.to_f64() * step }
+        mix[frame * 2] += value_at(sound, place, 0) * factor * duck
+        mix[frame * 2 + 1] += value_at(sound, place, sound.channels() - 1) * factor * duck
+    }
+}
+
+/// value_at returns a channel at a place between two frames.
+priv fn value_at(sound: Sound, place: f64, channel: u64) -> f32 {
+    // The last frame has no next one to move to.
+    let (frame, width) = (place.to_u64(), sound.channels())
+    let value = sound.samples[frame * width + channel].to_f64()
+    if frame + 1 >= sound.frames() { return value.to_f32() }
+    let next = sound.samples[(frame + 1) * width + channel].to_f64()
+    ((next - value) * (place - frame.to_f64()) + value).to_f32()
+}
+
+/// mix_key returns a text that changes when an edit changes the mix. The caller keeps the last mix until then. An empty track has an empty key.
+pub fn AudioTrack.mix_key(track: AudioTrack) -> str {
+    // Write how the music is lowered.
+    if track.is_empty() { return "" }
+    let out = "multibus::duck=${if track.ducks_music { "1" } else { "0" }}:${std.text.fmt_f64_fixed_ties_even(track.duck_db, 1)}"
+
+    // Write what plays. The name and the length of a file do not matter.
+    for source in track.sources() {
+        out.push(if source.id == 0 { ";main=" } else { ";clip=${source.id}|" })
+        out.push("${source.path}|${source.bus.name()}|${std.text.fmt_f64_fixed_ties_even(source.start, 4)}|")
+        out.push("${std.text.fmt_f64_fixed_ties_even(source.gain_db, 2)}|${if source.is_muted { "1" } else { "0" }}")
+    }
+    out
+}

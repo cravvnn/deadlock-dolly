@@ -1,0 +1,97 @@
+namespace dolly_core.controller
+
+/// attached_rig returns a stream that the game plays, with an empty log.
+priv fn attached_rig(setup: StreamSetup) -> StreamRig {
+    // Let the game take the stream.
+    let rig = stream_rig(setup)
+    assert (try rig.fast.start(mut rig.sim)) == .Ok("/c/dolly_stream_1_2.dem")
+    assert (try rig.fast.attach(mut rig.sim, 20.0)) is .Ok(_)
+    rig.sim.log = []
+    rig
+}
+
+test "a stream starts only once" {
+    // The first server goes on.
+    let rig = stream_rig(StreamSetup {})
+    assert (try rig.fast.start(mut rig.sim)) == .Ok("/c/dolly_stream_1_2.dem")
+    rig.sim.log = []
+    assert (try rig.fast.start(mut rig.sim)) == .Err(stream_error("This replay stream has already started."))
+    assert rig.sim.log.is_empty()
+    assert rig.fast.is_running(mut rig.sim)
+}
+
+test "a settled drag has jumped to its last tick" {
+    // The jump is enough at first. The player still runs.
+    let rig = attached_rig(StreamSetup { lag: 2 })
+    assert (try rig.fast.pause(mut rig.sim)) is .Ok(_)
+    assert (try rig.fast.scrub(300)) is .Ok(_)
+    assert (try rig.fast.scrub(700)) is .Ok(_)
+    rig.fast.settle_scrub(mut rig.sim)
+    assert rig.fast.drag.target.is_none()
+    assert rig.fast.is_drag_running()
+
+    // Later the player stands still on that tick.
+    let began = rig.sim.time
+    rig.fast.settle_scrub(mut rig.sim, true)
+    assert rig.sim.time - began < 0.6
+    assert !rig.fast.is_drag_running()
+
+    // It has not run further.
+    assert rig.sim.tick == .Some(700)
+    assert !rig.sim.is_player_running
+}
+
+test "a drag that does not settle ends with the time" {
+    // The game reads nothing more.
+    let rig = attached_rig(StreamSetup {})
+    assert (try rig.fast.pause(mut rig.sim)) is .Ok(_)
+    rig.sim.setup.is_stuck = true
+    assert (try rig.fast.scrub(300)) is .Ok(_)
+    let began = rig.sim.time
+    rig.fast.settle_scrub(mut rig.sim, true, 0.05)
+
+    // It has not waited longer than it may.
+    let took = rig.sim.time - began
+    assert took >= 0.05 && took < 0.1
+    assert rig.fast.is_drag_running()
+}
+
+test "a step without a number moves by one tick" {
+    let rig = attached_rig(StreamSetup {})
+    assert (try rig.fast.pause(mut rig.sim)) is .Ok(_)
+    let place = rig.sim.tick ?? 0
+    assert (try rig.fast.step(mut rig.sim)) == .Ok(place + 1)
+}
+
+test "a server that says nothing leaves nothing known" {
+    // Unknown lengths and marks are not numbers that somebody could use.
+    assert StreamStart { stub: "s" } == StreamStart { stub: "s", total_ticks: .None, start_tick: 0, tick_interval: 0.0 }
+    assert StreamFill {} == StreamFill { unread_records: 0, is_at_end: false }
+    assert ParticleFilter {} == ParticleFilter { hides_all: false, hidden: [], solo: 0 }
+    let header = StreamHeader {}
+    assert !header.is_attached && !header.is_paused && !header.is_at_end && header.replay_tick.is_none()
+    assert (header.total_ticks, header.tick_interval) == (0, 0.0)
+}
+
+test "a game that never takes the stream gets twenty seconds" {
+    let rig = stream_rig(StreamSetup { attach_after: -1, cost: 0.0 })
+    assert (try rig.fast.start(mut rig.sim)) is .Ok(_)
+    assert (try rig.fast.attach(mut rig.sim)) is .Err(_)
+    assert rig.sim.time >= 20.0 && rig.sim.time < 20.1
+}
+
+test "a step of a running replay waits for its tick" {
+    let rig = attached_rig(StreamSetup {})
+    let place = rig.sim.tick ?? 0
+    assert (try rig.fast.step(mut rig.sim)) == .Ok(place + 1)
+    assert rig.sim.tick == .Some(place + 1)
+}
+
+test "an export is known until its end" {
+    let rig = attached_rig(StreamSetup {})
+    assert !rig.fast.is_exporting()
+    assert (try rig.fast.begin_export(mut rig.sim, 5)) is .Ok(_)
+    assert rig.fast.is_exporting()
+    assert (try rig.fast.end_export(mut rig.sim)) is .Ok(_)
+    assert !rig.fast.is_exporting()
+}

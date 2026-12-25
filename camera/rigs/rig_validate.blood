@@ -1,0 +1,113 @@
+namespace dolly_camera
+
+/// validate fails when the rig cannot be stored or compiled.
+pub fn CameraRig.validate(rig: CameraRig) fails { CameraError } {
+    // The rig must be named and fit the shot's time.
+    if is_blank(rig.rig_id) { fail invalid("Rig id must be nonempty text") }
+    check_rig_text(rig.rig_id, "Rig id")?
+    check_rig_text(rig.name, "Rig name")?
+    check_between(rig.start_time, "Rig start time", 0.0, MAX_TIME)?
+    check_between(rig.duration, "Rig duration", MIN_DURATION, MAX_DURATION)?
+    if rig.start_time + rig.duration > MAX_TIME { fail invalid("Rig end time exceeds the supported shot duration") }
+    check_samples(rig.samples, "Rig sample count")?
+
+    // The lens must be one the game can show.
+    check_between(rig.fov, "Rig FOV", 1.0, 179.0)?
+    check_between(rig.aspect_ratio, "Rig aspect ratio", ASPECT_MIN, ASPECT_MAX)?
+    if rig.lens_scale is .Some(scale) { check_between(scale, "Rig lens scale", 0.001, 100.0)? }
+
+    // The targets must exist and lie in the world.
+    if rig.look_at_pos is .Some(point) { check_point(point, "Rig look_at_pos", COORD_LIMIT)? }
+    check_target(rig.look_at, "Rig look_at_uid")?
+    check_point(rig.look_at_offset, "Rig look_at_offset", LOOK_OFFSET_LIMIT)?
+    check_target(rig.focus, "Rig focus_uid")?
+
+    // Each mechanism has its own limits.
+    match rig.shape {
+        .Rail(rail) => check_rail(rail)?,
+        .Crane(crane) => check_crane(crane)?,
+        .Orbit(orbit) => check_orbit(orbit)?,
+        .Tripod(tripod) => check_tripod(tripod)?,
+    }
+}
+
+/// check_rig_text fails when text is too long or holds control characters.
+priv fn check_rig_text(text: str, label: str) fails { CameraError } {
+    let length: u64 = 0
+    let readable = true
+    for c in text.chars() {
+        length += 1
+        if c < 32 || c == 127 { readable = false }
+    }
+    if !readable || length > RIG_TEXT_LIMIT { fail invalid("${label} must be readable text no longer than ${RIG_TEXT_LIMIT} characters") }
+}
+
+/// check_samples fails unless a rig can compile to this many keys.
+priv fn check_samples(count: u64, label: str) fails { CameraError } {
+    if count < MIN_SAMPLES || count > MAX_SAMPLES { fail invalid("${label} must be a whole number between ${MIN_SAMPLES} and ${MAX_SAMPLES}") }
+}
+
+/// check_target fails when a target names no character.
+priv fn check_target(target: Option<RigTarget>, label: str) fails { CameraError } {
+    let .Some(named) = target else { return }
+    if named.uid == 0 { fail invalid("${label} must name a placed character") }
+}
+
+/// check_rail fails when a track or its bank is out of range.
+priv fn check_rail(rail: Rail) fails { CameraError } {
+    // The track needs a start and an end.
+    check_angles(rail.base_angles, "Rig base_angles")?
+    let count = rail.points.len()
+    if count < 2 || count > MAX_RAIL_POINTS { fail invalid("Rail rig needs between 2 and ${MAX_RAIL_POINTS} track points") }
+    for index in 0..count { check_point(rail.points[index], "Rail point ${index}", COORD_LIMIT)? }
+
+    // Check the arc and the lean.
+    check_between(rail.arc_height, "Rail arc_height", -MAX_RADIUS, MAX_RADIUS)?
+    check_between(rail.bank_limit, "Rail bank_limit", 0.0, MAX_BANK_LIMIT)?
+    check_between(rail.bank_gain, "Rail bank_gain", 0.0, MAX_BANK_GAIN)?
+}
+
+/// check_crane fails when a boom or its swing is out of range.
+priv fn check_crane(crane: Crane) fails { CameraError } {
+    // Check the boom.
+    check_angles(crane.base_angles, "Rig base_angles")?
+    check_point(crane.pivot, "Crane pivot", COORD_LIMIT)?
+    check_between(crane.boom_length, "Crane boom_length", 0.001, MAX_RADIUS)?
+
+    // Check its swing.
+    check_between(crane.start_yaw, "Crane start_yaw", -MAX_SWEEP_DEGREES, MAX_SWEEP_DEGREES)?
+    check_between(crane.end_yaw, "Crane end_yaw", -MAX_SWEEP_DEGREES, MAX_SWEEP_DEGREES)?
+    if (crane.end_yaw - crane.start_yaw).abs() > MAX_SWEEP_DEGREES { fail invalid("Crane yaw sweep cannot exceed 3600 degrees") }
+    check_between(crane.start_pitch, "Crane start_pitch", -89.0, 89.0)?
+    check_between(crane.end_pitch, "Crane end_pitch", -89.0, 89.0)?
+}
+
+/// check_orbit fails when a circle or its sweep is out of range.
+priv fn check_orbit(orbit: Orbit) fails { CameraError } {
+    // Check the circle.
+    check_point(orbit.center, "Orbit center", COORD_LIMIT)?
+    check_between(orbit.radius, "Orbit radius", 0.001, MAX_RADIUS)?
+    check_between(orbit.height_offset, "Orbit height_offset", -MAX_RADIUS, MAX_RADIUS)?
+    check_between(orbit.start_angle, "Orbit start_angle", -MAX_SWEEP_DEGREES, MAX_SWEEP_DEGREES)?
+    check_between(orbit.end_angle, "Orbit end_angle", -MAX_SWEEP_DEGREES, MAX_SWEEP_DEGREES)?
+    if (orbit.end_angle - orbit.start_angle).abs() > MAX_SWEEP_DEGREES { fail invalid("Orbit angle sweep cannot exceed 3600 degrees") }
+    check_between(orbit.helix_lift, "Orbit helix_lift", -MAX_RADIUS, MAX_RADIUS)?
+
+    // Check the camera's own angles.
+    check_between(orbit.pitch_offset, "Orbit pitch_offset", -89.0, 89.0)?
+    check_between(orbit.yaw_offset, "Orbit yaw_offset", -360.0, 360.0)?
+    check_between(orbit.roll, "Orbit roll", -180.0, 180.0)?
+}
+
+/// check_tripod fails when a tripod's place, angles, or damping are out of range.
+priv fn check_tripod(tripod: Tripod) fails { CameraError } {
+    // Check where it stands and looks.
+    check_angles(tripod.base_angles, "Rig base_angles")?
+    check_point(tripod.position, "Tripod position", COORD_LIMIT)?
+    if tripod.end_angles is .Some(angles) { check_angles(angles, "Tripod end_angles")? }
+
+    // Check its lag on each axis.
+    check_between(tripod.pan_damping, "Tripod pan_damping", 0.0, MAX_DAMPING)?
+    check_between(tripod.tilt_damping, "Tripod tilt_damping", 0.0, MAX_DAMPING)?
+    check_between(tripod.roll_damping, "Tripod roll_damping", 0.0, MAX_DAMPING)?
+}

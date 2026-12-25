@@ -1,0 +1,90 @@
+namespace dolly_camera
+
+/// DEFAULT_LENS is the lens scale of a shot whose keys have none. It shows 90 degrees at an aspect ratio of 4:3.
+priv const DEFAULT_LENS: f64 = 0.75
+
+/// SampledPose is the camera of a shot at one shot time, with every effect on the camera applied.
+@derive(Eq)
+pub struct SampledPose {
+    /// position is the camera's place in the world.
+    pub position: Vec3,
+    /// angles is the camera's direction.
+    pub angles: Angles,
+    /// aspect_ratio is the framing width divided by its height.
+    pub aspect_ratio: f64 = STANDARD_ASPECT,
+    /// lens_scale is the lens scale, or nothing when no key of the shot has one.
+    pub lens_scale: Option<f64> = .None,
+}
+
+/// SampleTiming says which moments of a shot become video frames.
+@derive(Copy, Eq)
+pub struct SampleTiming {
+    /// fps is the number of video frames in a second.
+    pub fps: f64,
+    /// out_seconds is the length of the video in seconds.
+    pub out_seconds: f64,
+    /// video_frames is the number of frames in an existing video, which limits the samples.
+    pub video_frames: Option<u64> = .None,
+    /// shutter_offset is how long after a frame's start its motion blur is centered, in seconds of video.
+    pub shutter_offset: f64 = 0.0,
+}
+
+/// at_speed returns the timing of a shot that plays at one speed. The shot time is then the video time multiplied by `speed`.
+pub fn SampleTiming.at_speed(fps: f64, shot_seconds: f64, speed: f64) -> SampleTiming fails { CameraError } {
+    if !speed.is_finite() || speed <= 0.0 { fail invalid("Invalid export speed (${speed})") }
+    SampleTiming { fps, out_seconds: shot_seconds / speed }
+}
+
+/// frame_count returns how many frames to sample.
+priv fn SampleTiming.frame_count(timing: SampleTiming) -> u64 fails { CameraError } {
+    // Refuse what gives no frames.
+    check_fps(timing.fps)?
+    if timing.video_frames == .Some(0) { fail invalid("Invalid frame count (0)") }
+    let last = (timing.out_seconds * timing.fps + 1e-9).floor()
+    if !last.is_finite() || last < 0.0 { fail invalid("Invalid export length (${timing.out_seconds})") }
+
+    // A video that ended early has fewer.
+    let count = last.to_u64().saturating_add(1)
+    std.num.min(count, timing.video_frames ?? count)
+}
+
+/// has_attached_key reports whether any of the keys follows a player.
+priv fn has_attached_key(keys: [Keyframe]) -> bool { keys.any({ key => key.source != CameraSource.Free }) }
+
+/// follows_player reports whether any camera of the shot follows a player, even one that does not play.
+priv fn follows_player(shot: Shot) -> bool { has_attached_key(shot.keyframes) || shot.cameras.any({ camera => has_attached_key(camera.keyframes) }) }
+
+/// has_keys reports whether a camera that can play has a key. Without cuts only the one being edited plays.
+priv fn has_keys(shot: Shot) -> bool { !shot.keyframes.is_empty() || !shot.camera_cuts.is_empty() && shot.cameras.any({ camera => !camera.keyframes.is_empty() }) }
+
+/// sample_camera samples the authored camera of a shot once for each video frame.
+/// `shot_time` returns the shot time that plays at a video time, and `pose_at` the camera at a shot time.
+/// Each is called once per frame, in frame order. `spans` is as in `find_cuts`.
+pub fn sample_camera(
+    shot: Shot, spans: [CameraSpan], timing: SampleTiming, shot_time: (f64) -> f64, pose_at: (f64) -> SampledPose,
+) -> CameraTake fails { CameraError } {
+    // Check the shot.
+    let count = timing.frame_count()?
+    shot.validate()?
+    if !has_keys(shot) { fail invalid("Add a camera keyframe before exporting the camera.") }
+
+    // Sample each frame at the center of its motion blur.
+    let frames: Vec<TakeFrame> = []
+    let has_lens = true
+    for frame in 0..count {
+        let time = frame.to_f64() / timing.fps
+        let phase = shot_time(time + timing.shutter_offset)
+        let pose = pose_at(phase)
+        if pose.lens_scale.is_none() { has_lens = false }
+        let fov = horizontal_fov(pose.lens_scale ?? DEFAULT_LENS, pose.aspect_ratio)?
+        frames.push(TakeFrame { frame, time, position: pose.position, angles: pose.angles, fov, phase })
+    }
+
+    // Say what the samples leave out.
+    let warnings: Vec<str> = []
+    let is_attached = if shot.camera_cuts.is_empty() { has_attached_key(shot.keyframes) } else { follows_player(shot) }
+    if is_attached { warnings.push("Attach keys are currently unsupported; their markers are left out.") }
+    if !has_lens { warnings.push("No captured lens, assuming a standard 90-degree lens.") }
+    let cuts = find_cuts(shot, spans, frames)?
+    CameraTake { frames: move frames, video_frames: timing.video_frames ?? count, warnings: move warnings, cuts: move cuts }
+}

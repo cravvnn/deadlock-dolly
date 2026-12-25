@@ -1,0 +1,287 @@
+namespace dolly_anim.timeline
+
+/// SwayMotion is the made-up root motion that the reference cases use. It depends only on the clip id and the time.
+@derive(Copy)
+priv struct SwayMotion {}
+
+impl RootMotion for SwayMotion {
+    /// moved returns a curve that differs from clip to clip. A strip in place only turns.
+    fn moved(motion: SwayMotion, strip: Strip, clip_time: f64) -> Ground {
+        let (forward, side, turn) = ((strip.clip_id % 7).to_f64() * 20.0, (strip.clip_id % 3).to_f64() * 5.0, (strip.clip_id % 5).to_f64() - 2.0)
+        let yaw = turn * 0.4 * clip_time
+        if strip.in_place { Ground { yaw } } else { Ground { x: forward * clip_time, y: side * clip_time * clip_time, yaw } }
+    }
+}
+
+/// arg returns an argument of a case, or null when it is missing.
+priv fn arg(value: std.json.Value, key: str) -> std.json.Value {
+    let .Some(member) = value.get_view(key) else { return .Null }
+    member.to_owned()
+}
+
+/// num returns a number argument.
+priv fn num(value: std.json.Value, key: str) -> f64 { dolly_anim.loose_number(arg(value, key)) }
+
+/// whole returns a whole number argument.
+priv fn whole(value: std.json.Value, key: str) -> u64 { arg(value, key).as_u64() ?? 0 }
+
+/// flag returns whether an argument is true.
+priv fn flag(value: std.json.Value, key: str) -> bool { arg(value, key) is .Bool { value: true } }
+
+/// elements returns the elements of a list.
+priv fn elements(value: std.json.Value) -> Vec<std.json.Value> {
+    let out: Vec<std.json.Value> = []
+    let .List { items } = value else { return out }
+    for at in 0..value.len() { out.push(items[at].clone()) }
+    out
+}
+
+/// listing returns a JSON list.
+priv fn listing(items: [std.json.Value]) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new()
+    for item in items { out.push(item.clone()) }
+    std.json.Value.List { items: move out }
+}
+
+/// count returns a JSON number.
+priv fn count(number: u64) -> std.json.Value { std.json.Value.from_u64(number) }
+
+/// with_place returns the saved form of a timeline beside a position or count.
+priv fn with_place(result: (Timeline, u64)) -> std.json.Value fails { TimelineError } { listing([result.0.to_json()?, count(result.1)]) }
+
+/// key_ref reads a key named by its list and position.
+priv fn key_ref(value: std.json.Value) -> KeyRef {
+    let parts = elements(value)
+    KeyRef { track: if parts[0].as_str() == .Some("poses") { .Poses } else { .Moves }, at: parts[1].as_u64() ?? 0 }
+}
+
+/// key_refs reads a list of keys.
+priv fn key_refs(value: std.json.Value) -> Vec<KeyRef> { [key_ref(item) for item in elements(value)] }
+
+/// preset reads the name of an easing.
+priv fn preset(value: std.json.Value, key: str) -> Ease {
+    .Preset { easing: dolly_anim.constraints.Easing.from_name(arg(value, key).as_str() ?? "") ?? dolly_anim.constraints.Easing.Linear }
+}
+
+/// stage_object reads a placed object, written as a move key beside whether it is a character.
+priv fn stage_object(value: std.json.Value) -> StageObject fails { TimelineError } {
+    let parts = elements(value)
+    let key = read_move_key(parts[0], "Object")?
+    StageObject { uid: key.uid, is_character: parts[1] is .Bool { value: true }, look: key.look.clone() }
+}
+
+/// stage_objects reads a list of placed objects.
+priv fn stage_objects(value: std.json.Value) -> Vec<StageObject> fails { TimelineError } {
+    let out: Vec<StageObject> = []
+    for item in elements(value) { out.push(stage_object(item)?) }
+    out
+}
+
+/// read_item reads a copied strip or key, written as the name of its list beside it.
+priv fn read_item(value: std.json.Value) -> Item fails { TimelineError } {
+    let parts = elements(value)
+    match parts[0].as_str() ?? "" {
+        "clips" => .Strip { strip: read_strip(parts[1], "Item")? },
+        "poses" => .Pose { key: read_pose_key(parts[1], "Item")? },
+        _ => .Move { key: read_move_key(parts[1], "Item")? },
+    }
+}
+
+/// read_items reads a list of copied strips and keys.
+priv fn read_items(value: std.json.Value) -> Vec<Item> fails { TimelineError } {
+    let out: Vec<Item> = []
+    for item in elements(value) { out.push(read_item(item)?) }
+    out
+}
+
+/// look_value returns a look as the reference returns it, which is a move key without its uid, time and easing.
+priv fn look_value(look: Look) -> std.json.Value {
+    let out = std.json.object()
+    let .Object { keys, values } = move_key_value(MoveKey { uid: 1, time: 0.0, look: look.clone() }) else { return .Null }
+    for at in 3..values.len() { out.push(std.buf.get(keys, at), values[at].clone()) }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// run_case applies the operation of a case and returns the result in the form that the reference writes it.
+priv fn run_case(
+    case: std.json.Value,
+) -> std.json.Value fails { TimelineError, dolly_anim.rig.RigError, dolly_anim.fx.CueError, dolly_anim.constraints.ConstraintError } {
+    // Read what most operations need, and pick the operation.
+    let (a, name) = (arg(case, "a"), arg(case, "op").as_str() ?? "")
+    let timeline = Timeline.from_json(arg(case, "t"))?
+    let first = if arg(a, "key").is_array() { key_ref(arg(a, "key")) } else { KeyRef { track: .Poses, at: whole(a, "at") } }
+    let (uid, at) = (whole(a, "uid").to_u32(), whole(a, "at"))
+    match name {
+        "validate" => timeline.to_json()?,
+        "ends" => dolly_anim.number_list([timeline.content_end(), timeline.playback_end()]),
+        "duration" => timeline.with_duration(num(a, "v"))?.to_json()?,
+        "retime" => timeline.retimed(num(a, "v"))?.to_json()?,
+        "prune" => timeline.pruned(stage_objects(arg(a, "objs"))?)?.to_json()?,
+        "add" => with_place(timeline.add_strip(read_strip(arg(a, "strip"), "Strip")?)?)?,
+        "delstrip" => timeline.delete_strip(at)?.to_json()?,
+        "plan" => plan_value(timeline.plan_chain(uid, num(a, "len"), num(a, "blend"), dolly_anim.number_of(arg(a, "t")))),
+        "chain" => with_place(timeline.chain_strip(chained(arg(a, "strip")), num(a, "blend"), dolly_anim.number_of(arg(a, "t")))?)?,
+        "cappose" => {
+            let cloth = match arg(a, "cloth") {
+                .Bool { value } => if value { ClothCapture.Always } else { ClothCapture.Never },
+                _ => ClothCapture.Follow,
+            }
+            with_place(timeline.capture_pose(uid, num(a, "t"), dolly_anim.rig.Pose.from_json(arg(a, "pose"))?, preset(a, "ease"), cloth)?)?
+        }
+        "capmove" => with_place(timeline.capture_move(uid, num(a, "t"), stage_object(arg(a, "obj"))?.look, preset(a, "ease"))?)?,
+        "movekey" => timeline.move_key_to(first, num(a, "t"))?.to_json()?,
+        "easing" => timeline.with_ease(key_refs(arg(a, "keys")), preset(a, "ease"))?.to_json()?,
+        "bezier" => {
+            let h = [dolly_anim.loose_number(item) for item in elements(arg(a, "h"))]
+            timeline.with_ease([first], .Custom { curve: Bezier.of([h[0], h[1], h[2], h[3]])? })?.to_json()?
+        }
+        "delkey" => timeline.delete_key(first)?.to_json()?,
+        "clearcloth" => timeline.clear_cloth(at)?.to_json()?,
+        "clearmoves" => timeline.clear_moves(uid)?.to_json()?,
+        "reverse" => timeline.reverse_keys(key_refs(arg(a, "keys")))?.to_json()?,
+        "space" => timeline.space_keys(key_refs(arg(a, "keys")))?.to_json()?,
+        "scale" => timeline.scale_keys(key_refs(arg(a, "keys")), num(a, "f"))?.to_json()?,
+        "channel" => timeline.with_channel(at, CHANNELS[whole(a, "c")], num(a, "v"))?.to_json()?,
+        "face" => timeline.with_face(at, dolly_anim.rig.DETAILS[whole(a, "c")].detail, num(a, "v"))?.to_json()?,
+        "paste" => timeline.paste(read_items(arg(a, "items"))?, num(a, "o"), if flag(a, "grow") { .Grows } else { .Fixed })?.to_json()?,
+        "offset" => std.json.Value.from_f64(paste_offset(items_of(timeline, arg(a, "ix")), num(a, "t"), num(a, "d"), if flag(a, "grow") { .Grows } else { .Fixed })),
+        "cues" => timeline.with_cues(dolly_anim.fx.from_json(arg(a, "cues"))?)?.to_json()?,
+        "cons" => timeline.with_constraints(dolly_anim.constraints.from_json(arg(a, "cons"))?)?.to_json()?,
+        _ => run_playback(timeline, name, a)?,
+    }
+}
+
+/// chained reads the strip of a chain case, whose length may be shorter than a strip can be.
+priv fn chained(value: std.json.Value) -> Strip {
+    Strip { uid: whole(value, "uid").to_u32(), clip_id: whole(value, "clip_id").to_u32(), duration: num(value, "duration_s") }
+}
+
+/// plan_value returns the plan as the reference writes it.
+priv fn plan_value(plan: Option<ChainPlan>) -> std.json.Value {
+    // Write a missing strip as null.
+    let .Some(found) = plan else { return .Null }
+    let after = if found.after is .Some(at) { count(at) } else { std.json.Value.Null }
+    let numbers = [std.json.Value.from_f64(value) for value in [found.start, found.duration, found.blend, found.timeline_duration]]
+    numbers.push(after)
+    listing(numbers)
+}
+
+/// items_of returns the strips and keys at some positions.
+priv fn items_of(timeline: Timeline, places: std.json.Value) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for place in elements(places) {
+        let parts = elements(place)
+        let at = parts[1].as_u64() ?? 0
+        out.push(match parts[0].as_str() ?? "" {
+            "clips" => Item.Strip { strip: timeline.strips[at].clone() },
+            "poses" => Item.Pose { key: timeline.poses[at].clone() },
+            _ => Item.Move { key: timeline.moves[at].clone() },
+        })
+    }
+    out
+}
+
+/// run_playback applies an operation that samples, bakes or packs the timeline.
+priv fn run_playback(timeline: Timeline, name: str, a: std.json.Value) -> std.json.Value fails { TimelineError, dolly_anim.rig.RigError } {
+    // Sample it at each time.
+    let uid = whole(a, "uid").to_u32()
+    let out: Vec<std.json.Value> = []
+    for item in elements(arg(a, "ts")) {
+        let t = dolly_anim.loose_number(item)
+        out.push(match name {
+            "look" => if timeline.look_at(uid, t) is .Some(look) { look_value(look) } else { std.json.Value.Null },
+            "cloths" => if timeline.cloth_at(uid, t) is .Some(cloth) { cloth.to_json() } else { std.json.Value.Null },
+            "poseat" => if timeline.pose_at(uid, t)? is .Some(pose) { pose.to_json()? } else { std.json.Value.Null },
+            _ => layers_value(timeline.layers_at(uid, t)),
+        })
+    }
+
+    // Do the others once.
+    match name {
+        "look" | "cloths" | "poseat" | "layers" => listing(out),
+        "offsets" => {
+            for at in 0..timeline.strips.len() {
+                let ground = timeline.chain_offset(at, SwayMotion {})
+                out.push(dolly_anim.number_list([ground.x, ground.y, ground.yaw]))
+            }
+            listing(out)
+        }
+        "bake" => {
+            let b = arg(a, "b")
+            let settings = BakeSettings { rate: num(b, "rate"), distance: num(b, "d"), turn: num(b, "y") }
+            with_place(timeline.bake_motion(whole(a, "at"), stage_object(arg(a, "obj"))?.look, SwayMotion {}, settings)?)?
+        }
+        _ => {
+            let playback = Playback { sequence: whole(a, "seq").to_u32(), playhead: num(a, "ph"), epoch: whole(a, "epoch").to_u32(), keys_edits: flag(a, "auto") }
+            let block = timeline.pack(stage_objects(arg(a, "objs"))?, playback)?
+            if name == "pack" { return dolly_anim.text_value(std.enc.hex_32(std.crypto.sha256(block))) }
+            let .Some(found) = unpack(block)? else { return .Null }
+            listing([count(found.1.sequence.to_u64()), std.json.Value.from_f64(found.1.playhead), found.0.to_json()?])
+        }
+    }
+}
+
+/// layers_value returns layers as the reference writes them.
+priv fn layers_value(layers: [Layer]) -> std.json.Value {
+    let out: Vec<std.json.Value> = []
+    for layer in layers { out.push(listing([count(layer.at), std.json.Value.from_f64(layer.clip_time), std.json.Value.from_f64(layer.weight)])) }
+    listing(out)
+}
+
+/// difference returns where two JSON values differ, or an empty text. Numbers may differ by one part in a billion.
+priv fn difference(got: std.json.Value, want: std.json.Value, path: str) -> str {
+    // Compare numbers and lists.
+    if dolly_anim.number_of(got) is .Some(a) && dolly_anim.number_of(want) is .Some(b) {
+        return if (a - b).abs() <= 1e-9 * std.num.max(1.0f64, b.abs()) { "" } else { "$path: $a is not $b" }
+    }
+    if got is .List { items: a } && want is .List { items: b } && got.len() == want.len() {
+        for at in 0..got.len() {
+            let found = difference(a[at], b[at], "$path[$at]")
+            if !found.is_empty() { return found }
+        }
+        return ""
+    }
+
+    // Compare objects by name, and everything else as text.
+    if got is .Object { keys, values } && want.is_object() && got.len() == want.len() {
+        for at in 0..got.len() {
+            let name: view str = std.buf.get(keys, at)
+            let .Some(other) = want.get_view(name) else { return "$path: unexpected $name" }
+            let found = difference(values[at], other, "$path.$name")
+            if !found.is_empty() { return found }
+        }
+        return ""
+    }
+    if got.encode() == want.encode() { "" } else { "$path: ${got.encode()} is not ${want.encode()}" }
+}
+
+/// verdict runs a case and returns how the result differs from the reference's, or an empty text.
+/// Where the reference refuses, a refusal with any message passes.
+priv fn verdict(text: str) -> str fails { std.json.Bad } {
+    // Run it.
+    let case = std.json.Value.parse(text)?
+    let refusal = ""
+    let got = try { run_case(case)? } catch {
+        TimelineError { message } => {
+            refusal = message.clone()
+            std.json.Value.Null
+        }
+        dolly_anim.rig.RigError { message } => {
+            refusal = message.clone()
+            std.json.Value.Null
+        }
+        dolly_anim.fx.CueError { message } => {
+            refusal = message.clone()
+            std.json.Value.Null
+        }
+        dolly_anim.constraints.ConstraintError { message } => {
+            refusal = message.clone()
+            std.json.Value.Null
+        }
+    }
+
+    // Compare it.
+    let (want, name) = (arg(case, "w"), arg(case, "op").as_str() ?? "")
+    if want.get_view("error") is .Some(expected) { return if refusal.is_empty() { "$name: not refused: ${expected.encode()}" } else { "" } }
+    if refusal.is_empty() { difference(got, want, name) } else { "$name: refused: $refusal" }
+}

@@ -1,0 +1,225 @@
+namespace dolly_anim.weather
+
+/// REQUIRED lists the members that every saved weather object has, in the order they are reported missing.
+priv const REQUIRED: [str; 12] = [
+    "preset", "intensity", "wind_direction", "wind_speed", "gusts", "coating", "height_ceiling", "build_up", "flake_size", "density",
+    "hero_wakes", "include_in_effects",
+]
+/// OPTIONAL lists the members that later versions added.
+priv const OPTIONAL: [str; 21] = [
+    "lens_rain", "hero_tracks", "quality", "lens_amount", "lens_size", "lens_slide", "lens_trails", "lens_refraction", "lens_softness",
+    "lens_motion_reaction", "wet_ground", "fog_color", "fog_alpha", "fog_start", "fog_end", "fog_clear_indoors",
+    "sky", "sky_path", "sky_yaw", "sky_exposure", "sky_tint",
+]
+/// NUMBERS lists the numeric members of the weather and lens rain.
+priv const NUMBERS: [str; 17] = [
+    "intensity", "wind_direction", "wind_speed", "gusts", "coating", "height_ceiling", "build_up", "flake_size", "density",
+    "lens_amount", "lens_size", "lens_slide", "lens_trails", "lens_refraction", "lens_softness", "lens_motion_reaction", "wet_ground",
+]
+/// ATMOSPHERE_NUMBERS lists the numeric members of the fog and sky.
+priv const ATMOSPHERE_NUMBERS: [str; 5] = ["fog_alpha", "fog_start", "fog_end", "sky_yaw", "sky_exposure"]
+
+/// to_json returns the saved form and fails when a setting is out of range.
+/// Surface extras, fog and sky are left out at their defaults, so shots that never use them keep their bytes.
+pub fn WeatherSettings.to_json(settings: WeatherSettings) -> std.json.Value fails { WeatherError } {
+    // Write the weather.
+    settings.validate()?
+    let out = std.json.object()
+    out.push("preset", dolly_anim.text_value(settings.preset.name()))
+    push_number(mut out, "intensity", settings.intensity)
+    push_number(mut out, "wind_direction", settings.wind_direction)
+    push_number(mut out, "wind_speed", settings.wind_speed)
+    push_number(mut out, "gusts", settings.gusts)
+    push_number(mut out, "coating", settings.coating)
+
+    // Write the rest of what the wind carries.
+    push_number(mut out, "height_ceiling", settings.height_ceiling)
+    push_number(mut out, "build_up", settings.build_up)
+    push_number(mut out, "flake_size", settings.flake_size)
+    push_number(mut out, "density", settings.density)
+
+    // Write the switches.
+    push_switch(mut out, "hero_wakes", settings.hero_wakes)
+    push_switch(mut out, "include_in_effects", settings.include_in_effects)
+    push_switch(mut out, "lens_rain", settings.lens_rain)
+    push_switch(mut out, "hero_tracks", settings.hero_tracks)
+    out.push("quality", dolly_anim.text_value(settings.quality.name()))
+
+    // Write the lens rain.
+    push_number(mut out, "lens_amount", settings.lens_amount)
+    push_number(mut out, "lens_size", settings.lens_size)
+    push_number(mut out, "lens_slide", settings.lens_slide)
+    push_number(mut out, "lens_trails", settings.lens_trails)
+    push_number(mut out, "lens_refraction", settings.lens_refraction)
+    push_number(mut out, "lens_softness", settings.lens_softness)
+
+    // Write what differs from an untouched shot.
+    if settings.lens_motion_reaction > 0.0 { push_number(mut out, "lens_motion_reaction", settings.lens_motion_reaction) }
+    if settings.wet_ground > 0.0 { push_number(mut out, "wet_ground", settings.wet_ground) }
+    push_atmosphere(mut out, settings)
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// push_number adds a number.
+priv fn push_number(mut out: std.json.ObjectBuilder, key: str, value: f64) { out.push(key, std.json.Value.from_f64(value)) }
+
+/// push_switch adds a switch.
+priv fn push_switch(mut out: std.json.ObjectBuilder, key: str, value: bool) { out.push(key, std.json.Value.Bool { value }) }
+
+/// push_atmosphere adds the fog and sky settings that differ from an untouched shot.
+priv fn push_atmosphere(mut out: std.json.ObjectBuilder, s: WeatherSettings) {
+    // Add the fog.
+    let fresh = WeatherSettings {}
+    if s.fog_color != fresh.fog_color { out.push("fog_color", dolly_anim.number_list([s.fog_color.r, s.fog_color.g, s.fog_color.b])) }
+    if s.fog_alpha != fresh.fog_alpha { push_number(mut out, "fog_alpha", s.fog_alpha) }
+    if s.fog_start != fresh.fog_start { push_number(mut out, "fog_start", s.fog_start) }
+    if s.fog_end != fresh.fog_end { push_number(mut out, "fog_end", s.fog_end) }
+    if s.fog_clear_indoors { push_switch(mut out, "fog_clear_indoors", true) }
+
+    // Add the sky.
+    if s.sky != fresh.sky { out.push("sky", dolly_anim.text_value(s.sky.name())) }
+    if s.sky_path != "" { out.push("sky_path", dolly_anim.text_value(s.sky_path)) }
+    if s.sky_yaw != fresh.sky_yaw { push_number(mut out, "sky_yaw", s.sky_yaw) }
+    if s.sky_exposure != fresh.sky_exposure { push_number(mut out, "sky_exposure", s.sky_exposure) }
+    if s.sky_tint != fresh.sky_tint { out.push("sky_tint", dolly_anim.number_list([s.sky_tint.r, s.sky_tint.g, s.sky_tint.b])) }
+}
+
+/// from_json reads the saved form. The members that later versions added take their defaults when missing, and unknown members are refused.
+pub fn WeatherSettings.from_json(value: std.json.Value) -> WeatherSettings fails { WeatherError } {
+    // Check the members before reading any of them.
+    check_members(value)?
+    check_types(value)?
+    let .Some(preset) = WeatherPreset.from_name(text_at(value, "preset", "")) else { fail invalid("Choose a weather preset from the library") }
+    let settings = WeatherSettings { preset }
+
+    // Read the weather, whose numbers are all required.
+    settings.intensity = number_at(value, "intensity", 0.0)
+    settings.wind_direction = number_at(value, "wind_direction", 0.0)
+    settings.wind_speed = number_at(value, "wind_speed", 0.0)
+    settings.gusts = number_at(value, "gusts", 0.0)
+    settings.coating = number_at(value, "coating", 0.0)
+    settings.height_ceiling = number_at(value, "height_ceiling", 0.0)
+
+    // Read the rest and check it before the switches.
+    settings.build_up = number_at(value, "build_up", 0.0)
+    settings.flake_size = number_at(value, "flake_size", 0.0)
+    settings.density = number_at(value, "density", 0.0)
+    check_weather(settings)?
+
+    // Read the switches.
+    settings.hero_wakes = switch_at(value, "hero_wakes", true)?
+    settings.include_in_effects = switch_at(value, "include_in_effects", true)?
+    settings.lens_rain = switch_at(value, "lens_rain", false)?
+    settings.hero_tracks = switch_at(value, "hero_tracks", true)?
+    let .Some(quality) = Quality.from_name(text_at(value, "quality", "standard")) else { fail invalid("Weather quality must be standard or high") }
+    settings.quality = quality
+
+    // Read the parts that later versions added.
+    read_lens(value, mut settings)?
+    read_atmosphere(value, mut settings)?
+    settings
+}
+
+/// check_members fails unless an object has every required member and no unknown one.
+priv fn check_members(value: std.json.Value) fails { WeatherError } {
+    // Unknown members come from a later version.
+    if !value.is_object() { fail invalid("Weather must be an object") }
+    let known: Vec<str> = [name.clone() for name in REQUIRED]
+    for name in OPTIONAL { known.push(name.clone()) }
+    if dolly_anim.first_unknown(value, known) is .Some(name) { fail invalid("Unknown weather field: $name") }
+
+    // The required members date from the first version.
+    for name in REQUIRED {
+        if value.get_view(name) is .None { fail invalid("Weather is missing required field: $name") }
+    }
+}
+
+/// check_types fails when a member has the wrong JSON type. The switches, preset and quality are checked as they are read.
+priv fn check_types(value: std.json.Value) fails { WeatherError } {
+    // Check the numbers.
+    for name in NUMBERS { check_number(value, name)? }
+    check_triple(value, "fog_color", "Fog colour must be three numbers")?
+    for name in ATMOSPHERE_NUMBERS { check_number(value, name)? }
+
+    // Check the rest of the atmosphere.
+    for name in ["sky", "sky_path"] {
+        if value.get_view(name) is .Some(member) && !member.is_str() { fail invalid("Weather ${name.replace("_", " ")} must be text") }
+    }
+    if value.get_view("fog_clear_indoors") is .Some(member) && !member.is_bool() { fail invalid("Clear indoors fog must be true or false") }
+    check_triple(value, "sky_tint", "Sky tint must be three numbers")?
+}
+
+/// check_number fails when a member is present and not a number.
+priv fn check_number(value: std.json.Value, name: str) fails { WeatherError } {
+    if value.get_view(name) is .Some(member) && !member.is_number() { fail invalid("Weather ${name.replace("_", " ")} must be a number") }
+}
+
+/// check_triple fails when a member is present and not a list of three numbers.
+priv fn check_triple(value: std.json.Value, name: str, refusal: str) fails { WeatherError } {
+    let .Some(member) = value.get_view(name) else { return }
+    let .List { items } = member else { fail invalid(refusal) }
+    if member.len() != 3 || !items[0].is_number() || !items[1].is_number() || !items[2].is_number() { fail invalid(refusal) }
+}
+
+/// read_lens reads the lens rain and surface extras.
+priv fn read_lens(value: std.json.Value, mut settings: WeatherSettings) fails { WeatherError } {
+    // Read the drops.
+    settings.lens_amount = number_at(value, "lens_amount", settings.lens_amount)
+    settings.lens_size = number_at(value, "lens_size", settings.lens_size)
+    settings.lens_slide = number_at(value, "lens_slide", settings.lens_slide)
+    settings.lens_trails = number_at(value, "lens_trails", settings.lens_trails)
+    settings.lens_refraction = number_at(value, "lens_refraction", settings.lens_refraction)
+    settings.lens_softness = number_at(value, "lens_softness", settings.lens_softness)
+
+    // Read the extras.
+    settings.lens_motion_reaction = number_at(value, "lens_motion_reaction", settings.lens_motion_reaction)
+    settings.wet_ground = number_at(value, "wet_ground", settings.wet_ground)
+    check_lens(settings)?
+}
+
+/// read_atmosphere reads the fog and sky.
+priv fn read_atmosphere(value: std.json.Value, mut settings: WeatherSettings) fails { WeatherError } {
+    // Read the fog.
+    settings.fog_color = color_at(value, "fog_color", settings.fog_color)
+    settings.fog_alpha = number_at(value, "fog_alpha", settings.fog_alpha)
+    settings.fog_start = number_at(value, "fog_start", settings.fog_start)
+    settings.fog_end = number_at(value, "fog_end", settings.fog_end)
+    settings.fog_clear_indoors = switch_at(value, "fog_clear_indoors", false)?
+    check_fog(settings)?
+
+    // Read the sky.
+    let .Some(sky) = Sky.from_name(text_at(value, "sky", "off")) else { fail invalid("Choose a sky from the list") }
+    settings.sky = sky
+    settings.sky_path = text_at(value, "sky_path", "")
+    settings.sky_yaw = number_at(value, "sky_yaw", settings.sky_yaw)
+    settings.sky_exposure = number_at(value, "sky_exposure", settings.sky_exposure)
+    settings.sky_tint = color_at(value, "sky_tint", settings.sky_tint)
+    check_sky(settings)?
+}
+
+/// number_at returns a member's number, or `fallback` when it is missing.
+priv fn number_at(value: std.json.Value, name: str, fallback: f64) -> f64 {
+    if value.get_view(name) is .Some(member) { dolly_anim.number_of(member) ?? fallback } else { fallback }
+}
+
+/// text_at returns a member's text, `fallback` when it is missing, or nothing when it is not text.
+priv fn text_at(value: std.json.Value, name: str, fallback: str) -> str {
+    if value.get_view(name) is .Some(member) { member.as_str() ?? "" } else { fallback.clone() }
+}
+
+/// switch_at returns a member's switch, or `fallback` when it is missing.
+priv fn switch_at(value: std.json.Value, name: str, fallback: bool) -> bool fails { WeatherError } {
+    let .Some(member) = value.get_view(name) else { return fallback }
+    let .Bool { value: flag } = member else { fail invalid("Weather ${name.replace("_", " ")} must be true or false") }
+    flag
+}
+
+/// color_at returns the color in a member that `check_triple` accepted, or `fallback` when it is missing.
+priv fn color_at(value: std.json.Value, name: str, fallback: Color) -> Color {
+    let .Some(member) = value.get_view(name) else { return fallback }
+    let .List { items } = member else { return fallback }
+    Color { r: channel(items[0]), g: channel(items[1]), b: channel(items[2]) }
+}
+
+/// channel returns a color channel, or NaN for a value that is not a number.
+priv fn channel(value: std.json.Value) -> f64 { dolly_anim.number_of(value) ?? std.f64.NAN }

@@ -1,0 +1,93 @@
+namespace dolly_collab
+
+/// PUBLISH_INTERVAL_S is the shortest time between two blocks for the panel.
+priv const PUBLISH_INTERVAL_S: f64 = 1.0 / 30.0
+
+/// block returns what the panel in the game shows of the session.
+pub fn CollabSession.block(session: CollabSession) -> CollabBlock {
+    // Combine the flags.
+    let room: view Room = session.room
+    let flags: u32 = 0
+    if room.follow_peer_id != 0 { flags = flags | FLAG_FOLLOW_ACTIVE }
+    if !session.passcode.is_empty() { flags = flags | FLAG_HAS_PASSCODE }
+    if !room.warning.is_empty() { flags = flags | FLAG_HAS_WARNING }
+    if room.mirror.is_some() { flags = flags | FLAG_MIRROR_TIMELINE }
+    if session.wants_mirror { flags = flags | FLAG_MIRROR_PREF }
+
+    // A warning matters more than being a viewer, and that more than the last message.
+    let notice = if !room.warning.is_empty() { room.warning.clone() } else if session.is_viewer() { "Read-only: you are a Viewer" } else { session.notice.clone() }
+    CollabBlock {
+        state: session.state(),
+        mode: room.order.mode,
+        local_peer_id: room.peer_id,
+        local_role: room.role,
+        default_role: room.default_role,
+        flags,
+        follow_peer_id: room.follow_peer_id,
+        room_code: if room.order.code.is_empty() { "" } else { "$ROOM_CODE_PREFIX${room.order.code}" },
+        notice: move notice,
+        peers: [session.peer_row(peer) for peer in room.peers],
+    }
+}
+
+/// peer_row returns the row of a peer.
+priv fn CollabSession.peer_row(session: CollabSession, peer: RoomPeer) -> CollabPeer {
+    // The room knows the local peer later than the session does.
+    let room: view Room = session.room
+    let is_local = peer.peer_id == room.peer_id
+    let presence = if is_local { local_presence(session) } else { peer.presence.clone() }
+    if is_local {
+        presence.pose = room.camera
+        presence.playback = session.playback
+    }
+
+    // A lock shows a drag before its presence arrives.
+    let dragging_uid = presence.dragging_uid
+    if !is_local && dragging_uid == 0 {
+        room.locks.for_each { uid, holder => if dragging_uid == 0 && holder.peer_id == peer.peer_id { dragging_uid = uid } }
+    }
+
+    // Combine the flags.
+    let flags: u32 = if is_local { PEER_IS_SELF } else if room.peer_id != 0 && presence.follow_peer_id == room.peer_id { PEER_FOLLOWING_ME } else { 0 }
+    let has_timeline = if is_local { room.project.has_timeline() } else { room.synced.has_timeline_of(peer.peer_id) }
+    let playback = presence.playback
+    let timeline_flags: u32 = if has_timeline { PEER_TL_HAS_TIMELINE } else { 0 }
+    if playback.is_playing { timeline_flags = timeline_flags | PEER_TL_PLAYING }
+    if playback.is_loop { timeline_flags = timeline_flags | PEER_TL_LOOP }
+    if playback.is_clean { timeline_flags = timeline_flags | PEER_TL_CLEAN_VIEW }
+
+    // Fill the row.
+    CollabPeer {
+        peer_id: peer.peer_id,
+        role: peer.role,
+        flags,
+        color: peer.color,
+        selected_uid: presence.selected_uid,
+        dragging_uid,
+        follow_peer_id: presence.follow_peer_id,
+        pose: presence.pose,
+        name: if is_local { session.display_name.clone() } else { peer.name.clone() },
+        activity: presence.activity.clone(),
+        playhead_s: playback.playhead_s,
+        duration_s: playback.duration_s,
+        timeline_flags,
+    }
+}
+
+/// due_block returns the encoded block when it has changed, at most every PUBLISH_INTERVAL_S. The caller calls it after tick.
+/// A caller that cannot deliver it calls republish.
+pub fn CollabSession.due_block(mut session: CollabSession, now: Moment) -> Option<Vec<u8>> {
+    // Wait for the next turn.
+    session.has_waiting_block = now.seconds - session.shown_at < PUBLISH_INTERVAL_S
+    if session.has_waiting_block { return .None }
+
+    // Return only news.
+    let bytes = session.block().encode()
+    if session.shown == .Some(bytes.clone()) { return .None }
+    session.shown = .Some(bytes.clone())
+    session.shown_at = now.seconds
+    .Some(bytes)
+}
+
+/// republish makes due_block return the block again, for example to a new game.
+pub fn CollabSession.republish(mut session: CollabSession) { session.shown = .None }

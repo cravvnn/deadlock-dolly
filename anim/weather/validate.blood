@@ -1,0 +1,65 @@
+namespace dolly_anim.weather
+
+/// validate fails with the first setting that is out of range.
+pub fn WeatherSettings.validate(settings: WeatherSettings) fails { WeatherError } {
+    check_weather(settings)?
+    check_lens(settings)?
+    check_fog(settings)?
+    check_sky(settings)?
+}
+
+/// check_weather checks the wind, coating and particles.
+priv fn check_weather(settings: WeatherSettings) fails { WeatherError } {
+    // Check the wind and its strength.
+    check_range(settings.intensity, "intensity", INTENSITY)?
+    check_range(settings.wind_direction, "wind direction", WIND_DIRECTION)?
+    check_range(settings.wind_speed, "wind speed", WIND_SPEED)?
+    check_range(settings.gusts, "gusts", GUSTS)?
+
+    // Check what it carries.
+    check_range(settings.coating, "coating", COATING)?
+    check_range(settings.height_ceiling, "height ceiling", HEIGHT_CEILING)?
+    check_range(settings.build_up, "build-up", BUILD_UP)?
+    check_range(settings.flake_size, "flake size", FLAKE_SIZE)?
+    check_range(settings.density, "density", DENSITY)?
+}
+
+/// check_lens checks the lens rain and the surface extras.
+priv fn check_lens(settings: WeatherSettings) fails { WeatherError } {
+    // Check the drops.
+    check_range(settings.lens_amount, "lens amount", LENS_AMOUNT)?
+    check_range(settings.lens_size, "lens size", LENS_SIZE)?
+    check_range(settings.lens_slide, "lens slide", LENS_SLIDE)?
+    check_range(settings.lens_trails, "lens trails", LENS_TRAILS)?
+    check_range(settings.lens_refraction, "lens refraction", LENS_REFRACTION)?
+    check_range(settings.lens_softness, "lens softness", LENS_SOFTNESS)?
+
+    // Check the extras.
+    check_range(settings.lens_motion_reaction, "lens motion reaction", MOTION_REACTION)?
+    check_range(settings.wet_ground, "wet ground", WET_GROUND)?
+}
+
+/// check_fog checks the fog, which must end beyond its start.
+priv fn check_fog(settings: WeatherSettings) fails { WeatherError } {
+    // Check each value before comparing the two distances.
+    check_color(settings.fog_color, "fog colour")?
+    check_range(settings.fog_alpha, "fog opacity", FOG_OPACITY)?
+    check_range(settings.fog_start, "fog start", FOG_START)?
+    check_range(settings.fog_end, "fog end", FOG_END)?
+    if settings.fog_end <= settings.fog_start { fail invalid("Fog end must be farther than fog start") }
+}
+
+/// check_sky checks the sky and any image path, even while another sky is chosen.
+priv fn check_sky(settings: WeatherSettings) fails { WeatherError } {
+    if settings.sky_path != "" { check_sky_path(settings.sky_path)? }
+    check_range(settings.sky_yaw, "sky yaw", SKY_YAW)?
+    check_range(settings.sky_exposure, "sky exposure", SKY_EXPOSURE)?
+    check_color(settings.sky_tint, "sky tint")?
+}
+
+/// check_color checks each channel of a color.
+priv fn check_color(color: Color, name: str) fails { WeatherError } {
+    check_range(color.r, name, dolly_anim.UNIT)?
+    check_range(color.g, name, dolly_anim.UNIT)?
+    check_range(color.b, name, dolly_anim.UNIT)?
+}

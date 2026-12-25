@@ -1,0 +1,82 @@
+namespace dolly_bridge
+
+/// NO_TIMELINE_ITEM is what Dolly says when an action needs something on the timeline.
+priv const NO_TIMELINE_ITEM: str = "Choose a timeline item first"
+/// PLAYHEAD_SLACK is how far outside of the timeline the playhead may be sent, in seconds.
+priv const PLAYHEAD_SLACK: f64 = 0.0001
+
+/// route_timeline handles the actions for the timeline and what moves on it. It returns false for other actions.
+priv fn route_timeline<H: EditorHost>(mut host: H, state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    match action {
+        "scene_anim_timeline" => set_timeline(mut host, state, event)?,
+        "scene_anim_clip" => edit_clip(mut host, state, event)?,
+        "scene_anim_pose_key" => edit_key(mut host, state, event, .Poses)?,
+        "scene_anim_move_key" => edit_key(mut host, state, event, .Moves)?,
+        "scene_anim_fx_add" => add_effect(mut host, state, event)?,
+        "scene_anim_fx_edit" => edit_effect(mut host, state, event)?,
+        "scene_anim_fx_favorite" => toggle_effect_favorite(mut host, event)?,
+        _ => return false,
+    }
+    true
+}
+
+/// timeline_index returns the number in an event's value if a list with `count` items has it.
+priv fn timeline_index(event: EditorEvent, count: u64) -> u64 fails { BridgeError } {
+    if !is_whole_in(event.value, 0.0, count.to_f64() - 1.0) { fail refused(NO_TIMELINE_ITEM) }
+    event.value.to_u64()
+}
+
+/// uid_label returns what Dolly calls the object with an identity.
+priv fn uid_label<H: EditorHost>(host: H, uid: u32) -> str {
+    let items = host.stage_items()
+    if index_of_uid(items, uid) is .Some(at) { items[at].label_or("the object") } else { "the object" }
+}
+
+/// commit_timeline changes the timeline and ends the edit, or does nothing if the timeline stays the same.
+priv fn commit_timeline<H: EditorHost>(
+    mut host: H, state: DispatchState, edit: TimelineEdit, message: Option<str>, key: Option<str>,
+) fails { BridgeError } {
+    if host.edit_timeline(edit)? { finish_scene(mut host, state, message, key) }
+}
+
+/// set_timeline changes the length, moves the playhead or turns the loop or Auto-Key on or off.
+priv fn set_timeline<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // The pose holds what to change and the new number.
+    let values = scene_values(event, 7)?
+    if !is_whole_in(values[0], 0.0, 3.0) || !all_rest(values[2..7]) || event.value != 0.0 { fail refused("The timeline settings are invalid") }
+    let value = values[1]
+    match values[0].to_u64() {
+        0 => {
+            if value < 1.0 || value > LONGEST_TIMELINE { fail refused("The timeline lasts 1 to 300 seconds") }
+            change_timeline(mut host, state, .SetDuration { seconds: tidy(value, 4) }, "The timeline lasts ${short_number(value)} s.")?
+        },
+        1 => move_playhead(mut host, value)?,
+        2 => {
+            let is_on = need_switch(value, "Loop must be on or off")?
+            change_timeline(mut host, state, .SetLoop { is_on }, if is_on { "The timeline loops." } else { "The timeline plays once." })?
+        },
+        _ => {
+            // The same choice needs no message.
+            let is_on = need_switch(value, "Auto-Key must be on or off")?
+            if is_on == host.stage_timeline().is_auto_key_on { return }
+            host.set_auto_key(is_on)
+            tell(mut host, if is_on { "Auto-Key on: edits key the object at the playhead." } else { "Auto-Key off." })
+        },
+    }
+}
+
+/// move_playhead shows another moment.
+priv fn move_playhead<H: EditorHost>(mut host: H, time: f64) fails { BridgeError } {
+    let duration = host.stage_timeline().duration
+    if time < -PLAYHEAD_SLACK || time > duration + PLAYHEAD_SLACK { fail refused("The playhead must stay inside the timeline") }
+    host.set_playhead(tidy(fit(time, 0.0, duration, 0.0), 4))
+    host.publish_editor()
+}
+
+/// change_timeline changes a setting of the timeline. An empty timeline is not part of the shot, so that needs no undo step.
+priv fn change_timeline<H: EditorHost>(mut host: H, state: DispatchState, edit: TimelineEdit, message: str) fails { BridgeError } {
+    let is_empty = host.stage_timeline().is_empty
+    if !is_empty { return commit_timeline(mut host, state, edit, .Some(message.clone()), .None)? }
+    if host.edit_timeline(edit)? { EditorHost.show_message(mut host, message) }
+    host.publish_editor()
+}

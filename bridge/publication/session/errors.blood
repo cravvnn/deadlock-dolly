@@ -1,0 +1,11 @@
+namespace dolly_bridge.publication.session
+
+/// PubError reports validation or publication failures in editor actions and sessions.
+@derive(Eq)
+pub struct PubError {
+    /// message describes the failure reason.
+    pub message: str,
+}
+
+/// pub_error constructs a PubError with message.
+pub fn pub_error(message: str) -> PubError { PubError { message: message.clone() } }

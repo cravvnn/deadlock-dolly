@@ -1,0 +1,131 @@
+namespace dolly_bridge
+
+/// LiveTick is one status line of the replay, before its numbers are checked.
+priv struct LiveTick {
+    /// tick is the replay tick.
+    tick: Option<u64>,
+    /// total_ticks is the length of the replay.
+    total_ticks: Option<u64>,
+    /// minutes is the length in minutes.
+    minutes: f64,
+    /// file is the text after "File:", if the line has it.
+    file: Option<str>,
+}
+
+/// skip_tags returns where the names in square brackets at the start of a line end, along with the spaces around them.
+priv fn skip_tags(line: str) -> u64 {
+    let at = skip_blanks(line, 0)
+    while std.text.matches_at(line, at, "[") {
+        let .Some(end) = find_after(line, "]", at) else { break }
+        at = skip_blanks(line, end + 1)
+    }
+    at
+}
+
+/// read_word returns the text up to the next space or tab, and moves past both.
+priv fn read_word(line: str, mut at: u64) -> str {
+    let end = std.text.skip_bytes(line, at, { byte => !is_blank(byte) })
+    let word = line[at..end].clone()
+    at = skip_blanks(line, end)
+    word
+}
+
+/// is_decimal reports whether a word is a number with an optional sign, fraction, and exponent.
+priv fn is_decimal(word: str) -> bool {
+    // Read the digits on both sides of the point.
+    let start: u64 = if word.starts_with("-") || word.starts_with("+") { 1 } else { 0 }
+    let point = skip_digits(word, start)
+    let at = if std.text.matches_at(word, point, ".") { skip_digits(word, point + 1) } else { point }
+    if at - start < (if at > point { 2 } else { 1 }) { return false }
+    if at == word.len() { return true }
+
+    // Read the exponent.
+    if !(word.byte(at) == 'e' || word.byte(at) == 'E') { return false }
+    at += 1
+    if std.text.matches_at(word, at, "-") || std.text.matches_at(word, at, "+") { at += 1 }
+    at < word.len() && skip_digits(word, at) == word.len()
+}
+
+/// is_digits reports whether a word has only decimal digits.
+priv fn is_digits(word: str) -> bool { !word.is_empty() && skip_digits(word, 0) == word.len() }
+
+/// read_live_tick reads one line, or returns nothing when it is not a status line.
+priv fn read_live_tick(line: str) -> Option<LiveTick> {
+    // Look for the start of the line.
+    let at = skip_tags(line)
+    if !std.text.matches_at(line, at, "Currently playing") { return .None }
+    at += 17
+    if skip_blanks(line, at) == at { return .None }
+    at = skip_blanks(line, at)
+
+    // Read the ticks.
+    let current = read_word(line, mut at)
+    let is_range = is_digits(current) && read_word(line, mut at) == "of"
+    let total = read_word(line, mut at)
+    if !is_range || !is_digits(total) || read_word(line, mut at) != "ticks." { return .None }
+
+    // Read the minutes, which need no space before them.
+    if !std.text.matches_at(line, at, "Minutes:") { return .None }
+    at = skip_blanks(line, at + 8)
+    let minutes = read_word(line, mut at)
+    if !is_decimal(minutes) { return .None }
+
+    // Older versions do not send the file.
+    let file: Option<str> = .None
+    if at < line.len() {
+        if !std.text.matches_at(line, at, "File:") || at + 5 == line.len() { return .None }
+        file = .Some(line[at + 5..line.len()].clone())
+    }
+    .Some(LiveTick { tick: parse_count(current), total_ticks: parse_count(total), minutes: std.num.parse_f64(minutes) ?? -1.0, file })
+}
+
+/// parse_demo_tick reads the reply to `demo_goto` without a tick, which tells the replay tick.
+/// Older versions leave out the name, so the caller must ask for it separately.
+pub fn parse_demo_tick(output: str) -> DemoInfo fails { BridgeError } {
+    // Look for the answer without a replay.
+    let clean = without_colors(output)
+    if says_no_demo(clean) { return NO_DEMO.clone() }
+
+    // Take the last status line.
+    let last: Option<LiveTick> = .None
+    for line in clean.split("\n") {
+        let content = line.strip_suffix("\r") ?? line.clone()
+        if !content.contains("\r") { if read_live_tick(content) is .Some(live) { last = .Some(live) } }
+    }
+    let .Some(live) = last else { fail refused("Unrecognized live replay status from demo_goto; export diagnostics to update compatibility.") }
+
+    // Check the numbers.
+    let is_known = live.tick.is_some() && live.total_ticks.is_some() && (live.tick ?? 0) <= (live.total_ticks ?? 0)
+    if !is_known || !live.minutes.is_finite() || live.minutes < 0.0 { fail refused("Invalid live replay tick range in demo_goto response.") }
+
+    // The name may be in quotes.
+    let name = trim_space(live.file ?? "")
+    if live.file.is_some() && name.is_empty() { fail refused("Missing replay filename in demo_goto response.") }
+    if (name.starts_with("'") || name.starts_with("\"")) && name.byte(name.len() - 1) == name.byte(0) {
+        name = if name.len() > 1 { name[1..name.len() - 1].clone() } else { "" }
+    }
+    DemoInfo { is_playing: true, tick: live.tick, total_ticks: live.total_ticks, name: if name.is_empty() { .None } else { .Some(name) }, ..NO_DEMO }
+}
+
+/// parse_game_build returns the number in the last line such as "Build: 6801 (revision 12)", if there is one.
+pub fn parse_game_build(output: str) -> Option<u64> {
+    // The last line counts.
+    let clean = without_colors(output)
+    let build: Option<u64> = .None
+    let at: u64 = 0
+    while find_line(clean, "Build:", at) is .Some(found) {
+        // Read the number.
+        at = found + 6
+        let start = skip_space(clean, at)
+        let end = skip_digits(clean, start)
+        let next = skip_space(clean, end)
+        if end == start || !std.text.matches_at(clean, next, "(revision") { continue }
+
+        // Read the revision.
+        next += 9
+        if !skip_required_space(clean, mut next) { continue }
+        let close = skip_digits(clean, next)
+        if close > next && std.text.matches_at(clean, close, ")") && ends_line(clean, close + 1) { build = parse_count(clean[start..end]) }
+    }
+    build
+}
