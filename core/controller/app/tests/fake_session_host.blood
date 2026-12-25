@@ -1,0 +1,261 @@
+namespace dolly_core.controller.app.tests
+
+/// FakeSessionHost is an in-memory SessionHost that logs calls and lets tests inject process, console, and native states.
+@derive(Eq)
+pub struct FakeSessionHost {
+    /// now tracks the simulated monotonic clock in seconds.
+    pub now: f64 = 0.0,
+    /// cancelled toggles cancellation checks.
+    pub cancelled: bool = false,
+    /// exit_code holds the simulated process exit code, or none while running.
+    pub exit_code: Option<i64> = .None,
+    /// owns_port reports whether the simulated game owns the console port.
+    pub owns_port: bool = true,
+    /// console_connected tracks console transport connection state.
+    pub console_connected: bool = true,
+    /// launch_pid is assigned to newly launched processes.
+    pub launch_pid: u64 = 4242,
+    /// session_dir is returned for launched processes.
+    pub session_dir: str = "/sessions/20261225_133400_a1b2c3d4e5",
+    /// launch_error forces ctrl_launch_process to fail when set.
+    pub launch_error: Option<dolly_core.controller.app.session.ControllerError> = .None,
+    /// connect_error forces ctrl_connect_console to fail when set.
+    pub connect_error: Option<dolly_core.controller.app.session.ControllerError> = .None,
+    /// unhide_output is returned for "cvar_unhide" requests.
+    pub unhide_output: str = "Removed hidden flags from 12 concommands\nRemoved hidden flags from 34 cvars\n",
+    /// request_error forces ctrl_console_request to fail when set.
+    pub request_error: Option<dolly_core.controller.app.session.ControllerError> = .None,
+    /// send_error forces ctrl_console_send to fail when set.
+    pub send_error: Option<dolly_core.controller.app.session.ControllerError> = .None,
+    /// unsupported_commands lists commands where ctrl_console_supports returns false.
+    pub unsupported_commands: Vec<str> = [],
+    /// demo_info is returned by ctrl_read_demo_info.
+    pub demo_info: dolly_core.controller.app.session.DemoInfo = dolly_core.controller.app.session.DemoInfo {
+        playing: .Some(true),
+        name: "match.dem",
+        tick: .Some(100),
+        total_ticks: .Some(1000),
+    },
+    /// demo_info_seq serves sequential demo_info values before falling back to demo_info.
+    pub demo_info_seq: Vec<dolly_core.controller.app.session.DemoInfo> = [],
+    /// native_status is returned by ctrl_native_status when set.
+    pub native_status: Option<dolly_core.controller.app.session.NativeBridgeStatus> = .None,
+    /// native_status_seq serves sequential native statuses before falling back to native_status.
+    pub native_status_seq: Vec<dolly_core.controller.app.session.NativeBridgeStatus> = [],
+    /// native_prepare_error forces ctrl_native_prepare to fail when set.
+    pub native_prepare_error: Option<dolly_core.controller.app.session.ControllerError> = .None,
+    /// native_play_error forces ctrl_native_play to fail when set.
+    pub native_play_error: Option<dolly_core.controller.app.session.ControllerError> = .None,
+    /// aspect_cvar is returned by ctrl_read_aspect_cvar.
+    pub aspect_cvar: f64 = 0.0,
+    /// client_aspect is returned by ctrl_client_aspect_ratio.
+    pub client_aspect: Option<f64> = .Some(1.5),
+    /// spec_pos is returned by ctrl_read_spec_pos.
+    pub spec_pos: dolly_core.controller.CameraPose = dolly_core.controller.CameraPose { x: 1.0, y: 2.0, z: 3.0, pitch: 4.0, yaw: 5.0, roll: 0.0, aspect_ratio: 1.5 },
+    /// replay_tick_rate is returned by ctrl_read_replay_tick_rate.
+    pub replay_tick_rate: Option<f64> = .Some(64.0),
+    /// game_build is returned by ctrl_read_replay_build.
+    pub game_build: Option<i64> = .Some(6801),
+    /// active_replay matches ctrl_same_replay.
+    pub active_replay: str = "match.dem",
+    /// fatal_error is returned by ctrl_fatal_error_text.
+    pub fatal_error: Option<str> = .None,
+    /// steam_failed is returned by ctrl_steam_startup_failed.
+    pub steam_failed: bool = false,
+    /// look_restore_error is returned by ctrl_restore_look_and_layers.
+    pub look_restore_error: Option<str> = .None,
+    /// export_restore_error is returned by ctrl_restore_export_state.
+    pub export_restore_error: Option<str> = .None,
+    /// log records every major host call for sequence assertions.
+    pub log: Vec<str> = [],
+    /// commands records every console command sent or requested.
+    pub commands: Vec<str> = [],
+}
+
+impl dolly_core.controller.app.session.SessionHost for FakeSessionHost {
+    /// ctrl_clock_now returns the simulated monotonic clock.
+    fn ctrl_clock_now(mut host: Self) -> f64 { host.now }
+    /// ctrl_wait_seconds advances the simulated monotonic clock.
+    fn ctrl_wait_seconds(mut host: Self, seconds: f64) { host.now += seconds }
+    /// ctrl_is_cancelled returns the simulated cancellation flag.
+    fn ctrl_is_cancelled(mut host: Self) -> bool { host.cancelled }
+    /// ctrl_log appends a log entry.
+    fn ctrl_log(mut host: Self, message: str) { host.log.push("log:$message") }
+
+    /// ctrl_validate_stage_map lowercases non-empty stage map names.
+    fn ctrl_validate_stage_map(mut host: Self, name: str) -> str fails { dolly_core.controller.app.session.ControllerError } {
+        if name.is_empty() { fail dolly_core.controller.app.session.value_error("Invalid stage map.") }
+        std.text.lower(name)
+    }
+
+    /// ctrl_validate_demo_file requires a .dem suffix.
+    fn ctrl_validate_demo_file(mut host: Self, path: str) -> str fails { dolly_core.controller.app.session.ControllerError } {
+        if !std.text.lower(path).ends_with(".dem") {
+            fail dolly_core.controller.app.session.value_error("Choose an existing, decompressed .dem replay file.")
+        }
+        path.clone()
+    }
+
+    /// ctrl_launch_process simulates starting a game process or returns launch_error.
+    fn ctrl_launch_process(
+        mut host: Self,
+        cfg: dolly_core.controller.app.session.LaunchConfig,
+    ) -> dolly_core.controller.app.session.SessionProcessInfo fails { dolly_core.controller.app.session.ControllerError } {
+        host.log.push("launch:${cfg.protocol}")
+        if host.launch_error is .Some(err) { fail err.clone() }
+        host.exit_code = .None
+        dolly_core.controller.app.session.SessionProcessInfo {
+            pid: host.launch_pid,
+            session_dir: host.session_dir.clone(),
+            overlay_dir: "/overlay",
+            has_native: cfg.native,
+            has_start_flight: cfg.native,
+        }
+    }
+
+    /// ctrl_poll_exit_code returns the simulated exit code.
+    fn ctrl_poll_exit_code(mut host: Self) -> Option<i64> { host.exit_code }
+    /// ctrl_owns_console_port returns whether the fake process owns the console port.
+    fn ctrl_owns_console_port(mut host: Self) -> bool { host.owns_port }
+
+    /// ctrl_connect_console logs the connect call and marks console_connected true unless connect_error is set.
+    fn ctrl_connect_console(mut host: Self, protocol: str, port: u32) fails { dolly_core.controller.app.session.ControllerError } {
+        host.log.push("connect:$protocol:$port")
+        if host.connect_error is .Some(err) { fail err.clone() }
+        host.console_connected = true
+    }
+
+    /// ctrl_close_console closes the simulated console connection.
+    fn ctrl_close_console(mut host: Self) {
+        host.log.push("close_console")
+        host.console_connected = false
+    }
+
+    /// ctrl_console_connected returns the simulated console connection flag.
+    fn ctrl_console_connected(mut host: Self) -> bool { host.console_connected }
+
+    /// ctrl_console_send records the command or fails with send_error.
+    fn ctrl_console_send(mut host: Self, command: str) fails { dolly_core.controller.app.session.ControllerError } {
+        host.commands.push(command.clone())
+        if host.send_error is .Some(err) { fail err.clone() }
+    }
+
+    /// ctrl_console_request records the command and returns unhide_output or "ok".
+    fn ctrl_console_request(mut host: Self, command: str, timeout: f64, allow_error: bool) -> str fails { dolly_core.controller.app.session.ControllerError } {
+        host.commands.push(command.clone())
+        if host.request_error is .Some(err) { fail err.clone() }
+        if command == "cvar_unhide" { return host.unhide_output.clone() }
+        "ok"
+    }
+
+    /// ctrl_console_supports returns false for commands listed in unsupported_commands.
+    fn ctrl_console_supports(mut host: Self, name: str) -> Option<bool> {
+        for bad in host.unsupported_commands {
+            if bad == name { return .Some(false) }
+        }
+        .Some(true)
+    }
+
+    /// ctrl_restore_gameinfo logs gameinfo restoration.
+    fn ctrl_restore_gameinfo(mut host: Self) { host.log.push("restore_gameinfo") }
+    /// ctrl_close_session logs session cleanup.
+    fn ctrl_close_session(mut host: Self) { host.log.push("close_session") }
+
+    /// ctrl_native_status pops the next scripted native status or falls back to native_status.
+    fn ctrl_native_status(mut host: Self) -> Option<dolly_core.controller.app.session.NativeBridgeStatus> {
+        if !host.native_status_seq.is_empty() {
+            let head = host.native_status_seq[0].clone()
+            let rest: Vec<dolly_core.controller.app.session.NativeBridgeStatus> = []
+            for i in 1..host.native_status_seq.len() { rest.push(host.native_status_seq[i].clone()) }
+            host.native_status_seq = rest
+            return .Some(head)
+        }
+        host.native_status.clone()
+    }
+
+    /// ctrl_native_editor_status returns none in the fake host.
+    fn ctrl_native_editor_status(mut host: Self) -> Option<dolly_core.controller.app.session.EditorInfo> { .None }
+
+    /// ctrl_native_configure_editor logs editor owner updates.
+    fn ctrl_native_configure_editor(mut host: Self, enabled: Option<bool>, owner: str) fails { dolly_core.controller.app.session.ControllerError } {
+        host.log.push("configure_editor:$owner")
+    }
+
+    /// ctrl_native_prepare logs prepare or fails with native_prepare_error.
+    fn ctrl_native_prepare(mut host: Self, start: f64, speed: f64, frozen: bool, session_name: str) fails { dolly_core.controller.app.session.ControllerError } {
+        host.log.push("native_prepare:$frozen")
+        if host.native_prepare_error is .Some(err) { fail err.clone() }
+    }
+
+    /// ctrl_native_play logs play or fails with native_play_error.
+    fn ctrl_native_play(mut host: Self) fails { dolly_core.controller.app.session.ControllerError } {
+        host.log.push("native_play")
+        if host.native_play_error is .Some(err) { fail err.clone() }
+    }
+
+    /// ctrl_native_hold logs hold calls.
+    fn ctrl_native_hold(mut host: Self) fails { dolly_core.controller.app.session.ControllerError } { host.log.push("native_hold") }
+    /// ctrl_native_release logs release calls.
+    fn ctrl_native_release(mut host: Self) fails { dolly_core.controller.app.session.ControllerError } { host.log.push("native_release") }
+
+    /// ctrl_native_start_flight logs flight entry and returns the current native status.
+    fn ctrl_native_start_flight(
+        mut host: Self,
+        session_name: str,
+        owner: str,
+    ) -> dolly_core.controller.app.session.NativeBridgeStatus fails { dolly_core.controller.app.session.ControllerError } {
+        host.log.push("native_start_flight:$owner")
+        host.native_status.clone() ?? dolly_core.controller.app.session.NativeBridgeStatus {}
+    }
+
+    /// ctrl_native_close_media logs media teardown.
+    fn ctrl_native_close_media(mut host: Self) { host.log.push("native_close_media") }
+
+    /// ctrl_read_demo_info pops the next scripted demo info or falls back to demo_info.
+    fn ctrl_read_demo_info(mut host: Self, require_tick: bool) -> dolly_core.controller.app.session.DemoInfo fails { dolly_core.controller.app.session.ControllerError } {
+        if !host.demo_info_seq.is_empty() {
+            let head = host.demo_info_seq[0].clone()
+            let rest: Vec<dolly_core.controller.app.session.DemoInfo> = []
+            for i in 1..host.demo_info_seq.len() { rest.push(host.demo_info_seq[i].clone()) }
+            host.demo_info_seq = rest
+            return head
+        }
+        host.demo_info.clone()
+    }
+
+    /// ctrl_read_aspect_cvar returns the simulated r_aspectratio value.
+    fn ctrl_read_aspect_cvar(mut host: Self) -> f64 fails { dolly_core.controller.app.session.ControllerError } { host.aspect_cvar }
+    /// ctrl_client_aspect_ratio returns the simulated window aspect ratio.
+    fn ctrl_client_aspect_ratio(mut host: Self, pid: u64) -> Option<f64> { host.client_aspect }
+
+    /// ctrl_read_spec_pos returns spec_pos with the requested roll and aspect.
+    fn ctrl_read_spec_pos(mut host: Self, roll: f64, aspect: f64) -> dolly_core.controller.CameraPose fails { dolly_core.controller.app.session.ControllerError } {
+        dolly_core.controller.CameraPose { roll, aspect_ratio: aspect, ..host.spec_pos.clone() }
+    }
+
+    /// ctrl_sample_preload returns an empty preload sample.
+    fn ctrl_sample_preload(mut host: Self) -> dolly_core.controller.app.session.PreloadSample {
+        dolly_core.controller.app.session.PreloadSample {}
+    }
+
+    /// ctrl_advance_intro returns false in the fake host.
+    fn ctrl_advance_intro(mut host: Self) -> bool { false }
+    /// ctrl_same_replay compares name to active_replay.
+    fn ctrl_same_replay(mut host: Self, name: str) -> bool { name == host.active_replay }
+    /// ctrl_fatal_error_text returns the configured fatal error line.
+    fn ctrl_fatal_error_text(mut host: Self) -> Option<str> { host.fatal_error.clone() }
+    /// ctrl_steam_startup_failed returns the configured Steam failure flag.
+    fn ctrl_steam_startup_failed(mut host: Self) -> bool { host.steam_failed }
+    /// ctrl_close_helpers logs helper monitor teardown.
+    fn ctrl_close_helpers(mut host: Self) { host.log.push("close_helpers") }
+    /// ctrl_restore_look_and_layers returns the configured look restore error.
+    fn ctrl_restore_look_and_layers(mut host: Self) -> Option<str> { host.look_restore_error.clone() }
+    /// ctrl_restore_export_state returns the configured export restore error.
+    fn ctrl_restore_export_state(mut host: Self) -> Option<str> { host.export_restore_error.clone() }
+    /// ctrl_is_recorder_active returns false in the fake host.
+    fn ctrl_is_recorder_active(mut host: Self) -> bool { false }
+    /// ctrl_read_replay_tick_rate returns the configured replay tick rate.
+    fn ctrl_read_replay_tick_rate(mut host: Self) -> Option<f64> { host.replay_tick_rate }
+    /// ctrl_read_replay_build returns the configured game build.
+    fn ctrl_read_replay_build(mut host: Self) -> Option<i64> { host.game_build }
+}

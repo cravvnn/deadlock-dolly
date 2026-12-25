@@ -1,0 +1,42 @@
+namespace dolly_core.controller.app.session
+
+/// JournalFlags tracks pending restoration state that gates playback, stop, and recovery transitions.
+@derive(Copy, Eq)
+pub struct JournalFlags {
+    /// playback_restore is true when playback settings such as citadel_hud_visible remain modified.
+    pub playback_restore: bool = false,
+    /// cvar_restore is true when shot cvar originals have not yet been restored.
+    pub cvar_restore: bool = false,
+    /// game_ui_restore is true when game UI settings remain modified.
+    pub game_ui_restore: bool = false,
+    /// health_panel_held is true when the own-health panel is intentionally suppressed across shots.
+    pub health_panel_held: bool = false,
+    /// look_restore is true when look journal overrides remain pending.
+    pub look_restore: bool = false,
+    /// dof_shader_restore is true when DOF shader overrides remain pending.
+    pub dof_shader_restore: bool = false,
+    /// stage_restore is true when stage mode settings remain pending.
+    pub stage_restore: bool = false,
+    /// demo_speed_changed is true when demo_timescale was modified by Dolly.
+    pub demo_speed_changed: bool = false,
+    /// speed_owned is true when Dolly owns a non-default replay speed.
+    pub speed_owned: bool = false,
+    /// chosen_speed is the user-selected replay playback speed in [0.05, 4.0].
+    pub chosen_speed: f64 = 1.0,
+}
+
+/// clear resets every pending restoration flag after dead-session recovery or fresh launch.
+pub fn JournalFlags.clear(mut flags: JournalFlags) {
+    // Clear playback, cvar, UI, and look restoration flags.
+    flags.playback_restore = false
+    flags.cvar_restore = false
+    flags.game_ui_restore = false
+    flags.health_panel_held = false
+    flags.look_restore = false
+
+    // Clear shader, stage, and replay-speed ownership flags.
+    flags.dof_shader_restore = false
+    flags.stage_restore = false
+    flags.demo_speed_changed = false
+    flags.speed_owned = false
+}

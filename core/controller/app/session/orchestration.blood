@@ -1,0 +1,769 @@
+namespace dolly_core.controller.app.session
+
+/// PreloadVerdict names the next state-machine decision after polling the hideout preload manager.
+@derive(Copy, Eq)
+pub enum PreloadVerdict {
+    /// Wait keeps polling until the preload settles or reaches a stall window.
+    Wait,
+    /// Ready means preload finished and hideout readiness was confirmed.
+    Ready,
+    /// IntroStall means the hideout intro never started within PRELOAD_INTRO_STALL_SECONDS.
+    IntroStall,
+    /// Extend keeps waiting past PRELOAD_STALL_SECONDS because progress moved or a job is active.
+    Extend,
+    /// NoProgress stops waiting with PreloadUnavailableError because preload went silent.
+    NoProgress,
+    /// Ceiling stops waiting with PreloadUnavailableError because PRELOAD_MAX_SECONDS elapsed.
+    Ceiling,
+}
+
+/// preload_progress_token summarizes the fields compared between preload stall windows.
+pub fn preload_progress_token(sample: PreloadSample, change_count: u64) -> (u64, bool, bool, Option<i64>, Option<i64>, Option<i64>, bool, bool, bool) {
+    (change_count, sample.coherent, sample.started, sample.completed, sample.total, sample.intro_phase, sample.scheduled, sample.job_active, sample.resource_complete)
+}
+
+/// preload_still_working returns true while a coherent, unfinished preload still holds a live or scheduled job.
+pub fn preload_still_working(sample: PreloadSample) -> bool {
+    sample.coherent && !sample.ready && (sample.job_active || sample.scheduled)
+}
+
+/// decide_preload_verdict implements the pure policy behind Controller._wait_dashboard_preload.
+pub fn decide_preload_verdict(
+    sample: PreloadSample,
+    elapsed_seconds: f64,
+    observed_started: bool,
+    observed_intro: bool,
+    consecutive_ready: u64,
+    timed_out_window: bool,
+    window_moved: bool,
+) -> PreloadVerdict {
+    // Return early when the preload manager snapshot is incoherent.
+    if !sample.coherent {
+        return if timed_out_window {
+            if window_moved { .Extend } else { .NoProgress }
+        } else {
+            .Wait
+        }
+    }
+
+    // Check intro stall, ready confirmation, and stall/ceiling windows.
+    if !observed_started && !observed_intro && elapsed_seconds >= PRELOAD_INTRO_STALL_SECONDS {
+        return .IntroStall
+    }
+    if consecutive_ready >= 3 {
+        return .Ready
+    }
+    if timed_out_window {
+        if !(window_moved || preload_still_working(sample)) { return .NoProgress }
+        if elapsed_seconds >= PRELOAD_MAX_SECONDS { return .Ceiling }
+        return .Extend
+    }
+    .Wait
+}
+
+/// preload_unavailable_error_for formats the PreloadUnavailableError message for a stall or ceiling verdict.
+pub fn preload_unavailable_error_for(
+    sample: PreloadSample,
+    elapsed_seconds: f64,
+    is_ceiling: bool,
+    is_stage: bool,
+) -> ControllerError {
+    let batch = match (sample.completed, sample.total) {
+        (.Some(done), .Some(total)) => " (last batch $done of $total)",
+        (.None, .Some(total)) => " (last batch ? of $total)",
+        _ => "",
+    }
+    let head = if is_ceiling {
+        "Dolly waited ${elapsed_text(elapsed_seconds)} while Deadlock's map and shader preload kept running$batch"
+    } else {
+        let stalled = elapsed_text(dolly_core.greater(elapsed_seconds, PRELOAD_STALL_SECONDS))
+        "Timed out after $stalled waiting for verified map and shader preload completion: Deadlock's preload stopped reporting progress$batch"
+    }
+    let tail = if is_stage {
+        "Dolly continues opening your stage without preload verification."
+    } else {
+        "The game session is still open: load the selected replay from Startup controls to continue without preload verification."
+    }
+    preload_unavailable_error("$head. A game update rebuilds Deadlock's shader cache, which can take several minutes on a slower machine. $tail")
+}
+
+/// ShotPlayRequest collects the shot parameters validated before playback starts.
+@derive(Eq)
+pub struct ShotPlayRequest {
+    /// start_time is the requested starting timestamp in seconds.
+    pub start_time: f64 = 0.0,
+    /// duration is the total shot duration in seconds.
+    pub duration: f64 = 1.0,
+    /// speed is the requested playback speed multiplier.
+    pub speed: f64 = 1.0,
+    /// rate is the console command update rate (30, 60, or 120).
+    pub rate: f64 = 60.0,
+    /// frozen requests frozen-tick preview playback.
+    pub frozen: bool = false,
+    /// hide_hud requests hiding citadel_hud_visible for the shot.
+    pub hide_hud: bool = true,
+    /// end_time is an optional range-export end timestamp in seconds.
+    pub end_time: Option<f64> = .None,
+    /// has_hud_track is true when the shot authors citadel_hud_visible directly.
+    pub has_hud_track: bool = false,
+    /// has_captured_lens is true when any camera key stores a captured lens_scale.
+    pub has_captured_lens: bool = false,
+    /// has_keyframe is true when the shot contains at least one camera keyframe.
+    pub has_keyframe: bool = true,
+    /// has_discrete_non_step is true when a discrete cvar track uses non-step interpolation.
+    pub has_discrete_non_step: bool = false,
+    /// has_legacy_fov is true when the shot includes deprecated FOV or duplicate aspect tracks.
+    pub has_legacy_fov: bool = false,
+    /// smoothing names the requested smoothing mode ("off", "light", etc.).
+    pub smoothing: str = "off",
+}
+
+/// validate_shot_play_request checks shot playback inputs matching Controller.play/_play_held/_validate_project.
+pub fn validate_shot_play_request(
+    req: ShotPlayRequest,
+    has_native: bool,
+    export_speed: Option<f64> = .None,
+) -> (f64, f64, f64, Option<f64>) fails { ControllerError } {
+    // Check range export end and project-level invariants first.
+    if req.end_time is .Some(end_t) {
+        if !std.f64.is_finite(end_t) || end_t <= 0.0 {
+            fail value_error("The range export end is invalid.")
+        }
+    }
+    if req.has_captured_lens && !has_native {
+        fail value_error("This shot contains a captured lens and requires the Native camera backend.")
+    }
+    if !req.has_keyframe {
+        fail value_error("Add at least one camera keyframe.")
+    }
+    if req.has_discrete_non_step {
+        fail value_error("Use Step interpolation for discrete console variables.")
+    }
+    if req.has_legacy_fov {
+        fail value_error("Use the Framing curve for aspect ratio. Legacy FOV and duplicate aspect tracks are disabled.")
+    }
+
+    // Check speed, command rate, HUD conflicts, and start/end ordering.
+    let eff_speed = export_speed ?? req.speed
+    if !std.f64.is_finite(req.speed) || req.speed < 0.05 || req.speed > 4.0 {
+        fail value_error("Playback speed must be between 0.05 and 4.")
+    }
+    if !std.f64.is_finite(eff_speed) || eff_speed < 0.05 || eff_speed > 4.0 {
+        fail value_error("Playback speed must be between 0.05 and 4.")
+    }
+    if req.rate != 30.0 && req.rate != 60.0 && req.rate != 120.0 {
+        fail value_error("Choose a command rate of 30, 60, or 120.")
+    }
+
+    // Check HUD track conflicts and range export boundaries.
+    if req.hide_hud && req.has_hud_track {
+        fail value_error("Remove the citadel_hud_visible track/fixed value or turn off Hide HUD during playback.")
+    }
+    if !std.f64.is_finite(req.start_time) || req.start_time < 0.0 || req.start_time > req.duration {
+        fail value_error("Shot time must be within the shot duration.")
+    }
+    if req.end_time is .Some(end_t) && end_t <= req.start_time {
+        fail value_error("The range export ends before it starts.")
+    }
+    let clamped_end: Option<f64> = match req.end_time {
+        .Some(end_t) => Option.Some(dolly_core.lesser(end_t, req.duration)),
+        .None => Option.None,
+    }
+    (req.start_time, eff_speed, req.rate, clamped_end)
+}
+
+/// launch_session validates launch inputs, recovers any dead session, disconnects cleanly, and starts the game process.
+pub fn launch_session<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+    cfg: LaunchConfig,
+) -> SessionProcessInfo fails { ControllerError } {
+    // Refuse a second live session before mutating launch_attempt.
+    let launch_cfg = cfg.clone()
+    if session.is_alive(mut host) {
+        fail runtime_error("Close the existing Dolly game session before launching again.")
+    }
+    let attempt = LaunchAttempt {
+        game_path: cfg.game_path.clone(),
+        demo_path: cfg.demo_path.clone(),
+        protocol: cfg.protocol.clone(),
+        status: "requested",
+        launch_options: cfg.launch_options.clone(),
+        graphics_profile: cfg.graphics_profile.clone(),
+        camera_backend: if cfg.native { "native" } else { "" },
+        allow_mod_overrides: cfg.allow_mod_overrides,
+        skip_game_mods: cfg.skip_game_mods,
+        classic_map_no_snow: cfg.classic_map_no_snow,
+        nvidia_dlss: cfg.nvidia_dlss,
+        stage_map: cfg.stage_map.clone(),
+    }
+    session.launch_attempt = .Some(attempt)
+
+    // Validate protocol, stage map, or local replay file.
+    if cfg.protocol != "vconsole" && cfg.protocol != "netcon" {
+        let err = value_error("Unknown console protocol.")
+        record_launch_failure(mut session, err)
+        fail err
+    }
+    let validated_stage: Option<str> = .None
+    let validated_demo: str = ""
+    if cfg.stage_map is .Some(raw_stage) {
+        let checked = try host.ctrl_validate_stage_map(raw_stage)
+        let .Ok(norm_stage) = checked else {
+            let .Err(err) = checked else { fail runtime_error("Invalid stage map.") }
+            record_launch_failure(mut session, err)
+            fail err
+        }
+        if !cfg.demo_path.is_empty() {
+            let err = value_error("A Stage session does not open a replay.")
+            record_launch_failure(mut session, err)
+            fail err
+        }
+        if !cfg.native {
+            let err = value_error("Stage mode needs the Native camera driver.")
+            record_launch_failure(mut session, err)
+            fail err
+        }
+        validated_stage = .Some(norm_stage.clone())
+    } else {
+        if cfg.demo_path.is_empty() {
+            let err = value_error("Choose a local .dem file before launching.")
+            record_launch_failure(mut session, err)
+            fail err
+        }
+        let checked = try host.ctrl_validate_demo_file(cfg.demo_path)
+        let .Ok(canonical) = checked else {
+            let .Err(err) = checked else { fail value_error("Choose an existing, decompressed .dem replay file.") }
+            record_launch_failure(mut session, err)
+            fail err
+        }
+        validated_demo = canonical.clone()
+    }
+
+    // Recover any prior dead session and disconnect before launching.
+    if session.session.is_some() && !session.is_alive(mut host) {
+        let _ = recover_dead_session(mut session, mut host)
+    }
+    disconnect_session(mut session, mut host)
+
+    // Start the new process and reset per-session state.
+    launch_cfg.stage_map = validated_stage.clone()
+    launch_cfg.demo_path = validated_demo.clone()
+    let launched = try host.ctrl_launch_process(launch_cfg.clone())
+    let .Ok(proc) = launched else {
+        let .Err(err) = launched else { fail runtime_error("Launch failed.") }
+        record_launch_failure(mut session, err)
+        fail err
+    }
+
+    // Record the started process metadata and publish waiting_hideout.
+    reset_state_for_launch(mut session, proc.clone(), validated_demo, validated_stage, launch_cfg.protocol, launch_cfg.classic_map_no_snow)
+    if session.launch_attempt is .Some(att) {
+        let started = LaunchAttempt { status: "started", pid: .Some(proc.pid), session_dir: proc.session_dir.clone(), ..att.clone() }
+        session.launch_attempt = .Some(started)
+    }
+    let launch_a = "Deadlock launched with -dev -insecure. Wait until the hideout is fully loaded, "
+    let launch_b = "then Connect and Initialize unlocker. The replay has not been loaded."
+    session.set_message("$launch_a$launch_b", .Some(.WaitingHideout))
+    host.ctrl_log(session.message)
+    proc.clone()
+}
+
+/// record_launch_failure records failure metadata and advances startup_stage to Failed.
+priv fn record_launch_failure(mut session: ControllerSession, err: ControllerError) {
+    let prev = session.launch_attempt.clone()
+    if prev is .Some(att) {
+        let failed = LaunchAttempt { status: "failed", error: err.message.clone(), error_type: err.type_name(), ..att.clone() }
+        session.launch_attempt = .Some(failed)
+    }
+    session.set_message("Launch failed: ${err.message}", .Some(.Failed))
+}
+
+/// reset_state_for_launch clears all per-session journals and caches for a newly launched game process.
+priv fn reset_state_for_launch(
+    mut session: ControllerSession,
+    proc: SessionProcessInfo,
+    demo_path: str,
+    stage_map: Option<str>,
+    protocol: str,
+    classic_map_no_snow: bool,
+) {
+    // Store the new process handle and clear runtime activity flags.
+    session.session = .Some(proc.clone())
+    session.recovered_pid = .None
+    session.connected = false
+    session.playing = false
+    session.shot_finished = false
+    session.playback_error = .None
+
+    // Reset native camera and UI handoff state.
+    session.native_active = false
+    session.native_manual = false
+    session.native_handoff_pending = false
+    session.native_handoff_verified = false
+    session.game_ui_visible = false
+    session.follow_active = false
+
+    // Store launch configuration identity and clear startup evidence.
+    session.demo_path = demo_path.clone()
+    session.stage_map = stage_map.clone()
+    session.protocol = protocol.clone()
+    session.classic_map_no_snow = classic_map_no_snow
+    session.unlocker_pid = .None
+    session.replay_requested = false
+
+    // Clear preload and build metadata.
+    session.preload_unavailable_reason = ""
+    session.preload_evidence_pid = .None
+    session.replay_build = .None
+    session.game_build = .None
+    session.time = 0.0
+    session.tick = .None
+
+    // Clear replay timing, appearance toggles, and exposure pin.
+    session.total_ticks = .None
+    session.captured_tick = .None
+    session.replay_paused = false
+    session.appearance = AppearanceState {}
+    session.exposure_pin_value = 0.0
+
+    // Clear journals, probe results, cached poses, and aspect capture.
+    session.journals.clear()
+    session.invalidate_probe()
+    session.invalidate_paused_camera()
+    session.reset_camera_position()
+    session.aspect_capture = AspectCapture {}
+}
+
+/// connect_session verifies port ownership, opens the console, sends DOLLY_CONNECTION_READY, and reports status.
+pub fn connect_session<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+) -> ControllerStatus fails { ControllerError } {
+    // Verify a live process exists, stop prior playback, and confirm port ownership.
+    if !session.is_alive(mut host) {
+        fail runtime_error("Use Launch first. Dolly only connects to its own running development session.")
+    }
+    stop_session(mut session, mut host)
+    session.reset_camera_position()
+    host.ctrl_close_console()
+    if !host.ctrl_owns_console_port() {
+        let port_a = "The launched Deadlock process does not yet own the console port. Wait for loading to finish and retry. "
+        let port_b = "If it persists, export diagnostics and test the other console protocol in a new launch."
+        fail runtime_error("$port_a$port_b")
+    }
+
+    // Open the console connection and confirm responsiveness.
+    let conn_a = "Could not establish the game console connection. Wait for loading to finish and retry. "
+    let conn_b = "If it still fails, export diagnostics; this build's console launch flags need checking."
+    let conn = try host.ctrl_connect_console(session.protocol, session.port)
+    if conn is .Err(_) {
+        host.ctrl_close_console()
+        fail runtime_error("$conn_a$conn_b")
+    }
+    let ready = try host.ctrl_console_request("echo DOLLY_CONNECTION_READY", 3.0, false)
+    if ready is .Err(_) {
+        host.ctrl_close_console()
+        fail runtime_error("$conn_a$conn_b")
+    }
+
+    // Record connected state and enable in-game editor input when native is available.
+    session.connected = true
+    session.game_build = host.ctrl_read_replay_build()
+    let has_native = match session.session {
+        .Some(proc) => proc.has_native,
+        .None => false,
+    }
+    if has_native {
+        let _ = try host.ctrl_native_configure_editor(.Some(true), "disabled")
+    }
+
+    // Advance startup_stage based on whether the unlocker was already confirmed.
+    let unlocker_ok = match session.session {
+        .Some(proc) => session.unlocker_pid == .Some(proc.pid),
+        .None => false,
+    }
+    let (msg, next_stage) = if unlocker_ok {
+        let stage = if session.replay_requested { StartupStage.LoadingReplay } else { StartupStage.UnlockerReady }
+        ("Connected. The unlocker was initialized in this game process; load your replay or check camera support.", stage)
+    } else {
+        ("Connected. Once you are in the fully loaded hideout, click Initialize unlocker before loading the replay.", StartupStage.Connected)
+    }
+    session.set_message(msg, .Some(next_stage))
+    session.status(mut host)
+}
+
+/// initialize_unlocker confirms cvar_unhide ran before any replay opens, restores gameinfo, and records unlocker_pid.
+pub fn initialize_unlocker<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+) -> (i64, i64) fails { ControllerError } {
+    // Require a live hideout connection with no replay already requested or playing.
+    halt_session(mut session, mut host, "handoff")
+    session.require_connection(mut host)?
+    let live_pid = match session.session {
+        .Some(proc) => proc.pid,
+        .None => 0,
+    }
+    if session.replay_requested {
+        fail runtime_error("This session already requested a replay. Restart through Dolly and initialize the unlocker in the hideout first.")
+    }
+    let before = host.ctrl_read_demo_info(false)?
+    if before.playing == .Some(true) {
+        let err = runtime_error("A replay is already loaded. Restart through Dolly, stay in the hideout, and initialize the unlocker before loading the replay.")
+        session.set_message(err.message, .Some(.Failed))
+        fail err
+    }
+
+    // Run cvar_unhide and require both concommands and cvars counts in the reply.
+    let unhide_out = try host.ctrl_console_request("cvar_unhide", 12.0, false)
+    let .Ok(output) = unhide_out else {
+        let .Err(err) = unhide_out else { fail runtime_error("cvar_unhide failed.") }
+        session.set_message(err.message, .Some(.Failed))
+        fail err
+    }
+    let .Some(counts) = unlocker_confirmation_counts(output) else {
+        let uh_a = "Dolly could not confirm cvar_unhide completion. Keep the game in the hideout and retry Initialize unlocker. "
+        let uh_b = "Empty console output alone does not prove the DLL failed to load. Export diagnostics if it persists; "
+        let uh_c = "the replay has not been loaded by Dolly."
+        let err = runtime_error("$uh_a$uh_b$uh_c")
+        session.set_message(err.message, .Some(.Failed))
+        fail err
+    }
+
+    // Re-check that no replay opened during initialization and restore gameinfo.
+    let after = host.ctrl_read_demo_info(false)?
+    if after.playing == .Some(true) {
+        let err = runtime_error("The replay opened while the unlocker was initializing. Restart and complete initialization in the hideout before loading it.")
+        session.set_message(err.message, .Some(.Failed))
+        fail err
+    }
+    host.ctrl_restore_gameinfo()
+    session.unlocker_pid = .Some(live_pid)
+    session.preload_evidence_pid = .Some(live_pid)
+    session.set_message(
+        "Unlocker confirmed in the hideout startup step. Original game configuration restored. You can now Load replay.",
+        .Some(.UnlockerReady),
+    )
+    counts
+}
+
+/// load_replay checks stage/unlocker guards, stops active playback, validates the demo, and sends playdemo.
+pub fn load_replay<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+) fails { ControllerError } {
+    // Reject stage sessions and ensure the unlocker is confirmed before stopping playback.
+    if session.stage_map.is_some() {
+        fail runtime_error("A live stage session cannot load a replay. Close this stage and open Replay mode instead.")
+    }
+    session.require_unlocker(mut host)?
+    stop_session(mut session, mut host)
+    let path = host.ctrl_validate_demo_file(session.demo_path)?
+    if path.is_empty() {
+        fail runtime_error("No replay was selected for this launch.")
+    }
+
+    // Send playdemo and mark the session as loading_replay.
+    session.demo_path = path.clone()
+    session.invalidate_probe()
+    session.replay_requested = true
+    let command = "playdemo \"$path\""
+    let sent = try host.ctrl_console_send(command)
+
+    // Handle send failure or advance to loading_replay.
+    if sent is .Err(err) {
+        host.ctrl_close_helpers()
+        session.set_message("Replay load request failed: ${err.message}", .Some(.Failed))
+        fail err
+    }
+    session.tick = .None
+    session.total_ticks = .None
+    session.set_message(
+        "Replay load requested. Wait until it is visible in the game, then Check camera support.",
+        .Some(.LoadingReplay),
+    )
+}
+
+/// probe_capabilities verifies required console commands and native camera readiness for the loaded replay.
+pub fn probe_capabilities<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+) -> ProbeResult fails { ControllerError } {
+    // Stop playback and query each probed command and cvar.
+    stop_session(mut session, mut host)
+    session.require_unlocker(mut host)?
+    let demo = host.ctrl_read_demo_info(false)?
+    let caps: Vec<(str, bool)> = []
+    for name in PROBE_COMMANDS {
+        let ok = if name.starts_with("r_") {
+            (try host.ctrl_console_request(name, 3.0, true)).is_ok()
+        } else {
+            host.ctrl_console_supports(name) != .Some(false)
+        }
+        caps.push((name.clone(), ok))
+    }
+
+    // Validate native camera readiness when present.
+    let tick_rate: Option<f64> = match host.ctrl_read_replay_tick_rate() {
+        .Some(rate) => Option.Some(rate),
+        .None => demo.tick_rate,
+    }
+    let result = ProbeResult {
+        capabilities: caps,
+        live_tick_available: demo.tick.is_some(),
+        replay_tick_rate: tick_rate,
+    }
+    if host.ctrl_native_status() is .Some(native) {
+        result.has_native_status = true
+        if native.state == "starting" || native.state == "fault" || native.state == "unsupported" {
+            let detail = if !native.message.is_empty() { native.message.clone() } else { native.state.clone() }
+            let err = runtime_error("Native camera is not ready: $detail")
+            session.invalidate_probe(.Some(err.message.clone()))
+            session.set_message(err.message, .Some(.Failed))
+            fail err
+        }
+        if native.frame_count <= 0 {
+            let err = runtime_error("Native camera has not seen a rendered replay view. Enter freecam and check camera support again.")
+            session.invalidate_probe(.Some(err.message.clone()))
+            session.set_message(err.message, .Some(.Failed))
+            fail err
+        }
+    }
+
+    // Require every mandatory command plus the active lens cvar.
+    let missing: Vec<str> = []
+    for name in REQUIRED_PROBE_COMMANDS {
+        if !result.has_capability(name) { missing.push(name.clone()) }
+    }
+    if !result.has_capability(session.lens_cvar) { missing.push(session.lens_cvar.clone()) }
+    if !missing.is_empty() {
+        let err = runtime_error("Required controls were not confirmed: ${std.text.join(missing, ", ")}. Export diagnostics.")
+        session.invalidate_probe(.Some(err.message.clone()))
+        session.set_message(err.message, .Some(.Failed))
+        fail err
+    }
+
+    // Store the confirmed probe result and transition to replay_ready.
+    session.probe = result.clone()
+    let msg = "Camera/replay commands found. Start a path from your current freecam view, move to another view, and Add camera here."
+    if demo.tick.is_none() {
+        msg = "$msg Current replay tick is unavailable; export diagnostics or select Frozen preview explicitly."
+    }
+    session.set_message(msg, .Some(.ReplayReady))
+    result
+}
+
+/// play_shot validates playback guards and shot arguments, arms native or console playback, and marks session playing.
+pub fn play_shot<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+    req: ShotPlayRequest,
+) fails { ControllerError } {
+    // Check restoration guards, probe verification, and demo connection.
+    let has_native = match session.session {
+        .Some(proc) => proc.has_native,
+        .None => false,
+    }
+    let (start_time, speed, _rate, _end_time) = validate_shot_play_request(req, has_native)?
+    session.can_start_playback(false)?
+    session.require_probe()?
+    let _ = host.ctrl_read_demo_info(!req.frozen)?
+
+    // Prepare playback settings and hand control to the native or console backend.
+    if req.hide_hud {
+        let _ = host.ctrl_console_request("citadel_hud_visible 0", 3.0, false)?
+        session.journals.playback_restore = true
+    }
+    if has_native {
+        session.native_active = true
+        let prepared = try host.ctrl_native_prepare(start_time, speed, req.frozen, session.demo_path)
+        if prepared is .Err(err) {
+            session.native_active = false
+            fail err
+        }
+        let played = try host.ctrl_native_play()
+        if played is .Err(err) {
+            let _ = try host.ctrl_native_release()
+            session.native_active = false
+            fail err
+        }
+        if !req.frozen {
+            session.journals.demo_speed_changed = true
+            let _ = host.ctrl_console_request("demo_timescale $speed; demo_resume", 3.0, false)?
+        }
+    } else if !req.frozen {
+        session.journals.demo_speed_changed = true
+        let _ = host.ctrl_console_request("demo_timescale $speed; demo_resume", 3.0, false)?
+    }
+
+    // Update playing state and status message.
+    session.playing = true
+    session.shot_finished = false
+    session.playback_error = .None
+    session.time = start_time
+    let msg = if has_native {
+        if req.frozen { "Playing native frozen preview." } else { "Playing native camera path at render time." }
+    } else {
+        if req.frozen { "Playing frozen preview." } else { "Playing shot with the replay." }
+    }
+    session.set_message(msg)
+}
+
+/// halt_session stops active playback and performs either native release, hold, or handoff.
+pub fn halt_session<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+    native_action: str = "handoff",
+) {
+    // Store the target handoff state when holding or releasing the native camera.
+    if native_action == "release" {
+        if session.native_active && session.is_alive(mut host) {
+            let _ = try host.ctrl_native_release()
+        }
+        session.native_active = false
+        session.native_manual = false
+        session.native_handoff_pending = false
+        session.reset_camera_position()
+    } else if session.native_active && (session.native_manual || native_action == "native_hold") {
+        if session.is_alive(mut host) {
+            let _ = try host.ctrl_native_hold()
+        } else {
+            session.native_active = false
+            session.native_manual = false
+        }
+    } else if session.native_active && session.is_alive(mut host) {
+        let _ = try host.ctrl_native_hold()
+        session.native_handoff_pending = true
+    }
+    session.playing = false
+    session.paused_flight = false
+}
+
+/// pause_session holds the camera, pauses the replay when connected, and updates the status message.
+pub fn pause_session<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+) {
+    // Hold native camera, pause the replay when connected, and report status.
+    halt_session(mut session, mut host, "hold")
+    if session.is_alive(mut host) && host.ctrl_console_connected() {
+        let _ = try host.ctrl_console_request("demo_pause", 3.0, false)
+    }
+    session.set_message("Paused. The current camera and lens values are held.")
+}
+
+/// stop_session halts playback, restores pending settings, resets demo speed when requested, and clears paused camera state.
+pub fn stop_session<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+    preserve_layers: bool = false,
+    preserve_speed: bool = false,
+    reset_speed: bool = false,
+) {
+    // Release native ownership and drop cached paused camera state.
+    halt_session(mut session, mut host, "release")
+    session.invalidate_paused_camera()
+    let errors: Vec<str> = []
+
+    // Restore playback HUD and demo speed when connected and alive.
+    let live_console = session.is_alive(mut host) && host.ctrl_console_connected()
+    if live_console && session.journals.playback_restore {
+        if (try host.ctrl_console_request("citadel_hud_visible 1", 3.0, false)).is_ok() {
+            session.journals.playback_restore = false
+        } else {
+            errors.push("Could not restore playback settings.")
+        }
+    }
+    let restore_speed = session.stage_map.is_none() && !preserve_speed && (
+        session.journals.demo_speed_changed || (reset_speed && session.journals.speed_owned)
+    )
+    if live_console && restore_speed {
+        let target = if reset_speed { 1.0 } else { session.chosen_replay_speed() }
+        if (try host.ctrl_console_request("demo_timescale $target", 3.0, false)).is_ok() {
+            session.journals.demo_speed_changed = false
+            session.journals.speed_owned = target != 1.0
+        } else {
+            errors.push("Could not restore replay speed.")
+        }
+    }
+
+    // Restore look/layer journals unless preserving layers between export passes.
+    if live_console && !preserve_layers {
+        if host.ctrl_restore_look_and_layers() is .Some(err_msg) {
+            errors.push(err_msg)
+        }
+    }
+    session.playing = false
+    if !errors.is_empty() {
+        session.set_message(std.text.join(errors, " "))
+    }
+}
+
+/// disconnect_session tears down helpers, restores live settings best-effort, closes the console, and preserves pending error details.
+pub fn disconnect_session<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+) {
+    // Close helpers and restore live look settings before stopping playback.
+    host.ctrl_close_helpers()
+    host.ctrl_native_close_media()
+    if session.is_alive(mut host) && host.ctrl_console_connected() {
+        let _ = host.ctrl_restore_look_and_layers()
+    }
+    stop_session(mut session, mut host, false, false, true)
+
+    // Restore export state, close console, and clear cached probes and pose.
+    let export_err = host.ctrl_restore_export_state()
+    host.ctrl_close_console()
+    session.connected = false
+    session.invalidate_probe()
+    session.reset_camera_position()
+    let msg = match export_err {
+        .Some(detail) => "Disconnected. $detail",
+        .None => "Disconnected.",
+    }
+    session.set_message(msg)
+}
+
+/// recover_dead_session clears all journals and state for an exited game process once per process pid.
+pub fn recover_dead_session<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+) -> bool {
+    // Only recover once per exited session process.
+    let .Some(proc) = session.session else { return false }
+    if host.ctrl_poll_exit_code().is_none() { return false }
+    if session.recovered_pid == .Some(proc.pid) { return false }
+
+    // Close console and helper monitors, then clear playback and native state.
+    host.ctrl_close_console()
+    host.ctrl_close_helpers()
+    session.connected = false
+    session.playing = false
+    session.paused_flight = false
+    session.native_active = false
+    session.native_manual = false
+
+    // Reset handoff, UI, stage, and appearance flags.
+    session.native_handoff_pending = false
+    session.native_handoff_verified = false
+    session.game_ui_visible = false
+    session.follow_active = false
+    session.stage_map = .None
+    session.appearance = AppearanceState {}
+    session.exposure_pin_value = 0.0
+
+    // Clear journals, caches, and mark this pid recovered.
+    session.journals.clear()
+    session.invalidate_probe()
+    session.invalidate_paused_camera()
+    session.reset_camera_position()
+    host.ctrl_close_session()
+    session.recovered_pid = .Some(proc.pid)
+    session.set_message(
+        "Deadlock closed. Your shot is still open; launch another replay to continue.",
+        .Some(.GameClosed),
+    )
+    true
+}

@@ -1,0 +1,81 @@
+namespace dolly_core.controller.app.tests
+
+test "parse_native_pose and lens_scale_from_fov match Python values" {
+    assert (try dolly_core.controller.app.session.parse_native_pose(.None)) is .Err(_)
+    assert (try dolly_core.controller.app.session.parse_native_pose(.Some([1.0, 2.0, 3.0]))) is .Err(_)
+    assert (try dolly_core.controller.app.session.parse_native_pose(.Some([1.0, 2.0, std.f64.NAN, 0.0, 0.0, 0.0, 1.5]))) is .Err(_)
+    let pose = dolly_core.controller.app.session.parse_native_pose(.Some([10.0, 20.0, 30.0, 5.0, 90.0, -1.0, 1.5]))?
+    assert pose.x == 10.0 && pose.aspect_ratio == 1.5
+    let lens_90 = dolly_core.controller.app.session.lens_scale_from_fov(90.0, 1.7777777777777777)
+    assert std.f64.abs(lens_90 - 0.5625) < 1e-12
+    let lens_60 = dolly_core.controller.app.session.lens_scale_from_fov(60.0, 1.5)
+    assert std.f64.abs(lens_60 - 0.3849001794597504) < 1e-12
+}
+
+test "validate_capture_snapshot and check_capture_tick_drift enforce bounds and stability" {
+    let valid_snap = dolly_core.controller.app.session.NativeSnapshot {
+        pose: .Some([1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 1.5]),
+        tick: .Some(50),
+        is_paused: .Some(true),
+        horizontal_fov: .Some(90.0),
+    }
+    let (_, tick, was_paused, lens) = dolly_core.controller.app.session.validate_capture_snapshot(valid_snap, 2.0)?
+    assert tick == 50 && was_paused && lens.is_some()
+    let bad_fov = dolly_core.controller.app.session.NativeSnapshot { horizontal_fov: .Some(179.0), ..valid_snap.clone() }
+    assert (try dolly_core.controller.app.session.validate_capture_snapshot(bad_fov, 2.0)) is .Err(_)
+    let bad_aspect = dolly_core.controller.app.session.NativeSnapshot { pose: .Some([1.0, 2.0, 3.0, 0.0, 0.0, 0.0, 0.2]), ..valid_snap.clone() }
+    assert (try dolly_core.controller.app.session.validate_capture_snapshot(bad_aspect, 2.0)) is .Err(_)
+    assert (try dolly_core.controller.app.session.check_capture_tick_drift(50, true, 51, false)) is .Err(_)
+    assert (try dolly_core.controller.app.session.check_capture_tick_drift(50, false, 49, false)) is .Err(_)
+    assert (try dolly_core.controller.app.session.check_capture_tick_drift(50, false, 52, false)) is .Ok(_)
+    assert (try dolly_core.controller.app.session.check_capture_tick_drift(50, true, 99, true)) is .Ok(_)
+}
+
+test "wait_paused_native_view requires two consecutive paused frames at matching tick" {
+    let session = dolly_core.controller.app.session.ControllerSession {
+        session: .Some(dolly_core.controller.app.session.SessionProcessInfo { pid: 1, session_dir: "/s", has_native: true }),
+        demo_path: "match.dem",
+    }
+    let pose: Vec<f64> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.5]
+    let host = FakeSessionHost {
+        native_status_seq: [
+            dolly_core.controller.app.session.NativeBridgeStatus {
+                state: "armed", demo_name: "match.dem", frame_count: 10, tick: 42, paused: false, applied_pose: .Some(pose.clone()),
+            },
+            dolly_core.controller.app.session.NativeBridgeStatus {
+                state: "armed", demo_name: "match.dem", frame_count: 11, tick: 42, paused: true, applied_pose: .Some(pose.clone()),
+            },
+            dolly_core.controller.app.session.NativeBridgeStatus {
+                state: "armed", demo_name: "match.dem", frame_count: 12, tick: 42, paused: true, applied_pose: .Some(pose.clone()),
+            },
+        ],
+    }
+    let settled = dolly_core.controller.app.session.wait_paused_native_view(session, mut host, 9, 2.0)?
+    assert settled.frame_count == 12 && settled.tick == 42 && settled.paused
+}
+
+test "capture_aspect_ratio, capture_console_view, and capture_at_replay validate timing and drift" {
+    let session = dolly_core.controller.app.session.ControllerSession {
+        session: .Some(dolly_core.controller.app.session.SessionProcessInfo { pid: 7, session_dir: "/s" }),
+        demo_path: "match.dem",
+        last_applied_pose: .Some(dolly_core.controller.CameraPose { roll: 12.0 }),
+    }
+    let host = FakeSessionHost { aspect_cvar: 0.0, client_aspect: .Some(1.6) }
+    let aspect = dolly_core.controller.app.session.capture_aspect_ratio(mut session, mut host)?
+    assert aspect == 1.6 && session.aspect_capture.source == "game_client_area"
+
+    let out = dolly_core.controller.app.session.capture_at_replay(mut session, mut host, .Some(36.0), 64.0)?
+    assert out.tick == 100 && std.f64.abs(out.keyframe.time - 1.0) < 1e-12
+    assert out.keyframe.pose.roll == 12.0 && out.replay_paused
+
+    assert (try dolly_core.controller.app.session.capture_at_replay(mut session, mut host, .Some(200.0), 64.0)) is .Err(_)
+    assert (try dolly_core.controller.app.session.capture_at_replay(mut session, mut host, .Some(10.0), 30.0)) is .Err(_)
+}
+
+test "pose_distance_and_angle_error handles yaw wraparound" {
+    let a = dolly_core.controller.CameraPose { x: 0.0, y: 0.0, z: 0.0, pitch: 0.0, yaw: 359.0, roll: 0.0, aspect_ratio: 1.5 }
+    let b = dolly_core.controller.CameraPose { x: 3.0, y: 4.0, z: 0.0, pitch: 0.0, yaw: 1.0, roll: 0.0, aspect_ratio: 1.5 }
+    let (dist, ang) = dolly_core.controller.app.session.pose_distance_and_angle_error(a, b)
+    assert std.f64.abs(dist - 5.0) < 1e-12
+    assert std.f64.abs(ang - 2.0) < 1e-12
+}

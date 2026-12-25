@@ -1,0 +1,333 @@
+namespace dolly_core.controller.app.session
+
+/// AppearanceState holds the seven toggle flags packed into scene_appearance_flags.
+@derive(Copy, Eq)
+pub struct AppearanceState {
+    /// glow_disabled marks bit 0 when citadel glow is turned off.
+    pub glow_disabled: bool = false,
+    /// healthbars_hidden marks bit 1 when floating healthbars are hidden.
+    pub healthbars_hidden: bool = false,
+    /// near_opacity_pending marks bit 2 when near-player opacity restoration is active.
+    pub near_opacity_pending: bool = false,
+    /// stage_map_events_paused marks bit 3 when stage map events are paused.
+    pub stage_map_events_paused: bool = false,
+    /// no_pop_in_pending marks bit 4 when draw-distance pop-in overrides are active.
+    pub no_pop_in_pending: bool = false,
+    /// ae_lock_pending marks bit 5 when auto-exposure lock is active.
+    pub ae_lock_pending: bool = false,
+    /// exposure_pin_pending marks bit 6 when an exposure pin override is active.
+    pub exposure_pin_pending: bool = false,
+}
+
+/// scene_appearance_flags packs the seven appearance toggles into a bitmask matching Controller._scene_appearance_flags.
+pub fn scene_appearance_flags(state: AppearanceState) -> u32 {
+    // Pack glow, healthbar, opacity, and stage event flags into bits 0..3.
+    let flags: u32 = 0
+    if state.glow_disabled { flags |= 1 }
+    if state.healthbars_hidden { flags |= 2 }
+    if state.near_opacity_pending { flags |= 4 }
+    if state.stage_map_events_paused { flags |= 8 }
+
+    // Pack draw-distance, auto-exposure lock, and exposure pin flags into bits 4..6.
+    if state.no_pop_in_pending { flags |= 16 }
+    if state.ae_lock_pending { flags |= 32 }
+    if state.exposure_pin_pending { flags |= 64 }
+    flags
+}
+
+/// elapsed_text formats a duration in seconds using whole seconds below 120s and whole minutes thereafter.
+pub fn elapsed_text(seconds: f64) -> str {
+    if seconds < 120.0 {
+        let rounded = std.f64.round_ties_even(seconds)
+        "${rounded.to_i64()}s"
+    } else {
+        let rounded = std.f64.round_ties_even(seconds / 60.0)
+        "${rounded.to_i64()} min"
+    }
+}
+
+/// recorded_replay_build extracts the numeric build from a replay game_directory such as "citadel_v6801".
+pub fn recorded_replay_build(game_directory: str) -> Option<i64> {
+    // Locate "citadel_v" case-insensitively and read the following digits.
+    let lower = std.text.lower(game_directory)
+    let marker = "citadel_v"
+    let start = (try std.text.find(lower, marker)).ok()? + marker.len()
+    let end = start
+    while end < lower.len() && std.text.is_ascii_digit(lower.byte(end)) { end += 1 }
+    if end == start { return .None }
+    (try std.num.parse_i64(lower[start..end].clone())).ok()
+}
+
+/// HideoutEvidence records how console status output confirmed the hideout was settled.
+@derive(Eq)
+pub struct HideoutEvidence {
+    /// method is "named_hideout_status" when a hideout map name was found, else "settled_status".
+    pub method: str,
+    /// map_name is the matched hideout map name, or empty for a generic settled status.
+    pub map_name: str = "",
+}
+
+/// is_hideout_map_name checks whether a map name has "hideout" as a path or punctuation-delimited token.
+priv fn is_hideout_map_name(name: str) -> bool {
+    let lower = std.text.lower(name)
+    let token: Vec<u8> = []
+    for i in 0..lower.len() {
+        let b = lower.byte(i)
+        let is_sep = b == '/' || b == '\\' || b == '_' || b == '.' || b == '-'
+        if is_sep {
+            if (try std.text.from_utf8(token)).unwrap_or("") == "hideout" { return true }
+            token = []
+        } else {
+            token.push(b)
+        }
+    }
+    (try std.text.from_utf8(token)).unwrap_or("") == "hideout"
+}
+
+/// parse_map_value reads a map/mapname value from one status line after stripping leading whitespace and bracket tags.
+priv fn parse_map_value(line: str) -> Option<str> {
+    // Trim leading spaces and optional "[tag]" prefixes.
+    let idx: u64 = 0
+    while idx < line.len() && (line.byte(idx) == ' ' || line.byte(idx) == '\t') { idx += 1 }
+    while idx < line.len() && line.byte(idx) == '[' {
+        let close = (try std.text.find(line[idx..line.len()].clone(), "]")).ok()?
+        idx = idx + close + 1
+        while idx < line.len() && (line.byte(idx) == ' ' || line.byte(idx) == '\t') { idx += 1 }
+    }
+
+    // Match "mapname" before "map", followed by optional spaces and ':' or '='.
+    let lower = std.text.lower(line[idx..line.len()].clone())
+    let key_len: u64 = if lower.starts_with("mapname") {
+        7
+    } else if lower.starts_with("map") {
+        3
+    } else {
+        return .None
+    }
+
+    // Skip optional spaces, separator ':' or '=', and an opening quote.
+    let rest = line[idx + key_len..line.len()].clone()
+    let at: u64 = 0
+    while at < rest.len() && (rest.byte(at) == ' ' || rest.byte(at) == '\t') { at += 1 }
+    if at >= rest.len() || (rest.byte(at) != ':' && rest.byte(at) != '=') { return .None }
+    at += 1
+    while at < rest.len() && (rest.byte(at) == ' ' || rest.byte(at) == '\t') { at += 1 }
+    if at < rest.len() && (rest.byte(at) == '"' || rest.byte(at) == '\'') { at += 1 }
+
+    // Read up to the next whitespace or closing quote.
+    let end = at
+    while end < rest.len() {
+        let b = rest.byte(end)
+        if b == ' ' || b == '\t' || b == '\r' || b == '"' || b == '\'' { break }
+        end += 1
+    }
+    if end == at { .None } else { .Some(rest[at..end].clone()) }
+}
+
+/// console_hideout_evidence inspects status output and rejects loading markers while preferring explicit hideout map names.
+pub fn console_hideout_evidence(status_text: str) -> Option<HideoutEvidence> {
+    // Reject blank output and any loading marker reported during startup.
+    let folded = std.text.lower(status_text)
+    if std.text.trim(folded).is_empty() { return .None }
+    let loading: [str; 5] = [
+        "levelload",
+        "prerequisite",
+        "waiting for isserverrunning",
+        "waiting for startup resource",
+        "waiting for first spawn",
+    ]
+    for marker in loading {
+        if folded.contains(marker) { return .None }
+    }
+
+    // Prefer an explicit hideout map line over a generic settled status.
+    for line in std.text.split(status_text, "\n") {
+        if parse_map_value(line) is .Some(name) && is_hideout_map_name(name) {
+            return .Some(HideoutEvidence { method: "named_hideout_status", map_name: name })
+        }
+    }
+    .Some(HideoutEvidence { method: "settled_status" })
+}
+
+/// unlocker_confirmation_counts extracts (concommands, cvars) counts from cvar_unhide output when both are reported.
+pub fn unlocker_confirmation_counts(output: str) -> Option<(i64, i64)> {
+    // Search case-insensitively for "removed hidden flags from <digits> <kind>".
+    let lower = std.text.lower(output)
+    let prefix = "removed hidden flags from "
+    let concommands: Option<i64> = .None
+    let cvars: Option<i64> = .None
+    let pos: u64 = 0
+    while pos + prefix.len() <= lower.len() {
+        let .Some(found) = (try std.text.find(lower[pos..lower.len()].clone(), prefix)).ok() else { break }
+        let at = pos + found + prefix.len()
+        let end = at
+        while end < lower.len() && std.text.is_ascii_digit(lower.byte(end)) { end += 1 }
+        if end > at && end < lower.len() && lower.byte(end) == ' ' {
+            let count = (try std.num.parse_i64(lower[at..end].clone())).ok()
+            let rest = lower[end + 1..lower.len()].clone()
+            if count is .Some(value) {
+                if starts_with_word(rest, "concommands") { concommands = .Some(value) }
+                else if starts_with_word(rest, "cvars") { cvars = .Some(value) }
+            }
+        }
+        pos = at
+    }
+    match (concommands, cvars) {
+        (.Some(cmd_count), .Some(cvar_count)) => .Some((cmd_count, cvar_count)),
+        _ => .None,
+    }
+}
+
+/// starts_with_word checks whether text starts with word followed by end-of-string or a non-word character.
+priv fn starts_with_word(text: str, word: str) -> bool {
+    // Require exact word boundary after the prefix match.
+    if !text.starts_with(word) { return false }
+    if text.len() == word.len() { return true }
+    let next = text.byte(word.len())
+    let is_word = (next >= 'a' && next <= 'z') || (next >= '0' && next <= '9') || next == '_'
+    !is_word
+}
+
+/// renderer_warning returns a warning when the engine reports a non-DX11 render system.
+pub fn renderer_warning(used: str, initialized: str) -> Option<str> {
+    // Ignore DX11 sessions and unrecognized renderer strings.
+    let used_trim = std.text.trim(used)
+    let init_trim = std.text.trim(initialized)
+    let combined = std.text.lower("$used_trim $init_trim")
+    if combined.contains("dx11") { return .None }
+    let other: [str; 5] = ["vulkan", "d3d12", "dx12", "opengl", "null"]
+    let matched = false
+    for token in other {
+        if combined.contains(token) { matched = true }
+    }
+    if !matched { return .None }
+
+    // Format the warning naming whichever renderer string was reported.
+    let shown = if !used_trim.is_empty() {
+        used_trim
+    } else if !init_trim.is_empty() {
+        init_trim
+    } else {
+        "no renderer answer"
+    }
+    let warn_head = "This session is not rendering with DirectX 11 ($shown). The native camera and recorder need DX11; "
+    let warn_tail = "close the game, keep Dolly's graphics settings unchanged, and launch again."
+    .Some("$warn_head$warn_tail")
+}
+
+/// format_exit_hex renders the lower 32 bits of an exit code as uppercase 8-digit hex with "0x" prefix.
+priv fn format_exit_hex(exit_code: i64) -> str {
+    // Emit eight uppercase hexadecimal nibbles from most to least significant.
+    let value: u64 = exit_code.to_u64() & 0xFFFFFFFF
+    let digits = "0123456789ABCDEF"
+    let out: Vec<u8> = ['0', 'x']
+    let shift: i64 = 28
+    while shift >= 0 {
+        let nibble = (value >> shift.to_u64()) & 0xF
+        out.push(digits.byte(nibble))
+        shift -= 4
+    }
+    (try std.text.from_utf8(out)).unwrap_or("0x00000000")
+}
+
+/// GameDeathInfo holds the contextual fields needed to compose Controller._game_death_message.
+@derive(Eq)
+pub struct GameDeathInfo {
+    /// exit_code is the process exit code, or none if the process has not exited.
+    pub exit_code: Option<i64> = .None,
+    /// context describes what Dolly was doing when the game exited.
+    pub context: str,
+    /// replay_requested is true once playdemo has been sent in this session.
+    pub replay_requested: bool = false,
+    /// fatal is an optional fatal error line extracted from session logs.
+    pub fatal: Option<str> = .None,
+    /// steam_failed is true when Steam initialization failed before replay load.
+    pub steam_failed: bool = false,
+    /// has_native is true when the native camera bridge was configured for this session.
+    pub has_native: bool = false,
+    /// unlocker_advice is appended when fatal mentions Source2ServerConfig001.
+    pub unlocker_advice: str = "",
+    /// replay_name is the selected replay name from its header, if known.
+    pub replay_name: str = "",
+    /// recorded_build is the replay header build number, if known.
+    pub recorded_build: Option<i64> = .None,
+    /// map_name is the replay header map name, if known.
+    pub map_name: str = "",
+    /// game_build is the installed game build parsed from console output, if known.
+    pub game_build: Option<i64> = .None,
+    /// crash_suffix is optional crash dump / OOM summary text.
+    pub crash_suffix: str = "",
+}
+
+/// game_death_message builds a diagnostic explanation for a dead or unresponsive game process.
+pub fn game_death_message(info: GameDeathInfo) -> str {
+    // Format the leading process-exit reason.
+    let reason = match info.exit_code {
+        .None => "Deadlock stopped responding",
+        .Some(0) => "Deadlock closed",
+        .Some(code) => "Deadlock crashed (exit code $code, ${format_exit_hex(code)})",
+    }
+
+    // Handle Steam startup failures and explicit fatal log messages first.
+    if info.steam_failed {
+        let steam_a = "Deadlock reported 'Steam needs to be running' while initializing the game client. "
+        let steam_b = "Fully exit Steam (Steam > Exit, and end any remaining steam.exe in Task Manager), reopen Steam signed in, "
+        let steam_c = "make sure Steam and Dolly run at the same permission level (neither mismatched as Administrator), "
+        let steam_d = "and launch Deadlock once from Steam if needed before retrying."
+        return "$reason while ${info.context}. $steam_a$steam_b$steam_c$steam_d${info.crash_suffix}"
+    }
+    if info.fatal is .Some(fatal) {
+        if fatal.contains("Source2ServerConfig001") {
+            return "$reason while ${info.context}. ${info.unlocker_advice} Your shot remains available.${info.crash_suffix}"
+        }
+        let lower_fatal = std.text.lower(fatal)
+        let repair = if lower_fatal.contains("corrupt") || lower_fatal.contains("verify integrity") {
+            "In Steam, right-click Deadlock > Properties > Installed Files > Verify integrity of game files, then launch the replay again."
+        } else {
+            "Export diagnostics if this keeps happening."
+        }
+        return "$reason while ${info.context}. Deadlock reported: $fatal $repair Your shot remains available.${info.crash_suffix}"
+    }
+
+    // Pre-replay exits highlight overlay and driver fallback advice.
+    let is_startup_context = info.context == "waiting for the game console" || info.context == "waiting for hideout readiness"
+    if !info.replay_requested || is_startup_context {
+        let pre_a = "The game exited before the selected replay was loaded. Inspect the startup error or game dump before retrying."
+        let msg = "$reason while ${info.context}. $pre_a"
+        if info.has_native {
+            let ov_a = "If you use an in-game overlay such as U.GG, try fully exiting it (including from the system tray) before the next launch. "
+            let ov_b = "To compare, select Console (legacy) as the camera driver before a new session; "
+            let ov_c = "Native camera, in-game editor and layers are unavailable in that mode."
+            msg = "$msg $ov_a$ov_b$ov_c"
+        }
+        return "$msg${info.crash_suffix}"
+    }
+
+    // Post-replay crashes report known identities without asserting replay damage.
+    let details: Vec<str> = []
+    if !info.replay_name.is_empty() { details.push(info.replay_name.clone()) }
+    if info.recorded_build is .Some(rb) { details.push("recorded on game build $rb") }
+    if !info.map_name.is_empty() { details.push("map ${info.map_name}") }
+    let post_a = "This does not establish that the replay is damaged or incompatible. "
+    let post_b = "Export diagnostics so the game dump and session logs can be checked. Your shot remains available."
+    let out = "$reason while ${info.context}. $post_a$post_b"
+
+    // Append replay identity and installed game build when known.
+    if !details.is_empty() { out = "$out Selected replay: ${std.text.join(details, ", ")}." }
+    if info.game_build is .Some(gb) { out = "$out Installed game build: $gb." }
+    "$out${info.crash_suffix}"
+}
+
+/// game_exit_message appends a truncated command label and console error detail to game_death_message.
+pub fn game_exit_message(command: str, detail: str, base_info: GameDeathInfo) -> str {
+    let trimmed = std.text.trim(command)
+    let first_line = if trimmed.is_empty() {
+        "a console command"
+    } else {
+        let parts = std.text.split(trimmed, "\n")
+        let head = parts[0].clone()
+        if head.len() > 80 { head[0..80].clone() } else { head }
+    }
+    let info = GameDeathInfo { context: "Dolly was running '$first_line'", ..base_info.clone() }
+    "${game_death_message(info)} Console reported: $detail"
+}
