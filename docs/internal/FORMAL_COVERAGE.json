@@ -112,7 +112,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "c8de090c004e5f8aaf698111f19867833daec462b22ae0e88e7a7b450e46a01f",
+      "sha256": "5c7e9309dad92ea85b72f21f74b5b7b53aa9d186f9dbf0b4afaddb55c6c8d3c2",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -202,7 +202,7 @@
     },
     {
       "path": "dolly/_runtime_generated.py",
-      "sha256": "12964723dd0b8a451e01a294b5f4109fd9f6f865b88b7bdce8ac0af8099516da",
+      "sha256": "a1599019e69829b61192609c6658d44da828b12d3e9f1ea8ab0f53bb33a2703a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -1757,7 +1757,7 @@
     },
     {
       "path": "dolly/definitions.py",
-      "sha256": "26515c404a2f764d39010c5a2786ba31604339ad5d58c9d395a632fb91751b10",
+      "sha256": "c944acabd08d974273b6f2f80d6ee625c7193c27535522f44bc193749b3bcf30",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L03",
       "disposition": "stateful partial/open",
@@ -3340,7 +3340,7 @@
     },
     {
       "path": "dolly/follow_target.py",
-      "sha256": "31af8100a08099fef1cc908ad17626a2b9f201d007598c7631fdcc74432fce3f",
+      "sha256": "240da1f92658a2204be40ec81c62afde36876624e4919b538012e8a46342eed2",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -10546,7 +10546,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "e5d9b016bcb8aa7d3cd3d081b04139ab5ec91bda2f34dedf015bb0bf4a0e6dc6",
+      "sha256": "2e0d82e023f2fd695645251753649f2b270e329926fd455d4977b2aee83a5c1b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11766,7 +11766,7 @@
     },
     {
       "path": "native/include/dolly_replay_stream_generated.hpp",
-      "sha256": "5a934d8458bea23c04f0ee3f5e3bc008d581110c455604986b1d4255df67814d",
+      "sha256": "957e70a5f76bab237171254d23006ca8c35814264882f08437277e11e0bcdccf",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -12006,7 +12006,7 @@
     },
     {
       "path": "native/include/dolly_runtime_generated.hpp",
-      "sha256": "61c80f1042b1a760f494b189975c1d6fbd11cd9e92588bbbbd4b26fb42f58b8a",
+      "sha256": "3fae01caaf58ce02705a05b861f74b35c136acaeddd3555791adccb8accdc9c1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -14820,7 +14820,7 @@
     },
     {
       "path": "native/src/dolly_compat_generated.hpp",
-      "sha256": "3a3a62f4e09b6e2e46af22815e3130514a8bbb3122d535a09c08dedbac0189b1",
+      "sha256": "a8617b119507d70566645ca964fb6321f853e1fecce5f5096c35537f06c1cbf8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -14875,7 +14875,7 @@
     },
     {
       "path": "native/src/dolly_confetti.cpp",
-      "sha256": "6afeaa1b23bee6fbb7a68182855c3c06864090183b694ccb666b18462975fab6",
+      "sha256": "34fc58244e5240107190ee6f8d7e8afa5f8f502d56262acda6f4be1f7e4eff33",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -15242,7 +15242,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "38695bb53582ff1a64b9c014e6c29b3b5c9aa4e9dd1e6c5957d90537af646e44",
+      "sha256": "0a70de625807c5bd1f0fee25185bf4ff3404119926cd963e774b2b8c8aa4545b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -15420,7 +15420,7 @@
     },
     {
       "path": "native/src/dolly_follow_anchor_generated.hpp",
-      "sha256": "128c8a7a9bc61c371d501581b478d1f7fe11b7dc1fe7578153f326ec72a820de",
+      "sha256": "7ca64945c6b98c0a5d1c6f4b7be1f1e98edfee3208ea263d7a42267e4badf2e6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "generated",
       "disposition": "generated data/schema",
@@ -15894,7 +15894,7 @@
     },
     {
       "path": "native/src/dolly_overlay_panel.hpp",
-      "sha256": "487acb46a05fe12324e5d37d68c2fc19333772be3ab6ffebb2b109f0d8886685",
+      "sha256": "d3427433f96a8de0a5116b391fecb4c69394b8aea96a26c9f2c78bcd90b1e8bc",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -15948,7 +15948,7 @@
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
-      "sha256": "681c79a7d7a6ccf61ad70b0f54749bfec9b48c3766790d8f4094565d2229f075",
+      "sha256": "aefd3a99a53b97d6753e13d4a2d49566da097882f874d1a10bc1d8f0f43bd279",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16243,7 +16243,7 @@
     },
     {
       "path": "native/src/dolly_rail_design.hpp",
-      "sha256": "4fea1318a86d744aa1085dc0609b525c7d4a8342b6f9b6a6eb6db3f39748722f",
+      "sha256": "400111e77c74a25dc76979db3dffe8b34db1c81e28f929c5ebae9dd5d3bc0f6c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16296,7 +16296,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "ab6396c393dd8798df44c5200745021f1880d58af8971b2ecd981988c07afc68",
+      "sha256": "c14c468a95193de66c348e8125cddd54cead3958f35ab4c32149f4c7960c72fd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16485,7 +16485,7 @@
     },
     {
       "path": "native/src/dolly_rail_kit.cpp",
-      "sha256": "6aee4220fdfe27086bdbc33ec13d7a7b38c7dfb8d670d036e720545edb5e708b",
+      "sha256": "957af68dd524412159df9535f9586139a19cb668b0a98a700bfa70a823a71ce3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16514,7 +16514,7 @@
     },
     {
       "path": "native/src/dolly_rail_kit.hpp",
-      "sha256": "2999763d5fd4fa0179888e34ff25587931754bc43166eb7bf6fe37b104291aca",
+      "sha256": "a0f896605ec004d30768c7bb2a32c4bd8a2a18bce9bec67adc1f74d502232019",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16570,7 +16570,7 @@
     },
     {
       "path": "native/src/dolly_rail_panel.cpp",
-      "sha256": "6aa478d30e798d76dc31fb8b5b6561986754a083e47ae67826350cdb070e4e79",
+      "sha256": "b0bb0fdc2c5e492442fe6fe16636696af4b994d36ad47c7d855ec4b024fb219f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -17235,7 +17235,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "4b55f11763854938f3978abbcb0be9943ca7269b4367d5e552c26cf698e6293c",
+      "sha256": "db46a7b131c22357a85b55ae10bb147c6088c4e9a393da2c0f3cca2a8578d130",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -17647,7 +17647,7 @@
     },
     {
       "path": "native/src/dolly_studio_panel.cpp",
-      "sha256": "4b3a381247be85daab118128b77ad542b46b04666459b01840b57afbe69e846f",
+      "sha256": "cd63ba856d48269bcd342a02c428e4907ffb21e0ce2c8dc2c6f0fab0e105e18b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -17693,7 +17693,7 @@
     },
     {
       "path": "native/src/dolly_ui_layout.cpp",
-      "sha256": "eaca15f16b73a7585f008372cb78510e2b1a8c1bf28daee5038bb4ab0539fd8b",
+      "sha256": "5687ef8667e315416f77886be897506648b474f0a0a889497f782a6d7517102a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -18315,7 +18315,7 @@
     },
     {
       "path": "native/src/native_gameplay_effects_win.hpp",
-      "sha256": "e64d1ef33cd1b0f944c5bb42acf00ad263ffff625435389ee6c783a4ab84cd7a",
+      "sha256": "d8fbf519c486f72fb0648a84971b62bfc4281498f3a5e8fe3cc494dc213d6651",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -20011,7 +20011,7 @@
       "instances": [
         "DefinitionsFirstReadApi"
       ],
-      "owner_utf8_lf_sha256": "26515c404a2f764d39010c5a2786ba31604339ad5d58c9d395a632fb91751b10"
+      "owner_utf8_lf_sha256": "c944acabd08d974273b6f2f80d6ee625c7193c27535522f44bc193749b3bcf30"
     },
     "dolly/DialogRule.tla": {
       "path": "dolly/gui.py",
@@ -20978,7 +20978,7 @@
       "path": "README.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c040dd13fcfd69f70a5169d176a87f5900a469648c64e83ea0212f6788b53c06"
+      "sha256": "c09324855fcaff11d49c7a5179d830af060383a29a543145368fb9d470520a48"
     },
     {
       "path": "Recover_Game_Config.bat",
@@ -20995,7 +20995,7 @@
       "path": "SOURCE_FILES.txt",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "24700abb63300cf6c3a8b29c0db7c36177c40c0731366f15f139ea3fca05c567"
+      "sha256": "aa04b0e69ae93406b47c70359a3b4c17ba0cc980100d8f1c407ac93c4cb57262"
     },
     {
       "path": "SPECS.md",
@@ -21391,7 +21391,7 @@
       "path": "docs/CHANGELOG.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "2b8befdbca1736a5d6f2cb273be7b7f6839b584ee83fd1f50a9dfd2ccaf5c983"
+      "sha256": "1222056bb7c15780f9bcb67a9927e31f9a9415b6efd978fd552fb5d236933aeb"
     },
     {
       "path": "docs/DEFINITIONS.md",
@@ -22518,6 +22518,11 @@
     },
     {
       "path": "docs/RELEASE_NOTES_0.9.2-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/RELEASE_NOTES_0.9.20-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -24271,7 +24276,7 @@
       "path": "dolly/__init__.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c8de090c004e5f8aaf698111f19867833daec462b22ae0e88e7a7b450e46a01f"
+      "sha256": "5c7e9309dad92ea85b72f21f74b5b7b53aa9d186f9dbf0b4afaddb55c6c8d3c2"
     },
     {
       "path": "dolly/__main__.py",
@@ -24283,7 +24288,7 @@
       "path": "dolly/_runtime_generated.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "12964723dd0b8a451e01a294b5f4109fd9f6f865b88b7bdce8ac0af8099516da"
+      "sha256": "a1599019e69829b61192609c6658d44da828b12d3e9f1ea8ab0f53bb33a2703a"
     },
     {
       "path": "dolly/anim_audio.py",
@@ -24475,7 +24480,7 @@
       "path": "dolly/controller.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1385197373cd81af24df577b3c9d75c4604128424eb91f75eccda839f6d341aa"
+      "sha256": "bd9861fb687def34680046a401add3f425ad8f13282b19ef780c36d1f8a678cf"
     },
     {
       "path": "dolly/convar_response.py",
@@ -24517,7 +24522,7 @@
       "path": "dolly/definitions.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "26515c404a2f764d39010c5a2786ba31604339ad5d58c9d395a632fb91751b10"
+      "sha256": "c944acabd08d974273b6f2f80d6ee625c7193c27535522f44bc193749b3bcf30"
     },
     {
       "path": "dolly/demo_loop.py",
@@ -24613,7 +24618,7 @@
       "path": "dolly/editor_dispatch.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "d4bbc5456091d3380f9541fab5d81bb66ac434a3616da01d78c08f6b9782a538"
+      "sha256": "a9f9c5761089f4c5b89c1b8259885099ba3ac9a646972b2e0342108a1732b201"
     },
     {
       "path": "dolly/editor_dof.py",
@@ -24625,7 +24630,7 @@
       "path": "dolly/editor_publication.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "843ada816ddbb92ebb7ac094d2fe77ecbe1ce40eb53786cc9839ad9584f2cafc"
+      "sha256": "2cb0b0fd43ec6aeab575cb04528bcc1be1fb81ef9200867e9143bf6563314dd0"
     },
     {
       "path": "dolly/editor_session.py",
@@ -24637,13 +24642,13 @@
       "path": "dolly/editor_view.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "ed605d9586ff2e721d60b3c4b567bc16d8331a2828ff5bb8d72e533f45b3d324"
+      "sha256": "c50e9e97387de9add881de61e99d372c3f80c23cca41c22fa7e49f0a0c7e5612"
     },
     {
       "path": "dolly/editor_wire.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f2d888bfa336bf5c3dafdb58e696e5f43258f140aad471ce5329b32e2e59df1b"
+      "sha256": "d6688156a2ac6097e9aec96acf7efba7481f051aac867d5470646a21937e0eb1"
     },
     {
       "path": "dolly/encoder_select.py",
@@ -24655,7 +24660,7 @@
       "path": "dolly/export_audit.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "a79742d05f6531631e3fabd19fde8efd4b068a89e1a7a14170cdfbd3aac9341d"
+      "sha256": "c6ad45fe1028c7cf77ec7286834558a1a979f9cef94b273441b5d3e8f988e901"
     },
     {
       "path": "dolly/export_timing.py",
@@ -24720,7 +24725,7 @@
       "path": "dolly/follow_camera.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1653b345c4b24830eedc0c50b0cddab59550417f2a43fce262b677f52e074429"
+      "sha256": "84f1fda4ea038c218f103a682ed37a949afd5485e7ebf9e35a13f19a5e4d4792"
     },
     {
       "path": "dolly/follow_capabilities.py",
@@ -24732,13 +24737,13 @@
       "path": "dolly/follow_target.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "31af8100a08099fef1cc908ad17626a2b9f201d007598c7631fdcc74432fce3f"
+      "sha256": "240da1f92658a2204be40ec81c62afde36876624e4919b538012e8a46342eed2"
     },
     {
       "path": "dolly/fx_filter.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "bae5cc1f8b497c508199ee759bfa07c1bbfcb0611c5925649a4c5ccd80464a76"
+      "sha256": "76c82ac0832553d8012e8eaf43b6b34bfcd6eee012f08c4a7be573166a06f19d"
     },
     {
       "path": "dolly/game_installation.py",
@@ -24792,13 +24797,13 @@
       "path": "dolly/gui.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "77b5368ab2b05c44242bcf4906ec6f5569e5109fa829c359fa76bc0687ac7c0e"
+      "sha256": "54c914568419186cb49bb08e8b26fbc627a938e63b6df3c9d3d20527d1acecee"
     },
     {
       "path": "dolly/gui_layout.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "51284659a5301f2eef7c315185ba725b2641118798aff83cd51354884b1e403e"
+      "sha256": "e19b75692e8fdd21266a4bbabed1ad01aea2e56f6665f984c117ffb2e97ecc39"
     },
     {
       "path": "dolly/gui_theme.py",
@@ -24827,7 +24832,7 @@
       "path": "dolly/hud_presets.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "1069981b850376e7b88a362d2cd3dfb6037ab34ce13f26e439e66390844791d5"
+      "sha256": "06dfec221f4ba053543bb6e21e6be5d19d41021fd6cb57350f25d41f533a351e"
     },
     {
       "path": "dolly/input_diagnostics.py",
@@ -24857,7 +24862,7 @@
       "path": "dolly/layer_modes.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "7633db3b963caeb5346d698cd83e13dcd434eae4066fa9bddf84d2c200906ce9"
+      "sha256": "c406574559763252bf2df011092a50a924dfff970de34d5975a96b2c06bf58c3"
     },
     {
       "path": "dolly/lite_mode.py",
@@ -25006,19 +25011,19 @@
       "path": "dolly/player_encode.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "862a4b34bf1084af14b6f8c0dbedbb532c01525663d4bcdeadfcf6aefd2c0cc4"
+      "sha256": "98355f8387f95a740e21fb8afcabdbffbebfd1c012fa0bd4c5093a78ac04e7b6"
     },
     {
       "path": "dolly/player_layer.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b23521cb81684efdb193d0c0c0c91d65ff4979c775360420545d5bb431477b20"
+      "sha256": "55b7adab62aed04f67ada2242db3054ca2186ffe53281e9ffb90c992dc7a1f17"
     },
     {
       "path": "dolly/player_pixels.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "f06f5e409562ecc116b114d1768ab64dc9db392070cd3a7f0dc504ea0e1d6bdb"
+      "sha256": "68ea5d0405693633dd8dcdd741a71dc548e44066249927b252d2f7580683bacb"
     },
     {
       "path": "dolly/player_scratch.py",
@@ -25174,7 +25179,7 @@
       "path": "dolly/screenshot_ui.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3cd8e5c61f8598ca726ca5afefe7ebb0981e71c0b7aa059b166e4fd48bd603e5"
+      "sha256": "03a8b3ce5e9dee738a9e81f069119a46721455ed673e81e64d158646e000a972"
     },
     {
       "path": "dolly/seasonal_map.py",
@@ -25529,7 +25534,7 @@
       "path": "dolly/ui/export_page.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "b45468b07279fb92dd3322af5ea5e6fcc47fd03740bd9ebf891e07f1e59c4a66"
+      "sha256": "82f62537070eea2d261398531dbb0721d1c0619865238458126c90f88140c661"
     },
     {
       "path": "dolly/ui/fade.py",
@@ -25743,7 +25748,7 @@
       "path": "dolly/video_export.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "6e79673ba63e8e8288db771609fa0f07ed30e488d6f3a4b3d991bdbf6df0d718"
+      "sha256": "9fb19aee134e1f2cbb64c3bf4087542394100383171f86fbf949db53d7803758"
     },
     {
       "path": "dolly/viewport_pick.py",
@@ -26023,7 +26028,7 @@
       "path": "native/include/dolly_editor.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e1c41c5614b632e1bd0a6e12748a5798dbe51d29965222ace4bdd124a701c9ff"
+      "sha256": "2e0d82e023f2fd695645251753649f2b270e329926fd455d4977b2aee83a5c1b"
     },
     {
       "path": "native/include/dolly_effects.hpp",
@@ -26070,7 +26075,7 @@
       "path": "native/include/dolly_fx_filter_wire.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e1603f5fea40c93be773ad10a57bba29790549ed7912748b21465b8a6625f583"
+      "sha256": "11f415b177eed5895a64df18304144a85a4a3fbd884bb95916c5a42a5030afd8"
     },
     {
       "path": "native/include/dolly_hdr_tap.hpp",
@@ -26166,7 +26171,7 @@
       "path": "native/include/dolly_optical_dof_dx11.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "09c52e19d84ce88960756bcacec5a48d7774e98766670797418710718bf6608d"
+      "sha256": "03386fed6287f74ee598f307808b3270b25897af889369bf400ec302c556132b"
     },
     {
       "path": "native/include/dolly_optical_dof_wire.hpp",
@@ -26327,7 +26332,7 @@
       "path": "native/include/dolly_replay_stream_generated.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5a934d8458bea23c04f0ee3f5e3bc008d581110c455604986b1d4255df67814d"
+      "sha256": "957e70a5f76bab237171254d23006ca8c35814264882f08437277e11e0bcdccf"
     },
     {
       "path": "native/include/dolly_reshade.hpp",
@@ -26381,7 +26386,7 @@
       "path": "native/include/dolly_runtime_generated.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "61c80f1042b1a760f494b189975c1d6fbd11cd9e92588bbbbd4b26fb42f58b8a"
+      "sha256": "3fae01caaf58ce02705a05b861f74b35c136acaeddd3555791adccb8accdc9c1"
     },
     {
       "path": "native/include/dolly_sandbox_catalog.hpp",
@@ -26621,6 +26626,11 @@
     },
     {
       "path": "native/profiles/deadlock-2026-12-24-6956-complete.json",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/profiles/deadlock-2026-12-24-6959-complete.json",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -27455,7 +27465,7 @@
       "path": "native/src/dolly_compat_generated.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "3a3a62f4e09b6e2e46af22815e3130514a8bbb3122d535a09c08dedbac0189b1"
+      "sha256": "a8617b119507d70566645ca964fb6321f853e1fecce5f5096c35537f06c1cbf8"
     },
     {
       "path": "native/src/dolly_compat_runtime.hpp",
@@ -27467,7 +27477,7 @@
       "path": "native/src/dolly_confetti.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "6afeaa1b23bee6fbb7a68182855c3c06864090183b694ccb666b18462975fab6"
+      "sha256": "34fc58244e5240107190ee6f8d7e8afa5f8f502d56262acda6f4be1f7e4eff33"
     },
     {
       "path": "native/src/dolly_crypto_dx11.cpp",
@@ -27545,7 +27555,7 @@
       "path": "native/src/dolly_editor_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "5fe151618ecf508301f64034ea99153a0ab65bcf56e8077653f49fad01f18dee"
+      "sha256": "0a70de625807c5bd1f0fee25185bf4ff3404119926cd963e774b2b8c8aa4545b"
     },
     {
       "path": "native/src/dolly_effects.cpp",
@@ -27574,7 +27584,7 @@
       "path": "native/src/dolly_follow_anchor_generated.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "128c8a7a9bc61c371d501581b478d1f7fe11b7dc1fe7578153f326ec72a820de"
+      "sha256": "7ca64945c6b98c0a5d1c6f4b7be1f1e98edfee3208ea263d7a42267e4badf2e6"
     },
     {
       "path": "native/src/dolly_game_audio.cpp",
@@ -27646,7 +27656,7 @@
       "path": "native/src/dolly_optical_dof_dx11.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "6d166dea609708315c8f50c25c184823c7d8ad95af6d5fde31874af055b9c142"
+      "sha256": "1f30f14083eda090b809dc720a94bbf16135fe3cc28c1786a1f64892774e4fd1"
     },
     {
       "path": "native/src/dolly_overlay_assets.cpp",
@@ -27675,13 +27685,13 @@
       "path": "native/src/dolly_overlay_panel.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e1ee16c64e6ad599bcfa75920654d2b20a026940e36180d229339c1217ca90f4"
+      "sha256": "d3427433f96a8de0a5116b391fecb4c69394b8aea96a26c9f2c78bcd90b1e8bc"
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "c7d9dc9a2ca4bf6c16678ff898ed9ac38202d8b407d32c43af85441f3f8b0162"
+      "sha256": "aefd3a99a53b97d6753e13d4a2d49566da097882f874d1a10bc1d8f0f43bd279"
     },
     {
       "path": "native/src/dolly_path.cpp",
@@ -27693,7 +27703,7 @@
       "path": "native/src/dolly_player_capture.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "817b7e7cd5bad355826dd1de30b89ec2df02021ca4f455ff2e35bb32fa347b96"
+      "sha256": "6fc85c1bd36216929dcb43c327b6623dbca36657c08c51d0baff307d0a61ec78"
     },
     {
       "path": "native/src/dolly_post_fx_dx11.cpp",
@@ -27723,13 +27733,13 @@
       "path": "native/src/dolly_rail_design.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "8f131c71e07c46667c26245a5617b36bbac26807d9c7ab4190ce708c2fb9675e"
+      "sha256": "400111e77c74a25dc76979db3dffe8b34db1c81e28f929c5ebae9dd5d3bc0f6c"
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "cf927a652c480d8ded0003acae009d24a7174b67c4eb05ec744002a94d85439c"
+      "sha256": "c14c468a95193de66c348e8125cddd54cead3958f35ab4c32149f4c7960c72fd"
     },
     {
       "path": "native/src/dolly_rail_fields.cpp",
@@ -27765,13 +27775,13 @@
       "path": "native/src/dolly_rail_kit.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "6aee4220fdfe27086bdbc33ec13d7a7b38c7dfb8d670d036e720545edb5e708b"
+      "sha256": "957af68dd524412159df9535f9586139a19cb668b0a98a700bfa70a823a71ce3"
     },
     {
       "path": "native/src/dolly_rail_kit.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "2999763d5fd4fa0179888e34ff25587931754bc43166eb7bf6fe37b104291aca"
+      "sha256": "a0f896605ec004d30768c7bb2a32c4bd8a2a18bce9bec67adc1f74d502232019"
     },
     {
       "path": "native/src/dolly_rail_loop.cpp",
@@ -27783,7 +27793,7 @@
       "path": "native/src/dolly_rail_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "aeaca4e790c23ff996db0bba83f2e81f028117164e521892bb8c0f70efdab129"
+      "sha256": "b0bb0fdc2c5e492442fe6fe16636696af4b994d36ad47c7d855ec4b024fb219f"
     },
     {
       "path": "native/src/dolly_rail_theme.hpp",
@@ -27926,7 +27936,7 @@
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "4b55f11763854938f3978abbcb0be9943ca7269b4367d5e552c26cf698e6293c"
+      "sha256": "db46a7b131c22357a85b55ae10bb147c6088c4e9a393da2c0f3cca2a8578d130"
     },
     {
       "path": "native/src/dolly_seqlock_win.hpp",
@@ -27995,7 +28005,7 @@
       "path": "native/src/dolly_stage_fx_runtime_win.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "2dedee25f44e0bfd2a1b218bbbcfe8fa788279c60e1fc4a1baea2f921d00c401"
+      "sha256": "2f4623ff3891d256aaf8f408a20971062aa895de7259fdaf4dbee5731b1b5cdf"
     },
     {
       "path": "native/src/dolly_studio_kit.hpp",
@@ -28006,13 +28016,13 @@
       "path": "native/src/dolly_studio_panel.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "0a219e714990405566c6f75f068a02f2848bb052a6c39fab64d33169c93f47ba"
+      "sha256": "cd63ba856d48269bcd342a02c428e4907ffb21e0ce2c8dc2c6f0fab0e105e18b"
     },
     {
       "path": "native/src/dolly_ui_layout.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "eaca15f16b73a7585f008372cb78510e2b1a8c1bf28daee5038bb4ab0539fd8b"
+      "sha256": "5687ef8667e315416f77886be897506648b474f0a0a889497f782a6d7517102a"
     },
     {
       "path": "native/src/dolly_ui_storage.cpp",
@@ -28138,7 +28148,7 @@
       "path": "native/src/native_gameplay_effects_win.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "e64d1ef33cd1b0f944c5bb42acf00ad263ffff625435389ee6c783a4ab84cd7a"
+      "sha256": "d8fbf519c486f72fb0648a84971b62bfc4281498f3a5e8fe3cc494dc213d6651"
     },
     {
       "path": "native/src/native_minimap_win.hpp",
@@ -28400,7 +28410,7 @@
       "path": "native/tests/optical_dof_warp_tests.cpp",
       "category": "test",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "cdfe9101496d34a35fe50220aa17f25bc9716e52333bd6030c110c0433114cf3"
+      "sha256": "da17d2ac298e4a95da40d900a5be3ec666a78ffd3b779ddee01c83ec587341db"
     },
     {
       "path": "native/tests/overlay_smoke.cpp",
@@ -28904,7 +28914,7 @@
       "path": "packaging/dolly.spec",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "4f62adbde3ca185ecd5631c0bd8f8c1d4520b0c09466e9800fee19fbfb421b7b"
+      "sha256": "e91e8cc486f02357a9dc5110323b60ea86c09980644351755f6f4050cd4b0d7c"
     },
     {
       "path": "packaging/entrypoint.py",
@@ -30151,6 +30161,11 @@
     },
     {
       "path": "third_party/cvar_unlocker/unlocker-build-6954.patch",
+      "category": "external dependency/resource",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "third_party/cvar_unlocker/unlocker-build-6959.patch",
       "category": "external dependency/resource",
       "coverage": "explicit source role, not proof or execution coverage"
     },
@@ -31541,7 +31556,7 @@
       "path": "tools/fit_reference_voices.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
-      "sha256": "39e768df16aeae69880482688dd952e2cc03b9a960d1dcf4e08c15de9849a2c3"
+      "sha256": "0d25642b207f66a3af3e239c9ed3ad4c738cc32b6183662e4c611cd128b854b0"
     },
     {
       "path": "tools/format_cpp.py",

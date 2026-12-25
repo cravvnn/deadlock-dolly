@@ -1,2 +1,2 @@
 """Deadlock Dolly: local replay camera authoring."""
-__version__ = "0.9.19-beta"
+__version__ = "0.9.20-beta"
