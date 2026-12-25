@@ -1,0 +1,51 @@
+namespace dolly_core.runtime.assets
+
+/// OVERRIDE_RESOURCES lists Panorama UI files permitted to be customized by Dolly.
+pub const OVERRIDE_RESOURCES: [str; 5] = [
+    "panorama/layout/citadel_prewarm_assets_status.vxml_c",
+    "panorama/layout/hud_hideout.vxml_c",
+    "panorama/styles/citadel_prewarm_assets_status.vcss_c",
+    "panorama/styles/citadel_client_status.vcss_c",
+    "panorama/styles/citadel_hud_and_db_overlay.vcss_c",
+]
+
+/// PanoramaPin pairs a stock Panorama virtual path with its expected SHA-256 hex digest.
+@derive(Eq)
+pub struct PanoramaPin {
+    /// path is the VPK virtual path.
+    pub path: str,
+    /// expected_sha256 is the 64-char lowercase hexadecimal digest.
+    pub expected_sha256: str,
+}
+
+/// PanoramaHost abstracts reading compiled Panorama entries from pak01_dir.vpk.
+pub trait PanoramaHost {
+    /// rt_pano_read_entry reads the raw bytes of virtual_path from the stock VPK.
+    fn rt_pano_read_entry(mut host: Self, vpk_path: str, virtual_path: str) -> Vec<u8> fails { AssetsError }
+    /// rt_pano_sha256 returns the lowercase SHA-256 hex digest of raw bytes.
+    fn rt_pano_sha256(mut host: Self, bytes: [u8]) -> str
+}
+
+/// is_override_resource reports whether virtual_path is an approved Panorama UI override.
+pub fn is_override_resource(virtual_path: str) -> bool {
+    let lower = std.text.lower(virtual_path.replace("\\", "/"))
+    OVERRIDE_RESOURCES.any({ allowed => allowed == lower })
+}
+
+/// verify_stock_ui_digests confirms every pinned Panorama UI entry matches its reviewed digest.
+pub fn verify_stock_ui_digests<H: PanoramaHost>(
+    mut host: H, vpk_path: str, pins: [PanoramaPin],
+) fails { AssetsError } {
+    // Check each pinned entry and report all mismatched resources sorted.
+    let changed: Vec<str> = []
+    for pin in pins {
+        let payload = host.rt_pano_read_entry(vpk_path, pin.path)?
+        if std.text.lower(host.rt_pano_sha256(payload)) != std.text.lower(pin.expected_sha256) {
+            changed.push(pin.path.clone())
+        }
+    }
+    if !changed.is_empty() {
+        changed.sort()
+        fail asset_err("Deadlock's shader loading UI could not be verified. Changed stock resource: ${std.text.join(changed, ", ")}")
+    }
+}

@@ -1,0 +1,164 @@
+namespace dolly_core.runtime.updater
+
+/// ManifestEntry pairs a managed relative path with its lowercase SHA-256 hex digest.
+@derive(Eq)
+pub struct ManifestEntry {
+    /// path is the relative POSIX file path.
+    pub path: str,
+    /// sha256 is the 64-character lowercase hexadecimal digest.
+    pub sha256: str,
+}
+
+/// UpdateManifest represents a validated UPDATE_MANIFEST.json document.
+@derive(Eq)
+pub struct UpdateManifest {
+    /// schema is 1 (legacy) or 2 (split DollyApp.exe).
+    pub schema: i64,
+    /// version is the release version string.
+    pub version: str,
+    /// files lists every managed file and its digest.
+    pub files: Vec<ManifestEntry>,
+}
+
+/// ReleaseInfo holds a selected GitHub release asset ready for download and verification.
+@derive(Eq)
+pub struct ReleaseInfo {
+    /// version is the release version without a leading "v".
+    pub version: str,
+    /// url is the verified HTTPS GitHub release download URL.
+    pub url: str,
+    /// sha256 is the 64-character lowercase hexadecimal asset digest.
+    pub sha256: str,
+    /// size is the exact advertised byte size.
+    pub size: u64,
+    /// notes_url is the GitHub release tag page URL.
+    pub notes_url: str,
+    /// body holds the raw release notes text.
+    pub body: str,
+}
+
+/// parse_manifest_json validates UPDATE_MANIFEST.json bytes and required application entries.
+pub fn parse_manifest_json(raw: [u8]) -> UpdateManifest fails { UpdaterError } {
+    // Reject oversized or malformed JSON manifests.
+    if raw.len() > MAX_MANIFEST_BYTES { fail upd_err("Update manifest is too large") }
+    let doc = try { std.json.decode_bytes<std.json.Value>(raw)? } catch {
+        std.json.Bad { .. } => fail upd_err("Unsupported update manifest"),
+    }
+    if !doc.is_object() { fail upd_err("Unsupported update manifest") }
+
+    // Validate schema version and release version string.
+    let schema = read_opt_i64(doc, "schema") ?? 0
+    if schema != 1 && schema != 2 { fail upd_err("Unsupported update manifest") }
+    let .Some(version) = read_opt_str(doc, "version") else { fail upd_err("Unsupported update manifest") }
+    let _ = parse_version_key(version)?
+
+    // Validate every file entry against ownership, case-insensitive uniqueness and SHA-256 hex.
+    let files = parse_manifest_files(doc)?
+    let entry_file = if schema == 2 { "_internal/DollyApp.exe" } else { "DollyUpdater.exe" }
+    let required: [str; 4] = [
+        "Dolly.exe", entry_file, "_internal/native/bin/win64/DollyNative.dll",
+        "_internal/third_party/ffmpeg/bin/ffmpeg.exe",
+    ]
+    for needed in required {
+        if !files.any({ item => item.path == needed }) { fail upd_err("Update is missing required application files") }
+    }
+    UpdateManifest { schema, version, files }
+}
+
+/// parse_manifest_files decodes and checks the files object of an update manifest.
+priv fn parse_manifest_files(doc: std.json.Value) -> Vec<ManifestEntry> fails { UpdaterError } {
+    // Require unique case-insensitive owned filenames with SHA-256 digests.
+    let .Some(.Object { keys, values }) = doc.get_view("files") else { fail upd_err("Unsupported update manifest") }
+    let seen: Set<str> = Set.new()
+    let out: Vec<ManifestEntry> = []
+    for i in 0..keys.len() {
+        let name = keys[i].clone()
+        let lower = std.text.lower(name)
+        if !is_owned_name(name)? || !seen.insert(lower) { fail upd_err("Invalid update manifest file") }
+        let std.json.Value.Str { value: digest } = values[i] else { fail upd_err("Invalid update manifest file") }
+        if !is_sha256_hex(digest) { fail upd_err("Invalid update manifest file") }
+        out.push(ManifestEntry { path: name, sha256: digest.clone() })
+    }
+    out
+}
+
+/// build_manifest_json encodes an UpdateManifest as formatted JSON.
+pub fn build_manifest_json(manifest: UpdateManifest) -> str {
+    // Encode schema, version and file digest map as JSON.
+    let files_obj = std.json.object()
+    for entry in manifest.files { files_obj.push(entry.path, .Str { value: entry.sha256.clone() }) }
+    let out = std.json.object()
+    out.push("schema", std.json.Value.from_i64(manifest.schema))
+    out.push("version", .Str { value: manifest.version.clone() })
+    out.push("files", files_obj.finish())
+    "${std.json.encode(out.finish())}\n"
+}
+
+/// select_release evaluates a GitHub latest-release JSON payload against current version.
+pub fn select_release(doc: std.json.Value, current: str) -> Option<ReleaseInfo> fails { UpdaterError } {
+    // Ignore drafts, prereleases and versions not newer than current.
+    if !doc.is_object() { fail upd_err("Release metadata must be a JSON object") }
+    let draft = read_opt_bool(doc, "draft") ?? true
+    let prerelease = read_opt_bool(doc, "prerelease") ?? true
+    if draft || prerelease { return .None }
+    let tag = read_opt_str(doc, "tag_name") ?? ""
+    if compare_versions(parse_version_key(tag)?, parse_version_key(current)?) <= 0 { return .None }
+
+    // Find the unique uploaded Windows x64 zip asset.
+    let version = if tag.starts_with("v") { tag[1..].clone() } else { tag.clone() }
+    let asset_name = "Deadlock_Dolly_${version}_Windows_x64.zip"
+    let asset = find_unique_asset(doc, asset_name)?
+    let url = read_opt_str(asset, "browser_download_url") ?? ""
+    let expected = "https://github.com/$REPOSITORY/releases/download/$tag/$asset_name"
+    let size = read_opt_u64(asset, "size") ?? 0
+    if url != expected || size == 0 || size > MAX_DOWNLOAD_BYTES { fail upd_err("Invalid Windows release asset") }
+
+    // Require a valid sha256:<64 hex> digest on the release asset.
+    let digest = read_opt_str(asset, "digest") ?? ""
+    if !digest.starts_with("sha256:") || !is_sha256_hex(digest[7..].clone()) {
+        fail upd_err("Latest release is missing its GitHub SHA-256 digest; update deferred")
+    }
+    .Some(ReleaseInfo {
+        version, url, sha256: digest[7..].clone(), size,
+        notes_url: "https://github.com/$REPOSITORY/releases/tag/$tag",
+        body: read_opt_str(doc, "body") ?? "",
+    })
+}
+
+/// find_unique_asset locates the single uploaded release asset matching target_name.
+priv fn find_unique_asset(doc: std.json.Value, target_name: str) -> std.json.Value fails { UpdaterError } {
+    let .Some(.List { items }) = doc.get_view("assets") else { fail upd_err("Latest release has no unique Windows x64 package") }
+    let found: Option<std.json.Value> = .None
+    for i in 0..items.len() {
+        let item = items[i]
+        if item.is_object() && read_opt_str(item, "name") == .Some(target_name.clone()) && read_opt_str(item, "state") == .Some("uploaded") {
+            if found.is_some() { fail upd_err("Latest release has no unique Windows x64 package") }
+            found = .Some(item.clone())
+        }
+    }
+    found ?? fail upd_err("Latest release has no unique Windows x64 package")
+}
+
+/// read_opt_str returns an optional string member of doc.
+priv fn read_opt_str(doc: std.json.Value, key: str) -> Option<str> {
+    let .Some(value) = doc.get_view(key) else { return .None }
+    if value is .Str { value: text } { .Some(text.clone()) } else { .None }
+}
+
+/// read_opt_i64 returns an optional integer member of doc.
+priv fn read_opt_i64(doc: std.json.Value, key: str) -> Option<i64> {
+    let .Some(value) = doc.get_view(key) else { return .None }
+    value.as_i64()
+}
+
+/// read_opt_u64 returns an optional unsigned integer member of doc.
+priv fn read_opt_u64(doc: std.json.Value, key: str) -> Option<u64> {
+    let .Some(value) = doc.get_view(key) else { return .None }
+    value.as_u64()
+}
+
+/// read_opt_bool returns an optional boolean member of doc.
+priv fn read_opt_bool(doc: std.json.Value, key: str) -> Option<bool> {
+    let .Some(value) = doc.get_view(key) else { return .None }
+    value.as_bool()
+}

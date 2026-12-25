@@ -1,0 +1,171 @@
+namespace dolly_core.runtime.updater
+
+/// REPOSITORY is the GitHub slug hosting official Dolly releases.
+pub const REPOSITORY: str = "cravvnn/deadlock-dolly"
+/// LATEST_URL is the GitHub API endpoint queried for the latest release.
+pub const LATEST_URL: str = "https://api.github.com/repos/cravvnn/deadlock-dolly/releases/latest"
+/// MANIFEST_NAME is the filename storing verified update checksums.
+pub const MANIFEST_NAME: str = "UPDATE_MANIFEST.json"
+/// PENDING_FILE marks an update install in progress for recovery.
+pub const PENDING_FILE: str = "DOLLY_UPDATE_PENDING.json"
+/// MAX_DOWNLOAD_BYTES is the 1 GiB cap on release archive downloads.
+pub const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024
+/// MAX_UNPACKED_BYTES is the 4 GiB cap on unpacked update payloads.
+pub const MAX_UNPACKED_BYTES: u64 = 4 * MAX_DOWNLOAD_BYTES
+/// MAX_ARCHIVE_ENTRIES caps the number of files extracted from one update archive.
+pub const MAX_ARCHIVE_ENTRIES: u64 = 20000
+/// MAX_MANIFEST_BYTES caps UPDATE_MANIFEST.json reads at 8 MiB.
+pub const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024
+
+/// UpdaterError reports why release discovery, validation or staging failed.
+@derive(Eq)
+pub struct UpdaterError {
+    /// message explains the refusal for the user.
+    pub message: str,
+}
+
+/// upd_err constructs an UpdaterError from message.
+priv fn upd_err(message: str) -> UpdaterError { UpdaterError { message: message.clone() } }
+
+/// VersionKey holds a comparable semantic release version.
+@derive(Copy, Eq)
+pub struct VersionKey {
+    /// major is the major version number.
+    pub major: u64,
+    /// minor is the minor version number.
+    pub minor: u64,
+    /// patch is the patch version number.
+    pub patch: u64,
+    /// stage ranks alpha=0, beta=1, rc=2, stable=3.
+    pub stage: u8,
+    /// pre_number is the prerelease counter, or zero for stable releases.
+    pub pre_number: u64,
+}
+
+/// parse_version_key parses a version string such as "v0.9.13-beta" or "1.2.3".
+pub fn parse_version_key(raw: str) -> VersionKey fails { UpdaterError } {
+    // Strip an optional leading "v" and split off the optional prerelease tag.
+    let text = if raw.starts_with("v") { raw[1..].clone() } else { raw.clone() }
+    if text.is_empty() { fail upd_err("Unsupported release version") }
+    let (core_part, pre_part) = split_first(text, "-")
+    let parts = std.text.split(core_part, ".")
+    if parts.len() != 3 { fail upd_err("Unsupported release version") }
+    let major = parse_digits_u64(parts[0])?
+    let minor = parse_digits_u64(parts[1])?
+    let patch = parse_digits_u64(parts[2])?
+
+    // Decode the optional alpha/beta/rc stage and counter.
+    if pre_part.is_empty() {
+        return VersionKey { major, minor, patch, stage: 3, pre_number: 0 }
+    }
+    let (stage, num_text) = parse_prerelease(pre_part)?
+    let pre_number = if num_text.is_empty() { 0 } else { parse_digits_u64(num_text)? }
+    VersionKey { major, minor, patch, stage, pre_number }
+}
+
+/// compare_versions returns -1 when a < b, 0 when equal, or 1 when a > b.
+pub fn compare_versions(a: VersionKey, b: VersionKey) -> i32 {
+    // Compare major, minor, patch, stage and prerelease counter in order.
+    if a.major != b.major { return if a.major < b.major { -1 } else { 1 } }
+    if a.minor != b.minor { return if a.minor < b.minor { -1 } else { 1 } }
+    if a.patch != b.patch { return if a.patch < b.patch { -1 } else { 1 } }
+    if a.stage != b.stage { return if a.stage < b.stage { -1 } else { 1 } }
+    if a.pre_number != b.pre_number { return if a.pre_number < b.pre_number { -1 } else { 1 } }
+    0
+}
+
+/// is_sha256_hex reports whether text is exactly 64 lowercase hexadecimal digits.
+pub fn is_sha256_hex(text: str) -> bool {
+    if text.len() != 64 { return false }
+    for b in std.bytes.of_str(text) {
+        let is_digit = b >= '0' && b <= '9'
+        let is_hex = b >= 'a' && b <= 'f'
+        if !is_digit && !is_hex { return false }
+    }
+    true
+}
+
+/// safe_update_name validates a relative POSIX archive path against traversal and reserved names.
+pub fn safe_update_name(name: str) -> str fails { UpdaterError } {
+    // Reject empty, absolute, backslash, drive-letter or trailing-slash paths.
+    if name.is_empty() || name.starts_with("/") || name.ends_with("/") || name.contains("\\") || name.contains(":") {
+        fail upd_err("Unsafe update path")
+    }
+    let parts = std.text.split(name, "/")
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." || part.ends_with(".") || part.ends_with(" ") {
+            fail upd_err("Unsafe update path")
+        }
+        for b in std.bytes.of_str(part) {
+            if b < 32 { fail upd_err("Unsafe update path") }
+        }
+        if is_windows_device(part) { fail upd_err("Unsafe update path") }
+    }
+    name.clone()
+}
+
+/// is_owned_name reports whether a validated relative path belongs to the managed Dolly install.
+pub fn is_owned_name(name: str) -> bool fails { UpdaterError } {
+    let checked = safe_update_name(name)?
+    if checked.starts_with("_internal/") { return true }
+    let owned: [str; 10] = [
+        "Dolly.exe", "DollyUpdater.exe", "BUILD_INFO.json", "LICENSE.txt", "Start_Here.txt",
+        "Video_and_ReShade.md", "LAYER_EXPORT.md", "Updating.md", "Supported_Camera_Cvars.md", "Supported_Camera_Cvars.json",
+    ]
+    owned.any({ item => item == checked })
+}
+
+/// is_allowed_redirect_url checks that an update redirect stays on HTTPS GitHub release hosts.
+pub fn is_allowed_redirect_url(url: str) -> bool {
+    // Allow HTTPS redirects only to GitHub release download hosts.
+    if !url.starts_with("https://") { return false }
+    let rest = url[8..].clone()
+    let (authority, _) = split_first(rest, "/")
+    let (host, _) = split_first(authority, ":")
+    let lower = std.text.lower(host)
+    lower == "github.com" || lower == "release-assets.githubusercontent.com" || lower == "objects.githubusercontent.com"
+}
+
+/// is_antivirus_error_code reports whether a Windows error code indicates antivirus blocking.
+pub fn is_antivirus_error_code(winerror: i32) -> bool { winerror == 225 || winerror == 226 || winerror == 1260 }
+
+/// split_first splits text at the first occurrence of sep.
+priv fn split_first(text: str, sep: str) -> (str, str) {
+    let .Some(at) = (try std.text.find(text, sep)).ok() else { return (text.clone(), "") }
+    (text[..at].clone(), text[at + sep.len()..].clone())
+}
+
+/// parse_digits_u64 parses a non-empty ASCII decimal string.
+priv fn parse_digits_u64(text: str) -> u64 fails { UpdaterError } {
+    if text.is_empty() { fail upd_err("Unsupported release version") }
+    for b in std.bytes.of_str(text) {
+        if b < '0' || b > '9' { fail upd_err("Unsupported release version") }
+    }
+    try { std.num.parse_u64(text)? } catch { _ => fail upd_err("Unsupported release version") }
+}
+
+/// parse_prerelease splits alpha/beta/rc and optional numeric suffix.
+priv fn parse_prerelease(text: str) -> (u8, str) fails { UpdaterError } {
+    // Match the longest known stage prefix.
+    let (stage, rest): (u8, str) = if text.starts_with("alpha") { (0, text[5..].clone()) }
+        else if text.starts_with("beta") { (1, text[4..].clone()) }
+        else if text.starts_with("rc") { (2, text[2..].clone()) }
+        else { fail upd_err("Unsupported release version") }
+    if rest.is_empty() { return (stage, "") }
+    let trimmed = if rest.starts_with(".") || rest.starts_with("-") { rest[1..].clone() } else { rest }
+    if trimmed.is_empty() { fail upd_err("Unsupported release version") }
+    (stage, trimmed)
+}
+
+/// is_windows_device detects reserved Windows device basenames (CON, PRN, AUX, NUL, COM1-9, LPT1-9).
+priv fn is_windows_device(part: str) -> bool {
+    // Reject CON, PRN, AUX, NUL and COM1-9 / LPT1-9 basenames.
+    let (stem, _) = split_first(part, ".")
+    let upper = std.text.upper(stem)
+    if upper == "CON" || upper == "PRN" || upper == "AUX" || upper == "NUL" { return true }
+    if upper.len() == 4 && (upper.starts_with("COM") || upper.starts_with("LPT")) {
+        let digit = upper.byte(3)
+        return digit >= '1' && digit <= '9'
+    }
+    false
+}

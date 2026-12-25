@@ -1,0 +1,41 @@
+namespace dolly_core.runtime.updater
+
+/// SelfTestResult summarizes the validation of a bundled updater self-test JSON report.
+@derive(Eq)
+pub struct SelfTestResult {
+    /// ok is true when the report contains zero failures and all required checks passed.
+    pub ok: bool,
+    /// version is the reported application version.
+    pub version: str,
+    /// issues lists any failed or missing self-test checks.
+    pub issues: Vec<str>,
+}
+
+/// validate_self_test_report verifies the JSON payload emitted by Dolly self-test mode.
+pub fn validate_self_test_report(doc: std.json.Value) -> SelfTestResult {
+    // Require an object with ok=true and a valid semantic version string.
+    let issues: Vec<str> = []
+    if !doc.is_object() { return SelfTestResult { ok: false, version: "", issues: ["Self-test report is not a JSON object"] } }
+    let ok_flag = if doc.get_view("ok") is .Some(v) { v.as_bool() == .Some(true) } else { false }
+    if !ok_flag { issues.push("Self-test reported failure") }
+    let version = if doc.get_view("version") is .Some(v) { v.as_str() ?? "" } else { "" }
+    if (try parse_version_key(version)).is_err() { issues.push("Self-test version is invalid") }
+
+    // Collect any explicit error strings in the report.
+    if doc.get_view("error") is .Some(err) {
+        if err.as_str() is .Some(text) && !std.text.trim(text).is_empty() { issues.push(text.clone()) }
+    }
+    SelfTestResult { ok: issues.is_empty(), version, issues }
+}
+
+/// check_pending_update parses DOLLY_UPDATE_PENDING.json and returns the target workspace path.
+pub fn check_pending_update(raw: [u8]) -> str fails { UpdaterError } {
+    // Decode the pending marker JSON and return its work folder.
+    let doc = try { std.json.decode_bytes<std.json.Value>(raw)? } catch {
+        std.json.Bad { .. } => fail upd_err("Pending update marker is invalid JSON"),
+    }
+    if !doc.is_object() { fail upd_err("Pending update marker must be a JSON object") }
+    let work = if doc.get_view("work") is .Some(v) { v.as_str() ?? "" } else { "" }
+    if std.text.trim(work).is_empty() { fail upd_err("Pending update marker is missing work directory") }
+    work
+}

@@ -1,0 +1,114 @@
+namespace dolly_core.runtime.env
+
+/// MAX_EVIDENCE bounds the number of refusal reasons recorded for one mount.
+pub const MAX_EVIDENCE: u64 = 4
+
+/// MountDecision classifies a mounted addon or search path under the mod policy.
+@derive(Copy, Eq)
+pub enum MountDecision {
+    /// Allowed means the mount contains only approved skin, audio or map content.
+    Allowed,
+    /// Denied means the mount overrides restricted visual, UI or startup assets.
+    Denied,
+    /// Empty means the mount holds no recognized content.
+    Empty,
+}
+
+/// MountReport holds the policy decision and up to MAX_EVIDENCE explanations.
+@derive(Eq)
+pub struct MountReport {
+    /// path is the inspected mount path.
+    pub path: str,
+    /// decision is Allowed, Denied or Empty.
+    pub decision: MountDecision,
+    /// evidence lists up to MAX_EVIDENCE reason strings.
+    pub evidence: Vec<str>,
+    /// overridden is true when allow_overrides permitted a denied mount.
+    pub overridden: bool = false,
+}
+
+/// is_allowed_root reports whether a top-level archive folder holds allowed asset types.
+pub fn is_allowed_root(root: str) -> bool {
+    let allowed: [str; 9] = [
+        "models", "maps", "sound", "sounds", "soundevents", "scenes", "animations", "animgraphs", "materials",
+    ]
+    allowed.any({ name => name == std.text.lower(root) })
+}
+
+/// is_denied_root reports whether a top-level folder overrides restricted game content.
+pub fn is_denied_root(root: str) -> bool {
+    let denied: [str; 9] = [
+        "panorama", "shaders", "cfg", "scripts", "particles", "effects", "resource", "tools", "dev",
+    ]
+    denied.any({ name => name == std.text.lower(root) })
+}
+
+/// is_allowed_asset_path checks a normalized slash-separated virtual asset path.
+pub fn is_allowed_asset_path(virtual_path: str) -> bool {
+    // Enforce allowed root folders and restrict materials/ to models/ and maps/.
+    let parts = clean_parts(virtual_path)
+    if parts.is_empty() { return false }
+    let root = std.text.lower(parts[0])
+    if is_denied_root(root) { return false }
+    if root == "materials" {
+        if parts.len() <= 1 { return false }
+        let sub = std.text.lower(parts[1])
+        return sub == "models" || sub == "maps"
+    }
+    is_allowed_root(root)
+}
+
+/// denial_reason returns why a virtual path violates mod policy, or none when allowed.
+pub fn denial_reason(virtual_path: str) -> Option<str> {
+    // Explain why a disallowed root or material path violates mod policy.
+    let parts = clean_parts(virtual_path)
+    if parts.is_empty() || is_allowed_asset_path(virtual_path) { return .None }
+    let root = std.text.lower(parts[0])
+    if is_denied_root(root) {
+        return .Some("${parts[0]}/ changes rendering, interface or startup content")
+    }
+    if root == "materials" {
+        let label = if parts.len() > 1 { "${parts[0]}/${parts[1]}" } else { parts[0].clone() }
+        return .Some("$label overrides a visual material")
+    }
+    .Some("${parts[0]}/ is not skin or map content")
+}
+
+/// classify_mount_entries evaluates all virtual file paths inside one mount.
+pub fn classify_mount_entries(path: str, entries: [str], allow_overrides: bool = false) -> MountReport {
+    // Collect up to MAX_EVIDENCE denial reasons while tracking whether any asset exists.
+    let evidence: Vec<str> = []
+    let saw_content = false
+    for entry in entries {
+        let parts = clean_parts(entry)
+        if parts.is_empty() { continue }
+        saw_content = true
+        if denial_reason(entry) is .Some(reason) {
+            if evidence.len() < MAX_EVIDENCE && !evidence.contains(reason) { evidence.push(reason) }
+        }
+    }
+
+    // Decide Allowed, Denied or Empty and record whether allow_overrides bypassed denial.
+    if !evidence.is_empty() {
+        let decision: MountDecision = if allow_overrides { .Allowed } else { .Denied }
+        return MountReport { path: path.clone(), decision, evidence, overridden: allow_overrides }
+    }
+    MountReport { path: path.clone(), decision: if saw_content { .Allowed } else { .Empty }, evidence }
+}
+
+/// is_content_mount_key reports whether a gameinfo.gi SearchPaths key names asset mounts.
+pub fn is_content_mount_key(key: str) -> bool {
+    let lower = std.text.lower(std.text.trim(key))
+    lower == "game" || lower == "addonroot" || lower == "officialaddonroot"
+}
+
+/// clean_parts splits a virtual path into non-empty forward-slash components.
+priv fn clean_parts(path: str) -> Vec<str> {
+    let normalized = path.replace("\\", "/")
+    let out: Vec<str> = []
+    for part in std.text.split(normalized, "/") {
+        let trimmed = std.text.trim(part)
+        if !trimmed.is_empty() && trimmed != "." { out.push(trimmed) }
+    }
+    out
+}

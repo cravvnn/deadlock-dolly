@@ -1,0 +1,157 @@
+namespace dolly_core.runtime.assets
+
+/// PRESET_NAME is the bundled ReShade preset filename.
+pub const PRESET_NAME: str = "Deadlock-Dolly.ini"
+/// OVERLAY_KEY_OFF disables the ReShade overlay hotkey binding.
+pub const OVERLAY_KEY_OFF: str = "0,0,0,0"
+
+/// ReshadeReport summarizes changes made when preparing ReShade.ini.
+@derive(Eq)
+pub struct ReshadeReport {
+    /// content is the updated ReShade.ini text.
+    pub content: str,
+    /// shader_paths is the merged EffectSearchPaths value.
+    pub shader_paths: str,
+    /// texture_paths is the merged TextureSearchPaths value.
+    pub texture_paths: str,
+    /// preset_path is the preset path written into PresetPath.
+    pub preset_path: str,
+}
+
+/// ReshadeHost abstracts filesystem inspection for pure ReShade configuration planning.
+pub trait ReshadeHost {
+    /// rt_rs_exists reports whether path exists on disk.
+    fn rt_rs_exists(mut host: Self, path: str) -> bool
+    /// rt_rs_read_text reads a UTF-8 config file.
+    fn rt_rs_read_text(mut host: Self, path: str) -> str fails { AssetsError }
+    /// rt_rs_write_text writes updated config text atomically.
+    fn rt_rs_write_text(mut host: Self, path: str, content: str) fails { AssetsError }
+}
+
+/// merge_path_list appends new search paths to a comma-separated ReShade path list without duplicates.
+pub fn merge_path_list(existing: str, additions: [str]) -> str {
+    // Seed with trimmed existing entries and track case-folded normalized keys.
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    if !existing.is_empty() {
+        for raw in std.text.split(existing, ",") {
+            let trimmed = std.text.trim(raw)
+            if trimmed.is_empty() { continue }
+            let key = normalize_search_path(trimmed)
+            if seen.insert(key) { out.push(trimmed) }
+        }
+    }
+
+    // Append new paths that are not already present.
+    for add in additions {
+        let trimmed = std.text.trim(add)
+        if trimmed.is_empty() { continue }
+        let key = normalize_search_path(trimmed)
+        if seen.insert(key) { out.push(trimmed) }
+    }
+    std.text.join(out, ",")
+}
+
+/// library_issue checks that a selected shader library root contains Shaders or Textures.
+pub fn library_issue(has_shaders: bool, has_textures: bool) -> Option<str> {
+    if !has_shaders && !has_textures {
+        return .Some("Select a ReShade shader library folder containing Shaders or Textures.")
+    }
+    .None
+}
+
+/// runtime_issue validates a ReShade runtime filename choice.
+pub fn runtime_issue(selected_path: str) -> Option<str> {
+    let name = std.text.lower(std.path.file_name(selected_path) ?? "")
+    if name.is_empty() { return .Some("Select a ReShade runtime DLL (dxgi.dll or ReShade64.dll).") }
+    if !name.ends_with(".dll") { return .Some("ReShade runtime must be a .dll file.") }
+    .None
+}
+
+/// update_reshade_ini updates EffectSearchPaths, TextureSearchPaths, PresetPath and overlay key.
+pub fn update_reshade_ini(
+    existing: str, shader_adds: [str], texture_adds: [str], preset_path: str,
+) -> ReshadeReport {
+    // Split INI text into mutable lines.
+    let lines: Vec<str> = if existing.is_empty() { [] } else { std.text.split(existing, "\n") }
+    let current_shaders = find_ini_value(lines, "GENERAL", "EffectSearchPaths")
+    let current_textures = find_ini_value(lines, "GENERAL", "TextureSearchPaths")
+    let merged_shaders = merge_path_list(current_shaders, shader_adds)
+    let merged_textures = merge_path_list(current_textures, texture_adds)
+
+    // Write merged keys into [GENERAL] and disable the overlay key under [INPUT].
+    set_ini_value(mut lines, "GENERAL", "EffectSearchPaths", merged_shaders)
+    set_ini_value(mut lines, "GENERAL", "TextureSearchPaths", merged_textures)
+    if !preset_path.is_empty() { set_ini_value(mut lines, "GENERAL", "PresetPath", preset_path) }
+    set_ini_value(mut lines, "INPUT", "KeyOverlay", OVERLAY_KEY_OFF)
+    ReshadeReport {
+        content: "${std.text.join(lines, "\n")}\n",
+        shader_paths: merged_shaders,
+        texture_paths: merged_textures,
+        preset_path: preset_path.clone(),
+    }
+}
+
+/// find_ini_value returns the existing value for key inside section, or empty text.
+priv fn find_ini_value(lines: [str], section: str, key: str) -> str {
+    // Scan lines inside the matching INI section for key.
+    let in_section = false
+    let want_header = "[${std.text.upper(section)}]"
+    let want_key = std.text.lower(key)
+    for line in lines {
+        let trimmed = std.text.trim(line)
+        if trimmed.starts_with("[") && trimmed.ends_with("]") {
+            in_section = std.text.upper(trimmed) == want_header
+            continue
+        }
+        if !in_section { continue }
+        let .Some(eq) = (try std.text.find(trimmed, "=")).ok() else { continue }
+        if std.text.lower(std.text.trim(trimmed[..eq].clone())) == want_key {
+            return std.text.trim(trimmed[eq + 1..].clone())
+        }
+    }
+    ""
+}
+
+/// set_ini_value updates or appends key=value under section, creating section if missing.
+priv fn set_ini_value(mut lines: Vec<str>, section: str, key: str, value: str) {
+    // Locate the section header and its exclusive end line.
+    let want_header = "[${std.text.upper(section)}]"
+    let want_key = std.text.lower(key)
+    let start: Option<u64> = .None
+    let end = lines.len()
+    for i in 0..lines.len() {
+        let trimmed = std.text.trim(lines[i])
+        if trimmed.starts_with("[") && trimmed.ends_with("]") {
+            if start.is_some() { end = i; break }
+            if std.text.upper(trimmed) == want_header { start = .Some(i) }
+        }
+    }
+
+    // Create the section at the end when absent.
+    let .Some(header_idx) = start else {
+        if !lines.is_empty() && !std.text.trim(lines[lines.len() - 1]).is_empty() { lines.push("") }
+        lines.push("[$section]")
+        lines.push("$key=$value")
+        return
+    }
+
+    // Replace an existing matching key or insert at the end of the section.
+    for i in header_idx + 1..end {
+        let trimmed = std.text.trim(lines[i])
+        if (try std.text.find(trimmed, "=")) is .Ok(eq) {
+            if std.text.lower(std.text.trim(trimmed[..eq].clone())) == want_key {
+                lines[i] = "$key=$value"
+                return
+            }
+        }
+    }
+    let _ = try lines.insert(end, "$key=$value")
+}
+
+/// normalize_search_path lowercases and converts backslashes to forward slashes for dedup.
+priv fn normalize_search_path(path: str) -> str {
+    let norm = std.text.lower(path.replace("\\", "/"))
+    while norm.ends_with("/") { norm = norm[..norm.len() - 1].clone() }
+    norm
+}

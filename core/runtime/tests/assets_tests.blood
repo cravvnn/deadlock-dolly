@@ -1,0 +1,102 @@
+namespace dolly_core.runtime.assets
+
+/// FakePreloadHost serves scripted code spans and ready flags.
+priv struct FakePreloadHost {
+    /// code maps RVAs to byte slices.
+    code: Map<u64, Vec<u8>> = Map.new(),
+    /// manager_ready controls rt_preload_manager_ready.
+    manager_ready: bool = true,
+    /// intro_done controls rt_preload_intro_done.
+    intro_done: bool = true,
+}
+
+impl PreloadHost for FakePreloadHost {
+    /// rt_preload_read_code returns scripted code bytes.
+    fn rt_preload_read_code(mut host: Self, rva: u64, _size: u64) -> Vec<u8> fails { AssetsError } {
+        host.code.lookup(rva) ?? fail asset_err("Missing span")
+    }
+    /// rt_preload_manager_ready returns the fake manager state.
+    fn rt_preload_manager_ready(mut host: Self) -> bool { host.manager_ready }
+    /// rt_preload_intro_done returns the fake intro escape state.
+    fn rt_preload_intro_done(mut host: Self) -> bool { host.intro_done }
+}
+
+/// FakeDesktopHost captures notifications and written reports.
+priv struct FakeDesktopHost {
+    /// reports stores written (path, content) pairs.
+    reports: Vec<(str, str)> = [],
+    /// notices stores (message, is_error) pairs.
+    notices: Vec<(str, bool)> = [],
+}
+
+impl DesktopHost for FakeDesktopHost {
+    /// rt_desk_notify records notifications.
+    fn rt_desk_notify(mut host: Self, message: str, is_error: bool) { host.notices.push((message.clone(), is_error)) }
+    /// rt_desk_write_report stores report text.
+    fn rt_desk_write_report(mut host: Self, path: str, content: str) fails { AssetsError } {
+        host.reports.push((path.clone(), content.clone()))
+    }
+}
+
+test "screenshot helpers sanitize names, rewrite render flags and align frame times" {
+    assert default_still_path("Bridge Push!", "/stills/", "20261225") == "/stills/Bridge_Push__still_20261225"
+    assert build_still_output_paths("/out/").outputs.len() == 5
+    let opts = apply_render_size("-novid -fullscreen -w 1280 -h 720", .Some((1920, 1080)))?
+    assert opts == "-novid -windowed -noborder -w 1920 -h 1080"
+    assert render_size_label(opts) == "1920x1080"
+    assert render_size_label("-novid") == "Default"
+    assert (try apply_render_size("", .Some((100, 100)))).is_err()
+    assert settled_frame_aligned(.Some(1.0), .Some(1.0000005))
+    assert !settled_frame_aligned(.Some(1.0), .Some(1.01))
+}
+
+test "preload and reshade helpers validate spans and merge INI configs" {
+    let host = FakePreloadHost {}
+    host.code.insert(0x100, [0x48, 0x8B])
+    let spans: [PreloadSpan; 1] = [PreloadSpan { name: "mgr", rva: 0x100, expected: [0x48, 0x8B] }]
+    assert verify_code_spans(mut host, spans)? == .Ready
+    host.code.insert(0x100, [0x90, 0x90])
+    assert verify_code_spans(mut host, spans)? == .Mismatch
+    assert deduplicate_preload_paths(["A\\b.vmdl", "a/b.vmdl", "c.vmdl"]).len() == 2
+
+    let merged = merge_path_list("C:/Shaders/,D:/Extra", ["c:\\shaders", "E:/New"])
+    assert merged == "C:/Shaders/,D:/Extra,E:/New"
+    let updated = update_reshade_ini("[GENERAL]\nEffectSearchPaths=A\n", ["B"], ["T"], "/preset/Deadlock-Dolly.ini")
+    assert updated.shader_paths == "A,B"
+    assert updated.content.contains("KeyOverlay=0,0,0,0")
+    assert runtime_issue("/dir/dxgi.dll").is_none()
+    assert runtime_issue("/dir/bad.exe").is_some()
+}
+
+test "source2 assets, viewer, panorama and desktop helpers enforce contracts" {
+    let res: Vec<u8> = [0u8 for _ in 0..32]
+    res[0] = 28
+    res[8] = 8
+    res[12] = 1
+    res[16] = 'D'
+    res[17] = 'A'
+    res[18] = 'T'
+    res[19] = 'A'
+    res[20] = 8
+    res[24] = 4
+    let blocks = parse_resource_blocks(res)?
+    assert blocks.len() == 1 && blocks[0].tag == "DATA" && blocks[0].offset == 28 && blocks[0].size == 4
+    assert trailing_payload(res).len() == 4
+
+    let sockets = resolve_muzzle_sockets([
+        ModelAttachment { name: "muzzle_flash_l", bone: "hand_l", offset: [0.0, 0.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0] },
+        ModelAttachment { name: "muzzle_flash", bone: "gun", offset: [1.0, 0.0, 0.0], rotation: [0.0, 0.0, 0.0, 1.0] },
+    ])
+    assert sockets.main is .Some(m) && m.bone == "gun"
+    assert sockets.left is .Some(l) && l.bone == "hand_l"
+
+    assert validate_viewer_entry("bin/Source2Viewer-CLI.exe")? == "Source2Viewer-CLI.exe"
+    assert (try validate_viewer_entry("../Source2Viewer-CLI.exe")).is_err()
+    assert is_override_resource("panorama/layout/hud_hideout.vxml_c")
+    assert !is_override_resource("panorama/layout/other.vxml_c")
+
+    assert parse_desktop_args(["--self-test", "/r.json", "--hidden"]) == .SelfTest { report_path: "/r.json", hidden: true }
+    let dhost = FakeDesktopHost {}
+    assert run_desktop_self_test(mut dhost, "/r.json", "0.9.13-beta", true) == 0
+    assert dhost.reports.len() == 1 && dhost.reports[0].1.contains("0.9.13-beta")
+}

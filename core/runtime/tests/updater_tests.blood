@@ -1,0 +1,109 @@
+namespace dolly_core.runtime.updater
+
+/// FakeUpdateHost scripts release metadata, file digests and install faults for updater tests.
+priv struct FakeUpdateHost {
+    /// latest_json holds bytes returned by rt_upd_fetch_latest.
+    latest_json: Vec<u8> = [],
+    /// files holds file contents keyed by path.
+    files: Map<str, Vec<u8>> = Map.new(),
+    /// digests holds lowercase SHA-256 digests keyed by path.
+    digests: Map<str, str> = Map.new(),
+    /// replaced records (source, target) pairs performed during install and rollback.
+    replaced: Vec<(str, str)> = [],
+    /// removed records paths removed during install.
+    removed: Vec<str> = [],
+    /// fail_health forces rt_upd_health_check to fail.
+    fail_health: bool = false,
+    /// progress records status strings emitted by the worker.
+    progress: Vec<str> = [],
+}
+
+impl UpdateHost for FakeUpdateHost {
+    /// rt_upd_fetch_latest returns the scripted release JSON bytes.
+    fn rt_upd_fetch_latest(mut host: Self) -> Vec<u8> fails { UpdaterError } { host.latest_json.clone() }
+    /// rt_upd_read_file returns scripted file bytes.
+    fn rt_upd_read_file(mut host: Self, path: str) -> Vec<u8> fails { UpdaterError } {
+        host.files.lookup(path) ?? fail upd_err("Missing file: $path")
+    }
+    /// rt_upd_sha256 returns the scripted file digest.
+    fn rt_upd_sha256(mut host: Self, path: str) -> str fails { UpdaterError } {
+        host.digests.lookup(path) ?? fail upd_err("Missing digest: $path")
+    }
+    /// rt_upd_replace records a replacement operation.
+    fn rt_upd_replace(mut host: Self, source_path: str, target_path: str) fails { UpdaterError } {
+        host.replaced.push((source_path.clone(), target_path.clone()))
+    }
+    /// rt_upd_remove records a removed path.
+    fn rt_upd_remove(mut host: Self, path: str) fails { UpdaterError } { host.removed.push(path.clone()) }
+    /// rt_upd_health_check succeeds unless fail_health is set.
+    fn rt_upd_health_check(mut host: Self, _target_root: str) fails { UpdaterError } {
+        if host.fail_health { fail upd_err("Smoke test failed") }
+    }
+    /// rt_upd_progress records progress text.
+    fn rt_upd_progress(mut host: Self, message: str) { host.progress.push(message.clone()) }
+}
+
+/// SAMPLE_HEX is a valid 64-character lowercase SHA-256 test digest.
+priv const SAMPLE_HEX: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+test "version_key parses and orders prerelease and stable versions" {
+    let a = parse_version_key("v0.9.13-alpha.1")?
+    let b = parse_version_key("0.9.13-beta2")?
+    let c = parse_version_key("0.9.13-rc.1")?
+    let d = parse_version_key("0.9.13")?
+    let e = parse_version_key("v1.0.0")?
+    assert compare_versions(a, b) == -1
+    assert compare_versions(b, c) == -1
+    assert compare_versions(c, d) == -1
+    assert compare_versions(d, e) == -1
+    assert compare_versions(d, parse_version_key("v0.9.13")?) == 0
+    assert (try parse_version_key("0.9")).is_err()
+}
+
+test "safe_update_name, owned_name and redirect validation reject unsafe inputs" {
+    assert safe_update_name("_internal/DollyApp.exe")? == "_internal/DollyApp.exe"
+    assert (try safe_update_name("../evil.exe")).is_err()
+    assert (try safe_update_name("CON.txt")).is_err()
+    assert (try safe_update_name("dir\\file.exe")).is_err()
+    assert (try safe_update_name("/abs/file")).is_err()
+    assert is_owned_name("Dolly.exe")? && !is_owned_name("user_data.json")?
+    assert is_allowed_redirect_url("https://release-assets.githubusercontent.com/pkg.zip")
+    assert !is_allowed_redirect_url("http://github.com/pkg.zip")
+    assert !is_allowed_redirect_url("https://evil.example/pkg.zip")
+    assert is_antivirus_error_code(225) && !is_antivirus_error_code(5)
+}
+
+test "manifest parsing and release selection validate schema, hashes and required files" {
+    let manifest_json = r#"{"schema":2,"version":"0.9.14","files":{
+        "Dolly.exe":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "_internal/DollyApp.exe":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "_internal/native/bin/win64/DollyNative.dll":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+        "_internal/third_party/ffmpeg/bin/ffmpeg.exe":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    }}"#
+    let manifest = parse_manifest_json(std.bytes.of_str(manifest_json))?
+    assert manifest.schema == 2 && manifest.version == "0.9.14" && manifest.files.len() == 4
+    let encoded = build_manifest_json(manifest)
+    assert parse_manifest_json(std.bytes.of_str(encoded))?.version == "0.9.14"
+
+    let release_json = r#"{"draft":false,"prerelease":false,"tag_name":"v0.9.14","body":"fixes","assets":[
+        {"name":"Deadlock_Dolly_0.9.14_Windows_x64.zip","state":"uploaded","size":1234,
+         "browser_download_url":"https://github.com/cravvnn/deadlock-dolly/releases/download/v0.9.14/Deadlock_Dolly_0.9.14_Windows_x64.zip",
+         "digest":"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}
+    ]}"#
+    let selected = select_release(std.json.Value.parse(release_json)?, "0.9.13-beta")?
+    assert selected is .Some(info) && info.version == "0.9.14" && info.sha256 == SAMPLE_HEX
+    assert select_release(std.json.Value.parse(release_json)?, "0.9.14")?.is_none()
+}
+
+test "update worker rolls back replaced files when health check fails" {
+    let host = FakeUpdateHost { fail_health: true }
+    let worker = UpdateWorker {}
+    let plan = UpdatePlan { version: "0.9.14", replace: ["Dolly.exe", "BUILD_INFO.json"], remove: ["LICENSE.txt"] }
+    assert (try worker.apply_plan(mut host, plan, "/pay", "/app", "/bak")).is_err()
+    assert worker.phase == .Failed && worker.applied.is_empty()
+    assert host.replaced.len() == 4
+    assert host.replaced[2] == ("/bak/BUILD_INFO.json", "/app/BUILD_INFO.json")
+    assert host.replaced[3] == ("/bak/Dolly.exe", "/app/Dolly.exe")
+    assert validate_self_test_report(std.json.Value.parse(r#"{"ok":true,"version":"0.9.14"}"#)?).ok
+    assert check_pending_update(b"{\"work\":\"/w/upd\"}")? == "/w/upd"
+}

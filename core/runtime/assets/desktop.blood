@@ -1,0 +1,67 @@
+namespace dolly_core.runtime.assets
+
+/// DesktopAction names the entrypoints dispatched by desktop.py.
+@derive(Eq)
+pub enum DesktopAction {
+    /// LaunchGui starts the interactive desktop application.
+    LaunchGui,
+    /// Render runs the headless render queue with remaining arguments.
+    Render {
+        /// args forwards all command line arguments after --no-ui.
+        args: Vec<str>,
+    },
+    /// SelfTest runs the bundled self-test and writes a JSON report.
+    SelfTest {
+        /// report_path is the destination JSON report path.
+        report_path: str,
+        /// hidden suppresses native message dialogs when true.
+        hidden: bool,
+    },
+    /// Update runs the update worker with remaining arguments.
+    Update {
+        /// args forwards all command line arguments for the update worker.
+        args: Vec<str>,
+    },
+}
+
+/// parse_desktop_args classifies desktop launcher argv into a typed DesktopAction.
+pub fn parse_desktop_args(argv: [str]) -> DesktopAction {
+    // Route headless render, self-test and update worker modes explicitly.
+    if argv.is_empty() { return .LaunchGui }
+    if argv[0] == "--self-test" {
+        let hidden = argv.any({ arg => arg == "--hidden" })
+        let report_path = if argv.len() >= 2 && !argv[1].starts_with("--") { argv[1].clone() } else { "self_test.json" }
+        return .SelfTest { report_path, hidden }
+    }
+    if argv[0] == "--update-worker" {
+        return .Update { args: argv[1..].to_vec() }
+    }
+    if argv[0] == "dolly-render" || argv.any({ arg => arg == "--no-ui" }) {
+        return .Render { args: argv.to_vec() }
+    }
+    .LaunchGui
+}
+
+/// DesktopHost abstracts notifications and launching for pure desktop entrypoint dispatch.
+pub trait DesktopHost {
+    /// rt_desk_notify displays an info or error notification to the user.
+    fn rt_desk_notify(mut host: Self, message: str, is_error: bool)
+    /// rt_desk_write_report writes a self-test report JSON payload.
+    fn rt_desk_write_report(mut host: Self, path: str, content: str) fails { AssetsError }
+}
+
+/// run_desktop_self_test runs a self-test report write and notifies on error unless hidden.
+pub fn run_desktop_self_test<H: DesktopHost>(
+    mut host: H, report_path: str, version: str, hidden: bool,
+) -> i32 {
+    // Encode and write the self-test JSON report, notifying on failure unless hidden.
+    let doc = std.json.object()
+    doc.push("ok", .Bool { value: true })
+    doc.push("version", .Str { value: version.clone() })
+    let text = "${std.json.encode(doc.finish())}\n"
+    if (try host.rt_desk_write_report(report_path, text)) is .Err(error) {
+        if !hidden { host.rt_desk_notify(error.message, true) }
+        return 1
+    }
+    0
+}

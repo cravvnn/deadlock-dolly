@@ -1,0 +1,124 @@
+namespace dolly_core.runtime.env
+
+/// FakeCompatHost serves scripted module existence, digests and PE headers.
+priv struct FakeCompatHost {
+    /// present lists existing module paths.
+    present: Set<str> = Set.new(),
+    /// digests maps paths to SHA-256 digests.
+    digests: Map<str, str> = Map.new(),
+    /// headers maps paths to PE header bytes.
+    headers: Map<str, Vec<u8>> = Map.new(),
+}
+
+impl CompatHost for FakeCompatHost {
+    /// rt_compat_exists checks membership in present.
+    fn rt_compat_exists(mut host: Self, path: str) -> bool { host.present.contains(path) }
+    /// rt_compat_sha256 returns the scripted digest.
+    fn rt_compat_sha256(mut host: Self, path: str) -> str fails { CompatError } {
+        host.digests.lookup(path) ?? fail compat_err("Missing digest: $path")
+    }
+    /// rt_compat_pe_header returns the scripted PE header bytes.
+    fn rt_compat_pe_header(mut host: Self, path: str) -> Vec<u8> fails { CompatError } {
+        host.headers.lookup(path) ?? fail compat_err("Missing header: $path")
+    }
+}
+
+/// FakeProvHost serves stamped bytes and optionally flips the stamp on read.
+priv struct FakeProvHost {
+    /// files maps paths to file contents.
+    files: Map<str, Vec<u8>> = Map.new(),
+    /// stamps maps paths to ProvenanceStamp values.
+    stamps: Map<str, ProvenanceStamp> = Map.new(),
+    /// mutate_on_read simulates concurrent modification between stamps.
+    mutate_on_read: bool = false,
+}
+
+impl ProvenanceHost for FakeProvHost {
+    /// rt_prov_stamp returns the cached stamp.
+    fn rt_prov_stamp(mut host: Self, path: str) -> ProvenanceStamp fails { ProvenanceError } {
+        host.stamps.lookup(path) ?? fail prov_err("Missing stamp")
+    }
+    /// rt_prov_read reads file bytes and optionally bumps mtime_ns.
+    fn rt_prov_read(mut host: Self, path: str, _limit: u64) -> Vec<u8> fails { ProvenanceError } {
+        let data = host.files.lookup(path) ?? fail prov_err("Missing file")
+        if host.mutate_on_read {
+            if host.stamps.lookup(path) is .Some(st) {
+                host.stamps.insert(path.clone(), ProvenanceStamp { mtime_ns: st.mtime_ns + 1, ..st })
+            }
+        }
+        data
+    }
+}
+
+test "player_layer parses schema offsets, validates rates and formats markers" {
+    let dump = "  0 160 Pointer m_pOwner CEntityInstance*\n+ 0 184 Pointer m_pParent CGameSceneNode*\n  0 816 Pointer m_pGameSceneNode CGameSceneNode*\n"
+    assert parse_owner_offset(dump)? == 160
+    assert parse_parent_offset(dump).is_none()
+    assert parse_scene_node_offset(dump)? == 816
+    assert (validate_engine_rate(60, 0.25)? - 240.0).abs() < 1e-9
+    assert (try validate_engine_rate(600, 0.5)).is_err()
+    assert required_bundle_bytes(16, 8, 2)? == 2 * 16 * 8 * 8 + 4096
+    let marker = marker_text(160, 12, 816, "req7", .Some(184))
+    assert marker.contains("mode=color-sequence-v3\n") && marker.contains("owner_offset=160\n") && marker.contains("parent_offset=184\n")
+    let pacing = parse_pacing_text("request_id=7\ncaptured=12\ndropped=1\nexpected=12\n")
+    assert pacing == PacingInfo { request_id: 7, captured: 12, dropped: 1, expected: 12 }
+}
+
+test "weather settings apply presets, resolve aliases and validate ranges" {
+    assert weather_preset_from_id("snow_heavy") == .Some(.Blizzard)
+    let w = (WeatherSettings {}).with_preset(.Blizzard)
+    assert w.wind_speed == 420.0 && w.gusts == 1.4 && w.coating == 0.7 && w.height_ceiling == 320.0
+    w.hero_tracks = true
+    w.quality = .High
+    assert w.wire_flags() == (WIRE_FLAG_HERO_WAKES | WIRE_FLAG_HERO_TRACKS | WIRE_FLAG_HIGH_QUALITY)
+    assert !w.surface_extras()
+    let header = w.pack_wire_header(9)
+    assert header.len() == 24 && std.bytes.load_u32_le(header, 8) == 9
+    assert w.to_json()?.is_object()
+    let bad = WeatherSettings { fog_start: 500.0, fog_end: 400.0 }
+    assert (try bad.validate()).is_err()
+}
+
+test "compatibility checks PE timestamps, digests and describes outcomes" {
+    let pe: Vec<u8> = [0u8 for _ in 0..128]
+    pe[0] = 'M'
+    pe[1] = 'Z'
+    pe[60] = 64
+    pe[64] = 'P'
+    pe[65] = 'E'
+    pe[72] = 0x34
+    pe[73] = 0x12
+    assert pe_timestamp(pe) == .Some(0x1234)
+
+    let host = FakeCompatHost {}
+    host.present.insert("/g/bin/client.dll")
+    host.digests.insert("/g/bin/client.dll", "aaa")
+    host.headers.insert("/g/bin/client.dll", pe)
+    let pins: [CompatModulePin; 1] = [CompatModulePin {
+        relative: "bin/client.dll", role: "camera", accepted: ["aaa"], reviewed_utc: "2026-12-01", latest_timestamp: 0x1000,
+    }]
+    let ok = evaluate_compatibility(mut host, "/g", pins)?
+    assert ok.state == COMPAT_SUPPORTED && describe_report(ok).contains("match a reviewed")
+    host.digests.insert("/g/bin/client.dll", "bbb")
+    let bad = evaluate_compatibility(mut host, "/g", pins)?
+    assert bad.state == COMPAT_UNSUPPORTED && describe_report(bad).contains("updated after")
+    assert report_identifier(bad) == "bin/client.dll=bbb"
+}
+
+test "mod_policy and stock_provenance enforce allowed assets and TOCTOU reads" {
+    assert is_allowed_asset_path("models/heroes/atlas.vmdl_c")
+    assert is_allowed_asset_path("materials/models/atlas/body.vmat_c")
+    assert !is_allowed_asset_path("materials/ui/menu.vmat_c")
+    assert !is_allowed_asset_path("panorama/layout/hud.vxml_c")
+    let denied = classify_mount_entries("/addon", ["models/a.vmdl_c", "shaders/custom.vcs_c"])
+    assert denied.decision == .Denied && denied.evidence.len() == 1
+    let allowed = classify_mount_entries("/addon", ["shaders/custom.vcs_c"], true)
+    assert allowed.decision == .Allowed && allowed.overridden
+
+    assert is_stock_config_path("game/citadel/gameinfo.gi") && is_video_resource("cfg/video_defaults_0.txt")
+    assert (try parse_unique_json_object(b"{\"a\":1,\"a\":2}")).is_err()
+    let phost = FakeProvHost { mutate_on_read: true }
+    phost.files.insert("/abs/file.json", b"{}")
+    phost.stamps.insert("/abs/file.json", ProvenanceStamp { dev: 1, ino: 1, size: 2, mtime_ns: 10 })
+    assert (try read_stamped_bounded(mut phost, "/abs/file.json", 64)).is_err()
+}
