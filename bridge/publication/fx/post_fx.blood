@@ -1,0 +1,315 @@
+namespace dolly_bridge.publication.fx
+
+/// POST_FX_MAGIC identifies the DLYPFX01 Post-FX wire block.
+pub const POST_FX_MAGIC: str = "DLYPFX01"
+
+/// POST_FX_ABI is the supported DLYPFX01 ABI version.
+pub const POST_FX_ABI: u32 = 1
+
+/// POST_FX_OFFSET is the byte offset of DLYPFX01 inside the Anim waveform page tail.
+pub const POST_FX_OFFSET: u64 = 2273536
+
+/// POST_FX_WIRE_SIZE is the packed byte size of DLYPFX01 (8 + 20 + 60 + 64 = 152).
+pub const POST_FX_WIRE_SIZE: u64 = 152
+
+/// POST_FX_FLAG_WARP_HOLD holds warp auto-zoom off while editing.
+pub const POST_FX_FLAG_WARP_HOLD: u32 = 64
+
+/// POST_FX_FLAG_MASK covers all 6 toggle bits plus warp hold.
+pub const POST_FX_FLAG_MASK: u32 = 127
+
+/// LUT_FILE_BYTES is the exclusive byte length limit for custom .cube basenames.
+pub const LUT_FILE_BYTES: u64 = 64
+
+/// POST_FX_WARP_MODES lists supported lens warp modes in wire order.
+pub const POST_FX_WARP_MODES: [str; 3] = ["off", "fisheye", "panini"]
+
+/// POST_FX_PRESETS lists supported LUT presets in wire order.
+pub const POST_FX_PRESETS: [str; 6] = [
+    "neutral", "print_film_warm", "teal_amber", "bleach_bypass", "cool_nocturne", "custom",
+]
+
+/// PostFxError reports validation or wire-decoding failures in Post-FX settings.
+@derive(Eq)
+pub struct PostFxError {
+    /// message describes the Post-FX validation failure.
+    pub message: str,
+}
+
+/// post_fx_error builds a PostFxError with message.
+priv fn post_fx_error(message: str) -> PostFxError { PostFxError { message: message.clone() } }
+
+/// round6 rounds a float to six decimal places matching unpack_wire precision restoration.
+priv fn round6(value: f64) -> f64 {
+    let rounded = std.f64.round_ties_even(value * 1000000.0) / 1000000.0
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+/// warp_mode_index returns the wire index for mode, or none if invalid.
+priv fn warp_mode_index(mode: str) -> Option<u32> {
+    for i in 0..POST_FX_WARP_MODES.len() {
+        if POST_FX_WARP_MODES[i] == mode { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// preset_index returns the wire index for preset (resolving legacy aliases), or none.
+pub fn preset_index(preset: str) -> Option<u32> {
+    let canonical = if preset == "kodak_2383_warm" { "print_film_warm" } else { preset }
+    for i in 0..POST_FX_PRESETS.len() {
+        if POST_FX_PRESETS[i] == canonical { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// valid_lut_basename validates a plain .cube filename under 64 bytes with no reserved names.
+pub fn valid_lut_basename(name: str) -> bool {
+    // Check length and .cube extension.
+    if name.is_empty() || name.len() >= LUT_FILE_BYTES || name.len() <= 5 { return false }
+    if std.text.lower(name[name.len() - 5..name.len()].clone()) != ".cube" { return false }
+
+    // Reject control chars, separators, dot-dot, edge dots/spaces, and Windows reserved stems.
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let bad = b < 0x20 || b == 0x7F || b == '/' || b == '\\' || b == ':' || b == '*'
+            || b == '?' || b == '"' || b == '<' || b == '>' || b == '|'
+        if bad { return false }
+    }
+    if name.contains("..") { return false }
+    let first = name.byte(0)
+    let last = name.byte(name.len() - 1)
+    if first == '.' || first == ' ' || last == '.' || last == ' ' { return false }
+    let stem = match (try std.text.find(name, ".")).ok() {
+        .Some(dot) => std.text.upper(name[0..dot].clone()),
+        .None => std.text.upper(name),
+    }
+    let reserved: [str; 4] = ["CON", "PRN", "AUX", "NUL"]
+    for r in reserved {
+        if stem == r { return false }
+    }
+
+    // Reject numbered COM1..COM9 and LPT1..LPT9 device stems.
+    if stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) {
+        let d = stem.byte(3)
+        if d >= '1' && d <= '9' { return false }
+    }
+    true
+}
+
+/// PostFx holds all 6 toggles, 15 scalar parameters, warp mode, and LUT selection for one shot.
+@derive(Eq)
+pub struct PostFx {
+    /// lut_enabled toggles color LUT grading.
+    pub lut_enabled: bool = false,
+    /// lut_preset selects one of POST_FX_PRESETS.
+    pub lut_preset: str = "print_film_warm",
+    /// lut_file holds the custom .cube basename when lut_preset is "custom".
+    pub lut_file: str = "",
+    /// lut_intensity blends LUT strength in [0, 1].
+    pub lut_intensity: f64 = 0.85,
+    /// halation_enabled toggles film halation.
+    pub halation_enabled: bool = false,
+    /// halation_amount controls halation strength in [0, 1].
+    pub halation_amount: f64 = 0.5,
+    /// halation_spread controls halation radius in [0.5, 2.0].
+    pub halation_spread: f64 = 1.0,
+    /// halation_threshold sets the luminance cutoff in [0.2, 0.95].
+    pub halation_threshold: f64 = 0.5,
+    /// halation_tint shifts halation warmth in [0, 1].
+    pub halation_tint: f64 = 0.5,
+    /// flare_enabled toggles anamorphic flare.
+    pub flare_enabled: bool = false,
+    /// flare_intensity controls flare strength in [0, 1].
+    pub flare_intensity: f64 = 0.5,
+    /// flare_length controls streak length in [0.25, 2.0].
+    pub flare_length: f64 = 1.0,
+    /// flare_threshold sets flare luminance cutoff in [0.5, 0.98].
+    pub flare_threshold: f64 = 0.86,
+    /// flare_tint shifts flare hue in [0, 1].
+    pub flare_tint: f64 = 0.0,
+    /// dirt_amount controls lens dirt strength in [0, 1].
+    pub dirt_amount: f64 = 0.4,
+    /// warp_mode selects "off", "fisheye", or "panini".
+    pub warp_mode: str = "off",
+    /// warp_strength controls lens warp strength in [0, 1].
+    pub warp_strength: f64 = 0.7,
+    /// warp_auto_zoom compensates corners during warp when true.
+    pub warp_auto_zoom: bool = true,
+    /// grain_enabled toggles film grain.
+    pub grain_enabled: bool = false,
+    /// grain_amount controls grain intensity in [0, 1].
+    pub grain_amount: f64 = 0.4,
+    /// grain_size scales grain texel size in [0.5, 3.0].
+    pub grain_size: f64 = 1.0,
+    /// vignette_enabled toggles edge vignette.
+    pub vignette_enabled: bool = false,
+    /// vignette_amount controls darkening strength in [0, 1].
+    pub vignette_amount: f64 = 0.4,
+    /// vignette_softness controls vignette feathering in [0.2, 1.0].
+    pub vignette_softness: f64 = 0.65,
+}
+
+/// any_active reports whether any Post-FX pass or lens warp is turned on.
+pub fn PostFx.any_active(pfx: PostFx) -> bool {
+    pfx.lut_enabled || pfx.halation_enabled || pfx.flare_enabled || pfx.grain_enabled || pfx.vignette_enabled || pfx.warp_mode != "off"
+}
+
+/// flags packs the six Post-FX toggle bits into the DLYPFX01 bitmask.
+pub fn PostFx.flags(pfx: PostFx) -> u32 {
+    (if pfx.lut_enabled { 1 } else { 0 })
+        | (if pfx.halation_enabled { 2 } else { 0 })
+        | (if pfx.flare_enabled { 4 } else { 0 })
+        | (if pfx.grain_enabled { 8 } else { 0 })
+        | (if pfx.vignette_enabled { 16 } else { 0 })
+        | (if pfx.warp_auto_zoom { 32 } else { 0 })
+}
+
+/// check_range fails when value is non-finite or outside [low, high].
+priv fn check_range(value: f64, low: f64, high: f64, label: str) fails { PostFxError } {
+    if !std.f64.is_finite(value) || value < low || value > high {
+        fail post_fx_error("Post-FX $label must be between $low and $high")
+    }
+}
+
+/// validate verifies every Post-FX scalar range, preset, warp mode, and LUT filename.
+pub fn PostFx.validate(pfx: PostFx) fails { PostFxError } {
+    // Check LUT and halation ranges.
+    check_range(pfx.lut_intensity, 0.0, 1.0, "lut intensity")?
+    check_range(pfx.halation_amount, 0.0, 1.0, "halation amount")?
+    check_range(pfx.halation_spread, 0.5, 2.0, "halation spread")?
+    check_range(pfx.halation_threshold, 0.2, 0.95, "halation threshold")?
+    check_range(pfx.halation_tint, 0.0, 1.0, "halation tint")?
+
+    // Check flare, warp, grain, and vignette ranges.
+    check_range(pfx.flare_intensity, 0.0, 1.0, "flare intensity")?
+    check_range(pfx.flare_length, 0.25, 2.0, "flare length")?
+    check_range(pfx.flare_threshold, 0.5, 0.98, "flare threshold")?
+    check_range(pfx.flare_tint, 0.0, 1.0, "flare tint")?
+    check_range(pfx.dirt_amount, 0.0, 1.0, "dirt amount")?
+
+    // Check lens warp, film grain, and vignette ranges.
+    check_range(pfx.warp_strength, 0.0, 1.0, "warp strength")?
+    check_range(pfx.grain_amount, 0.0, 1.0, "grain amount")?
+    check_range(pfx.grain_size, 0.5, 3.0, "grain size")?
+    check_range(pfx.vignette_amount, 0.0, 1.0, "vignette amount")?
+    check_range(pfx.vignette_softness, 0.2, 1.0, "vignette softness")?
+
+    // Check preset, warp mode, and optional LUT filename.
+    if preset_index(pfx.lut_preset).is_none() { fail post_fx_error("Choose a Post-FX LUT preset from the list") }
+    if warp_mode_index(pfx.warp_mode).is_none() { fail post_fx_error("Lens warp must be off, fisheye or panini") }
+    if !pfx.lut_file.is_empty() && !valid_lut_basename(pfx.lut_file) { fail post_fx_error("The LUT file name is not allowed") }
+}
+
+/// pack_wire encodes a validated PostFx struct into the 152-byte DLYPFX01 wire block.
+pub fn PostFx.pack_wire(pfx: PostFx, sequence: u32 = 0, warp_hold: bool = false) -> Vec<u8> fails { PostFxError } {
+    // Validate settings and prepare header words.
+    pfx.validate()?
+    let buf = dolly_bridge.publication.wire.zeros(POST_FX_WIRE_SIZE)
+    let flags = pfx.flags() | (if warp_hold { POST_FX_FLAG_WARP_HOLD } else { 0 })
+    let warp = warp_mode_index(pfx.warp_mode) ?? 0
+    let preset = preset_index(pfx.lut_preset) ?? 1
+
+    // Write the 28-byte DLYPFX01 header.
+    dolly_bridge.publication.wire.put_magic(mut buf, 0, POST_FX_MAGIC)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 8, sequence)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 12, POST_FX_ABI)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 16, flags)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 20, warp)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 24, preset)
+
+    // Write all 15 float32 scalars in wire order.
+    let vals: [f64; 15] = [
+        pfx.lut_intensity, pfx.halation_amount, pfx.halation_spread, pfx.halation_threshold, pfx.halation_tint,
+        pfx.flare_intensity, pfx.flare_length, pfx.flare_threshold, pfx.flare_tint, pfx.dirt_amount,
+        pfx.warp_strength, pfx.grain_amount, pfx.grain_size, pfx.vignette_amount, pfx.vignette_softness,
+    ]
+    for i in 0..15 { dolly_bridge.publication.wire.put_f32_le(mut buf, 28 + i * 4, vals[i]) }
+    let file_name = if pfx.lut_preset == "custom" { pfx.lut_file.clone() } else { "" }
+    dolly_bridge.publication.wire.put_fixed_str(mut buf, 88, LUT_FILE_BYTES, file_name)
+    buf
+}
+
+/// unpack_post_fx_wire decodes a DLYPFX01 block returning (PostFx, warp_hold).
+pub fn unpack_post_fx_wire(data: [u8]) -> (PostFx, bool) fails { PostFxError } {
+    // Validate buffer size, magic, ABI, flags, warp mode, and preset index.
+    if data.len() < POST_FX_WIRE_SIZE { fail post_fx_error("Post-FX block is truncated") }
+    let magic = dolly_bridge.publication.wire.read_magic(data, 0, 8)
+    let abi = dolly_bridge.publication.wire.get_u32_le(data, 12)
+    let flags = dolly_bridge.publication.wire.get_u32_le(data, 16)
+    let warp = dolly_bridge.publication.wire.get_u32_le(data, 20).to_u64()
+    let preset = dolly_bridge.publication.wire.get_u32_le(data, 24).to_u64()
+    if magic != POST_FX_MAGIC || abi != POST_FX_ABI { fail post_fx_error("Not a Post-FX block") }
+    if (flags & ~POST_FX_FLAG_MASK) != 0 || warp >= POST_FX_WARP_MODES.len() || preset >= POST_FX_PRESETS.len() {
+        fail post_fx_error("Post-FX block holds an unknown value")
+    }
+
+    // Read all 15 float32 scalars and decode the NUL-terminated LUT basename.
+    let vals: [f64; 15] = [0.0; 15]
+    for i in 0..15 {
+        let v = dolly_bridge.publication.wire.get_f32_le(data, 28 + i * 4)
+        if !std.f64.is_finite(v) { fail post_fx_error("Post-FX block holds a non-finite value") }
+        vals[i] = round6(v)
+    }
+    let raw_name = match (try dolly_bridge.publication.wire.get_fixed_str(data, 88, LUT_FILE_BYTES, "LUT file name")).ok() {
+        .Some(name) => name,
+        .None => fail post_fx_error("Post-FX LUT file name is not terminated"),
+    }
+    let lut_file = if !raw_name.is_empty() && valid_lut_basename(raw_name) { raw_name } else { "" }
+
+    // Reconstruct the clamped PostFx struct and warp-hold flag.
+    let pfx = PostFx {
+        lut_enabled: (flags & 1) != 0,
+        lut_preset: POST_FX_PRESETS[preset],
+        lut_file,
+        lut_intensity: dolly_common.clamp_f64(vals[0], 0.0, 1.0),
+        halation_enabled: (flags & 2) != 0,
+        halation_amount: dolly_common.clamp_f64(vals[1], 0.0, 1.0),
+        halation_spread: dolly_common.clamp_f64(vals[2], 0.5, 2.0),
+        halation_threshold: dolly_common.clamp_f64(vals[3], 0.2, 0.95),
+        halation_tint: dolly_common.clamp_f64(vals[4], 0.0, 1.0),
+        flare_enabled: (flags & 4) != 0,
+        flare_intensity: dolly_common.clamp_f64(vals[5], 0.0, 1.0),
+        flare_length: dolly_common.clamp_f64(vals[6], 0.25, 2.0),
+        flare_threshold: dolly_common.clamp_f64(vals[7], 0.5, 0.98),
+        flare_tint: dolly_common.clamp_f64(vals[8], 0.0, 1.0),
+        dirt_amount: dolly_common.clamp_f64(vals[9], 0.0, 1.0),
+        warp_mode: POST_FX_WARP_MODES[warp],
+        warp_strength: dolly_common.clamp_f64(vals[10], 0.0, 1.0),
+        warp_auto_zoom: (flags & 32) != 0,
+        grain_enabled: (flags & 8) != 0,
+        grain_amount: dolly_common.clamp_f64(vals[11], 0.0, 1.0),
+        grain_size: dolly_common.clamp_f64(vals[12], 0.5, 3.0),
+        vignette_enabled: (flags & 16) != 0,
+        vignette_amount: dolly_common.clamp_f64(vals[13], 0.0, 1.0),
+        vignette_softness: dolly_common.clamp_f64(vals[14], 0.2, 1.0),
+    }
+    (pfx, (flags & POST_FX_FLAG_WARP_HOLD) != 0)
+}
+
+/// post_fx_summary builds a short comma-separated label of active Post-FX features.
+pub fn post_fx_summary(pfx: PostFx) -> str {
+    // Collect labels for each enabled Post-FX pass.
+    let parts: Vec<str> = []
+    if pfx.lut_enabled { parts.push("LUT (${pfx.lut_preset})") }
+    if pfx.halation_enabled { parts.push("Halation") }
+    if pfx.flare_enabled { parts.push("Flare") }
+    if pfx.warp_mode != "off" { parts.push("Warp (${pfx.warp_mode})") }
+    if pfx.grain_enabled { parts.push("Grain") }
+    if pfx.vignette_enabled { parts.push("Vignette") }
+    if parts.is_empty() { "Off" } else { std.text.join(parts, ", ") }
+}
+
+/// validate_cube_header checks that a .cube LUT text declares a valid LUT_3D_SIZE between 2 and 65.
+pub fn validate_cube_header(text: str) -> u32 fails { PostFxError } {
+    for line in std.text.split(text, "\n") {
+        let trimmed = std.text.trim(line)
+        if trimmed.is_empty() || trimmed.starts_with("#") { continue }
+        if trimmed.starts_with("LUT_3D_SIZE ") {
+            let num_text = std.text.trim(trimmed[12..trimmed.len()].clone())
+            let size = (try std.num.parse_i64(num_text)).ok() ?? 0
+            if size < 2 || size > 65 { fail post_fx_error("LUT_3D_SIZE must be between 2 and 65") }
+            return size.to_u32()
+        }
+    }
+    fail post_fx_error("LUT file is missing LUT_3D_SIZE")
+}

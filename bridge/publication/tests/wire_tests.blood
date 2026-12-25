@@ -1,0 +1,123 @@
+namespace dolly_bridge.publication.tests
+
+/// approx_eq checks that two floats differ by at most tol.
+priv fn approx_eq(a: f64, b: f64, tol: f64) -> bool {
+    std.f64.abs(a - b) <= tol
+}
+
+test "wire payload sizes match python" {
+    assert dolly_bridge.publication.wire.OBJECT_CONFIG_SIZE == 2600
+    assert dolly_bridge.publication.wire.OBJECT_STATUS_SIZE == 32
+    assert dolly_bridge.publication.wire.object_payload_bytes() == 2632
+    assert dolly_bridge.publication.wire.scene_sandbox_payload_bytes() == 25640
+    assert dolly_bridge.publication.wire.SCENE_LIGHT_EXT_SIZE == 1040
+}
+
+test "kelvin rgb parity with python" {
+    let k2000 = dolly_bridge.publication.wire.kelvin_to_rgb(2000.0)?
+    assert approx_eq(k2000[0], 1.0, 0.001)
+    assert approx_eq(k2000[1], 0.5367, 0.001)
+    assert approx_eq(k2000[2], 0.0545, 0.001)
+
+    let k3200 = dolly_bridge.publication.wire.kelvin_to_rgb(3200.0)?
+    assert approx_eq(k3200[0], 1.0, 0.001)
+    assert approx_eq(k3200[1], 0.7201, 0.001)
+    assert approx_eq(k3200[2], 0.4828, 0.001)
+
+    let k6500 = dolly_bridge.publication.wire.kelvin_to_rgb(6500.0)?
+    assert approx_eq(k6500[0], 1.0, 0.001)
+    assert approx_eq(k6500[1], 0.9965, 0.001)
+    assert approx_eq(k6500[2], 0.9806, 0.001)
+
+    let k10000 = dolly_bridge.publication.wire.kelvin_to_rgb(10000.0)?
+    assert approx_eq(k10000[0], 0.791, 0.001)
+    assert approx_eq(k10000[1], 0.8552, 0.001)
+    assert approx_eq(k10000[2], 1.0, 0.001)
+
+    assert approx_eq(dolly_bridge.publication.wire.rgb_to_kelvin(k3200), 3200.0, 2.0)
+    assert approx_eq(dolly_bridge.publication.wire.rgb_to_kelvin(k6500), 6500.0, 2.0)
+}
+
+test "pack_config distance offset and rows" {
+    let obj = dolly_bridge.publication.wire.PlacedObject {
+        library_id: "crate",
+        position: [10.0, 20.0, 30.0],
+        angles: [1.0, 2.0, 3.0],
+        scale: 1.5,
+        uid: 7,
+    }
+    let buf = dolly_bridge.publication.wire.pack_config(4, [obj], true, false, 0, 750.0)?
+    assert buf.len() == 2600
+    assert dolly_bridge.publication.wire.read_magic(buf, 0, 8) == "DLYOBJ01"
+    assert dolly_bridge.publication.wire.get_u32_le(buf, 8) == 4
+    assert dolly_bridge.publication.wire.get_u32_le(buf, 12) == 1
+    assert dolly_bridge.publication.wire.get_u32_le(buf, 16) == 1
+    assert dolly_bridge.publication.wire.get_u32_le(buf, 20) == 1
+    assert approx_eq(dolly_bridge.publication.wire.get_f64_le(buf, 32), 750.0, 1e-9)
+    assert dolly_bridge.publication.wire.get_u64_le(buf, 44) == 7
+    assert approx_eq(dolly_bridge.publication.wire.get_f32_le(buf, 52), 10.0, 1e-4)
+    assert approx_eq(dolly_bridge.publication.wire.get_f32_le(buf, 76), 1.5, 1e-4)
+}
+
+test "unpack_status reads error and rejects bad flags" {
+    let zero = dolly_bridge.publication.wire.zeros(32)
+    assert dolly_bridge.publication.wire.unpack_status(zero)?.is_none()
+
+    let buf = dolly_bridge.publication.wire.zeros(32)
+    dolly_bridge.publication.wire.put_magic(mut buf, 0, "DLYOBS01")
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 8, 6)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 12, 1)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 16, 7)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 20, 3)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 24, 1)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 28, 42)
+    let st = dolly_bridge.publication.wire.unpack_status(buf)?.get()?
+    assert st.sequence == 6
+    assert st.flags == 7
+    assert st.active_count == 3
+    assert st.selected == 1
+    assert st.error == 42
+
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 16, 8)
+    assert (try dolly_bridge.publication.wire.unpack_status(buf)).is_err()
+}
+
+test "sandbox and light_ext roundtrip" {
+    let light = dolly_bridge.publication.wire.PlacedObject {
+        library_id: "spot_light",
+        kind: "light",
+        position: [100.0, 200.0, 300.0],
+        light_type: "spot",
+        intensity: 2.5,
+        radius: 500.0,
+        soft_y: .Some(0.4),
+        luminaire_scale: 1.5,
+        volumetric_fog: true,
+        uid: 11,
+        name: "Key Light",
+    }
+    let packed = dolly_bridge.publication.wire.pack_sandbox(8, [light.clone()], true, 0, "C:/cache", true)?
+    assert packed.len() == 25640
+    let decoded = dolly_bridge.publication.wire.unpack_sandbox(packed)?.get()?
+    assert decoded.sequence == 8
+    assert decoded.active
+    assert decoded.thumbs_warmed
+    assert decoded.cache_dir == "C:/cache"
+    assert decoded.rows.len() == 1
+    assert decoded.rows[0].uid == 11
+    assert decoded.rows[0].name == "Key Light"
+    assert (decoded.rows[0].flags & dolly_bridge.publication.wire.SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG) != 0
+
+    let ext = dolly_bridge.publication.wire.pack_light_ext(8, [light])?
+    assert ext.len() == 1040
+    let ext_dec = dolly_bridge.publication.wire.unpack_light_ext(ext)?.get()?
+    assert ext_dec.rows.len() == 1
+    assert ext_dec.rows[0].uid == 11
+    assert approx_eq(ext_dec.rows[0].soft_y.get()?, 0.4, 1e-4)
+    assert approx_eq(ext_dec.rows[0].luminaire_scale, 1.5, 1e-4)
+}
+
+test "native effects model token parity" {
+    assert dolly_bridge.publication.wire.model_token("models/heroes/atlas.vmdl") == 0x8e9266af34ea4c7f
+    assert dolly_bridge.publication.wire.model_token("") == 0xcbf29ce484222325
+}

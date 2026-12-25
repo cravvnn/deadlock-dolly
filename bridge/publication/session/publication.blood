@@ -1,0 +1,297 @@
+namespace dolly_bridge.publication.session
+
+/// FX_LIST_INTERVAL_S is the minimum interval between live FX list refreshes.
+pub const FX_LIST_INTERVAL_S: f64 = 0.25
+
+/// DemoRangePlan summarizes the computed replay loop export window.
+@derive(Eq)
+pub struct DemoRangePlan {
+    /// ok reports whether the export window fits the shot.
+    pub ok: bool = false,
+    /// on reports whether range export is enabled.
+    pub on: bool = false,
+    /// available reports whether a complete replay loop exists.
+    pub available: bool = false,
+    /// auto_pov reports whether Player POV auto-enabled range export.
+    pub auto_pov: bool = false,
+    /// source identifies "path", "pov", or "bone".
+    pub source: str = "path",
+    /// seconds is the planned window duration in seconds.
+    pub seconds: f64 = 0.0,
+    /// range_ticks is the planned window length in replay ticks.
+    pub range_ticks: i64 = 0,
+}
+
+/// export_source derives "pov", "bone", or "path" from the selected video source and keyframes.
+pub fn export_source(video_source: str, keyframe_count: u64, first_keyframe_source: str) -> str {
+    if video_source == "Player POV" { return "pov" }
+    if keyframe_count == 1 && first_keyframe_source == "attach" { return "bone" }
+    "path"
+}
+
+/// demo_range_plan computes the export range plan for an open replay loop.
+pub fn demo_range_plan(
+    available: bool,
+    loop_complete: bool,
+    export_range: bool,
+    in_tick: i64,
+    out_tick: i64,
+    tick_rate: f64,
+    source: str,
+    shot_duration: Option<f64>,
+) -> DemoRangePlan {
+    // Return an empty plan when no complete valid replay loop is open.
+    if !available || !loop_complete || tick_rate <= 0.0 || out_tick <= in_tick {
+        return DemoRangePlan { source: source.clone() }
+    }
+
+    // Compute raw tick span and clamp against shot duration for camera-path exports.
+    let raw_ticks = out_tick - in_tick
+    let raw_seconds = raw_ticks.to_f64() / tick_rate
+    let ok = true
+    let seconds = raw_seconds
+    if source == "path" {
+        if shot_duration is .Some(dur) {
+            if dur <= 0.0 {
+                ok = false
+            } else if raw_seconds > dur {
+                seconds = dur
+            }
+        } else {
+            ok = false
+        }
+    }
+
+    // Convert finalized duration back to ticks and derive auto-POV range flag.
+    let range_ticks = if ok && seconds > 0.0 {
+        let rounded = std.f64.round_ties_even(seconds * tick_rate).to_i64()
+        if rounded > 1 { rounded } else { 1 }
+    } else {
+        raw_ticks
+    }
+    let auto_pov = source == "pov"
+    let on = if auto_pov { ok } else { export_range }
+    DemoRangePlan { ok, on, available: true, auto_pov, source: source.clone(), seconds, range_ticks }
+}
+
+/// post_fx_warp_hold reports whether layered export or still capture holds lens warp off.
+pub fn post_fx_warp_hold(
+    base_capture_active: bool,
+    layer_queue_nonempty: bool,
+    active_layer_take: bool,
+    still_run_active: bool,
+) -> bool {
+    base_capture_active || layer_queue_nonempty || active_layer_take || still_run_active
+}
+
+/// camera_signature builds a deterministic string key for shot cameras, cuts, and speed keys.
+pub fn camera_signature(
+    active_camera_id: u64,
+    active_key_count: u64,
+    camera_digest: str,
+    cut_digest: str,
+    speed_digest: str,
+) -> str {
+    if camera_digest.is_empty() && cut_digest.is_empty() {
+        if speed_digest.is_empty() {
+            "$active_key_count"
+        } else {
+            "$active_key_count|$speed_digest"
+        }
+    } else {
+        "$active_camera_id|$active_key_count|$camera_digest|$cut_digest|$speed_digest"
+    }
+}
+
+/// anim_audio_signature builds a deterministic cache key for DLYAUD01 animation audio state.
+pub fn anim_audio_signature(
+    track_digest: str,
+    face_peaks_digest: str,
+    face_cap_active: bool,
+    face_cap_recording: bool,
+    remote_play_seq: u32,
+    remote_play_want: bool,
+    wave_token: str,
+    clip_peaks_digest: str,
+    audition_playing: bool,
+    audition_label: str,
+    audition_seq: u64,
+) -> str {
+    // Encode boolean flags and combine all audio digests into one cache key.
+    let f_cap: i64 = if face_cap_active { 1 } else { 0 }
+    let f_rec: i64 = if face_cap_recording { 1 } else { 0 }
+    let f_want: i64 = if remote_play_want { 1 } else { 0 }
+    let f_aud: i64 = if audition_playing { 1 } else { 0 }
+    let flags = "$f_cap$f_rec$f_want$f_aud"
+    "$track_digest|$face_peaks_digest|$flags|$remote_play_seq|$wave_token|$clip_peaks_digest|$audition_label|$audition_seq"
+}
+
+/// PublicationCache remembers the last published signatures and revisions per bridge ID.
+@derive(Eq)
+pub struct PublicationCache {
+    /// bridge_id identifies the currently attached native bridge instance.
+    pub bridge_id: u64 = 0,
+    /// editor_sig caches the last configure_editor payload signature.
+    pub editor_sig: str = "",
+    /// post_fx_sig caches the last DLYPFX01 payload signature.
+    pub post_fx_sig: str = "",
+    /// fx_filter_sig caches the last DLYFXF01 payload signature.
+    pub fx_filter_sig: str = "",
+    /// demo_ws_sig caches the last DLYDWS01 payload signature.
+    pub demo_ws_sig: str = "",
+    /// visualization_sig caches the last visualization guide signature.
+    pub visualization_sig: str = "",
+    /// fx_filter_revision increments on each DLYFXF01 publish.
+    pub fx_filter_revision: u32 = 0,
+    /// demo_ws_revision increments on each DLYDWS01 publish.
+    pub demo_ws_revision: u32 = 0,
+    /// active tracks whether the native editor overlay is currently active.
+    pub active: bool = false,
+}
+
+/// clear_for_detach clears cached bridge signatures while keeping monotonic revisions.
+pub fn PublicationCache.clear_for_detach(mut cache: PublicationCache) {
+    // Clear bridge-scoped signatures while preserving monotonic revision counters.
+    cache.bridge_id = 0
+    cache.editor_sig = ""
+    cache.post_fx_sig = ""
+    cache.fx_filter_sig = ""
+    cache.demo_ws_sig = ""
+    cache.visualization_sig = ""
+    cache.active = false
+}
+
+/// PublicationSnapshot carries the pure state inputs for one configure_publication pass.
+@derive(Eq)
+pub struct PublicationSnapshot {
+    /// bridge_id identifies the live bridge, or 0 when disconnected.
+    pub bridge_id: u64 = 0,
+    /// refreshing_history suppresses publication during undo/redo refreshes.
+    pub refreshing_history: bool = false,
+    /// editor_closed suppresses publication after shutdown.
+    pub editor_closed: bool = false,
+    /// connected reports whether the game bridge is connected.
+    pub connected: bool = false,
+    /// native_editor_active_status reports the controller's active flag.
+    pub native_editor_active_status: bool = false,
+    /// post_fx_sig summarizes the current PostFx settings and warp hold.
+    pub post_fx_sig: str = "",
+    /// fx_filter_sig summarizes the current FX filter rows, filter, and chord.
+    pub fx_filter_sig: str = "",
+    /// demo_ws_sig summarizes the current DLYDWS01 replay workspace fields.
+    pub demo_ws_sig: str = "",
+    /// editor_sig summarizes the current editor config block.
+    pub editor_sig: str = "",
+    /// visualization_sig summarizes the current path-guide visualization state.
+    pub visualization_sig: str = "",
+}
+
+/// PublicationReport counts blocks published during one configure_publication call.
+@derive(Copy, Eq)
+pub struct PublicationReport {
+    /// post_fx_published is true when DLYPFX01 was pushed.
+    pub post_fx_published: bool = false,
+    /// fx_filter_published is true when DLYFXF01 was pushed.
+    pub fx_filter_published: bool = false,
+    /// demo_ws_published is true when DLYDWS01 was pushed.
+    pub demo_ws_published: bool = false,
+    /// editor_published is true when configure_editor was pushed.
+    pub editor_published: bool = false,
+    /// visualization_published is true when path guides were pushed.
+    pub visualization_published: bool = false,
+    /// disabled_external_input is true when entering active native editor mode.
+    pub disabled_external_input: bool = false,
+}
+
+/// PublicationHost abstracts native bridge writes so publication stays pure.
+pub trait PublicationHost {
+    /// pub_host_post_fx publishes the DLYPFX01 Post-FX signature.
+    fn pub_host_post_fx(mut host: Self, sig: str) -> bool
+    /// pub_host_fx_filter publishes the DLYFXF01 signature with its revision.
+    fn pub_host_fx_filter(mut host: Self, sig: str, revision: u32) -> bool
+    /// pub_host_demo_workspace publishes the DLYDWS01 signature with its revision.
+    fn pub_host_demo_workspace(mut host: Self, sig: str, revision: u32) -> bool
+    /// pub_host_editor publishes the core editor configuration signature.
+    fn pub_host_editor(mut host: Self, sig: str) -> bool
+    /// pub_host_visualization publishes the path-guide visualization signature.
+    fn pub_host_visualization(mut host: Self, sig: str) -> bool
+    /// pub_host_disable_external_input disables external hotkey listeners on entry.
+    fn pub_host_disable_external_input(mut host: Self)
+}
+
+/// should_publish reports whether bridge or signature changed relative to cached values.
+priv fn should_publish(cache_bridge: u64, cache_sig: str, bridge_id: u64, sig: str, force: bool) -> bool {
+    force || cache_bridge != bridge_id || cache_sig != sig
+}
+
+/// configure_publication publishes changed native-editor blocks in wire order.
+pub fn configure_publication<H: PublicationHost>(
+    mut cache: PublicationCache,
+    snap: PublicationSnapshot,
+    mut host: H,
+    force: bool = false,
+) -> PublicationReport {
+    // Skip updates while history refreshes, after shutdown, or with no bridge.
+    let report = PublicationReport {}
+    if snap.refreshing_history || snap.editor_closed || snap.bridge_id == 0 {
+        return report
+    }
+
+    // Reset cached signatures whenever the bridge instance changes.
+    let bid = snap.bridge_id
+    if cache.bridge_id != bid {
+        cache.editor_sig = ""
+        cache.post_fx_sig = ""
+        cache.fx_filter_sig = ""
+        cache.demo_ws_sig = ""
+        cache.visualization_sig = ""
+        cache.bridge_id = bid
+    }
+
+    // Publish always-on blocks (Post-FX, FX filter, replay workspace) before editor activation gate.
+    if should_publish(cache.bridge_id, cache.post_fx_sig, bid, snap.post_fx_sig, force) && host.pub_host_post_fx(snap.post_fx_sig) {
+        cache.post_fx_sig = snap.post_fx_sig.clone()
+        report.post_fx_published = true
+    }
+    if should_publish(cache.bridge_id, cache.fx_filter_sig, bid, snap.fx_filter_sig, force) {
+        let next_rev = cache.fx_filter_revision + 1
+        if host.pub_host_fx_filter(snap.fx_filter_sig, next_rev) {
+            cache.fx_filter_revision = next_rev
+            cache.fx_filter_sig = snap.fx_filter_sig.clone()
+            report.fx_filter_published = true
+        }
+    }
+    if should_publish(cache.bridge_id, cache.demo_ws_sig, bid, snap.demo_ws_sig, force) {
+        let next_rev = cache.demo_ws_revision + 1
+        if host.pub_host_demo_workspace(snap.demo_ws_sig, next_rev) {
+            cache.demo_ws_revision = next_rev
+            cache.demo_ws_sig = snap.demo_ws_sig.clone()
+            report.demo_ws_published = true
+        }
+    }
+
+    // Gate core editor and visualization updates on connection and active state.
+    let was_active = cache.active
+    let active = (was_active || snap.native_editor_active_status) && snap.connected
+    if !active && !was_active {
+        return report
+    }
+    if !active {
+        cache.active = false
+    } else if !was_active {
+        cache.active = true
+        host.pub_host_disable_external_input()
+        report.disabled_external_input = true
+    }
+    if should_publish(cache.bridge_id, cache.editor_sig, bid, snap.editor_sig, force) && host.pub_host_editor(snap.editor_sig) {
+        cache.editor_sig = snap.editor_sig.clone()
+        report.editor_published = true
+    }
+
+    // Always record visualization signature even on failure so malformed shots do not spam retries.
+    if should_publish(cache.bridge_id, cache.visualization_sig, bid, snap.visualization_sig, force) {
+        cache.visualization_sig = snap.visualization_sig.clone()
+        report.visualization_published = host.pub_host_visualization(snap.visualization_sig)
+    }
+    report
+}

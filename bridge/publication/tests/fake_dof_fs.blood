@@ -1,0 +1,42 @@
+namespace dolly_bridge.publication.tests
+
+/// FakeDofFs simulates an installed Deadlock directory for DOF preflight checks.
+pub struct FakeDofFs {
+    /// present_files lists exact file paths reported as existing.
+    pub present_files: Vec<str> = [],
+    /// build holds the optional steam.inf build number.
+    pub build: Option<i64> = .None,
+    /// has_shader controls precompiled DOF shader presence.
+    pub has_shader: bool = false,
+    /// has_material controls shipped DOF material presence.
+    pub has_material: bool = false,
+}
+
+impl dolly_bridge.publication.fx.DofCheckFs for FakeDofFs {
+    /// pub_dof_file_exists reports whether path is listed in present_files.
+    fn pub_dof_file_exists(mut fs: Self, path: str) -> bool {
+        for p in fs.present_files {
+            if p == path { return true }
+        }
+        false
+    }
+
+    /// pub_dof_read_build returns the scripted optional game build number.
+    fn pub_dof_read_build(mut fs: Self, citadel_dir: str) -> Option<i64> {
+        let _ = citadel_dir
+        fs.build
+    }
+
+    /// pub_dof_has_precompiled_shader returns the scripted shader presence flag.
+    fn pub_dof_has_precompiled_shader(mut fs: Self, citadel_dir: str, renderer: str) -> bool {
+        let _ = citadel_dir
+        let _ = renderer
+        fs.has_shader
+    }
+
+    /// pub_dof_has_material returns the scripted material presence flag.
+    fn pub_dof_has_material(mut fs: Self, citadel_dir: str) -> bool {
+        let _ = citadel_dir
+        fs.has_material
+    }
+}

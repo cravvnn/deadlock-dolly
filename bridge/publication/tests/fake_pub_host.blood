@@ -1,0 +1,48 @@
+namespace dolly_bridge.publication.tests
+
+/// FakePubHost records publication calls and simulates optional failures.
+pub struct FakePubHost {
+    /// calls logs every publication call label in wire order.
+    pub calls: Vec<str> = [],
+    /// fail_fx_filter makes pub_host_fx_filter return false when true.
+    pub fail_fx_filter: bool = false,
+    /// fail_vis makes pub_host_visualization return false when true.
+    pub fail_vis: bool = false,
+}
+
+impl dolly_bridge.publication.session.PublicationHost for FakePubHost {
+    /// pub_host_post_fx logs DLYPFX01 publication.
+    fn pub_host_post_fx(mut host: Self, sig: str) -> bool {
+        host.calls.push("post_fx:$sig")
+        true
+    }
+
+    /// pub_host_fx_filter logs DLYFXF01 publication unless fail_fx_filter is set.
+    fn pub_host_fx_filter(mut host: Self, sig: str, revision: u32) -> bool {
+        host.calls.push("fx_filter:$revision:$sig")
+        !host.fail_fx_filter
+    }
+
+    /// pub_host_demo_workspace logs DLYDWS01 publication.
+    fn pub_host_demo_workspace(mut host: Self, sig: str, revision: u32) -> bool {
+        host.calls.push("demo_ws:$revision:$sig")
+        true
+    }
+
+    /// pub_host_editor logs core editor configuration publication.
+    fn pub_host_editor(mut host: Self, sig: str) -> bool {
+        host.calls.push("editor:$sig")
+        true
+    }
+
+    /// pub_host_visualization logs path-guide publication unless fail_vis is set.
+    fn pub_host_visualization(mut host: Self, sig: str) -> bool {
+        host.calls.push("vis:$sig")
+        !host.fail_vis
+    }
+
+    /// pub_host_disable_external_input logs external hotkey suppression.
+    fn pub_host_disable_external_input(mut host: Self) {
+        host.calls.push("disable_external_input")
+    }
+}

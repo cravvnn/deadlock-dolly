@@ -1,0 +1,26 @@
+namespace dolly_bridge.publication.tests
+
+/// FakeDebugConsole records sent commands and returns scripted cvar values.
+pub struct FakeDebugConsole {
+    /// commands stores every command sent through pub_dbg_send.
+    pub commands: Vec<str> = [],
+    /// cheats_value is returned for sv_cheats reads.
+    pub cheats_value: f64 = 0.0,
+    /// fail_on optionally fails when command matches this substring.
+    pub fail_on: str = "",
+}
+
+impl dolly_bridge.publication.fx.PubDebugConsole for FakeDebugConsole {
+    /// pub_dbg_send records command and optionally fails when fail_on matches.
+    fn pub_dbg_send(mut console: Self, command: str, allow_error: bool) fails { dolly_bridge.publication.fx.DebugViewError } {
+        console.commands.push(command.clone())
+        if !allow_error && !console.fail_on.is_empty() && command.contains(console.fail_on) {
+            fail dolly_bridge.publication.fx.DebugViewError { message: "scripted error" }
+        }
+    }
+
+    /// pub_dbg_read_cvar returns cheats_value for sv_cheats or 0.0 otherwise.
+    fn pub_dbg_read_cvar(mut console: Self, name: str) -> f64 fails { dolly_bridge.publication.fx.DebugViewError } {
+        if name == "sv_cheats" { console.cheats_value } else { 0.0 }
+    }
+}

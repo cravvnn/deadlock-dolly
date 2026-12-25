@@ -1,0 +1,325 @@
+namespace dolly_bridge.publication.session
+
+/// CONSOLE_KEY is the reserved in-game console hotkey.
+pub const CONSOLE_KEY: str = "F7"
+
+/// CONSOLE_VK is the Win32 virtual key code for F7.
+pub const CONSOLE_VK: u32 = 0x76
+
+/// OBJECT_PICKER_ENABLED gates the work-in-progress Object Picker binding.
+pub const OBJECT_PICKER_ENABLED: bool = false
+
+/// ACTION_ORDER lists the 26-entry ABI action table in immutable wire order.
+pub const ACTION_ORDER: [str; 26] = [
+    "capture", "replace", "play_pause", "play_path", "stop", "previous_view",
+    "next_view", "seek_back", "seek_forward", "panel", "game_ui", "flight",
+    "move_forward", "move_back", "move_left", "move_right", "move_up", "move_down",
+    "move_fast", "move_slow", "look_left", "look_right", "look_up", "look_down",
+    "roll_left", "roll_right",
+]
+
+/// SCENE_TRANSFORM_ACTIONS lists viewport transform actions using their own chord scope.
+pub const SCENE_TRANSFORM_ACTIONS: [str; 6] = [
+    "scene_move", "scene_rotate", "scene_scale", "scene_axis_x", "scene_axis_y", "scene_axis_z",
+]
+
+/// SCENE_STUDIO_ACTIONS lists overlay-wide Studio shortcuts checked against both scopes.
+pub const SCENE_STUDIO_ACTIONS: [str; 7] = [
+    "scene_outliner", "scene_whisper", "scene_search", "scene_drop",
+    "scene_studio_layout", "scene_settings", "scene_fx_filter",
+]
+
+/// SCENE_BUILDER_ACTIONS combines transform and Studio shortcuts in order.
+pub const SCENE_BUILDER_ACTIONS: [str; 13] = [
+    "scene_move", "scene_rotate", "scene_scale", "scene_axis_x", "scene_axis_y", "scene_axis_z",
+    "scene_outliner", "scene_whisper", "scene_search", "scene_drop",
+    "scene_studio_layout", "scene_settings", "scene_fx_filter",
+]
+
+/// SCENE_BUILDER_RESERVED lists keys reserved for transform confirm, cancel, or orbit.
+pub const SCENE_BUILDER_RESERVED: [str; 3] = ["Enter", "Escape", "MiddleMouse"]
+
+/// REPLAY_LOOP_ACTIONS lists replay loop region and bookmark actions.
+pub const REPLAY_LOOP_ACTIONS: [str; 5] = [
+    "set_loop_in", "set_loop_out", "toggle_loop_region", "clear_loop_region", "add_demo_marker",
+]
+
+/// CAMERA_EXTRA_ACTIONS lists extra camera and export shortcuts outside the 26-entry ABI.
+pub const CAMERA_EXTRA_ACTIONS: [str; 2] = ["record_video", "clear_camera_path"]
+
+/// BINDABLE_ORDER lists every bindable action in canonical validation order (49 entries).
+pub const BINDABLE_ORDER: [str; 49] = [
+    "capture", "replace", "play_pause", "play_path", "stop", "previous_view",
+    "next_view", "seek_back", "seek_forward", "panel", "game_ui", "flight",
+    "move_forward", "move_back", "move_left", "move_right", "move_up", "move_down",
+    "move_fast", "move_slow", "look_left", "look_right", "look_up", "look_down",
+    "roll_left", "roll_right",
+    "framing_grid", "object_picker", "level_view",
+    "scene_move", "scene_rotate", "scene_scale", "scene_axis_x", "scene_axis_y", "scene_axis_z",
+    "scene_outliner", "scene_whisper", "scene_search", "scene_drop",
+    "scene_studio_layout", "scene_settings", "scene_fx_filter",
+    "set_loop_in", "set_loop_out", "toggle_loop_region", "clear_loop_region", "add_demo_marker",
+    "record_video", "clear_camera_path",
+]
+
+/// is_modifier_key reports whether key is Ctrl, Alt, or Shift.
+pub fn is_modifier_key(key: str) -> bool {
+    key == "Ctrl" || key == "Alt" || key == "Shift"
+}
+
+/// is_movement_action reports whether name is one of the 14 flight movement actions.
+pub fn is_movement_action(name: str) -> bool {
+    for i in 12..ACTION_ORDER.len() {
+        if ACTION_ORDER[i] == name { return true }
+    }
+    false
+}
+
+/// contains_str reports whether needle appears inside haystack.
+priv fn contains_str(haystack: [str], needle: str) -> bool {
+    for item in haystack {
+        if item == needle { return true }
+    }
+    false
+}
+
+/// editor_key_vk returns the Win32 virtual key code for a supported editor key, or none.
+pub fn editor_key_vk(key: str) -> Option<u32> {
+    if key.len() == 1 {
+        let b = key.byte(0)
+        if b >= 'A' && b <= 'Z' { return .Some(b.to_u32()) }
+        if b >= '0' && b <= '9' { return .Some(b.to_u32()) }
+    }
+    match key {
+        "Mouse4" => .Some(0x05), "Mouse5" => .Some(0x06), "MiddleMouse" => .Some(0x04),
+        "F1" => .Some(0x70), "F2" => .Some(0x71), "F3" => .Some(0x72), "F4" => .Some(0x73),
+        "F5" => .Some(0x74), "F6" => .Some(0x75), "F8" => .Some(0x77), "F9" => .Some(0x78),
+        "F10" => .Some(0x79), "F11" => .Some(0x7A), "F12" => .Some(0x7B), "F13" => .Some(0x7C),
+        "F14" => .Some(0x7D), "F15" => .Some(0x7E), "F16" => .Some(0x7F), "F17" => .Some(0x80),
+        "F18" => .Some(0x81), "F19" => .Some(0x82), "F20" => .Some(0x83), "F21" => .Some(0x84),
+        "F22" => .Some(0x85), "F23" => .Some(0x86), "F24" => .Some(0x87),
+        "Space" => .Some(0x20), "Tab" => .Some(0x09), "Enter" => .Some(0x0D), "Escape" => .Some(0x1B),
+        "Backspace" => .Some(0x08), "Insert" => .Some(0x2D), "Delete" => .Some(0x2E),
+        "Home" => .Some(0x24), "End" => .Some(0x23), "PageUp" => .Some(0x21), "PageDown" => .Some(0x22),
+        "Left" => .Some(0x25), "Up" => .Some(0x26), "Right" => .Some(0x27), "Down" => .Some(0x28),
+        "Ctrl" => .Some(0x11), "Alt" => .Some(0x12), "Shift" => .Some(0x10),
+        "Comma" => .Some(0xBC), "Period" => .Some(0xBE), "Minus" => .Some(0xBD),
+        "Equals" => .Some(0xBB), "LeftBracket" => .Some(0xDB), "RightBracket" => .Some(0xDD),
+        _ => .None,
+    }
+}
+
+/// action_id returns the immutable ABI index for a core ACTION_ORDER entry.
+pub fn action_id(name: str) -> Option<u32> {
+    for i in 0..ACTION_ORDER.len() {
+        if ACTION_ORDER[i] == name { return .Some(i.to_u32()) }
+    }
+    .None
+}
+
+/// EditorBinding represents one validated keyboard or mouse shortcut chord.
+@derive(Eq)
+pub struct EditorBinding {
+    /// key names the primary keyboard key or mouse button.
+    pub key: str,
+    /// ctrl requires the Control modifier when true.
+    pub ctrl: bool = false,
+    /// alt requires the Alt modifier when true.
+    pub alt: bool = false,
+    /// shift requires the Shift modifier when true.
+    pub shift: bool = false,
+}
+
+/// new_binding constructs and validates an EditorBinding.
+pub fn new_binding(key: str, ctrl: bool = false, alt: bool = false, shift: bool = false) -> EditorBinding fails { PubError } {
+    let b = EditorBinding { key: key.clone(), ctrl, alt, shift }
+    b.validate()?
+    b
+}
+
+/// modifiers returns the packed modifier bitmask (ctrl=1, alt=2, shift=4).
+pub fn EditorBinding.modifiers(binding: EditorBinding) -> u32 {
+    (if binding.ctrl { 1 } else { 0 })
+        | (if binding.alt { 2 } else { 0 })
+        | (if binding.shift { 4 } else { 0 })
+}
+
+/// vk returns the Win32 virtual key code for binding.key.
+pub fn EditorBinding.vk(binding: EditorBinding) -> u32 fails { PubError } {
+    match editor_key_vk(binding.key) {
+        .Some(code) => code,
+        .None => fail pub_error("Unsupported editor key: '${binding.key}'"),
+    }
+}
+
+/// packed_chord encodes vk | (modifiers << 16) matching _fx_filter_key.
+pub fn EditorBinding.packed_chord(binding: EditorBinding) -> u32 fails { PubError } {
+    let code = binding.vk()?
+    code | (binding.modifiers() << 16)
+}
+
+/// label renders the human-readable shortcut string (e.g. "Ctrl+Alt+R").
+pub fn EditorBinding.label(binding: EditorBinding) -> str {
+    // Join active modifier names followed by the primary key.
+    let parts: Vec<str> = []
+    if binding.ctrl { parts.push("Ctrl") }
+    if binding.alt { parts.push("Alt") }
+    if binding.shift { parts.push("Shift") }
+    parts.push(binding.key.clone())
+    std.text.join(parts, "+")
+}
+
+/// validate rejects F7, unknown keys, and modifier keys with extra modifiers.
+pub fn EditorBinding.validate(binding: EditorBinding) fails { PubError } {
+    if binding.key == CONSOLE_KEY {
+        fail pub_error("F7 is reserved for the game console. Choose another editor key.")
+    }
+    if editor_key_vk(binding.key).is_none() {
+        fail pub_error("Choose a supported keyboard key or Mouse4, Mouse5 or MiddleMouse.")
+    }
+    if is_modifier_key(binding.key) && binding.modifiers() != 0 {
+        fail pub_error("A modifier used as a movement key cannot have extra modifiers.")
+    }
+}
+
+/// NamedBinding pairs an action name with an optional EditorBinding.
+@derive(Eq)
+pub struct NamedBinding {
+    /// action is one of BINDABLE_ORDER.
+    pub action: str,
+    /// binding is the assigned chord, or none when unbound.
+    pub binding: Option<EditorBinding>,
+}
+
+/// default_action_bindings returns all 49 default editor bindings matching editor_actions.py.
+pub fn default_action_bindings() -> Vec<NamedBinding> {
+    [
+        NamedBinding { action: "capture", binding: .Some(EditorBinding { key: "K", ctrl: true, alt: true }) },
+        NamedBinding { action: "replace", binding: .Some(EditorBinding { key: "R", ctrl: true, alt: true }) },
+        NamedBinding { action: "play_pause", binding: .Some(EditorBinding { key: "P" }) },
+        NamedBinding { action: "play_path", binding: .Some(EditorBinding { key: "F5" }) },
+        NamedBinding { action: "stop", binding: .Some(EditorBinding { key: "Backspace" }) },
+        NamedBinding { action: "previous_view", binding: .Some(EditorBinding { key: "PageUp" }) },
+        NamedBinding { action: "next_view", binding: .Some(EditorBinding { key: "PageDown" }) },
+        NamedBinding { action: "seek_back", binding: .Some(EditorBinding { key: "Comma" }) },
+        NamedBinding { action: "seek_forward", binding: .Some(EditorBinding { key: "Period" }) },
+        NamedBinding { action: "panel", binding: .Some(EditorBinding { key: "F8" }) },
+        NamedBinding { action: "game_ui", binding: .Some(EditorBinding { key: "F9" }) },
+        NamedBinding { action: "flight", binding: .Some(EditorBinding { key: "F10" }) },
+        NamedBinding { action: "move_forward", binding: .Some(EditorBinding { key: "W" }) },
+        NamedBinding { action: "move_back", binding: .Some(EditorBinding { key: "S" }) },
+        NamedBinding { action: "move_left", binding: .Some(EditorBinding { key: "A" }) },
+        NamedBinding { action: "move_right", binding: .Some(EditorBinding { key: "D" }) },
+        NamedBinding { action: "move_up", binding: .Some(EditorBinding { key: "Space" }) },
+        NamedBinding { action: "move_down", binding: .Some(EditorBinding { key: "Ctrl" }) },
+        NamedBinding { action: "move_fast", binding: .Some(EditorBinding { key: "Shift" }) },
+        NamedBinding { action: "move_slow", binding: .Some(EditorBinding { key: "Alt" }) },
+        NamedBinding { action: "look_left", binding: .Some(EditorBinding { key: "Left" }) },
+        NamedBinding { action: "look_right", binding: .Some(EditorBinding { key: "Right" }) },
+        NamedBinding { action: "look_up", binding: .Some(EditorBinding { key: "Up" }) },
+        NamedBinding { action: "look_down", binding: .Some(EditorBinding { key: "Down" }) },
+        NamedBinding { action: "roll_left", binding: .Some(EditorBinding { key: "Q" }) },
+        NamedBinding { action: "roll_right", binding: .Some(EditorBinding { key: "E" }) },
+        NamedBinding { action: "framing_grid", binding: .Some(EditorBinding { key: "G", alt: true }) },
+        NamedBinding { action: "object_picker", binding: Option.None },
+        NamedBinding { action: "level_view", binding: .Some(EditorBinding { key: "R" }) },
+        NamedBinding { action: "scene_move", binding: .Some(EditorBinding { key: "G" }) },
+        NamedBinding { action: "scene_rotate", binding: .Some(EditorBinding { key: "R" }) },
+        NamedBinding { action: "scene_scale", binding: .Some(EditorBinding { key: "S" }) },
+        NamedBinding { action: "scene_axis_x", binding: .Some(EditorBinding { key: "X" }) },
+        NamedBinding { action: "scene_axis_y", binding: .Some(EditorBinding { key: "Y" }) },
+        NamedBinding { action: "scene_axis_z", binding: .Some(EditorBinding { key: "Z" }) },
+        NamedBinding { action: "scene_outliner", binding: .Some(EditorBinding { key: "O" }) },
+        NamedBinding { action: "scene_whisper", binding: .Some(EditorBinding { key: "T" }) },
+        NamedBinding { action: "scene_search", binding: .Some(EditorBinding { key: "K" }) },
+        NamedBinding { action: "scene_drop", binding: .Some(EditorBinding { key: "D", shift: true }) },
+        NamedBinding { action: "scene_studio_layout", binding: .Some(EditorBinding { key: "U" }) },
+        NamedBinding { action: "scene_settings", binding: .Some(EditorBinding { key: "Comma", ctrl: true }) },
+        NamedBinding { action: "scene_fx_filter", binding: .Some(EditorBinding { key: "V" }) },
+        NamedBinding { action: "set_loop_in", binding: .Some(EditorBinding { key: "LeftBracket" }) },
+        NamedBinding { action: "set_loop_out", binding: .Some(EditorBinding { key: "RightBracket" }) },
+        NamedBinding { action: "toggle_loop_region", binding: .Some(EditorBinding { key: "L", shift: true }) },
+        NamedBinding { action: "clear_loop_region", binding: .Some(EditorBinding { key: "L", alt: true }) },
+        NamedBinding { action: "add_demo_marker", binding: .Some(EditorBinding { key: "M" }) },
+        NamedBinding { action: "record_video", binding: .Some(EditorBinding { key: "F4" }) },
+        NamedBinding { action: "clear_camera_path", binding: .Some(EditorBinding { key: "Backspace", ctrl: true, alt: true }) },
+    ]
+}
+
+/// find_chord checks whether chord already exists inside entries and returns its action name.
+priv fn find_chord(entries: [(u32, str)], chord: u32) -> Option<str> {
+    for (existing, name) in entries {
+        if existing == chord { return .Some(name.clone()) }
+    }
+    .None
+}
+
+/// lookup_binding returns the binding entry for action in bindings, if overridden.
+priv fn lookup_binding(bindings: [NamedBinding], action: str) -> Option<Option<EditorBinding>> {
+    for entry in bindings {
+        if entry.action == action { return .Some(entry.binding.clone()) }
+    }
+    .None
+}
+
+/// validate_action_bindings validates action names, keys, scopes, and duplicates across all 49 actions.
+pub fn validate_action_bindings(overrides: [NamedBinding]) -> Vec<NamedBinding> fails { PubError } {
+    // Reject unknown action names before checking defaults and overrides.
+    for entry in overrides {
+        if !contains_str(BINDABLE_ORDER, entry.action) {
+            fail pub_error("Unknown editor action: ${entry.action}")
+        }
+    }
+
+    // Walk canonical order enforcing reserved keys, modifier rules, and scope collisions.
+    let defaults = default_action_bindings()
+    let assigned: Vec<(u32, str)> = []
+    let scene_assigned: Vec<(u32, str)> = []
+    let result: Vec<NamedBinding> = []
+    for i in 0..BINDABLE_ORDER.len() {
+        let name = BINDABLE_ORDER[i]
+        if name == "object_picker" && !OBJECT_PICKER_ENABLED {
+            result.push(NamedBinding { action: name, binding: Option.None })
+            continue
+        }
+        let chosen = match lookup_binding(overrides, name) {
+            .Some(v) => v,
+            .None => defaults[i].binding.clone(),
+        }
+        if chosen is .Some(b) {
+            b.validate()?
+            if is_modifier_key(b.key) && !is_movement_action(name) {
+                fail pub_error("$name needs a keyboard key or mouse button, not a modifier alone.")
+            }
+            let in_scene_all = contains_str(SCENE_BUILDER_ACTIONS, name)
+            if in_scene_all && contains_str(SCENE_BUILDER_RESERVED, b.key) {
+                fail pub_error("${b.key} confirms, cancels or orbits a viewport transform. Choose another key for $name.")
+            }
+            let chord = b.packed_chord()?
+            let in_studio = contains_str(SCENE_STUDIO_ACTIONS, name)
+            let in_transform = contains_str(SCENE_TRANSFORM_ACTIONS, name)
+            if in_studio {
+                if find_chord(assigned, chord) is .Some(prev) {
+                    fail pub_error("${b.label()} is assigned to both $prev and $name.")
+                }
+                if find_chord(scene_assigned, chord) is .Some(prev) {
+                    fail pub_error("${b.label()} is assigned to both $prev and $name.")
+                }
+                assigned.push((chord, name.clone()))
+                scene_assigned.push((chord, name.clone()))
+            } else if in_transform {
+                if find_chord(scene_assigned, chord) is .Some(prev) {
+                    fail pub_error("${b.label()} is assigned to both $prev and $name.")
+                }
+                scene_assigned.push((chord, name.clone()))
+            } else {
+                if find_chord(assigned, chord) is .Some(prev) {
+                    fail pub_error("${b.label()} is assigned to both $prev and $name.")
+                }
+                assigned.push((chord, name.clone()))
+            }
+        }
+        result.push(NamedBinding { action: name.clone(), binding: chosen })
+    }
+    result
+}
