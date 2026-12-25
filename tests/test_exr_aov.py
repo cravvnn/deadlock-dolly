@@ -86,6 +86,216 @@ class ExrIoTests(unittest.TestCase):
             np.testing.assert_array_equal(read_parts[1].channels["Z"], z)
             np.testing.assert_array_equal(read_parts[2].channels["normal.Z"], nz)
 
+    def test_zip_predictor_bit_exact_on_all_byte_pairs_edges_and_odd_lengths(self):
+        """Verify uint8 OpenEXR predictor matches reference int64/int16 math across all transitions."""
+        import zlib
+
+        def _ref_compress(raw: bytes) -> bytes:
+            if not raw:
+                return raw
+            src = np.frombuffer(raw, dtype=np.uint8)
+            reordered = np.empty_like(src)
+            half = (len(src) + 1) // 2
+            reordered[:half] = src[0::2]
+            reordered[half:] = src[1::2]
+            pred = np.empty_like(reordered)
+            pred[0] = reordered[0]
+            if len(reordered) > 1:
+                pred[1:] = ((reordered[1:].astype(np.int16) - reordered[:-1].astype(np.int16) + 128) & 0xFF).astype(np.uint8)
+            packed = zlib.compress(pred.tobytes(), level=4)
+            return packed if len(packed) < len(raw) else raw
+
+        rng = np.random.default_rng(2026)
+        a = np.repeat(np.arange(256, dtype=np.uint8), 256)
+        b = np.tile(np.arange(256, dtype=np.uint8), 256)
+        all_pairs = np.empty(256 * 256 * 2, dtype=np.uint8)
+        all_pairs[0::2] = a
+        all_pairs[1::2] = b
+
+        blocks = [
+            b"",
+            b"\x00",
+            b"\x7f",
+            b"\x80",
+            b"\xff",
+            b"\x00\x7f\x80\xff",
+            b"\xff\x80\x7f\x00\x01",
+            bytes([0x00, 0x01, 0x7E, 0x7F, 0x80, 0x81, 0xFE, 0xFF] * 33),
+            all_pairs.tobytes(),
+            rng.random(257).astype(np.float16).tobytes(),
+            rng.random(257).astype(np.float32).tobytes(),
+            rng.integers(0, 0xFFFFFFFF, size=257, dtype=np.uint32).tobytes(),
+        ]
+        for length in (1, 2, 3, 7, 8, 9, 15, 16, 17, 255, 256, 257):
+            blocks.append(rng.integers(0, 256, size=length, dtype=np.uint8).tobytes())
+            blocks.append((np.arange(length, dtype=np.uint32) * 5).view(np.uint8)[:length].tobytes())
+
+        for raw in blocks:
+            got_packed = exr_io._zip_compress_block(raw)
+            self.assertEqual(got_packed, _ref_compress(raw))
+            self.assertEqual(exr_io._zip_decompress_block(got_packed, len(raw)), raw)
+
+    def test_parallel_large_frame_and_edge_shapes_round_trip(self):
+        """Verify threaded multi-chunk encode/decode and degenerate 1-row/odd-width shapes."""
+        rng = np.random.default_rng(77)
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            # 1x1 and 1-row odd width across all compressions.
+            for h, w in ((1, 1), (1, 53), (17, 19)):
+                r = (rng.random((h, w)) * 8.0).astype(np.float16)
+                z = (10.0 + rng.random((h, w)) * 100.0).astype(np.float32)
+                for comp in ("none", "zips", "zip"):
+                    p = td_p / f"edge_{h}x{w}_{comp}.exr"
+                    exr_io.write_exr(p, {"R": r, "Z": z}, compression=comp)
+                    got = exr_io.read_exr(p)
+                    np.testing.assert_array_equal(got.channels["R"].view("<u2"), r.view("<u2"))
+                    np.testing.assert_array_equal(got.channels["Z"].view("<u4"), z.view("<u4"))
+
+            # Large frame (>2 MiB) exercises the bounded ThreadPoolExecutor encode and decode paths.
+            lh, lw = 540, 960
+            lr = (rng.random((lh, lw)) * 12.0).astype(np.float16)
+            lg = (rng.random((lh, lw)) * 4.0).astype(np.float16)
+            lb = (rng.random((lh, lw)) * 2.0).astype(np.float16)
+            lz = (50.0 + rng.random((lh, lw)) * 400.0).astype(np.float32)
+            for comp in ("zip", "zips"):
+                lp = td_p / f"large_{comp}.exr"
+                exr_io.write_exr(lp, {"R": lr, "G": lg, "B": lb, "Z": lz}, compression=comp)
+                got = exr_io.read_exr(lp)
+                np.testing.assert_array_equal(got.channels["R"].view("<u2"), lr.view("<u2"))
+                np.testing.assert_array_equal(got.channels["G"].view("<u2"), lg.view("<u2"))
+                np.testing.assert_array_equal(got.channels["B"].view("<u2"), lb.view("<u2"))
+                np.testing.assert_array_equal(got.channels["Z"].view("<u4"), lz.view("<u4"))
+
+    def test_multipart_raw_passthrough_mixed_fallback_and_corrupt_rejection(self):
+        """Verify raw chunk passthrough, clean decode fallback on mismatch, and fail-closed errors."""
+        from dolly import depth_exr
+
+        rng = np.random.default_rng(314)
+        h, w = 37, 43
+        beauty = (rng.random((h, w, 3)) * 10.0).astype(np.float16)
+        world = (rng.random((h, w, 3)) * 3.0).astype(np.float16)
+        players = (rng.random((h, w, 4)) * 6.0).astype(np.float16)
+        z_zip = (100.0 + rng.random((h, w)) * 500.0).astype(np.float32)
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            b_dir = root / "beauty"
+            w_dir = root / "world"
+            p_dir = root / "players"
+            d_zip_dir = root / "depth_zip"
+            d_none_dir = root / "depth_none"
+
+            exr_io.write_rgba16f_exr(b_dir / "frame_000001.exr", beauty, include_alpha=False, compression="zip")
+            exr_io.write_rgba16f_exr(w_dir / "frame_000001.exr", world, include_alpha=False, compression="zip")
+            exr_io.write_rgba16f_exr(p_dir / "frame_000001.exr", players, include_alpha=True, compression="zips")
+            exr_io.write_exr(d_zip_dir / "00000000.exr", {"Z": z_zip}, compression="zip", write_rec709=False)
+            exr_io.write_exr(d_none_dir / "00000000.exr", {"Z": z_zip}, compression="none", write_rec709=False)
+
+            # Matching ZIP16 parts use RawExrPart zero-copy passthrough; mismatched ZIPS falls back to ExrPart.
+            b_loaded = exr_io.load_exr_parts_for_assembly(b_dir / "frame_000001.exr", target_compression="zip")
+            p_loaded = exr_io.load_exr_parts_for_assembly(p_dir / "frame_000001.exr", target_compression="zip")
+            self.assertIsInstance(b_loaded[0], exr_io.RawExrPart)
+            self.assertIsInstance(p_loaded[0], exr_io.ExrPart)
+            self.assertIsInstance(
+                exr_io.try_load_depth_part_raw(d_zip_dir / "00000000.exr", target_compression="zip"),
+                exr_io.RawExrPart,
+            )
+            self.assertIsNone(
+                exr_io.try_load_depth_part_raw(d_none_dir / "00000000.exr", target_compression="zip")
+            )
+
+            # Mixed multi-part source (part 0 ZIP16, part 1 ZIPS) keeps passthrough on part 0 and decodes part 1.
+            mix_src = root / "mix_multi.exr"
+            exr_io.write_multipart_exr(
+                mix_src,
+                [
+                    exr_io.ExrPart("p0", w, h, {"R": beauty[:, :, 0]}, compression="zip", write_rec709=False),
+                    exr_io.ExrPart("p1", w, h, {"R": world[:, :, 0]}, compression="zips", write_rec709=False),
+                ],
+            )
+            mix_loaded = exr_io.load_exr_parts_for_assembly(mix_src, target_compression="zip")
+            self.assertIsInstance(mix_loaded[0], exr_io.RawExrPart)
+            self.assertIsInstance(mix_loaded[1], exr_io.ExrPart)
+
+            # Full sequence assembly with mixed ZIP16 + ZIPS + NONE depth produces valid ZIP16 multi-part EXR.
+            out_mix = root / "out_mix"
+            aov_export.assemble_multipart_exr_sequence(
+                {"beauty": b_dir, "world": w_dir, "players": p_dir},
+                out_mix,
+                depth_exr_dir=d_none_dir,
+                compression="zip",
+            )
+            mp_parts = exr_io.read_exr_parts(out_mix / "frame_000001.exr")
+            self.assertEqual([p.name for p in mp_parts], ["beauty", "world", "players", "depth"])
+            self.assertTrue(all(p.compression == "zip" for p in mp_parts))
+            np.testing.assert_array_equal(mp_parts[0].channels["R"].view("<u2"), beauty[:, :, 0].view("<u2"))
+            np.testing.assert_array_equal(mp_parts[2].channels["A"].view("<u2"), players[:, :, 3].view("<u2"))
+            np.testing.assert_array_equal(mp_parts[3].channels["Z"].view("<u4"), z_zip.view("<u4"))
+
+            # All-matching ZIP16 (including ZIP16 depth) assembly also matches bit-for-bit.
+            out_fast = root / "out_fast"
+            aov_export.assemble_multipart_exr_sequence(
+                {"beauty": b_dir, "world": w_dir},
+                out_fast,
+                depth_exr_dir=d_zip_dir,
+                compression="zip",
+            )
+            fast_parts = exr_io.read_exr_parts(out_fast / "frame_000001.exr")
+            self.assertEqual([p.name for p in fast_parts], ["beauty", "world", "depth"])
+            np.testing.assert_array_equal(fast_parts[2].channels["Z"].view("<u4"), z_zip.view("<u4"))
+
+            # Corrupt / truncated parts fail closed with ExrError or DepthExrError.
+            raw_good = (b_dir / "frame_000001.exr").read_bytes()
+            trunc_dir = root / "trunc_beauty"
+            trunc_dir.mkdir()
+            (trunc_dir / "frame_000001.exr").write_bytes(raw_good[:-32])
+            with self.assertRaises(exr_io.ExrError):
+                aov_export.assemble_multipart_exr_sequence({"beauty": trunc_dir}, root / "err1")
+
+            bad_zip_dir = root / "bad_zip_beauty"
+            bad_zip_dir.mkdir()
+            corrupted = bytearray(raw_good)
+            _mp, _vw, _hdrs, tbls, _te = exr_io._parse_exr_container(raw_good)
+            c0 = int(tbls[0][0]) + 8
+            corrupted[c0:c0 + 2] = b"\xFF\xFF"
+            (bad_zip_dir / "frame_000001.exr").write_bytes(bytes(corrupted))
+            with self.assertRaises(exr_io.ExrError):
+                aov_export.assemble_multipart_exr_sequence({"beauty": bad_zip_dir}, root / "err2")
+
+            trunc_depth_dir = root / "trunc_depth"
+            trunc_depth_dir.mkdir()
+            (trunc_depth_dir / "00000000.exr").write_bytes((d_zip_dir / "00000000.exr").read_bytes()[:-24])
+            with self.assertRaises(depth_exr.DepthExrError):
+                aov_export.assemble_multipart_exr_sequence(
+                    {"beauty": b_dir}, root / "err3", depth_exr_dir=trunc_depth_dir
+                )
+
+    def test_atomic_write_cleans_temp_on_failure_and_honors_explicit_fsync(self):
+        """Verify sibling temp cleanup on write error and opt-in fsync behavior."""
+        from unittest.mock import patch
+        import os as _os
+
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "atomic.exr"
+            ch = {"R": np.ones((4, 4), dtype=np.float16)}
+            fsync_calls: list[int] = []
+            real_fsync = _os.fsync
+
+            def _track_fsync(fd: int) -> None:
+                fsync_calls.append(fd)
+                real_fsync(fd)
+
+            with patch.object(exr_io.os, "fsync", side_effect=_track_fsync):
+                exr_io.write_exr(out, ch, fsync=False)
+                self.assertEqual(len(fsync_calls), 0)
+                exr_io.write_exr(out, ch, fsync=True)
+                self.assertEqual(len(fsync_calls), 1)
+
+            with patch.object(exr_io.os, "replace", side_effect=OSError("simulated replace failure")):
+                with self.assertRaises(OSError):
+                    exr_io.write_exr(out, ch)
+            self.assertEqual(list(Path(td).glob("*.dolly_tmp")), [])
+
 
 class PlayersHdrExrTests(unittest.TestCase):
     def test_encode_bundle_exr_bypasses_reinhard_and_preserves_hdr(self):

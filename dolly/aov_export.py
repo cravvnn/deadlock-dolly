@@ -331,18 +331,17 @@ def assemble_multipart_exr_sequence(
         match = re.fullmatch(r"frame_(\d+)", anchor_file.stem)
         frame_index = int(match.group(1)) if match else (zero_idx + 1)
         depth_index = max(0, frame_index - 1)
-        parts: list[exr_io.ExrPart] = []
+        parts: list[exr_io.ExrPart | exr_io.RawExrPart] = []
         for pname, pdir in ordered_passes:
             fpath = pdir / anchor_file.name
             if not fpath.is_file():
                 raise RuntimeError(
                     f"Missing aligned AOV frame {anchor_file.name} in pass {pname!r} ({pdir})"
                 )
-            file_parts = exr_io.read_exr_parts(fpath)
+            file_parts = exr_io.load_exr_parts_for_assembly(fpath, target_compression=compression)
             for part in file_parts:
                 if len(file_parts) == 1:
                     part.name = pname
-                part.compression = compression
                 parts.append(part)
                 if width == 0:
                     width, height = part.width, part.height
@@ -353,24 +352,28 @@ def assemble_multipart_exr_sequence(
                 raise RuntimeError(
                     f"Missing aligned depth EXR {df.name} for {anchor_file.name} in {d_dir}"
                 )
-            z = depth_exr.read_distances(df)
-            parts.append(
-                exr_io.ExrPart(
-                    name="depth",
-                    width=int(z.shape[1]),
-                    height=int(z.shape[0]),
-                    channels={"Z": z},
-                    compression=compression,
-                    string_attrs={"dollyAovPass": "depth", "dollyColorSpace": "data_linear"},
-                    write_rec709=False,
+            raw_depth = exr_io.try_load_depth_part_raw(df, target_compression=compression)
+            if raw_depth is not None:
+                parts.append(raw_depth)
+            else:
+                z = depth_exr.read_distances(df)
+                parts.append(
+                    exr_io.ExrPart(
+                        name="depth",
+                        width=int(z.shape[1]),
+                        height=int(z.shape[0]),
+                        channels={"Z": z},
+                        compression=compression,
+                        string_attrs={"dollyAovPass": "depth", "dollyColorSpace": "data_linear"},
+                        write_rec709=False,
+                    )
                 )
-            )
 
         if not parts:
             continue
         if not part_names_final:
             part_names_final = [p.name for p in parts]
-        exr_io.write_multipart_exr(out_dir / anchor_file.name, parts)
+        exr_io.write_multipart_exr(out_dir / anchor_file.name, parts, fsync=False)
         written += 1
 
     manifest = {

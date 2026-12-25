@@ -280,7 +280,7 @@
     },
     {
       "path": "dolly/aov_export.py",
-      "sha256": "2821e25a55a122f007896cbf75d1599db0d23db1d566e8c997a53fe4ee92903b",
+      "sha256": "f52112486c23ce449fee6745796654f4b43c77784e8891577b3949c8194476f3",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -3036,7 +3036,7 @@
     },
     {
       "path": "dolly/exr_io.py",
-      "sha256": "5fb70ffad1c6820447e12e5cbb283b36f6785ebbbeca5cae54c159d5bc374778",
+      "sha256": "82f7c79fa0b61859a23a23e3851878790c3e70282f77d0261815253364d9b41d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "pure/stateless or deterministic transform",
