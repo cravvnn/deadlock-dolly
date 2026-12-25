@@ -34,6 +34,7 @@ const GUID kCommandType = {
     0x2c1e2256, 0x1747, 0x49e6, {0x87, 0x05, 0x5b, 0x2a, 0x6c, 0x0d, 0xae, 0xa9}};
 std::atomic<std::uint64_t> next_epoch{0};
 std::atomic<std::uint64_t> gDrawCalls{0}, gMatchedDraws{0};
+std::atomic<std::uint64_t> gBufferUploadGen{1};
 std::atomic<bool> gHooksInstalled{false};
 std::atomic<std::uint32_t> gLastResult{1};
 enum class EventKind : std::uint32_t { none = 0, ready, clear, incompatible, uncalibrated };
@@ -234,13 +235,41 @@ public:
 
 struct SceneTracker::Impl {
     Com<ID3D11Device> device;
+    ID3D11DeviceContext* immediate_ptr = nullptr;
+    std::atomic<ID3D11DepthStencilView*> imm_rejected_dsv{nullptr};
     std::uint32_t width, height;
     std::uint64_t epoch = ++next_epoch;
     std::mutex mutex;
     std::atomic<bool> failed{false};
+    struct DsvCacheEntry {
+        Com<ID3D11DepthStencilView> view;
+        Com<ID3D11Texture2D> texture;
+        std::uint32_t width = 0, height = 0;
+        bool accepted = false;
+    };
+    struct DssCacheEntry {
+        Com<ID3D11DepthStencilState> state;
+        bool depth_write = false;
+        D3D11_COMPARISON_FUNC func = D3D11_COMPARISON_LESS;
+    };
     struct Context {
         Com<ID3D11DeviceContext> owner;
+        Com<ID3D11DeviceContext1> extended;
+        bool extended_checked = false;
+        bool is_immediate = false;
         std::vector<Event> events;
+        std::array<DsvCacheEntry, 16> dsv_cache{};
+        std::size_t dsv_cache_count = 0;
+        std::array<DssCacheEntry, 16> dss_cache{};
+        std::size_t dss_cache_count = 0;
+        // Last snapshotted VS CB bindings & upload generation for exact dedup.
+        bool snap_valid = false;
+        ID3D11Texture2D* snap_depth = nullptr;
+        DepthViewportRect snap_vp{};
+        std::uint64_t snap_upload_gen = 0;
+        std::array<Com<ID3D11Buffer>, kBindings> snap_cbs{};
+        std::array<UINT, kBindings> snap_first{};
+        std::array<UINT, kBindings> snap_counts{};
     };
     std::unordered_map<ID3D11DeviceContext*, Context> contexts;
     SceneFrame frame;
@@ -259,8 +288,12 @@ struct SceneTracker::Impl {
 
     Impl(ID3D11Device* value, std::uint32_t w, std::uint32_t h) : width(w), height(h) {
         device.p = value;
-        if (value)
+        if (value) {
             value->AddRef();
+            Com<ID3D11DeviceContext> imm;
+            value->GetImmediateContext(&imm.p);
+            immediate_ptr = imm.p;
+        }
         if (!value || !w || !h || w > 16384 || h > 16384) {
             note_failure("invalid device or size");
             failed = true;
@@ -269,6 +302,8 @@ struct SceneTracker::Impl {
     bool owns(ID3D11DeviceContext* context) const noexcept {
         if (!context || failed)
             return false;
+        if (context == immediate_ptr)
+            return true;
         Com<ID3D11Device> owner;
         context->GetDevice(&owner.p);
         return owner.p == device.p;
@@ -334,7 +369,84 @@ struct SceneTracker::Impl {
         auto& entry = contexts.try_emplace(context).first->second;
         entry.owner.p = context;
         context->AddRef();
+        entry.is_immediate = (context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE);
         return &entry;
+    }
+    bool lookup_source_cached(Context& ctx_rec, ID3D11DepthStencilView* view,
+                              ID3D11Texture2D*& out_tex, std::uint32_t& out_width,
+                              std::uint32_t& out_height) noexcept {
+        if (!view)
+            return false;
+        for (std::size_t i = 0; i < ctx_rec.dsv_cache_count; ++i) {
+            auto& e = ctx_rec.dsv_cache[i];
+            if (e.view.p == view) {
+                if (!e.accepted)
+                    return false;
+                out_tex = e.texture.p;
+                out_width = e.width;
+                out_height = e.height;
+                gMatchedDraws.fetch_add(1, std::memory_order_relaxed);
+                return true;
+            }
+        }
+        Com<ID3D11Texture2D> tex;
+        std::uint32_t tw = 0, th = 0;
+        const bool ok = source(view, tex, &tw, &th);
+        std::size_t slot = ctx_rec.dsv_cache_count;
+        if (slot < ctx_rec.dsv_cache.size()) {
+            ++ctx_rec.dsv_cache_count;
+        } else {
+            slot = ctx_rec.dsv_cache.size() - 1;
+        }
+        auto& dst = ctx_rec.dsv_cache[slot];
+        dst.view.reset(view);
+        view->AddRef();
+        dst.texture.reset(tex.p);
+        if (tex.p)
+            tex.p->AddRef();
+        dst.width = tw;
+        dst.height = th;
+        dst.accepted = ok;
+        if (!ok) {
+            if (ctx_rec.is_immediate)
+                imm_rejected_dsv.store(view, std::memory_order_release);
+            return false;
+        }
+        out_tex = dst.texture.p;
+        out_width = tw;
+        out_height = th;
+        return true;
+    }
+    void lookup_dss_cached(Context& ctx_rec, ID3D11DepthStencilState* state, bool& depth_write,
+                           D3D11_COMPARISON_FUNC& func) noexcept {
+        if (!state) {
+            depth_write = true;
+            func = D3D11_COMPARISON_LESS;
+            return;
+        }
+        for (std::size_t i = 0; i < ctx_rec.dss_cache_count; ++i) {
+            const auto& e = ctx_rec.dss_cache[i];
+            if (e.state.p == state) {
+                depth_write = e.depth_write;
+                func = e.func;
+                return;
+            }
+        }
+        D3D11_DEPTH_STENCIL_DESC desc{};
+        state->GetDesc(&desc);
+        depth_write = desc.DepthEnable && desc.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL;
+        func = desc.DepthFunc;
+        std::size_t slot = ctx_rec.dss_cache_count;
+        if (slot < ctx_rec.dss_cache.size()) {
+            ++ctx_rec.dss_cache_count;
+        } else {
+            slot = ctx_rec.dss_cache.size() - 1;
+        }
+        auto& dst = ctx_rec.dss_cache[slot];
+        dst.state.reset(state);
+        state->AddRef();
+        dst.depth_write = depth_write;
+        dst.func = func;
     }
     void apply(const Event& event) {
         gLastEvent.store(static_cast<std::uint32_t>(event.incompatible_view
@@ -412,57 +524,97 @@ struct SceneTracker::Impl {
         frame = {SceneResult::ready, event.source, event.source->width, event.source->height,
                  event.source->viewport};
     }
-    bool snapshot(ID3D11DeviceContext* context, SceneResources& target) {
+    bool snapshot(ID3D11DeviceContext* context, Context& ctx_rec, SceneResources& target,
+                  bool allow_dedup) {
         std::array<ID3D11Buffer*, kBindings> bindings{};
         std::array<UINT, kBindings> first{}, counts{};
-        Com<ID3D11DeviceContext1> extended;
-        if (SUCCEEDED(context->QueryInterface(__uuidof(ID3D11DeviceContext1),
-                                              reinterpret_cast<void**>(&extended.p)))) {
-            extended.p->VSGetConstantBuffers1(0, kBindings, bindings.data(), first.data(),
-                                              counts.data());
+        if (!ctx_rec.extended_checked) {
+            ctx_rec.extended_checked = true;
+            context->QueryInterface(__uuidof(ID3D11DeviceContext1),
+                                    reinterpret_cast<void**>(&ctx_rec.extended.p));
+        }
+        if (ctx_rec.extended.p) {
+            ctx_rec.extended.p->VSGetConstantBuffers1(0, kBindings, bindings.data(), first.data(),
+                                                      counts.data());
         } else {
             context->VSGetConstantBuffers(0, kBindings, bindings.data());
         }
+
+        const std::uint64_t upload_gen = gBufferUploadGen.load(std::memory_order_acquire);
+        if (allow_dedup && ctx_rec.snap_valid && ctx_rec.snap_depth == target.depth.p &&
+            ctx_rec.snap_vp == target.viewport && ctx_rec.snap_upload_gen == upload_gen &&
+            target.count > 0) {
+            bool identical = true;
+            for (std::size_t slot = 0; slot < kBindings; ++slot) {
+                if (ctx_rec.snap_cbs[slot].p != bindings[slot] ||
+                    ctx_rec.snap_first[slot] != first[slot] ||
+                    ctx_rec.snap_counts[slot] != counts[slot]) {
+                    identical = false;
+                    break;
+                }
+            }
+            if (identical) {
+                for (auto* b : bindings) {
+                    if (b)
+                        b->Release();
+                }
+                return true;
+            }
+        }
+
         // Build into a local count and commit only on success, so a failed
         // snapshot leaves an existing verified calibration untouched.
         std::size_t count = 0;
         for (std::size_t slot = 0; slot < kBindings; ++slot) {
-            Com<ID3D11Buffer> bound;
-            bound.p = bindings[slot];
-            if (!bound.p)
+            ID3D11Buffer* raw = bindings[slot];
+            if (!raw)
                 continue;
             D3D11_BUFFER_DESC desc{};
-            bound.p->GetDesc(&desc);
+            raw->GetDesc(&desc);
             const auto offset = std::uint64_t(first[slot]) * 16;
             if (offset > desc.ByteWidth)
                 continue;
             auto bytes = std::min<std::uint64_t>(640, desc.ByteWidth - offset);
-            if (extended.p)
+            if (ctx_rec.extended.p)
                 bytes = std::min<std::uint64_t>(bytes, std::uint64_t(counts[slot]) * 16);
             if (bytes < 464)
                 continue;
-            if (!target.buffers[count].p || target.sizes[count] != bytes) {
-                target.buffers[count].reset();
+            // Allocate fixed 640-byte staging buffers once so alternating shader
+            // CB layouts (464B..640B) never trigger mid-draw CreateBuffer thrash.
+            if (!target.buffers[count].p) {
                 D3D11_BUFFER_DESC copy{};
-                copy.ByteWidth = static_cast<UINT>(bytes);
+                copy.ByteWidth = 640u;
                 copy.Usage = D3D11_USAGE_DEFAULT;
                 if (FAILED(device.p->CreateBuffer(&copy, nullptr, &target.buffers[count].p))) {
-                    // One failed copy must not discard a usable observation.
-                    // The readback parser rejects inconsistent calibration.
                     note_failure("calibration buffer");
                     continue;
                 }
-                target.sizes[count] = static_cast<UINT>(bytes);
             }
+            target.sizes[count] = static_cast<std::uint32_t>(bytes);
             D3D11_BOX range{static_cast<UINT>(offset),         0, 0,
                             static_cast<UINT>(offset + bytes), 1, 1};
-            context->CopySubresourceRegion(target.buffers[count].p, 0, 0, 0, 0, bound.p, 0,
-                                           &range);
+            context->CopySubresourceRegion(target.buffers[count].p, 0, 0, 0, 0, raw, 0, &range);
             ++count;
         }
-        if (!count)
+        if (!count) {
+            for (auto* b : bindings) {
+                if (b)
+                    b->Release();
+            }
+            ctx_rec.snap_valid = false;
             return false;
+        }
         target.count = count;
+        ctx_rec.snap_valid = true;
+        ctx_rec.snap_depth = target.depth.p;
+        ctx_rec.snap_vp = target.viewport;
+        ctx_rec.snap_upload_gen = upload_gen;
+        for (std::size_t slot = 0; slot < kBindings; ++slot) {
+            // Transfer ownership of bindings[slot] ref from VSGetConstantBuffers into snap_cbs.
+            ctx_rec.snap_cbs[slot].reset(bindings[slot]);
+            ctx_rec.snap_first[slot] = first[slot];
+            ctx_rec.snap_counts[slot] = counts[slot];
+        }
         return true;
     }
 };
@@ -481,20 +633,26 @@ void SceneTracker::draw(ID3D11DeviceContext* context) noexcept {
     try {
         Com<ID3D11DepthStencilView> dsv;
         context->OMGetRenderTargets(0, nullptr, &dsv.p);
-        Com<ID3D11Texture2D> texture;
+        if (!dsv.p)
+            return;
+        if (context == impl->immediate_ptr &&
+            dsv.p == impl->imm_rejected_dsv.load(std::memory_order_acquire))
+            return;
+        std::lock_guard<std::mutex> lock(impl->mutex);
+        auto* record = impl->record(context);
+        if (!record)
+            return;
+        ID3D11Texture2D* texture = nullptr;
         std::uint32_t texture_width = 0, texture_height = 0;
-        if (!impl->source(dsv.p, texture, &texture_width, &texture_height))
+        if (!impl->lookup_source_cached(*record, dsv.p, texture, texture_width, texture_height))
             return;
         Com<ID3D11DepthStencilState> state;
         UINT stencil = 0;
         context->OMGetDepthStencilState(&state.p, &stencil);
-        D3D11_DEPTH_STENCIL_DESC desc{};
-        desc.DepthEnable = true;
-        desc.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
-        desc.DepthFunc = D3D11_COMPARISON_LESS;
-        if (state.p)
-            state.p->GetDesc(&desc);
-        if (!desc.DepthEnable || desc.DepthWriteMask != D3D11_DEPTH_WRITE_MASK_ALL)
+        bool depth_write = false;
+        D3D11_COMPARISON_FUNC depth_func = D3D11_COMPARISON_LESS;
+        impl->lookup_dss_cached(*record, state.p, depth_write, depth_func);
+        if (!depth_write)
             return;
         UINT count = 1;
         D3D11_VIEWPORT viewport{};
@@ -519,19 +677,18 @@ void SceneTracker::draw(ID3D11DeviceContext* context) noexcept {
             const bool scaled_subrect = vp_rect.valid() && vp_rect.vp_w >= 64 && vp_rect.vp_h >= 64;
             valid_viewport = vp_rect.valid() && (full_viewport || scaled_subrect);
         }
-        const bool reversed_test = desc.DepthFunc == D3D11_COMPARISON_GREATER_EQUAL ||
-                                   desc.DepthFunc == D3D11_COMPARISON_GREATER;
-        const bool value_preserving = desc.DepthFunc == D3D11_COMPARISON_EQUAL;
+        const bool reversed_test = depth_func == D3D11_COMPARISON_GREATER_EQUAL ||
+                                   depth_func == D3D11_COMPARISON_GREATER;
+        const bool value_preserving = depth_func == D3D11_COMPARISON_EQUAL;
         const bool supported = valid_viewport && reversed_test;
         const bool harmless = valid_viewport && value_preserving;
-        std::lock_guard<std::mutex> lock(impl->mutex);
-        impl->note_target(texture.p);
+        impl->note_target(texture);
         if (!supported && !harmless &&
-            (!impl->first_source.p || impl->first_source.p == texture.p)) {
+            (!impl->first_source.p || impl->first_source.p == texture)) {
             if (valid_viewport) {
                 char reason[64]{};
                 std::snprintf(reason, sizeof(reason), "depth function=%s",
-                              comparison_name(desc.DepthFunc));
+                              comparison_name(depth_func));
                 note_failure(reason);
             } else {
                 note_failure("viewport");
@@ -539,13 +696,10 @@ void SceneTracker::draw(ID3D11DeviceContext* context) noexcept {
         }
         if (harmless)
             return;
-        auto* record = impl->record(context);
-        if (!record)
-            return;
         const bool reused = supported && !record->events.empty() &&
                             !record->events.back().clear &&
                             !record->events.back().incompatible_view &&
-                            record->events.back().source->depth.p == texture.p &&
+                            record->events.back().source->depth.p == texture &&
                             record->events.back().source->viewport == vp_rect;
         std::shared_ptr<SceneResources> snapshot;
         if (reused) {
@@ -555,13 +709,14 @@ void SceneTracker::draw(ID3D11DeviceContext* context) noexcept {
             snapshot->viewport = vp_rect;
         } else {
             snapshot = std::make_shared<SceneResources>();
-            snapshot->depth.p = texture.p;
-            texture.p->AddRef();
+            snapshot->depth.p = texture;
+            texture->AddRef();
             snapshot->width = texture_width;
             snapshot->height = texture_height;
             snapshot->viewport = vp_rect;
         }
-        const bool usable = supported && impl->snapshot(context, *snapshot);
+        const bool allow_dedup = reused && !record->events.back().uncalibrated;
+        const bool usable = supported && impl->snapshot(context, *record, *snapshot, allow_dedup);
         const bool uncalibrated = supported && !usable;
         if (uncalibrated)
             note_failure("calibration snapshot");
@@ -572,7 +727,7 @@ void SceneTracker::draw(ID3D11DeviceContext* context) noexcept {
             record->events.back().uncalibrated = uncalibrated;
             record->events.back().source = snapshot;
         }
-        if (context->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+        if (record->is_immediate)
             impl->apply(record->events.back());
     } catch (...) {
         note_failure("draw exception");
@@ -666,6 +821,7 @@ SceneFrame SceneTracker::consume(ID3D11DeviceContext* immediate) noexcept {
         impl->frame = {};
         impl->first_source.reset();
         impl->first_width = impl->first_height = 0;
+        impl->imm_rejected_dsv.store(nullptr, std::memory_order_release);
         impl->contexts.erase(immediate);
         gConsumedEvent.store(gLastEvent.load(std::memory_order_relaxed),
                              std::memory_order_relaxed);
@@ -758,6 +914,9 @@ const char* scene_diagnostic() noexcept {
 }
 void scene_note_hooks(bool installed) noexcept {
     gHooksInstalled.store(installed, std::memory_order_relaxed);
+}
+void scene_note_buffer_upload() noexcept {
+    gBufferUploadGen.fetch_add(1, std::memory_order_release);
 }
 bool scene_target_name(const char* name, std::uint32_t width, std::uint32_t height) noexcept {
     return scene_name_matches(name, width, height);

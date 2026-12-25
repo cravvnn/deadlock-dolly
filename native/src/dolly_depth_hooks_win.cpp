@@ -13,6 +13,7 @@
 namespace dolly::depth {
 namespace {
 std::shared_ptr<SceneTracker> active;
+std::atomic<bool> gHasActiveTracker{false};
 std::mutex install_mutex;
 // Public ID3D11DeviceContext ABI, shared by Context1/2/3/4. Both immediate
 // and deferred implementations are installed; their entry points may differ.
@@ -162,8 +163,10 @@ void observe_draw(ID3D11DeviceContext* context) noexcept {
         note_scene_color_target(context);
         select_white_target();
     }
-    if (auto tracker = std::atomic_load(&active))
-        tracker->draw(context);
+    if (gHasActiveTracker.load(std::memory_order_acquire)) {
+        if (auto tracker = std::atomic_load(&active))
+            tracker->draw(context);
+    }
 }
 template <unsigned I>
 void STDMETHODCALLTYPE indexed(ID3D11DeviceContext* c, UINT n, UINT start, INT base) {
@@ -468,8 +471,10 @@ void STDMETHODCALLTYPE clear(ID3D11DeviceContext* c, ID3D11DepthStencilView* dsv
     using Fn =
         void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11DepthStencilView*, UINT, FLOAT, UINT8);
     reinterpret_cast<Fn>(originals[I][8])(c, dsv, flags, depth, stencil);
-    if (auto tracker = std::atomic_load(&active))
-        tracker->clear(c, dsv, flags);
+    if (gHasActiveTracker.load(std::memory_order_acquire)) {
+        if (auto tracker = std::atomic_load(&active))
+            tracker->clear(c, dsv, flags);
+    }
 }
 template <unsigned I>
 void STDMETHODCALLTYPE execute(ID3D11DeviceContext* c, ID3D11CommandList* list, BOOL restore) {
@@ -477,8 +482,12 @@ void STDMETHODCALLTYPE execute(ID3D11DeviceContext* c, ID3D11CommandList* list, 
     player_capture::command(c, list, 4);
     reinterpret_cast<Fn>(originals[I][9])(c, list, restore);
     player_capture::command(c, list, 5);
-    if (auto tracker = std::atomic_load(&active))
-        tracker->execute(c, list);
+    if (hdr_tap::is_armed())
+        hdr_tap::observe_execute_command_list();
+    if (gHasActiveTracker.load(std::memory_order_acquire)) {
+        if (auto tracker = std::atomic_load(&active))
+            tracker->execute(c, list);
+    }
 }
 template <unsigned I>
 HRESULT STDMETHODCALLTYPE finish(ID3D11DeviceContext* c, BOOL restore, ID3D11CommandList** list) {
@@ -486,9 +495,10 @@ HRESULT STDMETHODCALLTYPE finish(ID3D11DeviceContext* c, BOOL restore, ID3D11Com
     const auto result = reinterpret_cast<Fn>(originals[I][10])(c, restore, list);
     if (SUCCEEDED(result) && list && *list)
         player_capture::command(c, *list, 3);
-    if (SUCCEEDED(result) && list && *list)
+    if (SUCCEEDED(result) && list && *list && gHasActiveTracker.load(std::memory_order_acquire)) {
         if (auto tracker = std::atomic_load(&active))
             tracker->finish(c, *list);
+    }
     return result;
 }
 template <unsigned I>
@@ -498,6 +508,8 @@ HRESULT STDMETHODCALLTYPE map_upload(ID3D11DeviceContext* c, ID3D11Resource* res
                                            UINT, D3D11_MAPPED_SUBRESOURCE*);
     const auto hr = reinterpret_cast<Fn>(originals[I][11])(c, resource, sub, kind, flags, result);
     if (SUCCEEDED(hr) && result) {
+        if (gHasActiveTracker.load(std::memory_order_relaxed) && kind != D3D11_MAP_READ)
+            scene_note_buffer_upload();
         player_capture::mapped_upload(c, resource, sub, kind, result->pData);
         if (kind == D3D11_MAP_WRITE_DISCARD && sub == 0u && optical_sampler::cbv_patch_armed() &&
             resource && result->pData) {
@@ -530,6 +542,8 @@ template <unsigned I>
 void STDMETHODCALLTYPE update_upload(ID3D11DeviceContext* c, ID3D11Resource* resource, UINT sub,
                                      const D3D11_BOX* box, const void* source, UINT row,
                                      UINT depth) {
+    if (gHasActiveTracker.load(std::memory_order_relaxed))
+        scene_note_buffer_upload();
     const void* use_source = source;
     alignas(16) unsigned char scratch[16384];
     if (sub == 0u && source && resource && optical_sampler::cbv_patch_armed()) {
@@ -586,7 +600,9 @@ void set_white_clear(bool enabled) noexcept {
     }
 }
 void set_scene_tracker(std::shared_ptr<SceneTracker> tracker) noexcept {
+    const bool has = tracker != nullptr;
     std::atomic_store(&active, std::move(tracker));
+    gHasActiveTracker.store(has, std::memory_order_release);
 }
 bool install_scene_hooks(ID3D11Device* device, ID3D11DeviceContext* immediate) noexcept {
     if (!device || !immediate || immediate->GetType() != D3D11_DEVICE_CONTEXT_IMMEDIATE)

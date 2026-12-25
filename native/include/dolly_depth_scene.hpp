@@ -57,6 +57,7 @@ void set_white_clear(bool enabled) noexcept;
 // recent rejected texture name. Diagnostic only; never changes behavior.
 const char* scene_diagnostic() noexcept;
 void scene_note_hooks(bool installed) noexcept;
+void scene_note_buffer_upload() noexcept;
 
 bool scene_target_name(const char* name, std::uint32_t width, std::uint32_t height) noexcept;
 }

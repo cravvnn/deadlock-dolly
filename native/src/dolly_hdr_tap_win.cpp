@@ -11,6 +11,9 @@
 #include <MinHook.h>
 #include <d3d11.h>
 #include <dxgi.h>
+#if defined(_M_X64) || defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -67,6 +70,17 @@ std::atomic<bool> gProbeRequireProof{true};
 // Fast-path per-frame guards so non-post-process calls exit with 1 atomic load.
 std::atomic<bool> gHasSceneCandidate{false};
 std::atomic<bool> gFrameTapsDone{false};
+std::atomic<bool> gSceneRtvBound{false};
+std::atomic<bool> gSceneOmPairBound{false};
+std::atomic<bool> gHdrChainActive{false};
+std::atomic<bool> gTapACapturedAtomic{false};
+std::atomic<ID3D11RenderTargetView*> gFastSceneRtv{nullptr};
+std::atomic<ID3D11DepthStencilView*> gFastSceneDsv{nullptr};
+std::atomic<ID3D11RenderTargetView*> gFastRejectedRtv{nullptr};
+std::atomic<ID3D11DepthStencilView*> gFastRejectedDsv{nullptr};
+std::atomic<std::uint64_t> gFastSceneDraws{0};
+std::atomic<std::uint64_t> gTotalSceneColorDraws{0};
+std::atomic<std::uint32_t> gFastVpW{0}, gFastVpH{0};
 
 std::mutex gTapMutex;
 bool gResizing = false;
@@ -88,8 +102,19 @@ struct ChainEntry {
     bool cleared = false;
 };
 
+struct ViewPairCacheEntry {
+    Com<ID3D11RenderTargetView> rtv;
+    Com<ID3D11DepthStencilView> dsv;
+    Com<ID3D11Texture2D> color_tex;
+    Com<ID3D11Texture2D> dsv_tex;
+    D3D11_TEXTURE2D_DESC color_desc{};
+    bool accepted = false;
+};
+
 struct FrameState {
     std::array<SceneCandidate, 8> candidates{};
+    std::array<ViewPairCacheEntry, 16> view_cache{};
+    std::size_t view_cache_count = 0;
     Com<ID3D11Texture2D> scene_tex;
     Com<ID3D11Texture2D> scene_dsv_tex;
     D3D11_TEXTURE2D_DESC scene_desc{};
@@ -126,6 +151,7 @@ struct FrameState {
         tap_b_captured = false;
         tap_b_w = 0;
         tap_b_h = 0;
+        gHdrChainActive.store(false, std::memory_order_release);
     }
 
     void clear_per_frame() noexcept {
@@ -137,6 +163,15 @@ struct FrameState {
             c.draws = 0;
             c.cleared = false;
         }
+        for (std::size_t i = 0; i < view_cache_count; ++i) {
+            view_cache[i].rtv.reset();
+            view_cache[i].dsv.reset();
+            view_cache[i].color_tex.reset();
+            view_cache[i].dsv_tex.reset();
+            view_cache[i].color_desc = {};
+            view_cache[i].accepted = false;
+        }
+        view_cache_count = 0;
         scene_tex.reset();
         scene_dsv_tex.reset();
         scene_desc = {};
@@ -151,6 +186,16 @@ struct FrameState {
         tonemap_tapped = false;
         gHasSceneCandidate.store(false, std::memory_order_release);
         gFrameTapsDone.store(false, std::memory_order_release);
+        gSceneRtvBound.store(false, std::memory_order_release);
+        gSceneOmPairBound.store(false, std::memory_order_release);
+        gTapACapturedAtomic.store(false, std::memory_order_release);
+        gFastSceneRtv.store(nullptr, std::memory_order_release);
+        gFastSceneDsv.store(nullptr, std::memory_order_release);
+        gFastRejectedRtv.store(nullptr, std::memory_order_release);
+        gFastRejectedDsv.store(nullptr, std::memory_order_release);
+        gFastSceneDraws.store(0, std::memory_order_relaxed);
+        gFastVpW.store(0, std::memory_order_relaxed);
+        gFastVpH.store(0, std::memory_order_relaxed);
     }
 
     ChainEntry* find_in_chain_mut(ID3D11Texture2D* tex) noexcept {
@@ -204,6 +249,7 @@ struct FrameState {
         resolved_tex.assign_addref(tex);
         resolved_desc = desc;
         resolved_vp = vp;
+        gHdrChainActive.store(true, std::memory_order_release);
     }
 
     void promote_best_candidate_locked() noexcept {
@@ -229,6 +275,7 @@ struct FrameState {
             tap_a_dirty = true;
             tap_a_w = 0;
             tap_a_h = 0;
+            gTapACapturedAtomic.store(false, std::memory_order_release);
             clear_hdr_chain();
         }
     }
@@ -608,6 +655,7 @@ bool latch_tap_a_locked(ID3D11DeviceContext* ctx) noexcept {
                                    gGpu.tap_a, gGpu.tap_a_srv, gGpu.tap_a_w, gGpu.tap_a_h)) {
         gFrame.tap_a_captured = true;
         gFrame.tap_a_dirty = false;
+        gTapACapturedAtomic.store(true, std::memory_order_release);
         gFrame.tap_a_w = gGpu.tap_a_w;
         gFrame.tap_a_h = gGpu.tap_a_h;
         if (first_this_frame) {
@@ -812,6 +860,13 @@ void inspect_srv_views_for_tap(ID3D11DeviceContext* ctx,
     if (!gHasSceneCandidate.load(std::memory_order_acquire)) return;
     if (gFrameTapsDone.load(std::memory_order_acquire)) return;
     if (ctx != gImmediateCtx.load(std::memory_order_relaxed)) return;
+    // DX11 forbids binding a texture as SRV while it is bound as OM RTV: when
+    // scene_tex is bound as RTV0 and no post-process hdr_chain exists yet, no
+    // PSSetShaderResources/CSSetShaderResources call can legally reference it.
+    if (gSceneRtvBound.load(std::memory_order_acquire) &&
+        !gHdrChainActive.load(std::memory_order_acquire)) {
+        return;
+    }
 
     std::lock_guard<std::mutex> lock(gTapMutex);
     if (gResizing || gFrame.tonemap_tapped || !gFrame.scene_tex.p) return;
@@ -844,9 +899,19 @@ void inspect_om_bind_for_tap(ID3D11DeviceContext* ctx,
                              ID3D11UnorderedAccessView* const* uavs) noexcept {
     if (!ctx) return;
     if (!gArmed.load(std::memory_order_relaxed)) return;
+    if (ctx != gImmediateCtx.load(std::memory_order_relaxed)) return;
+
+    ID3D11RenderTargetView* rtv0 = (rtvs && num_views > 0) ? rtvs[0] : nullptr;
+    ID3D11RenderTargetView* fast_rtv = gFastSceneRtv.load(std::memory_order_acquire);
+    ID3D11DepthStencilView* fast_dsv = gFastSceneDsv.load(std::memory_order_acquire);
+    const bool binding_scene_rtv = (rtv0 != nullptr && fast_rtv != nullptr && rtv0 == fast_rtv);
+    gSceneRtvBound.store(binding_scene_rtv, std::memory_order_release);
+    gSceneOmPairBound.store(binding_scene_rtv && dsv != nullptr && dsv == fast_dsv,
+                            std::memory_order_release);
+
     if (!gHasSceneCandidate.load(std::memory_order_acquire)) return;
     if (gFrameTapsDone.load(std::memory_order_acquire)) return;
-    if (ctx != gImmediateCtx.load(std::memory_order_relaxed)) return;
+    if (binding_scene_rtv && !gHdrChainActive.load(std::memory_order_acquire)) return;
 
     std::lock_guard<std::mutex> lock(gTapMutex);
     if (gResizing || gFrame.tonemap_tapped || !gFrame.scene_tex.p) return;
@@ -863,7 +928,6 @@ void inspect_om_bind_for_tap(ID3D11DeviceContext* ctx,
     }
     if (!matched) return;
 
-    ID3D11RenderTargetView* rtv0 = (rtvs && num_views > 0) ? rtvs[0] : nullptr;
     evaluate_post_pass_locked(ctx, src_chain, src_reads_scene, rtv0, dsv, false, num_uavs, uavs,
                               false);
 }
@@ -1073,10 +1137,35 @@ bool probe_require_hdr_proof() noexcept {
     return gProbeRequireProof.load(std::memory_order_acquire);
 }
 
+void observe_execute_command_list() noexcept {
+    gSceneRtvBound.store(false, std::memory_order_release);
+    gSceneOmPairBound.store(false, std::memory_order_release);
+}
+
 void observe_scene_draw(ID3D11DeviceContext* context) noexcept {
     if (!context || !gArmed.load(std::memory_order_relaxed)) return;
     if (gFrameTapsDone.load(std::memory_order_acquire)) return;
     try {
+        // Ultra-fast zero-COM-AddRef path on the immediate context when
+        // OMSetRenderTargets already bound the promoted (scene_rtv, scene_dsv)
+        // pair, Tap A is not yet latched, and viewport matches.
+        if (context == gImmediateCtx.load(std::memory_order_relaxed) &&
+            gSceneOmPairBound.load(std::memory_order_acquire) &&
+            !gTapACapturedAtomic.load(std::memory_order_acquire) &&
+            gFastSceneDraws.load(std::memory_order_relaxed) >= 64u) {
+            UINT nvp = 1;
+            D3D11_VIEWPORT dvp{};
+            context->RSGetViewports(&nvp, &dvp);
+            if (nvp == 1 &&
+                static_cast<std::uint32_t>(std::lround(dvp.Width)) ==
+                    gFastVpW.load(std::memory_order_relaxed) &&
+                static_cast<std::uint32_t>(std::lround(dvp.Height)) ==
+                    gFastVpH.load(std::memory_order_relaxed)) {
+                gFastSceneDraws.fetch_add(1, std::memory_order_relaxed);
+                gTotalSceneColorDraws.fetch_add(1, std::memory_order_relaxed);
+                return;
+            }
+        }
         ID3D11DepthStencilView* dsv = nullptr;
         ID3D11RenderTargetView* rtv = nullptr;
         context->OMGetRenderTargets(1, &rtv, &dsv);
@@ -1085,92 +1174,162 @@ void observe_scene_draw(ID3D11DeviceContext* context) noexcept {
             if (rtv) rtv->Release();
             return;
         }
-        ID3D11Texture2D* dsv_tex = view_to_tex2d(dsv);
-        dsv->Release();
-        if (!dsv_tex) {
+        // Lock-free rejected-pair fast exit (shadow maps / UI passes).
+        if (rtv == gFastRejectedRtv.load(std::memory_order_acquire) &&
+            dsv == gFastRejectedDsv.load(std::memory_order_acquire)) {
             rtv->Release();
+            dsv->Release();
             return;
         }
-        D3D11_TEXTURE2D_DESC dsv_desc{};
-        dsv_tex->GetDesc(&dsv_desc);
-        char name[160]{};
-        UINT name_sz = sizeof(name) - 1;
-        const bool named =
-            SUCCEEDED(dsv_tex->GetPrivateData(WKPDID_D3DDebugObjectName, &name_sz, name));
-        name[159] = 0;
-        if (!named || !depth::scene_target_name(name, dsv_desc.Width, dsv_desc.Height)) {
-            dsv_tex->Release();
-            rtv->Release();
-            return;
-        }
-
-        ID3D11Texture2D* color_tex = view_to_tex2d(rtv);
-        if (!color_tex) {
-            rtv->Release();
-            dsv_tex->Release();
-            return;
-        }
-        D3D11_TEXTURE2D_DESC color_desc{};
-        color_tex->GetDesc(&color_desc);
-        const bool is_hdr = is_scene_hdr_rtv(rtv, color_desc);
-        rtv->Release();
-        if (!is_hdr || color_desc.Width != dsv_desc.Width || color_desc.Height != dsv_desc.Height) {
-            color_tex->Release();
-            dsv_tex->Release();
-            return;
-        }
-
-        const auto vp = current_viewport_for_texture(context, color_desc.Width, color_desc.Height);
-        {
-            std::lock_guard<std::mutex> lock(gTapMutex);
-            if (!gResizing && !gFrame.tonemap_tapped) {
-                bool updated = false;
-                for (auto& cand : gFrame.candidates) {
-                    if (cand.tex.p == color_tex) {
-                        ++cand.draws;
-                        const std::uint64_t new_area =
-                            std::uint64_t(vp.vp_w) * std::uint64_t(vp.vp_h);
-                        const std::uint64_t old_area =
-                            std::uint64_t(cand.vp.vp_w) * std::uint64_t(cand.vp.vp_h);
-                        if (old_area == 0 || new_area >= old_area)
-                            cand.vp = vp;
-                        cand.cleared = false;
-                        updated = true;
-                        break;
-                    }
-                }
-                if (!updated) {
-                    SceneCandidate* slot = nullptr;
-                    for (auto& cand : gFrame.candidates) {
-                        if (!cand.tex.p) {
-                            slot = &cand;
-                            break;
-                        }
-                        if (!slot || cand.draws < slot->draws) {
-                            slot = &cand;
-                        }
-                    }
-                    if (slot && (!slot->tex.p || slot->draws <= 1)) {
-                        slot->tex.assign_addref(color_tex);
-                        slot->dsv_tex.assign_addref(dsv_tex);
-                        slot->desc = color_desc;
-                        slot->vp = vp;
-                        slot->draws = 1;
-                        slot->cleared = false;
-                    }
-                }
-                gFrame.promote_best_candidate_locked();
-                if (gFrame.scene_tex.p == color_tex && gFrame.tap_a_captured) {
-                    gFrame.tap_a_dirty = true;
-                }
-                if (gFrame.scene_tex.p) {
-                    gHasSceneCandidate.store(true, std::memory_order_release);
-                }
-                ++gStatus.scene_color_draws;
+        // Lock-free steady-state scene fast path for deferred or unhooked-OM contexts.
+        if (rtv == gFastSceneRtv.load(std::memory_order_acquire) &&
+            dsv == gFastSceneDsv.load(std::memory_order_acquire) &&
+            !gTapACapturedAtomic.load(std::memory_order_acquire) &&
+            gFastSceneDraws.load(std::memory_order_relaxed) >= 64u) {
+            UINT nvp = 1;
+            D3D11_VIEWPORT dvp{};
+            context->RSGetViewports(&nvp, &dvp);
+            if (nvp == 1 &&
+                static_cast<std::uint32_t>(std::lround(dvp.Width)) ==
+                    gFastVpW.load(std::memory_order_relaxed) &&
+                static_cast<std::uint32_t>(std::lround(dvp.Height)) ==
+                    gFastVpH.load(std::memory_order_relaxed)) {
+                gFastSceneDraws.fetch_add(1, std::memory_order_relaxed);
+                gTotalSceneColorDraws.fetch_add(1, std::memory_order_relaxed);
+                rtv->Release();
+                dsv->Release();
+                return;
             }
         }
-        color_tex->Release();
-        dsv_tex->Release();
+
+        std::lock_guard<std::mutex> lock(gTapMutex);
+        if (gResizing || gFrame.tonemap_tapped) {
+            rtv->Release();
+            dsv->Release();
+            return;
+        }
+
+        ViewPairCacheEntry* cached = nullptr;
+        for (std::size_t i = 0; i < gFrame.view_cache_count; ++i) {
+            if (gFrame.view_cache[i].rtv.p == rtv && gFrame.view_cache[i].dsv.p == dsv) {
+                cached = &gFrame.view_cache[i];
+                break;
+            }
+        }
+
+        if (!cached) {
+            ID3D11Texture2D* dsv_tex = view_to_tex2d(dsv);
+            ID3D11Texture2D* color_tex = nullptr;
+            D3D11_TEXTURE2D_DESC color_desc{};
+            bool accepted = false;
+            if (dsv_tex) {
+                D3D11_TEXTURE2D_DESC dsv_desc{};
+                dsv_tex->GetDesc(&dsv_desc);
+                char name[160]{};
+                UINT name_sz = sizeof(name) - 1;
+                const bool named = SUCCEEDED(
+                    dsv_tex->GetPrivateData(WKPDID_D3DDebugObjectName, &name_sz, name));
+                name[159] = 0;
+                if (named && depth::scene_target_name(name, dsv_desc.Width, dsv_desc.Height)) {
+                    color_tex = view_to_tex2d(rtv);
+                    if (color_tex) {
+                        color_tex->GetDesc(&color_desc);
+                        if (is_scene_hdr_rtv(rtv, color_desc) &&
+                            color_desc.Width == dsv_desc.Width &&
+                            color_desc.Height == dsv_desc.Height) {
+                            accepted = true;
+                        }
+                    }
+                }
+            }
+            std::size_t slot = gFrame.view_cache_count;
+            if (slot < gFrame.view_cache.size()) {
+                ++gFrame.view_cache_count;
+            } else {
+                slot = gFrame.view_cache.size() - 1;
+            }
+            cached = &gFrame.view_cache[slot];
+            cached->rtv.assign_addref(rtv);
+            cached->dsv.assign_addref(dsv);
+            cached->color_tex.reset(accepted ? color_tex : nullptr);
+            cached->dsv_tex.reset(accepted ? dsv_tex : nullptr);
+            cached->color_desc = accepted ? color_desc : D3D11_TEXTURE2D_DESC{};
+            cached->accepted = accepted;
+            if (!accepted) {
+                if (color_tex) color_tex->Release();
+                if (dsv_tex) dsv_tex->Release();
+            }
+        }
+
+        if (!cached->accepted) {
+            gFastRejectedRtv.store(rtv, std::memory_order_release);
+            gFastRejectedDsv.store(dsv, std::memory_order_release);
+            rtv->Release();
+            dsv->Release();
+            return;
+        }
+
+        ID3D11Texture2D* color_tex = cached->color_tex.p;
+        ID3D11Texture2D* dsv_tex = cached->dsv_tex.p;
+        const D3D11_TEXTURE2D_DESC& color_desc = cached->color_desc;
+        const auto vp = current_viewport_for_texture(context, color_desc.Width, color_desc.Height);
+
+        bool updated = false;
+        for (auto& cand : gFrame.candidates) {
+            if (cand.tex.p == color_tex) {
+                ++cand.draws;
+                const std::uint64_t new_area =
+                    std::uint64_t(vp.vp_w) * std::uint64_t(vp.vp_h);
+                const std::uint64_t old_area =
+                    std::uint64_t(cand.vp.vp_w) * std::uint64_t(cand.vp.vp_h);
+                if (old_area == 0 || new_area >= old_area)
+                    cand.vp = vp;
+                cand.cleared = false;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) {
+            SceneCandidate* slot = nullptr;
+            for (auto& cand : gFrame.candidates) {
+                if (!cand.tex.p) {
+                    slot = &cand;
+                    break;
+                }
+                if (!slot || cand.draws < slot->draws) {
+                    slot = &cand;
+                }
+            }
+            if (slot && (!slot->tex.p || slot->draws <= 1)) {
+                slot->tex.assign_addref(color_tex);
+                slot->dsv_tex.assign_addref(dsv_tex);
+                slot->desc = color_desc;
+                slot->vp = vp;
+                slot->draws = 1;
+                slot->cleared = false;
+            }
+        }
+        gFrame.promote_best_candidate_locked();
+        if (gFrame.scene_tex.p == color_tex) {
+            if (gFrame.tap_a_captured) {
+                gFrame.tap_a_dirty = true;
+            }
+            gFastSceneRtv.store(rtv, std::memory_order_release);
+            gFastSceneDsv.store(dsv, std::memory_order_release);
+            gFastVpW.store(gFrame.scene_vp.vp_w, std::memory_order_relaxed);
+            gFastVpH.store(gFrame.scene_vp.vp_h, std::memory_order_relaxed);
+            gFastSceneDraws.store(gFrame.scene_draws, std::memory_order_relaxed);
+            if (context == gImmediateCtx.load(std::memory_order_relaxed)) {
+                gSceneRtvBound.store(true, std::memory_order_release);
+                gSceneOmPairBound.store(true, std::memory_order_release);
+            }
+        }
+        if (gFrame.scene_tex.p) {
+            gHasSceneCandidate.store(true, std::memory_order_release);
+        }
+        gTotalSceneColorDraws.fetch_add(1, std::memory_order_relaxed);
+        rtv->Release();
+        dsv->Release();
     } catch (...) {
     }
 }
@@ -1218,19 +1377,76 @@ ProofStats analyze_rgba16f_proof(const std::uint16_t* rgba16f,
     const std::size_t npix = static_cast<std::size_t>(width) * static_cast<std::size_t>(height);
     std::size_t gt_one = 0;
     std::size_t non_finite = 0;
-    float max_lum = 0.0f;
-    for (std::size_t i = 0; i < npix; ++i) {
-        const float r = exr::half_to_float(rgba16f[i * 4 + 0]);
-        const float g = exr::half_to_float(rgba16f[i * 4 + 1]);
-        const float b = exr::half_to_float(rgba16f[i * 4 + 2]);
-        if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b)) {
+    // IEEE-754 binary16 bit-level scan: positive finite half values are strictly
+    // monotonic as uint16_t. 0x3C01 == 1.0009765625 (<= 1.001f); 0x3C02 ==
+    // 1.001953125 (> 1.001f). Exponent 0x7C00 identifies Inf/NaN.
+    constexpr std::uint16_t kHalfExpMask = 0x7C00u;
+    constexpr std::uint16_t kHalfGtOneThreshold = 0x3C02u;
+    std::uint16_t max_h = 0;
+    std::size_t i = 0;
+#if defined(_M_X64) || defined(__SSE2__)
+    const __m128i v_rgb_mask = _mm_set_epi16(0, -1, -1, -1, 0, -1, -1, -1);
+    const __m128i v_exp_mask = _mm_set1_epi16(static_cast<short>(kHalfExpMask));
+    const __m128i v_thresh = _mm_set1_epi16(0x3C01);
+    __m128i v_max = _mm_setzero_si128();
+    const std::size_t simd_end = npix & ~std::size_t(1);
+    for (; i < simd_end; i += 2) {
+        const __m128i raw =
+            _mm_loadu_si128(reinterpret_cast<const __m128i*>(rgba16f + i * 4u));
+        const __m128i rgb = _mm_and_si128(raw, v_rgb_mask);
+        const __m128i nf = _mm_cmpeq_epi16(_mm_and_si128(rgb, v_exp_mask), v_exp_mask);
+        if (_mm_movemask_epi8(nf) != 0) {
+            for (std::size_t k = 0; k < 2; ++k) {
+                const std::uint16_t* p = rgba16f + (i + k) * 4u;
+                const std::uint16_t r = p[0], g = p[1], b = p[2];
+                if ((r & kHalfExpMask) == kHalfExpMask || (g & kHalfExpMask) == kHalfExpMask ||
+                    (b & kHalfExpMask) == kHalfExpMask) {
+                    ++non_finite;
+                    continue;
+                }
+                const std::uint16_t pr = (r & 0x8000u) ? 0u : r;
+                const std::uint16_t pg = (g & 0x8000u) ? 0u : g;
+                const std::uint16_t pb = (b & 0x8000u) ? 0u : b;
+                const std::uint16_t peak =
+                    (pr >= pg ? (pr >= pb ? pr : pb) : (pg >= pb ? pg : pb));
+                if (peak > max_h) max_h = peak;
+                if (peak >= kHalfGtOneThreshold) ++gt_one;
+            }
+            continue;
+        }
+        // Clear negative half values (sign bit 1 -> 0x0000); all remaining values
+        // are in [0x0000, 0x7BFF] so signed 16-bit max/cmpgt are exact.
+        const __m128i neg = _mm_srai_epi16(rgb, 15);
+        const __m128i pos = _mm_andnot_si128(neg, rgb);
+        v_max = _mm_max_epi16(v_max, pos);
+        const int gt_mask = _mm_movemask_epi8(_mm_cmpgt_epi16(pos, v_thresh));
+        if (gt_mask) {
+            if (gt_mask & 0x003F) ++gt_one;
+            if (gt_mask & 0x3F00) ++gt_one;
+        }
+    }
+    alignas(16) std::uint16_t lanes[8]{};
+    _mm_store_si128(reinterpret_cast<__m128i*>(lanes), v_max);
+    for (std::uint16_t h : lanes) {
+        if (h > max_h) max_h = h;
+    }
+#endif
+    for (; i < npix; ++i) {
+        const std::uint16_t* p = rgba16f + i * 4u;
+        const std::uint16_t r = p[0], g = p[1], b = p[2];
+        if ((r & kHalfExpMask) == kHalfExpMask || (g & kHalfExpMask) == kHalfExpMask ||
+            (b & kHalfExpMask) == kHalfExpMask) {
             ++non_finite;
             continue;
         }
-        const float peak = std::max(r, std::max(g, b));
-        if (peak > max_lum) max_lum = peak;
-        if (peak > 1.001f) ++gt_one;
+        const std::uint16_t pr = (r & 0x8000u) ? 0u : r;
+        const std::uint16_t pg = (g & 0x8000u) ? 0u : g;
+        const std::uint16_t pb = (b & 0x8000u) ? 0u : b;
+        const std::uint16_t peak = (pr >= pg ? (pr >= pb ? pr : pb) : (pg >= pb ? pg : pb));
+        if (peak > max_h) max_h = peak;
+        if (peak >= kHalfGtOneThreshold) ++gt_one;
     }
+    const float max_lum = max_h ? exr::half_to_float(max_h) : 0.0f;
     stats.max_luminance = max_lum;
     stats.fraction_gt_one = npix > 0 ? static_cast<float>(gt_one) / static_cast<float>(npix) : 0.0f;
     stats.has_non_finite = (non_finite > 0);
@@ -1489,7 +1705,9 @@ void reset_resources() noexcept {
 
 StatusSnapshot status() noexcept {
     std::lock_guard<std::mutex> lock(gTapMutex);
-    return gStatus;
+    StatusSnapshot snap = gStatus;
+    snap.scene_color_draws = gTotalSceneColorDraws.load(std::memory_order_relaxed);
+    return snap;
 }
 
 }  // namespace dolly::hdr_tap
