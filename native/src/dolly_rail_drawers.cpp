@@ -7998,7 +7998,8 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
     case Sec::ExportStills:
     case Sec::ExportCapture:
     case Sec::ExportSource:
-    case Sec::ExportLayers: {
+    case Sec::ExportLayers:
+    case Sec::ExportQueue: {
         const bool recording =
             rec.state == video::State::starting || rec.state == video::State::recording;
         const bool finishing = rec.state == video::State::finalizing;
@@ -8032,6 +8033,49 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                 button("Screenshot (hero + plate)", EditorAction::TakeScreenshot, 0, 0,
                        finishing || s.playing || pov);
                 k::EndRow();
+                // C2-1 & C2-2: True-Lens Optical HDR Stills (16/32/64x) & Zero-Relaunch Tiled 4K-16K
+                static bool opt_still_open = false;
+                static int opt_samples_idx = 0;
+                static int tiled_preset_idx = 0;
+                static int tiled_ssaa_idx = 0;
+                k::VGap(10);
+                k::Disclosure("True-Lens optical & tiled stills##exp-opt-still", &opt_still_open);
+                if (opt_still_open) {
+                    k::VGap(8);
+                    static const char* const kOptSampLabels[4]{"1x", "16x", "32x", "64x"};
+                    static constexpr double kOptSampVals[4]{1.0, 16.0, 32.0, 64.0};
+                    k::BeginRow(32, 8);
+                    k::Label("DOF samples", 82);
+                    if (k::Segmented("##opt-still-samp", &opt_samples_idx, kOptSampLabels, 4, 0,
+                                     locked || s.playing))
+                        d.send_pose(EditorAction::SetOpticalStillConfig, 0.0,
+                                    {kOptSampVals[opt_samples_idx]});
+                    k::ItemTooltip("Multi-sample Owen-Sobol physical aperture accumulation on a "
+                                   "paused frame (writes still_hdr.exr + plate.png).");
+                    k::EndRow();
+                    k::VGap(6);
+                    static const char* const kTileLabels[4]{"Window", "4K", "8K", "16K"};
+                    k::BeginRow(32, 8);
+                    k::Label("Tiled size", 82);
+                    if (k::Segmented("##opt-still-tile", &tiled_preset_idx, kTileLabels, 4, 0,
+                                     locked || s.playing))
+                        d.send_pose(EditorAction::SetOpticalStillConfig, 1.0,
+                                    {double(tiled_preset_idx)});
+                    k::ItemTooltip("Zero-relaunch off-axis tiled rendering at constant VRAM "
+                                   "(~245 MB) with exposure pin and seamless AO overlap.");
+                    k::EndRow();
+                    k::VGap(6);
+                    static const char* const kSsaaLabels[3]{"1x", "2x", "4x"};
+                    static constexpr double kSsaaVals[3]{1.0, 2.0, 4.0};
+                    k::BeginRow(32, 8);
+                    k::Label("SSAA", 82);
+                    if (k::Segmented("##opt-still-ssaa", &tiled_ssaa_idx, kSsaaLabels, 3, 0,
+                                     locked || s.playing))
+                        d.send_pose(EditorAction::SetOpticalStillConfig, 2.0,
+                                    {kSsaaVals[tiled_ssaa_idx]});
+                    k::ItemTooltip("2x Lanczos-3 linear downsample or 4x Halton sub-pixel SSAA.");
+                    k::EndRow();
+                }
             }
         } else if (sec_enum == Sec::ExportCapture) {
             f::Greyed dim(!live, !visual_live);
@@ -8469,7 +8513,7 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                     }
                 }
             }
-        } else { // Sec::ExportLayers
+        } else if (sec_enum == Sec::ExportLayers) {
             f::Greyed dim(!live, !visual_live);
             if (draw_kara_section_header(d, sec, section_idx, "Capture layers", nullptr, nullptr,
                                          floating, measuring)) {
@@ -8632,6 +8676,108 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                               kEditorAovFieldMultipart,
                               "Combine all enabled AOV passes into one multi-part .exr sequence "
                               "per frame for Nuke, Blender, and After Effects.");
+                }
+            }
+        } else if (sec_enum == Sec::ExportQueue) {
+            f::Greyed dim(!live, !visual_live);
+            const auto rq = editor_render_queue_snapshot();
+            static const char* const kStateNames[7]{
+                "Idle", "Running", "Pausing", "Paused", "Crash-Paused", "Fault", "Completed"};
+            const char* state_badge =
+                rq.available && rq.queue_state < 7u ? kStateNames[rq.queue_state] : "Idle";
+            if (draw_kara_section_header(
+                    d, sec, section_idx, "Render queue",
+                    "Crash-safe sequential batch queue shared with the desktop Export tab and "
+                    "WAL checkpoint recovery.",
+                    state_badge, floating, measuring)) {
+                k::VGap(12);
+                if (rq.has_wal_recovery()) {
+                    k::Notice("Interrupted queue recovered cleanly. Partial files removed; "
+                              "choose Resume or Retry failed.");
+                    k::VGap(8);
+                }
+                k::BeginRow(32, 6);
+                if (k::Button("+ Queue shot##rq-add", 104.0f, k::Btn::Primary,
+                              !live || s.playing) &&
+                    !d.measuring)
+                    d.send(EditorAction::RenderQueueAddCurrent, 0.0);
+                const bool is_running = rq.queue_state == render_queue_wire::kStateRunning;
+                const char* pr_label = is_running          ? "Pause##rq-pr"
+                                       : rq.can_resume()   ? "Resume##rq-pr"
+                                                           : "Start##rq-pr";
+                if (k::Button(pr_label, 72.0f, k::Btn::Secondary,
+                              !live || (!rq.can_start() && !rq.can_pause() && !rq.can_resume())) &&
+                    !d.measuring)
+                    d.send(EditorAction::RenderQueuePauseResume,
+                           is_running ? 2.0 : 1.0);
+                if (k::Button("Cancel##rq-cancel", 64.0f, k::Btn::Secondary,
+                              !live || !rq.can_cancel()) &&
+                    !d.measuring)
+                    d.send(EditorAction::RenderQueueCancelAll, 0.0);
+                k::EndRow();
+
+                if (rq.total_count > 0) {
+                    k::VGap(8);
+                    char summary_line[96];
+                    if (rq.status_line[0])
+                        std::snprintf(summary_line, sizeof(summary_line), "%s (%u/%u)",
+                                      rq.status_line, rq.completed_count, rq.total_count);
+                    else
+                        std::snprintf(summary_line, sizeof(summary_line),
+                                      "%u of %u completed · %u failed",
+                                      rq.completed_count, rq.total_count, rq.failed_count);
+                    k::Text(summary_line, t::text_muted, k::Role::Small, 16);
+                    if (rq.active_index != ~0u) {
+                        k::VGap(4);
+                        ImGui::ProgressBar(rq.active_progress, ImVec2(-1.0f, 6.0f), "");
+                    }
+                    k::VGap(8);
+                    static const char* const kRowStates[8]{
+                        "Pending", "Prep", "Running", "Crashed", "Done", "Failed", "Skip", "Cancel"};
+                    for (std::uint32_t i = 0; i < rq.visible_count; ++i) {
+                        const auto& row = rq.rows[i];
+                        k::BeginRow(26, 6);
+                        const char* st_txt = row.state < 8u ? kRowStates[row.state] : "Pending";
+                        const ImVec4 dot_col =
+                            row.state == render_queue_wire::kItemCompleted
+                                ? t::status_ready
+                            : (row.state == render_queue_wire::kItemFailed ||
+                               row.state == render_queue_wire::kItemPausedCrash)
+                                ? t::status_error
+                            : row.state == render_queue_wire::kItemRunning
+                                ? t::key_gold
+                                : t::text_dim;
+                        char row_lbl[120];
+                        std::snprintf(row_lbl, sizeof(row_lbl), "[%s] %s", st_txt,
+                                      row.label[0] ? row.label : "Shot");
+                        k::Text(row_lbl, dot_col, k::Role::Small, 22, 168.0f);
+                        if ((row.flags & render_queue_wire::kRowFlagCanRetry) != 0u) {
+                            char bid[32];
+                            std::snprintf(bid, sizeof(bid), "Retry##rq-r-%u", i);
+                            if (k::Button(bid, 48.0f, k::Btn::Secondary, !live) && !d.measuring)
+                                d.send_pose(EditorAction::RenderQueueRetryJob, double(i),
+                                            {double(row.item_hash)});
+                        } else if ((row.flags & render_queue_wire::kRowFlagCanSkip) != 0u) {
+                            char bid[32];
+                            std::snprintf(bid, sizeof(bid), "Skip##rq-s-%u", i);
+                            if (k::Button(bid, 44.0f, k::Btn::Secondary, !live) && !d.measuring)
+                                d.send_pose(EditorAction::RenderQueueSkipJob, double(i),
+                                            {double(row.item_hash)});
+                        }
+                        k::EndRow();
+                    }
+                    if (rq.can_retry()) {
+                        k::VGap(6);
+                        if (k::Button("Retry all failed##rq-retry-all", 0, k::Btn::Secondary,
+                                      !live) &&
+                            !d.measuring)
+                            d.send_pose(EditorAction::RenderQueueRetryJob, -1.0, {0.0});
+                    }
+                } else {
+                    k::VGap(8);
+                    k::Text("Queue is empty. Click + Queue shot to stage shots for sequential "
+                            "crash-safe rendering.",
+                            t::text_dim, k::Role::Small, 32);
                 }
             }
         }

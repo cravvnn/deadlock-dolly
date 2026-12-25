@@ -374,7 +374,23 @@ TIER1_DROP2_ACTIONS = (
     "set_kill_feed_config",
 )
 EXTRA_ACTIONS += TIER1_DROP2_ACTIONS
-LAST_ACTION = 263
+# Tier 1 Drop 3 actions (strictly after 263):
+#   264 render_queue_add_current: C4-4 Add current shot + export settings to Render Queue
+#   265 render_queue_pause_resume: C4-4 Start / Pause / Resume queue (value: 0=toggle,1=start/resume,2=pause)
+#   266 render_queue_skip_job: C4-4 Skip active or selected queue item (pose[0]=item_hash)
+#   267 render_queue_retry_job: C4-4 Retry failed/interrupted item or all failed (pose[0]=item_hash)
+#   268 render_queue_cancel_all: C4-4 Cancel active take and halt queue cleanly
+#   269 set_optical_still_config: C2-1/C2-2 True-Lens optical still samples, tiled 4K-16K preset & SSAA
+TIER1_DROP3_ACTIONS = (
+    "render_queue_add_current",
+    "render_queue_pause_resume",
+    "render_queue_skip_job",
+    "render_queue_retry_job",
+    "render_queue_cancel_all",
+    "set_optical_still_config",
+)
+EXTRA_ACTIONS += TIER1_DROP3_ACTIONS
+LAST_ACTION = 269
 CONFIG_SHUTTER_SAMPLES_SHIFT = 8
 CONFIG_SHUTTER_ANGLE_SHIFT = 11
 CONFIG_SHUTTER_PROFILE_SHIFT = 13

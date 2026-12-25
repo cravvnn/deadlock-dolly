@@ -280,5 +280,6 @@ def unpack_aov_status(data):
         "crypto_unique_ids": int(rest[0]),
         "crypto_overflow": bool(rest[1]),
         "shutter_linear_active": bool(rest[2]),
+        "optical_patched_cbvs": int(rest[3]),
         "message": _text(message),
     }

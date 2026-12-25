@@ -1,5 +1,6 @@
 #include "dolly_depth_scene.hpp"
 #include "dolly_hdr_tap.hpp"
+#include "dolly_optical_sampler.hpp"
 #include "dolly_render_class.hpp"
 #include "dolly_player_capture.hpp"
 #include <d3d11.h>
@@ -15,8 +16,9 @@ std::shared_ptr<SceneTracker> active;
 std::mutex install_mutex;
 // Public ID3D11DeviceContext ABI, shared by Context1/2/3/4. Both immediate
 // and deferred implementations are installed; their entry points may differ.
-constexpr std::array<unsigned, 13> slots{12, 13, 20, 21, 38, 39, 40, 50, 53, 58, 114, 14, 48};
-std::array<std::array<void*, 13>, 2> originals{}, targets{};
+// Slot 14 = Map, Slot 15 = Unmap (C2-1/C2-2 shadow-buffer CBV shear), Slot 48 = UpdateSubresource.
+constexpr std::array<unsigned, 14> slots{12, 13, 20, 21, 38, 39, 40, 50, 53, 58, 114, 14, 48, 15};
+std::array<std::array<void*, 14>, 2> originals{}, targets{};
 bool installed = false;
 bool vendor_multidraw_installed = false;
 std::atomic<bool> gWhiteClear{false};
@@ -499,18 +501,64 @@ HRESULT STDMETHODCALLTYPE map_upload(ID3D11DeviceContext* c, ID3D11Resource* res
     using Fn = HRESULT(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT, D3D11_MAP,
                                            UINT, D3D11_MAPPED_SUBRESOURCE*);
     const auto hr = reinterpret_cast<Fn>(originals[I][11])(c, resource, sub, kind, flags, result);
-    if (SUCCEEDED(hr) && result)
+    if (SUCCEEDED(hr) && result) {
         player_capture::mapped_upload(c, resource, sub, kind, result->pData);
+        if (kind == D3D11_MAP_WRITE_DISCARD && sub == 0u && optical_sampler::cbv_patch_armed() &&
+            resource && result->pData) {
+            ID3D11Buffer* buf = nullptr;
+            if (SUCCEEDED(resource->QueryInterface(__uuidof(ID3D11Buffer),
+                                                   reinterpret_cast<void**>(&buf))) &&
+                buf) {
+                D3D11_BUFFER_DESC bd{};
+                buf->GetDesc(&bd);
+                buf->Release();
+                if ((bd.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0u && bd.ByteWidth >= 464u &&
+                    bd.ByteWidth <= 4u * 1024u * 1024u) {
+                    result->pData = optical_sampler::on_map_discard(c, resource, sub,
+                                                                    result->pData,
+                                                                    bd.ByteWidth);
+                }
+            }
+        }
+    }
     return hr;
+}
+template <unsigned I>
+void STDMETHODCALLTYPE unmap_upload(ID3D11DeviceContext* c, ID3D11Resource* resource, UINT sub) {
+    using Fn = void(STDMETHODCALLTYPE*)(ID3D11DeviceContext*, ID3D11Resource*, UINT);
+    if (sub == 0u && resource)
+        optical_sampler::on_unmap(c, resource, sub);
+    reinterpret_cast<Fn>(originals[I][13])(c, resource, sub);
 }
 template <unsigned I>
 void STDMETHODCALLTYPE update_upload(ID3D11DeviceContext* c, ID3D11Resource* resource, UINT sub,
                                      const D3D11_BOX* box, const void* source, UINT row,
                                      UINT depth) {
-    player_capture::update(c, resource, sub, box, source, row, depth,
+    const void* use_source = source;
+    alignas(16) unsigned char scratch[16384];
+    if (sub == 0u && source && resource && optical_sampler::cbv_patch_armed()) {
+        ID3D11Buffer* buf = nullptr;
+        if (SUCCEEDED(resource->QueryInterface(__uuidof(ID3D11Buffer),
+                                               reinterpret_cast<void**>(&buf))) &&
+            buf) {
+            D3D11_BUFFER_DESC bd{};
+            buf->GetDesc(&bd);
+            buf->Release();
+            if ((bd.BindFlags & D3D11_BIND_CONSTANT_BUFFER) != 0u) {
+                const std::size_t upload_bytes =
+                    box ? (box->right > box->left ? std::size_t(box->right - box->left) : 0u)
+                        : std::size_t(bd.ByteWidth);
+                if (upload_bytes >= 464u && upload_bytes <= sizeof(scratch)) {
+                    use_source = optical_sampler::on_update_subresource(
+                        resource, source, upload_bytes, scratch, sizeof(scratch));
+                }
+            }
+        }
+    }
+    player_capture::update(c, resource, sub, box, use_source, row, depth,
                            reinterpret_cast<player_capture::UpdateOriginal>(originals[I][12]));
 }
-template <unsigned I> std::array<void*, 13> detours() {
+template <unsigned I> std::array<void*, 14> detours() {
     return {reinterpret_cast<void*>(&indexed<I>),
             reinterpret_cast<void*>(&draw<I>),
             reinterpret_cast<void*>(&indexed_instanced<I>),
@@ -523,8 +571,8 @@ template <unsigned I> std::array<void*, 13> detours() {
             reinterpret_cast<void*>(&execute<I>),
             reinterpret_cast<void*>(&finish<I>),
             reinterpret_cast<void*>(&map_upload<I>),
-
-            reinterpret_cast<void*>(&update_upload<I>)};
+            reinterpret_cast<void*>(&update_upload<I>),
+            reinterpret_cast<void*>(&unmap_upload<I>)};
 }
 }
 void set_white_clear(bool enabled) noexcept {
@@ -557,7 +605,7 @@ bool install_scene_hooks(ID3D11Device* device, ID3D11DeviceContext* immediate) n
     ID3D11DeviceContext* deferred = nullptr;
     if (FAILED(device->CreateDeferredContext(0, &deferred)))
         return false;
-    std::array<std::array<void*, 13>, 2> found{};
+    std::array<std::array<void*, 14>, 2> found{};
     auto** a = *reinterpret_cast<void***>(immediate);
     auto** b = *reinterpret_cast<void***>(deferred);
     for (unsigned m = 0; m < slots.size(); ++m) {
@@ -572,9 +620,9 @@ bool install_scene_hooks(ID3D11Device* device, ID3D11DeviceContext* immediate) n
         const auto init = MH_Initialize();
         if (init != MH_OK && init != MH_ERROR_ALREADY_INITIALIZED)
             return false;
-        const std::array<std::array<void*, 13>, 2> callbacks{detours<0>(), detours<1>()};
+        const std::array<std::array<void*, 14>, 2> callbacks{detours<0>(), detours<1>()};
         std::vector<void*> created;
-        created.reserve(26);
+        created.reserve(28);
         const auto rollback = [&created]() {
             for (auto* target : created) {
                 MH_DisableHook(target);

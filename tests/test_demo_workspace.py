@@ -467,7 +467,7 @@ class WireTests(unittest.TestCase):
         self.assertIn("kEditorDemoWorkspaceOffset == 2294784", header)
         self.assertIn("kEditorStageFxCpOffset == 2297856", header)
         self.assertIn("kEditorStageConstraintsOffset == 2314240", header)
-        self.assertIn("kMappingBytes == 2338816", header)
+        self.assertIn("kMappingBytes == 2342912", header)
         if WIRE_HEADER.exists():
             text = WIRE_HEADER.read_text(encoding="utf-8")
             self.assertIn("DLYDWS01"[:3], text)
@@ -502,7 +502,7 @@ class WireTests(unittest.TestCase):
 class ActionTests(unittest.TestCase):
     def test_nine_actions_are_the_tail_in_table_order(self):
         names = editor_actions.ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        self.assertEqual(editor_wire.LAST_ACTION, 263)
+        self.assertEqual(editor_wire.LAST_ACTION, 269)
         self.assertEqual(tuple(names[233:242]), (
             "set_loop_in", "set_loop_out", "toggle_loop_region", "clear_loop_region", "set_loop_range",
             "set_demo_marker", "remove_demo_marker", "set_export_loop_range", "dismiss_demo_resume"))
@@ -511,7 +511,7 @@ class ActionTests(unittest.TestCase):
     def test_native_header_ids_and_pose_admission(self):
         header = EDITOR_HEADER.read_text(encoding="utf-8")
         self.assertIn("DismissDemoResume) == 241", header)
-        self.assertIn("kEditorActionLast) == 263", header)
+        self.assertIn("kEditorActionLast) == 269", header)
         admitted = header.split("constexpr bool editor_action_accepts_pose", 1)[1].split("}\n}", 1)[0]
         admitted = admitted.split("default:", 1)[0]
         for name in ("SetLoopRange", "SetDemoMarker"):

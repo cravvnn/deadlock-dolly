@@ -5196,6 +5196,12 @@ def _dispatch(app, event, bridge, *, publish):
         app.status_text.set(msg)
         editor_publication.publish_killfeed(app, bridge=bridge, force=True)
         publish()
+    elif action in ("render_queue_add_current", "render_queue_pause_resume",
+                    "render_queue_skip_job", "render_queue_retry_job",
+                    "render_queue_cancel_all"):
+        _dispatch_render_queue_action(app, action, event, bridge, publish)
+    elif action == "set_optical_still_config":
+        _dispatch_optical_still_action(app, event, bridge, publish)
     elif action == "object_picker_open":
         _object_picker_open(app, bridge, publish)
     elif action == "object_picker_cancel":
@@ -6762,5 +6768,134 @@ _SIMPLE_EVENT_HANDLERS = {
     "scene_anim_audio": _scene_anim_audio,
     "scene_open_face_capture": _scene_open_face_capture,
 }
+
+
+def _ensure_render_queue_engine(app):
+    engine = getattr(app, "render_queue_engine", None)
+    if engine is None:
+        from .render_queue import RenderQueueEngine, default_desktop_queue_dir
+        qdir = default_desktop_queue_dir()
+        engine = RenderQueueEngine([], state_path=qdir / "desktop_queue.state.json")
+        app.render_queue_engine = engine
+    return engine
+
+
+def _dispatch_render_queue_action(app, action: str, event: dict, bridge, publish) -> None:
+    from pathlib import Path
+    import secrets
+    from .render_queue import QueueItemSpec, default_desktop_queue_dir
+    from .video_export import safe_stem
+
+    engine = _ensure_render_queue_engine(app)
+    val = float(event.get("value", 0.0) or 0.0)
+    pose = event.get("pose") or ()
+
+    if action == "render_queue_add_current":
+        if callable(getattr(app, "_queue_add_current_shot", None)):
+            app._queue_add_current_shot()
+        else:
+            qdir = default_desktop_queue_dir()
+            shots_dir = qdir / "desktop_queue.shots"
+            shots_dir.mkdir(parents=True, exist_ok=True)
+            item_id = f"shot-{len(engine.order) + 1:03d}-{secrets.token_hex(2)}"
+            shot_file = shots_dir / f"{item_id}.dolly.json"
+            proj = getattr(app, "project", None)
+            if proj is not None and callable(getattr(proj, "save", None)):
+                proj.save(shot_file)
+            name = (getattr(proj, "name", "") or "Untitled shot") if proj is not None else "Untitled shot"
+            out_raw = app.video_path.get().strip() if hasattr(app, "video_path") else ""
+            out_dir = Path(out_raw).parent if out_raw else qdir
+            out_path = out_dir / f"{safe_stem(name)}_{item_id}.mp4"
+            fps = int(app.video_fps.get()) if hasattr(app, "video_fps") else 60
+            mode = "stage" if getattr(getattr(app, "controller", None), "_stage_map", None) else "replay"
+            spec = QueueItemSpec(
+                item_id=item_id,
+                shot_path=shot_file,
+                output_path=out_path,
+                shot_name=name,
+                kind="shot",
+                mode=mode,
+                fps=fps,
+            )
+            engine.add_item(spec)
+        app.status_text.set(f"Added shot to render queue ({len(engine.order)} total).")
+    elif action == "render_queue_pause_resume":
+        op = int(round(val))
+        if op == 2 or (op == 0 and engine.status == "running"):
+            engine.request_pause()
+            app.status_text.set("Render queue pausing after active shot.")
+        else:
+            if engine.status in ("paused", "paused_after_crash", "cancelled", "faulted"):
+                engine.resume()
+            if callable(getattr(app, "_queue_start_runner", None)):
+                app._queue_start_runner()
+            app.status_text.set("Render queue ready / running.")
+    elif action == "render_queue_skip_job":
+        item_hash = int(round(float(pose[0]))) if pose else 0
+        target_id = engine.item_id_for_hash(item_hash) if item_hash else engine.active_item_id()
+        if target_id is None:
+            target_id = engine.next_runnable_item_id()
+        if target_id is not None:
+            if target_id == engine.active_item_id() and callable(getattr(app, "_queue_skip_active", None)):
+                app._queue_skip_active(target_id)
+            else:
+                engine.skip_item(target_id)
+            app.status_text.set(f"Skipped queue item {target_id}.")
+    elif action == "render_queue_retry_job":
+        item_hash = int(round(float(pose[0]))) if pose else 0
+        target_id = engine.item_id_for_hash(item_hash) if item_hash else None
+        if target_id is not None:
+            engine.retry_item(target_id)
+            app.status_text.set(f"Queued {target_id} for retry.")
+        else:
+            count = engine.retry_all_failed()
+            app.status_text.set(f"Re-queued {count} failed/interrupted item(s).")
+    elif action == "render_queue_cancel_all":
+        if callable(getattr(app, "_queue_cancel_all", None)):
+            app._queue_cancel_all()
+        else:
+            engine.cancel_all()
+        app.status_text.set("Render queue cancelled.")
+
+    if callable(getattr(app, "_refresh_render_queue_ui", None)):
+        app._refresh_render_queue_ui()
+    editor_publication.publish_render_queue(app, bridge=bridge, force=True)
+    publish()
+
+
+def _dispatch_optical_still_action(app, event: dict, bridge, publish) -> None:
+    """Action 269: configure True-Lens optical still samples, 4K-16K tiled still, & 4x SSAA."""
+    from . import optical_still_wire as owire
+    op = int(round(float(event.get("value", 0.0) or 0.0)))
+    pose = event.get("pose") or ()
+    p0 = float(pose[0]) if len(pose) > 0 else 0.0
+    cfg = getattr(app, "_optical_still_prefs", None)
+    if not isinstance(cfg, dict):
+        cfg = {"still_samples": 1, "tiled_preset": 0, "ssaa": 1, "video_ssaa_4x": False, "video_joint_dof": False}
+        app._optical_still_prefs = cfg
+    if op == 0:  # still optical samples: 1, 16, 32, 64
+        n = int(round(p0))
+        cfg["still_samples"] = n if n in (1, 16, 32, 64) else 1
+        app.status_text.set(f"Optical still samples set to {cfg['still_samples']}x.")
+    elif op == 1:  # tiled still preset: 0=window, 1=4K, 2=8K, 3=16K
+        cfg["tiled_preset"] = max(0, min(3, int(round(p0))))
+        labels = ("Window", "4K tiled", "8K tiled", "16K tiled")
+        app.status_text.set(f"Still resolution preset: {labels[cfg['tiled_preset']]}.")
+    elif op == 2:  # tiled SSAA: 1, 2, 4
+        s = int(round(p0))
+        cfg["ssaa"] = s if s in (1, 2, 4) else 1
+        app.status_text.set(f"Still SSAA set to {cfg['ssaa']}x.")
+    elif op == 3:  # video 4x Halton SSAA toggle
+        cfg["video_ssaa_4x"] = bool(int(round(p0)))
+        app.status_text.set(f"Video 4x Halton SSAA {'on' if cfg['video_ssaa_4x'] else 'off'}.")
+    elif op == 4:  # video joint 3D Sobol Optical DOF x shutter toggle
+        cfg["video_joint_dof"] = bool(int(round(p0)))
+        app.status_text.set(f"Joint Optical DOF x Shutter {'on' if cfg['video_joint_dof'] else 'off'}.")
+    elif op == 5:  # clear active DLYOPT01 override immediately
+        if bridge is not None and callable(getattr(bridge, "clear_optical_still", None)):
+            bridge.clear_optical_still()
+        app.status_text.set("Optical still projection override cleared.")
+    publish()
+
 
 

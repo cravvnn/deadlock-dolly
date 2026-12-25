@@ -446,6 +446,7 @@ def build_export(app):
         format_choices=tuple(label for _key, label in CONTAINER_CHOICES),
         bitrate_choices=tuple(BITRATE_PRESETS),
     )
+    from . import render_queue_gui
     commands = ExportActions(
         browse_ffmpeg=app._browse_ffmpeg,
         browse_players_scratch=app._browse_players_scratch,
@@ -464,9 +465,11 @@ def build_export(app):
         cancel_blender=app._cancel_blender_export,
         export_loop_range_changed=getattr(app, "_export_loop_range_changed", None),
         output_template_changed=getattr(app, "_output_template_changed", None),
+        render_queue_actions=render_queue_gui.build_render_queue_actions(app),
     )
     view = ExportPage(app.export_tab, state, commands)
     app.export_view = view
+    app.render_queue_card = getattr(view, "render_queue_card", None)
     from . import screenshot_ui
     screenshot_ui.build(app, card=view.screenshot_card)
     app.export_camera_note = view.export_camera_note

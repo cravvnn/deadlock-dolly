@@ -1,0 +1,303 @@
+"""Tk-free synchronous take executor and live queue runner (Drop 3: C4-3).
+
+Extracts the recording/take orchestration loop from Tkinter callbacks so both
+the desktop Export Render Queue and headless ``dolly-render --live`` share one
+crash-safe execution engine with zero GUI widget dependency.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable
+import copy
+import logging
+from pathlib import Path
+import threading
+import time
+from typing import Any
+
+from . import render_history
+from .path import Project
+from .render_queue import QueueItemSpec, RenderQueueEngine
+from .ui.layer_pipeline import recover_export_failure
+from .video_export import ACTIVE_STATES, TERMINAL_STATES, VideoExport, VideoOptions
+
+LOG = logging.getLogger("dolly")
+
+
+def _extract_passes(spec: QueueItemSpec) -> tuple[bool, bool, tuple[str, ...], bool, bool]:
+    pset = {str(p).lower() for p in spec.passes}
+    depth_exr = "depth_exr" in pset
+    depth = depth_exr or ("depth" in pset)
+    layers = tuple(name for name in ("world", "players", "npcs", "effects", "sky") if name in pset)
+    audio = "audio" in pset
+    cam_track = "camera_track" in pset
+    return depth, depth_exr, layers, audio, cam_track
+
+
+def build_video_options_for_spec(
+    spec: QueueItemSpec,
+    *,
+    ffmpeg_path: str | Path | None = None,
+    completed_passes: set[str] | None = None,
+) -> VideoOptions:
+    done = completed_passes or set()
+    depth, depth_exr, layers, audio, cam_track = _extract_passes(spec)
+    remaining_layers = tuple(l for l in layers if l not in done)
+    ov = spec.overrides or {}
+    bitrate = int(ov.get("bitrate", 20_000_000))
+    speed = float(ov.get("speed", 1.0))
+    fixed_step = bool(ov.get("fixed_step", True))
+    container = str(ov.get("container", spec.output_path.suffix.lstrip(".") or "mp4")).lower()
+    if container not in ("mp4", "mkv", "mov"):
+        container = "mp4"
+    return VideoOptions(
+        path=spec.output_path,
+        fps=int(spec.fps),
+        bitrate=bitrate,
+        codec=str(spec.codec or "auto"),
+        ffmpeg_path=str(ffmpeg_path) if ffmpeg_path else None,
+        fixed_step=fixed_step,
+        speed=speed,
+        depth=depth and ("depth" not in done and "depth_exr" not in done),
+        depth_exr=depth_exr and ("depth_exr" not in done),
+        layers=remaining_layers,
+        camera_track=cam_track and ("camera_track" not in done),
+        bundle_audio=audio and ("audio" not in done),
+        container=container,
+        shutter_samples=int(spec.shutter_samples or 1),
+        shutter_angle=int(spec.shutter_angle or 180),
+    ).validated()
+
+
+class RecordingSession:
+    """Tk-free synchronous take driver over Controller + VideoExport."""
+
+    def __init__(
+        self,
+        controller,
+        video_export: VideoExport,
+        *,
+        ffmpeg_path: str | Path | None = None,
+        poll_interval_s: float = 0.05,
+        take_timeout_s: float = 7200.0,
+    ) -> None:
+        self.controller = controller
+        self.video_export = video_export
+        self.ffmpeg_path = ffmpeg_path
+        self.poll_interval_s = max(0.01, float(poll_interval_s))
+        self.take_timeout_s = max(5.0, float(take_timeout_s))
+
+    def execute_item(
+        self,
+        spec: QueueItemSpec,
+        *,
+        completed_passes: set[str] | None = None,
+        on_progress: Callable[[str, int, float], None] | None = None,
+        on_pass_done: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        """Run one validated queue item synchronously without mutating its .dolly.json."""
+        if spec.shot_path is None:
+            raise ValueError(f"Queue item '{spec.item_id}' has no shot_path.")
+        project = copy.deepcopy(Project.load(spec.shot_path))
+        options = build_video_options_for_spec(
+            spec, ffmpeg_path=self.ffmpeg_path, completed_passes=completed_passes
+        )
+        spec.output_path.parent.mkdir(parents=True, exist_ok=True)
+        done_passes = set(completed_passes or ())
+        if "color" in done_passes and spec.output_path.is_file() and not options.layers:
+            return {"state": "completed", "output_path": str(spec.output_path), "resumed_skip": True}
+
+        # Guard resolution mismatch when explicitly requested on a live client.
+        if spec.resolution:
+            status = self.controller.status() or {}
+            cw, ch = status.get("width"), status.get("height")
+            if cw and ch and f"{cw}x{ch}".lower() != spec.resolution.strip().lower():
+                raise ValueError(
+                    f"Item '{spec.item_id}' requests {spec.resolution}, but active game client is {cw}x{ch}."
+                )
+
+        started = time.monotonic()
+        try:
+            self.video_export.start(options, project=project, frozen=False)
+            play_window = None
+            if spec.trim_in_s is not None and spec.trim_out_s is not None:
+                play_window = (float(spec.trim_in_s), float(spec.trim_out_s))
+            play_fn = getattr(self.controller, "play", None)
+            if callable(play_fn):
+                try:
+                    play_fn(project, window=play_window)
+                except TypeError:
+                    play_fn(project)
+
+            deadline = started + self.take_timeout_s
+            while True:
+                if cancel_event is not None and cancel_event.is_set():
+                    recover_export_failure(
+                        lambda: self.video_export.stop(cancel=True),
+                        self.controller.stop,
+                        lambda: getattr(self.controller, "reset_layer_modes", lambda: None)(),
+                    )
+                    return {"state": "cancelled", "output_path": str(spec.output_path)}
+
+                st = self.video_export.status() or {}
+                state = str(st.get("state", "idle"))
+                frames = int(st.get("frames_written", 0) or 0)
+                total_est = max(1, int(round(project.duration * options.fps / max(options.speed, 1e-3))))
+                frac = min(0.99, frames / total_est)
+                if on_progress is not None:
+                    on_progress("color", frames, frac)
+
+                if state == "completed" or getattr(self.video_export, "finish_pending", False):
+                    final = self.video_export.stop(cancel=False) or st
+                    if on_pass_done is not None:
+                        on_pass_done("color")
+                    break
+                if state in ("failed", "cancelled"):
+                    raise RuntimeError(str(st.get("error") or f"Take ended with state={state}"))
+                if time.monotonic() > deadline:
+                    raise TimeoutError(f"Render take timed out after {self.take_timeout_s:.0f}s.")
+                time.sleep(self.poll_interval_s)
+
+            # Persist completed take to render history if controller supports it.
+            recorder_hist = getattr(self.controller, "record_demo_render_take", None)
+            if callable(recorder_hist):
+                entry = render_history.sanitize_entry({
+                    "codec": options.codec,
+                    "passes": list(spec.passes),
+                    "fps": options.fps,
+                    "shutter_samples": options.shutter_samples,
+                    "shutter_angle": options.shutter_angle,
+                    "resolution": spec.resolution,
+                    "output_path": str(spec.output_path),
+                    "shot_name": spec.shot_name,
+                })
+                try:
+                    recorder_hist(entry)
+                except Exception as exc:
+                    LOG.warning("Queue history record skipped: %s", exc)
+
+            return {
+                "state": "completed",
+                "output_path": str(spec.output_path),
+                "duration_s": round(time.monotonic() - started, 3),
+            }
+        except Exception:
+            recover_export_failure(
+                lambda: self.video_export.stop(cancel=True),
+                self.controller.stop,
+                lambda: getattr(self.controller, "reset_layer_modes", lambda: None)(),
+            )
+            raise
+
+
+class ControllerQueueRunner:
+    """Drives a RenderQueueEngine end-to-end using a pluggable item executor."""
+
+    def __init__(
+        self,
+        engine: RenderQueueEngine,
+        executor: Callable[..., dict[str, Any]],
+        *,
+        on_state_change: Callable[[RenderQueueEngine], None] | None = None,
+        stop_on_error: bool = False,
+    ) -> None:
+        self.engine = engine
+        self.executor = executor
+        self.on_state_change = on_state_change
+        self.stop_on_error = stop_on_error
+        self._cancel_event = threading.Event()
+
+    def _notify(self) -> None:
+        if self.on_state_change is not None:
+            try:
+                self.on_state_change(self.engine)
+            except Exception as exc:
+                LOG.warning("Render queue state listener error: %s", exc)
+
+    def cancel(self) -> None:
+        self._cancel_event.set()
+        self.engine.cancel_all()
+        self._notify()
+
+    def run_all(self) -> int:
+        """Execute all runnable items respecting Pause, Skip, Retry, and DAG deps.
+
+        Returns 0 when no items failed, 4 on runtime failure, 130 on cancel.
+        """
+        self._cancel_event.clear()
+        if self.engine.status == "paused_after_crash":
+            # Never auto-resume after a crash without explicit engine.resume().
+            self._notify()
+            return 0
+
+        failed_any = False
+        while True:
+            if self._cancel_event.is_set() or self.engine.status in ("paused", "pausing", "cancelled"):
+                break
+            nxt = self.engine.next_runnable_item_id()
+            if nxt is None:
+                break
+            spec = self.engine.specs[nxt]
+            st = self.engine.mark_preparing(nxt)
+            self._notify()
+            done_passes = set(st.checkpoint.completed_passes)
+            self.engine.mark_running(nxt, output_dir=str(spec.output_path.with_suffix("")))
+            self._notify()
+
+            def _on_prog(phase: str, frame: int, frac: float, _iid: str = nxt) -> None:
+                self.engine.update_progress(_iid, phase=phase, frame=frame, fraction=frac)
+                self._notify()
+
+            def _on_pass(pname: str, _iid: str = nxt) -> None:
+                self.engine.update_progress(_iid, completed_pass=pname, force_persist=True)
+                self._notify()
+
+            try:
+                res = self.executor(
+                    spec,
+                    completed_passes=done_passes,
+                    on_progress=_on_prog,
+                    on_pass_done=_on_pass,
+                    cancel_event=self._cancel_event,
+                )
+            except KeyboardInterrupt:
+                self.engine.cancel_all()
+                self._notify()
+                return 130
+            except Exception as exc:
+                failed_any = True
+                self.engine.mark_failed(nxt, str(exc) or exc.__class__.__name__)
+                self._notify()
+                if self.stop_on_error:
+                    break
+                continue
+
+            if isinstance(res, dict) and res.get("state") == "cancelled":
+                self.engine.cancel_all()
+                self._notify()
+                return 130
+            if isinstance(res, dict) and res.get("state") == "failed":
+                failed_any = True
+                self.engine.mark_failed(nxt, str(res.get("error") or "Render failed"))
+                self._notify()
+                if self.stop_on_error:
+                    break
+                continue
+
+            out_final = str((res or {}).get("output_path") or spec.output_path)
+            self.engine.mark_completed(nxt, output_final=out_final)
+            self._notify()
+
+        self._notify()
+        if self.engine.status == "cancelled":
+            return 130
+        if failed_any or any(self.engine.items[i].status == "failed" for i in self.engine.order):
+            return 4
+        return 0
+
+
+__all__ = (
+    "ControllerQueueRunner",
+    "RecordingSession",
+    "build_video_options_for_spec",
+)

@@ -1,0 +1,76 @@
+[
+  {
+    "name": "M1_StartBeforeJournal",
+    "replace": [
+      [
+        "/\\ journalState' = [journalState EXCEPT ![j] = \"running\"]",
+        "/\\ UNCHANGED journalState"
+      ]
+    ],
+    "expect": "RecorderOwnedByActiveJob"
+  },
+  {
+    "name": "M2_StitchIgnoresSkip",
+    "replace": [
+      [
+        "/\\ (j /= 2 \\/ jobState[1] = \"completed\")",
+        "/\\ (j /= 2 \\/ jobState[1] \\in {\"completed\", \"skipped\"})"
+      ]
+    ],
+    "expect": "StitchRespectsDeps"
+  },
+  {
+    "name": "M3_AutoRunOnCrash",
+    "replace": [
+      [
+        "/\\ qState' = IF \\E j \\in Jobs : journalState[j] = \"running\" THEN \"paused_after_crash\" ELSE \"idle\"\n    /\\ UNCHANGED <<attempts, recorderOwner, leaseHeld, specVersion>>",
+        "/\\ qState' = IF \\E j \\in Jobs : journalState[j] = \"running\" THEN \"running\" ELSE \"idle\"\n    /\\ recorderOwner' = IF journalState[1] = \"running\" THEN 1 ELSE 0\n    /\\ UNCHANGED <<attempts, leaseHeld, specVersion>>"
+      ]
+    ],
+    "expect": "RecorderOwnedByActiveJob"
+  },
+  {
+    "name": "M4_SkipPartialCleanup",
+    "replace": [
+      [
+        "/\\ partialClean' = [j \\in Jobs |-> TRUE]",
+        "/\\ UNCHANGED partialClean"
+      ]
+    ],
+    "expect": "CrashRecoverySafe"
+  },
+  {
+    "name": "M5_DoubleAdmit",
+    "replace": [
+      [
+        "/\\ recorderOwner = 0\n    /\\ ~leaseHeld\n    /\\ CanRunJob(j)",
+        "/\\ CanRunJob(j)"
+      ]
+    ],
+    "expect": "SingleActiveJob"
+  },
+  {
+    "name": "M6_PauseLeaksLease",
+    "replace": [
+      [
+        "CompleteJob(j) ==\n    /\\ runnerAlive\n    /\\ recorderOwner = j\n    /\\ jobState[j] = \"running\"\n    /\\ jobState' = [jobState EXCEPT ![j] = \"completed\"]\n    /\\ journalState' = [journalState EXCEPT ![j] = \"completed\"]\n    /\\ partialClean' = [partialClean EXCEPT ![j] = TRUE]\n    /\\ recorderOwner' = 0\n    /\\ leaseHeld' = FALSE",
+        "CompleteJob(j) ==\n    /\\ runnerAlive\n    /\\ recorderOwner = j\n    /\\ jobState[j] = \"running\"\n    /\\ jobState' = [jobState EXCEPT ![j] = \"completed\"]\n    /\\ journalState' = [journalState EXCEPT ![j] = \"completed\"]\n    /\\ partialClean' = [partialClean EXCEPT ![j] = TRUE]\n    /\\ recorderOwner' = 0\n    /\\ UNCHANGED leaseHeld"
+      ]
+    ],
+    "expect": "IdleClean"
+  },
+  {
+    "name": "M7_RetryBeyondLimit",
+    "replace": [
+      [
+        "/\\ attempts[j] < MaxRetries\n    /\\ (j /= 2 \\/ jobState[1] = \"completed\")",
+        "/\\ attempts[j] <= MaxRetries\n    /\\ (j /= 2 \\/ jobState[1] = \"completed\")"
+      ],
+      [
+        "/\\ jobState[j] \\in {\"failed\", \"paused_crash\"}\n    /\\ attempts[j] < MaxRetries",
+        "/\\ jobState[j] \\in {\"failed\", \"paused_crash\"}\n    /\\ attempts[j] <= MaxRetries"
+      ]
+    ],
+    "expect": "AttemptsBounded"
+  }
+]

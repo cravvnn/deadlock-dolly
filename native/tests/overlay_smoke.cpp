@@ -1252,6 +1252,13 @@ killfeed_wire::Config editor_killfeed_config() noexcept {
 void editor_set_killfeed_config_for_test(const killfeed_wire::Config* cfg) noexcept {
     killfeed_config_stub = cfg ? *cfg : killfeed_wire::Config{};
 }
+render_queue_wire::Snapshot render_queue_stub{};
+render_queue_wire::Snapshot editor_render_queue_snapshot() noexcept {
+    return render_queue_stub;
+}
+void editor_set_render_queue_snapshot_for_test(const render_queue_wire::Snapshot* snap) noexcept {
+    render_queue_stub = snap ? *snap : render_queue_wire::Snapshot{};
+}
 EditorBinding editor_replay_key(ReplayKey key) noexcept {
     const unsigned index = unsigned(key);
     if (index >= kReplayKeyCount)

@@ -24,6 +24,7 @@
 #include "MinHook.h"
 #include "dolly_follow_anchor.hpp"
 #include "dolly_light_mount.hpp"
+#include "dolly_optical_sampler.hpp"
 #include "dolly_capabilities.hpp"
 #include "dolly_runtime_generated.hpp"
 #include "dolly_optional_hooks.hpp"
@@ -3365,10 +3366,36 @@ static void on_view(void* self, std::uintptr_t caller) noexcept {
         xyz[i] = float(applied[i]);
         angles[i] = float(std::remainder(applied[i + 3], 360.0));
     }
+    // C2-1/C2-2: Thin-lens optical aperture origin shift + conservative FOV overscan.
+    double applied_fov_live = fov;
+    {
+        const auto opt_cfg = optical_sampler::current_config();
+        if (opt_cfg.active()) {
+            const float asp_live = (c.flags & kAspect) && applied[6] > 0.1
+                                       ? float(applied[6])
+                                       : (16.0f / 9.0f);
+            optical_sampler::set_runtime_sample(opt_cfg.sample_index, float(fov), asp_live);
+            const auto opt = optical_sampler::active_frame_params();
+            if (std::abs(opt.origin_right_shift) > 1e-6f ||
+                std::abs(opt.origin_up_shift) > 1e-6f) {
+                constexpr float kRad = 0.017453292519943295f;
+                const float sp = std::sin(angles[0] * kRad), cp = std::cos(angles[0] * kRad);
+                const float sy = std::sin(angles[1] * kRad), cy = std::cos(angles[1] * kRad);
+                const float sr = std::sin(angles[2] * kRad), cr = std::cos(angles[2] * kRad);
+                const float right[3] = {-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy,
+                                        -sr * cp};
+                const float up[3] = {cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp};
+                for (int i = 0; i < 3; ++i)
+                    xyz[i] += right[i] * opt.origin_right_shift + up[i] * opt.origin_up_shift;
+            }
+            if (opt.fov_overscan > 1.0001f)
+                applied_fov_live = std::clamp(fov * double(opt.fov_overscan), 5.0, 170.0);
+        }
+    }
     // The verified callback owns this live main-view object at this point.
     camera_view::apply(gCameraCache, view, xyz, angles);
     if (c.flags & kAspect) {
-        float value = float(fov), aspect = float(applied[6]);
+        float value = float(applied_fov_live), aspect = float(applied[6]);
         std::memcpy(reinterpret_cast<void*>(view + 0x498), &value, 4);
         std::memcpy(reinterpret_cast<void*>(view + gCameraCache.view_layout.aspect), &aspect, 4);
     }

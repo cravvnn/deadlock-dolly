@@ -85,7 +85,7 @@ void test_layout() {
     static_assert(kEditorDemoWorkspaceOffset == 2294784 &&
                       kEditorDemoWorkspaceOffset == kEditorFxFilterOffset + 13312 &&
                       kEditorStageFxCpOffset == 2297856 &&
-                      kEditorStageConstraintsOffset == 2314240 && kMappingBytes == 2338816,
+                      kEditorStageConstraintsOffset == 2314240 && kMappingBytes == 2342912,
                   "DLYDWS01 sits in the FX page tail; DLYFX002 and DLYCON01 follow after 2,297,856");
     static_assert(kEditorDemoWorkspaceOffset + sizeof(dw::Wire) <= kMappingBytes,
                   "the block fits the mapping");

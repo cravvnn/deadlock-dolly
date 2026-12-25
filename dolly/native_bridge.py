@@ -59,7 +59,7 @@ CONTROL_BYTES = 2 * 1024 * 1024
 # filter (DLYFXF01) a 16 KiB page (whose unused tail holds DLYDWS01), the
 # Stage FX multi-CP animation page (DLYFX002) a 16 KiB page, and the Stage
 # Constraints page (DLYCON01) a 16 KiB page last; no existing offsets move.
-MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384 + 8192
+MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384 + 8192 + 4096
 PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
 CONTROL = struct.Struct("<8s6IQ2I2d512s")
@@ -1298,6 +1298,17 @@ class NativeBridge(MediaTransport):
                     settings, sequence=odd, player_teams=player_teams,
                     followed_userid=int(followed_userid or 0),
                     followed_team=int(followed_team or 0)))
+
+    def configure_render_queue(self, snapshot):
+        """Publish DLYQUE01 (Drop 3 C4-4 Kara In-Game Export Queue read-only snapshot)."""
+        from . import render_queue_wire as qwire
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) < qwire.WIRE_OFFSET + qwire.WIRE_SIZE:
+                return 0
+            return self._publish_block(
+                qwire.WIRE_OFFSET, "_render_queue_sequence",
+                lambda odd: qwire.pack_queue_snapshot(snapshot, sequence=odd))
 
     def configure_fx_filter(self, items, fx, *, available=True, stage=False, revision=0, tick=0,
                             key=0):

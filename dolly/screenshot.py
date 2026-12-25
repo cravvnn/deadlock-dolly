@@ -45,7 +45,7 @@ STILL_FRAMES = 12
 SETTLED_INDEX = 8
 STILL_DURATION = STILL_FRAMES * STILL_SPEED / STILL_FPS
 STILL_CODEC = "lossless"
-MAX_DIMENSION = 8192
+MAX_DIMENSION = 16384
 
 RENDER_SIZES = (
     ("Game window (no change)", None),
@@ -53,6 +53,7 @@ RENDER_SIZES = (
     ("3840 x 2160 (4K)", (3840, 2160)),
     ("5120 x 2880 (5K)", (5120, 2880)),
     ("7680 x 4320 (8K)", (7680, 4320)),
+    ("15360 x 8640 (16K tiled)", (15360, 8640)),
 )
 RENDER_SIZE_LABELS = tuple(label for label, _size in RENDER_SIZES)
 

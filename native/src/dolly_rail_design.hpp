@@ -801,6 +801,7 @@ struct RailDesignState {
         RigAppearance,
         RigBone,
         SettingsGizmos,
+        ExportQueue,
         Count
     };
     static constexpr std::size_t kKaraSectionCount =
@@ -855,6 +856,7 @@ struct RailDesignState {
         {"rig.appearance",        "Appearance",        7,  0, 5, true,  true,  2u},
         {"rig.bone",              "Selected bone",     7,  0, 6, true,  false, 2u},
         {"settings.gizmos",       "Viewport gizmos",   9,  0, 0, false, false, 2u},
+        {"export.queue",          "Render queue",      4,  1, 1, true,  true,  3u},
     };
     static constexpr std::uint8_t home_tab_for(int sec, int mode) noexcept {
         if (sec == int(KaraSection::FxFilter) && mode == 0)

@@ -3773,8 +3773,8 @@ void editor_framing_checks() {
                         std::uint32_t(EditorAction::SetAttachDeadEyes) == 260 &&
                         std::uint32_t(EditorAction::ViewportPickCommit) == 261 &&
                         std::uint32_t(EditorAction::SceneSandboxLightMount) == 262 &&
-                        std::uint32_t(EditorAction::SetKillFeedConfig) == 263 &&
-                        kEditorActionLast == EditorAction::SetKillFeedConfig,
+                        std::uint32_t(EditorAction::SetOpticalStillConfig) == 269 &&
+                        kEditorActionLast == EditorAction::SetOpticalStillConfig,
                     "Camera cut action ids moved");
             require(editor_enqueue(EditorAction::SetVideoAov, 1.0) &&
                         editor_enqueue(EditorAction::SetVideoAov, double(6u * 256u + 1u)) &&
@@ -4265,7 +4265,7 @@ void anim_wave_wire_checks() {
     // right after the Anim page; the Collab and FX filter pages follow it.
     static_assert(kEditorAnimWaveOffset == 2269184 && kEditorCollabOffset == 2277376 &&
                       kEditorFxFilterOffset == 2281472 && kEditorStageFxCpOffset == 2297856 &&
-                      kEditorStageConstraintsOffset == 2314240 && kMappingBytes == 2338816 &&
+                      kEditorStageConstraintsOffset == 2314240 && kMappingBytes == 2342912 &&
                       kEditorDemoWorkspaceOffset == 2294784,
                   "DLYWAV01 page offset and mapping size");
     static_assert(kEditorAnimAudioOffset == kEditorSceneSandboxOffset + 29184 &&

@@ -1,0 +1,62 @@
+[
+  {
+    "name": "M1_DropExposurePinMidGrid",
+    "replace": [
+      [
+        "/\\ exposurePinned' = TRUE",
+        "/\\ exposurePinned' = FALSE"
+      ]
+    ],
+    "expect": "ExposurePinnedAcrossAllTiles"
+  },
+  {
+    "name": "M2_StuckOffCenterOnCancel",
+    "replace": [
+      [
+        "AbortOrResizeBuffers ==\n    /\\ txState \\in {\"metering\", \"tiling\", \"stitching\"}\n    /\\ alive\n    /\\ offCenterOn' = FALSE",
+        "AbortOrResizeBuffers ==\n    /\\ txState \\in {\"metering\", \"tiling\", \"stitching\"}\n    /\\ alive\n    /\\ UNCHANGED offCenterOn"
+      ]
+    ],
+    "expect": "NoStuckOffCenterProjection"
+  },
+  {
+    "name": "M3_IgnoreResizeMidGrid",
+    "replace": [
+      [
+        "/\\ tilesDone' = tilesDone + 1\n    /\\ txState' = IF tilesDone + 1 = TileCount THEN \"stitching\" ELSE \"tiling\"\n    /\\ UNCHANGED <<exposurePinned, offCenterOn, cvarsPatched, weatherFrozen, tempFiles, published, lease, writer, restored, alive>>",
+        "/\\ tilesDone' = tilesDone + 1\n    /\\ offCenterOn' = FALSE\n    /\\ txState' = IF tilesDone + 1 = TileCount THEN \"stitching\" ELSE \"tiling\"\n    /\\ UNCHANGED <<exposurePinned, cvarsPatched, weatherFrozen, tempFiles, published, lease, writer, restored, alive>>"
+      ]
+    ],
+    "expect": "ExposurePinnedAcrossAllTiles"
+  },
+  {
+    "name": "M4_PublishPartialOnError",
+    "replace": [
+      [
+        "/\\ UNCHANGED <<tilesDone, published, lease, alive>>",
+        "/\\ published' = TRUE\n    /\\ UNCHANGED <<tilesDone, lease, alive>>"
+      ]
+    ],
+    "expect": "AtomicStitchedPublish"
+  },
+  {
+    "name": "M5_ForgetWeatherUnfreeze",
+    "replace": [
+      [
+        "AbortOrResizeBuffers ==\n    /\\ txState \\in {\"metering\", \"tiling\", \"stitching\"}\n    /\\ alive\n    /\\ offCenterOn' = FALSE\n    /\\ exposurePinned' = FALSE\n    /\\ cvarsPatched' = FALSE\n    /\\ weatherFrozen' = FALSE",
+        "AbortOrResizeBuffers ==\n    /\\ txState \\in {\"metering\", \"tiling\", \"stitching\"}\n    /\\ alive\n    /\\ offCenterOn' = FALSE\n    /\\ exposurePinned' = FALSE\n    /\\ cvarsPatched' = FALSE\n    /\\ UNCHANGED weatherFrozen"
+      ]
+    ],
+    "expect": "NoStuckOffCenterProjection"
+  },
+  {
+    "name": "M6_LeakTempFilesOnError",
+    "replace": [
+      [
+        "AbortOrResizeBuffers ==\n    /\\ txState \\in {\"metering\", \"tiling\", \"stitching\"}\n    /\\ alive\n    /\\ offCenterOn' = FALSE\n    /\\ exposurePinned' = FALSE\n    /\\ cvarsPatched' = FALSE\n    /\\ weatherFrozen' = FALSE\n    /\\ tempFiles' = FALSE",
+        "AbortOrResizeBuffers ==\n    /\\ txState \\in {\"metering\", \"tiling\", \"stitching\"}\n    /\\ alive\n    /\\ offCenterOn' = FALSE\n    /\\ exposurePinned' = FALSE\n    /\\ cvarsPatched' = FALSE\n    /\\ weatherFrozen' = FALSE\n    /\\ UNCHANGED tempFiles"
+      ]
+    ],
+    "expect": "CleanupReturns"
+  }
+]

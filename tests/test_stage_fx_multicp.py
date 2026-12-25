@@ -47,7 +47,7 @@ class MultiCpLayoutParityTests(unittest.TestCase):
         self.assertIn("kEditorStageFxCpOffset == 2297856", protocol)
         self.assertIn("kEditorStageFxCpPageBytes = 16384", protocol)
         self.assertIn("kEditorStageConstraintsOffset == 2314240", protocol)
-        self.assertIn("kMappingBytes == 2338816", protocol)
+        self.assertIn("kMappingBytes == 2342912", protocol)
 
         fx_hdr = STAGE_FX_HEADER.read_text(encoding="utf-8")
         self.assertIn("sizeof(CpWireHeader) == 32", fx_hdr)

@@ -76,7 +76,7 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(object_wire.SCENE_COLLAB_OFFSET, 2277376)
         self.assertEqual(object_wire.SCENE_FX_FILTER_MAPPING_BYTES, 2297856)
         self.assertEqual(object_wire.SCENE_FX_CP_MAPPING_BYTES, 2314240)
-        self.assertEqual(native_bridge.MAPPING_BYTES, 2338816)
+        self.assertEqual(native_bridge.MAPPING_BYTES, 2342912)
         protocol = (ROOT / "native" / "include" / "dolly_protocol.hpp").read_text(
             encoding="utf-8")
         self.assertIn("kEditorSceneAnimOffset = kEditorSceneRigOffset + kEditorSceneRigPageBytes",
@@ -96,7 +96,7 @@ class LayoutTests(unittest.TestCase):
                              ("SceneAnimPoseKey", 182), ("SceneAnimMoveKey", 183),
                              ("SceneSandboxSetSoftness", 184)):
             self.assertIn(f"{name}) == {number}", header)
-        self.assertIn("kEditorActionLast) == 263", header)
+        self.assertIn("kEditorActionLast) == 269", header)
 
     def test_every_native_timeline_send_puts_the_time_in_the_pose(self):
         # scene_anim_timeline carries value 0 and the op's value in pose[1]
@@ -1228,7 +1228,7 @@ class NativeDeclarationTests(unittest.TestCase):
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
         self.assertIn("DLYANM01", doc)
         self.assertIn("2,203,648", doc)
-        self.assertIn("kEditorActionLast) == 263", doc)
+        self.assertIn("kEditorActionLast) == 269", doc)
 
     def test_rig_pose_row_count_fits_a_key(self):
         self.assertEqual(anim.MAX_ROWS_PER_KEY, rig_pose.MAX_WIRE_ROWS)

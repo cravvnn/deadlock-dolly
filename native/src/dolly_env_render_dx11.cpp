@@ -16,6 +16,7 @@
 // all copies or substantial portions of the Software.
 
 #include "dolly_env_render_dx11.hpp"
+#include "dolly_optical_sampler.hpp"
 
 #include "dolly_shader_cache.hpp"
 
@@ -90,6 +91,7 @@ struct EnvConstants {
     float fog_info[4];
     FogVolumeGPU fog_volumes[fog::kMaxFogVolumes];
     FogLightGPU fog_lights[fog::kMaxFogScatterLights];
+    float tile_global_info[4];
 };
 static_assert(sizeof(EnvConstants) % 16 == 0, "EnvConstants must be 16-byte aligned");
 
@@ -745,6 +747,7 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
         cb.fog_info[1] = static_cast<float>(light_n);
         cb.fog_info[2] = static_cast<float>(beam_n);
         cb.fog_info[3] = 0.0f;
+        optical_sampler::tile_global_info(cb.tile_global_info);
         for (uint32_t i = 0; i < fog_n; ++i) {
             const auto& src = impl_->fog_volumes[i];
             auto& dst = cb.fog_volumes[i];

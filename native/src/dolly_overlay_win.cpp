@@ -17,6 +17,7 @@
 #include "dolly_reshade.hpp"
 #include "dolly_weather_runtime.hpp"
 #include "dolly_hero_relight_dx11.hpp"
+#include "dolly_optical_sampler.hpp"
 #include "dolly_lens_rain_runtime.hpp"
 #include "dolly_post_fx_runtime.hpp"
 #include "dolly_camera_pip.hpp"
@@ -1158,13 +1159,15 @@ void render_overlay(IDXGISwapChain* chain) {
         if (crypto_recording)
             crypto_frame_latched = true;
         const bool hero_relight_on = hero_relight::wants_render();
+        const auto opt_params = optical_sampler::active_frame_params();
         player_capture::hero_matte_set_armed(media_session_active() && hero_relight_on);
         if (media_session_active() && hero_relight_on)
             hero_matte_latched = true;
         const bool shutter_linear = video::shutter_linear_active();
         const bool shutter_active = video::shutter_accumulating();
         if (media_session_active() &&
-            (hdr_recording || hdr_probing || hdr_live_fx || crypto_recording || hero_relight_on)) {
+            (hdr_recording || hdr_probing || hdr_live_fx || crypto_recording || hero_relight_on ||
+             opt_params.active)) {
             depth::install_scene_hooks(device, immediate);
             depth::install_crypto_multidraw_hooks();
             if (hdr_tap::install_hooks(device, immediate)) {
@@ -1370,9 +1373,10 @@ void render_overlay(IDXGISwapChain* chain) {
     const bool suppress_pre_tm_for_ui =
         !recording_now &&
         (state.owner == EditorOwner::GameUI || state.replay_show_hud || game_overlay_ui);
+    const auto opt_present = optical_sampler::active_frame_params();
     ID3D11ShaderResourceView* dof_hdr_srv = nullptr;
-    if (!pip_skip_effects && !suppress_pre_tm_for_ui && post_fx_runtime::wants_optical_dof() &&
-        hdr_gpu.valid() && scene_sample) {
+    if (!pip_skip_effects && !suppress_pre_tm_for_ui && !opt_present.suppress_post_dof &&
+        post_fx_runtime::wants_optical_dof() && hdr_gpu.valid() && scene_sample) {
         DeviceStateScope odof_scope;
         dof_hdr_srv = post_fx_runtime::render_optical_dof(device, immediate, hdr_gpu.srv,
                                                           hdr_gpu.width, hdr_gpu.height,
@@ -1381,7 +1385,7 @@ void render_overlay(IDXGISwapChain* chain) {
             hdr_gpu.srv = dof_hdr_srv;
     }
     bool pre_tonemap_rendered = false;
-    if (!pip_skip_effects && !suppress_pre_tm_for_ui &&
+    if (!pip_skip_effects && !suppress_pre_tm_for_ui && !opt_present.suppress_post_fx &&
         (post_fx_runtime::wants_pre_tonemap() || dof_hdr_srv != nullptr) && hdr_gpu.valid() &&
         !video::shutter_linear_active()) {
         const auto ed = editor_snapshot();
@@ -1417,14 +1421,15 @@ void render_overlay(IDXGISwapChain* chain) {
         }
         DeviceStateScope weather_scope;
         weather_runtime::RenderOptions weather_options{};
-        weather_options.freeze_simulation = pip_capture;
+        weather_options.freeze_simulation = pip_capture || opt_present.freeze_weather;
         weather_runtime::render(device, immediate, chain, target, scene_sample, weather_options);
     }
-    if (!pip_skip_effects && lens_rain_runtime::wants_render()) {
+    if (!pip_skip_effects && !opt_present.suppress_post_fx && lens_rain_runtime::wants_render()) {
         DeviceStateScope lens_scope;
         lens_rain_runtime::render(device, immediate, target, pip_capture);
     }
-    if (!pip_skip_effects && !game_overlay_ui && post_fx_runtime::wants_render()) {
+    if (!pip_skip_effects && !opt_present.suppress_post_fx && !game_overlay_ui &&
+        post_fx_runtime::wants_render()) {
         const auto ed = editor_snapshot();
         const auto recording = video::current_state();
         const bool layered_export =

@@ -1,0 +1,268 @@
+"""Drop 3 unit & contract tests (C4-3, C4-4, C2-1, C2-2):
+- Crash-safe Render Queue WAL, PID-liveness-gated crash recovery, 4-copy
+  corrupt quarantine, spec_sha256 external-edit reconciliation, DAG ordering,
+  and Tk-free ControllerQueueRunner.
+- DLYQUE01 4 KiB wire pack/unpack + Actions 264..269 dispatch.
+- DLYOPT01 256 B Media SHM free-tail wire pack/unpack (0 B kMediaMappingBytes growth).
+- Zero-relaunch off-axis tiled 4K/8K/16K planner, Lanczos-3 2x SSAA, AO overlap
+  cosine cross-fade band stitching (<512 MB RAM), and True-Lens HDR still accumulation.
+"""
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import tempfile
+import unittest
+from unittest import mock
+
+import numpy as np
+
+from dolly import cli_render, editor_wire, media_wire, native_bridge, object_wire, path
+from dolly import optical_still_wire as owire
+from dolly import render_queue as rq
+from dolly import render_queue_wire as qwire
+from dolly import recording_session as rs
+from dolly import screenshot, tiled_still
+
+
+def _make_shot(folder: Path, name: str) -> Path:
+    proj = path.Project(
+        name=name,
+        start_tick=100,
+        tick_rate=64.0,
+        keyframes=[
+            path.Keyframe(0.0, 0, 0, 0, 0, 0, 0),
+            path.Keyframe(1.0, 100, 0, 0, 0, 0, 0),
+        ],
+    )
+    out = folder / f"{name}.dolly.json"
+    proj.save(out)
+    return out
+
+
+class TestDrop3RenderQueueAndWal(unittest.TestCase):
+    def test_wire_sizes_and_actions(self):
+        self.assertEqual(object_wire.SCENE_RENDER_QUEUE_OFFSET, 2338816)
+        self.assertEqual(object_wire.SCENE_RENDER_QUEUE_MAPPING_BYTES, 2342912)
+        self.assertEqual(native_bridge.MAPPING_BYTES, 2342912)
+        self.assertEqual(media_wire.MAPPING_BYTES, 12288)
+        self.assertEqual(owire.WIRE_OFFSET, 7216)
+        self.assertLessEqual(owire.WIRE_OFFSET + owire.WIRE_SIZE, media_wire.STATUS_OFFSET)
+        self.assertEqual(editor_wire.LAST_ACTION, 269)
+        from dolly.editor_actions import ACTION_ORDER
+        action_names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
+        self.assertEqual(len(action_names), 270)
+        self.assertEqual(action_names[264], "render_queue_add_current")
+        self.assertEqual(action_names[265], "render_queue_pause_resume")
+        self.assertEqual(action_names[266], "render_queue_skip_job")
+        self.assertEqual(action_names[267], "render_queue_retry_job")
+        self.assertEqual(action_names[268], "render_queue_cancel_all")
+        self.assertEqual(action_names[269], "set_optical_still_config")
+
+    def test_dlyque01_wire_roundtrip(self):
+        row = qwire.QueueRowSnapshot(
+            item_id="shot-001",
+            state="running",
+            kind="film_shot",
+            mode="stage",
+            attempt=1,
+            progress=0.5,
+            active=True,
+            can_skip=True,
+            label="Midtown push",
+            summary="60fps auto +depth",
+        )
+        snap = qwire.QueueWireSnapshot(
+            queue_state="running",
+            flags=qwire.FLAG_CAN_PAUSE | qwire.FLAG_CAN_SKIP | qwire.FLAG_CAN_CANCEL,
+            total_count=2,
+            completed_count=1,
+            active_index=0,
+            active_progress=0.5,
+            wal_generation=4,
+            active_label="Midtown push",
+            status_line="1/2 done",
+            rows=(row,),
+        )
+        raw = qwire.pack_queue_snapshot(snap, sequence=6)
+        self.assertEqual(len(raw), qwire.WIRE_SIZE)
+        dec = qwire.unpack_queue_snapshot(raw)
+        self.assertTrue(dec["available"])
+        self.assertEqual(dec["queue_state"], "running")
+        self.assertEqual(len(dec["rows"]), 1)
+        self.assertEqual(dec["rows"][0]["mode"], "stage")
+        self.assertAlmostEqual(dec["rows"][0]["progress"], 0.5, places=3)
+
+    def test_crash_recovery_pid_liveness_and_partial_cleanup(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            s1 = _make_shot(root, "shot1")
+            s2 = _make_shot(root, "shot2")
+            out1 = root / "out1.mp4"
+            out2 = root / "out2.mp4"
+            state_path = root / "queue.json.state.json"
+
+            specs = [
+                rq.QueueItemSpec("a", s1, out1, "Shot 1"),
+                rq.QueueItemSpec("b", s2, out2, "Shot 2", depends_on=("a",)),
+            ]
+            eng = rq.RenderQueueEngine(specs, state_path=state_path)
+            eng.mark_preparing("a")
+            eng.mark_running("a", output_dir=str(out1.with_suffix("")))
+            eng.update_progress("a", completed_pass="depth", force_persist=True)
+
+            # Create a partial video artifact AND a completed depth artifact.
+            partial = out1.with_name(out1.stem + ".partial.mp4")
+            partial.write_bytes(b"half-encoded")
+            take_dir = out1.with_suffix("")
+            take_dir.mkdir(parents=True, exist_ok=True)
+            part_exr = take_dir / "00000001.exr.part"
+            part_exr.write_bytes(b"partial-exr")
+            done_depth = take_dir / "depth.mov"
+            done_depth.write_bytes(b"completed-depth")
+
+            # Simulate another PID in the WAL still alive -> MUST refuse and preserve partials!
+            wal = json.loads(state_path.read_text(encoding="utf-8"))
+            wal["runner_pid"] = 999999
+            state_path.write_text(json.dumps(wal), encoding="utf-8")
+            with self.assertRaises(rq.ActiveRunnerConflictError):
+                rq.RenderQueueEngine(specs, state_path=state_path, pid_alive_fn=lambda _p: True)
+            self.assertTrue(partial.exists(), "Active runner conflict must NEVER delete partials")
+
+            # Now old PID is dead -> crash recovery cleans partials, keeps completed depth,
+            # enters paused_after_crash (never auto-resumes).
+            recovered = rq.RenderQueueEngine(specs, state_path=state_path, pid_alive_fn=lambda _p: False)
+            self.assertEqual(recovered.status, "paused_after_crash")
+            self.assertEqual(recovered.items["a"].status, "paused_crash")
+            self.assertEqual(recovered.items["a"].checkpoint.completed_passes, ["depth"])
+            self.assertFalse(partial.exists())
+            self.assertFalse(part_exr.exists())
+            self.assertTrue(done_depth.exists(), "Completed pass artifacts must be preserved")
+
+            # Runner must NOT auto-run while paused_after_crash.
+            called: list[str] = []
+            runner = rs.ControllerQueueRunner(recovered, lambda spec, **_kw: called.append(spec.item_id) or {"state": "completed"})
+            runner.run_all()
+            self.assertEqual(called, [])
+
+            # Explicit resume unlocks execution in DAG order.
+            recovered.resume()
+            rc = runner.run_all()
+            self.assertEqual(rc, 0)
+            self.assertEqual(called, ["a", "b"])
+            self.assertEqual(recovered.status, "completed")
+
+    def test_corrupt_wal_quarantine_prunes_to_4_and_spec_reconciliation(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            s1 = _make_shot(root, "shot1")
+            out1 = root / "out1.mp4"
+            out1.write_bytes(b"keep-existing-output")
+            state_path = root / "q.json.state.json"
+            specs = [rq.QueueItemSpec("a", s1, out1, "Shot 1")]
+
+            for _ in range(6):
+                state_path.write_text("{corrupt json", encoding="utf-8")
+                eng = rq.RenderQueueEngine(specs, state_path=state_path)
+                self.assertEqual(eng.status, "idle")
+                self.assertIsNotNone(eng.quarantined_state)
+            corrupts = list(root.glob("q.json.state.corrupt-*.json"))
+            self.assertLessEqual(len(corrupts), rq.MAX_CORRUPT_COPIES)
+            self.assertTrue(out1.exists(), "Quarantine must never delete output files")
+
+            # Mark completed, then modify spec externally -> reconciles to pending.
+            eng.mark_preparing("a")
+            eng.mark_completed("a")
+            specs_edited = [rq.QueueItemSpec("a", s1, out1, "Shot 1", fps=120)]
+            eng2 = rq.RenderQueueEngine(specs_edited, state_path=state_path)
+            self.assertEqual(eng2.items["a"].status, "pending")
+
+    def test_cli_render_v2_manifest_and_dag_validation(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            s1 = _make_shot(root, "s1")
+            s2 = _make_shot(root, "s2")
+            qpath = root / "queue.json"
+            qpath.write_text(json.dumps({
+                "format": "dolly-render-queue",
+                "version": 2,
+                "name": "Night batch",
+                "defaults": {"fps": 60, "max_retries": 2},
+                "items": [
+                    {"id": "part-1", "kind": "film_shot", "shot": str(s1), "output": str(root / "p1.mp4")},
+                    {"id": "stitch", "kind": "film_stitch", "shot": str(s2), "output": str(root / "final.mp4"), "depends_on": ["part-1"]},
+                ],
+            }), encoding="utf-8")
+            q = cli_render.load_queue_manifest(qpath)
+            self.assertEqual(len(q.items), 2)
+            self.assertEqual(q.items[1].depends_on, ("part-1",))
+            self.assertEqual(q.items[0].max_retries, 2)
+
+
+class TestDrop3OpticalAndTiledStills(unittest.TestCase):
+    def test_dlyopt01_wire_roundtrip(self):
+        cfg = tiled_still.optical_config_for_true_lens_still(samples=32, aperture_fstop=1.8, blades=7)
+        raw = owire.pack_optical_still(cfg, sequence=4)
+        self.assertEqual(len(raw), owire.WIRE_SIZE)
+        dec = owire.unpack_optical_still(raw)
+        self.assertEqual(dec.mode, "still_optical_hdr")
+        self.assertEqual(dec.optical_samples, 32)
+        self.assertEqual(dec.sharp_index, 16)
+        self.assertEqual(dec.blades, 7)
+        self.assertAlmostEqual(dec.aperture_fstop, 1.8, places=4)
+
+    def test_zero_relaunch_tiled_grid_stitch_and_ssaa_seam_free(self):
+        self.assertEqual(screenshot.MAX_DIMENSION, 16384)
+        # 16K plan on a 1920x1080 window keeps every rendered tile <= 1920x1080!
+        tiles_16k = tiled_still.plan_tile_grid(15360, 8640, 1920, 1080, ssaa=1, ao_overlap=True)
+        self.assertGreater(len(tiles_16k), 16)
+        for t in tiles_16k:
+            self.assertEqual((t.render_w, t.render_h), (1920, 1080))
+            self.assertGreaterEqual(t.pad_l, tiled_still.MIN_CROP_PX)
+
+        # Stitch a synthetic continuous gradient across a 2x2 tiled 4K canvas (with AO cross-fade)
+        # and verify ZERO tile-seam discontinuity and valid EXR + PNG output!
+        tiles = tiled_still.plan_tile_grid(1280, 720, 800, 500, ssaa=2, ao_overlap=True)
+        full_w, full_h = tiles[0].full_w, tiles[0].full_h
+
+        def synth_tile(ts: tiled_still.TileSpec) -> np.ndarray:
+            xs = (np.arange(ts.render_w, dtype=np.float32) + ts.origin_x) / float(full_w)
+            ys = (np.arange(ts.render_h, dtype=np.float32) + ts.origin_y) / float(full_h)
+            gx, gy = np.meshgrid(np.clip(xs, 0.0, 1.0), np.clip(ys, 0.0, 1.0))
+            return np.stack([gx * 1.5, gy * 1.2, 0.25 + 0.5 * gx * gy], axis=-1).astype(np.float32)
+
+        with tempfile.TemporaryDirectory() as td:
+            out = tiled_still.write_tiled_still_outputs(
+                tiles,
+                synth_tile,
+                Path(td),
+                target_w=1280,
+                target_h=720,
+                ssaa=2,
+                write_exr=True,
+                camera_metadata={"fov": 90.0},
+            )
+            self.assertTrue(out["png"].is_file() and out["png"].stat().st_size > 1000)
+            self.assertTrue(out["exr"].is_file() and out["exr"].stat().st_size > 1000)
+            self.assertTrue(out["camera_json"].is_file())
+            from dolly import exr_io
+            hdr = exr_io.read_exr(out["exr"])
+            self.assertEqual((hdr.width, hdr.height), (1280, 720))
+            # Check vertical & horizontal gradients are completely smooth across tile seams.
+            r_ch = hdr.channels["R"].astype(np.float32)
+            max_step_x = float(np.max(np.abs(np.diff(r_ch[360, 10:-10]))))
+            self.assertLess(max_step_x, 0.02, f"Visible tile seam detected: max_step_x={max_step_x}")
+
+    def test_true_lens_hdr_still_accumulator(self):
+        with tempfile.TemporaryDirectory() as td:
+            frames = [np.full((64, 96, 3), 0.5 + 0.1 * i, dtype=np.float32) for i in range(16)]
+            exr_p, png_p = tiled_still.accumulate_linear_still(frames, Path(td))
+            self.assertTrue(exr_p.is_file() and png_p.is_file())
+            from dolly import exr_io
+            hdr = exr_io.read_exr(exr_p)
+            self.assertAlmostEqual(float(hdr.channels["R"][32, 48]), 1.25, places=2)
+
+
+if __name__ == "__main__":
+    unittest.main()

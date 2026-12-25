@@ -182,7 +182,7 @@ class WireTests(unittest.TestCase):
         self.assertIn(f"kEditorFxFilterOffset == {fx_filter.WIRE_OFFSET}", protocol)
         self.assertIn("kEditorStageFxCpOffset == 2297856", protocol)
         self.assertIn("kEditorStageConstraintsOffset == 2314240", protocol)
-        self.assertIn("kMappingBytes == 2338816", protocol)
+        self.assertIn("kMappingBytes == 2342912", protocol)
         self.assertEqual(fx_filter.WIRE_OFFSET, object_wire.SCENE_FX_FILTER_OFFSET)
         self.assertEqual(object_wire.SCENE_FX_FILTER_OFFSET, object_wire.SCENE_COLLAB_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_FX_FILTER_MAPPING_BYTES,
@@ -325,7 +325,7 @@ class ActionTests(unittest.TestCase):
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
         # B-12's loop actions follow at 233..241, the speed curve at 242 and
         # motion blur at 243..244.
-        self.assertEqual(editor_wire.LAST_ACTION, 263)
+        self.assertEqual(editor_wire.LAST_ACTION, 269)
         self.assertEqual(len(names), 264)
         self.assertEqual(tuple(names[229:233]), tuple(editor_wire.FX_FILTER_ACTIONS))
         self.assertEqual(tuple(editor_wire.FX_FILTER_ACTIONS),

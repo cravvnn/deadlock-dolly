@@ -1,5 +1,5 @@
 #include "dolly_weather_view_dx11.hpp"
-
+#include "dolly_optical_sampler.hpp"
 #include "dolly_shader_cache.hpp"
 
 #define NOMINMAX
@@ -133,7 +133,8 @@ ID3D11ShaderResourceView* GpuViewBuilderDX11::build(ID3D11DeviceContext* ctx,
                                    0, &box);
         ++used;
     }
-    const BuildConstants c{used, width, height, kStride, vp_x, vp_y, 0u, 0u};
+    const uint32_t preserve_shear = optical_sampler::off_axis_shear_active() ? 1u : 0u;
+    const BuildConstants c{used, width, height, kStride, vp_x, vp_y, preserve_shear, 0u};
     ctx->UpdateSubresource(impl_->constants.Get(), 0, nullptr, &c, 0, 0);
     ID3D11ShaderResourceView* srvs[1] = {impl_->candidates_srv.Get()};
     ID3D11UnorderedAccessView* uavs[1] = {impl_->view_uav.Get()};

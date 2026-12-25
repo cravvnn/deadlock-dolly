@@ -81,6 +81,8 @@ std::shared_ptr<const SceneSandboxConfig> gSceneSandboxConfig;
 std::uint32_t gLightMountSequence = 0;
 std::shared_ptr<const killfeed_wire::Config> gKillFeedConfig;
 std::uint32_t gKillFeedSequence = 0;
+std::shared_ptr<const render_queue_wire::Snapshot> gRenderQueueSnapshot;
+std::uint32_t gRenderQueueSequence = 0;
 std::shared_ptr<const rig::PoseConfig> gSceneRigConfig;
 std::uint32_t gSceneRigSequence = 0;
 // DLYANM01: the decoded animation timeline (the dock draws it, the runtime
@@ -1659,6 +1661,20 @@ void editor_set_killfeed_config_for_test(const killfeed_wire::Config* cfg) noexc
     else
         std::atomic_store(&gKillFeedConfig, std::make_shared<const killfeed_wire::Config>(*cfg));
 }
+render_queue_wire::Snapshot editor_render_queue_snapshot() noexcept {
+    auto snap = std::atomic_load(&gRenderQueueSnapshot);
+    if (!snap || !gConnected.load())
+        return render_queue_wire::Snapshot{};
+    return *snap;
+}
+void editor_set_render_queue_snapshot_for_test(const render_queue_wire::Snapshot* snap) noexcept {
+    if (!snap)
+        std::atomic_store(&gRenderQueueSnapshot,
+                          std::shared_ptr<const render_queue_wire::Snapshot>{});
+    else
+        std::atomic_store(&gRenderQueueSnapshot,
+                          std::make_shared<const render_queue_wire::Snapshot>(*snap));
+}
 EditorBinding editor_replay_key(ReplayKey key) noexcept {
     const unsigned index = unsigned(key);
     if (index >= kReplayKeyCount)
@@ -2738,6 +2754,33 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             if (!std::isfinite((*pose_override)[i]))
                 return false;
     }
+    if (action == EditorAction::RenderQueueAddCurrent ||
+        action == EditorAction::RenderQueuePauseResume ||
+        action == EditorAction::RenderQueueCancelAll) {
+        if (pose_override || !std::isfinite(value))
+            return false;
+        if (action == EditorAction::RenderQueuePauseResume &&
+            (value != std::floor(value) || value < 0.0 || value > 2.0))
+            return false;
+    }
+    if (action == EditorAction::RenderQueueSkipJob ||
+        action == EditorAction::RenderQueueRetryJob) {
+        if (!std::isfinite(value))
+            return false;
+        if (pose_override) {
+            for (int i = 0; i < 7; ++i)
+                if (!std::isfinite((*pose_override)[i]))
+                    return false;
+        }
+    }
+    if (action == EditorAction::SetOpticalStillConfig) {
+        if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 0.0 ||
+            value > 5.0)
+            return false;
+        for (int i = 0; i < 7; ++i)
+            if (!std::isfinite((*pose_override)[i]))
+                return false;
+    }
     if (action == EditorAction::SetDebugView &&
         (!state.ready || !state.debug_view_available || state.busy || state.playing ||
          state.blender_exporting ||
@@ -3557,6 +3600,33 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                     }
                 }
             }
+            // DLYQUE01: Kara In-Game Export Queue Drawer read-only snapshot.
+            {
+                auto* rq_source = memory + render_queue_wire::kOffset;
+                auto* rq_sequence = reinterpret_cast<volatile LONG*>(rq_source + 8);
+                const LONG rq_first = InterlockedCompareExchange(rq_sequence, 0, 0);
+                if (!(rq_first & 1) && rq_first &&
+                    std::uint32_t(rq_first) != gRenderQueueSequence) {
+                    render_queue_wire::Wire rq_wire{};
+                    std::memcpy(&rq_wire, rq_source, sizeof(rq_wire));
+                    MemoryBarrier();
+                    if (rq_first == InterlockedCompareExchange(rq_sequence, 0, 0)) {
+                        gRenderQueueSequence = std::uint32_t(rq_first);
+                        if (auto dec = render_queue_wire::decode(rq_wire)) {
+                            try {
+                                std::atomic_store(
+                                    &gRenderQueueSnapshot,
+                                    std::make_shared<const render_queue_wire::Snapshot>(*dec));
+                            } catch (...) {
+                            }
+                        } else {
+                            std::atomic_store(
+                                &gRenderQueueSnapshot,
+                                std::shared_ptr<const render_queue_wire::Snapshot>{});
+                        }
+                    }
+                }
+            }
             // DLYRIG01: sparse character pose overrides, keyed by row uid.
             {
                 auto* rig_source = memory + kEditorSceneRigOffset;
@@ -4183,6 +4253,9 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             std::atomic_store(&gKillFeedConfig,
                               std::shared_ptr<const killfeed_wire::Config>{});
             gKillFeedSequence = 0;
+            std::atomic_store(&gRenderQueueSnapshot,
+                              std::shared_ptr<const render_queue_wire::Snapshot>{});
+            gRenderQueueSequence = 0;
             scene_sandbox_runtime::submit_desired(SceneSandboxConfig{});
             std::atomic_store(&gSceneRigConfig, std::shared_ptr<const rig::PoseConfig>{});
             scene_sandbox_runtime::submit_pose(rig::PoseConfig{});

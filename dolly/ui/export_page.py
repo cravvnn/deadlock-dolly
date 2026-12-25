@@ -168,6 +168,7 @@ class ExportActions:
     cancel_blender: Callable[..., object] | None = None
     export_loop_range_changed: Callable[..., object] | None = None
     output_template_changed: Callable[..., object] | None = None
+    render_queue_actions: object | None = None
 
 
 class ExportPage:
@@ -181,6 +182,14 @@ class ExportPage:
         self._build_recording(main, state, commands)
         self._build_video_export(main, state, commands)
         self.screenshot_card = main.add_card("Screenshot (High-Res Still)", info=SCREENSHOT_INFO)
+        self.render_queue_card = None
+        if commands.render_queue_actions is not None:
+            from .render_queue_ui import RenderQueueCard
+            qcard = main.add_card(
+                "Render Queue",
+                info="Crash-safe sequential batch queue with WAL checkpointing and per-item resume/retry.",
+            )
+            self.render_queue_card = RenderQueueCard(qcard, commands.render_queue_actions)
         self._build_passes(side, state, commands)
         self._build_advanced(side, state, commands)
         self._build_blender_export(side, commands)

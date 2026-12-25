@@ -92,6 +92,7 @@ cbuffer EnvConstants : register(b0) {
     float4 fogInfo;
     FogVolumeGPU fogVolumes[FOG_VOLUMES];
     FogLightGPU fogLights[FOG_LIGHTS];
+    float4 tileGlobalInfo; // xy = tileOriginPx, zw = fullSizePx (0 when untiled)
 };
 
 Texture2D<float4> sceneColor : register(t0);
@@ -926,7 +927,8 @@ float3 ApplyWetGround(float3 baseColor, float3 p, float3 n, float3 viewDir, floa
     float puddle = smoothstep(0.0, 0.3, saturate((basin - threshold) / 0.22)) * flat *
                    lerp(1.0, 0.22, snowGround);
 
-    float footprint = hitDist * 2.0 * screenInfo.w;
+    float invFullH = tileGlobalInfo.w > 0.5 ? (1.0 / tileGlobalInfo.w) : screenInfo.w;
+    float footprint = hitDist * 2.0 * invFullH;
     float resolve = 1.0 - smoothstep(1.5, 6.0, footprint);
     float water = saturate(puddle + 0.4 * wet) * resolve;
     float ring = 0.0;
@@ -966,7 +968,8 @@ float3 ApplySurfaceCoating(float3 baseColor, float3 surfPos, float3 surfNormal, 
 
     float2 uv = MapUV(surfPos.xy);
     float open = (preset == 5) ? SkyOpenAt(uv, surfPos.z) : CoverOpenAt(surfPos);
-    float footprint = hitDist * 2.0 * screenInfo.w;
+    float invFullH = tileGlobalInfo.w > 0.5 ? (1.0 / tileGlobalInfo.w) : screenInfo.w;
+    float footprint = hitDist * 2.0 * invFullH;
 #if ENV_COAT_WET
     if (preset == 5)
         return lerp(ApplyWetness(baseColor, surfPos, surfNormal, viewDir, coat, open, cavity,

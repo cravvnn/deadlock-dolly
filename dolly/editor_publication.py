@@ -953,3 +953,25 @@ def configure(app):
             if snap_context and getattr(app, "_attach_snap_pending", False) and snap_context.get("sequence") is None:
                 snap_context["sequence"] = sequence
             app._native_attach_bridge, app._native_attach_cache = bridge, attach
+    if callable(fn := getattr(bridge, "configure_render_queue", None)):
+        publish_render_queue(app, bridge=bridge)
+
+
+def publish_render_queue(app, *, bridge=None, force: bool = False):
+    """Publish DLYQUE01 read-only render queue snapshot for Kara ExportQueue drawer."""
+    if bridge is None:
+        ctrl = getattr(app, "controller", None)
+        bridge = ctrl._native_bridge() if ctrl is not None and hasattr(ctrl, "_native_bridge") else None
+    if bridge is None or not callable(getattr(bridge, "configure_render_queue", None)):
+        return 0
+    engine = getattr(app, "render_queue_engine", None)
+    from . import render_queue_wire as qwire
+    snap = engine.to_wire_snapshot() if engine is not None else qwire.QueueWireSnapshot()
+    sig = (snap.queue_state, snap.flags, snap.total_count, snap.completed_count,
+           snap.failed_count, snap.skipped_count, snap.active_index, snap.wal_generation,
+           round(snap.active_progress, 3), snap.status_line, snap.rows)
+    if not force and getattr(app, "_native_rq_bridge", None) is bridge and getattr(app, "_native_rq_cache", None) == sig:
+        return 0
+    seq = bridge.configure_render_queue(snap)
+    app._native_rq_bridge, app._native_rq_cache = bridge, sig
+    return seq

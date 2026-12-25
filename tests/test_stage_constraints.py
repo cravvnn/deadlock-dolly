@@ -43,11 +43,11 @@ class LayoutAndWireTests(unittest.TestCase):
         self.assertEqual(stage_constraints.BLOCK_BYTES, 13088)
         self.assertLessEqual(stage_constraints.BLOCK_BYTES, stage_constraints.PAGE_BYTES)
         self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_LIGHT_MOUNT_MAPPING_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, 2338816)
+        self.assertEqual(native_bridge.MAPPING_BYTES, 2342912)
 
         protocol = (ROOT / "native" / "include" / "dolly_protocol.hpp").read_text(encoding="utf-8")
         self.assertIn("kEditorStageConstraintsOffset == 2314240", protocol)
-        self.assertIn("kMappingBytes == 2338816", protocol)
+        self.assertIn("kMappingBytes == 2342912", protocol)
 
         header = (ROOT / "native" / "include" / "dolly_stage_constraints.hpp").read_text(encoding="utf-8")
         self.assertIn("sizeof(WireHeader) == 32", header)

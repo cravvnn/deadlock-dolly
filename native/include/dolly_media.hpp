@@ -114,7 +114,8 @@ struct MediaAovStatus {
     std::uint64_t exr_frames_failed;
     float max_luminance;
     float fraction_gt_one;
-    // reserved[0]=crypto_unique_ids, [1]=crypto_overflow, [2]=shutter_linear_active
+    // reserved[0]=crypto_unique_ids, [1]=crypto_overflow, [2]=shutter_linear_active,
+    // [3]=optical_patched_cbvs (local in-process counter for tiled/optical stills)
     std::uint32_t reserved[8];
     char16_t status_message[192];
 };

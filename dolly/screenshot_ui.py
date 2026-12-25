@@ -27,6 +27,9 @@ LOG = logging.getLogger(__name__)
 def init(app) -> None:
     app._still_run = None
     app.screenshot_depth = tk.BooleanVar(value=True)
+    app.screenshot_optical_samples = tk.StringVar(value="1x (Fast)")
+    app.screenshot_tiled_mode = tk.StringVar(value="Window size (1x)")
+    app.screenshot_ssaa = tk.StringVar(value="1x")
     app.screenshot_render_size = tk.StringVar(
         value=screenshot.render_size_label(app.launch_options.get()))
     app.screenshot_size_text = tk.StringVar(value="Game render size: launch a replay to see it.")
@@ -45,6 +48,32 @@ def _fill_card(app, card) -> None:
                                                         style="Kit.TCombobox"), width="fill")
     app.screenshot_size_combo.bind("<<ComboboxSelected>>", lambda _e: render_size_changed(app))
     card.text(textvariable=app.screenshot_size_text)
+    opt_row = card.row()
+    opt_row.label("True-Lens DOF")
+    opt_row.gap(8)
+    app.screenshot_optical_combo = opt_row.widget(
+        ttk.Combobox(
+            opt_row.host,
+            textvariable=app.screenshot_optical_samples,
+            values=("1x (Fast)", "16x Optical HDR", "32x Optical HDR", "64x Optical HDR"),
+            state="readonly",
+            style="Kit.TCombobox",
+            width=16,
+        )
+    )
+    opt_row.gap(10)
+    opt_row.label("Tiled output")
+    opt_row.gap(8)
+    app.screenshot_tiled_combo = opt_row.widget(
+        ttk.Combobox(
+            opt_row.host,
+            textvariable=app.screenshot_tiled_mode,
+            values=("Window size (1x)", "3840 x 2160 (4K tiled)", "7680 x 4320 (8K tiled)", "15360 x 8640 (16K tiled)"),
+            state="readonly",
+            style="Kit.TCombobox",
+            width=20,
+        )
+    )
     row = card.row()
     app.screenshot_depth_check = row.widget(ttk.Checkbutton(row.host, text="Include depth (EXR)",
                                                             variable=app.screenshot_depth, style="Kit.TCheckbutton"))
@@ -95,6 +124,32 @@ def _output_directory(app) -> Path:
     return directory
 
 
+def _selected_optical_and_tiled(app) -> tuple[int, tuple[int, int] | None, int]:
+    """Resolve True-Lens sample count and tiled target resolution from desktop UI or Kara prefs."""
+    from . import tiled_still
+
+    prefs = getattr(app, "_optical_still_prefs", None) or {}
+    opt_samples = int(prefs.get("still_samples", 1) or 1)
+    if opt_samples <= 1 and hasattr(app, "screenshot_optical_samples"):
+        label = str(app.screenshot_optical_samples.get() or "")
+        for n in (64, 32, 16):
+            if label.startswith(f"{n}x"):
+                opt_samples = n
+                break
+    tiled_target: tuple[int, int] | None = None
+    t_idx = int(prefs.get("tiled_preset", 0) or 0)
+    if 1 <= t_idx < len(tiled_still.TILED_STILL_PRESETS):
+        tiled_target = tiled_still.TILED_STILL_PRESETS[t_idx][1]
+    elif hasattr(app, "screenshot_tiled_mode"):
+        label = str(app.screenshot_tiled_mode.get() or "")
+        for preset_label, dims in tiled_still.TILED_STILL_PRESETS:
+            if label == preset_label:
+                tiled_target = dims
+                break
+    ssaa = int(prefs.get("ssaa", 1) or 1)
+    return opt_samples, tiled_target, ssaa
+
+
 def start(app) -> None:
     if getattr(app, "_bone_picker_context", None):
         app.status_text.set("Finish or cancel Bone Picker before taking a screenshot.")
@@ -109,6 +164,47 @@ def start(app) -> None:
             raise ValueError("Screenshots need FFmpeg. Choose it under Export > FFmpeg runtime.")
         depth = bool(app.screenshot_depth.get())
         path = screenshot.default_still_path(app.project.name, _output_directory(app))
+        opt_samples, tiled_target, ssaa = _selected_optical_and_tiled(app)
+        if tiled_target is not None or opt_samples > 1:
+            from . import tiled_still
+
+            out_dir = path.parent / path.stem
+            focus_window(app.controller.game_pid())
+
+            def _run_advanced():
+                if tiled_target is not None:
+                    return tiled_still.capture_tiled_still(
+                        app.controller,
+                        out_dir,
+                        target_w=tiled_target[0],
+                        target_h=tiled_target[1],
+                        ffmpeg_path=Path(ffmpeg),
+                        ssaa=ssaa,
+                        write_exr=depth,
+                    )
+                post_fx = getattr(app, "_post_fx_state", None) or {}
+                return tiled_still.capture_optical_still(
+                    app.controller,
+                    out_dir,
+                    ffmpeg_path=Path(ffmpeg),
+                    samples=opt_samples,
+                    aperture_fstop=float(post_fx.get("dof_aperture", 2.8) or 2.8),
+                    focal_length_mm=float(post_fx.get("dof_focal_length", 50.0) or 50.0),
+                    focus_distance=float(post_fx.get("dof_focus_distance", 220.0) or 220.0),
+                    blades=int(post_fx.get("dof_blades", 9) or 9),
+                )
+
+            def _done(result):
+                app.status_text.set(f"Saved still to {out_dir}")
+
+            label = (
+                f"Capturing tiled {tiled_target[0]}x{tiled_target[1]} still"
+                if tiled_target is not None
+                else f"Capturing {opt_samples}x True-Lens Optical HDR still"
+            )
+            if app._submit(label, _run_advanced, _done):
+                app.status_text.set(label + "…")
+            return
         options = VideoOptions(path, screenshot.STILL_FPS, BITRATE_PRESETS["20 Mbps"],
                                codec=screenshot.STILL_CODEC, ffmpeg_path=ffmpeg, fixed_step=True,
                                speed=screenshot.STILL_SPEED, depth=depth, depth_exr=depth,

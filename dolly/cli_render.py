@@ -43,12 +43,13 @@ EXIT_CODES: dict[str, int] = {
 }
 
 QUEUE_FORMAT = "dolly-render-queue"
-QUEUE_VERSION = 1
+QUEUE_VERSION = 2
+SUPPORTED_QUEUE_VERSIONS = frozenset((1, 2))
 MAX_QUEUE_BYTES = 2 * 1024 * 1024
 MAX_QUEUE_ITEMS = 500
 SUBCOMMAND = "dolly-render"
 
-_QUEUE_TOP_KEYS = frozenset(("format", "version", "defaults", "items"))
+_QUEUE_TOP_KEYS = frozenset(("format", "version", "name", "defaults", "items"))
 _QUEUE_DEFAULT_KEYS = frozenset((
     "codec",
     "fps",
@@ -57,11 +58,17 @@ _QUEUE_DEFAULT_KEYS = frozenset((
     "resolution",
     "passes",
     "output_dir",
+    "kind",
+    "priority_group",
+    "max_retries",
+    "overrides",
 ))
 _QUEUE_ITEM_KEYS = frozenset((
     "id",
+    "kind",
     "shot",
     "shot_path",
+    "film_path",
     "output",
     "output_path",
     "demo",
@@ -72,8 +79,15 @@ _QUEUE_ITEM_KEYS = frozenset((
     "shutter_angle",
     "resolution",
     "passes",
+    "depends_on",
+    "priority_group",
+    "max_retries",
+    "trim_in_s",
+    "trim_out_s",
+    "overrides",
     "enabled",
 ))
+_QUEUE_ITEM_KINDS = frozenset(("shot", "film_shot", "film_stitch", "still"))
 
 
 class CliUsageError(ValueError):
@@ -111,20 +125,33 @@ class QueueItem:
     resolution: str = ""
     passes: tuple[str, ...] = ("color",)
     enabled: bool = True
+    kind: str = "shot"
+    film_path: Path | None = None
+    depends_on: tuple[str, ...] = ()
+    priority_group: str = ""
+    max_retries: int = 1
+    trim_in_s: float | None = None
+    trim_out_s: float | None = None
+    overrides: dict[str, Any] = field(default_factory=dict)
 
     def to_summary_dict(self) -> dict[str, Any]:
         return {
             "item_id": self.item_id,
+            "kind": self.kind,
             "shot": str(self.shot_path),
             "shot_name": self.shot_name,
             "output": str(self.output_path),
             "demo": str(self.demo_path) if self.demo_path is not None else None,
+            "film_path": str(self.film_path) if self.film_path is not None else None,
             "codec": self.codec,
             "fps": self.fps,
             "shutter_samples": self.shutter_samples,
             "shutter_angle": self.shutter_angle,
             "resolution": self.resolution,
             "passes": list(self.passes),
+            "depends_on": list(self.depends_on),
+            "priority_group": self.priority_group,
+            "max_retries": self.max_retries,
             "enabled": self.enabled,
         }
 
@@ -343,7 +370,7 @@ def load_queue_manifest(path: str | Path) -> RenderQueue:
             path=str(manifest_path),
             code="unsupported_queue_format",
         )
-    if "version" in payload and (not _is_int(payload["version"]) or payload["version"] != QUEUE_VERSION):
+    if "version" in payload and (not _is_int(payload["version"]) or payload["version"] not in SUPPORTED_QUEUE_VERSIONS):
         raise ValidationError(
             f"Unsupported queue manifest version: {payload['version']!r}",
             path=str(manifest_path),
@@ -481,6 +508,42 @@ def load_queue_manifest(path: str | Path) -> RenderQueue:
             item_id=item_id,
         )
 
+        raw_kind = raw_item.get("kind", defaults.get("kind", "shot"))
+        if not isinstance(raw_kind, str) or raw_kind not in _QUEUE_ITEM_KINDS:
+            raise ValidationError(
+                f"Queue item '{item_id}' has unsupported kind {raw_kind!r}.",
+                path=str(manifest_path),
+                item_id=item_id,
+                code="invalid_item_kind",
+            )
+        raw_deps = raw_item.get("depends_on", ())
+        if not isinstance(raw_deps, (list, tuple)) or any(not isinstance(d, str) or not d.strip() for d in raw_deps):
+            raise ValidationError(
+                f"Queue item '{item_id}' field 'depends_on' must be a list of item IDs.",
+                path=str(manifest_path),
+                item_id=item_id,
+                code="invalid_depends_on",
+            )
+        depends_on = tuple(d.strip() for d in raw_deps)
+        raw_retries = raw_item.get("max_retries", defaults.get("max_retries", 1))
+        if not _is_int(raw_retries) or not (0 <= raw_retries <= 5):
+            raise ValidationError(
+                f"Queue item '{item_id}' field 'max_retries' must be an integer 0..5.",
+                path=str(manifest_path),
+                item_id=item_id,
+                code="invalid_max_retries",
+            )
+        raw_overrides = dict(defaults.get("overrides") or {})
+        if "overrides" in raw_item:
+            if not isinstance(raw_item["overrides"], dict):
+                raise ValidationError(
+                    f"Queue item '{item_id}' field 'overrides' must be a JSON object.",
+                    path=str(manifest_path),
+                    item_id=item_id,
+                    code="invalid_overrides",
+                )
+            raw_overrides.update(raw_item["overrides"])
+
         parsed_items.append(QueueItem(
             item_id=item_id,
             shot_path=shot_path,
@@ -494,7 +557,25 @@ def load_queue_manifest(path: str | Path) -> RenderQueue:
             resolution=validated.resolution,
             passes=validated.passes,
             enabled=enabled,
+            kind=raw_kind,
+            depends_on=depends_on,
+            priority_group=str(raw_item.get("priority_group", defaults.get("priority_group", "")) or ""),
+            max_retries=int(raw_retries),
+            trim_in_s=(float(raw_item["trim_in_s"]) if raw_item.get("trim_in_s") is not None else None),
+            trim_out_s=(float(raw_item["trim_out_s"]) if raw_item.get("trim_out_s") is not None else None),
+            overrides=raw_overrides,
         ))
+
+    # Validate DAG references on v2 depends_on.
+    for item in parsed_items:
+        for dep in item.depends_on:
+            if dep == item.item_id or dep not in seen_ids:
+                raise ValidationError(
+                    f"Queue item '{item.item_id}' has invalid dependency '{dep}'.",
+                    path=str(manifest_path),
+                    item_id=item.item_id,
+                    code="invalid_depends_on",
+                )
 
     return RenderQueue(source=str(manifest_path), items=tuple(parsed_items))
 
@@ -567,6 +648,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--validate-only", action="store_true", help="Validate inputs and exit without running.")
     parser.add_argument("--dry-run", action="store_true", help="Validate and print planned JSONL events without rendering.")
     parser.add_argument("--stop-on-error", action="store_true", help="Abort remaining items after the first item failure.")
+    parser.add_argument("--state", dest="state_path", default="", help="Optional WAL state file path (<queue>.state.json).")
+    parser.add_argument("--resume", action="store_true", help="Explicitly resume a paused or crash-recovered WAL queue.")
+    parser.add_argument("--retry-failed", action="store_true", help="Reset failed/interrupted items to pending before running.")
+    parser.add_argument("--live", action="store_true", help="Execute queue items live instead of offline validation.")
     parser.add_argument("targets", nargs="*", help="Optional positional queue.json or .dolly.json paths.")
     return parser
 
@@ -911,6 +996,78 @@ def run_cli(
         return EXIT_INTERRUPTED
 
     mode = "validate" if args.validate_only else "dry_run" if args.dry_run else "execute"
+    if args.state_path and mode == "execute":
+        from .render_queue import ActiveRunnerConflictError, QueueItemSpec, RenderQueueEngine
+        specs = [
+            QueueItemSpec(
+                item_id=it.item_id,
+                shot_path=it.shot_path,
+                output_path=it.output_path,
+                shot_name=it.shot_name,
+                kind=it.kind,
+                film_path=it.film_path,
+                demo_path=it.demo_path,
+                codec=it.codec,
+                fps=it.fps,
+                shutter_samples=it.shutter_samples,
+                shutter_angle=it.shutter_angle,
+                resolution=it.resolution,
+                passes=it.passes,
+                depends_on=it.depends_on,
+                priority_group=it.priority_group,
+                max_retries=it.max_retries,
+                trim_in_s=it.trim_in_s,
+                trim_out_s=it.trim_out_s,
+                overrides=dict(it.overrides),
+                enabled=it.enabled,
+            )
+            for it in queue.items
+        ]
+        try:
+            engine = RenderQueueEngine(specs, state_path=Path(args.state_path))
+        except ActiveRunnerConflictError as exc:
+            _emit_jsonl(out, {"event": "runtime_error", "message": str(exc)})
+            return EXIT_RUNTIME_ERROR
+        if args.retry_failed:
+            engine.retry_all_failed()
+        if args.resume:
+            engine.resume()
+        if engine.status == "paused_after_crash":
+            _emit_jsonl(out, {
+                "event": "paused_after_crash",
+                "message": "Queue recovered from crash; pass --resume or --retry-failed to continue.",
+                "cleaned_partials": engine.cleaned_partials,
+            })
+            return EXIT_OK
+        active_runner = offline_default_runner if runner is None else runner
+        failed_any = False
+        while True:
+            nxt = engine.next_runnable_item_id()
+            if nxt is None:
+                break
+            qitem = next(i for i in queue.items if i.item_id == nxt)
+            engine.mark_preparing(nxt)
+            engine.mark_running(nxt, output_dir=str(qitem.output_path.with_suffix("")))
+            try:
+                res = active_runner(qitem, lambda ev: _emit_jsonl(out, ev))
+            except KeyboardInterrupt:
+                engine.cancel_all()
+                return EXIT_INTERRUPTED
+            except Exception as exc:
+                failed_any = True
+                engine.mark_failed(nxt, str(exc) or exc.__class__.__name__)
+                if args.stop_on_error:
+                    break
+                continue
+            if res is None or res.ok:
+                engine.mark_completed(nxt, output_final=(res.output_path if res else str(qitem.output_path)))
+            else:
+                failed_any = True
+                engine.mark_failed(nxt, res.message or "Render failed")
+                if args.stop_on_error:
+                    break
+        return EXIT_RUNTIME_ERROR if failed_any else EXIT_OK
+
     exit_code, _results = execute_queue(
         queue,
         mode=mode,

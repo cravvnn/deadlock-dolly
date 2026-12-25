@@ -15,6 +15,7 @@ class MediaTransport:
     def _init_media(self):
         self._media_mapping = None
         self._media_sequence = 0
+        self._optical_still_sequence = 0
         self._media_last_command = ""
         self._source_audio_recording = False
         self._media_last = {"available": False, "state": "idle", "ack": 0,
@@ -162,6 +163,27 @@ class MediaTransport:
         if type(cancel) is not bool:
             raise ValueError("Video cancel must be a boolean")
         return self._media_command("cancel_video" if cancel else "stop_video")
+
+    def configure_optical_still(self, config):
+        """Seqlocked write of DLYOPT01 into Media SHM free tail (+7216, 0 B growth)."""
+        from . import optical_still_wire as owire
+        with self._lock:
+            self._ensure_media()
+            seq = int(getattr(self, "_optical_still_sequence", 0)) + 2
+            if seq > 0xFFFFFFFE:
+                seq = 2
+            packet = owire.pack_optical_still(config, sequence=seq)
+            base = owire.WIRE_OFFSET
+            self._media_atomic(base + 8, seq - 1)
+            self._media_mapping[base:base + 8] = packet[:8]
+            self._media_mapping[base + 12:base + len(packet)] = packet[12:]
+            self._media_atomic(base + 8, seq)
+            self._optical_still_sequence = seq
+            return seq
+
+    def clear_optical_still(self):
+        from . import optical_still_wire as owire
+        return self.configure_optical_still(owire.OpticalStillConfig())
 
     def configure_reshade(self, dll_path, config_path):
         return self._media_command("configure_reshade", path=str(dll_path), config_path=str(config_path))
