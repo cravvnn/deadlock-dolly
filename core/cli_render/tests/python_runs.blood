@@ -1,0 +1,172 @@
+namespace dolly_core.cli_render
+
+/// PYTHON_RUNS are command lines with a runner, and the exit code and the events from the Python version. Times are zero.
+priv const PYTHON_RUNS: str = r##"[[["-q","q/good_queue.json"],"offline",0,[{"event":"run_started","mode":"execute","source":"/w/q/good_queue.json",
+"total_items":4,"enabled_items":3},{"event":"validation_ok","item_count":4,"enabled_count":3,"items":[{"item_id":"one",
+"shot":"/w/a.dolly.json","shot_name":"Take A","output":"/w/out/Take A.mp4","demo":"/w/q/r.dem","codec":"h264_nvenc",
+"fps":120,"shutter_samples":1,"shutter_angle":180,"resolution":"1920x1080","passes":["color","depth"],"enabled":true},{
+"item_id":"item-002","shot":"/w/q/c.dolly.json","shot_name":"c.dolly","output":"/w/home/c.mov","demo":null,"codec":
+"h264_nvenc","fps":24,"shutter_samples":16,"shutter_angle":90,"resolution":"1920x1080","passes":["color","depth"],
+"enabled":false},{"item_id":"three","shot":"/w/q/con.dolly.json","shot_name":"con.x","output":"/w/out/_con.x.mp4","demo"
+:null,"codec":"h264_nvenc","fps":120,"shutter_samples":1,"shutter_angle":180,"resolution":"","passes":[],"enabled":true},
+{"item_id":"four","shot":"/w/b.dolly.json","shot_name":"Mid: Boss?","output":"/w/out/Mid_ Boss_.mp4","demo":null,"codec"
+:"h264_nvenc","fps":120,"shutter_samples":1,"shutter_angle":180,"resolution":"1920x1080","passes":["color","depth"],
+"enabled":true}]},{"event":"item_started","index":1,"total":4,"item_id":"one","shot":"/w/a.dolly.json","output":
+"/w/out/Take A.mp4","codec":"h264_nvenc","fps":120,"passes":["color","depth"]},{"event":"item_progress","item_id":"one",
+"progress":1,"mode":"offline","message":"Offline shot and output validation passed (game not launched).","index":1,
+"total":4},{"event":"item_completed","index":1,"total":4,"item_id":"one","status":"validated","output":
+"/w/out/Take A.mp4","duration_s":0,"message":"Offline validation passed (no game launched)."},{"event":"item_skipped",
+"index":2,"total":4,"item_id":"item-002","reason":"disabled"},{"event":"item_started","index":3,"total":4,"item_id":
+"three","shot":"/w/q/con.dolly.json","output":"/w/out/_con.x.mp4","codec":"h264_nvenc","fps":120,"passes":[]},{"event":
+"item_progress","item_id":"three","progress":1,"mode":"offline","message":
+"Offline shot and output validation passed (game not launched).","index":3,"total":4},{"event":"item_completed","index"
+:3,"total":4,"item_id":"three","status":"validated","output":"/w/out/_con.x.mp4","duration_s":0,"message":
+"Offline validation passed (no game launched)."},{"event":"item_started","index":4,"total":4,"item_id":"four","shot":
+"/w/b.dolly.json","output":"/w/out/Mid_ Boss_.mp4","codec":"h264_nvenc","fps":120,"passes":["color","depth"]},{"event":
+"item_progress","item_id":"four","progress":1,"mode":"offline","message":
+"Offline shot and output validation passed (game not launched).","index":4,"total":4},{"event":"item_completed","index"
+:4,"total":4,"item_id":"four","status":"validated","output":"/w/out/Mid_ Boss_.mp4","duration_s":0,"message":
+"Offline validation passed (no game launched)."},{"event":"run_finished","exit_code":0,"ok":true,"mode":"execute",
+"completed":3,"skipped":1,"failed":0}]],[["--no-ui","dolly-render","q/good_queue.json","--dry-run"],"done",0,[{"event":
+"run_started","mode":"dry_run","source":"/w/q/good_queue.json","total_items":4,"enabled_items":3},{"event":
+"validation_ok","item_count":4,"enabled_count":3,"items":[{"item_id":"one","shot":"/w/a.dolly.json","shot_name":"Take A",
+"output":"/w/out/Take A.mp4","demo":"/w/q/r.dem","codec":"h264_nvenc","fps":120,"shutter_samples":1,"shutter_angle":180,
+"resolution":"1920x1080","passes":["color","depth"],"enabled":true},{"item_id":"item-002","shot":"/w/q/c.dolly.json",
+"shot_name":"c.dolly","output":"/w/home/c.mov","demo":null,"codec":"h264_nvenc","fps":24,"shutter_samples":16,
+"shutter_angle":90,"resolution":"1920x1080","passes":["color","depth"],"enabled":false},{"item_id":"three","shot":
+"/w/q/con.dolly.json","shot_name":"con.x","output":"/w/out/_con.x.mp4","demo":null,"codec":"h264_nvenc","fps":120,
+"shutter_samples":1,"shutter_angle":180,"resolution":"","passes":[],"enabled":true},{"item_id":"four","shot":
+"/w/b.dolly.json","shot_name":"Mid: Boss?","output":"/w/out/Mid_ Boss_.mp4","demo":null,"codec":"h264_nvenc","fps":120,
+"shutter_samples":1,"shutter_angle":180,"resolution":"1920x1080","passes":["color","depth"],"enabled":true}]},{"event":
+"item_started","index":1,"total":4,"item_id":"one","shot":"/w/a.dolly.json","output":"/w/out/Take A.mp4","codec":
+"h264_nvenc","fps":120,"passes":["color","depth"]},{"event":"item_completed","index":1,"total":4,"item_id":"one",
+"status":"dry_run","output":"/w/out/Take A.mp4","duration_s":0,"message":"Dry-run: item validated and planned."},{
+"event":"item_skipped","index":2,"total":4,"item_id":"item-002","reason":"disabled"},{"event":"item_started","index":3,
+"total":4,"item_id":"three","shot":"/w/q/con.dolly.json","output":"/w/out/_con.x.mp4","codec":"h264_nvenc","fps":120,
+"passes":[]},{"event":"item_completed","index":3,"total":4,"item_id":"three","status":"dry_run","output":
+"/w/out/_con.x.mp4","duration_s":0,"message":"Dry-run: item validated and planned."},{"event":"item_started","index":4,
+"total":4,"item_id":"four","shot":"/w/b.dolly.json","output":"/w/out/Mid_ Boss_.mp4","codec":"h264_nvenc","fps":120,
+"passes":["color","depth"]},{"event":"item_completed","index":4,"total":4,"item_id":"four","status":"dry_run","output":
+"/w/out/Mid_ Boss_.mp4","duration_s":0,"message":"Dry-run: item validated and planned."},{"event":"run_finished",
+"exit_code":0,"ok":true,"mode":"dry_run","completed":3,"skipped":1,"failed":0}]],[["dolly-render","--queue=q/two.json",
+"--validate-only"],"done",0,[{"event":"run_started","mode":"validate","source":"/w/q/two.json","total_items":2,
+"enabled_items":2},{"event":"validation_ok","item_count":2,"enabled_count":2,"items":[{"item_id":"one","shot":
+"/w/a.dolly.json","shot_name":"Take A","output":"/w/q/a.mp4","demo":null,"codec":"auto","fps":60,"shutter_samples":1,
+"shutter_angle":180,"resolution":"","passes":["color"],"enabled":true},{"item_id":"two","shot":"/w/a.dolly.json",
+"shot_name":"Take A","output":"/w/q/b.mp4","demo":null,"codec":"auto","fps":60,"shutter_samples":1,"shutter_angle":180,
+"resolution":"","passes":["color"],"enabled":true}]},{"event":"run_finished","exit_code":0,"ok":true,"mode":"validate",
+"completed":0,"skipped":0,"failed":0}]],[["q/two.json"],"fail",4,[{"event":"run_started","mode":"execute","source":
+"/w/q/two.json","total_items":2,"enabled_items":2},{"event":"validation_ok","item_count":2,"enabled_count":2,"items":[{
+"item_id":"one","shot":"/w/a.dolly.json","shot_name":"Take A","output":"/w/q/a.mp4","demo":null,"codec":"auto","fps":60,
+"shutter_samples":1,"shutter_angle":180,"resolution":"","passes":["color"],"enabled":true},{"item_id":"two","shot":
+"/w/a.dolly.json","shot_name":"Take A","output":"/w/q/b.mp4","demo":null,"codec":"auto","fps":60,"shutter_samples":1,
+"shutter_angle":180,"resolution":"","passes":["color"],"enabled":true}]},{"event":"item_started","index":1,"total":2,
+"item_id":"one","shot":"/w/a.dolly.json","output":"/w/q/a.mp4","codec":"auto","fps":60,"passes":["color"]},{"progress"
+:0.25,"event":"item_progress","index":1,"total":2,"item_id":"one"},{"event":"item_failed","index":1,"total":2,"item_id":
+"one","error":"encoder unavailable","duration_s":0},{"event":"item_started","index":2,"total":2,"item_id":"two","shot":
+"/w/a.dolly.json","output":"/w/q/b.mp4","codec":"auto","fps":60,"passes":["color"]},{"progress":0.25,"event":
+"item_progress","index":2,"total":2,"item_id":"two"},{"event":"item_completed","index":2,"total":2,"item_id":"two",
+"status":"completed","output":"/w/q/b.mp4","duration_s":0,"message":""},{"event":"run_finished","exit_code":4,"ok":false,
+"mode":"execute","completed":1,"skipped":0,"failed":1}]],[["q/two.json","--stop-on-error"],"fail",4,[{"event":
+"run_started","mode":"execute","source":"/w/q/two.json","total_items":2,"enabled_items":2},{"event":"validation_ok",
+"item_count":2,"enabled_count":2,"items":[{"item_id":"one","shot":"/w/a.dolly.json","shot_name":"Take A","output":
+"/w/q/a.mp4","demo":null,"codec":"auto","fps":60,"shutter_samples":1,"shutter_angle":180,"resolution":"","passes":[
+"color"],"enabled":true},{"item_id":"two","shot":"/w/a.dolly.json","shot_name":"Take A","output":"/w/q/b.mp4","demo"
+:null,"codec":"auto","fps":60,"shutter_samples":1,"shutter_angle":180,"resolution":"","passes":["color"],"enabled"
+:true}]},{"event":"item_started","index":1,"total":2,"item_id":"one","shot":"/w/a.dolly.json","output":"/w/q/a.mp4",
+"codec":"auto","fps":60,"passes":["color"]},{"progress":0.25,"event":"item_progress","index":1,"total":2,"item_id":"one"
+},{"event":"item_failed","index":1,"total":2,"item_id":"one","error":"encoder unavailable","duration_s":0},{"event":
+"run_finished","exit_code":4,"ok":false,"mode":"execute","completed":0,"skipped":0,"failed":1}]],[["q/two.json"],"stop",
+130,[{"event":"run_started","mode":"execute","source":"/w/q/two.json","total_items":2,"enabled_items":2},{"event":
+"validation_ok","item_count":2,"enabled_count":2,"items":[{"item_id":"one","shot":"/w/a.dolly.json","shot_name":"Take A",
+"output":"/w/q/a.mp4","demo":null,"codec":"auto","fps":60,"shutter_samples":1,"shutter_angle":180,"resolution":"",
+"passes":["color"],"enabled":true},{"item_id":"two","shot":"/w/a.dolly.json","shot_name":"Take A","output":"/w/q/b.mp4",
+"demo":null,"codec":"auto","fps":60,"shutter_samples":1,"shutter_angle":180,"resolution":"","passes":["color"],"enabled"
+:true}]},{"event":"item_started","index":1,"total":2,"item_id":"one","shot":"/w/a.dolly.json","output":"/w/q/a.mp4",
+"codec":"auto","fps":60,"passes":["color"]},{"event":"item_completed","index":1,"total":2,"item_id":"one","status":
+"completed","output":"/w/q/a.mp4","duration_s":0,"message":""},{"event":"item_started","index":2,"total":2,"item_id":
+"two","shot":"/w/a.dolly.json","output":"/w/q/b.mp4","codec":"auto","fps":60,"passes":["color"]},{"event":"interrupted",
+"message":"Render interrupted by user."},{"event":"run_finished","exit_code":130,"ok":false,"mode":"execute","completed"
+:1,"skipped":0,"failed":0}]],[["q/two.json"],"report",4,[{"event":"run_started","mode":"execute","source":
+"/w/q/two.json","total_items":2,"enabled_items":2},{"event":"validation_ok","item_count":2,"enabled_count":2,"items":[{
+"item_id":"one","shot":"/w/a.dolly.json","shot_name":"Take A","output":"/w/q/a.mp4","demo":null,"codec":"auto","fps":60,
+"shutter_samples":1,"shutter_angle":180,"resolution":"","passes":["color"],"enabled":true},{"item_id":"two","shot":
+"/w/a.dolly.json","shot_name":"Take A","output":"/w/q/b.mp4","demo":null,"codec":"auto","fps":60,"shutter_samples":1,
+"shutter_angle":180,"resolution":"","passes":["color"],"enabled":true}]},{"event":"item_started","index":1,"total":2,
+"item_id":"one","shot":"/w/a.dolly.json","output":"/w/q/a.mp4","codec":"auto","fps":60,"passes":["color"]},{"event":
+"note","index":9,"text":"é","total":2,"item_id":"one"},{"event":"item_failed","index":1,"total":2,"item_id":"one",
+"error":"Render failed.","duration_s":2.5},{"event":"item_started","index":2,"total":2,"item_id":"two","shot":
+"/w/a.dolly.json","output":"/w/q/b.mp4","codec":"auto","fps":60,"passes":["color"]},{"event":"note","index":9,"text":"é",
+"total":2,"item_id":"two"},{"event":"item_completed","index":2,"total":2,"item_id":"two","status":"custom","output":
+"/x.mp4","duration_s":2.5,"message":"fine"},{"event":"run_finished","exit_code":4,"ok":false,"mode":"execute",
+"completed":1,"skipped":0,"failed":1}]],[["-s","a.dolly.json","--shot","q/c.dolly.json","b.dolly.json","-o","out",
+"--fps","24","--passes","Color, depth,color","--codec","h264"],"done",0,[{"event":"run_started","mode":"execute",
+"source":"cli","total_items":3,"enabled_items":3},{"event":"validation_ok","item_count":3,"enabled_count":3,"items":[{
+"item_id":"shot-001","shot":"/w/a.dolly.json","shot_name":"Take A","output":"/w/out/Take A.mp4","demo":null,"codec":
+"h264","fps":24,"shutter_samples":1,"shutter_angle":180,"resolution":"","passes":["color","depth"],"enabled":true},{
+"item_id":"shot-002","shot":"/w/q/c.dolly.json","shot_name":"c.dolly","output":"/w/out/c.dolly.mp4","demo":null,"codec":
+"h264","fps":24,"shutter_samples":1,"shutter_angle":180,"resolution":"","passes":["color","depth"],"enabled":true},{
+"item_id":"shot-003","shot":"/w/b.dolly.json","shot_name":"Mid: Boss?","output":"/w/out/Mid_ Boss_.mp4","demo":null,
+"codec":"h264","fps":24,"shutter_samples":1,"shutter_angle":180,"resolution":"","passes":["color","depth"],"enabled"
+:true}]},{"event":"item_started","index":1,"total":3,"item_id":"shot-001","shot":"/w/a.dolly.json","output":
+"/w/out/Take A.mp4","codec":"h264","fps":24,"passes":["color","depth"]},{"event":"item_completed","index":1,"total":3,
+"item_id":"shot-001","status":"completed","output":"/w/out/Take A.mp4","duration_s":0,"message":""},{"event":
+"item_started","index":2,"total":3,"item_id":"shot-002","shot":"/w/q/c.dolly.json","output":"/w/out/c.dolly.mp4","codec"
+:"h264","fps":24,"passes":["color","depth"]},{"event":"item_completed","index":2,"total":3,"item_id":"shot-002","status"
+:"completed","output":"/w/out/c.dolly.mp4","duration_s":0,"message":""},{"event":"item_started","index":3,"total":3,
+"item_id":"shot-003","shot":"/w/b.dolly.json","output":"/w/out/Mid_ Boss_.mp4","codec":"h264","fps":24,"passes":["color",
+"depth"]},{"event":"item_completed","index":3,"total":3,"item_id":"shot-003","status":"completed","output":
+"/w/out/Mid_ Boss_.mp4","duration_s":0,"message":""},{"event":"run_finished","exit_code":0,"ok":true,"mode":"execute",
+"completed":3,"skipped":0,"failed":0}]],[["-sa.dolly.json","-o=out/x.mov","--shutter-s","8","--res","640x480"],"offline",
+0,[{"event":"run_started","mode":"execute","source":"cli","total_items":1,"enabled_items":1},{"event":"validation_ok",
+"item_count":1,"enabled_count":1,"items":[{"item_id":"shot-001","shot":"/w/a.dolly.json","shot_name":"Take A","output":
+"/w/out/x.mov","demo":null,"codec":"auto","fps":60,"shutter_samples":8,"shutter_angle":180,"resolution":"640x480",
+"passes":["color"],"enabled":true}]},{"event":"item_started","index":1,"total":1,"item_id":"shot-001","shot":
+"/w/a.dolly.json","output":"/w/out/x.mov","codec":"auto","fps":60,"passes":["color"]},{"event":"item_progress","item_id"
+:"shot-001","progress":1,"mode":"offline","message":"Offline shot and output validation passed (game not launched).",
+"index":1,"total":1},{"event":"item_completed","index":1,"total":1,"item_id":"shot-001","status":"validated","output":
+"/w/out/x.mov","duration_s":0,"message":"Offline validation passed (no game launched)."},{"event":"run_finished",
+"exit_code":0,"ok":true,"mode":"execute","completed":1,"skipped":0,"failed":0}]],[["a.dolly.json","home/h.dolly.json"],
+"fail",4,[{"event":"run_started","mode":"execute","source":"cli","total_items":2,"enabled_items":2},{"event":
+"validation_ok","item_count":2,"enabled_count":2,"items":[{"item_id":"shot-001","shot":"/w/a.dolly.json","shot_name":
+"Take A","output":"/w/Take A.mp4","demo":null,"codec":"auto","fps":60,"shutter_samples":1,"shutter_angle":180,
+"resolution":"","passes":["color"],"enabled":true},{"item_id":"shot-002","shot":"/w/home/h.dolly.json","shot_name":
+"Höhe","output":"/w/home/Höhe.mp4","demo":null,"codec":"auto","fps":60,"shutter_samples":1,"shutter_angle":180,
+"resolution":"","passes":["color"],"enabled":true}]},{"event":"item_started","index":1,"total":2,"item_id":"shot-001",
+"shot":"/w/a.dolly.json","output":"/w/Take A.mp4","codec":"auto","fps":60,"passes":["color"]},{"progress":0.25,"event":
+"item_progress","index":1,"total":2,"item_id":"shot-001"},{"event":"item_failed","index":1,"total":2,"item_id":
+"shot-001","error":"encoder unavailable","duration_s":0},{"event":"item_started","index":2,"total":2,"item_id":
+"shot-002","shot":"/w/home/h.dolly.json","output":"/w/home/Höhe.mp4","codec":"auto","fps":60,"passes":["color"]},{
+"progress":0.25,"event":"item_progress","index":2,"total":2,"item_id":"shot-002"},{"event":"item_completed","index":2,
+"total":2,"item_id":"shot-002","status":"completed","output":"/w/home/Höhe.mp4","duration_s":0,"message":""},{"event":
+"run_finished","exit_code":4,"ok":false,"mode":"execute","completed":1,"skipped":0,"failed":1}]],[["q/bom.json"],"done",
+0,[{"event":"run_started","mode":"execute","source":"/w/q/bom.json","total_items":1,"enabled_items":1},{"event":
+"validation_ok","item_count":1,"enabled_count":1,"items":[{"item_id":"item-001","shot":"/w/a.dolly.json","shot_name":
+"Take A","output":"/w/q/a.mp4","demo":null,"codec":"auto","fps":60,"shutter_samples":1,"shutter_angle":180,"resolution":
+"","passes":["color"],"enabled":true}]},{"event":"item_started","index":1,"total":1,"item_id":"item-001","shot":
+"/w/a.dolly.json","output":"/w/q/a.mp4","codec":"auto","fps":60,"passes":["color"]},{"event":"item_completed","index":1,
+"total":1,"item_id":"item-001","status":"completed","output":"/w/q/a.mp4","duration_s":0,"message":""},{"event":
+"run_finished","exit_code":0,"ok":true,"mode":"execute","completed":1,"skipped":0,"failed":0}]],[["q/edge_fps.json",
+"--dry"],"done",0,[{"event":"run_started","mode":"dry_run","source":"/w/q/edge_fps.json","total_items":1,"enabled_items"
+:1},{"event":"validation_ok","item_count":1,"enabled_count":1,"items":[{"item_id":"item-001","shot":"/w/a.dolly.json",
+"shot_name":"Take A","output":"/w/q/a.mp4","demo":null,"codec":
+"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","fps":1000,"shutter_samples":32,"shutter_angle":360,
+"resolution":"16x16384","passes":["p9999999999999999999999999999999","p0","p1","p2","p3","p4","p5","p6","p7","p8","p9",
+"p10","p11","p12","p13","p14"],"enabled":true}]},{"event":"item_started","index":1,"total":1,"item_id":"item-001","shot"
+:"/w/a.dolly.json","output":"/w/q/a.mp4","codec":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+"fps":1000,"passes":["p9999999999999999999999999999999","p0","p1","p2","p3","p4","p5","p6","p7","p8","p9","p10","p11",
+"p12","p13","p14"]},{"event":"item_completed","index":1,"total":1,"item_id":"item-001","status":"dry_run","output":
+"/w/q/a.mp4","duration_s":0,"message":"Dry-run: item validated and planned."},{"event":"run_finished","exit_code":0,"ok"
+:true,"mode":"dry_run","completed":1,"skipped":0,"failed":0}]],[["q/edge_control.json","--dry-run"],"done",0,[{"event":
+"run_started","mode":"dry_run","source":"/w/q/edge_control.json","total_items":1,"enabled_items":1},{"event":
+"validation_ok","item_count":1,"enabled_count":1,"items":[{"item_id":"item-001","shot":"/w/a.dolly.json","shot_name":
+"Take A","output":"/w/q/a.mp4","demo":null,"codec":"h264","fps":60,"shutter_samples":1,"shutter_angle":180,"resolution":
+"640x480","passes":["depth"],"enabled":true}]},{"event":"item_started","index":1,"total":1,"item_id":"item-001","shot":
+"/w/a.dolly.json","output":"/w/q/a.mp4","codec":"h264","fps":60,"passes":["depth"]},{"event":"item_completed","index":1,
+"total":1,"item_id":"item-001","status":"dry_run","output":"/w/q/a.mp4","duration_s":0,"message":
+"Dry-run: item validated and planned."},{"event":"run_finished","exit_code":0,"ok":true,"mode":"dry_run","completed":1,
+"skipped":0,"failed":0}]],[["q/version_ok.json","--validate-only"],"done",0,[{"event":"run_started","mode":"validate",
+"source":"/w/q/version_ok.json","total_items":1,"enabled_items":1},{"event":"validation_ok","item_count":1,
+"enabled_count":1,"items":[{"item_id":"item-001","shot":"/w/a.dolly.json","shot_name":"Take A","output":"/w/q/a.mp4",
+"demo":null,"codec":"auto","fps":60,"shutter_samples":1,"shutter_angle":180,"resolution":"","passes":["color"],"enabled"
+:true}]},{"event":"run_finished","exit_code":0,"ok":true,"mode":"validate","completed":0,"skipped":0,"failed":0}]]]"##

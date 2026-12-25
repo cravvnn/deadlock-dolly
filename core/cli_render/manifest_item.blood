@@ -1,0 +1,135 @@
+namespace dolly_core.cli_render
+
+/// ITEM_FIELDS are the members of an item.
+priv const ITEM_FIELDS: [str; 14] = [
+    "id", "shot", "shot_path", "output", "output_path", "demo", "demo_path", "codec", "fps", "shutter_samples", "shutter_angle", "resolution", "passes",
+    "enabled",
+]
+
+/// ItemFields is an item of a queue's file while Dolly reads it.
+priv struct ItemFields {
+    /// item_id is the name of the item.
+    item_id: str,
+    /// value is the object in the file.
+    value: std.json.Value,
+}
+
+/// read_item checks an item of the queue and its shot. number counts from one, and seen holds the names of the items before it.
+priv fn read_item<F: RenderFiles>(
+    manifest: Manifest, mut files: F, value: std.json.Value, number: u64, mut seen: Set<str>,
+) -> QueueItem fails { ValidationError, Interrupted } {
+    // Check the members before their values.
+    let fields = item_fields(value, number, manifest.path)?
+    if !seen.insert(fields.item_id.clone()) { fail fields.refused(manifest.path, "duplicate_item_id", "Duplicate queue item id: ${fields.item_id}") }
+    let named = "Queue item '${fields.item_id}'"
+    let enabled = true
+    if value.get_view("enabled") is .Some(flag) {
+        let .Some(is_on) = flag.as_bool() else { fail fields.refused(manifest.path, "invalid_enabled", "$named field 'enabled' must be a boolean.") }
+        enabled = is_on
+    }
+
+    // Open the shot.
+    let raw_shot = fields.either("shot", "shot_path")?.as_str() ?? ""
+    if is_blank(raw_shot) { fail fields.refused(manifest.path, "missing_shot", "$named is missing a 'shot' path.") }
+    let folder = folder_of(manifest.path)
+    let shot = open_shot(mut files, std.text.trim(raw_shot), folder, fields.item_id)?
+
+    // Find the output and the replay.
+    let output_path = validate_output_path(mut files, output_text(manifest, fields, shot)?, folder, fields.item_id)?
+    let demo_path: Option<str> = if demo_text(manifest, fields)? is .Some(demo) { .Some(files.whole_path(folder, demo)) } else { .None }
+
+    // Check the settings.
+    let settings = item_settings(manifest, fields, output_path)?
+    check_length(output_path, fields.item_id)?
+    QueueItem { item_id: fields.item_id.clone(), shot_path: shot.path, output_path, shot_name: shown_name(shot), demo_path, settings, enabled }
+}
+
+/// item_fields checks the names of the members and reads the name of the item. An item without a name gets its number.
+priv fn item_fields(value: std.json.Value, number: u64, path: str) -> ItemFields fails { ValidationError } {
+    // Until the name is known, errors use the number.
+    let fields = ItemFields { item_id: numbered("item", number), value: value.clone() }
+    if !value.is_object() { fail fields.refused(path, "invalid_item", "Queue item #$number must be a JSON object.") }
+    let unknown = unknown_fields(value, ITEM_FIELDS)
+    if !unknown.is_empty() { fail fields.refused(path, "unknown_item_field", "Unknown queue item field(s): $unknown") }
+
+    // Read the name.
+    if value.get_view("id") is .Some(id) {
+        let name = id.as_str() ?? ""
+        if is_blank(name) || has_control(name) { fail fields.refused(path, "invalid_item_id", "Queue item #$number has an invalid id.") }
+        fields.item_id = std.text.trim(name)
+    }
+    fields
+}
+
+/// refused returns the error for the item.
+priv fn ItemFields.refused(fields: ItemFields, path: str, code: str, message: str) -> ValidationError {
+    ValidationError { code: code.clone(), message: message.clone(), path: path.clone(), item_id: fields.item_id.clone() }
+}
+
+/// either returns a member that can have one of two names, or null if it is not there. An item with both is wrong.
+priv fn ItemFields.either(fields: ItemFields, name: str, alias: str) -> std.json.Value fails { ValidationError } {
+    if fields.value.get_view(name) is .Some(found) {
+        if fields.value.get_view(alias).is_some() { fail fields.refused("", "duplicate_alias", "Queue item specifies both '$name' and '$alias'; choose one.") }
+        return found.to_owned()
+    }
+    if fields.value.get_view(alias) is .Some(found) { found.to_owned() } else { .Null }
+}
+
+/// is_unset says whether a member is null or empty text, which mean the same as no member.
+priv fn is_unset(value: std.json.Value) -> bool { value.is_null() || value.as_str() == .Some("") }
+
+/// output_text returns the output path of an item as the user wrote it. Without one, the video goes to the folder of the queue's defaults.
+priv fn output_text(manifest: Manifest, fields: ItemFields, shot: Shot) -> str fails { ValidationError } {
+    // Another kind of value gives empty text, and the check of the path refuses that.
+    let output = fields.either("output", "output_path")?
+    if !is_unset(output) { return output.as_str() ?? "" }
+    let folder = if manifest.defaults.get_view("output_dir") is .Some(found) { std.text.trim(found.as_str() ?? "") } else { "" }
+    if folder.is_empty() { fail fields.refused(manifest.path, "missing_output", "Queue item '${fields.item_id}' is missing an 'output' path.") }
+    video_in(folder, shot)
+}
+
+/// demo_text returns the path of the replay as the user wrote it, or none if there is no such member.
+priv fn demo_text(manifest: Manifest, fields: ItemFields) -> Option<str> fails { ValidationError } {
+    // Text without a path in it is a mistake.
+    let demo = fields.either("demo", "demo_path")?
+    if is_unset(demo) { return .None }
+    let text = demo.as_str() ?? ""
+    if is_blank(text) || has_control(text) {
+        fail fields.refused(manifest.path, "invalid_demo_path", "Queue item '${fields.item_id}' has an invalid demo path.")
+    }
+    .Some(std.text.trim(text))
+}
+
+/// setting returns the value of a setting: that of the item, else that of the queue, else none. A null counts as a value and is wrong.
+priv fn setting(manifest: Manifest, fields: ItemFields, name: str) -> Option<std.json.Value> {
+    if fields.value.get_view(name) is .Some(found) { return .Some(found.to_owned()) }
+    if manifest.defaults.get_view(name) is .Some(found) { .Some(found.to_owned()) } else { .None }
+}
+
+/// item_settings reads and checks the settings of an item.
+priv fn item_settings(manifest: Manifest, fields: ItemFields, output_path: str) -> RenderSettings fails { ValidationError } {
+    let read = try read_settings(manifest, fields)
+    match read {
+        .Ok(settings) => settings,
+        .Err(error) => fail bad_settings(error.message(), output_path, fields.item_id),
+    }
+}
+
+/// read_settings reads the settings. Each has to be of the right kind.
+priv fn read_settings(manifest: Manifest, fields: ItemFields) -> RenderSettings fails { SettingsError } {
+    // Read the texts.
+    let settings = RenderSettings {}
+    if setting(manifest, fields, "codec") is .Some(codec) { settings.codec = codec.as_str() ?? { fail .Codec } }
+    if setting(manifest, fields, "resolution") is .Some(size) { settings.resolution = size.as_str() ?? { fail .Resolution } }
+    if setting(manifest, fields, "passes") is .Some(list) {
+        if !list.is_array() { fail .Passes }
+        settings.passes = []
+        for i in 0..list.len() { if list.at_view(i) is .Some(pass) { settings.passes.push(pass.as_str() ?? { fail .Passes }) } }
+    }
+
+    // Read the numbers.
+    if setting(manifest, fields, "fps") is .Some(fps) { settings.fps = whole_number(fps) ?? { fail .Fps } }
+    if setting(manifest, fields, "shutter_samples") is .Some(samples) { settings.shutter_samples = whole_number(samples) ?? { fail .ShutterSamples } }
+    if setting(manifest, fields, "shutter_angle") is .Some(angle) { settings.shutter_angle = whole_number(angle) ?? { fail .ShutterAngle } }
+    settings.checked()?
+}

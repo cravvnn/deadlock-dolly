@@ -1,0 +1,61 @@
+namespace dolly_core.cli_render
+
+/// arguments_of parses a command line that asks to render.
+priv fn arguments_of(argv: [str]) -> RenderArguments fails { CliUsageError } {
+    let .Render { arguments } = parse_arguments(argv)? else { fail usage("help") }
+    arguments.clone()
+}
+
+/// usage_message returns why a command line does not make sense, or empty text.
+priv fn usage_message(argv: [str]) -> str { if (try parse_arguments(argv)) is .Err(error) { error.message.clone() } else { "" } }
+
+test "the program notices a command line without a window" {
+    let none: Vec<str> = []
+    assert is_headless_argv(["dolly-render"]) && is_headless_argv(["a.json", "--no-ui"]) && !is_headless_argv(none)
+    assert !is_headless_argv(["a.json", "dolly-render"]) && !is_headless_argv(["--no-ui-please"])
+
+    // The name of the command only counts at the start.
+    assert normalized_argv(["dolly-render", "dolly-render"]) == ["dolly-render"] && normalized_argv(["--no-ui", "dolly-render", "x"]) == ["x"]
+    assert normalized_argv(["x", "dolly-render"]) == ["x", "dolly-render"] && normalized_argv(["--no-ui"]) == ["--no-ui"]
+}
+
+test "every flag sets its own value" {
+    // Use each flag once.
+    let found = arguments_of([
+        "-q", "q.json", "-s", "a", "--shot=b", "-oc.mp4", "--codec", "h264", "--fps", "24", "--shutter-samples", "4", "--shutter-angle", "90", "--resolution",
+        "20x30", "--passes", "color,depth", "--stop-on-error", "t",
+    ])?
+    let settings = RenderSettings { codec: "h264", fps: 24, shutter_samples: 4, shutter_angle: 90, resolution: "20x30", passes: ["color", "depth"] }
+    let wanted = RenderArguments { queue: "q.json", shots: ["a", "b"], targets: ["t"], output: "c.mp4", settings, stop_on_error: true }
+    assert found == wanted
+
+    // Without flags, the usual values count.
+    assert arguments_of(["t"])? == RenderArguments { targets: ["t"] }
+    assert arguments_of(["--dry-run"])?.mode == .DryRun && arguments_of(["--validate-only"])?.mode == .Validate
+}
+
+test "values can look like flags or numbers" {
+    // The last value wins, "=" can be part of a value, and paths can stand anywhere.
+    assert arguments_of(["--fps", "-5", "--fps", " +7 "])?.settings.fps == 7 && arguments_of(["--fps", "-5"])?.settings.fps == -5
+    assert arguments_of(["-o=a=b"])?.output == "a=b" && arguments_of(["--output="])?.output == "" && arguments_of(["a", "--fps", "9", "b"])?.targets == ["a", "b"]
+    assert arguments_of(["--", "--fps", "-q"])?.targets == ["--fps", "-q"] && arguments_of(["-", "-1.5", "-a b", ""])?.targets == ["-", "-1.5", "-a b", ""]
+
+    // The start of a name is enough if it is clear.
+    assert arguments_of(["--val"])?.mode == .Validate && arguments_of(["--shutter-a", "90"])?.settings.shutter_angle == 90
+    assert usage_message(["--s"]) == "ambiguous option: --s could match --shot, --shutter-samples, --shutter-angle, --stop-on-error"
+    assert usage_message(["-1.2.3"]) == "unrecognized arguments: -1.2.3" && usage_message(["-5."]) == "unrecognized arguments: -5."
+    assert usage_message(["-q", "--"]) == "argument -q/--queue: expected one argument"
+}
+
+test "help is for people" {
+    // It wins over a mistake behind it, and nothing runs.
+    for argv in [["-h", "--fps"], ["--help", "x"]] {
+        let files = python_files()?
+        let out = MemoryOutput {}
+        let runner = ScriptedRunner { script: "done" }
+        assert run_cli(argv, mut files, mut runner, mut out) == .Success && out.lines == [HELP_TEXT] && runner.seen.is_empty()
+    }
+
+    // It names every flag.
+    for (_, name, letter) in ALL_FLAGS { if name != "--no-ui" { assert HELP_TEXT.contains("$name ") && HELP_TEXT.contains(letter) } }
+}

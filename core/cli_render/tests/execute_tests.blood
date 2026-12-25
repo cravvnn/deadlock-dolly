@@ -1,0 +1,100 @@
+namespace dolly_core.cli_render
+
+/// two_items returns a queue with two items.
+priv fn two_items() -> RenderQueue {
+    let one = QueueItem { item_id: "one", shot_path: "/w/a.dolly.json", output_path: "/w/1.mp4", shot_name: "A" }
+    let two = QueueItem { item_id: "two", shot_path: "/w/b.dolly.json", output_path: "/w/2.mp4", shot_name: "B" }
+    RenderQueue { source: "cli", items: [one, two] }
+}
+
+test "each item has a time and each failure a reason" {
+    // The clock moves by half a second between the start and the end of an item.
+    let out = MemoryOutput { step: 0.5 }
+    let runner = ScriptedRunner { script: "fail" }
+    let done = execute_queue(two_items(), .Execute, false, mut runner, mut out)?
+    assert done.code == .Runtime && runner.seen == ["one", "two"]
+    assert done.results == [
+        ItemResult { item_id: "one", ok: false, output_path: "/w/1.mp4", status: "failed", message: "encoder unavailable", duration_s: 0.5 },
+        ItemResult { item_id: "two", ok: true, output_path: "/w/2.mp4", status: "completed", duration_s: 0.5 },
+    ]
+    assert out.lines[4].contains("\"error\":\"encoder unavailable\",\"duration_s\":0.5")
+
+    // A runner that measures the time itself wins.
+    let reporting = ScriptedRunner { script: "report" }
+    let reported = execute_queue(two_items(), .Execute, false, mut reporting, mut out)?.results
+    assert reported[0].duration_s == 2.5 && reported[0].message == "Render failed." && reported[1].message == "fine" && reported[1].output_path == "/x.mp4"
+    assert seconds_since(1.0, 1.0000004) == 0.0 && seconds_since(1.0, 1.0000016) == 0.000002
+}
+
+test "a queue stops after a failure only if the user wants that" {
+    // A runner's own failure counts as well.
+    for script in ["fail", "report"] {
+        let out = MemoryOutput {}
+        let runner = ScriptedRunner { script: script.clone() }
+        let done = execute_queue(two_items(), .Execute, true, mut runner, mut out)?
+        assert done.code == .Runtime && runner.seen == ["one"] && done.results.len() == 1 && out.lines[out.lines.len() - 1].contains("\"failed\":1")
+    }
+
+    // An item that is turned off never reaches the runner, and checks do not either.
+    let queue = two_items()
+    queue.items[0].enabled = false
+    let out = MemoryOutput {}
+    let runner = ScriptedRunner { script: "done" }
+    let done = execute_queue(queue, .Execute, true, mut runner, mut out)?
+    assert done.code == .Success && runner.seen == ["two"] && done.results[0].status == "skipped"
+    let _ = execute_queue(queue, .DryRun, false, mut runner, mut out)?
+    assert execute_queue(queue, .Validate, false, mut runner, mut out)?.results.is_empty() && runner.seen == ["two"]
+}
+
+test "a render stops when nobody reads its events" {
+    // The message of the first item is the fourth line. The runner has to give up the item.
+    let files = python_files()?
+    let out = MemoryOutput { lost_after: .Some(3) }
+    let runner = ScriptedRunner { script: "fail" }
+    assert run_cli(["a.dolly.json", "b.dolly.json"], mut files, mut runner, mut out) == .Runtime
+    assert runner.seen == ["shot-001"] && runner.stopped == 1 && out.lines.len() == 3
+
+    // Between two items, there is nothing to give up.
+    let later = MemoryOutput { lost_after: .Some(4) }
+    let done = ScriptedRunner { script: "done" }
+    assert run_cli(["a.dolly.json", "b.dolly.json"], mut files, mut done, mut later) == .Runtime && done.seen == ["shot-001"] && done.stopped == 0
+}
+
+test "the user can stop while Dolly checks the shots" {
+    let files = python_files()?
+    files.stop_after = .Some(1)
+    let out = MemoryOutput {}
+    let runner = ScriptedRunner { script: "done" }
+    assert run_cli(["a.dolly.json", "b.dolly.json"], mut files, mut runner, mut out) == .Interrupted && files.opened == 1 && runner.seen.is_empty()
+
+    // The events say so and nothing else.
+    let time = "\"timestamp_utc\":\"2026-12-23T08:30:00Z\"}"
+    let last = "{\"event\":\"run_finished\",\"exit_code\":130,\"ok\":false,\"mode\":\"validate\",\"completed\":0,\"skipped\":0,\"failed\":0,$time"
+    assert out.lines == ["{\"event\":\"interrupted\",\"message\":\"Render interrupted by user.\",$time", last]
+}
+
+test "the offline runner looks at the files again" {
+    // The shot is gone after the first check.
+    let queue = two_items()
+    let runner = OfflineRunner { files: python_files()? }
+    let _ = runner.files.shots.remove("/w/a.dolly.json")
+    let out = MemoryOutput {}
+    let done = execute_queue(queue, .Execute, false, mut runner, mut out)?
+    assert done.code == .Runtime && done.results[0].message == "Shot file not found: /w/a.dolly.json" && done.results[1].status == "validated"
+
+    // A folder took the place of the video, or the user stops.
+    queue.items[1].output_path = "/w/out"
+    let again = OfflineRunner { files: python_files()? }
+    assert execute_queue(queue, .Execute, false, mut again, mut out)?.results[1].message == "Output path points to an existing directory: /w/out"
+    again.files.stop_after = .Some(0)
+    let stopped = execute_queue(queue, .Execute, false, mut again, mut out)?
+    assert stopped.code == .Interrupted && stopped.results.is_empty()
+}
+
+test "a runner can set the time of an event but cannot break the line" {
+    let place = ItemPlace { index: 1, total: 2, item_id: "one" }
+    let fields = std.json.Value.parse("{\"timestamp_utc\":\"mine\",\"note\":\"a\\nb\"}")?
+    let line = event_line(.ItemProgress { place: place.clone(), fields }, "now")
+    assert line == "{\"timestamp_utc\":\"mine\",\"note\":\"a\\nb\",\"event\":\"item_progress\",\"index\":1,\"total\":2,\"item_id\":\"one\"}"
+    assert event_line(.ItemProgress { place, fields: .Null }, "now").starts_with("{\"value\":null,\"event\":\"item_progress\"")
+}

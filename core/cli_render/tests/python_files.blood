@@ -1,0 +1,70 @@
+namespace dolly_core.cli_render
+
+/// QUEUE_FILES are files with their names and their contents. Text stands for a file that is not plain JSON.
+priv const QUEUE_FILES: str = r##"[["bad.dolly.json",{"format":"wrong"}],["q/good_queue.json",{"format":"dolly-render-queue","version":1,"defaults":{
+"codec":"h264_nvenc","fps":120,"resolution":"1920 × 1080","output_dir":"../out","passes":["Color"," depth ","color",""]},
+"items":[{"id":" one ","shot":" ../a.dolly.json ","demo":"r.dem"},{"shot_path":"c.dolly.json","output_path":"~/c.mov",
+"fps":24,"shutter_samples":16,"shutter_angle":90,"demo_path":null,"enabled":false},{"id":"three","shot":"con.dolly.json",
+"output":null,"passes":[],"resolution":""},{"id":"four","shot":"../b.dolly.json","output":""}]}],["q/two.json",{"items"
+:[{"shot":"../a.dolly.json","output":"a.mp4","id":"one"},{"shot":"../a.dolly.json","output":"b.mp4","id":"two"}]}],[
+"q/bom.json","﻿{\"items\": [{\"shot\": \"../a.dolly.json\", \"output\": \"a.mp4\"}]}"],["q/syntax.json","{no"],[
+"q/twice.json","{\"items\":[{\"shot\":\"a\",\"shot\":\"b\"}]}"],["q/list.json",[1]],["q/top.json",{"items":[{"shot":
+"../a.dolly.json","output":"a.mp4"}],"zeta":1,"alpha":2}],["q/format.json",{"format":"other","items":[{"shot":
+"../a.dolly.json","output":"a.mp4"}]}],["q/version.json",{"version":2,"items":[{"shot":"../a.dolly.json","output":
+"a.mp4"}]}],["q/version_float.json","{\"version\":1.0,\"items\":[{}]}"],["q/version_true.json",{"version":true,"items"
+:[{"shot":"../a.dolly.json","output":"a.mp4"}]}],["q/defaults.json",{"defaults":[],"items":[{"shot":"../a.dolly.json",
+"output":"a.mp4"}]}],["q/default_name.json",{"defaults":{"speed":1},"items":[{"shot":"../a.dolly.json","output":"a.mp4"
+}]}],["q/empty.json",{"items":[]}],["q/no_items.json",{"version":1}],["q/items_object.json",{"items":{}}],[
+"q/item_kind.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4"},3]}],["q/item_name.json",{"items":[{"shot":
+"../a.dolly.json","output":"a.mp4","speed":1,"other":2}]}],["q/id_blank.json",{"items":[{"shot":"../a.dolly.json",
+"output":"a.mp4","id":" "}]}],["q/id_number.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","id":4}]}],[
+"q/id_control.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","id":"a\tb"}]}],["q/id_twice.json",{"items":[{
+"shot":"../a.dolly.json","output":"a.mp4","id":"x"},{"shot":"../a.dolly.json","output":"a.mp4","id":" x"}]}],[
+"q/id_like_number.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","id":"item-002"},{"shot":"../a.dolly.json",
+"output":"a.mp4"}]}],["q/enabled.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","enabled":1}]}],[
+"q/enabled_null.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","enabled":null}]}],["q/shot_both.json",{
+"items":[{"shot":"../a.dolly.json","output":"a.mp4","shot_path":"x"}]}],["q/shot_none.json",{"items":[{"output":"a.mp4"
+}]}],["q/shot_blank.json",{"items":[{"shot":" ","output":"a.mp4"}]}],["q/shot_number.json",{"items":[{"shot":5}]}],[
+"q/shot_missing.json",{"items":[{"shot":"none.json","output":"a.mp4"}]}],["q/shot_folder.json",{"items":[{"shot":
+"../out","output":"a.mp4"}]}],["q/shot_control.json",{"items":[{"shot":"a\u0001b","output":"a.mp4"}]}],[
+"q/shot_bad.json",{"items":[{"shot":"../bad.dolly.json","output":"a.mp4"}]}],["q/out_both.json",{"items":[{"shot":
+"../a.dolly.json","output":"a.mp4","output_path":"x"}]}],["q/out_none.json",{"items":[{"shot":"../a.dolly.json"}]}],[
+"q/out_dir_blank.json",{"defaults":{"output_dir":" "},"items":[{"shot":"../a.dolly.json"}]}],["q/out_dir_number.json",{
+"defaults":{"output_dir":3},"items":[{"shot":"../a.dolly.json"}]}],["q/out_blank.json",{"items":[{"shot":
+"../a.dolly.json","output":" "}]}],["q/out_folder.json",{"items":[{"shot":"../a.dolly.json","output":"../out"}]}],[
+"q/out_control.json",{"items":[{"shot":"../a.dolly.json","output":"a\n.mp4"}]}],["q/out_root.json",{"items":[{"shot":
+"../a.dolly.json","output":"/"}]}],["q/demo_both.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","demo":"a",
+"demo_path":"b"}]}],["q/demo_number.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","demo":7}]}],[
+"q/demo_control.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","demo":"a\u0002"}]}],["q/codec_null.json",{
+"items":[{"shot":"../a.dolly.json","output":"a.mp4","codec":null}]}],["q/codec_blank.json",{"items":[{"shot":
+"../a.dolly.json","output":"a.mp4","codec":" "}]}],["q/codec_space.json",{"items":[{"shot":"../a.dolly.json","output":
+"a.mp4","codec":"h 264"}]}],["q/codec_long.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","codec":
+"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}]}],["q/codec_order.json",{"items":[{"shot":
+"../a.dolly.json","output":"a.mp4","codec":"h 264","fps":0}]}],["q/passes_text.json",{"items":[{"shot":"../a.dolly.json",
+"output":"a.mp4","passes":"color"}]}],["q/passes_number.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4",
+"passes":[1]}]}],["q/passes_name.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","passes":["9lives"]}]}],[
+"q/passes_dot.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","passes":["a.b"]}]}],["q/passes_many.json",{
+"items":[{"shot":"../a.dolly.json","output":"a.mp4","passes":["p0","p1","p2","p3","p4","p5","p6","p7","p8","p9","p10",
+"p11","p12","p13","p14","p15","p16"]}]}],["q/passes_long.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4",
+"passes":["ppppppppppppppppppppppppppppppppp"]}]}],["q/fps_zero.json",{"items":[{"shot":"../a.dolly.json","output":
+"a.mp4","fps":0}]}],["q/fps_high.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","fps":1001}]}],[
+"q/fps_float.json","{\"items\":[{\"shot\":\"../a.dolly.json\",\"output\":\"a.mp4\",\"fps\":60.0}]}"],["q/fps_true.json",
+{"items":[{"shot":"../a.dolly.json","output":"a.mp4","fps":true}]}],["q/fps_text.json",{"items":[{"shot":
+"../a.dolly.json","output":"a.mp4","fps":"60"}]}],["q/fps_huge.json",
+"{\"items\":[{\"shot\":\"../a.dolly.json\",\"output\":\"a.mp4\",\"fps\":1000000000000000000000000000000}]}"],[
+"q/samples.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","shutter_samples":2}]}],["q/angle.json",{"items"
+:[{"shot":"../a.dolly.json","output":"a.mp4","shutter_angle":45}]}],["q/size_one.json",{"items":[{"shot":
+"../a.dolly.json","output":"a.mp4","resolution":"1920"}]}],["q/size_small.json",{"items":[{"shot":"../a.dolly.json",
+"output":"a.mp4","resolution":"15x480"}]}],["q/size_large.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4",
+"resolution":"16385x480"}]}],["q/size_three.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","resolution":
+"20x20x20"}]}],["q/size_number.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","resolution":5}]}],[
+"q/edge_fps.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","fps":1000,"shutter_samples":32,"shutter_angle"
+:360,"resolution":"16X16384","codec":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","passes":[
+"p9999999999999999999999999999999","p0","p1","p2","p3","p4","p5","p6","p7","p8","p9","p10","p11","p12","p13","p14"]}]}],
+["q/version_ok.json",{"version":1,"format":"dolly-render-queue","items":[{"shot":"../a.dolly.json","output":"a.mp4"}]}],
+["q/edge_control.json",{"items":[{"shot":"../a.dolly.json","output":"a.mp4","codec":"h264\n","resolution":"\t640x480",
+"passes":["de\u0001pth"]}]}]]"##
+
+/// SHOT_FILES are shots with their names in the file.
+priv const SHOT_FILES: str = r##"[["a.dolly.json","Take A"],["b.dolly.json","Mid: Boss? "],["q/c.dolly.json",""],["q/con.dolly.json","con.x"],[
+"home/h.dolly.json","Höhe"]]"##

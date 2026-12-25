@@ -1,0 +1,123 @@
+namespace dolly_core.cli_render
+
+/// Flag is a flag of the render command.
+@derive(Copy, Eq)
+priv enum Flag {
+    /// Help asks for the list of flags.
+    Help,
+    /// NoUi asks for no window. The render command never has one.
+    NoUi,
+    /// Queue names a queue.
+    Queue,
+    /// Shot names a shot.
+    Shot,
+    /// Output names the video or the folder.
+    Output,
+    /// Codec sets the codec.
+    Codec,
+    /// Fps sets the frames per second.
+    Fps,
+    /// ShutterSamples sets the samples of the motion blur.
+    ShutterSamples,
+    /// ShutterAngle sets the angle of the motion blur.
+    ShutterAngle,
+    /// Resolution sets the size of the picture.
+    Resolution,
+    /// Passes sets the pictures to render.
+    Passes,
+    /// ValidateOnly stops after the checks.
+    ValidateOnly,
+    /// DryRun lists the items without rendering them.
+    DryRun,
+    /// StopOnError leaves out the other items after a failure.
+    StopOnError,
+}
+
+/// ALL_FLAGS are the flags with their long names and their letters, in the order of the help.
+priv const ALL_FLAGS: [(Flag, str, str); 14] = [
+    (.Help, "--help", "-h"), (.NoUi, "--no-ui", ""), (.Queue, "--queue", "-q"), (.Shot, "--shot", "-s"), (.Output, "--output", "-o"),
+    (.Codec, "--codec", ""), (.Fps, "--fps", ""), (.ShutterSamples, "--shutter-samples", ""), (.ShutterAngle, "--shutter-angle", ""),
+    (.Resolution, "--resolution", ""), (.Passes, "--passes", ""), (.ValidateOnly, "--validate-only", ""), (.DryRun, "--dry-run", ""),
+    (.StopOnError, "--stop-on-error", ""),
+]
+
+/// HELP_TEXT is the answer to --help.
+priv const HELP_TEXT: str = r#"usage: dolly-render [flags] [QUEUE.json | SHOT.dolly.json ...]
+
+Checks and renders shots without a window. Prints one JSON object per line.
+Exit codes: 0 done, 2 wrong command line, 3 refused input, 4 failed item, 130 interrupted.
+
+  -q, --queue FILE           render the queue in a queue.json file
+  -s, --shot FILE            render a shot; repeat it for more shots
+  -o, --output PATH          video for one shot, or folder for several
+      --codec NAME           video codec (auto)
+      --fps NUMBER           frames per second (60)
+      --shutter-samples N    motion blur samples: 1, 4, 8, 16 or 32 (1)
+      --shutter-angle N      motion blur angle: 90, 180 or 360 (180)
+      --resolution SIZE      picture size, such as 1920x1080
+      --passes NAMES         passes with commas between them (color)
+      --validate-only        check the inputs and stop
+      --dry-run              check the inputs and list the planned items
+      --stop-on-error        stop after the first item that fails
+  -h, --help                 show this help"#
+
+/// Word is what a word of the command line is.
+@derive(Eq)
+priv enum Word {
+    /// Path is a path or the value of a flag.
+    Path,
+    /// Unknown looks like a flag, but there is no such flag.
+    Unknown,
+    /// Known is a flag.
+    Known {
+        /// flag is the flag.
+        flag: Flag,
+        /// value is the text after "=" or after the letter, or none.
+        value: Option<str>,
+    },
+}
+
+/// takes_value says whether a value belongs to the flag.
+priv fn takes_value(flag: Flag) -> bool {
+    match flag {
+        .Help | .NoUi | .ValidateOnly | .DryRun | .StopOnError => false,
+        _ => true,
+    }
+}
+
+/// flag_label returns the names of the flag for a message, such as "-q/--queue".
+priv fn flag_label(flag: Flag) -> str {
+    for (known, name, letter) in ALL_FLAGS { if known == flag { return if letter.is_empty() { name.clone() } else { "$letter/$name" } } }
+    ""
+}
+
+/// read_word says what a word is. It fails for the start of several names.
+priv fn read_word(word: str) -> Word fails { CliUsageError } {
+    // Split the value from the name.
+    if word.len() < 2 || !word.starts_with("-") { return .Path }
+    let sign = std.text.find(word, "=") ?? word.len()
+    let name = word[..sign].clone()
+    let value: Option<str> = if sign < word.len() { .Some(word[sign + 1..].clone()) } else { .None }
+    for (flag, long, letter) in ALL_FLAGS { if name == long || name == letter { return .Known { flag, value } } }
+
+    // Look for the start of a long name, or for a letter with its value behind it.
+    let matches: Vec<(Flag, str)> = []
+    if !word.starts_with("--") {
+        for (flag, _, letter) in ALL_FLAGS { if !letter.is_empty() && word.starts_with(letter) { return .Known { flag, value: .Some(word[2..].clone()) } } }
+    } else {
+        for (flag, long, _) in ALL_FLAGS { if long.starts_with(name) { matches.push((flag, long.clone())) } }
+    }
+    if matches.len() == 1 { return .Known { flag: matches[0].0, value } }
+    if matches.len() > 1 { fail usage("ambiguous option: $word could match ${std.text.join([found.1.clone() for found in matches], ", ")}") }
+
+    // A negative number and text with a space are values.
+    if word.contains(" ") || is_negative_number(word) { .Path } else { .Unknown }
+}
+
+/// is_negative_number says whether a word is a number such as "-5" or "-.5".
+priv fn is_negative_number(word: str) -> bool {
+    let parts = std.text.split(word[1..].clone(), ".")
+    if parts.len() > 2 || parts[parts.len() - 1].is_empty() { return false }
+    for part in parts { for i in 0..part.len() { if !std.text.is_ascii_digit(part.byte(i)) { return false } } }
+    true
+}

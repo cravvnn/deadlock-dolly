@@ -1,0 +1,266 @@
+namespace dolly_core.cli_render
+
+/// ItemPlace is where an item is in its queue.
+@derive(Eq)
+pub struct ItemPlace {
+    /// index counts from one.
+    pub index: u64,
+    /// total is the number of items.
+    pub total: u64,
+    /// item_id is the name of the item.
+    pub item_id: str,
+}
+
+/// RunCounts says how many items are done.
+@derive(Copy, Eq)
+pub struct RunCounts {
+    /// completed is the number of items that are fine.
+    pub completed: u64 = 0,
+    /// skipped is the number of items that are turned off.
+    pub skipped: u64 = 0,
+    /// failed is the number of items that failed.
+    pub failed: u64 = 0,
+}
+
+/// RenderEvent is a line of the output. Other programs read these lines, so their names stay the same.
+@derive(Eq)
+pub enum RenderEvent {
+    /// RunStarted is the first event of a command that makes sense.
+    RunStarted {
+        /// mode is how far the command goes.
+        mode: RunMode,
+        /// source is where the queue comes from.
+        source: str,
+        /// total is the number of items.
+        total: u64,
+        /// enabled is the number of items to render.
+        enabled: u64,
+    },
+    /// ValidationOk lists the items after every check passed.
+    ValidationOk {
+        /// queue holds the items.
+        queue: RenderQueue,
+    },
+    /// ItemSkipped means that an item is turned off.
+    ItemSkipped {
+        /// place is the item.
+        place: ItemPlace,
+    },
+    /// ItemStarted means that an item starts.
+    ItemStarted {
+        /// place is the item.
+        place: ItemPlace,
+        /// item says what to render.
+        item: QueueItem,
+    },
+    /// ItemProgress is a message of a runner.
+    ItemProgress {
+        /// place is the item.
+        place: ItemPlace,
+        /// fields is an object with the members that the runner adds. They win over the usual ones.
+        fields: std.json.Value,
+    },
+    /// ItemCompleted means that an item is fine.
+    ItemCompleted {
+        /// place is the item.
+        place: ItemPlace,
+        /// result says more.
+        result: ItemResult,
+    },
+    /// ItemFailed means that an item failed.
+    ItemFailed {
+        /// place is the item.
+        place: ItemPlace,
+        /// error is the reason in words.
+        error: str,
+        /// duration_s is how long it took in seconds.
+        duration_s: f64,
+    },
+    /// Stopped means that the user stopped the command.
+    Stopped,
+    /// WrongUsage means that the command line does not make sense.
+    WrongUsage {
+        /// error says why.
+        error: CliUsageError,
+    },
+    /// Refused means that a check failed.
+    Refused {
+        /// error says which.
+        error: ValidationError,
+    },
+    /// RunFinished is the last event of every command.
+    RunFinished {
+        /// code is how the command ends.
+        code: ExitCode,
+        /// mode is how far the command wanted to go, or none if the command line does not make sense.
+        mode: Option<RunMode>,
+        /// counts says how many items are done.
+        counts: RunCounts,
+    },
+}
+
+/// emit writes an event as a line of JSON.
+pub fn emit<O: RenderOutput>(mut out: O, event: RenderEvent) fails { OutputLost } { out.write_line(event_line(event, out.now_utc()))? }
+
+/// event_line returns the line of an event without its end. The time comes last.
+priv fn event_line(event: RenderEvent, now: str) -> str {
+    // A runner can give its own time.
+    let line = event.members()
+    add_missing(mut line, "timestamp_utc", text(now))
+    std.json.encode(line.finish())
+}
+
+/// text returns a JSON text.
+priv fn text(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+/// json_list returns a JSON list.
+priv fn json_list(move values: Vec<std.json.Value>) -> std.json.Value { .List { items: values.items } }
+
+/// count returns a JSON number.
+priv fn count(value: u64) -> std.json.Value { std.json.Value.from_u64(value) }
+
+/// named starts an event with its name.
+priv fn named(event: str) -> std.json.ObjectBuilder {
+    let out = std.json.object()
+    out.push("event", text(event))
+    out
+}
+
+/// placed starts an event about an item.
+priv fn placed(event: str, place: ItemPlace) -> std.json.ObjectBuilder {
+    // Every event about an item says where it is.
+    let out = named(event)
+    out.push("index", count(place.index))
+    out.push("total", count(place.total))
+    out.push("item_id", text(place.item_id))
+    out
+}
+
+/// add_missing adds a member unless there is one with the same name.
+priv fn add_missing(mut out: std.json.ObjectBuilder, name: str, value: std.json.Value) {
+    for i in 0..out.keys.len() { if out.keys[i] == name { return } }
+    out.push(name, value)
+}
+
+/// members returns the members of the event without the time.
+priv fn RenderEvent.members(event: RenderEvent) -> std.json.ObjectBuilder {
+    match event {
+        .RunStarted { mode, source, total, enabled } => {
+            let out = named("run_started")
+            out.push("mode", text(mode.name()))
+            out.push("source", text(source))
+            out.push("total_items", count(total))
+            out.push("enabled_items", count(enabled))
+            out
+        },
+        .ValidationOk { queue } => {
+            let out = named("validation_ok")
+            out.push("item_count", count(queue.items.len()))
+            out.push("enabled_count", count(queue.enabled_count()))
+            out.push("items", json_list([item_summary(item) for item in queue.items]))
+            out
+        },
+        .ItemSkipped { place } => {
+            let out = placed("item_skipped", place)
+            out.push("reason", text("disabled"))
+            out
+        },
+        .ItemStarted { place, item } => started(place, item),
+        .ItemProgress { place, fields } => progress(place, fields),
+        .ItemCompleted { place, result } => {
+            let out = placed("item_completed", place)
+            out.push("status", text(result.status))
+            out.push("output", text(result.output_path))
+            out.push("duration_s", std.json.Value.from_f64(result.duration_s))
+            out.push("message", text(result.message))
+            out
+        },
+        .ItemFailed { place, error, duration_s } => {
+            let out = placed("item_failed", place)
+            out.push("error", text(error))
+            out.push("duration_s", std.json.Value.from_f64(duration_s))
+            out
+        },
+        .Stopped => {
+            let out = named("interrupted")
+            out.push("message", text("Render interrupted by user."))
+            out
+        },
+        .WrongUsage { error } => {
+            let out = named("cli_error")
+            out.push("message", text(error.message))
+            out
+        },
+        .Refused { error } => refused_members(error),
+        .RunFinished { code, mode, counts } => finished(code, mode, counts),
+    }
+}
+
+/// started returns the members for the start of an item.
+priv fn started(place: ItemPlace, item: QueueItem) -> std.json.ObjectBuilder {
+    // Scripts show these before the render starts.
+    let out = placed("item_started", place)
+    out.push("shot", text(item.shot_path))
+    out.push("output", text(item.output_path))
+    out.push("codec", text(item.settings.codec))
+    out.push("fps", std.json.Value.from_i64(item.settings.fps))
+    out.push("passes", json_list([text(pass) for pass in item.settings.passes]))
+    out
+}
+
+/// progress returns the members of a runner's message, followed by the usual ones that it lacks.
+priv fn progress(place: ItemPlace, fields: std.json.Value) -> std.json.ObjectBuilder {
+    // A value that is not an object has no names, so it goes into a member of its own.
+    let out = std.json.object()
+    if fields is .Object { keys, values } { for i in 0..keys.len() { out.push(keys[i], values[i].clone()) } } else { out.push("value", fields) }
+    add_missing(mut out, "event", text("item_progress"))
+    add_missing(mut out, "index", count(place.index))
+    add_missing(mut out, "total", count(place.total))
+    add_missing(mut out, "item_id", text(place.item_id))
+    out
+}
+
+/// refused_members returns the members for a check that failed.
+priv fn refused_members(error: ValidationError) -> std.json.ObjectBuilder {
+    // The code is for scripts and the message for people.
+    let out = named("validation_error")
+    out.push("code", text(error.code))
+    out.push("message", text(error.message))
+    out.push("path", text(error.path))
+    out.push("item_id", text(error.item_id))
+    out
+}
+
+/// finished returns the members for the end of a command.
+priv fn finished(code: ExitCode, mode: Option<RunMode>, counts: RunCounts) -> std.json.ObjectBuilder {
+    // Every command ends with this event.
+    let out = named("run_finished")
+    out.push("exit_code", count(code.number().to_u64()))
+    out.push("ok", std.json.Value.Bool { value: code == .Success })
+    out.push("mode", text(if mode is .Some(found) { found.name() } else { "usage" }))
+    out.push("completed", count(counts.completed))
+    out.push("skipped", count(counts.skipped))
+    out.push("failed", count(counts.failed))
+    out
+}
+
+/// item_summary returns an item as the list of a queue shows it.
+priv fn item_summary(item: QueueItem) -> std.json.Value {
+    // Name the files.
+    let out = std.json.object()
+    out.push("item_id", text(item.item_id))
+    out.push("shot", text(item.shot_path))
+    out.push("shot_name", text(item.shot_name))
+    out.push("output", text(item.output_path))
+    out.push("demo", if item.demo_path is .Some(demo) { text(demo) } else { .Null })
+
+    // Name the settings.
+    out.push("codec", text(item.settings.codec))
+    out.push("fps", std.json.Value.from_i64(item.settings.fps))
+    out.push("shutter_samples", std.json.Value.from_i64(item.settings.shutter_samples))
+    out.push("shutter_angle", std.json.Value.from_i64(item.settings.shutter_angle))
+    out.push("resolution", text(item.settings.resolution))
+    out.push("passes", json_list([text(pass) for pass in item.settings.passes]))
+    out.push("enabled", std.json.Value.Bool { value: item.enabled })
+    out.finish()
+}

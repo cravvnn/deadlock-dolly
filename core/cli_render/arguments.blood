@@ -1,0 +1,141 @@
+namespace dolly_core.cli_render
+
+/// RENDER_COMMAND is the name of the command that renders without a window.
+pub const RENDER_COMMAND: str = "dolly-render"
+
+/// NO_UI is the switch that does the same as the command.
+priv const NO_UI: str = "--no-ui"
+
+/// RunMode is how far a command goes.
+@derive(Copy, Eq)
+pub enum RunMode {
+    /// Validate checks the inputs and stops.
+    Validate,
+    /// DryRun also lists what it would render.
+    DryRun,
+    /// Execute renders the items.
+    Execute,
+}
+
+/// name returns the name in the events.
+pub fn RunMode.name(mode: RunMode) -> str {
+    match mode {
+        .Validate => "validate",
+        .DryRun => "dry_run",
+        .Execute => "execute",
+    }
+}
+
+/// RenderArguments is a command line that makes sense by itself.
+@derive(Eq)
+pub struct RenderArguments {
+    /// queue is the path of a queue, or empty text.
+    pub queue: str = "",
+    /// shots are the paths after --shot.
+    pub shots: Vec<str> = [],
+    /// targets are the paths without a flag. Each is a queue or a shot.
+    pub targets: Vec<str> = [],
+    /// output is the video, or the folder for several shots. Empty text means the folder of each shot.
+    pub output: str = "",
+    /// settings are the settings for the shots as the user wrote them. A queue has its own.
+    pub settings: RenderSettings = RenderSettings {},
+    /// mode is how far to go.
+    pub mode: RunMode = .Execute,
+    /// stop_on_error says whether to leave out the other items after one failed.
+    pub stop_on_error: bool = false,
+}
+
+/// CliRequest is what a command line asks for.
+@derive(Eq)
+pub enum CliRequest {
+    /// Help asks for the list of flags.
+    Help,
+    /// Render asks to check or render shots.
+    Render {
+        /// arguments says which and how.
+        arguments: RenderArguments,
+    },
+}
+
+/// is_headless_argv says whether a command line asks to render without a window.
+pub fn is_headless_argv(argv: [str]) -> bool { !argv.is_empty() && (argv[0] == RENDER_COMMAND || argv.any({ word => word == NO_UI })) }
+
+/// normalized_argv returns the arguments without the name of the command.
+priv fn normalized_argv(argv: [str]) -> Vec<str> {
+    if !argv.is_empty() && argv[0] == RENDER_COMMAND { return argv[1..].to_vec() }
+    if argv.len() >= 2 && argv[0] == NO_UI && argv[1] == RENDER_COMMAND { return argv[2..].to_vec() }
+    argv.to_vec()
+}
+
+/// parse_arguments reads a command line. A flag's name can be shorter as long as it is clear, and a value can follow after "=".
+pub fn parse_arguments(argv: [str]) -> CliRequest fails { CliUsageError } {
+    // Collect unknown flags to name all of them at the end.
+    let words = normalized_argv(argv)
+    let found = RenderArguments {}
+    let unknown: Vec<str> = []
+    let (is_check, is_dry) = (false, false)
+    let at: u64 = 0
+    while at < words.len() {
+        // After "--", everything is a path.
+        let word = words[at].clone()
+        at += 1
+        if word == "--" {
+            for target in words[at..] { found.targets.push(target.clone()) }
+            break
+        }
+
+        // A flag with a value takes the next word if that is not a flag.
+        let (flag, given) = match read_word(word)? {
+            .Path => { found.targets.push(word); continue },
+            .Unknown => { unknown.push(word); continue },
+            .Known { flag, value } => (flag, value.clone()),
+        }
+        if !takes_value(flag) {
+            if given is .Some(text) { fail usage("argument ${flag_label(flag)}: ignored explicit argument '$text'") }
+            match flag {
+                .Help => return .Help,
+                .ValidateOnly => is_check = true,
+                .DryRun => is_dry = true,
+                .StopOnError => found.stop_on_error = true,
+                _ => {},
+            }
+            continue
+        }
+        if given.is_none() && at < words.len() && words[at] != "--" && read_word(words[at])? is .Path {
+            given = .Some(words[at].clone())
+            at += 1
+        }
+        let .Some(value) = given else { fail usage("argument ${flag_label(flag)}: expected one argument") }
+        found.set(flag, value)?
+    }
+
+    // Check what belongs together.
+    if !unknown.is_empty() { fail usage("unrecognized arguments: ${std.text.join(unknown, " ")}") }
+    if is_check && is_dry { fail usage("Choose either --validate-only or --dry-run, not both.") }
+    found.mode = if is_check { .Validate } else if is_dry { .DryRun } else { .Execute }
+    .Render { arguments: found }
+}
+
+/// set stores the value of a flag. The last one wins, but each --shot adds a shot.
+priv fn RenderArguments.set(mut arguments: RenderArguments, flag: Flag, value: str) fails { CliUsageError } {
+    match flag {
+        .Queue => arguments.queue = value.clone(),
+        .Shot => arguments.shots.push(value.clone()),
+        .Output => arguments.output = value.clone(),
+        .Codec => arguments.settings.codec = value.clone(),
+        .Resolution => arguments.settings.resolution = value.clone(),
+        .Passes => arguments.settings.passes = std.text.split(value, ","),
+        .Fps => arguments.settings.fps = flag_number(flag, value)?,
+        .ShutterSamples => arguments.settings.shutter_samples = flag_number(flag, value)?,
+        .ShutterAngle => arguments.settings.shutter_angle = flag_number(flag, value)?,
+        _ => {},
+    }
+}
+
+/// flag_number reads a whole number. One that is too large gives the largest, which the check of the settings refuses.
+priv fn flag_number(flag: Flag, text: str) -> i64 fails { CliUsageError } {
+    try { std.num.parse_i64(std.text.trim(text))? } catch {
+        std.Overflow { .. } => std.i64.MAX,
+        std.Malformed { .. } => fail usage("argument ${flag_label(flag)}: invalid int value: '$text'"),
+    }
+}

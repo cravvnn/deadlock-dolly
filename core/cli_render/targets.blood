@@ -1,0 +1,49 @@
+namespace dolly_core.cli_render
+
+/// NO_TARGET is the message for a command line without anything to render.
+priv const NO_TARGET: str = "Provide --queue <queue.json>, --shot <shot.dolly.json>, or a positional target."
+
+/// build_queue finds what a command line wants to render and checks all of it.
+pub fn build_queue<F: RenderFiles>(mut files: F, arguments: RenderArguments) -> RenderQueue fails { CliUsageError, ValidationError, Interrupted } {
+    // Sort the paths into queues and shots.
+    let queues: Vec<str> = []
+    if !arguments.queue.is_empty() { queues.push(arguments.queue.clone()) }
+    let shots = arguments.shots.clone()
+    for target in arguments.targets { if is_queue(mut files, target) { queues.push(target.clone()) } else { shots.push(target.clone()) } }
+
+    // A command renders one queue or some shots.
+    if queues.is_empty() && shots.is_empty() { fail usage(NO_TARGET) }
+    if queues.len() > 1 { fail usage("Specify at most one queue.json manifest per invocation.") }
+    if !queues.is_empty() && !shots.is_empty() { fail usage("Cannot combine a queue manifest with standalone --shot targets.") }
+    if !queues.is_empty() { return load_queue_manifest(mut files, queues[0])? }
+    let queue = RenderQueue { source: "cli", items: [] }
+    for i in 0..shots.len() { queue.items.push(shot_item(mut files, arguments, shots[i], numbered("shot", i + 1), shots.len() == 1)?) }
+    queue
+}
+
+/// is_queue says whether a path without a flag is a queue. A file that is not there counts by its name.
+priv fn is_queue<F: RenderFiles>(mut files: F, target: str) -> bool {
+    if is_blank(target) || has_control(target) { return is_queue_name(target) }
+    let path = files.whole_path("", target)
+    is_queue_name(target) || (files.path_kind(path) == .File && looks_like_queue(mut files, path))
+}
+
+/// shot_item checks a shot of the command line and its settings.
+priv fn shot_item<F: RenderFiles>(
+    mut files: F, arguments: RenderArguments, raw: str, item_id: str, is_only: bool,
+) -> QueueItem fails { ValidationError, Interrupted } {
+    // Without an output, the video goes beside the shot.
+    let shot = open_shot(mut files, raw, "", item_id)?
+    let output = arguments.output.clone()
+    if output.is_empty() { output = video_in(folder_of(shot.path), shot) } else if !is_only && !is_blank(output) { output = video_in(output, shot) }
+    let output_path = validate_output_path(mut files, output, "", item_id)?
+
+    // Check the settings.
+    let checked = try arguments.settings.checked()
+    let settings = match checked {
+        .Ok(found) => found.clone(),
+        .Err(error) => fail bad_settings(error.message(), output_path, item_id),
+    }
+    check_length(output_path, item_id)?
+    QueueItem { item_id: item_id.clone(), shot_path: shot.path, output_path, shot_name: shown_name(shot), settings }
+}
