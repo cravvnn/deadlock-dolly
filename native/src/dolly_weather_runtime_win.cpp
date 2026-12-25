@@ -2155,6 +2155,17 @@ uint32_t take_fog_scatter_lights(
     std::copy_n(gFogScatterLights.begin(), count, out.begin());
     return count;
 }
+
+uint32_t beam_haze_light_count() noexcept {
+    std::lock_guard<std::mutex> lock(gFogVolumesMutex);
+    const uint32_t count = std::min<uint32_t>(
+        gFogScatterLightCount.load(std::memory_order_relaxed), fog::kMaxFogScatterLights);
+    uint32_t beam = 0;
+    for (uint32_t i = 0; i < count; ++i)
+        if (gFogScatterLights[i].beam_haze && gFogScatterLights[i].beam_haze_intensity > 1e-4f)
+            ++beam;
+    return beam;
+}
 }
 
 namespace {
@@ -2184,7 +2195,7 @@ uint32_t take_emitters(std::array<env::DirectionalEmitter, env::kMaxFluidEmitter
 bool wants_scene_depth() noexcept {
     if (wants_surface_probe())
         return true;
-    if (emitter_count() > 0 || fog_volume_count() > 0)
+    if (emitter_count() > 0 || fog_volume_count() > 0 || beam_haze_light_count() > 0)
         return true;
     if (surface_snapshot_pending())
         return true;
@@ -2290,7 +2301,8 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         const bool wet_on = wet_amount > 0.0f;
         const bool weather_on = settings && settings->enabled();
         const bool atmo_on = atmo && atmo->active();
-        const bool plumes_on = emitter_count() > 0 || fog_volume_count() > 0;
+        const bool plumes_on =
+            emitter_count() > 0 || fog_volume_count() > 0 || beam_haze_light_count() > 0;
         if (!pip && gGpu && !gGpu->sky_key.empty() && (!atmo || !atmo->sky_on())) {
             gGpu->atmo.clear_sky();
             gGpu->sky_key.clear();
@@ -2460,7 +2472,9 @@ void render(ID3D11Device* device, ID3D11DeviceContext* ctx, IDXGISwapChain* chai
         std::array<fog::StageLightScatter, fog::kMaxFogScatterLights> fog_lights{};
         const uint32_t fog_vol_count = draw_plumes ? take_fog_volumes(fog_volumes) : 0u;
         const uint32_t fog_light_count =
-            (draw_plumes && fog_vol_count > 0) ? take_fog_scatter_lights(fog_lights) : 0u;
+            (draw_plumes && (fog_vol_count > 0 || beam_haze_light_count() > 0))
+                ? take_fog_scatter_lights(fog_lights)
+                : 0u;
         gpu.env.set_fog_volumes(fog_vol_count ? fog_volumes.data() : nullptr, fog_vol_count);
         gpu.env.set_fog_scatter_lights(fog_light_count ? fog_lights.data() : nullptr,
                                        fog_light_count);

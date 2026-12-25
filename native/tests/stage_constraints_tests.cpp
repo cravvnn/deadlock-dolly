@@ -33,7 +33,7 @@ float dist3(const float a[3], const float b[3]) {
 void test_layout_and_wire_roundtrip() {
     static_assert(kEditorStageFxCpOffset == 2297856, "DLYFX002 offset unchanged");
     static_assert(kEditorStageConstraintsOffset == 2314240, "DLYCON01 offset");
-    static_assert(kMappingBytes == 2330624, "Total mapping size");
+    static_assert(kMappingBytes == 2338816, "Total mapping size");
     static_assert(sizeof(WireHeader) == 32, "Header size");
     static_assert(sizeof(WireConstraint) == 108, "Constraint size");
     static_assert(sizeof(WireInfluenceKey) == 12, "Key size");

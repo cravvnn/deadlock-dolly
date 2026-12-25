@@ -47,13 +47,13 @@ class WireTests(unittest.TestCase):
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
         self.assertEqual(editor_wire.PIP_ACTIONS, ("pip_camera_edit",))
         self.assertEqual(names[245], "pip_camera_edit")
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-17:-16], editor_wire.PIP_ACTIONS)
-        self.assertEqual(editor_wire.LAST_ACTION, 261)
-        self.assertEqual(len(names), 262)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-19:-18], editor_wire.PIP_ACTIONS)
+        self.assertEqual(editor_wire.LAST_ACTION, 263)
+        self.assertEqual(len(names), 264)
         self.assertEqual((editor_wire.PIP_OP_EDIT_KEY, editor_wire.PIP_OP_INSERT_AND_EDIT), (0, 1))
         header = HEADER.read_text(encoding="utf-8")
         self.assertIn("PipCameraEdit) == 245", header)
-        self.assertIn("kEditorActionLast) == 261", header)
+        self.assertIn("kEditorActionLast) == 263", header)
         self.assertIn("case A::PipCameraEdit:", header)  # it carries a pose
         core = PIP_CORE.read_text(encoding="utf-8")
         for text in ("kPipOpEditKey = 0", "kPipOpInsertAndEdit = 1", "kKeySnapEpsilon = 0.05",

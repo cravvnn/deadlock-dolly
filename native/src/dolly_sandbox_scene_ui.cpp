@@ -562,7 +562,8 @@ void draw_world_arrow(ImDrawList* dl, const VisualizationView& view, const Vec3&
 }
 
 void draw_light_helper(ImDrawList* dl, const VisualizationView& view, const ss::Item& item,
-                       bool selected, float scale) {
+                       bool selected, float scale, const ss::Item* scene_items = nullptr,
+                       unsigned scene_count = 0) {
     ss::Transform transform{};
     if (!ss::build_transform(item, transform))
         return;
@@ -580,6 +581,61 @@ void draw_light_helper(ImDrawList* dl, const VisualizationView& view, const ss::
     Vec3 right{}, up{};
     if (!make_aim_basis(forward, right, up))
         return;
+
+    auto find_target_pos = [&](std::uint32_t target_uid, std::uint8_t anchor,
+                               Vec3& out_pos) -> bool {
+        if (!target_uid || !scene_items)
+            return false;
+        for (unsigned i = 0; i < scene_count; ++i) {
+            if (scene_items[i].uid == target_uid) {
+                out_pos[0] = double(scene_items[i].position[0]);
+                out_pos[1] = double(scene_items[i].position[1]);
+                out_pos[2] = double(scene_items[i].position[2]);
+                if (anchor == light_mount_wire::kAnchorPelvis)
+                    out_pos[2] += 38.0;
+                else if (anchor == light_mount_wire::kAnchorChest)
+                    out_pos[2] += 56.0;
+                else if (anchor == light_mount_wire::kAnchorHead)
+                    out_pos[2] += 72.0;
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // C3-1: 3D Orbit ring & azimuth handle + Lock-On sightline.
+    if (selected && item.mount_mode == light_mount_wire::kMountOrbit && item.mount_target_uid) {
+        Vec3 center{};
+        if (find_target_pos(item.mount_target_uid, item.mount_anchor, center)) {
+            center[2] += double(item.mount_offset[2]);
+            const double orad = std::max(16.0, double(item.mount_offset[0]));
+            draw_world_ellipse(dl, view, center, {1, 0, 0}, orad, {0, 1, 0}, orad, 36,
+                               tint(source, 0.45f), 1.3f * scale);
+            ImVec2 c_pt{}, l_pt{};
+            if (project_world(view, center, c_pt) && project_world(view, origin, l_pt)) {
+                dl->AddLine(c_pt, l_pt, tint(source, 0.35f), 1.0f * scale);
+                dl->AddCircleFilled(l_pt, 4.0f * scale, tint(source, 0.90f), 12);
+                dl->AddCircle(l_pt, 5.5f * scale, IM_COL32(255, 255, 255, 190), 12, 1.1f * scale);
+            }
+        }
+    }
+    if (selected && item.lock_on_mode == light_mount_wire::kLockTarget && item.lock_target_uid) {
+        Vec3 aim_tgt{};
+        if (find_target_pos(item.lock_target_uid, item.lock_anchor, aim_tgt)) {
+            ImVec2 a{}, b{};
+            if (project_world(view, origin, a) && project_world(view, aim_tgt, b)) {
+                dl->AddLine(a, b, IM_COL32(240, 200, 96, 170), 1.15f * scale);
+                dl->AddCircle(b, 4.5f * scale, IM_COL32(240, 200, 96, 220), 12, 1.2f * scale);
+            }
+        }
+    }
+    if (item.hero_isolation()) {
+        ImVec2 o_pt{};
+        if (project_world(view, origin, o_pt)) {
+            dl->AddCircle(o_pt, (selected ? 9.0f : 6.5f) * scale,
+                          IM_COL32(126, 210, 255, selected ? 230 : 140), 16, 1.3f * scale);
+        }
+    }
 
     switch (item.light_type) {
     case ss::kWireSpot:
@@ -2763,7 +2819,8 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
     for (unsigned index = 0; index < scene_count; ++index) {
         const auto& item = scene.items[index];
         if (item.is_light)
-            draw_light_helper(dl, view, live_item(item), index == sandbox.selected, scale);
+            draw_light_helper(dl, view, live_item(item), index == sandbox.selected, scale,
+                              scene.items.data(), scene_count);
         else if (item.plume())
             draw_plume_helper(dl, view, live_item(item), index == sandbox.selected, scale);
         else if (item.fog_volume())

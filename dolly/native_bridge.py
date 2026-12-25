@@ -59,7 +59,7 @@ CONTROL_BYTES = 2 * 1024 * 1024
 # filter (DLYFXF01) a 16 KiB page (whose unused tail holds DLYDWS01), the
 # Stage FX multi-CP animation page (DLYFX002) a 16 KiB page, and the Stage
 # Constraints page (DLYCON01) a 16 KiB page last; no existing offsets move.
-MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384
+MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384 + 8192
 PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
 CONTROL = struct.Struct("<8s6IQ2I2d512s")
@@ -1082,11 +1082,17 @@ class NativeBridge(MediaTransport):
         from . import object_wire as wire
         with self._lock:
             self._check_open()
-            # The barn light extension (DLYLGT01) goes first, so a native
-            # reader that sees the new DLYSCN01 sequence also sees its rows.
+            # The barn light extension (DLYLGT01) and light mount / isolation /
+            # beam haze extension (DLYLGT02) go first, so a native reader that
+            # sees the new DLYSCN01 sequence also sees all rows atomically.
             self._publish_block(
                 wire.SCENE_LIGHT_EXT_OFFSET, "_editor_scene_light_ext_sequence",
                 lambda odd: wire.pack_light_ext(odd, objects))
+            from . import light_mount_wire
+            if len(self._mapping) >= light_mount_wire.OFFSET + light_mount_wire.PAGE_BYTES:
+                self._publish_block(
+                    light_mount_wire.OFFSET, "_editor_scene_light_mount_sequence",
+                    lambda odd: light_mount_wire.pack_light_mounts(objects, sequence=odd))
             self._publish_block(
                 wire.SCENE_SANDBOX_OFFSET, "_editor_scene_sandbox_sequence",
                 lambda odd: wire.pack_sandbox(odd, objects, active=active, selected=selected,
@@ -1276,6 +1282,22 @@ class NativeBridge(MediaTransport):
             return self._publish_block(
                 optical_dof.WIRE_OFFSET, "_optical_dof_sequence",
                 lambda odd: normalized.pack_wire(odd))
+
+    def configure_killfeed(self, settings, *, player_teams=(), followed_userid=0, followed_team=0):
+        """Publish DLYKFD01 (Drop 2 C3-4 Clean Kill-Feed & Follow-only Projectile config)."""
+        from . import killfeed_wire
+        if not isinstance(settings, killfeed_wire.KillFeedConfig):
+            settings = killfeed_wire.KILLFEED_DEFAULT
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) < killfeed_wire.OFFSET + killfeed_wire.WIRE_STRUCT.size:
+                return 0
+            return self._publish_block(
+                killfeed_wire.OFFSET, "_killfeed_sequence",
+                lambda odd: killfeed_wire.pack(
+                    settings, sequence=odd, player_teams=player_teams,
+                    followed_userid=int(followed_userid or 0),
+                    followed_team=int(followed_team or 0)))
 
     def configure_fx_filter(self, items, fx, *, available=True, stage=False, revision=0, tick=0,
                             key=0):

@@ -585,7 +585,7 @@ class SchemaV29AndVideoOptionsTests(unittest.TestCase):
         def flags(**vals):
             return editor_wire.CONFIG.unpack(editor_wire.pack_config(2, 0, 0, vals))[9]
 
-        self.assertEqual(editor_wire.LAST_ACTION, 261)
+        self.assertEqual(editor_wire.LAST_ACTION, 263)
         self.assertEqual(flags(), 0)
         self.assertEqual(
             editor_wire.pack_config(2, 0, 0, {}),

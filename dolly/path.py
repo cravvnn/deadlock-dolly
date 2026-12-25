@@ -28,7 +28,10 @@ from .post_fx import POST_FX_DEFAULT, PostFx
 from .fx_filter import FX_FILTER_DEFAULT, FxFilter
 from .aov_profile import AOV_PROFILE_DEFAULT, AovProfile
 from .hud_presets import HUD_PRESETS_DEFAULT, HudPresets
+from .killfeed_wire import KillFeedConfig
 from .optical_dof import OPTICAL_DOF_DEFAULT, OpticalDof
+
+KILL_FEED_DEFAULT = KillFeedConfig()
 from .file_ops import replace_retrying
 
 
@@ -61,7 +64,8 @@ CAMERA_RIG_FORMAT_VERSION = 27
 REPLAY_MOMENT_FORMAT_VERSION = 28
 AOV_PROFILE_FORMAT_VERSION = 29
 CINEMA_CRAFT_FORMAT_VERSION = 30
-LATEST_FORMAT_VERSION = CINEMA_CRAFT_FORMAT_VERSION
+TIER1_CRAFT_FORMAT_VERSION = 31
+LATEST_FORMAT_VERSION = TIER1_CRAFT_FORMAT_VERSION
 WARMUP_SECONDS_DEFAULT = 2.0
 WARMUP_SECONDS_MIN = 0.0
 WARMUP_SECONDS_MAX = 600.0
@@ -980,6 +984,7 @@ class Project:
     aov_profile: AovProfile = AOV_PROFILE_DEFAULT
     hud_presets: HudPresets = HUD_PRESETS_DEFAULT
     optical_dof: OpticalDof = OPTICAL_DOF_DEFAULT
+    kill_feed: KillFeedConfig = KILL_FEED_DEFAULT
 
     def validate(self) -> None:
         if not isinstance(self.name, str) or len(self.name) > PROJECT_NAME_LIMIT:
@@ -1078,6 +1083,9 @@ class Project:
         if not isinstance(self.optical_dof, OpticalDof):
             raise ValueError("Optical DOF settings are invalid")
         self.optical_dof.normalized()
+        if not isinstance(self.kill_feed, KillFeedConfig):
+            raise ValueError("Kill-Feed settings are invalid")
+        self.kill_feed.normalized()
 
     def _validate_camera_rigs(self) -> None:
         if not isinstance(self.camera_rigs, list) or len(self.camera_rigs) > camera_rigs.MAX_CAMERA_RIGS:
@@ -1737,6 +1745,11 @@ class Project:
         aov_profile_used = not self.aov_profile.is_default()
         hud_presets_used = not self.hud_presets.is_default()
         optical_dof_used = not self.optical_dof.is_default()
+        kill_feed_used = not self.kill_feed.is_default()
+        tier1_craft_used = (
+            kill_feed_used
+            or any(getattr(obj, "has_light_mount_ext", False) for obj in self.objects)
+        )
         cinema_craft_used = (
             hud_presets_used
             or optical_dof_used
@@ -1774,6 +1787,7 @@ class Project:
             (bool(replay_moment_data), REPLAY_MOMENT_FORMAT_VERSION),
             (aov_profile_used, AOV_PROFILE_FORMAT_VERSION),
             (cinema_craft_used, CINEMA_CRAFT_FORMAT_VERSION),
+            (tier1_craft_used, TIER1_CRAFT_FORMAT_VERSION),
         ):
             if used:
                 version = fmt_ver
@@ -1807,6 +1821,7 @@ class Project:
             **({"aov_profile": self.aov_profile.to_dict()} if aov_profile_used else {}),
             **({"hud_presets": self.hud_presets.to_dict()} if hud_presets_used else {}),
             **({"optical_dof": self.optical_dof.to_dict()} if optical_dof_used else {}),
+            **({"kill_feed": self.kill_feed.to_dict()} if kill_feed_used else {}),
             **(self._multicam_dict() if multicam else {}),
             "start_tick": self.start_tick,
             "tick_rate": self.tick_rate,
@@ -1864,6 +1879,7 @@ class Project:
             (REPLAY_MOMENT_FORMAT_VERSION, ("replay_moment",), False),
             (AOV_PROFILE_FORMAT_VERSION, ("aov_profile",), False),
             (CINEMA_CRAFT_FORMAT_VERSION, ("hud_presets", "optical_dof"), False),
+            (TIER1_CRAFT_FORMAT_VERSION, ("kill_feed",), False),
         ):
             if version >= min_ver:
                 allowed.extend(fields)
@@ -1939,6 +1955,8 @@ class Project:
             project.hud_presets = HudPresets.from_dict(obj["hud_presets"])
         if "optical_dof" in obj and obj["optical_dof"] is not None:
             project.optical_dof = OpticalDof.from_dict(obj["optical_dof"])
+        if "kill_feed" in obj and obj["kill_feed"] is not None:
+            project.kill_feed = KillFeedConfig.from_dict(obj["kill_feed"])
         active = obj.get("active_camera", 0)
         if cameras or cuts or "active_camera" in obj:
             project.cameras = cameras

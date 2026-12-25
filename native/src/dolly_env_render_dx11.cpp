@@ -58,6 +58,8 @@ struct FogVolumeGPU {
 struct FogLightGPU {
     float pos_radius[4];
     float color_intensity[4];
+    float dir_cos_outer[4];
+    float haze_params[4];
 };
 
 struct EnvConstants {
@@ -278,7 +280,8 @@ bool EnvRendererDX11::precompiled() noexcept {
 
 EnvShaderSelection select_env_shaders(const EnvRenderParams& params, uint32_t emitter_count,
                                       bool has_trails_gpu,
-                                      uint32_t fog_volume_count) noexcept {
+                                      uint32_t fog_volume_count,
+                                      uint32_t beam_haze_count) noexcept {
     const bool weather_marches =
         params.preset != AtmospherePreset::Off && params.intensity > 0.001f;
     const uint32_t clamped_emitters = (params.enable_emitter_plumes && emitter_count > 0)
@@ -287,7 +290,7 @@ EnvShaderSelection select_env_shaders(const EnvRenderParams& params, uint32_t em
     const uint32_t clamped_fog = std::min(fog_volume_count, fog::kMaxFogVolumes);
     const bool plumes =
         (clamped_emitters > 0 && (weather_marches || params.standalone_plumes)) ||
-        clamped_fog > 0;
+        clamped_fog > 0 || beam_haze_count > 0;
     const float coat = params.enable_coating ? std::clamp(params.coating_strength, 0.0f, 1.0f) *
                                                    std::clamp(params.coating_growth, 0.0f, 1.0f)
                                              : 0.0f;
@@ -734,8 +737,14 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     {
         const uint32_t fog_n = std::min(impl_->fog_volume_count, fog::kMaxFogVolumes);
         const uint32_t light_n = std::min(impl_->fog_light_count, fog::kMaxFogScatterLights);
+        uint32_t beam_n = 0;
+        for (uint32_t i = 0; i < light_n; ++i)
+            if (impl_->fog_lights[i].beam_haze && impl_->fog_lights[i].beam_haze_intensity > 1e-4f)
+                ++beam_n;
         cb.fog_info[0] = static_cast<float>(fog_n);
         cb.fog_info[1] = static_cast<float>(light_n);
+        cb.fog_info[2] = static_cast<float>(beam_n);
+        cb.fog_info[3] = 0.0f;
         for (uint32_t i = 0; i < fog_n; ++i) {
             const auto& src = impl_->fog_volumes[i];
             auto& dst = cb.fog_volumes[i];
@@ -778,6 +787,14 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
             dst.color_intensity[1] = std::clamp(src.color[1], 0.0f, 1.0f);
             dst.color_intensity[2] = std::clamp(src.color[2], 0.0f, 1.0f);
             dst.color_intensity[3] = std::max(src.intensity, 0.0f);
+            dst.dir_cos_outer[0] = src.direction[0];
+            dst.dir_cos_outer[1] = src.direction[1];
+            dst.dir_cos_outer[2] = src.direction[2];
+            dst.dir_cos_outer[3] = src.cos_outer;
+            dst.haze_params[0] = src.cos_inner;
+            dst.haze_params[1] = src.beam_haze ? std::max(src.beam_haze_intensity, 0.0f) : 0.0f;
+            dst.haze_params[2] = std::clamp(src.beam_haze_g, 0.0f, 0.92f);
+            dst.haze_params[3] = std::clamp(src.beam_haze_falloff, 0.2f, 4.0f);
         }
     }
     ctx->UpdateSubresource(impl_->constants.Get(), 0, nullptr, &cb, 0, 0);
@@ -871,10 +888,14 @@ bool EnvRendererDX11::render(ID3D11DeviceContext* ctx, ID3D11ShaderResourceView*
     ID3D11SamplerState* samps[2] = {impl_->linear_clamp.Get(), impl_->linear_wrap.Get()};
     ID3D11Buffer* cbs[1] = {impl_->constants.Get()};
 
+    uint32_t beam_haze_n = 0;
+    for (uint32_t i = 0; i < std::min(impl_->fog_light_count, fog::kMaxFogScatterLights); ++i)
+        if (impl_->fog_lights[i].beam_haze && impl_->fog_lights[i].beam_haze_intensity > 1e-4f)
+            ++beam_haze_n;
     EnvShaderSelection sel =
         select_env_shaders(params, emitters ? emitter_count : 0u,
                            impl_->trail_count > 0 && impl_->trail_buf_srv,
-                           impl_->fog_volume_count);
+                           impl_->fog_volume_count, beam_haze_n);
     if (impl_->forced)
         sel = impl_->forced_selection;
     if (sel.composite_index >= kEnvCompositePermutations && sel.composite_index != kEnvPassthrough)

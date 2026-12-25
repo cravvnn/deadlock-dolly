@@ -50,10 +50,12 @@ inline constexpr std::uint32_t kRowVolumetricFog = 256;
 inline constexpr std::uint32_t kRowAttachCamera = 512;
 inline constexpr std::uint32_t kRowNaturalFalloff = 1024;
 inline constexpr std::uint32_t kRowFogVolume = 2048;
+inline constexpr std::uint32_t kRowHeroIsolationLight = 1u << 27;
 inline constexpr std::uint32_t kRowFogHeightShift = 16;
 inline constexpr std::uint32_t kRowFogHeightMask = 0x00FF0000u;
 inline constexpr std::uint32_t kRowFlagMask =
-    31 | kRowPlume | kRowVolumetricFog | kRowAttachCamera | kRowNaturalFalloff | kRowFogVolume;
+    31 | kRowPlume | kRowVolumetricFog | kRowAttachCamera | kRowNaturalFalloff | kRowFogVolume |
+    kRowHeroIsolationLight;
 inline constexpr std::uint32_t kRowRetiredLightMode = 96;
 static_assert((kRowFlagMask & kRowRetiredLightMode) == 0, "retired bits are never reused");
 static_assert((kRowFlagMask & kRowFogHeightMask) == 0, "fog height bits never overlap row flags");
@@ -233,6 +235,22 @@ struct Item {
     float soft_y = kSoftYLinked;
     float luminaire_scale = 1.0f;
     float fog_height_falloff = 0.25f;
+    // DLYLGT02 (Stage + Replay light mounts, per-light hero isolation, beam haze).
+    std::uint8_t mount_mode = 0;
+    std::uint8_t lock_on_mode = 0;
+    std::uint8_t mount_anchor = 2;
+    std::uint8_t lock_anchor = 2;
+    std::uint8_t isolation_mode = 0;
+    std::uint8_t haze_flags = 0;
+    std::uint32_t mount_target_uid = 0;
+    std::uint32_t lock_target_uid = 0;
+    std::uint32_t isolation_target_uid = 0;
+    float mount_offset[3]{};
+    float orbit_speed_deg = 0.0f;
+    float mount_lag = 0.0f;
+    float haze_intensity = 0.65f;
+    float haze_scatter_g = 0.55f;
+    float haze_falloff = 1.2f;
 
     bool visible() const noexcept { return (flags & kRowVisible) != 0; }
     bool cast_shadows() const noexcept { return (flags & kRowShadows) != 0; }
@@ -244,6 +262,10 @@ struct Item {
     bool volumetric_fog() const noexcept { return (flags & kRowVolumetricFog) != 0; }
     bool attach_camera() const noexcept { return (flags & kRowAttachCamera) != 0; }
     bool natural_falloff() const noexcept { return (flags & kRowNaturalFalloff) != 0; }
+    bool hero_isolation() const noexcept {
+        return is_light && ((flags & kRowHeroIsolationLight) != 0 || isolation_mode != 0);
+    }
+    bool beam_haze() const noexcept { return is_light && (haze_flags & 1u) != 0; }
 };
 
 struct Config {

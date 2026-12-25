@@ -1245,6 +1245,13 @@ void editor_set_demo_workspace_snapshot_for_test(
     std::shared_ptr<const demo_workspace_wire::Snapshot> snapshot) noexcept {
     demo_workspace_stub = std::move(snapshot);
 }
+killfeed_wire::Config killfeed_config_stub{};
+killfeed_wire::Config editor_killfeed_config() noexcept {
+    return killfeed_config_stub;
+}
+void editor_set_killfeed_config_for_test(const killfeed_wire::Config* cfg) noexcept {
+    killfeed_config_stub = cfg ? *cfg : killfeed_wire::Config{};
+}
 EditorBinding editor_replay_key(ReplayKey key) noexcept {
     const unsigned index = unsigned(key);
     if (index >= kReplayKeyCount)

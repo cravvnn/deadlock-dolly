@@ -78,7 +78,7 @@ public:
     bool shader_notice_visible(const EditorSnapshot& state) const noexcept;
     void draw_shader_notice();
     bool native_killfeed_visible(const EditorSnapshot& state) const noexcept;
-    void draw_native_killfeed(const EditorSnapshot& state);
+    void draw_native_killfeed(const EditorSnapshot& state, ImDrawList* target_dl = nullptr);
     void set_test_killfeed_preview(bool on) noexcept;
     void set_test_viewport_pick(bool on) noexcept;
     void set_test_section_hover(int section_idx) noexcept;

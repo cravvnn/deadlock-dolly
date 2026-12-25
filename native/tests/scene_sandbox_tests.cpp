@@ -578,7 +578,7 @@ void test_drag_override() {
 // diffuse, specular and transmissive together.
 void test_light_mode() {
     require(kRowFlagMask == (31u | kRowPlume | kRowVolumetricFog | kRowAttachCamera |
-                             kRowNaturalFalloff | kRowFogVolume) &&
+                             kRowNaturalFalloff | kRowFogVolume | kRowHeroIsolationLight) &&
                 kRowRetiredLightMode == 96 && (kRowFlagMask & kRowRetiredLightMode) == 0,
             "bits 5..6 are retired and never reused");
     alignas(16) unsigned char desc[kLightDescBytes]{};

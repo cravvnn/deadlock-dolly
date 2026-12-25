@@ -71,7 +71,11 @@ _SANDBOX_FIELDS = ("kind", "name", "light_type", "color", "intensity", "radius",
                    "inner_cone", "outer_cone", "cast_shadows", "include_in_players",
                    "visible", "uid", "rig_pose", "attach_uid", "attach_bone", "softness",
                    "volumetric_fog", "soft_y", "luminaire_scale", "attach_camera",
-                   "natural_falloff", "fog_height_falloff")
+                   "natural_falloff", "fog_height_falloff",
+                   "mount_mode", "mount_target_uid", "mount_anchor", "mount_offset",
+                   "orbit_speed_deg", "mount_lag", "lock_on_mode", "lock_target_uid",
+                   "lock_anchor", "isolation_mode", "isolation_target_uid",
+                   "beam_haze", "beam_haze_intensity", "beam_haze_g", "beam_haze_falloff")
 CHARACTER_PREFIXES = ("models/heroes/", "models/heroes_wip/", "models/heroes_staging/",
                       "models/npc/", "models/npc_units/")
 
@@ -126,6 +130,41 @@ class PlacedObject:
     attach_camera: bool = False
     natural_falloff: bool = False
     fog_height_falloff: float = FOG_DEFAULT_HEIGHT_FALLOFF
+    mount_mode: str = "world"
+    mount_target_uid: int = 0
+    mount_anchor: str = "chest"
+    mount_offset: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    orbit_speed_deg: float = 0.0
+    mount_lag: float = 0.0
+    lock_on_mode: str = "off"
+    lock_target_uid: int = 0
+    lock_anchor: str = "chest"
+    isolation_mode: str = "off"
+    isolation_target_uid: int = 0
+    beam_haze: bool = False
+    beam_haze_intensity: float = 0.65
+    beam_haze_g: float = 0.55
+    beam_haze_falloff: float = 1.2
+
+    @property
+    def has_light_mount_ext(self) -> bool:
+        return (
+            self.mount_mode != "world"
+            or bool(self.mount_target_uid)
+            or self.mount_anchor != "chest"
+            or any(abs(v) > 1e-6 for v in self.mount_offset)
+            or abs(self.orbit_speed_deg) > 1e-6
+            or abs(self.mount_lag) > 1e-6
+            or self.lock_on_mode != "off"
+            or bool(self.lock_target_uid)
+            or self.lock_anchor != "chest"
+            or self.isolation_mode != "off"
+            or bool(self.isolation_target_uid)
+            or bool(self.beam_haze)
+            or abs(self.beam_haze_intensity - 0.65) > 1e-4
+            or abs(self.beam_haze_g - 0.55) > 1e-4
+            or abs(self.beam_haze_falloff - 1.2) > 1e-4
+        )
 
     @property
     def resolved_kind(self) -> str:
@@ -244,6 +283,32 @@ class PlacedObject:
                 raise ValueError(f"{label} cannot ride on itself")
         elif self.attach_bone:
             raise ValueError(f"{label} attach bone needs an attach uid")
+        from . import light_mount_wire as lmw
+        if self.mount_mode not in lmw.MOUNT_MODE_CODE:
+            raise ValueError(f"{label} mount mode is unknown")
+        if self.lock_on_mode not in lmw.LOCK_ON_CODE:
+            raise ValueError(f"{label} lock-on mode is unknown")
+        if self.mount_anchor not in lmw.ANCHOR_CODE or self.lock_anchor not in lmw.ANCHOR_CODE:
+            raise ValueError(f"{label} mount/lock anchor is unknown")
+        if self.isolation_mode not in lmw.ISOLATION_CODE:
+            raise ValueError(f"{label} isolation mode is unknown")
+        _vec(self.mount_offset, label + ".mount_offset")
+        if any(abs(v) > lmw.MAX_OFFSET for v in self.mount_offset):
+            raise ValueError(f"{label} mount offset is outside the reviewed range")
+        _number(self.orbit_speed_deg, -lmw.MAX_ORBIT_SPEED, lmw.MAX_ORBIT_SPEED,
+                label + " orbit speed")
+        _number(self.mount_lag, 0.0, lmw.MAX_LAG_SECONDS, label + " mount lag")
+        _number(self.beam_haze_intensity, lmw.MIN_HAZE_INTENSITY, lmw.MAX_HAZE_INTENSITY,
+                label + " beam haze intensity")
+        _number(self.beam_haze_g, lmw.MIN_HAZE_G, lmw.MAX_HAZE_G, label + " beam haze scatter")
+        _number(self.beam_haze_falloff, lmw.MIN_HAZE_FALLOFF, lmw.MAX_HAZE_FALLOFF,
+                label + " beam haze falloff")
+        for attr in ("mount_target_uid", "lock_target_uid", "isolation_target_uid"):
+            val = getattr(self, attr)
+            if isinstance(val, bool) or not isinstance(val, int) or not 0 <= val <= 0xFFFFFFFF:
+                raise ValueError(f"{label} {attr} is invalid")
+        if self.uid and (self.mount_target_uid == self.uid or self.lock_target_uid == self.uid):
+            raise ValueError(f"{label} cannot mount or lock onto itself")
 
     def to_dict(self) -> dict:
         self.validate()
@@ -286,6 +351,36 @@ class PlacedObject:
             result["luminaire_scale"] = float(self.luminaire_scale)
         if self.is_fog_volume:
             result["fog_height_falloff"] = float(self.fog_height_falloff)
+        if self.mount_mode != "world":
+            result["mount_mode"] = self.mount_mode
+        if self.mount_target_uid:
+            result["mount_target_uid"] = int(self.mount_target_uid)
+        if self.mount_anchor != "chest":
+            result["mount_anchor"] = self.mount_anchor
+        if any(abs(v) > 1e-6 for v in self.mount_offset):
+            result["mount_offset"] = [float(v) for v in self.mount_offset]
+        if abs(self.orbit_speed_deg) > 1e-6:
+            result["orbit_speed_deg"] = float(self.orbit_speed_deg)
+        if abs(self.mount_lag) > 1e-6:
+            result["mount_lag"] = float(self.mount_lag)
+        if self.lock_on_mode != "off":
+            result["lock_on_mode"] = self.lock_on_mode
+        if self.lock_target_uid:
+            result["lock_target_uid"] = int(self.lock_target_uid)
+        if self.lock_anchor != "chest":
+            result["lock_anchor"] = self.lock_anchor
+        if self.isolation_mode != "off":
+            result["isolation_mode"] = self.isolation_mode
+        if self.isolation_target_uid:
+            result["isolation_target_uid"] = int(self.isolation_target_uid)
+        if self.beam_haze:
+            result["beam_haze"] = True
+        if abs(self.beam_haze_intensity - 0.65) > 1e-4:
+            result["beam_haze_intensity"] = float(self.beam_haze_intensity)
+        if abs(self.beam_haze_g - 0.55) > 1e-4:
+            result["beam_haze_g"] = float(self.beam_haze_g)
+        if abs(self.beam_haze_falloff - 1.2) > 1e-4:
+            result["beam_haze_falloff"] = float(self.beam_haze_falloff)
         return result
 
     @classmethod
@@ -309,7 +404,7 @@ class PlacedObject:
             fields["angles"] = list(value["angles"])
             for name in _SANDBOX_FIELDS:
                 if name in value:
-                    fields[name] = list(value[name]) if name == "color" else value[name]
+                    fields[name] = list(value[name]) if name in ("color", "mount_offset") else value[name]
             if "rig_pose" in fields:
                 fields["rig_pose"] = rig_pose.upgrade_legacy(fields["rig_pose"])
             if "light_type" not in fields:

@@ -6839,15 +6839,23 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                 const auto f9_key = binding(EditorAction::GameUI, "F9");
                 const float f9_w = std::max(
                     34.0f, std::ceil(k::TextWidth(f9_key.c_str(), k::Role::Chip) + 14.0f));
-                int mode_idx = (s.owner == EditorOwner::GameUI) ? 1 : 0;
-                const char* mode_labels[2]{"Fly camera", s.stage ? "Play hero" : "Heroes UI"};
+                const auto kf_mode = editor_killfeed_config();
+                int mode_idx = s.stage ? ((s.owner == EditorOwner::GameUI) ? 1 : 0)
+                                       : ((kf_mode.true_pov_active() || s.follow_active) ? 1 : 0);
+                const char* mode_labels[2]{s.stage ? "Fly camera" : "Free cam",
+                                           s.stage ? "Play hero" : "True POV"};
                 k::BeginRow(34, 8);
                 if (k::Segmented("##cam-mode", &mode_idx, mode_labels, 2, -(f9_w + 8.0f),
                                  s.busy || locked)) {
-                    if (mode_idx == 0)
-                        d.send(EditorAction::Flight);
-                    else
-                        d.send(EditorAction::GameUI, 1);
+                    if (s.stage) {
+                        if (mode_idx == 0)
+                            d.send(EditorAction::Flight);
+                        else
+                            d.send(EditorAction::GameUI, 1);
+                    } else {
+                        d.send_pose(EditorAction::SetKillFeedConfig, 12.0,
+                                    {mode_idx == 1 ? 1.0 : 0.0});
+                    }
                 }
                 k::ShortcutChip(f9_key.c_str(), f9_w);
                 k::EndRow();
@@ -6986,6 +6994,144 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                         if (next >= 0 && next != cur)
                             d.send(EditorAction::SetHudPreset, double(kind * 16 + next));
                         k::EndRow();
+                    }
+                }
+                // C3-4: Clean Kill-Feed overlay, POV Ally/Enemy colors, & Follow-only Projectile Follow.
+                {
+                    const auto kf = editor_killfeed_config();
+                    k::VGap(8);
+                    bool ally_enemy = kf.ally_enemy_minimap();
+                    k::BeginRow(18, 8);
+                    if (k::Checkbox("Ally-green / Enemy-red HUD##follow-ally-enemy", &ally_enemy))
+                        d.send_pose(EditorAction::SetKillFeedConfig, 13.0,
+                                    {ally_enemy ? 1.0 : 0.0});
+                    k::InfoIcon("Switches Deadlock's minimap and HUD colors from Spectator "
+                                "Amber/Sapphire to POV Ally-green / Enemy-red "
+                                "(citadel_use_spectator_team_colors 0). Restored automatically "
+                                "on exit.");
+                    k::EndRow();
+                    static bool kf_open = false;
+                    k::VGap(12);
+                    k::Disclosure("Clean killfeed##follow-kf-disc", &kf_open);
+                    if (kf_open) {
+                        k::VGap(8);
+                        bool kf_on = kf.enabled();
+                        if (k::Checkbox("Always show clean killfeed##follow-kf-on", &kf_on))
+                            d.send_pose(EditorAction::SetKillFeedConfig, 0.0,
+                                        {kf_on ? 1.0 : 0.0});
+                        k::ItemTooltip("Bakes Dolly's clean Kara killfeed directly onto Color "
+                                       "frames and live views without Valve's HUD. Auxiliary "
+                                       "plates stay clean.");
+                        k::VGap(8);
+                        static const char* const kFilters[6]{
+                            "All kills", "Followed hero", "Followed team",
+                            "Specific player", "Kills only", "Deaths only"};
+                        int cur_filter = int(kf.filter_mode < 6 ? kf.filter_mode : 0);
+                        k::BeginRow(34, 10);
+                        k::Label("Filter", 74);
+                        const int next_f = f::Combo("##kf-filter", cur_filter, kFilters, 6,
+                                                    kFilters[cur_filter], 0.0f, false, nullptr);
+                        if (next_f >= 0 && next_f != cur_filter)
+                            d.send_pose(EditorAction::SetKillFeedConfig, 1.0, {double(next_f)});
+                        k::EndRow();
+                        k::VGap(6);
+                        static const char* const kCorners[4]{"Top right", "Top left",
+                                                             "Bottom right", "Bottom left"};
+                        int cur_corner = int(kf.corner < 4 ? kf.corner : 0);
+                        k::BeginRow(34, 10);
+                        k::Label("Corner", 74);
+                        const int next_c = f::Combo("##kf-corner", cur_corner, kCorners, 4,
+                                                    kCorners[cur_corner], 0.0f, false, nullptr);
+                        if (next_c >= 0 && next_c != cur_corner)
+                            d.send_pose(EditorAction::SetKillFeedConfig, 4.0, {double(next_c)});
+                        k::EndRow();
+                        k::VGap(8);
+                        float rows_f = float(kf.max_rows);
+                        const auto rows_e = f::SliderLine("Max rows##kf-rows", &rows_f, 1.f, 8.f,
+                                                          "%.0f", 74, 0, f::Resets(5.f));
+                        if (rows_e.released || (rows_e.changed && !rows_e.active))
+                            d.send_pose(EditorAction::SetKillFeedConfig, 5.0,
+                                        {std::round(rows_f)});
+                        k::VGap(6);
+                        float scale_f = kf.scale;
+                        const auto scale_e = f::SliderLine("Scale##kf-scale", &scale_f, 0.65f, 1.6f,
+                                                           "%.2fx", 74, 0, f::Resets(1.f));
+                        if (scale_e.released || (scale_e.changed && !scale_e.active))
+                            d.send_pose(EditorAction::SetKillFeedConfig, 8.0, {double(scale_f)});
+                        k::VGap(6);
+                        float dur_f = kf.duration_s;
+                        const auto dur_e = f::SliderLine("Hold##kf-dur", &dur_f, 1.f, 15.f,
+                                                         "%.1f s", 74, 0, f::Resets(5.5f));
+                        if (dur_e.released || (dur_e.changed && !dur_e.active))
+                            d.send_pose(EditorAction::SetKillFeedConfig, 6.0, {double(dur_f)});
+                        k::VGap(8);
+                        bool show_p = kf.show_portraits();
+                        if (k::Checkbox("Hero portraits##kf-portraits", &show_p))
+                            d.send_pose(EditorAction::SetKillFeedConfig, 9.0,
+                                        {show_p ? 1.0 : 0.0});
+                        k::VGap(6);
+                        bool team_c = kf.team_colors();
+                        if (k::Checkbox("Amber / Sapphire team bars##kf-teams", &team_c))
+                            d.send_pose(EditorAction::SetKillFeedConfig, 10.0,
+                                        {team_c ? 1.0 : 0.0});
+                    }
+                    static bool proj_open = false;
+                    k::VGap(10);
+                    k::Disclosure("Projectile follow##follow-proj-disc", &proj_open);
+                    if (proj_open) {
+                        k::VGap(8);
+                        int proj_idx = kf.projectile_follow() ? 1 : 0;
+                        static const char* const kProjTargets[2]{"Hero", "Projectile"};
+                        auto send_proj = [&](bool on, bool ret_hero, float behind, float height,
+                                             float ret_s) {
+                            d.send_pose(EditorAction::SetKillFeedConfig, 11.0,
+                                        {on ? 1.0 : 0.0, ret_hero ? 1.0 : 0.0, double(behind),
+                                         double(height), double(ret_s)});
+                        };
+                        k::BeginRow(34, 10);
+                        k::Label("Target", 74);
+                        if (k::Segmented("##follow-proj-mode", &proj_idx, kProjTargets, 2, 0, off))
+                            send_proj(proj_idx == 1, kf.projectile_return_hero(), kf.proj_behind,
+                                      kf.proj_height, kf.proj_return_s);
+                        k::ItemTooltip("Follow-only: tracks rockets, orbs, arrows, and ability "
+                                       "projectiles with horizon-locked velocity alignment.");
+                        k::EndRow();
+                        if (proj_idx == 1) {
+                            k::VGap(8);
+                            int impact_idx = kf.projectile_return_hero() ? 1 : 0;
+                            static const char* const kImpactModes[2]{"Hold impact",
+                                                                     "Return to hero"};
+                            k::BeginRow(34, 10);
+                            k::Label("On impact", 74);
+                            if (k::Segmented("##follow-proj-impact", &impact_idx, kImpactModes, 2,
+                                             0, off))
+                                send_proj(true, impact_idx == 1, kf.proj_behind, kf.proj_height,
+                                          kf.proj_return_s);
+                            k::EndRow();
+                            k::VGap(8);
+                            float p_behind = kf.proj_behind;
+                            const auto b_e = f::SliderLine("Behind##proj-behind", &p_behind, 24.f,
+                                                           600.f, "%.0f u", 74, 0, f::Resets(120.f));
+                            if (b_e.released || (b_e.changed && !b_e.active))
+                                send_proj(true, kf.projectile_return_hero(), p_behind,
+                                          kf.proj_height, kf.proj_return_s);
+                            k::VGap(6);
+                            float p_height = kf.proj_height;
+                            const auto h_e = f::SliderLine("Height##proj-height", &p_height, -120.f,
+                                                           200.f, "%.0f u", 74, 0, f::Resets(32.f));
+                            if (h_e.released || (h_e.changed && !h_e.active))
+                                send_proj(true, kf.projectile_return_hero(), kf.proj_behind,
+                                          p_height, kf.proj_return_s);
+                            if (kf.projectile_return_hero()) {
+                                k::VGap(6);
+                                float p_ret = kf.proj_return_s;
+                                const auto r_e =
+                                    f::SliderLine("Return##proj-ret", &p_ret, 0.1f, 3.0f, "%.2f s",
+                                                  74, 0, f::Resets(0.6f));
+                                if (r_e.released || (r_e.changed && !r_e.active))
+                                    send_proj(true, true, kf.proj_behind, kf.proj_height, p_ret);
+                            }
+                        }
                     }
                 }
             }
@@ -8286,7 +8432,7 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                         }
                         if (has_campath) {
                             k::VGap(8);
-                            const char* lc_labels[2]{"Live / F9 view", "Camera path"};
+                            const char* lc_labels[2]{"Player POV / Follow", "Camera path"};
                             k::BeginRow(34, 8);
                             k::Label("Camera", 56);
                             k::Segmented("##lift-cam", &lift_cam_src, lc_labels, 2, 0);
@@ -11342,20 +11488,351 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                                            "its beam shows in the haze. Off by default.");
                             k::VGap(10);
                         }
+                        // C3-1: Per-light standalone Spotlight Beam Haze (works without fog/weather).
+                        if (item->light_type == ss::kWireSpot || item->light_type == ss::kWireBarn) {
+                            bool haze_on = item->beam_haze();
+                            if (k::Checkbox("Beam haze##sandbox-beam-haze", &haze_on) && !measuring) {
+                                d.send_pose(EditorAction::SceneSandboxLightMount, double(item->uid),
+                                            {5.0, haze_on ? 1.0 : 0.0,
+                                             double(item->haze_intensity),
+                                             double(item->haze_scatter_g),
+                                             double(item->haze_falloff)});
+                            }
+                            k::ItemTooltip("Adds a soft volumetric cone beam around this spotlight "
+                                           "even when map weather and fog volumes are off.");
+                            if (haze_on) {
+                                k::VGap(6);
+                                float hz = item->haze_intensity;
+                                const auto hz_e = f::SliderLine(
+                                    "Haze##sandbox-beam-haze-int", &hz, 0.05f, 2.5f, "%.2f", 76, 0,
+                                    f::Resets(light_mount_wire::kDefHazeIntensity));
+                                if ((hz_e.released || (hz_e.changed && !hz_e.active)) && !measuring) {
+                                    d.send_pose(EditorAction::SceneSandboxLightMount,
+                                                double(item->uid),
+                                                {5.0, 1.0, double(hz),
+                                                 double(item->haze_scatter_g),
+                                                 double(item->haze_falloff)});
+                                }
+                            }
+                            k::VGap(10);
+                        }
+                        // C3-3: Per-light Hero-Only Isolation Light (works in Stage AND Replay).
                         {
-                            bool attach_cam = eff_attach_cam;
-                            if (k::Checkbox("Attach to camera##sandbox-attach-cam", &attach_cam) &&
+                            bool iso_on = item->hero_isolation();
+                            if (k::Checkbox("Hero only (isolation)##sandbox-hero-iso", &iso_on) &&
                                 !measuring) {
-                                if (attach_cam && sandbox.pilot_light_uid == item->uid) {
+                                d.send_pose(
+                                    EditorAction::SceneSandboxLightMount, double(item->uid),
+                                    {4.0,
+                                     iso_on ? double(light_mount_wire::kIsoAllHeroes)
+                                            : double(light_mount_wire::kIsoOff),
+                                     0.0});
+                            }
+                            k::ItemTooltip("Lights ONLY heroes using the live Hero-ID matte, "
+                                           "leaving the map and background completely untouched.");
+                            if (iso_on) {
+                                k::VGap(6);
+                                std::vector<std::string> iso_names;
+                                std::vector<std::uint32_t> iso_uids;
+                                iso_names.push_back("All heroes");
+                                iso_uids.push_back(0u);
+                                for (unsigned i = 0; i < scene_count; ++i) {
+                                    if (!scene.items[i].uid || !scene.items[i].rig())
+                                        continue;
+                                    iso_names.push_back(scene.items[i].name[0] ? scene.items[i].name
+                                                                               : "Stage hero");
+                                    iso_uids.push_back(scene.items[i].uid);
+                                }
+                                EditorRoster iso_roster{};
+                                if (!s.stage && editor_roster_snapshot(iso_roster)) {
+                                    for (unsigned r = 0;
+                                         r < std::min<unsigned>(iso_roster.count,
+                                                                kEditorRosterPlayers);
+                                         ++r) {
+                                        char rname[112];
+                                        roster_label(iso_roster.players[r], rname, sizeof(rname));
+                                        iso_names.emplace_back(rname);
+                                        iso_uids.push_back(light_mount_wire::kReplayUidBit |
+                                                           (iso_roster.players[r].entity_index &
+                                                            0x3FFFu));
+                                    }
+                                }
+                                std::vector<const char*> iso_ptrs;
+                                int iso_idx = 0;
+                                for (std::size_t i = 0; i < iso_names.size(); ++i) {
+                                    iso_ptrs.push_back(iso_names[i].c_str());
+                                    if (item->isolation_mode == light_mount_wire::kIsoSpecificHero &&
+                                        iso_uids[i] == item->isolation_target_uid && iso_uids[i] != 0)
+                                        iso_idx = int(i);
+                                }
+                                const float pick_w = std::ceil(k::TextWidth("Pick") + 18.0f);
+                                k::BeginRow(34, 8);
+                                k::Label("Hero", 76);
+                                const int next_iso = f::Combo(
+                                    "##sandbox-iso-target", iso_idx, iso_ptrs.data(),
+                                    int(iso_ptrs.size()), iso_ptrs[std::size_t(iso_idx)],
+                                    -(pick_w + 8.0f), false, nullptr);
+                                if (next_iso >= 0 && next_iso != iso_idx && !measuring) {
+                                    const std::uint32_t tuid = iso_uids[std::size_t(next_iso)];
+                                    d.send_pose(
+                                        EditorAction::SceneSandboxLightMount, double(item->uid),
+                                        {4.0,
+                                         tuid ? double(light_mount_wire::kIsoSpecificHero)
+                                              : double(light_mount_wire::kIsoAllHeroes),
+                                         double(tuid)});
+                                }
+                                if (k::Button("Pick##sandbox-iso-pick", pick_w, k::Btn::Quiet) &&
+                                    !measuring) {
+                                    EditorRoster rsnap{};
+                                    editor_roster_snapshot(rsnap);
+                                    sandbox.viewport_pick.begin(
+                                        PickIntent::LightIsolation,
+                                        kPickStageCharacters | kPickReplayHeroes, item->uid,
+                                        rsnap.sequence);
+                                }
+                                k::ItemTooltip("Click a hero in the 3D viewport to isolate this "
+                                               "light onto only that hero.");
+                                k::EndRow();
+                            }
+                            k::VGap(10);
+                        }
+                        // C3-1: Stage + Replay Light Mounts & Lock-On aim.
+                        {
+                            static const char* const kMountModes[6]{
+                                "World", "Camera", "Mounted", "Chase", "Drone", "Orbit"};
+                            static const char* const kAnchors[6]{
+                                "Origin", "Pelvis", "Chest", "Head", "Hand L", "Hand R"};
+                            int cur_mount = int(item->mount_mode < 6 ? item->mount_mode : 0);
+                            if (cur_mount == 0 && eff_attach_cam)
+                                cur_mount = light_mount_wire::kMountCamera;
+                            k::BeginRow(34, 8);
+                            k::Label("Mount", 76);
+                            const int next_m =
+                                f::Combo("##sandbox-mount-mode", cur_mount, kMountModes, 6,
+                                         kMountModes[cur_mount], 0.0f, false, nullptr);
+                            if (next_m >= 0 && next_m != cur_mount && !measuring) {
+                                if (next_m == light_mount_wire::kMountCamera &&
+                                    sandbox.pilot_light_uid == item->uid) {
                                     sandbox.pilot_light_uid = 0;
                                     clear_sandbox_override();
                                 }
-                                send_flags_all(eff_visible, eff_shadows, eff_players, eff_fog,
-                                               attach_cam, eff_natural_falloff);
+                                d.send_pose(EditorAction::SceneSandboxLightMount, double(item->uid),
+                                            {0.0, double(next_m), double(item->mount_target_uid),
+                                             double(item->mount_anchor)});
                             }
-                            k::ItemTooltip("Mount this light to the active camera. Position X/Y/Z "
-                                           "becomes Forward/Right/Up local offset and Rotation "
-                                           "becomes local pitch/yaw/roll offset.");
+                            k::EndRow();
+                            k::ItemTooltip("Attach this light to the camera, ride a hero/prop "
+                                           "(Mounted), follow with spring lag (Chase), hold "
+                                           "horizon (Drone), or circle smoothly (Orbit).");
+                            // Build shared actor/target list for Mount & Lock-On.
+                            const bool need_targets =
+                                cur_mount >= light_mount_wire::kMountMounted ||
+                                item->lock_on_mode == light_mount_wire::kLockTarget;
+                            std::vector<std::string> tgt_names;
+                            std::vector<std::uint32_t> tgt_uids;
+                            std::vector<const char*> tgt_ptrs;
+                            EditorRoster tgt_roster{};
+                            if (need_targets) {
+                                tgt_names.push_back("None");
+                                tgt_uids.push_back(0u);
+                                for (unsigned i = 0; i < scene_count; ++i) {
+                                    if (!scene.items[i].uid || scene.items[i].uid == item->uid ||
+                                        scene.items[i].is_light || scene.items[i].plume() ||
+                                        scene.items[i].fog_volume())
+                                        continue;
+                                    tgt_names.push_back(scene.items[i].name[0] ? scene.items[i].name
+                                                                               : "Object");
+                                    tgt_uids.push_back(scene.items[i].uid);
+                                }
+                                if (!s.stage && editor_roster_snapshot(tgt_roster)) {
+                                    for (unsigned r = 0;
+                                         r < std::min<unsigned>(tgt_roster.count,
+                                                                kEditorRosterPlayers);
+                                         ++r) {
+                                        char rname[112];
+                                        roster_label(tgt_roster.players[r], rname, sizeof(rname));
+                                        tgt_names.emplace_back(rname);
+                                        tgt_uids.push_back(light_mount_wire::kReplayUidBit |
+                                                           (tgt_roster.players[r].entity_index &
+                                                            0x3FFFu));
+                                    }
+                                }
+                                for (const auto& nm : tgt_names)
+                                    tgt_ptrs.push_back(nm.c_str());
+                            }
+                            if (cur_mount >= light_mount_wire::kMountMounted) {
+                                k::VGap(6);
+                                int mt_idx = 0;
+                                for (std::size_t i = 1; i < tgt_uids.size(); ++i)
+                                    if (tgt_uids[i] == item->mount_target_uid)
+                                        mt_idx = int(i);
+                                const float pick_w = std::ceil(k::TextWidth("Pick") + 18.0f);
+                                k::BeginRow(34, 8);
+                                k::Label("Target", 76);
+                                const int next_mt = f::Combo(
+                                    "##sandbox-mount-tgt", mt_idx, tgt_ptrs.data(),
+                                    int(tgt_ptrs.size()), tgt_ptrs[std::size_t(mt_idx)],
+                                    -(pick_w + 8.0f), false, nullptr);
+                                if (next_mt >= 0 && next_mt != mt_idx && !measuring) {
+                                    d.send_pose(
+                                        EditorAction::SceneSandboxLightMount, double(item->uid),
+                                        {0.0, double(cur_mount),
+                                         double(tgt_uids[std::size_t(next_mt)]),
+                                         double(item->mount_anchor)});
+                                }
+                                if (k::Button("Pick##sandbox-mount-pick", pick_w, k::Btn::Quiet) &&
+                                    !measuring) {
+                                    sandbox.viewport_pick.begin(
+                                        PickIntent::LightTarget,
+                                        kPickStageCharacters | kPickStageProps | kPickReplayHeroes,
+                                        item->uid & 0x7FFFu, tgt_roster.sequence);
+                                }
+                                k::EndRow();
+                                k::VGap(6);
+                                int cur_anc = int(item->mount_anchor < 6 ? item->mount_anchor : 0);
+                                k::BeginRow(34, 8);
+                                k::Label("Anchor", 76);
+                                const int next_anc =
+                                    f::Combo("##sandbox-mount-anc", cur_anc, kAnchors, 6,
+                                             kAnchors[cur_anc], 0.0f, false, nullptr);
+                                if (next_anc >= 0 && next_anc != cur_anc && !measuring) {
+                                    d.send_pose(
+                                        EditorAction::SceneSandboxLightMount, double(item->uid),
+                                        {0.0, double(cur_mount), double(item->mount_target_uid),
+                                         double(next_anc)});
+                                }
+                                k::EndRow();
+                            }
+                            if (cur_mount == light_mount_wire::kMountOrbit) {
+                                k::VGap(6);
+                                float rad = item->mount_offset[0] > 1.f ? item->mount_offset[0]
+                                                                        : 120.f;
+                                float az = item->mount_offset[1];
+                                float ht = item->mount_offset[2];
+                                float spd = item->orbit_speed_deg;
+                                const auto r_e = f::SliderLine("Orbit rad##lm-orad", &rad, 16.f,
+                                                               800.f, "%.0f u", 76, 0,
+                                                               f::Resets(120.f));
+                                k::VGap(4);
+                                const auto a_e = f::SliderLine("Angle##lm-oaz", &az, -180.f, 180.f,
+                                                               "%.0f\xC2\xB0", 76, 0,
+                                                               f::Resets(0.f));
+                                k::VGap(4);
+                                const auto h_e = f::SliderLine("Height##lm-oht", &ht, -200.f, 400.f,
+                                                               "%.0f u", 76, 0, f::Resets(60.f));
+                                if ((r_e.released || a_e.released || h_e.released ||
+                                     (r_e.changed && !r_e.active) || (a_e.changed && !a_e.active) ||
+                                     (h_e.changed && !h_e.active)) &&
+                                    !measuring) {
+                                    d.send_pose(EditorAction::SceneSandboxLightMount,
+                                                double(item->uid),
+                                                {1.0, double(rad), double(az), double(ht)});
+                                }
+                                k::VGap(4);
+                                const auto s_e = f::SliderLine("Speed##lm-ospd", &spd, -360.f,
+                                                               360.f, "%.0f\xC2\xB0/s", 76, 0,
+                                                               f::Resets(45.f));
+                                if ((s_e.released || (s_e.changed && !s_e.active)) && !measuring) {
+                                    d.send_pose(EditorAction::SceneSandboxLightMount,
+                                                double(item->uid),
+                                                {2.0, double(spd), double(item->mount_lag)});
+                                }
+                            } else if (cur_mount >= light_mount_wire::kMountCamera) {
+                                k::VGap(6);
+                                float ox = item->mount_offset[0];
+                                float oy = item->mount_offset[1];
+                                float oz = item->mount_offset[2];
+                                const auto x_e = f::SliderLine("Offset X##lm-ox", &ox, -400.f,
+                                                               400.f, "%.0f u", 76, 0,
+                                                               f::Resets(0.f));
+                                k::VGap(4);
+                                const auto y_e = f::SliderLine("Offset Y##lm-oy", &oy, -400.f,
+                                                               400.f, "%.0f u", 76, 0,
+                                                               f::Resets(0.f));
+                                k::VGap(4);
+                                const auto z_e = f::SliderLine("Offset Z##lm-oz", &oz, -400.f,
+                                                               400.f, "%.0f u", 76, 0,
+                                                               f::Resets(0.f));
+                                if ((x_e.released || y_e.released || z_e.released ||
+                                     (x_e.changed && !x_e.active) || (y_e.changed && !y_e.active) ||
+                                     (z_e.changed && !z_e.active)) &&
+                                    !measuring) {
+                                    d.send_pose(EditorAction::SceneSandboxLightMount,
+                                                double(item->uid),
+                                                {1.0, double(ox), double(oy), double(oz)});
+                                }
+                                if (cur_mount == light_mount_wire::kMountChase ||
+                                    cur_mount == light_mount_wire::kMountDrone) {
+                                    k::VGap(4);
+                                    float lag = item->mount_lag;
+                                    const auto l_e = f::SliderLine("Chase lag##lm-lag", &lag, 0.f,
+                                                                   2.5f, "%.2f s", 76, 0,
+                                                                   f::Resets(0.18f));
+                                    if ((l_e.released || (l_e.changed && !l_e.active)) &&
+                                        !measuring) {
+                                        d.send_pose(EditorAction::SceneSandboxLightMount,
+                                                    double(item->uid),
+                                                    {2.0, double(item->orbit_speed_deg),
+                                                     double(lag)});
+                                    }
+                                }
+                            }
+                            k::VGap(8);
+                            bool lock_on = item->lock_on_mode == light_mount_wire::kLockTarget;
+                            if (k::Checkbox("Lock-on aim##sandbox-lock-on", &lock_on) &&
+                                !measuring) {
+                                const std::uint32_t default_tgt =
+                                    item->lock_target_uid ? item->lock_target_uid
+                                                          : item->mount_target_uid;
+                                d.send_pose(
+                                    EditorAction::SceneSandboxLightMount, double(item->uid),
+                                    {3.0, lock_on ? 1.0 : 0.0, double(default_tgt),
+                                     double(item->lock_anchor)});
+                            }
+                            k::ItemTooltip("Continuously aims this light at the chosen hero or "
+                                           "object anchor every frame.");
+                            if (lock_on) {
+                                k::VGap(6);
+                                int lt_idx = 0;
+                                for (std::size_t i = 1; i < tgt_uids.size(); ++i)
+                                    if (tgt_uids[i] == item->lock_target_uid)
+                                        lt_idx = int(i);
+                                const float pick_w = std::ceil(k::TextWidth("Pick") + 18.0f);
+                                k::BeginRow(34, 8);
+                                k::Label("Aim at", 76);
+                                const int next_lt = f::Combo(
+                                    "##sandbox-lock-tgt", lt_idx, tgt_ptrs.data(),
+                                    int(tgt_ptrs.size()), tgt_ptrs[std::size_t(lt_idx)],
+                                    -(pick_w + 8.0f), false, nullptr);
+                                if (next_lt >= 0 && next_lt != lt_idx && !measuring) {
+                                    d.send_pose(EditorAction::SceneSandboxLightMount,
+                                                double(item->uid),
+                                                {3.0, 1.0, double(tgt_uids[std::size_t(next_lt)]),
+                                                 double(item->lock_anchor)});
+                                }
+                                if (k::Button("Pick##sandbox-lock-pick", pick_w, k::Btn::Quiet) &&
+                                    !measuring) {
+                                    sandbox.viewport_pick.begin(
+                                        PickIntent::LightTarget,
+                                        kPickStageCharacters | kPickStageProps | kPickReplayHeroes,
+                                        (item->uid & 0x7FFFu) | 0x8000u, tgt_roster.sequence);
+                                }
+                                k::EndRow();
+                                k::VGap(6);
+                                int cur_lanc = int(item->lock_anchor < 6 ? item->lock_anchor : 0);
+                                k::BeginRow(34, 8);
+                                k::Label("Aim part", 76);
+                                const int next_lanc =
+                                    f::Combo("##sandbox-lock-anc", cur_lanc, kAnchors, 6,
+                                             kAnchors[cur_lanc], 0.0f, false, nullptr);
+                                if (next_lanc >= 0 && next_lanc != cur_lanc && !measuring) {
+                                    d.send_pose(EditorAction::SceneSandboxLightMount,
+                                                double(item->uid),
+                                                {3.0, 1.0, double(item->lock_target_uid),
+                                                 double(next_lanc)});
+                                }
+                                k::EndRow();
+                            }
                             k::VGap(10);
                         }
                         if (item->light_type != ss::kWireDirectional &&

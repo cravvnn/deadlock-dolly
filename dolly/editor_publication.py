@@ -451,6 +451,40 @@ def publish_optical_dof(app, bridge=None, *, force=False):
             sync_fn(settings.enabled)
         except Exception:  # noqa: BLE001 - never break UI publish
             LOG.debug("Optical DOF ConVar suppression deferred", exc_info=True)
+    publish_killfeed(app, bridge=bridge, force=force)
+    return True
+
+
+def publish_killfeed(app, bridge=None, *, force=False):
+    """Publish DLYKFD01 (Drop 2 C3-4 Clean Kill-Feed & Replay Projectile Follow)."""
+    from . import killfeed_wire
+    if bridge is None:
+        try:
+            bridge = _bridge(app)
+        except Exception:  # noqa: BLE001 - no game, no block
+            return False
+    publish = getattr(bridge, "configure_killfeed", None)
+    if not callable(publish):
+        return False
+    cfg = getattr(getattr(app, "project", None), "kill_feed", killfeed_wire.KILLFEED_DEFAULT)
+    if not isinstance(cfg, killfeed_wire.KillFeedConfig):
+        cfg = killfeed_wire.KILLFEED_DEFAULT
+    cfg = cfg.normalized()
+    idx = getattr(app, "_replay_events_cache", None)
+    player_teams = tuple(getattr(idx, "player_teams", ()) or ())
+    followed_uid = int(getattr(app, "_followed_replay_userid", 0) or 0)
+    followed_team = int(getattr(app, "_followed_replay_team", 0) or 0)
+    sig = (cfg, player_teams, followed_uid, followed_team)
+    if (not force and getattr(app, "_native_killfeed_bridge", None) is bridge
+            and getattr(app, "_native_killfeed_cache", None) == sig):
+        return False
+    try:
+        publish(cfg, player_teams=player_teams, followed_userid=followed_uid,
+                followed_team=followed_team)
+    except Exception:  # noqa: BLE001 - a closed bridge must never break an edit
+        LOG.debug("Kill-feed publish deferred", exc_info=True)
+        return False
+    app._native_killfeed_bridge, app._native_killfeed_cache = bridge, sig
     return True
 
 
@@ -767,7 +801,9 @@ def configure(app):
         from .replay_events import ReplayEventReader
         reader = getattr(app, "_replay_event_reader", None) or setattr(app, "_replay_event_reader", ReplayEventReader()) or app._replay_event_reader
         index = reader.snapshot(getattr(app.controller, "_demo", None))
+        app._replay_events_cache = index
         _publish_cached(app, bridge, "_replay_events", index, fn, index)
+        publish_killfeed(app, bridge=bridge)
     if callable(fn := getattr(bridge, "configure_framing_grid", None)):
         from .cinema import FramingGuide
         grid_binding = settings.action_bindings.get("framing_grid")
@@ -854,7 +890,12 @@ def configure(app):
                       o.name, o.light_type, tuple(o.color), o.intensity, o.radius, o.inner_cone,
                       o.outer_cone, o.cast_shadows, o.include_in_players, o.visible,
                       tuple(rig_pose.wire_rows(o.rig_pose)), o.attach_uid, o.attach_bone, o.softness,
-                      o.volumetric_fog, o.attach_camera, o.natural_falloff, o.soft_y, o.luminaire_scale)
+                      o.volumetric_fog, o.attach_camera, o.natural_falloff, o.soft_y, o.luminaire_scale,
+                      o.mount_mode, o.mount_target_uid, o.mount_anchor, tuple(o.mount_offset),
+                      o.orbit_speed_deg, o.mount_lag, o.lock_on_mode, o.lock_target_uid,
+                      o.lock_anchor, o.isolation_mode, o.isolation_target_uid,
+                      o.beam_haze, o.beam_haze_intensity, o.beam_haze_g,
+                      o.beam_haze_falloff)
                      for o in objects),
                sandbox_active, sandbox_selected, cache, prewarmed,
                repr(anim), anim_playhead, anim_playhead_epoch, anim_autokey, _camera_signature(app.project))

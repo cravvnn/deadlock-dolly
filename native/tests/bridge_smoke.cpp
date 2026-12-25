@@ -2324,12 +2324,28 @@ void editor_input_checks() {
             "F8 close confirmation flashed the panel");
     dolly::key_event(VK_F8, false);
 
-    // F9 returns input only after the controller has hidden the game's replay
-    // HUD and the native view has acknowledged flight. Alt-tab preserves owner.
+    // C3-4: In Replay mode F9 toggles Dolly's True POV without handing off to
+    // Deadlock's native F9 demo UI. In Stage mode F9 preserves Play Hero GameUI
+    // ownership and Alt-Tab preservation.
     editor_set_owner(EditorOwner::Flight);
     dolly::key_event(VK_F9, true);
     dolly::key_event(VK_F9, false);
-    require(dolly::gOwner == EditorOwner::GameUI, "F9 did not suspend editor input");
+    require(dolly::gOwner == EditorOwner::Flight,
+            "Replay F9 must not hand off to legacy GameUI");
+    {
+        const auto& pov_event = dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount];
+        require(pov_event.action == std::uint32_t(EditorAction::SetKillFeedConfig) &&
+                    pov_event.value == 12.0 && pov_event.pose[0] == 2.0,
+                "Replay F9 did not request True POV toggle");
+    }
+    const auto saved_reserved = configured->reserved;
+    configured = std::make_shared<EditorConfig>(*configured);
+    configured->reserved |= kEditorConfigStage;
+    std::atomic_store(&dolly::gConfig, std::shared_ptr<const EditorConfig>(configured));
+    editor_set_owner(EditorOwner::Flight);
+    dolly::key_event(VK_F9, true);
+    dolly::key_event(VK_F9, false);
+    require(dolly::gOwner == EditorOwner::GameUI, "Stage F9 did not suspend editor input");
     auto unfocused = editor_snapshot();
     require(!unfocused.focused && unfocused.owner == EditorOwner::GameUI,
             "Alt-tab erased game UI ownership from native status");
@@ -2339,6 +2355,9 @@ void editor_input_checks() {
     const auto& return_event = dolly::gEvents[(dolly::gLastEvent - 1) % kEditorEventCount];
     require(return_event.action == std::uint32_t(EditorAction::GameUI) && return_event.value == 0,
             "F9 did not request explicit game UI close");
+    configured = std::make_shared<EditorConfig>(*configured);
+    configured->reserved = saved_reserved;
+    std::atomic_store(&dolly::gConfig, std::shared_ptr<const EditorConfig>(configured));
     editor_set_owner(EditorOwner::Flight);
     const auto after_game_ui = event_count();
 
@@ -2548,6 +2567,7 @@ void editor_function_key_lockup_checks() {
     const auto saved_view = editor_snapshot();
     auto configured = std::make_shared<EditorConfig>(*saved);
     configured->playback_flags = 0;
+    configured->reserved |= kEditorConfigStage;
     configured->bindings[4] = {VK_BACK, 0};
     configured->bindings[9] = {VK_F8, 0};
     configured->bindings[10] = {VK_F9, 0};
@@ -3752,7 +3772,9 @@ void editor_framing_checks() {
                         std::uint32_t(EditorAction::SetHudPreset) == 259 &&
                         std::uint32_t(EditorAction::SetAttachDeadEyes) == 260 &&
                         std::uint32_t(EditorAction::ViewportPickCommit) == 261 &&
-                        kEditorActionLast == EditorAction::ViewportPickCommit,
+                        std::uint32_t(EditorAction::SceneSandboxLightMount) == 262 &&
+                        std::uint32_t(EditorAction::SetKillFeedConfig) == 263 &&
+                        kEditorActionLast == EditorAction::SetKillFeedConfig,
                     "Camera cut action ids moved");
             require(editor_enqueue(EditorAction::SetVideoAov, 1.0) &&
                         editor_enqueue(EditorAction::SetVideoAov, double(6u * 256u + 1u)) &&
@@ -4243,7 +4265,7 @@ void anim_wave_wire_checks() {
     // right after the Anim page; the Collab and FX filter pages follow it.
     static_assert(kEditorAnimWaveOffset == 2269184 && kEditorCollabOffset == 2277376 &&
                       kEditorFxFilterOffset == 2281472 && kEditorStageFxCpOffset == 2297856 &&
-                      kEditorStageConstraintsOffset == 2314240 && kMappingBytes == 2330624 &&
+                      kEditorStageConstraintsOffset == 2314240 && kMappingBytes == 2338816 &&
                       kEditorDemoWorkspaceOffset == 2294784,
                   "DLYWAV01 page offset and mapping size");
     static_assert(kEditorAnimAudioOffset == kEditorSceneSandboxOffset + 29184 &&

@@ -1846,26 +1846,33 @@ void OverlayPanel::clear_fx_hover_blink(const EditorSnapshot& state) {
 bool OverlayPanel::native_killfeed_visible(const EditorSnapshot& state) const noexcept {
     if (rail_design_ && rail_design_->test_killfeed_preview)
         return true;
-    if (state.stage || !state.hud_follows_camera_kind || state.bone_picker || state.object_picker)
+    if (state.stage || state.bone_picker || state.object_picker)
         return false;
     const video::Plate plate = video::current_plate();
     if (plate != video::Plate::Unspecified && plate != video::Plate::Color)
         return false;
-    const int kind = state.follow_active                      ? 2
+    const auto kf = editor_killfeed_config();
+    if (kf.enabled())
+        return true;
+    if (!state.hud_follows_camera_kind)
+        return false;
+    const int kind = state.follow_active                         ? 2
                      : (state.attach_preview || state.video_pov) ? 3
-                     : state.playing                          ? 1
-                                                              : 0;
+                     : state.playing                             ? 1
+                                                                 : 0;
     return (state.hud_presets[kind] & 3u) == 1u;
 }
 
-void OverlayPanel::draw_native_killfeed(const EditorSnapshot& state) {
+void OverlayPanel::draw_native_killfeed(const EditorSnapshot& state, ImDrawList* target_dl) {
     namespace k = rail_kit;
     namespace t = rail_theme;
     if (!rail_design_)
         rail_design_ = std::make_shared<RailDesignState>();
     auto& d = *rail_design_;
     auto& io = ImGui::GetIO();
-    const float s = rail_layout_scale(io.DisplaySize, rail_display_dpi_);
+    const auto kf = editor_killfeed_config();
+    const float base_scale = rail_layout_scale(io.DisplaySize, rail_display_dpi_);
+    const float s = base_scale * std::clamp(kf.scale, 0.65f, 1.60f);
     const float font_scale = rail_font_dpi_ > 0.f ? (s / rail_font_dpi_) : 1.f;
     k::Scope scope(d.kit);
     k::SetFonts(rail_font_, rail_medium_, rail_small_, rail_chip_, rail_heading_, rail_font_dpi_,
@@ -1877,26 +1884,30 @@ void OverlayPanel::draw_native_killfeed(const EditorSnapshot& state) {
         std::string victim;
         ImTextureID killer_icon = 0;
         ImTextureID victim_icon = 0;
+        std::uint8_t killer_team = 0;
+        std::uint8_t victim_team = 0;
         float alpha = 1.f;
     };
     std::vector<FeedRow> rows;
     if (d.test_killfeed_preview) {
-        rows.push_back({"Abrams", "Infernus", k::HeroPortraitTexture("atlas"),
-                        k::HeroPortraitTexture("inferno"), 1.0f});
-        rows.push_back({"Haze", "Seven", k::HeroPortraitTexture("haze"),
-                        k::HeroPortraitTexture("gigawatt"), 0.92f});
-        rows.push_back({"Vindicta", "Bebop", k::HeroPortraitTexture("hornet"),
-                        k::HeroPortraitTexture("bebop"), 0.65f});
+        rows.push_back({"Abrams", "Infernus",
+                        kf.show_portraits() ? k::HeroPortraitTexture("atlas") : 0,
+                        kf.show_portraits() ? k::HeroPortraitTexture("inferno") : 0, 2, 3, 1.0f});
+        rows.push_back({"Haze", "Seven",
+                        kf.show_portraits() ? k::HeroPortraitTexture("haze") : 0,
+                        kf.show_portraits() ? k::HeroPortraitTexture("gigawatt") : 0, 3, 2, 0.92f});
+        rows.push_back({"Vindicta", "Bebop",
+                        kf.show_portraits() ? k::HeroPortraitTexture("hornet") : 0,
+                        kf.show_portraits() ? k::HeroPortraitTexture("bebop") : 0, 2, 3, 0.65f});
     } else {
         EditorReplayEvents events{};
         if (!editor_replay_events(events) || events.status != 2 || events.count == 0)
             return;
         auto icon_for = [&](const char* name) -> ImTextureID {
-            if (!name || !name[0])
+            if (!kf.show_portraits() || !name || !name[0])
                 return 0;
             if (ImTextureID direct = k::HeroPortraitTexture(name))
                 return direct;
-            // Match "PlayerName (Hero)" format used in replay kill events.
             if (const char* lp = std::strrchr(name, '(')) {
                 if (const char* rp = std::strchr(lp + 1, ')'); rp && rp > lp + 1) {
                     std::string hero(lp + 1, std::size_t(rp - lp - 1));
@@ -1906,32 +1917,91 @@ void OverlayPanel::draw_native_killfeed(const EditorSnapshot& state) {
             }
             return 0;
         };
+        auto team_for = [&](std::uint32_t userid) -> std::uint8_t {
+            for (std::uint32_t p = 0; p < events.player_count && p < 32u; ++p)
+                if (events.players[p].id == userid)
+                    return kf.player_teams[p];
+            return 0u;
+        };
         const std::int64_t now_tick = std::int64_t(state.tick);
-        constexpr std::int64_t kWindowTicks = 6 * 64;
-        constexpr std::int64_t kFadeTicks = 64;
-        for (int i = int(events.count) - 1; i >= 0 && rows.size() < 5; --i) {
+        const std::int64_t window_ticks =
+            std::max<std::int64_t>(64, std::llround(double(kf.duration_s) * 64.0));
+        const std::int64_t fade_ticks =
+            std::max<std::int64_t>(1, std::llround(double(kf.fade_s) * 64.0));
+        const std::size_t max_rows = std::clamp<std::size_t>(kf.max_rows, 1u, 8u);
+        const std::uint32_t focus_uid =
+            kf.filter_mode == killfeed_wire::kFilterSpecificPlayer ? kf.target_player
+                                                                   : kf.followed_userid;
+        const std::uint8_t focus_team =
+            kf.target_team ? kf.target_team : kf.followed_team;
+
+        for (int i = int(events.count) - 1; i >= 0 && rows.size() < max_rows; --i) {
             const auto& kill = events.kills[i];
             const std::int64_t age = now_tick - std::int64_t(kill.tick);
             if (age < 0)
                 continue;
-            if (age > kWindowTicks)
+            if (age > window_ticks)
                 break;
+            const std::uint8_t kt = team_for(kill.killer);
+            const std::uint8_t vt = team_for(kill.victim);
+            bool keep = true;
+            switch (kf.filter_mode) {
+            case killfeed_wire::kFilterFollowedHero:
+                keep = (focus_uid == 0u) || (kill.killer == focus_uid || kill.victim == focus_uid);
+                break;
+            case killfeed_wire::kFilterFollowedTeam:
+                keep = (focus_team == 0u) || (kt == focus_team || vt == focus_team);
+                break;
+            case killfeed_wire::kFilterSpecificPlayer:
+                keep = (focus_uid == 0u) || (kill.killer == focus_uid || kill.victim == focus_uid);
+                break;
+            case killfeed_wire::kFilterKillsOnly:
+                keep = (focus_uid != 0u)
+                           ? (kill.killer == focus_uid)
+                           : (focus_team == 0u || kt == focus_team);
+                break;
+            case killfeed_wire::kFilterDeathsOnly:
+                keep = (focus_uid != 0u)
+                           ? (kill.victim == focus_uid)
+                           : (focus_team == 0u || vt == focus_team);
+                break;
+            default:
+                break;
+            }
+            if (!keep)
+                continue;
             float a = 1.f;
-            if (age > kWindowTicks - kFadeTicks)
-                a = std::clamp(float(kWindowTicks - age) / float(kFadeTicks), 0.f, 1.f);
+            if (kf.fade_s > 0.01f && age > window_ticks - fade_ticks)
+                a = std::clamp(float(window_ticks - age) / float(fade_ticks), 0.f, 1.f);
             const char* kn = replay_player_name(events, kill.killer);
             const char* vn = replay_player_name(events, kill.victim);
-            rows.push_back({kn, vn, icon_for(kn), icon_for(vn), a});
+            rows.push_back({kn, vn, icon_for(kn), icon_for(vn), kt, vt, a});
         }
     }
     if (rows.empty())
         return;
 
-    ImDrawList* dl = ImGui::GetForegroundDrawList();
-    const bool panel_shown = editor_panel_visible() && state.focused;
-    const float right_x = io.DisplaySize.x - 28.f * s;
-    float y = (panel_shown ? 86.f : 22.f) * s;
+    ImDrawList* dl = target_dl ? target_dl : ImGui::GetForegroundDrawList();
+    const bool panel_shown = !target_dl && editor_panel_visible() && state.focused;
+    const bool on_left = (kf.corner == killfeed_wire::kCornerTopLeft ||
+                          kf.corner == killfeed_wire::kCornerBottomLeft);
+    const bool on_bottom = (kf.corner == killfeed_wire::kCornerBottomRight ||
+                            kf.corner == killfeed_wire::kCornerBottomLeft);
+    const float margin_x = 28.f * base_scale;
+    const float top_y = (panel_shown ? 86.f : 22.f) * base_scale;
     constexpr float kPadX = 10.f, kRowH = 28.f, kIcon = 18.f, kGap = 6.f;
+    const float row_step = (kRowH + 6.f) * s;
+    float y = on_bottom
+                  ? std::max(top_y, io.DisplaySize.y - (panel_shown ? 112.f : 28.f) * base_scale -
+                                        float(rows.size()) * row_step)
+                  : top_y;
+    auto team_accent = [&](std::uint8_t team, float alpha) -> ImU32 {
+        if (!kf.team_colors() || (team != 2u && team != 3u))
+            return 0u;
+        // Deadlock Amber Hand (warm gold) vs Sapphire Flame (cool blue).
+        return (team == 2u) ? IM_COL32(232, 174, 66, int(235.f * alpha))
+                            : IM_COL32(82, 162, 255, int(235.f * alpha));
+    };
     for (const auto& r : rows) {
         const float kw = std::ceil(k::TextWidth(r.killer.c_str(), k::Role::BodyMedium));
         const float vw = std::ceil(k::TextWidth(r.victim.c_str(), k::Role::Body));
@@ -1941,8 +2011,9 @@ void OverlayPanel::draw_native_killfeed(const EditorSnapshot& state) {
              (r.victim_icon ? (kIcon + kGap) : 0.f) + vw) *
             s;
         const float h = kRowH * s;
-        const ImRect card(ImVec2(std::round(right_x - w), std::round(y)),
-                          ImVec2(std::round(right_x), std::round(y + h)));
+        const float x0 = on_left ? margin_x : (io.DisplaySize.x - margin_x - w);
+        const ImRect card(ImVec2(std::round(x0), std::round(y)),
+                          ImVec2(std::round(x0 + w), std::round(y + h)));
         k::DropShadow(dl, card, 4.f, ImVec4(0.f, 0.f, 0.f, 0.35f * r.alpha), 12.f, 3.f);
         ImVec4 bg = t::bg_field_soft;
         bg.w = 0.90f * r.alpha;
@@ -1950,6 +2021,14 @@ void OverlayPanel::draw_native_killfeed(const EditorSnapshot& state) {
         border.w *= r.alpha;
         dl->AddRectFilled(card.Min, card.Max, t::U32(bg), 4.f * s);
         dl->AddRect(card.Min, card.Max, t::U32(border), 4.f * s, 0, std::max(1.f, s));
+        if (const ImU32 kbar = team_accent(r.killer_team, r.alpha)) {
+            dl->AddRectFilled(ImVec2(card.Min.x, card.Min.y + 3.f * s),
+                              ImVec2(card.Min.x + 2.5f * s, card.Max.y - 3.f * s), kbar, 1.5f * s);
+        }
+        if (const ImU32 vbar = team_accent(r.victim_team, r.alpha)) {
+            dl->AddRectFilled(ImVec2(card.Max.x - 2.5f * s, card.Min.y + 3.f * s),
+                              ImVec2(card.Max.x, card.Max.y - 3.f * s), vbar, 1.5f * s);
+        }
 
         float cx = card.Min.x + kPadX * s;
         const float ty = card.Min.y + (h - 18.f * s) * 0.5f;
@@ -1977,7 +2056,7 @@ void OverlayPanel::draw_native_killfeed(const EditorSnapshot& state) {
         ImVec4 vcol = t::text_muted;
         vcol.w *= r.alpha;
         k::PaintText(dl, k::Role::Body, r.victim.c_str(), ImVec2(cx, ty), 18.f, t::U32(vcol));
-        y += h + 6.f * s;
+        y += row_step;
     }
     (void)font_scale;
 }

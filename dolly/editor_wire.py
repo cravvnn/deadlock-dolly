@@ -366,7 +366,15 @@ CINEMA_CRAFT_ACTIONS = (
     "viewport_pick_commit",
 )
 EXTRA_ACTIONS += CINEMA_CRAFT_ACTIONS
-LAST_ACTION = 261
+# Tier 1 Drop 2 actions (strictly after 261):
+#   262 scene_sandbox_light_mount: C3-1/C3-3 Mount, Lock-On, Hero-Only Isolation, Beam Haze
+#   263 set_kill_feed_config: C3-4 Clean Kill-Feed filters, Follow Projectile Follow, True POV
+TIER1_DROP2_ACTIONS = (
+    "scene_sandbox_light_mount",
+    "set_kill_feed_config",
+)
+EXTRA_ACTIONS += TIER1_DROP2_ACTIONS
+LAST_ACTION = 263
 CONFIG_SHUTTER_SAMPLES_SHIFT = 8
 CONFIG_SHUTTER_ANGLE_SHIFT = 11
 CONFIG_SHUTTER_PROFILE_SHIFT = 13

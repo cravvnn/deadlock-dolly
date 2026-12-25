@@ -598,7 +598,13 @@ _LIGHT_FIELDS = frozenset(("light_type", "color", "intensity", "radius", "inner_
                            "outer_cone", "cast_shadows", "include_in_players", "visible",
                            "name", "softness", "volumetric_fog", "soft_y",
                            "luminaire_scale", "attach_camera", "natural_falloff",
-                           "fog_height_falloff"))
+                           "fog_height_falloff",
+                           "mount_mode", "mount_target_uid", "mount_anchor", "mount_offset",
+                           "orbit_speed_deg", "mount_lag",
+                           "lock_on_mode", "lock_target_uid", "lock_anchor",
+                           "isolation_mode", "isolation_target_uid",
+                           "beam_haze", "beam_haze_intensity",
+                           "beam_haze_g", "beam_haze_falloff"))
 
 
 def set_properties(project, index, **changes):
@@ -669,6 +675,47 @@ def set_properties(project, index, **changes):
             if not item.is_light:
                 raise ValueError("A placed prop is not a light")
             item.luminaire_scale = float(value)
+        elif name == "mount_mode":
+            if not item.is_light:
+                raise ValueError("A placed prop is not a light")
+            from . import light_mount_wire as lmw
+            mode = lmw.normalize_mount_mode(value)
+            item.mount_mode = mode
+            item.attach_camera = (mode == "camera")
+        elif name == "lock_on_mode":
+            if not item.is_light:
+                raise ValueError("A placed prop is not a light")
+            from . import light_mount_wire as lmw
+            item.lock_on_mode = lmw.normalize_lock_on_mode(value)
+        elif name in ("mount_anchor", "lock_anchor"):
+            if not item.is_light:
+                raise ValueError("A placed prop is not a light")
+            from . import light_mount_wire as lmw
+            setattr(item, name, lmw.normalize_anchor(value))
+        elif name == "isolation_mode":
+            if not item.is_light:
+                raise ValueError("A placed prop is not a light")
+            from . import light_mount_wire as lmw
+            item.isolation_mode = lmw.normalize_isolation_mode(value)
+        elif name in ("mount_target_uid", "lock_target_uid", "isolation_target_uid"):
+            if not item.is_light:
+                raise ValueError("A placed prop is not a light")
+            setattr(item, name, max(0, int(value)) & 0xFFFFFFFF)
+        elif name == "mount_offset":
+            if not item.is_light:
+                raise ValueError("A placed prop is not a light")
+            item.mount_offset = [float(v) for v in value]
+        elif name in ("orbit_speed_deg", "mount_lag", "beam_haze_intensity",
+                      "beam_haze_g", "beam_haze_falloff"):
+            if not item.is_light:
+                raise ValueError("A placed prop is not a light")
+            setattr(item, name, float(value))
+        elif name == "beam_haze":
+            if type(value) is not bool:
+                raise ValueError("beam haze must be true or false")
+            if not item.is_light:
+                raise ValueError("A placed prop is not a light")
+            item.beam_haze = value
         else:
             raise ValueError(f"Unsupported object property: {name}")
     candidate.validate()

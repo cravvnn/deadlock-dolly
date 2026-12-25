@@ -56,6 +56,13 @@ struct StageLightScatter {
     float radius = 640.0f;
     float color[3] = {1.0f, 0.85f, 0.65f};
     float intensity = 1.0f;
+    float direction[3] = {1.0f, 0.0f, 0.0f};
+    float cos_outer = -1.0f;  // -1 = omnidirectional, > -1 = spotlight/barn cone
+    float cos_inner = -1.0f;
+    float beam_haze_intensity = 0.0f;
+    float beam_haze_g = 0.55f;
+    float beam_haze_falloff = 1.2f;
+    bool beam_haze = false;
 };
 
 float evaluate_sdf_density(const FogVolume& volume, const float p[3]) noexcept;

@@ -1,0 +1,52 @@
+[
+  {
+    "name": "M1: allow self-targeting mount cycle",
+    "replace": [
+      [
+        "/\\ t /= l\n            /\\ targetAlive[t]",
+        "/\\ targetAlive[t]"
+      ]
+    ],
+    "expect": "NoSelfTarget"
+  },
+  {
+    "name": "M2: leave dangling mount target on delete",
+    "replace": [
+      [
+        "/\\ mountTarget' = [l \\in Lights |-> IF mountTarget[l] = t THEN 0 ELSE mountTarget[l]]",
+        "/\\ mountTarget' = mountTarget"
+      ]
+    ],
+    "expect": "DeletedTargetCleared"
+  },
+  {
+    "name": "M3: keep engine light spawned when hero isolation enabled",
+    "replace": [
+      [
+        "/\\ engineSpawned' = [engineSpawned EXCEPT ![l] = ~nextIso]",
+        "/\\ engineSpawned' = engineSpawned"
+      ]
+    ],
+    "expect": "IsolationSuppressesEngineAndShadows"
+  },
+  {
+    "name": "M4: keep shadow slot consumed when hero isolation enabled",
+    "replace": [
+      [
+        "/\\ shadowSlotUsed' = [shadowSlotUsed EXCEPT ![l] = ~nextIso]",
+        "/\\ shadowSlotUsed' = shadowSlotUsed"
+      ]
+    ],
+    "expect": "IsolationSuppressesEngineAndShadows"
+  },
+  {
+    "name": "M5: drop keyframes when switching light type",
+    "replace": [
+      [
+        "/\\ keysPreserved' = [keysPreserved EXCEPT ![l] = TRUE]",
+        "/\\ keysPreserved' = [keysPreserved EXCEPT ![l] = FALSE]"
+      ]
+    ],
+    "expect": "TypeSwitchPreservesKeys"
+  }
+]

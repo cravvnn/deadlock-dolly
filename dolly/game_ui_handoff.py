@@ -102,6 +102,74 @@ class GameUiHandoffMixin:
             self._game_ui_visible = False
             return self.status()
 
+    def toggle_true_pov(self, enabled=None, *, roster_player=None):
+        """Enter or leave Dolly's native Replay True POV without Deadlock's F9 demo UI.
+
+        Uses Deadlock's live spectator follow camera with ``hud_free_cursor 0`` and
+        ``citadel_hide_replay_hud 1`` so Replay F9 / True POV never steals the
+        cursor or opens Valve's legacy F9 overlay. Stage F9 (``Play hero``) is
+        untouched and continues to use ``toggle_game_ui``.
+        """
+        with self._op_lock:
+            if self._stage_map:
+                return self.toggle_game_ui(enabled=enabled)
+            target_on = (not bool(getattr(self, "_follow_active", False))) if enabled is None else bool(enabled)
+            if not target_on:
+                if getattr(self, "_follow_active", False):
+                    stop_fn = getattr(self, "stop_game_follow", None)
+                    if callable(stop_fn):
+                        stop_fn()
+                self._game_ui_visible = False
+                self.enter_native_flight()
+                self._message("Returned to Dolly free camera.")
+                return self.status()
+            self._require_demo(require_tick=False)
+            bridge = self._native_bridge()
+            player = roster_player
+            if player is None and callable(getattr(bridge, "editor_roster", None)):
+                roster = bridge.editor_roster() or {}
+                players = roster.get("players") or []
+                if players:
+                    player = dict(players[0])
+            from .follow_camera import FollowSettings
+            settings = getattr(self, "_follow_settings", None)
+            if not isinstance(settings, FollowSettings):
+                settings = FollowSettings()
+            if player is not None and callable(getattr(self, "start_selected_game_follow", None)):
+                self.start_selected_game_follow(settings, player, _from_panel=True)
+                self._game_ui_visible = False
+                self._message("True POV active (Replay F9 native demo UI bypassed).")
+                return self.status()
+            # Fallback when roster has not populated yet: release Dolly camera into
+            # clean spectator view without showing hud_free_cursor or native F9 UI.
+            self._remember_game_ui_settings()
+            self._halt(native_action="release")
+            self._invalidate_paused_camera()
+            self._request("citadel_spectator_mode 3; citadel_hide_replay_hud 1; hud_free_cursor 0")
+            self._game_ui_visible = False
+            self._message("True POV active.")
+            return self.status()
+
+    def set_ally_enemy_team_colors(self, enabled: bool):
+        """Switch Deadlock's POV team/minimap color scheme via ``citadel_use_spectator_team_colors``.
+
+        Verified on Build 6959: ``citadel_use_spectator_team_colors 0`` switches
+        the live HUD & minimap to Ally-Green / Enemy-Red POV colors; ``1`` uses
+        Amber / Sapphire spectator colors. Original value is journaled in
+        ``_game_ui_restore`` and restored on Stop / Close.
+        """
+        with self._op_lock:
+            if self._stage_map:
+                return self.status()
+            cvar = "citadel_use_spectator_team_colors"
+            if cvar not in self._game_ui_restore:
+                cur = read_cvar_value(cvar, self._request(cvar))
+                if cur is not None:
+                    self._game_ui_restore[cvar] = cur
+            want = 0 if enabled else 1
+            self._request(f"{cvar} {want}")
+            return self.status()
+
     def _detach_spectator_view(self):
         self._remember_spectator_hero()
         self._suppress_own_health_hud()

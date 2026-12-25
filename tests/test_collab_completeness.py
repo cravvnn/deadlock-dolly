@@ -50,6 +50,7 @@ COLLAB_LOCAL_ONLY_PROJECT_FIELDS = frozenset({
     "aov_profile",                  # local HDR EXR / AOV export pass selection
     "hud_presets",                  # local per-camera-kind HUD visibility preset
     "optical_dof",                  # local scene-linear Optical DOF settings
+    "kill_feed",                    # local Clean Kill-Feed & Replay projectile follow settings
 })
 
 # Project fields synced per-player under tl:<peer_id>:* (mirrored during True Follow).
@@ -83,6 +84,7 @@ COLLAB_EXPLICIT_LOCAL_ACTIONS = frozenset({
     "clear_camera_curve_preview", "level_view", "seek_camera",
     "collab_command", "replay_lift_to_stage",
     "set_hud_preset", "viewport_pick_commit",
+    "set_kill_feed_config",
 })
 
 

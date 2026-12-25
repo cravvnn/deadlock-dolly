@@ -1154,7 +1154,7 @@ bool build_barn_light(const Item& item, BarnLight& out) noexcept {
 }
 
 std::uint32_t light_shadow_maps(const Item& item) noexcept {
-    if (!item.is_light || !item.visible() || !item.cast_shadows())
+    if (!item.is_light || !item.visible() || !item.cast_shadows() || item.hero_isolation())
         return 0;
     if (uses_barn_light(item.light_type)) {
         BarnLight light{};
@@ -1380,7 +1380,7 @@ bool set_inline_int_attribute(unsigned char* table, std::uint32_t key,
 }
 
 bool spawnable(const Item& item) noexcept {
-    if (item.plume() || item.fog_volume())
+    if (item.plume() || item.fog_volume() || item.hero_isolation())
         return false;
     return item.is_light || item.has_model();
 }
@@ -1502,6 +1502,28 @@ std::uint32_t collect_fog_scatter_lights(const Config& config, fog::StageLightSc
         }
         light.radius = std::clamp(item.radius, kRadiusMin, kRadiusMax);
         light.intensity = std::clamp(item.intensity, 0.0f, kIntensityMax);
+        {
+            constexpr float kD2R = 3.14159265358979323846f / 180.0f;
+            const float pr = item.angles[0] * kD2R;
+            const float yr = item.angles[1] * kD2R;
+            const float cp = std::cos(pr);
+            light.direction[0] = cp * std::cos(yr);
+            light.direction[1] = cp * std::sin(yr);
+            light.direction[2] = -std::sin(pr);
+            if (item.light_type == kWireSpot || item.light_type == kWireBarn) {
+                const float outer_deg = std::clamp(item.outer_cone, 1.0f, 89.5f);
+                const float inner_deg = std::clamp(item.inner_cone, 0.0f, outer_deg);
+                light.cos_outer = std::cos(outer_deg * kD2R);
+                light.cos_inner = std::cos(inner_deg * kD2R);
+            } else {
+                light.cos_outer = -1.0f;
+                light.cos_inner = -1.0f;
+            }
+            light.beam_haze = item.beam_haze();
+            light.beam_haze_intensity = item.beam_haze() ? item.haze_intensity : 0.0f;
+            light.beam_haze_g = item.haze_scatter_g;
+            light.beam_haze_falloff = item.haze_falloff;
+        }
         out[count++] = light;
     }
     return count;

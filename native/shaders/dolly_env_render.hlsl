@@ -60,6 +60,8 @@ struct FogVolumeGPU {
 struct FogLightGPU {
     float4 posRadius;
     float4 colorIntensity;
+    float4 dirCosOuter;
+    float4 hazeParams; // x=cosInner, y=beamHazeIntensity, z=hazeG, w=hazeFalloff
 };
 
 cbuffer EnvConstants : register(b0) {
@@ -1653,10 +1655,40 @@ float4 MarchRay(float2 px, float3 rayDir, float hitDist, float stepScale) {
         float3 albedo;
         float load;
         float sigma = SampleVolumeAt(q, floorHere, true, albedo, load);
-        if (sigma <= 1e-5) continue;
-
         float distFade = 1.0 - smoothstep(maxDist * 0.85, maxDist, t);
         sigma *= distFade;
+#if ENV_PLUMES
+        float3 beamScatter = float3(0.0, 0.0, 0.0);
+        if (fogInfo.z > 0.5) {
+            int bhCount = min(int(fogInfo.y + 0.5), FOG_LIGHTS);
+            [loop] for (int bi = 0; bi < bhCount; ++bi) {
+                float bhInt = fogLights[bi].hazeParams.y;
+                if (bhInt <= 1e-4) continue;
+                float3 fromL = q - fogLights[bi].posRadius.xyz;
+                float lDist = length(fromL);
+                float lRad = max(fogLights[bi].posRadius.w, 16.0);
+                if (lDist >= lRad || lDist < 4.0) continue;
+                float3 lToQ = fromL / lDist;
+                float coneMask = 1.0;
+                if (fogLights[bi].dirCosOuter.w > -0.99) {
+                    float cAng = dot(lToQ, normalize(fogLights[bi].dirCosOuter.xyz));
+                    float cOut = fogLights[bi].dirCosOuter.w;
+                    float cIn = max(fogLights[bi].hazeParams.x, cOut + 1e-4);
+                    coneMask = smoothstep(cOut, cIn, cAng);
+                }
+                if (coneMask <= 1e-4) continue;
+                float fallExp = max(fogLights[bi].hazeParams.w, 0.2);
+                float radial = pow(saturate(1.0 - lDist / lRad), fallExp);
+                float phaseB = 0.25 + 0.75 * saturate(PhaseHG(dot(rayDir, -lToQ), fogLights[bi].hazeParams.z) * 2.2);
+                float beamSigma = bhInt * 0.0022 * coneMask * radial * distFade;
+                beamScatter += fogLights[bi].colorIntensity.rgb * fogLights[bi].colorIntensity.w *
+                               beamSigma * phaseB * dt;
+            }
+            if (max(beamScatter.r, max(beamScatter.g, beamScatter.b)) > 1e-6) {
+                scatter += trans * beamScatter;
+            }
+        }
+#endif
         if (sigma <= 1e-5) continue;
 
         float2 quv = MapUV(q.xy);
@@ -1695,7 +1727,7 @@ float4 MarchRay(float2 px, float3 rayDir, float hitDist, float stepScale) {
 
 bool PlumesOn() {
 #if ENV_PLUMES
-    return (sunColor.w > 0.5 && styleB.w > 0.5) || (fogInfo.x > 0.5);
+    return (sunColor.w > 0.5 && styleB.w > 0.5) || (fogInfo.x > 0.5) || (fogInfo.z > 0.5);
 #else
     return false;
 #endif

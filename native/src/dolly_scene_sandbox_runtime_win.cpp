@@ -25,6 +25,8 @@
 #include "dolly_rig_expressions.hpp"
 #include "dolly_rig_ik.hpp"
 #include "dolly_rig_morphs.hpp"
+#include "dolly_hero_relight_dx11.hpp"
+#include "dolly_light_mount.hpp"
 #include "dolly_player_capture.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
 #include "dolly_weather_runtime.hpp"
@@ -5534,8 +5536,19 @@ void publish_plumes(const Config* config) noexcept {
     }
 
     std::array<fog::StageLightScatter, fog::kMaxFogScatterLights> next_lights{};
+    bool has_beam_haze = false;
+    if (config) {
+        const std::uint32_t cn = std::min<std::uint32_t>(config->count, scene_sandbox::kMaxItems);
+        for (std::uint32_t i = 0; i < cn; ++i) {
+            if (config->items[i].is_light && config->items[i].visible() &&
+                config->items[i].beam_haze() && config->items[i].haze_intensity > 1e-4f) {
+                has_beam_haze = true;
+                break;
+            }
+        }
+    }
     const std::uint32_t light_count =
-        (config && fog_count > 0)
+        (config && (fog_count > 0 || has_beam_haze))
             ? scene_sandbox::collect_fog_scatter_lights(*config, next_lights.data(),
                                                         std::uint32_t(next_lights.size()))
             : 0u;
@@ -5545,6 +5558,13 @@ void publish_plumes(const Config* config) noexcept {
         weather_runtime::set_fog_scatter_lights(
             light_count ? gFogScatterLights.data() : nullptr, light_count);
     }
+
+    std::array<hero_relight::IsolationLight, hero_relight::kMaxIsolationLights> next_iso{};
+    const std::uint32_t iso_count =
+        config ? hero_relight::collect_isolation_lights(*config, next_iso.data(),
+                                                        std::uint32_t(next_iso.size()))
+               : 0u;
+    hero_relight::submit_lights(iso_count ? next_iso.data() : nullptr, iso_count);
 }
 
 void clear_plumes() noexcept {
@@ -5554,6 +5574,7 @@ void clear_plumes() noexcept {
     weather_runtime::clear_emitters();
     weather_runtime::clear_fog_volumes();
     weather_runtime::clear_fog_scatter_lights();
+    hero_relight::clear_lights();
 }
 
 void tick_on_game_thread() noexcept {
@@ -5703,18 +5724,24 @@ void tick_on_game_thread() noexcept {
     const auto revision = gLoadRevision.load(std::memory_order_acquire);
     const auto generation = gWorldGeneration.load(std::memory_order_acquire);
     const auto pose_revision = gPoseRevision.load(std::memory_order_acquire);
-    bool has_cam_lights = false;
-    for (std::uint32_t i = 0; i < desired->count; ++i) {
-        if (desired->items[i].is_light && desired->items[i].attach_camera()) {
-            has_cam_lights = true;
-            break;
-        }
-    }
+    const bool has_cam_lights = light_mount::has_dynamic_mounts(*desired);
     const auto cam_rev = gViewCameraRevision.load(std::memory_order_acquire);
+    const bool has_non_cam_mounts = [&]() noexcept {
+        for (std::uint32_t i = 0; i < desired->count; ++i) {
+            const auto& it = desired->items[i];
+            if (!it.is_light)
+                continue;
+            if ((it.mount_mode >= light_mount_wire::kMountMounted) ||
+                it.lock_on_mode != light_mount_wire::kLockOff)
+                return true;
+        }
+        return false;
+    }();
     const bool cam_lights_changed =
-        has_cam_lights && gViewCameraSet.load(std::memory_order_acquire) &&
-        gViewCameraAnglesSet.load(std::memory_order_acquire) &&
-        cam_rev != gAppliedCamLightRevision;
+        has_non_cam_mounts ||
+        (has_cam_lights && gViewCameraSet.load(std::memory_order_acquire) &&
+         gViewCameraAnglesSet.load(std::memory_order_acquire) &&
+         cam_rev != gAppliedCamLightRevision);
     // Nothing changed: leave before the 42 KiB private copy. A stationary frame
     // of a 120 fps drag must stay cheap.
     static Config override_config;
@@ -5745,21 +5772,86 @@ void tick_on_game_thread() noexcept {
             override_used = true;
         if (constraints_active && apply_stage_constraints(override_config))
             override_used = true;
-        if (has_cam_lights && gViewCameraSet.load(std::memory_order_acquire) &&
-            gViewCameraAnglesSet.load(std::memory_order_acquire)) {
+        if (has_cam_lights) {
+            static std::array<light_mount::ChaseState, light_mount::kMaxChaseStates> gChaseStates{};
+            static double gLastMountWall = 0.0;
+            const double now_wall = wall_seconds();
+            const float dt_mount = (gLastMountWall > 0.0 && now_wall > gLastMountWall)
+                                       ? static_cast<float>(std::min(now_wall - gLastMountWall, 0.1))
+                                       : 0.016f;
+            gLastMountWall = now_wall;
+            const double eval_time = (stage_step.shot_live || gAnimClockMoving || gAnimScrubbingLive)
+                                         ? gAnimTime
+                                         : (stage_step.replay >= 0.0 ? stage_step.replay : now_wall);
+
+            std::array<light_mount::TargetPose, scene_sandbox::kMaxItems + 32> targets{};
+            std::size_t target_count = 0;
+            // 1. Stage placed items (including bone anchors for characters).
+            for (std::uint32_t i = 0; i < override_config.count && target_count < targets.size(); ++i) {
+                const auto& it = override_config.items[i];
+                if (!it.uid || it.is_light)
+                    continue;
+                auto& tp = targets[target_count++];
+                tp = light_mount::TargetPose{};
+                tp.uid = it.uid;
+                for (int a = 0; a < 3; ++a)
+                    tp.origin[a] = it.position[a];
+                tp.yaw_deg = it.angles[1];
+                // Fill live rig bone anchors when available.
+                for (std::size_t li = 0; li < gLiveCount; ++li) {
+                    if (gLive[li].state.uid != it.uid || !gLive[li].rig)
+                        continue;
+                    const auto& af = gLive[li].rig->attach_frames;
+                    const std::uint32_t av = gLive[li].rig->attach_valid;
+                    // rig::kAttachPointCount maps pelvis/chest/head/hand_l/hand_r when valid.
+                    constexpr std::pair<std::uint8_t, int> kMap[] = {
+                        {light_mount_wire::kAnchorPelvis, 0},
+                        {light_mount_wire::kAnchorChest, 1},
+                        {light_mount_wire::kAnchorHead, 2},
+                        {light_mount_wire::kAnchorHandL, 3},
+                        {light_mount_wire::kAnchorHandR, 4},
+                    };
+                    for (const auto& m : kMap) {
+                        if (m.second < int(rig::kAttachPointCount) &&
+                            (av & (1u << m.second)) != 0u) {
+                            for (int a = 0; a < 3; ++a)
+                                tp.anchors[m.first][a] = af[m.second].position[a];
+                            tp.anchor_valid[m.first] = true;
+                        }
+                    }
+                    break;
+                }
+            }
+            // 2. Live Replay hero poses (UID = 0x80000000 | entity_index).
+            float hero_origins[32][3]{};
+            std::uint32_t hero_slots[32]{};
+            const std::uint32_t hero_n =
+                weather_runtime::live_hero_poses(hero_origins, hero_slots, 32u);
+            for (std::uint32_t hi = 0; hi < hero_n && target_count < targets.size(); ++hi) {
+                auto& tp = targets[target_count++];
+                tp = light_mount::TargetPose{};
+                tp.uid = light_mount_wire::kReplayUidBit | (hero_slots[hi] & 0x3FFFu);
+                for (int a = 0; a < 3; ++a)
+                    tp.origin[a] = hero_origins[hi][a];
+                tp.yaw_deg = 0.0f;
+            }
+
             double cam_pos[3]{}, cam_ang[3]{};
-            for (int axis = 0; axis < 3; ++axis) {
-                cam_pos[axis] = gViewCamera[axis].load(std::memory_order_relaxed);
-                cam_ang[axis] = gViewCameraAngles[axis].load(std::memory_order_relaxed);
+            const bool have_cam = gViewCameraSet.load(std::memory_order_acquire) &&
+                                  gViewCameraAnglesSet.load(std::memory_order_acquire);
+            if (have_cam) {
+                for (int axis = 0; axis < 3; ++axis) {
+                    cam_pos[axis] = gViewCamera[axis].load(std::memory_order_relaxed);
+                    cam_ang[axis] = gViewCameraAngles[axis].load(std::memory_order_relaxed);
+                }
+                gAppliedCamLightRevision = cam_rev;
             }
-            for (std::uint32_t i = 0; i < override_config.count; ++i) {
-                if (override_config.items[i].is_light &&
-                    override_config.items[i].attach_camera() &&
-                    scene_sandbox::resolve_camera_attached_light(override_config.items[i], cam_pos,
-                                                                 cam_ang))
-                    override_used = true;
-            }
-            gAppliedCamLightRevision = cam_rev;
+            if (light_mount::resolve_light_mounts(
+                    override_config, targets.data(), target_count,
+                    have_cam ? cam_pos : nullptr, have_cam ? cam_ang : nullptr,
+                    eval_time, dt_mount, gChaseStates.data(), gChaseStates.size(),
+                    false))
+                override_used = true;
         }
         if (drag.active &&
             scene_sandbox::apply_drag_override(override_config, drag.uid, drag.position,

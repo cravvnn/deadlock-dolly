@@ -524,13 +524,102 @@ def _scene_set(app, event, publish, *, kind, move=None, **changes):
 
 
 def _scene_set_light_type(app, event, publish):
+    from . import light_mount_wire
     from .object_library import LIGHT_TYPES
     index = _scene_index(event)
     value = _scene_pose_values(event, 1)[0]
     if value != int(value) or not 0 <= int(value) < len(LIGHT_TYPES):
         raise ValueError("Choose a light type from the library")
-    app.project = picks.set_properties(app.project, index, light_type=LIGHT_TYPES[int(value)])
+    new_type = LIGHT_TYPES[int(value)]
+    objects = list(getattr(app.project, "objects", None) or ())
+    changes = {"light_type": new_type}
+    if 0 <= index < len(objects) and getattr(objects[index], "is_light", False):
+        cur = objects[index]
+        # Lossless switch: preserve uid, position, angles, mount/lock/haze,
+        # and Anim timeline move keys while rescaling intensity between
+        # Local (spot/omni/barn) and Parallel (directional/ortho) types.
+        changes["intensity"] = light_mount_wire.lossless_light_type_intensity(
+            cur.intensity, cur.light_type, new_type)
+    app.project = picks.set_properties(app.project, index, **changes)
     _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, "light_type"))
+
+
+def _scene_sandbox_light_mount(app, event, publish):
+    from . import light_mount_wire as lmw
+    raw_uid = event.get("value")
+    if (isinstance(raw_uid, bool) or not isinstance(raw_uid, (int, float))
+            or not math.isfinite(raw_uid) or raw_uid != int(raw_uid) or int(raw_uid) <= 0):
+        raise ValueError("Light mount requires a valid light uid.")
+    uid = int(raw_uid)
+    objects = list(getattr(app.project, "objects", None) or ())
+    index = next((i for i, o in enumerate(objects) if getattr(o, "uid", 0) == uid), -1)
+    if index < 0 or not getattr(objects[index], "is_light", False):
+        raise ValueError("Choose a placed light first.")
+    pose = _scene_pose_values(event, 7)
+    op = int(pose[0])
+    if pose[0] != op or not 0 <= op <= 5:
+        raise ValueError("Unknown light mount operation.")
+    changes = {}
+    if op == 0:
+        mode = int(pose[1])
+        if pose[1] != mode or not 0 <= mode < len(lmw.MOUNT_MODES):
+            raise ValueError("Unknown light mount mode.")
+        anchor = int(pose[3])
+        if pose[3] != anchor or not 0 <= anchor < len(lmw.ANCHOR_POINTS):
+            raise ValueError("Unknown light mount anchor.")
+        changes = {
+            "mount_mode": lmw.MOUNT_MODES[mode],
+            "mount_target_uid": max(0, int(pose[2])) & 0xFFFFFFFF,
+            "mount_anchor": lmw.ANCHOR_POINTS[anchor],
+        }
+    elif op == 1:
+        changes = {
+            "mount_offset": [
+                max(-lmw.MAX_OFFSET, min(lmw.MAX_OFFSET, float(pose[1]))),
+                max(-lmw.MAX_OFFSET, min(lmw.MAX_OFFSET, float(pose[2]))),
+                max(-lmw.MAX_OFFSET, min(lmw.MAX_OFFSET, float(pose[3]))),
+            ],
+        }
+    elif op == 2:
+        changes = {
+            "orbit_speed_deg": max(-lmw.MAX_ORBIT_SPEED, min(lmw.MAX_ORBIT_SPEED, float(pose[1]))),
+            "mount_lag": max(0.0, min(lmw.MAX_LAG_SECONDS, float(pose[2]))),
+        }
+    elif op == 3:
+        lock_mode = int(pose[1])
+        if pose[1] != lock_mode or lock_mode not in (0, 1):
+            raise ValueError("Light lock-on mode must be off or target.")
+        anchor = int(pose[3])
+        if pose[3] != anchor or not 0 <= anchor < len(lmw.ANCHOR_POINTS):
+            raise ValueError("Unknown light lock-on anchor.")
+        changes = {
+            "lock_on_mode": lmw.LOCK_ON_MODES[lock_mode],
+            "lock_target_uid": max(0, int(pose[2])) & 0xFFFFFFFF,
+            "lock_anchor": lmw.ANCHOR_POINTS[anchor],
+        }
+    elif op == 4:
+        iso_mode = int(pose[1])
+        if pose[1] != iso_mode or not 0 <= iso_mode < len(lmw.ISOLATION_MODES):
+            raise ValueError("Unknown hero isolation mode.")
+        iso_uid = max(0, int(pose[2])) & 0xFFFFFFFF
+        if lmw.ISOLATION_MODES[iso_mode] != "specific_hero":
+            iso_uid = 0
+        changes = {
+            "isolation_mode": lmw.ISOLATION_MODES[iso_mode],
+            "isolation_target_uid": iso_uid,
+        }
+    elif op == 5:
+        changes = {
+            "beam_haze": bool(int(pose[1]) != 0),
+            "beam_haze_intensity": max(lmw.MIN_HAZE_INTENSITY,
+                                       min(lmw.MAX_HAZE_INTENSITY, float(pose[2]))),
+            "beam_haze_g": max(lmw.MIN_HAZE_G,
+                               min(lmw.MAX_HAZE_G, float(pose[3]))),
+            "beam_haze_falloff": max(lmw.MIN_HAZE_FALLOFF,
+                                     min(lmw.MAX_HAZE_FALLOFF, float(pose[4]))),
+        }
+    app.project = picks.set_properties(app.project, index, **changes)
+    _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, f"light_mount_{op}"))
 
 
 def _scene_set_color(app, event, publish):
@@ -5030,6 +5119,83 @@ def _dispatch(app, event, bridge, *, publish):
     elif action == "viewport_pick_commit":
         from . import viewport_pick
         viewport_pick.handle_pick_commit(app, event, bridge, publish)
+    elif action == "set_kill_feed_config":
+        from . import editor_publication, killfeed_wire as kfw
+        raw_op = event.get("value")
+        pose = event.get("pose") or ()
+        if (isinstance(raw_op, bool) or not isinstance(raw_op, (int, float))
+                or not math.isfinite(raw_op) or raw_op != int(raw_op)
+                or not 0 <= int(raw_op) <= 13 or len(pose) < 1):
+            raise ValueError("Invalid kill-feed or POV configuration payload.")
+        op = int(raw_op)
+        cur = getattr(app.project, "kill_feed", kfw.KILLFEED_DEFAULT)
+        if not isinstance(cur, kfw.KillFeedConfig):
+            cur = kfw.KILLFEED_DEFAULT
+        cur = cur.normalized()
+        if op == 12:
+            # Replay F9 / True POV toggle (replaces legacy F9 native Deadlock UI handoff).
+            want_raw = int(pose[0])
+            want_on = (not cur.true_pov_active) if want_raw == 2 else bool(want_raw)
+            app.project.kill_feed = cur.updated(true_pov_active=want_on)
+            editor_publication.publish_killfeed(app, bridge=bridge, force=True)
+            toggle_pov = getattr(getattr(app, "controller", None), "toggle_true_pov", None)
+            if callable(toggle_pov):
+                _native_operation(app, "Switching True POV",
+                                  lambda: toggle_pov(enabled=want_on), bridge)
+            else:
+                publish()
+            return
+        updates = {}
+        msg = "Updated clean killfeed."
+        if op == 0:
+            updates["enabled"] = bool(int(pose[0]))
+            msg = f"Clean killfeed {'on' if updates['enabled'] else 'off'}."
+        elif op == 1:
+            idx = max(0, min(len(kfw.FILTER_MODES) - 1, int(pose[0])))
+            updates["filter_mode"] = kfw.FILTER_MODES[idx]
+        elif op == 2:
+            updates["target_player"] = max(0, int(pose[0]))
+        elif op == 3:
+            t = int(pose[0])
+            updates["target_team"] = t if t in (0, 2, 3) else 0
+        elif op == 4:
+            idx = max(0, min(len(kfw.CORNERS) - 1, int(pose[0])))
+            updates["corner"] = kfw.CORNERS[idx]
+        elif op == 5:
+            updates["max_rows"] = max(1, min(8, int(pose[0])))
+        elif op == 6:
+            updates["duration_s"] = max(1.0, min(15.0, float(pose[0])))
+        elif op == 7:
+            updates["fade_s"] = max(0.0, min(3.0, float(pose[0])))
+        elif op == 8:
+            updates["scale"] = max(0.65, min(1.60, float(pose[0])))
+        elif op == 9:
+            updates["show_portraits"] = bool(int(pose[0]))
+        elif op == 10:
+            updates["team_colors"] = bool(int(pose[0]))
+        elif op == 11:
+            updates["projectile_follow"] = bool(int(pose[0]))
+            if len(pose) > 1:
+                updates["projectile_return_hero"] = bool(int(pose[1]))
+            if len(pose) > 2:
+                updates["projectile_behind"] = max(24.0, min(900.0, float(pose[2])))
+            if len(pose) > 3:
+                updates["projectile_height"] = max(-200.0, min(300.0, float(pose[3])))
+            if len(pose) > 4:
+                updates["projectile_return_s"] = max(0.0, min(3.0, float(pose[4])))
+            msg = f"Projectile follow {'on' if updates['projectile_follow'] else 'off'}."
+        elif op == 13:
+            updates["ally_enemy_minimap"] = bool(int(pose[0]))
+            set_colors = getattr(getattr(app, "controller", None), "set_ally_enemy_team_colors", None)
+            if callable(set_colors):
+                _native_operation(app, "Updating team colors",
+                                  lambda: set_colors(bool(updates["ally_enemy_minimap"])), bridge)
+        app.project.kill_feed = cur.updated(**updates)
+        if hasattr(app, "_mark_dirty"):
+            app._mark_dirty()
+        app.status_text.set(msg)
+        editor_publication.publish_killfeed(app, bridge=bridge, force=True)
+        publish()
     elif action == "object_picker_open":
         _object_picker_open(app, bridge, publish)
     elif action == "object_picker_cancel":
@@ -6548,6 +6714,7 @@ _SIMPLE_EVENT_HANDLERS = {
     "scene_sandbox_delete": _scene_delete,
     "scene_sandbox_transform": _scene_transform,
     "scene_sandbox_set_light_type": _scene_set_light_type,
+    "scene_sandbox_light_mount": _scene_sandbox_light_mount,
     "scene_sandbox_set_color": _scene_set_color,
     "scene_sandbox_set_intensity": _scene_set_intensity,
     "scene_sandbox_set_radius": _scene_set_radius,

@@ -9,6 +9,8 @@
 #include "dolly_post_fx_wire.hpp"
 #include "dolly_fx_filter_wire.hpp"
 #include "dolly_demo_workspace_wire.hpp"
+#include "dolly_light_mount.hpp"
+#include "dolly_killfeed_wire.hpp"
 #include <windows.h>
 #include <atomic>
 #include <algorithm>
@@ -76,6 +78,9 @@ std::shared_ptr<const EditorCameraList> gCameraList;
 // decoded snapshot is what the UI and the runtime read.
 std::shared_ptr<const SceneSandboxWireBlock> gSceneSandboxWire;
 std::shared_ptr<const SceneSandboxConfig> gSceneSandboxConfig;
+std::uint32_t gLightMountSequence = 0;
+std::shared_ptr<const killfeed_wire::Config> gKillFeedConfig;
+std::uint32_t gKillFeedSequence = 0;
 std::shared_ptr<const rig::PoseConfig> gSceneRigConfig;
 std::uint32_t gSceneRigSequence = 0;
 // DLYANM01: the decoded animation timeline (the dock draws it, the runtime
@@ -497,6 +502,16 @@ void dispatch(EditorAction action) noexcept {
     if (action == EditorAction::GameUI) {
         if (close_reshade_for(3))
             return;
+        const auto snap = editor_snapshot();
+        if (!snap.stage) {
+            // C3-4: Replay F9 toggles Dolly's native True POV mode instead of
+            // handing off to Deadlock's native F9 demo UI. Stage F9 ("Play hero")
+            // and Curves F9 ("Easy Ease") keep their exact existing behavior.
+            CameraPose toggle_pose{};
+            toggle_pose[0] = 2.0;
+            editor_enqueue(EditorAction::SetKillFeedConfig, 12.0, &toggle_pose);
+            return;
+        }
         bool open = owner != EditorOwner::GameUI;
         if (editor_enqueue(action, open ? 1 : 0) && open)
             editor_set_owner(EditorOwner::GameUI);
@@ -1632,6 +1647,18 @@ void editor_set_demo_workspace_snapshot_for_test(
     std::shared_ptr<const demo_workspace_wire::Snapshot> snapshot) noexcept {
     std::atomic_store(&gDemoWorkspaceSnapshot, std::move(snapshot));
 }
+killfeed_wire::Config editor_killfeed_config() noexcept {
+    auto cfg = std::atomic_load(&gKillFeedConfig);
+    if (!cfg || !gConnected.load())
+        return killfeed_wire::Config{};
+    return *cfg;
+}
+void editor_set_killfeed_config_for_test(const killfeed_wire::Config* cfg) noexcept {
+    if (!cfg)
+        std::atomic_store(&gKillFeedConfig, std::shared_ptr<const killfeed_wire::Config>{});
+    else
+        std::atomic_store(&gKillFeedConfig, std::make_shared<const killfeed_wire::Config>(*cfg));
+}
 EditorBinding editor_replay_key(ReplayKey key) noexcept {
     const unsigned index = unsigned(key);
     if (index >= kReplayKeyCount)
@@ -2687,6 +2714,30 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
             if (!std::isfinite((*pose_override)[i]))
                 return false;
     }
+    if (action == EditorAction::SceneSandboxLightMount) {
+        if (!pose_override || !state.ready || state.busy || state.playing ||
+            editor_recording_locks_cameras(editor_recording_status().state) ||
+            !std::isfinite(value) || value != std::floor(value) || value < 1.0 ||
+            value > 16777215.0)
+            return false;
+        for (int i = 0; i < 7; ++i)
+            if (!std::isfinite((*pose_override)[i]))
+                return false;
+        const double op = (*pose_override)[0];
+        if (op != std::floor(op) || op < 0.0 || op > 5.0)
+            return false;
+    }
+    if (action == EditorAction::SetKillFeedConfig) {
+        if (!pose_override || !std::isfinite(value) || value != std::floor(value) || value < 0.0 ||
+            value > 13.0)
+            return false;
+        if (value == 12.0 &&
+            (state.busy || editor_recording_locks_cameras(editor_recording_status().state)))
+            return false;
+        for (int i = 0; i < 7; ++i)
+            if (!std::isfinite((*pose_override)[i]))
+                return false;
+    }
     if (action == EditorAction::SetDebugView &&
         (!state.ready || !state.debug_view_available || state.busy || state.playing ||
          state.blender_exporting ||
@@ -3421,6 +3472,23 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                             }
                         }
                         if (ext_settled) {
+                            auto* lm_source = memory + light_mount_wire::kOffset;
+                            auto* lm_sequence = reinterpret_cast<volatile LONG*>(lm_source + 8);
+                            for (int attempt = 0; attempt < 4; ++attempt) {
+                                const LONG lm_first = InterlockedCompareExchange(lm_sequence, 0, 0);
+                                if (!lm_first)
+                                    break;
+                                if (lm_first & 1)
+                                    continue;
+                                light_mount_wire::Block lm_block{};
+                                std::memcpy(&lm_block, lm_source, sizeof(lm_block));
+                                MemoryBarrier();
+                                if (lm_first == InterlockedCompareExchange(lm_sequence, 0, 0)) {
+                                    light_mount::apply_wire_block(lm_block, decoded);
+                                    gLightMountSequence = std::uint32_t(lm_first);
+                                    break;
+                                }
+                            }
                             try {
                                 std::atomic_store(
                                     &gSceneSandboxWire,
@@ -3432,6 +3500,59 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                             }
                             scene_sandbox_runtime::submit_desired(decoded);
                             gSceneSandboxCleared = false;
+                        }
+                    }
+                }
+            }
+            // DLYLGT02: independent poll if mount/isolation/haze changed without DLYSCN01 bump.
+            {
+                auto* lm_source = memory + light_mount_wire::kOffset;
+                auto* lm_sequence = reinterpret_cast<volatile LONG*>(lm_source + 8);
+                const LONG lm_first = InterlockedCompareExchange(lm_sequence, 0, 0);
+                if (!(lm_first & 1) && lm_first &&
+                    std::uint32_t(lm_first) != gLightMountSequence) {
+                    light_mount_wire::Block lm_block{};
+                    std::memcpy(&lm_block, lm_source, sizeof(lm_block));
+                    MemoryBarrier();
+                    if (lm_first == InterlockedCompareExchange(lm_sequence, 0, 0)) {
+                        gLightMountSequence = std::uint32_t(lm_first);
+                        if (auto cur_cfg = std::atomic_load(&gSceneSandboxConfig)) {
+                            SceneSandboxConfig updated = *cur_cfg;
+                            if (light_mount::apply_wire_block(lm_block, updated)) {
+                                try {
+                                    std::atomic_store(
+                                        &gSceneSandboxConfig,
+                                        std::make_shared<const SceneSandboxConfig>(updated));
+                                } catch (...) {
+                                }
+                                scene_sandbox_runtime::submit_desired(updated);
+                                gSceneSandboxCleared = false;
+                            }
+                        }
+                    }
+                }
+            }
+            // DLYKFD01: Clean Kill-Feed filter & Replay Follow-only Projectile config.
+            {
+                auto* kf_source = memory + killfeed_wire::kOffset;
+                auto* kf_sequence = reinterpret_cast<volatile LONG*>(kf_source + 8);
+                const LONG kf_first = InterlockedCompareExchange(kf_sequence, 0, 0);
+                if (!(kf_first & 1) && kf_first && std::uint32_t(kf_first) != gKillFeedSequence) {
+                    killfeed_wire::Wire kf_wire{};
+                    std::memcpy(&kf_wire, kf_source, sizeof(kf_wire));
+                    MemoryBarrier();
+                    if (kf_first == InterlockedCompareExchange(kf_sequence, 0, 0)) {
+                        gKillFeedSequence = std::uint32_t(kf_first);
+                        if (auto dec = killfeed_wire::decode(kf_wire)) {
+                            try {
+                                std::atomic_store(
+                                    &gKillFeedConfig,
+                                    std::make_shared<const killfeed_wire::Config>(*dec));
+                            } catch (...) {
+                            }
+                        } else {
+                            std::atomic_store(&gKillFeedConfig,
+                                              std::shared_ptr<const killfeed_wire::Config>{});
                         }
                     }
                 }
@@ -4058,6 +4179,10 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                               std::shared_ptr<const SceneSandboxWireBlock>{});
             std::atomic_store(&gSceneSandboxConfig,
                               std::shared_ptr<const SceneSandboxConfig>{});
+            gLightMountSequence = 0;
+            std::atomic_store(&gKillFeedConfig,
+                              std::shared_ptr<const killfeed_wire::Config>{});
+            gKillFeedSequence = 0;
             scene_sandbox_runtime::submit_desired(SceneSandboxConfig{});
             std::atomic_store(&gSceneRigConfig, std::shared_ptr<const rig::PoseConfig>{});
             scene_sandbox_runtime::submit_pose(rig::PoseConfig{});

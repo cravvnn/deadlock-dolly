@@ -20,6 +20,8 @@
 #include "dolly_demo_workspace_wire.hpp"
 #include "dolly_shot_timing.hpp"
 #include "dolly_wave2_wire.hpp"
+#include "dolly_light_mount_wire.hpp"
+#include "dolly_killfeed_wire.hpp"
 #include "dolly_hero_portrait.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -401,7 +403,13 @@ enum class EditorAction : std::uint32_t {
     SetAttachDeadEyes,
     // Universal Click-Hero / World-Surface viewport pick commit (W1-10):
     // value packs (intent | kind<<8 | anchor<<12 | context_uid<<16); pose[0..6] target/hit data.
-    ViewportPickCommit
+    ViewportPickCommit,
+    // Stage + Replay Light Mount / Lock-On / Per-Light Hero-Only Isolation / Beam Haze (C3-1/C3-3):
+    // value = object index (0..63), pose[0] = op (0..10), pose[1..5] = op parameters.
+    SceneSandboxLightMount,
+    // Native Clean Kill-Feed filters, Follow-only Projectile Follow, and Replay True POV (C3-4):
+    // value = op (0..14), pose[0..3] = op parameters.
+    SetKillFeedConfig
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -575,10 +583,12 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
                   static_cast<std::uint32_t>(EditorAction::SetPostFxOptics) == 258 &&
                   static_cast<std::uint32_t>(EditorAction::SetHudPreset) == 259 &&
                   static_cast<std::uint32_t>(EditorAction::SetAttachDeadEyes) == 260 &&
-                  static_cast<std::uint32_t>(EditorAction::ViewportPickCommit) == 261,
-              "Stable Wave 1, Wave 2, AOV, and Cinema Craft editor action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::ViewportPickCommit;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 261, "Last editor action ID");
+                  static_cast<std::uint32_t>(EditorAction::ViewportPickCommit) == 261 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxLightMount) == 262 &&
+                  static_cast<std::uint32_t>(EditorAction::SetKillFeedConfig) == 263,
+              "Stable Wave 1, Wave 2, AOV, Cinema Craft, and Tier 1 Drop 2 editor action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SetKillFeedConfig;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 263, "Last editor action ID");
 constexpr unsigned kEditorAovFieldBeautyHdr = 0, kEditorAovFieldPlayersHdr = 1,
                    kEditorAovFieldEmission = 2, kEditorAovFieldShadows = 3,
                    kEditorAovFieldShadowAo = 4, kEditorAovFieldMultipart = 5,
@@ -945,6 +955,8 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::SetPostFxOptics:
     case A::SetAttachDeadEyes:
     case A::ViewportPickCommit:
+    case A::SceneSandboxLightMount:
+    case A::SetKillFeedConfig:
         return true;
     default:
         return false;
@@ -1953,6 +1965,8 @@ std::shared_ptr<const shot_timing::Config> editor_shot_timing_snapshot() noexcep
 // Test hook: replaces the published shot timing snapshot (null clears it).
 void editor_set_shot_timing_snapshot_for_test(
     std::shared_ptr<const shot_timing::Config> snapshot) noexcept;
+killfeed_wire::Config editor_killfeed_config() noexcept;
+void editor_set_killfeed_config_for_test(const killfeed_wire::Config* cfg) noexcept;
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept;
 bool editor_camera_list(EditorCameraList& out) noexcept;
 bool editor_bones_snapshot(EditorBones& out) noexcept;

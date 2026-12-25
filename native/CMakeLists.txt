@@ -330,6 +330,23 @@ if(WIN32)
         set_tests_properties(native_cryptomatte_warp_tests PROPERTIES TIMEOUT 30)
     endif()
 
+    add_library(dolly_hero_relight_dx11 STATIC src/dolly_hero_relight_dx11.cpp)
+    target_include_directories(dolly_hero_relight_dx11 PUBLIC include src)
+    target_link_libraries(dolly_hero_relight_dx11 PUBLIC dolly_scene_sandbox dolly_depth_scene d3d11 d3dcompiler)
+    if(MSVC)
+        target_compile_options(dolly_hero_relight_dx11 PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(hero_relight_warp_tests tests/hero_relight_warp_tests.cpp)
+        target_link_libraries(hero_relight_warp_tests PRIVATE dolly_hero_relight_dx11)
+        target_compile_definitions(hero_relight_warp_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        if(MSVC)
+            target_compile_options(hero_relight_warp_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_hero_relight_warp_tests COMMAND hero_relight_warp_tests)
+        set_tests_properties(native_hero_relight_warp_tests PROPERTIES TIMEOUT 60)
+    endif()
+
     # Pinned, unmodified Dear ImGui core and official backends. No game assets,
     # online dependency fetches or third-party installer are needed to build.
     add_library(dolly_overlay STATIC
@@ -363,7 +380,7 @@ if(WIN32)
     target_compile_definitions(dolly_overlay PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
         IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
     target_link_libraries(dolly_overlay PUBLIC dolly_path dolly_depth_scene minhook d3d11 dxgi d3dcompiler dwmapi gdi32 mfuuid ole32 shell32 bcrypt
-        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_linear_accum_dx11 dolly_optical_dof_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
+        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_linear_accum_dx11 dolly_optical_dof_dx11 dolly_hero_relight_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
 
     add_library(DollyNative SHARED src/bridge_win.cpp src/dolly_editor_win.cpp
         src/dolly_confetti.cpp
@@ -611,7 +628,8 @@ if(MSVC)
     target_compile_options(dolly_fog_volume PRIVATE /W4 /EHsc /permissive-)
 endif()
 
-add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_rig_pose.cpp
+add_library(dolly_scene_sandbox STATIC src/dolly_scene_sandbox.cpp src/dolly_light_mount.cpp
+    src/dolly_rig_pose.cpp
     src/dolly_clip_browse.cpp src/dolly_rig_expressions.cpp src/dolly_rig_ik.cpp
     src/dolly_rig_appearance.cpp src/dolly_anim_timeline.cpp src/dolly_stage_fx.cpp
     src/dolly_stage_constraints.cpp src/dolly_rig_morphs.cpp)
@@ -628,6 +646,20 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_scene_sandbox_tests COMMAND scene_sandbox_tests)
     set_tests_properties(native_scene_sandbox_tests PROPERTIES TIMEOUT 15)
+    add_executable(light_mount_tests tests/light_mount_tests.cpp)
+    target_link_libraries(light_mount_tests PRIVATE dolly_scene_sandbox)
+    if(MSVC)
+        target_compile_options(light_mount_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_light_mount_tests COMMAND light_mount_tests)
+    set_tests_properties(native_light_mount_tests PROPERTIES TIMEOUT 15)
+    add_executable(killfeed_wire_tests tests/killfeed_wire_tests.cpp)
+    target_include_directories(killfeed_wire_tests PRIVATE include)
+    if(MSVC)
+        target_compile_options(killfeed_wire_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_killfeed_wire_tests COMMAND killfeed_wire_tests)
+    set_tests_properties(native_killfeed_wire_tests PROPERTIES TIMEOUT 15)
     add_executable(rig_pose_tests tests/rig_pose_tests.cpp)
     target_link_libraries(rig_pose_tests PRIVATE dolly_scene_sandbox)
     if(MSVC)

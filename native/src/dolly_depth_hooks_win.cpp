@@ -172,7 +172,7 @@ void STDMETHODCALLTYPE indexed(ID3D11DeviceContext* c, UINT n, UINT start, INT b
     if (!keep)
         return;
     reinterpret_cast<Fn>(originals[I][0])(c, n, start, base);
-    if (n && player_capture::crypto_is_armed())
+    if (n && (player_capture::crypto_is_armed() || player_capture::hero_matte_is_armed()))
         player_capture::crypto_after_draw_indexed(c, n, start, base,
                                                   reinterpret_cast<Fn>(originals[I][0]));
     if (n)
@@ -188,7 +188,7 @@ template <unsigned I> void STDMETHODCALLTYPE draw(ID3D11DeviceContext* c, UINT n
     if (!keep)
         return;
     reinterpret_cast<Fn>(originals[I][1])(c, n, start);
-    if (n && player_capture::crypto_is_armed())
+    if (n && (player_capture::crypto_is_armed() || player_capture::hero_matte_is_armed()))
         player_capture::crypto_after_draw(c, n, start, reinterpret_cast<Fn>(originals[I][1]));
     if (n)
         observe_draw(c);
@@ -206,7 +206,8 @@ void STDMETHODCALLTYPE indexed_instanced(ID3D11DeviceContext* c, UINT n, UINT in
         classify::draw(c, 2);
     player_capture::redirect_indexed(c, n, instances, start, base, first,
                                      reinterpret_cast<Fn>(originals[I][2]));
-    if (n && instances && player_capture::crypto_is_armed())
+    if (n && instances &&
+        (player_capture::crypto_is_armed() || player_capture::hero_matte_is_armed()))
         player_capture::crypto_after_draw_indexed_instanced(
             c, n, instances, start, base, first, reinterpret_cast<Fn>(originals[I][2]));
     if (n && instances)
@@ -224,7 +225,8 @@ void STDMETHODCALLTYPE instanced(ID3D11DeviceContext* c, UINT n, UINT instances,
     if (!keep)
         return;
     reinterpret_cast<Fn>(originals[I][3])(c, n, instances, start, first);
-    if (n && instances && player_capture::crypto_is_armed())
+    if (n && instances &&
+        (player_capture::crypto_is_armed() || player_capture::hero_matte_is_armed()))
         player_capture::crypto_after_draw_instanced(c, n, instances, start, first,
                                                     reinterpret_cast<Fn>(originals[I][3]));
     if (n && instances)
@@ -244,7 +246,8 @@ void STDMETHODCALLTYPE indirect(ID3D11DeviceContext* c, ID3D11Buffer* args, UINT
     classify::draw(c, M);
     auto orig = reinterpret_cast<Fn>(originals[I][M]);
     orig(c, args, offset);
-    if (c && args && player_capture::crypto_is_armed()) {
+    if (c && args &&
+        (player_capture::crypto_is_armed() || player_capture::hero_matte_is_armed())) {
         struct Args {
             Fn fn;
             ID3D11DeviceContext* ctx;
@@ -277,7 +280,8 @@ AgsMultiDrawFn orig_ags_multi_draw_instanced = nullptr;
 
 int __cdecl hook_nv_multi_draw_indexed(ID3D11DeviceContext* c, UINT count, ID3D11Buffer* buf,
                                        UINT offset, UINT stride) {
-    const bool crypto_on = player_capture::crypto_is_armed();
+    const bool crypto_on =
+        player_capture::crypto_is_armed() || player_capture::hero_matte_is_armed();
     const bool hdr_on = hdr_tap::is_armed();
     if (!crypto_on && !hdr_on)
         return orig_nv_multi_draw_indexed(c, count, buf, offset, stride);
@@ -307,7 +311,8 @@ int __cdecl hook_nv_multi_draw_indexed(ID3D11DeviceContext* c, UINT count, ID3D1
 
 int __cdecl hook_nv_multi_draw_instanced(ID3D11DeviceContext* c, UINT count, ID3D11Buffer* buf,
                                          UINT offset, UINT stride) {
-    const bool crypto_on = player_capture::crypto_is_armed();
+    const bool crypto_on =
+        player_capture::crypto_is_armed() || player_capture::hero_matte_is_armed();
     const bool hdr_on = hdr_tap::is_armed();
     if (!crypto_on && !hdr_on)
         return orig_nv_multi_draw_instanced(c, count, buf, offset, stride);
@@ -337,7 +342,8 @@ int __cdecl hook_nv_multi_draw_instanced(ID3D11DeviceContext* c, UINT count, ID3
 
 int __cdecl hook_ags_multi_draw_indexed(void* ags_ctx, ID3D11DeviceContext* c, UINT count,
                                         ID3D11Buffer* buf, UINT offset, UINT stride) {
-    const bool crypto_on = player_capture::crypto_is_armed();
+    const bool crypto_on =
+        player_capture::crypto_is_armed() || player_capture::hero_matte_is_armed();
     const bool hdr_on = hdr_tap::is_armed();
     if (!crypto_on && !hdr_on)
         return orig_ags_multi_draw_indexed(ags_ctx, c, count, buf, offset, stride);
@@ -368,7 +374,8 @@ int __cdecl hook_ags_multi_draw_indexed(void* ags_ctx, ID3D11DeviceContext* c, U
 
 int __cdecl hook_ags_multi_draw_instanced(void* ags_ctx, ID3D11DeviceContext* c, UINT count,
                                           ID3D11Buffer* buf, UINT offset, UINT stride) {
-    const bool crypto_on = player_capture::crypto_is_armed();
+    const bool crypto_on =
+        player_capture::crypto_is_armed() || player_capture::hero_matte_is_armed();
     const bool hdr_on = hdr_tap::is_armed();
     if (!crypto_on && !hdr_on)
         return orig_ags_multi_draw_instanced(ags_ctx, c, count, buf, offset, stride);

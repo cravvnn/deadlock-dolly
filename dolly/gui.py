@@ -2346,8 +2346,8 @@ class DollyApp:
                 tick = state.get("tick")
                 if tick is None or not (state.get("game_ui_visible")
                                         or state.get("game_follow_active")):
-                    raise ValueError("Choose Player POV, then select a hero with Follow, "
-                                     "or press F9 to select a hero.")
+                    raise ValueError("Choose Player POV, then select a hero in Follow "
+                                     "or press F9 for True POV.")
                 if use_range:
                     tick = int(range_plan["start_tick"])
                 self._pov_project = Project(name="Player POV", start_tick=int(tick),
@@ -7232,7 +7232,7 @@ class DollyApp:
             pov_auto_range = bool(pov and plan.get("available") and plan.get("ok"))
             self.video_pov_controls.set_visible((pov and not pov_auto_range) or single_attach)
         if hasattr(self, "video_source") and self.video_source.get() == "Player POV":
-            label.configure(text="Camera: Player POV (F9 / normal replay), Deadlock's selected hero view. "
+            label.configure(text="Camera: Player POV (Follow / True POV), live followed hero view. "
                                  "The saved camera path is unchanged.")
         else:
             label.configure(text="Camera: " + attach_camera.camera_summary(self.project))

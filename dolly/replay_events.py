@@ -17,6 +17,8 @@ class KillIndex:
     kills: tuple = ()
     players: tuple = ()
     message: str = 'Choose a completed replay to show kills.'
+    player_teams: tuple = ()
+    player_heroes: tuple = ()
 
 
 def decode_index(data):
@@ -31,13 +33,21 @@ def decode_index(data):
             or not isinstance(players, list) or len(players) > MAX_PLAYERS):
         raise ValueError('Replay event index exceeds supported limits')
     names = []
+    teams = []
+    heroes = []
     for player in players:
         if not isinstance(player, dict):
             raise ValueError('Invalid player record')
         identifier, name = player.get('id'), player.get('name')
         if type(identifier) is not int or not 0 <= identifier <= 65535 or not isinstance(name, str) or not name or '\0' in name:
             raise ValueError('Invalid player name')
+        raw_team = player.get('team', 0)
+        team = int(raw_team) if type(raw_team) is int and raw_team in (0, 2, 3) else 0
+        raw_hero = player.get('hero_id', 0)
+        hero = int(raw_hero) if type(raw_hero) is int and 0 <= raw_hero <= 65535 else 0
         names.append((identifier, name[:128]))
+        teams.append(team)
+        heroes.append(hero)
     if len({p[0] for p in names}) != len(names):
         raise ValueError('Duplicate player identity')
     identifiers = {p[0] for p in names}
@@ -54,7 +64,8 @@ def decode_index(data):
         raise ValueError('Kill events must be ordered and unique')
     credited = sum(killer != 0 and killer != victim for _, killer, victim in events)
     return KillIndex(2, total, tuple(events), tuple(names),
-                     f'{credited} player kills, {len(events)} deaths in this replay')
+                     f'{credited} player kills, {len(events)} deaths in this replay',
+                     tuple(teams), tuple(heroes))
 
 
 class ReplayEventReader:

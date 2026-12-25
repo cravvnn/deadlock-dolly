@@ -1068,6 +1068,143 @@ inline bool sample_scene_entity_valid(const Offsets& offsets, const SceneEntity&
     return true;
 }
 
+inline bool str_contains_ci(const char* hay, const char* needle) noexcept {
+    if (!hay || !needle || !needle[0])
+        return false;
+    for (const char* p = hay; *p; ++p) {
+        const char* a = p;
+        const char* b = needle;
+        while (*a && *b) {
+            const char ca = (*a >= 'A' && *a <= 'Z') ? char(*a + ('a' - 'A')) : *a;
+            const char cb = (*b >= 'A' && *b <= 'Z') ? char(*b + ('a' - 'A')) : *b;
+            if (ca != cb)
+                break;
+            ++a;
+            ++b;
+        }
+        if (!*b)
+            return true;
+    }
+    return false;
+}
+
+inline bool is_projectile_designer_name(const char* name) noexcept {
+    if (!name || !name[0])
+        return false;
+    // Reject non-projectile ambient/structural/character entity classes first.
+    static constexpr const char* kReject[] = {
+        "player", "pawn", "camera", "light", "world", "env_", "info_", "point_",
+        "func_", "trigger_", "trooper", "boss", "neutral", "shop", "zipline", "ragdoll",
+    };
+    for (const char* r : kReject)
+        if (str_contains_ci(name, r))
+            return false;
+    static constexpr const char* kMatch[] = {
+        "projectile", "missile", "rocket", "bullet", "orb", "bomb", "grenade",
+        "arrow", "spear", "hook", "dagger", "bolt", "nade", "flask", "kudzu",
+        "fireball", "mine", "beam", "card", "claw", "knife", "sleep", "snare",
+    };
+    for (const char* m : kMatch)
+        if (str_contains_ci(name, m))
+            return true;
+    return false;
+}
+
+// Walks live Deadlock projectile entities without requiring a CModel (many
+// Deadlock ability projectiles are particle-only / model-less scene nodes).
+inline bool walk_projectile_entities(std::uintptr_t entity_system, const Offsets& offsets,
+                                     std::vector<SceneEntity>& out,
+                                     std::size_t max_candidates = 128) noexcept {
+    out.clear();
+    const auto base = reinterpret_cast<std::uintptr_t>(configured_client);
+    if (!entity_system || !base)
+        return false;
+    const std::uintptr_t player_vtable = base + dolly::reviewed::FollowTarget::PLAYER_PAWN_VTABLE;
+    const std::uintptr_t clone_vtable =
+        base + dolly::reviewed::FollowTarget::FAMILIAR_CLONE_PAWN_VTABLE;
+    constexpr unsigned chunk_count = 0x40;
+    constexpr unsigned chunk_slots = 512;
+    for (unsigned chunk_index = 0; chunk_index < chunk_count; ++chunk_index) {
+        std::uintptr_t chunk = 0;
+        if (!read_value(entity_system + 8 * chunk_index, chunk) || !chunk)
+            continue;
+        for (unsigned slot = 0; slot < chunk_slots; ++slot) {
+            const std::uintptr_t identity =
+                chunk + dolly::reviewed::FollowTarget::IDENTITY_STRIDE * slot;
+            std::uintptr_t instance = 0, backlink = 0, vtable = 0;
+            if (!read_value(identity, instance) || !instance ||
+                !read_value(instance + dolly::reviewed::FollowTarget::ENTITY_IDENTITY, backlink) ||
+                backlink != identity || !read_value(instance, vtable))
+                continue;
+            if (vtable == player_vtable || vtable == clone_vtable)
+                continue;
+            char dname[64]{};
+            if (!read_class_name(identity, dname, sizeof(dname)) ||
+                !is_projectile_designer_name(dname))
+                continue;
+            std::uintptr_t node = 0, owner = 0;
+            if (!read_value(instance + offsets.scene_node, node) || !node ||
+                !read_value(node + offsets.owner, owner) || owner != instance)
+                continue;
+            float origin[3]{};
+            float angles[3]{};
+            if (!read_memory(node + offsets.origin, origin, sizeof(origin)) ||
+                !read_memory(node + offsets.angles, angles, sizeof(angles)))
+                continue;
+            if (!std::isfinite(origin[0]) || !std::isfinite(origin[1]) ||
+                !std::isfinite(origin[2]) || !std::isfinite(angles[0]) ||
+                !std::isfinite(angles[1]) || !std::isfinite(angles[2]))
+                continue;
+            const float mag2 = origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2];
+            if (mag2 < 1.0f || mag2 > 1e12f)
+                continue;
+            SceneEntity ent{};
+            ent.instance = instance;
+            ent.identity = identity;
+            ent.node = node;
+            read_value(identity + dolly::reviewed::FollowTarget::IDENTITY_HANDLE, ent.handle);
+            ent.entity_index = ent.handle & 0x7fffu;
+            std::memcpy(ent.designer_name, dname, sizeof(ent.designer_name));
+            if (discover_model_name(node, ent.name_offset, ent.name_pointer, ent.model))
+                read_c_string(ent.name_pointer, ent.model_path, sizeof(ent.model_path));
+            for (int i = 0; i < 3; ++i) {
+                ent.origin[i] = origin[i];
+                ent.angles[i] = angles[i];
+            }
+            try {
+                out.push_back(ent);
+            } catch (...) {
+                out.clear();
+                return false;
+            }
+            if (out.size() >= max_candidates)
+                return true;
+        }
+    }
+    return !out.empty();
+}
+
+inline bool sample_projectile_entity(const Offsets& offsets, const SceneEntity& ent,
+                                     float out_origin[3], float out_angles[3]) noexcept {
+    std::uintptr_t instance = 0, backlink = 0, node = 0, owner = 0;
+    std::uint32_t handle = 0;
+    if (!read_value(ent.identity, instance) || instance != ent.instance ||
+        !read_value(instance + dolly::reviewed::FollowTarget::ENTITY_IDENTITY, backlink) ||
+        backlink != ent.identity ||
+        !read_value(ent.identity + dolly::reviewed::FollowTarget::IDENTITY_HANDLE, handle) ||
+        handle != ent.handle ||
+        !read_value(instance + offsets.scene_node, node) || node != ent.node ||
+        !read_value(node + offsets.owner, owner) || owner != ent.instance)
+        return false;
+    if (!read_memory(node + offsets.origin, out_origin, sizeof(float) * 3) ||
+        !read_memory(node + offsets.angles, out_angles, sizeof(float) * 3))
+        return false;
+    for (int i = 0; i < 3; ++i)
+        if (!std::isfinite(out_origin[i]) || !std::isfinite(out_angles[i]))
+            return false;
+    return true;
+}
+
 inline bool sample(const Offsets& offsets, const Cache& cache, const dolly::AttachSegment& segment,
                    dolly::AttachSample& out, const char*& error) noexcept {
     if (!cache.ready) {

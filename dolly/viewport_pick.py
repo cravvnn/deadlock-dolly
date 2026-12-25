@@ -221,7 +221,50 @@ def handle_pick_commit(app, event: dict[str, Any], bridge, publish) -> None:
             app.status_text.set(f"DOF focus locked to picked target ({anchor_name}).")
         return
 
-    # Light target / isolation / constraint target store the validated target uid.
+    if commit.intent in (INTENT_LIGHT_TARGET, INTENT_LIGHT_ISOLATION) and commit.kind != KIND_WORLD_SURFACE:
+        from . import editor_dispatch
+        raw_ctx = int(commit.context_uid)
+        is_lock_target = (commit.intent == INTENT_LIGHT_TARGET) and bool(raw_ctx & 0x8000)
+        light_uid = raw_ctx & 0x7FFF
+        target_uid = int(resolved.get("uid", 0))
+        if light_uid > 0:
+            if commit.intent == INTENT_LIGHT_ISOLATION:
+                editor_dispatch.dispatch(
+                    app,
+                    {"action": "scene_sandbox_light_mount", "value": float(light_uid),
+                     "pose": [4.0, 2.0, float(target_uid), 0.0, 0.0, 0.0, 0.0]},
+                    bridge, publish=publish,
+                )
+                app.status_text.set("Hero-only light locked to picked hero.")
+                return
+            if is_lock_target:
+                editor_dispatch.dispatch(
+                    app,
+                    {"action": "scene_sandbox_light_mount", "value": float(light_uid),
+                     "pose": [3.0, 1.0, float(target_uid), float(commit.anchor), 0.0, 0.0, 0.0]},
+                    bridge, publish=publish,
+                )
+                app.status_text.set(f"Light lock-on aimed at picked target ({anchor_name}).")
+                return
+            # Mount target: preserve existing non-world mount mode or default to Mounted (2).
+            from . import light_mount_wire as lmw
+            cur_mode = 2
+            for obj in objects or ():
+                if getattr(obj, "uid", 0) == light_uid:
+                    m = lmw.MOUNT_MODE_CODE.get(lmw.normalize_mount_mode(getattr(obj, "mount_mode", "world")), 0)
+                    if m >= 2:
+                        cur_mode = m
+                    break
+            editor_dispatch.dispatch(
+                app,
+                {"action": "scene_sandbox_light_mount", "value": float(light_uid),
+                 "pose": [0.0, float(cur_mode), float(target_uid), float(commit.anchor), 0.0, 0.0, 0.0]},
+                bridge, publish=publish,
+            )
+            app.status_text.set(f"Light mount target set ({anchor_name}).")
+            return
+
+    # Constraint target / fallback: store the validated target uid.
     app._last_viewport_pick = {
         "intent": commit.intent,
         "kind": commit.kind,

@@ -40,8 +40,13 @@ constexpr std::size_t kEditorStageFxCpPageBytes = 16384;
 constexpr std::size_t kEditorStageConstraintsOffset =
     kEditorStageFxCpOffset + kEditorStageFxCpPageBytes;
 constexpr std::size_t kEditorStageConstraintsPageBytes = 16384;
-constexpr std::size_t kMappingBytes =
+// Appended 8 KiB Stage + Replay Light Mount / Hero-Only Isolation / Beam Haze
+// page (DLYLGT02, dolly_light_mount_wire.hpp) strictly after DLYCON01.
+constexpr std::size_t kEditorSceneLightMountOffset =
     kEditorStageConstraintsOffset + kEditorStageConstraintsPageBytes;
+constexpr std::size_t kEditorSceneLightMountPageBytes = 8192;
+constexpr std::size_t kMappingBytes =
+    kEditorSceneLightMountOffset + kEditorSceneLightMountPageBytes;
 static_assert(kEditorSceneSandboxOffset == 2158592, "Scene sandbox wire offset");
 static_assert(kEditorSceneRigOffset == 2191360, "Scene rig page offset");
 static_assert(kEditorSceneAnimOffset == 2203648, "Anim timeline page offset");
@@ -50,7 +55,8 @@ static_assert(kEditorCollabOffset == 2277376, "Collab peer page offset");
 static_assert(kEditorFxFilterOffset == 2281472, "FX filter page offset");
 static_assert(kEditorStageFxCpOffset == 2297856, "Stage FX multi-CP page offset");
 static_assert(kEditorStageConstraintsOffset == 2314240, "Stage Constraints page offset");
-static_assert(kMappingBytes == 2330624, "Total wire mapping size");
+static_assert(kEditorSceneLightMountOffset == 2330624, "Light Mount page offset");
+static_assert(kMappingBytes == 2338816, "Total wire mapping size");
 // The replay loop region and bookmarks (DLYDWS01, dolly_demo_workspace_wire.hpp,
 // 1,360 bytes) sit in the unused tail of the FX filter page (DLYFXF01 uses
 // 13,104 of its 16,384 bytes), so the mapping does not grow.

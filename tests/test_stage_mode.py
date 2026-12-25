@@ -374,7 +374,7 @@ class StageControllerTests(unittest.TestCase):
     def test_pause_map_events_action_is_stage_only(self):
         from dolly import editor_dispatch
         self.assertEqual(editor_wire.STAGE_SETTING_ACTIONS, ("set_stage_map_events",))
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-65], "set_stage_map_events")
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-67], "set_stage_map_events")
         header = (Path(__file__).resolve().parents[1] / "native" / "include"
                   / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SetStageMapEvents) == 197", header)
@@ -847,7 +847,7 @@ class StagePlayableHeroTests(unittest.TestCase):
         editor = (native / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn('return stage ? "Play hero" : "Heroes / game UI";', header)
         # The label follows the session; the shortcut chip stays the user's binding.
-        self.assertIn('s.stage ? "Play hero" : "Heroes UI"', rail)
+        self.assertIn('s.stage ? "Play hero" : "True POV"', rail)
         self.assertIn("EditorAction::GameUI", rail)
         self.assertIn('const auto f9_key = binding(EditorAction::GameUI, "F9");', rail)
         self.assertIn("k::ShortcutChip(f9_key.c_str(), f9_w);", rail)

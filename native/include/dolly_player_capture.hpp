@@ -4,6 +4,7 @@
 #include "dolly_player_scene_generated.hpp"
 struct ID3D11Device;
 struct ID3D11DeviceContext;
+struct ID3D11ShaderResourceView;
 struct ID3D11CommandList;
 struct ID3D11Resource;
 struct ID3D11Buffer;
@@ -121,4 +122,13 @@ bool crypto_resolve_frame(ID3D11Device* device, ID3D11DeviceContext* immediate,
 void crypto_end_frame() noexcept;
 void crypto_reset_resources() noexcept;
 void crypto_status(std::uint32_t& unique_ids, bool& overflow) noexcept;
+
+// Live double-draw R8_UINT Hero-ID Matte for Per-Light Hero-Only Isolation Lights (C3-3).
+// Shares the OMSetRenderTargets + draw hooks cleanly with Cryptomatte (never stomps it).
+bool hero_matte_is_armed() noexcept;
+void hero_matte_set_armed(bool armed) noexcept;
+ID3D11ShaderResourceView* hero_matte_srv(std::uint32_t& width, std::uint32_t& height) noexcept;
+std::uint8_t hero_matte_slot_for_uid(std::uint32_t target_uid) noexcept;
+void hero_matte_end_frame() noexcept;
+void hero_matte_reset_resources() noexcept;
 }

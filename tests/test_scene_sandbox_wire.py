@@ -76,9 +76,9 @@ class WireLayoutTests(unittest.TestCase):
         self.assertEqual(object_wire.SCENE_FX_FILTER_OFFSET, object_wire.SCENE_COLLAB_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_FX_CP_OFFSET, object_wire.SCENE_FX_FILTER_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_CONSTRAINTS_OFFSET, object_wire.SCENE_FX_CP_MAPPING_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_CONSTRAINTS_MAPPING_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_LIGHT_MOUNT_MAPPING_BYTES)
         self.assertEqual(native_bridge.MAPPING_BYTES,
-                         2 * 1024 * 1024 + 61440 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384)
+                         2 * 1024 * 1024 + 61440 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384 + 8192)
 
     def test_anim_audio_block_sits_in_the_sandbox_page_tail_without_overlap(self):
         from dolly import editor_wire as wire
@@ -426,9 +426,9 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[191], "set_camera_shake")
         self.assertEqual(names[193], "scene_anim_fx_edit")
         self.assertEqual(names[194], "scene_sandbox_attach")
-        self.assertEqual(names[-66], "scene_anim_cut")
-        self.assertEqual(names[-65], "set_stage_map_events")
-        self.assertEqual(names[-64], "set_video_sfx_ref")
+        self.assertEqual(names[-68], "scene_anim_cut")
+        self.assertEqual(names[-67], "set_stage_map_events")
+        self.assertEqual(names[-66], "set_video_sfx_ref")
         # Stage Collab (218), Exposure / Plate (219..222), Post-FX (223..228), the
         # live FX filter (229..232), the demo loop workspace (233..241) and the
         # speed curve (242), motion blur (243, 244) and the camera-preview PiP
@@ -442,7 +442,7 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[242], "scene_anim_speed")
         self.assertEqual(names[243:245], editor_wire.SHUTTER_ACTIONS)
         self.assertEqual(names[245:246], editor_wire.PIP_ACTIONS)
-        self.assertEqual(len(names), 262)
+        self.assertEqual(len(names), 264)
         self.assertEqual([names.index(name) for name in editor_wire.CINEMA_ACTIONS],
                          [188, 189, 190, 191])
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],
