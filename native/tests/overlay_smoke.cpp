@@ -1658,6 +1658,10 @@ bool editor_foreground_stub = true;
 bool editor_panel_visible() noexcept {
     return snapshot.owner == EditorOwner::Panel && editor_foreground_stub;
 }
+bool editor_game_menu_stub = false;
+bool editor_game_menu_open() noexcept {
+    return editor_game_menu_stub;
+}
 EditorOwner editor_owner() noexcept {
     return snapshot.owner;
 }

@@ -6426,7 +6426,7 @@ bool draw_kara_section_header(RailDesignState& d, RailDesignState::SectionLayout
         char ret_tip[64];
         std::snprintf(ret_tip, sizeof(ret_tip), "Return to %s",
                       RailDesignState::customizable_tab_name(
-                          RailDesignState::kSectionMeta[section_idx].home_tab));
+                          RailDesignState::home_tab_for(section_idx, sec.mode)));
         if (paint_tool_btn(right_btn, "ret", ret_tip, hov_t, draw_close_x)) {
             sec.return_home(section_idx);
         }
@@ -6637,8 +6637,9 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
     const bool visual_live = s.ready && !sustained_busy;
     EditorCameraList list{};
     const bool list_ok = editor_camera_list(list) && list.total == s.camera_count;
-    const float start_y_px = ImGui::GetCursorScreenPos().y;
-    const float col_x0_px = ImGui::GetCursorScreenPos().x;
+    const ImVec2 card_start_px = k::CursorScreenPos();
+    const float start_y_px = card_start_px.y;
+    const float col_x0_px = card_start_px.x;
     const float col_w_px = k::Avail() * k::Scale();
 
     auto button = [&](const char* label, EditorAction action, float width = 0, double value = 0,
@@ -6907,10 +6908,10 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                 const float pick_w = std::ceil(k::TextWidth("Pick") + 18.0f);
                 const float rst_w = std::ceil(k::TextWidth("Reset rig") + 32.0f);
                 k::BeginRow(34, 8);
-                k::Label("Replay hero", 74);
+                k::Label("Hero", 44);
                 int chosen = f::Combo("##follow-hero", index, items.data(), int(items.size()),
-                                      index >= 0 ? items[index] : "Select a hero...",
-                                      -(pick_w + rst_w + 16.0f), off, "Waiting for replay players...");
+                                      index >= 0 ? items[index] : "Select a hero",
+                                      -(pick_w + rst_w + 16.0f), off, "Waiting for replay players");
                 if (chosen >= 0)
                     d.follow_handle = roster.players[chosen].handle;
                 if (k::Button("Pick##pick-follow-hero", pick_w, k::Btn::Quiet, off)) {
@@ -8597,7 +8598,7 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
     }
 
     if (!floating && !measuring && tab_for_slot >= 0) {
-        const float end_y_px = std::max(start_y_px + 20.f * k::Scale(), ImGui::GetCursorScreenPos().y);
+        const float end_y_px = std::max(start_y_px + 20.f * k::Scale(), k::CursorScreenPos().y);
         sec.frame_slots.push_back(
             {section_idx, tab_for_slot, col_for_slot, order_for_slot,
              ImRect(ImVec2(col_x0_px, start_y_px), ImVec2(col_x0_px + col_w_px, end_y_px))});
@@ -8712,7 +8713,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 for (std::size_t i = 0; i < RailDesignState::kKaraSectionCount; ++i) {
                     if (!RailDesignState::section_in_mode(int(i), layout_mode))
                         continue;
-                    if (RailDesignState::kSectionMeta[i].home_tab == tab &&
+                    if (RailDesignState::home_tab_for(int(i), layout_mode) == tab &&
                         (sec.hidden[i] || sec.floated[i].active || sec.dock[i].tab != tab)) {
                         any_home_away = true;
                         break;
@@ -8723,7 +8724,7 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                     if (k::Button("Restore sections##sec-restore-tab", 0, k::Btn::Quiet)) {
                         for (std::size_t i = 0; i < RailDesignState::kKaraSectionCount; ++i) {
                             if (RailDesignState::section_in_mode(int(i), layout_mode) &&
-                                RailDesignState::kSectionMeta[i].home_tab == tab)
+                                RailDesignState::home_tab_for(int(i), layout_mode) == tab)
                                 sec.return_home(int(i));
                         }
                     }
@@ -8731,8 +8732,9 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             }
         };
         auto draw_col = [&](int col) {
-            const float x0_px = ImGui::GetCursorScreenPos().x;
-            const float y0_px = ImGui::GetCursorScreenPos().y;
+            const ImVec2 col_start_px = k::CursorScreenPos();
+            const float x0_px = col_start_px.x;
+            const float y0_px = col_start_px.y;
             const float w_px = k::Avail() * k::Scale();
             std::vector<int> raw_ids;
             sec.sections_in(tab, col, raw_ids);
@@ -8812,11 +8814,12 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 k::EndRow();
             }
             if (!measuring) {
-                const float y1_px = std::max(y0_px + 56.f * k::Scale(), ImGui::GetCursorScreenPos().y);
+                const float y1_px = std::max(y0_px + 56.f * k::Scale(), k::CursorScreenPos().y);
                 sec.frame_cols.push_back(
                     {int(tab), col, ImRect(ImVec2(x0_px, y0_px), ImVec2(x0_px + w_px, y1_px))});
             }
         };
+        const std::size_t cols_before = sec.frame_cols.size();
         if (cols == 2) {
             k::BeginColumns(50);
             draw_col(vis_cols[0]);
@@ -8825,6 +8828,22 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
             k::EndColumns();
         } else {
             draw_col(vis_cols[0]);
+        }
+        if (!measuring && sec.frame_cols.size() > cols_before) {
+            float shared_max_y = 0.f;
+            for (std::size_t ci = cols_before; ci < sec.frame_cols.size(); ++ci)
+                shared_max_y = std::max(shared_max_y, sec.frame_cols[ci].rect.Max.y);
+            if (const ImGuiWindow* win = ImGui::GetCurrentWindowRead()) {
+                const float clip_min_y = win->InnerClipRect.Min.y;
+                const float clip_max_y = win->InnerClipRect.Max.y;
+                const float floor_y =
+                    std::max(shared_max_y, clip_max_y - (layout_mode == 0 ? 64.f : 12.f) * k::Scale());
+                for (std::size_t ci = cols_before; ci < sec.frame_cols.size(); ++ci) {
+                    auto& r = sec.frame_cols[ci].rect;
+                    r.Min.y = std::max(r.Min.y, clip_min_y);
+                    r.Max.y = std::min(std::max(r.Min.y + 56.f * k::Scale(), floor_y), clip_max_y);
+                }
+            }
         }
     } else if (tab == 5) {
         draw_campaths_tab(s, measuring);

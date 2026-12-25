@@ -25,6 +25,46 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 24 build 6959 review
+
+Build 6959 (VersionDate Dec 24 2026 14:54:05, SourceRevision 11367892, Steam
+buildid 27660441) updates two reviewed binaries — `client.dll` (`8e218d0f...`,
+`SizeOfImage` `0x4659000`, file size `62418072`) and `server.dll`
+(`08a7f8b3...`, `SizeOfImage` `0x4c12000`) — plus Steam depot manifests
+(`1422451: 20835784251474702`, `1422452: 2297073505434996131`,
+`1422456: 1882305166174614441`). `engine2.dll` (`fd3cca1b...`), `tier0.dll`
+(`f5567818...`), `soundsystem.dll` (`b456ff18...`), `scenesystem.dll`,
+`resourcesystem.dll`, `rendersystemdx11.dll`, `meshsystem.dll`,
+`filesystem_stdio.dll`, all stock cfg/gameinfo files (including `gameinfo.gi`
+and `steam_input_manifest.vdf`), `cfg/video_defaults_0..3.txt` +
+`cfg/video_version.txt`, and Stock Panorama UI (`pak01_dir.vpk`) are
+byte-identical to build 6957.
+
+The 6959 `client.dll` was relocated against the retained 6915 image by aligned
+`.pdata` function mapping with masked whole-span verification: camera wrapper
+`0x1ae2090`, matrix `0x1adba90` (call site `0x1adbaae`), producer `0x68dac0`,
+aspect helper `0x239b8a0` (`original_call_rva` `0x68dd4b`,
+`aspect_source_call_rva` `0x68dd27`, `aspect_source_interface_pointer_rva`
+`0x40cc890`, `scale_constant_rva` `0x27606f0`), replay clock globals
+`0x35f7890` / fallback `0x35f74c0`, all 17 RTTI vtables (`PLAYER_PAWN_VTABLE`
+`0x28df790`), all 57 contract spans (`HUD_TAKEOVER_COUNT` `0x29c`,
+`MINIMAP_UPDATE` `0x1f74550` len `6420`), `m_pObserverServices` (`+0xe98` via
+`0x3554760` and getters `0x8c62a0`/`0x8c62c0`), all 10 Follow anchor spans
+(`composition` `0x69e0c0`, `blend` `0x6b4fd0`, `blend_caller` `0x69e2ec`),
+`GameplayEffects` (`0x3510d10`, `0x954fc0`, `0x9646b5`, `0x6723b0`, `0x6d9eef`),
+`CLightObjectDesc::Normalize` (`0x23a3690`) + street drop-shadow pair
+(`0x6f2d50`/`0x6f2570`), `dolly_confetti.cpp` (`0x18a5ed0`/`0xce71f0`), and
+`FogVolumeProfile`.
+
+The bundled static-CRT cvar unlocker (`third_party/cvar_unlocker/`) was rebuilt
+and promoted with `unlocker-build-6959.patch` for the exact 6959 `server.dll` /
+`tier0.dll` pair (`CCitadelGameConfiguration (+8)` table `0x2d1ab68`;
+`Connect`/`Disconnect`/`GetTickInterval` slots `0xa93d34`/`0xa93d40`/`0xa8f3d0`,
+complete bodies `0xa89f80`/`0xa8a000`/`0xa8f3d0` masked-equal to 6915). Three
+compiled CTest suites (`shutdown_lifecycle_tests`, `cvar_adapter_tests`,
+`pair_tests` against real 6959/6915 DLLs), 6954 predecessor mutant rejection,
+and the PE static-CRT/export/18-symbol `tier0.dll` import audit passed.
+
 ## December 24 build 6957 review
 
 Build 6957 (VersionDate Dec 24 2026 07:47:15, SourceRevision 11367257, Steam

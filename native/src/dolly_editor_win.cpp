@@ -1610,6 +1610,9 @@ void editor_set_fx_hover_blink(std::uint64_t hash, const char* path) noexcept {
 bool editor_fx_hover_blink_active() noexcept {
     return gFxHoverBlinkHash.load(std::memory_order_acquire) != 0;
 }
+bool editor_game_menu_open() noexcept {
+    return gGameMenu.load(std::memory_order_acquire);
+}
 bool editor_fx_hover_suppressed(const char* path) noexcept {
     if (!path || !path[0] || gFxHoverBlinkHash.load(std::memory_order_acquire) == 0)
         return false;

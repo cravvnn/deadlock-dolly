@@ -130,10 +130,26 @@ void OverlayPanel::handle_studio_hotkeys(const EditorSnapshot& state) {
 
     if (panel_ready && !typing && !studio_palette_open_ && !studio_settings_open_ &&
         !studio_collab_open_ && scene_chord_pressed(SceneKey::FxFilter, false)) {
-        if (rail_stage_layout() && rail_selected_ == int(kRailTabFx)) {
-            rail_selected_ = -1;
+        if (rail_stage_layout()) {
+            if (rail_selected_ == int(kRailTabFx)) {
+                rail_selected_ = -1;
+            } else {
+                open_rail_fx_drawer();
+            }
         } else {
-            open_rail_fx_drawer();
+            if (!rail_design_)
+                rail_design_ = std::make_shared<RailDesignState>();
+            auto& sec = rail_design_->sections_for(0);
+            sec.ensure_init();
+            const int fx_idx = int(RailDesignState::KaraSection::FxFilter);
+            const unsigned fx_tab = sec.dock[fx_idx].tab;
+            if (rail_selected_ == int(fx_tab) && !sec.collapsed[fx_idx]) {
+                rail_selected_ = -1;
+            } else {
+                sec.collapsed[fx_idx] = false;
+                sec.dirty_measure = true;
+                open_rail_tab(fx_tab, true);
+            }
         }
         return;
     }

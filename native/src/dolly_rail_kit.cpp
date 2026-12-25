@@ -316,6 +316,13 @@ float CursorY() {
     return g.cols.empty() ? 0.0f : g.cols.back().y;
 }
 
+ImVec2 CursorScreenPos() {
+    if (g.cols.empty())
+        return g.origin;
+    const Column& c = g.cols.back();
+    return ToScreen(c.x, c.y);
+}
+
 ImRect Place(float w, float h) {
     Column& c = g.cols.back();
     float x, y;

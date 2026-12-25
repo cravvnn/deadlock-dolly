@@ -2080,6 +2080,7 @@ inline void editor_apply_dolly_zoom_step(CameraPose& pose, double factor,
 
 void editor_integrate_flight(CameraPose& pose, double delta_seconds) noexcept;
 void editor_reset_motion() noexcept;
+bool editor_game_menu_open() noexcept;
 #ifdef _WIN32
 void editor_attach_window(HWND window) noexcept;
 bool editor_window_message(HWND window, UINT message, WPARAM wparam, LPARAM lparam,

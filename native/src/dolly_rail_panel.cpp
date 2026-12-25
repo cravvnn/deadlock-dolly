@@ -382,8 +382,10 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
     }
     d.sections.frame_slots.clear();
     d.sections.frame_cols.clear();
+    d.sections.drag.pill_hover_tab = -1;
     d.stage_sections.frame_slots.clear();
     d.stage_sections.frame_cols.clear();
+    d.stage_sections.drag.pill_hover_tab = -1;
     if ((d.sections.drag.active || d.stage_sections.drag.active) &&
         ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         d.sections.drag = {};
@@ -992,9 +994,10 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
                                  t::U32(t::Mix(t::text_muted, t::text_primary, icon_lit)));
             const ImRect hit(ImVec2(a.x, it.selected ? b.y - 64 * s : a.y), b);
             // Kara layout.js SPRING_MS (500 ms): hovering a closed customizable pill while
-            // dragging a section springs that drawer open to accept the drop.
-            if (d.sections.drag.active && tab < 5u && !it.selected && !hidden &&
-                hit.Contains(io.MousePos)) {
+            // dragging a section allows instant drop OR springs that drawer open after 500 ms.
+            if (d.sections.drag.active && RailDesignState::is_customizable_tab(tab, 0) &&
+                !it.selected && !hidden && hit.Contains(io.MousePos)) {
+                d.sections.drag.pill_hover_tab = int(tab);
                 dl->AddRect(ImVec2(a.x + s, a.y), ImVec2(b.x - s, b.y - s),
                             t::U32(t::accent_default), 30 * s, ImDrawFlags_RoundCornersBottom,
                             std::max(1.5f, 1.5f * s));
@@ -1603,9 +1606,10 @@ void OverlayPanel::draw_rail(const EditorSnapshot& state, ImTextureID background
 
                 const ImRect hit(ImVec2(handle_x, a.y), ImVec2(handle_x + handle_w, b.y));
                 // Kara layout.js SPRING_MS (500 ms): hovering a closed Stage pill while dragging
-                // a section springs that drawer open to accept the drop.
+                // a section allows instant drop OR springs that drawer open after 500 ms.
                 if (d.stage_sections.drag.active && !it.action && !it.selected && !hidden &&
                     RailDesignState::is_customizable_tab(tab, 1) && hit.Contains(io.MousePos)) {
+                    d.stage_sections.drag.pill_hover_tab = int(tab);
                     const ImDrawFlags pill_corners =
                         edge == 0 ? ImDrawFlags_RoundCornersRight : ImDrawFlags_RoundCornersLeft;
                     dl->AddRect(ImVec2(a.x + (edge == 0 ? 0.f : s), a.y + s),
@@ -2025,6 +2029,26 @@ void OverlayPanel::kara_section_set_collapsed(int section_idx, bool collapsed, i
     }
 }
 
+void OverlayPanel::kara_section_expand_all(int mode) {
+    if (!rail_design_)
+        rail_design_ = std::make_shared<RailDesignState>();
+    auto expand_mode = [&](int m) {
+        auto& sec = rail_design_->sections_for(m);
+        sec.ensure_init();
+        for (std::size_t i = 0; i < RailDesignState::kKaraSectionCount; ++i) {
+            if (RailDesignState::section_in_mode(int(i), m))
+                sec.collapsed[i] = RailDesignState::legacy_default_collapsed_for(int(i), m);
+        }
+        sec.dirty_measure = true;
+    };
+    if (mode < 0) {
+        expand_mode(0);
+        expand_mode(1);
+    } else {
+        expand_mode(mode);
+    }
+}
+
 void OverlayPanel::kara_section_reset(int mode) {
     if (!rail_design_)
         rail_design_ = std::make_shared<RailDesignState>();
@@ -2048,6 +2072,29 @@ bool OverlayPanel::kara_section_is_floating(int section_idx, int mode) const noe
     if (!RailDesignState::section_in_mode(section_idx, m))
         return false;
     return rail_design_->sections_for(m).floated[section_idx].active;
+}
+
+bool OverlayPanel::kara_section_is_collapsed(int section_idx, int mode) const noexcept {
+    const int m = mode >= 0 ? mode : (rail_mode_ == 1 ? 1 : 0);
+    if (!RailDesignState::section_in_mode(section_idx, m))
+        return false;
+    if (!rail_design_)
+        return RailDesignState::kSectionMeta[section_idx].default_collapsed;
+    auto& sec = rail_design_->sections_for(m);
+    sec.ensure_init();
+    return sec.collapsed[section_idx];
+}
+
+ImVec4 OverlayPanel::kara_section_slot_rect(int section_idx, int mode) const noexcept {
+    if (!rail_design_)
+        return ImVec4();
+    const int m = mode >= 0 ? mode : (rail_mode_ == 1 ? 1 : 0);
+    const auto& sec = rail_design_->sections_for(m);
+    for (const auto& sb : sec.frame_slots) {
+        if (sb.section == section_idx)
+            return ImVec4(sb.rect.Min.x, sb.rect.Min.y, sb.rect.Max.x, sb.rect.Max.y);
+    }
+    return ImVec4();
 }
 
 int OverlayPanel::kara_section_tab(int section_idx, int mode) const noexcept {
@@ -2182,7 +2229,7 @@ void OverlayPanel::draw_kara_section_context_menu() {
     if (!RailDesignState::section_in_mode(sec.context_section, layout_mode))
         return;
     const int idx = sec.context_section;
-    const auto& meta = RailDesignState::kSectionMeta[idx];
+    const auto home_tab = RailDesignState::home_tab_for(idx, layout_mode);
     const bool is_float = sec.floated[idx].active;
     const bool is_collapsed = sec.collapsed[idx];
     ImGui::SetNextWindowPos(sec.context_pos, ImGuiCond_Appearing);
@@ -2194,9 +2241,17 @@ void OverlayPanel::draw_kara_section_context_menu() {
         if (is_float) {
             char ret_lbl[64];
             std::snprintf(ret_lbl, sizeof(ret_lbl), "Return to %s",
-                          RailDesignState::customizable_tab_name(meta.home_tab));
-            if (ImGui::MenuItem(ret_lbl))
+                          RailDesignState::customizable_tab_name(home_tab));
+            if (ImGui::MenuItem(ret_lbl)) {
                 sec.return_home(idx);
+                if (home_tab == kRailTabWeather) {
+                    const int wt = RailDesignState::weather_tab_for_kara_section(idx);
+                    if (wt >= 0) d.weather_tab = wt;
+                } else if (home_tab == kRailTabRig) {
+                    if (RailDesignState::rig_pose_for_kara_section(idx) >= 0)
+                        d.sandbox.rig_page = 0;
+                }
+            }
         } else {
             if (ImGui::MenuItem("Pop out as floating panel")) {
                 const auto& io = ImGui::GetIO();
@@ -2224,7 +2279,7 @@ void OverlayPanel::draw_kara_section_context_menu() {
             }
         }
         if (ImGui::BeginMenu("Move to")) {
-            static constexpr unsigned kReplayTargets[5]{0u, 1u, 2u, 3u, 4u};
+            static constexpr unsigned kReplayTargets[6]{0u, 1u, 2u, 3u, 11u, 4u};
             static constexpr unsigned kStageTargets[6]{6u, 10u, 11u, 8u, 7u, 4u};
             const unsigned* targets = layout_mode == 1 ? kStageTargets : kReplayTargets;
             const std::size_t n_targets = layout_mode == 1 ? std::size(kStageTargets)
@@ -2238,18 +2293,33 @@ void OverlayPanel::draw_kara_section_context_menu() {
                                         ? 1
                                         : 0;
                     sec.dock_at(idx, t, col, 99);
+                    if (t == kRailTabWeather) {
+                        const int wt = RailDesignState::weather_tab_for_kara_section(idx);
+                        if (wt >= 0) d.weather_tab = wt;
+                    } else if (t == kRailTabRig &&
+                               RailDesignState::rig_pose_for_kara_section(idx) >= 0) {
+                        d.sandbox.rig_page = 0;
+                    }
                     rail_selected_ = int(t);
                     rail_paths_open_ = false;
                 }
             }
             ImGui::EndMenu();
         }
-        if (!is_float && sec.dock[idx].tab != meta.home_tab) {
+        if (!is_float && sec.dock[idx].tab != home_tab) {
             char ret_lbl[64];
             std::snprintf(ret_lbl, sizeof(ret_lbl), "Return to %s",
-                          RailDesignState::customizable_tab_name(meta.home_tab));
-            if (ImGui::MenuItem(ret_lbl))
+                          RailDesignState::customizable_tab_name(home_tab));
+            if (ImGui::MenuItem(ret_lbl)) {
                 sec.return_home(idx);
+                if (home_tab == kRailTabWeather) {
+                    const int wt = RailDesignState::weather_tab_for_kara_section(idx);
+                    if (wt >= 0) d.weather_tab = wt;
+                } else if (home_tab == kRailTabRig &&
+                           RailDesignState::rig_pose_for_kara_section(idx) >= 0) {
+                    d.sandbox.rig_page = 0;
+                }
+            }
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Hide section"))
@@ -2289,6 +2359,19 @@ void OverlayPanel::update_kara_section_drag(const EditorSnapshot& state, float s
                 RailDesignState::is_customizable_tab(unsigned(drag.target_tab), layout_mode)) {
                 sec.dock_at(drag.section, unsigned(drag.target_tab), drag.target_col,
                             drag.target_index);
+                if (drag.target_tab == int(kRailTabWeather)) {
+                    const int wt = RailDesignState::weather_tab_for_kara_section(drag.section);
+                    if (wt >= 0) d.weather_tab = wt;
+                } else if (drag.target_tab == int(kRailTabRig) &&
+                           RailDesignState::rig_pose_for_kara_section(drag.section) >= 0) {
+                    d.sandbox.rig_page = 0;
+                }
+                if (drag.pill_drop) {
+                    rail_selected_ = drag.target_tab;
+                    rail_paths_open_ = false;
+                    if (layout_mode == 1)
+                        d.stage_drawer_y_offset = 0.f;
+                }
             } else {
                 const float fx = io.MousePos.x - drag.grab_offset.x;
                 const float fy = io.MousePos.y - drag.grab_offset.y;
@@ -2312,14 +2395,21 @@ void OverlayPanel::update_kara_section_drag(const EditorSnapshot& state, float s
 
     // Live floating reposition when dragging an existing floating panel outside drawers.
     drag.has_target = false;
+    drag.pill_drop = false;
+    float best_col_dist = 1e30f;
     for (const auto& cb : sec.frame_cols) {
         ImRect expanded = cb.rect;
-        expanded.Min.x -= 22.f * s;
-        expanded.Max.x += 22.f * s;
+        expanded.Min.x -= 25.f * s;
+        expanded.Max.x += 25.f * s;
         expanded.Min.y -= 24.f * s;
         expanded.Max.y += 48.f * s;
         if (!expanded.Contains(io.MousePos))
             continue;
+        const float cx = (cb.rect.Min.x + cb.rect.Max.x) * 0.5f;
+        const float dist = std::abs(io.MousePos.x - cx);
+        if (drag.has_target && dist >= best_col_dist)
+            continue;
+        best_col_dist = dist;
         drag.has_target = true;
         drag.target_tab = cb.tab;
         drag.target_col = cb.col;
@@ -2342,7 +2432,14 @@ void OverlayPanel::update_kara_section_drag(const EditorSnapshot& state, float s
         }
         drag.target_index = best_idx;
         drag.line_y = best_y;
-        break;
+    }
+    if (!drag.has_target && drag.pill_hover_tab >= 0 &&
+        RailDesignState::is_customizable_tab(unsigned(drag.pill_hover_tab), layout_mode)) {
+        drag.has_target = true;
+        drag.pill_drop = true;
+        drag.target_tab = drag.pill_hover_tab;
+        drag.target_col = 0;
+        drag.target_index = 99;
     }
 
     if (drag.from_float && !drag.has_target) {
@@ -2353,7 +2450,7 @@ void OverlayPanel::update_kara_section_drag(const EditorSnapshot& state, float s
     }
 
     auto* fg = ImGui::GetForegroundDrawList();
-    if (drag.has_target) {
+    if (drag.has_target && !drag.pill_drop) {
         const float ly = std::round(drag.line_y);
         const ImU32 acc = t::U32(t::accent_default);
         fg->AddRectFilled(ImVec2(drag.line_x0, ly - 1.f * s), ImVec2(drag.line_x1, ly + 1.f * s),
@@ -2377,9 +2474,15 @@ void OverlayPanel::update_kara_section_drag(const EditorSnapshot& state, float s
         const auto& meta = RailDesignState::kSectionMeta[drag.section];
         k::PaintText(fg, k::Role::Title, meta.title, ImVec2(p0.x + 20.f * s, p0.y + 12.f * s),
                      18.f, t::U32(t::text_primary));
-        const char* hint = drag.has_target
-                               ? "Release to dock here"
-                               : "Drop on a drawer, hover a pill to open, or release to pop out";
+        char hint_buf[96];
+        const char* hint = "Drop on a drawer, hover a pill to open, or release to pop out";
+        if (drag.pill_drop) {
+            std::snprintf(hint_buf, sizeof(hint_buf), "Release to move to %s (or hold to open)",
+                          RailDesignState::customizable_tab_name(unsigned(drag.target_tab)));
+            hint = hint_buf;
+        } else if (drag.has_target) {
+            hint = "Release to dock here";
+        }
         k::PaintText(fg, k::Role::Small, hint, ImVec2(p0.x + 20.f * s, p0.y + 34.f * s), 14.f,
                      t::U32(t::text_muted));
     }

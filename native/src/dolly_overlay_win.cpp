@@ -1343,12 +1343,15 @@ void render_overlay(IDXGISwapChain* chain) {
     // W3-2 + W3-1: Optical DOF (True Lens Fill) runs strictly in scene-linear HDR,
     // followed by Pre-Tonemap Post-FX + ODT BEFORE weather_runtime::render() so
     // weather particles are never clobbered and linear shutter captures Optical DOF.
-    // H4: Never overwrite Deadlock's Game UI / ESC menu / live replay HUD on Present.
+    // H4: Never overwrite Deadlock's Game UI / ESC menu / F7 console / live replay HUD on Present.
     const auto rec_now = video::current_state();
     const bool recording_now =
         (rec_now == video::State::starting || rec_now == video::State::recording);
+    const bool game_overlay_ui =
+        !recording_now && (editor_game_menu_open() || state.owner == EditorOwner::Console);
     const bool suppress_pre_tm_for_ui =
-        !recording_now && (state.owner == EditorOwner::GameUI || state.replay_show_hud);
+        !recording_now &&
+        (state.owner == EditorOwner::GameUI || state.replay_show_hud || game_overlay_ui);
     ID3D11ShaderResourceView* dof_hdr_srv = nullptr;
     if (!pip_skip_effects && !suppress_pre_tm_for_ui && post_fx_runtime::wants_optical_dof() &&
         hdr_gpu.valid() && scene_sample) {
@@ -1398,7 +1401,7 @@ void render_overlay(IDXGISwapChain* chain) {
         DeviceStateScope lens_scope;
         lens_rain_runtime::render(device, immediate, target, pip_capture);
     }
-    if (!pip_skip_effects && post_fx_runtime::wants_render()) {
+    if (!pip_skip_effects && !game_overlay_ui && post_fx_runtime::wants_render()) {
         const auto ed = editor_snapshot();
         const auto recording = video::current_state();
         const bool layered_export =

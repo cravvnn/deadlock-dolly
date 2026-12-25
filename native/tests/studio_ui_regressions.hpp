@@ -266,6 +266,7 @@ static void replay_fx_rail_regressions() {
         {
             dolly::OverlayPanel panel;
             panel.style_panel();
+            panel.kara_section_expand_all();
             panel.load_panel_fonts(1.5f);
             io.Fonts->Build();
             const float s = dolly::rail_layout_scale(io.DisplaySize);
@@ -802,6 +803,7 @@ static void wave1_ui_previews(const char* output) {
     dolly::OverlayPanel panel;
     panel.set_rail_mode(1, false);
     panel.style_panel();
+    panel.kara_section_expand_all();
     panel.load_panel_fonts(1.0f);
     io.Fonts->Build();
 

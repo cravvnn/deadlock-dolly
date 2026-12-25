@@ -85,9 +85,12 @@ public:
     void kara_section_float(int section_idx, float x, float y, int mode = -1);
     void kara_section_dock(int section_idx, unsigned tab, int col, int order, int mode = -1);
     void kara_section_set_collapsed(int section_idx, bool collapsed, int mode = -1);
+    void kara_section_expand_all(int mode = -1);
     void kara_section_reset(int mode = -1);
     int kara_drawer_cols(unsigned tab, int mode = -1) const noexcept;
     bool kara_section_is_floating(int section_idx, int mode = -1) const noexcept;
+    bool kara_section_is_collapsed(int section_idx, int mode = -1) const noexcept;
+    ImVec4 kara_section_slot_rect(int section_idx, int mode = -1) const noexcept;
     int kara_section_tab(int section_idx, int mode = -1) const noexcept;
     int kara_section_col(int section_idx, int mode = -1) const noexcept;
     void cancel_position_graph() noexcept;
@@ -193,7 +196,8 @@ public:
     }
     bool rail_other_drawer_open() const noexcept {
         return (rail_mode_ == 0 && ((rail_selected_ >= 0 && rail_selected_ < 6) ||
-                                    rail_selected_ == int(kRailTabSettings))) ||
+                                    rail_selected_ == int(kRailTabSettings) ||
+                                    rail_selected_ == int(kRailTabWeather))) ||
                rail_paths_open_ || studio_palette_open_ || studio_collab_open_;
     }
     bool studio_whisper() const noexcept { return anim_whisper_; }
@@ -700,10 +704,12 @@ private:
     int rail_selected_ = -1;
     int rail_mode_ = 0;
     bool rail_mode_initialized_ = false;
-    std::vector<unsigned> rail_replay_left_{0, 1, 2, 3, 5};
+    std::vector<unsigned> rail_replay_left_{0, 1, 2, 3, 11, 5};
     std::vector<unsigned> rail_replay_right_{12, 14, 4};
     std::vector<unsigned> rail_stage_left_{6, 10, 11, 8, 7};
     std::vector<unsigned> rail_stage_right_{13, 14, 4};
+    bool layout_loaded_from_ini_ = false;
+    int section_layout_schema_ = 0;
     int rail_mode_saved_open_[2]{-1, -1};
     bool rail_mode_saved_paths_[2]{false, false};
     float rail_body_height_[kRailTabs]{654, 390, 520, 536, 399, 480, 520,

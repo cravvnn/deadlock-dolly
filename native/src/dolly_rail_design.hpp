@@ -812,49 +812,72 @@ struct RailDesignState {
         std::uint8_t home_col;
         int home_order;
         bool default_collapsed;
+        bool legacy_default_collapsed;
         std::uint8_t mode_mask; // bit 0 = Replay/Camera top rail, bit 1 = Stage side rails
     };
     static constexpr SectionMeta kSectionMeta[kKaraSectionCount] = {
-        {"cam.shot",              "Replay and shot",   0,  0, 0, false, 1u},
-        {"cam.free",              "Free camera",       0,  0, 1, false, 1u},
-        {"follow.player",         "Follow a player",   1,  0, 0, false, 1u},
-        {"follow.rig",            "Camera rig",        1,  0, 1, false, 1u},
-        {"bone.camera",           "Bone camera",       2,  0, 0, false, 1u},
-        {"bone.frame",            "Frame the camera",  2,  0, 1, false, 1u},
-        {"look.dof",              "Depth of field",    3,  0, 0, false, 1u},
-        {"look.citadel",          "Citadel DOF",       3,  0, 1, false, 1u},
-        {"look.optical_dof",      "Optical DOF (HDR)", 3,  0, 2, true,  1u},
-        {"look.lens_grain",       "Lens & grain",      3,  0, 3, true,  1u},
-        {"look.particles",        "Particles",         3,  1, 0, false, 1u},
-        {"look.scene",            "Scene appearance",  3,  1, 1, false, 1u},
-        {"look.color_film",       "Color & film",      3,  1, 2, true,  1u},
-        {"look.debug",            "Debug view",        3,  1, 3, false, 1u},
-        {"export.stills",         "Preview and stills",4,  0, 0, false, 3u},
-        {"export.capture",        "Capture",           4,  0, 1, false, 3u},
-        {"export.source",         "Camera source",     4,  0, 2, false, 3u},
-        {"export.layers",         "Capture layers",    4,  1, 0, false, 3u},
-        {"scene.objects",         "Scene objects",     6,  0, 0, false, 2u},
-        {"scene.inspector",       "Inspector",         6,  0, 1, false, 2u},
-        {"library.assets",        "Asset browser",     10, 0, 0, false, 2u},
-        {"weather.weather",       "Weather",           11, 0, 0, false, 2u},
-        {"weather.wind",          "Wind",              11, 0, 1, false, 2u},
-        {"weather.precipitation", "Precipitation",     11, 0, 2, false, 2u},
-        {"weather.fog",           "Fog",               11, 0, 3, false, 2u},
-        {"weather.sky",           "Sky",               11, 0, 4, false, 2u},
-        {"weather.ground",        "Ground and haze",   11, 0, 5, false, 2u},
-        {"weather.lens",          "Lens",              11, 0, 6, false, 2u},
-        {"weather.particles",     "Particles",         11, 0, 7, false, 2u},
-        {"fx.preview",            "Stage FX",          8,  0, 0, false, 2u},
-        {"fx.filter",             "Live FX filter",    8,  1, 0, false, 2u},
-        {"rig.quick",             "Quick pose",        7,  0, 0, true,  2u},
-        {"rig.ik",                "Limb IK",           7,  0, 1, true,  2u},
-        {"rig.hands",             "Hands",             7,  0, 2, true,  2u},
-        {"rig.face",              "Face",              7,  0, 3, true,  2u},
-        {"rig.extras",            "Extras",            7,  0, 4, true,  2u},
-        {"rig.appearance",        "Appearance",        7,  0, 5, true,  2u},
-        {"rig.bone",              "Selected bone",     7,  0, 6, false, 2u},
-        {"settings.gizmos",       "Viewport gizmos",   9,  0, 0, false, 2u},
+        {"cam.shot",              "Replay and shot",   0,  0, 0, true,  false, 1u},
+        {"cam.free",              "Free camera",       0,  0, 1, true,  false, 1u},
+        {"follow.player",         "Follow a player",   1,  0, 0, true,  false, 1u},
+        {"follow.rig",            "Camera rig",        1,  0, 1, true,  false, 1u},
+        {"bone.camera",           "Bone camera",       2,  0, 0, true,  false, 1u},
+        {"bone.frame",            "Frame the camera",  2,  0, 1, true,  false, 1u},
+        {"look.dof",              "Depth of field",    3,  0, 0, true,  false, 1u},
+        {"look.citadel",          "Citadel DOF",       3,  0, 1, true,  false, 1u},
+        {"look.optical_dof",      "Optical DOF (HDR)", 3,  0, 2, true,  true,  1u},
+        {"look.lens_grain",       "Lens & grain",      3,  0, 3, true,  true,  1u},
+        {"look.particles",        "Particles",         3,  1, 0, true,  false, 1u},
+        {"look.scene",            "Scene appearance",  3,  1, 1, true,  false, 1u},
+        {"look.color_film",       "Color & film",      3,  1, 3, true,  true,  1u},
+        {"look.debug",            "Debug view",        3,  1, 4, true,  false, 1u},
+        {"export.stills",         "Preview and stills",4,  0, 0, true,  false, 3u},
+        {"export.capture",        "Capture",           4,  0, 1, true,  false, 3u},
+        {"export.source",         "Camera source",     4,  0, 2, true,  false, 3u},
+        {"export.layers",         "Capture layers",    4,  1, 0, true,  false, 3u},
+        {"scene.objects",         "Scene objects",     6,  0, 0, true,  false, 2u},
+        {"scene.inspector",       "Inspector",         6,  0, 1, true,  false, 2u},
+        {"library.assets",        "Asset browser",     10, 0, 0, false, false, 2u},
+        {"weather.weather",       "Weather",           11, 0, 0, false, false, 3u},
+        {"weather.wind",          "Wind",              11, 0, 1, true,  false, 3u},
+        {"weather.precipitation", "Precipitation",     11, 0, 2, true,  false, 3u},
+        {"weather.fog",           "Fog",               11, 0, 3, true,  false, 3u},
+        {"weather.sky",           "Sky",               11, 0, 4, true,  false, 3u},
+        {"weather.ground",        "Ground and haze",   11, 0, 5, true,  false, 3u},
+        {"weather.lens",          "Lens",              11, 0, 6, true,  false, 3u},
+        {"weather.particles",     "Particles",         11, 0, 7, true,  false, 3u},
+        {"fx.preview",            "Stage FX",          8,  0, 0, true,  false, 2u},
+        {"fx.filter",             "Live FX filter",    8,  1, 0, true,  false, 3u},
+        {"rig.quick",             "Quick pose",        7,  0, 0, true,  true,  2u},
+        {"rig.ik",                "Limb IK",           7,  0, 1, true,  true,  2u},
+        {"rig.hands",             "Hands",             7,  0, 2, true,  true,  2u},
+        {"rig.face",              "Face",              7,  0, 3, true,  true,  2u},
+        {"rig.extras",            "Extras",            7,  0, 4, true,  true,  2u},
+        {"rig.appearance",        "Appearance",        7,  0, 5, true,  true,  2u},
+        {"rig.bone",              "Selected bone",     7,  0, 6, true,  false, 2u},
+        {"settings.gizmos",       "Viewport gizmos",   9,  0, 0, false, false, 2u},
     };
+    static constexpr std::uint8_t home_tab_for(int sec, int mode) noexcept {
+        if (sec == int(KaraSection::FxFilter) && mode == 0)
+            return 3u; // Replay: Look drawer
+        return (sec >= 0 && std::size_t(sec) < kKaraSectionCount) ? kSectionMeta[sec].home_tab : 0u;
+    }
+    static constexpr std::uint8_t home_col_for(int sec, int mode) noexcept {
+        if (sec == int(KaraSection::FxFilter) && mode == 0)
+            return 1u; // Replay: Look right column
+        return (sec >= 0 && std::size_t(sec) < kKaraSectionCount) ? kSectionMeta[sec].home_col : 0u;
+    }
+    static constexpr int home_order_for(int sec, int mode) noexcept {
+        if (sec == int(KaraSection::FxFilter) && mode == 0)
+            return 2; // Replay: below Particles (0) and Scene appearance (1)
+        return (sec >= 0 && std::size_t(sec) < kKaraSectionCount) ? kSectionMeta[sec].home_order : 0;
+    }
+    static constexpr bool legacy_default_collapsed_for(int sec, int mode) noexcept {
+        if (sec == int(KaraSection::FxFilter) && mode == 0)
+            return true; // Upgrading users keep Look compact when Live FX filter is added
+        return (sec >= 0 && std::size_t(sec) < kKaraSectionCount)
+                   ? kSectionMeta[sec].legacy_default_collapsed
+                   : false;
+    }
     static int find_section_by_id(const char* id) noexcept {
         if (!id) return -1;
         for (std::size_t i = 0; i < kKaraSectionCount; ++i)
@@ -870,7 +893,7 @@ struct RailDesignState {
         if (mode == 1)
             return tab == 4u || tab == 6u || tab == 7u || tab == 8u || tab == 9u || tab == 10u ||
                    tab == 11u;
-        return tab <= 4u;
+        return tab <= 4u || tab == 11u;
     }
     static constexpr int tab_max_cols(unsigned tab, int mode = 0) noexcept {
         if (mode == 1)
@@ -947,6 +970,8 @@ struct RailDesignState {
             float line_x0 = 0.f;
             float line_x1 = 0.f;
             float line_y = 0.f;
+            bool pill_drop = false;
+            int pill_hover_tab = -1;
             int spring_tab = -1;
             double spring_since = 0.0;
         } drag;
@@ -980,16 +1005,17 @@ struct RailDesignState {
 
         explicit SectionLayout(int m = 0) noexcept : mode(m) {}
 
-        void ensure_init() noexcept {
+        void ensure_init(bool use_legacy_defaults = false) noexcept {
             if (initialized) return;
-            reset(false);
+            reset(false, use_legacy_defaults);
         }
-        void reset(bool mark_dirty = true) noexcept {
+        void reset(bool mark_dirty = true, bool use_legacy_defaults = false) noexcept {
             for (std::size_t i = 0; i < kKaraSectionCount; ++i) {
-                dock[i] = {kSectionMeta[i].home_tab, kSectionMeta[i].home_col,
-                           kSectionMeta[i].home_order};
+                dock[i] = {home_tab_for(int(i), mode), home_col_for(int(i), mode),
+                           home_order_for(int(i), mode)};
                 floated[i] = {};
-                collapsed[i] = kSectionMeta[i].default_collapsed;
+                collapsed[i] = use_legacy_defaults ? legacy_default_collapsed_for(int(i), mode)
+                                                   : kSectionMeta[i].default_collapsed;
                 hidden[i] = false;
                 chrome_hover[i] = 0.f;
                 float_rects[i] = ImVec4();
@@ -1009,9 +1035,9 @@ struct RailDesignState {
                 if (!section_in_mode(int(i), mode)) continue;
                 if (floated[i].active || hidden[i] ||
                     collapsed[i] != kSectionMeta[i].default_collapsed ||
-                    dock[i].tab != kSectionMeta[i].home_tab ||
-                    dock[i].col != kSectionMeta[i].home_col ||
-                    dock[i].order != kSectionMeta[i].home_order)
+                    dock[i].tab != home_tab_for(int(i), mode) ||
+                    dock[i].col != home_col_for(int(i), mode) ||
+                    dock[i].order != home_order_for(int(i), mode))
                     return true;
             }
             return false;
@@ -1130,8 +1156,8 @@ struct RailDesignState {
         void return_home(int sec) {
             if (!section_in_mode(sec, mode)) return;
             ensure_init();
-            const auto& meta = kSectionMeta[sec];
-            dock_at(sec, meta.home_tab, meta.home_col, meta.home_order);
+            dock_at(sec, home_tab_for(sec, mode), home_col_for(sec, mode),
+                    home_order_for(sec, mode));
         }
         void toggle_collapse(int sec) {
             if (!section_in_mode(sec, mode)) return;

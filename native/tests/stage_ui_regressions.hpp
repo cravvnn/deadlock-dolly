@@ -36,6 +36,7 @@ static void stage_ui_captures(const char* output) {
     io.IniFilename = nullptr;
     dolly::OverlayPanel panel;
     panel.style_panel();
+    panel.kara_section_expand_all();
     panel.load_panel_fonts(1.0f);
     io.Fonts->Build();
 

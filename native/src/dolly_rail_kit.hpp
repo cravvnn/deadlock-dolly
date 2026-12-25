@@ -84,6 +84,7 @@ float Avail();
 void At(float x, float y);
 ImRect Place(float w, float h);
 float CursorY();
+ImVec2 CursorScreenPos();
 
 float TextWidth(const char* text, Role r = Role::Body);
 std::string FitText(std::string_view text, float maxWidthDesign, Role r = Role::Small,

@@ -2437,7 +2437,7 @@ static int kara_overlay_preview_window() {
             if (ImGui::IsKeyPressed(ImGuiKey_F5)) {
                 ImGui::LoadIniSettingsFromMemory(
                     "[DollyUI][RailLayout]\n"
-                    "ReplayLeft=0,1,2,3,5\n"
+                    "ReplayLeft=0,1,2,3,11,5\n"
                     "ReplayRight=12,14,4\n"
                     "StageLeft=6,10,11,8,7\n"
                     "StageRight=13,14,4\n");
