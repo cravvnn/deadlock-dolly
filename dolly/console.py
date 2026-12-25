@@ -272,29 +272,86 @@ def encode_command(command: str, version: int = VCONSOLE_VERSION) -> bytes:
     return _HEADER.pack(b"CMND", version, length, 0) + payload
 
 
+_VALID_KIND_BYTES = tuple(65 <= byte <= 90 or 48 <= byte <= 57 for byte in range(256))
+_PRNT_PREFIX_SIZE = _HEADER.size + 28
+_DECODER_COMPACT_THRESHOLD = 65536
+_NORMAL_PREFIX_RE = re.compile(r"[ \t]*(?:\[[^\]\r\n]*\][ \t]*)*")
+_MAX_BATCH_COMMANDS = 128
+_MAX_BATCH_WIRE_BYTES = 32768
+
+
+def _utf8_len(text: str) -> int:
+    return len(text) if text.isascii() else len(text.encode("utf-8"))
+
+
 class VConsoleDecoder:
 
     def __init__(self) -> None:
         self._buffer = bytearray()
+        self._offset = 0
 
     def feed(self, data: bytes) -> list[str]:
-        self._buffer.extend(data)
+        if not data:
+            return []
+        # Parse directly from ``data`` when no partial packet is buffered to avoid
+        # copying aligned chunks; otherwise append and advance a read cursor,
+        # compacting only once the consumed prefix exceeds half the buffer.
+        if self._offset >= len(self._buffer):
+            if self._buffer:
+                self._buffer.clear()
+                self._offset = 0
+            buf = data
+            pos = 0
+            using_internal = False
+        else:
+            self._buffer.extend(data)
+            buf = self._buffer
+            pos = self._offset
+            using_internal = True
+
+        buf_len = len(buf)
+        header_size = _HEADER.size
+        unpack_from = _HEADER.unpack_from
+        valid_kind = _VALID_KIND_BYTES
         result = []
-        while len(self._buffer) >= _HEADER.size:
-            kind, _version, length, _handle = _HEADER.unpack_from(self._buffer)
-            if not all(65 <= byte <= 90 or 48 <= byte <= 57 for byte in kind):
+        while buf_len - pos >= header_size:
+            kind, _version, length, _handle = unpack_from(buf, pos)
+            is_prnt = kind == b"PRNT"
+            if not is_prnt and not (valid_kind[kind[0]] and valid_kind[kind[1]]
+                                    and valid_kind[kind[2]] and valid_kind[kind[3]]):
+                if using_internal:
+                    self._offset = pos
                 raise ConsoleError("Invalid VConsole packet type. Check console protocol/launch port.")
-            if not _HEADER.size <= length <= MAX_PACKET_SIZE:
+            if not header_size <= length <= MAX_PACKET_SIZE:
+                if using_internal:
+                    self._offset = pos
                 raise ConsoleError("Invalid VConsole packet length.")
-            if len(self._buffer) < length:
+            if buf_len - pos < length:
                 break
-            payload = bytes(self._buffer[_HEADER.size:length])
-            del self._buffer[:length]
-            if kind == b"PRNT":
-                if len(payload) < 28:
+            if is_prnt:
+                if length < _PRNT_PREFIX_SIZE:
+                    if using_internal:
+                        self._offset = pos
                     raise ConsoleError("Truncated VConsole PRNT metadata.")
                 # channel int32 + 20 unknown bytes + RGBA uint32 = 28 bytes.
-                result.append(_decode_console_text(payload[28:].rstrip(b"\x00")))
+                raw_text = buf[pos + _PRNT_PREFIX_SIZE:pos + length]
+                if not isinstance(raw_text, bytes):
+                    raw_text = bytes(raw_text)
+                result.append(_decode_console_text(raw_text.rstrip(b"\x00")))
+            pos += length
+
+        if using_internal:
+            if pos >= buf_len:
+                self._buffer.clear()
+                self._offset = 0
+            elif pos >= _DECODER_COMPACT_THRESHOLD and pos * 2 >= buf_len:
+                del self._buffer[:pos]
+                self._offset = 0
+            else:
+                self._offset = pos
+        elif pos < buf_len:
+            self._buffer.extend(buf[pos:])
+            self._offset = 0
         return result
 
 
@@ -405,6 +462,8 @@ class ConsoleClient:
     def _read_loop(self, sock: socket.socket) -> None:
         decoder = VConsoleDecoder()
         text_decoder = _ConsoleTextDecoder()
+        transcript = None
+        transcript_target = None
         try:
             while True:
                 with self._condition:
@@ -417,30 +476,40 @@ class ConsoleClient:
                 if not data:
                     raise ConsoleError("Game closed the console connection.")
                 chunks = decoder.feed(data) if self.protocol == "vconsole" else [text_decoder.feed(data)]
-                if self.transcript_path is not None and self.transcript_error is None:
+                joined = "".join(chunks) if len(chunks) > 1 else (chunks[0] if chunks else "")
+                if joined and self.transcript_path is not None and self.transcript_error is None:
                     try:
-                        from .game_logging import append_transcript
-                        append_transcript(self.transcript_path, "".join(chunks))
+                        if transcript is None or transcript_target != self.transcript_path:
+                            if transcript is not None:
+                                transcript.close()
+                            from .game_logging import TranscriptWriter
+                            transcript_target = self.transcript_path
+                            transcript = TranscriptWriter(transcript_target)
+                        transcript.write(joined)
                     except OSError as exc:
+                        if transcript is not None:
+                            transcript.close()
+                            transcript = None
                         self.transcript_error = str(exc)
                         LOG.warning("Could not save game console transcript: %s", exc)
-                with self._condition:
-                    if self._socket is not sock:
-                        return
-                    for chunk in chunks:
-                        if not chunk:
-                            continue
+                if joined:
+                    with self._condition:
+                        if self._socket is not sock:
+                            return
                         self._sequence += 1
-                        self._events.append((self._sequence, chunk))
-                        self._event_bytes += len(chunk.encode("utf-8"))
-                    while self._event_bytes > self.max_response_bytes * 2 and self._events:
-                        _, old = self._events.popleft()
-                        self._event_bytes -= len(old.encode("utf-8"))
-                    self._condition.notify_all()
+                        self._events.append((self._sequence, joined))
+                        self._event_bytes += _utf8_len(joined)
+                        while self._event_bytes > self.max_response_bytes * 2 and self._events:
+                            _, old = self._events.popleft()
+                            self._event_bytes -= _utf8_len(old)
+                        self._condition.notify_all()
         except (OSError, ConsoleError) as exc:
             self._fail(sock, str(exc))
         except Exception as exc:  # noqa: BLE001 - a decoder failure must fail requests, not silently kill the reader
             self._fail(sock, f"Console reader failed: {exc}")
+        finally:
+            if transcript is not None:
+                transcript.close()
 
     def _send_commands_locked(self, commands: tuple[str, ...]) -> None:
         # Validate every command before writing any bytes. Keep the individual
@@ -492,18 +561,216 @@ class ConsoleClient:
         with self._lock:
             begin = "DOLLY_BEGIN_" + secrets.token_hex(12)
             end = "DOLLY_END_" + secrets.token_hex(12)
-            begin_re = _marker_re(begin)
-            end_re = _marker_re(end)
             with self._condition:
                 cursor = self._sequence
             deadline = time.monotonic() + timeout
             self._send_commands_locked(('echo ""', "echo " + begin, command,
                                         'echo ""', "echo " + end))
-            output = ""
+            body_chunks: deque[str] = deque()
+            post_end_chunks: deque[str] = deque()
+            pending_tail = ""
             output_bytes = 0
             began = False
             ended = False
             warning_filter = _ReplayWarningFilter()
+            max_bytes = self.max_response_bytes
+            # Minimum overlap to retain across chunks if a giant single line
+            # without newlines is being streamed.
+            min_overlap = max(len(begin), len(end)) + 128
+            while True:
+                with self._condition:
+                    if self._events and cursor < self._events[0][0] - 1:
+                        raise ConsoleError("Console log overflowed while waiting for a response.")
+                    new = []
+                    for seq, text in reversed(self._events):
+                        if seq <= cursor:
+                            break
+                        new.append(text)
+                    if new:
+                        new.reverse()
+                        cursor = self._events[-1][0]
+                    failure = self._failure
+                saw_new = False
+                if new:
+                    raw_delta = new[0] if len(new) == 1 else "".join(new)
+                    filtered = warning_filter.feed(raw_delta)
+                    if filtered:
+                        saw_new = True
+                        if not began:
+                            probe = pending_tail + filtered
+                            found = _find_printed_marker_str(probe, begin) if begin in probe else None
+                            if found is not None:
+                                began = True
+                                filtered = probe[found[1]:]
+                                pending_tail = ""
+                                output_bytes = 0
+                            else:
+                                output_bytes += _utf8_len(filtered)
+                                last_nl = probe.rfind("\n")
+                                pending_tail = probe[last_nl + 1:] if last_nl >= 0 else probe
+                                if len(pending_tail) > 4096 and not _NORMAL_PREFIX_RE.fullmatch(pending_tail[:-min_overlap]):
+                                    pending_tail = pending_tail[-min_overlap:]
+                                filtered = ""
+                        if began and not ended and filtered:
+                            probe = pending_tail + filtered
+                            found = _find_printed_marker_str(probe, end) if end in probe else None
+                            if found is not None:
+                                line_start, after_end = found
+                                overlap = len(pending_tail)
+                                if line_start >= overlap:
+                                    head = filtered[:line_start - overlap]
+                                    if head:
+                                        body_chunks.append(head)
+                                else:
+                                    _trim_chunk_tail(body_chunks, overlap - line_start)
+                                pending_tail = ""
+                                ended = True
+                                if patterns:
+                                    rem = probe[after_end:]
+                                    if rem:
+                                        post_end_chunks.append(rem)
+                                body_text = "".join(body_chunks)
+                                if end in body_text:
+                                    body_text = "".join(
+                                        line for line in body_text.splitlines(keepends=True)
+                                        if not (end in line and "echo" in line)
+                                    )
+                                body_chunks.clear()
+                                if body_text:
+                                    body_chunks.append(body_text)
+                                output_bytes = _utf8_len(body_text) + sum(_utf8_len(c) for c in post_end_chunks)
+                            else:
+                                body_chunks.append(filtered)
+                                output_bytes += _utf8_len(filtered)
+                                last_nl = probe.rfind("\n")
+                                pending_tail = probe[last_nl + 1:] if last_nl >= 0 else probe
+                                if len(pending_tail) > 4096 and not _NORMAL_PREFIX_RE.fullmatch(pending_tail[:-min_overlap]):
+                                    pending_tail = pending_tail[-min_overlap:]
+                        elif ended and patterns and filtered:
+                            post_end_chunks.append(filtered)
+                            output_bytes += _utf8_len(filtered)
+
+                if warning_filter.suppressed and not self._replay_warning_logged:
+                    LOG.warning("Game reported missing replay user commands; repeated warnings are omitted "
+                                "from command replies but remain in the bounded console diagnostics.")
+                    self._replay_warning_logged = True
+
+                if output_bytes > max_bytes:
+                    if not allow_truncated:
+                        raise ConsoleError(
+                            "Console response exceeds the configured size limit "
+                            f"({max_bytes} bytes) for {command.split()[0]!r}; "
+                            "the game console is flooding. Repair or verify the game files, "
+                            "or restart the session.")
+                    if output_bytes > 2 * max_bytes:
+                        while body_chunks and output_bytes > max_bytes:
+                            dropped = body_chunks.popleft()
+                            output_bytes -= _utf8_len(dropped)
+                        while post_end_chunks and output_bytes > max_bytes:
+                            dropped = post_end_chunks.popleft()
+                            output_bytes -= _utf8_len(dropped)
+                        if not began and output_bytes > max_bytes:
+                            output_bytes = _utf8_len(pending_tail)
+
+                if ended:
+                    if not patterns:
+                        output = "".join(body_chunks)
+                        if allow_truncated:
+                            output = _trim_truncated_output(output, max_bytes)
+                        return output.strip("\r\n")
+                    if saw_new:
+                        output = "".join(body_chunks) + "".join(post_end_chunks)
+                        if end in output:
+                            output = "".join(
+                                line for line in output.splitlines(keepends=True)
+                                if not (end in line and "echo" in line)
+                            )
+                        if error_text(output) or all(pattern.search(output) for pattern in patterns):
+                            if allow_truncated:
+                                output = _trim_truncated_output(output, max_bytes)
+                            return output.strip("\r\n")
+                if failure:
+                    raise ConsoleError(failure)
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if ended and patterns:
+                        raise ConsoleTimeout(
+                            f"{self.protocol} acknowledged {command.split()[0]!r}, but the expected "
+                            f"completion messages did not arrive within {timeout:g}s. "
+                            "Export diagnostics to inspect the received console text.")
+                    raise ConsoleTimeout(f"No complete {self.protocol} response to {command.split()[0]!r} within {timeout:g}s.")
+                with self._condition:
+                    if self._sequence == cursor and not self._failure:
+                        self._condition.wait(timeout=remaining)
+
+    def request_batch(self, commands, timeout: float = 2.0, *,
+                      allow_truncated: bool = False) -> list[str]:
+        """Send multiple trusted commands in one round-trip and split their replies.
+
+        Each command is delimited by a unique per-slot marker so a silent or
+        unrecognized command never shifts or hides neighboring replies. Large
+        batches are chunked to stay well within Source 2's command buffer.
+        """
+        _validate_timeout(timeout)
+        cmds = tuple(commands)
+        if not cmds:
+            return []
+        if len(cmds) == 1:
+            return [self.request(cmds[0], timeout=timeout, allow_truncated=allow_truncated)]
+        for command in cmds:
+            encode_command(command, self.version)
+
+        # Split oversized batches so the wire burst never overflows Source 2's
+        # CCommandBuffer, while ordinary 10..120 command batches stay 1 RTT.
+        results: list[str] = []
+        deadline = time.monotonic() + timeout
+        start = 0
+        while start < len(cmds):
+            end_idx = start
+            wire_est = 96
+            while end_idx < len(cmds) and (end_idx - start) < _MAX_BATCH_COMMANDS:
+                cmd_cost = len(cmds[end_idx].encode("utf-8")) + 96
+                if end_idx > start and wire_est + cmd_cost > _MAX_BATCH_WIRE_BYTES:
+                    break
+                wire_est += cmd_cost
+                end_idx += 1
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ConsoleTimeout(
+                    f"No complete {self.protocol} response to {cmds[start].split()[0]!r} within {timeout:g}s.")
+            results.extend(self._request_batch_chunk(
+                cmds[start:end_idx], remaining, allow_truncated=allow_truncated))
+            start = end_idx
+        return results
+
+    def _request_batch_chunk(self, cmds: tuple[str, ...], timeout: float, *,
+                             allow_truncated: bool = False) -> list[str]:
+        count = len(cmds)
+        if count == 1:
+            return [self.request(cmds[0], timeout=timeout, allow_truncated=allow_truncated)]
+        with self._lock:
+            token = secrets.token_hex(12)
+            begin = f"DOLLY_B_{token}"
+            delim_prefix = f"DOLLY_M_{token}_"
+            markers = tuple(f"{delim_prefix}{idx}" for idx in range(count))
+            wire: list[str] = ['echo ""', "echo " + begin]
+            for cmd, marker in zip(cmds, markers):
+                wire.append(cmd)
+                wire.append('echo ""')
+                wire.append("echo " + marker)
+            with self._condition:
+                cursor = self._sequence
+            deadline = time.monotonic() + timeout
+            self._send_commands_locked(tuple(wire))
+
+            slots: list[list[str]] = [[] for _ in range(count)]
+            partial_parts: list[str] = []
+            partial_bytes = 0
+            output_bytes = 0
+            began = False
+            slot = 0
+            warning_filter = _ReplayWarningFilter()
+            max_bytes = self.max_response_bytes
             while True:
                 with self._condition:
                     if self._events and cursor < self._events[0][0] - 1:
@@ -517,62 +784,99 @@ class ConsoleClient:
                         new.reverse()
                         cursor = new[-1][0]
                     failure = self._failure
+
                 for _, chunk in new:
                     filtered = warning_filter.feed(chunk)
-                    if filtered:
-                        output += filtered
-                        output_bytes += len(filtered.encode("utf-8"))
+                    if not filtered:
+                        continue
+                    parts = filtered.split("\n")
+                    if len(parts) == 1:
+                        partial_parts.append(parts[0])
+                        added_bytes = _utf8_len(parts[0])
+                        partial_bytes += added_bytes
+                        if slot < count:
+                            output_bytes += added_bytes
+                        continue
+
+                    first_line = "".join(partial_parts) + parts[0] + "\n"
+                    partial_parts.clear()
+                    output_bytes -= partial_bytes
+                    partial_bytes = 0
+                    complete_lines = [first_line]
+                    if len(parts) > 2:
+                        complete_lines.extend(mid + "\n" for mid in parts[1:-1])
+                    tail = parts[-1]
+
+                    for line in complete_lines:
+                        if not began:
+                            if begin in line and _is_printed_marker_line(line, begin):
+                                began = True
+                                output_bytes = 0
+                            else:
+                                output_bytes += _utf8_len(line)
+                            continue
+                        if slot >= count:
+                            break
+                        if delim_prefix in line:
+                            expected = markers[slot]
+                            if expected in line and _is_printed_marker_line(line, expected):
+                                slot += 1
+                                continue
+                            matched_later = -1
+                            for k in range(slot + 1, count):
+                                mk = markers[k]
+                                if mk in line and _is_printed_marker_line(line, mk):
+                                    matched_later = k
+                                    break
+                            if matched_later >= 0:
+                                slot = matched_later + 1
+                                continue
+                            if "echo" in line:
+                                continue
+                        slots[slot].append(line)
+                        output_bytes += _utf8_len(line)
+
+                    if tail:
+                        partial_parts.append(tail)
+                        partial_bytes = _utf8_len(tail)
+                        if slot < count:
+                            output_bytes += partial_bytes
+
                 if warning_filter.suppressed and not self._replay_warning_logged:
                     LOG.warning("Game reported missing replay user commands; repeated warnings are omitted "
                                 "from command replies but remain in the bounded console diagnostics.")
                     self._replay_warning_logged = True
-                if not began:
-                    found = _find_printed_marker(output, begin_re)
-                    if found:
-                        output = output[found[1]:]
-                        output_bytes = len(output.encode("utf-8"))
-                        began = True
-                if began and not ended:
-                    found = _find_printed_marker(output, end_re)
-                    if found:
-                        response = output[:found[0]]
-                        if patterns:
-                            response += output[found[1]:]
-                        output = "".join(line for line in response.splitlines(keepends=True)
-                                         if not (end in line and "echo" in line))
-                        output_bytes = len(output.encode("utf-8"))
-                        ended = True
-                if output_bytes > self.max_response_bytes:
+
+                if output_bytes > max_bytes:
                     if not allow_truncated:
+                        current_cmd = cmds[min(slot, count - 1)].split()[0]
                         raise ConsoleError(
                             "Console response exceeds the configured size limit "
-                            f"({self.max_response_bytes} bytes) for {command.split()[0]!r}; "
+                            f"({max_bytes} bytes) for {current_cmd!r}; "
                             "the game console is flooding. Repair or verify the game files, "
                             "or restart the session.")
-                    if len(output) > 2 * self.max_response_bytes:
-                        output = output[-self.max_response_bytes:]
-                        output_bytes = len(output.encode("utf-8"))
-                if ended and (not patterns or error_text(output)
-                              or all(pattern.search(output) for pattern in patterns)):
-                    if allow_truncated:
-                        marker = max(output.rfind("Demo contents for"),
-                                     output.rfind("Playing back demo:"))
-                        if marker > 0:
-                            output = output[marker:]
-                        if len(output.encode("utf-8")) > self.max_response_bytes:
-                            output = output.encode("utf-8")[-self.max_response_bytes:].decode(
-                                "utf-8", errors="ignore")
-                    return output.strip("\r\n")
+                    if output_bytes > 2 * max_bytes:
+                        for bucket in slots:
+                            while bucket and output_bytes > max_bytes:
+                                output_bytes -= _utf8_len(bucket.pop(0))
+                        if not began and output_bytes > max_bytes:
+                            output_bytes = partial_bytes
+
+                if slot >= count:
+                    outputs = []
+                    for lines in slots:
+                        text = "".join(lines)
+                        if allow_truncated and _utf8_len(text) > max_bytes:
+                            text = _trim_truncated_output(text, max_bytes)
+                        outputs.append(text.strip("\r\n"))
+                    return outputs
                 if failure:
                     raise ConsoleError(failure)
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    if ended and patterns:
-                        raise ConsoleTimeout(
-                            f"{self.protocol} acknowledged {command.split()[0]!r}, but the expected "
-                            f"completion messages did not arrive within {timeout:g}s. "
-                            "Export diagnostics to inspect the received console text.")
-                    raise ConsoleTimeout(f"No complete {self.protocol} response to {command.split()[0]!r} within {timeout:g}s.")
+                    current_cmd = cmds[min(slot, count - 1)].split()[0]
+                    raise ConsoleTimeout(
+                        f"No complete {self.protocol} response to {current_cmd!r} within {timeout:g}s.")
                 with self._condition:
                     if self._sequence == cursor and not self._failure:
                         self._condition.wait(timeout=remaining)
@@ -592,12 +896,88 @@ class ConsoleClient:
             output = self.request("help " + name, timeout, allow_truncated=True)
         except ConsoleError:
             return None
-        if error_text(output):
-            return False
-        lines = [line for line in output.splitlines() if not re.search(r"\bhelp\s+" + re.escape(name) + r"\b", line)]
-        if re.search(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])", "\n".join(lines)):
-            return True
-        return None
+        return _parse_supports_output(name, output)
+
+    def supports_batch(self, names, timeout: float = 2.0) -> dict[str, bool | None]:
+        """Batch name availability check in one round-trip, matching ``supports``."""
+        items = tuple(names)
+        for name in items:
+            if not _NAME.fullmatch(name):
+                raise ValueError("Expected one plain console variable/command name.")
+        if not items:
+            return {}
+        try:
+            outputs = self.request_batch(["help " + name for name in items],
+                                         timeout=timeout, allow_truncated=True)
+        except ConsoleError:
+            return {name: self.supports(name, timeout) for name in items}
+        return {name: _parse_supports_output(name, output)
+                for name, output in zip(items, outputs)}
+
+
+def _parse_supports_output(name: str, output: str) -> bool | None:
+    if error_text(output):
+        return False
+    lines = [line for line in output.splitlines() if not re.search(r"\bhelp\s+" + re.escape(name) + r"\b", line)]
+    if re.search(r"(?<![A-Za-z0-9_])" + re.escape(name) + r"(?![A-Za-z0-9_])", "\n".join(lines)):
+        return True
+    return None
+
+
+def _trim_truncated_output(output: str, max_bytes: int) -> str:
+    marker = max(output.rfind("Demo contents for"),
+                 output.rfind("Playing back demo:"))
+    if marker > 0:
+        output = output[marker:]
+    if _utf8_len(output) > max_bytes:
+        output = output.encode("utf-8")[-max_bytes:].decode("utf-8", errors="ignore")
+    return output
+
+
+def _trim_chunk_tail(chunks: deque[str], count: int) -> None:
+    """Remove ``count`` trailing characters from a deque of text chunks."""
+    while count > 0 and chunks:
+        last = chunks.pop()
+        if len(last) > count:
+            chunks.append(last[:-count])
+            return
+        count -= len(last)
+
+
+def _find_printed_marker_str(output: str, marker: str) -> tuple[int, int] | None:
+    """Fast C-substring search equivalent to ``_find_printed_marker``."""
+    pos = output.find(marker)
+    mlen = len(marker)
+    while pos >= 0:
+        nl = output.find("\n", pos + mlen)
+        if nl < 0:
+            return None
+        tail = output[pos + mlen:nl]
+        if not tail or not tail.strip(" \t\r"):
+            line_start = output.rfind("\n", 0, pos) + 1
+            prefix = output[line_start:pos]
+            if _NORMAL_PREFIX_RE.fullmatch(prefix):
+                return line_start, nl + 1
+            if prefix and any(warning.endswith(prefix) for warning in _REPLAY_COMMAND_WARNINGS):
+                return line_start, nl + 1
+        pos = output.find(marker, pos + 1)
+    return None
+
+
+def _is_printed_marker_line(line: str, marker: str) -> bool:
+    """Return True when a complete ``\\n``-terminated line prints ``marker``."""
+    idx = line.find(marker)
+    mlen = len(marker)
+    while idx >= 0:
+        tail = line[idx + mlen:-1]
+        if not tail or not tail.strip(" \t\r"):
+            prefix = line[:idx]
+            if _NORMAL_PREFIX_RE.fullmatch(prefix):
+                return True
+            if prefix and any(warning.endswith(prefix) for warning in _REPLAY_COMMAND_WARNINGS):
+                return True
+        idx = line.find(marker, idx + 1)
+    return False
 
 
 def _marker_re(marker: str) -> re.Pattern:
@@ -615,7 +995,7 @@ def _find_printed_marker(output: str, marker: re.Pattern) -> tuple[int, int] | N
     for match in marker.finditer(output):
         line_start = output.rfind("\n", 0, match.start()) + 1
         prefix = output[line_start:match.start()]
-        normal = re.fullmatch(r"[ \t]*(?:\[[^\]\r\n]*\][ \t]*)*", prefix)
+        normal = _NORMAL_PREFIX_RE.fullmatch(prefix)
         warning_tail = prefix and any(warning.endswith(prefix) for warning in _REPLAY_COMMAND_WARNINGS)
         if normal or warning_tail:
             return line_start, match.end()

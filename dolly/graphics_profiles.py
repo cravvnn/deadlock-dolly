@@ -363,7 +363,7 @@ def restore(session: Path) -> None:
     _save_journal(session, record)
 
 
-def audit_runtime(session: Path, query) -> dict | None:
+def audit_runtime(session: Path, query, *, query_batch=None) -> dict | None:
     if (session / 'editing-session.json').exists() and not (session / JOURNAL).exists():
         from .editing_session import descriptor
         record = descriptor(session)
@@ -380,10 +380,19 @@ def audit_runtime(session: Path, query) -> dict | None:
               "not_echoed": [],
               "file_only": sorted(key for key in values if not key.startswith("setting.r_")),
               "visual_verified": False}
-    for name, value in names.items():
-        # Keep each observation tied to its own console request. A partial
-        # multi-command reply must not hide otherwise readable trailing values.
-        output = query(name)
+    name_list = list(names)
+    batched: list[str] | None = None
+    if query_batch is not None and len(name_list) > 1:
+        try:
+            candidate = query_batch(name_list)
+            if isinstance(candidate, (list, tuple)) and len(candidate) == len(name_list):
+                batched = list(candidate)
+        except Exception:  # noqa: BLE001 - fall back cleanly to individual queries
+            batched = None
+    for idx, (name, value) in enumerate(names.items()):
+        # Keep each observation isolated by its own console marker or request so
+        # a silent or partial reply never hides readable trailing values.
+        output = batched[idx] if batched is not None else query(name)
         if not str(output or "").strip():
             # Deadlock hides some render CVARs from the console echo. The
             # command is accepted but prints nothing, so there is no value to

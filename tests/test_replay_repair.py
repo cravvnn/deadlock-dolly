@@ -391,6 +391,41 @@ class PlayerRecordedDemoTests(unittest.TestCase):
         self.assertIsNotNone(index)
         self.assertAlmostEqual(index.tick_rate, 32.0)
 
+    def test_read_demo_file_info_matches_packet_index_and_handles_bad_offsets(self):
+        header_fields = b"\x0a\x08PBDEMS2\0\x10\x30"
+        body = record(1, 0xffffffff, header_fields) + record(7, 32, b"\x01") + record(0, 128)
+        spawn_offset = 16 + len(body)
+        body += record(15, 128, b"\x01")
+        info_offset = 16 + len(body)
+        info_payload = b"\x0d" + struct.pack("<f", 2.0) + b"\x10" + varint(128)
+        body += record(2, 128, info_payload)
+        valid_bytes = b"PBDEMS2\0" + struct.pack("<II", info_offset, spawn_offset) + body
+        valid = self.demo("valid_fast.dem", valid_bytes)
+
+        info = demo_packets.read_demo_file_info(valid)
+        idx = demo_packets.packet_index(valid)
+        self.assertIsNotNone(info)
+        self.assertIsNotNone(idx)
+        self.assertEqual(info.total_ticks, idx.total_ticks)
+        self.assertEqual(demo_packets.read_demo_total_ticks(valid), 128)
+        self.assertAlmostEqual(info.tick_rate, idx.tick_rate)
+
+        # Zero file_info_offset and truncated demo fail closed cleanly via fallback.
+        zero_off = self.demo("zero_offset.dem",
+                             b"PBDEMS2\0" + struct.pack("<II", 0, spawn_offset) + body)
+        self.assertIsNone(demo_packets.read_demo_file_info(zero_off))
+        self.assertIsNone(demo_packets.read_demo_total_ticks(zero_off))
+
+        truncated = self.demo("truncated_fast.dem", valid_bytes[:-10])
+        self.assertIsNone(demo_packets.read_demo_file_info(truncated))
+        self.assertIsNone(demo_packets.read_demo_total_ticks(truncated))
+
+        # Corrupt DEM_FileInfo record falls back cleanly without crashing.
+        bad_info_body = body[:-len(info_payload)] + b"\xff" * len(info_payload)
+        corrupt = self.demo("corrupt_info.dem",
+                            b"PBDEMS2\0" + struct.pack("<II", info_offset, spawn_offset) + bad_info_body)
+        self.assertIsNone(demo_packets.read_demo_file_info(corrupt))
+
 
 if __name__ == "__main__":
     unittest.main()

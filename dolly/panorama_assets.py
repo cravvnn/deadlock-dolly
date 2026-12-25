@@ -87,6 +87,7 @@ def _iter_vpk_tree(tree, *, extensions=None):
     tree_len = len(tree)
     index_fn = tree.index
     unpack_entry = struct.Struct('<IHHIIH').unpack_from
+    unpack_skip = struct.Struct('<4xH10xH').unpack_from
     while True:
         try:
             end = index_fn(b'\0', position)
@@ -97,20 +98,9 @@ def _iter_vpk_tree(tree, *, extensions=None):
             break
         extension = tree[position:end].decode('utf-8')
         position = end + 1
-        want_ext = extensions is None or extension in extensions
-        ext_suffix = '.' + extension if want_ext else ''
-        while True:
-            try:
-                end = index_fn(b'\0', position)
-            except ValueError as exc:
-                raise ValueError('Unterminated VPK tree string.') from exc
-            if end == position:
-                position = end + 1
-                break
-            if want_ext:
-                directory = tree[position:end].decode('utf-8')
-                dir_prefix = (directory + '/') if directory != ' ' else ''
-            position = end + 1
+        want_ext = extensions is None or extension.lower() in extensions
+        if want_ext:
+            ext_suffix = '.' + extension
             while True:
                 try:
                     end = index_fn(b'\0', position)
@@ -119,19 +109,55 @@ def _iter_vpk_tree(tree, *, extensions=None):
                 if end == position:
                     position = end + 1
                     break
-                name_start = position
+                directory = tree[position:end].decode('utf-8')
+                dir_prefix = (directory + '/') if directory != ' ' else ''
                 position = end + 1
-                if position + 18 > tree_len:
-                    raise ValueError('Truncated VPK entry.')
-                crc, preload_size, archive, offset, length, terminator = unpack_entry(tree, position)
-                position += 18
-                if terminator != 0xffff or position + preload_size > tree_len:
-                    raise ValueError('Invalid VPK entry.')
-                if want_ext:
+                while True:
+                    try:
+                        end = index_fn(b'\0', position)
+                    except ValueError as exc:
+                        raise ValueError('Unterminated VPK tree string.') from exc
+                    if end == position:
+                        position = end + 1
+                        break
+                    name_start = position
+                    position = end + 1
+                    if position + 18 > tree_len:
+                        raise ValueError('Truncated VPK entry.')
+                    crc, preload_size, archive, offset, length, terminator = unpack_entry(tree, position)
+                    position += 18
+                    if terminator != 0xffff or position + preload_size > tree_len:
+                        raise ValueError('Invalid VPK entry.')
                     preload = tree[position:position + preload_size]
                     key = dir_prefix + tree[name_start:end].decode('utf-8') + ext_suffix
                     yield key, crc, preload, archive, offset, length
-                position += preload_size
+                    position += preload_size
+        else:
+            while True:
+                try:
+                    end = index_fn(b'\0', position)
+                except ValueError as exc:
+                    raise ValueError('Unterminated VPK tree string.') from exc
+                if end == position:
+                    position = end + 1
+                    break
+                position = end + 1
+                while True:
+                    try:
+                        end = index_fn(b'\0', position)
+                    except ValueError as exc:
+                        raise ValueError('Unterminated VPK tree string.') from exc
+                    if end == position:
+                        position = end + 1
+                        break
+                    position = end + 1
+                    if position + 18 > tree_len:
+                        raise ValueError('Truncated VPK entry.')
+                    preload_size, terminator = unpack_skip(tree, position)
+                    position += 18
+                    if terminator != 0xffff or position + preload_size > tree_len:
+                        raise ValueError('Invalid VPK entry.')
+                    position += preload_size
     if position != tree_len:
         raise ValueError('VPK tree length mismatch.')
 
@@ -154,7 +180,7 @@ def list_vpk_entries(index_path, *, prefixes=(), suffixes=(), max_tree_bytes=64*
     _header, _tree_size, tree = _read_vpk_tree(index, max_tree_bytes)
     exts = None
     if suffixes_t and all('.' in s for s in suffixes_t):
-        exts = frozenset(s.rsplit('.', 1)[1] for s in suffixes_t)
+        exts = frozenset(s.rsplit('.', 1)[1].lower() for s in suffixes_t)
     found = {}
     for key, _crc, _preload, archive, offset, length in _iter_vpk_tree(tree, extensions=exts):
         if prefixes_t and not key.startswith(prefixes_t):
@@ -183,7 +209,7 @@ def read_vpk_entries(index_path, virtual_paths, *, max_tree_bytes=64*1024*1024,
         if not isinstance(name, str) or path.is_absolute() or '..' in path.parts or '\\' in name or str(path) != name:
             raise ValueError('Invalid VPK resource path.')
     header_size, tree_size, tree = _read_vpk_tree(index, max_tree_bytes)
-    exts = frozenset(name.rsplit('.', 1)[1] for name in requested) if all('.' in name for name in requested) else None
+    exts = frozenset(name.rsplit('.', 1)[1].lower() for name in requested) if all('.' in name for name in requested) else None
     matches = {}
     for key, crc, preload, archive, offset, length in _iter_vpk_tree(tree, extensions=exts):
         if key not in requested_set:

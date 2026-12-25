@@ -199,6 +199,13 @@ class SoundBrowserUiTests(unittest.TestCase):
             # Switch category via segmented switch & confirm Voicelines render.
             win._set_category("Voicelines")
             self.assertGreaterEqual(len(win._visible_rows), 1)
+
+            # Typing schedules a debounced refresh and flushes cleanly when processed.
+            win._query_var.set("seven")
+            self.assertIsNotNone(win._search_after_id)
+            win._run_scheduled_search()
+            self.assertEqual(len(win._visible_rows), 1)
+            self.assertEqual(win._visible_rows[0].hero_name, "Seven")
             win.close()
         finally:
             root.destroy()

@@ -47,9 +47,63 @@ def spawn(command, stderr_file, **options):
         return subprocess.Popen(command, **options, **windows_options)
 
 
+_TRANSCRIPT_MARKER = b"\n[Dolly console transcript limit reached; see recent console output.]\n"
+
+
+class TranscriptWriter:
+    """Persistent bounded UTF-8 transcript file writer for one console session."""
+
+    def __init__(self, path, *, limit: int = TRANSCRIPT_LIMIT) -> None:
+        if limit < len(_TRANSCRIPT_MARKER):
+            raise ValueError("Transcript limit is too small.")
+        self._path = Path(path)
+        self._limit = limit
+        self._stream = None
+        self._written = 0
+        self._full = False
+
+    def write(self, text: str) -> None:
+        if not text or self._full:
+            return
+        if self._stream is None:
+            self._stream = self._path.open("ab")
+            self._written = self._stream.tell()
+            if self._written >= self._limit:
+                self._full = True
+                self.close()
+                return
+        remaining = max(0, self._limit - self._written)
+        if not remaining:
+            self._full = True
+            self.close()
+            return
+        data = text.encode("utf-8")
+        if len(data) <= max(0, remaining - len(_TRANSCRIPT_MARKER)):
+            self._stream.write(data)
+            self._written += len(data)
+            self._stream.flush()
+            return
+        prefix = data[:max(0, remaining - len(_TRANSCRIPT_MARKER))].decode(
+            "utf-8", errors="ignore").encode("utf-8")
+        tail = prefix + _TRANSCRIPT_MARKER[:remaining - len(prefix)]
+        pad = b"\n" * max(0, remaining - len(prefix) - len(_TRANSCRIPT_MARKER))
+        self._stream.write(tail + pad)
+        self._stream.flush()
+        self._written += len(tail) + len(pad)
+        self._full = True
+        self.close()
+
+    def close(self) -> None:
+        stream, self._stream = self._stream, None
+        if stream is not None:
+            try:
+                stream.close()
+            except OSError:
+                pass
+
+
 def append_transcript(path, text, *, limit=TRANSCRIPT_LIMIT):
-    marker = b"\n[Dolly console transcript limit reached; see recent console output.]\n"
-    if limit < len(marker):
+    if limit < len(_TRANSCRIPT_MARKER):
         raise ValueError("Transcript limit is too small.")
     path = Path(path)
     with path.open("ab") as stream:
@@ -57,12 +111,12 @@ def append_transcript(path, text, *, limit=TRANSCRIPT_LIMIT):
         if not remaining:
             return
         data = text.encode("utf-8")
-        if len(data) <= max(0, remaining - len(marker)):
+        if len(data) <= max(0, remaining - len(_TRANSCRIPT_MARKER)):
             stream.write(data)
         else:
-            prefix = data[:max(0, remaining - len(marker))].decode("utf-8", errors="ignore").encode("utf-8")
-            stream.write(prefix + marker[:remaining - len(prefix)])
-            stream.write(b"\n" * max(0, remaining - len(prefix) - len(marker)))
+            prefix = data[:max(0, remaining - len(_TRANSCRIPT_MARKER))].decode("utf-8", errors="ignore").encode("utf-8")
+            stream.write(prefix + _TRANSCRIPT_MARKER[:remaining - len(prefix)])
+            stream.write(b"\n" * max(0, remaining - len(prefix) - len(_TRANSCRIPT_MARKER)))
 
 
 def newest_sessions(logs_root):

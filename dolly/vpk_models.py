@@ -68,6 +68,9 @@ INDEX_HEADER_COLUMNS = ("id", "category", "favorite", "display_name", "vmdl_path
 STOCK_VPK_NAME = "pak01_dir.vpk"
 
 CATEGORIES = ("Props", "Street", "Architecture", "Vehicles", "Foliage", "Misc", "Characters")
+_CATEGORY_SET = frozenset(CATEGORIES)
+_STOCK_INDEX_EXTS = frozenset(("vmdl_c", "vmat_c", "vtex_c"))
+_CLIP_EXTS = frozenset(("vnmclip_c",))
 CATEGORY_FILTERS = ("All", "Favorites") + CATEGORIES
 PROP_CATEGORY_FILTERS = ("All", "Favorites", "Props", "Street", "Architecture",
                          "Vehicles", "Foliage", "Misc")
@@ -245,7 +248,7 @@ _FOLIAGE_WORDS = ("foliage", "canopy", "fir_tree", "fern", "bush", "shrub", "vin
                   "flowers", "hedge", "grass")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ModelRow:
     id: int
     category: str
@@ -564,14 +567,20 @@ class _StockIndex:
 
     def __init__(self, fingerprint, mod_sig, entries, assets,
                  stock_entries=None, stock_assets=None,
-                 modded_models=frozenset(), modded_assets=frozenset()):
+                 modded_models=frozenset(), modded_assets=frozenset(),
+                 casefold=None, stock_casefold=None):
         self.fingerprint = fingerprint
         self.mod_sig = mod_sig
         self.entries = entries
-        self.casefold = {name.casefold(): name for name in entries}
+        self.casefold = casefold if casefold is not None else {name.casefold(): name for name in entries}
         self.assets = assets
         self.stock_entries = stock_entries if stock_entries is not None else entries
-        self.stock_casefold = {name.casefold(): name for name in self.stock_entries}
+        if stock_casefold is not None:
+            self.stock_casefold = stock_casefold
+        elif self.stock_entries is entries:
+            self.stock_casefold = self.casefold
+        else:
+            self.stock_casefold = {name.casefold(): name for name in self.stock_entries}
         self.stock_assets = stock_assets if stock_assets is not None else assets
         self.modded_models = modded_models
         self.modded_assets = modded_assets
@@ -600,27 +609,41 @@ def _stock_index(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> _Stoc
     casefold_map = {}
     assets = {}
     for name, crc, preload, archive, offset, length in \
-            panorama_assets._iter_vpk_tree(tree):
-        lowered = name.casefold()
+            panorama_assets._iter_vpk_tree(tree, extensions=_STOCK_INDEX_EXTS):
+        lowered = name.lower() if name.isascii() else name.casefold()
         if lowered.endswith(".vmdl_c"):
             entries[name] = (index, header_size, tree_size, archive, offset, length, preload, crc)
             casefold_map[lowered] = name
         elif lowered.endswith(".vmat_c") or lowered.endswith(".vtex_c"):
             assets[lowered] = (index, header_size, tree_size, archive, offset, length, preload)
 
+    mod_vpks = discover_mod_vpks(index, mod_mounts=mod_mounts, skip_mods=skip_mods)
+    loose_models = discover_loose_mod_models(index, mod_mounts=mod_mounts, skip_mods=skip_mods)
+    search_dirs = _resolve_mod_dirs(index, mod_mounts=mod_mounts, skip_mods=skip_mods)
+    loose_assets = _discover_loose_mod_assets(search_dirs) if search_dirs else ()
+
+    if not mod_vpks and not loose_models and not loose_assets:
+        parsed = _StockIndex(fingerprint, mod_sig, entries, assets,
+                             entries, assets,
+                             frozenset(), frozenset(),
+                             casefold=casefold_map, stock_casefold=casefold_map)
+        with _ENTRY_CACHE_GUARD:
+            _ENTRY_CACHE[key] = parsed
+        return parsed
+
     stock_entries = dict(entries)
+    stock_casefold = dict(casefold_map)
     stock_assets = dict(assets)
 
     modded_models: set[str] = set()
     modded_assets: set[str] = set()
-    search_dirs = _resolve_mod_dirs(index, mod_mounts=mod_mounts, skip_mods=skip_mods)
-    for mod_vpk in discover_mod_vpks(index, mod_mounts=mod_mounts, skip_mods=skip_mods):
+    for mod_vpk in mod_vpks:
         try:
             m_hdr, m_tree_sz, m_tree = panorama_assets._read_vpk_tree(
                 mod_vpk, _MAX_TREE_BYTES)
             for name, crc, preload, archive, offset, length in \
-                    panorama_assets._iter_vpk_tree(m_tree):
-                lowered = name.casefold()
+                    panorama_assets._iter_vpk_tree(m_tree, extensions=_STOCK_INDEX_EXTS):
+                lowered = name.lower() if name.isascii() else name.casefold()
                 if is_dolly_stock_shadow_path(lowered):
                     continue
                 if lowered.endswith(".vmdl_c"):
@@ -633,7 +656,7 @@ def _stock_index(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> _Stoc
                     modded_assets.add(lowered)
         except Exception:
             continue
-    for rel, file_path, _folder in discover_loose_mod_models(index, mod_mounts=mod_mounts, skip_mods=skip_mods):
+    for rel, file_path, _folder in loose_models:
         lowered = rel.casefold()
         if is_dolly_stock_shadow_path(lowered):
             continue
@@ -645,7 +668,7 @@ def _stock_index(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> _Stoc
         entries[canonical] = (file_path, -1, 0, -1, 0, int(st.st_size), b"", int(st.st_mtime_ns) & 0xFFFFFFFF)
         casefold_map[lowered] = canonical
         modded_models.add(lowered)
-    for rel_lower, file_path in _discover_loose_mod_assets(search_dirs):
+    for rel_lower, file_path in loose_assets:
         try:
             size = int(file_path.stat().st_size)
         except OSError:
@@ -655,7 +678,8 @@ def _stock_index(vpk_path, *, mod_mounts=None, skip_mods: bool = False) -> _Stoc
 
     parsed = _StockIndex(fingerprint, mod_sig, entries, assets,
                          stock_entries, stock_assets,
-                         frozenset(modded_models), frozenset(modded_assets))
+                         frozenset(modded_models), frozenset(modded_assets),
+                         casefold=casefold_map, stock_casefold=stock_casefold)
     with _ENTRY_CACHE_GUARD:
         _ENTRY_CACHE[key] = parsed
     return parsed
@@ -688,10 +712,15 @@ def mod_model_stamp(vpk_path, model: str) -> str:
     return f"{stock.mod_sig}:{crc:08x}:{src_vpk.name}"
 
 
+_CATALOG_MEM_CACHE: dict[tuple, Catalog] = {}
+_CATALOG_MEM_MIN_IDX_BYTES = 65536
+
+
 def clear_entry_cache() -> None:
     with _ENTRY_CACHE_GUARD:
         _ENTRY_CACHE.clear()
         _CLIP_CACHE.clear()
+        _CATALOG_MEM_CACHE.clear()
     with _MOD_FP_GUARD:
         _MOD_FP_CACHE.clear()
 
@@ -714,8 +743,9 @@ def clip_paths(vpk_path) -> dict[int, str]:
             return cached[1]
     _header, _size, tree = panorama_assets._read_vpk_tree(index, _MAX_TREE_BYTES)
     paths, variants = {}, []
-    for name, *_rest in panorama_assets._iter_vpk_tree(tree):
-        lowered = name.replace("\\", "/").casefold()
+    for name, *_rest in panorama_assets._iter_vpk_tree(tree, extensions=_CLIP_EXTS):
+        lowered = (name.replace("\\", "/") if "\\" in name else name)
+        lowered = lowered.lower() if lowered.isascii() else lowered.casefold()
         if not lowered.endswith(".vnmclip_c"):
             continue
         if _CLIP_VARIANT in lowered:
@@ -992,19 +1022,22 @@ def _search_haystack(row) -> str:
 
 
 def is_placeable(model: str) -> bool:
-    if not isinstance(model, str) or len(model) > 255:
+    if not isinstance(model, str) or not model or len(model) > 255:
         return False
-    pure = PurePosixPath(model)
-    if not model.casefold().endswith(".vmdl_c") or pure.is_absolute() \
-            or ".." in pure.parts or "\\" in model or str(pure) != model:
+    if "\\" in model or "//" in model or "/./" in model or "/../" in model:
         return False
-    lower = canonical_model_path(model).casefold()
-    if lower in ("models/error.vmdl_c", "error.vmdl_c"):
+    lower = model.lower() if model.isascii() else model.casefold()
+    if not lower.endswith(".vmdl_c") or not lower.startswith("models/"):
         return False
-    if not lower.startswith("models/"):
+    if lower.startswith(DOLLY_STOCK_PREFIX):
+        lower = "models/" + lower[len(DOLLY_STOCK_PREFIX):]
+    if lower == "models/error.vmdl_c":
         return False
-    if lower.startswith(_JUNK_PREFIXES) or any(token in lower for token in _JUNK_TOKENS):
+    if lower.startswith(_JUNK_PREFIXES):
         return False
+    for token in _JUNK_TOKENS:
+        if token in lower:
+            return False
     return True
 
 
@@ -1090,6 +1123,8 @@ def write_user_favorites(added, removed, cache_dir=None) -> Path:
     path = root / USER_FAVORITES_NAME
     _atomic_write(path, json.dumps(document, ensure_ascii=False,
                                    separators=(",", ":")).encode("utf-8"))
+    with _ENTRY_CACHE_GUARD:
+        _CATALOG_MEM_CACHE.clear()
     return path
 
 
@@ -1124,12 +1159,14 @@ def _mod_pack_label(mod_vpk: Path) -> str:
 
 
 def _apply_favorite_sets(catalog: Catalog, added, removed) -> Catalog:
+    fav_set = _FAVORITE_SET
+    if all(row.favorite == (row.model in added or (row.model in fav_set and row.model not in removed))
+           for row in catalog.rows):
+        return catalog
     rows = tuple(ModelRow(row.id, row.category,
-                          _favorite_state(row.model, added, removed),
+                          row.model in added or (row.model in fav_set and row.model not in removed),
                           row.name, row.model, row.thumb, row.mod_pack)
                  for row in catalog.rows)
-    if rows == catalog.rows:
-        return catalog
     return Catalog(catalog.vpk, catalog.size, catalog.mtime_ns, rows)
 
 
@@ -1165,6 +1202,8 @@ def toggle_favorite(model_path, cache_dir=None) -> bool:
         updated = _apply_favorite_sets(catalog, added, removed)
         _atomic_write(root / JSON_NAME, _json_document(updated))
         _atomic_write(root / INDEX_NAME, _index_document(updated))
+        with _ENTRY_CACHE_GUARD:
+            _CATALOG_MEM_CACHE.clear()
         return favorite
 
 
@@ -1456,6 +1495,8 @@ def write_cache(catalog: Catalog, cache_dir=None) -> Path:
     root.mkdir(parents=True, exist_ok=True)
     _atomic_write(root / JSON_NAME, _json_document(catalog))
     _atomic_write(root / INDEX_NAME, _index_document(catalog))
+    with _ENTRY_CACHE_GUARD:
+        _CATALOG_MEM_CACHE.clear()
     return root
 
 
@@ -1523,28 +1564,96 @@ def read_index(cache_dir=None) -> tuple[tuple[str, ...], list[ModelRow]] | None:
     if len(header) != 6 or header[0] != INDEX_HEADER_MAGIC \
             or header[1] != str(CACHE_FORMAT):
         return None
-    rows = []
-    for line in lines[1:]:
-        fields = line.split("\t")
-        if len(fields) not in (6, 7):
-            return None
-        try:
-            row = ModelRow(int(fields[0]), fields[1], fields[2] == "1", fields[3],
-                           fields[4], fields[5], fields[6] if len(fields) == 7 else "")
-        except ValueError:
-            return None
-        if row.id != len(rows) or row.category not in CATEGORIES \
-                or fields[2] not in ("0", "1") or not is_placeable(row.model) \
-                or row.thumb != thumb_relpath(row.model):
-            return None
-        rows.append(row)
     try:
         count = int(header[4])
     except ValueError:
         return None
-    if count != len(rows):
+    if count != len(lines) - 1:
         return None
+    rows = []
+    cat_set = _CATEGORY_SET
+    row_cls = ModelRow
+    placeable = is_placeable
+    relpath = thumb_relpath
+    for idx, line in enumerate(lines[1:]):
+        fields = line.split("\t")
+        n = len(fields)
+        if n not in (6, 7):
+            return None
+        try:
+            row_id = int(fields[0])
+        except ValueError:
+            return None
+        cat = fields[1]
+        fav = fields[2]
+        model = fields[4]
+        thumb = fields[5]
+        if (row_id != idx or cat not in cat_set or fav not in ("0", "1")
+                or not placeable(model) or thumb != relpath(model)):
+            return None
+        rows.append(row_cls(row_id, cat, fav == "1", fields[3],
+                            model, thumb, fields[6] if n == 7 else ""))
     return header, rows
+
+
+_HEX_CHARS = frozenset("0123456789abcdef")
+
+
+def _is_valid_thumb_relpath(thumb: str) -> bool:
+    return (len(thumb) == 27 and thumb.startswith("thumbs/")
+            and thumb.endswith(".png") and _HEX_CHARS.issuperset(thumb[7:23]))
+
+
+def _stat_sig(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+        return (int(st.st_size), int(st.st_mtime_ns))
+    except OSError:
+        return None
+
+
+def _read_index_catalog_fast(root: Path, expected: tuple[int, int]) -> Catalog | None:
+    """Single-file warm loader for ``vpk_models.idx`` without redundant JSON or SHA-1 passes."""
+    try:
+        text = (root / INDEX_NAME).read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    lines = text.splitlines()
+    if not lines:
+        return None
+    header = lines[0].split("\t")
+    if (len(header) != 6 or header[0] != INDEX_HEADER_MAGIC
+            or header[1] != str(CACHE_FORMAT)):
+        return None
+    try:
+        size = int(header[2])
+        mtime_ns = int(header[3])
+        count = int(header[4])
+    except ValueError:
+        return None
+    if (size, mtime_ns) != expected or count != len(lines) - 1 or count > _MAX_MODELS:
+        return None
+    cat_set = _CATEGORY_SET
+    row_cls = ModelRow
+    placeable = is_placeable
+    valid_thumb = _is_valid_thumb_relpath
+    rows: list[ModelRow] = []
+    append = rows.append
+    for idx, line in enumerate(lines[1:]):
+        fields = line.split("\t")
+        n = len(fields)
+        if n not in (6, 7):
+            return None
+        cat = fields[1]
+        fav = fields[2]
+        model = fields[4]
+        thumb = fields[5]
+        if (fields[0] != str(idx) or cat not in cat_set or fav not in ("0", "1")
+                or not fields[3] or not placeable(model) or not valid_thumb(thumb)):
+            return None
+        append(row_cls(idx, cat, fav == "1", fields[3],
+                       model, thumb, fields[6] if n == 7 else ""))
+    return Catalog(header[5], size, mtime_ns, tuple(rows))
 
 
 def load_catalog(vpk_path=None, *, cache_dir=None, force: bool = False,
@@ -1561,21 +1670,33 @@ def load_catalog(vpk_path=None, *, cache_dir=None, force: bool = False,
         cached_mods = ""
     mods_changed = current_mods != cached_mods
     if not force and not mods_changed:
+        idx_sig = _stat_sig(root / INDEX_NAME)
+        fav_sig = _stat_sig(root / USER_FAVORITES_NAME)
+        json_exists = (root / JSON_NAME).is_file()
+        mem_key = (str(root.resolve()).casefold(), expected, current_mods, idx_sig, fav_sig)
+        if idx_sig is not None and idx_sig[0] >= _CATALOG_MEM_MIN_IDX_BYTES and json_exists:
+            with _ENTRY_CACHE_GUARD:
+                mem_hit = _CATALOG_MEM_CACHE.get(mem_key)
+            if mem_hit is not None:
+                return mem_hit
+        cached = _read_index_catalog_fast(root, expected)
+        if cached is not None:
+            updated = apply_user_favorites(cached, cache_dir)
+            if updated is not cached or not json_exists:
+                write_cache(updated, cache_dir)
+                idx_sig = _stat_sig(root / INDEX_NAME)
+                mem_key = (str(root.resolve()).casefold(), expected, current_mods, idx_sig, fav_sig)
+            if idx_sig is not None and idx_sig[0] >= _CATALOG_MEM_MIN_IDX_BYTES:
+                with _ENTRY_CACHE_GUARD:
+                    if len(_CATALOG_MEM_CACHE) >= 8:
+                        _CATALOG_MEM_CACHE.clear()
+                    _CATALOG_MEM_CACHE[mem_key] = updated
+            return updated
         cached = read_cache(cache_dir, expected)
         if cached is not None:
-            cached = apply_user_favorites(cached, cache_dir)
-            index = read_index(cache_dir)
-            try:
-                stale = (index is None or int(index[0][2]) != cached.size
-                         or int(index[0][3]) != cached.mtime_ns
-                         or len(index[1]) != len(cached.rows)
-                         or [row.favorite for row in index[1]]
-                         != [row.favorite for row in cached.rows])
-            except (IndexError, TypeError, ValueError):
-                stale = True
-            if stale:
-                write_cache(cached, cache_dir)
-            return cached
+            updated = apply_user_favorites(cached, cache_dir)
+            write_cache(updated, cache_dir)
+            return updated
     catalog = scan(vpk, cache_dir=cache_dir, mod_mounts=mod_mounts, skip_mods=skip_mods)
     if catalog.fingerprint != expected:
         raise ValueError("Deadlock's stock archive is changing; try the model browser again")

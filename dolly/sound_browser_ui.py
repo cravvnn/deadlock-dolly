@@ -1269,6 +1269,7 @@ class SoundBrowserWindow:
         self._hero_label_to_key: dict[str, str] = {"All heroes": ""}
         self._active_category = "Conversations"
         self._drag_payload = None
+        self._search_after_id: str | None = None
 
         self._build_window()
         self._refresh_track_panel()
@@ -1383,7 +1384,7 @@ class SoundBrowserWindow:
         trow.push()
         self._search_field = KaraSearchField(trow.host, self._query_var, placeholder="Search lines", width=260)
         trow.widget(self._search_field, width=260)
-        self._query_var.trace_add("write", lambda *_a: self._refresh_results())
+        self._query_var.trace_add("write", lambda *_a: self._schedule_search_refresh())
 
         split_host = tk.Frame(c_browser.host, background=T["panel"])
         split_host.columnconfigure(0, minsize=px(s, 400), weight=0)
@@ -1595,7 +1596,30 @@ class SoundBrowserWindow:
         self._hero_combo.configure(values=tuple(labels))
         self._refresh_results()
 
+    def _cancel_scheduled_search(self) -> None:
+        after_id, self._search_after_id = self._search_after_id, None
+        if after_id is not None:
+            try:
+                self.window.after_cancel(after_id)
+            except (tk.TclError, RuntimeError):
+                pass
+
+    def _schedule_search_refresh(self, delay_ms: int = 60) -> None:
+        if self._closed:
+            return
+        self._cancel_scheduled_search()
+        try:
+            self._search_after_id = self.window.after(delay_ms, self._run_scheduled_search)
+        except (tk.TclError, RuntimeError):
+            self._refresh_results()
+
+    def _run_scheduled_search(self) -> None:
+        self._search_after_id = None
+        if not self._closed:
+            self._refresh_results()
+
     def _refresh_results(self) -> None:
+        self._cancel_scheduled_search()
         if self._catalog is None:
             return
         cat = self._active_category
@@ -2060,6 +2084,7 @@ class SoundBrowserWindow:
         if self._closed:
             return
         self._closed = True
+        self._cancel_scheduled_search()
         self._stop_audition()
         self._player.close()
         try:

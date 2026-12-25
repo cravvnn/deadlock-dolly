@@ -32,6 +32,11 @@ import tempfile
 import threading
 import zlib
 
+try:
+    import numpy as _np
+except ImportError:  # pragma: no cover - optional acceleration
+    _np = None
+
 from . import stage_fx, vpk_models, vpk_particles
 
 LOG = logging.getLogger("dolly.vpk_particle_thumbs")
@@ -102,6 +107,30 @@ _KV3_FLOAT_COLOR_RE = re.compile(
 
 _BUILD_GUARD = threading.Lock()
 _PATH_LOCKS = tuple(threading.Lock() for _ in range(64))
+_PRUNE_INTERVAL = 64
+_PRUNE_LOCK = threading.Lock()
+_PRUNE_COUNTS: dict[str, int] = {}
+
+if _np is not None:
+    _Y_1D = _np.arange(THUMB_SIZE, dtype=_np.float32)[:, None]
+    _X_1D = _np.arange(THUMB_SIZE, dtype=_np.float32)[None, :]
+    _BASE_RGB_NP = _np.empty((THUMB_SIZE, THUMB_SIZE, 3), dtype=_np.float32)
+    _t = _np.arange(THUMB_SIZE, dtype=_np.float32) / max(1, THUMB_SIZE - 1)
+    for _ch in range(3):
+        _col = _np.floor(_PANEL_TOP[_ch] + (_PANEL_BOTTOM[_ch] - _PANEL_TOP[_ch]) * _t)
+        _BASE_RGB_NP[:, :, _ch] = _col[:, None]
+    _BASE_RGB_NP[0, :, :] = _EDGE
+    _BASE_RGB_NP[-1, :, :] = _EDGE
+    _BASE_RGB_NP[:, 0, :] = _EDGE
+    _BASE_RGB_NP[:, -1, :] = _EDGE
+    _PNG_TEMPLATE_NP = _np.empty((THUMB_SIZE, THUMB_SIZE * 4 + 1), dtype=_np.uint8)
+    _PNG_TEMPLATE_NP[:, 0] = 0
+    _PNG_TEMPLATE_NP[:, 4::4] = 255
+else:
+    _Y_1D = None
+    _X_1D = None
+    _BASE_RGB_NP = None
+    _PNG_TEMPLATE_NP = None
 
 
 @dataclass(frozen=True)
@@ -169,8 +198,6 @@ def _atomic_write(path: Path, data: bytes) -> None:
     try:
         with os.fdopen(fd, "wb") as stream:
             stream.write(data)
-            stream.flush()
-            os.fsync(stream.fileno())
         os.replace(temporary, path)
     finally:
         try:
@@ -373,6 +400,88 @@ def _stamp_segment(buf: bytearray, size: int, x0: float, y0: float, x1: float, y
                     thickness, rgb, intensity, falloff=1.7)
 
 
+def _stamp_glow_np(buf, size: int, cx: float, cy: float, radius: float,
+                   rgb, intensity: float, falloff: float = 2.0) -> None:
+    if radius <= 0.5 or intensity <= 0.0:
+        return
+    x0 = max(1, int(math.floor(cx - radius)))
+    x1 = min(size - 2, int(math.ceil(cx + radius)))
+    y0 = max(1, int(math.floor(cy - radius)))
+    y1 = min(size - 2, int(math.ceil(cy + radius)))
+    if x0 > x1 or y0 > y1:
+        return
+    inv_r = _np.float32(1.0 / radius)
+    dy = (_Y_1D[y0:y1 + 1] - _np.float32(cy)) * inv_r
+    dx = (_X_1D[:, x0:x1 + 1] - _np.float32(cx)) * inv_r
+    d2 = dx * dx + dy * dy
+    _np.minimum(d2, _np.float32(1.0), out=d2)
+    _np.sqrt(d2, out=d2)
+    w = _np.subtract(_np.float32(1.0), d2, out=d2)
+    if falloff == 2.0:
+        w *= w
+    else:
+        _np.power(w, _np.float32(falloff), out=w)
+    w *= _np.float32(intensity)
+    _np.minimum(w, _np.float32(1.0), out=w)
+    sub = buf[y0:y1 + 1, x0:x1 + 1]
+    sub += w[:, :, None] * rgb
+    _np.minimum(sub, _np.float32(255.0), out=sub)
+
+
+def _stamp_segment_np(buf, size: int, x0: float, y0: float, x1: float, y1: float,
+                      thickness: float, rgb, intensity: float) -> None:
+    if thickness <= 0.5 or intensity <= 0.0:
+        return
+    bx0 = max(1, int(math.floor(min(x0, x1) - thickness)))
+    bx1 = min(size - 2, int(math.ceil(max(x0, x1) + thickness)))
+    by0 = max(1, int(math.floor(min(y0, y1) - thickness)))
+    by1 = min(size - 2, int(math.ceil(max(y0, y1) + thickness)))
+    if bx0 > bx1 or by0 > by1:
+        return
+    vx = _np.float32(x1 - x0)
+    vy = _np.float32(y1 - y0)
+    seg_len2 = float(vx * vx + vy * vy)
+    px = _X_1D[:, bx0:bx1 + 1] - _np.float32(x0)
+    py = _Y_1D[by0:by1 + 1] - _np.float32(y0)
+    if seg_len2 > 1e-6:
+        t = (px * vx + py * vy) * _np.float32(1.0 / seg_len2)
+        _np.clip(t, _np.float32(0.0), _np.float32(1.0), out=t)
+        dx = px - t * vx
+        dy = py - t * vy
+    else:
+        dx = px
+        dy = py
+    inv_r = _np.float32(1.0 / thickness)
+    d2 = (dx * dx + dy * dy) * (inv_r * inv_r)
+    _np.minimum(d2, _np.float32(1.0), out=d2)
+    _np.sqrt(d2, out=d2)
+    w = _np.subtract(_np.float32(1.0), d2, out=d2)
+    _np.power(w, _np.float32(1.7), out=w)
+    gain = min(1.0, intensity * (1.2 + thickness * 0.28))
+    w *= _np.float32(gain)
+    _np.minimum(w, _np.float32(1.0), out=w)
+    sub = buf[by0:by1 + 1, bx0:bx1 + 1]
+    sub += w[:, :, None] * rgb
+    _np.minimum(sub, _np.float32(255.0), out=sub)
+
+
+def _encode_png_rgb_np(rgb_buf) -> bytes:
+    size = rgb_buf.shape[0]
+    raw = _PNG_TEMPLATE_NP.copy()
+    u8 = rgb_buf.astype(_np.uint8)
+    raw[:, 1::4] = u8[:, :, 0]
+    raw[:, 2::4] = u8[:, :, 1]
+    raw[:, 3::4] = u8[:, :, 2]
+    ihdr = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
+    idat = zlib.compress(raw.tobytes(), level=1)
+    return (
+        PNG_SIGNATURE
+        + _png_chunk(b"IHDR", ihdr)
+        + _png_chunk(b"IDAT", idat)
+        + _png_chunk(b"IEND", b"")
+    )
+
+
 def render_particle_thumbnail(vpcf_path: str, category: str = "", *,
                               payload: bytes | None = None,
                               vpk_path=None) -> bytes:
@@ -384,28 +493,35 @@ def render_particle_thumbnail(vpcf_path: str, category: str = "", *,
     digest = hashlib.sha1(canonical.casefold().encode("utf-8")).digest()
 
     size = THUMB_SIZE
-    buf = bytearray(size * size * 4)
-
-    for y in range(size):
-        t = y / max(1, size - 1)
-        br = int(_PANEL_TOP[0] + (_PANEL_BOTTOM[0] - _PANEL_TOP[0]) * t)
-        bg = int(_PANEL_TOP[1] + (_PANEL_BOTTOM[1] - _PANEL_TOP[1]) * t)
-        bb = int(_PANEL_TOP[2] + (_PANEL_BOTTOM[2] - _PANEL_TOP[2]) * t)
-        row_off = y * size * 4
-        for x in range(size):
-            off = row_off + x * 4
-            if x == 0 or y == 0 or x == size - 1 or y == size - 1:
-                buf[off], buf[off + 1], buf[off + 2], buf[off + 3] = _EDGE[0], _EDGE[1], _EDGE[2], 255
-            else:
-                buf[off], buf[off + 1], buf[off + 2], buf[off + 3] = br, bg, bb, 255
+    use_np = _BASE_RGB_NP is not None and size == THUMB_SIZE
+    if use_np:
+        buf = _BASE_RGB_NP.copy()
+        glow = _stamp_glow_np
+        segment = _stamp_segment_np
+    else:
+        buf = bytearray(size * size * 4)
+        for y in range(size):
+            t = y / max(1, size - 1)
+            br = int(_PANEL_TOP[0] + (_PANEL_BOTTOM[0] - _PANEL_TOP[0]) * t)
+            bg = int(_PANEL_TOP[1] + (_PANEL_BOTTOM[1] - _PANEL_TOP[1]) * t)
+            bb = int(_PANEL_TOP[2] + (_PANEL_BOTTOM[2] - _PANEL_TOP[2]) * t)
+            row_off = y * size * 4
+            for x in range(size):
+                off = row_off + x * 4
+                if x == 0 or y == 0 or x == size - 1 or y == size - 1:
+                    buf[off], buf[off + 1], buf[off + 2], buf[off + 3] = _EDGE[0], _EDGE[1], _EDGE[2], 255
+                else:
+                    buf[off], buf[off + 1], buf[off + 2], buf[off + 3] = br, bg, bb, 255
+        glow = _stamp_glow
+        segment = _stamp_segment
 
     cx = size * 0.5
     cy = size * 0.5
-    primary = meta.primary_rgb
-    secondary = meta.secondary_rgb
+    primary = _np.array(meta.primary_rgb, dtype=_np.float32) if use_np else meta.primary_rgb
+    secondary = _np.array(meta.secondary_rgb, dtype=_np.float32) if use_np else meta.secondary_rgb
     phase = (digest[1] / 255.0) * math.tau
 
-    _stamp_glow(buf, size, cx, cy, 42.0, primary, 0.28, falloff=1.8)
+    glow(buf, size, cx, cy, 42.0, primary, 0.28, falloff=1.8)
 
     if meta.shape == "ring":
         ring_r = 25.0 + (digest[2] / 255.0) * 6.0
@@ -414,10 +530,10 @@ def render_particle_thumbnail(vpcf_path: str, category: str = "", *,
             a = phase + (i / dots) * math.tau
             px = cx + math.cos(a) * ring_r
             py = cy + math.sin(a) * ring_r * 0.78
-            _stamp_glow(buf, size, px, py, 7.0, primary, 0.48, falloff=1.9)
+            glow(buf, size, px, py, 7.0, primary, 0.48, falloff=1.9)
             if i % 3 == 0:
-                _stamp_glow(buf, size, px, py, 3.6, secondary, 0.65, falloff=1.5)
-        _stamp_glow(buf, size, cx, cy, 14.0, secondary, 0.55, falloff=2.2)
+                glow(buf, size, px, py, 3.6, secondary, 0.65, falloff=1.5)
+        glow(buf, size, cx, cy, 14.0, secondary, 0.55, falloff=2.2)
     elif meta.shape == "beam":
         angle = -0.55 + ((digest[2] / 255.0) - 0.5) * 0.55
         dx, dy = math.cos(angle) * 34.0, math.sin(angle) * 34.0
@@ -429,10 +545,10 @@ def render_particle_thumbnail(vpcf_path: str, category: str = "", *,
                         cy - dy + 2.0 * dy * u + math.cos(angle) * jitter))
         pts.append((cx + dx, cy + dy))
         for a_pt, b_pt in zip(pts, pts[1:]):
-            _stamp_segment(buf, size, a_pt[0], a_pt[1], b_pt[0], b_pt[1], 7.5, primary, 0.34)
-            _stamp_segment(buf, size, a_pt[0], a_pt[1], b_pt[0], b_pt[1], 2.8, secondary, 0.72)
-        _stamp_glow(buf, size, pts[0][0], pts[0][1], 9.0, secondary, 0.6)
-        _stamp_glow(buf, size, pts[-1][0], pts[-1][1], 9.0, secondary, 0.6)
+            segment(buf, size, a_pt[0], a_pt[1], b_pt[0], b_pt[1], 7.5, primary, 0.34)
+            segment(buf, size, a_pt[0], a_pt[1], b_pt[0], b_pt[1], 2.8, secondary, 0.72)
+        glow(buf, size, pts[0][0], pts[0][1], 9.0, secondary, 0.6)
+        glow(buf, size, pts[-1][0], pts[-1][1], 9.0, secondary, 0.6)
     elif meta.shape == "flame":
         for i in range(9):
             u = i / 8.0
@@ -440,11 +556,11 @@ def render_particle_thumbnail(vpcf_path: str, category: str = "", *,
             py = size * 0.74 - u * 48.0
             rad = (1.0 - u * 0.65) * 19.0
             col = primary if u < 0.55 else secondary
-            _stamp_glow(buf, size, cx + sway, py, rad, col, 0.45 * (1.0 - u * 0.35), falloff=1.7)
+            glow(buf, size, cx + sway, py, rad, col, 0.45 * (1.0 - u * 0.35), falloff=1.7)
         for i in range(6):
             ex = cx + (((digest[4 + i] / 255.0) - 0.5) * 38.0)
             ey = size * 0.22 + (digest[10 + i] / 255.0) * 44.0
-            _stamp_glow(buf, size, ex, ey, 3.2, secondary, 0.75, falloff=1.6)
+            glow(buf, size, ex, ey, 3.2, secondary, 0.75, falloff=1.6)
     elif meta.shape == "smoke":
         for i in range(10):
             a = phase + i * 0.72
@@ -453,7 +569,7 @@ def render_particle_thumbnail(vpcf_path: str, category: str = "", *,
             py = cy + math.sin(a) * dist * 0.85
             rad = 14.0 + (digest[12 + (i % 6)] / 255.0) * 12.0
             col = primary if i % 2 == 0 else secondary
-            _stamp_glow(buf, size, px, py, rad, col, 0.24, falloff=1.5)
+            glow(buf, size, px, py, rad, col, 0.24, falloff=1.5)
     elif meta.shape == "trail":
         pts = []
         for i in range(8):
@@ -463,26 +579,26 @@ def render_particle_thumbnail(vpcf_path: str, category: str = "", *,
             pts.append((tx, ty))
         for i, (a_pt, b_pt) in enumerate(zip(pts, pts[1:])):
             w = 3.5 + (i / 7.0) * 5.5
-            _stamp_segment(buf, size, a_pt[0], a_pt[1], b_pt[0], b_pt[1], w, primary, 0.32)
-            _stamp_segment(buf, size, a_pt[0], a_pt[1], b_pt[0], b_pt[1], w * 0.45, secondary, 0.55)
-        _stamp_glow(buf, size, pts[-1][0], pts[-1][1], 11.0, secondary, 0.8)
+            segment(buf, size, a_pt[0], a_pt[1], b_pt[0], b_pt[1], w, primary, 0.32)
+            segment(buf, size, a_pt[0], a_pt[1], b_pt[0], b_pt[1], w * 0.45, secondary, 0.55)
+        glow(buf, size, pts[-1][0], pts[-1][1], 11.0, secondary, 0.8)
     elif meta.shape == "orb":
-        _stamp_glow(buf, size, cx, cy, 26.0, primary, 0.72, falloff=1.8)
-        _stamp_glow(buf, size, cx - 3.0, cy - 3.0, 14.0, secondary, 0.85, falloff=1.6)
+        glow(buf, size, cx, cy, 26.0, primary, 0.72, falloff=1.8)
+        glow(buf, size, cx - 3.0, cy - 3.0, 14.0, secondary, 0.85, falloff=1.6)
         for i in range(6):
             a = phase + (i / 6.0) * math.tau
-            _stamp_glow(buf, size, cx + math.cos(a) * 28.0, cy + math.sin(a) * 28.0,
-                        4.0, secondary, 0.65, falloff=1.6)
+            glow(buf, size, cx + math.cos(a) * 28.0, cy + math.sin(a) * 28.0,
+                 4.0, secondary, 0.65, falloff=1.6)
     elif meta.shape == "spark":
         rays = 8 + (digest[2] % 5)
         for i in range(rays):
             a = phase + (i / rays) * math.tau
             length = 16.0 + (digest[3 + (i % 12)] / 255.0) * 20.0
-            _stamp_segment(buf, size, cx, cy, cx + math.cos(a) * length, cy + math.sin(a) * length,
-                           3.6, primary, 0.38)
-            _stamp_glow(buf, size, cx + math.cos(a) * length, cy + math.sin(a) * length,
-                        3.0, secondary, 0.78, falloff=1.5)
-        _stamp_glow(buf, size, cx, cy, 13.0, secondary, 0.88, falloff=1.8)
+            segment(buf, size, cx, cy, cx + math.cos(a) * length, cy + math.sin(a) * length,
+                    3.6, primary, 0.38)
+            glow(buf, size, cx + math.cos(a) * length, cy + math.sin(a) * length,
+                 3.0, secondary, 0.78, falloff=1.5)
+        glow(buf, size, cx, cy, 13.0, secondary, 0.88, falloff=1.8)
     else:
         count = int(10 + meta.density * 8)
         for i in range(count):
@@ -490,10 +606,12 @@ def render_particle_thumbnail(vpcf_path: str, category: str = "", *,
             dist = 8.0 + (digest[(i * 3 + 2) % 20] / 255.0) * 26.0
             rad = 4.5 + (digest[(i * 5 + 1) % 20] / 255.0) * 8.0
             col = primary if i % 3 else secondary
-            _stamp_glow(buf, size, cx + math.cos(a) * dist, cy + math.sin(a) * dist,
-                        rad, col, 0.52, falloff=1.8)
-        _stamp_glow(buf, size, cx, cy, 15.0, secondary, 0.72, falloff=2.0)
+            glow(buf, size, cx + math.cos(a) * dist, cy + math.sin(a) * dist,
+                 rad, col, 0.52, falloff=1.8)
+        glow(buf, size, cx, cy, 15.0, secondary, 0.72, falloff=2.0)
 
+    if use_np:
+        return _encode_png_rgb_np(buf)
     return _encode_png_rgba(size, size, bytes(buf))
 
 
@@ -534,6 +652,17 @@ def _prune_particle_thumbs(folder: Path) -> int:
     return removed
 
 
+def _maybe_prune_particle_thumbs(folder: Path) -> int:
+    key = str(folder).casefold()
+    with _PRUNE_LOCK:
+        count = _PRUNE_COUNTS.get(key, 0) + 1
+        if count < _PRUNE_INTERVAL:
+            _PRUNE_COUNTS[key] = count
+            return 0
+        _PRUNE_COUNTS[key] = 0
+    return _prune_particle_thumbs(folder)
+
+
 def ensure_particle_thumbnail(vpcf_path: str, category: str = "", *,
                               cache_dir=None, vpk_path=None,
                               payload: bytes | None = None,
@@ -554,7 +683,7 @@ def ensure_particle_thumbnail(vpcf_path: str, category: str = "", *,
             pass
         png = render_particle_thumbnail(canonical, category, payload=payload, vpk_path=vpk_path)
         _atomic_write(path, png)
-        _prune_particle_thumbs(path.parent)
+        _maybe_prune_particle_thumbs(path.parent)
     return path
 
 

@@ -593,3 +593,158 @@ class ChosenSpeedTests(unittest.TestCase):
             msg = c._game_death_message("waiting for hideout readiness")
             self.assertIn("Steam needs to be running", msg)
             self.assertNotIn("U.GG", msg)
+
+
+class ConsoleBatchAndDecoderTests(unittest.TestCase):
+    @staticmethod
+    def _pack_prnt(text: str) -> bytes:
+        import struct
+        from dolly import console
+        payload = (b"\x00" * 28) + text.encode("utf-8") + b"\x00"
+        return console._HEADER.pack(b"PRNT", console.VCONSOLE_VERSION,
+                                    console._HEADER.size + len(payload), 0) + payload
+
+    def test_vconsole_decoder_cursor_handles_splits_compaction_and_errors(self):
+        from dolly import console
+        decoder = console.VConsoleDecoder()
+        frames = b"".join(self._pack_prnt(f"line-{i}\n") for i in range(400))
+        # Feed in awkward 73-byte slices to force cross-packet buffering and compaction.
+        out = []
+        for idx in range(0, len(frames), 73):
+            out.extend(decoder.feed(frames[idx:idx + 73]))
+        self.assertEqual(len(out), 400)
+        self.assertEqual(out[0], "line-0\n")
+        self.assertEqual(out[-1], "line-399\n")
+
+        bad = console._HEADER.pack(b"bad!", console.VCONSOLE_VERSION, 12, 0)
+        with self.assertRaises(ConsoleError):
+            console.VConsoleDecoder().feed(bad)
+        short_prnt = console._HEADER.pack(b"PRNT", console.VCONSOLE_VERSION, 20, 0) + b"\x00" * 8
+        with self.assertRaises(ConsoleError):
+            console.VConsoleDecoder().feed(short_prnt)
+
+    def test_request_batch_and_persistent_transcript_over_loopback(self):
+        import socket
+        from dolly import console, graphics_profiles
+
+        received_batches = []
+        cvars = {f"r_test_cvar_{i}": str(i) for i in range(40)}
+        cvars["r_silent_cvar"] = ""
+
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.bind(("127.0.0.1", 0))
+        port = server.getsockname()[1]
+        server.listen(1)
+        self.addCleanup(server.close)
+        stop = threading.Event()
+
+        def serve():
+            conn, _addr = server.accept()
+            with conn:
+                conn.settimeout(0.5)
+                buf = bytearray()
+                while not stop.is_set():
+                    try:
+                        chunk = conn.recv(65536)
+                    except socket.timeout:
+                        continue
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    cmds_in_recv = []
+                    while len(buf) >= console._HEADER.size:
+                        kind, _ver, length, _h = console._HEADER.unpack_from(buf)
+                        if len(buf) < length:
+                            break
+                        payload = bytes(buf[console._HEADER.size:length]).rstrip(b"\x00").decode("utf-8")
+                        del buf[:length]
+                        if kind == b"CMND":
+                            cmds_in_recv.append(payload)
+                    if not cmds_in_recv:
+                        continue
+                    received_batches.append(len(cmds_in_recv))
+                    replies = bytearray()
+                    for cmd in cmds_in_recv:
+                        if cmd == 'echo ""':
+                            replies.extend(self._pack_prnt("\n"))
+                        elif cmd.startswith("echo "):
+                            marker = cmd[5:]
+                            replies.extend(self._pack_prnt(f"> echo {marker}\n{marker}\n"))
+                        elif cmd.startswith("help "):
+                            target = cmd[5:]
+                            if target == "missing_cmd":
+                                replies.extend(self._pack_prnt(f"Unknown command: {target}\n"))
+                            else:
+                                replies.extend(self._pack_prnt(f"{target} : command help\n"))
+                        elif cmd in cvars:
+                            val = cvars[cmd]
+                            if val:
+                                replies.extend(self._pack_prnt(f'"{cmd}" = "{val}"\n'))
+                    conn.sendall(bytes(replies))
+
+        thread = threading.Thread(target=serve, daemon=True)
+        thread.start()
+        with tempfile.TemporaryDirectory() as td:
+            transcript = Path(td) / "console_transcript.log"
+            client = console.ConsoleClient(protocol="vconsole", transcript_path=transcript)
+            try:
+                client.connect("127.0.0.1", port, timeout=2.0)
+                names = [f"r_test_cvar_{i}" for i in range(40)] + ["r_silent_cvar"]
+                outputs = client.request_batch(names, timeout=3.0)
+                self.assertEqual(len(outputs), len(names))
+                for i in range(40):
+                    self.assertIn(f'"r_test_cvar_{i}" = "{i}"', outputs[i])
+                self.assertEqual(outputs[-1], "")
+                # All 41 commands sent in 1 round-trip.
+                self.assertEqual(len(received_batches), 1)
+
+                avail = client.supports_batch(("spec_goto", "missing_cmd", "demo_pause"), timeout=2.0)
+                self.assertEqual(avail, {"spec_goto": True, "missing_cmd": False, "demo_pause": True})
+            finally:
+                stop.set()
+                client.close()
+                thread.join(timeout=2.0)
+            self.assertTrue(transcript.is_file())
+            self.assertIn("r_test_cvar_39", transcript.read_text(encoding="utf-8"))
+
+            # audit_runtime uses query_batch and falls back to individual query on error.
+            session = Path(td) / "session"
+            session.mkdir()
+            (session / "editing-session.json").write_text(json.dumps({
+                "format": 1,
+                "profile": {"name": "Test"},
+                "quality_values": {
+                    "setting.r_effects_bloom": "1",
+                    "setting.r_depth_of_field": "0",
+                },
+            }), encoding="utf-8")
+            with patch("dolly.editing_session.descriptor", return_value={
+                "profile": {"name": "Test"},
+                "quality_values": {
+                    "setting.r_effects_bloom": "1",
+                    "setting.r_depth_of_field": "0",
+                },
+            }):
+                batch_calls = []
+                report = graphics_profiles.audit_runtime(
+                    session,
+                    lambda name: self.fail("should not fall back"),
+                    query_batch=lambda items: batch_calls.append(list(items)) or [
+                        '"r_effects_bloom" = "1"', '"r_depth_of_field" = "0"'
+                    ],
+                )
+                self.assertEqual(len(batch_calls), 1)
+                self.assertEqual(report["mismatches"], [])
+                self.assertEqual(report["observed"], {"r_effects_bloom": 1.0, "r_depth_of_field": 0.0})
+
+                # Fallback path when query_batch fails.
+                fallback_seen = []
+                report2 = graphics_profiles.audit_runtime(
+                    session,
+                    lambda name: fallback_seen.append(name) or (
+                        '"r_effects_bloom" = "1"' if name == "r_effects_bloom" else '"r_depth_of_field" = "0"'
+                    ),
+                    query_batch=lambda items: (_ for _ in ()).throw(RuntimeError("boom")),
+                )
+                self.assertEqual(len(fallback_seen), 2)
+                self.assertEqual(report2["mismatches"], [])

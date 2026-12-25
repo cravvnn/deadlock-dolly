@@ -84,6 +84,21 @@ class ReplayTracksReaderTest(unittest.TestCase):
         self.assertEqual(reader.request(Path(self.folder.name) / "gone.dem").state, "failed")
         self.assertEqual(self.calls, [])
 
+    def test_cached_helper_sha256_hits_cache_and_invalidates_on_change(self):
+        from dolly import replay_catalog
+        big = Path(self.folder.name) / "big_helper.exe"
+        big.write_bytes(b"A" * 131072)
+        with mock.patch.object(replay_catalog, "compute_sha256",
+                               wraps=replay_catalog.compute_sha256) as hashed:
+            first = replay_catalog.cached_file_sha256(big)
+            second = replay_catalog.cached_file_sha256(big)
+            self.assertEqual(first, second)
+            self.assertEqual(hashed.call_count, 1)
+            big.write_bytes(b"B" * 131076)
+            third = replay_catalog.cached_file_sha256(big)
+            self.assertNotEqual(third, first)
+            self.assertEqual(hashed.call_count, 2)
+
 
 class ReplayTracksHelperFormat(unittest.TestCase):
     def test_helper_writes_the_store_format_and_grid(self):

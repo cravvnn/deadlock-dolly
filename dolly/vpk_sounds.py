@@ -45,7 +45,12 @@ CATEGORIES = ("Voicelines", "Abilities", "Weapons")
 CATEGORY_FILTERS = ("All", "Conversations") + CATEGORIES
 
 _COMPILED = ".vsnd_c"
+_COMPILED_LEN = len(_COMPILED)
 _MAX_SOUNDS = 250_000
+_UPPER_LABEL_WORDS = frozenset(("vo", "sfx", "ult", "alt", "hp"))
+_VO_SUFFIX_ENDINGS = ("3d", "2d", "announcer", "tutorial", "shopkeeper", "idol")
+_CTRL_TRANS = str.maketrans({ch: " " for ch in (*range(0x20), 0x7F)})
+_CATEGORY_SET = frozenset(CATEGORIES)
 
 # Matches Deadlock conversation lines across hero folders, e.g.:
 #   artist_match_start_artist_atlas_convo01_01
@@ -95,16 +100,24 @@ def hero_label(hero_key: str) -> str:
 
 def _clean_line_label(stem: str, hero_key: str) -> str:
     text = stem
-    prefix = f"{hero_key}_"
-    if text.casefold().startswith(prefix.casefold()) and len(text) > len(prefix):
-        text = text[len(prefix):]
-    words = [w for w in text.split("_") if w]
-    return " ".join(w.upper() if w in ("vo", "sfx", "ult", "alt", "hp") else w.capitalize()
-                    for w in words) or stem
+    prefix_len = len(hero_key)
+    if (len(text) > prefix_len + 1 and text[prefix_len] == "_"
+            and (text[:prefix_len].lower() if text.isascii() else text[:prefix_len].casefold()) == hero_key):
+        text = text[prefix_len + 1:]
+    if "_" not in text:
+        if not text:
+            return stem
+        return text.upper() if text in _UPPER_LABEL_WORDS else text.capitalize()
+    words = [w.upper() if w in _UPPER_LABEL_WORDS else w.capitalize()
+             for w in text.split("_") if w]
+    return " ".join(words) or stem
 
 
 def parse_conversation_info(hero_key: str, stem: str) -> tuple[str, int]:
-    m = _CONVO_RE.match(stem.casefold())
+    lowered = stem.lower() if stem.isascii() else stem.casefold()
+    if "_convo" not in lowered:
+        return "", 0
+    m = _CONVO_RE.match(lowered)
     if not m:
         return "", 0
     context = m.group("context")
@@ -114,7 +127,7 @@ def parse_conversation_info(hero_key: str, stem: str) -> tuple[str, int]:
     return chain_id, turn
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SoundRow:
     id: int
     category: str
@@ -179,22 +192,25 @@ def _is_valid_sound_entry(entry: str) -> bool:
     return entry.startswith(("sounds/vo/", "sounds/abilities/", "sounds/weapons/"))
 
 
-def _classify_entry(entry: str) -> tuple[str, str, str, str, int] | None:
+def _parse_sound_entry(entry: str) -> tuple[str, str, str, str, int, str] | None:
     if not _is_valid_sound_entry(entry):
         return None
-    parts = PurePosixPath(entry).parts
+    parts = [p for p in entry.split("/") if p] if "//" in entry else entry.split("/")
     if len(parts) < 4:
         return None
     bucket = parts[1]
-    hero_key = parts[2].casefold()
-    stem = PurePosixPath(entry).stem
+    raw_hero = parts[2]
+    hero_key = raw_hero.lower() if raw_hero.isascii() else raw_hero.casefold()
+    filename = parts[-1]
+    stem = filename[:-_COMPILED_LEN]
     if stem.endswith(".vsnd"):
         stem = stem[:-5]
     if bucket == "vo":
         category = "Voicelines"
         convo_id, turn = parse_conversation_info(hero_key, stem)
         if hero_key == "announcer" and len(parts) >= 5:
-            hero_key = parts[3].casefold()
+            raw_sub = parts[3]
+            hero_key = raw_sub.lower() if raw_sub.isascii() else raw_sub.casefold()
     elif bucket == "abilities":
         category = "Abilities"
         convo_id, turn = "", 0
@@ -203,7 +219,12 @@ def _classify_entry(entry: str) -> tuple[str, str, str, str, int] | None:
         convo_id, turn = "", 0
     else:
         return None
-    return category, hero_key, convo_id, _clean_line_label(stem, hero_key), turn
+    return category, hero_key, convo_id, _clean_line_label(stem, hero_key), turn, stem
+
+
+def _classify_entry(entry: str) -> tuple[str, str, str, str, int] | None:
+    parsed = _parse_sound_entry(entry)
+    return parsed[:5] if parsed is not None else None
 
 
 def _convo_sort_key(chain: ConversationChain) -> tuple[str, str]:
@@ -265,31 +286,54 @@ def load_vo_transcripts(vpk_path) -> dict[str, str]:
         return {}
     exact: dict[str, str] = {}
     stripped: dict[str, str] = {}
+    skip_keys = frozenset(("lang", "language", "tokens"))
+    suffix_sub = _VO_LOC_SUFFIX_RE.sub
+    suffix_endings = _VO_SUFFIX_ENDINGS
+    vdf_match = _VDF_KV_RE.match
     try:
-        with loc_file.open("r", encoding="utf-8-sig", errors="replace") as fh:
-            for line in fh:
-                m = _VDF_KV_RE.match(line)
-                if not m:
-                    continue
-                key = m.group(1).strip().casefold()
-                if not key or key in ("lang", "language", "tokens"):
-                    continue
-                val = (
-                    m.group(2)
-                    .replace(r'\"', '"')
-                    .replace(r"\\", "\\")
-                    .replace(r"\n", " ")
-                    .replace(r"\t", " ")
-                    .strip()
-                )
-                if not val:
-                    continue
-                exact[key] = val
-                base = _VO_LOC_SUFFIX_RE.sub("", key)
-                if base and base != key and base not in stripped:
-                    stripped[base] = val
+        text = loc_file.read_text(encoding="utf-8-sig", errors="replace")
     except OSError:
         return {}
+    for line in text.splitlines():
+        s = line.lstrip()
+        if not s or s[0] != '"':
+            continue
+        if "\\" not in s:
+            q2 = s.find('"', 1)
+            if q2 <= 1:
+                continue
+            q3 = s.find('"', q2 + 1)
+            if q3 < 0 or s[q2 + 1:q3].strip():
+                continue
+            q4 = s.find('"', q3 + 1)
+            if q4 < 0:
+                continue
+            raw_key = s[1:q2]
+            val = s[q3 + 1:q4].strip()
+        else:
+            m = vdf_match(s)
+            if not m:
+                continue
+            raw_key = m.group(1)
+            val = (
+                m.group(2)
+                .replace(r'\"', '"')
+                .replace(r"\\", "\\")
+                .replace(r"\n", " ")
+                .replace(r"\t", " ")
+                .strip()
+            )
+        if not val:
+            continue
+        key = raw_key.strip()
+        key = key.lower() if key.isascii() else key.casefold()
+        if not key or key in skip_keys:
+            continue
+        exact[key] = val
+        if key.endswith(suffix_endings):
+            base = suffix_sub("", key)
+            if base and base != key and base not in stripped:
+                stripped[base] = val
     out = stripped
     out.update(exact)
     return out
@@ -298,16 +342,17 @@ def load_vo_transcripts(vpk_path) -> dict[str, str]:
 def _lookup_transcript(transcripts: dict[str, str], stem: str) -> str:
     if not transcripts or not stem:
         return ""
-    cur = stem.casefold()
+    cur = stem.lower() if stem.isascii() else stem.casefold()
     hit = transcripts.get(cur)
     if hit:
         return hit
-    base = _VO_LOC_SUFFIX_RE.sub("", cur)
-    if base != cur:
-        hit = transcripts.get(base)
-        if hit:
-            return hit
-        cur = base
+    if cur.endswith(_VO_SUFFIX_ENDINGS):
+        base = _VO_LOC_SUFFIX_RE.sub("", cur)
+        if base != cur:
+            hit = transcripts.get(base)
+            if hit:
+                return hit
+            cur = base
     for _ in range(6):
         cut = cur.rfind("_")
         if cut <= 0:
@@ -332,22 +377,26 @@ def scan(vpk_path) -> SoundCatalog:
     )
     transcripts = load_vo_transcripts(vpk)
     rows: list[SoundRow] = []
+    label_cache: dict[str, str] = {}
+    parse_entry = _parse_sound_entry
+    lookup_tr = _lookup_transcript
+    row_cls = SoundRow
+    append_row = rows.append
     for entry in sorted(entries):
-        parsed = _classify_entry(entry)
+        parsed = parse_entry(entry)
         if parsed is None:
             continue
-        category, hero_key, convo_id, label, turn = parsed
-        transcript = ""
-        if category == "Voicelines" and transcripts:
-            stem = PurePosixPath(entry).stem
-            if stem.endswith(".vsnd"):
-                stem = stem[:-5]
-            transcript = _lookup_transcript(transcripts, stem)
-        rows.append(SoundRow(
+        category, hero_key, convo_id, label, turn, stem = parsed
+        hname = label_cache.get(hero_key)
+        if hname is None:
+            hname = hero_label(hero_key)
+            label_cache[hero_key] = hname
+        transcript = lookup_tr(transcripts, stem) if (category == "Voicelines" and transcripts) else ""
+        append_row(row_cls(
             id=len(rows),
             category=category,
             hero_key=hero_key,
-            hero_name=hero_label(hero_key),
+            hero_name=hname,
             convo_id=convo_id,
             convo_turn=turn,
             name=label,
@@ -358,7 +407,7 @@ def scan(vpk_path) -> SoundCatalog:
 
 
 def _field(value: str) -> str:
-    return "".join(" " if ord(ch) < 0x20 or ord(ch) == 0x7F else ch for ch in str(value))
+    return str(value).translate(_CTRL_TRANS)
 
 
 def _index_document(catalog: SoundCatalog) -> bytes:
@@ -473,6 +522,116 @@ def _matches_hero(filter_token: str, hero_key: str, hero_name: str) -> bool:
     return tok == hero_key.casefold() or tok == hero_name.casefold()
 
 
+def _search_blob(catalog: SoundCatalog) -> tuple[str, array, tuple[str, ...]]:
+    """Build a single newline-delimited lowercase search buffer for C-speed substring scans."""
+    cached = getattr(catalog, "_search_blob_cache", None)
+    if cached is not None:
+        return cached
+    hays: list[str] = []
+    starts = array("I")
+    by_hero: dict[str, list[int]] = {}
+    pos = 1
+    append_hay = hays.append
+    append_start = starts.append
+    for i, r in enumerate(catalog.rows):
+        raw = f"{r.hero_name} {r.hero_key} {r.name} {r.convo_id} {r.path} {r.transcript}"
+        if "\n" in raw:
+            raw = raw.replace("\n", " ")
+        low = raw.lower() if raw.isascii() else raw.casefold()
+        append_hay(low)
+        append_start(pos)
+        pos += len(low) + 1
+        hk = r.hero_key.lower() if r.hero_key.isascii() else r.hero_key.casefold()
+        hn = r.hero_name.lower() if r.hero_name.isascii() else r.hero_name.casefold()
+        by_hero.setdefault(hk, []).append(i)
+        if hn != hk:
+            by_hero.setdefault(hn, []).append(i)
+    blob = "\n" + "\n".join(hays) + "\n"
+    result = (blob, starts, tuple(hays))
+    object.__setattr__(catalog, "_search_blob_cache", result)
+    if getattr(catalog, "_hero_index_cache", None) is None:
+        object.__setattr__(catalog, "_hero_index_cache", {k: tuple(v) for k, v in by_hero.items()})
+    return result
+
+
+def _hero_index(catalog: SoundCatalog) -> dict[str, tuple[int, ...]]:
+    cached = getattr(catalog, "_hero_index_cache", None)
+    if cached is not None:
+        return cached
+    by_hero: dict[str, list[int]] = {}
+    for i, r in enumerate(catalog.rows):
+        hk = r.hero_key.lower() if r.hero_key.isascii() else r.hero_key.casefold()
+        hn = r.hero_name.lower() if r.hero_name.isascii() else r.hero_name.casefold()
+        by_hero.setdefault(hk, []).append(i)
+        if hn != hk:
+            by_hero.setdefault(hn, []).append(i)
+    result = {k: tuple(v) for k, v in by_hero.items()}
+    object.__setattr__(catalog, "_hero_index_cache", result)
+    return result
+
+
+def _category_buckets(catalog: SoundCatalog) -> dict[str, tuple[int, ...]]:
+    cached = getattr(catalog, "_cat_buckets_cache", None)
+    if cached is not None:
+        return cached
+    buckets: dict[str, list[int]] = {
+        "Voicelines": [], "Abilities": [], "Weapons": [], "Conversations": [],
+    }
+    for i, r in enumerate(catalog.rows):
+        buckets[r.category].append(i)
+        if r.convo_id:
+            buckets["Conversations"].append(i)
+    result = {k: tuple(v) for k, v in buckets.items()}
+    object.__setattr__(catalog, "_cat_buckets_cache", result)
+    return result
+
+
+def _category_search_blob(catalog: SoundCatalog, category: str) -> tuple[str, array, tuple[int, ...], tuple[str, ...]]:
+    cache = getattr(catalog, "_cat_blob_cache", None)
+    if cache is None:
+        cache = {}
+        object.__setattr__(catalog, "_cat_blob_cache", cache)
+    hit = cache.get(category)
+    if hit is not None:
+        return hit
+    _blob, _starts, all_hays = _search_blob(catalog)
+    indices = _category_buckets(catalog)[category]
+    cat_hays = [all_hays[i] for i in indices]
+    starts = array("I")
+    pos = 1
+    append_start = starts.append
+    for h in cat_hays:
+        append_start(pos)
+        pos += len(h) + 1
+    blob = "\n" + "\n".join(cat_hays) + "\n"
+    result = (blob, starts, indices, all_hays)
+    cache[category] = result
+    return result
+
+
+def _chain_search_cache(catalog: SoundCatalog) -> tuple[tuple[str, ...], tuple[frozenset[str], ...]]:
+    cached = getattr(catalog, "_chain_search_cache", None)
+    if cached is not None:
+        return cached
+    hays: list[str] = []
+    hero_sets: list[frozenset[str]] = []
+    for chain in catalog.conversations:
+        raw = " ".join((
+            chain.title, chain.chain_id, *chain.heroes, *chain.hero_keys,
+            *(t.transcript for t in chain.turns if t.transcript),
+        ))
+        hays.append(raw.lower() if raw.isascii() else raw.casefold())
+        tokens_h = set()
+        for hk in chain.hero_keys:
+            tokens_h.add(hk.lower() if hk.isascii() else hk.casefold())
+        for hn in chain.heroes:
+            tokens_h.add(hn.lower() if hn.isascii() else hn.casefold())
+        hero_sets.append(frozenset(tokens_h))
+    result = (tuple(hays), tuple(hero_sets))
+    object.__setattr__(catalog, "_chain_search_cache", result)
+    return result
+
+
 def search(
     catalog: SoundCatalog,
     query: str = "",
@@ -485,21 +644,88 @@ def search(
         raise ValueError(f"Unknown sound category: {category!r}")
     hkey = str(hero_key or "").strip().casefold()
     tokens = str(query or "").casefold().split()
-    out: list[SoundRow] = []
-    for row in catalog.rows:
-        if category == "Conversations" and not row.convo_id:
-            continue
-        if category in CATEGORIES and row.category != category:
-            continue
-        if hkey and not _matches_hero(hkey, row.hero_key, row.hero_name):
-            continue
-        if tokens:
-            hay = f"{row.hero_name} {row.hero_key} {row.name} {row.convo_id} {row.path} {row.transcript}".casefold()
-            if not all(tok in hay for tok in tokens):
+    rows = catalog.rows
+    if not rows or (limit is not None and limit <= 0):
+        return []
+
+    if not hkey and not tokens:
+        if category == "All":
+            return list(rows[:limit]) if limit is not None else list(rows)
+        indices = _category_buckets(catalog)[category]
+        if limit is not None:
+            indices = indices[:limit]
+        return [rows[i] for i in indices]
+
+    if hkey:
+        by_hero = _hero_index(catalog)
+        indices = by_hero.get(hkey, ())
+        if not indices:
+            return []
+        if not tokens:
+            out: list[SoundRow] = []
+            for i in indices:
+                row = rows[i]
+                if category == "Conversations" and not row.convo_id:
+                    continue
+                if category in _CATEGORY_SET and row.category != category:
+                    continue
+                out.append(row)
+                if limit is not None and len(out) >= limit:
+                    break
+            return out
+        _blob, _starts, hays = _search_blob(catalog)
+        tok0 = tokens[0]
+        rest = tokens[1:]
+        out = []
+        for i in indices:
+            row = rows[i]
+            if category == "Conversations" and not row.convo_id:
                 continue
-        out.append(row)
-        if limit is not None and len(out) >= limit:
+            if category in _CATEGORY_SET and row.category != category:
+                continue
+            hay = hays[i]
+            if tok0 in hay and (not rest or all(tok in hay for tok in rest)):
+                out.append(row)
+                if limit is not None and len(out) >= limit:
+                    break
+        return out
+
+    # Text search without hero filter: jump directly between matching lines in C
+    # via ``blob.find(longest_token)`` over either the full or category-scoped blob.
+    from bisect import bisect_right
+    anchor = max(tokens, key=len) if len(tokens) > 1 else tokens[0]
+    rest = tuple(tok for tok in tokens if tok != anchor) if len(tokens) > 1 else ()
+    out = []
+    if category == "All":
+        blob, starts, hays = _search_blob(catalog)
+        find_in_blob = blob.find
+        pos = find_in_blob(anchor, 1)
+        while pos != -1:
+            idx = bisect_right(starts, pos) - 1
+            if not rest or all(tok in hays[idx] for tok in rest):
+                out.append(rows[idx])
+                if limit is not None and len(out) >= limit:
+                    break
+            next_nl = find_in_blob("\n", pos)
+            if next_nl == -1:
+                break
+            pos = find_in_blob(anchor, next_nl + 1)
+        return out
+
+    blob, starts, indices, hays = _category_search_blob(catalog, category)
+    find_in_blob = blob.find
+    pos = find_in_blob(anchor, 1)
+    while pos != -1:
+        pos_idx = bisect_right(starts, pos) - 1
+        row_idx = indices[pos_idx]
+        if not rest or all(tok in hays[row_idx] for tok in rest):
+            out.append(rows[row_idx])
+            if limit is not None and len(out) >= limit:
+                break
+        next_nl = find_in_blob("\n", pos)
+        if next_nl == -1:
             break
+        pos = find_in_blob(anchor, next_nl + 1)
     return out
 
 
@@ -512,17 +738,27 @@ def search_conversations(
 ) -> list[ConversationChain]:
     hkey = str(hero_key or "").strip().casefold()
     tokens = str(query or "").casefold().split()
+    chains = catalog.conversations
+    if not hkey and not tokens:
+        return list(chains[:limit]) if limit is not None else list(chains)
+    hays, hero_sets = _chain_search_cache(catalog)
     out: list[ConversationChain] = []
-    for chain in catalog.conversations:
-        if hkey and not any(_matches_hero(hkey, hk, hn) for hk, hn in zip(chain.hero_keys, chain.heroes)):
+    if not tokens:
+        for chain, hset in zip(chains, hero_sets):
+            if hkey in hset:
+                out.append(chain)
+                if limit is not None and len(out) >= limit:
+                    break
+        return out
+    tok0 = tokens[0]
+    rest = tokens[1:]
+    for chain, hay, hset in zip(chains, hays, hero_sets):
+        if hkey and hkey not in hset:
             continue
-        if tokens:
-            hay = " ".join((
-                chain.title, chain.chain_id, *chain.heroes, *chain.hero_keys,
-                *(t.transcript for t in chain.turns if t.transcript),
-            )).casefold()
-            if not all(tok in hay for tok in tokens):
-                continue
+        if tok0 not in hay:
+            continue
+        if rest and not all(tok in hay for tok in rest):
+            continue
         out.append(chain)
         if limit is not None and len(out) >= limit:
             break

@@ -32,11 +32,27 @@ _MAX_HEADER = 64 * 1024
 _MAX_METADATA = 1024 * 1024
 _CACHE_ENTRIES = 2
 _CACHE: OrderedDict[tuple, PacketIndex | None] = OrderedDict()
+_INFO_CACHE_ENTRIES = 16
+_INFO_CACHE: OrderedDict[tuple, DemoFileInfo | None] = OrderedDict()
 _CACHE_LOCK = threading.Lock()
 
 
 class _InvalidIndex(ValueError):
     pass
+
+
+@dataclass(frozen=True)
+class DemoFileInfo:
+    """Bounded ``CDemoFileInfo`` summary read in O(1) from ``file_info_offset``."""
+
+    total_ticks: int
+    playback_time: float | None = None
+
+    @property
+    def tick_rate(self) -> float | None:
+        if not self.playback_time or self.playback_time <= 0 or self.total_ticks <= 0:
+            return None
+        return self.total_ticks / self.playback_time
 
 
 @dataclass(frozen=True)
@@ -324,6 +340,108 @@ def recorded_by_player(path) -> str | None:
     if not isinstance(client, str) or not client or client == SOURCETV_CLIENT_NAME:
         return None
     return client
+
+
+def _read_file_info_fast(stream, size: int) -> DemoFileInfo | None:
+    """Read ``CDemoFileInfo`` directly via the PBDEMS2 header offset in O(1)."""
+    if size < 16:
+        return None
+    header = stream.read(16)
+    if len(header) != 16 or header[:8] != _MAGIC:
+        return None
+    info_offset, spawn_offset = struct.unpack_from("<II", header, 8)
+    if not 16 <= info_offset < size or not 16 <= spawn_offset < size:
+        return None
+
+    # Validate the opening CDemoFileHeader record at offset 16 (already buffered).
+    try:
+        h_cmd, h_tick, h_size = _varint(stream), _varint(stream), _varint(stream)
+        if h_cmd != 1 or h_tick not in (0, 0xffffffff) or not 0 < h_size <= _MAX_HEADER:
+            return None
+        if stream.tell() + h_size > size:
+            return None
+        h_payload = stream.read(h_size)
+        if len(h_payload) != h_size or _fields(h_payload).get(1) != (2, _MAGIC):
+            return None
+
+        # Verify spawn_offset points to a DEM_SpawnGroups record (kind 15).
+        stream.seek(spawn_offset)
+        if (_varint(stream) & ~64) != 15:
+            return None
+
+        # Seek directly to file_info_offset and decode the single DEM_FileInfo record.
+        stream.seek(info_offset)
+        command, tick, payload_size = _varint(stream), _varint(stream), _varint(stream)
+        if command != 2 or tick == 0xffffffff or tick > 0x7fffffff or payload_size > _MAX_METADATA:
+            return None
+        if stream.tell() + payload_size > size:
+            return None
+        payload = stream.read(payload_size)
+        if len(payload) != payload_size:
+            return None
+        fields = _fields(payload)
+    except (OSError, _InvalidIndex):
+        return None
+
+    if fields.get(2) != (0, tick):
+        return None
+    playback_time = None
+    recorded = fields.get(1)
+    if recorded is not None and recorded[0] == 5 and len(recorded[1]) == 4:
+        seconds = struct.unpack("<f", recorded[1])[0]
+        if math.isfinite(seconds) and seconds > 0:
+            playback_time = float(seconds)
+    return DemoFileInfo(total_ticks=tick, playback_time=playback_time)
+
+
+def read_demo_file_info(path, *, fallback: bool = True) -> DemoFileInfo | None:
+    """Read ``total_ticks`` and ``playback_time`` in O(1) from ``CDemoFileInfo``.
+
+    Seeks directly to ``file_info_offset`` stored at byte offset 8 of the
+    PBDEMS2 header. When the header offset is zero, truncated, or invalid and
+    ``fallback`` is true, falls back to ``packet_index(path)``.
+    """
+    try:
+        selected = Path(path).resolve(strict=True)
+        if not stat.S_ISREG(selected.stat().st_mode):
+            return None
+        with selected.open("rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode) or not 16 <= before.st_size <= _MAX_BYTES:
+                return None
+            identity = _identity(before)
+            key = (str(selected), *identity)
+            with _CACHE_LOCK:
+                if key in _INFO_CACHE:
+                    _INFO_CACHE.move_to_end(key)
+                    cached = _INFO_CACHE[key]
+                    if cached is not None or not fallback:
+                        return cached
+            result = _read_file_info_fast(stream, before.st_size)
+            if (identity != _identity(os.fstat(stream.fileno())) or
+                    _core(before) != _core(selected.stat())):
+                return None
+    except (OSError, TypeError, ValueError):
+        return None
+
+    if result is None and fallback:
+        index = packet_index(selected)
+        if index is not None:
+            result = DemoFileInfo(total_ticks=index.total_ticks, playback_time=index.playback_time)
+
+    if result is not None or fallback:
+        with _CACHE_LOCK:
+            _INFO_CACHE[key] = result
+            _INFO_CACHE.move_to_end(key)
+            while len(_INFO_CACHE) > _INFO_CACHE_ENTRIES:
+                _INFO_CACHE.popitem(last=False)
+    return result
+
+
+def read_demo_total_ticks(path) -> int | None:
+    """Return total playback ticks in O(1) from ``CDemoFileInfo``, falling back to ``packet_index``."""
+    info = read_demo_file_info(path)
+    return info.total_ticks if info is not None else None
 
 
 def packet_index(path, *, check_cancelled: Callable[[], None] | None = None) -> PacketIndex | None:

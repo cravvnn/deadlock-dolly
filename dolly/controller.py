@@ -46,7 +46,8 @@ from .paused_flight import PausedFlightMixin, CAMERA_READBACK_INTERVAL
 from .console import (ConsoleClient, ConsoleError, ConsoleTimeout, error_text,
                       parse_demo_info, parse_demo_tick, parse_game_build)
 from .replays import same_replay_name
-from .demo_packets import packet_index, replay_header
+from .demo_packets import (packet_index, packet_index as _DEFAULT_PACKET_INDEX,
+                           read_demo_file_info, replay_header)
 from .playback import ReplayClock
 from .smoothing import PhaseSmoother, smoothing_window
 from .display import client_aspect_ratio
@@ -880,6 +881,61 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 return None
             waiter.wait(min(0.05, remaining))
 
+    def _can_batch_console(self) -> bool:
+        """True when ``ConsoleClient.request_batch`` can run without bypassing overrides."""
+        console = self._console
+        if console is None or not callable(getattr(console, "request_batch", None)):
+            return False
+        if "_request" in self.__dict__ or "_console_request" in self.__dict__:
+            return False
+        if (type(self)._request is not Controller._request
+                or type(self)._console_request is not Controller._console_request):
+            return False
+        return True
+
+    def _request_batch(self, commands, timeout=3.0, allow_error=False, allow_truncated=False):
+        cmds = tuple(commands)
+        if not cmds:
+            return []
+        if (len(cmds) == 1 or not self._can_batch_console()
+                or (self._fast is not None and any(self._fast_routes(cmd) for cmd in cmds))):
+            return [self._request(cmd, timeout=timeout, allow_error=allow_error,
+                                  allow_truncated=allow_truncated)
+                    for cmd in cmds]
+        self._require_connection()
+        for cmd in cmds:
+            self._silence_interface_cue(cmd)
+        extra = {"allow_truncated": True} if allow_truncated else {}
+        try:
+            outputs = self._console.request_batch(cmds, timeout=timeout, **extra)
+        except ConsoleError as exc:
+            if not self._alive():
+                raise RuntimeError(self._game_exit_message(cmds[0], exc)) from exc
+            raise
+        for cmd, output in zip(cmds, outputs):
+            key = cmd.split(";", 1)[0][:160]
+            self._last_output[key] = output[-32000:]
+            LOG.debug("%s\n%s", cmd, output)
+            if not allow_error:
+                error = error_text(output)
+                if error:
+                    raise RuntimeError(error)
+        return outputs
+
+    def _console_commands_available(self, names, timeout=2.0):
+        items = tuple(names)
+        if not items:
+            return {}
+        if ("_console_command_available" not in self.__dict__
+                and type(self)._console_command_available is Controller._console_command_available
+                and self._console is not None
+                and callable(getattr(self._console, "supports_batch", None))):
+            try:
+                return self._console.supports_batch(items, timeout)
+            except (ConsoleError, TypeError):
+                pass
+        return {name: self._console_command_available(name, timeout) for name in items}
+
     def _request(self, command, timeout=3.0, allow_error=False, completion_patterns=None,
                  allow_truncated=False):
         if self._fast is not None and self._fast_routes(command):
@@ -1010,9 +1066,11 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
     def replay_tick_rate(self):
         if self._demo:
-            index = packet_index(self._demo)
-            if index is not None and index.tick_rate:
-                return float(index.tick_rate)
+            info = (read_demo_file_info(self._demo)
+                    if packet_index is _DEFAULT_PACKET_INDEX
+                    else packet_index(self._demo))
+            if info is not None and info.tick_rate:
+                return float(info.tick_rate)
         if isinstance(self._probe_result, dict):
             demo = self._probe_result.get("demo")
             candidates = (
@@ -2916,8 +2974,14 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             if isinstance(self._session, launcher.Session):
                 from .graphics_profiles import audit_runtime
                 try:
-                    graphics = audit_runtime(self._session.session_dir,
-                        lambda command: self._request(command, timeout=3, allow_error=True))
+                    graphics = audit_runtime(
+                        self._session.session_dir,
+                        lambda command: self._request(command, timeout=3, allow_error=True),
+                        query_batch=(
+                            (lambda commands: self._request_batch(commands, timeout=3, allow_error=True))
+                            if self._can_batch_console() else None
+                        ),
+                    )
                 except (OSError, ValueError, RuntimeError) as exc:
                     graphics = {"warning": "Graphics profile runtime check unavailable: " + str(exc)}
                 if graphics is not None:
@@ -2940,17 +3004,18 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             names = ["spec_goto", "spec_pos", "cl_citadel_forceangles", "demo_info", "demo_pause", "demo_resume", "demo_gototick", "demo_timescale", ASPECT_CVAR,
                      "r_citadel_depthoffield_enable", "r_citadel_depthoffield_aperture_diameter", "r_citadel_depthoffield_focus_distance", "r_depth_of_field"]
             capabilities = {}
-            for name in names:
-                if name.startswith("r_"):
-                    response = self._request(name, allow_error=True)
-                    try:
-                        read_cvar_value(name, response)
-                        capabilities[name] = True
-                    except ValueError:
-                        capabilities[name] = False
-                else:
-                    available = self._console_command_available(name)
-                    capabilities[name] = available is not False
+            cvar_names = [name for name in names if name.startswith("r_")]
+            cmd_names = [name for name in names if not name.startswith("r_")]
+            cvar_outputs = self._request_batch(cvar_names, allow_error=True)
+            for name, response in zip(cvar_names, cvar_outputs):
+                try:
+                    read_cvar_value(name, response)
+                    capabilities[name] = True
+                except ValueError:
+                    capabilities[name] = False
+            cmd_avail = self._console_commands_available(cmd_names)
+            for name in cmd_names:
+                capabilities[name] = cmd_avail.get(name) is not False
             self._probe_result = {"version": __version__, "capabilities": capabilities, "demo": info,
                                   "live_tick_available": info.get("tick") is not None,
                                   "camera_effect_verified": False,
@@ -4319,6 +4384,27 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         except (RuntimeError, ValueError, OSError):
             return None
 
+    def _console_cvars(self, names):
+        items = tuple(names)
+        if not items:
+            return {}
+        if (len(items) == 1
+                or "_console_cvar" in self.__dict__
+                or type(self)._console_cvar is not Controller._console_cvar
+                or not self._can_batch_console()):
+            return {name: self._console_cvar(name) for name in items}
+        try:
+            outputs = self._request_batch(items, allow_error=True)
+        except (RuntimeError, ValueError, OSError):
+            return {name: self._console_cvar(name) for name in items}
+        values = {}
+        for name, output in zip(items, outputs):
+            try:
+                values[name] = read_cvar_value(name, output)
+            except (RuntimeError, ValueError, OSError):
+                values[name] = None
+        return values
+
     def _require_quiet_session(self, label):
         if self.status().get("playing") or getattr(self, "_export_timing", None):
             raise RuntimeError(f"Stop shot playback or recording before {label}.")
@@ -4326,14 +4412,14 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         self._require_demo()
 
     def _write_look_values(self, values):
-        original = {name: self._console_cvar(name) for name in values}
+        original = self._console_cvars(values)
         if any(value is None for value in original.values()):
             raise RuntimeError("This Deadlock build does not expose all required Look controls. "
                                "No settings were changed.")
         try:
-            for name, value in values.items():
-                self._request(f"{name} {numeric(value)}")
-            if any(self._console_cvar(name) != value for name, value in values.items()):
+            self._request_batch([f"{name} {numeric(value)}" for name, value in values.items()])
+            observed = self._console_cvars(values)
+            if any(observed.get(name) != value for name, value in values.items()):
                 raise RuntimeError("Deadlock did not accept the requested Look settings.")
         except Exception:
             for name, value in original.items():
@@ -4347,6 +4433,21 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             raise
 
     def _restore_look_values(self):
+        pending = list(self._look_restore.items())
+        if not pending:
+            return None
+        if len(pending) > 1 and self._can_batch_console():
+            try:
+                self._request_batch(
+                    [f"{name} {numeric(value)}" for name, value in pending],
+                    allow_error=True,
+                )
+                observed = self._console_cvars([name for name, _ in pending])
+                for name, value in pending:
+                    if observed.get(name) == value:
+                        self._look_restore.pop(name, None)
+            except Exception:
+                LOG.exception("Batched Look control restore failed; retrying individually")
         for name, value in list(self._look_restore.items()):
             try:
                 self._request(f"{name} {numeric(value)}", allow_error=True)
@@ -4378,10 +4479,13 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
 
     def _restore_cvar_journal(self, journal, error):
         values = dict(journal)
-        for name, value in values.items():
-            self._request(f"{name} {numeric(value)}", allow_error=True)
+        self._request_batch(
+            [f"{name} {numeric(value)}" for name, value in values.items()],
+            allow_error=True,
+        )
+        observed = self._console_cvars(values)
         for name, expected in values.items():
-            if self._console_cvar(name) != expected:
+            if observed.get(name) != expected:
                 raise RuntimeError(error.format(name=name))
         journal.clear()
 
@@ -4401,24 +4505,22 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._restore_look_journal("_healthbar_restore")
                 self._message("Health bars restored.")
                 return
-            scales = {name: self._console_cvar(name) for name in HEALTHBAR_SCALE_CVARS}
+            scales = self._console_cvars(HEALTHBAR_SCALE_CVARS)
             if all(value is not None and value >= 0 for value in scales.values()):
                 self._write_look_values({name: 0 for name in scales})
                 self._healthbar_restore = scales
                 self._healthbars_hidden = True
                 self._message("Floating health bars hidden. The game HUD option controls the hero health panel.")
                 return
-            snapshot = {name: self._console_cvar(name) for name in HEALTHBAR_SWITCH_CVARS}
+            snapshot = self._console_cvars(HEALTHBAR_SWITCH_CVARS)
             if any(value is None for value in snapshot.values()):
                 raise RuntimeError(
                     "This Deadlock build does not expose the supported health-bar switches. "
                     "The health-bar toggle is unavailable; no settings were changed.")
             self._healthbar_restore = snapshot
-            applied = []
-            for name in HEALTHBAR_SWITCH_CVARS:
-                self._request(f"{name} 0", allow_error=True)
-                if self._console_cvar(name) == 0.0:
-                    applied.append(name)
+            self._request_batch([f"{name} 0" for name in HEALTHBAR_SWITCH_CVARS], allow_error=True)
+            observed = self._console_cvars(HEALTHBAR_SWITCH_CVARS)
+            applied = [name for name in HEALTHBAR_SWITCH_CVARS if observed.get(name) == 0.0]
             if len(applied) != len(HEALTHBAR_SWITCH_CVARS):
                 raise RuntimeError(
                     "This game build did not accept the health-bar switches. "
@@ -4433,15 +4535,20 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._restore_near_player_opacity()
                 self._message("Near-player fade opacity restored.")
                 return
-            values = {name: self._console_cvar(name) for name in (
+            queried = self._console_cvars((
                 "citadel_camera_fade_viewed_near_opacity",
-                "citadel_camera_fade_other_near_opacity")}
+                "citadel_camera_fade_other_near_opacity",
+                "r_citadel_clip_sphere_min_opacity",
+            ))
+            values = {
+                "citadel_camera_fade_viewed_near_opacity": queried["citadel_camera_fade_viewed_near_opacity"],
+                "citadel_camera_fade_other_near_opacity": queried["citadel_camera_fade_other_near_opacity"],
+            }
             if any(value is None for value in values.values()):
                 raise RuntimeError("This Deadlock build does not expose the near-player opacity controls. "
                                    "No settings were changed.")
-            clip_opacity = self._console_cvar("r_citadel_clip_sphere_min_opacity")
-            if clip_opacity is not None:
-                values["r_citadel_clip_sphere_min_opacity"] = clip_opacity
+            if queried["r_citadel_clip_sphere_min_opacity"] is not None:
+                values["r_citadel_clip_sphere_min_opacity"] = queried["r_citadel_clip_sphere_min_opacity"]
             self._write_look_values(dict.fromkeys(values, 1))
             self._near_opacity_restore = values
             self._message("Near-player opacity fix enabled.")
@@ -4453,7 +4560,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._restore_look_journal(attr)
                 self._message(off_msg)
                 return
-            originals = {name: val for name in cvar_map if (val := self._console_cvar(name)) is not None}
+            queried = self._console_cvars(cvar_map)
+            originals = {name: val for name, val in queried.items() if val is not None}
             if not originals:
                 raise RuntimeError(missing_err)
             self._write_look_values({name: cvar_map[name] for name in originals})
@@ -4518,7 +4626,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
     def _apply_seasonal_snow_disabled(self, *, best_effort=False):
         from . import seasonal_map
         try:
-            originals = {name: val for name in seasonal_map.SNOW_DEFAULT_CVARS if (val := self._console_cvar(name)) is not None}
+            queried = self._console_cvars(seasonal_map.SNOW_DEFAULT_CVARS)
+            originals = {name: val for name, val in queried.items() if val is not None}
             if not originals:
                 return
             self._write_look_values({name: seasonal_map.SNOW_DISABLE_CVARS[name] for name in originals})

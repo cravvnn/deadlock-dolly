@@ -15,7 +15,8 @@ import math
 import time
 
 from .convar_response import read_cvar_value
-from .demo_packets import packet_index
+from .demo_packets import (packet_index, packet_index as _DEFAULT_PACKET_INDEX,
+                           read_demo_total_ticks)
 from .fast_replay import (FILTER_MASK, FastReplay, FastReplayError, citadel_dir,
                           clean_stale_stubs, split_commands, stream_cache_dir,
                           unavailable_reason)
@@ -79,7 +80,11 @@ class FastReplayMixin:
             LOG.warning("Fast Replay unavailable: %s", reason)
             self._fast_note(enabled=True, used=False, reason=reason)
             raise RuntimeError(f"Fast Replay is unavailable ({reason}). Update Dolly for this Deadlock build to open replays.")
-        index = packet_index(path)
+        if packet_index is _DEFAULT_PACKET_INDEX:
+            total_ticks = read_demo_total_ticks(path)
+        else:
+            index = packet_index(path)
+            total_ticks = index.total_ticks if index is not None else None
         names = None
         try:
             from . import fx_filter
@@ -88,7 +93,7 @@ class FastReplayMixin:
         except Exception:  # noqa: BLE001 - unnamed systems still list as fx_<id>.vpcf
             LOG.debug("FX filter names unavailable", exc_info=True)
         fast = FastReplay(path, game_pid=self._session.pid, stub_dir=stream_cache_dir(game_path),
-                          total_ticks=index.total_ticks if index is not None else None,
+                          total_ticks=total_ticks,
                           fx_names=names)
         started = time.perf_counter()
         try:

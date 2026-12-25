@@ -8,7 +8,6 @@ the reader could not (an unreadable replay, a game update the reader does not kn
 """
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import subprocess
@@ -16,6 +15,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
+from .replay_catalog import cached_file_sha256
 from .weather import hero_track_store
 
 HELPER = Path("native/bin/win64/DollyReplayTracks.exe")
@@ -35,7 +35,10 @@ def replay_cells_file(replay) -> Path:
 
 def _identity(replay: Path, helper: Path) -> dict:
     info = replay.stat()
-    digest = hashlib.sha256(helper.read_bytes()).hexdigest() if helper.is_file() else ""
+    try:
+        digest = cached_file_sha256(helper) if helper.is_file() else ""
+    except OSError:
+        digest = ""
     return {"replay": str(replay), "size": info.st_size, "mtime_ns": info.st_mtime_ns,
             "helper": digest}
 

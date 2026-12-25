@@ -625,15 +625,18 @@ class StageModeMixin:
                  "r_citadel_depthoffield_enable", "r_citadel_depthoffield_aperture_diameter",
                  "r_citadel_depthoffield_focus_distance", "r_depth_of_field"]
         capabilities = {}
-        for name in names:
-            if name.startswith("r_") or name == "host_framerate":
-                try:
-                    read_cvar_value(name, self._request(name, allow_error=True))
-                    capabilities[name] = True
-                except ValueError:
-                    capabilities[name] = False
-            else:
-                capabilities[name] = self._console_command_available(name) is not False
+        cvar_names = [name for name in names if name.startswith("r_") or name == "host_framerate"]
+        cmd_names = [name for name in names if name not in cvar_names]
+        cvar_outputs = self._request_batch(cvar_names, allow_error=True)
+        for name, response in zip(cvar_names, cvar_outputs):
+            try:
+                read_cvar_value(name, response)
+                capabilities[name] = True
+            except ValueError:
+                capabilities[name] = False
+        cmd_avail = self._console_commands_available(cmd_names)
+        for name in cmd_names:
+            capabilities[name] = cmd_avail.get(name) is not False
         self._probe_result = {"capabilities": capabilities, "demo": info, "stage": self._stage_map,
                               "live_tick_available": False, "camera_effect_verified": False,
                               "replay_tick_rate": None,

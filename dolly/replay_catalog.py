@@ -25,7 +25,7 @@ import threading
 import time
 from typing import Any
 
-from . import replay_events
+from . import demo_packets, replay_events
 from .process_job import HELPER_POOL, MAX_TRANSIENT_HELPERS, PARSER_MEMORY_LIMIT_BYTES, run_in_job
 from .replays import STREAM_STUB_PREFIX
 from .runtime import resource_root
@@ -428,11 +428,41 @@ def _resolve_indexer_path(indexer_path: Path | None) -> Path | None:
     return helper
 
 
+_HELPER_SHA_LOCK = threading.Lock()
+_HELPER_SHA_CACHE: dict[tuple[str, int, int, int, int, int], str] = {}
+_HELPER_SHA_MIN_CACHE_BYTES = 65536
+_HELPER_SHA_MAX_ENTRIES = 64
+
+
+def cached_file_sha256(path: str | Path) -> str:
+    """Return a file's SHA-256 hex digest, caching large binaries by stat identity.
+
+    Small files (< 64 KiB) are hashed directly so fast in-place overwrites within
+    one Windows NTFS mtime tick never observe a stale digest.
+    """
+    resolved = Path(path).resolve()
+    info = resolved.stat()
+    if info.st_size < _HELPER_SHA_MIN_CACHE_BYTES:
+        return compute_sha256(resolved)
+    key = (str(resolved).casefold(), info.st_dev, info.st_ino,
+           info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+    with _HELPER_SHA_LOCK:
+        cached = _HELPER_SHA_CACHE.get(key)
+        if cached is not None:
+            return cached
+    digest = compute_sha256(resolved)
+    with _HELPER_SHA_LOCK:
+        if len(_HELPER_SHA_CACHE) >= _HELPER_SHA_MAX_ENTRIES:
+            _HELPER_SHA_CACHE.clear()
+        _HELPER_SHA_CACHE[key] = digest
+    return digest
+
+
 def _helper_sha256(helper: Path | None) -> str:
     if helper is None:
         return ""
     try:
-        return compute_sha256(helper)
+        return cached_file_sha256(helper)
     except OSError:
         return ""
 
@@ -514,12 +544,25 @@ def _extract_demo_payload(
         if indexed is not None:
             return indexed
 
+    total_ticks = 0
+    tick_rate = DEFAULT_TICK_RATE
+    duration_s = 0.0
+    file_info = demo_packets.read_demo_file_info(demo_path, fallback=False)
+    if file_info is not None:
+        total_ticks = file_info.total_ticks
+        if file_info.tick_rate:
+            tick_rate = file_info.tick_rate
+        if file_info.playback_time:
+            duration_s = round(file_info.playback_time, 3)
+        elif total_ticks > 0:
+            duration_s = round(total_ticks / tick_rate, 3)
+
     return _ParsedDemoPayload(
         match_id=_infer_match_id(demo_path),
         map_name="",
-        duration_s=0.0,
-        tick_rate=DEFAULT_TICK_RATE,
-        total_ticks=0,
+        duration_s=duration_s,
+        tick_rate=tick_rate,
+        total_ticks=total_ticks,
         roster=(),
         moments=(),
         event_source="metadata",
