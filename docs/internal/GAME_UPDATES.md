@@ -25,6 +25,44 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 25 build 6965 review
+
+Build 6965 (VersionDate Dec 25 2026 13:07:41, SourceRevision 11368517, Steam
+buildid 27678042) updates `client.dll` (`e1afea21...`, `SizeOfImage`
+`0x4663000`, file size `62451352`) and `server.dll` (`ca17da04...`,
+`SizeOfImage` `0x4c1e000`) plus Steam depot manifests (`1422451:
+8004249513334903122`, `1422452: 6143024604142022584`, `1422456:
+2076790546099613716`). `engine2.dll` (`fd3cca1b...`), `tier0.dll`
+(`f5567818...`), `soundsystem.dll` (`b456ff18...`), `scenesystem.dll`,
+`resourcesystem.dll`, `rendersystemdx11.dll`, `meshsystem.dll`,
+`filesystem_stdio.dll`, all stock cfg/gameinfo files, `cfg/video_defaults_0..3.txt`
++ `cfg/video_version.txt`, and Stock Panorama UI (`pak01_dir.vpk`) remain
+byte-identical to builds 6960, 6961, and 6962.
+
+All reviewed `client.dll` RVAs were relocated against the retained 6915 image
+by aligned `.pdata` function mapping with masked whole-span verification:
+camera wrapper `0x1ae67f0`, matrix `0x1ae01f0` (call site `0x1ae020e`),
+producer `0x68ddb0`, aspect helper `0x239ff20`, replay clock globals
+`0x35fef10` (fallback `0x35feb40`), all 17 RTTI vtables (`CViewRender`
+`0x28fa450`, `C_CitadelPlayerPawn` `0x28e47c0`), all 57 contract spans
+(retaining `HUD_TAKEOVER_COUNT` `0x29c`, `MINIMAP_UPDATE` `0x1f78bd0` len
+`6420`, and `PLAYER_DATA_PREDICATE_SLOT` `0xae0`), all 10 Follow anchor spans
+(`composition` `0x69e3b0`, `blend` `0x6b52c0`, `blend_caller` `0x69e5dc`),
+`GameplayEffects` (`controller` `0x3518400`, `weight` `0x959710`, `option`
+`0x6726a0`), `CLightObjectDesc::Normalize` (`0x23A7D10`) + street drop shadows
+(`0x6F3040`/`0x6F2860`), and `dolly_confetti.cpp` (`manager` `0x18aa630`,
+`create` `0xceb940`).
+
+The bundled static-CRT cvar unlocker (`third_party/cvar_unlocker/`) was rebuilt
+and promoted with `unlocker-build-6965.patch` (retaining build 6962 and earlier
+support) for the exact 6965 `server.dll` / `tier0.dll` pair
+(`CCitadelGameConfiguration (+8)` table `0x2d1fcb8`;
+`Connect`/`Disconnect`/`GetTickInterval` slots `0xa94df4`/`0xa94e00`/`0xa90070`,
+complete bodies `0xa8ac20`/`0xa8aca0`/`0xa90070` masked-equal to 6915). Three
+compiled CTest suites (`shutdown_lifecycle_tests`, `cvar_adapter_tests`,
+`pair_tests` against real 6965/6915 DLLs), 6962 predecessor mutant rejection,
+and the PE static-CRT/export/18-symbol `tier0.dll` import audit passed.
+
 ## December 25 build 6962 review
 
 Build 6962 (VersionDate Dec 25 2026 05:08:03, SourceRevision 11368286, Steam

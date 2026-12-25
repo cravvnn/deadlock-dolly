@@ -331,6 +331,7 @@ docs/RELEASE_NOTES_0.9.2-beta.md
 docs/RELEASE_NOTES_0.9.20-beta.md
 docs/RELEASE_NOTES_0.9.21-beta.md
 docs/RELEASE_NOTES_0.9.22-beta.md
+docs/RELEASE_NOTES_0.9.23-beta.md
 docs/RELEASE_NOTES_0.9.3-beta.md
 docs/RELEASE_NOTES_0.9.4-beta.md
 docs/RELEASE_NOTES_0.9.5-beta.md
@@ -1096,6 +1097,7 @@ native/profiles/deadlock-2026-12-24-6959-complete.json
 native/profiles/deadlock-2026-12-24-6960-complete.json
 native/profiles/deadlock-2026-12-25-6961-complete.json
 native/profiles/deadlock-2026-12-25-6962-complete.json
+native/profiles/deadlock-2026-12-25-6965-complete.json
 native/profiles/manifest.json
 native/profiles/runtime-contracts.json
 native/profiles/scenesystem-2026-12-06-6899.json
@@ -1765,6 +1767,7 @@ third_party/cvar_unlocker/unlocker-build-6959.patch
 third_party/cvar_unlocker/unlocker-build-6960.patch
 third_party/cvar_unlocker/unlocker-build-6961.patch
 third_party/cvar_unlocker/unlocker-build-6962.patch
+third_party/cvar_unlocker/unlocker-build-6965.patch
 third_party/cvar_unlocker/unlocker-shutdown.patch
 third_party/libdeflate/LICENSE.txt
 third_party/libdeflate/THIRD_PARTY.json
