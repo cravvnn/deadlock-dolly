@@ -11658,7 +11658,7 @@
     },
     {
       "path": "native/include/dolly_player_producers.hpp",
-      "sha256": "4b0f7a5584467f08892d9706fe33caaa2d08220a8de270285857d23b14dd0963",
+      "sha256": "a31ae9289f1a78c5a399a5eb21f5c21cf400851bf2b26ea01ad943d236772b1d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -15763,7 +15763,7 @@
     },
     {
       "path": "native/src/dolly_exr_writer.cpp",
-      "sha256": "d5f6923036e37f71d1361b08ed18e819d55166f42a4cddd9f114f4a0e36aca3d",
+      "sha256": "cca80899f1d6c4389b3ec033d27d9256b2c75c429e03c32e7fc5e408ffd4a9d6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -16474,7 +16474,7 @@
     },
     {
       "path": "native/src/dolly_player_capture.cpp",
-      "sha256": "b2f620c568206d535fa87a80e4342d7303aa2049b8775baf97aa0899e0f1e40c",
+      "sha256": "15fd6c41782ac6a63dd3cba07aef455784c9212432d5ab983fb42d3186f47fcf",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -18608,7 +18608,7 @@
     },
     {
       "path": "native/src/dolly_wind_fluid_dx11.cpp",
-      "sha256": "231d75b21e8fb6fb923efe2bd45cf99ea941b9670f64c8de588863b645e592b4",
+      "sha256": "f387eaa3a35921ed889f70e9100d766788b2a2297b9b4de52764c5effd490ee7",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -21347,7 +21347,7 @@
         "native/src/CaptureFailure.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "b2f620c568206d535fa87a80e4342d7303aa2049b8775baf97aa0899e0f1e40c"
+      "owner_utf8_lf_sha256": "15fd6c41782ac6a63dd3cba07aef455784c9212432d5ab983fb42d3186f47fcf"
     },
     "native/src/CryptomatteIdMap.tla": {
       "path": "native/src/dolly_crypto_dx11.cpp",
@@ -21365,7 +21365,7 @@
         "native/src/DrawProof.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "b2f620c568206d535fa87a80e4342d7303aa2049b8775baf97aa0899e0f1e40c"
+      "owner_utf8_lf_sha256": "15fd6c41782ac6a63dd3cba07aef455784c9212432d5ab983fb42d3186f47fcf"
     },
     "native/src/HdrTapLifecycle.tla": {
       "path": "native/src/dolly_hdr_tap_win.cpp",
@@ -21411,7 +21411,7 @@
         "native/src/PlayerCaptureRingCadence.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "b2f620c568206d535fa87a80e4342d7303aa2049b8775baf97aa0899e0f1e40c"
+      "owner_utf8_lf_sha256": "15fd6c41782ac6a63dd3cba07aef455784c9212432d5ab983fb42d3186f47fcf"
     },
     "native/src/VideoCompleteness.tla": {
       "path": "native/src/dolly_video_win.cpp",

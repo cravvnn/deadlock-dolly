@@ -1,9 +1,13 @@
 #include "dolly_exr_writer.hpp"
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -272,6 +276,52 @@ int test_tiled_streaming_exr(const fs::path& dir) {
     return 0;
 }
 
+int test_parallel_and_odd_sizes_zip16(const fs::path& dir) {
+    // Exercise both small non-16-byte-multiple buffers (tail paths in SSE2 ZIP deconstruct)
+    // and multi-chunk parallel encoding (>= 4 chunks, 16 lines/chunk -> H >= 80).
+    const std::pair<std::uint32_t, std::uint32_t> dims[] = {
+        {1, 1}, {3, 5}, {17, 19}, {129, 97}, {513, 145},
+    };
+    std::string err;
+    for (const auto& [W, H] : dims) {
+        std::vector<std::uint16_t> rgba(static_cast<std::size_t>(W) * H * 4u);
+        for (std::uint32_t y = 0; y < H; ++y) {
+            for (std::uint32_t x = 0; x < W; ++x) {
+                const std::size_t i = (static_cast<std::size_t>(y) * W + x) * 4u;
+                rgba[i + 0] = static_cast<std::uint16_t>((x * 131u + y * 17u) & 0x7BFFu);
+                rgba[i + 1] = static_cast<std::uint16_t>((x * 37u + y * 251u) & 0x7BFFu);
+                rgba[i + 2] = static_cast<std::uint16_t>((x ^ (y * 13u)) & 0x7BFFu);
+                rgba[i + 3] = float_to_half(1.0f);
+            }
+        }
+        const fs::path p = dir / ("odd_" + std::to_string(W) + "x" + std::to_string(H) + ".exr");
+        if (!write_rgba16f_exr(p.u8string(), W, H, rgba.data(), W * 8u, true,
+                               Compression::Zip, {}, {}, &err)) {
+            std::cerr << err << "\n";
+            return fail("odd-size ZIP16 write failed");
+        }
+        ReadPart part;
+        if (!read_exr_part(p.u8string(), 0, part, &err)) {
+            std::cerr << err << "\n";
+            return fail("odd-size ZIP16 read failed");
+        }
+        const auto* r = part.find_channel("R");
+        const auto* g = part.find_channel("G");
+        const auto* b = part.find_channel("B");
+        const auto* a = part.find_channel("A");
+        if (!r || !g || !b || !a) return fail("odd-size ZIP16 missing channels");
+        for (std::size_t px = 0; px < static_cast<std::size_t>(W) * H; ++px) {
+            if (r->half_pixels[px] != rgba[px * 4u + 0] ||
+                g->half_pixels[px] != rgba[px * 4u + 1] ||
+                b->half_pixels[px] != rgba[px * 4u + 2] ||
+                a->half_pixels[px] != rgba[px * 4u + 3]) {
+                return fail("odd-size ZIP16 pixel mismatch");
+            }
+        }
+    }
+    return 0;
+}
+
 int test_fail_closed_invalid_inputs(const fs::path& dir) {
     std::string err;
     if (write_exr_file((dir / "empty.exr").u8string(), {}, &err)) {
@@ -283,17 +333,197 @@ int test_fail_closed_invalid_inputs(const fs::path& dir) {
     return 0;
 }
 
+std::uint64_t fnv1a_file(const fs::path& p, std::uint64_t& out_size) {
+    std::ifstream f(p, std::ios::binary);
+    std::uint64_t h = 14695981039346656037ULL;
+    out_size = 0;
+    std::vector<char> buf(65536);
+    while (f) {
+        f.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+        const std::streamsize n = f.gcount();
+        if (n <= 0) break;
+        out_size += static_cast<std::uint64_t>(n);
+        for (std::streamsize i = 0; i < n; ++i) {
+            h ^= static_cast<std::uint8_t>(buf[static_cast<std::size_t>(i)]);
+            h *= 1099511628211ULL;
+        }
+    }
+    return h;
+}
+
+int run_benchmarks(const fs::path& dir) {
+    using Clock = std::chrono::steady_clock;
+    auto ms_since = [](Clock::time_point t0) {
+        return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    };
+
+    constexpr std::uint32_t W4 = 3840;
+    constexpr std::uint32_t H4 = 2160;
+    const std::size_t npix4 = static_cast<std::size_t>(W4) * H4;
+    std::vector<std::uint16_t> rgba4(npix4 * 4);
+    std::vector<float> depth4(npix4);
+    std::vector<std::uint16_t> norm4(npix4 * 3);
+    for (std::uint32_t y = 0; y < H4; ++y) {
+        for (std::uint32_t x = 0; x < W4; ++x) {
+            const std::size_t i = static_cast<std::size_t>(y) * W4 + x;
+            const std::uint32_t hash = (x * 73856093u) ^ (y * 19349663u);
+            const float noise = static_cast<float>(hash & 0xFFu) / 255.0f * 0.08f;
+            const float r = static_cast<float>(x) / 1024.0f + noise + ((x % 127 == 0) ? 9.5f : 0.0f);
+            const float g = static_cast<float>(y) / 1024.0f + noise;
+            const float b = 0.25f + noise;
+            rgba4[i * 4 + 0] = float_to_half(r);
+            rgba4[i * 4 + 1] = float_to_half(g);
+            rgba4[i * 4 + 2] = float_to_half(b);
+            rgba4[i * 4 + 3] = float_to_half(1.0f);
+            depth4[i] = 120.0f + static_cast<float>(x) * 0.125f + static_cast<float>(y) * 0.25f;
+            norm4[i * 3 + 0] = float_to_half(0.1f + noise);
+            norm4[i * 3 + 1] = float_to_half(-0.5f + noise);
+            norm4[i * 3 + 2] = float_to_half(0.86f);
+        }
+    }
+
+    constexpr std::uint32_t W2 = 1920;
+    constexpr std::uint32_t H2 = 1080;
+    std::vector<std::uint16_t> rgba2(static_cast<std::size_t>(W2) * H2 * 4);
+    for (std::uint32_t y = 0; y < H2; ++y) {
+        std::memcpy(rgba2.data() + static_cast<std::size_t>(y) * W2 * 4,
+                    rgba4.data() + static_cast<std::size_t>(y) * W4 * 4,
+                    static_cast<std::size_t>(W2) * 4 * sizeof(std::uint16_t));
+    }
+
+    std::string err;
+    const std::vector<std::pair<std::string, std::string>> attrs = {{"dollyColorSpace", "lin_rec709"}};
+
+    // 1) 4K single-part RGBA16F ZIP16
+    {
+        const fs::path p = dir / "bench_4k_zip16.exr";
+        if (!write_rgba16f_exr(p.u8string(), W4, H4, rgba4.data(), W4 * 8u, true,
+                               Compression::Zip, attrs, {}, &err))
+            return fail(err.c_str());
+        double times[3]{};
+        for (int k = 0; k < 3; ++k) {
+            const auto t0 = Clock::now();
+            if (!write_rgba16f_exr(p.u8string(), W4, H4, rgba4.data(), W4 * 8u, true,
+                                   Compression::Zip, attrs, {}, &err))
+                return fail(err.c_str());
+            times[k] = ms_since(t0);
+        }
+        std::uint64_t sz = 0;
+        const std::uint64_t h = fnv1a_file(p, sz);
+        std::printf("BENCH exr_4k_single_zip16: ms=[%.2f,%.2f,%.2f] bytes=%llu hash=%016llx\n",
+                    times[0], times[1], times[2], static_cast<unsigned long long>(sz),
+                    static_cast<unsigned long long>(h));
+    }
+
+    // 2) 4K 3-part multi-part AOV (beauty + depth + normal) ZIP16
+    {
+        PartSpec p_beauty;
+        p_beauty.name = "beauty";
+        p_beauty.width = W4;
+        p_beauty.height = H4;
+        p_beauty.compression = Compression::Zip;
+        const auto* bb = reinterpret_cast<const std::uint8_t*>(rgba4.data());
+        p_beauty.channels = {
+            {"A", PixelType::Half, bb + 6, 8, W4 * 8u, false},
+            {"B", PixelType::Half, bb + 4, 8, W4 * 8u, false},
+            {"G", PixelType::Half, bb + 2, 8, W4 * 8u, false},
+            {"R", PixelType::Half, bb + 0, 8, W4 * 8u, false},
+        };
+        PartSpec p_depth;
+        p_depth.name = "depth";
+        p_depth.width = W4;
+        p_depth.height = H4;
+        p_depth.compression = Compression::Zip;
+        p_depth.write_rec709_chromaticities = false;
+        p_depth.channels = {{"Z", PixelType::Float, depth4.data(), 4, W4 * 4u, true}};
+
+        PartSpec p_norm;
+        p_norm.name = "normal";
+        p_norm.width = W4;
+        p_norm.height = H4;
+        p_norm.compression = Compression::Zip;
+        p_norm.write_rec709_chromaticities = false;
+        const auto* nb = reinterpret_cast<const std::uint8_t*>(norm4.data());
+        p_norm.channels = {
+            {"X", PixelType::Half, nb + 0, 6, W4 * 6u, true},
+            {"Y", PixelType::Half, nb + 2, 6, W4 * 6u, true},
+            {"Z", PixelType::Half, nb + 4, 6, W4 * 6u, true},
+        };
+
+        const fs::path p = dir / "bench_4k_multipart_zip16.exr";
+        const std::vector<PartSpec> parts = {p_beauty, p_depth, p_norm};
+        if (!write_exr_file(p.u8string(), parts, &err))
+            return fail(err.c_str());
+        double times[3]{};
+        for (int k = 0; k < 3; ++k) {
+            const auto t0 = Clock::now();
+            if (!write_exr_file(p.u8string(), parts, &err))
+                return fail(err.c_str());
+            times[k] = ms_since(t0);
+        }
+        std::uint64_t sz = 0;
+        const std::uint64_t h = fnv1a_file(p, sz);
+        std::printf("BENCH exr_4k_multipart_3aov_zip16: ms=[%.2f,%.2f,%.2f] bytes=%llu hash=%016llx\n",
+                    times[0], times[1], times[2], static_cast<unsigned long long>(sz),
+                    static_cast<unsigned long long>(h));
+    }
+
+    // 3) 1080p 10-frame sequence ZIP16 (exercises per-frame publish + compression)
+    {
+        const auto t0 = Clock::now();
+        for (int f = 0; f < 10; ++f) {
+            const fs::path p = dir / ("bench_seq_" + std::to_string(f) + ".exr");
+            if (!write_rgba16f_exr(p.u8string(), W2, H2, rgba2.data(), W2 * 8u, true,
+                                   Compression::Zip, attrs, {}, &err))
+                return fail(err.c_str());
+        }
+        const double ms = ms_since(t0);
+        std::printf("BENCH exr_1080p_10frames_zip16: total_ms=%.2f per_frame_ms=%.2f\n",
+                    ms, ms / 10.0);
+    }
+
+    // 4) 4K single-part RGBA16F PIZ
+    {
+        const fs::path p = dir / "bench_4k_piz.exr";
+        if (!write_rgba16f_exr(p.u8string(), W4, H4, rgba4.data(), W4 * 8u, true,
+                               Compression::Piz, attrs, {}, &err))
+            return fail(err.c_str());
+        double times[3]{};
+        for (int k = 0; k < 3; ++k) {
+            const auto t0 = Clock::now();
+            if (!write_rgba16f_exr(p.u8string(), W4, H4, rgba4.data(), W4 * 8u, true,
+                                   Compression::Piz, attrs, {}, &err))
+                return fail(err.c_str());
+            times[k] = ms_since(t0);
+        }
+        std::uint64_t sz = 0;
+        const std::uint64_t h = fnv1a_file(p, sz);
+        std::printf("BENCH exr_4k_single_piz: ms=[%.2f,%.2f,%.2f] bytes=%llu hash=%016llx\n",
+                    times[0], times[1], times[2], static_cast<unsigned long long>(sz),
+                    static_cast<unsigned long long>(h));
+    }
+
+    return 0;
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
     const fs::path dir = fs::temp_directory_path() / "dolly_exr_multichannel_tests";
     std::error_code ec;
     fs::remove_all(dir, ec);
     fs::create_directories(dir, ec);
 
+    if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) {
+        const int rc = run_benchmarks(dir);
+        fs::remove_all(dir, ec);
+        return rc;
+    }
+
     if (test_rgba16f_hdr_zip16_and_piz(dir) != 0) return 1;
     if (test_multipart_aovs(dir) != 0) return 1;
     if (test_tiled_streaming_exr(dir) != 0) return 1;
+    if (test_parallel_and_odd_sizes_zip16(dir) != 0) return 1;
     if (test_fail_closed_invalid_inputs(dir) != 0) return 1;
 
     fs::remove_all(dir, ec);

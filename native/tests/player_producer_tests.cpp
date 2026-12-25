@@ -1,8 +1,10 @@
 #include "dolly_player_producers.hpp"
 #include "dolly_capture_timing.hpp"
 #include "dolly_player_scene_generated.hpp"
+#include <chrono>
 #include <cstdlib>
 #include <cstdio>
+#include <cstring>
 #include <thread>
 #include <vector>
 #if defined(_WIN32)
@@ -35,7 +37,117 @@ static int __fastcall september_producer(std::uintptr_t a, void* object, void* m
     return result;
 }
 #endif
-int main() {
+static int run_benchmarks() {
+    using namespace dolly::player_capture;
+    using Clock = std::chrono::steady_clock;
+    auto ms_since = [](Clock::time_point t0) {
+        return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    };
+
+    // 1) ProducerTable<4096> fill (3000 entries) + update (3000 entries)
+    {
+        ProducerTable<4096> tbl;
+        std::vector<double> samples;
+        std::uint64_t sink = 0;
+        for (int iter = 0; iter < 5; ++iter) {
+            tbl.clear();
+            const auto t0 = Clock::now();
+            for (std::uint64_t i = 0; i < 3000; ++i) {
+                ProducerEntry e{100 + (i / 500), i, 0x1000 + (i % 4), i,
+                                static_cast<std::uint32_t>(i + 1), {}};
+                tbl.store(e);
+            }
+            for (std::uint64_t i = 0; i < 3000; ++i) {
+                ProducerEntry e{100 + (i / 500), i, 0x1000 + (i % 4), i + 1,
+                                static_cast<std::uint32_t>(i + 2), {}};
+                tbl.store(e);
+            }
+            samples.push_back(ms_since(t0));
+            if (auto r = tbl.lookup(105, 2999, 0x1003))
+                sink += r->owner;
+        }
+        std::printf("BENCH producer_store_6000: ms=[%.3f,%.3f,%.3f,%.3f,%.3f] sink=%llu\n",
+                    samples[0], samples[1], samples[2], samples[3], samples[4],
+                    static_cast<unsigned long long>(sink));
+    }
+
+    // 2) ProducerTable<4096> lookup (100,000 lookups over 3000 entries, 50% hit / 50% miss)
+    {
+        ProducerTable<4096> tbl;
+        for (std::uint64_t i = 0; i < 3000; ++i) {
+            ProducerEntry e{200 + (i / 500), i, 0x2000 + (i % 4), i,
+                            static_cast<std::uint32_t>(i + 1), {}};
+            tbl.store(e);
+        }
+        std::uint64_t hits = 0;
+        const auto t0 = Clock::now();
+        for (std::uint64_t k = 0; k < 100000; ++k) {
+            const std::uint64_t idx = (k * 2654435761ULL) % 6000;
+            const auto r = tbl.lookup(200 + (idx / 500), idx, 0x2000 + (idx % 4));
+            if (r)
+                hits += r->owner;
+        }
+        const double ms = ms_since(t0);
+        std::printf("BENCH producer_lookup_100k: ms=%.3f hits=%llu\n", ms,
+                    static_cast<unsigned long long>(hits));
+    }
+
+    // 3) ProducerTable<4096> 4-thread contention (3000 prefilled + 4x2000 store+lookup)
+    {
+        ProducerTable<4096> tbl;
+        for (std::uint64_t i = 0; i < 3000; ++i) {
+            ProducerEntry e{300, i, 0x3000, i, static_cast<std::uint32_t>(i + 1), {}};
+            tbl.store(e);
+        }
+        std::atomic<std::uint64_t> sink{0};
+        const auto t0 = Clock::now();
+        std::vector<std::thread> threads;
+        for (unsigned w = 0; w < 4; ++w) {
+            threads.emplace_back([&, w] {
+                std::uint64_t local = 0;
+                for (unsigned n = 0; n < 2000; ++n) {
+                    const std::uint64_t inst = 3000 + w * 2000 + n;
+                    ProducerEntry e{301, inst, 0x3000, n, w + 1, {}};
+                    tbl.store(e);
+                    if (auto r = tbl.lookup(301, inst, 0x3000))
+                        local += r->owner;
+                }
+                sink.fetch_add(local, std::memory_order_relaxed);
+            });
+        }
+        for (auto& t : threads)
+            t.join();
+        const double ms = ms_since(t0);
+        std::printf("BENCH producer_4thread_8k_ops: ms=%.3f sink=%llu\n", ms,
+                    static_cast<unsigned long long>(sink.load()));
+    }
+
+    // 4) SubmittedOwners<512> lookup (200,000 DrawIndexed-style lookups over 512 entries)
+    {
+        SubmittedOwners<512> sub;
+        std::array<ProducerEntry, 512> arr{};
+        for (unsigned i = 0; i < 512; ++i)
+            arr[i] = ProducerEntry{400, i * 3ULL + 7ULL, 0x4000, i, i + 10u, {}};
+        const auto rev = sub.invalidate();
+        require(sub.publish(rev, 0xC0, 0x4000, arr.data(), 512));
+        std::uint64_t hits = 0;
+        const auto t0 = Clock::now();
+        for (std::uint64_t k = 0; k < 200000; ++k) {
+            const std::uint64_t inst = ((k * 11400714819323198485ULL) >> 53) * 3ULL + (k & 1ULL ? 7ULL : 8ULL);
+            if (auto r = sub.lookup(0xC0, 0x4000, inst))
+                hits += r->owner;
+        }
+        const double ms = ms_since(t0);
+        std::printf("BENCH submitted_lookup_200k: ms=%.3f hits=%llu\n", ms,
+                    static_cast<unsigned long long>(hits));
+    }
+
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc > 1 && std::strcmp(argv[1], "--bench") == 0)
+        return run_benchmarks();
     using namespace dolly::player_capture;
     // Selecting the current reviewed module must select its exact producer and
     // table rather than reusing an older layout.
@@ -240,6 +352,45 @@ int main() {
         worker.join();
     table.clear();
     require(table.snapshot().count == 0);
+    // Ring eviction + backward-shift hash index integrity + copy_matching_into:
+    // Rotate far past Capacity (32) and verify exact lookup of retained entries,
+    // absence of evicted entries, and O(1) records-bucket fast skip.
+    {
+        ProducerTable<32> ring;
+        for (std::uint64_t i = 0; i < 200; ++i) {
+            ProducerEntry e{500 + (i / 10), i, (i % 2 == 0) ? 0xA000ULL : 0xB000ULL, i,
+                            static_cast<std::uint32_t>(i + 1), {}};
+            ring.store(e);
+        }
+        for (std::uint64_t i = 0; i < 168; ++i)
+            require(!ring.lookup(500 + (i / 10), i, (i % 2 == 0) ? 0xA000ULL : 0xB000ULL));
+        for (std::uint64_t i = 168; i < 200; ++i) {
+            const auto found = ring.lookup(500 + (i / 10), i, (i % 2 == 0) ? 0xA000ULL : 0xB000ULL);
+            require(found && found->owner == static_cast<std::uint32_t>(i + 1));
+        }
+        std::vector<ProducerEntry> matched;
+        ring.copy_matching_into(519, 0xA000ULL, 1000, matched);
+        require(matched.size() == 5); // 190, 192, 194, 196, 198
+        ring.copy_matching_into(519, 0xDEADULL, 1000, matched);
+        require(matched.empty());
+        // Updating an entry to owner=0 must mask it from copy_matching_into while keeping lookup.
+        ProducerEntry masked{519, 190, 0xA000ULL, 999, 0, {}};
+        ring.store(masked);
+        require(ring.lookup(519, 190, 0xA000ULL)->owner == 0);
+        ring.copy_matching_into(519, 0xA000ULL, 1000, matched);
+        require(matched.size() == 4);
+    }
+    // SubmittedOwners duplicate-instance first-entry precedence must match linear scan.
+    {
+        SubmittedOwners<4> dup;
+        ProducerEntry arr[2] = {
+            ProducerEntry{1, 77, 0x50, 1, 111, {}},
+            ProducerEntry{1, 77, 0x50, 2, 222, {}},
+        };
+        const auto rev = dup.invalidate();
+        require(dup.publish(rev, 10, 0x50, arr, 2));
+        require(dup.lookup(10, 0x50, 77)->owner == 111);
+    }
     // Owner classification cache: a full cache of players keeps every player
     // and declines new owners rather than writing past its last entry.
     {

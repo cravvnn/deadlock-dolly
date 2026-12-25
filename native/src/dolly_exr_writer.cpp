@@ -1,13 +1,22 @@
 #include "dolly_exr_writer.hpp"
 
+#include <libdeflate.h>
 #include <openexr.h>
 
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
+
+#if defined(__SSE2__) || (defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86)))
+#    include <emmintrin.h>
+#    define DOLLY_EXR_HAVE_SSE2 1
+#endif
 
 #ifdef _WIN32
 #    define WIN32_LEAN_AND_MEAN
@@ -19,6 +28,7 @@ namespace dolly::exr {
 namespace {
 
 struct ErrorCapture {
+    std::mutex mu;
     std::string message;
 };
 
@@ -26,17 +36,21 @@ void exr_error_callback(exr_const_context_t ctxt, exr_result_t /*code*/, const c
     void* ud = nullptr;
     if (exr_get_user_data(ctxt, &ud) == EXR_ERR_SUCCESS && ud != nullptr && msg != nullptr) {
         auto* cap = static_cast<ErrorCapture*>(ud);
+        std::lock_guard<std::mutex> lock(cap->mu);
         if (cap->message.empty()) {
             cap->message = msg;
         }
     }
 }
 
-void set_error(std::string* out, const ErrorCapture& cap, const char* fallback, exr_result_t rc) {
+void set_error(std::string* out, ErrorCapture& cap, const char* fallback, exr_result_t rc) {
     if (!out) return;
-    if (!cap.message.empty()) {
-        *out = cap.message;
-        return;
+    {
+        std::lock_guard<std::mutex> lock(cap.mu);
+        if (!cap.message.empty()) {
+            *out = cap.message;
+            return;
+        }
     }
     const char* err = exr_get_default_error_message(rc);
     if (fallback && *fallback) {
@@ -44,6 +58,127 @@ void set_error(std::string* out, const ErrorCapture& cap, const char* fallback, 
     } else {
         *out = err ? err : "unknown OpenEXRCore error";
     }
+}
+
+struct ZipWorkerState {
+    libdeflate_compressor* compressor = nullptr;
+    std::vector<std::uint8_t> scratch;
+    std::vector<std::uint8_t> compressed;
+
+    explicit ZipWorkerState(int level)
+        : compressor(libdeflate_alloc_compressor(level)) {}
+    ~ZipWorkerState() {
+        if (compressor) {
+            libdeflate_free_compressor(compressor);
+        }
+    }
+    ZipWorkerState(const ZipWorkerState&) = delete;
+    ZipWorkerState& operator=(const ZipWorkerState&) = delete;
+};
+
+void fast_zip_deconstruct(std::uint8_t* scratch,
+                          const std::uint8_t* source,
+                          std::size_t count) noexcept {
+    if (count == 0) return;
+    std::uint8_t* t1 = scratch;
+    std::uint8_t* t2 = scratch + (count + 1u) / 2u;
+    std::size_t i = 0;
+#ifdef DOLLY_EXR_HAVE_SSE2
+    const __m128i low_mask = _mm_set1_epi16(0x00FF);
+    for (; i + 32u <= count; i += 32u) {
+        const __m128i v0 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(source + i));
+        const __m128i v1 = _mm_loadu_si128(reinterpret_cast<const __m128i*>(source + i + 16));
+        const __m128i even = _mm_packus_epi16(_mm_and_si128(v0, low_mask),
+                                              _mm_and_si128(v1, low_mask));
+        const __m128i odd = _mm_packus_epi16(_mm_srli_epi16(v0, 8), _mm_srli_epi16(v1, 8));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(t1), even);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(t2), odd);
+        t1 += 16;
+        t2 += 16;
+    }
+#endif
+    while (i < count) {
+        *(t1++) = source[i++];
+        if (i < count) {
+            *(t2++) = source[i++];
+        }
+    }
+    if (count <= 1u) return;
+
+    const std::uint8_t first = scratch[0];
+    std::size_t k = 0;
+#ifdef DOLLY_EXR_HAVE_SSE2
+    const __m128i bias = _mm_set1_epi8(static_cast<char>(128));
+    __m128i carry = _mm_setzero_si128();
+    for (; k + 16u <= count; k += 16u) {
+        const __m128i cur = _mm_loadu_si128(reinterpret_cast<const __m128i*>(scratch + k));
+        const __m128i prev = _mm_or_si128(_mm_slli_si128(cur, 1), carry);
+        const __m128i delta = _mm_add_epi8(_mm_sub_epi8(cur, prev), bias);
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(scratch + k), delta);
+        carry = _mm_srli_si128(cur, 15);
+    }
+    scratch[0] = first;
+    int p = static_cast<int>(_mm_cvtsi128_si32(carry) & 0xFF);
+    if (k == 0) {
+        p = static_cast<int>(first);
+        k = 1;
+    }
+#else
+    int p = static_cast<int>(first);
+    k = 1;
+#endif
+    for (; k < count; ++k) {
+        const int cur = static_cast<int>(scratch[k]);
+        scratch[k] = static_cast<std::uint8_t>(cur - p + 128);
+        p = cur;
+    }
+}
+
+exr_result_t fast_zip_compress_fn(exr_encode_pipeline_t* encode) {
+    auto* state = static_cast<ZipWorkerState*>(encode->encoding_user_data);
+    if (!state || !state->compressor) {
+        return exr_compress_chunk(encode);
+    }
+    const std::size_t packed = static_cast<std::size_t>(encode->packed_bytes);
+    if (packed == 0) {
+        encode->compressed_bytes = 0;
+        return EXR_ERR_SUCCESS;
+    }
+    if (state->scratch.size() < packed) {
+        state->scratch.resize(packed);
+    }
+    fast_zip_deconstruct(state->scratch.data(),
+                         static_cast<const std::uint8_t*>(encode->packed_buffer), packed);
+    const std::size_t max_out = exr_compress_max_buffer_size(packed);
+    if (state->compressed.size() < max_out) {
+        state->compressed.resize(max_out);
+    }
+    const std::size_t outsz = libdeflate_zlib_compress(
+        state->compressor, state->scratch.data(), packed,
+        state->compressed.data(), state->compressed.size());
+    if (outsz == 0) {
+        return EXR_ERR_OUT_OF_MEMORY;
+    }
+    if (outsz > packed) {
+        std::memcpy(state->compressed.data(), encode->packed_buffer, packed);
+        encode->compressed_bytes = packed;
+    } else {
+        encode->compressed_bytes = outsz;
+    }
+    encode->compressed_buffer = state->compressed.data();
+    encode->compressed_alloc_size = 0;
+    return EXR_ERR_SUCCESS;
+}
+
+int resolve_zip_level(exr_const_context_t ctx, int part_index) noexcept {
+    int level = -1;
+    if (exr_get_zip_compression_level(ctx, part_index, &level) != EXR_ERR_SUCCESS || level < 0) {
+        exr_get_default_zip_compression_level(&level);
+        if (level < 0) {
+            level = 4;
+        }
+    }
+    return level;
 }
 
 exr_compression_t to_exr_compression(Compression c) noexcept {
@@ -94,7 +229,7 @@ bool apply_common_part_attrs(exr_context_t ctx,
                              const std::vector<std::pair<std::string, float>>& float_attrs,
                              const std::vector<std::pair<std::string, double>>& double_attrs,
                              bool write_rec709,
-                             const ErrorCapture& cap,
+                             ErrorCapture& cap,
                              std::string* error_out) {
     if (write_rec709) {
         exr_attr_chromaticities_t chroma{};
@@ -168,7 +303,7 @@ bool atomic_replace_utf8(const std::string& src_utf8,
     };
     const std::wstring wsrc = to_wide(src_utf8);
     const std::wstring wdst = to_wide(dst_utf8);
-    const DWORD flags = MOVEFILE_WRITE_THROUGH | (allow_overwrite ? MOVEFILE_REPLACE_EXISTING : 0u);
+    const DWORD flags = allow_overwrite ? MOVEFILE_REPLACE_EXISTING : 0u;
     if (!MoveFileExW(wsrc.c_str(), wdst.c_str(), flags)) {
         if (error_out) *error_out = allow_overwrite ? "MoveFileExW failed publishing EXR file"
                                                     : "Destination EXR already exists or cannot be published";
@@ -407,9 +542,13 @@ bool write_exr_file(const std::string& utf8_path,
             return false;
         }
 
-        ExrEncodeGuard enc;
-        enc.ctx = guard.ctx;
+        const bool use_fast_zip =
+            (p.compression == Compression::Zip || p.compression == Compression::Zips);
+        const int zip_level = use_fast_zip ? resolve_zip_level(guard.ctx, part_index) : 4;
 
+        std::vector<exr_chunk_info_t> cinfos;
+        cinfos.reserve((p.height + static_cast<std::uint32_t>(lines_per_chunk) - 1u) /
+                       static_cast<std::uint32_t>(lines_per_chunk));
         for (std::uint32_t y = 0; y < p.height; y += static_cast<std::uint32_t>(lines_per_chunk)) {
             exr_chunk_info_t cinfo{};
             rc = exr_write_scanline_chunk_info(guard.ctx, part_index, static_cast<int>(y), &cinfo);
@@ -417,26 +556,27 @@ bool write_exr_file(const std::string& utf8_path,
                 set_error(error_out, cap, "exr_write_scanline_chunk_info", rc);
                 return false;
             }
-            if (!enc.initialized) {
-                rc = exr_encoding_initialize(guard.ctx, part_index, &cinfo, &enc.pipe);
-                if (rc != EXR_ERR_SUCCESS) {
-                    set_error(error_out, cap, "exr_encoding_initialize", rc);
-                    return false;
-                }
-                enc.initialized = true;
-            } else {
-                rc = exr_encoding_update(guard.ctx, part_index, &cinfo, &enc.pipe);
-                if (rc != EXR_ERR_SUCCESS) {
-                    set_error(error_out, cap, "exr_encoding_update", rc);
-                    return false;
-                }
-            }
+            cinfos.push_back(cinfo);
+        }
 
-            for (int16_t c = 0; c < enc.pipe.channel_count; ++c) {
-                auto& ch_info = enc.pipe.channels[c];
+        const std::size_t chunk_count = cinfos.size();
+        const unsigned hw_threads = std::thread::hardware_concurrency();
+        const std::uint64_t total_px =
+            static_cast<std::uint64_t>(p.width) * static_cast<std::uint64_t>(p.height);
+        const bool parallelize =
+            chunk_count >= 4u &&
+            (p.compression != Compression::None || total_px >= 524288u) &&
+            hw_threads >= 2u;
+
+        auto bind_channels = [&](exr_encode_pipeline_t& pipe, std::uint32_t y,
+                                 std::string* local_err) -> bool {
+            for (int16_t c = 0; c < pipe.channel_count; ++c) {
+                auto& ch_info = pipe.channels[c];
                 auto it = by_name.find(ch_info.channel_name);
                 if (it == by_name.end()) {
-                    if (error_out) *error_out = std::string("Missing channel data for ") + ch_info.channel_name;
+                    if (local_err) {
+                        *local_err = std::string("Missing channel data for ") + ch_info.channel_name;
+                    }
                     return false;
                 }
                 const ChannelInput* src = it->second;
@@ -447,17 +587,202 @@ bool write_exr_file(const std::string& utf8_path,
                 ch_info.user_line_stride = static_cast<int32_t>(src->y_stride);
                 ch_info.encode_from_ptr = base + static_cast<std::size_t>(y) * src->y_stride;
             }
+            return true;
+        };
 
-            if (y == 0) {
-                rc = exr_encoding_choose_default_routines(guard.ctx, part_index, &enc.pipe);
+        if (!parallelize) {
+            ExrEncodeGuard enc;
+            enc.ctx = guard.ctx;
+            std::unique_ptr<ZipWorkerState> zip_state;
+            if (use_fast_zip) {
+                zip_state = std::make_unique<ZipWorkerState>(zip_level);
+            }
+            for (std::size_t ci = 0; ci < chunk_count; ++ci) {
+                const auto& cinfo = cinfos[ci];
+                if (!enc.initialized) {
+                    rc = exr_encoding_initialize(guard.ctx, part_index, &cinfo, &enc.pipe);
+                    if (rc != EXR_ERR_SUCCESS) {
+                        set_error(error_out, cap, "exr_encoding_initialize", rc);
+                        return false;
+                    }
+                    enc.initialized = true;
+                } else {
+                    rc = exr_encoding_update(guard.ctx, part_index, &cinfo, &enc.pipe);
+                    if (rc != EXR_ERR_SUCCESS) {
+                        set_error(error_out, cap, "exr_encoding_update", rc);
+                        return false;
+                    }
+                }
+                if (!bind_channels(enc.pipe, static_cast<std::uint32_t>(cinfo.start_y), error_out)) {
+                    return false;
+                }
+                if (ci == 0) {
+                    rc = exr_encoding_choose_default_routines(guard.ctx, part_index, &enc.pipe);
+                    if (rc != EXR_ERR_SUCCESS) {
+                        set_error(error_out, cap, "exr_encoding_choose_default_routines", rc);
+                        return false;
+                    }
+                    if (zip_state && zip_state->compressor) {
+                        enc.pipe.encoding_user_data = zip_state.get();
+                        enc.pipe.compress_fn = &fast_zip_compress_fn;
+                    }
+                }
+                rc = exr_encoding_run(guard.ctx, part_index, &enc.pipe);
                 if (rc != EXR_ERR_SUCCESS) {
-                    set_error(error_out, cap, "exr_encoding_choose_default_routines", rc);
+                    set_error(error_out, cap, "exr_encoding_run", rc);
                     return false;
                 }
             }
-            rc = exr_encoding_run(guard.ctx, part_index, &enc.pipe);
-            if (rc != EXR_ERR_SUCCESS) {
-                set_error(error_out, cap, "exr_encoding_run", rc);
+        } else {
+            const std::size_t num_workers = std::min<std::size_t>(
+                chunk_count, static_cast<std::size_t>(std::clamp<unsigned>(hw_threads, 2u, 8u)));
+            const std::size_t ring_size = num_workers * 2u;
+
+            struct ReadySlot {
+                std::vector<std::uint8_t> data;
+                std::size_t chunk_idx = 0;
+                int start_y = 0;
+                bool ready = false;
+            };
+            std::vector<ReadySlot> ring(ring_size);
+
+            std::mutex ring_mu;
+            std::condition_variable cv_slot_free;
+            std::condition_variable cv_slot_ready;
+            std::size_t next_to_write = 0;
+            std::atomic<std::size_t> next_chunk{0};
+            std::atomic<bool> failed{false};
+            exr_result_t first_rc = EXR_ERR_SUCCESS;
+            const char* first_stage = nullptr;
+            std::string first_msg;
+
+            auto record_failure = [&](exr_result_t err_rc, const char* stage, const std::string& msg) {
+                std::lock_guard<std::mutex> lock(ring_mu);
+                if (!failed.exchange(true, std::memory_order_acq_rel)) {
+                    first_rc = err_rc;
+                    first_stage = stage;
+                    first_msg = msg;
+                }
+                cv_slot_free.notify_all();
+                cv_slot_ready.notify_all();
+            };
+
+            std::vector<std::thread> workers;
+            workers.reserve(num_workers);
+            for (std::size_t w = 0; w < num_workers; ++w) {
+                workers.emplace_back([&]() {
+                    ExrEncodeGuard enc;
+                    enc.ctx = guard.ctx;
+                    std::unique_ptr<ZipWorkerState> zip_state;
+                    if (use_fast_zip) {
+                        zip_state = std::make_unique<ZipWorkerState>(zip_level);
+                    }
+                    bool chose_routines = false;
+                    while (!failed.load(std::memory_order_acquire)) {
+                        const std::size_t ci = next_chunk.fetch_add(1u, std::memory_order_relaxed);
+                        if (ci >= chunk_count) break;
+                        const auto& cinfo = cinfos[ci];
+                        exr_result_t lrc = EXR_ERR_SUCCESS;
+                        if (!enc.initialized) {
+                            lrc = exr_encoding_initialize(guard.ctx, part_index, &cinfo, &enc.pipe);
+                            if (lrc != EXR_ERR_SUCCESS) {
+                                record_failure(lrc, "exr_encoding_initialize", {});
+                                return;
+                            }
+                            enc.initialized = true;
+                        } else {
+                            lrc = exr_encoding_update(guard.ctx, part_index, &cinfo, &enc.pipe);
+                            if (lrc != EXR_ERR_SUCCESS) {
+                                record_failure(lrc, "exr_encoding_update", {});
+                                return;
+                            }
+                        }
+                        std::string bind_err;
+                        if (!bind_channels(enc.pipe, static_cast<std::uint32_t>(cinfo.start_y), &bind_err)) {
+                            record_failure(EXR_ERR_INVALID_ARGUMENT, nullptr, bind_err);
+                            return;
+                        }
+                        if (!chose_routines) {
+                            lrc = exr_encoding_choose_default_routines(guard.ctx, part_index, &enc.pipe);
+                            if (lrc != EXR_ERR_SUCCESS) {
+                                record_failure(lrc, "exr_encoding_choose_default_routines", {});
+                                return;
+                            }
+                            enc.pipe.yield_until_ready_fn = nullptr;
+                            enc.pipe.write_fn = nullptr;
+                            if (zip_state && zip_state->compressor) {
+                                enc.pipe.encoding_user_data = zip_state.get();
+                                enc.pipe.compress_fn = &fast_zip_compress_fn;
+                            }
+                            chose_routines = true;
+                        }
+                        lrc = exr_encoding_run(guard.ctx, part_index, &enc.pipe);
+                        if (lrc != EXR_ERR_SUCCESS) {
+                            record_failure(lrc, "exr_encoding_run", {});
+                            return;
+                        }
+
+                        std::unique_lock<std::mutex> lock(ring_mu);
+                        cv_slot_free.wait(lock, [&]() {
+                            return failed.load(std::memory_order_acquire) ||
+                                   (ci - next_to_write) < ring_size;
+                        });
+                        if (failed.load(std::memory_order_acquire)) return;
+
+                        auto& slot = ring[ci % ring_size];
+                        const std::size_t nbytes = static_cast<std::size_t>(enc.pipe.compressed_bytes);
+                        slot.data.resize(nbytes);
+                        if (nbytes > 0) {
+                            std::memcpy(slot.data.data(), enc.pipe.compressed_buffer, nbytes);
+                        }
+                        slot.chunk_idx = ci;
+                        slot.start_y = cinfo.start_y;
+                        slot.ready = true;
+                        if (ci == next_to_write) {
+                            cv_slot_ready.notify_one();
+                        }
+                    }
+                });
+            }
+
+            // Stream encoded chunks to disk in exact EXR_LINEORDER_INCREASING_Y order.
+            for (std::size_t wi = 0; wi < chunk_count; ++wi) {
+                std::unique_lock<std::mutex> lock(ring_mu);
+                cv_slot_ready.wait(lock, [&]() {
+                    const auto& slot = ring[wi % ring_size];
+                    return failed.load(std::memory_order_acquire) ||
+                           (slot.ready && slot.chunk_idx == wi);
+                });
+                if (failed.load(std::memory_order_acquire)) break;
+
+                auto& slot = ring[wi % ring_size];
+                const int start_y = slot.start_y;
+                const void* ptr = slot.data.data();
+                const std::uint64_t nbytes = static_cast<std::uint64_t>(slot.data.size());
+                lock.unlock();
+
+                const exr_result_t wrc =
+                    exr_write_scanline_chunk(guard.ctx, part_index, start_y, ptr, nbytes);
+                if (wrc != EXR_ERR_SUCCESS) {
+                    record_failure(wrc, "exr_write_scanline_chunk", {});
+                    break;
+                }
+
+                lock.lock();
+                slot.ready = false;
+                next_to_write = wi + 1u;
+                cv_slot_free.notify_all();
+            }
+
+            for (auto& t : workers) {
+                t.join();
+            }
+            if (failed.load(std::memory_order_acquire)) {
+                if (!first_msg.empty()) {
+                    if (error_out) *error_out = first_msg;
+                } else {
+                    set_error(error_out, cap, first_stage ? first_stage : "write_exr_file", first_rc);
+                }
                 return false;
             }
         }
@@ -518,6 +843,8 @@ struct TiledExrWriter::Impl {
     std::uint32_t tiles_x = 0;
     std::uint32_t tiles_y = 0;
     exr_encode_pipeline_t pipe = EXR_ENCODE_PIPELINE_INITIALIZER;
+    std::unique_ptr<ZipWorkerState> zip_state;
+    Compression compression = Compression::Zip;
     bool pipe_init = false;
     bool routines_chosen = false;
     bool failed = false;
@@ -528,6 +855,7 @@ struct TiledExrWriter::Impl {
             pipe_init = false;
             routines_chosen = false;
         }
+        zip_state.reset();
         if (ctx) {
             exr_finish(&ctx);
             ctx = nullptr;
@@ -655,6 +983,11 @@ bool TiledExrWriter::open(const std::string& utf8_path,
     impl_->tile_h = tile_height;
     impl_->tiles_x = static_cast<std::uint32_t>(tx);
     impl_->tiles_y = static_cast<std::uint32_t>(ty);
+    impl_->compression = compression;
+    if (compression == Compression::Zip || compression == Compression::Zips) {
+        impl_->zip_state = std::make_unique<ZipWorkerState>(
+            resolve_zip_level(impl_->ctx, impl_->part_index));
+    }
     return true;
 }
 
@@ -722,6 +1055,10 @@ bool TiledExrWriter::write_tile(std::uint32_t tile_x,
             impl_->failed = true;
             set_error(error_out, impl_->cap, "exr_encoding_choose_default_routines", rc);
             return false;
+        }
+        if (impl_->zip_state && impl_->zip_state->compressor) {
+            impl_->pipe.encoding_user_data = impl_->zip_state.get();
+            impl_->pipe.compress_fn = &fast_zip_compress_fn;
         }
         impl_->routines_chosen = true;
     }

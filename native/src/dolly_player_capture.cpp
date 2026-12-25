@@ -3652,15 +3652,12 @@ void update(ID3D11DeviceContext* c, ID3D11Resource* destination, unsigned sub, c
     }
     const auto generation = frame();
     const auto resource = reinterpret_cast<std::uintptr_t>(candidate.Get());
-    const auto snapshot = producers.snapshot();
+    thread_local std::vector<ProducerEntry> matchingProducers;
+    producers.copy_matching_into(generation, resource, desc.ByteWidth / 32, matchingProducers);
     std::array<ProducerEntry, 512> selected{};
     unsigned count = 0;
     bool overflow = false;
-    for (unsigned i = 0; i < snapshot.count; ++i) {
-        const auto& entry = snapshot.entries[i];
-        if (!entry.owner || entry.frame != generation || entry.records != resource ||
-            entry.instance >= desc.ByteWidth / 32)
-            continue;
+    for (const auto& entry : matchingProducers) {
         std::uint32_t actual[8]{};
         const auto base = reinterpret_cast<std::uintptr_t>(source);
         const auto offset = entry.instance * 32;
