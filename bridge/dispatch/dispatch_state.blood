@@ -7,8 +7,6 @@ pub enum Handling {
     Handled,
     /// Busy means that another task is running. The event stays in the queue for later.
     Busy,
-    /// NotRouted means that no route knows the action.
-    NotRouted,
 }
 
 /// EditBatch says how the edits of several waiting events become undo steps.
@@ -90,4 +88,20 @@ pub struct DispatchState {
     pub audition_ticket: u64 = 0,
     /// audition_changes counts what the second player has shown.
     pub audition_changes: u32 = 0,
+    /// skips_replace is true after a selection failed, so that the replacement that comes with it changes no other camera.
+    pub skips_replace: bool = false,
+    /// view_aids holds the light shafts and the marks in the view, which last as long as the session.
+    pub view_aids: PostFx = PostFx {},
+    /// camera_guard holds what keeps the camera away from walls and what moves it.
+    pub camera_guard: CameraExt = CameraExt {},
+    /// shader_curves lists the ReShade settings that change over time.
+    pub shader_curves: Vec<ShaderCurve> = [],
+    /// cut_attach lists the cameras that a player carries, in the order of their numbers.
+    pub cut_attach: Vec<CutAttach> = [],
+    /// ride_offsets holds the offsets that the game has sent for the next ride on a character.
+    pub ride_offsets: [f64; 6] = [-95.0, 0.0, 12.0, 0.0, 0.0, 0.0],
+    /// cinematic is the last request of the game to prepare the shot.
+    pub cinematic: Option<CinematicRequest> = .None,
+    /// lift is how far Dolly is with turning a part of the replay into a shot.
+    pub lift: LiftPhase = .Idle,
 }

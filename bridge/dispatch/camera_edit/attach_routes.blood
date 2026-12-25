@@ -1,0 +1,204 @@
+namespace dolly_bridge
+
+/// model_token returns the number that the game uses for the path of a model, an FNV-1a hash of 64 bits.
+pub fn model_token(model: str) -> u64 {
+    let hash: u64 = 0xcbf29ce484222325
+    for byte in std.bytes.of_str(model) { hash = (hash ^ byte.to_u64()).wrapping_mul(0x100000001b3) }
+    hash
+}
+
+/// route_attach handles the actions for cameras that ride on a player. It returns false for other actions.
+priv fn route_attach<H: EditorHost>(mut host: H, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    match action {
+        "set_attach_target" | "attach_cycle_target" => choose_player(mut host, action, event)?,
+        "set_attach_point" | "attach_cycle_point" => choose_part(mut host, action, event)?,
+        "set_attach_bone" => choose_bone(mut host, event)?,
+        "set_attach_offsets" => {
+            if event.pose.len() != 7 || !all_finite(event.pose) { fail refused("Attach offsets must be finite numbers.") }
+            if !are_within(event.pose[0..6], OFFSET_LIMIT) { fail refused("Attach offsets are outside the supported range.") }
+            let pose = event.pose.clone()
+            change_attach(mut host, action, "Choose a live player before editing offsets.", { (mut attach: CameraAttach) -> () => {
+                for axis in 0..6 { attach.offsets[axis] = pose[axis] }
+            } })?
+        },
+        "set_attach_smoothing" => {
+            let seconds = need_number(event.value, 0.0, 5.0, "Attach smoothing must be between 0 and 5 seconds.")?
+            change_attach(mut host, action, "Choose a live player before setting smoothing.", { (mut attach: CameraAttach) -> () => attach.smoothing = seconds })?
+        },
+        "set_attach_hide" => {
+            // The number holds two switches.
+            let choice = need_whole(event.value, 0, 3, "Attach visibility and clearance choice is invalid.")?
+            change_attach(mut host, action, "Choose a live player before hiding the body.", { (mut attach: CameraAttach) -> () => {
+                attach.hides_body = choice % 2 == 1
+                attach.keeps_clear = choice >= 2
+            } })?
+        },
+        "set_attach_vertical_aim_lock" => lock_vertical_aim(mut host, event)?,
+        "set_source_blend" => {
+            let seconds = need_number(event.value, 0.0, 10.0, "Source blend must be between 0 and 10 seconds")?
+            if attached_key(mut host) is .Some((path, at)) {
+                let _ = commit_shot(mut host, .SetSourceBlend { at, seconds }, .Some(path.keys[at].time), drag_key(path, action))?
+            }
+            host.publish_editor()
+        },
+        "attach_reset" => {
+            host.set_camera_attached(false)
+            host.cancel_snap()
+            if attached_key(mut host) is .Some((path, at)) { let _ = commit_shot(mut host, .Detach { at }, .Some(path.keys[at].time), .None)? }
+            host.publish_editor()
+        },
+        "attach_preview" => preview_attach(mut host, event)?,
+        _ => return false,
+    }
+    true
+}
+
+/// attached_key returns the path and the key that the attach panel edits. Without keys it shows a message and returns nothing.
+priv fn attached_key<H: EditorHost>(mut host: H) -> Option<(ShotPath, u64)> {
+    let path = host.shot_path()
+    if path.selected_or_first() is .Some(at) { return .Some((path, at)) }
+    EditorHost.show_message(mut host, "Select a camera view before editing the attach camera.")
+    .None
+}
+
+/// attach_merge returns the undo step of an attach edit. Only the actions that set something can be a drag.
+priv fn attach_merge(path: ShotPath, action: str) -> Option<str> { if action.starts_with("set_") { drag_key(path, action) } else { .None } }
+
+/// change_attach changes how the selected key rides on its player, or fails with `refusal` when the key has none.
+priv fn change_attach<H: EditorHost>(mut host: H, action: str, refusal: str, change: (mut CameraAttach) -> ()) fails { BridgeError } {
+    if attached_key(mut host) is .Some((path, at)) {
+        let .Some(known) = path.keys[at].attach else { fail refused(refusal) }
+        let attach = known.clone()
+        change(mut attach)
+        let _ = commit_shot(mut host, .SetAttach { at, attach, makes_attached: false }, .Some(path.keys[at].time), attach_merge(path, action))?
+    }
+    host.publish_editor()
+}
+
+/// choose_player puts the selected key on a player of the list, or on the next one.
+priv fn choose_player<H: EditorHost>(mut host: H, action: str, event: EditorEvent) fails { BridgeError } {
+    // The list comes from the game.
+    let players = host.attach_players()
+    if players.is_empty() { return EditorHost.show_message(mut host, "No live players are available for the attach camera yet.") }
+    let path = host.shot_path()
+    let key = path.selected_or_first()
+    let known: Option<CameraAttach> = if key is .Some(at) { path.keys[at].attach.clone() } else { .None }
+
+    // The next one after the last player is the first one.
+    let next: i64 = if action == "set_attach_target" { cut_whole(event.value) } else {
+        let current: Option<u64> = if known is .Some(attach) {
+            players.find_index({ player => player.handle == attach.handle && player.model_path == attach.model })
+        } else { .None }
+        if current is .Some(at) { ((at + 1) % players.len()).to_i64() } else { 0 }
+    }
+    if next < 0 || next.to_u64() >= players.len() { fail refused("The selected attach player is no longer in the roster.") }
+    let player = players[next.to_u64()]
+    let attach = known ?? CameraAttach {}
+    attach.handle = player.handle
+    attach.entity_id = player.entity_id
+    attach.model = player.model_path.clone()
+
+    // A shot without keys starts with this one, which takes a while.
+    let .Some(at) = key else { return host.start_attached_view(attach)? }
+    let _ = commit_shot(mut host, .SetAttach { at, attach, makes_attached: true }, .Some(path.keys[at].time), attach_merge(path, action))?
+    host.publish_editor()
+}
+
+/// choose_part puts the selected key on the eyes, the weapon or a bone of its player.
+priv fn choose_part<H: EditorHost>(mut host: H, action: str, event: EditorEvent) fails { BridgeError } {
+    // The button in the game only changes between the eyes and the weapon.
+    let sent = if action == "set_attach_point" { cut_whole(event.value) } else { -1 }
+    if action == "set_attach_point" && (sent < 0 || sent > 2) { fail refused("Unknown attach point.") }
+    change_attach(mut host, action, "Choose a live player before changing the attach point.", { (mut attach: CameraAttach) -> () => {
+        // A bone keeps its name.
+        let is_eyes = attach.part == .Eyes
+        let part: AttachPart = match sent {
+            0 => .Eyes,
+            1 => .Weapon,
+            2 => .Bone(if attach.part is .Bone(name) { name.clone() } else { "head" }),
+            _ => if is_eyes { .Weapon } else { .Eyes },
+        }
+        attach.part = part
+    } })?
+}
+
+/// choose_bone puts the selected key on a bone from the list that the game shows.
+priv fn choose_bone<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // The list must be the one that the person saw.
+    let refusal = "The bone picker changed; select the bone again."
+    let .Some(bones) = host.attach_bones() else { fail refused(refusal) }
+    let is_same = pose_at(event, 0) == bones.sequence.to_f64()
+    if !is_same || !is_whole_in(event.value, 0.0, bones.names.len().to_f64() - 1.0) { fail refused(refusal) }
+
+    // It must belong to the key's player.
+    if attached_key(mut host) is .Some((path, at)) {
+        let other = "The bone picker belongs to a different player."
+        let .Some(known) = path.keys[at].attach else { fail refused(other) }
+        let is_player = known.handle == bones.handle && known.entity_id == bones.entity_id && model_token(known.model) == bones.model
+        if !is_player { fail refused(other) }
+        let attach = known.clone()
+        attach.part = .Bone(bones.names[event.value.to_u64()].clone())
+        let _ = commit_shot(mut host, .SetAttach { at, attach, makes_attached: false }, .Some(path.keys[at].time), drag_key(path, "set_attach_bone"))?
+    }
+}
+
+/// lock_vertical_aim chooses whether the camera looks up and down with its player.
+priv fn lock_vertical_aim<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // The person must have seen this key.
+    let is_locked = need_switch(event.value, "Vertical aim lock must be on or off.")?
+    let path = host.shot_path()
+    let refusal = "The camera changed. Select it and try again."
+    let at = path.selected_or_first() ?? { fail refused(refusal) }
+    if event.pose.len() != 7 || !path.has_revision(event.pose[0]) || event.pose[1] != at.to_f64() { fail refused(refusal) }
+    if host.editor_activity().is_snapping { fail refused("Wait for Attach here to finish before changing vertical aim lock.") }
+    if !host.is_shot_editable() { return }
+
+    // The eyes have no aim of their own to leave out.
+    let missing = "Choose a bone or weapon before changing vertical aim lock."
+    let .Some(known) = path.keys[at].attach else { fail refused(missing) }
+    if known.part == .Eyes { fail refused(missing) }
+    let attach = known.clone()
+    attach.locks_vertical_aim = is_locked
+    let key = drag_key(path, "set_attach_vertical_aim_lock")
+    let _ = commit_shot(mut host, .SetAttach { at, attach, makes_attached: false }, .Some(path.keys[at].time), key)?
+    tell(mut host, "Vertical aim lock changed. Snap again to keep the current view.")
+}
+
+/// preview_attach puts the camera of the game on the player of the selected key, or takes it off.
+priv fn preview_attach<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // A second request while the camera is on its way changes nothing.
+    let is_on = need_switch(event.value, "Attach preview must be on or off.")?
+    let activity = host.editor_activity()
+    if activity.is_snapping {
+        if is_on { return }
+        host.cancel_snap()
+    }
+
+    // The camera lets go of a player that it follows first.
+    if is_on && activity.is_following {
+        let _ = host.start_task(.LeaveFollow { identity: host.shot_path().identity })
+        return
+    }
+    if is_on && !activity.is_camera_attached { return snap_camera(mut host)? }
+    host.set_camera_attached(is_on)
+    if is_on { return tell(mut host, "Attach preview on. Fly with WASD/mouse to edit the offsets.") }
+    tell(mut host, "Attach preview off.")
+    let _ = host.start_task(.Game { request: .LetGo })
+}
+
+/// finish_leaving_follow puts the camera on the player of the selected key after it has let go of the one that it followed.
+/// `identity` is the state of the shot when the person asked for it.
+pub fn finish_leaving_follow<H: EditorHost>(mut host: H, identity: Option<ShotIdentity>) fails { BridgeError } {
+    if host.shot_path().identity != identity { fail refused("The shot changed while switching from Follow. Select the camera again.") }
+    snap_camera(mut host)?
+}
+
+/// snap_camera asks the game to put its camera on the player of the selected key.
+priv fn snap_camera<H: EditorHost>(mut host: H) fails { BridgeError } {
+    // Only a key with a player can carry the camera.
+    let path = host.shot_path()
+    let at = path.selected_or_first() ?? { fail refused("Select an attached camera before attaching.") }
+    if path.keys[at].is_free || path.keys[at].attach.is_none() { fail refused("Select an attached camera before attaching.") }
+    host.start_snap(at)
+    tell(mut host, "Attaching here...")
+}

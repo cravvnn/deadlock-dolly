@@ -1,6 +1,7 @@
 namespace dolly_bridge
 
-/// EditorTask is work that takes a while. The host does it in the background and then calls `finish_task`.
+/// EditorTask is work that takes a while. The host does it in the background and shows why it failed.
+/// After a success it calls the function that the variant names, or `finish_task` when it names none.
 @derive(Eq)
 pub enum EditorTask {
     /// FocusCamera moves the paused camera in front of an object.
@@ -17,13 +18,118 @@ pub enum EditorTask {
         /// guide is the guide to show after that.
         guide: FramingGuide,
     },
+    /// SaveGuideSwitch stores in the settings whether the framing guide is on. The guide stays the same.
+    SaveGuideSwitch {
+        /// is_on is the choice.
+        is_on: bool,
+    },
+    /// SaveCapturePause stores in the settings whether a new camera pauses the replay.
+    SaveCapturePause {
+        /// pauses is the choice.
+        pauses: bool,
+    },
+    /// SaveMoveSpeed stores in the settings how fast the camera flies.
+    SaveMoveSpeed {
+        /// speed is from 1 to 10,000 units in a second.
+        speed: f64,
+    },
+    /// Game sends a request to the game.
+    Game {
+        /// request is the request.
+        request: GameRequest,
+    },
+    /// PreviewDepth shows in the game what an edit does to the depth of field.
+    PreviewDepth {
+        /// edit is the edit.
+        edit: DepthEdit,
+    },
+    /// StepReplay moves the paused replay by some ticks. Then comes `finish_replay_step` with the tick that it has reached.
+    StepReplay {
+        /// ticks is the number of ticks. A negative one goes back.
+        ticks: i64,
+        /// identity is the state of the shot when the person asked for it.
+        identity: Option<ShotIdentity>,
+    },
+    /// FollowPlayer makes the camera of the replay follow a player. Then comes `finish_following`.
+    FollowPlayer {
+        /// player is the number of the player in the game.
+        player: u32,
+    },
+    /// ShowDebugView shows the picture of the game in another way. Then comes `finish_debug_view`.
+    ShowDebugView {
+        /// view is the number of the view, below `DEBUG_VIEWS`.
+        view: u32,
+    },
+    /// LeaveFollow lets the camera fly instead of following a player. Then comes `finish_leaving_follow`.
+    LeaveFollow {
+        /// identity is the state of the shot when the person asked for it.
+        identity: Option<ShotIdentity>,
+    },
+    /// PrepareCinematic moves the replay to the start of the shot. Then comes `finish_cinematic`, even after a failure.
+    PrepareCinematic {
+        /// request is the request of the game.
+        request: CinematicRequest,
+    },
+    /// EditMarks changes the loop of the replay. Then comes `finish_mark_edit`, even after a failure.
+    EditMarks {
+        /// edit is the change.
+        edit: MarkEdit,
+    },
+    /// LiftReplay turns a part of the replay into a shot on a stage. Then comes `finish_lift` or `fail_lift`.
+    LiftReplay {
+        /// lift says what to take.
+        lift: ReplayLift,
+    },
+    /// OpenLiftedShot loads the stage of that shot. Then comes `finish_opening_lift`, even after a failure.
+    OpenLiftedShot,
 }
 
-/// finish_task shows the result of a task that has succeeded.
-pub fn finish_task<H: EditorHost>(mut host: H, task: EditorTask) {
+/// label returns what Dolly shows while the task runs.
+pub fn EditorTask.label(task: EditorTask) -> str {
+    match task {
+        .FocusCamera { .. } => "Focusing camera",
+        .SaveFramingGuide { .. } | .SaveGuideSwitch { .. } => "Saving framing guide",
+        .SaveCapturePause { .. } => "Saving capture playback preference",
+        .SaveMoveSpeed { .. } => "Saving movement speed",
+        .Game { request } => request.label(),
+        .PreviewDepth { edit } => if edit.control is .Range { .. } { "Applying native DOF" } else { "Applying Citadel DOF" },
+        .StepReplay { .. } => "Stepping replay ticks",
+        .FollowPlayer { .. } => "Following replay player",
+        .ShowDebugView { .. } => "Changing debug view",
+        .LeaveFollow { .. } => "Switching Follow to attached camera",
+        .PrepareCinematic { .. } => "Preparing cinematic",
+        .EditMarks { .. } => "Setting the replay loop",
+        .LiftReplay { .. } => "Lifting replay span to Stage",
+        .OpenLiftedShot => "Opening lifted shot in Stage",
+    }
+}
+
+/// restores_input reports whether the host must give the keyboard and the mouse to `owner_after_failure` when the task fails.
+/// The game can already have taken them away from the panel.
+pub fn EditorTask.restores_input(task: EditorTask) -> bool {
+    match task {
+        .Game { request } => match request {
+            .ViewCamera { .. } | .ShowMoment { .. } | .SetPlaybackSpeed { .. } => false,
+            _ => true,
+        },
+        .FollowPlayer { .. } | .ShowDebugView { .. } | .EditMarks { .. } | .LiftReplay { .. } | .OpenLiftedShot => true,
+        _ => false,
+    }
+}
+
+/// finish_task shows the result of a task that has succeeded. Tasks with a function of their own need nothing here.
+pub fn finish_task<H: EditorHost>(mut host: H, task: EditorTask) fails { BridgeError } {
     match task {
         .FocusCamera { label, .. } => tell(mut host, "Camera focused on $label."),
         .SaveFramingGuide { guide } => show_guide(mut host, guide),
+        .SaveCapturePause { pauses } => tell(mut host, if pauses { "Capture will pause the replay." } else { "Capture will keep the replay running." }),
+        .SaveGuideSwitch { .. } | .SaveMoveSpeed { .. } => host.publish_editor(),
+        .PreviewDepth { edit } => {
+            host.edit_depth(edit)?
+            host.record_edit(.Depth, .None)
+            host.publish_editor()
+        },
+        _ => {},
     }
 }
 

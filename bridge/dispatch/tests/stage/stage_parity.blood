@@ -90,6 +90,8 @@ priv fn check_steps(found: [HostStep], steps: std.json.Value, name: str) needs {
 
 test "the timeline changes as in the Python version" { assert check_stage(PYTHON_TIMELINE_EVENTS)? == TIMELINE_COUNT }
 
+test "effects change as in the Python version" { assert check_stage(PYTHON_EFFECT_EVENTS)? == EFFECT_COUNT }
+
 test "stage work goes as in the Python version" { assert check_stage(PYTHON_WORK_EVENTS)? == WORK_COUNT }
 
 test "cameras and cuts change as in the Python version" { assert check_stage(PYTHON_CAMERA_EVENTS)? == CAMERA_COUNT }

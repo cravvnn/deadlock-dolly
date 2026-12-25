@@ -1,0 +1,50 @@
+namespace dolly_bridge
+
+/// PICTURE_SWITCHES lists the effects on the picture that are on or off, at the number that the game sends for them.
+pub const PICTURE_SWITCHES: [str; 6] = ["Color LUT", "Film halation", "Anamorphic flare", "Film grain", "Vignette", "Warp auto-zoom"]
+/// LUT_NAMES lists what people call the color tables, at the number that the game sends for them. The last one is the person's own file.
+pub const LUT_NAMES: [str; 6] = ["Neutral", "Print Film Warm", "Teal & Amber", "Bleach Bypass", "Cool Nocturne", "Custom .cube"]
+/// OWN_LUT is the number of the person's own color table.
+pub const OWN_LUT: u32 = 5
+/// WARP_NAMES lists what people call the lens warps, at the number that the game sends for them.
+pub const WARP_NAMES: [str; 3] = ["Off", "Fisheye", "Panini"]
+/// PICTURE_SLIDERS lists the sliders, at the number that the game sends for them.
+pub const PICTURE_SLIDERS: [Slider; 15] = [
+    Slider { name: "lut intensity", low: 0.0, high: 1.0 }, Slider { name: "halation amount", low: 0.0, high: 1.0 },
+    Slider { name: "halation spread", low: 0.5, high: 2.0 }, Slider { name: "halation threshold", low: 0.2, high: 0.95 },
+    Slider { name: "halation tint", low: 0.0, high: 1.0 }, Slider { name: "flare intensity", low: 0.0, high: 1.0 },
+    Slider { name: "flare length", low: 0.25, high: 2.0 }, Slider { name: "flare threshold", low: 0.5, high: 0.98 },
+    Slider { name: "flare tint", low: 0.0, high: 1.0 }, Slider { name: "dirt amount", low: 0.0, high: 1.0 },
+    Slider { name: "warp strength", low: 0.0, high: 1.0 }, Slider { name: "grain amount", low: 0.0, high: 1.0 },
+    Slider { name: "grain size", low: 0.5, high: 3.0 }, Slider { name: "vignette amount", low: 0.0, high: 1.0 },
+    Slider { name: "vignette softness", low: 0.2, high: 1.0 },
+]
+
+/// Slider is a control for one number.
+@derive(Eq)
+pub struct Slider {
+    /// name is what Dolly calls the number in a message.
+    pub name: str,
+    /// low is the least number.
+    pub low: f64,
+    /// high is the greatest number.
+    pub high: f64,
+}
+
+/// limits says in a message what a slider allows.
+pub fn Slider.limits(slider: Slider) -> str { "${slider.name} must be between ${short_number(slider.low)} and ${short_number(slider.high)}" }
+
+/// PictureLook is what the game draws over the finished picture of a shot.
+@derive(Eq)
+pub struct PictureLook {
+    /// switches says which of `PICTURE_SWITCHES` are on.
+    pub switches: [bool; 6] = [false, false, false, false, false, true],
+    /// amounts holds the numbers of `PICTURE_SLIDERS`.
+    pub amounts: [f64; 15] = [0.85, 0.5, 1.0, 0.5, 0.5, 0.5, 1.0, 0.86, 0.0, 0.4, 0.7, 0.4, 1.0, 0.4, 0.65],
+    /// lut is the number of the color table in `LUT_NAMES`.
+    pub lut: u32 = 1,
+    /// lut_file is the name of the person's own color table, or empty.
+    pub lut_file: str = "",
+    /// warp is the number of the lens warp in `WARP_NAMES`.
+    pub warp: u32 = 0,
+}

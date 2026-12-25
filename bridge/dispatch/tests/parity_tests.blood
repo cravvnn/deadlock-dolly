@@ -17,7 +17,10 @@ priv fn step_text(step: HostStep) -> str { "${step.what} ${std.text.join(step.wo
 /// is_same_step compares two steps. Sines may differ in the last digits.
 priv fn is_same_step(found: HostStep, wanted: HostStep) -> bool {
     if found.what != wanted.what || found.words != wanted.words || found.numbers.len() != wanted.numbers.len() { return false }
-    for at in 0..found.numbers.len() { if !((found.numbers[at] - wanted.numbers[at]).abs() <= 0.000000001) { return false } }
+    for at in 0..found.numbers.len() {
+        let (given, right) = (found.numbers[at], wanted.numbers[at])
+        if !((given - right).abs() <= 0.000000001) && !(given.is_nan() && right.is_nan()) { return false }
+    }
     true
 }
 
@@ -42,7 +45,9 @@ priv fn check_events(text: str) -> u64 needs { std.test.Asserts } fails { std.js
             host.is_favorite = is_favorite_after(row.at(4)?)?
             let message = answer_to(mut host, mut state, event_of(words_at(row, 0)?, real(row, 1)?, reals(row.at(2)?)?))
             let started = host.started.clone()
-            if started is .Some(task) { if host.can_start { finish_task(mut host, task) } }
+            if started is .Some(task) {
+                if host.can_start { finish_task(mut host, task) catch { BridgeError { message } => std.r#test.assert_eq_str(name, message, "") } }
+            }
             std.r#test.assert_eq_str(name, message, words_at(row, 5)?)
             open_picker = host.picker_open
             picked = host.picked

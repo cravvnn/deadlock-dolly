@@ -21,11 +21,11 @@ test "a busy editor leaves the event for later" {
     assert names_of(host) == ["remove", "select", "record", "message", "publish"]
 }
 
-test "other actions are for other routes" {
-    // The last number belongs to no action at all.
-    for action in ["save_shot", "set_weather_preset", "scene_anim_fx_edit", "none"] {
+test "an unknown action is refused" {
+    // The last number belongs to no action at all, and the game handles the others by itself.
+    for action in ["move_forward", "look_left", "reshade", "none"] {
         let host = crate_host()
-        assert dispatch_event(mut host, mut DispatchState {}, event_of(action, 0.0, [0.0]))? == .NotRouted && host.steps.is_empty()
+        assert answer_to(mut host, mut DispatchState {}, event_of(action, 0.0, [0.0])) == UNKNOWN_ACTION && host.steps.is_empty()
     }
     assert action_name(event_of("none", 0.0, [0.0])) == "" && action_name(event_of("set_sky", 0.0, [0.0])) == "set_sky"
 }

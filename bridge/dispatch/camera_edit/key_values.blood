@@ -1,0 +1,108 @@
+namespace dolly_bridge
+
+/// LAST_TICK is the greatest tick that a replay can have.
+priv const LAST_TICK: i64 = 2147483647
+/// PARKED_TICKS is how far the replay may be from a key that it stands on.
+priv const PARKED_TICKS: f64 = 4.0
+
+/// camera_number returns the number of a camera as the list shows it.
+priv fn camera_number(at: u64) -> str { two_digits(at + 1) }
+
+/// is_view_of reports whether the camera of the game stands on a key, up to one unit and a twentieth of a degree.
+priv fn is_view_of(key: ShotKey, pose: [f64]) -> bool {
+    if pose.len() < 6 || !all_finite(pose[0..6]) { return false }
+    for axis in 0..3 { if (pose[axis] - key.channel(axis)).abs() > 1.0 { return false } }
+    for axis in 3..6 { if nearest_turn(pose[axis] - key.channel(axis)).abs() > 0.05 { return false } }
+    true
+}
+
+/// set_framing changes the shape of the picture. If the replay stands on a key, that key keeps the new shape.
+/// The event holds the number of the camera, and the last number of its pose is how much wider the picture becomes.
+priv fn set_framing<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // The game changes the live picture by itself.
+    let factor = pose_at(event, 6)
+    if !(factor.is_finite() && factor > 0.0) || !is_whole(event.value) || event.value < -1.0 { fail refused("Invalid in-game framing edit") }
+    let path = host.shot_path()
+    let at = if path.selected is .Some(selected) { selected.to_i64() } else { whole_of(event.value) }
+    let live_tick = host.shown_tick()
+    let is_parked = at >= 0 && at.to_u64() < path.keys.len() && is_view_of(path.keys[at.to_u64()], event.pose) && if live_tick is .Some(tick) {
+        (tick - (path.start_tick.to_f64() + path.keys[at.to_u64()].time * path.tick_rate)).abs() <= PARKED_TICKS
+    } else { false }
+    if !is_parked { return EditorHost.show_message(mut host, "Live framing updated. Capture a camera to save it.") }
+    if !host.is_shot_editable() { return host.publish_editor() }
+
+    // Store the shape in the key.
+    let index = at.to_u64()
+    let key = path.keys[index]
+    let aspect = round_decimals(key.aspect * factor, 4).min(4.0).max(0.5)
+    if aspect == key.aspect { return }
+    let _ = commit_shot(mut host, .SetChannel { at: index, channel: 6, value: aspect }, .Some(key.time), drag_key(path, "set_framing"))?
+    EditorHost.show_message(mut host, "Camera ${index + 1} framing set to ${std.text.fmt_f64_fixed_ties_even(aspect, 4)}.")
+}
+
+/// set_camera_roll tilts a key to the side.
+priv fn set_camera_roll<H: EditorHost>(mut host: H, path: ShotPath, at: u64, degrees: f64, sent: f64) fails { BridgeError } requires at < path.keys.len() {
+    if !degrees.is_finite() { fail refused("Invalid in-game camera edit") }
+    let edit: ShotEdit = .SetChannel { at, channel: 5, value: degrees }
+    let _ = commit_shot(mut host, edit, .Some(path.keys[at].time), .Some("set_camera_roll|${whole_of(sent)}"))?
+    EditorHost.show_message(mut host, "Camera ${camera_number(at)} bank set to ${std.text.fmt_f64_fixed_ties_even(degrees, 1)}°.")
+}
+
+/// set_camera_time moves a key to another moment, either exactly or to the nearest free tick of the replay.
+priv fn set_camera_time<H: EditorHost>(
+    mut host: H, path: ShotPath, at: u64, time: f64, is_on_tick: bool,
+) fails { BridgeError } requires at < path.keys.len() {
+    // Both ways make one undo step of a drag.
+    if !time.is_finite() { fail refused("Invalid in-game camera edit") }
+    if time < 0.0 { fail refused("Camera arrival times cannot be negative.") }
+    let key = drag_key(path, "set_camera_time")
+    if is_on_tick {
+        let tick = free_tick(path, at, time)?
+        let moment = (tick - path.start_tick).to_f64() / path.tick_rate
+        let _ = commit_shot(mut host, .SetTime { at, time: moment }, .Some(moment), key)?
+        return EditorHost.show_message(mut host, "Camera ${camera_number(at)} arrives at tick $tick (${std.text.fmt_f64_fixed_ties_even(moment, 3)} s).")
+    }
+
+    // Two keys cannot be at the same moment, so this one steps aside.
+    let moment = time
+    let steps: u64 = 0
+    while path.is_taken(at, moment) {
+        steps += 1
+        if steps == 16 { fail refused("Another camera already arrives at that time.") }
+        moment += 0.001
+    }
+    let _ = commit_shot(mut host, .SetTime { at, time: moment }, .Some(moment), key)?
+    EditorHost.show_message(mut host, "Camera ${camera_number(at)} arrives at ${two_places(moment)} s.")
+}
+
+/// is_taken reports whether another key is at a moment.
+priv fn ShotPath.is_taken(path: ShotPath, at: u64, time: f64) -> bool {
+    for other in 0..path.keys.len() { if other != at && (path.keys[other].time - time).abs() < 0.000001 { return true } }
+    false
+}
+
+/// free_tick returns the tick of a moment, or the next one without another key. After the last tick it looks backward.
+priv fn free_tick(path: ShotPath, at: u64, time: f64) -> i64 fails { BridgeError } {
+    // The replay must know its clock.
+    let (start, rate) = (path.start_tick, path.tick_rate)
+    if start < 0 || !(rate.is_finite() && rate > 0.0) { fail refused("The shot's replay clock is unavailable. Check the start tick and tick rate.") }
+    let last = if path.total_ticks is .Some(total) { total - 1 } else { LAST_TICK }
+    if last < start { fail refused("The shot starts beyond the end of this replay.") }
+
+    // Find the ticks of the other keys.
+    let taken: Vec<i64> = []
+    for other in 0..path.keys.len() { if other != at { taken.push(tick_of(path, path.keys[other].time)) } }
+    let wanted = std.num.max(start, std.num.min(last, tick_of(path, time.min((last - start).to_f64() / rate))))
+
+    // Look forward first.
+    let tick = wanted
+    while tick <= last && taken.contains(tick) { tick += 1 }
+    if tick <= last { return tick }
+    tick = last
+    while tick >= start && taken.contains(tick) { tick -= 1 }
+    if tick < start { fail refused("There is no free replay tick for this camera.") }
+    tick
+}
+
+/// tick_of returns the tick nearest to a moment of the shot. Between two, the even one counts.
+priv fn tick_of(path: ShotPath, time: f64) -> i64 { round_decimals(path.start_tick.to_f64() + time * path.tick_rate, 0).to_i64() }

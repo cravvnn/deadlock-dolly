@@ -41,6 +41,8 @@ pub struct StageTimeline {
     pub move_uids: Vec<u32> = [],
     /// constraint_ids lists the numbers of the constraints, with the newest one last.
     pub constraint_ids: Vec<u32> = [],
+    /// effects lists the effects.
+    pub effects: Vec<TimelineEffect> = [],
 }
 
 /// clip_count returns how many clip strips a character has.
@@ -245,6 +247,18 @@ pub enum TimelineEdit {
         length: f64,
         /// position is the place in the world or the distance from the anchor.
         position: [f64; 3],
+    },
+    /// AddEffects adds several effects in one step, each one exactly on its anchor.
+    AddEffects {
+        /// effects lists the effects.
+        effects: Vec<NewEffect>,
+    },
+    /// EditEffect changes an effect.
+    EditEffect {
+        /// at is the effect.
+        at: u64,
+        /// edit is the change.
+        edit: EffectEdit,
     },
     /// AddConstraint ties an object to another one.
     AddConstraint {

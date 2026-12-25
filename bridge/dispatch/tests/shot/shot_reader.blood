@@ -1,0 +1,242 @@
+namespace dolly_bridge
+
+/// ShotTables holds what the events of one recording share.
+priv struct ShotTables {
+    /// paths lists the paths of the camera.
+    paths: Vec<ShotPath>,
+    /// scenes lists the scenes.
+    scenes: Vec<Vec<StageItem>>,
+}
+
+/// read_shot_tables reads what the events share.
+priv fn read_shot_tables(whole: std.json.Value) -> ShotTables fails { std.NotFound } {
+    let (paths, scenes) = (whole.get("paths")?, whole.get("scenes")?)
+    ShotTables { paths: [read_path(paths.at(at)?)? for at in 0..paths.len()], scenes: [read_items(scenes.at(at)?)? for at in 0..scenes.len()] }
+}
+
+/// read_shot_attach reads how a camera rides on a player.
+priv fn read_shot_attach(row: std.json.Value) -> Option<CameraAttach> fails { std.NotFound } {
+    // A free camera has an empty list.
+    if row.len() == 0 { return .None }
+    let part: AttachPart = match words_at(row, 3)? { "weapon" => .Weapon, "bone" => .Bone(words_at(row, 4)?), _ => .Eyes }
+    let numbers = [real(row, at)? for at in 5..15]
+    let offsets: [f64; 6] = [numbers[0], numbers[1], numbers[2], numbers[3], numbers[4], numbers[5]]
+    .Some(CameraAttach {
+        handle: real(row, 0)?.to_u32(), entity_id: real(row, 1)?.to_u32(), model: words_at(row, 2)?, part, offsets, smoothing: numbers[6],
+        hides_body: numbers[7] == 1.0, keeps_clear: numbers[8] == 1.0, locks_vertical_aim: numbers[9] == 1.0,
+    })
+}
+
+/// read_path reads the path of a camera.
+priv fn read_path(row: std.json.Value) -> ShotPath fails { std.NotFound } {
+    // The keys come last, and every key ends with its player.
+    let rows = row.at(11)?
+    let keys: Vec<ShotKey> = []
+    for at in 0..rows.len() {
+        let key = rows.at(at)?
+        let numbers = [real(key, n)? for n in 0..14]
+        keys.push(ShotKey {
+            time: numbers[0], view: CameraView { position: triple_at(numbers, 1), angles: triple_at(numbers, 4) }, curves: triple_at(numbers, 7),
+            aspect: numbers[10], fov: numbers[11], lens_scale: if numbers[12] < 0.0 { .None } else { .Some(numbers[12]) }, is_free: numbers[13] == 1.0,
+            attach: read_shot_attach(key.at(14)?)?,
+        })
+    }
+
+    // The session has two halves, as in the events of the game.
+    let session = (real(row, 0)?.to_u64() << 32) | real(row, 1)?.to_u64()
+    let (selected, total) = (real(row, 3)?, real(row, 9)?)
+    ShotPath {
+        identity: .Some(ShotIdentity { session, revision: real(row, 2)?.to_u32() }), keys, selected: if selected < 0.0 { .None } else { .Some(selected.to_u64()) },
+        time: real(row, 4)?, duration: real(row, 5)?, is_smooth: real(row, 6)? == 1.0, start_tick: real(row, 7)?.to_i64(), tick_rate: real(row, 8)?,
+        total_ticks: if total < 0.0 { .None } else { .Some(total.to_i64()) }, standard_aspect: real(row, 10)?,
+    }
+}
+
+/// read_shot_host prepares a host for one event.
+priv fn read_shot_host(script: std.json.Value, tables: ShotTables) -> ScriptedHost fails { std.NotFound } {
+    // The path before and after the event.
+    let host = ScriptedHost { refusal: script_text(script, "refuse"), has_window: script_switch(script, "images", true) }
+    host.can_start = script_switch(script, "starts", true)
+    let (path, next_path) = shot_pair(script, "path")?
+    host.shot.path = tables.paths[path.to_u64()].clone()
+    host.shot.next_path = tables.paths[next_path.to_u64()].clone()
+
+    // An edit can leave everything as it is.
+    host.shot.is_changed = !script_switch(script, "same", false)
+    if script_real(script, "items") is .Some(at) { host.items = tables.scenes[at.to_u64()].clone() }
+    host.shown = host.items.clone()
+    host.after = host.items.clone()
+
+    // What goes on at the same time.
+    host.activity = read_activity(script_reals(script, "activity")?)
+    host.stage.is_editable = !script_switch(script, "locked", false)
+    host.shot.tick = script_real(script, "tick")
+    host.has_guide = script_switch(script, "guide_on", false)
+    host.cinema.look_at_uid = (script_real(script, "look_at") ?? 0.0).to_u32()
+
+    // The rest belongs to one group of routes each.
+    read_attach_answers(mut host, script)?
+    read_picture_answers(mut host, script)?
+    read_game_answers(mut host, script)?
+    read_room_answers(mut host, script)?
+    host
+}
+
+/// read_activity reads what is going on. Without numbers, a replay is open and nothing happens.
+priv fn read_activity(on: [f64]) -> EditorActivity {
+    if on.len() == 0 { return EditorActivity { is_game_ready: true } }
+    EditorActivity {
+        is_busy: on[0] == 1.0, is_path_playing: on[1] == 1.0, is_camera_attached: on[2] == 1.0, is_following: on[3] == 1.0, is_replay_playing: on[4] == 1.0,
+        is_recording: on[5] == 1.0, is_recording_layers: on[6] == 1.0, is_taking_still: on[7] == 1.0, is_exporting_scene: on[8] == 1.0,
+        is_exporting_steps: on[9] == 1.0, is_snapping: on[10] == 1.0, is_picking_bone: on[11] == 1.0, is_on_stage: on[12] == 1.0, is_game_ready: on[13] == 1.0,
+        has_fast_replay: on[14] == 1.0, is_fast_replay_active: on[15] == 1.0, is_watching_player: on[16] == 1.0, has_camera_fault: on[17] == 1.0,
+    }
+}
+
+/// model_of joins the two halves of a model's number.
+priv fn model_of(low: f64, high: f64) -> u64 { high.to_u64() << 32 | low.to_u64() }
+
+/// read_attach_answers reads what the host says about players, bones and who uses the keyboard.
+priv fn read_attach_answers(mut host: ScriptedHost, script: std.json.Value) fails { std.NotFound } {
+    // The players of the game.
+    if script.get_view("players") is .Some(rows) {
+        for at in 0..rows.len() {
+            let row = rows.at(at)?
+            let model = model_of(real(row, 2)?, real(row, 3)?)
+            host.shot.players.push(RosterPlayer { handle: real(row, 0)?.to_u32(), entity_id: real(row, 1)?.to_u32(), model, model_path: words_at(row, 4)? })
+        }
+    }
+
+    // The bones of one of them.
+    if script.get_view("bones") is .Some(row) {
+        let names = row.at(5)?
+        host.shot.bones = .Some(BoneList {
+            sequence: real(row, 0)?.to_u32(), handle: real(row, 1)?.to_u32(), entity_id: real(row, 2)?.to_u32(), model: model_of(real(row, 3)?, real(row, 4)?),
+            names: [words_at(names, at)? for at in 0..names.len()], total: names.len().to_u32(),
+        })
+    }
+    host.shot.attached = (script_real(script, "attached") ?? 0.0).to_u32()
+    host.shot.is_picker_done = !script_switch(script, "picking", false)
+
+    // Who uses the keyboard and the mouse.
+    let panel = script_reals(script, "panel")?
+    if panel.len() == 5 {
+        let owner: InputOwner = match panel[4].to_u32() { 0 => .Disabled, 1 => .Flight, 2 => .Panel, _ => .GameUi }
+        host.shot.panel = PanelState { is_enabled: panel[0] == 1.0, is_ready: panel[1] == 1.0, is_focused: panel[2] == 1.0, is_paused: panel[3] == 1.0, owner }
+    }
+}
+
+/// read_picture_answers reads what the picture looks like, and where the camera of the game is.
+priv fn read_picture_answers(mut host: ScriptedHost, script: std.json.Value) fails { std.NotFound } {
+    // Six switches, fifteen numbers and two choices.
+    if script.get_view("picture") is .Some(row) {
+        let numbers = [real(row, at)? for at in 0..23]
+        for at in 0u64..6 { host.shot.picture.switches[at] = numbers[at] == 1.0 }
+        for at in 0u64..15 { host.shot.picture.amounts[at] = numbers[6 + at] }
+        host.shot.picture.lut = numbers[21].to_u32()
+        host.shot.picture.warp = numbers[22].to_u32()
+        host.shot.picture.lut_file = words_at(row, 23)?
+    }
+    host.shot.window = if script_switch(script, "pending", false) { .AlreadyOpen } else if host.has_window { .Opened } else { .Unavailable }
+
+    // The effects of the game.
+    if script.get_view("filter") is .Some(row) {
+        let hidden = row.at(2)?
+        host.shot.filter = EffectFilter { hides_all: real(row, 0)? == 1.0, solo: words_at(row, 1)?, hidden: [words_at(hidden, at)? for at in 0..hidden.len()] }
+        let listed = script.get("listed")?
+        for at in 0..listed.len() {
+            let effect = listed.at(at)?
+            let hash = model_of(real(effect, 0)?, real(effect, 1)?)
+            host.shot.listed.push(ListedEffect { hash, path: words_at(effect, 2)?, name: words_at(effect, 3)? })
+        }
+    }
+
+    // The weather has a kind, seventeen numbers and five switches.
+    let weather = script_reals(script, "weather")?
+    if weather.len() == 23 {
+        host.shot.weather.preset = weather[0].to_u32()
+        for at in 0u64..17 { host.shot.weather.amounts[at] = weather[1 + at] }
+        for at in 0u64..4 { host.shot.weather.switches[at] = weather[18 + at] == 1.0 }
+        host.shot.weather.has_high_quality = weather[22] == 1.0
+    }
+    let fall = script_reals(script, "particles")?
+    if fall.len() == 5 {
+        host.shot.particles = Particles {
+            is_enabled: fall[0] == 1.0, despawns_on_ground: fall[1] == 1.0, spawn_height: fall[2], preset: fall[3].to_u32(), intensity: fall[4],
+        }
+    }
+
+    // The game and the editor both report the camera.
+    host.shot.has_pose = !script_switch(script, "nopose", false)
+    if script.get_view("reports") is .Some(rows) {
+        for at in 0..rows.len() {
+            let row = rows.at(at)?
+            host.reports.push(CameraReport { applied: reals(row.at(0)?)?, original: reals(row.at(1)?)?, pose: reals(row.at(2)?)? })
+        }
+    }
+}
+
+/// read_follow_look reads how a camera follows a player.
+priv fn read_follow_look(row: [f64]) -> FollowLook {
+    let mode: FollowMode = if row[0] == 2.0 { .HeroChase } else { .PlayerView }
+    FollowLook { mode, uses_offsets: row[1] == 1.0, distance: row[2], shoulder: row[3], height: row[4] }
+}
+
+/// read_game_answers reads what the host says about the replay and the video.
+priv fn read_game_answers(mut host: ScriptedHost, script: std.json.Value) fails { std.NotFound } {
+    // The players and the loop of the replay.
+    let (follow, marks) = (script_reals(script, "follow")?, script_reals(script, "marks")?)
+    host.shot.numbers = [number.to_u32() for number in script_reals(script, "people")?]
+    if follow.len() == 5 { host.shot.follow = .Some(read_follow_look(follow)) }
+    if marks.len() == 4 {
+        host.shot.marks = ReplayMarks { is_available: marks[0] == 1.0, is_read_only: marks[1] == 1.0, has_loop: marks[2] == 1.0, exports_loop: marks[3] == 1.0 }
+    }
+
+    // The framing guide and the source of a video.
+    let (guide, source) = (script_reals(script, "guide")?, script_reals(script, "source")?)
+    if guide.len() == 4 {
+        host.shot.guide = FramingGuide { guides: guide[0].to_u32(), aspect: guide[1].to_u32(), opacity: guide[2].to_u32(), social_safe: guide[3].to_u32() }
+    }
+    if source.len() == 2 { host.shot.source = VideoSource { is_player_view: source[0] == 1.0, seconds: source[1] } }
+
+    // The settings of a video.
+    let row = script_reals(script, "export")?
+    if row.len() == 24 { host.shot.export = read_export(row) }
+    host.shot.has_lift = script_switch(script, "lifted", false)
+}
+
+/// read_export reads the settings of a video in the order of `export_numbers`.
+priv fn read_export(row: [f64]) -> ExportConfig {
+    // Three of the numbers are choices.
+    let depth: DepthExport = if row[6] == 0.0 { .Off } else if row[6] == 1.0 { .Master } else { .MasterAndExr }
+    let normals: NormalExport = if row[7] == 0.0 { .Off } else if row[7] == 1.0 { .World } else { .Geometric }
+    let compression: ExrCompression = if row[8] == 0.0 { .Zip } else if row[8] == 1.0 { .Zips } else { .Uncompressed }
+    let on = [number == 1.0 for number in row]
+    let passes = PassExport {
+        beauty_hdr: on[10], players_hdr: on[11], emission: on[12], shadows: on[13], shadow_ao: on[14], multipart: on[15], normals, compression,
+    }
+    ExportConfig {
+        fps: row[0].to_u32(), bitrate_mbps: row[1].to_u32(), encoder: row[2].to_u32(), speed: row[3], shutter_samples: row[4].to_u32(), shutter_angle: row[5].to_u32(),
+        depth, passes, is_fixed_step: on[9], layer_world: on[16], layer_players: on[17], layer_effects: on[18], layer_sky: on[19], clean_world_plate: on[20],
+        ae_camera: on[21], usd_camera: on[22], sfx_reference: on[23],
+    }
+}
+
+/// read_room reads a room with the objects that others hold.
+priv fn read_room(row: std.json.Value) -> CollabRoom fails { std.NotFound } {
+    let rows = row.at(4)?
+    let locks: Vec<HeldLock> = []
+    for at in 0..rows.len() {
+        let lock = rows.at(at)?
+        locks.push(HeldLock { uid: real(lock, 0)?.to_u32(), owner: words_at(lock, 1)? })
+    }
+    CollabRoom { is_host: real(row, 0)? == 1.0, is_viewer: real(row, 1)? == 1.0, is_mirroring: real(row, 2)? == 1.0, mirrored: words_at(row, 3)?, locks }
+}
+
+/// read_room_answers reads what the host says about the room.
+priv fn read_room_answers(mut host: ScriptedHost, script: std.json.Value) fails { std.NotFound } {
+    if script.get_view("room") is .Some(row) { host.shot.room = .Some(read_room(row)?) }
+    host.shot.has_collab = !script_switch(script, "nocollab", false)
+    host.shot.share = script_text(script, "share")
+    host.shot.name = script_text(script, "accepted")
+}

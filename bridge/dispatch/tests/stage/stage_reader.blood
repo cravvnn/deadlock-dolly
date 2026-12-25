@@ -136,6 +136,34 @@ priv fn read_stage_host(script: std.json.Value, tables: StageTables) -> Scripted
     host
 }
 
+/// read_effect_answers reads the effects on the timeline, and the ones that a clip or a gun would add.
+priv fn read_effect_answers(mut host: ScriptedHost, script: std.json.Value) fails { std.NotFound } {
+    // The effects on the timeline.
+    if script.get_view("cues") is .Some(rows) {
+        for at in 0..rows.len() {
+            let row = rows.at(at)?
+            host.stage.timeline.effects.push(TimelineEffect {
+                id: real(row, 0)?.to_u32(), name: words_at(row, 1)?, uid: real(row, 2)?.to_u32(), row: real(row, 3)?.to_u32(),
+            })
+        }
+    }
+
+    // A clip has a name and some effects.
+    if script.get_view("clipfx") is .Some(clip) {
+        let rows = clip.at(1)?
+        let found = ClipEffects { label: words_at(clip, 0)? }
+        for at in 0..rows.len() {
+            let row = rows.at(at)?
+            let effect = GameEffect { path: words_at(row, 0)?, name: words_at(row, 1)?, is_muzzle_flash: real(row, 2)? == 1.0 }
+            found.effects.push(NewEffect { effect, uid: real(row, 3)?.to_u32(), anchor: words_at(row, 4)?, start: real(row, 5)?, length: real(row, 6)? })
+        }
+        host.shot.clip_effects = .Some(found)
+    }
+    if script.get_view("flash") is .Some(flash) {
+        host.shot.flash = GameEffect { path: words_at(flash, 0)?, name: words_at(flash, 1)?, is_muzzle_flash: true }
+    }
+}
+
 /// read_timeline_answers reads what the host says about clips, effects, takes and the clipboard.
 priv fn read_timeline_answers(mut host: ScriptedHost, script: std.json.Value) fails { std.NotFound } {
     // Clips and constraints.
@@ -161,6 +189,7 @@ priv fn read_timeline_answers(mut host: ScriptedHost, script: std.json.Value) fa
         GameEffect { path: "particles/weapon/bebop_muzzle_flash.vpcf", name: "Bebop muzzle flash", is_muzzle_flash: true },
         GameEffect { path: "particles/hero/orb.vpcf", name: "Orb" },
     ]
+    read_effect_answers(mut host, script)?
     if script.get_view("list") is .Some(rows) {
         for at in 0..rows.len() {
             let row = rows.at(at)?

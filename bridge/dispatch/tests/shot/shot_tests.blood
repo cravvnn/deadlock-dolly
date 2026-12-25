@@ -1,0 +1,214 @@
+namespace dolly_bridge
+
+/// shot_host returns a host with an open shot of two keys. The second one is selected.
+priv fn shot_host() -> ScriptedHost {
+    let view = CameraView { position: [0.0, 0.0, 64.0], angles: [0.0, 0.0, 0.0] }
+    let keys = [ShotKey { time: 0.0, view, curves: view.angles }, ShotKey { time: 2.0, view, curves: view.angles }]
+    let host = ScriptedHost { has_window: true }
+    host.activity.is_game_ready = true
+    host.shot.path = ShotPath { identity: .Some(ShotIdentity { session: 5, revision: 7 }), keys: keys.to_vec(), selected: .Some(1), duration: 2.0, start_tick: 1000 }
+    host.shot.next_path = host.shot.path.clone()
+    host
+}
+
+/// edit_elsewhere gives the shot another state, as an edit in the window of Dolly does.
+priv fn edit_elsewhere(mut host: ScriptedHost) { host.shot.path.identity = .Some(ShotIdentity { session: 5, revision: 8 }) }
+
+/// room_event returns a command for the room.
+priv fn room_event(operation: f64) -> EditorEvent { event_of("collab_command", 0.0, [operation, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]) }
+
+test "a busy editor still saves, ends drags and answers the room" {
+    let host = shot_host()
+    host.activity.is_busy = true
+    for event in [event_of("save_shot", 0.0, [0.0]), room_event(3.0), event_of("clear_camera_curve_preview", 1.0, [7.0, 0.0, 0.0, 2.0, 5.0, 0.0, 9.0])] {
+        assert dispatch_event(mut host, mut DispatchState {}, event)? == .Handled
+    }
+    assert names_of(host) == ["command", "room", "message", "publish", "stop_preview"]
+
+    // Two commands of the room change the replay or the timeline, so they wait like everything else.
+    let count = host.steps.len()
+    for event in [room_event(5.0), room_event(12.0), event_of("set_camera_roll", 0.0, [7.0, 5.0, 0.0]), event_of("replace", 0.0, [0.0])] {
+        assert dispatch_event(mut host, mut DispatchState {}, event)? == .Busy
+    }
+    assert host.steps.len() == count
+}
+
+test "a failed selection also stops the replacement that comes with it" {
+    // The game selects the first camera of an old list and replaces it in the next event.
+    let (host, state) = (shot_host(), DispatchState {})
+    let selection = event_of("select_camera", 0.0, [6.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0])
+    let replacement = event_of("replace", 0.0, [0.0])
+    assert answer_to(mut host, mut state, selection) == "The camera list changed. Select the camera again." && state.skips_replace
+    assert answer_to(mut host, mut state, replacement) == "" && host.steps.is_empty()
+
+    // The next replacement is a new wish.
+    assert answer_to(mut host, mut state, replacement) == "" && names_of(host) == ["capture"]
+
+    // Any other action between them ends the pair.
+    let _ = answer_to(mut host, mut state, selection)
+    let _ = answer_to(mut host, mut state, event_of("play_path", 0.0, [0.0]))
+    assert answer_to(mut host, mut state, replacement) == "" && names_of(host) == ["capture", "command", "capture"]
+}
+
+test "a busy editor keeps the pair together" {
+    // The replacement waits in the queue and must still be ignored later.
+    let (host, state) = (shot_host(), DispatchState { skips_replace: true })
+    host.activity.is_busy = true
+    assert dispatch_event(mut host, mut state, event_of("replace", 0.0, [0.0]))? == .Busy && state.skips_replace
+}
+
+test "a result that comes after an edit does not touch the new shot" {
+    // The replay has moved, but the moment belongs to another path.
+    let host = shot_host()
+    let identity = host.shot.path.identity
+    edit_elsewhere(mut host)
+    finish_replay_step(mut host, identity, 1064)
+    assert host.steps.is_empty()
+
+    // The camera does not ride on a key that the person has not chosen.
+    let refusal = message_of(try finish_leaving_follow(mut host, identity))
+    assert refusal == "The shot changed while switching from Follow. Select the camera again." && host.steps.is_empty()
+
+    // With the same path, the moment is the time after the start of the shot.
+    let current = host.shot.path.identity
+    finish_replay_step(mut host, current, 1064)
+    finish_replay_step(mut host, current, 900)
+    assert [step.numbers[0] for step in host.steps] == [1.0, 0.0]
+}
+
+test "a cinematic starts only with the path that the person has seen" {
+    // The request is ready when nothing has changed.
+    let (host, state) = (shot_host(), DispatchState {})
+    let event = event_of("prepare_cinematic", 4.0, [7.0, 0.0, 0.0])
+    assert answer_to(mut host, mut state, event) == ""
+    let request = state.cinematic ?? { assert false }
+    finish_cinematic(mut host, state, request, true)
+    assert names_of(host) == ["cinematic", "prepare", "cinematic", "shot_time"] && host.steps[2].words == ["ready"]
+
+    // It fails when the replay did not move, after an edit, and after a newer request.
+    host.steps = []
+    finish_cinematic(mut host, state, request, false)
+    finish_cinematic(mut host, DispatchState { cinematic: .Some(CinematicRequest { token: 5, identity: request.identity }) }, request, true)
+    edit_elsewhere(mut host)
+    finish_cinematic(mut host, state, request, true)
+    assert [step.words[0].clone() for step in host.steps] == ["failed", "failed", "failed"]
+
+    // Stop ends it at once and only once.
+    host.steps = []
+    for _time in 0..2 { let _ = answer_to(mut host, mut state, event_of("stop", 0.0, [0.0])) }
+    assert names_of(host) == ["cinematic", "game", "game"] && state.cinematic.is_none()
+}
+
+test "the panel for lifting never waits for work that did not start" {
+    // Dolly runs another task, so nothing comes back later.
+    let (host, state) = (shot_host(), DispatchState {})
+    host.can_start = false
+    assert answer_to(mut host, mut state, event_of("replay_lift_to_stage", 0.0, [0.0, 0.0, 0.0, 0.0, 0.0])) == "" && state.lift == .Idle
+    assert names_of(host) == ["message", "publish", "lift", "publish"]
+
+    // A shot that waits still waits.
+    state.lift = .Ready
+    host.shot.has_lift = true
+    assert answer_to(mut host, mut state, event_of("replay_lift_to_stage", 10.0, [0.0])) == "" && state.lift == .Ready && host.shot.has_lift
+}
+
+test "a lifted shot survives a stage that does not load" {
+    let (host, state) = (shot_host(), DispatchState { lift: .Opening })
+    host.shot.has_lift = true
+    finish_opening_lift(mut host, mut state, .Some("Out of memory"))
+    assert state.lift == .Failed && host.shot.has_lift && host.steps[0].words == ["Open in Stage failed: Out of memory"]
+    assert names_of(host) == ["message", "publish"]
+}
+
+test "a viewer cannot use a color table that was chosen before" {
+    // The person became a viewer while the window was open.
+    let host = shot_host()
+    host.shot.room = .Some(CollabRoom { is_viewer: true })
+    finish_lut_choice(mut host, .Some("C:/a.cube"))
+    assert names_of(host) == ["message", "publish"] && host.steps[0].words[0].starts_with("Read-only")
+
+    // Neither can a person who has started a video.
+    host.shot.room = .None
+    host.activity.is_recording = true
+    finish_lut_choice(mut host, .Some("C:/a.cube"))
+    assert names_of(host) == ["message", "publish", "message", "publish"] && host.steps[2].words == [PICTURE_BUSY]
+}
+
+test "view aids refuse numbers that are not finite" {
+    // The game would keep such a number for the whole session.
+    let bad = [
+        event_of("set_wave2_post_fx", 0.0, [1.0, std.f64.NAN, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        event_of("set_shader_curve", std.f64.INFINITY, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ]
+    for event in bad {
+        let (host, state) = (shot_host(), DispatchState {})
+        assert answer_to(mut host, mut state, event) == "The editor request must hold finite numbers." && host.steps.is_empty() && state == (DispatchState {})
+    }
+}
+
+test "huge and tiny numbers get an exponent" {
+    // The person sees what C writes for %g.
+    let large = [short_number(value) for value in [100000.0f64, 999999.0, 999999.5, 1000000.0, 1234567.0, 100000000.0, -2500000.0]]
+    assert large == ["100000", "999999", "1e+06", "1e+06", "1.23457e+06", "1e+08", "-2.5e+06"]
+    assert [short_number(value) for value in [0.0001f64, 0.00001, 0.00001234567, 0.0, -0.0]] == ["0.0001", "1e-05", "1.23457e-05", "0", "0"]
+}
+
+test "a failed request gives the input back" {
+    // The console wins over the interface of the game, and that wins over everything else.
+    assert owner_after_failure(HeldInput { is_console_open: true, is_game_ui_visible: true, is_disabled: true, is_probed: true }) == .Console
+    assert owner_after_failure(HeldInput { is_game_ui_visible: true, is_disabled: true }) == .GameUi
+
+    // A game that Dolly does not know yet keeps its input.
+    assert owner_after_failure(HeldInput { is_disabled: true }) == .Disabled
+    assert owner_after_failure(HeldInput { is_disabled: true, is_probed: true }) == .Panel
+    assert owner_after_failure(HeldInput {}) == .Panel
+}
+
+test "a room code has six clear letters" {
+    // People also write it in small letters, with a dash or with the name of the app.
+    for code in ["ABCDEF", "GHJKLM", "NPQRST", "UVWXYZ", "234567", "89ABCD", "abc-def", "DOLLY-234567"] { assert is_room_code(code) }
+    for code in ["", "ABCDE", "ABCDEFG", "ABCDEI", "ABCDEO", "ABCDE0", "ABCDE1", "10.0.0.4:47830"] { assert !is_room_code(code) }
+}
+
+test "a ride on a character has a limited number of keys" {
+    // Every number that the game can send ends inside the limits, and zero stands for the usual height.
+    let host = shot_host()
+    host.items = [StageItem { uid: 6, name: "Bebop", kind: .Character }]
+    let numbers: Vec<[f64; 2]> = []
+    for pose in [[11.0f64, -3.0, 90.0, 0.0, 1.0, 12.0, 0.0], [11.0, 1.0, 1.0, 0.0, 0.0, 60.0, 1.0], [11.0, 1.0, 0.1, 0.0, 0.0, 1.0, 50.0]] {
+        host.steps = []
+        assert answer_to(mut host, mut DispatchState {}, event_of("apply_camera_rig", 6.0, pose)) == "" && host.steps[0].words == ["bone_keys"]
+        let ride = host.steps[0].numbers.clone()
+        numbers.push([ride[3], ride[11]])
+    }
+    assert numbers == [[180.0, 64.0], [31.0, 1.0], [4.0, 50.0]]
+}
+
+test "a stored rig goes away and its keys stay" {
+    let host = shot_host()
+    remove_camera_rig(mut host, "orbit-1")?
+    assert host.steps[0].words == ["remove_rig", "orbit-1"] && names_of(host) == ["shot", "record", "message", "publish"]
+}
+
+test "the panel for lifting follows the work" {
+    // The game shows the phase while the task runs.
+    let (host, state) = (shot_host(), DispatchState {})
+    let lift = event_of("replay_lift_to_stage", 1.0, [0.0, 0.0, 5.0, 0.0, 0.0])
+    assert answer_to(mut host, mut state, lift) == "" && state.lift == .Sampling
+    host.shot.has_lift = true
+    state.lift = .Ready
+    assert answer_to(mut host, mut state, event_of("replay_lift_to_stage", 10.0, [0.0])) == "" && state.lift == .Opening
+}
+
+test "no number of the game names a closed shot" {
+    // Without a shot, even zero is wrong.
+    let closed = ShotPath {}
+    assert !closed.has_revision(0.0) && !closed.has_revision(7.0) && shot_host().shot.path.has_revision(7.0)
+    let preview = event_of("preview_camera_curve_value", 0.0, [0.0, 0.0, 5.0, 0.0, 5.0, 0.0, 9.0])
+    assert answer_to(mut shot_host(), mut DispatchState {}, preview) == "Invalid render-only curve preview request"
+}
+
+test "the size of an effect has a limit" {
+    assert is_effect_edit([2.0, 0.0, 0.0, 10.0, 2000.0, 7.0, 0.0], 0.0) && !is_effect_edit([2.0, 0.0, 0.0, 10.5, 0.0, 0.0, 0.0], 0.0)
+    assert !is_effect_edit([2.0, 0.0, 0.0, 1.0, 2000.5, 0.0, 0.0], 0.0) && !is_effect_edit([2.0, 0.0, 0.0, 1.0, 0.0, 8.0, 0.0], 0.0)
+}

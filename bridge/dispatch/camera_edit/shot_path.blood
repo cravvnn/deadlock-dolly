@@ -1,0 +1,160 @@
+namespace dolly_bridge
+
+/// ShotIdentity names a state of the open shot. The game sends it back with every edit.
+@derive(Copy, Eq)
+pub struct ShotIdentity {
+    /// session is the number of the open shot.
+    pub session: u64,
+    /// revision is the number of its state. Every undo step has another one.
+    pub revision: u32,
+}
+
+/// ShotPath is the path of the active camera with its place in the replay.
+@derive(Eq)
+pub struct ShotPath {
+    /// identity names this state, or is nothing while no shot is open.
+    pub identity: Option<ShotIdentity> = .None,
+    /// keys lists the keys in the order of their times.
+    pub keys: Vec<ShotKey> = [],
+    /// selected is the selected key, or nothing. It is always in the list.
+    pub selected: Option<u64> = .None,
+    /// time is the moment that Dolly shows, in seconds.
+    pub time: f64 = 0.0,
+    /// duration is the length of the shot in seconds.
+    pub duration: f64 = 0.0,
+    /// is_smooth is true when the path uses the slopes of its keys.
+    pub is_smooth: bool = true,
+    /// start_tick is where the shot starts in the replay.
+    pub start_tick: i64 = 0,
+    /// tick_rate is the number of ticks in a second.
+    pub tick_rate: f64 = 64.0,
+    /// total_ticks is the length of the replay, or nothing when Dolly does not know it.
+    pub total_ticks: Option<i64> = .None,
+    /// standard_aspect is the shape of the picture for a shot without keys.
+    pub standard_aspect: f64 = 1.7777777777777777,
+}
+
+/// has_revision reports whether a number from the game names this state of the shot.
+pub fn ShotPath.has_revision(path: ShotPath, revision: f64) -> bool {
+    if path.identity is .Some(identity) { identity.revision.to_f64() == revision } else { false }
+}
+
+/// selected_or_first returns the selected key, or the first one. It returns nothing for a shot without keys.
+pub fn ShotPath.selected_or_first(path: ShotPath) -> Option<u64> { if path.keys.is_empty() { .None } else { .Some(path.selected ?? 0) } }
+
+/// drag_key names the undo step of a drag. It ends when the person selects another camera or another moment.
+pub fn drag_key(path: ShotPath, action: str) -> Option<str> {
+    let selected = if path.selected is .Some(at) { "$at" } else { "none" }
+    .Some("$action|$selected|${path.time}")
+}
+
+/// SegmentEase is how the camera moves from one key to the next.
+@derive(Copy, Eq)
+pub enum SegmentEase {
+    /// Shot moves as the whole shot does.
+    Shot,
+    /// Linear keeps the same speed.
+    Linear,
+    /// Smooth starts and ends slowly.
+    Smooth,
+    /// Step waits and then jumps.
+    Step,
+    /// Curve follows a curve with two handles.
+    Curve {
+        /// handles holds x and y of both handles.
+        handles: [f64; 4],
+    },
+}
+
+/// ShotEdit is a change to the path of the active camera. The host refuses one that makes the shot invalid.
+@derive(Eq)
+pub enum ShotEdit {
+    /// Clear removes all keys.
+    Clear,
+    /// SetTime moves a key to another moment. The keys stay in the order of their times.
+    SetTime {
+        /// at is the key.
+        at: u64,
+        /// time is the new moment in seconds.
+        time: f64,
+    },
+    /// SetChannel sets the number of a curve.
+    SetChannel {
+        /// at is the key.
+        at: u64,
+        /// channel is the number of the curve as in `ShotKey.channel`.
+        channel: u32,
+        /// value is the new number.
+        value: f64,
+    },
+    /// SetTangent chooses how a curve of the position passes through a key.
+    SetTangent {
+        /// at is the key.
+        at: u64,
+        /// axis is 0 for x, 1 for y and 2 for z.
+        axis: u32,
+        /// mode chooses who sets the slopes.
+        mode: TangentMode,
+        /// slopes holds the slope before and after the key in units per second.
+        slopes: [f64; 2],
+    },
+    /// SetEase chooses how the camera moves to the next key.
+    SetEase {
+        /// at is the key.
+        at: u64,
+        /// ease is the movement.
+        ease: SegmentEase,
+    },
+    /// SetView moves a key and turns it.
+    SetView {
+        /// at is the key.
+        at: u64,
+        /// view is the new place.
+        view: CameraView,
+    },
+    /// SetAttach chooses how a key rides on a player. What `CameraAttach` does not name stays as it was.
+    SetAttach {
+        /// at is the key.
+        at: u64,
+        /// attach is the new way.
+        attach: CameraAttach,
+        /// makes_attached is true when a free key rides on the player from now on.
+        makes_attached: bool,
+    },
+    /// Detach makes a key free and forgets the player.
+    Detach {
+        /// at is the key.
+        at: u64,
+    },
+    /// SetSourceBlend chooses how long the camera takes to get to this key's player or away from the one before.
+    SetSourceBlend {
+        /// at is the key.
+        at: u64,
+        /// seconds is the time, from 0 to 10.
+        seconds: f64,
+    },
+    /// ApplyRig replaces the keys with the movement of a camera rig and stores the rig in the shot.
+    ApplyRig {
+        /// rig is the rig.
+        rig: CameraRig,
+    },
+    /// RemoveRig removes a stored rig. The keys stay.
+    RemoveRig {
+        /// id is the name of the rig in the shot.
+        id: str,
+    },
+    /// AddBoneKeys replaces the keys in a part of the shot with ones that ride on a character of the stage.
+    AddBoneKeys {
+        /// ride is the way.
+        ride: BoneRide,
+    },
+}
+
+/// commit_shot changes the path and makes an undo step. It returns false when the path stays the same.
+/// With a moment, the key there is selected afterwards.
+priv fn commit_shot<H: EditorHost>(mut host: H, edit: ShotEdit, time: Option<f64>, key: Option<str>) -> bool fails { BridgeError } {
+    if !host.edit_shot(edit)? { return false }
+    host.record_edit(.Cameras, key)
+    if time is .Some(moment) { host.show_camera_key(moment) }
+    true
+}

@@ -13,6 +13,7 @@ priv fn route_timeline<H: EditorHost>(mut host: H, state: DispatchState, action:
         "scene_anim_pose_key" => edit_key(mut host, state, event, .Poses)?,
         "scene_anim_move_key" => edit_key(mut host, state, event, .Moves)?,
         "scene_anim_fx_add" => add_effect(mut host, state, event)?,
+        "scene_anim_fx_edit" => edit_effect(mut host, state, event)?,
         "scene_anim_fx_favorite" => toggle_effect_favorite(mut host, event)?,
         _ => return false,
     }

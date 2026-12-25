@@ -64,10 +64,8 @@ pub fn settle_actor_ragdoll<H: EditorHost>(mut host: H, state: DispatchState, in
     finish_scene(mut host, state, .Some("Ragdoll $word for $label at ${two_places(time)} s ($detail)."), .None)
 }
 
-/// is_stage_work reports whether an action works on the stage even while Dolly runs a task.
-priv fn is_stage_work(action: str) -> bool { action == "scene_stage_constraint" || action == "scene_hero_take" || action == "scene_ragdoll_settle" }
-
-/// route_stage handles the actions for constraints, live takes and falling. It returns false for other actions.
+/// route_stage handles the actions for constraints, live takes and falling, which work even while Dolly runs a task.
+/// It returns false for other actions.
 priv fn route_stage<H: EditorHost>(mut host: H, state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
     match action {
         "scene_stage_constraint" => edit_constraint(mut host, state, event)?,

@@ -1,5 +1,8 @@
 namespace dolly_bridge
 
+/// UNKNOWN_ACTION is what Dolly says when it does not know an action.
+priv const UNKNOWN_ACTION: str = "The native editor requested an unsupported UI action"
+
 /// action_name returns the name of an event's action, or empty text for an unknown one.
 pub fn action_name(event: EditorEvent) -> str {
     let at = event.action.to_u64()
@@ -7,24 +10,99 @@ pub fn action_name(event: EditorEvent) -> str {
 }
 
 /// dispatch_event does what a person asked for in the game, or fails with a message for the person.
-/// It asks each group of routes in turn. A new group needs one more line here.
 pub fn dispatch_event<H: EditorHost>(mut host: H, mut state: DispatchState, event: EditorEvent) -> Handling fails { BridgeError } {
-    // Only one task can run at a time. The sound of the timeline and the work on the stage go on beside it.
+    // The room can keep something from changing. Then come the actions that go on beside a running task.
     let action = action_name(event)
-    if host.editor_activity().is_busy && !is_stage_work(action) && !is_playback(action, event) { return .Busy }
+    guard_room(host, action, event)?
+    if route_beside_tasks(mut host, mut state, action, event)? { return .Handled }
 
-    // Then come the shot and its objects.
-    if route_picker(mut host, state, action, event)? { return .Handled }
-    if route_sky(mut host, action, event)? { return .Handled }
-    if route_scene(mut host, state, action, event)? { return .Handled }
-    if route_rig(mut host, mut state, action, event)? { return .Handled }
-    if route_cinema(mut host, state, action, event)? { return .Handled }
+    // The others in the room learn about everything else.
+    let handling = dispatch_shared(mut host, mut state, action, event)?
+    if handling == .Handled { share_with_room(mut host, action, event) }
+    handling
+}
 
-    // The panels at the bottom follow.
-    if route_timeline(mut host, state, action, event)? { return .Handled }
-    if route_cameras(mut host, mut state, action, event)? { return .Handled }
-    if route_clipboard(mut host, mut state, action, event)? { return .Handled }
-    if route_audio(mut host, mut state, action, event)? { return .Handled }
-    if route_stage(mut host, state, action, event)? { return .Handled }
-    .NotRouted
+/// route_beside_tasks handles the actions that work even while Dolly runs a task and that the room does not learn about at once.
+/// It returns false for other actions.
+priv fn route_beside_tasks<H: EditorHost>(
+    mut host: H, mut state: DispatchState, action: str, event: EditorEvent,
+) -> bool fails { BridgeError } {
+    if route_stage(mut host, state, action, event)? || route_aids(mut host, mut state, action, event)? { return true }
+    match action {
+        "apply_camera_rig" => use_camera_rig(mut host, mut state, event)?,
+        "replay_lift_to_stage" => lift_replay(mut host, mut state, event)?,
+        _ => return false,
+    }
+    true
+}
+
+/// dispatch_shared handles all other actions. Most of them wait until Dolly has finished its task.
+priv fn dispatch_shared<H: EditorHost>(
+    mut host: H, mut state: DispatchState, action: str, event: EditorEvent,
+) -> Handling fails { BridgeError } {
+    // Four things need no waiting.
+    let is_busy = host.editor_activity().is_busy
+    if action == "save_shot" {
+        host.run_command(.Save)
+        return .Handled
+    }
+    if route_curve_preview(mut host, action, event)? { return .Handled }
+    if action == "collab_command" {
+        if is_busy && is_waiting_command(event) { return .Busy }
+        run_room_command(mut host, event)?
+        return .Handled
+    }
+    if is_busy && !is_playback(action, event) { return .Busy }
+
+    // A replacement must not hit another camera than the one that the person saw.
+    if !is_playback(action, event) {
+        let skips = state.skips_replace
+        state.skips_replace = false
+        if skips && action == "replace" { return .Handled }
+        if route_bone_picker(mut host, action, event)? is .Some(handling) { return handling }
+    }
+
+    // Flying and the panel need a camera that works.
+    if action == "flight" || action == "panel" {
+        let activity = host.editor_activity()
+        if activity.is_camera_attached && activity.has_camera_fault { let_go(mut host) }
+    }
+    if route_shot(mut host, mut state, action, event)? || route_look(mut host, mut state, action, event)? { return .Handled }
+    if route_scene_page(mut host, mut state, action, event)? { return .Handled }
+    fail refused(UNKNOWN_ACTION)
+}
+
+/// route_shot asks the routes for the path of the camera and for the replay. A new group for them needs one more line here.
+priv fn route_shot<H: EditorHost>(mut host: H, mut state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // The first group that knows the action handles it.
+    if route_camera_list(mut host, mut state, action, event)? { return true }
+    if route_curves(mut host, action, event)? { return true }
+    if route_attach(mut host, action, event)? { return true }
+    if route_marks(mut host, action, event)? { return true }
+    if route_export(mut host, action, event)? { return true }
+    route_session(mut host, mut state, action, event)?
+}
+
+/// route_look asks the routes for what the picture looks like.
+priv fn route_look<H: EditorHost>(mut host: H, mut state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // The first group that knows the action handles it.
+    if route_sky(mut host, action, event)? { return true }
+    if route_weather(mut host, action, event)? { return true }
+    if route_depth(mut host, action, event)? { return true }
+    if route_particles(mut host, action, event)? { return true }
+    if route_picture(mut host, mut state, action, event)? { return true }
+    if route_effect_filter(mut host, action, event)? { return true }
+    route_cinema(mut host, state, action, event)?
+}
+
+/// route_scene_page asks the routes for the objects of the scene and for what moves them.
+priv fn route_scene_page<H: EditorHost>(mut host: H, mut state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // The first group that knows the action handles it.
+    if route_picker(mut host, state, action, event)? { return true }
+    if route_scene(mut host, state, action, event)? { return true }
+    if route_rig(mut host, mut state, action, event)? { return true }
+    if route_timeline(mut host, state, action, event)? { return true }
+    if route_cameras(mut host, mut state, action, event)? { return true }
+    if route_clipboard(mut host, mut state, action, event)? { return true }
+    route_audio(mut host, mut state, action, event)?
 }

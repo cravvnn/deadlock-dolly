@@ -127,6 +127,8 @@ priv fn timeline_step(edit: TimelineEdit) -> HostStep {
         .AddEffect { path, name, uid, anchor, start, length, position } => {
             (["effect", path.clone(), name.clone(), anchor.clone()], numbers_of([[uid.to_f64(), start, length], position.to_vec()]))
         },
+        .AddEffects { effects } => return effects_step(effects),
+        .EditEffect { at, edit } => return effect_step(at, edit),
         .AddConstraint { uid, link, influence, keeps_offset } => {
             (["constrain", link.kind.clone(), link.anchor.clone()], [uid.to_f64(), link.target_uid.to_f64(), influence, number_of(keeps_offset)])
         },

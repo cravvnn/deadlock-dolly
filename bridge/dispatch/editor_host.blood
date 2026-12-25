@@ -9,6 +9,16 @@ pub enum EditedPart {
     Weather,
     /// PickedObjects is what the Object Picker placed.
     PickedObjects,
+    /// Cameras is the path of the active camera.
+    Cameras,
+    /// Picture is the look of the picture.
+    Picture,
+    /// EffectFilter says which effects the shot hides.
+    EffectFilter,
+    /// Particles is what falls around the camera.
+    Particles,
+    /// Depth is what the game shows sharply.
+    Depth,
 }
 
 /// SceneMode selects the panel of the Scene page.
@@ -35,6 +45,30 @@ pub struct EditorActivity {
     pub is_replay_playing: bool = false,
     /// is_recording is true while Dolly records a video.
     pub is_recording: bool = false,
+    /// is_recording_layers is true while Dolly records the layers of a video one after another.
+    pub is_recording_layers: bool = false,
+    /// is_taking_still is true while Dolly saves a still picture.
+    pub is_taking_still: bool = false,
+    /// is_exporting_scene is true while Dolly writes a scene for Blender.
+    pub is_exporting_scene: bool = false,
+    /// is_exporting_steps is true while an export moves the game in fixed steps.
+    pub is_exporting_steps: bool = false,
+    /// is_snapping is true while the camera is on its way to a player.
+    pub is_snapping: bool = false,
+    /// is_picking_bone is true while the Bone Picker is open.
+    pub is_picking_bone: bool = false,
+    /// is_on_stage is true when the game shows a stage instead of a replay.
+    pub is_on_stage: bool = false,
+    /// is_game_ready is true when the game has loaded a replay or a stage completely.
+    pub is_game_ready: bool = false,
+    /// has_fast_replay is true when Dolly uses its fast replay engine.
+    pub has_fast_replay: bool = false,
+    /// is_fast_replay_active is true while that engine shows the replay.
+    pub is_fast_replay_active: bool = false,
+    /// is_watching_player is true while the replay shows what a player sees.
+    pub is_watching_player: bool = false,
+    /// has_camera_fault is true when the camera in the game has stopped after an error or was never started.
+    pub has_camera_fault: bool = false,
 }
 
 /// CameraView is where a camera is and where it looks.
@@ -256,4 +290,155 @@ pub trait EditorHost {
     fn stop_audition(mut host: Self)
     /// set_audition stores what the sound browser shows about the second player.
     fn set_audition(mut host: Self, audition: Audition)
+
+    /// shot_path returns the path of the active camera.
+    fn shot_path(host: Self) -> ShotPath
+    /// edit_shot changes the path and returns whether it is another one now. For a roll it changes the number that the curve shows.
+    fn edit_shot(mut host: Self, edit: ShotEdit) -> bool fails { BridgeError }
+    /// select_camera selects a key of the path and shows its settings. The camera of the game stays where it is.
+    fn select_camera(mut host: Self, at: u64)
+    /// set_camera_page chooses the first key of the list in the game.
+    fn set_camera_page(mut host: Self, first: u64)
+    /// set_shot_time shows another moment of the shot in Dolly. The replay stays where it is.
+    fn set_shot_time(mut host: Self, time: f64)
+    /// capture_view turns the view of the game into a key and shows what became of it.
+    fn capture_view(mut host: Self, capture: ViewCapture)
+    /// run_command does something with the whole shot and shows what became of it.
+    fn run_command(mut host: Self, command: ShotCommand)
+    /// shown_tick returns the tick that the game shows, or nothing when Dolly cannot read it.
+    fn shown_tick(host: Self) -> Option<f64>
+    /// panel_state returns who uses the keyboard and the mouse in the game.
+    fn panel_state(host: Self) -> PanelState
+    /// preview_curve draws a curve that a person drags. The host drops one that is older than the last one,
+    /// and one that it cannot show because a video, the Bone Picker or an attached camera uses the view.
+    fn preview_curve(mut host: Self, preview: CurvePreview)
+    /// stop_curve_preview ends a drag, unless a newer one is there.
+    fn stop_curve_preview(mut host: Self, token: u32)
+    /// end_curve_preview ends every drag because an edit follows.
+    fn end_curve_preview(mut host: Self)
+
+    /// attach_players lists the players that the game offers for an attached camera.
+    fn attach_players(host: Self) -> Vec<RosterPlayer>
+    /// attach_bones returns the list of bones that the game shows, or nothing without one.
+    fn attach_bones(host: Self) -> Option<BoneList>
+    /// attached_player returns the handle of the player that carries the camera, or zero.
+    fn attached_player(host: Self) -> u32
+    /// set_camera_attached stores whether the camera of the game rides on its player.
+    fn set_camera_attached(mut host: Self, is_attached: bool)
+    /// forget_attach_target makes the host look for the player again instead of using the last answer.
+    fn forget_attach_target(mut host: Self)
+    /// start_snap selects a key and asks the game to put its camera on the player of that key. The answer comes later.
+    fn start_snap(mut host: Self, at: u64)
+    /// cancel_snap ignores the answer to the last request.
+    fn cancel_snap(mut host: Self)
+    /// start_attached_view starts a shot whose first key rides on a player.
+    fn start_attached_view(mut host: Self, attach: CameraAttach) fails { BridgeError }
+    /// open_bone_picker opens the Bone Picker for the selected key.
+    fn open_bone_picker(mut host: Self) fails { BridgeError }
+    /// close_bone_picker closes it without a choice, if it is open. With `resumes`, a replay that ran before runs again.
+    fn close_bone_picker(mut host: Self, resumes: bool)
+    /// finish_bone_picker uses the chosen bone. It returns false while the game has not finished its answer.
+    fn finish_bone_picker(mut host: Self, choice: BoneChoice) -> bool fails { BridgeError }
+
+    /// picture_look returns the look of the shot's picture.
+    fn picture_look(host: Self) -> PictureLook
+    /// set_picture_look changes it in the shot and in the game.
+    fn set_picture_look(mut host: Self, look: PictureLook)
+    /// choose_lut_file opens a window to choose a color table. The choice goes to `finish_lut_choice`.
+    fn choose_lut_file(mut host: Self) -> WindowRequest
+    /// import_lut checks a color table, copies it into Dolly's folder and returns the name of the copy.
+    fn import_lut(mut host: Self, path: str) -> str fails { BridgeError }
+    /// effect_filter returns which effects are hidden.
+    fn effect_filter(host: Self) -> EffectFilter
+    /// set_effect_filter changes it in the shot, except for the solo, and in the game.
+    fn set_effect_filter(mut host: Self, filter: EffectFilter)
+    /// listed_effects lists the effects that the game shows near this moment.
+    fn listed_effects(host: Self) -> Vec<ListedEffect>
+    /// edit_depth changes what the shot shows sharply.
+    fn edit_depth(mut host: Self, edit: DepthEdit) fails { BridgeError }
+    /// falling_particles returns what falls around the camera.
+    fn falling_particles(host: Self) -> Particles
+    /// set_falling_particles changes it in the shot.
+    fn set_falling_particles(mut host: Self, particles: Particles)
+    /// send_particles sends the shot's particles to the game.
+    fn send_particles(mut host: Self)
+    /// weather_look returns the shot's weather.
+    fn weather_look(host: Self) -> WeatherLook
+    /// set_weather_look changes it in the shot.
+    fn set_weather_look(mut host: Self, look: WeatherLook)
+    /// clip_effects returns the effects of a clip strip, or nothing when Dolly cannot read the files of the game.
+    fn clip_effects(mut host: Self, at: u64) -> Option<ClipEffects> fails { BridgeError }
+    /// muzzle_flash returns the flash of a character's gun.
+    fn muzzle_flash(mut host: Self, index: u64) -> GameEffect
+
+    /// send_view_aids shows the light shafts and the marks in the game.
+    fn send_view_aids(mut host: Self, aids: PostFx)
+    /// send_camera_guard gives the game the limits and the modifiers of the camera.
+    fn send_camera_guard(mut host: Self, guard: CameraExt)
+    /// send_shader_curves gives the game the ReShade settings that change over time.
+    fn send_shader_curves(mut host: Self, curves: [ShaderCurve])
+    /// set_cut_attach stores in the shot which cameras a player carries and sends them to the game.
+    fn set_cut_attach(mut host: Self, cameras: [CutAttach])
+    /// save_masked_pose adds a part of a character's pose with a picture to the Pose Library. The part is a name from `POSE_MASKS`.
+    fn save_masked_pose(mut host: Self, index: u64, name: str, mask: str) fails { BridgeError }
+    /// apply_masked_pose gives a part of a stored pose to a character. It returns false when the library has no such pose.
+    fn apply_masked_pose(mut host: Self, index: u64, id: u32, mask: str) -> bool fails { BridgeError }
+
+    /// replay_marks returns what Dolly remembers about the replay.
+    fn replay_marks(host: Self) -> ReplayMarks
+    /// edit_marks changes the loop or the bookmarks and saves them.
+    fn edit_marks(mut host: Self, edit: MarkEdit) fails { BridgeError }
+    /// publish_marks sends the loop and the bookmarks to the game.
+    fn publish_marks(mut host: Self)
+    /// scrub_replay moves the fast replay engine to a tick at once.
+    fn scrub_replay(mut host: Self, tick: u32)
+    /// replay_players lists the numbers of the players in the replay, or nobody while Dolly still reads it.
+    fn replay_players(host: Self) -> Vec<u32>
+    /// follow_look returns how the camera has followed a player the last time, or nothing.
+    fn follow_look(host: Self) -> Option<FollowLook>
+    /// report_cinematic answers a request of the game to prepare the shot.
+    fn report_cinematic(mut host: Self, request: CinematicRequest, answer: CinematicState)
+    /// framing_guide returns the framing guide, even while it is off.
+    fn framing_guide(host: Self) -> FramingGuide
+    /// set_debug_view shows in Dolly which debug view the game uses.
+    fn set_debug_view(mut host: Self, view: u32)
+    /// set_play_speed stores how fast the shot plays.
+    fn set_play_speed(mut host: Self, speed: f64)
+    /// set_play_rate stores how often the camera moves in a second.
+    fn set_play_rate(mut host: Self, rate: u32)
+    /// video_source returns whose view a video shows.
+    fn video_source(host: Self) -> VideoSource
+    /// set_video_source changes it.
+    fn set_video_source(mut host: Self, source: VideoSource)
+    /// export_settings returns the settings of a video. The host fills in the length of a player's view by itself.
+    fn export_settings(host: Self) -> ExportConfig
+    /// set_export_settings changes them.
+    fn set_export_settings(mut host: Self, export: ExportConfig)
+    /// has_lifted_shot says whether a shot from the replay waits to be opened.
+    fn has_lifted_shot(host: Self) -> bool
+    /// open_lifted_shot makes that shot the open one.
+    fn open_lifted_shot(mut host: Self)
+    /// drop_lifted_shot forgets it. Its file stays.
+    fn drop_lifted_shot(mut host: Self)
+
+    /// has_collab says whether this build can open a room.
+    fn has_collab(host: Self) -> bool
+    /// collab_room returns the room in which this person is, or nothing.
+    fn collab_room(host: Self) -> Option<CollabRoom>
+    /// ask_room asks the room for something.
+    fn ask_room(mut host: Self, request: RoomRequest) fails { BridgeError }
+    /// room_share_text returns what others need to join the room, or empty text without a room.
+    fn room_share_text(host: Self) -> str
+    /// copy_text puts text into the clipboard of the computer.
+    fn copy_text(mut host: Self, text: str)
+    /// open_room_window opens the window of the room. It returns false if the host has no window.
+    fn open_room_window(mut host: Self) -> bool
+    /// steam_name returns the name of the person on Steam, or another name that fits.
+    fn steam_name(host: Self) -> str
+    /// set_room_name chooses the name that the others see and returns what remains of it after the room has cleaned it.
+    fn set_room_name(mut host: Self, name: str) -> str fails { BridgeError }
+    /// note_in_room tells the others what this person does. An error of the room only goes to the log.
+    fn note_in_room(mut host: Self, note: RoomNote)
+    /// sync_room sends the changes of the stage to the others. An error of the room only goes to the log.
+    fn sync_room(mut host: Self)
 }

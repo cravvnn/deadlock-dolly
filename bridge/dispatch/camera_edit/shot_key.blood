@@ -1,0 +1,51 @@
+namespace dolly_bridge
+
+/// CameraAttach is how a camera key rides on a player.
+@derive(Eq)
+pub struct CameraAttach {
+    /// handle identifies the player while the replay is open.
+    pub handle: u32 = 0,
+    /// entity_id is the player's number in the game.
+    pub entity_id: u32 = 0,
+    /// model is the path of the player's model.
+    pub model: str = "",
+    /// part is what the camera follows.
+    pub part: AttachPart = .Eyes,
+    /// offsets holds the distance ahead, to the side and above, and the added pitch, yaw and roll.
+    pub offsets: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    /// smoothing is how slowly the camera follows, in seconds.
+    pub smoothing: f64 = 0.0,
+    /// hides_body is true when the player is invisible.
+    pub hides_body: bool = true,
+    /// keeps_clear is true when the camera moves away from the player's body by itself.
+    pub keeps_clear: bool = false,
+    /// locks_vertical_aim is true when the camera does not look up and down with the player.
+    pub locks_vertical_aim: bool = false,
+}
+
+/// ShotKey is what the routes need to know about a key of the active camera.
+@derive(Eq)
+pub struct ShotKey {
+    /// time is the moment in seconds.
+    pub time: f64,
+    /// view is where the camera is and where it looks.
+    pub view: CameraView,
+    /// curves holds pitch, yaw and roll as the curves show them. They can hold whole turns that the view does not have.
+    pub curves: [f64; 3],
+    /// aspect is the shape of the picture, as its width divided by its height.
+    pub aspect: f64 = 1.7777777777777777,
+    /// fov is the field of view in degrees.
+    pub fov: f64 = 90.0,
+    /// lens_scale is the size of the lens, or nothing for the usual one.
+    pub lens_scale: Option<f64> = .None,
+    /// is_free is false when the camera rides on a player at this key.
+    pub is_free: bool = true,
+    /// attach is how it rides on a player, or nothing. A free key can keep it for later.
+    pub attach: Option<CameraAttach> = .None,
+}
+
+/// channel returns the number of a curve: x, y, z, pitch, yaw, roll or the shape of the picture.
+pub fn ShotKey.channel(key: ShotKey, channel: u64) -> f64 requires channel <= 6 {
+    if channel < 3 { return key.view.position[channel] }
+    if channel < 6 { key.curves[channel - 3] } else { key.aspect }
+}
