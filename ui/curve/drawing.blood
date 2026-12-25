@@ -1,0 +1,178 @@
+namespace dolly_ui.curve
+
+/// EASE_GOLD is the color of an ease handle.
+pub const EASE_GOLD: dolly_ui.Color = dolly_ui.Color { red: 242, green: 193, blue: 78 }
+
+/// LabelSide says which part of a label is at its x.
+@derive(Copy, Eq)
+pub enum LabelSide {
+    /// Start puts the left end at the x.
+    Start,
+    /// Middle puts the middle at the x.
+    Middle,
+    /// End puts the right end at the x.
+    End,
+}
+
+/// GridLine is a straight line on the canvas.
+@derive(Copy, Eq)
+pub struct GridLine {
+    /// from is where the line starts.
+    pub from: (f64, f64),
+    /// to is where the line ends.
+    pub to: (f64, f64),
+}
+
+/// AxisLabel is a label next to an axis.
+@derive(Eq)
+pub struct AxisLabel {
+    /// x is the canvas x of the side.
+    pub x: f64,
+    /// y is the canvas y of the middle.
+    pub y: f64,
+    /// side is the part of the label at the x.
+    pub side: LabelSide,
+    /// text is the text to show.
+    pub text: str,
+}
+
+/// KeyMark is the diamond of a key.
+@derive(Copy, Eq)
+pub struct KeyMark {
+    /// index is the key.
+    pub index: u64,
+    /// x is the canvas x of the middle.
+    pub x: f64,
+    /// y is the canvas y of the middle.
+    pub y: f64,
+    /// radius is the distance from the middle to each corner.
+    pub radius: f64,
+    /// is_selected says whether the key is selected.
+    pub is_selected: bool,
+}
+
+/// HandleArm is an ease handle with the line to its key.
+@derive(Copy, Eq)
+pub struct HandleArm {
+    /// key is the canvas position of the key.
+    pub key: (f64, f64),
+    /// knob is the canvas position of the handle.
+    pub knob: (f64, f64),
+    /// has_knob says whether to draw the knob and let the person drag it. It is false when the handle is outside the plot.
+    pub has_knob: bool,
+}
+
+/// fits_plot reports whether a canvas is large enough for a plot.
+pub fn fits_plot(width: f64, height: f64, scale: f64) -> bool { width >= whole_px(scale, 110.0) && height >= whole_px(scale, 65.0) }
+
+/// level_line returns the line across the plot at a canvas y.
+priv fn level_line(plot: PlotBounds, y: f64) -> GridLine { GridLine { from: (plot.rect.left, y), to: (plot.rect.right, y) } }
+
+/// upright_line returns the line down the plot at a time.
+priv fn upright_line(plot: PlotBounds, time: f64) -> GridLine {
+    let x = plot.x_at(time)
+    GridLine { from: (x, plot.rect.top), to: (x, plot.rect.bottom) }
+}
+
+/// time_ticks returns the five times that the time axis marks.
+priv fn time_ticks(plot: PlotBounds) -> Vec<f64> { [plot.start + plot.duration() * at.to_f64() / 4.0 for at in 0u64..5] }
+
+/// value_ticks returns the canvas y of the three values that the value axis marks.
+priv fn value_ticks(plot: PlotBounds) -> [f64; 3] { [plot.rect.top, plot.rect.top + (plot.rect.bottom - plot.rect.top) / 2.0, plot.rect.bottom] }
+
+/// time_lines returns the grid lines of the time axis.
+pub fn PlotBounds.time_lines(plot: PlotBounds) -> Vec<GridLine> { [upright_line(plot, time) for time in time_ticks(plot)] }
+
+/// grid_lines returns the grid: three lines across and five down.
+pub fn PlotBounds.grid_lines(plot: PlotBounds) -> Vec<GridLine> {
+    let lines: Vec<GridLine> = [level_line(plot, y) for y in value_ticks(plot)]
+    for line in plot.time_lines() { lines.push(line) }
+    lines
+}
+
+/// value_labels returns the labels of the value axis. `text` writes a value.
+pub fn PlotBounds.value_labels(plot: PlotBounds, scale: f64, text: f64 -> str) -> Vec<AxisLabel> {
+    let x = plot.rect.left - whole_px(scale, 8.0)
+    [AxisLabel { x, y, side: .End, text: text(plot.value_at(y)) } for y in value_ticks(plot)]
+}
+
+/// time_labels returns the labels of the time axis. The first and last ones stay inside the plot.
+pub fn PlotBounds.time_labels(plot: PlotBounds, scale: f64) -> Vec<AxisLabel> {
+    // Write the time below each line.
+    let y = plot.rect.bottom + whole_px(scale, 15.0)
+    let labels: Vec<AxisLabel> = []
+    for time in time_ticks(plot) {
+        labels.push(AxisLabel { x: plot.x_at(time), y, side: .Middle, text: "${std.text.fmt_f64_fixed_ties_even(time, 2)}s" })
+    }
+
+    // Keep the labels at the ends inside.
+    labels[0].side = .Start
+    labels[4].side = .End
+    labels
+}
+
+/// playhead_line returns the line of the playhead, or none when its time is not visible.
+pub fn PlotBounds.playhead_line(plot: PlotBounds, time: f64) -> Option<GridLine> {
+    if plot.start <= time && time <= plot.end { .Some(upright_line(plot, time)) } else { .None }
+}
+
+/// key_points returns the canvas positions of the keys, for drawing them and finding the one under the pointer.
+/// A key above or below the visible values shows at the edge.
+pub fn PlotBounds.key_points(plot: PlotBounds, pairs: [(f64, f64)], scale: f64) -> Vec<(f64, f64)> {
+    let edge = whole_px(scale, 2.0)
+    [(plot.x_at(pair.0), held(plot.y_at(pair.1), plot.rect.top + edge, plot.rect.bottom - edge)) for pair in pairs]
+}
+
+/// key_marks returns the diamonds of the keys whose time is visible. `reach` is how far past the plot a key still shows.
+pub fn PlotBounds.key_marks(plot: PlotBounds, points: [(f64, f64)], selected: Option<u64>, reach: f64, scale: f64) -> Vec<KeyMark> {
+    let marks: Vec<KeyMark> = []
+    for index in 0..points.len() {
+        let (x, y) = points[index]
+        if x < plot.rect.left - reach || x > plot.rect.right + reach { continue }
+        let is_selected = selected == .Some(index)
+        marks.push(KeyMark { index, x, y, radius: if is_selected { whole_px(scale, 5.0) } else { 4.5 * scale }, is_selected })
+    }
+    marks
+}
+
+/// normalized_pairs fits another channel's curve into the plot, to compare the shapes. A level curve runs through the middle.
+pub fn PlotBounds.normalized_pairs(plot: PlotBounds, pairs: [(f64, f64)]) -> Vec<(f64, f64)> {
+    // Measure the curve.
+    let values: Vec<f64> = [pair.1 for pair in pairs]
+    let .Some(shown) = range_of(values) else { return [] }
+    let span = shown.high - shown.low
+
+    // Use the middle eight tenths of the plot.
+    let height = plot.range.high - plot.range.low
+    [(pair.0, plot.range.low + height * (if span <= 0.0 { 0.5 } else { 0.1 + 0.8 * (pair.1 - shown.low) / span })) for pair in pairs]
+}
+
+/// handle_arm returns how to draw an ease handle, or none when the keys are too close together.
+pub fn PlotBounds.handle_arm(plot: PlotBounds, span: CurveSpan, side: HandleSide, handles: [f64; 4], scale: f64) -> Option<HandleArm> {
+    // Place the handle.
+    if !span.has_room(scale) { return .None }
+    let knob = span.handle_point(side, handles)
+    let rect = plot.rect
+
+    // Allow one pixel for rounding at the edge.
+    let has_knob = rect.left - 1.0 <= knob.0 && knob.0 <= rect.right + 1.0 && rect.top - 1.0 <= knob.1 && knob.1 <= rect.bottom + 1.0
+    .Some(HandleArm { key: if side == .Out { span.from } else { span.to }, knob, has_knob })
+}
+
+/// nearest_point returns the point closest to a canvas position within a radius. The first one wins a tie.
+pub fn nearest_point(points: [(f64, f64)], x: f64, y: f64, radius: f64) -> Option<u64> {
+    // Find the closest point.
+    let best: Option<u64> = .None
+    let least: f64 = 0.0
+    for at in 0..points.len() {
+        let (dx, dy) = (points[at].0 - x, points[at].1 - y)
+        let distance = dx * dx + dy * dy
+        if best.is_none() || distance < least {
+            best = .Some(at)
+            least = distance
+        }
+    }
+
+    // Check the radius.
+    if least <= radius * radius { best } else { .None }
+}

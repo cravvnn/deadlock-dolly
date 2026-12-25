@@ -1,0 +1,49 @@
+namespace dolly_ui.curve
+
+/// FACE_DETAILS are the wire numbers of the face channels, in the order of FACE_LABELS.
+priv const FACE_DETAILS: [u32; 9] = [25, 12, 13, 14, 29, 26, 27, 28, 15]
+
+/// MOVE_LABELS are the names of the move channels.
+pub const MOVE_LABELS: [str; 9] = ["X", "Y", "Z", "Pitch", "Yaw", "Roll", "Scale", "Intensity", "Softness"]
+
+/// FACE_LABELS are the names of the face channels.
+pub const FACE_LABELS: [str; 9] = ["Strength", "Blink", "Smile", "Brows", "Tilt", "Squint", "Sneer", "Pucker", "Jaw"]
+
+/// AnimSource is the list of keys that the plot shows.
+@derive(Copy, Eq)
+pub enum AnimSource {
+    /// Move shows the move keys of an object.
+    Move,
+    /// Face shows the face keys of a character.
+    Face,
+}
+
+/// AnimChannel is one number of an object's keys that a plot can show.
+@derive(Copy, Eq)
+pub struct AnimChannel {
+    /// source is the list of keys.
+    pub source: AnimSource,
+    /// at is the place in MOVE_LABELS or FACE_LABELS.
+    pub at: u64,
+}
+
+/// wire returns the channel number that an edit sends to the timeline.
+pub fn AnimChannel.wire(channel: AnimChannel) -> u32 { if channel.source == .Face { FACE_DETAILS[channel.at] } else { channel.at.to_u32() } }
+
+/// label returns the name to show.
+pub fn AnimChannel.label(channel: AnimChannel) -> str { if channel.source == .Face { FACE_LABELS[channel.at].clone() } else { MOVE_LABELS[channel.at].clone() } }
+
+/// anim_least_room returns half of the smallest range that a plot of the channel shows before it adds room.
+priv fn anim_least_room(channel: AnimChannel) -> f64 {
+    if channel.source == .Face { return 5.0 }
+    if channel.at < 3 { return 10.0 }
+    if channel.at < 6 { return 3.0 }
+    if channel.at == 7 { 1.0 } else { 0.1 }
+}
+
+/// axis_text returns a value of the channel as the value axis shows it.
+pub fn AnimChannel.axis_text(channel: AnimChannel, value: f64) -> str {
+    if channel.source == .Face { return std.text.fmt_f64_fixed_ties_even(value, 0) }
+    if channel.at == 6 || channel.at == 8 { return std.text.fmt_f64_fixed_ties_even(value, 3) }
+    whole_or_tenths(value)
+}

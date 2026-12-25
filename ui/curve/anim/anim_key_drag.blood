@@ -1,0 +1,52 @@
+namespace dolly_ui.curve
+
+/// KEY_GAP is the shortest time that a drag leaves between two keys, in seconds.
+priv const KEY_GAP: f64 = 2e-3
+
+/// LAST_TIME is the latest time of a key, in seconds.
+priv const LAST_TIME: f64 = 300.0
+
+/// AnimKeyDrag is a drag of a key in the plot of an object.
+@derive(Eq)
+pub struct AnimKeyDrag {
+    /// row is the key before the drag.
+    row: AnimRow,
+    /// plot is the plot when the drag began. It stays the same during the drag.
+    plot: PlotBounds,
+    /// from is the canvas position where the drag began.
+    from: (f64, f64),
+    /// low is the earliest time that the key can move to.
+    low: f64,
+    /// high is the latest time that the key can move to.
+    high: f64,
+    /// target is the new time and number, or none before the pointer moves.
+    pub target: Option<(f64, f64)> = .None,
+}
+
+/// begin starts to drag a row of a track from a canvas position. The key stays between its neighbors.
+pub fn AnimKeyDrag.begin(rows: [AnimRow], at: u64, plot: PlotBounds, x: f64, y: f64) -> AnimKeyDrag {
+    let low = if at > 0 { rows[at - 1].time + KEY_GAP } else { 0.0 }
+    let high = if at + 1 < rows.len() { rows[at + 1].time - KEY_GAP } else { LAST_TIME }
+    AnimKeyDrag { row: rows[at], plot, from: (x, y), low, high }
+}
+
+/// move_to moves the key to a canvas position. The time stays until the pointer moves four design pixels sideways.
+/// A position that gives no finite number changes nothing.
+pub fn AnimKeyDrag.move_to(mut drag: AnimKeyDrag, x: f64, y: f64, scale: f64) {
+    // Work out the number.
+    let plot = drag.plot
+    let value = drag.row.value + plot.value_at(y) - plot.value_at(drag.from.1)
+    if !value.is_finite() || !x.is_finite() { return }
+
+    // Work out the time.
+    let is_sideways = (x - drag.from.0).abs() >= 4.0 * scale
+    let time = drag.row.time + (if is_sideways { plot.time_at(x) - plot.time_at(drag.from.0) } else { 0.0 })
+    drag.target = .Some((rounded(held(time, drag.low, drag.high), 4), value))
+}
+
+/// finish returns the change to save, or none when the pointer did not move.
+pub fn AnimKeyDrag.finish(drag: AnimKeyDrag, channel: AnimChannel) -> Option<AnimEdit> {
+    let .Some((time, value)) = drag.target else { return .None }
+    let moved: Option<f64> = if time == drag.row.time { .None } else { .Some(time) }
+    .Some(.Value { index: drag.row.index, channel, value, time: moved })
+}
