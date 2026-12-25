@@ -1,0 +1,34 @@
+namespace dolly_replay.lift.focus
+
+/// SpectateMode selects how the engine camera follows a spectated player.
+@derive(Copy, Eq)
+pub enum SpectateMode {
+    /// FirstPerson places the camera in the player's eyes.
+    FirstPerson,
+    /// ThirdPerson orbits behind the player.
+    ThirdPerson,
+    /// Free detaches the camera at the player's focus pose.
+    Free,
+}
+
+/// SpectateCommand holds the engine console command string built for a resolved player.
+@derive(Eq)
+pub struct SpectateCommand {
+    /// player_index is the 1-based controller entity index.
+    pub player_index: u32,
+    /// mode is the requested spectate camera mode.
+    pub mode: SpectateMode,
+    /// command is the Source 2 console command line.
+    pub command: str,
+}
+
+/// build_spectate_command constructs a validated Source 2 spectate command for a player slot.
+pub fn build_spectate_command(player_index: u32, mode: SpectateMode) -> SpectateCommand fails { FocusError } {
+    if player_index == 0 || player_index >= 0x7FFF { fail rejected_err("Choose a valid replay player.") }
+    let command = match mode {
+        .FirstPerson => "spec_mode 4; spec_player $player_index",
+        .ThirdPerson => "spec_mode 5; spec_player $player_index",
+        .Free => "spec_mode 6",
+    }
+    SpectateCommand { player_index, mode, command }
+}

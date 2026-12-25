@@ -1,0 +1,153 @@
+namespace dolly_replay.lift
+
+/// filter_lifted_heroes selects heroes matching the filter mode and camera distance cap.
+pub fn filter_lifted_heroes(
+    heroes: [LiftHero], camera_pos: [f64; 3], mode: FilterMode = .NearCamera, selected_handle: i64 = 0,
+    max_heroes: i64 = MAX_HEROES, near_radius: f64 = DEFAULT_NEAR_CAMERA_RADIUS,
+) -> Vec<LiftHero> {
+    // Discard heroes without samples.
+    let valid: Vec<LiftHero> = [h.clone() for h in heroes if !h.samples.is_empty()]
+    if valid.is_empty() { return [] }
+    if mode == .Selected && selected_handle != 0 {
+        for hero in valid {
+            if hero.handle == selected_handle { return [hero.clone()] }
+        }
+    }
+
+    // Rank remaining heroes by distance from camera_pos.
+    let ranked = sort_heroes_by_distance(valid, camera_pos)
+    let limit = std.num.max(1, max_heroes).to_u64()
+    if mode == .Selected { return ranked[..1].to_vec() }
+    if mode == .NearCamera {
+        let in_range: Vec<LiftHero> = [h.clone() for h in ranked if dist3(h.samples[0].origin, camera_pos) <= near_radius]
+        let chosen: Vec<LiftHero> = if !in_range.is_empty() { in_range } else { ranked[..std.num.min(4u64, ranked.len())].to_vec() }
+        return chosen[..std.num.min(limit, chosen.len())].to_vec()
+    }
+    ranked[..std.num.min(limit, ranked.len())].to_vec()
+}
+
+/// sort_heroes_by_distance orders heroes stably from nearest to farthest from camera_pos.
+priv fn sort_heroes_by_distance(heroes: [LiftHero], camera_pos: [f64; 3]) -> Vec<LiftHero> {
+    let ranked: Vec<(f64, u64, LiftHero)> = []
+    for i in 0..heroes.len() { ranked.push((dist3(heroes[i].samples[0].origin, camera_pos), i, heroes[i].clone())) }
+    for i in 1..ranked.len() {
+        let j = i
+        while j > 0 && ranked[j].0 < ranked[j - 1].0 {
+            let tmp = ranked[j].clone()
+            ranked[j] = ranked[j - 1].clone()
+            ranked[j - 1] = tmp
+            j -= 1
+        }
+    }
+    [entry.2.clone() for entry in ranked]
+}
+
+/// filter_lifted_scene_entities retains nearby scene entities ordered by priority then distance.
+pub fn filter_lifted_scene_entities(
+    entities: [LiftSceneEntity], ref_positions: [[f64; 3]],
+    max_entities: i64 = DEFAULT_MAX_SCENE_ENTITIES, near_radius: f64 = DEFAULT_SCENE_RADIUS,
+) -> Vec<LiftSceneEntity> {
+    // Reject empty budgets and entities without samples.
+    if max_entities <= 0 { return [] }
+    let ranked: Vec<(i64, f64, LiftSceneEntity)> = []
+    for ent in entities {
+        if ent.samples.is_empty() { continue }
+        let prio = clamp_i64(if ent.priority == 0 { 3 } else { ent.priority }, 1, 5)
+        let dist = nearest_distance(ent.samples[0].origin, ref_positions)
+        if !ref_positions.is_empty() {
+            let allowed = if prio == 1 { if near_radius > 4800.0 { near_radius } else { 4800.0 } }
+                else if prio == 2 { near_radius }
+                else { if near_radius < 1800.0 { near_radius } else { 1800.0 } }
+            if dist > allowed { continue }
+        }
+        ranked.push((prio, dist, ent.clone()))
+    }
+
+    // Sort stably by (priority, distance) and take up to max_entities.
+    for i in 1..ranked.len() {
+        let j = i
+        while j > 0 && is_before(ranked[j], ranked[j - 1]) {
+            let tmp = ranked[j].clone()
+            ranked[j] = ranked[j - 1].clone()
+            ranked[j - 1] = tmp
+            j -= 1
+        }
+    }
+    let limit = std.num.min(max_entities.to_u64(), ranked.len())
+    [ranked[i].2.clone() for i in 0..limit]
+}
+
+/// is_before orders scene entity tuples by priority and then distance.
+priv fn is_before(a: (i64, f64, LiftSceneEntity), b: (i64, f64, LiftSceneEntity)) -> bool {
+    a.0 < b.0 || (a.0 == b.0 && a.1 < b.1)
+}
+
+/// nearest_distance returns the minimum distance from origin to any reference point.
+priv fn nearest_distance(origin: [f64; 3], refs: [[f64; 3]]) -> f64 {
+    if refs.is_empty() { return 0.0 }
+    let best = dist3(origin, refs[0])
+    for i in 1..refs.len() {
+        let d = dist3(origin, refs[i])
+        if d < best { best = d }
+    }
+    best
+}
+
+/// pose_differs returns true when two bone lists differ in bone set or any angle exceeds eps_deg.
+pub fn pose_differs(a: [LiftBone], b: [LiftBone], eps_deg: f64 = 1.5) -> bool {
+    if a.len() != b.len() { return true }
+    for ba in a {
+        let matched = false
+        for bb in b {
+            if ba.name == bb.name {
+                if (ba.angles[0] - bb.angles[0]).abs() > eps_deg || (ba.angles[1] - bb.angles[1]).abs() > eps_deg
+                    || (ba.angles[2] - bb.angles[2]).abs() > eps_deg {
+                    return true
+                }
+                matched = true
+                break
+            }
+        }
+        if !matched { return true }
+    }
+    false
+}
+
+/// select_top_bones returns up to limit bones ranked by L1 rotation magnitude.
+pub fn select_top_bones(bones: [LiftBone], limit: u64) -> Vec<LiftBone> {
+    // Rank bones by L1 rotation magnitude and keep the top limit.
+    if limit == 0 || bones.is_empty() { return [] }
+    if bones.len() <= limit { return bones.to_vec() }
+    let ranked: Vec<(f64, LiftBone)> = [
+        (b.angles[0].abs() + b.angles[1].abs() + b.angles[2].abs(), b.clone()) for b in bones
+    ]
+    for i in 1..ranked.len() {
+        let j = i
+        while j > 0 && ranked[j].0 > ranked[j - 1].0 {
+            let tmp = ranked[j].clone()
+            ranked[j] = ranked[j - 1].clone()
+            ranked[j - 1] = tmp
+            j -= 1
+        }
+    }
+    [ranked[i].1.clone() for i in 0..limit]
+}
+
+/// bones_to_pose_json encodes a non-empty bone list as a Dolly bind-preset pose JSON object.
+pub fn bones_to_pose_json(bones: [LiftBone]) -> std.json.Value {
+    // Encode each bone rotation as a three-element JSON array.
+    if bones.is_empty() { return .Null }
+    let bone_map = std.json.object()
+    for bone in bones {
+        let vals: Vec<std.json.Value> = [
+            std.json.Value.from_f64(bone.angles[0]),
+            std.json.Value.from_f64(bone.angles[1]),
+            std.json.Value.from_f64(bone.angles[2]),
+        ]
+        bone_map.push(bone.name, .List { items: vals.items })
+    }
+    let pose = std.json.object()
+    pose.push("preset", .Str { value: "bind" })
+    pose.push("bones", bone_map.finish())
+    pose.finish()
+}

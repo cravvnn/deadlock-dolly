@@ -1,0 +1,40 @@
+namespace dolly_replay.lift.repair
+
+/// MAX_REPAIR_PACKET is the largest raw or decompressed packet inspected by repair.
+pub const MAX_REPAIR_PACKET: u64 = 8 * 1024 * 1024
+
+/// compress_literal encodes data as an uncompressed literal-only Snappy block.
+pub fn compress_literal(data: [u8]) -> Vec<u8> {
+    // Empty input encodes as a zero length varint.
+    if data.is_empty() { return [0u8] }
+    let out = std.bytes.Bytes.new()
+    for byte in write_varint(data.len()) { out.push_byte(byte) }
+
+    // Emit a single literal tag followed by the raw bytes.
+    let size = data.len() - 1
+    if size < 60 {
+        out.push_byte((size << 2).to_u8())
+    } else {
+        let width: u64 = 0
+        let probe = size
+        while probe > 0 {
+            width += 1
+            probe = probe >> 8
+        }
+        out.push_byte(((59 + width) << 2).to_u8())
+        for shift in 0..width { out.push_byte(((size >> (shift * 8)) & 0xFF).to_u8()) }
+    }
+    out.push_bytes(data)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// decode_packet decodes a packet payload using dolly_replay.snappy when compressed.
+pub fn decode_packet(payload: [u8], is_compressed: bool) -> Vec<u8> fails { RepairError } {
+    if payload.len() > MAX_REPAIR_PACKET { fail repair_err("A replay packet is too large to repair safely.") }
+    if !is_compressed { return payload.to_vec() }
+    let decoded = try { dolly_replay.snappy.decode(payload, MAX_REPAIR_PACKET)? } catch {
+        dolly_replay.snappy.SnappyError.TooLarge => fail repair_err("A replay packet is too large to repair safely."),
+        dolly_replay.snappy.SnappyError.Corrupt => fail repair_err("The replay's compressed packet is invalid."),
+    }
+    decoded
+}

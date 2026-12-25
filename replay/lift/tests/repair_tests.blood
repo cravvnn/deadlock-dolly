@@ -1,0 +1,184 @@
+namespace dolly_replay.lift.repair
+
+/// FakeRepairHost stores files and stamps in memory for TOCTOU repair testing.
+priv struct FakeRepairHost {
+    /// files maps paths to raw bytes.
+    files: Map<str, Vec<u8>> = Map.new(),
+    /// stamps maps paths to FileStamp values.
+    stamps: Map<str, FileStamp> = Map.new(),
+    /// flip_stamp_on_read mutates the source stamp after reading to simulate replacement.
+    flip_stamp_on_read: bool = false,
+}
+
+impl RepairHost for FakeRepairHost {
+    /// repair_file_stamp returns the cached stamp for path.
+    fn repair_file_stamp(mut host: Self, path: str) -> FileStamp fails { RepairError } {
+        host.stamps.lookup(path) ?? fail repair_err("Missing stamp: $path")
+    }
+    /// repair_read_all reads bytes and optionally simulates concurrent file modification.
+    fn repair_read_all(mut host: Self, path: str) -> Vec<u8> fails { RepairError } {
+        let data = host.files.lookup(path) ?? fail repair_err("Missing file: $path")
+        if host.flip_stamp_on_read {
+            if host.stamps.lookup(path) is .Some(st) {
+                host.stamps.insert(path.clone(), FileStamp { mtime_ns: st.mtime_ns + 1, ..st })
+            }
+        }
+        data
+    }
+    /// repair_write_new refuses overwriting existing paths and stores repaired bytes.
+    fn repair_write_new(mut host: Self, path: str, bytes: [u8]) fails { RepairError } {
+        if host.files.contains(path) { fail repair_err("Output already exists.") }
+        host.files.insert(path.clone(), bytes.to_vec())
+    }
+}
+
+/// push_varint_bytes appends a varint to out.
+priv fn push_varint_bytes(mut out: std.bytes.Bytes, value: u64) {
+    for b in write_varint(value) { out.push_byte(b) }
+}
+
+/// push_pb_varint appends a protobuf varint field.
+priv fn push_pb_varint(mut out: std.bytes.Bytes, number: u64, value: u64) {
+    push_varint_bytes(mut out, number << 3)
+    push_varint_bytes(mut out, value)
+}
+
+/// push_pb_bytes appends a length-delimited protobuf field.
+priv fn push_pb_bytes(mut out: std.bytes.Bytes, number: u64, payload: [u8]) {
+    push_varint_bytes(mut out, (number << 3) | 2)
+    push_varint_bytes(mut out, payload.len())
+    out.push_bytes(payload)
+}
+
+/// push_pb_fixed32 appends a fixed32 protobuf field.
+priv fn push_pb_fixed32(mut out: std.bytes.Bytes, number: u64, bits: u32) {
+    push_varint_bytes(mut out, (number << 3) | 5)
+    out.push_u32_le(bits)
+}
+
+/// write_net_message writes one Source 2 network message (small ubitvar kind, varint length, payload).
+priv fn write_net_message(mut out: std.bytes.Bytes, kind: u32, payload: [u8]) {
+    // Use bit-aligned framing by writing 6-bit ubitvar + 8-bit varint + raw bytes packed with BitWriter.
+    let writer = dolly_replay.bitio.BitWriter.new()
+    writer.write_ubitvar(kind)
+    writer.write_uvarint(payload.len())
+    writer.write_bytes(payload)
+    out.push_bytes(writer.finish())
+}
+
+/// build_spawn_load encodes a qualifying incomplete spawn-group load message (kind 8).
+priv fn build_spawn_load(group: u64) -> Vec<u8> {
+    let pb = std.bytes.Bytes.new()
+    push_pb_varint(mut pb, 4, group)
+    push_pb_bytes(mut pb, 8, b"manifest")
+    push_pb_varint(mut pb, 9, 0)
+    push_pb_varint(mut pb, 11, 1)
+    std.bytes.Bytes.into_vec(move pb)
+}
+
+/// build_spawn_update encodes a completed spawn-group manifest update message (kind 9).
+priv fn build_spawn_update(group: u64) -> Vec<u8> {
+    let pb = std.bytes.Bytes.new()
+    push_pb_varint(mut pb, 1, group)
+    push_pb_bytes(mut pb, 2, b"done")
+    push_pb_varint(mut pb, 3, 0)
+    std.bytes.Bytes.into_vec(move pb)
+}
+
+/// wrap_demo_packet wraps network bytes inside CDemoPacket field 3.
+priv fn wrap_demo_packet(network: [u8]) -> Vec<u8> {
+    let pb = std.bytes.Bytes.new()
+    push_pb_bytes(mut pb, 3, network)
+    std.bytes.Bytes.into_vec(move pb)
+}
+
+/// push_demo_record appends one demo record frame.
+priv fn push_demo_record(mut out: std.bytes.Bytes, command: u32, tick: u32, payload: [u8]) {
+    push_varint_bytes(mut out, command.to_u64())
+    push_varint_bytes(mut out, tick.to_u64())
+    push_varint_bytes(mut out, payload.len())
+    out.push_bytes(payload)
+}
+
+/// synthetic_repair_demo builds a complete .dem with two identical incomplete loads and a later update.
+priv fn synthetic_repair_demo(compressed: bool) -> Vec<u8> {
+    // Build the FILE_HEADER record with the required 8-byte magic stamp.
+    let head_pb = std.bytes.Bytes.new()
+    push_pb_bytes(mut head_pb, 1, [0x50, 0x42, 0x44, 0x45, 0x4D, 0x53, 0x32, 0])
+    push_pb_bytes(mut head_pb, 5, b"dl_midtown")
+    let header_payload = std.bytes.Bytes.into_vec(move head_pb)
+
+    // Pack two identical incomplete loads (kind 8) followed by a completed update (kind 9) into one packet.
+    let writer = dolly_replay.bitio.BitWriter.new()
+    let load_pb = build_spawn_load(42)
+    let update_pb = build_spawn_update(42)
+    for _ in 0..2 {
+        writer.write_ubitvar(8)
+        writer.write_uvarint(load_pb.len())
+        writer.write_bytes(load_pb)
+    }
+    writer.write_ubitvar(9)
+    writer.write_uvarint(update_pb.len())
+    writer.write_bytes(update_pb)
+    let raw_pkt = wrap_demo_packet(writer.finish())
+    let pkt_payload = if compressed { compress_literal(raw_pkt) } else { raw_pkt }
+    let pkt_cmd = dolly_replay.demofile.PACKET | (if compressed { dolly_replay.demofile.COMPRESSED } else { 0 })
+
+    // Append records and record footer offsets.
+    let body = std.bytes.Bytes.new()
+    push_demo_record(mut body, dolly_replay.demofile.FILE_HEADER, dolly_replay.demofile.SIGNON_TICK, header_payload)
+    push_demo_record(mut body, pkt_cmd, 10, pkt_payload)
+    let empty: Vec<u8> = []
+    push_demo_record(mut body, dolly_replay.demofile.STOP, 10, empty)
+    let spawn_off = (dolly_replay.demofile.HEADER_SIZE + body.len()).to_u32()
+    push_demo_record(mut body, dolly_replay.demofile.SPAWN_GROUPS, 10, empty)
+    let info_off = (dolly_replay.demofile.HEADER_SIZE + body.len()).to_u32()
+    let info_pb = std.bytes.Bytes.new()
+    push_pb_fixed32(mut info_pb, 1, (1.0f32).to_bits())
+    push_pb_varint(mut info_pb, 2, 10)
+    push_demo_record(mut body, dolly_replay.demofile.FILE_INFO, 10, std.bytes.Bytes.into_vec(move info_pb))
+
+    // Prepend the 16-byte DemoHeader.
+    let out = dolly_replay.demofile.DemoHeader { file_info: info_off, spawn_groups: spawn_off }.encode()
+    for byte in std.bytes.Bytes.into_vec(move body) { out.push(byte) }
+    out
+}
+
+test "compress_literal roundtrips cleanly through dolly_replay.snappy.decode" {
+    let sample = std.bytes.of_str("deadlock dolly replay repair literal payload repeated bytes 0123456789")
+    let encoded = compress_literal(sample)
+    assert dolly_replay.snappy.decode(encoded, MAX_REPLAY_FILE)? == sample
+    assert dolly_replay.snappy.decode(compress_literal([]), 16)?.is_empty()
+}
+
+test "repair_bytes fixes uncompressed and compressed incomplete spawn groups" {
+    for compressed in [false, true] {
+        let orig = synthetic_repair_demo(compressed)
+        let repaired = repair_bytes(orig)?
+        assert repaired.stats.patched_records == 1
+        assert repaired.stats.cleared_flags == 2
+
+        // Re-running repair on the already fixed copy must find zero matching patterns.
+        assert (try repair_bytes(repaired.bytes)).is_err()
+    }
+}
+
+test "repair_replay enforces .dem paths, no overwrite and TOCTOU stamps" {
+    let orig = synthetic_repair_demo(false)
+    let host = FakeRepairHost {}
+    host.files.insert("/in.dem", orig.clone())
+    host.stamps.insert("/in.dem", FileStamp { dev: 1, ino: 2, size: orig.len(), mtime_ns: 100 })
+
+    // Refuse same path or non-.dem output.
+    assert (try repair_replay(mut host, "/in.dem", "/in.dem")).is_err()
+    assert (try repair_replay(mut host, "/in.dem", "/out.txt")).is_err()
+
+    // Happy path publishes the repaired copy.
+    let stats = repair_replay(mut host, "/in.dem", "/out.dem")?
+    assert stats.cleared_flags == 2
+    assert host.files.contains("/out.dem")
+
+    // Concurrent source modification fails closed.
+    host.flip_stamp_on_read = true
+    assert (try repair_replay(mut host, "/in.dem", "/out2.dem")).is_err()
+}

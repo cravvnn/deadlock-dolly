@@ -1,0 +1,222 @@
+namespace dolly_replay.lift.focus
+
+/// PI is the circle constant used for degree/radian conversions.
+priv const PI: f64 = 3.141592653589793
+
+/// radians converts degrees to radians.
+priv fn radians(degrees: f64) -> f64 { degrees * PI / 180.0 }
+
+/// degrees converts radians to degrees.
+priv fn degrees(rad: f64) -> f64 { rad * 180.0 / PI }
+
+/// compute_focus_pose places the free camera 160 units behind and 24 units above the player's eye.
+pub fn compute_focus_pose(
+    origin: [f64; 3], angles: [f64; 3], eye_angles: [f64; 3], local_eye: [f64; 3], current_pose: [f64; 7],
+) -> FocusPose {
+    // Derive the rotated basis vectors from player body angles.
+    let (sp, cp) = (radians(angles[0]).sin(), radians(angles[0]).cos())
+    let (sy, cy) = (radians(angles[1]).sin(), radians(angles[1]).cos())
+    let (sr, cr) = (radians(angles[2]).sin(), radians(angles[2]).cos())
+    let forward: [f64; 3] = [cp * cy, cp * sy, -sp]
+    let right: [f64; 3] = [-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp]
+    let up: [f64; 3] = [cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp]
+
+    // Transform the local eye offset into world space and back off along the aim heading.
+    let eye: [f64; 3] = [
+        origin[0] + forward[0] * local_eye[0] + right[0] * local_eye[1] + up[0] * local_eye[2],
+        origin[1] + forward[1] * local_eye[0] + right[1] * local_eye[1] + up[1] * local_eye[2],
+        origin[2] + forward[2] * local_eye[0] + right[2] * local_eye[1] + up[2] * local_eye[2],
+    ]
+    let heading = radians(eye_angles[1])
+    FocusPose {
+        x: eye[0] - 160.0 * heading.cos(), y: eye[1] - 160.0 * heading.sin(), z: eye[2] + 24.0,
+        pitch: degrees((24.0f64).atan2(160.0)), yaw: eye_angles[1], roll: current_pose[5], aspect_ratio: current_pose[6],
+    }
+}
+
+/// player_freecam_pose samples a player's verified pose once, checking structure and mutability consistency.
+pub fn player_freecam_pose<M: FocusMemory>(
+    mut mem: M, profile: FocusProfile, player: ResolvedPlayer, fields: FocusFields, current_pose: [f64; 7],
+    mut evidence: FocusEvidence, baseline: Option<[(str, Vec<u8>)]>, mut snapshot: Vec<MemoryRead>,
+) -> FocusPose fails { FocusError } {
+    // Validate offsets, current camera pose and session ownership.
+    evidence.stage = "camera_fields"
+    if !fields.is_valid() { fail rejected_err("Player camera fields are not ready. Wait for camera setup to complete.") }
+    if !is_valid_current_pose(current_pose) { fail rejected_err("The current free-camera view is unavailable.") }
+    if !mem.focus_is_owned() { fail rejected_err("The replay session is not active.") }
+
+    // Walk and verify pawn and scene node identity pointers.
+    let reads: Vec<MemoryRead> = []
+    let (node, pawn) = read_pawn_scene(mut mem, profile, player, fields, mut reads, mut evidence, baseline)?
+    snapshot = reads.clone()
+
+    // Read the four mutable view blocks.
+    evidence.stage = "pose_sample"
+    let origin_raw = mem.focus_read_bytes(node + fields.player_origin, 12)?
+    let angles_raw = mem.focus_read_bytes(node + fields.player_angles, 12)?
+    let eye_ang_raw = mem.focus_read_bytes(pawn + fields.eye_angles, 12)?
+    let eye_off_raw = mem.focus_read_bytes(pawn + fields.eye_offset, 36)?
+
+    // Decode and bound-check each sampled vector.
+    let origin = decode_checked_vec3(origin_raw, 1e8)?
+    let angles = decode_checked_vec3(angles_raw, 36000.0)?
+    let eye_ang = decode_checked_vec3(eye_ang_raw, 36000.0)?
+    let local_eye = decode_checked_eye(eye_off_raw, 36000.0)?
+    verify_reads_unchanged(mut mem, reads, mut evidence)?
+
+    // Check every mutable block matches on the second read.
+    let changed: Vec<str> = []
+    if mem.focus_read_bytes(node + fields.player_origin, 12)? != origin_raw { changed.push("player_origin") }
+    if mem.focus_read_bytes(node + fields.player_angles, 12)? != angles_raw { changed.push("player_angles") }
+    if mem.focus_read_bytes(pawn + fields.eye_angles, 12)? != eye_ang_raw { changed.push("eye_angles") }
+    if mem.focus_read_bytes(pawn + fields.eye_offset, 36)? != eye_off_raw { changed.push("eye_offset") }
+    verify_reads_unchanged(mut mem, reads, mut evidence)?
+    if !changed.is_empty() {
+        let identity: Vec<(str, Vec<u8>)> = [(r.name.clone(), r.data.clone()) for r in reads]
+        fail FocusError.PoseChanged { changed_fields: changed, identity }
+    }
+    compute_focus_pose(origin, angles, eye_ang, local_eye, current_pose)
+}
+
+/// read_pawn_scene resolves and verifies the player pawn and its owning scene node.
+priv fn read_pawn_scene<M: FocusMemory>(
+    mut mem: M, profile: FocusProfile, player: ResolvedPlayer, fields: FocusFields,
+    mut reads: Vec<MemoryRead>, mut evidence: FocusEvidence, baseline: Option<[(str, Vec<u8>)]>,
+) -> (u64, u64) fails { FocusError } {
+    // Walk entity system -> chunk -> identity -> pawn.
+    evidence.stage = "pose_pawn_identity"
+    let system = read_u64_le(read_tracked(mut mem, mut reads, "entity_system", profile.base + profile.entity_list, 8)?)
+    let chunk = if system != 0 {
+        read_u64_le(read_tracked(mut mem, mut reads, "pawn_chunk", system + 8 * ((player.handle & 0x7FFF) >> 9).to_u64(), 8)?)
+    } else { 0 }
+    if chunk == 0 { fail rejected_err("The selected player is unavailable at this tick.") }
+
+    // Verify the pawn instance, handle, backpointer and vtable.
+    let identity = chunk + profile.identity_stride * (player.handle & 0x1FF).to_u64()
+    let pawn = read_u64_le(read_tracked(mut mem, mut reads, "pawn_instance", identity, 8)?)
+    let handle = read_u32_le(read_tracked(mut mem, mut reads, "pawn_handle", identity + profile.identity_handle, 4)?)
+    let backptr = if pawn != 0 { read_u64_le(read_tracked(mut mem, mut reads, "pawn_backptr", pawn + profile.entity_identity, 8)?) } else { 0 }
+    let vt = if pawn != 0 { read_u64_le(read_tracked(mut mem, mut reads, "pawn_vtable", pawn, 8)?) } else { 0 }
+    if pawn == 0 || handle != player.handle || backptr != identity || !is_player_vtable(profile, vt) {
+        fail rejected_err("The selected player changed. Select the player again.")
+    }
+
+    // Verify scene node pointer and owner backpointer.
+    let node = read_u64_le(read_tracked(mut mem, mut reads, "scene_node", pawn + fields.scene_node, 8)?)
+    evidence.stage = "scene_identity"
+    if node == 0 {
+        verify_reads_unchanged(mut mem, reads, mut evidence)?
+        if baseline.is_some() { fail rejected_err("The selected player scene changed between camera samples. Select them again.") }
+        fail unavailable_err("This player has no scene at this tick. Camera unchanged.")
+    }
+    let owner = read_u64_le(read_tracked(mut mem, mut reads, "scene_owner", node + fields.owner, 8)?)
+    if owner != pawn { fail rejected_err("The selected player scene changed. Select the player again.") }
+    if baseline is .Some(prev) && !structural_matches(reads, prev) {
+        fail rejected_err("The selected player scene changed between camera samples. Select them again.")
+    }
+    (node, pawn)
+}
+
+/// structural_matches returns true when every recorded read matches the previous baseline.
+priv fn structural_matches(reads: [MemoryRead], baseline: [(str, Vec<u8>)]) -> bool {
+    if reads.len() != baseline.len() { return false }
+    for i in 0..reads.len() {
+        if reads[i].name != baseline[i].0 || reads[i].data != baseline[i].1 { return false }
+    }
+    true
+}
+
+/// decode_checked_vec3 decodes a 12-byte vector and enforces the component bound.
+priv fn decode_checked_vec3(raw: [u8], maximum: f64) -> [f64; 3] fails { FocusError } {
+    let .Some(vec) = read_f32_vec3(raw) else { fail rejected_err("The selected player position is unavailable.") }
+    if vec[0].abs() > maximum || vec[1].abs() > maximum || vec[2].abs() > maximum {
+        fail rejected_err("The selected player position is unavailable.")
+    }
+    vec
+}
+
+/// decode_checked_eye decodes a 36-byte eye offset block and enforces the component bound.
+priv fn decode_checked_eye(raw: [u8], maximum: f64) -> [f64; 3] fails { FocusError } {
+    let .Some(vec) = decode_view_offset(raw) else { fail rejected_err("The selected player position is unavailable.") }
+    if vec[0].abs() > maximum || vec[1].abs() > maximum || vec[2].abs() > maximum {
+        fail rejected_err("The selected player position is unavailable.")
+    }
+    vec
+}
+
+/// focus_replay_player resolves a paused replay player, settles their pose and hands off to flight.
+pub fn focus_replay_player<M: FocusMemory>(
+    mut mem: M, profile: FocusProfile, identifier: u32, fields: FocusFields, current_pose: [f64; 7],
+) -> (ResolvedPlayer, FocusPose, FocusEvidence) fails { FocusError } {
+    // Check paused replay session state before resolving the player.
+    let evidence = FocusEvidence { player_id: identifier }
+    let before = mem.focus_status()?
+    evidence.stage = "paused_session"
+    if !before.is_native_demo || !before.is_paused || before.is_recording {
+        fail rejected_err("Pause the replay and finish recording before selecting a player.")
+    }
+    if mem.focus_is_cancelled() { fail rejected_err("Replay player focus cancelled.") }
+    let player = resolve_player(mut mem, profile, identifier, mut evidence)?
+    verify_context(mut mem, profile, identifier, before, .Some(player), mut evidence)?
+
+    // Retry sampling mutable camera fields up to POSE_SAMPLE_ATTEMPTS times.
+    let baseline: Option<Vec<(str, Vec<u8>)>> = .None
+    let settled: Option<FocusPose> = .None
+    for attempt in 1..POSE_SAMPLE_ATTEMPTS + 1 {
+        evidence.attempt = attempt
+        evidence.changed_fields = []
+        let snapshot: Vec<MemoryRead> = []
+        let sampled = match baseline {
+            .Some(b) => try player_freecam_pose(mut mem, profile, player, fields, current_pose, mut evidence, .Some(b.view_of()), mut snapshot),
+            .None => try player_freecam_pose(mut mem, profile, player, fields, current_pose, mut evidence, .None, mut snapshot),
+        }
+        match sampled {
+            .Ok(pose) => {
+                verify_context(mut mem, profile, identifier, before, .Some(player), mut evidence)?
+                verify_reads_unchanged(mut mem, snapshot, mut evidence)?
+                settled = .Some(pose)
+                break
+            },
+            .Err(FocusError.PoseChanged { changed_fields, identity }) => {
+                verify_context(mut mem, profile, identifier, before, .Some(player), mut evidence)?
+                verify_reads_unchanged(mut mem, snapshot, mut evidence)?
+                baseline = .Some(identity)
+                evidence.stage = "pose_settling"
+                evidence.changed_fields = changed_fields
+                if attempt == POSE_SAMPLE_ATTEMPTS {
+                    fail FocusError.Deferred { message: "This player's view is still settling. Camera unchanged; try again." }
+                }
+            },
+            .Err(other) => fail other,
+        }
+    }
+
+    // Move the free camera to the verified settled pose.
+    let .Some(pose) = settled else { fail FocusError.Deferred { message: "This player's view is still settling. Camera unchanged; try again." } }
+    if mem.focus_is_cancelled() { fail rejected_err("Replay player focus cancelled.") }
+    evidence.stage = "camera_handoff"
+    mem.focus_enter_flight(pose)?
+    evidence.stage = "complete"
+    (player, pose, evidence)
+}
+
+/// verify_context ensures the replay tick, pause flag, recorder state and player stayed unchanged.
+priv fn verify_context<M: FocusMemory>(
+    mut mem: M, profile: FocusProfile, identifier: u32, before: FocusSessionStatus,
+    expected: Option<ResolvedPlayer>, mut evidence: FocusEvidence,
+) fails { FocusError } {
+    // Re-check player identity, replay tick and ownership.
+    if mem.focus_is_cancelled() { fail rejected_err("Replay player focus cancelled.") }
+    if expected is .Some(player) {
+        let fresh = try resolve_player(mut mem, profile, identifier, mut evidence)
+        match fresh {
+            .Ok(seen) => if seen != player { fail rejected_err("The player or replay changed during camera sampling. Select them again.") },
+            .Err(_) => fail rejected_err(CHANGED_MESSAGE),
+        }
+    }
+    let current = mem.focus_status()?
+    if !current.is_native_demo || !current.is_paused || current.tick != before.tick || current.is_recording {
+        fail rejected_err("The player or replay changed during camera sampling. Select them again.")
+    }
+    if !mem.focus_is_owned() { fail rejected_err("The replay session closed during camera sampling.") }
+}
