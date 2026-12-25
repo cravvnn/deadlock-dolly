@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import secrets
 import time
 
@@ -9,6 +10,23 @@ LOG = logging.getLogger("dolly.editor_session")
 
 
 from . import editor_view
+from .shot_history import clone_plain
+
+FX_VPK_FOUND_INTERVAL = 5.0
+FX_VPK_MISSING_INTERVAL = 1.0
+_DEFAULT_CACHE_DIR_CACHE: tuple[str | None, str] | None = None
+
+
+def _default_cache_dir_str() -> str:
+    global _DEFAULT_CACHE_DIR_CACHE
+    local_app = os.environ.get("LOCALAPPDATA")
+    cached = _DEFAULT_CACHE_DIR_CACHE
+    if cached is not None and cached[0] == local_app:
+        return cached[1]
+    from . import vpk_models
+    text = str(vpk_models.default_cache_dir())
+    _DEFAULT_CACHE_DIR_CACHE = (local_app, text)
+    return text
 
 
 def _bridge(app):
@@ -180,6 +198,25 @@ def visualization_session(app):
     return app._native_curve_readonly_session
 
 
+def _keyframes_signature(keyframes):
+    return tuple(
+        (
+            key.time, key.x, key.y, key.z, key.pitch, key.yaw, key.roll,
+            key.fov, key.aspect_ratio, key.source, key.lens_scale,
+            key.curve_pitch, key.curve_yaw, key.curve_roll, key.source_blend,
+            key.ease, key.ease_bezier,
+            tuple((name, t.mode, t.incoming, t.outgoing) for name, t in sorted(key.tangents.items()))
+            if key.tangents else (),
+            (key.attach.handle, key.attach.entity_id, key.attach.model, key.attach.point,
+             key.attach.bone, key.attach.offset, key.attach.smoothing, key.attach.hide_body,
+             key.attach.clearance_mode, key.attach.orientation_mode, key.attach.lock_vertical_aim,
+             key.attach.dead_eyes_mode, key.attach.dead_eyes_on_respawn)
+            if key.attach is not None else None,
+        )
+        for key in keyframes
+    )
+
+
 def _camera_signature(project):
     """Primitives of the shot's cameras and cut strips (DLYCUT01 and the
     cut-assembled guide path change with them)."""
@@ -192,7 +229,7 @@ def _camera_signature(project):
     if not cameras and not cuts:
         return (active_keys, speed) if speed else (active_keys,)
     return (getattr(project, "active_camera_id", 0), active_keys,
-            tuple((camera.id, camera.name, repr(camera.keyframes)) for camera in cameras),
+            tuple((camera.id, camera.name, _keyframes_signature(camera.keyframes)) for camera in cameras),
             tuple((cut.cam_id, cut.start_s, cut.duration_s,
                    getattr(cut, "blend_s", 0.0), getattr(cut, "blend_ease", "smooth"))
                   for cut in cuts), speed)
@@ -213,24 +250,42 @@ def _configure_visualization(app, bridge, active, selected):
     keys = (tuple((key.time, key.source, key.lens_scale, key.ease, key.ease_bezier,
                    *(channel_value(key, name) for name in CHANNELS),
                    tuple((name, tangent.mode, tangent.incoming, tangent.outgoing)
-                         for name, tangent in sorted(key.tangents.items())))
+                         for name, tangent in sorted(key.tangents.items()))
+                   if key.tangents else ())
                   for key in project.keyframes)
             if len(project.keyframes) <= MAX_CAMERA_KEYS else len(project.keyframes))
-    signature = (active, selected, revision, session_id, project.interpolation, project.rotation_mode,
-                 project.lens_interpolation, project.standard_aspect, project.duration, keys,
-                 _camera_signature(project))
-    if (getattr(app, "_native_visualization_bridge", None) is bridge
-            and getattr(app, "_native_visualization_cache", None) == signature):
-        return
+    cam_sig = (active, selected, project.interpolation, project.rotation_mode,
+               project.lens_interpolation, project.standard_aspect, project.duration, keys,
+               _camera_signature(project))
+    signature = (cam_sig, revision, session_id)
+    cached = getattr(app, "_native_visualization_cache", None)
+    if getattr(app, "_native_visualization_bridge", None) is bridge:
+        if cached == signature:
+            return
+        if (isinstance(cached, tuple) and len(cached) == 3 and cached[0] == cam_sig
+                and getattr(app, "_native_visualization_ok", False)):
+            repub = getattr(bridge, "republish_visualization_revision", None)
+            if callable(repub):
+                app._native_visualization_cache = signature
+                try:
+                    if repub(revision=revision, session_id=session_id):
+                        return
+                except (RuntimeError, ValueError, OSError) as exc:
+                    LOG.warning("Path guides revision update unavailable: %s", exc)
+                    app._native_visualization_ok = False
+                    return
     # Remember failures too. Guides are optional; a malformed/oversized shot
     # must not retry compilation or flood logs on every editor poll.
     app._native_visualization_bridge = bridge
     app._native_visualization_cache = signature
+    app._native_visualization_ok = False
     try:
         if publish(project, enabled=active, selected_camera=selected, revision=revision,
                    session_id=session_id) is False:
             details = bridge.visualization_diagnostics()
             LOG.warning("Path guides unavailable: %s", details.get("error") or "publication failed")
+        else:
+            app._native_visualization_ok = True
     except (RuntimeError, ValueError, OSError) as exc:
         LOG.warning("Path guides unavailable: %s", exc)
 
@@ -264,25 +319,38 @@ def anim_audio_values(app):
     """What the DLYAUD01 block carries for ``app`` (editor_wire.pack_anim_audio)."""
     from . import anim_audio, anim_timeline
     project = getattr(app, "project", None)
-    try:
-        track = anim_audio.validate(getattr(project, "anim_audio", None))
-    except (TypeError, ValueError):
-        track = None
+    raw_audio = getattr(project, "anim_audio", None)
+    audio_cache = getattr(app, "_anim_audio_validated_cache", None)
+    if audio_cache is not None and audio_cache[0] == raw_audio:
+        track, track_ver = audio_cache[1], audio_cache[2]
+    else:
+        try:
+            track = anim_audio.validate(raw_audio)
+        except (TypeError, ValueError):
+            track = None
+        track_ver = (audio_cache[2] + 1) if audio_cache is not None else 1
+        app._anim_audio_validated_cache = (clone_plain(raw_audio), track, track_ver)
     timeline = getattr(project, "anim_timeline", None) or {}
+    poses = timeline.get("poses", []) if isinstance(timeline, dict) else []
     face_peaks: list[float] = []
-    uid = _face_bar_uid(app, timeline)
-    if uid:
+    if poses:
         duration, _loop = anim_timeline.settings(timeline)
-        key = (uid, duration, repr(timeline.get("poses")))
+        objects = getattr(project, "objects", None) or ()
+        index = getattr(app, "_scene_selected", -1)
+        selected_uid = (getattr(objects[index], "uid", 0)
+                        if isinstance(index, int) and 0 <= index < len(objects) else 0)
         cached = getattr(app, "_anim_face_bar_cache", None)
-        if cached is not None and cached[0] == key:
-            face_peaks = cached[1]
+        if (isinstance(cached, tuple) and len(cached) == 4
+                and cached[0] == selected_uid and cached[1] == duration and cached[2] == poses):
+            face_peaks = cached[3]
         else:
-            try:
-                face_peaks, _spans = anim_audio.compute_face_activity_bars(timeline, uid, duration)
-            except (TypeError, ValueError):
-                face_peaks = []
-            app._anim_face_bar_cache = (key, face_peaks)
+            uid = _face_bar_uid(app, timeline)
+            if uid:
+                try:
+                    face_peaks, _spans = anim_audio.compute_face_activity_bars(timeline, uid, duration)
+                except (TypeError, ValueError):
+                    face_peaks = []
+            app._anim_face_bar_cache = (selected_uid, duration, clone_plain(poses), face_peaks)
     active, recording = _face_capture_state(app)
     wave_peaks: list[float] = []
     wave_rms: list[float] = []
@@ -298,14 +366,23 @@ def anim_audio_values(app):
         if not isinstance(cache, dict):
             cache = {}
             app._anim_clip_peaks_cache = cache
+        now = time.monotonic()
         for clip in track["clips"]:
             cpath = clip.get("path") or ""
             if not cpath or cpath in clip_peaks:
                 continue
-            cached_p = cache.get(cpath)
-            if cached_p is None:
-                cached_p = _read_wav_mini_peaks(cpath, bars=16)
-                cache[cpath] = cached_p
+            entry = cache.get(cpath)
+            if isinstance(entry, tuple) and len(entry) == 2:
+                cached_p, checked_at = entry
+                if cached_p or now - checked_at < FX_VPK_MISSING_INTERVAL:
+                    if cached_p:
+                        clip_peaks[cpath] = cached_p
+                    continue
+            elif isinstance(entry, list) and entry:
+                clip_peaks[cpath] = entry
+                continue
+            cached_p = _read_wav_mini_peaks(cpath, bars=16)
+            cache[cpath] = (cached_p, now)
             if cached_p:
                 clip_peaks[cpath] = cached_p
     audition = dict(getattr(app, "_anim_audition_state", None) or {})
@@ -314,6 +391,7 @@ def anim_audio_values(app):
             "remote_play_seq": int(getattr(app, "_anim_remote_play_seq", 0) or 0) & 0xFFFFFFFF,
             "remote_play_want": bool(getattr(app, "_anim_remote_play_want", False)),
             "wave_peaks": wave_peaks, "wave_rms": wave_rms, "_wave_token": wave_token,
+            "_track_version": track_ver,
             "clip_peaks": clip_peaks, "audition": audition}
 
 
@@ -357,7 +435,8 @@ def _read_wav_mini_peaks(path: str, *, bars: int = 16) -> list[float]:
 
 def _anim_audio_signature(values):
     aud = values.get("audition") or {}
-    return (repr(values["track"]), tuple(values["face_peaks"]), values["face_cap_active"],
+    track_sig = values["_track_version"] if "_track_version" in values else repr(values["track"])
+    return (track_sig, tuple(values["face_peaks"]), values["face_cap_active"],
             values["face_cap_recording"], values["remote_play_seq"], values["remote_play_want"],
             values.get("_wave_token"),
             tuple(sorted((k, tuple(v)) for k, v in (values.get("clip_peaks") or {}).items())),
@@ -635,19 +714,38 @@ def fx_filter_items(app, *, force=False):
     game_var = getattr(app, "game_path", None)
     game_raw = game_var.get().strip() if hasattr(game_var, "get") else ""
     if game_raw:
-        from . import vpk_models
-        vpk_cand = vpk_models.resolve_vpk(game_raw)
-        if vpk_cand is not None:
-            fx_filter.load_vpk_ability_slots(vpk_cand)
+        now = time.monotonic()
+        probe_cache = getattr(app, "_fx_vpk_probe_cache", None)
+        need_probe = force or probe_cache is None or probe_cache[0] != game_raw
+        if not need_probe:
+            ttl = FX_VPK_FOUND_INTERVAL if probe_cache[1] is not None else FX_VPK_MISSING_INTERVAL
+            need_probe = (now - probe_cache[2]) >= ttl
+        if need_probe:
+            from . import vpk_models
+            vpk_cand = vpk_models.resolve_vpk(game_raw)
+            if vpk_cand is not None:
+                fx_filter.load_vpk_ability_slots(vpk_cand)
+            app._fx_vpk_probe_cache = (game_raw, vpk_cand, now)
     controller = getattr(app, "controller", None)
     if getattr(controller, "_stage_map", None):
         from .editor_dispatch import anim_idle
         anim = getattr(app.project, "anim_timeline", None) or anim_idle(app) or {}
         playhead = float(getattr(app, "_anim_playhead", 0.0) or 0.0)
-        owners = {int(obj.uid): str(obj.name) for obj in (getattr(app.project, "objects", None) or ())
-                  if getattr(obj, "uid", 0)}
-        return fx_filter.stage_items(anim.get("fx", []), playhead, owners), True, True, \
-            int(playhead * 1000)
+        fx_cues = anim.get("fx", [])
+        if not fx_cues:
+            return [], True, True, int(playhead * 1000)
+        objects = getattr(app.project, "objects", None) or ()
+        owners_pairs = tuple((int(obj.uid), str(obj.name)) for obj in objects if getattr(obj, "uid", 0))
+        stage_cache = getattr(app, "_fx_stage_items_cache", None)
+        if (not force and stage_cache is not None
+                and stage_cache[0] == playhead and stage_cache[1] == owners_pairs
+                and stage_cache[2] == fx_cues):
+            return stage_cache[3]
+        owners = dict(owners_pairs)
+        result = (fx_filter.stage_items(fx_cues, playhead, owners), True, True,
+                  int(playhead * 1000))
+        app._fx_stage_items_cache = (playhead, owners_pairs, clone_plain(fx_cues), result)
+        return result
     list_fx = getattr(controller, "replay_fx_list", None)
     if not callable(list_fx):
         return [], False, False, 0
@@ -711,9 +809,120 @@ def _publish_cached(app, bridge, prefix, sig, fn, *args, **kwargs):
     return True
 
 
+class _SandboxSnapshot:
+    """Detached content snapshot for ``configure_scene_sandbox`` deduplication."""
+
+    __slots__ = ("scalars", "obj_fields", "rig_poses", "rig_rows", "anim", "cam_sig")
+
+    def __init__(self, scalars, obj_fields, rig_poses, rig_rows, anim, cam_sig):
+        self.scalars = scalars
+        self.obj_fields = obj_fields
+        self.rig_poses = rig_poses
+        self.rig_rows = rig_rows
+        self.anim = anim
+        self.cam_sig = cam_sig
+
+
+def _sandbox_object_fields(o):
+    return (
+        o.uid, o.library_id, o.model, list(o.position), list(o.angles), o.scale,
+        o.name, o.light_type, list(o.color), o.intensity, o.radius, o.inner_cone,
+        o.outer_cone, o.cast_shadows, o.include_in_players, o.visible,
+        o.attach_uid, o.attach_bone, o.softness, o.volumetric_fog,
+        o.attach_camera, o.natural_falloff, o.soft_y, o.luminaire_scale,
+        o.mount_mode, o.mount_target_uid, o.mount_anchor, list(o.mount_offset),
+        o.orbit_speed_deg, o.mount_lag, o.lock_on_mode, o.lock_target_uid,
+        o.lock_anchor, o.isolation_mode, o.isolation_target_uid,
+        o.beam_haze, o.beam_haze_intensity, o.beam_haze_g, o.beam_haze_falloff,
+    )
+
+
+def _sandbox_object_matches(o, snap) -> bool:
+    return (
+        o.uid == snap[0]
+        and o.library_id == snap[1]
+        and o.model == snap[2]
+        and o.position == snap[3]
+        and o.angles == snap[4]
+        and o.scale == snap[5]
+        and o.name == snap[6]
+        and o.light_type == snap[7]
+        and o.color == snap[8]
+        and o.intensity == snap[9]
+        and o.radius == snap[10]
+        and o.inner_cone == snap[11]
+        and o.outer_cone == snap[12]
+        and o.cast_shadows == snap[13]
+        and o.include_in_players == snap[14]
+        and o.visible == snap[15]
+        and o.attach_uid == snap[16]
+        and o.attach_bone == snap[17]
+        and o.softness == snap[18]
+        and o.volumetric_fog == snap[19]
+        and o.attach_camera == snap[20]
+        and o.natural_falloff == snap[21]
+        and o.soft_y == snap[22]
+        and o.luminaire_scale == snap[23]
+        and o.mount_mode == snap[24]
+        and o.mount_target_uid == snap[25]
+        and o.mount_anchor == snap[26]
+        and o.mount_offset == snap[27]
+        and o.orbit_speed_deg == snap[28]
+        and o.mount_lag == snap[29]
+        and o.lock_on_mode == snap[30]
+        and o.lock_target_uid == snap[31]
+        and o.lock_anchor == snap[32]
+        and o.isolation_mode == snap[33]
+        and o.isolation_target_uid == snap[34]
+        and o.beam_haze == snap[35]
+        and o.beam_haze_intensity == snap[36]
+        and o.beam_haze_g == snap[37]
+        and o.beam_haze_falloff == snap[38]
+    )
+
+
+def _sandbox_matches(snap, objects, scalars, anim, cam_sig, rig_pose) -> bool:
+    if (not isinstance(snap, _SandboxSnapshot)
+            or snap.scalars != scalars
+            or snap.cam_sig != cam_sig
+            or len(snap.obj_fields) != len(objects)):
+        return False
+    for index, (o, fields) in enumerate(zip(objects, snap.obj_fields)):
+        if not _sandbox_object_matches(o, fields):
+            return False
+        if o.rig_pose != snap.rig_poses[index]:
+            rows = tuple(rig_pose.wire_rows(o.rig_pose))
+            if rows != snap.rig_rows[index]:
+                return False
+            snap.rig_poses[index] = clone_plain(o.rig_pose)
+    return snap.anim == anim
+
+
+def _build_sandbox_snapshot(prev, objects, scalars, anim, cam_sig, rig_pose) -> _SandboxSnapshot:
+    obj_fields = [_sandbox_object_fields(o) for o in objects]
+    prev_ok = isinstance(prev, _SandboxSnapshot) and len(prev.rig_poses) == len(objects)
+    rig_poses = []
+    rig_rows = []
+    for index, o in enumerate(objects):
+        if prev_ok and o.rig_pose == prev.rig_poses[index]:
+            rig_poses.append(prev.rig_poses[index])
+            rig_rows.append(prev.rig_rows[index])
+        else:
+            rig_poses.append(clone_plain(o.rig_pose))
+            rig_rows.append(tuple(rig_pose.wire_rows(o.rig_pose)))
+    anim_snap = prev.anim if (isinstance(prev, _SandboxSnapshot) and prev.anim == anim) else clone_plain(anim)
+    return _SandboxSnapshot(scalars, obj_fields, rig_poses, rig_rows, anim_snap, cam_sig)
+
+
 def configure(app):
     if getattr(app, "_refreshing_shot_history", False) or getattr(app, "_editor_closed", False):
         return
+    if getattr(app, "_editor_publish_defer_depth", 0) > 0:
+        try:
+            app._editor_publish_pending = True
+            return
+        except (AttributeError, TypeError):
+            pass
     bridge = _bridge(app)
     if bridge is None or getattr(app, "closed", False):
         return
@@ -902,36 +1111,37 @@ def configure(app):
         _publish_cached(app, bridge, "_native_object", payload, fn,
                         objects, active=open_, selected=payload[2], binding=binding)
     if active and callable(fn := getattr(bridge, "configure_scene_sandbox", None)):
-        from . import rig_pose, vpk_models
+        from . import rig_pose
         from .editor_dispatch import anim_idle
         objects = list(getattr(app.project, "objects", None) or [])
         mode = getattr(app, "scene_mode", None)
         sandbox_active = bool(mode is not None and str(mode.get()) == "objects")
         sel = int(getattr(app, "_scene_selected", -1))
         sandbox_selected = sel if -1 <= sel < len(objects) else -1
-        cache = str(vpk_models.default_cache_dir())
+        cache = _default_cache_dir_str()
         anim = getattr(app.project, "anim_timeline", None) or anim_idle(app)
         anim_playhead = float(getattr(app, "_anim_playhead", 0.0) or 0.0)
         anim_playhead_epoch = int(getattr(app, "_anim_playhead_epoch", 0) or 0) & 0xFFFFFFFF
         anim_autokey = bool(getattr(app, "_anim_autokey_enabled", False))
         prewarmed = bool(getattr(app, "_vpk_thumbs_warmed", False))
-        sig = (tuple((o.uid, o.library_id, o.model, tuple(o.position), tuple(o.angles), o.scale,
-                      o.name, o.light_type, tuple(o.color), o.intensity, o.radius, o.inner_cone,
-                      o.outer_cone, o.cast_shadows, o.include_in_players, o.visible,
-                      tuple(rig_pose.wire_rows(o.rig_pose)), o.attach_uid, o.attach_bone, o.softness,
-                      o.volumetric_fog, o.attach_camera, o.natural_falloff, o.soft_y, o.luminaire_scale,
-                      o.mount_mode, o.mount_target_uid, o.mount_anchor, tuple(o.mount_offset),
-                      o.orbit_speed_deg, o.mount_lag, o.lock_on_mode, o.lock_target_uid,
-                      o.lock_anchor, o.isolation_mode, o.isolation_target_uid,
-                      o.beam_haze, o.beam_haze_intensity, o.beam_haze_g,
-                      o.beam_haze_falloff)
-                     for o in objects),
-               sandbox_active, sandbox_selected, cache, prewarmed,
-               repr(anim), anim_playhead, anim_playhead_epoch, anim_autokey, _camera_signature(app.project))
-        _publish_cached(app, bridge, "_native_sandbox", sig, fn,
-                        objects, active=sandbox_active, selected=sandbox_selected, cache_dir=cache,
-                        prewarmed=prewarmed, anim=anim, anim_playhead=anim_playhead,
-                        anim_playhead_epoch=anim_playhead_epoch, anim_autokey=anim_autokey, cameras=app.project)
+        scalars = (sandbox_active, sandbox_selected, cache, prewarmed,
+                   anim_playhead, anim_playhead_epoch, anim_autokey)
+        cam_sig = _camera_signature(app.project)
+        prev_snap = getattr(app, "_native_sandbox_cache", None)
+        if (getattr(app, "_native_sandbox_bridge", None) is not bridge
+                or not _sandbox_matches(prev_snap, objects, scalars, anim, cam_sig, rig_pose)):
+            kwargs = dict(
+                active=sandbox_active, selected=sandbox_selected, cache_dir=cache,
+                prewarmed=prewarmed, anim=anim, anim_playhead=anim_playhead,
+                anim_playhead_epoch=anim_playhead_epoch, anim_autokey=anim_autokey,
+                cameras=app.project,
+            )
+            if getattr(bridge, "_supports_partial_sandbox_publish", False):
+                kwargs["skip_unchanged"] = True
+            fn(objects, **kwargs)
+            app._native_sandbox_bridge = bridge
+            app._native_sandbox_cache = _build_sandbox_snapshot(
+                prev_snap, objects, scalars, anim, cam_sig, rig_pose)
     if active and callable(fn := getattr(bridge, "configure_anim_audio", None)):
         audio_values = anim_audio_values(app)
         _publish_cached(app, bridge, "_native_anim_audio", _anim_audio_signature(audio_values), fn, audio_values)

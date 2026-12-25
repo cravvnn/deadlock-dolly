@@ -235,5 +235,105 @@ class CameraMountConversionTests(unittest.TestCase):
         self.assertEqual(detached.angles, [0.0, 90.0, 0.0])
 
 
+class HistoryCloneAndPublishCoalescingTests(unittest.TestCase):
+    def test_shot_history_fast_clone_isolation_and_byte_cap(self):
+        hero = object_model.PlacedObject(
+            uid=1, library_id="stock_prop", kind="prop", name="Haze",
+            model="models/heroes_wip/haze/haze.vmdl_c",
+            position=[10.0, 20.0, 30.0], angles=[0.0, 0.0, 0.0], scale=1.0,
+            rig_pose={"controls": {"head_yaw": 10.0}, "bones": {"11111111": [1.0, 2.0, 3.0]}},
+        )
+        project = Project(
+            name="CloneTest",
+            objects=[hero],
+            anim_timeline=anim_timeline.validate({
+                "duration_s": 5.0,
+                "moves": [{"uid": 1, "time_s": 0.0, "easing": "linear",
+                           "position": [10.0, 20.0, 30.0], "angles": [0.0, 0.0, 0.0], "scale": 1.0}],
+            }),
+            anim_audio={"path": "beat.wav", "waveform_peaks": [0.1, 0.5, 0.9]},
+        )
+        history = ShotHistory(project)
+        # Mutating the original project in place must not affect history or saved snapshot.
+        project.objects[0].position[0] = 999.0
+        project.objects[0].rig_pose["controls"]["head_yaw"] = -45.0
+        project.anim_timeline["moves"][0]["position"][0] = 999.0
+        project.anim_audio["waveform_peaks"].append(1.0)
+        self.assertTrue(history.record(project))
+        undone = history.move()
+        self.assertEqual(undone.project.objects[0].position[0], 10.0)
+        self.assertEqual(undone.project.objects[0].rig_pose["controls"]["head_yaw"], 10.0)
+        self.assertEqual(undone.project.anim_timeline["moves"][0]["position"][0], 10.0)
+        self.assertEqual(len(undone.project.anim_audio["waveform_peaks"]), 3)
+        # Mutating the returned undo state must not corrupt stored history.
+        undone.project.objects[0].rig_pose["controls"]["head_yaw"] = 77.0
+        redone = history.move(True)
+        self.assertEqual(redone.project.objects[0].rig_pose["controls"]["head_yaw"], -45.0)
+        undone_again = history.move()
+        self.assertEqual(undone_again.project.objects[0].rig_pose["controls"]["head_yaw"], 10.0)
+
+        # Byte-cap eviction works using estimate_size.
+        tight_cap = int(history._states[0].size * 1.5)
+        bounded = ShotHistory(project, max_entries=10, max_bytes=tight_cap)
+        self.assertEqual(len(bounded._states), 1)
+        project.objects[0].position[0] = 1001.0
+        self.assertTrue(bounded.record(project))
+        self.assertEqual(len(bounded._states), 1)
+
+    def test_poll_coalesces_consecutive_drag_events_and_flushes_on_barrier(self):
+        prop = object_model.PlacedObject(
+            uid=5, library_id="crate", kind="prop", name="Box",
+            position=[0.0, 0.0, 0.0], angles=[0.0, 0.0, 0.0], scale=1.0,
+        )
+        project = Project(objects=[prop])
+        batch = [
+            {"sequence": i + 1, "action": "scene_sandbox_transform", "value": 0,
+             "pose": [float(i * 10), 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]}
+            for i in range(5)
+        ]
+        bridge = _FakeBridge([batch])
+        app = _UndoApp(project, bridge)
+        publish_calls = []
+
+        def fake_configure(target):
+            publish_calls.append(target.project.objects[0].position[0])
+
+        with patch("dolly.editor_publication.configure", side_effect=fake_configure):
+            editor_session.poll(app)
+
+        # Poll publishes once before draining events (at x=0.0), then coalesces
+        # all 5 consecutive drag transforms into 1 end-of-batch publication at x=40.0.
+        self.assertEqual(publish_calls, [0.0, 40.0])
+        self.assertEqual(bridge.acked, [1, 2, 3, 4, 5])
+
+        # A non-coalescable barrier action flushes pending edits before executing.
+        publish_calls.clear()
+        barrier_batch = [
+            {"sequence": 6, "action": "scene_sandbox_transform", "value": 0,
+             "pose": [50.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]},
+            {"sequence": 7, "action": "scene_sandbox_transform", "value": 0,
+             "pose": [60.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]},
+            {"sequence": 8, "action": "play_path", "value": 0,
+             "pose": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]},
+            {"sequence": 9, "action": "scene_sandbox_transform", "value": 0,
+             "pose": [70.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]},
+        ]
+        bridge._batches = [barrier_batch]
+        app.camera_tree = None
+        app._selection_index = lambda _tree: 0
+        played = []
+        app._play = lambda: played.append(len(publish_calls))
+        with patch("dolly.editor_publication.configure", side_effect=fake_configure):
+            editor_session.poll(app)
+
+        # Initial poll configure (40.0), pre-barrier flush (60.0) before _play(),
+        # and final flush (70.0).
+        self.assertEqual(played, [2])
+        self.assertEqual(publish_calls[0], 40.0)
+        self.assertEqual(publish_calls[1], 60.0)
+        self.assertEqual(publish_calls[-1], 70.0)
+        self.assertNotIn(50.0, publish_calls)
+
+
 if __name__ == "__main__":
     unittest.main()

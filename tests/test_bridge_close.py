@@ -414,6 +414,80 @@ class VisualizationTransportTests(unittest.TestCase):
                 self.assertIsNone(getattr(bridge, channel["prefix"] + "_mapping"))
                 self.assertIn("unexpected size", getattr(bridge, channel["prefix"] + "_error"))
 
+    def test_republish_visualization_revision_matches_full_build(self):
+        from dolly import visualization_wire as viewer_wire
+        from dolly.path import Keyframe, Project
+        project = Project(keyframes=[Keyframe(0, 0, 0, 0, 0, 0, 0), Keyframe(1, 100, 0, 0, 0, 10, 0)])
+        bridge, made = self.make()
+        self.assertTrue(bridge.publish_visualization(project, revision=1, session_id=5))
+        self.assertTrue(bridge.republish_visualization_revision(revision=7, session_id=99))
+        mapping, = self.side(made, ".viewer")
+        expected = viewer_wire.build_visualization(project, sequence=4, revision=7, session_id=99)
+        self.assertEqual(bytes(mapping[:len(expected)]), expected)
+
+
+class PartialSandboxPublishTests(unittest.TestCase):
+    def test_skip_unchanged_subblocks_and_incremental_anim_pack_parity(self):
+        from dolly import anim_timeline, object_model, object_wire, stage_constraints, stage_fx
+        bridge, _, _ = make_bridge()
+        hero = object_model.PlacedObject(
+            uid=1, library_id="stock_prop", kind="prop", name="Hero",
+            model="models/heroes_wip/haze/haze.vmdl_c",
+            position=[10.0, 20.0, 0.0], angles=[0.0, 0.0, 0.0], scale=1.0,
+            rig_pose={"controls": {"head_yaw": 15.0}},
+        )
+        timeline = anim_timeline.validate({
+            "duration_s": 5.0,
+            "poses": [{"uid": 1, "time_s": 0.0, "easing": "linear",
+                       "pose": {"controls": {"head_yaw": 20.0}}}],
+            "moves": [{"uid": 1, "time_s": 0.0, "easing": "linear",
+                       "position": [10.0, 20.0, 0.0], "angles": [0.0, 0.0, 0.0], "scale": 1.0}],
+        })
+        bridge.configure_scene_sandbox(
+            [hero], active=True, anim=timeline, anim_playhead=0.5, anim_playhead_epoch=1,
+            anim_autokey=True, skip_unchanged=True,
+        )
+        seq_at = lambda off: struct.unpack_from("<I", bridge._mapping, off + 8)[0]
+        self.assertEqual(seq_at(object_wire.SCENE_SANDBOX_OFFSET), 2)
+        self.assertEqual(seq_at(object_wire.SCENE_RIG_OFFSET), 2)
+        self.assertEqual(seq_at(object_wire.SCENE_ANIM_OFFSET), 2)
+        self.assertEqual(seq_at(stage_fx.FX_OFFSET), 2)
+        self.assertEqual(seq_at(stage_constraints.OFFSET), 2)
+
+        # Playhead-only scrub patches ONLY DLYANM01 header and leaves other blocks untouched.
+        bridge.configure_scene_sandbox(
+            [hero], active=True, anim=timeline, anim_playhead=2.25, anim_playhead_epoch=2,
+            anim_autokey=True, skip_unchanged=True,
+        )
+        self.assertEqual(seq_at(object_wire.SCENE_SANDBOX_OFFSET), 2)
+        self.assertEqual(seq_at(object_wire.SCENE_RIG_OFFSET), 2)
+        self.assertEqual(seq_at(object_wire.SCENE_ANIM_OFFSET), 4)
+        self.assertEqual(seq_at(stage_fx.FX_OFFSET), 2)
+        self.assertEqual(seq_at(stage_constraints.OFFSET), 2)
+        expected_anim = anim_timeline.pack(
+            4, timeline, [hero], playhead=2.25, playhead_epoch=2, autokey=True,
+        )
+        got_anim = bytes(bridge._mapping[
+            object_wire.SCENE_ANIM_OFFSET:object_wire.SCENE_ANIM_OFFSET + anim_timeline.BLOCK_BYTES
+        ])
+        self.assertEqual(got_anim, expected_anim)
+
+        # Editing one move key reuses cached poses while matching full pack() bit-for-bit.
+        timeline["moves"][0]["position"][0] = 99.0
+        bridge.configure_scene_sandbox(
+            [hero], active=True, anim=timeline, anim_playhead=2.25, anim_playhead_epoch=2,
+            anim_autokey=True, skip_unchanged=True,
+        )
+        self.assertEqual(seq_at(object_wire.SCENE_SANDBOX_OFFSET), 2)
+        self.assertEqual(seq_at(object_wire.SCENE_ANIM_OFFSET), 6)
+        expected_anim2 = anim_timeline.pack(
+            6, timeline, [hero], playhead=2.25, playhead_epoch=2, autokey=True,
+        )
+        got_anim2 = bytes(bridge._mapping[
+            object_wire.SCENE_ANIM_OFFSET:object_wire.SCENE_ANIM_OFFSET + anim_timeline.BLOCK_BYTES
+        ])
+        self.assertEqual(got_anim2, expected_anim2)
+
 
 if __name__ == "__main__":
     unittest.main()

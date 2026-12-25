@@ -1,4 +1,5 @@
 """Coordinate native-editor publication, dispatch and ordered acknowledgements."""
+from contextlib import contextmanager
 import logging
 import time
 from .native_bridge import NativeBridgeError, NativeEditorStatusBusy, NativeStatusBusy
@@ -7,13 +8,98 @@ from .editor_publication import _bridge
 
 LOG = logging.getLogger(__name__)
 
+_COALESCABLE_PREFIXES = (
+    "scene_sandbox_",
+    "scene_anim_",
+    "set_weather_",
+    "set_wind_",
+    "set_flake_",
+    "set_precipitation_",
+    "set_lens_",
+    "set_fog_",
+    "set_sky_",
+    "set_cinema_",
+    "set_post_fx_",
+    "set_optical_dof_",
+    "set_dof_",
+    "set_citadel_dof_",
+    "set_camera_",
+    "set_speed_",
+    "set_wave2_",
+    "preview_camera_curve_",
+)
+_COALESCABLE_EXACT = frozenset((
+    "object_transform",
+    "object_select",
+    "move_spline_node",
+    "set_shader_curve",
+    "set_cut_attach",
+    "scene_stage_constraint",
+    "reset_atmosphere",
+))
+
+
+def _is_coalescable_action(action) -> bool:
+    if not isinstance(action, str):
+        return False
+    return action in _COALESCABLE_EXACT or action.startswith(_COALESCABLE_PREFIXES)
+
+
+def _set_publish_defer_depth(app, depth: int) -> bool:
+    try:
+        app._editor_publish_defer_depth = depth
+        return True
+    except (AttributeError, TypeError):
+        return False
+
+
+def _request_publish(app):
+    if getattr(app, "_editor_publish_defer_depth", 0) > 0:
+        try:
+            app._editor_publish_pending = True
+            return None
+        except (AttributeError, TypeError):
+            pass
+    return configure(app)
+
+
+def _flush_deferred_publish(app):
+    if getattr(app, "_editor_publish_pending", False):
+        try:
+            app._editor_publish_pending = False
+        except (AttributeError, TypeError):
+            pass
+        return configure(app)
+    return None
+
+
+@contextmanager
+def batch_publications(app):
+    """Coalesce nested ``configure(app)`` calls into one flush on outer exit."""
+    prev_depth = int(getattr(app, "_editor_publish_defer_depth", 0) or 0)
+    active = _set_publish_defer_depth(app, prev_depth + 1)
+    try:
+        yield
+    finally:
+        if active:
+            _set_publish_defer_depth(app, prev_depth)
+            if prev_depth == 0:
+                _flush_deferred_publish(app)
+
 
 def configure(app):
+    if getattr(app, "_editor_publish_defer_depth", 0) > 0:
+        try:
+            app._editor_publish_pending = True
+            return None
+        except (AttributeError, TypeError):
+            pass
     return editor_publication.configure(app)
 
 
 def dispatch(app, event, bridge):
-    return editor_dispatch.dispatch(app, event, bridge, publish=lambda: configure(app))
+    with batch_publications(app):
+        return editor_dispatch.dispatch(app, event, bridge, publish=lambda: _request_publish(app))
 
 
 def snap_is_current(app, bridge):
@@ -164,11 +250,19 @@ def poll(app):
             if len(sandbox_events) >= 2 else None
         )
         previous_batch = getattr(app, "_anim_batch_merge_key", None)
+        prev_depth = int(getattr(app, "_editor_publish_defer_depth", 0) or 0)
+        defer_active = bool(events) and _set_publish_defer_depth(app, prev_depth + 1)
+        event_count = len(events)
         try:
-            for event in events:
+            for idx, event in enumerate(events):
                 if app.busy and event.get("action") not in ("save_shot", "collab_command"):
                     break
                 action = event.get("action")
+                coalescable = _is_coalescable_action(action)
+                if defer_active and not coalescable and prev_depth == 0:
+                    _set_publish_defer_depth(app, 0)
+                    _flush_deferred_publish(app)
+                    _set_publish_defer_depth(app, 1)
                 if action in _anim_batch_actions and anim_batch_key is not None:
                     app._anim_batch_merge_key = anim_batch_key
                 elif action in _sandbox_batch_actions and sandbox_batch_key is not None:
@@ -185,9 +279,23 @@ def poll(app):
                     accepted = True
                 if accepted is False:
                     break
+                next_coalescable = (
+                    coalescable
+                    and idx + 1 < event_count
+                    and not app.busy
+                    and _is_coalescable_action(events[idx + 1].get("action"))
+                )
+                if defer_active and not next_coalescable and prev_depth == 0:
+                    _set_publish_defer_depth(app, 0)
+                    _flush_deferred_publish(app)
+                    _set_publish_defer_depth(app, 1)
                 bridge.acknowledge_editor_event(event["sequence"])
         finally:
             app._anim_batch_merge_key = previous_batch
+            if defer_active:
+                _set_publish_defer_depth(app, prev_depth)
+                if prev_depth == 0:
+                    _flush_deferred_publish(app)
         app._native_editor_error = None
     except NativeEditorStatusBusy:
         return

@@ -448,6 +448,117 @@ class RetimeTests(unittest.TestCase):
         self.assertEqual(project.to_dict(), before)
 
 
+class PublicationMutationSensitivityTests(unittest.TestCase):
+    """Cached 50 Hz editor publication must never miss in-place state or VPK changes."""
+
+    def test_publication_detects_inplace_rig_anim_playhead_and_vpk_mutations(self):
+        import struct
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from dolly import editor_publication, fx_filter, object_wire, rig_pose
+        from dolly.settings import AppSettings
+        from dolly.shot_history import ShotHistory
+        from test_bridge_close import make_bridge
+
+        bridge, _, _ = make_bridge()
+        bone = rig_pose.key_text(rig_pose.bone_key("bip_jaw"))
+        hero = PlacedObject(
+            uid=1, library_id="stock_prop", kind="prop", name="Haze",
+            model="models/heroes_wip/haze/haze.vmdl_c",
+            position=[0.0, 0.0, 0.0], angles=[0.0, 0.0, 0.0], scale=1.0,
+            rig_pose={"controls": {"head_yaw": 10.0}, "bones": {bone: [5.0, 0.0, 0.0]}},
+        )
+        timeline = anim.validate({
+            "duration_s": 5.0,
+            "poses": [{"uid": 1, "time_s": 0.0, "easing": "linear",
+                       "pose": {"controls": {"head_yaw": 15.0}}}],
+            "moves": [{"uid": 1, "time_s": 0.0, "easing": "linear",
+                       "position": [0.0, 0.0, 0.0], "angles": [0.0, 0.0, 0.0], "scale": 1.0}],
+        })
+        project = Project(
+            name="Sensitivity",
+            keyframes=[Keyframe(0.0, 0, 0, 0, 0, 0, 0), Keyframe(2.0, 100, 0, 0, 0, 0, 0)],
+            objects=[hero],
+            anim_timeline=timeline,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            game_dir = Path(tmp)
+            app = SimpleNamespace(
+                project=project,
+                shot_history=ShotHistory(project),
+                app_settings=AppSettings(),
+                busy=False,
+                camera_tree=None,
+                _selection_index=lambda _tree: 0,
+                controller=SimpleNamespace(
+                    _native=bridge,
+                    _native_bridge=lambda: bridge,
+                    status=lambda: {"connected": True, "native_editor_active": True,
+                                    "stage_map": "dl_midtown"},
+                    stage_active=True,
+                ),
+                native_editor_active=True,
+                closed=False,
+                _editor_closed=False,
+                _refreshing_shot_history=False,
+                _anim_playhead=0.0,
+                _anim_playhead_epoch=0,
+                _anim_autokey=True,
+                _scene_selected_object=0,
+                _vpk_prewarmed=False,
+                _last_native_status={},
+                game_path=SimpleNamespace(get=lambda: str(game_dir)),
+            )
+
+            seq_at = lambda off: struct.unpack_from("<I", bridge._mapping, off + 8)[0]
+            editor_publication.configure(app)
+            s_rig0 = seq_at(object_wire.SCENE_RIG_OFFSET)
+            s_anm0 = seq_at(object_wire.SCENE_ANIM_OFFSET)
+
+            # Idle tick must not republish.
+            editor_publication.configure(app)
+            self.assertEqual(seq_at(object_wire.SCENE_RIG_OFFSET), s_rig0)
+            self.assertEqual(seq_at(object_wire.SCENE_ANIM_OFFSET), s_anm0)
+
+            # In-place rig bone mutation must republish rig block immediately.
+            hero.rig_pose["bones"][bone][0] = 30.0
+            editor_publication.configure(app)
+            self.assertGreater(seq_at(object_wire.SCENE_RIG_OFFSET), s_rig0)
+
+            # In-place anim move mutation must republish anim block immediately.
+            s_anm1 = seq_at(object_wire.SCENE_ANIM_OFFSET)
+            project.anim_timeline["moves"][0]["position"][0] = 42.0
+            editor_publication.configure(app)
+            self.assertGreater(seq_at(object_wire.SCENE_ANIM_OFFSET), s_anm1)
+
+            # In-place anim pose mutation must republish anim block immediately.
+            s_anm2 = seq_at(object_wire.SCENE_ANIM_OFFSET)
+            project.anim_timeline["poses"][0]["pose"]["controls"]["head_yaw"] = -25.0
+            editor_publication.configure(app)
+            self.assertGreater(seq_at(object_wire.SCENE_ANIM_OFFSET), s_anm2)
+
+            # Playhead scrub must republish anim block immediately.
+            s_anm3 = seq_at(object_wire.SCENE_ANIM_OFFSET)
+            app._anim_playhead = 1.75
+            app._anim_playhead_epoch = 1
+            editor_publication.configure(app)
+            self.assertGreater(seq_at(object_wire.SCENE_ANIM_OFFSET), s_anm3)
+
+            # VPK appearance on disk is detected on force=True and after probe TTL.
+            vpk_file = game_dir / "game" / "citadel" / "pak01_dir.vpk"
+            vpk_file.parent.mkdir(parents=True, exist_ok=True)
+            vpk_file.write_bytes(b"vpk")
+            with patch.object(fx_filter, "load_vpk_ability_slots") as mocked:
+                # Immediately after first miss, cached probe avoids re-statting within TTL.
+                editor_publication.fx_filter_items(app)
+                self.assertEqual(mocked.call_count, 0)
+                # force=True re-probes immediately and discovers the new VPK.
+                editor_publication.fx_filter_items(app, force=True)
+                self.assertEqual(mocked.call_count, 1)
+                self.assertEqual(mocked.call_args[0][0], vpk_file)
+
+
 class MidbossPresetTests(unittest.TestCase):
     """The Midboss idle keeps its tongue in the mouth (the
     head subtree carries it; bind sticks it straight out)."""

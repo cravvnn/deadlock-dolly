@@ -3,7 +3,8 @@ from copy import deepcopy
 from dataclasses import replace
 import math
 
-from .path import CvarTrack, Keyframe, TrackKey, validate_cvar_value
+from .path import (CvarTrack, Keyframe, TrackKey, _array, _choice, _finite,
+                   _object, _validate_times, validate_cvar_name, validate_cvar_value)
 from .native_effects import EFFECTS, FLOAT32_MAX
 
 CONTROLS = (
@@ -69,8 +70,38 @@ def published_values_at(project, time):
 
 
 def _cvars_at(project, time):
-    view = project if project.keyframes else replace(project, keyframes=[Keyframe(0, 0, 0, 0, 0, 0, 0)])
-    return view.evaluate(time)["cvars"]
+    t = _finite(time, "Evaluation time")
+    evaluate_cvars = getattr(project, "_evaluate_cvars", None)
+    if not callable(evaluate_cvars):
+        view = project if project.keyframes else replace(project, keyframes=[Keyframe(0, 0, 0, 0, 0, 0, 0)])
+        return view.evaluate(t)["cvars"]
+    tracks = project.tracks
+    setup_values = project.setup_values
+    if type(tracks) is list and not tracks and type(setup_values) is dict and not setup_values:
+        return {}
+    _array(tracks, "Cvar tracks")
+    seen: set[str] = set()
+    for i, track in enumerate(tracks):
+        if not isinstance(track, CvarTrack):
+            raise ValueError(f"Cvar track {i} must be a CvarTrack")
+        validate_cvar_name(track.name)
+        if track.name in seen:
+            raise ValueError(f"Duplicate cvar track: {track.name}")
+        seen.add(track.name)
+        _choice(track.interpolation, ("linear", "smooth", "step"), f"{track.name} interpolation")
+        _array(track.keys, f"{track.name} keys")
+        for index, key in enumerate(track.keys):
+            if not isinstance(key, TrackKey):
+                raise ValueError(f"{track.name} key {index} must be a TrackKey")
+            validate_cvar_value(track.name, key.value, f"{track.name} key {index}.value")
+        _validate_times(track.keys, track.name)
+        if track.restore_value is not None:
+            validate_cvar_value(track.name, track.restore_value, f"{track.name} restore value")
+    _object(setup_values, "Setup values")
+    for name, value in setup_values.items():
+        validate_cvar_name(name)
+        validate_cvar_value(name, value, f"{name} setup value")
+    return evaluate_cvars(t)
 
 
 def edited_project(project, time, control, value):

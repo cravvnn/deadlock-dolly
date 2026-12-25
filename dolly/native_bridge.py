@@ -180,6 +180,8 @@ def _pid(value):
 
 
 class NativeBridge(MediaTransport):
+    _supports_partial_sandbox_publish = True
+
     @classmethod
     def create(cls, *, mapping_factory=None, clock=time.monotonic,
                sleep=time.sleep, start_heartbeat=True, editor_pid=None, token=None):
@@ -214,6 +216,10 @@ class NativeBridge(MediaTransport):
         self._viewer_sequence = 0
         self._viewer_enabled = False
         self._viewer_error = ""
+        self._viewer_last_packet = None
+        self._sandbox_block_cache = {}
+        self._scene_anim_packed = None
+        self._scene_anim_pack_cache = {}
         self._preview_mapping = None
         self._preview_sequence = 0
         self._preview_enabled = False
@@ -1070,74 +1076,354 @@ class NativeBridge(MediaTransport):
                 return data
             self._publish_block(wire.OBJECT_CONFIG_OFFSET, "_editor_object_sequence", build)
 
+    @staticmethod
+    def _sandbox_object_keys(objects):
+        """Extract detached per-block keys for light_ext, sandbox, rig and anim."""
+        from . import object_wire as wire
+        from .object_library import MAX_OBJECTS
+        from .shot_history import clone_plain
+        if not isinstance(objects, (list, tuple)) or len(objects) > MAX_OBJECTS:
+            return None
+        light_rows = []
+        light_mount_rows = []
+        sandbox_rows = []
+        rig_rows = []
+        anim_obj_rows = []
+        _attr = wire._attr
+        for index, obj in enumerate(objects):
+            if hasattr(obj, "library_id"):
+                lib_id = obj.library_id
+                kind = obj.kind
+                uid = obj.uid
+                pos = obj.position
+                ang = obj.angles
+                scale = obj.scale
+                color = obj.color
+                intensity = obj.intensity
+                radius = obj.radius
+                inner = obj.inner_cone
+                outer = obj.outer_cone
+                softness = obj.softness
+                light_type = obj.light_type
+                model = obj.model
+                name = obj.name
+                visible = obj.visible
+                cast_shadows = obj.cast_shadows
+                include_in_players = obj.include_in_players
+                volumetric_fog = obj.volumetric_fog
+                attach_camera = obj.attach_camera
+                natural_falloff = obj.natural_falloff
+                fog_height_falloff = getattr(obj, "fog_height_falloff", 0.25)
+                soft_y = obj.soft_y
+                luminaire_scale = obj.luminaire_scale
+                attach_uid = obj.attach_uid
+                attach_bone = obj.attach_bone
+                rig_pose = obj.rig_pose
+                mount_mode = getattr(obj, "mount_mode", "world")
+                mount_target_uid = getattr(obj, "mount_target_uid", 0)
+                mount_anchor = getattr(obj, "mount_anchor", "origin")
+                mount_offset = getattr(obj, "mount_offset", (0.0, 0.0, 0.0))
+                orbit_speed_deg = getattr(obj, "orbit_speed_deg", 0.0)
+                mount_lag = getattr(obj, "mount_lag", 0.0)
+                lock_on_mode = getattr(obj, "lock_on_mode", "off")
+                lock_target_uid = getattr(obj, "lock_target_uid", 0)
+                lock_anchor = getattr(obj, "lock_anchor", "chest")
+                isolation_mode = getattr(obj, "isolation_mode", "off")
+                isolation_target_uid = getattr(obj, "isolation_target_uid", 0)
+                beam_haze = getattr(obj, "beam_haze", False)
+                beam_haze_intensity = getattr(obj, "beam_haze_intensity", 0.0)
+                beam_haze_g = getattr(obj, "beam_haze_g", 0.5)
+                beam_haze_falloff = getattr(obj, "beam_haze_falloff", 1.0)
+            elif isinstance(obj, dict):
+                lib_id = obj.get("library_id")
+                kind = obj.get("kind", "")
+                uid = obj.get("uid", 0)
+                pos = obj.get("position", (0.0, 0.0, 0.0))
+                ang = obj.get("angles", (0.0, 0.0, 0.0))
+                scale = obj.get("scale", 1.0)
+                color = obj.get("color", wire.DEFAULT_COLOR)
+                intensity = obj.get("intensity", wire.DEFAULT_INTENSITY)
+                radius = obj.get("radius", wire.DEFAULT_RADIUS)
+                inner = obj.get("inner_cone", wire.DEFAULT_INNER_CONE)
+                outer = obj.get("outer_cone", wire.DEFAULT_OUTER_CONE)
+                softness = obj.get("softness", 0.0)
+                light_type = obj.get("light_type", "spot")
+                model = obj.get("model", "")
+                name = obj.get("name", "")
+                visible = obj.get("visible", True)
+                cast_shadows = obj.get("cast_shadows", True)
+                include_in_players = obj.get("include_in_players", False)
+                volumetric_fog = obj.get("volumetric_fog", False)
+                attach_camera = obj.get("attach_camera", False)
+                natural_falloff = obj.get("natural_falloff", False)
+                fog_height_falloff = obj.get("fog_height_falloff", 0.25)
+                soft_y = obj.get("soft_y", None)
+                luminaire_scale = obj.get("luminaire_scale", 1.0)
+                attach_uid = obj.get("attach_uid", 0)
+                attach_bone = obj.get("attach_bone", "")
+                rig_pose = obj.get("rig_pose", {})
+                mount_mode = obj.get("mount_mode", "world")
+                mount_target_uid = obj.get("mount_target_uid", 0)
+                mount_anchor = obj.get("mount_anchor", "origin")
+                mount_offset = obj.get("mount_offset", (0.0, 0.0, 0.0))
+                orbit_speed_deg = obj.get("orbit_speed_deg", 0.0)
+                mount_lag = obj.get("mount_lag", 0.0)
+                lock_on_mode = obj.get("lock_on_mode", "off")
+                lock_target_uid = obj.get("lock_target_uid", 0)
+                lock_anchor = obj.get("lock_anchor", "chest")
+                isolation_mode = obj.get("isolation_mode", "off")
+                isolation_target_uid = obj.get("isolation_target_uid", 0)
+                beam_haze = obj.get("beam_haze", False)
+                beam_haze_intensity = obj.get("beam_haze_intensity", 0.0)
+                beam_haze_g = obj.get("beam_haze_g", 0.5)
+                beam_haze_falloff = obj.get("beam_haze_falloff", 1.0)
+            else:
+                return None
+            if (not isinstance(pos, (list, tuple)) or not isinstance(ang, (list, tuple))
+                    or not isinstance(color, (list, tuple))
+                    or not isinstance(mount_offset, (list, tuple))):
+                return None
+            is_light = kind == "light" or wire.is_light_id(lib_id)
+            eff_uid = uid or (index + 1)
+            if is_light and (soft_y is not None or luminaire_scale != 1.0):
+                light_rows.append((eff_uid, soft_y, luminaire_scale))
+            if is_light:
+                light_mount_rows.append((
+                    eff_uid, mount_mode, mount_target_uid, mount_anchor, tuple(mount_offset),
+                    orbit_speed_deg, mount_lag, lock_on_mode, lock_target_uid, lock_anchor,
+                    isolation_mode, isolation_target_uid, beam_haze,
+                    beam_haze_intensity, beam_haze_g, beam_haze_falloff,
+                ))
+            sandbox_rows.append((
+                uid, lib_id, kind, tuple(pos), tuple(ang), scale, tuple(color),
+                intensity, radius, inner, outer, softness, light_type, model, name,
+                visible, cast_shadows, include_in_players, volumetric_fog,
+                attach_camera, natural_falloff, fog_height_falloff,
+            ))
+            rig_rows.append((eff_uid, attach_uid, attach_bone, is_light, model, rig_pose))
+            anim_obj_rows.append((
+                uid, is_light, visible, radius, inner, outer, softness,
+            ))
+        return (tuple(light_rows), tuple(light_mount_rows), tuple(sandbox_rows), rig_rows, tuple(anim_obj_rows))
+
+    @staticmethod
+    def _cuts_block_key(cuts_source):
+        if cuts_source is None:
+            return None
+        ids = tuple(cuts_source.camera_ids())
+        cams = tuple((cid, cuts_source.camera_name(cid), len(cuts_source.camera_keys(cid)))
+                     for cid in ids)
+        cuts = tuple((c.cam_id, c.start_s, c.duration_s, c.blend_s, c.blend_ease)
+                     for c in cuts_source.camera_cuts)
+        speed = tuple((k.time_s, k.speed, k.ease) for k in cuts_source.speed_keys)
+        shot_duration = getattr(cuts_source, "shot_duration", None)
+        duration = float(shot_duration()) if callable(shot_duration) else float(cuts_source.duration)
+        return (cuts_source.active_camera_id, cams, cuts, speed, duration)
+
     def configure_scene_sandbox(self, objects, *, active=False, selected=-1, cache_dir="",
                                 prewarmed=False, anim=None, anim_playhead=0.0,
-                                anim_playhead_epoch=0, anim_autokey=False, cameras=None):
+                                anim_playhead_epoch=0, anim_autokey=False, cameras=None,
+                                skip_unchanged=False):
         """Optional Scene sandbox v2 block: stable-uid rows plus the thumbnail cache.
 
         The block lives in its own appended 32 KiB page
         (``object_wire.SCENE_SANDBOX_OFFSET``); the mapping is sized to include
-        it. ``objects`` is the project's placed list.
+        it. ``objects`` is the project's placed list. Unchanged sub-blocks reuse
+        their cached packed bytes (and skip shared-memory writes entirely when
+        ``skip_unchanged=True``) while preserving wire ordering.
         """
-        from . import object_wire as wire
+        from . import anim_timeline, camera_cuts, light_mount_wire, object_wire as wire, shot_timing, stage_constraints, stage_fx
+        from .shot_history import clone_plain
         with self._lock:
             self._check_open()
+            cache = self._sandbox_block_cache
+            keys = self._sandbox_object_keys(objects)
+            if keys is None:
+                light_key = light_mount_key = sandbox_key = rig_live = anim_obj_key = None
+            else:
+                light_key, light_mount_key, sandbox_rows, rig_live, anim_obj_key = keys
+                sandbox_key = (active, selected, cache_dir, prewarmed, sandbox_rows)
+
+            def _publish_cached_subblock(name, offset, seq_attr, key, pack_fn, *, clone_key=False):
+                entry = cache.get(name)
+                if key is not None and entry is not None and entry[0] == key:
+                    if not skip_unchanged:
+                        cached_bytes = entry[1]
+                        self._publish_block(offset, seq_attr, lambda _odd: cached_bytes)
+                    return
+                packed_box: list[bytes] = []
+
+                def _build(odd):
+                    data = pack_fn(odd)
+                    packed_box.append(data)
+                    return data
+
+                self._publish_block(offset, seq_attr, _build)
+                if key is not None and packed_box:
+                    stored_key = clone_plain(key) if clone_key else key
+                    cache[name] = (stored_key, packed_box[0])
+                else:
+                    cache.pop(name, None)
+
             # The barn light extension (DLYLGT01) and light mount / isolation /
             # beam haze extension (DLYLGT02) go first, so a native reader that
             # sees the new DLYSCN01 sequence also sees all rows atomically.
-            self._publish_block(
-                wire.SCENE_LIGHT_EXT_OFFSET, "_editor_scene_light_ext_sequence",
-                lambda odd: wire.pack_light_ext(odd, objects))
-            from . import light_mount_wire
+            _publish_cached_subblock(
+                "light_ext", wire.SCENE_LIGHT_EXT_OFFSET, "_editor_scene_light_ext_sequence",
+                light_key, lambda odd: wire.pack_light_ext(odd, objects))
             if len(self._mapping) >= light_mount_wire.OFFSET + light_mount_wire.PAGE_BYTES:
-                self._publish_block(
-                    light_mount_wire.OFFSET, "_editor_scene_light_mount_sequence",
-                    lambda odd: light_mount_wire.pack_light_mounts(objects, sequence=odd))
-            self._publish_block(
-                wire.SCENE_SANDBOX_OFFSET, "_editor_scene_sandbox_sequence",
-                lambda odd: wire.pack_sandbox(odd, objects, active=active, selected=selected,
-                                              cache_dir=cache_dir, prewarmed=prewarmed))
-            self._publish_block(
-                wire.SCENE_RIG_OFFSET, "_editor_scene_rig_sequence",
-                lambda odd: wire.pack_rig(odd, objects))
-            from . import anim_timeline
+                _publish_cached_subblock(
+                    "light_mount", light_mount_wire.OFFSET, "_editor_scene_light_mount_sequence",
+                    light_mount_key, lambda odd: light_mount_wire.pack_light_mounts(objects, sequence=odd))
+            _publish_cached_subblock(
+                "sandbox", wire.SCENE_SANDBOX_OFFSET, "_editor_scene_sandbox_sequence",
+                sandbox_key, lambda odd: wire.pack_sandbox(
+                    odd, objects, active=active, selected=selected,
+                    cache_dir=cache_dir, prewarmed=prewarmed))
+            _publish_cached_subblock(
+                "rig", wire.SCENE_RIG_OFFSET, "_editor_scene_rig_sequence",
+                rig_live, lambda odd: wire.pack_rig(odd, objects), clone_key=True)
+
+            anim_dict = anim if isinstance(anim, dict) else None
             epoch = int(anim_playhead_epoch or 0) & 0xFFFFFFFF
-            self._publish_block(
-                wire.SCENE_ANIM_OFFSET, "_editor_scene_anim_sequence",
-                lambda odd: anim_timeline.pack(odd, anim or {}, objects,
-                                               playhead=float(anim_playhead or 0.0),
-                                               playhead_epoch=epoch,
-                                               autokey=bool(anim_autokey)))
+            playhead_f = float(anim_playhead or 0.0)
+            autokey_b = bool(anim_autokey)
+            anim_header_key = (playhead_f, epoch, autokey_b)
+            anim_body_live = (
+                (anim_dict.get("duration_s"), anim_dict.get("loop"),
+                 anim_dict.get("clips"), anim_dict.get("poses"),
+                 anim_dict.get("moves"), anim_obj_key)
+                if anim_dict is not None and anim_obj_key is not None else
+                (None, None, None, None, None, anim_obj_key)
+                if anim is None and anim_obj_key is not None else None
+            )
+            cached_anim = cache.get("anim")
+            if (anim_body_live is not None and cached_anim is not None
+                    and cached_anim[0] == anim_body_live and self._scene_anim_packed is not None):
+                if cached_anim[1] != anim_header_key:
+                    packed = self._scene_anim_packed
+                    self._publish_block(
+                        wire.SCENE_ANIM_OFFSET, "_editor_scene_anim_sequence",
+                        lambda odd: anim_timeline.patch_header(
+                            packed, odd, playhead=playhead_f,
+                            playhead_epoch=epoch, autokey=autokey_b))
+                    cache["anim"] = (cached_anim[0], anim_header_key)
+                elif not skip_unchanged:
+                    packed = self._scene_anim_packed
+                    self._publish_block(
+                        wire.SCENE_ANIM_OFFSET, "_editor_scene_anim_sequence",
+                        lambda _odd: packed)
+            else:
+                packed_box: list[bytes] = []
+
+                def _pack_anim(odd):
+                    data = anim_timeline.pack_cached(
+                        self._scene_anim_pack_cache, odd, anim or {}, objects,
+                        playhead=playhead_f, playhead_epoch=epoch, autokey=autokey_b)
+                    packed_box.append(data)
+                    return data
+
+                self._publish_block(
+                    wire.SCENE_ANIM_OFFSET, "_editor_scene_anim_sequence", _pack_anim)
+                if anim_body_live is not None and packed_box:
+                    self._scene_anim_packed = bytearray(packed_box[0])
+                    pc = self._scene_anim_pack_cache
+                    clips_snap = (pc["clips"][0] if "clips" in pc and anim_body_live[2] is not None
+                                  else clone_plain(anim_body_live[2]))
+                    poses_snap = (pc["poses"][0] if "poses" in pc and anim_body_live[3] is not None
+                                  else clone_plain(anim_body_live[3]))
+                    moves_snap = (pc["moves"][0] if "moves" in pc and anim_body_live[4] is not None
+                                  else clone_plain(anim_body_live[4]))
+                    stored_anim_body = (
+                        anim_body_live[0], anim_body_live[1],
+                        clips_snap, poses_snap, moves_snap, anim_body_live[5],
+                    )
+                    cache["anim"] = (stored_anim_body, anim_header_key)
+                else:
+                    self._scene_anim_packed = None
+                    cache.pop("anim", None)
+
             # Its Stage FX cues follow in the same page's tail (DLYFX001), so
             # a publication never leaves the game with another shot's cues.
-            from . import stage_fx
-            cues = (anim or {}).get("fx", [])
-            self._publish_block(stage_fx.FX_OFFSET, "_editor_stage_fx_sequence",
-                                lambda odd: stage_fx.pack(odd, cues))
-            if len(self._mapping) >= stage_fx.CP_OFFSET + stage_fx.CP_BLOCK_BYTES:
-                self._publish_block(stage_fx.CP_OFFSET, "_editor_stage_fx_cp_sequence",
-                                    lambda odd: stage_fx.pack_cp(odd, cues))
+            cues = (anim or {}).get("fx", []) if isinstance(anim, dict) or anim is None else None
+            fx_entry = cache.get("fx")
+            has_cp_page = len(self._mapping) >= stage_fx.CP_OFFSET + stage_fx.CP_BLOCK_BYTES
+            if cues is not None and fx_entry is not None and fx_entry[0] == cues:
+                if not skip_unchanged:
+                    fx_bytes, cp_bytes = fx_entry[1], fx_entry[2]
+                    self._publish_block(stage_fx.FX_OFFSET, "_editor_stage_fx_sequence",
+                                        lambda _odd: fx_bytes)
+                    if has_cp_page and cp_bytes is not None:
+                        self._publish_block(stage_fx.CP_OFFSET, "_editor_stage_fx_cp_sequence",
+                                            lambda _odd: cp_bytes)
+            else:
+                cues_arg = (anim or {}).get("fx", [])
+                fx_box: list[bytes] = []
+                cp_box: list[bytes] = []
+
+                def _pack_fx(odd):
+                    data = stage_fx.pack(odd, cues_arg)
+                    fx_box.append(data)
+                    return data
+
+                self._publish_block(stage_fx.FX_OFFSET, "_editor_stage_fx_sequence", _pack_fx)
+                if has_cp_page:
+                    def _pack_cp(odd):
+                        data = stage_fx.pack_cp(odd, cues_arg)
+                        cp_box.append(data)
+                        return data
+
+                    self._publish_block(stage_fx.CP_OFFSET, "_editor_stage_fx_cp_sequence", _pack_cp)
+                if cues is not None and fx_box:
+                    cache["fx"] = (clone_plain(cues), fx_box[0], cp_box[0] if cp_box else None)
+                else:
+                    cache.pop("fx", None)
+
             # Keyframable Stage constraints ride in their own additive DLYCON01
             # page strictly after DLYFX002.
-            from . import stage_constraints
-            constraints = (anim or {}).get("constraints", [])
+            constraints = ((anim or {}).get("constraints", [])
+                           if isinstance(anim, dict) or anim is None else None)
             if len(self._mapping) >= stage_constraints.OFFSET + stage_constraints.BLOCK_BYTES:
-                self._publish_block(stage_constraints.OFFSET, "_editor_stage_constraints_sequence",
-                                    lambda odd: stage_constraints.pack(odd, constraints))
+                con_arg = (anim or {}).get("constraints", [])
+                _publish_cached_subblock(
+                    "constraints", stage_constraints.OFFSET, "_editor_stage_constraints_sequence",
+                    constraints, lambda odd: stage_constraints.pack(odd, con_arg), clone_key=True)
+
             # The shot's cameras and cut strips (DLYCUT01) sit in the gap
             # between DLYANM01 and DLYFX001 of the same page. Remember the last
             # explicit project so callers that omit cameras= never wipe them.
             if cameras is not None:
                 self._last_camera_cuts = cameras
             cuts_source = cameras if cameras is not None else getattr(self, "_last_camera_cuts", None)
-            from . import camera_cuts
-            self._publish_block(camera_cuts.CUTS_OFFSET, "_editor_camera_cuts_sequence",
-                                lambda odd: camera_cuts.pack(odd, cuts_source))
-            # The cut blends and the speed curve (DLYTME01) follow in the Anim
-            # waveform page's tail; the dock pairs them with DLYCUT01 by count.
-            from . import shot_timing
-            self._publish_block(shot_timing.WIRE_OFFSET, "_editor_shot_timing_sequence",
-                                lambda odd: shot_timing.pack(odd, cuts_source))
+            cuts_key = self._cuts_block_key(cuts_source)
+            cuts_entry = cache.get("cuts")
+            if cuts_entry is not None and cuts_entry[0] == cuts_key:
+                if not skip_unchanged:
+                    cuts_bytes, timing_bytes = cuts_entry[1], cuts_entry[2]
+                    self._publish_block(camera_cuts.CUTS_OFFSET, "_editor_camera_cuts_sequence",
+                                        lambda _odd: cuts_bytes)
+                    self._publish_block(shot_timing.WIRE_OFFSET, "_editor_shot_timing_sequence",
+                                        lambda _odd: timing_bytes)
+            else:
+                cuts_box: list[bytes] = []
+                timing_box: list[bytes] = []
+
+                def _pack_cuts(odd):
+                    data = camera_cuts.pack(odd, cuts_source)
+                    cuts_box.append(data)
+                    return data
+
+                def _pack_timing(odd):
+                    data = shot_timing.pack(odd, cuts_source)
+                    timing_box.append(data)
+                    return data
+
+                self._publish_block(camera_cuts.CUTS_OFFSET, "_editor_camera_cuts_sequence", _pack_cuts)
+                self._publish_block(shot_timing.WIRE_OFFSET, "_editor_shot_timing_sequence", _pack_timing)
+                if cuts_box and timing_box:
+                    cache["cuts"] = (cuts_key, cuts_box[0], timing_box[0])
+                else:
+                    cache.pop("cuts", None)
 
     def wait_scene_sandbox_ready(self, timeout=5.0) -> bool:
         deadline = self._clock() + max(0.0, float(timeout))
@@ -1161,6 +1447,7 @@ class NativeBridge(MediaTransport):
         cues = stage_fx.validate(fx_cues)
         with self._lock:
             self._check_open()
+            self._sandbox_block_cache.pop("fx", None)
             self._publish_block(stage_fx.FX_OFFSET, "_editor_stage_fx_sequence",
                                 lambda odd: stage_fx.pack(odd, cues))
             if len(self._mapping) >= stage_fx.CP_OFFSET + stage_fx.CP_BLOCK_BYTES:
@@ -1174,6 +1461,7 @@ class NativeBridge(MediaTransport):
         items = stage_constraints.validate(constraints)
         with self._lock:
             self._check_open()
+            self._sandbox_block_cache.pop("constraints", None)
             if len(self._mapping) >= stage_constraints.OFFSET + stage_constraints.BLOCK_BYTES:
                 self._publish_block(stage_constraints.OFFSET, "_editor_stage_constraints_sequence",
                                     lambda odd: stage_constraints.pack(odd, items))
@@ -1595,10 +1883,12 @@ class NativeBridge(MediaTransport):
                     self._viewer_mapping = mapping
                     mapping[:] = b"\0" * wire.MAPPING_BYTES
                 self._viewer_write(packet)
+                self._viewer_last_packet = bytearray(packet)
                 self._viewer_error = ""
                 return True
             except Exception as exc:
                 self._viewer_error = str(exc)
+                self._viewer_last_packet = None
                 # Invalid edits must not leave an earlier path misleadingly
                 # visible. A clearing packet is independent of shot parsing.
                 if self._viewer_mapping is not None:
@@ -1609,7 +1899,35 @@ class NativeBridge(MediaTransport):
                         self._viewer_enabled = False
                 return False
 
+    def republish_visualization_revision(self, *, revision=0, session_id=0):
+        """Update only sequence/revision/session_id in an already-published DLYVIS01 header."""
+        from . import visualization_wire as wire
+        with self._lock:
+            self._check_open()
+            if self._viewer_mapping is None or self._viewer_last_packet is None:
+                return False
+            if (isinstance(revision, bool) or not isinstance(revision, int)
+                    or not 0 <= revision <= 0xFFFFFFFF):
+                raise ValueError("Shot revision must be an integer from 0 to 4294967295")
+            if (isinstance(session_id, bool) or not isinstance(session_id, int)
+                    or not 0 <= session_id <= 0xFFFFFFFFFFFFFFFF):
+                raise ValueError("Shot session must be an integer from 0 to 18446744073709551615")
+            sequence = _next_even_sequence(self._viewer_sequence)
+            packet = self._viewer_last_packet
+            struct.pack_into("<I", packet, wire.SEQUENCE_OFFSET, sequence)
+            # HEADER = <8s9IQ3I: revision is the 9th u32 (offset 40), session_id is Q (offset 44).
+            struct.pack_into("<IQ", packet, 40, revision, session_id)
+            self._store_side_sequence(self._viewer_mapping, sequence - 1)
+            self._viewer_mapping[:wire.SEQUENCE_OFFSET] = packet[:wire.SEQUENCE_OFFSET]
+            self._viewer_mapping[wire.SEQUENCE_OFFSET + 4:wire.HEADER_BYTES] = (
+                packet[wire.SEQUENCE_OFFSET + 4:wire.HEADER_BYTES]
+            )
+            self._store_side_sequence(self._viewer_mapping, sequence)
+            self._viewer_sequence = sequence
+            return True
+
     def _close_visualization(self):
+        self._viewer_last_packet = None
         if self._viewer_mapping is None:
             return
         from . import visualization_wire as wire

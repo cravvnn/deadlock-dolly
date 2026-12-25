@@ -548,11 +548,19 @@ def select(project, index):
     return int(index)
 
 
+def _clone_project_fast(project):
+    from .shot_history import clone_project
+    cls = type(project)
+    if cls.__name__ == "Project" and cls.__module__ == "dolly.path":
+        return clone_project(project)
+    return deepcopy(project)
+
+
 def set_transform(project, index, *, position=None, angles=None, scale=None):
     current = objects(project)
     if not 0 <= index < len(current):
         raise ValueError("Choose a placed object first")
-    candidate = deepcopy(project)
+    candidate = _clone_project_fast(project)
     item = candidate.objects[index]
     if position is not None:
         item.position = [float(v) for v in position]
@@ -560,7 +568,10 @@ def set_transform(project, index, *, position=None, angles=None, scale=None):
         item.angles = [float(v) for v in angles]
     if scale is not None:
         item.scale = float(scale)
-    candidate.validate()
+    if isinstance(item, PlacedObject):
+        item.validate(f"Placed objects entry {index}")
+    else:
+        candidate.validate()
     return candidate
 
 

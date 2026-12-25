@@ -1819,9 +1819,55 @@ def _anim_set(app, timeline):
     app.project = replace(app.project, anim_timeline=timeline)
 
 
+def _anim_needs_prune(timeline: dict, objects) -> bool:
+    uids: set[int] = set()
+    chars: set[int] = set()
+    for obj in objects or ():
+        uid = getattr(obj, "uid", 0) if not isinstance(obj, dict) else obj.get("uid", 0)
+        if uid:
+            uids.add(uid)
+            is_char = obj.get("is_character", False) if isinstance(obj, dict) else getattr(obj, "is_character", False)
+            if is_char:
+                chars.add(uid)
+    for item in timeline.get("clips", ()):
+        if item.get("uid") not in chars:
+            return True
+    for item in timeline.get("poses", ()):
+        if item.get("uid") not in chars:
+            return True
+    for item in timeline.get("moves", ()):
+        if item.get("uid") not in uids:
+            return True
+    for cue in timeline.get("fx", ()):
+        cuid = cue.get("uid", 0)
+        if cuid:
+            if cuid not in uids:
+                return True
+            if cue.get("anchor", "origin") != "origin" and cuid not in chars:
+                return True
+        cp_tracks = cue.get("cp_tracks")
+        if cp_tracks:
+            for tr in cp_tracks.values():
+                tuid = tr.get("target_uid", 0)
+                if tuid:
+                    if tuid not in uids:
+                        return True
+                    if tr.get("target_anchor", "origin") != "origin" and tuid not in chars:
+                        return True
+    for con in timeline.get("constraints", ()):
+        if con.get("slave_uid") not in uids:
+            return True
+        tuid = con.get("target_uid", 0)
+        if tuid and tuid not in uids:
+            return True
+    return False
+
+
 def _anim_prune(app):
     timeline = getattr(getattr(app, "project", None), "anim_timeline", None)
     if not timeline:
+        return
+    if not _anim_needs_prune(timeline, app.project.objects):
         return
     pruned = anim_timeline.prune(timeline, app.project.objects)
     if pruned != timeline:

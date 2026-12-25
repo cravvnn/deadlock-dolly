@@ -326,6 +326,126 @@ class TestStageUsdExport(unittest.TestCase):
             self.assertIn("framesPerSecond = 30", updated)
             self.assertEqual(list(Path(tmp).iterdir()), [dest])
 
+    def test_dense_easing_bezier_custom_bones_and_non_monotonic_phases_match_reference(self) -> None:
+        bone_a = rig_pose.key_text(rig_pose.bone_key("bip_jaw"))
+        bone_b = rig_pose.key_text(rig_pose.bone_key("bip_spine_2"))
+        project = _make_base_project()
+        project.objects = [
+            PlacedObject(
+                library_id="spot_light", kind="light", light_type="spot",
+                name="KeySpot", uid=101, position=[100.0, 200.0, 150.0],
+                angles=[25.0, -30.0, 5.0], color=[0.9, 0.8, 0.7], intensity=6.0,
+                inner_cone=15.0, outer_cone=45.0, softness=0.25,
+            ),
+            PlacedObject(
+                library_id="stock_prop", kind="prop", name="Abrams", uid=102,
+                model="models/heroes_wip/abrams/abrams.vmdl_c",
+                position=[120.0, 210.0, 0.0], angles=[0.0, 170.0, 0.0], scale=1.0,
+                rig_pose={
+                    "preset": "idle",
+                    "controls": {"head_yaw": 12.0, "arm_r_raise": 18.0},
+                    "bones": {bone_a: [5.0, -3.0, 2.0]},
+                },
+            ),
+        ]
+        project.anim_timeline = anim_timeline.validate({
+            "duration_s": 4.0,
+            "moves": [
+                {"uid": 101, "time_s": 0.0, "easing": "smooth", "bezier": [0.23, 0.11, 0.77, 0.93],
+                 "position": [100.0, 200.0, 150.0], "angles": [25.0, -170.0, 5.0], "scale": 1.0,
+                 "visible": True, "intensity": 4.0, "color": [0.9, 0.8, 0.7],
+                 "radius": 640.0, "inner_cone": 15.0, "outer_cone": 45.0, "softness": 0.2},
+                {"uid": 101, "time_s": 1.5, "easing": "step",
+                 "position": [180.0, 240.0, 190.0], "angles": [40.0, 175.0, -10.0], "scale": 1.5,
+                 "visible": False, "intensity": 9.0, "color": [0.4, 0.6, 1.0],
+                 "radius": 640.0, "inner_cone": 10.0, "outer_cone": 60.0, "softness": 0.5},
+                {"uid": 101, "time_s": 3.0, "easing": "linear",
+                 "position": [220.0, 180.0, 140.0], "angles": [10.0, 45.0, 0.0], "scale": 1.2,
+                 "visible": True, "intensity": 5.0, "color": [1.0, 0.9, 0.8],
+                 "radius": 640.0, "inner_cone": 20.0, "outer_cone": 50.0, "softness": 0.1},
+                {"uid": 102, "time_s": 0.0, "easing": "linear",
+                 "position": [120.0, 210.0, 0.0], "angles": [0.0, -170.0, 0.0], "scale": 1.0},
+                {"uid": 102, "time_s": 2.0, "easing": "smooth",
+                 "position": [160.0, 260.0, 10.0], "angles": [10.0, 170.0, -5.0], "scale": 1.1},
+            ],
+            "poses": [
+                {"uid": 102, "time_s": 0.0, "easing": "smooth", "bezier": [0.31, 0.08, 0.68, 0.96],
+                 "pose": {
+                     "controls": {"head_yaw": -25.0, "arm_l_swing": 20.0, "arm_r_raise": 30.0, "elbow_l": 40.0},
+                     "ik": {"pelvis_z": -4.0},
+                     "root_pos": [0.0, 0.0, 0.0],
+                     "root_rot": [5.0, -10.0, 2.0],
+                     "bones": {bone_a: [15.0, -20.0, 10.0], bone_b: [0.0, 25.0, -15.0]},
+                 }},
+                {"uid": 102, "time_s": 1.5, "easing": "linear",
+                 "pose": {
+                     "controls": {"head_yaw": 35.0, "arm_l_swing": -15.0, "arm_r_raise": 10.0, "elbow_l": 10.0},
+                     "ik": {"pelvis_z": 6.0},
+                     "root_pos": [12.0, -6.0, 8.0],
+                     "root_rot": [-5.0, 20.0, -4.0],
+                     "bones": {bone_a: [-30.0, 40.0, -5.0], bone_b: [20.0, -10.0, 30.0]},
+                 }},
+                {"uid": 102, "time_s": 3.0, "easing": "step",
+                 "pose": {
+                     "controls": {"head_yaw": 0.0},
+                     "bones": {},
+                 }},
+            ],
+        })
+
+        # Exercise non-monotonic phases (reverse/loop bounce) via explicit Take.
+        phases = [0.0, 0.4, 0.9, 1.5, 2.2, 1.1, 3.0, 3.5]
+        frames = [
+            camera_export.Frame(i, i / 10.0, (100.0, 200.0, 64.0), (-5.0, 30.0, 0.0), 90.0, ph)
+            for i, ph in enumerate(phases)
+        ]
+        take = camera_export.Take(frames=frames, video_frames=len(frames), warnings=[])
+        usda, _ = stage_usd_export.build_stage_usd(project, 10.0, take=take)
+        self.assertTrue(_balanced_delimiters(usda))
+
+        # Parse exported light intensities & actor skeleton rotations and verify
+        # numerical parity against direct anim_timeline evaluation.
+        inten_block = re.search(
+            r'def SphereLight "KeySpot".*?float inputs:intensity\.timeSamples = \{(.*?)\n            \}',
+            usda, re.S,
+        )
+        self.assertIsNotNone(inten_block)
+        exported_int = {
+            int(m.group(1)): float(m.group(2))
+            for m in re.finditer(r"(\d+):\s*([-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?)", inten_block.group(1))
+        }
+        for i, ph in enumerate(phases):
+            ref = anim_timeline.evaluate_move(project.anim_timeline, 101, ph)
+            self.assertAlmostEqual(exported_int[i], ref["intensity"], delta=1e-5)
+
+        rot_block = re.search(
+            r'def Xform "Abrams".*?quatf\[\] rotations\.timeSamples = \{(.*?)\n                    \}',
+            usda, re.S,
+        )
+        self.assertIsNotNone(rot_block)
+        bone_keys = stage_usd_export._collect_bone_keys(project.objects[1], project.anim_timeline)
+        rest_locals = [spec[2] for spec in stage_usd_export._HUMANOID_JOINTS] + [(0.0, 0.0, 0.0)] * len(bone_keys)
+        rows = re.findall(r"(\d+):\s*\[(.*?)\],", rot_block.group(1))
+        self.assertEqual(len(rows), len(phases))
+        for (frame_str, row_text), ph in zip(rows, phases):
+            keyed = anim_timeline.evaluate_pose(project.anim_timeline, 102, ph)
+            merged = stage_usd_export._merge_pose(project.objects[1].rig_pose, keyed)
+            _, ref_rots = stage_usd_export._pose_to_joint_trs(merged, bone_keys, rest_locals)
+            quats = [
+                tuple(float(x) for x in m.groups())
+                for m in re.finditer(
+                    r"\(([-+]?[^,]+),\s*([-+]?[^,]+),\s*([-+]?[^,]+),\s*([-+]?[^)]+)\)",
+                    row_text,
+                )
+            ]
+            self.assertEqual(len(quats), len(ref_rots))
+            for got_q, ref_q in zip(quats, ref_rots):
+                # Account for q / -q antipodal equivalence on S^3.
+                dot = sum(a * b for a, b in zip(got_q, ref_q))
+                sign = -1.0 if dot < 0.0 else 1.0
+                for a, b in zip(got_q, ref_q):
+                    self.assertAlmostEqual(a, sign * b, delta=1e-5)
+
 
 if __name__ == "__main__":
     unittest.main()
