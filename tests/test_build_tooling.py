@@ -546,25 +546,72 @@ class BuildSpeedupTests(unittest.TestCase):
     def test_native_build_supports_ninja_sccache_and_parallel_ctest(self):
         helper = NativeBuildResults()
         declared = helper.declared()
-        _, calls = helper.build(declared, env={
-            'DOLLY_CMAKE_GENERATOR': 'Ninja',
-            'DOLLY_COMPILER_LAUNCHER': 'sccache',
-            'DOLLY_BUILD_JOBS': '4',
-            'DOLLY_TEST_JOBS': '4',
-        })
-        configure, build_cmd, _, ctest_cmd = calls
-        self.assertIn('-G', configure)
-        self.assertEqual(configure[configure.index('-G') + 1], 'Ninja')
-        self.assertIn('-DCMAKE_BUILD_TYPE=Release', configure)
-        self.assertIn('-DCMAKE_C_COMPILER=cl', configure)
-        self.assertIn('-DCMAKE_CXX_COMPILER=cl', configure)
-        self.assertIn('-DCMAKE_C_COMPILER_LAUNCHER=sccache', configure)
-        self.assertIn('-DCMAKE_CXX_COMPILER_LAUNCHER=sccache', configure)
-        self.assertNotIn('-A', configure)
-        self.assertEqual(build_cmd[-2:], ['--parallel', '4'])
-        self.assertNotIn('/nodeReuse:false', build_cmd)
-        self.assertIn('--parallel', ctest_cmd)
-        self.assertEqual(ctest_cmd[ctest_cmd.index('--parallel') + 1], '4')
+        with tempfile.TemporaryDirectory() as shader_dir:
+            _, calls = helper.build(declared, env={
+                'DOLLY_CMAKE_GENERATOR': 'Ninja',
+                'DOLLY_COMPILER_LAUNCHER': 'sccache',
+                'DOLLY_BUILD_JOBS': '4',
+                'DOLLY_TEST_JOBS': '4',
+                'DOLLY_SHADER_CACHE_DIR': shader_dir,
+            })
+            configure, build_cmd, _, ctest_cmd = calls
+            self.assertIn('-G', configure)
+            self.assertEqual(configure[configure.index('-G') + 1], 'Ninja')
+            self.assertIn('-DCMAKE_BUILD_TYPE=Release', configure)
+            self.assertIn('-DCMAKE_C_COMPILER=cl', configure)
+            self.assertIn('-DCMAKE_CXX_COMPILER=cl', configure)
+            self.assertIn('-DCMAKE_C_COMPILER_LAUNCHER=sccache', configure)
+            self.assertIn('-DCMAKE_CXX_COMPILER_LAUNCHER=sccache', configure)
+            self.assertIn('-DCMAKE_POLICY_DEFAULT_CMP0141=NEW', configure)
+            self.assertIn('-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded', configure)
+            self.assertIn(f'-DDOLLY_WEATHER_SHADER_OBJ={shader_dir}', configure)
+            self.assertNotIn('-A', configure)
+            self.assertEqual(build_cmd[-2:], ['--parallel', '4'])
+            self.assertNotIn('/nodeReuse:false', build_cmd)
+            self.assertIn('--parallel', ctest_cmd)
+            self.assertEqual(ctest_cmd[ctest_cmd.index('--parallel') + 1], '4')
+
+    def test_verify_prebuilt_native_records_replay_hashes_and_rejects_untested_build(self):
+        from dolly import __version__
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            native = root / 'native'
+            for rel in (
+                build_native.DLL_RELATIVE,
+                build_native.AUDIO_RELATIVE,
+                build_native.REPLAY_INDEX_RELATIVE,
+                build_native.REPLAY_TRACKS_RELATIVE,
+                build_native.REPLAY_SERVER_RELATIVE,
+                Path('assets/confetti/pak01_dir.vpk'),
+                Path('assets/ui/pak02_dir.vpk'),
+                Path('replay_index/THIRD_PARTY_NOTICES.txt'),
+                Path('replay_tracks/THIRD_PARTY_NOTICES.txt'),
+                Path('replay_server/THIRD_PARTY_NOTICES.txt'),
+            ):
+                p = native / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b'data:' + rel.as_posix().encode())
+            meta = {
+                'abi': build_native.BRIDGE_ABI,
+                'version': __version__,
+                'sha256': release_files.sha256(native / build_native.DLL_RELATIVE),
+                'game_audio_sha256': release_files.sha256(native / build_native.AUDIO_RELATIVE),
+                **{flag: True for flag in build_native.RESULT_TESTS if flag != 'native_video_encoder_tests_passed'},
+                'native_video_encoder_tests_passed': False,
+            }
+            (native / 'build_info.json').write_text(json.dumps(meta), encoding='utf-8')
+            with patch.object(build_native, 'check_generated'), \
+                    patch.object(build_native, 'check_ui_generated'), \
+                    patch.object(build_native, 'verify_native_dll', return_value={}):
+                info = build_native.verify_prebuilt_native(root)
+                self.assertEqual(info['replay_index_sha256'], release_files.sha256(native / build_native.REPLAY_INDEX_RELATIVE))
+                self.assertEqual(info['replay_tracks_sha256'], release_files.sha256(native / build_native.REPLAY_TRACKS_RELATIVE))
+                self.assertEqual(info['replay_server_sha256'], release_files.sha256(native / build_native.REPLAY_SERVER_RELATIVE))
+                # Missing required native test flag must fail closed.
+                meta['native_overlay_tests_passed'] = False
+                (native / 'build_info.json').write_text(json.dumps(meta), encoding='utf-8')
+                with self.assertRaisesRegex(RuntimeError, 'native_overlay_tests_passed'):
+                    build_native.verify_prebuilt_native(root)
 
     def test_tla_shard_targets_expand_directory_by_spec_file(self):
         import check_tla
@@ -578,8 +625,14 @@ class BuildSpeedupTests(unittest.TestCase):
             (dolly / 'Helper.tla').write_text('---- MODULE Helper ----\n====\n', encoding='utf-8')
             (dolly / 'Beta.tla').write_text('---- MODULE Beta ----\n====\n', encoding='utf-8')
             (dolly / 'Beta.cfg').write_text('INIT Init\n', encoding='utf-8')
+            (dolly / 'CollabRoom.tla').write_text('---- MODULE CollabRoom ----\n====\n', encoding='utf-8')
+            (dolly / 'CollabRoom.cfg').write_text('INIT Init\n', encoding='utf-8')
             units = check_tla._shard_targets(root, [dolly])
-            self.assertEqual([p.name for p in units], ['Alpha.tla', 'Beta.tla'])
+            self.assertEqual([p.name for p in units], ['Alpha.tla', 'Beta.tla', 'CollabRoom.tla'])
+            plan = check_tla._plan_shards(units, 4)
+            self.assertEqual(plan[0], (4, [str(dolly / 'CollabRoom.tla')]))
+            covered = [item for _, args in plan for item in args]
+            self.assertEqual(sorted(covered), sorted(str(u) for u in units))
 
     def test_parallel_regression_runner_executes_all_modules(self):
         import build_windows
@@ -595,12 +648,29 @@ class BuildSpeedupTests(unittest.TestCase):
                 'import unittest\nclass T(unittest.TestCase):\n    def test_ok(self): self.assertEqual(1 + 1, 2)\n',
                 encoding='utf-8',
             )
+            (tests / 'test_tk_multi.py').write_text(
+                'import tkinter\nimport unittest\n'
+                'class A(unittest.TestCase):\n    def test_a(self): self.assertTrue(True)\n'
+                'class B(unittest.TestCase):\n    def test_b(self): self.assertTrue(True)\n',
+                encoding='utf-8',
+            )
+            shard1 = build_windows._test_targets(root, split_classes=True, shard_index=1, shard_total=2, min_split_bytes=0)
+            shard2 = build_windows._test_targets(root, split_classes=True, shard_index=2, shard_total=2, min_split_bytes=0)
+            self.assertFalse(set(shard1) & set(shard2))
+            self.assertEqual(
+                set(shard1) | set(shard2),
+                {'tests.test_one', 'tests.test_two', 'tests.test_tk_multi.A', 'tests.test_tk_multi.B'},
+            )
+            self.assertEqual(build_windows.parse_shard('2/2'), (2, 2))
+            with self.assertRaises(ValueError):
+                build_windows.parse_shard('3/2')
             log_path = root / 'tests.log'
             with patch.dict(os.environ, {'DOLLY_TEST_JOBS': '2'}):
                 build_windows.run_regression_tests(root, log_path)
             log_text = log_path.read_text(encoding='utf-8')
             self.assertIn('=== tests.test_one (exit 0) ===', log_text)
             self.assertIn('=== tests.test_two (exit 0) ===', log_text)
+            self.assertIn('=== tests.test_tk_multi (exit 0) ===', log_text)
 
 
 class ReleaseNotesFormatTests(unittest.TestCase):

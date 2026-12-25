@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.21)
 project(DollyNative VERSION 0.5.3 LANGUAGES C CXX)
+if(POLICY CMP0141)
+    cmake_policy(SET CMP0141 NEW)
+endif()
 
 # Native interpolation tests also build on Linux/macOS. The game bridge is an
 # x64 Windows DLL and is deliberately absent from non-Windows targets.
@@ -446,12 +449,12 @@ if(WIN32)
         endif()
         add_test(NAME native_dx11_overlay_smoke COMMAND overlay_smoke)
         add_test(NAME native_dx11_rail COMMAND overlay_smoke --rail-check)
-        set_tests_properties(native_dx11_rail PROPERTIES TIMEOUT 30 RESOURCE_LOCK overlay_smoke)
+        set_tests_properties(native_dx11_rail PROPERTIES TIMEOUT 30 RESOURCE_LOCK overlay_smoke COST 50)
         add_test(NAME native_dx11_rail_hook COMMAND overlay_smoke --rail-hook-check)
         add_test(NAME native_dx11_collab COMMAND overlay_smoke --collab-check)
         set_tests_properties(native_dx11_collab PROPERTIES TIMEOUT 30 RESOURCE_LOCK overlay_smoke)
         set_tests_properties(native_dx11_rail_hook PROPERTIES TIMEOUT 15 RESOURCE_LOCK overlay_smoke)
-        set_tests_properties(native_dx11_overlay_smoke PROPERTIES TIMEOUT 45 RESOURCE_LOCK overlay_smoke)
+        set_tests_properties(native_dx11_overlay_smoke PROPERTIES TIMEOUT 45 RESOURCE_LOCK overlay_smoke COST 40)
         # CI runners lack the GPU/Media Foundation hardware to encode MP4s.
         # Skip this test in CI, but keep it registered for local development.
         # Quote the expansion: an undefined $ENV{CI} must stay a valid argument.
@@ -974,6 +977,8 @@ if(WIN32)
     option(DOLLY_EMBED_WEATHER_SHADERS "Precompile weather HLSL shaders at build time" ON)
     find_package(Python3 3.8 COMPONENTS Interpreter REQUIRED)
     set(DOLLY_WEATHER_SHADER_GEN "${CMAKE_CURRENT_BINARY_DIR}/generated")
+    set(DOLLY_WEATHER_SHADER_OBJ "${CMAKE_CURRENT_BINARY_DIR}/shader_obj" CACHE PATH
+        "Cache directory for compiled weather shader .cso objects")
     set(DOLLY_WEATHER_HLSL
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/dolly_env_render.hlsl"
         "${CMAKE_CURRENT_SOURCE_DIR}/shaders/dolly_wind_fluid.hlsl"
@@ -996,7 +1001,7 @@ if(WIN32)
         COMMAND "${Python3_EXECUTABLE}" "${DOLLY_WEATHER_SHADER_TOOL}"
                 --shaders "${CMAKE_CURRENT_SOURCE_DIR}/shaders"
                 --out "${DOLLY_WEATHER_SHADER_GEN}"
-                --obj "${CMAKE_CURRENT_BINARY_DIR}/shader_obj"
+                --obj "${DOLLY_WEATHER_SHADER_OBJ}"
                 ${DOLLY_WEATHER_SHADER_ARGS}
         DEPENDS ${DOLLY_WEATHER_HLSL} "${DOLLY_WEATHER_SHADER_TOOL}" "${DOLLY_WEATHER_EMBED_STAMP}"
         COMMENT "Compiling the weather shaders"
@@ -1027,7 +1032,7 @@ if(WIN32)
             target_compile_options(wind_fluid_warp_tests PRIVATE /W4 /EHsc /permissive-)
         endif()
         add_test(NAME native_wind_fluid_warp_tests COMMAND wind_fluid_warp_tests)
-        set_tests_properties(native_wind_fluid_warp_tests PROPERTIES TIMEOUT 300)
+        set_tests_properties(native_wind_fluid_warp_tests PROPERTIES TIMEOUT 300 COST 200)
         add_executable(fog_volume_tests tests/fog_volume_tests.cpp)
         target_link_libraries(fog_volume_tests PRIVATE dolly_env_dx11 dolly_scene_sandbox dolly_fog_volume)
         if(MSVC)

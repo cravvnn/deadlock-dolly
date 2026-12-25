@@ -1,6 +1,7 @@
 """Build and inspect Dolly's x64 native bridge; never package game binaries."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import json
 import os
@@ -242,6 +243,7 @@ def build_native(root: Path = ROOT) -> dict:
     if not 1 <= test_jobs <= 32:
         raise ValueError("DOLLY_TEST_JOBS must be between 1 and 32")
     compiler_launcher = os.environ.get("DOLLY_COMPILER_LAUNCHER", "").strip()
+    shader_cache_dir = os.environ.get("DOLLY_SHADER_CACHE_DIR", "").strip()
     metadata = native / "build_info.json"
     metadata.unlink(missing_ok=True)
     (native / DLL_RELATIVE).unlink(missing_ok=True)
@@ -280,7 +282,12 @@ def build_native(root: Path = ROOT) -> dict:
         configure_cmd += [
             f"-DCMAKE_C_COMPILER_LAUNCHER={compiler_launcher}",
             f"-DCMAKE_CXX_COMPILER_LAUNCHER={compiler_launcher}",
+            "-DCMAKE_POLICY_DEFAULT_CMP0141=NEW",
+            "-DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded",
         ]
+    if shader_cache_dir:
+        Path(shader_cache_dir).mkdir(parents=True, exist_ok=True)
+        configure_cmd.append(f"-DDOLLY_WEATHER_SHADER_OBJ={shader_cache_dir}")
     commands = [configure_cmd, build_cmd]
     print("Building and testing the native x64 camera bridge...", flush=True)
     with (checks / "native-build.log").open("w", encoding="utf-8") as log:
@@ -315,17 +322,72 @@ def build_native(root: Path = ROOT) -> dict:
     return info
 
 
-def ensure_replay_helpers(root: Path = ROOT, *, force: bool = False) -> list[str]:
+def record_replay_helper_hashes(root: Path = ROOT) -> dict:
+    """Record SHA-256 digests of built replay helpers into native/build_info.json."""
+    root = Path(root)
+    native = root / "native"
+    metadata = native / "build_info.json"
+    if not metadata.is_file() or metadata.is_symlink():
+        raise RuntimeError("Missing native/build_info.json")
+    info = json.loads(metadata.read_text(encoding="utf-8"))
+    if not isinstance(info, dict):
+        raise RuntimeError("native/build_info.json must be a JSON object")
+    changed = False
+    for field, relative in (
+        ("replay_index_sha256", REPLAY_INDEX_RELATIVE),
+        ("replay_tracks_sha256", REPLAY_TRACKS_RELATIVE),
+        ("replay_server_sha256", REPLAY_SERVER_RELATIVE),
+    ):
+        target = native / relative
+        if target.is_file() and not target.is_symlink():
+            digest = sha256(target)
+            if info.get(field) != digest:
+                info[field] = digest
+                changed = True
+    if changed:
+        metadata.write_text(json.dumps(info, indent=2) + "\n", encoding="utf-8")
+    return info
+
+
+def verify_prebuilt_native(root: Path = ROOT) -> dict:
+    """Verify staged native runtime artifacts and refresh replay helper hashes."""
+    root = Path(root)
+    check_generated(root)
+    check_ui_generated(root)
+    info = record_replay_helper_hashes(root)
+    if type(info.get("abi")) is not int or info.get("abi") != BRIDGE_ABI:
+        raise RuntimeError("Prebuilt native metadata has an unsupported bridge ABI")
+    if info.get("version") != __version__:
+        raise RuntimeError(f"Prebuilt native version {info.get('version')} does not match {__version__}")
+    required_flags = {flag for flag in RESULT_TESTS if flag != "native_video_encoder_tests_passed"}
+    missing_flags = sorted(flag for flag in required_flags if not info.get(flag))
+    if missing_flags:
+        raise RuntimeError("Prebuilt native metadata is missing passing test results: " + ", ".join(missing_flags))
+    runtime_files(root)
+    return info
+
+
+def ensure_replay_helpers(root: Path = ROOT, *, force: bool = False, parallel: bool = False) -> list[str]:
     """Build any first-party Go/.NET replay helpers missing from native/bin/win64."""
     root = Path(root)
-    built = []
-    for relative, script in REPLAY_HELPER_BUILDERS:
-        target = root / "native" / relative
-        if force or not target.is_file():
-            print(f"Building {target.name} via {script}...", flush=True)
-            subprocess.run([sys.executable, str(root / script)], cwd=root, check=True)
-            built.append(target.name)
-    return built
+    pending = [
+        (root / "native" / relative, script)
+        for relative, script in REPLAY_HELPER_BUILDERS
+        if force or not (root / "native" / relative).is_file()
+    ]
+    if not pending:
+        return []
+
+    def _build_one(item: tuple[Path, str]) -> str:
+        target, script = item
+        print(f"Building {target.name} via {script}...", flush=True)
+        subprocess.run([sys.executable, str(root / script)], cwd=root, check=True)
+        return target.name
+
+    if parallel and len(pending) > 1:
+        with ThreadPoolExecutor(max_workers=len(pending)) as pool:
+            return list(pool.map(_build_one, pending))
+    return [_build_one(item) for item in pending]
 
 
 if __name__ == "__main__":
@@ -333,14 +395,21 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--all", action="store_true",
                         help="Also rebuild all first-party Go/.NET replay helpers before the native bridge")
+    parser.add_argument("--replay-helpers-only", action="store_true",
+                        help="Rebuild only the first-party Go/.NET replay helpers and exit")
+    parser.add_argument("--parallel", action="store_true",
+                        help="Build independent replay helpers concurrently")
     args = parser.parse_args()
     try:
+        if args.replay_helpers_only:
+            ensure_replay_helpers(ROOT, force=True, parallel=args.parallel)
+            raise SystemExit(0)
         from build_desktop import isolate_build
         status = isolate_build()
         if status is not None:
             raise SystemExit(status)
         if args.all:
-            ensure_replay_helpers(ROOT, force=True)
+            ensure_replay_helpers(ROOT, force=True, parallel=args.parallel)
         build_native()
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"Native build failed: {error}", file=sys.stderr)

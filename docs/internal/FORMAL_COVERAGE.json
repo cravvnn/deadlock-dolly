@@ -19011,7 +19011,7 @@
     },
     {
       "path": "tools/build_native.py",
-      "sha256": "8b00790091854aca4eef23140ee4af7b857f69f2a40bb5fbe3b6ed3e7c889d12",
+      "sha256": "db50cb7097938fbb3f18c7d25754fd01e012f07cf59fbd6e04403c2f83de5f8d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",
@@ -19222,7 +19222,7 @@
     },
     {
       "path": "tools/build_windows.py",
-      "sha256": "2a3ced5d186fff204c761794672c5b0d4b43532af83c10e3d5596a3f7988fef0",
+      "sha256": "3209fc7754420cc89398416473ce8dc453b7ba2f9ae195fb3cd06e3547a535fb",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L06",
       "disposition": "offline-tool scope",

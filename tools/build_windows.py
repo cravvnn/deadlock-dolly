@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from collections import deque
 import argparse
+import ast
 import importlib.metadata
 import json
 import os
@@ -24,7 +25,7 @@ from dolly import __version__
 from dolly.launcher import UNLOCKER_SHA256
 from release_files import release_set, sha256, source_files
 from check_release_notes import validate_publish_body
-from build_native import build_native, copy_native_runtime, ensure_replay_helpers, reject_game_binaries, verify_native_dll
+from build_native import build_native, copy_native_runtime, ensure_replay_helpers, reject_game_binaries, verify_native_dll, verify_prebuilt_native
 from fetch_ffmpeg import download as download_ffmpeg, stage as stage_ffmpeg
 
 # First-party binaries compiled from this repository's source for code signing.
@@ -208,13 +209,82 @@ def _test_modules(tests_dir: Path) -> list[str]:
     return modules
 
 
-def run_regression_tests(root: Path, log_path: Path) -> None:
+def _splittable_tk_classes(path: Path) -> tuple[bool, list[str]]:
+    """Return (uses_tkinter, test_class_names) if a module can be safely split by class."""
+    text = path.read_text(encoding="utf-8-sig", errors="ignore")
+    uses_tk = "tkinter" in text
+    if not uses_tk:
+        return False, []
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return uses_tk, []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in ("load_tests", "setUpModule", "tearDownModule"):
+            return uses_tk, []
+    class_tests: dict[str, int] = {}
+    class_bases: dict[str, list[str]] = {}
+    for node in tree.body:
+        if isinstance(node, ast.ClassDef):
+            count = sum(1 for item in node.body if isinstance(item, ast.FunctionDef) and item.name.startswith("test_"))
+            class_tests[node.name] = count
+            class_bases[node.name] = [
+                base.id for base in node.bases if isinstance(base, ast.Name)
+            ]
+    # Only split when no local base class defines test_* methods (avoids skipping inherited tests).
+    for name, bases in class_bases.items():
+        if any(class_tests.get(base, 0) > 0 for base in bases):
+            return uses_tk, []
+    test_classes = [name for name, count in class_tests.items() if count > 0]
+    if 2 <= len(test_classes) <= 8:
+        return uses_tk, test_classes
+    return uses_tk, []
+
+
+def _test_targets(root: Path, *, split_classes: bool = False,
+                  shard_index: int = 1, shard_total: int = 1,
+                  min_split_bytes: int = 25_000) -> list[str]:
+    """Return ordered unittest targets (Tk UI tests first, then size descending)."""
+    if shard_total < 1 or not 1 <= shard_index <= shard_total:
+        raise ValueError("Shard must be in the form I/N with 1 <= I <= N")
+    tests_dir = root / "tests"
+    weighted: list[tuple[bool, int, str]] = []
+    for module in _test_modules(tests_dir):
+        path = root / (module.replace(".", "/") + ".py")
+        size = path.stat().st_size
+        uses_tk, classes = _splittable_tk_classes(path)
+        if split_classes and classes and size >= min_split_bytes:
+            per_class_size = max(1, size // len(classes))
+            for cls in classes:
+                weighted.append((uses_tk, per_class_size, f"{module}.{cls}"))
+        else:
+            weighted.append((uses_tk, size, module))
+    weighted.sort(key=lambda item: (item[0], item[1], item[2]), reverse=True)
+    ordered = [item[2] for item in weighted]
+    if shard_total > 1:
+        return ordered[shard_index - 1 :: shard_total]
+    return ordered
+
+
+def parse_shard(spec: str) -> tuple[int, int]:
+    parts = spec.split("/", 1)
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise ValueError(f"Invalid shard specification {spec!r}; expected I/N (e.g. 1/2)")
+    index, total = int(parts[0]), int(parts[1])
+    if total < 1 or not 1 <= index <= total:
+        raise ValueError(f"Invalid shard specification {spec!r}; require 1 <= I <= N")
+    return index, total
+
+
+def run_regression_tests(root: Path, log_path: Path, *,
+                         shard_index: int = 1, shard_total: int = 1) -> None:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
     environment = os.environ.copy()
     environment["PYTHONIOENCODING"] = "utf-8"
     jobs = int(os.environ.get("DOLLY_TEST_JOBS", "1"))
     if not 1 <= jobs <= 32:
         raise ValueError("DOLLY_TEST_JOBS must be between 1 and 32")
-    if jobs == 1:
+    if jobs == 1 and shard_total == 1:
         try:
             with log_path.open("w", encoding="utf-8") as log:
                 subprocess.run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-q"],
@@ -238,21 +308,21 @@ def run_regression_tests(root: Path, log_path: Path) -> None:
         path_parts.append(existing_pypath)
     environment["PYTHONPATH"] = os.pathsep.join(path_parts)
 
-    modules = _test_modules(tests_dir)
-    modules.sort(key=lambda m: (root / (m.replace(".", "/") + ".py")).stat().st_size, reverse=True)
+    targets = _test_targets(root, split_classes=shard_total > 1,
+                            shard_index=shard_index, shard_total=shard_total)
 
-    def _run_module(module: str) -> tuple[str, int, str]:
+    def _run_target(target: str) -> tuple[str, int, str]:
         proc = subprocess.run(
-            [sys.executable, "-m", "unittest", module, "-q"],
+            [sys.executable, "-m", "unittest", target, "-q"],
             cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             text=True, encoding="utf-8", errors="replace", env=environment,
         )
-        return module, proc.returncode, proc.stdout
+        return target, proc.returncode, proc.stdout
 
     failures: list[tuple[str, int, str]] = []
     results: list[tuple[str, int, str]] = []
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        futures = [pool.submit(_run_module, mod) for mod in modules]
+        futures = [pool.submit(_run_target, target) for target in targets]
         for fut in as_completed(futures):
             res = fut.result()
             results.append(res)
@@ -261,17 +331,17 @@ def run_regression_tests(root: Path, log_path: Path) -> None:
 
     results.sort(key=lambda r: r[0])
     with log_path.open("w", encoding="utf-8") as log:
-        for module, rc, out in results:
-            log.write(f"=== {module} (exit {rc}) ===\n")
+        for target, rc, out in results:
+            log.write(f"=== {target} (exit {rc}) ===\n")
             log.write(out)
             if out and not out.endswith("\n"):
                 log.write("\n")
 
     if failures:
         failures.sort(key=lambda r: r[0])
-        for module, rc, out in failures:
+        for target, rc, out in failures:
             tail = "".join(deque(out.splitlines(keepends=True), maxlen=150))
-            print(f"Source regression test module {module} failed (exit {rc}). Last 150 lines:\n{tail}",
+            print(f"Source regression test target {target} failed (exit {rc}). Last 150 lines:\n{tail}",
                   file=sys.stderr, flush=True)
         print(f"Complete test log: {log_path}\n"
               "On GitHub Actions, download the Windows-build-diagnostics artifact for tests.log.",
@@ -368,11 +438,15 @@ def finalize_signed_release(signed_dir: Path, bundle: Path, stage_meta_path: Pat
     )
 
 
-def main(output_dir: Path | None = None, *, stage_unsigned: Path | None = None) -> int:
+def main(output_dir: Path | None = None, *, stage_unsigned: Path | None = None,
+         skip_tla: bool = False, skip_tests: bool = False, skip_native: bool = False,
+         skip_pre_sign_smoke: bool = False) -> int:
     if sys.platform != "win32" or struct.calcsize("P") != 8 or platform.machine().lower() not in {"amd64", "x86_64"}:
         raise RuntimeError("Build Dolly.exe on Windows x64 or use the included GitHub Actions workflow")
     if sys.version_info[:2] != (3, 12):
         raise RuntimeError("Use 64-bit Python 3.12 with Tcl/Tk for this release build")
+    if skip_pre_sign_smoke and stage_unsigned is None:
+        raise ValueError("--skip-pre-sign-smoke is only valid with --stage-unsigned (post-sign smoke still runs)")
     import PyInstaller
     import tkinter
     required = re.search(r"^pyinstaller==([^\s]+)", (ROOT / "requirements-build.txt").read_text(), re.M)[1]
@@ -385,17 +459,23 @@ def main(output_dir: Path | None = None, *, stage_unsigned: Path | None = None) 
     build = ROOT / "build"
     checks = build / "checks"
     checks.mkdir(parents=True, exist_ok=True)
-    print("Checking source models and mutants...", flush=True)
-    with (checks / "tla.jsonl").open("w", encoding="utf-8") as log:
-        subprocess.run([sys.executable, str(ROOT / "tools" / "check_tla.py"), "--json"],
-                       cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
-    ensure_replay_helpers(ROOT)
-    native_info = build_native(ROOT)
+    if not skip_tla:
+        print("Checking source models and mutants...", flush=True)
+        with (checks / "tla.jsonl").open("w", encoding="utf-8") as log:
+            subprocess.run([sys.executable, str(ROOT / "tools" / "check_tla.py"), "--json"],
+                           cwd=ROOT, stdout=log, stderr=subprocess.STDOUT, check=True)
+    if skip_native:
+        print("Verifying staged native runtime and replay helpers...", flush=True)
+        native_info = verify_prebuilt_native(ROOT)
+    else:
+        ensure_replay_helpers(ROOT)
+        native_info = build_native(ROOT)
     for field in ("replay_index_sha256", "replay_tracks_sha256", "replay_server_sha256"):
         if not native_info.get(field):
             raise RuntimeError(f"Missing required first-party replay helper hash: {field}")
-    print("Checking source regressions...", flush=True)
-    run_regression_tests(ROOT, checks / "tests.log")
+    if not skip_tests:
+        print("Checking source regressions...", flush=True)
+        run_regression_tests(ROOT, checks / "tests.log")
     write_version(build / "windows-version.txt")
     print("Building the windowed executable and bundled runtime...", flush=True)
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
@@ -444,7 +524,8 @@ def main(output_dir: Path | None = None, *, stage_unsigned: Path | None = None) 
     executable = bundle / "Dolly.exe"
     pe_report = check_executable(executable, ROOT / "assets" / "dolly.ico")
     if stage_unsigned is not None:
-        run_bundle_smoke(bundle, checks)
+        if not skip_pre_sign_smoke:
+            run_bundle_smoke(bundle, checks)
         meta_path = stage_signable_files(bundle, stage_unsigned, {
             "version": __version__,
             "pyinstaller": PyInstaller.__version__,
@@ -477,21 +558,53 @@ if __name__ == "__main__":
                         help="Path to stage-meta.json produced by --stage-unsigned")
     parser.add_argument("--require-signed", action="store_true",
                         help="Require every overlaid binary to carry an Authenticode signature")
+    parser.add_argument("--run-tests", action="store_true",
+                        help="Run only the parallel Python regression test suite and exit")
+    parser.add_argument("--shard", default="1/1",
+                        help="Test shard I/N used with --run-tests (e.g. 1/2)")
+    parser.add_argument("--test-log", type=Path, default=ROOT / "build" / "checks" / "tests.log",
+                        help="Log file path used with --run-tests")
+    parser.add_argument("--skip-tla", action="store_true",
+                        help="Skip TLA+ model checks when verified by an upstream CI job")
+    parser.add_argument("--skip-tests", action="store_true",
+                        help="Skip Python regression tests when verified by an upstream CI job")
+    parser.add_argument("--skip-native", action="store_true",
+                        help="Use prebuilt native runtime and replay helpers verified from CI artifacts")
+    parser.add_argument("--skip-pre-sign-smoke", action="store_true",
+                        help="Skip duplicate unsigned GUI smoke before signing (authoritative post-sign smoke still runs)")
     arguments = parser.parse_args()
     if arguments.stage_unsigned and arguments.finalize_signed:
         parser.error("Use either --stage-unsigned or --finalize-signed, not both")
+    if arguments.skip_pre_sign_smoke and not arguments.stage_unsigned:
+        parser.error("--skip-pre-sign-smoke requires --stage-unsigned")
     try:
-        from build_desktop import isolate_build
-        status = isolate_build()
-        if status is not None:
-            raise SystemExit(status)
+        # On headless CI runners, --run-tests does not need a private desktop
+        # (whose BELOW_NORMAL priority and CreateDesktopW session add ~30% overhead).
+        if not (arguments.run_tests and os.environ.get("CI") == "true"):
+            from build_desktop import isolate_build
+            status = isolate_build()
+            if status is not None:
+                raise SystemExit(status)
+        if arguments.run_tests:
+            shard_index, shard_total = parse_shard(arguments.shard)
+            run_regression_tests(ROOT, arguments.test_log,
+                                 shard_index=shard_index, shard_total=shard_total)
+            print(f"Python regression tests passed (shard {shard_index}/{shard_total}).")
+            raise SystemExit(0)
         if arguments.finalize_signed is not None:
             meta_path = arguments.stage_meta or (arguments.finalize_signed.parent / "stage-meta.json")
             raise SystemExit(finalize_signed_release(
                 arguments.finalize_signed, arguments.bundle_dir, meta_path,
                 arguments.output_dir, require_signed=arguments.require_signed,
             ))
-        raise SystemExit(main(arguments.output_dir, stage_unsigned=arguments.stage_unsigned))
+        raise SystemExit(main(
+            arguments.output_dir,
+            stage_unsigned=arguments.stage_unsigned,
+            skip_tla=arguments.skip_tla,
+            skip_tests=arguments.skip_tests,
+            skip_native=arguments.skip_native,
+            skip_pre_sign_smoke=arguments.skip_pre_sign_smoke,
+        ))
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
         print(f"Build failed: {error}", file=sys.stderr)
         raise SystemExit(1)
