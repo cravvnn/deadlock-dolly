@@ -1,0 +1,291 @@
+namespace dolly_media.stage_export.shot_pack
+
+/// add_bundle_member validates member path, member count cap, and byte limits before appending.
+priv fn add_bundle_member(
+    mut members: Vec<BundleMember>,
+    mut total_bytes: u64,
+    member: str,
+    data: Vec<u8>,
+) -> u64 fails { ShotBundleError } {
+    // Enforce member name allowlist, entry count limit, and byte budgets.
+    let _ = validate_member_name(member)?
+    if members.len() + 3 > MAX_MEMBERS {
+        fail bundle_error("Shot pack exceeds maximum of $MAX_MEMBERS members")
+    }
+    if data.len() > MAX_MEMBER_BYTES {
+        fail bundle_error("Asset exceeds 64 MiB limit: $member")
+    }
+    if total_bytes + data.len() > MAX_TOTAL_BYTES {
+        fail bundle_error("Shot pack exceeds 128 MiB total limit")
+    }
+    total_bytes += data.len()
+    members.push(BundleMember { name: member.clone(), data: data.clone() })
+    total_bytes
+}
+
+/// pack_shot bundles shot JSON and user-owned external assets into a deterministic .dlypack archive.
+pub fn pack_shot<F: BundleFs>(mut fs: F, input: PackInput) -> PackResult fails { ShotBundleError } {
+    // Check extension and strictly parse the shot JSON object.
+    if path_suffix(input.destination) != PACK_EXTENSION {
+        fail bundle_error("Shot pack destination must end with $PACK_EXTENSION")
+    }
+    let shot_val = parse_json_strict(str_bytes(input.shot_json), "shot.json")?
+    if !(shot_val is .Object { .. }) { fail bundle_error("shot.json must be a JSON object") }
+
+    // Initialize member list, collision set, manifest assets map, and warnings.
+    let members: Vec<BundleMember> = []
+    let used_names: Vec<str> = []
+    let warnings: Vec<str> = []
+    let assets_obj = std.json.object()
+    let total_bytes: u64 = 0
+
+    // Bundle custom .cube LUT when referenced.
+    if !input.lut_file.is_empty() {
+        let lut_path = path_join(input.lut_dir, input.lut_file)
+        if fs.bundle_exp_is_plain_file(lut_path) {
+            if is_game_asset_path(lut_path) {
+                fail bundle_error("Refusing to bundle a game-directory asset as a LUT")
+            }
+            let data = fs.bundle_exp_read_plain_file(lut_path, MAX_CUBE_FILE_BYTES, "Custom LUT")?
+            let member = unique_asset_name(mut used_names, "luts", input.lut_file)?
+            let digest = sha256_hex(data)
+            total_bytes = add_bundle_member(mut members, mut total_bytes, member, data)?
+            let lut_meta = std.json.object()
+            lut_meta.push("member", std.json.Value.Str { value: member })
+            lut_meta.push("basename", std.json.Value.Str { value: input.lut_file.clone() })
+            lut_meta.push("sha256", std.json.Value.Str { value: digest })
+            assets_obj.push("lut", std.json.ObjectBuilder.finish(move lut_meta))
+        } else if input.strict_assets {
+            fail bundle_error("Referenced custom LUT not found: ${input.lut_file}")
+        } else {
+            warnings.push("Custom LUT '${input.lut_file}' was not found in the local LUT folder and was omitted.")
+        }
+    }
+
+    // Bundle anim_audio path and clips, rewriting them to portable relative member paths.
+    if object_get(shot_val, "anim_audio") is .Some(audio_obj) {
+        let updated_audio = audio_obj.clone()
+        if object_get(audio_obj, "path") is .Some(path_val) {
+            if path_val.as_str() is .Some(raw_audio) && !raw_audio.is_empty() {
+                if is_game_asset_path(raw_audio) {
+                    fail bundle_error("Refusing to bundle Valve/game asset: ${path_basename(raw_audio)}")
+                }
+                let suffix = path_suffix(raw_audio)
+                if !allowed_suffix_for("audio", suffix) {
+                    fail bundle_error("Unsupported audio file type for shot pack: ${path_basename(raw_audio)}")
+                }
+                if fs.bundle_exp_is_plain_file(raw_audio) {
+                    let data = fs.bundle_exp_read_plain_file(raw_audio, MAX_MEMBER_BYTES, "Anim audio")?
+                    let safe_name = safe_filename(raw_audio, "audio", suffix)
+                    let member = unique_asset_name(mut used_names, "audio", safe_name)?
+                    let digest = sha256_hex(data)
+                    total_bytes = add_bundle_member(mut members, mut total_bytes, member, data)?
+                    updated_audio = object_with(updated_audio, "path", std.json.Value.Str { value: member.clone() })
+                    let meta = std.json.object()
+                    meta.push("member", std.json.Value.Str { value: member })
+                    meta.push("name", std.json.Value.Str { value: path_basename(raw_audio) })
+                    meta.push("sha256", std.json.Value.Str { value: digest })
+                    assets_obj.push("audio", std.json.ObjectBuilder.finish(move meta))
+                } else if input.strict_assets {
+                    fail bundle_error("Referenced audio file not found: ${path_basename(raw_audio)}")
+                } else {
+                    updated_audio = object_with(updated_audio, "path", std.json.Value.Str { value: "" })
+                    warnings.push("Anim audio '${path_basename(raw_audio)}' was not found on disk and was omitted.")
+                }
+            }
+        }
+        if object_get(audio_obj, "clips") is .Some(clips_val) {
+            if clips_val is .List { items } && items.len() > 0 {
+                let bundled_clips: buf<std.json.Value> = std.buf.new()
+                let clip_meta: buf<std.json.Value> = std.buf.new()
+                for idx in 0..items.len() {
+                    let clip = items[idx]
+                    let .Some(p_val) = object_get(clip, "path") else { continue }
+                    let .Some(raw_clip) = p_val.as_str() else { continue }
+                    if raw_clip.is_empty() { continue }
+                    if is_game_asset_path(raw_clip) {
+                        fail bundle_error("Refusing to bundle Valve/game asset: ${path_basename(raw_clip)}")
+                    }
+                    let suffix = path_suffix(raw_clip)
+                    if !allowed_suffix_for("audio", suffix) {
+                        fail bundle_error("Unsupported audio clip type for shot pack: ${path_basename(raw_clip)}")
+                    }
+                    if fs.bundle_exp_is_plain_file(raw_clip) {
+                        let data = fs.bundle_exp_read_plain_file(raw_clip, MAX_MEMBER_BYTES, "Anim audio clip")?
+                        let safe_name = safe_filename(raw_clip, "clip", suffix)
+                        let member = unique_asset_name(mut used_names, "audio", safe_name)?
+                        let digest = sha256_hex(data)
+                        total_bytes = add_bundle_member(mut members, mut total_bytes, member, data)?
+                        bundled_clips.push(object_with(clip, "path", std.json.Value.Str { value: member.clone() }))
+                        let entry = std.json.object()
+                        entry.push("member", std.json.Value.Str { value: member })
+                        entry.push("name", std.json.Value.Str { value: path_basename(raw_clip) })
+                        entry.push("sha256", std.json.Value.Str { value: digest })
+                        clip_meta.push(std.json.ObjectBuilder.finish(move entry))
+                    } else if input.strict_assets {
+                        fail bundle_error("Referenced audio clip not found: ${path_basename(raw_clip)}")
+                    } else {
+                        warnings.push("Audio clip '${path_basename(raw_clip)}' was not found on disk and was omitted.")
+                    }
+                }
+                if bundled_clips.len() > 0 {
+                    updated_audio = object_with(updated_audio, "clips", std.json.Value.List { items: move bundled_clips })
+                    assets_obj.push("audio_clips", std.json.Value.List { items: move clip_meta })
+                } else {
+                    updated_audio = object_without(updated_audio, "clips")
+                }
+            }
+        }
+        shot_val = object_with(shot_val, "anim_audio", updated_audio)
+    }
+
+    // Bundle custom skybox panorama when weather.sky == "custom".
+    if object_get(shot_val, "weather") is .Some(weather_obj) {
+        let sky_mode = match object_get(weather_obj, "sky") {
+            .Some(v) => v.as_str() ?? "",
+            .None => "",
+        }
+        let sky_path = match object_get(weather_obj, "sky_path") {
+            .Some(v) => v.as_str() ?? "",
+            .None => "",
+        }
+        if sky_mode == "custom" && !sky_path.is_empty() {
+            if is_game_asset_path(sky_path) {
+                fail bundle_error("Refusing to bundle Valve/game asset: ${path_basename(sky_path)}")
+            }
+            let suffix = path_suffix(sky_path)
+            if !allowed_suffix_for("sky", suffix) {
+                fail bundle_error("Unsupported skybox file type for shot pack: ${path_basename(sky_path)}")
+            }
+            if fs.bundle_exp_is_plain_file(sky_path) {
+                let data = fs.bundle_exp_read_plain_file(sky_path, MAX_MEMBER_BYTES, "Custom skybox")?
+                let safe_name = safe_filename(sky_path, "sky", suffix)
+                let member = unique_asset_name(mut used_names, "sky", safe_name)?
+                let digest = sha256_hex(data)
+                total_bytes = add_bundle_member(mut members, mut total_bytes, member, data)?
+                let updated_w = object_with(weather_obj, "sky_path", std.json.Value.Str { value: member.clone() })
+                shot_val = object_with(shot_val, "weather", updated_w)
+                let meta = std.json.object()
+                meta.push("member", std.json.Value.Str { value: member })
+                meta.push("name", std.json.Value.Str { value: path_basename(sky_path) })
+                meta.push("sha256", std.json.Value.Str { value: digest })
+                assets_obj.push("sky", std.json.ObjectBuilder.finish(move meta))
+            } else if input.strict_assets {
+                fail bundle_error("Referenced custom skybox not found: ${path_basename(sky_path)}")
+            } else {
+                let cleared = object_with(weather_obj, "sky", std.json.Value.Str { value: "off" })
+                cleared = object_with(cleared, "sky_path", std.json.Value.Str { value: "" })
+                shot_val = object_with(shot_val, "weather", cleared)
+                warnings.push("Custom skybox '${path_basename(sky_path)}' was not found on disk and was omitted.")
+            }
+        }
+    }
+
+    // Bundle optional user poses snapshot.
+    if input.poses_json is .Some(raw_poses) {
+        let parsed_poses = parse_json_strict(str_bytes(raw_poses), "poses.json")?
+        let data = canonical_json_bytes(parsed_poses)
+        let member = "assets/poses/poses.json"
+        used_names.push(member.clone())
+        let digest = sha256_hex(data)
+        total_bytes = add_bundle_member(mut members, mut total_bytes, member, data)?
+        let meta = std.json.object()
+        meta.push("member", std.json.Value.Str { value: member })
+        meta.push("count", std.json.Value.from_u64(input.user_pose_count))
+        meta.push("sha256", std.json.Value.Str { value: digest })
+        assets_obj.push("poses", std.json.ObjectBuilder.finish(move meta))
+    }
+
+    // Bundle optional scene prefabs from disk or inline JSON.
+    if !input.prefabs.is_empty() {
+        let prefab_meta: buf<std.json.Value> = std.buf.new()
+        let idx: u64 = 0
+        for item in input.prefabs {
+            idx += 1
+            let (raw_name, data) = match item {
+                .Inline { name, json_text } => {
+                    let parsed = parse_json_strict(str_bytes(json_text), "prefab $name")?
+                    let encoded = canonical_json_bytes(parsed)
+                    if encoded.len() > MAX_PREFAB_BYTES { fail bundle_error("Prefab '$name' exceeds size limit") }
+                    (name.clone(), encoded)
+                }
+                .File(p) => {
+                    if is_game_asset_path(p) {
+                        fail bundle_error("Refusing to bundle Valve/game asset: ${path_basename(p)}")
+                    }
+                    if path_suffix(p) != ".json" {
+                        fail bundle_error("Prefab must be a .json file: ${path_basename(p)}")
+                    }
+                    let raw = fs.bundle_exp_read_plain_file(p, MAX_PREFAB_BYTES, "Prefab")?
+                    let parsed = parse_json_strict(raw, "prefab ${path_basename(p)}")?
+                    (path_basename(p), canonical_json_bytes(parsed))
+                }
+            }
+            let safe_name = safe_filename(raw_name, "prefab_$idx", ".json")
+            let member = unique_asset_name(mut used_names, "prefabs", safe_name)?
+            let digest = sha256_hex(data)
+            total_bytes = add_bundle_member(mut members, mut total_bytes, member, data)?
+            let entry = std.json.object()
+            entry.push("member", std.json.Value.Str { value: member })
+            entry.push("sha256", std.json.Value.Str { value: digest })
+            prefab_meta.push(std.json.ObjectBuilder.finish(move entry))
+        }
+        assets_obj.push("prefabs", std.json.Value.List { items: move prefab_meta })
+    }
+
+    // Encode shot.json and check the 8 MiB project cap.
+    let shot_bytes = canonical_json_bytes(shot_val)
+    if shot_bytes.len() > MAX_PROJECT_BYTES { fail bundle_error("Shot JSON exceeds the 8 MiB project limit") }
+    let shot_sha = sha256_hex(shot_bytes)
+    total_bytes = add_bundle_member(mut members, mut total_bytes, "shot.json", shot_bytes)?
+
+    // Resolve match_id and compute replay tick span for manifest.json.
+    let clean_replay = if input.replay_name.is_empty() { "" } else { path_basename(input.replay_name) }
+    let trimmed_match = std.text.trim(input.match_id)
+    let resolved_match = if !trimmed_match.is_empty() {
+        Option.Some(trimmed_match)
+    } else {
+        infer_match_id(clean_replay)
+    }
+    let span = compute_tick_span(input.start_tick, input.tick_rate, input.camera_duration_s, input.anim_duration_s)
+
+    // Build ticks JSON object.
+    let ticks_obj = std.json.object()
+    ticks_obj.push("start_tick", std.json.Value.from_i64(span.start_tick))
+    ticks_obj.push("end_tick", std.json.Value.from_i64(span.end_tick))
+    ticks_obj.push("tick_rate", std.json.Value.from_f64(span.tick_rate))
+    ticks_obj.push("duration_s", std.json.Value.from_f64(span.duration_s))
+
+    // Populate manifest core identity fields.
+    let warn_buf: buf<std.json.Value> = std.buf.new()
+    for w in warnings { warn_buf.push(std.json.Value.Str { value: w.clone() }) }
+    let man = std.json.object()
+    man.push("format", std.json.Value.Str { value: MANIFEST_FORMAT })
+    man.push("version", std.json.Value.from_i64(MANIFEST_VERSION))
+    man.push("dolly_version", std.json.Value.Str { value: input.dolly_version.clone() })
+    man.push("project_name", std.json.Value.Str { value: input.project_name.clone() })
+    man.push("mode", std.json.Value.Str { value: if input.stage_map.is_empty() { "replay" } else { "stage" } })
+
+    // Attach optional mode metadata, hashes, assets, and warnings.
+    man.push("stage_map", if input.stage_map.is_empty() { std.json.Value.Null } else { std.json.Value.Str { value: input.stage_map.clone() } })
+    man.push("replay_name", if clean_replay.is_empty() { std.json.Value.Null } else { std.json.Value.Str { value: clean_replay } })
+    man.push("match_id", match resolved_match { .Some(id) => std.json.Value.Str { value: id }, .None => std.json.Value.Null })
+    man.push("ticks", std.json.ObjectBuilder.finish(move ticks_obj))
+    man.push("shot_sha256", std.json.Value.Str { value: shot_sha })
+    man.push("assets", std.json.ObjectBuilder.finish(move assets_obj))
+    man.push("warnings", std.json.Value.List { items: move warn_buf })
+
+    // Encode manifest.json within its byte cap.
+    let manifest_bytes = canonical_json_bytes(std.json.ObjectBuilder.finish(move man))
+    if manifest_bytes.len() > MAX_MANIFEST_BYTES { fail bundle_error("Manifest exceeds size limit") }
+    let manifest_json = (try std.text.from_utf8(manifest_bytes.clone())).unwrap_or("")
+    total_bytes = add_bundle_member(mut members, mut total_bytes, "manifest.json", manifest_bytes)?
+
+    // Compute SHA256SUMS over all members and write the deterministic archive.
+    let sums_bytes = format_sha256sums(members)
+    total_bytes += sums_bytes.len()
+    members.push(BundleMember { name: "SHA256SUMS", data: sums_bytes })
+    let member_count = members.len()
+    let archive_sha = fs.bundle_exp_write_zip(input.destination, members)?
+    PackResult { path: input.destination.clone(), manifest_json, member_count, total_bytes, sha256: archive_sha, warnings }
+}

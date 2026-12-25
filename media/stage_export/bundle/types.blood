@@ -1,0 +1,240 @@
+namespace dolly_media.stage_export.shot_pack
+
+/// PACK_EXTENSION is the canonical file extension for portable shot bundles.
+pub const PACK_EXTENSION: str = ".dlypack"
+
+/// MANIFEST_FORMAT identifies the shot bundle manifest format.
+pub const MANIFEST_FORMAT: str = "deadlock-dolly-shot-pack"
+
+/// MANIFEST_VERSION is the supported manifest schema version.
+pub const MANIFEST_VERSION: i64 = 1
+
+/// MAX_MEMBERS caps the number of files permitted in a single shot bundle.
+pub const MAX_MEMBERS: u64 = 128
+
+/// MAX_MEMBER_BYTES caps the uncompressed byte size of any single asset member (64 MiB).
+pub const MAX_MEMBER_BYTES: u64 = 67108864
+
+/// MAX_TOTAL_BYTES caps the total uncompressed byte size of all members (128 MiB).
+pub const MAX_TOTAL_BYTES: u64 = 134217728
+
+/// MAX_ARCHIVE_BYTES caps the total archive file size on disk (128 MiB).
+pub const MAX_ARCHIVE_BYTES: u64 = 134217728
+
+/// MAX_MANIFEST_BYTES caps manifest.json size (2 MiB).
+pub const MAX_MANIFEST_BYTES: u64 = 2097152
+
+/// MAX_SHA256SUMS_BYTES caps SHA256SUMS size (256 KiB).
+pub const MAX_SHA256SUMS_BYTES: u64 = 262144
+
+/// MAX_PREFAB_BYTES caps each bundled prefab JSON file (4 MiB).
+pub const MAX_PREFAB_BYTES: u64 = 4194304
+
+/// MAX_PROJECT_BYTES caps shot.json size (8 MiB).
+pub const MAX_PROJECT_BYTES: u64 = 8388608
+
+/// MAX_CUBE_FILE_BYTES caps custom .cube LUT file size (16 MiB).
+pub const MAX_CUBE_FILE_BYTES: u64 = 16777216
+
+/// LUT_FILE_BYTES is the maximum UTF-8 byte length (exclusive) for LUT basenames.
+pub const LUT_FILE_BYTES: u64 = 64
+
+/// ASSET_KINDS lists the allowlisted subdirectories under assets/.
+pub const ASSET_KINDS: [str; 5] = ["audio", "luts", "poses", "prefabs", "sky"]
+
+/// AUDIO_SUFFIXES lists supported timeline audio file extensions.
+pub const AUDIO_SUFFIXES: [str; 10] = [".wav", ".wave", ".mp3", ".ogg", ".oga", ".opus", ".flac", ".m4a", ".aac", ".wma"]
+
+/// SKY_SUFFIXES lists supported custom skybox image extensions.
+pub const SKY_SUFFIXES: [str; 4] = [".png", ".jpg", ".jpeg", ".hdr"]
+
+/// FORBIDDEN_SUFFIXES lists Valve/Source 2 and executable file extensions banned from bundles.
+pub const FORBIDDEN_SUFFIXES: [str; 31] = [
+    ".vpk", ".vmdl", ".vmdl_c", ".vtex", ".vtex_c", ".vpcf", ".vpcf_c",
+    ".vsnd", ".vsnd_c", ".vmat", ".vmat_c", ".vnmclip", ".vnmclip_c",
+    ".vmap", ".vmap_c", ".vdata", ".vdata_c", ".vwrld", ".vwrld_c",
+    ".vmesh", ".vmesh_c", ".vsndevts", ".vsndevts_c", ".vrman", ".vrman_c",
+    ".dlysky", ".dem", ".bz2", ".exe", ".dll", ".bat",
+]
+
+/// EXTRA_FORBIDDEN_SUFFIXES lists additional script extensions banned from bundles.
+pub const EXTRA_FORBIDDEN_SUFFIXES: [str; 3] = [".cmd", ".ps1", ".py"]
+
+/// ShotBundleError reports any validation, integrity, or filesystem failure while packing, inspecting, or unpacking.
+@derive(Eq)
+pub struct ShotBundleError {
+    /// message describes the failure reason.
+    pub message: str,
+}
+
+/// bundle_error constructs a ShotBundleError with message.
+pub fn bundle_error(message: str) -> ShotBundleError { ShotBundleError { message: message.clone() } }
+
+/// BundleMember holds one archive member path and its raw bytes.
+@derive(Eq)
+pub struct BundleMember {
+    /// name is the forward-slash POSIX member path inside the bundle.
+    pub name: str,
+    /// data holds the uncompressed member bytes.
+    pub data: Vec<u8>,
+}
+
+/// ArchiveEntryInfo describes metadata inspected from a ZIP entry before decompression.
+@derive(Eq)
+pub struct ArchiveEntryInfo {
+    /// name is the raw entry filename recorded in the archive.
+    pub name: str,
+    /// file_size is the declared uncompressed byte length.
+    pub file_size: u64 = 0,
+    /// is_encrypted is true when ZIP flag bit 0 is set.
+    pub is_encrypted: bool = false,
+    /// is_dir is true for directory entries.
+    pub is_dir: bool = false,
+    /// is_symlink is true when the UNIX mode indicates S_IFLNK.
+    pub is_symlink: bool = false,
+}
+
+/// PrefabInput supplies either a disk path or an inline (name, JSON text) prefab to bundle.
+@derive(Eq)
+pub enum PrefabInput {
+    /// File reads a plain .json prefab from disk.
+    File(str),
+    /// Inline bundles a named JSON object string directly.
+    Inline {
+        /// name is the preferred prefab filename.
+        name: str,
+        /// json_text is the raw JSON payload string.
+        json_text: str,
+    },
+}
+
+/// TickSpan summarizes the shot's replay tick window stored inside manifest.json.
+@derive(Copy, Eq)
+pub struct TickSpan {
+    /// start_tick is the replay tick where the shot begins.
+    pub start_tick: i64 = 0,
+    /// end_tick is start_tick plus ceil(duration_s * tick_rate).
+    pub end_tick: i64 = 0,
+    /// tick_rate is the replay ticks per second.
+    pub tick_rate: f64 = 64.0,
+    /// duration_s is the shot duration rounded to four decimal places.
+    pub duration_s: f64 = 0.0,
+}
+
+/// PackInput gathers the shot JSON and external asset references for pack_shot.
+@derive(Eq)
+pub struct PackInput {
+    /// project_name is stored in manifest.json.
+    pub project_name: str = "shot",
+    /// dolly_version is stored in manifest.json.
+    pub dolly_version: str = "0.0.0",
+    /// shot_json is the serialized Project JSON object string.
+    pub shot_json: str,
+    /// destination is the output .dlypack path.
+    pub destination: str,
+    /// match_id explicitly overrides inferred match ID when non-empty.
+    pub match_id: str = "",
+    /// replay_name names the optional replay basename used for match ID inference.
+    pub replay_name: str = "",
+    /// stage_map selects stage mode when non-empty.
+    pub stage_map: str = "",
+    /// lut_dir overrides the directory holding custom .cube LUTs.
+    pub lut_dir: str = "",
+    /// lut_file names the referenced custom LUT basename, if any.
+    pub lut_file: str = "",
+    /// poses_json holds optional serialized user poses payload to embed at assets/poses/poses.json.
+    pub poses_json: Option<str> = .None,
+    /// user_pose_count records the count of poses embedded in poses_json.
+    pub user_pose_count: u64 = 0,
+    /// prefabs lists optional prefab files or inline JSON payloads.
+    pub prefabs: Vec<PrefabInput> = [],
+    /// strict_assets turns missing external assets into errors instead of warnings.
+    pub strict_assets: bool = false,
+    /// start_tick is the shot's starting replay tick.
+    pub start_tick: i64 = 0,
+    /// tick_rate is the replay tick rate in Hz.
+    pub tick_rate: f64 = 64.0,
+    /// camera_duration_s is the camera timeline duration when camera keys exist.
+    pub camera_duration_s: f64 = 0.0,
+    /// anim_duration_s is the animation timeline duration when set.
+    pub anim_duration_s: f64 = 0.0,
+}
+
+/// PackResult summarizes a completed deterministic shot bundle write.
+@derive(Eq)
+pub struct PackResult {
+    /// path is the destination archive path written.
+    pub path: str,
+    /// manifest_json is the canonical manifest.json text.
+    pub manifest_json: str,
+    /// member_count counts all archive members including SHA256SUMS.
+    pub member_count: u64,
+    /// total_bytes is the sum of uncompressed member byte lengths.
+    pub total_bytes: u64,
+    /// sha256 is the lowercase hex SHA-256 of the written archive.
+    pub sha256: str,
+    /// warnings lists non-fatal omitted asset notices.
+    pub warnings: Vec<str> = [],
+}
+
+/// InspectResult returns the verified manifest, member names, and checksums without extracting.
+@derive(Eq)
+pub struct InspectResult {
+    /// path is the inspected archive path.
+    pub path: str,
+    /// manifest_json is the verified manifest.json text.
+    pub manifest_json: str,
+    /// members lists sorted member names excluding SHA256SUMS.
+    pub members: Vec<str> = [],
+    /// checksums maps each member name to its expected lowercase SHA-256 hex digest.
+    pub checksums: Vec<(str, str)> = [],
+    /// total_bytes is the total uncompressed byte size excluding SHA256SUMS.
+    pub total_bytes: u64 = 0,
+}
+
+/// UnpackResult summarizes a verified extraction and asset rebinding pass.
+@derive(Eq)
+pub struct UnpackResult {
+    /// shot_json is the rebound Project JSON text written to shot_path.
+    pub shot_json: str,
+    /// manifest_json is the verified manifest.json text.
+    pub manifest_json: str,
+    /// shot_path is the extracted shot.json path.
+    pub shot_path: str,
+    /// extracted_dir is the destination directory root.
+    pub extracted_dir: str,
+    /// assets maps archive member paths to extracted absolute destination paths.
+    pub assets: Vec<(str, str)> = [],
+    /// imported_lut names the imported LUT basename, if any.
+    pub imported_lut: str = "",
+    /// imported_poses counts poses merged from assets/poses/poses.json.
+    pub imported_poses: u64 = 0,
+    /// prefabs lists extracted prefab file paths.
+    pub prefabs: Vec<str> = [],
+    /// warnings lists non-fatal unpack notices.
+    pub warnings: Vec<str> = [],
+}
+
+/// BundleFs abstracts filesystem and deterministic archive I/O for shot bundle operations.
+pub trait BundleFs {
+    /// bundle_exp_is_plain_file returns true when path exists as a regular non-symlink file.
+    fn bundle_exp_is_plain_file(mut fs: Self, path: str) -> bool
+    /// bundle_exp_is_plain_dir returns true when path exists as a non-symlink directory.
+    fn bundle_exp_is_plain_dir(mut fs: Self, path: str) -> bool
+    /// bundle_exp_read_plain_file reads up to max_bytes from a plain regular file.
+    fn bundle_exp_read_plain_file(mut fs: Self, path: str, max_bytes: u64, label: str) -> Vec<u8> fails { ShotBundleError }
+    /// bundle_exp_write_atomic writes bytes atomically to path.
+    fn bundle_exp_write_atomic(mut fs: Self, path: str, data: [u8]) fails { ShotBundleError }
+    /// bundle_exp_write_zip writes sorted members into a deterministic archive and returns its SHA-256 hex digest.
+    fn bundle_exp_write_zip(mut fs: Self, destination: str, members: [BundleMember]) -> str fails { ShotBundleError }
+    /// bundle_exp_archive_size returns the byte size of an existing plain archive file.
+    fn bundle_exp_archive_size(mut fs: Self, path: str) -> u64 fails { ShotBundleError }
+    /// bundle_exp_list_zip returns metadata for every entry inside the archive at path.
+    fn bundle_exp_list_zip(mut fs: Self, path: str) -> Vec<ArchiveEntryInfo> fails { ShotBundleError }
+    /// bundle_exp_read_zip_member reads one archive entry bounded by max_bytes.
+    fn bundle_exp_read_zip_member(mut fs: Self, path: str, member: str, max_bytes: u64) -> Vec<u8> fails { ShotBundleError }
+    /// bundle_exp_import_lut validates and imports a LUT file into lut_dir, returning the installed basename.
+    fn bundle_exp_import_lut(mut fs: Self, source_path: str, lut_dir: str) -> str fails { ShotBundleError }
+    /// bundle_exp_merge_poses merges bundled poses JSON into pose_store_dir and returns how many were imported.
+    fn bundle_exp_merge_poses(mut fs: Self, raw_poses: [u8], pose_store_dir: str) -> u64 fails { ShotBundleError }
+}

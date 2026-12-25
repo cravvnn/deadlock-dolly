@@ -1,0 +1,65 @@
+namespace dolly_media.stage_export.tests
+
+test "pack_shot, inspect_pack, and unpack_shot roundtrip rewrites paths and verifies checksums" {
+    let shot_a = "{\"name\":\"demo\",\"anim_audio\":{\"path\":\"/audio/vo.wav\",\"clips\":[{\"id\":1,\"bus\":\"voice\",\"path\":\"/audio/c1.wav\"}]},"
+    let shot_b = "\"post_fx\":{\"lut\":{\"file\":\"warm.cube\"}},\"weather\":{\"sky\":\"custom\",\"sky_path\":\"/sky/dusk.hdr\"}}"
+    let shot = "$shot_a$shot_b"
+    let fs = FakeStageFs {
+        files: [
+            StoredFile { path: "/luts/warm.cube", data: dolly_media.stage_export.shot_pack.str_bytes("LUT_3D_SIZE 2\n") },
+            StoredFile { path: "/audio/vo.wav", data: dolly_media.stage_export.shot_pack.str_bytes("RIFFVO") },
+            StoredFile { path: "/audio/c1.wav", data: dolly_media.stage_export.shot_pack.str_bytes("RIFFC1") },
+            StoredFile { path: "/sky/dusk.hdr", data: dolly_media.stage_export.shot_pack.str_bytes("#?RADIANCE\n") },
+        ],
+    }
+    let input = dolly_media.stage_export.shot_pack.PackInput {
+        project_name: "demo", dolly_version: "1.0.0", shot_json: shot,
+        destination: "/out/shot.dlypack", replay_name: "match_12345678.dem",
+        lut_dir: "/luts", lut_file: "warm.cube",
+        poses_json: .Some("{\"format\":\"poses\",\"poses\":[]}"), user_pose_count: 2,
+        prefabs: [dolly_media.stage_export.shot_pack.PrefabInput.Inline { name: "rig.json", json_text: "{\"ok\":true}" }],
+        start_tick: 100, tick_rate: 64.0, camera_duration_s: 2.0,
+    }
+    let packed = dolly_media.stage_export.shot_pack.pack_shot(mut fs, input)?
+    assert packed.member_count == 9
+    assert packed.manifest_json.contains("\"match_id\": \"12345678\"")
+    assert packed.warnings.is_empty()
+
+    let info = dolly_media.stage_export.shot_pack.inspect_pack(mut fs, "/out/shot.dlypack")?
+    assert info.members.len() == 8 && info.checksums.len() == 8
+
+    let unpacked = dolly_media.stage_export.shot_pack.unpack_shot(mut fs, "/out/shot.dlypack", "/unpack", "/luts", "/poses", true)?
+    assert unpacked.imported_lut == "warm.cube"
+    assert unpacked.imported_poses == 2
+    assert unpacked.prefabs.len() == 1
+    assert unpacked.shot_json.contains("/unpack/assets/audio/vo.wav")
+    assert unpacked.shot_json.contains("/unpack/assets/audio/c1.wav")
+    assert unpacked.shot_json.contains("/unpack/assets/sky/dusk.hdr")
+}
+
+test "pack_shot refuses Valve game paths and inspect_pack rejects tampered member or symlink entry" {
+    let bad_shot = "{\"anim_audio\":{\"path\":\"/game/citadel/sound.wav\"}}"
+    let fs = FakeStageFs {
+        files: [StoredFile { path: "/game/citadel/sound.wav", data: dolly_media.stage_export.shot_pack.str_bytes("x") }],
+    }
+    let bad_input = dolly_media.stage_export.shot_pack.PackInput {
+        shot_json: bad_shot, destination: "/out/bad.dlypack",
+    }
+    assert (try dolly_media.stage_export.shot_pack.pack_shot(mut fs, bad_input)) is .Err(_)
+
+    let good_shot = "{\"name\":\"t\"}"
+    let ok_input = dolly_media.stage_export.shot_pack.PackInput { shot_json: good_shot, destination: "/out/t.dlypack" }
+    let _ = dolly_media.stage_export.shot_pack.pack_shot(mut fs, ok_input)?
+    // Tamper with shot.json bytes inside the stored zip.
+    for i in 0..fs.zips[0].members.len() {
+        if fs.zips[0].members[i].name == "shot.json" {
+            fs.zips[0].members[i].data = dolly_media.stage_export.shot_pack.str_bytes("{\"name\":\"tampered\"}")
+        }
+    }
+    assert (try dolly_media.stage_export.shot_pack.inspect_pack(mut fs, "/out/t.dlypack")) is .Err(_)
+
+    fs.zips[0].infos = [
+        dolly_media.stage_export.shot_pack.ArchiveEntryInfo { name: "shot.json", file_size: 2, is_symlink: true },
+    ]
+    assert (try dolly_media.stage_export.shot_pack.inspect_pack(mut fs, "/out/t.dlypack")) is .Err(_)
+}

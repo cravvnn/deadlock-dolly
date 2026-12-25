@@ -1,0 +1,188 @@
+namespace dolly_media.stage_export.usd
+
+/// PI is the ratio of a circle's circumference to its diameter.
+priv const PI: f64 = 3.14159265358979323846
+
+/// GIMBAL is the sin-pitch threshold where USD Euler decomposition switches to gimbal handling.
+pub const GIMBAL: f64 = 0.999999999
+
+/// radians converts degrees to radians.
+priv fn radians(deg: f64) -> f64 { deg * (PI / 180.0) }
+
+/// degrees converts radians to degrees.
+priv fn degrees(rad: f64) -> f64 { rad * (180.0 / PI) }
+
+/// clamp_unit clamps a float to [-1.0, 1.0].
+priv fn clamp_unit(v: f64) -> f64 { dolly_common.clamp_f64(v, -1.0, 1.0) }
+
+/// py_mod wraps a float into [0.0, modulus) matching Python's % operator for positive modulus.
+priv fn py_mod(value: f64, modulus: f64) -> f64 {
+    let rem = value % modulus
+    if rem < 0.0 { rem + modulus } else { rem }
+}
+
+/// unwrap_angle shifts angle by multiples of 360 degrees to lie nearest to previous.
+pub fn unwrap_angle(angle: f64, previous: f64) -> f64 {
+    previous + (py_mod(angle - previous + 180.0, 360.0) - 180.0)
+}
+
+/// nearest_angle shifts value by whole turns to stay closest to previous matching camera_export.nearest.
+pub fn nearest_angle(value: f64, previous: f64) -> f64 {
+    value - 360.0 * std.f64.round_ties_even((value - previous) / 360.0)
+}
+
+/// angle_vectors returns (forward, right, up) basis vectors for Source 2 (pitch, yaw, roll) degrees.
+pub fn angle_vectors(pitch: f64, yaw: f64, roll: f64) -> ([f64; 3], [f64; 3], [f64; 3]) {
+    // Evaluate sine and cosine for pitch, yaw, and roll.
+    let (sp, cp) = std.f64.sin_cos(radians(pitch))
+    let (sy, cy) = std.f64.sin_cos(radians(yaw))
+    let (sr, cr) = std.f64.sin_cos(radians(roll))
+
+    // Compose Source 2 right-handed basis vectors.
+    let forward: [f64; 3] = [cp * cy, cp * sy, -sp]
+    let right: [f64; 3] = [-sr * sp * cy + cr * sy, -sr * sp * sy - cr * cy, -sr * cp]
+    let up: [f64; 3] = [cr * sp * cy + sr * sy, cr * sp * sy - sr * cy, cr * cp]
+    (forward, right, up)
+}
+
+/// usd_rotation_candidates returns one (gimbal) or two equivalent XYZ Euler degree tuples matching camera_export.usd_rotation.
+pub fn usd_rotation_candidates(pitch: f64, yaw: f64, roll: f64) -> Vec<[f64; 3]> {
+    // Build the USD camera/light rotation matrix from (right, up, -forward) columns.
+    let (forward, right, up) = angle_vectors(pitch, yaw, roll)
+    let neg_fwd: [f64; 3] = [-forward[0], -forward[1], -forward[2]]
+    let m00 = right[0]
+    let m10 = right[1]
+    let m11 = up[1]
+
+    // Extract remaining entries used for branch decomposition.
+    let m12 = neg_fwd[1]
+    let m20 = right[2]
+    let m21 = up[2]
+    let m22 = neg_fwd[2]
+
+    // Handle gimbal lock or return both equivalent Euler branches.
+    let r20 = clamp_unit(m20)
+    if std.f64.abs(r20) >= GIMBAL {
+        let b = if r20 >= 0.0 { -90.0 } else { 90.0 }
+        let a = degrees(std.f64.atan2(-m12, m11))
+        return [[a, b, 0.0]]
+    }
+    let b = -std.f64.asin(r20)
+    let a = std.f64.atan2(m21, m22)
+    let c = std.f64.atan2(m10, m00)
+    let first: [f64; 3] = [degrees(a), degrees(b), degrees(c)]
+    let second: [f64; 3] = [first[0] + 180.0, 180.0 - first[1], first[2] + 180.0]
+    [first, second]
+}
+
+/// continuous_rotation picks the candidate rotation closest in squared angle distance to previous.
+pub fn continuous_rotation(candidates: [[f64; 3]], previous: Option<[f64; 3]>) -> [f64; 3] {
+    // Select the first branch when there is no previous rotation to unwrap against.
+    let .Some(prev) = previous else { return candidates[0] }
+    let best: [f64; 3] = candidates[0]
+    let best_dist = std.f64.INFINITY
+    for cand in candidates {
+        let u0 = nearest_angle(cand[0], prev[0])
+        let u1 = nearest_angle(cand[1], prev[1])
+        let u2 = nearest_angle(cand[2], prev[2])
+        let d0 = u0 - prev[0]
+        let d1 = u1 - prev[1]
+        let d2 = u2 - prev[2]
+        let dist = d0 * d0 + d1 * d1 + d2 * d2
+        if dist < best_dist {
+            best_dist = dist
+            best = [u0, u1, u2]
+        }
+    }
+    best
+}
+
+/// object_rotations_xyz converts Source 2 (pitch, yaw, roll) samples to unwrapped (roll, pitch, yaw) XYZ angles.
+pub fn object_rotations_xyz(angles_series: [[f64; 3]]) -> Vec<[f64; 3]> {
+    let result: Vec<[f64; 3]> = []
+    let prev: Option<[f64; 3]> = .None
+    for sample in angles_series {
+        let curr: [f64; 3] = [sample[2], sample[0], sample[1]]
+        if prev is .Some(p) {
+            curr = [unwrap_angle(curr[0], p[0]), unwrap_angle(curr[1], p[1]), unwrap_angle(curr[2], p[2])]
+        }
+        result.push(curr)
+        prev = .Some(curr)
+    }
+    result
+}
+
+/// light_rotations_xyz converts Source 2 (pitch, yaw, roll) samples to continuous USD light XYZ angles.
+pub fn light_rotations_xyz(angles_series: [[f64; 3]]) -> Vec<[f64; 3]> {
+    let result: Vec<[f64; 3]> = []
+    let prev: Option<[f64; 3]> = .None
+    for sample in angles_series {
+        let next = continuous_rotation(usd_rotation_candidates(sample[0], sample[1], sample[2]), prev)
+        result.push(next)
+        prev = .Some(next)
+    }
+    result
+}
+
+/// angles_to_quat_xyzw converts (pitch, yaw, roll) degrees to an (x, y, z, w) quaternion matching anim_timeline._angles_quat.
+pub fn angles_to_quat_xyzw(pitch: f64, yaw: f64, roll: f64) -> [f64; 4] {
+    let (sr, cr) = std.f64.sin_cos(radians(roll) / 2.0)
+    let (sp, cp) = std.f64.sin_cos(radians(pitch) / 2.0)
+    let (sy, cy) = std.f64.sin_cos(radians(yaw) / 2.0)
+    [
+        sr * cp * cy - cr * sp * sy,
+        cr * sp * cy + sr * cp * sy,
+        cr * cp * sy - sr * sp * cy,
+        cr * cp * cy + sr * sp * sy,
+    ]
+}
+
+/// angles_to_usd_quatf converts (pitch, yaw, roll) degrees to USD's (w, x, y, z) quaternion ordering.
+pub fn angles_to_usd_quatf(pitch: f64, yaw: f64, roll: f64) -> [f64; 4] {
+    let q = angles_to_quat_xyzw(pitch, yaw, roll)
+    [q[3], q[0], q[1], q[2]]
+}
+
+/// ensure_quat_continuity flips q when its dot product with prev is negative so skeletal rotations never take the long arc.
+pub fn ensure_quat_continuity(prev: [f64; 4], curr: [f64; 4]) -> [f64; 4] {
+    let dot = prev[0] * curr[0] + prev[1] * curr[1] + prev[2] * curr[2] + prev[3] * curr[3]
+    if dot < 0.0 { [-curr[0], -curr[1], -curr[2], -curr[3]] } else { curr }
+}
+
+/// translation_matrix4d formats a row-major USD translation matrix4d literal.
+pub fn translation_matrix4d(xyz: [f64; 3]) -> str {
+    // Format four row-major tuple rows with translation in the fourth row.
+    let r0 = usd_tuple([1.0, 0.0, 0.0, 0.0])
+    let r1 = usd_tuple([0.0, 1.0, 0.0, 0.0])
+    let r2 = usd_tuple([0.0, 0.0, 1.0, 0.0])
+    let r3 = usd_tuple([xyz[0], xyz[1], xyz[2], 1.0])
+    "($r0, $r1, $r2, $r3)"
+}
+
+/// sphere_light_radius computes UsdLux SphereLight radius from luminaire scale and softness.
+pub fn sphere_light_radius(luminaire_scale: f64, softness: f64) -> f64 {
+    let r = 8.0 * luminaire_scale * (1.0 + 3.0 * softness)
+    if r < 1.0 { 1.0 } else { r }
+}
+
+/// spot_cone_softness computes ShapingAPI cone softness from inner/outer cone angles and softness.
+pub fn spot_cone_softness(inner_cone: f64, outer_cone: f64, softness: f64) -> f64 {
+    let ratio = if outer_cone > 0.0 { (outer_cone - inner_cone) / outer_cone } else { 0.0 }
+    let highest = if softness > ratio { softness } else { ratio }
+    dolly_common.clamp_f64(highest, 0.0, 1.0)
+}
+
+/// distant_light_angle computes UsdLux DistantLight angular diameter in degrees.
+pub fn distant_light_angle(softness: f64) -> f64 { 0.53 + 10.0 * softness }
+
+/// focal_length_from_fov computes USD focal length in millimeters from horizontal FOV in degrees.
+pub fn focal_length_from_fov(fov_deg: f64) -> f64 {
+    USD_APERTURE / 2.0 / std.f64.tan(radians(fov_deg) / 2.0)
+}
+
+/// comp_size computes an even-height render size from standard_aspect and width matching camera_export.comp_size.
+pub fn comp_size(standard_aspect: f64, width: u64 = DEFAULT_COMP_WIDTH) -> (u64, u64) {
+    let raw_h = std.f64.round_ties_even(width.to_f64() / standard_aspect / 2.0).to_i64() * 2
+    let height = if raw_h < 2 { 2 } else { raw_h.to_u64() }
+    (width, height)
+}

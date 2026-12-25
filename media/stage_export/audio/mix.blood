@@ -1,0 +1,282 @@
+namespace dolly_media.stage_export.audio
+
+/// round_decimals rounds value to places fractional digits using banker's rounding.
+priv fn round_decimals(value: f64, places: u32) -> f64 {
+    let scale: f64 = 1.0
+    for _ in 0..places { scale *= 10.0 }
+    let rounded = std.f64.round_ties_even(value * scale) / scale
+    if rounded == 0.0 { 0.0 } else { rounded }
+}
+
+/// fmt_fixed formats a float with exact fractional decimal digits using ties-to-even rounding.
+priv fn fmt_fixed(value: f64, decimals: u64) -> str {
+    std.text.fmt_f64_fixed_ties_even(value, decimals)
+}
+
+/// fmt_compact_float strips trailing zeros from a rounded float for FFmpeg filter strings.
+priv fn fmt_compact_float(value: f64, decimals: u64) -> str {
+    // Strip trailing zeros while keeping at least one decimal digit after '.'.
+    let text = fmt_fixed(value, decimals)
+    if !text.contains(".") { return text }
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '0' { end -= 1 }
+    if end > 0 && text.byte(end - 1) == '.' { return "${text[0..end]}0" }
+    text[0..end].clone()
+}
+
+/// sidechain_duck_params computes FFmpeg sidechaincompress parameters matching movie_audio.sidechain_duck_params.
+pub fn sidechain_duck_params(duck_amount_db: f64 = -12.0) -> SidechainDuckParams {
+    let depth = dolly_common.clamp_f64(std.f64.abs(duck_amount_db), 3.0, 24.0)
+    let ratio = round_decimals(dolly_common.clamp_f64(1.5 + depth * 0.55, 2.0, 20.0), 2)
+    let threshold = round_decimals(dolly_common.clamp_f64(0.055 - (depth - 3.0) * 0.0022, 0.005, 0.08), 4)
+    SidechainDuckParams { threshold, ratio, attack: 25.0, release: 350.0, makeup: 1.0 }
+}
+
+/// safe_stem_prefix scrubs non-alphanumeric runs to underscores and trims edge dots and underscores.
+pub fn safe_stem_prefix(stem_prefix: str) -> str {
+    // Replace runs of disallowed characters with a single underscore.
+    let raw = if stem_prefix.is_empty() { "shot" } else { stem_prefix }
+    let out: Vec<u8> = []
+    let prev_under = false
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '.' || b == '_' || b == '-'
+        if ok {
+            out.push(b)
+            prev_under = false
+        } else if !prev_under {
+            out.push('_')
+            prev_under = true
+        }
+    }
+
+    // Trim leading/trailing dots and underscores, defaulting empty names to "shot".
+    let text = (try std.text.from_utf8(out)).unwrap_or("")
+    let start: u64 = 0
+    let end = text.len()
+    while start < end && (text.byte(start) == '.' || text.byte(start) == '_') { start += 1 }
+    while end > start && (text.byte(end - 1) == '.' || text.byte(end - 1) == '_') { end -= 1 }
+    if start == end { "shot" } else { text[start..end].clone() }
+}
+
+/// compute_audio_offset converts engine start time delta to a source seek offset at speed.
+pub fn compute_audio_offset(
+    start_engine_seconds: Option<f64>,
+    movie_engine_seconds: Option<f64>,
+    speed: f64,
+) -> f64 {
+    // Reject missing clocks or deltas outside [0, 30] seconds before scaling by speed.
+    let .Some(start_s) = start_engine_seconds else { return 0.0 }
+    let .Some(movie_s) = movie_engine_seconds else { return 0.0 }
+    let delta = start_s - movie_s
+    if delta < 0.0 || delta > 30.0 { return 0.0 }
+    let eff_speed = if speed < 0.05 { 0.05 } else { speed }
+    delta / eff_speed
+}
+
+/// build_bus_mix_args builds FFmpeg arguments mixing clips for one bus into a 48 kHz 16-bit stereo WAV.
+pub fn build_bus_mix_args(
+    clips: [AudioClipSpec],
+    output_wav: str,
+    duration_s: f64,
+    ffmpeg: str = "ffmpeg",
+) -> Vec<str> {
+    // Return empty when there are no clips or duration is invalid.
+    if clips.is_empty() || !std.f64.is_finite(duration_s) || duration_s <= 0.0 { return [] }
+    let cmd: Vec<str> = [ffmpeg.clone(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
+    let chains: Vec<str> = []
+    let labels: Vec<str> = []
+
+    // Append each input and construct its per-clip resample, delay, and gain filter chain.
+    let idx: u64 = 0
+    for clip in clips {
+        if clip.start_s < 0.0 {
+            cmd.push("-ss")
+            cmd.push(fmt_fixed(-clip.start_s, 4))
+        }
+        cmd.push("-i")
+        cmd.push(clip.path.clone())
+        let filters: Vec<str> = ["aresample=$STEM_SAMPLE_RATE", "aformat=channel_layouts=stereo"]
+        let delay_ms = std.f64.round_ties_even(clip.start_s * 1000.0).to_i64()
+        if delay_ms > 0 { filters.push("adelay=$delay_ms:all=1") }
+        if std.f64.abs(clip.gain_db) >= 0.05 { filters.push("volume=${fmt_fixed(clip.gain_db, 1)}dB") }
+        let lbl = "c$idx"
+        if clips.len() == 1 {
+            chains.push("[$idx:a:0]${std.text.join(filters, ",")},apad[out]")
+        } else {
+            chains.push("[$idx:a:0]${std.text.join(filters, ",")}[$lbl]")
+        }
+        labels.push("[$lbl]")
+        idx += 1
+    }
+
+    // Mix multiple clips without normalization, then append final output flags.
+    if labels.len() > 1 {
+        let joined = std.text.join(labels, "")
+        chains.push("${joined}amix=inputs=${labels.len()}:duration=longest:dropout_transition=0:normalize=0,apad[out]")
+    }
+    let tail: [str; 12] = [
+        "-filter_complex", std.text.join(chains, ";"),
+        "-map", "[out]",
+        "-t", fmt_fixed(duration_s, 6),
+        "-ar", "$STEM_SAMPLE_RATE",
+        "-ac", "$STEM_CHANNELS",
+        "-c:a", "pcm_s16le",
+    ]
+    for arg in tail { cmd.push(arg.clone()) }
+    cmd.push(output_wav.clone())
+    cmd
+}
+
+/// bus_index returns the input index for bus name in ordered, or none if absent.
+priv fn bus_index(ordered: [(str, str)], bus: str) -> Option<u64> {
+    for i in 0..ordered.len() {
+        if ordered[i].0 == bus { return .Some(i) }
+    }
+    .None
+}
+
+/// build_master_mix_args builds FFmpeg arguments combining bus WAV stems into a 48 kHz master WAV.
+pub fn build_master_mix_args(
+    bus_wavs: [(str, str)],
+    output_wav: str,
+    duration_s: f64,
+    auto_duck: bool = false,
+    duck_amount_db: f64 = -12.0,
+    ffmpeg: str = "ffmpeg",
+) -> Vec<str> {
+    // Order stems canonically as voice, sfx, music.
+    if !std.f64.is_finite(duration_s) || duration_s <= 0.0 { return [] }
+    let ordered: Vec<(str, str)> = []
+    for bus in AUDIO_BUSES {
+        for (name, path) in bus_wavs {
+            if name == bus {
+                ordered.push((name.clone(), path.clone()))
+                break
+            }
+        }
+    }
+    if ordered.is_empty() { return [] }
+
+    // Emit input arguments and decide whether sidechain ducking is active.
+    let cmd: Vec<str> = [ffmpeg.clone(), "-hide_banner", "-nostdin", "-loglevel", "error", "-y"]
+    for (_, path) in ordered {
+        cmd.push("-i")
+        cmd.push(path.clone())
+    }
+    let opt_voice = bus_index(ordered, "voice")
+    let opt_music = bus_index(ordered, "music")
+    let duck_active = auto_duck && opt_voice.is_some() && opt_music.is_some()
+    let chains: Vec<str> = []
+    let mix_labels: Vec<str> = []
+
+    // Build either sidechain-ducked chains or direct bus summation chains.
+    if duck_active {
+        let p = sidechain_duck_params(duck_amount_db)
+        let v_idx = opt_voice ?? 0
+        let m_idx = opt_music ?? 0
+        chains.push("[$v_idx:a:0]aresample=$STEM_SAMPLE_RATE,aformat=channel_layouts=stereo,asplit=2[v_mix][v_sc]")
+        chains.push("[$m_idx:a:0]aresample=$STEM_SAMPLE_RATE,aformat=channel_layouts=stereo[m_in]")
+        let thr = fmt_compact_float(p.threshold, 4)
+        let rat = fmt_compact_float(p.ratio, 2)
+        let atk = fmt_compact_float(p.attack, 1)
+        let rel = fmt_compact_float(p.release, 1)
+        let mk = fmt_compact_float(p.makeup, 1)
+        chains.push("[m_in][v_sc]sidechaincompress=threshold=$thr:ratio=$rat:attack=$atk:release=$rel:makeup=$mk:level_sc=1.0[m_duck]")
+        mix_labels.push("[v_mix]")
+        mix_labels.push("[m_duck]")
+        if bus_index(ordered, "sfx") is .Some(s_idx) {
+            chains.push("[$s_idx:a:0]aresample=$STEM_SAMPLE_RATE,aformat=channel_layouts=stereo[s_mix]")
+            mix_labels.push("[s_mix]")
+        }
+    } else {
+        for idx in 0..ordered.len() {
+            let lbl = "${ordered[idx].0}_in"
+            chains.push("[$idx:a:0]aresample=$STEM_SAMPLE_RATE,aformat=channel_layouts=stereo[$lbl]")
+            mix_labels.push("[$lbl]")
+        }
+    }
+
+    // Apply limiter and padding, then append final PCM output flags.
+    if mix_labels.len() == 1 {
+        chains.push("${mix_labels[0]}alimiter=limit=0.95,apad[master]")
+    } else {
+        let joined = std.text.join(mix_labels, "")
+        chains.push("${joined}amix=inputs=${mix_labels.len()}:duration=longest:dropout_transition=0:normalize=0,alimiter=limit=0.95,apad[master]")
+    }
+    let tail: [str; 12] = [
+        "-filter_complex", std.text.join(chains, ";"),
+        "-map", "[master]",
+        "-t", fmt_fixed(duration_s, 6),
+        "-ar", "$STEM_SAMPLE_RATE",
+        "-ac", "$STEM_CHANNELS",
+        "-c:a", "pcm_s16le",
+    ]
+    for arg in tail { cmd.push(arg.clone()) }
+    cmd.push(output_wav.clone())
+    cmd
+}
+
+/// build_resample_args builds FFmpeg args converting a movie WAV to float32 stereo at sample_rate.
+pub fn build_resample_args(ffmpeg: str, source: str, target: str, sample_rate: i64) -> Vec<str> {
+    [
+        ffmpeg.clone(), "-hide_banner", "-loglevel", "error", "-y",
+        "-i", source.clone(),
+        "-ar", "$sample_rate",
+        "-ac", "2",
+        "-c:a", "pcm_f32le",
+        target.clone(),
+    ]
+}
+
+/// build_reference_wav_args builds FFmpeg args seeking, trimming, padding, and encoding movie_reference.wav.
+pub fn build_reference_wav_args(ffmpeg: str, source: str, target: str, offset_s: f64, duration_s: f64) -> Vec<str> {
+    [
+        ffmpeg.clone(), "-hide_banner", "-loglevel", "error", "-y",
+        "-i", source.clone(),
+        "-ss", fmt_fixed(offset_s, 9),
+        "-t", fmt_fixed(duration_s, 9),
+        "-af", "apad",
+        "-ar", "$STEM_SAMPLE_RATE",
+        "-ac", "$STEM_CHANNELS",
+        "-c:a", "pcm_s16le",
+        target.clone(),
+    ]
+}
+
+/// format_stem_manifest_json serializes a StemManifest matching movie_audio.export_audio_stems.
+pub fn format_stem_manifest_json(manifest: StemManifest) -> str {
+    // Build the stems object mapping bus name to metadata.
+    let stems_obj = std.json.object()
+    for entry in manifest.stems {
+        let e = std.json.object()
+        e.push("clips", std.json.Value.from_u64(entry.clip_count))
+        e.push("file", std.json.Value.Str { value: entry.file_name.clone() })
+        e.push("sha256", std.json.Value.Str { value: entry.sha256.clone() })
+        stems_obj.push(entry.bus.clone(), std.json.ObjectBuilder.finish(move e))
+    }
+
+    // Build master object and warnings array.
+    let master_obj = std.json.object()
+    master_obj.push("file", std.json.Value.Str { value: manifest.master.file_name.clone() })
+    master_obj.push("sha256", std.json.Value.Str { value: manifest.master.sha256.clone() })
+    let warn_buf: buf<std.json.Value> = std.buf.new()
+    for w in manifest.warnings { warn_buf.push(std.json.Value.Str { value: w.clone() }) }
+
+    // Assemble the top-level manifest JSON identity and ducking fields.
+    let out = std.json.object()
+    out.push("auto_duck_applied", std.json.Value.Bool { value: manifest.auto_duck_applied })
+    out.push("auto_duck_requested", std.json.Value.Bool { value: manifest.auto_duck_requested })
+    out.push("channels", std.json.Value.from_u64(STEM_CHANNELS.to_u64()))
+    out.push("duck_amount_db", std.json.Value.from_f64(round_decimals(manifest.duck_amount_db, 1)))
+    out.push("duration_s", std.json.Value.from_f64(round_decimals(manifest.duration_s, 4)))
+    out.push("format", std.json.Value.Str { value: STEM_MANIFEST_FORMAT })
+
+    // Attach master metadata, stems map, version, and warnings.
+    out.push("master", std.json.ObjectBuilder.finish(move master_obj))
+    out.push("sample_rate", std.json.Value.from_u64(STEM_SAMPLE_RATE.to_u64()))
+    out.push("stems", std.json.ObjectBuilder.finish(move stems_obj))
+    out.push("version", std.json.Value.from_i64(STEM_MANIFEST_VERSION))
+    out.push("warnings", std.json.Value.List { items: move warn_buf })
+    "${std.json.encode_pretty(std.json.ObjectBuilder.finish(move out))}\n"
+}

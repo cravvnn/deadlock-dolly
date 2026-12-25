@@ -1,0 +1,210 @@
+namespace dolly_media.stage_export.usd
+
+/// JointSpec describes one canonical humanoid skeleton joint matching stage_usd_export._HUMANOID_JOINTS.
+@derive(Eq)
+pub struct JointSpec {
+    /// path is the hierarchical USD joint token path.
+    pub path: str,
+    /// parent_idx is the index of the parent joint, or -1 for the root.
+    pub parent_idx: i64,
+    /// local_offset is the rest-pose translation relative to the parent joint.
+    pub local_offset: [f64; 3],
+}
+
+/// HUMANOID_JOINTS lists the 15 canonical humanoid joints exported for every Stage actor.
+pub const HUMANOID_JOINTS: [JointSpec; 15] = [
+    JointSpec { path: "root", parent_idx: -1, local_offset: [0.0, 0.0, 0.0] },
+    JointSpec { path: "root/pelvis", parent_idx: 0, local_offset: [0.0, 0.0, 38.0] },
+    JointSpec { path: "root/pelvis/spine", parent_idx: 1, local_offset: [0.0, 0.0, 10.0] },
+    JointSpec { path: "root/pelvis/spine/chest", parent_idx: 2, local_offset: [0.0, 0.0, 10.0] },
+    JointSpec { path: "root/pelvis/spine/chest/head", parent_idx: 3, local_offset: [0.0, 0.0, 10.0] },
+    JointSpec { path: "root/pelvis/spine/chest/arm_L", parent_idx: 3, local_offset: [0.0, 10.0, 0.0] },
+    JointSpec { path: "root/pelvis/spine/chest/arm_L/elbow_L", parent_idx: 5, local_offset: [0.0, 12.0, 0.0] },
+    JointSpec { path: "root/pelvis/spine/chest/arm_L/elbow_L/hand_L", parent_idx: 6, local_offset: [0.0, 10.0, 0.0] },
+    JointSpec { path: "root/pelvis/spine/chest/arm_R", parent_idx: 3, local_offset: [0.0, -10.0, 0.0] },
+    JointSpec { path: "root/pelvis/spine/chest/arm_R/elbow_R", parent_idx: 8, local_offset: [0.0, -12.0, 0.0] },
+    JointSpec { path: "root/pelvis/spine/chest/arm_R/elbow_R/hand_R", parent_idx: 9, local_offset: [0.0, -10.0, 0.0] },
+    JointSpec { path: "root/pelvis/leg_L", parent_idx: 1, local_offset: [0.0, 5.0, -4.0] },
+    JointSpec { path: "root/pelvis/leg_L/knee_L", parent_idx: 11, local_offset: [0.0, 0.0, -18.0] },
+    JointSpec { path: "root/pelvis/leg_R", parent_idx: 1, local_offset: [0.0, -5.0, -4.0] },
+    JointSpec { path: "root/pelvis/leg_R/knee_R", parent_idx: 13, local_offset: [0.0, 0.0, -18.0] },
+]
+
+/// collect_bone_keys returns the sorted unique extra bone keys referenced by base_pose and pose_samples.
+pub fn collect_bone_keys(base_pose: StageRigPose, pose_samples: [StageRigPose]) -> Vec<str> {
+    // Gather unique bone keys across the static pose and all animation samples.
+    let keys: Vec<str> = []
+    for (name, _) in base_pose.bones { push_unique(mut keys, name) }
+    for sample in pose_samples {
+        for (name, _) in sample.bones { push_unique(mut keys, name) }
+    }
+    keys.sort()
+    keys
+}
+
+/// push_unique appends name only when it is not already present in list.
+priv fn push_unique(mut list: Vec<str>, name: str) {
+    for existing in list {
+        if existing == name { return }
+    }
+    list.push(name.clone())
+}
+
+/// lookup_bone returns the rotation override for key, or zero when absent.
+priv fn lookup_bone(pose: StageRigPose, key: str) -> [f64; 3] {
+    for (name, rot) in pose.bones {
+        if name == key { return rot }
+    }
+    [0.0, 0.0, 0.0]
+}
+
+/// pose_to_joint_trs converts a StageRigPose into joint translation and USD quatf arrays.
+pub fn pose_to_joint_trs(
+    pose: StageRigPose,
+    bone_keys: [str],
+    rest_locals: [[f64; 3]],
+) -> (Vec<[f64; 3]>, Vec<[f64; 4]>) {
+    // Copy rest local translations and apply root and pelvis offsets.
+    let trans: Vec<[f64; 3]> = rest_locals.to_vec()
+    trans[0] = [rest_locals[0][0] + pose.root_pos[0], rest_locals[0][1] + pose.root_pos[1], rest_locals[0][2] + pose.root_pos[2]]
+    trans[1] = [rest_locals[1][0], rest_locals[1][1], rest_locals[1][2] + pose.pelvis_z]
+
+    // Map canonical humanoid controls to joint Euler angles.
+    let canonical: [[f64; 3]; 15] = [
+        pose.root_rot,
+        [0.0, 0.0, 0.0],
+        [pose.spine_bend, pose.spine_twist, pose.spine_lean],
+        [0.0, 0.0, 0.0],
+        [pose.head_pitch, pose.head_yaw, pose.head_roll],
+        [pose.arm_l_swing, 0.0, pose.arm_l_raise],
+        [pose.elbow_l, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [pose.arm_r_swing, 0.0, -pose.arm_r_raise],
+        [pose.elbow_r, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [pose.leg_l_stride, 0.0, 0.0],
+        [pose.knee_l, 0.0, 0.0],
+        [pose.leg_r_stride, 0.0, 0.0],
+        [pose.knee_r, 0.0, 0.0],
+    ]
+
+    // Convert canonical and extra bone angles to USD (w, x, y, z) quaternions.
+    let rots: Vec<[f64; 4]> = []
+    for ang in canonical { rots.push(angles_to_usd_quatf(ang[0], ang[1], ang[2])) }
+    for key in bone_keys {
+        let ov = lookup_bone(pose, key)
+        rots.push(angles_to_usd_quatf(ov[0], ov[1], ov[2]))
+    }
+    (trans, rots)
+}
+
+/// format_vec3_list renders a list of 3-tuples as a USDA float3[] literal.
+priv fn format_vec3_list(items: [[f64; 3]]) -> str {
+    let parts: Vec<str> = []
+    for item in items { parts.push(usd_tuple([item[0], item[1], item[2]])) }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+/// format_quat_list renders a list of 4-tuples as a USDA quatf[] literal.
+priv fn format_quat_list(items: [[f64; 4]]) -> str {
+    let parts: Vec<str> = []
+    for item in items { parts.push(usd_tuple([item[0], item[1], item[2], item[3]])) }
+    "[${std.text.join(parts, ", ")}]"
+}
+
+/// build_skel_block generates the child SkelRoot/Skeleton/SkelAnimation USDA block for an actor prim.
+pub fn build_skel_block(obj: StageObjectSpec, actor_prim_name: str, frame_indices: [i64]) -> str {
+    // Collect joint names, rest locals, and cumulative bind-pose positions.
+    let bone_keys = collect_bone_keys(obj.base_pose, obj.pose_samples)
+    let joint_names: Vec<str> = []
+    let rest_locals: Vec<[f64; 3]> = []
+    let bind_positions: Vec<[f64; 3]> = []
+    for spec in HUMANOID_JOINTS {
+        joint_names.push(spec.path.clone())
+        rest_locals.push(spec.local_offset)
+        if spec.parent_idx < 0 {
+            bind_positions.push(spec.local_offset)
+        } else {
+            let p = bind_positions[spec.parent_idx.to_u64()]
+            bind_positions.push([p[0] + spec.local_offset[0], p[1] + spec.local_offset[1], p[2] + spec.local_offset[2]])
+        }
+    }
+    for key in bone_keys {
+        joint_names.push("root/bone_$key")
+        rest_locals.push([0.0, 0.0, 0.0])
+        bind_positions.push([0.0, 0.0, 0.0])
+    }
+
+    // Format bind and rest transform arrays.
+    let bind_parts: Vec<str> = []
+    let rest_parts: Vec<str> = []
+    let scale_parts: Vec<str> = []
+    for pos in bind_positions { bind_parts.push(translation_matrix4d(pos)) }
+    for loc in rest_locals { rest_parts.push(translation_matrix4d(loc)) }
+    for _ in joint_names { scale_parts.push("(1, 1, 1)") }
+
+    // Join formatted matrix, scale, and joint token literals.
+    let bind_mats = "[${std.text.join(bind_parts, ", ")}]"
+    let rest_mats = "[${std.text.join(rest_parts, ", ")}]"
+    let scales_lit = "[${std.text.join(scale_parts, ", ")}]"
+    let joints_lit = usd_token_array(joint_names)
+
+    // Emit static or time-sampled SkelAnimation tracks with quaternion sign continuity.
+    let anim_body = if !obj.pose_samples.is_empty() {
+        let trans_frames: Vec<str> = []
+        let rot_frames: Vec<str> = []
+        let prev_rots: Option<Vec<[f64; 4]>> = .None
+        for sample in obj.pose_samples {
+            let (trans, rots) = pose_to_joint_trs(sample, bone_keys, rest_locals)
+            if prev_rots is .Some(prev) {
+                let fixed: Vec<[f64; 4]> = []
+                for idx in 0..rots.len() { fixed.push(ensure_quat_continuity(prev[idx], rots[idx])) }
+                rots = fixed
+            }
+            prev_rots = .Some(rots.clone())
+            trans_frames.push(format_vec3_list(trans))
+            rot_frames.push(format_quat_list(rots))
+        }
+        let t_samp = usd_samples_at(frame_indices, trans_frames, "                    ")
+        let r_samp = usd_samples_at(frame_indices, rot_frames, "                    ")
+        let lines: Vec<str> = [
+            "                    uniform token[] joints = $joints_lit",
+            "                    float3[] translations.timeSamples = $t_samp",
+            "                    quatf[] rotations.timeSamples = $r_samp",
+            "                    half3[] scales = $scales_lit",
+        ]
+        std.text.join(lines, "\n")
+    } else {
+        let (trans, rots) = pose_to_joint_trs(obj.base_pose, bone_keys, rest_locals)
+        let lines: Vec<str> = [
+            "                    uniform token[] joints = $joints_lit",
+            "                    float3[] translations = ${format_vec3_list(trans)}",
+            "                    quatf[] rotations = ${format_quat_list(rots)}",
+            "                    half3[] scales = $scales_lit",
+        ]
+        std.text.join(lines, "\n")
+    }
+
+    // Wrap Skeleton and SkelAnimation inside SkelRoot "Rig".
+    let out: Vec<str> = [
+        "",
+        "            def SkelRoot \"Rig\"",
+        "            {",
+        "                def Skeleton \"Skeleton\" (",
+        "                    prepend apiSchemas = [\"SkelBindingAPI\"]",
+        "                )",
+        "                {",
+        "                    rel skel:animationSource = </Dolly/Actors/$actor_prim_name/Rig/Anim>",
+        "                    uniform token[] joints = $joints_lit",
+        "                    uniform matrix4d[] bindTransforms = $bind_mats",
+        "                    uniform matrix4d[] restTransforms = $rest_mats",
+        "                }",
+        "",
+        "                def SkelAnimation \"Anim\"",
+        "                {",
+        anim_body,
+        "                }",
+        "            }",
+    ]
+    std.text.join(out, "\n")
+}

@@ -1,0 +1,69 @@
+namespace dolly_media.stage_export.tests
+
+test "sidechain_duck_params and sample window math match Python parity" {
+    let d0 = dolly_media.stage_export.audio.sidechain_duck_params(0.0)
+    assert d0.threshold == 0.055 && d0.ratio == 3.15
+    let d12 = dolly_media.stage_export.audio.sidechain_duck_params(-12.0)
+    assert d12.threshold == 0.0352 && d12.ratio == 8.1
+    let d24 = dolly_media.stage_export.audio.sidechain_duck_params(-24.0)
+    assert d24.threshold == 0.0088 && d24.ratio == 14.7
+    let d40 = dolly_media.stage_export.audio.sidechain_duck_params(-40.0)
+    assert d40.threshold == 0.0088 && d40.ratio == 14.7
+
+    let sidecar = "{\"format\":\"deadlock-dolly-shot\",\"version\":1,\"video_file\":\"shot.mp4\",\"fps\":60,"
+    let sidecar_b = "\"fixed_step\":true,\"frames_written\":2,\"movie_audio\":{\"version\":1,\"complete\":true,"
+    let sidecar_c = "\"frames\":[[1,0,735,0,44100],[1,735,1470,1,44100]]}}"
+    let check = dolly_media.stage_export.audio.SampleMapCheck {
+        video_name: "shot.mp4", frames_written: 2, fps: 60, duration: 2.0 / 60.0,
+        take_name: "dolly_audio_0000000001",
+    }
+    let plan = dolly_media.stage_export.audio.compute_movie_sample_windows("$sidecar$sidecar_b$sidecar_c", check)?
+    assert plan.sample_rate == 48000 && plan.windows.len() == 2
+    assert plan.windows[0].start == 0 && plan.windows[0].end == 800
+    assert plan.windows[1].start == 800 && plan.windows[1].end == 1600
+
+    let bad_take = dolly_media.stage_export.audio.SampleMapCheck { take_name: "dolly_audio_0000000002", ..check.clone() }
+    assert (try dolly_media.stage_export.audio.compute_movie_sample_windows("$sidecar$sidecar_b$sidecar_c", bad_take)) is .Err(_)
+}
+
+test "build_bus_mix_args, build_master_mix_args, and format_stem_manifest_json produce expected commands" {
+    let clips = [
+        dolly_media.stage_export.audio.AudioClipSpec { path: "/a/v1.wav", bus: "voice", start_s: 0.5, gain_db: -3.0 },
+        dolly_media.stage_export.audio.AudioClipSpec { path: "/a/v2.wav", bus: "voice", start_s: -0.25, gain_db: 0.0 },
+    ]
+    let bus_args = dolly_media.stage_export.audio.build_bus_mix_args(clips, "/out/voice.wav", 4.0)
+    assert bus_args.any({ a => a.contains("adelay=500:all=1") })
+    assert bus_args.any({ a => a == "-ss" }) && bus_args.any({ a => a == "0.2500" })
+
+    let master = dolly_media.stage_export.audio.build_master_mix_args(
+        [("voice", "/out/v.wav"), ("music", "/out/m.wav"), ("sfx", "/out/s.wav")],
+        "/out/master.wav", 4.0, true, -12.0,
+    )
+    assert master.any({ a => a.contains("sidechaincompress=threshold=0.0352:ratio=8.1:") })
+    assert master.any({ a => a.contains("alimiter=limit=0.95") })
+
+    let manifest_json = dolly_media.stage_export.audio.format_stem_manifest_json(dolly_media.stage_export.audio.StemManifest {
+        duration_s: 4.0, auto_duck_requested: true, auto_duck_applied: true, duck_amount_db: -12.0,
+        stems: [dolly_media.stage_export.audio.StemEntry { bus: "voice", file_name: "s_voice.wav", clip_count: 2, sha256: "abc" }],
+        master: dolly_media.stage_export.audio.StemEntry { bus: "master", file_name: "s_master.wav", clip_count: 2, sha256: "def" },
+    })
+    assert manifest_json.contains("\"format\": \"deadlock-dolly-audio-stems\"")
+    assert manifest_json.contains("\"auto_duck_applied\": true")
+}
+
+test "MovieWaveState parses startmovie folder, tracks lifecycle, and computes audio offset" {
+    assert dolly_media.stage_export.audio.parse_movie_start_folder("Started recording movie: movie/2026_12_25_13_45_00/\n") == .Some("2026_12_25_13_45_00")
+    assert dolly_media.stage_export.audio.parse_demo_goto_tick("Currently playing 420 of 1200 ticks") == .Some(420)
+    assert dolly_media.stage_export.audio.safe_stem_prefix("..bad name!..") == "bad_name"
+    assert std.f64.abs(dolly_media.stage_export.audio.compute_audio_offset(.Some(12.0), .Some(10.0), 2.0) - 1.0) < 1e-12
+    assert dolly_media.stage_export.audio.compute_audio_offset(.Some(50.0), .Some(10.0), 1.0) == 0.0
+
+    let wave = dolly_media.stage_export.audio.MovieWaveState.new("dolly_audio_0123abcdef", "/game/citadel/movie")?
+    assert wave.start_command(60)? == "startmovie dolly_audio_0123abcdef wav framerate 60"
+    let folder = wave.record_started("Started recording movie: movie/2026_12_25_13_45_00/", .Some(10.0))?
+    assert folder == "/game/citadel/movie/2026_12_25_13_45_00"
+    assert wave.wav_path() == .Some("/game/citadel/movie/2026_12_25_13_45_00/dolly_audio_0123abcdef.wav")
+    assert (try wave.record_finished("unknown")) is .Err(_)
+    wave.record_finished("Finishing movie.")?
+    assert wave.finished
+}
