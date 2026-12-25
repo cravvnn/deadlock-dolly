@@ -1,0 +1,84 @@
+namespace dolly_anim.pose_library
+
+/// FIRST_SAVED_ID is the lowest number of a pose that the user saved. Built-in poses have lower numbers.
+pub const FIRST_SAVED_ID: u16 = 100
+/// MAX_POSE_ID is the highest number of a pose.
+pub const MAX_POSE_ID: u16 = 65535
+/// INDEX_HEAD starts the list for the game's pose drawer, which reads only this version.
+priv const INDEX_HEAD: str = "DLYPLIB1\t1"
+
+/// LibraryPose is a pose in the library with what the user needs to find and use it.
+@derive(Eq)
+pub struct LibraryPose {
+    /// id is the number of the pose.
+    pub id: u16,
+    /// name is the name to show, as clean_name returns it.
+    pub name: str,
+    /// layers is the pose.
+    pub layers: PoseLayers,
+    /// hero is the tag of the hero that the pose is for, as clean_hero_tag returns it, or empty text for every hero.
+    pub hero: str = "",
+    /// mask says which part of a character the pose changes.
+    pub mask: PoseMask = .Full,
+    /// thumbnail is the plain name of the file with its picture.
+    pub thumbnail: Option<str> = .None,
+}
+
+/// is_builtin reports whether the pose comes with Dolly, so nobody can remove it.
+pub fn LibraryPose.is_builtin(pose: LibraryPose) -> bool { pose.id < FIRST_SAVED_ID }
+
+/// from_json reads a saved pose. The first version of the library had no hero, mask or thumbnail.
+pub fn LibraryPose.from_json(value: std.json.Value) -> LibraryPose fails { LibraryError } {
+    // Read what every version has.
+    let number = if value.get_view("id") is .Some(member) { member.as_u64() ?? 0 } else { 0 }
+    if number < FIRST_SAVED_ID.to_u64() || number > MAX_POSE_ID.to_u64() { fail refused("A saved pose needs a number from $FIRST_SAVED_ID to $MAX_POSE_ID") }
+    let .Some(name) = value.get_view("name") else { fail refused("A pose needs a name") }
+    let .Str { value: name_text } = name else { fail refused("A pose name must be text") }
+    let .Some(layers) = value.get_view("pose") else { fail refused("A saved pose needs its layers") }
+
+    // Read what may be missing.
+    let hero = optional_text(value, "hero_tag", "A hero tag must be text")?
+    let mask = optional_text(value, "layer_mask", "Pose mask must be text")?
+    let thumbnail = optional_text(value, "thumbnail", "Thumbnail name must be text")?
+    LibraryPose {
+        id: number.to_u16(),
+        name: clean_name(name_text)?,
+        layers: PoseLayers.from_json(layers)?,
+        hero: clean_hero_tag(hero ?? ""),
+        mask: if mask is .Some(text) { PoseMask.from_name(text)? } else { .Full },
+        thumbnail: clean_thumb_name(thumbnail ?? "")?,
+    }
+}
+
+/// optional_text returns a text member, or none if it is missing or null.
+priv fn optional_text(value: std.json.Value, key: str, refusal: str) -> Option<str> fails { LibraryError } {
+    // Null counts as missing.
+    let .Some(member) = value.get_view(key) else { return .None }
+    if member is .Null { return .None }
+    let .Str { value: text } = member else { fail refused(refusal) }
+    .Some(text.clone())
+}
+
+/// to_json returns the saved form.
+pub fn LibraryPose.to_json(pose: LibraryPose) -> std.json.Value fails { LibraryError } {
+    // The file sorts the keys.
+    let out = std.json.object()
+    out.push("id", std.json.Value.from_u64(pose.id.to_u64()))
+    out.push("name", dolly_anim.text_value(pose.name))
+    out.push("pose", pose.layers.to_json()?)
+    out.push("hero_tag", dolly_anim.text_value(pose.hero))
+    out.push("layer_mask", dolly_anim.text_value(pose.mask.name()))
+    out.push("thumbnail", dolly_anim.text_value(pose.thumbnail ?? ""))
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// index_text returns the list for the game's pose drawer. It has a line with the count, then the number, origin and name of each pose.
+pub fn index_text(poses: [LibraryPose]) -> str {
+    // The name fits one line.
+    let out = "$INDEX_HEAD\t${poses.len()}\n"
+    for pose in poses {
+        let origin: u64 = if pose.is_builtin() { 1 } else { 0 }
+        out.push("${pose.id}\t$origin\t${clean_words(pose.name, MAX_NAME_CHARS)}\n")
+    }
+    out
+}

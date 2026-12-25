@@ -1,0 +1,195 @@
+namespace dolly_anim.pose_library
+
+/// EDGE is the frame of a thumbnail.
+priv const EDGE: Paint = Paint { color: [41, 41, 45], alpha: 1.0 }
+/// FLOOR is the line that the figure stands on.
+priv const FLOOR: Paint = Paint { color: [47, 92, 183], alpha: 0.35 }
+/// BODY_GLOW is the light around the body.
+priv const BODY_GLOW: Paint = Paint { color: [47, 92, 183], alpha: 0.25 }
+/// HEAD_GLOW is the light around the head.
+priv const HEAD_GLOW: Paint = Paint { color: [47, 92, 183], alpha: 0.28 }
+/// BODY is the color of the body.
+priv const BODY: Paint = Paint { color: [210, 218, 226], alpha: 0.95 }
+/// HEAD is the color of the head.
+priv const HEAD: Paint = Paint { color: [230, 236, 240], alpha: 0.98 }
+/// JOINT is the color of the joints.
+priv const JOINT: Paint = Paint { color: [94, 154, 240], alpha: 0.85 }
+/// HAND is the color of the hands in a pose that shapes them.
+priv const HAND: Paint = Paint { color: [139, 193, 184], alpha: 0.95 }
+/// EYE is the color of the eyes in a pose that shapes the face.
+priv const EYE: Paint = Paint { color: [47, 92, 183], alpha: 0.95 }
+
+/// LimbLine is an arm or leg of the figure.
+@derive(Copy)
+priv struct LimbLine {
+    /// root is the shoulder or hip.
+    root: Point,
+    /// middle is the elbow or knee.
+    middle: Point,
+    /// end is the hand or foot.
+    end: Point,
+}
+
+/// Figure is where the parts of the body are on the canvas.
+priv struct Figure {
+    /// scale is how much larger the canvas is than a usual thumbnail.
+    scale: f64,
+    /// pelvis is the middle of the hips.
+    pelvis: Point,
+    /// chest is the top of the spine.
+    chest: Point,
+    /// head is the middle of the head.
+    head: Point,
+    /// arms holds the left and the right arm.
+    arms: [LimbLine; 2],
+    /// legs holds the left and the right leg.
+    legs: [LimbLine; 2],
+}
+
+/// Stroke is one line of the body.
+@derive(Copy)
+priv struct Stroke {
+    /// from is one end.
+    from: Point,
+    /// to is the other end.
+    to: Point,
+    /// radius is half the thickness.
+    radius: f64,
+}
+
+/// draw_thumbnail returns a PNG file with a stick figure in the pose of some layers. The same layers and size always give the same picture.
+/// The quick controls move the figure. Bone overrides and pins do not.
+pub fn draw_thumbnail(layers: PoseLayers, size: u64) -> Vec<u8> fails { LibraryError } {
+    // Refuse numbers that are out of range.
+    check_thumb_size(size)?
+    let ready = PoseLayers.of_pose(layers.to_pose())?
+    let canvas = new_canvas(size)
+
+    // Draw the frame and the floor.
+    for at in 0..size {
+        blend(mut canvas, at, 0, EDGE)
+        blend(mut canvas, at, size - 1, EDGE)
+        blend(mut canvas, 0, at, EDGE)
+        blend(mut canvas, size - 1, at, EDGE)
+    }
+    let floor = std.f64.round_ties_even(size.to_f64() * 0.86)
+    for x in (size.to_f64() * 0.12).to_u64()..(size.to_f64() * 0.88).to_u64() { blend(mut canvas, x, floor.to_u64(), FLOOR) }
+
+    // Draw the figure.
+    draw_figure(mut canvas, Figure.of_pose(ready.to_pose(), size.to_f64(), floor), ready)
+    encode_png(size.to_u32(), size.to_u32(), canvas.pixels)?
+}
+
+/// of_pose returns the figure of a pose on a canvas of a size, with the feet above the floor.
+priv fn Figure.of_pose(pose: dolly_anim.rig.Pose, size: f64, floor: f64) -> Figure {
+    // Lean the spine and the head.
+    let scale = size / 96.0
+    let pelvis = Point { x: size * 0.5, y: size * 0.54 }
+    let lean = radians(pose.control(.SpineLean) * 0.7 + pose.control(.SpineBend) * 0.15)
+    let chest = above(pelvis, lean, 20.0 * scale)
+    let tilt = lean + radians(pose.control(.HeadRoll) * 0.6 + pose.control(.HeadYaw) * 0.12)
+    let head = above(chest, tilt, 9.5 * scale)
+    head.y += pose.control(.HeadPitch) * 0.04 * scale
+
+    // Hang the limbs from the shoulders and hips.
+    let shoulder = 8.5 * scale
+    let hip = 5.5 * scale
+    let arm_y = chest.y + 2.0 * scale
+    let leg_y = pelvis.y + 1.5 * scale
+    Figure {
+        scale, pelvis, chest, head,
+        arms: [
+            arm(Point { x: chest.x - shoulder, y: arm_y }, -1.0, scale, [pose.control(.ArmLRaise), pose.control(.ArmLSwing), pose.control(.ElbowL)]),
+            arm(Point { x: chest.x + shoulder, y: arm_y }, 1.0, scale, [pose.control(.ArmRRaise), pose.control(.ArmRSwing), pose.control(.ElbowR)]),
+        ],
+        legs: [
+            leg(Point { x: pelvis.x - hip, y: leg_y }, -1.0, scale, [pose.control(.LegLStride), pose.control(.KneeL)], floor),
+            leg(Point { x: pelvis.x + hip, y: leg_y }, 1.0, scale, [pose.control(.LegRStride), pose.control(.KneeR)], floor),
+        ],
+    }
+}
+
+/// above returns the point at a distance above another, tilted to the right by an angle in radians.
+priv fn above(from: Point, angle: f64, length: f64) -> Point {
+    Point { x: from.x + std.f64.sin(angle) * length, y: from.y - std.f64.cos(angle) * length }
+}
+
+/// below returns the point at a distance below another, swung out by an angle in radians. The side is -1 for left and 1 for right.
+priv fn below(from: Point, side: f64, angle: f64, length: f64) -> Point {
+    Point { x: from.x + side * std.f64.sin(angle) * length, y: from.y + std.f64.cos(angle) * length }
+}
+
+/// arm returns an arm, given its raise, swing and elbow bend in degrees.
+priv fn arm(shoulder: Point, side: f64, scale: f64, turns: [f64; 3]) -> LimbLine {
+    // Bend the elbow back toward the body.
+    let out = radians(15.0 + turns[0] * 0.85 + turns[1] * 0.12)
+    let bend = radians(turns[2] * 0.7)
+    let elbow = below(shoulder, side, out, 13.0 * scale)
+    let hand = below(elbow, side, out - bend * 0.75, 12.0 * scale)
+    hand.y -= std.f64.sin(bend) * 4.0 * scale
+    LimbLine { root: shoulder, middle: elbow, end: hand }
+}
+
+/// leg returns a leg, given its stride and knee bend in degrees. The foot stays above the floor.
+priv fn leg(hip: Point, side: f64, scale: f64, turns: [f64; 2], floor: f64) -> LimbLine {
+    // Bend the knee back under the body.
+    let out = radians(6.0 + turns[0] * 0.35)
+    let knee = below(hip, side, out, 15.0 * scale)
+    let foot = below(knee, side, out - radians(turns[1] * 0.35), 14.5 * scale)
+    foot.y = std.num.min(floor - 1.5 * scale, foot.y)
+    LimbLine { root: hip, middle: knee, end: foot }
+}
+
+/// radians converts an angle from degrees.
+priv fn radians(degrees: f64) -> f64 { degrees * (std.f64.PI / 180.0) }
+
+/// strokes returns the lines of the body in the order to draw them: the torso, the shoulders, the hips, the arms and the legs.
+priv fn strokes(figure: Figure) -> Vec<Stroke> {
+    // The upper part of a limb is thicker.
+    let limb = 2.6 * figure.scale
+    let out: Vec<Stroke> = [
+        Stroke { from: figure.pelvis, to: figure.chest, radius: 4.2 * figure.scale },
+        Stroke { from: figure.arms[0].root, to: figure.arms[1].root, radius: 2.8 * figure.scale },
+        Stroke { from: figure.legs[0].root, to: figure.legs[1].root, radius: 2.8 * figure.scale },
+    ]
+    for line in figure.arms { push_limb(mut out, line, limb, limb * 0.85) }
+    for line in figure.legs { push_limb(mut out, line, limb * 1.05, limb * 0.9) }
+    out
+}
+
+/// push_limb adds the two lines of an arm or leg.
+priv fn push_limb(mut out: Vec<Stroke>, line: LimbLine, upper: f64, lower: f64) {
+    out.push(Stroke { from: line.root, to: line.middle, radius: upper })
+    out.push(Stroke { from: line.middle, to: line.end, radius: lower })
+}
+
+/// draw_figure draws the light around the body, then the body, and last the joints, hands and eyes.
+priv fn draw_figure(mut canvas: Canvas, figure: Figure, layers: PoseLayers) {
+    // Draw the light below everything else.
+    let scale = figure.scale
+    let lines = strokes(figure)
+    for line in lines { draw_line(mut canvas, line.from, line.to, line.radius + 1.8 * scale, BODY_GLOW) }
+    draw_dot(mut canvas, figure.head, 6.2 * scale + 1.8 * scale, HEAD_GLOW)
+
+    // Draw the body and its joints.
+    for line in lines { draw_line(mut canvas, line.from, line.to, line.radius, BODY) }
+    draw_dot(mut canvas, figure.head, 5.8 * scale, HEAD)
+    let joints = [figure.pelvis, figure.chest, figure.arms[0].middle, figure.arms[1].middle, figure.legs[0].middle, figure.legs[1].middle]
+    for joint in joints { draw_dot(mut canvas, joint, 1.8 * scale, JOINT) }
+
+    // Mark the hands and eyes only when the pose shapes them.
+    if PoseMask.Hands.shapes(layers) {
+        for line in figure.arms { draw_dot(mut canvas, line.end, 2.8 * scale, HAND) }
+    }
+    if PoseMask.Face.shapes(layers) {
+        let shift = layers.controls[dolly_anim.rig.Control.HeadYaw.index()] * 0.03 * scale
+        let eye_y = figure.head.y - 0.5 * scale
+        draw_dot(mut canvas, Point { x: figure.head.x - 1.8 * scale + shift, y: eye_y }, 1.1 * scale, EYE)
+        draw_dot(mut canvas, Point { x: figure.head.x + 1.8 * scale + shift, y: eye_y }, 1.1 * scale, EYE)
+    }
+}
+
+/// shapes reports whether the layers move any detail that the mask covers.
+priv fn PoseMask.shapes(mask: PoseMask, layers: PoseLayers) -> bool {
+    dolly_anim.rig.DETAIL_GROUPS.any({ group => mask.covers_details(group) && layers.details.has(group) })
+}

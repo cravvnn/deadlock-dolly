@@ -1,0 +1,105 @@
+namespace dolly_anim.pose_library
+
+/// LAYER_NAMES lists the saved names of the parts that a library pose may hold.
+priv const LAYER_NAMES: [str; 8] = ["controls", "bones", "hands", "face", "face_expr", "face_lr", "extras", "ik"]
+
+/// PoseLayers is the part of a pose that the library keeps.
+/// It leaves out the mode, clip, cloth, mesh groups, look target and root, so a character keeps its own.
+@derive(Eq)
+pub struct PoseLayers {
+    /// controls holds the quick controls in wire order, in degrees.
+    pub controls: [f64; 16] = [0.0; 16],
+    /// bones holds the bone overrides in order of their keys.
+    pub bones: Vec<dolly_anim.rig.BonePose> = [],
+    /// details shapes the hands, face and extras.
+    pub details: dolly_anim.rig.Details = no_details(),
+    /// ik pins the limbs and moves the pelvis.
+    pub ik: dolly_anim.rig.LimbIk = dolly_anim.rig.LimbIk {},
+}
+
+/// no_details returns details at rest.
+priv fn no_details() -> dolly_anim.rig.Details { (dolly_anim.rig.Pose {}).details }
+
+/// of_pose returns the layers of a pose, checked and rounded as when saved.
+pub fn PoseLayers.of_pose(pose: dolly_anim.rig.Pose) -> PoseLayers fails { LibraryError } {
+    let read = try pose.checked()
+    match read {
+        .Ok(ready) => PoseLayers { controls: ready.controls, bones: ready.bones.clone(), details: ready.details.clone(), ik: ready.ik.clone() },
+        .Err(error) => fail refused(error.message),
+    }
+}
+
+/// from_json reads the saved form. It refuses the parts of a pose that the library does not keep.
+pub fn PoseLayers.from_json(value: std.json.Value) -> PoseLayers fails { LibraryError } {
+    if !value.is_object() || dolly_anim.first_unknown(value, LAYER_NAMES) is .Some(_) {
+        fail refused("Library pose must hold only ${dolly_anim.listed(LAYER_NAMES)}")
+    }
+    let read = try dolly_anim.rig.Pose.from_json(value)
+    match read {
+        .Ok(pose) => PoseLayers.of_pose(pose)?,
+        .Err(error) => fail refused(error.message.replace("Rig pose", "Library pose")),
+    }
+}
+
+/// to_pose returns a pose with these layers and nothing else.
+pub fn PoseLayers.to_pose(layers: PoseLayers) -> dolly_anim.rig.Pose {
+    dolly_anim.rig.Pose { controls: layers.controls, bones: layers.bones.clone(), details: layers.details.clone(), ik: layers.ik.clone() }
+}
+
+/// to_json returns the saved form without the parts at rest.
+pub fn PoseLayers.to_json(layers: PoseLayers) -> std.json.Value fails { LibraryError } {
+    let written = try layers.to_pose().to_json()
+    match written {
+        .Ok(value) => value,
+        .Err(error) => fail refused(error.message),
+    }
+}
+
+/// is_empty reports whether every layer is at rest.
+pub fn PoseLayers.is_empty(layers: PoseLayers) -> bool { layers == (PoseLayers {}) }
+
+/// apply returns the pose with every part that a mask covers taken from the layers. The other parts stay.
+/// A covered part that is at rest in the layers goes to rest in the pose too.
+pub fn PoseLayers.apply(
+    layers: PoseLayers, pose: dolly_anim.rig.Pose, mask: PoseMask, bones: BoneRegions,
+) -> dolly_anim.rig.Pose fails { LibraryError } {
+    // Refuse a bad pose before mixing in the layers, which could hide its fault.
+    let ready = try pose.checked()
+    if ready is .Err(error) { fail refused(error.message) }
+
+    // Check the result too, because it may have too many bones.
+    let mixed = try mix(layers, pose, mask, bones)
+    match mixed {
+        .Ok(out) => out,
+        .Err(error) => fail refused(error.message),
+    }
+}
+
+/// mix takes the covered parts from the layers and returns the pose in its saved form.
+priv fn mix(
+    layers: PoseLayers, pose: dolly_anim.rig.Pose, mask: PoseMask, bones: BoneRegions,
+) -> dolly_anim.rig.Pose fails { dolly_anim.rig.RigError } {
+    // Take the controls and details.
+    let out = pose.clone()
+    for info in dolly_anim.rig.CONTROLS {
+        let at = info.control.index()
+        if mask.covers_control(info.control) { out.controls[at] = layers.controls[at] }
+    }
+    for group in dolly_anim.rig.DETAIL_GROUPS {
+        if mask.covers_details(group) { out.details = out.details.with_group(group, layers.details.group(group))? }
+    }
+
+    // Take the bones.
+    out.bones.retain { bone => !bones.covers(mask, bone.key) }
+    for bone in layers.bones { if bones.covers(mask, bone.key) { out.bones.push(bone) } }
+
+    // Take the pins. The pelvis and the stretch belong to the legs, which only a whole pose changes.
+    for limb in dolly_anim.rig.LIMBS {
+        if mask.covers_limb(limb) { out.ik.pins[limb.index()] = layers.ik.pin(limb) }
+    }
+    if mask == .Full {
+        out.ik.pelvis = layers.ik.pelvis
+        out.ik.stretches = layers.ik.stretches
+    }
+    out.checked()?
+}

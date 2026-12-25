@@ -1,0 +1,51 @@
+namespace dolly_anim.pose_library
+
+/// STORE_FILE is the name of the file with the saved poses.
+pub const STORE_FILE: str = "poses.json"
+/// INDEX_FILE is the name of the list that the game's pose drawer reads.
+pub const INDEX_FILE: str = "poses.idx"
+/// THUMB_FOLDER is the name of the folder with the thumbnails.
+pub const THUMB_FOLDER: str = "pose_thumbs"
+/// MAX_BACKUPS is how many copies of a damaged library file to keep.
+pub const MAX_BACKUPS: u64 = 4
+
+/// StoreError says why the folder of the library could not be used.
+@derive(Eq)
+pub struct StoreError {
+    /// detail is the reason in words.
+    pub detail: str,
+}
+
+/// PoseStore is the folder of the library. The host chooses where it is.
+/// A name is STORE_FILE, INDEX_FILE, or a name from thumb_path, which has THUMB_FOLDER and a slash before a plain file name.
+pub trait PoseStore {
+    /// read_pose_file returns the first bytes of a file up to a limit, or none if there is no such file.
+    fn read_pose_file(mut store: Self, name: str, limit: u64) -> Option<Vec<u8>> fails { StoreError }
+    /// replace_pose_file writes a whole file in one step and creates its folder. After a failure or a crash, the file holds either the old or the new bytes.
+    fn replace_pose_file(mut store: Self, name: str, data: [u8]) fails { StoreError }
+    /// remove_pose_file deletes a file. It does nothing if there is no such file.
+    fn remove_pose_file(mut store: Self, name: str) fails { StoreError }
+    /// back_up_pose_file copies a whole file to a new name beside it and returns only once the copy is safe on the disk.
+    /// It then deletes the oldest copies of the same file beyond a number to keep.
+    fn back_up_pose_file(mut store: Self, name: str, keep: u64) fails { StoreError }
+}
+
+/// clean_thumb_name returns the plain name of a thumbnail file, or none for empty text.
+pub fn clean_thumb_name(name: str) -> Option<str> fails { LibraryError } {
+    // Accept up to 64 letters, digits, dots, dashes and underscores before the ending. A space inside the name stays and is refused.
+    let plain = clean_words(name, MAX_NAME_BYTES)
+    if plain.is_empty() { return .None }
+    let is_fit = plain.len() > 4 && plain.len() <= 68 && plain.ends_with(".png") && !plain.contains("..")
+    let is_safe = std.bytes.of_str(plain).all({ byte => std.text.is_ascii_alnum(byte) || byte == '.' || byte == '-' || byte == '_' })
+    if !is_fit || !is_safe || !std.text.is_ascii_alnum(plain.byte(0)) { fail refused("Thumbnail must be a plain .png filename inside pose_thumbs/") }
+    .Some(plain)
+}
+
+/// thumb_name returns the usual name of a pose's thumbnail file.
+pub fn thumb_name(id: u16) -> str { "$id.png" }
+
+/// thumb_path returns the name of a thumbnail file in the store.
+pub fn thumb_path(name: str) -> str fails { LibraryError } {
+    let .Some(plain) = clean_thumb_name(name)? else { fail refused("Thumbnail filename is required") }
+    "$THUMB_FOLDER/$plain"
+}

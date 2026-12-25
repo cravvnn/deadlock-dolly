@@ -1,0 +1,174 @@
+namespace dolly_anim.pose_library
+
+/// PoseFilter chooses the poses to list. The default lists all of them.
+pub struct PoseFilter {
+    /// hero is the tag of a hero, or empty text for the poses that suit every hero. None does not look at the hero.
+    pub hero: Option<str> = .None,
+    /// has_shared also lists the poses that suit every hero when a hero is chosen.
+    pub has_shared: bool = true,
+    /// mask lists only the poses with this mask.
+    pub mask: Option<PoseMask> = .None,
+}
+
+/// NewThumbnail is the picture for a pose that the user saves.
+pub enum NewThumbnail {
+    /// Missing leaves the pose without a picture.
+    Missing,
+    /// Stored names a file that is already in the folder of the thumbnails.
+    Stored(str),
+    /// Picture is a PNG file, or the raw pixels of a square picture of the size given.
+    Picture { data: Vec<u8>, size: u64 },
+    /// Drawn draws a stick figure of the size given.
+    Drawn { size: u64 },
+}
+
+/// NewPose is what the user decides about a pose when saving it.
+pub struct NewPose {
+    /// name is the name to show. clean_name tidies it.
+    pub name: str,
+    /// hero is the tag of the hero that the pose is for, or empty text for every hero.
+    pub hero: str = "",
+    /// mask says which part of a character the pose changes.
+    pub mask: PoseMask = .Full,
+    /// thumbnail is the picture.
+    pub thumbnail: NewThumbnail = .Missing,
+}
+
+/// read_poses reads the saved poses, or fails when the store does. A library without a file is empty and whole.
+priv fn read_poses<S: PoseStore>(mut store: S) -> SavedPoses fails { LibraryError } {
+    let read = try store.read_pose_file(STORE_FILE, MAX_STORE_BYTES + 1)
+    match read {
+        .Ok(file) => if file is .Some(data) { decode_poses(data) } else { SavedPoses {} },
+        .Err(error) => fail refused(error.detail),
+    }
+}
+
+/// put_file writes a file of the library.
+priv fn put_file<S: PoseStore>(mut store: S, name: str, data: [u8]) fails { LibraryError } {
+    if (try store.replace_pose_file(name, data)) is .Err(error) { fail refused(error.detail) }
+}
+
+/// write_poses replaces the saved poses, then the list for the game. It first backs up a file that holds more than Dolly understood.
+/// When only the list fails, the poses are saved, and ensure_index repairs the list later.
+priv fn write_poses<S: PoseStore>(mut store: S, is_whole: bool, poses: [LibraryPose]) fails { LibraryError } {
+    // Prepare both files before touching the store.
+    let data = encode_poses(poses)?
+    let all = builtin_poses()?
+    for pose in poses { all.push(pose.clone()) }
+
+    // Nobody else may have a copy of the damaged file.
+    if !is_whole && (try store.back_up_pose_file(STORE_FILE, MAX_BACKUPS)) is .Err(error) { fail refused(error.detail) }
+    put_file(mut store, STORE_FILE, data)?
+    put_file(mut store, INDEX_FILE, std.bytes.of_str(index_text(all)))?
+}
+
+/// list_poses returns the built-in poses and then the saved ones, in order of their numbers. When the store cannot be read, it returns only
+/// the built-in ones. It reads the library file once and writes nothing.
+pub fn list_poses<S: PoseStore>(mut store: S, filter: PoseFilter) -> Vec<LibraryPose> fails { LibraryError } {
+    let out = builtin_poses()?
+    if (try read_poses(mut store)) is .Ok(saved) { for pose in saved.poses { out.push(pose.clone()) } }
+    out.retain { pose => filter.accepts(pose) }
+    out
+}
+
+/// accepts reports whether the filter lists a pose.
+priv fn PoseFilter.accepts(filter: PoseFilter, pose: LibraryPose) -> bool {
+    if filter.mask is .Some(mask) && pose.mask != mask { return false }
+    let .Some(tag) = filter.hero else { return true }
+    let hero = clean_hero_tag(tag)
+    pose.hero == hero || (filter.has_shared && pose.hero.is_empty())
+}
+
+/// get_pose returns the pose with a number.
+pub fn get_pose<S: PoseStore>(mut store: S, id: u16) -> LibraryPose fails { LibraryError } {
+    for pose in list_poses(mut store, PoseFilter {})? {
+        if pose.id == id { return pose.clone() }
+    }
+    fail refused("That pose is no longer in the Pose Library")
+}
+
+/// unique_name returns a base name with the lowest number that no pose in the library has.
+pub fn unique_name<S: PoseStore>(mut store: S, base: str) -> str fails { LibraryError } {
+    let taken: Vec<str> = [pose.name.clone() for pose in list_poses(mut store, PoseFilter {})?]
+    numbered_name(base, taken)?
+}
+
+/// save_pose adds the layers of a pose to the library and returns the new entry. It refuses a pose at rest and a full library.
+/// It reads the library file once, and writes the picture, the library file and the list for the game once each.
+pub fn save_pose<S: PoseStore>(mut store: S, pose: dolly_anim.rig.Pose, request: NewPose) -> LibraryPose fails { LibraryError } {
+    // Check what the user wants to save.
+    let layers = PoseLayers.of_pose(pose)?
+    if layers.is_empty() { fail refused("Pose the character first before saving to the library") }
+    let name = clean_name(request.name)?
+    let hero = clean_hero_tag(request.hero)
+
+    // Take the number after the highest one.
+    let saved = read_poses(mut store)?
+    if saved.poses.len() >= MAX_SAVED_POSES { fail refused("The Pose Library holds at most $MAX_SAVED_POSES saved poses") }
+    let last = if saved.poses.is_empty() { FIRST_SAVED_ID - 1 } else { saved.poses[saved.poses.len() - 1].id }
+    if last == MAX_POSE_ID { fail refused("The Pose Library is full") }
+    let id = last + 1
+
+    // Store the picture first, so that no entry names a missing file.
+    let thumbnail: Option<str> = match request.thumbnail {
+        .Missing => .None,
+        .Stored(file) => clean_thumb_name(file)?,
+        .Picture { data, size } => .Some(save_thumbnail(mut store, id, thumbnail_png(data, size)?)?),
+        .Drawn { size } => .Some(save_thumbnail(mut store, id, draw_thumbnail(layers, size)?)?),
+    }
+
+    // Add the entry.
+    let entry = LibraryPose { id, name, layers, hero, mask: request.mask, thumbnail }
+    saved.poses.push(entry.clone())
+    write_poses(mut store, saved.is_whole, saved.poses)?
+    entry
+}
+
+/// delete_pose removes a saved pose and returns it. It also deletes the picture, unless another pose uses the same file.
+/// It reads the library file once, and writes the library file and the list for the game once each.
+pub fn delete_pose<S: PoseStore>(mut store: S, id: u16) -> LibraryPose fails { LibraryError } {
+    // Find the pose.
+    if id.to_u64() < BUILTIN_NAMES.len() { fail refused("Built-in poses cannot be removed") }
+    let saved = read_poses(mut store)?
+    let removed: Option<LibraryPose> = .None
+    for pose in saved.poses { if pose.id == id { removed = .Some(pose.clone()) } }
+    let .Some(entry) = removed else { fail refused("That pose is no longer in the Pose Library") }
+
+    // Write the others.
+    saved.poses.retain { pose => pose.id != id }
+    write_poses(mut store, saved.is_whole, saved.poses)?
+
+    // A picture that stays behind does no harm.
+    if entry.thumbnail is .Some(file) && !saved.poses.any({ pose => pose.thumbnail == entry.thumbnail }) {
+        if (try store.remove_pose_file(thumb_path(file)?)) is .Err(_) { return entry }
+    }
+    entry
+}
+
+/// save_thumbnail stores a PNG file as the picture of a pose and returns its plain name.
+pub fn save_thumbnail<S: PoseStore>(mut store: S, id: u16, png: [u8]) -> str fails { LibraryError } {
+    // Refuse a picture that load_thumbnail would not return.
+    png_size(png)?
+    if png.len() > MAX_THUMB_BYTES { fail refused("Thumbnail exceeds maximum allowed size") }
+    let name = thumb_name(id)
+    put_file(mut store, thumb_path(name)?, png)?
+    name
+}
+
+/// load_thumbnail returns a picture, given its plain name. It returns none when the file is missing, too large or not a PNG file.
+pub fn load_thumbnail<S: PoseStore>(mut store: S, name: str) -> Option<Vec<u8>> {
+    let .Ok(path) = (try thumb_path(name)) else { return .None }
+    let .Ok(file) = (try store.read_pose_file(path, MAX_THUMB_BYTES + 1)) else { return .None }
+    let .Some(data) = file else { return .None }
+    if data.len() > MAX_THUMB_BYTES || (try png_size(data)) is .Err(_) { .None } else { .Some(data) }
+}
+
+/// ensure_index writes the list for the game unless the file already agrees with the library. The game then lists the built-in poses even before
+/// the user saves one.
+pub fn ensure_index<S: PoseStore>(mut store: S) fails { LibraryError } {
+    // One byte more than the list tells a longer file apart.
+    let data = std.bytes.of_str(index_text(list_poses(mut store, PoseFilter {})?))
+    let read = try store.read_pose_file(INDEX_FILE, data.len() + 1)
+    if read is .Ok(.Some(old)) && std.bytes.eq(old, data) { return }
+    put_file(mut store, INDEX_FILE, data)?
+}
