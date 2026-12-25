@@ -25,6 +25,54 @@ new `native/profiles/deadlock-*-complete.json`, re-run
 `tools/generate_compatibility.py`, and confirm `check_game_update.py` returns
 `0` before building a release.
 
+## December 24 build 6960 review
+
+Build 6960 (VersionDate Dec 24 2026 16:07:06, SourceRevision 11368011, Steam
+buildid 27661533) updates two reviewed binaries — `client.dll` (`1774b659...`,
+`SizeOfImage` `0x4662000`, file size `62450328`) and `server.dll`
+(`501ae26f...`, `SizeOfImage` `0x4c1e000`) — plus Steam depot manifests
+(`1422451: 7292707733112047740`, `1422452: 1582575078834905477`,
+`1422456: 2209709753476771011`). `engine2.dll` (`fd3cca1b...`), `tier0.dll`
+(`f5567818...`), `soundsystem.dll` (`b456ff18...`), `scenesystem.dll`,
+`resourcesystem.dll`, `rendersystemdx11.dll`, `meshsystem.dll`,
+`filesystem_stdio.dll`, all stock cfg/gameinfo files (including `gameinfo.gi`
+and `steam_input_manifest.vdf`), `cfg/video_defaults_0..3.txt` +
+`cfg/video_version.txt`, and Stock Panorama UI (`pak01_dir.vpk`) are
+byte-identical to build 6959.
+
+Build 6960 inserted one virtual method at `+0x730` on `C_BasePlayerPawn` /
+`C_CitadelPlayerPawn` / `C_CitadelObserverPawn`, shifting
+`FollowTarget.PLAYER_DATA_PREDICATE_SLOT` by `+8` from `0xad8` to `0xae0`
+(confirmed across `C_CitadelPlayerPawn` `+0xae0` -> `0x426600`,
+`C_CitadelObserverPawn` `+0xae0` -> `0x5e63a0`, and the single `0xd8 -> 0xe0`
+displacement delta inside Follow anchor spans `[1]`, `[2]`, and `[6]`). All
+earlier slots (`+0x4e0`, `+0x4e8`, `+0x500`) remain unchanged.
+
+The 6960 `client.dll` was relocated against the retained 6915 image by aligned
+`.pdata` function mapping with masked whole-span verification: camera wrapper
+`0x1ae6480`, matrix `0x1adfe80` (call site `0x1adfe9e`), producer `0x68dae0`,
+aspect helper `0x239fca0` (`original_call_rva` `0x68dd6b`,
+`aspect_source_call_rva` `0x68dd47`, `aspect_source_interface_pointer_rva`
+`0x40d5790`, `scale_constant_rva` `0x2764690`), replay clock globals
+`0x35fde90` / fallback `0x35fdac0`, all 17 RTTI vtables (`PLAYER_PAWN_VTABLE`
+`0x28e3810`), all 57 contract spans (`HUD_TAKEOVER_COUNT` `0x29c`,
+`MINIMAP_UPDATE` `0x1f78950` len `6420`), `m_pObserverServices` (`+0xe98` via
+`0x355ad90` and getters `0x8ca690`/`0x8ca6b0`), all 10 Follow anchor spans
+(`composition` `0x69e0e0`, `blend` `0x6b4ff0`, `blend_caller` `0x69e30c`),
+`GameplayEffects` (`0x3517370`, `0x9593b0`, `0x968aa5`, `0x6723d0`, `0x6d9f0f`),
+`CLightObjectDesc::Normalize` (`0x23a7a90`) + street drop-shadow pair
+(`0x6f2d70`/`0x6f2590`), `dolly_confetti.cpp` (`0x18aa2c0`/`0xceb5e0`), and
+`FogVolumeProfile`.
+
+The bundled static-CRT cvar unlocker (`third_party/cvar_unlocker/`) was rebuilt
+and promoted with `unlocker-build-6960.patch` for the exact 6960 `server.dll` /
+`tier0.dll` pair (`CCitadelGameConfiguration (+8)` table `0x2d1ec10`;
+`Connect`/`Disconnect`/`GetTickInterval` slots `0xa94c34`/`0xa94c40`/`0xa8feb0`,
+complete bodies `0xa8aa60`/`0xa8aae0`/`0xa8feb0` masked-equal to 6915). Three
+compiled CTest suites (`shutdown_lifecycle_tests`, `cvar_adapter_tests`,
+`pair_tests` against real 6960/6915 DLLs), 6959 predecessor mutant rejection,
+and the PE static-CRT/export/18-symbol `tier0.dll` import audit passed.
+
 ## December 24 build 6959 review
 
 Build 6959 (VersionDate Dec 24 2026 14:54:05, SourceRevision 11367892, Steam
