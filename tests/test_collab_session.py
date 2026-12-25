@@ -620,6 +620,49 @@ class ShotHistoryRebaseTests(unittest.TestCase):
         history.rebase(lambda project: project, advance_revision=True)
         self.assertNotEqual(history.revision, revision)
 
+    def test_apply_to_app_detaches_app_project_from_history_and_defers_inflight(self):
+        from dolly.collab_crdt import CollabDocument, CrdtOp, HLC, HybridClock
+
+        base = stage_project()
+        app = FakeApp(base)
+        moved_local = picks.set_transform(base, 0, position=[5.0, 6.0, 7.0])
+        app.project = moved_local
+        app.shot_history.record(moved_local)
+        session = CollabSession(display_name="Guest")
+        session.app = app
+        session.peer_id = 2
+        session.role = cp.ROLE_EDITOR
+        flat = shared_flat(project_to_flat(moved_local))
+        session._last_flat = dict(flat)
+
+        # Remote edit on scene:2 arrives and rebases both app.project and history.
+        remote_light = {**flat["scene:2"], "intensity": 8.5}
+        session._apply_to_app({"scene:2": remote_light}, flat)
+        self.assertEqual(app.project.objects[1].intensity, 8.5)
+        # Mutating app.project's mutable lists must never alias ShotHistory states or _saved.
+        app.project.objects[1].position[0] = 9999.0
+        undone = app.shot_history.move()
+        self.assertEqual(undone.project.objects[1].intensity, 8.5)
+        self.assertNotEqual(undone.project.objects[1].position[0], 9999.0)
+        self.assertNotEqual(app.shot_history._saved.objects[1].position[0], 9999.0)
+
+        # Deferred remote edit when a key is inflight locally: once the local batch
+        # retires without winning, the deferred remote edit must still be applied.
+        doc = CollabDocument(HybridClock(2, lambda: 1_000_000))
+        doc.local_update(session._last_flat)
+        client = type("Client", (), {"document": doc})()
+        session._post_doc(client)
+        session._apply_remote()
+        session._local_batches[1] = {"scene:2"}
+        doc.apply_op(CrdtOp("scene:2", HLC(2_000_000, 0, 1), {**remote_light, "intensity": 4.25}))
+        session._post_doc(client)
+        session._apply_remote()
+        self.assertEqual(app.project.objects[1].intensity, 8.5)  # still inflight
+        session._loop_applied = 1
+        session._post_doc(client)
+        session._apply_remote()
+        self.assertEqual(app.project.objects[1].intensity, 4.25)  # deferred edit now applied!
+
 
 class SessionUnitTests(unittest.TestCase):
     def test_block_is_republished_once_a_game_attaches(self):

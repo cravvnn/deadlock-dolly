@@ -18,6 +18,7 @@ import itertools
 import logging
 import re
 import secrets
+import socket
 import ssl
 import struct
 import time
@@ -143,6 +144,15 @@ def _parse_close(payload: bytes) -> tuple[int, str]:
     return code, payload[2:].decode("utf-8", "replace")
 
 
+def _enable_tcp_nodelay(writer: asyncio.StreamWriter) -> None:
+    """Disable Nagle's algorithm so small op/ping frames never stall on Windows delayed ACKs."""
+    sock = writer.get_extra_info("socket")
+    if sock is None:
+        return
+    with contextlib.suppress(OSError, AttributeError):
+        sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+
+
 class WebSocket:
 
     def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter, *,
@@ -157,7 +167,10 @@ class WebSocket:
         self._closed = asyncio.Event()
         self._write_lock = asyncio.Lock()
         self._reading = False
+        now = time.monotonic()
+        self.last_recv = now
         self.last_pong = 0.0
+        _enable_tcp_nodelay(writer)
 
     @property
     def closed(self) -> bool:
@@ -199,6 +212,22 @@ class WebSocket:
     async def send_text(self, text: str, *, fragment_size: int | None = None) -> None:
         await self._send_message(OP_TEXT, text.encode("utf-8"), fragment_size)
 
+    async def send_texts(self, texts: Iterable[str]) -> None:
+        """Encode and flush multiple text messages in a single coalesced socket write."""
+        frames: list[bytes] = []
+        for text in texts:
+            data = text.encode("utf-8")
+            if len(data) > self.max_size:
+                raise ProtocolError(cp.E_TOO_LARGE, f"message of {len(data)} bytes exceeds {self.max_size}")
+            frames.append(self._frame(OP_TEXT, data))
+        if not frames:
+            return
+        payload = frames[0] if len(frames) == 1 else b"".join(frames)
+        async with self._write_lock:
+            if self._close_sent:
+                raise ConnectionClosed(self.close_code or CLOSE_ABNORMAL, self.close_reason)
+            await self._write(payload)
+
     async def send_bytes(self, data: bytes, *, fragment_size: int | None = None) -> None:
         await self._send_message(OP_BINARY, bytes(data), fragment_size)
 
@@ -226,13 +255,15 @@ class WebSocket:
                 await self._fail(error.close_code, str(error))
             except (asyncio.IncompleteReadError, ConnectionError, OSError) as error:
                 self._finish(CLOSE_ABNORMAL, "connection lost")
-                raise ConnectionClosed(CLOSE_ABNORMAL, "connection lost") from error
+                raise ConnectionClosed(self.close_code or CLOSE_ABNORMAL,
+                                       self.close_reason or "connection lost") from error
+            self.last_recv = time.monotonic()
             if op == OP_PING:
                 with contextlib.suppress(ConnectionClosed):
                     await self.send_frame(OP_PONG, payload)
                 continue
             if op == OP_PONG:
-                self.last_pong = time.monotonic()
+                self.last_pong = self.last_recv
                 continue
             if op == OP_CLOSE:
                 code, reason = _parse_close(payload)
@@ -269,20 +300,42 @@ class WebSocket:
         await self.close(code, reason, timeout=0)
         raise ConnectionClosed(code, reason)
 
-    async def close(self, code: int = cp.CLOSE_NORMAL, reason: str = "", *, timeout: float = 2.0) -> None:
+    async def close(self, code: int = cp.CLOSE_NORMAL, reason: str = "", *, timeout: float = 0.3) -> None:
+        timed_out = False
         if not self._close_sent and not self._closed.is_set():
             self._close_sent = True
             if self.close_code is None:
                 self.close_code, self.close_reason = code, reason
-            async with self._write_lock:
-                with contextlib.suppress(ConnectionClosed):
-                    await self._write(self._frame(OP_CLOSE, _close_payload(code, reason)))
-            if timeout > 0:
-                waiter = self._closed.wait() if self._reading else self._read_until_close()
-                with contextlib.suppress(asyncio.TimeoutError, WebSocketError, asyncio.IncompleteReadError,
-                                         ConnectionError, OSError):
-                    await asyncio.wait_for(waiter, timeout)
-        self._finish(self.close_code or code, self.close_reason or reason)
+            deadline = time.monotonic() + max(0.0, timeout)
+
+            async def _send_close() -> None:
+                async with self._write_lock:
+                    with contextlib.suppress(ConnectionClosed):
+                        await self._write(self._frame(OP_CLOSE, _close_payload(code, reason)))
+
+            send_budget = max(0.05, timeout) if timeout > 0 else 0.05
+            try:
+                await asyncio.wait_for(_send_close(), send_budget)
+            except asyncio.TimeoutError:
+                timed_out = True
+            if timeout > 0 and not timed_out:
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    waiter = self._closed.wait() if self._reading else self._read_until_close()
+                    try:
+                        await asyncio.wait_for(waiter, remaining)
+                    except asyncio.TimeoutError:
+                        timed_out = True
+                    except (WebSocketError, asyncio.IncompleteReadError, ConnectionError, OSError):
+                        pass
+                else:
+                    timed_out = True
+        self._finish(self.close_code or code, self.close_reason or reason, abort=timed_out)
+
+    def abort(self, code: int = CLOSE_ABNORMAL, reason: str = "") -> None:
+        """Immediately tear down a dead/blackholed connection without waiting on a close handshake."""
+        self._close_sent = True
+        self._finish(code, reason, abort=True)
 
     async def _read_until_close(self) -> None:
         while True:
@@ -290,10 +343,16 @@ class WebSocket:
             if opcode == OP_CLOSE:
                 return
 
-    def _finish(self, code: int, reason: str) -> None:
+    def _finish(self, code: int, reason: str, *, abort: bool = False) -> None:
         if self.close_code is None:
             self.close_code, self.close_reason = code, reason
         self._closed.set()
+        if abort:
+            transport = getattr(self.writer, "transport", None)
+            if transport is not None and hasattr(transport, "abort"):
+                with contextlib.suppress(Exception):
+                    transport.abort()
+                    return
         with contextlib.suppress(Exception):
             self.writer.close()
 
@@ -417,6 +476,7 @@ async def connect_websocket(url: str, *, ssl_context: ssl.SSLContext | None = No
         reader, writer = await asyncio.open_connection(
             parts.hostname, port, ssl=context, server_hostname=parts.hostname if secure else None,
             limit=MAX_HEADER_BYTES * 4)
+        _enable_tcp_nodelay(writer)
         try:
             await client_handshake(reader, writer, host=host_header, path=path, headers=headers)
         except BaseException:
@@ -460,7 +520,9 @@ class CollabWsClient:
                  passcode: str | None = None, create: bool = False, map_name: str = "",
                  default_role: str | None = None, want_role: str | None = None,
                  ssl_context: ssl.SSLContext | None = None, max_size: int = cp.MAX_FRAME_BYTES,
-                 ping_interval: float | None = cp.PING_INTERVAL_S, connect_timeout: float = 10.0,
+                 ping_interval: float | None = cp.PING_INTERVAL_S,
+                 ping_timeout: float | None = None,
+                 connect_timeout: float = 10.0,
                  now_ms: Callable[[], int] = wall_ms):
         self.url = room_url(url, room_code) if room_code else url
         match = _ROOM_PATH.match(urlsplit(self.url).path or "")
@@ -476,6 +538,12 @@ class CollabWsClient:
         self.ssl_context = ssl_context
         self.max_size = max_size
         self.ping_interval = ping_interval
+        if ping_timeout is not None:
+            self.ping_timeout = float(ping_timeout)
+        elif ping_interval is not None:
+            self.ping_timeout = min(cp.PING_TIMEOUT_S, float(ping_interval))
+        else:
+            self.ping_timeout = cp.PING_TIMEOUT_S
         self.connect_timeout = connect_timeout
         self._now_ms = now_ms
         self.ws: WebSocket | None = None
@@ -493,6 +561,7 @@ class CollabWsClient:
         self.history: list[dict] = []
         self._history_base = 0
         self._history_changed = asyncio.Event()
+        self._pong_event = asyncio.Event()
         self._queue: asyncio.Queue = asyncio.Queue()
         self._pending: list[_Request] = []
         self._barrier = 0
@@ -584,10 +653,10 @@ class CollabWsClient:
         self.lock_info = dict(locks) if isinstance(locks, dict) else {}
         self.locks.load(self.lock_info)
 
-    async def close(self, code: int = cp.CLOSE_NORMAL, reason: str = "") -> None:
+    async def close(self, code: int = cp.CLOSE_NORMAL, reason: str = "", *, timeout: float = 0.3) -> None:
         ws, self.ws = self.ws, None
         if ws is not None:
-            await ws.close(code, reason)
+            await ws.close(code, reason, timeout=timeout)
         for task in self._tasks:
             task.cancel()
         for task in self._tasks:
@@ -601,7 +670,8 @@ class CollabWsClient:
         if self.kicked is not None:
             raise CollabError("kicked", self.kicked.get("reason") or "kicked by the host", cp.CLOSE_KICKED)
         if self.ws is not None:
-            await self.close(cp.CLOSE_GOING_AWAY, "reconnecting")
+            close_timeout = 0.0 if self.ws.closed else 0.05
+            await self.close(cp.CLOSE_GOING_AWAY, "reconnecting", timeout=close_timeout)
         rng = secrets.SystemRandom()
         unconfirmed = self.pending_ops
         old_peer_id = self.peer_id or 0
@@ -631,16 +701,46 @@ class CollabWsClient:
         return welcome
 
     async def _keepalive(self, ws: WebSocket) -> None:
-        with contextlib.suppress(ConnectionClosed, asyncio.CancelledError):
+        assert self.ping_interval is not None
+        interval = max(0.05, float(self.ping_interval))
+        timeout = max(0.05, float(self.ping_timeout))
+        try:
             while not ws.closed:
-                await asyncio.sleep(self.ping_interval)
-                await ws.send_text("ping")
+                idle = time.monotonic() - ws.last_recv
+                wait = interval - idle
+                if wait > 0:
+                    await asyncio.sleep(wait)
+                if ws.closed:
+                    return
+                self._pong_event.clear()
+                sent_at = time.monotonic()
+                try:
+                    await asyncio.wait_for(ws.send_text("ping"), timeout)
+                except (asyncio.TimeoutError, ConnectionClosed, OSError):
+                    if not ws.closed:
+                        ws.abort(CLOSE_ABNORMAL, "heartbeat send timeout")
+                    return
+                if ws.last_pong >= sent_at:
+                    continue
+                try:
+                    await asyncio.wait_for(self._pong_event.wait(), timeout)
+                except asyncio.TimeoutError:
+                    if not ws.closed and ws.last_pong < sent_at:
+                        log.warning("collab: no pong within %.2fs; aborting dead connection", timeout)
+                        ws.abort(CLOSE_ABNORMAL, "heartbeat timeout")
+                        return
+        except asyncio.CancelledError:
+            pass
 
     async def _reader(self, ws: WebSocket) -> None:
         try:
             while True:
                 raw = await ws.recv()
-                if not isinstance(raw, str) or raw == "pong":
+                if not isinstance(raw, str):
+                    continue
+                if raw == "pong":
+                    ws.last_pong = time.monotonic()
+                    self._pong_event.set()
                     continue
                 if raw == "ping":
                     await ws.send_text("pong")
@@ -652,6 +752,9 @@ class CollabWsClient:
                     continue
                 if not isinstance(message.get("t"), str):
                     continue
+                if message["t"] == cp.T_PONG:
+                    ws.last_pong = time.monotonic()
+                    self._pong_event.set()
                 self._handle(message)
                 self._record(message)
         except ConnectionClosed as closed:
@@ -673,7 +776,7 @@ class CollabWsClient:
         t = message["t"]
         try:
             if t == cp.T_OP:
-                ops = [CrdtOp.from_wire(op) for op in message.get("ops", [])]
+                ops = [CrdtOp._from_owned_wire(op) for op in message.get("ops", [])]
                 self.confirmed.apply_ops(ops)
                 self.document.apply_ops(ops)
                 self._merged_while_replacing(ops)
@@ -685,7 +788,7 @@ class CollabWsClient:
                     for op in self.pending_ops:
                         self.document.apply_op(op)
                 else:
-                    ops = [CrdtOp.from_wire(op) for op in cp.state_to_wire_ops(state)]
+                    ops = [CrdtOp._from_owned_wire(op) for op in cp.state_to_wire_ops(state)]
                     self.confirmed.apply_ops(ops)
                     self.document.apply_ops(ops)
                     self._merged_while_replacing(ops)
@@ -817,6 +920,27 @@ class CollabWsClient:
             raise ConnectionClosed(CLOSE_ABNORMAL, "not connected")
         await self.ws.send_text(cp.encode_message(message, limit=self.max_size))
 
+    async def _send_texts(self, texts: Iterable[str]) -> None:
+        if self.ws is None:
+            raise ConnectionClosed(CLOSE_ABNORMAL, "not connected")
+        if hasattr(self.ws, "send_texts"):
+            await self.ws.send_texts(texts)
+        else:
+            for text in texts:
+                await self.ws.send_text(text)
+
+    async def _request_encoded(self, kind: str, encoded_text: str, ops: list[CrdtOp] | None = None, *,
+                               replace: bool = False) -> _Request:
+        async with self._request_lock:
+            self._barrier += 1
+            req = _Request(f"{_BARRIER_PREFIX}{self._barrier}", kind, list(ops or ()), replace=replace)
+            self._pending.append(req)
+            while len(self._pending) > PENDING_LIMIT:
+                self._pending.pop(0)
+            ping_text = f'{{"t":"{cp.T_PING}","ts":"{req.barrier}"}}'
+            await self._send_texts((encoded_text, ping_text))
+        return req
+
     async def request(self, message: dict, ops: list[CrdtOp] | None = None, *,
                       replace: bool = False) -> _Request:
         """Send a message followed by its barrier ping and track the answer.
@@ -824,22 +948,42 @@ class CollabWsClient:
         Concurrent callers are serialized so no other message lands between a
         message and its barrier on the wire.
         """
-        async with self._request_lock:
-            self._barrier += 1
-            req = _Request(f"{_BARRIER_PREFIX}{self._barrier}", message["t"], list(ops or ()), replace=replace)
-            self._pending.append(req)
-            while len(self._pending) > PENDING_LIMIT:
-                self._pending.pop(0)
-            await self.send(message)
-            await self.send({"t": cp.T_PING, "ts": req.barrier})
-        return req
+        encoded_text = cp.encode_message(message, limit=self.max_size)
+        return await self._request_encoded(message["t"], encoded_text, ops, replace=replace)
 
     async def send_ops(self, ops: Iterable[CrdtOp]) -> list[_Request]:
         ops = list(ops)
+        if not ops:
+            return []
+        if len(ops) == 1:
+            op = ops[0]
+            text = cp.encode_message({"t": cp.T_OP, "ops": [op.to_wire()]}, limit=self.max_size)
+            # Single-op fast path: verify the same STATE_CHUNK_BYTES cap as chunk_wire_ops
+            # without serializing the op twice or round-tripping through CrdtOp.from_wire.
+            op_bytes = len(text.encode("utf-8")) - 18
+            if op_bytes + 3 > cp.STATE_CHUNK_BYTES:
+                raise ProtocolError(cp.E_TOO_LARGE, f"value for {op.key!r} exceeds {cp.STATE_CHUNK_BYTES} bytes")
+            return [await self._request_encoded(cp.T_OP, text, ops)]
+        chunks: list[tuple[list[dict], list[CrdtOp]]] = []
+        cur_wire: list[dict] = []
+        cur_ops: list[CrdtOp] = []
+        size = 2
+        for op in ops:
+            wire = op.to_wire()
+            n = cp.encoded_size(wire) + 1
+            if n + 2 > cp.STATE_CHUNK_BYTES:
+                raise ProtocolError(cp.E_TOO_LARGE, f"value for {op.key!r} exceeds {cp.STATE_CHUNK_BYTES} bytes")
+            if cur_wire and size + n > cp.STATE_CHUNK_BYTES:
+                chunks.append((cur_wire, cur_ops))
+                cur_wire, cur_ops, size = [], [], 2
+            cur_wire.append(wire)
+            cur_ops.append(op)
+            size += n
+        if cur_wire:
+            chunks.append((cur_wire, cur_ops))
         requests = []
-        for chunk in cp.chunk_wire_ops([op.to_wire() for op in ops]):
-            requests.append(await self.request({"t": cp.T_OP, "ops": chunk},
-                                               [CrdtOp.from_wire(op) for op in chunk]))
+        for wire_chunk, op_chunk in chunks:
+            requests.append(await self.request({"t": cp.T_OP, "ops": wire_chunk}, op_chunk))
         return requests
 
     def _require_edit(self) -> None:
@@ -1017,16 +1161,19 @@ class _Room:
         self.locks_sent = sorted((uid, info["peer_id"]) for uid, info in locks.items())
         return {"t": cp.T_LOCKS, "locks": locks}
 
-    def fits(self, op: CrdtOp) -> bool:
+    def fits(self, op: CrdtOp, size: int | None = None) -> bool:
         held = self.sizes.get(op.key)
         if held is None and len(self.sizes) >= cp.MAX_STATE_KEYS:
             return False
-        return self.state_bytes - (held or 0) + _op_bytes(op) <= cp.MAX_STATE_BYTES
+        if size is None:
+            size = _op_bytes(op)
+        return self.state_bytes - (held or 0) + size <= cp.MAX_STATE_BYTES
 
-    def apply(self, op: CrdtOp) -> bool:
+    def apply(self, op: CrdtOp, size: int | None = None) -> bool:
         if not self.doc.apply_op(op):
             return False
-        size = _op_bytes(op)
+        if size is None:
+            size = _op_bytes(op)
         self.state_bytes += size - self.sizes.get(op.key, 0)
         self.sizes[op.key] = size
         return True
@@ -1133,6 +1280,7 @@ class CollabLanServer:
                 writer.close()
 
     async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        _enable_tcp_nodelay(writer)
         loop = asyncio.get_running_loop()
         opened, seq = loop.time(), next(self._accepted)
         try:
@@ -1219,9 +1367,25 @@ class CollabLanServer:
             while True:
                 item = await peer.queue.get()
                 if isinstance(item, tuple) and item and item[0] is _CLOSE:
-                    await peer.ws.close(item[1], item[2], timeout=1.0)
+                    await peer.ws.close(item[1], item[2], timeout=0.25)
                     return
-                await peer.ws.send_text(item)
+                batch = [item]
+                close_item = None
+                batch_bytes = len(item)
+                while len(batch) < 64 and batch_bytes < self.max_size:
+                    try:
+                        nxt = peer.queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                    if isinstance(nxt, tuple) and nxt and nxt[0] is _CLOSE:
+                        close_item = nxt
+                        break
+                    batch.append(nxt)
+                    batch_bytes += len(nxt)
+                await peer.ws.send_texts(batch)
+                if close_item is not None:
+                    await peer.ws.close(close_item[1], close_item[2], timeout=0.25)
+                    return
         except (ConnectionClosed, ProtocolError, asyncio.CancelledError):
             pass
 
@@ -1229,11 +1393,11 @@ class CollabLanServer:
         self._enqueue_close(peer, cp.CLOSE_NORMAL, "")
         if peer.writer_task is not None:
             with contextlib.suppress(asyncio.TimeoutError, asyncio.CancelledError):
-                await asyncio.wait_for(asyncio.shield(peer.writer_task), 2.0)
+                await asyncio.wait_for(asyncio.shield(peer.writer_task), 0.5)
             if not peer.writer_task.done():
                 peer.writer_task.cancel()
         if not peer.ws.closed:
-            await peer.ws.close(cp.CLOSE_NORMAL, timeout=0.5)
+            await peer.ws.close(cp.CLOSE_NORMAL, timeout=0.25)
 
     def _send_raw(self, peer: _Peer, text: str, *, force: bool = False) -> None:
         if peer.gone and not force:
@@ -1242,7 +1406,7 @@ class CollabLanServer:
             peer.queue.put_nowait(text)
         except asyncio.QueueFull:
             log.warning("collab host: peer %s is not reading; dropping it", peer.peer_id)
-            peer.ws.writer.close()
+            peer.ws.abort(CLOSE_ABNORMAL, "slow consumer")
 
     def _send(self, peer: _Peer, message: dict, *, force: bool = False) -> None:
         try:
@@ -1478,7 +1642,7 @@ class CollabLanServer:
         full_keys: list[str] = []
         for raw in msg["ops"]:
             try:
-                op = CrdtOp.from_wire(raw)
+                op = CrdtOp._from_owned_wire(raw)
             except (ProtocolError, ValueError, TypeError):
                 continue
             if not cp.may_write_key(op.key, peer.peer_id, peer.role):
@@ -1493,14 +1657,19 @@ class CollabLanServer:
                 continue
             if not op.beats(room.doc.entry(op.key)):
                 continue
-            if not room.fits(op):
+            size = _op_bytes(op)
+            if not room.fits(op, size):
                 full_keys.append(op.key)
                 continue
-            if room.apply(op):
+            if room.apply(op, size):
                 accepted.append(op)
         if accepted:
-            for chunk in cp.chunk_wire_ops([op.to_wire() for op in accepted]):
-                self._broadcast(room, {"t": cp.T_OP, "from": peer.peer_id, "ops": chunk}, exclude=peer)
+            if len(accepted) == 1:
+                self._broadcast(room, {"t": cp.T_OP, "from": peer.peer_id, "ops": [accepted[0].to_wire()]},
+                                exclude=peer)
+            else:
+                for chunk in cp.chunk_wire_ops([op.to_wire() for op in accepted]):
+                    self._broadcast(room, {"t": cp.T_OP, "from": peer.peer_id, "ops": chunk}, exclude=peer)
         if locked:
             self._send(peer, cp.error_message(cp.E_LOCKED, "Some ops target objects locked by another peer",
                                               uids=sorted(locked)))
@@ -1519,7 +1688,7 @@ class CollabLanServer:
                                               "Only the host can push a snapshot into a non-empty room"))
             return
         try:
-            ops = [CrdtOp.from_wire(op) for op in cp.state_to_wire_ops(msg.get("state"))]
+            ops = [CrdtOp._from_owned_wire(op) for op in cp.state_to_wire_ops(msg.get("state"))]
         except ProtocolError:
             self._send(peer, cp.error_message(cp.E_BAD_REQUEST, "snapshot_push.state must be an object"))
             return
@@ -1545,10 +1714,11 @@ class CollabLanServer:
             for op in ops:
                 if not op.beats(room.doc.entry(op.key)):
                     continue
-                if not room.fits(op):
+                size = _op_bytes(op)
+                if not room.fits(op, size):
                     full_keys.append(op.key)
                     continue
-                room.apply(op)
+                room.apply(op, size)
                 merged.append(op)
             if full_keys:
                 self._state_full(peer, full_keys)

@@ -17,7 +17,9 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping
 
@@ -88,11 +90,132 @@ def canonical_json(value: Any) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
 
 
-def _canonical_value(value: Any) -> Any:
+def _clone_json(value: Any) -> Any:
+    """Fast private copy for already-normalized JSON data (no copy.deepcopy memo overhead)."""
+    t = type(value)
+    if t is dict:
+        return {k: _clone_json(v) for k, v in value.items()}
+    if t is list:
+        return [_clone_json(v) for v in value]
+    return value
+
+
+def _clone_value(value: Any) -> Any:
+    """Fast private copy for stage values (JSON data plus tuples; fallback to deepcopy)."""
+    t = type(value)
+    if t is str or t is int or t is float or t is bool or value is None:
+        return value
+    if t is dict:
+        return {k: _clone_value(v) for k, v in value.items()}
+    if t is list:
+        return [_clone_value(v) for v in value]
+    if t is tuple:
+        return tuple(_clone_value(v) for v in value)
+    return copy.deepcopy(value)
+
+
+def _canonical_via_json(value: Any) -> Any:
     try:
         return json.loads(canonical_json(value))
     except TypeError as error:
         raise ValueError(f"collab values must be JSON data: {error}") from error
+
+
+def _canonical_value(value: Any) -> Any:
+    """Validate, JSON-normalize, and deep-copy ``value`` in one pass."""
+    t = type(value)
+    if value is None or t is str or t is int or t is bool:
+        return value
+    if t is float:
+        if not math.isfinite(value):
+            raise ValueError("Out of range float values are not JSON compliant")
+        return value
+    if t is list or t is tuple:
+        return [_canonical_value(item) for item in value]
+    if t is dict:
+        out: dict[str, Any] = {}
+        for k, v in value.items():
+            kt = type(k)
+            if kt is str:
+                nk = k
+            elif k is None:
+                nk = "null"
+            elif kt is bool:
+                nk = "true" if k else "false"
+            elif kt is int:
+                nk = str(k)
+            elif kt is float:
+                if not math.isfinite(k):
+                    raise ValueError("Out of range float values are not JSON compliant")
+                nk = str(k)
+            else:
+                return _canonical_via_json(value)
+            out[nk] = _canonical_value(v)
+        return out
+    return _canonical_via_json(value)
+
+
+def _validate_owned_json(value: Any) -> Any:
+    """Validate freshly-decoded JSON data in place when caller holds exclusive ownership."""
+    t = type(value)
+    if value is None or t is str or t is int or t is bool:
+        return value
+    if t is float:
+        if not math.isfinite(value):
+            raise ValueError("Out of range float values are not JSON compliant")
+        return value
+    if t is list:
+        for i, item in enumerate(value):
+            checked = _validate_owned_json(item)
+            if checked is not item:
+                value[i] = checked
+        return value
+    if t is dict:
+        for k, v in value.items():
+            if type(k) is not str:
+                return _canonical_value(value)
+            checked = _validate_owned_json(v)
+            if checked is not v:
+                value[k] = checked
+        return value
+    return _canonical_value(value)
+
+
+def _json_equal(a: Any, b: Any) -> bool:
+    """Structural equality matching ``canonical_json(a) == canonical_json(b)`` without serializing."""
+    if a is b:
+        if type(a) is float and not math.isfinite(a):
+            raise ValueError("Out of range float values are not JSON compliant")
+        return True
+    ta, tb = type(a), type(b)
+    if ta is tb:
+        if ta is str or ta is int or ta is bool:
+            return a == b
+        if ta is float:
+            if not (math.isfinite(a) and math.isfinite(b)):
+                raise ValueError("Out of range float values are not JSON compliant")
+            return a == b and (a != 0.0 or math.copysign(1.0, a) == math.copysign(1.0, b))
+        if ta is dict:
+            if len(a) != len(b):
+                return False
+            for k, va in a.items():
+                if type(k) is not str:
+                    return canonical_json(a) == canonical_json(b)
+                if k not in b or not _json_equal(va, b[k]):
+                    return False
+            return True
+        if ta is list:
+            return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b))
+    if ta is bool or tb is bool:
+        return False
+    if (ta is list or ta is tuple) and (tb is list or tb is tuple):
+        return len(a) == len(b) and all(_json_equal(x, y) for x, y in zip(a, b))
+    if (ta is int or ta is float) and (tb is int or tb is float):
+        return False
+    if (a is None or ta in (str, int, float, bool, list, tuple, dict)) and (
+            b is None or tb in (str, int, float, bool, list, tuple, dict)):
+        return False
+    return canonical_json(a) == canonical_json(b)
 
 
 @dataclass(frozen=True)
@@ -101,20 +224,37 @@ class CrdtOp:
     hlc: HLC
     value: Any = None
     deleted: bool = False
-    _order: tuple = field(init=False, repr=False, compare=False)
+    _json_cache: str | None = field(default=None, init=False, repr=False, compare=False)
 
     def __post_init__(self):
         if not is_wire_key(self.key):
             raise ProtocolError(E_BAD_REQUEST, f"bad key: {self.key!r}")
         if not isinstance(self.hlc, HLC):
             raise TypeError("hlc must be an HLC")
-        value = None if self.deleted else _canonical_value(self.value)
+        deleted = bool(self.deleted)
+        value = None if deleted else _canonical_value(self.value)
         object.__setattr__(self, "value", value)
-        object.__setattr__(self, "deleted", bool(self.deleted))
-        object.__setattr__(self, "_order", (self.hlc, self.deleted, canonical_json(value)))
+        object.__setattr__(self, "deleted", deleted)
+
+    def _tie_json(self) -> str:
+        cached = self._json_cache
+        if cached is None:
+            cached = canonical_json(self.value)
+            object.__setattr__(self, "_json_cache", cached)
+        return cached
+
+    @property
+    def _order(self) -> tuple:
+        return (self.hlc, self.deleted, self._tie_json())
 
     def beats(self, other: "CrdtOp | None") -> bool:
-        return other is None or self._order > other._order
+        if other is None:
+            return True
+        if self.hlc != other.hlc:
+            return self.hlc > other.hlc
+        if self.deleted != other.deleted:
+            return self.deleted > other.deleted
+        return self._tie_json() > other._tie_json()
 
     def to_wire(self) -> dict:
         return {"key": self.key, "hlc": self.hlc.to_wire(), "value": self.value, "deleted": self.deleted}
@@ -126,6 +266,21 @@ class CrdtOp:
     def from_wire(cls, data: Any) -> "CrdtOp":
         validate_wire_op(data)
         return cls(data["key"], HLC.from_wire(data["hlc"]), data.get("value"), data.get("deleted") is True)
+
+    @classmethod
+    def _from_owned_wire(cls, data: Any) -> "CrdtOp":
+        """Build from freshly-decoded wire JSON owned exclusively by the caller."""
+        validate_wire_op(data)
+        hlc = HLC.from_wire(data["hlc"])
+        deleted = data.get("deleted") is True
+        value = None if deleted else _validate_owned_json(data.get("value"))
+        op = object.__new__(cls)
+        object.__setattr__(op, "key", data["key"])
+        object.__setattr__(op, "hlc", hlc)
+        object.__setattr__(op, "value", value)
+        object.__setattr__(op, "deleted", deleted)
+        object.__setattr__(op, "_json_cache", None)
+        return op
 
 
 NAMESPACE_DOMAINS = {
@@ -191,10 +346,10 @@ def group_flat_map(flat: Mapping) -> dict:
         if not is_valid_key(key):
             continue
         if key in EXACT_DOMAINS:
-            grouped[EXACT_DOMAINS[key]] = copy.deepcopy(value)
+            grouped[EXACT_DOMAINS[key]] = _clone_value(value)
         else:
             namespace, _, ident = key.partition(":")
-            grouped[NAMESPACE_DOMAINS[namespace]][ident] = copy.deepcopy(value)
+            grouped[NAMESPACE_DOMAINS[namespace]][ident] = _clone_value(value)
     return grouped
 
 
@@ -206,7 +361,7 @@ def diff_snapshots(old_map: Mapping, new_map: Mapping,
     for key in sorted(set(old) | set(new)):
         if key not in new:
             ops.append(CrdtOp(key, stamp(), None, True))
-        elif key not in old or canonical_json(old[key]) != canonical_json(new[key]):
+        elif key not in old or not _json_equal(old[key], new[key]):
             ops.append(CrdtOp(key, stamp(), new[key], False))
     return ops
 
@@ -216,6 +371,28 @@ class CollabDocument:
     def __init__(self, clock: HybridClock | None = None):
         self.clock = clock
         self._entries: dict[str, CrdtOp] = {}
+        self._version = 0
+        self._reset_version = 0
+        self._recent_keys: deque[tuple[int, str]] = deque(maxlen=512)
+
+    @property
+    def version(self) -> int:
+        return self._version
+
+    def changed_keys_since(self, since_version: int) -> set[str] | None:
+        """Keys modified since ``since_version``, or ``None`` if a full sync is needed."""
+        if since_version == self._version:
+            return set()
+        if since_version < self._reset_version or since_version > self._version:
+            return None
+        if not self._recent_keys or self._recent_keys[0][0] > since_version + 1:
+            return None
+        keys: set[str] = set()
+        for ver, key in reversed(self._recent_keys):
+            if ver <= since_version:
+                break
+            keys.add(key)
+        return keys
 
     def apply_op(self, op: CrdtOp) -> bool:
         if self.clock is not None:
@@ -223,6 +400,8 @@ class CollabDocument:
         if not op.beats(self._entries.get(op.key)):
             return False
         self._entries[op.key] = op
+        self._version += 1
+        self._recent_keys.append((self._version, op.key))
         return True
 
     def apply_ops(self, ops: Iterable[CrdtOp]) -> list[CrdtOp]:
@@ -239,13 +418,25 @@ class CollabDocument:
     def replace_state(self, state: Mapping) -> None:
         ops = [CrdtOp.from_wire(op) for op in state_to_wire_ops(state)]
         self._entries = {}
-        self.apply_ops(ops)
+        for op in ops:
+            if self.clock is not None:
+                self.clock.observe(op.hlc)
+            if op.beats(self._entries.get(op.key)):
+                self._entries[op.key] = op
+        self._version += 1
+        self._reset_version = self._version
+        self._recent_keys.clear()
 
     def restore_entry(self, key: str, op: CrdtOp | None) -> None:
+        current = self._entries.get(key)
+        if current is op:
+            return
         if op is None:
             self._entries.pop(key, None)
         else:
             self._entries[key] = op
+        self._version += 1
+        self._recent_keys.append((self._version, key))
 
     def _stamp(self) -> HLC:
         if self.clock is None:
@@ -265,7 +456,8 @@ class CollabDocument:
     def local_update(self, new_state: Mapping) -> list[CrdtOp]:
         if self.clock is None:
             raise RuntimeError("this document has no clock to stamp local edits")
-        ops = diff_snapshots(self.flat_map(), new_state, self.clock)
+        live = {k: op.value for k, op in self._entries.items() if not op.deleted}
+        ops = diff_snapshots(live, new_state, self.clock)
         return self.apply_ops(ops)
 
     def entry(self, key: str) -> CrdtOp | None:
@@ -278,7 +470,7 @@ class CollabDocument:
         op = self._entries.get(key)
         if op is None or op.deleted:
             return default
-        return copy.deepcopy(op.value)
+        return _clone_json(op.value)
 
     def __contains__(self, key: str) -> bool:
         op = self._entries.get(key)
@@ -291,16 +483,26 @@ class CollabDocument:
         return sorted(k for k, op in self._entries.items() if not op.deleted)
 
     def flat_map(self) -> dict:
-        return {k: copy.deepcopy(op.value) for k, op in sorted(self._entries.items()) if not op.deleted}
+        return {k: _clone_json(op.value) for k, op in sorted(self._entries.items()) if not op.deleted}
 
     def materialize_stage_state(self) -> dict:
-        return group_flat_map(self.flat_map())
+        grouped = empty_stage_state()
+        for key, op in sorted(self._entries.items()):
+            if op.deleted or not is_valid_key(key):
+                continue
+            if key in EXACT_DOMAINS:
+                grouped[EXACT_DOMAINS[key]] = _clone_json(op.value)
+            else:
+                namespace, _, ident = key.partition(":")
+                grouped[NAMESPACE_DOMAINS[namespace]][ident] = _clone_json(op.value)
+        return grouped
 
     def digest(self) -> str:
         return hashlib.sha256(canonical_json(self.export_state()).encode("utf-8")).hexdigest()
 
     def value_digest(self) -> str:
-        return hashlib.sha256(canonical_json(self.flat_map()).encode("utf-8")).hexdigest()
+        live = {k: op.value for k, op in sorted(self._entries.items()) if not op.deleted}
+        return hashlib.sha256(canonical_json(live).encode("utf-8")).hexdigest()
 
 
 # Soft locks ----------------------------------------------------------------------

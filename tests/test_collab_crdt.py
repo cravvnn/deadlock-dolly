@@ -475,5 +475,41 @@ class SoftLockTests(unittest.TestCase):
         self.assertEqual(locks.release_all_for_peer(9), [])  # expired locks are not reported
 
 
+class IncrementalCrdtTests(unittest.TestCase):
+    def test_document_version_and_changed_keys_since(self):
+        doc = CollabDocument(HybridClock(1, FakeTime(100)))
+        v0 = doc.version
+        self.assertEqual(doc.changed_keys_since(v0), set())
+        op1 = doc.local_set("scene:1", {"v": 1})
+        op2 = doc.local_set("scene:2", {"v": 2})
+        self.assertEqual(doc.changed_keys_since(v0), {"scene:1", "scene:2"})
+        v2 = doc.version
+        # Duplicate / older ops must not bump version or report changes.
+        self.assertFalse(doc.apply_op(op1))
+        self.assertEqual(doc.version, v2)
+        self.assertEqual(doc.changed_keys_since(v2), set())
+        doc.restore_entry("scene:2", None)
+        self.assertEqual(doc.changed_keys_since(v2), {"scene:2"})
+        # replace_state invalidates incremental deltas.
+        v3 = doc.version
+        doc.replace_state({"scene:9": op2.to_entry()})
+        self.assertIsNone(doc.changed_keys_since(v3))
+        self.assertEqual(doc.changed_keys_since(doc.version), set())
+
+    def test_json_equal_and_owned_wire_edge_cases(self):
+        clock = HybridClock(1, FakeTime(500))
+        # bool vs int, int vs float, and -0.0 vs 0.0 differ in canonical JSON.
+        self.assertEqual(len(diff_snapshots({"scene:1": {"v": 1}}, {"scene:1": {"v": True}}, clock)), 1)
+        self.assertEqual(len(diff_snapshots({"scene:1": {"v": 1}}, {"scene:1": {"v": 1.0}}, clock)), 1)
+        self.assertEqual(len(diff_snapshots({"scene:1": {"v": 0.0}}, {"scene:1": {"v": -0.0}}, clock)), 1)
+        self.assertEqual(diff_snapshots({"scene:1": {"v": (1, 2)}}, {"scene:1": {"v": [1, 2]}}, clock), [])
+        # _from_owned_wire rejects NaN/Inf just like from_wire.
+        for bad in (float("nan"), float("inf"), float("-inf")):
+            with self.assertRaises(ValueError):
+                CrdtOp._from_owned_wire({"key": "scene:1", "hlc": [1, 0, 1], "value": {"x": bad}, "deleted": False})
+        raw = {"key": "scene:1", "hlc": [10, 0, 2], "value": {"pos": [1.0, 2.0, 3.0]}, "deleted": False}
+        self.assertEqual(CrdtOp._from_owned_wire(raw), CrdtOp.from_wire(raw))
+
+
 if __name__ == "__main__":
     unittest.main()

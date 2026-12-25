@@ -1071,6 +1071,103 @@ class ReconnectTests(LanTestCase):
         self.assertEqual(host.closed[0], cp.CLOSE_GOING_AWAY)
         self.server = await CollabLanServer("127.0.0.1", 0).start()
 
+    async def test_tcp_nodelay_and_coalesced_request_writes(self):
+        import socket
+        host = await self.join("Host")
+        client_sock = host.ws.writer.get_extra_info("socket")
+        self.assertIsNotNone(client_sock)
+        self.assertNotEqual(client_sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY), 0)
+        server_peer = next(iter(self.room().peers()))
+        server_sock = server_peer.ws.writer.get_extra_info("socket")
+        self.assertIsNotNone(server_sock)
+        self.assertNotEqual(server_sock.getsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY), 0)
+
+        # Op + barrier ping must coalesce into a single writer.write() call.
+        writes = []
+        orig_write = host.ws.writer.write
+
+        def counted_write(data):
+            writes.append(len(data))
+            return orig_write(data)
+
+        host.ws.writer.write = counted_write
+        try:
+            await host.edit("scene:90", obj(90))
+            await host.settled()
+        finally:
+            host.ws.writer.write = orig_write
+        self.assertEqual(len(writes), 1)
+        self.assertIn("scene:90", self.room().doc)
+
+    async def test_keepalive_stays_alive_and_detects_blackholed_socket(self):
+        from dolly.collab_ws import CLOSE_ABNORMAL, WebSocket, _upgrade_response, server_handshake
+
+        # Healthy connection stays alive across multiple keepalive ping/pong cycles.
+        live = CollabWsClient(self.server.url, ROOM, name="Live", create=True,
+                              ping_interval=0.08, ping_timeout=0.2)
+        self.clients.append(live)
+        await live.connect()
+        await asyncio.sleep(0.28)
+        self.assertTrue(live.connected)
+        self.assertGreater(live.ws.last_pong, 0.0)
+
+        # Blackholed server completes handshake + welcome then stops replying without FIN/RST.
+        held = []
+
+        async def silent_server(reader, writer):
+            held.append(writer)
+            req = await server_handshake(reader, writer)
+            if req is None:
+                return
+            _path, headers = req
+            writer.write(_upgrade_response(headers["sec-websocket-key"]))
+            await writer.drain()
+            ws = WebSocket(reader, writer, client=False)
+            await ws.recv()
+            await ws.send_text(cp.encode_message({
+                "t": cp.T_WELCOME, "v": cp.PROTOCOL_VERSION, "room": ROOM,
+                "peer_id": 1, "role": "host", "color": cp.PEER_COLORS[0],
+                "map": "", "default_role": "editor",
+                "peers": [{"peer_id": 1, "name": "Host", "role": "host", "color": cp.PEER_COLORS[0],
+                           "selected_uid": 0, "dragging_uid": 0, "follow_peer_id": 0, "activity": "Idle"}],
+                "locks": {}, "state": {},
+            }))
+            with contextlib.suppress(asyncio.CancelledError):
+                await asyncio.sleep(30.0)
+
+        bh = await asyncio.start_server(silent_server, "127.0.0.1", 0)
+        bh_port = bh.sockets[0].getsockname()[1]
+        try:
+            client = CollabWsClient(f"ws://127.0.0.1:{bh_port}", ROOM, name="Blackhole", create=True,
+                                    ping_interval=0.1, ping_timeout=0.1)
+            await client.connect()
+            t0 = time.monotonic()
+            closed_msg = await client.wait_for("closed", timeout=1.5)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 1.0)
+            self.assertEqual(closed_msg["code"], CLOSE_ABNORMAL)
+            self.assertIn("heartbeat", closed_msg["reason"])
+            t_close = time.monotonic()
+            await client.close()
+            self.assertLess(time.monotonic() - t_close, 0.1)
+
+            # Reconnect from an undetected blackholed socket fails over without a 2s stall.
+            failover = CollabWsClient(f"ws://127.0.0.1:{bh_port}", ROOM, name="Failover", create=True,
+                                      ping_interval=None)
+            await failover.connect()
+            failover.url = self.server.room_url(ROOM)
+            t_rec = time.monotonic()
+            await failover.reconnect(attempts=2, base_delay=0.01)
+            self.assertLess(time.monotonic() - t_rec, 0.5)
+            self.assertTrue(failover.connected)
+            await failover.close()
+        finally:
+            for w in held:
+                t = getattr(w, "transport", None)
+                if t is not None:
+                    t.abort()
+            bh.close()
+
 
 if __name__ == "__main__":
     unittest.main()

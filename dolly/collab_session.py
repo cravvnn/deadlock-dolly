@@ -65,7 +65,7 @@ from urllib.parse import urlsplit
 
 from . import collab_protocol as cp
 from . import collab_wire as cw
-from .collab_crdt import _as_flat
+from .collab_crdt import CollabDocument, _as_flat, _clone_json
 
 LOG = logging.getLogger("dolly.collab")
 
@@ -493,6 +493,412 @@ def _uid_of(key: str) -> int:
     return int(ident) if ident.isdigit() and 0 < int(ident) <= 0xFFFFFFFF else 0
 
 
+_SIMPLE_POSE_KEYS = frozenset({"preset", "controls", "bones"})
+
+
+def _pose_row_count(pose: dict, rig_pose_mod) -> int:
+    if not pose:
+        return 0
+    if _SIMPLE_POSE_KEYS.issuperset(pose):
+        return ((1 if pose.get("preset", "bind") != "bind" else 0)
+                + len(pose.get("controls") or ())
+                + len(pose.get("bones") or ()))
+    return rig_pose_mod.row_count(pose)
+
+
+def _fast_replace(obj, updates: Mapping):
+    """Shallow-copy a mutable dataclass without __post_init__, avoiding dataclasses.replace overhead."""
+    cls = type(obj)
+    params = getattr(cls, "__dataclass_params__", None)
+    if params is not None and not params.frozen and not hasattr(cls, "__post_init__"):
+        copied = copy.copy(obj)
+        for name, value in updates.items():
+            setattr(copied, name, value)
+        return copied
+    return replace(obj, **updates)
+
+
+def _clone_placed_object(obj):
+    copied = copy.copy(obj)
+    copied.position = list(obj.position)
+    copied.angles = list(obj.angles)
+    copied.color = list(obj.color)
+    copied.rig_pose = _clone_json(obj.rig_pose) if obj.rig_pose else {}
+    return copied
+
+
+def _find_uid_index(objects: list, uid: int, hints: dict[int, int]) -> int:
+    hint = hints.get(uid)
+    if hint is not None and hint < len(objects) and getattr(objects[hint], "uid", 0) == uid:
+        return hint
+    for i, obj in enumerate(objects):
+        if getattr(obj, "uid", 0) == uid:
+            hints[uid] = i
+            return i
+    return -1
+
+
+class _PreparedSceneUpdate:
+    __slots__ = ("uid", "base_obj", "is_character", "has_explicit_pose", "insert_obj", "has_link",
+                 "insert_has_link", "rig_rows", "insert_rig_rows")
+
+    def __init__(self, uid: int, base_obj, is_character: bool, has_explicit_pose: bool, insert_obj,
+                 has_link: bool, insert_has_link: bool, rig_rows: int, insert_rig_rows: int):
+        self.uid = uid
+        self.base_obj = base_obj
+        self.is_character = is_character
+        self.has_explicit_pose = has_explicit_pose
+        self.insert_obj = insert_obj
+        self.has_link = has_link
+        self.insert_has_link = insert_has_link
+        self.rig_rows = rig_rows
+        self.insert_rig_rows = insert_rig_rows
+
+
+class _PreparedRigUpdate:
+    __slots__ = ("uid", "pose", "has_look_target", "rig_rows")
+
+    def __init__(self, uid: int, pose: dict, has_look_target: bool, rig_rows: int):
+        self.uid = uid
+        self.pose = pose
+        self.has_look_target = has_look_target
+        self.rig_rows = rig_rows
+
+
+class _PreparedFlatChanges:
+    """Pre-parsed remote flat patch applied once to ``app.project`` and across ShotHistory.
+
+    Parses and validates each incoming remote object/pose once instead of
+    re-validating all untouched scene objects on every undo history entry.
+    """
+
+    def __init__(self, changes: Mapping, context: Mapping | None = None):
+        self.changes = changes
+        self.context = context or {}
+        self.domains = changed_domains(changes) if changes else set()
+        self._scene_deletes: set[int] = set()
+        self._scene_updates: list[_PreparedSceneUpdate] = []
+        self._rig_updates: list[_PreparedRigUpdate] = []
+        self._adds_plume = False
+        self._adds_fog = False
+        self._uid_hints: dict[int, int] = {}
+        self._char_cache: dict[tuple[str, str, str], bool] = {}
+        self._rig_pose_mod = None
+        self._cinema_mod = None
+        self._max_plumes = 0
+        self._max_fog_volumes = 0
+        self._weather_fields: dict | None = None
+        self._weather_memo: tuple | None = None
+        self._post_fx_memo: tuple | None = None
+        self._fx_filter_memo: tuple | None = None
+        self._warmup: float | None = None
+
+        if "scene" in self.domains:
+            self._prepare_scene()
+        if "weather" in self.domains:
+            self._prepare_weather()
+        meta = changes.get("stage:meta")
+        if isinstance(meta, dict) and meta.get("warmup_seconds") is not None:
+            try:
+                warmup = float(meta["warmup_seconds"])
+                if math.isfinite(warmup):
+                    self._warmup = warmup
+            except (TypeError, ValueError):
+                pass
+
+    def _prepare_scene(self) -> None:
+        from . import cinema, rig_pose
+        from .object_library import MAX_FOG_VOLUMES, MAX_PLUMES
+        from .object_model import PlacedObject
+
+        self._rig_pose_mod = rig_pose
+        self._cinema_mod = cinema
+        self._max_plumes = MAX_PLUMES
+        self._max_fog_volumes = MAX_FOG_VOLUMES
+
+        changes, context = self.changes, self.context
+        scene_keys = sorted((k for k in changes if k.startswith("scene:")), key=_uid_of)
+        rig_keys = [k for k in changes if k.startswith("rig:")]
+        for key in scene_keys:
+            uid = _uid_of(key)
+            if not uid:
+                continue
+            value = changes[key]
+            if value is DELETE or value is None:
+                self._scene_deletes.add(uid)
+                continue
+            rig_key = f"rig:{uid}"
+            has_explicit_pose = rig_key in changes
+            data = {**_clone_json(value), "uid": uid}
+            try:
+                base_obj = PlacedObject.from_dict(data)
+                if has_explicit_pose:
+                    raw_pose = changes[rig_key]
+                    pose = {} if raw_pose is DELETE or raw_pose is None else rig_pose.validate(_clone_json(raw_pose))
+                    if pose:
+                        base_obj = replace(base_obj, rig_pose=pose)
+                        base_obj.validate()
+                    insert_obj = base_obj
+                else:
+                    ctx_pose = context.get(rig_key) or {}
+                    if ctx_pose:
+                        try:
+                            ins = replace(base_obj, rig_pose=rig_pose.validate(_clone_json(ctx_pose)))
+                            ins.validate()
+                            insert_obj = ins
+                        except (ValueError, TypeError, KeyError) as exc:
+                            LOG.warning("collab: ignored a remote object %s: %s", uid, exc)
+                            insert_obj = None
+                    else:
+                        insert_obj = base_obj
+            except (ValueError, TypeError, KeyError) as exc:
+                LOG.warning("collab: ignored a remote object %s: %s", uid, exc)
+                continue
+            is_char = base_obj.is_character
+            has_link = bool(base_obj.attach_uid or rig_pose.look_target_uid(base_obj.rig_pose))
+            insert_has_link = has_link if insert_obj is base_obj else (
+                bool(insert_obj.attach_uid or rig_pose.look_target_uid(insert_obj.rig_pose))
+                if insert_obj is not None else False
+            )
+            rig_rows = _pose_row_count(base_obj.rig_pose, rig_pose) + (1 if base_obj.attach_uid else 0)
+            insert_rig_rows = rig_rows if insert_obj is base_obj else (
+                (_pose_row_count(insert_obj.rig_pose, rig_pose) + (1 if insert_obj.attach_uid else 0))
+                if insert_obj is not None else 0
+            )
+            if base_obj.is_plume:
+                self._adds_plume = True
+            if base_obj.is_fog_volume:
+                self._adds_fog = True
+            self._scene_updates.append(_PreparedSceneUpdate(
+                uid, base_obj, is_char, has_explicit_pose, insert_obj,
+                has_link, insert_has_link, rig_rows, insert_rig_rows,
+            ))
+        for key in rig_keys:
+            uid = _uid_of(key)
+            if not uid or f"scene:{uid}" in changes or uid in self._scene_deletes:
+                continue
+            raw_pose = changes[key]
+            try:
+                pose = {} if raw_pose is DELETE or raw_pose is None else rig_pose.validate(_clone_json(raw_pose))
+            except (ValueError, TypeError) as exc:
+                LOG.warning("collab: ignored a remote pose for %s: %s", uid, exc)
+                continue
+            self._rig_updates.append(_PreparedRigUpdate(
+                uid, pose, bool(rig_pose.look_target_uid(pose)), _pose_row_count(pose, rig_pose),
+            ))
+
+    def _prepare_weather(self) -> None:
+        fields: dict = {}
+        for key, value in self.changes.items():
+            if value is DELETE or value is None:
+                continue
+            namespace, _, ident = key.partition(":")
+            if namespace == "weather" and ident in WEATHER_GROUPS:
+                group = WEATHER_GROUPS[ident]
+                if len(group) == 1:
+                    fields[group[0]] = value
+                elif isinstance(value, dict):
+                    fields.update({name: value[name] for name in group if name in value})
+            elif namespace == "atmo" and ident in ATMO_FIELDS:
+                fields[ATMO_FIELDS[ident]] = value
+        self._weather_fields = fields
+
+    def _is_character(self, obj) -> bool:
+        key = (obj.kind, obj.library_id, obj.model)
+        cached = self._char_cache.get(key)
+        if cached is None:
+            cached = obj.is_character
+            self._char_cache[key] = cached
+        return cached
+
+    def _apply_scene(self, objects: list, *, detach: bool) -> list:
+        rig_pose = self._rig_pose_mod
+        result = list(objects)
+        op_count = len(self._scene_deletes) + len(self._scene_updates) + len(self._rig_updates)
+        use_index = op_count > 4
+        index = {getattr(obj, "uid", 0): i for i, obj in enumerate(result) if getattr(obj, "uid", 0)} if use_index else None
+
+        def locate(uid: int) -> int:
+            if index is not None:
+                return index.get(uid, -1)
+            return _find_uid_index(result, uid, self._uid_hints)
+
+        removed: set[int] = set()
+        if self._scene_deletes:
+            for uid in self._scene_deletes:
+                if locate(uid) >= 0:
+                    removed.add(uid)
+
+        needs_sanitize = bool(removed)
+        delta_rows = 0
+
+        for u in self._scene_updates:
+            pos = locate(u.uid)
+            if pos >= 0:
+                existing = result[pos]
+                if u.has_explicit_pose:
+                    old_rows = (_pose_row_count(existing.rig_pose, rig_pose) if existing.rig_pose else 0) + (
+                        1 if existing.attach_uid else 0)
+                    obj = _clone_placed_object(u.base_obj) if detach else u.base_obj
+                    delta_rows += u.rig_rows - old_rows
+                else:
+                    existing_pose = existing.rig_pose
+                    if existing_pose:
+                        if not u.is_character:
+                            LOG.warning("collab: ignored a remote object %s: only a character model can hold a rig pose",
+                                        u.uid)
+                            continue
+                        obj = _clone_placed_object(u.base_obj) if detach else copy.copy(u.base_obj)
+                        obj.rig_pose = _clone_json(existing_pose) if detach else existing_pose
+                    else:
+                        obj = _clone_placed_object(u.base_obj) if detach else u.base_obj
+                    delta_rows += (1 if u.base_obj.attach_uid else 0) - (1 if existing.attach_uid else 0)
+                result[pos] = obj
+                if u.has_link:
+                    needs_sanitize = True
+            else:
+                if u.insert_obj is None:
+                    continue
+                obj = _clone_placed_object(u.insert_obj) if detach else u.insert_obj
+                new_pos = len(result)
+                result.append(obj)
+                if index is not None:
+                    index[u.uid] = new_pos
+                else:
+                    self._uid_hints[u.uid] = new_pos
+                delta_rows += u.insert_rig_rows
+                if u.insert_has_link:
+                    needs_sanitize = True
+
+        for r in self._rig_updates:
+            if r.uid in removed:
+                continue
+            pos = locate(r.uid)
+            if pos < 0:
+                continue
+            existing = result[pos]
+            if r.pose and not self._is_character(existing):
+                raise ValueError(f"Objects entry {pos} only a character model can hold a rig pose")
+            old_rows = _pose_row_count(existing.rig_pose, rig_pose) if existing.rig_pose else 0
+            copied = copy.copy(existing)
+            copied.rig_pose = _clone_json(r.pose) if detach and r.pose else r.pose
+            result[pos] = copied
+            delta_rows += r.rig_rows - old_rows
+            if r.has_look_target:
+                needs_sanitize = True
+
+        if removed:
+            result = [obj for obj in result if getattr(obj, "uid", 0) not in removed]
+            self._uid_hints.clear()
+
+        if needs_sanitize:
+            result = _sanitize_links(result)
+
+        if self._adds_plume and sum(1 for obj in result if obj.is_plume) > self._max_plumes:
+            raise ValueError(f"Objects can hold at most {self._max_plumes} volumetric plumes")
+        if self._adds_fog and sum(1 for obj in result if obj.is_fog_volume) > self._max_fog_volumes:
+            raise ValueError(f"Objects can hold at most {self._max_fog_volumes} localized fog volumes")
+        if delta_rows > 0:
+            rig_rows = sum((_pose_row_count(obj.rig_pose, rig_pose) if obj.rig_pose else 0)
+                           + (1 if obj.attach_uid else 0) for obj in result)
+            if rig_rows > rig_pose.MAX_WIRE_ROWS:
+                raise ValueError(
+                    f"Objects can store at most {rig_pose.MAX_WIRE_ROWS} pose entries across all characters")
+        return result
+
+    def _apply_weather(self, weather):
+        if self._weather_memo is not None and self._weather_memo[0] is weather:
+            return self._weather_memo[1]
+        fields = dict(self._weather_fields or {})
+        if "sky_path" in fields:
+            fields["sky_path"] = _resolve_sky_path(fields["sky_path"], getattr(weather, "sky_path", "") or "")
+        for name in _COLOR_FIELDS:
+            if name in fields:
+                fields[name] = tuple(float(c) for c in fields[name])
+        if not fields:
+            out = weather
+        else:
+            candidate = replace(weather, **fields)
+            candidate.validate()
+            out = candidate
+        self._weather_memo = (weather, out)
+        return out
+
+    def apply(self, project, *, detach: bool = True):
+        if not self.changes:
+            return project
+        domains = self.domains
+        changes = self.changes
+        updates: dict = {}
+        if "scene" in domains:
+            try:
+                updates["objects"] = self._apply_scene(list(getattr(project, "objects", None) or ()),
+                                                       detach=detach)
+            except ValueError as exc:
+                LOG.warning("collab: ignored remote placed objects: %s", exc)
+        if "weather" in domains:
+            try:
+                weather = self._apply_weather(project.weather)
+                if weather != project.weather:
+                    updates["weather"] = weather
+            except (ValueError, TypeError) as exc:
+                LOG.warning("collab: ignored remote weather: %s", exc)
+        if "post_fx" in domains:
+            try:
+                cur = getattr(project, "post_fx", None)
+                if self._post_fx_memo is not None and self._post_fx_memo[0] is cur:
+                    settings = self._post_fx_memo[1]
+                else:
+                    settings = _patch_post_fx(project, changes)
+                    self._post_fx_memo = (cur, settings)
+                if settings != cur:
+                    updates["post_fx"] = settings
+            except (ValueError, TypeError) as exc:
+                LOG.warning("collab: ignored remote Post-FX: %s", exc)
+        if "fx_filter" in domains:
+            try:
+                cur = getattr(project, "fx_filter", None)
+                if self._fx_filter_memo is not None and self._fx_filter_memo[0] is cur:
+                    settings = self._fx_filter_memo[1]
+                else:
+                    settings = _patch_fx_filter(project, changes)
+                    self._fx_filter_memo = (cur, settings)
+                if settings != cur:
+                    updates["fx_filter"] = settings
+            except (ValueError, TypeError) as exc:
+                LOG.warning("collab: ignored remote FX filter: %s", exc)
+        if "anim" in domains:
+            items = _anim_items(getattr(project, "anim_timeline", None))
+            _merge(items, changes, lambda key: _domain_of(key) == "anim")
+            try:
+                updates["anim_timeline"] = _anim_from_items(items)
+            except (ValueError, TypeError) as exc:
+                LOG.warning("collab: ignored a remote Anim timeline: %s", exc)
+        if "cameras" in domains:
+            items = {**_camera_items(project), **_cinema_items(project)}
+            _merge(items, changes, lambda key: _domain_of(key) == "cameras")
+            try:
+                updates.update(_cameras_from_items(project, items))
+            except (ValueError, TypeError, KeyError) as exc:
+                LOG.warning("collab: ignored remote cameras: %s", exc)
+            if "anim_cinema" in changes:
+                updates["cinema"] = _cinema_from_items(project, items, objects=updates.get("objects"))
+        if "objects" in updates:
+            cinema = self._cinema_mod
+            current_cinema = updates.get("cinema", getattr(project, "cinema", None))
+            if isinstance(current_cinema, cinema.CinemaSettings) and (
+                    current_cinema.look_at_uid or current_cinema.focus_uid):
+                pruned = cinema.prune(current_cinema, updates["objects"])
+                if pruned != current_cinema:
+                    updates["cinema"] = pruned
+        if self._warmup is not None and self._warmup != getattr(project, "warmup_seconds", None):
+            updates["warmup_seconds"] = self._warmup
+        return _fast_replace(project, updates) if updates else project
+
+    def apply_for_history(self, project):
+        return self.apply(project, detach=False)
+
+
 def _patch_objects(objects: list, changes: Mapping, context: Mapping) -> list:
     from . import rig_pose
     from .object_model import PlacedObject
@@ -518,11 +924,11 @@ def _patch_objects(objects: list, changes: Mapping, context: Mapping) -> list:
             pose = result[index[uid]].rig_pose
         else:
             pose = context.get(rig_key) or {}
-        data = {**copy.deepcopy(value), "uid": uid}
+        data = {**_clone_json(value), "uid": uid}
         try:
             obj = PlacedObject.from_dict(data)
             if pose:
-                obj = replace(obj, rig_pose=rig_pose.validate(copy.deepcopy(pose)))
+                obj = replace(obj, rig_pose=rig_pose.validate(_clone_json(pose)))
                 obj.validate()
         except (ValueError, TypeError, KeyError) as exc:
             LOG.warning("collab: ignored a remote object %s: %s", uid, exc)
@@ -538,7 +944,7 @@ def _patch_objects(objects: list, changes: Mapping, context: Mapping) -> list:
             continue
         pose = changes[key]
         try:
-            pose = {} if pose is DELETE or pose is None else rig_pose.validate(copy.deepcopy(pose))
+            pose = {} if pose is DELETE or pose is None else rig_pose.validate(_clone_json(pose))
         except (ValueError, TypeError) as exc:
             LOG.warning("collab: ignored a remote pose for %s: %s", uid, exc)
             continue
@@ -632,70 +1038,9 @@ def _patch_weather(weather, changes: Mapping):
 
 
 def apply_flat_changes(project, changes: Mapping, context: Mapping | None = None):
-    context = context or {}
-    domains = changed_domains(changes)
-    updates: dict = {}
-    if "scene" in domains:
-        from .object_model import validate_objects
-        objects = _patch_objects(list(getattr(project, "objects", None) or ()), changes, context)
-        try:
-            validate_objects(objects)
-            updates["objects"] = objects
-        except ValueError as exc:
-            LOG.warning("collab: ignored remote placed objects: %s", exc)
-    if "weather" in domains:
-        try:
-            weather = _patch_weather(project.weather, changes)
-            if weather != project.weather:
-                updates["weather"] = weather
-        except (ValueError, TypeError) as exc:
-            LOG.warning("collab: ignored remote weather: %s", exc)
-    if "post_fx" in domains:
-        try:
-            settings = _patch_post_fx(project, changes)
-            if settings != getattr(project, "post_fx", None):
-                updates["post_fx"] = settings
-        except (ValueError, TypeError) as exc:
-            LOG.warning("collab: ignored remote Post-FX: %s", exc)
-    if "fx_filter" in domains:
-        try:
-            settings = _patch_fx_filter(project, changes)
-            if settings != getattr(project, "fx_filter", None):
-                updates["fx_filter"] = settings
-        except (ValueError, TypeError) as exc:
-            LOG.warning("collab: ignored remote FX filter: %s", exc)
-    if "anim" in domains:
-        items = _anim_items(getattr(project, "anim_timeline", None))
-        _merge(items, changes, lambda key: _domain_of(key) == "anim")
-        try:
-            updates["anim_timeline"] = _anim_from_items(items)
-        except (ValueError, TypeError) as exc:
-            LOG.warning("collab: ignored a remote Anim timeline: %s", exc)
-    if "cameras" in domains:
-        items = {**_camera_items(project), **_cinema_items(project)}
-        _merge(items, changes, lambda key: _domain_of(key) == "cameras")
-        try:
-            updates.update(_cameras_from_items(project, items))
-        except (ValueError, TypeError, KeyError) as exc:
-            LOG.warning("collab: ignored remote cameras: %s", exc)
-        if "anim_cinema" in changes:
-            updates["cinema"] = _cinema_from_items(project, items, objects=updates.get("objects"))
-    if "objects" in updates:
-        from . import cinema
-        current_cinema = updates.get("cinema", getattr(project, "cinema", None))
-        if isinstance(current_cinema, cinema.CinemaSettings):
-            pruned = cinema.prune(current_cinema, updates["objects"])
-            if pruned != current_cinema:
-                updates["cinema"] = pruned
-    meta = changes.get("stage:meta")
-    if isinstance(meta, dict) and meta.get("warmup_seconds") is not None:
-        try:
-            warmup = float(meta["warmup_seconds"])
-            if math.isfinite(warmup) and warmup != getattr(project, "warmup_seconds", None):
-                updates["warmup_seconds"] = warmup
-        except (TypeError, ValueError):
-            pass
-    return replace(project, **updates) if updates else project
+    if not changes:
+        return project
+    return _PreparedFlatChanges(changes, context).apply(project, detach=True)
 
 
 def is_shared_key(key: str) -> bool:
@@ -902,6 +1247,14 @@ class CollabSession:
         self.presence: dict[int, dict] = {}
         self.lock_info: dict = {}
         self._doc_post: tuple[dict, int] | None = None
+        self._posted_doc_id = 0
+        self._posted_version = 0
+        self._doc_dirty_full = False
+        self._doc_full: dict | None = None
+        self._doc_delta: dict[str, Any] = {}
+        self._doc_applied = 0
+        self._doc_has_post = False
+        self._deferred_remote: dict[str, Any] = {}
         self._loop_applied = 0
         self._last_flat: dict = {}
         self._local_batches: dict[int, set] = {}
@@ -1223,9 +1576,51 @@ class CollabSession:
                                           "activity": peer.get("activity", "")}
 
     def _post_doc(self, client) -> None:
-        flat = client.document.flat_map()
+        doc = client.document
+        if isinstance(doc, CollabDocument):
+            doc_id = id(doc)
+            changed = doc.changed_keys_since(self._posted_version) if doc_id == self._posted_doc_id else None
+            if changed is None:
+                flat = doc.flat_map()
+                with self._lock:
+                    self._doc_dirty_full = True
+                    self._doc_full = flat
+                    self._doc_delta.clear()
+                    self._doc_applied = self._loop_applied
+                    self._doc_has_post = True
+                self._posted_doc_id = doc_id
+                self._posted_version = doc.version
+                return
+            if changed:
+                delta: dict[str, Any] = {}
+                for key in changed:
+                    op = doc.entry(key)
+                    delta[key] = DELETE if (op is None or op.deleted) else _clone_json(op.value)
+                with self._lock:
+                    if self._doc_dirty_full and self._doc_full is not None:
+                        for key, val in delta.items():
+                            if val is DELETE:
+                                self._doc_full.pop(key, None)
+                            else:
+                                self._doc_full[key] = val
+                    else:
+                        self._doc_delta.update(delta)
+                    self._doc_applied = self._loop_applied
+                    self._doc_has_post = True
+                self._posted_version = doc.version
+                return
+            with self._lock:
+                if self._loop_applied > self._doc_applied:
+                    self._doc_applied = self._loop_applied
+                    self._doc_has_post = True
+            return
+        flat = doc.flat_map()
         with self._lock:
-            self._doc_post = (flat, self._loop_applied)
+            self._doc_dirty_full = True
+            self._doc_full = flat
+            self._doc_delta.clear()
+            self._doc_applied = self._loop_applied
+            self._doc_has_post = True
 
     async def _pump(self, client, generation: int) -> None:
         reconnect_times: list[float] = []
@@ -1461,30 +1856,74 @@ class CollabSession:
 
     def _apply_remote(self) -> None:
         with self._lock:
-            post, self._doc_post = self._doc_post, None
-        if post is None:
-            return
-        flat, applied = post
+            if not self._doc_has_post:
+                return
+            dirty_full = self._doc_dirty_full
+            full_flat = self._doc_full
+            delta = self._doc_delta
+            applied = self._doc_applied
+            self._doc_dirty_full = False
+            self._doc_full = None
+            self._doc_delta = {}
+            self._doc_has_post = False
         for batch in [b for b in self._local_batches if b <= applied]:
             del self._local_batches[batch]
         inflight = set().union(*self._local_batches.values()) if self._local_batches else set()
-        remote = {key: value for key, value in flat.items()
-                  if cp.is_valid_key(key) and _domain_of(key) not in TIMELINE_DOMAINS}
-        if self._push_seq_seen is None:
-            self._push_seq_seen = _push_seq(remote.get(TIMELINE_PUSH_KEY))
-        changes = {key: value for key, value in diff_flat(self._last_flat, remote).items() if key not in inflight}
-        if not changes:
-            return
-        for key, value in changes.items():
-            if value is DELETE:
-                self._last_flat.pop(key, None)
-            else:
-                self._last_flat[key] = value
-        meta = remote.get("stage:meta")
-        if isinstance(meta, dict):
-            self.room_map = str(meta.get("map_name") or self.room_map)
+        if dirty_full:
+            self._deferred_remote.clear()
+            remote = {key: value for key, value in (full_flat or {}).items()
+                      if cp.is_valid_key(key) and _domain_of(key) not in TIMELINE_DOMAINS}
+            if self._push_seq_seen is None:
+                self._push_seq_seen = _push_seq(remote.get(TIMELINE_PUSH_KEY))
+            for key in inflight:
+                if cp.is_valid_key(key) and _domain_of(key) not in TIMELINE_DOMAINS:
+                    self._deferred_remote[key] = remote.get(key, DELETE)
+            changes = {key: value for key, value in diff_flat(self._last_flat, remote).items() if key not in inflight}
+            if not changes:
+                return
+            for key, value in changes.items():
+                if value is DELETE:
+                    self._last_flat.pop(key, None)
+                else:
+                    self._last_flat[key] = value
+            meta = remote.get("stage:meta")
+            if isinstance(meta, dict):
+                self.room_map = str(meta.get("map_name") or self.room_map)
+        else:
+            effective: dict[str, Any] = {}
+            if self._deferred_remote:
+                for key in list(self._deferred_remote):
+                    if key not in inflight:
+                        effective[key] = self._deferred_remote.pop(key)
+            for key, value in delta.items():
+                if not cp.is_valid_key(key) or _domain_of(key) in TIMELINE_DOMAINS:
+                    continue
+                if key in inflight:
+                    self._deferred_remote[key] = value
+                    continue
+                effective[key] = value
+            if not effective:
+                return
+            if self._push_seq_seen is None:
+                self._push_seq_seen = _push_seq(self._last_flat.get(TIMELINE_PUSH_KEY))
+            changes = {}
+            for key, value in effective.items():
+                if value is DELETE:
+                    if key in self._last_flat:
+                        changes[key] = DELETE
+                        self._last_flat.pop(key, None)
+                else:
+                    old = self._last_flat.get(key, _MISSING)
+                    if old is _MISSING or old != value:
+                        changes[key] = value
+                        self._last_flat[key] = value
+            if not changes:
+                return
+            meta = changes.get("stage:meta")
+            if isinstance(meta, dict):
+                self.room_map = str(meta.get("map_name") or self.room_map)
         self._check_models(changes)
-        self._apply_to_app(changes, remote)
+        self._apply_to_app(changes, self._last_flat)
         self._check_sky(changes)
         if self._mirror_peer and any(cp.timeline_owner(key) == self._mirror_peer for key in changes):
             self._apply_mirror()
@@ -1505,21 +1944,22 @@ class CollabSession:
         mine = owned_timeline(changes, self.peer_id) if self.peer_id else {}
         if not shared and not mine:
             return
-        context = {**shared_flat(context), **(owned_timeline(context, self.peer_id) if self.peer_id else {})}
         history_changes = {**shared, **mine}
-        changes = shared if self._mirror_peer else history_changes
+        app_changes = shared if self._mirror_peer else history_changes
         self._applying_remote = True
         try:
             if self._mirror_peer and mine and self._own_timeline_backup is not None:
                 kept = apply_flat_changes(replace(app.project, **self._own_timeline_backup), mine, context)
                 self._own_timeline_backup = timeline_snapshot(kept)
-            project = apply_flat_changes(app.project, changes, context)
-            domains = changed_domains(changes)
+            history_patch = _PreparedFlatChanges(history_changes, context)
+            app_patch = history_patch if app_changes is history_changes else _PreparedFlatChanges(app_changes, context)
+            project = app_patch.apply(app.project, detach=True)
+            domains = app_patch.domains
             history = getattr(app, "shot_history", None)
             if history is not None and hasattr(history, "rebase"):
-                history.rebase(lambda state: apply_flat_changes(state, history_changes, context),
-                               advance_revision="cameras" in changed_domains(history_changes))
-            if not changes:
+                history.rebase(history_patch.apply_for_history,
+                               advance_revision="cameras" in history_patch.domains)
+            if not app_changes:
                 return
             app.project = project
             self._synced_project = project

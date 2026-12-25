@@ -1035,7 +1035,7 @@
     },
     {
       "path": "dolly/collab_crdt.py",
-      "sha256": "c748c7cc2dd27fc5165c4460c7dde0b059273139e58243eca59501e91aabd196",
+      "sha256": "94bf8bacf2c1f2b4ed4dc89a75295a951cef93032ad6a3ea0c0e692fda1e652d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -1066,7 +1066,7 @@
     },
     {
       "path": "dolly/collab_protocol.py",
-      "sha256": "aa3055f0311b3ab4ee1d610067ce4b744976fa2d21f5d9d9abb2fa893d2e2809",
+      "sha256": "7f56826be240872f201ffb517103a0c7a477f50941afbe35f3f8855161e57c35",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -1090,7 +1090,7 @@
     },
     {
       "path": "dolly/collab_session.py",
-      "sha256": "1c810c28b8daf84a8ff92c2077c6c2d69912ddd77a99edcddc7567d9c2122c44",
+      "sha256": "1c65dd404b6477066dc4b68fd0e39d82d0b0fe214eeff57de056e9bd709f5b09",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -1160,7 +1160,7 @@
     },
     {
       "path": "dolly/collab_ws.py",
-      "sha256": "443d05784512108e4f6ab5bd7808a023a797a9eb2b7b64f37d530d1847ffbff2",
+      "sha256": "e4a3eb7ae384782b55cfd5014294204e5e96b65ca4e898c865ee288240c74379",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L05",
       "disposition": "stateful partial/open",
@@ -6864,7 +6864,7 @@
     },
     {
       "path": "dolly/shot_history.py",
-      "sha256": "bce94fe042b44c5414a60cba81d0e2b021016168dd716165816d09d7008a89a3",
+      "sha256": "cc83f1aef54a024855a3055e2f8b22c5120c2d71d8d1bb29925aa12eb56d8c9f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -20444,7 +20444,7 @@
       "instances": [
         "CollabRoom"
       ],
-      "owner_utf8_lf_sha256": "443d05784512108e4f6ab5bd7808a023a797a9eb2b7b64f37d530d1847ffbff2"
+      "owner_utf8_lf_sha256": "e4a3eb7ae384782b55cfd5014294204e5e96b65ca4e898c865ee288240c74379"
     },
     "dolly/ConfigMode.tla": {
       "path": "dolly/file_ops.py",
@@ -20665,7 +20665,7 @@
       "instances": [
         "HistoryShareApi"
       ],
-      "owner_utf8_lf_sha256": "bce94fe042b44c5414a60cba81d0e2b021016168dd716165816d09d7008a89a3"
+      "owner_utf8_lf_sha256": "cc83f1aef54a024855a3055e2f8b22c5120c2d71d8d1bb29925aa12eb56d8c9f"
     },
     "dolly/HotkeyStart.tla": {
       "path": "dolly/hotkey.py",
@@ -21013,7 +21013,7 @@
       "instances": [
         "SavedSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "bce94fe042b44c5414a60cba81d0e2b021016168dd716165816d09d7008a89a3"
+      "owner_utf8_lf_sha256": "cc83f1aef54a024855a3055e2f8b22c5120c2d71d8d1bb29925aa12eb56d8c9f"
     },
     "dolly/SceneOpacity.tla": {
       "path": "dolly/controller.py",
