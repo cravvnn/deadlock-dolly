@@ -45,14 +45,14 @@ class TestDrop3RenderQueueAndWal(unittest.TestCase):
     def test_wire_sizes_and_actions(self):
         self.assertEqual(object_wire.SCENE_RENDER_QUEUE_OFFSET, 2338816)
         self.assertEqual(object_wire.SCENE_RENDER_QUEUE_MAPPING_BYTES, 2342912)
-        self.assertEqual(native_bridge.MAPPING_BYTES, 2342912)
+        self.assertEqual(native_bridge.MAPPING_BYTES, 2375680)
         self.assertEqual(media_wire.MAPPING_BYTES, 12288)
         self.assertEqual(owire.WIRE_OFFSET, 7216)
         self.assertLessEqual(owire.WIRE_OFFSET + owire.WIRE_SIZE, media_wire.STATUS_OFFSET)
-        self.assertEqual(editor_wire.LAST_ACTION, 271)
+        self.assertEqual(editor_wire.LAST_ACTION, 273)
         from dolly.editor_actions import ACTION_ORDER
         action_names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        self.assertEqual(len(action_names), 272)
+        self.assertEqual(len(action_names), 274)
         self.assertEqual(action_names[264], "render_queue_add_current")
         self.assertEqual(action_names[265], "render_queue_pause_resume")
         self.assertEqual(action_names[266], "render_queue_skip_job")

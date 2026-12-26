@@ -441,6 +441,97 @@ def _scene_place_fog_volume(app, event, publish):
     _scene_changed(app, publish, f"Placed {name}.")
 
 
+def _scene_place_mesh(app, event, publish):
+    from . import custom_mesh
+    mode = _scene_index(event)
+    position = _scene_point(event, _scene_position(app)[0])
+    drop = _scene_drop_angles(event)
+    angles = [0.0, drop[1], 0.0] if drop else None
+    if mode == 0:
+        # Request desktop file import dialog
+        importer = getattr(app, "_scene_import_custom_mesh", None)
+        if callable(importer):
+            root = getattr(app, "root", None)
+            after = getattr(root, "after", None)
+            if callable(after):
+                after(0, lambda: importer(place_after=True, position=position, angles=angles))
+            else:
+                importer(place_after=True, position=position, angles=angles)
+            app.status_text.set("Choose a .glb or .obj mesh file on the desktop.")
+            publish()
+            return
+        raise ValueError("Import custom meshes from the desktop Scene > Library > Custom tab.")
+    if mode == 1:
+        app.project = picks.place_text3d(app.project, "DOLLY", position, angles=angles)
+        app._scene_selected = len(app.project.objects) - 1
+        name = app.project.objects[-1].name or "3D Text"
+        _scene_changed(app, publish, f"Placed {name}.")
+        return
+    cat_index = mode - 2
+    entries = custom_mesh.list_catalog()
+    if not 0 <= cat_index < len(entries):
+        raise ValueError("Choose a custom mesh from the catalog")
+    entry = entries[cat_index]
+    app.project = picks.place_custom_mesh(app.project, entry.path, position,
+                                          name=entry.name, angles=angles)
+    app._scene_selected = len(app.project.objects) - 1
+    _scene_changed(app, publish, f"Placed {entry.name}.")
+
+
+def _scene_set_mesh_look(app, event, publish):
+    from . import camera_cuts, custom_mesh
+    from .object_model import MESH_SHADERS
+    index = _scene_index(event)
+    pose = list(event.get("pose") or (0.0,) * 7)
+    if len(pose) < 7 or any(not isinstance(v, (int, float)) or not math.isfinite(v) for v in pose[:7]):
+        raise ValueError("Mesh look parameters are invalid")
+    op = int(pose[0])
+    if pose[0] != op or not 0 <= op <= 5:
+        raise ValueError("Unknown mesh look operation")
+    objects = list(getattr(app.project, "objects", None) or ())
+    if not 0 <= index < len(objects) or not objects[index].is_custom_mesh:
+        raise ValueError("Choose a custom mesh or 3D Text first")
+    changes = {}
+    if op == 0:
+        sm = int(pose[1])
+        if pose[1] != sm or not 0 <= sm < len(MESH_SHADERS):
+            raise ValueError("Unknown mesh shader mode")
+        changes["mesh_shader"] = MESH_SHADERS[sm]
+        changes["mesh_unlit"] = bool(int(round(pose[2])))
+    elif op == 1:
+        changes["mesh_emissive_color"] = [
+            max(0.0, min(1.0, float(pose[1]))),
+            max(0.0, min(1.0, float(pose[2]))),
+            max(0.0, min(1.0, float(pose[3]))),
+        ]
+        changes["mesh_emissive"] = max(0.0, min(20.0, float(pose[4])))
+    elif op == 2:
+        changes["mesh_roughness"] = max(0.0, min(1.0, float(pose[1])))
+        changes["mesh_metallic"] = max(0.0, min(1.0, float(pose[2])))
+        changes["mesh_outline"] = max(0.0, min(4.0, float(pose[3])))
+    elif op == 3:
+        changes["text3d_size"] = max(1.0, min(512.0, float(pose[1])))
+        changes["text3d_extrude"] = max(0.0, min(128.0, float(pose[2])))
+        changes["text3d_bevel"] = max(0.0, min(16.0, float(pose[3])))
+        fidx = int(round(pose[4]))
+        if 0 <= fidx < len(custom_mesh.FONT_PRESETS):
+            changes["text3d_font"] = custom_mesh.FONT_PRESETS[fidx]
+    elif op in (4, 5):
+        words = [int(pose[i]) & 0xFFFFFFFF for i in range(1, 7)]
+        raw = b"".join(w.to_bytes(4, "little") for w in words).split(b"\0", 1)[0]
+        chunk = raw.decode("utf-8", errors="ignore")
+        if op == 4:
+            changes["text3d_content"] = chunk
+            if chunk.strip():
+                changes["name"] = chunk.strip()[:32]
+        else:
+            existing = str(objects[index].text3d_content or "")
+            combined = (existing + chunk)[:175]
+            changes["text3d_content"] = combined
+    app.project = picks.set_properties(app.project, index, **changes)
+    _scene_changed(app, publish, merge_key=_scene_merge_key(app, index, f"mesh_look:{op}"))
+
+
 def _scene_select(app, event, publish):
     app._scene_selected = picks.select(app.project, _scene_index(event))
     refresh = getattr(app, "_refresh_objects", None)
@@ -748,6 +839,7 @@ def _live_camera_pose(app):
 def _scene_set_flags(app, event, publish):
     from .object_wire import (SCENE_SANDBOX_ROW_FLAG_PLAYERS,
                               SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA,
+                              SCENE_SANDBOX_ROW_FLAG_CUSTOM_MESH,
                               SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF,
                               SCENE_SANDBOX_ROW_FLAG_PLUME,
                               SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE,
@@ -757,7 +849,7 @@ def _scene_set_flags(app, event, publish):
                               SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG)
     raw = _scene_pose_values(event, 1)[0]
     allowed = (0b1111 | SCENE_SANDBOX_ROW_FLAG_RIG | SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE
-               | SCENE_SANDBOX_ROW_FLAG_PLUME
+               | SCENE_SANDBOX_ROW_FLAG_PLUME | SCENE_SANDBOX_ROW_FLAG_CUSTOM_MESH
                | SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG | SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA
                | SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF)
     if raw != int(raw) or int(raw) < 0 or int(raw) & ~allowed:
@@ -4063,6 +4155,7 @@ _COLLAB_LOCKED_ACTIONS = frozenset({
     "scene_sandbox_set_color", "scene_sandbox_set_cone", "scene_sandbox_set_flags",
     "scene_sandbox_set_intensity", "scene_sandbox_set_light_type", "scene_sandbox_set_model",
     "scene_sandbox_set_radius", "scene_sandbox_set_softness",
+    "scene_sandbox_set_mesh_look",
     "scene_sandbox_rig_bone", "scene_sandbox_rig_clip", "scene_sandbox_rig_cloth",
     "scene_sandbox_rig_control", "scene_sandbox_rig_detail", "scene_sandbox_rig_freeze",
     "scene_sandbox_rig_ik", "scene_sandbox_rig_mesh_groups", "scene_sandbox_rig_mirror",
@@ -6894,6 +6987,8 @@ _SIMPLE_EVENT_HANDLERS = {
     "scene_sandbox_active": _scene_sandbox_active,
     "scene_sandbox_place_prop": _scene_place_prop,
     "scene_sandbox_place_light": _scene_place_light,
+    "scene_sandbox_place_mesh": _scene_place_mesh,
+    "scene_sandbox_set_mesh_look": _scene_set_mesh_look,
     "scene_sandbox_select": _scene_select,
     "scene_sandbox_delete": _scene_delete,
     "scene_sandbox_transform": _scene_transform,

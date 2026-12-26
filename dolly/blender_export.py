@@ -26,7 +26,7 @@ import tempfile
 import threading
 from typing import Any, Callable
 
-from . import blender_map_builder, camera_export
+from . import blender_map_builder, camera_export, scene_bake
 from .blender_map_builder import (
     DEFAULT_SHADOW_MARGIN_U,
     DEFAULT_VISIBLE_MARGIN_U,
@@ -258,6 +258,81 @@ def _uid_matches(item_uid: Any, obj_uid: Any) -> bool:
         return False
 
 
+def _decimate_actor_positions(
+    positions: list[list[float]],
+    cell_u: float = 80.0,
+) -> list[list[float]]:
+    """Deduplicate actor positions on a 3D Source-unit voxel grid to keep manifests compact."""
+    if len(positions) <= 1 or cell_u <= 0.0:
+        return list(positions)
+    inv = 1.0 / float(cell_u)
+    seen: set[tuple[int, int, int]] = set()
+    out: list[list[float]] = []
+    for pos in positions:
+        if len(pos) < 3:
+            continue
+        key = (
+            int(math.floor(float(pos[0]) * inv)),
+            int(math.floor(float(pos[1]) * inv)),
+            int(math.floor(float(pos[2]) * inv)),
+        )
+        if key not in seen:
+            seen.add(key)
+            out.append([float(pos[0]), float(pos[1]), float(pos[2])])
+    return out
+
+
+def _extract_object_moves(
+    obj: Any,
+    timeline: dict[str, Any],
+    fps: float,
+    *,
+    is_light: bool = False,
+) -> list[dict[str, Any]]:
+    tl = timeline if isinstance(timeline, dict) else {}
+    obj_uid = getattr(obj, "uid", 0)
+    if not obj_uid:
+        return []
+    by_frame: dict[int, dict[str, Any]] = {}
+    for mk in tl.get("moves") or ():
+        if not isinstance(mk, dict) or not _uid_matches(mk.get("uid"), obj_uid):
+            continue
+        t = float(mk.get("time_s", mk.get("time", 0.0)))
+        frame = int(round(t * fps))
+        pos = mk.get("position") or list(obj.position)
+        ang = mk.get("angles") or list(obj.angles)
+        scl = mk.get("scale")
+        if scl is None:
+            scl_v = [float(getattr(obj, "scale", 1.0) or 1.0)] * 3
+        elif isinstance(scl, (int, float)):
+            scl_v = [float(scl)] * 3
+        else:
+            scl_v = [float(v) for v in scl[:3]]
+        entry: dict[str, Any] = {
+            "frame": frame,
+            "position": [float(v) for v in pos[:3]],
+            "angles": [float(v) for v in ang[:3]],
+            "scale": scl_v,
+            "visible": bool(mk.get("visible", getattr(obj, "visible", True))),
+        }
+        if is_light:
+            if "intensity" in mk:
+                entry["energy"] = float(mk["intensity"]) * 100.0
+            if "color" in mk:
+                entry["color"] = [float(v) for v in mk["color"][:3]]
+            if "radius" in mk:
+                entry["radius"] = float(mk["radius"])
+            if "inner_cone" in mk:
+                entry["inner_cone"] = float(mk["inner_cone"])
+            if "outer_cone" in mk:
+                entry["outer_cone"] = float(mk["outer_cone"])
+                entry["spot_angle_deg"] = float(mk["outer_cone"]) * 2.0
+            if "softness" in mk:
+                entry["softness"] = float(mk["softness"])
+        by_frame[frame] = entry
+    return [by_frame[f] for f in sorted(by_frame)]
+
+
 def _extract_bone_keyframes(
     obj: Any,
     timeline: dict[str, Any],
@@ -402,6 +477,7 @@ def export_project_to_blender(
         pos = [float(v) for v in obj.position[:3]]
         ang = [float(v) for v in obj.angles[:3]]
         scl = float(getattr(obj, "scale", 1.0) or 1.0)
+        obj_uid = int(getattr(obj, "uid", 0) or 0)
         if obj.is_light:
             ltype = str(getattr(obj, "light_type", "omni") or "omni").casefold()
             blender_kind = {
@@ -411,16 +487,31 @@ def export_project_to_blender(
                 "ortho": "SUN",
                 "barn": "AREA",
             }.get(ltype, "POINT")
+            outer_cone = float(getattr(obj, "outer_cone", 42.0) or 42.0)
+            inner_cone = float(getattr(obj, "inner_cone", 0.0) or 0.0)
+            softness = float(getattr(obj, "softness", 0.0) or 0.0)
             lights_spec.append({
+                "uid": obj_uid,
                 "name": getattr(obj, "name", "") or getattr(obj, "uid", "light"),
                 "kind": blender_kind,
+                "light_type": ltype,
                 "position": pos,
                 "pitch": ang[0],
                 "yaw": ang[1],
                 "roll": ang[2],
                 "color": list(getattr(obj, "color", (1.0, 1.0, 1.0))[:3]),
                 "energy": float(getattr(obj, "intensity", 100.0) or 100.0) * 100.0,
-                "spot_angle_deg": float(getattr(obj, "outer_cone", 42.0) or 42.0) * 2.0,
+                "spot_angle_deg": outer_cone * 2.0,
+                "inner_cone": inner_cone,
+                "outer_cone": outer_cone,
+                "softness": softness,
+                "radius": float(getattr(obj, "radius", 512.0) or 512.0),
+                "cast_shadows": bool(getattr(obj, "cast_shadows", True)),
+                "volumetric_fog": bool(getattr(obj, "volumetric_fog", False)),
+                "natural_falloff": bool(getattr(obj, "natural_falloff", False)),
+                "luminaire_scale": float(getattr(obj, "luminaire_scale", 1.0) or 1.0),
+                "visible": bool(getattr(obj, "visible", True)),
+                "moves": _extract_object_moves(obj, timeline, opts.fps, is_light=True),
             })
             continue
         if getattr(obj, "is_plume", False) or getattr(obj, "is_fog_volume", False):
@@ -434,22 +525,32 @@ def export_project_to_blender(
             for rk in root_keys:
                 actor_positions.append(rk["position"])
             heroes_spec.append({
+                "uid": obj_uid,
                 "name": getattr(obj, "name", "") or Path(model).stem or getattr(obj, "uid", "hero"),
                 "model": model,
                 "position": pos,
                 "angles": ang,
                 "scale": [scl, scl, scl],
+                "visible": bool(getattr(obj, "visible", True)),
                 "root_keyframes": root_keys,
                 "bone_keyframes": bone_keys,
             })
         elif model:
+            prop_moves = _extract_object_moves(obj, timeline, opts.fps, is_light=False)
             props_spec.append({
+                "uid": obj_uid,
                 "name": getattr(obj, "name", "") or Path(model).stem or getattr(obj, "uid", "prop"),
                 "model": model,
                 "position": pos,
                 "angles": ang,
                 "scale": [scl, scl, scl],
+                "visible": bool(getattr(obj, "visible", True)),
+                "attach_uid": int(getattr(obj, "attach_uid", 0) or 0),
+                "attach_bone": str(getattr(obj, "attach_bone", "") or ""),
+                "moves": prop_moves,
             })
+
+    actor_positions = _decimate_actor_positions(actor_positions, cell_u=80.0)
 
     map_slug = opts.map_name or getattr(project, "stage_map", "") or getattr(project, "map_name", "") or "dl_midtown"
     map_slug = Path(map_slug).stem or "dl_midtown"
@@ -513,11 +614,31 @@ def export_project_to_blender(
             p = glb_map.get(pr["model"])
             pr["glb_path"] = str(p) if p else ""
 
+        scene_bake_bin = ""
+        if game_path and project.objects and scene_bake.resolve_vpk_path(game_path) is not None:
+            bake_out = tmp_dir / "scene_bake.bin"
+            start_s = 0.0
+            end_s = (
+                float(cam_samples[-1]["frame"]) / max(1.0, float(opts.fps))
+                if cam_samples else 0.0
+            )
+            baked = scene_bake.bake_project(
+                project,
+                game_path=game_path,
+                fps=float(opts.fps),
+                start_s=start_s,
+                end_s=end_s,
+                out_path=bake_out,
+            )
+            if baked is not None and bake_out.is_file():
+                scene_bake_bin = str(bake_out)
+
         manifest_path = tmp_dir / "scene_manifest.json"
         report_path = tmp_dir / "scene_report.json"
         manifest: dict[str, Any] = {
             "output_blend": str(dest),
             "report_path": str(report_path),
+            "scene_bake_bin": scene_bake_bin,
             "render_engine": opts.render_engine,
             "map_slug": f"{map_slug}_{opts.map_variant}",
             "world_dir": world_dir,

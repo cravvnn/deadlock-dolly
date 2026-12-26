@@ -1259,6 +1259,14 @@ render_queue_wire::Snapshot editor_render_queue_snapshot() noexcept {
 void editor_set_render_queue_snapshot_for_test(const render_queue_wire::Snapshot* snap) noexcept {
     render_queue_stub = snap ? *snap : render_queue_wire::Snapshot{};
 }
+std::shared_ptr<const custom_mesh_wire::Config> custom_mesh_stub;
+std::shared_ptr<const custom_mesh_wire::Config> editor_custom_mesh_snapshot() noexcept {
+    return custom_mesh_stub;
+}
+void editor_set_custom_mesh_snapshot_for_test(
+    std::shared_ptr<const custom_mesh_wire::Config> snap) noexcept {
+    custom_mesh_stub = std::move(snap);
+}
 EditorBinding editor_replay_key(ReplayKey key) noexcept {
     const unsigned index = unsigned(key);
     if (index >= kReplayKeyCount)

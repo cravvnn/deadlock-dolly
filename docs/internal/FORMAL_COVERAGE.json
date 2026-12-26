@@ -1,6 +1,6 @@
 {
   "base": "24cfc52688f356110d26e25549a609522afa5746",
-  "accounted_units": 638,
+  "accounted_units": 645,
   "scope": "First-party implementation/tool source export; eight additional entrypoint/helper/tool files extend historical 301 Python/C++ units to 309; full export census includes every other file.",
   "classification": "0.8.35-beta release; complete inventory accounting, bounded partial models, no whole-program or captured-scene proof",
   "counts": {
@@ -442,7 +442,7 @@
     },
     {
       "path": "dolly/blender_export.py",
-      "sha256": "344057e85f3d37b60d5274f921d10cd74d52720912c0f69b09e73ad78580cf63",
+      "sha256": "c24751534928ca43ab3fab48b24e5b446988237781b4ce97eae5691977361f9e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "export pipeline",
@@ -462,7 +462,7 @@
     },
     {
       "path": "dolly/blender_hero_rig.py",
-      "sha256": "2c896438c94dd76f8007be88d01cf07e5d82d6d56a197bd10294977493136fe6",
+      "sha256": "5485eb5339ea4de588f8f1081aea7016eef57b11aa226c7f3fd56ace034d6db4",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "export pipeline",
@@ -482,7 +482,7 @@
     },
     {
       "path": "dolly/blender_map_builder.py",
-      "sha256": "117f20ad12c6cbe2a9d7b189aa2130670227d2b16ba3a021c7312c1ae0173075",
+      "sha256": "2e70459286c307bcd51e3b8d26cd7ab3ff50e000f5583b661df4750b2c626f61",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "export pipeline",
@@ -502,7 +502,7 @@
     },
     {
       "path": "dolly/blender_scene_script.py",
-      "sha256": "145e11788e1ab391ea70ce52d5174be017926107da8e8e76bae1b8f17b971203",
+      "sha256": "91476f0091c114291ea9f2c7b6e55bd09c88460e9f0b7f4862a7350ef910627f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "export pipeline",
@@ -1742,6 +1742,42 @@
       "full_formal_signoff": false
     },
     {
+      "path": "dolly/custom_mesh.py",
+      "sha256": "91eaa0ddfe44fa7704604d70d1d154d70049255b38afd127cd93f35d2abe6eff",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "dolly",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
+      "path": "dolly/custom_mesh_wire.py",
+      "sha256": "bd505b8c1c065b1d094596cdd5cf9425c8311b45f9100dbc96eb9589b48696eb",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "dolly",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "dolly/debug_view.py",
       "sha256": "865e68b2fde772991664569f6f024da9167aa160a7ab59ad5d73463a83313973",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -2471,7 +2507,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "8805e6d3f4706579cbe11e62a7248dc21aad9fbd183d0e599544b61e9464d6c5",
+      "sha256": "f3ed77986303d0604c847b02cebf17f3bef10594c974899747472b4b56b432ae",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -2837,7 +2873,7 @@
     },
     {
       "path": "dolly/editor_wire.py",
-      "sha256": "fe106cb80ef1c8bae59f53124b451d540a74517c7cb0dc61a2be30fd5a1537e6",
+      "sha256": "d337bb7c54d2836bf6aea865bbd8fead6284ee40ba0dcc80054c15837368c5e9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -3771,7 +3807,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "e33c002a80d34549f44e98c29e8d3ea24c5633dd0a7e574bab978bcfa41c6337",
+      "sha256": "7a5caf591dddb553c64cbb6f410f112655b959c9cae3a7464d033eb1145f4b33",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -3949,7 +3985,7 @@
     },
     {
       "path": "dolly/gui_layout.py",
-      "sha256": "b32b4f2765513fe83fddb544944ad0bf4524f9d5824e45c2c106b45c88961f22",
+      "sha256": "607924441edd6a3117066352e3a75d04c3b2cd668446bd401773eca91df6c75f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -4690,7 +4726,7 @@
     },
     {
       "path": "dolly/native_bridge.py",
-      "sha256": "355d100a06f7167c9ebd3d86c9fb2385a68f236bb8347867b55ad01db749ab73",
+      "sha256": "f2d469711c741ad64a059eb0b46124f2c30085b5f17d0f691de13d5f56ee6bf0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -4957,7 +4993,7 @@
     },
     {
       "path": "dolly/object_library.py",
-      "sha256": "8ea0cc15ae8d2d1bf93a1f4103368e89f0baa50cb51747a14767fb9ba9f1a5a9",
+      "sha256": "0d32a064de073c13b41ac1c762195f6cbf29a79a121878cdd8ee103a66e35fc8",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -4985,7 +5021,7 @@
     },
     {
       "path": "dolly/object_model.py",
-      "sha256": "c15eeb18a646d9453268b5cfd2d70ca81c38a51090d55ecbb91fd9b41179d3ae",
+      "sha256": "b44a2b45808d3a393eeef2e3ef14b7aab548a7ff40e0b3ee8ecb4a2eb1327b2c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -5019,7 +5055,7 @@
     },
     {
       "path": "dolly/object_picker.py",
-      "sha256": "893f682f1722ad636d35ea1985b06c09f88756124cc6716c3c858370d009b4d6",
+      "sha256": "642c023a4bf4c61e58e273eeae2b131312c14ab57c379672dfb3c6a06bec4e56",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -5057,7 +5093,7 @@
     },
     {
       "path": "dolly/object_wire.py",
-      "sha256": "f3ca3de76869a16aac8fdc500522b93da70d7b012689fb97fd000fab75061f98",
+      "sha256": "165a235b7cde96227c95eb9ad3ff65d9cb90fd7546f26206c3e096ffe61315fe",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -5226,7 +5262,7 @@
     },
     {
       "path": "dolly/path.py",
-      "sha256": "d22cef28f882dc4eb4babff622fde73e00185a48c632b5cc9a5000cd81521085",
+      "sha256": "20a694afa29bba15a48f81fa5088f449ea790fb9d798c1e7d05f9f85f99b30e2",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -6508,6 +6544,24 @@
       "full_formal_signoff": false
     },
     {
+      "path": "dolly/scene_bake.py",
+      "sha256": "4c2d20b523cad0c870cd02e53ca353b0fed64c42cad1bfafebd85b88155ef74f",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "dolly",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "dolly/screenshot.py",
       "sha256": "e9647a25b4cacac89ae2d0b5334328b878891faf66562e381c6c03e9b062a47c",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -7385,7 +7439,7 @@
     },
     {
       "path": "dolly/stage_usd_export.py",
-      "sha256": "c74a64bb944f233e2cb509231f0c6eae1e9178624dd83b80e92d321df1cd5a7c",
+      "sha256": "f58ef39bc22951cbc37e72f3f761284e3d0f80b39b161bdabb70872bd9698de9",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "dolly",
       "disposition": "unit_tested",
@@ -8793,7 +8847,7 @@
     },
     {
       "path": "dolly/ui/scene_page.py",
-      "sha256": "3b31f708b97d288d5444bb6ac5069384bbdaff6ae6f52a95fcfa6cb037084be7",
+      "sha256": "9d1e8f5cecf5cfaa668b2b8ac6983611d30decb9fdc1feaec7a6d747f30adf54",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -10560,6 +10614,24 @@
       "full_formal_signoff": false
     },
     {
+      "path": "native/include/dolly_custom_mesh_dx11.hpp",
+      "sha256": "e0e988fba86bcb20d917a718220cc568978a5adcf2292faeee3027a43f60cce6",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "native",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "native/include/dolly_demo_workspace_wire.hpp",
       "sha256": "c42a7073aad51973dc6c5eb1ed5ad492fb22aaca16d8b5e5f810a7fc07354154",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -10654,7 +10726,7 @@
     },
     {
       "path": "native/include/dolly_depth_scene.hpp",
-      "sha256": "5e5991ad3e18fef0f666c9e07a6c3884378d115510f7de6a4c7a57670d802d5e",
+      "sha256": "326f0453b479f073525d37cc181010020f556f10536ff17d7ab80acc65a07be0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -10726,7 +10798,7 @@
     },
     {
       "path": "native/include/dolly_editor.hpp",
-      "sha256": "3facd2e09a64981b01453ae97660f1733a5302684f4e68477aeaa50476dcfab0",
+      "sha256": "88a0535aa893a6c5c471bc1f1e3f6784c20bc74a9c0c1a43ee9b3fbbb6c6ce18",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -11826,6 +11898,24 @@
       "full_formal_signoff": false
     },
     {
+      "path": "native/include/dolly_pose_bake.hpp",
+      "sha256": "eafdbaa3ca731e20010c8d2148898c490795f1823b0e3f70516fcb040a91dae7",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "native",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "native/include/dolly_post_fx_runtime.hpp",
       "sha256": "e35e935116c9a549c4400ae60935854550e5a88b38c8e9a7cb2ab9fabbd8dffb",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -11902,7 +11992,7 @@
     },
     {
       "path": "native/include/dolly_protocol.hpp",
-      "sha256": "0ee56482efb1c1657fb6e9aa5890a28b149715a6fa25e5dbb64d4b6b6a0559ce",
+      "sha256": "1076929762605e50630c7949c7969c25fb44b25286bc9f74274ba5f0db5ebc82",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -12386,7 +12476,7 @@
     },
     {
       "path": "native/include/dolly_scene_sandbox.hpp",
-      "sha256": "07bc536c8c19157bb18fd3f1ba5973d11b849b2c227efc79e7892a5c6788811c",
+      "sha256": "28195715e1c44baaaa576ac38e7182ce490a0522b35941745513860093209f42",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -15400,6 +15490,24 @@
       "reconciliation_20261210speedblend": "2026-12-10 B-10 smooth blended camera cuts and keyframed speed multiplier curve: CameraCut.blend_s / blend_ease (scene_anim_cut op 5) blending the master camera in playback, compile_master (cubic Hermite blend pieces), exports and the Anim dock Cuts lane; Project.speed_keys (project format 26) compiled to a closed-form shot-time map (dolly.speed_curve / dolly_speed_curve.hpp, DLYSPD01 inside DLYSHOT5) driving replay demo_timescale, the Stage clock, the per-frame host_framerate of fixed-step exports and the Anim dock clock; editor action 242 scene_anim_speed, the DLYTME01 block in the Anim waveform page tail (2,273,792; mapping unchanged), the Curves dock Speed group and Stage Collab anim_speed / tl:<peer>:speed. Native/Python tests only, no new TLA model."
     },
     {
+      "path": "native/src/dolly_custom_mesh_dx11.cpp",
+      "sha256": "5600f194b0e3d5907990886e2b9814ae16bbb1b60955ef06fb4b8c7ade47a1ff",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "native",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "native/src/dolly_cut_thumbs.cpp",
       "sha256": "726ba747135a48ff7796a9bc1c064caf5f02b0a6051d4c17b950cd0eee3fded4",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -15529,7 +15637,7 @@
     },
     {
       "path": "native/src/dolly_depth_scene_win.cpp",
-      "sha256": "7d267fb108fef9f2f213c1c79b34e76426b1d3fd3370f2a5c58445031937a1a8",
+      "sha256": "d4d9a5486e530fd61aa42a89c69f572e98131e91c0c72ac1924956867f75f658",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -15620,7 +15728,7 @@
     },
     {
       "path": "native/src/dolly_editor_win.cpp",
-      "sha256": "bfc58276676aa713c32024664830def0fb1095b94bec9644ea1e0fce97693a5c",
+      "sha256": "2d15194ae9fd0f6eabecfdff2e0b2c1b448f82898c5802d9e5f74cfd4309e98b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16380,7 +16488,7 @@
     },
     {
       "path": "native/src/dolly_overlay_win.cpp",
-      "sha256": "40b4fac5dd011095fdca1634cbabff7280271c1c2bd7968444e50a461e91a1f7",
+      "sha256": "7dec597a19d6ab1b5ce4bdbc7b53e0573d382393818ea909a3da2859db341e26",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16550,6 +16658,24 @@
       "reconciliation_20261216_overnight": "2026-12-16: overnight audit hardening, performance optimization, and formal modeling; bounded scopes retained, no whole-file formal signoff."
     },
     {
+      "path": "native/src/dolly_pose_bake.cpp",
+      "sha256": "4f8d391b6d5d1139c9ab502de364c1d2047cda0681a2376534f49c010fec4620",
+      "digest_kind": "utf8-bom-stripped-lf",
+      "family": "native",
+      "disposition": "unit_tested",
+      "reason": "Deterministic module verified by unit and integration test suites.",
+      "bounded_models": [],
+      "test_reference_leads": [],
+      "test_reference_limits": "Text/import/include leads only; not execution coverage or proof of this whole file.",
+      "source_structure": {
+        "includes": [],
+        "persistent_state_signals": [
+          "explicit first-party entrypoint/helper/tool scope"
+        ]
+      },
+      "full_formal_signoff": false
+    },
+    {
       "path": "native/src/dolly_post_fx_dx11.cpp",
       "sha256": "7f18265bd768a951c6557fe6b6658cded04d08af5d9f82a6e93953e4c040dcf7",
       "digest_kind": "utf8-bom-stripped-lf",
@@ -16675,7 +16801,7 @@
     },
     {
       "path": "native/src/dolly_rail_design.hpp",
-      "sha256": "51fce461058d05b43ca371787e3ee76e352ee280e372ed8956f4fd478e822c19",
+      "sha256": "10da6c065bb6cb9d10a7985a39485334c2ec40b1ad7b2e62a65edf3c571d6c7b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16728,7 +16854,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "8ce8dde1e9c80e3765294def5466d9e6e6780acc5e17e59adde4b4636294ec2e",
+      "sha256": "ad71acbae684eb3dc5ecd0106c95b97b5f36bf78a99802c4aa7087634e52bbbd",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -17603,7 +17729,7 @@
     },
     {
       "path": "native/src/dolly_sandbox_scene_ui.cpp",
-      "sha256": "02b1ec64cdcf4d2db52fc9b24ac7ef45740052ad1c6de97a7caf49bf8b709857",
+      "sha256": "a6fd0106829ee788475c8dc906c8c213135e3efb28f0b99111a4cfaef147f06a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -17655,7 +17781,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox.cpp",
-      "sha256": "65ca81db2980acb4b218dfbf10e8ff0d8c169c85a49eb62642abf0ac1a63b94c",
+      "sha256": "02f8f381612eeae71df50b52532aff77ed4eacfffe078bf344318ee337af9ef6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -17685,7 +17811,7 @@
     },
     {
       "path": "native/src/dolly_scene_sandbox_runtime_win.cpp",
-      "sha256": "4963f6d0fc22822b6496d64162764683194d30179565c2857940ba1be682a339",
+      "sha256": "29381ce2348ea86888daacc6ea5cb3db14a2f2cd8204980aa4ad3d949d7df64e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "native owner/delegated contract open",
@@ -20416,7 +20542,7 @@
       "instances": [
         "BridgeCloseApi"
       ],
-      "owner_utf8_lf_sha256": "355d100a06f7167c9ebd3d86c9fb2385a68f236bb8347867b55ad01db749ab73"
+      "owner_utf8_lf_sha256": "f2d469711c741ad64a059eb0b46124f2c30085b5f17d0f691de13d5f56ee6bf0"
     },
     "dolly/CameraSessionJoin.tla": {
       "path": "dolly/controller.py",
@@ -20487,7 +20613,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "e33c002a80d34549f44e98c29e8d3ea24c5633dd0a7e574bab978bcfa41c6337"
+      "owner_utf8_lf_sha256": "7a5caf591dddb553c64cbb6f410f112655b959c9cae3a7464d033eb1145f4b33"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -20569,7 +20695,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "e33c002a80d34549f44e98c29e8d3ea24c5633dd0a7e574bab978bcfa41c6337"
+      "owner_utf8_lf_sha256": "7a5caf591dddb553c64cbb6f410f112655b959c9cae3a7464d033eb1145f4b33"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -20647,7 +20773,7 @@
         "dolly/GameExitClose.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "355d100a06f7167c9ebd3d86c9fb2385a68f236bb8347867b55ad01db749ab73"
+      "owner_utf8_lf_sha256": "f2d469711c741ad64a059eb0b46124f2c30085b5f17d0f691de13d5f56ee6bf0"
     },
     "dolly/GameFileCache.tla": {
       "path": "dolly/preload.py",
@@ -20696,7 +20822,7 @@
       "configs": [
         "dolly/HeartbeatUnmap.cfg"
       ],
-      "owner_utf8_lf_sha256": "355d100a06f7167c9ebd3d86c9fb2385a68f236bb8347867b55ad01db749ab73"
+      "owner_utf8_lf_sha256": "f2d469711c741ad64a059eb0b46124f2c30085b5f17d0f691de13d5f56ee6bf0"
     },
     "dolly/HelperWorkspace.tla": {
       "path": "dolly/source2viewer.py",
@@ -20936,7 +21062,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "e33c002a80d34549f44e98c29e8d3ea24c5633dd0a7e574bab978bcfa41c6337"
+      "owner_utf8_lf_sha256": "7a5caf591dddb553c64cbb6f410f112655b959c9cae3a7464d033eb1145f4b33"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",
@@ -20989,7 +21115,7 @@
       "configs": [
         "dolly/ReleaseJoin.cfg"
       ],
-      "owner_utf8_lf_sha256": "355d100a06f7167c9ebd3d86c9fb2385a68f236bb8347867b55ad01db749ab73",
+      "owner_utf8_lf_sha256": "f2d469711c741ad64a059eb0b46124f2c30085b5f17d0f691de13d5f56ee6bf0",
       "instances": [
         "CameraLeaseApi"
       ]
@@ -21045,7 +21171,7 @@
       "instances": [
         "SaveCleanupApi"
       ],
-      "owner_utf8_lf_sha256": "d22cef28f882dc4eb4babff622fde73e00185a48c632b5cc9a5000cd81521085"
+      "owner_utf8_lf_sha256": "20a694afa29bba15a48f81fa5088f449ea790fb9d798c1e7d05f9f85f99b30e2"
     },
     "dolly/SaveResult.tla": {
       "path": "dolly/settings.py",
@@ -21141,7 +21267,7 @@
       "configs": [
         "dolly/StatusSnapshot.cfg"
       ],
-      "owner_utf8_lf_sha256": "355d100a06f7167c9ebd3d86c9fb2385a68f236bb8347867b55ad01db749ab73"
+      "owner_utf8_lf_sha256": "f2d469711c741ad64a059eb0b46124f2c30085b5f17d0f691de13d5f56ee6bf0"
     },
     "dolly/StillCleanup.tla": {
       "path": "dolly/screenshot.py",
@@ -21440,7 +21566,7 @@
         "native/src/ViewportSubrectContract.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "7d267fb108fef9f2f213c1c79b34e76426b1d3fd3370f2a5c58445031937a1a8"
+      "owner_utf8_lf_sha256": "d4d9a5486e530fd61aa42a89c69f572e98131e91c0c72ac1924956867f75f658"
     },
     "tools/AssetEnvironment.tla": {
       "path": "tools/export_captured_audio.py",
@@ -25258,6 +25384,16 @@
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
+      "path": "dolly/custom_mesh.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "dolly/custom_mesh_wire.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "dolly/debug_view.py",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -25948,6 +26084,11 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "e43881a25ca7490b53eb3d9587f828569c7d8e611ca61ebef7330aa1477159ba"
+    },
+    {
+      "path": "dolly/scene_bake.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "dolly/screenshot.py",
@@ -26773,6 +26914,11 @@
       "sha256": "861f50b7d3b44f361328240de8e82fb6b795e10468d0d0688b2ddffa6c19cd85"
     },
     {
+      "path": "native/include/dolly_custom_mesh_dx11.hpp",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/include/dolly_demo_workspace_wire.hpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -27088,6 +27234,11 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "6a9773fb10d49ff72eb6d5770a0c4f1a90b824c7858be790abe537539b0e3006"
+    },
+    {
+      "path": "native/include/dolly_pose_bake.hpp",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "native/include/dolly_post_fx_runtime.hpp",
@@ -28384,6 +28535,11 @@
       "sha256": "eaf84f29641daa11d860924d2fb46e167d5cdd365d23ce63346fca02489787e3"
     },
     {
+      "path": "native/src/dolly_custom_mesh_dx11.cpp",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/src/dolly_cut_thumbs.cpp",
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -28599,6 +28755,11 @@
       "category": "implementation/tool",
       "coverage": "explicit source role, not proof or execution coverage",
       "sha256": "6fc85c1bd36216929dcb43c327b6623dbca36657c08c51d0baff307d0a61ec78"
+    },
+    {
+      "path": "native/src/dolly_pose_bake.cpp",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
     },
     {
       "path": "native/src/dolly_post_fx_dx11.cpp",
@@ -29155,6 +29316,11 @@
       "sha256": "4b112a90900c5f9b59fadce279ae7285decc61347bf05ecd5474b0dbaff99158"
     },
     {
+      "path": "native/tests/custom_mesh_warp_tests.cpp",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
       "path": "native/tests/dead_eyes_attach_tests.cpp",
       "category": "test",
       "coverage": "explicit source role, not proof or execution coverage",
@@ -29385,6 +29551,11 @@
     {
       "path": "native/tests/player_vertex_guard_tests.cpp",
       "category": "test/support input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "native/tests/pose_bake_tests.cpp",
+      "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
     {
@@ -30192,6 +30363,16 @@
     },
     {
       "path": "tests/test_drop4_maps_face_ik.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_drop6_bake_blender.py",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "tests/test_drop6_custom_mesh.py",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },

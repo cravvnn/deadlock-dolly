@@ -27,8 +27,9 @@ from . import rig_pose
 from .fog_volumes import (FOG_ASPECT_MAX, FOG_ASPECT_MIN, FOG_DEFAULT_HEIGHT_FALLOFF,
                           FOG_DENSITY_MAX, FOG_DENSITY_MIN, FOG_EXTENT_MAX,
                           FOG_EXTENT_MIN, FOG_FALLOFF_MAX, FOG_FALLOFF_MIN)
-from .object_library import (MAX_FOG_VOLUMES, MAX_PLUMES, OBJECT_IDS, SCALE_MAX,
-                             SCALE_MIN, is_fog_volume_id, is_light_id,
+from .object_library import (CUSTOM_MESH_ID, MAX_FOG_VOLUMES, MAX_PLUMES,
+                             OBJECT_IDS, SCALE_MAX, SCALE_MIN, TEXT3D_ID,
+                             is_custom_mesh_id, is_fog_volume_id, is_light_id,
                              is_plume_id, light_type_for)
 
 POSITION_LIMIT = 1_000_000.0
@@ -45,7 +46,21 @@ DEFAULT_RADIUS = 640.0
 DEFAULT_INNER_CONE = 22.0
 DEFAULT_OUTER_CONE = 42.0
 DEFAULT_SOFTNESS = 0.0
-KINDS = ("prop", "light", "plume", "fog_volume")
+KINDS = ("prop", "light", "plume", "fog_volume", "custom_mesh")
+MESH_SHADERS = ("lit_npr", "lit_pbr", "unlit")
+MESH_EMISSIVE_MIN, MESH_EMISSIVE_MAX = 0.0, 20.0
+MESH_ROUGHNESS_MIN, MESH_ROUGHNESS_MAX = 0.0, 1.0
+MESH_METALLIC_MIN, MESH_METALLIC_MAX = 0.0, 1.0
+MESH_OUTLINE_MIN, MESH_OUTLINE_MAX = 0.0, 4.0
+TEXT3D_SIZE_MIN, TEXT3D_SIZE_MAX = 1.0, 512.0
+TEXT3D_EXTRUDE_MIN, TEXT3D_EXTRUDE_MAX = 0.0, 128.0
+TEXT3D_BEVEL_MIN, TEXT3D_BEVEL_MAX = 0.0, 16.0
+DEFAULT_MESH_EMISSIVE_COLOR = (1.0, 1.0, 1.0)
+DEFAULT_MESH_ROUGHNESS = 0.55
+DEFAULT_TEXT3D_FONT = "Segoe UI"
+DEFAULT_TEXT3D_SIZE = 24.0
+DEFAULT_TEXT3D_EXTRUDE = 4.0
+DEFAULT_TEXT3D_BEVEL = 0.5
 LIGHT_TYPES = ("omni", "spot", "directional", "ortho", "barn")
 RETIRED_LIGHT_MODES = ("both", "reflections_only", "diffuse_only")
 SOFT_REFLECTION_SOFTNESS = 0.85
@@ -75,7 +90,11 @@ _SANDBOX_FIELDS = ("kind", "name", "light_type", "color", "intensity", "radius",
                    "mount_mode", "mount_target_uid", "mount_anchor", "mount_offset",
                    "orbit_speed_deg", "mount_lag", "lock_on_mode", "lock_target_uid",
                    "lock_anchor", "isolation_mode", "isolation_target_uid",
-                   "beam_haze", "beam_haze_intensity", "beam_haze_g", "beam_haze_falloff")
+                   "beam_haze", "beam_haze_intensity", "beam_haze_g", "beam_haze_falloff",
+                   "mesh_path", "mesh_shader", "mesh_unlit", "mesh_emissive_color",
+                   "mesh_emissive", "mesh_roughness", "mesh_metallic", "mesh_outline",
+                   "text3d_content", "text3d_font", "text3d_size", "text3d_extrude",
+                   "text3d_bevel")
 CHARACTER_PREFIXES = ("models/heroes/", "models/heroes_wip/", "models/heroes_staging/",
                       "models/npc/", "models/npc_units/")
 
@@ -145,6 +164,19 @@ class PlacedObject:
     beam_haze_intensity: float = 0.65
     beam_haze_g: float = 0.55
     beam_haze_falloff: float = 1.2
+    mesh_path: str = ""
+    mesh_shader: str = "lit_npr"
+    mesh_unlit: bool = False
+    mesh_emissive_color: list[float] = field(default_factory=lambda: list(DEFAULT_MESH_EMISSIVE_COLOR))
+    mesh_emissive: float = 0.0
+    mesh_roughness: float = DEFAULT_MESH_ROUGHNESS
+    mesh_metallic: float = 0.0
+    mesh_outline: float = 0.0
+    text3d_content: str = ""
+    text3d_font: str = DEFAULT_TEXT3D_FONT
+    text3d_size: float = DEFAULT_TEXT3D_SIZE
+    text3d_extrude: float = DEFAULT_TEXT3D_EXTRUDE
+    text3d_bevel: float = DEFAULT_TEXT3D_BEVEL
 
     @property
     def has_light_mount_ext(self) -> bool:
@@ -185,12 +217,21 @@ class PlacedObject:
         return self.resolved_kind == "fog_volume"
 
     @property
+    def is_custom_mesh(self) -> bool:
+        return self.resolved_kind == "custom_mesh"
+
+    @property
+    def is_text3d(self) -> bool:
+        return self.is_custom_mesh and self.library_id == TEXT3D_ID
+
+    @property
     def is_attached(self) -> bool:
         return bool(self.attach_uid)
 
     @property
     def is_character(self) -> bool:
-        return not self.is_light and not self.is_plume and not self.is_fog_volume and is_character_model(self.model)
+        return (not self.is_light and not self.is_plume and not self.is_fog_volume
+                and not self.is_custom_mesh and is_character_model(self.model))
 
     def validate(self, label: str = "Object") -> None:
         if not isinstance(self.library_id, str) or self.library_id not in OBJECT_IDS:
@@ -208,7 +249,7 @@ class PlacedObject:
                 or not math.isfinite(self.scale) or not SCALE_MIN <= self.scale <= SCALE_MAX:
             raise ValueError(f"{label} scale must be between {SCALE_MIN:g} and {SCALE_MAX:g}")
         if self.kind not in ("",) + KINDS:
-            raise ValueError(f"{label} kind must be prop, light, plume or fog_volume")
+            raise ValueError(f"{label} kind must be prop, light, plume, fog_volume or custom_mesh")
         inferred = _inferred_kind(self.library_id)
         if self.kind and self.kind != inferred:
             raise ValueError(f"{label} kind does not match its library entry")
@@ -260,10 +301,46 @@ class PlacedObject:
         if isinstance(self.uid, bool) or not isinstance(self.uid, int) \
                 or not 0 <= self.uid <= 0xFFFFFFFF:
             raise ValueError(f"{label} uid is invalid")
-        if self.model and self.is_light:
-            raise ValueError(f"{label} light cannot name a model")
+        if self.model and (self.is_light or self.is_custom_mesh):
+            raise ValueError(f"{label} light or custom mesh cannot name a stock model")
         if self.model:
             _model_path(self.model, label + " model path")
+        if not isinstance(self.mesh_path, str) or "\0" in self.mesh_path \
+                or len(self.mesh_path.encode("utf-8")) >= 176:
+            raise ValueError(f"{label} mesh path must be UTF-8 text shorter than 176 bytes")
+        if self.mesh_path:
+            stripped_mesh = self.mesh_path.strip()
+            low_mesh = stripped_mesh.casefold()
+            parts = stripped_mesh.replace("\\", "/").split("/")
+            if (not stripped_mesh
+                    or self.mesh_path.startswith(("\\\\", "//", "\\/", "/\\", "\\??", "/??"))
+                    or stripped_mesh.startswith(("\\\\", "//", "\\/", "/\\", "\\??", "/??"))
+                    or ".." in parts
+                    or not (low_mesh.endswith(".glb") or low_mesh.endswith(".obj"))):
+                raise ValueError(f"{label} mesh path must be a safe local .glb or .obj file path")
+        if not isinstance(self.mesh_shader, str) or self.mesh_shader not in MESH_SHADERS:
+            raise ValueError(f"{label} mesh shader must be one of: {', '.join(MESH_SHADERS)}")
+        if type(self.mesh_unlit) is not bool:
+            raise ValueError(f"{label} mesh unlit must be true or false")
+        _color(self.mesh_emissive_color, label + ".mesh_emissive_color")
+        _number(self.mesh_emissive, MESH_EMISSIVE_MIN, MESH_EMISSIVE_MAX,
+                label + " mesh emissive")
+        _number(self.mesh_roughness, MESH_ROUGHNESS_MIN, MESH_ROUGHNESS_MAX,
+                label + " mesh roughness")
+        _number(self.mesh_metallic, MESH_METALLIC_MIN, MESH_METALLIC_MAX,
+                label + " mesh metallic")
+        _number(self.mesh_outline, MESH_OUTLINE_MIN, MESH_OUTLINE_MAX,
+                label + " mesh outline")
+        if not isinstance(self.text3d_content, str) or "\0" in self.text3d_content \
+                or len(self.text3d_content.encode("utf-8")) >= 176:
+            raise ValueError(f"{label} 3D text content must be UTF-8 text shorter than 176 bytes")
+        if not isinstance(self.text3d_font, str) or "\0" in self.text3d_font \
+                or not self.text3d_font.strip() or len(self.text3d_font.encode("utf-8")) >= 48:
+            raise ValueError(f"{label} 3D text font must be non-empty UTF-8 text shorter than 48 bytes")
+        _number(self.text3d_size, TEXT3D_SIZE_MIN, TEXT3D_SIZE_MAX, label + " 3D text size")
+        _number(self.text3d_extrude, TEXT3D_EXTRUDE_MIN, TEXT3D_EXTRUDE_MAX,
+                label + " 3D text extrude")
+        _number(self.text3d_bevel, TEXT3D_BEVEL_MIN, TEXT3D_BEVEL_MAX, label + " 3D text bevel")
         if not isinstance(self.rig_pose, dict):
             raise ValueError(f"{label} rig pose must be an object")
         pose = rig_pose.validate(self.rig_pose, label + " rig pose")
@@ -381,6 +458,32 @@ class PlacedObject:
             result["beam_haze_g"] = float(self.beam_haze_g)
         if abs(self.beam_haze_falloff - 1.2) > 1e-4:
             result["beam_haze_falloff"] = float(self.beam_haze_falloff)
+        if self.mesh_path:
+            result["mesh_path"] = self.mesh_path
+        if self.mesh_shader != "lit_npr":
+            result["mesh_shader"] = self.mesh_shader
+        if self.mesh_unlit:
+            result["mesh_unlit"] = True
+        if any(abs(a - b) > 1e-5 for a, b in zip(self.mesh_emissive_color, DEFAULT_MESH_EMISSIVE_COLOR)):
+            result["mesh_emissive_color"] = [float(v) for v in self.mesh_emissive_color]
+        if abs(self.mesh_emissive) > 1e-5:
+            result["mesh_emissive"] = float(self.mesh_emissive)
+        if abs(self.mesh_roughness - DEFAULT_MESH_ROUGHNESS) > 1e-5:
+            result["mesh_roughness"] = float(self.mesh_roughness)
+        if abs(self.mesh_metallic) > 1e-5:
+            result["mesh_metallic"] = float(self.mesh_metallic)
+        if abs(self.mesh_outline) > 1e-5:
+            result["mesh_outline"] = float(self.mesh_outline)
+        if self.text3d_content:
+            result["text3d_content"] = self.text3d_content
+        if self.text3d_font != DEFAULT_TEXT3D_FONT:
+            result["text3d_font"] = self.text3d_font
+        if abs(self.text3d_size - DEFAULT_TEXT3D_SIZE) > 1e-5:
+            result["text3d_size"] = float(self.text3d_size)
+        if abs(self.text3d_extrude - DEFAULT_TEXT3D_EXTRUDE) > 1e-5:
+            result["text3d_extrude"] = float(self.text3d_extrude)
+        if abs(self.text3d_bevel - DEFAULT_TEXT3D_BEVEL) > 1e-5:
+            result["text3d_bevel"] = float(self.text3d_bevel)
         return result
 
     @classmethod
@@ -404,7 +507,9 @@ class PlacedObject:
             fields["angles"] = list(value["angles"])
             for name in _SANDBOX_FIELDS:
                 if name in value:
-                    fields[name] = list(value[name]) if name in ("color", "mount_offset") else value[name]
+                    fields[name] = (list(value[name])
+                                    if name in ("color", "mount_offset", "mesh_emissive_color")
+                                    else value[name])
             if "rig_pose" in fields:
                 fields["rig_pose"] = rig_pose.upgrade_legacy(fields["rig_pose"])
             if "light_type" not in fields:
@@ -423,6 +528,8 @@ def _inferred_kind(library_id) -> str:
         return "plume"
     if is_fog_volume_id(library_id):
         return "fog_volume"
+    if is_custom_mesh_id(library_id):
+        return "custom_mesh"
     return "prop"
 
 

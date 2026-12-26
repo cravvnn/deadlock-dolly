@@ -50,8 +50,13 @@ constexpr std::size_t kEditorSceneLightMountPageBytes = 8192;
 constexpr std::size_t kEditorRenderQueueOffset =
     kEditorSceneLightMountOffset + kEditorSceneLightMountPageBytes;
 constexpr std::size_t kEditorRenderQueuePageBytes = 4096;
-constexpr std::size_t kMappingBytes =
+// Appended 32 KiB Custom Mesh & 3D Text page (DLYMSH01,
+// dolly_custom_mesh_dx11.hpp) strictly after DLYQUE01.
+constexpr std::size_t kEditorSceneCustomMeshOffset =
     kEditorRenderQueueOffset + kEditorRenderQueuePageBytes;
+constexpr std::size_t kEditorSceneCustomMeshPageBytes = 32768;
+constexpr std::size_t kMappingBytes =
+    kEditorSceneCustomMeshOffset + kEditorSceneCustomMeshPageBytes;
 static_assert(kEditorSceneSandboxOffset == 2158592, "Scene sandbox wire offset");
 static_assert(kEditorSceneRigOffset == 2191360, "Scene rig page offset");
 static_assert(kEditorSceneAnimOffset == 2203648, "Anim timeline page offset");
@@ -62,7 +67,8 @@ static_assert(kEditorStageFxCpOffset == 2297856, "Stage FX multi-CP page offset"
 static_assert(kEditorStageConstraintsOffset == 2314240, "Stage Constraints page offset");
 static_assert(kEditorSceneLightMountOffset == 2330624, "Light Mount page offset");
 static_assert(kEditorRenderQueueOffset == 2338816, "Render Queue page offset");
-static_assert(kMappingBytes == 2342912, "Total wire mapping size");
+static_assert(kEditorSceneCustomMeshOffset == 2342912, "Custom mesh page offset");
+static_assert(kMappingBytes == 2375680, "Total wire mapping size");
 // The replay loop region and bookmarks (DLYDWS01, dolly_demo_workspace_wire.hpp,
 // 1,360 bytes) sit in the unused tail of the FX filter page (DLYFXF01 uses
 // 13,104 of its 16,384 bytes), so the mapping does not grow.

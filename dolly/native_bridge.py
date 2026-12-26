@@ -59,7 +59,7 @@ CONTROL_BYTES = 2 * 1024 * 1024
 # filter (DLYFXF01) a 16 KiB page (whose unused tail holds DLYDWS01), the
 # Stage FX multi-CP animation page (DLYFX002) a 16 KiB page, and the Stage
 # Constraints page (DLYCON01) a 16 KiB page last; no existing offsets move.
-MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384 + 8192 + 4096
+MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384 + 8192 + 4096 + 32768
 PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
 CONTROL = struct.Struct("<8s6IQ2I2d512s")
@@ -284,6 +284,7 @@ class NativeBridge(MediaTransport):
         self._editor_scene_sandbox_sequence = 0
         self._editor_scene_rig_sequence = 0
         self._editor_scene_light_ext_sequence = 0
+        self._editor_scene_custom_mesh_sequence = 0
         self._editor_scene_anim_sequence = 0
         self._editor_stage_fx_sequence = 0
         self._editor_camera_cuts_sequence = 0
@@ -1086,6 +1087,7 @@ class NativeBridge(MediaTransport):
             return None
         light_rows = []
         light_mount_rows = []
+        custom_mesh_rows = []
         sandbox_rows = []
         rig_rows = []
         anim_obj_rows = []
@@ -1134,6 +1136,19 @@ class NativeBridge(MediaTransport):
                 beam_haze_intensity = getattr(obj, "beam_haze_intensity", 0.0)
                 beam_haze_g = getattr(obj, "beam_haze_g", 0.5)
                 beam_haze_falloff = getattr(obj, "beam_haze_falloff", 1.0)
+                mesh_path = getattr(obj, "mesh_path", "")
+                mesh_shader = getattr(obj, "mesh_shader", "lit_npr")
+                mesh_unlit = getattr(obj, "mesh_unlit", False)
+                mesh_emissive_color = getattr(obj, "mesh_emissive_color", (1.0, 1.0, 1.0))
+                mesh_emissive = getattr(obj, "mesh_emissive", 0.0)
+                mesh_roughness = getattr(obj, "mesh_roughness", 0.55)
+                mesh_metallic = getattr(obj, "mesh_metallic", 0.0)
+                mesh_outline = getattr(obj, "mesh_outline", 0.0)
+                text3d_content = getattr(obj, "text3d_content", "")
+                text3d_font = getattr(obj, "text3d_font", "Segoe UI")
+                text3d_size = getattr(obj, "text3d_size", 24.0)
+                text3d_extrude = getattr(obj, "text3d_extrude", 4.0)
+                text3d_bevel = getattr(obj, "text3d_bevel", 0.5)
             elif isinstance(obj, dict):
                 lib_id = obj.get("library_id")
                 kind = obj.get("kind", "")
@@ -1177,13 +1192,28 @@ class NativeBridge(MediaTransport):
                 beam_haze_intensity = obj.get("beam_haze_intensity", 0.0)
                 beam_haze_g = obj.get("beam_haze_g", 0.5)
                 beam_haze_falloff = obj.get("beam_haze_falloff", 1.0)
+                mesh_path = obj.get("mesh_path", "")
+                mesh_shader = obj.get("mesh_shader", "lit_npr")
+                mesh_unlit = obj.get("mesh_unlit", False)
+                mesh_emissive_color = obj.get("mesh_emissive_color", (1.0, 1.0, 1.0))
+                mesh_emissive = obj.get("mesh_emissive", 0.0)
+                mesh_roughness = obj.get("mesh_roughness", 0.55)
+                mesh_metallic = obj.get("mesh_metallic", 0.0)
+                mesh_outline = obj.get("mesh_outline", 0.0)
+                text3d_content = obj.get("text3d_content", "")
+                text3d_font = obj.get("text3d_font", "Segoe UI")
+                text3d_size = obj.get("text3d_size", 24.0)
+                text3d_extrude = obj.get("text3d_extrude", 4.0)
+                text3d_bevel = obj.get("text3d_bevel", 0.5)
             else:
                 return None
             if (not isinstance(pos, (list, tuple)) or not isinstance(ang, (list, tuple))
                     or not isinstance(color, (list, tuple))
-                    or not isinstance(mount_offset, (list, tuple))):
+                    or not isinstance(mount_offset, (list, tuple))
+                    or not isinstance(mesh_emissive_color, (list, tuple))):
                 return None
             is_light = kind == "light" or wire.is_light_id(lib_id)
+            is_custom_mesh = kind == "custom_mesh" or wire.is_custom_mesh_id(lib_id)
             eff_uid = uid or (index + 1)
             if is_light and (soft_y is not None or luminaire_scale != 1.0):
                 light_rows.append((eff_uid, soft_y, luminaire_scale))
@@ -1193,6 +1223,13 @@ class NativeBridge(MediaTransport):
                     orbit_speed_deg, mount_lag, lock_on_mode, lock_target_uid, lock_anchor,
                     isolation_mode, isolation_target_uid, beam_haze,
                     beam_haze_intensity, beam_haze_g, beam_haze_falloff,
+                ))
+            if is_custom_mesh:
+                custom_mesh_rows.append((
+                    eff_uid, lib_id, tuple(color), mesh_path, mesh_shader, bool(mesh_unlit),
+                    tuple(mesh_emissive_color), mesh_emissive, mesh_roughness, mesh_metallic,
+                    mesh_outline, text3d_content, text3d_font, text3d_size, text3d_extrude,
+                    text3d_bevel,
                 ))
             sandbox_rows.append((
                 uid, lib_id, kind, tuple(pos), tuple(ang), scale, tuple(color),
@@ -1204,7 +1241,8 @@ class NativeBridge(MediaTransport):
             anim_obj_rows.append((
                 uid, is_light, visible, radius, inner, outer, softness,
             ))
-        return (tuple(light_rows), tuple(light_mount_rows), tuple(sandbox_rows), rig_rows, tuple(anim_obj_rows))
+        return (tuple(light_rows), tuple(light_mount_rows), tuple(custom_mesh_rows),
+                tuple(sandbox_rows), rig_rows, tuple(anim_obj_rows))
 
     @staticmethod
     def _cuts_block_key(cuts_source):
@@ -1232,16 +1270,16 @@ class NativeBridge(MediaTransport):
         their cached packed bytes (and skip shared-memory writes entirely when
         ``skip_unchanged=True``) while preserving wire ordering.
         """
-        from . import anim_timeline, camera_cuts, light_mount_wire, object_wire as wire, shot_timing, stage_constraints, stage_fx
+        from . import anim_timeline, camera_cuts, custom_mesh_wire, light_mount_wire, object_wire as wire, shot_timing, stage_constraints, stage_fx
         from .shot_history import clone_plain
         with self._lock:
             self._check_open()
             cache = self._sandbox_block_cache
             keys = self._sandbox_object_keys(objects)
             if keys is None:
-                light_key = light_mount_key = sandbox_key = rig_live = anim_obj_key = None
+                light_key = light_mount_key = custom_mesh_key = sandbox_key = rig_live = anim_obj_key = None
             else:
-                light_key, light_mount_key, sandbox_rows, rig_live, anim_obj_key = keys
+                light_key, light_mount_key, custom_mesh_key, sandbox_rows, rig_live, anim_obj_key = keys
                 sandbox_key = (active, selected, cache_dir, prewarmed, sandbox_rows)
 
             def _publish_cached_subblock(name, offset, seq_attr, key, pack_fn, *, clone_key=False):
@@ -1275,6 +1313,10 @@ class NativeBridge(MediaTransport):
                 _publish_cached_subblock(
                     "light_mount", light_mount_wire.OFFSET, "_editor_scene_light_mount_sequence",
                     light_mount_key, lambda odd: light_mount_wire.pack_light_mounts(objects, sequence=odd))
+            if len(self._mapping) >= custom_mesh_wire.OFFSET + custom_mesh_wire.PAGE_BYTES:
+                _publish_cached_subblock(
+                    "custom_mesh", custom_mesh_wire.OFFSET, "_editor_scene_custom_mesh_sequence",
+                    custom_mesh_key, lambda odd: custom_mesh_wire.pack_custom_meshes(objects, sequence=odd))
             _publish_cached_subblock(
                 "sandbox", wire.SCENE_SANDBOX_OFFSET, "_editor_scene_sandbox_sequence",
                 sandbox_key, lambda odd: wire.pack_sandbox(

@@ -280,6 +280,10 @@ def build_scene(app):
         fog_reset=lambda: app._atmosphere_reset(sky=False),
         sky_browse=app._sky_browse,
         sky_reset=lambda: app._atmosphere_reset(sky=True),
+        import_custom_mesh=app._scene_import_custom_mesh,
+        add_custom_mesh=app._scene_add_custom_mesh,
+        add_text3d=app._scene_add_text3d,
+        list_custom_meshes=app._scene_list_custom_meshes,
     ))
     app.scene_view = view
     app.scene_page = view.scene_page

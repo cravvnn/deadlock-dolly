@@ -3014,10 +3014,12 @@ void OverlayPanel::draw_sandbox_scene(const EditorSnapshot& state) {
                 end_drag_preview(sandbox, false);
             }
             if (drag_scene && ImGui::IsMouseReleased(0)) {
+                const EditorAction place_action =
+                    sandbox.drag_kind == 2   ? EditorAction::SceneSandboxPlaceMesh
+                    : sandbox.drag_kind == 1 ? EditorAction::SceneSandboxPlaceLight
+                                             : EditorAction::SceneSandboxPlaceProp;
                 if (drop_ready &&
-                    d.send_pose(sandbox.drag_kind ? EditorAction::SceneSandboxPlaceLight
-                                                  : EditorAction::SceneSandboxPlaceProp,
-                                double(sandbox.drag_id),
+                    d.send_pose(place_action, double(sandbox.drag_id),
                                 {drop_point[0], drop_point[1], drop_point[2], 0.0,
                                  double(sandbox.drag_yaw)}))
                     drop_handoff = sandbox.drag_kind == 0;

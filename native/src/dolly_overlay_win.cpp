@@ -17,6 +17,7 @@
 #include "dolly_reshade.hpp"
 #include "dolly_weather_runtime.hpp"
 #include "dolly_hero_relight_dx11.hpp"
+#include "dolly_custom_mesh_dx11.hpp"
 #include "dolly_optical_sampler.hpp"
 #include "dolly_lens_rain_runtime.hpp"
 #include "dolly_post_fx_runtime.hpp"
@@ -467,6 +468,7 @@ void release_device() noexcept {
     player_capture::crypto_reset_resources();
     player_capture::hero_matte_reset_resources();
     hero_relight::release_gpu();
+    custom_mesh_dx11::release_gpu();
     optical_sampler::clear_config();
     video::reset_resources();
     reshade_release_device();
@@ -1030,6 +1032,7 @@ void suspend_media(IDXGISwapChain* chain) {
     player_capture::crypto_reset_resources();
     player_capture::hero_matte_reset_resources();
     hero_relight::release_gpu();
+    custom_mesh_dx11::release_gpu();
     optical_sampler::clear_config();
     video::reset_resources();
     pip_abort_burst(true);
@@ -1161,6 +1164,7 @@ void render_overlay(IDXGISwapChain* chain) {
         if (crypto_recording)
             crypto_frame_latched = true;
         const bool hero_relight_on = hero_relight::wants_render();
+        const bool custom_mesh_on = custom_mesh_dx11::wants_render();
         const auto opt_params = optical_sampler::active_frame_params();
         player_capture::hero_matte_set_armed(media_session_active() && hero_relight_on);
         if (media_session_active() && hero_relight_on)
@@ -1207,7 +1211,7 @@ void render_overlay(IDXGISwapChain* chain) {
                                        snapshot.state == video::State::recording ||
                                        editor.focused || weather_runtime::wants_scene_depth() ||
                                        post_fx_runtime::wants_scene_depth() ||
-                                       hero_relight_on)) {
+                                       hero_relight_on || custom_mesh_on)) {
             UINT depth_width = snapshot.width, depth_height = snapshot.height;
             if ((!depth_width || !depth_height) && chain) {
                 ID3D11Texture2D* buffer = nullptr;
@@ -1227,7 +1231,7 @@ void render_overlay(IDXGISwapChain* chain) {
                 depth_live.request(video::wants_depth() || reshade_available() ||
                                    weather_runtime::wants_scene_depth() ||
                                    post_fx_runtime::wants_scene_depth() ||
-                                   hero_relight_on);
+                                   hero_relight_on || custom_mesh_on);
                 depth::set_white_clear(video::wants_white_clear());
                 const bool matte_hooks =
                     (video::wants_white_clear() || video::wants_shot_only()) && !depth_live.hooks();
@@ -1407,10 +1411,29 @@ void render_overlay(IDXGISwapChain* chain) {
             pip_capture ? float(rendered_fov > 0.0 ? rendered_fov : pip_req.fov) : 0.0f,
             dof_hdr_srv != nullptr);
     }
+    const auto plate = video::current_plate();
+    depth::SceneFrame custom_mesh_depth_frame{};
     if (!pip_skip_effects && !suppress_pre_tm_for_ui && hero_relight::wants_render() &&
         scene_sample) {
         DeviceStateScope relight_scope;
         hero_relight::render(device, immediate, target, scene_sample);
+    }
+    if (!pip_skip_effects && !suppress_pre_tm_for_ui && custom_mesh_dx11::wants_render() &&
+        scene_sample && plate != video::Plate::EffectsBlack &&
+        plate != video::Plate::EffectsWhite &&
+        !(plate == video::Plate::World && video::clean_world_plate())) {
+        atmosphere::Settings atmo_cfg{};
+        const bool has_atmo = weather_runtime::panel_atmosphere(atmo_cfg);
+        DeviceStateScope mesh_scope;
+        const bool players_only = (plate == video::Plate::Players);
+        ID3D11Texture2D* effective_depth = custom_mesh_dx11::render(
+            device, immediate, target, scene_sample, players_only, has_atmo ? &atmo_cfg : nullptr);
+        if (effective_depth) {
+            custom_mesh_depth_frame = *scene_sample;
+            custom_mesh_depth_frame.depth_override = effective_depth;
+            scene_sample = &custom_mesh_depth_frame;
+            reshade_set_scene_depth(effective_depth, custom_mesh_depth_frame.viewport);
+        }
     }
     if (!pip_skip_effects && weather_runtime::wants_scene_depth()) {
         const auto ed = editor_snapshot();
@@ -1450,7 +1473,6 @@ void render_overlay(IDXGISwapChain* chain) {
                                 scene_sample,
                                 pre_tonemap_rendered || video::shutter_linear_active());
     }
-    const auto plate = video::current_plate();
     bool killfeed_baked = false;
     // C3-4: Bake Clean Kill-Feed onto the backbuffer strictly BEFORE clean_frame
     // so recorded Color frames capture it cleanly (and never double-draw post-capture).

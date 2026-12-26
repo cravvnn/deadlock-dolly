@@ -119,6 +119,10 @@ bool derived_fog_volume(const SceneSandboxWireRow& row) noexcept {
     return row.library_index == kFogVolumeIndex;
 }
 
+bool derived_custom_mesh(const SceneSandboxWireRow& row) noexcept {
+    return row.library_index == kCustomMeshIndex || row.library_index == kText3dIndex;
+}
+
 bool accept_model(const SceneSandboxWireRow& row, Item& out, const char** error) noexcept {
     if (!std::memchr(row.model, 0, sizeof(row.model))) {
         if (error)
@@ -128,7 +132,8 @@ bool accept_model(const SceneSandboxWireRow& row, Item& out, const char** error)
     const std::size_t length = std::strlen(row.model);
     if (!length)
         return true;
-    if (derived_light(row) || derived_plume(row) || derived_fog_volume(row))
+    if (derived_light(row) || derived_plume(row) || derived_fog_volume(row) ||
+        derived_custom_mesh(row))
         return true;
     if (!normalize_vmdl_source_path(std::string_view(row.model, length), out.model)) {
         if (error)
@@ -258,6 +263,17 @@ bool decode_row(const SceneSandboxWireRow& row, Item& out, const char** error) n
     if (fog_vol && (row.flags & kRowRig)) {
         if (error)
             *error = "a fog volume row cannot be a rig";
+        return false;
+    }
+    const bool custom_mesh = derived_custom_mesh(row);
+    if (((row.flags & kRowCustomMesh) != 0) != custom_mesh) {
+        if (error)
+            *error = "row custom mesh bit does not match its library entry";
+        return false;
+    }
+    if (custom_mesh && (row.flags & kRowRig)) {
+        if (error)
+            *error = "a custom mesh row cannot be a rig";
         return false;
     }
     if (!light && (row.flags & (kRowVolumetricFog | kRowAttachCamera | kRowNaturalFalloff))) {
@@ -1380,7 +1396,7 @@ bool set_inline_int_attribute(unsigned char* table, std::uint32_t key,
 }
 
 bool spawnable(const Item& item) noexcept {
-    if (item.plume() || item.fog_volume() || item.hero_isolation())
+    if (item.plume() || item.fog_volume() || item.custom_mesh() || item.hero_isolation())
         return false;
     return item.is_light || item.has_model();
 }

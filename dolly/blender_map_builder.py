@@ -24,6 +24,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, replace
+import gc
 import hashlib
 import json
 import logging
@@ -204,6 +205,32 @@ def _link_or_copy(src: Path, dst: Path) -> None:
         os.link(src, dst)
     except OSError:
         shutil.copy2(src, dst)
+
+
+def _hardlink_readonly(src: Path, dst: Path) -> bool:
+    """Create a read-only (0o444) NTFS hardlink from ``src`` to ``dst``, falling back to copy."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.chmod(src, 0o444)
+    except OSError:
+        pass
+    if dst.exists():
+        try:
+            if os.path.samefile(src, dst):
+                return False
+        except OSError:
+            pass
+        try:
+            os.chmod(dst, 0o666)
+        except OSError:
+            pass
+        dst.unlink(missing_ok=True)
+    try:
+        os.link(src, dst)
+        return True
+    except OSError:
+        shutil.copy2(src, dst)
+        return True
 
 
 def _prepare_clean_gameinfo(game_path: Path, map_name: str, variant: str, staging_root: Path) -> tuple[Path, Path, Path]:
@@ -1109,16 +1136,44 @@ def _remap_gltf_material_assets(
             t["sampler"] = smp_remap[t["sampler"]]
         new_textures.append(t)
 
+    alpha_test_paths: dict[Path, float] = {}
     if map_texture_max_size > 0 and used_images:
+        # Flag base-color textures used by F_ALPHA_TEST / MASK / foliage materials so
+        # downscaling preserves full-res alpha coverage via binary search.
+        alpha_test_img_refs: dict[int, float] = {}
+        for mid in used_materials:
+            mat = materials_src[mid]
+            mname = str(mat.get("name") or "").casefold()
+            vmat = (mat.get("extras") or {}).get("vmat")
+            ip = vmat.get("IntParams") if isinstance(vmat, dict) and isinstance(vmat.get("IntParams"), dict) else {}
+            fp = vmat.get("FloatParams") if isinstance(vmat, dict) and isinstance(vmat.get("FloatParams"), dict) else {}
+            is_alpha_test = (
+                bool(ip.get("F_ALPHA_TEST"))
+                or str(mat.get("alphaMode") or "").upper() == "MASK"
+                or any(tok in mname for tok in ("foliage", "leaf", "leaves", "vine", "ivy"))
+            )
+            if not is_alpha_test:
+                continue
+            a_ref = max(0.05, min(0.95, float(fp.get("g_flAlphaTestReference1") or mat.get("alphaCutoff") or 0.5)))
+            pbr = mat.get("pbrMetallicRoughness") or {}
+            bct = pbr.get("baseColorTexture")
+            if isinstance(bct, dict) and isinstance(bct.get("index"), int):
+                tid = bct["index"]
+                if 0 <= tid < len(textures_src) and "source" in textures_src[tid]:
+                    alpha_test_img_refs[textures_src[tid]["source"]] = a_ref
+
         to_resize: list[Path] = []
         seen_paths: set[Path] = set()
         for old in sorted(used_images):
             uri = images_src[old].get("uri") or ""
             if uri and not uri.startswith("data:"):
                 p = (world_dir / uri).resolve()
-                if p.is_file() and p not in seen_paths:
-                    seen_paths.add(p)
-                    to_resize.append(p)
+                if p.is_file():
+                    if old in alpha_test_img_refs:
+                        alpha_test_paths[p] = alpha_test_img_refs[old]
+                    if p not in seen_paths:
+                        seen_paths.add(p)
+                        to_resize.append(p)
         vtex_by_stem: dict[str, Path] = {}
         for p in world_dir.rglob("*.png"):
             try:
@@ -1131,19 +1186,34 @@ def _remap_gltf_material_assets(
             ):
                 vtex_by_stem.setdefault(p.stem.casefold(), p.resolve())
         for mid in used_materials:
-            vmat = (materials_src[mid].get("extras") or {}).get("vmat")
+            mat = materials_src[mid]
+            vmat = (mat.get("extras") or {}).get("vmat")
             if isinstance(vmat, dict):
+                ip = vmat.get("IntParams") if isinstance(vmat.get("IntParams"), dict) else {}
+                fp = vmat.get("FloatParams") if isinstance(vmat.get("FloatParams"), dict) else {}
+                is_at = bool(ip.get("F_ALPHA_TEST"))
+                a_ref = max(0.05, min(0.95, float(fp.get("g_flAlphaTestReference1") or 0.5)))
                 tparams = vmat.get("TextureParams") or {}
                 if isinstance(tparams, dict):
-                    for vtex in tparams.values():
+                    for tk, vtex in tparams.items():
                         if isinstance(vtex, str) and vtex and "default_" not in vtex.casefold():
                             cand = vtex_by_stem.get(Path(vtex).stem.casefold())
-                            if cand is not None and cand.is_file() and cand not in seen_paths:
-                                seen_paths.add(cand)
-                                to_resize.append(cand)
+                            if cand is not None and cand.is_file():
+                                if is_at and tk in {"g_tColor", "g_tColor1"}:
+                                    alpha_test_paths[cand] = a_ref
+                                if cand not in seen_paths:
+                                    seen_paths.add(cand)
+                                    to_resize.append(cand)
         if to_resize:
             with ThreadPoolExecutor(max_workers=6) as pool:
-                list(pool.map(lambda p: _downscale_cached_png(p, world_dir, map_texture_max_size), to_resize))
+                list(pool.map(
+                    lambda p: _downscale_cached_png(
+                        p, world_dir, map_texture_max_size,
+                        preserve_alpha_coverage=(p in alpha_test_paths),
+                        alpha_ref=alpha_test_paths.get(p, 0.5),
+                    ),
+                    to_resize,
+                ))
 
     out_parent = out_path.parent.resolve()
     new_images = []
@@ -1153,7 +1223,11 @@ def _remap_gltf_material_assets(
         if uri and not uri.startswith("data:"):
             target = (world_dir / uri).resolve()
             if map_texture_max_size > 0:
-                target = _downscale_cached_png(target, world_dir, map_texture_max_size)
+                target = _downscale_cached_png(
+                    target, world_dir, map_texture_max_size,
+                    preserve_alpha_coverage=(target in alpha_test_paths),
+                    alpha_ref=alpha_test_paths.get(target, 0.5),
+                )
             im["uri"] = _rel_uri(target, out_parent)
         new_images.append(im)
     new_samplers = [dict(samplers_src[old]) for old in sorted(used_samplers)]
@@ -1421,16 +1495,69 @@ def _cull_triangles_to_frustums(
     return tris[keep]
 
 
-def _downscale_cached_png(src: Path, world_dir: Path, max_size: int) -> Path:
+def _downscale_alpha_coverage(
+    im,
+    nw: int,
+    nh: int,
+    *,
+    alpha_ref: float = 0.5,
+):
+    """Downscale an RGBA image while preserving full-res alpha-test coverage via binary search.
+
+    Standard box/Lanczos mip filtering averages leaf silhouettes toward 0.5 and drops
+    thin leaves below ``alpha_ref`` (balding trees). Scaling the resized alpha channel
+    so ``mean(alpha >= alpha_ref)`` matches full-res coverage keeps foliage lush.
+    """
+    from PIL import Image
+
+    rgba = im if im.mode == "RGBA" else im.convert("RGBA")
+    full_alpha = np.asarray(rgba.getchannel("A"), dtype=np.float32) / 255.0
+    target_cov = float(np.mean(full_alpha >= alpha_ref))
+    resized = rgba.resize((nw, nh), Image.Resampling.LANCZOS)
+    if target_cov <= 0.001 or target_cov >= 0.999:
+        return resized
+
+    small_arr = np.asarray(resized, dtype=np.uint8).copy()
+    alpha_f = small_arr[:, :, 3].astype(np.float32) / 255.0
+    lo, hi = 0.5, 4.0
+    best_scale = 1.0
+    best_err = abs(float(np.mean(alpha_f >= alpha_ref)) - target_cov)
+    for _ in range(14):
+        mid = 0.5 * (lo + hi)
+        cov = float(np.mean((alpha_f * mid) >= alpha_ref))
+        err = abs(cov - target_cov)
+        if err < best_err:
+            best_err = err
+            best_scale = mid
+        if cov < target_cov:
+            lo = mid
+        else:
+            hi = mid
+    scaled_a = np.clip(np.rint(alpha_f * best_scale * 255.0), 0.0, 255.0).astype(np.uint8)
+    small_arr[:, :, 3] = scaled_a
+    return Image.fromarray(small_arr, mode="RGBA")
+
+
+def _downscale_cached_png(
+    src: Path,
+    world_dir: Path,
+    max_size: int,
+    *,
+    preserve_alpha_coverage: bool = False,
+    alpha_ref: float = 0.5,
+) -> Path:
     if max_size <= 0 or src.suffix.lower() not in {".png", ".jpg", ".jpeg", ".tga"} or not src.is_file():
         return src
     try:
         rel = src.resolve().relative_to(world_dir.resolve())
     except ValueError:
         rel = Path(src.name)
-    cached = world_dir / f"_texcache_{max_size}" / rel
+    cache_subdir = f"_texcache_{max_size}"
+    cached = world_dir / cache_subdir / rel
+    ac_marker = cached.with_suffix(cached.suffix + ".ac")
     if cached.is_file() and cached.stat().st_size > 0:
-        return cached
+        if (not preserve_alpha_coverage) or ac_marker.is_file():
+            return cached
     try:
         from PIL import Image
     except ImportError:
@@ -1443,14 +1570,266 @@ def _downscale_cached_png(src: Path, world_dir: Path, max_size: int) -> Path:
             scale = float(max_size) / float(max(w, h))
             nw = max(1, int(round(w * scale)))
             nh = max(1, int(round(h * scale)))
-            resized = im.resize((nw, nh), Image.Resampling.LANCZOS)
+            has_alpha = im.mode in {"RGBA", "LA"} or (im.mode == "P" and "transparency" in im.info)
+            if preserve_alpha_coverage and has_alpha:
+                resized = _downscale_alpha_coverage(im, nw, nh, alpha_ref=alpha_ref)
+            else:
+                resized = im.resize((nw, nh), Image.Resampling.LANCZOS)
             cached.parent.mkdir(parents=True, exist_ok=True)
             tmp = cached.with_suffix(cached.suffix + ".tmp")
             resized.save(tmp, format=im.format or "PNG", optimize=False)
+            if cached.exists():
+                try:
+                    os.chmod(cached, 0o666)
+                except OSError:
+                    pass
             tmp.replace(cached)
+            if preserve_alpha_coverage and has_alpha:
+                try:
+                    ac_marker.write_bytes(b"1")
+                except OSError:
+                    pass
             return cached
     except Exception:
         return src
+
+
+_SPATIAL_INDEX_MAGIC = b"DLYSPX01"
+_SPATIAL_INDEX_VERSION = 1
+_SPATIAL_HEADER = struct.Struct("<8sIQqIIII")
+_SPATIAL_NODE_HEAD = struct.Struct("<Ii22dI")
+
+
+def build_or_load_spatial_index(
+    world_gltf: Path,
+    doc: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Build or load ``world_spatial_index.bin`` alongside ``world.gltf``.
+
+    Caches per-node world AABBs, world matrices, material IDs, and compact
+    bufferView/accessor metadata so repeat exports avoid redundant tree walks
+    and giant duplicate Python dicts.
+    """
+    world_gltf = Path(world_gltf)
+    idx_path = world_gltf.parent / "world_spatial_index.bin"
+    st = world_gltf.stat()
+    file_size = int(st.st_size)
+    mtime_ns = int(st.st_mtime_ns)
+
+    if idx_path.is_file():
+        try:
+            raw = idx_path.read_bytes()
+            if len(raw) >= _SPATIAL_HEADER.size:
+                magic, ver, c_size, c_mtime, n_nodes, _n_mats, _n_bvs, _n_accs = _SPATIAL_HEADER.unpack_from(raw, 0)
+                if magic == _SPATIAL_INDEX_MAGIC and ver == _SPATIAL_INDEX_VERSION and c_size == file_size and c_mtime == mtime_ns:
+                    off = _SPATIAL_HEADER.size
+                    mesh_nodes: list[tuple[int, np.ndarray, np.ndarray]] = []
+                    world_mats: dict[int, np.ndarray] = {}
+                    node_mats: dict[int, tuple[int, ...]] = {}
+                    for _ in range(n_nodes):
+                        vals = _SPATIAL_NODE_HEAD.unpack_from(raw, off)
+                        off += _SPATIAL_NODE_HEAD.size
+                        nid = int(vals[0])
+                        lo = np.array(vals[2:5], dtype=np.float64)
+                        hi = np.array(vals[5:8], dtype=np.float64)
+                        wmat = np.array(vals[8:24], dtype=np.float64).reshape(4, 4)
+                        m_cnt = int(vals[24])
+                        mids = struct.unpack_from(f"<{m_cnt}i", raw, off) if m_cnt else ()
+                        off += m_cnt * 4
+                        mesh_nodes.append((nid, lo, hi))
+                        world_mats[nid] = wmat
+                        node_mats[nid] = mids
+                    (meta_len,) = struct.unpack_from("<I", raw, off)
+                    off += 4
+                    meta = json.loads(raw[off:off + meta_len].decode("utf-8"))
+                    return {
+                        "mesh_nodes": mesh_nodes,
+                        "world_mats": world_mats,
+                        "node_materials": node_mats,
+                        "buffer_views": meta.get("bufferViews") or [],
+                        "accessors": meta.get("accessors") or [],
+                        "index_path": idx_path,
+                        "from_cache": True,
+                    }
+        except Exception:
+            pass
+
+    if doc is None:
+        doc = json.loads(world_gltf.read_text(encoding="utf-8"))
+    nodes = doc.get("nodes") or []
+    meshes = doc.get("meshes") or []
+    scenes = doc.get("scenes") or [{"nodes": []}]
+    roots = scenes[doc.get("scene", 0)].get("nodes") or []
+
+    world_mats = {}
+    def _walk(nid: int, parent_mat: np.ndarray) -> None:
+        wmat = parent_mat @ _node_local_matrix(nodes[nid])
+        world_mats[nid] = wmat
+        for child in nodes[nid].get("children") or []:
+            _walk(child, wmat)
+
+    ident = np.eye(4, dtype=np.float64)
+    for r in roots:
+        _walk(r, ident)
+
+    mesh_bounds = _mesh_local_bounds(doc)
+    mesh_nodes = []
+    node_mats = {}
+    out = bytearray()
+    node_records = bytearray()
+    for nid in sorted(world_mats):
+        mid = nodes[nid].get("mesh")
+        if mid is None or mid not in mesh_bounds:
+            continue
+        wmat = world_mats[nid]
+        lo, hi = _transform_aabb(mesh_bounds[mid][0], mesh_bounds[mid][1], wmat)
+        mids = tuple(
+            int(p["material"]) if isinstance(p.get("material"), int) else -1
+            for p in (meshes[mid].get("primitives") or [])
+        )
+        mesh_nodes.append((nid, lo, hi))
+        node_mats[nid] = mids
+        node_records.extend(
+            _SPATIAL_NODE_HEAD.pack(
+                int(nid), int(mid),
+                float(lo[0]), float(lo[1]), float(lo[2]),
+                float(hi[0]), float(hi[1]), float(hi[2]),
+                *(float(x) for x in wmat.ravel()),
+                len(mids),
+            )
+        )
+        if mids:
+            node_records.extend(struct.pack(f"<{len(mids)}i", *mids))
+
+    bvs_compact = [
+        {
+            "buffer": int(bv.get("buffer", 0)),
+            "byteOffset": int(bv.get("byteOffset", 0)),
+            "byteLength": int(bv.get("byteLength", 0)),
+            "byteStride": int(bv.get("byteStride") or 0),
+        }
+        for bv in (doc.get("bufferViews") or [])
+    ]
+    accs_compact = [
+        {
+            "bufferView": int(a["bufferView"]) if "bufferView" in a else -1,
+            "byteOffset": int(a.get("byteOffset", 0)),
+            "componentType": int(a.get("componentType", 5126)),
+            "count": int(a.get("count", 0)),
+            "type": str(a.get("type", "VEC3")),
+            "normalized": bool(a.get("normalized", False)),
+        }
+        for a in (doc.get("accessors") or [])
+    ]
+    meta_bytes = json.dumps(
+        {"bufferViews": bvs_compact, "accessors": accs_compact},
+        separators=(",", ":"),
+    ).encode("utf-8")
+
+    out.extend(
+        _SPATIAL_HEADER.pack(
+            _SPATIAL_INDEX_MAGIC,
+            _SPATIAL_INDEX_VERSION,
+            file_size,
+            mtime_ns,
+            len(mesh_nodes),
+            len(doc.get("materials") or []),
+            len(bvs_compact),
+            len(accs_compact),
+        )
+    )
+    out.extend(node_records)
+    out.extend(struct.pack("<I", len(meta_bytes)))
+    out.extend(meta_bytes)
+    try:
+        tmp = idx_path.with_suffix(".bin.tmp")
+        tmp.write_bytes(out)
+        tmp.replace(idx_path)
+    except OSError:
+        pass
+
+    return {
+        "mesh_nodes": mesh_nodes,
+        "world_mats": world_mats,
+        "node_materials": node_mats,
+        "buffer_views": bvs_compact,
+        "accessors": accs_compact,
+        "index_path": idx_path,
+        "from_cache": False,
+    }
+
+
+def _select_frustum_camera_samples(
+    cam_samples: Sequence[dict[str, Any]],
+    *,
+    max_samples: int = 64,
+    cut_dist_u: float = 64.0,
+    cut_angle_deg: float = 25.0,
+    step_angle_deg: float = 12.0,
+    step_dist_u: float = 180.0,
+) -> list[dict[str, Any]]:
+    """Cut-aware + angular-velocity camera sampling so fast swings and cuts never clip walls."""
+    n = len(cam_samples)
+    if n <= 2:
+        return list(cam_samples)
+    if n <= max_samples:
+        return list(cam_samples)
+
+    def _ang_delta(a: float, b: float) -> float:
+        d = (b - a + 180.0) % 360.0 - 180.0
+        return abs(d)
+
+    def _pose_diff(s0: dict[str, Any], s1: dict[str, Any]) -> tuple[float, float]:
+        p0, p1 = s0["position"], s1["position"]
+        dist = math.sqrt((p1[0] - p0[0]) ** 2 + (p1[1] - p0[1]) ** 2 + (p1[2] - p0[2]) ** 2)
+        ang = (
+            _ang_delta(float(s0.get("pitch", 0.0)), float(s1.get("pitch", 0.0)))
+            + _ang_delta(float(s0.get("yaw", 0.0)), float(s1.get("yaw", 0.0)))
+            + _ang_delta(float(s0.get("roll", 0.0)), float(s1.get("roll", 0.0)))
+        )
+        return dist, ang
+
+    must_keep: set[int] = {0, n - 1}
+    scores: list[tuple[float, int]] = []
+    acc_ang = 0.0
+    acc_dist = 0.0
+    for i in range(1, n):
+        dist, ang = _pose_diff(cam_samples[i - 1], cam_samples[i])
+        if dist >= cut_dist_u or ang >= cut_angle_deg:
+            must_keep.add(i - 1)
+            must_keep.add(i)
+            acc_ang = 0.0
+            acc_dist = 0.0
+            continue
+        acc_ang += ang
+        acc_dist += dist
+        if acc_ang >= step_angle_deg or acc_dist >= step_dist_u:
+            scores.append((acc_ang / step_angle_deg + acc_dist / step_dist_u, i))
+            acc_ang = 0.0
+            acc_dist = 0.0
+
+    chosen: set[int] = set(must_keep)
+    # Add baseline uniform anchors so long steady shots still cover the full path.
+    baseline_slots = min(16, max(4, max_samples // 4))
+    for k in range(baseline_slots):
+        chosen.add(int(round(k * (n - 1) / max(1, baseline_slots - 1))))
+
+    if len(chosen) < max_samples:
+        scores.sort(key=lambda x: (-x[0], x[1]))
+        for _score, idx in scores:
+            if len(chosen) >= max_samples:
+                break
+            chosen.add(idx)
+
+    if len(chosen) > max_samples:
+        # Always preserve endpoints and cut boundaries first.
+        kept = sorted(must_keep)
+        if len(kept) > max_samples:
+            step = (len(kept) - 1) / float(max(1, max_samples - 1))
+            kept = [kept[int(round(k * step))] for k in range(max_samples)]
+        chosen = set(kept)
+
+    return [cam_samples[i] for i in sorted(chosen)]
 
 
 def _write_rebatched_gltf(
@@ -1470,183 +1849,53 @@ def _write_rebatched_gltf(
     cull_far_m: float = 240.0,
     cull_actor_radius_m: float = 4.0,
     map_texture_max_size: int = 0,
+    node_aabbs: dict[int, tuple[np.ndarray, np.ndarray]] | None = None,
 ) -> int:
+    """Stream spatial-cell batches directly into ``.bin`` one cell at a time to slash peak RAM."""
     nodes_src = doc.get("nodes") or []
     meshes_src = doc.get("meshes") or []
+    materials_src = doc.get("materials") or []
+    accessors_src = doc.get("accessors") or []
     buffers_src = doc.get("buffers") or []
-    mmaps: list[np.memmap] = []
-    for buf in buffers_src:
-        bpath = (world_dir / buf["uri"]).resolve()
-        mmaps.append(np.memmap(bpath, dtype=np.uint8, mode="r"))
 
-    groups: dict[tuple[int, int, int, int | None], list[tuple]] = {}
-    used_materials: set[int] = set()
-
+    # Pass 1: lightweight cell bucketing using node world AABBs (zero vertex allocations!).
+    cell_buckets: dict[tuple[int, int, int, int | None], list[tuple[int, int]]] = {}
+    mesh_bounds_local = None if node_aabbs is not None else _mesh_local_bounds(doc)
     for nid in sorted(keep_nodes):
         mid = nodes_src[nid].get("mesh")
         if mid is None or mid >= len(meshes_src):
             continue
         wmat = world_mats[nid]
-        lin = wmat[:3, :3]
-        trans = wmat[:3, 3]
-        det = float(np.linalg.det(lin))
+        det = float(np.linalg.det(wmat[:3, :3]))
         if not math.isfinite(det) or abs(det) < 1e-12:
             continue
-        norm_mat = np.linalg.inv(lin).T
-        flip_winding = det < 0.0
-
-        for prim in meshes_src[mid].get("primitives") or []:
+        if node_aabbs is not None and nid in node_aabbs:
+            lo, hi = node_aabbs[nid]
+        elif mesh_bounds_local is not None and mid in mesh_bounds_local:
+            lo, hi = _transform_aabb(mesh_bounds_local[mid][0], mesh_bounds_local[mid][1], wmat)
+        else:
+            lo = wmat[:3, 3]
+            hi = wmat[:3, 3]
+        center = 0.5 * (lo + hi)
+        cx = int(math.floor(float(center[0]) / cell_size_m))
+        cy = int(math.floor(float(center[1]) / cell_size_m))
+        cz = int(math.floor(float(center[2]) / cell_size_m))
+        for prim_idx, prim in enumerate(meshes_src[mid].get("primitives") or []):
             if prim.get("mode", 4) != 4:
                 continue
             attrs = prim.get("attributes") or {}
-            pos_idx = attrs.get("POSITION")
-            if pos_idx is None:
+            if "POSITION" not in attrs:
                 continue
-            if "indices" in prim:
-                idx = _read_gltf_accessor(doc, mmaps, prim["indices"]).ravel().astype(np.uint32, copy=False)
-            else:
-                pos_count = int(doc["accessors"][pos_idx]["count"])
-                idx = np.arange(pos_count, dtype=np.uint32)
-            if idx.size < 3:
-                continue
-            idx = idx[: (idx.size // 3) * 3]
-            if flip_winding:
-                idx = idx.reshape(-1, 3)[:, ::-1].ravel()
-
-            used, remapped_idx = np.unique(idx, return_inverse=True)
-            pos_raw = _read_gltf_accessor(doc, mmaps, pos_idx)
-            if pos_raw.shape[0] == 0 or used[-1] >= pos_raw.shape[0]:
-                continue
-            pos = pos_raw[used].astype(np.float32, copy=False)
-            wpos = (pos @ lin.T + trans).astype(np.float32)
-            idx = remapped_idx.astype(np.uint32, copy=False)
-
-            if cull_frustums:
-                kept_tris = _cull_triangles_to_frustums(
-                    wpos,
-                    idx,
-                    cull_frustums,
-                    cull_actors_m,
-                    aspect=cull_aspect,
-                    side_margin_m=cull_side_margin_m,
-                    behind_margin_m=cull_behind_margin_m,
-                    far_m=cull_far_m,
-                    actor_radius_m=cull_actor_radius_m,
-                )
-                if kept_tris.shape[0] == 0:
-                    continue
-                sub_used, sub_inv = np.unique(kept_tris.ravel(), return_inverse=True)
-                used = used[sub_used]
-                wpos = wpos[sub_used]
-                idx = sub_inv.astype(np.uint32, copy=False)
-
-            n_verts = wpos.shape[0]
-
-            if "NORMAL" in attrs:
-                nrm = _read_gltf_accessor(doc, mmaps, attrs["NORMAL"])[used].astype(np.float32, copy=False)
-                wnrm = (nrm @ norm_mat.T).astype(np.float32)
-                lens = np.linalg.norm(wnrm, axis=1, keepdims=True)
-                wnrm = np.where(lens > 1e-6, wnrm / np.maximum(lens, 1e-6), np.array([0.0, 1.0, 0.0], np.float32))
-            else:
-                wnrm = np.broadcast_to(np.array([0.0, 1.0, 0.0], np.float32), wpos.shape).copy()
-
-            wtan: np.ndarray | None = None
-            if not drop_materials and "TANGENT" in attrs:
-                tan_raw = _read_gltf_accessor(doc, mmaps, attrs["TANGENT"])[used].astype(np.float32, copy=False)
-                if tan_raw.shape[1] == 4:
-                    txyz = (tan_raw[:, :3] @ lin.T).astype(np.float32)
-                    tlens = np.linalg.norm(txyz, axis=1, keepdims=True)
-                    txyz = np.where(tlens > 1e-6, txyz / np.maximum(tlens, 1e-6), np.array([1.0, 0.0, 0.0], np.float32))
-                    tw = (-tan_raw[:, 3:4]) if flip_winding else tan_raw[:, 3:4]
-                    wtan = np.concatenate([txyz, tw], axis=1).astype(np.float32)
-
-            if "TEXCOORD_0" in attrs:
-                uv0 = _read_gltf_accessor(doc, mmaps, attrs["TEXCOORD_0"])[used, :2].astype(np.float32, copy=False)
-            else:
-                uv0 = np.zeros((n_verts, 2), dtype=np.float32)
-
-            uv1: np.ndarray | None = None
-            if not drop_materials and "TEXCOORD_1" in attrs:
-                uv1 = _read_gltf_accessor(doc, mmaps, attrs["TEXCOORD_1"])[used, :2].astype(np.float32, copy=False)
-
-            uv2: np.ndarray | None = None
-            if not drop_materials:
-                mat_idx_tmp = prim.get("material")
-                sh_name = ""
-                if mat_idx_tmp is not None and mat_idx_tmp < len(doc.get("materials") or []):
-                    vm = ((doc["materials"][mat_idx_tmp].get("extras") or {}).get("vmat") or {})
-                    if isinstance(vm, dict):
-                        sh_name = str(vm.get("ShaderName") or "").casefold()
-                cand_lm = (
-                    "TEXCOORD_2"
-                    if ("environment_blend" in sh_name or "parallax" in sh_name)
-                    else ("TEXCOORD_1" if sh_name in {
-                        "environment_layer.vfx", "environment_simple.vfx", "pbr.vfx", "generic.vfx",
-                    } else None)
-                )
-                if cand_lm is not None and cand_lm in attrs:
-                    lm_raw = _read_gltf_accessor(doc, mmaps, attrs[cand_lm])[used]
-                    if lm_raw.shape[1] >= 2:
-                        lm_2 = lm_raw[:, :2].astype(np.float32, copy=False)
-                        lmin = float(lm_2.min())
-                        lmax = float(lm_2.max())
-                        if lmin >= -0.005 and lmax <= 1.005 and (lmax - lmin) > 1e-5:
-                            uv2 = lm_2
-
-            col0: np.ndarray | None = None
-            if not drop_materials and "COLOR_0" in attrs:
-                c_raw = _read_gltf_accessor(doc, mmaps, attrs["COLOR_0"])[used].astype(np.float32, copy=False)
-                if c_raw.shape[1] == 3:
-                    col0 = np.concatenate([c_raw, np.ones((n_verts, 1), dtype=np.float32)], axis=1)
-                elif c_raw.shape[1] == 4:
-                    col0 = c_raw.copy()
-                    unpainted = (
-                        (col0[:, 0] < 0.004)
-                        & (col0[:, 1] < 0.004)
-                        & (col0[:, 2] < 0.004)
-                        & (col0[:, 3] < 0.004)
-                    )
-                    if bool(unpainted.any()):
-                        col0[unpainted] = (1.0, 1.0, 1.0, 1.0)
-                if col0 is not None:
-                    rgb = np.clip(col0[:, :3], 0.0, 1.0)
-                    col0[:, :3] = np.where(
-                        rgb <= 0.04045,
-                        rgb / 12.92,
-                        np.power((rgb + 0.055) / 1.055, 2.4),
-                    )
-
-            blend_w: np.ndarray | None = None
-            if not drop_materials and "_TEXCOORD_4" in attrs and "environment_blend" in sh_name:
-                bw_raw = _read_gltf_accessor(doc, mmaps, attrs["_TEXCOORD_4"])[used].astype(np.float32, copy=False)
-                if bw_raw.shape[1] >= 3:
-                    bw4 = (
-                        bw_raw[:, :4]
-                        if bw_raw.shape[1] >= 4
-                        else np.concatenate([bw_raw[:, :3], np.zeros((n_verts, 1), dtype=np.float32)], axis=1)
-                    )
-                    blend_w = np.clip(bw4, 0.0, 1.0)
-
-            center = 0.5 * (wpos.min(axis=0) + wpos.max(axis=0))
-            cx = int(math.floor(float(center[0]) / cell_size_m))
-            cy = int(math.floor(float(center[1]) / cell_size_m))
-            cz = int(math.floor(float(center[2]) / cell_size_m))
             mat_id = None if drop_materials else prim.get("material")
-            if mat_id is not None:
-                used_materials.add(mat_id)
-            has_uv2_flag = 1 if (uv2 is not None) else 0
-            groups.setdefault((cx, cy, cz, mat_id, has_uv2_flag), []).append(
-                (wpos, wnrm, wtan, uv0, uv1, uv2, col0, blend_w, idx)
-            )
+            cell_buckets.setdefault((cx, cy, cz, mat_id), []).append((nid, prim_idx))
 
-    del mmaps
-    if not groups:
+    if not cell_buckets:
         return 0
 
-    materials_src = doc.get("materials") or []
-    mat_remap, new_materials, new_textures, new_images, new_samplers = _remap_gltf_material_assets(
-        doc, used_materials, out_path, world_dir, map_texture_max_size
-    )
+    mmaps: list[np.memmap] = []
+    for buf in buffers_src:
+        bpath = (world_dir / buf["uri"]).resolve()
+        mmaps.append(np.memmap(bpath, dtype=np.uint8, mode="r"))
 
     bin_path = out_path.with_suffix(".bin")
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1654,6 +1903,8 @@ def _write_rebatched_gltf(
     accessors: list[dict[str, Any]] = []
     meshes_out: list[dict[str, Any]] = []
     nodes_out: list[dict[str, Any]] = []
+    raw_mat_ids: list[int | None] = []
+    used_materials: set[int] = set()
 
     with bin_path.open("wb") as bf:
         def _append_array(arr: np.ndarray, comp_type: int, acc_type: str, target: int, with_minmax: bool = False) -> int:
@@ -1679,84 +1930,246 @@ def _write_rebatched_gltf(
             accessors.append(acc)
             return aid
 
-        for key in sorted(groups.keys(), key=lambda k: (k[0], k[1], k[2], -1 if k[3] is None else k[3], k[4])):
-            cx, cy, cz, mat_id, _has_lm_flag = key
-            parts = groups[key]
-            has_tan = any(p[2] is not None for p in parts)
-            has_uv1 = any(p[4] is not None for p in parts)
-            has_lm = any(p[5] is not None for p in parts)
-            has_col0 = any(p[6] is not None for p in parts)
-            has_blend = any(p[7] is not None for p in parts)
+        sorted_keys = sorted(cell_buckets.keys(), key=lambda k: (k[0], k[1], k[2], -1 if k[3] is None else k[3]))
+        for key in sorted_keys:
+            cx, cy, cz, mat_id = key
+            entries = cell_buckets.pop(key)
+            sub_groups: dict[int, list[tuple]] = {}
+            sh_name = ""
+            if not drop_materials and mat_id is not None and mat_id < len(materials_src):
+                vm = ((materials_src[mat_id].get("extras") or {}).get("vmat") or {})
+                if isinstance(vm, dict):
+                    sh_name = str(vm.get("ShaderName") or "").casefold()
 
-            pos_list, nrm_list, tan_list = [], [], []
-            uv0_list, uv1_list, lm_list, col0_list, blend_list, idx_list = [], [], [], [], [], []
-            v_off = 0
-            for wpos, wnrm, wtan, uv0, uv1, lm_uv, col0, blend_w, idx in parts:
-                nv = wpos.shape[0]
-                pos_list.append(wpos)
-                nrm_list.append(wnrm)
-                uv0_list.append(uv0)
+            for nid, prim_idx in entries:
+                mid = nodes_src[nid]["mesh"]
+                prim = meshes_src[mid]["primitives"][prim_idx]
+                attrs = prim["attributes"]
+                pos_idx = attrs["POSITION"]
+                wmat = world_mats[nid]
+                lin = wmat[:3, :3]
+                trans = wmat[:3, 3]
+                det = float(np.linalg.det(lin))
+                norm_mat = np.linalg.inv(lin).T
+                flip_winding = det < 0.0
+
+                if "indices" in prim:
+                    idx = _read_gltf_accessor(doc, mmaps, prim["indices"]).ravel().astype(np.uint32, copy=False)
+                else:
+                    idx = np.arange(int(accessors_src[pos_idx]["count"]), dtype=np.uint32)
+                if idx.size < 3:
+                    continue
+                idx = idx[: (idx.size // 3) * 3]
+                if flip_winding:
+                    idx = idx.reshape(-1, 3)[:, ::-1].ravel()
+
+                used, remapped_idx = np.unique(idx, return_inverse=True)
+                pos_raw = _read_gltf_accessor(doc, mmaps, pos_idx)
+                if pos_raw.shape[0] == 0 or used[-1] >= pos_raw.shape[0]:
+                    continue
+                pos = pos_raw[used].astype(np.float32, copy=False)
+                wpos = (pos @ lin.T + trans).astype(np.float32)
+                idx = remapped_idx.astype(np.uint32, copy=False)
+
+                if cull_frustums:
+                    kept_tris = _cull_triangles_to_frustums(
+                        wpos,
+                        idx,
+                        cull_frustums,
+                        cull_actors_m,
+                        aspect=cull_aspect,
+                        side_margin_m=cull_side_margin_m,
+                        behind_margin_m=cull_behind_margin_m,
+                        far_m=cull_far_m,
+                        actor_radius_m=cull_actor_radius_m,
+                    )
+                    if kept_tris.shape[0] == 0:
+                        continue
+                    sub_used, sub_inv = np.unique(kept_tris.ravel(), return_inverse=True)
+                    used = used[sub_used]
+                    wpos = wpos[sub_used]
+                    idx = sub_inv.astype(np.uint32, copy=False)
+
+                n_verts = wpos.shape[0]
+
+                if "NORMAL" in attrs:
+                    nrm = _read_gltf_accessor(doc, mmaps, attrs["NORMAL"])[used].astype(np.float32, copy=False)
+                    wnrm = (nrm @ norm_mat.T).astype(np.float32)
+                    lens = np.linalg.norm(wnrm, axis=1, keepdims=True)
+                    wnrm = np.where(lens > 1e-6, wnrm / np.maximum(lens, 1e-6), np.array([0.0, 1.0, 0.0], np.float32))
+                else:
+                    wnrm = np.broadcast_to(np.array([0.0, 1.0, 0.0], np.float32), wpos.shape).copy()
+
+                wtan: np.ndarray | None = None
+                if not drop_materials and "TANGENT" in attrs:
+                    tan_raw = _read_gltf_accessor(doc, mmaps, attrs["TANGENT"])[used].astype(np.float32, copy=False)
+                    if tan_raw.shape[1] == 4:
+                        txyz = (tan_raw[:, :3] @ lin.T).astype(np.float32)
+                        tlens = np.linalg.norm(txyz, axis=1, keepdims=True)
+                        txyz = np.where(tlens > 1e-6, txyz / np.maximum(tlens, 1e-6), np.array([1.0, 0.0, 0.0], np.float32))
+                        tw = (-tan_raw[:, 3:4]) if flip_winding else tan_raw[:, 3:4]
+                        wtan = np.concatenate([txyz, tw], axis=1).astype(np.float32)
+
+                if "TEXCOORD_0" in attrs:
+                    uv0 = _read_gltf_accessor(doc, mmaps, attrs["TEXCOORD_0"])[used, :2].astype(np.float32, copy=False)
+                else:
+                    uv0 = np.zeros((n_verts, 2), dtype=np.float32)
+
+                uv1: np.ndarray | None = None
+                if not drop_materials and "TEXCOORD_1" in attrs:
+                    uv1 = _read_gltf_accessor(doc, mmaps, attrs["TEXCOORD_1"])[used, :2].astype(np.float32, copy=False)
+
+                uv2: np.ndarray | None = None
+                if not drop_materials:
+                    cand_lm = (
+                        "TEXCOORD_2"
+                        if ("environment_blend" in sh_name or "parallax" in sh_name)
+                        else ("TEXCOORD_1" if sh_name in {
+                            "environment_layer.vfx", "environment_simple.vfx", "pbr.vfx", "generic.vfx",
+                        } else None)
+                    )
+                    if cand_lm is not None and cand_lm in attrs:
+                        lm_raw = _read_gltf_accessor(doc, mmaps, attrs[cand_lm])[used]
+                        if lm_raw.shape[1] >= 2:
+                            lm_2 = lm_raw[:, :2].astype(np.float32, copy=False)
+                            lmin = float(lm_2.min())
+                            lmax = float(lm_2.max())
+                            if lmin >= -0.005 and lmax <= 1.005 and (lmax - lmin) > 1e-5:
+                                uv2 = lm_2
+
+                col0: np.ndarray | None = None
+                if not drop_materials and "COLOR_0" in attrs:
+                    c_raw = _read_gltf_accessor(doc, mmaps, attrs["COLOR_0"])[used].astype(np.float32, copy=False)
+                    if c_raw.shape[1] == 3:
+                        col0 = np.concatenate([c_raw, np.ones((n_verts, 1), dtype=np.float32)], axis=1)
+                    elif c_raw.shape[1] == 4:
+                        col0 = c_raw.copy()
+                        unpainted = (
+                            (col0[:, 0] < 0.004)
+                            & (col0[:, 1] < 0.004)
+                            & (col0[:, 2] < 0.004)
+                            & (col0[:, 3] < 0.004)
+                        )
+                        if bool(unpainted.any()):
+                            col0[unpainted] = (1.0, 1.0, 1.0, 1.0)
+                    if col0 is not None:
+                        rgb = np.clip(col0[:, :3], 0.0, 1.0)
+                        col0[:, :3] = np.where(
+                            rgb <= 0.04045,
+                            rgb / 12.92,
+                            np.power((rgb + 0.055) / 1.055, 2.4),
+                        )
+
+                blend_w: np.ndarray | None = None
+                if not drop_materials and "_TEXCOORD_4" in attrs and "environment_blend" in sh_name:
+                    bw_raw = _read_gltf_accessor(doc, mmaps, attrs["_TEXCOORD_4"])[used].astype(np.float32, copy=False)
+                    if bw_raw.shape[1] >= 3:
+                        bw4 = (
+                            bw_raw[:, :4]
+                            if bw_raw.shape[1] >= 4
+                            else np.concatenate([bw_raw[:, :3], np.zeros((n_verts, 1), dtype=np.float32)], axis=1)
+                        )
+                        blend_w = np.clip(bw4, 0.0, 1.0)
+
+                has_uv2_flag = 1 if (uv2 is not None) else 0
+                sub_groups.setdefault(has_uv2_flag, []).append(
+                    (wpos, wnrm, wtan, uv0, uv1, uv2, col0, blend_w, idx)
+                )
+
+            # Flush this single spatial cell immediately to disk and release its NumPy buffers!
+            for has_lm_flag in sorted(sub_groups):
+                parts = sub_groups.pop(has_lm_flag)
+                has_tan = any(p[2] is not None for p in parts)
+                has_uv1 = any(p[4] is not None for p in parts)
+                has_lm = any(p[5] is not None for p in parts)
+                has_col0 = any(p[6] is not None for p in parts)
+                has_blend = any(p[7] is not None for p in parts)
+
+                pos_list, nrm_list, tan_list = [], [], []
+                uv0_list, uv1_list, lm_list, col0_list, blend_list, idx_list = [], [], [], [], [], []
+                v_off = 0
+                for wpos, wnrm, wtan, uv0, uv1, lm_uv, col0, blend_w, idx in parts:
+                    nv = wpos.shape[0]
+                    pos_list.append(wpos)
+                    nrm_list.append(wnrm)
+                    uv0_list.append(uv0)
+                    if has_tan:
+                        tan_list.append(
+                            wtan if wtan is not None
+                            else np.broadcast_to(np.array([1.0, 0.0, 0.0, 1.0], np.float32), (nv, 4)).copy()
+                        )
+                    if has_uv1:
+                        uv1_list.append(uv1 if uv1 is not None else np.zeros((nv, 2), dtype=np.float32))
+                    if has_lm:
+                        lm_list.append(lm_uv if lm_uv is not None else np.zeros((nv, 2), dtype=np.float32))
+                    if has_col0 or has_blend:
+                        col0_list.append(col0 if col0 is not None else np.ones((nv, 4), dtype=np.float32))
+                    if has_blend:
+                        blend_list.append(blend_w if blend_w is not None else np.zeros((nv, 4), dtype=np.float32))
+                    idx_list.append(idx + v_off)
+                    v_off += nv
+
+                all_pos = np.concatenate(pos_list, axis=0)
+                all_nrm = np.concatenate(nrm_list, axis=0)
+                all_uv0 = np.concatenate(uv0_list, axis=0)
+                all_idx = np.concatenate(idx_list, axis=0)
+
+                prim_attrs: dict[str, int] = {
+                    "POSITION": _append_array(all_pos, 5126, "VEC3", 34962, with_minmax=True),
+                    "NORMAL": _append_array(all_nrm, 5126, "VEC3", 34962),
+                    "TEXCOORD_0": _append_array(all_uv0, 5126, "VEC2", 34962),
+                }
                 if has_tan:
-                    tan_list.append(
-                        wtan if wtan is not None
-                        else np.broadcast_to(np.array([1.0, 0.0, 0.0, 1.0], np.float32), (nv, 4)).copy()
-                    )
+                    prim_attrs["TANGENT"] = _append_array(np.concatenate(tan_list, axis=0), 5126, "VEC4", 34962)
                 if has_uv1:
-                    uv1_list.append(uv1 if uv1 is not None else np.zeros((nv, 2), dtype=np.float32))
+                    prim_attrs["TEXCOORD_1"] = _append_array(np.concatenate(uv1_list, axis=0), 5126, "VEC2", 34962)
                 if has_lm:
-                    lm_list.append(lm_uv if lm_uv is not None else np.zeros((nv, 2), dtype=np.float32))
+                    if not has_uv1:
+                        prim_attrs["TEXCOORD_1"] = _append_array(
+                            np.zeros((all_pos.shape[0], 2), dtype=np.float32), 5126, "VEC2", 34962
+                        )
+                    prim_attrs["TEXCOORD_2"] = _append_array(np.concatenate(lm_list, axis=0), 5126, "VEC2", 34962)
                 if has_col0 or has_blend:
-                    col0_list.append(col0 if col0 is not None else np.ones((nv, 4), dtype=np.float32))
+                    prim_attrs["COLOR_0"] = _append_array(np.concatenate(col0_list, axis=0), 5126, "VEC4", 34962)
                 if has_blend:
-                    blend_list.append(blend_w if blend_w is not None else np.zeros((nv, 4), dtype=np.float32))
-                idx_list.append(idx + v_off)
-                v_off += nv
+                    prim_attrs["COLOR_1"] = _append_array(np.concatenate(blend_list, axis=0), 5126, "VEC4", 34962)
 
-            all_pos = np.concatenate(pos_list, axis=0)
-            all_nrm = np.concatenate(nrm_list, axis=0)
-            all_uv0 = np.concatenate(uv0_list, axis=0)
-            all_idx = np.concatenate(idx_list, axis=0)
+                idx_acc = _append_array(all_idx, 5125, "SCALAR", 34963)
+                prim_out: dict[str, Any] = {"attributes": prim_attrs, "indices": idx_acc}
+                mat_label = "shell"
+                if mat_id is not None:
+                    used_materials.add(mat_id)
+                    mat_label = str(materials_src[mat_id].get("name") or f"m{mat_id}")[:24]
+                mesh_idx = len(meshes_out)
+                name = f"cell_{cx}_{cy}_{cz}__{mat_label}"
+                mesh_doc: dict[str, Any] = {"name": name, "primitives": [prim_out]}
+                mesh_extras: dict[str, Any] = {}
+                if has_lm:
+                    mesh_extras["dolly_lightmap_uv"] = 2
+                if has_blend:
+                    mesh_extras["dolly_blend_weights_col"] = 1
+                if mesh_extras:
+                    mesh_doc["extras"] = mesh_extras
+                meshes_out.append(mesh_doc)
+                raw_mat_ids.append(mat_id)
+                nodes_out.append({"name": name, "mesh": mesh_idx})
 
-            prim_attrs: dict[str, int] = {
-                "POSITION": _append_array(all_pos, 5126, "VEC3", 34962, with_minmax=True),
-                "NORMAL": _append_array(all_nrm, 5126, "VEC3", 34962),
-                "TEXCOORD_0": _append_array(all_uv0, 5126, "VEC2", 34962),
-            }
-            if has_tan:
-                prim_attrs["TANGENT"] = _append_array(np.concatenate(tan_list, axis=0), 5126, "VEC4", 34962)
-            if has_uv1:
-                prim_attrs["TEXCOORD_1"] = _append_array(np.concatenate(uv1_list, axis=0), 5126, "VEC2", 34962)
-            if has_lm:
-                if not has_uv1:
-                    prim_attrs["TEXCOORD_1"] = _append_array(
-                        np.zeros((all_pos.shape[0], 2), dtype=np.float32), 5126, "VEC2", 34962
-                    )
-                prim_attrs["TEXCOORD_2"] = _append_array(np.concatenate(lm_list, axis=0), 5126, "VEC2", 34962)
-            if has_col0 or has_blend:
-                prim_attrs["COLOR_0"] = _append_array(np.concatenate(col0_list, axis=0), 5126, "VEC4", 34962)
-            if has_blend:
-                prim_attrs["COLOR_1"] = _append_array(np.concatenate(blend_list, axis=0), 5126, "VEC4", 34962)
-
-            idx_acc = _append_array(all_idx, 5125, "SCALAR", 34963)
-            prim_out: dict[str, Any] = {"attributes": prim_attrs, "indices": idx_acc}
-            mat_label = "shell"
-            if mat_id is not None:
-                prim_out["material"] = mat_remap[mat_id]
-                mat_label = str(materials_src[mat_id].get("name") or f"m{mat_id}")[:24]
-            mesh_idx = len(meshes_out)
-            name = f"cell_{cx}_{cy}_{cz}__{mat_label}"
-            mesh_doc: dict[str, Any] = {"name": name, "primitives": [prim_out]}
-            mesh_extras: dict[str, Any] = {}
-            if has_lm:
-                mesh_extras["dolly_lightmap_uv"] = 2
-            if has_blend:
-                mesh_extras["dolly_blend_weights_col"] = 1
-            if mesh_extras:
-                mesh_doc["extras"] = mesh_extras
-            meshes_out.append(mesh_doc)
-            nodes_out.append({"name": name, "mesh": mesh_idx})
+                del parts, pos_list, nrm_list, tan_list, uv0_list, uv1_list, lm_list, col0_list, blend_list, idx_list
+                del all_pos, all_nrm, all_uv0, all_idx
 
         total_bytes = bf.tell()
+
+    del mmaps
+    if not nodes_out:
+        bin_path.unlink(missing_ok=True)
+        return 0
+
+    mat_remap, new_materials, new_textures, new_images, new_samplers = _remap_gltf_material_assets(
+        doc, used_materials, out_path, world_dir, map_texture_max_size
+    )
+    for mdoc, raw_mid in zip(meshes_out, raw_mat_ids):
+        if raw_mid is not None:
+            mdoc["primitives"][0]["material"] = mat_remap[raw_mid]
 
     _write_gltf_doc(
         out_path, doc, "DollyRebatchedSlice", list(range(len(nodes_out))),
@@ -2205,45 +2618,30 @@ def slice_world_gltf(
     roots = scenes[doc.get("scene", 0)].get("nodes") or []
 
     parent_map: dict[int, int] = {}
-    world_mats: dict[int, np.ndarray] = {}
-
-    def _walk(nid: int, parent_mat: np.ndarray) -> None:
-        wmat = parent_mat @ _node_local_matrix(nodes[nid])
-        world_mats[nid] = wmat
-        for child in nodes[nid].get("children") or []:
+    for nid, node in enumerate(nodes):
+        for child in node.get("children") or []:
             parent_map[child] = nid
-            _walk(child, wmat)
 
-    ident = np.eye(4, dtype=np.float64)
-    for r in roots:
-        _walk(r, ident)
+    spatial = build_or_load_spatial_index(exported.world_gltf, doc=doc)
+    world_mats: dict[int, np.ndarray] = spatial["world_mats"]
+    mesh_nodes: list[tuple[int, np.ndarray, np.ndarray]] = spatial["mesh_nodes"]
+    node_aabbs: dict[int, tuple[np.ndarray, np.ndarray]] = {nid: (lo, hi) for nid, lo, hi in mesh_nodes}
 
     try:
         _ensure_world_snow_skyheight(doc, world_mats, exported.world_dir, res=1024)
     except Exception:
         pass
 
-    mesh_bounds = _mesh_local_bounds(doc)
-    mesh_nodes: list[tuple[int, np.ndarray, np.ndarray]] = []
-    for nid, wmat in world_mats.items():
-        mid = nodes[nid].get("mesh")
-        if mid is None or mid not in mesh_bounds:
-            continue
-        lo, hi = _transform_aabb(mesh_bounds[mid][0], mesh_bounds[mid][1], wmat)
-        mesh_nodes.append((nid, lo, hi))
-
     if map_mode == "full_unsliced":
         ring1_ids = {nid for nid, _, _ in mesh_nodes}
         r1_path = out_dir / "ring1_visible.gltf"
         _write_subset_gltf(doc, ring1_ids, parent_map, r1_path, exported.world_dir)
+        del doc
+        gc.collect()
         return SlicedWorldGltf(r1_path, None, len(ring1_ids), 0, 0, exported.environment.lights[:64])
 
     aspect = float(width) / max(1.0, float(height))
-    if len(cam_samples) > 24:
-        step = (len(cam_samples) - 1) / 23.0
-        picked = [cam_samples[int(round(k * step))] for k in range(24)]
-    else:
-        picked = list(cam_samples)
+    picked = _select_frustum_camera_samples(cam_samples, max_samples=64)
 
     frustums = []
     cam_positions = []
@@ -2337,12 +2735,14 @@ def slice_world_gltf(
                 cull_far_m=far_limit_m,
                 cull_actor_radius_m=4.0 if map_mode == "strict_frustum" else 8.0,
                 map_texture_max_size=map_texture_max_size,
+                node_aabbs=node_aabbs,
             )
         elif len(ring1_ids) > 1200:
             _write_rebatched_gltf(
                 doc, ring1_ids, world_mats, r1_path, exported.world_dir,
                 cell_size_m=96.0, drop_materials=False,
                 map_texture_max_size=map_texture_max_size,
+                node_aabbs=node_aabbs,
             )
         else:
             _write_subset_gltf(
@@ -2357,9 +2757,14 @@ def slice_world_gltf(
             _write_rebatched_gltf(
                 doc, ring2_ids, world_mats, r2_path, exported.world_dir,
                 cell_size_m=48.0, drop_materials=True,
+                node_aabbs=node_aabbs,
             )
         else:
             _write_subset_gltf(doc, ring2_ids, parent_map, r2_path, exported.world_dir)
+
+    # Release the parsed world.gltf JSON and spatial structures immediately to cut peak RAM.
+    del doc, nodes, parent_map, world_mats, node_aabbs, mesh_nodes, ring1, remaining, spatial
+    gc.collect()
 
     # Filter Deadlock map lights (light_omni2 / light_barn / light_spot) to those affecting the shot.
     # Always prioritize Source 2 directlight=2/3 (Dynamic / Stationary) lights first because their

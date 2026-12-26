@@ -23,6 +23,7 @@
 #include "dolly_light_mount_wire.hpp"
 #include "dolly_killfeed_wire.hpp"
 #include "dolly_render_queue_wire.hpp"
+#include "dolly_custom_mesh_dx11.hpp"
 #include "dolly_hero_portrait.hpp"
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -428,7 +429,15 @@ enum class EditorAction : std::uint32_t {
     // (op 0: set pole pos, op 1: clear pole to roll, op 2: switch target space,
     // op 3: switch pole space), pose[1..3] = xyz (or roll in pose[1] for op 1),
     // pose[4] = target uid (Object space), pose[5] = bone_key (Object space), pose[6] = 0.
-    SceneSandboxRigIkSpace
+    SceneSandboxRigIkSpace,
+    // Drop 6 Track A: Custom .glb/.obj meshes & procedural 3D Text (C6-2/C6-3):
+    //   272 SceneSandboxPlaceMesh: value 0 = open desktop import, 1 = place 3D Text,
+    //       >=2 = place custom catalog index (value - 2); pose[0..2] = world pos, pose[3] = yaw.
+    //   273 SceneSandboxSetMeshLook: value = placed index (0..63), pose[0] = op (0 shader/unlit,
+    //       1 emissive rgb+intensity, 2 roughness/metallic/outline, 3 text3d geom/font,
+    //       4 text3d content replace chunks, 5 text3d content append chunks).
+    SceneSandboxPlaceMesh,
+    SceneSandboxSetMeshLook
 };
 static_assert(static_cast<std::uint32_t>(EditorAction::SetCameraEase) == 207 &&
                   static_cast<std::uint32_t>(EditorAction::SceneAnimClipboard) == 208,
@@ -612,10 +621,12 @@ static_assert(static_cast<std::uint32_t>(EditorAction::ApplyCameraRig) == 247 &&
                   static_cast<std::uint32_t>(EditorAction::RenderQueueCancelAll) == 268 &&
                   static_cast<std::uint32_t>(EditorAction::SetOpticalStillConfig) == 269 &&
                   static_cast<std::uint32_t>(EditorAction::SceneSandboxRigFacePins) == 270 &&
-                  static_cast<std::uint32_t>(EditorAction::SceneSandboxRigIkSpace) == 271,
-              "Stable Wave 1, Wave 2, AOV, Cinema Craft, Drop 2, Drop 3, and Drop 4 editor action IDs");
-constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxRigIkSpace;
-static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 271, "Last editor action ID");
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxRigIkSpace) == 271 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxPlaceMesh) == 272 &&
+                  static_cast<std::uint32_t>(EditorAction::SceneSandboxSetMeshLook) == 273,
+              "Stable Wave 1, Wave 2, AOV, Cinema Craft, Drop 2, Drop 3, Drop 4, and Drop 6 editor action IDs");
+constexpr EditorAction kEditorActionLast = EditorAction::SceneSandboxSetMeshLook;
+static_assert(static_cast<std::uint32_t>(kEditorActionLast) == 273, "Last editor action ID");
 constexpr unsigned kEditorAovFieldBeautyHdr = 0, kEditorAovFieldPlayersHdr = 1,
                    kEditorAovFieldEmission = 2, kEditorAovFieldShadows = 3,
                    kEditorAovFieldShadowAo = 4, kEditorAovFieldMultipart = 5,
@@ -987,6 +998,8 @@ constexpr bool editor_action_accepts_pose(EditorAction a) noexcept {
     case A::RenderQueueSkipJob:
     case A::RenderQueueRetryJob:
     case A::SetOpticalStillConfig:
+    case A::SceneSandboxPlaceMesh:
+    case A::SceneSandboxSetMeshLook:
         return true;
     default:
         return false;
@@ -1999,6 +2012,9 @@ killfeed_wire::Config editor_killfeed_config() noexcept;
 void editor_set_killfeed_config_for_test(const killfeed_wire::Config* cfg) noexcept;
 render_queue_wire::Snapshot editor_render_queue_snapshot() noexcept;
 void editor_set_render_queue_snapshot_for_test(const render_queue_wire::Snapshot* snap) noexcept;
+std::shared_ptr<const custom_mesh_wire::Config> editor_custom_mesh_snapshot() noexcept;
+void editor_set_custom_mesh_snapshot_for_test(
+    std::shared_ptr<const custom_mesh_wire::Config> snap) noexcept;
 SceneSandboxRuntimeStatus editor_scene_sandbox_status() noexcept;
 bool editor_camera_list(EditorCameraList& out) noexcept;
 bool editor_bones_snapshot(EditorBones& out) noexcept;

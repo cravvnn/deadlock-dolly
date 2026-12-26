@@ -32,6 +32,8 @@ OBJECTS = (
     ("stock_prop", "Stock prop", "Props", "box", 48.0, 48.0, 48.0, ""),
     ("plume", "Volumetric plume", "Atmosphere", "arrow", 32.0, 32.0, 32.0, ""),
     ("fog_volume", "Fog volume", "Atmosphere", "box", 64.0, 64.0, 48.0, ""),
+    ("custom_mesh", "Custom mesh", "Props", "box", 48.0, 48.0, 48.0, ""),
+    ("text3d", "3D Text", "Props", "box", 64.0, 24.0, 12.0, ""),
 )
 PROXY_SHAPES = ("box", "sphere", "cylinder", "arrow")
 MAX_OBJECTS = 64
@@ -73,6 +75,9 @@ PLUME_ID = "plume"
 MAX_PLUMES = 16
 FOG_VOLUME_ID = "fog_volume"
 MAX_FOG_VOLUMES = 16
+CUSTOM_MESH_ID = "custom_mesh"
+TEXT3D_ID = "text3d"
+CUSTOM_MESH_IDS = (CUSTOM_MESH_ID, TEXT3D_ID)
 
 
 def object_index(name: str) -> int:
@@ -109,6 +114,14 @@ def is_fog_volume_id(name: str) -> bool:
     return name == FOG_VOLUME_ID
 
 
+def is_custom_mesh_id(name: str) -> bool:
+    return name in CUSTOM_MESH_IDS
+
+
+def is_text3d_id(name: str) -> bool:
+    return name == TEXT3D_ID
+
+
 def light_type_for(name: str) -> str:
     return LIGHT_LIBRARY_TYPES.get(name, "spot")
 
@@ -124,6 +137,7 @@ def catalog() -> list[dict]:
              "size": [item[4], item[5], item[6]], "model": item[7],
              "kind": ("light" if item[0] in LIGHT_LIBRARY_TYPES
                       else "plume" if item[0] == PLUME_ID
-                      else "fog_volume" if item[0] == FOG_VOLUME_ID else "prop"),
+                      else "fog_volume" if item[0] == FOG_VOLUME_ID
+                      else "custom_mesh" if item[0] in CUSTOM_MESH_IDS else "prop"),
              "light_type": LIGHT_LIBRARY_TYPES.get(item[0], "")}
             for item in OBJECTS]

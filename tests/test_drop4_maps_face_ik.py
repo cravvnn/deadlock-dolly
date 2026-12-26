@@ -220,7 +220,7 @@ class FacePinsAndIkPoleSpaceTests(unittest.TestCase):
     def test_action_ids_and_atomic_face_pin_deltas(self):
         from dolly.editor_actions import ACTION_ORDER
         actions = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        self.assertEqual(editor_wire.LAST_ACTION, 271)
+        self.assertEqual(editor_wire.LAST_ACTION, 273)
         self.assertEqual(actions[270], "scene_sandbox_rig_face_pins")
         self.assertEqual(actions[271], "scene_sandbox_rig_ik_space")
 

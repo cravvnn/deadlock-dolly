@@ -19,11 +19,12 @@ from .fog_volumes import (FOG_DEFAULT_COLOR, FOG_DEFAULT_DENSITY,
                           FOG_DEFAULT_EDGE_FALLOFF, FOG_DEFAULT_EXTENTS,
                           FOG_DEFAULT_HEIGHT_FALLOFF, FOG_DEFAULT_SHAPE,
                           FOG_SHAPE_LIGHT_TYPES, FOG_SHAPES)
-from .object_library import (FOG_VOLUME_ID, LIGHT_TYPE_IDS, MAX_FOG_VOLUMES,
-                             MAX_OBJECTS, MAX_PLUMES, OBJECT_IDS, OBJECT_LABELS,
-                             PLUME_ID, STOCK_PROP_ID, is_fog_volume_id,
-                             is_light_id, is_plume_id, light_library_id,
-                             light_type_for)
+from .object_library import (CUSTOM_MESH_ID, FOG_VOLUME_ID, LIGHT_TYPE_IDS,
+                             MAX_FOG_VOLUMES, MAX_OBJECTS, MAX_PLUMES,
+                             OBJECT_IDS, OBJECT_LABELS, PLUME_ID,
+                             STOCK_PROP_ID, TEXT3D_ID, is_custom_mesh_id,
+                             is_fog_volume_id, is_light_id, is_plume_id,
+                             light_library_id, light_type_for)
 from .object_model import (DEFAULT_COLOR, DEFAULT_INNER_CONE, DEFAULT_INTENSITY,
                            DEFAULT_OUTER_CONE, DEFAULT_RADIUS, NAME_MAX,
                            PLUME_DEFAULT_COLOR, PLUME_DEFAULT_CONE, PLUME_DEFAULT_DENSITY,
@@ -106,6 +107,7 @@ def place(project, library_id, position, *, angles=None, scale=1.0, model="", na
         raise ValueError("Placement needs a world position")
     plume = is_plume_id(library_id)
     fog_vol = is_fog_volume_id(library_id)
+    custom_mesh = is_custom_mesh_id(library_id)
     if plume:
         _check_plume_room(current)
     if fog_vol:
@@ -115,15 +117,19 @@ def place(project, library_id, position, *, angles=None, scale=1.0, model="", na
     assign_uids(existing)
     light = is_light_id(library_id)
     item = PlacedObject(library_id=library_id,
-                        model="" if light or plume or fog_vol else str(model),
+                        model="" if light or plume or fog_vol or custom_mesh else str(model),
                         position=[float(v) for v in position],
                         angles=[float(v) for v in (angles or (0.0, 0.0, 0.0))],
                         scale=float(scale),
                         kind=("light" if light else "plume" if plume
-                              else "fog_volume" if fog_vol else "prop"),
+                              else "fog_volume" if fog_vol
+                              else "custom_mesh" if custom_mesh else "prop"),
                         name=str(name), uid=_next_uid(existing),
                         light_type=str(light_type or (FOG_SHAPE_LIGHT_TYPES[FOG_DEFAULT_SHAPE]
                                                       if fog_vol else light_type_for(library_id))))
+    if custom_mesh:
+        item.color = [1.0, 1.0, 1.0]
+        item.cast_shadows = False
     if plume:
         item.color = list(PLUME_DEFAULT_COLOR)
         item.intensity = PLUME_DEFAULT_DENSITY
@@ -231,6 +237,45 @@ def place_fog_volume(project, position, *, shape=FOG_DEFAULT_SHAPE,
     item.color = [float(v) for v in color]
     item.softness = float(edge_falloff)
     item.fog_height_falloff = float(height_falloff)
+    candidate.validate()
+    return candidate
+
+
+def place_custom_mesh(project, mesh_path: str, position, *, name: str = "",
+                      angles=None, scale: float = 1.0, shader: str = "lit_npr",
+                      unlit: bool = False):
+    from pathlib import Path
+    if not isinstance(mesh_path, str) or not mesh_path.strip():
+        raise ValueError("Choose a .glb or .obj mesh file")
+    label = name or Path(mesh_path).stem or "Custom Mesh"
+    candidate = place(project, CUSTOM_MESH_ID, position, angles=angles,
+                      scale=scale, name=label[:NAME_MAX])
+    item = candidate.objects[-1]
+    item.mesh_path = mesh_path.strip()
+    item.mesh_shader = str(shader or "lit_npr")
+    item.mesh_unlit = bool(unlit)
+    candidate.validate()
+    return candidate
+
+
+def place_text3d(project, text: str = "DOLLY", position=(0.0, 0.0, 0.0), *,
+                 font: str = "Segoe UI", size: float = 24.0, extrude: float = 4.0,
+                 bevel: float = 0.5, name: str = "", angles=None, scale: float = 1.0,
+                 shader: str = "lit_npr", unlit: bool = False):
+    clean_text = str(text if text is not None else "DOLLY")
+    taken = {obj.name for obj in objects(project) if obj.name}
+    base_name = name or (clean_text.strip()[:32] if clean_text.strip() else "3D Text")
+    label = _unique_light_name(base_name, taken) if base_name in taken else base_name
+    candidate = place(project, TEXT3D_ID, position, angles=angles,
+                      scale=scale, name=label[:NAME_MAX])
+    item = candidate.objects[-1]
+    item.text3d_content = clean_text
+    item.text3d_font = str(font or "Segoe UI")
+    item.text3d_size = float(size)
+    item.text3d_extrude = float(extrude)
+    item.text3d_bevel = float(bevel)
+    item.mesh_shader = str(shader or "lit_npr")
+    item.mesh_unlit = bool(unlit)
     candidate.validate()
     return candidate
 
@@ -671,7 +716,11 @@ _LIGHT_FIELDS = frozenset(("light_type", "color", "intensity", "radius", "inner_
                            "lock_on_mode", "lock_target_uid", "lock_anchor",
                            "isolation_mode", "isolation_target_uid",
                            "beam_haze", "beam_haze_intensity",
-                           "beam_haze_g", "beam_haze_falloff"))
+                           "beam_haze_g", "beam_haze_falloff",
+                           "mesh_path", "mesh_shader", "mesh_unlit", "mesh_emissive_color",
+                           "mesh_emissive", "mesh_roughness", "mesh_metallic", "mesh_outline",
+                           "text3d_content", "text3d_font", "text3d_size", "text3d_extrude",
+                           "text3d_bevel"))
 
 
 def set_properties(project, index, **changes):
@@ -759,6 +808,25 @@ def set_properties(project, index, **changes):
                 raise ValueError("A placed prop is not a light")
             from . import light_mount_wire as lmw
             setattr(item, name, lmw.normalize_anchor(value))
+        elif name in ("mesh_path", "mesh_shader", "text3d_content", "text3d_font"):
+            if not item.is_custom_mesh:
+                raise ValueError("Only a custom mesh or 3D Text has mesh settings")
+            setattr(item, name, str(value))
+        elif name == "mesh_unlit":
+            if not item.is_custom_mesh:
+                raise ValueError("Only a custom mesh or 3D Text has mesh settings")
+            if type(value) is not bool:
+                raise ValueError("mesh unlit must be true or false")
+            item.mesh_unlit = value
+        elif name == "mesh_emissive_color":
+            if not item.is_custom_mesh:
+                raise ValueError("Only a custom mesh or 3D Text has mesh settings")
+            item.mesh_emissive_color = [float(v) for v in value]
+        elif name in ("mesh_emissive", "mesh_roughness", "mesh_metallic", "mesh_outline",
+                      "text3d_size", "text3d_extrude", "text3d_bevel"):
+            if not item.is_custom_mesh:
+                raise ValueError("Only a custom mesh or 3D Text has mesh settings")
+            setattr(item, name, float(value))
         elif name == "isolation_mode":
             if not item.is_light:
                 raise ValueError("A placed prop is not a light")

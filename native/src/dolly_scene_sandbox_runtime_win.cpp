@@ -26,6 +26,7 @@
 #include "dolly_rig_ik.hpp"
 #include "dolly_rig_morphs.hpp"
 #include "dolly_hero_relight_dx11.hpp"
+#include "dolly_custom_mesh_dx11.hpp"
 #include "dolly_light_mount.hpp"
 #include "dolly_player_capture.hpp"
 #include "dolly_scene_sandbox_runtime.hpp"
@@ -5892,6 +5893,10 @@ void publish_plumes(const Config* config) noexcept {
                                                         std::uint32_t(next_iso.size()))
                : 0u;
     hero_relight::submit_lights(iso_count ? next_iso.data() : nullptr, iso_count);
+    if (config)
+        custom_mesh_dx11::submit_scene(*config);
+    else
+        custom_mesh_dx11::clear_scene();
 }
 
 void clear_plumes() noexcept {
@@ -5902,6 +5907,7 @@ void clear_plumes() noexcept {
     weather_runtime::clear_fog_volumes();
     weather_runtime::clear_fog_scatter_lights();
     hero_relight::clear_lights();
+    custom_mesh_dx11::clear_scene();
 }
 
 void tick_on_game_thread() noexcept {

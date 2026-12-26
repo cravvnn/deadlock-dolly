@@ -23,8 +23,9 @@ import os
 import re
 import tempfile
 from pathlib import Path
+from typing import Any
 
-from . import anim_timeline, camera_export, object_library, rig_pose
+from . import anim_timeline, camera_export, object_library, rig_pose, scene_bake as scene_bake_mod
 from .camera_export import (
     Frame,
     Take,
@@ -294,6 +295,28 @@ def _translation_matrix4d(xyz: tuple[float, float, float]) -> str:
     return "(" + ", ".join(usd_tuple(row) for row in rows) + ")"
 
 
+def _row_matrix4d(mat16: tuple[float, ...] | list[float]) -> str:
+    rows = (mat16[0:4], mat16[4:8], mat16[8:12], mat16[12:16])
+    return "(" + ", ".join(usd_tuple(row) for row in rows) + ")"
+
+
+def _bake_frame_indices(phases: list[float], bake: Any) -> list[int]:
+    if bake is None or getattr(bake, "frame_count", 0) <= 0:
+        return []
+    fc = int(bake.frame_count)
+    fps = float(bake.fps)
+    start_s = float(bake.start_s)
+    out: list[int] = []
+    for ph in phases:
+        idx = int(round((float(ph) - start_s) * fps))
+        if idx < 0:
+            idx = 0
+        elif idx >= fc:
+            idx = fc - 1
+        out.append(idx)
+    return out
+
+
 def _usd_token_array(tokens: list[str]) -> str:
     return "[" + ", ".join(usd_string(tok) for tok in tokens) + "]"
 
@@ -463,6 +486,8 @@ def _build_light_prim(
     move_track: tuple[list[float], list[dict]] | None = None,
     monotonic_phases: bool = False,
     sample_prefixes: list[str] | None = None,
+    xform_bake: Any = None,
+    bake_indices: list[int] | None = None,
 ) -> str:
     light_type = obj.light_type
     if light_type == "omni":
@@ -780,21 +805,50 @@ def _build_light_prim(
                 f"{_usd_samples_at(frame_indices, dist_angle_strs, '            ', sample_prefixes)}"
             )
 
-        if any_invisible:
+        if xform_bake is not None and bake_indices:
+            b_pos_strs: list[str] = []
+            b_ang_series: list[tuple[float, float, float]] = []
+            b_vis_tokens: list[str] = []
+            b_any_inv = False
+            for bi in bake_indices:
+                tx, ty, tz, bp, by, br, _bs = xform_bake.samples[bi]
+                b_pos_strs.append(_fmt3(tx - ox, ty - oy, tz - oz))
+                b_ang_series.append((bp, by, br))
+                vis = bool(xform_bake.visible[bi]) if bi < len(xform_bake.visible) else True
+                if not vis:
+                    b_any_inv = True
+                b_vis_tokens.append('"inherited"' if vis else '"invisible"')
+            b_rot_strs = [_fmt3(r[0], r[1], r[2]) for r in _light_rotations_xyz(b_ang_series)]
+            if b_any_inv:
+                body.append(
+                    f"            token visibility.timeSamples = "
+                    f"{_usd_samples_at(frame_indices, b_vis_tokens, '            ', sample_prefixes)}"
+                )
             body.append(
-                f"            token visibility.timeSamples = "
-                f"{_usd_samples_at(frame_indices, vis_tokens, '            ', sample_prefixes)}"
+                f"            double3 xformOp:translate.timeSamples = "
+                f"{_usd_samples_at(frame_indices, b_pos_strs, '            ', sample_prefixes)}"
             )
+            body.append(
+                f"            float3 xformOp:rotateXYZ.timeSamples = "
+                f"{_usd_samples_at(frame_indices, b_rot_strs, '            ', sample_prefixes)}"
+            )
+            body.append('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]')
+        else:
+            if any_invisible:
+                body.append(
+                    f"            token visibility.timeSamples = "
+                    f"{_usd_samples_at(frame_indices, vis_tokens, '            ', sample_prefixes)}"
+                )
 
-        body.append(
-            f"            double3 xformOp:translate.timeSamples = "
-            f"{_usd_samples_at(frame_indices, pos_strs, '            ', sample_prefixes)}"
-        )
-        body.append(
-            f"            float3 xformOp:rotateXYZ.timeSamples = "
-            f"{_usd_samples_at(frame_indices, rot_strs, '            ', sample_prefixes)}"
-        )
-        body.append('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]')
+            body.append(
+                f"            double3 xformOp:translate.timeSamples = "
+                f"{_usd_samples_at(frame_indices, pos_strs, '            ', sample_prefixes)}"
+            )
+            body.append(
+                f"            float3 xformOp:rotateXYZ.timeSamples = "
+                f"{_usd_samples_at(frame_indices, rot_strs, '            ', sample_prefixes)}"
+            )
+            body.append('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]')
     else:
         body.append(f"            color3f inputs:color = {usd_tuple(obj.color)}")
         body.append(f"            float inputs:intensity = {number(float(obj.intensity))}")
@@ -812,13 +866,42 @@ def _build_light_prim(
         elif usd_type == "DistantLight":
             body.append(f"            float inputs:angle = {number(_distant_light_angle(obj.softness))}")
 
-        if not obj.visible:
-            body.append('            token visibility = "invisible"')
+        if xform_bake is not None and bake_indices:
+            b_pos_strs = []
+            b_ang_series = []
+            b_vis_tokens = []
+            b_any_inv = False
+            for bi in bake_indices:
+                tx, ty, tz, bp, by, br, _bs = xform_bake.samples[bi]
+                b_pos_strs.append(_fmt3(tx - ox, ty - oy, tz - oz))
+                b_ang_series.append((bp, by, br))
+                vis = bool(xform_bake.visible[bi]) if bi < len(xform_bake.visible) else True
+                if not vis:
+                    b_any_inv = True
+                b_vis_tokens.append('"inherited"' if vis else '"invisible"')
+            b_rot_strs = [_fmt3(r[0], r[1], r[2]) for r in _light_rotations_xyz(b_ang_series)]
+            if b_any_inv:
+                body.append(
+                    f"            token visibility.timeSamples = "
+                    f"{_usd_samples_at(frame_indices, b_vis_tokens, '            ', sample_prefixes)}"
+                )
+            body.append(
+                f"            double3 xformOp:translate.timeSamples = "
+                f"{_usd_samples_at(frame_indices, b_pos_strs, '            ', sample_prefixes)}"
+            )
+            body.append(
+                f"            float3 xformOp:rotateXYZ.timeSamples = "
+                f"{_usd_samples_at(frame_indices, b_rot_strs, '            ', sample_prefixes)}"
+            )
+            body.append('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]')
+        else:
+            if not obj.visible:
+                body.append('            token visibility = "invisible"')
 
-        rot = _light_rotations_xyz([tuple(obj.angles)])[0]
-        body.append(f"            double3 xformOp:translate = {_fmt3(obj.position[0] - ox, obj.position[1] - oy, obj.position[2] - oz)}")
-        body.append(f"            float3 xformOp:rotateXYZ = {_fmt3(rot[0], rot[1], rot[2])}")
-        body.append('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]')
+            rot = _light_rotations_xyz([tuple(obj.angles)])[0]
+            body.append(f"            double3 xformOp:translate = {_fmt3(obj.position[0] - ox, obj.position[1] - oy, obj.position[2] - oz)}")
+            body.append(f"            float3 xformOp:rotateXYZ = {_fmt3(rot[0], rot[1], rot[2])}")
+            body.append('            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:rotateXYZ"]')
 
     body_text = "\n".join(body)
     return f"""        def {usd_type} "{prim_name}" (
@@ -1684,6 +1767,79 @@ def _build_skel_block(
             }}"""
 
 
+def _build_baked_skel_block(
+    actor_bake: Any,
+    actor_prim_name: str,
+    frame_indices: list[int],
+    bake_indices: list[int],
+    *,
+    skel_prefixes: list[str] | None = None,
+) -> str:
+    joint_paths = actor_bake.usd_joint_paths()
+    jcount = len(joint_paths)
+    bind_mats = "[" + ", ".join(_row_matrix4d(m) for m in actor_bake.bind_matrices) + "]"
+    rest_mats = "[" + ", ".join(_row_matrix4d(m) for m in actor_bake.rest_matrices) + "]"
+    scales_literal = "[" + ", ".join("(1, 1, 1)" for _ in range(jcount)) + "]"
+    anim_path = f"</Dolly/Actors/{actor_prim_name}/Rig/Anim>"
+
+    trans_frames: list[str] = []
+    rot_frames: list[str] = []
+    prev_quats: list[tuple[float, float, float, float] | None] = [None] * jcount
+    for bi in bake_indices:
+        row = actor_bake.joint_samples[bi]
+        t_parts: list[str] = []
+        r_parts: list[str] = []
+        for j in range(jcount):
+            tx, ty, tz, qx, qy, qz, qw = row[j]
+            pq = prev_quats[j]
+            if pq is not None and (pq[0] * qw + pq[1] * qx + pq[2] * qy + pq[3] * qz) < 0.0:
+                qw, qx, qy, qz = -qw, -qx, -qy, -qz
+            prev_quats[j] = (qw, qx, qy, qz)
+            t_parts.append(_fmt3(tx, ty, tz))
+            r_parts.append(_fmt4(qw, qx, qy, qz))
+        trans_frames.append("[" + ", ".join(t_parts) + "]")
+        rot_frames.append("[" + ", ".join(r_parts) + "]")
+
+    anim_lines = [
+        f"                    uniform token[] joints = {_usd_token_array(joint_paths)}",
+        f"                    float3[] translations.timeSamples = "
+        f"{_usd_samples_at(frame_indices, trans_frames, '                    ', skel_prefixes)}",
+        f"                    quatf[] rotations.timeSamples = "
+        f"{_usd_samples_at(frame_indices, rot_frames, '                    ', skel_prefixes)}",
+        f"                    half3[] scales = {scales_literal}",
+    ]
+    morph_names = list(getattr(actor_bake, "morph_names", ()) or ())
+    if morph_names and getattr(actor_bake, "morph_weights", None):
+        weight_frames = [
+            "[" + ", ".join(_fmt_num(float(w)) for w in actor_bake.morph_weights[bi]) + "]"
+            for bi in bake_indices
+        ]
+        anim_lines.append(f"                    uniform token[] blendShapes = {_usd_token_array(morph_names)}")
+        anim_lines.append(
+            f"                    float[] blendShapeWeights.timeSamples = "
+            f"{_usd_samples_at(frame_indices, weight_frames, '                    ', skel_prefixes)}"
+        )
+    anim_body = "\n".join(anim_lines)
+    return f"""
+            def SkelRoot "Rig"
+            {{
+                def Skeleton "Skeleton" (
+                    prepend apiSchemas = ["SkelBindingAPI"]
+                )
+                {{
+                    rel skel:animationSource = {anim_path}
+                    uniform token[] joints = {_usd_token_array(joint_paths)}
+                    uniform matrix4d[] bindTransforms = {bind_mats}
+                    uniform matrix4d[] restTransforms = {rest_mats}
+                }}
+
+                def SkelAnimation "Anim"
+                {{
+{anim_body}
+                }}
+            }}"""
+
+
 def _build_xform_prim(
     obj: PlacedObject,
     prim_name: str,
@@ -1700,6 +1856,9 @@ def _build_xform_prim(
     monotonic_phases: bool = False,
     sample_prefixes: list[str] | None = None,
     skel_prefixes: list[str] | None = None,
+    actor_bake: Any = None,
+    xform_bake: Any = None,
+    bake_indices: list[int] | None = None,
 ) -> str:
     vpk_path = _normalize_vpk_path(obj.model)
     hero_id = _extract_hero_id(vpk_path) if is_actor else ""
@@ -1728,7 +1887,44 @@ def _build_xform_prim(
     body: list[str] = []
     ox, oy, oz = origin
 
-    if track is not None:
+    if xform_bake is not None and bake_indices:
+        pos_strs: list[str] = []
+        ang_series: list[tuple[float, float, float]] = []
+        scale_strs: list[str] = []
+        vis_tokens: list[str] = []
+        any_invisible = False
+        for bi in bake_indices:
+            tx, ty, tz, bp, by, br, bs = xform_bake.samples[bi]
+            pos_strs.append(_fmt3(tx - ox, ty - oy, tz - oz))
+            ang_series.append((bp, by, br))
+            scale_strs.append(_fmt3(bs, bs, bs))
+            vis = bool(xform_bake.visible[bi]) if bi < len(xform_bake.visible) else True
+            if not vis:
+                any_invisible = True
+            vis_tokens.append('"inherited"' if vis else '"invisible"')
+        rot_strs = [_fmt3(r[0], r[1], r[2]) for r in _object_rotations_xyz(ang_series)]
+        if any_invisible:
+            body.append(
+                f"            token visibility.timeSamples = "
+                f"{_usd_samples_at(frame_indices, vis_tokens, '            ', sample_prefixes)}"
+            )
+        body.append(
+            f"            double3 xformOp:translate.timeSamples = "
+            f"{_usd_samples_at(frame_indices, pos_strs, '            ', sample_prefixes)}"
+        )
+        body.append(
+            f"            float3 xformOp:rotateXYZ.timeSamples = "
+            f"{_usd_samples_at(frame_indices, rot_strs, '            ', sample_prefixes)}"
+        )
+        body.append(
+            f"            float3 xformOp:scale.timeSamples = "
+            f"{_usd_samples_at(frame_indices, scale_strs, '            ', sample_prefixes)}"
+        )
+        body.append(
+            '            uniform token[] xformOpOrder = '
+            '["xformOp:translate", "xformOp:rotateXYZ", "xformOp:scale"]'
+        )
+    elif track is not None:
         times, keys = track
         n_keys = len(keys)
         bezier_ease = anim_timeline.bezier_ease
@@ -1905,11 +2101,17 @@ def _build_xform_prim(
 
     skel_section = ""
     if is_actor:
-        skel_section = _build_skel_block(
-            obj, prim_name, timeline, frame_indices, phases,
-            pose_track=pose_track, monotonic_phases=monotonic_phases,
-            skel_prefixes=skel_prefixes,
-        )
+        if actor_bake is not None and bake_indices:
+            skel_section = _build_baked_skel_block(
+                actor_bake, prim_name, frame_indices, bake_indices,
+                skel_prefixes=skel_prefixes,
+            )
+        else:
+            skel_section = _build_skel_block(
+                obj, prim_name, timeline, frame_indices, phases,
+                pose_track=pose_track, monotonic_phases=monotonic_phases,
+                skel_prefixes=skel_prefixes,
+            )
 
     body_text = "\n".join(body)
     return f"""        def Xform "{prim_name}" (
@@ -1946,6 +2148,8 @@ def build_stage_usd(
     pov: bool = False,
     take: Take | None = None,
     map_name: str | None = None,
+    game_path: str | Path | None = None,
+    scene_bake: Any = None,
 ) -> tuple[str, list[str]]:
     if not math.isfinite(fps) or fps <= 0:
         raise ValueError(f"Invalid fps ({fps})")
@@ -2021,6 +2225,21 @@ def build_stage_usd(
     prim_prefixes = [f"                {frame}: " for frame in frame_indices] if frame_indices else None
     skel_prefixes = [f"                        {frame}: " for frame in frame_indices] if (frame_indices and actors) else None
 
+    resolved_bake = scene_bake
+    if resolved_bake is None and game_path is not None and project.objects:
+        b_start = min(phases) if phases else 0.0
+        b_end = max(phases) if phases else b_start
+        resolved_bake = scene_bake_mod.bake_project(
+            project,
+            game_path=game_path,
+            fps=float(fps),
+            start_s=float(b_start),
+            end_s=float(b_end),
+        )
+    bake_indices = _bake_frame_indices(phases, resolved_bake) if resolved_bake is not None else []
+    baked_actors = getattr(resolved_bake, "actors", {}) or {} if resolved_bake is not None else {}
+    baked_xforms = getattr(resolved_bake, "xforms", {}) or {} if resolved_bake is not None else {}
+
     if lights:
         used_lights: set[str] = set()
         light_blocks = [
@@ -2031,6 +2250,8 @@ def build_stage_usd(
                 move_track=moves_by_uid.get(obj.uid) if obj.uid else None,
                 monotonic_phases=monotonic_phases,
                 sample_prefixes=prim_prefixes,
+                xform_bake=baked_xforms.get(obj.uid) if obj.uid else None,
+                bake_indices=bake_indices,
             )
             for obj in lights
         ]
@@ -2047,6 +2268,8 @@ def build_stage_usd(
                 move_track=moves_by_uid.get(obj.uid) if obj.uid else None,
                 monotonic_phases=monotonic_phases,
                 sample_prefixes=prim_prefixes,
+                xform_bake=baked_xforms.get(obj.uid) if obj.uid else None,
+                bake_indices=bake_indices,
             )
             for obj in props
         ]
@@ -2066,6 +2289,9 @@ def build_stage_usd(
                 monotonic_phases=monotonic_phases,
                 sample_prefixes=prim_prefixes,
                 skel_prefixes=skel_prefixes,
+                actor_bake=baked_actors.get(obj.uid) if obj.uid else None,
+                xform_bake=baked_xforms.get(obj.uid) if obj.uid else None,
+                bake_indices=bake_indices,
             )
             for obj in actors
         ]

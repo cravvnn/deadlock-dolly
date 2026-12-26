@@ -627,6 +627,26 @@ class DOLLY_PT_rig_main(bpy.types.Panel):
             for k, lbl in he_props:
                 fbox.prop(arm, f'["{k}"]', text=lbl, slider=True)
 
+        # Face / Morphs (baked .vmorf_c / glTF shape keys on child meshes)
+        morph_blocks = []
+        for mo in arm.children:
+            if mo.type != "MESH" or not mo.data or not getattr(mo.data, "shape_keys", None):
+                continue
+            kbs = mo.data.shape_keys.key_blocks
+            if len(kbs) > 1:
+                for kb in kbs[1:]:
+                    morph_blocks.append(kb)
+        if morph_blocks:
+            mbox_f = layout.box()
+            mbox_f.label(text=f"Face / Morphs ({len(morph_blocks)})", icon="SHAPEKEY_DATA")
+            # Prioritize non-zero / primary FACS morphs so the sidebar stays responsive.
+            ordered_morphs = sorted(
+                morph_blocks,
+                key=lambda kb: (0 if abs(float(kb.value)) > 1e-3 else 1, kb.name.casefold()),
+            )
+            for kb in ordered_morphs[:16]:
+                mbox_f.prop(kb, "value", text=kb.name, slider=True)
+
         # Clean Bone Collection Toggles (2-column grid)
         cbox = layout.box()
         cbox.label(text="Rig Layers", icon="OUTLINER_COLLECTION")

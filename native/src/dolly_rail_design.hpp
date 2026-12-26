@@ -468,6 +468,25 @@ struct SandboxUiState {
     // never dropped by the throttle.
     double color_commit_at = 0;
     bool color_dirty = false;
+    struct CustomMeshEntryUi {
+        std::uint32_t idx = 0;
+        std::string name;
+        std::string path;
+        std::string thumb_rel;
+        std::uint32_t verts = 0;
+        std::uint32_t tris = 0;
+    };
+    struct CustomMeshUiState {
+        std::vector<CustomMeshEntryUi> rows;
+        double last_poll = 0.0;
+        std::uint32_t edit_uid = 0;
+        char text3d_buf[176]{};
+        double emissive_color[3] = {1.0, 1.0, 1.0};
+        bool emissive_dirty = false;
+        bool emissive_editing = false;
+        double emissive_commit_at = 0.0;
+        double emissive_pending_until = -1.0;
+    } custom_mesh;
     struct Clips {
         char search[96]{};
         int category = 0;

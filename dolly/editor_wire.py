@@ -398,7 +398,15 @@ TIER1_DROP4_ACTIONS = (
     "scene_sandbox_rig_ik_space",
 )
 EXTRA_ACTIONS += TIER1_DROP4_ACTIONS
-LAST_ACTION = 271
+# Tier 1 Drop 6 Track A actions (strictly after 271):
+#   272 scene_sandbox_place_mesh: C6-2/C6-3 place custom .glb/.obj mesh or 3D Text
+#   273 scene_sandbox_set_mesh_look: C6-2/C6-3 update shader/unlit/emissive/pbr/text3d look
+DROP6_CUSTOM_MESH_ACTIONS = (
+    "scene_sandbox_place_mesh",
+    "scene_sandbox_set_mesh_look",
+)
+EXTRA_ACTIONS += DROP6_CUSTOM_MESH_ACTIONS
+LAST_ACTION = 273
 CONFIG_SHUTTER_SAMPLES_SHIFT = 8
 CONFIG_SHUTTER_ANGLE_SHIFT = 11
 CONFIG_SHUTTER_PROFILE_SHIFT = 13

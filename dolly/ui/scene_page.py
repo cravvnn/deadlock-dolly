@@ -156,6 +156,10 @@ class SceneActions:
     fog_reset: Callable[..., object] = lambda *_a: None
     sky_browse: Callable[..., object] = lambda *_a: None
     sky_reset: Callable[..., object] = lambda *_a: None
+    import_custom_mesh: Callable[..., object] = lambda *_a: None
+    add_custom_mesh: Callable[..., object] = lambda *_a: None
+    add_text3d: Callable[..., object] = lambda *_a: None
+    list_custom_meshes: Callable[..., object] = lambda *_a: ()
 
 
 class ScenePage:
@@ -288,7 +292,8 @@ class ScenePage:
         )
         self._build_objects(page, main, side, state, commands)
         self._objects_bento = [((mode_card, self.catalog_card),
-                                (self.placed_card, self.inspector_card, self.light_card))]
+                                (self.placed_card, self.inspector_card, self.light_card,
+                                 self.custom_mesh_card))]
         page.bento(self._weather_bento)
         self.playback_host = page.host_card("Shot Playback", where="dock", art=art.playback_art)
         page.bind("<Destroy>", self._cancel_thumbs, add="+")
@@ -310,6 +315,8 @@ class ScenePage:
         self._char_subcategory = tk.StringVar(page, "Heroes")
         self._selected_model_id: int | None = None
         self._selected_light_label: str | None = None
+        self._selected_custom_id: str | None = None
+        self._custom_rows: list = []
         self._tile_rects: list[tuple[int, int, int, int, str, object]] = []
         self._tile_star_rects: list[tuple[int, int, int, int, int]] = []
         self._tile_hover_key: tuple[str, object] | None = None
@@ -323,7 +330,8 @@ class ScenePage:
         row = catalog.row(height=30)
         self.source_buttons: dict[str, ttk.Button] = {}
         for idx, (src_key, src_label) in enumerate((
-            ("props", "Props"), ("characters", "Characters"), ("lights", "Lights"),
+            ("props", "Props"), ("characters", "Characters"),
+            ("lights", "Lights"), ("custom", "Custom"),
         )):
             if idx:
                 row.gap(CLUSTER_GAP)
@@ -331,7 +339,7 @@ class ScenePage:
                 ttk.Button(row.host, text=src_label,
                            style="Kit.Tab.Selected.TButton" if idx == 0 else "Kit.Tab.TButton",
                            command=lambda k=src_key: self._source_changed(k)),
-                width=116)
+                width=100)
             self.source_buttons[src_key] = btn
 
         row = catalog.row(top=SECTION_GAP)
@@ -382,6 +390,12 @@ class ScenePage:
         row.gap(CLUSTER_GAP)
         self.favorite_button = row.button(
             "☆ Favorite", lambda: self._toggle_favorite(), state="disabled")
+        row.gap(CLUSTER_GAP)
+        self.import_mesh_button = row.button(
+            "Import .glb/.obj...", lambda: commands.import_custom_mesh())
+        row.gap(CLUSTER_GAP)
+        self.add_text3d_button = row.button(
+            "+ 3D Text", lambda: commands.add_text3d())
         row.gap(12)
         self._selected_asset_var = tk.StringVar(page, "Double-click a tile or click Add to place.")
         row.label(textvariable=self._selected_asset_var, tone="dim")
@@ -424,6 +438,20 @@ class ScenePage:
             ("volumetric_fog", tk.BooleanVar, False),
             ("attach_camera", tk.BooleanVar, False),
             ("natural_falloff", tk.BooleanVar, False),
+            ("mesh_shader", tk.StringVar, "Lit NPR"),
+            ("mesh_unlit", tk.BooleanVar, False),
+            ("mesh_emissive_r", tk.StringVar, "1.00"),
+            ("mesh_emissive_g", tk.StringVar, "1.00"),
+            ("mesh_emissive_b", tk.StringVar, "1.00"),
+            ("mesh_emissive", tk.DoubleVar, 0.0),
+            ("mesh_roughness", tk.DoubleVar, 0.55),
+            ("mesh_metallic", tk.DoubleVar, 0.0),
+            ("mesh_outline", tk.DoubleVar, 0.0),
+            ("text3d_content", tk.StringVar, ""),
+            ("text3d_font", tk.StringVar, "Segoe UI"),
+            ("text3d_size", tk.DoubleVar, 24.0),
+            ("text3d_extrude", tk.DoubleVar, 4.0),
+            ("text3d_bevel", tk.DoubleVar, 0.5),
         ):
             variables[name] = self._object_var(state, name, factory, value)
 
@@ -517,6 +545,88 @@ class ScenePage:
         row.gap(6)
         row.info(SOFT_REFLECTION_INFO)
 
+        from ..custom_mesh import FONT_PRESETS
+        cm_card = self.custom_mesh_card = side.add_card("Custom mesh / 3D Text",
+                                                        edge="card_edge_pinned")
+        on_mesh_look = lambda *_args: commands.object_changed("mesh_look")
+        row = cm_card.row()
+        row.label("Shader", width=52)
+        row.gap(6)
+        self.mesh_shader_combo = row.combo(
+            variables["mesh_shader"], ("Lit NPR", "Lit PBR", "Unlit"), width=112,
+            on_select=on_mesh_look)
+        row.gap(10)
+        self.mesh_unlit_checkbox = row.check("Unlit", variables["mesh_unlit"], on_mesh_look)
+
+        row = cm_card.row(top=SECTION_GAP)
+        row.label("Tint", width=52)
+        row.gap(6)
+        for idx, key in enumerate(("color_r", "color_g", "color_b")):
+            if idx:
+                row.gap(TIGHT_GAP)
+            row.entry(variables[key], width=60, on_commit=on_color)
+
+        row = cm_card.row(top=ROW_GAP)
+        row.label("Emissive", width=52)
+        row.gap(6)
+        for idx, key in enumerate(("mesh_emissive_r", "mesh_emissive_g", "mesh_emissive_b")):
+            if idx:
+                row.gap(TIGHT_GAP)
+            row.entry(variables[key], width=60, on_commit=on_mesh_look)
+
+        self._mesh_sliders = []
+        for idx, (key, label, low, high) in enumerate((
+            ("mesh_emissive", "Glow", 0.0, 20.0),
+            ("mesh_roughness", "Rough", 0.0, 1.0),
+            ("mesh_metallic", "Metal", 0.0, 1.0),
+            ("mesh_outline", "Outline", 0.0, 4.0),
+        )):
+            row = cm_card.row(top=SECTION_GAP if idx == 0 else ROW_GAP)
+            row.label(label, width=52)
+            row.gap(6)
+            sl = row.widget(
+                KitSlider(row.host, from_=low, to=high, variable=variables[key],
+                          command=lambda _v: None), width="fill")
+            self._mesh_sliders.append(sl)
+            for ev in ("<ButtonRelease-1>", "<KeyRelease>"):
+                sl.bind(ev, lambda _e, w=sl: on_mesh_look() if str(w.cget("state")) != "disabled" else None,
+                        add="+")
+
+        row = cm_card.row(top=SECTION_GAP)
+        row.label("Text", width=52)
+        row.gap(6)
+        self.text3d_content_entry = row.entry(variables["text3d_content"], on_commit=on_mesh_look)
+
+        row = cm_card.row(top=ROW_GAP)
+        row.label("Font", width=52)
+        row.gap(6)
+        self.text3d_font_combo = row.combo(variables["text3d_font"], FONT_PRESETS, width=148,
+                                           on_select=on_mesh_look)
+
+        self._text3d_sliders = []
+        for idx, (key, label, low, high) in enumerate((
+            ("text3d_size", "Size", 1.0, 512.0),
+            ("text3d_extrude", "Depth", 0.0, 128.0),
+            ("text3d_bevel", "Bevel", 0.0, 16.0),
+        )):
+            row = cm_card.row(top=ROW_GAP)
+            row.label(label, width=52)
+            row.gap(6)
+            sl = row.widget(
+                KitSlider(row.host, from_=low, to=high, variable=variables[key],
+                          command=lambda _v: None), width="fill")
+            self._text3d_sliders.append(sl)
+            for ev in ("<ButtonRelease-1>", "<KeyRelease>"):
+                sl.bind(ev, lambda _e, w=sl: on_mesh_look() if str(w.cget("state")) != "disabled" else None,
+                        add="+")
+
+        self._custom_mesh_controls = [
+            self.mesh_shader_combo, self.mesh_unlit_checkbox, *self._mesh_sliders,
+        ]
+        self._text3d_controls = [
+            self.text3d_content_entry, self.text3d_font_combo, *self._text3d_sliders,
+        ]
+
         self._light_controls = [self.light_combo, self.softness_key_button,
                                 self.soft_reflection_button, self.fog_checkbox,
                                 *(self._entries[key] for key in ("color_r", "color_g", "color_b"))]
@@ -529,11 +639,13 @@ class ScenePage:
         self.catalog_rows = []
         self._inspector_visible = False
         self._light_visible = False
+        self._custom_mesh_visible = False
         self._set_inspector_enabled(False)
         self._sync_category_styles()
 
     def _set_inspector_enabled(self, enabled: bool, *, light: bool = False, sun: bool = False,
-                               plume: bool = False, fog_volume: bool = False):
+                               plume: bool = False, fog_volume: bool = False,
+                               custom_mesh: bool = False, text3d: bool = False):
         def apply(widgets, on):
             for widget in widgets:
                 if widget is None:
@@ -572,8 +684,12 @@ class ScenePage:
                     pass
         show_inspector = self._mode == MODE_OBJECTS and enabled
         show_light = show_inspector and (light or plume or fog_volume)
+        show_custom_mesh = show_inspector and custom_mesh
+        apply(getattr(self, "_custom_mesh_controls", []), enabled and custom_mesh)
+        apply(getattr(self, "_text3d_controls", []), enabled and custom_mesh and text3d)
         inspector_card = getattr(self, "inspector_card", None)
         light_card = getattr(self, "light_card", None)
+        custom_mesh_card = getattr(self, "custom_mesh_card", None)
         layout_needed = False
         if inspector_card is not None and show_inspector != getattr(self, "_inspector_visible", False):
             self._inspector_visible = show_inspector
@@ -582,6 +698,10 @@ class ScenePage:
         if light_card is not None and show_light != getattr(self, "_light_visible", False):
             self._light_visible = show_light
             light_card.set_visible(show_light)
+            layout_needed = True
+        if custom_mesh_card is not None and show_custom_mesh != getattr(self, "_custom_mesh_visible", False):
+            self._custom_mesh_visible = show_custom_mesh
+            custom_mesh_card.set_visible(show_custom_mesh)
             layout_needed = True
         if layout_needed:
             self.scene_page.layout()
@@ -605,6 +725,9 @@ class ScenePage:
         light_card = getattr(self, "light_card", None)
         if light_card is not None:
             light_card.set_visible(objects and has_sel and getattr(self, "_light_visible", False))
+        custom_mesh_card = getattr(self, "custom_mesh_card", None)
+        if custom_mesh_card is not None:
+            custom_mesh_card.set_visible(objects and has_sel and getattr(self, "_custom_mesh_visible", False))
         try:
             self.weather_tab.configure(style="Kit.Tab.TButton" if objects else "Kit.Tab.Selected.TButton")
             self.objects_tab.configure(style="Kit.Tab.Selected.TButton" if objects else "Kit.Tab.TButton")
@@ -629,13 +752,19 @@ class ScenePage:
         return str(self._char_subcategory.get() or "Heroes")
 
     def _source_changed(self, source: str) -> None:
-        if source not in ("props", "characters", "lights"):
+        if source not in ("props", "characters", "lights", "custom"):
             return
         self._catalog_source = source
         self.catalog_grid.yview_moveto(0.0)
         self._sync_category_styles()
         if source == "lights":
             self._selected_light_label = self._selected_light_label or "Spot"
+            self._redraw_tile_grid()
+            self._sync_favorite_button()
+            return
+        if source == "custom":
+            self._custom_rows = list(self._commands.list_custom_meshes() or ())
+            self._catalog_status.set(f"{len(self._custom_rows)} custom meshes")
             self._redraw_tile_grid()
             self._sync_favorite_button()
             return
@@ -653,6 +782,13 @@ class ScenePage:
         if self._catalog_source == "lights":
             label = self._selected_light_label or "Spot"
             self._commands.add_light(label)
+        elif self._catalog_source == "custom":
+            if self._selected_custom_id == "__text3d__":
+                self._commands.add_text3d()
+            elif self._selected_custom_id:
+                self._commands.add_custom_mesh(self._selected_custom_id)
+            else:
+                self._commands.import_custom_mesh()
         else:
             self._commands.add_prop()
 
@@ -787,6 +923,8 @@ class ScenePage:
 
         if self._catalog_source == "lights":
             items = [("light", lbl) for lbl in (*self._state.light_labels, PLUME_LABEL, FOG_VOLUME_LABEL)]
+        elif self._catalog_source == "custom":
+            items = [("text3d", "3D Text")] + [("custom", entry) for entry in self._custom_rows]
         else:
             items = [("model", row) for row in self._tile_rows]
 
@@ -805,9 +943,11 @@ class ScenePage:
             y0 = pad + r * (tile_h + gap)
             x1 = x0 + tile_w
             y1 = y0 + tile_h
-            key = (kind, item.id if kind == "model" else item)
+            key = (kind, item.id if kind in ("model", "custom") else item)
             selected = ((kind == "model" and self._selected_model_id == item.id)
-                        or (kind == "light" and self._selected_light_label == item))
+                        or (kind == "light" and self._selected_light_label == item)
+                        or (kind == "text3d" and self._selected_custom_id == "__text3d__")
+                        or (kind == "custom" and self._selected_custom_id == item.id))
             hovered = self._tile_hover_key == key
             fill = t["panel"] if not (selected or hovered) else t["button_hover"]
             outline = t["accent"] if selected else (t["edge"] if not hovered else t["muted"])
@@ -818,15 +958,27 @@ class ScenePage:
             img_y = y0 + px(s, 8)
             canvas.create_rectangle(img_x, img_y, img_x + thumb_sz, img_y + thumb_sz,
                                     fill=t["bg"], outline="")
-            thumb_path = (self._commands.thumbnail_file(item.model, item.category)
-                          if kind == "model" else self._light_thumb_path(item))
+            if kind == "model":
+                thumb_path = self._commands.thumbnail_file(item.model, item.category)
+            elif kind == "custom":
+                from .. import custom_mesh
+                p = custom_mesh.thumbnail_abs_path(item)
+                thumb_path = str(p) if p is not None else ""
+            elif kind == "light":
+                thumb_path = self._light_thumb_path(item)
+            else:
+                thumb_path = ""
             if thumb_path:
                 photo = self._load_tile_image(thumb_path, thumb_sz)
                 if photo is not None:
                     canvas.create_image(img_x + thumb_sz // 2, img_y + thumb_sz // 2,
                                         image=photo, anchor="center")
+            elif kind == "text3d":
+                canvas.create_text(img_x + thumb_sz // 2, img_y + thumb_sz // 2,
+                                   text="3D", fill=t["accent"],
+                                   font=fonts.font(self.scene_page, "title"), anchor="center")
 
-            label = item.name if kind == "model" else item
+            label = item.name if kind in ("model", "custom") else item
             max_label_w = max(px(s, 32), tile_w - px(s, 10))
             if small_font.measure(label) > max_label_w:
                 ell = "…"
@@ -910,6 +1062,17 @@ class ScenePage:
                 else f"{item} light")
             self._sync_favorite_button()
             self._redraw_tile_grid()
+        elif kind == "text3d":
+            self._selected_custom_id = "__text3d__"
+            self._selected_asset_var.set("Procedural 3D Text · Double-click to place")
+            self._sync_favorite_button()
+            self._redraw_tile_grid()
+        elif kind == "custom":
+            self._selected_custom_id = item.id
+            self._selected_asset_var.set(
+                f"{item.name} · {item.triangle_count:,} tris · {item.fmt.upper()}")
+            self._sync_favorite_button()
+            self._redraw_tile_grid()
 
     def _grid_double_click(self, event):
         kind, item = self._grid_hit(event)
@@ -919,6 +1082,12 @@ class ScenePage:
         elif kind == "light":
             self._selected_light_label = item
             self._commands.add_light(item)
+        elif kind == "text3d":
+            self._selected_custom_id = "__text3d__"
+            self._commands.add_text3d()
+        elif kind == "custom":
+            self._selected_custom_id = item.id
+            self._commands.add_custom_mesh(item.id)
 
     def _grid_motion(self, event):
         kind, item = self._grid_hit(event)
@@ -1037,6 +1206,9 @@ class ScenePage:
                 if self._catalog_source == "lights":
                     combo.configure(values=("All lights",), state="disabled")
                     self._filter_var.set("All lights")
+                elif self._catalog_source == "custom":
+                    combo.configure(values=("All custom",), state="disabled")
+                    self._filter_var.set("All custom")
                 elif self._catalog_source == "characters":
                     combo.configure(values=vpk_models.CHARACTER_SUBCATEGORIES, state="readonly")
                     cur = str(self._char_subcategory.get() or "Heroes")
@@ -1116,6 +1288,8 @@ class ScenePage:
                 kind = ("Light" if getattr(obj, "is_light", False)
                         else PLUME_LABEL if getattr(obj, "is_plume", False)
                         else "Fog" if getattr(obj, "is_fog_volume", False)
+                        else "3D Text" if getattr(obj, "is_text3d", False)
+                        else "Mesh" if getattr(obj, "is_custom_mesh", False)
                         else "Hero" if getattr(obj, "is_character", False)
                         else "Prop")
                 if kind == "Light":
@@ -1131,7 +1305,9 @@ class ScenePage:
                 sun = getattr(obj, "light_type", "") in ("directional", "ortho")
                 self._set_inspector_enabled(True, light=is_light, sun=sun,
                                             plume=bool(getattr(obj, "is_plume", False)),
-                                            fog_volume=bool(getattr(obj, "is_fog_volume", False)))
+                                            fog_volume=bool(getattr(obj, "is_fog_volume", False)),
+                                            custom_mesh=bool(getattr(obj, "is_custom_mesh", False)),
+                                            text3d=bool(getattr(obj, "is_text3d", False)))
             else:
                 tree.selection_remove(*tree.selection())
                 self._set_inspector_enabled(False)
@@ -1172,6 +1348,21 @@ class ScenePage:
             "volumetric_fog": bool(getattr(obj, "volumetric_fog", False)),
             "attach_camera": bool(getattr(obj, "attach_camera", False)),
             "natural_falloff": bool(getattr(obj, "natural_falloff", False)),
+            "mesh_shader": {"lit_npr": "Lit NPR", "lit_pbr": "Lit PBR", "unlit": "Unlit"}.get(
+                getattr(obj, "mesh_shader", "lit_npr"), "Lit NPR"),
+            "mesh_unlit": bool(getattr(obj, "mesh_unlit", False)),
+            "mesh_emissive_r": (getattr(obj, "mesh_emissive_color", [1, 1, 1]) or [1, 1, 1])[0],
+            "mesh_emissive_g": (getattr(obj, "mesh_emissive_color", [1, 1, 1]) or [1, 1, 1])[1],
+            "mesh_emissive_b": (getattr(obj, "mesh_emissive_color", [1, 1, 1]) or [1, 1, 1])[2],
+            "mesh_emissive": float(getattr(obj, "mesh_emissive", 0.0) or 0.0),
+            "mesh_roughness": float(getattr(obj, "mesh_roughness", 0.55)),
+            "mesh_metallic": float(getattr(obj, "mesh_metallic", 0.0) or 0.0),
+            "mesh_outline": float(getattr(obj, "mesh_outline", 0.0) or 0.0),
+            "text3d_content": str(getattr(obj, "text3d_content", "") or ""),
+            "text3d_font": str(getattr(obj, "text3d_font", "Segoe UI") or "Segoe UI"),
+            "text3d_size": float(getattr(obj, "text3d_size", 24.0) or 24.0),
+            "text3d_extrude": float(getattr(obj, "text3d_extrude", 4.0) or 4.0),
+            "text3d_bevel": float(getattr(obj, "text3d_bevel", 0.5) or 0.5),
         }
         from ..vpk_thumbnails import LIGHT_LABELS
         values["light_type"] = LIGHT_LABELS.get(getattr(obj, "light_type", "spot"), "Spot")

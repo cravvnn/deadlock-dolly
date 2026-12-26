@@ -353,6 +353,23 @@ if(WIN32)
         set_tests_properties(native_hero_relight_warp_tests PROPERTIES TIMEOUT 60)
     endif()
 
+    add_library(dolly_custom_mesh_dx11 STATIC src/dolly_custom_mesh_dx11.cpp)
+    target_include_directories(dolly_custom_mesh_dx11 PUBLIC include src)
+    target_link_libraries(dolly_custom_mesh_dx11 PUBLIC dolly_scene_sandbox dolly_depth_scene d3d11 d3dcompiler windowscodecs ole32)
+    if(MSVC)
+        target_compile_options(dolly_custom_mesh_dx11 PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    if(BUILD_TESTING)
+        add_executable(custom_mesh_warp_tests tests/custom_mesh_warp_tests.cpp)
+        target_link_libraries(custom_mesh_warp_tests PRIVATE dolly_custom_mesh_dx11)
+        target_compile_definitions(custom_mesh_warp_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
+        if(MSVC)
+            target_compile_options(custom_mesh_warp_tests PRIVATE /W4 /EHsc /permissive-)
+        endif()
+        add_test(NAME native_custom_mesh_warp_tests COMMAND custom_mesh_warp_tests)
+        set_tests_properties(native_custom_mesh_warp_tests PROPERTIES TIMEOUT 60)
+    endif()
+
     # Pinned, unmodified Dear ImGui core and official backends. No game assets,
     # online dependency fetches or third-party installer are needed to build.
     add_library(dolly_overlay STATIC
@@ -386,7 +403,7 @@ if(WIN32)
     target_compile_definitions(dolly_overlay PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX
         IMGUI_IMPL_WIN32_DISABLE_GAMEPAD)
     target_link_libraries(dolly_overlay PUBLIC dolly_path dolly_depth_scene minhook d3d11 dxgi d3dcompiler dwmapi gdi32 mfuuid ole32 shell32 bcrypt
-        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_linear_accum_dx11 dolly_optical_dof_dx11 dolly_hero_relight_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
+        dolly_env_dx11 dolly_weather dolly_atmosphere_dx11 dolly_lens_rain_dx11 dolly_post_fx_dx11 dolly_shutter_dx11 dolly_linear_accum_dx11 dolly_optical_dof_dx11 dolly_hero_relight_dx11 dolly_custom_mesh_dx11 dolly_camera_pip_dx11 dolly_sandbox_catalog dolly_sandbox_catalog_dx11 dolly_scene_sandbox)
 
     add_library(DollyNative SHARED src/bridge_win.cpp src/dolly_editor_win.cpp
         src/dolly_confetti.cpp
@@ -398,7 +415,7 @@ if(WIN32)
     configure_file(src/dolly_overlay_assets.rc.in "${CMAKE_CURRENT_BINARY_DIR}/dolly_overlay_assets.rc" @ONLY)
     target_sources(DollyNative PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/dolly_overlay_assets.rc")
     target_include_directories(DollyNative PRIVATE include)
-    target_link_libraries(DollyNative PRIVATE dolly_path dolly_scene_sandbox dolly_clip_service dolly_vmdl_thumb dolly_overlay minhook bcrypt shell32)
+    target_link_libraries(DollyNative PRIVATE dolly_path dolly_scene_sandbox dolly_clip_service dolly_vmdl_thumb dolly_pose_bake dolly_overlay minhook bcrypt shell32)
     if(MSVC)
         # The renderer lives in a static library; force its C ABI into the DLL.
         target_link_options(DollyNative PRIVATE
@@ -408,7 +425,8 @@ if(WIN32)
             "/INCLUDE:dolly_decode_vtex_mip"
             "/INCLUDE:dolly_render_vmdl_thumbnail_textured"
             "/INCLUDE:dolly_render_vtex_card"
-            "/INCLUDE:dolly_resource_kv3_json")
+            "/INCLUDE:dolly_resource_kv3_json"
+            "/INCLUDE:dolly_bake_scene")
     endif()
     target_compile_definitions(DollyNative PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
     set_target_properties(DollyNative PROPERTIES
@@ -798,6 +816,24 @@ if(BUILD_TESTING)
     endif()
     add_test(NAME native_rig_cloth_tests COMMAND rig_cloth_tests)
     set_tests_properties(native_rig_cloth_tests PROPERTIES TIMEOUT 120)
+endif()
+# Engine-free offline scene/pose baker (C7-1): DLYSCN01/DLYRIG01/DLYANM01/DLYCON01 -> DLYBAK01.
+add_library(dolly_pose_bake STATIC src/dolly_pose_bake.cpp)
+target_include_directories(dolly_pose_bake PUBLIC include PRIVATE src)
+target_link_libraries(dolly_pose_bake PUBLIC dolly_scene_sandbox dolly_vnmclip
+                      dolly_rig_constraints dolly_rig_cloth)
+if(MSVC)
+    target_compile_options(dolly_pose_bake PRIVATE /W4 /EHsc /permissive-)
+endif()
+if(BUILD_TESTING)
+    add_executable(pose_bake_tests tests/pose_bake_tests.cpp)
+    target_include_directories(pose_bake_tests PRIVATE src)
+    target_link_libraries(pose_bake_tests PRIVATE dolly_pose_bake)
+    if(MSVC)
+        target_compile_options(pose_bake_tests PRIVATE /W4 /EHsc /permissive-)
+    endif()
+    add_test(NAME native_pose_bake_tests COMMAND pose_bake_tests)
+    set_tests_properties(native_pose_bake_tests PROPERTIES TIMEOUT 60)
 endif()
 # Hands, face and hero extras: finger, face, wing, tail and rider mapping,
 # palm-side curl on both hands, Look at camera and the DLYRIG01 detail rows.

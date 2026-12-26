@@ -83,6 +83,8 @@ std::shared_ptr<const killfeed_wire::Config> gKillFeedConfig;
 std::uint32_t gKillFeedSequence = 0;
 std::shared_ptr<const render_queue_wire::Snapshot> gRenderQueueSnapshot;
 std::uint32_t gRenderQueueSequence = 0;
+std::shared_ptr<const custom_mesh_wire::Config> gCustomMeshConfig;
+std::uint32_t gCustomMeshSequence = 0;
 std::shared_ptr<const rig::PoseConfig> gSceneRigConfig;
 std::uint32_t gSceneRigSequence = 0;
 // DLYANM01: the decoded animation timeline (the dock draws it, the runtime
@@ -1675,6 +1677,15 @@ void editor_set_render_queue_snapshot_for_test(const render_queue_wire::Snapshot
         std::atomic_store(&gRenderQueueSnapshot,
                           std::make_shared<const render_queue_wire::Snapshot>(*snap));
 }
+std::shared_ptr<const custom_mesh_wire::Config> editor_custom_mesh_snapshot() noexcept {
+    if (!gConnected.load())
+        return {};
+    return std::atomic_load(&gCustomMeshConfig);
+}
+void editor_set_custom_mesh_snapshot_for_test(
+    std::shared_ptr<const custom_mesh_wire::Config> snap) noexcept {
+    std::atomic_store(&gCustomMeshConfig, std::move(snap));
+}
 EditorBinding editor_replay_key(ReplayKey key) noexcept {
     const unsigned index = unsigned(key);
     if (index >= kReplayKeyCount)
@@ -2181,7 +2192,9 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         action == EditorAction::SceneSandboxRigProp ||
         action == EditorAction::SceneSandboxAddThreePointRig ||
         action == EditorAction::SceneSandboxRigMirror ||
-        action == EditorAction::SceneSandboxRigPoseLib;
+        action == EditorAction::SceneSandboxRigPoseLib ||
+        action == EditorAction::SceneSandboxPlaceMesh ||
+        action == EditorAction::SceneSandboxSetMeshLook;
     const bool anim_action = action == EditorAction::SceneAnimTimeline ||
                              action == EditorAction::SceneAnimClip ||
                              action == EditorAction::SceneAnimPoseKey ||
@@ -2335,7 +2348,8 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
         if (!pose_override || !std::isfinite(value) || value < 0 || value != std::floor(value))
             return false;
         const bool index_action = action != EditorAction::SceneSandboxPlaceProp &&
-                                  action != EditorAction::SceneSandboxPlaceLight;
+                                  action != EditorAction::SceneSandboxPlaceLight &&
+                                  action != EditorAction::SceneSandboxPlaceMesh;
         if (index_action && value >= 64)
             return false;
         for (unsigned i = 0; i < 7; ++i)
@@ -2394,13 +2408,18 @@ bool editor_enqueue(EditorAction action, double value, const CameraPose* pose_ov
                 if (p[i] != 0.0)
                     return false;
         } else if (action == EditorAction::SceneSandboxPlaceProp ||
-                   action == EditorAction::SceneSandboxPlaceLight) {
+                   action == EditorAction::SceneSandboxPlaceLight ||
+                   action == EditorAction::SceneSandboxPlaceMesh) {
             if (action == EditorAction::SceneSandboxPlaceLight &&
                 value > double(scene_sandbox::kPlaceFogVolume))
                 return false;
             for (unsigned i = 0; i < 3; ++i)
                 if (std::abs((*pose_override)[i]) > 1.0e6)
                     return false;
+        } else if (action == EditorAction::SceneSandboxSetMeshLook) {
+            const auto& p = *pose_override;
+            if (p[0] < 0.0 || p[0] > 5.0 || p[0] != std::floor(p[0]))
+                return false;
         } else if (action == EditorAction::SceneSandboxAimFromCamera) {
             for (unsigned i = 0; i < 6; ++i)
                 if (std::abs((*pose_override)[i]) > 1.0e6)
@@ -3542,6 +3561,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                             } catch (...) {
                             }
                             scene_sandbox_runtime::submit_desired(decoded);
+                            custom_mesh_dx11::submit_scene(decoded);
                             gSceneSandboxCleared = false;
                         }
                     }
@@ -3569,6 +3589,7 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                                 } catch (...) {
                                 }
                                 scene_sandbox_runtime::submit_desired(updated);
+                                custom_mesh_dx11::submit_scene(updated);
                                 gSceneSandboxCleared = false;
                             }
                         }
@@ -3624,6 +3645,32 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
                                 &gRenderQueueSnapshot,
                                 std::shared_ptr<const render_queue_wire::Snapshot>{});
                         }
+                    }
+                }
+            }
+            // DLYMSH01: Custom .glb/.obj meshes & 3D Text wire block (Drop 6 Track A).
+            {
+                auto* cm_source = memory + custom_mesh_wire::kOffset;
+                auto* cm_sequence = reinterpret_cast<volatile LONG*>(cm_source + 8);
+                const LONG cm_first = InterlockedCompareExchange(cm_sequence, 0, 0);
+                if (!(cm_first & 1) && cm_first &&
+                    std::uint32_t(cm_first) != gCustomMeshSequence) {
+                    try {
+                        auto cm_wire = std::make_unique<custom_mesh_wire::WireBlock>();
+                        std::memcpy(cm_wire.get(), cm_source, sizeof(custom_mesh_wire::WireBlock));
+                        MemoryBarrier();
+                        if (cm_first == InterlockedCompareExchange(cm_sequence, 0, 0)) {
+                            gCustomMeshSequence = std::uint32_t(cm_first);
+                            custom_mesh_wire::Config dec{};
+                            if (custom_mesh_wire::decode(*cm_wire, dec)) {
+                                std::atomic_store(
+                                    &gCustomMeshConfig,
+                                    std::make_shared<const custom_mesh_wire::Config>(dec));
+                                custom_mesh_dx11::update_config(dec);
+                                gSceneSandboxCleared = false;
+                            }
+                        }
+                    } catch (...) {
                     }
                 }
             }
@@ -4256,6 +4303,10 @@ void editor_worker_tick(unsigned char* memory, bool connected) noexcept {
             std::atomic_store(&gRenderQueueSnapshot,
                               std::shared_ptr<const render_queue_wire::Snapshot>{});
             gRenderQueueSequence = 0;
+            std::atomic_store(&gCustomMeshConfig,
+                              std::shared_ptr<const custom_mesh_wire::Config>{});
+            gCustomMeshSequence = 0;
+            custom_mesh_dx11::clear();
             scene_sandbox_runtime::submit_desired(SceneSandboxConfig{});
             std::atomic_store(&gSceneRigConfig, std::shared_ptr<const rig::PoseConfig>{});
             scene_sandbox_runtime::submit_pose(rig::PoseConfig{});

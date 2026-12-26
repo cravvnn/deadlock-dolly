@@ -21,6 +21,7 @@ struct SceneFrame {
     std::shared_ptr<SceneResources> resources;
     std::uint32_t width = 0, height = 0;
     DepthViewportRect viewport{};
+    ID3D11Texture2D* depth_override = nullptr;
     ID3D11Texture2D* texture() const noexcept;
     std::size_t calibration(ProjectionBuffer* output, std::size_t capacity) const noexcept;
 };

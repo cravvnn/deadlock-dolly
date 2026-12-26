@@ -76,9 +76,9 @@ class WireLayoutTests(unittest.TestCase):
         self.assertEqual(object_wire.SCENE_FX_FILTER_OFFSET, object_wire.SCENE_COLLAB_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_FX_CP_OFFSET, object_wire.SCENE_FX_FILTER_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_CONSTRAINTS_OFFSET, object_wire.SCENE_FX_CP_MAPPING_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_RENDER_QUEUE_MAPPING_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_CUSTOM_MESH_MAPPING_BYTES)
         self.assertEqual(native_bridge.MAPPING_BYTES,
-                         2 * 1024 * 1024 + 61440 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384 + 8192 + 4096)
+                         2 * 1024 * 1024 + 61440 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384 + 8192 + 4096 + 32768)
 
     def test_anim_audio_block_sits_in_the_sandbox_page_tail_without_overlap(self):
         from dolly import editor_wire as wire
@@ -426,9 +426,9 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[191], "set_camera_shake")
         self.assertEqual(names[193], "scene_anim_fx_edit")
         self.assertEqual(names[194], "scene_sandbox_attach")
-        self.assertEqual(names[-76], "scene_anim_cut")
-        self.assertEqual(names[-75], "set_stage_map_events")
-        self.assertEqual(names[-74], "set_video_sfx_ref")
+        self.assertEqual(names[-78], "scene_anim_cut")
+        self.assertEqual(names[-77], "set_stage_map_events")
+        self.assertEqual(names[-76], "set_video_sfx_ref")
         # Stage Collab (218), Exposure / Plate (219..222), Post-FX (223..228), the
         # live FX filter (229..232), the demo loop workspace (233..241) and the
         # speed curve (242), motion blur (243, 244) and the camera-preview PiP
@@ -442,7 +442,7 @@ class ActionAbiTests(unittest.TestCase):
         self.assertEqual(names[242], "scene_anim_speed")
         self.assertEqual(names[243:245], editor_wire.SHUTTER_ACTIONS)
         self.assertEqual(names[245:246], editor_wire.PIP_ACTIONS)
-        self.assertEqual(len(names), 272)
+        self.assertEqual(len(names), 274)
         self.assertEqual([names.index(name) for name in editor_wire.CINEMA_ACTIONS],
                          [188, 189, 190, 191])
         self.assertEqual([names.index(name) for name in editor_wire.SANDBOX_WORKFLOW_ACTIONS],
@@ -1025,7 +1025,7 @@ class PlumeAndLightUnlockTests(unittest.TestCase):
         from dolly.object_model import PLUME_DEFAULT_CONE
         self.assertEqual(object_library.PLUME_ID, "plume")
         self.assertEqual(object_library.OBJECT_IDS.index("plume"), 15)
-        self.assertEqual(object_library.OBJECT_IDS[-1], "fog_volume")
+        self.assertEqual(object_library.OBJECT_IDS[16], "fog_volume")
         self.assertTrue(object_library.is_plume_id("plume"))
         self.assertIn("Atmosphere", object_library.CATEGORY_ORDER)
         self.assertEqual(object_library.MAX_PLUMES, 16)

@@ -105,7 +105,8 @@ import math
 import struct
 
 from .object_library import (LIGHT_TYPE_IDS, MAX_OBJECTS, OBJECT_IDS,
-                             is_fog_volume_id, is_light_id, is_plume_id)
+                             is_custom_mesh_id, is_fog_volume_id, is_light_id,
+                             is_plume_id)
 from . import rig_pose
 from .object_model import (DEFAULT_COLOR, DEFAULT_INNER_CONE, DEFAULT_INTENSITY,
                            DEFAULT_OUTER_CONE, DEFAULT_RADIUS, LIGHT_TYPES,
@@ -173,10 +174,14 @@ SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG = 256
 SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA = 512
 SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF = 1024
 SCENE_SANDBOX_ROW_FLAG_FOG_VOLUME = 2048
+SCENE_SANDBOX_ROW_FLAG_CUSTOM_MESH = 1 << 26
 SCENE_SANDBOX_ROW_FLAG_HERO_ISOLATION = 1 << 27
 SCENE_SANDBOX_ROW_FOG_HEIGHT_SHIFT = 16
 SCENE_SANDBOX_ROW_FOG_HEIGHT_MASK = 0x00FF0000
-SCENE_SANDBOX_ROW_FLAGS = 0b111110011111 | SCENE_SANDBOX_ROW_FLAG_HERO_ISOLATION
+SCENE_SANDBOX_ROW_FLAGS = (
+    0b111110011111 | SCENE_SANDBOX_ROW_FLAG_CUSTOM_MESH
+    | SCENE_SANDBOX_ROW_FLAG_HERO_ISOLATION
+)
 SCENE_SANDBOX_ROW_FLAG_RETIRED_LIGHT_MODE = 0b1100000
 
 SCENE_SANDBOX_HEADER = struct.Struct("<8s7I260s")
@@ -268,6 +273,12 @@ SCENE_RENDER_QUEUE_OFFSET = SCENE_LIGHT_MOUNT_MAPPING_BYTES
 SCENE_RENDER_QUEUE_PAGE_BYTES = 4096
 SCENE_RENDER_QUEUE_MAPPING_BYTES = SCENE_RENDER_QUEUE_OFFSET + SCENE_RENDER_QUEUE_PAGE_BYTES
 assert SCENE_RENDER_QUEUE_OFFSET == 2338816 and SCENE_RENDER_QUEUE_MAPPING_BYTES == 2342912
+# Appended 32 KiB Custom Mesh & 3D Text page (DLYMSH01, ``custom_mesh_wire``)
+# strictly after DLYQUE01.
+SCENE_CUSTOM_MESH_OFFSET = SCENE_RENDER_QUEUE_MAPPING_BYTES
+SCENE_CUSTOM_MESH_PAGE_BYTES = 32768
+SCENE_CUSTOM_MESH_MAPPING_BYTES = SCENE_CUSTOM_MESH_OFFSET + SCENE_CUSTOM_MESH_PAGE_BYTES
+assert SCENE_CUSTOM_MESH_OFFSET == 2342912 and SCENE_CUSTOM_MESH_MAPPING_BYTES == 2375680
 
 
 def object_payload_bytes() -> int:
@@ -304,6 +315,8 @@ def scene_row_flags(obj) -> int:
         flags |= SCENE_SANDBOX_ROW_FLAG_FOG_VOLUME
         hf = _finite(_attr(obj, "fog_height_falloff", 0.25), 0.0, 1.0, "fog height falloff")
         flags |= (int(round(hf * 255.0)) & 0xFF) << SCENE_SANDBOX_ROW_FOG_HEIGHT_SHIFT
+    elif kind == "custom_mesh" or is_custom_mesh_id(library_id):
+        flags |= SCENE_SANDBOX_ROW_FLAG_CUSTOM_MESH
     elif is_character_model(_attr(obj, "model", "") or ""):
         flags |= SCENE_SANDBOX_ROW_FLAG_RIG
     return flags
@@ -526,18 +539,21 @@ def pack_sandbox(sequence, objects, *, active=False, selected=-1, cache_dir="",
         if library_id not in _OBJECT_INDEX:
             raise ValueError("Object names an entry outside the library")
         kind = obj.kind if hasattr(obj, "kind") else obj.get("kind", "")
-        if kind and kind not in ("prop", "light", "plume", "fog_volume"):
-            raise ValueError("Object kind must be prop, light, plume or fog_volume")
+        if kind and kind not in ("prop", "light", "plume", "fog_volume", "custom_mesh"):
+            raise ValueError("Object kind must be prop, light, plume, fog_volume or custom_mesh")
         library_light = is_light_id(library_id)
         library_plume = is_plume_id(library_id)
         library_fog = is_fog_volume_id(library_id)
+        library_custom_mesh = is_custom_mesh_id(library_id)
         if kind and ((kind == "light") != library_light
                      or (kind == "plume") != library_plume
-                     or (kind == "fog_volume") != library_fog):
+                     or (kind == "fog_volume") != library_fog
+                     or (kind == "custom_mesh") != library_custom_mesh):
             raise ValueError("Object kind does not match its library entry")
         light = kind == "light" or library_light
         plume = kind == "plume" or library_plume
         fog_vol = kind == "fog_volume" or library_fog
+        custom_mesh = kind == "custom_mesh" or library_custom_mesh
         uid = _uint(_attr(obj, "uid", 0) or index + 1, "uid")
         if not uid or uid in seen_uids:
             raise ValueError("Object uids must be distinct and non-zero")
@@ -567,8 +583,8 @@ def pack_sandbox(sequence, objects, *, active=False, selected=-1, cache_dir="",
         if light_type not in LIGHT_TYPE_IDS:
             raise ValueError("Object light type is unknown")
         model = _attr(obj, "model", "") or ""
-        if (light or plume or fog_vol) and model:
-            raise ValueError("A light, plume or fog volume cannot name a model")
+        if (light or plume or fog_vol or custom_mesh) and model:
+            raise ValueError("A light, plume, fog volume or custom mesh cannot name a stock model")
         if model:
             _model(model)
         name = str(_attr(obj, "name", "") or "")

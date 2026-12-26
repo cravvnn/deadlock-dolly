@@ -659,8 +659,10 @@ void scene_send_place(RailDesignState& d, const SandboxUiState& sandbox, const E
     pose[0] = point[0];
     pose[1] = point[1];
     pose[2] = point[2];
-    d.send(kind ? EditorAction::SceneSandboxPlaceLight : EditorAction::SceneSandboxPlaceProp,
-           double(id), &pose);
+    const EditorAction act = kind == 2   ? EditorAction::SceneSandboxPlaceMesh
+                           : kind == 1   ? EditorAction::SceneSandboxPlaceLight
+                                         : EditorAction::SceneSandboxPlaceProp;
+    d.send(act, double(id), &pose);
 }
 double scene_flag_word(const ss::Item& item, bool visible, bool shadows, bool players,
                        bool volumetric_fog, bool attach_camera, bool natural_falloff) {
@@ -668,6 +670,7 @@ double scene_flag_word(const ss::Item& item, bool visible, bool shadows, bool pl
                   (players ? ss::kRowPlayers : 0u) | (item.is_light ? ss::kRowLight : 0u) |
                   (item.plume() ? ss::kRowPlume : 0u) |
                   (item.fog_volume() ? ss::kRowFogVolume : 0u) |
+                  (item.custom_mesh() ? ss::kRowCustomMesh : 0u) |
                   (item.is_light && volumetric_fog ? ss::kRowVolumetricFog : 0u) |
                   (item.is_light && attach_camera ? ss::kRowAttachCamera : 0u) |
                   (item.is_light && natural_falloff ? ss::kRowNaturalFalloff : 0u));
@@ -9814,14 +9817,19 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
             }
             k::VGap(15);
             {
-                static const char* const kLibTabs[4]{"Props", "Characters", "Lights", "Audio"};
+                static const char* const kLibTabs[5]{"Props", "Characters", "Lights", "Audio", "Custom"};
                 int tab_idx = sandbox.source == 2 ? 1
                             : sandbox.source == 1 ? 2
                             : sandbox.source == 3 ? 3
+                            : sandbox.source == 4 ? 4
                                                   : 0;
-                if (k::UnderlineTabs("##sandbox-source-tabs", &tab_idx, kLibTabs, swapping ? 2 : 4,
-                                     20.0f)) {
-                    const int mapped = tab_idx == 1 ? 2 : tab_idx == 2 ? 1 : tab_idx == 3 ? 3 : 0;
+                if (k::UnderlineTabs("##sandbox-source-tabs", &tab_idx, kLibTabs, swapping ? 2 : 5,
+                                     14.0f)) {
+                    const int mapped = tab_idx == 1 ? 2
+                                     : tab_idx == 2 ? 1
+                                     : tab_idx == 3 ? 3
+                                     : tab_idx == 4 ? 4
+                                                    : 0;
                     sandbox.source = mapped;
                 }
             }
@@ -10794,7 +10802,7 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                     ImGui::PopStyleVar(2);
                 }
             } else {
-            if (sandbox.source != 1) {
+            if (sandbox.source != 1 && sandbox.source != 4) {
                 k::BeginRow(30, 8);
                 {
                     constexpr float filter_width = 136;
@@ -11009,7 +11017,74 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
             };
             if (!measuring)
                 sandbox.favorite_rect = ImVec4();
-            if (sandbox.source == 0 || sandbox.source == 2) {
+            if (sandbox.source == 4 && !swapping) {
+                auto& cm = sandbox.custom_mesh;
+                const double now_cm = ImGui::GetTime();
+                if (!measuring && !cache_dir.empty() &&
+                    (cm.last_poll <= 0.0 || now_cm - cm.last_poll > 1.0)) {
+                    cm.last_poll = now_cm;
+                    cm.rows.clear();
+                    std::string idx_path(cache_dir);
+                    if (!idx_path.empty() && idx_path.back() != '\\' && idx_path.back() != '/')
+                        idx_path.push_back('\\');
+                    idx_path += "custom_meshes.idx";
+                    std::ifstream in(std::filesystem::u8path(idx_path));
+                    std::string ln;
+                    while (std::getline(in, ln)) {
+                        if (ln.empty() || ln[0] == '#')
+                            continue;
+                        std::vector<std::string> cols;
+                        std::size_t start = 0;
+                        while (start <= ln.size()) {
+                            const std::size_t tab = ln.find('\t', start);
+                            if (tab == std::string::npos) {
+                                cols.push_back(ln.substr(start));
+                                break;
+                            }
+                            cols.push_back(ln.substr(start, tab - start));
+                            start = tab + 1;
+                        }
+                        if (cols.size() >= 6) {
+                            SandboxUiState::CustomMeshEntryUi e{};
+                            e.idx = static_cast<std::uint32_t>(std::strtoul(cols[0].c_str(), nullptr, 10));
+                            e.name = cols[1];
+                            e.path = cols[2];
+                            e.thumb_rel = cols[3];
+                            e.verts = static_cast<std::uint32_t>(std::strtoul(cols[4].c_str(), nullptr, 10));
+                            e.tris = static_cast<std::uint32_t>(std::strtoul(cols[5].c_str(), nullptr, 10));
+                            cm.rows.push_back(std::move(e));
+                        }
+                    }
+                }
+                k::BeginRow(30, 8);
+                if (k::Button("Import .glb / .obj...##custom-mesh-import", k::HUG) && !measuring) {
+                    scene_send_place(d, sandbox, s,
+                                     ImVec2(io.DisplaySize.x * .5f, io.DisplaySize.y * .5f), 2, 0);
+                }
+                k::ItemTooltip("Open the desktop importer for a .glb or .obj 3D mesh.");
+                if (k::Button("+ 3D Text##custom-mesh-add-t3d", k::HUG) && !measuring) {
+                    scene_send_place(d, sandbox, s,
+                                     ImVec2(io.DisplaySize.x * .5f, io.DisplaySize.y * .5f), 2, 1);
+                }
+                k::ItemTooltip("Place procedural extruded 3D Text in front of the camera.");
+                k::EndRow();
+                k::VGap(10);
+                const int total_tiles = 1 + int(cm.rows.size());
+                grid(total_tiles, [&](int index, const ImRect& rect) {
+                    if (index == 0) {
+                        tile(rect, "3D Text", {},
+                             sandbox.drag_active && sandbox.drag_kind == 2 && sandbox.drag_id == 1,
+                             false, 2, 1, "3D Text", {});
+                    } else {
+                        const auto& entry = cm.rows[std::size_t(index - 1)];
+                        const std::uint32_t cid = 2u + entry.idx;
+                        tile(rect, entry.name.c_str(), entry.thumb_rel,
+                             sandbox.drag_active && sandbox.drag_kind == 2 &&
+                                 sandbox.drag_id == cid,
+                             false, 2, cid, entry.name.c_str(), entry.path);
+                    }
+                });
+            } else if (sandbox.source == 0 || sandbox.source == 2) {
                 const int count = int(sandbox.visible.size());
                 if (count) {
                     grid(count, [&](int index, const ImRect& rect) {
@@ -11194,6 +11269,19 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                                          ImVec2(ImGui::GetIO().DisplaySize.x * .5f,
                                                 ImGui::GetIO().DisplaySize.y * .5f),
                                          1, ss::kPlaceFogVolume);
+                    }
+                    ImGui::Separator();
+                    if (ImGui::MenuItem("Add Custom Mesh (Library)")) {
+                        sandbox.source = 4;
+                        rail_selected_ = kRailTabLibrary;
+                    }
+                    if (ImGui::MenuItem("Add 3D Text", nullptr, false,
+                                        scene_count < ss::kMaxItems) &&
+                        !measuring) {
+                        scene_send_place(d, sandbox, s,
+                                         ImVec2(ImGui::GetIO().DisplaySize.x * .5f,
+                                                ImGui::GetIO().DisplaySize.y * .5f),
+                                         2, 1);
                     }
                     k::EndPopupMenu();
                 }
@@ -11402,6 +11490,8 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                     const char* type = placed.is_light       ? sc::light_label(placed.light_type)
                                        : placed.plume()      ? "Plume"
                                        : placed.fog_volume() ? "Fog"
+                                       : placed.text3d()     ? "3D Text"
+                                       : placed.custom_mesh()? "Mesh"
                                        : placed.rig()        ? "Character"
                                                              : "Prop";
                     const float type_width = std::ceil(k::TextWidth(type, k::Role::Small));
@@ -11412,6 +11502,8 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                                                    : (placed.is_light       ? "Light"
                                                       : placed.plume()      ? "Plume"
                                                       : placed.fog_volume() ? "Fog volume"
+                                                      : placed.text3d()     ? "3D Text"
+                                                      : placed.custom_mesh()? "Custom mesh"
                                                                             : "Prop"),
                                     std::max(24.0f, avail_name_w), k::Role::BodyMedium);
                     k::PaintText(dl, k::Role::BodyMedium, name.c_str(),
@@ -11456,18 +11548,20 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
             const float deselect_w =
                 item ? (std::ceil(k::TextWidth("Deselect", k::Role::Small)) + 16.0f) : 0.0f;
             const char* raw_insp_title =
-                !item                ? "Inspector"
-                : item->name[0]      ? item->name
-                : item->is_light     ? "Light"
-                : item->plume()      ? "Plume"
-                : item->fog_volume() ? "Fog volume"
-                                     : "Prop";
+                !item                 ? "Inspector"
+                : item->name[0]       ? item->name
+                : item->is_light      ? "Light"
+                : item->plume()       ? "Plume"
+                : item->fog_volume()  ? "Fog volume"
+                : item->text3d()      ? "3D Text"
+                : item->custom_mesh() ? "Custom mesh"
+                                      : "Prop";
             const float max_title_w =
                 std::max(80.0f, k::Avail() - (item ? (deselect_w + 84.0f) : 64.0f));
             const std::string insp_title = sandbox_fit(raw_insp_title, max_title_w, k::Role::Title);
             const char* insp_info =
                 !item ? nullptr
-                      : (item->is_light || item->plume() || item->fog_volume()
+                      : (item->is_light || item->plume() || item->fog_volume() || item->custom_mesh()
                              ? "Drawn by Dolly and saved with the shot."
                              : "Places the stock model in the scene.");
             KaraHeaderOpts insp_opts;
@@ -12781,6 +12875,245 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                     draw_transform_and_layers(eff_visible ? "Visible" : "Hidden", eff_visible,
                                               eff_shadows, eff_players, false, false, false, false,
                                               false, "##sandbox-flag");
+                } else if (item->custom_mesh()) {
+                    const auto cm_snap = editor_custom_mesh_snapshot();
+                    const custom_mesh_wire::MeshWireRow* mrow =
+                        cm_snap ? cm_snap->find(item->uid) : nullptr;
+                    auto& cm = sandbox.custom_mesh;
+                    if (cm.edit_uid != item->uid) {
+                        cm.edit_uid = item->uid;
+                        std::memset(cm.text3d_buf, 0, sizeof(cm.text3d_buf));
+                        if (mrow && item->text3d())
+                            std::snprintf(cm.text3d_buf, sizeof(cm.text3d_buf), "%s",
+                                          mrow->source_text_or_path);
+                        if (mrow) {
+                            cm.emissive_color[0] = mrow->emissive_rgb[0];
+                            cm.emissive_color[1] = mrow->emissive_rgb[1];
+                            cm.emissive_color[2] = mrow->emissive_rgb[2];
+                        } else {
+                            cm.emissive_color[0] = cm.emissive_color[1] = cm.emissive_color[2] = 1.0;
+                        }
+                    } else if (mrow && !cm.emissive_editing && now > cm.emissive_pending_until) {
+                        cm.emissive_color[0] = mrow->emissive_rgb[0];
+                        cm.emissive_color[1] = mrow->emissive_rgb[1];
+                        cm.emissive_color[2] = mrow->emissive_rgb[2];
+                    }
+
+                    const int cur_shader = mrow ? int(mrow->shader_mode) : 0;
+                    bool cur_unlit =
+                        mrow ? ((mrow->flags & custom_mesh_wire::kFlagUnlitOverride) != 0) : false;
+                    const float cur_em_int = mrow ? mrow->emissive_intensity : 0.0f;
+                    const float cur_rough = mrow ? mrow->roughness : 0.55f;
+                    const float cur_metal = mrow ? mrow->metallic : 0.0f;
+                    const float cur_outline = mrow ? mrow->outline_width : 0.0f;
+
+                    if (item->text3d()) {
+                        static const char* const kFonts[8] = {
+                            "Segoe UI", "Arial", "Impact", "Georgia",
+                            "Consolas", "Bahnschrift", "Times New Roman", "Verdana"};
+                        int font_idx = 0;
+                        if (mrow) {
+                            for (int fi = 0; fi < 8; ++fi)
+                                if (std::strcmp(mrow->font_name, kFonts[fi]) == 0)
+                                    font_idx = fi;
+                        }
+                        k::BeginRow(30, 6);
+                        k::Label("Text", 64);
+                        const bool entered =
+                            k::InputField("##sandbox-text3d-content", cm.text3d_buf,
+                                          int(sizeof(cm.text3d_buf)), k::Avail() - 56.0f);
+                        const bool apply_clk = k::Button("Set##sandbox-text3d-apply", 50.0f);
+                        k::EndRow();
+                        if ((entered || apply_clk) && !measuring) {
+                            const std::size_t tlen = std::strlen(cm.text3d_buf);
+                            const std::size_t chunks = std::max<std::size_t>(1, (tlen + 22u) / 23u);
+                            for (std::size_t ci = 0; ci < chunks; ++ci) {
+                                const std::size_t off = ci * 23u;
+                                const std::size_t n = std::min<std::size_t>(23u, tlen > off ? tlen - off : 0u);
+                                unsigned char bytes[24]{};
+                                if (n > 0)
+                                    std::memcpy(bytes, cm.text3d_buf + off, n);
+                                CameraPose p{};
+                                p[0] = (ci == 0) ? 4.0 : 5.0;
+                                for (int wi = 0; wi < 6; ++wi) {
+                                    std::uint32_t w = 0;
+                                    std::memcpy(&w, bytes + wi * 4, 4);
+                                    p[1 + wi] = double(w);
+                                }
+                                d.send(EditorAction::SceneSandboxSetMeshLook, double(selected_index), &p);
+                            }
+                        }
+                        k::VGap(8);
+                        const float t_size_cur = mrow ? mrow->text_size : 24.0f;
+                        const float t_ext_cur = mrow ? mrow->text_extrude : 4.0f;
+                        const float t_bev_cur = mrow ? mrow->text_bevel : 0.5f;
+                        k::BeginRow(30, 6);
+                        k::Label("Font", 64);
+                        const int picked_f =
+                            f::Combo("##sandbox-text3d-font", font_idx, kFonts, 8, kFonts[font_idx],
+                                     k::Avail(), false);
+                        k::EndRow();
+                        if (picked_f >= 0 && picked_f < 8 && picked_f != font_idx && !measuring) {
+                            d.send_pose(EditorAction::SceneSandboxSetMeshLook, selected_index,
+                                        {3.0, double(t_size_cur), double(t_ext_cur),
+                                         double(t_bev_cur), double(picked_f)});
+                        }
+                        k::VGap(8);
+                        auto& sz_n = d.number("Size###sandbox-t3d-size", double(t_size_cur));
+                        auto& ex_n = d.number("Extrude###sandbox-t3d-ext", double(t_ext_cur));
+                        auto& bv_n = d.number("Bevel###sandbox-t3d-bev", double(t_bev_cur));
+                        float vsz = float(std::clamp(sz_n.value, 1.0, 512.0));
+                        float vex = float(std::clamp(ex_n.value, 0.0, 128.0));
+                        float vbv = float(std::clamp(bv_n.value, 0.0, 16.0));
+                        const auto esz = f::SliderLine("Size###sandbox-t3d-size", &vsz, 1.0f, 512.0f,
+                                                       "%.0f u", 64, 0, f::Resets(24.0f, f::Map::Log));
+                        k::VGap(4);
+                        const auto eex = f::SliderLine("Extrude###sandbox-t3d-ext", &vex, 0.0f, 128.0f,
+                                                       "%.1f u", 64, 0, f::Resets(4.0f));
+                        k::VGap(4);
+                        const auto ebv = f::SliderLine("Bevel###sandbox-t3d-bev", &vbv, 0.0f, 16.0f,
+                                                       "%.2f u", 64, 0, f::Resets(0.5f));
+                        sz_n.value = vsz;
+                        sz_n.active = esz.active;
+                        ex_n.value = vex;
+                        ex_n.active = eex.active;
+                        bv_n.value = vbv;
+                        bv_n.active = ebv.active;
+                        if ((esz.released || eex.released || ebv.released) && !measuring) {
+                            if (d.send_pose(EditorAction::SceneSandboxSetMeshLook, selected_index,
+                                            {3.0, double(vsz), double(vex), double(vbv),
+                                             double(font_idx)})) {
+                                sz_n.pending_until = now + 0.8;
+                                ex_n.pending_until = now + 0.8;
+                                bv_n.pending_until = now + 0.8;
+                            }
+                        }
+                        k::VGap(10);
+                    }
+
+                    {
+                        static const char* const kShaderLabels[3]{"Lit NPR", "Lit PBR", "Unlit"};
+                        int sm = std::clamp(cur_shader, 0, 2);
+                        if (k::Segmented("##sandbox-mesh-shader", &sm, kShaderLabels, 3, 0) &&
+                            sm != cur_shader && !measuring) {
+                            d.send_pose(EditorAction::SceneSandboxSetMeshLook, selected_index,
+                                        {0.0, double(sm), cur_unlit ? 1.0 : 0.0});
+                        }
+                        k::VGap(8);
+                        if (k::Checkbox("Unlit / Emissive override##sandbox-mesh-unlit", &cur_unlit) &&
+                            !measuring) {
+                            d.send_pose(EditorAction::SceneSandboxSetMeshLook, selected_index,
+                                        {0.0, double(sm), cur_unlit ? 1.0 : 0.0});
+                        }
+                    }
+
+                    k::VGap(10);
+                    k::BeginRow(34, 6);
+                    k::Label("Tint", 64);
+                    {
+                        ColorSwatchOpts o{"##sandbox-mesh-tint-swatch", "##sandbox-mesh-tint-popup",
+                                          "##mesh-tint-hsv", "Pick a mesh tint colour"};
+                        o.hand_cursor = true;
+                        o.position_popup = false;
+                        o.commit_on_close = false;
+                        o.editing_flag = &sandbox.color_editing;
+                        kara_color_swatch_popup(
+                            sandbox.color, sandbox.color_dirty, sandbox.color_commit_at, now, measuring, o,
+                            [&](const double c[3]) {
+                                if (send_pose(d, EditorAction::SceneSandboxSetColor, selected_index,
+                                              std::clamp(c[0], 0.0, 1.0), std::clamp(c[1], 0.0, 1.0),
+                                              std::clamp(c[2], 0.0, 1.0)))
+                                    sandbox.color_pending_until = now + 1;
+                            },
+                            [] {});
+                    }
+                    k::EndRow();
+                    {
+                        static const char* const rgb_labels[3] = {
+                            "R###sandbox-mesh-r", "G###sandbox-mesh-g", "B###sandbox-mesh-b"};
+                        sandbox_rgb_sliders(d, sandbox, selected_index, now, rgb_labels);
+                    }
+
+                    k::VGap(10);
+                    k::BeginRow(34, 6);
+                    k::Label("Emissive", 64);
+                    {
+                        ColorSwatchOpts o{"##sandbox-mesh-em-swatch", "##sandbox-mesh-em-popup",
+                                          "##mesh-em-hsv", "Pick an emissive glow colour"};
+                        o.hand_cursor = true;
+                        o.position_popup = false;
+                        o.commit_on_close = false;
+                        o.editing_flag = &cm.emissive_editing;
+                        kara_color_swatch_popup(
+                            cm.emissive_color, cm.emissive_dirty, cm.emissive_commit_at, now, measuring, o,
+                            [&](const double c[3]) {
+                                if (d.send_pose(EditorAction::SceneSandboxSetMeshLook, selected_index,
+                                                {1.0, std::clamp(c[0], 0.0, 1.0),
+                                                 std::clamp(c[1], 0.0, 1.0),
+                                                 std::clamp(c[2], 0.0, 1.0), double(cur_em_int)}))
+                                    cm.emissive_pending_until = now + 1;
+                            },
+                            [] {});
+                    }
+                    k::EndRow();
+                    k::VGap(6);
+                    {
+                        auto& em_n = d.number("Glow###sandbox-mesh-emissive", double(cur_em_int));
+                        float vem = float(std::clamp(em_n.value, 0.0, 20.0));
+                        const auto eem = f::SliderLine("Glow###sandbox-mesh-emissive", &vem, 0.0f,
+                                                       20.0f, "%.2f", 64, 0, f::Resets(0.0f));
+                        em_n.value = vem;
+                        em_n.active = eem.active;
+                        if (eem.released && !measuring) {
+                            if (d.send_pose(EditorAction::SceneSandboxSetMeshLook, selected_index,
+                                            {1.0, cm.emissive_color[0], cm.emissive_color[1],
+                                             cm.emissive_color[2], double(vem)}))
+                                em_n.pending_until = now + 0.8;
+                        }
+                    }
+
+                    k::VGap(8);
+                    {
+                        auto& r_n = d.number("Roughness###sandbox-mesh-rough", double(cur_rough));
+                        auto& m_n = d.number("Metallic###sandbox-mesh-metal", double(cur_metal));
+                        auto& o_n = d.number("Outline###sandbox-mesh-outline", double(cur_outline));
+                        float vr = float(std::clamp(r_n.value, 0.0, 1.0));
+                        float vm = float(std::clamp(m_n.value, 0.0, 1.0));
+                        float vo = float(std::clamp(o_n.value, 0.0, 4.0));
+                        const auto er = f::SliderLine("Roughness###sandbox-mesh-rough", &vr, 0.0f,
+                                                      1.0f, "%.2f", 64, 0, f::Resets(0.55f));
+                        k::VGap(4);
+                        const auto em = f::SliderLine("Metallic###sandbox-mesh-metal", &vm, 0.0f,
+                                                      1.0f, "%.2f", 64, 0, f::Resets(0.0f));
+                        k::VGap(4);
+                        const auto eo = f::SliderLine("Outline###sandbox-mesh-outline", &vo, 0.0f,
+                                                      4.0f, "%.2f", 64, 0, f::Resets(0.0f));
+                        r_n.value = vr;
+                        r_n.active = er.active;
+                        m_n.value = vm;
+                        m_n.active = em.active;
+                        o_n.value = vo;
+                        o_n.active = eo.active;
+                        if ((er.released || em.released || eo.released) && !measuring) {
+                            if (d.send_pose(EditorAction::SceneSandboxSetMeshLook, selected_index,
+                                            {2.0, double(vr), double(vm), double(vo)})) {
+                                r_n.pending_until = now + 0.8;
+                                m_n.pending_until = now + 0.8;
+                                o_n.pending_until = now + 0.8;
+                            }
+                        }
+                    }
+
+                    k::VGap(10);
+                    transform("Scale###sandbox-mesh-scale", item->scale, ss::kScaleMin,
+                              ss::kScaleMax, "%.2f", 6, f::Opts(f::Map::Log));
+                    char cm_layers_detail[80];
+                    std::snprintf(cm_layers_detail, sizeof(cm_layers_detail),
+                                  "%s \xC2\xB7 %s", eff_visible ? "Visible" : "Hidden",
+                                  eff_players ? "Players + World" : "World only");
+                    draw_transform_and_layers(cm_layers_detail, eff_visible, eff_shadows,
+                                              eff_players, false, true, true, false, false,
+                                              "##sandbox-mesh");
                 } else {
                     const auto held_poses = editor_scene_rig_snapshot();
                     const rig::Pose* held_pose =

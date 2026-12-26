@@ -138,7 +138,7 @@ struct SceneResources {
     std::size_t count = 0;
 };
 ID3D11Texture2D* SceneFrame::texture() const noexcept {
-    return resources ? resources->depth.p : nullptr;
+    return depth_override ? depth_override : (resources ? resources->depth.p : nullptr);
 }
 std::size_t SceneFrame::calibration(ProjectionBuffer* output, std::size_t capacity) const noexcept {
     if (!resources || !output || capacity < resources->count)

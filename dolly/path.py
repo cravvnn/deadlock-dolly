@@ -65,7 +65,8 @@ REPLAY_MOMENT_FORMAT_VERSION = 28
 AOV_PROFILE_FORMAT_VERSION = 29
 CINEMA_CRAFT_FORMAT_VERSION = 30
 TIER1_CRAFT_FORMAT_VERSION = 31
-LATEST_FORMAT_VERSION = TIER1_CRAFT_FORMAT_VERSION
+CUSTOM_MESH_FORMAT_VERSION = 32
+LATEST_FORMAT_VERSION = CUSTOM_MESH_FORMAT_VERSION
 WARMUP_SECONDS_DEFAULT = 2.0
 WARMUP_SECONDS_MIN = 0.0
 WARMUP_SECONDS_MAX = 600.0
@@ -1750,6 +1751,7 @@ class Project:
             kill_feed_used
             or any(getattr(obj, "has_light_mount_ext", False) for obj in self.objects)
         )
+        custom_mesh_used = any(getattr(obj, "is_custom_mesh", False) for obj in self.objects)
         cinema_craft_used = (
             hud_presets_used
             or optical_dof_used
@@ -1788,6 +1790,7 @@ class Project:
             (aov_profile_used, AOV_PROFILE_FORMAT_VERSION),
             (cinema_craft_used, CINEMA_CRAFT_FORMAT_VERSION),
             (tier1_craft_used, TIER1_CRAFT_FORMAT_VERSION),
+            (custom_mesh_used, CUSTOM_MESH_FORMAT_VERSION),
         ):
             if used:
                 version = fmt_ver

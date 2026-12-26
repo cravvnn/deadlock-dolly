@@ -5244,6 +5244,61 @@ class DollyApp:
             self._scene_after_change(f"Placed a {LIGHT_LABELS[light_type]} light.")
         self._guard("Adding light", operation)
 
+    def _scene_list_custom_meshes(self):
+        from . import custom_mesh
+        return custom_mesh.list_catalog()
+
+    def _scene_import_custom_mesh(self, *, place_after=False, position=None, angles=None):
+        from . import custom_mesh, object_picker as picks
+        def operation():
+            chosen = filedialog.askopenfilename(
+                title="Import custom 3D mesh (.glb / .obj)",
+                filetypes=[("3D Meshes", "*.glb *.obj"), ("glTF Binary", "*.glb"), ("Wavefront OBJ", "*.obj")],
+                parent=self.root,
+            )
+            if not chosen:
+                return
+            entry = custom_mesh.import_mesh(chosen)
+            view = getattr(self, "scene_view", None)
+            if view is not None and view.catalog_source() == "custom":
+                view._custom_rows = custom_mesh.list_catalog()
+                view._redraw_tile_grid()
+            if place_after:
+                pos = position if position is not None else self._scene_spawn_point()[0]
+                ang = angles if angles is not None else [0.0, self._scene_spawn_point()[1], 0.0]
+                self.project = picks.place_custom_mesh(
+                    self.project, entry.path, pos, name=entry.name, angles=ang)
+                self._scene_selected = len(self.project.objects) - 1
+                self._scene_after_change(f"Imported and placed {entry.name}.")
+            else:
+                self.status_text.set(
+                    f"Imported {entry.name} ({entry.triangle_count:,} tris) into Custom Library.")
+        self._guard("Importing custom mesh", operation)
+
+    def _scene_add_custom_mesh(self, entry_id):
+        from . import custom_mesh, object_picker as picks
+        def operation():
+            entries = custom_mesh.list_catalog()
+            entry = next((e for e in entries if e.id == entry_id), None)
+            if entry is None:
+                raise ValueError("Choose a custom mesh from the library")
+            position, yaw = self._scene_spawn_point()
+            self.project = picks.place_custom_mesh(
+                self.project, entry.path, position, name=entry.name, angles=[0.0, yaw, 0.0])
+            self._scene_selected = len(self.project.objects) - 1
+            self._scene_after_change(f"Placed {entry.name}.")
+        self._guard("Adding custom mesh", operation)
+
+    def _scene_add_text3d(self, text="DOLLY"):
+        from . import object_picker as picks
+        def operation():
+            position, yaw = self._scene_spawn_point()
+            self.project = picks.place_text3d(
+                self.project, text, position, angles=[0.0, yaw, 0.0])
+            self._scene_selected = len(self.project.objects) - 1
+            self._scene_after_change("Placed 3D Text.")
+        self._guard("Adding 3D Text", operation)
+
     def _scene_delete_object(self):
         from . import object_picker as picks
         def operation():
@@ -5531,6 +5586,33 @@ class DollyApp:
                 changes = {"softness": SOFT_REFLECTION_SOFTNESS}
                 if shown.intensity > SOFT_REFLECTION_INTENSITY_CAP:
                     changes["intensity"] = SOFT_REFLECTION_INTENSITY_CAP
+                candidate = picks.set_properties(candidate, index, **changes)
+            elif field == "mesh_look":
+                if not item.is_custom_mesh:
+                    return
+                shader_map = {"Lit NPR": "lit_npr", "Lit PBR": "lit_pbr", "Unlit": "unlit"}
+                shader = shader_map.get(str(self.scene_object_vars["mesh_shader"].get()), "lit_npr")
+                changes = {
+                    "mesh_shader": shader,
+                    "mesh_unlit": bool(self.scene_object_vars["mesh_unlit"].get()),
+                    "mesh_emissive_color": [
+                        self._scene_number("mesh_emissive_r", "Emissive R", 0.0, 1.0),
+                        self._scene_number("mesh_emissive_g", "Emissive G", 0.0, 1.0),
+                        self._scene_number("mesh_emissive_b", "Emissive B", 0.0, 1.0),
+                    ],
+                    "mesh_emissive": self._scene_number("mesh_emissive", "Glow", 0.0, 20.0),
+                    "mesh_roughness": self._scene_number("mesh_roughness", "Roughness", 0.0, 1.0),
+                    "mesh_metallic": self._scene_number("mesh_metallic", "Metallic", 0.0, 1.0),
+                    "mesh_outline": self._scene_number("mesh_outline", "Outline", 0.0, 4.0),
+                }
+                if item.is_text3d:
+                    changes.update({
+                        "text3d_content": str(self.scene_object_vars["text3d_content"].get()),
+                        "text3d_font": str(self.scene_object_vars["text3d_font"].get() or "Segoe UI"),
+                        "text3d_size": self._scene_number("text3d_size", "Text size", 1.0, 512.0),
+                        "text3d_extrude": self._scene_number("text3d_extrude", "Text extrude", 0.0, 128.0),
+                        "text3d_bevel": self._scene_number("text3d_bevel", "Text bevel", 0.0, 16.0),
+                    })
                 candidate = picks.set_properties(candidate, index, **changes)
             else:
                 raise ValueError(f"Unsupported object edit: {field}")
