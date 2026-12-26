@@ -73,7 +73,9 @@ pub fn parse_shot_bytes(path: str, bytes: [u8]) -> ShotFile fails { ShotError } 
     // Read header metadata and cameras.
     let name = read_opt_text(doc, "name") ?? read_opt_text(doc, "shot_name") ?? ""
     let tick_rate = read_opt_f64(doc, "tick_rate") ?? 64.0
-    let active = read_opt_u64(doc, "active_camera") ?? read_opt_u64(doc, "active_camera_id") ?? read_opt_u64(doc, "active") ?? 0
+    let active_a = read_opt_u64(doc, "active_camera")
+    let active_b = if active_a is .Some(_) { active_a } else { read_opt_u64(doc, "active_camera_id") }
+    let active = if active_b is .Some(v) { v } else { read_opt_u64(doc, "active") ?? 0 }
     let (cameras, camera_names) = read_cameras(doc)?
     let cuts = read_cuts(doc)?
     let style = read_style(doc)
@@ -195,10 +197,16 @@ priv fn read_cuts(doc: std.json.Value) -> Vec<dolly_core.PathCut> fails { ShotEr
     for i in 0..items.len() {
         let item = items[i]
         if !item.is_object() { fail shot_err("Each camera cut must be an object.") }
-        let camera = read_opt_u64(item, "cam_id") ?? read_opt_u64(item, "camera_id") ?? read_opt_u64(item, "camera") ?? 0
-        let .Some(start) = read_opt_f64(item, "start_s") ?? read_opt_f64(item, "start") else { fail shot_err("Camera cut is missing start.") }
-        let .Some(length) = read_opt_f64(item, "duration_s") ?? read_opt_f64(item, "length") else { fail shot_err("Camera cut is missing length.") }
-        let blend = read_opt_f64(item, "blend_s") ?? read_opt_f64(item, "blend") ?? 0.0
+        let cam_a = read_opt_u64(item, "cam_id")
+        let cam_b = if cam_a is .Some(_) { cam_a } else { read_opt_u64(item, "camera_id") }
+        let camera = if cam_b is .Some(v) { v } else { read_opt_u64(item, "camera") ?? 0 }
+        let start_s = read_opt_f64(item, "start_s")
+        let start_opt = if start_s is .Some(_) { start_s } else { read_opt_f64(item, "start") }
+        let .Some(start) = start_opt else { fail shot_err("Camera cut is missing start.") }
+        let dur_s = read_opt_f64(item, "duration_s")
+        let len_opt = if dur_s is .Some(_) { dur_s } else { read_opt_f64(item, "length") }
+        let .Some(length) = len_opt else { fail shot_err("Camera cut is missing length.") }
+        let blend = if read_opt_f64(item, "blend_s") is .Some(v) { v } else { read_opt_f64(item, "blend") ?? 0.0 }
         cuts.push(dolly_core.PathCut { camera, start, length, blend })
     }
     cuts
