@@ -159,3 +159,59 @@ test "execute_host_command polls real shm block and unpacks shot bundle" {
         assert unpack_msg is .HostResult(res) && res.ok && res.summary.contains("Loaded shot bundle")
     }
 }
+
+test "discover_deadlock_replays finds real dem files and inspect reads them" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.Net.Live, std.sys.SystemProcess, std.sys.SystemStdio } {
+        // Create a fake Deadlock install with top-level and clipdive .dem files.
+        let tmp = make_temp_dir("discover")
+        defer { let _ = try std.sys.Fs.remove_tree(tmp) }
+        let replays_dir = std.path.join(std.path.join(tmp, "citadel"), "replays")
+        let clip_dir = std.path.join(replays_dir, "clipdive")
+        let _ = try std.sys.Fs.make_dir_all(clip_dir)
+        let dem_one = std.path.join(replays_dir, "match_one.dem")
+        let dem_two = std.path.join(clip_dir, "clip_two.dem")
+        let _ = try std.sys.Fs.write_atomic(dem_one, std.bytes.of_str("PBDEMS2_MATCH_ONE_PAYLOAD_012345"))
+        let _ = try std.sys.Fs.write_atomic(dem_two, std.bytes.of_str("PBDEMS2_CLIP_TWO_PAYLOAD"))
+        let _ = try std.sys.Fs.write_atomic(std.path.join(replays_dir, "ignore.txt"), std.bytes.of_str("skip me"))
+
+        // Discover replays and confirm both real paths and sizes are populated.
+        let found = discover_deadlock_replays(tmp)
+        assert found.game_dir == tmp && found.replays_dir == replays_dir
+        assert found.entries.len() == 2
+
+        // Apply discovered entries to state and verify Inspect replay reads the real file.
+        let s = seeded_state("")
+        assert apply_discovered_replays(mut s, found)
+        assert s.host_cfg.game_dir == tmp && s.settings.game_path == tmp
+        assert s.library.demo_path == dem_one || s.library.demo_path == dem_two
+        let _ = on_app(mut s, .LibraryInspectSelected, ui.Cmds.new())
+        let ran = drain_host_commands(mut s, s.host_cfg)
+        assert ran == 1
+        assert s.replay_info.contains("PBDEMS2")
+
+        // Empty replays folder falls back cleanly to the 3 sample rows.
+        let empty_s = seeded_state("")
+        let empty_found = DiscoveredReplays { game_dir: tmp.clone(), replays_dir: "", entries: [] }
+        assert !apply_discovered_replays(mut empty_s, empty_found)
+        assert empty_s.library.rows().len() == 3
+    }
+}
+
+test "poll_bridge_live_once stays offline without creating files and detects live fallback shm" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let tmp = make_temp_dir("bridge_poll")
+        defer { let _ = try std.sys.Fs.remove_tree(tmp) }
+        let shm_path = std.path.join(tmp, "dolly_bridge.shm")
+        let s = seeded_state("")
+
+        // When no fallback file exists, polling stays Offline and does not create shm_path.
+        let _ = poll_bridge_live_once(mut s, shm_path)
+        assert s.bridge_status == "Offline"
+        assert !((try std.sys.Fs.exists(shm_path)).ok() ?? false)
+
+        // Once a fallback shm file exists, polling detects it and reports Connected.
+        let _ = try std.sys.Fs.write_atomic(shm_path, std.bytes.of_str("DLYCAM01"))
+        let changed = poll_bridge_live_once(mut s, shm_path)
+        assert changed && s.bridge_status.starts_with("Connected")
+    }
+}

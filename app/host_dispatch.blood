@@ -539,7 +539,10 @@ priv fn exec_collab_connect(relay_url: str, room_code: str) -> HostResult needs 
     }
 }
 
-/// exec_replay_inspect queries replay file metadata via OsRepairHost and OsLiftHost.
+/// never_cancel_inspect always returns false during synchronous replay inspection.
+priv fn never_cancel_inspect() -> bool { false }
+
+/// exec_replay_inspect verifies the replay file stamp, header signature, and packet index when small enough.
 priv fn exec_replay_inspect(dem_path: str, cfg: dolly_host.HostConfig) -> HostResult needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
     // Reject empty paths before calling stat.
     if dem_path.is_empty() {
@@ -551,15 +554,34 @@ priv fn exec_replay_inspect(dem_path: str, cfg: dolly_host.HostConfig) -> HostRe
     let lift_host = dolly_host.replay.OsLiftHost { base_dir: cfg.app_dir.clone() }
     let home = lift_host.lift_home_dir()
     let now_ms = lift_host.lift_now_ms()
-    match (try repair_host.repair_file_stamp(dem_path)) {
-        .Ok(stamp) => HostResult {
-            kind: .ReplayInspect,
-            ok: true,
-            summary: "${stamp.size} bytes (ino ${stamp.ino})",
-            detail: "home=$home at=${now_ms}ms",
-            path: dem_path.clone(),
-        },
-        .Err(err) => HostResult { kind: .ReplayInspect, ok: false, summary: "Replay not found.", detail: err.message, path: dem_path.clone() },
+    let stamp = match (try repair_host.repair_file_stamp(dem_path)) {
+        .Ok(st) => st,
+        .Err(err) => return HostResult { kind: .ReplayInspect, ok: false, summary: "Replay not found.", detail: err.message, path: dem_path.clone() },
+    }
+
+    // Check Source 2 PBDEMS2 header magic via a bounded read so large files stay fast.
+    let render_files = dolly_host.core.OsRenderFiles { home: cfg.app_dir.clone() }
+    let head_bytes = (try render_files.read_start(dem_path, 16)).ok() ?? []
+    let head_text = (try std.text.from_utf8(head_bytes)).ok() ?? ""
+    let has_magic = head_text.starts_with("PBDEMS2")
+    let magic_tag = if has_magic { " · PBDEMS2" } else { "" }
+
+    // Parse full packet tick stats when the file is <= 16 MiB.
+    let tick_tag = if stamp.size <= 16_777_216 {
+        let all_bytes = (try repair_host.repair_read_all(dem_path)).ok() ?? []
+        match (try dolly_replay.workspace.packets.PacketIndex.read(all_bytes, never_cancel_inspect)) {
+            .Ok(idx) => " · ${idx.ticks} ticks",
+            .Err(_) => "",
+        }
+    } else {
+        ""
+    }
+    HostResult {
+        kind: .ReplayInspect,
+        ok: true,
+        summary: "${stamp.size} bytes (ino ${stamp.ino})$magic_tag$tick_tag",
+        detail: "home=$home at=${now_ms}ms",
+        path: dem_path.clone(),
     }
 }
 
@@ -635,7 +657,7 @@ pub fn apply_host_result(mut s: DollyAppState, res: HostResult) {
     s.last_host_result = .Some(res.clone())
     s.shell.status_text = res.summary.clone()
     let kind = if res.ok { dolly_ui.app.ToastKind.Info } else { dolly_ui.app.ToastKind.Error }
-    push_toast(mut s, kind, res.summary.clone())
+    push_toast(mut s, kind, res.summary)
 
     // Update page-specific readouts matching the completed command kind.
     match res.kind {

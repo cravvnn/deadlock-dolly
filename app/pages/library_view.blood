@@ -67,7 +67,7 @@ priv fn draw_replay_library_card(s: DollyAppState, card_st: ui.StyleId, mut v: u
             // Search box and sort toggle buttons.
             section_heading(mut v, "rl_title", "Replay Library")
             v.space()
-            let sf = field_spec(mut v, 200.0)
+            let sf = field_spec(mut v, 180.0)
             v.field("rep_search", "Search replays", s.library.search, sf, { move q => DollyMsg.LibrarySearch(move q) })
             dolly_btn_sm(mut v, "sort_name", "Name", s.library.sort_label == "Name", .LibrarySort("Name"))
             dolly_btn_sm(mut v, "sort_date", "Newest", s.library.sort_label == "Newest", .LibrarySort("Newest"))

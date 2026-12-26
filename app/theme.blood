@@ -2,7 +2,7 @@
 namespace dolly_app
 
 /// SIDEBAR_W is the fixed width of the left navigation rail in logical points.
-pub const SIDEBAR_W: f32 = 190.0
+pub const SIDEBAR_W: f32 = 216.0
 
 /// TITLEBAR_H is the height of the top window bar in logical points.
 pub const TITLEBAR_H: f32 = 34.0
@@ -229,9 +229,25 @@ pub fn dolly_btn(mut v: ui.View<DollyMsg>, key: str, label: str, primary: bool, 
         border: .Some(if primary { c_accent_hover() } else { c_edge() }),
         border_w: 1.0,
         radius: 4.0,
-        pad: ui.Insets.xy(13.0, 6.0),
+        pad: ui.Insets.xy(16.0, 6.0),
         color: .Some(c_text()),
         font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// dolly_btn_cta renders a prominent primary action button with generous padding to prevent DirectWrite clipping.
+pub fn dolly_btn_cta(mut v: ui.View<DollyMsg>, key: str, label: str, primary: bool, move msg: DollyMsg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if primary { c_accent() } else { c_button() }),
+        hover_bg: .Some(if primary { c_accent_hover() } else { c_button_hover() }),
+        pressed_bg: .Some(if primary { c_accent_active() } else { c_button_active() }),
+        border: .Some(if primary { c_accent_hover() } else { c_edge() }),
+        border_w: 1.0,
+        radius: 4.0,
+        pad: ui.Insets.xy(28.0, 6.0),
+        color: .Some(c_text()),
+        font: ui.Font.sized(12.0, ui.FACE_SEMIBOLD),
     })
     v.button_styled(key, label, st, move msg)
 }
@@ -245,7 +261,7 @@ pub fn dolly_btn_sm(mut v: ui.View<DollyMsg>, key: str, label: str, primary: boo
         border: .Some(if primary { c_accent_hover() } else { c_edge() }),
         border_w: 1.0,
         radius: 4.0,
-        pad: ui.Insets.xy(9.0, 4.0),
+        pad: ui.Insets.xy(12.0, 4.0),
         color: .Some(c_text()),
         font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
     })
@@ -261,7 +277,7 @@ pub fn dolly_btn_danger(mut v: ui.View<DollyMsg>, key: str, label: str, move msg
         border: .Some(c_danger()),
         border_w: 1.0,
         radius: 4.0,
-        pad: ui.Insets.xy(10.0, 5.0),
+        pad: ui.Insets.xy(12.0, 5.0),
         color: .Some(c_danger()),
         font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
     })
@@ -277,7 +293,7 @@ pub fn dolly_tab(mut v: ui.View<DollyMsg>, key: str, label: str, active: bool, m
         border: .Some(if active { c_accent() } else { c_edge() }),
         border_w: 1.0,
         radius: 4.0,
-        pad: ui.Insets.xy(11.0, 5.0),
+        pad: ui.Insets.xy(12.0, 5.0),
         color: .Some(if active { c_text() } else { c_muted() }),
         font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
     })
@@ -291,7 +307,7 @@ pub fn dolly_badge(mut v: ui.View<DollyMsg>, key: str, label: str, bg_color: ui.
     let bg = v.style(ui.Style {
         bg: .Some(bg_color),
         radius: 3.0,
-        pad: ui.Insets.xy(6.0, 2.0),
+        pad: ui.Insets.xy(8.0, 2.0),
     })
     let fg = txt_style(mut v, fg_color, 10.5, ui.FACE_SEMIBOLD)
     v.row(key, ui.Box { style: bg, w: .Hug, h: .Hug, align: .Center }) { mut v =>
@@ -308,7 +324,7 @@ pub fn dolly_toggle_chip(mut v: ui.View<DollyMsg>, key: str, label: str, checked
         border: .Some(if checked { c_accent() } else { c_edge() }),
         border_w: 1.0,
         radius: 4.0,
-        pad: ui.Insets.xy(10.0, 5.0),
+        pad: ui.Insets.xy(12.0, 5.0),
         color: .Some(if checked { c_text() } else { c_muted() }),
         font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
     })

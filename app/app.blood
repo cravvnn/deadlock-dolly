@@ -116,8 +116,9 @@ pub fn on_app(mut s: DollyAppState, move msg: DollyMsg, move cmds: ui.Cmds<Dolly
             s.library.set_startup_phase(if s.session_running { .Running } else { .Idle })
             s.shell.status_text = if s.session_running { "Session running." } else { "Session stopped." }
             if s.session_running {
+                let game_dir = if !s.host_cfg.game_dir.is_empty() { s.host_cfg.game_dir.clone() } else { s.settings.game_path.clone() }
                 queue_host_cmd(mut s, .BridgeLaunch {
-                    game_dir: s.settings.game_path.clone(),
+                    game_dir,
                     replay_path: s.library.demo_path.clone(),
                 })
             }
@@ -538,15 +539,20 @@ pub fn save_shot_to_fs(s: DollyAppState, path: str) -> Result<(), str> needs { s
 pub fn run_desktop(
     opts: AppLaunchOptions,
 ) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    // Seed application state and configure host paths from launch options.
+    // Seed application state, configure host paths, and discover local Deadlock replays.
     let state = seeded_state(opts.initial_shot)
     state.host_cfg = opts.host.clone()
+    let found = discover_deadlock_replays(opts.host.game_dir)
+    let _ = apply_discovered_replays(mut state, found)
+    let active_cfg = state.host_cfg.clone()
     if !opts.initial_shot.is_empty() { load_startup_shot(mut state, opts.initial_shot) }
+
+    // Open the native GPU window and return error code 2 if window creation fails.
     let sh = ui.Window.open(opts.width, opts.height, WINDOW_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     defer sh.close()
 
-    // Drive the live window loop, draining queued local HostCommands before presenting.
+    // Drive the live window loop using real host font metrics via step_host_with.
     let w = ui.Scene.open<DollyMsg>(256, opts.width, opts.height)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText {}
@@ -557,8 +563,8 @@ pub fn run_desktop(
             sh.poll_inputs_with(12u64, mut into, mut w, mut state, text, draw_app, on_app)
         }
         if open {
-            let _ = drain_local_host_commands(mut state, opts.host)
-            let kind = w.step_with(state, mut sh, text, draw_app)
+            let _ = drain_local_host_commands(mut state, active_cfg)
+            let kind = w.step_host_with(state, mut sh, draw_app)
             if !(kind is ui.engine.FrameKind.Idle) {
                 let _ = sh.present(mut w, kind, w.wants_frame())
             }
@@ -567,22 +573,30 @@ pub fn run_desktop(
     0u8
 }
 
-/// run_desktop_live opens the desktop window and drains all HostCommands including std.sys.Net.
+/// run_desktop_live opens the desktop window, discovers real replays, polls the bridge, and drains HostCommands.
 pub fn run_desktop_live(
     opts: AppLaunchOptions,
 ) -> u8 needs { ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
-    // Seed application state and configure host paths from launch options.
+    // Seed application state, configure host paths, and discover local Deadlock replays.
     let state = seeded_state(opts.initial_shot)
     state.host_cfg = opts.host.clone()
+    let found = discover_deadlock_replays(opts.host.game_dir)
+    let _ = apply_discovered_replays(mut state, found)
+    let active_cfg = state.host_cfg.clone()
     if !opts.initial_shot.is_empty() { load_startup_shot(mut state, opts.initial_shot) }
+
+    // Open the native GPU window and prepare shared-memory bridge polling target.
     let sh = ui.Window.open(opts.width, opts.height, WINDOW_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
     if !sh.is_open() { return 2u8 }
     defer sh.close()
+    let shm_base = if active_cfg.app_dir.is_empty() { ".dolly" } else { active_cfg.app_dir.clone() }
+    let fallback_shm = std.path.join(shm_base, "dolly_bridge.shm")
 
-    // Drive the live window loop, draining full OS and network HostCommands before presenting.
+    // Drive the live loop with real font metrics and periodic non-blocking bridge polling.
     let w = ui.Scene.open<DollyMsg>(256, opts.width, opts.height)
     let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
     let text = ui.OutlineText {}
+    let frame_count: u64 = 0
     let open = true
     while open {
         open = {
@@ -590,8 +604,61 @@ pub fn run_desktop_live(
             sh.poll_inputs_with(12u64, mut into, mut w, mut state, text, draw_app, on_app)
         }
         if open {
-            let _ = drain_host_commands(mut state, opts.host)
-            let kind = w.step_with(state, mut sh, text, draw_app)
+            frame_count += 1
+            if frame_count % BRIDGE_POLL_INTERVAL_FRAMES == 0 {
+                let _ = poll_bridge_live_once(mut state, fallback_shm)
+            }
+            let _ = drain_host_commands(mut state, active_cfg)
+            let kind = w.step_host_with(state, mut sh, draw_app)
+            if !(kind is ui.engine.FrameKind.Idle) {
+                let _ = sh.present(mut w, kind, w.wants_frame())
+            }
+        }
+    }
+    0u8
+}
+
+/// run_desktop_named_live opens the desktop window and polls Win32 named shared memory every 30 frames.
+pub fn run_desktop_named_live(
+    opts: AppLaunchOptions,
+) -> u8 needs {
+    ui.WindowHost, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio,
+    dolly_host.bridge.Win32ShmSys,
+} {
+    // Seed application state, configure host paths, and discover local Deadlock replays.
+    let state = seeded_state(opts.initial_shot)
+    state.host_cfg = opts.host.clone()
+    let found = discover_deadlock_replays(opts.host.game_dir)
+    let _ = apply_discovered_replays(mut state, found)
+    let active_cfg = state.host_cfg.clone()
+    if !opts.initial_shot.is_empty() { load_startup_shot(mut state, opts.initial_shot) }
+
+    // Open the native GPU window and prepare named plus fallback bridge polling targets.
+    let sh = ui.Window.open(opts.width, opts.height, WINDOW_TITLE, ui.tokens.Theme.Dark, ui.SurfaceMode.Standard {})
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    let map_name = dolly_host.bridge.native_mapping_name(DEFAULT_BRIDGE_TOKEN)
+    let shm_base = if active_cfg.app_dir.is_empty() { ".dolly" } else { active_cfg.app_dir.clone() }
+    let fallback_shm = std.path.join(shm_base, "dolly_bridge.shm")
+
+    // Drive the live loop with real font metrics and named-mapping bridge polling.
+    let w = ui.Scene.open<DollyMsg>(256, opts.width, opts.height)
+    let ev: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(16, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let text = ui.OutlineText {}
+    let frame_count: u64 = 0
+    let open = true
+    while open {
+        open = {
+            let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev, 0u64, 16u64)
+            sh.poll_inputs_with(12u64, mut into, mut w, mut state, text, draw_app, on_app)
+        }
+        if open {
+            frame_count += 1
+            if frame_count % BRIDGE_POLL_INTERVAL_FRAMES == 0 {
+                let _ = poll_bridge_named_once(mut state, map_name, fallback_shm)
+            }
+            let _ = drain_host_commands(mut state, active_cfg)
+            let kind = w.step_host_with(state, mut sh, draw_app)
             if !(kind is ui.engine.FrameKind.Idle) {
                 let _ = sh.present(mut w, kind, w.wants_frame())
             }

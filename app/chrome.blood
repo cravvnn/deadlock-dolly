@@ -90,7 +90,7 @@ pub fn draw_footer(s: DollyAppState, mut v: ui.View<DollyMsg>) {
             dolly_btn(mut v, "cancel", "CANCEL", false, .CancelSession)
         }
         let start_label = if s.session_running { "STOP / RESTORE" } else { "START" }
-        dolly_btn(mut v, "start", start_label, !s.session_running, .StartSession)
+        dolly_btn_cta(mut v, "start", start_label, !s.session_running, .StartSession)
     }
 }
 

@@ -51,17 +51,19 @@ priv fn draw_nav_row(page: dolly_ui.shell.Page, active: bool, mut v: ui.View<Dol
         radius: 1.5,
     })
     let lbl_st = txt_style(mut v, if active { c_text() } else { c_muted() }, 12.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
-    let vis_pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, right: 12.0, top: 0.0, bottom: 0.0 } })
+    let vis_pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, right: 8.0, top: 0.0, bottom: 0.0 } })
 
-    // Compose hit target, active indicator bar, and left-aligned page title.
+    // Compose hit target, active indicator bar, and full-width left-aligned page title.
     v.stack(row_key, ui.Box { style: row_st, w: .Fill, h: .Fixed(38.0) }) { mut v =>
         v.button_box("btn", page.title(), .Fill, .Fill, btn_st, .Navigate(page))
         let flags = if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
         v.describe(flags, "")
-        v.row("vis", ui.Box { style: vis_pad, w: .Fill, h: .Fill, align: .Center, gap: 11.0 }) { mut v =>
+        v.row("vis", ui.Box { style: vis_pad, w: .Fill, h: .Fill, align: .Center, gap: 10.0 }) { mut v =>
             v.decorative()
             v.rect("bar", ui.Box { style: bar_st, w: .Fixed(3.0), h: .Fixed(22.0) })
-            v.text("lbl", page.title(), lbl_st)
+            v.row("lbl_wrap", ui.Box { w: .Fill, h: .Hug, align: .Center }) { mut v =>
+                v.text("lbl", page.title(), lbl_st)
+            }
         }
     }
 }
