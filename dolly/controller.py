@@ -7494,7 +7494,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._game_ui_visible = True
                 bridge.configure_editor(enabled=True, stage=True, owner="panel")
                 self.probe()
-                if callable(getattr(self, "_message", None)):
+                if hasattr(self, "_state_lock") and callable(getattr(self, "_message", None)):
                     self._message("Stage ready.", startup_stage="editing_ready")
                 return self.status()
             except Exception:
@@ -7614,7 +7614,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._game_ui_visible = True
                 bridge.configure_editor(enabled=True, stage=True, owner="panel")
                 self.probe()
-                if callable(getattr(self, "_message", None)):
+                if hasattr(self, "_state_lock") and callable(getattr(self, "_message", None)):
                     self._message("Stage ready.", startup_stage="editing_ready")
                 return self.status()
             except Exception:

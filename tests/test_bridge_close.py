@@ -258,7 +258,10 @@ class BlockPublishTests(unittest.TestCase):
              + light_mount_wire.pack_light_mounts([], sequence=4)
              + bytes(custom_mesh_wire.OFFSET - light_mount_wire.OFFSET
                      - len(light_mount_wire.pack_light_mounts([], sequence=4)))
-             + custom_mesh_wire.pack_custom_meshes([], sequence=4)),
+             + custom_mesh_wire.pack_custom_meshes([], sequence=4)
+             + bytes(stage_fx.EXT_OFFSET - custom_mesh_wire.OFFSET
+                     - len(custom_mesh_wire.pack_custom_meshes([], sequence=4)))
+             + stage_fx.pack_ext(4, [])),
             ("attach", lambda b: b.configure_editor_attach(offsets), editor_wire.ATTACH_OFFSET,
              lambda odd: editor_wire.pack_attach(odd, offsets)),
         ]

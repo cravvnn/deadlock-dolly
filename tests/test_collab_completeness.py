@@ -87,7 +87,7 @@ COLLAB_EXPLICIT_LOCAL_ACTIONS = frozenset({
     "set_kill_feed_config",
     "render_queue_add_current", "render_queue_pause_resume",
     "render_queue_skip_job", "render_queue_retry_job",
-    "render_queue_cancel_all", "set_optical_still_config",
+    "render_queue_cancel_all", "set_optical_still_config", "film_strip_action",
 })
 
 
