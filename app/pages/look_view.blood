@@ -1,0 +1,119 @@
+/// Look page view covering animated tracks, 5-stage Optical DOF, lens optics, weather, sky, and HUD presets.
+namespace dolly_app
+
+/// draw_look_page renders the Look studio page.
+pub fn draw_look_page(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    let title_st = txt_style(mut v, c_text(), 21.0, ui.FACE_SEMIBOLD)
+    let card_st = card_style(mut v)
+    v.col("page_look", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        // Page heading and update notice banner.
+        v.col("hdr", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("title", "Look", title_st)
+            v.describe_heading()
+            hint_line(mut v, "sub", "Shape post-FX, optical depth of field, moustache lens warp, atmosphere, and animated tracks.")
+        }
+        draw_update_notice(s, mut v)
+
+        // Post-FX & Lens Optics + 5-Stage Optical DOF card.
+        v.col("optics_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.row("op_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                section_heading(mut v, "op_t", "Post-FX & Lens Optics")
+                v.space()
+                dolly_toggle_chip(mut v, "dof5", "5-stage Optical DOF", s.look_dof_5stage, .LookToggleDof5Stage)
+            }
+            v.row("lens_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                // Glass warp and vignette step controls.
+                hint_line(mut v, "lw_l", "Glass warp: ${fmt2(s.look_lens_warp.to_f64())}")
+                dolly_btn_sm(mut v, "lw_dn", "-", false, .LookStepLensWarp(-0.05))
+                dolly_btn_sm(mut v, "lw_up", "+", false, .LookStepLensWarp(0.05))
+                v.space()
+                hint_line(mut v, "vg_l", "Vignette: ${fmt2(s.look_vignette.to_f64())}")
+                dolly_btn_sm(mut v, "vg_dn", "-", false, .LookStepVignette(-0.05))
+                dolly_btn_sm(mut v, "vg_up", "+", false, .LookStepVignette(0.05))
+
+                // Lateral chromatic aberration step controls.
+                v.space()
+                hint_line(mut v, "ca_l", "Chromatic: ${fmt2(s.look_chromatic.to_f64())}")
+                dolly_btn_sm(mut v, "ca_dn", "-", false, .LookStepChromatic(-0.02))
+                dolly_btn_sm(mut v, "ca_up", "+", false, .LookStepChromatic(0.02))
+            }
+            dolly_kv(mut v, "dof_sensor", "DOF sensor / focus", "${s.look.sensor_text()} · ${s.look.focus_text()}")
+        }
+
+        // Atmosphere, skybox, fog, debug view, and HUD presets card.
+        v.col("atmo_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            section_heading(mut v, "at_t", "Weather, Sky, Debug & HUD")
+            v.row("wx_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                // Weather preset selector and fog density step controls.
+                hint_line(mut v, "wx_l", "Weather:")
+                for preset in ["Clear", "Overcast", "Rain", "Snow"] {
+                    let p_owned = preset.clone()
+                    dolly_tab(mut v, "wx_$p_owned", p_owned.clone(), s.look_weather_preset == p_owned, .LookSetWeather(p_owned))
+                }
+                v.space()
+                hint_line(mut v, "fg_l", "Fog: ${fmt2(s.look_fog_density.to_f64())}")
+                dolly_btn_sm(mut v, "fg_dn", "-", false, .LookStepFog(-0.05))
+                dolly_btn_sm(mut v, "fg_up", "+", false, .LookStepFog(0.05))
+            }
+            v.row("sky_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                hint_line(mut v, "sk_l", "Skybox:")
+                for sky in ["Midtown Dusk", "Golden Hour", "Night Noir"] {
+                    let s_owned = sky.clone()
+                    dolly_tab(mut v, "sky_$s_owned", s_owned.clone(), s.look_sky_preset == s_owned, .LookSetSky(s_owned))
+                }
+            }
+            v.row("dbg_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                // Diagnostic debug view and HUD visibility presets.
+                hint_line(mut v, "db_l", "Debug view:")
+                for mode in ["Off", "Depth", "Normals", "Albedo"] {
+                    let m_owned = mode.clone()
+                    dolly_tab(mut v, "dbg_$m_owned", m_owned.clone(), s.look_debug_view == m_owned, .LookSetDebugView(m_owned))
+                }
+                v.space()
+                hint_line(mut v, "hud_l", "HUD:")
+                for hud in ["Hidden", "Minimal", "Full"] {
+                    let h_owned = hud.clone()
+                    dolly_tab(mut v, "hud_$h_owned", h_owned.clone(), s.look_hud_preset == h_owned, .LookSetHudPreset(h_owned))
+                }
+            }
+        }
+
+        // Animated variable tracks card.
+        draw_look_tracks_card(s, card_st, mut v)
+    }
+}
+
+/// draw_look_tracks_card renders the animated tracks list and DOF preset actions.
+priv fn draw_look_tracks_card(s: DollyAppState, card_st: ui.StyleId, mut v: ui.View<DollyMsg>) {
+    // Prepare track row styles.
+    let row_sel = v.style(ui.Style { bg: .Some(c_selected()), radius: 4.0, pad: ui.Insets.xy(10.0, 6.0) })
+    let row_idle = v.style(ui.Style { bg: .Some(c_field()), hover_bg: .Some(c_button()), radius: 4.0, pad: ui.Insets.xy(10.0, 6.0) })
+    let text_st = txt_style(mut v, c_text(), 12.0, ui.FACE_MEDIUM)
+    let dim_st = txt_style(mut v, c_text_dim(), 11.0, ui.FACE_TABULAR_MONO)
+
+    // Render header preset buttons and animated track rows.
+    v.col("tracks_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.row("tr_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            // Track count title and DOF preset creation buttons.
+            section_heading(mut v, "tr_t", "Animated Tracks (${s.look.tracks.len()})")
+            v.space()
+            dolly_btn_sm(mut v, "add_range", "Add Range DOF", false, .LookAddRangeDof)
+            dolly_btn_sm(mut v, "add_cit", "Add Citadel DOF", false, .LookAddCitadelDof)
+            dolly_btn_danger(mut v, "del_tr", "Remove", .LookRemoveTrack)
+        }
+        if s.look.tracks.len() == 0 {
+            hint_line(mut v, "tr_empty", "No animated tracks yet. Add a DOF preset above to start.")
+        } else {
+            for i in 0..s.look.tracks.len() {
+                let tr = s.look.tracks[i].clone()
+                let is_sel = Option.Some(i) == s.look.selected_track
+                v.row("tr_$i", ui.Box { style: if is_sel { row_sel } else { row_idle }, w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    v.on_click(.LookSelectTrack(i))
+                    v.text("name", tr.name, text_st)
+                    v.space()
+                    v.text("meta", "${tr.mode} · ${tr.values.len()} keys", dim_st)
+                }
+            }
+        }
+    }
+}

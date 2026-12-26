@@ -1,0 +1,67 @@
+/// Left 190-point navigation rail switching across all eight Deadlock Dolly studio pages.
+namespace dolly_app
+
+/// draw_sidebar renders the brand wordmark, version line, and eight navigation rows.
+pub fn draw_sidebar(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    // Configure rail surface and wordmark typography.
+    let rail = v.style(ui.Style {
+        bg: .Some(c_rail()),
+        pad: ui.Insets { left: 10.0, right: 10.0, top: 18.0, bottom: 14.0 },
+    })
+    let brand_st = txt_style(mut v, c_text(), 19.0, ui.FACE_SEMIBOLD)
+    let ver_st = txt_style(mut v, c_text_dim(), 11.0, ui.FACE_REGULAR)
+    let mode_text = if s.library.mode == .Replay { "Replay" } else { "Stage" }
+    v.col("sidebar", ui.Box { style: rail, w: .Fixed(SIDEBAR_W), h: .Fill, gap: 4.0 }) { mut v =>
+        // Render wordmark, version subtitle, and page navigation buttons.
+        v.col("brand", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("wordmark", "Deadlock Dolly", brand_st)
+            v.text("version", "$APP_VERSION · $mode_text", ver_st)
+        }
+        v.spacer("brand_gap", .Fill, .Fixed(18.0))
+        for page in dolly_ui.shell.PAGES {
+            draw_nav_row(page, s.shell.active_page == page, mut v)
+        }
+
+        // Pin offline/connected status indicator at the bottom of the rail.
+        v.space()
+        hairline_h(mut v, "sb_div")
+        v.spacer("sb_foot_gap", .Fill, .Fixed(6.0))
+        let mode_badge = if s.session_running { "Connected" } else { "Offline preview" }
+        let badge_fg = if s.session_running { c_ok() } else { c_text_dim() }
+        v.text("driver", mode_badge, txt_style(mut v, badge_fg, 11.0, ui.FACE_MEDIUM))
+    }
+}
+
+/// draw_nav_row renders one 38-point sidebar navigation item with its active left bar.
+priv fn draw_nav_row(page: dolly_ui.shell.Page, active: bool, mut v: ui.View<DollyMsg>) {
+    // Keep the surface on the outer stack and use a transparent full-width button hit target.
+    let row_key = "nav_${page.icon()}"
+    let row_st = v.style(ui.Style {
+        bg: .Some(if active { c_selected() } else { ui.Color.clear() }),
+        hover_bg: .Some(if active { c_selected() } else { c_rail_hover() }),
+        pressed_bg: .Some(c_selected()),
+        radius: 4.0,
+    })
+    let btn_st = v.style(ui.Style {
+        pad: ui.Insets.zero(),
+        font: ui.Font.sized(0.0, 0u8),
+    })
+    let bar_st = v.style(ui.Style {
+        bg: .Some(if active { c_text() } else { ui.Color.clear() }),
+        radius: 1.5,
+    })
+    let lbl_st = txt_style(mut v, if active { c_text() } else { c_muted() }, 12.5, if active { ui.FACE_SEMIBOLD } else { ui.FACE_MEDIUM })
+    let vis_pad = v.style(ui.Style { pad: ui.Insets { left: 0.0, right: 12.0, top: 0.0, bottom: 0.0 } })
+
+    // Compose hit target, active indicator bar, and left-aligned page title.
+    v.stack(row_key, ui.Box { style: row_st, w: .Fill, h: .Fixed(38.0) }) { mut v =>
+        v.button_box("btn", page.title(), .Fill, .Fill, btn_st, .Navigate(page))
+        let flags = if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+        v.describe(flags, "")
+        v.row("vis", ui.Box { style: vis_pad, w: .Fill, h: .Fill, align: .Center, gap: 11.0 }) { mut v =>
+            v.decorative()
+            v.rect("bar", ui.Box { style: bar_st, w: .Fixed(3.0), h: .Fixed(22.0) })
+            v.text("lbl", page.title(), lbl_st)
+        }
+    }
+}

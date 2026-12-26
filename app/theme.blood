@@ -1,0 +1,361 @@
+/// Dolly-blue visual tokens and reusable UI primitives derived from DESIGN.md.
+namespace dolly_app
+
+/// SIDEBAR_W is the fixed width of the left navigation rail in logical points.
+pub const SIDEBAR_W: f32 = 190.0
+
+/// TITLEBAR_H is the height of the top window bar in logical points.
+pub const TITLEBAR_H: f32 = 34.0
+
+/// LINKBAR_H is the height of the bottom link bar in logical points.
+pub const LINKBAR_H: f32 = 29.0
+
+/// FOOTER_H is the height of the status and session action footer in logical points.
+pub const FOOTER_H: f32 = 46.0
+
+/// c_bg returns the window and dialog base surface (#070809).
+pub fn c_bg() -> ui.Color { ui.Color.from_rgb(0x070809u32, 1.0) }
+
+/// c_panel returns the card, menu, table, and dock surface (#0f1012).
+pub fn c_panel() -> ui.Color { ui.Color.from_rgb(0x0f1012u32, 1.0) }
+
+/// c_field returns the input, chip, and inactive plate surface (#17171a).
+pub fn c_field() -> ui.Color { ui.Color.from_rgb(0x17171au32, 1.0) }
+
+/// c_notes_pane returns the release highlights surface (#151718).
+pub fn c_notes_pane() -> ui.Color { ui.Color.from_rgb(0x151718u32, 1.0) }
+
+/// c_rail returns the left sidebar rail base (#0b0c0e).
+pub fn c_rail() -> ui.Color { ui.Color.from_rgb(0x0b0c0eu32, 1.0) }
+
+/// c_rail_hover returns the sidebar row hover background (#1e1e1e).
+pub fn c_rail_hover() -> ui.Color { ui.Color.from_rgb(0x1e1e1eu32, 1.0) }
+
+/// c_edge returns the popup border and control rim (#29292d).
+pub fn c_edge() -> ui.Color { ui.Color.from_rgb(0x29292du32, 1.0) }
+
+/// c_card_edge returns the subtle card hairline border (#161616).
+pub fn c_card_edge() -> ui.Color { ui.Color.from_rgb(0x161616u32, 1.0) }
+
+/// c_card_edge_pinned returns the pinned playback dock border (#373737).
+pub fn c_card_edge_pinned() -> ui.Color { ui.Color.from_rgb(0x373737u32, 1.0) }
+
+/// c_titlebar returns the top title bar surface (#101827).
+pub fn c_titlebar() -> ui.Color { ui.Color.from_rgb(0x101827u32, 1.0) }
+
+/// c_linkbar returns the bottom link bar surface (#090a0b).
+pub fn c_linkbar() -> ui.Color { ui.Color.from_rgb(0x090a0bu32, 1.0) }
+
+/// c_text returns the primary white ink (#ffffff).
+pub fn c_text() -> ui.Color { ui.Color.from_rgb(0xffffffu32, 1.0) }
+
+/// c_muted returns the supporting gray ink (#a6a6a6).
+pub fn c_muted() -> ui.Color { ui.Color.from_rgb(0xa6a6a6u32, 1.0) }
+
+/// c_text_dim returns the readable dim ink for hints and metadata (#8b8b93).
+pub fn c_text_dim() -> ui.Color { ui.Color.from_rgb(0x8b8b93u32, 1.0) }
+
+/// c_dim returns the disabled and decorative gray ink (#5d5d5d).
+pub fn c_dim() -> ui.Color { ui.Color.from_rgb(0x5d5d5du32, 1.0) }
+
+/// c_accent returns the cobalt primary action fill (#2f5cb7).
+pub fn c_accent() -> ui.Color { ui.Color.from_rgb(0x2f5cb7u32, 1.0) }
+
+/// c_accent_hover returns the hovered cobalt action fill (#3d6cc9).
+pub fn c_accent_hover() -> ui.Color { ui.Color.from_rgb(0x3d6cc9u32, 1.0) }
+
+/// c_accent_active returns the pressed cobalt action fill (#284f9d).
+pub fn c_accent_active() -> ui.Color { ui.Color.from_rgb(0x284f9du32, 1.0) }
+
+/// c_selected returns the selected list/row background (#29293f).
+pub fn c_selected() -> ui.Color { ui.Color.from_rgb(0x29293fu32, 1.0) }
+
+/// c_button returns the secondary button fill (#29292d).
+pub fn c_button() -> ui.Color { ui.Color.from_rgb(0x29292du32, 1.0) }
+
+/// c_button_hover returns the hovered secondary button fill (#34343a).
+pub fn c_button_hover() -> ui.Color { ui.Color.from_rgb(0x34343au32, 1.0) }
+
+/// c_button_active returns the pressed secondary button fill (#222226).
+pub fn c_button_active() -> ui.Color { ui.Color.from_rgb(0x222226u32, 1.0) }
+
+/// c_danger returns the error and destructive action ink (#e0705f).
+pub fn c_danger() -> ui.Color { ui.Color.from_rgb(0xe0705fu32, 1.0) }
+
+/// c_warn returns the warning foreground color (#d9bd76).
+pub fn c_warn() -> ui.Color { ui.Color.from_rgb(0xd9bd76u32, 1.0) }
+
+/// c_warn_bg returns the warning banner background (#332f22).
+pub fn c_warn_bg() -> ui.Color { ui.Color.from_rgb(0x332f22u32, 1.0) }
+
+/// c_ok returns the healthy status indicator color (#7dc242).
+pub fn c_ok() -> ui.Color { ui.Color.from_rgb(0x7dc242u32, 1.0) }
+
+/// c_curve_key returns the focus ring and curve text accent (#6496fb).
+pub fn c_curve_key() -> ui.Color { ui.Color.from_rgb(0x6496fbu32, 1.0) }
+
+/// c_key_gold returns the camera key marker gold (#e8b44a).
+pub fn c_key_gold() -> ui.Color { ui.Color.from_rgb(0xe8b44au32, 1.0) }
+
+/// c_key_selected returns the selected camera key marker gold (#e8c879).
+pub fn c_key_selected() -> ui.Color { ui.Color.from_rgb(0xe8c879u32, 1.0) }
+
+/// c_axis_x returns the X / Pitch curve axis color (#f0525a).
+pub fn c_axis_x() -> ui.Color { ui.Color.from_rgb(0xf0525au32, 1.0) }
+
+/// c_axis_y returns the Y / Yaw curve axis color (#7dc242).
+pub fn c_axis_y() -> ui.Color { ui.Color.from_rgb(0x7dc242u32, 1.0) }
+
+/// c_axis_z returns the Z / Roll curve axis color (#4c8df6).
+pub fn c_axis_z() -> ui.Color { ui.Color.from_rgb(0x4c8df6u32, 1.0) }
+
+/// c_axis_w returns the AspectRatio / fourth channel axis color (#e9a23b).
+pub fn c_axis_w() -> ui.Color { ui.Color.from_rgb(0xe9a23bu32, 1.0) }
+
+/// c_scrim returns the 60% dark backdrop scrim used behind modals.
+pub fn c_scrim() -> ui.Color { ui.Color.from_rgb(0x070809u32, 0.65) }
+
+/// c_close_hover returns the Windows caption close hover red (#c42b1c).
+pub fn c_close_hover() -> ui.Color { ui.Color.from_rgb(0xc42b1cu32, 1.0) }
+
+/// txt_style builds a text style with color, point size, and font face.
+pub fn txt_style(mut v: ui.View<DollyMsg>, color: ui.Color, pt: f32, face: u8) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(color), font: ui.Font.sized(pt, face) })
+}
+
+/// card_style builds the standard Dolly card surface style.
+pub fn card_style(mut v: ui.View<DollyMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c_panel()),
+        border: .Some(c_card_edge()),
+        border_w: 1.0,
+        radius: 6.0,
+        pad: ui.Insets.all(16.0),
+    })
+}
+
+/// pinned_card_style builds the Shot Playback card style with its brighter pinned border.
+pub fn pinned_card_style(mut v: ui.View<DollyMsg>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(c_panel()),
+        border: .Some(c_card_edge_pinned()),
+        border_w: 1.0,
+        radius: 6.0,
+        pad: ui.Insets.xy(16.0, 12.0),
+    })
+}
+
+/// field_spec builds a standard dark Dolly single-line text input specification.
+pub fn field_spec(mut v: ui.View<DollyMsg>, width: f32) -> ui.FieldSpec {
+    let st = v.style(ui.Style {
+        bg: .Some(c_field()),
+        border: .Some(c_edge()),
+        border_w: 1.0,
+        radius: 4.0,
+        pad: ui.Insets.xy(10.0, 5.0),
+        color: .Some(c_text()),
+        font: ui.Font.sized(12.0, ui.FACE_REGULAR),
+    })
+    ui.FieldSpec {
+        w: ui.Sizing.Fixed { pt: if width > 0.0 { width } else { 180.0 } },
+        h: ui.Sizing.Fixed { pt: 30.0 },
+        style: st,
+    }
+}
+
+/// hairline_h draws a 1-point horizontal divider in card_edge color.
+pub fn hairline_h(mut v: ui.View<DollyMsg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(c_edge()) })
+    v.rect(key, ui.Box { style: st, w: .Fill, h: .Fixed(1.0) })
+}
+
+/// hairline_v draws a 1-point vertical divider in edge color.
+pub fn hairline_v(mut v: ui.View<DollyMsg>, key: str) {
+    let st = v.style(ui.Style { bg: .Some(c_edge()) })
+    v.rect(key, ui.Box { style: st, w: .Fixed(1.0), h: .Fill })
+}
+
+/// section_heading renders a 15-point semibold card title matching DESIGN.md.
+pub fn section_heading(mut v: ui.View<DollyMsg>, key: str, title: str) {
+    let st = txt_style(mut v, c_text(), 15.0, ui.FACE_SEMIBOLD)
+    v.text(key, title, st)
+    v.describe_heading()
+}
+
+/// hint_line renders a readable dim helper caption (#8b8b93).
+pub fn hint_line(mut v: ui.View<DollyMsg>, key: str, text: str) {
+    let st = txt_style(mut v, c_text_dim(), 11.5, ui.FACE_REGULAR)
+    v.text(key, text, st)
+}
+
+/// error_banner renders a high-contrast inline error strip when message is non-empty.
+pub fn error_banner(mut v: ui.View<DollyMsg>, key: str, message: str) {
+    if message == "" { return }
+    let bg = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x2a1412u32, 1.0)),
+        border: .Some(c_danger()),
+        border_w: 1.0,
+        radius: 4.0,
+        pad: ui.Insets.xy(10.0, 6.0),
+    })
+    let fg = txt_style(mut v, c_danger(), 12.0, ui.FACE_MEDIUM)
+    v.row(key, ui.Box { style: bg, w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        v.text("msg", message, fg)
+    }
+}
+
+/// warn_banner renders a DESIGN.md warning strip with warn text on warn-bg.
+pub fn warn_banner(mut v: ui.View<DollyMsg>, key: str, message: str) {
+    if message == "" { return }
+    let bg = v.style(ui.Style {
+        bg: .Some(c_warn_bg()),
+        border: .Some(c_warn()),
+        border_w: 1.0,
+        radius: 4.0,
+        pad: ui.Insets.xy(10.0, 6.0),
+    })
+    let fg = txt_style(mut v, c_warn(), 12.0, ui.FACE_REGULAR)
+    v.row(key, ui.Box { style: bg, w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        v.text("msg", "! $message", fg)
+    }
+}
+
+/// dolly_btn renders a 30-point primary or secondary action button.
+pub fn dolly_btn(mut v: ui.View<DollyMsg>, key: str, label: str, primary: bool, move msg: DollyMsg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if primary { c_accent() } else { c_button() }),
+        hover_bg: .Some(if primary { c_accent_hover() } else { c_button_hover() }),
+        pressed_bg: .Some(if primary { c_accent_active() } else { c_button_active() }),
+        border: .Some(if primary { c_accent_hover() } else { c_edge() }),
+        border_w: 1.0,
+        radius: 4.0,
+        pad: ui.Insets.xy(13.0, 6.0),
+        color: .Some(c_text()),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// dolly_btn_sm renders a compact 26-point button used in toolbars, tables, and chrome.
+pub fn dolly_btn_sm(mut v: ui.View<DollyMsg>, key: str, label: str, primary: bool, move msg: DollyMsg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if primary { c_accent() } else { c_button() }),
+        hover_bg: .Some(if primary { c_accent_hover() } else { c_button_hover() }),
+        pressed_bg: .Some(if primary { c_accent_active() } else { c_button_active() }),
+        border: .Some(if primary { c_accent_hover() } else { c_edge() }),
+        border_w: 1.0,
+        radius: 4.0,
+        pad: ui.Insets.xy(9.0, 4.0),
+        color: .Some(c_text()),
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// dolly_btn_danger renders a subtle danger-toned button for destructive actions.
+pub fn dolly_btn_danger(mut v: ui.View<DollyMsg>, key: str, label: str, move msg: DollyMsg) {
+    let st = v.style(ui.Style {
+        bg: .Some(ui.Color.from_rgb(0x2a1412u32, 1.0)),
+        hover_bg: .Some(ui.Color.from_rgb(0x3a1c19u32, 1.0)),
+        pressed_bg: .Some(ui.Color.from_rgb(0x200e0du32, 1.0)),
+        border: .Some(c_danger()),
+        border_w: 1.0,
+        radius: 4.0,
+        pad: ui.Insets.xy(10.0, 5.0),
+        color: .Some(c_danger()),
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
+    })
+    v.button_styled(key, label, st, move msg)
+}
+
+/// dolly_tab renders a segmented tab pill that highlights the active selection.
+pub fn dolly_tab(mut v: ui.View<DollyMsg>, key: str, label: str, active: bool, move msg: DollyMsg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if active { c_button() } else { c_bg() }),
+        hover_bg: .Some(if active { c_button_hover() } else { c_field() }),
+        pressed_bg: .Some(c_button_active()),
+        border: .Some(if active { c_accent() } else { c_edge() }),
+        border_w: 1.0,
+        radius: 4.0,
+        pad: ui.Insets.xy(11.0, 5.0),
+        color: .Some(if active { c_text() } else { c_muted() }),
+        font: ui.Font.sized(12.0, ui.FACE_MEDIUM),
+    })
+    v.button_styled(key, label, st, move msg)
+    let flags = if active { ui.SELECTABLE | ui.SELECTED } else { ui.SELECTABLE }
+    v.describe(flags, "")
+}
+
+/// dolly_badge renders a compact status tag with explicit foreground and background colors.
+pub fn dolly_badge(mut v: ui.View<DollyMsg>, key: str, label: str, bg_color: ui.Color, fg_color: ui.Color) {
+    let bg = v.style(ui.Style {
+        bg: .Some(bg_color),
+        radius: 3.0,
+        pad: ui.Insets.xy(6.0, 2.0),
+    })
+    let fg = txt_style(mut v, fg_color, 10.5, ui.FACE_SEMIBOLD)
+    v.row(key, ui.Box { style: bg, w: .Hug, h: .Hug, align: .Center }) { mut v =>
+        v.text("t", label, fg)
+    }
+}
+
+/// dolly_toggle_chip renders an on/off chip button with visible state text and switch a11y role.
+pub fn dolly_toggle_chip(mut v: ui.View<DollyMsg>, key: str, label: str, checked: bool, move msg: DollyMsg) {
+    let st = v.style(ui.Style {
+        bg: .Some(if checked { c_selected() } else { c_field() }),
+        hover_bg: .Some(if checked { c_accent() } else { c_button_hover() }),
+        pressed_bg: .Some(c_button_active()),
+        border: .Some(if checked { c_accent() } else { c_edge() }),
+        border_w: 1.0,
+        radius: 4.0,
+        pad: ui.Insets.xy(10.0, 5.0),
+        color: .Some(if checked { c_text() } else { c_muted() }),
+        font: ui.Font.sized(11.5, ui.FACE_MEDIUM),
+    })
+    let caption = if checked { "On · $label" } else { "Off · $label" }
+    v.button_styled(key, caption, st, move msg)
+    v.describe_switch(checked)
+}
+
+/// dolly_kv renders a compact label-value pair for inspectors and status cards.
+pub fn dolly_kv(mut v: ui.View<DollyMsg>, key: str, label: str, value: str) {
+    let lbl = txt_style(mut v, c_text_dim(), 11.5, ui.FACE_REGULAR)
+    let val = txt_style(mut v, c_text(), 12.0, ui.FACE_TABULAR_MONO)
+    v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Center, justify: .SpaceBetween, gap: 10.0 }) { mut v =>
+        v.text("k", label, lbl)
+        v.text("v", value, val)
+    }
+}
+
+/// channel_color returns the DESIGN.md shared axis color for a camera curve channel.
+pub fn channel_color(channel: dolly_ui.curve.Channel) -> ui.Color {
+    match channel {
+        .X | .Pitch => c_axis_x(),
+        .Y | .Yaw => c_axis_y(),
+        .Z | .Roll => c_axis_z(),
+        .AspectRatio => c_axis_w(),
+    }
+}
+
+/// fmt1 formats a floating-point number with one decimal place.
+pub fn fmt1(value: f64) -> str {
+    // Round the absolute magnitude to tenths before attaching the sign.
+    let neg = value < 0.0
+    let abs_val = if neg { -value } else { value }
+    let scaled = std.f64.round_ties_even(abs_val * 10.0).to_u64()
+    let whole = scaled / 10
+    let frac = scaled % 10
+    if neg { "-$whole.$frac" } else { "$whole.$frac" }
+}
+
+/// fmt2 formats a floating-point number with two decimal places.
+pub fn fmt2(value: f64) -> str {
+    // Round the absolute magnitude to hundredths and zero-pad the fractional digits.
+    let neg = value < 0.0
+    let abs_val = if neg { -value } else { value }
+    let scaled = std.f64.round_ties_even(abs_val * 100.0).to_u64()
+    let whole = scaled / 100
+    let frac = scaled % 100
+    let pad = if frac < 10 { "0$frac" } else { "$frac" }
+    if neg { "-$whole.$pad" } else { "$whole.$pad" }
+}

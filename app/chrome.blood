@@ -1,0 +1,112 @@
+/// Top title bar, update notice banner, session footer, and bottom link bar matching DESIGN.md.
+namespace dolly_app
+
+/// draw_titlebar renders the 34-point window chrome strip with File/Edit actions, title, and dirty marker.
+pub fn draw_titlebar(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    let bar = v.style(ui.Style {
+        bg: .Some(c_titlebar()),
+        border: .Some(c_card_edge()),
+        border_w: 1.0,
+        pad: ui.Insets.xy(10.0, 4.0),
+    })
+    let title_st = txt_style(mut v, c_text(), 12.0, ui.FACE_SEMIBOLD)
+    let dirty_st = txt_style(mut v, c_key_gold(), 12.0, ui.FACE_SEMIBOLD)
+    v.row("titlebar", ui.Box { style: bar, w: .Fill, h: .Fixed(TITLEBAR_H), align: .Center, gap: 6.0 }) { mut v =>
+        // Left file and edit quick actions.
+        dolly_btn_sm(mut v, "tb_open", "Open", false, .OpenProject)
+        dolly_btn_sm(mut v, "tb_save", "Save", false, .SaveProject)
+        dolly_btn_sm(mut v, "tb_undo", "Undo", false, .Undo)
+        dolly_btn_sm(mut v, "tb_redo", "Redo", false, .Redo)
+        v.space()
+
+        // Centered project title with dirty marker and right window actions.
+        v.text("tb_title", s.shell.project_name, title_st)
+        if s.shell.is_dirty { v.text("tb_dirty", "*", dirty_st) }
+        v.space()
+        if s.update_notice.phase == .Collapsed {
+            dolly_btn_sm(mut v, "tb_upd", "Update", true, .ReopenUpdateNotice)
+        }
+        dolly_btn_sm(mut v, "tb_close", "Close", false, .RequestClose)
+    }
+}
+
+/// draw_update_notice renders the collapsible update banner directly beneath the page header.
+pub fn draw_update_notice(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    // Skip rendering when the update notice is hidden or collapsed into the title bar.
+    if s.update_notice.phase != .Banner { return }
+    let card = v.style(ui.Style {
+        bg: .Some(c_panel()),
+        border: .Some(c_accent()),
+        border_w: 1.0,
+        radius: 6.0,
+        pad: ui.Insets.xy(14.0, 10.0),
+    })
+    let title_st = txt_style(mut v, c_text(), 13.0, ui.FACE_SEMIBOLD)
+    let body_st = txt_style(mut v, c_muted(), 11.5, ui.FACE_REGULAR)
+    v.col("update_banner", ui.Box { style: card, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        v.row("head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            // Banner badge, version headline, and action buttons.
+            dolly_badge(mut v, "badge", "UPDATE", c_accent(), c_text())
+            v.text("ver", "Dolly ${s.update_notice.version} available", title_st)
+            v.space()
+            dolly_btn_sm(mut v, "later", "Later", false, .DismissUpdateLater)
+            let notes_label = if s.update_notice.notes_open { "Hide notes" } else { "What's changed" }
+            dolly_btn_sm(mut v, "notes", notes_label, false, .ToggleUpdateNotes)
+            dolly_btn_sm(mut v, "apply", "Update now", true, .RequestUpdate)
+        }
+        v.text("summary", s.update_notice.message, body_st)
+        if s.update_notice.notes_open {
+            let pane = v.style(ui.Style {
+                bg: .Some(c_notes_pane()),
+                radius: 4.0,
+                pad: ui.Insets.all(8.0),
+            })
+            v.col("notes_pane", ui.Box { style: pane, w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+                let note_text = s.update_notice.notes_summary()
+                v.text("note_body", note_text, body_st)
+            }
+        }
+    }
+}
+
+/// draw_footer renders the status indicator dot, sentence, and primary session controls.
+pub fn draw_footer(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    // Prepare status indicator colors and text styles.
+    let foot = v.style(ui.Style {
+        bg: .Some(c_bg()),
+        border: .Some(c_card_edge()),
+        border_w: 1.0,
+        pad: ui.Insets.xy(18.0, 8.0),
+    })
+    let dot_color = if s.session_running { c_accent() } else if s.shell.is_dirty { c_warn() } else { c_ok() }
+    let dot_st = v.style(ui.Style { bg: .Some(dot_color), corners: .Capsule })
+    let status_st = txt_style(mut v, c_muted(), 11.5, ui.FACE_REGULAR)
+    v.row("footer", ui.Box { style: foot, w: .Fill, h: .Fixed(FOOTER_H), align: .Center, gap: 10.0 }) { mut v =>
+        // Status dot, message, and right-aligned session action controls.
+        v.rect("dot", ui.Box { style: dot_st, w: .Fixed(8.0), h: .Fixed(8.0) })
+        v.text("status", s.shell.status_text, status_st)
+        v.space()
+        if s.library.startup_phase is .Starting { .. } {
+            dolly_btn(mut v, "cancel", "CANCEL", false, .CancelSession)
+        }
+        let start_label = if s.session_running { "STOP / RESTORE" } else { "START" }
+        dolly_btn(mut v, "start", start_label, !s.session_running, .StartSession)
+    }
+}
+
+/// draw_linkbar renders the 29-point bottom bar with community links and credits in #8b8b93.
+pub fn draw_linkbar(mut v: ui.View<DollyMsg>) {
+    let bar = v.style(ui.Style {
+        bg: .Some(c_linkbar()),
+        border: .Some(c_card_edge()),
+        border_w: 1.0,
+        pad: ui.Insets.xy(14.0, 4.0),
+    })
+    let dim_st = txt_style(mut v, c_text_dim(), 11.0, ui.FACE_REGULAR)
+    v.row("linkbar", ui.Box { style: bar, w: .Fill, h: .Fixed(LINKBAR_H), align: .Center, gap: 14.0 }) { mut v =>
+        v.text("yt", "YouTube", dim_st)
+        v.text("dc", "Discord", dim_st)
+        v.space()
+        v.text("credit", dolly_ui.app.chrome.CREDIT, dim_st)
+    }
+}

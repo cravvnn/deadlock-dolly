@@ -1,0 +1,143 @@
+/// Export page view covering video, linear shutter, ODT/LUT shaper, Cryptomatte v1.2.0, AOVs, and packaging.
+namespace dolly_app
+
+/// draw_export_page renders the complete Export studio page.
+pub fn draw_export_page(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    // Compute live export size estimate and dependent pass visibility.
+    let title_st = txt_style(mut v, c_text(), 21.0, ui.FACE_SEMIBOLD)
+    let card_st = card_style(mut v)
+    let est = s.export.estimate(s.clock.duration)
+    let mb = est.estimated_bytes / 1_000_000
+    let vis = s.export.visibility()
+
+    // Render video settings, shutter/ODT options, pass toggles, and recording actions.
+    v.col("page_export", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        // Page heading and update notice banner.
+        v.col("hdr", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("title", "Export", title_st)
+            v.describe_heading()
+            hint_line(mut v, "sub", "Configure video encoding, linear shutter, ODT/LUT shaper, Cryptomatte v1.2.0, and AOV passes.")
+        }
+        draw_update_notice(s, mut v)
+
+        // Primary Video Export settings card.
+        v.col("vid_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            // Export source selector row between Camera path and Player POV.
+            v.row("src_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                // Export source selector between Camera path and Player POV.
+                section_heading(mut v, "ve_t", "Video Export")
+                v.space()
+                dolly_tab(mut v, "src_cam", "Camera path", s.export.source == .CameraPath, .ExportSetSource(.CameraPath))
+                dolly_tab(mut v, "src_pov", "Player POV", s.export.source == .PlayerPov, .ExportSetSource(.PlayerPov))
+            }
+            let pf = field_spec(mut v, 420.0)
+            v.field("out_path", "Output file", s.export.output_path, pf, { move p => DollyMsg.ExportSetOutputPath(move p) })
+            v.row("fps_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                // Frame rate and video codec selectors.
+                hint_line(mut v, "fl", "FPS:")
+                for fps in ["30", "60", "120", "300"] {
+                    let fps_owned = fps.clone()
+                    dolly_tab(mut v, "fps_$fps_owned", fps_owned.clone(), s.export.fps_text == fps_owned, .ExportSetFps(fps_owned))
+                }
+                v.space()
+                hint_line(mut v, "cl", "Codec:")
+                for codec in ["h264", "hevc", "prores"] {
+                    let c_owned = codec.clone()
+                    dolly_tab(mut v, "cod_$c_owned", c_owned.clone(), s.export.codec == c_owned, .ExportSetCodec(c_owned))
+                }
+            }
+            v.row("res_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                hint_line(mut v, "rl", "Resolution:")
+                dolly_tab(mut v, "r1080", "1080p", s.export.width == 1920 && s.export.height == 1080, .ExportSetResolution(1920, 1080))
+                dolly_tab(mut v, "r1440", "1440p", s.export.width == 2560 && s.export.height == 1440, .ExportSetResolution(2560, 1440))
+                dolly_tab(mut v, "r4k", "4K", s.export.width == 3840 && s.export.height == 2160, .ExportSetResolution(3840, 2160))
+            }
+        }
+
+        // Linear shutter, ODT, and LUT shaper card.
+        draw_shutter_odt_card(s, card_st, mut v)
+
+        // Passes, Cryptomatte v1.2.0, USD/AE JSX, and Screenshot card.
+        v.col("passes_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            section_heading(mut v, "ps_t", "Layers, AOV Passes & Cryptomatte v1.2.0")
+            v.row("layer_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                // Output layer toggles and dependent world-shadow / edge-AA options.
+                dolly_toggle_chip(mut v, "l_world", "World", s.export.passes.layer_world, .ExportToggleLayer("world"))
+                dolly_toggle_chip(mut v, "l_players", "Players", s.export.passes.layer_players, .ExportToggleLayer("players"))
+                dolly_toggle_chip(mut v, "l_npcs", "NPCs", s.export.passes.layer_npcs, .ExportToggleLayer("npcs"))
+                dolly_toggle_chip(mut v, "l_depth", "Depth EXR", s.export.passes.depth, .ExportToggleLayer("depth"))
+                if vis.show_world_hide_shadows {
+                    dolly_toggle_chip(mut v, "l_noshad", "Hide shadows", s.export.passes.world_hide_shadows, .ExportToggleLayer("world_hide_shadows"))
+                }
+                if vis.show_players_edge_aa {
+                    dolly_toggle_chip(mut v, "l_edgeaa", "Edge AA", s.export.passes.players_edge_aa, .ExportToggleLayer("players_edge_aa"))
+                }
+            }
+            v.row("crypto_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                // Cryptomatte v1.2.0 and companion camera export toggles.
+                dolly_toggle_chip(mut v, "c_hero", "Crypto Hero", s.export.passes.aov_crypto_hero, .ExportToggleLayer("crypto_hero"))
+                dolly_toggle_chip(mut v, "c_obj", "Crypto Object", s.export.passes.aov_crypto_object, .ExportToggleLayer("crypto_object"))
+                dolly_toggle_chip(mut v, "c_mat", "Crypto Material", s.export.passes.aov_crypto_material, .ExportToggleLayer("crypto_material"))
+                dolly_toggle_chip(mut v, "c_usd", "USD (.usda)", s.export.usd_camera, .ExportToggleUsd)
+                dolly_toggle_chip(mut v, "c_ae", "AE (.jsx)", s.export.ae_camera, .ExportToggleAe)
+            }
+        }
+
+        // Estimate & actions card.
+        v.col("rec_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            dolly_kv(mut v, "est_line", "Estimate", "${est.video_frames} frames · ${est.extra_takes} extra takes · ~${mb} MB")
+            hint_line(mut v, "rec_status", s.export.status_text)
+            error_banner(mut v, "exp_err", s.export.last_error)
+            v.row("rec_btns", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                // Recording lifecycle, shot packaging, and still capture actions.
+                dolly_btn(mut v, "btn_rec", "Start recording", true, .ExportStart)
+                if s.export.is_recording() {
+                    dolly_btn(mut v, "btn_fin", "Finish", false, .ExportFinish)
+                    dolly_btn_danger(mut v, "btn_disc", "Discard", .ExportDiscard)
+                }
+                v.space()
+                dolly_btn_sm(mut v, "btn_pack", "Pack shot (.dlypack)", false, .ExportPackShot)
+                dolly_btn_sm(mut v, "btn_shot", "Screenshot still", false, .ExportOpenScreenshot)
+            }
+        }
+    }
+}
+
+/// draw_shutter_odt_card renders motion blur sample count, profile, centering, linear HDR, ODT, and LUT shaper controls.
+priv fn draw_shutter_odt_card(s: DollyAppState, card_st: ui.StyleId, mut v: ui.View<DollyMsg>) {
+    v.col("shutter_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        section_heading(mut v, "sh_t", "Linear Shutter, ODT & LUT Shaper")
+        v.row("blur_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            // Shutter sample count choices and linear/centered toggles.
+            hint_line(mut v, "bl_l", "Samples:")
+            for b in dolly_ui.pages.export.BLUR_CHOICES {
+                let b_owned = b.clone()
+                dolly_tab(mut v, "bl_$b_owned", b_owned.clone(), s.export.blur_samples == b_owned, .ExportSetBlur(b_owned))
+            }
+            v.space()
+            dolly_toggle_chip(mut v, "sh_ctr", "Centered", s.export.shutter_centered, .ExportToggleShutterCentered)
+            dolly_toggle_chip(mut v, "sh_lin", "Scene-linear HDR", s.export.shutter_linear, .ExportToggleShutterLinear)
+        }
+        v.row("prof_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            // Shutter weighting profile and ODT selector buttons.
+            hint_line(mut v, "pr_l", "Profile:")
+            for p in dolly_ui.pages.export.SHUTTER_PROFILE_CHOICES {
+                let p_owned = p.clone()
+                dolly_tab(mut v, "sp_$p_owned", p_owned.clone(), s.export.shutter_profile == p_owned, .ExportSetShutterProfile(p_owned))
+            }
+            v.space()
+            hint_line(mut v, "od_l", "ODT:")
+            for o in dolly_ui.pages.export.ODT_CHOICES {
+                let o_owned = o.clone()
+                dolly_tab(mut v, "od_$o_owned", o_owned.clone(), s.export.odt_mode == o_owned, .ExportSetOdt(o_owned))
+            }
+        }
+        v.row("lut_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            hint_line(mut v, "lu_l", "LUT shaper:")
+            for sh in dolly_ui.pages.export.LUT_SHAPER_CHOICES {
+                let sh_owned = sh.clone()
+                dolly_tab(mut v, "lu_$sh_owned", sh_owned.clone(), s.export.lut_shaper == sh_owned, .ExportSetLutShaper(sh_owned))
+            }
+        }
+    }
+}

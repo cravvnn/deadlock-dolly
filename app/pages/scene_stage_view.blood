@@ -1,0 +1,147 @@
+/// Scene & Stage page view covering objects/lights, Stage setup/poses/ragdoll, and Collab rooms.
+namespace dolly_app
+
+/// draw_scene_stage_page renders the combined Scene, Stage, and Collab studio page.
+pub fn draw_scene_stage_page(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    let title_st = txt_style(mut v, c_text(), 21.0, ui.FACE_SEMIBOLD)
+    let card_st = card_style(mut v)
+    v.col("page_scene", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        // Page heading and mode switcher tabs.
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            // Title and supporting caption.
+            v.col("hdr_t", ui.Box { w: .Hug, h: .Hug, gap: 3.0 }) { mut v =>
+                v.text("title", "Scene & Stage", title_st)
+                v.describe_heading()
+                hint_line(mut v, "sub", "Place props, lights, and plumes, pose Stage heroes, or collaborate live.")
+            }
+            v.space()
+            dolly_tab(mut v, "st_obj", "Objects & Lights", s.scene_tab == .Objects, .SceneSelectTab(.Objects))
+            dolly_tab(mut v, "st_stage", "Stage & Rig", s.scene_tab == .Stage, .SceneSelectTab(.Stage))
+            dolly_tab(mut v, "st_collab", "Collab", s.scene_tab == .Collab, .SceneSelectTab(.Collab))
+        }
+        draw_update_notice(s, mut v)
+        match s.scene_tab {
+            .Objects => draw_scene_objects_tab(s, card_st, mut v),
+            .Stage => draw_stage_rig_tab(s, card_st, mut v),
+            .Collab => draw_collab_tab(s, card_st, mut v),
+        }
+        error_banner(mut v, "scene_err", s.scene.last_error)
+        error_banner(mut v, "stage_err", s.stage.last_error)
+    }
+}
+
+/// draw_scene_objects_tab renders asset catalog search/add alongside placed objects and inspector.
+priv fn draw_scene_objects_tab(s: DollyAppState, card_st: ui.StyleId, mut v: ui.View<DollyMsg>) {
+    // Prepare list item styles and grid column proportions.
+    let row_sel = v.style(ui.Style { bg: .Some(c_selected()), radius: 4.0, pad: ui.Insets.xy(10.0, 6.0) })
+    let row_idle = v.style(ui.Style { bg: .Some(c_field()), hover_bg: .Some(c_button()), radius: 4.0, pad: ui.Insets.xy(10.0, 6.0) })
+    let text_st = txt_style(mut v, c_text(), 12.0, ui.FACE_MEDIUM)
+    let dim_st = txt_style(mut v, c_text_dim(), 11.0, ui.FACE_REGULAR)
+    let cols: [ui.GridTrack; 2] = [.Fr(1.2), .Fr(1.0)]
+
+    // Render catalog browser beside placed object inspector.
+    v.grid("scene_split", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }, cols) { mut v =>
+        // Left: Asset catalog.
+        v.col("cat_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            v.row("cat_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                section_heading(mut v, "cat_t", "Asset Catalog")
+                v.space()
+                dolly_btn_sm(mut v, "cat_add", "Place asset", true, .SceneAddSelected)
+            }
+            let sf = field_spec(mut v, 220.0)
+            v.field("cat_search", "Search assets", s.scene.catalog_search, sf, { move q => DollyMsg.SceneSearch(move q) })
+            for i in 0..s.scene.catalog.len() {
+                let item = s.scene.catalog[i].clone()
+                let is_sel = Option.Some(item.id) == s.scene.selected_model_id
+                v.row("cat_$i", ui.Box { style: if is_sel { row_sel } else { row_idle }, w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    // Selectable catalog item row with favorite button.
+                    v.on_click(.SceneSelectCatalog(item.id))
+                    v.text("name", item.name, text_st)
+                    v.text("cat", item.category, dim_st)
+                    v.space()
+                    let star = if item.is_favorite { "Fav *" } else { "Fav" }
+                    dolly_btn_sm(mut v, "fav_${item.id}", star, item.is_favorite, .SceneToggleFavorite(item.id))
+                }
+            }
+        }
+
+        // Right: Placed objects list & inspector actions.
+        v.col("placed_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            v.row("pl_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                section_heading(mut v, "pl_t", "Placed (${s.scene.object_count_text()})")
+                v.space()
+                dolly_btn_sm(mut v, "pl_dup", "Duplicate", false, .SceneDuplicateObject)
+                dolly_btn_danger(mut v, "pl_del", "Delete", .SceneDeleteObject)
+            }
+            for i in 0..s.scene.objects.len() {
+                let obj = s.scene.objects[i].clone()
+                let is_sel = Option.Some(i) == s.scene.selected_index
+                v.row("obj_$i", ui.Box { style: if is_sel { row_sel } else { row_idle }, w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    v.on_click(.SceneSelectObject(i))
+                    v.text("n", obj.name, text_st)
+                    v.space()
+                    v.text("p", "${fmt1(obj.position[0])}, ${fmt1(obj.position[1])}, ${fmt1(obj.position[2])}", dim_st)
+                }
+            }
+        }
+    }
+}
+
+/// draw_stage_rig_tab renders Stage map/hero setup, animation timeline, poses, ragdoll, and constraints.
+priv fn draw_stage_rig_tab(s: DollyAppState, card_st: ui.StyleId, mut v: ui.View<DollyMsg>) {
+    let text_st = txt_style(mut v, c_text(), 12.0, ui.FACE_MEDIUM)
+    let dim_st = txt_style(mut v, c_text_dim(), 11.0, ui.FACE_REGULAR)
+    v.col("stage_panel", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        // Stage identity and hero selector row.
+        section_heading(mut v, "stg_t", "Stage Setup & Animation")
+        dolly_kv(mut v, "stg_id", "Stage identity", s.stage.identity())
+        v.row("stg_heroes", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            hint_line(mut v, "hlbl", "Hero:")
+            for hero in ["Abrams", "Haze", "Vindicta", "Lash"] {
+                let hero_owned = hero.clone()
+                dolly_tab(mut v, "hero_$hero_owned", hero_owned.clone(), s.stage.setup.hero_name == hero_owned, .StageSetHero(hero_owned))
+            }
+        }
+        v.row("stg_anim", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            // Animation playback, pose key, and ragdoll solver controls.
+            let play_lbl = if s.stage.timeline.is_playing { "Pause timeline" } else { "Play timeline" }
+            dolly_btn_sm(mut v, "stg_play", play_lbl, true, .StageTogglePlay)
+            dolly_btn_sm(mut v, "stg_posek", "Add pose key", false, .StageAddPoseKey)
+            let rag_lbl = if s.stage.ragdoll_status is .Settling { .. } { "Stop ragdoll" } else { "Settle ragdoll" }
+            dolly_btn_sm(mut v, "stg_rag", rag_lbl, false, .StageToggleRagdoll)
+            v.space()
+            v.text("counts", "Poses: ${s.stage.timeline.pose_key_count} · Constraints: ${s.stage.constraints.len()}", dim_st)
+        }
+        hairline_h(mut v, "pose_div")
+        hint_line(mut v, "pose_hdr", "Pose library")
+        for pose in s.stage.visible_poses() {
+            v.row("pose_${pose.id}", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.text("pn", pose.name, text_st)
+                v.text("pm", "${pose.hero_tag} · ${pose.mask}", dim_st)
+                v.space()
+                dolly_btn_sm(mut v, "apply_${pose.id}", "Apply", false, .StageApplyPose(pose.id))
+            }
+        }
+    }
+}
+
+/// draw_collab_tab renders Stage Collab room join/leave, peer count, and role status.
+priv fn draw_collab_tab(s: DollyAppState, card_st: ui.StyleId, mut v: ui.View<DollyMsg>) {
+    let conn = s.stage.collab.is_connected
+    let status_lbl = if conn { "Connected (${s.stage.collab.room_code})" } else { "Disconnected" }
+    let badge_bg = if conn { c_accent() } else { c_button() }
+    v.col("collab_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.row("cb_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            section_heading(mut v, "cb_t", "Stage Collab")
+            dolly_badge(mut v, "cb_badge", status_lbl, badge_bg, c_text())
+        }
+        v.row("cb_form", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            let cf = field_spec(mut v, 200.0)
+            v.field("cb_room", "Room code", s.collab_room_input, cf, { move c => DollyMsg.CollabSetRoom(move c) })
+            let btn_lbl = if conn { "Leave room" } else { "Join room" }
+            dolly_btn_sm(mut v, "cb_join", btn_lbl, !conn, .CollabToggleConnect)
+        }
+        dolly_kv(mut v, "cb_mode", "Transport mode", s.stage.collab.mode)
+        dolly_kv(mut v, "cb_peers", "Connected peers", "${s.stage.collab.peers.len()}")
+    }
+}

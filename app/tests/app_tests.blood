@@ -1,0 +1,131 @@
+/// Headless ui.Scene rendering, interaction, canvas, and lint tests for dolly_app.
+namespace dolly_app
+
+/// nav_id returns the scene id of a sidebar navigation button.
+priv fn nav_id(page: dolly_ui.shell.Page) -> ui.Id {
+    ui.key("root").child("shell").child("workspace").child("sidebar").child("nav_${page.icon()}").child("btn")
+}
+
+/// render_once steps a headless ui.Scene frame and runs ui.lint_layout.
+priv fn render_once(s: DollyAppState, mut w: ui.Scene<DollyMsg>) -> Vec<ui.LayoutFinding> {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s, mut sh, ui.OutlineText {}, draw_app)
+    let cfg = ui.LayoutLintConfig { viewport: ui.Rect.new(0.0, 0.0, DEFAULT_WIDTH, DEFAULT_HEIGHT) }
+    ui.lint_layout(w, cfg)
+}
+
+test "every studio page renders cleanly through headless ui.Scene" {
+    let s = seeded_state("")
+    let w = ui.Scene.open<DollyMsg>(256, DEFAULT_WIDTH, DEFAULT_HEIGHT)
+    for page in dolly_ui.shell.PAGES {
+        let _ = s.shell.dispatch(.Navigate(page))
+        let findings = render_once(s, mut w)
+        let first_issue = if findings.len() > 0 {
+            let f = findings[0].clone()
+            "${page.title()}: ${f.detail} (node ${f.node}, m=${f.measured}, l=${f.limit})"
+        } else { "" }
+        assert first_issue == ""
+    }
+}
+
+test "sidebar clicks switch across all eight studio pages" {
+    let s = seeded_state("")
+    let w = ui.Scene.open<DollyMsg>(256, DEFAULT_WIDTH, DEFAULT_HEIGHT)
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(s.clone(), mut sh, ui.OutlineText {}, draw_app)
+
+    for page in dolly_ui.shell.PAGES {
+        w.input_with(mut s, .Activate { id: nav_id(page) }, draw_app, on_app)
+        assert s.shell.active_page == page
+    }
+}
+
+test "curve canvas renders geometry and responds to zoom, pan, channel, and key nudge" {
+    let s = seeded_state("")
+    let w = ui.Scene.open<DollyMsg>(256, DEFAULT_WIDTH, DEFAULT_HEIGHT)
+    let sh = ui.FakeShell {}
+    let _ = s.shell.dispatch(.Navigate(.Camera))
+    let _ = w.step_with(s.clone(), mut sh, ui.OutlineText {}, draw_app)
+
+    let curve_id = ui.key("root")
+        .child("shell")
+        .child("workspace")
+        .child("content")
+        .child("page_scroll")
+        .child("page_camera")
+        .child("curve_card")
+        .child("cv_frame")
+        .child("curve_canvas")
+    assert w.rect_of(curve_id).is_some()
+
+    // Channel switch, zoom, pan, normalize toggle, and key nudge mutate curve state cleanly.
+    let before_val = s.curve.shot().display_values(.Yaw)[1]
+    let _ = on_app(mut s, .CurveSelectChannel(.Yaw), ui.Cmds.new())
+    assert s.active_channel == .Yaw
+    let _ = on_app(mut s, .CurveZoom(2.0), ui.Cmds.new())
+    assert s.curve_zoom > 1.5
+    let _ = on_app(mut s, .CurvePan(1.5), ui.Cmds.new())
+    assert s.curve_pan == 1.5
+    let _ = on_app(mut s, .CurveToggleNormalize, ui.Cmds.new())
+    assert s.curve_normalize
+    let _ = on_app(mut s, .CurveNudgeSelectedKey(10.0), ui.Cmds.new())
+    assert s.curve.shot().display_values(.Yaw)[1] == before_val + 10.0
+    assert s.shell.is_dirty
+}
+
+test "undo, redo, dirty flag, unsaved modal, and export validation work end to end" {
+    let s = seeded_state("")
+    assert !s.shell.is_dirty
+    let start_keys = s.camera.keyframes.len()
+
+    // Capturing a camera key marks the shot dirty and supports undo/redo.
+    let _ = on_app(mut s, .CameraCaptureHere, ui.Cmds.new())
+    assert s.camera.keyframes.len() == start_keys + 1 && s.shell.is_dirty
+    let _ = on_app(mut s, .Undo, ui.Cmds.new())
+    assert !s.shell.is_dirty
+    let _ = on_app(mut s, .Redo, ui.Cmds.new())
+    assert s.shell.is_dirty
+
+    // Requesting close while dirty opens the ThreeChoice unsaved modal.
+    let _ = on_app(mut s, .RequestClose, ui.Cmds.new())
+    assert s.active_dialog is .Unsaved(_)
+    let _ = on_app(mut s, .DialogResolveUnsaved(.Third), ui.Cmds.new())
+    assert s.active_dialog is .None && s.shell.is_dirty
+    let _ = on_app(mut s, .SaveProject, ui.Cmds.new())
+    assert !s.shell.is_dirty
+
+    // Export validation rejects empty output path and accepts valid MP4 path.
+    let _ = on_app(mut s, .ExportSetOutputPath(""), ui.Cmds.new())
+    let _ = on_app(mut s, .ExportStart, ui.Cmds.new())
+    assert !s.export.is_recording() && s.export.last_error != ""
+    let _ = on_app(mut s, .ExportSetOutputPath("/renders/final.mp4"), ui.Cmds.new())
+    let _ = on_app(mut s, .ExportStart, ui.Cmds.new())
+    assert s.export.is_recording()
+    let _ = on_app(mut s, .ExportFinish, ui.Cmds.new())
+    assert !s.export.is_recording()
+}
+
+test "scene tabs, look optics, tools tabs, and dialogs update state" {
+    let s = seeded_state("")
+    let _ = on_app(mut s, .SceneSelectTab(.Collab), ui.Cmds.new())
+    let _ = on_app(mut s, .CollabSetRoom("ROOM42"), ui.Cmds.new())
+    let _ = on_app(mut s, .CollabToggleConnect, ui.Cmds.new())
+    assert s.stage.collab.is_connected && s.stage.collab.room_code == "ROOM42"
+
+    let _ = on_app(mut s, .LookToggleDof5Stage, ui.Cmds.new())
+    assert !s.look_dof_5stage
+    let _ = on_app(mut s, .ToolsSelectTab(.Sound), ui.Cmds.new())
+    assert s.tools_tab == .Sound
+    let _ = on_app(mut s, .ToolsSelectTab(.Face), ui.Cmds.new())
+    let _ = on_app(mut s, .FaceToggleRecord, ui.Cmds.new())
+    assert s.face_recording
+
+    let _ = on_app(mut s, .LibraryOpenMatchFetch, ui.Cmds.new())
+    assert s.active_dialog is .MatchFetch(_)
+    let _ = on_app(mut s, .DialogMatchFetchSetId("not-a-number"), ui.Cmds.new())
+    let _ = on_app(mut s, .DialogMatchFetchStart, ui.Cmds.new())
+    assert s.active_dialog is .MatchFetch(_)
+    let _ = on_app(mut s, .DialogMatchFetchSetId("248912"), ui.Cmds.new())
+    let _ = on_app(mut s, .DialogMatchFetchStart, ui.Cmds.new())
+    assert s.active_dialog is .None
+}

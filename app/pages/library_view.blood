@@ -1,0 +1,109 @@
+/// Home page view rendering Launch Setup, Replay Library, Match Fetch, and Stage Map launch options.
+namespace dolly_app
+
+/// draw_library_page renders the Home / Library studio page.
+pub fn draw_library_page(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    let page_title = s.library.mode.page_title()
+    let title_st = txt_style(mut v, c_text(), 21.0, ui.FACE_SEMIBOLD)
+    let card_st = card_style(mut v)
+    v.col("page_home", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        // Page header with mode-aware title and subtitle.
+        v.col("hdr", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("title", page_title, title_st)
+            v.describe_heading()
+            hint_line(mut v, "sub", s.library.mode.page_subtitle())
+        }
+        draw_update_notice(s, mut v)
+
+        // Launch Setup card: Replay / Stage switch, launch options, and quick dialog actions.
+        v.col("launch_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.row("mode_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                section_heading(mut v, "lc_title", "Launch Setup")
+                v.space()
+                dolly_tab(mut v, "m_replay", "Replay", s.library.mode == .Replay, .LibraryMode(.Replay))
+                dolly_tab(mut v, "m_stage", "Stage", s.library.mode == .Stage, .LibraryMode(.Stage))
+            }
+            v.row("opt_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                // Launch modifiers and quick dialog triggers.
+                dolly_toggle_chip(mut v, "skip_mods", "Vanilla assets", s.library.skip_game_mods, .LibraryToggleSkipMods)
+                dolly_toggle_chip(mut v, "no_snow", "Classic map (no snow)", s.library.classic_map_no_snow, .LibraryToggleClassicNoSnow)
+                v.space()
+                dolly_btn_sm(mut v, "seasonal", "Seasonal cache", false, .LibraryOpenSeasonal)
+                dolly_btn_sm(mut v, "fetch", "Fetch match ID", true, .LibraryOpenMatchFetch)
+            }
+            dolly_kv(mut v, "sel_lbl", if s.library.mode == .Replay { "Selected replay" } else { "Selected map" },
+                if s.library.mode == .Replay { s.library.selected_replay_text() } else { s.library.stage_map_label() })
+        }
+
+        // Replay Library card (or Stage map summary when Stage mode is selected).
+        if s.library.mode == .Replay {
+            draw_replay_library_card(s, card_st, mut v)
+        } else {
+            draw_stage_map_card(s, card_st, mut v)
+        }
+        error_banner(mut v, "lib_err", s.library.last_error)
+    }
+}
+
+/// draw_replay_library_card renders search, sort, replay rows with badges, and bookmark/lift/repair actions.
+priv fn draw_replay_library_card(s: DollyAppState, card_st: ui.StyleId, mut v: ui.View<DollyMsg>) {
+    // Prepare row styles and filtered replay rows from LibraryPage.
+    let rows = s.library.rows()
+    let row_sel = v.style(ui.Style { bg: .Some(c_selected()), radius: 4.0, pad: ui.Insets.xy(10.0, 7.0) })
+    let row_idle = v.style(ui.Style { bg: .Some(c_field()), hover_bg: .Some(c_button()), radius: 4.0, pad: ui.Insets.xy(10.0, 7.0) })
+    let name_st = txt_style(mut v, c_text(), 12.0, ui.FACE_MEDIUM)
+    let meta_st = txt_style(mut v, c_text_dim(), 11.0, ui.FACE_TABULAR_MONO)
+    let ws_strip = s.library.workspace_strip()
+
+    // Render card header, rows, and workspace actions.
+    v.col("replay_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        v.row("rep_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            // Search box and sort toggle buttons.
+            section_heading(mut v, "rl_title", "Replay Library")
+            v.space()
+            let sf = field_spec(mut v, 200.0)
+            v.field("rep_search", "Search replays", s.library.search, sf, { move q => DollyMsg.LibrarySearch(move q) })
+            dolly_btn_sm(mut v, "sort_name", "Name", s.library.sort_label == "Name", .LibrarySort("Name"))
+            dolly_btn_sm(mut v, "sort_date", "Newest", s.library.sort_label == "Newest", .LibrarySort("Newest"))
+        }
+        hairline_h(mut v, "rep_div")
+        if rows.len() == 0 {
+            hint_line(mut v, "empty", "No replays match your search. Clear the filter or fetch a match by ID.")
+        } else {
+            for idx in 0..rows.len() {
+                let row = rows[idx].clone()
+                let is_sel = row.path == s.library.demo_path
+                v.row("rep_$idx", ui.Box { style: if is_sel { row_sel } else { row_idle }, w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    // Selectable replay row with status badges and metadata.
+                    v.on_click(.LibrarySelect(row.path.clone()))
+                    v.text("name", row.name, name_st)
+                    for b in row.badges {
+                        let bg = if b == .RepairNeeded { c_warn_bg() } else if b == .Selected { c_accent() } else { c_button() }
+                        let fg = if b == .RepairNeeded { c_warn() } else { c_text() }
+                        dolly_badge(mut v, "b_${b.label()}", b.label(), bg, fg)
+                    }
+                    v.space()
+                    v.text("meta", "${row.size_text} · ${row.modified_text}", meta_st)
+                }
+            }
+        }
+        v.row("rep_actions", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            hint_line(mut v, "ws_sum", ws_strip.summary)
+            v.space()
+            dolly_btn_sm(mut v, "lift_btn", "Lift to Stage", false, .LibraryLiftSelected)
+            dolly_btn_sm(mut v, "repair_btn", "Repair header", false, .LibraryRepairSelected)
+        }
+    }
+}
+
+/// draw_stage_map_card renders quick Stage map selection buttons when Home is in Stage mode.
+priv fn draw_stage_map_card(s: DollyAppState, card_st: ui.StyleId, mut v: ui.View<DollyMsg>) {
+    v.col("stage_map_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        section_heading(mut v, "sm_title", "Stage Map")
+        hint_line(mut v, "sm_hint", "Open a live map without loading a replay file for posing, lighting, and Stage Collab.")
+        v.row("sm_btns", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            dolly_tab(mut v, "map_hideout", "Hideout (dl_hideout)", s.stage.setup.map_id == "dl_hideout", .StageSetMap("dl_hideout"))
+            dolly_tab(mut v, "map_midtown", "Midtown (dl_midtown)", s.stage.setup.map_id == "dl_midtown", .StageSetMap("dl_midtown"))
+        }
+    }
+}

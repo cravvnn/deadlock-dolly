@@ -1,0 +1,221 @@
+/// Interactive ui.canvas Camera Curve Editor with gridlines, multi-channel curves, keys, and playhead.
+namespace dolly_app
+
+/// CURVE_CANVAS_W is the logical width of the curve graph canvas.
+pub const CURVE_CANVAS_W: f32 = 640.0
+
+/// CURVE_CANVAS_H is the logical height of the curve graph canvas.
+pub const CURVE_CANVAS_H: f32 = 210.0
+
+/// draw_curve_editor renders channel selectors, zoom/pan controls, the ui.canvas graph, and a key readout table.
+pub fn draw_curve_editor(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    // Compute active curve channel, color, and clamped visible time window.
+    let card_st = card_style(mut v)
+    let active = s.active_channel
+    let active_col = channel_color(active)
+    let shot = s.curve.shot()
+    let dur = shot.shown_duration()
+    let win_span = std.num.max(0.5, dur / std.num.max(0.25, s.curve_zoom))
+    let win_start = std.num.clamp(s.curve_pan, 0.0, std.num.max(0.0, dur - win_span))
+
+    // Capture view parameters and prepare readout text styles.
+    let win_end = win_start + win_span
+    let playhead_t = s.playback.time
+    let show_ref = s.curve_show_ref
+    let normalize = s.curve_normalize
+    let sel_idx = s.curve.selected() ?? 0
+    let val_st = txt_style(mut v, active_col, 11.5, ui.FACE_SEMIBOLD)
+    let info_st = txt_style(mut v, c_text_dim(), 11.0, ui.FACE_TABULAR_MONO)
+
+    // Render header, channel selector pills, canvas plot, and zoom/pan toolbar.
+    v.col("curve_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        // Header row with title, active channel badge, and view option chips.
+        v.row("cv_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            // Active channel badge and display mode toggles.
+            section_heading(mut v, "cv_title", "Camera Curves")
+            v.text("cv_active", active.label(), val_st)
+            v.space()
+            dolly_toggle_chip(mut v, "cv_norm", "Normalize", normalize, .CurveToggleNormalize)
+            dolly_toggle_chip(mut v, "cv_ref", "Reference", show_ref, .CurveToggleReference)
+        }
+
+        // Channel selector buttons matching DESIGN.md shared axis colors.
+        v.row("cv_channels", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            for ch in dolly_ui.curve.CHANNELS {
+                dolly_tab(mut v, "ch_${ch.index()}", ch.label(), ch == active, .CurveSelectChannel(ch))
+            }
+        }
+
+        // Real ui.canvas curve plot drawing gridlines, curves, keyframe markers, and playhead.
+        let canvas_bg = v.style(ui.Style { bg: .Some(c_bg()), border: .Some(c_edge()), border_w: 1.0, radius: 4.0 })
+        v.col("cv_frame", ui.Box { style: canvas_bg, w: .Hug, h: .Hug }) { mut v =>
+            v.canvas("curve_canvas", ui.Size { w: CURVE_CANVAS_W, h: CURVE_CANVAS_H }) { mut c, _ =>
+                paint_curve_graph(shot, active, win_start, win_end, playhead_t, sel_idx, show_ref, normalize, mut c)
+            }
+        }
+
+        // Zoom, pan, fit, and accessible key-value nudge toolbar.
+        v.row("cv_tools", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            // Time-window zoom and pan controls.
+            dolly_btn_sm(mut v, "cv_zin", "Zoom +", false, .CurveZoom(1.5))
+            dolly_btn_sm(mut v, "cv_zout", "Zoom -", false, .CurveZoom(0.67))
+            dolly_btn_sm(mut v, "cv_pleft", "Pan <", false, .CurvePan(-1.0))
+            dolly_btn_sm(mut v, "cv_pright", "Pan >", false, .CurvePan(1.0))
+            dolly_btn_sm(mut v, "cv_fit", "Fit all", false, .CurveFitAll)
+
+            // Keyframe nudge buttons and window span readout.
+            v.space()
+            dolly_btn_sm(mut v, "cv_nudge_dn", "Key -10", false, .CurveNudgeSelectedKey(-10.0))
+            dolly_btn_sm(mut v, "cv_nudge_up", "Key +10", false, .CurveNudgeSelectedKey(10.0))
+            v.text("cv_win", "${fmt1(win_start)}–${fmt1(win_end)}s (${fmt1(s.curve_zoom)}×)", info_st)
+        }
+    }
+}
+
+/// channel_range computes the vertical value min/max for a curve channel across shot keys.
+priv fn channel_range(shot: dolly_ui.curve.CurveShot, ch: dolly_ui.curve.Channel, normalize: bool) -> (f64, f64) {
+    // Scan display values to find the vertical bounds.
+    let vals = shot.display_values(ch)
+    if vals.len() == 0 { return (0.0, 1.0) }
+    let lo = vals[0]
+    let hi = vals[0]
+    for v in vals {
+        if v < lo { lo = v }
+        if v > hi { hi = v }
+    }
+
+    // Pad flat or narrow ranges so curves never collapse onto one line.
+    if normalize && hi - lo < 0.001 { return (lo - 1.0, hi + 1.0) }
+    if hi - lo < 0.001 { return (lo - 10.0, hi + 10.0) }
+    let pad = (hi - lo) * 0.14
+    (lo - pad, hi + pad)
+}
+
+/// paint_curve_graph draws gridlines, optional reference channels, active spline, keyframe diamonds, and playhead.
+/// Stroke and triangle counts stay well under ui.canvas caps (256 strokes, 128 triangles).
+priv fn paint_curve_graph(
+    shot: dolly_ui.curve.CurveShot,
+    active: dolly_ui.curve.Channel,
+    win_start: f64,
+    win_end: f64,
+    playhead_t: f64,
+    sel_idx: u64,
+    show_ref: bool,
+    normalize: bool,
+    mut c: ui.canvas.Ctx,
+) {
+    // Compute plot area bounds inside canvas padding.
+    let pad_x: f32 = 14.0
+    let pad_y: f32 = 14.0
+    let pw = if c.bounds.w > pad_x * 2.0 { c.bounds.w - pad_x * 2.0 } else { 1.0 }
+    let ph = if c.bounds.h > pad_y * 2.0 { c.bounds.h - pad_y * 2.0 } else { 1.0 }
+    let span = if win_end > win_start { win_end - win_start } else { 1.0 }
+
+    // Draw background horizontal and vertical gridlines (11 strokes).
+    let grid_st = ui.canvas.StrokeStyle { width: 1.0, ink: ui.Color.from_rgb(0x1f2228u32, 1.0) }
+    for r in 0..5u64 {
+        let gy = pad_y + ph * r.to_f32() / 4.0
+        c.line(ui.canvas.Pt.new(pad_x, gy), ui.canvas.Pt.new(pad_x + pw, gy), grid_st)
+    }
+    for col in 0..6u64 {
+        let gx = pad_x + pw * col.to_f32() / 5.0
+        c.line(ui.canvas.Pt.new(gx, pad_y), ui.canvas.Pt.new(gx, pad_y + ph), grid_st)
+    }
+
+    // Draw faint companion reference curves when enabled (at most 2 companion curves).
+    if show_ref && shot.keys.len() >= 2 {
+        let companions: [dolly_ui.curve.Channel; 2] = if active.is_position() { [.Y, .Z] } else { [.Pitch, .Yaw] }
+        for comp in companions {
+            if comp == active { continue }
+            let col_ink = channel_color(comp).with_alpha(0.35)
+            paint_curve_polyline(shot, comp, win_start, span, pad_x, pad_y, pw, ph, normalize, 1.5, col_ink, mut c)
+        }
+    }
+
+    // Draw the active channel curve and keyframe diamonds.
+    if shot.keys.len() >= 2 {
+        paint_curve_polyline(shot, active, win_start, span, pad_x, pad_y, pw, ph, normalize, 2.5, channel_color(active), mut c)
+    }
+    paint_key_markers(shot, active, win_start, span, pad_x, pad_y, pw, ph, normalize, sel_idx, mut c)
+
+    // Draw the crisp white playhead line and top cap triangle.
+    let pf = (playhead_t - win_start) / span
+    if pf >= 0.0 && pf <= 1.0 {
+        let px = pad_x + pw * pf.to_f32()
+        let head_st = ui.canvas.StrokeStyle { width: 1.5, ink: c_text() }
+        c.line(ui.canvas.Pt.new(px, pad_y), ui.canvas.Pt.new(px, pad_y + ph), head_st)
+        c.tri_solid(ui.canvas.Pt.new(px - 4.0, pad_y - 5.0), ui.canvas.Pt.new(px + 4.0, pad_y - 5.0), ui.canvas.Pt.new(px, pad_y + 1.0), c_text(), 0u32)
+    }
+}
+
+/// paint_curve_polyline samples a channel linearly across its keys and emits smooth segment strokes.
+priv fn paint_curve_polyline(
+    shot: dolly_ui.curve.CurveShot,
+    ch: dolly_ui.curve.Channel,
+    win_start: f64,
+    span: f64,
+    pad_x: f32,
+    pad_y: f32,
+    pw: f32,
+    ph: f32,
+    normalize: bool,
+    width: f32,
+    ink: ui.Color,
+    mut c: ui.canvas.Ctx,
+) {
+    // Compute vertical mapping and draw smoothstep segments between consecutive keys.
+    let (lo, hi) = channel_range(shot, ch, normalize)
+    let vspan = if hi > lo { hi - lo } else { 1.0 }
+    let vals = shot.display_values(ch)
+    let st = ui.canvas.StrokeStyle { width, ink, caps: ui.CAP_ROUND }
+    let steps: u64 = 6
+    for i in 0..(shot.keys.len() - 1) {
+        let t0 = shot.keys[i].time
+        let t1 = shot.keys[i + 1].time
+        let v0 = vals[i]
+        let v1 = vals[i + 1]
+        for s in 0..steps {
+            let u0 = s.to_f64() / steps.to_f64()
+            let u1 = (s + 1).to_f64() / steps.to_f64()
+            let e0 = u0 * u0 * (3.0 - 2.0 * u0)
+            let e1 = u1 * u1 * (3.0 - 2.0 * u1)
+            let x0 = pad_x + pw * (((t0 + (t1 - t0) * u0) - win_start) / span).to_f32()
+            let x1 = pad_x + pw * (((t0 + (t1 - t0) * u1) - win_start) / span).to_f32()
+            let y0 = pad_y + ph * (1.0 - ((v0 + (v1 - v0) * e0 - lo) / vspan)).to_f32()
+            let y1 = pad_y + ph * (1.0 - ((v0 + (v1 - v0) * e1 - lo) / vspan)).to_f32()
+            if (x0 >= pad_x || x1 >= pad_x) && (x0 <= pad_x + pw || x1 <= pad_x + pw) {
+                c.line(ui.canvas.Pt.new(std.num.clamp(x0, pad_x, pad_x + pw), y0), ui.canvas.Pt.new(std.num.clamp(x1, pad_x, pad_x + pw), y1), st)
+            }
+        }
+    }
+}
+
+/// paint_key_markers draws gold diamond markers (white when selected) at each visible keyframe.
+priv fn paint_key_markers(
+    shot: dolly_ui.curve.CurveShot,
+    ch: dolly_ui.curve.Channel,
+    win_start: f64,
+    span: f64,
+    pad_x: f32,
+    pad_y: f32,
+    pw: f32,
+    ph: f32,
+    normalize: bool,
+    sel_idx: u64,
+    mut c: ui.canvas.Ctx,
+) {
+    let (lo, hi) = channel_range(shot, ch, normalize)
+    let vspan = if hi > lo { hi - lo } else { 1.0 }
+    let vals = shot.display_values(ch)
+    for i in 0..shot.keys.len() {
+        let tf = (shot.keys[i].time - win_start) / span
+        if tf < 0.0 || tf > 1.0 { continue }
+        let kx = pad_x + pw * tf.to_f32()
+        let ky = pad_y + ph * (1.0 - ((vals[i] - lo) / vspan)).to_f32()
+        let is_sel = i == sel_idx
+        let d: f32 = if is_sel { 5.2 } else { 4.0 }
+        let ink = if is_sel { c_text() } else { c_key_gold() }
+        c.tri_solid(ui.canvas.Pt.new(kx, ky - d), ui.canvas.Pt.new(kx + d, ky), ui.canvas.Pt.new(kx, ky + d), ink, 0u32)
+        c.tri_solid(ui.canvas.Pt.new(kx, ky - d), ui.canvas.Pt.new(kx - d, ky), ui.canvas.Pt.new(kx, ky + d), ink, 0u32)
+    }
+}

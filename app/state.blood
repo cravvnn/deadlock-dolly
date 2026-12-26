@@ -1,0 +1,631 @@
+/// Unified desktop application state and message definitions wrapping dolly_ui state machines.
+namespace dolly_app
+
+/// APP_VERSION is the version label displayed beneath the sidebar wordmark.
+pub const APP_VERSION: str = "v0.9.23-beta"
+
+/// SceneTab chooses between Objects & Lights, Stage & Rig, and Collab on the Scene page.
+@derive(Copy, Eq)
+pub enum SceneTab {
+    /// Objects edits world props, lights, plumes, and fog volumes.
+    Objects,
+    /// Stage configures Stage map, heroes, poses, ragdoll, and constraints.
+    Stage,
+    /// Collab manages Stage Collab rooms, peers, and sync roles.
+    Collab,
+}
+
+/// ToolsTab chooses the active sub-tool on the Tools page.
+@derive(Copy, Eq)
+pub enum ToolsTab {
+    /// Studio shows Moment Finder, Recent Takes, and workflow launchers.
+    Studio,
+    /// Sound shows the voice line and sound effect browser.
+    Sound,
+    /// Face shows the live face capture panel.
+    Face,
+}
+
+/// ActiveDialog identifies the currently displayed modal dialog, if any.
+@derive(Eq)
+pub enum ActiveDialog {
+    /// None hides all modals.
+    None,
+    /// Error shows an ErrorDialogState modal with copyable details.
+    Error(dolly_ui.app.dialogs.ErrorDialogState),
+    /// Unsaved shows the ThreeChoiceDialogState prompt before losing edits.
+    Unsaved(dolly_ui.app.dialogs.ThreeChoiceDialogState),
+    /// Seasonal shows the pre-winter classic map download dialog.
+    Seasonal(dolly_ui.app.dialogs.SeasonalMapDialogState),
+    /// MatchFetch shows the Deadlock match ID replay downloader dialog.
+    MatchFetch(dolly_ui.app.dialogs.MatchFetchDialogState),
+    /// Screenshot shows the high-resolution still capture dialog.
+    Screenshot,
+}
+
+/// DollyMsg enumerates every UI intent routed through on_app.
+@derive(Eq)
+pub enum DollyMsg {
+    /// Navigate switches the active page in the left sidebar.
+    Navigate(dolly_ui.shell.Page),
+    /// OpenProject requests loading the active shot file.
+    OpenProject,
+    /// SaveProject marks the active shot saved and records the snapshot.
+    SaveProject,
+    /// Undo steps AppShell shot history backward.
+    Undo,
+    /// Redo steps AppShell shot history forward.
+    Redo,
+    /// RequestClose starts the unsaved-changes close flow.
+    RequestClose,
+    /// StartSession toggles starting or stopping the active replay/stage session.
+    StartSession,
+    /// CancelSession cancels an active startup.
+    CancelSession,
+    /// DismissUpdateLater collapses the update notice banner into a reminder.
+    DismissUpdateLater,
+    /// ToggleUpdateNotes expands or collapses release highlights.
+    ToggleUpdateNotes,
+    /// ReopenUpdateNotice expands the update notice banner again.
+    ReopenUpdateNotice,
+    /// RequestUpdate runs the update flow when no blockers remain.
+    RequestUpdate,
+    /// PlaybackSeek moves the shared playback scrubber by delta seconds.
+    PlaybackSeek(f64),
+    /// PlaybackTogglePlay starts or pauses shot playback.
+    PlaybackTogglePlay,
+    /// PlaybackStop stops playback and restores the game view.
+    PlaybackStop,
+    /// PlaybackSetSpeed updates the playback speed dropdown text.
+    PlaybackSetSpeed(str),
+    /// PlaybackToggleOptions expands or collapses Playback options.
+    PlaybackToggleOptions,
+    /// PlaybackToggleHud toggles hiding the game HUD during playback.
+    PlaybackToggleHud,
+    /// PlaybackToggleFreeze toggles freezing the replay during playback.
+    PlaybackToggleFreeze,
+    /// PlaybackSetRate selects playback camera update frequency.
+    PlaybackSetRate(u32),
+    /// LibraryMode sets Replay or Stage launch mode.
+    LibraryMode(dolly_ui.pages.library.LibraryMode),
+    /// LibrarySearch edits the Replay Library search box.
+    LibrarySearch(str),
+    /// LibrarySelect selects a replay entry by full path.
+    LibrarySelect(str),
+    /// LibrarySort cycles or selects the Replay Library sort label.
+    LibrarySort(str),
+    /// LibraryToggleSkipMods toggles vanilla assets launch.
+    LibraryToggleSkipMods,
+    /// LibraryToggleClassicNoSnow toggles seasonal snow removal.
+    LibraryToggleClassicNoSnow,
+    /// LibraryLiftSelected triggers Lift-to-Stage for the chosen replay.
+    LibraryLiftSelected,
+    /// LibraryRepairSelected flags the chosen replay for repair.
+    LibraryRepairSelected,
+    /// LibraryOpenMatchFetch opens the Match Fetch modal dialog.
+    LibraryOpenMatchFetch,
+    /// LibraryOpenSeasonal opens the Seasonal Map modal dialog.
+    LibraryOpenSeasonal,
+    /// CameraCaptureMode switches between Replay timing and Timed shot.
+    CameraCaptureMode(dolly_ui.pages.camera.CaptureMode),
+    /// CameraCaptureHere appends a new keyframe at the current playhead.
+    CameraCaptureHere,
+    /// CameraSelectKey selects a camera keyframe by id.
+    CameraSelectKey(u64),
+    /// CameraDeleteSelected deletes the selected keyframe and pushes undo state.
+    CameraDeleteSelected,
+    /// CameraSetInterpolation selects path interpolation mode.
+    CameraSetInterpolation(str),
+    /// CameraToggleAttach toggles player attachment.
+    CameraToggleAttach,
+    /// CameraToggleDeadEyes toggles Dead-Eyes free aim stabilization.
+    CameraToggleDeadEyes,
+    /// CameraToggleFollow toggles live hero follow.
+    CameraToggleFollow,
+    /// CameraToggleViewportPick toggles viewport click-to-pick mode.
+    CameraToggleViewportPick,
+    /// CameraSetDraftTime edits the selected keyframe arrival time text.
+    CameraSetDraftTime(str),
+    /// CameraSetDraftAspect edits the selected keyframe aspect ratio text.
+    CameraSetDraftAspect(str),
+    /// CameraSetDraftRoll edits the selected keyframe roll angle text.
+    CameraSetDraftRoll(str),
+    /// CameraCommitSelected commits the drafted keyframe edits.
+    CameraCommitSelected,
+    /// CurveSelectChannel chooses the active channel in the Curve Editor.
+    CurveSelectChannel(dolly_ui.curve.Channel),
+    /// CurveZoom zooms the curve window by factor (< 1 zooms in, > 1 zooms out).
+    CurveZoom(f64),
+    /// CurvePan shifts the visible curve time window by delta seconds.
+    CurvePan(f64),
+    /// CurveFitAll fits the curve time range to the full shot duration.
+    CurveFitAll,
+    /// CurveToggleNormalize toggles normalized curve display.
+    CurveToggleNormalize,
+    /// CurveToggleReference toggles drawing companion XYZ/angle reference curves.
+    CurveToggleReference,
+    /// CurveNudgeSelectedKey shifts the selected key value on the active channel.
+    CurveNudgeSelectedKey(f64),
+    /// LookAddRangeDof adds or selects the Range DOF track.
+    LookAddRangeDof,
+    /// LookAddCitadelDof adds or selects the Citadel DOF track.
+    LookAddCitadelDof,
+    /// LookSelectTrack selects an animated variable track by index.
+    LookSelectTrack(u64),
+    /// LookRemoveTrack removes the selected animated track.
+    LookRemoveTrack,
+    /// LookToggleDof5Stage toggles the pre-tonemap 5-stage optical DOF engine.
+    LookToggleDof5Stage,
+    /// LookStepLensWarp steps moustache/glass lens distortion.
+    LookStepLensWarp(f32),
+    /// LookStepVignette steps optical vignette strength.
+    LookStepVignette(f32),
+    /// LookStepChromatic steps lateral chromatic aberration strength.
+    LookStepChromatic(f32),
+    /// LookSetWeather selects the Replay/Stage weather preset.
+    LookSetWeather(str),
+    /// LookSetSky selects the skybox preset.
+    LookSetSky(str),
+    /// LookStepFog steps atmospheric fog density.
+    LookStepFog(f32),
+    /// LookSetDebugView selects the diagnostic debug view mode.
+    LookSetDebugView(str),
+    /// LookSetHudPreset selects the HUD visibility preset.
+    LookSetHudPreset(str),
+    /// SceneSelectTab switches between Objects, Stage, and Collab views.
+    SceneSelectTab(SceneTab),
+    /// SceneSearch edits the catalog asset search box.
+    SceneSearch(str),
+    /// SceneSelectCatalog highlights a catalog asset model id.
+    SceneSelectCatalog(u64),
+    /// SceneToggleFavorite toggles favorite status on a catalog asset.
+    SceneToggleFavorite(u64),
+    /// SceneAddSelected places the selected catalog asset into the scene.
+    SceneAddSelected,
+    /// SceneSelectObject selects a placed object by index.
+    SceneSelectObject(u64),
+    /// SceneDuplicateObject duplicates the selected placed object.
+    SceneDuplicateObject,
+    /// SceneDeleteObject removes the selected placed object.
+    SceneDeleteObject,
+    /// StageSetMap chooses the Stage map id.
+    StageSetMap(str),
+    /// StageSetHero chooses the Stage hero label.
+    StageSetHero(str),
+    /// StageTogglePlay toggles the Stage animation timeline.
+    StageTogglePlay,
+    /// StageAddPoseKey adds a pose key on the Stage timeline.
+    StageAddPoseKey,
+    /// StageApplyPose applies a pose entry by id.
+    StageApplyPose(u32),
+    /// StageToggleRagdoll toggles running or stopping the ragdoll solver.
+    StageToggleRagdoll,
+    /// CollabSetRoom edits the Stage Collab room code.
+    CollabSetRoom(str),
+    /// CollabToggleConnect joins or leaves the Stage Collab room.
+    CollabToggleConnect,
+    /// ExportSetSource selects Camera path or Player POV.
+    ExportSetSource(dolly_ui.pages.export.ExportSource),
+    /// ExportSetOutputPath edits the destination video file path.
+    ExportSetOutputPath(str),
+    /// ExportSetFps selects the output frame rate label.
+    ExportSetFps(str),
+    /// ExportSetCodec selects the video encoder codec key.
+    ExportSetCodec(str),
+    /// ExportSetResolution chooses an output resolution preset.
+    ExportSetResolution(u32, u32),
+    /// ExportSetBlur selects motion blur sample count.
+    ExportSetBlur(str),
+    /// ExportSetShutterProfile selects Box, Trapezoid, or Bell weighting.
+    ExportSetShutterProfile(str),
+    /// ExportToggleShutterCentered toggles centered shutter window placement.
+    ExportToggleShutterCentered,
+    /// ExportToggleShutterLinear toggles scene-linear pre-tonemap shutter.
+    ExportToggleShutterLinear,
+    /// ExportSetOdt selects Deadlock, AgX, ACES, or Custom LUT.
+    ExportSetOdt(str),
+    /// ExportSetLutShaper selects sRGB, AgX Log, or ACEScct.
+    ExportSetLutShaper(str),
+    /// ExportToggleLayer toggles a named export layer or AOV flag.
+    ExportToggleLayer(str),
+    /// ExportToggleUsd toggles USD camera export (.usda).
+    ExportToggleUsd,
+    /// ExportToggleAe toggles After Effects camera export (.jsx).
+    ExportToggleAe,
+    /// ExportPackShot triggers packaging the active shot bundle.
+    ExportPackShot,
+    /// ExportStart validates and starts video recording.
+    ExportStart,
+    /// ExportFinish finishes an active recording.
+    ExportFinish,
+    /// ExportDiscard discards an active recording.
+    ExportDiscard,
+    /// ExportOpenScreenshot opens the Screenshot Card dialog.
+    ExportOpenScreenshot,
+    /// ToolsSelectTab switches between Studio, Sound, and Face tabs.
+    ToolsSelectTab(ToolsTab),
+    /// ToolsToggleIndex toggles background replay indexing.
+    ToolsToggleIndex,
+    /// ToolsSelectMoment chooses a Moment Finder row index.
+    ToolsSelectMoment(u64),
+    /// ToolsSelectTake chooses a Recent Takes row index.
+    ToolsSelectTake(u64),
+    /// ToolsLaunch activates a studio tool launcher.
+    ToolsLaunch(dolly_ui.pages.tools.ToolKind),
+    /// SoundSetQuery edits the Sound Browser search query.
+    SoundSetQuery(str),
+    /// SoundSetCategory picks a sound category tab.
+    SoundSetCategory(dolly_ui.sound_browser.SoundCategory),
+    /// FaceSetSource cycles the face capture source.
+    FaceSetSource(str),
+    /// FaceToggleRecord starts or stops live face capture.
+    FaceToggleRecord,
+    /// FaceToggleAddon simulates installing or checking the face addon.
+    FaceToggleAddon,
+    /// ControlsSelectTab switches between Replay and Scene Builder shortcuts.
+    ControlsSelectTab(dolly_ui.pages.controls.ControlsTab),
+    /// ControlsSetSearch edits the shortcut filter query.
+    ControlsSetSearch(str),
+    /// ControlsResetAll restores all default shortcuts.
+    ControlsResetAll,
+    /// SettingsSetGamePath edits the Deadlock executable path.
+    SettingsSetGamePath(str),
+    /// SettingsSetReplayFolder edits the replay directory path.
+    SettingsSetReplayFolder(str),
+    /// SettingsSetCacheFolder edits the cache directory path.
+    SettingsSetCacheFolder(str),
+    /// SettingsToggleOverlay toggles the in-game overlay.
+    SettingsToggleOverlay,
+    /// SettingsToggleDlss toggles NVIDIA DLSS support.
+    SettingsToggleDlss,
+    /// SettingsToggleDiscord toggles Discord Rich Presence.
+    SettingsToggleDiscord,
+    /// SettingsToggleModOverrides toggles mod overrides.
+    SettingsToggleModOverrides,
+    /// SettingsSetScale selects the UI display scale id.
+    SettingsSetScale(str),
+    /// SettingsSave validates and saves SettingsPage paths.
+    SettingsSave,
+    /// ProfilesSelect picks a replay graphics profile by name.
+    ProfilesSelect(str),
+    /// OpenErrorDialog opens an error dialog with title and message.
+    OpenErrorDialog(str, str),
+    /// OpenUnsavedDialog opens the three-choice unsaved-changes dialog.
+    OpenUnsavedDialog,
+    /// DialogClose dismisses the active modal dialog.
+    DialogClose,
+    /// DialogResolveUnsaved answers the unsaved-changes prompt.
+    DialogResolveUnsaved(dolly_ui.app.dialogs.ThreeChoiceResult),
+    /// DialogMatchFetchSetId edits the match ID inside MatchFetchDialog.
+    DialogMatchFetchSetId(str),
+    /// DialogMatchFetchStart validates and begins downloading the match replay.
+    DialogMatchFetchStart,
+    /// DialogScreenshotToggleDepth toggles EXR depth in ScreenshotCard.
+    DialogScreenshotToggleDepth,
+    /// DialogScreenshotCapture runs screenshot precondition checks.
+    DialogScreenshotCapture,
+    /// DismissToast removes a transient toast notification by id.
+    DismissToast(u64),
+}
+
+/// DollyAppState holds the complete studio desktop state wrapped around dolly_ui reducers.
+pub struct DollyAppState {
+    /// shell owns routing, sidebar, undo/redo history, dirty flag, toasts, and close state.
+    pub shell: dolly_ui.app.AppShell,
+    /// playback is the single shared Shot Playback instance across Camera, Look, and Scene.
+    pub playback: dolly_ui.shell.PlaybackCard = dolly_ui.shell.PlaybackCard {},
+    /// clock tracks shot duration and playback formatting.
+    pub clock: dolly_ui.shell.ShotClock = dolly_ui.shell.ShotClock { duration: 12.0, has_keys: true },
+    /// curve owns the Camera Curves editor state.
+    pub curve: dolly_ui.curve.CurveWorkspace = dolly_ui.curve.CurveWorkspace {},
+    /// active_channel is the primary highlighted channel in the Curve Editor.
+    pub active_channel: dolly_ui.curve.Channel = .X,
+    /// curve_normalize scales each visible curve to the plot bounds when true.
+    pub curve_normalize: bool = false,
+    /// curve_show_ref overlays companion axis curves behind the active channel.
+    pub curve_show_ref: bool = true,
+    /// curve_zoom multiplies the default curve time window.
+    pub curve_zoom: f64 = 1.0,
+    /// curve_pan offsets the visible curve window start in seconds.
+    pub curve_pan: f64 = 0.0,
+    /// library owns Home / Replay Library & Stage Map launch state.
+    pub library: dolly_ui.pages.library.LibraryPage,
+    /// camera owns Camera page capture, keyframes, and attach state.
+    pub camera: dolly_ui.pages.camera.CameraPage,
+    /// look owns Look page animated tracks and DOF state.
+    pub look: dolly_ui.pages.look.LookPage,
+    /// scene owns Scene page catalog and placed object inspector state.
+    pub scene: dolly_ui.scene_stage.scene.ScenePage,
+    /// stage owns Stage page setup, poses, ragdoll, constraints, and Collab state.
+    pub stage: dolly_ui.scene_stage.stage.StagePage,
+    /// export owns Export page video, shutter, ODT, AOV, and Cryptomatte state.
+    pub export: dolly_ui.pages.export.ExportPage,
+    /// tools owns Tools page Moment Finder, Recent Takes, and launcher state.
+    pub tools: dolly_ui.pages.tools.ToolsPage,
+    /// controls owns Controls page binding search and conflict summary.
+    pub controls: dolly_ui.pages.controls.ControlsPage,
+    /// settings owns Settings page paths, runtime toggles, and persistence state.
+    pub settings: dolly_ui.pages.settings.SettingsPage,
+    /// sound owns the Sound Browser state machine.
+    pub sound: dolly_ui.sound_browser.SoundBrowser,
+    /// update_notice owns the header update banner and release highlights state.
+    pub update_notice: dolly_ui.app.chrome.UpdateNoticeState = dolly_ui.app.chrome.UpdateNoticeState {},
+    /// profiles owns the replay graphics profiles list view.
+    pub profiles: dolly_ui.app.dialogs.GraphicsProfilesView = dolly_ui.app.dialogs.GraphicsProfilesView {},
+    /// screenshot owns the Screenshot card preconditions state.
+    pub screenshot: dolly_ui.app.dialogs.ScreenshotCardState = dolly_ui.app.dialogs.ScreenshotCardState { is_ready: true },
+    /// active_dialog holds the currently displayed modal dialog, if any.
+    pub active_dialog: ActiveDialog = .None,
+    /// scene_tab selects Objects, Stage, or Collab on the Scene page.
+    pub scene_tab: SceneTab = .Objects,
+    /// tools_tab selects Studio, Sound, or Face on the Tools page.
+    pub tools_tab: ToolsTab = .Studio,
+    /// camera_dead_eyes toggles Dead-Eyes free aim stabilization.
+    pub camera_dead_eyes: bool = false,
+    /// camera_follow toggles live hero follow preview.
+    pub camera_follow: bool = false,
+    /// camera_viewport_pick toggles viewport click-to-pick mode.
+    pub camera_viewport_pick: bool = false,
+    /// look_dof_5stage toggles the pre-tonemap 5-stage optical DOF engine.
+    pub look_dof_5stage: bool = true,
+    /// look_lens_warp controls moustache/glass lens distortion strength.
+    pub look_lens_warp: f32 = 0.0,
+    /// look_vignette controls lens vignette falloff strength.
+    pub look_vignette: f32 = 0.15,
+    /// look_chromatic controls lateral chromatic aberration strength.
+    pub look_chromatic: f32 = 0.05,
+    /// look_weather_preset selects the active weather preset.
+    pub look_weather_preset: str = "Clear",
+    /// look_sky_preset selects the active skybox preset.
+    pub look_sky_preset: str = "Midtown Dusk",
+    /// look_fog_density controls atmospheric fog density.
+    pub look_fog_density: f32 = 0.12,
+    /// look_debug_view selects the active diagnostic debug view.
+    pub look_debug_view: str = "Off",
+    /// look_hud_preset selects the HUD visibility preset.
+    pub look_hud_preset: str = "Minimal",
+    /// face_source names the active face capture input source.
+    pub face_source: str = "Webcam",
+    /// face_recording tracks whether face capture is currently recording.
+    pub face_recording: bool = false,
+    /// face_addon_installed tracks whether the capture addon is installed.
+    pub face_addon_installed: bool = true,
+    /// face_status displays the current face capture status sentence.
+    pub face_status: str = "Ready to calibrate neutral face.",
+    /// collab_room_input holds the Stage Collab room code text input.
+    pub collab_room_input: str = "",
+    /// shot_path holds the active shot file path on disk.
+    pub shot_path: str = "",
+    /// export_last_status records the latest pack/export status caption.
+    pub export_last_status: str = "Ready to export.",
+    /// session_running reports whether a replay or stage session is active.
+    pub session_running: bool = false,
+    /// toast_clock_ms advances on UI events to assign monotonic toast deadlines.
+    pub toast_clock_ms: i64 = 1000,
+}
+
+/// seeded_state constructs DollyAppState populated with realistic studio sample data.
+pub fn seeded_state(initial_shot: str) -> DollyAppState {
+    // Create the core shell, sound browser, and initial page instances.
+    let shell = dolly_ui.app.AppShell.new("Midtown Opener", "shot:v1:init", 1.0)
+    let sound = dolly_ui.sound_browser.SoundBrowser.new(1.0)
+    let state = DollyAppState {
+        shell,
+        library: dolly_ui.pages.library.LibraryPage.new(),
+        camera: dolly_ui.pages.camera.CameraPage.new(),
+        look: dolly_ui.pages.look.LookPage.new(),
+        scene: dolly_ui.scene_stage.scene.ScenePage.new(),
+        stage: dolly_ui.scene_stage.stage.StagePage.new(),
+        export: dolly_ui.pages.export.ExportPage.new(),
+        tools: dolly_ui.pages.tools.ToolsPage.new(),
+        controls: dolly_ui.pages.controls.ControlsPage.new(),
+        settings: dolly_ui.pages.settings.SettingsPage.new(),
+        sound,
+        shot_path: initial_shot.clone(),
+    }
+    seed_library(mut state)
+    seed_camera_and_curve(mut state)
+    seed_scene_and_look(mut state)
+    seed_tools_and_chrome(mut state)
+    state
+}
+
+/// seed_library populates sample replays and workspace shots for the Home page.
+priv fn seed_library(mut state: DollyAppState) {
+    let replays: Vec<dolly_ui.pages.library.ReplayEntry> = [
+        dolly_ui.pages.library.ReplayEntry {
+            path: "/replays/midtown_finals_248912.dem",
+            name: "midtown_finals_248912.dem",
+            size_bytes: 184_320_000,
+            modified_ns: 1_766_700_000_000_000_000,
+            modified_label: "Today 14:20",
+            workspace: "2 shots · 4 bookmarks",
+            is_live: true,
+        },
+        dolly_ui.pages.library.ReplayEntry {
+            path: "/replays/hideout_abrams_reel.dem",
+            name: "hideout_abrams_reel.dem",
+            size_bytes: 92_410_000,
+            modified_ns: 1_766_600_000_000_000_000,
+            modified_label: "Yesterday 21:05",
+            workspace: "1 shot",
+        },
+        dolly_ui.pages.library.ReplayEntry {
+            path: "/replays/patrons_push_248771.dem",
+            name: "patrons_push_248771.dem",
+            size_bytes: 211_900_000,
+            modified_ns: 1_766_500_000_000_000_000,
+            modified_label: "Dec 23 18:42",
+            workspace: "",
+            needs_repair: true,
+        },
+    ]
+    state.library.set_entries(replays)
+    state.library.demo_path = "/replays/midtown_finals_248912.dem"
+    state.library.set_workspace("3 shots in workspace", ["midtown_opener.dolly.json", "abrams_hook.dolly.json"])
+}
+
+/// seed_camera_and_curve populates sample keyframes and a matching 4-key CurveShot.
+priv fn seed_camera_and_curve(mut state: DollyAppState) {
+    // Seed CameraPage keyframes for the Camera list and Selected Camera editor.
+    let keys: Vec<dolly_ui.pages.camera.CameraKeyframe> = [
+        dolly_ui.pages.camera.CameraKeyframe { id: 1, view_label: "Establish alley", time_s: 0.0, aspect_ratio: 1.778, fov_deg: 90.0, roll_deg: 0.0, speed: 1.0 },
+        dolly_ui.pages.camera.CameraKeyframe { id: 2, view_label: "Push past archway", time_s: 3.5, aspect_ratio: 2.39, fov_deg: 82.0, roll_deg: -4.0, speed: 0.75 },
+        dolly_ui.pages.camera.CameraKeyframe { id: 3, view_label: "Hero charge reveal", time_s: 7.5, aspect_ratio: 2.39, fov_deg: 72.0, roll_deg: 6.0, speed: 0.5 },
+        dolly_ui.pages.camera.CameraKeyframe { id: 4, view_label: "Hold wide exit", time_s: 12.0, aspect_ratio: 1.778, fov_deg: 88.0, roll_deg: 0.0, speed: 1.0 },
+    ]
+    state.camera.keyframes = keys
+    state.camera.selected_id = .Some(2)
+    state.camera.draft_time = "3.5"
+    state.camera.draft_aspect = "2.39"
+    state.camera.draft_roll = "-4.0"
+
+    // Seed the paired CurveWorkspace so the Curve Editor canvas draws real curves immediately.
+    let curve_keys: Vec<dolly_ui.curve.CurveKey> = [
+        dolly_ui.curve.CurveKey { time: 0.0, values: [-420.0, -180.0, 210.0, -6.0, 12.0, 0.0, 1.778], captured: [-6.0, 12.0, 0.0] },
+        dolly_ui.curve.CurveKey { time: 3.5, values: [-120.0, 95.0, 165.0, -2.0, 28.0, -4.0, 2.39], captured: [-2.0, 28.0, -4.0] },
+        dolly_ui.curve.CurveKey { time: 7.5, values: [210.0, 240.0, 130.0, 8.0, -14.0, 6.0, 2.39], captured: [8.0, -14.0, 6.0] },
+        dolly_ui.curve.CurveKey { time: 12.0, values: [480.0, 40.0, 290.0, -10.0, 4.0, 0.0, 1.778], captured: [-10.0, 4.0, 0.0] },
+    ]
+    let shot = dolly_ui.curve.CurveShot { duration: 12.0, keys: curve_keys, interpolation: .Spline }
+    state.curve.refresh(
+        shot,
+        .Some(1),
+        3.5,
+        dolly_ui.curve.CurveContext { session: 1, revision: 1 },
+        curve_eval_linear,
+    )
+    state.playback.limit = 12.0
+    state.playback.time = 3.5
+    state.playback.time_field = "3.5"
+}
+
+/// seed_scene_and_look populates sample placed objects, catalog items, and animated look tracks.
+priv fn seed_scene_and_look(mut state: DollyAppState) {
+    // Add sample catalog entries and two placed objects (a hero and a spot light).
+    let catalog: Vec<dolly_ui.scene_stage.scene.CatalogEntry> = [
+        dolly_ui.scene_stage.scene.CatalogEntry { id: 101, name: "Abrams Coat Rig", model: "models/heroes/abrams.vmdl", category: "Heroes", is_favorite: true },
+        dolly_ui.scene_stage.scene.CatalogEntry { id: 102, name: "Midtown Streetlamp", model: "models/props/lamp.vmdl", category: "Street" },
+        dolly_ui.scene_stage.scene.CatalogEntry { id: 103, name: "Cursed Crate", model: "models/props/crate.vmdl", category: "Industrial" },
+    ]
+    let _ = state.scene.set_catalog(catalog, 3, "3 sample assets loaded")
+    let obj_a = dolly_ui.scene_stage.scene.PlacedObject { uid: 1, name: "Abrams (Hero)", kind: .Hero, position: [120.0, -40.0, 0.0] }
+    let obj_b = dolly_ui.scene_stage.scene.PlacedObject { uid: 2, name: "Warm Rim Spot", kind: .Light, light_type: "spot", position: [40.0, 120.0, 180.0] }
+    state.scene.objects = [obj_a, obj_b]
+    state.scene.selected_index = .Some(1)
+
+    // Add an initial Stage pose and a sample animated Look track.
+    state.stage.poses = [
+        dolly_ui.scene_stage.stage.PoseEntry { id: 1, name: "Neutral Idle", hero_tag: "Abrams", mask: "full", is_builtin: true },
+        dolly_ui.scene_stage.stage.PoseEntry { id: 2, name: "Shoulder Charge", hero_tag: "Abrams", mask: "upper", is_builtin: true },
+    ]
+    let _ = state.look.dispatch(.AddCitadelDofPreset)
+    state.export.output_path = "/renders/midtown_opener.mp4"
+}
+
+/// seed_tools_and_chrome populates sample moments, render takes, profiles, and update notice.
+priv fn seed_tools_and_chrome(mut state: DollyAppState) {
+    // Seed Moment Finder rows and Recent Takes history.
+    let moments: Vec<dolly_ui.pages.tools.MomentRecord> = [
+        dolly_ui.pages.tools.MomentRecord { demo_path: "/replays/midtown_finals_248912.dem", hero: "Abrams", kind: "Triple kill", label: "Mid archway", tick: 18420 },
+        dolly_ui.pages.tools.MomentRecord { demo_path: "/replays/hideout_abrams_reel.dem", hero: "Haze", kind: "Escape", label: "Roof zipline", tick: 9210 },
+    ]
+    state.tools.set_moments(moments)
+    let takes: Vec<dolly_ui.pages.tools.RenderTakeRecord> = [
+        dolly_ui.pages.tools.RenderTakeRecord { output_path: "/renders/opener_take01.mp4", fps: 60.0, codec: "h264_nvenc", width: 1920, height: 1080 },
+    ]
+    state.tools.set_history(takes)
+
+    // Seed graphics profiles and an optional collapsed update notice reminder.
+    state.profiles.refresh(["Cinematic 4K", "Fast Draft 1080p"], "Cinematic 4K")
+    state.update_notice.show_available(
+        "0.9.24-beta",
+        "https://example.invalid/releases/0.9.24-beta",
+        [dolly_ui.app.chrome.UpdateNote {
+            title: "Cryptomatte v1.2.0",
+            before: "Single-part pass output",
+            after: "Faster multi-rank Cryptomatte manifest assembly",
+        }],
+        "Pre-tonemap Cryptomatte v1.2.0 and weighted linear shutter polish.",
+    )
+    state.update_notice.later()
+}
+
+/// push_toast appends a transient toast notification to AppShell.
+pub fn push_toast(mut state: DollyAppState, kind: dolly_ui.app.ToastKind, message: str) {
+    state.toast_clock_ms += 100
+    let _ = state.shell.dispatch(.PushToast { kind, message: message.clone(), ttl_ms: 4000, now_ms: state.toast_clock_ms })
+}
+
+/// record_shot_edit pushes a new undo snapshot onto AppShell and marks the shot dirty.
+pub fn record_shot_edit(mut state: DollyAppState, label: str) {
+    state.toast_clock_ms += 100
+    let now_s = state.toast_clock_ms.to_f64() / 1000.0
+    let payload = "shot:keys=${state.camera.keyframes.len()}:sel=${state.camera.selected_id ?? 0}:label=$label"
+    let _ = state.shell.dispatch(.RecordEdit { payload, selected_time: .Some(state.playback.time), merge_key: "", now_s })
+}
+
+/// sync_curve_from_cameras refreshes CurveWorkspace whenever camera keyframes change.
+pub fn sync_curve_from_cameras(mut state: DollyAppState) {
+    // Rebuild curve keys from CameraPage keyframes and track max duration.
+    let keys: Vec<dolly_ui.curve.CurveKey> = []
+    let duration = 1.0
+    for i in 0..state.camera.keyframes.len() {
+        let kf = state.camera.keyframes[i].clone()
+        if kf.time_s > duration { duration = kf.time_s }
+        let idx_f = i.to_f64()
+        let x = -380.0 + idx_f * 260.0
+        let y = if i % 2 == 0 { -120.0 + idx_f * 45.0 } else { 140.0 - idx_f * 20.0 }
+        let z = 190.0 - idx_f * 18.0
+        let pitch = kf.roll_deg * 0.5
+        let yaw = idx_f * 14.0 - 12.0
+        keys.push(dolly_ui.curve.CurveKey {
+            time: kf.time_s,
+            values: [x, y, z, pitch, yaw, kf.roll_deg, kf.aspect_ratio],
+            captured: [pitch, yaw, kf.roll_deg],
+        })
+    }
+
+    // Update ShotClock, playback bounds, and CurveWorkspace revision.
+    let shot = dolly_ui.curve.CurveShot { duration, keys, interpolation: .Spline }
+    state.clock.duration = duration
+    state.playback.limit = duration
+    let rev = state.shell.history.index + 1
+    state.curve.refresh(
+        shot,
+        .Some(0),
+        state.playback.time,
+        dolly_ui.curve.CurveContext { session: 1, revision: rev },
+        curve_eval_linear,
+    )
+}
+
+/// curve_eval_linear evaluates a CurveShot channel via piecewise-linear interpolation between keys.
+pub fn curve_eval_linear(shot: dolly_ui.curve.CurveShot, channel: dolly_ui.curve.Channel, time: f64) -> f64 {
+    // Handle empty or single-key shots without dividing by zero.
+    let vals = shot.display_values(channel)
+    if vals.len() == 0 { return 0.0 }
+    if vals.len() == 1 || time <= shot.keys[0].time { return vals[0] }
+    let last = vals.len() - 1
+    if time >= shot.keys[last].time { return vals[last] }
+
+    // Interpolate linearly across the enclosing keyframe span.
+    for i in 0..last {
+        let t0 = shot.keys[i].time
+        let t1 = shot.keys[i + 1].time
+        if time >= t0 && time <= t1 {
+            let span = t1 - t0
+            let u = if span > 0.0 { (time - t0) / span } else { 0.0 }
+            return vals[i] + (vals[i + 1] - vals[i]) * u
+        }
+    }
+    vals[last]
+}
+
+/// is_playback_pinned reports whether the active page shows the pinned Shot Playback card.
+pub fn is_playback_pinned(page: dolly_ui.shell.Page) -> bool {
+    match page {
+        .Camera | .Look | .Scene => true,
+        _ => false,
+    }
+}

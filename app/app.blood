@@ -1,27 +1,467 @@
-/// Native desktop GUI application built on Blood's first-party `ui` toolkit.
+/// Native GPU desktop GUI application for Deadlock Dolly built on Blood's official `ui` toolkit.
 namespace dolly_app
 
-/// DEFAULT_WIDTH is the initial desktop window width in logical pixels.
-pub const DEFAULT_WIDTH: f32 = 1280.0
-/// DEFAULT_HEIGHT is the initial desktop window height in logical pixels.
-pub const DEFAULT_HEIGHT: f32 = 820.0
+/// DEFAULT_WIDTH is the initial desktop window width in logical points.
+pub const DEFAULT_WIDTH: f32 = 1200.0
+
+/// DEFAULT_HEIGHT is the initial desktop window height in logical points.
+pub const DEFAULT_HEIGHT: f32 = 810.0
+
 /// WINDOW_TITLE is the default desktop window title.
 pub const WINDOW_TITLE: str = "Deadlock Dolly"
 
 /// AppLaunchOptions configures how the desktop window starts.
 pub struct AppLaunchOptions {
-    /// width is the initial window width.
+    /// width is the initial window width in logical points.
     pub width: f32 = DEFAULT_WIDTH
-    /// height is the initial window height.
+    /// height is the initial window height in logical points.
     pub height: f32 = DEFAULT_HEIGHT
-    /// initial_shot is an optional shot file path to open at startup.
+    /// initial_shot is an optional shot file path to load at startup.
     pub initial_shot: str = ""
     /// host is the OS host configuration.
     pub host: dolly_host.HostConfig = dolly_host.HostConfig {}
 }
 
-/// run_desktop opens the native GPU desktop window and runs the event loop.
-pub fn run_desktop(opts: AppLaunchOptions) -> u8 {
-    let _ = opts
-    0u8
+/// draw_app renders the full Deadlock Dolly desktop workspace into v.
+pub fn draw_app(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    let root_bg = v.style(ui.Style { bg: .Some(c_bg()) })
+    let body_pad = v.style(ui.Style { bg: .Some(c_bg()), pad: ui.Insets.all(20.0) })
+    let page = s.shell.active_page
+
+    v.stack("root", ui.Box { style: root_bg, w: .Fill, h: .Fill }) { mut v =>
+        // Global desktop keyboard shortcuts.
+        v.key(ui.KeyIn.Char { ch: 's' }, ui.Mods { cmd: true }, .SaveProject)
+        v.key(ui.KeyIn.Char { ch: 'z' }, ui.Mods { cmd: true }, .Undo)
+        v.key(ui.KeyIn.Char { ch: 'y' }, ui.Mods { cmd: true }, .Redo)
+        v.key(ui.KeyIn.Escape, ui.Mods {}, .DialogClose)
+
+        // Main window chrome: title bar, sidebar + workspace, link bar.
+        v.col("shell", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+            draw_titlebar(s, mut v)
+            v.row("workspace", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                draw_sidebar(s, mut v)
+                hairline_v(mut v, "sb_edge")
+                v.col("content", ui.Box { w: .Fill, h: .Fill, gap: 0.0 }) { mut v =>
+                    v.scroll("page_scroll", ui.Box { style: body_pad, w: .Fill, h: .Fill }) { mut v =>
+                        draw_active_page(s, page, mut v)
+                    }
+                    if is_playback_pinned(page) {
+                        let dock_wrap = v.style(ui.Style { bg: .Some(c_bg()), pad: ui.Insets.xy(16.0, 8.0) })
+                        v.col("dock_wrap", ui.Box { style: dock_wrap, w: .Fill, h: .Hug }) { mut v =>
+                            draw_playback_dock(s, mut v)
+                        }
+                    }
+                    draw_toast_strip(s, mut v)
+                    draw_footer(s, mut v)
+                }
+            }
+            draw_linkbar(mut v)
+        }
+
+        // Modal dialog overlay rendered above the workspace when active.
+        draw_modal_overlay(s, mut v)
+    }
+}
+
+/// draw_active_page dispatches rendering to the active studio page view.
+priv fn draw_active_page(s: DollyAppState, page: dolly_ui.shell.Page, mut v: ui.View<DollyMsg>) {
+    match page {
+        .Home => draw_library_page(s, mut v),
+        .Camera => draw_camera_page(s, mut v),
+        .Look => draw_look_page(s, mut v),
+        .Scene => draw_scene_stage_page(s, mut v),
+        .Export => draw_export_page(s, mut v),
+        .Tools => draw_tools_page(s, mut v),
+        .Controls => draw_controls_page(s, mut v),
+        .Settings => draw_settings_page(s, mut v),
+    }
+}
+
+/// on_app reduces a DollyMsg into state updates and window commands.
+pub fn on_app(mut s: DollyAppState, move msg: DollyMsg, move cmds: ui.Cmds<DollyMsg>) -> ui.Cmds<DollyMsg> {
+    // Route top-level shell, navigation, history, and modal messages.
+    match msg {
+        .Navigate(page) => { let _ = s.shell.dispatch(.Navigate(page)) },
+        .OpenProject => {
+            s.shell.status_text = if s.shot_path == "" { "Select a shot file to open." } else { "Opened ${s.shot_path}." }
+            push_toast(mut s, .Info, s.shell.status_text.clone())
+        },
+        .SaveProject => {
+            let payload = s.shell.history.current().payload.clone()
+            let _ = s.shell.dispatch(.MarkSaved(payload))
+            s.shell.status_text = "Shot saved."
+            push_toast(mut s, .Info, "Saved ${s.shell.project_name}.")
+        },
+        .Undo => { let _ = s.shell.dispatch(.UndoShot) },
+        .Redo => { let _ = s.shell.dispatch(.RedoShot) },
+        .RequestClose => {
+            if s.shell.is_dirty {
+                s.active_dialog = .Unsaved(dolly_ui.app.dialogs.ThreeChoiceDialogState {
+                    title: "Unsaved changes",
+                    message: "Save your changes before closing Deadlock Dolly?",
+                    first_label: "Save & close",
+                    second_label: "Discard & close",
+                    third_label: "Keep editing",
+                })
+            } else {
+                cmds.quit()
+            }
+        },
+        .StartSession => {
+            s.session_running = !s.session_running
+            s.library.set_startup_phase(if s.session_running { .Running } else { .Idle })
+            s.shell.status_text = if s.session_running { "Session running." } else { "Session stopped." }
+        },
+        .CancelSession => {
+            s.session_running = false
+            s.library.set_startup_phase(.Idle)
+            s.shell.status_text = "Startup cancelled."
+        },
+        .DismissUpdateLater => s.update_notice.later(),
+        .ToggleUpdateNotes => s.update_notice.toggle_notes(),
+        .ReopenUpdateNotice => s.update_notice.reopen(),
+        .RequestUpdate => {
+            let ok = s.update_notice.request_update(dolly_ui.app.chrome.RestartBlockers {
+                is_exporting: s.export.is_recording(),
+                is_busy: s.shell.is_busy,
+                is_dirty: s.shell.is_dirty,
+            })
+            if !ok { push_toast(mut s, .Warn, "Save or finish recording before updating.") }
+        },
+        _ => apply_page_msg(mut s, move msg),
+    }
+    move cmds
+}
+
+/// apply_page_msg routes playback, page, curve, and dialog messages to their owning reducers.
+priv fn apply_page_msg(mut s: DollyAppState, move msg: DollyMsg) {
+    match msg {
+        .PlaybackSeek(delta) => {
+            let next = std.num.clamp(s.playback.time + delta, 0.0, s.playback.limit)
+            s.playback.show_time(next, s.clock)
+        },
+        .PlaybackTogglePlay => { s.shell.status_text = "Playback toggled at ${fmt2(s.playback.time)} s." },
+        .PlaybackStop => {
+            s.playback.show_time(0.0, s.clock)
+            s.shell.status_text = "Playback stopped and view restored."
+        },
+        .PlaybackSetSpeed(spd) => s.playback.show_speed(spd),
+        .PlaybackToggleOptions => { s.playback.is_open = !s.playback.is_open },
+        .PlaybackToggleHud => { s.playback.hides_hud = !s.playback.hides_hud },
+        .PlaybackToggleFreeze => { s.playback.is_frozen = !s.playback.is_frozen },
+        .PlaybackSetRate(rate) => s.playback.choose_rate(rate),
+        .LibraryMode(mode) => { let _ = s.library.dispatch(.SetMode(mode)) },
+        .LibrarySearch(q) => { let _ = s.library.dispatch(.SetSearch(q.clone())) },
+        .LibrarySelect(path) => { let _ = s.library.dispatch(.SelectReplay(path.clone())) },
+        .LibrarySort(lbl) => { let _ = s.library.dispatch(.SetSort(lbl.clone())) },
+        .LibraryToggleSkipMods => { let _ = s.library.dispatch(.SetSkipMods(!s.library.skip_game_mods)) },
+        .LibraryToggleClassicNoSnow => { let _ = s.library.dispatch(.SetClassicMap(!s.library.classic_map_no_snow)) },
+        .LibraryLiftSelected => {
+            s.scene_tab = .Stage
+            let _ = s.shell.dispatch(.Navigate(.Scene))
+            push_toast(mut s, .Info, "Opened Lift-to-Stage for ${s.library.selected_replay_text()}.")
+        },
+        .LibraryRepairSelected => push_toast(mut s, .Info, "Queued replay header repair check."),
+        .LibraryOpenMatchFetch => { s.active_dialog = .MatchFetch(dolly_ui.app.dialogs.MatchFetchDialogState {}) },
+        .LibraryOpenSeasonal => { s.active_dialog = .Seasonal(dolly_ui.app.dialogs.SeasonalMapDialogState {}) },
+        _ => apply_studio_msg(mut s, move msg),
+    }
+}
+
+/// apply_studio_msg routes Camera, Curve, Look, Scene, Stage, and Collab messages.
+priv fn apply_studio_msg(mut s: DollyAppState, move msg: DollyMsg) {
+    match msg {
+        .CameraCaptureMode(mode) => { let _ = s.camera.dispatch(.SetCaptureMode(mode)) },
+        .CameraCaptureHere => {
+            let next_id = s.camera.keyframes.len() + 1
+            let kf = dolly_ui.pages.camera.CameraKeyframe {
+                id: next_id,
+                view_label: "Key $next_id",
+                time_s: s.playback.time + 1.0,
+                aspect_ratio: 1.778,
+            }
+            let _ = s.camera.dispatch(.CaptureHere(kf))
+            sync_curve_from_cameras(mut s)
+            record_shot_edit(mut s, "capture_key")
+        },
+        .CameraSelectKey(id) => { let _ = s.camera.dispatch(.SelectKey(.Some(id))) },
+        .CameraDeleteSelected => {
+            let _ = s.camera.dispatch(.DeleteSelected)
+            sync_curve_from_cameras(mut s)
+            record_shot_edit(mut s, "delete_key")
+        },
+        .CameraSetInterpolation(mode) => { let _ = s.camera.dispatch(.SetInterpolation(mode.clone())) },
+        .CameraToggleAttach => {
+            let next = dolly_ui.pages.camera.AttachState { enabled: !s.camera.attach.enabled, ..s.camera.attach.clone() }
+            let _ = s.camera.dispatch(.UpdateAttach(next))
+        },
+        .CameraToggleDeadEyes => { s.camera_dead_eyes = !s.camera_dead_eyes },
+        .CameraToggleFollow => { s.camera_follow = !s.camera_follow },
+        .CameraToggleViewportPick => { s.camera_viewport_pick = !s.camera_viewport_pick },
+        .CameraSetDraftTime(t) => {
+            let _ = s.camera.dispatch(.SetKeyDraft { aspect_text: s.camera.draft_aspect.clone(), time_text: t.clone(), roll_text: s.camera.draft_roll.clone() })
+        },
+        .CameraSetDraftAspect(a) => {
+            let _ = s.camera.dispatch(.SetKeyDraft { aspect_text: a.clone(), time_text: s.camera.draft_time.clone(), roll_text: s.camera.draft_roll.clone() })
+        },
+        .CameraSetDraftRoll(r) => {
+            let _ = s.camera.dispatch(.SetKeyDraft { aspect_text: s.camera.draft_aspect.clone(), time_text: s.camera.draft_time.clone(), roll_text: r.clone() })
+        },
+        .CameraCommitSelected => {
+            let _ = s.camera.dispatch(.CommitSelected)
+            sync_curve_from_cameras(mut s)
+            record_shot_edit(mut s, "commit_key")
+        },
+        .CurveSelectChannel(ch) => { s.active_channel = ch },
+        .CurveZoom(factor) => {
+            s.curve_zoom = std.num.clamp(s.curve_zoom * factor, 0.5, 16.0)
+        },
+        .CurvePan(delta) => {
+            let max_pan = std.num.max(0.0, s.curve.shot().shown_duration() - 0.5)
+            s.curve_pan = std.num.clamp(s.curve_pan + delta, 0.0, max_pan)
+        },
+        .CurveFitAll => {
+            s.curve_zoom = 1.0
+            s.curve_pan = 0.0
+            s.curve.frame_all()
+        },
+        .CurveToggleNormalize => { s.curve_normalize = !s.curve_normalize },
+        .CurveToggleReference => { s.curve_show_ref = !s.curve_show_ref },
+        .CurveNudgeSelectedKey(delta) => {
+            let shot = s.curve.shot()
+            let idx = s.curve.selected() ?? 0
+            if idx < shot.keys.len() {
+                let vals = shot.display_values(s.active_channel)
+                let next_shot = shot.with_value(idx, s.active_channel, vals[idx] + delta)
+                let rev = s.shell.history.index + 2
+                s.curve.refresh(
+                    next_shot,
+                    .Some(idx),
+                    s.playback.time,
+                    dolly_ui.curve.CurveContext { session: 1, revision: rev },
+                    curve_eval_linear,
+                )
+                record_shot_edit(mut s, "curve_nudge")
+            }
+        },
+        _ => apply_look_scene_msg(mut s, move msg),
+    }
+}
+
+/// apply_look_scene_msg routes Look, Scene, Stage, Collab, Export, Tools, Settings, and Dialog messages.
+priv fn apply_look_scene_msg(mut s: DollyAppState, move msg: DollyMsg) {
+    match msg {
+        .LookAddRangeDof => { let _ = s.look.dispatch(.AddRangeDofPreset) },
+        .LookAddCitadelDof => { let _ = s.look.dispatch(.AddCitadelDofPreset) },
+        .LookSelectTrack(i) => { let _ = s.look.dispatch(.SelectTrack(.Some(i))) },
+        .LookRemoveTrack => { let _ = s.look.dispatch(.RemoveSelectedTrack) },
+        .LookToggleDof5Stage => { s.look_dof_5stage = !s.look_dof_5stage },
+        .LookStepLensWarp(d) => { s.look_lens_warp = std.num.clamp(s.look_lens_warp + d, -1.0f32, 1.0f32) },
+        .LookStepVignette(d) => { s.look_vignette = std.num.clamp(s.look_vignette + d, 0.0f32, 1.0f32) },
+        .LookStepChromatic(d) => { s.look_chromatic = std.num.clamp(s.look_chromatic + d, 0.0f32, 0.5f32) },
+        .LookSetWeather(w) => { s.look_weather_preset = w.clone() },
+        .LookSetSky(sky) => { s.look_sky_preset = sky.clone() },
+        .LookStepFog(d) => { s.look_fog_density = std.num.clamp(s.look_fog_density + d, 0.0f32, 1.0f32) },
+        .LookSetDebugView(d) => { s.look_debug_view = d.clone() },
+        .LookSetHudPreset(h) => { s.look_hud_preset = h.clone() },
+        .SceneSelectTab(tab) => { s.scene_tab = tab },
+        .SceneSearch(q) => { let _ = s.scene.dispatch(.SetCatalogSearch(q.clone())) },
+        .SceneSelectCatalog(id) => { let _ = s.scene.dispatch(.SelectCatalogAsset(.Some(id))) },
+        .SceneToggleFavorite(id) => { let _ = s.scene.dispatch(.ToggleFavorite(id)) },
+        .SceneAddSelected => { let _ = s.scene.dispatch(.AddSelectedAsset); record_shot_edit(mut s, "add_asset") },
+        .SceneSelectObject(i) => { let _ = s.scene.dispatch(.SelectObject(.Some(i))) },
+        .SceneDuplicateObject => { let _ = s.scene.dispatch(.DuplicateSelected); record_shot_edit(mut s, "dup_obj") },
+        .SceneDeleteObject => { let _ = s.scene.dispatch(.DeleteSelected); record_shot_edit(mut s, "del_obj") },
+        .StageSetMap(m) => {
+            let setup = dolly_ui.scene_stage.stage.StageSetup { map_id: m.clone(), ..s.stage.setup.clone() }
+            let _ = s.stage.dispatch(.UpdateSetup(setup))
+            let _ = s.library.dispatch(.SetStageMap(m.clone()))
+        },
+        .StageSetHero(h) => {
+            let setup = dolly_ui.scene_stage.stage.StageSetup { hero_name: h.clone(), ..s.stage.setup.clone() }
+            let _ = s.stage.dispatch(.UpdateSetup(setup))
+        },
+        .StageTogglePlay => { let _ = s.stage.dispatch(.TogglePlay) },
+        .StageAddPoseKey => { let _ = s.stage.dispatch(.AddPoseKey) },
+        .StageApplyPose(id) => { let _ = s.stage.dispatch(.ApplyPose(id)) },
+        .StageToggleRagdoll => {
+            if s.stage.ragdoll_status is .Settling { .. } {
+                let _ = s.stage.dispatch(.ResetRagdoll)
+            } else {
+                let _ = s.stage.dispatch(.StartRagdollSettle)
+            }
+        },
+        .CollabSetRoom(code) => { s.collab_room_input = code.clone() },
+        .CollabToggleConnect => {
+            let connected = !s.stage.collab.is_connected
+            let code = if connected && s.collab_room_input != "" { s.collab_room_input.clone() } else if connected { "DOLLY-LOCAL" } else { "" }
+            s.stage.collab.is_connected = connected
+            s.stage.collab.room_code = code
+        },
+        _ => apply_export_tools_msg(mut s, move msg),
+    }
+}
+
+/// apply_export_tools_msg routes Export, Tools, Sound, Face, Controls, Settings, and Dialog messages.
+priv fn apply_export_tools_msg(mut s: DollyAppState, move msg: DollyMsg) {
+    match msg {
+        .ExportSetSource(src) => { let _ = s.export.dispatch(.SetSource(src)) },
+        .ExportSetOutputPath(p) => { let _ = s.export.dispatch(.SetOutputPath(p)) },
+        .ExportSetFps(fps) => { let _ = s.export.dispatch(.SetFps(fps)) },
+        .ExportSetCodec(c) => { let _ = s.export.dispatch(.SetCodec(c)) },
+        .ExportSetResolution(w, h) => { let _ = s.export.dispatch(.SetResolution { width: w, height: h }) },
+        .ExportSetBlur(b) => { let _ = s.export.dispatch(.SetBlurSamples(b)) },
+        .ExportSetShutterProfile(p) => { let _ = s.export.dispatch(.SetShutterProfile(p)) },
+        .ExportToggleShutterCentered => { let _ = s.export.dispatch(.SetShutterCentered(!s.export.shutter_centered)) },
+        .ExportToggleShutterLinear => { let _ = s.export.dispatch(.SetShutterLinear(!s.export.shutter_linear)) },
+        .ExportSetOdt(o) => { let _ = s.export.dispatch(.SetOdtMode(o)) },
+        .ExportSetLutShaper(sh) => { let _ = s.export.dispatch(.SetLutShaper(sh)) },
+        .ExportToggleLayer(name) => toggle_export_layer(mut s, name),
+        .ExportToggleUsd => { let _ = s.export.dispatch(.SetUsdCamera(!s.export.usd_camera)) },
+        .ExportToggleAe => { let _ = s.export.dispatch(.SetAeCamera(!s.export.ae_camera)) },
+        .ExportPackShot => {
+            s.export_last_status = "Packed shot bundle ready."
+            push_toast(mut s, .Info, "Shot bundle staged for packaging.")
+        },
+        .ExportStart => { let _ = s.export.dispatch(.StartRecording) },
+        .ExportFinish => { let _ = s.export.dispatch(.FinishRecording) },
+        .ExportDiscard => { let _ = s.export.dispatch(.DiscardRecording) },
+        .ExportOpenScreenshot => { s.active_dialog = .Screenshot },
+        .ToolsSelectTab(tab) => { s.tools_tab = tab },
+        .ToolsToggleIndex => { let _ = s.tools.dispatch(.ToggleIndexing) },
+        .ToolsSelectMoment(i) => { let _ = s.tools.dispatch(.SelectMoment(.Some(i))) },
+        .ToolsSelectTake(i) => { let _ = s.tools.dispatch(.SelectTake(.Some(i))) },
+        .ToolsLaunch(kind) => { let _ = s.tools.dispatch(.LaunchTool(kind)) },
+        .SoundSetQuery(q) => { let _ = s.sound.type_query(q) },
+        .SoundSetCategory(cat) => { let _ = s.sound.choose_category(cat) },
+        .FaceSetSource(src) => { s.face_source = src },
+        .FaceToggleRecord => {
+            s.face_recording = !s.face_recording
+            s.face_status = if s.face_recording { "Recording face capture..." } else { "Face capture stopped." }
+        },
+        .FaceToggleAddon => { s.face_addon_installed = !s.face_addon_installed },
+        .ControlsSelectTab(t) => { let _ = s.controls.dispatch(.SelectTab(t)) },
+        .ControlsSetSearch(q) => { let _ = s.controls.dispatch(.SetSearch(q)) },
+        .ControlsResetAll => { let _ = s.controls.dispatch(.ResetAll) },
+        .SettingsSetGamePath(p) => { let _ = s.settings.dispatch(.SetGamePath(p)) },
+        .SettingsSetReplayFolder(p) => { let _ = s.settings.dispatch(.SetReplayFolder(p)) },
+        .SettingsSetCacheFolder(p) => { let _ = s.settings.dispatch(.SetCacheFolder(p)) },
+        .SettingsToggleOverlay => { let _ = s.settings.dispatch(.SetOverlayEnabled(!s.settings.overlay_enabled)) },
+        .SettingsToggleDlss => { let _ = s.settings.dispatch(.SetNvidiaDlss(!s.settings.nvidia_dlss)) },
+        .SettingsToggleDiscord => { let _ = s.settings.dispatch(.SetDiscordPresence(!s.settings.discord_presence)) },
+        .SettingsToggleModOverrides => { let _ = s.settings.dispatch(.SetAllowModOverrides(!s.settings.allow_mod_overrides)) },
+        .SettingsSetScale(id) => { let _ = s.settings.dispatch(.SetUiScale(id)) },
+        .SettingsSave => { let _ = s.settings.dispatch(.SavePaths) },
+        .ProfilesSelect(name) => { s.profiles.selected_name = name },
+        .OpenErrorDialog(title, message) => {
+            s.active_dialog = .Error(dolly_ui.app.dialogs.ErrorDialogState.new(title, message, APP_VERSION))
+        },
+        .OpenUnsavedDialog => {
+            s.active_dialog = .Unsaved(dolly_ui.app.dialogs.ThreeChoiceDialogState {
+                title: "Unsaved changes",
+                message: "Save your changes before switching mode?",
+                first_label: "Save & start fresh",
+                second_label: "Start fresh",
+                third_label: "Keep scene",
+            })
+        },
+        .DialogClose => { s.active_dialog = .None },
+        .DialogResolveUnsaved(res) => {
+            s.active_dialog = .None
+            match res {
+                .First => {
+                    let payload = s.shell.history.current().payload.clone()
+                    let _ = s.shell.dispatch(.MarkSaved(payload))
+                    s.shell.status_text = "Saved changes."
+                },
+                .Second => {
+                    s.shell.is_dirty = false
+                    s.shell.status_text = "Changes discarded."
+                },
+                .Third | .Cancelled => { s.shell.status_text = "Kept current scene." },
+            }
+        },
+        .DialogMatchFetchSetId(raw) => {
+            if s.active_dialog.clone() is .MatchFetch(mf) {
+                let next = mf
+                next.match_id_input = raw
+                next.phase = .Idle
+                s.active_dialog = .MatchFetch(next)
+            }
+        },
+        .DialogMatchFetchStart => {
+            if s.active_dialog.clone() is .MatchFetch(mf) {
+                let next = mf
+                if next.start() is .Ok(match_id) {
+                    s.active_dialog = .None
+                    push_toast(mut s, .Info, "Queued match replay download: $match_id.")
+                } else {
+                    s.active_dialog = .MatchFetch(next)
+                }
+            }
+        },
+        .DialogScreenshotToggleDepth => { s.screenshot.include_depth = !s.screenshot.include_depth },
+        .DialogScreenshotCapture => {
+            match s.screenshot.can_take_screenshot() {
+                .Ok(_) => {
+                    s.active_dialog = .None
+                    push_toast(mut s, .Info, "Screenshot capture queued.")
+                },
+                .Err(err) => {
+                    s.active_dialog = .Error(dolly_ui.app.dialogs.ErrorDialogState.new("Screenshot unavailable", err, APP_VERSION))
+                },
+            }
+        },
+        .DismissToast(id) => { let _ = s.shell.dispatch(.DismissToast(id)) },
+        _ => {},
+    }
+}
+
+/// toggle_export_layer flips a named pass or Cryptomatte flag on ExportPage.
+priv fn toggle_export_layer(mut s: DollyAppState, name: str) {
+    let p = s.export.passes.clone()
+    match name {
+        "world" => { p.layer_world = !p.layer_world },
+        "players" => { p.layer_players = !p.layer_players },
+        "npcs" => { p.layer_npcs = !p.layer_npcs },
+        "depth" => { p.depth = !p.depth },
+        "world_hide_shadows" => { p.world_hide_shadows = !p.world_hide_shadows },
+        "players_edge_aa" => { p.players_edge_aa = !p.players_edge_aa },
+        "crypto_hero" => { p.aov_crypto_hero = !p.aov_crypto_hero },
+        "crypto_object" => { p.aov_crypto_object = !p.aov_crypto_object },
+        "crypto_material" => { p.aov_crypto_material = !p.aov_crypto_material },
+        _ => {},
+    }
+    let _ = s.export.dispatch(.SetPasses(p))
+}
+
+/// load_startup_shot reads opts.initial_shot via std.sys.Fs when supplied.
+pub fn load_startup_shot(mut s: DollyAppState, path: str) needs { std.sys.Fs } {
+    if path == "" { return }
+    let loaded: Option<str> = try std.sys.Fs.read_text(path)
+    match move loaded {
+        .Some(text) => {
+            s.shot_path = path.clone()
+            let _ = s.shell.dispatch(.MarkSaved(text))
+            s.shell.status_text = "Loaded $path."
+        },
+        .None => {
+            s.shell.status_text = "Could not open $path."
+        },
+    }
+}
+
+/// save_shot_to_fs writes the active shot snapshot text to path atomically via std.sys.Fs.
+pub fn save_shot_to_fs(s: DollyAppState, path: str) -> Result<(), str> needs { std.sys.Fs } {
+    let bytes = std.bytes.of_str(s.shell.history.current().payload.clone())
+    match try std.sys.Fs.write_atomic(path, bytes) {
+        .Ok(_) => .Ok(()),
+        .Err(_) => .Err("Failed to write shot file: $path"),
+    }
+}
+
+/// run_desktop opens the native GPU desktop window and runs the interactive event loop.
+pub fn run_desktop(opts: AppLaunchOptions) -> u8 needs { ui.WindowHost } {
+    let state = seeded_state(opts.initial_shot)
+    ui.run(WINDOW_TITLE, opts.width, opts.height, move state, draw_app, on_app)
 }

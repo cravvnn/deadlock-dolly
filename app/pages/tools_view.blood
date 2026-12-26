@@ -1,0 +1,212 @@
+/// Tools, Sound Browser, Face Capture, Controls, and Settings page renderers.
+namespace dolly_app
+
+/// draw_tools_page renders Moment Finder, Recent Takes, Sound Browser, and Face Capture under Tools.
+pub fn draw_tools_page(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    let title_st = txt_style(mut v, c_text(), 21.0, ui.FACE_SEMIBOLD)
+    let card_st = card_style(mut v)
+    v.col("page_tools", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        v.row("hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            // Page heading and sub-tool switcher.
+            v.col("ht", ui.Box { w: .Hug, h: .Hug, gap: 3.0 }) { mut v =>
+                v.text("title", "Tools", title_st)
+                v.describe_heading()
+                hint_line(mut v, "sub", "Find replay moments, browse voice lines, record face capture, and launch external tools.")
+            }
+            v.space()
+            dolly_tab(mut v, "tt_studio", "Studio Tools", s.tools_tab == .Studio, .ToolsSelectTab(.Studio))
+            dolly_tab(mut v, "tt_sound", "Sound Browser", s.tools_tab == .Sound, .ToolsSelectTab(.Sound))
+            dolly_tab(mut v, "tt_face", "Face Capture", s.tools_tab == .Face, .ToolsSelectTab(.Face))
+        }
+        draw_update_notice(s, mut v)
+        match s.tools_tab {
+            .Studio => draw_studio_tools_tab(s, card_st, mut v),
+            .Sound => draw_sound_browser_tab(s, card_st, mut v),
+            .Face => draw_face_capture_tab(s, card_st, mut v),
+        }
+        error_banner(mut v, "tools_err", s.tools.last_error)
+    }
+}
+
+/// draw_studio_tools_tab renders Moment Finder, Recent Takes, and studio workflow launchers.
+priv fn draw_studio_tools_tab(s: DollyAppState, card_st: ui.StyleId, mut v: ui.View<DollyMsg>) {
+    // Prepare row typography and formatted moment/history rows.
+    let text_st = txt_style(mut v, c_text(), 12.0, ui.FACE_MEDIUM)
+    let dim_st = txt_style(mut v, c_text_dim(), 11.0, ui.FACE_TABULAR_MONO)
+    let moments = s.tools.moment_rows()
+    let takes = s.tools.history_rows()
+    v.col("studio_tools", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        // Moment Finder heading, indexing trigger, and result rows.
+        v.row("mf_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            section_heading(mut v, "mf_t", "Moment Finder (${moments.len()})")
+            v.space()
+            dolly_btn_sm(mut v, "mf_idx", s.tools.index_button_label(), !s.tools.is_indexing, .ToolsToggleIndex)
+        }
+        for i in 0..moments.len() {
+            let m = moments[i].clone()
+            v.row("m_$i", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.on_click(.ToolsSelectMoment(i))
+                v.text("mh", "${m.hero} · ${m.event_text}", text_st)
+                v.space()
+                v.text("mt", "${m.demo} @ ${m.tick_text}", dim_st)
+            }
+        }
+        hairline_h(mut v, "tk_div")
+        section_heading(mut v, "tk_t", "Recent Takes (${takes.len()})")
+        for i in 0..takes.len() {
+            let tk = takes[i].clone()
+            v.row("tk_$i", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                v.on_click(.ToolsSelectTake(i))
+                v.text("tf", tk.file, text_st)
+                v.space()
+                v.text("tm", "${tk.fps_text} · ${tk.codec} · ${tk.size_text}", dim_st)
+            }
+        }
+        hairline_h(mut v, "ln_div")
+        v.row("launchers", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            hint_line(mut v, "ln_lbl", "Launchers (${s.tools.ready_tool_count()} ready):")
+            dolly_btn_sm(mut v, "ln_bl", "Blender", false, .ToolsLaunch(.Blender))
+            dolly_btn_sm(mut v, "ln_usd", "USD Export", false, .ToolsLaunch(.Usd))
+            dolly_btn_sm(mut v, "ln_ae", "After Effects", false, .ToolsLaunch(.AfterEffects))
+        }
+    }
+}
+
+/// draw_sound_browser_tab renders the embedded Sound Browser search, categories, and waveform canvas.
+priv fn draw_sound_browser_tab(s: DollyAppState, card_st: ui.StyleId, mut v: ui.View<DollyMsg>) {
+    v.col("sound_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        section_heading(mut v, "sb_t", "Sound Browser")
+        v.row("sb_bar", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            // Search input and category filter tabs.
+            let sf = field_spec(mut v, 280.0)
+            v.field("sb_q", "Search sounds", s.sound.query(), sf, { move q => DollyMsg.SoundSetQuery(move q) })
+            v.space()
+            dolly_tab(mut v, "sc_conv", "Conversations", s.sound.switch.active == .Conversations, .SoundSetCategory(.Conversations))
+            dolly_tab(mut v, "sc_voice", "Voicelines", s.sound.switch.active == .Voicelines, .SoundSetCategory(.Voicelines))
+            dolly_tab(mut v, "sc_abil", "Abilities", s.sound.switch.active == .Abilities, .SoundSetCategory(.Abilities))
+            dolly_tab(mut v, "sc_weap", "Weapons", s.sound.switch.active == .Weapons, .SoundSetCategory(.Weapons))
+        }
+        hint_line(mut v, "sb_msg", s.sound.message())
+        v.canvas("sb_wave", ui.Size { w: 540.0, h: 48.0 }) { mut c, _ =>
+            let cy = c.bounds.h * 0.5
+            let st = ui.canvas.StrokeStyle { width: 2.0, ink: c_accent(), caps: ui.CAP_ROUND }
+            for i in 0..24u64 {
+                let x = 12.0 + i.to_f32() * 21.0
+                let amp = ((i * 7u64 % 11u64) + 3u64).to_f32() * 1.4
+                c.line(ui.canvas.Pt.new(x, cy - amp), ui.canvas.Pt.new(x, cy + amp), st)
+            }
+        }
+    }
+}
+
+/// draw_face_capture_tab renders live Face Capture source, addon readiness, and recording toggle.
+priv fn draw_face_capture_tab(s: DollyAppState, card_st: ui.StyleId, mut v: ui.View<DollyMsg>) {
+    v.col("face_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+        // Source selector, addon status, and capture controls.
+        section_heading(mut v, "fc_t", "Face Capture")
+        v.row("fc_src", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            hint_line(mut v, "fc_sl", "Source:")
+            for src in ["Webcam", "Live Link Face", "Audio"] {
+                let src_owned = src.clone()
+                dolly_tab(mut v, "fsrc_$src_owned", src_owned.clone(), s.face_source == src_owned, .FaceSetSource(src_owned))
+            }
+        }
+        dolly_kv(mut v, "fc_addon", "Capture addon", if s.face_addon_installed { "Installed" } else { "Not installed" })
+        hint_line(mut v, "fc_status", s.face_status)
+        v.row("fc_btns", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            dolly_btn(mut v, "fc_rec", if s.face_recording { "Stop capture" } else { "Start capture" }, !s.face_recording, .FaceToggleRecord)
+            dolly_btn_sm(mut v, "fc_chk", "Check addon", false, .FaceToggleAddon)
+        }
+    }
+}
+
+/// draw_controls_page renders Controls search, Replay/Scene Builder tabs, conflicts, and reset.
+pub fn draw_controls_page(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    // Query filtered bindings and conflict summary from ControlsPage.
+    let title_st = txt_style(mut v, c_text(), 21.0, ui.FACE_SEMIBOLD)
+    let card_st = card_style(mut v)
+    let conflicts = s.controls.conflicts()
+    let filtered = s.controls.filtered()
+    v.col("page_controls", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        v.col("hdr", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("title", "Controls", title_st)
+            v.describe_heading()
+            hint_line(mut v, "sub", "Search and customize Replay and Scene Builder shortcuts. F7 is reserved for the console.")
+        }
+        v.col("ctrl_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            // Filter toolbar, conflict count, and visible shortcut summary.
+            v.row("ct_bar", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                // Filter box, mode tabs, and reset button.
+                let sf = field_spec(mut v, 240.0)
+                v.field("ct_q", "Search shortcuts", s.controls.search, sf, { move q => DollyMsg.ControlsSetSearch(move q) })
+                dolly_tab(mut v, "ct_rep", "Replay", s.controls.active_tab == .Replay, .ControlsSelectTab(.Replay))
+                dolly_tab(mut v, "ct_sb", "Scene Builder", s.controls.active_tab == .SceneBuilder, .ControlsSelectTab(.SceneBuilder))
+                v.space()
+                dolly_btn_sm(mut v, "ct_reset", "Reset defaults", false, .ControlsResetAll)
+            }
+            dolly_kv(mut v, "ct_conf", "Binding conflicts", "${conflicts.count}")
+            let count = filtered.groups.len()
+            let refs = filtered.visible_reference_labels.len()
+            hint_line(mut v, "ct_shown", "Showing $count shortcut groups and $refs reference actions.")
+        }
+    }
+}
+
+/// draw_settings_page renders game paths, runtime toggles, display scale, graphics profiles, and save state.
+pub fn draw_settings_page(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    let title_st = txt_style(mut v, c_text(), 21.0, ui.FACE_SEMIBOLD)
+    let card_st = card_style(mut v)
+    let val = s.settings.validation()
+    v.col("page_settings", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        v.col("hdr", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("title", "Settings", title_st)
+            v.describe_heading()
+            hint_line(mut v, "sub", "Configure Deadlock paths, display scaling, DLSS, ReShade, Rich Presence, and graphics profiles.")
+        }
+        v.col("paths_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            // Game, replay, and cache path inputs.
+            section_heading(mut v, "gp_t", "Game & Files")
+            let f1 = field_spec(mut v, 380.0)
+            v.field("gp_exe", "Deadlock path", s.settings.game_path, f1, { move p => DollyMsg.SettingsSetGamePath(move p) })
+            let f2 = field_spec(mut v, 380.0)
+            v.field("gp_rep", "Replay folder", s.settings.replay_folder, f2, { move p => DollyMsg.SettingsSetReplayFolder(move p) })
+            let f3 = field_spec(mut v, 380.0)
+            v.field("gp_cache", "Cache folder", s.settings.cache_folder, f3, { move p => DollyMsg.SettingsSetCacheFolder(move p) })
+
+            // Runtime toggles, UI scale selector, and save action.
+            v.row("set_toggles", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                dolly_toggle_chip(mut v, "t_ov", "Overlay", s.settings.overlay_enabled, .SettingsToggleOverlay)
+                dolly_toggle_chip(mut v, "t_dlss", "NVIDIA DLSS", s.settings.nvidia_dlss, .SettingsToggleDlss)
+                dolly_toggle_chip(mut v, "t_disc", "Discord RPC", s.settings.discord_presence, .SettingsToggleDiscord)
+                dolly_toggle_chip(mut v, "t_mods", "Mod overrides", s.settings.allow_mod_overrides, .SettingsToggleModOverrides)
+            }
+            v.row("scale_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                hint_line(mut v, "sc_l", "UI scale:")
+                for id in ["auto", "100", "125", "150"] {
+                    let id_owned = id.clone()
+                    dolly_tab(mut v, "sc_$id_owned", id_owned.clone(), s.settings.ui_scale_id == id_owned, .SettingsSetScale(id_owned))
+                }
+                v.space()
+                dolly_btn(mut v, "save_cfg", "Save settings", true, .SettingsSave)
+            }
+            if !val.is_valid() {
+                let first_err = if val.game_path_error != "" { val.game_path_error.clone() }
+                    else if val.replay_folder_error != "" { val.replay_folder_error.clone() }
+                    else if val.cache_folder_error != "" { val.cache_folder_error.clone() }
+                    else if val.reshade_path_error != "" { val.reshade_path_error.clone() }
+                    else { val.launch_options_error.clone() }
+                error_banner(mut v, "set_err", first_err)
+            }
+        }
+        v.col("prof_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            section_heading(mut v, "pf_t", "Replay Graphics Profiles")
+            hint_line(mut v, "pf_st", s.profiles.status_text)
+            v.row("pf_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                for name in s.profiles.profile_names {
+                    let n_owned = name.clone()
+                    dolly_tab(mut v, "pf_$n_owned", n_owned.clone(), s.profiles.selected_name == n_owned, .ProfilesSelect(n_owned))
+                }
+            }
+        }
+    }
+}
