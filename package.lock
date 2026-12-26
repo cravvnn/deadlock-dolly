@@ -16,6 +16,69 @@ Lock {
       hash: "blake3:ebff4e370744730fa5dc94a6fa4e5df06e32f1a408191bb7896ffc06c11fab95"
     }
     LockedDep {
+      name: "proto"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.23"
+      commit: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
+      hash: "blake3:75e353b4abdea7d07a6e31f3a68a5e200dc00ddc66ec3d79c2533a11a37a6069"
+      path: "pkg/proto"
+    }
+    LockedDep {
+      name: "s2replay.demo"
+      url: "https://github.com/paralin/s2replay.git"
+      version: "0.1.0"
+      commit: "8e0294d6c8e71e050fe2ab95e14db63c5a9a429e"
+      hash: "blake3:d85ebba1ebb07015f6871e2d162e5b1bd489c0a88ca2ff44a1f16c3bc6fa4f94"
+      path: "demo"
+      deps: ["proto", "s2replay.demo.entity", "s2replay.demo.table", "s2replay.protocol", "s2replay.wire"]
+    }
+    LockedDep {
+      name: "s2replay.demo.entity"
+      url: "https://github.com/paralin/s2replay.git"
+      version: "0.1.0"
+      commit: "8e0294d6c8e71e050fe2ab95e14db63c5a9a429e"
+      hash: "blake3:8331636f7188fbf3cdf48dfa04a5706ab29d70e35b57cd8c34a27d10b963aa16"
+      path: "demo/entity"
+      deps: ["proto", "s2replay.protocol", "s2replay.wire"]
+    }
+    LockedDep {
+      name: "s2replay.demo.table"
+      url: "https://github.com/paralin/s2replay.git"
+      version: "0.1.0"
+      commit: "8e0294d6c8e71e050fe2ab95e14db63c5a9a429e"
+      hash: "blake3:a9153700f3b48af603903fec76177a832c41f504ea6dae4f3628b9101949ebc6"
+      path: "demo/table"
+      deps: ["proto", "s2replay.wire"]
+    }
+    LockedDep {
+      name: "s2replay.protocol"
+      url: "https://github.com/paralin/s2replay.git"
+      version: "0.1.0"
+      commit: "8e0294d6c8e71e050fe2ab95e14db63c5a9a429e"
+      hash: "blake3:a581124eab15ab06f73458091addfab9bdf23cf9f884973ffcf2518d02a0eeae"
+      path: "protocol"
+      deps: ["proto"]
+    }
+    LockedDep {
+      name: "s2replay.wire"
+      url: "https://github.com/paralin/s2replay.git"
+      version: "0.1.0"
+      commit: "8e0294d6c8e71e050fe2ab95e14db63c5a9a429e"
+      hash: "blake3:c91d9e68fd4676ce0913afea321bb5cab20f343b591d072a3cf825f8309f0be0"
+      path: "wire"
+      deps: ["snappy"]
+    }
+    LockedDep {
+      name: "snappy"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.23"
+      commit: "f3fc22cb0beab5bef698feaf274a7d472deb61af"
+      hash: "blake3:dc34ef63acbe639691ee253e8ab28ddb0d52be1833796b30b188c6a64d938262"
+      path: "pkg/snappy"
+    }
+    LockedDep {
       name: "ui"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
