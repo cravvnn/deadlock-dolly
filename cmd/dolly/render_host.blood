@@ -110,6 +110,7 @@ priv fn join_render_path(files: SnapshotRenderFiles, folder: str, path: str) -> 
     if trimmed == "~" && !files.home.is_empty() { return std.path.normalize(files.home) }
     if trimmed.starts_with("~/") && !files.home.is_empty() { return std.path.normalize(std.path.join(files.home, trimmed[2..].clone())) }
     let base = if folder.is_empty() { files.cwd.clone() } else { folder.clone() }
+    if is_win_abs_path(trimmed) { return trimmed }
     let joined = if std.path.is_abs(trimmed) || base.is_empty() { trimmed } else { std.path.join(base, trimmed) }
     std.path.normalize(joined)
 }
@@ -284,4 +285,15 @@ pub fn env_home(env: [(str, str)]) -> str {
     for entry in env { if entry.0 == "HOME" && !entry.1.is_empty() { return entry.1.clone() } }
     for entry in env { if entry.0 == "USERPROFILE" && !entry.1.is_empty() { return entry.1.clone() } }
     ""
+}
+
+/// is_win_abs_path reports whether path starts with a Windows drive letter or UNC prefix.
+priv fn is_win_abs_path(path: str) -> bool {
+    if path.starts_with("\\\\") { return true }
+    if path.len() >= 3 {
+        let drive = path.byte(0)
+        let is_alpha = (drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122)
+        if is_alpha && path.byte(1) == 58 && (path.byte(2) == 92 || path.byte(2) == 47) { return true }
+    }
+    false
 }

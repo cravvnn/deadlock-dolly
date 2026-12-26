@@ -10,6 +10,18 @@ pub cwd: str = "",
 pub stop_file: str = "",
 }
 
+/// is_abs_any_os reports whether path is absolute on POSIX or Windows (drive letter or UNC).
+priv fn is_abs_any_os(path: str) -> bool {
+    if std.path.is_abs(path) { return true }
+    if path.starts_with("\\\\") { return true }
+    if path.len() >= 3 {
+        let drive = path.byte(0)
+        let is_alpha = (drive >= 65 && drive <= 90) || (drive >= 97 && drive <= 122)
+        if is_alpha && path.byte(1) == 58 && (path.byte(2) == 92 || path.byte(2) == 47) { return true }
+    }
+    false
+}
+
 /// whole_path expands tilde, joins relative paths, and canonicalizes via std.sys.Fs.resolve.
 pub fn OsRenderFiles.whole_path(mut files: OsRenderFiles, folder: str, path: str) -> str needs { std.sys.Fs } {
     // Expand leading tilde or resolve relative to folder or cwd.
@@ -18,13 +30,14 @@ pub fn OsRenderFiles.whole_path(mut files: OsRenderFiles, folder: str, path: str
         files.home.clone()
     } else if trimmed.starts_with("~/") && !files.home.is_empty() {
         std.path.join(files.home, trimmed[2..].clone())
-    } else if std.path.is_abs(trimmed) {
+    } else if is_abs_any_os(trimmed) {
         trimmed
     } else {
         let base = if folder.is_empty() { files.cwd.clone() } else { folder.clone() }
         if base.is_empty() { trimmed } else { std.path.join(base, trimmed) }
     }
-        if (try std.sys.Fs.resolve(joined)) is .Ok(real) { return real }
+    if (try std.sys.Fs.resolve(joined)) is .Ok(real) { return real }
+    if is_abs_any_os(joined) { return joined }
     std.path.normalize(joined)
 }
 
