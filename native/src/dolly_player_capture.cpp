@@ -97,6 +97,7 @@ ID3D11Texture2D* gCryptoSceneDsvTex = nullptr;
 std::uint32_t gCryptoSceneW = 0;
 std::uint32_t gCryptoSceneH = 0;
 bool gCryptoOnSceneTarget = false;
+bool gCryptoOnHdrTarget = false;
 bool gCryptoSampleBegun = false;
 std::uint32_t gCryptoSamplesDeposited = 0;
 thread_local bool gCryptoInDraw = false;
@@ -3885,8 +3886,7 @@ void publish_stage_object_map(const StageObjectTag* items, std::size_t count) no
 }
 
 bool crypto_is_armed() noexcept {
-    return gCryptoArmed.load(std::memory_order_relaxed) ||
-           gHeroMatteArmed.load(std::memory_order_relaxed);
+    return gCryptoArmed.load(std::memory_order_relaxed);
 }
 
 void crypto_set_armed(bool enable, std::uint32_t layer_mask) noexcept {
@@ -3945,6 +3945,7 @@ void crypto_observe_om(ID3D11DeviceContext* ctx,
         return;
 
     bool is_scene = false;
+    bool is_hdr_forward = false;
     std::uint32_t w = 0, h = 0;
     ID3D11Texture2D* matched_dsv_tex = nullptr;
     ID3D11RenderTargetView* rtv0 = (rtvs && num_views > 0u) ? rtvs[0] : nullptr;
@@ -4012,6 +4013,7 @@ void crypto_observe_om(ID3D11DeviceContext* ctx,
                             }
                             if (dsv_is_scene) {
                                 is_scene = true;
+                                is_hdr_forward = hdr_fmt && !gbuffer_mrt && active_rtvs == 1u;
                                 w = td.Width;
                                 h = td.Height;
                                 matched_dsv_tex = dtex;
@@ -4037,8 +4039,10 @@ void crypto_observe_om(ID3D11DeviceContext* ctx,
             gCryptoSceneH = h;
         }
         gCryptoOnSceneTarget = (matched_dsv_tex == gCryptoSceneDsvTex);
+        gCryptoOnHdrTarget = gCryptoOnSceneTarget && is_hdr_forward;
     } else {
         gCryptoOnSceneTarget = false;
+        gCryptoOnHdrTarget = false;
     }
 }
 
@@ -4104,7 +4108,7 @@ bool resolve_crypto_identity(ID3D11DeviceContext* c,
         const std::uint32_t slot_frame = static_cast<std::uint32_t>(fo >> 32);
         const std::uint32_t owner = static_cast<std::uint32_t>(fo & 0xFFFFFFFFu);
         const std::uint32_t now_frame = frame();
-        if (now_frame < slot_frame || (now_frame - slot_frame) > 2u)
+        if (now_frame < slot_frame || (now_frame - slot_frame) > 4u)
             return true;
 
         const std::uint64_t stored_fp = cs.fingerprint.load(std::memory_order_relaxed);
@@ -4162,7 +4166,9 @@ bool resolve_crypto_identity(ID3D11DeviceContext* c,
                 gCryptoRegistry.handles().qualify_name(base, ent_idx, identity_fp);
             hero_name = qualified;
             object_name = qualified;
-            if (out_hero_uid)
+            // Exclude player particles/ribbons from hero-relight matte so translucent
+            // ability trails never receive screen-space hero relighting.
+            if (out_hero_uid && owner != kPlayerParticleOwner)
                 *out_hero_uid = 0x80000000u | (ent_idx & 0x3FFFu);
         } else {
             const std::string base = "NPC/Entity#" + std::to_string(ent_idx);
@@ -4343,7 +4349,7 @@ void crypto_emit_draw_impl(ID3D11DeviceContext* c,
         }
 
     hero_matte_pass:
-        if (want_hero_matte) {
+        if (want_hero_matte && gCryptoOnHdrTarget && instances > 0u) {
             if (!identity_resolved) {
                 resolve_crypto_identity(c, instances, first, ps, ps_bytes, hero_name, object_name,
                                         material_name, &hero_uid);
@@ -4382,24 +4388,25 @@ void crypto_emit_draw_impl(ID3D11DeviceContext* c,
                     guard.capture_ps_cb(c, 13u);
                     guard.active = true;
 
-                    bool eligible = true;
-                    ID3D11DepthStencilState* use_ds = gHeroMatte.dss_greater_eq;
-                    if (!guard.prev_dsv) {
-                        use_ds = gHeroMatte.dss_disabled;
-                    } else if (guard.prev_ds) {
+                    bool eligible = (guard.prev_dsv != nullptr);
+                    ID3D11DepthStencilState* use_ds = gHeroMatte.dss_equal;
+                    if (eligible && guard.prev_ds) {
                         D3D11_DEPTH_STENCIL_DESC dsd{};
                         guard.prev_ds->GetDesc(&dsd);
-                        const bool exact_or_write =
-                            (dsd.DepthFunc == D3D11_COMPARISON_EQUAL) ||
+                        const bool is_z_equal = (dsd.DepthFunc == D3D11_COMPARISON_EQUAL);
+                        const bool is_depth_write =
                             (dsd.DepthWriteMask == D3D11_DEPTH_WRITE_MASK_ALL);
                         if (!dsd.DepthEnable || dsd.DepthFunc == D3D11_COMPARISON_ALWAYS ||
-                            dsd.DepthFunc == D3D11_COMPARISON_NEVER || !exact_or_write) {
+                            dsd.DepthFunc == D3D11_COMPARISON_NEVER ||
+                            (!is_z_equal && !is_depth_write)) {
                             eligible = false;
-                        } else if (dsd.DepthFunc == D3D11_COMPARISON_EQUAL) {
+                        } else if (is_z_equal) {
                             use_ds = gHeroMatte.dss_equal;
                         } else if (dsd.DepthFunc == D3D11_COMPARISON_LESS ||
                                    dsd.DepthFunc == D3D11_COMPARISON_LESS_EQUAL) {
                             use_ds = gHeroMatte.dss_less_eq;
+                        } else {
+                            use_ds = gHeroMatte.dss_greater_eq;
                         }
                     }
                     if (eligible && guard.prev_blend) {
@@ -4411,7 +4418,7 @@ void crypto_emit_draw_impl(ID3D11DeviceContext* c,
                                 rt0.SrcBlend == D3D11_BLEND_ONE &&
                                 rt0.DestBlend == D3D11_BLEND_INV_SRC_ALPHA &&
                                 rt0.BlendOp == D3D11_BLEND_OP_ADD;
-                            if (!premul_over)
+                            if (!premul_over || use_ds != gHeroMatte.dss_equal)
                                 eligible = false;
                         }
                     }
@@ -4622,6 +4629,7 @@ void hero_matte_set_armed(bool enable) noexcept {
             gCryptoSceneW = 0;
             gCryptoSceneH = 0;
             gCryptoOnSceneTarget = false;
+            gCryptoOnHdrTarget = false;
         }
     }
 }
@@ -4649,6 +4657,7 @@ void hero_matte_end_frame() noexcept {
     if (!gCryptoArmed.load(std::memory_order_relaxed)) {
         gCryptoSceneDsvTex = nullptr;
         gCryptoOnSceneTarget = false;
+        gCryptoOnHdrTarget = false;
     }
 }
 

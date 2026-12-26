@@ -79,31 +79,41 @@ float3 WorldFromDepth(int2 px, float d) {
     return wp.xyz / max(abs(wp.w), 1e-6);
 }
 
-float3 NormalFromDepth(int2 px, float dC, float3 pC) {
+float3 NormalFromDepth(int2 px, uint slot, float dC, float3 pC) {
     int2 maxP = int2(int(meta.y), int(meta.z));
     int2 pL = int2(max(px.x - 1, 0), px.y);
     int2 pR = int2(min(px.x + 1, maxP.x), px.y);
     int2 pU = int2(px.x, max(px.y - 1, 0));
     int2 pD = int2(px.x, min(px.y + 1, maxP.y));
-    float dL = depthTex.Load(int3(pL, 0));
-    float dR = depthTex.Load(int3(pR, 0));
-    float dU = depthTex.Load(int3(pU, 0));
-    float dD = depthTex.Load(int3(pD, 0));
-    float3 dpdx = (abs(dR - dC) < abs(dL - dC))
-                      ? (WorldFromDepth(pR, dR) - pC)
-                      : (pC - WorldFromDepth(pL, dL));
-    float3 dpdy = (abs(dD - dC) < abs(dU - dC))
-                      ? (WorldFromDepth(pD, dD) - pC)
-                      : (pC - WorldFromDepth(pU, dU));
+    bool okL = heroMatte.Load(int3(pL, 0)) == slot;
+    bool okR = heroMatte.Load(int3(pR, 0)) == slot;
+    bool okU = heroMatte.Load(int3(pU, 0)) == slot;
+    bool okD = heroMatte.Load(int3(pD, 0)) == slot;
+    float dL = okL ? depthTex.Load(int3(pL, 0)) : dC;
+    float dR = okR ? depthTex.Load(int3(pR, 0)) : dC;
+    float dU = okU ? depthTex.Load(int3(pU, 0)) : dC;
+    float dD = okD ? depthTex.Load(int3(pD, 0)) : dC;
+    float3 viewVec = cameraPos.xyz - pC;
+    float vLen2 = dot(viewVec, viewVec);
+    float3 viewDir = (vLen2 > 1e-6) ? viewVec * rsqrt(vLen2) : float3(0.0, 0.0, 1.0);
+    if ((!okL && !okR) || (!okU && !okD))
+        return viewDir;
+    bool useR = okR && (!okL || abs(dR - dC) < abs(dL - dC));
+    bool useD = okD && (!okU || abs(dD - dC) < abs(dU - dC));
+    float3 dpdx = useR ? (WorldFromDepth(pR, dR) - pC) : (pC - WorldFromDepth(pL, dL));
+    float3 dpdy = useD ? (WorldFromDepth(pD, dD) - pC) : (pC - WorldFromDepth(pU, dU));
     float3 n = cross(dpdy, dpdx);
     float len2 = dot(n, n);
-    if (len2 < 1e-8)
-        return normalize(cameraPos.xyz - pC);
+    if (len2 < 1e-8 || any(isnan(n)) || any(isinf(n)))
+        return viewDir;
     n *= rsqrt(len2);
-    float3 viewDir = normalize(cameraPos.xyz - pC);
     if (dot(n, viewDir) < 0.0)
         n = -n;
-    return n;
+    // Softly bias noisy depth-derivative normals toward the view hemisphere so
+    // character shading stays smooth and never facets or flickers at glancing angles.
+    float3 smoothN = n * 0.78 + viewDir * 0.22;
+    float sLen2 = dot(smoothN, smoothN);
+    return (sLen2 > 1e-6) ? smoothN * rsqrt(sLen2) : viewDir;
 }
 
 float4 PSMain(VSOut inp) : SV_Target {
@@ -114,12 +124,16 @@ float4 PSMain(VSOut inp) : SV_Target {
         discard;
 
     float dC = depthTex.Load(int3(px, 0));
-    if (dC <= 1e-6)
+    if (dC <= 1e-6 || isnan(dC) || isinf(dC))
         discard;
 
     float3 worldPos = WorldFromDepth(px, dC);
-    float3 N = NormalFromDepth(px, dC, worldPos);
-    float3 V = normalize(cameraPos.xyz - worldPos);
+    if (any(isnan(worldPos)) || any(isinf(worldPos)))
+        discard;
+    float3 N = NormalFromDepth(px, slot, dC, worldPos);
+    float3 viewVec = cameraPos.xyz - worldPos;
+    float vLen2 = dot(viewVec, viewVec);
+    float3 V = (vLen2 > 1e-6) ? viewVec * rsqrt(vLen2) : float3(0.0, 0.0, 1.0);
 
     int count = min(int(meta.x + 0.5), 16);
     float3 accum = float3(0.0, 0.0, 0.0);
@@ -135,7 +149,9 @@ float4 PSMain(VSOut inp) : SV_Target {
 
         if (ltype == 2 || ltype == 3) {
             // Directional / Ortho
-            L = normalize(-lights[i].dirCosOuter.xyz);
+            float3 dVec = -lights[i].dirCosOuter.xyz;
+            float dLen2 = dot(dVec, dVec);
+            L = (dLen2 > 1e-6) ? dVec * rsqrt(dLen2) : float3(0.0, 0.0, 1.0);
             atten = 1.0;
         } else {
             float3 toL = lights[i].posRadius.xyz - worldPos;
@@ -150,7 +166,10 @@ float4 PSMain(VSOut inp) : SV_Target {
                         : (fall * fall);
             if (ltype == 1 || ltype == 4) {
                 // Spot / Barn cone falloff
-                float cosAngle = dot(-L, normalize(lights[i].dirCosOuter.xyz));
+                float3 sDir = lights[i].dirCosOuter.xyz;
+                float sLen2 = dot(sDir, sDir);
+                float3 spotDir = (sLen2 > 1e-6) ? sDir * rsqrt(sLen2) : float3(1.0, 0.0, 0.0);
+                float cosAngle = dot(-L, spotDir);
                 float cosOuter = lights[i].dirCosOuter.w;
                 float cosInner = max(lights[i].params.x, cosOuter + 1e-4);
                 atten *= smoothstep(cosOuter, cosInner, cosAngle);
@@ -161,18 +180,26 @@ float4 PSMain(VSOut inp) : SV_Target {
             continue;
 
         float ndotl = saturate(dot(N, L));
-        float wrap = saturate((dot(N, L) + 0.25) / 1.25);
-        float3 H = normalize(L + V);
-        float spec = pow(saturate(dot(N, H)), 28.0) * 0.35;
-        float rim = pow(1.0 - saturate(dot(N, V)), 3.0) * (0.25 + 0.75 * ndotl) * 0.45;
-        float3 col = lights[i].colorIntensity.rgb * lights[i].colorIntensity.w * atten;
-        accum += col * (wrap * 0.55 + spec + rim);
+        float wrap = saturate((dot(N, L) + 0.30) / 1.30);
+        float3 hSum = L + V;
+        float hLen2 = dot(hSum, hSum);
+        float3 H = (hLen2 > 1e-6) ? hSum * rsqrt(hLen2) : V;
+        float spec = pow(saturate(dot(N, H)), 24.0) * 0.16;
+        float rim = pow(1.0 - saturate(dot(N, V)), 3.0) * (0.25 + 0.75 * ndotl) * 0.18;
+        float3 col = max(lights[i].colorIntensity.rgb, float3(0.0, 0.0, 0.0)) *
+                     max(lights[i].colorIntensity.w, 0.0) * atten;
+        accum += col * (wrap * 0.24 + spec + rim);
     }
 
+    if (any(isnan(accum)) || any(isinf(accum)))
+        discard;
     if (max(accum.r, max(accum.g, accum.b)) <= 1e-5)
         discard;
 
-    return float4(min(accum, float3(8.0, 8.0, 8.0)), 0.0);
+    // Filmic soft shoulder so high Sandbox intensities never blow out to solid white
+    // when composited additively onto the post-tonemap backbuffer.
+    float3 rolled = (accum / (1.0 + accum)) * 0.85;
+    return float4(saturate(rolled), 0.0);
 }
 )";
 
@@ -195,6 +222,8 @@ struct GpuState {
     std::uint32_t depth_w = 0;
     std::uint32_t depth_h = 0;
     DXGI_FORMAT depth_fmt = DXGI_FORMAT_UNKNOWN;
+    depth::Projection cached_proj{};
+    bool has_cached_proj = false;
     std::uint32_t idle_frames = 0;
 };
 
@@ -215,6 +244,8 @@ void release_gpu_locked() noexcept {
     gGpu.depth_w = 0;
     gGpu.depth_h = 0;
     gGpu.depth_fmt = DXGI_FORMAT_UNKNOWN;
+    gGpu.cached_proj = {};
+    gGpu.has_cached_proj = false;
     gGpu.device = nullptr;
     gGpu.idle_frames = 0;
 }
@@ -225,6 +256,9 @@ bool read_frame_projection_locked(ID3D11Device* device, ID3D11DeviceContext* ctx
     constexpr std::size_t kCalibSlots = 14;
     depth::ProjectionBuffer bufs[kCalibSlots]{};
     const std::size_t n = frame.calibration(bufs, kCalibSlots);
+    depth::Projection chosen{};
+    bool have = false;
+    bool ambiguous = false;
     for (std::size_t i = 0; i < n; ++i) {
         if (!bufs[i].buffer)
             continue;
@@ -245,22 +279,39 @@ bool read_frame_projection_locked(ID3D11Device* device, ID3D11DeviceContext* ctx
             bd.Usage = D3D11_USAGE_STAGING;
             bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             if (FAILED(device->CreateBuffer(&bd, nullptr, &gGpu.calib_staging)))
-                return false;
+                break;
             gGpu.calib_bytes = sz;
         }
         D3D11_BOX box{bufs[i].offset, 0, 0, bufs[i].offset + sz, 1, 1};
         ctx->CopySubresourceRegion(gGpu.calib_staging.Get(), 0, 0, 0, 0, bufs[i].buffer, 0, &box);
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(ctx->Map(gGpu.calib_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+        const HRESULT mhr = ctx->Map(gGpu.calib_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped);
+        if (FAILED(mhr))
             continue;
         depth::Projection cand{};
         const bool ok =
             depth::read_per_view_projection(mapped.pData, sz, frame.viewport, cand);
         ctx->Unmap(gGpu.calib_staging.Get(), 0);
-        if (ok && cand.view_valid) {
-            out = cand;
-            return true;
+        if (!ok || !cand.view_valid)
+            continue;
+        if (!have) {
+            chosen = cand;
+            have = true;
+        } else {
+            ambiguous |= chosen.inverse_z != cand.inverse_z ||
+                         chosen.position != cand.position ||
+                         chosen.forward != cand.forward;
         }
+    }
+    if (have && !ambiguous) {
+        gGpu.cached_proj = chosen;
+        gGpu.has_cached_proj = true;
+        out = chosen;
+        return true;
+    }
+    if (gGpu.has_cached_proj) {
+        out = gGpu.cached_proj;
+        return true;
     }
     return false;
 }

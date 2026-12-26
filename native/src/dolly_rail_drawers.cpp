@@ -12019,23 +12019,37 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                         shadow_budget_line(scene, scene_count, sandbox.shadow_rects[1]);
                         k::VGap(8);
                         {
+                            const bool has_soft_refl =
+                                item->light_type != ss::kWireDirectional &&
+                                item->light_type != ss::kWireOrtho;
+                            k::BeginRow(18, 14);
                             bool shadows = eff_shadows;
                             if (k::Checkbox("Cast shadows##sandbox-flag", &shadows))
                                 send_flags(eff_visible, shadows, eff_players);
                             k::ItemTooltip(ss::light_shadow_hint(item->light_type));
+                            if (has_soft_refl) {
+                                bool soft_refl =
+                                    item->softness >= ss::kSoftReflectionSoftness - 0.05f;
+                                if (k::Checkbox("Soft reflection##sandbox-soft-reflection",
+                                                &soft_refl) &&
+                                    !measuring) {
+                                    if (soft_refl) {
+                                        d.send_pose(
+                                            EditorAction::SceneSandboxSetSoftness, selected_index,
+                                            {double(ss::kSoftReflectionSoftness),
+                                             double(ss::soft_reflection_intensity(
+                                                 item->intensity))});
+                                    } else {
+                                        d.send_pose(EditorAction::SceneSandboxSetSoftness,
+                                                    selected_index,
+                                                    {0.0, double(item->intensity)});
+                                    }
+                                }
+                                k::ItemTooltip(kSoftReflectionTip);
+                            }
+                            k::EndRow();
                         }
                         k::VGap(10);
-                        if (item->light_type != ss::kWireDirectional &&
-                            item->light_type != ss::kWireOrtho) {
-                            k::BeginRow(30, 6);
-                            if (k::Button("Soft reflection##sandbox-soft-reflection") &&
-                                !measuring) {
-                                d.send_pose(EditorAction::SceneSandboxSetSoftness, selected_index, {double(ss::kSoftReflectionSoftness), double(ss::soft_reflection_intensity(item->intensity))});
-                            }
-                            k::ItemTooltip(kSoftReflectionTip);
-                            k::EndRow();
-                            k::VGap(10);
-                        }
                         if (ss::uses_barn_light(item->light_type)) {
                             bool fog = eff_fog;
                             if (k::Checkbox("Volumetric fog##sandbox-fog", &fog) && !measuring)

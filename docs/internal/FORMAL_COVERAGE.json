@@ -6583,7 +6583,7 @@
     },
     {
       "path": "dolly/screenshot_ui.py",
-      "sha256": "f900dceb4fa62b507ccafb442bd24d2057d4f627a9f3dd10229d45a11c9578e6",
+      "sha256": "4f887490afeed95dd390db67dbac0c2656325f10b480a817b476c45e797f844c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "stateful partial/open",
@@ -7443,7 +7443,7 @@
     },
     {
       "path": "dolly/tiled_still.py",
-      "sha256": "307e95172d0f189c8ff3488fd57c646877767b137e4f2b384eec2c19cab1037c",
+      "sha256": "8b85bb9f3f29e746c7f9f5372cac7889067e4962da7eece19ca36aa01e672558",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "dolly",
       "disposition": "unit_tested",
@@ -8740,7 +8740,7 @@
     },
     {
       "path": "dolly/ui/render_queue_ui.py",
-      "sha256": "a8edd1e63d85de24a47a741013ad7537d9f1aad122767e59c81c60b56584099b",
+      "sha256": "7bb94590fdc2ef0d816826534acb72df3273e8126777b7a25518470dbe422f63",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "ui",
       "disposition": "unit_tested",
@@ -15419,7 +15419,7 @@
     },
     {
       "path": "native/src/dolly_depth_hooks_win.cpp",
-      "sha256": "ba70436acd7cd213a3fb580693d571bbfa6698f087baa1a46d80e0564490629e",
+      "sha256": "90c584d80827e1be77b092c296ac458a2e12a0f59ac687831fd47a0eb1b6c0c0",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -15859,7 +15859,7 @@
     },
     {
       "path": "native/src/dolly_hero_relight_dx11.cpp",
-      "sha256": "393dfa9c4a0db463ed948ae0a81784a34d17e6fd2dc0e8f855dbd765af3d3ef8",
+      "sha256": "c2aade960a800fc754a1efca146c52d8dd0d57ca48c12e78878a622e62bbc79f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "native",
       "disposition": "unit_tested",
@@ -16420,7 +16420,7 @@
     },
     {
       "path": "native/src/dolly_player_capture.cpp",
-      "sha256": "983a86ab42f0c230a74c4f47c447151721c80a2f34cdb2df88e7a2d60dc33409",
+      "sha256": "b2f620c568206d535fa87a80e4342d7303aa2049b8775baf97aa0899e0f1e40c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L02",
       "disposition": "native owner/delegated contract open",
@@ -16674,7 +16674,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "e2cb8297d0552935cc2ae0a6136e70fbad221f279eee757125d8cd7007cf1138",
+      "sha256": "825906679c9d01cee3ebe876c1618e7de545774d1a7c6850cadb3682bb0a1435",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -21017,7 +21017,7 @@
         "dolly/TiledStillTransaction.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "307e95172d0f189c8ff3488fd57c646877767b137e4f2b384eec2c19cab1037c"
+      "owner_utf8_lf_sha256": "8b85bb9f3f29e746c7f9f5372cac7889067e4962da7eece19ca36aa01e672558"
     },
     "dolly/TimingSwitch.tla": {
       "path": "dolly/export_timing.py",
@@ -21203,7 +21203,7 @@
         "native/src/CaptureFailure.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "983a86ab42f0c230a74c4f47c447151721c80a2f34cdb2df88e7a2d60dc33409"
+      "owner_utf8_lf_sha256": "b2f620c568206d535fa87a80e4342d7303aa2049b8775baf97aa0899e0f1e40c"
     },
     "native/src/CryptomatteIdMap.tla": {
       "path": "native/src/dolly_crypto_dx11.cpp",
@@ -21221,7 +21221,7 @@
         "native/src/DrawProof.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "983a86ab42f0c230a74c4f47c447151721c80a2f34cdb2df88e7a2d60dc33409"
+      "owner_utf8_lf_sha256": "b2f620c568206d535fa87a80e4342d7303aa2049b8775baf97aa0899e0f1e40c"
     },
     "native/src/HdrTapLifecycle.tla": {
       "path": "native/src/dolly_hdr_tap_win.cpp",
@@ -21267,7 +21267,7 @@
         "native/src/PlayerCaptureRingCadence.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "983a86ab42f0c230a74c4f47c447151721c80a2f34cdb2df88e7a2d60dc33409"
+      "owner_utf8_lf_sha256": "b2f620c568206d535fa87a80e4342d7303aa2049b8775baf97aa0899e0f1e40c"
     },
     "native/src/VideoCompleteness.tla": {
       "path": "native/src/dolly_video_win.cpp",

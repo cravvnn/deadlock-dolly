@@ -674,7 +674,7 @@ def _capture_live_linear_frame(
     from . import media_wire as mwire
 
     _wait_native_frames(bridge, min_delta=settle_frames, timeout=timeout)
-    mp4_path = scratch_dir / f"{tag}.mp4"
+    clip_path = scratch_dir / f"{tag}.mkv"
     aov_dir = scratch_dir / f"{tag}_aov"
     aov_arg = None
     if prefer_hdr_exr:
@@ -687,9 +687,9 @@ def _capture_live_linear_frame(
             "aov_dir": str(aov_dir),
         }
     encoder_code = mwire.ENCODERS.index("ffmpeg")
-    codec_code = mwire.CODECS.index("libx264")
+    codec_code = mwire.CODECS.index("lossless")
     bridge.start_video(
-        mp4_path,
+        clip_path,
         fps=30,
         bitrate=20_000_000,
         encoder=encoder_code,
@@ -700,8 +700,10 @@ def _capture_live_linear_frame(
         aov=aov_arg,
     )
     deadline = time.monotonic() + timeout
+    start_wait_deadline = time.monotonic() + min(3.0, timeout)
     size = (0, 0)
     finished = False
+    seen_active = False
     try:
         while time.monotonic() < deadline:
             st = bridge.media_status()
@@ -710,11 +712,21 @@ def _capture_live_linear_frame(
             if w > 0 and h > 0:
                 size = (w, h)
             state = str(st.get("state") or "")
-            if state in ("completed", "failed", "cancelled", "idle"):
-                finished = state == "completed" or (state == "idle" and mp4_path.is_file())
-                if state in ("failed", "cancelled"):
-                    raise RuntimeError(f"Tile capture failed (state={state}): {st.get('error', '')}")
-                break
+            if state in ("starting", "recording", "finalizing"):
+                seen_active = True
+            elif state in ("failed", "cancelled"):
+                raise RuntimeError(f"Tile capture failed (state={state}): {st.get('error', '')}")
+            elif state == "completed":
+                if seen_active or (clip_path.is_file() and clip_path.stat().st_size > 0):
+                    finished = True
+                    break
+            elif state == "idle":
+                if seen_active and clip_path.is_file() and clip_path.stat().st_size > 0:
+                    finished = True
+                    break
+                if time.monotonic() > start_wait_deadline and clip_path.is_file() and clip_path.stat().st_size > 0:
+                    finished = True
+                    break
             time.sleep(0.03)
         if not finished:
             try:
@@ -741,7 +753,7 @@ def _capture_live_linear_frame(
             "-sseof",
             "-0.15",
             "-i",
-            str(mp4_path),
+            str(clip_path),
             "-frames:v",
             "1",
             str(png_out),
@@ -751,7 +763,7 @@ def _capture_live_linear_frame(
     )
     if res.returncode != 0 or not png_out.is_file():
         res2 = subprocess.run(
-            [str(ffmpeg_path), "-y", "-i", str(mp4_path), "-frames:v", "1", str(png_out)],
+            [str(ffmpeg_path), "-y", "-i", str(clip_path), "-frames:v", "1", str(png_out)],
             capture_output=True,
             check=False,
         )
@@ -760,7 +772,7 @@ def _capture_live_linear_frame(
     u8 = np.asarray(Image.open(png_out).convert("RGB"), dtype=np.uint8)
     size = (u8.shape[1], u8.shape[0])
     try:
-        mp4_path.unlink(missing_ok=True)
+        clip_path.unlink(missing_ok=True)
         png_out.unlink(missing_ok=True)
     except OSError:
         pass
@@ -1024,9 +1036,9 @@ def capture_clean_screenshot(
             settle_frames=2,
             capture_frames=4,
         )
-    srgb = np.clip(srgb_encode_linear(lin), 0.0, 1.0)
-    rgb8 = np.rint(srgb * 255.0).astype(np.uint8)
-    _png(out_path, int(rgb8.shape[1]), int(rgb8.shape[0]), 8, 2, (rgb8.tobytes(),))
+    rgb8 = srgb_encode_linear(lin, odt=odt)
+    _png(out_path, int(rgb8.shape[1]), int(rgb8.shape[0]), 8, 2,
+         (rgb8[y].tobytes() for y in range(int(rgb8.shape[0]))))
     return {"png": str(out_path), "width": int(w), "height": int(h)}
 
 

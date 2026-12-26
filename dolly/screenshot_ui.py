@@ -19,7 +19,7 @@ from . import player_layer, screenshot
 from .display import client_size, focus_window
 from .replays import parse_launch_options
 from .video_export import (ACTIVE_STATES, BITRATE_PRESETS, VideoOptions, bundled_ffmpeg_path,
-                           resolve_ffmpeg)
+                           default_ffmpeg_path, resolve_ffmpeg)
 
 LOG = logging.getLogger(__name__)
 
@@ -41,16 +41,16 @@ def build(app, *, card) -> None:
 
 def _fill_card(app, card) -> None:
     row = card.row()
-    row.label("Render size (next launch)")
+    row.label("Render size (next launch)", width=144)
     row.gap(10)
     app.screenshot_size_combo = row.widget(ttk.Combobox(row.host, textvariable=app.screenshot_render_size,
                                                         values=screenshot.RENDER_SIZE_LABELS, state="readonly",
                                                         style="Kit.TCombobox"), width="fill")
     app.screenshot_size_combo.bind("<<ComboboxSelected>>", lambda _e: render_size_changed(app))
     card.text(textvariable=app.screenshot_size_text)
-    opt_row = card.row()
-    opt_row.label("True-Lens DOF")
-    opt_row.gap(8)
+    opt_row = card.row(top=8)
+    opt_row.label("True-Lens DOF", width=144)
+    opt_row.gap(10)
     app.screenshot_optical_combo = opt_row.widget(
         ttk.Combobox(
             opt_row.host,
@@ -58,23 +58,23 @@ def _fill_card(app, card) -> None:
             values=("1x (Fast)", "16x Optical HDR", "32x Optical HDR", "64x Optical HDR"),
             state="readonly",
             style="Kit.TCombobox",
-            width=16,
-        )
+        ),
+        width="fill",
     )
-    opt_row.gap(10)
-    opt_row.label("Tiled output")
-    opt_row.gap(8)
-    app.screenshot_tiled_combo = opt_row.widget(
+    tile_row = card.row(top=8)
+    tile_row.label("Tiled output", width=144)
+    tile_row.gap(10)
+    app.screenshot_tiled_combo = tile_row.widget(
         ttk.Combobox(
-            opt_row.host,
+            tile_row.host,
             textvariable=app.screenshot_tiled_mode,
             values=("Window size (1x)", "3840 x 2160 (4K tiled)", "7680 x 4320 (8K tiled)", "15360 x 8640 (16K tiled)"),
             state="readonly",
             style="Kit.TCombobox",
-            width=20,
-        )
+        ),
+        width="fill",
     )
-    row = card.row()
+    row = card.row(top=10)
     app.screenshot_depth_check = row.widget(ttk.Checkbutton(row.host, text="Include depth (EXR)",
                                                             variable=app.screenshot_depth, style="Kit.TCheckbutton"))
     row.push()
@@ -168,7 +168,7 @@ def start(app, *, mode: str = "auto") -> None:
         app.status_text.set("Finish the current operation or recording before taking a screenshot.")
         return
     try:
-        ffmpeg = resolve_ffmpeg(app.ffmpeg_path.get().strip() or None) or bundled_ffmpeg_path()
+        ffmpeg = resolve_ffmpeg(app.ffmpeg_path.get().strip() or None) or default_ffmpeg_path()
         if ffmpeg is None:
             raise ValueError("Screenshots need FFmpeg. Choose it under Export > FFmpeg runtime.")
         depth = bool(app.screenshot_depth.get())

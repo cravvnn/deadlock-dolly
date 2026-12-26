@@ -355,6 +355,26 @@ class TestDrop3OpticalAndTiledStills(unittest.TestCase):
             self.assertTrue(kept.exists())
             self.assertEqual(kept.parent.name, "metadata")
 
+            # Clean screenshot PNG writer regression (must pass row iterator, not 1-tuple blob).
+            from unittest.mock import patch
+            from PIL import Image
+            import numpy as np
+            from dolly import tiled_still
+
+            out_png = export_dir / "clean_still.png"
+            fake_lin = np.full((12, 16, 3), 0.25, dtype=np.float32)
+            ctrl = SimpleNamespace(_native_bridge=lambda: object())
+            with patch.object(tiled_still, "_capture_live_linear_frame", return_value=(fake_lin, (16, 12))):
+                res = tiled_still.capture_clean_screenshot(ctrl, out_png, ffmpeg_path=root / "ffmpeg.exe")
+            self.assertEqual(res["width"], 16)
+            self.assertEqual(res["height"], 12)
+            self.assertTrue(out_png.is_file())
+            with Image.open(out_png) as im:
+                self.assertEqual(im.size, (16, 12))
+                self.assertEqual(im.mode, "RGB")
+                px = int(np.asarray(im)[0, 0, 0])
+                self.assertAlmostEqual(px, 137, delta=2)
+
 
 if __name__ == "__main__":
     unittest.main()

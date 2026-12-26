@@ -55,23 +55,18 @@ class RenderQueueCard:
         row2.gap(8)
         self.cancel_btn = row2.button("Cancel all", actions.cancel_all)
 
-        card.text(textvariable=self.status_var, top=6)
+        card.row(top=10, height=18).label(textvariable=self.status_var, tone="dim")
 
-        list_row = card.row(top=6, height=120)
-        self.tree = ttk.Treeview(
-            list_row.host,
-            columns=("state", "detail"),
-            show="headings",
-            height=4,
+        self.tree, _ = card.treeview(
+            (("state", "Status", 110, 80, False, "w"),
+             ("detail", "Shot & passes", 420, 180, True, "w")),
+            height=5,
+            block_height=168,
+            top=8,
             selectmode="browse",
         )
-        self.tree.heading("state", text="Status")
-        self.tree.heading("detail", text="Shot & passes")
-        self.tree.column("state", width=95, anchor="w", stretch=False)
-        self.tree.column("detail", width=260, anchor="w", stretch=True)
-        list_row.widget(self.tree, width="fill")
 
-        row3 = card.row(top=6)
+        row3 = card.row(top=10)
         row3.button("Up", lambda: self._on_selected(actions.move_up))
         row3.gap(6)
         row3.button("Down", lambda: self._on_selected(actions.move_down))
