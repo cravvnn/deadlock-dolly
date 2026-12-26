@@ -3,8 +3,21 @@ Package {
     caps: []
     deps: [
         Dep { name: "snappy", source: .Blood }
-        Dep { name: "s2replay.wire", source: .Git { url: "https://github.com/paralin/s2replay.git", rev: "8e0294d6c8e71e050fe2ab95e14db63c5a9a429e", path: "wire" } }
-        Dep { name: "s2replay.demo", source: .Git { url: "https://github.com/paralin/s2replay.git", rev: "8e0294d6c8e71e050fe2ab95e14db63c5a9a429e", path: "demo" } }
-        Dep { name: "s2replay.protocol", source: .Git { url: "https://github.com/paralin/s2replay.git", rev: "8e0294d6c8e71e050fe2ab95e14db63c5a9a429e", path: "protocol" } }
+        Dep {
+            name: "s2replay.wire"
+            source: .Git { url: "https://github.com/paralin/s2replay.git", rev: "8e0294d6c8e71e050fe2ab95e14db63c5a9a429e", path: "wire" }
+        }
+        Dep {
+            name: "s2replay.demo"
+            source: .Git { url: "https://github.com/paralin/s2replay.git", rev: "8e0294d6c8e71e050fe2ab95e14db63c5a9a429e", path: "demo" }
+        }
+        Dep {
+            name: "s2replay.demo.table"
+            source: .Git { url: "https://github.com/paralin/s2replay.git", rev: "8e0294d6c8e71e050fe2ab95e14db63c5a9a429e", path: "demo/table" }
+        }
+        Dep {
+            name: "s2replay.protocol"
+            source: .Git { url: "https://github.com/paralin/s2replay.git", rev: "8e0294d6c8e71e050fe2ab95e14db63c5a9a429e", path: "protocol" }
+        }
     ]
 }

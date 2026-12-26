@@ -1,19 +1,7 @@
 namespace dolly_replay.tables
 
-/// KEY_HISTORY is how many recent keys an item can borrow the start of its key from.
-priv const KEY_HISTORY: u64 = 32
-
-/// MAX_INDEX is the last index an entry can have.
-priv const MAX_INDEX: u64 = 0xFFFFF
-
-/// MAX_KEY is the longest key in bytes.
-priv const MAX_KEY: u64 = 1024
-
 /// MAX_VALUE is the longest stored value in bytes.
 priv const MAX_VALUE: u64 = 0x1FFFF
-
-/// MAX_UNPACKED is the longest value after decompression in bytes.
-priv const MAX_UNPACKED: u64 = 0x100000
 
 /// COMPRESSED_VALUES is the flag of tables whose values can be Snappy blocks.
 priv const COMPRESSED_VALUES: i32 = 1
@@ -40,26 +28,26 @@ pub struct TableFormat {
     pub varint_sizes: bool = false,
 }
 
-/// decode reads a number of items.
+/// decode reads a number of items using s2replay.demo.table.Entries.
 pub fn TableFormat.decode(f: TableFormat, data: [u8], count: i32) -> Vec<TableItem> fails { TableError } {
-    // An item needs at least one bit, so the count cannot make a small message use much memory.
-    if count < 0 || count.to_u64() > MAX_INDEX + 1 || count.to_u64() > data.len() * 8 { fail TableError.BadData }
-    let items: Vec<TableItem> = []
-    let keys: Vec<Vec<u8>> = []
-    let reader = dolly_replay.bitio.BitReader.new(data)
+    // Reject fixed widths that exceed MAX_VALUE bytes before narrowing to u32.
+    let is_fixed = f.fixed_bits.is_some()
+    let size_bits: u32 = if f.fixed_bits is .Some(bits) {
+        if bits > MAX_VALUE * 8 { fail TableError.BadData }
+        bits.to_u32()
+    } else { 0 }
+    let format = s2replay.demo.table.Format { is_fixed, size_bits, flags: f.flags, is_varint: f.varint_sizes }
 
-    // Each item starts from the index after the last one.
-    let next: u64 = 0
-    for _ in 0..count {
-        let item = try { read_item(mut reader, f, next, mut keys)? } catch {
-            dolly_replay.bitio.BitError.Overflow => fail TableError.BadData,
-            dolly_replay.bitio.BitError.Varint => fail TableError.BadData,
-            dolly_replay.bitio.BitError.TextTooLong => fail TableError.BadData,
-            TableError.BadData => fail TableError.BadData,
-            TableError.UnknownTable => fail TableError.UnknownTable,
-        }
-        next = item.index + 1
-        items.push(item)
+    // Delegate entry decoding and Snappy value expansion to s2replay.demo.table.
+    let entries = s2replay.demo.table.Entries.new()
+    try { entries.start(format, count, data)? } catch { _ => fail TableError.BadData }
+    let items: Vec<TableItem> = []
+    while true {
+        let next = try { entries.next(data)? } catch { _ => fail TableError.BadData }
+        let .Some(entry) = next else { break }
+        let key: Option<Vec<u8>> = if entry.has_key { .Some(entries.key().to_vec()) } else { .None }
+        let value: Option<Vec<u8>> = if entry.has_value { .Some(entries.value().to_vec()) } else { .None }
+        items.push(TableItem { index: entry.index.to_u64(), key, value })
     }
     items
 }
@@ -75,61 +63,6 @@ pub fn TableFormat.encode(f: TableFormat, items: [TableItem]) -> Vec<u8> {
         next = item.index + 1
     }
     writer.finish()
-}
-
-/// read_item reads one item, whose index is at least next.
-priv fn read_item(mut r: dolly_replay.bitio.BitReader, f: TableFormat, next: u64, mut keys: Vec<Vec<u8>>) -> TableItem
-    fails { dolly_replay.bitio.BitError, TableError } {
-    // One bit says that no index is skipped.
-    let index = next
-    if !r.read_bool()? { index = next + r.read_uvarint32()?.to_u64() + 1 }
-    if index > MAX_INDEX { fail TableError.BadData }
-
-    // One bit each says whether a key and a value follow.
-    let key: Option<Vec<u8>> = if r.read_bool()? { .Some(read_key(mut r, mut keys)?) } else { .None }
-    let value: Option<Vec<u8>> = if r.read_bool()? { .Some(read_value(mut r, f)?) } else { .None }
-    TableItem { index, key, value }
-}
-
-/// read_key reads a key and remembers it for later items.
-priv fn read_key(mut r: dolly_replay.bitio.BitReader, mut keys: Vec<Vec<u8>>) -> Vec<u8> fails { dolly_replay.bitio.BitError } {
-    // The start can come from an earlier key. A position without a key gives an empty start.
-    let key: Vec<u8> = []
-    if r.read_bool()? {
-        let from = r.read_bits(5)?.to_u64()
-        let size = r.read_bits(5)?.to_u64()
-        if from < keys.len() { key = keys[from].view_of()[..std.num.min(size, keys[from].len())].to_vec() }
-    }
-
-    // The rest is stored as text.
-    for byte in r.read_text(MAX_KEY - key.len())? { key.push(byte) }
-
-    // Forget the oldest key once the history is full.
-    if keys.len() == KEY_HISTORY {
-        for i in 1..KEY_HISTORY { keys.swap(i - 1, i) }
-        keys.truncate(KEY_HISTORY - 1)
-    }
-    keys.push(key.clone())
-    key
-}
-
-/// read_value reads a value.
-priv fn read_value(mut r: dolly_replay.bitio.BitReader, f: TableFormat) -> Vec<u8> fails { dolly_replay.bitio.BitError, TableError } {
-    // Fixed values have no size and are never compressed.
-    if f.fixed_bits is .Some(bits) {
-        if bits > MAX_VALUE * 8 { fail TableError.BadData }
-        return r.read_bit_string(bits)?
-    }
-
-    // Other values say their size and whether they are compressed.
-    let compressed = if f.flags & COMPRESSED_VALUES != 0 { r.read_bool()? } else { false }
-    let size = if f.varint_sizes { r.read_ubitvar()? } else { r.read_bits(17)? }
-    if size.to_u64() > MAX_VALUE { fail TableError.BadData }
-    let stored = r.read_bytes(size.to_u64())?
-    if !compressed { return stored }
-    let unpacked = try dolly_replay.snappy.decode(stored, MAX_UNPACKED)
-    let .Ok(value) = unpacked else { fail TableError.BadData }
-    value
 }
 
 /// write_index writes an index as the distance from the next expected one.
