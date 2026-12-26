@@ -8,6 +8,14 @@ pub const LIMB_ROLL: dolly_anim.Range = dolly_anim.Range { low: -120.0, high: 12
 pub const PELVIS: dolly_anim.Range = dolly_anim.Range { low: -40.0, high: 40.0 }
 /// LIMB_TARGET is the range of each coordinate of a limb target in units.
 pub const LIMB_TARGET: dolly_anim.Range = dolly_anim.Range { low: -4096.0, high: 4096.0 }
+/// LIMB_WORLD_TARGET is the range of each coordinate of a world-space IK target or pole.
+pub const LIMB_WORLD_TARGET: dolly_anim.Range = dolly_anim.Range { low: -65536.0, high: 65536.0 }
+/// IK_POLE_KEY_BASE is the base DLYRIG01 row key for explicit IK pole position rows (0x110..0x113).
+pub const IK_POLE_KEY_BASE: u32 = 0x110
+/// IK_TARGET_SPACE_KEY_BASE is the base DLYRIG01 row key for IK target space rows (0x114..0x117).
+pub const IK_TARGET_SPACE_KEY_BASE: u32 = 0x114
+/// IK_POLE_SPACE_KEY_BASE is the base DLYRIG01 row key for IK pole space rows (0x118..0x11B).
+pub const IK_POLE_SPACE_KEY_BASE: u32 = 0x118
 /// STRETCH_MAX is how far a stretched leg may lengthen.
 pub const STRETCH_MAX: f64 = 1.35
 /// PELVIS_PART is the part number of the row that holds the pelvis offset and the stretch flag.
@@ -28,13 +36,94 @@ pub enum Limb {
     LegR,
 }
 
+/// IkSpace names the coordinate space of an IK target or pole vector.
+@derive(Copy, Eq)
+pub enum IkSpace {
+    /// Model is character-local space at scale 1 (default legacy space).
+    Model,
+    /// World is absolute scene world coordinates.
+    World,
+    /// Pelvis follows the character pelvis bone frame.
+    Pelvis,
+    /// Object follows another placed object (and optional bone key).
+    Object,
+}
+
+/// code returns the wire space code (0..3).
+pub fn IkSpace.code(space: IkSpace) -> u32 {
+    match space {
+        .Model => 0,
+        .World => 1,
+        .Pelvis => 2,
+        .Object => 3,
+    }
+}
+
+/// name returns the serialized JSON name for an IkSpace.
+pub fn IkSpace.name(space: IkSpace) -> str {
+    match space {
+        .Model => "model",
+        .World => "world",
+        .Pelvis => "pelvis",
+        .Object => "object",
+    }
+}
+
+/// parse_ik_space decodes a JSON space name into an IkSpace.
+pub fn parse_ik_space(raw: str) -> Option<IkSpace> {
+    match raw {
+        "model" => .Some(.Model),
+        "world" => .Some(.World),
+        "pelvis" => .Some(.Pelvis),
+        "object" => .Some(.Object),
+        _ => .None,
+    }
+}
+
+/// ik_space_from_code decodes a wire space code (1..3 for non-default rows).
+priv fn ik_space_from_code(code: u32) -> Option<IkSpace> {
+    match code {
+        1 => .Some(.World),
+        2 => .Some(.Pelvis),
+        3 => .Some(.Object),
+        _ => .None,
+    }
+}
+
+/// IkPoleMode selects roll-angle or explicit 3D pole-position control.
+@derive(Copy, Eq)
+pub enum IkPoleMode {
+    /// Roll twists the knee/elbow by roll degrees.
+    Roll,
+    /// Position aims the knee/elbow bend plane toward pole coordinates.
+    Position,
+}
+
 /// LimbPin holds the hand or ankle of a limb at one place.
 @derive(Copy, Eq)
 pub struct LimbPin {
-    /// target is the place in the character's own space at scale 1.
+    /// target is the place in target_space coordinates.
     pub target: dolly_anim.cinema.Vec3,
     /// roll turns the elbow or knee about the limb in degrees.
     pub roll: f64 = 0.0,
+    /// pole_mode selects Roll or explicit Position pole control.
+    pub pole_mode: IkPoleMode = .Roll,
+    /// pole is the explicit pole position when pole_mode is Position.
+    pub pole: Option<dolly_anim.cinema.Vec3> = .None,
+    /// target_space selects the coordinate frame for target.
+    pub target_space: IkSpace = .Model,
+    /// target_space_uid names the target parent object when target_space is Object.
+    pub target_space_uid: u32 = 0,
+    /// target_space_bone holds an optional bone key (with BONE_KEY_BIT) when target_space is Object.
+    pub target_space_bone: u32 = 0,
+    /// pole_space selects the coordinate frame for pole.
+    pub pole_space: IkSpace = .Model,
+    /// pole_space_uid names the pole parent object when pole_space is Object.
+    pub pole_space_uid: u32 = 0,
+    /// pole_space_bone holds an optional bone key (with BONE_KEY_BIT) when pole_space is Object.
+    pub pole_space_bone: u32 = 0,
+    /// has_target is false only on a temporary pin created while decoding space/pole rows before its target row.
+    pub has_target: bool = true,
 }
 
 /// LimbIk pins limbs in place and moves the pelvis.
@@ -104,20 +193,75 @@ priv fn limb_coordinate(value: f64, label: str) -> f64 fails { RigError } {
     dolly_anim.rounded(value, 4)
 }
 
-/// limb_target returns a limb target with every coordinate checked.
+/// limb_coordinate_in_space validates a coordinate against model or world range limits.
+priv fn limb_coordinate_in_space(value: f64, space: IkSpace, label: str) -> f64 fails { RigError } {
+    check_finite(value, "$label target")?
+    let range = if space == .World { LIMB_WORLD_TARGET } else { LIMB_TARGET }
+    if !range.contains(value) {
+        let cap = if space == .World { "65536" } else { "4096" }
+        fail invalid("$label target must be within +/-$cap units")
+    }
+    dolly_anim.rounded(value, 4)
+}
+
+/// limb_target returns a limb target with every coordinate checked in Model space.
 priv fn limb_target(target: [f64; 3], label: str) -> dolly_anim.cinema.Vec3 fails { RigError } {
-    dolly_anim.cinema.Vec3 { x: limb_coordinate(target[0], label)?, y: limb_coordinate(target[1], label)?, z: limb_coordinate(target[2], label)? }
+    limb_target_in_space(target, .Model, label)?
+}
+
+/// limb_target_in_space validates all three coordinates for the given IkSpace.
+priv fn limb_target_in_space(target: [f64; 3], space: IkSpace, label: str) -> dolly_anim.cinema.Vec3 fails { RigError } {
+    dolly_anim.cinema.Vec3 {
+        x: limb_coordinate_in_space(target[0], space, label)?,
+        y: limb_coordinate_in_space(target[1], space, label)?,
+        z: limb_coordinate_in_space(target[2], space, label)?,
+    }
+}
+
+/// check_space_meta validates that non-object spaces carry zero uid/bone and object spaces carry a positive uid.
+priv fn check_space_meta(space: IkSpace, uid: u32, bone: u32, label: str) fails { RigError } {
+    if space != .Object {
+        if uid != 0 || bone != 0 { fail invalid("$label ${space.name()} space does not take a uid or bone") }
+        return
+    }
+    if uid == 0 { fail invalid("$label object space requires a positive 32-bit object uid") }
+    if bone != 0 && ((bone & BONE_KEY_BIT) == 0 || bone == BONE_KEY_BIT) {
+        fail invalid("$label object space bone key must include BONE_KEY_BIT and non-zero id")
+    }
 }
 
 /// checked_ik returns limb pins whose numbers are in range and rounded to the saved steps.
 priv fn checked_ik(ik: LimbIk, label: str) -> LimbIk fails { RigError } {
-    // Check each pin.
+    // Check each pin including optional pole vector and space metadata.
     let out = ik.clone()
     for limb in LIMBS {
         let .Some(pin) = ik.pin(limb) else { continue }
         let name = "$label ${limb.name()}"
-        let target = limb_target([pin.target.x, pin.target.y, pin.target.z], name)?
-        out.pins[limb.index()] = .Some(LimbPin { target, roll: limb_roll(pin.roll, "$name roll")? })
+        check_space_meta(pin.target_space, pin.target_space_uid, pin.target_space_bone, "$name target")?
+        let target = limb_target_in_space([pin.target.x, pin.target.y, pin.target.z], pin.target_space, name)?
+        let pole: Option<dolly_anim.cinema.Vec3> = match pin.pole_mode {
+            .Position => {
+                let .Some(p) = pin.pole else { fail invalid("$name pole_mode position requires pole coordinates") }
+                check_space_meta(pin.pole_space, pin.pole_space_uid, pin.pole_space_bone, "$name pole")?
+                .Some(limb_target_in_space([p.x, p.y, p.z], pin.pole_space, "$name pole")?)
+            },
+            .Roll => {
+                if pin.pole.is_some() { fail invalid("$name pole coordinates require pole_mode position") }
+                .None
+            },
+        }
+        out.pins[limb.index()] = .Some(LimbPin {
+            target,
+            roll: limb_roll(pin.roll, "$name roll")?,
+            pole_mode: pin.pole_mode,
+            pole,
+            target_space: pin.target_space,
+            target_space_uid: pin.target_space_uid,
+            target_space_bone: pin.target_space_bone,
+            pole_space: pin.pole_space,
+            pole_space_uid: pin.pole_space_uid,
+            pole_space_bone: pin.pole_space_bone,
+        })
     }
 
     // Check the pelvis.
@@ -181,16 +325,42 @@ pub fn LimbIk.to_json(ik: LimbIk) -> std.json.Value {
     std.json.ObjectBuilder.finish(move out)
 }
 
-/// to_rows returns one row for each pin, and one more when the pelvis moves or the legs may stretch.
+/// encode_ik_space_row encodes a non-model IK target or pole space row (0x114..0x11B).
+priv fn encode_ik_space_row(base_key: u32, part: u32, space: IkSpace, uid: u32, bone: u32) -> Row {
+    let sc = space.code() << 16
+    if space == .Object {
+        let bone_hi = if bone != 0 { ((bone >> 24) & 0x7F) << 24 } else { 0 }
+        let v2 = if bone != 0 { (bone & 0xFFFFFF).to_f64() } else { 0.0 }
+        return Row {
+            key: (base_key + part) | sc | bone_hi,
+            values: [(uid & 0xFFFF).to_f64(), (uid >> 16).to_f64(), v2],
+        }
+    }
+    Row { key: (base_key + part) | sc, values: [0.0, 0.0, 0.0] }
+}
+
+/// to_rows returns one row for each pin, optional space/pole rows, and one more for pelvis/stretch.
 /// The key of a pin holds its limb and roll above the row kind.
 pub fn LimbIk.to_rows(ik: LimbIk) -> Vec<Row> fails { RigError } {
-    // Write the pins.
+    // Write the pins and optional space/pole rows.
     let ready = checked_ik(ik, "Rig IK")?
     let rows: Vec<Row> = []
     for limb in LIMBS {
         let .Some(pin) = ready.pin(limb) else { continue }
+        let part = limb.index().to_u32()
+        if pin.target_space != .Model {
+            rows.push(encode_ik_space_row(IK_TARGET_SPACE_KEY_BASE, part, pin.target_space, pin.target_space_uid, pin.target_space_bone))
+        }
+        if pin.pole_mode == .Position && pin.pole_space != .Model {
+            rows.push(encode_ik_space_row(IK_POLE_SPACE_KEY_BASE, part, pin.pole_space, pin.pole_space_uid, pin.pole_space_bone))
+        }
         let tenths = std.f64.floor((pin.roll - LIMB_ROLL.low) * 10.0 + 0.5).to_u32()
-        rows.push(Row { key: IK_KEY | limb.index().to_u32() << 16 | tenths << 19, values: [pin.target.x, pin.target.y, pin.target.z] })
+        rows.push(Row { key: IK_KEY | part << 16 | tenths << 19, values: [pin.target.x, pin.target.y, pin.target.z] })
+        if pin.pole_mode == .Position {
+            if pin.pole is .Some(pole) {
+                rows.push(Row { key: IK_POLE_KEY_BASE + part, values: [pole.x, pole.y, pole.z] })
+            }
+        }
     }
 
     // Write the pelvis and the flag.
@@ -203,6 +373,80 @@ pub fn LimbIk.to_rows(ik: LimbIk) -> Vec<Row> fails { RigError } {
 /// is_ik_key reports whether a row key belongs to limb pins.
 pub fn is_ik_key(key: u32) -> bool { key & BONE_KEY_BIT == 0 && key & 0xFFFF == IK_KEY }
 
+/// is_ik_pole_key reports whether a row key holds an explicit IK pole position (0x110..0x113).
+pub fn is_ik_pole_key(key: u32) -> bool {
+    key & BONE_KEY_BIT == 0 && (key >> 16) == 0 && key >= IK_POLE_KEY_BASE && key < IK_POLE_KEY_BASE + 4
+}
+
+/// is_ik_target_space_key reports whether a row key carries an IK target space (0x114..0x117).
+pub fn is_ik_target_space_key(key: u32) -> bool {
+    let lo = key & 0xFFFF
+    key & BONE_KEY_BIT == 0 && lo >= IK_TARGET_SPACE_KEY_BASE && lo < IK_TARGET_SPACE_KEY_BASE + 4
+}
+
+/// is_ik_pole_space_key reports whether a row key carries an IK pole space (0x118..0x11B).
+pub fn is_ik_pole_space_key(key: u32) -> bool {
+    let lo = key & 0xFFFF
+    key & BONE_KEY_BIT == 0 && lo >= IK_POLE_SPACE_KEY_BASE && lo < IK_POLE_SPACE_KEY_BASE + 4
+}
+
+/// with_pole_row decodes an explicit IK pole position row (0x110..0x113) into ik.
+pub fn LimbIk.with_pole_row(ik: LimbIk, row: Row) -> LimbIk fails { RigError } {
+    // Reject repeated pole rows and validate coordinates in the limb's pole space.
+    if !is_ik_pole_key(row.key) { fail invalid("Not an IK pole row") }
+    let part = (row.key - IK_POLE_KEY_BASE).to_u64()
+    let existing = ik.pins[part] ?? LimbPin { target: dolly_anim.cinema.Vec3 {}, has_target: false }
+    if existing.pole_mode == .Position { fail invalid("Repeated IK pole row") }
+    let pole = limb_target_in_space(row.values, existing.pole_space, "Rig IK pole")?
+    let out = ik.clone()
+    out.pins[part] = .Some(LimbPin { pole_mode: .Position, pole: .Some(pole), ..existing })
+    out
+}
+
+/// with_space_row decodes an IK target or pole space row (0x114..0x11B) while rejecting self-references.
+pub fn LimbIk.with_space_row(ik: LimbIk, row: Row, self_uid: u32) -> LimbIk fails { RigError } {
+    // Decode target/pole space key bits and verify integer payloads.
+    let is_target = is_ik_target_space_key(row.key)
+    let is_pole = is_ik_pole_space_key(row.key)
+    if !is_target && !is_pole { fail invalid("Not an IK space row") }
+    let lo = row.key & 0xFFFF
+    let part = (lo - (if is_pole { IK_POLE_SPACE_KEY_BASE } else { IK_TARGET_SPACE_KEY_BASE })).to_u64()
+    let space_code = (row.key >> 16) & 0xFF
+    let .Some(space) = ik_space_from_code(space_code) else { fail invalid("Rig IK space code is out of range") }
+    for val in row.values {
+        if !val.is_finite() || val < 0.0 || val != val.trunc() {
+            fail invalid("Rig IK space row holds invalid integer values")
+        }
+    }
+
+    // Extract object UID and optional bone key, rejecting self-references and bare keys.
+    let uid: u32 = 0
+    let bone: u32 = 0
+    if space == .Object {
+        if row.values[0] > 65535.0 || row.values[1] > 65535.0 || row.values[2] > 16777215.0 {
+            fail invalid("Rig IK object space row out of range")
+        }
+        uid = row.values[0].to_u32() | (row.values[1].to_u32() << 16)
+        if uid == 0 || uid == self_uid { fail invalid("Rig IK object space uid is invalid or self-referential") }
+        let bone_hi = (row.key >> 24) & 0x7F
+        let bone_lo = row.values[2].to_u32()
+        if bone_hi != 0 || bone_lo != 0 {
+            bone = BONE_KEY_BIT | (bone_hi << 24) | bone_lo
+            if bone == BONE_KEY_BIT { fail invalid("Rig IK object space bone key is bare") }
+        }
+    } else if (row.key >> 24) != 0 || row.values[0] != 0.0 || row.values[1] != 0.0 || row.values[2] != 0.0 {
+        fail invalid("Non-object IK space row must carry zero uid and bone")
+    }
+    let existing = ik.pins[part] ?? LimbPin { target: dolly_anim.cinema.Vec3 {}, has_target: false }
+    let out = ik.clone()
+    if is_pole {
+        out.pins[part] = .Some(LimbPin { pole_space: space, pole_space_uid: uid, pole_space_bone: bone, ..existing })
+    } else {
+        out.pins[part] = .Some(LimbPin { target_space: space, target_space_uid: uid, target_space_bone: bone, ..existing })
+    }
+    out
+}
+
 /// with_row returns the pins with the contents of one row added. A part that is already set is refused.
 pub fn LimbIk.with_row(ik: LimbIk, row: Row) -> LimbIk fails { RigError } {
     // Split the key.
@@ -213,17 +457,29 @@ pub fn LimbIk.with_row(ik: LimbIk, row: Row) -> LimbIk fails { RigError } {
     let (part, tenths) = (row.key >> 16 & 7, row.key >> 19)
     if part == PELVIS_PART { return with_pelvis_row(ik, row)? }
 
-    // Check the limb and the target.
-    if part > PELVIS_PART || tenths > MAX_ROLL_TENTHS || ik.pins[part.to_u64()] is .Some(_) {
+    // Check the limb and merge with any space/pole metadata decoded before the target row.
+    if part > PELVIS_PART || tenths > MAX_ROLL_TENTHS {
         fail invalid("Rig IK row names an unknown or repeated limb")
     }
+    let existing = ik.pins[part.to_u64()]
+    if existing is .Some(prev) && prev.has_target {
+        fail invalid("Rig IK row names an unknown or repeated limb")
+    }
+    let range = if existing is .Some(prev) && prev.target_space == .World { LIMB_WORLD_TARGET } else { LIMB_TARGET }
+    let space = if existing is .Some(prev) { prev.target_space } else { IkSpace.Model }
     for value in row.values {
-        if !LIMB_TARGET.contains(value) { fail invalid("Rig IK target is out of range") }
+        if !range.contains(value) { fail invalid("Rig IK target is out of range") }
     }
 
-    // Add the pin.
+    // Preserve target_space and pole fields when merging the limb target and roll.
+    let target = limb_target_in_space(row.values, space, "Rig IK")?
+    let roll = limb_roll(tenths.to_f64() / 10.0 + LIMB_ROLL.low, "Limb roll")?
     let out = ik.clone()
-    out.pins[part.to_u64()] = .Some(LimbPin { target: limb_target(row.values, "Rig IK")?, roll: limb_roll(tenths.to_f64() / 10.0 + LIMB_ROLL.low, "Limb roll")? })
+    out.pins[part.to_u64()] = if existing is .Some(prev) {
+        .Some(LimbPin { target, roll, has_target: true, ..prev })
+    } else {
+        .Some(LimbPin { target, roll, has_target: true })
+    }
     out
 }
 

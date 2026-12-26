@@ -3,7 +3,15 @@ namespace dolly_core
 test "format version 30 enforces 40 MiB sidecar cap and dead eyes options" {
     assert AOV_PROFILE_FORMAT_VERSION == 29
     assert CINEMA_CRAFT_FORMAT_VERSION == 30
-    assert LATEST_FORMAT_VERSION == 30
+    assert TIER1_CRAFT_FORMAT_VERSION == 31
+    assert CUSTOM_MESH_FORMAT_VERSION == 32
+    assert LATEST_FORMAT_VERSION == 32
+    assert format_version_for_project(CinemaCraftFlags {}, false, false, false) == 29
+    assert format_version_for_project(CinemaCraftFlags { hud_presets_used: true }, false, false, false) == 30
+    assert format_version_for_project(CinemaCraftFlags {}, true, false, false) == 31
+    assert format_version_for_project(CinemaCraftFlags {}, false, true, false) == 31
+    assert format_version_for_project(CinemaCraftFlags {}, true, false, true) == 32
+    assert !shot_allows_kill_feed(30) && shot_allows_kill_feed(31)
     assert MAX_SHOT_SIDECAR_BYTES == 40 * 1024 * 1024
 
     // Sidecar read budget accepts 12 MiB and exact 40 MiB, rejects 0 and 40 MiB + 1.

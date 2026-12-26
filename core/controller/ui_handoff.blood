@@ -27,6 +27,38 @@ priv const GAME_VALUES: [(UiSetting, f64); 3] = [(.Hud, 1.0), (.HideReplayHud, 1
 /// DOLLY_VALUES hide all of it.
 priv const DOLLY_VALUES: [(UiSetting, f64); 3] = [(.Hud, 0.0), (.HideReplayHud, 1.0), (.FreeCursor, 0.0)]
 
+/// TRUE_POV_VALUES show the clean player POV HUD while keeping Valve's F9 replay bar and free cursor hidden.
+pub const TRUE_POV_VALUES: [(UiSetting, f64); 4] = [
+    (.Hud, 1.0), (.HideReplayHud, 1.0), (.HideOwnHealth, 0.0), (.FreeCursor, 0.0),
+]
+
+/// set_ally_enemy_team_colors switches citadel_use_spectator_team_colors (0=ally/enemy, 1=spectator),
+/// journaling the original value and clearing the journal entry when restored to original.
+pub fn GameUi.set_ally_enemy_team_colors<H: GameConsole + GameState + GameUiHost>(
+    mut ui: GameUi, mut host: H, enabled: bool,
+) fails { GameFault } {
+    // Journal the original value, write the target scheme, and drop the entry when unchanged.
+    if host.is_stage() { return }
+    let name = UiSetting.UseSpectatorTeamColors.name()
+    if !ui.saved.has(.UseSpectatorTeamColors) {
+        let current = read_number(mut host, name)?
+        ui.saved.keep(.UseSpectatorTeamColors, current)
+    }
+    let want: f64 = if enabled { 0.0 } else { 1.0 }
+    let _ = host.send_commands("$name ${numeric(want)?}")?
+    if ui.saved.get(.UseSpectatorTeamColors) == .Some(want) {
+        ui.saved.drop(.UseSpectatorTeamColors)
+    }
+}
+
+/// toggle_true_pov_apply applies the native Replay True POV HUD cvars without opening Deadlock's F9 demo UI.
+pub fn GameUi.toggle_true_pov_apply<H: GameConsole + GameState + GameUiHost>(
+    mut ui: GameUi, mut host: H,
+) fails { GameFault } {
+    send_values(mut host, ui_values(TRUE_POV_VALUES))?
+    ui.is_visible = false
+}
+
 /// toggle gives the camera and the mouse to the game, or back to Dolly. Without a wish it changes the side. The replay goes on in both cases.
 /// keeps_follow is for a caller that has just made the game follow a player. A recording refuses the game's display unless the caller cleans up.
 pub fn GameUi.toggle<H: GameConsole + GameState + GameUiHost>(

@@ -1,9 +1,13 @@
 namespace dolly_core.cli_render
 
+/// ITEM_KINDS lists the supported v2 render queue item kinds.
+priv const ITEM_KINDS: [str; 4] = ["shot", "film_shot", "film_stitch", "still"]
+
 /// ITEM_FIELDS are the members of an item.
-priv const ITEM_FIELDS: [str; 14] = [
-    "id", "shot", "shot_path", "output", "output_path", "demo", "demo_path", "codec", "fps", "shutter_samples", "shutter_angle", "resolution", "passes",
-    "enabled",
+priv const ITEM_FIELDS: [str; 22] = [
+    "id", "kind", "shot", "shot_path", "film_path", "output", "output_path", "demo", "demo_path", "codec", "fps",
+    "shutter_samples", "shutter_angle", "resolution", "passes", "depends_on", "priority_group", "max_retries",
+    "trim_in_s", "trim_out_s", "overrides", "enabled",
 ]
 
 /// ItemFields is an item of a queue's file while Dolly reads it.
@@ -38,10 +42,71 @@ priv fn read_item<F: RenderFiles>(
     let output_path = validate_output_path(mut files, output_text(manifest, fields, shot)?, folder, fields.item_id)?
     let demo_path: Option<str> = if demo_text(manifest, fields)? is .Some(demo) { .Some(files.whole_path(folder, demo)) } else { .None }
 
+    // Read v2 metadata fields with defaults inherited from queue defaults.
+    let kind = if setting(manifest, fields, "kind") is .Some(raw_kind) {
+        let parsed_kind = raw_kind.as_str() ?? ""
+        if !ITEM_KINDS.any({ ok => ok == parsed_kind }) {
+            fail fields.refused(manifest.path, "invalid_item_kind", "$named has unsupported kind '${shown(raw_kind)}'.")
+        }
+        parsed_kind
+    } else { "shot" }
+    let depends_on: Vec<str> = []
+    if value.get_view("depends_on") is .Some(raw_deps) {
+        if !raw_deps.is_array() {
+            fail fields.refused(manifest.path, "invalid_depends_on", "$named field 'depends_on' must be a list of item IDs.")
+        }
+        for i in 0..raw_deps.len() {
+            let .Some(entry) = raw_deps.at_view(i) else { continue }
+            let dep = entry.as_str() ?? ""
+            if is_blank(dep) {
+                fail fields.refused(manifest.path, "invalid_depends_on", "$named field 'depends_on' must be a list of item IDs.")
+            }
+            depends_on.push(std.text.trim(dep))
+        }
+    }
+
+    // Read retry limit and optional film/trim metadata.
+    let max_retries: i64 = if setting(manifest, fields, "max_retries") is .Some(raw_ret) {
+        let .Some(n) = whole_number(raw_ret) else {
+            fail fields.refused(manifest.path, "invalid_max_retries", "$named field 'max_retries' must be an integer 0..5.")
+        }
+        if n < 0 || n > 5 {
+            fail fields.refused(manifest.path, "invalid_max_retries", "$named field 'max_retries' must be an integer 0..5.")
+        }
+        n
+    } else { 1 }
+    let priority_group = if setting(manifest, fields, "priority_group") is .Some(raw_pg) {
+        raw_pg.as_str() ?? ""
+    } else { "" }
+    let trim_in_s: Option<f64> = if value.get_view("trim_in_s") is .Some(v) && !v.is_null() { v.as_f64() } else { .None }
+    let trim_out_s: Option<f64> = if value.get_view("trim_out_s") is .Some(v) && !v.is_null() { v.as_f64() } else { .None }
+    let film_path: Option<str> = if value.get_view("film_path") is .Some(v) && !v.is_null() {
+        let fp = v.as_str() ?? ""
+        if is_blank(fp) { .None } else { .Some(fp) }
+    } else { .None }
+    if value.get_view("overrides") is .Some(ov) && !ov.is_object() {
+        fail fields.refused(manifest.path, "invalid_overrides", "$named field 'overrides' must be a JSON object.")
+    }
+
     // Check the settings.
     let settings = item_settings(manifest, fields, output_path)?
     check_length(output_path, fields.item_id)?
-    QueueItem { item_id: fields.item_id.clone(), shot_path: shot.path, output_path, shot_name: shown_name(shot), demo_path, settings, enabled }
+    QueueItem {
+        item_id: fields.item_id.clone(),
+        shot_path: shot.path,
+        output_path,
+        shot_name: shown_name(shot),
+        demo_path,
+        settings,
+        enabled,
+        kind,
+        film_path,
+        depends_on,
+        priority_group,
+        max_retries,
+        trim_in_s,
+        trim_out_s,
+    }
 }
 
 /// item_fields checks the names of the members and reads the name of the item. An item without a name gets its number.

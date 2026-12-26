@@ -6,7 +6,7 @@ priv const PYTHON_REFUSALS: str = r##"[[["-q","q/syntax.json"],3,"invalid_queue_
 "invalid_queue","","/w/q/list.json","Queue manifest must be a JSON object."],[["-q","q/top.json"],3,
 "unknown_queue_field","","/w/q/top.json","Unknown queue manifest field(s): alpha, zeta"],[["-q","q/format.json"],3,
 "unsupported_queue_format","","/w/q/format.json","Unsupported queue manifest format: 'other'"],[["-q","q/version.json"],
-3,"unsupported_queue_version","","/w/q/version.json","Unsupported queue manifest version: 2"],[["-q",
+3,"unsupported_queue_version","","/w/q/version.json","Unsupported queue manifest version: 3"],[["-q",
 "q/version_float.json"],3,"unsupported_queue_version","","/w/q/version_float.json",
 "Unsupported queue manifest version: 1.0"],[["-q","q/version_true.json"],3,"unsupported_queue_version","",
 "/w/q/version_true.json","Unsupported queue manifest version: true"],[["-q","q/defaults.json"],3,"invalid_defaults","",

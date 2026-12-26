@@ -15,6 +15,9 @@ pub const MAX_LIBRARY_STATE_BYTES: u64 = 4096
 /// MAX_PATH_LEN caps path string length in AppSettings.
 pub const MAX_PATH_LEN: u64 = 32768
 
+/// CUSTOM_MAP_VPK_MAX caps custom_map_vpk path length in library.json.
+pub const CUSTOM_MAP_VPK_MAX: u64 = 512
+
 /// DEFAULT_SESSION_MODE is the initial Home session mode.
 pub const DEFAULT_SESSION_MODE: str = "replay"
 

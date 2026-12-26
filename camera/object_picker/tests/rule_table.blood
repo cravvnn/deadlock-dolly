@@ -87,7 +87,7 @@ priv const TARGET_ROWS: [(str, bool); 18] = [
 ]
 
 /// LIBRARY_ROWS has the library: the name, the label, the kind and the light type.
-priv const LIBRARY_ROWS: [(str, str, str, str); 17] = [
+priv const LIBRARY_ROWS: [(str, str, str, str); 19] = [
     ("marker", "Marker", "prop", "spot"),
     ("arrow", "Arrow", "prop", "spot"),
     ("sphere", "Sphere", "prop", "spot"),
@@ -105,6 +105,8 @@ priv const LIBRARY_ROWS: [(str, str, str, str); 17] = [
     ("stock_prop", "Stock prop", "prop", "spot"),
     ("plume", "Volumetric plume", "plume", "spot"),
     ("fog_volume", "Fog volume", "fog_volume", "spot"),
+    ("custom_mesh", "Custom mesh", "custom_mesh", "spot"),
+    ("text3d", "3D Text", "custom_mesh", "spot"),
 ]
 
 /// PROP_ROWS has the things to hold.

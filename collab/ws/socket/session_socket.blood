@@ -4,7 +4,7 @@ namespace dolly_collab
 priv const OPEN_TIMEOUT_S: f64 = 10.0
 
 /// GOODBYE_TIMEOUT_S is how long to wait for the answer to a goodbye.
-priv const GOODBYE_TIMEOUT_S: f64 = 2.0
+priv const GOODBYE_TIMEOUT_S: f64 = 0.3
 
 /// LineEffect is something that the caller does with its connections.
 @derive(Eq, Show)

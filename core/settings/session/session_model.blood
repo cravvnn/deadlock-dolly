@@ -23,6 +23,8 @@ pub struct SessionMarker {
     pub original_sha256: str,
     /// original_gameinfo is the expected gameinfo.gi path.
     pub original_gameinfo: str,
+    /// custom_map_files lists staged custom map VPK overlay-relative paths recorded at launch.
+    pub custom_map_files: Vec<str> = [],
 }
 
 /// OverlayEntry describes one filesystem entry discovered inside a temporary overlay directory.
@@ -227,8 +229,33 @@ priv fn path_depth(path: str) -> u64 {
     depth
 }
 
+/// is_valid_custom_map_relpath mirrors custom_maps.validate_staged_custom_map_relpath.
+priv fn is_valid_custom_map_relpath(rel: str) -> bool {
+    // Allow only staged Format A map VPKs or Format B pak05 archive files.
+    let map_prefix = "cvar_unlocker/maps/"
+    if rel.starts_with(map_prefix) && rel.ends_with(".vpk") {
+        let slug = rel[map_prefix.len()..rel.len() - 4].clone()
+        if slug.is_empty() || slug.len() > 64 { return false }
+        return std.bytes.of_str(slug).all({ b => (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' })
+    }
+    let pak_prefix = "cvar_unlocker/pak05"
+    if rel == "${pak_prefix}_dir.vpk" { return true }
+    if rel.starts_with("${pak_prefix}_") && rel.ends_with(".vpk") && rel.len() == pak_prefix.len() + 8 {
+        let digits = rel[pak_prefix.len() + 1..rel.len() - 4].clone()
+        return std.bytes.of_str(digits).all({ b => b >= '0' && b <= '9' })
+    }
+    false
+}
+
 /// plan_overlay_cleanup computes the safe removal plan matching session_cleanup.remove_overlay.
 pub fn plan_overlay_cleanup(entries: [OverlayEntry], is_mounted: bool) -> CleanupPlan {
+    plan_overlay_cleanup_with_custom_maps(entries, is_mounted, [])
+}
+
+/// plan_overlay_cleanup_with_custom_maps extends overlay cleanup with validated custom_map_files.
+pub fn plan_overlay_cleanup_with_custom_maps(
+    entries: [OverlayEntry], is_mounted: bool, custom_map_files: [str],
+) -> CleanupPlan {
     // Never touch an overlay still referenced by gameinfo.gi.
     if is_mounted { return CleanupPlan { disposition: .RefuseMounted } }
 
@@ -257,7 +284,8 @@ pub fn plan_overlay_cleanup(entries: [OverlayEntry], is_mounted: bool) -> Cleanu
             has_user_artifact = true
         } else if entry.is_dir && is_generated_dir(rel) {
             dirs.push(rel.clone())
-        } else if !entry.is_dir && (is_generated_file(rel) || is_atomic_temp_path(rel)) {
+        } else if !entry.is_dir && (is_generated_file(rel) || is_atomic_temp_path(rel)
+            || (is_valid_custom_map_relpath(rel) && custom_map_files.any({ item => item == rel }))) {
             if rel != MARKER_FILE { files.push(rel.clone()) }
         } else {
             unknown.push(rel.clone())

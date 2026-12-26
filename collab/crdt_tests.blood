@@ -256,3 +256,23 @@ test "document: a refused edit can be undone" {
     assert (try unclocked.local_update(FlatState.new(), 0)) == .Err(NoClock {})
     assert unclocked.last_stamp().is_none()
 }
+
+test "document tracks version and incremental changed_keys_since for rebase" {
+    assert PING_INTERVAL_MS == 5_000 && PING_TIMEOUT_MS == 5_000
+    let doc = CollabDocument.with_clock(HybridClock.new(1))
+    let v0 = doc.version()
+    assert doc.changed_keys_since(v0) == .Some([])
+    let op1 = doc.local_set("scene:1", parse_json(r#"{"x":1}"#)?, 1000)?
+    let v1 = doc.version()
+    assert v1 == v0 + 1
+    assert doc.changed_keys_since(v0) == .Some(["scene:1"])
+
+    // Restoring the exact same op must not bump version.
+    doc.restore_entry("scene:1", .Some(op1.clone()))
+    assert doc.version() == v1
+
+    // Full replace_state invalidates earlier incremental deltas.
+    doc.replace_state(parse_json(r#"{"scene:2":{"hlc":[2000,0,1],"value":{"x":2},"deleted":false}}"#)?, 2000)?
+    assert doc.changed_keys_since(v1).is_none()
+    assert doc.changed_keys_since(doc.version()) == .Some([])
+}

@@ -17,6 +17,20 @@ pub struct QueueItem {
     pub settings: RenderSettings = RenderSettings {},
     /// enabled says whether to render the item at all.
     pub enabled: bool = true,
+    /// kind is "shot", "film_shot", "film_stitch" or "still".
+    pub kind: str = "shot",
+    /// film_path is an optional parent film manifest path.
+    pub film_path: Option<str> = .None,
+    /// depends_on lists item ids that must complete before this item runs.
+    pub depends_on: Vec<str> = [],
+    /// priority_group is an optional scheduling group name.
+    pub priority_group: str = "",
+    /// max_retries bounds automatic retries for this item (0..5).
+    pub max_retries: i64 = 1,
+    /// trim_in_s is an optional trim start time in seconds.
+    pub trim_in_s: Option<f64> = .None,
+    /// trim_out_s is an optional trim end time in seconds.
+    pub trim_out_s: Option<f64> = .None,
 }
 
 /// ItemResult is what became of an item.

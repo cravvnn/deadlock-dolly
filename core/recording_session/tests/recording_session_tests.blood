@@ -1,0 +1,67 @@
+namespace dolly_core.recording_session
+
+/// FakeRecordingHost simulates controller and video export behavior in memory.
+struct FakeRecordingHost {
+    /// resolution reported by the fake game client.
+    resolution: str = "1920x1080",
+    /// existing lists output paths already on disk.
+    existing: Vec<str> = [],
+    /// outcomes holds scripted results for each take call.
+    next_state: str = "completed",
+    /// recoveries counts calls to rec_sess_recover_failure.
+    recoveries: u64 = 0,
+    /// finalized counts calls to rec_sess_finalize_sidecar.
+    finalized: u64 = 0,
+    /// history counts calls to rec_sess_record_history.
+    history: u64 = 0,
+    /// runs counts calls to rec_sess_run_take.
+    runs: u64 = 0,
+}
+
+impl RecordingHost for FakeRecordingHost {
+    fn rec_sess_client_resolution(mut host: Self) -> str { host.resolution.clone() }
+    fn rec_sess_output_exists(mut host: Self, output_path: str) -> bool { host.existing.any({ p => p == output_path }) }
+    fn rec_sess_run_take(
+        mut host: Self,
+        spec: dolly_core.render_queue.QueueItemSpec,
+        _options: RecordingOptions,
+    ) -> RecordingOutcome fails { RecordingError } {
+        host.runs += 1
+        RecordingOutcome { state: host.next_state.clone(), output_path: spec.output_path.clone() }
+    }
+    fn rec_sess_recover_failure(mut host: Self) { host.recoveries += 1 }
+    fn rec_sess_finalize_sidecar(mut host: Self, _spec: dolly_core.render_queue.QueueItemSpec) { host.finalized += 1 }
+    fn rec_sess_record_history(mut host: Self, _spec: dolly_core.render_queue.QueueItemSpec) { host.history += 1 }
+}
+
+test "recording session builds options, skips resumed items, guards resolution, and recovers failures" {
+    let spec = dolly_core.render_queue.QueueItemSpec {
+        item_id: "s1",
+        shot_path: "/shots/s1.dolly.json",
+        output_path: "/out/s1.mkv",
+        resolution: "1920x1080",
+        passes: ["color", "depth_exr", "players", "audio", "camera_track"],
+        trim_in_s: .Some(1.0),
+        trim_out_s: .Some(3.5),
+    }
+    let opts = build_recording_options(spec.clone(), ["players"])
+    assert opts.container == "mkv" && opts.depth && opts.depth_exr && opts.remaining_layers.is_empty()
+    assert opts.bundle_audio && opts.camera_track && opts.trim_window == .Some((1.0, 3.5))
+
+    let host = FakeRecordingHost { existing: ["/out/s1.mkv"] }
+    let skipped = execute_recording_item(mut host, spec.clone(), ["color", "players"])?
+    assert skipped.resumed_skip && host.runs == 0
+
+    let bad_res = FakeRecordingHost { resolution: "1280x720" }
+    assert (try execute_recording_item(mut bad_res, spec.clone(), [])).is_err()
+
+    let cancel_host = FakeRecordingHost { next_state: "cancelled" }
+    let engine = dolly_core.render_queue.new_engine([spec.clone()], "r1")?
+    assert run_queue_all(mut cancel_host, mut engine) == EXIT_CANCELLED
+    assert cancel_host.recoveries == 1
+
+    let ok_host = FakeRecordingHost {}
+    let crashed = dolly_core.render_queue.new_engine([spec], "r2")?
+    crashed.status = .PausedAfterCrash
+    assert run_queue_all(mut ok_host, mut crashed) == EXIT_OK && ok_host.runs == 0
+}

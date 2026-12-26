@@ -42,7 +42,7 @@ test "values can look like flags or numbers" {
 
     // The start of a name is enough if it is clear.
     assert arguments_of(["--val"])?.mode == .Validate && arguments_of(["--shutter-a", "90"])?.settings.shutter_angle == 90
-    assert usage_message(["--s"]) == "ambiguous option: --s could match --shot, --shutter-samples, --shutter-angle, --stop-on-error"
+    assert usage_message(["--s"]) == "ambiguous option: --s could match --shot, --shutter-samples, --shutter-angle, --stop-on-error, --state"
     assert usage_message(["-1.2.3"]) == "unrecognized arguments: -1.2.3" && usage_message(["-5."]) == "unrecognized arguments: -5."
     assert usage_message(["-q", "--"]) == "argument -q/--queue: expected one argument"
 }

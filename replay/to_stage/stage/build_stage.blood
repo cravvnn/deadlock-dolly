@@ -12,6 +12,8 @@ pub struct StageOptions {
     pub name: str = "",
     /// stage_map is the map of the stage, or none for the one that fits the replay.
     pub stage_map: Option<str> = .None,
+    /// allow_custom preserves a validated custom map slug instead of mapping to midtown.
+    pub allow_custom: bool = false,
     /// include_dead also places heroes that are dead.
     pub include_dead: bool = false,
     /// hold_s is how long the camera stays, in seconds. Zero gives a single key.
@@ -154,7 +156,7 @@ pub fn build_stage<R: StageRules>(rules: R, snapshot: MomentSnapshot, options: S
         source_demo: snapshot.demo_path.clone(),
         source_tick: snapshot.tick,
         source_map: snapshot.map_name.clone(),
-        stage_map: normalize_stage_map(options.stage_map ?? snapshot.map_name.clone()),
+        stage_map: normalize_stage_map_with_custom(options.stage_map ?? snapshot.map_name.clone(), options.allow_custom),
         match_time_s: snapshot.match_time_s,
         heroes,
         scene_entities: if entities.is_empty() { .None } else { .Some(entities) },

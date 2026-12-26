@@ -14,6 +14,8 @@ pub const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024
 pub const MAX_UNPACKED_BYTES: u64 = 4 * MAX_DOWNLOAD_BYTES
 /// MAX_ARCHIVE_ENTRIES caps the number of files extracted from one update archive.
 pub const MAX_ARCHIVE_ENTRIES: u64 = 20000
+/// DOLLY_VERSION is the current Dolly release version string.
+pub const DOLLY_VERSION: str = "0.9.28-beta"
 /// MAX_MANIFEST_BYTES caps UPDATE_MANIFEST.json reads at 8 MiB.
 pub const MAX_MANIFEST_BYTES: u64 = 8 * 1024 * 1024
 
@@ -42,7 +44,7 @@ pub struct VersionKey {
     pub pre_number: u64,
 }
 
-/// parse_version_key parses a version string such as "v0.9.23-beta" or "1.2.3".
+/// parse_version_key parses a version string such as "v0.9.28-beta" or "1.2.3".
 pub fn parse_version_key(raw: str) -> VersionKey fails { UpdaterError } {
     // Strip an optional leading "v" and split off the optional prerelease tag.
     let text = if raw.starts_with("v") { raw[1..].clone() } else { raw.clone() }

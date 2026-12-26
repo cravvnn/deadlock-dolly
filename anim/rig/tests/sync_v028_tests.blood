@@ -1,0 +1,55 @@
+namespace dolly_anim.rig
+
+test "IK pole position and target/pole space rows round-trip and reject self-reference" {
+    let pin = LimbPin {
+        target: dolly_anim.cinema.Vec3 { x: 100.0, y: 200.0, z: 300.0 },
+        roll: 15.0,
+        pole_mode: .Position,
+        pole: .Some(dolly_anim.cinema.Vec3 { x: 10.0, y: 20.0, z: 30.0 }),
+        target_space: .Object,
+        target_space_uid: 70001,
+        target_space_bone: BONE_KEY_BIT | 0x123456,
+        pole_space: .World,
+    }
+    let ik = LimbIk { pins: [.Some(pin), .None, .None, .None] }
+    let rows = ik.to_rows()?
+    assert rows.len() == 4
+    assert is_ik_target_space_key(rows[0].key)
+    assert is_ik_pole_space_key(rows[1].key)
+    assert is_ik_key(rows[2].key)
+    assert is_ik_pole_key(rows[3].key)
+
+    let back = LimbIk {}
+    back = back.with_space_row(rows[0], 99)?
+    back = back.with_space_row(rows[1], 99)?
+    back = back.with_row(rows[2])?
+    back = back.with_pole_row(rows[3])?
+    assert back == ik
+
+    // Self-referential object space UID must be rejected.
+    assert (try (LimbIk {}).with_space_row(rows[0], 70001)).is_err()
+
+    // World target limit permits values beyond +/-4096 up to +/-65536.
+    let pose = (Pose {}).with_limb(.LegL, .Some(LimbPin { target: dolly_anim.cinema.Vec3 { x: 10.0, y: 0.0, z: 0.0 } }))?
+    let world_leg = pose.with_ik_space(.LegL, false, .World, 0, 0, .Some(dolly_anim.cinema.Vec3 { x: 12000.0, y: 0.0, z: 0.0 }))?
+    // 5000 exceeds Model-space limit (4096), so switch pole space to World first.
+    assert (try world_leg.with_ik_pole(.LegL, .Some(dolly_anim.cinema.Vec3 { x: 0.0, y: 5000.0, z: 0.0 }))).is_err()
+    let with_pole = world_leg.with_ik_space(.LegL, true, .World, 0, 0, .Some(dolly_anim.cinema.Vec3 { x: 0.0, y: 5000.0, z: 0.0 }))?
+    let .Some(leg_l) = with_pole.ik.pin(.LegL) else { assert false; return }
+    assert leg_l.pole_mode == .Position
+
+    // without_leg_pins clears Model-space legs while preserving World/Pelvis/Object legs.
+    let mixed = with_pole.with_limb(.LegR, .Some(LimbPin { target: dolly_anim.cinema.Vec3 { x: 5.0, y: 0.0, z: 0.0 } }))?
+    let stripped = mixed.without_leg_pins()?
+    assert stripped.ik.pin(.LegL).is_some() && stripped.ik.pin(.LegR).is_none()
+}
+
+test "with_face_pin_deltas updates facial channels atomically across Face, Expression, and Sides" {
+    let pose = (Pose {}).with_face_pin_deltas([(13, 40), (25, 30), (32, -20)])?
+    assert pose.details.get(DETAILS[13].detail) == 40
+    assert pose.details.get(DETAILS[25].detail) == 30
+    assert pose.details.get(DETAILS[32].detail) == -20
+
+    // Reject non-facial channel (index 0 is a hand detail).
+    assert (try pose.with_face_pin_deltas([(0, 1)])).is_err()
+}

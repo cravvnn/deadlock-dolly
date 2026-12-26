@@ -1,0 +1,242 @@
+namespace dolly_core.render_queue
+
+/// RenderQueueStore abstracts atomic WAL persistence, PID liveness, and partial file cleanup.
+pub trait RenderQueueStore {
+    /// rq_store_read_wal returns the raw WAL JSON text if present.
+    fn rq_store_read_wal(store: Self) -> Result<Option<str>, str>
+    /// rq_store_write_wal atomically writes validated WAL JSON text.
+    fn rq_store_write_wal(mut store: Self, text: str) -> Result<bool, str>
+    /// rq_store_quarantine_wal atomically moves a corrupt WAL file aside using backup_name.
+    fn rq_store_quarantine_wal(mut store: Self, backup_name: str) -> Result<str, str>
+    /// rq_store_is_pid_alive reports whether pid belongs to a live OS process.
+    fn rq_store_is_pid_alive(store: Self, pid: i64) -> bool
+    /// rq_store_cleanup_partials removes partial artifacts for one dead item and returns removed paths.
+    fn rq_store_cleanup_partials(mut store: Self, output_path: str, output_dir: str) -> Vec<str>
+}
+
+/// is_partial_artifact reports whether a filename matches VideoExport/queue partial artifacts.
+pub fn is_partial_artifact(name: str) -> bool {
+    let lower = std.text.lower(name)
+    lower.ends_with(".part") || lower.ends_with(".dolly_tmp") || lower.contains(".partial.")
+}
+
+/// quarantine_corrupt_name builds a corrupt WAL backup filename matching render_queue.quarantine_corrupt_state.
+pub fn quarantine_corrupt_name(state_filename: str, utc_stamp: str, nonce_hex: str) -> str {
+    let suffix = ".state.json"
+    let stem = if state_filename.ends_with(suffix) {
+        state_filename[..state_filename.len() - suffix.len()].clone()
+    } else { state_filename.clone() }
+    "$stem.state.corrupt-$utc_stamp-$nonce_hex.json"
+}
+
+/// state_path_for_queue derives the <queue>.state.json path for a queue manifest path.
+pub fn state_path_for_queue(queue_path: str) -> str {
+    if queue_path.ends_with(".json") {
+        return "${queue_path[..queue_path.len() - 5].clone()}.state.json"
+    }
+    "$queue_path.state.json"
+}
+
+/// json_text wraps a string as a JSON value.
+priv fn json_text(text: str) -> std.json.Value { std.json.Value.Str { value: text.clone() } }
+
+/// json_str_list wraps a string slice as a JSON array value.
+priv fn json_str_list(items: [str]) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new()
+    for item in items { out.push(json_text(item)) }
+    std.json.Value.List { items: move out }
+}
+
+/// to_state_json serializes a RenderQueueEngine into its canonical WAL JSON string.
+pub fn RenderQueueEngine.to_state_json(engine: RenderQueueEngine) -> str {
+    // Serialize every item state and checkpoint in execution order.
+    let items_obj = std.json.object()
+    for id in engine.order {
+        let .Some(idx) = engine.find_item_index(id) else { continue }
+        let it = engine.items[idx].clone()
+        let cp = std.json.object()
+        cp.push("output_dir", json_text(it.checkpoint.output_dir))
+        cp.push("phase", json_text(it.checkpoint.phase))
+        cp.push("frame", std.json.Value.from_i64(it.checkpoint.frame))
+        cp.push("fraction", std.json.Value.from_f64(it.checkpoint.fraction))
+        cp.push("completed_passes", json_str_list(it.checkpoint.completed_passes))
+
+        let row = std.json.object()
+        row.push("status", json_text(it.status.name()))
+        row.push("spec_sha256", json_text(it.spec_sha256))
+        row.push("attempt", std.json.Value.from_u64(it.attempt.to_u64()))
+        row.push("max_retries", std.json.Value.from_u64(it.max_retries.to_u64()))
+
+        // Store diagnostic and timestamp fields.
+        row.push("error_code", json_text(it.error_code))
+        row.push("error", json_text(it.error))
+        row.push("started_utc", json_text(it.started_utc))
+        row.push("finished_utc", json_text(it.finished_utc))
+        row.push("output_final", json_text(it.output_final))
+        row.push("checkpoint", std.json.ObjectBuilder.finish(move cp))
+        items_obj.push(id, std.json.ObjectBuilder.finish(move row))
+    }
+
+    // Wrap top-level WAL metadata and encode to JSON text.
+    let root = std.json.object()
+    root.push("format", json_text(STATE_FORMAT))
+    root.push("version", std.json.Value.from_i64(STATE_VERSION))
+    root.push("runner_pid", std.json.Value.from_i64(engine.runner_pid))
+    root.push("run_id", json_text(engine.run_id))
+    root.push("updated_utc", json_text(engine.updated_utc))
+    root.push("wal_generation", std.json.Value.from_u64(engine.wal_generation))
+
+    // Append queue ordering and items map, then encode JSON.
+    root.push("status", json_text(engine.status.name()))
+    root.push("order", json_str_list(engine.order))
+    root.push("items", std.json.ObjectBuilder.finish(move items_obj))
+    std.json.ObjectBuilder.finish(move root).encode()
+}
+
+/// load_and_recover reconciles a persisted WAL journal against specs with live-PID conflict protection.
+pub fn load_and_recover<S: RenderQueueStore>(
+    mut store: S,
+    specs: [QueueItemSpec],
+    current_pid: i64,
+    now_utc: str,
+    utc_stamp: str,
+    nonce_hex: str,
+    state_filename: str = "queue.state.json",
+) -> RenderQueueEngine fails { RenderQueueError } {
+    // Load raw WAL bytes, quarantining unreadable journals immediately.
+    let engine = new_engine(specs)?
+    let raw_opt = match store.rq_store_read_wal() {
+        .Ok(opt) => opt,
+        .Err(_) => {
+            let _ = store.rq_store_quarantine_wal(quarantine_corrupt_name(state_filename, utc_stamp, nonce_hex))
+            engine.bump(now_utc)
+            let _ = store.rq_store_write_wal(engine.to_state_json())
+            return engine
+        },
+    }
+
+    // Validate size, JSON syntax, format, version, and status fields.
+    let .Some(raw) = raw_opt else { return engine }
+    if raw.len() > MAX_STATE_BYTES {
+        let _ = store.rq_store_quarantine_wal(quarantine_corrupt_name(state_filename, utc_stamp, nonce_hex))
+        engine.bump(now_utc)
+        let _ = store.rq_store_write_wal(engine.to_state_json())
+        return engine
+    }
+    let parsed_opt: Option<std.json.Value> = (try std.json.Value.parse(raw)).ok()
+    let .Some(payload) = parsed_opt else {
+        let _ = store.rq_store_quarantine_wal(quarantine_corrupt_name(state_filename, utc_stamp, nonce_hex))
+        engine.bump(now_utc)
+        let _ = store.rq_store_write_wal(engine.to_state_json())
+        return engine
+    }
+
+    // Confirm required WAL header fields before reconciling items.
+    let fmt = if payload.get_view("format") is .Some(v) { v.as_str() ?? "" } else { "" }
+    let ver = if payload.get_view("version") is .Some(v) { v.as_i64() ?? -1 } else { -1 }
+    let st_raw = if payload.get_view("status") is .Some(v) { v.as_str() ?? "" } else { "idle" }
+    let status_opt = parse_queue_status(st_raw)
+
+    // Verify items object and extract runner metadata.
+    let .Some(items_val) = payload.get_view("items") else {
+        let _ = store.rq_store_quarantine_wal(quarantine_corrupt_name(state_filename, utc_stamp, nonce_hex))
+        engine.bump(now_utc)
+        let _ = store.rq_store_write_wal(engine.to_state_json())
+        return engine
+    }
+    if fmt != STATE_FORMAT || ver != STATE_VERSION || status_opt.is_none() || !items_val.is_object() {
+        let _ = store.rq_store_quarantine_wal(quarantine_corrupt_name(state_filename, utc_stamp, nonce_hex))
+        engine.bump(now_utc)
+        let _ = store.rq_store_write_wal(engine.to_state_json())
+        return engine
+    }
+    let old_status = status_opt ?? .Idle
+    let old_pid = if payload.get_view("runner_pid") is .Some(v) { v.as_i64() ?? 0 } else { 0 }
+    let old_gen = if payload.get_view("wal_generation") is .Some(v) { (v.as_i64() ?? 0).to_u64() } else { 0 }
+
+    // Detect any in-flight item and refuse to clobber a live external runner.
+    let had_inflight = old_status == .Running || old_status == .Pausing
+    for spec in specs {
+        if items_val.get_view(spec.item_id) is .Some(row) {
+            let row_status = if row.get_view("status") is .Some(sv) { sv.as_str() ?? "" } else { "" }
+            if row_status == "preparing" || row_status == "running" { had_inflight = true }
+        }
+    }
+    if had_inflight && old_pid > 0 && old_pid != current_pid && store.rq_store_is_pid_alive(old_pid) {
+        fail RenderQueueError {
+            message: "Another Dolly render queue runner (PID $old_pid) is still active; partial files were left untouched.",
+            is_active_runner_conflict: true,
+        }
+    }
+
+    // Reconcile persisted order against current specs.
+    let reconciled_order: Vec<str> = []
+    if payload.get_view("order") is .Some(ord) && ord.is_array() {
+        for i in 0..ord.len() {
+            if ord.at_view(i) is .Some(v) {
+                let id = v.as_str() ?? ""
+                if find_spec_index(specs, id).is_some() && !reconciled_order.any({ s => s == id }) {
+                    reconciled_order.push(id)
+                }
+            }
+        }
+    }
+    for id in engine.order {
+        if !reconciled_order.any({ s => s == id }) { reconciled_order.push(id.clone()) }
+    }
+    engine.order = reconciled_order
+    engine.wal_generation = old_gen
+
+    // Reconcile item states by canonical spec signature; dead in-flight items transition to PausedCrash.
+    let crashed_any = false
+    for i in 0..engine.specs.len() {
+        let spec = engine.specs[i].clone()
+        let sig = spec.canonical_spec_key()
+        let .Some(row) = items_val.get_view(spec.item_id) else { continue }
+        let row_sig = if row.get_view("spec_sha256") is .Some(v) { v.as_str() ?? "" } else { "" }
+        if row_sig != sig { continue }
+        let row_status_raw = if row.get_view("status") is .Some(v) { v.as_str() ?? "pending" } else { "pending" }
+        let parsed_item_status = parse_item_status(row_status_raw) ?? .Pending
+        let attempt = if row.get_view("attempt") is .Some(v) { (v.as_i64() ?? 0).to_u32() } else { 0 }
+        let out_dir = if row.get_view("checkpoint") is .Some(cp) {
+            if cp.get_view("output_dir") is .Some(od) { od.as_str() ?? "" } else { "" }
+        } else { "" }
+        let completed_passes: Vec<str> = []
+        if row.get_view("checkpoint") is .Some(cp) {
+            if cp.get_view("completed_passes") is .Some(arr) && arr.is_array() {
+                for j in 0..arr.len() {
+                    if arr.at_view(j) is .Some(pv) {
+                        if pv.as_str() is .Some(p) { completed_passes.push(p) }
+                    }
+                }
+            }
+        }
+        engine.items[i].status = parsed_item_status
+        engine.items[i].attempt = attempt
+        engine.items[i].max_retries = if spec.max_retries > MAX_RETRIES_LIMIT { MAX_RETRIES_LIMIT } else { spec.max_retries }
+        engine.items[i].checkpoint.output_dir = out_dir.clone()
+        engine.items[i].checkpoint.completed_passes = completed_passes
+        if parsed_item_status == .Preparing || parsed_item_status == .Running {
+            for removed in store.rq_store_cleanup_partials(spec.output_path, out_dir) {
+                engine.cleaned_partials.push(removed.clone())
+            }
+            engine.items[i].status = .PausedCrash
+            engine.items[i].error_code = "interrupted_by_crash"
+            engine.items[i].error = "Interrupted by crash; partials cleaned. Resume or retry when ready."
+            engine.items[i].finished_utc = now_utc.clone()
+            crashed_any = true
+        }
+    }
+
+    // Never auto-resume after a crash.
+    if crashed_any || old_status == .Running || old_status == .Pausing || old_status == .PausedAfterCrash {
+        engine.status = if crashed_any || old_status == .PausedAfterCrash { .PausedAfterCrash } else { .Paused }
+        engine.runner_pid = 0
+        engine.bump(now_utc)
+        let _ = store.rq_store_write_wal(engine.to_state_json())
+    } else {
+        engine.status = old_status
+        engine.runner_pid = 0
+    }
+    engine
+}

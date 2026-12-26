@@ -43,6 +43,14 @@ pub struct RenderArguments {
     pub mode: RunMode = .Execute,
     /// stop_on_error says whether to leave out the other items after one failed.
     pub stop_on_error: bool = false,
+    /// state_path is the optional WAL state file path (<queue>.state.json).
+    pub state_path: str = "",
+    /// resume explicitly resumes a paused or crash-recovered WAL queue.
+    pub resume: bool = false,
+    /// retry_failed resets failed or interrupted items to pending before running.
+    pub retry_failed: bool = false,
+    /// live requests live execution instead of offline validation.
+    pub live: bool = false,
 }
 
 /// CliRequest is what a command line asks for.
@@ -97,6 +105,9 @@ pub fn parse_arguments(argv: [str]) -> CliRequest fails { CliUsageError } {
                 .ValidateOnly => is_check = true,
                 .DryRun => is_dry = true,
                 .StopOnError => found.stop_on_error = true,
+                .Resume => found.resume = true,
+                .RetryFailed => found.retry_failed = true,
+                .Live => found.live = true,
                 _ => {},
             }
             continue
@@ -120,6 +131,7 @@ pub fn parse_arguments(argv: [str]) -> CliRequest fails { CliUsageError } {
 priv fn RenderArguments.set(mut arguments: RenderArguments, flag: Flag, value: str) fails { CliUsageError } {
     match flag {
         .Queue => arguments.queue = value.clone(),
+        .State => arguments.state_path = value.clone(),
         .Shot => arguments.shots.push(value.clone()),
         .Output => arguments.output = value.clone(),
         .Codec => arguments.settings.codec = value.clone(),

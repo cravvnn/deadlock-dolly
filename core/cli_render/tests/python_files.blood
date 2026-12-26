@@ -10,7 +10,7 @@ priv const QUEUE_FILES: str = r##"[["bad.dolly.json",{"format":"wrong"}],["q/goo
 "q/bom.json","﻿{\"items\": [{\"shot\": \"../a.dolly.json\", \"output\": \"a.mp4\"}]}"],["q/syntax.json","{no"],[
 "q/twice.json","{\"items\":[{\"shot\":\"a\",\"shot\":\"b\"}]}"],["q/list.json",[1]],["q/top.json",{"items":[{"shot":
 "../a.dolly.json","output":"a.mp4"}],"zeta":1,"alpha":2}],["q/format.json",{"format":"other","items":[{"shot":
-"../a.dolly.json","output":"a.mp4"}]}],["q/version.json",{"version":2,"items":[{"shot":"../a.dolly.json","output":
+"../a.dolly.json","output":"a.mp4"}]}],["q/version.json",{"version":3,"items":[{"shot":"../a.dolly.json","output":
 "a.mp4"}]}],["q/version_float.json","{\"version\":1.0,\"items\":[{}]}"],["q/version_true.json",{"version":true,"items"
 :[{"shot":"../a.dolly.json","output":"a.mp4"}]}],["q/defaults.json",{"defaults":[],"items":[{"shot":"../a.dolly.json",
 "output":"a.mp4"}]}],["q/default_name.json",{"defaults":{"speed":1},"items":[{"shot":"../a.dolly.json","output":"a.mp4"

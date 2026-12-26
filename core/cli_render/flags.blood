@@ -31,14 +31,23 @@ priv enum Flag {
     DryRun,
     /// StopOnError leaves out the other items after a failure.
     StopOnError,
+    /// State sets the optional WAL state file path (<queue>.state.json).
+    State,
+    /// Resume explicitly resumes a paused or crash-recovered WAL queue.
+    Resume,
+    /// RetryFailed resets failed/interrupted items to pending before running.
+    RetryFailed,
+    /// Live executes queue items live instead of offline validation.
+    Live,
 }
 
 /// ALL_FLAGS are the flags with their long names and their letters, in the order of the help.
-priv const ALL_FLAGS: [(Flag, str, str); 14] = [
+priv const ALL_FLAGS: [(Flag, str, str); 18] = [
     (.Help, "--help", "-h"), (.NoUi, "--no-ui", ""), (.Queue, "--queue", "-q"), (.Shot, "--shot", "-s"), (.Output, "--output", "-o"),
     (.Codec, "--codec", ""), (.Fps, "--fps", ""), (.ShutterSamples, "--shutter-samples", ""), (.ShutterAngle, "--shutter-angle", ""),
     (.Resolution, "--resolution", ""), (.Passes, "--passes", ""), (.ValidateOnly, "--validate-only", ""), (.DryRun, "--dry-run", ""),
-    (.StopOnError, "--stop-on-error", ""),
+    (.StopOnError, "--stop-on-error", ""), (.State, "--state", ""), (.Resume, "--resume", ""),
+    (.RetryFailed, "--retry-failed", ""), (.Live, "--live", ""),
 ]
 
 /// HELP_TEXT is the answer to --help.
@@ -59,6 +68,10 @@ Exit codes: 0 done, 2 wrong command line, 3 refused input, 4 failed item, 130 in
       --validate-only        check the inputs and stop
       --dry-run              check the inputs and list the planned items
       --stop-on-error        stop after the first item that fails
+      --state FILE           optional WAL state file path
+      --resume               resume a paused or crash-recovered queue
+      --retry-failed         reset failed/interrupted items to pending
+      --live                 execute queue items live
   -h, --help                 show this help"#
 
 /// Word is what a word of the command line is.
@@ -80,7 +93,7 @@ priv enum Word {
 /// takes_value says whether a value belongs to the flag.
 priv fn takes_value(flag: Flag) -> bool {
     match flag {
-        .Help | .NoUi | .ValidateOnly | .DryRun | .StopOnError => false,
+        .Help | .NoUi | .ValidateOnly | .DryRun | .StopOnError | .Resume | .RetryFailed | .Live => false,
         _ => true,
     }
 }

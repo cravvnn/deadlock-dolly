@@ -88,6 +88,50 @@ priv fn holds_uid(uids: [u32], uid: u32) -> bool {
     at < uids.len() && uids[at] == uid
 }
 
+/// ParentEdge records a (child_uid, parent_uid) dependency edge from PropAttach or IK object space.
+@derive(Copy, Eq)
+pub struct ParentEdge {
+    /// child_uid is the dependent object.
+    pub child_uid: u32,
+    /// parent_uid is the object that child_uid depends on.
+    pub parent_uid: u32,
+}
+
+/// would_create_cycle reports whether adding (child_uid depends on parent_uid) closes a cycle
+/// across active constraints, PropAttach edges, and IK Object-space edges.
+pub fn would_create_cycle(
+    constraints: [Constraint], extra_edges: [ParentEdge], child_uid: u32, parent_uid: u32,
+) -> bool {
+    // Collect active constraint, PropAttach, and IK object-space edges.
+    if child_uid == 0 || parent_uid == 0 { return false }
+    if child_uid == parent_uid { return true }
+    let edges: Vec<ParentEdge> = []
+    for item in constraints {
+        if !item.muted && item.slave_uid != 0 && item.target_uid != 0 {
+            edges.push(ParentEdge { child_uid: item.slave_uid, parent_uid: item.target_uid })
+        }
+    }
+    for edge in extra_edges {
+        if edge.child_uid != 0 && edge.parent_uid != 0 { edges.push(edge) }
+    }
+
+    // Walk transitive parents of parent_uid to check whether child_uid is reachable.
+    let visited: Vec<u32> = []
+    let stack: Vec<u32> = [parent_uid]
+    while !stack.is_empty() {
+        let .Ok(node) = try stack.pop() else { break }
+        if node == child_uid { return true }
+        if holds_uid(visited, node) { continue }
+        insert_uid(mut visited, node)
+        for edge in edges {
+            if edge.child_uid == node && !holds_uid(visited, edge.parent_uid) {
+                stack.push(edge.parent_uid)
+            }
+        }
+    }
+    false
+}
+
 /// insert_uid adds a uid to an ordered list unless it is there.
 priv fn insert_uid(mut uids: Vec<u32>, uid: u32) {
     if holds_uid(uids, uid) { return }

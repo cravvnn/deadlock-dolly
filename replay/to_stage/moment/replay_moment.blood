@@ -21,11 +21,25 @@ priv const MOMENT_FIELDS: [str; 12] = [
 /// CAMERA_SOURCES lists where the camera of a stage can come from.
 priv const CAMERA_SOURCES: [str; 3] = ["live_f9", "campath", "static"]
 
-/// normalize_stage_map returns the map to build a stage on. Every map but the hideout becomes midtown.
-pub fn normalize_stage_map(map: str) -> str {
-    let name = normalized(map)
-    if name == HIDEOUT_MAP || name == "hideout" { HIDEOUT_MAP.clone() } else { MIDTOWN_MAP.clone() }
+/// is_custom_map_slug reports whether name is a valid lowercase ASCII custom map slug.
+priv fn is_custom_map_slug(name: str) -> bool {
+    !name.is_empty() && name.len() <= 64 && std.bytes.of_str(name).all({ b =>
+        (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+    })
 }
+
+/// normalize_stage_map_with_custom preserves a valid custom map slug when allow_custom is true.
+pub fn normalize_stage_map_with_custom(map: str, allow_custom: bool) -> str {
+    // Map stock names explicitly and preserve valid custom slugs only when allow_custom is set.
+    let name = normalized(map)
+    if name == HIDEOUT_MAP || name == "hideout" { return HIDEOUT_MAP.clone() }
+    if name == MIDTOWN_MAP || name == "midtown" { return MIDTOWN_MAP.clone() }
+    if allow_custom && is_custom_map_slug(name) { return name }
+    MIDTOWN_MAP.clone()
+}
+
+/// normalize_stage_map returns the map to build a stage on. Every map but the hideout becomes midtown.
+pub fn normalize_stage_map(map: str) -> str { normalize_stage_map_with_custom(map, false) }
 
 /// ReplayMoment says which moment of which replay a stage shows. The user only reads it.
 @derive(Eq, Show)
@@ -104,7 +118,11 @@ pub fn ReplayMoment.from_json(value: std.json.Value, label: str = "Replay moment
     let source_tick = if has_member(value, "source_tick") { tick_of(value, "source_tick", label)? } else { 0 }
     let source_map = short_text(value, "source_map", 128, label)?
     let stage_map = first_member(value, ["stage_map"]) ?? text_value(MIDTOWN_MAP)
-    if stage_map.as_str() != .Some(MIDTOWN_MAP) && stage_map.as_str() != .Some(HIDEOUT_MAP) { fail refused("Stage mode supports dl_hideout and dl_midtown.") }
+    let stage_name = stage_map.as_str() ?? ""
+    let allow_custom_stage = !source_map.is_empty() && stage_name == source_map && is_custom_map_slug(stage_name)
+    if stage_name != MIDTOWN_MAP && stage_name != HIDEOUT_MAP && !allow_custom_stage {
+        fail refused("Stage mode supports dl_hideout and dl_midtown.")
+    }
 
     // Read the time and the flag.
     let time = if has_member(value, "match_time_s") { decimal_number(member(value, "match_time_s")) ?? -1.0 } else { 0.0 }

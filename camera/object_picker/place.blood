@@ -48,6 +48,9 @@ priv fn usual_look(object: PlacedObject) -> PlacedObject {
             light_type: fog.shape.light_type(), color: fog.color, intensity: fog.density, radius: size[0], inner_cone: size[1] / size[0],
             outer_cone: size[2] / size[0], softness: fog.edge_falloff, fog_height_falloff: fog.height_falloff, casts_shadows: false, ..object.clone()
         },
+        .CustomMesh => PlacedObject {
+            model: "", color: [1.0, 1.0, 1.0], casts_shadows: false, ..object.clone()
+        },
     }
 }
 

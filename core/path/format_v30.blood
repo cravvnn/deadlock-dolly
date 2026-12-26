@@ -4,8 +4,12 @@ namespace dolly_core
 pub const AOV_PROFILE_FORMAT_VERSION: u64 = 29
 /// CINEMA_CRAFT_FORMAT_VERSION is the shot file format version that introduced HUD presets, optical DOF, and dead eyes attach options.
 pub const CINEMA_CRAFT_FORMAT_VERSION: u64 = 30
+/// TIER1_CRAFT_FORMAT_VERSION introduced kill_feed settings and light mount extensions.
+pub const TIER1_CRAFT_FORMAT_VERSION: u64 = 31
+/// CUSTOM_MESH_FORMAT_VERSION introduced custom GLB/OBJ mesh and 3D text placed objects.
+pub const CUSTOM_MESH_FORMAT_VERSION: u64 = 32
 /// LATEST_FORMAT_VERSION is the newest shot file format version emitted by Dolly.
-pub const LATEST_FORMAT_VERSION: u64 = CINEMA_CRAFT_FORMAT_VERSION
+pub const LATEST_FORMAT_VERSION: u64 = CUSTOM_MESH_FORMAT_VERSION
 /// MAX_SHOT_SIDECAR_BYTES caps shot.json sidecar reads at 40 MiB for long fixed-step takes.
 pub const MAX_SHOT_SIDECAR_BYTES: u64 = 40 * 1024 * 1024
 
@@ -68,3 +72,20 @@ pub fn format_version_for_cinema_craft(flags: CinemaCraftFlags) -> u64 {
 
 /// attach_allows_dead_eyes_fields reports whether a shot format version permits dead eyes attach fields.
 pub fn attach_allows_dead_eyes_fields(version: u64) -> bool { version >= CINEMA_CRAFT_FORMAT_VERSION }
+
+/// requires_tier1_craft_version reports whether kill_feed or light mount extensions need format version 31.
+pub fn requires_tier1_craft_version(kill_feed_used: bool, has_light_mount_ext: bool) -> bool {
+    kill_feed_used || has_light_mount_ext
+}
+
+/// format_version_for_project computes the minimum shot format version for active v29..v32 features.
+pub fn format_version_for_project(
+    flags: CinemaCraftFlags, kill_feed_used: bool, has_light_mount_ext: bool, has_custom_mesh: bool,
+) -> u64 {
+    if has_custom_mesh { return CUSTOM_MESH_FORMAT_VERSION }
+    if requires_tier1_craft_version(kill_feed_used, has_light_mount_ext) { return TIER1_CRAFT_FORMAT_VERSION }
+    format_version_for_cinema_craft(flags)
+}
+
+/// shot_allows_kill_feed reports whether a shot format version permits the kill_feed field.
+pub fn shot_allows_kill_feed(version: u64) -> bool { version >= TIER1_CRAFT_FORMAT_VERSION }

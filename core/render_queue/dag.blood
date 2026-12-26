@@ -1,0 +1,67 @@
+namespace dolly_core.render_queue
+
+/// find_spec_index locates a QueueItemSpec by item_id.
+pub fn find_spec_index(specs: [QueueItemSpec], item_id: str) -> Option<u64> {
+    for i in 0..specs.len() {
+        if specs[i].item_id == item_id { return .Some(i) }
+    }
+    .None
+}
+
+/// validate_dag rejects self-dependencies, unknown dependency IDs, and dependency cycles.
+pub fn validate_dag(specs: [QueueItemSpec]) fails { RenderQueueError } {
+    for spec in specs {
+        for dep in spec.depends_on {
+            if dep == spec.item_id {
+                fail rq_err("Queue item '${spec.item_id}' cannot depend on itself.")
+            }
+            if find_spec_index(specs, dep).is_none() {
+                fail rq_err("Queue item '${spec.item_id}' depends on unknown item '$dep'.")
+            }
+        }
+    }
+    let state: Map<str, u8> = Map.new()
+    for spec in specs {
+        dfs_cycle(specs, spec.item_id, mut state)?
+    }
+}
+
+/// dfs_cycle checks for cycles from node (0=unvisited, 1=visiting, 2=done).
+priv fn dfs_cycle(specs: [QueueItemSpec], node: str, mut state: Map<str, u8>) fails { RenderQueueError } {
+    // Stop on finished nodes and reject back-edges into active recursion frames.
+    let cur = state.get(node) ?? 0
+    if cur == 2 { return }
+    if cur == 1 { fail rq_err("Cyclic queue dependency involving '$node'.") }
+    state.insert(node.clone(), 1)
+    if find_spec_index(specs, node) is .Some(idx) {
+        for dep in specs[idx].depends_on {
+            dfs_cycle(specs, dep, mut state)?
+        }
+    }
+    state.insert(node.clone(), 2)
+}
+
+/// validate_order checks that new_order is a permutation of order respecting every depends_on edge.
+pub fn validate_order(specs: [QueueItemSpec], order: [str], new_order: [str]) fails { RenderQueueError } {
+    if new_order.len() != order.len() {
+        fail rq_err("Reorder must contain the exact set of queue item IDs.")
+    }
+    let pos: Map<str, u64> = Map.new()
+    for i in 0..new_order.len() {
+        let id = new_order[i].clone()
+        if !order.any({ existing => existing == id }) || (try pos.get(id)).is_ok() {
+            fail rq_err("Reorder must contain the exact set of queue item IDs.")
+        }
+        pos.insert(id, i)
+    }
+    for id in new_order {
+        let .Some(spec_idx) = find_spec_index(specs, id) else { continue }
+        let item_pos = pos.get(id) ?? 0
+        for dep in specs[spec_idx].depends_on {
+            let dep_pos = pos.get(dep) ?? 0
+            if dep_pos >= item_pos {
+                fail rq_err("Cannot place '$id' before its dependency '$dep'.")
+            }
+        }
+    }
+}

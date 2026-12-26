@@ -3,8 +3,11 @@ namespace dolly_core.cli_render
 /// QUEUE_FORMAT is the name of the format in the file of a queue.
 pub const QUEUE_FORMAT: str = "dolly-render-queue"
 
-/// QUEUE_VERSION is the version of the format.
-pub const QUEUE_VERSION: i64 = 1
+/// QUEUE_VERSION is the newest supported version of the format.
+pub const QUEUE_VERSION: i64 = 2
+
+/// SUPPORTED_QUEUE_VERSIONS lists accepted manifest format versions.
+pub const SUPPORTED_QUEUE_VERSIONS: [i64; 2] = [1, 2]
 
 /// MAX_QUEUE_BYTES is the size of the largest file of a queue.
 pub const MAX_QUEUE_BYTES: u64 = 2097152
@@ -13,10 +16,13 @@ pub const MAX_QUEUE_BYTES: u64 = 2097152
 pub const MAX_QUEUE_ITEMS: u64 = 500
 
 /// QUEUE_FIELDS are the members of the file.
-priv const QUEUE_FIELDS: [str; 4] = ["format", "version", "defaults", "items"]
+priv const QUEUE_FIELDS: [str; 5] = ["format", "version", "name", "defaults", "items"]
 
 /// DEFAULT_FIELDS are the settings that a queue can give to all of its items.
-priv const DEFAULT_FIELDS: [str; 7] = ["codec", "fps", "shutter_samples", "shutter_angle", "resolution", "passes", "output_dir"]
+priv const DEFAULT_FIELDS: [str; 11] = [
+    "codec", "fps", "shutter_samples", "shutter_angle", "resolution", "passes", "output_dir",
+    "kind", "priority_group", "max_retries", "overrides",
+]
 
 /// Manifest is the file of a queue while Dolly reads it.
 priv struct Manifest {
@@ -59,7 +65,54 @@ pub fn parse_queue<F: RenderFiles>(mut files: F, path: str, bytes: [u8]) -> Rend
         let .Some(item) = items.at_view(i) else { continue }
         queue.items.push(read_item(manifest, mut files, item, i + 1, mut seen)?)
     }
+    validate_queue_dag(path, queue.items)?
     queue
+}
+
+/// validate_queue_dag verifies all depends_on references exist and contain no cycles.
+priv fn validate_queue_dag(path: str, items: [QueueItem]) fails { ValidationError } {
+    // Reject self-dependencies and unknown dependency IDs before cycle detection.
+    for item in items {
+        for dep in item.depends_on {
+            if dep == item.item_id || !items.any({ other => other.item_id == dep }) {
+                fail ValidationError {
+                    code: "invalid_depends_on",
+                    message: "Queue item '${item.item_id}' has invalid dependency '$dep'.",
+                    path: path.clone(),
+                    item_id: item.item_id.clone(),
+                }
+            }
+        }
+    }
+    let state: Map<str, u8> = Map.new()
+    for item in items {
+        visit_dep(path, items, item.item_id, mut state)?
+    }
+}
+
+/// visit_dep performs DFS cycle detection (0=unvisited, 1=visiting, 2=done).
+priv fn visit_dep(path: str, items: [QueueItem], node: str, mut state: Map<str, u8>) fails { ValidationError } {
+    // Reject back-edges into active DFS nodes and skip completed nodes.
+    let cur = state.get(node) ?? 0
+    if cur == 2 { return }
+    if cur == 1 {
+        fail ValidationError {
+            code: "dependency_cycle",
+            message: "Queue manifest contains a dependency cycle involving '$node'.",
+            path: path.clone(),
+            item_id: node.clone(),
+        }
+    }
+    state.insert(node.clone(), 1)
+    for item in items {
+        if item.item_id == node {
+            for dep in item.depends_on {
+                visit_dep(path, items, dep, mut state)?
+            }
+            break
+        }
+    }
+    state.insert(node.clone(), 2)
 }
 
 /// in_queue returns the error for the file of a queue.
@@ -82,7 +135,8 @@ priv fn queue_json(path: str, bytes: [u8], limit: u64) -> std.json.Value fails {
         if format.as_str() != .Some(QUEUE_FORMAT) { fail in_queue(path, "unsupported_queue_format", "Unsupported queue manifest format: ${shown(format)}") }
     }
     if payload.get_view("version") is .Some(version) {
-        if whole_number(version) != .Some(QUEUE_VERSION) {
+        let parsed_ver = whole_number(version)
+        if !SUPPORTED_QUEUE_VERSIONS.any({ allowed => parsed_ver == .Some(allowed) }) {
             fail in_queue(path, "unsupported_queue_version", "Unsupported queue manifest version: ${shown(version)}")
         }
     }

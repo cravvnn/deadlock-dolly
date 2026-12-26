@@ -112,7 +112,7 @@ test "link: the session says when it needs a tick" {
     let room = two_peers()?
     pass(mut room, 1.0)
     pass(mut room, 1.0)
-    assert room.peers[1].session.next_deadline() == .Some(120.0)
+    assert room.peers[1].session.next_deadline() == .Some(105.0)
     pass(mut room, 18.0)
     let _ = room.peers[1].session.due_block(room.now)
     room.peers[1].session.set_selected(3)

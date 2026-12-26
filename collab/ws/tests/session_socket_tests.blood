@@ -162,7 +162,7 @@ test "session socket: leaving says goodbye, and a silent server cannot hold it u
     let farewell = Frame { opcode: .Close, payload: SocketClose { code: 1000 }.encode() }.encode(.Some(noise))
     assert stage.seats[0].socket.run(mut stage.seats[0].session, stage.now).len() > 0 && stage.seats[0].socket.entropy_len() == 4
     assert stage.seats[0].socket.take_effects(noise, stage.now) == [.Write { connection: line, bytes: farewell }]
-    let ends_at = stage.now.seconds + 2.0
+    let ends_at = stage.now.seconds + 0.3
     assert stage.seats[0].socket.next_deadline() == .Some(ends_at)
     stage.seats[0].socket.tick(mut stage.seats[0].session, at_time(ends_at))
     assert stage.seats[0].socket.take_effects([], at_time(ends_at)) == [.Hangup { connection: line }]

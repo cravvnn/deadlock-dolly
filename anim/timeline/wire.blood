@@ -48,6 +48,35 @@ pub struct Playback {
     pub keys_edits: bool = false,
 }
 
+/// patch_header updates only sequence, flags, epoch, and playhead in the 48-byte DLYANM01 header.
+pub fn patch_header(move data: Vec<u8>, playback: Playback) -> Vec<u8> fails { TimelineError } {
+    // Validate buffer length and clamp playhead to the stored timeline duration.
+    if data.len() < HEADER_BYTES { fail invalid("DLYANM01 buffer is shorter than header") }
+    if !playback.playhead.is_finite() { fail invalid("Playhead must be a finite number") }
+    let old_flags = std.bytes.load_u32_le(data, 16)
+    let duration = dolly_anim.load_f32(data, 40)
+    let playhead = if playback.playhead < 0.0 { 0.0 } else if playback.playhead > duration { duration } else { playback.playhead }
+    let flags = (old_flags & LOOPS) | (if playback.keys_edits { AUTO_KEY } else { 0 })
+
+    // Rewrite only the mutable sequence, flags, epoch, and playhead header words.
+    write_u32_le(mut data, 8, playback.sequence)
+    write_u32_le(mut data, 16, flags)
+    write_u32_le(mut data, 36, playback.epoch)
+    let ph = std.bytes.Bytes.new()
+    dolly_anim.push_f32(mut ph, playhead)
+    let ph_bytes = std.bytes.Bytes.into_vec(move ph)
+    for i in 0..4 { data[44 + i] = ph_bytes[i] }
+    data
+}
+
+/// write_u32_le writes one little-endian u32 into data at byte offset at.
+priv fn write_u32_le(mut data: Vec<u8>, at: u64, value: u32) {
+    data[at] = (value & 0xFF).to_u8()
+    data[at + 1] = ((value >> 8) & 0xFF).to_u8()
+    data[at + 2] = ((value >> 16) & 0xFF).to_u8()
+    data[at + 3] = ((value >> 24) & 0xFF).to_u8()
+}
+
 /// pack returns the 56,624-byte block that sends the timeline to the game. Strips and keys of objects that are gone are left out.
 /// What an older move key does not say is taken from the object as it is now. An empty timeline keeps its duration and looping.
 pub fn Timeline.pack(timeline: Timeline, objects: [StageObject], playback: Playback) -> Vec<u8> fails { TimelineError } {

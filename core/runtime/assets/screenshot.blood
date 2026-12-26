@@ -13,7 +13,26 @@ pub const STILL_DURATION: f64 = 0.02
 /// STILL_CODEC is the lossless codec name used for still plates.
 pub const STILL_CODEC: str = "lossless"
 /// MAX_DIMENSION is the largest supported render width or height in pixels.
-pub const MAX_DIMENSION: i64 = 8192
+pub const MAX_DIMENSION: i64 = 16384
+
+/// RenderSizeChoice pairs a user-facing render size label with optional dimensions.
+@derive(Eq)
+pub struct RenderSizeChoice {
+    /// label is shown in the render size picker.
+    pub label: str,
+    /// dimensions holds width and height, or None for the game window size.
+    pub dimensions: Option<(i64, i64)>,
+}
+
+/// RENDER_SIZES lists the supported still and render capture dimensions.
+pub const RENDER_SIZES: [RenderSizeChoice; 6] = [
+    RenderSizeChoice { label: "Game window (no change)", dimensions: .None },
+    RenderSizeChoice { label: "1920 x 1080 (1080p)", dimensions: .Some((1920, 1080)) },
+    RenderSizeChoice { label: "3840 x 2160 (4K)", dimensions: .Some((3840, 2160)) },
+    RenderSizeChoice { label: "5120 x 2880 (5K)", dimensions: .Some((5120, 2880)) },
+    RenderSizeChoice { label: "7680 x 4320 (8K)", dimensions: .Some((7680, 4320)) },
+    RenderSizeChoice { label: "15360 x 8640 (16K tiled)", dimensions: .Some((15360, 8640)) },
+]
 /// FRAME_TIME_TOLERANCE is the maximum difference in seconds for aligned frame timestamps.
 pub const FRAME_TIME_TOLERANCE: f64 = 1e-6
 

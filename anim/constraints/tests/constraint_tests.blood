@@ -266,3 +266,11 @@ test "constraint choices keep their wire order" {
     for at in 0..ANCHORS.len() { assert ANCHORS[at].index().to_u64() == at && Anchor.from_name(ANCHORS[at].name()) == .Some(ANCHORS[at]) }
     for at in 0..EASINGS.len() { assert EASINGS[at].index().to_u64() == at && Easing.from_name(EASINGS[at].name()) == .Some(EASINGS[at]) }
 }
+
+test "would_create_cycle catches cycles across constraints and IK object-space edges" {
+    let con = Constraint { id: 1, slave_uid: 2, target_uid: 1 }
+    let extra = [ParentEdge { child_uid: 3, parent_uid: 2 }]
+    assert would_create_cycle([con.clone()], extra, 1, 3)
+    assert would_create_cycle([con.clone()], extra, 4, 4)
+    assert !would_create_cycle([con], extra, 4, 3)
+}

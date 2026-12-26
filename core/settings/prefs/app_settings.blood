@@ -36,6 +36,8 @@ pub struct LibraryState {
     pub skip_game_mods: bool = false,
     /// classic_map_no_snow suppresses seasonal snow and uses dusk skybox.
     pub classic_map_no_snow: bool = false,
+    /// custom_map_vpk is an optional custom .vpk map path (<= 512 chars, no NUL).
+    pub custom_map_vpk: str = "",
     /// ui_scale is "auto" or a supported scale id from UI_SCALE_IDS.
     pub ui_scale: str = "auto",
     /// collab holds Stage Collab preferences.
@@ -408,6 +410,22 @@ pub fn decode_settings_json(text: str) -> Result<AppSettings, str> {
     let _ = validate_settings(settings)?
     settings.migration_warnings = warnings
     .Ok(settings)
+}
+
+/// normalize_custom_map_vpk trims and validates a stored custom_map_vpk string, returning "" when invalid.
+pub fn normalize_custom_map_vpk(raw: str) -> str {
+    let cleaned = std.text.trim(raw)
+    if cleaned.len() > CUSTOM_MAP_VPK_MAX || cleaned.contains("\0") { return "" }
+    cleaned
+}
+
+/// validate_custom_map_vpk validates a custom_map_vpk string for saving to library.json.
+pub fn validate_custom_map_vpk(raw: str) -> Result<str, str> {
+    let cleaned = std.text.trim(raw)
+    if cleaned.len() > CUSTOM_MAP_VPK_MAX || cleaned.contains("\0") {
+        return .Err("custom_map_vpk must be a short plain path string.")
+    }
+    .Ok(cleaned)
 }
 
 /// merge_library_state applies library.json fields onto AppSettings without touching settings.json.

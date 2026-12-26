@@ -11,6 +11,8 @@ pub struct LiftOptions {
     pub selected_handle: i64 = 0,
     /// stage_map overrides the target stage map when set.
     pub stage_map: Option<str> = .None,
+    /// allow_custom preserves a validated custom map slug instead of mapping to midtown.
+    pub allow_custom: bool = false,
     /// pos_epsilon is the root move decimation tolerance in game units.
     pub pos_epsilon: f64 = DEFAULT_POS_EPSILON,
     /// yaw_epsilon is the root yaw decimation tolerance in degrees.
@@ -120,7 +122,9 @@ pub fn build_stage_from_lift<R: dolly_replay.to_stage.StageRules>(
         camera_position: payload.camera.position, camera_angles: payload.camera.angles,
         camera_fov: payload.camera.fov, heroes, scene_entities: scene_snaps,
     }
-    let stage_opts = dolly_replay.to_stage.StageOptions { name: proj_name, stage_map: options.stage_map.clone(), hold_s: span_s }
+    let stage_opts = dolly_replay.to_stage.StageOptions {
+        name: proj_name, stage_map: options.stage_map.clone(), allow_custom: options.allow_custom, hold_s: span_s,
+    }
     let project = try { dolly_replay.to_stage.build_stage(rules, snapshot, stage_opts)? } catch {
         dolly_replay.to_stage.StageError { message } => fail lift_err(message.clone()),
     }

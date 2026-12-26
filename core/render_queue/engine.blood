@@ -1,0 +1,408 @@
+namespace dolly_core.render_queue
+
+/// RenderQueueEngine holds the crash-safe render queue state machine and DAG scheduler.
+@derive(Eq)
+pub struct RenderQueueEngine {
+    /// status is the overall queue lifecycle state.
+    pub status: QueueStatus = .Idle,
+    /// runner_pid is the PID currently holding execution, or 0 when idle.
+    pub runner_pid: i64 = 0,
+    /// run_id identifies this queue session.
+    pub run_id: str = "",
+    /// updated_utc is the timestamp of the latest transition.
+    pub updated_utc: str = "",
+    /// wal_generation increments monotonically on every state transition.
+    pub wal_generation: u64 = 0,
+    /// specs holds the ordered item specifications.
+    pub specs: Vec<QueueItemSpec> = [],
+    /// order holds item IDs in execution priority order.
+    pub order: Vec<str> = [],
+    /// items holds mutable item states parallel to specs.
+    pub items: Vec<QueueItemState> = [],
+    /// cleaned_partials lists partial artifact paths selected for cleanup on recovery.
+    pub cleaned_partials: Vec<str> = [],
+}
+
+/// new_engine creates a validated RenderQueueEngine after checking DAG dependencies.
+pub fn new_engine(specs: [QueueItemSpec], run_id: str = "") -> RenderQueueEngine fails { RenderQueueError } {
+    // Validate dependencies and initialize item states from spec flags.
+    validate_dag(specs)?
+    let order: Vec<str> = []
+    let items: Vec<QueueItemState> = []
+    for spec in specs {
+        order.push(spec.item_id.clone())
+        items.push(QueueItemState {
+            item_id: spec.item_id.clone(),
+            status: if spec.enabled { .Pending } else { .Skipped },
+            spec_sha256: spec.canonical_spec_key(),
+            max_retries: if spec.max_retries > MAX_RETRIES_LIMIT { MAX_RETRIES_LIMIT } else { spec.max_retries },
+        })
+    }
+    RenderQueueEngine {
+        run_id: run_id.clone(),
+        specs: specs.to_vec(),
+        order,
+        items,
+    }
+}
+
+/// find_item_index locates an item state index by item_id.
+pub fn RenderQueueEngine.find_item_index(engine: RenderQueueEngine, item_id: str) -> Option<u64> {
+    for i in 0..engine.items.len() {
+        if engine.items[i].item_id == item_id { return .Some(i) }
+    }
+    .None
+}
+
+/// item_state returns a cloned snapshot of item_id's current state, if present.
+pub fn RenderQueueEngine.item_state(engine: RenderQueueEngine, item_id: str) -> Option<QueueItemState> {
+    let .Some(idx) = engine.find_item_index(item_id) else { return .None }
+    .Some(engine.items[idx].clone())
+}
+
+/// spec_of returns a cloned snapshot of item_id's spec, if present.
+pub fn RenderQueueEngine.spec_of(engine: RenderQueueEngine, item_id: str) -> Option<QueueItemSpec> {
+    let .Some(idx) = find_spec_index(engine.specs, item_id) else { return .None }
+    .Some(engine.specs[idx].clone())
+}
+
+/// bump increments wal_generation and records the latest UTC timestamp.
+pub fn RenderQueueEngine.bump(mut engine: RenderQueueEngine, now_utc: str) {
+    engine.wal_generation += 1
+    if !now_utc.is_empty() { engine.updated_utc = now_utc.clone() }
+}
+
+/// add_item appends a validated item to the queue.
+pub fn RenderQueueEngine.add_item(
+    mut engine: RenderQueueEngine, spec: QueueItemSpec, now_utc: str = "",
+) fails { RenderQueueError } {
+    // Reject duplicates and dependencies that introduce cycles.
+    if find_spec_index(engine.specs, spec.item_id).is_some() {
+        fail rq_err("Duplicate queue item id: ${spec.item_id}")
+    }
+    let candidate = engine.specs.clone()
+    candidate.push(spec.clone())
+    validate_dag(candidate)?
+
+    // Register the validated item and clear Completed status if new work was appended.
+    engine.specs.push(spec.clone())
+    engine.order.push(spec.item_id.clone())
+    engine.items.push(QueueItemState {
+        item_id: spec.item_id.clone(),
+        status: if spec.enabled { .Pending } else { .Skipped },
+        spec_sha256: spec.canonical_spec_key(),
+        max_retries: if spec.max_retries > MAX_RETRIES_LIMIT { MAX_RETRIES_LIMIT } else { spec.max_retries },
+    })
+    if engine.status == .Completed { engine.status = .Idle }
+    engine.bump(now_utc)
+}
+
+/// remove_item removes an inactive item that no other item depends on.
+pub fn RenderQueueEngine.remove_item(
+    mut engine: RenderQueueEngine, item_id: str, now_utc: str = "",
+) -> bool fails { RenderQueueError } {
+    // Refuse removal of active items or items still required by dependents.
+    let .Some(idx) = engine.find_item_index(item_id) else { return false }
+    if engine.items[idx].status == .Preparing || engine.items[idx].status == .Running {
+        fail rq_err("Cannot remove an active running item; skip or cancel first.")
+    }
+    for other in engine.specs {
+        if other.item_id != item_id && other.depends_on.any({ dep => dep == item_id }) {
+            fail rq_err("Cannot remove '$item_id' while '${other.item_id}' depends on it.")
+        }
+    }
+    let _ = try engine.specs.remove(idx)
+    let _ = try engine.items.remove(idx)
+    engine.order = [id.clone() for id in engine.order if id != item_id]
+    engine.bump(now_utc)
+    true
+}
+
+/// reorder replaces execution order after validating permutation and DAG precedence.
+pub fn RenderQueueEngine.reorder(
+    mut engine: RenderQueueEngine, new_order: [str], now_utc: str = "",
+) fails { RenderQueueError } {
+    validate_order(engine.specs, engine.order, new_order)?
+    engine.order = new_order.to_vec()
+    engine.bump(now_utc)
+}
+
+/// move_item shifts item_id by delta slots when the resulting order respects dependencies.
+pub fn RenderQueueEngine.move_item(mut engine: RenderQueueEngine, item_id: str, delta: i64, now_utc: str = "") -> bool {
+    // Locate item_id and verify target index lies inside queue bounds.
+    let pos: Option<u64> = .None
+    for i in 0..engine.order.len() {
+        if engine.order[i] == item_id { pos = .Some(i); break }
+    }
+    let .Some(idx) = pos else { return false }
+    let target = idx.to_i64() + delta
+    if target < 0 || target >= engine.order.len().to_i64() { return false }
+
+    // Swap adjacent positions and commit only when DAG ordering remains valid.
+    let proposed = engine.order.clone()
+    let dst = target.to_u64()
+    let tmp = proposed[idx].clone()
+    proposed[idx] = proposed[dst].clone()
+    proposed[dst] = tmp
+    if (try engine.reorder(proposed, now_utc)).is_err() { return false }
+    true
+}
+
+/// is_blocked_by_dep reports whether item_id waits on or is blocked by an upstream dependency.
+pub fn RenderQueueEngine.is_blocked_by_dep(engine: RenderQueueEngine, item_id: str) -> (bool, str) {
+    let .Some(spec_idx) = find_spec_index(engine.specs, item_id) else { return (false, "") }
+    for dep in engine.specs[spec_idx].depends_on {
+        let .Some(dep_idx) = engine.find_item_index(dep) else { return (true, "blocked: dependency '$dep' missing") }
+        let dep_status = engine.items[dep_idx].status
+        if dep_status == .Failed || dep_status == .Skipped || dep_status == .Cancelled {
+            return (true, "blocked: dependency '$dep' ${dep_status.name()}")
+        }
+        if dep_status != .Completed {
+            return (true, "waiting on '$dep'")
+        }
+    }
+    (false, "")
+}
+
+/// active_item_id returns the item currently in Preparing or Running state, if any.
+pub fn RenderQueueEngine.active_item_id(engine: RenderQueueEngine) -> Option<str> {
+    for id in engine.order {
+        if engine.find_item_index(id) is .Some(idx) {
+            let st = engine.items[idx].status
+            if st == .Preparing || st == .Running { return .Some(id.clone()) }
+        }
+    }
+    .None
+}
+
+/// next_runnable_item_id returns the first Pending item with all dependencies Completed.
+pub fn RenderQueueEngine.next_runnable_item_id(engine: RenderQueueEngine) -> Option<str> {
+    if engine.active_item_id().is_some() { return .None }
+    for id in engine.order {
+        let .Some(idx) = engine.find_item_index(id) else { continue }
+        if engine.items[idx].status != .Pending { continue }
+        let (blocked, _) = engine.is_blocked_by_dep(id)
+        if !blocked { return .Some(id.clone()) }
+    }
+    .None
+}
+
+/// finalize_idle_or_paused settles queue status after an item leaves active execution.
+priv fn RenderQueueEngine.finalize_idle_or_paused(mut engine: RenderQueueEngine) {
+    if engine.status == .Pausing {
+        engine.status = .Paused
+        engine.runner_pid = 0
+        return
+    }
+    if engine.next_runnable_item_id().is_none() && engine.active_item_id().is_none() {
+        let has_failed = engine.items.any({ it => it.status == .Failed })
+        engine.status = if has_failed { .Faulted } else { .Completed }
+        engine.runner_pid = 0
+    }
+}
+
+/// mark_preparing transitions a Pending item to Preparing while enforcing AttemptsBounded.
+pub fn RenderQueueEngine.mark_preparing(
+    mut engine: RenderQueueEngine, item_id: str, pid: i64 = 1, now_utc: str = "",
+) -> QueueItemState fails { RenderQueueError } {
+    // Guard single active item, Pending state, satisfied dependencies, and retry budget.
+    if engine.active_item_id().is_some() {
+        fail rq_err("Another render queue item is already active.")
+    }
+    let .Some(idx) = engine.find_item_index(item_id) else { fail rq_err("Unknown queue item '$item_id'.") }
+    if engine.items[idx].status != .Pending {
+        fail rq_err("Item '$item_id' is not pending (state=${engine.items[idx].status.name()}).")
+    }
+    let (blocked, reason) = engine.is_blocked_by_dep(item_id)
+    if blocked { fail rq_err("Item '$item_id' cannot start: $reason") }
+    if engine.items[idx].attempt >= engine.items[idx].max_retries + 1 {
+        fail rq_err("Item '$item_id' exceeded max retries (${engine.items[idx].max_retries}).")
+    }
+
+    // Transition the item into Preparing and advance queue metadata.
+    engine.items[idx].status = .Preparing
+    engine.items[idx].attempt += 1
+    engine.items[idx].started_utc = now_utc.clone()
+    engine.items[idx].finished_utc = ""
+    engine.items[idx].error_code = ""
+    engine.items[idx].error = ""
+
+    // Advance queue status and timestamp.
+    engine.status = .Running
+    engine.runner_pid = pid
+    engine.bump(now_utc)
+    engine.items[idx].clone()
+}
+
+/// mark_running transitions an active item into Running with an optional output directory.
+pub fn RenderQueueEngine.mark_running(
+    mut engine: RenderQueueEngine, item_id: str, output_dir: str = "", phase: str = "color", pid: i64 = 1, now_utc: str = "",
+) fails { RenderQueueError } {
+    // Mark item Running and update its active folder and phase.
+    let .Some(idx) = engine.find_item_index(item_id) else { fail rq_err("Unknown queue item '$item_id'.") }
+    engine.items[idx].status = .Running
+    if !output_dir.is_empty() { engine.items[idx].checkpoint.output_dir = output_dir.clone() }
+    engine.items[idx].checkpoint.phase = phase.clone()
+    engine.runner_pid = pid
+    engine.bump(now_utc)
+}
+
+/// update_progress updates checkpoint progress and completed passes for item_id.
+pub fn RenderQueueEngine.update_progress(
+    mut engine: RenderQueueEngine,
+    item_id: str,
+    phase: str = "",
+    frame: Option<i64> = .None,
+    fraction: Option<f64> = .None,
+    completed_pass: str = "",
+    now_utc: str = "",
+) {
+    // Clamp fraction and record newly finalized passes.
+    let .Some(idx) = engine.find_item_index(item_id) else { return }
+    if !phase.is_empty() { engine.items[idx].checkpoint.phase = phase.clone() }
+    if frame is .Some(n) { engine.items[idx].checkpoint.frame = n }
+    if fraction is .Some(f) {
+        let clamped = if f < 0.0 { 0.0 } else if f > 1.0 { 1.0 } else { f }
+        engine.items[idx].checkpoint.fraction = clamped
+    }
+    let bump_now = false
+    if !completed_pass.is_empty() && !engine.items[idx].checkpoint.completed_passes.any({ p => p == completed_pass }) {
+        engine.items[idx].checkpoint.completed_passes.push(completed_pass.clone())
+        bump_now = true
+    }
+    if bump_now { engine.bump(now_utc) }
+}
+
+/// mark_completed marks an active item Completed unless it was already skipped or cancelled.
+pub fn RenderQueueEngine.mark_completed(
+    mut engine: RenderQueueEngine, item_id: str, output_final: str = "", now_utc: str = "",
+) {
+    // Preserve Skipped or Cancelled overrides, otherwise record final output path.
+    let .Some(idx) = engine.find_item_index(item_id) else { return }
+    if engine.items[idx].status == .Skipped || engine.items[idx].status == .Cancelled { return }
+    engine.items[idx].status = .Completed
+    engine.items[idx].finished_utc = now_utc.clone()
+    engine.items[idx].output_final = if !output_final.is_empty() {
+        output_final.clone()
+    } else if find_spec_index(engine.specs, item_id) is .Some(sidx) {
+        engine.specs[sidx].output_path.clone()
+    } else { "" }
+
+    // Finalize checkpoint progress and settle queue status.
+    engine.items[idx].checkpoint.fraction = 1.0
+    engine.items[idx].checkpoint.phase = "done"
+    engine.finalize_idle_or_paused()
+    engine.bump(now_utc)
+}
+
+/// mark_failed transitions an item to Failed, bounds error text at 240 chars, and settles queue status.
+pub fn RenderQueueEngine.mark_failed(
+    mut engine: RenderQueueEngine, item_id: str, error: str, error_code: str = "render_failed", now_utc: str = "",
+) {
+    // Record bounded error message and settle queue status.
+    let .Some(idx) = engine.find_item_index(item_id) else { return }
+    engine.items[idx].status = .Failed
+    engine.items[idx].finished_utc = now_utc.clone()
+    engine.items[idx].error_code = error_code.clone()
+    engine.items[idx].error = if error.len() > 240 { error[..240].clone() } else { error.clone() }
+    engine.finalize_idle_or_paused()
+    engine.bump(now_utc)
+}
+
+/// request_pause pauses immediately when idle or marks Pausing while an item runs.
+pub fn RenderQueueEngine.request_pause(mut engine: RenderQueueEngine, now_utc: str = "") {
+    if engine.status != .Running { return }
+    if engine.active_item_id().is_none() {
+        engine.status = .Paused
+        engine.runner_pid = 0
+    } else {
+        engine.status = .Pausing
+    }
+    engine.bump(now_utc)
+}
+
+/// resume explicitly promotes PausedCrash items back to Pending and returns the queue to Idle.
+pub fn RenderQueueEngine.resume(mut engine: RenderQueueEngine, now_utc: str = "") {
+    if engine.active_item_id().is_some() { return }
+    for item in mut engine.items {
+        if item.status == .PausedCrash {
+            item.status = .Pending
+            item.error_code = ""
+            item.error = ""
+        }
+    }
+    match engine.status {
+        .Paused | .PausedAfterCrash | .Cancelled | .Faulted | .Idle => {
+            engine.status = .Idle
+            engine.runner_pid = 0
+            engine.bump(now_utc)
+        },
+        _ => {},
+    }
+}
+
+/// skip_item skips a non-completed, non-skipped item and settles queue status.
+pub fn RenderQueueEngine.skip_item(mut engine: RenderQueueEngine, item_id: str, now_utc: str = "") -> bool {
+    // Skip any item not already Completed or Skipped and settle queue status.
+    let .Some(idx) = engine.find_item_index(item_id) else { return false }
+    if engine.items[idx].status == .Completed || engine.items[idx].status == .Skipped { return false }
+    engine.items[idx].status = .Skipped
+    engine.items[idx].finished_utc = now_utc.clone()
+    engine.items[idx].error_code = "skipped_by_user"
+    engine.items[idx].error = "Skipped by user."
+
+    // Settle queue status after skipping.
+    engine.finalize_idle_or_paused()
+    engine.bump(now_utc)
+    true
+}
+
+/// retry_item resets an eligible item back to Pending while strictly enforcing AttemptsBounded.
+pub fn RenderQueueEngine.retry_item(mut engine: RenderQueueEngine, item_id: str, now_utc: str = "") -> bool {
+    // Enforce eligible states and RenderQueue.tla::AttemptsBounded.
+    let .Some(idx) = engine.find_item_index(item_id) else { return false }
+    let st = engine.items[idx].status
+    if st != .Failed && st != .PausedCrash && st != .Skipped && st != .Cancelled { return false }
+    if st == .Failed && engine.items[idx].attempt >= engine.items[idx].max_retries + 1 {
+        return false
+    }
+
+    // Reset error metadata and return the queue to Idle when stopped.
+    engine.items[idx].status = .Pending
+    engine.items[idx].error_code = ""
+    engine.items[idx].error = ""
+    engine.items[idx].finished_utc = ""
+    match engine.status {
+        .Completed | .Faulted | .Cancelled | .PausedAfterCrash => engine.status = .Idle,
+        _ => {},
+    }
+    engine.bump(now_utc)
+    true
+}
+
+/// retry_all_failed retries every Failed or PausedCrash item permitted by AttemptsBounded.
+pub fn RenderQueueEngine.retry_all_failed(mut engine: RenderQueueEngine, now_utc: str = "") -> u64 {
+    let count: u64 = 0
+    for id in engine.order.clone() {
+        if engine.find_item_index(id) is .Some(idx) {
+            let st = engine.items[idx].status
+            if (st == .Failed || st == .PausedCrash) && engine.retry_item(id, now_utc) {
+                count += 1
+            }
+        }
+    }
+    count
+}
+
+/// cancel_all marks every Pending, Preparing, or Running item as Cancelled and halts the queue.
+pub fn RenderQueueEngine.cancel_all(mut engine: RenderQueueEngine, now_utc: str = "") {
+    for item in mut engine.items {
+        if item.status == .Preparing || item.status == .Running || item.status == .Pending {
+            item.status = .Cancelled
+            item.finished_utc = now_utc.clone()
+        }
+    }
+    engine.status = .Cancelled
+    engine.runner_pid = 0
+    engine.bump(now_utc)
+}

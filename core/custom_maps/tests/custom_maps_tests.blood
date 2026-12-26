@@ -1,0 +1,71 @@
+namespace dolly_core.custom_maps
+
+test "validate_custom_map_name and staged relpaths enforce strict ASCII rules" {
+    assert validate_custom_map_name("my_arena_01")? == "my_arena_01"
+    assert (try validate_custom_map_name("")).is_err()
+    assert (try validate_custom_map_name("BadName")).is_err()
+    assert (try validate_custom_map_name("bad-slug")).is_err()
+    assert (try validate_custom_map_name("../escape")).is_err()
+
+    assert validate_staged_custom_map_relpath("cvar_unlocker/maps/my_arena_01.vpk")
+    assert validate_staged_custom_map_relpath("cvar_unlocker/pak05_dir.vpk")
+    assert validate_staged_custom_map_relpath("cvar_unlocker/pak05_000.vpk")
+    assert !validate_staged_custom_map_relpath("cvar_unlocker/pak04_dir.vpk")
+    assert !validate_staged_custom_map_relpath("cvar_unlocker/maps/../evil.vpk")
+    assert !validate_staged_custom_map_relpath("maps/my_arena_01.vpk")
+}
+
+test "weather_note_for_map_name disables baked collisions past 31 chars" {
+    let ok31 = weather_note_for_map_name("abcdefghijklmnopqrstuvwxyz01234")
+    assert ok31.0 && ok31.1.is_empty()
+    let long32 = weather_note_for_map_name("abcdefghijklmnopqrstuvwxyz012345")
+    assert !long32.0 && long32.1.contains("32 characters") && long32.1.contains("31")
+}
+
+test "inspect_custom_map_entries handles format A, format B, shards, and mod policy" {
+    let spec_a = inspect_custom_map_entries(
+        "/tmp/my_arena.vpk",
+        ["maps/my_arena/world.vwrld_c", "materials/maps/my_arena/wall.vmat_c"],
+        [0x7FFF],
+        [],
+        false,
+    )?
+    assert spec_a.map_name == "my_arena" && spec_a.format_kind == .MapVpk && spec_a.weather_supported
+    assert planned_staged_files(spec_a)? == ["cvar_unlocker/maps/my_arena.vpk"]
+    assert spec_a.display_label() == "my_arena (Custom)"
+
+    // Reject shard chosen directly as main input.
+    assert (try inspect_custom_map_entries("/tmp/pack_000.vpk", ["maps/pack/world.vwrld_c"], [0x7FFF], [], false)).is_err()
+
+    // Reject Format A referencing external shards.
+    assert (try inspect_custom_map_entries("/tmp/my_arena.vpk", ["maps/my_arena/world.vwrld_c"], [0], [], false)).is_err()
+
+    // Format B requires matching shards and fills contiguous pak slots.
+    assert (try inspect_custom_map_entries("/tmp/big_dir.vpk", ["maps/big/world.vwrld_c"], [0], [], false)).is_err()
+    let spec_b = inspect_custom_map_entries("/tmp/big_dir.vpk", ["maps/big/world.vwrld_c"], [0], ["big_000.vpk"], false)?
+    assert spec_b.format_kind == .AssetPack && !spec_b.weather_supported
+    assert planned_staged_files(spec_b)? == ["cvar_unlocker/pak05_000.vpk", "cvar_unlocker/pak05_dir.vpk"]
+    assert placeholder_paks_needed(true) == ["pak03_dir.vpk", "pak04_dir.vpk"]
+    assert placeholder_paks_needed(false).len() == 4
+
+    // Mod policy denies restricted overrides unless allow_mod_overrides is true.
+    let denied = try inspect_custom_map_entries(
+        "/tmp/bad.vpk",
+        ["maps/bad/world.vwrld_c", "scripts/game.vcfg"],
+        [0x7FFF],
+        [],
+        false,
+    )
+    match denied {
+        .Err(fault) => assert fault.is_policy_denial && !fault.evidence.is_empty(),
+        .Ok(_) => assert false,
+    }
+    let allowed = inspect_custom_map_entries(
+        "/tmp/bad.vpk",
+        ["maps/bad/world.vwrld_c", "scripts/game.vcfg"],
+        [0x7FFF],
+        [],
+        true,
+    )?
+    assert !allowed.mod_evidence.is_empty()
+}

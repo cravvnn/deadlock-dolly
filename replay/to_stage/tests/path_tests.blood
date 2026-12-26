@@ -43,3 +43,11 @@ test "a whole number has no fraction and fits 64 bits" {
     assert std.text.join(wrong, "; ") == ""
     assert truncated(1e300) == std.i64.MAX && truncated(-1e300) == std.i64.MIN && truncated(-2.9) == -2
 }
+
+test "normalize_stage_map_with_custom keeps validated custom slugs only when allowed" {
+    assert normalize_stage_map_with_custom("my_arena", false) == MIDTOWN_MAP
+    assert normalize_stage_map_with_custom("my_arena", true) == "my_arena"
+    assert normalize_stage_map_with_custom("dl_hideout", true) == HIDEOUT_MAP
+    assert normalize_stage_map_with_custom("Bad Slug!", true) == "bad_slug"
+    assert normalize_stage_map_with_custom("", true) == MIDTOWN_MAP
+}

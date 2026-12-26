@@ -70,7 +70,9 @@ pub const MAX_CLOCK_SKEW_MS: u64 = 300_000
 pub const PRESENCE_MAX_PER_SEC: u64 = 30
 
 /// PING_INTERVAL_MS is the time between two keepalive pings.
-pub const PING_INTERVAL_MS: u64 = 20_000
+pub const PING_INTERVAL_MS: u64 = 5_000
+/// PING_TIMEOUT_MS is the maximum time to wait for a keepalive pong before aborting.
+pub const PING_TIMEOUT_MS: u64 = 5_000
 
 /// MAX_TIMELINE_SECONDS is the longest playhead position or duration.
 pub const MAX_TIMELINE_SECONDS: f64 = 86400.0

@@ -1,0 +1,251 @@
+namespace dolly_core.render_queue
+
+/// STATE_FORMAT identifies the atomic render queue WAL journal format.
+pub const STATE_FORMAT: str = "dolly-render-queue-state"
+
+/// STATE_VERSION is the supported WAL journal schema version.
+pub const STATE_VERSION: i64 = 1
+
+/// MAX_STATE_BYTES caps WAL journal reads at 256 KiB.
+pub const MAX_STATE_BYTES: u64 = 256 * 1024
+
+/// MAX_CORRUPT_COPIES bounds quarantined corrupt WAL backups per queue.
+pub const MAX_CORRUPT_COPIES: u64 = 4
+
+/// MAX_RETRIES_LIMIT caps per-item max_retries configuration.
+pub const MAX_RETRIES_LIMIT: u32 = 5
+
+/// HEARTBEAT_SECONDS sets the minimum interval between progress WAL writes.
+pub const HEARTBEAT_SECONDS: f64 = 1.0
+
+/// QueueStatus names the overall lifecycle state of a render queue.
+@derive(Copy, Eq)
+pub enum QueueStatus {
+    /// Idle means no item is running and the queue has not ended.
+    Idle,
+    /// Running means one item is preparing or rendering.
+    Running,
+    /// Pausing means pause was requested while an item is active.
+    Pausing,
+    /// Paused means the queue stopped cleanly between items.
+    Paused,
+    /// PausedAfterCrash means recovery found an interrupted item and requires explicit resume.
+    PausedAfterCrash,
+    /// Cancelled means the user cancelled the queue.
+    Cancelled,
+    /// Completed means every runnable item completed without failures.
+    Completed,
+    /// Faulted means the queue stopped with at least one failed item.
+    Faulted,
+}
+
+/// name returns the canonical WAL string for a QueueStatus.
+pub fn QueueStatus.name(status: QueueStatus) -> str {
+    match status {
+        .Idle => "idle",
+        .Running => "running",
+        .Pausing => "pausing",
+        .Paused => "paused",
+        .PausedAfterCrash => "paused_after_crash",
+        .Cancelled => "cancelled",
+        .Completed => "completed",
+        .Faulted => "faulted",
+    }
+}
+
+/// parse_queue_status parses a canonical WAL QueueStatus string.
+pub fn parse_queue_status(raw: str) -> Option<QueueStatus> {
+    match raw {
+        "idle" => .Some(.Idle),
+        "running" => .Some(.Running),
+        "pausing" => .Some(.Pausing),
+        "paused" => .Some(.Paused),
+        "paused_after_crash" => .Some(.PausedAfterCrash),
+        "cancelled" => .Some(.Cancelled),
+        "completed" => .Some(.Completed),
+        "faulted" => .Some(.Faulted),
+        _ => .None,
+    }
+}
+
+/// ItemStatus names the lifecycle state of one render queue item.
+@derive(Copy, Eq)
+pub enum ItemStatus {
+    /// Pending waits for dependencies and runner selection.
+    Pending,
+    /// Preparing validates inputs and opens the take before recording starts.
+    Preparing,
+    /// Running is actively recording frames or passes.
+    Running,
+    /// PausedCrash marks an item interrupted by a dead runner process.
+    PausedCrash,
+    /// Completed finished cleanly and produced its final output.
+    Completed,
+    /// Failed terminated with an error.
+    Failed,
+    /// Skipped was disabled or skipped by the user.
+    Skipped,
+    /// Cancelled was cancelled before completion.
+    Cancelled,
+}
+
+/// name returns the canonical WAL string for an ItemStatus.
+pub fn ItemStatus.name(status: ItemStatus) -> str {
+    match status {
+        .Pending => "pending",
+        .Preparing => "preparing",
+        .Running => "running",
+        .PausedCrash => "paused_crash",
+        .Completed => "completed",
+        .Failed => "failed",
+        .Skipped => "skipped",
+        .Cancelled => "cancelled",
+    }
+}
+
+/// parse_item_status parses a canonical WAL ItemStatus string.
+pub fn parse_item_status(raw: str) -> Option<ItemStatus> {
+    match raw {
+        "pending" => .Some(.Pending),
+        "preparing" => .Some(.Preparing),
+        "running" => .Some(.Running),
+        "paused_crash" => .Some(.PausedCrash),
+        "completed" => .Some(.Completed),
+        "failed" => .Some(.Failed),
+        "skipped" => .Some(.Skipped),
+        "cancelled" => .Some(.Cancelled),
+        _ => .None,
+    }
+}
+
+/// RenderQueueError reports validation, transition, or conflict errors in the render queue.
+@derive(Eq)
+pub struct RenderQueueError {
+    /// message explains the failure for callers and logs.
+    pub message: str,
+    /// is_active_runner_conflict is true when another live PID owns the queue WAL.
+    pub is_active_runner_conflict: bool = false,
+}
+
+/// rq_err constructs a normal RenderQueueError.
+priv fn rq_err(message: str) -> RenderQueueError { RenderQueueError { message: message.clone() } }
+
+/// QueueCheckpoint holds resumable pass and progress state for one item.
+@derive(Eq)
+pub struct QueueCheckpoint {
+    /// completed_passes records finalized pass names preserved across crash recovery.
+    pub completed_passes: Vec<str> = [],
+    /// output_dir is the active take folder scanned for partial artifacts on recovery.
+    pub output_dir: str = "",
+    /// phase names the current execution phase.
+    pub phase: str = "",
+    /// frame is the latest written frame count.
+    pub frame: i64 = 0,
+    /// fraction is clamped progress in [0.0, 1.0].
+    pub fraction: f64 = 0.0,
+}
+
+/// QueueItemState stores mutable runtime state for one queue item.
+@derive(Eq)
+pub struct QueueItemState {
+    /// item_id identifies the item within the queue.
+    pub item_id: str,
+    /// status is the current lifecycle state.
+    pub status: ItemStatus = .Pending,
+    /// spec_sha256 pins the item spec so edited items reset cleanly on reload.
+    pub spec_sha256: str = "",
+    /// attempt counts started executions (bounded by max_retries + 1).
+    pub attempt: u32 = 0,
+    /// max_retries is the maximum allowed retry count (0..MAX_RETRIES_LIMIT).
+    pub max_retries: u32 = 1,
+    /// error_code is a short machine-readable error code.
+    pub error_code: str = "",
+    /// error is a bounded human-readable error message.
+    pub error: str = "",
+    /// started_utc records the UTC timestamp of the last start.
+    pub started_utc: str = "",
+    /// finished_utc records the UTC timestamp of the last finish.
+    pub finished_utc: str = "",
+    /// output_final records the final rendered output path on completion.
+    pub output_final: str = "",
+    /// checkpoint tracks resumable pass completion and progress.
+    pub checkpoint: QueueCheckpoint = QueueCheckpoint {},
+}
+
+/// QueueItemSpec describes the immutable specification of one render queue item.
+@derive(Eq)
+pub struct QueueItemSpec {
+    /// item_id uniquely identifies the item in the queue.
+    pub item_id: str,
+    /// shot_path is the source .dolly.json path.
+    pub shot_path: str = "",
+    /// output_path is the final output video or image path.
+    pub output_path: str = "",
+    /// shot_name is the short display label.
+    pub shot_name: str = "",
+    /// kind is "shot", "film_shot", "film_stitch", or "still".
+    pub kind: str = "shot",
+    /// mode is an optional render mode tag.
+    pub mode: str = "render",
+    /// film_path is an optional parent film manifest path.
+    pub film_path: str = "",
+    /// demo_path is an optional replay override path.
+    pub demo_path: str = "",
+    /// codec is the output codec name.
+    pub codec: str = "auto",
+    /// fps is the target frame rate.
+    pub fps: i64 = 60,
+    /// shutter_samples is the motion-blur sample count.
+    pub shutter_samples: i64 = 1,
+    /// shutter_angle is the motion-blur shutter angle.
+    pub shutter_angle: i64 = 180,
+    /// resolution is an optional WxH override.
+    pub resolution: str = "",
+    /// passes lists the requested render passes.
+    pub passes: Vec<str> = ["color"],
+    /// depends_on lists item ids that must complete before this item runs.
+    pub depends_on: Vec<str> = [],
+    /// priority_group is an optional grouping tag.
+    pub priority_group: str = "",
+    /// max_retries bounds retry attempts (0..MAX_RETRIES_LIMIT).
+    pub max_retries: u32 = 1,
+    /// trim_in_s is an optional trim start time in seconds.
+    pub trim_in_s: Option<f64> = .None,
+    /// trim_out_s is an optional trim end time in seconds.
+    pub trim_out_s: Option<f64> = .None,
+    /// enabled controls whether the item starts as Pending or Skipped.
+    pub enabled: bool = true,
+}
+
+/// short_summary builds the compact queue row summary capped at 51 characters.
+pub fn QueueItemSpec.short_summary(spec: QueueItemSpec) -> str {
+    // Format fps, codec, and up to two non-color pass names within 51 characters.
+    let text = "${spec.fps}fps ${spec.codec}"
+    let extras: Vec<str> = []
+    for pass in spec.passes {
+        if pass != "color" && extras.len() < 2 { extras.push(pass.clone()) }
+    }
+    if !extras.is_empty() { text = "$text +${std.text.join(extras, ",")}" }
+    if text.len() > 51 { text[..51].clone() } else { text }
+}
+
+/// canonical_spec_key produces a deterministic string signature used for WAL spec reconciliation.
+pub fn QueueItemSpec.canonical_spec_key(spec: QueueItemSpec) -> str {
+    // Concatenate all immutable item fields deterministically for WAL reconciliation.
+    let trim_in = if spec.trim_in_s is .Some(v) { "$v" } else { "" }
+    let trim_out = if spec.trim_out_s is .Some(v) { "$v" } else { "" }
+    let en = if spec.enabled { "1" } else { "0" }
+    let passes = std.text.join(spec.passes, ",")
+    let deps = std.text.join(spec.depends_on, ",")
+    let head = "${spec.item_id}|${spec.kind}|${spec.shot_path}|${spec.output_path}|${spec.demo_path}"
+    let mid = "${spec.codec}|${spec.fps}|${spec.shutter_samples}|${spec.shutter_angle}|${spec.resolution}"
+    "$head|$mid|$passes|$deps|$trim_in|$trim_out|$en"
+}
+
+/// is_terminal_item_status reports whether an item state stops further automatic execution.
+pub fn is_terminal_item_status(status: ItemStatus) -> bool {
+    match status {
+        .Completed | .Failed | .Skipped | .Cancelled => true,
+        _ => false,
+    }
+}

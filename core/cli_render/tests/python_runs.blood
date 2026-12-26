@@ -117,7 +117,7 @@ priv const PYTHON_RUNS: str = r##"[[["-q","q/good_queue.json"],"offline",0,[{"ev
 "item_id":"shot-003","shot":"/w/b.dolly.json","output":"/w/out/Mid_ Boss_.mp4","codec":"h264","fps":24,"passes":["color",
 "depth"]},{"event":"item_completed","index":3,"total":3,"item_id":"shot-003","status":"completed","output":
 "/w/out/Mid_ Boss_.mp4","duration_s":0,"message":""},{"event":"run_finished","exit_code":0,"ok":true,"mode":"execute",
-"completed":3,"skipped":0,"failed":0}]],[["-sa.dolly.json","-o=out/x.mov","--shutter-s","8","--res","640x480"],"offline",
+"completed":3,"skipped":0,"failed":0}]],[["-sa.dolly.json","-o=out/x.mov","--shutter-s","8","--reso","640x480"],"offline",
 0,[{"event":"run_started","mode":"execute","source":"cli","total_items":1,"enabled_items":1},{"event":"validation_ok",
 "item_count":1,"enabled_count":1,"items":[{"item_id":"shot-001","shot":"/w/a.dolly.json","shot_name":"Take A","output":
 "/w/out/x.mov","demo":null,"codec":"auto","fps":60,"shutter_samples":8,"shutter_angle":180,"resolution":"640x480",

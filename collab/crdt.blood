@@ -4,6 +4,9 @@ namespace dolly_collab
 @derive(Copy, Eq, Show)
 pub struct NoClock {}
 
+/// RECENT_KEY_HISTORY caps the incremental delta ring stored on a CollabDocument.
+priv const RECENT_KEY_HISTORY: u64 = 512
+
 /// CollabDocument is a map in which the last writer of each key wins.
 /// Merging is commutative, associative and idempotent, so replicas that saw the same operations agree in any order.
 pub struct CollabDocument {
@@ -11,6 +14,12 @@ pub struct CollabDocument {
     priv clock: Option<HybridClock>,
     /// entries holds the winning operation of each key, tombstones included.
     priv entries: std.BTreeMap<str, CrdtOp>,
+    /// version increments on every state mutation for incremental rebase deltas.
+    priv version: u64 = 0,
+    /// reset_version records the version of the most recent replace_state full reset.
+    priv reset_version: u64 = 0,
+    /// recent_keys keeps the newest (version, key) pairs for changed_keys_since queries.
+    priv recent_keys: Vec<(u64, str)> = [],
 }
 
 /// new returns an empty document that merges operations but cannot stamp local edits.
@@ -19,6 +28,36 @@ pub fn CollabDocument.new() -> CollabDocument { CollabDocument { clock: .None, e
 /// with_clock returns an empty document that stamps local edits with a clock.
 pub fn CollabDocument.with_clock(move clock: HybridClock) -> CollabDocument {
     CollabDocument { clock: .Some(move clock), entries: std.BTreeMap.new() }
+}
+
+/// version returns the monotonic mutation counter for incremental delta consumers.
+pub fn CollabDocument.version(doc: CollabDocument) -> u64 { doc.version }
+
+/// record_change advances doc.version and records key in the bounded recent history ring.
+priv fn CollabDocument.record_change(mut doc: CollabDocument, key: str) {
+    // Keep at most RECENT_KEY_HISTORY entries so memory stays bounded.
+    doc.version = doc.version + 1
+    if doc.recent_keys.len() >= RECENT_KEY_HISTORY {
+        let _ = try doc.recent_keys.remove(0)
+    }
+    doc.recent_keys.push((doc.version, key.clone()))
+}
+
+/// changed_keys_since returns keys changed since since_version, or None if a full sync is required.
+pub fn CollabDocument.changed_keys_since(doc: CollabDocument, since_version: u64) -> Option<Vec<str>> {
+    // Return empty for unchanged version or None when a full reset/eviction intervened.
+    if since_version == doc.version { return .Some([]) }
+    if since_version < doc.reset_version || since_version > doc.version { return .None }
+    if doc.recent_keys.is_empty() || doc.recent_keys[0].0 > since_version + 1 { return .None }
+    let keys: Vec<str> = []
+    let idx = doc.recent_keys.len()
+    while idx > 0 {
+        idx -= 1
+        let (ver, key) = doc.recent_keys[idx]
+        if ver <= since_version { break }
+        if !keys.any({ seen => seen == key }) { keys.push(key.clone()) }
+    }
+    .Some(keys)
 }
 
 /// apply_op merges an operation, given the wall time, and reports whether it won.
@@ -32,7 +71,9 @@ pub fn CollabDocument.apply_op(mut doc: CollabDocument, op: CrdtOp, now_ms: u64)
         if !op.beats(current) { return false }
     }
 
+    // Record the winning operation and advance the delta counter.
     doc.entries.insert(op.key.clone(), op.clone())
+    doc.record_change(op.key)
     true
 }
 
@@ -52,16 +93,37 @@ pub fn CollabDocument.import_state(mut doc: CollabDocument, state: std.json.Valu
 
 /// replace_state discards every entry and takes over a state. A malformed state changes nothing.
 pub fn CollabDocument.replace_state(mut doc: CollabDocument, state: std.json.Value, now_ms: u64) fails { ProtocolError } {
+    // Replace every entry and bump reset_version so older incremental deltas invalidate.
     let ops = state_to_ops(state)?
     doc.entries.clear()
-    let _ = doc.apply_ops(ops, now_ms)
+    for op in ops {
+        if doc.clock.take() is .Some(clock) {
+            clock.observe(op.hlc, now_ms)
+            doc.clock = .Some(move clock)
+        }
+        let beats = if doc.entries.get_view(op.key) is .Some(cur) { op.beats(cur) } else { true }
+        if beats { doc.entries.insert(op.key.clone(), op.clone()) }
+    }
+    doc.version = doc.version + 1
+    doc.reset_version = doc.version
+    doc.recent_keys.clear()
 }
 
 /// restore_entry puts back the entry a key had before a refused edit, or drops the key when it had none.
 pub fn CollabDocument.restore_entry(mut doc: CollabDocument, key: str, move entry: Option<CrdtOp>) {
     match move entry {
-        .Some(op) => doc.entries.insert(key.clone(), move op),
-        .None => { let _ = doc.entries.remove(key) },
+        .Some(op) => {
+            if doc.entries.get_view(key) is .Some(cur) {
+                if cur == op { return }
+            }
+            doc.entries.insert(key.clone(), move op)
+            doc.record_change(key)
+        },
+        .None => {
+            if doc.entries.get_view(key).is_none() { return }
+            let _ = doc.entries.remove(key)
+            doc.record_change(key)
+        },
     }
 }
 

@@ -251,7 +251,7 @@ test "the rules for names, models and bones match the Python app" {
 }
 
 test "the library and the hero props are those of the Python app" {
-    let kinds: [(ObjectKind, str); 4] = [(.Prop, "prop"), (.Light, "light"), (.Plume, "plume"), (.FogVolume, "fog_volume")]
+    let kinds: [(ObjectKind, str); 5] = [(.Prop, "prop"), (.Light, "light"), (.Plume, "plume"), (.FogVolume, "fog_volume"), (.CustomMesh, "custom_mesh")]
     assert LIBRARY.len() == LIBRARY_ROWS.len() && HERO_PROPS.len() == PROP_ROWS.len()
     for at in 0..LIBRARY.len() {
         let (id, label, kind, light) = LIBRARY_ROWS[at]

@@ -13,6 +13,8 @@ pub enum UiSetting {
     HideOwnHealth,
     /// SpectatorMode is how the game's own camera follows a hero.
     SpectatorMode,
+    /// UseSpectatorTeamColors switches between Amber/Sapphire (1) and Ally/Enemy (0) HUD colors.
+    UseSpectatorTeamColors,
 }
 
 /// name returns the name of a cvar.
@@ -23,6 +25,7 @@ pub fn UiSetting.name(setting: UiSetting) -> str {
         .FreeCursor => "hud_free_cursor",
         .HideOwnHealth => "citadel_hud_hide_own_health",
         .SpectatorMode => "citadel_spectator_mode",
+        .UseSpectatorTeamColors => "citadel_use_spectator_team_colors",
     }
 }
 

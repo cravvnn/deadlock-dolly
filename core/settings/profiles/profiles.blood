@@ -235,3 +235,23 @@ pub fn restore_decision(state: str, current_hash: str, original_hash: str, appli
     }
     .Conflict("video.txt changed during the Dolly session. Newer settings were left untouched.")
 }
+
+/// RuntimeAuditHost runs single or batched console queries for graphics profile auditing.
+pub trait RuntimeAuditHost {
+    /// cfg_audit_query executes one cvar lookup command.
+    fn cfg_audit_query(mut host: Self, name: str) -> str
+    /// cfg_audit_query_batch executes multiple cvar lookups in one batch, returning Err to fall back.
+    fn cfg_audit_query_batch(mut host: Self, names: [str]) -> Result<Vec<str>, str>
+}
+
+/// audit_runtime_queries fetches cvar outputs via batch when available and valid, else individually.
+pub fn audit_runtime_queries<H: RuntimeAuditHost>(mut host: H, names: [str]) -> Vec<str> {
+    if names.len() > 1 {
+        if host.cfg_audit_query_batch(names) is .Ok(batched) && batched.len() == names.len() {
+            return batched
+        }
+    }
+    let out: Vec<str> = []
+    for name in names { out.push(host.cfg_audit_query(name)) }
+    out
+}

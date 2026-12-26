@@ -120,7 +120,13 @@ pub enum PickAction {
     SetCitadelDofDistance { distance: f64 },
     /// SetFocusTarget locks DOF focus to uid and anchor.
     SetFocusTarget { uid: u64, anchor: u64, anchor_name: str },
-    /// RecordLastPick stores a validated light or constraint target pick.
+    /// SetLightIsolation locks a hero-only light to target_uid.
+    SetLightIsolation { light_uid: u64, target_uid: u64 },
+    /// SetLightLockTarget aims a light lock-on target at target_uid and anchor.
+    SetLightLockTarget { light_uid: u64, target_uid: u64, anchor: u64, anchor_name: str },
+    /// SetLightMountTarget mounts a light onto target_uid and anchor.
+    SetLightMountTarget { light_uid: u64, target_uid: u64, anchor: u64, anchor_name: str },
+    /// RecordLastPick stores a validated constraint target pick.
     RecordLastPick { intent: u64, kind: u64, uid: u64, anchor_name: str, context_uid: u64 },
 }
 
@@ -218,6 +224,19 @@ pub fn plan_pick_action(
             return .SetCitadelDofDistance { distance: commit.distance }
         }
         return .SetFocusTarget { uid: res.uid, anchor: commit.anchor, anchor_name }
+    }
+    if (commit.intent == INTENT_LIGHT_TARGET || commit.intent == INTENT_LIGHT_ISOLATION) && commit.kind != KIND_WORLD_SURFACE {
+        let is_lock_target = commit.intent == INTENT_LIGHT_TARGET && (commit.context_uid & 0x8000) != 0
+        let light_uid = commit.context_uid & 0x7FFF
+        if light_uid > 0 {
+            if commit.intent == INTENT_LIGHT_ISOLATION {
+                return .SetLightIsolation { light_uid, target_uid: res.uid }
+            }
+            if is_lock_target {
+                return .SetLightLockTarget { light_uid, target_uid: res.uid, anchor: commit.anchor, anchor_name }
+            }
+            return .SetLightMountTarget { light_uid, target_uid: res.uid, anchor: commit.anchor, anchor_name }
+        }
     }
     .RecordLastPick { intent: commit.intent, kind: commit.kind, uid: res.uid, anchor_name, context_uid: commit.context_uid }
 }

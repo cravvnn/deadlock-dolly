@@ -46,6 +46,62 @@ pub trait GameState {
     fn wait_seconds(mut game: Self, seconds: f64)
 }
 
+/// TRANSCRIPT_MARKER terminates a bounded console session transcript when full.
+pub const TRANSCRIPT_MARKER: str = "\n[Dolly console transcript limit reached; see recent console output.]\n"
+
+/// TranscriptState tracks bounded UTF-8 transcript writes without splitting multi-byte sequences.
+@derive(Eq)
+pub struct TranscriptState {
+    /// limit is the maximum transcript size in bytes.
+    pub limit: u64,
+    /// written is the number of bytes emitted so far.
+    pub written: u64 = 0,
+    /// is_full becomes true once the transcript reaches limit and writes stop.
+    pub is_full: bool = false,
+}
+
+/// new_transcript_state initializes a bounded transcript state, refusing limits smaller than TRANSCRIPT_MARKER.
+pub fn new_transcript_state(limit: u64) -> TranscriptState fails { GameFault } {
+    if limit < TRANSCRIPT_MARKER.len() { fail refused("Transcript limit is too small.") }
+    TranscriptState { limit }
+}
+
+/// append_chunk returns the exact UTF-8 bytes to append for text, honoring limit and TRANSCRIPT_MARKER.
+pub fn TranscriptState.append_chunk(mut state: TranscriptState, text: str) -> Vec<u8> {
+    // Check whether the transcript can still accept bytes.
+    if text.is_empty() || state.is_full { return [] }
+    if state.written >= state.limit {
+        state.is_full = true
+        return []
+    }
+    let remaining = state.limit - state.written
+    let data = std.bytes.of_str(text)
+    let room = if remaining > TRANSCRIPT_MARKER.len() { remaining - TRANSCRIPT_MARKER.len() } else { 0 }
+    if data.len() <= room {
+        state.written += data.len()
+        return data
+    }
+
+    // Back off from UTF-8 continuation bytes so no multi-byte character is truncated.
+    let cut = room
+    while cut > 0 && cut < data.len() && (data[cut] & 0xC0) == 0x80 { cut -= 1 }
+    let out: Vec<u8> = data[..cut].to_vec()
+
+    // Append the truncation marker and pad to the remaining byte limit.
+    let marker = std.bytes.of_str(TRANSCRIPT_MARKER)
+    let marker_take = if remaining - cut < marker.len() { remaining - cut } else { marker.len() }
+    for i in 0..marker_take { out.push(marker[i]) }
+    while out.len() < remaining { out.push(10u8) }
+    state.written += out.len()
+    state.is_full = true
+    out
+}
+
+/// batch_responses_match reports whether a batched console response matches the requested command count.
+pub fn batch_responses_match(command_count: u64, response_count: u64) -> bool {
+    command_count > 1 && command_count == response_count
+}
+
 /// refused creates a fault with a message.
 priv fn refused(message: str) -> GameFault { GameFault { message: message.clone() } }
 
