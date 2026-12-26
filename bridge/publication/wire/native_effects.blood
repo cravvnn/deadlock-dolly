@@ -32,6 +32,12 @@ pub fn attach_point_id(name: str) -> Option<u32> {
     }
 }
 
+/// ATTACH_MAGIC identifies the DLYATT01 camera-attach header block.
+pub const ATTACH_MAGIC: str = "DLYATT01"
+
+/// ATTACH_HEADER_SIZE is the packed byte length of DLYATT01 (<8s3I = 20 bytes).
+pub const ATTACH_HEADER_SIZE: u64 = 20
+
 /// ATTACH_FLAG_DEAD_EYES_HOLD holds the camera on death.
 pub const ATTACH_FLAG_DEAD_EYES_HOLD: u32 = 32
 
