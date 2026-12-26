@@ -15,7 +15,7 @@ pub const WIN32_MEDIA_MAPPING_SUFFIX: str = ".media"
 pub const WIN32_REPLAY_RING_PREFIX: str = "Local\\DollyReplayRing_"
 
 /// NATIVE_MAPPING_BYTES matches dolly::kMappingBytes in native/include/dolly_protocol.hpp.
-pub const NATIVE_MAPPING_BYTES: u64 = 2330624
+pub const NATIVE_MAPPING_BYTES: u64 = 2375680
 /// MEDIA_MAPPING_BYTES matches kMediaMappingBytes in native/include/dolly_media.hpp.
 pub const MEDIA_MAPPING_BYTES: u64 = 12288
 /// VISUALIZATION_MAPPING_BYTES matches kVisualizationMappingBytes in native/include/dolly_visualization.hpp.
@@ -56,8 +56,18 @@ pub const BLOCK_CON01: WireBlockSpec = WireBlockSpec { magic: "DLYCON01", offset
 pub const BLOCK_PFX03: WireBlockSpec = WireBlockSpec { magic: "DLYPFX03", offset: 2327328, size: 128, abi: 1 }
 /// BLOCK_ODOF1 describes the DLYODOF1 5-stage optical DOF block at offset 2327456.
 pub const BLOCK_ODOF1: WireBlockSpec = WireBlockSpec { magic: "DLYODOF1", offset: 2327456, size: 96, abi: 1 }
+/// BLOCK_KFD01 describes the DLYKFD01 killfeed overlay block at offset 2327552.
+pub const BLOCK_KFD01: WireBlockSpec = WireBlockSpec { magic: "DLYKFD01", offset: 2327552, size: 128, abi: 1 }
+/// BLOCK_LGT02 describes the DLYLGT02 light mount extension block at offset 2330624.
+pub const BLOCK_LGT02: WireBlockSpec = WireBlockSpec { magic: "DLYLGT02", offset: 2330624, size: 4128, abi: 1 }
+/// BLOCK_QUE01 describes the DLYQUE01 render queue status block at offset 2338816.
+pub const BLOCK_QUE01: WireBlockSpec = WireBlockSpec { magic: "DLYQUE01", offset: 2338816, size: 2248, abi: 1 }
+/// BLOCK_MSH01 describes the DLYMSH01 custom mesh registry block at offset 2342912.
+pub const BLOCK_MSH01: WireBlockSpec = WireBlockSpec { magic: "DLYMSH01", offset: 2342912, size: 20512, abi: 1 }
 /// BLOCK_AOV01 describes the DLYAOV01 MediaAovCommand inside the .media mapping at offset 6192.
 pub const BLOCK_AOV01: WireBlockSpec = WireBlockSpec { magic: "DLYAOV01", offset: 6192, size: 1024, abi: 1, is_media: true }
+/// BLOCK_OPT01 describes the DLYOPT01 optical still block inside the .media mapping at offset 7216.
+pub const BLOCK_OPT01: WireBlockSpec = WireBlockSpec { magic: "DLYOPT01", offset: 7216, size: 256, abi: 1, is_media: true }
 
 /// Win32ShmSys binds the C23 Win32 named shared-memory shim in win32_shm.c.
 pub extern service Win32ShmSys {
