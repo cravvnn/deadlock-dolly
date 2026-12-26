@@ -983,6 +983,7 @@ struct RailDesignState {
     }
     static constexpr int weather_tab_for_kara_section(int sec) noexcept {
         switch (static_cast<KaraSection>(sec)) {
+        case KaraSection::WeatherMain:
         case KaraSection::WeatherWind:
         case KaraSection::WeatherPrecip: return 0;
         case KaraSection::WeatherFog:

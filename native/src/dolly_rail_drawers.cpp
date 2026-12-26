@@ -8876,9 +8876,10 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                     if (lift_open) {
                         k::VGap(6);
                         k::Text(lift_badge, t::text_primary, k::Role::Small, 16);
-                        k::VGap(4);
-                        k::Text("Captures animated heroes, nearby Guardians/props, and camera motion into Stage.",
-                                t::text_muted, k::Role::Small, 16);
+                        k::VGap(6);
+                        k::Notice("Captures animated heroes, death ragdolls, nearby NPCs/props, "
+                                  "1:1 FX, and camera motion into Stage.",
+                                  t::text_muted);
                         k::VGap(8);
                         {
                             const char* lf_labels[3]{"Near camera", "Selected", "All"};
@@ -9586,6 +9587,14 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 list_ids.push_back(sid);
             }
             bool drew_rig_non_pose = false;
+            if (tab == kRailTabWeather && col == vis_cols[0]) {
+                static const char* const kWxTabs[4]{"Conditions", "Sky and fog",
+                                                    "Ground and lens", "Particles"};
+                d.weather_tab = std::clamp(d.weather_tab, 0, 3);
+                if (k::Segmented("##wx-page-tabs", &d.weather_tab, kWxTabs, 4, 0))
+                    sec.dirty_measure = true;
+                k::VGap(12);
+            }
             if (tab == kRailTabRig && col == vis_cols[0] && rig_has_char) {
                 const ss::Item& ritem = rig_scene_ptr->items[rig_sel];
                 if (d.sandbox.rig_page == 1) {
@@ -13706,19 +13715,10 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                             "Saved with the shot. Playback, scrubbing and export match exactly.",
                             nullptr, floating, measuring)) {
                         k::VGap(15);
-                        if (!floating && sec.dock[section_idx].tab == kRailTabWeather) {
-                            static const char* const kWxTabs[4]{"Conditions", "Sky and fog",
-                                                                "Ground and lens", "Particles"};
-                            d.weather_tab = std::clamp(d.weather_tab, 0, 3);
-                            if (k::Segmented("##wx-page-tabs", &d.weather_tab, kWxTabs, 4, 0))
-                                sec.dirty_measure = true;
-                        }
                         const bool show_cond =
                             floating || sec.dock[section_idx].tab != kRailTabWeather ||
                             d.weather_tab == 0;
                         if (show_cond) {
-                            if (!floating && sec.dock[section_idx].tab == kRailTabWeather)
-                                k::VGap(15);
                             {
                                 f::Greyed none(!published);
                                 int p_idx = std::clamp(preset, 0, 7);

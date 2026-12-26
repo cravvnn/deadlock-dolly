@@ -54,6 +54,9 @@ class _FakeFast:
 class _StubController(ctrl_mod.Controller):
     def __init__(self, *, stage_map=None, demo=None, custom_map=None) -> None:
         self._op_lock = threading.RLock()
+        self._state_lock = threading.RLock()
+        self._state: dict = {}
+        self._log_callback = None
         self._bridge = _FakeBridge()
         self._stage_map = stage_map
         self._demo = Path(demo) if demo else None
@@ -191,6 +194,7 @@ class HotSwitchTests(unittest.TestCase):
             self.assertIn(("restore_game_ui", None), c.log)
             self.assertIn(("cmd", "sv_cheats 1"), c.log)
             self.assertIn(("configure_editor", True, True, "panel"), c._bridge.calls)
+            self.assertEqual(c._state.get("startup_stage"), "editing_ready")
 
     def test_stage_to_replay_restores_stage_journals_and_loads_demo(self):
         with tempfile.TemporaryDirectory() as tmp:

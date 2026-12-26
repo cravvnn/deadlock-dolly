@@ -1112,10 +1112,11 @@ class RowLayout:
         return box
 
     def button(self, text, command=None, *, kind="secondary", state="normal", width=None):
+        fill = width == "fill"
         button = CanvasButton(self.canvas, text=text, command=command, kind=kind, scale=self.scale,
-                              plate=self.plate, width=width, state=state, surface=self.surface)
+                              plate=self.plate, width=None if fill else width, state=state, surface=self.surface)
         button.on_resize = self._notify
-        self.cells.append(_Cell("control", self._control(button)))
+        self.cells.append(_Cell("control", self._control(button), "fill" if fill else None))
         self._notify()
         return button
 
@@ -1194,7 +1195,10 @@ class RowLayout:
                 else:
                     widths[index] = px(s, cell.width)
             elif cell.kind in ("control", "custom"):
-                widths[index] = cell.obj.winfo_reqwidth()
+                if cell.width == "fill":
+                    fills.append(index)
+                else:
+                    widths[index] = cell.obj.winfo_reqwidth()
             elif cell.kind == "gap":
                 widths[index] = px(s, cell.width)
             elif cell.kind == "push":

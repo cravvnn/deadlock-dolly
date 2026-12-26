@@ -182,6 +182,23 @@ class RecordingSession:
                 )
                 if cancel_event is not None and cancel_event.is_set():
                     return {"state": "cancelled", "output_path": str(spec.output_path)}
+                if spec.mode == "stage":
+                    bridge_fn = getattr(self.controller, "_native_bridge", None)
+                    bridge = bridge_fn() if callable(bridge_fn) else None
+                    if bridge is not None:
+                        sb_fn = getattr(bridge, "configure_scene_sandbox", None)
+                        if callable(sb_fn) and getattr(project, "objects", None):
+                            try:
+                                sb_fn(project.objects, active=True, selected=-1, cache_dir="")
+                            except Exception:
+                                pass
+                        fx_fn = getattr(bridge, "configure_stage_fx", None)
+                        fx_cues = (getattr(project, "anim_timeline", None) or {}).get("fx") or ()
+                        if callable(fx_fn) and fx_cues:
+                            try:
+                                fx_fn(fx_cues)
+                            except Exception:
+                                pass
 
         # Guard resolution mismatch when explicitly requested on a live client.
         if spec.resolution:

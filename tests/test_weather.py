@@ -477,3 +477,12 @@ class DesktopScenePage(unittest.TestCase):
         count = len(sent), len(dirty)
         changed()
         self.assertEqual((len(sent), len(dirty)), count)
+
+    def test_replay_start_map_falls_back_to_dl_midtown_and_wx_tabs_stay_visible(self):
+        runtime = (ROOT / "native" / "src" / "dolly_weather_runtime_win.cpp").read_text(encoding="utf-8")
+        self.assertIn('map == "start"', runtime)
+        self.assertIn("is_replay_alias", runtime)
+        drawer = (ROOT / "native" / "src" / "dolly_rail_drawers.cpp").read_text(encoding="utf-8")
+        tabs_pos = drawer.index('k::Segmented("##wx-page-tabs"')
+        sec_pos = drawer.index('draw_kara_section_card(s, list_ids[i]')
+        self.assertLess(tabs_pos, sec_pos)

@@ -37,23 +37,23 @@ class RenderQueueCard:
         self.crash_var = tk.StringVar(card.host, value="")
 
         row = card.row()
-        self.add_btn = row.button("+ Add current shot", actions.add_current, kind="primary")
+        self.add_btn = row.button("+ Add current shot", actions.add_current, kind="primary", width="fill")
         row.gap(8)
-        self.load_btn = row.button("Load queue…", actions.load_manifest)
+        self.load_btn = row.button("Load queue…", actions.load_manifest, width="fill")
         row.gap(8)
-        self.save_btn = row.button("Save queue…", actions.save_manifest)
+        self.save_btn = row.button("Save queue…", actions.save_manifest, width="fill")
 
         self.crash_banner = card.text(textvariable=self.crash_var, top=6)
         self.crash_banner.set_visible(False)
 
         row2 = card.row(top=8)
-        self.start_btn = row2.button("Start / Resume", actions.start_or_resume)
+        self.start_btn = row2.button("Start / Resume", actions.start_or_resume, width="fill")
         row2.gap(8)
-        self.pause_btn = row2.button("Pause", actions.pause)
+        self.pause_btn = row2.button("Pause", actions.pause, width="fill")
         row2.gap(8)
-        self.retry_btn = row2.button("Retry failed", actions.retry_failed)
+        self.retry_btn = row2.button("Retry failed", actions.retry_failed, width="fill")
         row2.gap(8)
-        self.cancel_btn = row2.button("Cancel all", actions.cancel_all)
+        self.cancel_btn = row2.button("Cancel all", actions.cancel_all, width="fill")
 
         card.row(top=10, height=18).label(textvariable=self.status_var, tone="dim")
 
@@ -67,15 +67,15 @@ class RenderQueueCard:
         )
 
         row3 = card.row(top=10)
-        row3.button("Up", lambda: self._on_selected(actions.move_up))
+        row3.button("Up", lambda: self._on_selected(actions.move_up), width="fill")
         row3.gap(6)
-        row3.button("Down", lambda: self._on_selected(actions.move_down))
+        row3.button("Down", lambda: self._on_selected(actions.move_down), width="fill")
         row3.gap(6)
-        row3.button("Skip", lambda: self._on_selected(actions.skip_item))
+        row3.button("Skip", lambda: self._on_selected(actions.skip_item), width="fill")
         row3.gap(6)
-        row3.button("Retry", lambda: self._on_selected(actions.retry_item))
+        row3.button("Retry", lambda: self._on_selected(actions.retry_item), width="fill")
         row3.gap(6)
-        row3.button("Remove", lambda: self._on_selected(actions.remove_item))
+        row3.button("Remove", lambda: self._on_selected(actions.remove_item), width="fill")
 
     def _on_selected(self, fn: Callable[[str], object]) -> None:
         sel = self.tree.selection()

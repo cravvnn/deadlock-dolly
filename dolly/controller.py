@@ -7174,7 +7174,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             raise RuntimeError(
                 "Lift Replay Span to Stage requires an active Native replay session."
             )
-        if getattr(self, "_stage", None) is not None:
+        if getattr(self, "_stage_map", None) is not None:
             raise RuntimeError(
                 "Lift Replay Span to Stage is available only in Replay sessions."
             )
@@ -7494,6 +7494,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._game_ui_visible = True
                 bridge.configure_editor(enabled=True, stage=True, owner="panel")
                 self.probe()
+                if callable(getattr(self, "_message", None)):
+                    self._message("Stage ready.", startup_stage="editing_ready")
                 return self.status()
             except Exception:
                 if stopped:
@@ -7525,8 +7527,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._demo = Path(validated)
                 self._native_active = self._native_manual = False
                 self._game_ui_visible = True
-                self._finish_replay_startup(bridge, initial_frame, cancel_event)
                 bridge.configure_editor(enabled=True, stage=False, owner="panel")
+                self._finish_replay_startup(bridge, initial_frame, cancel_event)
                 self._reassert_session_look_cvars(include_heavy=False, best_effort=True)
                 self.probe()
                 return self.status()
@@ -7568,8 +7570,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._demo = target
                 self._native_active = self._native_manual = False
                 self._game_ui_visible = True
-                self._finish_replay_startup(bridge, initial_frame, cancel_event)
                 bridge.configure_editor(enabled=True, stage=False, owner="panel")
+                self._finish_replay_startup(bridge, initial_frame, cancel_event)
                 self._reassert_session_look_cvars(include_heavy=False, best_effort=True)
                 self.probe()
                 return self.status()
@@ -7612,6 +7614,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 self._game_ui_visible = True
                 bridge.configure_editor(enabled=True, stage=True, owner="panel")
                 self.probe()
+                if callable(getattr(self, "_message", None)):
+                    self._message("Stage ready.", startup_stage="editing_ready")
                 return self.status()
             except Exception:
                 if stopped:

@@ -4880,15 +4880,11 @@ def dispatch(app, event, bridge, *, publish):
                 kind = outcome[0] if isinstance(outcome, tuple) and outcome else "err"
                 if kind == "ok":
                     proj_obj, saved_p = outcome[1], outcome[2]
-                    if proj_obj is not None and hasattr(app, "_load_project"):
-                        try:
-                            app._load_project(proj_obj, path=saved_p)
-                        except TypeError:
-                            app.project = proj_obj
-                            app.project_path = saved_p
+                    if proj_obj is not None and callable(getattr(app, "_adopt_loaded_project", None)):
+                        app._adopt_loaded_project(proj_obj, saved_p)
                     elif proj_obj is not None:
                         app.project = proj_obj
-                        app.project_path = saved_p
+                        app.file_path = saved_p
                     app.controller._replay_lift_state = 0
                     app._replay_lift_pending_path = None
                     app._replay_lift_pending_project = None
@@ -4908,7 +4904,7 @@ def dispatch(app, event, bridge, *, publish):
             )
             return True
 
-        if app.controller.stage_session is not None:
+        if getattr(app.controller, "_stage_map", None):
             app.status_text.set("Lift to Stage is available only in Replay sessions.")
             return True
         mode_id = _whole(raw_val, 0, 2, "hero filter")

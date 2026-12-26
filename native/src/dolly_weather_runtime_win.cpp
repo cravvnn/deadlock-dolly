@@ -577,10 +577,16 @@ std::shared_ptr<map_grid::MapGrid> bake_grid(std::string map) {
         throw std::runtime_error("no game or cache folder");
     const auto overlay_maps = overlay_maps_directory();
     const auto stock_maps = game / L"citadel" / L"maps";
+    // Deadlock match replays record map_name="start" (a 177 KB menu stub VPK)
+    // while playing Midtown; treat stock replay aliases as dl_midtown so
+    // Replay weather always bakes against the real Midtown geometry while
+    // missing custom Stage maps still fail cleanly.
+    const bool is_replay_alias =
+        map == "start" || map == "street_test" || map == "dl_streets" || map == "citadel_main";
     const bool allow_midtown_fallback =
-        map.empty() || map == "dl_midtown" || map == "dl_hideout";
+        map.empty() || is_replay_alias || map == "dl_midtown" || map == "dl_hideout";
     std::vector<std::pair<std::string, std::filesystem::path>> candidates;
-    if (!map.empty()) {
+    if (!map.empty() && !is_replay_alias) {
         if (!overlay_maps.empty())
             candidates.emplace_back(map, overlay_maps / (map + ".vpk"));
         candidates.emplace_back(map, stock_maps / (map + ".vpk"));

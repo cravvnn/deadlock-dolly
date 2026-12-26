@@ -185,13 +185,12 @@ class ExportPage:
         self.screenshot_card = main.add_card("Screenshot (High-Res Still)", info=SCREENSHOT_INFO)
         self.film_strip_panel = None
         if commands.film_strip_callbacks is not None:
-            from ..film_gui import FilmStripPanel
+            from ..film_gui import FilmStripCard
             fcard = main.add_card(
                 "Film Sequence (.dlyfilm)",
                 info="Sequence Replay and Stage shots, 4-way hot-switch without relaunching, and stitch into one MP4 + .otio/.edl.",
             )
-            self.film_strip_panel = FilmStripPanel(fcard.host, callbacks=commands.film_strip_callbacks)
-            fcard.block(self.film_strip_panel, top=8, height=360)
+            self.film_strip_panel = FilmStripCard(fcard, callbacks=commands.film_strip_callbacks)
         self.render_queue_card = None
         if commands.render_queue_actions is not None:
             from .render_queue_ui import RenderQueueCard

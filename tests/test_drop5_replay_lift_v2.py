@@ -601,6 +601,68 @@ class ReplayLiftV2RagdollAndFxTests(unittest.TestCase):
         self.assertTrue(stage_fx.valid_action(1, 95, [stage_fx.EDIT_DELETE, 0, 0, 0, 0, 0, 0]))
         self.assertFalse(stage_fx.valid_action(1, 96, [stage_fx.EDIT_DELETE, 0, 0, 0, 0, 0, 0]))
 
+    def test_replay_lift_to_stage_dispatch_uses_stage_map_and_adopt_loaded_project(self) -> None:
+        from types import SimpleNamespace
+        from dolly import editor_dispatch
+
+        class _Var:
+            def __init__(self, v=""):
+                self._v = v
+            def set(self, v):
+                self._v = v
+            def get(self):
+                return self._v
+
+        lifted_calls = []
+        transitions = []
+        adopted = []
+        fake_proj = Project(name="Lifted Test")
+
+        class _Ctrl:
+            _stage_map = None
+            _replay_lift_state = 0
+
+            def lift_replay_span_to_stage(self, **kwargs):
+                lifted_calls.append(kwargs)
+                return fake_proj, Path("C:/tmp/lifted.dolly.json")
+
+            def transition_replay_to_stage_in_place(self, *, stage_map="dl_midtown"):
+                transitions.append(stage_map)
+                return {"stage": True}
+
+        app = SimpleNamespace(
+            controller=_Ctrl(),
+            project=Project(name="Replay"),
+            status_text=_Var(),
+            _adopt_loaded_project=lambda proj, fp: adopted.append((proj.name, fp)),
+            _submit=lambda _label, fn, complete=None: complete(fn()) if complete else fn(),
+        )
+        pubs = []
+        bridge = SimpleNamespace()
+
+        # Op 0: Lift to Stage in Replay (controller has _stage_map=None, no stage_session attr).
+        handled = editor_dispatch.dispatch(
+            app,
+            {"action": "replay_lift_to_stage", "value": 0.0, "pose": [0, 0, 0, 0, 0, 0, 0]},
+            bridge,
+            publish=lambda: pubs.append(True),
+        )
+        self.assertTrue(handled)
+        self.assertEqual(len(lifted_calls), 1)
+        self.assertEqual(app.controller._replay_lift_state, 2)
+
+        # Op 10: Open in Stage calls _adopt_loaded_project (not nonexistent _load_project).
+        handled_open = editor_dispatch.dispatch(
+            app,
+            {"action": "replay_lift_to_stage", "value": 10.0, "pose": [0, 0, 0, 0, 0, 0, 0]},
+            bridge,
+            publish=lambda: pubs.append(True),
+        )
+        self.assertTrue(handled_open)
+        self.assertEqual(transitions, ["dl_midtown"])
+        self.assertEqual(adopted, [("Lifted Test", Path("C:/tmp/lifted.dolly.json"))])
+        self.assertEqual(app.controller._replay_lift_state, 0)
+
     def test_ragdoll_transition_cap_never_exceeds_max_move_keys(self) -> None:
         # P1-4: Dense noisy samples + mid-span ragdoll transition stay <= 256 move keys.
         samples = []
