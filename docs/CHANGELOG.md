@@ -14,9 +14,9 @@
   **Before:** combining rendered shots into one edit or moving cuts and transitions into an external NLE had to be assembled manually outside Dolly.
   **After:** **Queue & stitch film** runs a crash-safe Render Queue DAG that renders each shot and stitches the final MP4 automatically (lossless stream copy for matching cuts, or normalized `xfade` / `acrossfade` with silent-track synthesis for dissolves, fades, wipes, and mixed audio), plus one-click OpenTimelineIO (`.otio`) and CMX 3600 (`.edl`) export.
 
-- **Replay Weather Map-Grid Fix, Always-Visible Weather Sub-Tabs & Kara Desktop Export Polish.**
-  **Before:** turning on Weather inside Deadlock replays (`map="start"`) failed to bake the map grid against `dl_midtown.vpk`, collapsing Weather hid its four sub-tab buttons, and the desktop Film Sequence and Render Queue cards had mismatched button styling and extra right-hand whitespace.
-  **After:** Replay weather resolves Deadlock's stock replay map aliases straight to `dl_midtown.vpk`, the four Weather sub-tabs (`Conditions`, `Sky and fog`, `Ground and lens`, `Particles`) stay pinned at the top of the Weather drawer, and both desktop **Film Sequence** and **Render Queue** cards use matching full-width Kara rounded button bars.
+- **Replay Weather Fix, Rack Focus Cinematic Playback Fix & Kara Desktop Export Polish.**
+  **Before:** turning on Weather inside Deadlock replays (`map="start"`) failed to bake the map grid against `dl_midtown.vpk`, collapsing Weather hid its four sub-tab buttons, playing a cinematic with Citadel DOF + Rack Focus enabled without an explicit focus-distance track failed with `"Native effect count does not match the shot"`, and the desktop Film Sequence and Render Queue cards had mismatched button styling and extra right-hand whitespace.
+  **After:** Replay weather resolves Deadlock's stock replay map aliases straight to `dl_midtown.vpk`, the four Weather sub-tabs (`Conditions`, `Sky and fog`, `Ground and lens`, `Particles`) stay pinned at the top of the Weather drawer, native playback accounts for Rack Focus's automatic focus-distance binding cleanly, and both desktop **Film Sequence** and **Render Queue** cards use matching full-width Kara rounded button bars.
 
 ### Deadlock Dolly v0.9.28-beta
 

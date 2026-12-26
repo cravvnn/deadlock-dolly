@@ -6271,7 +6271,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         paused_clock = None
         previous_phase = start
         previous_poll = began
-        expected_effects = len(project.evaluate(start)["cvars"])
+        from .native_effects import expected_native_effect_count
+        expected_effects = expected_native_effect_count(project, start)
         updates = 0
         finished = False
         failure = None

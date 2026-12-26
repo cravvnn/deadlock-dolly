@@ -513,3 +513,32 @@ class DispatchTests(unittest.TestCase):
         self.assertEqual(app.project.cinema.shake_keys, ())
         # Undo restores the deleted key list cleanly.
         self.assertEqual(len(app.shot_history.move().project.cinema.shake_keys), 1)
+
+    def test_expected_native_effect_count_includes_rack_focus_binding(self):
+        from dolly.native_effects import expected_native_effect_count
+        from dolly.path import Keyframe, Project
+
+        keys = [Keyframe(0.0, 0, 0, 0, 0, 0, 0, 75), Keyframe(2.0, 100, 0, 0, 0, 0, 0, 75)]
+        # Citadel DOF without focus_distance + Rack Focus enabled => native adds +1 binding.
+        p_rack = Project(
+            name="RackOnly",
+            keyframes=keys,
+            setup_values={
+                "r_citadel_depthoffield_enable": 1,
+                "r_citadel_depthoffield_aperture_diameter": 1.2,
+            },
+            cinema=cinema.CinemaSettings(focus_uid=cinema.replay_hero_uid(5)),
+        )
+        self.assertEqual(expected_native_effect_count(p_rack, 0.0), 3)
+        # If focus_distance is already authored, no extra binding is added.
+        p_explicit = replace(
+            p_rack,
+            setup_values={
+                **p_rack.setup_values,
+                "r_citadel_depthoffield_focus_distance": 250.0,
+            },
+        )
+        self.assertEqual(expected_native_effect_count(p_explicit, 0.0), 3)
+        # With Rack Focus off, count stays exact.
+        p_no_rack = replace(p_rack, cinema=cinema.CinemaSettings(focus_uid=0))
+        self.assertEqual(expected_native_effect_count(p_no_rack, 0.0), 2)

@@ -149,6 +149,26 @@ def compile_attach(project):
     return bytes(result)
 
 
+def expected_native_effect_count(project: Project, start: float = 0.0) -> int:
+    """Count of distinct native effect bindings expected during playback.
+
+    Matches NativeEffectState::apply(): when Citadel DOF is bound and cinema
+    rack focus is enabled without an authored focus-distance cvar, native binds
+    r_citadel_depthoffield_focus_distance automatically (+1).
+    """
+    cvars = project.evaluate(start)["cvars"]
+    count = len(cvars)
+    cine = getattr(project, "cinema", None)
+    if (
+        "r_citadel_depthoffield_enable" in cvars
+        and "r_citadel_depthoffield_focus_distance" not in cvars
+        and cine is not None
+        and bool(getattr(cine, "focus_enabled", False))
+    ):
+        count += 1
+    return count
+
+
 def compile_effects(project):
     if not isinstance(project, Project):
         raise ValueError("Native effect compilation requires a Project")
