@@ -203,10 +203,8 @@ class Drop6SceneBakeAndUsdTests(unittest.TestCase):
 
 class Drop6MapBuilderAndMemoryTests(unittest.TestCase):
     def test_foliage_alpha_coverage_binary_search_preserves_leaf_density(self) -> None:
-        from PIL import Image
-
         # Construct a 256x256 sparse thin-leaf foliage alpha mask (~22% coverage)
-        # where naive Lanczos blurs thin twigs below 0.5 and destroys coverage.
+        # where naive box/Lanczos downscaling blurs thin twigs below 0.5 and destroys coverage.
         rng = np.random.default_rng(42)
         rgba = np.zeros((256, 256, 4), dtype=np.uint8)
         rgba[:, :, 1] = 150  # leafy green
@@ -220,12 +218,11 @@ class Drop6MapBuilderAndMemoryTests(unittest.TestCase):
         full_cov = float(np.mean((alpha / 255.0) >= 0.5))
         self.assertGreater(full_cov, 0.08)
 
-        im = Image.fromarray(rgba, mode="RGBA")
-        naive = im.resize((64, 64), Image.Resampling.LANCZOS)
-        naive_cov = float(np.mean((np.asarray(naive)[:, :, 3] / 255.0) >= 0.5))
+        naive = blender_map_builder._box_downscale_rgba(rgba, 64, 64)
+        naive_cov = float(np.mean((naive[:, :, 3] / 255.0) >= 0.5))
 
-        preserved = blender_map_builder._downscale_alpha_coverage(im, 64, 64, alpha_ref=0.5)
-        pres_cov = float(np.mean((np.asarray(preserved)[:, :, 3] / 255.0) >= 0.5))
+        preserved = blender_map_builder._downscale_alpha_coverage(rgba, 64, 64, alpha_ref=0.5)
+        pres_cov = float(np.mean((preserved[:, :, 3] / 255.0) >= 0.5))
 
         self.assertLess(abs(pres_cov - full_cov), 0.03, msg=f"full={full_cov:.3f} preserved={pres_cov:.3f}")
         self.assertLess(abs(pres_cov - full_cov), abs(naive_cov - full_cov))
@@ -310,7 +307,7 @@ class Drop6MapBuilderAndMemoryTests(unittest.TestCase):
         self.assertLessEqual(len(picked), 32)
 
     def test_downscale_cached_png_overwrites_readonly_file(self) -> None:
-        from PIL import Image
+        from dolly.custom_mesh import encode_rgba_png
 
         with tempfile.TemporaryDirectory(prefix="dolly-ro-png-") as td:
             root = Path(td)
@@ -320,7 +317,7 @@ class Drop6MapBuilderAndMemoryTests(unittest.TestCase):
             rgba = np.zeros((128, 128, 4), dtype=np.uint8)
             rgba[:, :, 1] = 180
             rgba[16:112, 16:112, 3] = 255
-            Image.fromarray(rgba, mode="RGBA").save(src, format="PNG")
+            src.write_bytes(encode_rgba_png(128, 128, rgba.tobytes()))
 
             # Seed a cached downscaled PNG and mark it read-only (0o444) as _externalize_map_assets does.
             first = blender_map_builder._downscale_cached_png(

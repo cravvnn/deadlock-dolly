@@ -482,7 +482,7 @@
     },
     {
       "path": "dolly/blender_map_builder.py",
-      "sha256": "2e70459286c307bcd51e3b8d26cd7ab3ff50e000f5583b661df4750b2c626f61",
+      "sha256": "1e9f49321bce74c596ba9f30b6f605edaf86ea4b38ecdd17cfbc8b134801f34c",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "export pipeline",

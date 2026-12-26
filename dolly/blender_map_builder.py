@@ -1495,30 +1495,117 @@ def _cull_triangles_to_frustums(
     return tris[keep]
 
 
-def _downscale_alpha_coverage(
-    im,
-    nw: int,
-    nh: int,
+def _decode_png_rgba_no_pil(raw: bytes) -> tuple[np.ndarray, bool] | None:
+    """Decode standard 8-bit RGB/RGBA PNGs without Pillow (handles filters 0..4)."""
+    import zlib
+
+    if len(raw) < 33 or raw[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    pos = 8
+    w = h = bit_depth = color_type = interlace = 0
+    idat = bytearray()
+    while pos + 8 <= len(raw):
+        ln = struct.unpack_from(">I", raw, pos)[0]
+        tag = raw[pos + 4:pos + 8]
+        chunk = raw[pos + 8:pos + 8 + ln]
+        pos += 12 + ln
+        if tag == b"IHDR" and len(chunk) >= 13:
+            w, h, bit_depth, color_type, _comp, _filt, interlace = struct.unpack(">IIBBBBB", chunk[:13])
+        elif tag == b"IDAT":
+            idat.extend(chunk)
+        elif tag == b"IEND":
+            break
+    if w <= 0 or h <= 0 or bit_depth != 8 or interlace != 0 or color_type not in (2, 6):
+        return None
+    bpp = 4 if color_type == 6 else 3
+    stride = w * bpp
+    try:
+        dec = zlib.decompress(bytes(idat))
+    except zlib.error:
+        return None
+    if len(dec) < h * (stride + 1):
+        return None
+    out = np.empty((h, stride), dtype=np.uint8)
+    prev = np.zeros(stride, dtype=np.int16)
+    mv = memoryview(dec)
+    for y in range(h):
+        off = y * (stride + 1)
+        ftype = mv[off]
+        row = np.frombuffer(mv[off + 1:off + 1 + stride], dtype=np.uint8).astype(np.int16)
+        if ftype == 0:
+            recon = row
+        elif ftype == 1:
+            recon = row.copy()
+            for x in range(bpp, stride):
+                recon[x] = (recon[x] + recon[x - bpp]) & 0xFF
+        elif ftype == 2:
+            recon = (row + prev) & 0xFF
+        elif ftype == 3:
+            recon = row.copy()
+            for x in range(stride):
+                a = int(recon[x - bpp]) if x >= bpp else 0
+                b = int(prev[x])
+                recon[x] = (recon[x] + ((a + b) >> 1)) & 0xFF
+        elif ftype == 4:
+            recon = row.copy()
+            for x in range(stride):
+                a = int(recon[x - bpp]) if x >= bpp else 0
+                b = int(prev[x])
+                c = int(prev[x - bpp]) if x >= bpp else 0
+                p = a + b - c
+                pa, pb, pc = abs(p - a), abs(p - b), abs(p - c)
+                pr = a if (pa <= pb and pa <= pc) else (b if pb <= pc else c)
+                recon[x] = (recon[x] + pr) & 0xFF
+        else:
+            return None
+        out[y] = recon.astype(np.uint8)
+        prev = recon
+    pix = out.reshape((h, w, bpp))
+    if bpp == 3:
+        rgba = np.concatenate([pix, np.full((h, w, 1), 255, dtype=np.uint8)], axis=2)
+        return rgba, False
+    return pix, True
+
+
+def _box_downscale_rgba(rgba: np.ndarray, nw: int, nh: int) -> np.ndarray:
+    """Separable Lanczos3 NumPy downscale for uint8 (H, W, 4) RGBA arrays (zero PIL)."""
+    h, w = int(rgba.shape[0]), int(rgba.shape[1])
+
+    def _weights(src_n: int, dst_n: int) -> np.ndarray:
+        scale = float(src_n) / float(dst_n)
+        support = 3.0 * max(1.0, scale)
+        centers = (np.arange(dst_n, dtype=np.float32) + 0.5) * scale - 0.5
+        xs = np.arange(src_n, dtype=np.float32)[None, :] - centers[:, None]
+        u = xs / max(1.0, scale)
+        au = np.abs(u)
+        wmat = np.zeros_like(u)
+        mask = au < 3.0
+        um = u[mask]
+        # Lanczos3: sinc(u) * sinc(u / 3)
+        wmat[mask] = np.sinc(um) * np.sinc(um / 3.0)
+        row_sum = wmat.sum(axis=1, keepdims=True)
+        row_sum[row_sum == 0.0] = 1.0
+        return wmat / row_sum
+
+    arr = rgba.astype(np.float32)
+    wy = _weights(h, nh)
+    wx = _weights(w, nw)
+    tmp = np.einsum("ij,jkl->ikl", wy, arr, optimize=True)
+    out = np.einsum("ik,jkl->jil", wx, tmp, optimize=True)
+    return np.clip(np.rint(out), 0.0, 255.0).astype(np.uint8)
+
+
+def _preserve_alpha_coverage_array(
+    full_alpha: np.ndarray,
+    small_rgba: np.ndarray,
     *,
     alpha_ref: float = 0.5,
-):
-    """Downscale an RGBA image while preserving full-res alpha-test coverage via binary search.
-
-    Standard box/Lanczos mip filtering averages leaf silhouettes toward 0.5 and drops
-    thin leaves below ``alpha_ref`` (balding trees). Scaling the resized alpha channel
-    so ``mean(alpha >= alpha_ref)`` matches full-res coverage keeps foliage lush.
-    """
-    from PIL import Image
-
-    rgba = im if im.mode == "RGBA" else im.convert("RGBA")
-    full_alpha = np.asarray(rgba.getchannel("A"), dtype=np.float32) / 255.0
-    target_cov = float(np.mean(full_alpha >= alpha_ref))
-    resized = rgba.resize((nw, nh), Image.Resampling.LANCZOS)
+) -> np.ndarray:
+    target_cov = float(np.mean((full_alpha.astype(np.float32) / 255.0) >= alpha_ref))
     if target_cov <= 0.001 or target_cov >= 0.999:
-        return resized
-
-    small_arr = np.asarray(resized, dtype=np.uint8).copy()
-    alpha_f = small_arr[:, :, 3].astype(np.float32) / 255.0
+        return small_rgba
+    out = small_rgba.copy()
+    alpha_f = out[:, :, 3].astype(np.float32) / 255.0
     lo, hi = 0.5, 4.0
     best_scale = 1.0
     best_err = abs(float(np.mean(alpha_f >= alpha_ref)) - target_cov)
@@ -1533,8 +1620,35 @@ def _downscale_alpha_coverage(
             lo = mid
         else:
             hi = mid
-    scaled_a = np.clip(np.rint(alpha_f * best_scale * 255.0), 0.0, 255.0).astype(np.uint8)
-    small_arr[:, :, 3] = scaled_a
+    out[:, :, 3] = np.clip(np.rint(alpha_f * best_scale * 255.0), 0.0, 255.0).astype(np.uint8)
+    return out
+
+
+def _downscale_alpha_coverage(
+    im,
+    nw: int,
+    nh: int,
+    *,
+    alpha_ref: float = 0.5,
+):
+    """Downscale an RGBA image (PIL.Image or uint8 ndarray) preserving full-res alpha coverage.
+
+    Standard box/Lanczos mip filtering averages leaf silhouettes toward 0.5 and drops
+    thin leaves below ``alpha_ref`` (balding trees). Scaling the resized alpha channel
+    so ``mean(alpha >= alpha_ref)`` matches full-res coverage keeps foliage lush.
+    """
+    if isinstance(im, np.ndarray):
+        small_arr = _box_downscale_rgba(im, nw, nh)
+        return _preserve_alpha_coverage_array(im[:, :, 3], small_arr, alpha_ref=alpha_ref)
+
+    from PIL import Image
+
+    rgba = im if im.mode == "RGBA" else im.convert("RGBA")
+    full_alpha = np.asarray(rgba.getchannel("A"), dtype=np.uint8)
+    resized = rgba.resize((nw, nh), Image.Resampling.LANCZOS)
+    small_arr = _preserve_alpha_coverage_array(
+        full_alpha, np.asarray(resized, dtype=np.uint8), alpha_ref=alpha_ref,
+    )
     return Image.fromarray(small_arr, mode="RGBA")
 
 
@@ -1561,7 +1675,48 @@ def _downscale_cached_png(
     try:
         from PIL import Image
     except ImportError:
-        return src
+        Image = None
+
+    def _replace_readonly(tmp_file: Path, dest_file: Path) -> None:
+        if dest_file.exists():
+            try:
+                os.chmod(dest_file, 0o666)
+            except OSError:
+                pass
+        tmp_file.replace(dest_file)
+
+    if Image is None:
+        if src.suffix.lower() != ".png":
+            return src
+        try:
+            decoded = _decode_png_rgba_no_pil(src.read_bytes())
+            if decoded is None:
+                return src
+            rgba, has_alpha = decoded
+            h, w = int(rgba.shape[0]), int(rgba.shape[1])
+            if max(w, h) <= max_size:
+                return src
+            scale = float(max_size) / float(max(w, h))
+            nw = max(1, int(round(w * scale)))
+            nh = max(1, int(round(h * scale)))
+            if preserve_alpha_coverage and has_alpha:
+                resized_arr = _downscale_alpha_coverage(rgba, nw, nh, alpha_ref=alpha_ref)
+            else:
+                resized_arr = _box_downscale_rgba(rgba, nw, nh)
+            from .custom_mesh import encode_rgba_png
+            cached.parent.mkdir(parents=True, exist_ok=True)
+            tmp = cached.with_suffix(cached.suffix + ".tmp")
+            tmp.write_bytes(encode_rgba_png(nw, nh, resized_arr.tobytes()))
+            _replace_readonly(tmp, cached)
+            if preserve_alpha_coverage and has_alpha:
+                try:
+                    ac_marker.write_bytes(b"1")
+                except OSError:
+                    pass
+            return cached
+        except Exception:
+            return src
+
     try:
         with Image.open(src) as im:
             w, h = im.size
@@ -1578,12 +1733,7 @@ def _downscale_cached_png(
             cached.parent.mkdir(parents=True, exist_ok=True)
             tmp = cached.with_suffix(cached.suffix + ".tmp")
             resized.save(tmp, format=im.format or "PNG", optimize=False)
-            if cached.exists():
-                try:
-                    os.chmod(cached, 0o666)
-                except OSError:
-                    pass
-            tmp.replace(cached)
+            _replace_readonly(tmp, cached)
             if preserve_alpha_coverage and has_alpha:
                 try:
                     ac_marker.write_bytes(b"1")
