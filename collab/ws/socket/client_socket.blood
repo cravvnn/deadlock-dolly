@@ -1,0 +1,99 @@
+namespace dolly_collab
+
+/// ClientStage is how far a client has come with its server.
+@derive(Copy, Eq, Show)
+priv enum ClientStage {
+    /// Waiting means that nobody has connected to the server yet.
+    Waiting,
+    /// Asking means that the request is out.
+    Asking,
+    /// Upgraded means that the web socket has opened, and perhaps closed again.
+    Upgraded,
+    /// Refused means that no web socket opened.
+    Refused,
+}
+
+/// ClientSocket is the client's side of a web socket, from the handshake to the end.
+pub struct ClientSocket {
+    /// address is the server.
+    priv address: SocketAddress,
+    /// stage is how far the client has come.
+    priv stage: ClientStage = .Waiting,
+    /// key is the key of the request.
+    priv key: str = "",
+    /// request holds the bytes of the request until they are sent.
+    priv request: str = "",
+    /// head holds what has arrived of the answer.
+    priv head: Vec<u8> = [],
+    /// socket is the web socket behind the handshake.
+    priv socket: WebSocket,
+}
+
+/// new returns a client that has not connected yet.
+pub fn ClientSocket.new(address: SocketAddress, max_bytes: u64) -> ClientSocket {
+    ClientSocket { address: address.clone(), socket: WebSocket.new(true, max_bytes) }
+}
+
+/// connected starts the handshake on a fresh connection, given random bytes for its key.
+pub fn ClientSocket.connected(mut client: ClientSocket, entropy: [u8]) requires entropy.len() == SOCKET_KEY_BYTES {
+    if client.stage != .Waiting { return }
+    client.key = std.enc.base64_str(entropy, .Standard)
+    client.request = upgrade_request(client.address, client.key)
+    client.stage = .Asking
+}
+
+/// receive takes bytes from the server and returns what they mean. A failed handshake ends the client with CLOSE_ABNORMAL.
+pub fn ClientSocket.receive(mut client: ClientSocket, bytes: [u8]) -> Vec<SocketEvent> {
+    // After the handshake the bytes are frames.
+    if client.stage == .Upgraded { return client.socket.receive(bytes) }
+    if client.stage != .Asking { return [] }
+    client.head.push_bytes(bytes)
+    let accepted = try client.check_answer()
+    match move accepted {
+        .Err(error) => return client.lost(error.message),
+        .Ok(is_accepted) => if !is_accepted { return [] },
+    }
+
+    // Frames may follow the answer at once.
+    client.stage = .Upgraded
+    let events: Vec<SocketEvent> = [.Opened]
+    let rest = std.mem.take(mut client.head)
+    for event in move client.socket.receive(rest) { events.push(move event) }
+    events
+}
+
+/// check_answer reports whether the server has accepted, and false while the answer is incomplete.
+priv fn ClientSocket.check_answer(mut client: ClientSocket) -> bool fails { HandshakeError } {
+    let found = take_head(mut client.head)?
+    let .Some(head) = move found else { return false }
+    check_upgrade_response(head, client.key)?
+    true
+}
+
+/// lost ends a client whose connection broke or never opened.
+pub fn ClientSocket.lost(mut client: ClientSocket, reason: str) -> Vec<SocketEvent> {
+    if client.stage != .Upgraded { client.stage = .Refused }
+    client.socket.lost(reason)
+}
+
+/// send_text sends a message once the socket is open, and drops it otherwise.
+pub fn ClientSocket.send_text(mut client: ClientSocket, text: str) fails { ProtocolError } {
+    if client.stage == .Upgraded { client.socket.send_text(text)? }
+}
+
+/// close says goodbye and reports whether an answer will come. Without an open socket the caller hangs up at once.
+pub fn ClientSocket.close(mut client: ClientSocket, code: CloseCode, reason: str) -> bool {
+    if client.stage != .Upgraded { return false }
+    client.socket.close(code, reason)
+    !(client.socket.phase is .Over)
+}
+
+/// entropy_len returns the number of random bytes that take_output needs now.
+pub fn ClientSocket.entropy_len(client: ClientSocket) -> u64 { client.socket.entropy_len() }
+
+/// take_output returns the bytes to send, masked with random bytes.
+pub fn ClientSocket.take_output(mut client: ClientSocket, entropy: [u8]) -> Vec<u8> requires entropy.len() >= client.entropy_len() {
+    let out = std.bytes.of_str(std.mem.take(mut client.request))
+    out.push_bytes(client.socket.take_output(entropy))
+    out
+}

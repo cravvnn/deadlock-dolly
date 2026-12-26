@@ -1,0 +1,153 @@
+namespace dolly_bridge
+
+/// HeldLock is an object that somebody else in the room moves right now.
+@derive(Eq)
+pub struct HeldLock {
+    /// uid is the identity of the object.
+    pub uid: u32,
+    /// owner is the name of the person, or "Someone" when the room does not know it.
+    pub owner: str,
+}
+
+/// CollabRoom is what the routes need to know about the room in which people build a stage together.
+@derive(Eq)
+pub struct CollabRoom {
+    /// is_host is true when this Dolly has opened the room.
+    pub is_host: bool = false,
+    /// is_viewer is true when this person may only watch.
+    pub is_viewer: bool = false,
+    /// is_mirroring is true while the timeline shows the one of somebody else.
+    pub is_mirroring: bool = false,
+    /// mirrored is the name of that person, or empty.
+    pub mirrored: str = "",
+    /// locks lists what others move.
+    pub locks: Vec<HeldLock> = [],
+}
+
+/// RoomNote is what the others in the room learn about this person.
+@derive(Eq)
+pub enum RoomNote {
+    /// Selected says which object is selected.
+    Selected {
+        /// uid is the identity of the object, or zero for none.
+        uid: u32,
+    },
+    /// Dragging says that the person moves an object. The room locks it until the drag ends.
+    Dragging {
+        /// uid is the identity of the object.
+        uid: u32,
+        /// label is what Dolly calls it.
+        label: str,
+    },
+    /// Doing says in a few words what the person does.
+    Doing {
+        /// activity is the text.
+        activity: str,
+    },
+}
+
+/// RoomRequest is something that a person asks the room for. The host refuses what the person may not do.
+@derive(Eq)
+pub enum RoomRequest {
+    /// Open opens a room.
+    Open {
+        /// is_local is true for the local network instead of the relay.
+        is_local: bool,
+        /// lets_edit is true when new people may change the stage.
+        lets_edit: bool,
+    },
+    /// SetAddress stores where to look for a room in the local network.
+    SetAddress {
+        /// address is the name or the number of the computer and the port.
+        address: str,
+    },
+    /// Join enters a room.
+    Join {
+        /// is_local is true for the stored address instead of the relay.
+        is_local: bool,
+        /// code is the code of the room.
+        code: str,
+    },
+    /// Leave leaves the room at once.
+    Leave,
+    /// JumpTo moves the camera to where somebody looks.
+    JumpTo {
+        /// peer is the number of the person.
+        peer: u32,
+    },
+    /// Follow keeps the camera there.
+    Follow {
+        /// peer is the number of the person, or zero to stop.
+        peer: u32,
+    },
+    /// SetRole chooses what somebody may do.
+    SetRole {
+        /// peer is the number of the person.
+        peer: u32,
+        /// can_edit is true when they may change the stage.
+        can_edit: bool,
+    },
+    /// SetUsualRole chooses what new people may do.
+    SetUsualRole {
+        /// can_edit is true when they may change the stage.
+        can_edit: bool,
+        /// is_for_all is true when the same counts for the people in the room.
+        is_for_all: bool,
+    },
+    /// Remove sends somebody out.
+    Remove {
+        /// peer is the number of the person.
+        peer: u32,
+    },
+    /// CallAll moves the cameras of all people to this one.
+    CallAll,
+    /// Lock keeps an object for this person.
+    Lock {
+        /// uid is the identity of the object.
+        uid: u32,
+        /// label is its name, or empty.
+        label: str,
+    },
+    /// Unlock lets it go.
+    Unlock {
+        /// uid is the identity of the object.
+        uid: u32,
+    },
+    /// CopyTimeline replaces the timeline with the one of somebody else.
+    CopyTimeline {
+        /// peer is the number of the person.
+        peer: u32,
+    },
+    /// PushTimeline replaces the timelines of all people with this one.
+    PushTimeline,
+    /// SetPasscode chooses the word that new people must know, or none for empty text.
+    SetPasscode {
+        /// passcode is the word.
+        passcode: str,
+    },
+    /// MirrorTimeline chooses whether following somebody also shows their timeline.
+    MirrorTimeline {
+        /// is_on is the choice.
+        is_on: bool,
+    },
+    /// ShowPlayback tells the others how the timeline plays here.
+    ShowPlayback {
+        /// playback is how it plays.
+        playback: RoomPlayback,
+    },
+}
+
+/// RoomPlayback is how the timeline plays for one person.
+@derive(Copy, Eq)
+pub struct RoomPlayback {
+    /// is_playing is true while it plays.
+    pub is_playing: bool,
+    /// playhead is the moment in seconds.
+    pub playhead: f64,
+    /// is_looping is true when it starts again at its end.
+    pub is_looping: bool,
+    /// duration is its length in seconds.
+    pub duration: f64,
+    /// has_clean_view is true when the person sees no controls.
+    pub has_clean_view: bool,
+}

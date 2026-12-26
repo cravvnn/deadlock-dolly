@@ -1,0 +1,59 @@
+namespace dolly_replay.s2
+
+/// field returns a field without a node.
+priv fn field(name: str, shape: Shape) -> Field { Field { name: name.clone(), shape } }
+
+/// sample returns a schema whose serializer 0 holds a value, a fixed array, a fixed table, a variable array and a variable table.
+/// Serializer 1 is the inner one and holds a value, a variable array and a coordinate.
+priv fn sample() -> Schema {
+    Schema {
+        fields: [
+            field("m_iHealth", .Simple(.Varint32)), field("m_vecSlots", .FixedArray(.Fixed8)), field("CBodyComponent", .FixedTable(1)),
+            field("m_vecIds", .VariableArray(.Fixed8)), field("m_vecItems", .VariableTable(1)), field("m_nKind", .Simple(.Uvarint32)),
+            field("m_vecBytes", .VariableArray(.Fixed8)), Field { node: "m_vecOrigin.m_cell", name: "x", shape: .Simple(.Fixed64) },
+        ],
+        serializers: [[0, 1, 2, 3, 4], [5, 6, 7]],
+        classes: Map.new<u32, Class>(),
+        class_bits: 4,
+    }
+}
+
+/// role_of returns the field and the role at a path.
+priv fn role_of(path: [u64]) -> Option<(u64, Role)> {
+    let schema = sample()
+    if schema.resolve(0, Path.of(path)) is .Some(leaf) { .Some((leaf.field, leaf.role)) } else { .None }
+}
+
+test "paths lead to fields" {
+    // Values and arrays
+    assert role_of([0]) == .Some((0, .Value)) && role_of([1]) == .Some((1, .Value)) && role_of([1, 7]) == .Some((1, .Value))
+    assert role_of([3]) == .Some((3, .Length)) && role_of([3, 9]) == .Some((3, .Value))
+
+    // Tables
+    assert role_of([2]) == .Some((2, .Presence)) && role_of([2, 0]) == .Some((5, .Value)) && role_of([2, 1]) == .Some((6, .Length))
+    assert role_of([4]) == .Some((4, .Length)) && role_of([4, 3]) == .Some((4, .Length)) && role_of([4, 3, 1, 8]) == .Some((6, .Value))
+
+    // A path that leaves a fixed table leads to its bit. Others lead nowhere.
+    assert role_of([2, 9]) == .Some((2, .Presence))
+    assert role_of([9]) == .None && role_of([4, 3, 9]) == .None && role_of([]) == .None
+}
+
+test "guards name the values that a path depends on" {
+    let schema = sample()
+    assert schema.guards(0, Path.of([0])).is_empty() && schema.guards(0, Path.of([1, 2])).is_empty()
+    assert schema.guards(0, Path.of([2, 1, 5])) == [
+        Guard { path: Path.of([2]), role: .Presence }, Guard { path: Path.of([2, 1]), role: .Length, element: 5 },
+    ]
+    assert schema.guards(0, Path.of([4, 3, 0])) == [Guard { path: Path.of([4]), role: .Length, element: 3 }]
+}
+
+test "names lead to paths" {
+    let schema = sample()
+    assert schema.find(0, "m_iHealth") == .Some(Path.of([0]))
+    assert schema.find(0, "CBodyComponent") == .Some(Path.of([2]))
+    assert schema.find(0, "CBodyComponent.m_vecOrigin.m_cell.x") == .Some(Path.of([2, 2]))
+    assert schema.find(0, "m_vecItems.0012.m_vecBytes.3") == .Some(Path.of([4, 12, 1, 3]))
+    for name in ["", "x", "m_iHealth.1", "m_vecIds", "m_vecIds.65536", "m_vecIds.a", "m_vecItems.1", "CBodyComponent.m_vecOrigin"] {
+        assert schema.find(0, name) == .None
+    }
+}

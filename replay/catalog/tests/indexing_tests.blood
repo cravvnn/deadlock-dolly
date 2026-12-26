@@ -1,0 +1,179 @@
+namespace dolly_replay.catalog
+
+/// WITH_HELPER runs the helper.
+priv fn with_helper(force: bool = false) -> IndexOptions { IndexOptions { force, helper_sha256: .Some(HELPER) } }
+
+/// tools_with returns a computer with one replay.
+priv fn tools_with(path: str, text: str) -> FakeTools {
+    let tools = FakeTools {}
+    put_file(mut tools, path, text)
+    tools
+}
+
+/// source_after returns the source of a replay that has just been indexed, and the first warning.
+priv fn source_after(mut tools: FakeTools, options: IndexOptions) -> (Option<EventSource>, str) {
+    let catalog = ReplayCatalog.new()
+    let result = catalog.index_demo(mut tools, demo_at("/r/a.dem"), options)
+    (result.source, if result.warnings.is_empty() { "" } else { result.warnings[0].clone() })
+}
+
+test "a file beside the replay gives the details" {
+    // The longer name wins over the shorter one.
+    let tools = tools_with("/r/a.dem", "one")
+    put_file(mut tools, "/r/a.dolly-events.json", "{}")
+    put_file(mut tools, "/r/a.dem.dolly-events.json", rich_document())
+    let catalog = ReplayCatalog.new()
+    let result = catalog.index_demo(mut tools, demo_at("/r/a.dem"), with_helper())
+    let sha256 = hash_of("one")
+    assert result == IndexResult { demo_path: "/r/a.dem", sha256: sha256.clone(), status: .Indexed, source: .Some(.Cache), moment_count: 1, roster_count: 1 }
+    assert tools.helper_runs == 0
+
+    // The catalog has all of it.
+    let demo = catalog.demo(sha256) ?? DemoRecord { sha256: "", file: demo_at(""), indexed_utc: "", first_moment_id: 0, details: ReplayDetails {} }
+    assert demo.details == parse_events(std.bytes.of_str(rich_document()), "/r/a.dem", .Cache)?
+    assert demo.file == demo_at("/r/a.dem") && demo.indexed_utc == NOW && demo.first_moment_id == 1
+}
+
+test "a broken file beside the replay gives a warning" {
+    // The next file still counts.
+    let tools = tools_with("/r/a.dem", "one")
+    put_file(mut tools, "/r/a.dem.dolly-events.json", "[]")
+    put_file(mut tools, "/r/a.dolly-events.json", rich_document())
+    let sentence = "Cached replay events /r/a.dem.dolly-events.json could not be parsed: Replay events document must be a JSON object."
+    assert source_after(mut tools, IndexOptions {}) == (.Some(EventSource.Cache), sentence)
+
+    // So does the name of the replay.
+    let _ = tools.contents.remove("/r/a.dolly-events.json")
+    tools.broken = "/r/a.dem.dolly-events.json"
+    assert source_after(mut tools, IndexOptions {})
+        == (.Some(EventSource.Metadata), "Cached replay events /r/a.dem.dolly-events.json could not be parsed: cannot read /r/a.dem.dolly-events.json")
+}
+
+test "the helper reads a replay without such a file" {
+    // Its success also clears old failures.
+    let tools = tools_with("/r/a.dem", "one")
+    tools.run = .Exited { code: 0, output: std.bytes.of_str(rich_document()) }
+    let catalog = ReplayCatalog.new()
+    catalog.record_failure(demo_at("/r/a.dem", 5), HELPER, "timeout", NOW)
+    let result = catalog.index_demo(mut tools, demo_at("/r/a.dem"), with_helper())
+    assert result.source == .Some(.Indexer) && result.moment_count == 1 && tools.helper_runs == 1
+    assert !catalog.has_failed(demo_at("/r/a.dem", 5), HELPER)
+
+    // Without a helper, only the name is left.
+    assert source_after(mut tools, IndexOptions {}) == (.Some(EventSource.Metadata), "") && tools.helper_runs == 1
+}
+
+test "every failure of the helper has a name" {
+    // A failure leaves the details from the name of the file.
+    let cases: Vec<(HelperRun, str)> = [
+        (.TimedOut, "timeout"), (.OverMemory, "memory_limit"), (.NotStarted { reason: "OSError" }, "OSError"),
+        (.Exited { code: 3, output: std.bytes.of_str(rich_document()) }, "exit_3"), (.Exited { code: 0, output: [] }, "invalid_output"),
+        (.Exited { code: 0, output: std.bytes.of_str("{}${" ".repeat(MAX_HELPER_BYTES - 1)}") }, "invalid_output"),
+        (.Exited { code: 0, output: std.bytes.of_str("junk") }, "parse_error"),
+        (.Exited { code: 0, output: std.bytes.of_str("{}${" ".repeat(MAX_HELPER_BYTES - 2)}") }, ""),
+    ]
+    let wrong: Vec<str> = []
+    for (run, reason) in cases {
+        let tools = FakeTools { run: run.clone() }
+        let extraction = extract_replay(mut tools, "/r/12345.dem", true)
+        let source: EventSource = if reason.is_empty() { .Indexer } else { .Metadata }
+        let failure: Option<str> = if reason.is_empty() { .None } else { .Some(reason.clone()) }
+        let expected = Extraction.Read { details: ReplayDetails { match_id: "12345", source }, helper_failure: failure, warnings: [] }
+        if extraction != expected { wrong.push("[$reason]") }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "a helper that failed gets no second chance" {
+    // The replay is gone from the catalog, but the failure is not.
+    let tools = tools_with("/r/a.dem", "one")
+    let catalog = ReplayCatalog.new()
+    let file = demo_at("/r/a.dem")
+    assert catalog.index_demo(mut tools, file, with_helper()).source == .Some(.Metadata)
+    assert catalog.has_failed(file, HELPER) && catalog.remove_demo(hash_of("one"))
+    let _ = catalog.index_demo(mut tools, file, with_helper())
+    assert tools.helper_runs == 1
+
+    // The user can insist, and a new helper may try.
+    let _ = catalog.index_demo(mut tools, file, with_helper(true))
+    assert tools.helper_runs == 2
+    assert catalog.wants_helper(file, IndexOptions { helper_sha256: .Some("bb22") }) && !catalog.wants_helper(file, IndexOptions { force: true })
+}
+
+test "an unchanged file needs no work" {
+    // The second run does not even hash the file.
+    let tools = tools_with("/r/a.dem", "one")
+    put_file(mut tools, "/r/a.dem.dolly-events.json", rich_document())
+    let catalog = ReplayCatalog.new()
+    let first = catalog.index_demo(mut tools, demo_at("/r/a.dem"), IndexOptions {})
+    let _ = catalog.take_changes()
+    assert catalog.index_demo(mut tools, demo_at("/r/a.dem"), IndexOptions {}) == IndexResult { status: .Skipped, ..first.clone() }
+    assert tools.hashes == 1 && catalog.take_changes().is_empty()
+
+    // The user can insist.
+    assert catalog.index_demo(mut tools, demo_at("/r/a.dem"), IndexOptions { force: true }) == first
+    assert tools.hashes == 2 && catalog.take_changes().len() == 1
+}
+
+test "the catalog follows a file that moved, but not a copy" {
+    // Both files are there.
+    let tools = tools_with("/r/a.dem", "one")
+    let catalog = ReplayCatalog.new()
+    let _ = catalog.index_demo(mut tools, demo_at("/r/a.dem"), IndexOptions {})
+    let _ = catalog.take_changes()
+    put_file(mut tools, "/r/b.dem", "one")
+    let copied = catalog.index_demo(mut tools, demo_at("/r/b.dem", 7), IndexOptions {})
+    assert copied.status == .Skipped && copied.demo_path == "/r/b.dem" && copied.source == .Some(.Metadata)
+    assert catalog.take_changes().is_empty()
+
+    // Now the first one is gone.
+    let _ = tools.contents.remove("/r/a.dem")
+    let _ = catalog.index_demo(mut tools, demo_at("/r/b.dem", 7), IndexOptions {})
+    assert catalog.list_demos(DemoQuery {})[0].file == demo_at("/r/b.dem", 7)
+    assert catalog.stats().demo_count == 1 && catalog.take_changes().len() == 1
+}
+
+test "a file with a new time is hashed only once more" {
+    // The content is still the same.
+    let tools = tools_with("/r/a.dem", "one")
+    let catalog = ReplayCatalog.new()
+    let _ = catalog.index_demo(mut tools, demo_at("/r/a.dem"), IndexOptions {})
+    assert catalog.index_demo(mut tools, demo_at("/r/a.dem", 2), IndexOptions {}).status == .Skipped
+    assert tools.hashes == 2
+
+    // Now the catalog knows the new time.
+    assert catalog.index_demo(mut tools, demo_at("/r/a.dem", 2), IndexOptions {}).status == .Skipped
+    assert tools.hashes == 2 && catalog.stats().demo_count == 1
+}
+
+test "a changed file with the same path is another replay" {
+    let tools = tools_with("/r/a.dem", "one")
+    let catalog = ReplayCatalog.new()
+    let _ = catalog.index_demo(mut tools, demo_at("/r/a.dem"), IndexOptions {})
+    put_file(mut tools, "/r/a.dem", "two")
+    assert catalog.index_demo(mut tools, demo_at("/r/a.dem", 2), IndexOptions {}).sha256 == hash_of("two")
+}
+
+test "the catalog does not change after the user cancels" {
+    // Cancel before the hash, after it, and during the helper.
+    let tools = tools_with("/r/a.dem", "one")
+    let catalog = ReplayCatalog.new()
+    tools.cancel_after = .Some(0)
+    assert catalog.index_demo(mut tools, demo_at("/r/a.dem"), with_helper()) == IndexResult { demo_path: "/r/a.dem", status: .Cancelled }
+    assert tools.hashes == 0
+    tools.cancel_after = .Some(1)
+    assert catalog.index_demo(mut tools, demo_at("/r/a.dem"), with_helper()) == IndexResult { demo_path: "/r/a.dem", sha256: hash_of("one"), status: .Cancelled }
+    tools.cancel_after = .None
+    tools.run = .Cancelled
+    assert catalog.index_demo(mut tools, demo_at("/r/a.dem"), with_helper()).status == .Cancelled
+
+    // Nobody has to save anything.
+    assert catalog.take_changes().is_empty() && catalog.stats() == CatalogStats {}
+}
+
+test "a file that nobody can read fails with the reason" {
+    let tools = FakeTools {}
+    let catalog = ReplayCatalog.new()
+    assert catalog.index_demo(mut tools, demo_at("/r/a.dem"), with_helper()) == IndexResult { demo_path: "/r/a.dem", status: .Failed, error: "cannot read /r/a.dem" }
+    assert catalog.take_changes().is_empty()
+}

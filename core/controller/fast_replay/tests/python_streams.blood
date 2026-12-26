@@ -1,0 +1,574 @@
+namespace dolly_core.controller
+
+// The digests in this file come from the class FastReplay in dolly/fast_replay.py.
+
+/// STREAM_RUNS has runs of a stream. The steps are in the parity test beside it.
+priv const STREAM_RUNS: [StreamRun; 138] = [
+    StreamRun {
+        setup: StreamSetup { total: 4000, interval: 0.015625 },
+        steps: [
+            "start", "attach 20", "where", "is My Replay", "is dolly_stream_1_2.dem", "is x.dem", "list", "close", "where", "seek 5 1 0", "scrub 5", "pause",
+            "play - 0", "close",
+        ],
+        runs: 10, digest: 0xe57d8032d0affce1,
+    },
+    StreamRun {
+        steps: [
+            "pause", "play 2 0", "where", "seek 1 1 0", "list", "loop 1 1 2", "follow 1", "follow 0", "filter 2", "fx 0 3 0", "export 5", "end", "attach 1",
+            "scrub 9", "drag", "start", "close",
+        ],
+        runs: 4, digest: 0x65a187e59b506dfd,
+    },
+    StreamRun { setup: StreamSetup { is_outside: true }, steps: ["start", "where", "close"], runs: 4, digest: 0x6b6b5612651562a3 },
+    StreamRun { setup: StreamSetup { stub: "" }, steps: ["start", "where", "close"], runs: 4, digest: 0x6b6b5612651562a3 },
+    StreamRun { setup: StreamSetup { stub: "/c/dolly;stream.dem" }, steps: ["start", "where", "close"], runs: 4, digest: 0x39f21c90ef53187f },
+    StreamRun { setup: StreamSetup { stub: "/c/a+b.dem" }, steps: ["start", "where", "close"], runs: 4, digest: 0x39f21c90ef53187f },
+    StreamRun { setup: StreamSetup { stub: "/c/a\"b.dem" }, steps: ["start", "where", "close"], runs: 4, digest: 0x39f21c90ef53187f },
+    StreamRun { setup: StreamSetup { attach_after: -1 }, steps: ["start", "attach 0.2", "where", "attach 0.05"], runs: 4, digest: 0x578aac5f03effd17 },
+    StreamRun { setup: StreamSetup { attach_after: -1, cost: 9.0 }, steps: ["start", "attach 0.2", "where", "attach 0.05"], runs: 4, digest: 0x578aac5f03effd17 },
+    StreamRun {
+        setup: StreamSetup { attach_after: -1, gate: "player_vtable" },
+        steps: ["start", "attach 0.2", "where", "attach 0.05"],
+        runs: 4, digest: 0x98caf73d8dba1ff1,
+    },
+    StreamRun { setup: StreamSetup { attach_after: -1, gate: "busy" }, steps: ["start", "attach 0.2", "where", "attach 0.05"], runs: 4, digest: 0x6192bc7e9e4981b },
+    StreamRun { setup: StreamSetup { attach_after: -1, gate: "" }, steps: ["start", "attach 0.2", "where", "attach 0.05"], runs: 4, digest: 0x578aac5f03effd17 },
+    StreamRun { setup: StreamSetup { cancel_at: 3 }, steps: ["start", "attach 0.2", "where", "attach 0.05"], runs: 4, digest: 0x8f90b4a2dc2181a8 },
+    StreamRun { setup: StreamSetup { cancel_at: 4 }, steps: ["start", "attach 0.2", "where", "attach 0.05"], runs: 8, digest: 0x72684b55546867fe },
+    StreamRun { setup: StreamSetup { exit_at: 3 }, steps: ["start", "attach 0.2", "where", "attach 0.05"], runs: 4, digest: 0xd855d42c98d2be8a },
+    StreamRun { setup: StreamSetup { blind_at: 3 }, steps: ["start", "attach 0.2", "where", "attach 0.05"], runs: 4, digest: 0x42e5020af7889413 },
+    StreamRun { setup: StreamSetup { fill: 0 }, steps: ["start", "attach 0.2", "where", "attach 0.05"], runs: 60, digest: 0x14ba9bdcd73abb1a },
+    StreamRun { setup: StreamSetup { fill: 0, ends: true }, steps: ["start", "attach 0.2", "where", "attach 0.05"], runs: 11, digest: 0x85680f6950e2fcfb },
+    StreamRun { setup: StreamSetup { fill: 0, cost: 1.7 }, steps: ["start", "attach 0.2", "where", "attach 0.05"], runs: 12, digest: 0xb182830f69a2f393 },
+    StreamRun { setup: StreamSetup { fill: 1 }, steps: ["start", "attach 0.2", "where", "attach 0.05"], runs: 13, digest: 0xb8749e1a44df23fa },
+    StreamRun { setup: StreamSetup { attach_after: 9 }, steps: ["start", "attach 0.2", "where", "attach 0.05"], runs: 11, digest: 0xef7593dfb2063376 },
+    StreamRun {
+        setup: StreamSetup { total: 4000 },
+        steps: [
+            "start", "attach 20", "seek 300 1 0", "seek 777 1 1", "pause", "seek 500 1 0", "step 3 1", "step -4 1", "step 0 1", "step 2 0", "seek 5 0 0", "filter 6",
+            "filter 0", "fx 0 9,3 0", "play 0.5 0", "step 5 1", "step 2 0",
+        ],
+        runs: 37, digest: 0xadb301aeea29e075,
+    },
+    StreamRun {
+        setup: StreamSetup { total: 4000, lag: 3 },
+        steps: [
+            "start", "attach 20", "seek 300 1 0", "seek 777 1 1", "pause", "seek 500 1 0", "step 3 1", "step -4 1", "step 0 1", "step 2 0", "seek 5 0 0", "filter 6",
+            "filter 0", "fx 0 9,3 0", "play 0.5 0", "step 5 1", "step 2 0",
+        ],
+        runs: 37, digest: 0x3be160fb3fb934b9,
+    },
+    StreamRun {
+        setup: StreamSetup { total: 4000, lag: 3, ahead: 1 },
+        steps: [
+            "start", "attach 20", "seek 300 1 0", "seek 777 1 1", "pause", "seek 500 1 0", "step 3 1", "step -4 1", "step 0 1", "step 2 0", "seek 5 0 0", "filter 6",
+            "filter 0", "fx 0 9,3 0", "play 0.5 0", "step 5 1", "step 2 0",
+        ],
+        runs: 37, digest: 0xe7b2ee02c6eef4e1,
+    },
+    StreamRun {
+        setup: StreamSetup { total: 4000, lag: 5, shows_demo: false },
+        steps: [
+            "start", "attach 20", "seek 300 1 0", "seek 777 1 1", "pause", "seek 500 1 0", "step 3 1", "step -4 1", "step 0 1", "step 2 0", "seek 5 0 0", "filter 6",
+            "filter 0", "fx 0 9,3 0", "play 0.5 0", "step 5 1", "step 2 0",
+        ],
+        runs: 37, digest: 0xd9ddeb90c3769329,
+    },
+    StreamRun {
+        setup: StreamSetup { total: 4000, lag: 4, shows_server: false },
+        steps: [
+            "start", "attach 20", "seek 300 1 0", "seek 777 1 1", "pause", "seek 500 1 0", "step 3 1", "step -4 1", "step 0 1", "step 2 0", "seek 5 0 0", "filter 6",
+            "filter 0", "fx 0 9,3 0", "play 0.5 0", "step 5 1", "step 2 0",
+        ],
+        runs: 37, digest: 0x952e64739cc32615,
+    },
+    StreamRun {
+        setup: StreamSetup { total: 4000, shows_demo: false, shows_server: false },
+        steps: [
+            "start", "attach 20", "seek 300 1 0", "seek 777 1 1", "pause", "seek 500 1 0", "step 3 1", "step -4 1", "step 0 1", "step 2 0", "seek 5 0 0", "filter 6",
+            "filter 0", "fx 0 9,3 0", "play 0.5 0", "step 5 1", "step 2 0",
+        ],
+        runs: 37, digest: 0x874cfdb940470679,
+    },
+    StreamRun {
+        setup: StreamSetup { total: 4000, has_marks: false },
+        steps: [
+            "start", "attach 20", "seek 300 1 0", "seek 777 1 1", "pause", "seek 500 1 0", "step 3 1", "step -4 1", "step 0 1", "step 2 0", "seek 5 0 0", "filter 6",
+            "filter 0", "fx 0 9,3 0", "play 0.5 0", "step 5 1", "step 2 0",
+        ],
+        runs: 37, digest: 0x3ab76147e07bb3f,
+    },
+    StreamRun {
+        setup: StreamSetup { total: 4000, lag: 2, ahead: 2, shows_demo: false },
+        steps: [
+            "start", "attach 20", "seek 300 1 0", "seek 777 1 1", "pause", "seek 500 1 0", "step 3 1", "step -4 1", "step 0 1", "step 2 0", "seek 5 0 0", "filter 6",
+            "filter 0", "fx 0 9,3 0", "play 0.5 0", "step 5 1", "step 2 0",
+        ],
+        runs: 37, digest: 0x83d26fca80565181,
+    },
+    StreamRun {
+        setup: StreamSetup { total: 4000, lag: 5000, cost: 0.5 },
+        steps: [
+            "start", "attach 20", "seek 300 1 0", "seek 777 1 1", "pause", "seek 500 1 0", "step 3 1", "step -4 1", "step 0 1", "step 2 0", "seek 5 0 0", "filter 6",
+            "filter 0", "fx 0 9,3 0", "play 0.5 0", "step 5 1", "step 2 0",
+        ],
+        runs: 37, digest: 0x874cfdb940470679,
+    },
+    StreamRun {
+        setup: StreamSetup { total: 4000, seq: 4294967293, server: 4294967290, lag: 2 },
+        steps: [
+            "start", "attach 20", "seek 300 1 0", "seek 777 1 1", "pause", "seek 500 1 0", "step 3 1", "step -4 1", "step 0 1", "step 2 0", "seek 5 0 0", "filter 6",
+            "filter 0", "fx 0 9,3 0", "play 0.5 0", "step 5 1", "step 2 0",
+        ],
+        runs: 37, digest: 0x1f4c4c0578e22bcd,
+    },
+    StreamRun {
+        setup: StreamSetup { total: 4000, is_pending: true },
+        steps: [
+            "start", "attach 20", "seek 300 1 0", "seek 777 1 1", "pause", "seek 500 1 0", "step 3 1", "step -4 1", "step 0 1", "step 2 0", "seek 5 0 0", "filter 6",
+            "filter 0", "fx 0 9,3 0", "play 0.5 0", "step 5 1", "step 2 0",
+        ],
+        runs: 27, digest: 0x4b23f6f92698efd,
+    },
+    StreamRun {
+        setup: StreamSetup { start_interval: 0.03125, known: 900 },
+        steps: [
+            "start", "attach 20", "seek 100000 1 0", "seek -5 1 0", "loop 1 5 902", "loop 1 5 900", "loop 1 -1 9", "loop 1 9 9", "loop 0 9 1", "where", "step 1 1",
+            "run demo_goto",
+        ],
+        runs: 12, digest: 0xb8127a8cd4de2b2,
+    },
+    StreamRun {
+        setup: StreamSetup { start_interval: 0.03125, total: 901 },
+        steps: [
+            "start", "attach 20", "seek 100000 1 0", "seek -5 1 0", "loop 1 5 902", "loop 1 5 900", "loop 1 -1 9", "loop 1 9 9", "loop 0 9 1", "where", "step 1 1",
+            "run demo_goto",
+        ],
+        runs: 12, digest: 0xe978dae4d7409c90,
+    },
+    StreamRun {
+        setup: StreamSetup { start_interval: 0.03125, start_ticks: 902 },
+        steps: [
+            "start", "attach 20", "seek 100000 1 0", "seek -5 1 0", "loop 1 5 902", "loop 1 5 900", "loop 1 -1 9", "loop 1 9 9", "loop 0 9 1", "where", "step 1 1",
+            "run demo_goto",
+        ],
+        runs: 13, digest: 0xe741473cc88a7348,
+    },
+    StreamRun {
+        setup: StreamSetup { start_interval: 0.03125, start_ticks: 0 },
+        steps: [
+            "start", "attach 20", "seek 100000 1 0", "seek -5 1 0", "loop 1 5 902", "loop 1 5 900", "loop 1 -1 9", "loop 1 9 9", "loop 0 9 1", "where", "step 1 1",
+            "run demo_goto",
+        ],
+        runs: 13, digest: 0x2e856de412b00194,
+    },
+    StreamRun {
+        setup: StreamSetup { start_interval: 0.03125, start_ticks: 3, total: 50 },
+        steps: [
+            "start", "attach 20", "seek 100000 1 0", "seek -5 1 0", "loop 1 5 902", "loop 1 5 900", "loop 1 -1 9", "loop 1 9 9", "loop 0 9 1", "where", "step 1 1",
+            "run demo_goto",
+        ],
+        runs: 11, digest: 0xeb6b2e8e6cfd7706,
+    },
+    StreamRun {
+        setup: StreamSetup { start_interval: 0.03125, known: 1 },
+        steps: [
+            "start", "attach 20", "seek 100000 1 0", "seek -5 1 0", "loop 1 5 902", "loop 1 5 900", "loop 1 -1 9", "loop 1 9 9", "loop 0 9 1", "where", "step 1 1",
+            "run demo_goto",
+        ],
+        runs: 11, digest: 0x4e7faf1c8d6ffa75,
+    },
+    StreamRun {
+        setup: StreamSetup { start_interval: 0.03125 },
+        steps: [
+            "start", "attach 20", "seek 100000 1 0", "seek -5 1 0", "loop 1 5 902", "loop 1 5 900", "loop 1 -1 9", "loop 1 9 9", "loop 0 9 1", "where", "step 1 1",
+            "run demo_goto",
+        ],
+        runs: 13, digest: 0xb642bdd2b76b3691,
+    },
+    StreamRun {
+        setup: StreamSetup { cost: 0.1 },
+        steps: ["start", "attach 20", "pause", "step 1 1", "lag 5000", "step 2 1", "step 1 0", "seek 5 1 0"],
+        runs: 21, digest: 0x339d58d4891a7b32,
+    },
+    StreamRun { steps: ["start", "attach 20", "loop 1 0 5"], runs: 8, digest: 0xa6073f67f154e949 },
+    StreamRun { setup: StreamSetup { lag: 50, blind_at: 8 }, steps: ["start", "attach 20", "pause", "scrub 9", "drag"], runs: 11, digest: 0xd318170dc20a08f2 },
+    StreamRun { setup: StreamSetup { lag: 50, blind_at: 9 }, steps: ["start", "attach 20", "pause", "scrub 9", "drag"], runs: 11, digest: 0x8fcb365f4b672455 },
+    StreamRun { setup: StreamSetup { lag: 50, blind_at: 10 }, steps: ["start", "attach 20", "pause", "scrub 9", "drag"], runs: 11, digest: 0x8ca48048652352c0 },
+    StreamRun { setup: StreamSetup { lag: 50, blind_at: 11 }, steps: ["start", "attach 20", "pause", "scrub 9", "drag"], runs: 12, digest: 0x36b48abd2170cf5e },
+    StreamRun { setup: StreamSetup { lag: 50, blind_at: 12 }, steps: ["start", "attach 20", "pause", "scrub 9", "drag"], runs: 12, digest: 0x3cf634002a2fa2de },
+    StreamRun { setup: StreamSetup { lag: 50, blind_at: 13 }, steps: ["start", "attach 20", "pause", "scrub 9", "drag"], runs: 12, digest: 0x3cf634002a2fa2de },
+    StreamRun {
+        steps: ["start", "attach 20", "pause", "stuck 1", "seek 500 1 0", "step 1 1", "filter 2", "stuck 0", "seek 600 1 0"],
+        runs: 21, digest: 0xcbd691f2e7112088,
+    },
+    StreamRun { steps: ["start", "attach 20", "pause", "stuck 1", "play - 0", "seek 500 1 0", "step 1 1"], runs: 13, digest: 0x50fb18fa3beb31af },
+    StreamRun {
+        setup: StreamSetup { exit_at: 6, lag: 3 },
+        steps: ["start", "attach 20", "pause", "seek 500 1 0", "step 1 1", "filter 2", "scrub 9", "drag"],
+        runs: 21, digest: 0xeae887870c30430d,
+    },
+    StreamRun {
+        setup: StreamSetup { blind_at: 6, lag: 3 },
+        steps: ["start", "attach 20", "pause", "seek 500 1 0", "step 1 1", "filter 2", "scrub 9", "drag", "where"],
+        runs: 13, digest: 0xfe42abc1b204c1b4,
+    },
+    StreamRun {
+        setup: StreamSetup { exit_at: 8, lag: 3 },
+        steps: ["start", "attach 20", "pause", "seek 500 1 0", "step 1 1", "filter 2", "scrub 9", "drag"],
+        runs: 21, digest: 0x83915c716ac39a4d,
+    },
+    StreamRun {
+        setup: StreamSetup { blind_at: 8, lag: 3 },
+        steps: ["start", "attach 20", "pause", "seek 500 1 0", "step 1 1", "filter 2", "scrub 9", "drag", "where"],
+        runs: 13, digest: 0xab093a83c8e11969,
+    },
+    StreamRun {
+        setup: StreamSetup { exit_at: 10, lag: 3 },
+        steps: ["start", "attach 20", "pause", "seek 500 1 0", "step 1 1", "filter 2", "scrub 9", "drag"],
+        runs: 21, digest: 0x2ada6c47493399cb,
+    },
+    StreamRun {
+        setup: StreamSetup { blind_at: 10, lag: 3 },
+        steps: ["start", "attach 20", "pause", "seek 500 1 0", "step 1 1", "filter 2", "scrub 9", "drag", "where"],
+        runs: 13, digest: 0x6c86ca70481457c5,
+    },
+    StreamRun {
+        setup: StreamSetup { exit_at: 12, lag: 3 },
+        steps: ["start", "attach 20", "pause", "seek 500 1 0", "step 1 1", "filter 2", "scrub 9", "drag"],
+        runs: 21, digest: 0x81bb7fc3a1a58fea,
+    },
+    StreamRun {
+        setup: StreamSetup { blind_at: 12, lag: 3 },
+        steps: ["start", "attach 20", "pause", "seek 500 1 0", "step 1 1", "filter 2", "scrub 9", "drag", "where"],
+        runs: 16, digest: 0xa381700058f1d9a6,
+    },
+    StreamRun {
+        setup: StreamSetup { end_tick: 130 },
+        steps: ["start", "attach 20", "step 40 1", "step 5 1", "step 2500 0", "step 1024 0", "step 1025 0"],
+        runs: 15, digest: 0xa9f7a947f84fdee,
+    },
+    StreamRun {
+        setup: StreamSetup { end_tick: 101, lag: 2 },
+        steps: ["start", "attach 20", "pause", "step 40 1", "step 1 1"],
+        runs: 15, digest: 0x47ca55b4d7992dba,
+    },
+    StreamRun { setup: StreamSetup { moves: 1 }, steps: ["start", "attach 20", "step 3000 1", "where"], runs: 10, digest: 0xc5aafc0ab1db29fa },
+    StreamRun { setup: StreamSetup { moves: 1, lag: 20 }, steps: ["start", "attach 20", "seek 5 1 0", "seek 9 1 0"], runs: 9, digest: 0xb8fd4c66c277f5d4 },
+    StreamRun {
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag", "scrub 20", "drag", "play - 0", "scrub 30", "drag"],
+        runs: 18, digest: 0xecf8af83ad3673bd,
+    },
+    StreamRun {
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:scrub_400 2:scrub_410 4:scrub_420", "drag"],
+        runs: 15, digest: 0x48042086689fa01e,
+    },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:play_-_0", "drag", "pause"], runs: 14, digest: 0xc4381b24b0340870 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:play_-_0", "drag", "pause"], runs: 13, digest: 0x2583ddf9eb83e444 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 4:play_-_0", "drag", "pause"], runs: 13, digest: 0x2583ddf9eb83e444 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:pause", "drag", "pause"], runs: 14, digest: 0xd5914de03927f75a },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:pause", "drag", "pause"], runs: 13, digest: 0x2583ddf9eb83e444 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 4:pause", "drag", "pause"], runs: 13, digest: 0x2583ddf9eb83e444 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:follow_0", "drag", "pause"], runs: 14, digest: 0x5c7543ad3bc9e564 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:follow_0", "drag", "pause"], runs: 13, digest: 0x2583ddf9eb83e444 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 4:follow_0", "drag", "pause"], runs: 13, digest: 0x2583ddf9eb83e444 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:follow_1", "drag", "pause"], runs: 12, digest: 0x46399dd5be377aa3 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:follow_1", "drag", "pause"], runs: 13, digest: 0x2583ddf9eb83e444 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 4:follow_1", "drag", "pause"], runs: 13, digest: 0x2583ddf9eb83e444 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:close", "drag", "pause"], runs: 13, digest: 0x37611936fcf19644 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:close", "drag", "pause"], runs: 13, digest: 0x2583ddf9eb83e444 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 4:close", "drag", "pause"], runs: 13, digest: 0x2583ddf9eb83e444 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:scrub_5", "drag", "pause"], runs: 14, digest: 0x8a70261ed1e5bb01 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:scrub_5", "drag", "pause"], runs: 13, digest: 0x2583ddf9eb83e444 },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 4:scrub_5", "drag", "pause"], runs: 13, digest: 0x2583ddf9eb83e444 },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag", "scrub 20", "drag", "play - 0", "scrub 30", "drag"],
+        runs: 18, digest: 0x2d1df529efbd8acd,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:scrub_400 2:scrub_410 4:scrub_420", "drag"],
+        runs: 15, digest: 0x88ddf05978189aca,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:play_-_0", "drag", "pause"],
+        runs: 14, digest: 0xc4381b24b0340870,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:play_-_0", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 4:play_-_0", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:pause", "drag", "pause"],
+        runs: 14, digest: 0xd5914de03927f75a,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:pause", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 4:pause", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:follow_0", "drag", "pause"],
+        runs: 14, digest: 0x5c7543ad3bc9e564,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:follow_0", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 4:follow_0", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:follow_1", "drag", "pause"],
+        runs: 12, digest: 0x46399dd5be377aa3,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:follow_1", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 4:follow_1", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:close", "drag", "pause"],
+        runs: 13, digest: 0x37611936fcf19644,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:close", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 4:close", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:scrub_5", "drag", "pause"],
+        runs: 14, digest: 0xd83b4be646458dcd,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:scrub_5", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 4:scrub_5", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6, ahead: 2 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag", "scrub 20", "drag", "play - 0", "scrub 30", "drag"],
+        runs: 18, digest: 0x2d1df529efbd8acd,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6, ahead: 2 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:scrub_400 2:scrub_410 4:scrub_420", "drag"],
+        runs: 15, digest: 0x88ddf05978189aca,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6, ahead: 2 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:play_-_0", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6, ahead: 2 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:close", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6, shows_demo: false },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag", "scrub 20", "drag", "play - 0", "scrub 30", "drag"],
+        runs: 18, digest: 0x2d1df529efbd8acd,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6, shows_demo: false },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:scrub_400 2:scrub_410 4:scrub_420", "drag"],
+        runs: 15, digest: 0x88ddf05978189aca,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6, shows_demo: false },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:play_-_0", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 6, shows_demo: false },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:close", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { has_marks: false },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag", "scrub 20", "drag", "play - 0", "scrub 30", "drag"],
+        runs: 18, digest: 0xc3869dfc97c240fd,
+    },
+    StreamRun {
+        setup: StreamSetup { has_marks: false },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:scrub_400 2:scrub_410 4:scrub_420", "drag"],
+        runs: 14, digest: 0x1cdedf47c2472fa2,
+    },
+    StreamRun {
+        setup: StreamSetup { has_marks: false },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:play_-_0", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { has_marks: false },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:close", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { is_pending: true },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag", "scrub 20", "drag", "play - 0", "scrub 30", "drag"],
+        runs: 14, digest: 0x1c1726142e348a0b,
+    },
+    StreamRun {
+        setup: StreamSetup { is_pending: true },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:scrub_400 2:scrub_410 4:scrub_420", "drag"],
+        runs: 10, digest: 0x80dc427594076a5c,
+    },
+    StreamRun {
+        setup: StreamSetup { is_pending: true },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:play_-_0", "drag", "pause"],
+        runs: 11, digest: 0x631e656774acaf09,
+    },
+    StreamRun {
+        setup: StreamSetup { is_pending: true },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:close", "drag", "pause"],
+        runs: 11, digest: 0x631e656774acaf09,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 5000, cost: 0.05 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag", "scrub 20", "drag", "play - 0", "scrub 30", "drag"],
+        runs: 18, digest: 0x2d1df529efbd8acd,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 5000, cost: 0.05 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:scrub_400 2:scrub_410 4:scrub_420", "drag"],
+        runs: 15, digest: 0x88ddf05978189aca,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 5000, cost: 0.05 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:play_-_0", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { lag: 5000, cost: 0.05 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:close", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { seq: 4294967293, server: 4294967290, lag: 2 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag", "scrub 20", "drag", "play - 0", "scrub 30", "drag"],
+        runs: 18, digest: 0x2d1df529efbd8acd,
+    },
+    StreamRun {
+        setup: StreamSetup { seq: 4294967293, server: 4294967290, lag: 2 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 1:scrub_400 2:scrub_410 4:scrub_420", "drag"],
+        runs: 15, digest: 0x31c708d8b6709e96,
+    },
+    StreamRun {
+        setup: StreamSetup { seq: 4294967293, server: 4294967290, lag: 2 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:play_-_0", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        setup: StreamSetup { seq: 4294967293, server: 4294967290, lag: 2 },
+        steps: ["start", "attach 20", "pause", "scrub 300", "scrub 340", "drag 2:close", "drag", "pause"],
+        runs: 13, digest: 0x2583ddf9eb83e444,
+    },
+    StreamRun {
+        steps: ["start", "attach 20", "pause", "scrub 5", "drag 1:pending_1 2:scrub_9 3:pending_0 4:scrub_11", "drag"],
+        runs: 14, digest: 0x90ff25e1ae2bd46,
+    },
+    StreamRun { steps: ["start", "attach 20", "pause", "scrub 5", "scrub 6", "close", "drag", "scrub 7"], runs: 10, digest: 0x6c8f9b6ab0158bc7 },
+    StreamRun { steps: ["start", "attach 20", "scrub 5", "drag", "pause", "where"], runs: 10, digest: 0xa6e69773b78a846 },
+    StreamRun { setup: StreamSetup { lag: 2 }, steps: ["start", "attach 20", "pause", "scrub 5", "drag 1:stuck_1", "stuck 0"], runs: 12, digest: 0x1e655cff87d80eb },
+    StreamRun {
+        setup: StreamSetup { known: 4000 },
+        steps: [
+            "start", "attach 20", "loop 1 100 200", "suspend", "suspend", "resume", "resume", "export 100", "run demo_resume", "run demo_resume", "end", "end",
+            "export 0", "close",
+        ],
+        runs: 21, digest: 0x6409448f181c8e00,
+    },
+    StreamRun {
+        steps: ["start", "attach 20", "pause", "export 2100", "run demo_resume", "loop 1 5 6", "end", "suspend", "resume", "export 3", "play 0.25 7", "end"],
+        runs: 25, digest: 0x93dc2f2fe6a97ebb,
+    },
+    StreamRun {
+        steps: ["start", "attach 20", "loop 1 100 200", "suspend", "loop 1 5 9", "suspend", "loop 0 5 9", "resume", "suspend"],
+        runs: 12, digest: 0x298c2c8860faf1e4,
+    },
+    StreamRun {
+        steps: ["start", "attach 20", "filter 1", "filter 16", "filter 14", "filter 15", "fx 1 7,2,2,-1 4", "fx 0  0"],
+        runs: 10, digest: 0x6c37415d72004812,
+    },
+    StreamRun {
+        setup: StreamSetup { total: 4000, interval: 0.015625 },
+        steps: [
+            "start", "attach 20", "run demo_pause", "run DEMO_PAUSE now", "run demo_togglepause", "run demo_togglepause", "run demo_resume", "run demo_gototick 50",
+            "run demo_goto 60 0 1", "run demo_gototick 5 1", "run demo_gototick 5 true 0", "run demo_gototick -5 1 false", "run demo_gototick x",
+            "run demo_goto 1.5", "run demo_gototick +7", "run demo_gototick", "run demo_goto", "run demo_info", "run demo_pauseatservertick 5", "run Demo_Nothing 5",
+            "run demo_gototick 99999999",
+        ],
+        runs: 35, digest: 0x4ffcf1e8cf1211f9,
+    },
+    StreamRun {
+        steps: [
+            "start", "attach 20", "run demo_pause", "run DEMO_PAUSE now", "run demo_togglepause", "run demo_togglepause", "run demo_resume", "run demo_gototick 50",
+            "run demo_goto 60 0 1", "run demo_gototick 5 1", "run demo_gototick 5 true 0", "run demo_gototick -5 1 false", "run demo_gototick x",
+            "run demo_goto 1.5", "run demo_gototick +7", "run demo_gototick", "run demo_goto", "run demo_info", "run demo_pauseatservertick 5", "run Demo_Nothing 5",
+            "run demo_gototick 99999999",
+        ],
+        runs: 35, digest: 0xdf4ba08ab320efa7,
+    },
+    StreamRun {
+        setup: StreamSetup { start_interval: 0.03125, start_ticks: 50 },
+        steps: [
+            "start", "attach 20", "run demo_pause", "run DEMO_PAUSE now", "run demo_togglepause", "run demo_togglepause", "run demo_resume", "run demo_gototick 50",
+            "run demo_goto 60 0 1", "run demo_gototick 5 1", "run demo_gototick 5 true 0", "run demo_gototick -5 1 false", "run demo_gototick x",
+            "run demo_goto 1.5", "run demo_gototick +7", "run demo_gototick", "run demo_goto", "run demo_info", "run demo_pauseatservertick 5", "run Demo_Nothing 5",
+            "run demo_gototick 99999999",
+        ],
+        runs: 35, digest: 0x48bf2ddd74fcf561,
+    },
+    StreamRun {
+        setup: StreamSetup { blind_at: 9 },
+        steps: [
+            "start", "attach 20", "run demo_pause", "run DEMO_PAUSE now", "run demo_togglepause", "run demo_togglepause", "run demo_resume", "run demo_gototick 50",
+            "run demo_goto 60 0 1", "run demo_gototick 5 1", "run demo_gototick 5 true 0", "run demo_gototick -5 1 false", "run demo_gototick x",
+            "run demo_goto 1.5", "run demo_gototick +7", "run demo_gototick", "run demo_goto", "run demo_info", "run demo_pauseatservertick 5", "run Demo_Nothing 5",
+            "run demo_gototick 99999999",
+        ],
+        runs: 18, digest: 0xaaf717605b0a90f8,
+    },
+    StreamRun {
+        steps: ["start", "attach 20", "follow 1", "follow 1", "follow 0", "follow 0", "note 1", "pause", "note 0", "play - 0", "note 1", "seek 5 1 0"],
+        runs: 13, digest: 0x174abd713fb4bbca,
+    },
+]

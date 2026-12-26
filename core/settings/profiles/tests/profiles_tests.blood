@@ -1,0 +1,59 @@
+namespace dolly_core.settings.profiles
+
+test "same_value and profile validation match graphics_profiles.py" {
+    assert same_value("1.0", "1") && same_value("0.50", "0.5") && same_value("TRUE", "true")
+    assert !same_value("1.0", "2.0") && !same_value("foo", "bar")
+    assert is_hex_id32("0123456789abcdef0123456789abcdef")
+    assert !is_hex_id32("0123456789ABCDEF0123456789abcdef")
+    assert !is_hex_id32("short")
+
+    let profile = GraphicsProfile {
+        id: "0123456789abcdef0123456789abcdef",
+        name: "Balanced",
+        values: [
+            KeyVal { key: "setting.r_citadel_ssao_quality", value: "2" },
+            KeyVal { key: "setting.defaultres", value: "1920" },
+        ],
+    }
+    assert validate_profile(profile).is_ok()
+    assert validate_library(ProfileLibrary { format: 2, selected: profile.id.clone(), profiles: [profile.clone()] }).is_ok()
+
+    // Reserved name, bad display range, missing selected, and duplicates fail.
+    let bad_name = GraphicsProfile { id: profile.id.clone(), name: CURRENT, values: profile.values.clone() }
+    assert validate_profile(bad_name).is_err()
+    let bad_disp = GraphicsProfile {
+        id: profile.id.clone(), name: "Tiny", values: [KeyVal { key: "setting.defaultres", value: "100" }],
+    }
+    assert validate_profile(bad_disp).is_err()
+    assert validate_library(ProfileLibrary { format: 2, selected: "ffffffffffffffffffffffffffffffff", profiles: [profile.clone()] }).is_err()
+    assert validate_library(ProfileLibrary { format: 2, selected: "", profiles: [profile.clone(), profile] }).is_err()
+}
+
+test "patch_video_values, excluded_fields, and restore_decision work" {
+    let base: Vec<KeyVal> = [
+        KeyVal { key: "version", value: "20" },
+        KeyVal { key: "setting.r_citadel_ssao_quality", value: "1" },
+        KeyVal { key: "setting.defaultres", value: "1280" },
+    ]
+    let profile = GraphicsProfile {
+        id: "0123456789abcdef0123456789abcdef",
+        name: "High",
+        values: [KeyVal { key: "setting.r_citadel_ssao_quality", value: "3" }],
+    }
+    let .Ok((patched, lines)) = patch_video_values(base, profile) else { assert false; return }
+    assert patched[1].value == "3" && lines.len() == 1 && lines[0] == "Ambient occlusion: 1 → 3"
+    assert excluded_fields(base, profile) == ["version", "setting.defaultres"]
+
+    // Missing setting in base fails cleanly.
+    let missing = GraphicsProfile {
+        id: "0123456789abcdef0123456789abcdef",
+        name: "Extra",
+        values: [KeyVal { key: "setting.r_post_bloom", value: "1" }],
+    }
+    assert patch_video_values(base, missing).is_err()
+
+    assert restore_decision("restored", "a", "b", "c") == .NoPending
+    assert restore_decision("applied", "orig", "orig", "app") == .RestoreOriginal
+    assert restore_decision("applied", "app", "orig", "app") == .RestoreOriginal
+    if restore_decision("applied", "other", "orig", "app") is .Conflict(_) { assert true } else { assert false }
+}

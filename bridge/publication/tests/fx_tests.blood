@@ -1,0 +1,91 @@
+namespace dolly_bridge.publication.tests
+
+test "fx filter murmur hash and classify parity" {
+    let hello: Vec<u8> = ['h', 'e', 'l', 'l', 'o']
+    assert dolly_bridge.publication.fx.murmur64b(hello) == 0x89671483f5867376
+    assert dolly_bridge.publication.fx.resource_hash("particles/foo.vpcf") == 0x797bad03e477480e
+    assert dolly_bridge.publication.fx.resource_hash("particles/hero_fx/fire.vpcf") == 0xfadc96c99fb03b9e
+    assert dolly_bridge.publication.fx.resource_hash("") == 0xe6ef48f9d052b463
+
+    let (name, owner, cat) = dolly_bridge.publication.fx.classify_fx("particles/hero_fx/fire.vpcf")
+    assert name == "Fire"
+    assert owner == "World"
+    assert cat == 2
+
+    let (pname, powner, pcat) = dolly_bridge.publication.fx.classify_fx("particles/ui/ping.vpcf")
+    assert pname == "Ping"
+    assert powner == "World"
+    assert pcat == 2
+}
+
+test "fx filter state and wire roundtrip" {
+    let fx = dolly_bridge.publication.fx.FxFilter {}
+    assert !fx.is_active()
+    let fx = fx.with_hidden("particles/hero_fx/fire.vpcf", true)?
+    assert fx.is_active()
+    assert fx.suppressed("particles/hero_fx/fire.vpcf")
+    assert !fx.suppressed("particles/ui/ping.vpcf")
+
+    let solo = fx.with_solo("particles/ui/ping.vpcf")?
+    assert !solo.suppressed("particles/ui/ping.vpcf")
+    assert solo.suppressed("particles/ambient/smoke.vpcf")
+    assert solo.saved().solo.is_empty()
+
+    let items = [
+        dolly_bridge.publication.fx.item_for("particles/hero_fx/fire.vpcf", 5, true),
+        dolly_bridge.publication.fx.item_for("particles/ui/ping.vpcf", 70000, false),
+    ]
+    let packed = dolly_bridge.publication.fx.pack_fx_filter(10, items, fx, true, false, 3, 1200, 0x56)
+    assert packed.len() == 13104
+    let dec = dolly_bridge.publication.fx.unpack_fx_filter(packed)?.get()?
+    assert dec.sequence == 10
+    assert dec.revision == 3
+    assert dec.live == 1
+    assert dec.hidden == 1
+    assert dec.tick == 1200
+    assert dec.key == 0x56
+    assert dec.items.len() == 2
+    assert dec.items[0].hash == 0xfadc96c99fb03b9e
+    assert dec.items[0].instances == 5
+    assert dec.items[0].emitting
+    assert dec.items[1].instances == 0xFFFF
+}
+
+test "fx filter validation rejects bad paths" {
+    assert !dolly_bridge.publication.fx.valid_fx_path("particles/../bad.vpcf")
+    assert !dolly_bridge.publication.fx.valid_fx_path("models/foo.vmdl")
+    assert dolly_bridge.publication.fx.valid_fx_path("fx_0123456789abcdef.vpcf")
+    let fx = dolly_bridge.publication.fx.FxFilter {}
+    assert (try fx.with_hidden("bad/path", true)).is_err()
+}
+
+test "post fx wire roundtrip and lut validation" {
+    let pfx = dolly_bridge.publication.fx.PostFx {
+        lut_enabled: true,
+        lut_preset: "custom",
+        lut_file: "grade.cube",
+        lut_intensity: 0.75,
+        halation_enabled: true,
+        warp_mode: "panini",
+        grain_enabled: true,
+    }
+    let packed = pfx.pack_wire(14, true)?
+    assert packed.len() == 152
+    assert dolly_bridge.publication.wire.read_magic(packed, 0, 8) == "DLYPFX01"
+
+    let (dec, warp_hold) = dolly_bridge.publication.fx.unpack_post_fx_wire(packed)?
+    assert warp_hold
+    assert dec.lut_enabled
+    assert dec.lut_preset == "custom"
+    assert dec.lut_file == "grade.cube"
+    assert std.f64.abs(dec.lut_intensity - 0.75) < 1e-5
+    assert dec.halation_enabled
+    assert dec.warp_mode == "panini"
+    assert dec.grain_enabled
+
+    assert dolly_bridge.publication.fx.valid_lut_basename("film_v1.cube")
+    assert !dolly_bridge.publication.fx.valid_lut_basename("CON.cube")
+    assert !dolly_bridge.publication.fx.valid_lut_basename("../evil.cube")
+    assert dolly_bridge.publication.fx.preset_index("kodak_2383_warm").get()? == 1
+    assert dolly_bridge.publication.fx.validate_cube_header("# comment\nLUT_3D_SIZE 33\n")? == 33
+}

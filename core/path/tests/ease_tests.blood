@@ -1,0 +1,108 @@
+namespace dolly_core
+
+test "handles land on the grid" {
+    // Each set of handles lands on the grid.
+    let h = EaseHandles.of([0.8, 0.1, 0.2, 0.9])?
+    assert h.saved() == [0.8031, 0.1024, 0.1969, 0.8976]
+    assert SMOOTH_HANDLES.saved() == [0.3307, 0.0, 0.6693, 1.0]
+    assert LINEAR_HANDLES.saved() == [0.3307, 0.3307, 0.6693, 0.6693]
+
+    // Saved handles read back give the same handles.
+    assert EaseHandles.of(h.saved())? == h
+}
+
+/// ease_samples returns the progress at five parts of the move.
+priv fn ease_samples(ease: KeyEase) -> Vec<f64> { [ease.progress(0.1), ease.progress(0.25), ease.progress(0.5), ease.progress(0.75), ease.progress(0.9)] }
+
+test "progress matches the references" {
+    // Smooth handles follow the reference curve.
+    expect_all("smooth", ease_samples(.Smooth), [0.02830802792293593, 0.15708045376714222, 0.5, 0.8429195462328577, 0.971691972077064])
+
+    // Handles inside the grid follow the reference curve.
+    let custom = KeyEase.Custom(EaseHandles.of([0.8, 0.1, 0.2, 0.9])?)
+    let inside: [f64; 5] = [0.017873661891044185, 0.07310368714030283, 0.49999999999999994, 0.9268963128596972, 0.9821263381089558]
+    expect_all("custom", ease_samples(custom), inside)
+
+    // Handles that overshoot still follow the reference curve.
+    let overshoot = KeyEase.Custom(EaseHandles.of([0.33, -0.5, 0.67, 1.5])?)
+    let outside: [f64; 5] = [-0.07922993019266021, 0.01770113441785571, 0.5, 0.9822988655821442, 1.0792299301926602]
+    expect_all("overshoot", ease_samples(overshoot), outside)
+}
+
+test "steep handles still solve" {
+    // A curve that starts steep still solves close to its start.
+    let steep = EaseHandles.of([0.0, 0.0, 0.0, 1.0])?
+    expect_all("steep", [steep.progress(0.001), steep.progress(0.5)], [0.028000000289678563, 0.8898815748654321])
+
+    // A curve with a flat middle falls back to halving.
+    let flat = EaseHandles.of([1.0, 0.0, 0.0, 1.0])?
+    expect_all("flat", [flat.progress(0.3), flat.progress(0.5), flat.progress(0.6)], [0.04739527501387261, 0.5, 0.8886026611329831])
+}
+
+test "step and linear" {
+    // A step stays flat and jumps at one.
+    let step = KeyEase.Step
+    assert step.progress(0.999) == 0.0
+    assert step.progress(1.0) == 1.0
+
+    // A linear ease follows the input and clamps outside it.
+    let linear = KeyEase.Linear
+    assert linear.progress(0.25) == 0.25
+    assert linear.progress(-3.0) == 0.0
+    assert linear.progress(7.0) == 1.0
+
+    // Smooth and linear give zero for the not-a-number value.
+    let smooth = KeyEase.Smooth
+    assert smooth.progress(std.f64.NAN) == 0.0
+    assert linear.progress(std.f64.NAN) == 0.0
+}
+
+test "ease words" {
+    // The words of the eases match the reference values.
+    let custom = KeyEase.Custom(EaseHandles.of([0.8, 0.1, 0.2, 0.9])?)
+    assert ease_word(.None) == 0
+    assert ease_word(.Some(KeyEase.Linear)) == 0x40000000
+    assert ease_word(.Some(KeyEase.Smooth)) == 0x40000001
+    assert ease_word(.Some(KeyEase.Step)) == 0x40000002
+    assert ease_word(.Some(custom)) == 0xAC8CA6E6
+
+    // Each option reads back from its word.
+    let eases: Vec<Option<KeyEase>> = [.None, .Some(KeyEase.Linear), .Some(KeyEase.Smooth), .Some(KeyEase.Step), .Some(custom)]
+    for ease in eases {
+        assert ease_from_word(ease_word(ease))? == ease
+    }
+}
+
+test "ease_from_word moves handles onto the grid ends" {
+    let ease = ease_from_word(0x803FFF80)?
+    assert ease is .Some(.Custom(h)) && h.saved() == [0.0, 1.4961, 1.0, -0.4961]
+}
+
+test "unknown words are refused" {
+    // A word with no ease, a small word and a word with a high top give the same refusal.
+    assert path_refusal(try ease_from_word(0x40000003)) == "The camera ease is invalid"
+    assert path_refusal(try ease_from_word(1)) == "The camera ease is invalid"
+    assert path_refusal(try ease_from_word(0xC0000000)) == "The camera ease is invalid"
+}
+
+test "handles out of range are refused" {
+    // Handles outside the range are refused.
+    assert path_refusal(try EaseHandles.of([1.1, 0.0, 0.5, 1.0])) == "Camera ease handles must stay within x 0..1 and y -0.5..1.5"
+    assert path_refusal(try EaseHandles.of([0.5, -0.6, 0.5, 1.0])) == "Camera ease handles must stay within x 0..1 and y -0.5..1.5"
+    assert path_refusal(try EaseHandles.of([0.5, 0.0, 0.5, 1.6])) == "Camera ease handles must stay within x 0..1 and y -0.5..1.5"
+
+    // A handle below zero is refused, and one that is not a number gives the finite refusal.
+    assert path_refusal(try EaseHandles.of([-0.1, 0.0, 0.5, 1.0])) == "Camera ease handles must stay within x 0..1 and y -0.5..1.5"
+    assert path_refusal(try EaseHandles.of([std.f64.NAN, 0.0, 0.5, 1.0])) == "Camera ease handles must be a finite number"
+}
+
+test "shown handles" {
+    // A key without an ease shows how it plays.
+    assert shown_handles(.None, true) == LINEAR_HANDLES
+    assert shown_handles(.None, false) == SMOOTH_HANDLES
+
+    // An authored ease always shows as authored.
+    assert shown_handles(.Some(KeyEase.Linear), false) == LINEAR_HANDLES
+    assert shown_handles(.Some(KeyEase.Smooth), true) == SMOOTH_HANDLES
+    assert shown_handles(.Some(KeyEase.Step), true) == SMOOTH_HANDLES
+}

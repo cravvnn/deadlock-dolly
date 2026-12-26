@@ -1,0 +1,77 @@
+namespace dolly_replay.fetch
+
+/// EXPIRED_REASON tells the user why a replay is gone.
+priv const EXPIRED_REASON: str = "Valve only keeps Deadlock replay files on its CDN for a limited window."
+
+/// EXPIRED_ADVICE tells the user where the replay may still be.
+priv const EXPIRED_ADVICE: str =
+    "If you previously downloaded this match in Deadlock, check your local citadel/replays folder or browse for the .dem file directly."
+
+/// MAX_CLOCK_S is the last second since 1970 that a Timestamp can hold.
+priv const MAX_CLOCK_S: u64 = 9_223_372_036
+
+/// ReplayFetchError says why a replay could not be found, resolved, downloaded or unpacked.
+@derive(Eq, Show)
+pub enum ReplayFetchError {
+    /// InvalidMatchId means that the input is no match ID.
+    InvalidMatchId {
+        /// detail is the sentence shown to the user.
+        detail: str,
+    },
+    /// InvalidUrl means that the address of the replay is not one to download from.
+    InvalidUrl {
+        /// detail is the sentence shown to the user.
+        detail: str,
+    },
+    /// Expired means that Valve no longer has the replay, so trying again does not help.
+    Expired {
+        /// match_id is the match.
+        match_id: MatchId,
+        /// detail is the first sentence shown to the user.
+        detail: str,
+        /// status is the HTTP status that said so, or none.
+        status: Option<u16>,
+        /// url is the address that gave the status, or empty.
+        url: str,
+        /// valid_through is the time until which Valve kept the replay, in seconds since 1970, or none if it is unknown.
+        valid_through: Option<u64>,
+    },
+    /// Unavailable means that the replay cannot be downloaded right now.
+    Unavailable {
+        /// detail is the sentence shown to the user.
+        detail: str,
+    },
+    /// Corrupt means that the archive is not what it should be.
+    Corrupt {
+        /// detail is the sentence shown to the user.
+        detail: str,
+    },
+    /// Storage means that a file or folder on this computer could not be used.
+    Storage {
+        /// detail is the sentence shown to the user.
+        detail: str,
+    },
+    /// Cancelled means that the user stopped the fetch.
+    Cancelled,
+}
+
+/// message returns the text shown to the user.
+pub fn ReplayFetchError.message(error: ReplayFetchError) -> str {
+    match error {
+        .Expired { detail, valid_through, .. } => "$detail${valid_through_text(valid_through)} $EXPIRED_REASON $EXPIRED_ADVICE",
+        .InvalidMatchId { detail } => detail.clone(),
+        .InvalidUrl { detail } => detail.clone(),
+        .Unavailable { detail } => detail.clone(),
+        .Corrupt { detail } => detail.clone(),
+        .Storage { detail } => detail.clone(),
+        .Cancelled => "Replay fetch cancelled.",
+    }
+}
+
+/// valid_through_text returns the end of the time that Valve kept a replay as a remark, or empty text if it is unknown.
+priv fn valid_through_text(valid_through: Option<u64>) -> str {
+    let .Some(seconds) = valid_through else { return "" }
+    if seconds > MAX_CLOCK_S { return "" }
+    let time = std.time.Timestamp { ns: seconds.to_i64() * 1_000_000_000 }
+    " (Valid through ${std.time.format_civil(std.time.utc(time), "%Y-%m-%d %H:%M")} UTC.)"
+}

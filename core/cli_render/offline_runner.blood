@@ -1,0 +1,50 @@
+namespace dolly_core.cli_render
+
+/// OfflineRunner checks each shot and its output again. It never starts the game.
+pub struct OfflineRunner<F: RenderFiles> {
+    /// files looks at the user's files.
+    pub files: F,
+    /// item is the item to check, or none between two items.
+    priv item: Option<QueueItem> = .None,
+    /// is_checked says whether the files of the item are fine.
+    priv is_checked: bool = false,
+}
+
+impl<F: RenderFiles> ItemRunner for OfflineRunner<F> {
+    /// start_item keeps the item for the next step.
+    fn start_item(mut runner: Self, item: QueueItem) {
+        runner.item = .Some(item.clone())
+        runner.is_checked = false
+    }
+
+    /// next_step checks the files and then reports the result.
+    fn next_step(mut runner: Self) -> RunStep {
+        // The files can be gone since the first check.
+        let .Some(item) = runner.item.clone() else { return .Done }
+        if !runner.is_checked {
+            try { check_again(mut runner.files, item)? } catch {
+                ValidationError { message, .. } => return .Failed { message: message.clone() },
+                Interrupted {} => return .Stopped,
+            }
+            runner.is_checked = true
+            let fields = std.json.object()
+            fields.push("progress", std.json.Value.from_f64(1.0))
+            fields.push("mode", text("offline"))
+            fields.push("message", text("Offline shot and output validation passed (game not launched)."))
+            return .Progress { fields: fields.finish() }
+        }
+
+        // Say what happened, so that nobody waits for a video.
+        runner.item = .None
+        .Reported { result: item_result(item, true, "validated", "Offline validation passed (no game launched).", 0.0) }
+    }
+
+    /// stop_item forgets the item.
+    fn stop_item(mut runner: Self) { runner.item = .None }
+}
+
+/// check_again checks the shot and the output of an item.
+priv fn check_again<F: RenderFiles>(mut files: F, item: QueueItem) fails { ValidationError, Interrupted } {
+    let _ = open_shot(mut files, item.shot_path, "", item.item_id)?
+    let _ = validate_output_path(mut files, item.output_path, "", item.item_id)?
+}

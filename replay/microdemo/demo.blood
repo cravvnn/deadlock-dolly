@@ -1,0 +1,109 @@
+namespace dolly_replay.microdemo
+
+/// Jump is a seek in the middle of a demo.
+@derive(Copy, Eq)
+pub struct Jump {
+    /// at is the tick of the demo at which the client seeks.
+    pub at: u32,
+    /// to is the tick of the replay that it shows then, or the last one if the replay is shorter.
+    pub to: u32,
+    /// is_full says whether the client gets every entity again.
+    pub is_full: bool = false,
+}
+
+/// DemoOptions says which part of a replay a demo shows and how.
+@derive(Copy, Eq)
+pub struct DemoOptions {
+    /// start is the first tick of the replay. A tick before the match stands for its first one.
+    pub start: u32 = 0,
+    /// ticks is the length of the demo. It ends earlier if the replay does.
+    pub ticks: u32,
+    /// is_stripped leaves out the entities and messages that a viewer does not need.
+    pub is_stripped: bool = false,
+    /// rebase is how many server ticks to add to those of the recording.
+    pub rebase: i32 = 0,
+    /// jump is a seek, or none.
+    pub jump: Option<Jump> = .None,
+    /// keyframe_every is the distance between packets from which the game can start, or zero for only one at the start.
+    pub keyframe_every: u32 = 0,
+    /// omits_dormant leaves out the lists of dormant entities.
+    pub omits_dormant: bool = false,
+    /// declared_ticks is the length that the file claims to have if it is longer than the demo.
+    pub declared_ticks: u32 = 0,
+}
+
+/// Report counts what a demo holds.
+@derive(Eq)
+pub struct Report {
+    /// ticks is the last tick.
+    pub ticks: u32,
+    /// packets counts the packets.
+    pub packets: u64,
+    /// full_packets counts the packets from which the game can start.
+    pub full_packets: u64,
+    /// entity_ops counts the entries for entities.
+    pub entity_ops: u64,
+    /// stripped counts the entries for hidden entities.
+    pub stripped: u64,
+    /// particles_dropped counts the particle messages that were left out.
+    pub particles_dropped: u64,
+    /// sounds_dropped counts the sound messages that were left out.
+    pub sounds_dropped: u64,
+    /// jump_ops is the number of entries in the seek.
+    pub jump_ops: u64,
+    /// jump_particles is the number of particles that the seek created.
+    pub jump_particles: u64,
+    /// jump_sounds is the number of sounds that it stopped.
+    pub jump_sounds: u64,
+}
+
+/// Demo is a finished demo file.
+@derive(Eq)
+pub struct Demo {
+    /// bytes holds the whole file.
+    pub bytes: Vec<u8>,
+    /// report counts what it holds.
+    pub report: Report,
+}
+
+/// write_demo returns a short demo of a part of a replay, which the game plays like any other. It holds the whole demo in memory.
+/// It writes every packet anew in the way that a live stream does, so the game can check the stream without one.
+pub fn write_demo<F: dolly_replay.index.ReplayFile>(ix: dolly_replay.index.Index, mut file: F, options: DemoOptions) -> Demo fails { DemoError } {
+    // Find the server tick at the start.
+    let start = std.num.max(options.start, ix.first_tick)
+    if start > ix.last_tick { fail DemoError.PastEnd }
+    let ticks = std.num.min(options.ticks, ix.last_tick - start)
+    let cache = dolly_replay.index.Cache.new()
+    let base = start.to_i64() + server_offset(ix, mut file, mut cache)? + options.rebase.to_i64()
+    if base < 1 || base + ticks.to_i64() > std.i32.MAX.to_i64() { fail DemoError.BadBase(base) }
+
+    // Open the match.
+    let mask = if options.is_stripped { dolly_replay.index.STRIP } else { 0 }
+    let kept = WriterOptions { hide_mask: mask, strips_messages: options.is_stripped, omits_sleeps: options.omits_dormant }
+    let w = new_writer(ix, mut file, mut cache, base.to_u32(), start, kept)?
+    let out = open_output(mut w, ix)?
+    let source = open_source(ix, start + 1)
+
+    // Play it.
+    for tick in 1..ticks + 1 {
+        if options.jump is .Some(jump) && jump.at == tick {
+            let prepared = prepare_target(ix, mut file, mut cache, jump.to)?
+            write_packet(mut out, tick, seek_packet(mut w, ix, tick, prepared, true, jump.is_full)?)
+            source = open_source(ix, w.now.tick + 1)
+        } else {
+            let next = w.now.tick + 1
+            let packets = read_tick(mut source, mut file, next)?
+            write_packet(mut out, tick, tick_packet(mut w, ix, tick, next, packets)?)
+        }
+        if options.keyframe_every > 0 && tick % options.keyframe_every == 0 { write_full_packet(mut out, mut w, ix, tick)? }
+    }
+
+    // Close the file.
+    let counts = w.counts
+    let report = Report {
+        ticks, packets: out.marks.len(), full_packets: out.full_packets, entity_ops: counts.entity_ops, stripped: counts.stripped,
+        particles_dropped: counts.particles_dropped, sounds_dropped: counts.sounds_dropped, jump_ops: counts.jump_ops,
+        jump_particles: counts.jump_particles, jump_sounds: counts.jump_sounds,
+    }
+    Demo { bytes: close_output(out, w, ix, ticks, options.declared_ticks)?, report }
+}

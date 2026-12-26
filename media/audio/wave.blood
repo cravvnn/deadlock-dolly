@@ -1,0 +1,112 @@
+namespace dolly_media.audio
+
+/// FLOAT_FORMAT is the WAV format number for floating point samples.
+priv const FLOAT_FORMAT: u16 = 3
+
+/// FRAME_BYTES is the size of one stereo sample.
+priv const FRAME_BYTES: u64 = 8
+
+/// CLIP_HEADER_BYTES is the size of everything in a clip before its samples.
+priv const CLIP_HEADER_BYTES: u64 = 56
+
+/// WaveLayout is where the samples of a 48 kHz stereo float WAV file lie.
+@derive(Copy, Eq)
+pub struct WaveLayout {
+    /// data_offset is the offset of the first sample.
+    pub data_offset: u64,
+    /// frames is the number of whole stereo samples in the file.
+    pub frames: u64,
+}
+
+/// parse finds the samples in a WAV file and refuses any other layout.
+/// A recording that was cut short keeps the samples it has.
+pub fn WaveLayout.parse(data: [u8]) -> WaveLayout fails { AudioError } {
+    // Check the file type.
+    let reader = std.bytes.Reader.new(data)
+    if !next_is(mut reader, b"RIFF") || reader.skip(4).is_none() || !next_is(mut reader, b"WAVE") { fail AudioError.Wave }
+
+    // Walk the chunks until the samples; the format comes before them.
+    let has_format = false
+    while true {
+        let ahead = reader
+        let is_data = next_is(mut ahead, b"data")
+        let is_format = next_is(mut reader, b"fmt ")
+        let .Some(size) = reader.u32_le() else { fail AudioError.Wave }
+        if is_data {
+            if !has_format { fail AudioError.Wave }
+            let bytes = std.num.min(size.to_u64(), reader.remaining())
+            return WaveLayout { data_offset: reader.pos(), frames: bytes / FRAME_BYTES }
+        }
+        let start = reader.pos()
+        if reader.skip(size.to_u64()).is_none() { fail AudioError.Wave }
+        if is_format {
+            check_format(data[start..start + size.to_u64()])?
+            has_format = true
+        }
+
+        // Chunks start at even offsets.
+        if size % 2 == 1 { let _ = reader.skip(1) }
+    }
+    fail AudioError.Wave
+}
+
+/// cut_wave returns a WAV file with a window of a recording. The samples keep their exact bits.
+pub fn cut_wave(data: [u8], layout: WaveLayout, window: SampleWindow) -> Vec<u8> fails { AudioError } {
+    // The window must lie inside the recording and its bytes must fit the 32 bit sizes.
+    if window.start > layout.frames || window.frames > layout.frames - window.start { fail AudioError.Uncovered }
+    let bytes = window.frames * FRAME_BYTES
+    if bytes > 0xFFFFFFFF - CLIP_HEADER_BYTES { fail AudioError.TooLong }
+
+    // Write the format.
+    let out = std.bytes.Bytes.with_capacity(CLIP_HEADER_BYTES + bytes)
+    out.push_str("RIFF")
+    out.push_u32_le((CLIP_HEADER_BYTES - 8 + bytes).to_u32())
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    push_format(mut out)
+
+    // Float files also state their number of samples.
+    out.push_str("fact")
+    out.push_u32_le(4)
+    out.push_u32_le(window.frames.to_u32())
+
+    // Copy the samples.
+    let start = layout.data_offset + window.start * FRAME_BYTES
+    out.push_str("data")
+    out.push_u32_le(bytes.to_u32())
+    out.push_bytes(data[start..start + bytes])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// push_format appends the format of 48 kHz stereo floats.
+priv fn push_format(mut out: std.bytes.Bytes) {
+    // Name the format, the channels and the rate.
+    out.push_u16_le(FLOAT_FORMAT)
+    out.push_u16_le(2)
+    out.push_u32_le(SAMPLE_RATE)
+
+    // State the bytes in a second and a sample, and the bits in a value.
+    out.push_u32_le(SAMPLE_RATE * FRAME_BYTES.to_u32())
+    out.push_u16_le(FRAME_BYTES.to_u16())
+    out.push_u16_le(32)
+}
+
+/// check_format refuses a format chunk that is not 48 kHz stereo floats.
+priv fn check_format(body: [u8]) fails { AudioError } {
+    // Read the fields.
+    let reader = std.bytes.Reader.new(body)
+    let format = reader.u16_le() ?? 0
+    let channels = reader.u16_le() ?? 0
+    let rate = reader.u32_le() ?? 0
+    let _ = reader.skip(6)
+    let bits = reader.u16_le() ?? 0
+
+    // The number format matters first, then the layout.
+    if format != FLOAT_FORMAT || bits != 32 { fail AudioError.Wave }
+    if rate != SAMPLE_RATE || channels != 2 { fail AudioError.Layout }
+}
+
+/// next_is reads four bytes and says whether they are the expected ones.
+priv fn next_is(mut reader: std.bytes.Reader, expected: [u8]) -> bool {
+    if reader.take(4) is .Some(found) { std.bytes.cmp(found, expected) == .Equal } else { false }
+}

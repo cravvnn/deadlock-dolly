@@ -1,0 +1,175 @@
+namespace dolly_anim.pose_library
+
+/// CURRENT is the pose of a character on the stage, without its bones.
+priv const CURRENT: str = r#""preset":"idle","mesh_group_mask":5,"cloth":{"enabled":false},"root_pos":[1,2,3],
+"controls":{"head_yaw":10,"spine_bend":5,"arm_l_raise":20,"leg_l_stride":45,"leg_r_stride":7,"knee_l":35,"knee_r":8},
+"ik":{"arm_l":{"target":[10,5,40],"roll":5},"leg_l":{"target":[0,8,2],"roll":-4},"pelvis_z":-6,"stretch":true},
+"hands":{"preset_l":"fist","curl_l":90},"face":{"blink":40,"smile":10},"face_expr":{"preset":"focused","strength":50},
+"face_lr":{"cheek_l":20},"extras":{"tail_curl":-30}"#
+
+/// SAVED is the pose from the library, without its bones.
+priv const SAVED: str = r#""preset":"bind","controls":{"head_yaw":-35,"arm_r_raise":130,"leg_l_stride":-20,"knee_r":80},
+"ik":{"arm_r":{"target":[12,-10,50],"roll":10},"leg_r":{"target":[4,-9,1],"roll":2},"pelvis_z":12},
+"hands":{"preset_r":"open","spread_r":60},"face":{"eye_yaw":25},"face_expr":{"preset":"happy","strength":95},
+"face_lr":{"smile_delta":40},"extras":{"wing_fold":80}"#
+
+/// CURRENT_BONES lists the bones that the character on the stage turns.
+priv const CURRENT_BONES: [str; 8] = ["pelvis", "leg_upper_L", "spine_1", "arm_upper_L", "hand_L", "finger_index_0_L", "eye_L", "my_tail"]
+/// SAVED_BONES lists the bones that the library pose turns.
+priv const SAVED_BONES: [str; 9] = ["pelvis", "leg_upper_L", "spine_2", "arm_upper_R", "hand_L", "finger_thumb_0_R", "eye_L", "jaw", "my_wing"]
+
+/// full_pose returns a pose with every bone of a list turned by the same pitch.
+priv fn full_pose(text: str, bones: [str], pitch: f64) -> dolly_anim.rig.Pose fails { dolly_anim.rig.RigError, std.json.Bad } {
+    let pose = pose_of("{$text}")?
+    for name in bones {
+        pose.bones.push(dolly_anim.rig.BonePose { key: dolly_anim.rig.BoneKey.of_name(name)?, angles: dolly_anim.cinema.Angles { pitch, yaw: 0.0, roll: 0.0 } })
+    }
+    pose.checked()?
+}
+
+/// mixed returns the pose on the stage after the user applies the library pose with a mask.
+priv fn mixed(mask: PoseMask) -> dolly_anim.rig.Pose fails { LibraryError, dolly_anim.rig.RigError, std.json.Bad } {
+    let layers = PoseLayers.of_pose(full_pose(SAVED, SAVED_BONES, 2.0)?)?
+    layers.apply(full_pose(CURRENT, CURRENT_BONES, 1.0)?, mask, BoneRegions.of_skeleton([]))?
+}
+
+/// turned returns which bones of a pose have a pitch, among all the bones of the two poses.
+priv fn turned(pose: dolly_anim.rig.Pose, pitch: f64) -> Vec<str> fails { dolly_anim.rig.RigError } {
+    let names: Vec<str> = []
+    for name in [
+        "pelvis", "leg_upper_L", "spine_1", "spine_2", "arm_upper_L", "arm_upper_R", "hand_L", "finger_index_0_L", "finger_thumb_0_R", "eye_L", "jaw",
+        "my_tail", "my_wing",
+    ] {
+        let key = dolly_anim.rig.BoneKey.of_name(name)?
+        if pose.bones.any({ bone => bone.key == key && bone.angles.pitch == pitch }) { names.push(name.clone()) }
+    }
+    names
+}
+
+/// part returns the JSON text of one part of a pose, or empty text when it is at rest.
+priv fn part(pose: dolly_anim.rig.Pose, name: str) -> str fails { dolly_anim.rig.RigError } {
+    if pose.to_json()?.get_view(name) is .Some(value) { value.encode() } else { "" }
+}
+
+/// same_parts fails the test unless two poses agree in the named parts.
+priv fn same_parts(a: dolly_anim.rig.Pose, b: dolly_anim.rig.Pose, names: [str]) -> bool fails { dolly_anim.rig.RigError } {
+    for name in names {
+        if part(a, name)? != part(b, name)? { return false }
+    }
+    true
+}
+
+test "a full pose replaces every layer and nothing else" {
+    // The character keeps its mode, cloth, mesh groups and place.
+    let out = mixed(.Full)?
+    let current = full_pose(CURRENT, CURRENT_BONES, 1.0)?
+    let saved = full_pose(SAVED, SAVED_BONES, 2.0)?
+    assert same_parts(out, current, ["preset", "cloth", "mesh_group_mask", "root_pos"])?
+    assert same_parts(out, saved, ["controls", "bones", "ik", "hands", "face", "face_expr", "face_lr", "extras"])?
+    assert part(out, "preset")? == "\"idle\"" && part(out, "extras")? == "{\"wing_fold\":80}"
+}
+
+test "an upper body pose leaves the legs and extras alone" {
+    // The legs keep their controls.
+    let out = mixed(.Upper)?
+    let saved = full_pose(SAVED, SAVED_BONES, 2.0)?
+    let controls = pose_of("{\"controls\":{\"head_yaw\":-35,\"arm_r_raise\":130,\"leg_l_stride\":45,\"leg_r_stride\":7,\"knee_l\":35,\"knee_r\":8}}")?
+    assert out.controls == controls.controls
+    assert same_parts(out, saved, ["hands", "face", "face_expr", "face_lr"])?
+    assert part(out, "extras")? == "{\"tail_curl\":-30}"
+
+    // The pins of the arms change, and the pelvis and the stretch stay with the legs.
+    let ik = pose_of(
+        "{\"ik\":{\"arm_r\":{\"target\":[12,-10,50],\"roll\":10},\"leg_l\":{\"target\":[0,8,2],\"roll\":-4},\"pelvis_z\":-6,\"stretch\":true}}",
+    )?
+    assert out.ik == ik.ik
+
+    // A bone of no known part stays.
+    assert turned(out, 1.0)? == ["pelvis", "leg_upper_L", "my_tail"]
+    assert turned(out, 2.0)? == ["spine_2", "arm_upper_R", "hand_L", "finger_thumb_0_R", "eye_L", "jaw"]
+}
+
+test "a face pose changes only the face" {
+    let out = mixed(.Face)?
+    assert same_parts(out, full_pose(CURRENT, CURRENT_BONES, 1.0)?, ["preset", "controls", "ik", "hands", "extras"])?
+    assert same_parts(out, full_pose(SAVED, SAVED_BONES, 2.0)?, ["face", "face_expr", "face_lr"])?
+    assert turned(out, 1.0)? == ["pelvis", "leg_upper_L", "spine_1", "arm_upper_L", "hand_L", "finger_index_0_L", "my_tail"]
+    assert turned(out, 2.0)? == ["eye_L", "jaw"]
+}
+
+test "a hand pose changes only the hands" {
+    let out = mixed(.Hands)?
+    assert same_parts(out, full_pose(CURRENT, CURRENT_BONES, 1.0)?, ["preset", "controls", "ik", "face", "face_expr", "face_lr", "extras"])?
+    assert part(out, "hands")? == part(full_pose(SAVED, SAVED_BONES, 2.0)?, "hands")?
+    assert turned(out, 1.0)? == ["pelvis", "leg_upper_L", "spine_1", "arm_upper_L", "eye_L", "my_tail"]
+    assert turned(out, 2.0)? == ["hand_L", "finger_thumb_0_R"]
+}
+
+test "a covered part at rest in the library goes to rest on the stage" {
+    // Only the uncovered parts stay.
+    let empty = PoseLayers {}
+    let current = full_pose(CURRENT, CURRENT_BONES, 1.0)?
+    let bones = BoneRegions.of_skeleton([])
+    assert part(empty.apply(current, .Hands, bones)?, "hands")? == ""
+    assert part(empty.apply(current, .Face, bones)?, "face_expr")? == ""
+    assert empty.apply(current, .Full, bones)? == pose_of("{\"preset\":\"idle\",\"mesh_group_mask\":5,\"cloth\":{\"enabled\":false},\"root_pos\":[1,2,3]}")?
+    assert empty.is_empty() && !PoseLayers.of_pose(current)?.is_empty()
+}
+
+test "Dolly knows the bones of the game's characters" {
+    // Count the bones of each part, as the first release sorted them.
+    let bones = BoneRegions.of_skeleton([])
+    let counts: [u64; 4] = [0, 0, 0, 0]
+    for (_, found) in bones.regions.entries() {
+        if found.is_lower { counts[0] += 1 }
+        if found.is_upper { counts[1] += 1 }
+        if found.is_face { counts[2] += 1 }
+        if found.is_hand { counts[3] += 1 }
+    }
+    assert counts == [211, 768, 120, 369]
+}
+
+test "the words of a bone's name tell its part" {
+    // Case and punctuation do not matter, but a word must match as a whole.
+    let bones = BoneRegions.of_skeleton([
+        "X-Thumb.L", "root_motion", "Root_Motion_2", "xhand", "hand_on_hip", "eye ring", "jöw_hand", "", "nosebridge", "glutes", "scapula", "knuckle",
+    ])
+    for (name, upper, face, hands) in [
+        ("X-Thumb.L", true, false, true), ("ROOT_MOTION", false, false, false), ("xhand", false, false, false), ("Root_Motion_2", false, false, false),
+        ("hand_on_hip", false, false, true), ("eye ring", true, true, true), ("neck_0", true, false, false), ("never_seen_hand", false, false, false),
+        ("nosebridge", true, true, false), ("glutes", false, false, false), ("scapula", true, false, false), ("knuckle", true, false, true),
+    ] {
+        let key = dolly_anim.rig.BoneKey.of_name(name)?
+        assert bones.covers(.Full, key) && bones.covers(.Upper, key) == upper && bones.covers(.Face, key) == face && bones.covers(.Hands, key) == hands
+    }
+}
+
+test "names that share a key share their parts" {
+    let bones = BoneRegions { regions: Map.new() }
+    let key = dolly_anim.rig.BoneKey.of_name("hand_l")?
+    bones.regions.insert(key.to_bits(), BodyPart { is_lower: true, is_face: true })
+    add_bone(mut bones, "HAND_L")
+    assert bones.regions.get(key.to_bits())? == BodyPart { is_lower: true, is_upper: true, is_face: true, is_hand: true }
+    assert !bones.covers(.Upper, key)
+}
+
+test "Dolly refuses to mix poses that are out of range" {
+    // Neither side may hide a fault.
+    let bones = BoneRegions.of_skeleton([])
+    let bad = pose_of("{}")?
+    bad.controls[0] = 999.0
+    assert refusal(try PoseLayers.of_pose(bad)) == "Rig pose head_pitch must be between -60 and 60"
+    assert refusal(try (PoseLayers {}).apply(bad, .Full, bones)) == "Rig pose head_pitch must be between -60 and 60"
+
+    // Two poses that fit may not fit together.
+    let names: Vec<str> = ["tail_$at" for at in 0..64]
+    let layers = PoseLayers.of_pose(full_pose("", ["hand_L"], 1.0)?)?
+    assert refusal(try layers.apply(full_pose("", names, 1.0)?, .Hands, bones)) == "Rig pose can override at most 64 bones"
+}
+
+test "a mask has a saved name" {
+    for mask in POSE_MASKS { assert PoseMask.from_name(mask.name())? == mask }
+    let names: Vec<str> = [mask.name() for mask in POSE_MASKS]
+    assert names == ["full", "upper", "face", "hands"]
+    assert refusal(try PoseMask.from_name("Full")) == "Pose mask must be one of full, upper, face, hands"
+}

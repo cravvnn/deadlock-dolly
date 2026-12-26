@@ -1,0 +1,378 @@
+namespace dolly_ui.app
+
+/// AppHost abstracts desktop window and controller actions so ui/app stays pure.
+pub trait AppHost {
+    /// app_submit_stop stops active playback before closing.
+    fn app_submit_stop(mut host: Self) -> Result<bool, str>
+    /// app_submit_close closes the replay/session controller.
+    fn app_submit_close(mut host: Self) -> Result<bool, str>
+    /// app_destroy releases the top-level window.
+    fn app_destroy(mut host: Self)
+}
+
+/// ToastKind classifies a transient status toast message.
+@derive(Copy, Eq)
+pub enum ToastKind {
+    /// Info reports a routine confirmation.
+    Info,
+    /// Warn reports a recoverable notice or refusal.
+    Warn,
+    /// Error reports a failed action.
+    Error,
+}
+
+/// ToastItem holds one entry in the toast notification queue.
+@derive(Eq)
+pub struct ToastItem {
+    /// id uniquely identifies the toast.
+    pub id: u64,
+    /// kind selects visual tone.
+    pub kind: ToastKind,
+    /// message is the concise user-facing text.
+    pub message: str,
+    /// expires_at_ms is the monotonic expiration timestamp in milliseconds.
+    pub expires_at_ms: i64,
+}
+
+/// ModalEntry holds one queued modal prompt or dialog request.
+@derive(Eq)
+pub struct ModalEntry {
+    /// id uniquely identifies the modal request.
+    pub id: u64,
+    /// title is the modal window title.
+    pub title: str,
+    /// message is the body text shown to the user.
+    pub message: str,
+    /// is_unsaved_prompt marks the Save/Discard/Cancel close or open prompt.
+    pub is_unsaved_prompt: bool = false,
+}
+
+/// UnsavedChoice captures the user's answer to an unsaved-changes prompt.
+@derive(Copy, Eq)
+pub enum UnsavedChoice {
+    /// Save requests saving the shot before continuing.
+    Save,
+    /// Discard continues without saving.
+    Discard,
+    /// Cancel aborts the pending navigation or close.
+    Cancel,
+}
+
+/// ClosePhase tracks the desktop close state machine matching gui.py::_on_close/_finish_close.
+@derive(Copy, Eq)
+pub enum ClosePhase {
+    /// Open means normal operation.
+    Open,
+    /// AwaitingDiscard waits for the unsaved-changes prompt.
+    AwaitingDiscard,
+    /// StoppingPlayback waits for controller.stop() before closing.
+    StoppingPlayback,
+    /// ClosingController waits for controller.close() before destroying the window.
+    ClosingController,
+    /// Closed means the window has been torn down.
+    Closed,
+}
+
+/// AppAction enumerates top-level desktop shell intents handled by AppShell.
+@derive(Eq)
+pub enum AppAction {
+    /// Navigate switches the active page and synchronizes the sidebar.
+    Navigate(dolly_ui.shell.Page),
+    /// RecordEdit records a shot change into history and marks the shot dirty.
+    RecordEdit {
+        /// payload is the updated shot snapshot text.
+        payload: str,
+        /// selected_time is the active camera arrival time.
+        selected_time: Option<f64>,
+        /// merge_key groups continuous slider/drag edits.
+        merge_key: str,
+        /// now_s is the monotonic timestamp in seconds.
+        now_s: f64,
+    },
+    /// UndoShot steps ShotHistory backward when editing is allowed.
+    UndoShot,
+    /// RedoShot steps ShotHistory forward when editing is allowed.
+    RedoShot,
+    /// MarkSaved marks the active project snapshot as saved.
+    MarkSaved(str),
+    /// RenameProject updates the active shot/project display name.
+    RenameProject(str),
+    /// SetStatus sets the footer/status line message.
+    SetStatus(str),
+    /// PushToast enqueues a transient notification.
+    PushToast {
+        /// kind is Info, Warn, or Error.
+        kind: ToastKind,
+        /// message is the toast text.
+        message: str,
+        /// ttl_ms is the lifetime in milliseconds.
+        ttl_ms: i64,
+        /// now_ms is the current monotonic clock in milliseconds.
+        now_ms: i64,
+    },
+    /// DismissToast removes a toast by id.
+    DismissToast(u64),
+    /// PruneToasts drops expired toasts at now_ms.
+    PruneToasts(i64),
+    /// EnqueueModal pushes a modal dialog entry onto the queue.
+    EnqueueModal {
+        /// title is the modal title.
+        title: str,
+        /// message is the modal body.
+        message: str,
+        /// is_unsaved_prompt flags unsaved-changes confirmation prompts.
+        is_unsaved_prompt: bool,
+    },
+    /// DismissModal pops the front modal if its id matches.
+    DismissModal(u64),
+    /// RequestClose starts the gui.py close lifecycle.
+    RequestClose {
+        /// discard_confirmed bypasses the unsaved prompt when already confirmed.
+        discard_confirmed: bool,
+    },
+    /// ResolveUnsaved answers the active unsaved-changes prompt.
+    ResolveUnsaved(UnsavedChoice),
+    /// FinishStop completes controller.stop() during close.
+    FinishStop,
+    /// FinishClose completes controller.close() and marks Closed.
+    FinishClose,
+    /// CancelClose aborts closing after a failure or cancel.
+    CancelClose,
+}
+
+/// AppCommand describes host side effects emitted by AppShell.dispatch.
+@derive(Eq)
+pub enum AppCommand {
+    /// None means state changed without host side effects.
+    None,
+    /// RestoreShot asks the host to apply a restored ShotSnapshot.
+    RestoreShot(ShotSnapshot),
+    /// SaveShot asks the host to save the active project.
+    SaveShot,
+    /// StopPlayback asks the host to stop playback before closing.
+    StopPlayback,
+    /// CloseController asks the host to close the session controller.
+    CloseController,
+    /// DestroyWindow asks the host to tear down the window.
+    DestroyWindow,
+}
+
+/// AppShell holds the pure top-level desktop application shell state.
+@derive(Eq)
+pub struct AppShell {
+    /// project_name is the active shot/project name shown in the window title.
+    pub project_name: str = "Untitled shot",
+    /// active_page is the currently selected page in the router.
+    pub active_page: dolly_ui.shell.Page = .Home,
+    /// sidebar holds synchronized navigation highlight and enablement state.
+    pub sidebar: dolly_ui.shell.Sidebar,
+    /// history tracks bounded undo/redo snapshots for the active shot.
+    pub history: ShotHistory,
+    /// is_dirty reports whether unsaved edits exist.
+    pub is_dirty: bool = false,
+    /// is_busy reports whether a blocking operation is running.
+    pub is_busy: bool = false,
+    /// is_playing reports whether path playback is running.
+    pub is_playing: bool = false,
+    /// is_recording reports whether a video or layer recording is active.
+    pub is_recording: bool = false,
+    /// is_finalizing reports whether a recording is finishing saving.
+    pub is_finalizing: bool = false,
+    /// is_viewer_readonly reports whether a Stage Collab room locked edits to Viewer.
+    pub is_viewer_readonly: bool = false,
+    /// status_text holds the current status bar text.
+    pub status_text: str = "Ready.",
+    /// toasts holds queued transient notifications oldest first.
+    pub toasts: Vec<ToastItem> = [],
+    /// modals holds queued modal dialogs FIFO.
+    pub modals: Vec<ModalEntry> = [],
+    /// close_phase tracks the window shutdown state machine.
+    pub close_phase: ClosePhase = .Open,
+    /// next_notice_id assigns unique ids to toasts and modals.
+    next_notice_id: u64 = 1,
+}
+
+/// new creates a default AppShell on Home with a clean ShotHistory.
+pub fn AppShell.new(project_name: str, initial_payload: str, scale: f64) -> AppShell {
+    let sidebar = dolly_ui.shell.Sidebar.new(scale)
+    sidebar.select(.Some(.Home), dolly_ui.MotionFrame { now_ms: 0.0, frame_ms: 16.0, is_smooth: false })
+    AppShell {
+        project_name: project_name.clone(),
+        sidebar,
+        history: ShotHistory.new(initial_payload, DEFAULT_MAX_HISTORY, DEFAULT_MAX_HISTORY_BYTES),
+    }
+}
+
+/// window_title returns "Deadlock Dolly — <name>[*]" matching gui.py::_title.
+pub fn AppShell.window_title(shell: AppShell) -> str {
+    let marker = if shell.is_dirty { "*" } else { "" }
+    "Deadlock Dolly — ${shell.project_name}$marker"
+}
+
+/// bar_title returns "<name>[*]" for the custom title bar.
+pub fn AppShell.bar_title(shell: AppShell) -> str {
+    let marker = if shell.is_dirty { "*" } else { "" }
+    "${shell.project_name}$marker"
+}
+
+/// active_modal returns the front modal dialog waiting for response, if any.
+pub fn AppShell.active_modal(shell: AppShell) -> Option<ModalEntry> {
+    if shell.modals.len() > 0 { .Some(shell.modals[0].clone()) } else { .None }
+}
+
+/// can_edit_shot checks gui.py::_shot_edit_ready guards.
+pub fn AppShell.can_edit_shot(shell: AppShell) -> Result<bool, str> {
+    if shell.is_finalizing {
+        return .Err("Wait for the recording to finish saving before editing cameras.")
+    }
+    if shell.is_recording {
+        return .Err("Finish recording before editing cameras.")
+    }
+    if shell.is_busy || shell.is_playing {
+        return .Err("Stop playback/recording and detach any live bone preview before editing the shot.")
+    }
+    .Ok(true)
+}
+
+/// enqueue_modal appends a modal entry and returns its assigned id.
+priv fn enqueue_modal(mut shell: AppShell, title: str, message: str, is_unsaved_prompt: bool) -> u64 {
+    let id = shell.next_notice_id
+    shell.next_notice_id += 1
+    shell.modals.push(ModalEntry { id, title: title.clone(), message: message.clone(), is_unsaved_prompt })
+    id
+}
+
+/// step_history runs undo/redo with viewer and edit-ready guards matching gui.py::_move_shot_history.
+priv fn step_history(mut shell: AppShell, redo: bool) -> AppCommand {
+    // Guard against read-only collab rooms and active playback or recording.
+    if shell.is_viewer_readonly {
+        shell.status_text = "Read-only: Viewer. Undo and Redo are off in this Stage Collab room."
+        return .None
+    }
+    if shell.can_edit_shot() is .Err(reason) {
+        shell.status_text = reason.clone()
+        return .None
+    }
+    let .Some(target) = shell.history.move_step(redo) else {
+        shell.status_text = if redo { "Nothing to redo." } else { "Nothing to undo." }
+        return .None
+    }
+    shell.is_dirty = shell.history.is_dirty(target.payload)
+    shell.status_text = if redo { "Shot edit redone." } else { "Shot edit undone." }
+    .RestoreShot(target)
+}
+
+/// dispatch applies an AppAction to shell and returns the resulting AppCommand.
+pub fn AppShell.dispatch(mut shell: AppShell, action: AppAction) -> AppCommand {
+    match action {
+        .Navigate(page) => {
+            if !shell.sidebar.is_enabled(page) { return .None }
+            shell.active_page = page
+            shell.sidebar.select(.Some(page), dolly_ui.MotionFrame { now_ms: 0.0, frame_ms: 16.0, is_smooth: false })
+            .None
+        },
+        .RecordEdit { payload, selected_time, merge_key, now_s } => {
+            if shell.history.record(payload, selected_time, merge_key, now_s) { shell.is_dirty = true }
+            .None
+        },
+        .UndoShot => step_history(mut shell, false),
+        .RedoShot => step_history(mut shell, true),
+        .MarkSaved(payload) => {
+            shell.history.mark_saved(payload)
+            shell.is_dirty = false
+            .None
+        },
+        .RenameProject(name) => {
+            let trimmed = std.text.trim(name)
+            if trimmed != "" { shell.project_name = trimmed.clone() }
+            .None
+        },
+        .SetStatus(text) => { shell.status_text = text.clone(); .None },
+        .PushToast { kind, message, ttl_ms, now_ms } => {
+            let id = shell.next_notice_id
+            shell.next_notice_id += 1
+            let expires_at_ms = now_ms + std.num.max(0i64, ttl_ms)
+            shell.toasts.push(ToastItem { id, kind, message: message.clone(), expires_at_ms })
+            .None
+        },
+        .DismissToast(id) => {
+            shell.toasts = [item.clone() for item in shell.toasts if item.id != id]
+            .None
+        },
+        .PruneToasts(now_ms) => {
+            shell.toasts = [item.clone() for item in shell.toasts if item.expires_at_ms > now_ms]
+            .None
+        },
+        .EnqueueModal { title, message, is_unsaved_prompt } => {
+            let _ = enqueue_modal(mut shell, title, message, is_unsaved_prompt)
+            .None
+        },
+        .DismissModal(id) => {
+            shell.modals = [item.clone() for item in shell.modals if item.id != id]
+            .None
+        },
+        .RequestClose { discard_confirmed } => {
+            if shell.is_busy {
+                let _ = enqueue_modal(
+                    mut shell,
+                    "Operation in progress",
+                    "Wait for the current operation to finish before closing Dolly.",
+                    false,
+                )
+                return .None
+            }
+            if shell.is_dirty && !discard_confirmed {
+                shell.close_phase = .AwaitingDiscard
+                let _ = enqueue_modal(
+                    mut shell,
+                    "Unsaved changes",
+                    "Save your changes before closing Dolly?",
+                    true,
+                )
+                return .None
+            }
+            if shell.is_playing {
+                shell.close_phase = .StoppingPlayback
+                return .StopPlayback
+            }
+            shell.close_phase = .ClosingController
+            .CloseController
+        },
+        .ResolveUnsaved(choice) => {
+            shell.modals = [item.clone() for item in shell.modals if !item.is_unsaved_prompt]
+            match choice {
+                .Cancel => {
+                    shell.close_phase = .Open
+                    .None
+                },
+                .Save => {
+                    shell.close_phase = .Open
+                    .SaveShot
+                },
+                .Discard => {
+                    if shell.is_playing {
+                        shell.close_phase = .StoppingPlayback
+                        return .StopPlayback
+                    }
+                    shell.close_phase = .ClosingController
+                    .CloseController
+                },
+            }
+        },
+        .FinishStop => {
+            shell.is_playing = false
+            if shell.close_phase != .StoppingPlayback { return .None }
+            shell.close_phase = .ClosingController
+            .CloseController
+        },
+        .FinishClose => {
+            if shell.close_phase != .ClosingController { return .None }
+            shell.close_phase = .Closed
+            .DestroyWindow
+        },
+        .CancelClose => {
+            shell.close_phase = .Open
+            .None
+        },
+    }
+}

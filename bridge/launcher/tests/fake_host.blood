@@ -1,0 +1,223 @@
+namespace dolly_bridge
+
+/// Fault is what goes wrong with one request to a `FakeHost`.
+@derive(Copy, Eq)
+priv enum Fault {
+    /// None lets every request succeed.
+    None,
+    /// Fail does nothing and says so.
+    Fail,
+    /// Confuse does what was asked but gives a reply that does not fit.
+    Confuse,
+    /// StopBefore ends the program before the request.
+    StopBefore,
+    /// StopAfter ends the program after the request.
+    StopAfter,
+}
+
+/// FakeHost is a computer in memory with the game and the sessions of Dolly.
+@derive(Eq)
+priv struct FakeHost {
+    /// games lists the installations.
+    games: Vec<GamePaths>,
+    /// is_known is true when Steam knows the first one.
+    is_known: bool = false,
+    /// files holds the content of each file.
+    files: std.BTreeMap<str, Vec<u8>>,
+    /// overlays lists the temporary folders that exist.
+    overlays: Vec<str> = [],
+    /// graphics lists the sessions with graphics settings left to restore.
+    graphics: Vec<str> = [],
+    /// links lists the files that are links.
+    links: Vec<str> = [],
+    /// late_file is what Steam writes to `gameinfo.gi` just before Dolly does, or empty.
+    late_file: str = "",
+    /// running lists the answers to whether the game runs. After the last one it does not.
+    running: Vec<bool> = [],
+    /// checks counts those answers.
+    checks: u64 = 0,
+    /// is_locked is true while Dolly holds the lock.
+    is_locked: bool = false,
+    /// fault is what goes wrong.
+    fault: Fault = .None,
+    /// fault_at is the number of the request that goes wrong, counted from one.
+    fault_at: u64 = 0,
+    /// counts_writes is true to count only requests that write a file.
+    counts_writes: bool = false,
+    /// requests counts the requests.
+    requests: u64 = 0,
+    /// is_stopped is true once the program ended early.
+    is_stopped: bool = false,
+    /// unlocked_changes counts the changes without the lock, which must stay zero.
+    unlocked_changes: u64 = 0,
+    /// cleaned lists the installations that were searched for folders without a session.
+    cleaned: Vec<str> = [],
+}
+
+/// hex_digit returns a lowercase hexadecimal digit.
+priv fn hex_digit(value: u64) -> str {
+    let digits = "0123456789abcdef"
+    digits[value..value + 1].clone()
+}
+
+/// fake_sha256 returns 64 digits that differ between the contents in these tests.
+priv fn fake_sha256(bytes: [u8]) -> str {
+    let hash = digest(bytes)
+    let out: str = ""
+    for index in 0..64 { out.push(hex_digit((hash >> (index % 16 * 4)) & 15)) }
+    out
+}
+
+/// bytes_of returns the bytes of a text.
+priv fn bytes_of(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(std.bytes.of_str(text))
+    out
+}
+
+/// put sets the content of a file.
+priv fn put(mut host: FakeHost, path: str, text: str) { host.files.insert(path.clone(), bytes_of(text)) }
+
+/// has_text reports whether a file has exactly this content.
+priv fn has_text(host: FakeHost, path: str, text: str) -> bool { host.files.get_cloned(path) == .Some(bytes_of(text)) }
+
+/// is_write reports whether a request writes a file.
+priv fn is_write(request: RecoveryRequest) -> bool { request is .WriteGameinfo(_) || request is .SaveJournal(_) }
+
+/// read_fake reads a file.
+priv fn read_fake(host: FakeHost, path: str) -> HostReply {
+    if host.links.contains(path) { return .Linked }
+    let .Some(bytes) = host.files.get_cloned(path) else { return .Failed("[Errno 2] No such file or directory: '${path}'") }
+    let sha256 = fake_sha256(bytes)
+    .File(HostFile { bytes: move bytes, sha256 })
+}
+
+/// find_game returns the installation that has a folder.
+priv fn find_game(host: FakeHost, path: str) -> HostReply {
+    for game in host.games {
+        if is_same_path(path, game.root) || is_same_path(path, game.citadel_dir) { return .Game(game.clone()) }
+    }
+    .Failed("Select the Deadlock installation folder.")
+}
+
+/// remove_fake removes a temporary folder unless the game still loads it.
+priv fn remove_fake(mut host: FakeHost, removal: OverlayRemoval) -> HostReply {
+    // Look for the folder.
+    if !host.overlays.contains(removal.overlay_dir) { return .Flag(false) }
+    let name = path_name(removal.overlay_dir)
+    if host.files.get_cloned(removal.game.gameinfo) is .Some(bytes) {
+        if contains_name(bytes, name) { return .Failed("The game still references ${name}") }
+    }
+
+    // Keep the others.
+    let kept: Vec<str> = [folder.clone() for folder in host.overlays if folder != removal.overlay_dir]
+    host.overlays = move kept
+    .Flag(true)
+}
+
+/// perform does what a request asks for.
+priv fn perform(mut host: FakeHost, request: RecoveryRequest) -> HostReply {
+    // Every change needs the lock.
+    let is_change = is_write(request) || request is .RemoveOverlay(_) || request is .RestoreGraphics(_)
+    if is_change && !host.is_locked { host.unlocked_changes += 1 }
+    match request {
+        .IsGameRunning => {
+            host.checks += 1
+            .Flag(host.checks <= host.running.len() && host.running[host.checks - 1])
+        },
+        .ListSessions => {
+            // The list has the wrong order on purpose.
+            let ending = "/session.json"
+            let sessions: Vec<str> = []
+            let paths = host.files.keys_cloned()
+            for index in 0..paths.len() {
+                let path = paths[paths.len() - 1 - index]
+                if path.ends_with(ending) { sessions.push(path[0..path.len() - ending.len()].clone()) }
+            }
+            .Paths(move sessions)
+        },
+        .PeekJournal(folder) => {
+            let path = path_in(folder, "session.json")
+            let .Some(bytes) = host.files.get_cloned(path) else { return .Failed("[Errno 2] No such file or directory: '${path}'") }
+            let sha256 = fake_sha256(bytes)
+            .File(HostFile { bytes: move bytes, sha256 })
+        },
+        .ReadJournal(folder) => read_fake(host, path_in(folder, "session.json")),
+        .ReadFile(path) => read_fake(host, path),
+        .Resolve(paths) => .Paths(paths.clone()),
+        .CheckGame(path) => find_game(host, path),
+        .DiscoverGame => if host.is_known { HostReply.Game(host.games[0].clone()) } else { HostReply.NoGame },
+        .IsGraphicsPending(folder) => .Flag(host.graphics.contains(folder)),
+        .Exists(path) => .Flag(host.overlays.contains(path)),
+        .TakeLock => {
+            host.is_locked = true
+            .Done
+        },
+        .ReleaseLock => {
+            host.is_locked = false
+            .Done
+        },
+        .WriteGameinfo(write) => {
+            // The file must still be the one that the task read.
+            if !host.late_file.is_empty() { put(mut host, write.path, host.late_file.clone()) }
+            let current = host.files.get_cloned(write.path) ?? []
+            if fake_sha256(current) != write.expected_sha256 { return .Failed("gameinfo.gi is still changing") }
+            host.files.insert(write.path.clone(), write.bytes.clone())
+            .Done
+        },
+        .SaveJournal(write) => {
+            host.files.insert(path_in(write.session_dir, "session.json"), write.bytes.clone())
+            .Done
+        },
+        .RestoreGraphics(folder) => {
+            let kept: Vec<str> = [name.clone() for name in host.graphics if name != folder]
+            host.graphics = move kept
+            .Done
+        },
+        .RemoveOverlay(removal) => remove_fake(mut host, removal),
+        .RecoverOrphans(game) => {
+            host.cleaned.push(game.game_dir.clone())
+            .Paths([])
+        },
+    }
+}
+
+/// host_answer replies to a request, unless this is the one that goes wrong.
+priv fn host_answer(mut host: FakeHost, request: RecoveryRequest) -> HostReply {
+    // Count the request.
+    if is_write(request) || !host.counts_writes { host.requests += 1 }
+    let is_faulty = host.requests == host.fault_at && (is_write(request) || !host.counts_writes)
+    if !is_faulty || host.fault == .None { return perform(mut host, request) }
+
+    // The system frees the lock in any case.
+    if host.fault == .Fail && !(request is .ReleaseLock) { return .Failed("disk full") }
+    if host.fault == .StopBefore || host.fault == .StopAfter { host.is_stopped = true }
+    if host.fault == .StopBefore { return .Done }
+    let _ = perform(mut host, request)
+    if request is .DiscoverGame { .Done } else { .NoGame }
+}
+
+/// run_recovery runs a recovery to its end. It returns nothing when the program ended early.
+priv fn run_recovery(mut host: FakeHost, goal: RecoveryGoal) -> Option<RecoveryStatus> {
+    // Pass each reply back.
+    let recovery = new_recovery(goal)
+    let request = recovery.begin()
+    for _ in 0..1000 {
+        let reply = host_answer(mut host, request)
+        if host.is_stopped {
+            host.is_locked = false
+            return .None
+        }
+        let status = recovery.step(reply, "2026-01-31T12:00:00Z")
+        let .Ask(next) = status else { return .Some(status.clone()) }
+        request = next.clone()
+    }
+    .None
+}
+
+/// restart lets a host run Dolly again without faults.
+priv fn restart(mut host: FakeHost) {
+    host.fault = .None
+    host.is_stopped = false
+    host.running = []
+}

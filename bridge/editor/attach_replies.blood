@@ -1,0 +1,205 @@
+namespace dolly_bridge
+
+/// ATTACH_RESULT_BYTES is the size of the game's answer to an attach request.
+pub const ATTACH_RESULT_BYTES: u64 = 104
+/// ROSTER_ROWS is the number of players that the game can list.
+pub const ROSTER_ROWS: u64 = 16
+/// ROSTER_BYTES is the size of the game's list of players.
+pub const ROSTER_BYTES: u64 = 1816
+/// BONES_BYTES is the size of the game's list of bones.
+pub const BONES_BYTES: u64 = 16424
+/// PICKER_BYTES is the size of the bone picker's report.
+pub const PICKER_BYTES: u64 = 168
+
+/// SnapOutcome is how the game answered a request to attach the camera where it is.
+@derive(Copy, Eq)
+pub enum SnapOutcome {
+    /// Idle means that there was no request.
+    Idle,
+    /// Attached means that the camera kept its view.
+    Attached,
+    /// Failed means that the game could not keep the view, for the reason with this number.
+    Failed(u32),
+}
+
+/// AttachResult is the camera's place relative to the player as the game measured it.
+@derive(Eq)
+pub struct AttachResult {
+    /// sequence is the message's sequence.
+    pub sequence: u32,
+    /// config_sequence is the sequence of the attach panel's message that the game answers.
+    pub config_sequence: u32,
+    /// outcome is how the request ended.
+    pub outcome: SnapOutcome,
+    /// handle identifies the player.
+    pub handle: u32,
+    /// entity_id is the player's number in the game.
+    pub entity_id: u32,
+    /// part is the followed part: 0 for the eyes, 1 for the weapon, and 2 for a bone.
+    pub part: u32,
+    /// model identifies the player's model.
+    pub model: u64,
+    /// offset is the camera's place and angles relative to the player.
+    pub offset: Vec<f64>,
+    /// smoothing is how many seconds the camera lags behind.
+    pub smoothing: f64,
+}
+
+/// parse_attach_result reads the game's answer to an attach request.
+pub fn parse_attach_result(data: [u8]) -> AttachResult fails { BridgeError } {
+    // Check that this version knows the format.
+    if data.len() != ATTACH_RESULT_BYTES { fail refused("Native attach result returned the wrong size") }
+    let flags = word_at(data, 16)
+    if !has_magic(data, "DLYATR01") || word_at(data, 12) != 1 || flags > 2 { fail refused("Native attach result protocol does not match this build") }
+
+    // Check the numbers.
+    let part = word_at(data, 32)
+    let offset = doubles_at(data, 48, 6)
+    let smoothing = double_at(data, 96)
+    let is_near = offset.all({ value => value.abs() <= OFFSET_LIMIT })
+    if part > 2 || !is_near || !(smoothing >= 0.0 && smoothing <= 5.0) { fail refused("Native attach result contains an invalid pose") }
+
+    // The flags tell how the request ended.
+    let outcome = match flags {
+        0 => SnapOutcome.Idle,
+        1 => SnapOutcome.Attached,
+        _ => SnapOutcome.Failed(word_at(data, 36)),
+    }
+    AttachResult {
+        sequence: word_at(data, 8), config_sequence: word_at(data, 20), outcome, handle: word_at(data, 24), entity_id: word_at(data, 28), part,
+        model: long_at(data, 40), offset: move offset, smoothing,
+    }
+}
+
+/// RosterPlayer is one player that a camera can follow.
+@derive(Eq)
+pub struct RosterPlayer {
+    /// handle identifies the player while the replay is open.
+    pub handle: u32,
+    /// entity_id is the player's number in the game.
+    pub entity_id: u32,
+    /// model identifies the player's model.
+    pub model: u64,
+    /// model_path is the model's file.
+    pub model_path: str,
+}
+
+/// Roster is the game's list of players.
+@derive(Eq)
+pub struct Roster {
+    /// is_available is true when the game can list the players.
+    pub is_available: bool,
+    /// players lists them.
+    pub players: Vec<RosterPlayer>,
+}
+
+/// parse_roster reads the game's list of players.
+pub fn parse_roster(data: [u8]) -> Roster fails { BridgeError } {
+    // Check that this version knows the format.
+    if data.len() != ROSTER_BYTES { fail refused("Native attach roster returned the wrong size") }
+    let count = word_at(data, 16).to_u64()
+    let is_known = has_magic(data, "DLYROS01") && word_at(data, 12) == 1 && count <= ROSTER_ROWS && word_at(data, 20) <= 1
+    if !is_known { fail refused("Native attach roster protocol does not match this build") }
+
+    // Read the rows in use.
+    let players: Vec<RosterPlayer> = []
+    for row in 0..count {
+        let at = 24 + row * 112
+        let model_path = text_at(data, at + 16, 96)
+        players.push(RosterPlayer { handle: word_at(data, at), entity_id: word_at(data, at + 4), model: long_at(data, at + 8), model_path })
+    }
+    Roster { is_available: word_at(data, 20) == 1, players: move players }
+}
+
+/// BoneList is the start of the game's list of a character's bones.
+@derive(Eq)
+pub struct BoneList {
+    /// sequence is the message's sequence.
+    pub sequence: u32,
+    /// handle identifies the player.
+    pub handle: u32,
+    /// entity_id is the player's number in the game.
+    pub entity_id: u32,
+    /// model identifies the player's model.
+    pub model: u64,
+    /// names lists up to 256 bones.
+    pub names: Vec<str>,
+    /// total is the number of bones that the character has.
+    pub total: u32,
+}
+
+/// parse_bones reads the game's list of bones.
+pub fn parse_bones(data: [u8]) -> BoneList fails { BridgeError } {
+    // Check that this version knows the format and that the game is not writing.
+    if data.len() != BONES_BYTES { fail refused("Native bone picker returned the wrong size") }
+    let sequence = word_at(data, 8)
+    let count = word_at(data, 32)
+    let total = word_at(data, 36)
+    let is_known = has_magic(data, "DLYBONE1") && word_at(data, 12) == 1 && sequence & 1 == 0 && count <= 256 && count <= total && total <= 4096
+    if !is_known { fail refused("Native bone picker protocol does not match this build") }
+
+    // Read the names in use.
+    let names: Vec<str> = []
+    for row in 0..count.to_u64() {
+        let name = name_at(data, 40 + row * 64, 64) ?? ""
+        if !is_bone_name(name) { fail refused("Native bone picker returned an invalid name") }
+        names.push(name)
+    }
+    BoneList { sequence, handle: word_at(data, 16), entity_id: word_at(data, 20), model: long_at(data, 24), names: move names, total }
+}
+
+/// PickerReport is the state of the game's bone picker.
+@derive(Eq)
+pub struct PickerReport {
+    /// sequence is the message's sequence.
+    pub sequence: u32,
+    /// request identifies the request that opened the picker.
+    pub request: u32,
+    /// is_active is true while the picker is open.
+    pub is_active: bool,
+    /// is_ready is true when the bones are listed.
+    pub is_ready: bool,
+    /// is_previewing is true while the picker shows the view from a bone.
+    pub is_previewing: bool,
+    /// is_finishing is true while the picker closes.
+    pub is_finishing: bool,
+    /// handle identifies the player.
+    pub handle: u32,
+    /// entity_id is the player's number in the game.
+    pub entity_id: u32,
+    /// model identifies the player's model.
+    pub model: u64,
+    /// selected is the index of the selected bone, if there is one.
+    pub selected: Option<u32>,
+    /// total is the number of bones that the character has.
+    pub total: u32,
+    /// name is the name of the selected bone, or empty.
+    pub name: str,
+    /// original_pose is the camera's place, angles, and framing before the picker opened.
+    pub original_pose: Vec<f64>,
+}
+
+/// parse_picker reads the bone picker's report, or returns nothing when the game has not written one.
+pub fn parse_picker(data: [u8]) -> Option<PickerReport> fails { BridgeError } {
+    // Zeros mean that the picker was never open.
+    if data.len() != PICKER_BYTES { fail refused("Invalid Bone Picker result size") }
+    if data.all({ byte => byte == 0 }) { return .None }
+
+    // Check that this version knows the format and that the game is not writing.
+    let sequence = word_at(data, 8)
+    let flags = word_at(data, 16)
+    let selected = word_at(data, 40)
+    let total = word_at(data, 44)
+    let is_known = has_magic(data, "DLYPICK1") && word_at(data, 12) == 1 && sequence & 1 == 0 && flags <= 15 && total <= 4096
+    if !is_known || (selected >= 4096 && selected != 0xffff_ffff) { fail refused("Invalid Bone Picker result") }
+
+    // Check the bone and the camera.
+    let pose = doubles_at(data, 112, 7)
+    let .Some(name) = name_at(data, 48, 64) else { fail refused("Invalid Bone Picker result") }
+    if !all_finite(pose) || !(name.is_empty() || is_bone_name(name)) { fail refused("Invalid Bone Picker result") }
+    .Some(PickerReport {
+        sequence, request: word_at(data, 20), is_active: flags & 1 != 0, is_ready: flags & 2 != 0, is_previewing: flags & 4 != 0,
+        is_finishing: flags & 8 != 0, handle: word_at(data, 24), entity_id: word_at(data, 28), model: long_at(data, 32),
+        selected: if selected < 4096 { .Some(selected) } else { .None }, total, name, original_pose: move pose,
+    })
+}

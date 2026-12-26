@@ -1,0 +1,117 @@
+namespace dolly_bridge
+
+/// unwrap_links replaces each link by its text.
+priv fn unwrap_links(text: str) -> str {
+    // Copy the text around the signs.
+    let out = ""
+    let kept: u64 = 0
+    let at: u64 = 0
+    while find_after(text, "[", at) is .Some(open) {
+        // The text ends before a bracket and the address follows in parentheses.
+        at = open + 1
+        let .Some(close) = find_after(text, "]", at) else { break }
+        if close == at || !std.text.matches_at(text, close + 1, "(") { continue }
+        let .Some(end) = find_after(text, ")", close + 2) else { break }
+
+        // An image has another sign before it.
+        let start = if open > kept && text.byte(open - 1) == '!' { open - 1 } else { open }
+        out.push(text[kept..start])
+        out.push(text[open + 1..close])
+        kept = end + 1
+        at = kept
+    }
+    out.push(text[kept..text.len()])
+    out
+}
+
+/// unwrap_pairs removes the signs around each part that starts and ends with `sign`. A part between single signs cannot be empty or contain one.
+priv fn unwrap_pairs(text: str, sign: str) -> str {
+    // Copy the text around the signs.
+    let out = ""
+    let kept: u64 = 0
+    let at: u64 = 0
+    while find_after(text, sign, at) is .Some(open) {
+        // Find the sign that ends the part.
+        let start = open + sign.len()
+        at = start
+        if start == text.len() { break }
+        if sign.len() == 1 && std.text.matches_at(text, start, sign) { continue }
+        let .Some(end) = find_after(text, sign, start + std.text.decode_char(text, start).len) else { break }
+
+        // Copy the text without the signs.
+        out.push(text[kept..open])
+        out.push(text[start..end])
+        kept = end + sign.len()
+        at = kept
+    }
+    out.push(text[kept..text.len()])
+    out
+}
+
+/// is_word_at reports whether the character at `at` is part of a word.
+priv fn is_word_at(text: str, at: u64) -> bool { at < text.len() && is_word_char(std.text.decode_char(text, at).c) }
+
+/// is_space_at reports whether the character at `at` is white space or the text ends there.
+priv fn is_space_at(text: str, at: u64) -> bool { at == text.len() || is_space(std.text.decode_char(text, at).c) }
+
+/// find_emphasis_end returns where the sign is that ends emphasized text. It follows a character and no word comes after it.
+priv fn find_emphasis_end(text: str, from: u64, sign: str) -> Option<u64> {
+    let at = from
+    while find_after(text, sign, at) is .Some(found) {
+        if !is_space_at(text, char_start(text, found)) && !is_word_at(text, found + 1) { return .Some(found) }
+        at = found + 1
+    }
+    .None
+}
+
+/// unwrap_emphasis removes a single star or underscore on both sides of a part, but not inside a word.
+priv fn unwrap_emphasis(text: str) -> str {
+    // Copy the text around the signs.
+    let out = ""
+    let kept: u64 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        // Look for a sign that starts emphasized text.
+        let start = at + 1
+        let is_sign = text.byte(at) == '*' || text.byte(at) == '_'
+        let is_start = is_sign && (at == 0 || !is_word_at(text, char_start(text, at))) && !is_space_at(text, start)
+        at = start
+        if !is_start { continue }
+
+        // Copy the text without the signs.
+        let first = start + std.text.decode_char(text, start).len
+        if find_emphasis_end(text, first, text[start - 1..start].clone()) is .Some(end) {
+            out.push(text[kept..start - 1])
+            out.push(text[start..end])
+            kept = end + 1
+            at = kept
+        }
+    }
+    out.push(text[kept..text.len()])
+    out
+}
+
+/// plain_text_of returns a part of a release text without its formatting, on one line and in at most `limit` characters.
+priv fn plain_text_of(text: str, limit: u64) -> str {
+    // Remove the formatting.
+    let plain = unwrap_pairs(unwrap_links(text), "\u{60}")
+    for sign in ["**", "__", "~~"] { plain = unwrap_pairs(plain, sign) }
+    plain = unwrap_emphasis(plain)
+
+    // Keep one space between words and no control characters.
+    let out = ""
+    let has_gap = false
+    for c in plain.chars() {
+        if is_space(c) && !(c >= 28 && c <= 31 || c == 11 || c == 12) { has_gap = !out.is_empty() } else if c >= 32 && c != 127 {
+            if has_gap { out.push(" ") }
+            has_gap = false
+            std.text.push_scalar(mut out, c)
+        }
+    }
+    if std.text.char_count(out) <= limit { return out }
+
+    // Cut long text.
+    let end: u64 = 0
+    for _ in 1..limit { end += std.text.decode_char(out, end).len }
+    "${trim_space(out[0..end].clone())}…"
+}

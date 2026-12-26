@@ -1,0 +1,110 @@
+namespace dolly_media.aov_export.exr_io
+
+/// MAGIC is the number that every OpenEXR file starts with.
+priv const MAGIC: u32 = 20000630
+
+/// VERSION is the version of the format.
+priv const VERSION: u32 = 2
+
+/// FLAG_TILED marks a file with tiles.
+priv const FLAG_TILED: u32 = 0x200
+
+/// FLAG_LONG_NAMES marks a file with a name of more than 31 bytes.
+priv const FLAG_LONG_NAMES: u32 = 0x400
+
+/// FLAG_DEEP marks a file with several samples for each pixel.
+priv const FLAG_DEEP: u32 = 0x800
+
+/// FLAG_MULTIPART marks a file with several parts.
+priv const FLAG_MULTIPART: u32 = 0x1000
+
+/// MAX_SHORT_NAME is the longest name in bytes that needs no flag.
+priv const MAX_SHORT_NAME: u64 = 31
+
+/// RESERVED_NAMES lists the header fields that a further attribute cannot replace.
+priv const RESERVED_NAMES: [str; 12] = [
+    "channels", "compression", "dataWindow", "displayWindow", "lineOrder", "pixelAspectRatio", "screenWindowCenter", "screenWindowWidth",
+    "chromaticities", "name", "type", "chunkCount",
+]
+
+/// is_reserved says whether a name belongs to a header field.
+priv fn is_reserved(name: str) -> bool { RESERVED_NAMES.any({ field => field == name }) }
+
+/// is_plain_name says whether a header can hold a name: ASCII without a zero byte.
+priv fn is_plain_name(name: str) -> bool { !name.is_empty() && std.text.skip_bytes(name, 0, { b => b > 0 && b < 0x80 }) == name.len() }
+
+/// push_attribute appends one attribute.
+priv fn push_attribute(mut out: std.bytes.Bytes, name: str, kind: str, value: [u8]) {
+    // Both names end with a zero byte.
+    out.push_str(name)
+    out.push_byte(0)
+    out.push_str(kind)
+    out.push_byte(0)
+
+    // The value follows its size.
+    out.push_u32_le(value.len().to_u32())
+    out.push_bytes(value)
+}
+
+/// push_floats appends an attribute that holds 32 bit numbers.
+priv fn push_floats(mut out: std.bytes.Bytes, name: str, kind: str, values: [f32]) {
+    let bytes = std.bytes.Bytes.new()
+    for value in values { bytes.push_u32_le(value.to_bits()) }
+    push_attribute(mut out, name, kind, bytes)
+}
+
+/// push_header appends the header of a part. A part of a larger file gives its name.
+priv fn push_header(mut out: std.bytes.Bytes, part: ExrPart, order: [u64], name: Option<str>) {
+    // List the channels: type, a hint, three unused bytes, and one value for each pixel across and down.
+    let list = std.bytes.Bytes.new()
+    for at in order {
+        list.push_str(part.channels[at].name)
+        list.push_byte(0)
+        list.push_u32_le(type_code(part.channels[at].samples))
+        for word in [0u32, 1, 1] { list.push_u32_le(word) }
+    }
+    list.push_byte(0)
+    push_attribute(mut out, "channels", "chlist", list)
+
+    // Describe the lines, which run from top to bottom.
+    let window = std.bytes.Bytes.zeroed(8)
+    window.push_u32_le((part.width - 1).to_u32())
+    window.push_u32_le((part.height - 1).to_u32())
+    push_attribute(mut out, "compression", "compression", [compression_code(part.compression)])
+    push_attribute(mut out, "dataWindow", "box2i", window)
+    push_attribute(mut out, "displayWindow", "box2i", window)
+    push_attribute(mut out, "lineOrder", "lineOrder", [0u8])
+
+    // Describe the view and the colors.
+    push_floats(mut out, "pixelAspectRatio", "float", [1.0f32])
+    push_floats(mut out, "screenWindowCenter", "v2f", [0.0f32, 0.0f32])
+    push_floats(mut out, "screenWindowWidth", "float", [1.0f32])
+    if part.chromaticities is .Some(values) { push_floats(mut out, "chromaticities", "chromaticities", values) }
+
+    // A part of a larger file also says what it is.
+    if name is .Some(own) {
+        let count = std.bytes.Bytes.new()
+        count.push_u32_le(chunk_count(part.compression, part.height).to_u32())
+        push_attribute(mut out, "name", "string", std.bytes.of_str(own))
+        push_attribute(mut out, "type", "string", b"scanlineimage")
+        push_attribute(mut out, "chunkCount", "int", count)
+    }
+
+    // The further attributes follow in the order of their names. An empty name ends the header.
+    for at in sorted_places(entry_names(part.texts)) { push_attribute(mut out, part.texts[at].0, "string", std.bytes.of_str(part.texts[at].1)) }
+    for at in sorted_places(entry_names(part.numbers)) { push_floats(mut out, part.numbers[at].0, "float", [part.numbers[at].1]) }
+    out.push_byte(0)
+}
+
+/// channel_names returns the names of the channels of a part.
+priv fn channel_names(part: ExrPart) -> Vec<str> { [channel.name.clone() for channel in part.channels] }
+
+/// entry_names returns the names of attributes.
+priv fn entry_names<T>(entries: Vec<(str, T)>) -> Vec<str> { [entry.0.clone() for entry in entries] }
+
+/// sorted_places returns the places of names in the order of the names.
+priv fn sorted_places(names: [str]) -> Vec<u64> {
+    let places: Vec<u64> = [i for i in 0..names.len()]
+    places.sort_by({ a, b => names[a].cmp(names[b]) })
+    places
+}

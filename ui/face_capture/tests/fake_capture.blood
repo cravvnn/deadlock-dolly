@@ -1,0 +1,147 @@
+namespace dolly_ui.face_capture
+
+/// CaptureSetup is the world in which a window opens.
+@derive(Eq)
+priv struct CaptureSetup {
+    /// scene is the number of the list of objects.
+    scene: u64 = 0,
+    /// ips are the addresses of the computer.
+    ips: Vec<str> = ["10.0.0.2", "10.0.0.3"],
+    /// addon has a "1" for each part of the add-on that is there.
+    addon: str = "111",
+    /// head is the playhead.
+    head: f64 = 1.5,
+    /// rhubarb says whether the computer has Rhubarb.
+    rhubarb: bool = false,
+}
+
+/// CaptureFlags says what works.
+@derive(Copy, Eq)
+priv struct CaptureFlags {
+    /// listen says whether the port is free.
+    listen: bool = true,
+    /// camera says whether the webcam works.
+    camera: bool = true,
+    /// plays says whether the timeline can play.
+    plays: bool = true,
+    /// clip says whether the clipboard works.
+    clip: bool = true,
+    /// refine says whether a second analysis works.
+    refine: bool = true,
+    /// rhubarb says whether Rhubarb is there.
+    rhubarb: bool = false,
+}
+
+/// FakeCapture is a host that notes what the window asks for.
+priv struct FakeCapture {
+    /// log has a line for each call that does something.
+    log: Vec<str> = [],
+    /// flags says what works.
+    flags: CaptureFlags = CaptureFlags {},
+    /// scene is the number of the list of objects.
+    scene: u64 = 0,
+    /// addon has a "1" for each part of the add-on that is there.
+    addon: str = "111",
+    /// head is the playhead.
+    head: f64 = 1.5,
+    /// clock is the time.
+    clock: f64 = 100.0,
+    /// live is what the source knows.
+    live: LiveFace = LiveFace {},
+    /// picture is a new picture of the webcam.
+    picture: Option<bool> = .None,
+    /// began is when the recording has started.
+    began: f64 = 0.0,
+    /// frames is how many faces it has.
+    frames: u64 = 40,
+    /// lag is when the first one comes.
+    lag: f64 = 0.25,
+    /// keys is how many keys a write makes.
+    keys: u64 = 7,
+    /// audio is the clip on the timeline.
+    audio: Option<TimelineVoice> = .None,
+    /// jobs are the analyses.
+    jobs: Vec<VoiceJob> = [],
+    /// ticket belongs to the last job.
+    ticket: u64 = 0,
+    /// held is the number of the clip that the window has.
+    held: u64 = 0,
+}
+
+/// flag writes a yes or a no.
+priv fn flag(is_on: bool) -> str { if is_on { "1" } else { "0" } }
+
+/// four writes a number with four decimals.
+priv fn four(value: f64) -> str { fixed_text(value, 4) }
+
+/// CLIP_SECONDS has how long the voice clips are.
+priv const CLIP_SECONDS: [f64; 3] = [2.0, 0.0, 1.37]
+
+/// CLIP_RATES has the samples in a second.
+priv const CLIP_RATES: [u64; 3] = [48000, 44100, 22050]
+
+/// CLIP_FRAMES has the number of faces.
+priv const CLIP_FRAMES: [u64; 3] = [60, 0, 41]
+
+/// sample_clip returns the voice clip with a number.
+priv fn sample_clip(number: u64, key: VoiceKey) -> VoiceClip {
+    // Each fourth clip has no picture.
+    let kind = number % 3
+    let bars = if number % 4 == 3 { 0u64 } else { 8 + number }
+    let peaks: Vec<f64> = [((at * 7 + number) % 11).to_f64() / 10.0 for at in 0..bars]
+
+    // Only Rhubarb counts sounds.
+    let cue_count: Option<u64> = if key.analyzer == .Rhubarb { .Some(number + 3) } else { .None }
+    VoiceClip { seconds: CLIP_SECONDS[kind], sample_rate: CLIP_RATES[kind], frame_count: CLIP_FRAMES[kind], peaks, cue_count }
+}
+
+/// sample_face returns the face with a number.
+priv fn sample_face(number: i64) -> FacePatch {
+    // Fill the meters.
+    let part = 0.25 * (number % 4).to_f64()
+    let levels: [f64; 10] = [0.0; 10]
+    for at in 0..METER_COUNT { levels[at] = ((number * 37 + at.to_i64() * 53) % 241 - 120).to_f64() + part }
+    let deltas: [f64; 4] = [0.0; 4]
+    for at in 0..4u64 { deltas[at] = ((number * 7 + at.to_i64() * 11) % 5 - 2).to_f64() * 10.5 }
+
+    // Turn the head.
+    FacePatch {
+        yaw: (number * 31 % 121 - 60).to_f64() + part, pitch: (number * 17 % 61 - 30).to_f64() - part, roll: (number * 5 % 41 - 20).to_f64() + part,
+        levels, blink_delta: deltas[0], smile_delta: deltas[1], brows_delta: deltas[2], squint_delta: deltas[3],
+        left_cheek: (number % 3 * 20).to_f64(), right_cheek: (number % 2 * 20).to_f64(),
+    }
+}
+
+/// scene_item returns an object.
+priv fn scene_item(uid: i64, name: str, is_character: bool = true) -> SceneItem { SceneItem { uid, name: name.clone(), is_character } }
+
+/// sample_scene returns the list of objects with a number.
+priv fn sample_scene(number: u64) -> Vec<SceneItem> {
+    match number {
+        0 => [scene_item(5, "Lamp", false), scene_item(11, "Abrams"), scene_item(12, ""), scene_item(13, "Haze"), scene_item(0, "Ghost")],
+        1 => [scene_item(11, "Abrams")],
+        2 => [],
+        _ => [scene_item(5, "Lamp", false), scene_item(13, "Haze"), scene_item(12, "")],
+    }
+}
+
+/// config_text writes the settings of a source except the port.
+priv fn config_text(config: CaptureConfig) -> str {
+    let head_move = match config.head_move {
+        .Lean => "lean",
+        .Root => "root",
+        .Both => "both",
+    }
+    let numbers = "${four(config.cutoff)} ${four(config.beta)} ${four(config.gain)}"
+    let parts = "${flag(config.drives_eyes)}${flag(config.drives_morphs)}${flag(config.is_mirrored)}"
+    "$numbers ${flag(config.drives_head)}${flag(config.drives_head_place)} $head_move $parts"
+}
+
+/// key_text writes the settings of an analysis.
+priv fn key_text(key: VoiceKey) -> str {
+    let analyzer = if key.analyzer == .Rhubarb { "Rhubarb" } else { "BuiltIn" }
+    "${four(key.smoothing)} ${four(key.gain)} ${flag(key.adds_blinks)} $analyzer [${key.program}] [${key.transcript}]"
+}
+
+/// route_text writes which parts move.
+priv fn route_text(route: FaceRoute) -> str { "${flag(route.drives_head)}${flag(route.drives_morphs)}" }

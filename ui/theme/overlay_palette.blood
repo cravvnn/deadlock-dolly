@@ -1,0 +1,78 @@
+namespace dolly_ui
+
+/// OverlayPalette names the colors that only the in-game overlay uses.
+pub struct OverlayPalette {
+    /// field colors an input box.
+    pub field: Color,
+    /// field_soft colors an input box on a card.
+    pub field_soft: Color,
+    /// list_selected colors the selected row of a list.
+    pub list_selected: Color,
+    /// list_hover colors a list row under the pointer.
+    pub list_hover: Color,
+    /// tab_selected colors the selected tab.
+    pub tab_selected: Color,
+    /// thumb_placeholder colors a thumbnail that has not loaded.
+    pub thumb_placeholder: Color,
+    /// text_dim colors small text that a person has to read.
+    pub text_dim: Color,
+    /// text_hover colors text under the pointer.
+    pub text_hover: Color,
+    /// icon_disabled colors a disabled icon.
+    pub icon_disabled: Color,
+    /// primary_shortcut colors the shortcut on a primary button.
+    pub primary_shortcut: Color,
+    /// border_chip colors the border of a chip.
+    pub border_chip: Color,
+    /// check_rim colors the rim of a check box.
+    pub check_rim: Color,
+    /// check_on_rim colors the rim of a checked box.
+    pub check_on_rim: Color,
+    /// key_gold colors a camera key.
+    pub key_gold: Color,
+    /// pin_kill colors the pin of a kill.
+    pub pin_kill: Color,
+    /// pin_death colors the pin of a death.
+    pub pin_death: Color,
+    /// playhead colors the playhead.
+    pub playhead: Color,
+    /// timeline_stroke colors the lines of the timeline.
+    pub timeline_stroke: Color,
+    /// axis_x colors the X axis.
+    pub axis_x: Color,
+    /// axis_y colors the Y axis.
+    pub axis_y: Color,
+    /// axis_z colors the Z axis.
+    pub axis_z: Color,
+    /// axis_w colors the W part of a rotation.
+    pub axis_w: Color,
+    /// curve_ninth colors the ninth curve in a panel.
+    pub curve_ninth: Color,
+}
+
+/// OVERLAY holds the colors that DESIGN.md lists under `colors-overlay`. For any other role, the overlay uses the color in DESKTOP.
+pub const OVERLAY: OverlayPalette = OverlayPalette {
+    field: rgb(0x0e0e0e),
+    field_soft: rgb(0x17171a),
+    list_selected: rgb(0x1f2027),
+    list_hover: rgb(0x17171a),
+    tab_selected: rgb(0x29292d),
+    thumb_placeholder: rgb(0x26272d),
+    text_dim: rgb(0x8b8b93),
+    text_hover: rgb(0xd4d4d8),
+    icon_disabled: rgb(0x5d5d5d),
+    primary_shortcut: rgb(0x9398a8),
+    border_chip: rgb(0x1b1b1b),
+    check_rim: rgb(0x666972),
+    check_on_rim: rgb(0x5d5d5d),
+    key_gold: rgb(0xe8b44a),
+    pin_kill: rgb(0xd4d4d8),
+    pin_death: rgb(0xff727a),
+    playhead: rgb(0xffffff),
+    timeline_stroke: rgb(0x373737),
+    axis_x: rgb(0xf0525a),
+    axis_y: rgb(0x7dc242),
+    axis_z: rgb(0x4c8df6),
+    axis_w: rgb(0xe9a23b),
+    curve_ninth: rgb(0x6fd3c8),
+}

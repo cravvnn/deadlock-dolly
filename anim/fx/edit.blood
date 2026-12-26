@@ -1,0 +1,66 @@
+namespace dolly_anim.fx
+
+/// content_end returns when the last effect stops, or zero without cues.
+pub fn content_end(cues: [Cue]) -> f64 {
+    let end = 0.0f64
+    for cue in cues { end = std.num.max(end, cue.end()) }
+    end
+}
+
+/// scaled_time returns a time multiplied by a factor, which must stay in a range.
+priv fn scaled_time(time: f64, factor: f64, range: dolly_anim.Range, what: str) -> f64 fails { CueError } {
+    let out = dolly_anim.rounded(time * factor, 4)
+    if !range.contains(out) { fail invalid("Retiming would put $what at $out s, outside ${range.low} .. ${range.high} s.") }
+    out
+}
+
+/// retime returns the cues with every start, duration and key time multiplied by a factor.
+pub fn retime(cues: [Cue], factor: f64) -> Vec<Cue> fails { CueError } {
+    // Check the factor.
+    if !factor.is_finite() { fail invalid("Retime factor must be a finite number") }
+    if factor <= 0.0 { fail invalid("Retime factor must be positive") }
+
+    // Move every time.
+    let out = checked(cues)?
+    for cue in mut out {
+        cue.start = scaled_time(cue.start, factor, START, "an effect's start")?
+        cue.duration = scaled_time(cue.duration, factor, DURATION, "an effect's duration")?
+        for at in 0..POINT_TRACKS {
+            let .Some(track) = cue.points[at].clone() else { continue }
+            for key in 0..track.keys.len() { track.keys[key].time = scaled_time(track.keys[key].time, factor, START, "a CP key")? }
+            cue.points[at] = .Some(track)
+        }
+    }
+    checked(out)?
+}
+
+/// holds reports whether a list holds a uid.
+priv fn holds(uids: [u32], uid: u32) -> bool {
+    for known in uids {
+        if known == uid { return true }
+    }
+    false
+}
+
+/// anchor_on returns the anchor that remains on an object. Only a character has any but its origin.
+priv fn anchor_on(anchor: Anchor, uid: u32, characters: [u32]) -> Anchor { if holds(characters, uid) { anchor } else { .Origin } }
+
+/// prune returns the cues without those that ride on an object that is gone. A control point whose target is gone follows nothing.
+/// The uids name every object in the scene, and the characters are the ones among them that have a skeleton.
+pub fn prune(cues: [Cue], uids: [u32], characters: [u32]) -> Vec<Cue> fails { CueError } {
+    // Drop the cues that lost their object.
+    let out = checked(cues)?
+    out.retain { cue => cue.uid == 0 || holds(uids, cue.uid) }
+
+    // Move the anchors that an object no longer has to its origin.
+    for cue in mut out {
+        cue.anchor = anchor_on(cue.anchor, cue.uid, characters)
+        for at in 0..POINT_TRACKS {
+            let .Some(track) = cue.points[at].clone() else { continue }
+            if !holds(uids, track.target_uid) { track.target_uid = 0 }
+            track.target_anchor = anchor_on(track.target_anchor, track.target_uid, characters)
+            cue.points[at] = .Some(track)
+        }
+    }
+    checked(out)?
+}

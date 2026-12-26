@@ -1,0 +1,65 @@
+namespace dolly_bridge
+
+/// SKY_NAMES lists the skies as the shot stores them, at the number that the game sends. The game's own skies start with "stock_".
+pub const SKY_NAMES: [str; 20] = [
+    "off", "studio_neutral", "sunset_dusk", "midnight_moon", "overcast_soft", "neon_night", "stock_dl_dusk", "stock_dl_late_dusk",
+    "stock_midtown_dusk", "stock_midtown_halloween", "stock_hideout_sunset", "stock_hideout_winter", "stock_hideout_storm", "stock_sandbox",
+    "stock_new_york_sunset", "stock_spruit_sunrise", "stock_overcast", "stock_low_moon", "stock_night_urban", "custom",
+]
+/// SKY_LABELS lists what people call the skies, in the order of `SKY_NAMES`.
+pub const SKY_LABELS: [str; 20] = [
+    "Off (map sky)", "Studio Neutral", "Sunset Dusk", "Midnight Moon", "Overcast Soft", "Neon Night", "Deadlock: Deadlock Dusk",
+    "Deadlock: Deadlock Late Dusk", "Deadlock: Midtown Dusk", "Deadlock: Midtown Halloween", "Deadlock: Hideout Sunset Clouds",
+    "Deadlock: Hideout Winter Sunset", "Deadlock: Hideout Storm", "Deadlock: Sandbox Sky", "Deadlock: New York Sunset", "Deadlock: Spruit Sunrise",
+    "Deadlock: Overcast", "Deadlock: Low Moon", "Deadlock: Night Urban", "Custom image",
+]
+
+/// SkyAndFog is the shot's sky and fog.
+@derive(Eq)
+pub struct SkyAndFog {
+    /// fog_color holds red, green and blue from 0 to 1.
+    pub fog_color: [f64; 3] = [0.72, 0.78, 0.86],
+    /// fog_alpha is how thick the fog is, from 0 to 1.
+    pub fog_alpha: f64 = 0.0,
+    /// fog_start is the distance where the fog starts.
+    pub fog_start: f64 = 200.0,
+    /// fog_end is the distance where the fog is thickest.
+    pub fog_end: f64 = 4000.0,
+    /// is_clear_indoors is true when rooms have no fog.
+    pub is_clear_indoors: bool = false,
+    /// sky is a name from `SKY_NAMES`.
+    pub sky: str = "off",
+    /// sky_path is the path of the person's own image, or empty.
+    pub sky_path: str = "",
+    /// sky_yaw turns the sky, from 0 to 360 degrees.
+    pub sky_yaw: f64 = 0.0,
+    /// sky_exposure is how bright the sky is.
+    pub sky_exposure: f64 = 1.0,
+    /// sky_tint holds red, green and blue from 0 to 1.
+    pub sky_tint: [f64; 3] = [1.0, 1.0, 1.0],
+}
+
+/// check_sky_and_fog fails when a slider is outside of its limits. The routes check everything else before.
+priv fn check_sky_and_fog(look: SkyAndFog) fails { BridgeError } {
+    // The messages name the limits.
+    let _ = need_number(look.fog_alpha, 0.0, 1.0, "Weather fog opacity must be between 0 and 1")?
+    let _ = need_number(look.fog_start, 0.0, 20000.0, "Weather fog start must be between 0 and 20000")?
+    let _ = need_number(look.fog_end, 100.0, 40000.0, "Weather fog end must be between 100 and 40000")?
+    if look.fog_end <= look.fog_start { fail refused("Fog end must be farther than fog start") }
+    let _ = need_number(look.sky_yaw, 0.0, 360.0, "Weather sky yaw must be between 0 and 360")?
+    let _ = need_number(look.sky_exposure, 0.1, 4.0, "Weather sky exposure must be between 0.1 and 4")?
+}
+
+/// without_fog returns the look with the usual fog settings, which show no fog.
+priv fn without_fog(look: SkyAndFog) -> SkyAndFog {
+    SkyAndFog {
+        sky: look.sky.clone(), sky_path: look.sky_path.clone(), sky_yaw: look.sky_yaw, sky_exposure: look.sky_exposure, sky_tint: look.sky_tint,
+    }
+}
+
+/// without_sky returns the look with the map's own sky.
+priv fn without_sky(look: SkyAndFog) -> SkyAndFog {
+    SkyAndFog {
+        fog_color: look.fog_color, fog_alpha: look.fog_alpha, fog_start: look.fog_start, fog_end: look.fog_end, is_clear_indoors: look.is_clear_indoors,
+    }
+}

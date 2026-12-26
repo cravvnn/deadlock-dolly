@@ -1,0 +1,154 @@
+namespace dolly_anim.weather
+
+/// WEATHER_BYTES is the size of the weather block.
+pub const WEATHER_BYTES: u64 = 96
+/// WEATHER_OFFSET is the weather block's position in the shared mapping.
+pub const WEATHER_OFFSET: u64 = 2121632
+/// LENS_BYTES is the size of the lens rain block without surface extras.
+pub const LENS_BYTES: u64 = 48
+/// LENS_EXTRAS_BYTES is the size of the lens rain block with surface extras.
+pub const LENS_EXTRAS_BYTES: u64 = 56
+/// LENS_OFFSET is the lens rain block's position in the shared mapping.
+pub const LENS_OFFSET: u64 = 2156544
+/// ATMOSPHERE_BYTES is the size of the fog and sky block.
+pub const ATMOSPHERE_BYTES: u64 = 580
+/// ATMOSPHERE_OFFSET is the fog and sky block's position in the shared mapping.
+pub const ATMOSPHERE_OFFSET: u64 = 2157568
+/// TINT_BYTES is the size of the sky tint block.
+pub const TINT_BYTES: u64 = 28
+/// TINT_OFFSET is the sky tint block's position in the shared mapping.
+pub const TINT_OFFSET: u64 = 2158160
+/// MAX_TICK is the last tick that a block can carry.
+priv const MAX_TICK: u32 = 0x7FFFFFFF
+/// MAP_NAME_BYTES is the size of the map name, which must also hold a final NUL.
+priv const MAP_NAME_BYTES: u64 = 32
+
+/// begin_block starts a block with its magic, sequence and layout version.
+priv fn begin_block(magic: str, sequence: u32, abi: u32, size: u64) -> std.bytes.Bytes {
+    // Every block starts with the same 16 bytes.
+    let block = std.bytes.Bytes.with_capacity(size)
+    block.push_str(magic)
+    block.push_u32_le(sequence)
+    block.push_u32_le(abi)
+    block
+}
+
+/// push_padded appends text and fills the rest of its field with zeros.
+priv fn push_padded(mut block: std.bytes.Bytes, text: str, size: u64) {
+    let end = block.len() + size
+    block.push_str(text)
+    block.resize(end, 0)
+}
+
+/// push_color appends a color.
+priv fn push_color(mut block: std.bytes.Bytes, color: Color) {
+    dolly_anim.push_f32(mut block, color.r)
+    dolly_anim.push_f32(mut block, color.g)
+    dolly_anim.push_f32(mut block, color.b)
+}
+
+/// flag returns a flag when it is on.
+priv fn flag(on: bool, bit: u32) -> u32 { if on { bit } else { 0 } }
+
+/// check_tick fails when a tick does not fit the block.
+priv fn check_tick(tick: u32) fails { WeatherError } {
+    if tick > MAX_TICK { fail invalid("Weather start tick must be a nonnegative integer") }
+}
+
+/// map_field returns a map name that the game can look up, or nothing for any other text.
+priv fn map_field(name: str) -> str {
+    if name.len() >= MAP_NAME_BYTES { return "" }
+    for byte in std.bytes.of_str(name) {
+        if !(byte >= 'a' && byte <= 'z' || byte >= '0' && byte <= '9' || byte == '_') { return "" }
+    }
+    name.clone()
+}
+
+/// pack_weather returns the 96-byte weather block. The coating starts to settle at `start_tick` on the map from the replay's header.
+pub fn WeatherSettings.pack_weather(settings: WeatherSettings, sequence: u32, map_name: str, start_tick: u32) -> Vec<u8> fails { WeatherError } {
+    // Write the header and switches.
+    settings.validate()?
+    check_tick(start_tick)?
+    let block = begin_block("DLYWTHR1", sequence, 1, WEATHER_BYTES)
+    block.push_u32_le(settings.preset.index())
+    let shared = flag(settings.hero_wakes, 1) | flag(settings.include_in_effects, 2)
+    block.push_u32_le(shared | flag(settings.hero_tracks, 4) | flag(settings.quality == .High, 8))
+
+    // Write the weather.
+    dolly_anim.push_f32(mut block, settings.intensity)
+    dolly_anim.push_f32(mut block, settings.wind_direction)
+    dolly_anim.push_f32(mut block, settings.wind_speed)
+    dolly_anim.push_f32(mut block, settings.gusts)
+    dolly_anim.push_f32(mut block, settings.coating)
+    dolly_anim.push_f32(mut block, settings.height_ceiling)
+    dolly_anim.push_f32(mut block, settings.build_up)
+
+    // Write the map and particles.
+    push_padded(mut block, map_field(map_name), MAP_NAME_BYTES)
+    block.push_u32_le(start_tick)
+    dolly_anim.push_f32(mut block, settings.flake_size)
+    dolly_anim.push_f32(mut block, settings.density)
+    std.bytes.Bytes.into_vec(move block)
+}
+
+/// pack_lens returns the lens rain block, whose drops `start_tick` seeds.
+/// The block is longer and of version 2 only when a surface extra is on, so older builds keep reading every other shot.
+pub fn WeatherSettings.pack_lens(settings: WeatherSettings, sequence: u32, start_tick: u32) -> Vec<u8> fails { WeatherError } {
+    // Write the header.
+    settings.validate()?
+    check_tick(start_tick)?
+    let extras = settings.surface_extras()
+    let block = begin_block("DLYLENS1", sequence, if extras { 2 } else { 1 }, LENS_EXTRAS_BYTES)
+    block.push_u32_le(flag(settings.lens_rain, 1))
+    block.push_u32_le(start_tick)
+
+    // Write the drops.
+    dolly_anim.push_f32(mut block, settings.lens_amount)
+    dolly_anim.push_f32(mut block, settings.lens_size)
+    dolly_anim.push_f32(mut block, settings.lens_slide)
+    dolly_anim.push_f32(mut block, settings.lens_trails)
+    dolly_anim.push_f32(mut block, settings.lens_refraction)
+    dolly_anim.push_f32(mut block, settings.lens_softness)
+
+    // Write the extras.
+    if extras {
+        dolly_anim.push_f32(mut block, settings.lens_motion_reaction)
+        dolly_anim.push_f32(mut block, settings.wet_ground)
+    }
+    std.bytes.Bytes.into_vec(move block)
+}
+
+/// pack_atmosphere returns the 580-byte fog and sky block. `sky_file` is the file of a stock or custom sky.
+/// The map keeps its own sky when that file is missing or cannot be named in the block.
+pub fn WeatherSettings.pack_atmosphere(settings: WeatherSettings, sequence: u32, sky_file: str) -> Vec<u8> fails { WeatherError } {
+    // Choose the sky and its file.
+    settings.validate()?
+    let sky: Sky = if settings.sky_on() { settings.sky } else { .Off }
+    let named = sky_file != "" && sky_file.len() < SKY_PATH_BYTES && !sky_file.contains("\0")
+    if sky.kind().needs_file() && !named { sky = .Off }
+    let clear_indoors = flag(settings.fog_clear_indoors, 4)
+
+    // Write the header.
+    let block = begin_block("DLYATMO1", sequence, 1, ATMOSPHERE_BYTES)
+    block.push_u32_le(flag(settings.fog_on(), 1) | flag(sky != .Off, 2) | clear_indoors)
+    block.push_u32_le(sky.kind().index())
+    block.push_u32_le(sky.index())
+
+    // Write the fog and sky.
+    push_color(mut block, settings.fog_color)
+    dolly_anim.push_f32(mut block, settings.fog_alpha)
+    dolly_anim.push_f32(mut block, settings.fog_start)
+    dolly_anim.push_f32(mut block, settings.fog_end)
+    dolly_anim.push_f32(mut block, settings.sky_yaw)
+    dolly_anim.push_f32(mut block, settings.sky_exposure)
+    push_padded(mut block, if sky.kind().needs_file() { sky_file } else { "" }, SKY_PATH_BYTES)
+    std.bytes.Bytes.into_vec(move block)
+}
+
+/// pack_tint returns the 28-byte sky tint block.
+pub fn WeatherSettings.pack_tint(settings: WeatherSettings, sequence: u32) -> Vec<u8> fails { WeatherError } {
+    settings.validate()?
+    let block = begin_block("DLYATMX1", sequence, 1, TINT_BYTES)
+    push_color(mut block, settings.sky_tint)
+    std.bytes.Bytes.into_vec(move block)
+}

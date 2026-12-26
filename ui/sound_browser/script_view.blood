@@ -1,0 +1,149 @@
+namespace dolly_ui.sound_browser
+
+/// SCRIPT_THUMB is the smallest height of the scroll thumb.
+priv const SCRIPT_THUMB: f64 = 24.0
+
+/// SCRIPT_NOTCH is how far one notch of the wheel scrolls.
+priv const SCRIPT_NOTCH: f64 = 48.0
+
+/// ScriptEvent is what the person asks for with a line of the conversation.
+@derive(Copy, Eq)
+pub enum ScriptEvent {
+    /// Play plays a line.
+    Play(u64),
+    /// Add puts a line on the track.
+    Add(u64),
+    /// Drag starts to drag a line to the track.
+    Drag(u64),
+}
+
+/// SoundWave is the waveform of a decoded sound.
+@derive(Eq)
+pub struct SoundWave {
+    /// peaks are the bars from 0 to 1.
+    pub peaks: Vec<f64>,
+    /// seconds is the length of the sound.
+    pub seconds: f64,
+}
+
+/// ScriptView shows the lines of a conversation as bubbles.
+@derive(Eq)
+pub struct ScriptView {
+    /// scale is the size of the interface.
+    scale: f64,
+    /// width is the width of the canvas.
+    width: f64 = 1.0,
+    /// height is the height of the canvas.
+    height: f64 = 1.0,
+    /// conversation is the open conversation.
+    conversation: Option<ConversationItem> = .None,
+    /// waves are the sounds that are decoded, by path.
+    waves: Map<str, SoundWave>,
+    /// playing is the line that plays and how much of it, from 0 to 1, looks played.
+    playing: Option<(u64, f64)> = .None,
+    /// hover is the line under the pointer.
+    hover: Option<u64> = .None,
+    /// is_on_add is whether the pointer is on the button that adds the line.
+    is_on_add: bool = false,
+    /// offset is how far the script is scrolled in pixels.
+    offset: f64 = 0.0,
+    /// press is the bubble that the person holds and where they pressed it.
+    press: Option<(u64, Point)> = .None,
+}
+
+/// new returns a view without a conversation.
+pub fn ScriptView.new(scale: f64) -> ScriptView { ScriptView { scale, waves: Map.new() } }
+
+/// playing returns the line that plays.
+pub fn ScriptView.playing(script: ScriptView) -> Option<u64> { if script.playing is .Some(playing) { .Some(playing.0) } else { .None } }
+
+/// is_on_add reports whether the pointer is on the button that adds the line under it.
+pub fn ScriptView.is_on_add(script: ScriptView) -> bool { script.is_on_add }
+
+/// show opens a conversation at its first line.
+pub fn ScriptView.show(mut script: ScriptView, move conversation: ConversationItem) {
+    // Open the conversation.
+    script.conversation = .Some(conversation)
+    script.offset = 0.0
+
+    // Forget what the person did with the old one.
+    script.playing = .None
+    script.hover = .None
+    script.is_on_add = false
+    script.press = .None
+}
+
+/// resize sets the size of the canvas.
+pub fn ScriptView.resize(mut script: ScriptView, width: f64, height: f64) {
+    script.width = width
+    script.height = height
+    script.offset = held_offset(script_space(script), script.offset)
+}
+
+/// add_wave keeps the waveform of a decoded sound.
+pub fn ScriptView.add_wave(mut script: ScriptView, path: str, move wave: SoundWave) { script.waves.insert(path.clone(), wave) }
+
+/// mark_playing marks the line that plays and how much of it, from 0 to 1, looks played.
+pub fn ScriptView.mark_playing(mut script: ScriptView, turn: u64, part: f64) { script.playing = .Some((turn, std.num.clamp(part, 0.0, 1.0))) }
+
+/// mark_silent takes the mark off the line that played.
+pub fn ScriptView.mark_silent(mut script: ScriptView) { script.playing = .None }
+
+/// wheel scrolls by one notch.
+pub fn ScriptView.wheel(mut script: ScriptView, is_up: bool) {
+    let step = px(script.scale, SCRIPT_NOTCH)
+    script.offset = held_offset(script_space(script), script.offset + if is_up { -step } else { step })
+}
+
+/// add_button_at reports whether a point lies on the button of the line under the pointer.
+priv fn ScriptView.add_button_at(script: ScriptView, boxes: [TurnBox], at: Point) -> Option<u64> {
+    for turn in boxes { if script.hover == .Some(turn.turn) && turn.add.contains(at) { return .Some(turn.turn) } }
+    .None
+}
+
+/// point marks the line under the pointer. No point means that the pointer left.
+/// A marked line stays marked between its bubble and its button, so that the person can reach the button.
+pub fn ScriptView.point(mut script: ScriptView, at: Option<Point>) {
+    // Forget the line when the pointer leaves.
+    let before = script.hover
+    let .Some(place) = at else {
+        script.hover = .None
+        script.is_on_add = false
+        return
+    }
+
+    // Find the line.
+    let boxes = script.layout()
+    script.is_on_add = script.add_button_at(boxes, place).is_some()
+    script.hover = .None
+    for turn in boxes {
+        if turn.bubble.contains(place) || before == .Some(turn.turn) && turn_reach(turn).contains(place) { script.hover = .Some(turn.turn) }
+    }
+}
+
+/// press adds a line, or holds a bubble until the person releases or drags it.
+pub fn ScriptView.press(mut script: ScriptView, at: Point) -> Option<ScriptEvent> {
+    // Use the button.
+    script.press = .None
+    let boxes = script.layout()
+    if script.add_button_at(boxes, at) is .Some(turn) { return .Some(.Add(turn)) }
+
+    // Hold the bubble.
+    for turn in boxes { if turn.bubble.contains(at) { script.press = .Some((turn.turn, at)) } }
+    .None
+}
+
+/// drag starts once to drag the line that the person holds.
+pub fn ScriptView.drag(mut script: ScriptView, at: Point) -> Option<ScriptEvent> {
+    let .Some(press) = script.press else { return .None }
+    if !is_drag(press.1, at) { return .None }
+    script.press = .None
+    .Some(.Drag(press.0))
+}
+
+/// release plays the line that the person pressed and did not drag.
+pub fn ScriptView.release(mut script: ScriptView) -> Option<ScriptEvent> {
+    let press = script.press
+    script.press = .None
+    if press is .Some(held) { .Some(.Play(held.0)) } else { .None }
+}

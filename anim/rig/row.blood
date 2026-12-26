@@ -1,0 +1,46 @@
+namespace dolly_anim.rig
+
+/// PRESET_KEY marks the row of the base pose.
+pub const PRESET_KEY: u32 = 0x100
+/// CLIP_KEY marks the row of the animation clip.
+pub const CLIP_KEY: u32 = 0x101
+/// CLOTH_KEY marks the row of the cloth settings.
+pub const CLOTH_KEY: u32 = 0x102
+/// DETAIL_KEY marks the row of one detail group.
+pub const DETAIL_KEY: u32 = 0x103
+/// IK_KEY marks the rows of the limb pins in the low 16 bits of the key.
+pub const IK_KEY: u32 = 0x104
+/// MESH_KEY marks the row of the mesh group mask.
+pub const MESH_KEY: u32 = 0x105
+/// ATTACH_KEY marks the row of an attached prop in the low 16 bits of the key.
+pub const ATTACH_KEY: u32 = 0x106
+/// LOOK_TARGET_KEY marks the row that says what the character looks at.
+pub const LOOK_TARGET_KEY: u32 = 0x107
+/// LOOK_POINT_KEY marks the row of the world point the character looks at.
+pub const LOOK_POINT_KEY: u32 = 0x108
+/// ROOT_POSITION_KEY marks the row of the root offset.
+pub const ROOT_POSITION_KEY: u32 = 0x109
+/// ROOT_ROTATION_KEY marks the row of the root rotation.
+pub const ROOT_ROTATION_KEY: u32 = 0x10A
+/// MAX_ROWS is the most rows that all placed objects may send together.
+pub const MAX_ROWS: u64 = 512
+
+/// Row is one entry of the pose table that the game reads. Ids, flags and choices are whole numbers that a single-precision float holds exactly.
+@derive(Copy, Eq)
+pub struct Row {
+    /// key says what the row sets: a control number, one of the row keys, or a bone key.
+    pub key: u32,
+    /// values holds the three numbers of the row.
+    pub values: [f64; 3],
+}
+
+/// is_whole reports whether a value is a whole number from zero up to, but not including, a limit.
+priv fn is_whole(value: f64, limit: f64) -> bool { value >= 0.0 && value < limit && value == std.f64.floor(value) }
+
+/// are_whole reports whether every value of a row is a whole number from zero up to, but not including, a limit.
+priv fn are_whole(values: [f64], limit: f64) -> bool {
+    for value in values {
+        if !is_whole(value, limit) { return false }
+    }
+    true
+}

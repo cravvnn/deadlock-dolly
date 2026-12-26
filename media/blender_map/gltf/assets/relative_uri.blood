@@ -1,0 +1,27 @@
+namespace dolly_media.blender_map.gltf
+
+/// relative_uri returns the way from a folder to a file, for a glTF file in that folder. Files on another drive get a whole address.
+pub fn relative_uri(file: str, folder: str) -> str { relative_uri_in(std.path.host_flavor(), file, folder) }
+
+/// relative_uri_in returns the way from a folder to a file in the paths of one system.
+priv fn relative_uri_in(flavor: std.path.PathFlavor, file: str, folder: str) -> str {
+    // A glTF file separates folders with a slash on every system.
+    let way = std.path.relative_in(flavor, folder, file)
+    let plain = if flavor == .Windows { way.replace("\\", "/") } else { way.clone() }
+    if !std.path.is_abs_in(flavor, way) { return plain }
+
+    // Encode what an address cannot hold.
+    let out = if plain.starts_with("/") { "file://" } else { "file:///" }
+    let parts = std.text.split(plain, "/")
+    for i in 0..parts.len() {
+        if i > 0 { out.push("/") }
+        if i == 0 && parts[0].ends_with(":") { out.push(parts[0]) } else { std.url.encode_component(mut out, parts[i]) }
+    }
+    out
+}
+
+/// is_embedded says whether an address holds the content itself.
+priv fn is_embedded(uri: str) -> bool { uri.starts_with("data:") }
+
+/// file_path returns the path of a file that the glTF file in a folder names.
+priv fn file_path(folder: str, uri: str) -> str { std.path.normalize(std.path.join(folder, uri)) }

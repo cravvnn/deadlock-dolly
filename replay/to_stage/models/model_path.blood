@@ -1,0 +1,96 @@
+namespace dolly_replay.to_stage
+
+/// MODELS is the folder with every model.
+priv const MODELS: str = "models/"
+
+/// MODEL_ENDING ends the path of a compiled model.
+priv const MODEL_ENDING: str = ".vmdl_c"
+
+/// STOCK_COPIES is the folder with Dolly's copies of the game's own models.
+priv const STOCK_COPIES: str = "models/dolly_stock/"
+
+/// MAX_PATH_BYTES is the longest path of a model that the game's side accepts.
+priv const MAX_PATH_BYTES: u64 = 255
+
+/// CHARACTER_FOLDERS lists the folders with models that have a skeleton to pose. The first three hold the heroes.
+priv const CHARACTER_FOLDERS: [str; 5] = ["models/heroes/", "models/heroes_wip/", "models/heroes_staging/", "models/npc/", "models/npc_units/"]
+
+/// original_path returns the path of the model that a copy was made from. Any other path only gets forward slashes.
+priv fn original_path(path: str) -> str {
+    let plain = path.replace("\\", "/")
+    if plain.len() >= STOCK_COPIES.len() && plain.is_char_boundary(STOCK_COPIES.len()) && std.text.lower(plain[..STOCK_COPIES.len()]) == STOCK_COPIES {
+        "${MODELS}${plain[STOCK_COPIES.len()..]}"
+    } else { plain }
+}
+
+/// is_character says whether a model is a hero, a soldier or a boss and not something that one holds.
+pub fn is_character(path: str) -> bool {
+    let lower = std.text.lower(original_path(path))
+    if !CHARACTER_FOLDERS.any({ folder => lower.starts_with(folder) }) || lower.contains("/helper/") || lower.contains("_hero_select") { return false }
+    !HELD_THINGS.any({ thing => thing == lower })
+}
+
+/// is_plain_path says whether text is the path of a file without any detours.
+priv fn is_plain_path(path: str) -> bool {
+    !path.contains("\\") && std.text.split(path, "/").all({ part => !part.is_empty() && part != "." && part != ".." })
+}
+
+/// is_model_path says whether text is the path of a compiled model of the game.
+priv fn is_model_path(path: str) -> bool {
+    let lower = std.text.lower(path)
+    path.len() <= MAX_PATH_BYTES && is_plain_path(path) && lower.starts_with(MODELS) && lower.ends_with(MODEL_ENDING)
+}
+
+/// character_model returns the path of a character of the game in the form that the game loads, or none for any other path.
+/// It accepts back slashes, the ending of a model that is not compiled, and Dolly's copies.
+pub fn character_model(path: str) -> Option<str> {
+    let text = trim_space(path)
+    if std.text.lower(text).ends_with(".vmdl") { text.push("_c") }
+    let model = original_path(text)
+    if is_model_path(model) && is_character(model) { .Some(model) } else { .None }
+}
+
+/// model_view returns the original path of a model in lower case and without its ending.
+priv fn model_view(path: str) -> str {
+    let lower = std.text.lower(original_path(path))
+    let ending: u64 = if lower.ends_with(MODEL_ENDING) { MODEL_ENDING.len() } else if lower.ends_with(".vmdl") { 5 } else { 0 }
+    lower[..lower.len() - ending].clone()
+}
+
+/// is_listed_hero says whether a list of heroes holds the view of a model.
+priv fn is_listed_hero(list: [str], body: str) -> bool { body.starts_with(MODELS) && list.any({ known => body[MODELS.len()..] == known }) }
+
+/// hero_codename returns the name that the game's files use for a hero, or empty text if the model is no hero's body.
+pub fn hero_codename(path: str) -> str {
+    // Only the folders of the heroes hold their bodies.
+    let body = model_view(path)
+    if !CHARACTER_FOLDERS[..3].any({ folder => body.starts_with(folder) }) || !is_character(path) { return "" }
+    let parts = std.text.split(body, "/")
+    let stem = parts[parts.len() - 1].clone()
+
+    // The body of a new hero has the name of its folder. Weapons and helpers lie there too.
+    let is_known = is_listed_hero(CURRENT_HEROES, body) || is_listed_hero(OLDER_HEROES, body)
+    let lower = std.text.lower(original_path(path))
+    let is_body = is_known || (parts[parts.len() - 2] == stem && !GEAR_WORDS.any({ word => lower.contains(word) }))
+    if is_body { stem } else { "" }
+}
+
+/// name_of returns the name that players see, given the name in the game's files.
+priv fn name_of(codename: str) -> Option<str> {
+    for (known, name) in HERO_NAMES { if known == codename { return .Some(name.clone()) } }
+    .None
+}
+
+/// is_current_name says whether a hero in the game has a name.
+priv fn is_current_name(name: str) -> bool {
+    CURRENT_HEROES.any({ path =>
+        let parts = std.text.split(path, "/")
+        name_of(parts[parts.len() - 1]) == .Some(name.clone())
+    })
+}
+
+/// hero_model_name returns the name of the hero whose body a model is. An older body of a hero in the game says so.
+priv fn hero_model_name(path: str) -> Option<str> {
+    let .Some(name) = name_of(hero_codename(path)) else { return .None }
+    if is_listed_hero(OLDER_HEROES, model_view(path)) && is_current_name(name) { .Some("$name (Legacy)") } else { .Some(name) }
+}

@@ -1,0 +1,147 @@
+namespace dolly_replay.to_stage
+
+/// PYTHON_PROJECT is the project that Python makes from python_moment, cut after commas. Only the number of the clip is the one of FakeRules.
+priv const PYTHON_PROJECT: [str; 15] = [
+    "{'format':'deadlock-dolly','version':28,'name':'match_1_tick_24000_stage','interpolation':'spline','rotation_mode':'shortest',",
+    "'standard_aspect':1.7777777777777777,'lens_interpolation':'smooth','confetti_enabled':false,'confetti_spawn_height':250.0,",
+    "'confetti_despawn_on_ground':false,'particles_preset':'confetti','particles_intensity':1.0,'objects':[{'library_id':'stock_prop',",
+    "'model':'models/heroes_wip/abrams/abrams.vmdl_c','position':[1.0,2.0,3.0],'angles':[0.0,5.0,0.0],'scale':1.0,'kind':'prop','name':'Abrams',",
+    "'light_type':'spot','color':[1.0,0.85,0.65],'intensity':3.0,'radius':640.0,'inner_cone':22.0,'outer_cone':42.0,'cast_shadows':true,",
+    "'include_in_players':true,'visible':true,'uid':1,'rig_pose':{'preset':'idle','clip':{'path':'a/b.vnmclip_c','time':1.5,'speed':1.0,'loop':false,",
+    "'in_place':true,'paused':true,'clip_id':7}}},{'library_id':'stock_prop','model':'models/npc/boss_tier_02_sun_walker_v2/boss_tier_02_sun_walker.vmdl_c',",
+    "'position':[0.0,0.0,0.0],'angles':[0.0,0.0,0.0],'scale':1.0,'kind':'prop','name':'Walker','light_type':'spot','color':[1.0,0.85,0.65],'intensity':3.0,",
+    "'radius':640.0,'inner_cone':22.0,'outer_cone':42.0,'cast_shadows':true,'include_in_players':false,'visible':true,'uid':2}],",
+    "'replay_moment':{'version':1,'source_demo':'d/match_1.dem','source_tick':24000,'source_map':'street_test','stage_map':'dl_midtown',",
+    "'match_time_s':375.0,'heroes':[{'uid':1,'slot':0,'hero_id':'','hero_name':'Abrams','model_path':'models/heroes_wip/abrams/abrams.vmdl_c','team':0}],",
+    "'bone_strips_attached':false,'scene_entities':[{'uid':2,'entity_slot':9,'kind':'walker','name':'Walker',",
+    "'model_path':'models/npc/boss_tier_02_sun_walker_v2/boss_tier_02_sun_walker.vmdl_c'}]},'start_tick':0,'tick_rate':64.0,'setup_values':{},",
+    "'keyframes':[{'time':0.0,'x':1.0,'y':2.0,'z':3.0,'pitch':4.0,'yaw':5.0,'roll':6.0,'fov':70.0,'aspect_ratio':1.7777777777777777,'ease':'step'},",
+    "{'time':5.0,'x':1.0,'y':2.0,'z':3.0,'pitch':4.0,'yaw':5.0,'roll':6.0,'fov':70.0,'aspect_ratio':1.7777777777777777}],'tracks':[]}",
+]
+
+/// python_moment returns the moment that PYTHON_PROJECT shows.
+priv fn python_moment() -> MomentSnapshot {
+    let moment = moment_of([HeroSnapshot { clip_path: .Some("a/b.vnmclip_c"), clip_time: .Some(1.5), ..hero_at(0, "hero_atlas") }])
+    moment.scene_entities = [EntitySnapshot { entity_slot: 9, kind: "walker" }]
+    moment
+}
+
+/// names_of returns the names of the actors.
+priv fn names_of(project: StageProject) -> str { std.text.join([actor.name.clone() for actor in project.actors], ", ") }
+
+test "a project is the one that Python makes" {
+    assert stage_of(python_moment())?.to_json().encode() == json(std.text.join(PYTHON_PROJECT[..].to_vec(), "")).encode()
+}
+
+test "actors with the same name get numbers" {
+    let project = stage_of(moment_of([hero_at(0, "haze"), hero_at(1, "Haze"), hero_at(2, "abrams"), hero_at(3, "haze")]))?
+    assert names_of(project) == "Haze, Haze (2), Abrams, Haze (3)"
+    assert project.actors[3].uid == 4 && project.moment.heroes[3] == HeroRecord { uid: 4, slot: 3, hero_name: "Haze (3)", model_path: HAZE }
+    let used: Vec<str> = ["é".repeat(64)]
+    assert unique_name("é".repeat(70), mut used) == "${"é".repeat(60)} (2)" && unique_name(" \0 ", mut used) == "Hero" && used.len() == 3
+}
+
+test "dead and unknown heroes stay away" {
+    let heroes: Vec<HeroSnapshot> = [HeroSnapshot { is_alive: false, ..hero_at(0, "haze") }, hero_at(1, "nobody"), hero_at(2, "abrams")]
+    assert names_of(stage_of(moment_of(heroes))?) == "Abrams"
+    assert names_of(build_stage(FakeRules {}, moment_of(heroes), StageOptions { include_dead: true })?) == "Haze, Abrams"
+}
+
+test "characters stand upright and things keep their tilt" {
+    let moment = moment_of([hero_at(0, "haze")])
+    let tilt: [f64; 3] = [4.0, 5.0, 6.0]
+    moment.scene_entities = [
+        EntitySnapshot { entity_slot: 1, kind: "walker", angles: tilt }, EntitySnapshot { entity_slot: 2, kind: "breakable", angles: tilt, scale: 0.0 },
+        EntitySnapshot { entity_slot: 3, kind: "npc" }, EntitySnapshot { entity_slot: 4, kind: "breakable", scale: 50.0, pose: json("{'bad':1}") },
+    ]
+    let project = stage_of(moment)?
+    assert project.actors.len() == 4 && project.actors[0].angles == [0.0, 5.0, 0.0] && project.actors[1].angles == [0.0, 5.0, 0.0]
+    assert project.actors[2].angles == tilt && project.actors[2].scale == 1.0 && project.actors[3].scale == 20.0 && project.actors[3].pose.is_null()
+    assert project.actors[0].is_player && !project.actors[1].is_player
+    let tilted = build_stage(FakeRules {}, moment, StageOptions { keep_tilt: true })?
+    assert tilted.actors[0].angles == tilt && tilted.actors[1].angles == tilt
+}
+
+test "a stage holds 64 actors" {
+    let moment = moment_of([hero_at(slot.to_i64(), "haze") for slot in 0..63])
+    moment.scene_entities = [EntitySnapshot { entity_slot: 1, kind: "walker" }, EntitySnapshot { entity_slot: 2, kind: "walker" }]
+    let project = stage_of(moment)?
+    assert project.actors.len() == 64 && project.moment.heroes.len() == 63 && (project.moment.scene_entities ?? []).len() == 1
+    moment.heroes = [hero_at(slot.to_i64(), "haze") for slot in 0..70]
+    assert stage_of(moment)?.moment.scene_entities == .None
+}
+
+test "the caller can replace a pose" {
+    let moment = moment_of([HeroSnapshot { pose: json("{'rows':1}"), ..hero_at(5, "haze") }])
+    let replaced = build_stage(FakeRules {}, moment, StageOptions { poses: [(5, json("{'rows':2}")), (4, json("{'rows':3}"))] })?
+    assert replaced.actors[0].pose.encode() == json("{'preset':'idle','rows':2}").encode()
+    let cleared = build_stage(FakeRules {}, moment, StageOptions { poses: [(5, json("{}"))] })?
+    assert cleared.actors[0].pose.is_null()
+    let kept = build_stage(FakeRules {}, moment, StageOptions { poses: [(5, .Null)] })?
+    assert kept.actors[0].pose.encode() == json("{'preset':'idle','rows':1}").encode()
+}
+
+test "the camera holds as long as the caller wants" {
+    let once = build_stage(FakeRules {}, moment_of([]), StageOptions { hold_s: 0.0 })?.to_json()
+    let keys = list_of(member(once, "keyframes"))
+    assert keys.len() == 1 && !has_member(keys[0], "ease") && !has_member(once, "objects")
+    let forever = build_stage(FakeRules {}, moment_of([]), StageOptions { hold_s: std.f64.INFINITY })?
+    assert forever.hold_s == 5.0
+    let odd = stage_of(MomentSnapshot { camera_fov: std.f64.NAN, aspect_ratio: 9.0 })?
+    assert odd.camera_fov == 90.0 && odd.aspect_ratio == STANDARD_ASPECT
+}
+
+test "the name of a shot is safe as a file name" {
+    // The expected names come from Python.
+    let cases: Vec<(str, str)> = [
+        ("", "Replay"), ("d/match_1.dem", "match_1"), ("C:\\replays\\a.b.dem", "a.b"), ("CON.dem", "_CON"), ("com1.x.dem", "_com1.x"), ("a:b?.dem", "a_b_"),
+        ("..", "_"), ("a..b.dem", "a_b"), ("/", "Replay"), ("LPT².dem", "_LPT²"), ("com.dem", "com"), ("com10.dem", "com10"), (" . x.dem", "x"),
+        ("${"é".repeat(70)}.dem", "é".repeat(48)),
+    ]
+    let wrong: Vec<str> = []
+    for (path, name) in cases {
+        let got = default_stage_name(path, 7)
+        if got != "${name}_tick_7_stage" { wrong.push("$path: $got") }
+    }
+    assert std.text.join(wrong, "; ") == ""
+    assert build_stage(FakeRules {}, moment_of([]), StageOptions { name: "  " })?.name == "Frozen Moment"
+}
+
+test "the stage has the map that fits or the one that the caller wants" {
+    let moment = MomentSnapshot { map_name: "hideout" }
+    assert stage_of(moment)?.moment.stage_map == HIDEOUT_MAP && stage_of(moment)?.moment.source_map == "hideout"
+    assert build_stage(FakeRules {}, moment, StageOptions { stage_map: .Some("dl_midtown") })?.moment.stage_map == MIDTOWN_MAP
+}
+
+test "a project that Dolly could not load is refused" {
+    // Each hero breaks one rule.
+    let wrong: Vec<str> = []
+    let cases: Vec<(HeroSnapshot, str)> = [
+        (HeroSnapshot { position: [1000001.0, 0.0, 0.0], ..hero_at(0, "haze") }, "Haze position is outside the reviewed range"),
+        (HeroSnapshot { position: [0.0, std.f64.NAN, 0.0], ..hero_at(0, "haze") }, "Haze position is outside the reviewed range"),
+        (HeroSnapshot { angles: [0.0, -100001.0, 0.0], ..hero_at(0, "haze") }, "Haze angles are outside the reviewed range"),
+        (HeroSnapshot { pose: json("{'bad':1}"), ..hero_at(0, "haze") }, "bad pose"),
+        (HeroSnapshot { pose: json("{'rows':513}"), ..hero_at(0, "haze") }, "A stage can store at most 512 pose entries across all characters"),
+        (HeroSnapshot { pose: json("{'look_target':{'mode':'object','uid':1}}"), ..hero_at(0, "haze") }, "Haze looks at an object that is not placed"),
+        (HeroSnapshot { pose: json("{'look_target':{'mode':'object','uid':3}}"), ..hero_at(0, "haze") }, "Haze looks at an object that is not placed"),
+        (hero_at(-1, "haze"), "Replay moment hero 0 slot is invalid"),
+        (HeroSnapshot { pose: json("{'rows':511,'look_target':{'mode':'object','uid':2}}"), ..hero_at(0, "haze") }, ""),
+    ]
+    let other = HeroSnapshot { pose: json("{'rows':1}"), ..hero_at(1, "abrams") }
+    for (hero, message) in cases {
+        let got = refusal_of(moment_of([hero.clone(), other.clone()]), StageOptions {})
+        if got != message { wrong.push("$message: $got") }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "a shot with bad numbers or names is refused" {
+    let moment = moment_of([])
+    assert refusal_of(moment, StageOptions { name: "é".repeat(257) }).starts_with("Project name must be")
+    assert refusal_of(moment, StageOptions { name: "é".repeat(256) }) == ""
+    assert refusal_of(MomentSnapshot { tick_rate: 0.0 }, StageOptions {}) == "Tick rate must be positive"
+    assert refusal_of(MomentSnapshot { camera_position: [std.f64.INFINITY, 0.0, 0.0] }, StageOptions {}) == "The camera must have finite numbers"
+    assert refusal_of(MomentSnapshot { tick: -1 }, StageOptions {}) == "Replay moment source_tick must be a nonnegative integer"
+    let detour = MomentSnapshot { scene_entities: [EntitySnapshot { entity_slot: 1, display_name: "Bob", model_path: "models/../a.vmdl_c" }] }
+    assert refusal_of(detour, StageOptions {}) == "Bob model path must be a stock .vmdl_c path"
+}

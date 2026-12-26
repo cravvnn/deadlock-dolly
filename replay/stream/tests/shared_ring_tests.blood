@@ -1,0 +1,123 @@
+namespace dolly_replay.stream
+
+/// Wired is a client that talks to its session through JSON lines and a shared ring.
+priv struct Wired {
+    /// session is the session under test.
+    priv session: Session<FakeSnapshot, FakeLive, dolly_replay.ipc.SharedRing<dolly_replay.ipc.PlainMemory>>,
+    /// engine applies the packets.
+    priv engine: EngineModel = EngineModel {},
+    /// position is what the client shows.
+    priv position: Position,
+}
+
+/// new_wired returns a client that has not attached yet.
+priv fn new_wired() -> Wired fails { StreamError, dolly_replay.ipc.RingError } {
+    // The client holds the actors of the start.
+    let live = new_live()
+    live.now.actors.retain { actor => actor.is_active }
+    let opening = Packet { server_tick: BASE + SWAP, delta_from: .None }
+    for actor in live.now.actors {
+        opening.ops.push(dolly_replay.entity.Op { index: actor.index, action: .Create { class: 1, serial: actor.serial, extra: 0, changes: [] } })
+    }
+
+    // The ring is as small as possible, so records wrap around often.
+    let info = dolly_replay.ipc.RingInfo { tick_interval: 0.015625, total_ticks: LAST, server_pid: 1, stub_base: BASE, stub_name: "a", replay_name: "b" }
+    let ring = dolly_replay.ipc.SharedRing.create(dolly_replay.ipc.PlainMemory.new(dolly_replay.ipc.size_for(4096)), 4096, info)?
+    let stub = Stub { base: BASE, idle_ticks: 320, marks: [StubMark { end: 2000, tick: SWAP, server_tick: BASE + SWAP }] }
+    let wired = Wired { session: Session.new(live, ring, stub)?, position: Position { server_tick: BASE + SWAP, replay_tick: 0 } }
+    play_packet(mut wired.engine, opening)
+    wired
+}
+
+/// tell sends a line and returns the answer.
+priv fn tell(mut w: Wired, line: str) -> dolly_replay.ipc.Answer {
+    let served = dolly_replay.ipc.Served { digest: "00ff", info: "{\"ticks\":4000}" }
+    dolly_replay.ipc.answer_line(mut w.session, served, std.bytes.of_str(line))
+}
+
+/// part returns the JSON text of a part of an answer. A dot leads to an inner part.
+priv fn part(answer: dolly_replay.ipc.Answer, name: str) -> str {
+    let text = std.text.from_utf8_lossy(answer.line)
+    for word in name.split(".") {
+        let found: Option<str> = try inner_part(text, word)
+        text = found ?? ""
+    }
+    text
+}
+
+/// inner_part returns the JSON text of a part of an object.
+priv fn inner_part(json: str, name: str) -> str fails { std.json.Bad } {
+    let bytes = std.bytes.of_str(json)
+    std.text.from_utf8_lossy(std.json.Cursor.new(bytes).field(name)?.raw()?)
+}
+
+/// play_records claims records and applies them until the ring is empty, and returns how many there were.
+priv fn play_records(mut w: Wired) -> u64 {
+    let count: u64 = 0
+    while w.session.ring.claim() is .Some(record) {
+        let .Some(header) = dolly_replay.ipc.read_header(record.frame) else { break }
+        let .Ok(packet) = try decode_packet(record.frame.view_of()[header.payload..]) else { break }
+        play_packet(mut w.engine, packet)
+        w.position = Position { server_tick: record.envelope.server_tick, replay_tick: record.envelope.replay_tick }
+        count += 1
+    }
+    count
+}
+
+test "a session runs over a shared ring and JSON lines" {
+    // A seek waits until the client attaches.
+    let w = new_wired()?
+    let opened = tell(mut w, "{\"op\":\"open\"}")
+    assert part(opened, "ok") == "true" && part(opened, "info.ticks") == "4000" && part(opened, "status.attached") == "false"
+    let early = tell(mut w, "{\"op\":\"seek\",\"seq\":1,\"replay_tick\":3000}")
+    assert part(early, "pending") == "true" && part(early, "seq") == "1" && part(early, "status.pending_seek") == "true"
+    w.session.ring.attach(2000, .Some(SWAP))
+    let _ = w.session.pump()?
+    assert play_records(mut w) == 8 && w.position.replay_tick == 3000 && difference(w.engine, actors_at(3000, 0)) == ""
+
+    // The playback and seeks keep the client right.
+    let started = tell(mut w, "{\"op\":\"play\",\"seq\":2,\"rate\":0.5}")
+    assert part(started, "status.playing") == "true" && part(started, "status.rate") == "0.5" && part(started, "status.handed_replay_tick") == "3000"
+    for seq in 3u32..60 {
+        let sought = tell(mut w, "{\"op\":\"seek\",\"seq\":$seq,\"replay_tick\":${(seq * 997) % 3500}}")
+        assert part(sought, "seek.replay_tick") == "${(seq * 997) % 3500}" && part(sought, "seek.seq") == "$seq"
+        assert play_records(mut w) > 20 && difference(w.engine, actors_at(w.position.replay_tick, 0)) == "" && w.engine.errors.is_empty()
+    }
+    let state = w.session.ring.state()
+    assert state.write_pos > 4096 * 10 && state.unread() == 0 && state.flags & SEEKING == 0
+    assert !w.session.ring.clock_marks().is_empty()
+}
+
+test "a request that fails gets its reason and no status" {
+    // The client can try again after each of them.
+    let w = new_wired()?
+    for (line, wanted) in [
+        ("{\"op\":\"seek\",\"seq\":9}", "\"seek: replay_tick is required\""), ("{\"op\":\"step\",\"seq\":1}", "\"step: the stream is not attached\""),
+        ("{\"op\":\"play\",\"replay_sha256\":\"0000\"}", "\"replay_sha256 does not match the served replay\""),
+    ] {
+        let answer = tell(mut w, line)
+        assert part(answer, "ok") == "false" && part(answer, "error") == wanted && part(answer, "status") == "" && !answer.is_last
+    }
+
+    // The digest can have other letters. A late request is stale.
+    let status = tell(mut w, "{\"op\":\"pause\",\"seq\":5,\"replay_sha256\":\"00FF\"}")
+    assert part(status, "ok") == "true" && part(status, "status.last_error") == "\"step: the stream is not attached\""
+    let late = tell(mut w, "{\"op\":\"pause\",\"seq\":4}")
+    assert part(late, "stale") == "true" && part(late, "status.seq") == "5"
+}
+
+test "close and nonsense end the connection" {
+    let w = new_wired()?
+    let closed = tell(mut w, "{\"op\":\"close\"}")
+    assert closed.is_last && part(closed, "ok") == "true" && w.session.ring.state().flags & CLOSING != 0
+    let broken = tell(mut w, "hello")
+    assert broken.is_last && part(broken, "ok") == "false" && broken.line[broken.line.len() - 1] == 0x0A
+}
+
+test "the list of particle systems goes to the client" {
+    let w = new_wired()?
+    let _ = tell(mut w, "{\"op\":\"set_fx_filter\",\"seq\":1,\"hidden\":[18446744073709551615]}")
+    let answer = tell(mut w, "{\"op\":\"fx_list\",\"replay_tick\":0}")
+    assert part(answer, "fx.hidden") == "[18446744073709551615]" && part(answer, "fx.solo") == "0" && part(answer, "status.fx_hidden") == "1"
+    assert part(answer, "fx.items").contains("\"hash\":18446744073709551615") && part(answer, "fx.items").contains("\"hidden\":true")
+}

@@ -1,0 +1,275 @@
+namespace dolly_core.controller
+
+/// Setup describes a game for a test. Something happens from a call on if its number is not 0.
+@derive(Eq)
+priv struct Setup {
+    /// gone_at ends the game.
+    gone_at: u64 = 0,
+    /// drop_at ends the connection to the console.
+    drop_at: u64 = 0,
+    /// swap_at opens another replay.
+    swap_at: u64 = 0,
+    /// stop_at ends a flight.
+    stop_at: u64 = 0,
+    /// record_at starts a recording.
+    record_at: u64 = 0,
+    /// fault_at breaks the plugin.
+    fault_at: u64 = 0,
+    /// panel_gone_at hides the state of the health panel from Dolly.
+    panel_gone_at: u64 = 0,
+    /// hero_move_at gives the second hero a new handle.
+    hero_move_at: u64 = 0,
+    /// cvars changes some cvars, such as "a=1", and drops others, such as "-b".
+    cvars: str = "",
+    /// stuck is a cvar that never changes.
+    stuck: str = "",
+    /// classes lists the classes of the scene.
+    classes: str = "",
+    /// is_stage says whether a map without a replay is open.
+    is_stage: bool = false,
+    /// chosen is the replay speed that the user chose.
+    chosen: f64 = 1.0,
+    /// cost is the time of a command in seconds.
+    cost: f64 = 0.01,
+    /// has_native says whether the plugin runs.
+    has_native: bool = true,
+    /// owns_camera says whether the plugin holds the camera.
+    owns_camera: bool = false,
+    /// is_flying says whether the user flies.
+    is_flying: bool = false,
+    /// console_open says whether the user sees the console.
+    console_open: bool = false,
+    /// is_fast says whether the replay is a stream.
+    is_fast: bool = false,
+    /// original_hud is the user's display during a shot, or -1.
+    original_hud: f64 = -1.0,
+    /// panel says whether Dolly knows the health panel.
+    panel: bool = true,
+    /// shown is the hero that the game follows, or 0.
+    shown: u32 = 0,
+    /// obeys says whether the game follows another hero on command.
+    obeys: bool = true,
+    /// strange makes the build of the game unknown, and its clock change with each jump.
+    strange: bool = false,
+    /// heroes says whether the plugin lists the heroes.
+    heroes: bool = true,
+    /// visible says whether the game has the camera at first.
+    visible: bool = false,
+    /// motions lists what the user holds down, with commas between the steps.
+    motions: str = "",
+    /// packets lists the ticks with packets.
+    packets: str = "",
+    /// total is the length of the replay file.
+    total: i64 = 0,
+    /// live_total is the length that the game tells, or 0.
+    live_total: i64 = 0,
+    /// tick is where the replay stands at first, or -1 if nobody knows.
+    tick: i64 = 0,
+    /// offset is how far the clock of the game is ahead, or 0 if nobody knows.
+    offset: i64 = 0,
+    /// has_command says whether the game can pause at a tick.
+    has_command: bool = true,
+    /// speed is how many ticks the replay runs between two reports.
+    speed: i64 = 40,
+    /// overshoot is how many ticks too late it pauses.
+    overshoot: i64 = 0,
+    /// frame_step is how many frames the game draws between two reports.
+    frame_step: i64 = 1,
+    /// warmup is how long the effects run.
+    warmup: f64 = 2.0,
+    /// duration is the length of the shot.
+    duration: f64 = 10.0,
+    /// start_tick is the start of the shot.
+    start_tick: i64 = 0,
+    /// verified says whether the game confirms each jump.
+    verified: bool = true,
+}
+
+/// FakeGame is a game that notes everything that Dolly does with it.
+priv struct FakeGame {
+    /// setup is what it does.
+    setup: Setup,
+    /// fail_at is the call that fails, or 0.
+    fail_at: u64 = 0,
+    /// calls counts the calls that can fail.
+    calls: u64 = 0,
+    /// log lists what Dolly did.
+    log: Vec<str> = [],
+    /// time is the clock.
+    time: f64 = 100.0,
+    /// cvars are the cvars.
+    cvars: Vec<(str, f64)> = [],
+    /// pose is the paused camera.
+    pose: CameraPose = CameraPose { x: 10.0, y: 20.0, z: 30.0, pitch: 5.0, yaw: 350.0, roll: 1.0, aspect_ratio: 1.5 },
+    /// motions is what the user will hold down.
+    motions: Vec<str> = [],
+    /// tick is where the replay is.
+    tick: i64 = 0,
+    /// seek is how the last jump ended.
+    seek: SeekReport = SeekReport {},
+    /// goal is the tick at which the replay pauses.
+    goal: i64 = 0,
+    /// frame counts the frames.
+    frame: i64 = 7,
+    /// is_running says whether the replay runs.
+    is_running: bool = false,
+    /// owns_camera says whether the plugin holds the camera.
+    owns_camera: bool = false,
+    /// has_console says whether the user sees the console.
+    has_console: bool = false,
+    /// shown is the hero that the game follows.
+    shown: u32 = 0,
+}
+
+/// FIRST_CVARS are the cvars of a new game.
+priv const FIRST_CVARS: [(str, f64); 14] = [
+    ("r_effects_bloom", 1.0), ("r_post_bloom", 1.0), ("r_post_bloom_strength", 0.35), ("mat_tonemap_force_rate", -1.0), ("mat_viewportscale", 0.75),
+    ("host_framerate", 0.0), ("r_wait_on_present", 0.0), ("snd_mute_losefocus", 1.0), ("demo_timescale", 1.0), ("citadel_hud_visible", 1.0),
+    ("citadel_hide_replay_hud", 0.0), ("hud_free_cursor", 0.0), ("citadel_hud_hide_own_health", 0.0), ("citadel_spectator_mode", 2.0),
+]
+
+/// fake_game starts a game.
+priv fn fake_game(setup: Setup, fail_at: u64) -> FakeGame {
+    // Change the cvars.
+    let cvars: Vec<(str, f64)> = [row.clone() for row in FIRST_CVARS]
+    for word in words(setup.cvars) {
+        let parts = std.text.split(word, "=")
+        cvars = if parts.len() == 1 { [row.clone() for row in cvars if "-${row.0}" != word] } else {
+            [(row.0.clone(), if row.0 == parts[0] { real(parts[1]) } else { row.1 }) for row in cvars]
+        }
+    }
+
+    // Fill in the rest.
+    let seek = SeekReport { is_verified: setup.verified, tick: .Some(setup.tick), offset: if setup.offset != 0 { .Some(setup.offset) } else { .None } }
+    let motions: Vec<str> = [part.clone() for part in std.text.split(setup.motions, ",") if part != ""]
+    FakeGame {
+        fail_at, cvars, motions, seek, tick: setup.tick, owns_camera: setup.owns_camera, has_console: setup.console_open, shown: setup.shown,
+        setup: setup.clone(),
+    }
+}
+
+/// words returns the words of a text.
+priv fn words(text: str) -> Vec<str> { [word.clone() for word in std.text.split(text, " ") if word != ""] }
+
+/// real reads a number.
+priv fn real(text: str) -> f64 { std.num.parse_f64(text) ?? std.f64.NAN }
+
+/// whole reads a whole number.
+priv fn whole(text: str) -> i64 { std.num.parse_i64(text) ?? -1 }
+
+/// flag writes a yes or a no.
+priv fn flag(is_on: bool) -> str { if is_on { "1" } else { "0" } }
+
+/// four writes a number with four decimals.
+priv fn four(value: f64) -> str { std.text.fmt_f64_fixed_ties_even(value, 4) }
+
+/// pose_text writes a camera.
+priv fn pose_text(pose: CameraPose) -> str {
+    let numbers = [pose.x, pose.y, pose.z, pose.pitch, pose.yaw, pose.roll, pose.aspect_ratio]
+    let texts: Vec<str> = [four(number) for number in numbers]
+    std.text.join(texts, " ")
+}
+
+/// motion_of reads what the user holds down. The last number is 1 for the boost key and 2 for the key that ends the flight.
+priv fn motion_of(text: str) -> CameraMotion {
+    let parts = std.text.split(text, ":")
+    CameraMotion {
+        forward: real(parts[0]), right: real(parts[1]), up: real(parts[2]), yaw: real(parts[3]), pitch: real(parts[4]), is_boosted: parts[5] == "1",
+        is_stop: parts[5] == "2",
+    }
+}
+
+/// call notes a call, and fails if it is the one that has to.
+priv fn call(mut game: FakeGame, name: str) fails { GameFault } {
+    game.calls += 1
+    game.log.push(name.clone())
+    if game.calls == game.fail_at { fail refused("dropped ${game.calls}") }
+}
+
+/// is_at says whether something has happened.
+priv fn is_at(game: FakeGame, call: u64) -> bool { call > 0 && game.calls >= call }
+
+/// value_of returns the value of a cvar.
+priv fn value_of(game: FakeGame, name: str) -> Option<f64> {
+    for (known, value) in game.cvars { if known == name { return .Some(value) } }
+    .None
+}
+
+/// obey does what a command says.
+priv fn obey(mut game: FakeGame, parts: [str]) {
+    // Change a cvar.
+    if parts.len() == 2 && parts[0] != game.setup.stuck { for row in mut game.cvars { if row.0 == parts[0] { row.1 = real(parts[1]) } } }
+
+    // Move the replay.
+    match parts[0] {
+        "demo_resume" => { game.is_running = true },
+        "demo_pause" => { game.is_running = false },
+        "demo_pauseatservertick" => { game.goal = whole(parts[1]) - game.setup.offset },
+        "spec_target" => { if game.setup.obeys { game.shown = whole(parts[1]).to_u32() } },
+        _ => {},
+    }
+}
+
+impl GameConsole for FakeGame {
+    /// send_commands notes the commands and obeys them.
+    fn send_commands(mut game: Self, command: str) -> str fails { GameFault } {
+        // Take the time and fail if needed.
+        game.time += game.setup.cost
+        call(mut game, "> $command")?
+
+        // Answer each question.
+        let out: Vec<str> = []
+        for part in std.text.split(command, "; ") {
+            let parts = std.text.split(part, " ")
+            if part == "sc_showclasses" { for class in words(game.setup.classes) { out.push(class.clone()) } }
+            if parts.len() == 1 { if value_of(game, part) is .Some(value) { out.push("$part = ${numeric(value)?}") } }
+            obey(mut game, parts)
+        }
+        std.text.join(out, "\n")
+    }
+
+    /// is_connected follows the setup.
+    fn is_connected(mut game: Self) -> bool { !is_at(game, game.setup.gone_at) && !is_at(game, game.setup.drop_at) }
+
+    /// is_alive follows the setup.
+    fn is_alive(mut game: Self) -> bool { !is_at(game, game.setup.gone_at) }
+}
+
+impl GameState for FakeGame {
+    /// context changes once.
+    fn context(mut game: Self) -> GameContext {
+        if is_at(game, game.setup.swap_at) { GameContext { session: 2, demo: "b" } } else { GameContext { session: 1, demo: "a" } }
+    }
+
+    /// require_connection notes the call.
+    fn require_connection(mut game: Self) fails { GameFault } { call(mut game, "connection")? }
+
+    /// is_stage follows the setup.
+    fn is_stage(mut game: Self) -> bool { game.setup.is_stage }
+
+    /// is_recording follows the setup.
+    fn is_recording(mut game: Self) -> bool { is_at(game, game.setup.record_at) }
+
+    /// has_native_flight follows the setup.
+    fn has_native_flight(mut game: Self) -> bool { game.setup.has_native }
+
+    /// forget_camera notes the call.
+    fn forget_camera(mut game: Self) { game.log.push("forget") }
+
+    /// now_seconds returns the clock.
+    fn now_seconds(mut game: Self) -> f64 { game.time }
+
+    /// wait_seconds moves the clock.
+    fn wait_seconds(mut game: Self, seconds: f64) {
+        game.time += seconds
+        game.log.push("wait ${four(seconds)}")
+    }
+}
+
+impl TimingHost for FakeGame {
+    /// publish_rate notes the rate.
+    fn publish_rate(mut game: Self, fps: u32) fails { GameFault } { call(mut game, "rate $fps")? }
+
+    /// chosen_speed follows the setup.
+    fn chosen_speed(mut game: Self) -> f64 { game.setup.chosen }
+}

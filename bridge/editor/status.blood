@@ -1,0 +1,178 @@
+namespace dolly_bridge
+
+/// STATUS_BYTES is the size of the game's report.
+pub const STATUS_BYTES: u64 = 1536
+/// EVENT_ROWS is the number of events that the game keeps.
+priv const EVENT_ROWS: u64 = 16
+
+/// ViewerState is what the game does with the path guides.
+@derive(Copy, Eq)
+pub enum ViewerState {
+    /// Disconnected means that the game has not found them.
+    Disconnected,
+    /// Waiting means that nothing was sent yet.
+    Waiting,
+    /// Ready means that they are drawn.
+    Ready,
+    /// Disabled means that Dolly turned them off.
+    Disabled,
+    /// Invalid means that the game refused them.
+    Invalid,
+    /// Updating means that Dolly is writing them.
+    Updating,
+    /// Unavailable means that the game cannot draw them.
+    Unavailable,
+    /// Unknown means that this version does not know the state.
+    Unknown,
+}
+
+/// EditorEvent is one thing that the person did in the game.
+@derive(Eq)
+pub struct EditorEvent {
+    /// sequence counts the events without gaps.
+    pub sequence: u32,
+    /// action is the number of the action in `ACTIONS`.
+    pub action: u32,
+    /// value is the action's number, if it needs one.
+    pub value: f64,
+    /// pose is the camera's place, angles, and framing, or other numbers that the action needs.
+    pub pose: Vec<f64>,
+    /// tick is the replay tick.
+    pub tick: i32,
+    /// is_paused is true when the replay was paused.
+    pub is_paused: bool,
+}
+
+/// EditorStatus is what the game reports about its editor.
+@derive(Eq)
+pub struct EditorStatus {
+    /// is_ready is true when the editor can take a request.
+    pub is_ready: bool,
+    /// is_enabled is true when the editor is on.
+    pub is_enabled: bool,
+    /// is_focused is true when the game's window has the focus.
+    pub is_focused: bool,
+    /// is_paused is true when the replay is paused.
+    pub is_paused: bool,
+    /// engine_paused is the engine's own answer, when it has one.
+    pub engine_paused: Option<bool>,
+    /// is_flying is true while the camera flies.
+    pub is_flying: bool,
+    /// has_overlay is true when the editor can draw.
+    pub has_overlay: bool,
+    /// has_input is true when the editor can read the keyboard and the mouse.
+    pub has_input: bool,
+    /// is_stage is true when the editor shows the stage.
+    pub is_stage: bool,
+    /// owner is what receives the input.
+    pub owner: InputOwner,
+    /// selected_camera is the index of the selected key.
+    pub selected_camera: u32,
+    /// camera_count is the number of camera keys that the game knows.
+    pub camera_count: u32,
+    /// last_event is the sequence of the latest event.
+    pub last_event: u32,
+    /// dropped_events is the number of events that were lost.
+    pub dropped_events: u32,
+    /// speed is how fast the camera flies.
+    pub speed: f64,
+    /// pose is the camera's place, angles, and framing.
+    pub pose: Vec<f64>,
+    /// message is what the game tells the person.
+    pub message: str,
+    /// viewer is what the game does with the path guides.
+    pub viewer: ViewerState,
+    /// phase is the fraction of a tick that has passed.
+    pub phase: f64,
+    /// tick is the replay tick.
+    pub tick: i32,
+    /// frame_count is the number of frames drawn.
+    pub frame_count: u64,
+    /// events lists what the person did after the last handled event, in order.
+    pub events: Vec<EditorEvent>,
+}
+
+/// viewer_state names a state that the game reports as a number.
+priv fn viewer_state(code: u32) -> ViewerState {
+    match code {
+        0 => .Disconnected,
+        1 => .Waiting,
+        2 => .Ready,
+        3 => .Disabled,
+        4 => .Invalid,
+        5 => .Updating,
+        6 => .Unavailable,
+        _ => .Unknown,
+    }
+}
+
+/// all_finite reports whether every number is finite.
+priv fn all_finite(numbers: [f64]) -> bool { numbers.all({ number => number.is_finite() }) }
+
+/// read_event reads the event that starts at `at` and must not be newer than `latest`.
+priv fn read_event(data: [u8], at: u64, latest: u32) -> EditorEvent fails { BridgeError } {
+    // Check that this version knows the event.
+    let sequence = word_at(data, at)
+    let action = word_at(data, at + 4)
+    let value = double_at(data, at + 8)
+    let pose = doubles_at(data, at + 16, 7)
+    let paused = word_at(data, at + 76)
+    if sequence > latest || action.to_u64() >= ACTIONS.len() || paused > 1 || !value.is_finite() || !all_finite(pose) {
+        fail refused("Native editor returned an invalid action")
+    }
+
+    // The first two actions capture the camera.
+    if action < 2 && !(pose[6] >= 0.25 && pose[6] <= 8.0) { fail refused("Native capture returned an invalid framing value") }
+    EditorEvent { sequence, action, value, pose: move pose, tick: word_at(data, at + 72).cast_signed(), is_paused: paused == 1 }
+}
+
+/// read_events reads the events after `ack_event`, which must follow it without a gap.
+priv fn read_events(data: [u8], latest: u32, ack_event: u32) -> Vec<EditorEvent> fails { BridgeError } {
+    // Collect the new events, which the game keeps in a ring.
+    let events: Vec<EditorEvent> = []
+    for row in 0..EVENT_ROWS {
+        let at = 256 + row * 80
+        let sequence = word_at(data, at)
+        if sequence != 0 && sequence > ack_event { events.push(read_event(data, at, latest)?) }
+    }
+
+    // Put them in order.
+    events.sort_by({ (a: EditorEvent, b: EditorEvent) -> std.Ordering => a.sequence.cmp(b.sequence) })
+    for index in 0..events.len() {
+        if events[index].sequence.to_u64() != ack_event.to_u64() + index + 1 {
+            fail refused("Native editor action queue lost synchronization; stop and reconnect the editor")
+        }
+    }
+    events
+}
+
+/// parse_status reads the game's report, or returns nothing when the game has not written one.
+/// `ack_event` is the last event that Dolly has handled.
+pub fn parse_status(data: [u8], ack_event: u32) -> Option<EditorStatus> fails { BridgeError } {
+    // Zeros mean that the game has not started.
+    if data.len() != STATUS_BYTES { fail refused("Native editor returned the wrong status size") }
+    if data.all({ byte => byte == 0 }) { return .None }
+
+    // Check that this version knows the format.
+    let owner = word_at(data, 16)
+    let flags = word_at(data, 20)
+    let is_known = has_magic(data, "DLYEDS01") && word_at(data, 12) == 2 && word_at(data, 8) & 1 == 0 && owner < 7 && flags <= 255
+    if !is_known { fail refused("Native editor protocol or input state does not match this build") }
+
+    // Check the camera.
+    let speed = double_at(data, 40)
+    let pose = doubles_at(data, 48, 7)
+    let phase = double_at(data, 232)
+    if !(speed >= 0.0 && speed <= 10000.0) || !all_finite(pose) || !phase.is_finite() { fail refused("Native editor returned invalid camera data") }
+
+    // One word holds the state of the path guides and of the engine.
+    let extra = word_at(data, 244)
+    let engine_paused: Option<bool> = if extra & 0x100 != 0 { .Some(extra & 0x200 != 0) } else { .None }
+    .Some(EditorStatus {
+        is_ready: flags & 16 != 0, is_enabled: flags & 1 != 0, is_focused: flags & 2 != 0, is_paused: flags & 4 != 0, engine_paused,
+        is_flying: flags & 8 != 0, has_overlay: flags & 32 != 0, has_input: flags & 64 != 0, is_stage: flags & 128 != 0, owner: OWNERS[owner.to_u64()],
+        selected_camera: word_at(data, 24), camera_count: word_at(data, 28), last_event: word_at(data, 32), dropped_events: word_at(data, 36),
+        speed, pose: move pose, message: text_at(data, 104, 128), viewer: viewer_state(extra & 255), phase, tick: word_at(data, 240).cast_signed(),
+        frame_count: long_at(data, 248), events: read_events(data, word_at(data, 32), ack_event)?,
+    })
+}

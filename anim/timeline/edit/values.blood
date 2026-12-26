@@ -1,0 +1,111 @@
+namespace dolly_anim.timeline
+
+/// CHANNELS lists the channels in the order in which the graph editor numbers them. Append only.
+pub const CHANNELS: [Channel; 15] = [
+    Channel.X, Channel.Y, Channel.Z, Channel.Pitch, Channel.Yaw, Channel.Roll, Channel.Scale, Channel.Intensity, Channel.Softness, Channel.Red, Channel.Green,
+    Channel.Blue, Channel.Radius, Channel.InnerCone, Channel.OuterCone,
+]
+/// FACE_CHANNELS lists the face details that the graph editor shows as curves.
+pub const FACE_CHANNELS: [dolly_anim.rig.Detail; 9] = [
+    dolly_anim.rig.Detail.Strength, dolly_anim.rig.Detail.Blink, dolly_anim.rig.Detail.Smile, dolly_anim.rig.Detail.Brows, dolly_anim.rig.Detail.BrowTilt,
+    dolly_anim.rig.Detail.Squint, dolly_anim.rig.Detail.Sneer, dolly_anim.rig.Detail.Pucker, dolly_anim.rig.Detail.Jaw,
+]
+
+/// Channel is one number of a move key.
+@derive(Copy, Eq)
+pub enum Channel {
+    /// X is the X coordinate.
+    X,
+    /// Y is the Y coordinate.
+    Y,
+    /// Z is the Z coordinate.
+    Z,
+    /// Pitch is the vertical angle.
+    Pitch,
+    /// Yaw is the horizontal angle.
+    Yaw,
+    /// Roll is the tilt.
+    Roll,
+    /// Scale is the size.
+    Scale,
+    /// Intensity is the brightness of a light.
+    Intensity,
+    /// Softness is the softness of a light's edge.
+    Softness,
+    /// Red is the red part of a light's color.
+    Red,
+    /// Green is the green part.
+    Green,
+    /// Blue is the blue part.
+    Blue,
+    /// Radius is the reach of a light.
+    Radius,
+    /// InnerCone is the inner cone of a light.
+    InnerCone,
+    /// OuterCone is the outer cone of a light.
+    OuterCone,
+}
+
+/// with_channel returns the timeline with one number of a move key changed.
+/// A coordinate or angle must be in range, and any other number is moved into its range.
+pub fn Timeline.with_channel(timeline: Timeline, at: u64, channel: Channel, value: f64) -> Timeline fails { TimelineError } {
+    // Check the key and value.
+    check_key(timeline, KeyRef { track: .Moves, at })?
+    if !value.is_finite() { fail invalid("Key value must be a finite number") }
+    let out = timeline.clone()
+    let look = out.moves[at].look.clone()
+
+    // Change the number.
+    match channel {
+        .X => { look.position.x = within(value, POSITION, "Key position")? }
+        .Y => { look.position.y = within(value, POSITION, "Key position")? }
+        .Z => { look.position.z = within(value, POSITION, "Key position")? }
+        .Pitch => { look.angles.pitch = within(value, ANGLE, "Key angle")? }
+        .Yaw => { look.angles.yaw = within(value, ANGLE, "Key angle")? }
+        .Roll => { look.angles.roll = within(value, ANGLE, "Key angle")? }
+        .Scale => { look.scale = clamped_setting(value, SCALE) }
+        _ => {
+            let .Some(light) = look.light else { fail invalid("Intensity and softness belong to a light key") }
+            look.light = .Some(with_light_channel(light, channel, value))
+        }
+    }
+    out.moves[at].look = look
+    out.checked()?
+}
+
+/// with_light_channel returns a light with one number changed. The reach or a cone of a light without a shape gives it a shape with default values for the rest.
+priv fn with_light_channel(light: Light, channel: Channel, value: f64) -> Light {
+    let out = light.clone()
+    let shape = light.shape ?? LightShape {}
+    match channel {
+        .Intensity => { out.intensity = clamped_setting(value, INTENSITY) }
+        .Softness => { out.softness = .Some(clamped_setting(value, dolly_anim.UNIT)) }
+        .Red => { out.color[0] = clamped_setting(value, dolly_anim.UNIT) }
+        .Green => { out.color[1] = clamped_setting(value, dolly_anim.UNIT) }
+        .Blue => { out.color[2] = clamped_setting(value, dolly_anim.UNIT) }
+        .Radius => { out.shape = .Some(LightShape { radius: clamped_setting(value, RADIUS), ..shape }) }
+        .InnerCone => { out.shape = .Some(LightShape { inner_cone: clamped_setting(value, INNER_CONE), ..shape }) }
+        .OuterCone => { out.shape = .Some(LightShape { outer_cone: clamped_setting(value, OUTER_CONE), ..shape }) }
+        _ => {}
+    }
+    out
+}
+
+/// with_face returns the timeline with one face detail of a pose key changed. The value is moved into range and rounded.
+pub fn Timeline.with_face(timeline: Timeline, at: u64, detail: dolly_anim.rig.Detail, value: f64) -> Timeline fails { TimelineError } {
+    // Check the key, detail and value.
+    check_key(timeline, KeyRef { track: .Poses, at })?
+    if !value.is_finite() { fail invalid("Key value must be a finite number") }
+    let is_shown = false
+    for known in FACE_CHANNELS {
+        if known == detail { is_shown = true }
+    }
+    if !is_shown { fail invalid("Choose a face channel") }
+
+    // Change the detail.
+    let info = dolly_anim.rig.DETAILS[detail.index()]
+    let amount = dolly_anim.rounded(std.num.clamp(value, info.low.to_f64(), info.high.to_f64()), 0).to_i32()
+    let out = timeline.clone()
+    out.poses[at].pose.details = try { timeline.poses[at].pose.details.with(detail, amount)? } catch { dolly_anim.rig.RigError { message } => fail invalid(message) }
+    out.checked()?
+}

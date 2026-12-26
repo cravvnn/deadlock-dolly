@@ -1,0 +1,265 @@
+namespace dolly_anim.takes
+
+/// IDLE_CLIP is the idle clip of the hero abrams.
+priv const IDLE_CLIP: str = "models/heroes_staging/abrams/clips/loco_idle.vnmclip_c"
+
+/// RUN_CLIP is the run clip of the hero abrams.
+priv const RUN_CLIP: str = "models/heroes_staging/abrams/clips/loco_run.vnmclip_c"
+
+/// GENERIC_RUN_CLIP is the run clip of an unknown hero.
+priv const GENERIC_RUN_CLIP: str = "models/heroes_staging/generic/clips/loco_run.vnmclip_c"
+
+/// place returns a look that stands at an x and faces a yaw.
+priv fn place(x: f64, yaw: f64) -> dolly_anim.timeline.Look {
+    dolly_anim.timeline.Look {
+        position: dolly_anim.cinema.Vec3 { x: x, y: 0.0, z: 0.0 },
+        angles: dolly_anim.cinema.Angles { pitch: 0.0, yaw: yaw, roll: 0.0 },
+        scale: 1.0,
+        visible: .Some(true),
+    }
+}
+
+/// scene returns a timeline with four move keys and one idle strip.
+priv fn scene() -> dolly_anim.timeline.Timeline fails { dolly_anim.timeline.TimelineError } {
+    // Give two characters their move keys.
+    let tl = dolly_anim.timeline.Timeline {}
+    tl = tl.capture_move(7, 0.0, place(1.0, 0.0), dolly_anim.timeline.LINEAR)?.0
+    tl = tl.capture_move(7, 2.0, place(99.0, 0.0), dolly_anim.timeline.LINEAR)?.0
+    tl = tl.capture_move(7, 8.0, place(500.0, 0.0), dolly_anim.timeline.LINEAR)?.0
+    tl = tl.capture_move(99, 2.0, place(10.0, 0.0), dolly_anim.timeline.LINEAR)?.0
+
+    // Add an idle strip from 0 to 6 seconds.
+    let strip = dolly_anim.timeline.Strip { uid: 7, path: IDLE_CLIP, start: 0.0, duration: 6.0, trim_in: 1.0, speed: 2.0 }
+    tl.add_strip(strip)?.0
+}
+
+/// walk returns 31 samples that walk for two seconds and then stand still.
+priv fn walk() -> Vec<HeroSample> {
+    let samples: Vec<HeroSample> = []
+    for i in 0..31 {
+        let x = if i < 20 { i.to_f64() * 20.0 } else { 400.0 }
+        let sample = at(100.0 + i.to_f64() * 0.1, x, 0.0, 170.0 + i.to_f64())
+        sample.speed = if i < 20 { 200.0 } else { 0.0 }
+        sample.hero = "abrams"
+        samples.push(sample)
+    }
+    samples
+}
+
+/// long_run returns 41 samples that run twenty units every half second.
+priv fn long_run() -> Vec<HeroSample> {
+    let samples: Vec<HeroSample> = []
+    for i in 0..41 {
+        let sample = at(i.to_f64() * 0.5, i.to_f64() * 20.0, 0.0, 0.0)
+        sample.speed = 200.0
+        samples.push(sample)
+    }
+    samples
+}
+
+/// assert_moves asserts the moves of a timeline by uid, time, x and yaw.
+priv fn assert_moves(timeline: dolly_anim.timeline.Timeline, want: [(u32, f64, f64, f64)]) {
+    assert timeline.moves.len() == want.len()
+    for i in 0..want.len() {
+        let (uid, time, x, yaw) = want[i]
+        let key = timeline.moves[i]
+        assert key.uid == uid && is_near(key.time, time)
+        assert is_near(key.look.position.x, x) && is_near(key.look.angles.yaw, yaw)
+    }
+}
+
+/// assert_strips asserts the strips of a timeline by path, start, duration, trim and speed.
+priv fn assert_strips(strips: [dolly_anim.timeline.Strip], want: [(str, f64, f64, f64, f64)]) {
+    assert strips.len() == want.len()
+    for i in 0..want.len() {
+        let (path, start, duration, trim_in, speed) = want[i]
+        let strip = strips[i]
+        assert strip.path == path && is_near(strip.start, start) && is_near(strip.duration, duration)
+        assert is_near(strip.trim_in, trim_in) && is_near(strip.speed, speed) && strip.uid == 7 && strip.looping && strip.in_place
+    }
+}
+
+test "a take replaces the keys and strips in its time" {
+    // Bake the walk over the scene from time 1.0.
+    let baked = bake(scene()?, 7, walk(), BakeSettings { start: 1.0 })?
+    assert baked.samples == 31 && is_near(baked.start, 1.0) && is_near(baked.end, 4.0)
+
+    // The key of the character during the take is gone, and the one of the other character stays.
+    let want_moves: [(u32, f64, f64, f64)] = [
+        (7u32, 0.0, 1.0, 0.0), (7u32, 8.0, 500.0, 0.0), (99u32, 2.0, 10.0, 0.0),
+        (7u32, 1.0, 0.0, 170.0), (7u32, 3.0, 400.0, -170.0), (7u32, 4.0, 400.0, -160.0),
+    ]
+    assert_moves(baked.timeline, want_moves)
+
+    // The old strip is cut around the take, and the new strips overlap.
+    let want_strips: [(str, f64, f64, f64, f64)] = [
+        (IDLE_CLIP, 0.0, 1.0, 1.0, 2.0), (IDLE_CLIP, 4.0, 2.0, 9.0, 2.0),
+        (RUN_CLIP, 1.0, 2.0, 0.0, 1.0), (IDLE_CLIP, 2.88, 1.12, 0.0, 1.0),
+    ]
+    assert_strips(baked.timeline.strips, want_strips)
+}
+
+test "a take can keep the old keys and strips" {
+    // Bake the walk without replacing anything and without gaits.
+    let settings = BakeSettings { start: 1.0, replaces: false, gaits: .None }
+    let baked = bake(scene()?, 7, walk(), settings)?
+
+    // The old keys stay.
+    let want_moves: [(u32, f64, f64, f64)] = [
+        (7u32, 0.0, 1.0, 0.0), (7u32, 2.0, 99.0, 0.0), (7u32, 8.0, 500.0, 0.0), (99u32, 2.0, 10.0, 0.0),
+        (7u32, 1.0, 0.0, 170.0), (7u32, 3.0, 400.0, -170.0), (7u32, 4.0, 400.0, -160.0),
+    ]
+    assert_moves(baked.timeline, want_moves)
+
+    // The strips are those of the scene and no gait span was built.
+    assert baked.timeline.strips == scene()?.strips
+    assert baked.spans.len() == 0
+}
+
+test "a take grows an empty timeline" {
+    // A long run from time 1.25 grows the duration of the empty timeline.
+    let baked = bake(dolly_anim.timeline.Timeline {}, 7, long_run(), BakeSettings { start: 1.25 })?
+    assert is_near(baked.timeline.duration, 22.0) && is_near(baked.end, 21.25)
+    assert baked.timeline.moves.len() == 2 && baked.spans.len() == 1 && baked.timeline.strips.len() == 1
+    let strip = baked.timeline.strips[0]
+    assert strip.path == GENERIC_RUN_CLIP && is_near(strip.start, 1.25) && is_near(strip.duration, 20.0)
+
+    // Without growth the old duration stays.
+    let kept = bake(dolly_anim.timeline.Timeline {}, 7, long_run(), BakeSettings { start: 1.25, grows: false })?
+    assert kept.timeline.duration == dolly_anim.timeline.Timeline {}.duration
+}
+
+test "a take poses the character as the settings say" {
+    // Jump from zero to one second with angles outside of the usual range.
+    let jump = at(0.0, 5.0, 0.0, 370.0)
+    jump.angles.pitch = -200.0
+    jump.is_grounded = false
+    let samples: Vec<HeroSample> = [jump.clone(), HeroSample { time: 1.0, ..jump.clone() }]
+    let settings = BakeSettings { scale: 2.5, visible: false, ease: dolly_anim.timeline.SMOOTH }
+    let baked = bake(dolly_anim.timeline.Timeline {}, 7, samples, settings)?
+
+    // Compare the first key and the strip, which plays once.
+    let look = dolly_anim.timeline.Look {
+        position: dolly_anim.cinema.Vec3 { x: 5.0, y: 0.0, z: 0.0 }, angles: dolly_anim.cinema.Angles { pitch: 160.0, yaw: 10.0, roll: 0.0 },
+        scale: 2.5, visible: .Some(false),
+    }
+    assert baked.timeline.moves[0].look == look && baked.timeline.moves[0].ease == dolly_anim.timeline.SMOOTH
+    assert baked.timeline.strips.len() == 1 && !baked.timeline.strips[0].looping && baked.spans[0].gait == Gait.Air
+}
+
+test "a take never goes past the end of the timeline" {
+    // Start a take of ten seconds five seconds before the end of the longest timeline.
+    let given: Vec<HeroSample> = []
+    for i in 0..11 {
+        given.push(at(i.to_f64(), 0.0, 0.0, 0.0))
+    }
+    let baked = bake(dolly_anim.timeline.Timeline {}, 7, given, BakeSettings { start: 295.0 })?
+    assert baked.samples == 6 && is_near(baked.end, 300.0) && is_near(baked.timeline.duration, 300.0)
+    assert baked.timeline.moves.len() == 2
+    let want_moves: [(u32, f64, f64, f64)] = [(7u32, 295.0, 0.0, 0.0), (7u32, 300.0, 0.0, 0.0)]
+    assert_moves(baked.timeline, want_moves)
+}
+
+test "a take without samples changes nothing" {
+    // An empty take keeps the scene and reports no samples.
+    let none: Vec<HeroSample> = []
+    let baked = bake(scene()?, 7, none, BakeSettings { start: 3.0 })?
+    assert baked.samples == 0 && is_near(baked.start, 3.0) && is_near(baked.end, 3.0)
+    assert baked.timeline == scene()?
+
+    // Character zero is refused by the bake and by the recorder.
+    let refused = try {
+        let _ = bake(scene()?, 0, walk(), BakeSettings { start: 1.0 })?
+        ""
+    } catch {
+        dolly_anim.timeline.TimelineError { message } => message,
+        dolly_anim.rig.RigError { message } => message,
+    }
+    assert refused == "actor_uid must name a placed Stage actor"
+    let recorder = HeroRecorder.new()
+    let bad_start = try recorder.start(0, "hero_haze", 0.0, 0.0)
+    assert bad_start is .Err(e) && e.message == "actor_uid must name a placed Stage actor"
+}
+
+test "a recorder keeps the samples of a take" {
+    // Before the start the recorder takes nothing.
+    let recorder = HeroRecorder.new()
+    let first = at(0.0, 0.0, 0.0, 0.0)
+    assert !recorder.record(first)
+    assert recorder.snapshot() == .None && recorder.stop() == .None
+
+    // The start opens a take and record_now sets the time from its clock.
+    let _ = recorder.start(7, "hero_haze", 2.5, 10.0)?
+    assert recorder.is_recording()
+    assert recorder.record_now(first, 10.0)
+
+    // A move of five units over the ground in half a second reads as speed ten.
+    let moved = at(0.0, 3.0, 4.0, 0.0)
+    moved.position.z = 100.0
+    assert recorder.record_now(moved, 10.5)
+
+    // A sample without a place is refused, and a sample with its own speed keeps it.
+    let broken = at(0.0, std.f64.NAN, 0.0, 0.0)
+    assert !recorder.record(broken)
+    let own = at(1.0, 3.0, 4.0, 0.0)
+    own.speed = 7.0
+    own.hero = "hero_atlas"
+    assert recorder.record(own)
+    assert recorder.sample_count() == 3
+
+    // The snapshot holds the whole take.
+    let s0 = at(0.0, 0.0, 0.0, 0.0)
+    s0.hero = "hero_haze"
+    let s1 = at(0.5, 3.0, 4.0, 0.0)
+    s1.position.z = 100.0
+    s1.speed = 10.0
+    s1.hero = "hero_haze"
+    let want = HeroTake { uid: 7, hero: "hero_haze", start: 2.5, samples: [s0, s1, own.clone()] }
+    assert recorder.snapshot() == .Some(want.clone())
+
+    // The stop gives the same take and closes the recording.
+    assert recorder.stop() == .Some(want)
+    assert !recorder.is_recording() && recorder.sample_count() == 0 && recorder.stop() == .None
+}
+
+test "a recorder drops a take on a new start or a cancel" {
+    // The first take holds one sample and a new start drops it.
+    let recorder = HeroRecorder.new()
+    let sample = at(0.0, 0.0, 0.0, 0.0)
+    let _ = recorder.start(7, "hero_haze", 1.0, 0.0)?
+    assert recorder.record_now(sample, 0.5)
+    assert recorder.sample_count() == 1
+    let _ = recorder.start(8, "hero_atlas", -2.0, 5.0)?
+    assert recorder.sample_count() == 0
+
+    // A negative start becomes zero and the new take belongs to the new hero.
+    let _ = recorder.record_now(sample, 5.0)
+    let open = recorder.snapshot()
+    assert open != .None
+    if open is .Some(take) {
+        assert take.uid == 8 && take.hero == "hero_atlas" && is_near(take.start, 0.0)
+    } else {
+        assert false
+    }
+
+    // A cancel drops the running take.
+    assert recorder.record_now(sample, 6.0)
+    assert recorder.sample_count() == 2
+    recorder.cancel()
+    assert !recorder.is_recording() && recorder.snapshot() == .None && recorder.sample_count() == 0
+}
+
+test "a recorder stops at the most samples" {
+    // Fill a take with the same sample until it is full.
+    let recorder = HeroRecorder.new()
+    let _ = recorder.start(7, "hero_haze", 0.0, 0.0)?
+    let sample = at(0.0, 0.0, 0.0, 0.0)
+    for _ in 0..MAX_SAMPLES {
+        let _ = recorder.record(sample)
+    }
+    assert recorder.sample_count() == MAX_SAMPLES
+
+    // A record over the limit is refused and the count stays full.
+    assert !recorder.record(sample)
+    assert recorder.sample_count() == 36000
+}

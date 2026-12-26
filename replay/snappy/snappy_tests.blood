@@ -1,0 +1,48 @@
+namespace dolly_replay.snappy
+
+test "blocks survive a round trip" {
+    let long: Vec<u8> = [(i * i % 251 / 7).to_u8() for i in 0u64..200000]
+    let cases: Vec<Vec<u8>> = [[], b"a".to_vec(), b"abcd".to_vec(), [7u8 for _ in 0u64..5000], b"abcabcabcabcabcabcabcabc!".to_vec(), long]
+    for data in cases { assert decode(encode(data), data.len())? == data }
+}
+
+test "literals of every length code survive" {
+    for size in [59u64, 60, 61, 256, 257, 65536, 65537] {
+        // A simple generator makes bytes that rarely repeat.
+        let data: Vec<u8> = []
+        let state: u64 = 1
+        for _ in 0..size {
+            state = (state * 48271) % 2147483647
+            data.push((state >> 8 & 0xFF).to_u8())
+        }
+        assert decode(encode(data), size)? == data
+    }
+}
+
+test "repeats shrink" {
+    let data: Vec<u8> = [(i % 3).to_u8() for i in 0u64..3000]
+    assert encode(data).len() < 200
+}
+
+test "every kind of copy is read" {
+    // Each block writes "ab" and repeats it with a copy of one, two or four offset bytes.
+    let expected = b"abababab".to_vec()
+    assert decode([8u8, 0x04, 0x61, 0x62, 0x09, 0x02], 8)? == expected
+    assert decode([8u8, 0x04, 0x61, 0x62, 0x16, 0x02, 0x00], 8)? == expected
+    assert decode([8u8, 0x04, 0x61, 0x62, 0x17, 0x02, 0x00, 0x00, 0x00], 8)? == expected
+}
+
+test "damaged blocks are refused" {
+    // The blocks are empty, end early, copy from before the start, hold too much, and hold too little.
+    let blocks: Vec<Vec<u8>> = [
+        [], [0x80], [2, 0x04, 0x61], [4, 0x00, 0x61, 0x0A, 0x02, 0x00], [4, 0x00, 0x61, 0x0A, 0x00, 0x00], [1, 0x04, 0x61, 0x62], [3, 0x04, 0x61, 0x62],
+        [0xFF, 0xFF, 0xFF, 0xFF, 0x0F], [0xFF, 0xFF, 0xFF, 0xFF, 0x7F], [1, 0xFC, 0xFF, 0xFF, 0xFF, 0xFF],
+    ]
+    for block in blocks { assert (try decode(block, 0xFFFFFFFF)) == .Err(SnappyError.Corrupt) }
+    assert (try decode(encode(b"abc"), 2)) == .Err(SnappyError.TooLarge)
+}
+
+test "no cut short block is accepted" {
+    let block = encode(b"abcabcabcabcabcabc and some more text, text, text")
+    for end in 0..block.len() { assert (try decode(block.view_of()[..end], 1000)).is_err() }
+}

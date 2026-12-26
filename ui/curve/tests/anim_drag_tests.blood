@@ -1,0 +1,133 @@
+namespace dolly_ui.curve
+
+/// drag_plot is a plot where a pixel is 0.01 seconds wide and 1 high. The middle is 0.
+priv fn drag_plot() -> PlotBounds {
+    PlotBounds { rect: PlotRect { left: 0.0, top: 0.0, right: 1000.0, bottom: 200.0 }, start: 0.0, end: 10.0, range: ValueRange { low: -100.0, high: 100.0 } }
+}
+
+/// drag_rows returns a track that rises and then stays level.
+priv fn drag_rows(ease: CurveEase) -> Vec<AnimRow> {
+    [AnimRow { index: 4, time: 1.0, value: -50.0, ease }, AnimRow { index: 2, time: 5.0, value: 50.0, ease }, AnimRow { index: 9, time: 8.0, value: 50.0, ease }]
+}
+
+/// face returns a channel of a face.
+priv fn face(at: u64) -> AnimChannel { AnimChannel { source: .Face, at } }
+
+/// move_channel returns a channel of an object.
+priv fn move_channel(at: u64) -> AnimChannel { AnimChannel { source: .Move, at } }
+
+/// dragged_time returns the time of a row after a drag from the middle of the plot to an x.
+priv fn dragged_time(at: u64, x: f64) -> f64 {
+    let drag = AnimKeyDrag.begin(drag_rows(.Linear), at, drag_plot(), 500.0, 100.0)
+    drag.move_to(x, 100.0, 1.0)
+    (drag.target ?? (-1.0, 0.0)).0
+}
+
+test "a dragged key keeps its time until the pointer moves four pixels" {
+    let drag = AnimKeyDrag.begin(drag_rows(.Linear), 1, drag_plot(), 500.0, 50.0)
+    assert drag.finish(Y_CHANNEL).is_none()
+    drag.move_to(503.0, 40.0, 1.0)
+    let .Some(.Value { index, value, time, .. }) = drag.finish(Y_CHANNEL) else {
+        assert false
+        return
+    }
+    assert index == 2 && is_near(value, 60.0) && time.is_none()
+    assert dragged_time(1, 504.0) == 5.04 && dragged_time(1, 496.0) == 4.96 && dragged_time(1, 503.9) == 5.0
+
+    // The distance follows the display scale.
+    drag.move_to(507.0, 40.0, 2.0)
+    assert (drag.target ?? (0.0, 0.0)).0 == 5.0
+}
+
+test "a dragged key stays between its neighbors" {
+    assert dragged_time(1, -9e4) == 1.002 && dragged_time(1, 9e4) == 7.998
+    assert dragged_time(0, -9e4) == 0.0 && dragged_time(2, 9e4) == 300.0
+}
+
+test "a pointer without a position changes no drag" {
+    let drag = AnimKeyDrag.begin(drag_rows(.Linear), 1, drag_plot(), 500.0, 50.0)
+    drag.move_to(500.0, std.f64.NAN, 1.0)
+    drag.move_to(std.f64.NAN, 50.0, 1.0)
+    assert drag.target.is_none()
+    let .Some(handle) = AnimHandleDrag.begin(drag_rows(.Linear), 0, .Out, drag_plot(), 1.0) else {
+        assert false
+        return
+    }
+    handle.move_to(std.f64.INFINITY, 50.0, 1.0)
+    assert handle.handles.is_none() && handle.finish().is_none()
+}
+
+test "only a curve between two keys has handles" {
+    for at in 0u64..3 {
+        for side in [HandleSide.Out, HandleSide.In] {
+            let exists = if side == .Out { at < 2 } else { at > 0 }
+            assert AnimHandleDrag.begin(drag_rows(.Smooth), at, side, drag_plot(), 1.0).is_some() == exists
+            assert AnimHandleDrag.begin(drag_rows(.Step), at, side, drag_plot(), 1.0).is_none()
+            assert anim_drag_handles(drag_rows(.Step), at, side, 2.0, 0.0).is_none()
+        }
+    }
+    assert AnimHandleDrag.begin(drag_rows(.Smooth), 3, .In, drag_plot(), 1.0).is_none()
+    assert anim_handle_points(drag_rows(.Step), .Some(1)).len() == 0 && anim_handle_points(drag_rows(.Smooth), .None).len() == 0
+}
+
+/// dropped returns the edit after the out handle of the first key moves to where other handles would be.
+priv fn dropped(ease: CurveEase, target: [f64; 4]) -> Option<AnimEdit> {
+    let (rows, plot) = (drag_rows(ease), drag_plot())
+    let span = curve_span(plot, plot.point(1.0, -50.0), plot.point(5.0, 50.0), 1.0)
+    let .Some(drag) = AnimHandleDrag.begin(rows, 0, .Out, plot, 1.0) else { return .None }
+    let to = span.handle_point(.Out, target)
+    drag.move_to(to.0, to.1, 1.0)
+    drag.finish()
+}
+
+test "a dropped handle saves a preset, custom handles or nothing" {
+    let custom = CurveEase.Custom { handles: quantize_handles([0.9, 0.9, 2.0 / 3.0, 2.0 / 3.0]) }
+    assert dropped(custom, LINEAR_HANDLES) == .Some(AnimEdit.Ease { index: 4, ease: .Linear })
+    assert dropped(.Linear, LINEAR_HANDLES).is_none()
+    assert dropped(.Linear, [0.9, 0.9, 0.0, 0.0]) == .Some(AnimEdit.Handles { index: 4, handles: quantize_handles([0.9, 0.9, 2.0 / 3.0, 2.0 / 3.0]) })
+    assert dropped(custom, [0.9, 0.9, 0.0, 0.0]).is_none()
+
+    // Custom handles on a preset become the preset.
+    assert dropped(.Custom { handles: quantize_handles(LINEAR_HANDLES) }, LINEAR_HANDLES) == .Some(AnimEdit.Ease { index: 4, ease: .Linear })
+}
+
+test "a level curve keeps the height of its handles" {
+    let level = anim_drag_handles(drag_rows(.Smooth), 1, .Out, 5.6, 999.0) ?? (0, LINEAR_HANDLES)
+    assert level == (2, quantize_handles([0.2, 0.0, 2.0 / 3.0, 1.0]))
+}
+
+test "an edit becomes the numbers of the timeline" {
+    assert (AnimEdit.Ease { index: 1, ease: .Linear }).words() == [2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert (AnimEdit.Ease { index: 1, ease: .Smooth }).words()[1] == 1.0 && (AnimEdit.Ease { index: 1, ease: .Step }).words()[1] == 2.0
+    assert (AnimEdit.Value { index: 1, channel: face(8), value: 40.0, time: .Some(2.5) }).words() == [4.0, 15.0, 40.0, 1.0, 2.5, 0.0, 0.0]
+    assert (AnimEdit.Value { index: 1, channel: move_channel(6), value: 2.0, time: .None }).words() == [4.0, 6.0, 2.0, 0.0, 0.0, 0.0, 0.0]
+    assert (AnimEdit.Handles { index: 1, handles: [0.1, 0.2, 0.3, 0.4] }).words() == [5.0, 0.1, 0.2, 0.3, 0.4, 0.0, 0.0]
+}
+
+test "a key gives the number of each channel" {
+    let lamp = AnimKey { uid: 1, time: 0.0, ease: .Linear, pose: .Move { position: [1.0, 2.0, 3.0], angles: [4.0, 5.0, 6.0], scale: 7.0, light: .Some((8.0, 9.0)) } }
+    for at in 0u64..9 { assert lamp.value(move_channel(at)) == .Some(at.to_f64() + 1.0) && lamp.value(face(at)).is_none() }
+    let prop = AnimKey { uid: 1, time: 0.0, ease: .Linear, pose: .Move { position: [1.0, 2.0, 3.0], angles: [4.0, 5.0, 6.0], scale: 7.0, light: .None } }
+    assert prop.value(move_channel(7)).is_none() && prop.value(move_channel(8)).is_none() && prop.value(move_channel(6)) == .Some(7.0)
+    let head = AnimKey { uid: 1, time: 0.0, ease: .Linear, pose: .Face { details: [FaceDetail { id: 15, value: 40.0 }, FaceDetail { id: 25, value: 80.0 }] } }
+    assert head.value(face(8)) == .Some(40.0) && head.value(face(0)) == .Some(80.0) && head.value(face(1)) == .Some(0.0)
+    assert head.value(move_channel(0)).is_none()
+}
+
+test "face channels have the numbers and names of the game" {
+    let wires: [u32; 9] = [25, 12, 13, 14, 29, 26, 27, 28, 15]
+    for at in 0u64..9 { assert face(at).wire() == wires[at] && move_channel(at).wire() == at.to_u32() }
+    assert face(4).label() == "Tilt" && move_channel(8).label() == "Softness"
+    assert face(0).axis_text(12.4) == "12" && move_channel(6).axis_text(1.25) == "1.250" && move_channel(0).axis_text(10000.0) == "10000"
+}
+
+test "a level track still gets room" {
+    let rows: [AnimRow; 1] = [AnimRow { index: 0, time: 1.0, value: 20.0, ease: .Linear }]
+    let least: [f64; 9] = [10.0, 10.0, 10.0, 3.0, 3.0, 3.0, 0.1, 1.0, 0.1]
+    for at in 0u64..9 {
+        let range = anim_range(rows, move_channel(at), 0.0, 5.0)
+        assert is_near(range.low, 20.0 - 1.3 * least[at]) && is_near(range.high, 20.0 + 1.3 * least[at])
+    }
+    let blank = anim_range([], face(0), 0.0, 5.0)
+    assert is_near(blank.low, -6.0) && is_near(blank.high, 7.0)
+}

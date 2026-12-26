@@ -1,0 +1,44 @@
+namespace dolly_ui.sound_browser
+
+/// DRAG_START is how far in pixels the pointer must move before a press becomes a drag.
+priv const DRAG_START: f64 = 8.0
+
+/// Point is a place on a canvas in pixels.
+@derive(Copy, Eq)
+pub struct Point {
+    /// x counts from the left edge.
+    pub x: f64,
+    /// y counts from the top edge.
+    pub y: f64,
+}
+
+/// Rect is a part of a canvas in pixels.
+@derive(Copy, Eq)
+pub struct Rect {
+    /// left is the left edge.
+    pub left: f64,
+    /// top is the top edge.
+    pub top: f64,
+    /// right is the right edge.
+    pub right: f64,
+    /// bottom is the bottom edge.
+    pub bottom: f64,
+}
+
+/// contains reports whether a point lies in the rectangle or on its edge.
+pub fn Rect.contains(rect: Rect, at: Point) -> bool { rect.left <= at.x && at.x <= rect.right && rect.top <= at.y && at.y <= rect.bottom }
+
+/// square returns a square with its top left corner at a place.
+priv fn square(left: f64, top: f64, size: f64) -> Rect { Rect { left, top, right: left + size, bottom: top + size } }
+
+/// is_drag reports whether the pointer moved far enough from a press to drag.
+priv fn is_drag(press: Point, at: Point) -> bool {
+    let (x, y) = (at.x - press.x, at.y - press.y)
+    x * x + y * y > DRAG_START * DRAG_START
+}
+
+/// px returns a length of the design in whole pixels.
+priv fn px(scale: f64, value: f64) -> f64 { dolly_ui.px(scale, value).to_f64() }
+
+/// whole drops the fraction of a number.
+priv fn whole(value: f64) -> f64 { value.to_i64().to_f64() }

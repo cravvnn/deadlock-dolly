@@ -1,0 +1,175 @@
+namespace dolly_anim.timeline
+
+/// Track is one of the two lists of keys.
+@derive(Copy, Eq)
+pub enum Track {
+    /// Poses is the list of pose keys.
+    Poses,
+    /// Moves is the list of move keys.
+    Moves,
+}
+
+/// KeyRef names a key by its place in a list. An edit that deletes a key moves the ones after it.
+@derive(Copy, Eq)
+pub struct KeyRef {
+    /// track is the list.
+    pub track: Track,
+    /// at is the position in the list.
+    pub at: u64,
+}
+
+/// ClothCapture says whether a new pose key holds the cloth settings.
+@derive(Copy, Eq)
+pub enum ClothCapture {
+    /// Follow holds them when another key of the character does.
+    Follow,
+    /// Always holds them.
+    Always,
+    /// Never leaves them out.
+    Never,
+}
+
+/// key_time returns the time of a key in seconds.
+priv fn key_time(timeline: Timeline, key: KeyRef) -> f64 { if key.track == .Poses { timeline.poses[key.at].time } else { timeline.moves[key.at].time } }
+
+/// key_uid returns the uid of the object that a key belongs to.
+priv fn key_uid(timeline: Timeline, key: KeyRef) -> u32 { if key.track == .Poses { timeline.poses[key.at].uid } else { timeline.moves[key.at].uid } }
+
+/// set_key_time moves a key without checking the others.
+priv fn set_key_time(mut timeline: Timeline, key: KeyRef, time: f64) {
+    if key.track == .Poses { timeline.poses[key.at].time = time } else { timeline.moves[key.at].time = time }
+}
+
+/// check_key fails when the timeline has no such key.
+priv fn check_key(timeline: Timeline, key: KeyRef) fails { TimelineError } {
+    let count = if key.track == .Poses { timeline.poses.len() } else { timeline.moves.len() }
+    if key.at >= count { fail invalid("Choose a keyframe first") }
+}
+
+/// key_at returns the key of an object within a thousandth of a second of a time.
+pub fn Timeline.key_at(timeline: Timeline, track: Track, uid: u32, time: f64) -> Option<KeyRef> {
+    let found = if track == .Poses { position_at(timeline.poses, uid, time) } else { position_at(timeline.moves, uid, time) }
+    if found is .Some(at) { .Some(KeyRef { track, at }) } else { .None }
+}
+
+/// has_cloth_keys reports whether any key of a character holds cloth settings.
+pub fn Timeline.has_cloth_keys(timeline: Timeline, uid: u32) -> bool {
+    for key in timeline.poses {
+        if key.uid == uid && key.cloth is .Some(_) { return true }
+    }
+    false
+}
+
+/// capture_pose returns the timeline with a pose key at a time, and the position of the key. Only the parts of the pose that keys can hold are kept.
+/// A key that is already there is replaced but keeps its ease.
+pub fn Timeline.capture_pose(
+    timeline: Timeline, uid: u32, time: f64, pose: dolly_anim.rig.Pose, ease: Ease, cloth: ClothCapture,
+) -> (Timeline, u64) fails { TimelineError } {
+    // Build the key.
+    let has_cloth = cloth == .Always || cloth == .Follow && timeline.has_cloth_keys(uid)
+    let key = PoseKey { uid, time: setting(time, TIME, "Pose key time")?, ease, pose: animated_pose(pose) }
+    if has_cloth { key.cloth = .Some(pose.cloth) }
+
+    // Replace the key at that time, or add one.
+    let out = timeline.clone()
+    let at = place_pose(mut out.poses, key, true)?
+    (out.checked()?, at)
+}
+
+/// capture_move returns the timeline with a move key at a time, and the position of the key.
+/// A key that is already there is replaced but keeps its ease.
+pub fn Timeline.capture_move(timeline: Timeline, uid: u32, time: f64, look: Look, ease: Ease) -> (Timeline, u64) fails { TimelineError } {
+    let out = timeline.clone()
+    let at = place_move(mut out.moves, MoveKey { uid, time: setting(time, TIME, "Move key time")?, ease, look: look.clone() }, true)?
+    (out.checked()?, at)
+}
+
+/// place_pose puts a pose key in place of the one at its time, or adds it, and returns its position.
+priv fn place_pose(mut keys: Vec<PoseKey>, key: PoseKey, keeps_ease: bool) -> u64 fails { TimelineError } {
+    // Replace the key at that time.
+    if position_at(keys, key.uid, key.time) is .Some(at) {
+        let ease = if keeps_ease { keys[at].ease } else { key.ease }
+        keys[at] = PoseKey { ease, ..key.clone() }
+        return at
+    }
+
+    // Add it at the end.
+    if keys.len() >= MAX_POSE_KEYS { fail invalid("The timeline holds at most $MAX_POSE_KEYS pose keys") }
+    keys.push(key.clone())
+    keys.len() - 1
+}
+
+/// place_move puts a move key in place of the one at its time, or adds it, and returns its position.
+priv fn place_move(mut keys: Vec<MoveKey>, key: MoveKey, keeps_ease: bool) -> u64 fails { TimelineError } {
+    // Replace the key at that time.
+    if position_at(keys, key.uid, key.time) is .Some(at) {
+        let ease = if keeps_ease { keys[at].ease } else { key.ease }
+        keys[at] = MoveKey { ease, ..key.clone() }
+        return at
+    }
+
+    // Add it at the end.
+    if keys.len() >= MAX_MOVE_KEYS { fail invalid("The timeline holds at most $MAX_MOVE_KEYS move keys") }
+    keys.push(key.clone())
+    keys.len() - 1
+}
+
+/// move_key_to returns the timeline with a key at another time. A time that another key of the object has is refused.
+pub fn Timeline.move_key_to(timeline: Timeline, key: KeyRef, time: f64) -> Timeline fails { TimelineError } {
+    // Look for another key there.
+    check_key(timeline, key)?
+    let (ready, uid) = (setting(time, TIME, "Key time")?, key_uid(timeline, key))
+    let count = if key.track == .Poses { timeline.poses.len() } else { timeline.moves.len() }
+    for at in 0..count {
+        let other = KeyRef { track: key.track, at }
+        if other != key && key_uid(timeline, other) == uid && (key_time(timeline, other) - ready).abs() < SAME_TIME {
+            fail invalid("Another key of this object sits at that time")
+        }
+    }
+
+    // Move it.
+    let out = timeline.clone()
+    set_key_time(mut out, key, ready)
+    out.checked()?
+}
+
+/// with_ease returns the timeline with the ease of some keys changed.
+pub fn Timeline.with_ease(timeline: Timeline, keys: [KeyRef], ease: Ease) -> Timeline fails { TimelineError } {
+    // Check every key.
+    if keys.len() == 0 { fail invalid("Select at least one pose or move key first") }
+    for key in keys { check_key(timeline, key)? }
+
+    // Change them.
+    let out = timeline.clone()
+    for key in keys {
+        if key.track == .Poses { out.poses[key.at].ease = ease } else { out.moves[key.at].ease = ease }
+    }
+    out.checked()?
+}
+
+/// delete_key returns the timeline without one key.
+pub fn Timeline.delete_key(timeline: Timeline, key: KeyRef) -> Timeline fails { TimelineError } {
+    check_key(timeline, key)?
+    let out = timeline.clone()
+    if key.track == .Poses { out.poses = without(timeline.poses, key.at) } else { out.moves = without(timeline.moves, key.at) }
+    out.checked()?
+}
+
+/// clear_cloth returns the timeline with the cloth settings of a pose key removed. A key that holds nothing else goes too.
+pub fn Timeline.clear_cloth(timeline: Timeline, at: u64) -> Timeline fails { TimelineError } {
+    check_key(timeline, KeyRef { track: .Poses, at })?
+    let out = timeline.clone()
+    if out.poses[at].cloth is .Some(_) {
+        out.poses[at].cloth = .None
+        if out.poses[at].pose == (dolly_anim.rig.Pose {}) { out.poses = without(timeline.poses, at) }
+    }
+    out.checked()?
+}
+
+/// clear_moves returns the timeline without the move keys of an object. The caller uses it when a prop is attached or detached, because
+/// its keys were set in the space that it has left.
+pub fn Timeline.clear_moves(timeline: Timeline, uid: u32) -> Timeline fails { TimelineError } {
+    let out = timeline.clone()
+    out.moves.retain { key => key.uid != uid }
+    out.checked()?
+}

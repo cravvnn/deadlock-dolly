@@ -1,0 +1,47 @@
+namespace dolly_replay.catalog
+
+/// IndexStatus says what became of a replay in an index run.
+@derive(Copy, Eq)
+pub enum IndexStatus {
+    /// Indexed means Dolly read the replay and put it into the catalog.
+    Indexed,
+    /// Skipped means the catalog already had the replay.
+    Skipped,
+    /// Failed means Dolly could not read the file.
+    Failed,
+    /// Cancelled means the user stopped the run first. The catalog did not change.
+    Cancelled,
+}
+
+/// IndexResult is the outcome for one replay.
+@derive(Eq)
+pub struct IndexResult {
+    /// demo_path is the path of the replay.
+    pub demo_path: str,
+    /// sha256 is the hash of the file, or empty if unknown.
+    pub sha256: str = "",
+    /// status says what became of the replay.
+    pub status: IndexStatus,
+    /// source says where the details come from, or none if the replay is not in the catalog.
+    pub source: Option<EventSource> = .None,
+    /// moment_count is the number of moments in the catalog.
+    pub moment_count: u64 = 0,
+    /// roster_count is the number of players in the catalog.
+    pub roster_count: u64 = 0,
+    /// error says why Dolly could not read the file, or is empty.
+    pub error: str = "",
+    /// warnings says which files with events Dolly could not use.
+    pub warnings: Vec<str> = [],
+}
+
+/// result_of returns the result for a replay that is in the catalog now.
+priv fn result_of(status: IndexStatus, path: str, demo: DemoRecord) -> IndexResult {
+    IndexResult {
+        demo_path: path.clone(),
+        sha256: demo.sha256.clone(),
+        status,
+        source: .Some(demo.details.source),
+        moment_count: demo.moment_count(),
+        roster_count: demo.details.roster.len(),
+    }
+}

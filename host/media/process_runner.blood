@@ -1,0 +1,89 @@
+namespace dolly_host.media
+
+/// ProcessResult captures exit status, streams, timing, and timeout state from one subprocess run.
+@derive(Eq)
+pub struct ProcessResult {
+    /// ok is true when the process exited normally with code 0.
+    pub ok: bool,
+    /// exit_code is the numeric exit code, or -1 when terminated by signal or unknown state.
+    pub exit_code: i32,
+    /// signal holds the terminating signal number when killed by a signal.
+    pub signal: Option<u8> = .None,
+    /// stdout holds captured standard output.
+    pub stdout: str = "",
+    /// stderr holds captured standard error.
+    pub stderr: str = "",
+    /// elapsed_ms holds the wall execution duration in milliseconds.
+    pub elapsed_ms: u64 = 0,
+    /// timed_out is true when the subprocess exceeded timeout_ns.
+    pub timed_out: bool = false,
+}
+
+/// ProcessRunner executes ffmpeg, ffprobe, blender, and Source2Viewer-CLI via std.sys.Process.
+@derive(Eq)
+pub struct ProcessRunner {
+    /// ffmpeg_bin is the ffmpeg executable path or name.
+    pub ffmpeg_bin: str = "ffmpeg",
+    /// ffprobe_bin is the ffprobe executable path or name.
+    pub ffprobe_bin: str = "ffprobe",
+    /// blender_bin is the Blender executable path or name.
+    pub blender_bin: str = "blender",
+    /// s2v_bin is the Source2Viewer-CLI executable path or name.
+    pub s2v_bin: str = "Source2Viewer-CLI",
+    /// timeout_ns optionally bounds subprocess duration in nanoseconds (0 disables timeout).
+    pub timeout_ns: u64 = 0,
+}
+
+/// output_to_result converts a std.sys.Output into a ProcessResult.
+priv fn output_to_result(out: std.sys.Output) -> ProcessResult {
+    let (ok, code, signal): (bool, i32, Option<u8>) = match out.status {
+        .Code { code } => (code == 0u8, code.to_i32(), .None),
+        .Signal { number } => (false, -1i32, .Some(number)),
+        .Unknown => (false, -1i32, .None),
+    }
+    ProcessResult {
+        ok, exit_code: code, signal,
+        stdout: out.stdout.clone(), stderr: out.stderr.clone(),
+        elapsed_ms: out.elapsed_ms, timed_out: out.timed_out,
+    }
+}
+
+/// run_argv executes program with args in cwd using std.sys.Process and captures stdout and stderr.
+pub fn ProcessRunner.run_argv(
+    runner: ProcessRunner, program: str, args: [str], cwd: str = "",
+) -> ProcessResult needs { std.sys.Process } fails { std.sys.IoError } {
+    // Build the command with optional working directory and timeout.
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    if !cwd.is_empty() { std.sys.in_dir(mut cmd, cwd) }
+    if runner.timeout_ns > 0 { std.sys.timeout(mut cmd, runner.timeout_ns) }
+
+    // Execute and convert nonzero exits into ProcessResult values without losing stderr.
+    try {
+        let out = std.sys.Process.run(cmd)?
+        output_to_result(out)
+    } catch {
+        std.sys.Nonzero { output } => output_to_result(output),
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+    }
+}
+
+/// run_ffmpeg invokes the configured ffmpeg binary with args.
+pub fn ProcessRunner.run_ffmpeg(runner: ProcessRunner, args: [str], cwd: str = "") -> ProcessResult needs { std.sys.Process } fails { std.sys.IoError } {
+    runner.run_argv(runner.ffmpeg_bin, args, cwd)?
+}
+
+/// run_ffprobe invokes the configured ffprobe binary with args.
+pub fn ProcessRunner.run_ffprobe(runner: ProcessRunner, args: [str], cwd: str = "") -> ProcessResult needs { std.sys.Process } fails { std.sys.IoError } {
+    runner.run_argv(runner.ffprobe_bin, args, cwd)?
+}
+
+/// run_blender invokes the configured Blender binary with args.
+pub fn ProcessRunner.run_blender(runner: ProcessRunner, args: [str], cwd: str = "") -> ProcessResult needs { std.sys.Process } fails { std.sys.IoError } {
+    runner.run_argv(runner.blender_bin, args, cwd)?
+}
+
+/// run_s2v invokes the configured Source2Viewer-CLI binary with args.
+pub fn ProcessRunner.run_s2v(runner: ProcessRunner, args: [str], cwd: str = "") -> ProcessResult needs { std.sys.Process } fails { std.sys.IoError } {
+    runner.run_argv(runner.s2v_bin, args, cwd)?
+}

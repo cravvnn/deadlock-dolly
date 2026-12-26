@@ -1,0 +1,142 @@
+namespace dolly_ui.sound_browser
+
+test "a rectangle includes its edges" {
+    let rect = Rect { left: 1.0, top: 2.0, right: 3.0, bottom: 4.0 }
+    assert rect.contains(at(1.0, 2.0)) && rect.contains(at(3.0, 4.0))
+    assert !rect.contains(at(0.9, 3.0)) && !rect.contains(at(3.1, 3.0)) && !rect.contains(at(2.0, 1.9)) && !rect.contains(at(2.0, 4.1))
+}
+
+test "a row leaves room for its texts" {
+    // Leave room for the number of turns, or for the buttons.
+    let list = sample_list(3)
+    list.show(.Conversations, 10)
+    list.point(.Some(at(10.0, 50.0)))
+    let talks = list.layout(true)
+    assert talks[0].rect == Rect { left: 0.0, top: 0.0, right: 290.0, bottom: 44.0 } && talks[0].is_selected && !talks[1].is_selected
+    assert talks[0].name_width == 218.0 && talks[1].name_width == 214.0
+
+    // Leave room for the name of the hero. A list without a scroll thumb is wider.
+    let short = sample_list(3)
+    short.point(.Some(at(10.0, 40.0)))
+    assert [row.name_width for row in short.layout(true)] == [184.0, 218.0, 184.0] && short.layout(false)[0].name_width == 280.0
+    assert short.layout(true)[0].rect.right == 298.0
+
+    // Keep a little room in a narrow list, and draw nothing in a tiny one.
+    list.resize(100.0, 200.0)
+    assert list.layout(true)[0].name_width == 40.0
+    let sizes: [(f64, f64, bool); 3] = [(40.0, 24.0, true), (39.0, 24.0, false), (40.0, 23.0, false)]
+    for (width, height, is_drawn) in sizes {
+        list.resize(width, height)
+        assert list.layout(true).is_empty() != is_drawn
+    }
+}
+
+test "the scroll thumb shows the place in the list and stays large enough to grab" {
+    // Size the thumb by the visible part.
+    let list = sample_list(3)
+    list.show(.Conversations, 10)
+    assert list.thumb() == .Some(Rect { left: 294.0, top: 0.0, right: 298.0, bottom: 90.0 })
+
+    // Keep it 28 pixels high in a long list.
+    let long = sample_list(1000)
+    assert long.select(999) && long.thumb() == .Some(Rect { left: 294.0, top: 172.0, right: 298.0, bottom: 200.0 })
+
+    // The person can grab it from 10 pixels, but only in a list that scrolls.
+    let grabbed = long.press(at(290.0, 100.0))
+    let beside = long.press(at(289.0, 100.0))
+    let short = sample_list(3)
+    let pressed = short.press(at(295.0, 40.0))
+    assert grabbed.is_none() && beside is .Some(.Select(_)) && pressed == .Some(.Select(1))
+}
+
+test "the pointer finds a row in a scrolled list" {
+    // Include the top of the first row and leave out the end of the last one.
+    let list = sample_list(3)
+    let rows: [(f64, Option<ListEvent>); 5] = [(-1.0, .None), (0.0, .Some(.Play(0))), (0.2, .Some(.Play(0))), (95.0, .Some(.Play(2))), (96.0, .None)]
+    for (y, event) in rows { assert list.double_click(y) == event }
+
+    // Count from the scrolled row and move the buttons along.
+    let long = sample_list(20)
+    long.wheel(false)
+    assert long.double_click(1.0) == .Some(.Play(2))
+    long.point(.Some(at(10.0, 40.0)))
+    let row = long.layout(false)[1]
+    let none = (square(0.0, 0.0, 0.0), square(0.0, 0.0, 0.0))
+    assert row.row == 3 && (row.buttons ?? none).0 == square(236.0, 30.0, 22.0)
+}
+
+test "opening a visible row does not scroll" {
+    // Open a row that is in view.
+    let list = sample_list(20)
+    list.wheel(false)
+    assert list.select(4) && list.offset == 70.4
+
+    // A taller canvas moves the end of the list down.
+    assert list.select(19) && list.offset == 440.0
+    list.resize(300.0, 400.0)
+    assert list.offset == 240.0
+}
+
+test "a button opens its row and an old press does not drag" {
+    // Use the button of a row that is not open.
+    let list = sample_list(3)
+    list.point(.Some(at(10.0, 70.0)))
+    assert list.press(at(260.0, 80.0)) == .Some(.Play(2)) && list.selected() == .Some(2)
+
+    // Press below the rows without a release in between.
+    assert list.press(at(10.0, 150.0)).is_none() && list.drag(at(10.0, 180.0)).is_none()
+}
+
+test "a script fits a narrow canvas and a single speaker" {
+    // Keep both sides of the narrowest canvas.
+    let script = sample_script(2)
+    script.resize(100.0, 200.0)
+    let boxes = script.layout()
+    assert boxes[0].bubble.right == 146.0 && boxes[1].bubble.left == 6.0
+
+    // Someone who is not among the speakers stands at the left of a single one.
+    let talk = sample_talk("c1", 2)
+    talk.speakers.truncate(1)
+    script.show(talk)
+    assert !script.layout()[1].is_right
+
+    // Keep the thumb 24 pixels high.
+    script.resize(416.0, 40.0)
+    script.show(sample_talk("c1", 20))
+    assert (script.thumb() ?? square(0.0, 0.0, 0.0)).bottom == 24.0
+}
+
+test "a guess and the bars of a line are exact" {
+    // Guess the same length every time.
+    assert is_near(guessed_seconds("vo/c1/1"), 2.3) && is_near(guessed_seconds("vo/c1/2"), 2.16) && is_near(guessed_seconds(""), 2.58)
+
+    // Fill a bubble of 159 pixels, in which one pixel less would leave out a bar.
+    let script = sample_script(1)
+    script.add_wave("vo/c1/1", SoundWave { peaks: [0.5], seconds: 1.482 })
+    assert script.layout()[0].bubble.right == 165.0 && script.layout()[0].bars.len() == 27
+    script.mark_playing(0, -1.0)
+    assert script.playing == .Some((0, 0.0))
+    assert fixed_text(rounded(-0.04, 1), 1) == "0.0"
+}
+
+test "a new conversation forgets the button and the press" {
+    // Point at the button of a line.
+    let script = sample_script(2)
+    let add = script.layout()[0].add
+    assert !script.is_on_add()
+    script.point(.Some(at(50.0, 40.0)))
+    script.point(.Some(at(add.left, add.top)))
+    assert script.is_on_add()
+    script.show(sample_talk("c2", 2))
+    assert !script.is_on_add()
+
+    // The pointer leaves the button.
+    script.point(.Some(at(50.0, 40.0)))
+    script.point(.Some(at(add.left, add.top)))
+    script.point(.None)
+    assert !script.is_on_add()
+
+    // Press beside the bubbles without a release in between.
+    let _ = script.press(at(50.0, 40.0))
+    assert script.press(at(50.0, 199.0)).is_none() && script.release().is_none()
+}

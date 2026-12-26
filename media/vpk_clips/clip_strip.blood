@@ -1,0 +1,91 @@
+namespace dolly_media.vpk_clips
+
+/// INSTANT_EFFECT_S is how long an effect lasts when its clip does not say.
+pub const INSTANT_EFFECT_S: f64 = 1.5
+
+/// LATEST_START_S is the latest time in the timeline at which an effect can start.
+priv const LATEST_START_S: f64 = 300.0
+
+/// SHORTEST_EFFECT_S is the shortest length of an effect.
+priv const SHORTEST_EFFECT_S: f64 = 0.1
+
+/// LONGEST_EFFECT_S is the longest length of an effect.
+priv const LONGEST_EFFECT_S: f64 = 300.0
+
+/// TIME_SLACK_S is the rounding error allowed when an event lies at the end of a strip.
+priv const TIME_SLACK_S: f64 = 0.000000001
+
+/// ClipStrip is a clip placed in the timeline.
+@derive(Copy, Eq)
+pub struct ClipStrip {
+    /// start_s is where the strip starts in the timeline.
+    pub start_s: f64,
+    /// duration_s is the length of the strip in the timeline.
+    pub duration_s: f64,
+    /// trim_in_s is how much of the clip's start is cut off.
+    pub trim_in_s: f64 = 0.0,
+    /// speed is how fast the clip plays. 1 is its own speed.
+    pub speed: f64 = 1.0,
+    /// is_looping says whether the clip starts again when it ends.
+    pub is_looping: bool = true,
+}
+
+/// EffectCue is an effect to add to the timeline.
+@derive(Eq)
+pub struct EffectCue {
+    /// path is where the game finds the effect.
+    pub path: str,
+    /// start_s is when the effect starts in the timeline.
+    pub start_s: f64,
+    /// duration_s is how long it lasts.
+    pub duration_s: f64,
+    /// anchor is the part of the hero that the effect follows.
+    pub anchor: EffectAnchor,
+}
+
+/// is_usable says whether the strip can play a clip of a length.
+priv fn ClipStrip.is_usable(strip: ClipStrip, clip_s: f64) -> bool {
+    let is_finite = strip.start_s.is_finite() && strip.duration_s.is_finite() && strip.trim_in_s.is_finite() && strip.speed.is_finite() && clip_s.is_finite()
+    is_finite && clip_s > 0.0 && strip.speed > 0.0 && strip.duration_s > 0.0
+}
+
+/// event_times returns when the strip plays an event of its clip, in seconds of the timeline.
+pub fn ClipStrip.event_times(strip: ClipStrip, clip_s: f64, event_s: f64) -> Vec<f64> {
+    // Find the part of the clip that the strip plays.
+    if !strip.is_usable(clip_s) || !event_s.is_finite() { return [] }
+    let begin = strip.trim_in_s
+    let end = begin + strip.duration_s * strip.speed
+
+    // Collect the event's times in the clip. A looping strip repeats it, and the first round can lie before the strip.
+    let moments: Vec<f64> = []
+    if strip.is_looping {
+        let first = std.num.max(((begin - event_s) / clip_s).floor(), 0.0)
+        for i in 0..MAX_EVENTS + 2 {
+            let moment = event_s + (first + i.to_f64()) * clip_s
+            if moment >= end - TIME_SLACK_S || moments.len() == MAX_EVENTS { break }
+            if moment >= begin - TIME_SLACK_S { moments.push(moment) }
+        }
+    } else if event_s >= begin - TIME_SLACK_S && event_s < std.num.min(end, clip_s + TIME_SLACK_S) { moments.push(event_s) }
+
+    // Turn them into times of the timeline.
+    let times: Vec<f64> = [rounded_4(strip.start_s + (moment - strip.trim_in_s) / strip.speed) for moment in moments]
+    [time for time in times if time >= 0.0 && time <= LATEST_START_S]
+}
+
+/// effect_cues returns the effects that the strip plays, sorted by time, at most `limit` of them.
+pub fn ClipStrip.effect_cues(strip: ClipStrip, events: ClipEvents, limit: u64) -> Vec<EffectCue> {
+    // Place every effect.
+    let cues: Vec<EffectCue> = []
+    for event in events.particles {
+        let length = if event.duration_s > 0.0 && strip.speed > 0.0 { event.duration_s / strip.speed } else { INSTANT_EFFECT_S }
+        let duration = rounded_4(std.num.clamp(length, SHORTEST_EFFECT_S, LONGEST_EFFECT_S))
+        for time in strip.event_times(events.duration_s, event.time_s) {
+            cues.push(EffectCue { path: event.path.clone(), start_s: time, duration_s: duration, anchor: .from_attachment(event.attachment) })
+        }
+    }
+
+    // Keep the first ones.
+    cues.sort_by({ a, b => a.start_s.cmp(b.start_s).then(a.path.cmp(b.path)) })
+    cues.truncate(std.num.min(cues.len(), limit))
+    cues
+}

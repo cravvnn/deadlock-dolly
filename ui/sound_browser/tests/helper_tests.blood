@@ -1,0 +1,79 @@
+namespace dolly_ui.sound_browser
+
+test "speech bars, speaker tags, cut texts and ducking are those of the Python app" {
+    // Compare the bars.
+    for (text, bars) in PEAK_ROWS {
+        let want = bars.split(" ")
+        let got = speech_peaks(text, want.len())
+        assert got.len() == want.len()
+        for at in 0..want.len() { assert got[at] == (std.num.parse_f64(want[at]) ?? -1.0) }
+    }
+
+    // Compare the texts.
+    for (clip, name, turn) in TAG_ROWS { assert speaker_tag(clip) == SpeakerTag { name: name.clone(), turn: turn.clone() } }
+    for (text, width, shown) in ELIDE_ROWS { assert elided(text, width, { part => letters(part) * 6.0 }) == shown }
+
+    // Compare the loudness.
+    let speech: [(f64, f64); 2] = [(1.0, 2.0), (2.2, 3.0)]
+    for (time, gain) in DUCK_ROWS { assert (duck_gain(time, speech, -12.0) - gain).abs() < 1e-8 }
+    assert duck_gain(1.5, [], -12.0) == 1.0
+}
+
+/// letters counts the letters of a text.
+priv fn letters(text: str) -> f64 {
+    let count: f64 = 0.0
+    for _ in text.chars() { count += 1.0 }
+    count
+}
+
+test "numbers show their sign and a tie goes to the even digit" {
+    assert signed_text(0.0, 1) == "+0.0" && signed_text(-0.04, 1) == "-0.0" && signed_text(2.5, 0) == "+2" && signed_text(-12.25, 1) == "-12.2"
+    assert two_digits(0) == "00" && two_digits(9) == "09" && two_digits(10) == "10" && two_digits(123) == "123"
+    assert rounded(1.005, 2) == 1.0 && rounded(2.675, 1) == 2.7
+}
+
+test "the switch marks and finds the category under the pointer" {
+    // Place the categories with a gap of 4 pixels.
+    let switch = SegmentSwitch { scale: 1.0 }
+    let rects = switch.rects()
+    let edges = [(rect.1.left, rect.1.right) for rect in rects]
+    assert edges == [(0.0, 112.0), (116.0, 208.0), (212.0, 288.0), (292.0, 372.0)]
+    assert [rect.0 for rect in rects] == CATEGORIES.to_vec() && rects[3].1.bottom == 30.0
+
+    // Include the edges and leave out the gaps.
+    let places: [(f64, Option<SoundCategory>); 6] = [
+        (0.0, .Some(.Conversations)), (112.0, .Some(.Conversations)), (114.0, .None), (116.0, .Some(.Voicelines)), (372.0, .Some(.Weapons)), (373.0, .None),
+    ]
+    for (x, category) in places { assert switch.category_at(x) == category }
+
+    // Follow the pointer without choosing anything.
+    switch.point(.Some(220.0))
+    assert switch.hover == .Some(.Abilities) && switch.active == .Conversations
+    switch.point(.None)
+    assert switch.hover.is_none()
+}
+
+test "a conversation names two speakers and its topic" {
+    // Read the topic behind the last dot.
+    let talk = sample_talk("c1", 3)
+    assert talk.heading() == "Haze ↔ Vindicta" && talk.topic() == "Greeting" && talk.turn_count() == "3 turns"
+
+    // Fall back without a dot or speakers.
+    talk.link.title = "Greeting"
+    talk.speakers.truncate(1)
+    assert talk.topic() == "c1" && talk.heading() == "Haze"
+    talk.speakers.clear()
+    assert talk.heading() == "Hero"
+}
+
+test "the hero filter tells heroes with the same name apart" {
+    let choices = hero_choices([("haze", "Haze"), ("twin_a", "Twin"), ("twin_b", "Twin")])
+    assert [choice.label.clone() for choice in choices] == ["All heroes", "Haze", "Twin", "Twin (twin_b)"]
+    assert [choice.hero.clone() for choice in choices] == ["", "haze", "twin_a", "twin_b"]
+}
+
+test "the duck setting shows as the nearest choice" {
+    let rows: [(f64, u64); 6] = [(-3.0, 0), (-9.0, 0), (-9.1, 1), (-12.0, 1), (-21.5, 3), (-40.0, 3)]
+    for (setting, choice) in rows { assert nearest_duck(setting) == choice }
+    assert [duck_label(choice) for choice in DUCK_CHOICES] == ["−6 dB", "−12 dB", "−18 dB", "−24 dB"]
+}

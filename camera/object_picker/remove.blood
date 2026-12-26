@@ -1,0 +1,92 @@
+namespace dolly_camera.object_picker
+
+/// HeroPropEdit is the answer to a press of a hero prop button.
+@derive(Eq)
+pub struct HeroPropEdit {
+    /// edit is the new stage.
+    pub edit: StageEdit,
+    /// is_added says whether the character now holds the prop. Otherwise it no longer does.
+    pub is_added: bool,
+}
+
+/// REPLAY_HERO is the bit that marks the uid of a hero of the replay, which is not a placed object.
+priv const REPLAY_HERO: u32 = 0x80000000
+
+/// is_replay_hero reports whether a uid names a hero of the replay.
+priv fn is_replay_hero(uid: u32) -> bool { uid > REPLAY_HERO }
+
+/// kept_target returns the uid that the camera follows, or 0 when its object is gone.
+priv fn kept_target(objects: [PlacedObject], uid: u32) -> u32 { if is_replay_hero(uid) || place_of(objects, uid).is_some() { uid } else { 0 } }
+
+/// prune_camera makes the camera let go of objects that are gone.
+priv fn prune_camera(mut stage: Stage) {
+    stage.look_at = kept_target(stage.objects, stage.look_at)
+    stage.focus = kept_target(stage.objects, stage.focus)
+}
+
+/// prune_looks makes characters look ahead again when they looked at an object that is gone, or at themselves.
+priv fn prune_looks(mut stage: Stage) {
+    for at in 0..stage.objects.len() {
+        let target = stage.objects[at].pose.look_at
+        if target == stage.objects[at].uid || place_of(stage.objects, target).is_none() { stage.objects[at].pose.look_at = 0 }
+    }
+}
+
+/// without returns the stage without an object and everything that rides on it, directly or through others.
+pub fn Stage.without(stage: Stage, index: u64) -> StageEdit fails { dolly_camera.CameraError } {
+    // Take the objects out.
+    if index >= stage.objects.len() { fail refused(CHOOSE_OBJECT) }
+    let next = stage.clone()
+    let uid = stage.objects[index].uid
+    next.objects = []
+    for at in 0..stage.objects.len() {
+        let object = stage.objects[at]
+        if at != index && !(uid != 0 && is_held_by(stage.objects, object, uid)) { next.objects.push(object.clone()) }
+    }
+
+    // Let go of what is gone.
+    prune_looks(mut next)
+    prune_camera(mut next)
+    StageEdit { stage: checked(move next)?, timeline: .Prune }
+}
+
+/// cleared returns the stage without objects.
+pub fn Stage.cleared(stage: Stage) -> StageEdit {
+    // An empty stage stays as it is.
+    if stage.objects.len() == 0 { return StageEdit { stage: stage.clone(), timeline: .Keep } }
+    let next = stage.clone()
+    next.objects = []
+    prune_camera(mut next)
+    StageEdit { stage: next, timeline: .Prune }
+}
+
+/// held_prop returns the place of an entry of HERO_PROPS that a character holds.
+pub fn Stage.held_prop(stage: Stage, index: u64, prop: u64) -> Option<u64> {
+    for at in stage.attached_props(index) { if is_prop_model(prop, stage.objects[at].model) { return .Some(at) } }
+    .None
+}
+
+/// toggle_hero_prop returns the stage with an entry of HERO_PROPS in the hand of a character, or without it when the character held it. Any
+/// character can hold any entry. `name_of` returns the name to show for a model.
+pub fn Stage.toggle_hero_prop(stage: Stage, index: u64, prop: u64, name_of: |str| -> str) -> HeroPropEdit fails { dolly_camera.CameraError } {
+    // Refuse what cannot hold it.
+    if index >= stage.objects.len() { fail refused(CHOOSE_OBJECT) }
+    let character = stage.objects[index]
+    if !character.is_character() { fail refused("Only a placed character can hold a hero prop") }
+    if !can_hold(character.model, prop) { fail refused("Choose one of the hero props") }
+    if stage.held_prop(index, prop) is .Some(at) { return HeroPropEdit { edit: stage.without(at)?, is_added: false } }
+    check_object_room(stage.objects)?
+    if rig_rows_of(stage.objects) + 1 > MAX_RIG_ROWS { fail refused(POSES_FULL) }
+
+    // Add it to the hand.
+    let next = stage.clone()
+    next.objects = with_uids(stage.objects)
+    let label = if character.name == "" { name_of(character.model) } else { character.name.clone() }
+    let entry = HERO_PROPS[prop]
+    next.objects.push(PlacedObject {
+        uid: next.next_uid(), library: .StockProp, model: entry.model.clone(), position: entry.position,
+        name: first_characters("$label ${entry.label}", NAME_MAX), casts_shadows: character.casts_shadows,
+        is_in_player_matte: character.is_in_player_matte, attachment: .Some(Attachment { uid: next.objects[index].uid, target: entry.point.clone() }),
+    })
+    HeroPropEdit { edit: StageEdit { stage: checked(move next)?, timeline: .Keep }, is_added: true }
+}

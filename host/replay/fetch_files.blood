@@ -1,0 +1,143 @@
+namespace dolly_host.replay
+
+/// OsReplayFiles provides real std.sys.Fs temp, digest, listing, and publish operations for replay fetches.
+@derive(Copy)
+pub struct OsReplayFiles {
+    /// next_id generates unique temporary filenames inside create_temp.
+    pub next_id: u64 = 1,
+}
+
+/// replay_host_err wraps a filesystem error detail into dolly_replay.fetch.HostError.
+priv fn replay_host_err(detail: str) -> dolly_replay.fetch.HostError {
+    dolly_replay.fetch.HostError { detail: detail.clone() }
+}
+
+/// list_files enumerates regular files inside folder with length and mtime metadata.
+pub fn OsReplayFiles.list_files(
+    _host: OsReplayFiles,
+    folder: str,
+) -> Vec<dolly_replay.fetch.FolderFile> needs { std.sys.Fs } {
+    let .Some(entries) = (try std.sys.Fs.list(folder)).ok() else { return [] }
+    let out: Vec<dolly_replay.fetch.FolderFile> = []
+    for entry in entries {
+        let full = std.path.join(folder, entry.name)
+        let .Some(st) = (try std.sys.Fs.stat(full)).ok() else { continue }
+        out.push(dolly_replay.fetch.FolderFile { path: full, name: entry.name.clone(), size: st.len, modified_ns: st.modified.ns })
+    }
+    out
+}
+
+/// is_folder reports whether path exists as a directory.
+pub fn OsReplayFiles.is_folder(_host: OsReplayFiles, path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat(path)).ok() {
+        .Some(st) => st.kind is std.sys.FileKind.Dir,
+        .None => false,
+    }
+}
+
+/// make_folder creates path and any missing parent directories.
+pub fn OsReplayFiles.make_folder(
+    _host: OsReplayFiles,
+    path: str,
+) needs { std.sys.Fs } fails { dolly_replay.fetch.HostError } {
+    match (try std.sys.Fs.make_dir_all(path)) {
+        .Ok(_) => {},
+        .Err(_) => fail replay_host_err("Could not create folder: $path"),
+    }
+}
+
+/// size_at returns the byte length of path when readable.
+pub fn OsReplayFiles.size_at(_host: OsReplayFiles, path: str) -> Option<u64> needs { std.sys.Fs } {
+    match (try std.sys.Fs.stat(path)).ok() {
+        .Some(st) => .Some(st.len),
+        .None => .None,
+    }
+}
+
+/// create_temp creates a new empty temporary file inside folder.
+pub fn OsReplayFiles.create_temp(
+    mut host: OsReplayFiles,
+    folder: str,
+    prefix: str,
+    suffix: str,
+) -> str needs { std.sys.Fs } fails { dolly_replay.fetch.HostError } {
+    // Reserve a monotonic name and create an empty file in folder.
+    let id = host.next_id
+    host.next_id += 1
+    let full = std.path.join(folder, "$prefix$id$suffix")
+    let opened = try std.sys.Fs.open(full, std.sys.OpenHow.ReadWriteCreate)
+    let .Ok(fd) = move opened else { fail replay_host_err("Could not create temp file: $full") }
+    std.sys.close_quiet(move fd)
+    full
+}
+
+/// append_temp appends data bytes to the end of temporary file path.
+pub fn OsReplayFiles.append_temp(
+    _host: OsReplayFiles,
+    path: str,
+    data: [u8],
+) needs { std.sys.Fs } fails { dolly_replay.fetch.HostError } {
+    // Seek to end-of-file via Fs.size and append data with write_at.
+    if data.is_empty() { return }
+    let opened = try std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)
+    let .Ok(fd) = move opened else { fail replay_host_err("Could not open temp file: $path") }
+    defer std.sys.close_quiet(move fd)
+    let end = (try std.sys.Fs.size(fd)).ok() ?? 0
+    match (try std.sys.Fs.write_at(fd, end, data)) {
+        .Ok(_) => {},
+        .Err(_) => fail replay_host_err("Could not append temp file: $path"),
+    }
+}
+
+/// finish_temp syncs path to disk and returns its lowercase SHA-256 hex digest.
+pub fn OsReplayFiles.finish_temp(
+    _host: OsReplayFiles,
+    path: str,
+) -> str needs { std.sys.Fs } fails { dolly_replay.fetch.HostError } {
+    // Flush data to disk before computing the lowercase SHA-256 digest.
+    let opened = try std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)
+    let .Ok(fd) = move opened else { fail replay_host_err("Could not sync temp file: $path") }
+    let _ = (try std.sys.Fs.sync(fd, std.os.SyncMode.Stable)).ok()
+    std.sys.close_quiet(move fd)
+    match (try std.sys.Fs.read(path)) {
+        .Ok(bytes) => std.enc.hex_32(std.crypto.sha256(bytes)),
+        .Err(_) => fail replay_host_err("Could not read temp file: $path"),
+    }
+}
+
+/// read_temp reads up to limit bytes from path starting at offset.
+pub fn OsReplayFiles.read_temp(
+    _host: OsReplayFiles,
+    path: str,
+    offset: u64,
+    limit: u64,
+) -> Vec<u8> needs { std.sys.Fs } fails { dolly_replay.fetch.HostError } {
+    // Open read-only and pull at most limit bytes from offset.
+    if limit == 0 { return [] }
+    let opened = try std.sys.Fs.open(path, std.sys.OpenHow.Read)
+    let .Ok(fd) = move opened else { fail replay_host_err("Could not read temp file: $path") }
+    defer std.sys.close_quiet(move fd)
+    let buf = std.bytes.Bytes.with_capacity(limit)
+    match (try std.sys.Fs.read_at(fd, offset, limit, mut buf)) {
+        .Ok(_) => std.bytes.Bytes.into_vec(move buf),
+        .Err(_) => fail replay_host_err("Could not read temp range: $path"),
+    }
+}
+
+/// publish_temp renames temp onto path atomically when path does not already exist.
+pub fn OsReplayFiles.publish_temp(
+    _host: OsReplayFiles,
+    temp: str,
+    path: str,
+) -> bool needs { std.sys.Fs } fails { dolly_replay.fetch.HostError } {
+    if (try std.sys.Fs.exists(path)).ok() ?? false { return false }
+    match (try std.sys.Fs.rename(temp, path)) {
+        .Ok(_) => true,
+        .Err(_) => fail replay_host_err("Could not publish file: $path"),
+    }
+}
+
+/// remove_temp deletes temporary file path if present.
+pub fn OsReplayFiles.remove_temp(_host: OsReplayFiles, path: str) needs { std.sys.Fs } {
+    let _ = (try std.sys.Fs.remove(path)).ok()
+}

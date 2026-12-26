@@ -1,0 +1,112 @@
+namespace dolly_anim.weather
+
+/// SEEN holds two watched stretches.
+priv const SEEN: [TimeRange; 2] = [TimeRange { start: 10.0, end: 20.0 }, TimeRange { start: 30.0, end: 35.0 }]
+
+/// store_bytes writes a store with the watched stretches, two hero positions and, in version 3, one piece.
+priv fn store_bytes(magic: str) -> std.bytes.Bytes {
+    // Write the header and stretches.
+    let out = std.bytes.Bytes.new()
+    out.push_str(magic)
+    out.push_u32_le(2)
+    out.push_u32_le(2)
+    for range in SEEN {
+        out.push_u64_le(range.start.to_bits())
+        out.push_u64_le(range.end.to_bits())
+    }
+
+    // Write the positions.
+    push_cell(mut out, 150, 3, 1.0)
+    push_cell(mut out, 0xFFFFFF69, 3, 5.0)
+    if magic == "DLYTRK03" {
+        out.push_u32_le(1)
+        push_cell(mut out, 150, 0x1000C00, 168.0)
+    }
+    out
+}
+
+/// push_cell writes one position with fixed Y and Z. The step is given as the bits of a signed number.
+priv fn push_cell(mut out: std.bytes.Bytes, step: u32, slot: u32, x: f64) {
+    out.push_u32_le(step)
+    out.push_u32_le(slot)
+    for value in [x, 2.0, 256.0] { dolly_anim.push_f32(mut out, value) }
+}
+
+test "track stores of both versions read back" {
+    let old = parse_track_store(store_bytes("DLYTRK02").view_of())?
+    assert old.seen.len() == 2 && old.seen[1] == SEEN[1]
+    let cell = TrackCell { step: 150, slot: 3, x: 1.0, y: 2.0, z: 256.0 }
+    assert old.heroes == [cell, TrackCell { step: -151, x: 5.0, ..cell }]
+    assert old.pieces.len() == 0
+    let new = parse_track_store(store_bytes("DLYTRK03").view_of())?
+    assert new.heroes == old.heroes
+    assert new.pieces == [TrackCell { step: 150, slot: 0x1000C00, x: 168.0, y: 2.0, z: 256.0 }]
+}
+
+test "track stores cut at any byte are refused" {
+    for magic in ["DLYTRK02", "DLYTRK03"] {
+        let whole = store_bytes(magic)
+        for end in 0..whole.len() {
+            let want = if end < 16 { "Not a hero track store" } else { "The hero track store is truncated" }
+            assert (try parse_track_store(whole.view_range(0, end))) is .Err(e) && e.message == want
+        }
+        whole.push_byte(0)
+        assert (try parse_track_store(whole.view_of())) is .Err(_)
+    }
+}
+
+test "track stores refuse counts larger than the file and other files" {
+    let huge = store_bytes("DLYTRK03")
+    huge.put_u32_le(8, 0xFFFFFFFF)
+    huge.put_u32_le(12, 0xFFFFFFFF)
+    assert (try parse_track_store(huge.view_of())) is .Err(_)
+    assert parse_track_ranges(huge.view_of()).len() == 0
+    assert (try parse_track_store(store_bytes("DLYTRK01").view_of())) is .Err(e) && e.message == "Not a hero track store"
+}
+
+test "track ranges read from the start of a store" {
+    let whole = store_bytes("DLYTRK03")
+    assert parse_track_ranges(whole.view_range(0, 48)).len() == 2
+    assert parse_track_ranges(whole.view_range(0, 47)).len() == 0
+    assert parse_track_ranges(whole.view_range(0, 4)).len() == 0
+}
+
+test "track coverage matches the reference" {
+    assert track_coverage(SEEN, TimeRange { start: 10.0, end: 20.0 }) == 1.0
+    assert track_coverage(SEEN, TimeRange { start: 10.0, end: 30.0 }) == 0.5
+    assert track_coverage(SEEN, TimeRange { start: 10.0, end: 20.4 }) == 1.0
+    assert track_coverage(SEEN, TimeRange { start: 5.0, end: 5.0 }) == 1.0
+    assert track_coverage([], TimeRange { start: 10.0, end: 30.0 }) == 0.0
+}
+
+test "watched time runs on across small gaps in any order" {
+    assert track_covered_until(SEEN, 10.0) == 20.0
+    assert track_covered_until(SEEN, 25.0) == 25.0
+    assert track_covered_until([TimeRange { start: 20.05, end: 30.0 }, SEEN[0]], 10.0) == 30.0
+}
+
+test "track store names match the reference" {
+    std.r#test.assert_eq("1", track_store_name("B:/replays/1.dem"), "f7d084c7646c22bc.tracks")
+    std.r#test.assert_eq("2", track_store_name("B:/replays/2.dem"), "6c195375c6cedc79.tracks")
+}
+
+test "trails block matches the reference bytes" {
+    let block = pack_trails(5, "C:/a/b.tracks", "B:/replays/139468139.dem", TimeRange { start: 12.5, end: 40.0 })?
+    assert block.len() == TRAILS_BYTES
+    std.r#test.assert_eq("header", std.enc.hex_str(block[0..40]), "444c5954524c53320500000002000000010000000000000000000000000029400000000000004440")
+    std.r#test.assert_eq("store", std.enc.hex_str(block[40..56]), "433a2f612f622e747261636b73000000")
+    std.r#test.assert_eq("replay", std.enc.hex_str(block[280..300]), "3133393436383133392e64656d00000000000000")
+    let idle = pack_trails(6, "", "", TimeRange { start: 0.0, end: 0.0 })?
+    assert std.bytes.load_u32_le(idle, 16) == 0
+}
+
+test "trails block refuses a store without a replay, a long path and a backward window" {
+    let still = TimeRange { start: 0.0, end: 0.0 }
+    let unnamed = "The hero track store needs its replay's file name"
+    assert (try pack_trails(1, "C:/a/b.tracks", "", still)) is .Err(e) && e.message == unnamed
+    let long = "The hero track store path is too long for the game to open"
+    assert (try pack_trails(1, "x".repeat(240), "r.dem", still)) is .Err(e) && e.message == long
+    let backward = TimeRange { start: 5.0, end: 1.0 }
+    assert (try pack_trails(1, "a", "r.dem", backward)) is .Err(e) && e.message == "The hero track window must run forwards"
+    assert (try pack_trails(1, "a", "r.dem", TimeRange { start: 0.0, end: std.f64.INFINITY })) is .Err(_)
+}

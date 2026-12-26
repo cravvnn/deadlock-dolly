@@ -1,0 +1,83 @@
+namespace dolly_anim.takes
+
+/// MAX_SAMPLES is the most samples that one take holds, which is 20 minutes at 30 samples a second.
+pub const MAX_SAMPLES: u64 = 36000
+/// SHORTEST_STEP is the time in seconds below which two samples are too near to measure a speed.
+priv const SHORTEST_STEP: f64 = 1e-4
+
+/// HeroTake is a recorded movement of a hero.
+@derive(Eq)
+pub struct HeroTake {
+    /// uid is the character that gets the movement.
+    pub uid: u32,
+    /// hero is the name of the hero in the game, or empty when it is not known.
+    pub hero: str = "",
+    /// start is the time of the timeline at which the take begins, in seconds.
+    pub start: f64 = 0.0,
+    /// samples holds the samples in the order in which they arrived.
+    pub samples: Vec<HeroSample> = [],
+}
+
+/// HeroRecorder collects the samples of a hero that a person walks through the map. The caller reads the game and gives each sample with its time.
+pub struct HeroRecorder {
+    /// is_recording reports whether a take runs.
+    priv is_recording: bool = false,
+    /// began is the time of the caller's clock when the take started, in seconds.
+    priv began: f64 = 0.0,
+    /// take is the running take, or an empty one.
+    priv take: HeroTake = HeroTake { uid: 0 },
+}
+
+/// new returns a recorder that waits for a take.
+pub fn HeroRecorder.new() -> HeroRecorder { HeroRecorder {} }
+
+/// start starts a take of a character at a time of the timeline, and drops the one that runs. The clock is the caller's own, in seconds.
+pub fn HeroRecorder.start(mut recorder: HeroRecorder, uid: u32, hero: str, start: f64, clock: f64) fails { dolly_anim.timeline.TimelineError } {
+    if uid == 0 { fail no_actor() }
+    recorder.take = HeroTake { uid, hero: hero.clone(), start: at_least(start, 0.0) }
+    recorder.began = clock
+    recorder.is_recording = true
+}
+
+/// record adds a sample and reports whether it did. It refuses a sample without a place, any sample once the take is full, and all of them when no take runs.
+/// A sample without a hero gets the one of the take, and one without a speed gets the speed at which the hero came from the sample before.
+pub fn HeroRecorder.record(mut recorder: HeroRecorder, sample: HeroSample) -> bool {
+    // Refuse what does not belong into the take.
+    if !recorder.is_recording || recorder.take.samples.len() >= MAX_SAMPLES { return false }
+    let .Some(good) = sample.usable() else { return false }
+    if good.hero.is_empty() { good.hero = recorder.take.hero.clone() }
+
+    // Measure the speed over the ground.
+    let count = recorder.take.samples.len()
+    if good.speed == 0.0 && count > 0 {
+        let (last, since) = (recorder.take.samples[count - 1].position, good.time - recorder.take.samples[count - 1].time)
+        if since > SHORTEST_STEP { good.speed = std.f64.hypot(good.position.x - last.x, good.position.y - last.y) / since }
+    }
+    recorder.take.samples.push(good)
+    true
+}
+
+/// record_now adds a sample as record does, with its time taken from the caller's clock.
+pub fn HeroRecorder.record_now(mut recorder: HeroRecorder, sample: HeroSample, clock: f64) -> bool {
+    recorder.record(HeroSample { time: clock - recorder.began, ..sample.clone() })
+}
+
+/// is_recording reports whether a take runs.
+pub fn HeroRecorder.is_recording(recorder: HeroRecorder) -> bool { recorder.is_recording }
+
+/// sample_count returns the number of samples in the running take.
+pub fn HeroRecorder.sample_count(recorder: HeroRecorder) -> u64 { recorder.take.samples.len() }
+
+/// snapshot returns the take so far, or none when no take runs.
+pub fn HeroRecorder.snapshot(recorder: HeroRecorder) -> Option<HeroTake> { if recorder.is_recording { .Some(recorder.take.clone()) } else { .None } }
+
+/// stop ends the take and returns it, or none when no take runs.
+pub fn HeroRecorder.stop(mut recorder: HeroRecorder) -> Option<HeroTake> {
+    let was_recording = recorder.is_recording
+    let take = std.mem.replace(mut recorder.take, HeroTake { uid: 0 })
+    recorder.is_recording = false
+    if was_recording { .Some(take) } else { .None }
+}
+
+/// cancel ends the take and drops it.
+pub fn HeroRecorder.cancel(mut recorder: HeroRecorder) { let _ = recorder.stop() }

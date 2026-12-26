@@ -1,0 +1,64 @@
+namespace dolly_replay.fetch
+
+/// DEADLOCK_APP_ID is the number of Deadlock on Steam.
+pub const DEADLOCK_APP_ID: u64 = 1_422_450
+
+/// MatchSaltResult is what a resolver found out about the replay of a match.
+@derive(Eq, Show)
+pub struct MatchSaltResult {
+    /// match_id is the match.
+    pub match_id: MatchId,
+    /// cluster_id is the number of the server that has the replay.
+    pub cluster_id: Option<u64> = .None,
+    /// replay_salt is the secret part of the replay's address.
+    pub replay_salt: Option<u64> = .None,
+    /// metadata_salt is the secret part of the address of the match statistics. It does not open the replay.
+    pub metadata_salt: Option<u64> = .None,
+    /// demo_url is the whole address of the replay, or empty.
+    pub demo_url: str = "",
+    /// source names the resolver.
+    pub source: str = "",
+    /// replay_valid_through is the time until which Valve keeps the replay, in seconds since 1970.
+    pub replay_valid_through: Option<u64> = .None,
+    /// replay_processing_through is the time until which Valve prepares the replay, in seconds since 1970.
+    pub replay_processing_through: Option<u64> = .None,
+    /// expected_sha256 is the SHA-256 of the archive in hexadecimal digits, or empty.
+    pub expected_sha256: str = "",
+}
+
+/// resolved_demo_url returns the address of the replay, or none if the result does not lead to one.
+pub fn MatchSaltResult.resolved_demo_url(result: MatchSaltResult) -> Option<str> {
+    // A whole address counts more than its parts.
+    let given = trim_space(result.demo_url)
+    if !given.is_empty() { return .Some(given) }
+
+    // Both numbers are needed to build one.
+    let cluster_id = result.cluster_id ?? 0
+    let replay_salt = result.replay_salt ?? 0
+    if cluster_id > 0 && replay_salt > 0 { .Some(build_valve_replay_url(cluster_id, result.match_id, replay_salt)) } else { .None }
+}
+
+/// has_replay_download says whether the result leads to a replay.
+pub fn MatchSaltResult.has_replay_download(result: MatchSaltResult) -> bool { result.resolved_demo_url().is_some() }
+
+/// build_valve_replay_url returns the address of a replay on Valve's servers, which have no HTTPS.
+/// The name ends in bz2 even when the archive is compressed with zstd.
+pub fn build_valve_replay_url(cluster_id: u64, match_id: MatchId, replay_salt: u64) -> str requires cluster_id > 0 && replay_salt > 0 {
+    "http://replay$cluster_id.valve.net/$DEADLOCK_APP_ID/${match_id.number()}_$replay_salt.dem.bz2"
+}
+
+/// validate_download_url returns an address without white space around it. It refuses one that is not http or https, names no server,
+/// or has white space or control characters inside.
+pub fn validate_download_url(url: str) -> str fails { ReplayFetchError } {
+    // Split off the scheme.
+    let clean = trim_space(url)
+    let refusal = ReplayFetchError.InvalidUrl { detail: "Refusing unsupported replay download URL: ${std.text.fmt_quoted(url)}" }
+    let lower = std.text.lower(clean)
+    let start: u64 = if lower.starts_with("http://") { 7 } else if lower.starts_with("https://") { 8 } else { 0 }
+    if start == 0 { fail refusal }
+
+    // The name of the server follows.
+    if start == clean.len() || clean.byte(start) is '/' | '?' | '#' { fail refusal }
+    for byte in std.bytes.of_str(clean) { if byte <= 0x20 || byte == 0x7F { fail refusal } }
+    clean
+}

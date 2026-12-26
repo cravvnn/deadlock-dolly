@@ -1,0 +1,164 @@
+namespace dolly_ui.shell
+
+/// CAPTURE_REACH is how close in seconds the playhead has to be to a camera to replace it.
+priv const CAPTURE_REACH: f64 = 0.02
+
+/// TIME_SLACK forgives rounding when two times are compared.
+priv const TIME_SLACK: f64 = 1e-9
+
+/// CapturePlan says what a new camera does to the shot.
+@derive(Copy, Eq)
+pub enum CapturePlan {
+    /// Start makes it the only camera.
+    Start {
+        /// time is the time of the camera in seconds.
+        time: f64,
+    },
+    /// Append adds it to the others.
+    Append {
+        /// time is the time of the camera in seconds.
+        time: f64,
+    },
+    /// Replace puts it in place of a camera.
+    Replace {
+        /// index is the place of the old camera.
+        index: u64,
+        /// time is the time of the old camera in seconds.
+        time: f64,
+    },
+}
+
+/// commit_camera returns the shot with other camera keys, in the order of their times.
+pub fn commit_camera<V: std.Clone, A: std.Clone>(shot: ShotDraft<V, A>, keys: [ShotKey<V, A>]) -> ShotDraft<V, A> {
+    let draft = shot.clone()
+    draft.keys = [key.clone() for key in keys]
+    draft.keys.sort_by_key { key => key.time }
+    draft
+}
+
+/// delete_camera returns the shot without a camera. The error is the message to show.
+/// Without its first camera, the shot starts at the next one: every time moves back and the start tick moves on, so that each camera and
+/// setting stays at its replay tick. Pass false for `can_rebase` when another clock sets time zero. `value_at` returns the value of a
+/// setting of the old shot at a time.
+pub fn delete_camera<V: std.Clone, A: std.Clone>(
+    shot: ShotDraft<V, A>, index: u64, can_rebase: bool, value_at: |str, f64| -> SettingValue,
+) -> Result<ShotDraft<V, A>, str> {
+    // Take the camera out.
+    if index >= shot.keys.len() { return .Err("Choose a camera to delete.") }
+    let draft = shot.clone()
+    draft.keys = []
+    for at in 0..shot.keys.len() { if at != index { draft.keys.push(shot.keys[at].clone()) } }
+    draft.keys.sort_by_key { key => key.time }
+    if !can_rebase || index != 0 || draft.keys.len() == 0 || draft.has_cuts { return .Ok(move draft) }
+
+    // Find the last whole tick that is not after the new first camera.
+    let first = draft.keys[0].time
+    let ticks = whole_even(first * draft.tick_rate)
+    if ticks.to_f64() / draft.tick_rate - first > TIME_SLACK { ticks -= 1 }
+    if ticks <= 0 { return .Ok(move draft) }
+
+    // Start the shot there.
+    let offset = ticks.to_f64() / draft.tick_rate
+    draft.start_tick += ticks
+    for key in mut draft.keys { key.time = std.num.max(0.0f64, key.time - offset) }
+    for at in 0..draft.tracks.len() {
+        let track = shot.tracks[at]
+        if track.keys.len() > 0 { draft.tracks[at].keys = rebased_keys(track.keys, offset, value_at(track.name, offset)) }
+    }
+    .Ok(move draft)
+}
+
+/// rebased_keys moves the keys of a setting back. The keys up to the new start become one key with the value that the setting has there.
+priv fn rebased_keys(keys: [SettingKey], offset: f64, value: SettingValue) -> Vec<SettingKey> {
+    // Move the later keys.
+    let kept: Vec<SettingKey> = []
+    for key in keys { if key.time - offset > 0.0 { kept.push(SettingKey { time: key.time - offset, value: key.value.clone() }) } }
+    kept.sort_by_key { key => key.time }
+    if kept.len() == keys.len() { return kept }
+
+    // Put the value at the start in front of them.
+    let out: Vec<SettingKey> = [SettingKey { time: 0.0, value: value.clone() }]
+    for key in kept { out.push(key.clone()) }
+    out
+}
+
+/// capture_plan returns what a camera at the playhead does to the shot. It replaces the closest camera within reach, and the first of two
+/// that are equally close. The error is the message to show.
+pub fn capture_plan<V: std.Clone, A: std.Clone>(keys: [ShotKey<V, A>], playhead: f64) -> Result<CapturePlan, str> {
+    // Find the closest camera.
+    if !playhead.is_finite() { return .Err("The Anim playhead is unavailable. Move the playhead and capture again.") }
+    let time = std.num.max(0.0f64, playhead)
+    let found: Option<u64> = .None
+    let closest = std.f64.INFINITY
+    for at in 0..keys.len() {
+        let distance = (keys[at].time - time).abs()
+        if distance <= CAPTURE_REACH + TIME_SLACK && distance < closest {
+            found = .Some(at)
+            closest = distance
+        }
+    }
+
+    // Replace it, or add a camera.
+    if found is .Some(index) { return .Ok(.Replace { index, time: keys[index].time }) }
+    .Ok(if keys.len() == 0 { .Start { time } } else { .Append { time } })
+}
+
+/// finish_capture returns the shot with a new camera. The error is the message to show.
+/// A replacement keeps the tangents, the ease and the blend of the old camera, and stays attached to what the old camera followed. `tick` is
+/// the replay tick of a first camera, if it is known.
+pub fn finish_capture<V: std.Clone, A: std.Clone>(
+    shot: ShotDraft<V, A>, plan: CapturePlan, key: ShotKey<V, A>, tick: Option<i64>,
+) -> Result<ShotDraft<V, A>, str> {
+    let draft = shot.clone()
+    match plan {
+        .Start { .. } => {
+            draft.keys = [key.clone()]
+            draft.start_tick = tick ?? draft.start_tick
+            draft.interpolation = .Spline
+        },
+        .Replace { index, .. } => {
+            if index >= shot.keys.len() { return .Err("Choose a camera to replace.") }
+            draft.keys[index] = replacement(shot.keys[index], key)
+        },
+        .Append { .. } => {
+            if key.time < 0.0 { return .Err("Replay is before this shot's start. Start a new path here or choose Timed shot.") }
+            for other in shot.keys { if other.time == key.time { return .Err("This replay moment already has a view. $MOMENT_WAYS") } }
+            draft.keys.push(key.clone())
+        },
+    }
+    draft.keys.sort_by_key { row => row.time }
+    .Ok(move draft)
+}
+
+/// MOMENT_WAYS says how to add a camera at a replay moment that already has one.
+priv const MOMENT_WAYS: str = "Advance the replay, use Replace selected camera, or choose Timed shot to add several views while paused."
+
+/// replacement returns a new camera with the motion of the old one.
+priv fn replacement<V: std.Clone, A: std.Clone>(old: ShotKey<V, A>, key: ShotKey<V, A>) -> ShotKey<V, A> {
+    // Keep how the old camera moves and what it follows.
+    let out = key.clone()
+    out.tangents = old.tangents
+    out.ease = old.ease
+    out.source_blend = old.source_blend
+    if out.attached.is_none() { out.attached = old.attached.clone() }
+    out
+}
+
+/// reset_rotation returns the keys with the captured angles of a channel: 0 for pitch, 1 for yaw and 2 for roll. It also says whether a key
+/// changed.
+pub fn reset_rotation<V: std.Clone, A: std.Clone>(keys: [ShotKey<V, A>], channel: u64) -> (Vec<ShotKey<V, A>>, bool) {
+    let has_changed = false
+    let out: Vec<ShotKey<V, A>> = [key.clone() for key in keys]
+    for key in mut out {
+        if key.curves[channel].is_some() { has_changed = true }
+        key.curves[channel] = .None
+    }
+    (out, has_changed)
+}
+
+/// reset_aspect returns the keys with the aspect ratio of the shot at one of them.
+pub fn reset_aspect<V: std.Clone, A: std.Clone>(keys: [ShotKey<V, A>], index: u64, standard: f64) -> Vec<ShotKey<V, A>> {
+    let out: Vec<ShotKey<V, A>> = [key.clone() for key in keys]
+    out[index].aspect = standard
+    out
+}

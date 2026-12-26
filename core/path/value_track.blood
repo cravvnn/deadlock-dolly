@@ -1,0 +1,33 @@
+namespace dolly_core
+
+/// ValueKey is one authored value of a track.
+@derive(Eq)
+pub struct ValueKey {
+    /// time is when the value applies, in shot seconds.
+    pub time: f64,
+    /// numbers holds the value's components. Every key of a track holds as many.
+    pub numbers: Vec<f64>,
+}
+
+/// ValueTrack animates one console variable over the shot.
+@derive(Eq)
+pub struct ValueTrack {
+    /// name is the variable. The camera package decides which names are allowed.
+    pub name: str,
+    /// keys holds the values in time order.
+    pub keys: Vec<ValueKey> = [],
+    /// interpolation says how the value moves between keys.
+    pub interpolation: ValueInterpolation = ValueInterpolation.Linear,
+}
+
+/// validate checks the times and that every key holds the same number of finite components.
+pub fn ValueTrack.validate(track: ValueTrack) fails { PathError } {
+    for i in 0..track.keys.len() {
+        let numbers = track.keys[i].numbers.view_of()
+        let count = track.keys[0].numbers.len()
+        if count == 0 || numbers.len() != count { fail refused("${track.name} key $i needs as many numbers as the other keys") }
+        for at in 0..count { check_number(numbers[at], if count == 1 { "${track.name} key $i.value" } else { "${track.name} key $i.value component ${at + 1}" })? }
+    }
+    let times: Vec<f64> = [key.time for key in track.keys]
+    check_times(times, track.name)?
+}

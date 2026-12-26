@@ -1,0 +1,74 @@
+namespace dolly_replay.to_stage
+
+/// BoneStripSample is an actor at one time of a strip.
+pub struct BoneStripSample {
+    /// time_s is the time on the stage in seconds.
+    pub time_s: f64,
+    /// pose is the saved form of the pose, or null.
+    pub pose: std.json.Value = .Null,
+    /// root_position is the place in the world, or none to stay.
+    pub root_position: Option<[f64; 3]> = .None,
+    /// root_angles are pitch, yaw and roll in degrees, or none to stay.
+    pub root_angles: Option<[f64; 3]> = .None,
+    /// ease leads to the next sample.
+    pub ease: StageEase = .Linear,
+}
+
+/// BoneStrip is how an actor moved in the replay. One of the first four members finds the actor, and they count in this order:
+/// the number of the actor, the slot of an entity, the slot of a hero, and the name.
+pub struct BoneStrip {
+    /// uid is the number of the actor, or zero.
+    pub uid: u32 = 0,
+    /// entity_slot is the entity's place in the game's list.
+    pub entity_slot: Option<i64> = .None,
+    /// slot is the player's place in the match.
+    pub slot: Option<i64> = .None,
+    /// hero_name is the name of the actor in any case, or empty.
+    pub hero_name: str = "",
+    /// source_start_tick is where the strip starts in the replay, or zero.
+    pub source_start_tick: i64 = 0,
+    /// source_end_tick is where the strip ends in the replay, or zero.
+    pub source_end_tick: i64 = 0,
+    /// sample_rate_hz is how many samples a second had.
+    pub sample_rate_hz: f64 = 30.0,
+    /// samples are the samples in any order.
+    pub samples: Vec<BoneStripSample> = [],
+}
+
+/// read_sample reads a sample.
+priv fn read_sample(value: std.json.Value) -> BoneStripSample {
+    BoneStripSample {
+        time_s: not_negative(decimal_number(member(value, "time_s")) ?? 0.0),
+        pose: set_object(member(value, "pose_patch")),
+        root_position: optional_triple(member(value, "root_position")),
+        root_angles: optional_triple(member(value, "root_angles")),
+        ease: StageEase.from_name(text_of(member(value, "easing"))),
+    }
+}
+
+/// optional_whole returns a member as a whole number, or none if it is missing or null.
+priv fn optional_whole(value: std.json.Value, name: str) -> Option<i64> fails { StageError } {
+    if member(value, name).is_null() { .None } else { .Some(read_whole(value, name, 0)?) }
+}
+
+/// from_json reads a strip.
+pub fn BoneStrip.from_json(value: std.json.Value) -> BoneStrip fails { StageError } {
+    // Read the numbers.
+    if !value.is_object() { fail refused("A bone strip must be a JSON object") }
+    let uid = optional_whole(value, "uid")? ?? 0
+    let entity_slot = optional_whole(value, "entity_slot")?
+    let slot = optional_whole(value, "slot")?
+    let (start, end) = (optional_whole(value, "source_start_tick")? ?? 0, optional_whole(value, "source_end_tick")? ?? 0)
+
+    // No actor has a number beyond 32 bits.
+    BoneStrip {
+        uid: if uid > 0 && uid <= 0xFFFFFFFF { uid.to_u32() } else { 0 },
+        entity_slot,
+        slot,
+        hero_name: text_of(member(value, "hero_name")),
+        source_start_tick: if start < 0 { 0 } else { start },
+        source_end_tick: if end < 0 { 0 } else { end },
+        sample_rate_hz: decimal_number(member(value, "sample_rate_hz")) ?? 30.0,
+        samples: [read_sample(item) for item in list_of(member(value, "samples")) if item.is_object()],
+    }
+}

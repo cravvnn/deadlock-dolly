@@ -1,0 +1,195 @@
+namespace dolly_bridge.mesh
+
+/// json_u64 reads a non-negative integer field from a JSON object.
+priv fn json_u64(obj: std.json.Value, key: str) -> Option<u64> {
+    let .Some(val) = obj.get_view(key) else { return .None }
+    if val.as_i64() is .Some(n) {
+        if n >= 0 { return .Some(n.to_u64()) } else { return .None }
+    }
+    if val.as_f64() is .Some(f) {
+        if std.f64.is_finite(f) && f >= 0.0 { return .Some(f.to_u64()) }
+    }
+    .None
+}
+
+/// json_str reads a string field from a JSON object.
+priv fn json_str(obj: std.json.Value, key: str) -> Option<str> {
+    let .Some(val) = obj.get_view(key) else { return .None }
+    val.as_str()
+}
+
+/// json_list_at returns the element at idx inside a JSON array field, or none.
+priv fn json_list_at(obj: std.json.Value, key: str, idx: u64) -> Option<std.json.Value> {
+    let .Some(.List { items }) = obj.get_view(key) else { return .None }
+    if idx < items.len() { .Some(items[idx].clone()) } else { .None }
+}
+
+/// read_glb_index reads one u8, u16, or u32 index element from bin_chunk.
+priv fn read_glb_index(bin_chunk: [u8], pos: u64, comp_type: u64) -> u32 fails { MeshError } {
+    if comp_type == 5121 {
+        if pos + 1 > bin_chunk.len() { fail mesh_error("GLB u8 index out of bounds") }
+        bin_chunk[pos].to_u32()
+    } else if comp_type == 5123 {
+        if pos + 2 > bin_chunk.len() { fail mesh_error("GLB u16 index out of bounds") }
+        dolly_bridge.publication.wire.get_u16_le(bin_chunk, pos).to_u32()
+    } else if comp_type == 5125 {
+        if pos + 4 > bin_chunk.len() { fail mesh_error("GLB u32 index out of bounds") }
+        dolly_bridge.publication.wire.get_u32_le(bin_chunk, pos)
+    } else {
+        fail mesh_error("GLB indices accessor has unsupported componentType")
+    }
+}
+
+/// load_glb_bytes parses a glTF 2.0 binary (.glb) buffer into an indexed CpuMesh.
+pub fn load_glb_bytes(data: [u8]) -> CpuMesh fails { MeshError } {
+    // Validate the 12-byte GLB header signature, version, and length.
+    if data.len() < 12 { fail mesh_error("GLB file is truncated") }
+    if dolly_bridge.publication.wire.read_magic(data, 0, 4) != GLB_MAGIC {
+        fail mesh_error("Invalid GLB magic header")
+    }
+    let version = dolly_bridge.publication.wire.get_u32_le(data, 4)
+    let declared_len = dolly_bridge.publication.wire.get_u32_le(data, 8).to_u64()
+    if version != GLB_VERSION || declared_len > data.len() || declared_len < 20 {
+        fail mesh_error("Unsupported GLB version or truncated length")
+    }
+
+    // Walk GLB chunks to extract JSON document and BIN payload.
+    let offset: u64 = 12
+    let json_bytes: Vec<u8> = []
+    let bin_bytes: Vec<u8> = []
+    let found_json = false
+    while offset + 8 <= declared_len {
+        let chunk_len = dolly_bridge.publication.wire.get_u32_le(data, offset).to_u64()
+        let chunk_type = dolly_bridge.publication.wire.get_u32_le(data, offset + 4)
+        offset += 8
+        if offset + chunk_len > declared_len {
+            fail mesh_error("GLB chunk exceeds container length")
+        }
+        if chunk_type == GLB_CHUNK_JSON && !found_json {
+            json_bytes.push_bytes(data[offset..offset + chunk_len])
+            found_json = true
+        } else if chunk_type == GLB_CHUNK_BIN && bin_bytes.is_empty() {
+            bin_bytes.push_bytes(data[offset..offset + chunk_len])
+        }
+        offset += chunk_len
+    }
+    if !found_json { fail mesh_error("GLB file is missing its JSON chunk") }
+
+    // Parse the JSON chunk and locate its mesh array and texture flag.
+    let doc = try { std.json.Value.parse_bytes(json_bytes)? } catch {
+        std.json.Bad { .. } => { fail mesh_error("GLB JSON chunk is malformed") }
+    }
+    let .Some(.List { items: meshes }) = doc.get_view("meshes") else {
+        fail mesh_error("GLB file contains no meshes")
+    }
+    if meshes.len() == 0 { fail mesh_error("GLB file contains no meshes") }
+    let has_textures = match doc.get_view("textures") {
+        .Some(.List { items }) => items.len() > 0,
+        _ => false,
+    }
+
+    // Extract vertex buffers (Y-up glTF -> Z-up Source) and indices across all triangle primitives.
+    let vertices: Vec<MeshVertex> = []
+    let indices: Vec<u32> = []
+    let bmin: [f64; 3] = [0.0, 0.0, 0.0]
+    let bmax: [f64; 3] = [0.0, 0.0, 0.0]
+    let has_bounds = false
+
+    // Decode every triangle primitive across all meshes.
+    for mi in 0..meshes.len() {
+        let .Some(.List { items: prims }) = meshes[mi].get_view("primitives") else { continue }
+        for pi in 0..prims.len() {
+            let prim = prims[pi].clone()
+            let mode = json_u64(prim, "mode") ?? 4
+            if mode != 4 { continue }
+            let .Some(attrs) = prim.get_view("attributes") else { continue }
+            let .Some(pos_acc_idx) = json_u64(attrs, "POSITION") else { continue }
+            let .Some(pos_acc) = json_list_at(doc, "accessors", pos_acc_idx) else {
+                fail mesh_error("GLB POSITION accessor index is out of range")
+            }
+            let pos_type = json_str(pos_acc, "type") ?? ""
+            let pos_comp = json_u64(pos_acc, "componentType") ?? 0
+            let pos_count = json_u64(pos_acc, "count") ?? 0
+            if pos_type != "VEC3" || pos_comp != 5126 || pos_count == 0 || pos_count > CUSTOM_MESH_MAX_VERTICES {
+                fail mesh_error("GLB POSITION accessor must be non-empty VEC3 float32")
+            }
+            let .Some(bv_idx) = json_u64(pos_acc, "bufferView") else {
+                fail mesh_error("GLB POSITION accessor missing bufferView")
+            }
+            let .Some(bv) = json_list_at(doc, "bufferViews", bv_idx) else {
+                fail mesh_error("GLB POSITION bufferView index out of range")
+            }
+            let bv_off = json_u64(bv, "byteOffset") ?? 0
+            let bv_len = json_u64(bv, "byteLength") ?? 0
+            let acc_off = json_u64(pos_acc, "byteOffset") ?? 0
+            let stride = json_u64(bv, "byteStride") ?? 12
+            if stride < 12 || bv_off + bv_len > bin_bytes.len() {
+                fail mesh_error("GLB POSITION bufferView is out of bounds")
+            }
+
+            let base_vert = vertices.len().to_u32()
+            for vi in 0..pos_count {
+                let p = bv_off + acc_off + vi * stride
+                if p + 12 > bin_bytes.len() { fail mesh_error("GLB POSITION data truncated") }
+                let gx = dolly_bridge.publication.wire.get_f32_le(bin_bytes, p)
+                let gy = dolly_bridge.publication.wire.get_f32_le(bin_bytes, p + 4)
+                let gz = dolly_bridge.publication.wire.get_f32_le(bin_bytes, p + 8)
+                let sx = gx
+                let sy = -gz
+                let sz = gy
+                if std.f64.is_finite(sx) && std.f64.is_finite(sy) && std.f64.is_finite(sz) {
+                    let (nbmin, nbmax, nhas) = update_bounds(bmin, bmax, has_bounds, sx, sy, sz)
+                    bmin = nbmin
+                    bmax = nbmax
+                    has_bounds = nhas
+                }
+                vertices.push(MeshVertex { pos: [sx, sy, sz], normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0] })
+            }
+
+            if json_u64(prim, "indices") is .Some(idx_acc_i) {
+                let .Some(idx_acc) = json_list_at(doc, "accessors", idx_acc_i) else {
+                    fail mesh_error("GLB indices accessor index is out of range")
+                }
+                let icomp = json_u64(idx_acc, "componentType") ?? 0
+                let icount = json_u64(idx_acc, "count") ?? 0
+                if icount > CUSTOM_MESH_MAX_TRIANGLES * 3 {
+                    fail mesh_error("GLB index count is invalid")
+                }
+                let .Some(ibv_idx) = json_u64(idx_acc, "bufferView") else {
+                    fail mesh_error("GLB indices accessor missing bufferView")
+                }
+                let .Some(ibv) = json_list_at(doc, "bufferViews", ibv_idx) else {
+                    fail mesh_error("GLB indices bufferView index out of range")
+                }
+                let ibv_off = json_u64(ibv, "byteOffset") ?? 0
+                let iacc_off = json_u64(idx_acc, "byteOffset") ?? 0
+                let elem_size: u64 = if icomp == 5121 { 1 } else if icomp == 5123 { 2 } else if icomp == 5125 { 4 } else {
+                    fail mesh_error("GLB indices accessor has unsupported componentType")
+                }
+                for ii in 0..icount {
+                    let raw_idx = read_glb_index(bin_bytes, ibv_off + iacc_off + ii * elem_size, icomp)?
+                    if raw_idx.to_u64() >= pos_count { fail mesh_error("GLB triangle index out of range") }
+                    indices.push(base_vert + raw_idx)
+                }
+            } else {
+                for ii in 0..(pos_count - (pos_count % 3)) {
+                    indices.push(base_vert + ii.to_u32())
+                }
+            }
+        }
+    }
+
+    // Return the indexed mesh with default MSAA 8x render flags.
+    if vertices.is_empty() || indices.is_empty() {
+        fail mesh_error("GLB file contains no drawable triangle primitives")
+    }
+    CpuMesh {
+        vertices,
+        indices,
+        base_color: [1.0, 1.0, 1.0, 1.0],
+        bounds_min: bmin,
+        bounds_max: bmax,
+        render_flags: MESH_RENDER_CAST_FOG_OCCLUSION | MESH_RENDER_MSAA_8X,
+        has_textures,
+    }
+}

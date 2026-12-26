@@ -1,0 +1,89 @@
+namespace dolly_bridge
+
+/// GAME_PROGRAM is the program of the installation at `/g`.
+priv const GAME_PROGRAM: str = "/g/game/bin/win64/deadlock.exe"
+
+/// unsupported_option returns the error for an option that Dolly does not know.
+priv fn unsupported_option(shown: str) -> str { "Launch option ${shown} is not supported. ${LAUNCH_OPTIONS_HELP}" }
+
+test "launch options get their short names" {
+    let options: Vec<str> = ["-w", "640", "-h", "480", "-windowed", "-refresh", "24"]
+    assert parse_launch_options("-DEV -w 640 -HEIGHT \"0480\" -sw -refresh 24")? == options
+    assert parse_launch_options("  -w'idth' 16384 ")? == ["-w", "16384"]
+    assert parse_launch_options("-refresh 1000 -dolly-lite")?.len() == 3
+    assert parse_launch_options(" ".repeat(2048))?.is_empty()
+}
+
+test "a launch option that the game could misread is refused" {
+    let quote = "Additional launch options contain an unmatched quote."
+    let range = "Launch option -w must be between 320 and 16384."
+    let number = "Launch option -w needs an integer between 320 and 16384."
+    let cases = [
+        ("-w", number.clone()), ("-w +5", number.clone()), ("-w ٣", number.clone()), ("-w 319", range.clone()), ("-w 16385", range.clone()),
+        ("-w 99999999999999999999999", range.clone()),
+        ("it's", quote.clone()), ("\"a", quote.clone()), ("a\\", quote.clone()), ("-w 640 -width 640", "Launch option -w is repeated."),
+        ("-window -sw", "Launch option -windowed is repeated."), ("-windowed -fullscreen", "Choose either -windowed or -fullscreen, not both."),
+        ("-fullscreen -noborder", "Use -noborder with windowed mode; remove -fullscreen or -noborder."),
+        ("-w\t5", "Additional launch options must be on one line without control characters."),
+    ]
+    for (text, message) in cases { assert refusal(try parse_launch_options(text)) == message }
+    assert refusal(try parse_launch_options(" ".repeat(2049))) == "Additional launch options must be text of at most 2048 characters."
+
+    // The message shows the word after the quotes and backslashes are gone.
+    let words = [
+        ("-é", "'-é'"), ("x'y\"z'", "'xy\"z'"), ("\"it's\"", "\"it's\""), ("\"\"", "''"), ("\"a\\\"b\"", "'a\"b'"),
+        ("\"a\\\\b\"", "'a\\\\b'"), ("\"a\\b\"", "'a\\\\b'"), ("a\\ b", "'a b'"),
+    ]
+    for (text, shown) in words { assert refusal(try parse_launch_options(text)) == unsupported_option(shown) }
+}
+
+test "the command starts the game for one session" {
+    let game = fake_game("/g")
+    let overlay = "/g/game/citadel_dolly_a"
+    let console: Vec<str> = [
+        GAME_PROGRAM, "-dev", "-insecure", "-console", "-vconsole", "-vconport", "29090", "-game", "/g/game/citadel", "-w", "640", "-dx11",
+    ]
+    assert build_command(game, overlay, 29090, .None, .VConsole, "-w 640")? == console
+    let plain: Vec<str> = [GAME_PROGRAM, "-dev", "-insecure", "-console", "-netconport", "1024", "-game", "/g/game/citadel", "-dx11"]
+    assert build_command(game, overlay, 1024, .Some(DemoFile { path: "/r/a.dem" }), .NetCon, "")? == plain
+
+    // Every part is checked.
+    for other in ["/g/citadel_dolly_a", "/g/game/other", "/g/game/x/citadel_dolly_a", ""] {
+        assert refusal(try build_command(game, other, 1024, .None, .NetCon, "")) == "The temporary plugin directory must be inside this Deadlock installation."
+    }
+    let port = "Console port must be an integer from 1024 through 65535."
+    assert refusal(try build_command(game, overlay, 1023, .None, .NetCon, "")) == port
+    assert refusal(try build_command(game, overlay, 1024, .None, .NetCon, "x")) == unsupported_option("'x'")
+    let demo = DemoFile { path: "/r/a.txt" }
+    assert refusal(try build_command(game, overlay, 1024, .Some(demo), .NetCon, "")) == "Select an existing, extracted .dem replay file."
+    for number in [0i64, -1, 1023, 65536, 4295000000] { assert refusal(try check_console_port(number)) == port }
+    assert check_console_port(1024)? == 1024 && check_console_port(65535)? == 65535
+}
+
+test "only a replay that the game can play is accepted" {
+    DemoFile { path: "C:/r/a.DEM" }.check()?
+    let missing = "Select an existing, extracted .dem replay file."
+    for path in ["C:/r/a.txt", "C:/r/.dem", "C:/r.dem/a"] { assert refusal(try DemoFile { path: path.clone() }.check()) == missing }
+    assert refusal(try DemoFile { path: "C:/r/a.dem", is_file: false }.check()) == missing
+    let unsafe_path = "The replay path contains console separators. Move it to a folder without quotes, semicolons, or plus signs."
+    for path in ["C:/r/a;b.dem", "C:/a+b/a.dem", "C:/r/a\"b.dem", "C:/r/a\nb.dem"] { assert refusal(try DemoFile { path: path.clone() }.check()) == unsafe_path }
+    let recorded = refusal(try DemoFile { path: "C:/r/a.dem", is_player_recorded: true }.check())
+    assert recorded.starts_with("This demo was recorded with the in-game \"record\" command. ") && recorded.contains("back correctly: heroes and")
+}
+
+test "a running game is described" {
+    assert is_game_running(["steam.exe", "Deadlock.EXE"]) && is_game_running(["citadel.exe"])
+    assert !is_game_running(["steam.exe", "deadlock", "xdeadlock.exe"])
+    assert already_running_message([], GAME_PROGRAM).starts_with("Deadlock is already running. Exit Deadlock before using Dolly; ")
+    let own = GameProcess { pid: 7, path: "/g/game/bin/win64/deadlock.exe", session: .Some(1), window_title: "Dead \n lock" }
+    let first = "Deadlock is already running: PID 7, ${GAME_PROGRAM}, session 1, visible window \"Dead lock\"."
+    assert already_running_message([own], GAME_PROGRAM) == "${first} Dolly is configured for ${GAME_PROGRAM}. Exit Deadlock, then retry."
+
+    // A program without a known path is not from another folder.
+    let unknown = GameProcess { pid: 7 }
+    let nothing = "Deadlock is already running: PID 7, path unavailable, session unavailable, no visible window"
+    assert already_running_message([unknown.clone()], GAME_PROGRAM) == "${nothing}. Dolly is configured for ${GAME_PROGRAM}. Exit Deadlock, then retry."
+    let other = GameProcess { pid: 8, path: "/h/citadel.exe", session: .Some(0) }
+    let second = "PID 8, /h/citadel.exe, session 0, no visible window. That process is from a different installation than Dolly's selection"
+    assert already_running_message([unknown, other], GAME_PROGRAM) == "${nothing}; ${second} (${GAME_PROGRAM}). Exit Deadlock, then retry."
+}

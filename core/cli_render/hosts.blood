@@ -1,0 +1,84 @@
+namespace dolly_core.cli_render
+
+/// PathKind is what a path leads to.
+@derive(Copy, Eq)
+pub enum PathKind {
+    /// Missing means that there is nothing.
+    Missing,
+    /// File is a file.
+    File,
+    /// Folder is a folder.
+    Folder,
+    /// Other is something else, such as a device.
+    Other,
+}
+
+/// FileFault says why a file could not be read or is not a shot.
+@derive(Eq)
+pub struct FileFault {
+    /// detail is the reason in words.
+    pub detail: str,
+}
+
+/// RenderFiles looks at the user's files. It never changes one.
+pub trait RenderFiles {
+    /// whole_path returns the whole path of what the user wrote, without links and dots. "~" at the start is the user's folder.
+    /// Other paths start in a folder, or in the current folder if that text is empty.
+    fn whole_path(mut files: Self, folder: str, path: str) -> str
+    /// path_kind returns what a whole path leads to.
+    fn path_kind(mut files: Self, path: str) -> PathKind
+    /// read_start returns the first bytes of a file, up to a limit.
+    fn read_start(mut files: Self, path: str, limit: u64) -> Vec<u8> fails { FileFault }
+    /// shot_name opens a shot, checks all of it and returns its name, which can be empty.
+    fn shot_name(mut files: Self, path: str) -> str fails { FileFault }
+    /// is_stopped says whether the user has asked to stop. Dolly asks before it opens each shot.
+    fn is_stopped(mut files: Self) -> bool
+}
+
+/// OutputLost means that nobody reads the events any more, for example because the other program has ended.
+@derive(Copy, Eq)
+pub struct OutputLost {}
+
+/// RenderOutput takes the events and tells the time.
+pub trait RenderOutput {
+    /// write_line writes a line and its end, and passes it on at once.
+    fn write_line(mut out: Self, line: str) fails { OutputLost }
+    /// now_utc returns the time to the second, such as "2026-12-23T08:30:00Z".
+    fn now_utc(mut out: Self) -> str
+    /// clock_seconds returns the seconds of a clock that never goes back.
+    fn clock_seconds(mut out: Self) -> f64
+}
+
+/// RunStep is the next thing that happens to an item.
+@derive(Eq)
+pub enum RunStep {
+    /// Progress is a message for the user. More steps follow.
+    Progress {
+        /// fields is an object with the members of the event, such as {"progress": 0.5}.
+        fields: std.json.Value,
+    },
+    /// Done means that the item is complete and there is nothing more to say.
+    Done,
+    /// Reported means that the item has ended and the runner describes the result itself.
+    Reported {
+        /// result is the description.
+        result: ItemResult,
+    },
+    /// Failed means that the runner gave up.
+    Failed {
+        /// message is the reason in words.
+        message: str,
+    },
+    /// Stopped means that the user stopped the item. No other item starts after it.
+    Stopped,
+}
+
+/// ItemRunner renders one item at a time.
+pub trait ItemRunner {
+    /// start_item starts an item. The one before has ended.
+    fn start_item(mut runner: Self, item: QueueItem)
+    /// next_step waits until something happens to the item. After any step but Progress, the item has ended.
+    fn next_step(mut runner: Self) -> RunStep
+    /// stop_item gives up the item before its end, because nobody reads the events any more.
+    fn stop_item(mut runner: Self)
+}

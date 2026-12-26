@@ -1,0 +1,141 @@
+namespace dolly_ui.sound_browser
+
+/// SNAP_DISTANCE is how near a beat or a marker must be to attract a clip, in seconds.
+priv const SNAP_DISTANCE: f64 = 0.12
+
+/// CLIP_DRAG_START is how far in pixels the pointer must move before a clip moves.
+priv const CLIP_DRAG_START: f64 = 3.0
+
+/// TrackEvent is what the person asks for with the lanes.
+@derive(Copy, Eq)
+pub enum TrackEvent {
+    /// Select marks a clip, or none.
+    Select(Option<u32>),
+    /// Scrub moves the playhead to a time in seconds.
+    Scrub(f64),
+    /// Audition plays a clip.
+    Audition(u32),
+    /// Edit changes the saved track.
+    Edit(TrackEdit),
+}
+
+/// snapped returns the time nearest to another one, or that one when none is near. Of two that are equally near the first wins.
+priv fn snapped(times: [f64], time: f64) -> f64 {
+    let best: Option<f64> = .None
+    for candidate in times {
+        if best is .Some(known) && (known - time).abs() <= (candidate - time).abs() { continue }
+        best = .Some(candidate)
+    }
+    if best is .Some(found) && (found - time).abs() <= SNAP_DISTANCE { found } else { time }
+}
+
+/// toggled_bus returns the edit that silences a lane, or turns it on when all its clips are silent. A lane without clips has none.
+priv fn TrackView.toggled_bus(view: TrackView, bus: TrackBus) -> Option<TrackEdit> {
+    let .Some(track) = view.track else { return .None }
+    if !track.clips.any({ clip => clip.bus == bus }) { return .None }
+    .Some(.MuteBus { bus, is_muted: !track.is_bus_muted(bus) })
+}
+
+/// toggle_solo returns the edit that lets only one lane play, or all of them when it already plays alone.
+pub fn TrackView.toggle_solo(view: TrackView, bus: TrackBus) -> Option<TrackEvent> {
+    let .Some(track) = view.track else { return .None }
+    .Some(.Edit(.Solo(if track.solo == .Some(bus) { .None } else { .Some(bus) })))
+}
+
+/// scrub moves the playhead to the pointer.
+priv fn TrackView.scrub(mut view: TrackView, x: f64) -> Option<TrackEvent> {
+    view.playhead = std.num.clamp(view.time_at(x), 0.0, view.duration)
+    .Some(.Scrub(view.playhead))
+}
+
+/// press uses a button, grabs the scroll bar or the playhead, or marks a clip and grabs it. A press beside the clips marks none.
+pub fn TrackView.press(mut view: TrackView, at: Point) -> Option<TrackEvent> {
+    // Use a button.
+    view.hold = .None
+    if !is_large_enough(view) { return .None }
+    for bus in LANES {
+        if !mute_button(view, bus).contains(at) { continue }
+        return if view.toggled_bus(bus) is .Some(edit) { .Some(.Edit(edit)) } else { .None }
+    }
+
+    // Grab the scroll bar or the playhead.
+    let (left, right) = lane_sides(view)
+    if scroll_bar(view).contains(at) {
+        view.hold = .Some(.Bar { press: at.x, start: view.start })
+        return .None
+    }
+    if at.y <= px(view.scale, RULER_HEIGHT + 4.0) && left <= at.x && at.x <= right {
+        view.hold = .Some(.Playhead)
+        return view.scrub(at.x)
+    }
+
+    // Grab a clip.
+    if clip_at(view, at) is .Some(clip) {
+        view.selected = .Some(clip.id)
+        view.hold = .Some(.Clip(ClipDrag { id: clip.id, from: clip.start, from_bus: clip.bus, start: clip.start, bus: clip.bus, press: at.x }))
+        return .Some(.Select(.Some(clip.id)))
+    }
+
+    // Mark nothing.
+    if view.selected.is_none() { return .None }
+    view.selected = .None
+    .Some(.Select(.None))
+}
+
+/// drag moves what the person holds. The saved track changes only when they release a clip.
+pub fn TrackView.drag(mut view: TrackView, at: Point) -> Option<TrackEvent> {
+    match view.hold {
+        .Some(.Bar { press, start }) => {
+            let bar = scroll_bar(view)
+            let moved = (at.x - press) / std.num.max(1.0, bar.right - bar.left) * view.duration
+            view.start = std.num.clamp(start + moved, 0.0, view.duration - view.span)
+            .None
+        },
+        .Some(.Playhead) => view.scrub(at.x),
+        .Some(.Clip(drag)) => {
+            view.hold = .Some(.Clip(view.dragged(drag, at)))
+            .None
+        },
+        .None => .None,
+    }
+}
+
+/// dragged returns a clip that follows the pointer. A beat or a marker nearby attracts it, and the main file stays on its lane.
+priv fn TrackView.dragged(view: TrackView, drag: ClipDrag, at: Point) -> ClipDrag {
+    // Follow the pointer in time.
+    let (left, right) = lane_sides(view)
+    let time = std.num.max(0.0, drag.from + (at.x - drag.press) / std.num.max(1.0, right - left) * view.span)
+    let next = drag
+    next.start = rounded(if view.track is .Some(track) { snapped(track.snap_times, time) } else { time }, 2)
+    if (at.x - drag.press).abs() > CLIP_DRAG_START { next.has_moved = true }
+
+    // Follow it to another lane. The music lane takes only the main file.
+    if drag.id != MAIN_CLIP && view.lane_at(at.y) is .Some(bus) && bus != .Music { next.bus = bus }
+    next
+}
+
+/// release lets go of what the person holds. It returns an edit if they moved a clip.
+pub fn TrackView.release(mut view: TrackView) -> Option<TrackEvent> {
+    // Let go.
+    let hold = view.hold
+    view.hold = .None
+    let .Some(.Clip(drag)) = hold else { return .None }
+
+    // Move the clip only if it lands somewhere else.
+    if !drag.has_moved || (drag.start - drag.from).abs() <= 1e-3 && drag.bus == drag.from_bus { return .None }
+    .Some(.Edit(.Move { id: drag.id, start: drag.start, bus: drag.bus }))
+}
+
+/// double_click plays the clip under the pointer.
+pub fn TrackView.double_click(view: TrackView, at: Point) -> Option<TrackEvent> {
+    if !is_large_enough(view) { return .None }
+    if clip_at(view, at) is .Some(clip) { .Some(.Audition(clip.id)) } else { .None }
+}
+
+/// press_delete removes the marked clip.
+pub fn TrackView.press_delete(view: TrackView) -> Option<TrackEvent> { if view.selected is .Some(id) { .Some(.Edit(.Remove(id))) } else { .None } }
+
+/// press_mute turns the marked clip silent, or on again.
+pub fn TrackView.press_mute(view: TrackView) -> Option<TrackEvent> {
+    if view.selected_clip() is .Some(clip) { .Some(.Edit(.Mute { id: clip.id, is_muted: !clip.is_muted })) } else { .None }
+}

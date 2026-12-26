@@ -1,0 +1,41 @@
+namespace dolly_media.vpk_thumbs
+
+/// TILE_FOLDER is where the tiles lie below the cache folder.
+pub const TILE_FOLDER: str = "thumbs/particles"
+
+/// ThumbError says why a tile could not be made.
+@derive(Eq)
+pub enum ThumbError {
+    /// NotEffect means that text is not the path of an effect.
+    NotEffect,
+    /// File means that a file could not be written.
+    File {
+        /// path is the file.
+        path: str,
+    },
+}
+
+/// message returns the sentence shown to the user.
+pub fn ThumbError.message(e: ThumbError) -> str {
+    match e {
+        .NotEffect => "Choose a stock particle effect (particles/...vpcf)",
+        .File { path } => "The file could not be read or written: $path",
+    }
+}
+
+/// effect_path returns the plain path of an effect. It accepts capitals, backslashes and the "_c" of a compiled file.
+pub fn effect_path(text: str) -> str fails { ThumbError } {
+    let path = std.text.lower(text).replace("\\", "/")
+    if path.ends_with(".vpcf_c") { path = path[..path.len() - 2].clone() }
+    if !dolly_media.vpk_particles.is_effect_path(path) { fail ThumbError.NotEffect }
+    path
+}
+
+/// tile_name returns the file name of an effect's tile. The in-game browser computes the same name.
+pub fn tile_name(effect: str) -> str fails { ThumbError } { "${std.enc.hex_str(path_digest(effect_path(effect)?))[..16]}.png" }
+
+/// tile_path returns where an effect's tile lies below the cache folder.
+pub fn tile_path(effect: str) -> str fails { ThumbError } { "$TILE_FOLDER/${tile_name(effect)?}" }
+
+/// path_digest returns the SHA-1 of a plain path. Its bytes also vary the picture from effect to effect.
+priv fn path_digest(path: str) -> [u8; 20] { std.crypto.sha1(std.bytes.of_str(path)) }

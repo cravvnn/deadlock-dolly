@@ -1,0 +1,22 @@
+namespace dolly_media.audio
+
+/// SampleWindow is the part of a recording that belongs to a video.
+@derive(Copy, Eq)
+pub struct SampleWindow {
+    /// start is the first sample.
+    pub start: u64,
+    /// frames is the number of samples.
+    pub frames: u64,
+}
+
+/// find returns the samples for a duration that starts at an offset, both in seconds.
+pub fn SampleWindow.find(offset: f64, duration: f64, available: u64, sample_rate: u32) -> SampleWindow fails { AudioError } {
+    // Refuse numbers that name no time.
+    if !offset.is_finite() || !duration.is_finite() || duration <= 0.0 { fail AudioError.Timing }
+
+    // Compare before converting, so huge times cannot overflow.
+    let start = std.f64.round_ties_even(offset * sample_rate.to_f64())
+    let frames = std.f64.round_ties_even(duration * sample_rate.to_f64())
+    if offset < 0.0 || frames <= 0.0 || start + frames > available.to_f64() { fail AudioError.Uncovered }
+    SampleWindow { start: start.to_u64(), frames: frames.to_u64() }
+}

@@ -1,0 +1,185 @@
+namespace dolly_media.exr
+
+/// ZIP_FRAME is a frame of 3 by 18 pixels made with Python's zlib. Its second block did not shrink and is stored plain.
+priv const ZIP_FRAME: [str; 6] = [
+    "762f3101020000006368616e6e656c730063686c69737400130000005a000200000000000000010000000100000000636f6d7072657373696f6e0063",
+    "6f6d7072657373696f6e0001000000036461746157696e646f7700626f7832690010000000fffffffffeffffff010000000f0000006c696e654f7264",
+    "6572006c696e654f72646572000100000000009b000000000000001101000000000000feffffff6e000000785e6360605078e070c0e140c282062098",
+    "50b0206141c28600a080c30583070a0f143e08300001c70f810f021f245e00051e68dc30b86070c1e2044897c78e800d011b225600352dc8985130a1",
+    "60424507c89c969a8e8a8e8a9e920905fb1d6110642635e0417b240800e5615cc20e000000180000000000104100001441000018410000184100001c",
+    "4100002041",
+]
+
+/// ZIPS_FRAME is a frame of 24 by 2 pixels made with Python's zlib.
+priv const ZIPS_FRAME: [str; 6] = [
+    "762f3101020000006368616e6e656c730063686c69737400130000005a000200000000000000010000000100000000636f6d7072657373696f6e0063",
+    "6f6d7072657373696f6e0001000000026461746157696e646f7700626f7832690010000000fffffffffeffffff16000000ffffffff6c696e654f7264",
+    "6572006c696e654f72646572000100000000009b00000000000000e600000000000000feffffff43000000785e6360605078e07020614143c3848205",
+    "091b020e385c3078a0f041808181e387c00789170a0f346e185cb038e170c06347c0868815fb1d21f0800351100047642dc1ffffffff44000000785e",
+    "63703890b0a0a16142c182840d01071c2e183c50f820c0c0c0f143e083c40b85071a370c2e589c7038e0b1236043c48a84051933f63bee773ce04034",
+    "0400a20e2ec1",
+]
+
+/// Fixture describes a small frame to write. The defaults make a valid plain frame of 2 by 1 pixels.
+priv struct Fixture {
+    /// version is the version field.
+    priv version: u32 = 2,
+    /// kind is the type of the channel list.
+    priv kind: str = "chlist",
+    /// channels is the channel list.
+    priv channels: Vec<u8> = [0x5A, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0],
+    /// compression is the compression value.
+    priv compression: Vec<u8> = [0],
+    /// line_order is the line order value.
+    priv line_order: Vec<u8> = [0],
+    /// right is the right edge of the data window.
+    priv right: u32 = 1,
+    /// bottom is the bottom edge of the data window.
+    priv bottom: u32 = 0,
+    /// line is the number stored with the line.
+    priv line: u32 = 0,
+    /// size is the size stored with the line.
+    priv size: u32 = 8,
+    /// offset replaces the correct line offset.
+    priv offset: Option<u64> = .None,
+}
+
+/// unhex decodes lines of hexadecimal digits.
+priv fn unhex(lines: [str]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for line in lines {
+        for i in 0..line.len() / 2 { out.push(digit(line.byte(i * 2)) * 16 + digit(line.byte(i * 2 + 1))) }
+    }
+    out
+}
+
+/// digit returns the value of one hexadecimal digit.
+priv fn digit(b: u8) -> u8 { if b >= 0x61 { b - 0x61 + 10 } else { b - 0x30 } }
+
+/// push_attribute appends a header attribute.
+priv fn push_attribute(mut out: std.bytes.Bytes, name: str, kind: str, value: [u8]) {
+    out.push_str(name)
+    out.push_byte(0)
+    out.push_str(kind)
+    out.push_byte(0)
+    out.push_u32_le(value.len().to_u32())
+    out.push_bytes(value)
+}
+
+/// build writes a fixture with the distances 7 and 14.
+priv fn build(f: Fixture) -> Vec<u8> {
+    // Write the header.
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(20000630)
+    out.push_u32_le(f.version)
+    push_attribute(mut out, "channels", f.kind, f.channels)
+    push_attribute(mut out, "compression", "compression", f.compression)
+    let window = std.bytes.Bytes.zeroed(8)
+    window.push_u32_le(f.right)
+    window.push_u32_le(f.bottom)
+    push_attribute(mut out, "dataWindow", "box2i", window.view_of())
+
+    // Write the offset table and the line.
+    push_attribute(mut out, "lineOrder", "lineOrder", f.line_order)
+    out.push_byte(0)
+    out.push_u64_le(f.offset ?? out.len() + 8)
+    out.push_u32_le(f.line)
+    out.push_u32_le(f.size)
+    out.push_u32_le(7.0f32.to_bits())
+    out.push_u32_le(14.0f32.to_bits())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// expect_error checks that a file is refused for a reason.
+priv fn expect_error(data: [u8], message: str) needs { std.r#test.Asserts } {
+    let parsed = try DepthFrame.parse(data)
+    let found = if parsed is .Err(e) { e.message() } else { "accepted" }
+    std.r#test.assert_eq_str(message, found, message)
+}
+
+/// expect_ramp checks a frame whose distances grow by a quarter for each pixel and by a half for each line.
+priv fn expect_ramp(frame: DepthFrame, width: u64, height: u64) needs { std.r#test.Asserts } {
+    assert frame.width == width
+    assert frame.height == height
+    assert frame.distances.len() == width * height
+    for y in 0..height {
+        for x in 0..width { assert frame.distance(x, y) == .Some((y.to_f64() * 0.5 + x.to_f64() * 0.25 + 1.0).to_f32()) }
+    }
+}
+
+test "a plain frame is read" {
+    let frame = DepthFrame.parse(build(Fixture {}))?
+    assert frame == DepthFrame { width: 2, height: 1, distances: [7.0f32, 14.0f32] }
+    assert frame.distance(1, 0) == .Some(14.0f32)
+    assert frame.distance(2, 0) == .None
+    assert frame.distance(0, 1) == .None
+}
+
+test "compressed frames are read" {
+    expect_ramp(DepthFrame.parse(unhex(ZIP_FRAME))?, 3, 18)
+    expect_ramp(DepthFrame.parse(unhex(ZIPS_FRAME))?, 24, 2)
+}
+
+test "a damaged compressed frame is refused" {
+    let data = unhex(ZIP_FRAME)
+    data[190] = data[190] ^ 0xFF
+    expect_error(data, "corrupt EXR ZIP chunk")
+}
+
+test "every cut short file is refused" {
+    let files: Vec<Vec<u8>> = [build(Fixture {}), unhex(ZIP_FRAME)]
+    for whole in files {
+        for end in 0..whole.len() {
+            let parsed = try DepthFrame.parse(whole.view_of()[..end])
+            assert parsed.is_err()
+        }
+    }
+}
+
+test "other channel lists are refused" {
+    let refused = "expected exactly one unsampled FLOAT Z channel"
+    let sampled = Fixture {}.channels
+    sampled[10] = 2
+    let half = Fixture {}.channels
+    half[2] = 1
+    let longer = Fixture {}.channels
+    longer.push(0)
+    let shorter = Fixture {}.channels
+    let _ = shorter.pop()?
+    for channels in [sampled, half, longer, shorter] { expect_error(build(Fixture { channels: channels.clone() }), refused) }
+    expect_error(build(Fixture { kind: "string" }), "unexpected channels attribute")
+}
+
+test "the hint bytes of the channel list are ignored" {
+    let hinted = Fixture {}.channels
+    hinted[6] = 1
+    assert DepthFrame.parse(build(Fixture { channels: hinted }))?.width == 2
+}
+
+test "unsupported headers are refused" {
+    expect_error(b"not an exr file", "not an OpenEXR file")
+    expect_error(build(Fixture { version: 0x202 }), "unsupported EXR version 514")
+    expect_error(build(Fixture { compression: [4] }), "only uncompressed, ZIPS, and ZIP16 depth frames are supported")
+    expect_error(build(Fixture { compression: [] }), "only uncompressed, ZIPS, and ZIP16 depth frames are supported")
+    expect_error(build(Fixture { line_order: [1] }), "only increasing line order is supported")
+    expect_error(build(Fixture { right: 0xFFFFFFFF }), "unsupported frame dimensions")
+    expect_error(build(Fixture { right: 0x7FFFFFFF, bottom: 0x7FFFFFFF }), "unsupported frame dimensions")
+    expect_error(build(Fixture { bottom: 9 }), "truncated scanline table")
+}
+
+test "a line cannot lie in the header or past the end" {
+    for offset in [0u64, 8, 100, 0xFFFFFFFFFFFFFFFF, 1000] { expect_error(build(Fixture { offset: .Some(offset) }), "scanline offset out of range") }
+    expect_error(build(Fixture { line: 1 }), "unexpected scanline shape")
+    expect_error(build(Fixture { size: 4 }), "unexpected scanline shape")
+    expect_error(build(Fixture { size: 12 }), "unexpected scanline shape")
+    expect_error(build(Fixture { size: 0xFFFFFFFF }), "unexpected scanline shape")
+}
+
+test "a frame is read from a file" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write("/depth.exr", build(Fixture {}))?
+        assert DepthFrame.read("/depth.exr")?.distances == [7.0f32, 14.0f32]
+        let missing = try DepthFrame.read("/none.exr")
+        assert missing == .Err(DepthExrError.Unreadable { path: "/none.exr" })
+    }
+}

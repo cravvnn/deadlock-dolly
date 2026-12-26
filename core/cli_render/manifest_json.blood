@@ -1,0 +1,44 @@
+namespace dolly_core.cli_render
+
+/// parse_json parses a file that can start with a byte order mark, or returns none if it is not JSON.
+priv fn parse_json(bytes: [u8]) -> Option<std.json.Value> {
+    let start: u64 = if std.bytes.starts_with(bytes, [0xEF, 0xBB, 0xBF]) { 3 } else { 0 }
+    let text: Option<str> = (try std.text.from_utf8(bytes[start..].to_vec())).ok()
+    let .Some(content) = text else { return .None }
+    (try std.json.Value.parse(content)).ok()
+}
+
+/// repeated_field returns the first name that is in one object twice, or none. It looks into every list and object.
+priv fn repeated_field(value: std.json.Value) -> Option<str> {
+    // Lists have no names.
+    if value is .List { items } {
+        for i in 0..items.len() { if repeated_field(items[i]) is .Some(name) { return .Some(name) } }
+    }
+
+    // Look at the content of each member before its own name, as the parser of the Python version does.
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() { if repeated_field(values[i]) is .Some(name) { return .Some(name) } }
+        let seen: Set<str> = Set.new()
+        for i in 0..keys.len() { if !seen.insert(keys[i].clone()) { return .Some(keys[i].clone()) } }
+    }
+    .None
+}
+
+/// unknown_fields returns the names in an object that are not in a list, in order and with commas between them.
+priv fn unknown_fields(value: std.json.Value, known: [str]) -> str {
+    let unknown: Vec<str> = []
+    if value is .Object { keys, .. } {
+        for i in 0..keys.len() { if !known.any({ name => name == keys[i] }) { unknown.push(keys[i].clone()) } }
+    }
+    unknown.sort()
+    std.text.join(unknown, ", ")
+}
+
+/// whole_number returns a number without a point or an exponent. Neither true nor 60.0 is one.
+priv fn whole_number(value: std.json.Value) -> Option<i64> {
+    let .Number { value: number } = value else { return .None }
+    (try std.num.parse_i64(number.text)).ok()
+}
+
+/// shown returns a value for a message, with quotes around text.
+priv fn shown(value: std.json.Value) -> str { if value.as_str() is .Some(text) { "'$text'" } else { value.encode() } }

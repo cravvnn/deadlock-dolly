@@ -1,0 +1,115 @@
+namespace dolly_bridge
+
+/// CAMERA_EXT_OFFSET is where the camera guard and modifiers start in the shared memory.
+pub const CAMERA_EXT_OFFSET: u64 = 2296256
+/// CAMERA_EXT_BYTES is the size of their message.
+pub const CAMERA_EXT_BYTES: u64 = 256
+/// MODIFIER_ROWS is the number of modifiers that a camera can have.
+pub const MODIFIER_ROWS: u64 = 5
+
+/// ModifierKind selects how a modifier moves the camera.
+@derive(Copy, Eq)
+pub enum ModifierKind {
+    /// Nothing leaves the camera alone.
+    Nothing,
+    /// SpringDrag bounces it like a spring.
+    SpringDrag,
+    /// Handheld shakes it like a hand.
+    Handheld,
+    /// HorizonLock turns it toward a fixed roll.
+    HorizonLock,
+    /// OrbitOffset moves it around in a circle.
+    OrbitOffset,
+    /// SafeMath raises it by a formula or a wave.
+    SafeMath,
+}
+
+/// MODIFIER_KINDS lists the kinds by the number that the game uses.
+priv const MODIFIER_KINDS: [ModifierKind; 6] = [.Nothing, .SpringDrag, .Handheld, .HorizonLock, .OrbitOffset, .SafeMath]
+
+/// CameraModifier changes the camera's pose while it plays.
+@derive(Eq)
+pub struct CameraModifier {
+    /// kind selects what the modifier does.
+    pub kind: ModifierKind,
+    /// is_enabled turns it on.
+    pub is_enabled: bool = true,
+    /// weight is how much of it applies, from 0 to 1.
+    pub weight: f64 = 1.0,
+    /// values holds four numbers whose meaning depends on the kind.
+    pub values: [f64; 4] = [0.0, 0.0, 0.0, 0.0],
+    /// seed makes one shake different from another and is at least 1.
+    pub seed: u32 = 1,
+    /// formula is the text that `SafeMath` evaluates, or empty for a wave. The game does not receive it.
+    pub formula: str = "",
+}
+
+/// CameraExt is the state of the camera guard and the modifiers. A number that is out of range is held to the nearest one allowed.
+@derive(Eq)
+pub struct CameraExt {
+    /// has_guard keeps the camera out of walls and the floor.
+    pub has_guard: bool = false,
+    /// overrides_clip replaces the game's nearest and farthest drawn distance.
+    pub overrides_clip: bool = false,
+    /// drags_nodes lets the person drag camera keys in the view.
+    pub drags_nodes: bool = true,
+    /// cushion is the distance to keep from walls, from 4 to 96.
+    pub cushion: f64 = 18.0,
+    /// floor_clearance is the height to keep above the floor, from 4 to 64.
+    pub floor_clearance: f64 = 12.0,
+    /// near_clip is the nearest drawn distance, from 1 to 128.
+    pub near_clip: f64 = 4.0,
+    /// far_clip is the farthest drawn distance, from 512 to 65536.
+    pub far_clip: f64 = 24000.0,
+    /// modifiers lists the modifiers, of which the first five count.
+    pub modifiers: Vec<CameraModifier> = [],
+}
+
+/// push_modifier appends one modifier.
+priv fn push_modifier(mut out: Block, modifier: CameraModifier) fails { BridgeError } {
+    // Write the kind, the numbers, and the seed.
+    let kind = MODIFIER_KINDS.find_index({ kind => kind == modifier.kind }).unwrap_or(0).to_u32()
+    out.words([kind, flag(modifier.is_enabled, 1)])
+    out.float(fit(modifier.weight, 0.0, 1.0, 1.0))?
+    for value in modifier.values { out.float(fit(value, -10000.0, 10000.0, 0.0))? }
+    out.words([std.num.max(modifier.seed, 1), 0, 0])
+}
+
+/// pack returns the message with the guard and the modifiers. An odd sequence is rounded down to an even one.
+pub fn CameraExt.pack(ext: CameraExt, sequence: u32) -> Vec<u8> fails { BridgeError } {
+    // Write the guard.
+    let out = new_block("DLYCAM02")
+    let count = std.num.min(ext.modifiers.len(), MODIFIER_ROWS)
+    out.words([sequence & ~1, 1, flag(ext.has_guard, 1) | flag(ext.overrides_clip, 2) | flag(ext.drags_nodes, 8), count.to_u32()])
+    out.floats([fit(ext.cushion, 4.0, 96.0, 18.0), fit(ext.floor_clearance, 4.0, 64.0, 12.0)])?
+    out.floats([fit(ext.near_clip, 1.0, 128.0, 4.0), fit(ext.far_clip, 512.0, 65536.0, 24000.0)])?
+
+    // Write the modifiers.
+    for index in 0..count { push_modifier(mut out, ext.modifiers[index])? }
+    out.fill(CAMERA_EXT_BYTES)
+    out.finish()
+}
+
+/// parse_camera_ext reads a message with the guard and the modifiers.
+pub fn parse_camera_ext(data: [u8]) -> CameraExt fails { BridgeError } {
+    // Check that this version knows the format.
+    if data.len() < CAMERA_EXT_BYTES { fail refused("DLYCAM02 buffer too short") }
+    if !has_magic(data, "DLYCAM02") || word_at(data, 12) != 1 { fail refused("Invalid DLYCAM02 header") }
+
+    // Read the modifiers in use.
+    let modifiers: Vec<CameraModifier> = []
+    for row in 0..std.num.min(word_at(data, 20).to_u64(), MODIFIER_ROWS) {
+        let at = 40 + row * 40
+        let code = word_at(data, at).to_u64()
+        let values = [float_at(data, at + 12), float_at(data, at + 16), float_at(data, at + 20), float_at(data, at + 24)]
+        let kind = if code < MODIFIER_KINDS.len() { MODIFIER_KINDS[code] } else { ModifierKind.Nothing }
+        modifiers.push(CameraModifier { kind, is_enabled: word_at(data, at + 4) != 0, weight: float_at(data, at + 8), values, seed: word_at(data, at + 28) })
+    }
+
+    // Read the guard.
+    let flags = word_at(data, 16)
+    CameraExt {
+        has_guard: flags & 1 != 0, overrides_clip: flags & 2 != 0, drags_nodes: flags & 8 != 0, cushion: float_at(data, 24),
+        floor_clearance: float_at(data, 28), near_clip: float_at(data, 32), far_clip: float_at(data, 36), modifiers: move modifiers,
+    }
+}

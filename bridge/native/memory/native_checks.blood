@@ -1,0 +1,69 @@
+namespace dolly_bridge
+
+/// STAGE_PREFIX starts the name of a session on the stage, which has a map instead of a replay.
+priv const STAGE_PREFIX: str = "stage:"
+
+/// check_number returns a time or an amount, or fails unless it is finite and not below zero.
+priv fn check_number(value: f64, label: str, is_positive: bool) -> f64 fails { NativeError } {
+    if !value.is_finite() || value < 0.0 || is_positive && value == 0.0 {
+        fail NativeError.Invalid("${label} must be ${if is_positive { "positive" } else { "nonnegative" }} and finite")
+    }
+    value
+}
+
+/// check_process returns the number of a process, which is never zero.
+priv fn check_process(pid: u32) -> u32 fails { NativeError } {
+    if pid == 0 { fail NativeError.Invalid("Native camera requires a valid process ID") }
+    pid
+}
+
+/// is_stage_session reports whether a name is of a session on the stage.
+pub fn is_stage_session(name: str) -> bool {
+    if !name.starts_with(STAGE_PREFIX) { return false }
+    let map = name[STAGE_PREFIX.len()..name.len()]
+    let is_plain = std.bytes.of_str(map).all({ byte => byte >= 'a' && byte <= 'z' || is_ascii_digit(byte) || byte == '_' })
+    !map.is_empty() && map.len() <= 64 && is_plain
+}
+
+/// check_session_name fails unless a name can tell the game which replay or stage the camera is for.
+/// `missing` and `long` are the messages for a name that is not usable and for one that does not fit.
+priv fn check_session_name(name: str, missing: str, long: str) fails { NativeError } {
+    if name.is_empty() || std.bytes.of_str(name).any({ byte => byte == 0 || byte == '\r' || byte == '\n' }) { fail NativeError.Invalid(missing.clone()) }
+    if name.starts_with(STAGE_PREFIX) && !is_stage_session(name) {
+        fail NativeError.Invalid("Stage session names must be stage:<map> with a lowercase map name")
+    }
+    if name.len() >= 512 { fail NativeError.Invalid(long.clone()) }
+}
+
+/// native_memory_name returns the name under which Windows shares a session's memory.
+/// `token` is 32 random hexadecimal digits, which keep other programs from guessing the name.
+pub fn native_memory_name(token: str) -> str fails { NativeError } {
+    if !is_lower_hex(token, 32) { fail NativeError.Invalid("Native camera session token must be 32 lowercase hex digits") }
+    "Local\\DeadlockDollyNative_${token}"
+}
+
+/// intensity_bits returns how many particles fall as the six bits that the game reads.
+priv fn intensity_bits(intensity: f64) -> u32 { fit((intensity * 20.0).round_ties_even(), 2.0, 63.0, 2.0).to_u32() }
+
+/// check_particles fails when the game cannot show the particles.
+priv fn check_particles(particles: Particles) fails { NativeError } {
+    // The game's own limits are the same.
+    let height = check_number(particles.spawn_height, "Particle spawn height", true)?
+    if height < 100.0 || height > 1500.0 { fail NativeError.Invalid("Particle spawn height must be between 100 and 1500") }
+    if particles.preset >= 8 { fail NativeError.Invalid("Choose a particle preset from the library") }
+    let intensity = check_number(particles.intensity, "Particle intensity", true)?
+    if intensity < 0.25 || intensity > 3.0 { fail NativeError.Invalid("Particle intensity must be between 0.25 and 3") }
+}
+
+/// particle_flags returns the particles as bits of the camera's flags, or zero while none fall.
+priv fn particle_flags(particles: Particles) -> u32 {
+    if !particles.is_enabled { return 0 }
+    let height = particles.spawn_height.round_ties_even().to_u32()
+    8 | flag(particles.despawns_on_ground, 32) | particles.preset << 6 | intensity_bits(particles.intensity) << 10 | height << 16
+}
+
+/// check_pose fails unless seven numbers are a camera's place, angles, and framing.
+priv fn check_pose(pose: [f64; 7]) fails { NativeError } {
+    let is_near = pose.all({ value => value.is_finite() && value.abs() <= 1e8 })
+    if !is_near || pose[6] < 0.25 || pose[6] > 8.0 { fail NativeError.Invalid("Manual camera pose is invalid") }
+}

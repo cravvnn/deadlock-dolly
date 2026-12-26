@@ -1,0 +1,262 @@
+namespace dolly_anim.audio
+
+/// read parses the text of a track and checks it.
+priv fn read(text: str) -> AudioTrack fails { AudioError, std.json.Bad } {
+    AudioTrack.from_json(std.json.Value.parse(text)?)?
+}
+
+/// refusal returns the message of the error that a track text gives, or no text when it reads.
+priv fn refusal(text: str) -> str {
+    try {
+        let _ = read(text)?
+        ""
+    } catch {
+        AudioError { message } => message,
+        std.json.Bad { .. } => "bad json"
+    }
+}
+
+/// REFUSALS holds every damaged track text with the message that it gives.
+priv const REFUSALS: [(str, str); 18] = [
+    ("[1]", "Anim audio must be an object"),
+    ("{\"zeta\":1,\"alef\":2}", "Anim audio has unknown fields: alef, zeta"),
+    ("{\"path\":5}", "Anim audio path must be text no longer than 1024 characters"),
+    ("{\"path\":\"a\",\"bpm\":true}", "Anim audio BPM must be a number"),
+    ("{\"path\":\"a\",\"gain_db\":1e999}", "Anim audio gain must be finite"),
+    ("{\"path\":\"a\",\"muted\":1}", "Anim audio muted must be true or false"),
+    ("{\"path\":\"a\",\"beats\":5}", "Anim audio beats must be a list"),
+    ("{\"path\":\"a\",\"waveform_peaks\":[\"x\"]}", "Anim audio waveform peak must be a number"),
+    ("{\"path\":\"a\",\"bus\":\"drums\"}", "Anim audio bus must be one of voice, sfx, music"),
+    ("{\"path\":\"a\",\"bus_muted\":\"voice\"}", "Anim audio bus_muted must be a list of bus names"),
+    ("{\"path\":\"a\",\"bus_solo\":5}", "Anim audio bus_solo must be text"),
+    ("{\"markers\":{}}", "Audio markers must be a list"),
+    ("{\"markers\":[{\"label\":\"x\"}]}", "Audio marker 0 is missing its time"),
+    ("{\"markers\":[{\"time_s\":1,\"label\":5}]}", "Audio marker 0 label must be text"),
+    ("{\"clips\":[{\"path\":\" \"}]}", "Audio clip 0 is missing its file path"),
+    ("{\"clips\":[{\"path\":\"a\",\"id\":2},{\"path\":\"b\",\"id\":2}]}", "Audio clip 1 id must be a unique positive integer"),
+    ("{\"clips\":[{\"path\":\"a\",\"id\":0}]}", "Audio clip 0 id must be a unique positive integer"),
+    ("{\"clips\":[{\"path\":\"a\",\"start_s\":\"x\"}]}", "Audio clip 0 start must be a number"),
+]
+
+test "a full track survives the round trip" {
+    // The text names every member of a track.
+    let a1 = "{\"path\":\"C:/a/song.wav\",\"name\":\"Song\",\"duration_s\":32.5,\"offset_s\":1.5,"
+    let a2 = "\"gain_db\":-3.25,\"muted\":true,\"snap_beats\":true,\"include_in_export\":true,\"bpm\":120.0,"
+    let a3 = "\"beats\":[0.5,1.0],\"markers\":[{\"time_s\":4.0,\"label\":\"Drop\"}],\"waveform_peaks\":[0.125,1.0],"
+    let a4 = "\"bus\":\"sfx\",\"clips\":[{\"id\":3,\"path\":\"v.wav\",\"name\":\"Line\",\"bus\":\"voice\","
+    let a5 = "\"start_s\":2.0,\"duration_s\":1.5,\"gain_db\":-6.0,\"muted\":true}],\"export_stems\":true,"
+    let a6 = "\"auto_duck\":true,\"duck_amount_db\":-6.0,\"bus_muted\":[\"voice\",\"music\"],\"bus_solo\":\"sfx\"}"
+    let text = "$a1$a2$a3$a4$a5$a6"
+
+    // The track holds every field as written.
+    let beats: Vec<f64> = [0.5, 1.0]
+    let markers: Vec<Marker> = [Marker { time: 4.0, label: "Drop" }]
+    let peaks: Vec<f64> = [0.125, 1.0]
+    let clip = AudioClip { id: 3, path: "v.wav", name: "Line", bus: .Voice, start: 2.0, duration: 1.5, gain_db: -6.0, is_muted: true }
+    let clips: Vec<AudioClip> = [clip]
+    let buses: Vec<Bus> = [.Voice, .Music]
+    let want = AudioTrack {
+        path: "C:/a/song.wav", name: "Song", duration: 32.5, offset: 1.5, gain_db: -3.25, is_muted: true,
+        snaps_to_beats: true, is_exported: true, bpm: 120.0, beats: beats, markers: markers, peaks: peaks,
+        bus: .Sfx, clips: clips, exports_stems: true, ducks_music: true, duck_db: -6.0, muted_buses: buses,
+        solo: .Some(.Sfx),
+    }
+
+    // Reading gives that track and writing gives the same text.
+    let track = read(text)?
+    assert track == want
+    assert std.json.encode(track.to_json()?) == text
+}
+
+test "defaults stay out of the saved form" {
+    // A path alone gives a track with defaults, named after its file.
+    let e1 = "{\"path\":\"C:/a/song.wav\",\"name\":\"song.wav\",\"duration_s\":0.0,"
+    let e2 = "\"offset_s\":0.0,\"gain_db\":0.0,\"muted\":false,\"snap_beats\":false,\"include_in_export\":false,"
+    let e3 = "\"bpm\":0.0,\"beats\":[],\"markers\":[],\"waveform_peaks\":[]}"
+    let track = read("{\"path\":\"C:/a/song.wav\"}")?
+    assert std.json.encode(track.to_json()?) == "$e1$e2$e3"
+}
+
+test "a track without files and markers is empty" {
+    // Null, an empty object and a track without a path all read as empty.
+    let empty = AudioTrack {}
+    assert read("null")? == empty
+    assert read("{}")? == empty
+    assert read("{\"bpm\":90,\"muted\":\"x\"}")? == empty
+    assert std.json.encode(empty.to_json()?) == "{}"
+}
+
+test "numbers move into their range and are rounded" {
+    // Each number is beyond its limit.
+    let peaks: Vec<f64> = [-1.0, 0.12345, 2.0]
+    let raw = AudioTrack { path: "a", duration: 5000.0, offset: -700.0, gain_db: 20.0, bpm: 300.0, duck_db: -99.0, peaks: peaks }
+    let fixed = raw.checked()?
+    assert fixed.duration == 3600.0 && fixed.offset == -600.0
+    assert fixed.gain_db == 12.0 && fixed.bpm == 240.0
+    assert fixed.duck_db == -24.0
+    assert fixed.peaks.len() == 3 && fixed.peaks[0] == 0.0
+    assert fixed.peaks[1] == 0.123 && fixed.peaks[2] == 1.0
+
+    // A tempo has a lowest value, and one below zero is not known.
+    let slow = AudioTrack { path: "a", bpm: 10.0 }
+    assert slow.checked()?.bpm == 40.0
+    let low = AudioTrack { path: "a", bpm: -5.0 }
+    assert low.checked()?.bpm == 0.0
+
+    // Gains and ducking round to hundredths and tenths.
+    let gain = AudioTrack { path: "a", gain_db: -3.456 }
+    assert gain.checked()?.gain_db == -3.46
+    let duck = AudioTrack { path: "a", duck_db: -7.77 }
+    assert duck.checked()?.duck_db == -7.8
+
+    // A gain that is not a number is refused.
+    let nan = AudioTrack { path: "a", gain_db: std.f64.NAN }
+    let refused = try nan.checked()
+    assert refused is .Err(e) && e.message == "Anim audio gain must be finite"
+}
+
+test "long lists are cut and beats are sorted" {
+    // Beats are sorted and twins within a millisecond are dropped.
+    let mixed: Vec<f64> = [2.0, 0.5, 1.0005, 1.0]
+    let t5a = AudioTrack { path: "a", beats: mixed }
+    let f5a = t5a.checked()?
+    assert f5a.beats.len() == 3
+    assert f5a.beats[0] == 0.5 && f5a.beats[1] == 1.0 && f5a.beats[2] == 2.0
+
+    // Beats more than a millisecond apart both stay.
+    let close: Vec<f64> = [1.0, 1.0011]
+    let t5b = AudioTrack { path: "a", beats: close }
+    let f5b = t5b.checked()?
+    assert f5b.beats.len() == 2 && f5b.beats[1] == 1.0011
+
+    // A long list of beats is cut to 512 and a long list of peaks to 256.
+    let beats: Vec<f64> = []
+    for i in 0..600 {
+        beats.push(i.to_f64() * 0.1)
+    }
+    let t5c = AudioTrack { path: "a", beats: beats }
+    assert t5c.checked()?.beats.len() == 512
+    let peaks: Vec<f64> = []
+    for i in 0..300 {
+        peaks.push(i.to_f64() / 1000.0)
+    }
+    let t5d = AudioTrack { path: "a", peaks: peaks }
+    assert t5d.checked()?.peaks.len() == 256
+
+    // Seventy markers become sixty four, with the last at time 63.
+    let marks: Vec<Marker> = []
+    for i in 0..70 {
+        marks.push(Marker { time: i.to_f64() })
+    }
+    let t5e = AudioTrack { path: "a", markers: marks }
+    let f5e = t5e.checked()?
+    assert f5e.markers.len() == 64 && f5e.markers[63].time == 63.0
+}
+
+test "markers are sorted and their labels are cleaned" {
+    // Markers are sorted by time and twins at almost the same time go to the later one.
+    let raw: Vec<Marker> = [Marker { time: 4.0, label: "Drop" }, Marker { time: 4.03, label: "Later" }, Marker { time: 2.56 }]
+    let t6 = AudioTrack { path: "a", markers: raw }
+    let f6 = t6.checked()?
+    assert f6.markers.len() == 2
+    assert f6.markers[0].time == 2.56 && f6.markers[0].label == ""
+    assert f6.markers[1].time == 4.03 && f6.markers[1].label == "Later"
+
+    // Control characters and outer spaces are removed from a label.
+    let tabbed = AudioTrack { path: "a", markers: [Marker { time: 1.0, label: " a\tb " }] }
+    let t6b = tabbed.checked()?
+    assert t6b.markers[0].label == "ab"
+
+    // A label is cut to 32 characters and the space left at the end is trimmed.
+    let ys = ""
+    for _ in 0..31 {
+        ys = "${ys}y"
+    }
+    let long = AudioTrack { path: "a", markers: [Marker { time: 1.0, label: "${ys} z" }] }
+    let f6c = long.checked()?
+    assert f6c.markers[0].label == ys
+
+    // Forty letters become the first 32.
+    let xs = ""
+    for _ in 0..40 {
+        xs = "${xs}x"
+    }
+    let thirtytwo = ""
+    for _ in 0..32 {
+        thirtytwo = "${thirtytwo}x"
+    }
+    let wide = AudioTrack { path: "a", markers: [Marker { time: 1.0, label: xs }] }
+    let f6d = wide.checked()?
+    assert f6d.markers[0].label == thirtytwo
+}
+
+test "clips are sorted and given ids" {
+    // The clips are sorted by their start, and the ones without an id get new ones.
+    let clips: Vec<AudioClip> = [
+        AudioClip { path: "a.wav", start: 0.0 }, AudioClip { id: 7, path: "b.wav" }, AudioClip { path: "c.wav", start: -1.0 },
+    ]
+    let t7 = AudioTrack { path: "t", clips: clips }
+    let f7 = t7.checked()?
+    let want: Vec<AudioClip> = [
+        AudioClip { id: 8, path: "c.wav", name: "c.wav", start: -1.0 },
+        AudioClip { id: 1, path: "a.wav", name: "a.wav", start: 0.0 },
+        AudioClip { id: 7, path: "b.wav", name: "b.wav", start: 0.0 },
+    ]
+    assert f7.clips == want
+}
+
+test "names come from the paths" {
+    // The file name is taken from the path, on either kind of slash.
+    let win = AudioTrack { path: "C:\\snd\\b.mp3" }
+    assert win.checked()?.name == "b.mp3"
+    let folder = AudioTrack { path: "a/b/" }
+    assert folder.checked()?.name == "b"
+    let drive = AudioTrack { path: "D:x.wav" }
+    assert drive.checked()?.name == "x.wav"
+    let bare = AudioTrack { path: "D:" }
+    assert bare.checked()?.name == ""
+
+    // Spaces around a path are trimmed before the name is taken.
+    let spaced = AudioTrack { path: "  v.ogg " }
+    let fixed = spaced.checked()?
+    assert fixed.path == "v.ogg" && fixed.name == "v.ogg"
+
+    // A long name is cut to 128 characters.
+    let ns = ""
+    for _ in 0..140 {
+        ns = "${ns}n"
+    }
+    let short = ""
+    for _ in 0..128 {
+        short = "${short}n"
+    }
+    let named = AudioTrack { path: "a.wav", name: ns }
+    let cut = named.checked()?
+    assert cut.name == short
+}
+
+test "buses are named and sorted" {
+    // A repeated bus list is sorted and holds each bus once.
+    let track = AudioTrack { path: "a", muted_buses: [.Music, .Voice, .Music] }
+    let fixed = track.checked()?
+    let want: Vec<Bus> = [.Voice, .Music]
+    assert fixed.muted_buses == want
+
+    // Bus names are matched without case or surrounding space.
+    assert Bus.from_name(" SFX ") == .Some(.Sfx)
+    assert Bus.from_name("voice") == .Some(.Voice)
+    assert Bus.from_name("music") == .Some(.Music)
+    assert Bus.from_name("drums") == .None
+
+    // Each bus has its label, and a missing bus name means music.
+    assert Bus.Voice.label() == "Voice" && Bus.Sfx.label() == "SFX" && Bus.Music.label() == "Music"
+    assert read("{\"path\":\"a\",\"bus\":null}")?.bus == Bus.Music
+    assert read("{\"path\":\"a\",\"bus\":\"\"}")?.bus == Bus.Music
+}
+
+test "damaged track text gives its message" {
+    // Each damaged text gives the message that it is known for.
+    for (text, want) in REFUSALS {
+        assert refusal(text) == want
+    }
+}

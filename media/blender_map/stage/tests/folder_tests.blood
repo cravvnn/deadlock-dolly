@@ -1,0 +1,78 @@
+namespace dolly_media.blender_map.stage
+
+test "exported maps go to the drive of the game" {
+    // The setting wins. Otherwise the folder for local data is the place, unless the game is on another drive.
+    let home = CacheHome { local: "C:\\Users\\a\\AppData\\Local" }
+    let near = "C:\\Users\\a\\AppData\\Local\\DeadlockDolly\\blender_maps"
+    assert cache_folder_in(.Windows, CacheHome { chosen: "  E:\\maps ", local: "C:\\x" }, "D:\\g") == "E:\\maps"
+    assert cache_folder_in(.Windows, home, "c:\\Steam\\steamapps\\common\\Deadlock") == near && cache_folder_in(.Windows, home, "") == near
+    assert cache_folder_in(.Windows, home, "D:\\Steam\\SteamApps\\common\\Deadlock") == "D:\\Steam\\DeadlockDollyCache\\blender_maps"
+    assert cache_folder_in(.Windows, home, "D:\\Games\\Deadlock") == "D:\\DeadlockDollyCache\\blender_maps"
+
+    // Other systems have no drives.
+    assert cache_folder_in(.Posix, CacheHome { local: "/home/a/.cache" }, "/games/steamapps/x") == "/home/a/.cache/DeadlockDolly/blender_maps"
+}
+
+test "a map's key is that of the Python version" {
+    provide { std.sys.MemFs } {
+        // Python hashes the name, the size and the time in nanoseconds.
+        dolly_media.blender_map.put_file("/maps/town.vpk", "hello")?
+        let time = std.sys.Fs.stat("/maps/town.vpk")?.modified.ns
+        assert archive_key("/maps/town.vpk") == .Some(std.enc.hex_32(std.crypto.sha256(std.bytes.of_str("town.vpk:5:$time")))[..16].clone())
+        assert archive_key("/maps/none.vpk").is_none()
+
+        // A new size changes the key.
+        let old = archive_key("/maps/town.vpk")
+        dolly_media.blender_map.put_file("/maps/town.vpk", "hello again")?
+        assert archive_key("/maps/town.vpk") != old
+    }
+}
+
+/// MODEL_TEXT is the document of a model with two meshes.
+priv const MODEL_TEXT: str = "{\"nodes\":[{\"mesh\":0},{\"mesh\":1}]} "
+
+/// put_model writes what Source2Viewer makes of a model.
+priv fn put_model(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.bytes.Bytes.new()
+    file.push_str("glTF")
+    file.push_u32_le(2)
+    file.push_u32_le(20 + MODEL_TEXT.len().to_u32())
+    file.push_u32_le(MODEL_TEXT.len().to_u32())
+    file.push_str("JSON")
+    file.push_str(MODEL_TEXT)
+    let target = "/viewer/$path.vmdl_c/$path.glb"
+    std.sys.Fs.make_dir_all(std.path.parent(target) ?? "/")?
+    std.sys.Fs.write(target, std.bytes.Bytes.into_vec(move file))?
+}
+
+test "models come from the archive once" {
+    provide { std.sys.MemFs, dolly_media.blender_map.MapTools.FakeViewer } {
+        // Dolly's copy of a model stands for the original. Empty names, a second mention and a path out of the folder do not count.
+        dolly_media.blender_map.put_file("/game/game/citadel/pak01_dir.vpk", "pak")?
+        put_model("models/heroes/a")?
+        put_model("models/props/b")?
+        dolly_media.blender_map.put_file("/data/models/heroes/a.vmdl_c", "m_nDefaultMeshGroupMask = 1 m_refMeshGroupMasks = [1, 2]")?
+        let names: Vec<str> = [
+            "models/heroes/a.vmdl", "", "models/dolly_stock/props/b.vmdl", "models/heroes/a.vmdl",
+            "models/none.vmdl", "../../x.vmdl", "C:/x.vmdl",
+        ]
+        let found = export_models("/game", names, "/cache")
+        let folder = "/cache/hero_glbs/${archive_key("/game/game/citadel/pak01_dir.vpk") ?? ""}"
+        assert found == [
+            ExportedModel { name: "models/heroes/a.vmdl", path: "$folder/models/heroes/a.glb" },
+            ExportedModel { name: "models/dolly_stock/props/b.vmdl", path: "$folder/models/props/b.glb" },
+        ]
+        assert !dolly_media.blender_map.fake_text("/log").contains("x.vmdl")
+
+        // The hidden mesh has its mark.
+        let text = std.text.from_utf8_lossy(std.sys.Fs.read(found[0].path)?)
+        assert text.contains("{\"mesh\":1,\"extras\":{\"dolly_hidden_default_bodygroup\":true}}") && !text.contains("{\"mesh\":0,")
+
+        // The second time, only the missing one gets another try. A damaged file counts as missing.
+        std.sys.Fs.remove("/log")?
+        assert export_models("/game", names, "/cache") == found && !dolly_media.blender_map.fake_text("/log").contains("models/heroes")
+        dolly_media.blender_map.put_file(found[1].path, "glTF")?
+        assert export_models("/game", names, "/cache") == found && dolly_media.blender_map.fake_text("/log").contains("models/props/b.vmdl_c")
+        assert export_models("/nowhere", names, "/cache").is_empty()
+    }
+}

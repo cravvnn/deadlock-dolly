@@ -1,0 +1,49 @@
+namespace dolly_media.blender_map.gltf
+
+/// World is the glTF file of a whole map.
+pub struct World {
+    /// document is the content of the file.
+    pub document: std.json.Value,
+    /// folder is the folder with the file. The other files of the map are in it.
+    pub folder: str,
+    /// parents holds the parent of each node, or none for a node at the top.
+    pub parents: Vec<Option<u64>>,
+    /// places holds where each node is, or none for a node outside the scene.
+    pub places: Vec<Option<Matrix>>,
+}
+
+/// open reads the file of a map and finds the place of each node.
+pub fn World.open(path: str) -> World needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => fail dolly_media.blender_map.file_error(path) }
+    let document = std.json.Value.parse_bytes(bytes) catch { std.json.Bad { .. } => fail dolly_media.blender_map.bad_world("the file is not JSON") }
+    World.from_document(document, std.path.parent(path) ?? ".")?
+}
+
+/// from_document finds the place of each node in a document. A node can have only one parent.
+pub fn World.from_document(document: std.json.Value, folder: str) -> World fails { dolly_media.blender_map.MapError } {
+    // Start with the nodes at the top of the scene.
+    let count = list_length(document, "nodes")
+    let parents: Vec<Option<u64>> = Vec.filled(count, .None)
+    let places: Vec<Option<Matrix>> = Vec.filled(count, .None)
+    let waiting: Vec<(u64, Option<u64>)> = [(at, .None) for at in scene_roots(document)?]
+
+    // Each node adds its children, so a loop would visit a node twice.
+    while waiting.len() > 0 {
+        let (at, parent) = waiting[waiting.len() - 1]
+        waiting.truncate(waiting.len() - 1)
+        let node = entry(document, "nodes", at)?
+        if places[at].is_some() { fail dolly_media.blender_map.bad_world("node $at has two parents") }
+        let above = if parent is .Some(p) { places[p] ?? IDENTITY } else { IDENTITY }
+        places[at] = .Some(above.times(node_matrix(node)?))
+        parents[at] = parent
+        for child in counts_of(node, "children")? { waiting.push((child, .Some(at))) }
+    }
+    World { document: document.clone(), folder: folder.clone(), parents, places }
+}
+
+/// scene_roots returns the nodes at the top of the scene.
+priv fn scene_roots(document: std.json.Value) -> Vec<u64> fails { dolly_media.blender_map.MapError } {
+    // A file without scenes has no nodes to show.
+    if list_length(document, "scenes") == 0 { return [] }
+    counts_of(entry(document, "scenes", count_at(document, "scene")? ?? 0)?, "nodes")?
+}

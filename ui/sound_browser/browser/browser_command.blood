@@ -1,0 +1,69 @@
+namespace dolly_ui.sound_browser
+
+/// BrowserCommand is work that the caller does for the browser. The caller runs the commands of a list in order.
+@derive(Eq)
+pub enum BrowserCommand {
+    /// Search asks for sounds. The caller answers with SoundBrowser.show_results.
+    Search(SearchRequest),
+    /// StopPlayer silences the player.
+    StopPlayer,
+    /// Decode asks for a sound of the game. The caller keeps the samples and answers with SoundBrowser.decoded or SoundBrowser.play_failed.
+    Decode {
+        /// ticket is the number to answer with.
+        ticket: u64,
+        /// path is where the sound lies in the archive.
+        path: str,
+    },
+    /// PlayDecoded plays the samples of a ticket. The caller waits until they end and then some seconds more, and calls SoundBrowser.play_ended.
+    PlayDecoded {
+        /// ticket is the number to answer with.
+        ticket: u64,
+        /// rest is how long to wait after the sound in seconds.
+        rest: f64,
+    },
+    /// PlayFile plays a file of the track. The caller answers with SoundBrowser.play_ended or SoundBrowser.play_failed.
+    PlayFile {
+        /// ticket is the number to answer with.
+        ticket: u64,
+        /// path is the file.
+        path: str,
+        /// gain_db is the change in loudness in decibels.
+        gain_db: f64,
+    },
+    /// Insert puts sounds of the game on the track. The caller answers with SoundBrowser.track_saved or SoundBrowser.insert_failed.
+    Insert(InsertJob),
+    /// Edit changes the track. The caller answers with SoundBrowser.track_saved.
+    Edit(TrackEdit),
+    /// MovePlayhead moves the playhead of the shot to a time in seconds.
+    MovePlayhead(f64),
+}
+
+/// InsertJob is a sound or a conversation to put on the track.
+@derive(Eq)
+pub struct InsertJob {
+    /// sounds are the sounds to add, one after the other.
+    pub sounds: Vec<SoundItem>,
+    /// conversation is the title of the conversation, or none for a single sound.
+    pub conversation: Option<str>,
+    /// bus is the lane.
+    pub bus: TrackBus,
+    /// start is the time of the first sound in seconds.
+    pub start: f64,
+    /// gap is the silence between two sounds in seconds.
+    pub gap: f64,
+}
+
+/// what returns the words for what the job adds.
+priv fn InsertJob.what(job: InsertJob) -> str {
+    let first = job.sounds[0]
+    if job.conversation is .Some(title) { "$title (${job.sounds.len()} turns)" } else { "${first.hero_name}: ${first.name}" }
+}
+
+/// insert_progress returns what the message line says while the caller works.
+priv fn insert_progress(job: InsertJob) -> str { "Adding ${job.what()}…" }
+
+/// note returns what the history and the message line say when the sounds are on the track.
+pub fn InsertJob.note(job: InsertJob) -> str {
+    let start = fixed_text(job.start, 2)
+    if job.conversation.is_some() { "Added ${job.what()} at $start s." } else { "Added ${job.sounds[0].hero_name} at $start s (${job.bus.label()})." }
+}

@@ -1,0 +1,243 @@
+namespace dolly_media.stage_export.usd
+
+/// StageExportError reports invalid export parameters or filesystem failures during stage USD writing.
+@derive(Eq)
+pub struct StageExportError {
+    /// message describes why the stage USD export failed.
+    pub message: str,
+}
+
+/// StageExportFs abstracts atomic file publication for USDA exports.
+pub trait StageExportFs {
+    /// stage_exp_write_atomic writes text atomically to path, refusing to overwrite when overwrite is false.
+    fn stage_exp_write_atomic(mut fs: Self, path: str, text: str, overwrite: bool) fails { StageExportError }
+}
+
+/// CameraSample holds one evaluated camera frame for USDA export.
+@derive(Copy, Eq)
+pub struct CameraSample {
+    /// frame is the integer USD time code for this sample.
+    pub frame: i64,
+    /// phase is the replay/animation time in seconds for this frame.
+    pub phase: f64,
+    /// position is the Source 2 world camera location.
+    pub position: [f64; 3],
+    /// angles holds (pitch, yaw, roll) degrees.
+    pub angles: [f64; 3],
+    /// fov is the horizontal field of view in degrees.
+    pub fov: f64,
+    /// focus_distance holds the optional DOF focus distance.
+    pub focus_distance: Option<f64> = .None,
+    /// aperture holds the optional DOF aperture diameter.
+    pub aperture: Option<f64> = .None,
+    /// basis holds an optional row-major 3x3 basis override.
+    pub basis: Option<[f64; 9]> = .None,
+}
+
+/// KeyMarker names one camera keyframe placed under /Dolly/Keys.
+@derive(Copy, Eq)
+pub struct KeyMarker {
+    /// key is the 1-based keyframe index.
+    pub key: u64,
+    /// time is the keyframe time in seconds.
+    pub time: f64,
+    /// position is the world location of the keyframe.
+    pub position: [f64; 3],
+}
+
+/// CameraCut marks a hard camera cut at a frame index.
+@derive(Eq)
+pub struct CameraCut {
+    /// frame is the frame index where the cut begins.
+    pub frame: i64,
+    /// name labels the destination camera.
+    pub name: str,
+}
+
+/// StageCameraTake holds the pre-sampled camera frames, markers, and cuts for /Dolly/Camera.
+@derive(Eq)
+pub struct StageCameraTake {
+    /// source labels how the camera was obtained (for example "authored" or "native").
+    pub source: str = "authored",
+    /// frames lists one sample per output frame.
+    pub frames: Vec<CameraSample> = [],
+    /// markers lists camera keyframe markers for /Dolly/Keys.
+    pub markers: Vec<KeyMarker> = [],
+    /// cuts lists hard cut frames and camera names.
+    pub cuts: Vec<CameraCut> = [],
+    /// video_frames is the total frame count of the exported sequence.
+    pub video_frames: i64 = 1,
+    /// size overrides the default (width, height) when set.
+    pub size: Option<(u64, u64)> = .None,
+    /// has_dof enables focusDistance and fStop timeSamples when true.
+    pub has_dof: bool = false,
+    /// warnings carries any non-fatal camera export warnings.
+    pub warnings: Vec<str> = [],
+}
+
+/// StageObjectSample stores one evaluated move/light sample for an animated object.
+@derive(Copy, Eq)
+pub struct StageObjectSample {
+    /// position is the evaluated world position.
+    pub position: [f64; 3],
+    /// angles holds (pitch, yaw, roll) degrees.
+    pub angles: [f64; 3],
+    /// scale is the uniform object scale multiplier.
+    pub scale: f64 = 1.0,
+    /// visible is false when the object is hidden at this sample.
+    pub visible: bool = true,
+    /// intensity is the light intensity at this sample.
+    pub intensity: f64 = 1.0,
+    /// color is the RGB light color at this sample.
+    pub color: [f64; 3] = [1.0, 1.0, 1.0],
+    /// inner_cone is the spotlight inner cone angle in degrees.
+    pub inner_cone: f64 = 20.0,
+    /// outer_cone is the spotlight outer cone angle in degrees.
+    pub outer_cone: f64 = 40.0,
+    /// softness is the light softness in [0, 1].
+    pub softness: f64 = 0.0,
+}
+
+/// StageRigPose stores humanoid rig control values and per-bone overrides for a SkelAnimation frame.
+@derive(Eq)
+pub struct StageRigPose {
+    /// root_pos offsets the root joint translation.
+    pub root_pos: [f64; 3] = [0.0, 0.0, 0.0],
+    /// root_rot sets the root joint (pitch, yaw, roll) degrees.
+    pub root_rot: [f64; 3] = [0.0, 0.0, 0.0],
+    /// pelvis_z offsets the pelvis joint height.
+    pub pelvis_z: f64 = 0.0,
+    /// spine_bend pitches the spine joint forward or back.
+    pub spine_bend: f64 = 0.0,
+    /// spine_twist twists the spine joint.
+    pub spine_twist: f64 = 0.0,
+    /// spine_lean leans the spine joint.
+    pub spine_lean: f64 = 0.0,
+    /// head_pitch nods the head joint.
+    pub head_pitch: f64 = 0.0,
+    /// head_yaw turns the head joint.
+    pub head_yaw: f64 = 0.0,
+    /// head_roll tilts the head joint.
+    pub head_roll: f64 = 0.0,
+    /// arm_l_swing swings the left upper arm.
+    pub arm_l_swing: f64 = 0.0,
+    /// arm_l_raise raises the left upper arm.
+    pub arm_l_raise: f64 = 0.0,
+    /// elbow_l bends the left elbow.
+    pub elbow_l: f64 = 0.0,
+    /// arm_r_swing swings the right upper arm.
+    pub arm_r_swing: f64 = 0.0,
+    /// arm_r_raise raises the right upper arm.
+    pub arm_r_raise: f64 = 0.0,
+    /// elbow_r bends the right elbow.
+    pub elbow_r: f64 = 0.0,
+    /// leg_l_stride strides the left leg.
+    pub leg_l_stride: f64 = 0.0,
+    /// knee_l bends the left knee.
+    pub knee_l: f64 = 0.0,
+    /// leg_r_stride strides the right leg.
+    pub leg_r_stride: f64 = 0.0,
+    /// knee_r bends the right knee.
+    pub knee_r: f64 = 0.0,
+    /// bones holds extra (bone_key, (pitch, yaw, roll)) joint overrides.
+    pub bones: Vec<(str, [f64; 3])> = [],
+}
+
+/// StageObjectSpec describes a placed light, prop, or actor exported under /Dolly.
+@derive(Eq)
+pub struct StageObjectSpec {
+    /// uid uniquely identifies the placed object.
+    pub uid: i64 = 0,
+    /// name is the optional display name used for prim naming.
+    pub name: str = "",
+    /// library_id identifies the object library template.
+    pub library_id: str = "",
+    /// resolved_kind names the object kind ("prop", "plume", "character", etc.).
+    pub resolved_kind: str = "prop",
+    /// model is the optional VPK model path.
+    pub model: str = "",
+    /// is_light places this object under /Dolly/Lights.
+    pub is_light: bool = false,
+    /// is_character places this object under /Dolly/Actors with a SkelRoot.
+    pub is_character: bool = false,
+    /// light_type is "omni", "spot", "barn", "ortho", or "directional".
+    pub light_type: str = "omni",
+    /// position is the static world position.
+    pub position: [f64; 3] = [0.0, 0.0, 0.0],
+    /// angles is the static (pitch, yaw, roll) rotation in degrees.
+    pub angles: [f64; 3] = [0.0, 0.0, 0.0],
+    /// scale is the static uniform scale multiplier.
+    pub scale: f64 = 1.0,
+    /// visible is false when the object starts hidden.
+    pub visible: bool = true,
+    /// intensity is the light intensity.
+    pub intensity: f64 = 1.0,
+    /// color is the RGB light color.
+    pub color: [f64; 3] = [1.0, 1.0, 1.0],
+    /// radius is the light range recorded in dollyRange.
+    pub radius: f64 = 256.0,
+    /// softness is the light softness in [0, 1].
+    pub softness: f64 = 0.0,
+    /// luminaire_scale scales the exported light emitter dimensions.
+    pub luminaire_scale: f64 = 1.0,
+    /// rect_size holds (width, height) for barn/ortho RectLight emitters.
+    pub rect_size: [f64; 2] = [32.0, 32.0],
+    /// inner_cone is the spotlight inner cone angle.
+    pub inner_cone: f64 = 20.0,
+    /// outer_cone is the spotlight outer cone angle.
+    pub outer_cone: f64 = 40.0,
+    /// cast_shadows records dollyCastShadows metadata.
+    pub cast_shadows: bool = true,
+    /// volumetric_fog records dollyVolumetricFog metadata.
+    pub volumetric_fog: bool = false,
+    /// natural_falloff records dollyNaturalFalloff metadata.
+    pub natural_falloff: bool = false,
+    /// attach_uid records an optional attachment parent uid.
+    pub attach_uid: i64 = 0,
+    /// attach_bone records an optional attachment parent bone name.
+    pub attach_bone: str = "",
+    /// clip_paths lists unique VPK animation clip paths for actors.
+    pub clip_paths: Vec<str> = [],
+    /// base_pose holds the static rig pose for actors.
+    pub base_pose: StageRigPose = StageRigPose {},
+    /// move_samples holds per-frame move/light samples when animated.
+    pub move_samples: Vec<StageObjectSample> = [],
+    /// pose_samples holds per-frame rig pose samples when animated.
+    pub pose_samples: Vec<StageRigPose> = [],
+}
+
+/// StageSceneInput gathers every input required to render a complete .usda stage file.
+@derive(Eq)
+pub struct StageSceneInput {
+    /// shot_name is stored in customLayerData.shot.
+    pub shot_name: str = "shot",
+    /// standard_aspect is the fallback framing aspect ratio.
+    pub standard_aspect: f64 = 1.7777777777777777,
+    /// fps is the stage frame rate and timeCodesPerSecond.
+    pub fps: f64 = 60.0,
+    /// speed is the export speed multiplier.
+    pub speed: f64 = 1.0,
+    /// width overrides the derived render width when set.
+    pub width: Option<u64> = .None,
+    /// height overrides the derived render height when set.
+    pub height: Option<u64> = .None,
+    /// video_frames overrides the frame count when set.
+    pub video_frames: Option<i64> = .None,
+    /// anim_end_seconds gives the animation duration when no camera take is present.
+    pub anim_end_seconds: f64 = 0.0,
+    /// map_name labels the optional Deadlock map name.
+    pub map_name: str = "",
+    /// camera_take holds optional pre-sampled camera frames, markers, and cuts.
+    pub camera_take: Option<StageCameraTake> = .None,
+    /// objects lists all placed lights, props, and actors.
+    pub objects: Vec<StageObjectSpec> = [],
+}
+
+/// StageExportOutput returns the generated USDA document and any non-fatal export warnings.
+@derive(Eq)
+pub struct StageExportOutput {
+    /// usda is the complete UTF-8 ASCII OpenUSD scene text.
+    pub usda: str,
+    /// warnings lists non-fatal export notes.
+    pub warnings: Vec<str> = [],
+}

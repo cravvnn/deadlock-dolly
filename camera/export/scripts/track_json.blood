@@ -1,0 +1,65 @@
+namespace dolly_camera
+
+/// track_row returns a frame as a row of a track. Times have six decimals and the rest have four.
+priv fn track_row(frame: TakeFrame) -> std.json.Value {
+    // Round each column.
+    let (at, angles) = (frame.position, frame.angles)
+    let time = round_decimals(frame.time, 6)
+    let numbers = [
+        time, round_decimals(frame.phase, 6), round_decimals(at.x, 4), round_decimals(at.y, 4), round_decimals(at.z, 4), round_decimals(angles.pitch, 4),
+        round_decimals(angles.yaw, 4), round_decimals(angles.roll, 4), round_decimals(frame.fov, 4), time,
+    ]
+
+    // The frame number comes first.
+    let row: Vec<std.json.Value> = [std.json.Value.from_u64(frame.frame)]
+    for number in numbers { row.push(std.json.Value.from_f64(number)) }
+    json_array(move row)
+}
+
+/// text_value returns a JSON string.
+priv fn text_value(text: str) -> std.json.Value { std.json.Value.Str { value: text.clone() } }
+
+/// has_content reports whether a JSON object or list holds anything.
+priv fn has_content(value: std.json.Value) -> bool {
+    match value {
+        .Object { keys, .. } => keys.len() > 0,
+        .List { items } => items.len() > 0,
+        _ => false,
+    }
+}
+
+/// track_export returns a `.camera-track.json` file with the camera of a sampled take.
+/// `cut_attach` is an object or a list that says which players the cut cameras follow; it is copied as it is.
+/// The size comes from the options and the shot's aspect ratio. The file says that its source is authored, so
+/// `parse_camera_track` refuses it as a recording.
+pub fn track_export(take: CameraTake, options: ExportOptions, cut_attach: Option<std.json.Value>) -> str fails { CameraError } {
+    // Describe the file.
+    check_export(take, options, DepthOfField {})?
+    let size = picture_size(options.standard_aspect, options.width ?? DEFAULT_WIDTH)
+    let members = std.json.object()
+    members.push("format", text_value(TRACK_FORMAT))
+    members.push("version", std.json.Value.from_u64(2))
+    members.push("source", text_value(TakeSource.Authored.name()))
+
+    // It covers the whole shot at a constant rate and has no depth.
+    members.push("complete", std.json.Value.Bool { value: true })
+    members.push("fixed_step", std.json.Value.Bool { value: true })
+    members.push("depth", std.json.Value.Bool { value: false })
+
+    // Describe the video.
+    members.push("fps", std.json.Value.from_f64(options.fps))
+    members.push("width", std.json.Value.from_i64(size.width))
+    members.push("height", std.json.Value.from_i64(options.height ?? size.height))
+    members.push("frames_written", std.json.Value.from_u64(take.frames.len()))
+
+    // Write the rows below the names of their columns.
+    members.push("fields", json_array([text_value(field) for field in TRACK_FIELDS]))
+    members.push("frames", json_array([track_row(frame) for frame in take.frames]))
+    if !take.cuts.is_empty() {
+        let cuts: Vec<std.json.Value> = []
+        for cut in take.cuts { cuts.push(json_array([std.json.Value.from_u64(cut.frame), text_value(cut.camera)])) }
+        members.push("cuts", json_array(move cuts))
+    }
+    if cut_attach is .Some(attach) && has_content(attach) { members.push("cut_attach", attach) }
+    "${ascii_json(members.finish())}\n"
+}

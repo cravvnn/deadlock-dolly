@@ -1,0 +1,107 @@
+namespace dolly_bridge
+
+/// LARGE_WHOLE is a limit for numbers that only have to be too large for every list.
+priv const LARGE_WHOLE: f64 = 9000000000000000.0
+
+/// is_whole reports whether a number is finite and has no fraction.
+priv fn is_whole(value: f64) -> bool { value.is_finite() && value == value.trunc() }
+
+/// whole_of returns a whole number as an integer. A huge number becomes one that no list reaches.
+priv fn whole_of(value: f64) -> i64 { value.min(LARGE_WHOLE).max(-LARGE_WHOLE).to_i64() }
+
+/// is_whole_in reports whether a number is whole and lies from `low` to `high`.
+priv fn is_whole_in(value: f64, low: f64, high: f64) -> bool { is_whole(value) && value >= low && value <= high }
+
+/// is_switch reports whether a number is 0 or 1.
+priv fn is_switch(value: f64) -> bool { value == 0.0 || value == 1.0 }
+
+/// all_rest reports whether every number is zero, as the unused numbers of an action must be.
+priv fn all_rest(values: [f64]) -> bool { values.all({ value => value == 0.0 }) }
+
+/// tidy rounds a number and turns a negative zero into zero.
+priv fn tidy(value: f64, decimals: u64) -> f64 { round_decimals(value, decimals) + 0.0 }
+
+/// triple_at returns three numbers from `at`.
+priv fn triple_at(values: [f64], at: u64) -> [f64; 3] requires at + 3 <= values.len() { [values[at], values[at + 1], values[at + 2]] }
+
+/// need_number returns a finite number from `low` to `high`, or fails with `message`.
+pub fn need_number(value: f64, low: f64, high: f64, message: str) -> f64 fails { BridgeError } {
+    if !value.is_finite() || value < low || value > high { fail refused(message) }
+    value
+}
+
+/// need_whole returns a whole number from `low` to `high`, or fails with `message`.
+pub fn need_whole(value: f64, low: i64, high: i64, message: str) -> i64 fails { BridgeError } {
+    let number = need_number(value, low.to_f64(), high.to_f64(), message)?
+    if !is_whole(number) { fail refused(message) }
+    whole_of(number)
+}
+
+/// need_switch returns whether a switch is on, or fails with `message` when the number is not 0 or 1.
+pub fn need_switch(value: f64, message: str) -> bool fails { BridgeError } {
+    if !is_switch(value) { fail refused(message) }
+    value == 1.0
+}
+
+/// ColorMessages holds what Dolly says when a color request is wrong.
+priv struct ColorMessages {
+    /// choose asks for a color.
+    choose: str,
+    /// channel names the limits of a channel.
+    channel: str,
+    /// merge says that the last number is not a switch.
+    merge: str,
+}
+
+/// ColorRequest is a color from the game's color field.
+@derive(Copy, Eq)
+pub struct ColorRequest {
+    /// color holds red, green and blue from 0 to 1.
+    pub color: [f64; 3],
+    /// is_drag is true while the person drags, so that the whole drag becomes one undo step.
+    pub is_drag: bool,
+}
+
+/// need_color reads the color of an event, whose value must be zero.
+priv fn need_color(event: EditorEvent, messages: ColorMessages) -> ColorRequest fails { BridgeError } {
+    if event.value != 0.0 || event.pose.len() < 4 { fail refused(messages.choose) }
+    for at in 0..3 { let _ = need_number(event.pose[at], 0.0, 1.0, messages.channel)? }
+    let is_drag = need_switch(event.pose[3], messages.merge)?
+    ColorRequest { color: triple_at(event.pose, 0), is_drag }
+}
+
+/// scene_index returns the number in an event's value. It can lie outside of the scene.
+pub fn scene_index(event: EditorEvent) -> i64 fails { BridgeError } {
+    if !is_whole(event.value) { fail refused("Scene sandbox object selection is invalid") }
+    whole_of(event.value)
+}
+
+/// scene_values returns the first `count` numbers of an event's pose.
+pub fn scene_values(event: EditorEvent, count: u64) -> Vec<f64> fails { BridgeError } {
+    if event.pose.len() < count { fail refused("Scene sandbox value is missing") }
+    if !all_finite(event.pose[0..count]) { fail refused("Scene sandbox value is invalid") }
+    event.pose[0..count].to_vec()
+}
+
+/// scene_point returns the place that the person clicked, or nothing when the event has none.
+pub fn scene_point(event: EditorEvent) -> Option<[f64; 3]> fails { BridgeError } {
+    if event.pose.len() < 3 { return .None }
+    if !all_finite(event.pose[0..3]) { fail refused("Scene sandbox placement point is invalid") }
+    .Some(triple_at(event.pose, 0))
+}
+
+/// drop_yaw returns the direction in which the person dropped an object, from -180 to 180 degrees, or nothing.
+/// A direction of exactly zero means that the game did not send one.
+pub fn drop_yaw(event: EditorEvent) -> Option<f64> {
+    if event.pose.len() < 5 || !event.pose[4].is_finite() || event.pose[4] == 0.0 { return .None }
+    .Some(nearest_turn(event.pose[4]))
+}
+
+/// nearest_turn returns what is left of an angle after the nearest whole number of turns. Between two, the even number counts.
+priv fn nearest_turn(degrees: f64) -> f64 {
+    // The remainder keeps the sign of the angle and is exact.
+    let rest = degrees % 360.0
+    let turns = ((degrees - rest) / 360.0).abs()
+    if rest.abs() < 180.0 || rest.abs() == 180.0 && turns % 2.0 == 0.0 { return rest }
+    if rest > 0.0 { rest - 360.0 } else { rest + 360.0 }
+}

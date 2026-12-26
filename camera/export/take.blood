@@ -1,0 +1,106 @@
+namespace dolly_camera
+
+/// MAX_CAMERA_FRAMES is the most frames that a recorded camera may have.
+pub const MAX_CAMERA_FRAMES: u64 = 262144
+
+/// TakeSource says where the cameras of a take come from.
+@derive(Copy, Eq)
+pub enum TakeSource {
+    /// Authored cameras are sampled from the keys of the shot.
+    Authored,
+    /// NativeViewHook cameras were recorded in the game, one for each video frame.
+    NativeViewHook,
+    /// RendererBundle cameras are the ones that the game's renderer used for a depth take.
+    RendererBundle,
+}
+
+/// name returns the source's name in the exported files.
+pub fn TakeSource.name(source: TakeSource) -> str {
+    match source {
+        .Authored => "authored",
+        .NativeViewHook => "native-view-hook",
+        .RendererBundle => "renderer-bundle",
+    }
+}
+
+/// TakeFrame is the camera in one video frame.
+@derive(Eq)
+pub struct TakeFrame {
+    /// frame is the index of the video frame.
+    pub frame: u64,
+    /// time is the frame's place in the video in seconds.
+    pub time: f64,
+    /// position is the camera's place in the world.
+    pub position: Vec3,
+    /// angles is the camera's direction.
+    pub angles: Angles,
+    /// fov is the horizontal field of view in degrees.
+    pub fov: f64,
+    /// phase is the shot time in seconds that the frame shows.
+    pub phase: f64,
+    /// axes holds the exact axes that the renderer used, when they are known.
+    pub axes: Option<ViewAxes> = .None,
+    /// capture_time is when the game drew the frame, in seconds since the recording began.
+    pub capture_time: Option<f64> = .None,
+    /// video_time is the time in seconds that the recorder gave the frame.
+    pub video_time: Option<f64> = .None,
+}
+
+/// KeyMarker is where and when the camera reaches a key of the shot.
+@derive(Copy, Eq)
+pub struct KeyMarker {
+    /// number counts the keys in time order from 1.
+    pub number: u64,
+    /// time is the video time in seconds.
+    pub time: f64,
+    /// position is the place in the world.
+    pub position: Vec3,
+}
+
+/// TakeCut is a frame at which another camera takes over without a blend.
+@derive(Eq)
+pub struct TakeCut {
+    /// frame is the index of the new camera's first frame.
+    pub frame: u64,
+    /// camera is the new camera's name.
+    pub camera: str,
+}
+
+/// PictureSize is the size of a video in pixels.
+@derive(Copy, Eq)
+pub struct PictureSize {
+    /// width is the horizontal size.
+    pub width: i64,
+    /// height is the vertical size.
+    pub height: i64,
+}
+
+/// CameraTake is the camera of a whole video.
+@derive(Eq)
+pub struct CameraTake {
+    /// frames holds the camera of each frame. An export needs at least one.
+    pub frames: Vec<TakeFrame>,
+    /// video_frames is the number of frames in the video.
+    pub video_frames: u64,
+    /// source says where the cameras come from.
+    pub source: TakeSource = TakeSource.Authored,
+    /// warnings tells the user what the take leaves out.
+    pub warnings: Vec<str> = [],
+    /// markers holds the keys that the camera reaches.
+    pub markers: Vec<KeyMarker> = [],
+    /// cuts holds the instant cuts in frame order.
+    pub cuts: Vec<TakeCut> = [],
+    /// size is the recorded picture's size, when it is known.
+    pub size: Option<PictureSize> = .None,
+    /// first_qpc is the performance counter of the game's computer at the first frame.
+    pub first_qpc: Option<i64> = .None,
+    /// is_fixed_step says whether the game's clock advanced by the same step for every frame, when it is known.
+    pub is_fixed_step: Option<bool> = .None,
+    /// has_depth is true when the recording also saved depth.
+    pub has_depth: bool = false,
+}
+
+/// check_fps fails unless a frame rate is a positive number.
+priv fn check_fps(fps: f64) fails { CameraError } {
+    if !fps.is_finite() || fps <= 0.0 { fail invalid("Invalid fps (${fps})") }
+}

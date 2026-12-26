@@ -1,0 +1,222 @@
+namespace dolly_core.controller
+
+/// PauseSample is one report of Dolly's plugin.
+@derive(Copy, Eq)
+pub struct PauseSample {
+    /// tick is the tick of the replay.
+    pub tick: i64,
+    /// is_paused says whether the replay stood still.
+    pub is_paused: bool,
+    /// frame counts the frames that the game has drawn.
+    pub frame: i64,
+}
+
+/// PauseProof says how the plugin confirmed that the replay stands at the start of the shot.
+@derive(Copy, Eq)
+pub struct PauseProof {
+    /// fresh_frames is how many reports with a new frame in a row showed the pause.
+    pub fresh_frames: u64 = 0,
+    /// first_frame is the frame of the first one.
+    pub first_frame: i64 = 0,
+    /// last_frame is the frame of the last one.
+    pub last_frame: i64 = 0,
+}
+
+/// PauseWatch collects what the plugin reports until the replay stands still. After a failure it shows what went wrong.
+@derive(Eq)
+pub struct PauseWatch {
+    /// samples is the number of reports.
+    pub samples: u64 = 0,
+    /// first is the first report.
+    pub first: Option<PauseSample> = .None,
+    /// last is the last report.
+    pub last: Option<PauseSample> = .None,
+    /// ahead_samples is how many reports showed the replay behind the start of the shot.
+    pub ahead_samples: u64 = 0,
+    /// first_ahead is the first of them.
+    pub first_ahead: Option<PauseSample> = .None,
+    /// last_ahead is the last of them.
+    pub last_ahead: Option<PauseSample> = .None,
+    /// console_tick is what the console told at the end.
+    pub console_tick: Option<i64> = .None,
+    /// after_console is the report after that.
+    pub after_console: Option<PauseSample> = .None,
+    /// proof is the present row of reports with a pause at the right tick.
+    pub proof: PauseProof = PauseProof {},
+    /// newest is the newest frame so far.
+    priv newest: i64 = 0,
+}
+
+/// FRESH_FRAMES is how many new frames have to show the pause. The first one can still hold effects from the frame before.
+priv const FRESH_FRAMES: u64 = 2
+
+/// EXTRA_SECONDS is how much longer than the warmup itself Dolly waits for the pause.
+priv const EXTRA_SECONDS: f64 = 8.0
+
+/// WATCH_SECONDS is the time between two looks at the plugin.
+priv const WATCH_SECONDS: f64 = 0.01
+
+/// RECORDING is the message when a recording runs already.
+priv const RECORDING: str = "Replay effect settling must finish before recording starts."
+
+/// MOVED is the message when the replay did not stay at the start of the shot.
+priv const MOVED: str = "The replay moved after preparing the settled shot start."
+
+/// see takes a report.
+priv fn PauseWatch.see(mut watch: PauseWatch, sample: PauseSample, target: i64) {
+    // Keep the first and the last ones.
+    watch.samples += 1
+    watch.first = .Some(watch.first ?? sample)
+    watch.last = .Some(sample)
+    if sample.tick > target {
+        watch.ahead_samples += 1
+        watch.first_ahead = .Some(watch.first_ahead ?? sample)
+        watch.last_ahead = .Some(sample)
+    }
+
+    // Count the new frames of a pause at the right tick. Anything else starts again.
+    if !sample.is_paused || sample.tick != target { watch.proof = PauseProof {} } else if sample.frame > watch.newest {
+        let first_frame = if watch.proof.fresh_frames == 0 { sample.frame } else { watch.proof.first_frame }
+        watch.proof = PauseProof { fresh_frames: watch.proof.fresh_frames + 1, first_frame, last_frame: sample.frame }
+    }
+    watch.newest = std.num.max(watch.newest, sample.frame)
+}
+
+/// SettlePlan is a warmup that can run.
+@derive(Eq)
+priv struct SettlePlan {
+    /// clock says when the shot plays.
+    clock: ShotClock,
+    /// start is the time in the shot at which it starts.
+    start: f64,
+    /// target is the tick of the start.
+    target: i64,
+    /// first is the tick at which the warmup should start.
+    first: i64,
+    /// offset is how far the clock of the game is ahead of the replay.
+    offset: i64,
+    /// is_positioned says whether the replay stands there already.
+    is_positioned: bool,
+    /// calibrates says whether the caller wants the camera checked before.
+    calibrates: bool,
+}
+
+/// settle runs a warmup and writes its outcome into the report.
+priv fn settle<H: GameConsole + GameState + WarmupHost>(mut host: H, plan: SettlePlan, mut report: WarmupReport) fails { GameFault } {
+    // Go to the start of the warmup.
+    host.check_cancelled()?
+    let context = host.context()
+    let .Some(lead_tick) = go_to_lead(mut host, plan)? else {
+        report.outcome = .Skipped(.NoLeadInPacket)
+        return
+    }
+    let server_tick = plan.target + plan.offset
+    if server_tick <= 0 || server_tick > 0x7fffffff { fail refused("The replay did not expose a valid effect-settling pause tick.") }
+    host.check_cancelled()?
+
+    // Hold the first view, so that the user sees no other one.
+    host.hold_start(plan.start)?
+    host.detach_view()?
+    let before = usable_status(mut host)?
+    WarmupHost.show_message(mut host, "Letting replay effects settle before the shot.")
+    report.watch.newest = before.frame
+
+    // Run the game. A goal that is left behind would pause the replay later, so a failure takes it back.
+    check_context(mut host, context)?
+    if (try run_to_start(mut host, plan, server_tick, context, mut report.watch)) is .Err(fault) {
+        drop_goal(mut host, context)
+        fail fault.clone()
+    }
+    let simulated_seconds = (plan.target - lead_tick).to_f64() / plan.clock.tick_rate
+    report.outcome = .Settled(SettledStart { lead_tick, server_tick, simulated_seconds, pause: report.watch.proof })
+    host.note_settled(plan.target)
+}
+
+/// go_to_lead takes the camera and jumps to the start of a warmup. It returns the tick, or none if the file has no packet there.
+priv fn go_to_lead<H: GameState + WarmupHost>(mut host: H, plan: SettlePlan) -> Option<i64> fails { GameFault } {
+    // Find the tick.
+    if plan.calibrates { host.calibrate_camera(plan.start, plan.target)? }
+    let lead = plan.first
+    if !plan.is_positioned && host.packet_total()?.is_some() {
+        lead = host.packet_after(lead) ?? plan.target
+        if lead >= plan.target { return .None }
+    }
+
+    // Jump there, unless the replay is there already.
+    host.check_cancelled()?
+    host.release_camera()?
+    if plan.is_positioned { return .Some(lead) }
+    let actual = host.seek_replay(lead)?
+    if actual >= plan.target || host.last_seek().offset != .Some(plan.offset) {
+        fail refused("The replay clock changed while preparing effect settling.")
+    }
+    .Some(actual)
+}
+
+/// check_context fails when the user cancelled or when another replay is open.
+priv fn check_context<H: GameState + WarmupHost>(mut host: H, context: GameContext) fails { GameFault } {
+    host.check_cancelled()?
+    if host.context() != context { fail refused("The game session changed during effect settling.") }
+    host.require_connection()?
+}
+
+/// usable_status returns what the plugin reports, and fails if the plugin cannot be used.
+priv fn usable_status<H: GameState + WarmupHost>(mut host: H) -> NativeStatus fails { GameFault } {
+    let status = host.native_status()?
+    if status.fault != "" { fail refused(status.fault) }
+    status
+}
+
+/// watched_status returns a report of the plugin about the same replay.
+priv fn watched_status<H: GameState + WarmupHost>(mut host: H, context: GameContext) -> PauseSample fails { GameFault } {
+    // The user can cancel while the plugin answers.
+    check_context(mut host, context)?
+    let status = host.native_status()?
+    check_context(mut host, context)?
+    if status.fault != "" { fail refused(status.fault) }
+    PauseSample { tick: status.tick, is_paused: status.is_paused, frame: status.frame }
+}
+
+/// run_to_start lets the game run and returns once the plugin and the console agree that the replay stands at the start of the shot.
+priv fn run_to_start<H: GameConsole + GameState + WarmupHost>(
+    mut host: H, plan: SettlePlan, server_tick: i64, context: GameContext, mut watch: PauseWatch,
+) fails { GameFault } {
+    // Run at normal speed up to the pause.
+    host.note_speed_changed()
+    let _ = host.send_commands("demo_timescale 1; demo_resume; $PAUSE_COMMAND $server_tick")?
+    let deadline = host.now_seconds() + plan.first_wait()
+
+    // Wait for the pause.
+    loop {
+        watch.see(watched_status(mut host, context)?, plan.target)
+        if host.now_seconds() >= deadline { fail refused("The replay did not pause at the shot start during effect settling.") }
+        if watch.proof.fresh_frames >= FRESH_FRAMES { break }
+        host.wait_seconds(WATCH_SECONDS)
+    }
+
+    // Ask the console as well.
+    check_context(mut host, context)?
+    let checked = host.require_replay(true, .Some(dolly_core.greater(0.001, deadline - host.now_seconds())))?
+    watch.console_tick = checked.tick
+    let last = watched_status(mut host, context)?
+    watch.after_console = .Some(last)
+    if checked.tick != .Some(plan.target) { fail refused("The replay missed the shot start during effect settling.") }
+
+    // The replay must not move any more.
+    if !last.is_paused || last.tick != plan.target || host.now_seconds() >= deadline { fail refused(MOVED) }
+    if host.is_recording() { fail refused(RECORDING) }
+    check_context(mut host, context)?
+}
+
+/// first_wait returns how long the pause may take in seconds.
+priv fn SettlePlan.first_wait(plan: SettlePlan) -> f64 {
+    let seconds = plan.clock.warmup_seconds
+    (if seconds.is_finite() && seconds >= 0.0 { seconds } else { WARMUP_SECONDS }) + EXTRA_SECONDS
+}
+
+/// drop_goal takes the goal of a pause back after a failure. It sends nothing to another replay, and it hides its own failure behind the first.
+priv fn drop_goal<H: GameConsole + GameState + WarmupHost>(mut host: H, context: GameContext) {
+    if host.context() != context || !host.is_alive() { return }
+    if (try host.require_replay(false)) is .Err(_) { return }
+    if host.context() == context && host.is_alive() { let _ = try host.send_commands("demo_resume; demo_pause") }
+}

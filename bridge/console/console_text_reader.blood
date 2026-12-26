@@ -1,0 +1,23 @@
+namespace dolly_bridge
+
+/// ConsoleTextReader decodes a stream of console text whose characters may be split between reads.
+pub struct ConsoleTextReader {
+    /// pending holds the start of an unfinished character.
+    priv pending: Vec<u8>,
+}
+
+/// new_console_text_reader starts reading a connection.
+pub fn new_console_text_reader() -> ConsoleTextReader { ConsoleTextReader { pending: [] } }
+
+/// feed adds bytes and returns the text so far. It keeps an unfinished character for the next bytes.
+pub fn ConsoleTextReader.feed<L: LegacyText>(mut reader: ConsoleTextReader, data: [u8], legacy: L) -> str {
+    // Hold back an unfinished character, unless something before it is not UTF-8.
+    reader.pending.push_bytes(data)
+    let known = std.bytes.utf8_safe_prefix_len(reader.pending, reader.pending.len())
+    let end = if std.bytes.is_valid_utf8_range(reader.pending, 0, known) { known } else { reader.pending.len() }
+
+    // Decode the rest.
+    let text = decode_console_text(reader.pending.view_of()[0..end], legacy)
+    reader.pending = reader.pending.view_of()[end..reader.pending.len()].to_vec()
+    text
+}

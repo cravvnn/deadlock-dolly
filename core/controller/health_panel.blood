@@ -1,0 +1,88 @@
+namespace dolly_core.controller
+
+/// CheckedValues are the cvars that are safe to send.
+@derive(Eq)
+pub struct CheckedValues {
+    /// values are the cvars.
+    pub values: UiValues,
+    /// is_deferred says whether some of them have to wait for a hero.
+    pub is_deferred: bool,
+}
+
+/// hide_own_health hides the health of the followed hero. The game crashes if it draws that panel without a hero, so this comes before each
+/// change of the camera.
+pub fn GameUi.hide_own_health<H: GameConsole + GameState + GameUiHost>(mut ui: GameUi, mut host: H) fails { GameFault } {
+    // Dolly does not touch a panel that it does not know.
+    if host.is_stage() { return }
+    let .Some(value) = host.own_health_value() else { return }
+    ui.saved.keep(.HideOwnHealth, value)
+
+    // Hide what surrounds the panel first.
+    for (setting, hidden) in [(UiSetting.Hud, 0.0f64), (.HideReplayHud, 1.0)] {
+        let present = read_number(mut host, setting.name())?
+        ui.saved.keep(setting, host.original_value(setting) ?? present)
+        if present != hidden { change_value(mut host, setting, hidden)? }
+    }
+    if value != 1.0 { change_value(mut host, .HideOwnHealth, 1.0)? }
+}
+
+/// has_health_panel says whether the panel can show in this game.
+priv fn has_health_panel<H: GameState + GameUiHost>(ui: GameUi, mut host: H) -> bool { ui.saved.has(.HideOwnHealth) || host.own_health_value().is_some() }
+
+/// shows_panel says whether cvars would let the game draw the panel.
+priv fn shows_panel<H: GameState + GameUiHost>(ui: GameUi, mut host: H, values: UiValues) -> bool {
+    let shows_ui = values.get(.Hud) == .Some(1.0) || values.get(.HideReplayHud) == .Some(0.0)
+    values.get(.HideOwnHealth) == .Some(0.0) || shows_ui && has_health_panel(ui, mut host)
+}
+
+/// check_hero fails unless the game has the camera and follows a hero, so that it can draw the panel.
+priv fn check_hero<H: GameState + GameUiHost>(mut host: H) fails { GameFault } {
+    if host.owns_camera() { fail refused("Dolly still owns the camera; health panel restoration remains pending.") }
+    host.check_replay()?
+    let _ = host.shown_hero()?
+}
+
+/// keep_panel_hidden returns cvars that do not show the panel. Their own values wait in saved. Unless the caller keeps the display, the rest of
+/// it waits as well.
+pub fn GameUi.keep_panel_hidden(mut ui: GameUi, values: UiValues, keeps_hud: bool) -> UiValues {
+    let out = values.clone()
+    for (setting, shown, hidden) in [(UiSetting.HideOwnHealth, 0.0f64, 1.0f64), (.Hud, 1.0, 0.0), (.HideReplayHud, 0.0, 1.0)] {
+        if values.get(setting) != .Some(shown) || keeps_hud && setting != .HideOwnHealth { continue }
+        ui.saved.keep(setting, shown)
+        out.set(setting, hidden)
+    }
+    out
+}
+
+/// safe_values returns the cvars as they are if the game can draw the panel, and otherwise without it.
+priv fn safe_values<H: GameState + GameUiHost>(mut ui: GameUi, mut host: H, values: UiValues, keeps_hud: bool) -> CheckedValues {
+    let is_deferred = shows_panel(ui, mut host, values) && (try check_hero(mut host)) is .Err(_)
+    CheckedValues { values: if is_deferred { ui.keep_panel_hidden(values, keeps_hud) } else { values.clone() }, is_deferred }
+}
+
+/// check_values returns cvars that are safe to send now. It looks twice, because the hero can go away in between.
+pub fn GameUi.check_values<H: GameState + GameUiHost>(mut ui: GameUi, mut host: H, values: UiValues, keeps_hud: bool) -> CheckedValues fails { GameFault } {
+    let first = safe_values(mut ui, mut host, values, keeps_hud)
+    if first.values.has(.HideOwnHealth) && host.own_health_value().is_none() { fail refused(PANEL_UNKNOWN) }
+    let second = safe_values(mut ui, mut host, first.values, keeps_hud)
+    CheckedValues { values: second.values.clone(), is_deferred: first.is_deferred || second.is_deferred }
+}
+
+/// PANEL_UNKNOWN is the message when Dolly cannot read the state of the panel any more.
+priv const PANEL_UNKNOWN: str = "Health HUD panel verification is unavailable; saved settings remain pending."
+
+/// is_panel_held says whether nothing but the health panel waits, and the panel is safely hidden. A shot can play then. A replay can only load
+/// again if the whole display is hidden, because it could show the panel meanwhile.
+pub fn GameUi.is_panel_held<H: GameConsole + GameState + GameUiHost>(ui: GameUi, mut host: H, needs_hidden_hud: bool) -> bool fails { GameFault } {
+    // Nothing else may wait.
+    if host.owns_camera() || ui.saved.is_empty() || ui.saved.has(.FreeCursor) || ui.saved.has(.SpectatorMode) { return false }
+    if (ui.saved.get(.HideOwnHealth) ?? 0.0) != 0.0 || host.own_health_value() != .Some(1.0) { return false }
+
+    // What waits has to be hidden, and has to be shown again later.
+    for (setting, shown, hidden) in [(UiSetting.Hud, 1.0f64, 0.0f64), (.HideReplayHud, 0.0, 1.0)] {
+        let is_hidden = read_number(mut host, setting.name())? == hidden
+        let is_fine = if ui.saved.get(setting) is .Some(value) { value == shown && is_hidden } else { is_hidden || !needs_hidden_hud }
+        if !is_fine { return false }
+    }
+    true
+}

@@ -1,0 +1,267 @@
+namespace dolly_collab
+
+/// MAX_PENDING is the number of requests that a replica tracks one by one.
+priv const MAX_PENDING: u64 = 512
+
+/// PendingRequest is a message that the room has not answered yet.
+priv struct PendingRequest {
+    /// barrier is the number of the ping behind the message.
+    barrier: u64,
+    /// ops holds the edits of the message that the room has not refused.
+    ops: Vec<CrdtOp>,
+    /// is_refused says whether the room refused a part of it.
+    is_refused: bool = false,
+}
+
+/// RoomReplica is the local copy of a room's document.
+/// An edit counts at once and goes back when the room refuses it. The room answers in order, so a ping behind each request marks where its answers end.
+pub struct RoomReplica {
+    /// document holds the room's state with the local edits.
+    priv document: CollabDocument,
+    /// confirmed holds only what the room has accepted.
+    priv confirmed: CollabDocument,
+    /// pending holds the open requests, oldest first.
+    priv pending: Vec<PendingRequest>,
+    /// barrier is the number of the last ping.
+    priv barrier: u64,
+    /// touched holds the keys that something other than a local edit may have changed since take_touched.
+    priv touched: std.BTreeMap<str, ()>,
+    /// outbox holds the messages to send, oldest first.
+    priv outbox: Vec<str>,
+}
+
+/// new returns the copy of an empty room.
+pub fn RoomReplica.new() -> RoomReplica {
+    RoomReplica {
+        document: CollabDocument.with_clock(HybridClock.new(0)), confirmed: CollabDocument.new(), pending: [], barrier: 0, touched: std.BTreeMap.new(), outbox: [],
+    }
+}
+
+/// get returns the canonical JSON value of a key.
+pub fn RoomReplica.get(replica: RoomReplica, key: str) -> Option<str> { replica.document.get(key) }
+
+/// take_messages returns the messages to send. While there is no connection the caller drops them, because join sends every open edit again.
+pub fn RoomReplica.take_messages(mut replica: RoomReplica) -> Vec<str> { std.mem.take(mut replica.outbox) }
+
+/// take_touched returns the keys to compare with the project, in order.
+priv fn take_touched(mut replica: RoomReplica) -> Vec<str> {
+    let keys = replica.touched.keys_cloned()
+    replica.touched.clear()
+    keys
+}
+
+/// touch_keys marks keys for take_touched.
+priv fn touch_keys(mut replica: RoomReplica, keys: [str]) {
+    for key in keys { replica.touched.insert(key.clone(), ()) }
+}
+
+/// touch_all marks every key of the document, tombstones included.
+priv fn RoomReplica.touch_all(mut replica: RoomReplica) { touch_keys(mut replica, replica.document.entries.keys_cloned()) }
+
+/// join takes over the state of a room that assigned a peer ID. A malformed state changes nothing.
+/// Edits that the room had not confirmed before the connection broke are made again. The timeline of the old ID moves to the new one.
+pub fn RoomReplica.join(mut replica: RoomReplica, old_id: u64, new_id: u64, role: Role, state: std.json.Value, now_ms: u64) fails { ProtocolError } {
+    // Read the state before changing anything.
+    let entries = state_to_ops(state)?
+    replica.touch_all()
+    replica.document.rebind(new_id)
+    replica.replace(entries, now_ms)
+
+    // Collect the open edits under their new keys.
+    let open: Vec<StageChange> = []
+    for request in replica.pending {
+        for op in request.ops {
+            open.push(StageChange { key: rekey_timeline(op.key, old_id, new_id), value: if op.deleted { .None } else { .Some(op.value.clone()) } })
+        }
+    }
+    replica.pending = []
+
+    // Everybody but a viewer makes them again. Too large ones were never pending.
+    if role.can_write() { let _ = replica.edit(open, now_ms) }
+    replica.touch_all()
+}
+
+/// rekey_timeline moves a key of the old peer ID's timeline to the new ID and returns other keys unchanged.
+priv fn rekey_timeline(key: str, old_id: u64, new_id: u64) -> str {
+    let .Some(found) = split_timeline_key(key) else { return key.clone() }
+    if found.owner != old_id { return key.clone() }
+    timeline_key(new_id, found.key).unwrap_or(key.clone())
+}
+
+/// replace discards both documents and fills them with a state.
+priv fn RoomReplica.replace(mut replica: RoomReplica, entries: [CrdtOp], now_ms: u64) {
+    replica.document.entries.clear()
+    let _ = replica.document.apply_ops(entries, now_ms)
+    replica.confirmed = CollabDocument.new()
+    let _ = replica.confirmed.apply_ops(entries, now_ms)
+}
+
+/// seed makes the document of a new room equal to a stage. It returns the keys whose values are too large to send.
+pub fn RoomReplica.seed(mut replica: RoomReplica, stage: FlatState, now_ms: u64) -> Vec<str> {
+    replica.edit(diff_flat(replica.document.flat_state(), stage), now_ms)
+}
+
+/// edit makes changes at the wall time and queues them for the room. It returns the keys whose values are too large to send, which stay as they were in the room.
+/// Keys that this version does not write are skipped.
+pub fn RoomReplica.edit(mut replica: RoomReplica, changes: [StageChange], now_ms: u64) -> Vec<str> {
+    // Stamp what fits into a message.
+    let refused: Vec<str> = []
+    let ops: Vec<CrdtOp> = []
+    let .Some(clock) = replica.document.clock.take() else { return refused }
+    for change in changes {
+        if !is_valid_key(change.key) { continue }
+        let op = new_op(change.key, clock.tick(now_ms), change.value.clone())
+        if op.to_wire().len() + 3 > STATE_CHUNK_BYTES {
+            refused.push(change.key.clone())
+        } else {
+            let _ = replica.document.apply_op(op, now_ms)
+            ops.push(move op)
+        }
+    }
+    replica.document.clock = .Some(move clock)
+
+    // Every piece fits, so neither step can fail.
+    let split = try chunk_ops(move ops, STATE_CHUNK_BYTES)
+    if split is .Ok(chunks) {
+        for chunk in chunks {
+            let encoded = try encode_ops_message(chunk)
+            if encoded is .Ok(text) { replica.request(text, chunk) }
+        }
+    }
+    refused
+}
+
+/// request queues a message and a ping behind it, and tracks the answer.
+pub fn RoomReplica.request(mut replica: RoomReplica, text: str, ops: [CrdtOp]) {
+    // Queue both together.
+    replica.barrier = replica.barrier + 1
+    replica.outbox.push(text.clone())
+    replica.outbox.push(barrier_message(replica.barrier))
+    replica.pending.push(PendingRequest { barrier: replica.barrier, ops: ops.to_vec() })
+
+    // A silent room makes the two oldest requests one, so that no edit is lost.
+    if replica.pending.len() > MAX_PENDING {
+        let oldest = replica.pending.try_remove(0)
+        if oldest is .Some(first) {
+            let joined = first.ops.clone()
+            joined.append_cloned(replica.pending[0].ops)
+            replica.pending[0].ops = move joined
+            if first.is_refused { replica.pending[0].is_refused = true }
+        }
+    }
+}
+
+/// merge_message takes over an op or snapshot message. A malformed one changes nothing.
+pub fn RoomReplica.merge_message(mut replica: RoomReplica, kind: MessageType, message: std.json.Value, now_ms: u64) fails { ProtocolError } {
+    if kind == .Snapshot { replica.merge_snapshot(message, now_ms)? } else { replica.merge_ops(message, now_ms)? }
+}
+
+/// merge_ops takes over an op message of another peer.
+priv fn RoomReplica.merge_ops(mut replica: RoomReplica, message: std.json.Value, now_ms: u64) fails { ProtocolError } {
+    // Read every operation first.
+    let .Some(.List { items }) = json_field(message, "ops") else { fail bad_request("op.ops must be a list") }
+    let ops: Vec<CrdtOp> = []
+    for index in 0..items.len() { ops.push(CrdtOp.from_json(items[index])?) }
+    replica.merge(ops, now_ms)
+}
+
+/// merge_snapshot takes over a snapshot message, which replaces the room's state when it says so.
+priv fn RoomReplica.merge_snapshot(mut replica: RoomReplica, message: std.json.Value, now_ms: u64) fails { ProtocolError } {
+    // Most snapshots add to the state.
+    let .Some(state) = json_field(message, "state") else { fail bad_request("snapshot needs a state") }
+    let entries = state_to_ops(state)?
+    if !is_true_field(message, "replace") {
+        replica.merge(entries, now_ms)
+        return
+    }
+
+    // The open edits still count after a new state.
+    replica.touch_all()
+    replica.replace(entries, now_ms)
+    for request in replica.pending { let _ = replica.document.apply_ops(request.ops, now_ms) }
+    replica.touch_all()
+}
+
+/// merge applies operations that the room has accepted.
+priv fn RoomReplica.merge(mut replica: RoomReplica, ops: [CrdtOp], now_ms: u64) {
+    let _ = replica.confirmed.apply_ops(ops, now_ms)
+    let _ = replica.document.apply_ops(ops, now_ms)
+    for op in ops { replica.touched.insert(op.key.clone(), ()) }
+}
+
+/// refuse takes back the edits that an err message is about. The room answers in order, so it is about the oldest request.
+pub fn RoomReplica.refuse(mut replica: RoomReplica, error: std.json.Value, now_ms: u64) {
+    // The message names keys, objects or nothing.
+    if replica.pending.is_empty() { return }
+    let code = ErrorCode.from_name(text_field(error, "code", MAX_NAME_CHARS, ""))
+    let names: Option<Vec<str>> = if json_field(error, "keys") is .Some(member) { texts_of(member) } else { .None }
+    let uids: Option<Vec<str>> = if json_field(error, "uids") is .Some(member) { texts_of(member) } else { .None }
+
+    // Split the edits into those that stay and those that go.
+    let kept: Vec<CrdtOp> = []
+    let gone: Vec<str> = []
+    for op in replica.pending[0].ops {
+        let is_gone = if names is .Some(listed) {
+            listed.contains(op.key)
+        } else if code == .Some(.Locked) && uids.is_some() {
+            if lock_uid_for_key(op.key) is .Some(uid) { uids.clone().unwrap_or([]).contains("$uid") } else { false }
+        } else if code == .Some(.StateFull) {
+            replica.confirmed.entry(op.key).is_none()
+        } else { true }
+        if is_gone { gone.push(op.key.clone()) } else { kept.push(op.clone()) }
+    }
+    replica.pending[0].ops = move kept
+    replica.pending[0].is_refused = true
+    replica.restore(gone, now_ms)
+}
+
+/// texts_of returns the texts and whole numbers of a list, or none for anything but a list.
+priv fn texts_of(value: std.json.Value) -> Option<Vec<str>> {
+    let .List { items } = value else { return .None }
+    let texts: Vec<str> = []
+    for index in 0..items.len() {
+        if json_text(items[index]) is .Some(text) { texts.push(text.clone()) } else if json_uint(items[index]) is .Some(number) { texts.push("$number") }
+    }
+    .Some(texts)
+}
+
+/// restore gives keys the values that the room confirmed, with the edits that are still open on top.
+priv fn RoomReplica.restore(mut replica: RoomReplica, keys: [str], now_ms: u64) {
+    for key in keys {
+        let before: Option<CrdtOp> = replica.confirmed.entries.get_cloned(key)
+        replica.document.restore_entry(key, move before)
+        for request in replica.pending {
+            for op in request.ops { if op.key == key { let _ = replica.document.apply_op(op, now_ms) } }
+        }
+    }
+    touch_keys(mut replica, keys)
+}
+
+/// confirm accepts the request in front of a ping that the room answered. Other pongs are ignored.
+/// The room skips a request only when it drops messages of a peer that sends too fast, so the skipped edits go back.
+pub fn RoomReplica.confirm(mut replica: RoomReplica, pong: std.json.Value, now_ms: u64) {
+    // Find the request.
+    let name = text_field(pong, "ts", MAX_NAME_CHARS, "")
+    let reached: Option<u64> = .None
+    for index in 0..replica.pending.len() {
+        if name == "b${replica.pending[index].barrier}" { reached = .Some(index) }
+    }
+    let .Some(last) = reached else { return }
+
+    // An error that arrived for a skipped request may belong to this one, so then nothing counts as accepted.
+    let is_unclear = false
+    for index in 0..last { if replica.pending[index].is_refused { is_unclear = true } }
+    let lost: Vec<str> = []
+    for index in 0..last + 1 {
+        if index == last && !is_unclear {
+            let _ = replica.confirmed.apply_ops(replica.pending[index].ops, now_ms)
+            let _ = replica.document.apply_ops(replica.pending[index].ops, now_ms)
+        } else {
+            for op in replica.pending[index].ops { lost.push(op.key.clone()) }
+        }
+    }
+
+    // Forget the answered requests before restoring what they had written.
+    replica.pending.drop_front(last + 1)
+    replica.restore(lost, now_ms)
+}

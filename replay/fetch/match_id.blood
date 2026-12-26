@@ -1,0 +1,37 @@
+namespace dolly_replay.fetch
+
+/// MAX_MATCH_ID is the largest match ID.
+pub const MAX_MATCH_ID: u64 = 9_223_372_036_854_775_807
+
+/// MATCH_PREFIX may stand before the digits of a match ID, in any case.
+priv const MATCH_PREFIX: str = "match_"
+
+/// MatchId is the number of a match, from 1 to MAX_MATCH_ID.
+@derive(Copy, Eq, Show)
+pub struct MatchId {
+    /// value is the number.
+    priv value: u64,
+}
+
+/// number returns the number of the match.
+pub fn MatchId.number(id: MatchId) -> u64 { id.value }
+
+/// from_number checks a number and returns it as a match ID.
+pub fn MatchId.from_number(number: u64) -> MatchId fails { ReplayFetchError } {
+    if number < 1 || number > MAX_MATCH_ID { fail .InvalidMatchId { detail: "Match ID must be between 1 and $MAX_MATCH_ID." } }
+    MatchId { value: number }
+}
+
+/// parse_match_id reads a match ID that a person typed, such as 51541762, #51541762 or match_51541762.
+pub fn parse_match_id(raw: str) -> MatchId fails { ReplayFetchError } {
+    // Drop what people copy along with the number.
+    let text = trim_space(raw)
+    if text.starts_with("#") { text = trim_space(text[1..]) }
+    if std.text.lower(text).starts_with(MATCH_PREFIX) { text = trim_space(text[MATCH_PREFIX.len()..]) }
+    if !is_digits(text) { fail .InvalidMatchId { detail: "Invalid match ID ${std.text.fmt_quoted(raw)}: enter digits only (for example 51541762)." } }
+
+    // The digits can still spell zero or a number that is too large.
+    let number = positive_number(text) ?? 0
+    if number < 1 || number > MAX_MATCH_ID { fail .InvalidMatchId { detail: "Match ID ${without_zeros(text)} is out of range." } }
+    MatchId { value: number }
+}

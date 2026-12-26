@@ -1,0 +1,86 @@
+namespace dolly_ui.shell
+
+/// KEY_NAMES pairs each key that a shortcut can use with its Windows key code. F7 always opens the game console, so it is missing.
+priv const KEY_NAMES: [(str, u32); 86] = [
+    ("Mouse4", 0x05), ("Mouse5", 0x06), ("MiddleMouse", 0x04), ("A", 0x41), ("B", 0x42), ("C", 0x43), ("D", 0x44), ("E", 0x45), ("F", 0x46),
+    ("G", 0x47), ("H", 0x48), ("I", 0x49), ("J", 0x4A), ("K", 0x4B), ("L", 0x4C), ("M", 0x4D), ("N", 0x4E), ("O", 0x4F), ("P", 0x50),
+    ("Q", 0x51), ("R", 0x52), ("S", 0x53), ("T", 0x54), ("U", 0x55), ("V", 0x56), ("W", 0x57), ("X", 0x58), ("Y", 0x59), ("Z", 0x5A),
+    ("0", 0x30), ("1", 0x31), ("2", 0x32), ("3", 0x33), ("4", 0x34), ("5", 0x35), ("6", 0x36), ("7", 0x37), ("8", 0x38), ("9", 0x39),
+    ("F1", 0x70), ("F2", 0x71), ("F3", 0x72), ("F4", 0x73), ("F5", 0x74), ("F6", 0x75), ("F8", 0x77), ("F9", 0x78), ("F10", 0x79),
+    ("F11", 0x7A), ("F12", 0x7B), ("F13", 0x7C), ("F14", 0x7D), ("F15", 0x7E), ("F16", 0x7F), ("F17", 0x80), ("F18", 0x81), ("F19", 0x82),
+    ("F20", 0x83), ("F21", 0x84), ("F22", 0x85), ("F23", 0x86), ("F24", 0x87), ("Space", 0x20), ("Tab", 0x09), ("Enter", 0x0D),
+    ("Escape", 0x1B), ("Backspace", 0x08), ("Insert", 0x2D), ("Delete", 0x2E), ("Home", 0x24), ("End", 0x23), ("PageUp", 0x21),
+    ("PageDown", 0x22), ("Left", 0x25), ("Up", 0x26), ("Right", 0x27), ("Down", 0x28), ("Ctrl", 0x11), ("Alt", 0x12), ("Shift", 0x10),
+    ("Comma", 0xBC), ("Period", 0xBE), ("Minus", 0xBD), ("Equals", 0xBB), ("LeftBracket", 0xDB), ("RightBracket", 0xDD),
+]
+
+/// FIRST_EXTRA is the first key that the capture shortcut cannot use, because older settings files do not know it.
+priv const FIRST_EXTRA: u64 = 77
+
+/// Key is a key or a mouse button that a shortcut can use.
+@derive(Copy, Eq)
+pub struct Key {
+    /// at is the place in KEY_NAMES.
+    at: u64,
+}
+
+/// Modifiers are the keys to hold during a shortcut.
+@derive(Copy, Eq)
+pub struct Modifiers {
+    /// ctrl is the Ctrl key.
+    pub ctrl: bool = false,
+    /// alt is the Alt key.
+    pub alt: bool = false,
+    /// shift is the Shift key.
+    pub shift: bool = false,
+}
+
+/// Shortcut is a key with the modifiers to hold.
+@derive(Copy, Eq)
+pub struct Shortcut {
+    /// key is the key to press.
+    pub key: Key,
+    /// modifiers are the keys to hold.
+    pub modifiers: Modifiers = Modifiers {},
+}
+
+/// key_named returns the key with a name. Upper and lower case differ.
+pub fn key_named(name: str) -> Option<Key> {
+    for at in 0..KEY_NAMES.len() { if KEY_NAMES[at].0 == name { return .Some(Key { at }) } }
+    .None
+}
+
+/// key_coded returns the keyboard key with a Windows key code.
+priv fn key_coded(code: u32) -> Option<Key> {
+    for at in 3..KEY_NAMES.len() { if KEY_NAMES[at].1 == code { return .Some(Key { at }) } }
+    .None
+}
+
+/// key_choices returns every key in the order to show them.
+pub fn key_choices() -> Vec<Key> { [Key { at } for at in 0..KEY_NAMES.len()] }
+
+/// key_name returns the name of a key.
+pub fn key_name(key: Key) -> str { KEY_NAMES[key.at].0.clone() }
+
+/// key_code returns the Windows key code of a key.
+pub fn key_code(key: Key) -> u32 { KEY_NAMES[key.at].1 }
+
+/// is_modifier reports whether a key is Ctrl, Alt or Shift.
+priv fn is_modifier(key: Key) -> bool {
+    let code = key_code(key)
+    code >= 0x10 && code <= 0x12
+}
+
+/// is_capture_key reports whether the capture shortcut can use a key.
+priv fn is_capture_key(key: Key) -> bool { key.at < FIRST_EXTRA }
+
+/// is_any reports whether a modifier is held.
+pub fn Modifiers.is_any(modifiers: Modifiers) -> bool { modifiers.ctrl || modifiers.alt || modifiers.shift }
+
+/// shortcut_label returns a shortcut as the screen shows it, such as Ctrl+Alt+K.
+pub fn shortcut_label(shortcut: Shortcut) -> str {
+    let held = shortcut.modifiers
+    let ctrl = if held.ctrl { "Ctrl+" } else { "" }
+    let alt = if held.alt { "Alt+" } else { "" }
+    "$ctrl$alt${if held.shift { "Shift+" } else { "" }}${key_name(shortcut.key)}"
+}

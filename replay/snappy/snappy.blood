@@ -1,0 +1,27 @@
+namespace dolly_replay.snappy
+
+/// SnappyError says why a block could not be decoded.
+@derive(Copy, Eq)
+pub enum SnappyError {
+    /// Corrupt means the block is cut short or contradicts itself.
+    Corrupt,
+    /// TooLarge means the block says that it holds more than the caller accepts.
+    TooLarge,
+}
+
+/// decode returns the contents of a Snappy block, which may hold at most a number of bytes.
+/// It delegates decoding and expansion guards to s2replay.wire.unpack and the snappy package.
+pub fn decode(block: [u8], limit: u64) -> Vec<u8> fails { SnappyError } {
+    let out: Vec<u8> = []
+    try { s2replay.wire.unpack(block, limit, mut out)? } catch {
+        s2replay.wire.Error.BlockTooLarge => fail SnappyError.TooLarge,
+        _ => fail SnappyError.Corrupt,
+    }
+    out
+}
+
+/// encode returns a Snappy block using s2replay.wire.pack and the snappy package.
+/// Returns an empty vector if data exceeds the 32-bit Snappy block size limit.
+pub fn encode(data: [u8]) -> Vec<u8> {
+    s2replay.wire.pack(data) ?? []
+}

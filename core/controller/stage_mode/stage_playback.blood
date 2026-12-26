@@ -1,0 +1,285 @@
+namespace dolly_core.controller
+
+/// PHASE_MARGIN is how much the time of a shot can be off in seconds.
+priv const PHASE_MARGIN: f64 = 1e-5
+
+/// IDENTITY_SECONDS is the time between two questions to the console whether a replay plays.
+priv const IDENTITY_SECONDS: f64 = 1.0
+
+/// StageShot is a shot for a stage.
+@derive(Eq)
+pub struct StageShot {
+    /// duration is the length of the shot in seconds.
+    pub duration: f64,
+    /// start is where it starts in seconds.
+    pub start: f64 = 0.0,
+    /// speed is how fast it plays. An export has its own speed.
+    pub speed: f64 = 1.0,
+    /// rate is how often Dolly looks at it in a second.
+    pub rate: f64 = 60.0,
+    /// speed_keys change the speed during the shot.
+    pub speed_keys: Vec<dolly_core.speed.SpeedKey> = [],
+}
+
+/// PlaybackState is how a shot goes.
+@derive(Eq)
+pub enum PlaybackState {
+    /// Playing means that it plays.
+    Playing,
+    /// Finished means that it has reached its end.
+    Finished,
+    /// Stopped means that the user has stopped it.
+    Stopped,
+    /// Failed means that a problem has ended it. It holds the message.
+    Failed(str),
+}
+
+/// StagePlayback is a shot that plays on a stage. The plugin moves the camera, and Dolly watches it.
+@derive(Eq)
+pub struct StagePlayback {
+    /// duration is the length of the shot in seconds.
+    pub duration: f64,
+    /// start is where it has started in seconds.
+    pub start: f64,
+    /// speed is how fast it plays.
+    pub speed: f64,
+    /// rate is how often Dolly looks at it in a second.
+    pub rate: f64,
+    /// out_seconds is how long it takes with its changes of speed, or none without any.
+    pub out_seconds: Option<f64> = .None,
+    /// state is how it goes.
+    pub state: PlaybackState = PlaybackState.Playing,
+    /// updates counts how often Dolly has looked at it.
+    pub updates: u64 = 0,
+    /// elapsed is how long it has played in seconds of the user's time.
+    pub elapsed: f64 = 0.0,
+    /// views counts the frames that the game has drawn since the first look.
+    pub views: i64 = 0,
+    /// resumes_flight says whether the user could fly before.
+    priv resumes_flight: bool,
+    /// returns_to_panel says whether the user has started it from the panel.
+    priv returns_to_panel: bool,
+    /// watch is what the last look has seen.
+    priv watch: ShotWatch,
+}
+
+/// ShotWatch is what Dolly remembers between two looks at a shot.
+@derive(Eq)
+priv struct ShotWatch {
+    /// began is when the shot has started.
+    began: f64,
+    /// fresh_at is when the game has last drawn a frame.
+    fresh_at: f64,
+    /// looked_at is when Dolly has last asked the plugin.
+    looked_at: f64,
+    /// next_identity is when to ask the console again.
+    next_identity: f64,
+    /// phase is the last time of the shot.
+    phase: f64,
+    /// effects is how many settings the shot changes.
+    effects: u64,
+    /// first_frame is the number of the first frame.
+    first_frame: Option<i64> = .None,
+    /// frame is the number of the last one.
+    frame: Option<i64> = .None,
+    /// misses counts the questions in a row without an answer.
+    misses: u32 = 0,
+}
+
+/// views_per_second returns how many frames the game draws in a second.
+pub fn StagePlayback.views_per_second(playback: StagePlayback) -> f64 { if playback.elapsed > 0.0 { playback.views.to_f64() / playback.elapsed } else { 0.0 } }
+
+/// play starts a shot. The host then calls step until it returns none.
+pub fn StageMode.play<H: GameConsole + GameState + GameUiHost + TimingHost + StageHost>(
+    mut stage: StageMode, mut host: H, mut ui: GameUi, mut timing: ExportTiming, shot: StageShot,
+) -> StagePlayback fails { GameFault } {
+    // Stop what runs, but remember where the user was.
+    if !host.has_stage_camera() { fail refused(NO_CAMERA) }
+    host.check_shot_effects()?
+    let (resumes_flight, returns_to_panel) = (host.has_free_camera(), host.wants_panel())
+    let is_recorded = host.is_recording()
+    host.stop_for_shot(mut ui, is_recorded)?
+    if host.has_unrestored_settings() {
+        fail refused("Previous settings still need restoration. Reconnect and use Stop / restore before playing again.")
+    }
+
+    // Check that the camera works.
+    host.clear_stage_stop()
+    host.require_camera()?
+    need_stage(stage, mut host)?
+    stage.enter_camera_view(mut host, mut ui)?
+    host.check_shot_depth()?
+
+    // Get the shot ready.
+    let speed = shot_speed(mut host, mut timing, shot.speed)?
+    if ![30.0f64, 60.0, 120.0].any({ known => known == shot.rate }) { fail refused("Choose a command rate of 30, 60, or 120.") }
+    if !shot.start.is_finite() { fail refused("Shot time must be finite.") }
+    let start = dolly_core.bound(shot.start, 0.0, shot.duration)
+    use_prepared(mut stage, mut host)?
+    host.save_shot_settings()?
+    let out_seconds = curve_seconds(shot, speed)?
+
+    // Play it. A failure must not leave the camera behind.
+    if (try begin_shot(stage, mut host, mut timing, start, speed)) is .Err(fault) {
+        host.show_debug_view()
+        if (try host.finish_shot(false, false)) is .Err(problem) { host.log_stage("Native stage startup cleanup: ${problem.message}") }
+        fail fault.clone()
+    }
+    let now = host.now_seconds()
+    let watch = ShotWatch { began: now, fresh_at: now, looked_at: now, next_identity: now + IDENTITY_SECONDS, phase: start, effects: host.shot_effect_count(start) }
+    StagePlayback { duration: shot.duration, start, speed, rate: shot.rate, out_seconds, resumes_flight, returns_to_panel, watch }
+}
+
+/// shot_speed returns the speed of a shot and lets the game run normally until the shot starts. An export has chosen its own speed.
+priv fn shot_speed<H: GameConsole + GameState + TimingHost>(mut host: H, mut timing: ExportTiming, wish: f64) -> f64 fails { GameFault } {
+    // The user's wish must be fine even if the export wins.
+    if !wish.is_finite() || wish < 0.05 || wish > 4.0 { fail refused("Playback speed must be between 0.05 and 4.") }
+    let speed = if timing.state is .Some(state) { state.rate.speed } else { wish }
+
+    // Without an export the camera follows the time.
+    if !timing.is_active() { free_stage(mut host, 0) }
+    timing.suspend(mut host, false)?
+    speed
+}
+
+/// curve_seconds returns how long a shot takes with its changes of speed, or none without any.
+priv fn curve_seconds(shot: StageShot, speed: f64) -> Option<f64> fails { GameFault } {
+    if shot.speed_keys.is_empty() { return .None }
+    let curve = dolly_core.speed.SpeedCurve.from_keys(shot.speed_keys.clone()) catch { problem => { fail refused(problem.message()) } }
+    let map = curve.compile(shot.duration, speed) catch { problem => { fail refused(problem.message()) } }
+    .Some(map.out_seconds())
+}
+
+/// begin_shot gives the shot to the plugin and starts it.
+priv fn begin_shot<H: GameConsole + GameState + TimingHost + StageHost>(
+    stage: StageMode, mut host: H, mut timing: ExportTiming, start: f64, speed: f64,
+) fails { GameFault } {
+    // The game must not slow down behind another window.
+    host.set_while_playing("engine_no_focus_sleep", 0.0)?
+    let pose = host.shot_pose(start)?
+    timing.resume(mut host)?
+
+    // The plugin takes the camera.
+    host.prepare_stage_shot(open_map(stage)?.session_name(), start, speed)?
+    stage.check_camera(host.camera_status()?)?
+    host.show_debug_view()
+    host.play_stage_shot()?
+    host.note_stage_pose(pose, start)
+    host.show_stage(.ShotStarted(start), "Playing the stage camera path at render time.")
+}
+
+/// step looks at a shot once. It returns how many seconds the host has to wait before the next look, or none after the end.
+pub fn StagePlayback.step<H: GameConsole + GameState + StageHost>(
+    mut playback: StagePlayback, mut host: H, stage: StageMode, timing: ExportTiming,
+) -> Option<f64> {
+    // Look at it.
+    if playback.state != .Playing { return .None }
+    if host.is_stage_stopped() { playback.state = .Stopped } else {
+        if (try watch_shot(mut playback, mut host, stage, timing)) is .Err(fault) {
+            host.log_stage("Native stage playback stopped: ${fault.message}")
+            playback.state = .Failed(fault.message.clone())
+        }
+    }
+
+    // Go on or clean up.
+    if playback.state == .Playing { return .Some(dolly_core.greater(0.0, 1.0 / playback.rate - (host.now_seconds() - playback.watch.looked_at))) }
+    end_shot(playback, mut host)
+    .None
+}
+
+/// watch_shot checks everything that the plugin reports about a shot.
+priv fn watch_shot<H: GameConsole + GameState + StageHost>(
+    mut playback: StagePlayback, mut host: H, stage: StageMode, timing: ExportTiming,
+) fails { GameFault } {
+    // Ask the plugin. The user can stop meanwhile.
+    host.require_connection()?
+    let now = host.now_seconds()
+    playback.watch.looked_at = now
+    let status = host.camera_status()?
+    if host.is_stage_stopped() {
+        playback.state = .Stopped
+        return
+    }
+
+    // The shot must go on.
+    stage.check_camera(status)?
+    if status.state != .Playing && status.state != .Completed { fail refused("Native stage playback was interrupted. The camera remains held.") }
+    let is_late = status.phase > playback.duration + PHASE_MARGIN
+    if !status.phase.is_finite() || status.phase < playback.watch.phase - PHASE_MARGIN || is_late {
+        fail refused("Native stage camera time changed unexpectedly. Playback stopped.")
+    }
+
+    // So must the picture, and the game must still have no replay.
+    let is_slow = host.is_capture_slow()
+    watch_frames(mut playback.watch, status.frame_count, now, if timing.is_active() { 15.0 } else { 3.0 }, is_slow)?
+    if !is_slow { watch_identity(mut playback.watch, mut host, stage, now)? }
+    check_effects(playback.watch, status)?
+
+    // Note where the camera is.
+    host.note_stage_pose(valid_pose(status.applied_pose)?, status.phase)
+    playback.updates += 1
+    playback.elapsed = dolly_core.greater(0.0, host.now_seconds() - playback.watch.began)
+    playback.views = status.frame_count - (playback.watch.first_frame ?? status.frame_count)
+    playback.watch.phase = status.phase
+    if status.state == .Playing { return }
+
+    // It has to end at its end.
+    if (status.phase - playback.duration).abs() > PHASE_MARGIN { fail refused("Native completion did not reach the authored endpoint.") }
+    playback.state = .Finished
+}
+
+/// watch_frames fails when the game stops drawing. A recording can make it wait.
+priv fn watch_frames(mut watch: ShotWatch, frame: i64, now: f64, limit_seconds: f64, is_slow: bool) fails { GameFault } {
+    // The number of a frame only grows.
+    if watch.frame is .Some(last) && frame < last { fail refused("The native view callback restarted unexpectedly. Relaunch the stage.") }
+    if watch.frame != .Some(frame) || is_slow { watch.fresh_at = now }
+    if watch.first_frame.is_none() { watch.first_frame = .Some(frame) }
+    watch.frame = .Some(frame)
+
+    // A hidden window draws nothing.
+    if now - watch.fresh_at > limit_seconds {
+        fail refused("The native camera stopped receiving rendered views. Restore the game window and export diagnostics.")
+    }
+}
+
+/// watch_identity asks the console now and then whether a replay plays. One answer can be missing. A slow recording keeps the
+/// console from answering, so the caller leaves this out meanwhile.
+priv fn watch_identity<H: GameState + StageHost>(mut watch: ShotWatch, mut host: H, stage: StageMode, now: f64) fails { GameFault } {
+    if now < watch.next_identity { return }
+    if (try stage.check_stage(mut host)) is .Err(fault) {
+        if fault.kind != .TimedOut { fail refused(fault.message) }
+        if !host.is_capture_slow() && !host.is_writer_busy() { watch.misses += 1 }
+        if watch.misses > 1 { fail refused(fault.message) }
+    } else { watch.misses = 0 }
+    watch.next_identity = host.now_seconds() + IDENTITY_SECONDS
+}
+
+/// check_effects fails when the game does not show the settings of the shot at its time.
+priv fn check_effects(watch: ShotWatch, status: StageStatus) fails { GameFault } {
+    if status.effect_count != watch.effects { fail refused("Native effect count does not match the shot. Rebuild the complete Windows package.") }
+    let is_off = status.has_effect_error || (status.effect_phase - status.phase).abs() > 1e-9
+    if watch.effects > 0 && is_off { fail refused("Native effects did not acknowledge the camera phase. Playback stopped.") }
+}
+
+/// end_shot restores what a shot has changed and tells the user what comes next.
+priv fn end_shot<H: GameState + StageHost>(playback: StagePlayback, mut host: H) {
+    // Decide who gets the camera.
+    let failure: str = if playback.state is .Failed(message) { message.clone() } else { "" }
+    let has_finished = playback.state == .Finished
+    let to_panel = (has_finished || !failure.is_empty()) && playback.returns_to_panel && !host.is_exporting_take()
+    let to_flight = has_finished && playback.resumes_flight && !host.is_recording()
+    let problem: str = if (try host.finish_shot(to_flight, to_panel)) is .Err(fault) { fault.message.clone() } else { "" }
+
+    // A problem matters most.
+    if !failure.is_empty() || !problem.is_empty() {
+        let parts: Vec<str> = [part.clone() for part in [failure, problem] if !part.is_empty()]
+        return host.show_stage(.ShotFailed(parts[0].clone()), std.text.join(parts, " "))
+    }
+    if !has_finished { return }
+
+    // Say what the user can do.
+    let is_flying = to_flight && host.has_free_camera()
+    if to_panel { return host.show_stage(.ShotFinished(.Panel(is_flying)), "Stage shot finished. Back in the Dolly UI.") }
+    if is_flying { return host.show_stage(.ShotFinished(.Flight), "Cinematic finished. Free camera controls are ready.") }
+    host.show_stage(.ShotFinished(.Held), "Stage shot finished. The final camera is held; Stop / restore returns the game view.")
+}

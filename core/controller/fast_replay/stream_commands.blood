@@ -1,0 +1,100 @@
+namespace dolly_core.controller
+
+/// STREAM_COMMANDS are the console commands that the stream carries out instead of the game.
+pub const STREAM_COMMANDS: [str; 7] = [
+    "demo_pause", "demo_resume", "demo_togglepause", "demo_gototick", "demo_goto", "demo_info", "demo_pauseatservertick",
+]
+
+/// split_commands returns the commands of a console line. A semicolon between quotes separates nothing.
+pub fn split_commands(line: str) -> Vec<str> {
+    // Cut at each separator.
+    let pieces: Vec<str> = []
+    let (start, is_quoted) = (0u64, false)
+    for at in 0..line.len() {
+        if line.byte(at) == '"' { is_quoted = !is_quoted }
+        if line.byte(at) != ';' || is_quoted { continue }
+        pieces.push(std.text.trim(line[start..at]).clone())
+        start = at + 1
+    }
+    pieces.push(std.text.trim(line[start..line.len()]).clone())
+
+    // Leave out what is empty.
+    [piece.clone() for piece in pieces if !piece.is_empty()]
+}
+
+/// handles_command says whether the stream carries out a command.
+pub fn handles_command(command: str) -> bool {
+    let parts = std.text.split_whitespace(command)
+    !parts.is_empty() && STREAM_COMMANDS.any({ known => known == std.text.lower(parts[0]) })
+}
+
+/// is_set says whether a command has a part at a place that means yes.
+priv fn is_set(parts: [str], at: u64) -> bool { at < parts.len() && parts[at] != "0" && parts[at] != "false" }
+
+/// run carries out a console command and returns what the game would print.
+pub fn FastReplay.run<H: StreamHost>(mut fast: FastReplay, mut host: H, command: str) -> str fails { FastReplayError } {
+    // Some commands change the replay.
+    let parts: Vec<str> = [part.clone() for part in std.text.split_whitespace(command)]
+    let name = if parts.is_empty() { "" } else { std.text.lower(parts[0]) }
+    match name {
+        "demo_pause" => {
+            fast.pause(mut host)?
+            return ""
+        },
+        "demo_resume" => {
+            fast.resume_queued(mut host)?
+            return ""
+        },
+        "demo_togglepause" => {
+            if fast.is_paused(mut host) { fast.resume_queued(mut host)? } else { fast.pause(mut host)? }
+            return ""
+        },
+        "demo_gototick" | "demo_goto" => {
+            if parts.len() > 1 {
+                fast.go_to(mut host, name, parts)?
+                return ""
+            }
+        },
+        _ => {},
+    }
+
+    // The others ask for its state.
+    let place = fast.current(mut host)?
+    match name {
+        "demo_goto" => place.console_line(),
+        "demo_info" => "Playing back demo: '${place.name}' at tick ${place.tick}\n",
+        "demo_pauseatservertick" => "",
+        _ => fail stream_error("$name is not a replay stream command."),
+    }
+}
+
+/// go_to jumps to the tick in a command. The second number makes the tick relative, and the third pauses the replay there.
+priv fn FastReplay.go_to<H: StreamHost>(mut fast: FastReplay, mut host: H, name: str, parts: [str]) fails { FastReplayError } {
+    // Read the tick.
+    let digits: view str = if parts[1].starts_with("+") { parts[1][1..parts[1].len()] } else { parts[1] }
+    let .Some(target) = (try std.num.parse_i64(digits)).ok() else { fail stream_error("$name: expected a tick") }
+
+    // Jump there.
+    if is_set(parts, 2) { target = target.saturating_add(fast.current(mut host)?.tick) }
+    let _ = fast.seek(mut host, target)?
+    if is_set(parts, 3) { fast.pause(mut host)? }
+}
+
+/// console_line returns the answer of the game to demo_goto.
+priv fn StreamPlace.console_line(place: StreamPlace) -> str {
+    // An unknown length is at least the present tick.
+    let known = place.total_ticks ?? 0
+    let total = if known != 0 { known } else { place.tick }
+
+    // Write the length in minutes.
+    let interval = if place.tick_rate is .Some(rate) { 1.0 / rate } else { 0.0 }
+    let minutes = std.text.fmt_f64_fixed_ties_even(total.to_f64() * interval / 60.0, 2)
+    "Currently playing ${place.tick} of ${std.num.max(total, place.tick)} ticks. Minutes:$minutes File:${place.name}\n"
+}
+
+/// resume_queued lets the replay run. An export queues all of its ticks first, but only once.
+priv fn FastReplay.resume_queued<H: StreamHost>(mut fast: FastReplay, mut host: H) fails { FastReplayError } {
+    let steps = fast.export_ticks ?? 0
+    if fast.export_ticks.is_some() { fast.export_ticks = .Some(0) }
+    fast.play(mut host, .None, steps)?
+}

@@ -1,0 +1,65 @@
+namespace dolly_core.controller
+
+/// FATAL_GATES are the reasons of the game against a stream that do not go away.
+priv const FATAL_GATES: [str; 6] = ["engine_unreviewed", "player_vtable", "buffer_vtable", "header_proof", "unreadable", "unknown"]
+
+/// StreamHeader is what the server and the game write about a stream in the memory that they share. A tick is none until somebody writes one.
+@derive(Eq)
+pub struct StreamHeader {
+    /// is_attached says whether the game plays the stream instead of the stub.
+    pub is_attached: bool = false,
+    /// is_paused says whether the server stands still.
+    pub is_paused: bool = false,
+    /// is_at_end says whether the replay is over.
+    pub is_at_end: bool = false,
+    /// gate says why the game does not play the stream, or is empty or "none".
+    pub gate: str = "",
+    /// replay_tick is the tick of the replay that the game has read last.
+    pub replay_tick: Option<u32> = .None,
+    /// seek_seq is the number of the last jump that the game has read.
+    pub seek_seq: u32 = 0,
+    /// handed_server_tick is the tick of the server that the game has read last.
+    pub handed_server_tick: Option<u32> = .None,
+    /// executed_server_tick is the one that the game shows.
+    pub executed_server_tick: Option<u32> = .None,
+    /// executed_demo_tick is the tick of the game's own player.
+    pub executed_demo_tick: Option<u32> = .None,
+    /// total_ticks is the length of the replay, or 0 if nobody knows.
+    pub total_ticks: i64 = 0,
+    /// tick_interval is the length of a tick in seconds, or 0 if nobody knows.
+    pub tick_interval: f64 = 0.0,
+}
+
+/// StreamMark says how to recognize a jump in the header. A part is none if the server did not tell it.
+@derive(Copy, Eq)
+pub struct StreamMark {
+    /// seq is the number of the jump.
+    pub seq: Option<u32> = .None,
+    /// server_tick is the tick of the server.
+    pub server_tick: Option<u32> = .None,
+    /// demo_tick is the tick of the game's own player.
+    pub demo_tick: Option<u32> = .None,
+}
+
+/// has_reached says whether a counter is at a number or past it. A counter starts again at 0 after its greatest number.
+priv fn has_reached(value: u32, target: u32) -> bool { value.wrapping_sub(target) < 0x80000000 }
+
+/// executed says whether the game shows a jump, and its player has run on for some ticks. What the game does not report does not count.
+pub fn executed(header: StreamHeader, mark: StreamMark, settle_ticks: u32 = 0) -> bool {
+    if mark.server_tick is .Some(wanted) && header.executed_server_tick is .Some(done) { if !has_reached(done, wanted) { return false } }
+    if mark.demo_tick is .Some(wanted) && header.executed_demo_tick is .Some(done) { return has_reached(done, wanted.wrapping_add(settle_ticks)) }
+    true
+}
+
+/// is_shown says whether the game has read a jump and shows it.
+priv fn is_shown(header: StreamHeader, mark: StreamMark, settle_ticks: u32) -> bool {
+    has_reached(header.seek_seq, mark.seq ?? header.seek_seq) && executed(header, mark, settle_ticks)
+}
+
+/// step_server_tick returns the earlier of the tick that the game has read and the last one of the server. After a step the server goes on
+/// with empty ticks, and nobody has to wait for them.
+priv fn step_server_tick(header: StreamHeader, produced: Option<u32>) -> Option<u32> {
+    let .Some(handed) = header.handed_server_tick else { return produced }
+    let .Some(last) = produced else { return .Some(handed) }
+    .Some(if has_reached(last, handed) { handed } else { last })
+}

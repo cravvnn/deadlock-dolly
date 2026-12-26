@@ -1,0 +1,339 @@
+namespace dolly_replay.microdemo
+
+/// MAX_ADVANCE is how many ticks a prepared rewind may be behind the snapshot. Loading the match anew is faster beyond that.
+priv const MAX_ADVANCE: u32 = 256
+
+/// Ahead holds the packets of a tick that wait behind a flush record.
+priv struct Ahead {
+    /// tick is the tick of the replay.
+    priv tick: u32,
+    /// packets holds the messages of each packet.
+    priv packets: Vec<Vec<dolly_replay.demofile.Message>>,
+}
+
+/// RewindBase is the match at the tick of a snapshot, or a little before the one that a rewind goes to.
+priv struct RewindBase {
+    /// lineage is the lineage of the snapshot.
+    priv lineage: u64,
+    /// target is the match.
+    priv target: Target,
+}
+
+/// Live makes the records that take a client through a replay, for a dolly_replay.stream.Session.
+/// It reads the replay while it plays, and holds a share of the index, so many streams can use one index at a time.
+/// The caller must release it, or hand it to a session and release that.
+pub linear struct Live<F: dolly_replay.index.ReplayFile> {
+    /// index is the index of the replay.
+    priv index: Shared<dolly_replay.index.Index>,
+    /// file is the replay.
+    priv file: F,
+    /// state is where the stream is.
+    priv state: LiveState,
+}
+
+/// LiveState is everything about a stream that changes, except for its place in the file. Its functions get the index from Live.
+priv struct LiveState {
+    /// cache keeps what the stream has decoded.
+    priv cache: dolly_replay.index.Cache,
+    /// options says how the stream started.
+    priv options: LiveOptions,
+    /// writer makes the packets.
+    priv writer: Writer,
+    /// source reads the packets after the current tick.
+    priv source: Source,
+    /// output_tick is the output tick of the last record.
+    priv output_tick: u32 = 0,
+    /// has_stub says whether the client has a stub.
+    priv has_stub: bool = false,
+    /// sync says what the next record must repair.
+    priv sync: Sync = Sync {},
+    /// synced is the target of a repair that waits behind a flush record.
+    priv synced: Option<Prepared> = .None,
+    /// ahead holds packets that wait behind a flush record.
+    priv ahead: Option<Ahead> = .None,
+    /// target is the target of the next seek.
+    priv target: Option<Prepared> = .None,
+    /// base is the work that prepare_rewind has done.
+    priv base: Option<RewindBase> = .None,
+    /// lineage is the number of the last seek that the client has seen. Only snapshots with the same one lie on one line of ticks.
+    priv lineage: u64 = 0,
+    /// lineages counts all seeks.
+    priv lineages: u64 = 0,
+    /// flush_count counts the flush records.
+    priv flush_count: u64 = 0,
+    /// clock holds the places that the match clock depends on.
+    priv clock: Option<ClockFields>,
+    /// rules_index is where the match clock found the rules last.
+    priv rules_index: Option<u32> = .None,
+}
+
+/// new returns a stream that starts at a tick. The client needs write_stub first.
+/// The stream takes its own share of the index, and only when nothing fails. The caller keeps the other one.
+pub fn Live.new<F: dolly_replay.index.ReplayFile>(index: Shared<dolly_replay.index.Index>, move file: F, options: LiveOptions) -> Live<F> fails { DemoError } {
+    let opened = index.with { ix => try open_state(ix, mut file, options) }
+    let state = opened?
+    Live { index: index.share(), file, state }
+}
+
+/// open_state loads the match at the start of a stream.
+priv fn open_state<F: dolly_replay.index.ReplayFile>(ix: dolly_replay.index.Index, mut file: F, options: LiveOptions) -> LiveState fails { DemoError } {
+    // Choose the server ticks.
+    let start = std.num.max(options.start, ix.first_tick)
+    if start > ix.last_tick { fail DemoError.PastEnd }
+    let cache = dolly_replay.index.Cache.new()
+    let base = live_base(ix, server_offset(ix, mut file, mut cache)?, options.idle_ticks)?
+
+    // Load the match.
+    let kept = WriterOptions { hide_mask: options.hide_mask, strips_messages: options.strips_messages }
+    let writer = new_writer(ix, mut file, mut cache, base, start, kept)?
+    LiveState { cache, options, writer, source: open_source(ix, start + 1), clock: find_clock_fields(ix.signon.model.schema) }
+}
+
+/// write_stub returns the file that the client plays until it switches to the stream. It shows the first tick and stays there.
+/// The caller must call it once, before the session attaches.
+pub fn Live.write_stub<F: dolly_replay.index.ReplayFile>(mut live: Live<F>) -> StubFile fails { DemoError } { stub_file(live.index, mut live.state)? }
+
+/// stub_file returns the stub of a stream.
+priv fn stub_file(index: Shared<dolly_replay.index.Index>, mut l: LiveState) -> StubFile fails { DemoError } {
+    let made = index.with { ix => try stub_of(mut l, ix) }
+    made?
+}
+
+/// stub_of writes the stub of a stream.
+priv fn stub_of(mut l: LiveState, ix: dolly_replay.index.Index) -> StubFile fails { DemoError } {
+    // Every packet after the first one shows the same tick.
+    let out = open_output(mut l.writer, ix)?
+    for tick in 1..l.options.idle_ticks + 1 { write_packet(mut out, tick, idle_packet(mut l.writer, ix, tick, false)?) }
+
+    // The file ends here, but claims to go on.
+    let marks = out.marks.clone()
+    let bytes = close_output(out, l.writer, ix, l.options.idle_ticks, DECLARED_TICKS)?
+    l.has_stub = true
+    StubFile { bytes, stub: dolly_replay.stream.Stub { base: l.writer.base, idle_ticks: l.options.idle_ticks, marks } }
+}
+
+/// next_server_tick returns the server tick of the next record.
+priv fn next_server_tick(l: LiveState) -> u32 { server_tick_at(l.writer, l.output_tick) + 1 }
+
+/// delay_of returns how many ticks a flush record skips.
+priv fn delay_of(ix: dolly_replay.index.Index) -> u32 { flush_ticks(ix.signon.model.schema.tick_interval) }
+
+/// step_output moves to a later output tick, which every record does. The game reads server ticks as signed numbers.
+priv fn step_output(mut l: LiveState, count: u32) fails { DemoError } {
+    if !l.has_stub { fail DemoError.NoStub }
+    if server_tick_at(l.writer, l.output_tick).to_u64() + count.to_u64() >= std.i32.MAX.to_u64() { fail DemoError.NoRoom }
+    l.output_tick += count
+}
+
+/// record_of returns the record for a packet at the current position.
+priv fn record_of(l: LiveState, move payload: Vec<u8>) -> dolly_replay.stream.Record {
+    let server_tick = server_tick_at(l.writer, l.output_tick)
+    dolly_replay.stream.Record { kind: dolly_replay.demofile.PACKET, server_tick, replay_tick: l.writer.now.tick, payload }
+}
+
+/// attach_at starts the stream for a client that holds a server tick of the stub.
+priv fn attach_at(mut l: LiveState, ix: dolly_replay.index.Index, server_tick: u32) fails { DemoError } {
+    // The client must have read a packet of the stub.
+    if !l.has_stub { fail DemoError.NoStub }
+    let base = l.writer.base
+    if server_tick < base || server_tick - base > l.options.idle_ticks { fail DemoError.OutsideStub(server_tick) }
+
+    // Go on from there.
+    l.output_tick = server_tick - base
+    l.writer.last_server = server_tick
+    l.sync = Sync { is_needed: true, is_attaching: true, is_after_flush: l.sync.is_after_flush }
+    l.ahead = .None
+    l.source = open_source(ix, l.writer.now.tick + 1)
+}
+
+/// play_next returns the record for the next tick, or a flush record that must come before it.
+priv fn play_next<F: dolly_replay.index.ReplayFile>(
+    mut l: LiveState, ix: dolly_replay.index.Index, mut file: F,
+) -> Option<dolly_replay.stream.Record> fails { DemoError } {
+    // Look for what the client may still destroy.
+    let next = l.writer.now.tick + 1
+    if next > ix.last_tick { return .None }
+    let server_tick = next_server_tick(l)
+    let delay = delay_of(ix)
+    prune_gone(mut l.writer.gone, server_tick, delay)
+
+    // After the stub or a new filter the client needs a seek instead of a tick.
+    let synced = std.Option.take(mut l.synced)
+    let is_stale = l.sync.is_attaching || l.writer.client_mask != l.writer.hide_mask || l.writer.purges_fx
+    if l.sync.is_needed && is_stale {
+        let is_ready = if synced is .Some(kept) { kept.target.tick == next } else { false }
+        if !is_ready { synced = .Some(prepare_target(ix, mut file, mut l.cache, next)?) }
+        let .Some(prepared) = synced else { fail DemoError.NoTarget }
+        if !l.options.skips_flushes && brings_back(l.writer.gone, prepared.target.state, l.writer.hidden) {
+            l.synced = .Some(prepared)
+            return .Some(flush(mut l, ix)?)
+        }
+        let is_full = l.sync.is_attaching && !l.options.attaches_by_change
+        return .Some(seek_to(mut l, ix, prepared, false, is_full)?)
+    }
+
+    // A tick soon after a seek can bring an entity back too early.
+    let packets = take_packets(mut l, mut file, next)?
+    if !l.options.skips_flushes && is_watching(l.writer.gone, server_tick, delay) && creates_in(l.writer, ix, packets) {
+        l.ahead = .Some(Ahead { tick: next, packets })
+        return .Some(flush(mut l, ix)?)
+    }
+
+    // Play it.
+    step_output(mut l, 1)?
+    l.sync = Sync { is_attaching: l.sync.is_attaching }
+    let payload = tick_packet(mut l.writer, ix, l.output_tick, next, packets)?
+    .Some(record_of(l, payload))
+}
+
+/// take_packets returns the packets of a tick, which can have been read before a flush record.
+priv fn take_packets<F: dolly_replay.index.ReplayFile>(mut l: LiveState, mut file: F, tick: u32) -> Vec<Vec<dolly_replay.demofile.Message>> fails { DemoError } {
+    let waiting = std.Option.take(mut l.ahead)
+    if waiting is .Some(ahead) && ahead.tick == tick { return ahead.packets.clone() }
+    read_tick(mut l.source, mut file, tick)?
+}
+
+/// creates_in says whether packets create an entity that the client may still destroy. Damaged packets count, because the playback reports them.
+priv fn creates_in(w: Writer, ix: dolly_replay.index.Index, packets: [Vec<dolly_replay.demofile.Message>]) -> bool {
+    for messages in packets {
+        for message in messages {
+            if message.kind != dolly_replay.index.PACKET_ENTITIES { continue }
+            let .Ok(entities) = try dolly_replay.index.read_entities(message.data) else { return true }
+            let .Ok(parsed) = try dolly_replay.entity.parse(ix.signon.model, w.now.state, entities.data, entities.count) else { return true }
+            if creates_gone(w.gone, parsed.ops) { return true }
+        }
+    }
+    false
+}
+
+/// flush returns a record that moves server time so far that the client destroys everything it has to.
+priv fn flush(mut l: LiveState, ix: dolly_replay.index.Index) -> dolly_replay.stream.Record fails { DemoError } {
+    // The match stays as it is.
+    let delay = delay_of(ix)
+    step_output(mut l, delay)?
+    let payload = idle_packet(mut l.writer, ix, l.output_tick, false)?
+
+    // Now nothing is left to destroy.
+    l.writer.gone.removed.clear()
+    l.sync.is_needed = true
+    l.flush_count += 1
+    dolly_replay.stream.Record { is_flush: true, ..record_of(l, payload) }
+}
+
+/// idle_next returns a record that keeps the client at its tick.
+priv fn idle_next(mut l: LiveState, ix: dolly_replay.index.Index) -> dolly_replay.stream.Record fails { DemoError } {
+    // A flush after a seek has left the match times behind.
+    step_output(mut l, 1)?
+    let payload = idle_packet(mut l.writer, ix, l.output_tick, l.sync.is_after_flush)?
+
+    // The next tick has another shift.
+    l.sync.is_after_flush = false
+    l.sync.is_needed = true
+    record_of(l, payload)
+}
+
+/// seek_to returns the record that moves the client to a prepared target.
+priv fn seek_to(
+    mut l: LiveState, ix: dolly_replay.index.Index, move prepared: Prepared, is_jump: bool, is_full: bool,
+) -> dolly_replay.stream.Record fails { DemoError } {
+    // The seek repairs everything.
+    step_output(mut l, 1)?
+    l.sync = Sync {}
+    l.synced = .None
+    l.ahead = .None
+    let payload = seek_packet(mut l.writer, ix, l.output_tick, prepared, is_jump, is_full)?
+
+    // Snapshots from before the seek are on another line of ticks.
+    l.lineages += 1
+    l.lineage = l.lineages
+    l.source = open_source(ix, l.writer.now.tick + 1)
+    record_of(l, payload)
+}
+
+/// flush_for_seek returns the flush record that must come before the prepared seek, if any.
+priv fn flush_for_seek(mut l: LiveState, ix: dolly_replay.index.Index) -> Option<dolly_replay.stream.Record> fails { DemoError } {
+    // Forget what the client has destroyed by now.
+    let server_tick = next_server_tick(l)
+    let delay = delay_of(ix)
+    prune_gone(mut l.writer.gone, server_tick, delay)
+
+    // Look at the target.
+    let is_needed = if l.target is .Some(prepared) { brings_back(l.writer.gone, prepared.target.state, l.writer.hidden) } else { fail DemoError.NoTarget }
+    if is_needed && !l.options.skips_flushes { .Some(flush(mut l, ix)?) } else { .None }
+}
+
+/// seek_prepared returns the record that moves the client to the target of prepare_seek. A target serves one seek.
+priv fn seek_prepared(mut l: LiveState, ix: dolly_replay.index.Index, is_jump: bool, is_full: bool) -> dolly_replay.stream.Record fails { DemoError } {
+    let target = std.Option.take(mut l.target)
+    let .Some(prepared) = target else { fail DemoError.NoTarget }
+    seek_to(mut l, ix, prepared, is_jump, is_full)?
+}
+
+/// flush_after returns the flush record that should follow a seek back from a tick, if any.
+priv fn flush_after(mut l: LiveState, ix: dolly_replay.index.Index, previous_tick: u32) -> Option<dolly_replay.stream.Record> fails { DemoError } {
+    if l.options.skips_flushes || l.writer.now.tick >= previous_tick || l.writer.gone.removed.is_empty() { return .None }
+    let record = flush(mut l, ix)?
+    l.sync.is_after_flush = true
+    .Some(record)
+}
+
+/// rewind_to returns the stream to a snapshot. After an error the stream is where it was.
+priv fn rewind_to<F: dolly_replay.index.ReplayFile>(
+    mut l: LiveState, ix: dolly_replay.index.Index, mut file: F, snapshot: Snapshot,
+) fails { DemoError } {
+    // Use the prepared match if it lies on the way to the snapshot.
+    if !can_rewind_tables(l.writer.client, snapshot.tables) { fail DemoError.Forgotten }
+    let found: Option<Target> = .None
+    let base = std.Option.take(mut l.base)
+    if base is .Some(kept) {
+        let RewindBase { lineage, target } = kept
+        if lineage == snapshot.lineage && target.tick <= snapshot.tick && snapshot.tick - target.tick <= MAX_ADVANCE {
+            let advanced = try advance_target(mut target, ix, mut file, mut l.writer.baselines, snapshot.tick)
+            if advanced.is_ok() { found = .Some(target) }
+        }
+    }
+    if found.is_none() { found = .Some(load_target(ix, mut file, mut l.cache, snapshot.tick)?) }
+
+    // Go on from the snapshot.
+    let .Some(target) = found else { fail DemoError.NoTarget }
+    restore_snapshot(mut l.writer, ix, snapshot, target)?
+    l.synced = .None
+    l.ahead = .None
+    l.output_tick = snapshot.output_tick
+    l.sync = snapshot.sync
+    l.lineage = snapshot.lineage
+    l.source = open_source(ix, snapshot.tick + 1)
+}
+
+/// read_clock returns the match clock at the current tick, or none when the replay does not tell.
+priv fn read_clock(mut l: LiveState, ix: dolly_replay.index.Index) -> Option<dolly_replay.stream.MatchClock> {
+    // A replay with another tick length is not one of a match.
+    let interval = ix.signon.model.schema.tick_interval.to_f64()
+    if !(interval > 0.001 && interval < 0.2) { return .None }
+    let .Some(places) = l.clock else { return .None }
+
+    // The rules stay at one index, so look there first.
+    let index = l.rules_index ?? 0
+    if !has_class(l.writer.now.state, index, places.class) {
+        let found: Option<u32> = .None
+        for at in 0..l.writer.now.state.entities.len() {
+            if !has_class(l.writer.now.state, at.to_u32(), places.class) { continue }
+            found = .Some(at.to_u32())
+            break
+        }
+        let .Some(place) = found else { return .None }
+        index = place
+    }
+    l.rules_index = .Some(index)
+
+    // Read them. An entity from the index can still be packed.
+    if (try l.writer.now.state.load(ix.signon.model, index)).is_err() { return .None }
+    let .Some(entity) = l.writer.now.state.entities[index.to_u64()] else { return .None }
+    if entity.content is .Loaded(fields) { clock_at(places, fields, interval, l.writer.now.tick, l.writer.offset) } else { .None }
+}
+
+/// has_class says whether the entity at an index has a class.
+priv fn has_class(state: dolly_replay.entity.State, index: u32, class: u32) -> bool {
+    if index.to_u64() >= state.entities.len() { return false }
+    if state.entities[index.to_u64()] is .Some(entity) { entity.class == class } else { false }
+}

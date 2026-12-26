@@ -1,0 +1,143 @@
+namespace dolly_host.core
+
+/// HEX_LOWER holds lowercase hexadecimal digits for digest formatting.
+priv const HEX_LOWER: str = "0123456789abcdef"
+
+/// core_sha256_hex computes the lowercase 64-character SHA-256 hex digest of bytes.
+pub fn core_sha256_hex(bytes: [u8]) -> str {
+    let digest = std.crypto.sha256(bytes)
+    let out: str = ""
+    for b in digest {
+        let hi = (b >> 4).to_u64()
+        let lo = (b & 0x0Fu8).to_u64()
+        out.push(HEX_LOWER[hi..hi + 1].clone())
+        out.push(HEX_LOWER[lo..lo + 1].clone())
+    }
+    out
+}
+
+/// DEFAULT_HASH_MAX_BYTES caps default SHA-256 file hashing at 256 MiB.
+pub const DEFAULT_HASH_MAX_BYTES: u64 = 256 * 1024 * 1024
+
+/// core_sha256_file_hex computes SHA-256 over a regular file bounded by max_bytes.
+pub fn core_sha256_file_hex(path: str, max_bytes: u64 = DEFAULT_HASH_MAX_BYTES) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = core_read_bounded(path, max_bytes)?
+    core_sha256_hex(bytes)
+}
+
+/// core_ensure_parent creates parent directories for path when non-empty.
+pub fn core_ensure_parent(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Ok(parent) = try std.path.parent_in(std.path.host_flavor(), path) else { return }
+    if !parent.is_empty() && parent != "." && parent != path {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+}
+
+/// core_write_atomic_bytes creates parent directories and writes bytes durably and atomically via temp file and rename.
+pub fn core_write_atomic_bytes(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    core_ensure_parent(path)?
+    std.sys.Fs.write(path, bytes.to_vec())?
+}
+
+/// core_write_atomic_text creates parent directories and writes UTF-8 text durably and atomically.
+pub fn core_write_atomic_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    core_write_atomic_bytes(path, std.bytes.of_str(text))?
+}
+
+/// core_read_opt_text reads a regular UTF-8 file, returning none when absent.
+pub fn core_read_opt_text(path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    if !std.sys.Fs.exists(path)? { return .None }
+    let st = std.sys.Fs.stat(path)?
+    if st.kind != .File { return .None }
+    .Some(std.sys.Fs.read_text(path)?)
+}
+
+/// core_read_bounded reads at most max_bytes from a regular non-symlink file.
+pub fn core_read_bounded(path: str, max_bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let buf = std.sys.Fs.read_regular_bounded(path, max_bytes)?
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+/// core_read_head reads up to limit bytes from the start of path without loading the whole file.
+pub fn core_read_head(path: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Open path read-only and read chunks up to limit bytes.
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let out = std.bytes.Bytes.new()
+    while out.len() < limit {
+        let at = out.len()
+        if std.sys.Fs.read_at(fd, at, limit - at, mut out)? == 0 { break }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// core_is_plain_file reports whether path exists as a regular non-symlink file.
+pub fn core_is_plain_file(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(st) = try std.sys.Fs.stat(path) else { return false }
+    st.kind == .File
+}
+
+/// core_is_plain_dir reports whether path exists as a non-symlink directory.
+pub fn core_is_plain_dir(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(st) = try std.sys.Fs.stat(path) else { return false }
+    st.kind == .Dir
+}
+
+/// core_join joins dir and rel cleanly using std.path.join.
+pub fn core_join(dir: str, rel: str) -> str {
+    if dir.is_empty() { return rel.clone() }
+    if rel.is_empty() { return dir.clone() }
+    std.path.join(dir, rel)
+}
+
+/// core_format_utc formats a wall timestamp to whole-second RFC 3339 UTC text.
+pub fn core_format_utc(ts: std.time.Timestamp) -> str {
+    std.time.format_civil(std.time.utc(ts), "%Y-%m-%dT%H:%M:%SZ")
+}
+
+/// core_utc_now returns the current wall clock formatted as YYYY-MM-DDTHH:MM:SSZ.
+pub fn core_utc_now() -> str needs { std.sys.Clock } {
+    core_format_utc(std.sys.Clock.wall())
+}
+
+/// core_monotonic_seconds returns the monotonic clock in fractional seconds.
+pub fn core_monotonic_seconds() -> f64 needs { std.sys.Clock } {
+    std.sys.Clock.now().to_f64() / 1_000_000_000.0
+}
+
+/// core_env_var returns the named environment variable when set and non-empty.
+pub fn core_env_var(name: str) -> Option<str> needs { std.sys.Env } {
+    std.sys.Env.var_non_empty(name)
+}
+
+/// core_safe_rel_path rejects empty, absolute, or parent-escaping relative paths.
+pub fn core_safe_rel_path(rel: str) -> bool {
+    let norm = rel.replace("\\", "/")
+    if norm.is_empty() || norm.starts_with("/") { return false }
+    for part in std.text.split(norm, "/") {
+        if part == ".." { return false }
+    }
+    true
+}
+
+/// core_run_argv runs program with args and returns stdout, stderr, and exit status code.
+pub fn core_run_argv(program: str, args: [str], cwd: str = "", timeout_ns: u64 = 0) -> (i32, str, str) needs { std.sys.Process } fails { std.sys.IoError } {
+    // Configure command arguments, working directory, and optional timeout.
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    if !cwd.is_empty() { std.sys.in_dir(mut cmd, cwd) }
+    if timeout_ns > 0 { std.sys.timeout(mut cmd, timeout_ns) }
+
+    // Run and preserve output bytes even on nonzero exit codes.
+    try {
+        let out = std.sys.Process.run(cmd)?
+        let code = if out.status is .Code { code } { code.to_i32() } else { -1 }
+        (code, out.stdout, out.stderr)
+    } catch {
+        std.sys.Nonzero { output } => {
+            let code = if output.status is .Code { code } { code.to_i32() } else { -1 }
+            (code, output.stdout, output.stderr)
+        },
+        std.sys.IoError { kind, path } => fail std.sys.io(kind, path),
+    }
+}

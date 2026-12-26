@@ -1,0 +1,513 @@
+namespace dolly_core.controller.app.session
+
+/// StartupStage names every startup and runtime lifecycle stage reported by Controller.status().
+@derive(Copy, Eq)
+pub enum StartupStage {
+    /// NotLaunched is the initial state before Launch has been called.
+    NotLaunched,
+    /// WaitingConsole waits for the game to open its console port.
+    WaitingConsole,
+    /// WaitingHideout waits for the rendered hideout scene and unlocker command.
+    WaitingHideout,
+    /// Connected indicates the console responded and the unlocker is not yet confirmed.
+    Connected,
+    /// InitializingUnlocker runs cvar_unhide and verifies editing configuration.
+    InitializingUnlocker,
+    /// WaitingPreloadIntro asks the user to dismiss any welcome/dev screen while waiting for preload start.
+    WaitingPreloadIntro,
+    /// Preloading tracks active shader and map preload progress.
+    Preloading,
+    /// PreloadReady indicates verified preload completed.
+    PreloadReady,
+    /// PreloadUnavailable reports that verified preload stalled or never began.
+    PreloadUnavailable,
+    /// WaitingGameScreen asks the user to dismiss the game startup screen and recheck.
+    WaitingGameScreen,
+    /// UnlockerReady confirms the unlocker succeeded and original gameinfo was restored.
+    UnlockerReady,
+    /// LoadingReplay indicates playdemo was sent and replay readiness is pending.
+    LoadingReplay,
+    /// WaitingReplayCamera waits for the replay intro and HUD to settle.
+    WaitingReplayCamera,
+    /// CheckingCamera runs capability probing against the loaded replay.
+    CheckingCamera,
+    /// EnteringEditor enters paused native flight after probing.
+    EnteringEditor,
+    /// ReplayReady indicates command probing succeeded on the loaded replay.
+    ReplayReady,
+    /// EditingReady indicates full automatic startup succeeded and paused flight is active.
+    EditingReady,
+    /// Cancelled indicates startup was cancelled by the user while the game remained open.
+    Cancelled,
+    /// GameClosed indicates the game exited cleanly or was recovered after crashing.
+    GameClosed,
+    /// Failed indicates an error ended the current lifecycle transition.
+    Failed,
+}
+
+/// name returns the canonical snake_case string used in Controller.status()["startup_stage"].
+pub fn StartupStage.name(stage: StartupStage) -> str {
+    match stage {
+        .NotLaunched => "not_launched",
+        .WaitingConsole => "waiting_console",
+        .WaitingHideout => "waiting_hideout",
+        .Connected => "connected",
+        .InitializingUnlocker => "initializing_unlocker",
+        .WaitingPreloadIntro => "waiting_preload_intro",
+        .Preloading => "preloading",
+        .PreloadReady => "preload_ready",
+        .PreloadUnavailable => "preload_unavailable",
+        .WaitingGameScreen => "waiting_game_screen",
+        .UnlockerReady => "unlocker_ready",
+        .LoadingReplay => "loading_replay",
+        .WaitingReplayCamera => "waiting_replay_camera",
+        .CheckingCamera => "checking_camera",
+        .EnteringEditor => "entering_editor",
+        .ReplayReady => "replay_ready",
+        .EditingReady => "editing_ready",
+        .Cancelled => "cancelled",
+        .GameClosed => "game_closed",
+        .Failed => "failed",
+    }
+}
+
+/// AspectCapture records the raw and resolved framing aspect ratio from the last capture.
+@derive(Eq)
+pub struct AspectCapture {
+    /// raw is the value read directly from r_aspectratio.
+    pub raw: f64 = 0.0,
+    /// resolved is the aspect ratio applied to the captured keyframe.
+    pub resolved: f64 = STANDARD_ASPECT,
+    /// source is "r_aspectratio", "game_client_area", or "shot_standard".
+    pub source: str = "shot_standard",
+}
+
+/// ControllerStatus is the immutable snapshot returned by ControllerSession.status().
+@derive(Eq)
+pub struct ControllerStatus {
+    /// connected is true while the console responds and the game process is alive.
+    pub connected: bool,
+    /// unlocker_ready is true when the unlocker was confirmed in the live game process.
+    pub unlocker_ready: bool,
+    /// game_running is true while the launched game process is alive.
+    pub game_running: bool,
+    /// playing is true while a shot playback worker is active.
+    pub playing: bool,
+    /// shot_finished is true after a shot completes playback.
+    pub shot_finished: bool,
+    /// paused_camera is true when a paused console camera pose is tracked.
+    pub paused_camera: bool,
+    /// paused_flight is true when paused native flight is active.
+    pub paused_flight: bool,
+    /// native_holding is true when the native camera owns the view outside active playback.
+    pub native_holding: bool,
+    /// native_editor_active is true when native manual flight mode is active.
+    pub native_editor_active: bool,
+    /// camera_backend is "native" or "console".
+    pub camera_backend: str,
+    /// scene_appearance_flags packs the seven appearance toggle bits.
+    pub scene_appearance_flags: u32,
+    /// exposure_pin is the active exposure override or 0.0 when unset.
+    pub exposure_pin: f64,
+    /// startup_stage is the canonical startup stage name.
+    pub startup_stage: str,
+    /// stage_map is the active stage map name, if any.
+    pub stage_map: Option<str>,
+    /// message is the latest user-facing status message.
+    pub message: str,
+}
+
+/// ControllerSession owns the pure lifecycle state machine for launch, connect, attach, capture, playback, disconnect, and recovery.
+@derive(Eq)
+pub struct ControllerSession {
+    /// session holds the launched game process metadata, if any.
+    pub session: Option<SessionProcessInfo> = .None,
+    /// recovered_pid tracks a dead session pid that already completed recovery.
+    pub recovered_pid: Option<u64> = .None,
+    /// connected reflects the last console connection state.
+    pub connected: bool = false,
+    /// playing is true while shot playback is active.
+    pub playing: bool = false,
+    /// shot_finished marks completion of the last shot.
+    pub shot_finished: bool = false,
+    /// playback_error stores the last playback failure message, if any.
+    pub playback_error: Option<str> = .None,
+    /// recording_generation increments across recording lifecycle changes.
+    pub recording_generation: u64 = 0,
+    /// time is the current shot time in seconds.
+    pub time: f64 = 0.0,
+    /// tick is the latest observed replay tick.
+    pub tick: Option<i64> = .None,
+    /// total_ticks is the total tick count of the loaded replay.
+    pub total_ticks: Option<i64> = .None,
+    /// captured_tick stores the tick of the most recent captured view.
+    pub captured_tick: Option<i64> = .None,
+    /// replay_paused tracks whether the replay was paused on the last native capture.
+    pub replay_paused: bool = false,
+    /// paused_camera is true when a paused camera pose is verified.
+    pub paused_camera: bool = false,
+    /// paused_flight is true when paused native flight is active.
+    pub paused_flight: bool = false,
+    /// paused_tick is the tick associated with paused_pose.
+    pub paused_tick: Option<i64> = .None,
+    /// paused_pose stores the latest paused camera pose.
+    pub paused_pose: Option<dolly_core.controller.CameraPose> = .None,
+    /// last_applied_pose stores the latest pose applied by Dolly.
+    pub last_applied_pose: Option<dolly_core.controller.CameraPose> = .None,
+    /// native_active is true while the native bridge holds camera ownership.
+    pub native_active: bool = false,
+    /// native_manual is true while the user controls paused native flight.
+    pub native_manual: bool = false,
+    /// seek_relief toggles native seek relief behavior.
+    pub seek_relief: bool = true,
+    /// game_ui_visible tracks whether the game UI handoff is open.
+    pub game_ui_visible: bool = false,
+    /// follow_active tracks whether game player follow is active.
+    pub follow_active: bool = false,
+    /// protocol is the active console transport ("netcon" or "vconsole").
+    pub protocol: str = "netcon",
+    /// port is the TCP console port reserved for launched sessions.
+    pub port: u32 = DEFAULT_CONSOLE_PORT,
+    /// demo_path is the canonical path of the selected replay, or empty.
+    pub demo_path: str = "",
+    /// stage_map is the validated stage map name when running in stage mode.
+    pub stage_map: Option<str> = .None,
+    /// lens_cvar is the active framing aspect ratio console variable.
+    pub lens_cvar: str = ASPECT_CVAR,
+    /// standard_aspect is the shot's fallback aspect ratio.
+    pub standard_aspect: f64 = STANDARD_ASPECT,
+    /// aspect_capture records the last captured aspect metadata.
+    pub aspect_capture: AspectCapture = AspectCapture {},
+    /// unlocker_pid records the pid of the game process where cvar_unhide was confirmed.
+    pub unlocker_pid: Option<u64> = .None,
+    /// replay_requested becomes true once playdemo is sent in the current session.
+    pub replay_requested: bool = false,
+    /// preload_unavailable_reason records why automatic preload verification stopped.
+    pub preload_unavailable_reason: str = "",
+    /// preload_evidence_pid records the pid associated with startup evidence.
+    pub preload_evidence_pid: Option<u64> = .None,
+    /// classic_map_no_snow remembers the no-snow launch option.
+    pub classic_map_no_snow: bool = false,
+    /// replay_build stores the replay header build number when known.
+    pub replay_build: Option<i64> = .None,
+    /// game_build stores the installed game build when known.
+    pub game_build: Option<i64> = .None,
+    /// launch_attempt records the latest launch request and outcome.
+    pub launch_attempt: Option<LaunchAttempt> = .None,
+    /// probe stores the latest capability probe result.
+    pub probe: ProbeResult = ProbeResult {},
+    /// appearance stores the seven scene appearance toggle flags.
+    pub appearance: AppearanceState = AppearanceState {},
+    /// exposure_pin_value stores the pinned exposure value when active.
+    pub exposure_pin_value: f64 = 0.0,
+    /// journals tracks pending restoration flags across playback and look edits.
+    pub journals: JournalFlags = JournalFlags {},
+    /// startup_stage tracks the current lifecycle stage.
+    pub startup_stage: StartupStage = .NotLaunched,
+    /// message holds the latest user-facing status message.
+    pub message: str = "Launch the hideout, connect and initialize the unlocker before loading your replay.",
+    /// replay_recovery_active tracks whether replay recovery is currently running.
+    pub replay_recovery_active: bool = false,
+    /// replay_warmup_active tracks whether replay warmup is currently running.
+    pub replay_warmup_active: bool = false,
+    /// native_handoff_pending is true while native camera holds a final view pending Stop/Play.
+    pub native_handoff_pending: bool = false,
+    /// native_handoff_verified is true after a verified native camera handoff.
+    pub native_handoff_verified: bool = false,
+    /// active_camera_kind tracks the camera kind currently owning a HUD preset.
+    pub active_camera_kind: Option<str> = .None,
+    /// active_hud_preset tracks the HUD preset currently applied to the game.
+    pub active_hud_preset: Option<str> = .None,
+}
+
+/// new creates a fresh ControllerSession configured with the given console port.
+pub fn ControllerSession.new(port: u32 = DEFAULT_CONSOLE_PORT) -> ControllerSession {
+    ControllerSession { port }
+}
+
+/// is_alive reports whether a session exists and its process has not exited.
+pub fn ControllerSession.is_alive<H: SessionHost>(session: ControllerSession, mut host: H) -> bool {
+    session.session.is_some() && host.ctrl_poll_exit_code().is_none()
+}
+
+/// set_message updates the status message, optionally advancing startup_stage and clearing shot_finished on play.
+pub fn ControllerSession.set_message(
+    mut session: ControllerSession,
+    message: str,
+    stage: Option<StartupStage> = .None,
+) {
+    session.message = message.clone()
+    if stage is .Some(next) { session.startup_stage = next }
+    if session.playing { session.shot_finished = false }
+}
+
+/// invalidate_probe clears the cached probe result and records an optional failure reason.
+pub fn ControllerSession.invalidate_probe(mut session: ControllerSession, reason: Option<str> = .None) {
+    session.probe = ProbeResult { failure: reason.clone() }
+}
+
+/// invalidate_paused_camera drops any cached paused camera pose and tick.
+pub fn ControllerSession.invalidate_paused_camera(mut session: ControllerSession) {
+    session.paused_pose = .None
+    session.paused_tick = .None
+    session.paused_camera = false
+}
+
+/// reset_camera_position clears cached applied camera position state.
+pub fn ControllerSession.reset_camera_position(mut session: ControllerSession) {
+    session.last_applied_pose = .None
+}
+
+/// chosen_replay_speed clamps or resets the user's chosen speed to 1.0 if non-finite or out of range.
+pub fn ControllerSession.chosen_replay_speed(session: ControllerSession) -> f64 {
+    let s = session.journals.chosen_speed
+    if !std.f64.is_finite(s) || s < 0.05 || s > 4.0 { 1.0 } else { s }
+}
+
+/// death_info builds a GameDeathInfo snapshot from session state and host logs.
+pub fn ControllerSession.death_info<H: SessionHost>(
+    session: ControllerSession,
+    mut host: H,
+    exit_code: Option<i64>,
+    context: str,
+) -> GameDeathInfo {
+    // Collect native-driver presence and fatal log state for non-zero exits.
+    let has_native = match session.session {
+        .Some(proc) => proc.has_native,
+        .None => false,
+    }
+    let fatal: Option<str> = match exit_code {
+        .Some(code) => if code != 0 { host.ctrl_fatal_error_text() } else { Option.None },
+        .None => Option.None,
+    }
+
+    // Check Steam startup failure only before replay load or during startup waits.
+    let is_startup_ctx = context == "waiting for the game console" || context == "waiting for hideout readiness"
+    let steam_failed = fatal.is_none() && (!session.replay_requested || is_startup_ctx) && host.ctrl_steam_startup_failed()
+    GameDeathInfo {
+        exit_code,
+        context: context.clone(),
+        replay_requested: session.replay_requested,
+        fatal,
+        steam_failed,
+        has_native,
+        recorded_build: session.replay_build,
+        game_build: session.game_build,
+    }
+}
+
+/// require_connection verifies that a live session exists and its console transport is connected.
+pub fn ControllerSession.require_connection<H: SessionHost>(
+    session: ControllerSession,
+    mut host: H,
+) fails { ControllerError } {
+    // Report a dead game process with crash diagnostics instead of a generic disconnect.
+    if session.session.is_some() {
+        if host.ctrl_poll_exit_code() is .Some(code) {
+            let info = session.death_info(mut host, .Some(code), "Dolly was running a console command")
+            fail runtime_error(game_death_message(info))
+        }
+    }
+    if !session.is_alive(mut host) {
+        fail runtime_error("Launch the local replay from Dolly first. Connections to separately launched games are disabled.")
+    }
+
+    // Recheck exit code when the console socket drops.
+    if !host.ctrl_console_connected() {
+        if host.ctrl_poll_exit_code() is .Some(code) {
+            let info = session.death_info(mut host, .Some(code), "Dolly was running a console command")
+            fail runtime_error(game_death_message(info))
+        }
+        fail runtime_error("The console is disconnected. Use Connect after Deadlock finishes loading.")
+    }
+}
+
+/// require_unlocker verifies connection and confirms cvar_unhide ran in the current game process.
+pub fn ControllerSession.require_unlocker<H: SessionHost>(
+    session: ControllerSession,
+    mut host: H,
+) fails { ControllerError } {
+    session.require_connection(mut host)?
+    let live_pid: Option<u64> = match session.session {
+        .Some(proc) => Option.Some(proc.pid),
+        .None => Option.None,
+    }
+    if live_pid.is_none() || session.unlocker_pid != live_pid {
+        fail runtime_error("Initialize the unlocker in the hideout before loading a replay or checking camera support.")
+    }
+}
+
+/// require_probe verifies that spec_goto, cl_citadel_forceangles, and lens_cvar were confirmed by Probe.
+pub fn ControllerSession.require_probe(session: ControllerSession) fails { ControllerError } {
+    let needed: [str; 3] = ["spec_goto", "cl_citadel_forceangles", session.lens_cvar.clone()]
+    for name in needed {
+        if !session.probe.has_capability(name) {
+            let reason = match session.probe.failure {
+                .Some(msg) => " Last readiness failure: $msg",
+                .None => "",
+            }
+            let help_a = "In Dolly's desktop window, open Settings > Troubleshooting & recovery > Startup controls... "
+            let help_b = "and click Check camera support once the replay has finished loading. Then return to the editor."
+            fail runtime_error("Camera support is not verified for this replay.$reason $help_a$help_b")
+        }
+    }
+}
+
+/// require_native_demo verifies that native bridge telemetry matches the active replay and usable state.
+pub fn ControllerSession.require_native_demo<H: SessionHost>(
+    session: ControllerSession,
+    mut host: H,
+    status: NativeBridgeStatus,
+    allow_idle: bool = false,
+) fails { ControllerError } {
+    if session.stage_map.is_none() {
+        if session.demo_path.is_empty() || !host.ctrl_same_replay(status.demo_name) {
+            fail runtime_error("Native camera replay identity changed. Camera playback stopped; restart the intended replay through Dolly.")
+        }
+    }
+    let bad = status.state == "fault" || status.state == "unsupported" || status.state == "starting"
+    let idle_bad = !allow_idle && (status.state == "probe" || status.state == "stopped")
+    if bad || idle_bad {
+        let detail = if !status.message.is_empty() { status.message.clone() } else { status.state.clone() }
+        fail runtime_error("Native camera is unavailable: $detail")
+    }
+}
+
+/// status builds a ControllerStatus snapshot, downgrading state when the game process has exited.
+pub fn ControllerSession.status<H: SessionHost>(
+    session: ControllerSession,
+    mut host: H,
+) -> ControllerStatus {
+    // Derive live process and unlocker flags.
+    let exit_code: Option<i64> = if session.session.is_some() { host.ctrl_poll_exit_code() } else { Option.None }
+    let alive = session.session.is_some() && exit_code.is_none()
+    let has_native = match session.session {
+        .Some(proc) => proc.has_native,
+        .None => false,
+    }
+    let unlocker_ready = match session.session {
+        .Some(proc) => alive && session.unlocker_pid == .Some(proc.pid),
+        .None => false,
+    }
+
+    // Clamp active flags off when the process has exited.
+    let playing = if alive { session.playing } else { false }
+    let paused_flight = if alive { session.paused_flight } else { false }
+    let paused_camera = if alive { session.paused_camera } else { false }
+    let native_editor_active = if alive { session.native_manual } else { false }
+    let native_holding = alive && session.native_active && !playing
+
+    // Override startup stage and message for clean or unexpected exits.
+    let stage = session.startup_stage
+    let message = session.message.clone()
+    if session.session.is_some() && !alive {
+        let recovered = match session.session {
+            .Some(proc) => session.recovered_pid == .Some(proc.pid),
+            .None => false,
+        }
+        let clean = exit_code == .Some(0) || recovered
+        stage = if clean { .GameClosed } else { .Failed }
+        let launch_failed = match session.launch_attempt {
+            .Some(att) => att.status == "failed",
+            .None => false,
+        }
+        if !launch_failed {
+            message = match exit_code {
+                .Some(0) => "Deadlock closed. Launch another editing session to continue.",
+                .Some(code) => "Deadlock exited (code $code). Launch another replay; your shot is still open. Export diagnostics if this was unexpected.",
+                .None => "Deadlock closed. Launch another editing session to continue.",
+            }
+        }
+    }
+
+    // Assemble the immutable status snapshot.
+    let exposure_pin = if session.appearance.exposure_pin_pending { session.exposure_pin_value } else { 0.0 }
+    ControllerStatus {
+        connected: alive && host.ctrl_console_connected(),
+        unlocker_ready,
+        game_running: alive,
+        playing,
+        shot_finished: session.shot_finished,
+        paused_camera,
+        paused_flight,
+        native_holding,
+        native_editor_active,
+        camera_backend: if has_native { "native" } else { "console" },
+        scene_appearance_flags: scene_appearance_flags(session.appearance),
+        exposure_pin,
+        startup_stage: stage.name(),
+        stage_map: session.stage_map.clone(),
+        message,
+    }
+}
+
+/// startup_failed maps a startup error into Cancelled, WaitingGameScreen, or Failed stage and preserves probe_failure.
+pub fn ControllerSession.startup_failed<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+    err: ControllerError,
+) -> ControllerError {
+    // Turn a cancelled wait into a game-death error if the process exited meanwhile.
+    let cancelled = host.ctrl_is_cancelled()
+    let final_err = err.clone()
+    if cancelled && session.session.is_some() && host.ctrl_poll_exit_code() is .Some(code) {
+        cancelled = false
+        if !final_err.message.starts_with("Deadlock ") {
+            let info = session.death_info(mut host, .Some(code), "starting the replay editor")
+            final_err = runtime_error(game_death_message(info))
+        }
+    }
+
+    // Preserve probe failure and select the matching startup stage.
+    if session.probe.capabilities.is_empty() {
+        session.probe.failure = .Some(final_err.message.clone())
+    }
+    let stage = if cancelled {
+        StartupStage.Cancelled
+    } else if final_err.is_acknowledgement_required() {
+        StartupStage.WaitingGameScreen
+    } else {
+        StartupStage.Failed
+    }
+    session.set_message(final_err.message, .Some(stage))
+    final_err
+}
+
+/// can_resume_startup validates that the session is waiting on an unstarted hideout intro for the same replay.
+pub fn ControllerSession.can_resume_startup<H: SessionHost>(
+    session: ControllerSession,
+    mut host: H,
+    demo_path: str,
+) fails { ControllerError } {
+    // Require non-cancelled state and confirmed unlocker in the current process.
+    if host.ctrl_is_cancelled() {
+        fail runtime_error("Editing startup cancelled. The launched game remains open; close it before starting again.")
+    }
+    session.require_unlocker(mut host)?
+    let live_pid: Option<u64> = match session.session {
+        .Some(proc) => Option.Some(proc.pid),
+        .None => Option.None,
+    }
+
+    // Confirm the session is paused on intro_never_started for the identical replay file.
+    let waiting_screen = session.startup_stage == .WaitingGameScreen
+        && !session.replay_requested
+        && session.preload_evidence_pid == live_pid
+        && session.preload_unavailable_reason == "intro_never_started"
+    if !waiting_screen {
+        fail runtime_error("There is no waiting startup screen to recheck in this session.")
+    }
+    let canonical = host.ctrl_validate_demo_file(demo_path)?
+    if canonical.is_empty() || canonical != session.demo_path {
+        fail runtime_error("The selected replay changed. Restore the original selection or close this session before starting another replay.")
+    }
+}
+
+/// can_start_playback rejects playback when prior settings, UI state, or demo timescale remain unrestored.
+pub fn ControllerSession.can_start_playback(session: ControllerSession, keep_game_ui: bool) fails { ControllerError } {
+    let ui_pending = session.journals.game_ui_restore && !session.journals.health_panel_held && !keep_game_ui
+    let blocked = session.journals.playback_restore || session.journals.cvar_restore || ui_pending || session.journals.demo_speed_changed
+    if blocked {
+        fail runtime_error("Previous settings still need restoration. Reconnect and use Stop / restore before playing again.")
+    }
+}

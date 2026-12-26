@@ -1,0 +1,149 @@
+namespace dolly_ui.sound_browser
+
+/// sample_script returns a conversation on a canvas of 416 by 200 pixels, which leaves 400 pixels for the bubbles.
+priv fn sample_script(turns: u64) -> ScriptView {
+    let script = ScriptView.new(1.0)
+    script.resize(416.0, 200.0)
+    script.show(sample_talk("c1", turns))
+    script
+}
+
+test "speakers stand on both sides and a new speaker gets a line" {
+    // Let Haze say two lines in a row.
+    let talk = sample_talk("c1", 3)
+    talk.turns[1].hero = "haze"
+    let script = sample_script(0)
+    script.show(talk)
+    let boxes = script.layout()
+
+    // Leave less space between lines of the same speaker.
+    assert [turn.bubble.top for turn in boxes] == [27.0, 71.0, 115.0]
+    assert [turn.speaker.is_some() for turn in boxes] == [true, false, false]
+    assert !boxes.any({ turn => turn.is_right })
+}
+
+test "the second speaker stands at the right" {
+    // Place the bubbles.
+    let script = sample_script(2)
+    script.add_wave("vo/c1/1", SoundWave { peaks: [0.5], seconds: 1.0 })
+    script.add_wave("vo/c1/2", SoundWave { peaks: [0.5], seconds: 2.0 })
+    let boxes = script.layout()
+    assert boxes[0].bubble == Rect { left: 6.0, top: 27.0, right: 146.0, bottom: 63.0 }
+    assert boxes[1].bubble == Rect { left: 218.0, top: 100.0, right: 406.0, bottom: 136.0 }
+
+    // Place what belongs to them.
+    assert boxes[0].speaker == .Some(SpeakerLine { name: "Haze", initial: "H", turn: "01", disc: square(6.0, 4.0, 18.0), name_x: 31.0 })
+    assert boxes[1].speaker == .Some(SpeakerLine { name: "Vindicta", initial: "V", turn: "02", disc: square(388.0, 77.0, 18.0), name_x: 381.0 })
+    assert boxes[0].play == square(16.0, 37.0, 16.0) && boxes[0].add == square(152.0, 34.0, 22.0) && boxes[1].add == square(190.0, 107.0, 22.0)
+    assert boxes[1].seconds == "2.0 s" && boxes[1].is_decoded && boxes[1].is_right && !boxes[0].is_right
+}
+
+test "a bubble grows with the line up to seven tenths of the width" {
+    // Guess the length until the sound is decoded.
+    let script = sample_script(1)
+    let guess = script.layout()[0]
+    assert !guess.is_decoded && guess.seconds == "${fixed_text(guessed_seconds("vo/c1/1"), 1)} s"
+    assert guessed_seconds("") >= 1.6 && guessed_seconds("") == guessed_seconds("") && guessed_seconds("a") != guessed_seconds("b")
+
+    // Use the real length.
+    let widths: [(f64, f64); 4] = [(0.1, 140.0), (1.5, 160.0), (3.0, 244.0), (60.0, 280.0)]
+    for (seconds, width) in widths {
+        script.add_wave("vo/c1/1", SoundWave { peaks: [0.5], seconds })
+        assert script.layout()[0].bubble.right == 6.0 + width
+    }
+}
+
+test "the bars follow the sound and show how much of it played" {
+    // Count the bars between the icon and the length.
+    let script = sample_script(1)
+    script.add_wave("vo/c1/1", SoundWave { peaks: [0.05, 1.0], seconds: 1.5 })
+    let bars = script.layout()[0].bars
+    assert bars.len() == 27 && bars[0] == WaveBar { x: 40.0, reach: 1.5, is_played: false } && bars[1].x == 43.0
+    assert bars[12].reach == 1.5 && bars[13].reach == 10.0 && bars[26].reach == 10.0
+
+    // Light the part that played.
+    script.mark_playing(0, 0.5)
+    let turn = script.layout()[0]
+    assert turn.is_playing && turn.bars[13].is_played && !turn.bars[14].is_played && script.playing() == .Some(0)
+    script.mark_playing(0, 7.0)
+    assert script.playing == .Some((0, 1.0))
+    script.mark_silent()
+    assert script.playing().is_none() && !script.layout()[0].is_playing
+
+    // Leave a wave without bars flat.
+    script.add_wave("vo/c1/1", SoundWave { peaks: [], seconds: 1.5 })
+    assert !script.layout()[0].bars.any({ bar => bar.reach != 1.5 })
+}
+
+test "a press plays a line on release and the button adds it" {
+    // Play the line under the pointer.
+    let script = sample_script(2)
+    assert script.press(at(50.0, 40.0)).is_none() && script.release() == .Some(.Play(0)) && script.release().is_none()
+
+    // The button works only while the pointer is on the line.
+    let add = script.layout()[0].add
+    let middle = at(add.left + 5.0, add.top + 5.0)
+    assert script.press(middle).is_none() && script.release().is_none()
+    script.point(.Some(at(50.0, 40.0)))
+    assert !script.is_on_add() && script.press(middle) == .Some(.Add(0)) && script.release().is_none()
+
+    // The line stays marked on the way to its button.
+    script.point(.Some(at(add.left - 3.0, 40.0)))
+    assert script.layout()[0].is_hovered && !script.is_on_add()
+    script.point(.Some(middle))
+    assert script.layout()[0].is_hovered && script.is_on_add()
+    script.point(.Some(at(add.right + 1.0, 40.0)))
+    assert !script.layout()[0].is_hovered
+    script.point(.Some(at(add.left - 3.0, 40.0)))
+    assert !script.layout()[0].is_hovered
+
+    // Forget the line when the pointer leaves.
+    script.point(.Some(at(50.0, 40.0)))
+    script.point(.None)
+    assert !script.layout()[0].is_hovered && !script.is_on_add()
+}
+
+test "a press that moves more than 8 pixels drags the line once" {
+    let script = sample_script(2)
+    let _ = script.press(at(50.0, 40.0))
+    assert script.drag(at(58.0, 40.0)).is_none() && script.drag(at(56.0, 47.0)) == .Some(.Drag(0))
+    assert script.drag(at(90.0, 40.0)).is_none() && script.release().is_none()
+}
+
+test "the script scrolls by 48 pixels and stops at its ends" {
+    // Four lines are 290 pixels high.
+    let script = sample_script(4)
+    assert script.layout()[3].bubble.bottom + 8.0 == 290.0
+    script.wheel(false)
+    assert script.layout()[0].bubble.top == 27.0 - 48.0
+    script.wheel(false)
+    script.wheel(false)
+    assert script.offset == 90.0 && script.thumb() == .Some(Rect { left: 410.0, top: 63.0, right: 414.0, bottom: 200.0 })
+
+    // Scroll back.
+    script.wheel(true)
+    assert script.offset == 42.0
+    script.wheel(true)
+    assert script.offset == 0.0
+
+    // A taller canvas shows more, and a new conversation starts at the top.
+    script.wheel(false)
+    script.wheel(false)
+    script.resize(416.0, 250.0)
+    assert script.offset == 40.0
+    script.point(.Some(at(50.0, 10.0)))
+    script.mark_playing(1, 0.5)
+    let _ = script.press(at(50.0, 10.0))
+    script.show(sample_talk("c2", 1))
+    assert script.offset == 0.0 && script.playing().is_none() && script.hover.is_none() && script.release().is_none() && script.thumb().is_none()
+}
+
+test "a script without lines or room draws nothing" {
+    let script = sample_script(2)
+    script.resize(99.0, 200.0)
+    assert script.layout().is_empty()
+    script.resize(100.0, 40.0)
+    assert script.layout().len() == 2
+    script.resize(100.0, 39.0)
+    assert script.layout().is_empty() && ScriptView.new(1.0).layout().is_empty() && initial("") == "?" && initial("ünï") == "Ü"
+}

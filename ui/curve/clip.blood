@@ -1,0 +1,48 @@
+namespace dolly_ui.curve
+
+/// visible_part returns the parts of the way at which a line enters and leaves the plot, or none when it stays outside.
+priv fn visible_part(rect: PlotRect, from: (f64, f64), to: (f64, f64)) -> Option<(f64, f64)> {
+    // Compare the line with each edge.
+    let (dx, dy) = (to.0 - from.0, to.1 - from.1)
+    let (enter, leave) = (0.0f64, 1.0f64)
+    for (step, room) in [(-dx, from.0 - rect.left), (dx, rect.right - from.0), (-dy, from.1 - rect.top), (dy, rect.bottom - from.1)] {
+        if step == 0.0 {
+            if room < 0.0 { return .None }
+        } else if step < 0.0 { enter = std.num.max(enter, room / step) } else { leave = std.num.min(leave, room / step) }
+        if enter > leave { return .None }
+    }
+
+    // Return what is left.
+    .Some((enter, leave))
+}
+
+/// clipped_paths returns the parts of a curve inside the plot as canvas paths. The curve is a list of (time, value) pairs.
+pub fn clipped_paths(plot: PlotBounds, pairs: [(f64, f64)]) -> Vec<Vec<(f64, f64)>> {
+    // Clip each line of the curve.
+    let points: Vec<(f64, f64)> = [plot.point(pair.0, pair.1) for pair in pairs]
+    let paths: Vec<Vec<(f64, f64)>> = []
+    let current: Vec<(f64, f64)> = []
+    for at in 1..points.len() {
+        let (from, to) = (points[at - 1], points[at])
+        let (dx, dy) = (to.0 - from.0, to.1 - from.1)
+        let .Some((enter, leave)) = visible_part(plot.rect, from, to) else {
+            if current.len() > 1 { paths.push(current.clone()) }
+            current = []
+            continue
+        }
+
+        // Join the line to the path if it starts where the path ends.
+        let first = (from.0 + enter * dx, from.1 + enter * dy)
+        let last = (from.0 + leave * dx, from.1 + leave * dy)
+        if current.len() > 0 && current[current.len() - 1] == first {
+            current.push(last)
+        } else {
+            if current.len() > 1 { paths.push(current.clone()) }
+            current = [first, last]
+        }
+    }
+
+    // Finish the last path.
+    if current.len() > 1 { paths.push(move current) }
+    paths
+}

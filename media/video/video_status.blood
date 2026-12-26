@@ -1,0 +1,138 @@
+namespace dolly_media.video
+
+/// VideoState is what the recorder is doing.
+@derive(Copy, Eq)
+pub enum VideoState {
+    /// Idle means that nothing was recorded yet.
+    Idle,
+    /// Starting means that the recorder has not confirmed the start.
+    Starting,
+    /// Recording means that frames are written.
+    Recording,
+    /// Finalizing means that the file is being closed.
+    Finalizing,
+    /// Completed means that the video is saved.
+    Completed,
+    /// Cancelled means that the user discarded the video.
+    Cancelled,
+    /// Failed means that the recorder stopped with an error.
+    Failed,
+}
+
+/// from_name returns the state with the recorder's name for it.
+pub fn VideoState.from_name(name: str) -> Option<VideoState> {
+    match name {
+        "idle" => .Some(.Idle),
+        "starting" => .Some(.Starting),
+        "recording" => .Some(.Recording),
+        "finalizing" => .Some(.Finalizing),
+        "completed" => .Some(.Completed),
+        "cancelled" => .Some(.Cancelled),
+        "failed" => .Some(.Failed),
+        _ => .None,
+    }
+}
+
+/// is_active says whether the recorder is still busy with a video.
+pub fn VideoState.is_active(state: VideoState) -> bool { state is .Starting | .Recording | .Finalizing }
+
+/// CaptureWait is why a recording of the players stands still.
+@derive(Copy, Eq)
+pub enum CaptureWait {
+    /// Storage means that the disk is busy.
+    Storage,
+    /// Gpu means that the graphics card is busy.
+    Gpu,
+    /// Finishing means that the last frames are written.
+    Finishing,
+}
+
+/// VideoProgress is what the recorder reports.
+@derive(Eq)
+pub struct VideoProgress {
+    /// state is what the recorder is doing.
+    pub state: VideoState = .Idle,
+    /// is_unavailable says whether a busy recorder stopped answering.
+    pub is_unavailable: bool = false,
+    /// message is the recorder's own sentence, or empty.
+    pub message: str = "",
+    /// error says why the recording failed, or is empty.
+    pub error: str = "",
+    /// waiting is why a recording of the players stands still.
+    pub waiting: Option<CaptureWait> = .None,
+    /// seconds is the length of the video so far.
+    pub seconds: f64 = 0.0,
+    /// fps is the frame rate of the video.
+    pub fps: u32 = 0,
+    /// frames is the number of frames written.
+    pub frames: u64 = 0,
+    /// missed is the number of frames that are missing.
+    pub missed: u64 = 0,
+    /// total is the number of frames to come in a recording of the players.
+    pub total: u64 = 0,
+    /// width is the width of the video in pixels, or zero.
+    pub width: u64 = 0,
+    /// height is the height of the video in pixels, or zero.
+    pub height: u64 = 0,
+    /// codec is the name of the codec to show, or empty.
+    pub codec: str = "",
+}
+
+/// length returns the length of a finished video in seconds. If the recorder does not report it, the frames give it.
+pub fn VideoProgress.length(progress: VideoProgress) -> Option<f64> {
+    let seconds = if progress.seconds != 0.0 { progress.seconds } else { progress.frames.to_f64() / progress.fps.to_f64() }
+    if seconds.is_finite() && seconds > 0.0 { .Some(seconds) } else { .None }
+}
+
+/// text returns the line shown to the user.
+pub fn VideoProgress.text(progress: VideoProgress) -> str {
+    if progress.is_unavailable && progress.state.is_active() { return either(progress.message, "Recorder status unavailable; finish or discard to retry.") }
+    match progress.state {
+        .Idle => "Ready to record.",
+        .Starting => either(progress.message, "Starting recorder…"),
+        .Recording => if progress.waiting is .Some(wait) { progress.waiting_text(wait) } else { "Recording · ${progress.details()}" },
+        .Finalizing => "Finishing MP4…",
+        .Completed => "Saved · ${progress.details()}",
+        .Cancelled => "Recording discarded.",
+        .Failed => "Recording failed: ${either(progress.error, "Native recording stopped unexpectedly.")}",
+    }
+}
+
+/// waiting_text returns the line for a recording that stands still.
+priv fn VideoProgress.waiting_text(progress: VideoProgress, wait: CaptureWait) -> str {
+    let reason = match wait {
+        .Storage => "Waiting for storage",
+        .Gpu => "Waiting for GPU readback",
+        .Finishing => "Finishing Players capture",
+    }
+    "$reason · ${grouped(progress.frames)} / ${grouped(progress.total)} frames · ${progress.fps} FPS output"
+}
+
+/// details returns the length, the frames, the size and the codec.
+priv fn VideoProgress.details(progress: VideoProgress) -> str {
+    // The length and the frames always count.
+    let parts: Vec<str> = ["${fixed(longer(0.0, progress.seconds), 1)} s", "${grouped(progress.frames)} frames"]
+
+    // Leave out what is unknown or fine.
+    if progress.width > 0 && progress.height > 0 { parts.push("${progress.width} × ${progress.height}") }
+    if progress.missed > 0 { parts.push("${grouped(progress.missed)} missed frames") }
+
+    // The recorder reports the codec only sometimes.
+    let codec = std.text.trim(progress.codec)
+    if !codec.is_empty() { parts.push(codec) }
+    std.text.join(parts, " · ")
+}
+
+/// either returns the first text, or the second if the first is empty.
+priv fn either(text: str, fallback: str) -> str { if text.is_empty() { fallback.clone() } else { text.clone() } }
+
+/// grouped writes a number with a comma after every three digits from the right.
+priv fn grouped(number: u64) -> str {
+    let digits = "$number"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}

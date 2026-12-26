@@ -1,0 +1,64 @@
+namespace dolly_media.blender_map.gltf
+
+/// SliceContent is what a glTF file of a part of the map holds, apart from its materials.
+priv struct SliceContent {
+    /// name is the name of the scene.
+    name: str,
+    /// roots are the nodes at the top of the scene.
+    roots: Vec<u64>,
+    /// nodes are the nodes.
+    nodes: Vec<std.json.Value> = [],
+    /// meshes are the meshes.
+    meshes: Vec<std.json.Value> = [],
+    /// accessors say what the values of the meshes are.
+    accessors: Vec<std.json.Value> = [],
+    /// buffer_views say where the values lie.
+    buffer_views: Vec<std.json.Value> = [],
+    /// buffers are the files with the values.
+    buffers: Vec<std.json.Value> = [],
+    /// skins are the skeletons.
+    skins: Vec<std.json.Value> = [],
+}
+
+/// slice_json returns the glTF document of a slice.
+priv fn slice_json(world: World, content: SliceContent, assets: MaterialAssets) -> std.json.Value {
+    // The facts about the file come from the map.
+    let version = std.json.object()
+    version.push("version", text_json("2.0"))
+    let has_asset = if world.document.get_view("asset") is .Some(asset) { asset.len() > 0 } else { false }
+    let out = std.json.object()
+    if world.document.get_view("asset") is .Some(asset) { if has_asset { out.push("asset", asset.to_owned()) } }
+    if !has_asset { out.push("asset", version.finish()) }
+
+    // The scene.
+    let scene = std.json.object()
+    scene.push("name", text_json(content.name))
+    scene.push("nodes", list_json([count_json(at) for at in content.roots]))
+    out.push("scene", count_json(0))
+    out.push("scenes", list_json([scene.finish()]))
+
+    // The shapes.
+    out.push("nodes", list_json(content.nodes.clone()))
+    out.push("meshes", list_json(content.meshes.clone()))
+    out.push("accessors", list_json(content.accessors.clone()))
+    out.push("bufferViews", list_json(content.buffer_views.clone()))
+    out.push("buffers", list_json(content.buffers.clone()))
+
+    // glTF does not allow empty lists here.
+    if !assets.materials.is_empty() { out.push("materials", list_json(assets.materials.clone())) }
+    if !assets.textures.is_empty() { out.push("textures", list_json(assets.textures.clone())) }
+    if !assets.images.is_empty() { out.push("images", list_json(assets.images.clone())) }
+    if !assets.samplers.is_empty() { out.push("samplers", list_json(assets.samplers.clone())) }
+    if !content.skins.is_empty() { out.push("skins", list_json(content.skins.clone())) }
+    out.finish()
+}
+
+/// write_slice writes the glTF file of a slice in one step.
+priv fn write_slice(
+    world: World, content: SliceContent, assets: MaterialAssets, path: str,
+) needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
+        std.sys.Fs.write_atomic(path, std.bytes.of_str(std.json.encode(slice_json(world, content, assets))))?
+    } catch { std.sys.IoError { .. } => fail dolly_media.blender_map.file_error(path) }
+}

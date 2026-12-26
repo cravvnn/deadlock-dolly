@@ -1,0 +1,67 @@
+namespace dolly_replay.s2
+
+/// Value holds the value of a field as its exact bits, so writing it back changes nothing.
+@derive(Eq)
+pub struct Value {
+    /// size is the number of bits. A value without bits counts as missing.
+    pub size: u64 = 0,
+    /// word holds the bits of a value of at most 64 bits, and is zero for a longer one.
+    pub word: u64 = 0,
+    /// long holds the bits of a longer value, and is empty for others. Unused bits of the last byte are zero.
+    pub long: Vec<u8> = [],
+}
+
+/// read reads a value.
+pub fn Value.read(mut r: dolly_replay.bitio.BitReader, decoder: Decoder) -> Value fails { dolly_replay.bitio.BitError } {
+    // Find the end, then go back and copy the bits.
+    let start = r.pos()
+    decoder.skip(mut r)?
+    let size = r.pos() - start
+    r.seek(start)?
+    if size <= 64 { Value { size, word: r.read_bits64(size)? } } else { Value { size, long: r.read_bit_string(size)? } }
+}
+
+/// take returns everything in a writer as one value and leaves the writer empty.
+pub fn Value.take(mut w: dolly_replay.bitio.BitWriter) -> Value {
+    // A longer value keeps the bytes as they are.
+    let size = w.len()
+    let bytes = w.finish()
+    if size > 64 { return Value { size, long: bytes } }
+
+    // A short one fits the word.
+    let word: u64 = 0
+    for i in 0..bytes.len() { word = word | (bytes[i].to_u64() << (i * 8)) }
+    Value { size, word }
+}
+
+/// of_byte returns a value of eight bits.
+pub fn Value.of_byte(number: u64) -> Value { Value { size: 8, word: number & 0xFF } }
+
+/// of_uvarint returns a number with variable length.
+pub fn Value.of_uvarint(number: u64) -> Value {
+    let w = dolly_replay.bitio.BitWriter.new()
+    w.write_uvarint(number)
+    Value.take(mut w)
+}
+
+/// uvarint returns the number in a value with variable length, or none when the value holds something else.
+pub fn Value.uvarint(v: Value) -> Option<u64> {
+    // Only numbers above 56 bits need more than a word.
+    if v.size > 64 {
+        let r = dolly_replay.bitio.BitReader.new(v.long)
+        let read = try r.read_uvarint64()
+        return if read is .Ok(number) { .Some(number) } else { .None }
+    }
+
+    // Each byte adds seven bits. The last one has no high bit.
+    let number: u64 = 0
+    for i in 0..(v.size + 7) / 8 {
+        let byte = (v.word >> (i * 8)) & 0xFF
+        number = number | ((byte & 0x7F) << (i * 7))
+        if byte < 0x80 { return .Some(number) }
+    }
+    .None
+}
+
+/// write writes the bits of the value.
+pub fn Value.write(v: Value, mut w: dolly_replay.bitio.BitWriter) { if v.size <= 64 { w.write_bits64(v.word, v.size) } else { w.copy_bits(v.long, 0, v.size) } }

@@ -1,0 +1,32 @@
+namespace dolly_media.video
+
+test "the status line matches the reference" {
+    let cases: Vec<(VideoProgress, str)> = [
+        (VideoProgress { state: .Recording, seconds: 12.34, frames: 1234567, width: 1920, height: 1080, missed: 3, codec: "X" },
+         "Recording · 12.3 s · 1,234,567 frames · 1920 × 1080 · 3 missed frames · X"),
+        (VideoProgress { state: .Completed, seconds: 0.25 }, "Saved · 0.2 s · 0 frames"),
+        (VideoProgress { state: .Recording, waiting: .Some(.Gpu), frames: 1200, total: 2400, fps: 60 },
+         "Waiting for GPU readback · 1,200 / 2,400 frames · 60 FPS output"),
+        (VideoProgress { state: .Failed }, "Recording failed: Native recording stopped unexpectedly."),
+        (VideoProgress { state: .Failed, error: "Disk full", is_unavailable: true }, "Recording failed: Disk full"),
+        (VideoProgress { state: .Recording, is_unavailable: true }, "Recorder status unavailable; finish or discard to retry."),
+        (VideoProgress {}, "Ready to record."), (VideoProgress { state: .Starting }, "Starting recorder…"),
+        (VideoProgress { state: .Finalizing }, "Finishing MP4…"), (VideoProgress { state: .Cancelled }, "Recording discarded."),
+    ]
+    for (progress, text) in cases { assert progress.text() == text }
+}
+
+test "states are read by name" {
+    assert VideoState.from_name("finalizing") == .Some(.Finalizing) && VideoState.from_name("odd").is_none()
+    assert VideoState.Starting.is_active() && !VideoState.Completed.is_active() && !VideoState.Idle.is_active()
+}
+
+test "the length comes from the recorder or from the frames" {
+    assert VideoProgress { seconds: 2.5, frames: 60, fps: 60 }.length() == .Some(2.5)
+    assert VideoProgress { frames: 90, fps: 60 }.length() == .Some(1.5)
+    for empty in [VideoProgress {}, VideoProgress { frames: 5 }, VideoProgress { fps: 60 }, VideoProgress { seconds: std.f64.NAN }, VideoProgress { seconds: -1.0 }] {
+        assert empty.length().is_none()
+    }
+    let options = VideoOptions { path: "/v.mp4" }
+    assert options.frame_count(1.0) == 62 && options.frame_count(1.001) == 63 && options.frame_count(0.0) == 2
+}

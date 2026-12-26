@@ -1,0 +1,58 @@
+namespace dolly_media.blender_map.gltf
+
+/// Frustum is what a camera sees, in the axes of a glTF file.
+@derive(Copy, Eq)
+pub struct Frustum {
+    /// position is the place of the camera in meters.
+    pub position: [f64; 3],
+    /// basis holds the directions of the camera.
+    pub basis: Basis,
+    /// fov is the width of the view in degrees.
+    pub fov: f64,
+}
+
+/// ViewSlopes says how fast a view widens with the distance.
+@derive(Copy, Eq)
+priv struct ViewSlopes {
+    /// side is half the width at a distance of one.
+    side: f64,
+    /// height is half the height at a distance of one.
+    height: f64,
+    /// side_cos turns a distance from the left or the right edge into a width.
+    side_cos: f64,
+    /// height_cos turns a distance from the upper or the lower edge into a height.
+    height_cos: f64,
+}
+
+/// from_camera returns what a camera of the shot sees.
+pub fn Frustum.from_camera(frame: dolly_media.blender.CameraFrame) -> Frustum {
+    Frustum { position: place_to_gltf(frame.position), basis: Basis.from_angles(frame.angles).to_gltf(), fov: frame.fov }
+}
+
+/// view_slopes returns how fast a view widens.
+priv fn view_slopes(camera: Frustum, aspect: f64) -> ViewSlopes {
+    let side = (std.num.clamp(camera.fov, 10.0, 170.0) * 0.5 * std.f64.PI / 180.0).tan()
+    let height = side / std.num.max(0.25, aspect)
+    ViewSlopes { side, height, side_cos: 1.0 / (1.0 + side * side).sqrt(), height_cos: 1.0 / (1.0 + height * height).sqrt() }
+}
+
+/// reach returns how far a box with half its size reaches along a direction.
+priv fn reach(half: [f64; 3], direction: [f64; 3]) -> f64 { half[0] * direction[0].abs() + half[1] * direction[1].abs() + half[2] * direction[2].abs() }
+
+/// sees says whether a box can be in the picture. The margin and the farthest distance are in meters.
+pub fn Frustum.sees(camera: Frustum, box: Bounds, aspect: f64, margin: f64, far: f64) -> bool {
+    // Compare the distance ahead.
+    let half: [f64; 3] = [0.5 * (box.high[0] - box.low[0]), 0.5 * (box.high[1] - box.low[1]), 0.5 * (box.high[2] - box.low[2])]
+    let way = minus(box.center(), camera.position)
+    let depth = dot(way, camera.basis.forward)
+    let depth_reach = reach(half, camera.basis.forward) + margin
+    if depth + depth_reach < 0.05 || depth - depth_reach > far { return false }
+
+    // Compare the distance from the middle of the picture. A box that reaches ahead counts a little farther ahead.
+    let slopes = view_slopes(camera, aspect)
+    let ahead = std.num.max(0.0, depth + depth_reach * 0.25)
+    let side_reach = reach(half, camera.basis.right) + margin
+    let height_reach = reach(half, camera.basis.up) + margin
+    dot(way, camera.basis.right).abs() <= ahead * slopes.side + side_reach / slopes.side_cos &&
+        dot(way, camera.basis.up).abs() <= ahead * slopes.height + height_reach / slopes.height_cos
+}

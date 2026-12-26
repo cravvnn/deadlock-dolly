@@ -1,0 +1,263 @@
+namespace dolly_bridge
+
+/// LIGHT_KINDS lists the types of light, at the number that the game sends for them.
+pub const LIGHT_KINDS: [str; 5] = ["omni", "spot", "directional", "ortho", "barn"]
+/// LIGHT_NAMES lists what people call the types of light.
+priv const LIGHT_NAMES: [str; 5] = ["Omni", "Spot", "Directional", "Ortho", "Barn"]
+/// PLUME_PRESETS lists the looks of a plume. The game counts them from one.
+pub const PLUME_PRESETS: [str; 4] = ["smoke", "steam", "mist", "ember"]
+/// FOG_PRESETS lists the looks of a fog volume. The game counts them from one.
+pub const FOG_PRESETS: [str; 4] = ["alley_haze", "street_mist", "crypt_fog", "neon_smoke"]
+/// RIG_MOODS lists the moods of a rig with three lights.
+pub const RIG_MOODS: [str; 3] = ["Studio neutral", "Warm noir", "Cool rim"]
+
+/// ItemPlace is where an object is, how it is turned and how large it is.
+@derive(Copy, Eq)
+pub struct ItemPlace {
+    /// position holds x, y and z.
+    pub position: [f64; 3],
+    /// angles holds pitch, yaw and roll.
+    pub angles: [f64; 3],
+    /// scale is the size, where 1 is the usual size.
+    pub scale: f64,
+}
+
+/// LightFlags holds the switches that only a light has.
+@derive(Copy, Eq)
+pub struct LightFlags {
+    /// is_in_fog is true when the light shows in fog.
+    pub is_in_fog: bool,
+    /// rides_camera is true when the light moves with the camera.
+    pub rides_camera: bool,
+    /// fades_naturally is true when the light fades as real light does.
+    pub fades_naturally: bool,
+}
+
+/// ItemFlags holds the switches of an object.
+@derive(Copy, Eq)
+pub struct ItemFlags {
+    /// is_visible is true when the object is shown.
+    pub is_visible: bool,
+    /// has_shadows is true when the object casts shadows.
+    pub has_shadows: bool,
+    /// is_with_players is true when the object is part of the players' layer.
+    pub is_with_players: bool,
+    /// light holds the switches of a light, and is empty for other objects.
+    pub light: Option<LightFlags>,
+}
+
+/// ItemChange is one new value for an object. The host checks its limits.
+@derive(Copy, Eq)
+pub enum ItemChange {
+    /// Color is red, green and blue.
+    Color {
+        /// color holds the channels.
+        color: [f64; 3],
+    },
+    /// Intensity is how strong a light or how thick a cloud is.
+    Intensity {
+        /// amount is the new value.
+        amount: f64,
+    },
+    /// Radius is how far a light or a cloud reaches.
+    Radius {
+        /// amount is the new value.
+        amount: f64,
+    },
+    /// Cone is the shape of a spot light or a plume.
+    Cone {
+        /// inner is the inner angle.
+        inner: f64,
+        /// outer is the outer angle.
+        outer: f64,
+    },
+    /// Softness is how soft an edge is.
+    Softness {
+        /// amount is the new value.
+        amount: f64,
+    },
+    /// Doors is the shape of a light's lamp.
+    Doors {
+        /// vertical is the softness from top to bottom, or nothing to follow the usual softness.
+        vertical: Option<f64>,
+        /// lamp_scale is the size of the lamp.
+        lamp_scale: f64,
+    },
+    /// HeightFalloff is how fast a fog volume thins out with height.
+    HeightFalloff {
+        /// amount is the new value.
+        amount: f64,
+    },
+}
+
+/// SceneEdit is a change to the placed objects. New objects go to the end of the list.
+@derive(Eq)
+pub enum SceneEdit {
+    /// PlaceObject adds an object of the Object Picker.
+    PlaceObject {
+        /// library is a name from `LIBRARY_OBJECTS`.
+        library: str,
+        /// position is the place.
+        position: [f64; 3],
+        /// yaw is the direction.
+        yaw: f64,
+    },
+    /// PlaceProp adds a model from the catalog.
+    PlaceProp {
+        /// model is the path of the model.
+        model: str,
+        /// name is the name of the object.
+        name: str,
+        /// position is the place.
+        position: [f64; 3],
+        /// angles holds pitch, yaw and roll, or nothing for the usual direction.
+        angles: Option<[f64; 3]>,
+    },
+    /// PlaceLight adds a light.
+    PlaceLight {
+        /// kind is a name from `LIGHT_KINDS`.
+        kind: str,
+        /// position is the place.
+        position: [f64; 3],
+        /// angles holds pitch, yaw and roll, or nothing for the usual direction.
+        angles: Option<[f64; 3]>,
+    },
+    /// PlacePlume adds a plume that rises.
+    PlacePlume {
+        /// position is the place.
+        position: [f64; 3],
+        /// angles holds pitch, yaw and roll, or nothing for the usual direction.
+        angles: Option<[f64; 3]>,
+    },
+    /// PlaceFogVolume adds a fog volume.
+    PlaceFogVolume {
+        /// position is the place.
+        position: [f64; 3],
+        /// angles holds pitch, yaw and roll, or nothing for the usual direction.
+        angles: Option<[f64; 3]>,
+    },
+    /// Remove removes an object and what refers to it.
+    Remove {
+        /// index is the object.
+        index: u64,
+    },
+    /// RemoveAll removes every object.
+    RemoveAll,
+    /// Duplicate adds a copy of an object beside it.
+    Duplicate {
+        /// index is the object.
+        index: u64,
+    },
+    /// Move puts an object somewhere else.
+    Move {
+        /// index is the object.
+        index: u64,
+        /// place is the new place.
+        place: ItemPlace,
+        /// is_keyed is true when the edit starts from what the timeline shows and may set a key there.
+        is_keyed: bool,
+    },
+    /// Change sets values that the timeline can hold. It starts from what the timeline shows and may set a key there.
+    Change {
+        /// index is the object.
+        index: u64,
+        /// changes lists the new values.
+        changes: Vec<ItemChange>,
+    },
+    /// SetLightKind makes a light another type of light, or changes the shape of a fog volume.
+    SetLightKind {
+        /// index is the object.
+        index: u64,
+        /// kind is a name from `LIGHT_KINDS`.
+        kind: str,
+    },
+    /// UsePlumePreset gives a plume a look. It uses the timeline as Change does.
+    UsePlumePreset {
+        /// index is the plume.
+        index: u64,
+        /// preset is a name from `PLUME_PRESETS`.
+        preset: str,
+    },
+    /// UseFogPreset gives a fog volume a look. It uses the timeline as Change does.
+    UseFogPreset {
+        /// index is the fog volume.
+        index: u64,
+        /// preset is a name from `FOG_PRESETS`.
+        preset: str,
+    },
+    /// SetFlags sets the switches of an object.
+    SetFlags {
+        /// index is the object.
+        index: u64,
+        /// flags holds the switches.
+        flags: ItemFlags,
+        /// is_keyed is true when the edit starts from what the timeline shows and may set a key there.
+        is_keyed: bool,
+    },
+    /// Remount puts a light on the camera or takes it off without moving it in the world.
+    /// The host converts the shown place and then sets the switches. It uses the timeline as Change does.
+    Remount {
+        /// index is the light.
+        index: u64,
+        /// flags holds the switches, with the new mount.
+        flags: ItemFlags,
+        /// camera is the live camera.
+        camera: CameraView,
+    },
+    /// SetModel gives a prop another model.
+    SetModel {
+        /// index is the prop.
+        index: u64,
+        /// model is the path of the model.
+        model: str,
+        /// name is the new name.
+        name: str,
+    },
+    /// Aim puts an object where the camera is, looking the same way. Lights and plumes stay level.
+    /// An object that a character holds cannot be aimed. The edit uses the timeline as Change does.
+    Aim {
+        /// index is the object.
+        index: u64,
+        /// camera is the camera.
+        camera: CameraView,
+    },
+    /// Rename gives an object a name.
+    Rename {
+        /// index is the object.
+        index: u64,
+        /// name is the new name.
+        name: str,
+    },
+    /// AddLightRig puts three lights around a character.
+    AddLightRig {
+        /// index is the character.
+        index: u64,
+        /// mood is a number from `RIG_MOODS`.
+        mood: u64,
+    },
+    /// ToggleHeroProp gives a character a prop, or removes the prop if the character holds it.
+    ToggleHeroProp {
+        /// index is the character.
+        index: u64,
+        /// prop is a number from `HERO_PROPS`.
+        prop: u64,
+    },
+    /// Attach puts an object on a character's bone.
+    Attach {
+        /// index is the object.
+        index: u64,
+        /// parent is the character.
+        parent: u64,
+        /// bone is a name from `BONE_SOCKETS` or the eight hexadecimal digits of a bone.
+        bone: str,
+        /// place is the place in the space of the bone.
+        place: ItemPlace,
+    },
+    /// Detach takes an object off a character.
+    Detach {
+        /// index is the object.
+        index: u64,
+        /// place is the place in the world.
+        place: ItemPlace,
+    },
+}

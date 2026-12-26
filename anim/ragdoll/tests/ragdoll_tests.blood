@@ -1,0 +1,110 @@
+namespace dolly_anim.ragdoll
+
+/// at returns a vector.
+priv fn at(x: f64, y: f64, z: f64) -> dolly_anim.cinema.Vec3 { dolly_anim.cinema.Vec3 { x, y, z } }
+
+/// check_clear fails the test unless every joint lies on or above a height.
+priv fn check_clear(result: RagdollResult, height: f64, slack: f64) needs { std.r#test.Asserts } {
+    for joint in Joint.all() { assert result.joint(joint).z >= height + joint.radius() - slack }
+}
+
+test "ragdoll surfaces stop balls where the reference does" {
+    let scenes = std.json.Value.parse(contact_scenes())?
+    let .List { items } = scenes else { fail invalid("no scenes") }
+    for i in 0..scenes.len() { assert contact_error(items[i])? < 1e-9 }
+}
+
+test "ragdoll falls start as the reference's do" {
+    let scenes = std.json.Value.parse(fall_scenes())?
+    let .List { items } = scenes else { fail invalid("no scenes") }
+    for i in 0..scenes.len() {
+        let gap = mismatch(items[i])?
+        assert !gap.steps && gap.place < 0.001 && gap.angle < 0.05
+    }
+}
+
+test "ragdoll dropped on a floor comes to rest on it" {
+    let result = settle(Drop { origin: at(100.0, -50.0, 52.0), yaw: 35.0 }, Floor { z: 12.0 }, Settings {})?
+    assert result.settled && result.steps > 10 && result.steps < 360
+    assert result.joint(.Pelvis).z < 37.0 && result.length_error < 0.02
+    check_clear(result, 12.0, 0.5)
+}
+
+test "ragdoll drapes over a ledge" {
+    let drop = Drop { origin: at(-12.0, 0.0, 28.0), push: at(10.0, 0.0, 0.0), spin: at(0.0, -90.0, 0.0) }
+    let result = settle(drop, Stairs.ledge(0.0, 28.0, 0.0, .BelowX), Settings { max_steps: 480 })?
+    let (left, right) = (result.joint(.FootL), result.joint(.FootR))
+    assert result.settled && result.length_error < 0.025
+    assert result.joint(.Pelvis).z >= 33.5 && result.joint(.Pelvis).z > std.num.min(left.z, right.z) + 10.0
+    assert std.num.max(left.x, right.x) > 0.0
+    check_clear(result, 0.0, 0.5)
+}
+
+test "ragdoll tumbles down stairs" {
+    let drop = Drop { origin: at(-8.0, 0.0, 42.0), push: at(95.0, 0.0, 0.0) }
+    let result = settle(drop, Stairs.flight(Flight { run: 18.0 }), Settings { max_steps: 480 })?
+    assert result.settled && result.position.x > -4.0 && result.length_error < 0.025
+}
+
+test "ragdoll slides down a ramp and stops at a wall" {
+    let ramp = Plane.graded(at(0.0, 0.0, 0.0), -0.25, 0.0)
+    let ground: Vec<Ground> = [Ground.Plane { plane: ramp }, Ground.Plane { plane: Plane.wall(at(60.0, 0.0, 0.0), at(-1.0, 0.0, 0.0)) }]
+    let result = settle(Drop { origin: at(20.0, 0.0, 10.0), push: at(220.0, 0.0, 40.0) }, ground, Settings { max_steps: 480 })?
+    for joint in Joint.all() {
+        let place = result.joint(joint)
+        assert place.x <= 60.75 - joint.radius()
+        assert place.z >= ramp.height_at(place.x, place.y) + 0.7 * joint.radius() - 1.0
+    }
+}
+
+test "ragdoll flies along with a push" {
+    let still = settle(Drop {}, Floor {}, Settings {})?
+    let pushed = settle(Drop { push: at(320.0, 80.0, 140.0), spin: at(45.0, 90.0, 120.0) }, Floor {}, Settings { max_steps: 480 })?
+    assert pushed.settled && pushed.length_error < 0.02
+    assert pushed.position.x > still.position.x + 40.0 && pushed.position.y > still.position.y + 10.0
+}
+
+test "ragdoll ends the same way every time" {
+    let drop = Drop { origin: at(-4.0, 12.0, 24.0), yaw: 22.5, push: at(140.0, -35.0, 50.0), spin: at(20.0, -40.0, 15.0) }
+    let ledge = Stairs.ledge(10.0, 20.0, 0.0, .BelowX)
+    assert settle(drop, ledge, Settings {})? == settle(drop, ledge, Settings {})?
+}
+
+test "ragdoll survives numbers that are not finite" {
+    let (nan, inf) = (std.f64.NAN, std.f64.INFINITY)
+    let short = Settings { max_steps: 180 }
+    let broken = settle(Drop { origin: at(nan, inf, -inf), yaw: nan, push: at(nan, inf, -inf), spin: at(inf, nan, 0.0) }, Floor { z: nan }, short)?
+    assert broken == settle(Drop {}, Floor {}, short)?
+    let wild = settle(Drop { origin: at(0.0, 0.0, 5.0), push: at(1e9, -1e9, 1e9), spin: at(1e8, -1e8, 1e8) }, Floor {}, short)?
+    assert wild.position.length().is_finite() && wild.energy.is_finite() && wild.speed <= MAX_SPEED
+    let odd = Settings {
+        gravity: nan, step_seconds: inf, damping: nan, friction: nan, restitution: nan, scale: nan,
+        substeps: 0, iterations: 0, max_steps: 0, calm_steps: 0,
+    }
+    assert settle(Drop {}, Floor {}, odd)?.steps == 1
+}
+
+test "ragdoll map picks the floor below and refuses a bad grid" {
+    // A joint near the street stays under the bridge.
+    let grid = MapGrid { width: 1, height: 1, cell_units: 32.0, floor_z: [[120.0, 32.0, -1e6, -1e6]] }
+    let map = MapSurface.new(move grid)?
+    assert map.floor_at(at(10.0, 10.0, 40.0)) == 32.0 && map.floor_at(at(10.0, 10.0, 130.0)) == 120.0
+    assert settle(Drop { origin: at(10.0, 10.0, 36.0) }, map, Settings {})?.position.z >= 31.5
+
+    // The floors must cover the map.
+    let short = MapGrid { width: 2, height: 2, cell_units: 32.0, floor_z: [[0.0; 4]] }
+    let message = try { let _ = MapSurface.new(move short)?
+        "" } catch { RagdollError { message } => message }
+    std.r#test.assert_eq("short", message, "A map grid of 2 by 2 cells has floors for 1")
+}
+
+test "ragdoll pose replaces what would pull the body out of place" {
+    let result = settle(Drop {}, Floor {}, Settings {})?
+    let base = dolly_anim.rig.Pose {
+        controls: [9.0; 16], cloth: dolly_anim.rig.Cloth {}, mesh_groups: .Some(5),
+        root: dolly_anim.rig.Root { position: at(1.0, 2.0, 3.0) },
+    }
+    let pose = result.onto(base)?
+    assert pose.controls == result.pose.controls && pose.bones == result.pose.bones && pose.mode() == .Posed
+    assert pose.root == (dolly_anim.rig.Root {}) && pose.mesh_groups == .Some(5)
+}

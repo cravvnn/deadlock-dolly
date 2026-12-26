@@ -1,0 +1,154 @@
+namespace dolly_ui.shell
+
+/// SYSTEM_KEY_ERROR is the message for a shortcut with the Windows key.
+priv const SYSTEM_KEY_ERROR: str = "Windows and Super key combinations are not supported. Release them and try again."
+
+/// CapturePhase is how far the recording of a shortcut is.
+@derive(Copy, Eq)
+pub enum CapturePhase {
+    /// Listening waits for a key.
+    Listening,
+    /// Ready holds a shortcut that works. The person still has to save it.
+    Ready(Shortcut),
+    /// Cancelled ends the recording for good.
+    Cancelled,
+}
+
+/// BindingCapture records a new shortcut for a control. It never changes the settings: the person confirms, and the caller saves.
+@derive(Eq)
+pub struct BindingCapture {
+    /// action is the control to change.
+    pub action: Action,
+    /// phase is how far the recording is.
+    pub phase: CapturePhase = .Listening,
+    /// error says what was wrong with the last key, or is empty.
+    pub error: str = "",
+    /// bindings are the shortcuts when the recording began.
+    bindings: BindingSet,
+    /// pending is a modifier that is down and may become the shortcut when it comes up alone.
+    pending: Option<Key> = .None,
+    /// is_spoiled says whether something else happened while the modifier was down.
+    is_spoiled: bool = false,
+    /// blocked are the keys of the system that are down.
+    blocked: Vec<SystemKey> = [],
+}
+
+/// new starts to record a shortcut.
+pub fn BindingCapture.new(bindings: BindingSet, action: Action) -> BindingCapture { BindingCapture { action, bindings: bindings.clone() } }
+
+/// retry starts over, unless the recording was cancelled.
+pub fn BindingCapture.retry(mut capture: BindingCapture) {
+    if capture.phase == .Cancelled { return }
+    capture = BindingCapture.new(capture.bindings, capture.action)
+}
+
+/// cancel ends the recording without a shortcut.
+pub fn BindingCapture.cancel(mut capture: BindingCapture) {
+    capture.phase = .Cancelled
+    capture.pending = .None
+}
+
+/// take checks a shortcut and keeps it if it works. It returns whether it does.
+priv fn BindingCapture.take(mut capture: BindingCapture, shortcut: Shortcut) -> bool {
+    if capture.bindings.with_shortcut(capture.action, .Some(shortcut)).refusal() is .Some(refusal) {
+        capture.error = refusal.message()
+        return false
+    }
+    capture.phase = .Ready(shortcut)
+    capture.error = ""
+    true
+}
+
+/// press takes a key or a button that went down. It returns whether that completed a shortcut. Escape cancels.
+pub fn BindingCapture.press(mut capture: BindingCapture, hit: KeyHit, held: Modifiers) -> bool {
+    // Refuse everything while a key of the system is down.
+    if capture.phase != .Listening { return false }
+    if hit == usable("Escape") {
+        capture.cancel()
+        return false
+    }
+    if hit is .System(key) { if !capture.blocked.contains(key) { capture.blocked.push(key) } }
+    if capture.blocked.len() > 0 {
+        capture.is_spoiled = true
+        capture.error = SYSTEM_KEY_ERROR
+        return false
+    }
+
+    // Wait for a modifier to come up, because it may belong to a longer shortcut.
+    if hit is .Usable(key) {
+        if is_modifier(key) {
+            if capture.pending.is_none() {
+                capture.pending = .Some(key)
+                capture.is_spoiled = has_other(held, key)
+            } else if capture.pending != .Some(key) { capture.is_spoiled = true }
+            return false
+        }
+    }
+
+    // Take any other key at once.
+    capture.is_spoiled = true
+    match hit {
+        .Usable(key) => { return capture.take(Shortcut { key, modifiers: held }) },
+        .Console => { capture.error = "F7 is reserved for the game console. Choose another editor key." },
+        .System(_) | .Unknown => { capture.error = "Choose a supported keyboard key, middle mouse or side mouse button." },
+    }
+    false
+}
+
+/// has_other reports whether a modifier other than a key is held.
+priv fn has_other(held: Modifiers, key: Key) -> bool {
+    let name = key_name(key)
+    held.ctrl && name != "Ctrl" || held.alt && name != "Alt" || held.shift && name != "Shift"
+}
+
+/// release takes a key that came up. A modifier that was down alone can be the shortcut of a movement. It returns whether that completed one.
+pub fn BindingCapture.release(mut capture: BindingCapture, hit: KeyHit) -> bool {
+    // Remember that a key of the system came up.
+    if hit is .System(system) {
+        let left: Vec<SystemKey> = [key for key in capture.blocked if key != system]
+        capture.blocked = left
+    }
+
+    // Take the modifier if nothing else happened while it was down.
+    if capture.phase != .Listening { return false }
+    let .Some(key) = capture.pending else { return false }
+    if hit != .Usable(key) { return false }
+    capture.pending = .None
+    if capture.is_spoiled { return false }
+    if capture.action.scope() != .Movement {
+        capture.error = "This control needs a keyboard key or mouse button, not a modifier alone."
+        return false
+    }
+    capture.take(Shortcut { key })
+}
+
+/// lose_focus forgets a modifier that is down, because its release goes to another window.
+pub fn BindingCapture.lose_focus(mut capture: BindingCapture) {
+    capture.pending = .None
+    capture.is_spoiled = true
+}
+
+/// use_escape records Escape itself, which a key press cannot do. It returns whether that works.
+pub fn BindingCapture.use_escape(mut capture: BindingCapture, held: Modifiers) -> bool {
+    // Refuse it while a key of the system is down.
+    if capture.phase != .Listening { return false }
+    if capture.blocked.len() > 0 {
+        capture.error = "Release the Windows or Super key before recording a shortcut."
+        return false
+    }
+
+    // Record it.
+    capture.is_spoiled = true
+    let .Some(key) = key_named("Escape") else { return false }
+    capture.take(Shortcut { key, modifiers: held })
+}
+
+/// confirm returns the shortcuts to save. The error is the message to show. It refuses when the settings changed during the recording.
+pub fn BindingCapture.confirm(capture: BindingCapture, current: BindingSet) -> Result<BindingSet, str> {
+    let .Ready(shortcut) = capture.phase else { return .Err("Record a shortcut before saving.") }
+    if current != capture.bindings { return .Err("Controls changed while this window was open. Record the shortcut again.") }
+    .Ok(current.with_shortcut(capture.action, .Some(shortcut)))
+}
+
+/// cleared_binding returns the shortcuts to save when a control should have none.
+pub fn cleared_binding(current: BindingSet, action: Action) -> BindingSet { current.with_shortcut(action, .None) }

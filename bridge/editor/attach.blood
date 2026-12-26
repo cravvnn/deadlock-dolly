@@ -1,0 +1,163 @@
+namespace dolly_bridge
+
+/// NO_TARGET stands for a player who is not in the list.
+priv const NO_TARGET: u32 = 0xffff_ffff
+/// OFFSET_LIMIT is the farthest that a camera may stay from its player.
+priv const OFFSET_LIMIT: f64 = 10000.0
+
+/// ATTACH_FIELD_NAMES names the fields of the game's memory that the attach camera reads, in the order of their offsets.
+priv const ATTACH_FIELD_NAMES: [str; 8] = ["scene_node", "owner", "player_origin", "player_angles", "eye_offset", "eye_angles", "scene_child", "scene_sibling"]
+
+/// AttachPart is the part of a player that the camera follows.
+@derive(Eq)
+pub enum AttachPart {
+    /// Eyes follows the eyes.
+    Eyes,
+    /// Weapon follows the weapon.
+    Weapon,
+    /// Bone follows the bone with this name.
+    Bone(str),
+}
+
+/// AttachView is the camera key that the attach panel shows.
+pub struct AttachView {
+    /// is_selected is true when the key itself is attached.
+    pub is_selected: bool = true,
+    /// handle identifies the player while the replay is open.
+    pub handle: u32 = 0,
+    /// entity_id is the player's number in the game.
+    pub entity_id: u32 = 0,
+    /// target_index is the player's row in the game's list, if it is there.
+    pub target_index: Option<u32> = .None,
+    /// model identifies the player's model.
+    pub model: u64 = 0,
+    /// part is what the camera follows.
+    pub part: AttachPart = AttachPart.Eyes,
+    /// hides_body hides the player from the camera.
+    pub hides_body: bool = true,
+    /// avoids_walls moves the camera out of walls.
+    pub avoids_walls: bool = false,
+    /// is_rigid turns the offset with the player.
+    pub is_rigid: bool = false,
+    /// locks_vertical_aim ignores where the player looks vertically.
+    pub locks_vertical_aim: bool = false,
+    /// dead_eyes_mode selects 0 off, 1 hold, or 2 ragdoll during hero death.
+    pub dead_eyes_mode: u32 = 0,
+    /// is_free_aim leaves camera orientation free relative to the attach target.
+    pub is_free_aim: bool = false,
+    /// offset is the camera's place and angles relative to the player.
+    pub offset: [f64; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+    /// smoothing is how many seconds the camera lags behind, up to 5.
+    pub smoothing: f64 = 0.0,
+    /// blend_seconds is how long the camera takes to move to this source, up to 10.
+    pub blend_seconds: f64 = 0.0,
+    /// attached_keys is the number of attached keys in the shot.
+    pub attached_keys: u32 = 0,
+    /// key_count is the number of keys in the shot.
+    pub key_count: u32 = 0,
+}
+
+/// AttachConfig is the state of the attach panel.
+pub struct AttachConfig {
+    /// fields locates the player fields in the game's memory in the order that `resolve_attach_block` returns.
+    pub fields: [u32; 8],
+    /// key is the selected camera key, if it can be attached.
+    pub key: Option<AttachView> = .None,
+    /// is_previewing shows the attached view.
+    pub is_previewing: bool = false,
+    /// is_picking opens the bone picker.
+    pub is_picking: bool = false,
+    /// snap_request grows to ask the game to attach the camera where it is.
+    pub snap_request: u32 = 0,
+    /// life_state_offset locates the entity life state field when known (8..0x8000).
+    pub life_state_offset: u32 = 0,
+}
+
+/// name_hash returns the 64-bit FNV-1a hash by which the game knows a name.
+priv fn name_hash(name: str) -> u64 {
+    let hash: u64 = 0xcbf2_9ce4_8422_2325
+    for byte in std.bytes.of_str(name) { hash = (hash ^ byte.to_u64()).wrapping_mul(0x100_0000_01b3) }
+    hash
+}
+
+/// is_bone_name reports whether text is a name that a bone can have.
+priv fn is_bone_name(name: str) -> bool {
+    // Cloth has bones with generated names.
+    if name.starts_with("$$cloth_m") {
+        let rest = name[8..name.len()].clone()
+        let numbers = rest.split("p")
+        return numbers.len() == 2 && is_number(numbers[0]) && is_number(numbers[1])
+    }
+
+    // The others are plain identifiers with dots.
+    if name.is_empty() || name.len() > 64 || is_ascii_digit(name.byte(0)) || name.byte(0) == '.' { return false }
+    std.bytes.of_str(name).all({ byte => std.text.is_ascii_alpha(byte) || is_ascii_digit(byte) || byte == '_' || byte == '.' })
+}
+
+/// is_ascii_digit reports whether a byte is a decimal digit.
+priv fn is_ascii_digit(byte: u8) -> bool { byte >= '0' && byte <= '9' }
+
+/// is_number reports whether text has only decimal digits.
+priv fn is_number(text: str) -> bool { !text.is_empty() && std.bytes.of_str(text).all({ byte => is_ascii_digit(byte) }) }
+
+/// check_attach fails when the key's numbers are out of range.
+priv fn check_attach(key: AttachView) fails { BridgeError } {
+    // Check who carries the camera.
+    if key.target_index is .Some(row) { if row >= ROSTER_ROWS.to_u32() && row != NO_TARGET { fail refused("Attach target index is out of range") } }
+    if key.part is .Bone(name) { if name.len() > 64 || !is_bone_name(name) { fail refused("Choose a valid bone name") } }
+    if key.attached_keys > key.key_count || key.key_count > 100000 { fail refused("Attach key counts are inconsistent") }
+
+    // Check where it stays.
+    let _ = check_range(key.blend_seconds, 0.0, 10.0, "source blend")?
+    let _ = check_range(key.smoothing, 0.0, 5.0, "attach smoothing")?
+    for value in key.offset { let _ = check_range(value, -OFFSET_LIMIT, OFFSET_LIMIT, "attach offset")? }
+}
+
+/// attach_version returns the lowest format version that can describe the key, so that older game modules still accept simple ones.
+priv fn attach_version(options: u32, blend_ms: u32, is_picking: bool, life_state_offset: u32) -> u32 {
+    // Select the lowest wire ABI version covering the active fields.
+    if options & 112 != 0 || life_state_offset != 0 { return 7 }
+    if options & 12 != 0 { return 6 }
+    if options & 2 != 0 { return 5 }
+    if is_picking { return 4 }
+    if blend_ms != 0 { 3 } else { 2 }
+}
+
+/// pack returns the message with the attach panel's state.
+pub fn AttachConfig.pack(config: AttachConfig, sequence: u32) -> Vec<u8> fails { BridgeError } {
+    // Check the places in the game's memory.
+    for index in 0..8 {
+        let field = config.fields[index]
+        if field < 8 || field > 0x8000 { fail refused("Attach camera field is outside the reviewed range: ${ATTACH_FIELD_NAMES[index]}") }
+    }
+
+    // A key that cannot be attached leaves everything at zero.
+    let nobody = AttachView { is_selected: false, target_index: .Some(0), hides_body: false }
+    let key = if config.key is .Some(selected) { selected } else { nobody }
+    check_attach(key)?
+    let bone = if key.part is .Bone(name) { name } else { "" }
+    let part: u32 = if !bone.is_empty() { 2 } else if key.part == .Weapon { 1 } else { 0 }
+
+    // Write the switches, the model, and the places.
+    let dead_eyes_bits: u32 = if key.dead_eyes_mode == 1 { 16 } else if key.dead_eyes_mode == 2 { 32 } else { 0 }
+    let options = flag(key.hides_body, 1) | flag(key.avoids_walls, 2) | flag(key.is_rigid, 4) | flag(key.locks_vertical_aim, 8)
+        | dead_eyes_bits | flag(key.is_free_aim, 64)
+    let blend_ms = (key.blend_seconds * 1000.0).round_ties_even().to_u32()
+    let modes = if key.is_selected { 2 | flag(config.is_previewing, 4) | flag(config.is_picking, 8) } else { 0 }
+
+    // Write the block header, model id, and memory field offsets.
+    let life_state = if config.life_state_offset >= 8 && config.life_state_offset <= 0x8000 { config.life_state_offset } else { 0 }
+    let out = new_block("DLYATTC1")
+    out.words([sequence, attach_version(options, blend_ms, config.is_picking, life_state), 1 | modes, life_state])
+    out.long(key.model)
+    out.words(config.fields)
+
+    // Write the player and the offset.
+    out.words([key.handle, key.entity_id, key.target_index ?? NO_TARGET, part, options, blend_ms])
+    out.doubles(key.offset)
+    out.double(key.smoothing)
+    out.words([key.attached_keys, key.key_count, config.snap_request])
+    out.long(if bone.is_empty() { 0 } else { name_hash(bone) })
+    out.field(std.bytes.of_str(bone), 64)
+    out.finish()
+}

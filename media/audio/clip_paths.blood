@@ -1,0 +1,43 @@
+namespace dolly_media.audio
+
+/// game_clip_path returns where a video's game sound is written.
+pub fn game_clip_path(video: str) -> str { "${without_suffix(video)}_game_audio.wav" }
+
+/// reconstruction_folder returns where a video's rebuilt sounds are written.
+pub fn reconstruction_folder(video: str) -> str { "${without_suffix(video)}_reconstructed" }
+
+/// clock_path returns where the recorder writes the clock of a recording.
+pub fn clock_path(reference: str) -> str { "$reference.clock.json" }
+
+/// timing_path returns where the timing of a recording is written.
+pub fn timing_path(reference: str) -> str { "${without_suffix(reference)}.json" }
+
+/// sound_archive returns the sound archive of the game with an executable, such as "game/bin/win64/deadlock.exe".
+pub fn sound_archive(game: str) -> str {
+    let end = game.len()
+    for _ in 0..3 { end = name_start(game[..end]).saturating_sub(1) }
+    let root: view str = game[..end]
+    if root.is_empty() { "citadel/pak01_dir.vpk" } else { "$root/citadel/pak01_dir.vpk" }
+}
+
+/// path_suffix returns the ending of a file name with its dot, or empty text. A leading dot starts a name, not an ending.
+priv fn path_suffix(path: str) -> str { path[without_suffix(path).len()..].clone() }
+
+/// without_suffix returns a path without the ending of its file name.
+priv fn without_suffix(path: str) -> str {
+    // Find the last dot of the name.
+    let start = name_start(path)
+    let at = path.len()
+    while at > start && path.byte(at - 1) != 0x2E { at -= 1 }
+
+    // The name needs text on both sides of the dot.
+    if at <= start + 1 || at == path.len() { return path.clone() }
+    path[..at - 1].clone()
+}
+
+/// name_start returns the offset of a path's last part. Either kind of slash separates parts.
+priv fn name_start(path: str) -> u64 {
+    let at = path.len()
+    while at > 0 && path.byte(at - 1) != 0x2F && path.byte(at - 1) != 0x5C { at -= 1 }
+    at
+}

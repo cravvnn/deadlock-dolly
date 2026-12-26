@@ -1,0 +1,24 @@
+namespace dolly_host.core
+
+/// OsReshadeHost reads and atomically writes ReShade INI and preset files.
+pub struct OsReshadeHost {}
+
+/// rt_rs_exists reports whether path exists as a regular file.
+pub fn OsReshadeHost.rt_rs_exists(mut _host: OsReshadeHost, path: str) -> bool needs { std.sys.Fs } {
+    core_is_plain_file(path)
+}
+
+/// rt_rs_read_text reads UTF-8 text from path.
+pub fn OsReshadeHost.rt_rs_read_text(mut _host: OsReshadeHost, path: str) -> str needs { std.sys.Fs } fails { dolly_core.runtime.assets.AssetsError } {
+        try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { path: p, .. } => fail dolly_core.runtime.assets.AssetsError { message: "Could not read: $p" },
+        std.Malformed { .. } => fail dolly_core.runtime.assets.AssetsError { message: "Invalid UTF-8: $path" },
+    }
+}
+
+/// rt_rs_write_text writes content atomically to path.
+pub fn OsReshadeHost.rt_rs_write_text(mut _host: OsReshadeHost, path: str, content: str) needs { std.sys.Fs } fails { dolly_core.runtime.assets.AssetsError } {
+        try { core_write_atomic_text(path, content)? } catch {
+        std.sys.IoError { path: p, .. } => fail dolly_core.runtime.assets.AssetsError { message: "Could not write: $p" },
+    }
+}

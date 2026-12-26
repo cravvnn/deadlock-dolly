@@ -1,0 +1,380 @@
+namespace dolly_bridge
+
+/// CAMERA_COUNT is the number of events about cameras, cuts, the speed and the preview.
+priv const CAMERA_COUNT: u64 = 181
+
+/// PYTHON_CAMERA_EVENTS is a recording of events about cameras, cuts, the speed and the preview.
+/// It starts with the shots that the events share. Each event holds the action, the value, the pose, the host, the steps and the message.
+priv const PYTHON_CAMERA_EVENTS: str = r##"{"scenes":[[[1,"Bebop","character",1,0,0,10,20,30,0,90,0,"models/heroes_staging/bebop/bebop.vmdl_c"],
+[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop",
+"character",1,0,0,10,20,30,0,0,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,
+"models/props_street/citi_crate_01.vmdl_c"],[3,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,0,0,
+"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Bebop",
+"character",1,0,0,5,5,5,0,45,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[4,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0
+,0,10,20,30,0,90,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"]
+,[3,"Bebop","character",1,0,0,5,5,5,0,45,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[4,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop",
+"character",1,0,0,10,20,30,0,-37.5,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,
+"models/props_street/citi_crate_01.vmdl_c"],[3,"Bebop","character",1,0,0,5,5,5,0,45,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[4,"Spot light",
+"light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,-37.5,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop"
+,1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Spot light","light",1,0,0,1,2,30,0,0,0,""]]],"timelines":[[1,15,0,0,[],[],[],[]],[0
+,15,0,0,[[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]],[0,15,0,0,[],[1,1,1],[2,2,1],[]],[0,15,0,0,[[1
+,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]],[0,15,0,0,[],[1],[1,1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,
+"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,
+1,1],[2,2,1],[]],[0,15,0,0,[],[1,1],[1,2,2,1],[]]],"cameras":[[1,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0],[0,3.5,2,0]]],[1,[[0,"Cam A"],[1,"Cam B"]],[[1,2
+,1,0],[0,3.5,2,0],[0,20,0.05,0]]],[1,[[0,"Cam A"],[1,"Cam B"]],[[1,0,1,0],[0,3.5,2,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,0,1,0],[0,3.5,2,0]]],[1,[[0,
+"Cam A"],[1,"Cam B"]],[[1,2,1,0]]],[0,[[0,"Cam A"]],[]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0],[0,3.5,2,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,
+0.5],[0,3.5,2,0]]],[0,[[0,"Cam A"],[1,"Wide"]],[[1,2,1,0.5],[0,3.5,2,0]]],[0,[[0,"Cam A"],[1,"Wide"]],[[1,2,1,0.5],[0,3,1,0]]],[0,[[0,"Cam A"],[1,
+"Cam B"]],[[1,2,1,0],[0,3.5,2,2]]],[1,[[0,"Cam A"],[1,"Cam B"]],[[0,3.5,2,0]]],[2,[[0,"Cam A"],[1,"Cam B"],[2,"Cam C"]],[[0,3.5,2,0]]],[2,[[0,
+"Close up"],[1,"Cam B"],[2,"Cam C"]],[[0,3.5,2,0]]],[2,[[0,"Close up"],[1,"Cam B"],[2,"Cam C"]],[[0,3.5,2,2]]],[0,[[0,"Cam A"]],[[0,0,0.5,0]]],[0,[[0,
+"Cam A"]],[[0,0,0.5,0],[0,1,2,0]]],[1,[[0,"Cam A"],[1,"Cam B"]],[[0,0,0.5,0],[0,1,2,0]]],[0,[[0,"Pad"],[1,"Cam B"]],[[1,2,1,0],[0,3.5,2,0]]],[0,[[0,
+"Pad"],[1,"Cam A"]],[[1,2,1,0],[0,3.5,2,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0],[0,3.5,2,0],[0,9.5,0.5,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,
+0],[0,3.5,2,2],[0,9.5,0.5,0]]],[2,[[0,"Cam A"],[1,"Cam B"],[2,"Cam C"]],[[1,2,1,0],[0,3.5,2,2],[0,9.5,0.5,0]]],[1,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0]
+,[0,3.5,0.7,0],[1,4.2,1.3,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[0,2,1,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[0,0,
+1,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[0,6,1.5,0]]],[1,[[0,"Cam A"],[1,"Cam A"]],[[1,2,1,0]]],[1,[[0,"Cam A"],[1,"Cam A"]],[[1,2,0.5,0],[1,2.5,0.5,0]]]
+,[1,[[0,"Cam A"],[1,"Cam B"]],[]],[0,[[0,"Cam A"],[1,"Cam B"]],[]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,0,0.5,0]]],[0,[[0,"Cam A"],[1,"Pad"]],[[1,0,0.5,
+0]]],[0,[[0,"Cam A"],[1,"Pad"]],[[1,0,0.5,0.5]]],[0,[[0,"Close up"]],[]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,0,1.5,0]]],[0,[[0,"été"],[1,"Cam B"]],[[1,0,
+1.5,0]]],[0,[[0,"Wide"]],[]],[0,[[0,"été"],[1,"Cam B"]],[[1,2,1,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,2.5,1,0]]],[0,[[0,"été"],[1,"Cam B"]],[[1,2.5,1,
+0]]],[2,[[0,"Cam A"],[1,"Cam B"],[2,"Cam C"]],[[1,2,1,0],[0,3.5,2,0]]],[2,[[0,"Cam A"],[1,"Cam B"],[2,"Cam C"]],[[1,2,1,0],[2,3.5,2,0]]],[1,[[0,
+"Cam A"],[1,"Cam B"]],[[1,2,1.5,0],[0,3.5,2,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1.5,0],[0,3.5,2,0]]],[0,[[0,"Cam A"],[1,"Pad"]],[[1,2,1,0]]],[0,
+[[0,"Cam A"],[1,"Close up"]],[[1,2,1,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0.5]]],[0,[[0,"Cam A"],[1,"été"]],[[1,2,1,0.5]]]],"audios":[],"cases"
+:[[["scene_anim_speed",0,[0,0,0.5,0,0,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio":[-1],"capture":"F6","clock":11635.25,"speed":[1,0,0.5,11],
+"changed":false},[["speed",["add","linear"],[0,0.5]],["record",["scene","-"],[]],["message",["Speed key at 0.00 s: 0.50x. Output 11.0 s."],[]],[
+"publish",[],[]]],""],["scene_anim_speed",0,[0,2,2,1,0,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio":[-1],"capture":"F6","clock":11635.5,
+"speed":[1,2,2,3.598392481493187],"changed":false},[["speed",["add","smooth"],[2,2]],["record",["scene","-"],[]],["message",[
+"Speed key at 2.00 s: 2.00x. Output 3.6 s."],[]],["publish",[],[]]],""],["scene_anim_speed",1,[2,2,0,0,0,0,0],{"items":0,"timeline":[0],"cameras":[0],
+"audio":[-1],"capture":"F6","clock":11635.75,"speed":[1,0,1,3.598392481493187],"changed":false},[["speed",["ease","step"],[1]],["record",["scene","-"]
+,[]],["message",["Speed key 2 eases step."],[]],["publish",[],[]]],""],["scene_anim_speed",1,[1,2.5,0.05,0,0,0,1],{"items":0,"timeline":[0],"cameras"
+:[0],"audio":[-1],"capture":"F6","clock":11638.75,"speed":[1,2.5,0.05,72.79213940552248],"changed":false},[["speed",["move"],[1,2.5,0.05]],["record",[
+"scene","anim:speed:1"],[]],["message",["Speed key at 2.50 s: 0.05x. Output 72.8 s."],[]],["publish",[],[]]],""],["scene_anim_speed",1,[3,0,0,0,0,0,0]
+,{"items":0,"timeline":[0],"cameras":[0],"audio":[-1],"capture":"F6","clock":11641.75,"speed":[1,0,1,11],"changed":false},[["speed",["remove"],[1]],[
+"record",["scene","-"],[]],["message",["Deleted the speed key. Output 11.0 s."],[]],["publish",[],[]]],""],["scene_anim_speed",0,[4,0,0,0,0,0,0],{
+"items":0,"timeline":[0],"cameras":[0],"audio":[-1],"capture":"F6","clock":11643.25,"speed":[1,0,1,5.5],"changed":false},[["speed",["reset"],[]],[
+"record",["scene","-"],[]],["message",["Speed reset to 1.0x."],[]],["publish",[],[]]],""],["scene_anim_cut",0,[0,20,0.049,0,0,0,0],{"items":0,
+"timeline":[0],"cameras":[0],"audio":[-1],"capture":"F6","clock":11643.5,"changed":false},[],"The cut strip edit is invalid"],["scene_anim_cut",0,[0,
+20,0.0499995,0,0,0,0],{"items":0,"timeline":[0],"cameras":[0,1],"audio":[-1],"capture":"F6","clock":11643.75},[["cameras",["add_cut"],[0,20,
+0.0499995]],["record",["scene","-"],[]],["message",["Cut to Cam A at 20.00 s."],[]],["publish",[],[]]],""],["scene_anim_cut",0,[0,20,0.05,0,0,0,0],{
+"items":0,"timeline":[0],"cameras":[1],"audio":[-1],"capture":"F6","clock":11644,"refuse":"There is no room for a cut strip there","changed":false},[[
+"cameras",["add_cut"],[0,20,0.05]]],"There is no room for a cut strip there"],["pip_camera_edit",0,[1,1.003,5,0,0,3,0],{"items":0,"timeline":[0],
+"cameras":[1],"audio":[-1],"capture":"F6","clock":11644.25,"keys_seen":[[0,1,12.5,0,3.5]]},[["cameras",["aim_key"],[0,0,17.5,0,3.5]],["record",[
+"scene","pip_fov:0:3"],[]],["message",["Cam A key 1 reframed from the preview."],[]],["publish",[],[]]],""],["pip_camera_edit",0,[1,1.003,5,0,0,3,0],{
+"items":0,"timeline":[0],"cameras":[1],"audio":[-1],"capture":"F6","clock":11644.5,"keys_seen":[[0,1,17.5,0,3.5]]},[["cameras",["aim_key"],[0,0,22.5,0
+,3.5]],["record",["scene","pip_fov:0:3"],[]],["message",["Cam A key 1 reframed from the preview."],[]],["publish",[],[]]],""],["pip_camera_edit",0,[1,
+1.003,5,0,0,4,0],{"items":0,"timeline":[0],"cameras":[1],"audio":[-1],"capture":"F6","clock":11644.75,"keys_seen":[[0,1,22.5,0,3.5]]},[["cameras",[
+"aim_key"],[0,0,27.5,0,3.5]],["record",["scene","pip_fov:0:4"],[]],["message",["Cam A key 1 reframed from the preview."],[]],["publish",[],[]]],""]],
+[["scene_anim_speed",0,[0,1,0,2,0,0,0],{"items":1,"timeline":[0],"cameras":[0],"audio":[-1],"selected":2,"images":false,"clock":11645,"speed":[1,1,1,
+5.5],"changed":false},[["speed",["add","step"],[1,-1]],["record",["scene","-"],[]],["message",["Speed key at 1.00 s: 1.00x. Output 5.5 s."],[]],[
+"publish",[],[]]],""],["pip_camera_edit",1,[1,0.7,-170,12,0.5,0,0],{"items":1,"timeline":[0],"cameras":[0],"audio":[-1],"selected":2,"clock":11645.25,
+"position":1.75,"keys_seen":[],"ticks":64,"changed":false,"path":true},[],"Stop path playback before editing the preview camera."],["scene_anim_cut",0
+,[1,0,1,0,0,0,1],{"items":1,"timeline":[0],"cameras":[0,2],"audio":[-1],"selected":2,"clock":11646.75},[["cameras",["move_cut"],[0,0,1]],["record",[
+"scene","anim:cut:0"],[]],["message",["Cam B plays 0.00 s to 1.00 s."],[]],["publish",[],[]]],""],["scene_anim_camera",1,[3,6422625,0,0,0,0,0],{
+"items":1,"timeline":[0],"cameras":[2],"audio":[-1],"selected":2,"busy":true,"clock":11648.25,"changed":false},[],"not handled"],["pip_camera_edit",1,
+[1,0,5,-300,0.5,3,0],{"items":1,"timeline":[0],"cameras":[2],"audio":[-1],"selected":2,"clock":11649.75,"position":1.75,"keys_seen":[],"ticks":64,
+"changed":false},[],"No keys yet: capture the camera first."],["scene_anim_cut",0,[1,6,1.5,0,0,0,0],{"items":1,"timeline":[0],"cameras":[2],"audio"
+:[-1],"selected":2,"clock":11652.75,"position":1.75,"refuse":"A cut strip lasts at least 0.05 s","changed":false},[["cameras",["move_cut"],[0,6,1.5]]]
+,"A cut strip lasts at least 0.05 s"],["scene_anim_camera",0,[0,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[2,3],"audio":[-1],"selected":2,
+"clock":11654.25},[["cameras",["select"],[0]],["record",["scene","-"],[]],["message",["Editing Cam A: Right-click the camera lane to capture into it."
+],[]],["publish",[],[]]],""],["scene_anim_camera",1,[2,0,0,0,0,0,1],{"items":1,"timeline":[0],"cameras":[3],"audio":[-1],"selected":2,"clock":11654.5,
+"position":1.75,"changed":false},[],"The camera request is invalid"]],[["scene_anim_cut",0,[1,2,1,0,0,0,0],{"items":2,"timeline":[0],"cameras":[4],
+"audio":[-1],"selected":1,"capture":"F6","clock":11656,"changed":false},[["cameras",["move_cut"],[0,2,1]]],""],["pip_camera_edit",0,[1,0,-170,0,0,3,0]
+,{"items":2,"timeline":[0],"cameras":[4],"audio":[-1],"selected":1,"capture":"F6","clock":11659,"position":1.75,"keys_seen":[[0,1,12.5,0,0.6],[2,1,5,
+370,3.5],[4,1,-80,0,0.6]],"ticks":64,"aim":[12.5,0,0.6]},[["cameras",["aim_key"],[0,0,-89,0,0.6]],["record",["scene","pip_fov:0:3"],[]],["message",[
+"Cam A key 1 reframed from the preview."],[]],["publish",[],[]]],""],["scene_anim_camera",1,[2,0,0,0,0,0,0],{"items":2,"timeline":[0],"cameras":[4,5],
+"audio":[-1],"selected":1,"images":false,"capture":"F6","clock":11662},[["cameras",["remove"],[1]],["record",["scene","-"],[]],["message",[
+"Deleted Cam B and its cut strips."],[]],["publish",[],[]]],""],["scene_anim_speed",0,[4,0,0,0,0,0,0],{"items":2,"timeline":[0],"cameras":[5],"audio"
+:[-1],"selected":1,"capture":"F6","clock":11665,"position":1.75,"speed":[0,0,1,4],"changed":false},[["speed",["reset"],[]]],""],["scene_anim_cut",6,[0
+,6,0.5,0,0,0,0],{"items":2,"timeline":[0],"cameras":[5],"audio":[-1],"selected":1,"capture":"F6","clock":11668,"refuse":"Choose a camera of this shot"
+,"changed":false},[["cameras",["add_cut"],[6,6,0.5]]],"Choose a camera of this shot"],["scene_anim_cut",0,[4,0,0,0,0,0,0],{"items":2,"timeline":[0],
+"cameras":[5],"audio":[-1],"selected":1,"images":false,"capture":"F6","clock":11668.25,"refuse":"Choose a cut strip on the Camera lane first",
+"changed":false},[["cameras",["remove_cut"],[0]]],"Choose a cut strip on the Camera lane first"],["scene_anim_speed",0,[0,3,0,0,0,0,0],{"items":2,
+"timeline":[0],"cameras":[5],"audio":[-1],"selected":1,"capture":"F6","clock":11668.5,"speed":[1,3,1,4],"changed":false},[["speed",["add","linear"],[3
+,-1]],["record",["scene","-"],[]],["message",["Speed key at 3.00 s: 1.00x. Output 4.0 s."],[]],["publish",[],[]]],""],["scene_anim_camera",5,[0,0,0,0,
+0,0,0],{"items":2,"timeline":[0],"cameras":[5],"audio":[-1],"selected":1,"capture":"F6","clock":11668.75,"position":1.75,"refuse":
+"Choose a camera of this shot","changed":false},[["cameras",["select"],[5]]],"Choose a camera of this shot"]],[["scene_anim_speed",0,[3,0,0,0,0,0,0],{
+"items":2,"timeline":[1],"cameras":[6],"audio":[-1],"selected":1,"clock":11669,"refuse":"Choose a speed key first","changed":false},[["speed",[
+"remove"],[0]]],"Choose a speed key first"],["scene_anim_cut",0,[2,1,0,0,0,0,0],{"items":2,"timeline":[1],"cameras":[6],"audio":[-1],"selected":1,
+"clock":11669.25,"changed":false},[["cameras",["switch_cut"],[0,1]]],""],["scene_anim_cut",0,[5,0.5,3,0,0,0,1],{"items":2,"timeline":[1],"cameras":[6,
+7],"audio":[-1],"selected":1,"images":false,"clock":11669.5},[["cameras",["blend_cut","ease_out"],[0,0.5]],["record",["scene","anim:cut:blend:0"],[]],
+["message",["Cam B blends in over 0.50 s."],[]],["publish",[],[]]],""],["pip_camera_edit",0,[0,1,5,12,1,3,2.005],{"items":2,"timeline":[1],"cameras"
+:[7],"audio":[-1],"selected":1,"images":false,"clock":11671,"position":1.75,"keys_seen":[[0,1,-80,0,1.6],[2,1,5,370,0.6],[4,1,0,0,0.6]]},[["cameras",[
+"aim_key"],[0,1,10,382,0.6]],["record",["scene","pip_fov:0:3"],[]],["message",["Cam A key 2 reframed from the preview."],[]],["publish",[],[]],[
+"camera_key",[],[2]]],""],["scene_anim_camera",1,[3,1701079383,0,0,0,0,0],{"items":2,"timeline":[1],"cameras":[7,8],"audio":[-1],"selected":1,"images"
+:false,"clock":11671.25,"position":1.75},[["cameras",["rename","Wide"],[1]],["record",["scene","-"],[]],["message",["Renamed Cam B to Wide."],[]],[
+"publish",[],[]]],""],["pip_camera_edit",0,[0,1,0,0,0.5,3,2.02],{"items":2,"timeline":[1],"cameras":[8],"audio":[-1],"selected":1,"clock":11674.25,
+"position":1.75,"keys_seen":[[0,1,-80,0,1.6],[2,1,10,382,0.6],[4,1,0,0,0.6]],"changed":false},[],"The camera changed. Aim again in the preview."],[
+"scene_anim_cut",1,[1,2,1,0,0,0,0],{"items":2,"timeline":[1],"cameras":[8,9],"audio":[-1],"selected":1,"clock":11674.5},[["cameras",["move_cut"],[1,2,
+1]],["record",["scene","-"],[]],["message",["Cam A plays 3.00 s to 4.00 s."],[]],["publish",[],[]]],""]],[["pip_camera_edit",1,[0,0,-170,-300,0,0,
+0.005],{"items":3,"timeline":[2],"cameras":[6],"audio":[-1],"selected":0,"images":false,"capture":"F6","clock":11675,"position":1.75,"keys_seen":[],
+"ticks":64,"changed":false},[],"No keys yet: capture the camera first."],["pip_camera_edit",0,[0,1,0,0,4,3,2],{"items":3,"timeline":[2],"cameras":[6],
+"audio":[-1],"selected":0,"capture":"F6","clock":11675.25,"keys_seen":[[0,1,0,170,1.6],[2,0,12.5,170,0.6],[4,1,0,0,0.6]],"ticks":64,"changed":false},
+[],"Attach camera: edit its offsets in the Camera drawer."],["scene_anim_cut",1,[5,5,2,0,0,0,1],{"items":3,"timeline":[2],"cameras":[6,10],"audio"
+:[-1],"selected":0,"capture":"F6","clock":11675.5,"position":1.75},[["cameras",["blend_cut","ease_in"],[1,5]],["record",["scene","anim:cut:blend:1"],
+[]],["message",["Cam A blends in over 2.00 s."],[]],["publish",[],[]]],""],["pip_camera_edit",1,[1,1.003,-170,0,4,0,0],{"items":3,"timeline":[2],
+"cameras":[10],"audio":[-1],"selected":0,"capture":"F6","clock":11677,"position":1.75,"keys_seen":[],"ticks":64,"changed":false},[],
+"No keys yet: capture the camera first."],["scene_anim_camera",0,[3,4284768610,0,0,0,0,0],{"items":3,"timeline":[2],"cameras":[10],"audio":[-1],
+"selected":0,"capture":"F6","clock":11680,"changed":false},[],"The camera request is invalid"],["scene_anim_cut",1,[5,0,0,0,0,0,1],{"items":3,
+"timeline":[2],"cameras":[10,6],"audio":[-1],"selected":0,"capture":"F6","clock":11680.25,"position":1.75},[["cameras",["blend_cut","linear"],[1,0]],[
+"record",["scene","anim:cut:blend:1"],[]],["message",["Cam A hard cuts."],[]],["publish",[],[]]],""],["scene_anim_cut",2,[5,0,2,0,0,0,0],{"items":3,
+"timeline":[2],"cameras":[6],"audio":[-1],"selected":0,"capture":"F6","clock":11683.25,"position":1.75,"refuse":
+"Choose a cut strip on the Camera lane first","changed":false},[["cameras",["blend_cut","ease_in"],[2,0]]],
+"Choose a cut strip on the Camera lane first"],["scene_anim_camera",0,[0,0,0,0,0,0,0],{"items":3,"timeline":[2],"cameras":[6],"audio":[-1],"selected"
+:0,"capture":"F6","clock":11686.25,"position":1.75,"changed":false},[],""]],[["pip_camera_edit",0,[1,6,-170,0,1,3,0],{"items":0,"timeline":[3],
+"cameras":[0],"audio":[-1],"selected":1,"busy":true,"capture":"F6","clock":11700.5,"position":1.75,"keys_seen":[[0,1,12.5,170,3.5],[2,1,5,370,0.6],[4,
+1,-80,170,1.6]],"ticks":64,"aim":[-80,170,1.6],"changed":false},[],"not handled"],["scene_anim_cut",0,[4,0,0,0,0,0,0],{"items":0,"timeline":[3],
+"cameras":[0,11],"audio":[-1],"selected":1,"capture":"F6","clock":11700.75},[["cameras",["remove_cut"],[0]],["record",["scene","-"],[]],["message",[
+"Deleted the cut strip."],[]],["publish",[],[]]],""],["scene_anim_camera",1,[1,0,0,0,0,0,0],{"items":0,"timeline":[3],"cameras":[11,12],"audio":[-1],
+"selected":1,"capture":"F6","clock":11701},[["cameras",["add"],[]],["record",["scene","-"],[]],["message",[
+"Added Cam C. Press F6 to capture its first key."],[]],["publish",[],[]]],""],["scene_anim_camera",0,[3,1936682051,1886724197,0,0,0,0],{"items":0,
+"timeline":[3],"cameras":[12,13],"audio":[-1],"selected":1,"capture":"F6","clock":11704},[["cameras",["rename","Close up"],[0]],["record",["scene","-"
+],[]],["message",["Renamed Cam A to Close up."],[]],["publish",[],[]]],""],["pip_camera_edit",2,[1,6,0,12,4,4,0],{"items":0,"timeline":[3],"cameras"
+:[13],"audio":[-1],"selected":1,"capture":"F6","clock":11705.5,"keys_seen":[],"ticks":64,"changed":false},[],"No keys yet: capture the camera first."]
+,["scene_anim_camera",0,[3,4284768610,0,0,0,0,0],{"items":0,"timeline":[3],"cameras":[13],"audio":[-1],"selected":1,"capture":"F6","clock":11707,
+"position":1.75,"changed":false},[],"The camera request is invalid"],["scene_anim_cut",0,[5,5,0,0,0,0,1],{"items":0,"timeline":[3],"cameras":[13,14],
+"audio":[-1],"selected":1,"capture":"F6","clock":11707.25},[["cameras",["blend_cut","linear"],[0,5]],["record",["scene","anim:cut:blend:0"],[]],[
+"message",["Close up blends in over 2.00 s."],[]],["publish",[],[]]],""]],[["scene_anim_speed",0,[0,2.5,0,0,0,0,0],{"items":4,"timeline":[4],"cameras"
+:[5],"audio":[-1],"clock":11709,"position":1.75,"speed":[1,2.5,1,4.5],"changed":false},[["speed",["add","linear"],[2.5,-1]],["record",["scene","-"],
+[]],["message",["Speed key at 2.50 s: 1.00x. Output 4.5 s."],[]],["publish",[],[]]],""],["scene_anim_cut",0,[3,4.2,1,0,0,0,0],{"items":4,"timeline"
+:[4],"cameras":[5],"audio":[-1],"clock":11709.25,"refuse":"Choose a cut strip on the Camera lane first","changed":false},[["cameras",["split_cut"],[0,
+4.2,0]]],"Choose a cut strip on the Camera lane first"],["scene_anim_cut",0,[2,7,0,0,0,0,0],{"items":4,"timeline":[4],"cameras":[5],"audio":[-1],
+"clock":11709.5,"position":1.75,"refuse":"Choose a cut strip on the Camera lane first","changed":false},[["cameras",["switch_cut"],[0,7]]],
+"Choose a cut strip on the Camera lane first"],["scene_anim_cut",0,[0,0,0.5,0,0,0,0],{"items":4,"timeline":[4],"cameras":[5,15],"audio":[-1],"clock"
+:11711},[["cameras",["add_cut"],[0,0,0.5]],["record",["scene","-"],[]],["message",["Cut to Cam A at 0.00 s."],[]],["publish",[],[]]],""],[
+"scene_anim_cut",0,[0,1,2,0,0,0,0],{"items":4,"timeline":[4],"cameras":[15,16],"audio":[-1],"clock":11711.25},[["cameras",["add_cut"],[0,1,2]],[
+"record",["scene","-"],[]],["message",["Cut to Cam A at 1.00 s."],[]],["publish",[],[]]],""],["pip_camera_edit",0,[1,1.003,-170,12,0,0,0],{"items":4,
+"timeline":[4],"cameras":[16],"audio":[-1],"clock":11714.25,"keys_seen":[[0,1,12.5,170,0.6],[2,1,5,370,3.5],[4,1,-80,0,1.6]],"aim":[10.461251389239866
+,62.713368421875,2.7170315358124997]},[["cameras",["insert_key"],[0,1.003,-89,74.713368421875,2.7170315358124997]],["record",["scene","-"],[]],[
+"message",["Cam A: new key 2 at 1.00 s from the preview."],[]],["publish",[],[]],["camera_key",[],[1.003]]],""],["scene_anim_camera",0,[1,0,0,0,0,0,0]
+,{"items":4,"timeline":[4],"cameras":[16,17],"audio":[-1],"clock":11715.75},[["cameras",["add"],[]],["record",["scene","-"],[]],["message",[
+"Added Cam B. Right-click the camera lane to capture its first key."],[]],["publish",[],[]]],""]],[["pip_camera_edit",1,[1,2.03,5,12,0,3,0],{"items":5
+,"timeline":[0],"cameras":[6],"audio":[-1],"selected":0,"clock":11733.25,"keys_seen":[],"changed":false},[],"No keys yet: capture the camera first.",[
+"queue:o","queue:d"]],["pip_camera_edit",0,[0,2,0,12,4,3,4.02],{"items":5,"timeline":[0],"cameras":[6],"audio":[-1],"selected":0,"clock":11736.25,
+"position":1.75,"keys_seen":[[0,1,12.5,0,1.6],[2,1,5,370,1.6],[4,1,12.5,170,0.6]],"changed":false},[],"The camera changed. Aim again in the preview."]
+,["scene_anim_camera",0,[3,1632641056,8292,0,0,0,0],{"items":5,"timeline":[0],"cameras":[6,18],"audio":[-1],"selected":0,"clock":11739.25},[["cameras"
+,["rename","Pad"],[0]],["record",["scene","queue:o"],[]],["message",["Renamed Cam A to Pad."],[]],["publish",[],[]]],""],["pip_camera_edit",99,[1,2.06
+,-170,0,0,3,0],{"items":5,"timeline":[0],"cameras":[18],"audio":[-1],"selected":0,"clock":11740.75,"changed":false},[],"Invalid camera preview edit"],
+["scene_anim_camera",1,[3,544039235,65,0,0,0,0],{"items":5,"timeline":[0],"cameras":[18,19],"audio":[-1],"selected":0,"clock":11741,"position":1.75},
+[["cameras",["rename","Cam A"],[1]],["record",["scene","queue:o"],[]],["message",["Renamed Cam B to Cam A."],[]],["publish",[],[]]],""],[
+"scene_anim_speed",0,[0,3,0,0,0,0,0],{"items":5,"timeline":[0],"cameras":[19],"audio":[-1],"selected":0,"clock":11741.25,"speed":[1,3,1,5.5],"changed"
+:false},[["speed",["add","linear"],[3,-1]],["record",["scene","queue:o"],[]],["message",["Speed key at 3.00 s: 1.00x. Output 5.5 s."],[]],["publish",
+[],[]]],""],["pip_camera_edit",0,[1,1.003,0,12,4,3,0],{"items":5,"timeline":[0],"cameras":[19],"audio":[-1],"selected":0,"images":false,"clock"
+:11742.75,"position":1.75,"keys_seen":[[0,1,12.5,0,1.6],[2,1,5,370,1.6],[4,1,12.5,170,0.6]],"aim":[6.8637668750000005,2.6625211724999995,1.6]},[[
+"cameras",["insert_key"],[0,1.003,6.8637668750000005,14.6625211725,4]],["record",["scene","queue:d"],[]],["message",[
+"Pad: new key 2 at 1.00 s from the preview."],[]],["publish",[],[]],["camera_key",[],[1.003]]],""]],[["scene_anim_camera",0,[0,0,0,0,0,0,0],{"items":0
+,"timeline":[0],"cameras":[0,6],"audio":[-1],"selected":1,"clock":11748.75},[["cameras",["select"],[0]],["record",["scene","-"],[]],["message",[
+"Editing Cam A: Right-click the camera lane to capture into it."],[]],["publish",[],[]]],""],["scene_anim_cut",0,[0,9.5,0.5,0,0,0,0],{"items":0,
+"timeline":[0],"cameras":[6,20],"audio":[-1],"selected":1,"clock":11751.75,"position":1.75},[["cameras",["add_cut"],[0,9.5,0.5]],["record",["scene",
+"-"],[]],["message",["Cut to Cam A at 9.50 s."],[]],["publish",[],[]]],""],["scene_anim_cut",1,[5,5,2,0,0,0,0],{"items":0,"timeline":[0],"cameras":[20
+,21],"audio":[-1],"selected":1,"images":false,"clock":11752},[["cameras",["blend_cut","ease_in"],[1,5]],["record",["scene","-"],[]],["message",[
+"Cam A blends in over 2.00 s."],[]],["publish",[],[]]],""],["pip_camera_edit",0,[1,2.03,0,0,4,3,0],{"items":0,"timeline":[0],"cameras":[21],"audio"
+:[-1],"selected":1,"images":false,"clock":11755,"position":1.75,"keys_seen":[[0,1,12.5,170,1.6],[2,1,5,370,1.6],[4,1,12.5,0,0.6]],"aim":[5.0016875,
+9.71937161764706,1.5996641875]},[["cameras",["aim_key"],[0,1,5,370,4]],["record",["scene","pip_fov:0:3"],[]],["message",[
+"Cam A key 2 reframed from the preview."],[]],["publish",[],[]],["camera_key",[],[2]]],""],["scene_anim_speed",1000000000000,[1,3,0.25,0,0,0,0],{
+"items":0,"timeline":[0],"cameras":[21],"audio":[-1],"selected":1,"clock":11758,"changed":false},[],"The speed key edit is invalid"],[
+"pip_camera_edit",0,[1,6,5,12,0,4,0],{"items":0,"timeline":[0],"cameras":[21],"audio":[-1],"selected":1,"clock":11761,"keys_seen":[[0,1,12.5,170,1.6],
+[2,1,5,370,4],[4,1,12.5,0,0.6]],"aim":[12.5,0,0.6]},[["cameras",["insert_key"],[0,6,17.5,12,0.6]],["record",["scene","pip_insert:0:4"],[]],["message",
+["Cam A: new key 4 at 6.00 s from the preview."],[]],["publish",[],[]],["camera_key",[],[6]]],""],["scene_anim_camera",0,[1,0,0,0,0,0,0],{"items":0,
+"timeline":[0],"cameras":[21,22],"audio":[-1],"selected":1,"clock":11761.25,"position":1.75},[["cameras",["add"],[]],["record",["scene","-"],[]],[
+"message",["Added Cam C. Right-click the camera lane to capture its first key."],[]],["publish",[],[]]],""]],[["scene_anim_camera",1,[0,0,0,0,0,0,0],{
+"items":1,"timeline":[0],"cameras":[6,0],"audio":[-1],"clock":11825.5,"position":1.75},[["cameras",["select"],[1]],["record",["scene","-"],[]],[
+"message",["Editing Cam B: Right-click the camera lane to capture into it."],[]],["publish",[],[]]],""],["scene_anim_speed",0,[4,0,0,0,0,0,0],{"items"
+:1,"timeline":[0],"cameras":[0],"audio":[-1],"clock":11827,"speed":[0,0,1,5.5],"changed":false},[["speed",["reset"],[]]],""],["pip_camera_edit",0,[1,
+0.7,5,12,1,3,0],{"items":1,"timeline":[0],"cameras":[0],"audio":[-1],"clock":11828.5,"keys_seen":[[0,1,-80,0,3.5],[2,1,5,370,1.6],[4,1,12.5,170,1.6]],
+"ticks":64,"aim":[-38.68150744889233,1.3302494497860178,2.5393260717391968]},[["cameras",["insert_key"],[0,0.703125,-33.68150744889233,
+13.330249449786018,2.5393260717391968]],["record",["scene","pip_insert:0:3"],[]],["message",["Cam A: new key 2 at 0.70 s from the preview."],[]],[
+"publish",[],[]]],""],["scene_anim_speed",0,[3,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[0],"audio":[-1],"clock":11828.75,"refuse":
+"Choose a speed key first","changed":false},[["speed",["remove"],[0]]],"Choose a speed key first"],["scene_anim_cut",1,[5,0,3,0,0,0,0],{"items":1,
+"timeline":[0],"cameras":[0],"audio":[-1],"clock":11831.75,"position":1.75,"changed":false,"path":true},[["cameras",["blend_cut","ease_out"],[1,0]]],
+""],["scene_anim_camera",5,[0,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[0],"audio":[-1],"clock":11832,"refuse":"Choose a camera of this shot",
+"changed":false,"path":true},[["cameras",["select"],[5]]],"Choose a camera of this shot"],["scene_anim_camera",0.5,[2,0,0,0,0,0,0],{"items":1,
+"timeline":[0],"cameras":[0],"audio":[-1],"clock":11832.25,"changed":false},[],"The camera request is invalid"],["scene_anim_cut",1,[3,4.2,2,0,0,0,0],
+{"items":1,"timeline":[0],"cameras":[0,23],"audio":[-1],"clock":11833.75},[["cameras",["split_cut"],[1,4.2,1]],["record",["scene","-"],[]],["message",
+["Cut to Cam B at 4.20 s."],[]],["publish",[],[]]],""]],[["scene_anim_cut",0,[1,2,1.5,0,0,0,0],{"items":2,"timeline":[0],"cameras":[5],"audio":[-1],
+"selected":0,"capture":"F6","clock":11834,"refuse":"Choose a cut strip on the Camera lane first","changed":false},[["cameras",["move_cut"],[0,2,1.5]]]
+,"Choose a cut strip on the Camera lane first"],["pip_camera_edit",0,[0,0,-170,0,1,0,0.02],{"items":2,"timeline":[0],"cameras":[5],"audio":[-1],
+"selected":0,"capture":"F6","clock":11835.5,"position":1.75,"keys_seen":[[0,1,0,170,3.5]],"ticks":64,"changed":false},[],
+"The camera changed. Aim again in the preview."],["scene_anim_camera",5,[2,0,0,0,0,0,0],{"items":2,"timeline":[0],"cameras":[5],"audio":[-1],
+"selected":0,"busy":true,"capture":"F6","clock":11837,"position":1.75,"changed":false},[],"not handled"],["pip_camera_edit",0,[0,0,5,12,1,4,0.005],{
+"items":2,"timeline":[0],"cameras":[5],"audio":[-1],"selected":0,"capture":"F6","clock":11840,"keys_seen":[[0,1,0,170,3.5]],"ticks":64},[["cameras",[
+"aim_key"],[0,0,5,182,3.5]],["record",["scene","pip_fov:0:4"],[]],["message",["Cam A key 1 reframed from the preview."],[]],["publish",[],[]],[
+"camera_key",[],[0]]],""],["pip_camera_edit",0,[0.5,0,0,12,0.5,3,0],{"items":2,"timeline":[0],"cameras":[5],"audio":[-1],"selected":0,"images":false,
+"capture":"F6","clock":11843,"keys_seen":[[0,1,5,182,3.5]],"ticks":64,"changed":false},[],"Invalid camera preview edit"],["pip_camera_edit",0,[1,1.003
+,5,0,1,4,0],{"items":2,"timeline":[0],"cameras":[5],"audio":[-1],"selected":0,"busy":true,"capture":"F6","clock":11844.5,"keys_seen":[[0,1,5,182,3.5]]
+,"ticks":64,"changed":false},[],"not handled"],["scene_anim_speed",0,[0,3,0.01,0,0,0,0],{"items":2,"timeline":[0],"cameras":[5],"audio":[-1],
+"selected":0,"capture":"F6","clock":11846,"changed":false},[],"The speed key edit is invalid"]],[["scene_anim_cut",0,[2,0,0,0,0,0,0],{"items":4,
+"timeline":[0],"cameras":[24,25],"audio":[-1],"selected":2,"clock":11888},[["cameras",["switch_cut"],[0,0]],["record",["scene","-"],[]],["message",[
+"Cut switched to Cam A."],[]],["publish",[],[]]],""],["scene_anim_cut",0,[1,0,1,0,0,0,0],{"items":4,"timeline":[0],"cameras":[25,26],"audio":[-1],
+"selected":2,"clock":11888.25,"position":1.75},[["cameras",["move_cut"],[0,0,1]],["record",["scene","-"],[]],["message",[
+"Cam A plays 0.00 s to 1.00 s."],[]],["publish",[],[]]],""],["scene_anim_speed",0,[1,0.5,0.25,0,0,0,1],{"items":4,"timeline":[0],"cameras":[26],
+"audio":[-1],"selected":2,"clock":11889.75,"refuse":"Choose a speed key first","changed":false,"path":true},[["speed",["move"],[0,0.5,0.25]]],
+"Choose a speed key first"],["pip_camera_edit",1,[0,0,-170,-300,0,3,0],{"items":4,"timeline":[0],"cameras":[26],"audio":[-1],"selected":2,"images"
+:false,"clock":11890,"keys_seen":[],"ticks":64,"changed":false},[],"No keys yet: capture the camera first."],["scene_anim_cut",0,[1,6,1.5,0,0,0,0],{
+"items":4,"timeline":[0],"cameras":[26,27],"audio":[-1],"selected":2,"clock":11891.5},[["cameras",["move_cut"],[0,6,1.5]],["record",["scene","-"],[]],
+["message",["Cam A plays 6.00 s to 7.50 s."],[]],["publish",[],[]]],""],["scene_anim_cut",0,[1,2,1,0,0,0,1],{"items":4,"timeline":[0],"cameras":[27,
+25],"audio":[-1],"selected":2,"clock":11893,"position":1.75},[["cameras",["move_cut"],[0,2,1]],["record",["scene","anim:cut:0"],[]],["message",[
+"Cam A plays 2.00 s to 3.00 s."],[]],["publish",[],[]]],""],["pip_camera_edit",6,[1,2.03,-170,0,1,0,0],{"items":4,"timeline":[0],"cameras":[25],
+"audio":[-1],"selected":2,"clock":11896,"position":1.75,"changed":false},[],"That camera is not in the shot anymore."]],[["pip_camera_edit",1,[0,0,
+-170,-300,1,4,0.02],{"items":4,"timeline":[0],"cameras":[0],"audio":[-1],"selected":2,"clock":11916,"keys_seen":[],"ticks":64,"changed":false},[],
+"No keys yet: capture the camera first."],["scene_anim_camera",0,[0,0,0,0,"nan",0,0],{"items":4,"timeline":[0],"cameras":[0],"audio":[-1],"selected":2
+,"clock":11919,"changed":false},[],"Scene sandbox value is invalid"]],[["scene_anim_speed",0,[0,2.5,0.01,1,0,0,0],{"items":5,"timeline":[5],"cameras"
+:[4],"audio":[-1],"selected":2,"clock":11999.5,"changed":false,"path":true},[],"The speed key edit is invalid",["queue:1"]],["pip_camera_edit",0,[1,0,
+5,-300,4,0,0],{"items":5,"timeline":[5],"cameras":[4],"audio":[-1],"selected":2,"clock":11999.75,"keys_seen":[[0,1,12.5,170,1.6],[2,1,5,370,1.6],[4,1,
+-80,0,1.6]],"ticks":64,"aim":[12.5,170,1.6]},[["cameras",["aim_key"],[0,0,17.5,-130,4]],["record",["scene","queue:1"],[]],["message",[
+"Cam A key 1 reframed from the preview."],[]],["publish",[],[]]],""],["scene_anim_speed",0,[0,3,2,0,0,0,0],{"items":5,"timeline":[5],"cameras":[4],
+"audio":[-1],"selected":2,"images":false,"clock":12002.75,"speed":[1,3,2,2],"changed":false},[["speed",["add","linear"],[3,2]],["record",["scene",
+"queue:1"],[]],["message",["Speed key at 3.00 s: 2.00x. Output 2.0 s."],[]],["publish",[],[]]],""],["scene_anim_camera",1,[3,544039235,65,0,0,0,0],{
+"items":5,"timeline":[5],"cameras":[4,28],"audio":[-1],"selected":2,"clock":12004.25},[["cameras",["rename","Cam A"],[1]],["record",["scene","queue:1"
+],[]],["message",["Renamed Cam B to Cam A."],[]],["publish",[],[]]],""],["scene_anim_cut",0,[3,2.5,0,0,0,0,0],{"items":5,"timeline":[5],"cameras":[28,
+29],"audio":[-1],"selected":2,"clock":12007.25},[["cameras",["split_cut"],[0,2.5,-1]],["record",["scene","queue:1"],[]],["message",[
+"Split the cut at 2.50 s."],[]],["publish",[],[]]],""]],[["scene_anim_speed",0,[0,2.5,0.01,2,0,0,0],{"items":5,"timeline":[0],"cameras":[4],"audio"
+:[-1],"selected":0,"capture":"F6","clock":12048.75,"changed":false},[],"The speed key edit is invalid"],["scene_anim_cut",0,[3,4.2,2,0,0,0,0],{"items"
+:5,"timeline":[0],"cameras":[4],"audio":[-1],"selected":0,"capture":"F6","clock":12051.75,"refuse":
+"Split a cut strip inside it, at least 0.05 s from either end","changed":false},[["cameras",["split_cut"],[0,4.2,1]]],
+"Split a cut strip inside it, at least 0.05 s from either end"],["scene_anim_camera",0,[3,544039235,65,0,0,0,0],{"items":5,"timeline":[0],"cameras"
+:[4],"audio":[-1],"selected":0,"capture":"F6","clock":12052,"position":1.75,"changed":false},[["publish",[],[]]],""],["scene_anim_cut",0,[3,0.1,0,0,0,
+0,0],{"items":5,"timeline":[0],"cameras":[4],"audio":[-1],"selected":0,"capture":"F6","clock":12052.25,"refuse":
+"Split a cut strip inside it, at least 0.05 s from either end","changed":false},[["cameras",["split_cut"],[0,0.1,-1]]],
+"Split a cut strip inside it, at least 0.05 s from either end"],["scene_anim_cut",0,[1,2,1.5,0,0,"nan",1],{"items":5,"timeline":[0],"cameras":[4],
+"audio":[-1],"selected":0,"capture":"F6","clock":12055.25,"changed":false},[],"Scene sandbox value is invalid"]],[["pip_camera_edit",6,[0,0,-170,-300,
+0.5,0,0],{"items":4,"timeline":[6],"cameras":[6],"audio":[-1],"selected":1,"capture":"F6","clock":12073,"changed":false},[],
+"That camera is not in the shot anymore."],["pip_camera_edit",0,[0,2,-170,-300,0.5,0,4.005],{"items":4,"timeline":[6],"cameras":[6],"audio":[-1],
+"selected":1,"capture":"F6","clock":12073.25,"keys_seen":[[0,1,-80,170,3.5],[2,0,0,0,3.5],[4,1,-80,170,3.5]],"ticks":64},[["cameras",["aim_key"],[0,2,
+-89,-130,1.75]],["record",["scene","-"],[]],["message",["Cam A key 3 reframed from the preview."],[]],["publish",[],[]],["camera_key",[],[4]]],""],[
+"pip_camera_edit",1,[0,0,0,0,0,4,0.02],{"items":4,"timeline":[6],"cameras":[6],"audio":[-1],"selected":1,"capture":"F6","clock":12073.5,"keys_seen":[]
+,"ticks":64,"changed":false},[],"Invalid camera preview edit"]],[["pip_camera_edit",0,[0,1,0,0,4,4,2.005],{"items":2,"timeline":[0],"cameras":[0],
+"audio":[-1],"capture":"F6","clock":12081.5,"position":1.75,"keys_seen":[[0,1,0,0,3.5],[2,1,5,370,0.6],[4,1,0,170,1.6]],"ticks":64},[["cameras",[
+"aim_key"],[0,1,5,370,2.4]],["record",["scene","pip_fov:0:4"],[]],["message",["Cam A key 2 reframed from the preview."],[]],["publish",[],[]]],""]],[[
+"scene_anim_cut",0,[4,0,0,0,0,0,0],{"items":4,"timeline":[0],"cameras":[4,30],"audio":[-1],"clock":12139.5},[["cameras",["remove_cut"],[0]],["record",
+["scene","-"],[]],["message",["Deleted the cut strip."],[]],["publish",[],[]]],""],["scene_anim_camera",0,[0,0,0,0,0,0,0],{"items":4,"timeline":[0],
+"cameras":[30,31],"audio":[-1],"clock":12139.75,"position":1.75},[["cameras",["select"],[0]],["record",["scene","-"],[]],["message",[
+"Editing Cam A: Right-click the camera lane to capture into it."],[]],["publish",[],[]]],""],["scene_anim_cut",1,[0,0,0.5,0,0,0,0],{"items":4,
+"timeline":[0],"cameras":[31,32],"audio":[-1],"images":false,"clock":12141.25},[["cameras",["add_cut"],[1,0,0.5]],["record",["scene","-"],[]],[
+"message",["Cut to Cam B at 0.00 s."],[]],["publish",[],[]]],""],["scene_anim_camera",1,[3,1632641056,8292,0,0,0,0],{"items":4,"timeline":[0],
+"cameras":[32,33],"audio":[-1],"clock":12141.5,"position":1.75},[["cameras",["rename","Pad"],[1]],["record",["scene","-"],[]],["message",[
+"Renamed Cam B to Pad."],[]],["publish",[],[]]],""],["scene_anim_cut",0,[5,5,1,0,0,0,1],{"items":4,"timeline":[0],"cameras":[33,34],"audio":[-1],
+"clock":12143},[["cameras",["blend_cut","smooth"],[0,5]],["record",["scene","anim:cut:blend:0"],[]],["message",["Pad blends in over 0.50 s."],[]],[
+"publish",[],[]]],""]],[["scene_anim_camera",0,[0,0,0,0,0,0,0],{"items":0,"timeline":[3],"cameras":[5],"audio":[-1],"selected":0,"clock":12190.5,
+"position":1.75,"changed":false},[],""],["scene_anim_speed",0,[1,0.5,4,0,0,0,1],{"items":0,"timeline":[3],"cameras":[5],"audio":[-1],"selected":0,
+"clock":12192,"refuse":"Choose a speed key first","changed":false},[["speed",["move"],[0,0.5,4]]],"Choose a speed key first"],["scene_anim_camera",5,
+[2,0,0,0,0,0,0],{"items":0,"timeline":[3],"cameras":[5],"audio":[-1],"selected":0,"clock":12193.5,"refuse":"Choose a camera of this shot","changed"
+:false},[["cameras",["remove"],[5]]],"Choose a camera of this shot"],["scene_anim_camera",0,[3,1936682051,1886724197,0,0,0,0],{"items":0,"timeline"
+:[3],"cameras":[5,35],"audio":[-1],"selected":0,"clock":12195},[["cameras",["rename","Close up"],[0]],["record",["scene","-"],[]],["message",[
+"Renamed Cam A to Close up."],[]],["publish",[],[]]],""],["pip_camera_edit",0,[0,1,5,-300,0,3,2],{"items":0,"timeline":[3],"cameras":[35],"audio":[-1]
+,"selected":0,"clock":12198,"position":1.75,"keys_seen":[[0,1,-80,0,1.6],[2,1,5,370,3.5],[4,1,-80,170,3.5]],"ticks":64},[["cameras",["aim_key"],[0,1,
+10,70,3.5]],["record",["scene","pip_fov:0:3"],[]],["message",["Close up key 2 reframed from the preview."],[]],["publish",[],[]],["camera_key",[],
+[2]]],""],["scene_anim_cut",0,[1,2,1,0,0,0,0],{"items":0,"timeline":[3],"cameras":[35],"audio":[-1],"selected":0,"clock":12198.25,"refuse":
+"Choose a cut strip on the Camera lane first","changed":false},[["cameras",["move_cut"],[0,2,1]]],"Choose a cut strip on the Camera lane first"],[
+"scene_anim_speed",0,[2,1,0,0,0,0,0],{"items":0,"timeline":[3],"cameras":[35],"audio":[-1],"selected":0,"busy":true,"clock":12198.5,"position":1.75,
+"changed":false},[],"not handled"],["scene_anim_speed",0,[2,0,0,0,0,0,0],{"items":0,"timeline":[3],"cameras":[35],"audio":[-1],"selected":0,"clock"
+:12200,"position":1.75,"refuse":"Choose a speed key first","changed":false},[["speed",["ease","linear"],[0]]],"Choose a speed key first"]],[[
+"pip_camera_edit",0,[0,1,-170,0,1,3,2.02],{"items":1,"timeline":[0],"cameras":[24],"audio":[-1],"selected":2,"clock":12235.25,"position":1.75,"ready"
+:false,"keys_seen":[[0,1,0,170,1.6],[2,1,5,370,0.6],[4,1,0,0,0.6]],"ticks":64,"changed":false},[["publish",[],[]]],""],["scene_anim_cut",0,[1,0,1.5,0,
+0,0,0],{"items":1,"timeline":[0],"cameras":[24,36],"audio":[-1],"selected":2,"clock":12238.25,"position":1.75},[["cameras",["move_cut"],[0,0,1.5]],[
+"record",["scene","-"],[]],["message",["Cam B plays 0.00 s to 1.50 s."],[]],["publish",[],[]]],""],["scene_anim_speed",0,[1,3,0.25,0,0,0,0],{"items":1
+,"timeline":[0],"cameras":[36],"audio":[-1],"selected":2,"clock":12239.75,"refuse":"Choose a speed key first","changed":false},[["speed",["move"],[0,3
+,0.25]]],"Choose a speed key first"],["scene_anim_camera",0,[3,3279202755,169,0,0,0,0],{"items":1,"timeline":[0],"cameras":[36,37],"audio":[-1],
+"selected":2,"clock":12240},[["cameras",["rename","été"],[0]],["record",["scene","-"],[]],["message",["Renamed Cam A to été."],[]],["publish",[],[]]],
+""]],[["pip_camera_edit",0,[1,6,0,-300,1,4,0],{"items":4,"timeline":[0],"cameras":[5],"audio":[-1],"selected":0,"clock":12250.75,"keys_seen":[[0,1,-80
+,0,0.6],[2,1,5,370,1.6],[4,1,12.5,0,1.6]],"aim":[12.5,0,1.6]},[["cameras",["insert_key"],[0,6,12.5,-300,1.6]],["record",["scene","pip_insert:0:4"],[]]
+,["message",["Cam A: new key 4 at 6.00 s from the preview."],[]],["publish",[],[]],["camera_key",[],[6]]],""],["scene_anim_speed",0,[0,0,0.5,2,0,0,0],
+{"items":4,"timeline":[0],"cameras":[5],"audio":[-1],"selected":0,"clock":12252.25,"speed":[1,0,0.5,12],"changed":false},[["speed",["add","step"],[0,
+0.5]],["record",["scene","-"],[]],["message",["Speed key at 0.00 s: 0.50x. Output 12.0 s."],[]],["publish",[],[]]],""],["scene_anim_camera",0,[3,
+1701079383,0,0,0,0,0],{"items":4,"timeline":[0],"cameras":[5,38],"audio":[-1],"selected":0,"clock":12252.5,"path":true},[["cameras",["rename","Wide"],
+[0]],["record",["scene","-"],[]],["message",["Renamed Cam A to Wide."],[]],["publish",[],[]]],""],["pip_camera_edit",99,[0,0,5,12,0,0,0.005],{"items"
+:4,"timeline":[0],"cameras":[38],"audio":[-1],"selected":0,"clock":12254,"changed":false},[],"Invalid camera preview edit"],["pip_camera_edit",0,[1,
+0.7,0,-300,4,4,0],{"items":4,"timeline":[0],"cameras":[38],"audio":[-1],"selected":0,"clock":12255.5,"position":1.75,"keys_seen":[[0,1,-80,0,0.6],[2,1
+,5,370,1.6],[4,1,12.5,0,1.6],[6,1,12.5,-300,1.6]],"aim":[-38.84925253378379,5.7749999999999995,1.1035625]},[["cameras",["insert_key"],[0,0.7,
+-38.84925253378379,-294.225,4]],["record",["scene","pip_insert:0:4"],[]],["message",["Wide: new key 2 at 0.70 s from the preview."],[]],["publish",[],
+[]],["camera_key",[],[0.7]]],""],["scene_anim_speed",0,[2,2,0,0,0,0,0],{"items":4,"timeline":[0],"cameras":[38],"audio":[-1],"selected":0,"clock"
+:12258.5,"speed":[0,0,1,12],"changed":false},[["speed",["ease","step"],[0]]],""]],[["scene_anim_camera",0,[3,3279202755,169,0,0,0,0],{"items":5,
+"timeline":[0],"cameras":[24,39],"audio":[-1],"selected":2,"clock":12274.75},[["cameras",["rename","été"],[0]],["record",["scene","-"],[]],["message",
+["Renamed Cam A to été."],[]],["publish",[],[]]],""],["pip_camera_edit",0,[1,3,5,12,0,4,0],{"items":5,"timeline":[0],"cameras":[39],"audio":[-1],
+"selected":2,"images":false,"clock":12276.25,"position":1.75,"keys_seen":[[0,1,0,0,1.6],[2,0,-80,170,1.6],[4,1,12.5,0,0.6]],"ticks":64,"aim"
+:[-56.09375,127.5,1.2875],"changed":false},[],"Attach camera: edit its offsets in the Camera drawer."],["pip_camera_edit",0,[1,0,0,-300,1,3,0],{
+"items":5,"timeline":[0],"cameras":[39],"audio":[-1],"selected":2,"clock":12276.5,"position":1.75,"ready":false,"keys_seen":[[0,1,0,0,1.6],[2,0,-80,
+170,1.6],[4,1,12.5,0,0.6]],"ticks":64,"aim":[0,0,1.6],"changed":false},[["publish",[],[]]],""],["pip_camera_edit",0,[1,0.7,0,-300,0,3,0],{"items":5,
+"timeline":[0],"cameras":[39],"audio":[-1],"selected":2,"clock":12276.75,"position":1.75,"keys_seen":[[0,1,0,0,1.6],[2,0,-80,170,1.6],[4,1,12.5,0,
+0.6]],"ticks":64,"aim":[-47.28619158267975,98.5198974609375,1.6]},[["cameras",["insert_key"],[0,0.703125,-47.28619158267975,-201.4801025390625,1.6]],[
+"record",["scene","pip_insert:0:3"],[]],["message",["été: new key 2 at 0.70 s from the preview."],[]],["publish",[],[]],["camera_key",[],[0.703125]]],
+""]],[["pip_camera_edit",6,[0,0,0,0,0,3,0],{"items":1,"timeline":[2],"cameras":[24],"audio":[-1],"selected":1,"clock":12290.5,"changed":false},[],
+"Invalid camera preview edit",["queue:1"]],["scene_anim_cut",0,[1,2.5,1,0,0,0,0],{"items":1,"timeline":[2],"cameras":[24,40],"audio":[-1],"selected":1
+,"clock":12293.5},[["cameras",["move_cut"],[0,2.5,1]],["record",["scene","queue:1"],[]],["message",["Cam B plays 2.50 s to 3.50 s."],[]],["publish",[]
+,[]]],""],["scene_anim_camera",0,[3,3279202755,169,0,0,0,0],{"items":1,"timeline":[2],"cameras":[40,41],"audio":[-1],"selected":1,"clock":12295},[[
+"cameras",["rename","été"],[0]],["record",["scene","queue:1"],[]],["message",["Renamed Cam A to été."],[]],["publish",[],[]]],""],["pip_camera_edit",1
+,[1,2.03,5,-300,0.5,3,0],{"items":1,"timeline":[2],"cameras":[41],"audio":[-1],"selected":1,"clock":12298,"position":1.75,"keys_seen":[],"ticks":64,
+"changed":false},[],"No keys yet: capture the camera first."],["scene_anim_cut",0,[2,7,0,0,0,0,0],{"items":1,"timeline":[2],"cameras":[41],"audio"
+:[-1],"selected":1,"clock":12299.5,"refuse":"Choose a camera of this shot","changed":false},[["cameras",["switch_cut"],[0,7]]],
+"Choose a camera of this shot"],["scene_anim_camera",5,[0,0,0,0,0,0,0],{"items":1,"timeline":[2],"cameras":[41],"audio":[-1],"selected":1,"clock"
+:12299.75,"refuse":"Choose a camera of this shot","changed":false},[["cameras",["select"],[5]]],"Choose a camera of this shot"],["pip_camera_edit",0,
+[1,0,-170,0,0.5,4,0],{"items":1,"timeline":[2],"cameras":[41],"audio":[-1],"selected":1,"clock":12302.75,"keys_seen":[[0,1,0,170,0.6],[2,1,5,370,3.5],
+[4,1,0,170,0.6]],"ticks":64,"aim":[0,170,0.6]},[["cameras",["aim_key"],[0,0,-89,170,0.5]],["record",["scene","queue:1"],[]],["message",[
+"été key 1 reframed from the preview."],[]],["publish",[],[]],["camera_key",[],[0]]],""],["scene_anim_speed",0,[3,0,0,0,0,0,0],{"items":1,"timeline"
+:[2],"cameras":[41],"audio":[-1],"selected":1,"busy":true,"clock":12304.25,"changed":false},[],"not handled"]],[["scene_anim_camera",0,[1,0,0,0,0,0,0]
+,{"items":3,"timeline":[0],"cameras":[6,42],"audio":[-1],"selected":0,"capture":"F6","clock":12304.5,"position":1.75},[["cameras",["add"],[]],[
+"record",["scene","queue:o"],[]],["message",["Added Cam C. Press F6 to capture its first key."],[]],["publish",[],[]]],"",["queue:o","queue:d"]],[
+"scene_anim_cut",1,[2,2,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[42,43],"audio":[-1],"selected":0,"capture":"F6","clock":12307.5},[["cameras",[
+"switch_cut"],[1,2]],["record",["scene","queue:o"],[]],["message",["Cut switched to Cam C."],[]],["publish",[],[]]],""]],[["pip_camera_edit",0,[0,0,0,
+12,1,3,0.02],{"items":0,"timeline":[6],"cameras":[24],"audio":[-1],"selected":1,"clock":12341.5,"position":1.75,"keys_seen":[[0,1,-80,0,1.6],[2,1,5,
+370,1.6],[4,1,0,170,1.6]],"ticks":64,"changed":false,"path":true},[],"Stop path playback before editing the preview camera."]],[["scene_anim_camera",0
+,[1,0,0,0,0,0,0],{"items":2,"timeline":[0],"cameras":[0,42],"audio":[-1],"selected":1,"capture":"F6","clock":12358.5},[["cameras",["add"],[]],[
+"record",["scene","-"],[]],["message",["Added Cam C. Press F6 to capture its first key."],[]],["publish",[],[]]],""],["pip_camera_edit",2,[1,0.7,-170,
+-300,4,0,0],{"items":2,"timeline":[0],"cameras":[42],"audio":[-1],"selected":1,"capture":"F6","clock":12360,"keys_seen":[],"ticks":64,"changed":false}
+,[],"No keys yet: capture the camera first."],["scene_anim_speed",0,[4,0,0,0,0,0,0],{"items":2,"timeline":[0],"cameras":[42],"audio":[-1],"selected":1
+,"capture":"F6","clock":12360.25,"position":1.75,"speed":[0,0,1,5.5],"changed":false},[["speed",["reset"],[]]],""],["pip_camera_edit",2,[1,0,5,12,0,0,
+0],{"items":2,"timeline":[0],"cameras":[42],"audio":[-1],"selected":1,"capture":"F6","clock":12363.25,"keys_seen":[],"ticks":64,"changed":false},[],
+"No keys yet: capture the camera first."],["scene_anim_cut",1,[4,0,0,0,0,0,0],{"items":2,"timeline":[0],"cameras":[42],"audio":[-1],"selected":1,
+"images":false,"busy":true,"capture":"F6","clock":12366.25,"changed":false},[],"not handled"],["scene_anim_speed",-1,[2,0,0,0,0,0,0],{"items":2,
+"timeline":[0],"cameras":[42],"audio":[-1],"selected":1,"capture":"F6","clock":12367.75,"changed":false},[],"The speed key edit is invalid"]],[[
+"scene_anim_speed",0,[4,0,0,1000000000,0,0,0],{"items":3,"timeline":[7],"cameras":[6],"audio":[-1],"images":false,"clock":12411.75,"changed":false},[]
+,"The speed key edit is invalid",["queue:o","queue:d"]]],[["scene_anim_camera",0,[2,0,0,0,0,0,0],{"items":3,"timeline":[2],"cameras":[5],"audio":[-1],
+"clock":12520.5,"position":1.75,"refuse":"Cam A is the shot's primary camera and cannot be deleted","changed":false},[["cameras",["remove"],[0]]],
+"Cam A is the shot's primary camera and cannot be deleted",["queue:o","queue:d"]],["pip_camera_edit",0,[1,6,5,-300,0,0,0],{"items":3,"timeline":[2],
+"cameras":[5],"audio":[-1],"clock":12523.5,"keys_seen":[[0,1,0,170,3.5],[2,1,5,370,1.6],[4,1,12.5,170,3.5]],"ticks":64,"aim":[12.5,170,3.5]},[[
+"cameras",["insert_key"],[0,6,17.5,-130,3.5]],["record",["scene","queue:o"],[]],["message",["Cam A: new key 4 at 6.00 s from the preview."],[]],[
+"publish",[],[]],["camera_key",[],[6]]],""]],[["pip_camera_edit",0,[1,2.03,-170,-300,0,0,0],{"items":0,"timeline":[0],"cameras":[6],"audio":[-1],
+"selected":2,"images":false,"capture":"F6","clock":12602.5,"ready":false,"keys_seen":[[0,1,12.5,0,3.5],[2,1,5,370,0.6],[4,1,0,170,3.5]],"ticks":64,
+"aim":[4.906434059143066,10.344488480511833,0.6007080078125],"changed":false},[["publish",[],[]]],""],["scene_anim_camera",0,[1,0,0,0,0,1000000000,0],
+{"items":0,"timeline":[0],"cameras":[6],"audio":[-1],"selected":2,"capture":"F6","clock":12602.75,"changed":false,"path":true},[],
+"The camera request is invalid"]],[["scene_anim_camera",1,[0,0,0,0,0,0,0],{"items":1,"timeline":[8],"cameras":[6,0],"audio":[-1],"selected":2,
+"capture":"F6","clock":12650.75},[["cameras",["select"],[1]],["record",["scene","-"],[]],["message",["Editing Cam B: F6 captures into it."],[]],[
+"publish",[],[]]],""],["scene_anim_cut",0,[1,2,1.5,0,0,0,0],{"items":1,"timeline":[8],"cameras":[0,44],"audio":[-1],"selected":2,"capture":"F6",
+"clock":12651},[["cameras",["move_cut"],[0,2,1.5]],["record",["scene","-"],[]],["message",["Cam B plays 2.00 s to 3.50 s."],[]],["publish",[],[]]],""]
+,["pip_camera_edit",1,[1,3,0,0,0,0,0],{"items":1,"timeline":[8],"cameras":[44],"audio":[-1],"selected":2,"capture":"F6","clock":12654,"keys_seen":[],
+"ticks":64,"changed":false},[],"Invalid camera preview edit"],["scene_anim_camera",0,[0,0,0,0,0,0,0],{"items":1,"timeline":[8],"cameras":[44,45],
+"audio":[-1],"selected":2,"capture":"F6","clock":12654.25},[["cameras",["select"],[0]],["record",["scene","-"],[]],["message",[
+"Editing Cam A: F6 captures into it."],[]],["publish",[],[]]],""]],[["scene_anim_camera",1,[3,1632641056,8292,0,0,0,0],{"items":0,"timeline":[9],
+"cameras":[24,46],"audio":[-1],"selected":1,"clock":12677.5},[["cameras",["rename","Pad"],[1]],["record",["scene","-"],[]],["message",[
+"Renamed Cam B to Pad."],[]],["publish",[],[]]],""],["pip_camera_edit",0,[1000000000,0,0,12,0,3,0],{"items":0,"timeline":[9],"cameras":[46],"audio"
+:[-1],"selected":1,"clock":12677.75,"keys_seen":[[0,1,0,0,1.6],[2,0,0,0,3.5],[4,1,0,0,3.5]],"ticks":64,"changed":false},[],
+"Invalid camera preview edit"],["scene_anim_camera",1,[3,1936682051,1886724197,0,0,0,0],{"items":0,"timeline":[9],"cameras":[46,47],"audio":[-1],
+"selected":1,"clock":12680.75,"position":1.75},[["cameras",["rename","Close up"],[1]],["record",["scene","-"],[]],["message",[
+"Renamed Pad to Close up."],[]],["publish",[],[]]],""]],[["pip_camera_edit",0,[],{"items":5,"timeline":[0],"cameras":[24],"audio":[-1],"selected":2,
+"capture":"F6","clock":12926.25,"position":1.75,"keys_seen":[[0,1,-80,0,1.6],[2,1,5,370,3.5],[4,1,-80,170,0.6]],"changed":false},[],
+"Invalid camera preview edit",["queue:o","queue:d"]],["pip_camera_edit",0,[0,0,5,0,0,4,0.02],{"items":5,"timeline":[0],"cameras":[24],"audio":[-1],
+"selected":2,"images":false,"capture":"F6","clock":12927.75,"ready":false,"keys_seen":[[0,1,-80,0,1.6],[2,1,5,370,3.5],[4,1,-80,170,0.6]],"changed"
+:false},[["publish",[],[]]],""],["scene_anim_cut",0,[5,0.5,0,0,0,0,1],{"items":5,"timeline":[0],"cameras":[24,48],"audio":[-1],"selected":2,"capture":
+"F6","clock":12930.75},[["cameras",["blend_cut","linear"],[0,0.5]],["record",["scene","queue:d"],[]],["message",["Cam B blends in over 0.50 s."],[]],[
+"publish",[],[]]],""],["pip_camera_edit",1,[1,0.7,0,0,0,3,0],{"items":5,"timeline":[0],"cameras":[48],"audio":[-1],"selected":2,"capture":"F6","clock"
+:12931,"keys_seen":[],"changed":false},[],"Invalid camera preview edit"],["scene_anim_camera",1,[3,3279202755,169,0,0,0,0],{"items":5,"timeline":[0],
+"cameras":[48,49],"audio":[-1],"selected":2,"capture":"F6","clock":12931.25,"position":1.75},[["cameras",["rename","été"],[1]],["record",["scene",
+"queue:o"],[]],["message",["Renamed Cam B to été."],[]],["publish",[],[]]],""]],[["pip_camera_edit",1,[1,2.06,0,-300,0,4,0],{"items":2,"timeline":[5],
+"cameras":[24],"audio":[-1],"clock":12980.25,"position":1.75,"keys_seen":[],"ticks":64,"changed":false},[],"No keys yet: capture the camera first."],[
+"scene_anim_speed",0,[0,0,2,2,0,0,0],{"items":2,"timeline":[5],"cameras":[24],"audio":[-1],"busy":true,"clock":12983.25,"changed":false},[],
+"not handled"],["scene_anim_cut",0,[2,7,0,0,0,0,2],{"items":2,"timeline":[5],"cameras":[24],"audio":[-1],"clock":12986.25,"changed":false},[],
+"The cut strip edit is invalid"]],[["scene_anim_camera",99,[0,0,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[5],"audio":[-1],"selected":0,"capture"
+:"F6","clock":13235.5,"position":1.75,"changed":false},[],"The camera request is invalid"]],[["pip_camera_edit",0,[1,6,5,0,1,3,0],{"items":4,
+"timeline":[6],"cameras":[5],"audio":[-1],"selected":1,"capture":"F6","clock":13285.25,"keys_seen":[[0,1,-80,170,3.5],[2,1,5,370,0.6],[4,1,-80,0,3.5]]
+,"aim":[-80,0,3.5]},[["cameras",["insert_key"],[0,6,-75,0,3.5]],["record",["scene","pip_insert:0:3"],[]],["message",[
+"Cam A: new key 4 at 6.00 s from the preview."],[]],["publish",[],[]],["camera_key",[],[6]]],""],["scene_anim_camera",5,[1,0,0,0,0,0,0],{"items":4,
+"timeline":[6],"cameras":[5,30],"audio":[-1],"selected":1,"capture":"F6","clock":13286.75,"position":1.75},[["cameras",["add"],[]],["record",["scene",
+"-"],[]],["message",["Added Cam B. Press F6 to capture its first key."],[]],["publish",[],[]]],""]],[["pip_camera_edit",0,[1,0.7,-170,-300,0,0,0],{
+"items":3,"timeline":[0],"cameras":[24],"audio":[-1],"selected":2,"capture":"F6","clock":13392.5,"keys_seen":[[0,1,-80,0,3.5],[2,1,5,370,3.5],[4,1,-80
+,0,0.6]],"aim":[-30.912500000000005,5.7749999999999995,3.5]},[["cameras",["insert_key"],[0,0.7,-89,-294.225,3.5]],["record",["scene","-"],[]],[
+"message",["Cam A: new key 2 at 0.70 s from the preview."],[]],["publish",[],[]],["camera_key",[],[0.7]]],""],["scene_anim_camera",1,[2,0,0,0,0,0,0],{
+"items":3,"timeline":[0],"cameras":[24,5],"audio":[-1],"selected":2,"images":false,"capture":"F6","clock":13392.75,"position":1.75},[["cameras",[
+"remove"],[1]],["record",["scene","-"],[]],["message",["Deleted Cam B and its cut strips."],[]],["publish",[],[]]],""],["scene_anim_cut",0,[1,0,1.5,0,
+0,0,1],{"items":3,"timeline":[0],"cameras":[5],"audio":[-1],"selected":2,"capture":"F6","clock":13393,"refuse":
+"Choose a cut strip on the Camera lane first","changed":false},[["cameras",["move_cut"],[0,0,1.5]]],"Choose a cut strip on the Camera lane first"],[
+"scene_anim_cut",0,[1000000000,4.2,0,0,0,0,0],{"items":3,"timeline":[0],"cameras":[5],"audio":[-1],"selected":2,"images":false,"capture":"F6","clock"
+:13393.25,"changed":false},[],"The cut strip edit is invalid"],["scene_anim_cut",0,[1,2,1.5,0,0,0,0],{"items":3,"timeline":[0],"cameras":[5],"audio"
+:[-1],"selected":2,"busy":true,"capture":"F6","clock":13394.75,"changed":false},[],"not handled"]]]}"##

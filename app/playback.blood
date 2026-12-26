@@ -1,0 +1,97 @@
+/// Pinned Shot Playback transport and timeline scrubber dock shared by Camera, Look, and Scene.
+namespace dolly_app
+
+/// draw_playback_dock renders the shared PlaybackCard with a live ui.canvas timeline scrubber.
+pub fn draw_playback_dock(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    // Prepare card styles and clock bounds for the scrubber.
+    let st = pinned_card_style(mut v)
+    let title_st = txt_style(mut v, c_text(), 13.0, ui.FACE_SEMIBOLD)
+    let time_st = txt_style(mut v, c_text(), 12.0, ui.FACE_TABULAR_MONO)
+    let dur = if s.playback.limit > 0.1 { s.playback.limit } else { 1.0 }
+    let t_now = s.playback.time
+
+    // Collect keyframe marker times and highlight the selected key.
+    let key_times: Vec<f64> = [kf.time_s for kf in s.camera.keyframes]
+    let sel_id = s.camera.selected_id
+    let sel_time: f64 = -1.0
+    for kf in s.camera.keyframes {
+        if Option.Some(kf.id) == sel_id { sel_time = kf.time_s }
+    }
+
+    // Render scrubber row, transport buttons, and collapsible options panel.
+    v.col("playback_dock", ui.Box { style: st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        // Top row: heading, canvas timeline scrubber, and tabular clock readout.
+        v.row("pb_top", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 10.0 }) { mut v =>
+            v.text("pb_title", "Shot Playback", title_st)
+            v.canvas("pb_scrubber", ui.Size { w: 420.0, h: 24.0 }) { mut c, _ =>
+                paint_scrubber(t_now, dur, key_times, sel_time, mut c)
+            }
+            v.text("pb_clock", "${fmt2(t_now)} / ${fmt2(dur)} s", time_st)
+        }
+
+        // Controls row: step buttons, play/pause/stop, speed presets, and options drawer toggle.
+        v.row("pb_controls", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+            // Transport step and play controls.
+            dolly_btn_sm(mut v, "pb_back", "-1s", false, .PlaybackSeek(-1.0))
+            dolly_btn_sm(mut v, "pb_play", "Play shot", true, .PlaybackTogglePlay)
+            dolly_btn_sm(mut v, "pb_stop", "Stop / restore", false, .PlaybackStop)
+            dolly_btn_sm(mut v, "pb_fwd", "+1s", false, .PlaybackSeek(1.0))
+            v.space()
+            for spd in ["0.25x", "0.5x", "1x", "2x", "4x"] {
+                let spd_owned = spd.clone()
+                dolly_tab(mut v, "spd_$spd_owned", spd_owned.clone(), s.playback.speed_field == spd_owned, .PlaybackSetSpeed(spd_owned))
+            }
+            let opts_lbl = if s.playback.is_open { "Hide options" } else { "Options" }
+            dolly_btn_sm(mut v, "pb_opts", opts_lbl, false, .PlaybackToggleOptions)
+        }
+
+        // Collapsible playback options row matching DESIGN.md Shot Playback.
+        if s.playback.is_open {
+            hairline_h(mut v, "pb_div")
+            v.row("pb_opt_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                // Playback toggle chips and camera update rate tabs.
+                dolly_toggle_chip(mut v, "pb_hud", "Hide HUD", s.playback.hides_hud, .PlaybackToggleHud)
+                dolly_toggle_chip(mut v, "pb_freeze", "Freeze replay", s.playback.is_frozen, .PlaybackToggleFreeze)
+                v.space()
+                hint_line(mut v, "pb_rate_lbl", "Rate:")
+                for rate in dolly_ui.shell.RATES {
+                    dolly_tab(mut v, "rate_$rate", "$rate Hz", s.playback.rate == rate, .PlaybackSetRate(rate))
+                }
+            }
+        }
+    }
+}
+
+/// paint_scrubber draws the track, gold keyframe diamonds, and white playhead onto the dock canvas.
+priv fn paint_scrubber(t_now: f64, dur: f64, key_times: [f64], sel_time: f64, mut c: ui.canvas.Ctx) {
+    // Draw the base track rail across the scrubber width.
+    let w = c.bounds.w
+    let cy = c.bounds.h * 0.5
+    let pad: f32 = 8.0
+    let span = if w > pad * 2.0 { w - pad * 2.0 } else { 1.0 }
+    let rail_st = ui.canvas.StrokeStyle { width: 4.0, ink: c_button(), caps: ui.CAP_ROUND }
+    c.line(ui.canvas.Pt.new(pad, cy), ui.canvas.Pt.new(pad + span, cy), rail_st)
+
+    // Draw the cobalt progress fill up to the current playhead.
+    let frac = if dur > 0.0 { t_now / dur } else { 0.0 }
+    let clamped = if frac < 0.0 { 0.0 } else if frac > 1.0 { 1.0 } else { frac }
+    let px = pad + span * clamped.to_f32()
+    let fill_st = ui.canvas.StrokeStyle { width: 4.0, ink: c_accent(), caps: ui.CAP_ROUND }
+    c.line(ui.canvas.Pt.new(pad, cy), ui.canvas.Pt.new(px, cy), fill_st)
+
+    // Draw gold diamond markers for every camera keyframe.
+    for kt in key_times {
+        let kf = if dur > 0.0 { kt / dur } else { 0.0 }
+        let kc = if kf < 0.0 { 0.0 } else if kf > 1.0 { 1.0 } else { kf }
+        let kx = pad + span * kc.to_f32()
+        let is_sel = sel_time >= 0.0 && std.f64.abs(kt - sel_time) < 0.01
+        let d: f32 = if is_sel { 5.5 } else { 4.2 }
+        let ink = if is_sel { c_key_selected() } else { c_key_gold() }
+        c.tri_solid(ui.canvas.Pt.new(kx, cy - d), ui.canvas.Pt.new(kx + d, cy), ui.canvas.Pt.new(kx, cy + d), ink, 0u32)
+        c.tri_solid(ui.canvas.Pt.new(kx, cy - d), ui.canvas.Pt.new(kx - d, cy), ui.canvas.Pt.new(kx, cy + d), ink, 0u32)
+    }
+
+    // Draw the crisp white playhead indicator line on top.
+    let head_st = ui.canvas.StrokeStyle { width: 2.0, ink: c_text(), caps: ui.CAP_ROUND }
+    c.line(ui.canvas.Pt.new(px, 2.0), ui.canvas.Pt.new(px, c.bounds.h - 2.0), head_st)
+}

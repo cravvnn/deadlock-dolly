@@ -1,0 +1,74 @@
+namespace dolly_ui.shell
+
+/// HOVER_STEPS is the last picture of a row that lights up. The first one is 0.
+pub const HOVER_STEPS: u64 = 7
+
+/// IDLE_FADE is the strength of a row's fade at rest.
+priv const IDLE_FADE: f64 = 0.20
+
+/// HOVER_FADE is the strength of a row's fade under the pointer.
+priv const HOVER_FADE: f64 = 0.60
+
+/// NATIVE_DRIVER is the driver status that means that Dolly moves the camera inside the game.
+pub const NATIVE_DRIVER: str = "DRIVER · NATIVE"
+
+/// RowFade is the background of a row.
+@derive(Copy, Eq)
+pub enum RowFade {
+    /// Selected is the highlight of the open page.
+    Selected,
+    /// Light is a picture of the hover fade, from 0 to HOVER_STEPS.
+    Light(u64),
+}
+
+/// RowLook is how to draw a row.
+@derive(Copy, Eq)
+pub struct RowLook {
+    /// fade is the background.
+    pub fade: RowFade,
+    /// ink is the color of the label.
+    pub ink: dolly_ui.Color,
+    /// icon is the picture of the icon, from 0 at rest to HOVER_STEPS when lit.
+    pub icon: u64,
+}
+
+/// DriverLine is the text under the brand.
+@derive(Eq)
+pub struct DriverLine {
+    /// version is the version with the separator behind it.
+    pub version: str,
+    /// driver says what moves the camera.
+    pub driver: str,
+    /// ink is the color of the driver text. A console driver stands out.
+    pub ink: dolly_ui.Color,
+}
+
+/// strength returns how strong the fade of a picture is at its left edge, from 0 to 1.
+pub fn RowFade.strength(fade: RowFade) -> f64 {
+    match fade {
+        .Selected => HOVER_FADE,
+        .Light(step) => IDLE_FADE + (HOVER_FADE - IDLE_FADE) * step.to_f64() / HOVER_STEPS.to_f64(),
+    }
+}
+
+/// look returns how to draw a row now. The label and icon of the open page are lit at once, and its background when the highlight arrives.
+pub fn Sidebar.look(bar: Sidebar, page: Page) -> RowLook {
+    // Draw the open page.
+    let colors = dolly_ui.DESKTOP
+    let is_open = bar.selected == .Some(page)
+    if is_open && bar.slide.is_none() { return RowLook { fade: .Selected, ink: colors.text, icon: HOVER_STEPS } }
+    let level = bar.hovers[page.index()].value
+    let step = (level * HOVER_STEPS.to_f64() + 0.5).to_u64()
+    if is_open { return RowLook { fade: .Light(step), ink: colors.text, icon: HOVER_STEPS } }
+
+    // Draw another row.
+    if !bar.is_enabled(page) { return RowLook { fade: .Light(0), ink: colors.dim, icon: 0 } }
+    RowLook { fade: .Light(step), ink: colors.text.over(colors.muted, level), icon: step }
+}
+
+/// driver_line returns the text under the brand for a version and a driver status.
+pub fn driver_line(version: str, status: str) -> DriverLine {
+    let is_native = status == NATIVE_DRIVER
+    let driver = if is_native { "Native driver" } else { "Console driver" }
+    DriverLine { version: "$version  ·  ", driver, ink: if is_native { dolly_ui.DESKTOP.dim } else { dolly_ui.DESKTOP.warn } }
+}

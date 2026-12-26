@@ -1,0 +1,85 @@
+namespace dolly_anim.pose_library
+
+/// Point is a place on a canvas in pixels. The y axis points down.
+@derive(Copy)
+priv struct Point {
+    /// x is the distance from the left edge.
+    x: f64,
+    /// y is the distance from the top edge.
+    y: f64,
+}
+
+/// Paint is a color and how much of it covers what is below.
+@derive(Copy)
+priv struct Paint {
+    /// color is red, green and blue.
+    color: [u8; 3],
+    /// alpha is 1 for a color that hides what is below.
+    alpha: f64,
+}
+
+/// Canvas is a square picture without transparency.
+priv struct Canvas {
+    /// size is the width and height in pixels.
+    size: u64,
+    /// pixels holds red, green and blue of each pixel, row by row.
+    pixels: Vec<u8>,
+}
+
+/// new_canvas returns a dark canvas that is a little lighter around a place above the middle.
+priv fn new_canvas(size: u64) -> Canvas {
+    let pixels: Vec<u8> = Vec.with_capacity(size * size * 3)
+    let dim = size.to_f64()
+    for y in 0..size {
+        for x in 0..size {
+            let distance = std.f64.hypot(x.to_f64() - dim * 0.5, y.to_f64() - dim * 0.45) / (dim * 0.75)
+            let light = std.num.clamp(1.0 - distance * 0.85, 0.0, 1.0)
+            pixels.push((7.0 + 12.0 * light).to_u8())
+            pixels.push((8.0 + 14.0 * light).to_u8())
+            pixels.push((10.0 + 20.0 * light).to_u8())
+        }
+    }
+    Canvas { size, pixels }
+}
+
+/// blend paints one pixel, which must be on the canvas.
+priv fn blend(mut canvas: Canvas, x: u64, y: u64, paint: Paint) {
+    let start = (y * canvas.size + x) * 3
+    for at in 0..3 {
+        let below = canvas.pixels[start + at].to_f64()
+        canvas.pixels[start + at] = (below * (1.0 - paint.alpha) + paint.color[at].to_f64() * paint.alpha + 0.5).to_u8()
+    }
+}
+
+/// draw_line paints a line with round ends and soft edges. The part outside the canvas is cut off.
+priv fn draw_line(mut canvas: Canvas, from: Point, to: Point, radius: f64, paint: Paint) {
+    // Find the pixels that the line can touch.
+    let pad = radius + 1.5
+    let last = (canvas.size - 1).to_f64()
+    let left = std.num.max(0.0, std.f64.floor(std.num.min(from.x, to.x) - pad))
+    let right = std.num.min(last, std.f64.ceil(std.num.max(from.x, to.x) + pad))
+    let top = std.num.max(0.0, std.f64.floor(std.num.min(from.y, to.y) - pad))
+    let bottom = std.num.min(last, std.f64.ceil(std.num.max(from.y, to.y) + pad))
+
+    // Paint each by how much of it the line covers.
+    for y in top.to_u64()..bottom.to_u64() + 1 {
+        for x in left.to_u64()..right.to_u64() + 1 {
+            let distance = distance_to_line(Point { x: x.to_f64() + 0.5, y: y.to_f64() + 0.5 }, from, to)
+            let cover = std.num.clamp(radius + 0.75 - distance, 0.0, 1.0)
+            if cover > 0.0 { blend(mut canvas, x, y, Paint { color: paint.color, alpha: cover * paint.alpha }) }
+        }
+    }
+}
+
+/// draw_dot paints a disc with a soft edge.
+priv fn draw_dot(mut canvas: Canvas, center: Point, radius: f64, paint: Paint) { draw_line(mut canvas, center, center, radius, paint) }
+
+/// distance_to_line returns the distance from a point to the nearest point of a line, which may have no length.
+priv fn distance_to_line(point: Point, from: Point, to: Point) -> f64 {
+    // Find the nearest point, which is the start of a line without length.
+    let (dx, dy) = (to.x - from.x, to.y - from.y)
+    let square = dx * dx + dy * dy
+    if square < 0.00000001 { return std.f64.hypot(point.x - from.x, point.y - from.y) }
+    let along = std.num.clamp(((point.x - from.x) * dx + (point.y - from.y) * dy) / square, 0.0, 1.0)
+    std.f64.hypot(point.x - (from.x + along * dx), point.y - (from.y + along * dy))
+}

@@ -1,0 +1,45 @@
+namespace dolly_media.video
+
+/// VideoContainer is a kind of video file.
+@derive(Copy, Eq)
+pub enum VideoContainer {
+    /// Mp4 is an MP4 file.
+    Mp4,
+    /// Mkv is a Matroska file.
+    Mkv,
+    /// Mov is a QuickTime file.
+    Mov,
+}
+
+/// VIDEO_CONTAINERS lists the kinds in the order of the list on screen.
+pub const VIDEO_CONTAINERS: [VideoContainer; 3] = [.Mp4, .Mkv, .Mov]
+
+/// key returns the name in saved settings, which is also the ending of the file.
+pub fn VideoContainer.key(container: VideoContainer) -> str {
+    match container {
+        .Mp4 => "mp4",
+        .Mkv => "mkv",
+        .Mov => "mov",
+    }
+}
+
+/// label returns the name shown to the user.
+pub fn VideoContainer.label(container: VideoContainer) -> str {
+    match container {
+        .Mp4 => "MP4 video",
+        .Mkv => "Matroska video (MKV)",
+        .Mov => "QuickTime movie (MOV)",
+    }
+}
+
+/// from_key returns the kind with a saved name.
+pub fn VideoContainer.from_key(key: str) -> Option<VideoContainer> {
+    for container in VIDEO_CONTAINERS { if container.key() == key { return .Some(container) } }
+    .None
+}
+
+/// resolve returns the kind of file that a codec writes. Lossless video needs MKV, and the writer of Windows makes only MP4.
+pub fn VideoContainer.resolve(codec: VideoCodec, wanted: VideoContainer, has_ffmpeg: bool) -> VideoContainer {
+    if codec == .Lossless { return .Mkv }
+    if codec == .Builtin || (codec == .Auto && !has_ffmpeg) { .Mp4 } else { wanted }
+}

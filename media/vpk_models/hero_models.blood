@@ -1,0 +1,102 @@
+namespace dolly_media.vpk_models
+
+/// HERO_FOLDERS lists the folders with the heroes' models.
+priv const HERO_FOLDERS: [str; 3] = ["models/heroes/", "models/heroes_wip/", "models/heroes_staging/"]
+
+/// CURRENT_HEROES lists the models of the heroes in the game, without "models/" and the ending.
+priv const CURRENT_HEROES: [str; 40] = [
+    "heroes_staging/archer/archer", "heroes_staging/astro/astro", "heroes_staging/bebop/bebop", "heroes_staging/chrono/chrono",
+    "heroes_staging/digger/digger", "heroes_staging/gigawatt_prisoner/gigawatt_prisoner", "heroes_staging/haze/haze",
+    "heroes_staging/hornet_v3/hornet", "heroes_staging/kelvin_v2/kelvin", "heroes_staging/magician_v2/magician", "heroes_staging/mirage_v2/mirage",
+    "heroes_staging/nano/nano_v2/nano", "heroes_staging/shiv/shiv", "heroes_staging/viper/viper", "heroes_staging/viscous/viscous",
+    "heroes_staging/warden/warden", "heroes_staging/yamato_v2/yamato", "heroes_wip/abrams/abrams", "heroes_wip/bookworm/bookworm",
+    "heroes_wip/doorman_v2/doorman", "heroes_wip/drifter/drifter", "heroes_wip/dynamo/dynamo", "heroes_wip/familiar/familiar",
+    "heroes_wip/familiar/familiar_wip", "heroes_wip/fencer/fencer", "heroes_wip/frank/frank", "heroes_wip/geist/geist", "heroes_wip/inferno/inferno",
+    "heroes_wip/ivy/ivy", "heroes_wip/lash/lash", "heroes_wip/mcginnis/mcginnis", "heroes_wip/necro/necro", "heroes_wip/pocket/pocket",
+    "heroes_wip/priest/priest", "heroes_wip/punkgoat/punkgoat", "heroes_wip/unicorn/unicorn", "heroes_wip/vampirebat/vampirebat",
+    "heroes_wip/werewolf/transform/werewolf_transform", "heroes_wip/werewolf/werewolf", "heroes_wip/wraith/wraith",
+]
+
+/// OLDER_HEROES lists the models of older and unfinished heroes, without "models/" and the ending.
+priv const OLDER_HEROES: [str; 25] = [
+    "heroes_staging/archer_v2/archer_v2", "heroes_staging/atlas_detective_v2/atlas_detective", "heroes_staging/engineer/engineer",
+    "heroes_staging/gen_man/gen_man", "heroes_staging/ghost/ghost", "heroes_staging/inferno_v4/inferno", "heroes_staging/magician/magician",
+    "heroes_staging/operative/operative", "heroes_staging/prof_dynamo/prof_dynamo", "heroes_staging/shiv_ult/shiv_ult", "heroes_staging/synth/synth",
+    "heroes_staging/tengu/tengu_v2/tengu", "heroes_staging/viscous/viscous_inflated", "heroes_staging/wraith/wraith",
+    "heroes_staging/wraith_gen_man/wraith_gen_man", "heroes_staging/wraith_magician/wraith_magician", "heroes_staging/wrecker/wrecker",
+    "heroes_wip/artist/artist", "heroes_wip/baba/baba", "heroes_wip/chessmaster/chessmaster", "heroes_wip/deadpack/deadpack",
+    "heroes_wip/frank/artsource/basebody/frank_basebody", "heroes_wip/gen_man/gen_man", "heroes_wip/nurse/nurse", "heroes_wip/ratking/ratking",
+]
+
+/// HELD_THINGS lists the things that a hero can hold, without "models/" and the ending. They lie in the heroes' folders.
+priv const HELD_THINGS: [str; 23] = [
+    "heroes_staging/bebop/bebop_hand_projectile", "heroes_staging/bebop/bebop_sticky_bomb", "heroes_wip/punkgoat/punkgoat_chain",
+    "heroes_wip/punkgoat/punkgoat_nail", "heroes_wip/punkgoat/punkgoat_bat_base", "heroes_staging/astro/astro_hat",
+    "heroes_staging/chrono/chrono_hourglass", "heroes_staging/shiv/shiv_dagger_model", "heroes_wip/chessmaster/chessmaster_knightshield",
+    "heroes_wip/doorman/doorman_bell", "heroes_wip/bookworm/bookworm_sword", "heroes_wip/bookworm/bookworm_shield",
+    "heroes_wip/werewolf/werewolf_bottle", "heroes_wip/werewolf/werewolf_bola", "heroes_wip/nurse/nurse_ampoule", "heroes_wip/nurse/nurse_leech_jar",
+    "heroes_wip/ratking/ratking_pizza_prop", "heroes_wip/ratking/ratking_grenade", "heroes_wip/mcginnis/healing_canister/healing_canister",
+    "heroes_staging/archer/archer_arrow", "heroes_wip/familiar/familiar_pillow", "heroes_wip/baba/baba_pigeon",
+    "heroes_staging/atlas_detective_v2/book_fx_model",
+]
+
+/// OTHER_CODENAMES maps the game's name of a hero to other names that people search for.
+priv const OTHER_CODENAMES: [(str, str); 10] = [
+    ("abrams", "atlas"), ("archer", "orion"), ("archer_v2", "orion"), ("digger", "krill"), ("engineer", "forge"), ("geist", "ghost"),
+    ("ivy", "tengu"), ("mcginnis", "engineer"), ("mcginnis", "forge"), ("pocket", "synth"),
+]
+
+/// model_key returns the original path of a model in lower case, without "models/" and the ending.
+priv fn model_key(path: str) -> str {
+    let lower = std.text.lower(original_path(path))
+    let start: u64 = if lower.starts_with(MODELS) { MODELS.len() } else { 0 }
+    let ending: u64 = if lower.ends_with(MODEL_ENDING) { MODEL_ENDING.len() } else if lower.ends_with(".vmdl") { 5 } else { 0 }
+    if start + ending <= lower.len() { lower[start..lower.len() - ending].clone() } else { "" }
+}
+
+/// hero_codename returns the name that the game's files use for a hero, or empty text if the model is no hero's body.
+pub fn hero_codename(path: str) -> str {
+    // Weapons and helpers lie in the same folders.
+    let lower = std.text.lower(original_path(path))
+    if !HERO_FOLDERS.any({ folder => lower.starts_with(folder) }) || !is_character(path) { return "" }
+    let group = CharacterGroup.of_path(path)
+    if group != .Heroes && group != .Older { return "" }
+    let parts = std.text.split(model_key(path), "/")
+    parts[parts.len() - 1].clone()
+}
+
+/// name_of returns the name to show for a hero, given the name in the game's files.
+priv fn name_of(codename: str) -> Option<str> {
+    for (known, name) in dolly_media.vpk_sounds.HERO_NAMES { if known == codename { return .Some(name.clone()) } }
+    .None
+}
+
+/// is_current_name says whether a hero in the game has a name.
+priv fn is_current_name(name: str) -> bool {
+    CURRENT_HEROES.any({ path =>
+        let parts = std.text.split(path, "/")
+        name_of(parts[parts.len() - 1]) == .Some(name.clone())
+    })
+}
+
+/// hero_model_name returns the name of the hero whose body a model is. An older body of a hero in the game says so.
+pub fn hero_model_name(path: str) -> Option<str> {
+    let .Some(name) = name_of(hero_codename(path)) else { return .None }
+    let key = model_key(path)
+    if OLDER_HEROES.any({ known => known == key }) && is_current_name(name) { .Some("$name (Legacy)") } else { .Some(name) }
+}
+
+/// library_name returns the name to show for a model: the hero's name for a body, and otherwise the words of the file name.
+pub fn library_name(path: str) -> str { hero_model_name(path) ?? model_name(path) }
+
+/// search_names returns other names that people search for when they want a hero.
+pub fn search_names(path: str) -> Vec<str> {
+    let codename = hero_codename(path)
+    [other.clone() for (known, other) in OTHER_CODENAMES if known == codename]
+}
+
+/// hidden_codename returns the name of a hero in the game's files if the shown name does not contain it, or empty text.
+pub fn hidden_codename(name: str, path: str) -> str {
+    let codename = hero_codename(path)
+    if std.text.lower(name).contains(codename.replace("_", " ")) { "" } else { codename }
+}

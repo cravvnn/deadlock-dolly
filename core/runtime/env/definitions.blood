@@ -1,0 +1,178 @@
+namespace dolly_core.runtime.env
+
+/// REVIEWED_BUILD is the newest Deadlock build supported by the bundled runtime profiles.
+pub const REVIEWED_BUILD: i64 = 6965
+/// REVIEWED_CLIENT_SHA256 is the reviewed client.dll SHA-256 digest for REVIEWED_BUILD.
+pub const REVIEWED_CLIENT_SHA256: str = "e1afea21fd2ad66380e0eef49b1e83e2539b3f2c4776e8f39e11f5b2db089f14"
+/// REVIEWED_CLIENT_IMAGE_SIZE is the reviewed client.dll PE image size in bytes.
+pub const REVIEWED_CLIENT_IMAGE_SIZE: u64 = 73805824
+/// REVIEWED_SCENESYSTEM_SHA256 is the reviewed scenesystem.dll SHA-256 digest.
+pub const REVIEWED_SCENESYSTEM_SHA256: str = "b52a47c7a3184b7b614944390631bae4c8cbea468900472d07356cdbd837e769"
+/// REVIEWED_RESOURCE_SHA256 is the reviewed resourcesystem.dll SHA-256 digest.
+pub const REVIEWED_RESOURCE_SHA256: str = "e9ba18021de47e3ffba3f9a7b050a82d00d19409861ca1a5e74746c292ea75dd"
+/// REVIEWED_TIER0_SHA256 is the reviewed tier0.dll SHA-256 digest.
+pub const REVIEWED_TIER0_SHA256: str = "f5567818eacdbf9643a76f3e15ea7acb345b3f4593f95971e5261e146643e0f0"
+/// REVIEWED_TIER0_IMAGE_SIZE is the reviewed tier0.dll PE image size in bytes.
+pub const REVIEWED_TIER0_IMAGE_SIZE: u64 = 4169728
+
+/// REVIEWED_UNLOCKER_SHA256 is the bundled cvar unlocker server.dll SHA-256 digest.
+pub const REVIEWED_UNLOCKER_SHA256: str = "d4eb3a3d3c60668fb09ff8c0928e5ff4a10c3ef5f51714f6632bb482ed73f056"
+/// REVIEWED_UNLOCKER_SIZE is the bundled cvar unlocker server.dll size in bytes.
+pub const REVIEWED_UNLOCKER_SIZE: u64 = 322048
+/// REVIEWED_UNLOCKER_VERSION is the bundled cvar unlocker version tag.
+pub const REVIEWED_UNLOCKER_VERSION: str = "v0.5.2-dolly-build-6965"
+
+/// PRELOAD_MANAGER is the Preload manager global RVA for REVIEWED_BUILD.
+pub const PRELOAD_MANAGER: u64 = 55543664
+/// PRELOAD_MANAGER_VTABLE is the Preload manager vtable RVA for REVIEWED_BUILD.
+pub const PRELOAD_MANAGER_VTABLE: u64 = 42930536
+/// PRELOAD_RESOURCE_GLOBAL is the resource system global RVA for REVIEWED_BUILD.
+pub const PRELOAD_RESOURCE_GLOBAL: u64 = 69838208
+/// PRELOAD_INTRO_GLOBAL is the intro global RVA for REVIEWED_BUILD.
+pub const PRELOAD_INTRO_GLOBAL: u64 = 68122304
+/// PRELOAD_INTRO_VTABLE is the intro vtable RVA for REVIEWED_BUILD.
+pub const PRELOAD_INTRO_VTABLE: u64 = 48228200
+
+/// REPLAY_CAMERA_MANAGER is the replay camera manager RVA for REVIEWED_BUILD.
+pub const REPLAY_CAMERA_MANAGER: u64 = 61223200
+/// REPLAY_CAMERA_MANAGER_VTABLE is the replay camera manager vtable RVA.
+pub const REPLAY_CAMERA_MANAGER_VTABLE: u64 = 42944192
+/// REPLAY_GAMEPLAY_CAMERA_VTABLE is the gameplay camera vtable RVA.
+pub const REPLAY_GAMEPLAY_CAMERA_VTABLE: u64 = 42975336
+/// REPLAY_RULES_GLOBAL is the game rules global RVA.
+pub const REPLAY_RULES_GLOBAL: u64 = 68004048
+/// REPLAY_RULES_VTABLE is the game rules vtable RVA.
+pub const REPLAY_RULES_VTABLE: u64 = 43183624
+/// REPLAY_HUD_ROOT is the HUD root global RVA.
+pub const REPLAY_HUD_ROOT: u64 = 68118792
+/// REPLAY_HUD_ROOT_VTABLE is the HUD root vtable RVA.
+pub const REPLAY_HUD_ROOT_VTABLE: u64 = 48212024
+/// REPLAY_MINIMAP_UPDATE is the minimap update function RVA.
+pub const REPLAY_MINIMAP_UPDATE: u64 = 33000400
+/// REPLAY_MINIMAP_VTABLE is the minimap vtable RVA.
+pub const REPLAY_MINIMAP_VTABLE: u64 = 48695936
+/// REPLAY_MINIMAP_RANGE_READ is the minimap range read RVA.
+pub const REPLAY_MINIMAP_RANGE_READ: u64 = 33001027
+
+/// FOLLOW_ENABLED_REF is the override enable cvar reference RVA.
+pub const FOLLOW_ENABLED_REF: u64 = 61229904
+/// FOLLOW_AIM_REF is the auto target view cvar reference RVA.
+pub const FOLLOW_AIM_REF: u64 = 61229216
+/// FOLLOW_OWN_HEALTH_REF is the own health hide cvar reference RVA.
+pub const FOLLOW_OWN_HEALTH_REF: u64 = 68121608
+/// FOLLOW_TARGET_ENTITY_LIST is the entity list global RVA.
+pub const FOLLOW_TARGET_ENTITY_LIST: u64 = 58512184
+/// FOLLOW_TARGET_CONTROLLER is the local controller global RVA.
+pub const FOLLOW_TARGET_CONTROLLER: u64 = 67697976
+/// FOLLOW_TARGET_PLAYER_DATA_PREDICATE_SLOT is the player data predicate vtable slot offset.
+pub const FOLLOW_TARGET_PLAYER_DATA_PREDICATE_SLOT: u64 = 2784
+
+/// ATTACH_INITIALIZER is the attach runtime initializer RVA.
+pub const ATTACH_INITIALIZER: u64 = 36029648
+/// ATTACH_ENTITY_VTABLE is the attach entity vtable RVA.
+pub const ATTACH_ENTITY_VTABLE: u64 = 47560992
+/// ATTACH_ENTITY_GLOBAL is the attach entity global RVA.
+pub const ATTACH_ENTITY_GLOBAL: u64 = 69299720
+
+/// FOG_VOLUME_SCHEMA_FIELDS lists the C_EnvVolumetricFogVolume schema fields.
+pub const FOG_VOLUME_SCHEMA_FIELDS: [str; 11] = [
+    "m_bActive",
+    "m_vBoxMins",
+    "m_vBoxMaxs",
+    "m_flFogStrength",
+    "m_flFalloffExponent",
+    "m_flHeightFogDepth",
+    "m_fHeightFogEdgeWidth",
+    "m_nFalloffShape",
+    "m_bOverrideTintColor",
+    "m_fIndirectLightStrength",
+    "m_fSunLightStrength",
+]
+
+/// FogVolumeProfile pins one Deadlock build's volumetric fog volume schema compatibility.
+@derive(Eq)
+pub struct FogVolumeProfile {
+    /// build is the Deadlock build number.
+    pub build: i64,
+    /// client_sha256 is the lowercase SHA-256 digest of client.dll for this build.
+    pub client_sha256: str,
+    /// scenesystem_sha256 is the lowercase SHA-256 digest of scenesystem.dll for this build.
+    pub scenesystem_sha256: str,
+    /// entity_class is the Source 2 entity class name.
+    pub entity_class: str = "env_volumetric_fog_volume",
+    /// client_class is the client schema class name.
+    pub client_class: str = "C_EnvVolumetricFogVolume",
+    /// live_verified is true only after an in-game spawn/update probe passes.
+    pub live_verified: bool = false,
+}
+
+/// BUNDLED_FOG_VOLUME_PROFILES lists reviewed fog volume build pins from newest to oldest.
+pub const BUNDLED_FOG_VOLUME_PROFILES: [FogVolumeProfile; 10] = [
+    FogVolumeProfile {
+        build: 6965,
+        client_sha256: "e1afea21fd2ad66380e0eef49b1e83e2539b3f2c4776e8f39e11f5b2db089f14",
+        scenesystem_sha256: REVIEWED_SCENESYSTEM_SHA256,
+    },
+    FogVolumeProfile {
+        build: 6962,
+        client_sha256: "1091679e970517188ee35bb3e0f8efc1dfffe7df0a4ca948b3df8802171f3993",
+        scenesystem_sha256: REVIEWED_SCENESYSTEM_SHA256,
+    },
+    FogVolumeProfile {
+        build: 6961,
+        client_sha256: "e65c0eff8c5073b398b28fa44546c80e49bc3df38b9a3b67ac5af250cc3fe571",
+        scenesystem_sha256: REVIEWED_SCENESYSTEM_SHA256,
+    },
+    FogVolumeProfile {
+        build: 6960,
+        client_sha256: "1774b659d9eca955395770ab286a9af784d01a45c6264a2844721d414504f137",
+        scenesystem_sha256: REVIEWED_SCENESYSTEM_SHA256,
+    },
+    FogVolumeProfile {
+        build: 6959,
+        client_sha256: "8e218d0fcb78c2d56eb684cec53d4cc6938417797e8960dd80f8a8c443660583",
+        scenesystem_sha256: REVIEWED_SCENESYSTEM_SHA256,
+    },
+    FogVolumeProfile {
+        build: 6956,
+        client_sha256: "a90c0374b9f4851a66d96377bd9cc6c19d7b68c0a955af77c8fd4f08475356a5",
+        scenesystem_sha256: REVIEWED_SCENESYSTEM_SHA256,
+    },
+    FogVolumeProfile {
+        build: 6954,
+        client_sha256: "48a9f41aa34bd93423419d3bb9c45aeaed81846672fb878a2574e2605bd04f50",
+        scenesystem_sha256: REVIEWED_SCENESYSTEM_SHA256,
+    },
+    FogVolumeProfile {
+        build: 6953,
+        client_sha256: "92bef55f10ac56ed4ec8fedc30467fe60ac171a447f36210d3dade3280aa8417",
+        scenesystem_sha256: REVIEWED_SCENESYSTEM_SHA256,
+    },
+    FogVolumeProfile {
+        build: 6950,
+        client_sha256: "d6d5642fc4feb4ee04722ff5489769ebc2d0a726066a4c2c52620ec9f9e07be2",
+        scenesystem_sha256: REVIEWED_SCENESYSTEM_SHA256,
+    },
+    FogVolumeProfile {
+        build: 6947,
+        client_sha256: "1a023557740453fe734dab1779e4058b6333615966ed059d0ddb2eb050459322",
+        scenesystem_sha256: REVIEWED_SCENESYSTEM_SHA256,
+    },
+]
+
+/// fog_volume_profile_for_build returns the bundled fog volume profile for build, if present.
+pub fn fog_volume_profile_for_build(build: i64) -> Option<FogVolumeProfile> {
+    for profile in BUNDLED_FOG_VOLUME_PROFILES {
+        if profile.build == build { return .Some(profile.clone()) }
+    }
+    .None
+}
+
+/// fog_volume_profile_for_client_sha256 finds the bundled fog volume profile matching client_sha256.
+pub fn fog_volume_profile_for_client_sha256(client_sha256: str) -> Option<FogVolumeProfile> {
+    let needle = std.text.lower(client_sha256)
+    for profile in BUNDLED_FOG_VOLUME_PROFILES {
+        if profile.client_sha256 == needle { return .Some(profile.clone()) }
+    }
+    .None
+}

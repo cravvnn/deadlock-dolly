@@ -1,0 +1,129 @@
+namespace dolly_media.vpk_clips
+
+/// Quaternion is a rotation.
+@derive(Copy, Eq)
+pub struct Quaternion {
+    /// x is the first part of the axis.
+    pub x: f64 = 0.0,
+    /// y is the second part of the axis.
+    pub y: f64 = 0.0,
+    /// z is the third part of the axis.
+    pub z: f64 = 0.0,
+    /// w is the part without an axis.
+    pub w: f64 = 1.0,
+}
+
+/// BoneTransform places a bone. It scales first, then turns and then moves.
+@derive(Copy, Eq)
+pub struct BoneTransform {
+    /// x is the first part of the place.
+    pub x: f64 = 0.0,
+    /// y is the second part of the place.
+    pub y: f64 = 0.0,
+    /// z is the height.
+    pub z: f64 = 0.0,
+    /// scale is the size.
+    pub scale: f64 = 1.0,
+    /// turn is the rotation.
+    pub turn: Quaternion = Quaternion {},
+}
+
+/// unit_turn returns a rotation of length one. A rotation of length zero stays as it is.
+priv fn unit_turn(q: Quaternion) -> Quaternion {
+    let length = (q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w).sqrt()
+    if length == 0.0 { return q }
+    Quaternion { x: q.x / length, y: q.y / length, z: q.z / length, w: q.w / length }
+}
+
+/// joined_turn returns the rotation `b` followed by `a`.
+priv fn joined_turn(a: Quaternion, b: Quaternion) -> Quaternion {
+    unit_turn(Quaternion {
+        x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z,
+    })
+}
+
+/// moved returns a transform at a place that another rotation has turned.
+priv fn moved(q: Quaternion, x: f64, y: f64, z: f64) -> BoneTransform {
+    let tx = 2.0 * (q.y * z - q.z * y)
+    let ty = 2.0 * (q.z * x - q.x * z)
+    let tz = 2.0 * (q.x * y - q.y * x)
+    BoneTransform { x: x + q.w * tx + (q.y * tz - q.z * ty), y: y + q.w * ty + (q.z * tx - q.x * tz), z: z + q.w * tz + (q.x * ty - q.y * tx) }
+}
+
+/// then returns the transform that applies `next` inside this one.
+pub fn BoneTransform.then(base: BoneTransform, next: BoneTransform) -> BoneTransform {
+    let place = moved(base.turn, next.x * base.scale, next.y * base.scale, next.z * base.scale)
+    BoneTransform {
+        x: base.x + place.x, y: base.y + place.y, z: base.z + place.z, scale: base.scale * next.scale, turn: joined_turn(base.turn, next.turn),
+    }
+}
+
+/// inverse returns the transform that undoes this one.
+pub fn BoneTransform.inverse(base: BoneTransform) -> BoneTransform {
+    let scale = if base.scale.abs() > 0.000001 { 1.0 / base.scale } else { 1.0 }
+    let turn = Quaternion { x: -base.turn.x, y: -base.turn.y, z: -base.turn.z, w: base.turn.w }
+    BoneTransform { scale, turn, ..moved(turn, -base.x * scale, -base.y * scale, -base.z * scale) }
+}
+
+/// repeated applies the transform a number of times. A number below zero undoes it that many times.
+/// It needs one step for each binary digit of the number.
+pub fn BoneTransform.repeated(base: BoneTransform, count: i64) -> BoneTransform {
+    // Start with no movement.
+    let result = BoneTransform {}
+    let power = if count < 0 { base.inverse() } else { base }
+    let left = count.abs()
+
+    // Double the movement for each binary digit.
+    while left > 0 {
+        if left % 2 == 1 { result = result.then(power) }
+        left /= 2
+        if left > 0 { power = power.then(power) }
+    }
+    result
+}
+
+/// yaw returns the direction around the vertical axis in radians.
+pub fn BoneTransform.yaw(base: BoneTransform) -> f64 {
+    let q = base.turn
+    std.f64.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+}
+
+/// between returns the transform a part of the way from this one to the next. It turns the short way around.
+pub fn BoneTransform.between(base: BoneTransform, next: BoneTransform, part: f64) -> BoneTransform {
+    // Two opposite rotations are the same turn, so pick the closer one.
+    let a = base.turn
+    let b = next.turn
+    let side = if a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w < 0.0 { -1.0 } else { 1.0 }
+
+    // Mix every number.
+    let turn = Quaternion {
+        x: a.x + (b.x * side - a.x) * part, y: a.y + (b.y * side - a.y) * part, z: a.z + (b.z * side - a.z) * part, w: a.w + (b.w * side - a.w) * part,
+    }
+    BoneTransform {
+        x: base.x + (next.x - base.x) * part, y: base.y + (next.y - base.y) * part, z: base.z + (next.z - base.z) * part,
+        scale: base.scale + (next.scale - base.scale) * part, turn: unit_turn(turn),
+    }
+}
+
+/// from_json reads a transform from a list of eight numbers: the place, the scale and the rotation.
+/// It returns none if the rotation's length is far from one.
+pub fn BoneTransform.from_json(value: std.json.Value) -> Option<BoneTransform> {
+    // Read the numbers.
+    let .List { items } = value else { return .None }
+    if items.len() != 8 { return .None }
+    let n: Vec<f64> = []
+    for i in 0..8 {
+        let .Some(number) = finite_number(items[i]) else { return .None }
+        n.push(number)
+    }
+
+    // Give the rotation length one.
+    let length = (n[4] * n[4] + n[5] * n[5] + n[6] * n[6] + n[7] * n[7]).sqrt()
+    if !(length > 0.5 && length < 1.5) { return .None }
+    let part = 1.0 / length
+    let turn = Quaternion { x: n[4] * part, y: n[5] * part, z: n[6] * part, w: n[7] * part }
+    .Some(BoneTransform { x: n[0], y: n[1], z: n[2], scale: n[3], turn })
+}

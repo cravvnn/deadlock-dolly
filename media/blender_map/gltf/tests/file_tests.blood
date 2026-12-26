@@ -1,0 +1,134 @@
+namespace dolly_media.blender_map.gltf
+
+/// document_with returns a world with one accessor and one view of a file with 12 bytes.
+priv fn document_with(accessor: str, place: str) -> World fails { std.json.Bad, dolly_media.blender_map.MapError } {
+    let text = "{\"accessors\":[{$accessor}],\"bufferViews\":[{\"buffer\":0,$place}],\"buffers\":[{\"uri\":\"a.bin\"}]}"
+    World.from_document(std.json.Value.parse(text)?, "/w")?
+}
+
+/// numbers_in reads the first corners of an accessor of that world.
+priv fn numbers_in(accessor: str, place: str, corners: [u32]) -> Vec<f32> needs { std.sys.Fs } fails { std.json.Bad, dolly_media.blender_map.MapError } {
+    pick(read_elements(document_with(accessor, place)?, 0)?, corners, 3)?
+}
+
+/// fault_in returns what is wrong with an accessor of that world, or empty text.
+priv fn fault_in(accessor: str, place: str, corner: u32) -> str needs { std.sys.Fs } fails { std.json.Bad, dolly_media.blender_map.MapError } {
+    let world = document_with(accessor, place)?
+    try {
+        let _ = pick(read_elements(world, 0)?, [corner], 3)?
+        ""
+    } catch { dolly_media.blender_map.MapError.BadWorld { detail } => detail.clone(), dolly_media.blender_map.MapError.File { path } => "file $path", _ => ? }
+}
+
+test "an accessor reads each kind of number" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.Fs.write("/w/a.bin", [0, 128, 255, 127, 1, 0, 255, 255, 0, 0, 128, 63])?
+
+        // Whole numbers can stand for shares. A missing third number is zero.
+        assert numbers_in("\"bufferView\":0,\"componentType\":5121,\"count\":2,\"type\":\"VEC2\"", "\"byteOffset\":1", [1, 0])? == [127.0, 1.0, 0.0, 128.0, 255.0, 0.0]
+        let shares = "\"bufferView\":0,\"count\":1,\"normalized\":true,\"type\":\"VEC3\",\"componentType\""
+        assert numbers_in("$shares:5121", "\"byteOffset\":2", [0])? == [1.0, 127.0f32 / 255.0, 1.0f32 / 255.0]
+        assert numbers_in("$shares:5120", "\"byteOffset\":1", [0])? == [-1.0, -1.0f32 / 127.0, 1.0]
+        assert numbers_in("$shares:5123", "\"byteOffset\":2", [0])? == [32767.0f32 / 65535.0, 1.0f32 / 65535.0, 1.0]
+        assert numbers_in("$shares:5122", "\"byteOffset\":2", [0])? == [1.0, 1.0f32 / 32767.0, -1.0f32 / 32767.0]
+
+        // Values can have a gap between them, and the offsets add up.
+        let spread = "\"bufferView\":0,\"byteOffset\":1,\"componentType\":5121,\"count\":3,\"type\":\"SCALAR\""
+        assert numbers_in(spread, "\"byteOffset\":1,\"byteStride\":3", [0, 1, 2])? == [255.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        assert numbers_in(spread, "\"byteOffset\":2,\"byteStride\":4", [0, 1, 2])? == [127.0, 0.0, 0.0, 255.0, 0.0, 0.0, 63.0, 0.0, 0.0]
+        assert numbers_in("\"bufferView\":0,\"componentType\":5126,\"count\":1,\"type\":\"SCALAR\"", "\"byteOffset\":8", [0])? == [1.0, 0.0, 0.0]
+    }
+}
+
+test "a damaged map is an error and not a crash" {
+    provide { std.sys.MemFs } {
+        // A file that ends too early, a missing corner, a wrong stride, an unknown type and a missing file.
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.Fs.write("/w/a.bin", [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])?
+        let one = "\"bufferView\":0,\"componentType\":5126,\"type\":\"VEC3\",\"count\""
+        assert numbers_in("$one:1", "\"byteOffset\":0", [0])? == [0.0, 0.0, 0.0]
+        assert fault_in("$one:2", "\"byteOffset\":0", 0)? == "a file ends too early"
+        assert fault_in("$one:1", "\"byteOffset\":0", 1)? == "a mesh has too few values"
+        assert fault_in("$one:1", "\"byteStride\":4", 0)? == "bufferView 0 has a wrong stride"
+        assert fault_in("\"componentType\":7,\"count\":1", "\"byteOffset\":0", 0)? == "accessor 0 has an unknown type"
+        std.sys.Fs.remove("/w/a.bin")?
+        assert fault_in("$one:1", "\"byteOffset\":0", 0)? == "file /w/a.bin"
+
+        // Nodes in a loop, with two parents or without an entry.
+        for nodes in ["{\"children\":[1]},{\"children\":[0]}", "{\"children\":[1,1]},{}", "{\"children\":[2]},{}"] {
+            assert (try World.from_document(std.json.Value.parse("{\"scenes\":[{\"nodes\":[0]}],\"nodes\":[$nodes]}")?, "/w")).is_err()
+        }
+        assert (try World.open("/w/none.gltf")).is_err()
+    }
+}
+
+test "a glTF file names its pictures from its own folder" {
+    // The way goes up and down on every system.
+    assert relative_uri_in(.Posix, "/c/worlds/t/a b.png", "/c/slices/s") == "../../worlds/t/a b.png" && relative_uri_in(.Posix, "/c/a.png", "/c") == "a.png"
+    assert relative_uri_in(.Windows, "C:\\c\\t\\a.png", "C:\\c\\s") == "../t/a.png"
+
+    // Another drive needs a whole address.
+    assert relative_uri_in(.Windows, "D:\\my maps\\a.png", "C:\\c") == "file:///D:/my%20maps/a.png"
+}
+
+test "a slice can use smaller textures" {
+    provide { std.sys.MemFs, dolly_media.blender_map.MapTools.FakeViewer } {
+        // Two pictures of the file and one that only the game's facts name.
+        let world = put_small_world()?
+        for name in ["tex/a.png", "tex/b b.png", "more/more_png.png", "lightmaps/more_png.png"] { dolly_media.blender_map.put_file("/w/world/$name", "large")? }
+        let request = small_request(.StrictFrustum, 0.0)
+        request.max_texture_size = 512
+        let cut = world.cut_out(sunny(), request)?
+        let first = "shrink 512 /w/world/tex/a.png /w/world/_texcache_512/tex/a.png\nshrink 512 /w/world/tex/b b.png /w/world/_texcache_512/tex/b b.png\n"
+        let more = "shrink 512 /w/world/more/more_png.png /w/world/_texcache_512/more/more_png.png\n"
+        std.r#test.assert_eq("copies", dolly_media.blender_map.fake_text("/log"), "$first$more")
+        assert std.sys.Fs.read_text(cut.scene.visible_path)?.contains("../world/_texcache_512/tex/a.png")
+
+        // The copies stay. A slice with full textures does not use them.
+        let _ = world.cut_out(sunny(), request)?
+        std.r#test.assert_eq("copies again", dolly_media.blender_map.fake_text("/log"), "$first$more")
+        assert !std.sys.Fs.read_text(world.cut_out(sunny(), small_request(.StrictFrustum, 0.0))?.scene.visible_path)?.contains("_texcache_")
+    }
+}
+
+/// packed_model returns a GLB file with a document and eight more bytes.
+priv fn packed_model(text: str) -> Vec<u8> {
+    let file = std.bytes.Bytes.new()
+    file.push_str("glTF")
+    file.push_bytes([2, 0, 0, 0, 0, 0, 0, 0])
+    file.push_u32_le(text.len().to_u32())
+    file.push_str("JSON$text")
+    file.push_str("values!!")
+    std.bytes.Bytes.into_vec(move file)
+}
+
+test "a model loses its glow as in the Python version" {
+    provide { std.sys.MemFs } {
+        // The second mesh is hidden.
+        let hidden: Set<u64> = Set.new()
+        let _ = hidden.insert(1)
+        let .Some(cleaned) = clean_model(packed_model(MODEL), hidden)? else { fail dolly_media.blender_map.bad_world("no model") }
+        let end = 20 + std.bytes.load_u32_le(cleaned, 12).to_u64()
+        let document = std.json.Value.parse_bytes(cleaned[20..end])?
+        std.r#test.assert_eq("document", dolly_media.blender_map.json_difference(document, std.json.Value.parse(CLEAN_MODEL)?, 0.0), "")
+
+        // The header holds the length, and the values stay.
+        assert cleaned[end..] == std.bytes.of_str("values!!") && cleaned.len() % 4 == 0 && std.bytes.load_u32_le(cleaned, 8).to_u64() == cleaned.len()
+
+        // Only a cleaned file is ready.
+        std.sys.Fs.write("/new.glb", packed_model(MODEL))?
+        std.sys.Fs.write("/clean.glb", cleaned)?
+        std.sys.Fs.write("/short.glb", cleaned[..60].to_vec())?
+        assert is_ready_model("/clean.glb") && !is_ready_model("/new.glb") && !is_ready_model("/short.glb") && !is_ready_model("/none.glb")
+        assert clean_model(cleaned[..60], hidden)?.is_none() && clean_model(std.bytes.of_str("PNG"), hidden)?.is_none()
+    }
+}
+
+test "the game hides the meshes outside its first groups" {
+    // The third mesh belongs to no group, so it always shows.
+    let found = hidden_meshes("m_nDefaultMeshGroupMask = 5\nm_refMeshGroupMasks =\n[\n 1, 2, 0, 8, 6\n]\nm_other = [ 2 ]").items()
+    found.sort()
+    assert found == [1, 3] && hidden_meshes("m_nDefaultMeshGroupMask = 0 m_refMeshGroupMasks = [1]").is_empty()
+    assert hidden_meshes("m_refMeshGroupMasks = [2]").is_empty() && hidden_meshes("m_nDefaultMeshGroupMask = 1 m_refMeshGroupMasks = [2").is_empty()
+}

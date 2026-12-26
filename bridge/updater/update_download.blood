@@ -1,0 +1,46 @@
+namespace dolly_bridge
+
+/// VERIFIED_FILE is the name of the file that marks a complete and checked download.
+pub const VERIFIED_FILE: str = "verified.json"
+/// VERIFIED_BYTES is the largest such file.
+pub const VERIFIED_BYTES: u64 = 65536
+
+/// UpdateDownload checks a download while it arrives.
+pub struct UpdateDownload {
+    /// release is what Dolly downloads.
+    priv release: Release,
+    /// received is the number of bytes so far.
+    priv received: u64,
+}
+
+/// new_update_download starts a download.
+pub fn new_update_download(move release: Release) -> UpdateDownload { UpdateDownload { release: move release, received: 0 } }
+
+/// receive counts bytes that the caller is about to save and returns the progress to show.
+/// It fails when the server sends more than the release has.
+pub fn UpdateDownload.receive(mut download: UpdateDownload, count: u64) -> str fails { BridgeError } {
+    if count > download.release.size - download.received { fail refused("Update download exceeds advertised size") }
+    download.received += count
+    "Downloading Dolly ${download.release.version}: ${download.received * 100 / download.release.size}%"
+}
+
+/// finish checks a complete download. `sha256` is the hash of the saved file.
+pub fn UpdateDownload.finish(download: UpdateDownload, sha256: str) fails { BridgeError } {
+    if download.received != download.release.size { fail refused("Incomplete update download") }
+    if sha256 != download.release.sha256 { fail refused("Update download checksum mismatch") }
+}
+
+/// verified_text returns the content of `VERIFIED_FILE` for a release that was downloaded, unpacked, and checked.
+pub fn Release.verified_text(release: Release) -> str { "{\"version\": ${ascii_json(release.version)}, \"sha256\": ${ascii_json(release.sha256)}}\n" }
+
+/// is_downloaded reports whether an update folder already holds this release, so that Dolly need not download it again.
+/// `marker` is the content of `VERIFIED_FILE` and `manifest` that of the unpacked `UPDATE_MANIFEST`.
+pub fn Release.is_downloaded(release: Release, marker: [u8], manifest: [u8]) -> bool {
+    // Both files must be readable.
+    if marker.len() > VERIFIED_BYTES || !is_lower_hex(release.sha256, SHA256_DIGITS) { return false }
+    let mark = try { parse_json(marker, "")? } catch { BridgeError { .. } => { return false } }
+    let unpacked = try { parse_update_manifest(manifest)? } catch { BridgeError { .. } => { return false } }
+
+    // They must name this release.
+    text_member(mark, "version") == release.version && text_member(mark, "sha256") == release.sha256 && unpacked.version == release.version
+}

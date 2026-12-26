@@ -1,0 +1,72 @@
+namespace dolly_bridge
+
+/// OWN_ACTIONS lists the actions on the stage that only this person sees.
+priv const OWN_ACTIONS: [str; 12] = [
+    "scene_sandbox_active", "scene_sandbox_select", "scene_sandbox_request_thumbnail", "scene_sandbox_prewarm", "scene_sandbox_toggle_favorite",
+    "scene_sandbox_focus_camera", "scene_anim_fx_favorite", "scene_anim_audio", "scene_open_face_capture", "object_picker_open", "object_picker_cancel",
+    "object_select",
+]
+/// SHARED_LOOK lists the actions for the sky, the fog, the picture, the effects and the work on the stage that change it for all people.
+priv const SHARED_LOOK: [str; 21] = [
+    "set_fog_color", "set_fog_opacity", "set_fog_start", "set_fog_end", "set_sky", "set_sky_yaw", "set_sky_exposure", "reset_atmosphere",
+    "set_fog_clear_indoors", "set_sky_tint", "set_post_fx_toggle", "set_post_fx_scalar", "set_post_fx_warp_mode", "set_post_fx_lut_preset", "reset_post_fx",
+    "set_fx_hidden", "set_fx_hide_all", "reset_fx_filter", "scene_stage_constraint", "scene_hero_take", "scene_ragdoll_settle",
+]
+/// CAMERA_ACTIONS lists the actions that change the path of this person's cameras.
+priv const CAMERA_ACTIONS: [str; 33] = [
+    "capture", "replace", "delete_camera", "clear_camera_path", "reset_camera_path", "set_camera_time", "set_camera_roll", "set_camera_position",
+    "set_camera_curve_value", "set_camera_position_tangents", "set_camera_ease", "set_framing", "undo_shot", "redo_shot", "set_attach_target",
+    "set_attach_point", "set_attach_offsets", "set_attach_smoothing", "set_attach_hide", "attach_cycle_target", "attach_cycle_point", "attach_reset",
+    "attach_snap", "set_attach_bone", "set_source_blend", "set_attach_vertical_aim_lock", "set_camera_look_at", "set_camera_focus_target",
+    "set_camera_shake", "pip_camera_edit", "apply_camera_rig", "set_wave2_camera", "move_spline_node",
+]
+/// EDITOR_ACTIONS lists other actions that a viewer may not use.
+priv const EDITOR_ACTIONS: [str; 58] = [
+    "set_cut_attach", "start_video", "take_screenshot", "export_blender", "set_video_fps", "set_video_bitrate", "set_video_encoder", "set_video_fixed_step",
+    "set_video_speed", "set_video_depth", "set_video_depth_exr", "set_video_shutter_samples", "set_video_shutter_angle", "set_video_layer_world",
+    "set_video_layer_players", "set_video_layer_effects", "set_video_aov", "set_video_source", "set_pov_duration", "set_pause_after_capture",
+    "set_video_ae_camera", "set_video_usd_camera", "set_video_sfx_ref", "set_framing_guide", "set_citadel_dof_enabled", "set_citadel_dof_sensor_size",
+    "set_citadel_dof_focus_distance", "set_particle_preset", "set_particle_intensity", "set_confetti_enabled", "set_confetti_spawn_height",
+    "set_confetti_despawn_on_ground", "set_debug_view", "toggle_citadel_glow", "toggle_healthbars", "near_player_opacity_fix", "destroy_ragdolls",
+    "reshade", "set_wave2_post_fx", "set_shader_curve", "scene_pose_library_v2", "set_stage_map_events", "toggle_no_pop_in", "toggle_auto_exposure_lock",
+    "set_exposure_pin", "set_video_clean_world_plate", "set_video_layer_sky", "browse_post_fx_lut", "set_fx_solo", "set_dof_0", "set_dof_1", "set_dof_2",
+    "set_dof_3", "set_dof_4", "set_dof_5", "set_dof_6", "set_dof_7", "set_dof_8",
+]
+/// LOCKABLE_ACTIONS lists the actions that change one placed object, whose number is the event's value.
+priv const LOCKABLE_ACTIONS: [str; 27] = [
+    "scene_sandbox_transform", "scene_sandbox_delete", "scene_sandbox_rename", "scene_sandbox_aim_from_camera", "scene_sandbox_add_three_point_rig",
+    "scene_sandbox_set_color", "scene_sandbox_set_cone", "scene_sandbox_set_flags", "scene_sandbox_set_intensity", "scene_sandbox_set_light_type",
+    "scene_sandbox_set_model", "scene_sandbox_set_radius", "scene_sandbox_set_softness", "scene_sandbox_rig_bone", "scene_sandbox_rig_clip",
+    "scene_sandbox_rig_cloth", "scene_sandbox_rig_control", "scene_sandbox_rig_detail", "scene_sandbox_rig_freeze", "scene_sandbox_rig_ik",
+    "scene_sandbox_rig_mesh_groups", "scene_sandbox_rig_mirror", "scene_sandbox_rig_pose_lib", "scene_sandbox_rig_preset", "scene_sandbox_rig_prop",
+    "scene_sandbox_rig_reset", "object_transform",
+]
+
+/// is_listed reports whether a list has an action.
+priv fn is_listed(actions: [str], action: str) -> bool { actions.any({ name => name == action }) }
+
+/// is_weather_action reports whether an action changes the weather.
+priv fn is_weather_action(action: str) -> bool {
+    action == "set_weather_preset" || action == "set_weather_quality" || is_listed(WEATHER_SWITCHES, action)
+        || WEATHER_SLIDERS.any({ row => row.action == action })
+}
+
+/// is_camera_action reports whether an action changes the path of this person's cameras.
+priv fn is_camera_action(action: str) -> bool { is_listed(CAMERA_ACTIONS, action) || action == "set_cut_attach" }
+
+/// is_editor_action reports whether a viewer may not use an action that changes neither the stage nor the cameras.
+priv fn is_editor_action(action: str) -> bool { is_listed(EDITOR_ACTIONS, action) || action == "set_dof_9" || action == "set_dof_10" }
+
+/// event_operation returns the whole number at the start of an event's pose, or nothing.
+priv fn event_operation(event: EditorEvent) -> Option<i64> { if is_whole(pose_at(event, 0)) { .Some(whole_of(event.pose[0])) } else { .None } }
+
+/// is_shared_edit reports whether an event changes the stage for all people in a room.
+pub fn is_shared_edit(action: str, event: EditorEvent) -> bool {
+    // Some operations only change what this person sees, such as the playhead and the active camera.
+    if is_listed(OWN_ACTIONS, action) { return false }
+    let operation = event_operation(event)
+    if action == "scene_anim_timeline" { return operation != .Some(1) && operation != .Some(3) }
+    if action == "scene_anim_camera" { return operation != .Some(0) }
+    let is_on_stage = ["scene_sandbox_", "scene_anim_", "object_"].any({ start => action.starts_with(start) })
+    is_on_stage || is_weather_action(action) || is_listed(SHARED_LOOK, action)
+}

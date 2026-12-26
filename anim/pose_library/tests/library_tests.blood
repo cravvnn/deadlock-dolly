@@ -1,0 +1,330 @@
+namespace dolly_anim.pose_library
+
+/// wave returns a pose with the head turned a little.
+priv fn wave() -> dolly_anim.rig.Pose fails { dolly_anim.rig.RigError, std.json.Bad } {
+    pose_of("{\"controls\":{\"head_yaw\":20.0}}")?
+}
+
+/// library_text returns the text of a library file that holds the given pose entries.
+priv fn library_text(items: str) -> str { "{\"format\": 2, \"poses\": [$items]}" }
+
+/// BUILTIN_LINES is what the list for the game says about the built-in poses.
+priv const BUILTIN_LINES: str = "0\t1\tHeroic Stance\n1\t1\tAction Sprint\n2\t1\tGuard Ready\n3\t1\tCasual Wave\n4\t1\tDramatic Look Back\n5\t1\tArms Crossed\n"
+
+/// ids_of returns the numbers of the poses that a filter lists.
+priv fn ids_of(mut store: MemoryStore, filter: PoseFilter) -> Vec<u16> fails { LibraryError } { [pose.id for pose in list_poses(mut store, filter)?] }
+
+test "the first saved pose takes the first saved number" {
+    // The user saves one pose that changes the upper body for a hero.
+    let store = MemoryStore {}
+    let pose = wave()?
+    let request = NewPose { name: " Haze\tPose ", hero: "Hero Haze", mask: .Upper }
+    let saved = save_pose(mut store, pose.clone(), request)?
+    let layers = PoseLayers.of_pose(pose)?
+    let expected = LibraryPose { id: 100, name: "Haze Pose", layers, hero: "hero_haze", mask: .Upper, thumbnail: .None }
+    assert saved == expected
+
+    // The store read the library file and then wrote the poses and the list for the game.
+    let expected_log: Vec<str> = ["read poses.json", "replace poses.json", "replace poses.idx"]
+    assert store.log == expected_log
+    assert store.files.len() == 2
+    let found = get_pose(mut store, 100)?
+    assert found == saved
+}
+
+test "saved poses take the next number after the last one" {
+    // The user saves two poses and then removes the first one.
+    let store = MemoryStore {}
+    let first = save_pose(mut store, wave()?, NewPose { name: "First Pose" })?
+    let second = save_pose(mut store, wave()?, NewPose { name: "Second Pose" })?
+    assert first.id == 100 && second.id == 101
+    assert delete_pose(mut store, 100)? == first
+    assert ids_of(mut store, PoseFilter {})? == [0, 1, 2, 3, 4, 5, 101]
+
+    // The next pose takes 102, and the first number comes back once the library has no saved pose.
+    let third = save_pose(mut store, wave()?, NewPose { name: "Third Pose" })?
+    assert third.id == 102
+    let gone = delete_pose(mut store, 102)?
+    assert gone.id == 102
+    let gone_too = delete_pose(mut store, 101)?
+    assert gone_too.id == 101
+    let again = save_pose(mut store, wave()?, NewPose { name: "Fourth Pose" })?
+    assert again.id == 100
+}
+
+test "the game list holds the built-in poses and the saved ones" {
+    // The user saves a pose.
+    let store = MemoryStore {}
+    save_pose(mut store, wave()?, NewPose { name: "Haze Pose" })?
+    assert text_of(store, "poses.idx") == "DLYPLIB1\t1\t7\n${BUILTIN_LINES}100\t0\tHaze Pose\n"
+
+    // The list no longer has the pose once the user removes it.
+    delete_pose(mut store, 100)?
+    assert text_of(store, "poses.idx") == "DLYPLIB1\t1\t6\n$BUILTIN_LINES"
+}
+
+test "refused requests leave the library untouched" {
+    // A pose at rest and a pose with a blank name cannot be saved.
+    let store = MemoryStore {}
+    let rest = pose_of("{\"controls\":{}}")?
+    let at_rest = try save_pose(mut store, rest, NewPose { name: "Rest Pose" })
+    assert refusal(at_rest) == "Pose the character first before saving to the library"
+    let blank = try save_pose(mut store, wave()?, NewPose { name: "   " })
+    assert refusal(blank) == "A pose needs a name"
+    assert store.files.len() == 0
+
+    // The built-in poses cannot be removed.
+    let first_builtin = try delete_pose(mut store, 0)
+    assert refusal(first_builtin) == "Built-in poses cannot be removed"
+    let last_builtin = try delete_pose(mut store, 5)
+    assert refusal(last_builtin) == "Built-in poses cannot be removed"
+
+    // Numbers that hold no saved pose cannot be removed.
+    let unused_six = try delete_pose(mut store, 6)
+    assert refusal(unused_six) == "That pose is no longer in the Pose Library"
+    let unused_low = try delete_pose(mut store, 99)
+    assert refusal(unused_low) == "That pose is no longer in the Pose Library"
+    let unused_first = try delete_pose(mut store, 100)
+    assert refusal(unused_first) == "That pose is no longer in the Pose Library"
+
+    // Reading a pose that is not saved reports the same sentence.
+    let missing_pose = try get_pose(mut store, 100)
+    assert refusal(missing_pose) == "That pose is no longer in the Pose Library"
+    assert store.files.len() == 0
+}
+
+test "a full library refuses to take another pose" {
+    // The user already holds the most poses that the library allows.
+    let store = MemoryStore {}
+    let body = saved_text(wave()?)?
+    let items = ""
+    for at in 100..228 {
+        if at > 100 { items.push(",") }
+        items.push("{\"id\": $at, \"name\": \"Pose $at\", \"pose\": $body}")
+    }
+    put_text(mut store, "poses.json", library_text(items))
+    let listed = list_poses(mut store, PoseFilter {})?
+    assert listed.len() == 134
+
+    // One more save is refused with the sentence about the most poses.
+    let refused_save = try save_pose(mut store, wave()?, NewPose { name: "One More Pose" })
+    assert refusal(refused_save) == "The Pose Library holds at most 128 saved poses"
+
+    // A library whose last pose has the highest number takes no more poses either.
+    let high = MemoryStore {}
+    let last_entry = "{\"id\": 65535, \"name\": \"Last Pose\", \"pose\": $body}"
+    put_text(mut high, "poses.json", library_text(last_entry))
+    let high_save = try save_pose(mut high, wave()?, NewPose { name: "Another Pose" })
+    assert refusal(high_save) == "The Pose Library is full"
+    let still = list_poses(mut high, PoseFilter {})?
+    assert still.len() == 7
+}
+
+test "the filter picks the poses of a hero and the part they change" {
+    // The user saves two poses for one hero and one pose for every hero.
+    let store = MemoryStore {}
+    let upper = save_pose(mut store, wave()?, NewPose { name: "Haze Reach", hero: "Hero Haze", mask: .Upper })?
+    let full = save_pose(mut store, wave()?, NewPose { name: "Haze Stride", hero: "hero_haze" })?
+    let shared = save_pose(mut store, wave()?, NewPose { name: "Shared Stance" })?
+    assert upper.id == 100 && full.id == 101 && shared.id == 102
+    assert upper.hero == "hero_haze" && full.hero == "hero_haze" && shared.hero == ""
+
+    // A chosen hero lists its own poses and, unless the user says otherwise, the shared ones.
+    assert ids_of(mut store, PoseFilter { hero: .Some("Hero Haze") })? == [0, 1, 2, 3, 4, 5, 100, 101, 102]
+    assert ids_of(mut store, PoseFilter { hero: .Some("Hero Haze"), has_shared: false })? == [100, 101]
+    assert ids_of(mut store, PoseFilter { hero: .Some("hero_abrams"), has_shared: false })?.is_empty()
+
+    // An empty hero lists the poses that suit every hero.
+    assert ids_of(mut store, PoseFilter { hero: .Some("") })? == [0, 1, 2, 3, 4, 5, 102]
+    assert ids_of(mut store, PoseFilter { hero: .Some(" "), has_shared: false })? == [0, 1, 2, 3, 4, 5, 102]
+
+    // A mask narrows the list further.
+    assert ids_of(mut store, PoseFilter { mask: .Some(.Upper) })? == [100]
+    assert ids_of(mut store, PoseFilter { hero: .Some("Hero Haze"), mask: .Some(.Full) })? == [0, 1, 2, 3, 4, 5, 101, 102]
+    assert ids_of(mut store, PoseFilter { hero: .Some("Hero Haze"), has_shared: false, mask: .Some(.Full) })? == [101]
+}
+
+test "a store that cannot read the library refuses changes and lists the built-in poses" {
+    // The store fails to read the library file, which still holds its old text.
+    let store = MemoryStore {}
+    put_text(mut store, "poses.json", "{broken")
+    store.broken = "read poses.json"
+    let saved = try save_pose(mut store, wave()?, NewPose { name: "Haze Pose" })
+    assert refusal(saved) == "read poses.json failed"
+    let removed = try delete_pose(mut store, 100)
+    assert refusal(removed) == "read poses.json failed"
+    assert text_of(store, "poses.json") == "{broken"
+
+    // The user still sees the poses that come with Dolly.
+    assert ids_of(mut store, PoseFilter {})? == [0, 1, 2, 3, 4, 5]
+}
+
+test "a damaged library file is backed up once before it is replaced" {
+    // The user saves two poses into a store whose library file is damaged.
+    let store = MemoryStore {}
+    put_text(mut store, "poses.json", "{broken")
+    let first_saved = save_pose(mut store, wave()?, NewPose { name: "First Pose" })?
+    let second = save_pose(mut store, wave()?, NewPose { name: "Second Pose" })?
+    assert first_saved.id == 100 && second.id == 101
+    let expected_log: Vec<str> = [
+        "read poses.json",
+        "back up poses.json, keep 4",
+        "replace poses.json",
+        "replace poses.idx",
+        "read poses.json",
+        "replace poses.json",
+        "replace poses.idx"
+    ]
+    assert store.log == expected_log
+    assert text_of(store, "poses.json.bak") == "{broken"
+
+    // A library with one good pose and one damaged entry is backed up before the good pose is removed.
+    let mixed = MemoryStore {}
+    let body = saved_text(wave()?)?
+    let good = "{\"id\": 100, \"name\": \"Haze Pose\", \"pose\": $body}"
+    let bad = "{\"id\": 101, \"name\": \"Bad Pose\"}"
+    put_text(mut mixed, "poses.json", library_text("$good, $bad"))
+    let removed = delete_pose(mut mixed, 100)?
+    assert removed.id == 100
+    let mixed_log: Vec<str> = ["read poses.json", "back up poses.json, keep 4", "replace poses.json", "replace poses.idx"]
+    assert mixed.log == mixed_log
+
+    // A store that cannot back up the damaged file keeps the file as it was.
+    let failing = MemoryStore {}
+    put_text(mut failing, "poses.json", "{broken")
+    failing.broken = "back up poses.json, keep 4"
+    let refused_save = try save_pose(mut failing, wave()?, NewPose { name: "Haze Pose" })
+    assert refusal(refused_save) == "back up poses.json, keep 4 failed"
+    assert text_of(failing, "poses.json") == "{broken"
+}
+
+test "a library file that is too large is not mistaken for a whole one" {
+    // The largest file that Dolly reads works.
+    let store = MemoryStore {}
+    let text = library_text("{\"id\": 100, \"name\": \"Haze\", \"pose\": ${saved_text(wave()?)?}}")
+    text.push(" ".repeat(MAX_STORE_BYTES - text.len()))
+    put_text(mut store, "poses.json", text)
+    assert ids_of(mut store, PoseFilter {})? == [0, 1, 2, 3, 4, 5, 100]
+
+    // One more byte makes Dolly back up the file before the next save.
+    put_text(mut store, "poses.json", "$text ")
+    assert ids_of(mut store, PoseFilter {})? == [0, 1, 2, 3, 4, 5]
+    save_pose(mut store, wave()?, NewPose { name: "New" })?
+    assert text_of(store, "poses.json.bak").len() == MAX_STORE_BYTES + 1
+}
+
+test "thumbnails are stored with a pose and removed with it" {
+    // The user saves a pose with a drawn picture.
+    let store = MemoryStore {}
+    let pose = wave()?
+    let layers = PoseLayers.of_pose(pose)?
+    let drawn_png = draw_thumbnail(layers, 64)?
+    let drawn = save_pose(mut store, pose.clone(), NewPose { name: "Drawn Pose", thumbnail: NewThumbnail.Drawn { size: 64 } })?
+    assert drawn.id == 100 && drawn.thumbnail == .Some("100.png")
+    assert store.files.lookup("pose_thumbs/100.png") == .Some(drawn_png)
+
+    // A picture given as PNG bytes is stored under the number of its pose.
+    let picture_png = draw_thumbnail(layers, 16)?
+    let picture_request = NewPose { name: "Picture Pose", thumbnail: NewThumbnail.Picture { data: picture_png.clone(), size: 16 } }
+    let picture = save_pose(mut store, pose.clone(), picture_request)?
+    assert picture.thumbnail == .Some("101.png")
+    assert store.files.lookup("pose_thumbs/101.png") == .Some(picture_png)
+
+    // A stored picture is named without a copy, and a missing picture leaves no file.
+    let stored = save_pose(mut store, pose.clone(), NewPose { name: "Stored Pose", thumbnail: NewThumbnail.Stored("a.png") })?
+    let shared2 = save_pose(mut store, pose.clone(), NewPose { name: "Shared Pose", thumbnail: NewThumbnail.Stored("a.png") })?
+    let plain = save_pose(mut store, pose.clone(), NewPose { name: "Plain Pose" })?
+    assert stored.id == 102 && shared2.id == 103 && plain.id == 104
+    assert stored.thumbnail == .Some("a.png") && shared2.thumbnail == .Some("a.png") && plain.thumbnail == .None
+
+    // Removing a pose deletes a picture that no other pose names.
+    put_text(mut store, "pose_thumbs/a.png", "shared picture")
+    let removed = delete_pose(mut store, 100)?
+    assert removed.thumbnail == .Some("100.png")
+    assert store.files.lookup("pose_thumbs/100.png") == .None
+    let first_copy = delete_pose(mut store, 102)?
+    assert first_copy.thumbnail == .Some("a.png")
+    assert store.files.lookup("pose_thumbs/a.png") == .Some(std.bytes.of_str("shared picture"))
+
+    // The shared picture stays until the last pose that names it is removed.
+    let last_copy = delete_pose(mut store, 103)?
+    assert last_copy.thumbnail == .Some("a.png")
+    assert store.files.lookup("pose_thumbs/a.png") == .None
+
+    // A store that cannot delete the picture still removes the pose.
+    let failing = MemoryStore {}
+    let drawn_again = save_pose(mut failing, pose.clone(), NewPose { name: "Drawn Pose", thumbnail: NewThumbnail.Drawn { size: 64 } })?
+    failing.broken = "remove pose_thumbs/100.png"
+    let removed_again = delete_pose(mut failing, 100)?
+    assert removed_again == drawn_again
+    let missing = try get_pose(mut failing, 100)
+    assert refusal(missing) == "That pose is no longer in the Pose Library"
+}
+
+test "a picture that is not a PNG or the right pixels is refused" {
+    // The user picks a picture of three bytes for a square of sixteen pixels.
+    let store = MemoryStore {}
+    let bad_data: Vec<u8> = [1, 2, 3]
+    let bad = try save_pose(mut store, wave()?, NewPose { name: "Bad Picture", thumbnail: NewThumbnail.Picture { data: bad_data, size: 16 } })
+    assert refusal(bad) == "Thumbnail bytes must be a valid PNG or 16x16 RGB/RGBA buffer"
+    let expected_log: Vec<str> = ["read poses.json"]
+    assert store.log == expected_log
+    assert store.files.len() == 0
+}
+
+test "load_thumbnail returns only a picture file that holds a PNG" {
+    // The user asks for pictures that are missing or have a name outside the folder.
+    let store = MemoryStore {}
+    assert load_thumbnail(mut store, "500.png") == .None
+    assert load_thumbnail(mut store, "../a.png") == .None
+    assert load_thumbnail(mut store, "") == .None
+
+    // A file that does not hold a PNG is not a picture.
+    put_text(mut store, "pose_thumbs/200.png", "not a picture")
+    assert load_thumbnail(mut store, "200.png") == .None
+
+    // A PNG picture within the limit is returned as it is.
+    let png = draw_thumbnail(PoseLayers.of_pose(wave()?)?, 16)?
+    store.files.insert("pose_thumbs/400.png", png.clone())
+    assert load_thumbnail(mut store, "400.png") == .Some(png.clone())
+
+    // The largest file is as long as the limit.
+    while png.len() < MAX_THUMB_BYTES { png.push(0) }
+    store.files.insert("pose_thumbs/300.png", png.clone())
+    assert load_thumbnail(mut store, "300.png") == .Some(png.clone())
+    png.push(0)
+    store.files.insert("pose_thumbs/300.png", png.clone())
+    assert load_thumbnail(mut store, "300.png") == .None
+    assert refusal(try save_thumbnail(mut store, 300, png)) == "Thumbnail exceeds maximum allowed size"
+    assert refusal(try save_thumbnail(mut store, 300, std.bytes.of_str("not a picture"))) == "Not a valid PNG image"
+}
+
+test "ensure_index writes the game list once and repairs a stale one" {
+    // The user opens an empty library and Dolly writes the list of the built-in poses.
+    let store = MemoryStore {}
+    ensure_index(mut store)?
+    let expected = "DLYPLIB1\t1\t6\n$BUILTIN_LINES"
+    assert text_of(store, "poses.idx") == expected
+
+    // A second run finds the list in agreement and writes nothing.
+    ensure_index(mut store)?
+    let expected_log: Vec<str> = ["read poses.json", "read poses.idx", "replace poses.idx", "read poses.json", "read poses.idx"]
+    assert store.log == expected_log
+
+    // A list that holds the right lines and then more is written again.
+    let stale = MemoryStore {}
+    put_text(mut stale, "poses.idx", "${expected}999\t0\tExtra Pose\n")
+    ensure_index(mut stale)?
+    assert text_of(stale, "poses.idx") == expected
+}
+
+test "unique_name adds the lowest number that no pose uses" {
+    // A library with no pose of that name gives the first number.
+    let store = MemoryStore {}
+    assert unique_name(mut store, "Pose")? == "Pose 1"
+
+    // The saved name in lower case still takes the first number, so the next one takes the second.
+    let saved = save_pose(mut store, wave()?, NewPose { name: "pose 1" })?
+    assert saved.name == "pose 1"
+    assert unique_name(mut store, "Pose")? == "Pose 2"
+}

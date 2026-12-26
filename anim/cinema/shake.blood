@@ -1,0 +1,161 @@
+namespace dolly_anim.cinema
+
+/// OCTAVE_FREQUENCIES are the relative frequencies of the noise octaves.
+priv const OCTAVE_FREQUENCIES: [f64; 3] = [1.0, 2.03, 4.17]
+/// OCTAVE_WEIGHTS are the relative strengths of the noise octaves.
+priv const OCTAVE_WEIGHTS: [f64; 3] = [1.0, 0.45, 0.20]
+/// OCTAVE_TOTAL is the sum of the octave weights, which keeps noise between -1 and 1.
+priv const OCTAVE_TOTAL: f64 = 1.65
+/// WALK_BOB is the strength of the vertical step in the walk preset.
+priv const WALK_BOB: f64 = 0.55
+/// WALK_SWAY is the strength of the sideways step in the walk preset.
+priv const WALK_SWAY: f64 = 0.45
+/// NOISE_LIMIT is the magnitude from which a double has no fraction left to interpolate.
+priv const NOISE_LIMIT: f64 = 4503599627370496.0
+
+/// ShakeSample is the camera offset that a shake adds at one moment.
+@derive(Copy, Eq)
+pub struct ShakeSample {
+    /// right is the offset along the camera's right axis.
+    pub right: f64 = 0.0,
+    /// forward is the offset along the view direction.
+    pub forward: f64 = 0.0,
+    /// up is the offset along the camera's up axis.
+    pub up: f64 = 0.0,
+    /// pitch is the added pitch in degrees.
+    pub pitch: f64 = 0.0,
+    /// yaw is the added yaw in degrees.
+    pub yaw: f64 = 0.0,
+    /// roll is the added roll in degrees.
+    pub roll: f64 = 0.0,
+}
+
+/// Strength is how strong and fast a shake is at one moment.
+@derive(Copy, Eq)
+pub struct Strength {
+    /// intensity scales the offsets.
+    pub intensity: f64,
+    /// speed scales time.
+    pub speed: f64,
+}
+
+/// Motion is the character of a shake preset.
+@derive(Copy)
+priv struct Motion {
+    /// base is the lowest noise frequency in hertz.
+    base: f64,
+    /// reach holds the largest offsets.
+    reach: ShakeSample,
+}
+
+/// motion returns the character of a preset.
+priv fn motion(preset: ShakePreset) -> Motion {
+    match preset {
+        .Off => Motion { base: 0.0, reach: ShakeSample {} },
+        .Handheld => Motion { base: 1.1, reach: ShakeSample { right: 0.6, forward: 0.9, up: 0.7, pitch: 0.45, yaw: 0.55, roll: 0.35 } },
+        .Breath => Motion { base: 0.32, reach: ShakeSample { right: 0.15, forward: 0.2, up: 0.9, pitch: 0.35, yaw: 0.15, roll: 0.12 } },
+        .Walk => Motion { base: 1.9, reach: ShakeSample { right: 0.4, forward: 1.4, up: 2.2, pitch: 0.6, yaw: 0.5, roll: 0.85 } },
+        .Impact => Motion { base: 6.5, reach: ShakeSample { right: 1.8, forward: 2.2, up: 2.0, pitch: 1.4, yaw: 1.2, roll: 1.6 } },
+    }
+}
+
+/// split_mix hashes a 32-bit word.
+pub fn split_mix(word: u32) -> u32 {
+    let z = word.wrapping_add(0x9E3779B9)
+    z = (z ^ z >> 16).wrapping_mul(0x85EBCA6B)
+    z = (z ^ z >> 13).wrapping_mul(0xC2B2AE35)
+    z ^ z >> 16
+}
+
+/// channel_salt returns the hash salt of one octave of a shake channel.
+priv fn channel_salt(channel: u32, octave: u32) -> u32 { (channel * 3 + octave + 1).wrapping_mul(0x27D4EB2D) }
+
+/// lattice returns the noise value, from -1 to 1, at a whole position.
+priv fn lattice(cell: i64, salt: u32, seed_hash: u32) -> f64 {
+    let low = (cell & 0xFFFFFFFF).to_u32()
+    split_mix(low ^ salt ^ seed_hash).to_f64() / 4294967295.0 * 2.0 - 1.0
+}
+
+/// value_noise returns smooth noise from -1 to 1, which is silent where positions no longer have a fraction.
+pub fn value_noise(x: f64, salt: u32, seed_hash: u32) -> f64 {
+    // Leave positions that cannot be interpolated silent; this also covers infinity and NaN.
+    if !(std.f64.abs(x) < NOISE_LIMIT) { return 0.0 }
+
+    // Blend the two nearest lattice values with a quintic curve.
+    let cell = std.f64.floor(x)
+    let f = x - cell
+    let u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0)
+    let a = lattice(cell.to_i64(), salt, seed_hash)
+    let b = lattice(cell.to_i64() + 1, salt, seed_hash)
+    a + (b - a) * u
+}
+
+/// layered_noise adds the noise octaves of one shake channel.
+priv fn layered_noise(t: f64, channel: u32, seed: u32, base: f64) -> f64 {
+    let seed_hash = split_mix(seed)
+    let total = 0.0
+    for octave in 0u32..3 {
+        let x = t * base * OCTAVE_FREQUENCIES[octave.to_u64()]
+        total += OCTAVE_WEIGHTS[octave.to_u64()] * value_noise(x, channel_salt(channel, octave), seed_hash)
+    }
+    total / OCTAVE_TOTAL
+}
+
+/// evaluate_shake returns the camera offset of a preset at a time in seconds. Equal arguments always give equal offsets.
+pub fn evaluate_shake(preset: ShakePreset, strength: Strength, seed: u32, t: f64) -> ShakeSample {
+    // Stay still when the shake is off or the time is unusable.
+    let ts = t * strength.speed
+    if preset == .Off || !(strength.intensity > 0.0) || !std.f64.is_finite(ts) { return ShakeSample {} }
+
+    // Add the footsteps of a walk to the noise of its channels.
+    let shape = motion(preset)
+    let bob = 0.0
+    let sway = 0.0
+    if preset == .Walk {
+        bob = WALK_BOB * std.f64.sin(2.0 * std.f64.PI * shape.base * ts)
+        sway = WALK_SWAY * std.f64.sin(std.f64.PI * shape.base * ts)
+    }
+
+    // Scale each channel by its reach.
+    let reach = shape.reach
+    let gain = strength.intensity
+    ShakeSample {
+        right: (layered_noise(ts, 0, seed, shape.base) + sway) * reach.right * gain,
+        forward: layered_noise(ts, 1, seed, shape.base) * reach.forward * gain,
+        up: (layered_noise(ts, 2, seed, shape.base) + bob) * reach.up * gain,
+        pitch: layered_noise(ts, 3, seed, shape.base) * reach.pitch * gain,
+        yaw: layered_noise(ts, 4, seed, shape.base) * reach.yaw * gain,
+        roll: (layered_noise(ts, 5, seed, shape.base) + sway) * reach.roll * gain,
+    }
+}
+
+/// strength_at returns the shake strength at a shot time.
+/// Keys replace the fixed strength: they ease into each other and hold before the first and after the last.
+pub fn CinemaSettings.strength_at(settings: CinemaSettings, t: f64) -> Strength {
+    // Use the fixed strength without keys or a usable time.
+    let keys = settings.shake_keys.view_of()
+    if keys.len() == 0 || !std.f64.is_finite(t) { return Strength { intensity: settings.shake_intensity, speed: settings.shake_speed } }
+
+    // Hold the first key, then ease between the two keys around the time.
+    if t <= keys[0].time { return keys[0].strength() }
+    for at in 1..keys.len() {
+        if t <= keys[at].time { return eased(keys[at - 1], keys[at], t) }
+    }
+    keys[keys.len() - 1].strength()
+}
+
+/// strength returns the strength that a key sets.
+priv fn ShakeKey.strength(key: ShakeKey) -> Strength { Strength { intensity: key.intensity, speed: key.speed } }
+
+/// eased returns the strength between two keys on a smoothstep curve.
+priv fn eased(a: ShakeKey, b: ShakeKey, t: f64) -> Strength {
+    let span = b.time - a.time
+    let u = if span > 1e-9 { std.num.clamp((t - a.time) / span, 0.0, 1.0) } else { 0.0 }
+    let smooth = u * u * (3.0 - 2.0 * u)
+    Strength { intensity: a.intensity + (b.intensity - a.intensity) * smooth, speed: a.speed + (b.speed - a.speed) * smooth }
+}
+
+/// shake_at returns the camera offset of the shot's shake at a shot time.
+pub fn CinemaSettings.shake_at(settings: CinemaSettings, t: f64) -> ShakeSample {
+    evaluate_shake(settings.shake_preset, settings.strength_at(t), settings.shake_seed, t)
+}

@@ -1,0 +1,170 @@
+namespace dolly_ui.sound_browser
+
+/// Audition is a sound that the person listens to.
+@derive(Eq)
+priv struct Audition {
+    /// ticket is the number of the command that the browser waits for.
+    ticket: u64,
+    /// source is what the person listens to.
+    source: AuditionSource,
+    /// has_sounded is whether the player got a sound.
+    has_sounded: bool,
+}
+
+/// AuditionSource is what the person listens to.
+@derive(Eq)
+priv enum AuditionSource {
+    /// Sound is a sound from the list.
+    Sound(SoundItem),
+    /// Turn is a line of a conversation.
+    Turn {
+        /// conversation holds the line.
+        conversation: ConversationItem,
+        /// turn is the place of the line in the conversation.
+        turn: u64,
+        /// is_whole is whether the lines behind it follow.
+        is_whole: bool,
+    },
+    /// Clip is a file of the track.
+    Clip,
+}
+
+/// sound returns the sound of the game that the source needs now.
+priv fn AuditionSource.sound(source: AuditionSource) -> Option<SoundItem> {
+    match source {
+        .Sound(sound) => .Some(sound.clone()),
+        .Turn { conversation, turn, .. } => .Some(conversation.turns[turn].clone()),
+        .Clip => .None,
+    }
+}
+
+/// next returns the next line of a whole conversation.
+priv fn AuditionSource.next(source: AuditionSource) -> Option<AuditionSource> {
+    match source {
+        .Turn { conversation, turn, is_whole } => {
+            if !is_whole || turn + 1 >= conversation.turns.len() { return .None }
+            .Some(.Turn { conversation: conversation.clone(), turn: turn + 1, is_whole })
+        },
+        _ => .None,
+    }
+}
+
+/// status returns what the message line says while the sound plays.
+priv fn AuditionSource.status(source: AuditionSource, sound: SoundItem, seconds: f64) -> str {
+    let length = "${fixed_text(seconds, 1)} s"
+    match source {
+        .Turn { conversation, is_whole: true, .. } =>
+            "${sound.hero_name} (${two_digits(sound.turn)}/${two_digits(conversation.turns.len())}) · $length",
+        _ => "Playing ${sound.hero_name}: ${sound.name} ($length)",
+    }
+}
+
+/// is_playing reports whether the button to play stops the sound. A sound that the caller still decodes does not count until the player got one.
+pub fn SoundBrowser.is_playing(browser: SoundBrowser) -> bool { if browser.audition is .Some(audition) { audition.has_sounded } else { false } }
+
+/// stop_playing stops what the person listens to. The browser ignores later answers for it.
+pub fn SoundBrowser.stop_playing(mut browser: SoundBrowser) -> Vec<BrowserCommand> {
+    browser.audition = .None
+    browser.script.mark_silent()
+    [.StopPlayer]
+}
+
+/// toggle_play stops the player, or plays the open sound or conversation.
+pub fn SoundBrowser.toggle_play(mut browser: SoundBrowser) -> Vec<BrowserCommand> {
+    // Stop the player.
+    if browser.is_playing() {
+        browser.message = "Playback stopped."
+        return browser.stop_playing()
+    }
+
+    // Play what is open.
+    let open = browser.open.clone()
+    match open {
+        .Nothing => [],
+        .Sound(sound) => listen(mut browser, .Sound(sound)),
+        .Conversation(conversation) => listen(mut browser, .Turn { conversation, turn: 0, is_whole: true }),
+    }
+}
+
+/// listen stops the player and asks for the first sound of a source. A conversation without lines changes nothing.
+priv fn listen(mut browser: SoundBrowser, move source: AuditionSource) -> Vec<BrowserCommand> {
+    // Stop the player.
+    if source is .Turn { conversation, turn, .. } && turn >= conversation.turns.len() { return [] }
+    let out = browser.stop_playing()
+
+    // Ask for the sound.
+    let is_whole = source is .Turn { is_whole: true, .. }
+    if !is_whole && source.sound() is .Some(sound) { browser.message = "Decoding ${sound.hero_name}: ${sound.name}…" }
+    out.push(browser.request_sound(source, false))
+    out
+}
+
+/// request_sound waits for the sound that a source needs now.
+priv fn SoundBrowser.request_sound(mut browser: SoundBrowser, move source: AuditionSource, has_sounded: bool) -> BrowserCommand {
+    browser.ticket += 1
+    let path = if source.sound() is .Some(sound) { sound.path.clone() } else { "" }
+    browser.audition = .Some(Audition { ticket: browser.ticket, source, has_sounded })
+    .Decode { ticket: browser.ticket, path }
+}
+
+/// listen_to_clip plays a file of the track.
+priv fn listen_to_clip(mut browser: SoundBrowser, clip: TrackClip) -> Vec<BrowserCommand> {
+    // Stop the player.
+    let out = browser.stop_playing()
+    browser.ticket += 1
+
+    // Play the file.
+    browser.audition = .Some(Audition { ticket: browser.ticket, source: .Clip, has_sounded: true })
+    browser.message = "Playing ${clip.name}…"
+    out.push(.PlayFile { ticket: browser.ticket, path: clip.path.clone(), gain_db: clip.gain_db })
+    out
+}
+
+/// awaited returns what the person listens to if a ticket is still the one that the browser waits for.
+priv fn SoundBrowser.awaited(browser: SoundBrowser, ticket: u64) -> Option<Audition> {
+    if browser.audition is .Some(audition) && audition.ticket == ticket { .Some(audition.clone()) } else { .None }
+}
+
+/// decoded shows the waveform of a sound and plays it. It ignores a ticket that the person no longer waits for.
+pub fn SoundBrowser.decoded(mut browser: SoundBrowser, ticket: u64, move wave: SoundWave) -> Vec<BrowserCommand> {
+    // Find the sound.
+    let .Some(audition) = browser.awaited(ticket) else { return [] }
+    let .Some(sound) = audition.source.sound() else { return [] }
+    browser.message = audition.source.status(sound, wave.seconds)
+
+    // Leave a pause before the next line, and a longer one after a very short line.
+    let is_whole = audition.source is .Turn { is_whole: true, .. }
+    let rest = if is_whole { gap_seconds(browser.gap_field, MAX_LISTEN_GAP) + std.num.max(0.0, MIN_LINE - wave.seconds) } else { 0.0 }
+
+    // Show the waveform where the person sees the sound.
+    if browser.open is .Sound(open) && open.path == sound.path { browser.wave = wave.peaks.clone() }
+    browser.script.add_wave(sound.path, wave)
+    if audition.source is .Turn { conversation, turn, .. } && browser.open is .Conversation(open) && open.link.id == conversation.link.id {
+        browser.script.mark_playing(turn, if is_whole { 0.5 } else { 0.45 })
+    }
+    browser.audition = .Some(Audition { has_sounded: true, ..audition })
+    [.PlayDecoded { ticket, rest }]
+}
+
+/// play_failed says why a sound does not play. A whole conversation goes on with the next line instead.
+pub fn SoundBrowser.play_failed(mut browser: SoundBrowser, ticket: u64, error: str) -> Vec<BrowserCommand> {
+    let .Some(audition) = browser.awaited(ticket) else { return [] }
+    match audition.source {
+        .Turn { is_whole: true, .. } => {},
+        .Clip => { browser.message = "Could not play clip: $error" },
+        _ => { browser.message = "Could not audition: $error" },
+    }
+    browser.play_ended(ticket)
+}
+
+/// play_ended goes on with the next line of a whole conversation, or takes the mark off the line that played.
+pub fn SoundBrowser.play_ended(mut browser: SoundBrowser, ticket: u64) -> Vec<BrowserCommand> {
+    // Go on with the next line.
+    let .Some(audition) = browser.awaited(ticket) else { return [] }
+    if audition.source.next() is .Some(next) { return [browser.request_sound(next, audition.has_sounded)] }
+
+    // Finish.
+    browser.audition = .None
+    browser.script.mark_silent()
+    []
+}

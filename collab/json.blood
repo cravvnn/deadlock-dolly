@@ -1,0 +1,148 @@
+namespace dolly_collab
+
+/// KeyOrder selects how an encoder orders the members of an object.
+@derive(Copy, Eq)
+pub enum KeyOrder {
+    /// Inserted keeps the order in which the members were added.
+    Inserted,
+    /// Sorted orders members by key, which makes equal values encode to equal text.
+    Sorted,
+}
+
+/// parse_json decodes one JSON document and rejects text that no UTF-8 peer could send back, such as a lone surrogate.
+pub fn parse_json(text: str) -> std.json.Value fails { ProtocolError } {
+    let parsed = try std.json.Doc.parse_with(text, std.json.ParseOptions { surrogates: .Reject })
+    let .Ok(doc) = parsed else { fail bad_request("text is not JSON") }
+    doc.to_value()
+}
+
+/// canonical_json encodes a value as compact JSON with sorted keys and normalized numbers.
+/// Every replica must produce the same text, because it breaks ties between equal stamps and feeds the state digests.
+pub fn canonical_json(value: std.json.Value) -> str fails { ProtocolError } { encode_json(value, .Sorted)? }
+
+/// encode_json encodes a value as compact JSON and fails for numbers beyond the range of a double.
+pub fn encode_json(value: std.json.Value, order: KeyOrder) -> str fails { ProtocolError } {
+    let out = ""
+    push_json(mut out, value, order)?
+    out
+}
+
+/// push_json appends the encoding of one value.
+priv fn push_json(mut out: str, value: std.json.Value, order: KeyOrder) fails { ProtocolError } {
+    match value {
+        .Null => out.push("null"),
+        .Bool { value: flag } => std.text.push_bool(mut out, flag),
+        .Number { value: number } => push_number(mut out, number.text)?,
+        .Str { value: text } => push_string(mut out, text),
+        .List { items } => {
+            out.push("[")
+            for index in 0..items.len() {
+                if index > 0 { out.push(",") }
+                push_json(mut out, items[index], order)?
+            }
+            out.push("]")
+        },
+        .Object { keys, values } => {
+            // A repeated key keeps its first position and its last value.
+            let positions: Map<str, u64> = Map.new()
+            for index in 0..keys.len() { positions.insert(keys[index].clone(), index) }
+            let members = positions.into_entries()
+            if order == .Sorted { members.sort_by { (a: (str, u64), b: (str, u64)) -> Ordering => a.0.cmp(b.0) } }
+
+            // Write the members that remain.
+            out.push("{")
+            for index in 0..members.len() {
+                if index > 0 { out.push(",") }
+                push_string(mut out, members[index].0)
+                out.push(":")
+                push_json(mut out, values[members[index].1], order)?
+            }
+            out.push("}")
+        },
+    }
+}
+
+/// push_string appends a quoted string that escapes only quotes, backslashes and control characters.
+priv fn push_string(mut out: str, text: str) {
+    let quoted = std.bytes.Bytes.new()
+    std.json.push_str(mut quoted, text)
+    out.push(std.text.from_utf8_lossy(quoted))
+}
+
+/// push_number appends a number in its one canonical spelling.
+priv fn push_number(mut out: str, text: str) fails { ProtocolError } {
+    // Integers keep all their digits, and zero has no sign.
+    if is_integer_text(text) {
+        out.push(if text == "-0" { "0" } else { text })
+        return
+    }
+
+    // Other numbers are doubles.
+    let number = std.num.parse_f64(text) ?? std.f64.NAN
+    if !number.is_finite() { fail bad_request("number is out of range") }
+    push_float(mut out, number)
+}
+
+/// push_float appends the shortest text that reads back as the same double.
+/// Exponents carry a sign and at least two digits, as in 1e+16 and 1e-05.
+priv fn push_float(mut out: str, number: f64) {
+    // Text without an exponent is already canonical.
+    let text = ""
+    std.text.push_f64_shortest(mut text, number)
+    let mark = text.find("e") ?? text.len()
+    out.push(text[..mark])
+    if mark == text.len() { return }
+
+    // Respell the exponent.
+    let negative = text.byte(mark + 1) == '-'
+    let digits: view str = if negative { text[mark + 2..] } else { text[mark + 1..] }
+    out.push(if negative { "e-" } else { "e+" })
+    if digits.len() < 2 { out.push("0") }
+    out.push(digits)
+}
+
+/// is_integer_text reports whether number text has neither a fraction nor an exponent.
+priv fn is_integer_text(text: str) -> bool { !text.contains(".") && !text.contains("e") && !text.contains("E") }
+
+/// json_field returns the member with a key, or none when the value is not an object or lacks it.
+/// The last of several members with the same key counts.
+pub fn json_field(value: std.json.Value, key: str) -> Option<view std.json.Value> {
+    if value is .Object { keys, values } {
+        for back in 0..keys.len() {
+            let index = keys.len() - 1 - back
+            if keys[index] == key { return .Some(values[index]) }
+        }
+    }
+    .None
+}
+
+/// json_text returns the text of a string value.
+pub fn json_text(value: std.json.Value) -> Option<str> {
+    if value is .Str { value: text } { return .Some(text.clone()) }
+    .None
+}
+
+/// json_uint returns an integer value between zero and MAX_SAFE_INT.
+pub fn json_uint(value: std.json.Value) -> Option<u64> {
+    // Zero may carry a sign, but a fraction or exponent makes a float.
+    let .Number { value: number } = value else { return .None }
+    if number.text == "-0" { return .Some(0) }
+    if !is_integer_text(number.text) { return .None }
+
+    // Larger numbers lose digits in some peers.
+    let parsed = std.num.parse_u64(number.text) ?? MAX_SAFE_INT + 1
+    if parsed <= MAX_SAFE_INT { .Some(parsed) } else { .None }
+}
+
+/// json_float returns the value of any finite number.
+pub fn json_float(value: std.json.Value) -> Option<f64> {
+    let .Number { value: number } = value else { return .None }
+    let parsed = std.num.parse_f64(number.text) ?? std.f64.NAN
+    if parsed.is_finite() { .Some(parsed) } else { .None }
+}
+
+/// json_from_text returns a string value.
+pub fn json_from_text(text: str) -> std.json.Value { std.json.Value.Str { value: text.clone() } }
+
+/// json_from_uint returns an integer value.
+pub fn json_from_uint(number: u64) -> std.json.Value { std.json.Value.Number { value: std.json.Number { text: "$number" } } }

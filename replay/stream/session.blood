@@ -1,0 +1,187 @@
+namespace dolly_replay.stream
+
+/// Options says how far a session works ahead.
+@derive(Copy, Eq)
+pub struct Options {
+    /// lead is how many records the session keeps ready during playback.
+    pub lead: u64 = 32,
+    /// idle_lead is how many it keeps ready while paused, or zero for as many as lead.
+    pub idle_lead: u64 = 8,
+    /// history is how many unread records it can take back. It must exceed the lead.
+    pub history: u64 = 64,
+}
+
+/// Queued is a record in the ring with what the client holds after it.
+priv struct Queued<S: Discard> {
+    /// end is the offset after the record in the ring.
+    priv end: u64,
+    /// position is where the client is after it.
+    priv position: Position,
+    /// demo_tick is its demo tick.
+    priv demo_tick: u32,
+    /// flags holds its RECORD bits.
+    priv flags: u32,
+    /// snapshot is what the client holds.
+    priv snapshot: S,
+}
+
+/// PendingSeek is a seek that waits for the client to attach.
+@derive(Copy)
+priv struct PendingSeek {
+    /// tick is the target.
+    priv tick: u32,
+    /// is_jump says whether the client must not interpolate the moves.
+    priv is_jump: bool,
+    /// is_full asks for a record that does not depend on what the client holds.
+    priv is_full: bool,
+    /// seq is the number of the request.
+    priv seq: u32,
+}
+
+/// Session streams a replay to a client under the control of requests. It keeps the ring filled ahead of the client.
+/// A request that changes what comes next takes back the unread records, so it takes effect at the client's next record.
+/// The caller must not use a session from two threads at a time, and must release it when the source holds something.
+pub struct Session<S: Discard, L: Live<S>, R: Ring> {
+    /// live makes the records.
+    pub live: L,
+    /// ring hands them to the client.
+    pub ring: R,
+    /// names holds the names of the particle systems.
+    pub names: dolly_replay.particles.Names,
+    /// stub describes the file that the client plays first.
+    priv stub: Stub,
+    /// options says how far to work ahead.
+    priv options: Options,
+    /// handed is the last record that the client claimed, or none before it attaches.
+    priv handed: Option<Queued<S>> = .None,
+    /// queue holds the records that the client has not claimed, as far as the session knows.
+    priv queue: Vec<Queued<S>> = [],
+    /// next_demo_tick is the demo tick of the next record. Demo ticks always grow, also after a rewind.
+    priv next_demo_tick: u32 = 0,
+    /// is_playing says whether the session plays.
+    priv is_playing: bool = false,
+    /// is_export says whether the session only advances by steps.
+    priv is_export: bool = false,
+    /// is_seeking says whether the session has set the SEEKING flag.
+    priv is_seeking: bool = false,
+    /// rate is the last rate that a request gave.
+    priv rate: f64 = 1.0,
+    /// step_queue is the number of steps left.
+    priv step_queue: u32 = 0,
+    /// loop_range is the loop.
+    priv loop_range: Loop = Loop {},
+    /// pending_seek waits for the client to attach.
+    priv pending_seek: Option<PendingSeek> = .None,
+    /// seq is the number of the last request in the order.
+    priv seq: u32 = 0,
+    /// epoch is its epoch.
+    priv epoch: u32 = 0,
+    /// seek_seq is the number of the request that caused the last seek.
+    priv seek_seq: u32 = 0,
+    /// counters counts what the session has done.
+    priv counters: Counters = Counters {},
+    /// last_error is the last error.
+    priv last_error: Option<StreamError> = .None,
+}
+
+/// new returns a session for a client that plays a stub from the same source. It releases the source when the options are wrong.
+pub fn Session.new<S, L: Live<S> + ?Discard, R: Ring>(
+    move live: L, move ring: R, move stub: Stub, options: Options = Options {},
+) -> Session<S, L, R> fails { StreamError } {
+    if options.lead == 0 || options.history <= options.lead {
+        live.release()
+        fail StreamError.BadOptions
+    }
+    let session = Session { live: move live, ring, names: dolly_replay.particles.Names.new(), stub, options }
+    publish_clock(mut session, true)
+    session
+}
+
+/// release ends the session and releases its source. The ring keeps its records, so the client can still read them.
+pub fn Session.release<S, L: Live<S> + ?Discard, R: Ring>(move s: Session<S, L, R>) {
+    let Session { live, .. } = move s
+    live.release()
+}
+
+/// pump attaches the client once it has switched to the ring, and fills the ring. It returns the number of new records.
+/// The caller runs it whenever the client can have claimed records.
+pub fn Session.pump<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>) -> u64 fails { StreamError } {
+    let filled = try attach_and_fill(mut s)
+    end_seeking(mut s)
+    match filled {
+        .Ok(count) => count,
+        .Err(error) => {
+            s.last_error = .Some(error.clone())
+            fail error
+        },
+    }
+}
+
+/// handle carries out a request. After an error the session goes on, and its status holds the error.
+pub fn Session.handle<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>, request: Request) -> Reply fails { StreamError } {
+    let answered = try answer(mut s, request)
+    end_seeking(mut s)
+    match answered {
+        .Ok(reply) => reply,
+        .Err(error) => {
+            s.last_error = .Some(error.clone())
+            fail error
+        },
+    }
+}
+
+/// status returns the status now.
+pub fn Session.status<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>) -> Status {
+    // Before the client attaches, no positions count.
+    if s.handed.is_some() { collect(mut s) }
+    let handed: Option<Position> = if s.handed is .Some(record) { .Some(record.position) } else { .None }
+    let produced: Option<Position> = if handed.is_some() { .Some(position_of(s)) } else { .None }
+
+    // Copy the rest.
+    let filter = s.live.fx_filter()
+    Status {
+        is_playing: s.is_playing, is_export: s.is_export, rate: s.rate, handed, produced, unread: s.queue.len(), ring: s.ring.state(),
+        seq: s.seq, epoch: s.epoch, seek_seq: s.seek_seq, hide_mask: s.live.hide_mask(), loop_range: s.loop_range, step_queue: s.step_queue,
+        has_pending_seek: s.pending_seek.is_some(), counters: s.counters, flushes: s.live.flushes(), last_error: s.last_error.clone(),
+        fx_hide_all: filter.hide_all, fx_hidden: filter.hidden.len(), fx_solo: filter.solo,
+    }
+}
+
+/// position_of returns where the client is after the last record that the session wrote.
+priv fn position_of<S, L: Live<S> + ?Discard, R: Ring>(s: Session<S, L, R>) -> Position {
+    Position { server_tick: s.live.server_tick(), replay_tick: s.live.replay_tick() }
+}
+
+/// attach_and_fill attaches the client if it is ready and fills the ring.
+priv fn attach_and_fill<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>) -> u64 fails { StreamError } {
+    try_attach(mut s)?
+    fill(mut s)?
+}
+
+/// try_attach takes over a client that has switched from the stub to the ring.
+priv fn try_attach<S, L: Live<S> + ?Discard, R: Ring>(mut s: Session<S, L, R>) fails { StreamError } {
+    // The position in the file says best what the client has read. Its demo tick can help, and the start of the stub is the last resort.
+    if s.handed.is_some() || !s.ring.state().is_attached { return }
+    let place = s.ring.attachment()
+    let demo_tick: u32 = 0
+    let server_tick = s.stub.base
+    if place.offset > 0 && s.stub.handed_at(place.offset) is .Some(mark) {
+        demo_tick = mark.tick
+        server_tick = mark.server_tick
+    } else if place.demo_tick is .Some(tick) && tick <= s.stub.idle_ticks {
+        demo_tick = tick
+        server_tick = s.stub.base + tick
+    }
+
+    // The client now counts as a reader of the ring.
+    s.live.attach(server_tick)?
+    s.next_demo_tick = demo_tick + 1
+    let position = Position { server_tick, replay_tick: s.live.replay_tick() }
+    s.handed = .Some(Queued { end: s.ring.state().read_pos, position, demo_tick, flags: 0, snapshot: s.live.snapshot() })
+
+    // Catch up with a seek that came too early.
+    let pending = std.Option.take(mut s.pending_seek)
+    let .Some(wanted) = pending else { return }
+    let _ = seek(mut s, wanted.tick, wanted.is_jump, wanted.is_full, wanted.seq, RECORD_SEEK)?
+    let _ = fill(mut s)?
+}

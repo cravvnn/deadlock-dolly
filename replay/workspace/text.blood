@@ -1,0 +1,88 @@
+namespace dolly_replay.workspace
+
+/// has_control says whether text holds ASCII control characters.
+priv fn has_control(text: str) -> bool {
+    for byte in std.bytes.of_str(text) {
+        if byte < 0x20 || byte == 0x7F { return true }
+    }
+    false
+}
+
+/// without_control removes ASCII control characters. A note keeps its tabs and line feeds.
+priv fn without_control(text: str, is_note: bool = false) -> str {
+    let kept = ""
+    for c in text.chars() {
+        let is_layout = c == 0x09 || c == 0x0A
+        if (c >= 0x20 && c != 0x7F) || (is_note && is_layout) { std.text.push_scalar(mut kept, c) }
+    }
+    kept
+}
+
+/// trim_space removes white space from both ends.
+priv fn trim_space(text: str) -> str {
+    // Find where the first and last other characters lie.
+    let start = text.len()
+    let end: u64 = 0
+    let at: u64 = 0
+    for c in text.chars() {
+        let next = at + std.text.scalar_len(text.byte(at))
+        if !is_space(c) {
+            if end == 0 { start = at }
+            end = next
+        }
+        at = next
+    }
+
+    // Blank text has no other characters.
+    if end == 0 { return "" }
+    text[start..end].clone()
+}
+
+/// is_space says whether a character is Unicode white space or an ASCII separator control.
+priv fn is_space(c: std.text.Char) -> bool { std.text.is_whitespace(c) || (c >= 0x1C && c <= 0x1F) }
+
+/// first_characters returns at most the given number of characters from the start.
+priv fn first_characters(text: str, limit: u64) -> str {
+    let end: u64 = 0
+    for _ in 0..limit {
+        if end == text.len() { break }
+        end += std.text.scalar_len(text.byte(end))
+    }
+    text[..end].clone()
+}
+
+/// has_text says whether a list holds a text.
+priv fn has_text(list: [str], text: str) -> bool {
+    for item in list {
+        if item == text { return true }
+    }
+    false
+}
+
+/// is_lower_hex says whether text has exactly the given number of lowercase hexadecimal digits.
+priv fn is_lower_hex(text: str, count: u64) -> bool { text.len() == count && std.enc.is_lower_hex(text) }
+
+/// has_shape compares ASCII text with a pattern in which 0 stands for any digit.
+priv fn has_shape(text: str, pattern: str) -> bool {
+    if text.len() != pattern.len() { return false }
+    for i in 0..text.len() {
+        let is_digit = pattern.byte(i) == 0x30 && std.text.is_ascii_digit(text.byte(i))
+        if !is_digit && (pattern.byte(i) == 0x30 || text.byte(i) != pattern.byte(i)) { return false }
+    }
+    true
+}
+
+/// is_timestamp says whether text looks like 2026-12-24T18:04:11Z. It does not check the calendar.
+priv fn is_timestamp(text: str) -> bool { has_shape(text, "0000-00-00T00:00:00Z") }
+
+/// with_thousands returns a number with a comma between groups of three digits.
+priv fn with_thousands(number: i64) -> str {
+    let digits = "$number"
+    let out = ""
+    for i in 0..digits.len() {
+        let left = digits.len() - i
+        if i > 0 && left % 3 == 0 && digits.byte(i - 1) != 0x2D { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}

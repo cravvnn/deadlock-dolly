@@ -1,0 +1,116 @@
+namespace dolly_ui.curve
+
+/// AnimRow is a key of one object with the number of one channel.
+@derive(Copy, Eq)
+pub struct AnimRow {
+    /// index is the place in the list of keys of all objects.
+    pub index: u64,
+    /// time is the time in seconds.
+    pub time: f64,
+    /// value is the number.
+    pub value: f64,
+    /// ease is how the value moves to the next row.
+    pub ease: CurveEase,
+}
+
+/// HandleMark is an ease handle as a time and a value.
+@derive(Copy, Eq)
+pub struct HandleMark {
+    /// side is the end of the curve that the handle belongs to.
+    pub side: HandleSide,
+    /// time is the time in seconds.
+    pub time: f64,
+    /// value is the number.
+    pub value: f64,
+}
+
+/// anim_track returns the keys of one object that have a channel, in the order of their times.
+pub fn anim_track(keys: [AnimKey], uid: u32, channel: AnimChannel) -> Vec<AnimRow> {
+    // Read the keys of the object.
+    let rows: Vec<AnimRow> = []
+    for index in 0..keys.len() {
+        if keys[index].uid != uid { continue }
+        if keys[index].value(channel) is .Some(value) { rows.push(AnimRow { index, time: keys[index].time, value, ease: keys[index].ease }) }
+    }
+
+    // Order them by time.
+    rows.sort_by_key { row => row.time }
+    rows
+}
+
+/// anim_value_at returns the number at a time. It holds the first and last numbers outside the keys, and is 0 without keys.
+pub fn anim_value_at(rows: [AnimRow], time: f64) -> f64 {
+    // Hold the first number before the first key.
+    if rows.len() == 0 { return 0.0 }
+    if time <= rows[0].time { return rows[0].value }
+
+    // Find the curve that covers the time.
+    for at in 1..rows.len() {
+        let (from, to) = (rows[at - 1], rows[at])
+        if from.time <= time && time < to.time { return from.value + (to.value - from.value) * from.ease.at((time - from.time) / (to.time - from.time)) }
+    }
+    rows[rows.len() - 1].value
+}
+
+/// anim_samples returns the (time, value) pairs to draw. It adds each key, and the last moment before each jump.
+pub fn anim_samples(rows: [AnimRow], start: f64, end: f64) -> Vec<(f64, f64)> {
+    // An empty range shows one second.
+    let stop = if end <= start { start + 1.0 } else { end }
+    let times = even_times(start, stop)
+
+    // Add the keys and the jumps.
+    for at in 0..rows.len() {
+        let time = rows[at].time
+        if start <= time && time <= stop { times.push(time) }
+        if at > 0 && rows[at - 1].ease == .Step && start < time && time <= stop { times.push(time_before(time)) }
+    }
+    sampled(move times, { time => anim_value_at(rows, time) })
+}
+
+/// anim_range returns a value range that shows the whole curve between two times.
+pub fn anim_range(rows: [AnimRow], channel: AnimChannel, start: f64, end: f64) -> ValueRange {
+    // Collect the curve and the keys.
+    let values: Vec<f64> = [row.value for row in rows]
+    if rows.len() > 0 { for pair in anim_samples(rows, start, end) { values.push(pair.1) } }
+
+    // Leave room around them.
+    fit_range(range_of(values) ?? ValueRange { low: 0.0, high: 1.0 }, anim_least_room(channel))
+}
+
+/// first_row returns the row where the curve on one side of a row starts. It returns none past the ends.
+priv fn first_row(rows: [AnimRow], position: u64, side: HandleSide) -> Option<u64> {
+    if side == .In { return if position > 0 && position < rows.len() { .Some(position - 1) } else { .None } }
+    if position + 1 < rows.len() { .Some(position) } else { .None }
+}
+
+/// anim_handle_points returns the ease handles next to a row, the one after it first. A step has no handles.
+pub fn anim_handle_points(rows: [AnimRow], position: Option<u64>) -> Vec<HandleMark> {
+    // Find the row.
+    let marks: Vec<HandleMark> = []
+    let .Some(at) = position else { return marks }
+
+    // Place the handle on each side.
+    for side in [HandleSide.Out, HandleSide.In] {
+        let .Some(first) = first_row(rows, at, side) else { continue }
+        let (from, to) = (rows[first], rows[first + 1])
+        let .Some(handles) = from.ease.handles() else { continue }
+        let (x, y) = (handles[handle_start(side)], handles[handle_start(side) + 1])
+        marks.push(HandleMark { side, time: from.time + x * (to.time - from.time), value: from.value + y * (to.value - from.value) })
+    }
+    marks
+}
+
+/// anim_drag_handles returns the key to change and its handles after a handle moves to a finite time and value.
+/// A curve without a length or a height keeps that part. It returns none when the curve has no handles.
+pub fn anim_drag_handles(rows: [AnimRow], position: u64, side: HandleSide, time: f64, value: f64) -> Option<(u64, [f64; 4])> {
+    // Find the curve.
+    let .Some(first) = first_row(rows, position, side) else { return .None }
+    let (from, to) = (rows[first], rows[first + 1])
+    let .Some(handles) = from.ease.handles() else { return .None }
+
+    // Move the handle.
+    let next = handles
+    if to.time > from.time { next[handle_start(side)] = (time - from.time) / (to.time - from.time) }
+    if to.value != from.value { next[handle_start(side) + 1] = (value - from.value) / (to.value - from.value) }
+    .Some((from.index, quantize_handles(next)))
+}

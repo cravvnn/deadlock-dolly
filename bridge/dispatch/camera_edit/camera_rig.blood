@@ -1,0 +1,171 @@
+namespace dolly_bridge
+
+/// RIG_EASES lists the ways that a camera rig starts and ends, at the number that the game sends for them.
+pub const RIG_EASES: [str; 4] = ["linear", "ease_in_out", "ease_in", "ease_out"]
+/// TARGET_HEIGHT is how far above the place of an object a rig looks at it.
+priv const TARGET_HEIGHT: f64 = 48.0
+
+/// RigKind is a machine that moves a camera.
+@derive(Copy, Eq)
+pub enum RigKind {
+    /// Rail rolls along a line.
+    Rail,
+    /// Crane swings on a long arm.
+    Crane,
+    /// Orbit goes around a point.
+    Orbit,
+    /// Tripod turns at one place.
+    Tripod,
+}
+
+/// RIG_KINDS lists the machines. The game counts them from one.
+priv const RIG_KINDS: [RigKind; 4] = [.Rail, .Crane, .Orbit, .Tripod]
+
+/// label returns what people call a machine.
+pub fn RigKind.label(kind: RigKind) -> str {
+    match kind { .Rail => "Rail / Dolly Track", .Crane => "Crane / Jib", .Orbit => "Orbit", .Tripod => "Tripod Empty" }
+}
+
+/// CameraRig is a machine with its settings. The host turns it into keys and refuses settings outside of its limits.
+@derive(Eq)
+pub struct CameraRig {
+    /// kind is the machine.
+    pub kind: RigKind,
+    /// ease is a name from `RIG_EASES`.
+    pub ease: str,
+    /// anchor is the point that the machine stands on or goes around.
+    pub anchor: [f64; 3],
+    /// yaw is the direction at the start in degrees.
+    pub yaw: f64,
+    /// start is the moment of the first key in seconds.
+    pub start: f64,
+    /// duration is how long the camera moves in seconds.
+    pub duration: f64,
+    /// span is the length of the rail or the arm, or the distance from the point.
+    pub span: f64,
+    /// sweep is how far the machine turns in degrees.
+    pub sweep: f64,
+    /// lift is how far the camera rises.
+    pub lift: f64,
+    /// samples is the number of keys, or zero for a number that fits the movement.
+    pub samples: u64,
+    /// fov is the field of view in degrees.
+    pub fov: f64,
+    /// aspect is the shape of the picture.
+    pub aspect: f64,
+    /// lens_scale is the size of the lens, or nothing for the usual one.
+    pub lens_scale: Option<f64>,
+}
+
+/// BoneRide is a part of the shot in which the camera rides on a character of the stage.
+@derive(Eq)
+pub struct BoneRide {
+    /// uid is the character.
+    pub uid: u32,
+    /// start is where the ride begins in seconds.
+    pub start: f64,
+    /// length is how long it takes in seconds, from 0.25 to 60.
+    pub length: f64,
+    /// samples is the number of keys at the same distance in time, from 2 to 180.
+    pub samples: u64,
+    /// offsets holds the distance ahead, to the right and above, and the added pitch, yaw and roll.
+    pub offsets: [f64; 6],
+    /// locks_vertical_aim is true when the camera ignores the pitch and the roll of the character.
+    pub locks_vertical_aim: bool,
+    /// bone_height is how far the bone is above the place of the character.
+    pub bone_height: f64,
+    /// fov is the field of view in degrees.
+    pub fov: f64,
+    /// aspect is the shape of the picture.
+    pub aspect: f64,
+}
+
+/// use_camera_rig builds a camera rig from the numbers of an event.
+/// Two other operations store offsets and add a ride on a character, because the game's event holds only seven numbers.
+priv fn use_camera_rig<H: EditorHost>(mut host: H, mut state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // The first number is the machine or the operation.
+    let values = scene_values(event, 7)?
+    if values[0] == 10.0 {
+        for axis in 0..6 { state.ride_offsets[axis] = values[axis + 1] }
+        return
+    }
+    if values[0] == 11.0 { return add_bone_ride(mut host, state, event.value, values)? }
+    if !is_whole_in(values[0], 1.0, 4.0) { fail refused("Choose a camera rig type (Rail, Crane, Orbit, or Tripod).") }
+    if !is_whole_in(values[1], 0.0, 3.0) { fail refused("Choose a camera rig ease curve.") }
+
+    // The rig continues the selected key, or the last one.
+    let path = host.shot_path()
+    let seed: Option<ShotKey> = if path.keys.is_empty() { .None } else { .Some(path.keys[path.selected ?? path.keys.len() - 1].clone()) }
+    let camera = rig_anchor(mut host, seed)
+    let rig = CameraRig {
+        kind: RIG_KINDS[values[0].to_u64() - 1], ease: RIG_EASES[values[1].to_u64()].clone(), anchor: camera.position, yaw: camera.angles[1],
+        start: 0.0, duration: values[2], span: values[3], sweep: values[4], lift: values[5],
+        samples: if values[6] >= 2.0 { cut_whole(values[6]).to_u64() } else { 0 }, fov: 90.0, aspect: path.standard_aspect, lens_scale: .None,
+    }
+    if seed is .Some(key) {
+        rig.start = key.time
+        rig.fov = key.fov
+        rig.aspect = key.aspect
+        rig.lens_scale = key.lens_scale
+    }
+    apply_camera_rig(mut host, rig)?
+}
+
+/// rig_anchor returns the point that a rig stands on, and its direction.
+/// An object that the camera looks at comes first, then the live camera, the key, and the middle of the world.
+priv fn rig_anchor<H: EditorHost>(mut host: H, seed: Option<ShotKey>) -> CameraView {
+    // The live camera also gives the direction.
+    let reports = host.camera_reports()
+    let live = live_camera(reports)
+    let target = host.cinema_look().look_at_uid
+    if target != 0 {
+        if index_of_uid(host.stage_items(), target) is .Some(at) {
+            let place = host.shown_item(at).position
+            return CameraView { position: [place[0], place[1], place[2] + TARGET_HEIGHT], angles: [0.0, if live is .Some(view) { view.angles[1] } else { 0.0 }, 0.0] }
+        }
+    }
+    if live is .Some(view) { return view }
+    if seed is .Some(key) { key.view } else { CameraView { position: [0.0, 0.0, 64.0], angles: [0.0, 0.0, 0.0] } }
+}
+
+/// apply_camera_rig replaces the keys of the shot with the movement of a rig.
+pub fn apply_camera_rig<H: EditorHost>(mut host: H, rig: CameraRig) fails { BridgeError } {
+    // The first key is selected afterwards.
+    let _ = host.edit_shot(.ApplyRig { rig: rig.clone() })?
+    host.record_edit(.Cameras, .None)
+    let keys = host.shot_path().keys
+    if keys.len() > 0 { host.show_camera_key(keys[0].time) }
+    tell(mut host, "Compiled ${rig.kind.label()} rig (${keys.len()} camera keys). Preview to check the move.")
+}
+
+/// remove_camera_rig removes a stored rig from the shot.
+pub fn remove_camera_rig<H: EditorHost>(mut host: H, id: str) fails { BridgeError } {
+    let _ = commit_shot(mut host, .RemoveRig { id: id.clone() }, .None, .None)?
+    tell(mut host, "Removed the saved camera rig (baked keyframes kept).")
+}
+
+/// add_bone_ride adds keys that ride on a character. The offsets have come with an earlier event.
+priv fn add_bone_ride<H: EditorHost>(
+    mut host: H, state: DispatchState, hero: f64, values: [f64],
+) fails { BridgeError } requires values.len() == 7 {
+    // Everything stays in its limits.
+    let start = values[1].max(0.0)
+    let length = values[2].min(60.0).max(0.25)
+    let rate = if values[5] >= 2.0 { values[5].min(30.0) } else { 12.0 }
+    let samples = (round_decimals(length * rate, 0) + 1.0).min(180.0).max(2.0).to_u64()
+
+    // The picture looks as in the last key.
+    let path = host.shot_path()
+    let (fov, aspect): (f64, f64) = if path.keys.is_empty() { (90.0, path.standard_aspect) } else {
+        (path.keys[path.keys.len() - 1].fov, path.keys[path.keys.len() - 1].aspect)
+    }
+    let uid = cut_whole(hero)
+    let is_there = uid > 0 && uid <= 4294967295 && index_of_uid(host.stage_items(), uid.to_u32()).is_some()
+    if !is_there { fail refused("Choose a placed Stage hero before appending a bone camera.") }
+    let ride = BoneRide {
+        uid: uid.to_u32(), start, length, samples, offsets: state.ride_offsets, locks_vertical_aim: values[4] != 0.0,
+        bone_height: if values[6] != 0.0 { values[6] } else { 64.0 }, fov, aspect,
+    }
+    let _ = commit_shot(mut host, .AddBoneKeys { ride }, .None, .None)?
+    tell(mut host, "Appended bone camera ($samples keys, ${two_places(start)}s–${two_places(start + length)}s).")
+}

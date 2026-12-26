@@ -1,0 +1,93 @@
+namespace dolly_replay.microdemo
+
+/// problem_in writes a demo of the sample and returns what is wrong with it, or no text.
+priv fn problem_in(ix: dolly_replay.index.Index, mut file: dolly_replay.index.ReplayBytes, options: DemoOptions, every: u32) -> str fails { DemoError } {
+    let demo = write_demo(ix, mut file, options)?
+    let check = verify_demo(ix, mut file, demo.bytes, options, every)?
+    if check.packets != demo.report.packets || check.checked == 0 { return "${check.packets} packets, ${check.checked} checked" }
+    std.text.join(check.mismatches, "; ")
+}
+
+test "a demo shows the same match as the replay" {
+    // Each demo covers another feature.
+    let file = sample()?
+    let ix = dolly_replay.index.build(mut file)?
+    defer ix.release()
+    let cases = [
+        DemoOptions { ticks: 390 }, DemoOptions { start: 45, ticks: 90, is_stripped: true }, DemoOptions { start: 100, ticks: 120, rebase: 6400 },
+        DemoOptions { start: 60, ticks: 80, jump: .Some(Jump { at: 20, to: 250 }), rebase: 32 },
+        DemoOptions { start: 200, ticks: 80, jump: .Some(Jump { at: 30, to: 40 }) },
+        DemoOptions { start: 200, ticks: 80, jump: .Some(Jump { at: 30, to: 55, is_full: true }), keyframe_every: 10 },
+        DemoOptions { start: 60, ticks: 130, is_stripped: true, jump: .Some(Jump { at: 60, to: 165 }), keyframe_every: 25, omits_dormant: true },
+        DemoOptions { start: 330, ticks: 500, declared_ticks: 9000 },
+        DemoOptions { start: 230, ticks: 60, jump: .Some(Jump { at: 29, to: 5000 }) }, DemoOptions { start: 0, ticks: 0 },
+    ]
+    for options in cases { assert problem_in(ix, mut file, options, 1)? == "" }
+}
+
+test "random demos show the same match as the replay" {
+    // A simple generator picks the options.
+    let file = sample()?
+    let ix = dolly_replay.index.build(mut file)?
+    defer ix.release()
+    let seed: u64 = 20261223
+    for _ in 0u32..12 {
+        let numbers: Vec<u32> = []
+        for _ in 0u32..7 {
+            seed = (seed * 1103515245 + 12345) & 0x7FFFFFFF
+            numbers.push((seed >> 8).to_u32())
+        }
+        let jump: Option<Jump> = .None
+        if numbers[0] % 3 != 0 { jump = .Some(Jump { at: 1 + numbers[1] % 50, to: numbers[2] % 420, is_full: numbers[0] % 2 == 0 }) }
+        let options = DemoOptions {
+            start: numbers[3] % 400, ticks: 60, is_stripped: numbers[4] % 2 == 0, rebase: (numbers[5] % 3).to_i32() * 500, jump, keyframe_every: numbers[6] % 20,
+        }
+        assert problem_in(ix, mut file, options, 5)? == ""
+    }
+}
+
+test "a check finds what is wrong" {
+    // The options of another demo do not fit.
+    let file = sample()?
+    let ix = dolly_replay.index.build(mut file)?
+    defer ix.release()
+    let options = DemoOptions { start: 60, ticks: 20 }
+    let demo = write_demo(ix, mut file, options)?
+    assert verify_demo(ix, mut file, demo.bytes, options, 1)? == Check { records: 30, packets: 21, checked: 21 }
+    for wrong in [
+        DemoOptions { start: 61, ..options }, DemoOptions { rebase: 1, ..options }, DemoOptions { is_stripped: true, ..options },
+        DemoOptions { jump: .Some(Jump { at: 5, to: 300 }), ..options },
+    ] { assert verify_demo(ix, mut file, demo.bytes, wrong, 1)?.mismatch_count > 0 }
+}
+
+test "a demo needs a start in the replay and a server tick that the game accepts" {
+    // The base is the server tick at the start.
+    let file = sample()?
+    let ix = dolly_replay.index.build(mut file)?
+    defer ix.release()
+    assert (try write_demo(ix, mut file, DemoOptions { start: ix.last_tick + 1, ticks: 5 })) == .Err(DemoError.PastEnd)
+    for (rebase, base) in [(-1100i32, 0i64), (-5000, -3900), (2147483647, 2147484747)] {
+        assert (try write_demo(ix, mut file, DemoOptions { start: 100, ticks: 5, rebase })) == .Err(DemoError.BadBase(base))
+    }
+    assert write_demo(ix, mut file, DemoOptions { start: 100, ticks: 5, rebase: -1099 })?.report.ticks == 5
+}
+
+test "the end of a demo describes the playback" {
+    // The start of the file points to the last records.
+    let file = sample()?
+    let ix = dolly_replay.index.build(mut file)?
+    defer ix.release()
+    let bytes = write_demo(ix, mut file, DemoOptions { ticks: 64, declared_ticks: 640 })?.bytes
+    let .Some(header) = dolly_replay.demofile.DemoHeader.parse(bytes) else { fail DemoError.PastEnd }
+    let start = header.file_info.to_u64()
+    let reader = dolly_replay.demofile.RecordReader.new(bytes[start..], start)
+    let .Some(info) = reader.next()? else { fail DemoError.PastEnd }
+
+    // The replay names no spawn groups at its end, so the demo adds the one from the start.
+    assert info.info.kind == dolly_replay.demofile.FILE_INFO && dolly_replay.wire.last_value(info.payload, 1, .Fixed32)? == (10.0f32).to_bits().to_u64()
+    assert dolly_replay.wire.last_value(info.payload, 2, .Varint)? == 640 && dolly_replay.wire.last_value(info.payload, 3, .Varint)? == 641
+    let at = header.spawn_groups.to_u64()
+    let groups = dolly_replay.demofile.RecordReader.new(bytes[at..], at)
+    let .Some(named) = groups.next()? else { fail DemoError.PastEnd }
+    assert named.info.kind == dolly_replay.demofile.SPAWN_GROUPS && !named.payload.is_empty()
+}

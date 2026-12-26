@@ -1,0 +1,124 @@
+namespace dolly_replay.to_stage
+
+/// PROJECT_VERSION is the first version of the project format that can hold a replay moment.
+pub const PROJECT_VERSION: i64 = 28
+
+/// PROJECT_NAME_MAX is the longest name of a project in characters.
+priv const PROJECT_NAME_MAX: u64 = 256
+
+/// MAX_POSE_ROWS is how many rows the poses of all actors can have together.
+priv const MAX_POSE_ROWS: u64 = 512
+
+/// POSITION_LIMIT is the largest distance from the center of the world on each axis.
+priv const POSITION_LIMIT: f64 = 1000000.0
+
+/// ANGLE_LIMIT is the largest angle of an actor in degrees.
+priv const ANGLE_LIMIT: f64 = 100000.0
+
+/// StageProject is a shot on a stage with the camera of the frozen moment. to_json returns the document, and the caller saves it.
+pub struct StageProject {
+    /// name is the name of the shot.
+    pub name: str,
+    /// actors are the heroes and then the other things.
+    pub actors: Vec<StageActor>,
+    /// camera_position is the place of the camera.
+    pub camera_position: [f64; 3],
+    /// camera_angles are pitch, yaw and roll of the camera in degrees.
+    pub camera_angles: [f64; 3],
+    /// camera_fov is the field of view in degrees.
+    pub camera_fov: f64,
+    /// aspect_ratio is the width of the picture divided by its height.
+    pub aspect_ratio: f64,
+    /// hold_s is how long the camera stays, in seconds. Without it, the shot has a single key.
+    pub hold_s: f64,
+    /// tick_rate is how many ticks a second has.
+    pub tick_rate: f64,
+    /// moment says where the stage comes from.
+    pub moment: ReplayMoment,
+}
+
+/// CAMERA_CHANNELS lists the names of the numbers that place a camera.
+priv const CAMERA_CHANNELS: [str; 6] = ["x", "y", "z", "pitch", "yaw", "roll"]
+
+/// is_within says whether three numbers are at most a limit away from zero. NaN never is.
+priv fn is_within(numbers: [f64; 3], limit: f64) -> bool { numbers[0].abs() <= limit && numbers[1].abs() <= limit && numbers[2].abs() <= limit }
+
+/// looked_at returns the number of the actor that a pose looks at, or none.
+priv fn looked_at(pose: std.json.Value) -> Option<i64> {
+    let target = member(pose, "look_target")
+    if member(target, "mode").as_str() == .Some("object") { whole_number(member(target, "uid")) } else { .None }
+}
+
+/// check_stage refuses a project that Dolly could not load again.
+priv fn check_stage<R: StageRules>(rules: R, project: StageProject) fails { StageError } {
+    // Check the shot.
+    if std.text.char_count(project.name) > PROJECT_NAME_MAX { fail refused("Project name must be text no longer than $PROJECT_NAME_MAX characters") }
+    if !std.f64.is_finite(project.tick_rate) || project.tick_rate <= 0.0 { fail refused("Tick rate must be positive") }
+    if !is_within(project.camera_position, std.f64.MAX) || !is_within(project.camera_angles, std.f64.MAX) { fail refused("The camera must have finite numbers") }
+
+    // Check each actor.
+    let rows: u64 = 0
+    for actor in project.actors {
+        if !is_model_path(actor.model) { fail refused("${actor.name} model path must be a stock .vmdl_c path") }
+        if !is_within(actor.position, POSITION_LIMIT) { fail refused("${actor.name} position is outside the reviewed range") }
+        if !is_within(actor.angles, ANGLE_LIMIT) { fail refused("${actor.name} angles are outside the reviewed range") }
+        if is_empty_object(actor.pose) { continue }
+        rows += rules.pose_rows(actor.pose)?
+        if looked_at(actor.pose) is .Some(target) && (target == actor.uid.to_i64() || !project.actors.any({ other => other.uid.to_i64() == target })) {
+            fail refused("${actor.name} looks at an object that is not placed")
+        }
+    }
+    if rows > MAX_POSE_ROWS { fail refused("A stage can store at most $MAX_POSE_ROWS pose entries across all characters") }
+}
+
+/// key_value returns the saved form of a camera key.
+priv fn StageProject.key_value(project: StageProject, time: f64, is_held: bool) -> std.json.Value {
+    // Write the time and the place.
+    let out = std.json.object()
+    out.push("time", std.json.Value.from_f64(time))
+    let (at, turn) = (project.camera_position, project.camera_angles)
+    let numbers: [f64; 6] = [at[0], at[1], at[2], turn[0], turn[1], turn[2]]
+    for i in 0..6 { out.push(CAMERA_CHANNELS[i], std.json.Value.from_f64(numbers[i])) }
+
+    // Write the lens.
+    out.push("fov", std.json.Value.from_f64(project.camera_fov))
+    out.push("aspect_ratio", std.json.Value.from_f64(project.aspect_ratio))
+    if is_held { out.push("ease", text_value("step")) }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// to_json returns the document of the project in the form that Dolly saves.
+pub fn StageProject.to_json(project: StageProject) -> std.json.Value {
+    // Write how the shot moves.
+    let out = std.json.object()
+    out.push("format", text_value("deadlock-dolly"))
+    out.push("version", std.json.Value.from_i64(PROJECT_VERSION))
+    out.push("name", text_value(project.name))
+    out.push("interpolation", text_value("spline"))
+    out.push("rotation_mode", text_value("shortest"))
+    out.push("standard_aspect", std.json.Value.from_f64(project.aspect_ratio))
+    out.push("lens_interpolation", text_value("smooth"))
+
+    // The format wants the settings of the confetti, which stays off.
+    out.push("confetti_enabled", flag_value(false))
+    out.push("confetti_spawn_height", std.json.Value.from_f64(250.0))
+    out.push("confetti_despawn_on_ground", flag_value(false))
+    out.push("particles_preset", text_value("confetti"))
+    out.push("particles_intensity", std.json.Value.from_f64(1.0))
+
+    // Write the actors and where they come from.
+    let actors: Vec<std.json.Value> = [actor.to_json() for actor in project.actors]
+    if !actors.is_empty() { out.push("objects", list_value(actors)) }
+    out.push("replay_moment", project.moment.to_json())
+    out.push("start_tick", std.json.Value.from_i64(0))
+    out.push("tick_rate", std.json.Value.from_f64(project.tick_rate))
+    out.push("setup_values", std.json.ObjectBuilder.finish(std.json.object()))
+
+    // Hold the camera with two equal keys.
+    let is_held = project.hold_s > 0.0
+    let keys: Vec<std.json.Value> = [project.key_value(0.0, is_held)]
+    if is_held { keys.push(project.key_value(project.hold_s, false)) }
+    out.push("keyframes", list_value(keys))
+    out.push("tracks", list_value([]))
+    std.json.ObjectBuilder.finish(move out)
+}

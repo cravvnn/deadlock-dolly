@@ -1,0 +1,103 @@
+namespace dolly_media.blender_map.gltf
+
+/// TEXTURE_ENDINGS are the endings of the pictures that can get smaller.
+priv const TEXTURE_ENDINGS: [str; 4] = [".png", ".jpg", ".jpeg", ".tga"]
+
+/// small_copy_path returns where the smaller copy of a texture belongs, or none for a file that is not a picture.
+priv fn small_copy_path(source: str, folder: str, max_size: u32) -> Option<str> {
+    // Keep the folders below the map's folder.
+    let name = std.text.lower(source)
+    if (!TEXTURE_ENDINGS.any({ ending => name.ends_with(ending) })) { return .None }
+    let start = if folder.ends_with("/") { folder.clone() } else { "$folder/" }
+    let below = if source.starts_with(start) { source[start.len()..].clone() } else { std.path.file_name(source) ?? "" }
+    .Some(std.path.join(std.path.join(folder, "_texcache_$max_size"), below))
+}
+
+/// is_filled says whether there is a file that is not empty.
+pub fn is_filled(path: str) -> bool needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = (try std.sys.Fs.stat(path)).ok()
+    if found is .Some(stat) { stat.kind == .File && stat.len > 0 } else { false }
+}
+
+/// small_copy returns the smaller copy of a texture, or the texture itself if there is none.
+priv fn small_copy(source: str, folder: str, max_size: u32) -> str needs { std.sys.Fs } {
+    let .Some(copy) = small_copy_path(source, folder, max_size) else { return source.clone() }
+    if is_filled(source) && is_filled(copy) { copy } else { source.clone() }
+}
+
+/// name_stem returns the file name in a path in lower case, without its last ending.
+pub fn name_stem(path: str) -> str {
+    // A path of the game can have either kind of slash.
+    let plain = std.text.lower(path.replace("\\", "/"))
+    let start = std.text.rskip_bytes(plain, plain.len(), { b => b != '/' })
+    let name = plain[start..].clone()
+    let dot = std.text.rfind(name, ".") ?? 0
+    if dot > 0 { name[..dot].clone() } else { name }
+}
+
+/// shrink_textures makes the smaller copies of textures that do not have one yet. The pictures lie in the map's folder.
+/// The materials also name textures that no picture of the glTF file shows. Blender's script reads those itself.
+priv fn shrink_textures(
+    folder: str, pictures: [str], materials: [std.json.Value], max_size: u32,
+) needs { std.sys.Fs, dolly_media.blender_map.MapTools } {
+    // The glTF file needs its own pictures.
+    let sources: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for picture in pictures { if seen.insert(picture.clone()) { sources.push(picture.clone()) } }
+
+    // Find the others by their names.
+    let by_stem = pictures_by_stem(folder)
+    for material in materials {
+        for name in texture_names(material) {
+            if by_stem.lookup(name_stem(name)) is .Some(path) { if seen.insert(path.clone()) { sources.push(path) } }
+        }
+    }
+
+    // Leave out the copies that are already there.
+    let copies: Vec<dolly_media.blender_map.TextureCopy> = []
+    for source in sources {
+        let .Some(target) = small_copy_path(source, folder, max_size) else { continue }
+        if is_filled(source) && !is_filled(target) { copies.push(dolly_media.blender_map.TextureCopy { source: source.clone(), target }) }
+    }
+    if !copies.is_empty() { dolly_media.blender_map.MapTools.shrink_textures(copies, max_size) }
+}
+
+/// pictures_by_stem returns the map's own pictures by their names. It leaves out the small copies and the baked light.
+priv fn pictures_by_stem(folder: str) -> Map<str, str> needs { std.sys.Fs } {
+    // Sort the paths, so that the same picture wins each time.
+    let out: Map<str, str> = Map.new()
+    let paths = files_below(folder)
+    for path in paths {
+        let below = std.text.lower(path[folder.len()..])
+        if !below.ends_with(".png") || below.contains("/_texcache_") || below.contains("/lightmaps/") { continue }
+        let stem = name_stem(below)
+        if !out.contains(stem) { out.insert(stem, path.clone()) }
+    }
+    out
+}
+
+/// files_below returns the sorted paths of all files in a folder and in the folders below. A folder that cannot be read counts as empty.
+pub fn files_below(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    // Leave out the folders themselves.
+    let found: Option<Vec<std.fs_ops.WalkEntry>> = (try std.fs_ops.walk_dir(folder)).ok()
+    let paths: Vec<str> = []
+    for item in found ?? [] { if !item.is_dir { paths.push(item.path.clone()) } }
+    paths.sort()
+    paths
+}
+
+/// texture_names returns the game's names of the textures of a material. Default textures do not count.
+priv fn texture_names(material: std.json.Value) -> Vec<str> {
+    // The names are in the facts that Source2Viewer adds.
+    let names: Vec<str> = []
+    let .Some(extras) = material.get_view("extras") else { return names }
+    let .Some(vmat) = extras.get_view("vmat") else { return names }
+    let .Some(parameters) = vmat.get_view("TextureParams") else { return names }
+    if parameters is .Object { values, .. } {
+        for i in 0..values.len() {
+            let name = values[i].as_str() ?? ""
+            if !name.is_empty() && !std.text.lower(name).contains("default_") { names.push(name) }
+        }
+    }
+    names
+}

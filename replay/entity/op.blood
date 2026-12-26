@@ -1,0 +1,80 @@
+namespace dolly_replay.entity
+
+/// Change sets the value at a path.
+@derive(Eq)
+pub struct Change {
+    /// path is the place of the value.
+    pub path: dolly_replay.s2.Path,
+    /// value is the new value.
+    pub value: dolly_replay.s2.Value,
+    /// role says what the value means for the values below it.
+    pub role: dolly_replay.s2.Role = .Value,
+    /// field is the number of the field, or none when the class does not have it.
+    pub field: Option<u64> = .None,
+}
+
+/// Action is what a message does to an entity.
+@derive(Eq)
+pub enum Action {
+    /// Update changes values.
+    Update {
+        /// class is the number of the entity's class.
+        class: u32,
+        /// changes holds the new values in the order of their paths.
+        changes: Vec<Change>,
+    },
+    /// Leave makes the entity dormant. The client keeps it.
+    Leave,
+    /// Create makes an entity from the baseline of its class.
+    Create {
+        /// class is the number of the class.
+        class: u32,
+        /// serial tells entities apart that use the same index one after the other.
+        serial: u32,
+        /// extra is a number that the game sends with each new entity.
+        extra: u32,
+        /// changes holds the values that differ from the baseline in the order of their paths.
+        changes: Vec<Change>,
+    },
+    /// Delete removes the entity.
+    Delete,
+}
+
+/// Op is one entry of a CSVCMsg_PacketEntities.
+@derive(Eq)
+pub struct Op {
+    /// index is the number of the entity, below MAX_ENTITIES.
+    pub index: u32,
+    /// action is what happens to the entity.
+    pub action: Action,
+}
+
+/// Reason says what is wrong with entity data.
+@derive(Copy, Eq)
+pub enum Reason {
+    /// BadIndex means an entity number is too high.
+    BadIndex,
+    /// UnknownClass means the schema has no fields for the class.
+    UnknownClass,
+    /// UnknownEntity means a message changes an entity that does not exist.
+    UnknownEntity,
+    /// BadPath means a path is malformed or leads to no field.
+    BadPath,
+    /// BadValue means a value is malformed.
+    BadValue,
+    /// CutShort means the data ends too early.
+    CutShort,
+}
+
+/// EntityError says why entity data could not be read, and where.
+@derive(Copy, Eq)
+pub struct EntityError {
+    /// reason says what is wrong.
+    pub reason: Reason,
+    /// index is the number of the entity, or none for a baseline.
+    pub index: Option<u32> = .None,
+    /// class is the number of the class, if it is known.
+    pub class: Option<u32> = .None,
+    /// path is the place of the value, if the error has one.
+    pub path: Option<dolly_replay.s2.Path> = .None,
+}

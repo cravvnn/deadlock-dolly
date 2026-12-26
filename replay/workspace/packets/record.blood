@@ -1,0 +1,139 @@
+namespace dolly_replay.workspace.packets
+
+/// LAST_KIND is the highest known kind of record.
+priv const LAST_KIND: u32 = 18
+
+/// MAX_HEADER is the size of the largest FILE_HEADER record.
+priv const MAX_HEADER: u64 = 65536
+
+/// Record is the place of one record in a replay. The numbers in front of a payload have at most 32 bits,
+/// so this reader refuses damaged files that dolly_replay.demofile.RecordReader still reads.
+@derive(Copy, Eq)
+priv struct Record {
+    /// kind says what the record holds, such as PACKET.
+    priv kind: u32,
+    /// is_compressed says whether the payload is a Snappy block.
+    priv is_compressed: bool,
+    /// tick is the tick of the record, or SIGNON_TICK.
+    priv tick: u32,
+    /// start is the offset of the record.
+    priv start: u64,
+    /// size is the size of the payload.
+    priv size: u64,
+    /// end is the offset after the payload.
+    priv end: u64,
+}
+
+/// MetaValue is the value of a field in a metadata record.
+@derive(Eq)
+priv enum MetaValue {
+    /// Number is a variable length number.
+    Number {
+        /// number is its value.
+        number: u32,
+    },
+    /// Fixed32 is a number of four bytes.
+    Fixed32 {
+        /// bits is its value.
+        bits: u32,
+    },
+    /// Fixed64 is a number of eight bytes, which nobody needs.
+    Fixed64,
+    /// Bytes is text or a message.
+    Bytes {
+        /// bytes is the content.
+        bytes: Vec<u8>,
+    },
+}
+
+/// read_record reads what a record is without its payload.
+priv fn read_record(replay: [u8], start: u64) -> Record fails { PacketError } {
+    // Read the numbers in front of the payload.
+    let at = start
+    let command = read_u32(replay, mut at)?
+    let tick = read_u32(replay, mut at)?
+    let size = read_u32(replay, mut at)?.to_u64()
+
+    // Check them.
+    let mark = dolly_replay.demofile.COMPRESSED
+    let kind = command & (0xFFFFFFFF - mark)
+    if kind > LAST_KIND { fail unsupported("Unsupported replay command") }
+    if size > MAX_PAYLOAD || size > replay.len() - at { fail unsupported("Replay payload outside file") }
+    Record { kind, is_compressed: command & mark != 0, tick, start, size, end: at + size }
+}
+
+/// check_first refuses a first record that is not the header of this file.
+/// A match server stamps it with SIGNON_TICK, and a player's own recording with 0.
+priv fn check_first(record: Record, replay: [u8]) fails { PacketError } {
+    let has_tick = record.tick == 0 || record.tick == dolly_replay.demofile.SIGNON_TICK
+    if record.kind != dolly_replay.demofile.FILE_HEADER || record.is_compressed || !has_tick || record.size > MAX_HEADER {
+        fail unsupported("Missing initial file header")
+    }
+    let fields = read_metadata(replay[record.end - record.size..record.end])?
+    if !has_file_stamp(fields, replay) { fail unsupported("Mismatched file stamp") }
+}
+
+/// has_places says whether the header points to records inside a file with a size.
+priv fn has_places(header: dolly_replay.demofile.DemoHeader, size: u64) -> bool {
+    let info = header.file_info.to_u64()
+    let spawn_groups = header.spawn_groups.to_u64()
+    let first = dolly_replay.demofile.HEADER_SIZE
+    info >= first && info < size && spawn_groups >= first && spawn_groups < size
+}
+
+/// has_file_stamp says whether the first field repeats the first eight bytes of the file.
+priv fn has_file_stamp(fields: Map<u32, MetaValue>, replay: [u8]) -> bool {
+    let .Some(.Bytes { bytes }) = fields.lookup(1) else { return false }
+    std.bytes.cmp(bytes, replay[..8]) == .Equal
+}
+
+/// read_metadata returns the fields of a metadata payload by number. It refuses repeated fields and numbers of more than 32 bits.
+priv fn read_metadata(payload: [u8]) -> Map<u32, MetaValue> fails { PacketError } {
+    let fields = Map.new<u32, MetaValue>()
+    let at: u64 = 0
+    while at < payload.len() {
+        let tag = read_u32(payload, mut at)?
+        let number = tag >> 3
+        if number == 0 || fields.contains(number) { fail unsupported("Unsupported metadata fields") }
+        fields.insert(number, read_value(payload, mut at, tag & 7)?)
+    }
+    fields
+}
+
+/// read_value reads the value of a field with a wire type.
+priv fn read_value(payload: [u8], mut at: u64, wire: u32) -> MetaValue fails { PacketError } {
+    match wire {
+        0 => .Number { number: read_u32(payload, mut at)? },
+        1 => {
+            if payload.len() - at < 8 { fail unsupported("Truncated fixed metadata") }
+            at += 8
+            .Fixed64
+        },
+        2 => {
+            let size = read_u32(payload, mut at)?.to_u64()
+            if size > payload.len() - at { fail unsupported("Truncated metadata string") }
+            at += size
+            .Bytes { bytes: payload[at - size..at].to_vec() }
+        },
+        5 => {
+            if payload.len() - at < 4 { fail unsupported("Truncated fixed metadata") }
+            at += 4
+            .Fixed32 { bits: std.bytes.load_u32_le(payload, at - 4) }
+        },
+        _ => fail unsupported("Unsupported metadata wire type"),
+    }
+}
+
+/// read_u32 reads a variable length number of at most 32 bits.
+priv fn read_u32(data: [u8], mut at: u64) -> u32 fails { PacketError } {
+    let value: u32 = 0
+    for i in 0u32..5 {
+        if at >= data.len() { fail unsupported("Truncated varint") }
+        let byte = data[at].to_u32()
+        at += 1
+        if i == 4 && byte > 15 { fail unsupported("Oversized uint32 varint") }
+        value = value | ((byte & 0x7F) << (i * 7))
+        if byte < 0x80 { break }
+    }
+    value
+}

@@ -1,0 +1,111 @@
+namespace dolly_bridge
+
+/// SPEED_KEY_LIMIT is the greatest number of speed keys.
+priv const SPEED_KEY_LIMIT: u64 = 64
+/// SPEED_SLACK is how far outside of the limits a speed may be sent.
+priv const SPEED_SLACK: f64 = 0.000000001
+
+/// SpeedEdit is a change to the speed of the shot. Eases are names from `KEY_EASES`.
+@derive(Eq)
+pub enum SpeedEdit {
+    /// AddKey sets the speed at a moment.
+    AddKey {
+        /// time is the moment in seconds.
+        time: f64,
+        /// speed is the new speed, or nothing for the speed that the shot has there.
+        speed: Option<f64>,
+        /// ease is how the speed changes to the next key.
+        ease: str,
+    },
+    /// MoveKey changes a key. The host keeps it between its neighbors.
+    MoveKey {
+        /// at is the key.
+        at: u64,
+        /// time is the moment in seconds.
+        time: f64,
+        /// speed is the new speed.
+        speed: f64,
+    },
+    /// SetEase changes how the speed changes after a key.
+    SetEase {
+        /// at is the key.
+        at: u64,
+        /// ease is the choice.
+        ease: str,
+    },
+    /// RemoveKey removes a key.
+    RemoveKey {
+        /// at is the key.
+        at: u64,
+    },
+    /// Reset removes every key.
+    Reset,
+}
+
+/// SpeedChange is the speed of the shot after an edit.
+@derive(Copy, Eq)
+pub struct SpeedChange {
+    /// is_changed is false when the edit had no effect.
+    pub is_changed: bool,
+    /// time is the moment of the key that the edit set, in seconds.
+    pub time: f64 = 0.0,
+    /// speed is the speed of that key.
+    pub speed: f64 = 1.0,
+    /// seconds is how long the shot takes to play.
+    pub seconds: f64 = 0.0,
+}
+
+/// is_speed reports whether a shot can have this speed.
+priv fn is_speed(value: f64) -> bool { value >= 0.05 - SPEED_SLACK && value <= 4.0 + SPEED_SLACK }
+
+/// speed_edit reads what to do from an event, or returns nothing if the numbers make no sense.
+/// The value is a key. The pose holds what to do, up to three numbers for it, and whether the person drags.
+priv fn speed_edit(value: f64, pose: [f64]) -> Option<SpeedEdit> requires pose.len() == 7 {
+    // A new key and a reset need no key.
+    if value == 0.0 && pose[0] == 0.0 {
+        if !is_shot_time(pose[1]) || pose[2] != 0.0 && !is_speed(pose[2]) || !is_whole_in(pose[3], 0.0, 2.0) || !all_rest(pose[4..7]) { return .None }
+        let speed: Option<f64> = if pose[2] == 0.0 { .None } else { .Some(pose[2]) }
+        return .Some(.AddKey { time: pose[1], speed, ease: KEY_EASES[pose[3].to_u64()].clone() })
+    }
+    if value == 0.0 && pose[0] == 4.0 { return if all_rest(pose[1..7]) { .Some(.Reset) } else { .None } }
+
+    // The others name one.
+    if !is_whole_in(value, 0.0, SPEED_KEY_LIMIT.to_f64() - 1.0) { return .None }
+    let at = value.to_u64()
+    if pose[0] == 1.0 && is_shot_time(pose[1]) && is_speed(pose[2]) && all_rest(pose[3..6]) && is_switch(pose[6]) {
+        return .Some(.MoveKey { at, time: pose[1], speed: pose[2] })
+    }
+    if pose[0] == 2.0 && is_whole_in(pose[1], 0.0, 2.0) && all_rest(pose[2..7]) { return .Some(.SetEase { at, ease: KEY_EASES[pose[1].to_u64()].clone() }) }
+    if pose[0] == 3.0 && all_rest(pose[1..7]) { .Some(.RemoveKey { at }) } else { .None }
+}
+
+/// clock_text writes a time in seconds, or in minutes and seconds from 100 seconds on.
+priv fn clock_text(seconds: f64) -> str {
+    if seconds < 100.0 { return "${std.text.fmt_f64_fixed_ties_even(seconds, 1)} s" }
+    let whole = round_decimals(seconds, 0).to_u64()
+    "${whole / 60}:${two_digits(whole % 60)}"
+}
+
+/// two_digits writes a small number with a zero in front if it has only one digit.
+priv fn two_digits(value: u64) -> str { if value < 10 { "0$value" } else { "$value" } }
+
+/// edit_speed adds, moves, eases or removes a speed key, or removes all of them.
+priv fn edit_speed<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // An edit without an effect says nothing.
+    let values = scene_values(event, 7)?
+    let .Some(edit) = speed_edit(event.value, values) else { fail refused("The speed key edit is invalid") }
+    let after = host.edit_speed_keys(edit)?
+    if !after.is_changed { return }
+
+    // Say what the key does and how long the shot takes now.
+    let key = "Speed key at ${two_places(after.time)} s: ${two_places(after.speed)}x."
+    let output = "Output ${clock_text(after.seconds)}."
+    let message = match edit {
+        .AddKey { .. } | .MoveKey { .. } => "$key $output",
+        .SetEase { at, ease } => "Speed key ${at + 1} eases $ease.",
+        .RemoveKey { .. } => "Deleted the speed key. $output",
+        .Reset => "Speed reset to 1.0x.",
+    }
+    let step: Option<str> = if values[6] == 1.0 { .Some("anim:speed:${event.value.to_u64()}") } else { .None }
+    finish_scene(mut host, state, .Some(message), step)
+}

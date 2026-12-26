@@ -1,0 +1,142 @@
+namespace dolly_replay.index
+
+/// DEFAULT_STRIDE is the distance between keyframes in ticks (one second at 64 ticks per second).
+pub const DEFAULT_STRIDE: u32 = 64
+
+/// Options says how to build an index.
+@derive(Copy, Eq)
+pub struct Options {
+    /// stride is the distance between keyframes in ticks, or zero for DEFAULT_STRIDE.
+    pub stride: u32 = DEFAULT_STRIDE,
+    /// keeps_changes says whether the index holds the messages between keyframes.
+    /// It then needs more memory, but no more access to the file.
+    pub keeps_changes: bool = false,
+}
+
+/// Blob is an entity as one or more keyframes have it.
+@derive(Copy, Eq)
+priv struct Blob {
+    /// index is the number of the entity.
+    priv index: u32,
+    /// class is the number of its class.
+    priv class: u32,
+    /// serial tells entities apart that use the same index.
+    priv serial: u32,
+    /// extra is a number that the game sends with each new entity.
+    priv extra: u32,
+    /// is_active is false while the entity is dormant.
+    priv is_active: bool,
+    /// chunk is the number of the chunk that holds the values.
+    priv chunk: u32,
+    /// start is their place in the chunk after decompression.
+    priv start: u32,
+    /// end is the place after them.
+    priv end: u32,
+}
+
+/// Keyframe is a match at the start of a stride.
+priv struct Keyframe {
+    /// tick is the last tick with a record at or before the start of the stride.
+    priv tick: u32,
+    /// server_tick is the server tick then.
+    priv server_tick: u32,
+    /// blobs holds the numbers of the entities' blobs in ascending order.
+    priv blobs: Vec<u32>,
+    /// tables holds the string tables. Keyframes share the tables that do not change.
+    priv tables: FrozenTables,
+}
+
+/// Segment is a part of the file that a player can start from. Each one but the first starts with a full packet.
+@derive(Copy, Eq)
+pub struct Segment {
+    /// start is the offset of the first record.
+    pub start: u64,
+    /// end is the offset after the last one.
+    pub end: u64 = 0,
+    /// tick is the tick of the first record.
+    pub tick: u32 = 0,
+}
+
+/// Stats counts what an index holds.
+@derive(Eq)
+pub struct Stats {
+    /// records counts the records from the start of the match to the end of the recording.
+    pub records: u64 = 0,
+    /// messages counts the network messages.
+    pub messages: u64 = 0,
+    /// keyframes counts the keyframes.
+    pub keyframes: u64 = 0,
+    /// blobs counts the different entities in them.
+    pub blobs: u64 = 0,
+    /// blob_bytes is their size.
+    pub blob_bytes: u64 = 0,
+    /// chunk_bytes is their size in the index.
+    pub chunk_bytes: u64 = 0,
+    /// change_bytes is the size of the messages between keyframes, if the index holds them.
+    pub change_bytes: u64 = 0,
+    /// particle_messages counts the messages about particles.
+    pub particle_messages: u64 = 0,
+    /// spawn_group_loads counts the spawn groups that the server loads during the match.
+    pub spawn_group_loads: u64 = 0,
+}
+
+/// Index finds the state of a match at any tick. It never changes after build, so many readers can share it.
+/// The caller must release it, or put it into a Shared and release every share with release_shared.
+pub struct Index {
+    /// signon is what the replay holds before the match.
+    pub signon: Signon,
+    /// stride is the distance between keyframes in ticks.
+    pub stride: u32,
+    /// first_tick is the first tick of the match.
+    pub first_tick: u32 = 0,
+    /// last_tick is the last one.
+    pub last_tick: u32 = 0,
+    /// segments holds the parts of the file in order.
+    pub segments: Vec<Segment> = [],
+    /// offsets holds, for each tick, the offset of the first record at the tick or later.
+    pub offsets: Vec<u64> = [],
+    /// tail holds the record that ends the match and the ones after it.
+    pub tail: Vec<dolly_replay.demofile.Record> = [],
+    /// particles holds the particles of the match.
+    pub particles: dolly_replay.particles.Index,
+    /// spawn_groups holds the messages that load or change spawn groups, by tick.
+    pub spawn_groups: Vec<Dated> = [],
+    /// stats counts what the index holds.
+    pub stats: Stats = Stats {},
+    /// keyframes holds the keyframes.
+    priv keyframes: Vec<Keyframe>,
+    /// slots holds the number of the keyframe for each stride, or none while the index is not complete.
+    priv slots: Vec<Option<u32>> = [],
+    /// blobs holds the entities of the keyframes.
+    priv blobs: Vec<Blob> = [],
+    /// chunks holds the values of the entities as compressed blocks.
+    priv chunks: Vec<Vec<u8>> = [],
+    /// keeps_changes says whether changes is complete.
+    priv keeps_changes: bool,
+    /// changes holds, for each stride, the messages after its keyframe up to the next one, in one block or more.
+    priv changes: Vec<Vec<Vec<u8>>> = [],
+}
+
+/// release frees the index.
+pub fn Index.release(move ix: Index) {
+    let Index { signon, keyframes, .. } = move ix
+    signon.release()
+    keyframes.drain_with { move keyframe =>
+        let Keyframe { tables, .. } = move keyframe
+        tables.release()
+    }
+}
+
+/// release_shared gives up a share of an index. The last one frees it.
+pub fn release_shared(move index: Shared<Index>) { index.release_with { move ix => ix.release() } }
+
+/// new_index returns an index that knows only the signon.
+priv fn new_index(move signon: Signon, options: Options) -> Index {
+    Index {
+        signon: move signon, stride: if options.stride == 0 { DEFAULT_STRIDE } else { options.stride },
+        particles: dolly_replay.particles.Index.new([], 0), keyframes: Vec.new_linear<Keyframe>(), keeps_changes: options.keeps_changes,
+    }
+}
+
+/// slot_tick returns the tick that the keyframe of a stride is for. Before the match there is nothing to show.
+priv fn slot_tick(ix: Index, slot: u64) -> u32 { std.num.max(slot.to_u32() * ix.stride, ix.first_tick) }

@@ -1,0 +1,150 @@
+namespace dolly_collab
+
+/// SoftLock is one peer's claim to edit an object.
+@derive(Copy, Eq, Show)
+pub struct SoftLock {
+    /// uid is the locked object.
+    pub uid: u64,
+    /// owner is the peer that holds the lock.
+    pub owner: u64,
+    /// expires_ms is the wall time at which the lock ends.
+    pub expires_ms: u64,
+}
+
+/// LockLabel is how a lock's owner appears to other peers.
+@derive(Eq, Show)
+pub struct LockLabel {
+    /// name is the owner's name.
+    pub name: str,
+    /// color is the owner's 0xRRGGBBAA color.
+    pub color: u32,
+}
+
+/// Override says whether the host may act on a lock of another peer.
+@derive(Copy, Eq)
+pub enum Override {
+    /// Refused leaves locks of other peers alone.
+    Refused,
+    /// Allowed lets the host take or release any lock.
+    Allowed,
+}
+
+/// SoftLockTable holds the advisory edit locks of a room, at most one for each object.
+/// Every method takes the wall time and first drops the locks that have expired.
+pub struct SoftLockTable {
+    /// ttl_ms is the lifetime of a lock that nobody renews.
+    priv ttl_ms: u64,
+    /// locks maps each object to its lock.
+    priv locks: std.BTreeMap<u64, SoftLock>,
+}
+
+/// new returns an empty table whose locks last for a time in milliseconds.
+pub fn SoftLockTable.new(ttl_ms: u64) -> SoftLockTable { SoftLockTable { ttl_ms, locks: std.BTreeMap.new() } }
+
+/// expire drops the locks that have expired and returns their objects in order.
+pub fn SoftLockTable.expire(mut table: SoftLockTable, now_ms: u64) -> Vec<u64> {
+    let gone: Vec<u64> = []
+    table.locks.for_each { uid, lock => if lock.expires_ms <= now_ms { gone.push(uid) } }
+    for uid in gone { let _ = table.locks.remove(uid) }
+    gone
+}
+
+/// owner returns the peer that holds an object's lock.
+pub fn SoftLockTable.owner(mut table: SoftLockTable, uid: u64, now_ms: u64) -> Option<u64> {
+    let _ = table.expire(now_ms)
+    if table.locks.get_view(uid) is .Some(lock) { .Some(lock.owner) } else { .None }
+}
+
+/// is_locked_by_other reports whether a different peer holds an object's lock.
+pub fn SoftLockTable.is_locked_by_other(mut table: SoftLockTable, uid: u64, peer_id: u64, now_ms: u64) -> bool {
+    if table.owner(uid, now_ms) is .Some(owner) { owner != peer_id } else { false }
+}
+
+/// acquire takes or renews a lock and reports whether the peer holds it. It fails for a number that is no object ID.
+pub fn SoftLockTable.acquire(mut table: SoftLockTable, uid: u64, peer_id: u64, host: Override, now_ms: u64) -> bool fails { ProtocolError } {
+    if !is_uid(uid) { fail bad_request("not a lockable object: $uid") }
+    if table.is_locked_by_other(uid, peer_id, now_ms) && host == .Refused { return false }
+    table.locks.insert(uid, SoftLock { uid, owner: peer_id, expires_ms: now_ms + table.ttl_ms })
+    true
+}
+
+/// renew extends a lock that the peer still holds.
+pub fn SoftLockTable.renew(mut table: SoftLockTable, uid: u64, peer_id: u64, now_ms: u64) -> bool {
+    if table.owner(uid, now_ms) != .Some(peer_id) { return false }
+    table.locks.insert(uid, SoftLock { uid, owner: peer_id, expires_ms: now_ms + table.ttl_ms })
+    true
+}
+
+/// release drops a lock and reports whether the peer was allowed to.
+pub fn SoftLockTable.release(mut table: SoftLockTable, uid: u64, peer_id: u64, host: Override, now_ms: u64) -> bool {
+    let .Some(owner) = table.owner(uid, now_ms) else { return false }
+    if owner != peer_id && host == .Refused { return false }
+    table.locks.remove(uid).is_some()
+}
+
+/// release_all_for_peer drops every lock of a peer and returns the objects that were still locked.
+pub fn SoftLockTable.release_all_for_peer(mut table: SoftLockTable, peer_id: u64, now_ms: u64) -> Vec<u64> {
+    let held = table.held_by(peer_id, now_ms)
+    for uid in held { let _ = table.locks.remove(uid) }
+    held
+}
+
+/// held_by returns the objects that a peer has locked, in order.
+pub fn SoftLockTable.held_by(mut table: SoftLockTable, peer_id: u64, now_ms: u64) -> Vec<u64> {
+    [lock.uid for lock in table.entries(now_ms) if lock.owner == peer_id]
+}
+
+/// entries returns the active locks in object order.
+pub fn SoftLockTable.entries(mut table: SoftLockTable, now_ms: u64) -> Vec<SoftLock> {
+    let _ = table.expire(now_ms)
+    let locks: Vec<SoftLock> = []
+    table.locks.for_each { _, lock => locks.push(lock) }
+    locks
+}
+
+/// len returns the number of active locks.
+pub fn SoftLockTable.len(mut table: SoftLockTable, now_ms: u64) -> u64 {
+    let _ = table.expire(now_ms)
+    table.locks.len()
+}
+
+/// to_json returns the wire lock map from object to owner, label and expiry.
+/// The callback describes an owner, or returns none for a peer that has left.
+pub fn SoftLockTable.to_json(mut table: SoftLockTable, now_ms: u64, describe: |u64| -> Option<LockLabel>) -> std.json.Value {
+    let locks = std.json.object()
+    for lock in table.entries(now_ms) {
+        // The label sits between the owner and the expiry.
+        let entry = std.json.object()
+        entry.push("peer_id", json_from_uint(lock.owner))
+        if describe(lock.owner) is .Some(label) {
+            entry.push("name", json_from_text(label.name))
+            entry.push("color", json_from_uint(label.color.to_u64()))
+        }
+        entry.push("expires_at", json_from_uint(lock.expires_ms))
+        locks.push("${lock.uid}", entry.finish())
+    }
+    locks.finish()
+}
+
+/// load replaces the table with a room's lock map. Malformed rows are skipped.
+pub fn SoftLockTable.load(mut table: SoftLockTable, map: std.json.Value) {
+    // Anything but an object clears the table.
+    table.locks.clear()
+    let .Object { keys, values } = map else { return }
+    for index in 0..keys.len() {
+        if read_lock(keys[index], values[index]) is .Some(lock) { table.locks.insert(lock.uid, lock) }
+    }
+}
+
+/// read_lock reads one row of a wire lock map.
+priv fn read_lock(key: str, row: std.json.Value) -> Option<SoftLock> {
+    // Both IDs must be valid.
+    let .Some(uid) = parse_uid(key) else { return .None }
+    let .Some(member) = json_field(row, "peer_id") else { return .None }
+    let .Some(owner) = uid_from_json(member) else { return .None }
+
+    // A time before the epoch is as expired as the epoch.
+    let .Some(expiry) = json_field(row, "expires_at") else { return .None }
+    let .Some(expires) = json_float(expiry) else { return .None }
+    .Some(SoftLock { uid, owner, expires_ms: std.num.max(expires, 0.0).to_u64() })
+}

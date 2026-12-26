@@ -1,0 +1,57 @@
+namespace dolly_ui.app.dialogs
+
+/// COPY_LABEL labels the error dialog copy button before clicking.
+pub const COPY_LABEL: str = "Copy error details"
+
+/// COPIED_LABEL labels the error dialog copy button after copying.
+pub const COPIED_LABEL: str = "Copied"
+
+/// OK_LABEL labels the standard dialog dismiss button.
+pub const OK_LABEL: str = "OK"
+
+/// format_error_details formats the clipboard payload matching dialogs.format_error_details.
+pub fn format_error_details(title: str, message: str, version: str) -> str {
+    let clean_title = std.text.trim(title)
+    let headline = if clean_title != "" {
+        "Deadlock Dolly $version | $clean_title"
+    } else {
+        "Deadlock Dolly $version"
+    }
+    let body = std.text.trim(message)
+    if body != "" { "$headline\n$body" } else { headline }
+}
+
+/// ErrorDialogState tracks copy-feedback and dismissal for the native error dialog.
+@derive(Eq)
+pub struct ErrorDialogState {
+    /// title is the error dialog title.
+    pub title: str,
+    /// message is the user-visible error message.
+    pub message: str,
+    /// details is the formatted clipboard payload.
+    pub details: str,
+    /// is_copied is true while showing COPIED_LABEL.
+    pub is_copied: bool = false,
+    /// is_open is true until OK or close is triggered.
+    pub is_open: bool = true,
+}
+
+/// new creates an open ErrorDialogState with pre-formatted details.
+pub fn ErrorDialogState.new(title: str, message: str, version: str) -> ErrorDialogState {
+    let details = format_error_details(title, message, version)
+    ErrorDialogState { title: title.clone(), message: message.clone(), details }
+}
+
+/// copy_label returns COPIED_LABEL after copy or COPY_LABEL otherwise.
+pub fn ErrorDialogState.copy_label(state: ErrorDialogState) -> str {
+    if state.is_copied { COPIED_LABEL } else { COPY_LABEL }
+}
+
+/// mark_copied switches the copy button label to COPIED_LABEL.
+pub fn ErrorDialogState.mark_copied(mut state: ErrorDialogState) { state.is_copied = true }
+
+/// reset_copy restores the copy button label after the feedback timer fires.
+pub fn ErrorDialogState.reset_copy(mut state: ErrorDialogState) { state.is_copied = false }
+
+/// dismiss closes the error dialog.
+pub fn ErrorDialogState.dismiss(mut state: ErrorDialogState) { state.is_open = false }

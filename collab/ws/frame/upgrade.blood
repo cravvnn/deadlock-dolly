@@ -1,0 +1,87 @@
+namespace dolly_collab
+
+/// SOCKET_GUID is the text that the web socket protocol adds to a key before hashing it.
+priv const SOCKET_GUID: str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+/// SOCKET_KEY_BYTES is the number of random bytes in the key of a request.
+pub const SOCKET_KEY_BYTES: u64 = 16
+
+/// USER_AGENT names this program to servers.
+priv const USER_AGENT: str = "DeadlockDolly-Collab/1"
+
+/// ROOM_PATH starts the path of every room.
+priv const ROOM_PATH: str = "/room/"
+
+/// accept_key returns the answer to the key of a request, which proves that a server speaks the web socket protocol.
+/// The hash keeps no secret, so the age of SHA-1 does not matter here.
+pub fn accept_key(key: str) -> str { std.enc.base64_str(std.crypto.sha1("$key$SOCKET_GUID"), .Standard) }
+
+/// upgrade_request returns the request that opens a web socket. The key is SOCKET_KEY_BYTES random bytes in base64.
+pub fn upgrade_request(address: SocketAddress, key: str) -> str {
+    let about = "Host: ${address.host_header}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+    let socket = "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\nUser-Agent: $USER_AGENT\r\n"
+    "GET ${address.path} HTTP/1.1\r\n$about$socket\r\n"
+}
+
+/// check_upgrade_response fails unless a server accepted the request with a key.
+pub fn check_upgrade_response(head: HttpHead, key: str) fails { HandshakeError } {
+    // The status is the second word.
+    let words = head.start.split(" ")
+    if words.len() < 2 || !words[0].starts_with("HTTP/1.1") { fail bad_handshake("bad status line: ${std.text.fmt_quoted(head.start)}") }
+    if words[1] != "101" { fail bad_handshake("server refused the upgrade: ${head.start[words[0].len() + 1..]}") }
+
+    // A cache or an ordinary web server fails here.
+    if !is_web_socket(head) { fail bad_handshake("server did not upgrade to websocket") }
+    if head.header("sec-websocket-accept") != accept_key(key) { fail bad_handshake("bad Sec-WebSocket-Accept") }
+}
+
+/// UpgradeRequest is a request for a web socket.
+@derive(Eq, Show)
+pub struct UpgradeRequest {
+    /// path is what the client asks for.
+    pub path: str,
+    /// key is what accept_key answers.
+    pub key: str,
+}
+
+/// read_upgrade_request reads the head of a request, or fails with the response that refuses it.
+pub fn read_upgrade_request(head: HttpHead) -> UpgradeRequest fails { HttpRefusal } {
+    // Read the request line.
+    let words = head.start.split(" ")
+    if words.len() != 3 || words[0] != "GET" || !words[2].starts_with("HTTP/1.1") {
+        fail HttpRefusal { status: .BadRequest, body: "expected GET over HTTP/1.1" }
+    }
+
+    // Tell other clients what to use.
+    if !is_web_socket(head) { fail HttpRefusal { status: .UpgradeRequired, body: "websocket only", header: "Upgrade: websocket" } }
+    if head.header("sec-websocket-version") != "13" {
+        fail HttpRefusal { status: .UpgradeRequired, body: "websocket version 13 only", header: "Sec-WebSocket-Version: 13" }
+    }
+
+    // The key has a fixed size.
+    let key = head.header("sec-websocket-key")
+    let decoded = try std.enc.base64_decode_vec(key, .Standard)
+    let size = if decoded is .Ok(bytes) { bytes.len() } else { 0 }
+    if size != SOCKET_KEY_BYTES { fail HttpRefusal { status: .BadRequest, body: "bad Sec-WebSocket-Key" } }
+    UpgradeRequest { path: words[1].clone(), key: move key }
+}
+
+/// upgrade_response returns the response that opens a web socket.
+pub fn upgrade_response(key: str) -> str {
+    let accept = "Sec-WebSocket-Accept: ${accept_key(key)}\r\n"
+    "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n$accept\r\n"
+}
+
+/// room_in_path returns the bare room code in a path such as /room/ABC234, or none for a path that names no room.
+pub fn room_in_path(path: str) -> Option<str> {
+    // The code ends at a slash or the query.
+    if !path.starts_with(ROOM_PATH) { return .None }
+    let start = ROOM_PATH.len()
+    let end = start
+    while end < path.len() && !(path.byte(end) is '/' | '?' | '#') { end = end + 1 }
+
+    // Only a query may follow.
+    let rest = if end < path.len() && path.byte(end) == '/' { end + 1 } else { end }
+    if rest < path.len() && path.byte(rest) != '?' { return .None }
+    normalize_room_code(path[start..end])
+}

@@ -1,0 +1,104 @@
+namespace dolly_replay.fetch
+
+/// STEAM_GC_SOURCE names the Steam helper as the source of a replay.
+pub const STEAM_GC_SOURCE: str = "steam_gc"
+
+/// GC_TIMEOUT_S is how long the Steam helper may take by default, in seconds.
+pub const GC_TIMEOUT_S: f64 = 15.0
+
+/// MAX_LOGGED_CHARACTERS is how much of the helper's error output goes into the log.
+priv const MAX_LOGGED_CHARACTERS: u64 = 200
+
+/// SteamGCHelperSaltResolver asks a helper program on this computer that uses the user's own Steam session.
+/// It never sees a password. The program gets the arguments --match-id NUMBER --json and writes one JSON object.
+@derive(Eq, Show)
+pub struct SteamGCHelperSaltResolver {
+    /// helper_path is the program, or empty if the user has none.
+    pub helper_path: str = "",
+    /// timeout_s is how long the program may take, in seconds.
+    pub timeout_s: f64 = GC_TIMEOUT_S,
+}
+
+impl SaltResolver for SteamGCHelperSaltResolver {
+    /// source_name returns the name of the source.
+    fn source_name(resolver: SteamGCHelperSaltResolver) -> str { STEAM_GC_SOURCE }
+
+    /// question runs the helper if there is one.
+    fn question(resolver: SteamGCHelperSaltResolver, match_id: MatchId) -> SaltQuestion {
+        let program = trim_space(resolver.helper_path)
+        if program.is_empty() { return .Skip }
+        .Run { program, arguments: ["--match-id", "${match_id.number()}", "--json"], timeout_s: std.num.max(0.5, resolver.timeout_s) }
+    }
+
+    /// read_reply reads the output of the helper. A helper that is of no use leaves the match to the next resolver.
+    fn read_reply(resolver: SteamGCHelperSaltResolver, match_id: MatchId, reply: SaltReply, now: u64) -> SaltAnswer fails { ReplayFetchError } {
+        // Only a program that ended well has something to say.
+        let number = match_id.number()
+        let .Ran { run } = reply else { return .Nothing { reason: "" } }
+        let output: Vec<u8> = []
+        match run {
+            .Missing => return .Nothing { reason: "" },
+            .Cancelled => fail .Cancelled,
+            .TimedOut => return .Nothing { reason: "Steam GC helper timed out for match $number; falling back." },
+            .Failed { detail } => return .Nothing { reason: "Steam GC helper did not start for match $number: $detail" },
+            .Exited { status, stdout, stderr } => {
+                if status != 0 {
+                    let said = first_characters(trim_space(std.text.from_utf8_lossy(if stderr.is_empty() { stdout } else { stderr })), MAX_LOGGED_CHARACTERS)
+                    return .Nothing { reason: "Steam GC helper exited with status $status for match $number: $said" }
+                }
+                output = stdout.clone()
+            },
+        }
+
+        // Read what it says.
+        let parsed = try std.json.Value.parse(std.text.from_utf8_lossy(output))
+        let .Ok(payload) = parsed else { return .Nothing { reason: "Steam GC helper returned non-JSON output for match $number; falling back." } }
+        read_gc_answer(match_id, payload, now)?
+    }
+}
+
+/// first_characters returns at most the given number of characters from the start.
+priv fn first_characters(text: str, limit: u64) -> str {
+    let end: u64 = 0
+    for _ in 0..limit {
+        if end == text.len() { break }
+        end += std.text.scalar_len(text.byte(end))
+    }
+    text[..end].clone()
+}
+
+/// read_gc_answer reads the answer of the helper at a time in seconds since 1970. It fails when the answer settles that there is no replay to get now.
+priv fn read_gc_answer(match_id: MatchId, payload: std.json.Value, now: u64) -> SaltAnswer fails { ReplayFetchError } {
+    // Look at the status. An answer without one counts as a success.
+    if !payload.is_object() { return .Nothing { reason: "" } }
+    let number = match_id.number()
+    let valid_through = positive_field(payload, "replay_valid_through")
+    let result: Option<GcResult> = if payload.get_view("result") is .Some(field) { parse_gc_result(field) } else { .None }
+    match result ?? .Success {
+        .Success => {},
+        .InvalidMatch => fail .Expired { match_id, detail: "Steam GC reported match $number as invalid or expired.", status: .None, url: "", valid_through },
+        .MatchInFlight => fail .Unavailable { detail: "Match $number is still in progress on Valve's servers. Wait until the match finishes and try again." },
+        other => return .Nothing { reason: "Steam GC returned status ${other.name()} for match $number; falling back." },
+    }
+    if (valid_through ?? now) < now {
+        fail .Expired { match_id, detail: "Steam GC reports that match $number's replay retention window has elapsed.", status: .None, url: "", valid_through }
+    }
+
+    // The coordinator calls the server of the replay its group.
+    let has_group = if payload.get_view("replay_group_id") is .Some(group) { !group.is_null() } else { false }
+    let processing_through = positive_field(payload, "replay_processing_through")
+    let salts = MatchSaltResult {
+        match_id,
+        cluster_id: positive_field(payload, if has_group { "replay_group_id" } else { "cluster_id" }),
+        replay_salt: positive_field(payload, "replay_salt"),
+        metadata_salt: positive_field(payload, "metadata_salt"),
+        demo_url: text_field(payload, "demo_url"),
+        source: STEAM_GC_SOURCE,
+        replay_valid_through: valid_through,
+        replay_processing_through: processing_through,
+        expected_sha256: text_field(payload, "sha256"),
+    }
+    if salts.has_replay_download() { return .Found { salts } }
+    if (processing_through ?? 0) > now { fail .Unavailable { detail: "Match $number replay is still processing on Valve's servers. Try again shortly." } }
+    .Nothing { reason: "" }
+}

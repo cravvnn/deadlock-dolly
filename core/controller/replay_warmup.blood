@@ -1,0 +1,344 @@
+namespace dolly_core.controller
+
+/// WARMUP_SECONDS is the usual time that the effects of a replay run before a shot.
+pub const WARMUP_SECONDS: f64 = 2.0
+
+/// ShotClock is the part of a shot that says when it plays.
+@derive(Copy, Eq)
+pub struct ShotClock {
+    /// start_tick is the tick of the replay at which the shot starts.
+    pub start_tick: i64,
+    /// tick_rate is the number of ticks in a second.
+    pub tick_rate: f64,
+    /// duration is the length of the shot in seconds.
+    pub duration: f64,
+    /// warmup_seconds is how long the effects run before the shot, or 0 to skip that.
+    pub warmup_seconds: f64 = WARMUP_SECONDS,
+}
+
+/// ReplayState is where the replay is. A part that the game does not tell is none.
+@derive(Copy, Eq)
+pub struct ReplayState {
+    /// tick is the present tick.
+    pub tick: Option<i64> = .None,
+    /// total_ticks is the length of the replay.
+    pub total_ticks: Option<i64> = .None,
+}
+
+/// SeekReport says how the last jump in the replay ended.
+@derive(Copy, Eq)
+pub struct SeekReport {
+    /// is_verified says whether the game confirmed the tick.
+    pub is_verified: bool = false,
+    /// tick is where the replay stopped, or none if nobody knows.
+    pub tick: Option<i64> = .None,
+    /// offset is how far the clock of the game is ahead of the ticks of the replay.
+    pub offset: Option<i64> = .None,
+}
+
+/// NativeStatus is what Dolly's plugin in the game reports.
+@derive(Eq)
+pub struct NativeStatus {
+    /// tick is the present tick.
+    pub tick: i64,
+    /// is_paused says whether the replay stands still.
+    pub is_paused: bool,
+    /// frame counts the frames that the game has drawn.
+    pub frame: i64,
+    /// fault says why the plugin cannot be used for this replay, or is empty.
+    pub fault: str = "",
+}
+
+/// WarmupHost is what a warmup has to know and do beside the console.
+pub trait WarmupHost {
+    /// check_cancelled fails when the user has cancelled.
+    fn check_cancelled(mut host: Self) fails { GameFault }
+    /// has_command says whether the game knows a command.
+    fn has_command(mut host: Self, name: str) -> bool
+    /// packet_total returns the number of ticks in the list of packets of the replay file, or none if there is no such list.
+    fn packet_total(mut host: Self) -> Option<i64> fails { GameFault }
+    /// packet_after returns the first tick with a packet at or after a tick.
+    fn packet_after(mut host: Self, tick: i64) -> Option<i64>
+    /// require_replay asks the game for the state of the replay, and fails if it is not the open one. The state has a tick if the caller needs it.
+    fn require_replay(mut host: Self, needs_tick: bool, limit_seconds: Option<f64> = .None) -> ReplayState fails { GameFault }
+    /// seek_replay jumps to a tick, pauses there and returns the tick at which the replay stopped.
+    fn seek_replay(mut host: Self, tick: i64) -> i64 fails { GameFault }
+    /// last_seek returns how the last jump ended.
+    fn last_seek(mut host: Self) -> SeekReport
+    /// note_settled is told that the replay ran on from the last jump and now stands at a tick.
+    fn note_settled(mut host: Self, tick: i64)
+    /// calibrate_camera checks the camera at the start of the shot.
+    fn calibrate_camera(mut host: Self, start: f64, tick: i64) fails { GameFault }
+    /// release_camera takes the camera from Dolly's plugin.
+    fn release_camera(mut host: Self) fails { GameFault }
+    /// hold_start makes the plugin hold the first view of the shot, without the tracks, the settings and the confetti of the shot. They have to
+    /// begin with the shot itself. A later stop has to release the camera even if this fails.
+    fn hold_start(mut host: Self, start: f64) fails { GameFault }
+    /// detach_view takes the view from the player that the game follows.
+    fn detach_view(mut host: Self) fails { GameFault }
+    /// native_status returns what the plugin reports.
+    fn native_status(mut host: Self) -> NativeStatus fails { GameFault }
+    /// note_speed_changed is called before a command that changes the replay speed, so that a stop restores it.
+    fn note_speed_changed(mut host: Self)
+    /// suspend_debug_view hides a debug view of the scene for the time of the warmup, or shows it again.
+    fn suspend_debug_view(mut host: Self, is_suspended: bool)
+    /// show_message shows a text while the replay does not play.
+    fn show_message(mut host: Self, message: str)
+}
+
+/// PacketStart is a start of a shot that moved to the next tick with a packet.
+@derive(Copy, Eq)
+pub struct PacketStart {
+    /// requested is the tick that the shot asked for.
+    pub requested: i64,
+    /// actual is the tick with the packet.
+    pub actual: i64,
+}
+
+/// Positioned is a replay that stands at the start of a shot.
+@derive(Copy, Eq)
+pub struct Positioned {
+    /// tick is the tick of the start.
+    pub tick: i64,
+    /// boundary says how the start moved, if it did.
+    pub boundary: Option<PacketStart> = .None,
+}
+
+/// SkipReason says why a warmup did not run.
+@derive(Copy, Eq)
+pub enum SkipReason {
+    /// Disabled means that the shot does not want one.
+    Disabled,
+    /// NoNativeEditor means that Dolly's plugin does not run in the game.
+    NoNativeEditor,
+    /// NoSeekClock means that the last jump did not tell the clock of the game.
+    NoSeekClock,
+    /// ShortHistory means that the replay starts too late.
+    ShortHistory,
+    /// NoPauseCommand means that the game cannot pause at a tick.
+    NoPauseCommand,
+    /// NoLeadInPacket means that the file has no packet between the lead and the shot.
+    NoLeadInPacket,
+}
+
+/// name returns the name of a reason in a diagnostics file.
+pub fn SkipReason.name(reason: SkipReason) -> str {
+    match reason {
+        .Disabled => "disabled",
+        .NoNativeEditor => "native_editor_unavailable",
+        .NoSeekClock => "seek_clock_unavailable",
+        .ShortHistory => "insufficient_replay_history",
+        .NoPauseCommand => "pause_command_unavailable",
+        .NoLeadInPacket => "no_lead_in_packet",
+    }
+}
+
+/// SettledStart is a warmup that worked.
+@derive(Copy, Eq)
+pub struct SettledStart {
+    /// lead_tick is where the warmup started.
+    pub lead_tick: i64,
+    /// server_tick is the tick of the game at which it paused.
+    pub server_tick: i64,
+    /// simulated_seconds is how long the effects ran.
+    pub simulated_seconds: f64,
+    /// pause says how the plugin confirmed the pause.
+    pub pause: PauseProof,
+}
+
+/// WarmupOutcome is how far a warmup came.
+@derive(Copy, Eq)
+pub enum WarmupOutcome {
+    /// Unfinished means that it failed or still runs.
+    Unfinished,
+    /// Skipped means that the replay did not have to move, or could not.
+    Skipped(SkipReason),
+    /// Settled means that the replay stands at the start of the shot with its effects.
+    Settled(SettledStart),
+}
+
+/// WarmupReport describes a warmup for the diagnostics.
+@derive(Eq)
+pub struct WarmupReport {
+    /// seconds is how long the effects should run.
+    pub seconds: f64 = 0.0,
+    /// target_tick is the start of the shot.
+    pub target_tick: i64 = 0,
+    /// outcome is how far it came.
+    pub outcome: WarmupOutcome = WarmupOutcome.Unfinished,
+    /// watch is what the plugin reported meanwhile.
+    pub watch: PauseWatch = PauseWatch {},
+}
+
+/// ReplayWarmup runs the effects of a replay before a shot. A jump leaves the replay without smoke, sparks and trails, so Dolly jumps to an
+/// earlier tick and lets the game run up to the start.
+@derive(Eq)
+pub struct ReplayWarmup {
+    /// is_active says whether a warmup runs. The replay moves then although no shot plays.
+    pub is_active: bool = false,
+    /// report describes the last warmup, even after a failure.
+    pub report: WarmupReport = WarmupReport {},
+}
+
+/// lead_ticks returns the ticks of a warmup.
+priv fn lead_ticks(clock: ShotClock, seconds: f64) -> i64 { (seconds * clock.tick_rate).round_ties_even().to_i64() }
+
+/// seek_game_tick_offset reads from the answer to a jump how far the clock of the game is ahead of the replay. It never guesses: without
+/// exactly one answer for the tick it returns none.
+pub fn seek_game_tick_offset(output: str, target: i64) -> Option<i64> {
+    let found: Option<i64> = .None
+    let parts = std.text.split(output, SEEK_ANSWER)
+    for at in 1..parts.len() {
+        let .Some((demo, game)) = seek_ticks(parts[at]) else { continue }
+        if demo != target || game > 0x7fffffff { continue }
+        if found is .Some(known) { if known != game - demo { return .None } }
+        found = .Some(game - demo)
+    }
+    found
+}
+
+/// SEEK_ANSWER starts the line that the game prints after a jump.
+priv const SEEK_ANSWER: str = "Demo Skipping:"
+
+/// seek_ticks reads the two ticks after SEEK_ANSWER, such as " skipping to demo tick 100 (game tick 612)".
+priv fn seek_ticks(text: str) -> Option<(i64, i64)> {
+    // Read the tick of the replay.
+    let start = after_spaces(text)
+    let forward = after(start, "skipping forward to demo tick ")
+    let known = if forward.is_some() { forward } else { after(start, "skipping to demo tick ") }
+    let .Some(tail) = known else { return .None }
+    let .Some((demo, gap)) = leading_number(tail) else { return .None }
+
+    // Read the tick of the game, with a space between them.
+    let next = after_spaces(gap)
+    if next.len() == gap.len() { return .None }
+    let .Some(inner) = after(next, "(game tick ") else { return .None }
+    let .Some((game, end)) = leading_number(inner) else { return .None }
+    if end.starts_with(")") { .Some((demo, game)) } else { .None }
+}
+
+/// after returns the text behind a start, or none if the text starts in another way.
+priv fn after(text: str, start: str) -> Option<str> { if text.starts_with(start) { .Some(text[start.len()..text.len()].clone()) } else { .None } }
+
+/// after_spaces returns a text without the white space at its start.
+priv fn after_spaces(text: str) -> str {
+    let at: u64 = 0
+    while at < text.len() {
+        let next = std.text.decode_char(text, at)
+        if !is_space(next.c) { break }
+        at += next.len
+    }
+    text[at..text.len()].clone()
+}
+
+/// leading_number returns the whole number at the start of a text and the text behind it.
+priv fn leading_number(text: str) -> Option<(i64, str)> {
+    let end: u64 = 0
+    while end < text.len() && std.text.is_ascii_digit(text.byte(end)) { end += 1 }
+    if end == 0 { return .None }
+    .Some((std.num.parse_i64(text[0..end]) ?? std.i64.MAX, text[end..text.len()].clone()))
+}
+
+/// ForwardPlan is a warmup that needs only one jump, because the replay is still before it.
+@derive(Copy, Eq)
+priv struct ForwardPlan {
+    /// lead is the tick to jump to.
+    lead: i64,
+    /// goal is the start of the shot.
+    goal: Positioned,
+}
+
+/// plan_forward returns the jump to the start of a warmup, or none if the replay has to jump to the shot itself first.
+priv fn plan_forward<H: GameState + WarmupHost>(mut host: H, clock: ShotClock, start: f64) -> Option<ForwardPlan> fails { GameFault } {
+    // Leave the shot alone if a warmup cannot run.
+    if !clock.warmup_seconds.is_finite() || clock.warmup_seconds <= 0.0 || !host.has_native_flight() { return .None }
+    if !host.has_command(PAUSE_COMMAND) || host.is_recording() { return .None }
+    let requested = (clock.start_tick.to_f64() + start * clock.tick_rate).round_ties_even().to_i64()
+    if requested <= 0 { return .None }
+
+    // The game can only stop at a tick with a packet.
+    let goal = Positioned { tick: requested }
+    let total = host.packet_total()?
+    if total is .Some(ticks) {
+        let actual = host.packet_after(requested) ?? requested
+        if actual != requested {
+            let live = host.require_replay(true)?
+            if live.total_ticks is .Some(known) { if known != ticks { return .None } }
+            if (actual - clock.start_tick).to_f64() / clock.tick_rate > clock.duration { return .None }
+            goal = Positioned { tick: actual, boundary: .Some(PacketStart { requested, actual }) }
+        }
+    }
+
+    // The warmup starts at such a tick too, and the replay must not have passed it.
+    let lead = goal.tick - lead_ticks(clock, clock.warmup_seconds)
+    if lead < 2 { return .None }
+    if total.is_some() {
+        lead = host.packet_after(lead) ?? goal.tick
+        if lead >= goal.tick { return .None }
+    }
+    let present = host.require_replay(false)?.tick ?? std.i64.MAX
+    if present > lead { .None } else { .Some(ForwardPlan { lead, goal }) }
+}
+
+/// PAUSE_COMMAND makes the game pause at a tick of its own clock.
+priv const PAUSE_COMMAND: str = "demo_pauseatservertick"
+
+/// jump_and_warm jumps straight to the start of the warmup and runs it. This saves the jump back that a warmup needs after a jump to the shot.
+/// It returns none if that is not possible. Then the caller jumps to the shot and calls warm.
+pub fn ReplayWarmup.jump_and_warm<H: GameConsole + GameState + WarmupHost>(
+    mut warmup: ReplayWarmup, mut host: H, clock: ShotClock, start: f64,
+) -> Option<Positioned> fails { GameFault } {
+    // Jump.
+    let .Some(plan) = plan_forward(mut host, clock, start)? else { return .None }
+    let lead = host.seek_replay(plan.lead)?
+    let seek = host.last_seek()
+    if seek.offset.is_none() || !seek.is_verified || lead >= plan.goal.tick { return .None }
+
+    // The shot starts later if its first packet does.
+    let actual_start = if plan.goal.boundary.is_some() { (plan.goal.tick - clock.start_tick).to_f64() / clock.tick_rate } else { start }
+    if warmup.run(mut host, clock, actual_start, plan.goal.tick, .Some(lead), false)? { .Some(plan.goal) } else { .None }
+}
+
+/// warm runs a warmup for a replay that stands at the start of a shot. It returns whether it ran. The report has the reason if it did not.
+pub fn ReplayWarmup.warm<H: GameConsole + GameState + WarmupHost>(
+    mut warmup: ReplayWarmup, mut host: H, clock: ShotClock, start: f64, target: i64, calibrates: bool,
+) -> bool fails { GameFault } {
+    warmup.run(mut host, clock, start, target, .None, calibrates)?
+}
+
+/// run checks whether a warmup can run and runs it. The replay stands at the lead if there is one, and otherwise at the target.
+priv fn ReplayWarmup.run<H: GameConsole + GameState + WarmupHost>(
+    mut warmup: ReplayWarmup, mut host: H, clock: ShotClock, start: f64, target: i64, lead: Option<i64>, calibrates: bool,
+) -> bool fails { GameFault } {
+    // Look for a reason not to run.
+    let is_valid = clock.warmup_seconds.is_finite() && clock.warmup_seconds >= 0.0
+    let seconds = if is_valid { clock.warmup_seconds } else { WARMUP_SECONDS }
+    warmup.report = WarmupReport { seconds, target_tick: target }
+    let seek = host.last_seek()
+    let first = lead ?? target - lead_ticks(clock, seconds)
+    if skip_reason(mut host, seconds, target, first, seek.is_verified && seek.offset.is_some() && seek.tick == .Some(lead ?? target)) is .Some(reason) {
+        warmup.report.outcome = .Skipped(reason)
+        return false
+    }
+    if host.is_recording() { fail refused(RECORDING) }
+
+    // Run it, and clean up in every case.
+    warmup.is_active = true
+    host.suspend_debug_view(true)
+    let plan = SettlePlan { clock, start, target, first, offset: seek.offset ?? 0, is_positioned: lead.is_some(), calibrates }
+    let done = try settle(mut host, plan, mut warmup.report)
+    host.suspend_debug_view(false)
+    warmup.is_active = false
+    done?
+    warmup.report.outcome is .Settled(_)
+}
+
+/// skip_reason returns why a warmup cannot run, or none.
+priv fn skip_reason<H: GameState + WarmupHost>(mut host: H, seconds: f64, target: i64, first: i64, has_clock: bool) -> Option<SkipReason> {
+    // The order decides which reason the diagnostics show.
+    if seconds <= 0.0 { return .Some(.Disabled) }
+    if !host.has_native_flight() { return .Some(.NoNativeEditor) }
+    if !has_clock { return .Some(.NoSeekClock) }
+    if first < 2 || first >= target { return .Some(.ShortHistory) }
+    if !host.has_command(PAUSE_COMMAND) { .Some(.NoPauseCommand) } else { .None }
+}

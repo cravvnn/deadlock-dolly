@@ -1,0 +1,123 @@
+namespace dolly_bridge
+
+/// ENGINE_LAYOUT_FIELDS names the offsets of an engine layout, in order.
+pub const ENGINE_LAYOUT_FIELDS: [str; 9] = ["demo_global", "demo_table", "engine_table", "playing", "active", "paused", "seeking", "tick", "filename"]
+/// TIER0_LAYOUT_FIELDS names the offsets of a tier0 layout, in order.
+pub const TIER0_LAYOUT_FIELDS: [str; 4] = ["table", "setter", "find", "data"]
+/// LAYOUT_LIMIT is the number of layouts that a document may have for one module.
+priv const LAYOUT_LIMIT: u64 = 16
+/// BUILD_LIMIT is the number of builds that a document may have for one module.
+priv const BUILD_LIMIT: u64 = 64
+
+/// EngineLayout locates the replay controls in `engine2.dll`.
+@derive(Eq)
+pub struct EngineLayout {
+    /// name identifies the layout.
+    pub name: str,
+    /// offsets lists the offsets of `ENGINE_LAYOUT_FIELDS`.
+    pub offsets: [u32; 9],
+}
+
+/// Tier0Layout locates the console variables in `tier0.dll`.
+@derive(Eq)
+pub struct Tier0Layout {
+    /// name identifies the layout.
+    pub name: str,
+    /// offsets lists the offsets of `TIER0_LAYOUT_FIELDS`.
+    pub offsets: [u32; 4],
+    /// data_slot is the place of the data function in the table: 41 or 43.
+    pub data_slot: u32,
+    /// is_extended is true when the variables have the longer form.
+    pub is_extended: bool,
+    /// season2_types tells whether the variables use the value types of the second season, if the document says so.
+    pub season2_types: Option<bool>,
+}
+
+/// BuildProfile is a build of a module that uses a named layout.
+@derive(Eq)
+pub struct BuildProfile {
+    /// sha256 is the module's SHA-256 hash.
+    pub sha256: str,
+    /// image_size is the module's size in memory.
+    pub image_size: u32,
+    /// layout is the name of its layout.
+    pub layout: str,
+}
+
+/// check_layout_name fails when a name is not 1 to 24 lowercase letters, digits, and underscores.
+priv fn check_layout_name(name: str, field: str) fails { BridgeError } {
+    let is_plain = std.bytes.of_str(name).all({ byte => is_ascii_digit(byte) || byte >= 'a' && byte <= 'z' || byte == '_' })
+    if name.is_empty() || name.len() > 24 || !is_plain { fail bad_definitions("${field} is not a layout name") }
+}
+
+/// parse_engine_layouts reads the layouts of `engine2.dll`.
+priv fn parse_engine_layouts(engine: std.json.Value) -> Vec<EngineLayout> fails { BridgeError } {
+    // Count the layouts.
+    let layouts: Vec<EngineLayout> = []
+    let value = definition_object(engine, "layouts", "engine.layouts")?
+    let names = member_names(value)
+    if names.len() > LAYOUT_LIMIT { fail bad_definitions("too many engine layouts") }
+
+    // Each layout has every offset and nothing else.
+    for name in names {
+        let field = "engine.layouts.${name}"
+        let data = definition_object(value, name, field)?
+        if !has_only(data, ENGINE_LAYOUT_FIELDS) || !has_all(data, ENGINE_LAYOUT_FIELDS) { fail bad_definitions("${field} has unexpected fields") }
+        let offsets = [0u32; 9]
+        for index in 0..9 { offsets[index] = definition_member(data, ENGINE_LAYOUT_FIELDS[index], field, RVA_LIMIT)? }
+        check_layout_name(name, "engine.layouts")?
+        layouts.push(EngineLayout { name: name.clone(), offsets })
+    }
+    layouts
+}
+
+/// parse_tier0_layouts reads the layouts of `tier0.dll`.
+priv fn parse_tier0_layouts(tier0: std.json.Value) -> Vec<Tier0Layout> fails { BridgeError } {
+    // Count the layouts.
+    let layouts: Vec<Tier0Layout> = []
+    let value = definition_object(tier0, "layouts", "tier0.layouts")?
+    let names = member_names(value)
+    if names.len() > LAYOUT_LIMIT { fail bad_definitions("too many tier0 layouts") }
+
+    // Read each one.
+    for name in names {
+        check_layout_name(name, "tier0.layouts")?
+        layouts.push(parse_tier0_layout(definition_object(value, name, "tier0.layouts.${name}")?, name)?)
+    }
+    layouts
+}
+
+/// parse_tier0_layout reads one layout of `tier0.dll`.
+priv fn parse_tier0_layout(data: std.json.Value, name: str) -> Tier0Layout fails { BridgeError } {
+    // Only the value types may be missing.
+    let field = "tier0.layouts.${name}"
+    let is_known = has_only(data, ["table", "setter", "find", "data", "data_slot", "extended", "season2_types"])
+    if !is_known || !has_all(data, ["table", "setter", "find", "data", "data_slot", "extended"]) { fail bad_definitions("${field} has unexpected fields") }
+    let offsets = [0u32; 4]
+    for index in 0..4 { offsets[index] = definition_member(data, TIER0_LAYOUT_FIELDS[index], field, RVA_LIMIT)? }
+
+    // Read the choices.
+    let data_slot = (data.get_view("data_slot") ?? NO_JSON).as_u64() ?? 0
+    if data_slot != 41 && data_slot != 43 { fail bad_definitions("${field}.data_slot is invalid") }
+    let season2_types: Option<bool> = if data.get_view("season2_types").is_some() { .Some(definition_switch(data, "season2_types", field)?) } else { .None }
+    Tier0Layout { name: name.clone(), offsets, data_slot: data_slot.to_u32(), is_extended: definition_switch(data, "extended", field)?, season2_types }
+}
+
+/// parse_builds reads the builds of the module `module`, whose layouts must be among `layouts`.
+priv fn parse_builds(parent: std.json.Value, module: str, layouts: [str]) -> Vec<BuildProfile> fails { BridgeError } {
+    let builds: Vec<BuildProfile> = []
+    let field = "${module}.profiles[]"
+    for item in definition_list(parent, "profiles", "${module}.profiles", BUILD_LIMIT)? {
+        // Read the build.
+        if !item.is_object() { fail bad_definitions("${field} must be an object") }
+        let sha256 = definition_hash(item, "sha256", field)?
+        let image_size = definition_member(item, "image_size", field, IMAGE_LIMIT)?
+        let layout = (item.get_view("layout") ?? NO_JSON).as_str() ?? ""
+
+        // Find its layout.
+        check_layout_name(layout, "${field}.layout")?
+        if !layouts.any({ name => name == layout }) { fail bad_definitions("${module} profile names an unknown layout") }
+        builds.push(BuildProfile { sha256, image_size, layout })
+    }
+    builds
+}

@@ -1,0 +1,91 @@
+namespace dolly_replay.microdemo
+
+/// Target holds the match at a tick of the replay, without anything that a client needs in a different way.
+priv struct Target {
+    /// tick is the tick of the replay.
+    priv tick: u32,
+    /// server_tick is the server tick of the replay.
+    priv server_tick: u32,
+    /// state holds the entities.
+    priv state: dolly_replay.entity.State,
+    /// set holds the string tables.
+    priv set: TableSet,
+}
+
+/// Applied says what a message changed in a target.
+priv enum Applied {
+    /// Nothing means that the message is about something else.
+    Nothing,
+    /// Created holds a table that a message has created or changed.
+    Created(NewTable),
+    /// Updated holds the changes to a table.
+    Updated(dolly_replay.tables.TableUpdate),
+    /// Entities means that entities changed.
+    Entities,
+}
+
+/// load_target returns the match at a tick. It decodes at most one stride of packets. It copies the string tables, but not the entities.
+priv fn load_target<F: dolly_replay.index.ReplayFile>(
+    ix: dolly_replay.index.Index, mut file: F, mut cache: dolly_replay.index.Cache, tick: u32,
+) -> Target fails { DemoError } {
+    // Copy the tables, because a target needs no release.
+    let loaded = ix.state_at(mut file, mut cache, tick) catch { error => fail DemoError.Index(error) }
+    let state = std.mem.replace(mut loaded.state, dolly_replay.entity.State { entities: [] })
+    let target = Target { tick: loaded.tick, server_tick: loaded.server_tick, state, set: copy_tables(loaded.tables) }
+    loaded.release()
+    target
+}
+
+/// apply_message takes over the changes in a message. After an error the target can hold a part of them.
+priv fn apply_message(
+    mut t: Target, model: dolly_replay.entity.Model, mut baselines: BaselineSet, message: dolly_replay.demofile.Message,
+) -> Applied fails { DemoError } {
+    match message.kind {
+        dolly_replay.index.CREATE_STRING_TABLE => {
+            let create = dolly_replay.index.read_create_table(message.data) catch { error => fail wire_fault(error, t.tick) }
+            let table = read_create(create) catch { error => fail table_fault(error, t.tick) }
+            let _ = create_table(mut t.set, table)
+            .Created(table)
+        },
+        dolly_replay.index.UPDATE_STRING_TABLE => {
+            let update = dolly_replay.index.read_update_table(message.data) catch { error => fail wire_fault(error, t.tick) }
+            let change = read_update(t.set, update) catch { error => fail table_fault(error, t.tick) }
+            t.set.tables[change.table].merge(change.items)
+            .Updated(change)
+        },
+        dolly_replay.index.PACKET_ENTITIES => {
+            let entities = dolly_replay.index.read_entities(message.data) catch { error => fail wire_fault(error, t.tick) }
+            t.server_tick = entities.server_tick
+            apply_entities(mut t, model, mut baselines, entities) catch { error => fail entity_fault(error, t.tick) }
+            .Entities
+        },
+        _ => .Nothing,
+    }
+}
+
+/// apply_entities changes the entities.
+priv fn apply_entities(
+    mut t: Target, model: dolly_replay.entity.Model, mut baselines: BaselineSet, message: dolly_replay.index.EntitiesMessage,
+) fails { dolly_replay.entity.EntityError } {
+    // A full list does not refer to the current entities.
+    let parsed = if message.is_delta {
+        dolly_replay.entity.parse(model, t.state, message.data, message.count)?
+    } else {
+        dolly_replay.entity.parse(model, dolly_replay.entity.State.new(), message.data, message.count)?
+    }
+    prepare_baselines(mut baselines, model, t.set, created_classes(parsed.ops))?
+    if message.is_delta { t.state.apply(model, baselines.fields, parsed.ops)? } else { let _ = t.state.apply_full(model, baselines.fields, parsed.ops)? }
+}
+
+/// advance_target plays the packets from the target's tick to a later one.
+priv fn advance_target<F: dolly_replay.index.ReplayFile>(
+    mut t: Target, ix: dolly_replay.index.Index, mut file: F, mut baselines: BaselineSet, tick: u32,
+) fails { DemoError } {
+    let source = open_source(ix, t.tick + 1)
+    while t.tick < tick {
+        t.tick += 1
+        for messages in read_tick(mut source, mut file, t.tick)? {
+            for message in messages { let _ = apply_message(mut t, ix.signon.model, mut baselines, message)? }
+        }
+    }
+}

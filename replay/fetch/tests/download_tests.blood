@@ -1,0 +1,141 @@
+namespace dolly_replay.fetch
+
+/// ARCHIVE_URL is where the archive of match 51 lies.
+priv const ARCHIVE_URL: str = "http://replay7.valve.net/1422450/51_9.dem.bz2"
+
+/// order_51 asks for match 51 in the folder d.
+priv fn order_51() -> DownloadOrder fails { ReplayFetchError } {
+    DownloadOrder { match_id: parse_match_id("51")?, demo_url: ARCHIVE_URL, folder: "d", source: "steam_gc", user_agent: "Dolly/1" }
+}
+
+/// archive_host returns a host that serves an archive and unpacks it to the parts.
+priv fn archive_host(archive: [u8], parts: [Unpacked]) -> FakeHost {
+    let host = new_host()
+    serve(mut host, ARCHIVE_URL, 200, archive)
+    host.parts = parts.to_vec()
+    host
+}
+
+/// part returns what a piece unpacks to.
+priv fn part(text: str, is_ended: bool, unread: u64) -> Unpacked { Unpacked { data: std.bytes.of_str(text), is_ended, unread } }
+
+/// failure_of downloads match 51, which must fail, and returns the error. No file and no open answer may be left.
+priv fn failure_of(mut host: FakeHost, order: DownloadOrder) -> ReplayFetchError {
+    let result = try download_and_extract_replay(mut host, order)
+    assert host.files.is_empty() && host.open_answers == 0
+    if result is .Err(error) { return error.clone() }
+    assert false
+    .Cancelled
+}
+
+/// corrupt returns the error for a bad archive.
+priv fn corrupt(detail: str) -> ReplayFetchError { .Corrupt { detail: detail.clone() } }
+
+test "download: the archive is checked, unpacked and published under the name of the match" {
+    let archive = std.bytes.of_str("BZh${std.text.repeat("a", 65_540)}")
+    let host = archive_host(archive, [part("PBDEMS2", false, 0), part("!!", true, 0)])
+    let order = DownloadOrder { expected_sha256: " ${std.text.upper(digest_of(archive))} ", ..order_51()? }
+    let result = download_and_extract_replay(mut host, order)?
+    assert result.path == "d/51.dem" && result.demo_bytes == 9 && result.match_id.number() == 51
+    assert result.origin == ReplayOrigin.Downloaded {
+        source: "steam_gc", demo_url: ARCHIVE_URL, archive_sha256: digest_of(archive), demo_sha256: digest_of(b"PBDEMS2!!"), archive_bytes: 65_543, compression: .Bz2,
+    }
+    assert host.files.len() == 1 && host.files.get_cloned("d/51.dem") == .Some(std.bytes.of_str("PBDEMS2!!")) && host.open_answers == 0
+    assert host.notes == [
+        "open $ARCHIVE_URL as Dolly/1 for ", "progress 65536 of 65543", "progress 65543 of 65543", "finish d/.dolly-fetch-51-X.dem.bz2.tmp",
+        "unpack bz2", "piece 65536", "piece 7", "finish d/.dolly-dem-51-X.dem.tmp",
+    ]
+}
+
+test "download: a replay that is there already is kept" {
+    // Nothing goes over the network.
+    let host = new_host()
+    host.files.insert("d/51.dem", [1, 2, 3])
+    let result = download_and_extract_replay(mut host, order_51()?)?
+    assert result == ReplayFetchResult { match_id: parse_match_id("51")?, path: "d/51.dem", demo_bytes: 3, origin: .Local } && host.notes.is_empty()
+
+    // One that appears in the meantime is kept too.
+    let raced = archive_host(b"BZh1", [part("mine", true, 0)])
+    raced.is_raced = true
+    let kept = download_and_extract_replay(mut raced, order_51()?)?
+    assert kept.origin == .Local && kept.demo_bytes == 5
+    assert raced.files.len() == 1 && raced.files.get_cloned("d/51.dem") == .Some(std.bytes.of_str("other"))
+}
+
+test "download: a bad archive leaves nothing behind" {
+    let bz2 = b"BZh1"
+    let zstd = b"\x28\xb5\x2f\xfd"
+    let odd = "Downloaded replay archive is corrupt or not a recognized bzip2/zstd stream."
+    let junk = "Downloaded bzip2 replay contains unexpected trailing data."
+    let cases: Vec<(Vec<u8>, Vec<Unpacked>, str)> = [
+        ([], [], "Downloaded replay archive for match 51 was empty."),
+        (std.bytes.of_str("BZ"), [], odd.clone()), ([0x28, 0xb5, 0x2f], [], odd.clone()), (std.bytes.of_str("<html>"), [], odd.clone()),
+        (bz2.to_vec(), [], "Failed to decompress bzip2 replay archive: Invalid data stream"),
+        (bz2.to_vec(), [part("x", false, 0)], "Downloaded bzip2 replay archive is truncated or corrupt."),
+        (zstd.to_vec(), [part("x", false, 0)], "Downloaded zstd replay archive is truncated or corrupt."),
+        (bz2.to_vec(), [part("", true, 0)], "Decompressed replay file is empty."),
+        (bz2.to_vec(), [part("x", true, 1)], junk.clone()),
+        (std.bytes.of_str("BZh${std.text.repeat("a", 65_533)}z"), [part("x", true, 0)], junk.clone()),
+    ]
+    for row in cases {
+        let host = archive_host(row.0, row.1)
+        assert failure_of(mut host, order_51()?) == corrupt(row.2)
+    }
+
+    // The digest counts before anything is unpacked.
+    let host = archive_host(bz2, [part("x", true, 0)])
+    let expected = DownloadOrder { expected_sha256: "AB", ..order_51()? }
+    assert failure_of(mut host, expected) == corrupt("SHA-256 mismatch for match 51: expected ab, got ${digest_of(bz2)}.")
+    assert !host.notes.contains("unpack bz2")
+}
+
+test "download: zeros may follow the end of an archive" {
+    let archive = std.bytes.of_str("BZh")
+    for _ in 0..70_000 { archive.push(0) }
+    let host = archive_host(archive, [part("x", true, 65_533)])
+    assert download_and_extract_replay(mut host, order_51()?)?.demo_bytes == 1
+}
+
+test "download: every status but 200 has its own explanation" {
+    let advice = "Try again in a moment, or check if the replay has expired."
+    let cases: Vec<(u16, str)> = [
+        (204, "Replay download for match 51 returned unexpected HTTP 204."), (403, "Replay download failed for match 51 (HTTP 403)."),
+        (501, "Replay download failed for match 51 (HTTP 501)."), (505, "Replay download failed for match 51 (HTTP 505)."),
+        (502, "Valve's replay CDN returned transient HTTP 502 for match 51. $advice"), (504, "Valve's replay CDN returned transient HTTP 504 for match 51. $advice"),
+    ]
+    for row in cases {
+        let host = new_host()
+        serve(mut host, ARCHIVE_URL, row.0, b"BZh1")
+        assert failure_of(mut host, order_51()?) == ReplayFetchError.Unavailable { detail: row.1.clone() }
+    }
+    let host = new_host()
+    assert failure_of(mut host, order_51()?) == ReplayFetchError.Unavailable { detail: "Could not download replay for match 51: no route" }
+    serve(mut host, ARCHIVE_URL, 404, [])
+    assert failure_of(mut host, order_51()?) == ReplayFetchError.Expired {
+        match_id: parse_match_id("51")?, detail: "Valve's replay CDN returned HTTP 404 for match 51.", status: .Some(404), url: ARCHIVE_URL, valid_through: .None,
+    }
+}
+
+test "download: a cancelled fetch leaves nothing behind" {
+    for note in ["start", "open", "progress 65536", "progress 65543", "unpack", "piece 65536", "finish d/.dolly-dem"] {
+        let host = archive_host(std.bytes.of_str("BZh${std.text.repeat("a", 65_540)}"), [part("x", false, 0), part("y", true, 0)])
+        host.cancel_at = note.clone()
+        assert failure_of(mut host, order_51()?) == .Cancelled
+        if note != "start" { assert host.notes[host.notes.len() - 1].starts_with(note) }
+    }
+}
+
+test "download: a disk or connection that fails leaves nothing behind" {
+    for operation in ["make_folder", "create_temp.dem.bz2.tmp", "create_temp.dem.tmp", "append_temp", "finish_temp", "publish_temp"] {
+        let host = archive_host(b"BZh1", [part("x", true, 0)])
+        host.broken = operation.clone()
+        assert failure_of(mut host, order_51()?) == ReplayFetchError.Storage { detail: "Could not save the replay: $operation failed" }
+    }
+    let host = archive_host(b"BZh1", [])
+    host.broken = "read_body"
+    assert failure_of(mut host, order_51()?) == ReplayFetchError.Unavailable { detail: "Could not download replay for match 51: read_body failed" }
+    host.broken = "begin_unpack"
+    assert failure_of(mut host, order_51()?) == corrupt("Failed to decompress bzip2 replay archive: begin_unpack failed")
+    let bad = DownloadOrder { demo_url: "ftp://a/b", ..order_51()? }
+    assert failure_of(mut host, bad) == ReplayFetchError.InvalidUrl { detail: "Refusing unsupported replay download URL: \"ftp://a/b\"" }
+}

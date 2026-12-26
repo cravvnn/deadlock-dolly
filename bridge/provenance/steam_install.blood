@@ -1,0 +1,88 @@
+namespace dolly_bridge
+
+/// APP_MANIFEST_BYTES is the largest install record that Dolly reads.
+pub const APP_MANIFEST_BYTES: u64 = 1048576
+/// DEADLOCK_APP is the game's number in Steam.
+priv const DEADLOCK_APP: str = "1422450"
+
+/// DepotVersion identifies the installed version of one part of the game.
+@derive(Copy, Eq)
+pub struct DepotVersion {
+    /// depot is the part's number in Steam.
+    pub depot: u64,
+    /// manifest is the number of the list of its files.
+    pub manifest: u64,
+}
+
+/// file_name returns the name of the version's file list in Steam's `depotcache` folder.
+pub fn DepotVersion.file_name(version: DepotVersion) -> str { "${version.depot}_${version.manifest}.manifest" }
+
+/// parse_steam_number reads a number without a leading zero that has at most this many digits.
+priv fn parse_steam_number(text: str, digits: u64) -> Option<u64> {
+    if !is_number(text) || text.byte(0) == '0' || text.len() > digits { return .None }
+    let number = std.num.parse_u64(text) ?? 0
+    if number == 0 { .None } else { .Some(number) }
+}
+
+/// find_entry returns the index of the only entry with a name, ignoring the case of its letters.
+priv fn find_entry(entries: [KeyValue], name: str) -> u64 fails { BridgeError } {
+    let found: Option<u64> = .None
+    for index in 0..entries.len() {
+        if !std.text.eq_ignore_ascii_case(entries[index].key, name) { continue }
+        if found.is_some() { fail refused("Missing or ambiguous Steam install record: ${name}") }
+        found = .Some(index)
+    }
+    found ?? { fail refused("Missing or ambiguous Steam install record: ${name}") }
+}
+
+/// entry_text returns the only value with a name.
+priv fn entry_text(entries: [KeyValue], name: str) -> str fails { BridgeError } {
+    let .Text(text) = entries[find_entry(entries, name)?].content else { fail refused("Missing or ambiguous Steam install record: ${name}") }
+    text.clone()
+}
+
+/// check_install_folder fails when the record's folder name is not that of the game.
+priv fn check_install_folder(install: str, game_root: str) fails { BridgeError } {
+    // The name must be a plain folder name.
+    let is_plain = !install.is_empty() && install != "." && install != ".." && !install.contains("/") && !install.contains("\\") && !install.contains(":")
+    let parts: Vec<str> = [part.clone() for part in game_root.replace("\\", "/").split("/") if !part.is_empty()]
+
+    // Steam keeps every game in one folder of a library.
+    let is_same = parts.len() >= 3 && std.text.lower(parts[parts.len() - 1]) == std.text.lower(install)
+    let is_library = is_same && std.text.eq_ignore_ascii_case(parts[parts.len() - 2], "common")
+    if !is_plain || !is_library || !std.text.eq_ignore_ascii_case(parts[parts.len() - 3], "steamapps") {
+        fail refused("Steam appmanifest belongs to a different installation")
+    }
+}
+
+/// parse_steam_install returns the installed versions that Steam records in the file `steamapps/appmanifest_1422450.acf`.
+/// The record must belong to the game in the folder `game_root`, an absolute path, and Steam must have finished its work.
+pub fn parse_steam_install(data: [u8], game_root: str) -> Vec<DepotVersion> fails { BridgeError } {
+    // Read the record.
+    if data.len() > APP_MANIFEST_BYTES { fail refused("Oversized or non-file stock provenance input") }
+    let text = try { std.text.from_utf8_slice(data)? } catch { std.Malformed { .. } => { fail refused("The Steam install record is not valid UTF-8") } }
+    let entries = parse_key_values(text)?
+    let .Block(state) = entries[find_entry(entries, "AppState")?].content else { fail refused("Missing or ambiguous Steam install record: AppState") }
+
+    // Check that it describes this game.
+    if entry_text(state, "appid")? != DEADLOCK_APP || entry_text(state, "StateFlags")? != "4" {
+        fail refused("Steam has not completed this Deadlock installation/update")
+    }
+    check_install_folder(entry_text(state, "installdir")?, game_root)?
+    let .Block(depots) = state[find_entry(state, "InstalledDepots")?].content else {
+        fail refused("Missing or ambiguous Steam install record: InstalledDepots")
+    }
+    if depots.is_empty() || depots.len() > 16 { fail refused("Invalid Steam depot count") }
+
+    // Read the versions, each of a different depot.
+    let versions: Vec<DepotVersion> = []
+    for index in 0..depots.len() {
+        let .Block(fields) = depots[index].content else { fail refused("Missing or ambiguous Steam install record: manifest") }
+        let manifest = parse_steam_number(entry_text(fields, "manifest")?, 20)
+        let depot = parse_steam_number(depots[index].key, 10) ?? 0
+        let is_repeated = versions.any({ version => version.depot == depot })
+        if depot == 0 || manifest.is_none() || is_repeated { fail refused("Invalid or duplicate Steam depot identity") }
+        versions.push(DepotVersion { depot, manifest: manifest ?? 0 })
+    }
+    versions
+}

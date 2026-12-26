@@ -1,0 +1,21 @@
+namespace dolly_host.core
+
+/// OsRenderOutput streams JSONL events to stdout and reads the live UTC and monotonic clocks.
+pub struct OsRenderOutput {}
+
+/// write_line writes one JSONL event line followed by a newline to stdout.
+pub fn OsRenderOutput.write_line(mut _out: OsRenderOutput, line: str) needs { std.sys.Stdio } fails { dolly_core.cli_render.OutputLost } {
+        try { std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))? } catch {
+        std.sys.IoError { .. } => fail dolly_core.cli_render.OutputLost {},
+    }
+}
+
+/// now_utc returns the current wall clock formatted to the second.
+pub fn OsRenderOutput.now_utc(mut _out: OsRenderOutput) -> str needs { std.sys.Clock } {
+    core_utc_now()
+}
+
+/// clock_seconds returns the live monotonic clock in fractional seconds.
+pub fn OsRenderOutput.clock_seconds(mut _out: OsRenderOutput) -> f64 needs { std.sys.Clock } {
+    core_monotonic_seconds()
+}

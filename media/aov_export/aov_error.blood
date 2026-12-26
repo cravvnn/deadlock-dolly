@@ -1,0 +1,68 @@
+namespace dolly_media.aov_export
+
+/// AovExportError says why the EXR passes of a take could not be finished.
+@derive(Eq)
+pub enum AovExportError {
+    /// Cancelled means the user stopped the work. Finished frames stay.
+    Cancelled,
+    /// Exr means a frame could not be read or written.
+    Exr {
+        /// path is the frame.
+        path: str,
+        /// reason is what is wrong with it.
+        reason: dolly_media.aov_export.exr_io.ExrError,
+    },
+    /// Depth means a depth frame could not be read.
+    Depth {
+        /// path is the frame.
+        path: str,
+        /// reason is what is wrong with it.
+        reason: dolly_media.exr.DepthExrError,
+    },
+    /// Normals means no normals could be made from a depth frame.
+    Normals {
+        /// path is the depth frame.
+        path: str,
+        /// reason is the sentence of the caller that makes the normals.
+        reason: str,
+    },
+    /// File means a manifest or a folder could not be written.
+    File {
+        /// path is the file or the folder.
+        path: str,
+    },
+    /// NoPasses means no pass has a folder.
+    NoPasses,
+    /// NoFrames means the pass that sets the frames is empty.
+    NoFrames {
+        /// folder is the folder of the pass.
+        folder: str,
+    },
+    /// MissingFrame means a pass lacks a frame that another pass has.
+    MissingFrame {
+        /// name is the file name of the frame.
+        name: str,
+        /// folder is the folder without it.
+        folder: str,
+    },
+    /// SizeMismatch means the pictures or the buffers of a frame do not have the same size.
+    SizeMismatch {
+        /// name says which frame or picture it is.
+        name: str,
+    },
+}
+
+/// message returns the sentence shown to the user.
+pub fn AovExportError.message(e: AovExportError) -> str {
+    match e {
+        .Cancelled => "The EXR passes were cancelled.",
+        .Exr { path, reason } => "$path: ${reason.message()}",
+        .Depth { path, reason } => "$path: ${reason.message()}",
+        .Normals { path, reason } => "No normals could be made from $path: $reason",
+        .File { path } => "The file could not be written: $path",
+        .NoPasses => "There are no EXR passes to join.",
+        .NoFrames { folder } => "There are no EXR frames in $folder",
+        .MissingFrame { name, folder } => "The frame $name is missing in $folder",
+        .SizeMismatch { name } => "The pictures of $name do not have the same size.",
+    }
+}

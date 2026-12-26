@@ -1,0 +1,127 @@
+namespace dolly_core.controller
+
+/// HIDE_TROOPERS leaves out the troopers.
+pub const HIDE_TROOPERS: u32 = 2
+
+/// HIDE_NEUTRALS leaves out the neutral creatures.
+pub const HIDE_NEUTRALS: u32 = 4
+
+/// HIDE_SOUL_ORBS leaves out the soul orbs.
+pub const HIDE_SOUL_ORBS: u32 = 8
+
+/// FILTER_MASK is everything that a filter can leave out.
+pub const FILTER_MASK: u32 = 14
+
+/// EntityFilter is a switch that leaves out one kind of entity.
+@derive(Eq)
+pub struct EntityFilter {
+    /// name is its name in Dolly's files.
+    pub name: str,
+    /// mask is its part of the mask.
+    pub mask: u32,
+    /// label is its name for the user.
+    pub label: str,
+}
+
+/// ENTITY_FILTERS are the switches in the order of the panel.
+pub const ENTITY_FILTERS: [EntityFilter; 3] = [
+    EntityFilter { name: "troopers", mask: HIDE_TROOPERS, label: "Troopers" }, EntityFilter { name: "neutrals", mask: HIDE_NEUTRALS, label: "Neutrals" },
+    EntityFilter { name: "soul_orbs", mask: HIDE_SOUL_ORBS, label: "Soul orbs" },
+]
+
+/// set_loop makes a part of the replay play again and again, or ends that.
+pub fn FastReplay.set_loop<H: StreamHost>(mut fast: FastReplay, mut host: H, range: StreamLoop) fails { FastReplayError } {
+    // The loop must lie in the replay.
+    if range.is_on {
+        if range.first_tick < 0 || range.first_tick >= range.last_tick { fail stream_error("Choose a loop In tick before its Out tick.") }
+        let total = fast.total_ticks(mut host) ?? 0
+        if total != 0 && range.last_tick > total { fail stream_error("The loop Out tick must be at most $total.") }
+    }
+    fast.send_loop(mut host, range)?
+    fast.range = range
+    fast.is_loop_suspended = false
+}
+
+/// send_loop tells the server about a loop.
+priv fn FastReplay.send_loop<H: StreamHost>(fast: FastReplay, mut host: H, range: StreamLoop) fails { FastReplayError } {
+    check_open(fast)?
+    host.stream_loop(range)?
+}
+
+/// suspend_loop turns the loop off for a while.
+pub fn FastReplay.suspend_loop<H: StreamHost>(mut fast: FastReplay, mut host: H) fails { FastReplayError } {
+    if !fast.range.is_on || fast.is_loop_suspended { return }
+    fast.send_loop(mut host, StreamLoop { is_on: false, ..fast.range })?
+    fast.is_loop_suspended = true
+}
+
+/// resume_loop turns it on again.
+pub fn FastReplay.resume_loop<H: StreamHost>(mut fast: FastReplay, mut host: H) fails { FastReplayError } {
+    if !fast.is_loop_suspended { return }
+    fast.send_loop(mut host, fast.range)?
+    fast.is_loop_suspended = false
+}
+
+/// set_filter leaves out some entities. The game shows the change even while the replay stands still.
+pub fn FastReplay.set_filter<H: StreamHost>(mut fast: FastReplay, mut host: H, mask: u32) fails { FastReplayError } {
+    // Dolly knows only some kinds.
+    if mask & ~FILTER_MASK != 0 { fail stream_error("Unknown entity filter.") }
+    check_open(fast)?
+
+    // Change them.
+    let mark = host.stream_filter(mask)?
+    fast.hide_mask = mask
+    fast.show_change(mut host, mark, "filter")?
+}
+
+/// set_particles leaves out some particle effects. The game shows the change even while the replay stands still.
+pub fn FastReplay.set_particles<H: StreamHost>(mut fast: FastReplay, mut host: H, filter: ParticleFilter) fails { FastReplayError } {
+    // The server expects the numbers in order.
+    let sorted = filter.clone()
+    sorted.hidden.sort()
+    check_open(fast)?
+
+    // Change them.
+    let mark = host.stream_particles(sorted)?
+    fast.particles = .Some(sorted)
+    fast.show_change(mut host, mark, "FX filter")?
+}
+
+/// show_change lets a paused player run until the game shows what the server sent again.
+priv fn FastReplay.show_change<H: StreamHost>(mut fast: FastReplay, mut host: H, change: Option<StreamMark>, what: str) fails { FastReplayError } {
+    if change is .Some(mark) { read_paused(mut fast, mut host, mark, what, SEEK_SECONDS)? }
+}
+
+/// list_effects returns the server's JSON list of the particle effects around the present tick.
+pub fn FastReplay.list_effects<H: StreamHost>(fast: FastReplay, mut host: H) -> str fails { FastReplayError } {
+    check_open(fast)?
+    host.stream_effects()?
+}
+
+/// is_exporting says whether the server produces only the ticks that Dolly asks for.
+pub fn FastReplay.is_exporting(fast: FastReplay) -> bool { fast.export_ticks.is_some() }
+
+/// begin_export starts an export of some ticks. The loop ends first, because an export goes on past its end.
+pub fn FastReplay.begin_export<H: StreamHost>(mut fast: FastReplay, mut host: H, ticks: i64) fails { FastReplayError } {
+    // Turn the loop off.
+    check_open(fast)?
+    fast.suspend_loop(mut host)?
+
+    // Without an export it comes back.
+    if (try host.stream_export(true)) is .Err(problem) {
+        let _ = try fast.resume_loop(mut host)
+        fail problem.clone()
+    }
+    fast.export_ticks = .Some(std.num.max(1, ticks))
+}
+
+/// end_export ends an export and turns the loop on again.
+pub fn FastReplay.end_export<H: StreamHost>(mut fast: FastReplay, mut host: H) fails { FastReplayError } {
+    // It ends even if the server does not answer.
+    if fast.export_ticks.is_none() { return }
+    fast.export_ticks = .None
+
+    // Go back to normal.
+    host.stream_export(false)?
+    fast.resume_loop(mut host)?
+}

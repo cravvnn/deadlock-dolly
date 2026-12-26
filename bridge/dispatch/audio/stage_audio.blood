@@ -1,0 +1,149 @@
+namespace dolly_bridge
+
+/// AUDIO_BUSES lists the groups, at the number that the game sends for them.
+priv const AUDIO_BUSES: [AudioBus; 3] = [AudioBus.Music, AudioBus.Voice, AudioBus.Sfx]
+
+/// label returns what people call the group.
+pub fn AudioBus.label(bus: AudioBus) -> str { match bus { .Music => "Music", .Voice => "Voice", .Sfx => "SFX" } }
+
+/// StageAudio is what the routes need to know about the sound of the shot.
+@derive(Eq)
+pub struct StageAudio {
+    /// path is the main file, or empty without one.
+    pub path: str = "",
+    /// bus is the group of the main file.
+    pub bus: AudioBus = .Music,
+    /// offset is the time of the timeline at which the main file begins, in seconds.
+    pub offset: f64 = 0.0,
+    /// gain_db is the change in the loudness of the main file in decibels.
+    pub gain_db: f64 = 0.0,
+    /// is_muted is true when the main file is silent.
+    pub is_muted: bool = false,
+    /// snaps_to_beats is true when times jump to a beat nearby.
+    pub snaps_to_beats: bool = false,
+    /// is_exported is true when videos get the sound.
+    pub is_exported: bool = false,
+    /// exports_stems is true when an export writes a file for each group.
+    pub exports_stems: bool = false,
+    /// ducks_music is true when the music gets quieter while someone speaks.
+    pub ducks_music: bool = false,
+    /// duck_db is how much quieter, in decibels.
+    pub duck_db: f64 = -12.0,
+    /// solo is the only group that plays, or nothing when all do.
+    pub solo: Option<AudioBus> = .None,
+    /// silent_buses lists the groups of which nothing plays, because they are off or another one plays alone.
+    pub silent_buses: Vec<AudioBus> = [],
+    /// markers lists the markers in the order of their times.
+    pub markers: Vec<AudioMarker> = [],
+    /// clip_ids lists the numbers of the other sounds.
+    pub clip_ids: Vec<u32> = [],
+    /// mix_key names everything that the mix of all sounds depends on. Two mixes with the same key sound the same.
+    pub mix_key: str = "",
+}
+
+/// is_silent reports whether nothing of a group plays.
+pub fn StageAudio.is_silent(audio: StageAudio, bus: AudioBus) -> bool { audio.silent_buses.any({ silent => silent == bus }) }
+
+/// NewSound is a sound for the timeline.
+@derive(Eq)
+pub struct NewSound {
+    /// path is the file.
+    pub path: str,
+    /// name is what the timeline shows.
+    pub name: str,
+    /// bus is the group.
+    pub bus: AudioBus,
+    /// start is where the sound begins in seconds.
+    pub start: f64,
+    /// length is how long it is in seconds.
+    pub length: f64,
+}
+
+/// AudioEdit is a change to the sound of the shot. A shot without sound gets an empty track first.
+@derive(Eq)
+pub enum AudioEdit {
+    /// AddMarker adds a marker and names it, or moves the one that is almost there.
+    AddMarker {
+        /// time is the moment in seconds.
+        time: f64,
+    },
+    /// RemoveMarker removes a marker.
+    RemoveMarker {
+        /// at is the marker.
+        at: u64,
+    },
+    /// MoveMarker puts a marker at another moment.
+    MoveMarker {
+        /// at is the marker.
+        at: u64,
+        /// time is the moment in seconds.
+        time: f64,
+    },
+    /// RenameMarker gives a marker a name. The host shortens it if necessary.
+    RenameMarker {
+        /// at is the marker.
+        at: u64,
+        /// label is the name.
+        label: str,
+    },
+    /// ToggleSnap turns the jump to beats on or off.
+    ToggleSnap,
+    /// SetBeats replaces the beats of the main file.
+    SetBeats {
+        /// beats holds the beats and the tempo.
+        beats: FoundBeats,
+    },
+    /// SetGain changes how loud the main file is. The host keeps it in its limits.
+    SetGain {
+        /// gain_db is the change in decibels.
+        gain_db: f64,
+    },
+    /// ToggleMute turns the main file off or on.
+    ToggleMute,
+    /// ToggleExport chooses whether videos get the sound.
+    ToggleExport,
+    /// ToggleStems chooses whether an export writes a file for each group.
+    ToggleStems,
+    /// ToggleBusMute turns a group off or on. For the music, that includes the main file if it belongs to it.
+    ToggleBusMute {
+        /// bus is the group.
+        bus: AudioBus,
+    },
+    /// ToggleBusSolo lets a group play alone, or all groups again.
+    ToggleBusSolo {
+        /// bus is the group.
+        bus: AudioBus,
+    },
+    /// ToggleDuck chooses whether the music gets quieter while someone speaks.
+    ToggleDuck,
+    /// NextDuckStep makes the music quieter by the next step, and turns that on.
+    NextDuckStep,
+    /// AddSounds adds sounds.
+    AddSounds {
+        /// sounds lists them.
+        sounds: Vec<NewSound>,
+    },
+    /// MoveSound changes where a sound begins.
+    MoveSound {
+        /// id is the number of the sound.
+        id: u32,
+        /// start is where it begins in seconds.
+        start: f64,
+    },
+    /// RemoveSound removes a sound.
+    RemoveSound {
+        /// id is the number of the sound.
+        id: u32,
+    },
+    /// Clear removes everything, with the markers and the drawing of the waveform.
+    Clear,
+}
+
+/// FoundBeats is the rhythm of a file.
+@derive(Eq)
+pub struct FoundBeats {
+    /// bpm is the number of beats in a minute, or zero when it is not clear.
+    pub bpm: f64,
+    /// beats lists the times of the beats in seconds.
+    pub beats: Vec<f64>,
+}

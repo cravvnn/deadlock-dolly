@@ -1,0 +1,201 @@
+namespace dolly_ui.pages.controls
+
+/// ControlsAction enumerates user intents handled by ControlsPage.
+@derive(Eq)
+pub enum ControlsAction {
+    /// SelectTab switches between Replay and Scene Builder tabs.
+    SelectTab(ControlsTab),
+    /// SetSearch updates the search query across both tabs.
+    SetSearch(str),
+    /// StartListening marks an action row as waiting for a new key press.
+    StartListening(str),
+    /// StopListening clears any active listening state.
+    StopListening,
+    /// Rebind assigns a shortcut to an action if the resulting BindingSet is valid.
+    Rebind {
+        /// action_id is the target action id.
+        action_id: str,
+        /// shortcut is the replacement shortcut.
+        shortcut: dolly_ui.shell.Shortcut,
+    },
+    /// ClearBinding removes the shortcut for an action.
+    ClearBinding(str),
+    /// ResetBinding restores a single action to its factory default shortcut.
+    ResetBinding(str),
+    /// ResetAll restores every action to factory defaults.
+    ResetAll,
+    /// RevealAction clears search, selects the owning tab, and targets the action.
+    RevealAction(str),
+    /// SetMovementSpeed updates the free-camera movement speed text.
+    SetMovementSpeed(str),
+    /// SaveMovement validates and requests persisting movement speed.
+    SaveMovement,
+    /// SetSensitivityText updates the CameraFeel field text.
+    SetSensitivityText(str),
+    /// ChooseSensitivityPreset applies a CameraFeel preset value.
+    ChooseSensitivityPreset(f64),
+    /// SaveSensitivity requests persisting mouse sensitivity.
+    SaveSensitivity,
+}
+
+/// ControlsCommand describes host side effects emitted by ControlsPage.dispatch.
+@derive(Eq)
+pub enum ControlsCommand {
+    /// None means state changed without host persistence.
+    None,
+    /// PersistBindings asks the host to save the updated BindingSet.
+    PersistBindings,
+    /// PersistMovement asks the host to save the validated movement speed.
+    PersistMovement(f64),
+    /// PersistSensitivity asks the host to save the CameraFeel text.
+    PersistSensitivity(str),
+    /// FocusAction asks the host to scroll to and focus the named keycap.
+    FocusAction(str),
+}
+
+/// ControlsPage holds the pure view-model state of the Controls page.
+@derive(Eq)
+pub struct ControlsPage {
+    /// records lists all displayed actions and their group labels.
+    pub records: Vec<BindingRecord>,
+    /// bindings holds the active shortcut assignments.
+    pub bindings: dolly_ui.shell.BindingSet,
+    /// active_tab selects Replay or Scene Builder when not searching.
+    pub active_tab: ControlsTab = .Replay,
+    /// search holds the live filter text.
+    pub search: str = "",
+    /// listening_id is the action currently waiting for a keypress, or empty.
+    pub listening_id: str = "",
+    /// feedback holds the status/conflict feedback line.
+    pub feedback: str = "",
+    /// movement_speed holds the Move speed input text.
+    pub movement_speed: str = DEFAULT_MOVEMENT_SPEED,
+    /// feel holds the synchronized Camera Feel slider and field state.
+    pub feel: dolly_ui.shell.CameraFeel,
+    /// scroll_to_top requests the caller to reset scroll offset after tab/query changes.
+    pub scroll_to_top: bool = false,
+    /// last_error holds the most recent validation or conflict error message.
+    pub last_error: str = "",
+}
+
+/// new creates a ControlsPage populated with default bindings and records.
+pub fn ControlsPage.new() -> ControlsPage {
+    ControlsPage {
+        records: default_records(),
+        bindings: dolly_ui.shell.default_bindings(),
+        feel: dolly_ui.shell.CameraFeel.new("0.12"),
+    }
+}
+
+/// filtered projects the visible groups, rows, reference rows, and empty state.
+pub fn ControlsPage.filtered(page: ControlsPage) -> ControlsFilterResult {
+    filter_controls(page.records, page.bindings, page.active_tab, page.search, page.listening_id)
+}
+
+/// conflicts summarizes all active shortcut rule violations and overlaps.
+pub fn ControlsPage.conflicts(page: ControlsPage) -> ConflictSummary {
+    summarize_conflicts(page.bindings)
+}
+
+/// dispatch applies a ControlsAction to page and returns the resulting ControlsCommand.
+pub fn ControlsPage.dispatch(mut page: ControlsPage, action: ControlsAction) -> ControlsCommand {
+    page.last_error = ""
+    match action {
+        .SelectTab(tab) => {
+            if tab != page.active_tab {
+                page.active_tab = tab
+                page.scroll_to_top = true
+            }
+            .None
+        },
+        .SetSearch(query) => {
+            if query != page.search {
+                page.search = query.clone()
+                page.scroll_to_top = true
+            }
+            .None
+        },
+        .StartListening(action_id) => {
+            if dolly_ui.shell.find_action(action_id).is_some() { page.listening_id = action_id.clone() }
+            .None
+        },
+        .StopListening => { page.listening_id = ""; .None },
+        .Rebind { action_id, shortcut } => {
+            let .Some(act) = dolly_ui.shell.find_action(action_id) else {
+                page.last_error = "Unknown action."
+                return .None
+            }
+            let candidate = page.bindings.with_shortcut(act, .Some(shortcut))
+            if candidate.refusal() is .Some(refusal) {
+                let msg = refusal.message()
+                page.last_error = msg.clone()
+                page.feedback = msg
+                return .None
+            }
+            page.bindings = candidate
+            page.listening_id = ""
+            page.feedback = "Updated ${act.label()} to ${dolly_ui.shell.shortcut_label(shortcut)}."
+            .PersistBindings
+        },
+        .ClearBinding(action_id) => {
+            let .Some(act) = dolly_ui.shell.find_action(action_id) else { return .None }
+            page.bindings = page.bindings.with_shortcut(act, .None)
+            page.feedback = "Cleared ${act.label()}."
+            .PersistBindings
+        },
+        .ResetBinding(action_id) => {
+            let .Some(act) = dolly_ui.shell.find_action(action_id) else { return .None }
+            let defaults = dolly_ui.shell.default_bindings()
+            let candidate = page.bindings.with_shortcut(act, defaults.shortcut(act))
+            if candidate.refusal() is .Some(refusal) {
+                let msg = refusal.message()
+                page.last_error = msg.clone()
+                page.feedback = msg
+                return .None
+            }
+            page.bindings = candidate
+            page.feedback = "Reset ${act.label()}."
+            .PersistBindings
+        },
+        .ResetAll => {
+            page.bindings = dolly_ui.shell.default_bindings()
+            page.listening_id = ""
+            page.feedback = "All shortcuts reset to defaults."
+            .PersistBindings
+        },
+        .RevealAction(action_id) => {
+            page.search = ""
+            page.active_tab = tab_of(action_id)
+            page.scroll_to_top = true
+            .FocusAction(action_id.clone())
+        },
+        .SetMovementSpeed(text) => {
+            page.movement_speed = text.clone()
+            .None
+        },
+        .SaveMovement => {
+            let speed = match dolly_ui.shell.parse_number(page.movement_speed, "Move speed") {
+                .Ok(v) if v > 0.0 && v <= 50000.0 => v,
+                .Ok(_) => { page.last_error = "Move speed must be between 0 and 50000."; return .None },
+                .Err(err) => { page.last_error = err.clone(); return .None },
+            }
+            page.feedback = "Movement speed saved."
+            .PersistMovement(speed)
+        },
+        .SetSensitivityText(text) => {
+            page.feel.type_text(text)
+            .None
+        },
+        .ChooseSensitivityPreset(value) => {
+            page.feel.choose(value)
+            .PersistSensitivity(page.feel.field.clone())
+        },
+        .SaveSensitivity => {
+            if dolly_ui.shell.parse_number(page.feel.field, "Mouse sensitivity") is .Err(err) {
+                page.last_error = err
+                return .None
+            }
+            .PersistSensitivity(page.feel.field.clone())
+        },
+    }
+}

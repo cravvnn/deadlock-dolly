@@ -1,0 +1,122 @@
+namespace dolly_core.controller
+
+/// SEEK_SECONDS is how long the game may take to show a jump.
+priv const SEEK_SECONDS: f64 = 3.0
+
+/// SETTLE_TICKS is how many ticks the game's own player has to run on after a jump before it stands still again.
+priv const SETTLE_TICKS: u32 = 3
+
+/// READ_WAIT is the time between two looks at the header in seconds.
+priv const READ_WAIT: f64 = 0.002
+
+/// SentSeek is a jump that the server has accepted.
+@derive(Copy, Eq)
+priv struct SentSeek {
+    /// tick is where the replay is after it.
+    tick: i64,
+    /// mark says how to recognize it.
+    mark: StreamMark,
+    /// is_pending says whether the server jumps later.
+    is_pending: bool,
+}
+
+/// send_seek asks the server for a jump. The tick always lies in the replay.
+priv fn send_seek<H: StreamHost>(fast: FastReplay, mut host: H, tick: i64, is_full: bool = false) -> SentSeek fails { FastReplayError } {
+    // Keep the tick in the replay.
+    let target = std.num.max(0, tick)
+    let total = fast.total_ticks(mut host) ?? 0
+    if total != 0 { target = std.num.min(target, std.num.max(0, total - 1)) }
+
+    // Send it.
+    check_open(fast)?
+    let reply = host.stream_seek(target, is_full)?
+    SentSeek { tick: reply.tick ?? target, mark: reply.mark, is_pending: reply.is_pending }
+}
+
+/// seek jumps to a tick and returns where the replay is then. If waits is set, it returns when the game shows the tick.
+pub fn FastReplay.seek<H: StreamHost>(
+    mut fast: FastReplay, mut host: H, tick: i64, waits: bool = true, limit_seconds: f64 = SEEK_SECONDS, is_full: bool = false,
+) -> i64 fails { FastReplayError } {
+    let sent = send_seek(fast, mut host, tick, is_full)?
+    if sent.is_pending || !waits { return sent.tick }
+    if fast.player_is_paused { read_paused(mut fast, mut host, sent.mark, "seek", limit_seconds)? } else {
+        fast.wait_shown(mut host, sent.mark, "seek", 0, limit_seconds)?
+    }
+    sent.tick
+}
+
+/// read_paused lets a paused player run until the game shows a jump. Afterwards the player stands still again, even after a failure.
+priv fn read_paused<H: StreamHost>(mut fast: FastReplay, mut host: H, mark: StreamMark, what: str, limit_seconds: f64) fails { FastReplayError } {
+    if !resume_briefly(mut fast, mut host)? { return }
+    let done = try fast.wait_shown(mut host, mark, what, SETTLE_TICKS, limit_seconds)
+    pause_again(mut fast, mut host)
+    done?
+}
+
+/// wait_shown waits until the game shows a jump. If the game has only read it at the end of the time, that is enough.
+priv fn FastReplay.wait_shown<H: StreamHost>(
+    fast: FastReplay, mut host: H, mark: StreamMark, what: str, settle_ticks: u32, limit_seconds: f64,
+) fails { FastReplayError } {
+    let (deadline, has_read) = (host.stream_seconds() + limit_seconds, false)
+    loop {
+        // Look at the header.
+        if fast.header(mut host) is .Some(header) && header.replay_tick.is_some() && has_reached(header.seek_seq, mark.seq ?? header.seek_seq) {
+            has_read = true
+            if executed(header, mark, settle_ticks) { return }
+        }
+        if !fast.is_running(mut host) { fail stream_error("DollyReplayServer.exe exited during a $what.") }
+
+        // Give up in time.
+        if host.stream_seconds() >= deadline {
+            if !has_read { fail stream_error("The game did not read the $what in time.") }
+            host.warn_stream("Fast Replay Engine: the game read the $what but did not confirm executing it in time")
+            return
+        }
+        host.rest_seconds(READ_WAIT)
+    }
+}
+
+/// step moves the replay by some ticks and returns where it is then. A step back is a jump.
+pub fn FastReplay.step<H: StreamHost>(
+    mut fast: FastReplay, mut host: H, count: i64 = 1, waits: bool = true, limit_seconds: f64 = SEEK_SECONDS,
+) -> i64 fails { FastReplayError } {
+    // Queue the ticks.
+    let start = fast.current(mut host)?.tick
+    if count < 0 { return fast.seek(mut host, std.num.max(0, start + count), waits, limit_seconds)? }
+    let produced = queue_steps(mut host, count)?
+    let target = start + count
+    if count == 0 { return target }
+
+    // Let the game read them.
+    let is_brief = resume_briefly(mut fast, mut host)?
+    if !waits && !is_brief { return target }
+    let read = try fast.wait_stepped(mut host, target, produced, limit_seconds)
+    if is_brief { pause_again(mut fast, mut host) }
+    read?
+}
+
+/// wait_stepped waits until the game shows a tick or the end of the replay, and returns the tick that it has read.
+priv fn FastReplay.wait_stepped<H: StreamHost>(
+    fast: FastReplay, mut host: H, target: i64, produced: Option<u32>, limit_seconds: f64,
+) -> i64 fails { FastReplayError } {
+    let (deadline, read, mark) = (host.stream_seconds() + limit_seconds, Option<i64>.None, StreamMark {})
+    loop {
+        // The first look at the target decides what the game has to show.
+        if fast.header(mut host) is .Some(header) {
+            if read.is_none() && header.replay_tick is .Some(tick) && (tick.to_i64() >= target || header.is_at_end) {
+                read = .Some(tick.to_i64())
+                mark.server_tick = step_server_tick(header, produced)
+            }
+            if read is .Some(tick) && executed(header, mark) { return tick }
+        }
+        if !fast.is_running(mut host) { fail stream_error("DollyReplayServer.exe exited during a step.") }
+
+        // Give up in time.
+        if host.stream_seconds() >= deadline {
+            let .Some(tick) = read else { fail stream_error("The game did not read the stepped ticks in time.") }
+            host.warn_stream("Fast Replay Engine: the game read the stepped ticks but did not confirm executing them in time")
+            return tick
+        }
+        host.rest_seconds(READ_WAIT)
+    }
+}

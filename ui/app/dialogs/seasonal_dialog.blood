@@ -1,0 +1,76 @@
+namespace dolly_ui.app.dialogs
+
+/// SEASONAL_TITLE is the pre-winter maps dialog heading.
+pub const SEASONAL_TITLE: str = "Pre-winter Deadlock maps"
+
+/// SEASONAL_EYEBROW is the build tag shown inside the seasonal map dialog card.
+pub const SEASONAL_EYEBROW: str = "CLASSIC MAP · BUILD 6899"
+
+/// SEASONAL_QR_HINT instructs the user how to scan the Steam QR code.
+pub const SEASONAL_QR_HINT: str = "Open Steam Mobile App → Steam Guard → Scan QR code"
+
+/// format_seasonal_size formats byte sizes matching seasonal_map_dialog._format_size.
+pub fn format_seasonal_size(num_bytes: i64) -> str {
+    // Format sizes as 0 MB, whole MB under 1 GB, or two-decimal GB.
+    if num_bytes <= 0 { return "0 MB" }
+    let gb = num_bytes.to_f64() / (1024.0 * 1024.0 * 1024.0)
+    if gb >= 1.0 { return "${std.text.fmt_f64_fixed_ties_even(gb, 2)} GB" }
+    let mb = num_bytes.to_f64() / (1024.0 * 1024.0)
+    "${std.text.fmt_f64_fixed_ties_even(mb, 0)} MB"
+}
+
+/// SeasonalDialogPhase tracks the seasonal map download dialog state machine.
+@derive(Eq)
+pub enum SeasonalDialogPhase {
+    /// IdleReady means pre-winter maps are already saved locally.
+    IdleReady(i64),
+    /// IdleMissing means pre-winter maps have not been downloaded yet.
+    IdleMissing,
+    /// AwaitingQr shows a Steam login QR code while waiting for approval.
+    AwaitingQr,
+    /// Downloading shows live download status text.
+    Downloading(str),
+    /// Failed holds the error message.
+    Failed(str),
+}
+
+/// SeasonalMapDialogState holds the pure view model of seasonal_map_dialog.py.
+@derive(Eq)
+pub struct SeasonalMapDialogState {
+    /// phase tracks the current dialog screen.
+    pub phase: SeasonalDialogPhase = .IdleMissing,
+    /// is_open is true until the dialog is closed.
+    pub is_open: bool = true,
+    /// is_cancelled is set when the user closes or cancels an active download.
+    pub is_cancelled: bool = false,
+}
+
+/// is_busy reports whether the dialog is actively authenticating or downloading.
+pub fn SeasonalMapDialogState.is_busy(state: SeasonalMapDialogState) -> bool {
+    state.phase is .AwaitingQr || state.phase is .Downloading(_)
+}
+
+/// primary_button_label returns the right-hand primary action caption.
+pub fn SeasonalMapDialogState.primary_button_label(state: SeasonalMapDialogState) -> str {
+    match state.phase {
+        .IdleReady(_) => "Re-verify maps",
+        _ => "Sign in with Steam QR",
+    }
+}
+
+/// title_text returns the card heading for the active seasonal phase.
+pub fn SeasonalMapDialogState.title_text(state: SeasonalMapDialogState) -> str {
+    match state.phase {
+        .IdleReady(_) => "Pre-winter maps saved locally",
+        .IdleMissing => "Download pre-winter maps",
+        .AwaitingQr => "Scan QR code to sign in",
+        .Downloading(_) => "Downloading pre-winter maps",
+        .Failed(_) => "Download paused",
+    }
+}
+
+/// close cancels any active transfer and marks the dialog closed.
+pub fn SeasonalMapDialogState.close(mut state: SeasonalMapDialogState) {
+    state.is_cancelled = true
+    state.is_open = false
+}

@@ -1,0 +1,173 @@
+namespace dolly_ui.curve
+
+/// SAMPLES is the number of evenly spaced points on a curve.
+priv const SAMPLES: u64 = 256
+
+/// STANDARD_ASPECT is the aspect ratio of a shot that does not set one.
+priv const STANDARD_ASPECT: f64 = 16.0 / 9.0
+
+/// Interpolation says how a channel moves between keys that have no ease.
+@derive(Copy, Eq)
+pub enum Interpolation {
+    /// Linear moves at a constant speed.
+    Linear,
+    /// Smooth averages the speed at each key. Only this mode uses tangents.
+    Smooth,
+    /// Spline keeps the acceleration continuous.
+    Spline,
+    /// Track moves along a rail.
+    Track,
+    /// Step holds each value until the next key.
+    Step,
+}
+
+/// CurveShot is what the editor needs to know about a shot.
+@derive(Eq)
+pub struct CurveShot {
+    /// id changes when the app loads another copy of the shot. An edit in progress ends when it does.
+    pub id: u64 = 0,
+    /// camera is the camera whose keys these are.
+    pub camera: u64 = 0,
+    /// duration is the length in seconds. The editor shows a shot without a length as one second.
+    pub duration: f64 = 0.0,
+    /// keys are the camera keys in the order of their times.
+    pub keys: Vec<CurveKey> = [],
+    /// interpolation moves the position and the angles.
+    pub interpolation: Interpolation = Interpolation.Smooth,
+    /// lens moves the aspect ratio.
+    pub lens: Interpolation = Interpolation.Smooth,
+    /// turns_shortest says whether yaw and roll turn the shorter way around.
+    pub turns_shortest: bool = true,
+    /// standard_aspect is the aspect ratio of the shot.
+    pub standard_aspect: f64 = STANDARD_ASPECT,
+}
+
+/// shown_duration returns the length in seconds, or 1 for a shot without a length.
+pub fn CurveShot.shown_duration(shot: CurveShot) -> f64 { if shot.duration == 0.0 { 1.0 } else { shot.duration } }
+
+/// with_value returns a draft of the shot with one number changed.
+pub fn CurveShot.with_value(shot: CurveShot, index: u64, channel: Channel, value: f64) -> CurveShot {
+    let draft = shot.clone()
+    draft.keys[index].values[channel.index()] = value
+    draft
+}
+
+/// with_ease returns a draft of the shot with another ease after a key.
+pub fn CurveShot.with_ease(shot: CurveShot, index: u64, ease: CurveEase) -> CurveShot {
+    let draft = shot.clone()
+    draft.keys[index].ease = .Some(ease)
+    draft
+}
+
+/// captured returns a draft of the shot with the angles from before any edit.
+pub fn CurveShot.captured(shot: CurveShot) -> CurveShot {
+    let draft = shot.clone()
+    for at in 0..draft.keys.len() {
+        for angle in 0..3 { draft.keys[at].values[angle + 3] = shot.keys[at].captured[angle] }
+    }
+    draft
+}
+
+/// wrap_angle returns the same angle from -180 up to 180.
+priv fn wrap_angle(angle: f64) -> f64 {
+    let rest = (angle + 180.0) % 360.0
+    (if rest < 0.0 { rest + 360.0 } else { rest }) - 180.0
+}
+
+/// display_values returns the number of a channel at each key. Yaw and roll continue past 180 when the shot turns the shorter way around.
+pub fn CurveShot.display_values(shot: CurveShot, channel: Channel) -> Vec<f64> {
+    // Read the numbers.
+    let values: Vec<f64> = [key.value(channel) for key in shot.keys]
+    if !shot.turns_shortest || channel != .Yaw && channel != .Roll || values.len() == 0 { return values }
+
+    // Turn the shorter way to each key. Half a turn follows the numbers.
+    let out: Vec<f64> = [wrap_angle(values[0])]
+    for at in 1..values.len() {
+        let turn = wrap_angle(wrap_angle(values[at]) - out[at - 1])
+        if turn == -180.0 && values[at] > values[at - 1] { turn = 180.0 }
+        out.push(out[at - 1] + turn)
+    }
+    out
+}
+
+/// branch_offset returns the full turns to add to a curve of a reference shot, so that it starts next to the curve of this shot.
+pub fn CurveShot.branch_offset(shot: CurveShot, reference: CurveShot, channel: Channel) -> f64 {
+    if shot.keys.len() == 0 || reference.keys.len() == 0 || !shot.turns_shortest || !reference.turns_shortest { return 0.0 }
+    if channel != .Yaw && channel != .Roll { return 0.0 }
+    let turns = (shot.display_values(channel)[0] - reference.display_values(channel)[0]) / 360.0
+    360.0 * (if turns >= 0.0 { (turns + 0.5).floor() } else { (turns - 0.5).ceil() })
+}
+
+/// tangent_times returns the times that the tangent handles before and after a key stand for: a third of the way to the next key.
+pub fn CurveShot.tangent_times(shot: CurveShot, index: u64) -> (Option<f64>, Option<f64>) {
+    // Find the key.
+    let keys = shot.keys
+    if index >= keys.len() { return (.None, .None) }
+
+    // Measure each side.
+    let before: Option<f64> = if index > 0 { .Some((keys[index - 1].time - keys[index].time) / 3.0) } else { .None }
+    let after: Option<f64> = if index + 1 < keys.len() { .Some((keys[index + 1].time - keys[index].time) / 3.0) } else { .None }
+    (before, after)
+}
+
+/// secant_between returns how fast a channel moves from one key to another, or none if they have the same time.
+priv fn CurveShot.secant_between(shot: CurveShot, from: u64, to: u64, channel: Channel) -> Option<f64> {
+    let (first, second) = (shot.keys[from], shot.keys[to])
+    if first.time == second.time { .None } else { .Some((second.value(channel) - first.value(channel)) / (second.time - first.time)) }
+}
+
+/// secant_slopes returns how fast a channel moves from the key before and to the key after. A side without a key takes the speed of the other side.
+pub fn CurveShot.secant_slopes(shot: CurveShot, index: u64, channel: Channel) -> Option<(f64, f64)> {
+    // Measure each side.
+    if index >= shot.keys.len() { return .None }
+    let before: Option<f64> = if index > 0 { shot.secant_between(index, index - 1, channel) } else { .None }
+    let after: Option<f64> = if index + 1 < shot.keys.len() { shot.secant_between(index, index + 1, channel) } else { .None }
+
+    // Fill in a missing side.
+    if before is .Some(slope) { return .Some((slope, after ?? slope)) }
+    if after is .Some(slope) { .Some((slope, slope)) } else { .None }
+}
+
+/// time_before returns the largest number below a finite time.
+priv fn time_before(time: f64) -> f64 {
+    if time == 0.0 { return -std.f64.from_bits(1) }
+    let bits = std.f64.to_bits(time)
+    std.f64.from_bits(if time > 0.0 { bits - 1 } else { bits + 1 })
+}
+
+/// even_times returns evenly spaced times from a start to an end.
+priv fn even_times(start: f64, end: f64) -> Vec<f64> { [start + (end - start) * at.to_f64() / (SAMPLES - 1).to_f64() for at in 0..SAMPLES] }
+
+/// sampled sorts some times and evaluates each different time once.
+priv fn sampled(move times: Vec<f64>, evaluate: f64 -> f64) -> Vec<(f64, f64)> {
+    times.sort()
+    let points: Vec<(f64, f64)> = Vec.with_capacity(times.len())
+    for at in 0..times.len() {
+        if at == 0 || times[at] != times[at - 1] { points.push((times[at], evaluate(times[at]))) }
+    }
+    points
+}
+
+/// samples returns the (time, value) pairs to draw for a channel. It adds each key, and the last moment before each jump.
+/// `evaluate` plays a shot. It has to use the shot that it gets, which may be a draft.
+pub fn CurveShot.samples(shot: CurveShot, channel: Channel, start: f64, end: f64, evaluate: |CurveShot, Channel, f64| -> f64) -> Vec<(f64, f64)> {
+    // A shot without keys is a flat line.
+    let stop = if end <= start { start + 1.0 } else { end }
+    if shot.keys.len() == 0 {
+        let level = if channel == .AspectRatio { shot.standard_aspect } else { 0.0 }
+        return [(start, level), (stop, level)]
+    }
+
+    // Add the keys and the jumps to the evenly spaced times.
+    let is_stepped = (if channel == .AspectRatio { shot.lens } else { shot.interpolation }) == .Step
+    let times = even_times(start, stop)
+    for at in 0..shot.keys.len() {
+        let time = shot.keys[at].time
+        let jumps = is_stepped || at > 0 && shot.keys[at - 1].ease == .Some(.Step)
+        if start <= time && time <= stop {
+            times.push(time)
+            if jumps && time > start { times.push(time_before(time)) }
+        }
+    }
+    sampled(move times, { time => evaluate(shot, channel, time) })
+}

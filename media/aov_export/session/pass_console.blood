@@ -1,0 +1,41 @@
+namespace dolly_media.aov_export
+
+/// ConsoleError means the game did not carry out a command.
+@derive(Eq)
+pub struct ConsoleError {
+    /// detail is the sentence shown to the user.
+    pub detail: str,
+}
+
+/// ClassRestore says which classes of the scene are still hidden after an attempt to show them.
+@derive(Eq)
+pub struct ClassRestore {
+    /// remaining lists the classes to try again.
+    pub remaining: Vec<str> = [],
+    /// problems says what went wrong.
+    pub problems: Vec<str> = [],
+}
+
+/// PassConsole is the game's console as a pass session uses it.
+pub trait PassConsole {
+    /// request sends a command and returns the text that the game prints.
+    fn request(mut console: Self, command: str) -> str fails { ConsoleError }
+    /// read_cvar returns the present value of a cvar in the form that a command sets, such as "2", with true as "1" and false as "0".
+    /// It returns none if the game does not know the cvar or prints no usable value.
+    fn read_cvar(mut console: Self, name: str) -> Option<str>
+    /// scene_classes lists the classes of the scene that can be hidden.
+    fn scene_classes(mut console: Self) -> Vec<str> fails { ConsoleError }
+    /// note_hidden is told which classes the session is about to hide, so that others who hide classes know.
+    fn note_hidden(mut _console: Self, _classes: [str]) {}
+    /// restore_classes shows classes again. The default sends one command for each class.
+    fn restore_classes(mut console: Self, classes: [str]) -> ClassRestore {
+        let result = ClassRestore {}
+        for name in classes {
+            if (try console.request("sc_setclassflags $name 0")) is .Err(e) {
+                result.remaining.push(name.clone())
+                result.problems.push("classes:$name (${e.detail})")
+            }
+        }
+        result
+    }
+}

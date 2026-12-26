@@ -1,0 +1,55 @@
+namespace dolly_host.replay
+
+/// FileRingOwner owns the linear SharedReadWriteMap lifetime beside FileRingMemory.
+pub linear struct FileRingOwner {
+    /// map holds the linear PROT_READ|PROT_WRITE MAP_SHARED mapping.
+    priv map: std.SharedReadWriteMap,
+    /// memory is the non-linear Memory handle view sharing the mapped pages.
+    pub memory: FileRingMemory,
+}
+
+/// open_file_ring creates or opens path sized to byte_len and maps it with mmap_shm_rw_fd.
+/// When the active Fs layer returns ENOSYS, it falls back cleanly to Fs.read_at/write_at.
+pub fn open_file_ring(path: str, byte_len: u64) -> FileRingOwner needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Open or create the backing ring file and zero-extend it to byte_len.
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWriteCreate)?
+    defer std.sys.close_quiet(move fd)
+    let cur = std.sys.Fs.size(fd)?
+    if cur < byte_len {
+        let zero_chunk = Vec.zeroed_u8(if byte_len - cur > 65536 { 65536 } else { byte_len - cur })
+        let pos = cur
+        while pos < byte_len {
+            let need = if byte_len - pos > zero_chunk.len() { zero_chunk.len() } else { byte_len - pos }
+            let wrote = std.sys.Fs.write_at(fd, pos, zero_chunk[0..need])?
+            pos += wrote
+        }
+    }
+
+    // Attempt real POSIX MAP_SHARED read-write mapping; fall back only on ENOSYS.
+    let mapped = try std.sys.mmap_shm_rw_fd(fd)
+    match move mapped {
+        .Ok(map) => {
+            let handle = map.handle()
+            let memory = FileRingMemory { path: path.clone(), byte_len, handle, is_fallback: false }
+            FileRingOwner { map, memory }
+        },
+        .Err(err) => {
+            let is_enosys = err.kind is std.sys.IoKind.Other { code } && code == std.os.ENOSYS
+            if !is_enosys { fail err }
+            let memory = FileRingMemory {
+                path: path.clone(),
+                byte_len,
+                handle: std.SharedRwHandle.empty(),
+                is_fallback: true,
+                fallback_bytes: Vec.zeroed_u8(byte_len),
+            }
+            FileRingOwner { map: std.SharedReadWriteMap.empty(), memory }
+        },
+    }
+}
+
+/// close unmaps the linear shared-memory ring mapping after all pins are released.
+pub fn FileRingOwner.close(move owner: FileRingOwner) fails { std.os.Errno } {
+    let FileRingOwner { map, memory: _ } = move owner
+    std.SharedReadWriteMap.close(move map)?
+}

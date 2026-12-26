@@ -1,0 +1,57 @@
+namespace dolly_replay.stream
+
+/// MAX_STEP is how many ticks one request can step.
+pub const MAX_STEP: u32 = 1024
+
+/// Command is what a request asks for.
+pub enum Command {
+    /// Status asks for the status only.
+    Status,
+    /// Close tells the client to leave the stream.
+    Close,
+    /// Seek moves the client to a tick, or to the last one if the replay is shorter. Before the client attaches, the session keeps the seek.
+    Seek {
+        /// tick is the target.
+        tick: u32,
+        /// is_jump says whether the client must not interpolate the moves.
+        is_jump: bool = true,
+        /// is_full asks for a record that does not depend on what the client holds.
+        is_full: bool = false,
+    },
+    /// Play starts the playback. The rate is for the status only and stays as it is when it is none.
+    Play(Option<f64>),
+    /// Pause stops the playback at the tick that the client has reached.
+    Pause,
+    /// Step plays some ticks, one if the number is zero.
+    Step(u32),
+    /// SetLoop repeats the ticks between two ticks during playback.
+    SetLoop {
+        /// start is the tick to return to.
+        start: u32,
+        /// end is the last tick before that.
+        end: u32,
+    },
+    /// ClearLoop stops repeating.
+    ClearLoop,
+    /// SetFilter hides kinds of entities.
+    SetFilter(u8),
+    /// SetFxFilter hides particle systems.
+    SetFxFilter(dolly_replay.particles.Filter),
+    /// ListFx asks for the particle systems around a tick, or around the client's tick.
+    ListFx(Option<u32>),
+    /// SetExport says whether the session only advances by steps.
+    SetExport(bool),
+}
+
+/// Request is a command with its place in the order of requests.
+pub struct Request {
+    /// command is what to do.
+    pub command: Command,
+    /// seq is a number that grows with each request, or zero for a request outside the order.
+    pub seq: u32 = 0,
+    /// epoch grows when another user takes control. The session ignores requests from an older epoch.
+    pub epoch: u32 = 0,
+}
+
+/// is_ordered says whether the session ignores the request when it arrives late.
+priv fn is_ordered(r: Request) -> bool { !(r.command is .Status | .Close | .ListFx(_)) }

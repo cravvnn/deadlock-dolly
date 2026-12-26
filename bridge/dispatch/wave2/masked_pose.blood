@@ -1,0 +1,23 @@
+namespace dolly_bridge
+
+/// POSE_MASKS lists the parts of a pose that the Pose Library can store and use alone, at the number that the game sends for them.
+pub const POSE_MASKS: [str; 4] = ["full", "upper", "face", "hands"]
+
+/// use_masked_pose saves a part of a character's pose in the Pose Library, or gives a stored part to the character.
+/// The pose of the event holds what to do, the stored pose and the part.
+priv fn use_masked_pose<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // The value is the character.
+    let pose = need_aid_pose(event)?
+    let items = host.stage_items()
+    let index = nearest_row(event.value, items.len()) ?? { fail refused("Choose a placed character for Pose Library v2.") }
+    let mask = POSE_MASKS[fit(round_decimals(pose[2], 0), 0.0, 3.0, 0.0).to_u64()]
+    if nearest_whole(pose[0]) == 1 {
+        host.save_masked_pose(index, "${items[index].label_or("Hero")} (${title_words(mask)})", mask)?
+        return EditorHost.show_message(mut host, "Saved $mask pose with 96x96 thumbnail.")
+    }
+
+    // A pose that is gone changes nothing.
+    let id = nearest_whole(pose[1])
+    if id < 0 || id > 4294967295 { return }
+    if host.apply_masked_pose(index, id.to_u32(), mask)? { host.record_edit(.Scene, .None) }
+}

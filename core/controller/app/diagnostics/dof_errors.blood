@@ -1,0 +1,73 @@
+namespace dolly_core.controller.app.diagnostics
+
+/// DOF_SHADER_SETTINGS lists the console variables temporarily adjusted around Native DOF shader checks.
+pub const DOF_SHADER_SETTINGS: [str; 1] = ["mat_disable_dynamic_shader_compile"]
+
+/// DOF_SHADER_RELOAD is the console command used to reload the DOF shader when dynamic compilation is available.
+pub const DOF_SHADER_RELOAD: str = "mat_forcereloadshaders dof"
+
+/// DOF_COMPILER_FILES lists the Windows DLLs required for dynamic DX11 DOF shader recompilation.
+pub const DOF_COMPILER_FILES: [str; 2] = ["vfx_dx11.dll", "slang.dll"]
+
+/// DOF_SHADER_COMPILE_ERRORS lists the substrings that prove dynamic DOF shader compilation failed.
+pub const DOF_SHADER_COMPILE_ERRORS: [str; 3] = [
+    "dynamic shader compile unavailable",
+    "can't load vfx",
+    "initdynamicshadercompiledll",
+]
+
+/// NATIVE_DOF_UNAVAILABLE_PART_A is the first sentence of the shader-compile unavailable message.
+priv const NATIVE_DOF_UNAVAILABLE_PART_A: str =
+    "Native Depth of Field cannot run in this game session: the engine could not compile its DOF shader, "
+
+/// NATIVE_DOF_UNAVAILABLE_PART_B is the second clause of the shader-compile unavailable message.
+priv const NATIVE_DOF_UNAVAILABLE_PART_B: str =
+    "so the pass would show the magenta/black checkerboard and can crash Deadlock. Dolly left Native DOF off. "
+
+/// NATIVE_DOF_UNAVAILABLE_PART_C is the closing guidance of the shader-compile unavailable message.
+priv const NATIVE_DOF_UNAVAILABLE_PART_C: str =
+    "Retail Deadlock normally renders the pass from its shipped precompiled shader; use Citadel Depth of Field instead, or reconnect and retry."
+
+/// native_dof_unavailable returns the user-facing message explaining why Native Depth of Field stays disabled after a shader compile failure.
+pub fn native_dof_unavailable() -> str {
+    "$NATIVE_DOF_UNAVAILABLE_PART_A$NATIVE_DOF_UNAVAILABLE_PART_B$NATIVE_DOF_UNAVAILABLE_PART_C"
+}
+
+/// NATIVE_DOF_VERIFY_PART_A is the opening clause of the shipped-file verification message.
+priv const NATIVE_DOF_VERIFY_PART_A: str =
+    "Dolly could not verify this install's shipped precompiled DOF shader and material entries, so it left Native Depth of Field off. "
+
+/// NATIVE_DOF_VERIFY_PART_B is the menu and access guidance of the shipped-file verification message.
+priv const NATIVE_DOF_VERIFY_PART_B: str =
+    "Check File > Check Native DOF support. If the precompiled shader or material files are missing or unreadable, check folder access and repair the game files "
+
+/// NATIVE_DOF_VERIFY_PART_C is the Steam verification path and fallback note.
+priv const NATIVE_DOF_VERIFY_PART_C: str =
+    "(Steam > Deadlock > Properties > Installed Files > Verify integrity of game files), then reconnect and try again. You can also use Citadel Depth of Field instead."
+
+/// native_dof_verify_files returns the user-facing message explaining why Native Depth of Field stays disabled when shipped shader files cannot be verified.
+pub fn native_dof_verify_files() -> str {
+    "$NATIVE_DOF_VERIFY_PART_A$NATIVE_DOF_VERIFY_PART_B$NATIVE_DOF_VERIFY_PART_C"
+}
+
+/// compact_alnum_lower keeps only lowercase ASCII letters and digits from text so punctuation and spacing cannot hide a marker.
+pub fn compact_alnum_lower(text: str) -> str {
+    let folded = std.text.lower(text)
+    let out: Vec<u8> = []
+    for i in 0..folded.len() {
+        let ch = folded.byte(i)
+        let is_lower = ch >= 'a' && ch <= 'z'
+        let is_digit = ch >= '0' && ch <= '9'
+        if is_lower || is_digit { out.push(ch) }
+    }
+    (try std.text.from_utf8(out)).unwrap_or("")
+}
+
+/// dof_shader_compile_failed reports whether engine output contains any Native DOF shader compilation failure marker.
+pub fn dof_shader_compile_failed(text: str) -> bool {
+    let compact = compact_alnum_lower(text)
+    for marker in DOF_SHADER_COMPILE_ERRORS {
+        if compact.contains(compact_alnum_lower(marker)) { return true }
+    }
+    false
+}

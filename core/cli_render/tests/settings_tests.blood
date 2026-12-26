@@ -1,0 +1,82 @@
+namespace dolly_core.cli_render
+
+test "codec, pass and resolution names are tidied before they are kept" {
+    // A codec loses its control characters and its padding but keeps its own letters and punctuation.
+    let codec = RenderSettings { codec: "  Aa.c-f_1\t\n " }.checked()?
+    assert codec.codec == "Aa.c-f_1"
+
+    // Pass names are cleaned, lower cased, and stripped of blanks and of repeats.
+    let passes = RenderSettings { passes: ["  Main ", "main", "\tPost-1\n", "   "] }.checked()?
+    assert passes.passes == ["main", "post-1"]
+
+    // A resolution drops its spaces and writes its separator as a plain letter x.
+    let resolution = RenderSettings { resolution: "  1 9 2 0 × 1 0 8 0 " }.checked()?
+    assert resolution.resolution == "1920x1080"
+}
+
+test "the largest and the smallest settings are still accepted" {
+    // A codec of 64 characters is still a codec.
+    let long_codec = std.text.repeat("a", 64)
+    assert RenderSettings { codec: long_codec.clone() }.checked()?.codec == long_codec
+
+    // Sixteen pass names of up to 32 characters each are kept in the order they were given.
+    let long_pass = std.text.repeat("z", 32)
+    let sixteen: Vec<str> = [
+        "p00", "p01", "p02", "p03", "p04", "p05", "p06", "p07", "p08", "p09", "p10", "p11", "p12", "p13", "p14", long_pass,
+    ]
+    assert RenderSettings { passes: sixteen.clone() }.checked()?.passes == sixteen
+
+    // Both ends of the frame rate range are kept.
+    assert RenderSettings { fps: 1 }.checked()?.fps == 1
+    assert RenderSettings { fps: 1000 }.checked()?.fps == 1000
+
+    // Both ends of the sample count range are kept.
+    assert RenderSettings { shutter_samples: 1 }.checked()?.shutter_samples == 1
+    assert RenderSettings { shutter_samples: 32 }.checked()?.shutter_samples == 32
+
+    // Both ends of the shutter angle range are kept.
+    assert RenderSettings { shutter_angle: 90 }.checked()?.shutter_angle == 90
+    assert RenderSettings { shutter_angle: 360 }.checked()?.shutter_angle == 360
+
+    // A resolution of 16 by 16 and a resolution of 16384 by 16384 are both inside the range.
+    assert RenderSettings { resolution: "16x16" }.checked()?.resolution == "16x16"
+    assert RenderSettings { resolution: "16384x16384" }.checked()?.resolution == "16384x16384"
+}
+
+test "refused values are reported with the exact error of their field" {
+    // The table names the first wrong setting of each row.
+    let seventeen: Vec<str> = [
+        "p00", "p01", "p02", "p03", "p04", "p05", "p06", "p07", "p08", "p09", "p10", "p11", "p12", "p13", "p14", "p15", "p16",
+    ]
+    let cases: Vec<(RenderSettings, SettingsError)> = [
+        (RenderSettings { codec: "" }, .Codec),
+        (RenderSettings { codec: "\t\n " }, .Codec),
+        (RenderSettings { codec: "codec name" }, .Codec),
+        (RenderSettings { codec: "naïve" }, .Codec),
+        (RenderSettings { codec: std.text.repeat("a", 65) }, .Codec),
+        (RenderSettings { passes: ["1pass"] }, .Passes),
+        (RenderSettings { passes: ["-pass"] }, .Passes),
+        (RenderSettings { passes: ["pass!"] }, .Passes),
+        (RenderSettings { passes: [std.text.repeat("z", 33)] }, .Passes),
+        (RenderSettings { passes: seventeen }, .Passes),
+        (RenderSettings { fps: 0 }, .Fps),
+        (RenderSettings { fps: -1 }, .Fps),
+        (RenderSettings { fps: 1001 }, .Fps),
+        (RenderSettings { shutter_samples: 0 }, .ShutterSamples),
+        (RenderSettings { shutter_samples: 2 }, .ShutterSamples),
+        (RenderSettings { shutter_samples: 64 }, .ShutterSamples),
+        (RenderSettings { shutter_angle: 0 }, .ShutterAngle),
+        (RenderSettings { shutter_angle: 179 }, .ShutterAngle),
+        (RenderSettings { shutter_angle: 720 }, .ShutterAngle),
+        (RenderSettings { resolution: "1080" }, .Resolution),
+        (RenderSettings { resolution: "15x1080" }, .Resolution),
+        (RenderSettings { resolution: "1920x16385" }, .Resolution),
+        (RenderSettings { resolution: "1920x1080x5" }, .Resolution),
+        (RenderSettings { resolution: "abcxdef" }, .Resolution),
+    ]
+
+    // Each of them fails.
+    for (settings, error) in cases {
+        assert (try settings.checked()) == .Err(error)
+    }
+}

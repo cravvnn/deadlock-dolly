@@ -1,0 +1,93 @@
+namespace dolly_ui.shell
+
+/// SYMBOL_NAMES pairs the names that the window system uses with ours. Shift changes the symbol of a key but not the key.
+priv const SYMBOL_NAMES: [(str, str); 33] = [
+    ("space", "Space"), ("Return", "Enter"), ("KP_Enter", "Enter"), ("Prior", "PageUp"), ("Next", "PageDown"), ("Control_L", "Ctrl"),
+    ("Control_R", "Ctrl"), ("Shift_L", "Shift"), ("Shift_R", "Shift"), ("Alt_L", "Alt"), ("Alt_R", "Alt"), ("comma", "Comma"),
+    ("less", "Comma"), ("period", "Period"), ("greater", "Period"), ("minus", "Minus"), ("underscore", "Minus"), ("equal", "Equals"),
+    ("plus", "Equals"), ("bracketleft", "LeftBracket"), ("braceleft", "LeftBracket"), ("bracketright", "RightBracket"),
+    ("braceright", "RightBracket"), ("parenright", "0"), ("exclam", "1"), ("at", "2"), ("numbersign", "3"), ("dollar", "4"),
+    ("percent", "5"), ("asciicircum", "6"), ("ampersand", "7"), ("asterisk", "8"), ("parenleft", "9"),
+]
+
+/// SystemKey is a key that belongs to the system. No shortcut can use it.
+@derive(Copy, Eq)
+pub enum SystemKey {
+    /// WinLeft is the left Windows key.
+    WinLeft,
+    /// WinRight is the right Windows key.
+    WinRight,
+    /// SuperLeft is the left Super key.
+    SuperLeft,
+    /// SuperRight is the right Super key.
+    SuperRight,
+    /// MetaLeft is the left Meta key.
+    MetaLeft,
+    /// MetaRight is the right Meta key.
+    MetaRight,
+}
+
+/// KeyHit is what a person pressed or let go.
+@derive(Copy, Eq)
+pub enum KeyHit {
+    /// Usable is a key that a shortcut can use.
+    Usable(Key),
+    /// Console is F7, which opens the game console.
+    Console,
+    /// System is a key of the system.
+    System(SystemKey),
+    /// Unknown is any other key or button.
+    Unknown,
+}
+
+/// KeyInput is an event from the window system.
+@derive(Eq)
+pub enum KeyInput {
+    /// Button is the number of a mouse button.
+    Button(u32),
+    /// Code is a Windows key code.
+    Code(u32),
+    /// Symbol is the name of a key on another system.
+    Symbol(str),
+}
+
+/// usable returns a key by name as a hit.
+priv fn usable(name: str) -> KeyHit { if key_named(name) is .Some(key) { .Usable(key) } else { .Unknown } }
+
+/// key_hit returns what a person pressed. Windows reports the side buttons of the mouse in another way, so they do not count there.
+pub fn key_hit(input: KeyInput, is_windows: bool) -> KeyHit {
+    match input {
+        .Button(number) => {
+            if number == 2 { return usable("MiddleMouse") }
+            if is_windows { return .Unknown }
+            if number == 8 { usable("Mouse4") } else if number == 9 { usable("Mouse5") } else { .Unknown }
+        },
+        .Code(code) => {
+            if code == 0x76 { return .Console }
+            if code == 0x5B { return .System(.WinLeft) }
+            if code == 0x5C { return .System(.WinRight) }
+            if key_coded(code) is .Some(key) { .Usable(key) } else { .Unknown }
+        },
+        .Symbol(symbol) => symbol_hit(symbol),
+    }
+}
+
+/// symbol_hit returns the key that a name of the window system stands for.
+priv fn symbol_hit(symbol: str) -> KeyHit {
+    // Handle the keys that no shortcut can use.
+    if symbol == "F7" { return .Console }
+    let system: [(str, SystemKey); 6] = [
+        ("Win_L", .WinLeft), ("Win_R", .WinRight), ("Super_L", .SuperLeft), ("Super_R", .SuperRight), ("Meta_L", .MetaLeft), ("Meta_R", .MetaRight),
+    ]
+    for entry in system { if entry.0 == symbol { return .System(entry.1) } }
+
+    // Translate the name. A letter counts in any case.
+    for entry in SYMBOL_NAMES { if entry.0 == symbol { return usable(entry.1) } }
+    usable(if symbol.len() == 1 { std.text.upper(symbol) } else { symbol.clone() })
+}
+
+/// held_modifiers reads the modifiers from the state bits of an event. Windows has another bit for Alt.
+pub fn held_modifiers(state: u32, is_windows: bool) -> Modifiers {
+    let alt: u32 = if is_windows { 0x20000 } else { 0x8 }
+    Modifiers { ctrl: state & 0x4 != 0, alt: state & alt != 0, shift: state & 0x1 != 0 }
+}

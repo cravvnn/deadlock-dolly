@@ -1,0 +1,115 @@
+namespace dolly
+
+/// push_varint encodes an unsigned 32-bit varint into out.
+priv fn push_varint(mut out: std.bytes.Bytes, value: u32) {
+    let rest = value
+    loop {
+        let low = (rest & 0x7F).to_u8()
+        rest = rest >> 7
+        if rest == 0 {
+            out.push_byte(low)
+            return
+        }
+        out.push_byte(low | 0x80)
+    }
+}
+
+/// push_field_bytes encodes a length-delimited protobuf field.
+priv fn push_field_bytes(mut out: std.bytes.Bytes, number: u32, payload: [u8]) {
+    push_varint(mut out, (number << 3) | 2)
+    push_varint(mut out, payload.len().to_u32())
+    out.push_bytes(payload)
+}
+
+/// push_field_varint encodes a varint protobuf field.
+priv fn push_field_varint(mut out: std.bytes.Bytes, number: u32, value: u32) {
+    push_varint(mut out, number << 3)
+    push_varint(mut out, value)
+}
+
+/// push_field_fixed32 encodes a fixed32 protobuf field.
+priv fn push_field_fixed32(mut out: std.bytes.Bytes, number: u32, bits: u32) {
+    push_varint(mut out, (number << 3) | 5)
+    out.push_u32_le(bits)
+}
+
+/// push_record appends one demo record frame to out.
+priv fn push_record(mut out: std.bytes.Bytes, kind: u32, tick: u32, payload: [u8]) {
+    push_varint(mut out, kind)
+    push_varint(mut out, tick)
+    push_varint(mut out, payload.len().to_u32())
+    out.push_bytes(payload)
+}
+
+/// synthetic_demo builds a complete Source 2 demo file readable by ReplayHeader and PacketIndex.
+priv fn synthetic_demo(map_name: str, client_name: str, total_ticks: u32, seconds: f32) -> Vec<u8> {
+    // Build the FILE_HEADER metadata payload.
+    let head_pb = std.bytes.Bytes.new()
+    push_field_bytes(mut head_pb, 1, [0x50, 0x42, 0x44, 0x45, 0x4D, 0x53, 0x32, 0])
+    push_field_bytes(mut head_pb, 4, std.bytes.of_str(client_name))
+    push_field_bytes(mut head_pb, 5, std.bytes.of_str(map_name))
+    push_field_varint(mut head_pb, 13, 5500)
+    let header_payload = std.bytes.Bytes.into_vec(move head_pb)
+
+    // Reserve space for the 16-byte DemoHeader and append records.
+    let body = std.bytes.Bytes.new()
+    push_record(mut body, dolly_replay.demofile.FILE_HEADER, dolly_replay.demofile.SIGNON_TICK, header_payload)
+    push_record(mut body, dolly_replay.demofile.PACKET, 10, b"a")
+    push_record(mut body, dolly_replay.demofile.PACKET, total_ticks, b"b")
+    let empty: Vec<u8> = []
+    push_record(mut body, dolly_replay.demofile.STOP, total_ticks, empty)
+
+    let spawn_offset = (dolly_replay.demofile.HEADER_SIZE + body.len()).to_u32()
+    push_record(mut body, dolly_replay.demofile.SPAWN_GROUPS, total_ticks, empty)
+
+    let info_offset = (dolly_replay.demofile.HEADER_SIZE + body.len()).to_u32()
+    let info_pb = std.bytes.Bytes.new()
+    push_field_fixed32(mut info_pb, 1, seconds.to_bits())
+    push_field_varint(mut info_pb, 2, total_ticks)
+    push_record(mut body, dolly_replay.demofile.FILE_INFO, total_ticks, std.bytes.Bytes.into_vec(move info_pb))
+
+    // Prepend the DemoHeader pointing to FILE_INFO and SPAWN_GROUPS.
+    let out = dolly_replay.demofile.DemoHeader { file_info: info_offset, spawn_groups: spawn_offset }.encode()
+    for byte in std.bytes.Bytes.into_vec(move body) { out.push(byte) }
+    out
+}
+
+test "replay info prints header and packet index summary" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/demos")?
+        std.sys.Fs.write("/demos/match.dem", synthetic_demo("dl_midtown", "SourceTV Demo", 128, 2.0))?
+
+        let text = run_with_fs(["replay", "info", "/demos/match.dem"], [], NOW)
+        assert text.code == 0
+        assert text.stdout.contains("map_name: dl_midtown")
+        assert text.stdout.contains("build_num: 5500")
+        assert text.stdout.contains("recorded_by: SourceTV Demo")
+        assert text.stdout.contains("total_ticks: 128")
+        assert text.stdout.contains("packet_ticks: 2")
+        assert text.stdout.contains("tick_rate: 64.000")
+
+        let json_rep = run_with_fs(["replay", "info", "--json", "/demos/match.dem"], [], NOW)
+        assert json_rep.code == 0
+        let doc = std.json.Value.parse(json_rep.stdout)?
+        assert has_bool(doc, "ok", true)
+        assert if doc.get_view("header") is .Some(hdr) { read_opt_text(hdr, "map_name") == .Some("dl_midtown") } else { false }
+        assert if doc.get_view("packet_index") is .Some(idx) { read_opt_u64(idx, "total_ticks") == .Some(128) } else { false }
+    }
+}
+
+test "replay info supports no-index and refuses bad magic" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/demos")?
+        std.sys.Fs.write("/demos/match.dem", synthetic_demo("street_test", "alice", 64, 1.0))?
+        let fast = run_with_fs(["replay", "info", "--no-index", "/demos/match.dem"], [], NOW)
+        assert fast.code == 0
+        assert fast.stdout.contains("map_name: street_test")
+        assert fast.stdout.contains("recorded_by: alice")
+        assert fast.stdout.contains("skipped (--no-index)")
+
+        std.sys.Fs.write("/demos/bad.dem", b"NOTADEMO0123456789")?
+        let bad = run_with_fs(["replay", "info", "/demos/bad.dem"], [], NOW)
+        assert bad.code == EXIT_VALIDATION
+        assert bad.stderr.contains("PBDEMS2")
+    }
+}

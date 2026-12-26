@@ -1,0 +1,203 @@
+namespace dolly_ui.face_capture
+
+/// LIP_SYNC is the title of the dialogs about voice clips.
+priv const LIP_SYNC: str = "Audio Lip-Sync"
+
+/// sync_voice_start shows the playhead as the start of the lip sync if the person wants that. The host also calls it after a change of
+/// starts_at_playhead.
+pub fn FaceCapture.sync_voice_start<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    if window.settings.starts_at_playhead { window.settings.voice_start = fixed_text(playhead(mut host), 2) }
+}
+
+/// voice_start returns where the lip sync starts in seconds. A text that is not a number means the playhead.
+priv fn FaceCapture.voice_start<H: FaceCaptureHost>(window: FaceCapture, mut host: H) -> f64 {
+    if window.settings.starts_at_playhead { return playhead(mut host) }
+    let text = std.text.trim(window.settings.voice_start)
+    let start = if text.is_empty() { 0.0 } else { std.num.parse_f64(text) ?? std.f64.NAN }
+    if start.is_finite() { start } else { playhead(mut host) }
+}
+
+/// check_timeline looks for a clip on the timeline.
+priv fn check_timeline<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    window.timeline_checked = host.capture_seconds()
+    window.has_timeline_voice = host.timeline_voice().is_some()
+}
+
+/// use_timeline_voice loads the clip on the timeline and starts the lip sync where the clip starts.
+pub fn FaceCapture.use_timeline_voice<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    // The clip can have gone.
+    let .Some(voice) = host.timeline_voice() else {
+        check_timeline(mut window, mut host)
+        window.message = "Load audio on the Anim timeline first."
+        return
+    }
+
+    // Load it.
+    window.settings.starts_at_playhead = false
+    window.settings.voice_start = fixed_text(voice.offset, 2)
+    window.load_voice(mut host, voice.path)
+    let name = file_name(voice.path)
+    window.message = if voice.offset < 0.0 {
+        "Using timeline audio $name (offset ${signed_text(voice.offset, 2)} s; lip-sync trims to 0.00 s)."
+    } else { "Using timeline audio $name at ${fixed_text(voice.offset, 2)} s." }
+}
+
+/// load_voice analyzes a file that the person has chosen.
+pub fn FaceCapture.load_voice<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H, path: str) {
+    // Forget the old clip.
+    stop_preview(mut window, mut host, "")
+    window.ticket += 1
+    window.voice = .Analyzing(path.clone())
+    window.waveform.set_peaks([], "Analyzing…")
+    if window.source == .VoiceClip {
+        window.pill = pill(.Wait, "Analyzing audio")
+        check_timeline(mut window, mut host)
+    }
+
+    // The host answers with the ticket.
+    host.analyze_voice(VoiceJob { ticket: window.ticket, path: path.clone(), key: window.settings.voice_key(window.rhubarb) })
+}
+
+/// voice_analyzed takes the answer of the host. An answer to an older job is too late.
+pub fn FaceCapture.voice_analyzed<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H, job: VoiceJob, result: Result<VoiceClip, CaptureFault>) {
+    // Show the clip, or that there is none.
+    if window.is_closed || job.ticket != window.ticket { return }
+    let is_shown = window.source == .VoiceClip
+    if is_shown { check_timeline(mut window, mut host) }
+    match result {
+        .Ok(clip) => {
+            window.waveform.set_peaks(clip.peaks)
+            window.voice = .Ready(ReadyVoice { path: job.path.clone(), clip: clip.clone(), key: job.key.clone() })
+            if !is_shown { return }
+            window.pill = pill(.Idle, "Audio ready")
+            window.message = "Loaded ${file_name(job.path)}."
+        },
+        .Err(fault) => {
+            window.waveform.set_peaks([])
+            window.voice = .Unreadable
+            if !is_shown { return }
+            window.pill = pill(.Error, "Audio error")
+            warn(mut host, LIP_SYNC, if fault.message.is_empty() { "Could not read audio." } else { fault.message.clone() })
+        },
+    }
+}
+
+/// analyzer_changed looks for Rhubarb if the person has chosen it, and analyzes the clip again. The host calls it after a change of analyzer.
+pub fn FaceCapture.analyzer_changed<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    if window.settings.analyzer == .Rhubarb {
+        let found = host.find_rhubarb(window.rhubarb)
+        if found.is_none() {
+            window.message = "Rhubarb not found yet — click Locate Rhubarb… to pick rhubarb.exe."
+            return
+        }
+        window.rhubarb = found
+    }
+    if window.voice.path() is .Some(path) { window.load_voice(mut host, path) }
+}
+
+/// set_rhubarb takes the program that the person has picked.
+pub fn FaceCapture.set_rhubarb<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H, path: str) {
+    // Another program finds other sounds.
+    window.rhubarb = .Some(path.clone())
+    host.forget_cues()
+    window.message = "Rhubarb CLI set to ${file_name(path)}."
+    if window.settings.analyzer != .Rhubarb { return }
+    if window.voice.path() is .Some(clip) { window.load_voice(mut host, clip) }
+}
+
+/// analyze_again analyzes the clip from the start.
+pub fn FaceCapture.analyze_again<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    let .Some(path) = window.voice.path() else { return }
+    host.forget_cues()
+    window.load_voice(mut host, path)
+}
+
+/// current_voice returns the clip for the present settings, or none without a clip. If the settings have changed, the host analyzes it again. The
+/// person sees why that failed.
+priv fn FaceCapture.current_voice<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) -> Result<Option<ReadyVoice>, CaptureFault> {
+    // The old result still fits.
+    let .Ready(ready) = window.voice.clone() else { return .Ok(.None) }
+    let key = window.settings.voice_key(window.rhubarb)
+    if key == ready.key { return .Ok(.Some(ready)) }
+
+    // Keep the old one after a failure.
+    let clip = host.refine_voice(key) catch { fault => {
+        warn(mut host, LIP_SYNC, fault.message)
+        return .Err(fault)
+    } }
+    let fresh = ReadyVoice { path: ready.path.clone(), clip, key }
+    window.voice = .Ready(fresh.clone())
+    .Ok(.Some(fresh))
+}
+
+/// toggle_preview starts or stops the preview of the clip.
+priv fn toggle_preview<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    // The person can press the button again to stop.
+    if window.is_previewing() { return stop_preview(mut window, mut host, "") }
+    let .Ok(.Some(ready)) = window.current_voice(mut host) else { return }
+    if ready.clip.frame_count == 0 { return }
+    window.preview_began = .Some(host.capture_seconds())
+    window.message = ""
+    check_timeline(mut window, mut host)
+}
+
+/// preview_tick shows the clip at the present time on the meters and on the hero.
+pub fn FaceCapture.preview_tick<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    // Stop at the end.
+    let .Some(began) = window.preview_began else { return }
+    let .Ready(ready) = window.voice.clone() else { return stop_preview(mut window, mut host, "") }
+    let (seconds, length) = (host.capture_seconds() - began, ready.clip.seconds)
+    if seconds > length { return stop_preview(mut window, mut host, "Preview finished.") }
+
+    // Show the face.
+    let route = window.settings.route()
+    show_face(mut window, host.voice_face(seconds).routed(route), .None)
+    window.waveform.set_cursor(.Some(seconds / within(length, 1e-6, std.f64.INFINITY)))
+    window.pill = pill(.Live, "Preview ${padded(fixed_text(seconds, 1), 4)} / ${fixed_text(length, 1)} s")
+    if !window.settings.streams_live { return }
+    if present_hero(mut window, mut host) is .Some(hero) { host.stream_voice_face(hero, seconds, route) }
+}
+
+/// stop_preview ends the preview and shows a message unless it is empty.
+priv fn stop_preview<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H, message: str) {
+    // Clear the meters.
+    if window.preview_began.is_none() { return }
+    window.preview_began = .None
+    window.waveform.set_cursor(.None)
+    show_face(mut window, FacePatch {}, .None)
+    check_timeline(mut window, mut host)
+
+    // Only a clip has a preview.
+    window.pill = pill(.Idle, if window.voice.is_ready() { "Audio ready" } else { "Idle" })
+    if !message.is_empty() { window.message = message.clone() }
+}
+
+/// write_lip_sync writes the lip sync onto the timeline.
+priv fn write_lip_sync<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    // It needs a clip, a character and something to move.
+    stop_preview(mut window, mut host, "")
+    let .Ok(found) = window.current_voice(mut host) else { return }
+    let .Some(ready) = found else { return inform(mut host, LIP_SYNC, "Choose an audio file first.") }
+    let .Some(hero) = window.heroes.selected() else { return inform(mut host, LIP_SYNC, "Place a character in Scene first to write lip-sync keys.") }
+    let route = window.settings.route()
+    if !route.drives_head && !route.drives_morphs {
+        window.message = "Turn on Head or Morphs under Drive to write lip-sync keys."
+        return
+    }
+
+    // The character can have gone.
+    if !hero.is_in(host.capture_scene()) {
+        window.refresh_heroes(mut host)
+        return inform(mut host, LIP_SYNC, HERO_GONE)
+    }
+
+    // Write it.
+    let start = window.voice_start(mut host)
+    let count = host.write_voice(hero, start, window.settings.tolerance, route)
+    if count == 0 {
+        window.message = "No lip-sync keys written."
+        return
+    }
+    host.commit_face_keys("Wrote $count lip-sync keys from ${file_name(ready.path)} onto ${hero.label} at ${fixed_text(start, 2)} s.")
+    window.message = "Wrote $count lip-sync keys onto ${hero.label}."
+}

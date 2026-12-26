@@ -1,0 +1,84 @@
+namespace dolly_anim.constraints
+
+/// MAX_MOVE_KEYS is the most move keys that a timeline may hold.
+pub const MAX_MOVE_KEYS: u64 = 256
+/// FRAME_RATE is the range of the bake rate in frames per second.
+pub const FRAME_RATE: dolly_anim.Range = dolly_anim.Range { low: 1.0, high: 240.0 }
+/// SAME_MOVE_TIME is the difference in seconds below which the timeline treats two move keys as one.
+priv const SAME_MOVE_TIME: f64 = 1e-3
+
+/// BakeFrame is the scene at one time before any constraint.
+pub struct BakeFrame {
+    /// time is the time in seconds.
+    pub time: f64,
+    /// placements holds where each object is.
+    pub placements: Vec<Placement>,
+}
+
+/// BakedKey is a move key that replaces the constraints at one time.
+@derive(Copy, Eq)
+pub struct BakedKey {
+    /// time is the time in seconds.
+    pub time: f64,
+    /// position is the solved position.
+    pub position: dolly_anim.cinema.Vec3,
+    /// angles is the solved rotation in degrees.
+    pub angles: dolly_anim.cinema.Angles,
+}
+
+/// Bake turns the constraints of one object into move keys.
+@derive(Eq)
+pub struct Bake {
+    /// keys holds the move keys in order of time.
+    pub keys: Vec<BakedKey>,
+    /// constraints holds the shot's constraints after the bake.
+    pub constraints: Vec<Constraint>,
+}
+
+/// bake_times returns the times to sample from a start to an end. It lowers the rate when the timeline has too little room beside its other move keys.
+pub fn bake_times(start: f64, end: f64, rate: f64, other_keys: u64) -> Vec<f64> fails { ConstraintError } {
+    // Check the span.
+    check_between(start, TIME, "Bake start")?
+    check_between(end, TIME, "Bake end")?
+    if end < start { fail invalid("Bake end time must be >= start time") }
+    check_between(rate, FRAME_RATE, "Bake fps")?
+    let span = end - start
+    if span <= 1e-6 { return [dolly_anim.rounded(start, 4)] }
+
+    // Fit the steps into the room left.
+    let room = if other_keys < MAX_MOVE_KEYS { MAX_MOVE_KEYS - other_keys } else { 1 }
+    let steps = std.num.max(1u64, std.f64.ceil(span * rate).to_u64())
+    if steps + 1 > room { steps = std.num.max(2u64, room) - 1 }
+
+    // Leave out the times that the timeline would merge.
+    let times: Vec<f64> = [dolly_anim.rounded(start, 4)]
+    for at in 1..steps + 1 { push_time(mut times, dolly_anim.rounded(start + span * (at.to_f64() / steps.to_f64()), 4)) }
+    push_time(mut times, dolly_anim.rounded(end, 4))
+    times
+}
+
+/// push_time appends a time unless the timeline would merge it with the last one.
+priv fn push_time(mut times: Vec<f64>, time: f64) {
+    if std.f64.abs(time - times[times.len() - 1]) >= SAME_MOVE_TIME { times.push(time) }
+}
+
+/// bake solves an object in each frame. The object's constraints are then muted, or removed on request, so that the keys take over.
+/// A frame without the object gives no key.
+pub fn bake<R: AnchorResolver>(constraints: [Constraint], slave_uid: u32, frames: [BakeFrame], resolver: R, removes: bool) -> Bake fails { ConstraintError } {
+    // Solve every frame with one order.
+    if slave_uid == 0 { fail invalid("slave_uid is out of range") }
+    let order = ConstraintOrder.of(constraints)?
+    let keys: Vec<BakedKey> = []
+    for frame in frames {
+        let .Some(solved) = placement_of(order.solve(frame.placements, frame.time, resolver), slave_uid) else { continue }
+        keys.push(BakedKey { time: frame.time, position: rounded_place(solved.position), angles: rounded_angles(solved.angles) })
+    }
+
+    // Mute or remove the object's constraints.
+    let rest = checked(constraints)?
+    if removes { rest.retain { item => item.slave_uid != slave_uid } }
+    for item in mut rest {
+        if item.slave_uid == slave_uid { item.muted = true }
+    }
+    Bake { keys, constraints: rest }
+}

@@ -1,0 +1,85 @@
+namespace dolly_collab
+
+/// MASK_BYTES is the size of the key that masks the payload of a client's frame.
+pub const MASK_BYTES: u64 = 4
+
+/// Opcode is the kind of a frame.
+@derive(Copy, Eq, Show)
+pub enum Opcode {
+    /// Continuation goes on with the message of an earlier frame.
+    Continuation,
+    /// Text starts a message in UTF-8.
+    Text,
+    /// Binary starts a message of bytes.
+    Binary,
+    /// Close ends the connection.
+    Close,
+    /// Ping asks for a pong with the same payload.
+    Ping,
+    /// Pong answers a ping.
+    Pong,
+}
+
+/// number returns the opcode's bits in the first byte of a frame.
+pub fn Opcode.number(opcode: Opcode) -> u8 {
+    match opcode {
+        .Continuation => 0,
+        .Text => 1,
+        .Binary => 2,
+        .Close => 8,
+        .Ping => 9,
+        .Pong => 10,
+    }
+}
+
+/// from_number returns the opcode with a number, or none for a reserved one.
+pub fn Opcode.from_number(number: u8) -> Option<Opcode> {
+    for opcode in [Opcode.Continuation, Opcode.Text, Opcode.Binary, Opcode.Close, Opcode.Ping, Opcode.Pong] {
+        if opcode.number() == number { return .Some(opcode) }
+    }
+    .None
+}
+
+/// is_control reports whether frames of the kind stand between the parts of a message.
+pub fn Opcode.is_control(opcode: Opcode) -> bool { opcode is .Close | .Ping | .Pong }
+
+/// Frame is one unit on a web socket.
+@derive(Eq, Show)
+pub struct Frame {
+    /// opcode is the kind.
+    pub opcode: Opcode,
+    /// payload is the content without its mask.
+    pub payload: Vec<u8>,
+    /// is_final says that no part of the message follows.
+    pub is_final: bool = true,
+}
+
+/// encode returns the bytes of a frame. A client masks each frame with fresh random bytes, and a server never does.
+pub fn Frame.encode(frame: Frame, mask: Option<[u8; 4]>) -> Vec<u8> {
+    // The second byte holds the length, or says how wide the length behind it is.
+    let out: Vec<u8> = Vec.with_capacity_u8(frame.payload.len() + 14)
+    out.push(frame.opcode.number() | (if frame.is_final { 0x80 } else { 0 }))
+    let mark: u8 = if mask.is_some() { 0x80 } else { 0 }
+    let length = frame.payload.len()
+    if length < 126 {
+        out.push(mark | length.to_u8())
+    } else if length < 0x1_0000 {
+        out.push(mark | 126)
+        out.push_u16_be(length.to_u16())
+    } else {
+        out.push(mark | 127)
+        out.push_u64_be(length)
+    }
+
+    // The key precedes what it masks.
+    if mask is .Some(key) { out.push_bytes(key) }
+    let start = out.len()
+    out.push_bytes(frame.payload)
+    if mask is .Some(key) { apply_mask(mut out, start, key) }
+    out
+}
+
+/// apply_mask masks the bytes from a position on, or unmasks them again.
+priv fn apply_mask(mut bytes: Vec<u8>, start: u64, key: [u8; 4]) {
+    for index in start..bytes.len() { bytes[index] = bytes[index] ^ key[(index - start) % MASK_BYTES] }
+}

@@ -1,0 +1,56 @@
+namespace dolly_ui.app.dialogs
+
+/// PROFILES_INFO_P1 stores a wrapped segment of PROFILES_INFO.
+priv const PROFILES_INFO_P1: str = "Profiles apply when Dolly starts a replay. Dolly uses separate replay settings; your normal game "
+/// PROFILES_INFO_P2 stores a wrapped segment of PROFILES_INFO.
+priv const PROFILES_INFO_P2: str = "settings stay untouched. A profile holds quality, upscaler/DLSS, resolution and window settings. "
+/// PROFILES_INFO_P3 stores a wrapped segment of PROFILES_INFO.
+priv const PROFILES_INFO_P3: str = "Change graphics in a Dolly session and Dolly offers to save them when the game closes. "
+/// PROFILES_INFO_P4 stores a wrapped segment of PROFILES_INFO.
+priv const PROFILES_INFO_P4: str = "Display launch options still win for one launch."
+
+/// PROFILES_INFO describes the Settings graphics profiles card matching graphics_profiles_ui.py.
+pub const PROFILES_INFO: str = "${PROFILES_INFO_P1}${PROFILES_INFO_P2}${PROFILES_INFO_P3}${PROFILES_INFO_P4}"
+
+/// CURRENT_PROFILE names the default unmodified graphics profile option.
+pub const CURRENT_PROFILE: str = "Clean Dolly settings (default)"
+
+/// PROFILES_LABEL_WIDTH is the form label width in design pixels.
+pub const PROFILES_LABEL_WIDTH: i64 = 125
+
+/// PROFILES_BUTTON_INDENT is the button row indent in design pixels.
+pub const PROFILES_BUTTON_INDENT: i64 = 135
+
+/// GraphicsProfilesView holds the pure view model of graphics_profiles_ui.py.
+@derive(Eq)
+pub struct GraphicsProfilesView {
+    /// profile_names lists saved profile names excluding CURRENT_PROFILE.
+    pub profile_names: Vec<str> = [],
+    /// selected_name is the dropdown selection (CURRENT_PROFILE or a saved name).
+    pub selected_name: str = CURRENT_PROFILE,
+    /// status_text is the status line under the indented button rows.
+    pub status_text: str = "0 local profile(s). Selection applies to the next launch.",
+}
+
+/// refresh replaces the profile names list and updates status_text.
+pub fn GraphicsProfilesView.refresh(mut view: GraphicsProfilesView, names: [str], selected_name: str) {
+    let copied: Vec<str> = [name.clone() for name in names]
+    view.selected_name = if selected_name != "" && copied.contains(selected_name) {
+        selected_name.clone()
+    } else {
+        CURRENT_PROFILE
+    }
+    view.profile_names = copied
+    view.status_text = "${view.profile_names.len()} local profile(s). Selection applies to the next launch."
+}
+
+/// require_named_selection refuses rename/delete/preview when CURRENT_PROFILE is active.
+pub fn GraphicsProfilesView.require_named_selection(view: GraphicsProfilesView) -> Result<str, str> {
+    if view.selected_name == "" || view.selected_name == CURRENT_PROFILE {
+        return .Err("Select a named graphics profile first.")
+    }
+    if !view.profile_names.contains(view.selected_name) {
+        return .Err("Graphics profile changed outside this window. Reopen Settings and choose a profile.")
+    }
+    .Ok(view.selected_name.clone())
+}

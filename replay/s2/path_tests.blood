@@ -1,0 +1,121 @@
+namespace dolly_replay.s2
+
+/// next returns the next number of a linear congruential generator below a limit.
+priv fn next(mut state: u32, limit: u32) -> u64 {
+    state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+    ((state >> 12) % limit).to_u64()
+}
+
+/// written returns the bits of some paths and the number of bits.
+priv fn written(paths: [Path], offset: u64) -> (Vec<u8>, u64) {
+    let w = dolly_replay.bitio.BitWriter.new()
+    w.write_bits64(0, offset)
+    write_paths(mut w, paths)
+    let size = w.len()
+    (w.finish(), size)
+}
+
+/// is_kept says whether some paths are the same after writing and reading them at an offset in bits.
+priv fn is_kept(paths: [Path], offset: u64) -> bool fails { dolly_replay.bitio.BitError, FieldError } {
+    let (data, size) = written(paths, offset)
+    let r = dolly_replay.bitio.BitReader.new(data)
+    r.seek(offset)?
+    read_paths(mut r)? == paths.to_vec() && r.pos() == size
+}
+
+test "paths compare by their parts" {
+    // A path comes before the paths below it.
+    let path = Path.of([3, 0, 65535, 4, 5])
+    assert path.depth == 5 && path.part(2) == 65535 && path.part(4) == 5 && path.part(7) == 0
+    assert path.first(4) == Path.of([3, 0, 65535, 4]) && path.first(2) == Path.of([3, 0]) && path.first(0) == Path {}
+    assert Path.of([3]).is_before(Path.of([3, 0])) && !Path.of([3, 0]).is_before(Path.of([3]))
+    assert Path.of([3, 9]).is_before(Path.of([4])) && Path.of([1, 1, 1, 1, 1]).is_before(Path.of([1, 1, 1, 1, 2]))
+    assert !path.is_before(path)
+
+    // Only a longer path lies below another one.
+    assert Path.of([3]).contains(path) && Path.of([3, 0, 65535, 4]).contains(path)
+    assert !path.contains(path) && !Path.of([3, 1]).contains(path) && !path.contains(Path.of([3]))
+}
+
+test "the codes of the steps are complete" {
+    // Each code of n bits takes one part in 2 to the n of all streams, and together they take them all.
+    let total: u64 = 0
+    for op in OPS {
+        let code = code_for(op)
+        total += 1u64 << (MAX_CODE_BITS - code.length)
+        for offset in 0u64..8 {
+            let w = dolly_replay.bitio.BitWriter.new()
+            w.write_bits64(0, offset)
+            write_op(mut w, op)
+            let data = w.finish()
+            let r = dolly_replay.bitio.BitReader.new(data)
+            r.seek(offset)?
+            assert read_op(mut r)? == op && r.pos() == offset + code.length
+        }
+    }
+    assert total == 1u64 << MAX_CODE_BITS
+}
+
+test "random paths are kept" {
+    let state: u32 = 3
+    for round in 0u64..300 {
+        let paths: Vec<Path> = []
+        for _ in 0..next(mut state, 60) {
+            let path = Path {}
+            for _ in 0..next(mut state, 8) + 1 {
+                let limit: u32 = match next(mut state, 4) { 0 => 4, 1 => 64, 2 => 1100, _ => 65536 }
+                path = path.child(next(mut state, limit))
+            }
+            paths.push(path)
+        }
+        if round % 2 == 0 { paths.sort_by({ (a: Path, b: Path) -> std.Ordering => b.is_before(a).cmp(a.is_before(b)) }) }
+        assert is_kept(paths, round % 8)?
+    }
+}
+
+test "paths close to each other are kept" {
+    // The path mostly grows a little, as in an entity.
+    let state: u32 = 4
+    for round in 0u64..300 {
+        let paths: Vec<Path> = []
+        let path = Path.of([0])
+        for _ in 0..60 {
+            let choice = next(mut state, 5)
+            if choice == 0 && path.depth < MAX_DEPTH {
+                path = path.child(next(mut state, 3))
+            } else {
+                if choice == 1 && path.depth > 1 { path = path.first(path.depth - 1) }
+                let raised = path.part(path.depth - 1) + 1 + next(mut state, 8)
+                path = path.first(path.depth - 1).child(raised)
+            }
+            paths.push(path)
+        }
+        assert is_kept(paths, round % 8)?
+    }
+}
+
+/// failure returns 0 for a list of paths that can be read, 1 when a path is wrong and 2 when the bits are.
+priv fn failure(data: [u8]) -> u64 {
+    let r = dolly_replay.bitio.BitReader.new(data)
+    try {
+        read_paths(mut r)?
+        0
+    } catch {
+        FieldError.BadPath => 1,
+        dolly_replay.bitio.BitError.Overflow | dolly_replay.bitio.BitError.Varint | dolly_replay.bitio.BitError.TextTooLong => 2,
+    }
+}
+
+test "malformed lists of paths are refused" {
+    // The list ends without a Finish.
+    assert failure([0x01]) == 0 && failure([0x00]) == 2 && failure([]) == 2
+
+    // Nine parts are too many, and a part cannot fall below zero.
+    let deep = dolly_replay.bitio.BitWriter.new()
+    for _ in 0..8 { write_op(mut deep, .PushZero(1)) }
+    assert failure(deep.finish()) == 1
+    let low = dolly_replay.bitio.BitWriter.new()
+    write_op(mut low, .MovePacked)
+    low.write_bits64(1, 5)
+    assert failure(low.finish()) == 1
+}

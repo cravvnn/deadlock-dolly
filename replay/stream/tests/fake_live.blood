@@ -1,0 +1,260 @@
+namespace dolly_replay.stream
+
+/// BASE is the server tick at the start of the stub.
+priv const BASE: u32 = 64000
+
+/// LAST is the last tick of the match.
+priv const LAST: u32 = 4000
+
+/// FLUSH_TICKS is how far a flush moves the server time. It exceeds DESTROY_DELAY.
+priv const FLUSH_TICKS: u32 = 80
+
+/// Actor is an entity of the match.
+@derive(Copy, Eq)
+priv struct Actor {
+    /// index is its number.
+    priv index: u32,
+    /// serial tells it apart from others with the same index.
+    priv serial: u32,
+    /// is_active is false while it is dormant.
+    priv is_active: bool,
+}
+
+/// actors_at returns the entities of a match at a tick, by index. Each index comes and goes in its own rhythm, and some are dormant for a while.
+priv fn actors_at(tick: u32, hidden: u8) -> Vec<Actor> {
+    let actors: Vec<Actor> = []
+    for i in 0u32..12 {
+        // Bit 1 of a hide mask stands for a third of the entities.
+        let period = 60 + i * 11
+        let phase = (tick + i * 17) % period
+        if phase >= period * 2 / 3 || hidden & 2 != 0 && i % 3 == 1 { continue }
+        let is_dormant = i % 3 == 0 && phase >= period / 3 && phase < period / 3 + 8
+        actors.push(Actor { index: 5 + i * 10, serial: (tick + i * 17) / period + 1, is_active: !is_dormant })
+    }
+    actors
+}
+
+/// find_actor returns the actor with an index, or none.
+priv fn find_actor(actors: [Actor], index: u32) -> Option<Actor> {
+    for actor in actors { if actor.index == index { return .Some(actor) } }
+    .None
+}
+
+/// FakeSnapshot is what a client of the match holds.
+priv struct FakeSnapshot {
+    /// server_tick is the server tick.
+    priv server_tick: u32,
+    /// replay_tick is the tick of the match.
+    priv replay_tick: u32,
+    /// actors holds the entities that the client has.
+    priv actors: Vec<Actor>,
+    /// gone holds the entities that the client can still have to destroy.
+    priv gone: Vec<Destroy>,
+    /// needs_full says whether the next tick must be a full record, because the client has just attached.
+    priv needs_full: bool,
+}
+
+/// FakeLive makes the records of a match with the least that a session needs.
+priv struct FakeLive {
+    /// now is what the client holds.
+    priv now: FakeSnapshot,
+    /// prepared is the target of the next seek.
+    priv prepared: Option<u32> = .None,
+    /// can_flush is false for a source that forgets to flush.
+    priv can_flush: bool = true,
+    /// flush_count counts the flushes.
+    priv flush_count: u64 = 0,
+    /// hidden is the hide mask.
+    priv hidden: u8 = 0,
+    /// index holds the particles.
+    priv index: dolly_replay.particles.Index,
+    /// filter hides particle systems.
+    priv filter: dolly_replay.particles.Filter = dolly_replay.particles.Filter {},
+    /// broken_tick is a tick that the source cannot read, or none.
+    priv broken_tick: Option<u32> = .None,
+}
+
+/// new_live returns a source at the start of the match.
+priv fn new_live() -> FakeLive {
+    let now = FakeSnapshot { server_tick: BASE, replay_tick: 0, actors: actors_at(0, 0), gone: [], needs_full: true }
+    FakeLive { now, index: dolly_replay.particles.Index.new([], 0) }
+}
+
+/// send makes the record that changes what the client holds.
+priv fn send(mut live: FakeLive, server_tick: u32, replay_tick: u32, move packet: Packet) -> Record {
+    live.now.server_tick = server_tick
+    live.now.replay_tick = replay_tick
+    Record { kind: dolly_replay.demofile.PACKET, server_tick, replay_tick, payload: encode_packet(packet) }
+}
+
+/// flush makes a flush record.
+priv fn flush(mut live: FakeLive) -> Record {
+    // The packet is empty.
+    let from = live.now.server_tick
+    let record = send(mut live, from + FLUSH_TICKS, live.now.replay_tick, Packet { server_tick: from + FLUSH_TICKS, delta_from: .Some(from) })
+    live.now.gone.clear()
+    live.flush_count += 1
+    Record { is_flush: true, ..record }
+}
+
+/// brings_back says whether a tick has an entity that the client will still destroy at the next server tick.
+priv fn brings_back(live: FakeLive, replay_tick: u32) -> bool {
+    if !live.can_flush { return false }
+    for actor in actors_at(replay_tick, live.hidden) {
+        if !actor.is_active { continue }
+        for gone in live.now.gone {
+            if gone.index == actor.index && gone.serial == actor.serial && gone.tick > live.now.server_tick { return true }
+        }
+    }
+    false
+}
+
+/// move_to makes the record that brings the client to a tick.
+priv fn move_to(mut live: FakeLive, replay_tick: u32, is_full: bool) -> Record {
+    // A full record starts from nothing.
+    let from = live.now.server_tick
+    let target = actors_at(replay_tick, live.hidden)
+    let packet = Packet { server_tick: from + 1, delta_from: if is_full { .None } else { .Some(from) } }
+    let held: Vec<Actor> = []
+    for i in 0u32..12 {
+        let index = 5 + i * 10
+        let old = find_actor(live.now.actors, index)
+        let new = find_actor(target, index)
+        let kept = change(mut packet, index, if is_full { .None } else { old }, new, replay_tick)
+        if kept is .Some(actor) { held.push(actor) }
+
+        // Remember what the client has to destroy.
+        let kept_serial = if kept is .Some(actor) { actor.serial } else { 0 }
+        if old is .Some(lost) && lost.serial != kept_serial {
+            live.now.gone.push(Destroy { index, serial: lost.serial, tick: from + 1 + DESTROY_DELAY })
+        }
+    }
+
+    // The client holds the target afterwards.
+    live.now.actors = held
+    live.now.needs_full = false
+    send(mut live, from + 1, replay_tick, packet)
+}
+
+/// change adds the entries that turn one actor into another. It returns the actor that the client has afterwards.
+priv fn change(mut packet: Packet, index: u32, old: Option<Actor>, new: Option<Actor>, tick: u32) -> Option<Actor> {
+    // An actor that stops being dormant leaves the list.
+    let was_active = old is .Some(lost) && lost.is_active
+    let is_same = old is .Some(lost) && new is .Some(actor) && lost.serial == actor.serial
+    let is_active = new is .Some(actor) && actor.is_active
+    if old.is_some() && !was_active && (is_active || !is_same) { packet.left.push(Left { index, is_dormant: false }) }
+
+    // An active one needs an entry when it is new, and sometimes when it is not.
+    if new is .Some(actor) && is_active {
+        if !(is_same && was_active) {
+            packet.ops.push(dolly_replay.entity.Op { index, action: .Create { class: 1, serial: actor.serial, extra: 0, changes: [] } })
+        } else if (tick + index) % 5 == 0 { packet.ops.push(dolly_replay.entity.Op { index, action: .Update { class: 1, changes: [] } }) }
+        return new
+    }
+
+    // Any other one is dormant or gone. The client cannot get a dormant one that it does not have.
+    if was_active { packet.ops.push(dolly_replay.entity.Op { index, action: if is_same { .Leave } else { .Delete } }) }
+    if !is_same { return .None }
+    if was_active { packet.left.push(Left { index, is_dormant: true }) }
+    new
+}
+
+impl Live<FakeSnapshot> for FakeLive {
+    /// last_tick returns the end of the match.
+    fn last_tick(live: FakeLive) -> u32 { LAST }
+
+    /// tick_interval returns the length of a tick.
+    fn tick_interval(live: FakeLive) -> f32 { 0.015625 }
+
+    /// replay_tick returns the tick that the client shows.
+    fn replay_tick(live: FakeLive) -> u32 { live.now.replay_tick }
+
+    /// server_tick returns the server tick that it holds.
+    fn server_tick(live: FakeLive) -> u32 { live.now.server_tick }
+
+    /// flushes returns the number of flushes.
+    fn flushes(live: FakeLive) -> u64 { live.flush_count }
+
+    /// match_clock returns the time since the start.
+    fn match_clock(mut live: FakeLive) -> Option<MatchClock> {
+        .Some(MatchClock { replay_tick: live.now.replay_tick, seconds: live.now.replay_tick.to_f32() / 64.0 })
+    }
+
+    /// attach starts at a server tick of the stub.
+    fn attach(mut live: FakeLive, server_tick: u32) fails { StreamError } {
+        if server_tick < BASE { fail StreamError.Source("before the stub") }
+        live.now.server_tick = server_tick
+    }
+
+    /// play makes the next tick.
+    fn play(mut live: FakeLive) -> Option<Record> fails { StreamError } {
+        // The first record of all is full.
+        let next = live.now.replay_tick + 1
+        if next > LAST { return .None }
+        if live.broken_tick == .Some(next) { fail StreamError.Source("broken tick") }
+        if brings_back(live, next) { return .Some(flush(mut live)) }
+        let is_full = live.now.needs_full
+        .Some(move_to(mut live, next, is_full))
+    }
+
+    /// idle makes an empty packet.
+    fn idle(mut live: FakeLive) -> Record fails { StreamError } {
+        let from = live.now.server_tick
+        let tick = live.now.replay_tick
+        send(mut live, from + 1, tick, Packet { server_tick: from + 1, delta_from: .Some(from) })
+    }
+
+    /// prepare_seek remembers the target.
+    fn prepare_seek(mut live: FakeLive, tick: u32) fails { StreamError } {
+        if live.broken_tick == .Some(tick) { fail StreamError.Source("broken tick") }
+        live.prepared = .Some(tick)
+    }
+
+    /// flush_before_seek flushes when the target has an entity again.
+    fn flush_before_seek(mut live: FakeLive) -> Option<Record> fails { StreamError } {
+        let .Some(tick) = live.prepared else { fail StreamError.Source("no target") }
+        if brings_back(live, tick) { .Some(flush(mut live)) } else { .None }
+    }
+
+    /// seek moves to the target.
+    fn seek(mut live: FakeLive, is_jump: bool, is_full: bool) -> Record fails { StreamError } {
+        let .Some(tick) = live.prepared else { fail StreamError.Source("no target") }
+        live.prepared = .None
+        move_to(mut live, tick, is_full)
+    }
+
+    /// flush_after_seek flushes after a seek back.
+    fn flush_after_seek(mut live: FakeLive, previous_tick: u32) -> Option<Record> fails { StreamError } {
+        if !live.can_flush || live.now.replay_tick >= previous_tick || live.now.gone.is_empty() { return .None }
+        .Some(flush(mut live))
+    }
+
+    /// snapshot copies what the client holds.
+    fn snapshot(live: FakeLive) -> FakeSnapshot { live.now.clone() }
+
+    /// prepare_rewind has nothing to do.
+    fn prepare_rewind(mut live: FakeLive, snapshot: FakeSnapshot) {}
+
+    /// rewind returns to a snapshot.
+    fn rewind(mut live: FakeLive, snapshot: FakeSnapshot) fails { StreamError } { live.now = snapshot.clone() }
+
+    /// hide_mask returns the hidden kinds.
+    fn hide_mask(live: FakeLive) -> u8 { live.hidden }
+
+    /// set_hide_mask changes them.
+    fn set_hide_mask(mut live: FakeLive, mask: u8) { live.hidden = mask }
+
+    /// list_fx returns the particle systems around a tick.
+    fn list_fx(live: FakeLive, tick: u32, names: dolly_replay.particles.Names) -> Vec<dolly_replay.particles.CatalogItem> {
+        live.index.catalog(tick, dolly_replay.particles.LINGER, names, live.filter)
+    }
+
+    /// fx_filter returns the filter.
+    fn fx_filter(live: FakeLive) -> view dolly_replay.particles.Filter { live.filter }
+
+    /// set_fx_filter changes it.
+    fn set_fx_filter(mut live: FakeLive, move filter: dolly_replay.particles.Filter) { live.filter = filter }
+
+    /// release has nothing to free.
+    fn release(move live: FakeLive) {}
+}

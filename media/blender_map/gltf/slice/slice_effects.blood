@@ -1,0 +1,145 @@
+namespace dolly_media.blender_map.gltf
+
+/// Ranked is a lamp, a picture or an effect with its rank. The lowest rank comes first.
+@derive(Copy)
+priv struct Ranked {
+    /// rank holds the numbers to compare, the most important first.
+    rank: [f64; 4],
+    /// at is its place in the environment.
+    at: u64,
+}
+
+/// first_ranked returns the places of the first few by rank. Those with the same rank keep their order.
+priv fn first_ranked(move all: Vec<Ranked>, limit: u64) -> Vec<u64> {
+    all.sort_by({ a, b => a.rank[0].cmp(b.rank[0]).then(a.rank[1].cmp(b.rank[1])).then(a.rank[2].cmp(b.rank[2])).then(a.rank[3].cmp(b.rank[3])) })
+    [all[i].at for i in 0..std.num.min(all.len(), limit)]
+}
+
+/// nearest returns the distance from a place to the nearest camera or hero. Without them, it is infinite.
+priv fn nearest(shot: SliceView, place: [f64; 3]) -> f64 {
+    let least = std.f64.INFINITY
+    for frustum in shot.frustums { least = std.num.min(least, length(minus(place, frustum.position))) }
+    for actor in shot.actors { least = std.num.min(least, length(minus(place, actor))) }
+    least
+}
+
+/// pick_effects adds the lamps, the pictures and the effects near the shot to its part of the map.
+priv fn pick_effects(
+    environment: dolly_media.blender_map.env.MapEnvironment, shot: SliceView, request: SliceRequest, mut scene: dolly_media.blender.MapScene,
+) {
+    // The lamps and the pictures light the shot from all sides.
+    scene.lights = [environment.lights[at].clone() for at in near_lights(environment.lights, shot)]
+    scene.probes = [environment.probes[at].clone() for at in near_probes(environment.probes, shot, picked_frames(request.frames))]
+
+    // The effects have to be in view.
+    scene.fogs = [environment.fogs[at].clone() for at in near_fogs(environment.fogs, shot)]
+    scene.fog_lights = [environment.lights[at].clone() for at in near_fog_lights(environment.lights, shot)]
+    scene.glows = [environment.glows[at].clone() for at in near_glows(environment.glows, shot)]
+}
+
+/// near_lights returns the 48 most important lamps. The baked light already holds the light of most lamps, so the others come first.
+priv fn near_lights(lights: [dolly_media.blender.MapLight], shot: SliceView) -> Vec<u64> {
+    let found: Vec<Ranked> = []
+    let radius = std.num.max(shot.margin + 18.0, 35.0)
+    for at in 0..lights.len() {
+        let light: view dolly_media.blender.MapLight = lights[at]
+        let place = place_to_gltf(light.origin)
+        let distance = nearest(shot, place)
+        let range = std.num.max(4.0, light.range_u * dolly_media.blender_map.env.METERS_PER_UNIT)
+        if light.direct_light == 2 || light.direct_light == 3 {
+            // A far floodlight counts only if it shines toward the shot.
+            if distance > range + 68.0 || (light.classname == "light_barn" && distance > 30.0 && !shines_toward(light, place, shot)) { continue }
+            found.push(Ranked { rank: [0.0, distance, 0.0, 0.0], at })
+        } else if distance <= radius + range { found.push(Ranked { rank: [1.0, distance, 0.0, 0.0], at }) }
+    }
+    first_ranked(move found, 48)
+}
+
+/// shines_toward says whether a floodlight points to a camera or a hero.
+/// The Python version turns the direction of the light around on the ground, so this does as well.
+priv fn shines_toward(light: dolly_media.blender.MapLight, place: [f64; 3], shot: SliceView) -> bool {
+    // Turn the light around.
+    let ahead = Basis.from_angles([light.angles[0], light.angles[1], 0.0]).forward
+    let turned: [f64; 3] = [-ahead[1], ahead[2], -ahead[0]]
+
+    // One camera or hero is enough.
+    let targets: Vec<[f64; 3]> = [frustum.position for frustum in shot.frustums]
+    for actor in shot.actors { targets.push(actor) }
+    targets.any({ target => dot(turned, minus(target, place)) / std.num.max(length(minus(target, place)), 0.0001) >= 0.25 })
+}
+
+/// near_probes returns the four most important pictures. Those around a camera come first, then those farther inside a building.
+priv fn near_probes(probes: [dolly_media.blender.MapProbe], shot: SliceView, frames: [dolly_media.blender.CameraFrame]) -> Vec<u64> {
+    // Several places can share a picture. The first one counts.
+    let found: Vec<Ranked> = []
+    let seen: Set<i64> = Set.new()
+    for at in 0..probes.len() {
+        let probe: view dolly_media.blender.MapProbe = probes[at]
+        if probe.picture_path.is_empty() || !seen.insert(probe.index) { continue }
+        let is_around = frames.any({ frame => is_in_box(frame.position, probe) })
+        let size = std.num.max(
+            1.0, (probe.box_maxs[0] - probe.box_mins[0]) * (probe.box_maxs[1] - probe.box_mins[1]) * (probe.box_maxs[2] - probe.box_mins[2]),
+        )
+        let distance = nearest(shot, place_to_gltf(probe.origin))
+        found.push(Ranked { rank: [if is_around { 0.0 } else { 1.0 }, -probe.indoor_level.to_f64(), if is_around { size } else { distance }, distance], at })
+    }
+    first_ranked(move found, 4)
+}
+
+/// is_in_box says whether a place of the game is in the part of the map that uses a picture.
+priv fn is_in_box(place: [f64; 3], probe: dolly_media.blender.MapProbe) -> bool {
+    for i in 0..3 { if place[i] < probe.origin[i] + probe.box_mins[i] || place[i] > probe.origin[i] + probe.box_maxs[i] { return false } }
+    true
+}
+
+/// view_distance returns the distance to the nearest camera, or none if no camera looks toward a ball that is near enough.
+/// The least part of the way that has to go ahead is 1 straight ahead and 0 to the side.
+priv fn view_distance(shot: SliceView, place: [f64; 3], radius: f64, far: f64, least_ahead: f64) -> Option<f64> {
+    let least = std.f64.INFINITY
+    let is_seen = false
+    for frustum in shot.frustums {
+        let way = minus(place, frustum.position)
+        let distance = length(way)
+        least = std.num.min(least, distance)
+        if distance - radius > far { continue }
+        if distance <= std.num.max(radius, 1.0) || dot(way, frustum.basis.forward) / distance >= least_ahead { is_seen = true }
+    }
+    if is_seen { .Some(least) } else { .None }
+}
+
+/// near_fogs returns the 16 nearest boxes with fog in view.
+priv fn near_fogs(fogs: [dolly_media.blender.MapFog], shot: SliceView) -> Vec<u64> {
+    let found: Vec<Ranked> = []
+    for at in 0..fogs.len() {
+        let fog: view dolly_media.blender.MapFog = fogs[at]
+        let box = Bounds { low: fog.box_mins, high: fog.box_maxs }
+        let middle = box.center()
+        let place = place_to_gltf([fog.origin[0] + middle[0], fog.origin[1] + middle[1], fog.origin[2] + middle[2]])
+        let distance = view_distance(shot, place, box.radius() * dolly_media.blender_map.env.METERS_PER_UNIT, 95.0, 0.08)
+        if distance is .Some(rank) { found.push(Ranked { rank: [rank, 0.0, 0.0, 0.0], at }) }
+    }
+    first_ranked(move found, 16)
+}
+
+/// near_fog_lights returns the 18 nearest lamps in view that light the fog.
+priv fn near_fog_lights(lights: [dolly_media.blender.MapLight], shot: SliceView) -> Vec<u64> {
+    let found: Vec<Ranked> = []
+    for at in 0..lights.len() {
+        let light: view dolly_media.blender.MapLight = lights[at]
+        if light.fog_mode != 1 && light.fog_mode != 2 { continue }
+        let range = std.num.max(4.0, light.range_u * dolly_media.blender_map.env.METERS_PER_UNIT)
+        if view_distance(shot, place_to_gltf(light.origin), range, 95.0, 0.05) is .Some(rank) { found.push(Ranked { rank: [rank, 0.0, 0.0, 0.0], at }) }
+    }
+    first_ranked(move found, 18)
+}
+
+/// near_glows returns the 16 nearest glowing pictures in view. One right in front of the camera would fill the picture.
+priv fn near_glows(glows: [dolly_media.blender.MapGlow], shot: SliceView) -> Vec<u64> {
+    let found: Vec<Ranked> = []
+    for at in 0..glows.len() {
+        let glow: view dolly_media.blender.MapGlow = glows[at]
+        let .Some(rank) = view_distance(shot, place_to_gltf(glow.origin), 4.0, 110.0, 0.22) else { continue }
+        if rank >= 1.0 { found.push(Ranked { rank: [rank, 0.0, 0.0, 0.0], at }) }
+    }
+    first_ranked(move found, 16)
+}

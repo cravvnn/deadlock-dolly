@@ -1,0 +1,62 @@
+namespace dolly_ui.curve
+
+/// FaceDetail is one number of a face pose.
+@derive(Copy, Eq)
+pub struct FaceDetail {
+    /// id is the wire number of the detail.
+    pub id: u32,
+    /// value is the number.
+    pub value: f64,
+}
+
+/// AnimPose is what a key holds.
+@derive(Eq)
+pub enum AnimPose {
+    /// Move is the place and size of an object.
+    Move {
+        /// position is X, Y and Z.
+        position: [f64; 3],
+        /// angles are pitch, yaw and roll.
+        angles: [f64; 3],
+        /// scale is the size.
+        scale: f64,
+        /// light is the intensity and the softness. Only a light has them.
+        light: Option<(f64, f64)>,
+    },
+    /// Face is the pose of a face.
+    Face {
+        /// details are the numbers that are set. Any other is 0.
+        details: Vec<FaceDetail>,
+    },
+}
+
+/// AnimKey is a move key or a face key.
+@derive(Eq)
+pub struct AnimKey {
+    /// uid is the object.
+    pub uid: u32,
+    /// time is the time in seconds.
+    pub time: f64,
+    /// ease is how the value moves to the next key.
+    pub ease: CurveEase,
+    /// pose holds the numbers.
+    pub pose: AnimPose,
+}
+
+/// value returns the number of a channel, or none when the key does not have it.
+pub fn AnimKey.value(key: AnimKey, channel: AnimChannel) -> Option<f64> {
+    match key.pose {
+        .Move { position, angles, scale, light } => {
+            if channel.source != .Move { return .None }
+            if channel.at < 3 { return .Some(position[channel.at]) }
+            if channel.at < 6 { return .Some(angles[channel.at - 3]) }
+            if channel.at == 6 { return .Some(scale) }
+            if light is .Some((intensity, softness)) { .Some(if channel.at == 7 { intensity } else { softness }) } else { .None }
+        },
+        .Face { details } => {
+            if channel.source != .Face { return .None }
+            for detail in details { if detail.id == channel.wire() { return .Some(detail.value) } }
+            .Some(0.0)
+        },
+    }
+}

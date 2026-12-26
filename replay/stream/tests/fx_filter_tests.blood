@@ -1,0 +1,52 @@
+namespace dolly_replay.stream
+
+/// hiding returns the command that hides some particle systems.
+priv fn hiding(systems: [u64]) -> Command { .SetFxFilter(dolly_replay.particles.Filter.hiding(systems)) }
+
+test "a new particle filter sends the client's tick again" {
+    // The record does not make the client jump.
+    let c = new_client()?
+    let _ = seek_to(mut c, 1000)?
+    let _ = ask(mut c, .Play(.None))?
+    let _ = read(mut c, 10)?
+    let tick = c.position.replay_tick
+    let reply = ask(mut c, hiding([7, 3]))?
+    assert reply.status.fx_hidden == 2 && !reply.status.fx_hide_all && reply.status.fx_solo == .None
+    let first = read(mut c, 1)?
+    assert reply.seek.is_some() && first[0].flags == RECORD_SEEK | RECORD_FILTER && first[0].replay_tick == tick
+
+    // The same filter needs no record.
+    assert ask(mut c, hiding([3, 7]))?.seek == .None
+    assert ask(mut c, .SetFxFilter(dolly_replay.particles.Filter { solo: .Some(3) }))?.status.fx_solo == .Some(3)
+    let _ = read(mut c, 60)?
+    assert problem(c) == ""
+}
+
+test "the filter can come before the client" {
+    let session = new_session(new_live())?
+    let reply = session.handle(Request { command: .SetFxFilter(dolly_replay.particles.Filter { hide_all: true }) })?
+    assert reply.seek == .None && reply.status.fx_hide_all && session.ring.slots.is_empty()
+}
+
+test "the list shows the systems at the client's tick or another one" {
+    // The filter names a system that never shows.
+    let c = new_client()?
+    let _ = seek_to(mut c, 1000)?
+    let _ = read(mut c, 2)?
+    let _ = ask(mut c, hiding([9]))?
+    let reply = ask(mut c, .ListFx(.None))?
+    let .Some(list) = reply.fx else { fail StreamError.Source("no list") }
+    assert list.tick == 1000 && list.hidden == [9u64] && list.items.len() == 1 && list.items[0].hidden
+
+    // The list ends with the replay.
+    let late = ask(mut c, .ListFx(.Some(LAST + 9)))?
+    assert late.fx is .Some(last) && last.tick == LAST
+}
+
+test "too many hidden systems are refused" {
+    let systems: Vec<u64> = []
+    for system in 0..dolly_replay.particles.MAX_HIDDEN + 1 { systems.push(system) }
+    let c = new_client()?
+    assert (try ask(mut c, hiding(systems))).err() == .Some(StreamError.TooManyHidden)
+    assert c.session.status().fx_hidden == 0
+}

@@ -1,0 +1,75 @@
+namespace dolly_replay.to_stage
+
+/// EntitySnapshot is something in the replay that is no hero, such as a walker or a crate, at the frozen moment.
+pub struct EntitySnapshot {
+    /// entity_slot is the entity's place in the game's list.
+    pub entity_slot: i64,
+    /// kind is Dolly's name for the kind.
+    pub kind: str = "prop",
+    /// designer_name is the class in the game, or empty.
+    pub designer_name: str = "",
+    /// display_name is the name to show, or empty to find one.
+    pub display_name: str = "",
+    /// model_path is the path of the model, or empty to find one.
+    pub model_path: str = "",
+    /// position is the place in the world.
+    pub position: [f64; 3] = [0.0, 0.0, 0.0],
+    /// angles are pitch, yaw and roll in degrees.
+    pub angles: [f64; 3] = [0.0, 0.0, 0.0],
+    /// scale is the size.
+    pub scale: f64 = 1.0,
+    /// priority runs from 1, the most important, to 5.
+    pub priority: i64 = 3,
+    /// pose is the saved form of the pose, or null.
+    pub pose: std.json.Value = .Null,
+}
+
+/// SCALE_MIN is the smallest size of an actor.
+priv const SCALE_MIN: f64 = 0.05
+
+/// SCALE_MAX is the largest size of an actor.
+priv const SCALE_MAX: f64 = 20.0
+
+/// clamped_scale moves a size into the range for actors. Zero stands for the normal size.
+priv fn clamped_scale(scale: f64) -> f64 { if scale == 0.0 { 1.0 } else { std.num.clamp(scale, SCALE_MIN, SCALE_MAX) } }
+
+/// set_object returns an object that has members, or null for any other value.
+priv fn set_object(value: std.json.Value) -> std.json.Value { if value.is_object() && value.len() > 0 { value.clone() } else { .Null } }
+
+/// to_json returns the saved form.
+pub fn EntitySnapshot.to_json(entity: EntitySnapshot) -> std.json.Value {
+    // Write what the entity is.
+    let out = std.json.object()
+    out.push("entity_slot", std.json.Value.from_i64(entity.entity_slot))
+    out.push("kind", text_value(entity.kind))
+    out.push("designer_name", text_value(entity.designer_name))
+    out.push("display_name", text_value(entity.display_name))
+    out.push("model_path", text_value(entity.model_path))
+
+    // Write where and how it is.
+    out.push("position", triple_value(entity.position))
+    out.push("angles", triple_value(entity.angles))
+    out.push("scale", std.json.Value.from_f64(entity.scale))
+    out.push("priority", std.json.Value.from_i64(entity.priority))
+    if !is_empty_object(entity.pose) { out.push("pose_patch", entity.pose) }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// from_json reads the saved form. It moves numbers into their ranges.
+pub fn EntitySnapshot.from_json(value: std.json.Value) -> EntitySnapshot fails { StageError } {
+    if !value.is_object() { fail refused("A scene entity must be a JSON object") }
+    let slot = read_whole(value, "entity_slot", 0)?
+    let priority = read_whole(value, "priority", 3)?
+    EntitySnapshot {
+        entity_slot: if slot < 0 { 0 } else { slot },
+        kind: text_or(value, "kind", "prop"),
+        designer_name: text_or(value, "designer_name", ""),
+        display_name: text_or(value, "display_name", ""),
+        model_path: text_or(value, "model_path", ""),
+        position: triple(member(value, "position")),
+        angles: triple(member(value, "angles")),
+        scale: std.num.clamp(decimal_number(member(value, "scale")) ?? 1.0, SCALE_MIN, SCALE_MAX),
+        priority: if priority < 1 { 1 } else if priority > 5 { 5 } else { priority },
+        pose: set_object(member(value, "pose_patch")),
+    }
+}

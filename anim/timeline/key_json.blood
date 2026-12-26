@@ -1,0 +1,153 @@
+namespace dolly_anim.timeline
+
+/// POSE_KEY_FIELDS lists the members a saved pose key may have.
+priv const POSE_KEY_FIELDS: [str; 6] = ["uid", "time_s", "easing", "pose", "cloth", "bezier"]
+/// MOVE_KEY_FIELDS lists the members a saved move key may have.
+priv const MOVE_KEY_FIELDS: [str; 14] = [
+    "uid", "time_s", "easing", "position", "angles", "scale", "visible", "intensity", "color", "radius", "inner_cone", "outer_cone", "softness", "bezier",
+]
+
+/// read_ease reads the ease of a saved key. Handles take the place of the named easing.
+priv fn read_ease(value: std.json.Value, label: str) -> Ease fails { TimelineError } {
+    // Read the named easing.
+    let ease = SMOOTH
+    if present(value, "easing") is .Some(member) {
+        let .Some(easing) = dolly_anim.constraints.Easing.from_name(member.as_str() ?? "") else { fail invalid("$label easing must be one of linear, smooth, step") }
+        ease = .Preset { easing }
+    }
+
+    // Read the handles, which must be in range.
+    let .Some(member) = present(value, "bezier") else { return ease }
+    let .List { items } = member else { fail invalid("$label bezier must hold x1, y1, x2 and y2") }
+    if member.len() != 4 { fail invalid("$label bezier must hold x1, y1, x2 and y2") }
+    let handles: [f64; 4] = [0.0; 4]
+    for at in 0..4 { handles[at] = within(dolly_anim.loose_number(items[at]), if at % 2 == 0 { HANDLE_X } else { HANDLE_Y }, "$label bezier")? }
+    .Custom { curve: Bezier.of(handles)? }
+}
+
+/// push_ease writes the handles of a custom curve.
+priv fn push_ease(mut out: std.json.ObjectBuilder, ease: Ease) {
+    if ease is .Custom { curve } { out.push("bezier", dolly_anim.number_list(curve.handles())) }
+}
+
+/// easing_name returns the saved name of the easing. A custom curve is saved as "smooth" beside its handles.
+priv fn easing_name(ease: Ease) -> str { if ease is .Preset { easing } { easing.name() } else { "smooth" } }
+
+/// read_pose_key reads one saved pose key.
+priv fn read_pose_key(value: std.json.Value, label: str) -> PoseKey fails { TimelineError } {
+    // Read the pose and cloth.
+    if !value.is_object() || dolly_anim.first_unknown(value, POSE_KEY_FIELDS) is .Some(_) {
+        fail invalid("$label must hold only ${dolly_anim.listed(POSE_KEY_FIELDS)}")
+    }
+    let (pose, cloth) = (dolly_anim.rig.Pose {}, Option<dolly_anim.rig.Cloth>.None)
+    try {
+        if present(value, "pose") is .Some(member) { pose = dolly_anim.rig.Pose.from_json(member)? }
+        if present(value, "cloth") is .Some(member) { cloth = .Some(dolly_anim.rig.Cloth.from_json(member, "$label cloth")?) }
+    } catch { dolly_anim.rig.RigError { message } => fail invalid("$label: $message") }
+
+    // Read when and how.
+    PoseKey { uid: read_uid(value, label)?, time: member_number(value, "time_s", std.f64.NAN), ease: read_ease(value, label)?, pose, cloth }
+}
+
+/// pose_key_value returns the saved form of a pose key.
+priv fn pose_key_value(key: PoseKey) -> std.json.Value fails { TimelineError } {
+    // Write when and how.
+    let out = std.json.object()
+    out.push("uid", std.json.Value.from_u64(key.uid.to_u64()))
+    out.push("time_s", std.json.Value.from_f64(key.time))
+    out.push("easing", dolly_anim.text_value(easing_name(key.ease)))
+
+    // Write what.
+    out.push("pose", try { key.pose.to_json()? } catch { dolly_anim.rig.RigError { message } => fail invalid(message) })
+    if key.cloth is .Some(cloth) { out.push("cloth", cloth.to_json()) }
+    push_ease(mut out, key.ease)
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// read_move_key reads one saved move key.
+priv fn read_move_key(value: std.json.Value, label: str) -> MoveKey fails { TimelineError } {
+    // Read when, how and where.
+    if !value.is_object() || dolly_anim.first_unknown(value, MOVE_KEY_FIELDS) is .Some(_) {
+        fail invalid("$label must hold only ${dolly_anim.listed(MOVE_KEY_FIELDS)}")
+    }
+    let (uid, time, ease) = (read_uid(value, label)?, member_number(value, "time_s", std.f64.NAN), read_ease(value, label)?)
+    let (at, turn) = (read_triple(value, "position", label)?, read_triple(value, "angles", label)?)
+    let look = Look {
+        position: dolly_anim.cinema.Vec3 { x: at[0], y: at[1], z: at[2] }, angles: dolly_anim.cinema.Angles { pitch: turn[0], yaw: turn[1], roll: turn[2] },
+        scale: member_number(value, "scale", 1.0), light: read_light(value, label)?,
+    }
+
+    // Read whether it shows.
+    if present(value, "visible") is .Some(_) { look.visible = .Some(read_flag(value, "visible", true, "$label visible")?) }
+    MoveKey { uid, time, ease, look }
+}
+
+/// read_triple returns the three numbers of a member that every move key has.
+priv fn read_triple(value: std.json.Value, key: str, label: str) -> [f64; 3] fails { TimelineError } {
+    let .Some(member) = value.get_view(key) else { fail invalid("$label $key must hold three numbers") }
+    let .Some(numbers) = dolly_anim.triple(member) else { fail invalid("$label $key must hold three numbers") }
+    numbers
+}
+
+/// read_light reads the light of a saved move key, or none when the key belongs to another object.
+priv fn read_light(value: std.json.Value, label: str) -> Option<Light> fails { TimelineError } {
+    // Count the members of the shape, which come together.
+    let shape_count: u64 = 0
+    for name in ["radius", "inner_cone", "outer_cone"] {
+        if present(value, name) is .Some(_) { shape_count += 1 }
+    }
+    let .Some(intensity) = present(value, "intensity") else {
+        if present(value, "color") is .Some(_) { fail invalid("$label light keys carry both intensity and color") }
+        if shape_count > 0 { fail invalid("$label light keys carry radius and both cones together") }
+        if present(value, "softness") is .Some(_) { fail invalid("$label softness belongs on a light key") }
+        return .None
+    }
+
+    // Read the brightness and color.
+    let .Some(color) = present(value, "color") else { fail invalid("$label light keys carry both intensity and color") }
+    let .Some(channels) = dolly_anim.triple(color) else { fail invalid("$label color must be red, green and blue") }
+    let light = Light { intensity: dolly_anim.loose_number(intensity), color: channels }
+
+    // Read the shape and softness.
+    if shape_count != 0 && shape_count != 3 { fail invalid("$label light keys carry radius and both cones together") }
+    if shape_count == 3 {
+        let (radius, inner_cone) = (member_number(value, "radius", 0.0), member_number(value, "inner_cone", 0.0))
+        light.shape = .Some(LightShape { radius, inner_cone, outer_cone: member_number(value, "outer_cone", 0.0) })
+    }
+    if present(value, "softness") is .Some(softness) { light.softness = .Some(dolly_anim.loose_number(softness)) }
+    .Some(light)
+}
+
+/// move_key_value returns the saved form of a move key.
+priv fn move_key_value(key: MoveKey) -> std.json.Value {
+    // Write when, how and where.
+    let out = std.json.object()
+    let (at, turn) = (key.look.position, key.look.angles)
+    out.push("uid", std.json.Value.from_u64(key.uid.to_u64()))
+    out.push("time_s", std.json.Value.from_f64(key.time))
+    out.push("easing", dolly_anim.text_value(easing_name(key.ease)))
+    out.push("position", dolly_anim.number_list([at.x, at.y, at.z]))
+    out.push("angles", dolly_anim.number_list([turn.pitch, turn.yaw, turn.roll]))
+    out.push("scale", std.json.Value.from_f64(key.look.scale))
+
+    // Write how it looks.
+    if key.look.visible is .Some(visible) { out.push("visible", std.json.Value.Bool { value: visible }) }
+    if key.look.light is .Some(light) { push_light(mut out, light) }
+    push_ease(mut out, key.ease)
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// push_light writes the members of a light.
+priv fn push_light(mut out: std.json.ObjectBuilder, light: Light) {
+    // Write the brightness and color.
+    out.push("intensity", std.json.Value.from_f64(light.intensity))
+    out.push("color", dolly_anim.number_list(light.color))
+
+    // Write the shape and softness.
+    if light.shape is .Some(shape) {
+        out.push("radius", std.json.Value.from_f64(shape.radius))
+        out.push("inner_cone", std.json.Value.from_f64(shape.inner_cone))
+        out.push("outer_cone", std.json.Value.from_f64(shape.outer_cone))
+    }
+    if light.softness is .Some(softness) { out.push("softness", std.json.Value.from_f64(softness)) }
+}

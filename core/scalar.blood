@@ -1,0 +1,39 @@
+namespace dolly_core
+
+/// greater returns the larger value, keeping `a` on a tie or when either is NaN.
+pub fn greater(a: f64, b: f64) -> f64 { if b > a { b } else { a } }
+
+/// lesser returns the smaller value, keeping `a` on a tie or when either is NaN.
+pub fn lesser(a: f64, b: f64) -> f64 { if b < a { b } else { a } }
+
+/// bound raises `value` to `lo`, then lowers it to `hi`, so `hi` wins when the limits cross.
+pub fn bound(value: f64, lo: f64, hi: f64) -> f64 { lesser(greater(value, lo), hi) }
+
+/// divide fails on a zero divisor instead of returning infinity or NaN.
+pub fn divide(a: f64, b: f64) -> f64 fails { std.DivByZero } {
+    if b == 0.0 { fail std.DivByZero {} }
+    a / b
+}
+
+/// next_down returns the largest value below `x`; NaN and negative infinity stay as they are.
+priv fn next_down(x: f64) -> f64 {
+    if std.f64.is_nan(x) || x == std.f64.NEG_INFINITY { return x }
+    if x == 0.0 { return -std.f64.from_bits(1) }
+    let bits = std.f64.to_bits(x)
+    std.f64.from_bits(if x > 0.0 { bits - 1 } else { bits + 1 })
+}
+
+/// interval_at returns the index of the last entry of ascending `starts` at or before `x`, held to 0 through `last`.
+priv fn interval_at(starts: [f64], x: f64, last: u64) -> u64 {
+    // Bisect for the first entry above x.
+    let low: u64 = 0
+    let high = starts.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if x < starts[mid] { high = mid } else { low = mid + 1 }
+    }
+
+    // Step back to the entry that covers x.
+    if low == 0 { return 0 }
+    if low - 1 < last { low - 1 } else { last }
+}

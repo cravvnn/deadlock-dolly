@@ -1,0 +1,70 @@
+namespace dolly_media.vpk_particles
+
+/// STOCK_ARCHIVE is the file name of the index of the game's own archive.
+pub const STOCK_ARCHIVE: str = "pak01_dir.vpk"
+
+/// StockArchive is the game's own archive at one moment. The size and the time change when the game updates.
+@derive(Eq)
+pub struct StockArchive {
+    /// path is where its index lies.
+    pub path: str,
+    /// size is the size of the index in bytes.
+    pub size: u64,
+    /// modified_ns is when the index last changed, in nanoseconds since 1970.
+    pub modified_ns: i64,
+}
+
+/// file_stat returns the facts about a plain file, following links.
+pub fn file_stat(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let resolved = try std.sys.Fs.resolve(path)
+    let .Ok(target) = resolved else { return .None }
+    let found = try std.sys.Fs.stat(target)
+    if found is .Ok(stat) { if stat.kind == .File { .Some(stat) } else { .None } } else { .None }
+}
+
+/// is_stock_name says whether a path ends with the name of the game's own archive, in any case.
+priv fn is_stock_name(path: str) -> bool { std.text.eq_ignore_ascii_case(std.path.file_name(path) ?? "", STOCK_ARCHIVE) }
+
+/// open reads the size and the time of an archive.
+pub fn StockArchive.open(path: str) -> StockArchive needs { std.sys.Fs } fails { CatalogError } {
+    if !is_stock_name(path) { fail CatalogError.NotStock }
+    let .Some(stat) = file_stat(path) else { fail file_error(path) }
+    StockArchive { path: path.clone(), size: stat.len, modified_ns: stat.modified.ns }
+}
+
+/// find returns the game's own archive for a path: its index, or a folder in or above the game.
+pub fn StockArchive.find(path: str) -> Option<StockArchive> needs { std.sys.Fs } {
+    // The path can name the index. It must not name another archive.
+    if path.is_empty() { return .None }
+    if file_stat(path).is_some() {
+        if is_stock_name(path) { return (try StockArchive.open(path)).ok() }
+        if std.text.lower(path).ends_with(".vpk") { return .None }
+    }
+
+    // Look below the path and the four folders above it.
+    let folder = path.clone()
+    for _ in 0..5 {
+        for place in ["citadel", "game/citadel", ""] {
+            let index = std.path.join(std.path.join(folder, place), STOCK_ARCHIVE)
+            if (try StockArchive.open(index)).ok() is .Some(archive) { return .Some(archive) }
+        }
+        let above = std.path.parent(folder) ?? folder
+        if above == folder { break }
+        folder = above
+    }
+    .None
+}
+
+/// is_same says whether two records describe the same archive in the same state. Neither case nor the kind of slash matters.
+pub fn StockArchive.is_same(archive: StockArchive, other: StockArchive) -> bool {
+    let is_unchanged = archive.size == other.size && archive.modified_ns == other.modified_ns
+    is_unchanged && std.text.lower(archive.path).replace("\\", "/") == std.text.lower(other.path).replace("\\", "/")
+}
+
+/// list returns the sorted paths of the files in the archive that pass a filter. It reads the list of files, but none of their contents.
+/// It fails if the archive changed since it was opened.
+pub fn StockArchive.list(archive: StockArchive, filter: NameFilter) -> Vec<str> needs { std.sys.Fs } fails { CatalogError } {
+    let tree = ArchiveTree.read(archive.path)?
+    if StockArchive.open(archive.path)? != archive { fail CatalogError.Changing }
+    list_names(tree.bytes, filter)?
+}

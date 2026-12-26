@@ -1,0 +1,78 @@
+namespace dolly_anim.pose_library
+
+/// FILE_VERSION is the version of the library file that Dolly writes. It also reads version 1.
+priv const FILE_VERSION: u64 = 2
+/// MAX_SAVED_POSES is the most poses that the user can save.
+pub const MAX_SAVED_POSES: u64 = 128
+/// MAX_STORE_BYTES is the size of the largest library file that Dolly reads.
+pub const MAX_STORE_BYTES: u64 = 8388608
+
+/// SavedPoses is what Dolly understood of a library file.
+priv struct SavedPoses {
+    /// poses holds the poses in order of their numbers.
+    poses: Vec<LibraryPose> = [],
+    /// is_whole reports whether the file held nothing else. If not, writing the poses back would lose something.
+    is_whole: bool = true,
+}
+
+/// decode_poses reads a library file. It skips a pose that is damaged or has the number of an earlier one.
+priv fn decode_poses(data: [u8]) -> SavedPoses {
+    // Find the list.
+    let damaged = SavedPoses { is_whole: false }
+    if data.len() > MAX_STORE_BYTES { return damaged }
+    let .Ok(value) = (try std.json.Value.parse_bytes(data)) else { return damaged }
+    let version = if value.get_view("format") is .Some(member) { dolly_anim.loose_number(member) } else { 0.0 }
+    if version != 1.0 && version != FILE_VERSION.to_f64() { return damaged }
+    let .Some(list) = value.get_view("poses") else { return damaged }
+    let .List { items } = list else { return damaged }
+
+    // Read each pose.
+    let out = SavedPoses {}
+    let seen: Set<u16> = Set.new()
+    for at in 0..items.len() {
+        if out.poses.len() == MAX_SAVED_POSES {
+            out.is_whole = false
+            break
+        }
+        let read = try LibraryPose.from_json(items[at])
+        if read is .Ok(pose) && !seen.contains(pose.id) {
+            seen.insert(pose.id)
+            out.poses.push(pose.clone())
+        } else { out.is_whole = false }
+    }
+    out.poses.sort_by_key { pose => pose.id }
+    out
+}
+
+/// encode_poses returns the library file, as indented ASCII text with every object in order of its keys.
+priv fn encode_poses(poses: [LibraryPose]) -> Vec<u8> fails { LibraryError } {
+    // Build the document.
+    let items: buf<std.json.Value> = std.buf.new()
+    for pose in poses { items.push(pose.to_json()?) }
+    let out = std.json.object()
+    out.push("format", std.json.Value.from_u64(FILE_VERSION))
+    out.push("poses", std.json.Value.List { items: move items })
+
+    // Blood leaves the delete character as it is, so it is escaped here.
+    let text = std.json.encode_pretty_with(sorted_value(std.json.ObjectBuilder.finish(move out)), std.json.PrettyOptions { escape_non_ascii: true })
+    std.bytes.of_str("${text.replace("\u{7f}", "\\u007f")}\n")
+}
+
+/// sorted_value returns a JSON value with the members of every object in order of their keys, so that equal libraries give equal files.
+priv fn sorted_value(value: std.json.Value) -> std.json.Value {
+    match value {
+        .Object { keys, values } => {
+            let order: Vec<u64> = [at for at in 0..keys.len()]
+            order.sort_by { a, b => std.text.cmp(keys.get(a), keys.get(b)) }
+            let out = std.json.object()
+            for at in order { out.push(keys.get(at), sorted_value(values[at])) }
+            std.json.ObjectBuilder.finish(move out)
+        },
+        .List { items } => {
+            let out: buf<std.json.Value> = std.buf.new()
+            for at in 0..items.len() { out.push(sorted_value(items[at])) }
+            std.json.Value.List { items: move out }
+        },
+        _ => value.clone(),
+    }
+}

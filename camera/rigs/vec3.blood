@@ -1,0 +1,90 @@
+namespace dolly_camera
+
+/// Vec3 is a point or an offset in world units: +X is forward at yaw 0, +Y at yaw 90, and +Z is up.
+@derive(Copy, Eq)
+pub struct Vec3 {
+    /// x is the forward component.
+    pub x: f64 = 0.0,
+    /// y is the sideways component.
+    pub y: f64 = 0.0,
+    /// z is the vertical component.
+    pub z: f64 = 0.0,
+}
+
+/// Angles is a camera direction in degrees. Positive pitch looks down.
+@derive(Copy, Eq)
+pub struct Angles {
+    /// pitch is the vertical angle.
+    pub pitch: f64 = 0.0,
+    /// yaw is the horizontal angle.
+    pub yaw: f64 = 0.0,
+    /// roll is the tilt.
+    pub roll: f64 = 0.0,
+}
+
+/// Aim is the direction from a camera to a target.
+@derive(Copy, Eq)
+pub struct Aim {
+    /// pitch is the vertical angle in degrees.
+    pub pitch: f64,
+    /// yaw is the horizontal angle in degrees, which a target straight above or below does not have.
+    pub yaw: Option<f64>,
+}
+
+/// plus returns the sum of two vectors.
+pub fn Vec3.plus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+/// minus returns the vector from `b` to `a`.
+pub fn Vec3.minus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+/// scaled returns the vector with every component multiplied.
+pub fn Vec3.scaled(a: Vec3, factor: f64) -> Vec3 { Vec3 { x: a.x * factor, y: a.y * factor, z: a.z * factor } }
+
+/// dot returns the sum of the products of the components.
+pub fn Vec3.dot(a: Vec3, b: Vec3) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+/// length returns the distance from the origin.
+pub fn Vec3.length(a: Vec3) -> f64 { a.dot(a).sqrt() }
+
+/// mix returns the value a fraction `u` of the way from `a` to `b`.
+priv fn mix(a: f64, b: f64, u: f64) -> f64 { a + (b - a) * u }
+
+/// mix_points returns the point a fraction `u` of the way from `a` to `b`.
+priv fn mix_points(a: Vec3, b: Vec3, u: f64) -> Vec3 { Vec3 { x: mix(a.x, b.x, u), y: mix(a.y, b.y, u), z: mix(a.z, b.z, u) } }
+
+/// degrees converts an angle from radians.
+priv fn degrees(angle: f64) -> f64 { angle * (180.0 / std.f64.PI) }
+
+/// radians converts an angle from degrees.
+priv fn radians(angle: f64) -> f64 { angle * (std.f64.PI / 180.0) }
+
+/// wrap_half_turn returns the equal angle from -180 up to, but not including, 180 degrees.
+priv fn wrap_half_turn(angle: f64) -> f64 { angle - 360.0 * ((angle + 180.0) / 360.0).floor() }
+
+/// unwrap_near returns the angle equal to `angle` that lies within half a turn of `previous`.
+priv fn unwrap_near(previous: f64, angle: f64) -> f64 { previous + wrap_half_turn(angle - previous) }
+
+/// aim_angles returns the direction from a position to a target, or nothing when they coincide.
+pub fn aim_angles(position: Vec3, target: Vec3) -> Option<Aim> {
+    // Points closer than this have no useful direction.
+    let ahead = target.minus(position)
+    let level = ahead.x.hypot(ahead.y)
+    let is_level = level >= 1e-4
+    if !is_level && ahead.z.abs() < 1e-4 { return .None }
+
+    // Positive pitch looks down.
+    let yaw: Option<f64> = if is_level { .Some(degrees(ahead.y.atan2(ahead.x))) } else { .None }
+    .Some(Aim { pitch: degrees((-ahead.z).atan2(level)), yaw })
+}
+
+/// check_point fails when a component is not finite or exceeds `limit` in either direction.
+priv fn check_point(point: Vec3, label: str, limit: f64) fails { CameraError } {
+    check_between(point.x, "${label}[0]", -limit, limit)?
+    check_between(point.y, "${label}[1]", -limit, limit)?
+    check_between(point.z, "${label}[2]", -limit, limit)?
+}
+
+/// check_angles fails when an angle is not finite or exceeds MAX_SWEEP_DEGREES in either direction.
+priv fn check_angles(angles: Angles, label: str) fails { CameraError } {
+    check_point(Vec3 { x: angles.pitch, y: angles.yaw, z: angles.roll }, label, MAX_SWEEP_DEGREES)?
+}

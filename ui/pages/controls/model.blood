@@ -1,0 +1,288 @@
+namespace dolly_ui.pages.controls
+
+/// ControlsTab selects between Replay and Scene Builder shortcut views.
+@derive(Copy, Eq)
+pub enum ControlsTab {
+    /// Replay shows Camera, Replay, Interface, Movement, Camera Feel, and Camera Movement.
+    Replay,
+    /// SceneBuilder shows Object Transforms, Scene Studio, and Viewport & Timeline reference rows.
+    SceneBuilder,
+}
+
+/// key returns the tab identifier matching controls_page.py.
+pub fn ControlsTab.key(tab: ControlsTab) -> str {
+    match tab {
+        .Replay => "replay",
+        .SceneBuilder => "scene_builder",
+    }
+}
+
+/// label returns the tab button caption.
+pub fn ControlsTab.label(tab: ControlsTab) -> str {
+    match tab {
+        .Replay => "Replay",
+        .SceneBuilder => "Scene Builder",
+    }
+}
+
+/// hint returns the dim scoping note beside the tabs.
+pub fn ControlsTab.hint(tab: ControlsTab) -> str {
+    match tab {
+        .Replay => TAB_REPLAY_HINT,
+        .SceneBuilder => TAB_SCENE_HINT,
+    }
+}
+
+/// BindingRecord represents one rebindable action entry and its display group.
+@derive(Eq)
+pub struct BindingRecord {
+    /// action_id is the settings key (for example "capture" or "scene_move").
+    pub action_id: str,
+    /// label is the human-readable row label.
+    pub label: str,
+    /// group is the card title containing this action.
+    pub group: str,
+}
+
+/// BindingRowView is the projected display state of one shortcut row.
+@derive(Eq)
+pub struct BindingRowView {
+    /// action_id is the action identifier.
+    pub action_id: str,
+    /// label is the display label.
+    pub label: str,
+    /// group is the card title.
+    pub group: str,
+    /// keycap_text is the formatted shortcut label or "Unbound".
+    pub keycap_text: str,
+    /// is_bound reports whether a shortcut is currently assigned.
+    pub is_bound: bool,
+    /// is_listening reports whether this row is waiting for replacement input.
+    pub is_listening: bool,
+    /// is_empty_style reports whether to render the empty keycap style.
+    pub is_empty_style: bool,
+    /// is_clear_enabled reports whether Clear should be clickable.
+    pub is_clear_enabled: bool,
+    /// is_visible reports whether the row passes the active tab or search filter.
+    pub is_visible: bool,
+}
+
+/// BindingGroupView summarizes a card's visibility and member rows.
+@derive(Eq)
+pub struct BindingGroupView {
+    /// name is the card heading.
+    pub name: str,
+    /// tab is the tab owning this card.
+    pub tab: ControlsTab,
+    /// is_visible is true when at least one row in this group is visible.
+    pub is_visible: bool,
+    /// rows holds the projected rows in this group.
+    pub rows: Vec<BindingRowView>,
+}
+
+/// ConflictSummary reports shortcut validation errors and overlapping assignments.
+@derive(Eq)
+pub struct ConflictSummary {
+    /// count is the total number of detected conflicts or rule violations.
+    pub count: u64,
+    /// has_conflicts is true when count > 0.
+    pub has_conflicts: bool,
+    /// primary_message is the first refusal message, or empty when valid.
+    pub primary_message: str,
+    /// messages lists every detected conflict or rule violation.
+    pub messages: Vec<str>,
+}
+
+/// ControlsFilterResult holds the complete projected layout for ControlsPage.
+@derive(Eq)
+pub struct ControlsFilterResult {
+    /// groups holds all shortcut cards with row visibility resolved.
+    pub groups: Vec<BindingGroupView>,
+    /// visible_reference_labels lists matching Viewport & Timeline labels.
+    pub visible_reference_labels: Vec<str>,
+    /// show_tabs is true while search query is empty.
+    pub show_tabs: bool,
+    /// show_feel_and_movement is true on Replay tab or during search.
+    pub show_feel_and_movement: bool,
+    /// show_reference is true when at least one reference row matches.
+    pub show_reference: bool,
+    /// show_empty is true when a search matches nothing.
+    pub show_empty: bool,
+}
+
+/// is_scene_studio_action reports whether action_id belongs to Scene Studio.
+pub fn is_scene_studio_action(action_id: str) -> bool {
+    for id in SCENE_STUDIO_IDS {
+        if id == action_id { return true }
+    }
+    false
+}
+
+/// is_scene_transform_action reports whether action_id belongs to Object Transforms.
+pub fn is_scene_transform_action(action_id: str) -> bool {
+    for id in SCENE_TRANSFORM_IDS {
+        if id == action_id { return true }
+    }
+    false
+}
+
+/// tab_of maps an action id to Replay or SceneBuilder, matching controls_page.tab_of.
+pub fn tab_of(action_id: str) -> ControlsTab {
+    if is_scene_transform_action(action_id) || is_scene_studio_action(action_id) {
+        .SceneBuilder
+    } else {
+        .Replay
+    }
+}
+
+/// normalize_group normalizes Scene Builder groups into Object Transforms or Scene Studio.
+pub fn normalize_group(action_id: str, group: str) -> str {
+    if tab_of(action_id) == .SceneBuilder {
+        if group == SCENE_BUILDER_GROUP || group == SCENE_STUDIO_GROUP {
+            return group.clone()
+        }
+        if is_scene_studio_action(action_id) { return SCENE_STUDIO_GROUP }
+        return SCENE_BUILDER_GROUP
+    }
+    group.clone()
+}
+
+/// is_look_action reports whether a Movement action belongs in the Look & Roll subsection.
+pub fn is_look_action(action_id: str) -> bool {
+    action_id.starts_with("look_") || action_id.starts_with("roll_")
+}
+
+/// default_records builds the standard BindingRecord list from dolly_ui.shell.ACTIONS.
+pub fn default_records() -> Vec<BindingRecord> {
+    let records: Vec<BindingRecord> = []
+    for info in dolly_ui.shell.ACTIONS {
+        if info.id == "object_picker" { continue }
+        let group = match info.scope {
+            .Movement => MOVEMENT,
+            .Transform => SCENE_BUILDER_GROUP,
+            .Studio => SCENE_STUDIO_GROUP,
+            .ReShade => "Interface",
+            .Replay => if info.id.starts_with("play_") || info.id == "stop" || info.id.starts_with("seek_")
+                || info.id.starts_with("set_loop") || info.id.ends_with("loop_region") {
+                "Replay"
+            } else if info.id == "panel" || info.id == "game_ui" || info.id == "framing_grid" {
+                "Interface"
+            } else {
+                "Camera"
+            },
+        }
+        records.push(BindingRecord { action_id: info.id.clone(), label: info.label.clone(), group })
+    }
+    records
+}
+
+/// action_shortcut_label returns the formatted keycap label or UNBOUND.
+pub fn action_shortcut_label(bindings: dolly_ui.shell.BindingSet, action_id: str) -> (str, bool) {
+    let .Some(action) = dolly_ui.shell.find_action(action_id) else { return (UNBOUND, false) }
+    match bindings.shortcut(action) {
+        .Some(shortcut) => (dolly_ui.shell.shortcut_label(shortcut), true),
+        .None => (UNBOUND, false),
+    }
+}
+
+/// summarize_conflicts evaluates the full BindingSet and collects every active refusal and duplicate chord.
+pub fn summarize_conflicts(bindings: dolly_ui.shell.BindingSet) -> ConflictSummary {
+    // Seed the summary with BindingSet.refusal() so rule violations appear first.
+    let messages: Vec<str> = []
+    if bindings.refusal() is .Some(refusal) { messages.push(refusal.message()) }
+
+    // Scan all pairs with overlapping scopes so the summary catches multiple simultaneous conflicts.
+    let len = dolly_ui.shell.ACTIONS.len()
+    for at in 0..len {
+        let .Some(act_a) = dolly_ui.shell.find_action(dolly_ui.shell.ACTIONS[at].id) else { continue }
+        let .Some(sc_a) = bindings.shortcut(act_a) else { continue }
+        for other in (at + 1)..len {
+            let .Some(act_b) = dolly_ui.shell.find_action(dolly_ui.shell.ACTIONS[other].id) else { continue }
+            let .Some(sc_b) = bindings.shortcut(act_b) else { continue }
+            if sc_a != sc_b { continue }
+            let empty_msg = "${dolly_ui.shell.shortcut_label(sc_a)} is assigned to both ${act_a.label()} and ${act_b.label()}."
+            let scope_a = act_a.scope()
+            let scope_b = act_b.scope()
+            let overlaps = if scope_a == .Transform || scope_b == .Transform {
+                scope_a == scope_b || scope_a == .Studio || scope_b == .Studio
+            } else {
+                true
+            }
+            if overlaps && !messages.any({ m => m.starts_with(empty_msg) }) {
+                messages.push(empty_msg)
+            }
+        }
+    }
+
+    // Return the first message as primary alongside the complete list.
+    let primary_message = if messages.len() > 0 { messages[0].clone() } else { "" }
+    ConflictSummary { count: messages.len(), has_conflicts: messages.len() > 0, primary_message, messages }
+}
+
+/// filter_controls projects groups, rows, reference gestures, and empty-state visibility.
+pub fn filter_controls(
+    records: [BindingRecord],
+    bindings: dolly_ui.shell.BindingSet,
+    active_tab: ControlsTab,
+    query: str,
+    listening_id: str,
+) -> ControlsFilterResult {
+    // Normalize query and preserve group encounter order.
+    // Fold the query once and collect unique group names in order.
+    let needle = dolly_ui.pages.trim_lower(query)
+    let has_query = needle != ""
+    let group_names: Vec<str> = []
+    for rec in records {
+        let g = normalize_group(rec.action_id, rec.group)
+        if !group_names.contains(g) { group_names.push(g) }
+    }
+
+    // Build each group and filter its rows against the query or active tab.
+    let groups: Vec<BindingGroupView> = []
+    let any_group = false
+    for gname in group_names {
+        let rows: Vec<BindingRowView> = []
+        let group_tab: ControlsTab = .Replay
+        let group_visible = false
+        for rec in records {
+            let norm = normalize_group(rec.action_id, rec.group)
+            if norm != gname { continue }
+            group_tab = tab_of(rec.action_id)
+            let (keycap_text, is_bound) = action_shortcut_label(bindings, rec.action_id)
+            let searchable = std.text.lower("${rec.label} $norm $keycap_text")
+            let is_visible = if has_query { searchable.contains(needle) } else { group_tab == active_tab }
+            let is_listening = listening_id != "" && listening_id == rec.action_id
+            if is_visible { group_visible = true }
+            rows.push(BindingRowView {
+                action_id: rec.action_id.clone(),
+                label: rec.label.clone(),
+                group: norm,
+                keycap_text,
+                is_bound,
+                is_listening,
+                is_empty_style: !is_bound && !is_listening,
+                is_clear_enabled: is_bound,
+                is_visible,
+            })
+        }
+        if group_visible { any_group = true }
+        groups.push(BindingGroupView { name: gname.clone(), tab: group_tab, is_visible: group_visible, rows })
+    }
+
+    // Match read-only Viewport & Timeline reference rows.
+    let visible_reference_labels: Vec<str> = []
+    for ref_row in REFERENCE_ROWS {
+        let hay = std.text.lower("${ref_row.label} $REFERENCE_GROUP ${ref_row.keys}")
+        let matches = if has_query { hay.contains(needle) } else { active_tab == .SceneBuilder }
+        if matches { visible_reference_labels.push(ref_row.label.clone()) }
+    }
+    let show_reference = visible_reference_labels.len() > 0
+    ControlsFilterResult {
+        groups,
+        visible_reference_labels,
+        show_tabs: !has_query,
+        show_feel_and_movement: has_query || active_tab == .Replay,
+        show_reference,
+        show_empty: has_query && !any_group && !show_reference,
+    }
+}

@@ -1,0 +1,161 @@
+namespace dolly_bridge
+
+/// CAMERA_MODULES lists the game modules that the native camera needs, by their path in the game folder.
+pub const CAMERA_MODULES: [str; 3] = ["citadel/bin/win64/client.dll", "bin/win64/engine2.dll", "bin/win64/tier0.dll"]
+/// GAME_MODULES lists every game module that Dolly checks, starting with those of the camera.
+pub const GAME_MODULES: [str; 7] = [
+    "citadel/bin/win64/client.dll", "bin/win64/engine2.dll", "bin/win64/tier0.dll", "bin/win64/scenesystem.dll", "bin/win64/soundsystem.dll",
+    "bin/win64/resourcesystem.dll", "bin/win64/rendersystemdx11.dll",
+]
+
+/// FeaturePins lists the builds of a module with which one feature was reviewed.
+@derive(Eq)
+pub struct FeaturePins {
+    /// feature is the feature's name.
+    pub feature: str,
+    /// hashes lists the SHA-256 hashes of the reviewed builds.
+    pub hashes: Vec<str>,
+}
+
+/// ModuleReview lists the builds of one game module that Dolly can drive.
+@derive(Eq)
+pub struct ModuleReview {
+    /// relative is the module's path in the game folder.
+    pub relative: str,
+    /// role is what the module does. It is empty when the manifest has no text for it.
+    pub role: str,
+    /// accepted lists the SHA-256 hashes of the builds that Dolly can drive.
+    pub accepted: Vec<str>,
+    /// features lists the features that need a review of their own.
+    pub features: Vec<FeaturePins>,
+    /// reviewed_utc is the date of the last review.
+    pub reviewed_utc: str,
+    /// latest_timestamp is the link time of the newest reviewed build in Unix seconds.
+    pub latest_timestamp: i64,
+}
+
+/// ModuleManifest lists the reviewed builds of every module in `GAME_MODULES`, in that order. It comes with each release.
+@derive(Eq)
+pub struct ModuleManifest {
+    /// native_abi is the version of the interface between Dolly and its game module.
+    pub native_abi: i64,
+    /// modules lists the reviews.
+    pub modules: Vec<ModuleReview>,
+}
+
+/// file_name returns the last part of a path with slashes.
+priv fn file_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// check_sha256 returns a manifest's hash, or fails naming `label`.
+priv fn check_sha256(value: std.json.Value, label: str) -> str fails { BridgeError } {
+    let text = value.as_str() ?? ""
+    if !is_lower_hex(text, SHA256_DIGITS) { fail refused("The compatibility manifest has an invalid ${label}.") }
+    text
+}
+
+/// parse_feature_pins reads the features that need a review of their own, if the module has any.
+priv fn parse_feature_pins(entry: std.json.Value, relative: str) -> Vec<FeaturePins> fails { BridgeError } {
+    // Most modules have none.
+    let features: Vec<FeaturePins> = []
+    let .Some(pins) = entry.get_view("feature_pins") else { return features }
+    if !pins.is_object() { fail refused("Invalid feature pins for ${relative}.") }
+
+    // Read the hashes of each feature.
+    for feature in member_names(pins) {
+        let items = json_items(pins.get_view(feature) ?? NO_JSON) ?? []
+        if items.is_empty() { fail refused("Invalid feature pins for ${relative}.") }
+        let hashes: Vec<str> = []
+        for item in items { hashes.push(check_sha256(item, "${feature} hash for ${relative}")?) }
+        features.push(FeaturePins { feature: feature.clone(), hashes })
+    }
+    features
+}
+
+/// parse_module_review reads one module of the manifest.
+priv fn parse_module_review(entry: std.json.Value, relative: str) -> ModuleReview fails { BridgeError } {
+    // Read the hashes.
+    let items = json_items(entry.get_view("accepted") ?? NO_JSON) ?? []
+    if items.is_empty() { fail refused("The compatibility manifest has no accepted hashes for ${relative}.") }
+    let accepted: Vec<str> = []
+    for item in items { accepted.push(check_sha256(item, "hash for ${relative}")?) }
+    let features = parse_feature_pins(entry, relative)?
+
+    // Read when the module was reviewed.
+    let .Some(reviewed_utc) = (entry.get_view("reviewed_utc") ?? NO_JSON).as_str() else {
+        fail refused("The compatibility manifest has no review date for ${relative}.")
+    }
+    let .Some(latest_timestamp) = (entry.get_view("latest_timestamp") ?? NO_JSON).as_i64() else {
+        fail refused("The compatibility manifest has no review timestamp for ${relative}.")
+    }
+    let role = (entry.get_view("role") ?? NO_JSON).as_str() ?? ""
+    ModuleReview { relative: relative.clone(), role, accepted, features, reviewed_utc, latest_timestamp }
+}
+
+/// parse_module_manifest reads the file `native/profiles/manifest.json` of a release.
+pub fn parse_module_manifest(data: [u8]) -> ModuleManifest fails { BridgeError } {
+    // Check that this version knows the format.
+    let document = parse_json(data, "The native compatibility manifest is missing or unreadable; extract the complete Dolly release.")?
+    if !document.is_object() { fail refused("The native compatibility manifest must be a JSON object.") }
+    let format = (document.get_view("manifest_format") ?? NO_JSON).as_i64()
+    let abi = (document.get_view("native_abi") ?? NO_JSON).as_i64()
+    let .Some(native_abi) = abi else { fail refused("The native compatibility manifest has an unsupported format.") }
+    if format != .Some(1) { fail refused("The native compatibility manifest has an unsupported format.") }
+
+    // Read every module that Dolly checks.
+    let entries = document.get_view("modules") ?? NO_JSON
+    if !entries.is_object() { fail refused("The native compatibility manifest has no module list.") }
+    let modules: Vec<ModuleReview> = []
+    for relative in GAME_MODULES {
+        let entry = entries.get_view(relative) ?? NO_JSON
+        if !entry.is_object() { fail refused("The compatibility manifest does not describe ${relative}.") }
+        modules.push(parse_module_review(entry, relative)?)
+    }
+    ModuleManifest { native_abi, modules }
+}
+
+/// pins returns the accepted hashes by the module's path.
+pub fn ModuleManifest.pins(manifest: ModuleManifest) -> Map<str, Vec<str>> {
+    let pins: Map<str, Vec<str>> = Map.new()
+    for review in manifest.modules { pins.insert(review.relative.clone(), review.accepted.clone()) }
+    pins
+}
+
+/// merge_pins adds published hashes to the hashes of a release. It keeps every hash of the release.
+pub fn merge_pins(release: Map<str, Vec<str>>, published: Map<str, Vec<str>>) -> Map<str, Vec<str>> fails { BridgeError } {
+    let merged = release.clone()
+    for (relative, additions) in published.entries() {
+        // Only the modules that Dolly checks can have hashes.
+        if !GAME_MODULES.any({ known => known == relative }) { fail refused("Unknown module in published definitions: ${relative}") }
+        for hash in additions {
+            if !is_lower_hex(hash, SHA256_DIGITS) { fail refused("The compatibility manifest has an invalid published hash for ${relative}.") }
+        }
+
+        // Add the hashes that the release lacks.
+        let hashes: Set<str> = Set.new()
+        for hash in release.lookup(relative) ?? [] { let _ = hashes.insert(hash.clone()) }
+        for hash in additions { let _ = hashes.insert(hash.clone()) }
+        merged.insert(relative.clone(), hashes.items())
+    }
+    merged
+}
+
+/// with_pins returns a manifest that accepts these hashes instead of its own, and fails when a module has none.
+/// Without a manifest, the modules have no review date and no features.
+pub fn with_pins(manifest: Option<ModuleManifest>, pins: Map<str, Vec<str>>) -> ModuleManifest fails { BridgeError } {
+    let modules: Vec<ModuleReview> = []
+    for index in 0..GAME_MODULES.len() {
+        // Keep the rest of the review.
+        let relative = GAME_MODULES[index]
+        let .Some(accepted) = pins.lookup(relative) else { fail refused("No accepted hashes were provided for ${relative}.") }
+        let unknown = ModuleReview { relative: relative.clone(), role: "", accepted: [], features: [], reviewed_utc: "unknown", latest_timestamp: 0 }
+        let review = if manifest is .Some(known) { known.modules[index].clone() } else { unknown }
+
+        // A module without a role is known by its file name.
+        let role = if review.role.is_empty() { file_name(relative).replace(".dll", "") } else { review.role.clone() }
+        modules.push(ModuleReview { role, accepted, ..review })
+    }
+    ModuleManifest { native_abi: if manifest is .Some(known) { known.native_abi } else { 0 }, modules }
+}

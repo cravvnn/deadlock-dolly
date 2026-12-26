@@ -1,0 +1,134 @@
+namespace dolly_collab
+
+/// KEY masks the frames of these tests.
+priv const KEY: [u8; 4] = [0x37, 0xfa, 0x21, 0x3d]
+
+/// frame_bytes returns a frame of a client.
+priv fn frame_bytes(opcode: Opcode, payload: [u8], is_final: bool) -> Vec<u8> { Frame { opcode, payload: payload.to_vec(), is_final }.encode(.Some(KEY)) }
+
+/// closed_as returns the last event of a socket.
+priv fn closed_as(code: u16, reason: str) -> SocketEvent { .Closed { close: SocketClose { code, reason: reason.clone() } } }
+
+/// goodbye returns the close frame of a server.
+priv fn goodbye(code: u16, reason: str) -> Vec<u8> { Frame { opcode: .Close, payload: SocketClose { code, reason: reason.clone() }.encode() }.encode(.None) }
+
+/// text_event returns the event of a text message.
+priv fn text_event(text: str) -> SocketEvent { .Text { text: text.clone() } }
+
+test "frame: the examples of the protocol have their bytes" {
+    let hello = Frame { opcode: .Text, payload: std.bytes.of_str("Hello") }
+    assert std.enc.hex_str(hello.encode(.None)) == "810548656c6c6f"
+    assert std.enc.hex_str(hello.encode(.Some(KEY))) == "818537fa213d7f9f4d5158"
+    let part = Frame { opcode: .Text, payload: std.bytes.of_str("Hel"), is_final: false }
+    assert std.enc.hex_str(part.encode(.None)) == "010348656c"
+}
+
+test "frame: every length survives, one byte at a time and at once" {
+    for size in [0u64, 1, 125, 126, 65_535, 65_536] {
+        let payload: Vec<u8> = [(index % 251).to_u8() for index in 0..size]
+        let frame = Frame { opcode: .Binary, payload: move payload }
+        let bytes = frame.encode(.Some(KEY))
+        let head: u64 = if size < 126 { 6 } else if size < 65_536 { 8 } else { 14 }
+        assert bytes.len() == size + head
+
+        // Only the last byte completes the frame, and the next one starts right behind it.
+        let decoder = FrameDecoder.new(65_536, true)
+        decoder.feed(bytes[..bytes.len() - 1])
+        assert decoder.next()? == .None
+        decoder.feed(bytes[bytes.len() - 1..])
+        decoder.feed(bytes)
+        assert decoder.next()? == .Some(frame.clone()) && decoder.next()? == .Some(frame) && decoder.next()? == .None
+    }
+}
+
+test "frame: a header that breaks the rules is refused before its payload" {
+    let cases: Vec<(str, bool, CloseCode, str)> = [
+        ("c180", true, .ProtocolError, "reserved bits set without an extension"), ("9180", true, .ProtocolError, "reserved bits set without an extension"),
+        ("8380", true, .ProtocolError, "unknown opcode 0x3"), ("8b80", true, .ProtocolError, "unknown opcode 0xb"),
+        ("8105", true, .ProtocolError, "client frames must be masked"), ("8185", false, .ProtocolError, "server frames must not be masked"),
+        ("89fe007e", true, .ProtocolError, "control frames must be short and unfragmented"),
+        ("0980", true, .ProtocolError, "control frames must be short and unfragmented"),
+        ("827f8000000000000000", false, .ProtocolError, "frame length has the high bit set"),
+        ("827e0191", false, .TooBig, "frame of 401 bytes exceeds 400"), ("827f7fffffffffffffff", false, .TooBig, "frame of 9223372036854775807 bytes exceeds 400"),
+    ]
+    for row in cases {
+        let decoder = FrameDecoder.new(400, row.1)
+        decoder.feed(std.enc.hex_decode_vec(row.0)?)
+        assert (try decoder.next()) == .Err(FrameError { code: row.2, message: row.3.clone() })
+    }
+}
+
+test "close: a reason never loses half a character" {
+    let long = SocketClose { code: 1000, reason: std.text.repeat("é", 100) }.encode()
+    assert long.len() == 124 && SocketClose.decode(long) == SocketClose { code: 1000, reason: std.text.repeat("é", 61) }
+    assert SocketClose.decode(b"") == SocketClose { code: CLOSE_NO_STATUS } && SocketClose.decode(b"\x03") == SocketClose { code: CLOSE_NO_STATUS }
+    assert SocketClose.decode(b"\x0f\xa3") == SocketClose { code: 4003 }
+}
+
+test "socket: a ping between the parts of a message is answered at once" {
+    let socket = WebSocket.new(false, 100)
+    let bytes = frame_bytes(.Text, b"\xf0\x9f", false)
+    bytes.push_bytes(frame_bytes(.Ping, b"mid", true))
+    bytes.push_bytes(frame_bytes(.Continuation, b"\x98", false))
+    assert socket.receive(bytes).is_empty() && socket.take_output([]) == Frame { opcode: .Pong, payload: std.bytes.of_str("mid") }.encode(.None)
+    assert socket.receive(frame_bytes(.Continuation, b"\x80", true)) == [text_event("😀")]
+    assert socket.receive(frame_bytes(.Binary, b"\xff", true)) == [.Binary { bytes: [255] }] && socket.is_open()
+}
+
+test "socket: a message that breaks the rules ends the socket with its status" {
+    let orphan = frame_bytes(.Continuation, b"x", true)
+    let nested = frame_bytes(.Text, b"x", false)
+    nested.push_bytes(frame_bytes(.Text, b"x", true))
+    let large = frame_bytes(.Text, std.bytes.of_str(std.text.repeat("x", 60)), false)
+    large.push_bytes(frame_bytes(.Continuation, std.bytes.of_str(std.text.repeat("x", 41)), true))
+    let cases: Vec<(Vec<u8>, u16, str)> = [
+        (orphan, 1002, "continuation without a message"), (nested, 1002, "new message inside a fragmented one"),
+        (large, 1009, "message exceeds 100 bytes"), (frame_bytes(.Text, b"\xff", true), 1007, "text message is not UTF-8"),
+    ]
+    for row in cases {
+        let socket = WebSocket.new(false, 100)
+        assert socket.receive(row.0) == [closed_as(row.1, row.2)] && socket.take_output([]) == goodbye(row.1, row.2)
+        assert socket.receive(frame_bytes(.Text, b"x", true)).is_empty() && socket.lost("later").is_empty()
+    }
+}
+
+test "socket: a message has at most 1024 parts" {
+    let socket = WebSocket.new(false, 100)
+    assert socket.receive(frame_bytes(.Text, b"", false)).is_empty()
+    for _ in 1..MAX_FRAGMENTS { assert socket.receive(frame_bytes(.Continuation, b"", false)).is_empty() }
+    assert socket.receive(frame_bytes(.Continuation, b"", true)) == [closed_as(1009, "message has more than 1024 fragments")]
+}
+
+test "socket: the side that closes first gives the reason" {
+    // The other side says goodbye.
+    let socket = WebSocket.new(false, 100)
+    let frame = frame_bytes(.Close, SocketClose { code: 4000, reason: "bye" }.encode(), true)
+    assert socket.receive(frame) == [closed_as(4000, "bye")] && socket.take_output([]) == goodbye(4000, "bye")
+
+    // This side does, and hears nothing but the answer.
+    let own = WebSocket.new(false, 100)
+    own.close(.Kicked, "kicked")
+    own.close(.Normal, "again")
+    own.send_text("late")?
+    assert own.take_output([]) == goodbye(4003, "kicked")
+    let rest = frame_bytes(.Text, b"x", true)
+    rest.push_bytes(frame_bytes(.Ping, b"x", true))
+    assert own.receive(rest).is_empty() && own.receive(frame) == [closed_as(4003, "kicked")] && own.take_output([]).is_empty()
+
+    // A broken connection says nothing.
+    let broken = WebSocket.new(false, 100)
+    assert broken.lost("connection lost") == [closed_as(CLOSE_ABNORMAL, "connection lost")] && broken.take_output([]).is_empty()
+}
+
+test "socket: a client masks every frame with its own key" {
+    let client = WebSocket.new(true, 5)
+    client.send_text("Hello")?
+    client.send_text("Hello")?
+    let refused_text = try client.send_text("Hello!")
+    if refused_text is .Err(error) { assert error == ProtocolError { code: .TooLarge, message: "message of 6 bytes exceeds 5" } } else { assert false }
+    assert client.entropy_len() == 8
+    let bytes = client.take_output([0x37, 0xfa, 0x21, 0x3d, 1, 2, 3, 4])
+    assert std.enc.hex_str(bytes) == "818537fa213d7f9f4d515881850102030449676f686e" && client.entropy_len() == 0
+    let server = WebSocket.new(false, 5)
+    assert server.receive(bytes) == [text_event("Hello"), text_event("Hello")]
+}

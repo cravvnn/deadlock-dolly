@@ -1,0 +1,210 @@
+namespace dolly_media.audio
+
+/// recording returns a WAV file like the recorder's, whose samples count up from zero.
+priv fn recording(frames: u32, channels: u16, rate: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("RIFF")
+    out.push_u32_le(36 + frames * 8)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(3)
+    out.push_u16_le(channels)
+    out.push_u32_le(rate)
+    out.push_u32_le(rate * 8)
+    out.push_u16_le(8)
+    out.push_u16_le(32)
+    out.push_str("data")
+    out.push_u32_le(frames * 8)
+    for i in 0..frames {
+        out.push_u32_le(i.to_f32().to_bits())
+        out.push_u32_le((-i.to_f32()).to_bits())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// request returns a movie take that needs nothing but a video.
+priv fn request() -> ClipRequest {
+    ClipRequest { video: "/out/take.mp4", game: "/dl/game/bin/win64/deadlock.exe", game_pid: 1, recorder: "/app/DollyGameAudio.exe" }
+}
+
+test "a window is rounded to samples" {
+    assert SampleWindow.find(0.5, 2.0, 120000, 48000)? == SampleWindow { start: 24000, frames: 96000 }
+    assert SampleWindow.find(0.0, 0.01, 480, 48000)? == SampleWindow { start: 0, frames: 480 }
+    assert SampleWindow.find(2.5, 1.5, 100, 1)? == SampleWindow { start: 2, frames: 2 }
+}
+
+test "a window must lie inside the recording" {
+    let invalid: Vec<(f64, f64)> = [(std.f64.NAN, 1.0), (0.0, std.f64.INFINITY), (0.0, 0.0), (0.0, -1.0)]
+    for case in invalid {
+        assert (try SampleWindow.find(case.0, case.1, 48000, 48000)) == .Err(AudioError.Timing)
+    }
+    let uncovered: Vec<(f64, f64)> = [(-0.001, 0.5), (0.5, 0.6), (0.0, 0.000001), (1.0e300, 1.0), (0.0, 1.0e300)]
+    for case in uncovered {
+        assert (try SampleWindow.find(case.0, case.1, 48000, 48000)) == .Err(AudioError.Uncovered)
+    }
+}
+
+test "timing compares both clocks" {
+    let status = VideoStatus { first_qpc: 3000, qpc_frequency: 1000, duration: 0.5 }
+    let timing = CaptureTiming.new(status, r#"{"first_sample_qpc_seconds":2.75,"frames":9,"sample_rate":48000}"#)?
+    assert timing.clip_offset_seconds == 0.25
+    assert timing.first_block_end_monotonic == 2.75 + 1024.0 / 48000.0
+    assert timing.window(48000)? == SampleWindow { start: 12000, frames: 24000 }
+    let written = std.json.Value.parse(timing.to_json())?
+    assert written.get("clip_offset_seconds")?.as_f64() == .Some(0.25)
+    assert written.get("loopback_block_frames")?.as_i64() == .Some(1024)
+    assert written.get("video_first_qpc")?.as_i64() == .Some(3000)
+}
+
+test "timing needs both clocks" {
+    let good = VideoStatus { first_qpc: 1, qpc_frequency: 1, duration: 1.0 }
+    let clock = r#"{"first_sample_qpc_seconds":1}"#
+    let silent = [VideoStatus { duration: 0.0, ..good }, VideoStatus { duration: std.f64.NAN, ..good }]
+    for status in [VideoStatus { first_qpc: 0, ..good }, VideoStatus { qpc_frequency: 0, ..good }, silent[0], silent[1]] {
+        assert (try CaptureTiming.new(status, clock)) == .Err(AudioError.NoVideoClock)
+    }
+    for text in ["", "{}", "[]", r#"{"first_sample_qpc_seconds":"soon"}"#] {
+        assert (try CaptureTiming.new(good, text)) == .Err(AudioError.NoCaptureClock)
+    }
+}
+
+test "only reconstruction needs a replay time" {
+    assert replay_start(true, .Some(3.0), .Some(4.0))? == .Some(3.0)
+    assert replay_start(true, .None, .Some(4.0))? == .Some(4.0)
+    assert replay_start(false, .None, .None)? == .None
+    assert (try replay_start(true, .None, .None)) == .Err(AudioError.NoReplayClock)
+}
+
+test "a cut keeps the exact samples" {
+    let data = recording(10, 2, 48000)
+    let layout = WaveLayout.parse(data)?
+    assert layout == WaveLayout { data_offset: 44, frames: 10 }
+    let clip = cut_wave(data, layout, SampleWindow { start: 3, frames: 4 })?
+    let clip_layout = WaveLayout.parse(clip)?
+    assert clip_layout == WaveLayout { data_offset: 56, frames: 4 }
+    assert clip.view_of()[56..] == data.view_of()[44 + 24..44 + 56]
+    let sizes = std.bytes.Reader.new(clip)
+    let _ = sizes.skip(4)
+    assert sizes.u32_le() == .Some((clip.len() - 8).to_u32())
+    for window in [SampleWindow { start: 7, frames: 4 }, SampleWindow { start: 11, frames: 0 }] {
+        assert (try cut_wave(data, layout, window)) == .Err(AudioError.Uncovered)
+    }
+}
+
+test "recordings of another layout are refused" {
+    assert (try WaveLayout.parse(recording(1, 1, 48000))) == .Err(AudioError.Layout)
+    assert (try WaveLayout.parse(recording(1, 2, 44100))) == .Err(AudioError.Layout)
+    let whole = recording(2, 2, 48000)
+    for end in 0u64..44 { assert (try WaveLayout.parse(whole.view_of()[..end])) == .Err(AudioError.Wave) }
+    assert WaveLayout.parse(whole.view_of()[..55])?.frames == 1
+    whole[20] = 1
+    assert (try WaveLayout.parse(whole)) == .Err(AudioError.Wave)
+}
+
+test "file names follow the video" {
+    assert game_clip_path("/out/my.take.mp4") == "/out/my.take_game_audio.wav"
+    assert game_clip_path("C:\\v.1\\take") == "C:\\v.1\\take_game_audio.wav"
+    assert reconstruction_folder("take.mov") == "take_reconstructed"
+    assert clock_path("/w/deadlock.wav") == "/w/deadlock.wav.clock.json"
+    assert timing_path("/w/deadlock.wav") == "/w/deadlock.json"
+    assert mux_target("/tmp/m", "/out/take.mov") == "/tmp/m/with_audio.mov"
+    assert mux_target("/tmp/m", "/out/.take") == "/tmp/m/with_audio"
+    assert sound_archive("/dl/game/bin/win64/deadlock.exe") == "/dl/game/citadel/pak01_dir.vpk"
+    assert sound_archive("C:\\dl\\game\\bin\\win64\\deadlock.exe") == "C:\\dl\\game/citadel/pak01_dir.vpk"
+    assert sound_archive("deadlock.exe") == "citadel/pak01_dir.vpk"
+}
+
+test "a take is checked before it starts" {
+    provide { std.sys.MemFs } {
+        // The recorder and the game come last.
+        assert (try request().check()).err() == .Some(AudioError.NoRecorder { path: "/app/DollyGameAudio.exe" })
+        ClipRequest { fixed_step: true, game_pid: 0, ..request() }.check()?
+        std.sys.Fs.make_dir_all("/app")?
+        std.sys.write_text("/app/DollyGameAudio.exe", "x")?
+        request().check()?
+        assert (try ClipRequest { game_pid: 0, ..request() }.check()).err() == .Some(AudioError.NotRunning)
+
+        // Reconstruction needs a replay, the archive and a free folder.
+        assert (try ClipRequest { reconstructed: true, stage: true, ..request() }.check()).err() == .Some(AudioError.StageRecording)
+        assert (try ClipRequest { reconstructed: true, ..request() }.check()).err() == .Some(AudioError.NoArchive { path: "/dl/game/citadel/pak01_dir.vpk" })
+        std.sys.Fs.make_dir_all("/dl/game/citadel")?
+        std.sys.write_text("/dl/game/citadel/pak01_dir.vpk", "x")?
+        ClipRequest { reconstructed: true, ..request() }.check()?
+        std.sys.Fs.make_dir_all("/out/take_reconstructed")?
+        assert (try ClipRequest { reconstructed: true, ..request() }.check()).err() == .Some(AudioError.FolderExists { path: "/out/take_reconstructed" })
+    }
+}
+
+test "the game sound of a take is saved" {
+    provide { std.sys.MemFs } {
+        // The recording starts one second into the clock and the video one hundredth later.
+        std.sys.Fs.make_dir_all("/out")?
+        std.sys.Fs.make_dir_all("/w")?
+        std.sys.Fs.write("/w/deadlock.wav", recording(1000, 2, 48000))?
+        let status = VideoStatus { first_qpc: 1010, qpc_frequency: 1000, duration: 0.01 }
+        assert (try save_game_clip("/out/take.mp4", "/w/deadlock.wav", status)) == .Err(AudioError.NoCaptureClock)
+        std.sys.write_text("/w/deadlock.wav.clock.json", r#"{"first_sample_qpc_seconds":1}"#)?
+
+        // The clip holds the video's samples and the timing lies beside the recording.
+        assert save_game_clip("/out/take.mp4", "/w/deadlock.wav", status)? == "/out/take_game_audio.wav"
+        let clip = std.sys.Fs.read("/out/take_game_audio.wav")?
+        assert WaveLayout.parse(clip)?.frames == 480
+        assert clip.view_of()[56..60] == b"\x00\x00\xf0\x43"
+        assert std.sys.Fs.read_text("/w/deadlock.json")?.contains("clip_offset_seconds")
+
+        // A video longer than the recording is refused.
+        assert (try save_game_clip("/out/take.mp4", "/w/deadlock.wav", VideoStatus { duration: 1.0, ..status })) == .Err(AudioError.Uncovered)
+    }
+}
+
+test "the sound of a movie take is copied" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/movie.wav", "sound")?
+        assert save_movie_clip("/take.mp4", "/movie.wav", 1.0)? == "/take_game_audio.wav"
+        assert std.sys.Fs.read_text("/take_game_audio.wav")? == "sound"
+        assert std.sys.Fs.read_text("/movie.wav")? == "sound"
+        assert (try save_movie_clip("/take.mp4", "/movie.wav", 0.0)) == .Err(AudioError.NoVideoDuration)
+        assert (try save_movie_clip("/take.mp4", "/none.wav", 1.0)).is_err()
+    }
+}
+
+test "the mux command adds one track for each file" {
+    let expected: Vec<str> = [
+        "ffmpeg", "-hide_banner", "-loglevel", "error", "-n", "-i", "v.mp4", "-i", "a.wav", "-i", "b.wav", "-map", "0:v:0", "-map", "1:a:0", "-map",
+        "2:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "t.mp4",
+    ]
+    assert mux_command("ffmpeg", "v.mp4", ["a.wav", "b.wav"], "t.mp4") == expected
+    assert mux_timeout(1.0) == 300.0
+    assert mux_timeout(900.0) == 1800.0
+    assert mux_timeout(std.f64.NAN) == 300.0
+}
+
+test "a failed mux keeps the silent video" {
+    provide { std.sys.MemFs } {
+        // Errors keep the end of the output.
+        std.sys.write_text("/v.mp4", "silent")?
+        let long = std.text.join(["é" for _ in 0u64..1500], "")
+        let failed = try finish_mux(1, long, "/t.mp4", "/v.mp4")
+        assert failed is .Err(.MuxFailed { detail }) && detail.len() == 2000
+        assert (try finish_mux(0, "", "/t.mp4", "/v.mp4")).err() == .Some(AudioError.MuxEmpty)
+        std.sys.write_text("/t.mp4", "")?
+        assert (try finish_mux(0, "", "/t.mp4", "/v.mp4")).err() == .Some(AudioError.MuxEmpty)
+        assert std.sys.Fs.read_text("/v.mp4")? == "silent"
+
+        // A good result replaces the video.
+        std.sys.write_text("/t.mp4", "sound")?
+        finish_mux(0, "", "/t.mp4", "/v.mp4")?
+        assert std.sys.Fs.read_text("/v.mp4")? == "sound"
+        assert !std.sys.Fs.exists("/t.mp4")?
+    }
+}
+
+test "downloads report each tenth once" {
+    let progress = DownloadProgress {}
+    assert progress.report(0, 1000) == .Some("Downloading reconstructed-audio helper... 0%")
+    assert progress.report(50, 1000) == .None
+    assert progress.report(125, 1000) == .Some("Downloading reconstructed-audio helper... 12%")
+    assert progress.report(5, 0) == .Some("Downloading reconstructed-audio helper... 0%")
+    assert progress.report(2000, 1000) == .Some("Downloading reconstructed-audio helper... 100%")
+    assert progress.report(1000, 1000).is_some()
+}

@@ -1,0 +1,459 @@
+namespace dolly_replay.workspace
+
+/// opened returns a session with an open replay workspace.
+priv fn opened(w: DemoWorkspace) -> WorkspaceSession {
+    let s = WorkspaceSession {}
+    let _ = s.open("/r/a.dem", Loaded { workspace: w.clone(), key: KEY, state: .Ready }, 100.0)
+    s
+}
+
+/// content_of returns the workspace of a session.
+priv fn content_of(s: WorkspaceSession) -> DemoWorkspace fails { WorkspaceError } {
+    if s.workspace() is .Some(w) { return w }
+    fail refused("no workspace")
+}
+
+/// status_of returns what a session shows when its replay opens.
+priv fn status_of(s: WorkspaceSession, playback: Playback) -> WorkspaceStatus fails { WorkspaceError } {
+    if s.status(playback, 100.0) is .Some(status) { return status }
+    fail refused("no status")
+}
+
+test "loop in and out end with a matched server loop" {
+    // Setting the in point reports the tick and asks for no server change yet.
+    let s = opened(empty_sample())
+    let pb = Playback { total_ticks: .Some(100000), tick_rate: .Some(64.0) }
+    let server = ServerLoop {}
+    assert s.set_loop_in(.Some(1000), pb)? == "Loop In at tick 1,000."
+    assert s.loop_command(server, pb) == .None
+
+    // Setting the out point completes the loop and matches the server command.
+    assert s.set_loop_out(.Some(2000), pb)? == "Loop Out at tick 2,000."
+    let wanted = ServerLoop { enabled: true, start: 1000, end: 2000 }
+    assert s.loop_command(server, pb) == .Some(wanted)
+    assert s.loop_command(wanted, pb) == .None
+
+    // Clearing each point reports the clearing sentence.
+    assert s.set_loop_in(.None, pb)? == "Loop In cleared."
+    assert s.set_loop_out(.None, pb)? == "Loop Out cleared."
+}
+
+test "toggling and clearing the loop reports each change" {
+    // Turning the loop off keeps both points and switches the server loop off.
+    let s = opened(empty_sample())
+    let pb = Playback { total_ticks: .Some(100000), tick_rate: .Some(64.0) }
+    let _ = s.set_loop_in(.Some(1000), pb)?
+    let _ = s.set_loop_out(.Some(2000), pb)?
+    assert s.toggle_loop(.Some(false))? == "Replay loop off."
+    let running = ServerLoop { enabled: true, start: 1000, end: 2000 }
+    assert s.loop_command(running, pb) == .Some(ServerLoop { enabled: false, start: 1000, end: 2000 })
+
+    // Turning the loop back on reports the on sentence.
+    assert s.toggle_loop()? == "Replay loop on."
+    assert s.is_looping(pb)
+
+    // Clearing drops both points and refuses to re-enable them.
+    assert s.clear_loop()? == "Loop region cleared."
+    assert s.loop_command(running, pb) == .Some(ServerLoop { enabled: false, start: 1000, end: 2000 })
+    assert refusal(try s.toggle_loop(.Some(true))) == "Set In ([) and Out (]) first."
+}
+
+test "setting a whole range reports both ticks" {
+    // A full range returns the combined sentence while a missing end returns nothing.
+    let s = opened(empty_sample())
+    let empty = Playback {}
+    assert s.set_loop_range(.Some(1000), .Some(1234567), empty)? == .Some("Loop ticks 1,000–1,234,567.")
+    assert s.set_loop_range(.Some(5), .None, empty)? == .None
+}
+
+test "negative ticks are refused everywhere" {
+    // Every tick entry point refuses a negative tick with the same sentence.
+    let s = opened(empty_sample())
+    let pb = Playback { total_ticks: .Some(100000), tick_rate: .Some(64.0) }
+    let message = "Choose a whole replay tick."
+    assert refusal(try s.set_loop_in(.Some(-1), pb)) == message
+    assert refusal(try s.set_loop_out(.Some(-1), pb)) == message
+    assert refusal(try s.set_loop_range(.Some(-1), .None, pb)) == message
+    assert refusal(try s.set_marker(-1)) == message
+    assert refusal(try s.remove_marker(-1)) == message
+}
+
+test "held loops stay in place until every hold is released" {
+    // A full loop starts out looping before any hold is taken.
+    let s = opened(empty_sample())
+    let pb = Playback { total_ticks: .Some(100000), tick_rate: .Some(64.0) }
+    let _ = s.set_loop_in(.Some(1000), pb)?
+    let _ = s.set_loop_out(.Some(2000), pb)?
+    assert s.is_looping(pb)
+
+    // Two holds switch the loop off and one release keeps it off.
+    s.hold_loop()
+    s.hold_loop()
+    assert !s.is_looping(pb)
+    s.release_loop()
+    assert !s.is_looping(pb)
+
+    // The status reports the hold while the loop stays enabled.
+    let shown = status_of(s, pb)?
+    assert shown.is_loop_held
+    assert shown.loop_enabled
+
+    // Releasing the last hold restores looping and an extra release changes nothing.
+    s.release_loop()
+    assert s.is_looping(pb)
+    s.release_loop()
+    assert s.is_looping(pb)
+    s.hold_loop()
+    assert !s.is_looping(pb)
+}
+
+test "play holds are released together but a manual hold survives" {
+    // Two play holds are dropped by a single play release.
+    let s = opened(empty_sample())
+    let pb = Playback { total_ticks: .Some(100000), tick_rate: .Some(64.0) }
+    let _ = s.set_loop_in(.Some(1000), pb)?
+    let _ = s.set_loop_out(.Some(2000), pb)?
+    s.hold_loop_for_play()
+    s.hold_loop_for_play()
+    assert !s.is_looping(pb)
+    s.release_play_hold()
+    assert s.is_looping(pb)
+
+    // A play release while a manual hold is active does not release that hold.
+    s.hold_loop()
+    assert !s.is_looping(pb)
+    s.release_play_hold()
+    assert !s.is_looping(pb)
+    s.release_loop()
+    assert s.is_looping(pb)
+}
+
+test "a live stage refuses replay loop work" {
+    // A live stage has no replay, so loop edits, status and filters are all off.
+    let s = opened(empty_sample())
+    let pb = Playback { total_ticks: .Some(100000), tick_rate: .Some(64.0) }
+    s.on_stage = true
+    assert refusal(try s.set_loop_in(.Some(1000), pb)) == "A live stage has no replay to loop."
+    assert s.status(pb, 100.0) == .None
+    assert !s.is_looping(pb)
+    assert !s.remember_fx_filter(FxFilter { hide_all: true })
+}
+
+test "a session with no replay refuses loop work" {
+    // Without an open replay the session refuses loop edits and reports no status.
+    let s = WorkspaceSession {}
+    let pb = Playback { total_ticks: .Some(100000), tick_rate: .Some(64.0) }
+    assert refusal(try s.set_loop_in(.Some(1000), pb)) == "Open a replay first."
+    assert refusal(try s.clear_loop()) == "Open a replay first."
+    assert s.status(pb, 100.0) == .None
+
+    // Closing an empty session writes nothing and reports nothing.
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+    assert s.close(mut library, mut store, pb, NOW) == .None
+}
+
+test "a workspace saved by a newer Dolly is read-only" {
+    // Opening a newer workspace warns and every loop edit repeats that warning.
+    let s = WorkspaceSession {}
+    let loaded = Loaded { workspace: empty_sample(), key: KEY, state: .Newer }
+    let warning = "This replay's workspace was saved by a newer Dolly; it is read-only here."
+    assert s.open("/r/a.dem", loaded, 100.0) == .Some(warning.clone())
+    let pb = Playback { total_ticks: .Some(100000), tick_rate: .Some(64.0) }
+    assert refusal(try s.set_loop_in(.Some(1000), pb)) == warning
+
+    // Edits are accepted but ignored, so nothing is stored and nothing is dirty.
+    let shown = status_of(s, pb)?
+    assert shown.is_read_only
+    assert (try s.set_notes("x")).is_ok()
+    let ws = content_of(s)?
+    assert ws.notes == ""
+    assert !s.record_render_take(sample_take(), NOW)
+    assert !s.needs_save()
+}
+
+test "an unavailable replay workspace is read-only and never written" {
+    // An unavailable workspace reports its reason and answers status as read-only.
+    let s = WorkspaceSession {}
+    assert s.open_unavailable("/r/a.dem", "disk error") == "Replay workspace unavailable: disk error"
+    let pb = Playback { total_ticks: .Some(100000), tick_rate: .Some(64.0) }
+    let shown = status_of(s, pb)?
+    assert shown.is_read_only
+    assert shown.state == .Unavailable
+
+    // Saving a read-only session writes nothing to the store.
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+    assert s.save(mut library, mut store, NOW) == .None
+    assert store.writes == 0
+}
+
+test "is_open matches the path and accepts one known checksum" {
+    // A fresh session is open for nothing and an opened one matches its own path.
+    let s = opened(empty_sample())
+    let fresh = WorkspaceSession {}
+    assert !fresh.is_open("/r/a.dem")
+    assert s.is_open("/r/a.dem")
+    assert !s.is_open("/r/b.dem")
+
+    // A first checksum is accepted and remembered while a second one empties the session.
+    assert s.is_open("/r/a.dem", "a".repeat(64))
+    let w = content_of(s)?
+    assert w.sha256 == "a".repeat(64)
+    assert s.needs_save()
+    assert !s.is_open("/r/a.dem", "b".repeat(64))
+    assert s.workspace() == .None
+}
+
+test "is_open treats Windows paths as case and slash insensitive" {
+    // A Windows path opened once matches its lower case forward slash spelling.
+    let s = WorkspaceSession {}
+    assert s.open("C:\\R\\a.dem", Loaded { workspace: empty_sample(), key: KEY, state: .Ready }, 100.0) == .None
+    assert s.is_open("c:/r/A.DEM")
+}
+
+test "closing saves the playback position into the workspace" {
+    // A session about to close carries the playback tick, total and rate.
+    let s = opened(empty_sample())
+    let playback = Playback { tick: .Some(5760), total_ticks: .Some(38400), tick_rate: .Some(64.0) }
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+
+    // Closing writes the workspace and the reload shows the stored playback values.
+    assert s.close(mut library, mut store, playback, NOW) == .None
+    let loaded = library.load(mut store, ReplayFile { key: KEY, name: "a.dem", size: 1 })?
+    assert loaded.workspace.last_tick == .Some(5760)
+    assert loaded.workspace.total_ticks == .Some(38400)
+    assert loaded.workspace.tick_rate == .Some(64.0)
+
+    // A closed session keeps no workspace.
+    assert s.workspace() == .None
+}
+
+test "a tiny tick never becomes a resume point" {
+    // A tick inside the resume guard stores no last tick at all.
+    let s = opened(empty_sample())
+    let playback = Playback { tick: .Some(128), total_ticks: .Some(38400), tick_rate: .Some(64.0) }
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+    assert s.close(mut library, mut store, playback, NOW) == .None
+    let loaded = library.load(mut store, ReplayFile { key: KEY, name: "a.dem", size: 1 })?
+    assert loaded.workspace.last_tick == .None
+}
+
+test "a failed save keeps the workspace dirty until a retry works" {
+    // A note edit is applied and the store is told to break its replace call.
+    let s = opened(empty_sample())
+    let library = WorkspaceLibrary.new()
+    let store = MemoryStore {}
+    store.broken = "replace"
+    s.set_notes("x")?
+
+    // The broken store reports the replace failure and the second save stays quiet.
+    assert s.save(mut library, mut store, NOW) == .Some("Replay workspace could not be saved: replace failed")
+    assert s.save(mut library, mut store, NOW) == .None
+    assert s.needs_save()
+
+    // A working store saves once and clears the dirty flag.
+    store.broken = ""
+    assert s.save(mut library, mut store, NOW) == .None
+    assert !s.needs_save()
+    assert store.writes == 2
+}
+
+test "exporting the loop needs both loop points" {
+    // Exporting refuses to start without a complete loop.
+    let s = opened(empty_sample())
+    let pb = Playback { total_ticks: .Some(100000), tick_rate: .Some(64.0) }
+    assert refusal(try s.set_exports_loop(true)) == "Set In ([) and Out (]) first."
+
+    // With a full loop the export range is the loop itself.
+    let _ = s.set_loop_in(.Some(1000), pb)?
+    let _ = s.set_loop_out(.Some(2000), pb)?
+    assert s.loop_export(pb) == .None
+    s.set_exports_loop(true)?
+    assert s.loop_export(pb) == .Some((1000, 2000))
+
+    // Dropping the out point resets the range and re-adding it does not bring it back.
+    let _ = s.set_loop_out(.None, pb)?
+    assert s.loop_export(pb) == .None
+    let _ = s.set_loop_out(.Some(2000), pb)?
+    assert s.loop_export(pb) == .None
+}
+
+test "the resume offer expires after thirty seconds of wall clock" {
+    // A stored last tick is offered while the wall clock is inside the window.
+    let base = DemoWorkspace { last_tick: .Some(5760), total_ticks: .Some(38400), tick_rate: .Some(64.0), ..empty_sample() }
+    let s = opened(base)
+    assert s.resume_tick(100.0) == .Some(5760)
+    assert s.resume_tick(130.0) == .Some(5760)
+    assert s.resume_tick(130.5) == .None
+
+    // Dismissing the offer withdraws it for good.
+    s.dismiss_resume()
+    assert s.resume_tick(100.0) == .None
+}
+
+test "a play hold withdraws the resume offer" {
+    // Holding the loop for play hides the resume offer right away.
+    let base = DemoWorkspace { last_tick: .Some(5760), total_ticks: .Some(38400), tick_rate: .Some(64.0), ..empty_sample() }
+    let s = opened(base)
+    assert s.resume_tick(100.0) == .Some(5760)
+    s.hold_loop_for_play()
+    assert s.resume_tick(100.0) == .None
+}
+
+test "markers are numbered and listed in the status" {
+    // A labeled and an unlabeled marker report their bookmark sentences.
+    let s = opened(empty_sample())
+    assert s.set_marker(4000, "Fight", 3)? == "Bookmark “Fight” at tick 4,000."
+    assert s.set_marker(4100)? == "Bookmark “Mark 1” at tick 4,100."
+
+    // The status only lists markers that lie inside the recorded total ticks.
+    let pb = Playback { total_ticks: .Some(4100), tick_rate: .Some(64.0) }
+    let shown = status_of(s, pb)?
+    let expected: Vec<Marker> = [Marker { tick: 4000, label: "Fight", color: 3 }]
+    assert shown.markers == expected
+
+    // Removing the first marker leaves only the second one.
+    s.remove_marker(4000)?
+    let ws = content_of(s)?
+    assert ws.markers == [Marker { tick: 4100, label: "Mark 1", color: 0 }]
+}
+
+test "the loop region shrinks to the recorded total ticks" {
+    // A full loop is trimmed to end just before the recorded total ticks.
+    let s = opened(empty_sample())
+    let pb = Playback { total_ticks: .Some(100000), tick_rate: .Some(64.0) }
+    let _ = s.set_loop_in(.Some(1000), pb)?
+    let _ = s.set_loop_out(.Some(2000), pb)?
+    let short = s.loop_region(Playback { total_ticks: .Some(1500), tick_rate: .Some(64.0) })
+    assert short.start == .Some(1000)
+    assert short.end == .Some(1499)
+
+    // A total inside the start point collapses the loop entirely.
+    let tiny = Playback { total_ticks: .Some(1010), tick_rate: .Some(64.0) }
+    let collapsed = s.loop_region(tiny)
+    assert collapsed.start == .None
+    assert collapsed.end == .None
+    assert !s.is_looping(tiny)
+}
+
+test "set_replay_loop mirrors the server loop into the session" {
+    // An enabled server loop with both points becomes the session loop.
+    let s = opened(empty_sample())
+    let pb = Playback { total_ticks: .Some(100000), tick_rate: .Some(64.0) }
+    s.set_replay_loop(ServerLoop { enabled: true, start: 1000, end: 2000 }, pb)?
+    assert s.is_looping(pb)
+    let span = s.loop_region(pb)
+    assert span.start == .Some(1000)
+    assert span.end == .Some(2000)
+
+    // A disabled server loop switches looping off but keeps both points.
+    s.set_replay_loop(ServerLoop {}, pb)?
+    assert !s.is_looping(pb)
+    let kept = s.loop_region(pb)
+    assert kept.start == .Some(1000)
+    assert kept.end == .Some(2000)
+}
+
+test "set_replay_loop on an empty session refuses to enable" {
+    // An enabled server loop without points is refused.
+    let s = opened(empty_sample())
+    let pb = Playback { total_ticks: .Some(100000), tick_rate: .Some(64.0) }
+    assert refusal(try s.set_replay_loop(ServerLoop { enabled: true, start: 0, end: 0 }, pb)) == "Set In ([) and Out (]) first."
+
+    // A disabled server loop with only an end takes only the out point.
+    s.set_replay_loop(ServerLoop { enabled: false, start: 0, end: 500 }, pb)?
+    let span = s.loop_region(pb)
+    assert span.start == .None
+    assert span.end == .Some(500)
+    assert !s.is_looping(pb)
+}
+
+test "record_shot keeps the newest shots the checker accepts" {
+    // A new shot is kept while the checker rejects the old tail.
+    let base = DemoWorkspace { recent_shots: ["/a.json", "/b.json"], ..empty_sample() }
+    let s = opened(base)
+    s.record_shot("/c.json", { shot => shot != "/b.json" })?
+    let ws = content_of(s)?
+    let expected: Vec<str> = ["/c.json", "/a.json"]
+    assert ws.recent_shots == expected
+
+    // An empty shot path changes nothing.
+    s.record_shot("", { _shot => true })?
+    let after = content_of(s)?
+    assert after.recent_shots == expected
+}
+
+test "render takes, hide masks and fx filters are remembered in the session" {
+    // A valid take is recorded while a zero fps take is refused.
+    let s = opened(empty_sample())
+    assert s.record_render_take(sample_take(), NOW)
+    let bad = RenderTake { codec: "h264", fps: 0, resolution: "1920x1080", output_path: "C:\\out\\b.mp4" }
+    assert !s.record_render_take(bad, NOW)
+
+    // A known hide mask is stored while an unknown one is refused.
+    s.remember_hide_mask(6)?
+    assert refusal(try s.remember_hide_mask(1)) == "Unknown entity filter."
+    let ws = content_of(s)?
+    assert ws.hide_mask == 6
+    assert ws.render_history.len() == 1
+
+    // The same fx filter is only remembered the first time.
+    let fx = FxFilter { hide_all: true }
+    assert s.remember_fx_filter(fx)
+    assert !s.remember_fx_filter(fx)
+}
+
+test "a player pov export window follows the loop" {
+    // A short player pov window becomes a follow window measured in seconds.
+    let window = range_export_window(.PlayerPov, .Some(6400), .Some(8320), .Some(64.0))?
+    assert window == .Follow { start_tick: 6400, seconds: 30.0 }
+
+    // Windows longer than two minutes are refused with the source name in the sentence.
+    let too_long = try range_export_window(.PlayerPov, .Some(0), .Some(12160), .Some(64.0))
+    assert refusal(too_long) == "In/Out is 3:10. Player POV exports 0.1 to 120 s."
+    let bone = try range_export_window(.Bone, .Some(0), .Some(12160), .Some(64.0))
+    assert refusal(bone) == "In/Out is 3:10. A bone camera exports 0.1 to 120 s."
+}
+
+test "a shot export window is clipped to the in and out points" {
+    // The in and out points clip the shot window in shot seconds.
+    let clipped = range_export_window(.Shot { start_tick: .Some(1640), duration: 20.0 }, .Some(1000), .Some(2000), .Some(64.0))?
+    assert clipped == .Shot { from: 0.0, until: 5.625 }
+
+    // A window wider than the shot keeps the whole shot.
+    let whole = range_export_window(.Shot { start_tick: .Some(1640), duration: 20.0 }, .Some(1000), .Some(9000), .Some(64.0))?
+    assert whole == .Shot { from: 0.0, until: 20.0 }
+
+    // A window outside the shot and an unanchored shot are refused.
+    let outside = try range_export_window(.Shot { start_tick: .Some(1640), duration: 20.0 }, .Some(100), .Some(500), .Some(64.0))
+    assert refusal(outside) == "The In/Out range does not overlap this shot."
+    let floating = try range_export_window(.Shot { start_tick: .None, duration: 20.0 }, .Some(1000), .Some(2000), .Some(64.0))
+    assert refusal(floating) == "The shot is not anchored to this replay."
+}
+
+test "export windows need a known tick rate and a full loop" {
+    // An unknown or zero tick rate is refused.
+    let unknown = try range_export_window(.PlayerPov, .Some(6400), .Some(8320), .None)
+    assert refusal(unknown) == "The replay tick rate is unknown."
+    let zero = try range_export_window(.PlayerPov, .Some(6400), .Some(8320), .Some(0.0))
+    assert refusal(zero) == "The replay tick rate is unknown."
+
+    // A missing loop out point is refused.
+    let open = try range_export_window(.PlayerPov, .Some(6400), .None, .Some(64.0))
+    assert refusal(open) == "Set In ([) and Out (]) first."
+}
+
+test "export windows measure their output length" {
+    // A shot window integrates the output mapping across its span.
+    let shot_window = ExportWindow.Shot { from: 1.0, until: 3.0 }
+    assert shot_window.output_seconds({ t => t * 2.0 }) == 4.0
+    assert shot_window.seconds() == 2.0
+
+    // A follow window reports its own seconds whatever mapping is used.
+    let follow = ExportWindow.Follow { start_tick: 6400, seconds: 30.0 }
+    assert follow.seconds() == 30.0
+    assert follow.output_seconds({ t => t * 2.0 }) == 30.0
+}

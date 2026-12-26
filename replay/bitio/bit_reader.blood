@@ -1,0 +1,119 @@
+namespace dolly_replay.bitio
+
+/// BitReader reads values from borrowed bytes, starting with the lowest bit of the first byte.
+/// A copy keeps its own position. A failed read may leave the position inside the value.
+@derive(Copy)
+pub struct BitReader {
+    /// bytes is the data being read.
+    priv bytes: [u8],
+    /// inner is the underlying s2replay.wire bit cursor.
+    priv inner: s2replay.wire.Reader,
+}
+
+/// new returns a reader at the first bit.
+pub fn BitReader.new(bytes: [u8]) -> BitReader { BitReader { bytes, inner: s2replay.wire.Reader.new(bytes) } }
+
+/// pos returns the position in bits.
+pub fn BitReader.pos(r: BitReader) -> u64 { r.inner.position() }
+
+/// remaining returns how many bits are left.
+pub fn BitReader.remaining(r: BitReader) -> u64 { r.inner.remaining() }
+
+/// seek moves to a position in bits.
+pub fn BitReader.seek(mut r: BitReader, pos: u64) fails { BitError } {
+    let next = s2replay.wire.Reader.new(r.bytes)
+    try { next.skip(pos)? } catch { err => fail map_wire_error(err) }
+    r.inner = next
+}
+
+/// skip moves forward by a number of bits.
+pub fn BitReader.skip(mut r: BitReader, count: u64) fails { BitError } {
+    try { r.inner.skip(count)? } catch { err => fail map_wire_error(err) }
+}
+
+/// read_bits64 reads up to 64 bits as a number.
+pub fn BitReader.read_bits64(mut r: BitReader, count: u64) -> u64 fails { BitError } {
+    // Split reads wider than 32 bits into low and high halves.
+    if count > 64 || count > r.remaining() { fail BitError.Overflow }
+    if count <= 32 { return r.read_bits(count)?.to_u64() }
+    let low = r.read_bits(32)?.to_u64()
+    let high = r.read_bits(count - 32)?.to_u64()
+    low | (high << 32)
+}
+
+/// read_bits reads up to 32 bits as a number.
+pub fn BitReader.read_bits(mut r: BitReader, count: u64) -> u32 fails { BitError } {
+    if count > 32 { fail BitError.Overflow }
+    try { r.inner.bits(r.bytes, count.to_u32())? } catch { err => fail map_wire_error(err) }
+}
+
+/// read_bool reads one bit.
+pub fn BitReader.read_bool(mut r: BitReader) -> bool fails { BitError } {
+    try { r.inner.bool(r.bytes)? } catch { err => fail map_wire_error(err) }
+}
+
+/// read_byte reads eight bits.
+pub fn BitReader.read_byte(mut r: BitReader) -> u8 fails { BitError } { r.read_bits(8)?.to_u8() }
+
+/// read_f32 reads the 32 bits of a float.
+pub fn BitReader.read_f32(mut r: BitReader) -> f32 fails { BitError } {
+    try { r.inner.float32(r.bytes)? } catch { err => fail map_wire_error(err) }
+}
+
+/// read_bytes copies whole bytes, which may start at any bit.
+pub fn BitReader.read_bytes(mut r: BitReader, count: u64) -> Vec<u8> fails { BitError } {
+    if count > r.remaining() / 8 { fail BitError.Overflow }
+    r.read_bit_string(count * 8)?
+}
+
+/// read_bit_string copies bits into bytes. Unused high bits of the last byte are zero.
+pub fn BitReader.read_bit_string(mut r: BitReader, count: u64) -> Vec<u8> fails { BitError } {
+    let out = std.bytes.Bytes.new()
+    try { r.inner.copy_into(r.bytes, count, mut out)? } catch { err => fail map_wire_error(err) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// read_uvarint32 reads a number stored in groups of seven bits, lowest first.
+pub fn BitReader.read_uvarint32(mut r: BitReader) -> u32 fails { BitError } {
+    try { r.inner.uvarint32(r.bytes)? } catch { err => fail map_wire_error(err) }
+}
+
+/// read_uvarint64 reads a number stored in groups of seven bits, lowest first.
+pub fn BitReader.read_uvarint64(mut r: BitReader) -> u64 fails { BitError } {
+    try { r.inner.uvarint64(r.bytes)? } catch { err => fail map_wire_error(err) }
+}
+
+/// read_varint32 reads a signed number stored by zigzag.
+pub fn BitReader.read_varint32(mut r: BitReader) -> i32 fails { BitError } {
+    try { r.inner.varint32(r.bytes)? } catch { err => fail map_wire_error(err) }
+}
+
+/// read_varint64 reads a signed number stored by zigzag.
+pub fn BitReader.read_varint64(mut r: BitReader) -> i64 fails { BitError } { unzigzag64(r.read_uvarint64()?) }
+
+/// read_ubitvar reads a number whose first six bits hold four value bits and the size of the rest.
+pub fn BitReader.read_ubitvar(mut r: BitReader) -> u32 fails { BitError } {
+    try { r.inner.ubitvar(r.bytes)? } catch { err => fail map_wire_error(err) }
+}
+
+/// read_ubitvar_fp reads a number of a field path. The count of leading zero bits picks one of five sizes.
+pub fn BitReader.read_ubitvar_fp(mut r: BitReader) -> u32 fails { BitError } {
+    try { r.inner.path_step(r.bytes)? } catch { err => fail map_wire_error(err) }
+}
+
+/// read_text reads bytes up to a zero byte, which it skips. The bytes need not be valid UTF-8.
+pub fn BitReader.read_text(mut r: BitReader, limit: u64) -> Vec<u8> fails { BitError } {
+    let out = std.bytes.Bytes.new()
+    try { r.inner.text_into(r.bytes, limit, mut out)? } catch { err => fail map_wire_error(err) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// map_wire_error converts an s2replay.wire error to BitError.
+priv fn map_wire_error(err: s2replay.wire.Error) -> BitError {
+    match err {
+        .Overflow => BitError.Overflow,
+        .BadVarint => BitError.Varint,
+        .TextTooLong => BitError.TextTooLong,
+        _ => BitError.Overflow,
+    }
+}

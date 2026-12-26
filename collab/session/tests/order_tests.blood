@@ -1,0 +1,113 @@
+namespace dolly_collab
+
+test "order: a waiting edit wins over an earlier one of somebody else" {
+    let room = two_peers()?
+    edit_project(mut room, 1, r#"{"scene:1":{"x":5.0}}"#)?
+    edit_project(mut room, 0, r#"{"scene:1":{"x":9.0}}"#)?
+    edit_project(mut room, 1, r#"{"scene:1":{"x":6.0}}"#)?
+    pass(mut room, 0.02)
+    assert room.peers[1].project.get("scene:1") == .Some(r#"{"x":6.0}"#)
+    pass(mut room, 0.1)
+    pass(mut room, 0.1)
+    assert room.document.get("scene:1") == .Some(r#"{"x":6.0}"#) && room.peers[0].project.get("scene:1") == .Some(r#"{"x":6.0}"#)
+}
+
+test "order: a batch without a sync keeps what others changed" {
+    let room = two_peers()?
+    edit_project(mut room, 0, r#"{"scene:2":{"x":9.0}}"#)?
+    pass(mut room, 0.1)
+    room.peers[1].session.flush(room.now)
+    settle(mut room)
+    assert room.document.get("scene:2") == .Some(r#"{"x":9.0}"#)
+}
+
+test "order: the host edits an object that a guest has locked" {
+    let room = two_peers()?
+    room.peers[1].session.acquire_lock(1, "", room.now)?
+    pass(mut room, 0.1)
+    assert room.peers[0].session.locked_by_others() == [1]
+    edit_project(mut room, 0, r#"{"scene:1":{"x":3.0}}"#)?
+    pass(mut room, 0.1)
+    assert room.peers[1].project.get("scene:1") == .Some(r#"{"x":3.0}"#)
+}
+
+test "order: a lock is taken again after coming back" {
+    let room = two_peers()?
+    room.peers[1].session.acquire_lock(1, "", room.now)?
+    pass(mut room, 0.1)
+    assert room.peers[0].session.lock_owner(1) == .Some(2)
+    break_socket(mut room, 1, 1006)
+    assert room.peers[0].session.lock_owner(1) == .Some(3)
+}
+
+test "order: a room without settings does not reset the project's" {
+    let room = empty_fake_room()
+    enter_fake_room(mut room, "Host", r#"{"stage:meta":{"warmup_seconds":3.0}}"#)?
+    let _ = room.document.apply_op(CrdtOp.delete("stage:meta", Hlc { ts_ms: 2_000_000, counter: 0, peer_id: 1 })?, 0)
+    room.peers[0].inbox.push(encode_ops_message(room.document.entries())?)
+    pass(mut room, 0.1)
+    pass(mut room, 0.1)
+    edit_project(mut room, 0, "{}")?
+    assert room.document.get("stage:meta") == .Some(r#"{"map_events_paused":false,"map_name":"dl_hideout","warmup_seconds":3.0}"#)
+}
+
+test "order: only the host hands out a timeline" {
+    let room = two_peers()?
+    let op = CrdtOp.set("stage:timeline_push", Hlc { ts_ms: 2_000_000, counter: 0, peer_id: 2 }, parse_json(r#"{"from_peer_id":2,"seq":5}"#)?)?
+    room.peers[0].inbox.push(encode_ops_message([op])?)
+    settle(mut room)
+    pass(mut room, 0.1)
+    assert room.peers[0].session.stage().get("stage:timeline_push") == .Some(r#"{"from_peer_id":2,"seq":5}"#) && room.peers[0].log == ["lane 1"]
+}
+
+test "order: a follow goes on from its last step" {
+    let room = two_peers()?
+    room.peers[0].session.set_camera(looking_at(8.0, 0.0))
+    room.peers[1].session.set_camera(looking_at(0.0, 0.0))
+    pass(mut room, 0.1)
+    room.peers[1].session.follow(1)?
+    pass(mut room, 0.1)
+    room.peers[1].session.set_camera(looking_at(100.0, 0.0))
+    pass(mut room, 0.3)
+    assert room.peers[1].moves == [looking_at(4.0, 0.0), looking_at(6.0, 0.0)]
+}
+
+test "order: a socket of an earlier visit is ignored" {
+    let session = CollabSession.new("Ann", false)
+    let now = Moment { seconds: 5.0, wall_ms: 5000 }
+    session.start(fake_order(false), FlatState.new())?
+    session.leave("")
+    session.start(fake_order(false), FlatState.new())?
+    let _ = session.take_effects()
+    session.opened(1, now)
+    session.closed(1, 1006, "late", now)
+    assert session.take_effects().is_empty() && session.state() == .Connecting
+}
+
+test "replica: an error for a skipped request makes all of them doubtful" {
+    let replica = RoomReplica.new()
+    replica.join(0, 3, .Editor, parse_json("{}")?, 5)?
+    let _ = replica.edit([StageChange { key: "scene:1", value: .Some("1") }], 6)
+    let _ = replica.edit([StageChange { key: "scene:2", value: .Some("2") }], 7)
+    replica.refuse(parse_json(r#"{"code":"bad_request","keys":[]}"#)?, 8)
+    assert replica.get("scene:1") == .Some("1")
+    replica.confirm(parse_json(r#"{"ts":"b2"}"#)?, 9)
+    assert replica.get("scene:1").is_none() && replica.get("scene:2").is_none()
+}
+
+test "replica: open edits outlive a replaced state" {
+    let replica = RoomReplica.new()
+    replica.join(0, 3, .Editor, parse_json(r#"{"scene:1":{"hlc":[1,0,1],"value":1}}"#)?, 5)?
+    let _ = replica.edit([StageChange { key: "scene:2", value: .Some("2") }], 6)
+    replica.merge_message(.Snapshot, parse_json(r#"{"replace":true,"state":{"scene:3":{"hlc":[1,0,1],"value":3}}}"#)?, 7)?
+    assert replica.get("scene:1").is_none() && replica.get("scene:2") == .Some("2") && replica.get("scene:3") == .Some("3")
+}
+
+test "replica: a silent room loses no edit" {
+    let replica = RoomReplica.new()
+    replica.join(0, 3, .Editor, parse_json("{}")?, 5)?
+    for index in 1..MAX_PENDING + 11 { let _ = replica.edit([StageChange { key: "scene:$index", value: .Some("1") }], 5 + index) }
+    assert replica.pending.len() == MAX_PENDING
+    replica.join(3, 4, .Editor, parse_json("{}")?, 9000)?
+    assert replica.get("scene:1") == .Some("1") && replica.document.len() == MAX_PENDING + 10
+}

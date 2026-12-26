@@ -1,0 +1,77 @@
+namespace dolly_core.controller
+
+/// NPC_OFF keeps the computer's own characters away.
+priv const NPC_OFF: [(str, f64); 4] = [
+    ("citadel_trooper_spawn_enabled", 0.0), ("citadel_npc_spawn_enabled", 0.0), ("citadel_neutral_spawn_enabled", 0.0),
+    ("citadel_spawn_practice_bots", 0.0),
+]
+
+/// QUIET_VALUES stop the events of a match. Its clock runs on a stage too, so the hidden hero would earn souls with a sound, crates would appear
+/// and voices would speak.
+priv const QUIET_VALUES: [(str, f64); 17] = [
+    ("citadel_tick_gold_payout_for_lowest", 0.0), ("citadel_tick_gold_payout_for_second_lowest", 0.0),
+    ("citadel_tick_gold_comeback_redirect_payout", 0.0), ("citadel_tick_gold_start_time", 999999.0), ("citadel_bot_passive_gold_enabled", 0.0),
+    ("citadel_crate_spawn_enabled", 0.0), ("citadel_crate_disable_early_spawn", 1.0), ("citadel_crate_spawn_initial_delay", 999999.0),
+    ("citadel_tick_gold_periods", 0.0), ("citadel_tick_gold_pulse_per_period", 0.0), ("citadel_pickup_spawner_enabled", 0.0),
+    ("citadel_powerup_spawn_enabled", 0.0), ("citadel_koth_enabled", 0.0), ("citadel_midboss_initial_spawn_time_override", 999999.0),
+    ("announcer_vo_disable_hero_test", 1.0), ("announcer_vo_disable_hideout", 1.0), ("snd_gamevoicevolume", 0.0),
+]
+
+/// PHOTO_MODE hides the particles around the user's hero. The plugin cannot do that.
+priv const PHOTO_MODE: str = "citadel_photomode_enabled"
+
+/// CAMERA_HUD hides what the game shows around the picture, for Dolly's camera. The hero's own health would float over the hidden hero.
+priv const CAMERA_HUD: [(str, f64); 6] = [
+    ("citadel_hud_visible", 0.0), ("citadel_hide_replay_hud", 1.0), ("hud_free_cursor", 0.0), ("r_drawviewmodel", 0.0),
+    ("citadel_hud_hide_own_health", 1.0), (PHOTO_MODE, 1.0),
+]
+
+/// HERO_HUD shows it, for a user who plays the hero.
+priv const HERO_HUD: [(str, f64); 3] = [("citadel_hud_visible", 1.0), ("hud_free_cursor", 0.0), ("r_drawviewmodel", 1.0)]
+
+/// HERO_OWN are the cvars that get the user's own values back for that.
+priv const HERO_OWN: [str; 3] = ["citadel_hide_replay_hud", "citadel_hud_hide_own_health", PHOTO_MODE]
+
+/// CVAR_BATCH is how many cvars go into one line. The game cuts a line after 512 bytes.
+priv const CVAR_BATCH: u64 = 4
+
+/// CvarJournal holds the user's own values until the game has them back.
+@derive(Eq)
+priv struct CvarJournal {
+    /// rows are the cvars in the order in which they came.
+    rows: Vec<(str, f64)> = [],
+}
+
+/// journal_value returns the user's value of a cvar.
+priv fn journal_value(journal: CvarJournal, name: str) -> Option<f64> {
+    for (known, value) in journal.rows { if known == name { return .Some(value) } }
+    .None
+}
+
+/// keep_value notes the user's value of a cvar. A later value can come from Dolly, so the first one stays.
+priv fn keep_value(mut journal: CvarJournal, name: str, value: f64) { if journal_value(journal, name).is_none() { journal.rows.push((name.clone(), value)) } }
+
+/// names_line returns the console line that asks for cvars.
+priv fn names_line(rows: [(str, f64)]) -> str {
+    let names: Vec<str> = [name.clone() for (name, _) in rows]
+    std.text.join(names, "; ")
+}
+
+/// values_line returns the console line that sets cvars.
+priv fn values_line(rows: [(str, f64)]) -> str fails { GameFault } {
+    let commands: Vec<str> = []
+    for (name, value) in rows { commands.push("$name ${numeric(value)?}") }
+    std.text.join(commands, "; ")
+}
+
+/// batches cuts a list of cvars into parts for one line each.
+priv fn batches(rows: [(str, f64)]) -> Vec<Vec<(str, f64)>> {
+    let parts: Vec<Vec<(str, f64)>> = []
+    let at: u64 = 0
+    while at < rows.len() {
+        let end = std.num.min(at + CVAR_BATCH, rows.len())
+        parts.push([rows[row].clone() for row in at..end])
+        at = end
+    }
+    parts
+}

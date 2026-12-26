@@ -1,0 +1,87 @@
+namespace dolly
+
+/// SHOT_JSON is a valid two-keyframe shot file with a name.
+priv const SHOT_JSON: str = r#"{"name":"Bridge Push","tick_rate":64,"keyframes":[
+    {"time":0,"position":[0,0,100],"pitch":-5,"yaw":0,"fov":90},
+    {"time":1,"position":[50,20,110],"pitch":0,"yaw":30,"fov":80}
+]}"#
+
+/// TRACK_JSON is a minimal valid v2 Dolly camera track JSON document.
+priv const TRACK_JSON: str = r#"{"format":"deadlock-dolly-camera-track","version":2,"fps":60,"fixed_step":true,"complete":true,
+"width":2560,"height":1440,"first_qpc":5,"qpc_frequency":10000000,"source":"native-view-hook","depth":true,"frames_written":1,
+"fields":["frame","video_time","phase","x","y","z","pitch","yaw","roll","horizontal_fov","capture_time"],
+"frames":[[0,0,12.5,0,0,0,90,0,-90,16.260204708311957,0]]}"#
+
+/// BUNDLE_JSON is a minimal valid complete v1 camera bundle JSON document.
+priv const BUNDLE_JSON: str = r#"{"format":"deadlock-dolly-camera","version":1,"complete":true,"frames":1,"width":2560,"height":1440,
+"color_width":2560,"color_height":1440,"records":[{"frame":0,"sample":0,"replay_time":12.5,"capture_pts_100ns":0,"state":"complete",
+"view":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1],"position":[0,0,0],"up":[0,1,0],"forward":[0,0,-1],
+"projection":[1,0,0,0,0,1.7777777777777777,0,0,0,0,0,7,0,0,-1,0],"inverse_z":[0,-1,0.14285714285714285,0],"viewport":[0,1],"near":7,"far":null}]}"#
+
+test "inspect validates and summarizes a shot in text and JSON" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/shots")?
+        std.sys.Fs.write("/shots/bridge.dolly.json", std.bytes.of_str(SHOT_JSON))?
+
+        let text = run_with_fs(["inspect", "/shots/bridge.dolly.json"], [], NOW)
+        assert text.code == 0
+        assert text.stdout.contains("shot: Bridge Push")
+        assert text.stdout.contains("keyframes: 2")
+        assert text.stdout.contains("duration_s: 1.000")
+
+        let json_rep = run_with_fs(["inspect", "--json", "/shots/bridge.dolly.json"], [], NOW)
+        assert json_rep.code == 0
+        let doc = std.json.Value.parse(json_rep.stdout)?
+        assert has_bool(doc, "ok", true)
+        assert read_opt_text(doc, "name") == .Some("Bridge Push")
+        assert read_opt_u64(doc, "keyframes") == .Some(2)
+    }
+}
+
+test "inspect refuses malformed shots" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/shots")?
+        std.sys.Fs.write("/shots/bad.dolly.json", b"[]")?
+        let report = run_with_fs(["inspect", "/shots/bad.dolly.json"], [], NOW)
+        assert report.code == EXIT_VALIDATION
+        assert report.stderr.contains("JSON object")
+    }
+}
+
+test "export-camera writes USD, AE JSX and track JSON from a shot" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cam")?
+        std.sys.Fs.write("/cam/bridge.dolly.json", std.bytes.of_str(SHOT_JSON))?
+
+        let usd = run_with_fs(["export-camera", "--format", "usd", "--fps", "2", "/cam/bridge.dolly.json"], [], NOW)
+        assert usd.code == 0
+        assert usd.stdout.contains("#usda 1.0")
+        assert usd.stdout.contains("Bridge Push")
+
+        let ae = run_with_fs(
+            ["export-camera", "--format", "ae", "--fps", "2", "--video", "bridge.mp4", "--output", "/cam/bridge.jsx", "/cam/bridge.dolly.json"], [], NOW,
+        )
+        assert ae.code == 0
+        assert std.sys.Fs.read_text("/cam/bridge.jsx")?.contains("Dolly camera for After Effects.")
+        assert std.sys.Fs.read_text("/cam/bridge.jsx")?.contains("bridge.mp4")
+
+        let trk = run_with_fs(["export-camera", "--format", "track", "--fps", "2", "/cam/bridge.dolly.json"], [], NOW)
+        assert trk.code == 0
+        assert trk.stdout.contains("deadlock-dolly-camera-track")
+    }
+}
+
+test "export-camera loads camera tracks and bundles" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/cam")?
+        std.sys.Fs.write("/cam/t.json", std.bytes.of_str(TRACK_JSON))?
+        let from_track = run_with_fs(["export-camera", "--format", "usd", "--fps", "60", "/cam/t.json"], [], NOW)
+        assert from_track.code == 0
+        assert from_track.stdout.contains("#usda 1.0")
+
+        std.sys.Fs.write("/cam/b.json", std.bytes.of_str(BUNDLE_JSON))?
+        let from_bundle = run_with_fs(["export-camera", "--format", "track", "--fps", "60", "/cam/b.json"], [], NOW)
+        assert from_bundle.code == 0
+        assert from_bundle.stdout.contains("deadlock-dolly-camera-track")
+    }
+}

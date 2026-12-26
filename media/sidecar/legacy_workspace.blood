@@ -1,0 +1,205 @@
+namespace dolly_media.sidecar
+
+/// SIDECAR_FORMAT is the format name inside a sidecar.
+pub const SIDECAR_FORMAT: str = "deadlock-dolly-demo-workspace"
+
+/// SIDECAR_VERSION is the only sidecar version.
+pub const SIDECAR_VERSION: i64 = 1
+
+/// FILTER_MASK holds the bits for hiding troopers, neutrals and soul orbs.
+pub const FILTER_MASK: i64 = 14
+
+/// MAX_TICK is the last tick a replay can have.
+pub const MAX_TICK: i64 = 0x7FFFFFFF
+
+/// MAX_MARKERS is how many stored markers are looked at.
+priv const MAX_MARKERS: u64 = 128
+
+/// MAX_LABEL is how many characters a label or a hero name keeps.
+priv const MAX_LABEL: u64 = 64
+
+/// MAX_NOTES is how many characters the notes keep.
+priv const MAX_NOTES: u64 = 4000
+
+/// MAX_SHOTS is how many linked shots are kept.
+priv const MAX_SHOTS: u64 = 64
+
+/// MAX_SHOT_PATH is the longest linked shot path in characters.
+priv const MAX_SHOT_PATH: u64 = 512
+
+/// MAX_RENAMES is how many stored hero names are looked at.
+priv const MAX_RENAMES: u64 = 32
+
+/// DemoMarker is a labeled tick of a replay.
+@derive(Eq)
+pub struct DemoMarker {
+    /// tick is the marked tick.
+    pub tick: i64,
+    /// label is the text beside the marker.
+    pub label: str,
+}
+
+/// LegacyWorkspace is what an old sidecar remembers about a replay.
+@derive(Eq)
+pub struct LegacyWorkspace {
+    /// loop_enabled says whether playback repeats the loop.
+    pub loop_enabled: bool = false,
+    /// loop_in is the first tick of the loop.
+    pub loop_in: i64 = 0,
+    /// loop_out is the last tick of the loop.
+    pub loop_out: i64 = 0,
+    /// hide_mask holds the FILTER_MASK bits of what is hidden.
+    pub hide_mask: i64 = 0,
+    /// markers holds one marker for each marked tick, in order.
+    pub markers: Vec<DemoMarker> = [],
+    /// notes is the user's text.
+    pub notes: str = "",
+    /// hero_renames pairs hero names with the names shown instead.
+    pub hero_renames: Vec<(str, str)> = [],
+    /// linked_shots holds the paths of shots made from the replay.
+    pub linked_shots: Vec<str> = [],
+}
+
+/// from_json reads a sidecar document, or returns none when it has another format or version.
+/// Fields with unusable values are left out or fall back to their defaults.
+pub fn LegacyWorkspace.from_json(data: std.json.Value) -> Option<LegacyWorkspace> {
+    // Older files may lack the format and version.
+    if !data.is_object() { return .None }
+    if field(data, "format") is .Some(format) && !format.is_null() && format.as_str_view() != .Some(SIDECAR_FORMAT) { return .None }
+    if field(data, "version") is .Some(version) && whole_number(version) != .Some(SIDECAR_VERSION) { return .None }
+
+    // A loop needs at least one tick.
+    let loop_in = read_tick(data, "loop_in")
+    let loop_out = read_tick(data, "loop_out")
+    let wants_loop = if field(data, "loop_enabled") is .Some(value) { is_truthy(value) } else { false }
+    let mask = if field(data, "hide_mask") is .Some(value) { whole_number(value) ?? 0 } else { 0 }
+
+    // Read the notes and the lists.
+    let notes = if field(data, "notes") is .Some(value) { clean_lines(value, MAX_NOTES) } else { "" }
+    .Some(LegacyWorkspace {
+        loop_enabled: wants_loop && loop_out > loop_in,
+        loop_in,
+        loop_out,
+        hide_mask: mask & FILTER_MASK,
+        markers: read_markers(data),
+        notes,
+        hero_renames: read_renames(data),
+        linked_shots: read_shots(data),
+    })
+}
+
+/// to_json returns the sidecar document.
+pub fn LegacyWorkspace.to_json(w: LegacyWorkspace) -> std.json.Value {
+    // Collect the lists.
+    let markers: Vec<std.json.Value> = []
+    for marker in w.markers {
+        let entry = std.json.object()
+        entry.push("tick", std.json.Value.from_i64(marker.tick))
+        entry.push("label", text_value(marker.label))
+        markers.push(entry.finish())
+    }
+    let renames = std.json.object()
+    for rename in merged_renames(w.hero_renames) { renames.push(rename.0, text_value(rename.1)) }
+    let shots: Vec<std.json.Value> = []
+    for shot in w.linked_shots { shots.push(text_value(shot)) }
+
+    // Write the loop and the filters.
+    let out = std.json.object()
+    out.push("format", text_value(SIDECAR_FORMAT))
+    out.push("version", std.json.Value.from_i64(SIDECAR_VERSION))
+    out.push("loop_enabled", std.json.Value.Bool { value: w.loop_enabled })
+    out.push("loop_in", std.json.Value.from_i64(w.loop_in))
+    out.push("loop_out", std.json.Value.from_i64(w.loop_out))
+    out.push("hide_mask", std.json.Value.from_i64(w.hide_mask & FILTER_MASK))
+
+    // Write the lists and the notes.
+    out.push("markers", std.json.Value.List { items: markers.items })
+    out.push("notes", text_value(w.notes))
+    out.push("hero_renames", renames.finish())
+    out.push("linked_shots", std.json.Value.List { items: shots.items })
+    out.finish()
+}
+
+/// is_empty says whether nothing in the workspace is worth keeping.
+pub fn LegacyWorkspace.is_empty(w: LegacyWorkspace) -> bool {
+    !w.loop_enabled && w.loop_in == 0 && w.loop_out == 0 && w.hide_mask == 0 && w.markers.is_empty() && trim_space(w.notes).is_empty()
+        && w.hero_renames.is_empty() && w.linked_shots.is_empty()
+}
+
+/// read_tick returns a tick field moved into the valid range, or zero when it is not a whole number.
+priv fn read_tick(data: std.json.Value, name: str) -> i64 {
+    let .Some(value) = field(data, name) else { return 0 }
+    std.num.clamp(whole_number(value) ?? 0, 0i64, MAX_TICK)
+}
+
+/// read_markers returns the usable markers in tick order. The last of several markers on one tick counts.
+priv fn read_markers(data: std.json.Value) -> Vec<DemoMarker> {
+    // Only a list holds markers.
+    let markers: Vec<DemoMarker> = []
+    let .Some(value) = field(data, "markers") else { return markers }
+    let .List { items } = value else { return markers }
+
+    // Collect one marker for each tick.
+    for i in 0..std.num.min(items.len(), MAX_MARKERS) {
+        let .Some(tick_value) = field(items[i], "tick") else { continue }
+        let tick = whole_number(tick_value) ?? -1
+        if tick < 0 || tick > MAX_TICK { continue }
+        let label = if field(items[i], "label") is .Some(text) { clean_text(text, MAX_LABEL) } else { "" }
+        let at: u64 = 0
+        while at < markers.len() && markers[at].tick != tick { at += 1 }
+        if at < markers.len() { markers[at].label = label } else { markers.push(DemoMarker { tick, label }) }
+    }
+
+    // Put them in tick order.
+    markers.sort_by({ (a: DemoMarker, b: DemoMarker) -> std.Ordering => a.tick.cmp(b.tick) })
+    markers
+}
+
+/// read_renames returns the usable hero names in the order written.
+priv fn read_renames(data: std.json.Value) -> Vec<(str, str)> {
+    // Only an object holds names.
+    let renames: Vec<(str, str)> = []
+    let .Some(value) = field(data, "hero_renames") else { return renames }
+    let .Object { keys, .. } = value else { return renames }
+
+    // A repeated name keeps its first place and its last value.
+    let seen: Vec<str> = []
+    for i in 0..keys.len() {
+        if seen.len() == MAX_RENAMES { break }
+        let key = keys[i].clone()
+        if seen.contains(key) { continue }
+        seen.push(key.clone())
+        let hero = clean_name(key, MAX_LABEL)
+        let shown = if field(value, key) is .Some(text) { clean_text(text, MAX_LABEL) } else { "" }
+        if !hero.is_empty() && !shown.is_empty() { renames.push((hero, shown)) }
+    }
+    renames
+}
+
+/// merged_renames returns one pair for each hero name, at its first place and with its last value.
+priv fn merged_renames(renames: [(str, str)]) -> Vec<(str, str)> {
+    let merged: Vec<(str, str)> = []
+    for rename in renames {
+        let at: u64 = 0
+        while at < merged.len() && merged[at].0 != rename.0 { at += 1 }
+        if at < merged.len() { merged[at].1 = rename.1.clone() } else { merged.push((rename.0.clone(), rename.1.clone())) }
+    }
+    merged
+}
+
+/// read_shots returns the first distinct shot paths.
+priv fn read_shots(data: std.json.Value) -> Vec<str> {
+    // Only a list holds paths.
+    let shots: Vec<str> = []
+    let .Some(value) = field(data, "linked_shots") else { return shots }
+    let .List { items } = value else { return shots }
+
+    // Leave out blank, repeated and overlong paths.
+    for i in 0..items.len() {
+        if shots.len() == MAX_SHOTS { break }
+        let .Some(raw) = items[i].as_str_view() else { continue }
+        let path = trim_space(raw)
+        if !path.is_empty() && !shots.contains(path) && first_characters(path, MAX_SHOT_PATH) == path { shots.push(path) }
+    }
+    shots
+}

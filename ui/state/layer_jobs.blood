@@ -1,0 +1,83 @@
+namespace dolly_ui
+
+/// LayerOffer is a job that the screen has to show before the worker gets it.
+@derive(Eq)
+pub struct LayerOffer {
+    /// id is the number of the job in the queue.
+    pub id: u64,
+    /// work is the job.
+    pub work: LayerWork,
+}
+
+/// LayerConditions are the things outside an export that can hold up its next job.
+@derive(Copy, Eq)
+pub struct LayerConditions {
+    /// is_recording is whether the recorder still runs.
+    pub is_recording: bool = false,
+    /// is_picking_bone is whether the person is choosing a bone in the game.
+    pub is_picking_bone: bool = false,
+}
+
+/// LayerJobs passes the jobs of a layered export to the job queue. It keeps a job until the worker may have it, and never sends one twice.
+@derive(Eq)
+pub struct LayerJobs {
+    /// pipeline is the plan of the export.
+    pub pipeline: LayerPipeline,
+    /// queue is the queue that every job of the app goes through.
+    pub queue: JobQueue,
+    /// offer is the job that the screen is about to show.
+    offer: Option<LayerOffer>,
+}
+
+/// new returns an idle queue without an export.
+pub fn LayerJobs.new() -> LayerJobs { LayerJobs { pipeline: .new(), queue: .new(), offer: .None } }
+
+/// advance offers the next job of the export, if there is one and the queue is free. A refused job stays next.
+pub fn LayerJobs.advance(mut jobs: LayerJobs, conditions: LayerConditions) -> Result<Option<LayerOffer>, JobRefusal> {
+    // Find the next job.
+    if jobs.queue.is_busy() { return .Ok(.None) }
+    let .Some(work) = jobs.pipeline.next(conditions.is_recording) else { return .Ok(.None) }
+
+    // Reserve the queue for it.
+    match jobs.queue.submit(conditions.is_picking_bone) {
+        .Err(refusal) => .Err(refusal),
+        .Ok(id) => {
+            jobs.pipeline.start(work)
+            let offer = LayerOffer { id, work }
+            jobs.offer = .Some(offer.clone())
+            .Ok(.Some(offer))
+        },
+    }
+}
+
+/// announced takes the news that the screen shows a job. It returns the job to give to the worker.
+/// If the worker then fails to take the job, do not send it again, because the worker may have it.
+pub fn LayerJobs.announced(mut jobs: LayerJobs, id: u64) -> Option<LayerWork> {
+    // Find the job.
+    let .Some(offer) = jobs.offer.clone() else { return .None }
+    if offer.id != id { return .None }
+    jobs.offer = .None
+
+    // Give it to the worker, or keep it if the queue has closed.
+    if jobs.queue.announced(id) { return .Some(offer.work.clone()) }
+    jobs.pipeline.put_back(offer.work)
+    .None
+}
+
+/// announce_failed takes the news that the screen could not show a job. The job is next again.
+pub fn LayerJobs.announce_failed(mut jobs: LayerJobs, id: u64) {
+    // Find the job.
+    let .Some(offer) = jobs.offer.clone() else { return }
+    if offer.id != id { return }
+
+    // Free the queue and keep the job.
+    jobs.offer = .None
+    jobs.queue.announce_failed(id)
+    jobs.pipeline.put_back(offer.work)
+}
+
+/// clear forgets the export. A job that the worker does not have yet is dropped.
+pub fn LayerJobs.clear(mut jobs: LayerJobs) {
+    if jobs.offer.take() is .Some(offer) { jobs.queue.announce_failed(offer.id) }
+    jobs.pipeline.clear()
+}

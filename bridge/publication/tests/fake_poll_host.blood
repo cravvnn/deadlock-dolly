@@ -1,0 +1,51 @@
+namespace dolly_bridge.publication.tests
+
+/// FakePollHost records poll_session side effects and returns scripted events.
+pub struct FakePollHost {
+    /// enabled controls pub_poll_enabled.
+    pub enabled: bool = false,
+    /// dropped controls pub_poll_dropped_events.
+    pub dropped: u32 = 0,
+    /// events holds queued events returned by pub_poll_events.
+    pub events: Vec<dolly_bridge.publication.session.EditorEvent> = [],
+    /// reject_seq stops dispatch without ack when matching an event sequence.
+    pub reject_seq: u32 = 0,
+    /// dispatched records dispatched event sequences.
+    pub dispatched: Vec<u32> = [],
+    /// acked records acknowledged event sequences.
+    pub acked: Vec<u32> = [],
+    /// roster_refreshes counts roster poll calls.
+    pub roster_refreshes: u32 = 0,
+    /// disabled_input counts external input disable calls.
+    pub disabled_input: u32 = 0,
+}
+
+impl dolly_bridge.publication.session.SessionPollHost for FakePollHost {
+    /// pub_poll_enabled returns the scripted enabled flag.
+    fn pub_poll_enabled(mut host: Self) -> bool { host.enabled }
+
+    /// pub_poll_dropped_events returns the scripted dropped event counter.
+    fn pub_poll_dropped_events(mut host: Self) -> u32 { host.dropped }
+
+    /// pub_poll_events returns a clone of the scripted event queue.
+    fn pub_poll_events(mut host: Self) -> Vec<dolly_bridge.publication.session.EditorEvent> {
+        let out: Vec<dolly_bridge.publication.session.EditorEvent> = []
+        for ev in host.events { out.push(ev.clone()) }
+        out
+    }
+
+    /// pub_poll_dispatch records sequence and returns false when reject_seq matches.
+    fn pub_poll_dispatch(mut host: Self, event: dolly_bridge.publication.session.EditorEvent) -> bool {
+        host.dispatched.push(event.sequence)
+        host.reject_seq == 0 || event.sequence != host.reject_seq
+    }
+
+    /// pub_poll_ack records each acknowledged sequence.
+    fn pub_poll_ack(mut host: Self, sequence: u32) { host.acked.push(sequence) }
+
+    /// pub_poll_refresh_roster increments roster_refreshes.
+    fn pub_poll_refresh_roster(mut host: Self) { host.roster_refreshes += 1 }
+
+    /// pub_poll_disable_external_input increments disabled_input.
+    fn pub_poll_disable_external_input(mut host: Self) { host.disabled_input += 1 }
+}

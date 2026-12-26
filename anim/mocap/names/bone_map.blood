@@ -1,0 +1,146 @@
+namespace dolly_anim.mocap
+
+/// CORE_BONES lists the bones of the body from the most important. The others are fingers and extras.
+pub const CORE_BONES: [str; 23] = [
+    "pelvis", "spine_0", "spine_1", "spine_2", "spine_3", "neck_0", "head", "clavicle_L", "arm_upper_L", "arm_lower_L", "hand_L", "clavicle_R",
+    "arm_upper_R", "arm_lower_R", "hand_R", "leg_upper_L", "leg_lower_L", "ankle_L", "ball_L", "leg_upper_R", "leg_lower_R", "ankle_R", "ball_R",
+]
+
+/// BoneOverride assigns a joint to a bone in place of the built-in choice.
+@derive(Eq)
+pub struct BoneOverride {
+    /// joint is the name of the joint. An exact match wins over one that differs in case.
+    pub joint: str,
+    /// bone is the name of the bone, or none to leave the joint out.
+    pub bone: Option<str> = .None,
+}
+
+/// MappedBone is a joint that moves a bone.
+@derive(Eq)
+pub struct MappedBone {
+    /// joint is the position of the joint in the skeleton.
+    pub joint: u64,
+    /// name is the name of the bone.
+    pub name: str,
+    /// key identifies the bone in a pose.
+    pub key: dolly_anim.rig.BoneKey,
+}
+
+/// BoneMap says which joints of a skeleton move which bones. Each bone has at most one joint.
+@derive(Eq)
+pub struct BoneMap {
+    /// bones holds the joints that move a bone.
+    pub bones: Vec<MappedBone> = [],
+    /// unmapped holds the names of the joints that move none.
+    pub unmapped: Vec<str> = [],
+}
+
+/// overrides_from_json reads an object that names the bone for each joint. An empty or null bone leaves the joint out.
+/// The object may also be the "bone_overrides" member of another one.
+pub fn overrides_from_json(text: str) -> Vec<BoneOverride> fails { MocapError } {
+    // Find the object.
+    let refusal = "bone_overrides JSON must be an object mapping source bones to target bones"
+    let root = try { std.json.Value.parse(text)? } catch { std.json.Bad => fail invalid(refusal) }
+    let source = root.clone()
+    if root.get_view("bone_overrides") is .Some(member) && member.is_object() { source = member.to_owned() }
+    let .Object { keys, values } = source else { fail invalid(refusal) }
+
+    // Read each member. The last one for a joint wins.
+    let out: Vec<BoneOverride> = []
+    for at in 0..source.len() {
+        let name: view str = std.buf.get(keys, at)
+        let joint = name.trim()
+        if joint.is_empty() { continue }
+        let bone = match values[at] {
+            .Null => "",
+            .Str { value } => value.trim(),
+            _ => fail invalid("Bone override target for '${name}' must be a bone name string"),
+        }
+        out.retain { other => other.joint != joint }
+        out.push(BoneOverride { joint, bone: if bone.is_empty() { .None } else { .Some(bone) } })
+    }
+    out
+}
+
+/// override_for returns the override of a joint, or none when it has none.
+priv fn override_for(overrides: [BoneOverride], name: str) -> Option<BoneOverride> {
+    // Look for the exact name first.
+    let wanted = name.trim()
+    for item in overrides {
+        if item.joint == wanted { return .Some(item.clone()) }
+    }
+
+    // Ignore the case.
+    let lower = std.text.lower(wanted)
+    for item in overrides {
+        if std.text.lower(item.joint) == lower { return .Some(item.clone()) }
+    }
+    .None
+}
+
+/// bone_for_joint returns the bone that the joint of a known rig stands for, or none for an unknown name.
+pub fn bone_for_joint(name: str) -> Option<str> { bone_of_token(joint_token(name)) }
+
+/// map_joints assigns joints to bones. The overrides choose first. Otherwise the first joint that stands for a bone moves it, so a twist or
+/// helper joint does not replace the main one.
+pub fn map_joints(names: [str], overrides: [BoneOverride]) -> BoneMap fails { MocapError } {
+    // Assign the joints with an override.
+    let out = BoneMap {}
+    for at in 0..names.len() {
+        let .Some(item) = override_for(overrides, names[at]) else { continue }
+        if item.bone is .Some(bone) {
+            let _ = out.assign(at, bone)?
+        } else {
+            out.unmapped.push(names[at].clone())
+        }
+    }
+
+    // Assign the others by name.
+    for at in 0..names.len() {
+        if out.unmapped.contains(names[at]) || out.has_joint(names, names[at]) { continue }
+        if bone_for_joint(names[at]) is .Some(bone) && out.assign(at, bone)? { continue }
+        out.unmapped.push(names[at].clone())
+    }
+    out
+}
+
+/// has_joint reports whether a joint with a name already moves a bone.
+priv fn BoneMap.has_joint(map: BoneMap, names: [str], name: str) -> bool {
+    for bone in map.bones {
+        if names[bone.joint] == name { return true }
+    }
+    false
+}
+
+/// assign makes a joint move a bone and returns true, or returns false when another joint moves it already.
+priv fn BoneMap.assign(mut map: BoneMap, joint: u64, name: str) -> bool fails { MocapError } {
+    let key = try { dolly_anim.rig.BoneKey.of_name(name)? } catch { dolly_anim.rig.RigError { message } => fail invalid(message) }
+    for bone in map.bones {
+        if bone.key == key { return false }
+    }
+    map.bones.push(MappedBone { joint, name: name.clone(), key })
+    true
+}
+
+/// rank_of returns the position of a bone among the core bones, or their count for any other bone.
+priv fn rank_of(bone: MappedBone) -> u64 {
+    for at in 0..CORE_BONES.len() {
+        if std.text.eq_ignore_ascii_case(CORE_BONES[at], bone.name) { return at }
+    }
+    CORE_BONES.len()
+}
+
+/// is_foot reports whether a joint can touch the floor, by its bone or its own name.
+priv fn is_foot(map: BoneMap, joint: u64, name: str) -> bool {
+    // Ask the bone.
+    for bone in map.bones {
+        if bone.joint == joint && lists("ankle_l ankle_r ball_l ball_r", std.text.lower(bone.name)) { return true }
+    }
+
+    // Search the name.
+    let lower = std.text.lower(name)
+    for word in ["foot", "ankle", "toe", "ball"] {
+        if lower.contains(word) { return true }
+    }
+    false
+}

@@ -1,0 +1,166 @@
+namespace dolly_media.blender_map.gltf
+
+/// Piece is a node of the map with a mesh.
+@derive(Copy)
+priv struct Piece {
+    /// node is its place among the nodes.
+    node: u64,
+    /// box is the box around it in the world.
+    box: Bounds,
+}
+
+/// SliceView is what the shot sees, in the axes and the meters of a glTF file.
+priv struct SliceView {
+    /// frustums are the views of the camera.
+    frustums: Vec<Frustum>,
+    /// actors are the places of the heroes.
+    actors: Vec<[f64; 3]>,
+    /// aspect is the width of the picture divided by its height.
+    aspect: f64,
+    /// margin is how far around the picture the cut goes.
+    margin: f64,
+    /// shadow_margin is how far around the camera things can still cast shadows.
+    shadow_margin: f64,
+    /// far is how far ahead the camera sees.
+    far: f64,
+    /// is_strict says whether to leave out everything that the camera does not see.
+    is_strict: bool,
+}
+
+/// pieces returns every node with a mesh.
+priv fn pieces(world: World) -> Vec<Piece> fails { dolly_media.blender_map.MapError } {
+    // A mesh without a size cannot be placed.
+    let boxes = mesh_bounds(world.document)?
+    let found: Vec<Piece> = []
+    for at in 0..world.places.len() {
+        let .Some(place) = world.places[at] else { continue }
+        let .Some(mesh) = count_at(entry(world.document, "nodes", at)?, "mesh")? else { continue }
+        if mesh >= boxes.len() { continue }
+        if boxes[mesh] is .Some(box) { found.push(Piece { node: at, box: box.placed(place) }) }
+    }
+    found
+}
+
+/// from_request returns what the shot sees.
+priv fn SliceView.from_request(request: SliceRequest) -> SliceView {
+    let unit = dolly_media.blender_map.env.METERS_PER_UNIT
+    let is_strict = request.mode == .StrictFrustum
+    SliceView {
+        frustums: [Frustum.from_camera(frame) for frame in picked_frames(request.frames)], actors: [place_to_gltf(actor) for actor in request.actors],
+        aspect: request.width.to_f64() / std.num.max(1.0, request.height.to_f64()), margin: request.visible_margin_u * unit,
+        shadow_margin: request.shadow_margin_u * unit, far: if is_strict { 240.0 } else { 280.0 }, is_strict,
+    }
+}
+
+/// shows says whether the camera sees a piece or a hero is near it.
+priv fn SliceView.shows(shot: SliceView, box: Bounds) -> bool {
+    // One of the cameras is enough.
+    for frustum in shot.frustums { if frustum.sees(box, shot.aspect, shot.margin, shot.far) { return true } }
+
+    // The strict cut keeps less around a hero.
+    let reach = if shot.is_strict { std.num.min(shot.margin, 6.0) } else { shot.margin }
+    for actor in shot.actors { if box.distance(actor) <= reach { return true } }
+    false
+}
+
+/// shell returns the pieces that the camera does not see but that are near it or cast shadows into the picture.
+priv fn shell(shot: SliceView, seen: [Piece], others: [Piece], sun: [f64; 3]) -> Set<u64> {
+    // A ball around what the camera sees stands for the picture.
+    let center: [f64; 3] = [0.0, 0.0, 0.0]
+    let radius: f64 = 30.0
+    if !shot.frustums.is_empty() { center = shot.frustums[0].position }
+    if seen.len() > 0 {
+        let box = seen[0].box
+        for piece in seen { box = box.join(piece.box) }
+        center = box.center()
+        radius = std.num.min(120.0, box.radius())
+    }
+
+    // A piece casts a shadow into the ball if it lies between the ball and the sun.
+    let found: Set<u64> = Set.new()
+    for piece in others {
+        let way = minus(piece.box.center(), center)
+        let along = dot(way, sun)
+        let aside = length([way[0] - sun[0] * along, way[1] - sun[1] * along, way[2] - sun[2] * along])
+        let is_upstream = along >= -radius * 0.4 && along <= shot.shadow_margin * 2.5 + radius
+        let has_shadow = is_upstream && aside <= radius + shot.shadow_margin * 0.3 + piece.box.radius()
+        if has_shadow || shot.frustums.any({ frustum => piece.box.distance(frustum.position) <= shot.shadow_margin }) { let _ = found.insert(piece.node) }
+    }
+    found
+}
+
+/// cut_out writes the part of the map around a shot and returns it with the lamps, the fog and the pictures that matter there.
+pub fn World.cut_out(
+    world: World, environment: dolly_media.blender_map.env.MapEnvironment, request: SliceRequest,
+) -> SlicedWorld needs { std.sys.Fs, dolly_media.blender_map.MapTools } fails { dolly_media.blender_map.MapError } {
+    // The snow needs a picture of the roofs. The export works without it.
+    let scene = dolly_media.blender.MapScene { folder: world.folder.clone(), sky: environment.sky.clone() }
+    if request.mode == .NoMap { return SlicedWorld { scene, visible_nodes: 0, shell_nodes: 0 } }
+    let _ = try world.save_sky_height(SKY_HEIGHT_SIZE)
+
+    // The whole map needs no search.
+    let all = pieces(world)?
+    let visible_path = std.path.join(request.folder, "ring1_visible.gltf")
+    if request.mode == .FullUnsliced {
+        write_subset(world, node_set(all), SliceFile { path: visible_path.clone(), max_texture_size: 0 })?
+        scene.visible_path = visible_path
+        scene.lights = [environment.lights[i].clone() for i in 0..std.num.min(environment.lights.len(), 64)]
+        return SlicedWorld { scene, visible_nodes: all.len(), shell_nodes: 0 }
+    }
+
+    // Find what the camera sees and what casts shadows.
+    let shot = SliceView.from_request(request)
+    let seen: Vec<Piece> = []
+    let others: Vec<Piece> = []
+    for piece in all { if shot.shows(piece.box) { seen.push(piece) } else { others.push(piece) } }
+    let has_shell = request.mode == .FullWithShell && shot.shadow_margin > 0.0
+    let around: Set<u64> = if has_shell { shell(shot, seen, others, direction_to_gltf(environment.sky.sun_direction)) } else { Set.new() }
+
+    // Write both parts.
+    if seen.len() > 0 && write_visible(world, shot, seen, SliceFile { path: visible_path.clone(), max_texture_size: request.max_texture_size })? {
+        scene.visible_path = visible_path
+    }
+    let shell_path = std.path.join(request.folder, "ring2_shell.gltf")
+    if around.len() > 0 && write_shell(world, around, SliceFile { path: shell_path.clone(), max_texture_size: 0 })? { scene.shell_path = shell_path }
+    scene.left_out = all.len() - seen.len() - around.len()
+
+    // Pick the lamps, the pictures and the effects near the shot.
+    pick_effects(environment, shot, request, mut scene)
+    SlicedWorld { scene, visible_nodes: seen.len(), shell_nodes: around.len() }
+}
+
+/// node_set returns the nodes of some pieces.
+priv fn node_set(all: [Piece]) -> Set<u64> {
+    let nodes: Set<u64> = Set.new()
+    for piece in all { let _ = nodes.insert(piece.node) }
+    nodes
+}
+
+/// write_visible writes the pieces that the camera sees. It joins them and drops their unseen triangles, unless there are few of them.
+/// It says whether there is anything to see.
+priv fn write_visible(
+    world: World, shot: SliceView, seen: [Piece], file: SliceFile,
+) -> bool needs { std.sys.Fs, dolly_media.blender_map.MapTools } fails { dolly_media.blender_map.MapError } {
+    // A few whole pieces are fast enough.
+    if !shot.is_strict && seen.len() <= 150 {
+        write_subset(world, node_set(seen), file)?
+        return true
+    }
+
+    // The strict cut goes closer to the picture.
+    let cut = TriangleCut {
+        frustums: shot.frustums.clone(), actors: shot.actors.clone(), aspect: shot.aspect,
+        side_margin: std.num.min(shot.margin, if shot.is_strict { 4.0 } else { 12.0 }), behind_margin: if shot.is_strict { 1.0 } else { 4.0 }, far: shot.far,
+        actor_radius: if shot.is_strict { 4.0 } else { 8.0 },
+    }
+    write_batches(world, node_set(seen), BatchRules { cell_size: if shot.is_strict { 128.0 } else { 96.0 }, has_materials: true, cut: .Some(cut) }, file)?
+}
+
+/// write_shell writes the pieces that only cast shadows. Many of them become plain meshes without materials.
+priv fn write_shell(
+    world: World, nodes: Set<u64>, file: SliceFile,
+) -> bool needs { std.sys.Fs, dolly_media.blender_map.MapTools } fails { dolly_media.blender_map.MapError } {
+    if nodes.len() > 250 { return write_batches(world, nodes, BatchRules { cell_size: 48.0, has_materials: false, cut: .None }, file)? }
+    write_subset(world, nodes, file)?
+    true
+}

@@ -1,0 +1,106 @@
+namespace dolly_media.blender
+
+/// SENSOR_MM is the width of the film in Blender's camera.
+priv const SENSOR_MM: f64 = 36.0
+
+/// ACTOR_HEIGHT is how far above the ground the camera stands in a scene without a camera path.
+priv const ACTOR_HEIGHT: f64 = 72.0
+
+/// CameraFocus is what the camera has in focus.
+@derive(Copy, Eq)
+pub struct CameraFocus {
+    /// distance_u is the distance to the sharp part, in the game's units.
+    pub distance_u: f64,
+    /// aperture_cm is the opening of the lens in centimeters. Zero keeps everything sharp.
+    pub aperture_cm: f64,
+}
+
+/// CameraFrame is the camera in one frame.
+@derive(Eq)
+pub struct CameraFrame {
+    /// frame is the number of the frame.
+    pub frame: i64,
+    /// position is its place.
+    pub position: [f64; 3],
+    /// angles are its pitch, yaw and roll in degrees.
+    pub angles: [f64; 3],
+    /// fov is the width of the view in degrees.
+    pub fov: f64,
+    /// focus is what it has in focus. None means that the shot has no such setting.
+    pub focus: Option<CameraFocus> = .None,
+}
+
+/// CameraCut is a frame at which the shot changes to another camera.
+@derive(Eq)
+pub struct CameraCut {
+    /// frame is the number of the frame.
+    pub frame: i64,
+    /// camera is the name of the camera.
+    pub camera: str,
+}
+
+/// CameraTrack is the camera of a scene.
+@derive(Eq)
+pub struct CameraTrack {
+    /// frames are the frames of the shot. There is at least one.
+    pub frames: Vec<CameraFrame>,
+    /// cuts are the changes between cameras.
+    pub cuts: Vec<CameraCut> = [],
+    /// first_camera is the name of the camera before the first cut, or empty text.
+    pub first_camera: str = "",
+}
+
+/// still returns a camera that does not move. It looks at the first object of the stage if there is one.
+pub fn CameraTrack.still(object: Option<[f64; 3]>) -> CameraTrack {
+    let position: [f64; 3] = if object is .Some(at) { [at[0] - 200.0, at[1], at[2] + ACTOR_HEIGHT] } else { [0.0, -240.0, 96.0] }
+    CameraTrack { frames: [CameraFrame { frame: 0, position, angles: [0.0, 0.0, 0.0], fov: 75.0 }] }
+}
+
+/// f_stop returns the number that Blender uses for the opening of a lens.
+priv fn f_stop(focus: CameraFocus, fov: f64) -> f64 {
+    if focus.aperture_cm <= 0.0 { return 64.0 }
+    let half = std.num.clamp(fov, 5.0, 170.0) * std.f64.PI / 180.0 * 0.5
+    let lens_mm = SENSOR_MM / (2.0 * half.tan())
+    std.num.clamp(lens_mm / 10.0 / focus.aperture_cm, 0.5, 64.0)
+}
+
+/// frame_json returns a frame for Dolly's script.
+priv fn frame_json(frame: CameraFrame) -> std.json.Value {
+    // The place and the view.
+    let out = std.json.object()
+    out.push("frame", whole_json(frame.frame))
+    out.push("position", numbers_json(frame.position))
+    out.push("pitch", number_json(frame.angles[0]))
+    out.push("yaw", number_json(frame.angles[1]))
+    out.push("roll", number_json(frame.angles[2]))
+    out.push("fov", number_json(frame.fov))
+
+    // The focus.
+    let focus = frame.focus ?? CameraFocus { distance_u: 256.0, aperture_cm: 0.0 }
+    out.push("dof_enabled", flag_json(focus.aperture_cm > 0.0))
+    out.push("focus_distance_u", number_json(std.num.max(1.0, focus.distance_u)))
+    out.push("fstop", number_json(if frame.focus.is_some() { f_stop(focus, frame.fov) } else { 4.0 }))
+    out.finish()
+}
+
+/// camera_json returns the camera for Dolly's script.
+priv fn camera_json(track: CameraTrack, options: BlenderOptions) -> std.json.Value {
+    // The picture.
+    let out = std.json.object()
+    out.push("fps", number_json(options.fps))
+    out.push("width", whole_json(options.width.to_i64()))
+    out.push("height", whole_json(options.height.to_i64()))
+
+    // The movement.
+    let cuts: Vec<std.json.Value> = []
+    for cut in track.cuts {
+        let entry = std.json.object()
+        entry.push("frame", whole_json(cut.frame))
+        entry.push("camera", text_json(cut.camera))
+        cuts.push(entry.finish())
+    }
+    out.push("samples", list_json([frame_json(frame) for frame in track.frames]))
+    out.push("cuts", list_json(cuts))
+    out.push("initial_camera", text_json(track.first_camera))
+    out.finish()
+}

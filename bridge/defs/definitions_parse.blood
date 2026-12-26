@@ -1,0 +1,135 @@
+namespace dolly_bridge
+
+/// DEFINITION_NAMES names every member that a document can have.
+priv const DEFINITION_NAMES: [str; 10] = ["format", "native_abi", "updated", "notes", "modules", "engine", "tier0", "client", "editing", "fog_volume"]
+/// PROFILE_LIMIT is the number of client or fog profiles that a document may have.
+priv const PROFILE_LIMIT: u64 = 32
+/// PIN_LIMIT is the number of hashes that a document may have for one module.
+priv const PIN_LIMIT: u64 = 64
+
+/// parse_module_pins reads the hashes to accept for the camera and its features.
+priv fn parse_module_pins(document: std.json.Value) -> Map<str, Vec<str>> fails { BridgeError } {
+    // Only known modules can have hashes.
+    let pins: Map<str, Vec<str>> = Map.new()
+    let modules = definition_object(document, "modules", "modules")?
+    for relative in member_names(modules) {
+        if !GAME_MODULES.any({ known => known == relative }) { fail bad_definitions("unknown module ${relative}") }
+        let field = "modules.${relative}"
+        let entry = definition_object(modules, relative, field)?
+
+        // Each has one list.
+        if !has_only(entry, ["accepted"]) { fail bad_definitions("${field} has unexpected fields") }
+        pins.insert(relative.clone(), definition_hashes(definition_list(entry, "accepted", "${field}.accepted", PIN_LIMIT)?, "${field}.accepted")?)
+    }
+    pins
+}
+
+/// parse_editing_pins reads the hashes to accept for the editing configuration. A single hash need not be in a list.
+priv fn parse_editing_pins(editing: std.json.Value) -> Map<str, Vec<str>> fails { BridgeError } {
+    // Only known modules can have hashes.
+    let pins: Map<str, Vec<str>> = Map.new()
+    let modules = definition_object(editing, "configuration_modules", "editing.configuration_modules")?
+    for relative in member_names(modules) {
+        if !EDITING_MODULES.any({ known => known == relative }) { fail bad_definitions("unknown editing module ${relative}") }
+        let value = modules.get_view(relative) ?? NO_JSON
+        let items = one_or_more(value)
+
+        // Limit the list.
+        if items.len() > PIN_LIMIT { fail bad_definitions("editing.${relative} is over its limit") }
+        pins.insert(relative.clone(), definition_hashes(items, "editing.${relative}")?)
+    }
+    pins
+}
+
+/// parse_stock_variants reads up to four accepted versions of one configuration file. A single version need not be in a list.
+priv fn parse_stock_variants(value: std.json.Value, path: str) -> Vec<StockFile> fails { BridgeError } {
+    // Count the versions.
+    let items = one_or_more(value)
+    if items.is_empty() || items.len() > 4 { fail bad_definitions("invalid stock provenance rows") }
+
+    // Read each one.
+    let variants: Vec<StockFile> = []
+    for item in items {
+        if !item.is_object() { fail bad_definitions("editing.stock_provenance_files.${path} must be an object") }
+        if !has_only(item, ["bytes", "sha1"]) || !has_all(item, ["bytes", "sha1"]) { fail bad_definitions("invalid stock provenance row") }
+        let sha1 = (item.get_view("sha1") ?? NO_JSON).as_str() ?? ""
+        if !is_lower_hex(sha1, SHA1_DIGITS) { fail bad_definitions("invalid stock provenance digest") }
+        variants.push(StockFile { bytes: definition_member(item, "bytes", "editing.${path}", STOCK_FILE_BYTES.to_u32())?.to_u64(), sha1 })
+    }
+    variants
+}
+
+/// parse_published_stock reads the accepted versions of the game's configuration files.
+priv fn parse_published_stock(editing: std.json.Value) -> Map<str, Vec<StockFile>> fails { BridgeError } {
+    // Count the files.
+    let files: Map<str, Vec<StockFile>> = Map.new()
+    let value = definition_object(editing, "stock_provenance_files", "editing.stock_provenance_files")?
+    let paths = member_names(value)
+    if paths.len() > 256 { fail bad_definitions("too many stock provenance entries") }
+
+    // A path must stay in the game folder.
+    for path in paths {
+        let is_inside = std.text.char_count(path) <= 512 && !path.contains("\\") && !path.starts_with("/") && !path.split("/").any({ part => part == ".." })
+        if !is_inside { fail bad_definitions("unsafe stock provenance path") }
+        files.insert(path.clone(), parse_stock_variants(value.get_view(path) ?? NO_JSON, path)?)
+    }
+    files
+}
+
+/// read_build_lists reads the builds of the three modules that the camera needs.
+priv fn read_build_lists(document: std.json.Value, mut definitions: Definitions) fails { BridgeError } {
+    // Read `engine2.dll`.
+    let engine = definition_object(document, "engine", "engine")?
+    if !has_only(engine, ["layouts", "profiles"]) { fail bad_definitions("engine has unexpected fields") }
+    definitions.engine_layouts = parse_engine_layouts(engine)?
+    let engine_names: Vec<str> = [layout.name.clone() for layout in definitions.engine_layouts]
+    definitions.engine_builds = parse_builds(engine, "engine", engine_names)?
+
+    // Read `tier0.dll`.
+    let tier0 = definition_object(document, "tier0", "tier0")?
+    if !has_only(tier0, ["layouts", "profiles"]) { fail bad_definitions("tier0 has unexpected fields") }
+    definitions.tier0_layouts = parse_tier0_layouts(tier0)?
+    let tier0_names: Vec<str> = [layout.name.clone() for layout in definitions.tier0_layouts]
+    definitions.tier0_builds = parse_builds(tier0, "tier0", tier0_names)?
+
+    // Read `client.dll`, whose other members Dolly ignores.
+    let client = definition_list(definition_object(document, "client", "client")?, "profiles", "client.profiles", PROFILE_LIMIT)?
+    for index in 0..client.len() { definitions.client_profiles.push(parse_client_profile(client[index], "client.profiles[${index}]")?) }
+}
+
+/// parse_definitions reads a published document. A document with any problem is refused as a whole.
+/// `native_abi` is the version of the interface between Dolly and its game module, for which the document must be made.
+pub fn parse_definitions(data: [u8], native_abi: i64) -> Definitions fails { BridgeError } {
+    // Check that this version knows the format.
+    if data.len() > DEFINITIONS_BYTES { fail bad_definitions("document is too large") }
+    let document = parse_json(data, "definitions: document is not valid UTF-8 JSON")?
+    if !document.is_object() { fail bad_definitions("document must be an object") }
+    if !has_only(document, DEFINITION_NAMES) { fail bad_definitions("document has unexpected fields") }
+    if (document.get_view("format") ?? NO_JSON).as_i64() != .Some(1) { fail bad_definitions("unsupported format") }
+    if (document.get_view("native_abi") ?? NO_JSON).as_i64() != .Some(native_abi) { fail bad_definitions("document targets another native ABI") }
+
+    // Read the remarks.
+    let updated = document.get_view("updated") ?? NO_JSON
+    let is_dated = !updated.is_null() && updated.as_str() != .Some("")
+    let definitions = Definitions { updated: if is_dated { definition_text(updated, "updated", 40)? } else { "" } }
+    if document.get_view("notes") is .Some(notes) {
+        let .Some(text) = notes.as_str() else { fail bad_definitions("notes must be a bounded string") }
+        if std.text.char_count(text) > 2000 { fail bad_definitions("notes must be a bounded string") }
+        definitions.notes = text
+    }
+
+    // Read the builds.
+    definitions.modules = parse_module_pins(document)?
+    read_build_lists(document, mut definitions)?
+    let editing = definition_object(document, "editing", "editing")?
+    if !has_only(editing, ["configuration_modules", "stock_provenance_files"]) { fail bad_definitions("editing has unexpected fields") }
+    definitions.editing_modules = parse_editing_pins(editing)?
+    definitions.stock_files = parse_published_stock(editing)?
+
+    // Read the fog volumes.
+    let fog = definition_object(document, "fog_volume", "fog_volume")?
+    if !has_only(fog, ["profiles"]) { fail bad_definitions("fog_volume has unexpected fields") }
+    let profiles = definition_list(fog, "profiles", "fog_volume.profiles", PROFILE_LIMIT)?
+    for index in 0..profiles.len() { definitions.fog_profiles.push(parse_fog_profile(profiles[index], "fog_volume.profiles[${index}]")?) }
+    definitions
+}

@@ -1,0 +1,156 @@
+namespace dolly_media.blender_map.gltf
+
+/// base64_bytes decodes values that take several lines.
+priv fn base64_bytes(text: str) -> Vec<u8> fails { std.Malformed } { std.enc.base64_decode_vec(std.bytes.of_str(text.replace("\n", "")), .Standard)? }
+
+/// put_small_world writes the small map and returns it.
+priv fn put_small_world() -> World needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, dolly_media.blender_map.MapError } {
+    dolly_media.blender_map.put_file("/w/world/world.gltf", SMALL_WORLD)?
+    std.sys.Fs.write("/w/world/world.bin", base64_bytes(SMALL_BYTES)?)?
+    World.open("/w/world/world.gltf")?
+}
+
+/// small_request asks for a part of the small map around a camera that looks along the map.
+priv fn small_request(mode: dolly_media.blender.MapMode, shadow_margin_u: f64) -> SliceRequest {
+    let frame = dolly_media.blender.CameraFrame { frame: 0, position: [0.0, 0.0, 40.0], angles: [5.0, 0.0, 0.0], fov: 60.0 }
+    SliceRequest { frames: [frame], folder: "/w/out", mode, visible_margin_u: 100.0, shadow_margin_u }
+}
+
+/// sunny returns an environment with only a sun.
+priv fn sunny() -> dolly_media.blender_map.env.MapEnvironment {
+    dolly_media.blender_map.env.MapEnvironment { sky: dolly_media.blender.MapSky { sun_direction: [0.0, 0.6, 0.8] } }
+}
+
+/// file_difference returns how a written document differs from that of the Python version.
+priv fn file_difference(path: str, wanted: str) -> str needs { std.sys.Fs } fails { std.sys.IoError, std.json.Bad } {
+    dolly_media.blender_map.json_difference(std.json.Value.parse_bytes(std.sys.Fs.read(path)?)?, std.json.Value.parse(wanted)?, 1e-6)
+}
+
+/// bytes_difference returns the first value that differs between two files, or empty text. The document says which values are whole numbers.
+priv fn bytes_difference(found: [u8], wanted: [u8], document: std.json.Value) -> str fails { dolly_media.blender_map.MapError } {
+    if found.len() != wanted.len() { return "${found.len()} bytes instead of ${wanted.len()}" }
+    for i in 0..list_length(document, "bufferViews") {
+        // Corners have to be the same. Numbers can differ by a rounding error.
+        let place = entry(document, "bufferViews", i)?
+        let start = count_at(place, "byteOffset")? ?? 0
+        let is_corner_list = count_at(place, "target")? == .Some(34963)
+        for at in 0..needed_count(place, "byteLength")? / 4 {
+            let (a, b) = (std.bytes.load_u32_le(found, start + at * 4), std.bytes.load_u32_le(wanted, start + at * 4))
+            let gap = (std.f32.from_bits(a).to_f64() - std.f32.from_bits(b).to_f64()).abs()
+            if (is_corner_list && a != b) || (!is_corner_list && !(gap <= 1e-5)) { return "value $at of view $i" }
+        }
+    }
+    ""
+}
+
+test "the strict cut joins meshes and drops unseen triangles as the Python version does" {
+    provide { std.sys.MemFs, dolly_media.blender_map.MapTools.Quiet } {
+        let world = put_small_world()?
+        let cut = world.cut_out(sunny(), small_request(.StrictFrustum, 0.0))?
+        assert (cut.visible_nodes, cut.shell_nodes, cut.scene.left_out) == (4, 0, 2) && cut.scene.shell_path.is_empty()
+        std.r#test.assert_eq("path", cut.scene.visible_path.clone(), "/w/out/ring1_visible.gltf")
+        std.r#test.assert_eq("document", file_difference("/w/out/ring1_visible.gltf", STRICT_SLICE)?, "")
+        let bytes = std.sys.Fs.read("/w/out/ring1_visible.bin")?
+        std.r#test.assert_eq("values", bytes_difference(bytes, base64_bytes(STRICT_BYTES)?, std.json.Value.parse(STRICT_SLICE)?)?, "")
+    }
+}
+
+test "the other cuts keep whole meshes as the Python version does" {
+    provide { std.sys.MemFs, dolly_media.blender_map.MapTools.Quiet } {
+        // The shell holds the piece behind the camera.
+        let world = put_small_world()?
+        let near = world.cut_out(sunny(), small_request(.FullWithShell, 2400.0))?
+        assert (near.visible_nodes, near.shell_nodes, near.scene.left_out) == (4, 1, 1)
+        std.r#test.assert_eq("near", file_difference(near.scene.visible_path, NEAR_SLICE)?, "")
+        std.r#test.assert_eq("shell", file_difference(near.scene.shell_path, SHELL_SLICE)?, "")
+
+        // The whole map has no shell.
+        let whole = world.cut_out(sunny(), small_request(.FullUnsliced, 0.0))?
+        assert (whole.visible_nodes, whole.shell_nodes, whole.scene.left_out) == (6, 0, 0)
+        std.r#test.assert_eq("whole", file_difference(whole.scene.visible_path, WHOLE_SLICE)?, "")
+
+        // Without a map, nothing gets written.
+        let none = world.cut_out(sunny(), SliceRequest { frames: [], folder: "/w/none", mode: .NoMap })?
+        assert none.scene.visible_path.is_empty() && !std.sys.Fs.exists("/w/none")?
+    }
+}
+
+test "a cut picks the effects that the Python version picks" {
+    provide { std.sys.MemFs, dolly_media.blender_map.MapTools.Quiet } {
+        let environment = dolly_media.blender_map.env.SavedEnvironment.from_json(EFFECTS)?.environment
+        let scene = put_small_world()?.cut_out(environment, small_request(.StrictFrustum, 0.0))?.scene
+        let found = std.json.object()
+        found.push("lights", list_json([std.json.Value.from_f64(light.lumens) for light in scene.lights]))
+        found.push("probes", list_json([text_json(probe.picture_path) for probe in scene.probes]))
+        found.push("fogs", list_json([text_json(fog.name) for fog in scene.fogs]))
+        found.push("fog_lights", list_json([std.json.Value.from_f64(light.lumens) for light in scene.fog_lights]))
+        found.push("glows", list_json([text_json(glow.effect) for glow in scene.glows]))
+        std.r#test.assert_eq("effects", dolly_media.blender_map.json_difference(found.finish(), std.json.Value.parse(PICKED_EFFECTS)?, 0.0), "")
+    }
+}
+
+test "a cut limits the lamps and the effects" {
+    provide { std.sys.MemFs, dolly_media.blender_map.MapTools.Quiet } {
+        // Every lamp is as good as the others, so the first ones win.
+        let environment = dolly_media.blender_map.env.SavedEnvironment.from_json(EFFECTS)?.environment
+        let lamp = environment.lights[1].clone()
+        lamp.fog_mode = 1
+        let (fog, glow) = (environment.fogs[1].clone(), environment.glows[2].clone())
+        environment.lights = [lamp.clone() for _ in 0..70u64]
+        for i in 0..70u64 { environment.lights[i].lumens = i.to_f64() }
+        environment.fogs = [fog.clone() for _ in 0..30u64]
+        environment.glows = [glow.clone() for _ in 0..30u64]
+        let world = put_small_world()?
+        let scene = world.cut_out(environment, small_request(.StrictFrustum, 0.0))?.scene
+        assert (scene.lights.len(), scene.fog_lights.len(), scene.fogs.len(), scene.glows.len()) == (48, 18, 16, 16)
+        assert scene.lights[0].lumens == 0.0 && scene.lights[47].lumens == 47.0
+        assert world.cut_out(environment, small_request(.FullUnsliced, 0.0))?.scene.lights.len() == 64
+    }
+}
+
+test "a large shell becomes plain meshes" {
+    provide { std.sys.MemFs, dolly_media.blender_map.MapTools.Quiet } {
+        // Put many squares behind the camera.
+        let small = put_small_world()?
+        let behind = entry(small.document, "nodes", 4)?.to_owned()
+        let nodes: Vec<std.json.Value> = [behind.clone() for _ in 0..251u64]
+        let scene = std.json.object()
+        scene.push("nodes", list_json([count_json(i) for i in 0..251u64]))
+        let document = with_member(with_member(small.document, "nodes", list_json(nodes)), "scenes", list_json([scene.finish()]))
+        let cut = World.from_document(document, "/w/world")?.cut_out(sunny(), small_request(.FullWithShell, 2400.0))?
+        assert (cut.visible_nodes, cut.shell_nodes) == (0, 251) && cut.scene.visible_path.is_empty()
+
+        // They share one mesh with two triangles for each of them.
+        let shell = World.open(cut.scene.shell_path)?.document
+        assert list_length(shell, "meshes") == 1 && list_length(shell, "materials") == 0 && list_length(shell, "images") == 0
+        let primitive = entry(entry(shell, "meshes", 0)?, "primitives", 0)?
+        assert needed_count(entry(shell, "accessors", needed_count(primitive, "indices")?)?, "count")? == 251 * 6
+    }
+}
+
+test "the picture of the roofs is the one of the Python version" {
+    provide { std.sys.MemFs, dolly_media.blender_map.MapTools.Quiet } {
+        // Write it.
+        dolly_media.blender_map.put_file("/w/world.gltf", ROOF_WORLD)?
+        std.sys.Fs.write("/w/roof.bin", base64_bytes(ROOF_BYTES)?)?
+        let world = World.open("/w/world.gltf")?
+        assert world.save_sky_height(12)?
+        std.r#test.assert_eq("facts", file_difference("/w/snow_skyheight_12.json", ROOF_FACTS)?, "")
+
+        // The picture has a header, one block of rows and an end. Each row starts with a byte for its filter.
+        let picture = std.sys.Fs.read("/w/snow_skyheight_12.png")?
+        assert picture[1..4] == std.bytes.of_str("PNG") && std.bytes.load_u32_be(picture, 16) == 12 && picture[24..29] == [16, 0, 0, 0, 0]
+        let length = std.bytes.load_u32_be(picture, 33).to_u64()
+        assert picture[37..41] == std.bytes.of_str("IDAT") && std.bytes.load_u32_be(picture, 41 + length) == std.hash.crc32(picture[37..41 + length])
+        let rows = std.compress.deflate.inflate_raw(picture[43..41 + length - 4], 4096)?
+        assert rows.len() == 12 * 25
+        let cells: Vec<u64> = [std.bytes.load_u16_be(rows, i / 12 * 25 + 1 + i % 12 * 2).to_u64() for i in 0..144u64]
+        assert cells == ROOF_CELLS.to_vec()
+
+        // It stays until its version changes.
+        dolly_media.blender_map.put_file("/w/snow_skyheight_12.png", "mine")?
+        assert world.save_sky_height(12)? && std.sys.Fs.read_text("/w/snow_skyheight_12.png")? == "mine"
+        dolly_media.blender_map.put_file("/w/snow_skyheight_12.json", "{\"version\":2,\"res\":12}")?
+        assert world.save_sky_height(12)? && std.sys.Fs.read("/w/snow_skyheight_12.png")? == picture
+    }
+}

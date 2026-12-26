@@ -1,0 +1,185 @@
+namespace dolly_media.blender_map.stage
+
+/// WORLD is a map whose materials name additional textures.
+priv const WORLD: str = r#"{"nodes":[],"materials":[{"extras":{"vmat":{"FloatParams":{"g_fLayerSelfIllumScale1":0.5,"g_fLayerSelfIllumScale2":0.05},"TextureParams":{
+"g_tMask":"materials/a/mask_png.vtex","g_tColor2":"materials/a/there.vtex","g_tColor3":"materials/default/default_c.vtex","g_tPacked1":
+"/materials/a/packed1.vtex_c","g_tPacked2":"materials/a/packed2.vtex","g_tOther":"materials/a/other.vtex"}}}},{"extras":{"vmat":{
+"TextureParams":{"g_tGlass":"materials/b/MASK_png.vtex"}}}}]}"#
+
+/// put_game writes a game with one map and what Source2Viewer makes of it.
+priv fn put_game() needs { std.sys.Fs } fails { std.sys.IoError } {
+    // The game.
+    dolly_media.blender_map.put_file("/game/game/citadel/maps/town.vpk", "map")?
+    dolly_media.blender_map.put_file("/game/game/citadel/pak01_dir.vpk", "pak")?
+    dolly_media.blender_map.put_file("/game/game/core/pak01_dir.vpk", "core")?
+    dolly_media.blender_map.put_file("/game/game/core/readme.txt", "text")?
+
+    // The map and its entities.
+    dolly_media.blender_map.put_file("/viewer/maps/town/world.vwrld_c/maps/town/world.gltf", WORLD)?
+    dolly_media.blender_map.put_file("/viewer/maps/town/world.vwrld_c/maps/town/there.png", "png")?
+    dolly_media.blender_map.put_file("/viewer/maps/town/world.vwrld_c/maps/town/world_physics.gltf", "physics")?
+    let entities = "====0====\nclassname env_sky\nskyname resource_name:\"materials/skybox/day_01.vmat\"\n====1====\nclassname env_cubemap\narray_index 7\n"
+    dolly_media.blender_map.put_file("/viewer/maps/town/entities/default_ents.vents_c/maps/town/entities/default_ents.vents", entities)?
+
+    // Its pictures.
+    dolly_media.blender_map.put_file("/viewer/materials/skybox/day_01.vmat_c/materials/skybox/day_01_abc.exr", "sky")?
+    let light = "resource:\"maps/town/lightmaps/directional_irradiance_sh2_dc.vtex\" resource:\"maps/town/lightmaps/directional_irradiance_sh2_lum.vtex\""
+    dolly_media.blender_map.put_file("/data/maps/town/world.vwrld_c", light)?
+    dolly_media.blender_map.put_file("/data/materials/skybox/day_01.vmat_c", "{ m_name = \"g_flBrightnessExposureBias\"\n m_flValue = -1.5 }")?
+    dolly_media.blender_map.put_file("/viewer/maps/town/lightmaps/directional_irradiance_sh2_dc.vtex_c/directional_irradiance_sh2_dc.exr", "dc")?
+    dolly_media.blender_map.put_file("/viewer/maps/town/lightmaps/directional_irradiance_sh2_lum.vtex_c/directional_irradiance_sh2_lum.png", "lum")?
+    dolly_media.blender_map.put_file("/viewer/maps/town/cubemaps/env_cubemap_array.vtex_c/env_cubemap_array_f7.exr", "probe")?
+    dolly_media.blender_map.put_file("/viewer/materials/a/mask_png.vtex_c/materials/a/mask_png.png", "mask")?
+}
+
+/// request returns a request for the current map.
+priv fn request() -> WorldRequest { WorldRequest { game_path: "/game", map: "town", cache: "/cache" } }
+
+/// runs returns the lines of the log that start with a word.
+priv fn runs(word: str) -> Vec<str> needs { std.sys.Fs } {
+    [line.clone() for line in std.text.split(dolly_media.blender_map.fake_text("/log"), "\n") if line.starts_with(word)]
+}
+
+test "a map comes from Source2Viewer once and from the cache after that" {
+    provide { std.sys.MemFs, dolly_media.blender_map.MapTools.FakeViewer } {
+        // The first export runs the program for the map, the entities and each picture.
+        put_game()?
+        let first = export_world(request())?
+        let key = archive_key("/game/game/citadel/maps/town.vpk") ?? ""
+        let folder = "/cache/worlds/town_current_$key"
+        assert key.len() == 16 && first.world_path == "$folder/maps/town/world.gltf" && first.source_path == "/game/game/citadel/maps/town.vpk"
+        assert !std.sys.Fs.exists("$folder/maps/town/world_physics.gltf")? && std.sys.Fs.exists("$folder/maps/town/there.png")?
+        let sky: view dolly_media.blender.MapSky = first.environment.sky
+        assert sky.picture_path == "$folder/skybox/materials/skybox/day_01_abc.exr" && sky.exposure_bias == -1.5
+        assert sky.lightmap_path.ends_with("_dc.exr") && sky.lightmap_shape_path.ends_with("_lum.png")
+        assert first.environment.probes.len() == 1 && first.environment.probes[0].picture_path == "$folder/cubemaps/env_cubemap_array_f7.exr"
+
+        // The arguments are those of the Python version.
+        let options = "--gltf_export_format gltf --gltf_export_materials --gltf_textures_adapt --gltf_export_extras"
+        let info = "/cache/staging/town_current/clean_gameinfo.gi"
+        let archive = "/game/game/citadel/maps/town.vpk"
+        let lines = runs("run")
+        std.r#test.assert_eq("export", lines[0].clone(), "run 900 -i $archive --vpk_filepath maps/town/world.vwrld_c -d --game $info -o $folder $options")
+
+        // The additional textures leave out what is there, what is a default and the layer that does not glow. Two names in one case count once.
+        let more = "/materials/a/packed1.vtex_c"
+        assert lines.any({ line => line.contains("-f materials/a/mask_png.vtex_c,${more[1..]} -d --threads 4 -o $folder/maps/town/extra_textures") })
+
+        // The second time, the program does not run at all.
+        std.sys.Fs.remove("/log")?
+        assert export_world(request())? == first
+        std.r#test.assert_eq("runs", runs("run").len(), 0)
+
+        // A new version of the map gets a new folder.
+        dolly_media.blender_map.put_file(archive, "new map")?
+        assert export_world(request())?.world_path != first.world_path && runs("run").len() > 0
+    }
+}
+
+test "the program learns where the archives are" {
+    provide { std.sys.MemFs, dolly_media.blender_map.MapTools.FakeViewer } {
+        put_game()?
+        let game = prepare_game("/game", "town", .None, .Current, "/cache/staging/town_current")?
+        assert game.map_path == "/game/game/citadel/maps/town.vpk" && game.source_path == game.map_path
+        let start = "\"GameInfo\"\n{\n\tgame \"citadel\"\n\tFileSystem\n\t{\n\t\tSearchPaths\n\t\t{\n"
+        let folders = "\t\t\tGame \"/game/game/citadel\"\n\t\t\tGame \"/game/game/core\"\n"
+        std.r#test.assert_eq("info", std.sys.Fs.read_text(game.info_path)?, "$start$folders\t\t}\n\t}\n}\n")
+        assert (try prepare_game("/game", "none", .None, .Current, "/cache/s")) == .Err(.NoMap { path: "/game/game/citadel/maps/none.vpk" })
+    }
+}
+
+test "the classic map gets its own folder and leaves the game alone" {
+    provide { std.sys.MemFs, dolly_media.blender_map.MapTools.FakeViewer } {
+        // The archive holds the classic sky.
+        put_game()?
+        let sky = "materials/skybox/dl_midtown_dusk_02.vmat_c"
+        let stock = dolly_media.vpk_models.pack_archive([dolly_media.vpk_models.PackedFile { path: sky, content: std.bytes.of_str("dusk") }])
+        std.sys.Fs.write("/game/game/citadel/pak01_dir.vpk", stock)?
+        dolly_media.blender_map.put_file("/old/town.vpk", "old map")?
+        let game = prepare_game("/game", "town", .Some("/old"), .Classic, "/stage")?
+
+        // The folder holds the archives, the old map and the classic sky under the winter's name.
+        assert game.map_path == "/stage/game/citadel/maps/town.vpk" && game.source_path == "/old/town.vpk"
+        assert std.sys.Fs.read_text(game.map_path)? == "old map" && std.sys.Fs.read("/stage/game/citadel/pak01_dir.vpk")? == stock
+        assert std.sys.Fs.read_text("/stage/game/core/pak01_dir.vpk")? == "core" && !std.sys.Fs.exists("/stage/game/core/readme.txt")?
+        let archive = dolly_media.vpk_models.pack_archive([
+            dolly_media.vpk_models.PackedFile { path: "materials/skybox/dl_midtown_winter_01.vmat_c", content: std.bytes.of_str("dusk") },
+        ])
+        assert std.sys.Fs.read("/stage/game/citadel/pak04_dir.vpk")? == archive
+        assert std.sys.Fs.read_text(game.info_path)?.contains("Game \"/stage/game/citadel\"")
+
+        // The game stays as it was, also when the same folder is used again.
+        let _ = prepare_game("/game", "town", .Some("/old"), .Classic, "/stage")?
+        assert std.sys.Fs.read_text("/game/game/citadel/maps/town.vpk")? == "map" && std.sys.Fs.read("/game/game/citadel/pak01_dir.vpk")? == stock
+        assert std.sys.Fs.read_text("/old/town.vpk")? == "old map"
+
+        // Without the old maps, nothing happens.
+        assert (try prepare_game("/game", "town", .None, .Classic, "/s2")) == .Err(.NoClassicMap)
+        assert (try prepare_game("/game", "other", .Some("/old"), .Classic, "/s2")) == .Err(.NoMap { path: "/old/other.vpk" })
+        assert !std.sys.Fs.exists("/s2")?
+    }
+}
+
+test "a failed export leaves no cache that looks whole" {
+    provide { std.sys.MemFs, dolly_media.blender_map.MapTools.FakeViewer } {
+        // The program fails.
+        put_game()?
+        dolly_media.blender_map.put_file("/fails", "world.vwrld_c")?
+        assert (try export_world(request())) == .Err(.ViewerFailed { map: "town", detail: "exit 3: broken world.vwrld_c\nout" })
+
+        // The program succeeds but writes nothing.
+        dolly_media.blender_map.put_file("/fails", "")?
+        std.sys.Fs.rename("/viewer/maps/town/world.vwrld_c", "/viewer/away")?
+        assert (try export_world(request())) == .Err(.ViewerFailed { map: "town", detail: "it wrote no map" })
+
+        // A map without the environment is not whole, so the next export starts again.
+        std.sys.Fs.rename("/viewer/away", "/viewer/maps/town/world.vwrld_c")?
+        let world = export_world(request())?
+        let folder = world.world_path[..world.world_path.len() - "/maps/town/world.gltf".len()].clone()
+        std.sys.Fs.remove("$folder/environment.json")?
+        std.sys.Fs.remove("/log")?
+        assert export_world(request())? == world && runs("run 900").len() == 1
+
+        // So does one with a damaged environment.
+        dolly_media.blender_map.put_file("$folder/environment.json", "{\"_env_cache_version\":6}")?
+        assert export_world(request())? == world && runs("run 900").len() == 2
+    }
+}
+
+test "an old environment gets its missing facts without a new export" {
+    provide { std.sys.MemFs, dolly_media.blender_map.MapTools.FakeViewer } {
+        // The first versions did not write their number.
+        put_game()?
+        let world = export_world(request())?
+        let folder = world.world_path[..world.world_path.len() - "/maps/town/world.gltf".len()].clone()
+        dolly_media.blender_map.put_file("$folder/environment.json", "{}")?
+        std.sys.Fs.remove("/log")?
+        assert export_world(request())? == world && runs("run 900").is_empty()
+        assert std.sys.Fs.read_text("$folder/environment.json")?.contains("\"_env_cache_version\": 6")
+
+        // Pictures that were missing get another try.
+        let bare = world.environment.clone()
+        bare.sky.picture_path = ""
+        bare.sky.lightmap_path = ""
+        dolly_media.blender_map.put_file("$folder/environment.json", std.json.encode_pretty(bare.to_json()))?
+        assert export_world(request())? == world && runs("run 900").is_empty()
+    }
+}
+
+test "the game's data names the pictures" {
+    // The last texture with a name counts.
+    let data = "resource:\"a/SH2_dc.vtex\" resource:\"b/sh2_dc.vtex\" resource:\"c/other.vtex\" resource:\"open sh2_dc.vtex"
+    assert texture_named(data, "sh2_dc.vtex") == .Some("b/sh2_dc.vtex") && texture_named(data, "none.vtex").is_none()
+
+    // The brightness has to be in the block with its name.
+    let name = "m_name = \"g_flBrightnessExposureBias\""
+    assert exposure_bias("{ $name\n\tm_flValue = 0.75\n}") == 0.75 && exposure_bias("{ $name m_flValue=-2 }") == -2.0
+    assert exposure_bias("{ $name } { m_flValue = 3 }") == 0.0 && exposure_bias("") == 0.0 && exposure_bias("{ $name m_flValue = x }") == 0.0
+
+    // A picture's number stands at the end of its name.
+    assert picture_number("env_cubemap_array_f12.exr") == .Some(12) && picture_number("env_cubemap_array_f12.png").is_none()
+    assert picture_number("env_cubemap_array_12.exr").is_none() && picture_number("env_cubemap_array_f.exr").is_none()
+
+    // Compiled files end with "_c".
+    assert compiled_path("\\materials\\a.vmat") == "materials/a.vmat_c" && compiled_path("/a.vmdl_C") == "a.vmdl_C"
+}

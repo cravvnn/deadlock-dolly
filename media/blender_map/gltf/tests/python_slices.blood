@@ -1,0 +1,115 @@
+namespace dolly_media.blender_map.gltf
+
+/// STRICT_SLICE is the strict cut of the small map, from the Python version. Its meshes are joined.
+priv const STRICT_SLICE: str = r#"{"asset":{"version":"2.0","generator":"test"},"scene":0,"scenes":[{"name":"DollyRebatchedSlice","nodes":[0,1,2,3]}],
+"nodes":[{"name":
+"cell_-1_0_0__brick","mesh":0},{"name":"cell_0_0_0__shell","mesh":1},{"name":"cell_0_0_0__brick","mesh":2},{"name":"cell_0_0_0__unused",
+"mesh":3}],"meshes":[{"name":"cell_-1_0_0__brick","primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TEXCOORD_0":2,"TANGENT":3,
+"TEXCOORD_1":4,"COLOR_0":5},"indices":6,"material":0}]},{"name":"cell_0_0_0__shell","primitives":[{"attributes":{"POSITION":7,"NORMAL":8,
+"TEXCOORD_0":9},"indices":10}]},{"name":"cell_0_0_0__brick","primitives":[{"attributes":{"POSITION":11,"NORMAL":12,"TEXCOORD_0":13,"TANGENT"
+:14,"TEXCOORD_1":15,"COLOR_0":16},"indices":17,"material":0}]},{"name":"cell_0_0_0__unused","primitives":[{"attributes":{"POSITION":18,
+"NORMAL":19,"TEXCOORD_0":20},"indices":21,"material":1}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min"
+:[-3.0,0.0,12.0],"max":[-1.0,4.0,12.5]},{"bufferView":1,"componentType":5126,"count":4,"type":"VEC3"},{"bufferView":2,"componentType":5126,
+"count":4,"type":"VEC2"},{"bufferView":3,"componentType":5126,"count":4,"type":"VEC4"},{"bufferView":4,"componentType":5126,"count":4,"type"
+:"VEC2"},{"bufferView":5,"componentType":5126,"count":4,"type":"VEC4"},{"bufferView":6,"componentType":5125,"count":6,"type":"SCALAR"},{
+"bufferView":7,"componentType":5126,"count":3,"type":"VEC3","min":[3.0,3.5,14.0],"max":[4.0,3.5,15.0]},{"bufferView":8,"componentType":5126,
+"count":3,"type":"VEC3"},{"bufferView":9,"componentType":5126,"count":3,"type":"VEC2"},{"bufferView":10,"componentType":5125,"count":3,
+"type":"SCALAR"},{"bufferView":11,"componentType":5126,"count":8,"type":"VEC3","min":[0.0,0.0,7.039999961853027],"max":[2.0,3.0,20.5]},{
+"bufferView":12,"componentType":5126,"count":8,"type":"VEC3"},{"bufferView":13,"componentType":5126,"count":8,"type":"VEC2"},{"bufferView"
+:14,"componentType":5126,"count":8,"type":"VEC4"},{"bufferView":15,"componentType":5126,"count":8,"type":"VEC2"},{"bufferView":16,
+"componentType":5126,"count":8,"type":"VEC4"},{"bufferView":17,"componentType":5125,"count":12,"type":"SCALAR"},{"bufferView":18,
+"componentType":5126,"count":3,"type":"VEC3","min":[3.0,0.5,13.0],"max":[5.0,0.5,15.0]},{"bufferView":19,"componentType":5126,"count":3,
+"type":"VEC3"},{"bufferView":20,"componentType":5126,"count":3,"type":"VEC2"},{"bufferView":21,"componentType":5125,"count":3,"type":
+"SCALAR"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":48,"target":34962},{"buffer":0,"byteOffset":48,"byteLength":48,"target"
+:34962},{"buffer":0,"byteOffset":96,"byteLength":32,"target":34962},{"buffer":0,"byteOffset":128,"byteLength":64,"target":34962},{"buffer":0,
+"byteOffset":192,"byteLength":32,"target":34962},{"buffer":0,"byteOffset":224,"byteLength":64,"target":34962},{"buffer":0,"byteOffset":288,
+"byteLength":24,"target":34963},{"buffer":0,"byteOffset":312,"byteLength":36,"target":34962},{"buffer":0,"byteOffset":348,"byteLength":36,
+"target":34962},{"buffer":0,"byteOffset":384,"byteLength":24,"target":34962},{"buffer":0,"byteOffset":408,"byteLength":12,"target":34963},{
+"buffer":0,"byteOffset":420,"byteLength":96,"target":34962},{"buffer":0,"byteOffset":516,"byteLength":96,"target":34962},{"buffer":0,
+"byteOffset":612,"byteLength":64,"target":34962},{"buffer":0,"byteOffset":676,"byteLength":128,"target":34962},{"buffer":0,"byteOffset":804,
+"byteLength":64,"target":34962},{"buffer":0,"byteOffset":868,"byteLength":128,"target":34962},{"buffer":0,"byteOffset":996,"byteLength":48,
+"target":34963},{"buffer":0,"byteOffset":1044,"byteLength":36,"target":34962},{"buffer":0,"byteOffset":1080,"byteLength":36,"target":34962},
+{"buffer":0,"byteOffset":1116,"byteLength":24,"target":34962},{"buffer":0,"byteOffset":1140,"byteLength":12,"target":34963}],"buffers":[{
+"uri":"ring1_visible.bin","byteLength":1152}],"materials":[{"name":"brick","pbrMetallicRoughness":{"baseColorTexture":{"index":1}},"extras"
+:{"vmat":{"ShaderName":"environment_blend.vfx","TextureParams":{"g_tColor":"materials/x/more_png.vtex"}}}},{"name":"unused",
+"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"extras":{"vmat":{"ShaderName":"PBR.vfx","TextureParams":{"g_tColor":
+"materials/x/more_png.vtex"}}}}],"textures":[{"source":0},{"source":1,"sampler":0}],"images":[{"uri":"../world/tex/a.png"},{"uri":
+"../world/tex/b b.png"}],"samplers":[{"wrapS":33071}]}"#
+
+/// STRICT_BYTES holds the values of the strict cut as Base64.
+priv const STRICT_BYTES: str = r#"AACAvwAAAAAAAEBBAABAwAAAAAAAAEBBAABAwAAAgEAAAEhBAACAvwAAgEAAAEhBAAAAAOwF/r3sBX4/AAAAAOwF/r3sBX4/AAAAAOwF/r3sBX4/LvnkvgAA
+AAAu+WQ/AAAAAAAAgD8AAIA/AACAPwAAgD8AAAAAzcxMPgAAAAAAAIC/AAAAAAAAAAAAAIC/AACAvwAAAAAAAAAAAACAvwAAgL8AAAAAAAAAAAAAgD8AAAAA
+AACAPwAAAAAAAIC/AAAAAAAAAAAAAAA/AAAAAAAAAD8AAAA/AAAAAAAAgD4AAIA/AAAAANyYBz0AAIA/AAAAAKMOCD4AAAAAAACAPwAAgD8AAIA/AACAPwAA
+AABvlBo/3JgHPQAAAACamRk/AgAAAAEAAAAAAAAAAwAAAAIAAAAAAAAAAABAQAAAYEAAAHBBAACAQAAAYEAAAHBBAABAQAAAYEAAAGBBAAAAAAAAgD8AAAAA
+AAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAACAAAArkdhPgAAAAApXA9BFK5HPwAAAACuR+FArkehPwAA
+AECPwuVAMzMzPwAAAECamRFBAAAAAAAAgD8AAKBBAAAAQAAAgD8AAKBBAAAAQAAAQEAAAKRBAAAAAAAAQEAAAKRBF2xuP0NbeL5jFIs+F2xuP0NbeL5jFIs+
+F2xuP0NbeL5jFIs+5t57PwAAAAC/LTe+AAAAAENbeL5DW3g/AAAAAENbeL5DW3g/AAAAAENbeL5DW3g/LvnkPgAAAAAu+WQ/AAAAAAAAgD8AAIA/AACAPwAA
+gD8AAAAAzcxMPgAAAAAAAAAAAACAPwAAgD8AAIA/AACAPwAAAADNzEw+AAAAAClcjz4AAAAAj8J1vwAAgD8pXI8+AAAAAI/Cdb8AAIA/KVyPPgAAAACPwnW/
+AACAvwAAAAAAAIA/AAAAAAAAgD8AAIA/AAAAAAAAAAAAAIA/AACAPwAAAAAAAAAAAACAPwAAgD8AAAAAAAAAAAAAgL8AAAAAAACAPwAAAAAAAIA/AAAAAAAA
+AAAAAAA/AAAAAAAAAD8AAAA/AAAAAAAAgD4AAAAAAAAAAAAAAD8AAAAAAAAAPwAAAD8AAAAAAACAPgAAgD8AAAAA3JgHPQAAgD8AAAAAow4IPgAAAAAAAIA/
+AACAPwAAgD8AAIA/AAAAAG+UGj/cmAc9AAAAAJqZGT8AAIA/AAAAANyYBz0AAIA/AAAAAKMOCD4AAAAAAACAPwAAgD8AAIA/AACAPwAAAABvlBo/3JgHPQAA
+AACamRk/AAAAAAEAAAACAAAAAAAAAAIAAAADAAAABAAAAAUAAAAGAAAABAAAAAYAAAAHAAAAAABAQAAAAD8AAHBBAABAQAAAAD8AAFBBAACgQAAAAD8AAHBB
+AAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAEAAAACAAAA"#
+
+/// NEAR_SLICE is what the camera sees of the small map with whole meshes, from the Python version.
+priv const NEAR_SLICE: str = r#"{"asset":{"version":"2.0","generator":"test"},"scene":0,"scenes":[{"name":"DollySlice","nodes":[0,1,2,4]}],
+"nodes":[{"name":"wall","mesh":0,
+"translation":[0.5,0,8],"rotation":[0,0.6,0,0.8]},{"name":"mirror","mesh":0,"translation":[-2,0,12],"scale":[-1,2,1]},{"name":"group",
+"translation":[3,0.5,5],"children":[3]},{"name":"floor","mesh":1,"matrix":[0,0,-1,0,0,1,0,0,1,0,0,0,0,0,10,1]},{"name":"lamp","mesh":0,
+"translation":[1,1,20]}],"meshes":[{"name":"wall","primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TANGENT":2,"TEXCOORD_0":3,
+"TEXCOORD_1":4,"COLOR_0":5},"indices":6,"material":0}]},{"name":"floor","primitives":[{"attributes":{"POSITION":7,"_TEXCOORD_4":8},"indices"
+:9,"material":1},{"attributes":{"POSITION":10}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[-1.0,0.0,
+0.0],"max":[1.0,2.0,0.5]},{"bufferView":1,"componentType":5126,"count":4,"type":"VEC3"},{"bufferView":2,"componentType":5126,"count":4,
+"type":"VEC4"},{"bufferView":3,"componentType":5123,"count":4,"type":"VEC2","normalized":true},{"bufferView":4,"componentType":5126,"count"
+:4,"type":"VEC2"},{"bufferView":5,"componentType":5121,"count":4,"type":"VEC4","normalized":true},{"bufferView":6,"componentType":5121,
+"count":6,"type":"SCALAR"},{"bufferView":7,"componentType":5126,"count":6,"type":"VEC3","min":[0.0,0.0,0.0],"max":[2.0,0.0,92.0]},{
+"bufferView":8,"componentType":5122,"count":6,"type":"VEC3","normalized":true},{"bufferView":9,"componentType":5123,"count":6,"type":
+"SCALAR"},{"bufferView":10,"componentType":5126,"count":3,"type":"VEC3","min":[0.0,3.0,0.0],"max":[1.0,3.0,1.0]}],"bufferViews":[{"buffer":0,
+"byteOffset":0,"byteLength":80,"byteStride":20},{"buffer":0,"byteOffset":80,"byteLength":48},{"buffer":0,"byteOffset":128,"byteLength":64},{
+"buffer":0,"byteOffset":192,"byteLength":16},{"buffer":0,"byteOffset":208,"byteLength":32},{"buffer":0,"byteOffset":240,"byteLength":16},{
+"buffer":0,"byteOffset":256,"byteLength":6},{"buffer":0,"byteOffset":264,"byteLength":72},{"buffer":0,"byteOffset":336,"byteLength":36},{
+"buffer":0,"byteOffset":372,"byteLength":12},{"buffer":0,"byteOffset":384,"byteLength":36}],"buffers":[{"uri":"../world/world.bin",
+"byteLength":420}],"materials":[{"name":"brick","pbrMetallicRoughness":{"baseColorTexture":{"index":1}},"extras":{"vmat":{"ShaderName":
+"environment_blend.vfx","TextureParams":{"g_tColor":"materials/x/more_png.vtex"}}}},{"name":"unused","pbrMetallicRoughness":{
+"baseColorTexture":{"index":0}},"extras":{"vmat":{"ShaderName":"PBR.vfx","TextureParams":{"g_tColor":"materials/x/more_png.vtex"}}}}],
+"textures":[{"source":0},{"source":1,"sampler":0}],"images":[{"uri":"../world/tex/a.png"},{"uri":"../world/tex/b b.png"}],"samplers":[{
+"wrapS":33071}]}"#
+
+/// SHELL_SLICE is what casts shadows into that picture, from the Python version.
+priv const SHELL_SLICE: str = r#"{"asset":{"version":"2.0","generator":"test"},"scene":0,"scenes":[{"name":"DollySlice","nodes":[0]}],
+"nodes":[{"name":"behind","mesh":0,
+"translation":[0,0,-20]}],"meshes":[{"name":"wall","primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TANGENT":2,"TEXCOORD_0":3,
+"TEXCOORD_1":4,"COLOR_0":5},"indices":6,"material":0}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min"
+:[-1.0,0.0,0.0],"max":[1.0,2.0,0.5]},{"bufferView":1,"componentType":5126,"count":4,"type":"VEC3"},{"bufferView":2,"componentType":5126,
+"count":4,"type":"VEC4"},{"bufferView":3,"componentType":5123,"count":4,"type":"VEC2","normalized":true},{"bufferView":4,"componentType"
+:5126,"count":4,"type":"VEC2"},{"bufferView":5,"componentType":5121,"count":4,"type":"VEC4","normalized":true},{"bufferView":6,
+"componentType":5121,"count":6,"type":"SCALAR"}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":80,"byteStride":20},{"buffer":0,
+"byteOffset":80,"byteLength":48},{"buffer":0,"byteOffset":128,"byteLength":64},{"buffer":0,"byteOffset":192,"byteLength":16},{"buffer":0,
+"byteOffset":208,"byteLength":32},{"buffer":0,"byteOffset":240,"byteLength":16},{"buffer":0,"byteOffset":256,"byteLength":6}],"buffers":[{
+"uri":"../world/world.bin","byteLength":420}],"materials":[{"name":"brick","pbrMetallicRoughness":{"baseColorTexture":{"index":0}},"extras"
+:{"vmat":{"ShaderName":"environment_blend.vfx","TextureParams":{"g_tColor":"materials/x/more_png.vtex"}}}}],"textures":[{"source":0,
+"sampler":0}],"images":[{"uri":"../world/tex/b b.png"}],"samplers":[{"wrapS":33071}]}"#
+
+/// WHOLE_SLICE is the whole small map, from the Python version.
+priv const WHOLE_SLICE: str = r#"{"asset":{"version":"2.0","generator":"test"},"scene":0,"scenes":[{"name":"DollySlice","nodes":[0,1,2,4,5,6]}],
+"nodes":[{"name":"wall",
+"mesh":0,"translation":[0.5,0,8],"rotation":[0,0.6,0,0.8]},{"name":"mirror","mesh":0,"translation":[-2,0,12],"scale":[-1,2,1]},{"name":
+"group","translation":[3,0.5,5],"children":[3]},{"name":"floor","mesh":1,"matrix":[0,0,-1,0,0,1,0,0,1,0,0,0,0,0,10,1]},{"name":"behind",
+"mesh":0,"translation":[0,0,-20]},{"name":"far","mesh":0,"translation":[0,0,-400]},{"name":"lamp","mesh":0,"translation":[1,1,20]}],"meshes"
+:[{"name":"wall","primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"TANGENT":2,"TEXCOORD_0":3,"TEXCOORD_1":4,"COLOR_0":5},"indices":6,
+"material":0}]},{"name":"floor","primitives":[{"attributes":{"POSITION":7,"_TEXCOORD_4":8},"indices":9,"material":1},{"attributes":{
+"POSITION":10}}]}],"accessors":[{"bufferView":0,"componentType":5126,"count":4,"type":"VEC3","min":[-1.0,0.0,0.0],"max":[1.0,2.0,0.5]},{
+"bufferView":1,"componentType":5126,"count":4,"type":"VEC3"},{"bufferView":2,"componentType":5126,"count":4,"type":"VEC4"},{"bufferView":3,
+"componentType":5123,"count":4,"type":"VEC2","normalized":true},{"bufferView":4,"componentType":5126,"count":4,"type":"VEC2"},{"bufferView"
+:5,"componentType":5121,"count":4,"type":"VEC4","normalized":true},{"bufferView":6,"componentType":5121,"count":6,"type":"SCALAR"},{
+"bufferView":7,"componentType":5126,"count":6,"type":"VEC3","min":[0.0,0.0,0.0],"max":[2.0,0.0,92.0]},{"bufferView":8,"componentType":5122,
+"count":6,"type":"VEC3","normalized":true},{"bufferView":9,"componentType":5123,"count":6,"type":"SCALAR"},{"bufferView":10,"componentType"
+:5126,"count":3,"type":"VEC3","min":[0.0,3.0,0.0],"max":[1.0,3.0,1.0]}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":80,
+"byteStride":20},{"buffer":0,"byteOffset":80,"byteLength":48},{"buffer":0,"byteOffset":128,"byteLength":64},{"buffer":0,"byteOffset":192,
+"byteLength":16},{"buffer":0,"byteOffset":208,"byteLength":32},{"buffer":0,"byteOffset":240,"byteLength":16},{"buffer":0,"byteOffset":256,
+"byteLength":6},{"buffer":0,"byteOffset":264,"byteLength":72},{"buffer":0,"byteOffset":336,"byteLength":36},{"buffer":0,"byteOffset":372,
+"byteLength":12},{"buffer":0,"byteOffset":384,"byteLength":36}],"buffers":[{"uri":"../world/world.bin","byteLength":420}],"materials":[{
+"name":"brick","pbrMetallicRoughness":{"baseColorTexture":{"index":1}},"extras":{"vmat":{"ShaderName":"environment_blend.vfx",
+"TextureParams":{"g_tColor":"materials/x/more_png.vtex"}}}},{"name":"unused","pbrMetallicRoughness":{"baseColorTexture":{"index":0}},
+"extras":{"vmat":{"ShaderName":"PBR.vfx","TextureParams":{"g_tColor":"materials/x/more_png.vtex"}}}}],"textures":[{"source":0},{"source":1,
+"sampler":0}],"images":[{"uri":"../world/tex/a.png"},{"uri":"../world/tex/b b.png"}],"samplers":[{"wrapS":33071}]}"#

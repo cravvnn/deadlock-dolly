@@ -1,0 +1,177 @@
+namespace dolly_host.replay
+
+/// ReplayStreamServer runs the JSONL replay streaming control loop replacing the retired Go binary.
+pub struct ReplayStreamServer {
+    /// ring wraps the real shared-memory ring file backing playback IPC.
+    pub ring: dolly_replay.ipc.SharedRing<FileRingMemory>,
+    /// replay_path is the open .dem replay file path on disk.
+    pub replay_path: str,
+    /// replay_bytes holds the opened .dem file length in bytes.
+    pub replay_bytes: u64 = 0,
+    /// is_playing reflects active playback state.
+    pub is_playing: bool = false,
+    /// is_export reflects export stepping mode.
+    pub is_export: bool = false,
+    /// rate is the playback rate multiplier.
+    pub rate: f64 = 1.0,
+    /// current_tick tracks the latest commanded replay tick.
+    pub current_tick: u32 = 0,
+    /// total_ticks stores the advertised replay length in ticks.
+    pub total_ticks: u32 = 0,
+    /// loop_start stores the active loop start tick when looping is enabled.
+    pub loop_start: u32 = 0,
+    /// loop_end stores the active loop end tick when looping is enabled.
+    pub loop_end: u32 = 0,
+    /// loop_enabled tracks whether range looping is enabled.
+    pub loop_enabled: bool = false,
+    /// hide_mask stores the 8-bit entity visibility mask.
+    pub hide_mask: u8 = 0,
+    /// fx_filter stores the active particle suppression filter.
+    pub fx_filter: dolly_replay.particles.Filter = dolly_replay.particles.Filter {},
+    /// last_seq tracks the latest accepted request sequence number.
+    pub last_seq: u32 = 0,
+    /// epoch tracks the latest accepted controller epoch.
+    pub epoch: u32 = 0,
+    /// closed is true once the client sent "close".
+    pub closed: bool = false,
+}
+
+/// open_replay_server initializes a SharedRing over FileRingMemory and inspects replay_path.
+pub fn open_replay_server(
+    memory: FileRingMemory,
+    capacity: u64,
+    replay_path: str,
+    stub_name: str,
+    total_ticks: u32 = 0,
+    tick_interval: f32 = 0.015625,
+) -> ReplayStreamServer needs { std.sys.Fs } fails { dolly_replay.ipc.RingError } {
+    // Inspect the backing replay file size when present.
+    let replay_bytes = match (try std.sys.Fs.stat(replay_path)).ok() {
+        .Some(st) => st.len,
+        .None => 0u64,
+    }
+    let replay_name = match (try std.text.rfind(replay_path, "/")).ok() {
+        .Some(slash) => replay_path[slash + 1..replay_path.len()].clone(),
+        .None => replay_path.clone(),
+    }
+    let info = dolly_replay.ipc.RingInfo {
+        tick_interval,
+        total_ticks,
+        server_pid: 1,
+        stub_base: 0,
+        stub_name: stub_name.clone(),
+        replay_name,
+    }
+    let owned_mem = FileRingMemory {
+        path: memory.path.clone(),
+        byte_len: memory.byte_len,
+        handle: memory.handle,
+        is_fallback: memory.is_fallback,
+        fallback_bytes: memory.fallback_bytes.clone(),
+    }
+    let ring = dolly_replay.ipc.SharedRing.create(move owned_mem, capacity, info)?
+    ReplayStreamServer { ring, replay_path: replay_path.clone(), replay_bytes, total_ticks }
+}
+
+/// status_json builds a compact JSONL reply describing the current ReplayStreamServer state.
+priv fn status_json(srv: ReplayStreamServer, ok: bool, op: str, detail: str = "") -> str {
+    // Write command outcome and timing counters.
+    let out = std.json.object()
+    out.push("ok", std.json.Value.Bool { value: ok })
+    out.push("op", std.json.Value.Str { value: op.clone() })
+    out.push("seq", std.json.Value.from_u64(srv.last_seq.to_u64()))
+    out.push("epoch", std.json.Value.from_u64(srv.epoch.to_u64()))
+    out.push("replay_tick", std.json.Value.from_u64(srv.current_tick.to_u64()))
+    out.push("total_ticks", std.json.Value.from_u64(srv.total_ticks.to_u64()))
+
+    // Write file size, playback mode flags, and optional error text.
+    out.push("replay_bytes", std.json.Value.from_u64(srv.replay_bytes))
+    out.push("playing", std.json.Value.Bool { value: srv.is_playing })
+    out.push("export", std.json.Value.Bool { value: srv.is_export })
+    out.push("loop_enabled", std.json.Value.Bool { value: srv.loop_enabled })
+    out.push("hide_mask", std.json.Value.from_u64(srv.hide_mask.to_u64()))
+    if !detail.is_empty() { out.push("error", std.json.Value.Str { value: detail.clone() }) }
+    let encoded = std.json.encode(std.json.ObjectBuilder.finish(move out))
+    "$encoded\n"
+}
+
+/// handle_line parses one JSONL control line, updates ring/state, and returns a JSONL reply.
+pub fn ReplayStreamServer.handle_line(mut srv: ReplayStreamServer, line: [u8]) -> str {
+    // Parse the JSONL message and convert it into a typed stream Command.
+    let parsed = try dolly_replay.ipc.read_message(line)
+    let .Ok(msg) = move parsed else {
+        return status_json(srv, false, "parse", "invalid JSONL control message")
+    }
+    let op = msg.op.clone()
+    let cmd_res = try msg.command()
+    let .Ok(cmd) = move cmd_res else {
+        return status_json(srv, false, op, "invalid replay command")
+    }
+    srv.last_seq = msg.seq
+    srv.epoch = msg.epoch
+
+    // Execute the command against the live server state and shared-memory ring.
+    match move cmd {
+        .Status => {},
+        .Close => {
+            srv.is_playing = false
+            srv.closed = true
+        },
+        .Seek { tick, is_jump: _, is_full: _ } => {
+            let _ = dolly_replay.stream.Ring.discard(mut srv.ring, srv.last_seq)
+            srv.current_tick = if srv.total_ticks > 0 && tick > srv.total_ticks { srv.total_ticks } else { tick }
+        },
+        .Play(rate) => {
+            srv.is_playing = true
+            if rate is .Some(r) && std.f64.is_finite(r) && r > 0.0 { srv.rate = r }
+        },
+        .Pause => srv.is_playing = false,
+        .Step(count) => {
+            let next = srv.current_tick.wrapping_add(count)
+            srv.current_tick = if srv.total_ticks > 0 && next > srv.total_ticks { srv.total_ticks } else { next }
+        },
+        .SetLoop { start, end } => {
+            srv.loop_start = start
+            srv.loop_end = end
+            srv.loop_enabled = end > start
+        },
+        .ClearLoop => srv.loop_enabled = false,
+        .SetFilter(mask) => srv.hide_mask = mask,
+        .SetFxFilter(filter) => srv.fx_filter = move filter,
+        .ListFx(_) => {},
+        .SetExport(on) => srv.is_export = on,
+    }
+    status_json(srv, true, op)
+}
+
+/// serve_replay_stdio reads JSONL control lines from Stdio and writes replies until EOF or close.
+pub fn serve_replay_stdio(
+    mut srv: ReplayStreamServer,
+) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    // Accumulate arbitrary stdin chunks and split strictly on LF boundaries.
+    let pending: Vec<u8> = []
+    let rx = std.bytes.Bytes.with_capacity(4096)
+    while !srv.closed {
+        rx.clear()
+        let got = std.sys.Stdio.read_in(mut rx)?
+        if got == 0 { break }
+        pending.push_bytes(rx.view_of())
+        while !srv.closed {
+            let nl = std.bytes.find(pending, 0u64, pending.len(), "\n")
+            if nl == pending.len() { break }
+            let end = if nl > 0 && pending[nl - 1] == 0x0D { nl - 1 } else { nl }
+            let line = pending.view_of()[0..end].to_vec()
+            pending = pending.view_of()[nl + 1..pending.len()].to_vec()
+            if line.is_empty() { continue }
+            let reply = srv.handle_line(line)
+            let alive = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(reply))?
+            if !alive { return }
+        }
+    }
+
+    // Flush a trailing line lacking a final newline when stdin hits EOF cleanly.
+    if !srv.closed && !pending.is_empty() {
+        let reply = srv.handle_line(pending)
+        let _ = std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str(reply))?
+    }
+}

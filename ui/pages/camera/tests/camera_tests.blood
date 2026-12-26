@@ -1,0 +1,88 @@
+namespace dolly_ui.pages.camera
+
+/// make_key builds a CameraKeyframe with default FOV and speed.
+priv fn make_key(id: u64, label: str, time_s: f64, aspect: f64, roll: f64) -> CameraKeyframe {
+    CameraKeyframe { id, view_label: label.clone(), time_s, aspect_ratio: aspect, roll_deg: roll }
+}
+
+test "column layout parity matches kit_page.column_layout" {
+    let exact = dolly_ui.pages.column_layout(CAMERA_COLUMNS, 930, 1.0)
+    assert exact == dolly_ui.pages.ColumnLayout { two_columns: true, main_width: 613, side_x: 633, total_width: 930 }
+    let wide = dolly_ui.pages.column_layout(CAMERA_COLUMNS, 1130, 1.0)
+    assert wide == dolly_ui.pages.ColumnLayout { two_columns: true, main_width: 763, side_x: 783, total_width: 1130 }
+    let narrow = dolly_ui.pages.column_layout(CAMERA_COLUMNS, 800, 1.0)
+    assert narrow == dolly_ui.pages.ColumnLayout { two_columns: true, main_width: 483, side_x: 503, total_width: 800 }
+    let stacked = dolly_ui.pages.column_layout(CAMERA_COLUMNS, 700, 1.0)
+    assert stacked == dolly_ui.pages.ColumnLayout { two_columns: false, main_width: 613, side_x: 0, total_width: 613 }
+    let hi_dpi = dolly_ui.pages.column_layout(CAMERA_COLUMNS, 1395, 1.5)
+    assert hi_dpi == dolly_ui.pages.ColumnLayout { two_columns: true, main_width: 920, side_x: 950, total_width: 1395 }
+}
+
+test "keyframe add, sort, edit, replace, preview, and delete work" {
+    let page = CameraPage.new()
+    assert page.selected_text() == NO_SELECTION && page.selected_tone() == "dim"
+    assert page.dispatch(.PreviewSelected) == .None && page.last_error == NO_SELECTION
+
+    // Add out of order; table stays sorted by arrival time.
+    let _ = page.dispatch(.CaptureHere(make_key(0, "Shot B", 4.0, 1.78, 0.0)))
+    let _ = page.dispatch(.CaptureHere(make_key(0, "Shot A", 1.5, 2.33, -5.0)))
+    assert page.keyframes.len() == 2 && page.keyframes[0].view_label == "Shot A" && page.keyframes[1].view_label == "Shot B"
+    assert page.selected_text() == "Shot A" && page.selected_tone() == "text"
+
+    // Edit and commit valid fields.
+    let _ = page.dispatch(.SetKeyDraft { aspect_text: "21:9", time_text: "5.25", roll_text: "12.5" })
+    let _ = page.dispatch(.SetKeyFov(75.0))
+    let _ = page.dispatch(.SetKeySpeed(0.5))
+    assert page.dispatch(.CommitSelected) == .ApplyOptions
+    assert page.keyframes[1].time_s == 5.25 && page.keyframes[1].roll_deg == 12.5
+    assert page.keyframes[1].fov_deg == 75.0 && page.keyframes[1].speed == 0.5
+
+    // Preview and delete.
+    let sel = page.selected_id ?? 0
+    assert page.dispatch(.PreviewSelected) == .PreviewKey(sel)
+    let _ = page.dispatch(.DeleteSelected)
+    assert page.keyframes.len() == 1 && page.selected_text() == "Shot B"
+}
+
+test "validation rejects out-of-range edits and preserves existing keyframe" {
+    let page = CameraPage.new()
+    let _ = page.dispatch(.CaptureHere(make_key(1, "Hero", 2.0, 1.78, 0.0)))
+    let _ = page.dispatch(.SetKeyDraft { aspect_text: "0.1", time_text: "2.0", roll_text: "0" })
+    assert page.dispatch(.CommitSelected) == .None && page.last_error != ""
+    let _ = page.dispatch(.SetKeyDraft { aspect_text: "16:9", time_text: "-1", roll_text: "0" })
+    assert page.dispatch(.CommitSelected) == .None && page.last_error != ""
+    let _ = page.dispatch(.SetKeyDraft { aspect_text: "16:9", time_text: "2.0", roll_text: "250" })
+    assert page.dispatch(.CommitSelected) == .None && page.last_error != ""
+    assert (page.keyframes[0].aspect_ratio - 1.78).abs() < 0.01 && page.keyframes[0].time_s == 2.0
+    assert page.dispatch(.SetInterpolation("bogus")) == .None && page.last_error != ""
+    assert page.dispatch(.SetLensInterpolation("bogus")) == .None && page.last_error != ""
+    assert page.dispatch(.SetCaptureMode(.TimedShot)) == .None && page.is_spacing_enabled()
+    let _ = page.dispatch(.SetSegmentSeconds("0"))
+    assert page.last_error != ""
+}
+
+test "attach controls clamp sliders, trigger bone picker, and apply single or all" {
+    let page = CameraPage.new()
+    let _ = page.dispatch(.CaptureHere(make_key(1, "Cam 1", 0.0, 1.78, 0.0)))
+    let _ = page.dispatch(.CaptureHere(make_key(2, "Cam 2", 2.0, 1.78, 0.0)))
+    assert page.dispatch(.SetAttachPoint(BONE_PICKER_OPTION)) == .OpenBonePicker
+    let _ = page.dispatch(.SetAttachPoint("Bone"))
+    assert page.is_bone_row_visible()
+    let _ = page.dispatch(.UpdateAttach(AttachState {
+        enabled: true, point: .Bone, forward_x: 99.0, sideways_y: -99.0, up_z: 5.0,
+        pitch: 360.0, smoothing: 2.0, source_blend: 25.0,
+    }))
+    assert page.attach.forward_x == 10.0 && page.attach.sideways_y == -10.0
+    assert page.attach.pitch == 180.0 && page.attach.smoothing == 1.0 && page.attach.source_blend == 10.0
+    assert page.dispatch(.ApplyAttach { apply_all: true }) == .ApplyAttachTo { apply_all: true, target_id: .None }
+    assert page.keyframes[0].attach.is_some() && page.keyframes[1].attach.is_some()
+}
+
+test "table row fitting and left/right spare sharing match camera_page.py" {
+    assert fit_camera_rows(1) == 3 && fit_camera_rows(5) == 5 && fit_camera_rows(20) == 8
+    let split = share_left_extra(100, 5, 36, true)
+    assert split == LeftShareResult { rows: 5, table_extra_px: 72, lanes_extra_px: 28 }
+    let stacked = share_left_extra(100, 6, 36, false)
+    assert stacked == LeftShareResult { rows: 6, table_extra_px: 108, lanes_extra_px: 0 }
+    assert share_right_extra(40, 40) == 40 && share_right_extra(41, 40) == 0
+}

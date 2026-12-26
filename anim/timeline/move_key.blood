@@ -1,0 +1,27 @@
+namespace dolly_anim.timeline
+
+/// MoveKey sets where an object is and how it looks at one time.
+@derive(Eq)
+pub struct MoveKey {
+    /// uid is the object.
+    pub uid: u32,
+    /// time is the time in seconds.
+    pub time: f64,
+    /// ease says how the object moves on to the next key.
+    pub ease: Ease = SMOOTH,
+    /// look is what the key sets.
+    pub look: Look,
+}
+
+impl Keyed for MoveKey {
+    /// owner returns the object.
+    fn owner(key: MoveKey) -> u32 { key.uid }
+    /// seconds returns the time.
+    fn seconds(key: MoveKey) -> f64 { key.time }
+}
+
+/// checked_move_key returns a key in its saved form.
+priv fn checked_move_key(key: MoveKey, label: str) -> MoveKey fails { TimelineError } {
+    check_uid(key.uid, label)?
+    MoveKey { uid: key.uid, time: setting(key.time, TIME, "$label time")?, ease: key.ease, look: checked_look(key.look, label)? }
+}

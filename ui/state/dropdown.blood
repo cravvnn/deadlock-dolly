@@ -1,0 +1,78 @@
+namespace dolly_ui
+
+/// OpenList is the open list of a dropdown.
+@derive(Copy, Eq)
+priv struct OpenList {
+    /// row is the marked row.
+    row: u64,
+    /// revision is the revision of the options that the person sees.
+    revision: u64,
+}
+
+/// Dropdown is a control with a list of options. A row counts only for the options that the person saw when the list opened.
+@derive(Eq)
+pub struct Dropdown {
+    /// options are the options now.
+    options: Vec<str>,
+    /// revision goes up when the options change.
+    revision: u64 = 0,
+    /// selected is the chosen option.
+    selected: Option<u64> = .None,
+    /// is_enabled is whether the person can use the control.
+    is_enabled: bool = true,
+    /// list is the open list, if it is open.
+    list: Option<OpenList> = .None,
+}
+
+/// new returns a closed dropdown with nothing selected.
+pub fn Dropdown.new(move options: Vec<str>) -> Dropdown { Dropdown { options } }
+
+/// value returns the chosen option.
+pub fn Dropdown.value(dropdown: Dropdown) -> Option<str> { if dropdown.selected is .Some(row) { .Some(dropdown.options[row].clone()) } else { .None } }
+
+/// is_open reports whether the list is open.
+pub fn Dropdown.is_open(dropdown: Dropdown) -> bool { dropdown.list.is_some() }
+
+/// row returns the marked row of the open list.
+pub fn Dropdown.row(dropdown: Dropdown) -> Option<u64> { if dropdown.list is .Some(list) { .Some(list.row) } else { .None } }
+
+/// set_options replaces the options. The chosen option stays if the new options include it.
+pub fn Dropdown.set_options(mut dropdown: Dropdown, move options: Vec<str>) {
+    // Find the chosen option in the new list.
+    if options == dropdown.options { return }
+    let selected: Option<u64> = .None
+    if dropdown.value() is .Some(value) {
+        for at in 0..options.len() { if options[at] == value && selected.is_none() { selected = .Some(at) } }
+    }
+
+    // Replace the options.
+    dropdown.options = options
+    dropdown.selected = selected
+    dropdown.revision += 1
+}
+
+/// set_enabled turns the control on or off.
+pub fn Dropdown.set_enabled(mut dropdown: Dropdown, is_enabled: bool) { dropdown.is_enabled = is_enabled }
+
+/// open opens the list at the chosen option. A control that is off or has no options stays closed.
+pub fn Dropdown.open(mut dropdown: Dropdown) {
+    if !dropdown.is_enabled || dropdown.options.len() == 0 { return }
+    dropdown.list = .Some(OpenList { row: dropdown.selected ?? 0, revision: dropdown.revision })
+}
+
+/// mark marks a row of the open list. It ignores a row past the end.
+pub fn Dropdown.mark(mut dropdown: Dropdown, row: u64) {
+    if dropdown.list is .Some(list) { if row < dropdown.options.len() { dropdown.list = .Some(OpenList { row, ..list }) } }
+}
+
+/// close closes the list without a choice.
+pub fn Dropdown.close(mut dropdown: Dropdown) { dropdown.list = .None }
+
+/// choose closes the list and selects the marked row. It selects nothing if the options changed or the control was turned off in the meantime.
+/// It returns whether it selected the row.
+pub fn Dropdown.choose(mut dropdown: Dropdown) -> bool {
+    let .Some(list) = dropdown.list.take() else { return false }
+    if !dropdown.is_enabled || list.revision != dropdown.revision { return false }
+    dropdown.selected = .Some(list.row)
+    true
+}

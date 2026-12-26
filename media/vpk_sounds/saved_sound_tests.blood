@@ -1,0 +1,57 @@
+namespace dolly_media.vpk_sounds
+
+/// SOUND is the path of a sound in the archive.
+priv const SOUND: str = "sounds/vo/atlas/atlas_ult_01.vsnd_c"
+
+test "a sound's file name is safe and its own" {
+    assert sound_file("/cache", SOUND) == "/cache/vpk_audio/${std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(SOUND)))[..12]}_atlas_ult_01.wav"
+    assert sound_file("/cache", SOUND) == sound_file("/cache", SOUND.replace("sounds", "SOUNDS"))
+    assert sound_file("/cache", SOUND) != sound_file("/cache", SOUND.replace("vo/", "abilities/"))
+    assert safe_name("a:b*c...") == "a_b_c_" && safe_name(" . ") == "vo" && safe_name("") == "vo" && safe_name("a".repeat(90)).len() == 64
+}
+
+test "a decoded sound is saved once and found again" {
+    provide { std.sys.MemFs } {
+        // Save a tenth of a second.
+        assert SavedSound.find("/cache", SOUND).is_none()
+        let samples: Vec<i16> = []
+        for i in 0..4800 {
+            samples.push(i.to_i16())
+            samples.push(-(i.to_i16()))
+        }
+        let saved = SavedSound.save("/cache", SOUND, samples)?
+        assert saved.duration_s == 0.1 && SavedSound.find("/cache", SOUND) == .Some(saved.clone())
+
+        // The file holds the samples.
+        let data = std.sys.Fs.read(saved.path)?
+        let header = "52494646244b000057415645666d7420100000000100020080bb000000ee02000400100064617461004b0000"
+        assert data.len() == 44 + 19200 && std.text.to_hex(data[..44].to_vec()) == header
+        assert data[48..52].to_vec() == [1, 0, 0xFF, 0xFF]
+
+        // A file that ends early does not count.
+        for end in [0u64, 44, 48, data.len() - 4] {
+            std.sys.Fs.write(saved.path, data[..end].to_vec())?
+            assert SavedSound.find("/cache", SOUND).is_none()
+        }
+    }
+}
+
+test "sounds go to the part of the mix for their group" {
+    let rows = sample_catalog().rows
+    let sound = SavedSound { path: "/c/a.wav", duration_s: 1.5 }
+    assert rows[0].clip(sound, 2.0) == SoundClip { path: "/c/a.wav", name: "Abrams: Charge Impact 01", bus: .Sfx, start_s: 2.0, duration_s: 1.5 }
+    assert rows[2].clip(sound, 0.0).bus == .Voice
+}
+
+test "the lines of a conversation follow each other" {
+    // Place four lines.
+    let catalog = sample_catalog()
+    let lines: Vec<(SoundRow, SavedSound)> = []
+    for id in catalog.conversations[0].rows { lines.push((catalog.rows[id].clone(), SavedSound { path: "/c/$id.wav", duration_s: if id == 5 { 0.05 } else { 1.75 } })) }
+    let clips = conversation_clips(lines, 2.0, 0.25)
+    assert [clip.start_s for clip in clips] == [2.0, 4.0, 4.45, 6.45] && clips.all({ clip => clip.bus == .Voice })
+    assert clips[1].name == "Bebop (02): Match Start Atlas Bebop Convo01 02" && clips[1].path == "/c/5.wav" && clips[1].duration_s == 0.05
+
+    // Keep the times in range.
+    assert conversation_clips(lines, -3.0, -1.0)[1].start_s == 1.75 && conversation_clips(lines, 0.0, 99.0)[1].start_s == 6.75
+}

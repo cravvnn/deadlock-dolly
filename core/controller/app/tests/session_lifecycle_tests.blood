@@ -1,0 +1,109 @@
+namespace dolly_core.controller.app.tests
+
+/// ready_native_session brings a session through launch, connect, unlocker, load_replay, and probe.
+priv fn ready_native_session() -> (dolly_core.controller.app.session.ControllerSession, FakeSessionHost) {
+    let session = dolly_core.controller.app.session.ControllerSession.new()
+    let host = FakeSessionHost {
+        native_status: .Some(dolly_core.controller.app.session.NativeBridgeStatus { state: "armed", demo_name: "match.dem", frame_count: 5, tick: 100, paused: true }),
+    }
+    let cfg = dolly_core.controller.app.session.LaunchConfig { game_path: "/game", demo_path: "/replays/match.dem", native: true }
+    let _ = try dolly_core.controller.app.session.launch_session(mut session, mut host, cfg)
+    let _ = try dolly_core.controller.app.session.connect_session(mut session, mut host)
+    host.demo_info = dolly_core.controller.app.session.DemoInfo { playing: .Some(false) }
+    let _ = try dolly_core.controller.app.session.initialize_unlocker(mut session, mut host)
+    host.demo_info = dolly_core.controller.app.session.DemoInfo { playing: .Some(true), name: "match.dem", tick: .Some(100), total_ticks: .Some(1000) }
+    let _ = try dolly_core.controller.app.session.load_replay(mut session, mut host)
+    let _ = try dolly_core.controller.app.session.probe_capabilities(mut session, mut host)
+    (session, host)
+}
+
+test "launch_session validates protocol, stage requirements, and refuses second live launch" {
+    let session = dolly_core.controller.app.session.ControllerSession.new()
+    let host = FakeSessionHost {}
+    let bad_proto = dolly_core.controller.app.session.LaunchConfig { game_path: "/game", demo_path: "a.dem", protocol: "telnet" }
+    assert (try dolly_core.controller.app.session.launch_session(mut session, mut host, bad_proto)) is .Err(_)
+    assert session.startup_stage == .Failed
+    assert session.launch_attempt is .Some(att) && att.error_type == "ValueError"
+
+    let stage_no_native = dolly_core.controller.app.session.LaunchConfig { game_path: "/game", stage_map: .Some("dl_midtown"), native: false }
+    assert (try dolly_core.controller.app.session.launch_session(mut session, mut host, stage_no_native)) is .Err(_)
+
+    let valid = dolly_core.controller.app.session.LaunchConfig { game_path: "/game", demo_path: "/replays/match.dem", native: true }
+    assert (try dolly_core.controller.app.session.launch_session(mut session, mut host, valid)) is .Ok(_)
+    assert session.startup_stage == .WaitingHideout
+    assert (try dolly_core.controller.app.session.launch_session(mut session, mut host, valid)) is .Err(_)
+}
+
+test "full lifecycle runs connect, unlocker, load_replay, probe, play, pause, stop, disconnect" {
+    let (session, host) = ready_native_session()
+    assert session.startup_stage == .ReplayReady
+    assert session.probe.has_capability("spec_goto")
+
+    let req = dolly_core.controller.app.session.ShotPlayRequest { start_time: 0.25, duration: 4.0, speed: 1.5, rate: 60.0 }
+    assert (try dolly_core.controller.app.session.play_shot(mut session, mut host, req)) is .Ok(_)
+    assert session.playing && session.native_active && session.journals.playback_restore && session.journals.demo_speed_changed
+
+    dolly_core.controller.app.session.pause_session(mut session, mut host)
+    assert !session.playing && session.native_handoff_pending
+
+    dolly_core.controller.app.session.stop_session(mut session, mut host, false, false, true)
+    assert !session.native_active && !session.journals.playback_restore && !session.journals.demo_speed_changed
+
+    dolly_core.controller.app.session.disconnect_session(mut session, mut host)
+    assert !session.connected && session.probe.capabilities.is_empty()
+}
+
+test "play_shot blocks when prior journals remain pending and rolls back on native_play failure" {
+    let (session, host) = ready_native_session()
+    session.journals.cvar_restore = true
+    let req = dolly_core.controller.app.session.ShotPlayRequest { duration: 2.0 }
+    assert (try dolly_core.controller.app.session.play_shot(mut session, mut host, req)) is .Err(_)
+    session.journals.cvar_restore = false
+
+    host.native_play_error = .Some(dolly_core.controller.app.session.runtime_error("boom"))
+    assert (try dolly_core.controller.app.session.play_shot(mut session, mut host, req)) is .Err(_)
+    assert !session.playing && !session.native_active
+}
+
+test "validate_shot_play_request rejects invalid speed, rate, HUD conflict, and missing lens backend" {
+    let bad_speed = dolly_core.controller.app.session.ShotPlayRequest { speed: 5.0 }
+    assert (try dolly_core.controller.app.session.validate_shot_play_request(bad_speed, true)) is .Err(_)
+    let bad_rate = dolly_core.controller.app.session.ShotPlayRequest { rate: 45.0 }
+    assert (try dolly_core.controller.app.session.validate_shot_play_request(bad_rate, true)) is .Err(_)
+    let hud_conflict = dolly_core.controller.app.session.ShotPlayRequest { hide_hud: true, has_hud_track: true }
+    assert (try dolly_core.controller.app.session.validate_shot_play_request(hud_conflict, true)) is .Err(_)
+    let lens_console = dolly_core.controller.app.session.ShotPlayRequest { has_captured_lens: true }
+    assert (try dolly_core.controller.app.session.validate_shot_play_request(lens_console, false)) is .Err(_)
+    let range_back = dolly_core.controller.app.session.ShotPlayRequest { start_time: 2.0, duration: 4.0, end_time: .Some(1.0) }
+    assert (try dolly_core.controller.app.session.validate_shot_play_request(range_back, true)) is .Err(_)
+}
+
+test "recover_dead_session clears state once per dead pid and startup_failed handles exit during cancel" {
+    let (session, host) = ready_native_session()
+    session.journals.look_restore = true
+    session.appearance.glow_disabled = true
+    host.exit_code = .Some(-1073741819)
+    let dead_status = session.status(mut host)
+    assert !dead_status.game_running && !dead_status.connected && dead_status.startup_stage == "failed"
+
+    assert dolly_core.controller.app.session.recover_dead_session(mut session, mut host)
+    assert !dolly_core.controller.app.session.recover_dead_session(mut session, mut host)
+    assert !session.journals.look_restore && !session.appearance.glow_disabled
+    assert session.startup_stage == .GameClosed
+
+    host.cancelled = true
+    let err = session.startup_failed(mut host, dolly_core.controller.app.session.runtime_error("Cancelled by user"))
+    assert session.startup_stage == .Failed
+    assert err.message.starts_with("Deadlock crashed")
+}
+
+test "probe_capabilities fails closed on missing required command or zero native frames" {
+    let (session, host) = ready_native_session()
+    host.unsupported_commands = ["spec_goto"]
+    assert (try dolly_core.controller.app.session.probe_capabilities(mut session, mut host)) is .Err(_)
+    assert session.probe.capabilities.is_empty() && session.startup_stage == .Failed
+
+    host.unsupported_commands = []
+    host.native_status = .Some(dolly_core.controller.app.session.NativeBridgeStatus { state: "armed", demo_name: "match.dem", frame_count: 0 })
+    assert (try dolly_core.controller.app.session.probe_capabilities(mut session, mut host)) is .Err(_)
+}

@@ -1,0 +1,33 @@
+namespace dolly_collab
+
+/// CLOSE_NO_STATUS stands for a close frame without a status.
+pub const CLOSE_NO_STATUS: u16 = 1005
+
+/// CLOSE_ABNORMAL stands for a connection that broke without a close frame.
+pub const CLOSE_ABNORMAL: u16 = 1006
+
+/// MAX_CLOSE_REASON_BYTES is what a control frame leaves for the reason behind the status.
+priv const MAX_CLOSE_REASON_BYTES: u64 = 123
+
+/// SocketClose says why a connection ended.
+@derive(Eq, Show)
+pub struct SocketClose {
+    /// code is the status of the close frame, CLOSE_NO_STATUS or CLOSE_ABNORMAL.
+    pub code: u16,
+    /// reason explains it, or is empty.
+    pub reason: str = "",
+}
+
+/// encode returns the payload of a close frame. A long reason loses its end between two characters.
+pub fn SocketClose.encode(close: SocketClose) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u16_be(close.code)
+    out.push_bytes(close.reason[..close.reason.floor_char_boundary(std.num.min(close.reason.len(), MAX_CLOSE_REASON_BYTES))])
+    out
+}
+
+/// decode reads the payload of a close frame and replaces malformed UTF-8.
+pub fn SocketClose.decode(payload: [u8]) -> SocketClose {
+    if payload.len() < 2 { return SocketClose { code: CLOSE_NO_STATUS } }
+    SocketClose { code: payload[0].to_u16() << 8 | payload[1].to_u16(), reason: std.text.from_utf8_lossy(payload[2..]) }
+}

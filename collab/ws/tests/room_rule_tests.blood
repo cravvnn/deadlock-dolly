@@ -1,0 +1,156 @@
+namespace dolly_collab
+
+/// NO_LOCKS is the message that no object is locked.
+priv const NO_LOCKS: str = "{\"t\":\"locks\",\"locks\":{}}"
+
+/// row returns the entry of an idle peer in the list of peers.
+priv fn row(id: u64, name: str, role: str) -> str {
+    let zeros = "\"selected_uid\":0,\"dragging_uid\":0,\"follow_peer_id\":0,\"activity\":\"Idle\""
+    "{\"peer_id\":$id,\"name\":\"$name\",\"role\":\"$role\",\"color\":${peer_color(id - 1)},$zeros}"
+}
+
+/// peers_row returns a list of peers as its receivers see it.
+priv fn peers_row(receivers: str, rows: str) -> str { "$receivers {\"t\":\"peers\",\"default_role\":\"editor\",\"peers\":[$rows]}" }
+
+/// refused returns an error as its receiver sees it. More members start with a comma.
+priv fn refused(connection: u64, code: str, message: str, members: str) -> str {
+    "$connection {\"t\":\"err\",\"code\":\"$code\",\"msg\":\"$message\"$members}"
+}
+
+test "room rules: the host creates a room and a guest joins it" {
+    let stage = new_stage(RoomLimits {})
+    let about = r#""room":"ABC234","peer_id":1,"role":"host","color":2344728831,"map":"dl_a","default_role":"editor""#
+    let host = row(1, "Ann", "host")
+    assert enter(mut stage, 1, r#","v":1,"name":" Ann ","create":true,"map":" dl_a ""#) == [
+        "1 {\"t\":\"welcome\",\"v\":1,$about,\"peers\":[$host],\"locks\":{},\"state\":{}}",
+    ]
+    let _ = say(mut stage, 1, edit_text(1, 1_000_000, "scene:1", "{\"b\":1,\"a\":2.50}"))
+    let _ = say(mut stage, 1, r#"{"t":"lock","action":"acquire","uid":7}"#)
+    let both = "$host,${row(2, "Peer 2", "viewer")}"
+    let guest = r#""room":"ABC234","peer_id":2,"role":"viewer","color":3635060991,"map":"dl_a","default_role":"editor""#
+    let locks = r#"{"7":{"peer_id":1,"name":"Ann","color":2344728831,"expires_at":1015000}}"#
+    let state = r#"{"scene:1":{"deleted":false,"hlc":[1000000,0,1],"value":{"a":2.5,"b":1}}}"#
+    assert enter(mut stage, 5, r#","want_role":"viewer""#) == [
+        "5 {\"t\":\"welcome\",\"v\":1,$guest,\"peers\":[$both],\"locks\":$locks,\"state\":$state}", peers_row("1", both),
+    ]
+}
+
+test "room rules: a hello can be refused in five ways" {
+    let stage = new_stage(RoomLimits { max_peers: 2 })
+    assert enter(mut stage, 1, "") == [refused(1, "no_room", "No room with this code", ""), "close 1 4004 no_room"]
+    let _ = enter(mut stage, 2, r#","create":true,"passcode":" pw""#)
+    assert stage.room.passcode.digest == "${std.text.repeat("02", 16)}/ pw"
+    assert enter(mut stage, 3, r#","create":true"#) == [refused(3, "room_exists", "A room with this code is already active", ""), "close 3 4005 room_exists"]
+    assert enter(mut stage, 4, r#","passcode":"pw""#) == [refused(4, "bad_passcode", "Wrong passcode", ""), "close 4 4001 bad_passcode"]
+    let _ = enter(mut stage, 5, r#","passcode":" pw""#)
+    assert enter(mut stage, 6, r#","passcode":" pw""#) == [refused(6, "room_full", "Room is full (2 peers)", ""), "close 6 4002 room_full"]
+    let unknown = refused(7, "bad_version", "Unsupported protocol version (room speaks v1)", "")
+    for version in ["2", "true", "\"1\"", "1.0"] { assert enter(mut stage, 7, ",\"v\":$version") == [unknown.clone(), "close 7 4000 bad_version"] }
+    assert stage.room.connections() == 2
+}
+
+test "room rules: strangers may only ping, and nobody says hello twice" {
+    let stage = two_in_stage(RoomLimits {})
+    let entropy: Vec<u8> = [0u8 for _ in 0..SALT_BYTES]
+    stage.room.add(9, entropy, stage.now)
+    assert say(mut stage, 9, "ping") == ["9 pong"]
+    assert say(mut stage, 9, r#"{"t":"ping","ts":{"b":1,"a":2.50}}"#) == [r#"9 {"t":"pong","ts":{"b":1,"a":2.5}}"#]
+    assert say(mut stage, 9, r#"{"t":"ping"}"#) == [r#"9 {"t":"pong","ts":null}"#]
+    assert say(mut stage, 9, r#"{"t":"op","ops":[]}"#) == [refused(9, "not_joined", "Send hello first", "")]
+    assert say(mut stage, 2, r#"{"t":"hello"}"#) == [refused(2, "already_joined", "Already joined", "")]
+    assert say(mut stage, 2, r#"{"t":"what"}"#) == [refused(2, "bad_request", "Unknown frame type: what", "")]
+    assert say(mut stage, 77, r#"{"t":"ping"}"#).is_empty()
+    stage.room.refuse_binary(2)
+    assert results(mut stage) == [refused(2, "bad_frame", "Binary frames are not supported", "")]
+}
+
+test "room rules: only the host gives roles, kicks and summons" {
+    let stage = two_in_stage(RoomLimits {})
+    for kind in ["role", "workshop", "kick", "summon"] {
+        assert say(mut stage, 2, "{\"t\":\"$kind\"}") == [refused(2, "not_host", "Only the host can do that", "")]
+    }
+    assert say(mut stage, 1, r#"{"t":"summon","pose":[1,2]}"#) == [r#"2 {"t":"summon","from":1,"name":"Ann","pose":[1,2]}"#]
+    assert say(mut stage, 1, r#"{"t":"role","target_peer_id":9,"role":"viewer"}"#) == [refused(1, "no_peer", "No such peer", "")]
+    assert say(mut stage, 1, r#"{"t":"role","target_peer_id":1,"role":"viewer"}"#) == [refused(1, "bad_role", "The host cannot be demoted", "")]
+    assert say(mut stage, 1, r#"{"t":"role","target_peer_id":2,"role":"host"}"#) == [refused(1, "bad_role", "Role must be editor or viewer", "")]
+    assert say(mut stage, 1, r#"{"t":"workshop","default_role":"host"}"#) == [refused(1, "bad_role", "default_role must be editor or viewer", "")]
+    assert say(mut stage, 1, r#"{"t":"kick","target_peer_id":1}"#) == [refused(1, "bad_request", "The host cannot kick themselves", "")]
+}
+
+test "room rules: a viewer cannot write and loses its locks" {
+    let stage = two_in_stage(RoomLimits {})
+    let _ = say(mut stage, 2, r#"{"t":"lock","action":"acquire","uid":3}"#)
+    let shy = peers_row("1,2", "${row(1, "Ann", "host")},${row(2, "Bob", "viewer")}")
+    assert say(mut stage, 1, r#"{"t":"role","target_peer_id":2,"role":"viewer"}"#) == [shy.clone(), "1,2 $NO_LOCKS"]
+    assert say(mut stage, 2, edit_text(2, 1_000_000, "scene:1", "1")) == [refused(2, "read_only", "Viewers cannot edit", "")]
+    assert say(mut stage, 2, r#"{"t":"snapshot_push","state":{}}"#) == [refused(2, "read_only", "Viewers cannot push snapshots", "")]
+    assert say(mut stage, 2, r#"{"t":"lock","action":"acquire","uid":3}"#) == [refused(2, "read_only", "Viewers cannot acquire locks", "")]
+    assert stage.room.document.entries.is_empty() && stage.room.locks.len(1_000_000) == 0
+    assert say(mut stage, 1, r#"{"t":"workshop","default_role":"editor"}"#) == [shy]
+    assert say(mut stage, 1, r#"{"t":"workshop","default_role":"editor","apply_to_existing":true}"#) == [
+        peers_row("1,2", "${row(1, "Ann", "host")},${row(2, "Bob", "editor")}"),
+    ]
+}
+
+test "room rules: a kick tells everybody and closes the connection" {
+    let stage = two_in_stage(RoomLimits {})
+    assert say(mut stage, 1, r#"{"t":"kick","target_peer_id":2,"reason":" why "}"#) == [
+        r#"2 {"t":"kicked","reason":"why"}"#, peers_row("1", row(1, "Ann", "host")), "1 $NO_LOCKS", "close 2 4003 kicked",
+    ]
+    assert say(mut stage, 2, r#"{"t":"ping"}"#).is_empty()
+}
+
+test "room rules: the first editor takes over from the host" {
+    let stage = new_stage(RoomLimits {})
+    let _ = enter(mut stage, 1, r#","create":true"#)
+    let _ = enter(mut stage, 2, r#","name":"Vic","want_role":"viewer""#)
+    let _ = enter(mut stage, 3, r#","name":"Eve""#)
+    stage.room.remove(1, stage.now)
+    assert results(mut stage) == [peers_row("2,3", "${row(2, "Vic", "viewer")},${row(3, "Eve", "host")}"), "2,3 $NO_LOCKS"]
+    stage.room.remove(3, stage.now)
+    assert results(mut stage) == [peers_row("2", row(2, "Vic", "host")), "2 $NO_LOCKS"]
+}
+
+test "room rules: a lock keeps others out until it goes back or runs out" {
+    let stage = two_in_stage(RoomLimits {})
+    let shown = r#"1,2 {"t":"locks","locks":{"7":{"peer_id":2,"name":"Bob","color":3635060991,"expires_at":1015000}}}"#
+    assert say(mut stage, 2, r#"{"t":"lock","action":"acquire","uid":"7"}"#) == [shown]
+    let _ = enter(mut stage, 3, "")
+    assert say(mut stage, 3, r#"{"t":"lock","action":"acquire","uid":7}"#) == [refused(3, "locked", "Locked by Bob", ",\"uid\":7,\"peer_id\":2")]
+    assert say(mut stage, 3, r#"{"t":"lock","action":"release","uid":7}"#) == [refused(3, "locked", "Locked by Bob", "")]
+    assert say(mut stage, 3, r#"{"t":"lock","action":"release","uid":8}"#).is_empty()
+    let locked = refused(3, "locked", "Some ops target objects locked by another peer", ",\"uids\":[7]")
+    assert say(mut stage, 3, edit_text(3, 1_000_000, "rig:7:pose", "1")) == [locked]
+    assert say(mut stage, 1, edit_text(1, 1_000_000, "scene:7", "1")).len() == 1
+
+    // An early renewal is quiet, and then nobody renews it.
+    assert wait(mut stage, 1000).is_empty()
+    assert say(mut stage, 2, r#"{"t":"presence","dragging_uid":7}"#).len() == 1
+    assert wait(mut stage, 14_999).is_empty() && stage.room.locks.len(stage.now.wall_ms) == 1
+    let due_at = stage.room.next_deadline(stage.now).unwrap_or(0.0)
+    assert due_at > stage.now.seconds && due_at < stage.now.seconds + 0.01
+    assert wait(mut stage, 1) == ["1,2,3 $NO_LOCKS"] && stage.room.next_deadline(stage.now).is_none()
+}
+
+test "room rules: the others hear of a renewal after a third of the lifetime, and only the host edits a locked object" {
+    let stage = two_in_stage(RoomLimits {})
+    let _ = say(mut stage, 2, r#"{"t":"lock","action":"acquire","uid":7}"#)
+    assert say(mut stage, 1, edit_text(1, 1_000_000, "rig:7:pose", "1")) == [
+        r#"2 {"t":"op","from":1,"ops":[{"key":"rig:7:pose","hlc":[1000000,0,1],"value":1,"deleted":false}]}"#,
+    ]
+    let _ = wait(mut stage, 4999)
+    assert say(mut stage, 2, r#"{"t":"lock","action":"acquire","uid":7}"#).is_empty()
+    let _ = wait(mut stage, 5000)
+    let shown = r#"1,2 {"t":"locks","locks":{"7":{"peer_id":2,"name":"Bob","color":3635060991,"expires_at":1024999}}}"#
+    assert say(mut stage, 2, r#"{"t":"lock","action":"acquire","uid":7}"#) == [shown]
+}
+
+test "room rules: the host takes over a lock, and a peer holds at most 32" {
+    let stage = two_in_stage(RoomLimits {})
+    let _ = say(mut stage, 2, r#"{"t":"lock","action":"acquire","uid":1}"#)
+    let taken = r#"1,2 {"t":"locks","locks":{"1":{"peer_id":1,"name":"Ann","color":2344728831,"expires_at":1015000}}}"#
+    assert say(mut stage, 1, r#"{"t":"lock","action":"acquire","uid":1}"#) == [taken]
+    assert say(mut stage, 1, r#"{"t":"lock","action":"release","uid":1}"#) == ["1,2 $NO_LOCKS"]
+    for uid in 1..33 { assert say(mut stage, 2, "{\"t\":\"lock\",\"action\":\"acquire\",\"uid\":$uid}").len() == 1 }
+    assert say(mut stage, 2, r#"{"t":"lock","action":"acquire","uid":33}"#) == [refused(2, "state_full", "A peer can hold at most 32 locks", ",\"uid\":33")]
+}

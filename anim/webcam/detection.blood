@@ -1,0 +1,74 @@
+namespace dolly_anim.webcam
+
+/// DEGREES is one radian in degrees.
+priv const DEGREES: f64 = 180.0 / std.f64.PI
+/// PITCH_LIMIT is the largest pitch and roll of the head that is believed, in degrees.
+priv const PITCH_LIMIT: f64 = 60.0
+/// YAW_LIMIT is the largest yaw of the head that is believed, in degrees.
+priv const YAW_LIMIT: f64 = 80.0
+
+/// Score is how strongly a face shows one blend shape, as the face detector of MediaPipe reports it.
+@derive(Eq)
+pub struct Score {
+    /// name is the name of the blend shape in ARKit. The detector also sends one named _neutral.
+    pub name: str,
+    /// score is the strength from 0 to 1.
+    pub score: f64,
+}
+
+/// Detection is a face that the detector found in a picture.
+@derive(Eq)
+pub struct Detection {
+    /// scores holds the blend shapes.
+    pub scores: Vec<Score> = [],
+    /// matrix places the head before the camera: four rows of a rotation with the position in centimeters behind it. It is none when the detector sends none.
+    pub matrix: Option<[[f64; 4]; 4]> = .None,
+}
+
+/// reading returns the channels of the face. Scores with an unknown name and numbers that are not finite are left out.
+pub fn Detection.reading(detection: Detection) -> dolly_anim.face.FaceReading {
+    let out = if detection.matrix is .Some(matrix) { head_reading(matrix) } else { dolly_anim.face.FaceReading.new() }
+    for score in detection.scores {
+        let .Some(channel) = dolly_anim.face.Channel.from_name(score.name) else { continue }
+        if channel.index() < dolly_anim.face.BLEND_SHAPES && score.score.is_finite() { out.set(channel, std.num.clamp(score.score, 0.0f64, 1.0)) }
+    }
+    out
+}
+
+/// head_reading returns the angles and the position of the head from its matrix.
+/// It is empty when the rotation holds a number that is not finite, and lacks the position when that does.
+pub fn head_reading(matrix: [[f64; 4]; 4]) -> dolly_anim.face.FaceReading {
+    // Refuse a broken rotation.
+    let out = dolly_anim.face.FaceReading.new()
+    let rotation: [f64; 7] = [matrix[0][0], matrix[1][0], matrix[2][0], matrix[2][1], matrix[2][2], matrix[1][1], matrix[1][2]]
+    if !are_finite(rotation) { return out }
+
+    // Read the angles. When the head looks straight to the side, the roll cannot be told from the pitch.
+    let level = std.f64.sqrt(matrix[0][0] * matrix[0][0] + matrix[1][0] * matrix[1][0])
+    let is_sideways = level <= 1e-6
+    let pitch = if is_sideways { std.f64.atan2(-matrix[1][2], matrix[1][1]) } else { std.f64.atan2(matrix[2][1], matrix[2][2]) }
+    let roll = if is_sideways { 0.0 } else { std.f64.atan2(matrix[1][0], matrix[0][0]) }
+    out.set(.HeadPitch, within(pitch * DEGREES, PITCH_LIMIT))
+    out.set(.HeadYaw, within(std.f64.atan2(-matrix[2][0], level) * DEGREES, YAW_LIMIT))
+    out.set(.HeadRoll, within(roll * DEGREES, PITCH_LIMIT))
+
+    // Read the position.
+    let place: [f64; 3] = [matrix[0][3], matrix[1][3], matrix[2][3]]
+    if are_finite(place) {
+        out.set(.HeadX, within(place[0], 200.0))
+        out.set(.HeadY, within(place[1], 200.0))
+        out.set(.HeadZ, within(place[2], 300.0))
+    }
+    out
+}
+
+/// are_finite reports whether every number is finite.
+priv fn are_finite(numbers: [f64]) -> bool {
+    for number in numbers {
+        if !number.is_finite() { return false }
+    }
+    true
+}
+
+/// within returns a number moved between a limit and its negative.
+priv fn within(value: f64, limit: f64) -> f64 { std.num.clamp(value, -limit, limit) }

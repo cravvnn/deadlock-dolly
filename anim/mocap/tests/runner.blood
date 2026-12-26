@@ -1,0 +1,192 @@
+namespace dolly_anim.mocap
+
+/// arg returns an argument of a case, or null when it is missing.
+priv fn arg(value: std.json.Value, key: str) -> std.json.Value {
+    let .Some(member) = value.get_view(key) else { return .Null }
+    member.to_owned()
+}
+
+/// listing returns a JSON list.
+priv fn listing(items: [std.json.Value]) -> std.json.Value {
+    let out: buf<std.json.Value> = std.buf.new()
+    for item in items { out.push(item.clone()) }
+    std.json.Value.List { items: move out }
+}
+
+/// count_value returns a JSON number.
+priv fn count_value(number: u64) -> std.json.Value { std.json.Value.from_u64(number) }
+
+/// optional returns a number, or null for none.
+priv fn optional(number: Option<f64>) -> std.json.Value { if number is .Some(value) { std.json.Value.from_f64(value) } else { .Null } }
+
+/// place_value returns a position as the reference writes it.
+priv fn place_value(at: dolly_anim.cinema.Vec3) -> std.json.Value { dolly_anim.number_list([at.x, at.y, at.z]) }
+
+/// turn_value returns a rotation as the reference writes it.
+priv fn turn_value(q: dolly_anim.constraints.Quat) -> std.json.Value { dolly_anim.number_list([q.x, q.y, q.z, q.w]) }
+
+/// overrides_of reads the overrides of a case.
+priv fn overrides_of(value: std.json.Value) -> Vec<BoneOverride> fails { MocapError } {
+    if value is .Null { return [] }
+    overrides_from_json(value.encode())?
+}
+
+/// options_of reads the options of a case, which use the names of the reference.
+priv fn options_of(value: std.json.Value) -> Options fails { MocapError } {
+    // Read the numbers.
+    let out = Options { overrides: overrides_of(arg(value, "bone_overrides"))?, longest: dolly_anim.number_of(arg(value, "max_duration_s")) }
+    out.rate = dolly_anim.loose_number(arg(value, "sample_hz"))
+    out.tolerance = dolly_anim.loose_number(arg(value, "rdp_tolerance_deg"))
+    out.unit_scale = dolly_anim.loose_number(arg(value, "unit_scale"))
+
+    // Read the choices.
+    out.floor = if arg(value, "foot_lock") is .Bool { value: true } { dolly_anim.number_of(arg(value, "floor_z")) } else { .None }
+    out.up = if arg(value, "source_up").as_str() == .Some("z") { .Z } else { .Y }
+    out
+}
+
+/// clip_of reads the file of a case.
+priv fn clip_of(a: std.json.Value) -> Clip fails { MocapError } {
+    if a.get_view("bvh") is .Some(text) { return Clip.from_bvh(text.as_str() ?? "")? }
+    if a.get_view("gltf") is .Some(text) { return Gltf.from_text(text.as_str() ?? "")?.clip(0, [])? }
+    let data = try {
+        std.enc.base64_decode_vec(std.bytes.of_str(arg(a, "glb").as_str() ?? ""), .Standard)?
+    } catch { std.Malformed => fail invalid("The case holds bad base64") }
+    Gltf.from_glb(data)?.clip(0, [])?
+}
+
+/// clip_value returns the skeleton with the first, middle and last frame.
+priv fn clip_value(clip: Clip) -> std.json.Value {
+    // Write the skeleton.
+    let out = std.json.object()
+    let joints: Vec<std.json.Value> = []
+    for joint in clip.joints {
+        let parent = if joint.parent is .Some(at) { at.to_i64() } else { -1 }
+        joints.push(listing([dolly_anim.text_value(joint.name), std.json.Value.from_i64(parent), place_value(joint.offset), turn_value(joint.rest)]))
+    }
+    out.push("joints", listing(joints))
+    out.push("count", count_value(clip.times.len()))
+
+    // Write the frames.
+    let frames: Vec<std.json.Value> = []
+    let shown: Vec<u64> = []
+    if !clip.times.is_empty() { shown = [0, clip.times.len() / 2, clip.times.len() - 1] }
+    for at in 0..shown.len() {
+        if at > 0 && shown[at] == shown[at - 1] { continue }
+        let parts: Vec<std.json.Value> = []
+        for joint in clip.joints {
+            let turn = if joint.turns.is_empty() { std.json.Value.Null } else { turn_value(joint.turns[shown[at]]) }
+            let place = if joint.places.is_empty() { std.json.Value.Null } else { place_value(joint.places[shown[at]]) }
+            parts.push(listing([dolly_anim.text_value(joint.name), turn, place]))
+        }
+        frames.push(listing([std.json.Value.from_f64(clip.times[shown[at]]), listing(parts)]))
+    }
+    out.push("frames", listing(frames))
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// push_map adds the joints that move a bone and those that move none.
+priv fn push_map(mut out: std.json.ObjectBuilder, map: BoneMap, names: [str]) {
+    let bones: Vec<std.json.Value> = [listing([dolly_anim.text_value(names[bone.joint]), dolly_anim.text_value(bone.name)]) for bone in map.bones]
+    let unmapped: Vec<std.json.Value> = [dolly_anim.text_value(name) for name in map.unmapped]
+    out.push("map", listing(bones))
+    out.push("unmapped", listing(unmapped))
+}
+
+/// retarget_value returns the keys and the bones of a clip.
+priv fn retarget_value(clip: Clip, options: Options, budget: Budget) -> std.json.Value fails { MocapError, dolly_anim.rig.RigError } {
+    // Write the keys.
+    let found = clip.retarget(options, budget)?
+    let keys: Vec<std.json.Value> = []
+    for key in found.keys { keys.push(listing([std.json.Value.from_f64(key.time), key.pose.to_json()?, optional(key.foot_z)])) }
+
+    // Write the rest.
+    let out = std.json.object()
+    out.push("keys", listing(keys))
+    push_map(mut out, found.map, clip.joint_names())
+    out.push("dropped", count_value(found.dropped))
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// run_case applies the operation of a case and returns the result in the form that the reference writes it.
+priv fn run_case(case: std.json.Value) -> std.json.Value fails { MocapError, dolly_anim.rig.RigError, dolly_anim.timeline.TimelineError } {
+    let a = arg(case, "a")
+    match arg(case, "op").as_str() ?? "" {
+        "name" => {
+            let .Some(bone) = bone_for_joint(arg(a, "n").as_str() ?? "") else { return .Null }
+            listing([dolly_anim.text_value(bone), dolly_anim.text_value(dolly_anim.rig.BoneKey.of_name(bone)?.text())])
+        }
+        "map" => {
+            let names: Vec<str> = []
+            for at in 0..entries(a, "names") { if entry(a, "names", at) is .Some(name) { names.push(name.as_str() ?? "") } }
+            let out = std.json.object()
+            push_map(mut out, map_joints(names, overrides_of(arg(a, "ov"))?)?, names)
+            std.json.ObjectBuilder.finish(move out)
+        }
+        "bvh" => clip_value(clip_of(a)?),
+        "gltf" => clip_value(clip_of(a)?),
+        "glb" => clip_value(clip_of(a)?),
+        "import" => {
+            let placement = Placement { uid: (arg(a, "uid").as_u64() ?? 0).to_u32(), start: dolly_anim.loose_number(arg(a, "start")) }
+            placement.replaces = arg(a, "rep") is .Bool { value: true }
+            let easing = dolly_anim.constraints.Easing.from_name(arg(a, "ease").as_str() ?? "") ?? dolly_anim.constraints.Easing.Linear
+            placement.ease = .Preset { easing }
+            clip_of(a)?.place_on(dolly_anim.timeline.Timeline.from_json(arg(a, "t"))?, placement, options_of(arg(a, "o"))?)?.to_json()?
+        }
+        _ => {
+            let budget = Budget {}
+            if arg(a, "mk").as_u64() is .Some(keys) { budget.keys = keys }
+            if arg(a, "mr").as_u64() is .Some(rows) { budget.rows = rows }
+            retarget_value(clip_of(a)?, options_of(arg(a, "o"))?, budget)?
+        }
+    }
+}
+
+/// difference returns where two values differ, or an empty text. Numbers may differ by a billionth of their size.
+priv fn difference(got: std.json.Value, want: std.json.Value, path: str) -> str {
+    // Compare two numbers.
+    if dolly_anim.number_of(got) is .Some(a) && dolly_anim.number_of(want) is .Some(b) {
+        let slack = 1e-9 * std.num.max(1.0f64, b.abs())
+        return if (a - b).abs() <= slack { "" } else { "$path: got $a, want $b" }
+    }
+
+    // Compare two lists.
+    if got is .List { items: left } && want is .List { items: right } {
+        if got.len() != want.len() { return "$path: got ${got.len()} items, want ${want.len()}" }
+        for at in 0..got.len() {
+            let found = difference(left[at], right[at], "$path/$at")
+            if !found.is_empty() { return found }
+        }
+        return ""
+    }
+
+    // Compare two objects without regard to the order of their members.
+    if got is .Object { keys, .. } && want is .Object { .. } {
+        for at in 0..got.len() {
+            let key: view str = std.buf.get(keys, at)
+            let found = difference(arg(got, key), arg(want, key), "$path/$key")
+            if !found.is_empty() { return found }
+        }
+        return if got.len() == want.len() { "" } else { "$path: got ${got.len()} members, want ${want.len()}" }
+    }
+    if got == want { "" } else { "$path: got ${got.encode()}, want ${want.encode()}" }
+}
+
+/// verdict runs a case and returns how the result differs from the reference, or an empty text.
+priv fn verdict(line: str) -> str fails { std.json.Bad } {
+    let case = std.json.Value.parse(line)?
+    let got = try { run_case(case)? } catch {
+        MocapError { message } => failure(message),
+        dolly_anim.rig.RigError { message } => failure(message),
+        dolly_anim.timeline.TimelineError { message } => failure(message),
+    }
+    let found = difference(got, arg(case, "w"), arg(case, "op").as_str() ?? "")
+    if found.len() > 300 { found[0..found.floor_char_boundary(300)].clone() } else { found }
+}
+
+/// failure returns a refusal as the reference writes it.
+priv fn failure(message: str) -> std.json.Value {
+    let out = std.json.object()
+    out.push("error", dolly_anim.text_value(message))
+    std.json.ObjectBuilder.finish(move out)
+}

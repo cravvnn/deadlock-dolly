@@ -1,0 +1,112 @@
+namespace dolly_media.blender_rig
+
+/// add_torso adds the root, the spine, the neck, the head, the eyes and the jaw.
+priv fn add_torso(mut draft: RigDraft, pelvis: u64) {
+    // The root moves everything. The center of gravity moves the body, and the pelvis only the hips.
+    let (u, hips) = (draft.unit, place(draft, pelvis))
+    let body = RigBone { name: "CTRL_Root", parent: "", up: .Some(UP), layer: .Main, color: .Body }
+    add_bone(mut draft, RigBone { tail: Vector { y: -0.55 * u }, shape: .Some(.Root), scale: 0.62 * u, ..body.clone() })
+    let center = RigBone { name: "CTRL_COG", parent: "CTRL_Root", head: hips, up: .Some(FRONT), locks: NOT_SIZE, ..body.clone() }
+    add_bone(mut draft, RigBone { tail: along(hips, UP, 0.28 * u), shape: .Some(.Center), scale: 0.42 * u, ..center.clone() })
+    let low = RigBone { name: "CTRL_Pelvis", parent: "CTRL_COG", tail: along(hips, UP, -0.18 * u), ..center.clone() }
+    add_bone(mut draft, RigBone { shape: .Some(.Pelvis), scale: 0.30 * u, ..low })
+    bind(mut draft, pelvis, "CTRL_Pelvis", "CTRL_Pelvis")
+
+    // Find the rest of the body.
+    let neck = draft.plan.skeleton.find(["neck_0", "neck", "bip_neck"])
+    let head = draft.plan.skeleton.find(["head", "bip_head"])
+    add_spine(mut draft, if neck.is_some() { neck } else { head })
+    draft.neck = draft.chest.clone()
+    let turned = RigBone { name: "CTRL_Neck", parent: draft.chest.clone(), up: .Some(FRONT), locks: TURN_ONLY, ..body }
+
+    // Add the neck and the head.
+    if neck is .Some(at) {
+        let start = place(draft, at)
+        let end = if head is .Some(top) { place(draft, top) } else { along(start, UP, 0.16 * u) }
+        add_bone(mut draft, RigBone { head: start, tail: end, shape: .Some(.Circle), scale: 0.19 * u, ..turned.clone() })
+        bind(mut draft, at, "CTRL_Neck", "CTRL_Neck")
+        draft.neck = "CTRL_Neck"
+    }
+    draft.head = draft.neck.clone()
+    if head is .Some(at) { add_head(mut draft, at, turned) }
+}
+
+/// add_spine adds a control for each part of the spine. The last one is the chest. It ends at the neck or the head.
+priv fn add_spine(mut draft: RigDraft, above: Option<u64>) {
+    // Find the parts.
+    let u = draft.unit
+    let parts: Vec<u64> = []
+    for i in 0..6 { if draft.plan.skeleton.find(["spine_$i", "bip_spine_$i"]) is .Some(at) { parts.push(at) } }
+
+    // Add a control for each of them.
+    for i in 0..parts.len() {
+        let at = parts[i]
+        let is_chest = i + 1 == parts.len()
+        let start = place(draft, at)
+        let next: Option<u64> = if is_chest { above } else { Option.Some(parts[i + 1]) }
+        let end = if next is .Some(index) { place(draft, index) } else { along(start, UP, 0.20 * u) }
+        let name = if is_chest { "CTRL_Chest" } else { "CTRL_Spine_$i" }
+        let shape: RigShape = if is_chest { .Ring } else { .Circle }
+        let part = RigBone { name: name.clone(), parent: draft.chest.clone(), head: start, tail: end, up: .Some(FRONT), layer: .Main, color: .Body }
+        add_bone(mut draft, RigBone { shape: .Some(shape), scale: (if is_chest { 0.44 } else { 0.38 }) * u, locks: TURN_ONLY, ..part })
+        bind(mut draft, at, name, name)
+        draft.chest = name
+    }
+}
+
+/// add_head adds the head, which turns with the neck or stays level, and what is in it.
+priv fn add_head(mut draft: RigDraft, head: u64, turned: RigBone) {
+    // One hidden bone follows the neck. The other one copies it as much as the switch says.
+    let (u, start) = (draft.unit, place(draft, head))
+    let hidden = RigBone { name: "MCH_Head_FollowTarget", parent: draft.neck.clone(), head: start, tail: along(start, UP, 0.28 * u), up: .Some(FRONT) }
+    add_bone(mut draft, hidden.clone())
+    add_bone(mut draft, RigBone { name: "MCH_Head_Parent", parent: "CTRL_Root", ..hidden.clone() })
+    let follow = RigLink { bone: "MCH_Head_Parent", target: "MCH_Head_FollowTarget", kind: .CopyPlace }
+    add_link(mut draft, follow.clone())
+    add_link(mut draft, RigLink { kind: .CopyTurn, switch: "head_follow", ..follow })
+
+    // The control hangs from it.
+    let control = RigBone { name: "CTRL_Head", parent: "MCH_Head_Parent", head: start, tail: hidden.tail, ..turned.clone() }
+    add_bone(mut draft, RigBone { shape: .Some(.Head), scale: 0.28 * u, ..control })
+    bind(mut draft, head, "CTRL_Head", "CTRL_Head")
+    draft.head = "CTRL_Head"
+
+    // Add the eyes and the jaw.
+    let left = draft.plan.skeleton.find(["eye_0_L", "eye_L"])
+    let right = draft.plan.skeleton.find(["eye_0_R", "eye_R"])
+    if left is .Some(l) { if right is .Some(r) { add_eyes(mut draft, l, r) } }
+    if draft.plan.skeleton.find(["jaw_0", "jaw"]) is .Some(jaw) {
+        let hinge = place(draft, jaw)
+        let end = plus(hinge, Vector { y: -0.10 * u, z: -0.05 * u })
+        let chin = RigBone { name: "CTRL_Jaw", parent: "CTRL_Head", head: hinge, tail: end, up: .Some(UP), layer: .Face, color: .Face }
+        add_bone(mut draft, RigBone { shape: .Some(.Circle), scale: 0.09 * u, locks: TURN_ONLY, ..chin })
+        bind(mut draft, jaw, "CTRL_Jaw", "CTRL_Jaw")
+    }
+}
+
+/// add_eyes adds a target in front of the face for both eyes, and one for each of them.
+priv fn add_eyes(mut draft: RigDraft, left: u64, right: u64) {
+    // The shared target follows the head as much as the switch says.
+    let u = draft.unit
+    let distance = if 0.55 * u > 0.45 { 0.55 * u } else { 0.45 }
+    let middle = along(times(plus(place(draft, left), place(draft, right)), 0.5), FRONT, distance)
+    let holder = RigBone { name: "MCH_Eyes_Parent", parent: "CTRL_Root", head: middle, tail: along(middle, FRONT, 0.10 * u), up: .Some(UP) }
+    add_bone(mut draft, holder.clone())
+    add_link(mut draft, RigLink { bone: "MCH_Eyes_Parent", target: "CTRL_Head", kind: .Follow, switch: "eye_follow_head" })
+    let target = RigBone { name: "CTRL_Eyes_Target", parent: "MCH_Eyes_Parent", tail: along(middle, FRONT, 0.09 * u), layer: .Face, color: .Face, ..holder }
+    add_bone(mut draft, RigBone { shape: .Some(.Eyes), scale: 0.11 * u, locks: MOVE_ONLY, ..target.clone() })
+
+    // Each eye looks at its own target and stops before it leaves the socket.
+    let limits = TurnLimits { x: .Some([-28.0, 28.0]), y: .Some([0.0, 0.0]), z: .Some([-38.0, 38.0]) }
+    for (side, eye) in [(RigSide.Left, left), (RigSide.Right, right)] {
+        let start = place(draft, eye)
+        let (aim, hidden) = (along(start, FRONT, distance), "MCH_Eye_${letter(side)}")
+        let small = RigBone { name: "CTRL_Eye_${letter(side)}", parent: "CTRL_Eyes_Target", head: aim, tail: along(aim, FRONT, 0.05 * u), ..target.clone() }
+        add_bone(mut draft, RigBone { color: side_color(side), shape: .Some(.Eye), scale: 0.055 * u, locks: MOVE_ONLY, ..small.clone() })
+        add_bone(mut draft, RigBone { name: hidden.clone(), parent: "CTRL_Head", head: start, tail: along(start, FRONT, 0.08 * u), up: .Some(UP) })
+        bind(mut draft, eye, hidden, "")
+        add_link(mut draft, RigLink { bone: hidden.clone(), target: small.name.clone(), kind: .LookAt })
+        add_link(mut draft, RigLink { bone: hidden, kind: .Limit { limits: limits.clone() } })
+    }
+    draft.plan.has_eyes = true
+}

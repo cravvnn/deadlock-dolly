@@ -1,0 +1,123 @@
+namespace dolly_replay.entity
+
+/// Content holds the values of an entity, read or not.
+@derive(Eq)
+pub enum Content {
+    /// Loaded holds the values.
+    Loaded(Fields),
+    /// Packed holds the values as Fields.pack writes them. A state from an index keeps them so until something changes them.
+    Packed(Vec<u8>),
+}
+
+/// Entity is one entity of a match.
+@derive(Eq)
+pub struct Entity {
+    /// class is the number of its class.
+    pub class: u32,
+    /// serial tells entities apart that use the same index one after the other.
+    pub serial: u32,
+    /// extra is a number that the game sends with each new entity.
+    pub extra: u32 = 0,
+    /// is_active is false while the entity is dormant.
+    pub is_active: bool = true,
+    /// content holds the values.
+    pub content: Content,
+}
+
+/// State holds the entities of a match at one tick.
+@derive(Eq)
+pub struct State {
+    /// entities holds MAX_ENTITIES places by index. A place without an entity has none.
+    pub entities: Vec<Option<Entity>>,
+}
+
+/// new returns a state without entities.
+pub fn State.new() -> State {
+    let entities = Vec.with_capacity<Option<Entity>>(MAX_ENTITIES)
+    for _ in 0..MAX_ENTITIES { entities.push(.None) }
+    State { entities }
+}
+
+/// count returns the number of entities, dormant ones included.
+pub fn State.count(s: State) -> u64 {
+    let count: u64 = 0
+    for entity in s.entities { if entity.is_some() { count += 1 } }
+    count
+}
+
+/// apply takes over the changes in some entries. Baselines maps the number of a class to the values of a new entity.
+/// It stops at the first error and keeps the changes before it.
+pub fn State.apply(mut s: State, model: Model, baselines: Map<u32, Fields>, ops: [Op]) fails { EntityError } {
+    for op in ops {
+        let at = op.index.to_u64()
+        match op.action {
+            .Create { class, serial, extra, changes } => {
+                let fields = if baselines.get_view(class) is .Some(baseline) { baseline.to_owned() } else { Fields.new() }
+                fields.apply(changes)
+                s.entities[at] = .Some(Entity { class, serial, extra, content: .Loaded(fields) })
+            },
+            .Update { changes, .. } => update(mut s, model, op.index, changes)?,
+            .Leave => set_dormant(mut s, at),
+            .Delete => s.entities[at] = .None,
+        }
+    }
+}
+
+/// apply_full takes over a message that lists every entity. It removes the others and returns their indexes.
+pub fn State.apply_full(mut s: State, model: Model, baselines: Map<u32, Fields>, ops: [Op]) -> Vec<u32> fails { EntityError } {
+    // Mark the entities that stay.
+    let kept = Vec.with_capacity<bool>(s.entities.len())
+    for _ in 0..s.entities.len() { kept.push(false) }
+    for op in ops { if op.action is .Create { .. } | .Update { .. } { kept[op.index.to_u64()] = true } }
+
+    // Remove the others.
+    let removed: Vec<u32> = []
+    for at in 0..kept.len() {
+        if kept[at] || s.entities[at].is_none() { continue }
+        s.entities[at] = .None
+        removed.push(at.to_u32())
+    }
+    s.apply(model, baselines, ops)?
+    removed
+}
+
+/// load reads the values of an entity if they are packed. An index without an entity changes nothing.
+pub fn State.load(mut s: State, model: Model, index: u32) fails { EntityError } {
+    // An error changes nothing.
+    let at = index.to_u64()
+    if s.entities[at] is .Some(held) && held.content is .Loaded(_) { return }
+    let unpacked = if s.entities[at] is .Some(packed) { unpack(model, index, packed)? } else { return }
+
+    // Put the values in place of the packed ones.
+    let taken = std.Option.take(mut s.entities[at])
+    if taken is .Some(entity) { s.entities[at] = .Some(Entity { content: .Loaded(unpacked), ..entity }) }
+}
+
+/// set_dormant makes an entity dormant.
+priv fn set_dormant(mut s: State, at: u64) {
+    let taken = std.Option.take(mut s.entities[at])
+    if taken is .Some(entity) { s.entities[at] = .Some(Entity { is_active: false, ..entity }) }
+}
+
+/// update changes the values of an entity and wakes it.
+priv fn update(mut s: State, model: Model, index: u32, changes: [Change]) fails { EntityError } {
+    // Read packed values before anything changes.
+    let at = index.to_u64()
+    let unpacked = if s.entities[at] is .Some(packed) { unpack(model, index, packed)? } else { Fields.new() }
+
+    // Take the entity out, change it and put it back.
+    let taken = std.Option.take(mut s.entities[at])
+    let .Some(entity) = taken else { fail EntityError { reason: .UnknownEntity, index: .Some(index) } }
+    let Entity { class, serial, extra, content, .. } = entity
+    let fields = if content is .Loaded(loaded) { loaded } else { unpacked }
+    fields.apply(changes)
+    s.entities[at] = .Some(Entity { class, serial, extra, content: .Loaded(fields) })
+}
+
+/// unpack returns the values of an entity if they are packed, and no values otherwise.
+priv fn unpack(model: Model, index: u32, entity: Entity) -> Fields fails { EntityError } {
+    if entity.content is .Packed(data) { decode_fields(model, .Some(index), entity.class, data)? } else { Fields.new() }
+}
+
+/// values_of returns the values of an entity. Unpacked holds the result of unpack for it.
+priv fn values_of(entity: Entity, unpacked: Fields) -> view Fields { if entity.content is .Loaded(fields) { fields } else { unpacked } }

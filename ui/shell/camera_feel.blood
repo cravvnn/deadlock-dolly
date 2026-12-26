@@ -1,0 +1,100 @@
+namespace dolly_ui.shell
+
+/// FEEL_INFO explains the card.
+pub const FEEL_INFO: str = "Free-camera look speed. Lower it when a high-DPI mouse makes the camera spin, or raise it for a slow desktop mouse."
+
+/// FEEL_LOW is the lowest sensitivity on the slider.
+pub const FEEL_LOW: f64 = 0.005
+
+/// FEEL_HIGH is the highest sensitivity on the slider.
+pub const FEEL_HIGH: f64 = 2.0
+
+/// FEEL_TICKS is the position at the right end of the slider.
+pub const FEEL_TICKS: f64 = 1000.0
+
+/// FEEL_NORMAL is the sensitivity to use when the field holds no number.
+priv const FEEL_NORMAL: f64 = 0.12
+
+/// FEEL_NEAR is how many times larger or smaller than a preset a sensitivity can be and still have its name.
+priv const FEEL_NEAR: f64 = 1.25
+
+/// FeelPreset is a sensitivity with a name.
+pub struct FeelPreset {
+    /// label is the text of the button.
+    pub label: str,
+    /// value is the sensitivity.
+    pub value: f64,
+}
+
+/// FEEL_PRESETS lists the presets from slow to fast.
+pub const FEEL_PRESETS: [FeelPreset; 5] = [
+    FeelPreset { label: "Very slow", value: 0.02 }, FeelPreset { label: "Slow", value: 0.05 }, FeelPreset { label: "Normal", value: 0.12 },
+    FeelPreset { label: "Fast", value: 0.25 }, FeelPreset { label: "Very fast", value: 0.5 },
+]
+
+/// CameraFeel is the state of the Camera feel card. The slider is logarithmic. The field holds the exact value.
+@derive(Eq)
+pub struct CameraFeel {
+    /// field is the text of the field.
+    pub field: str,
+    /// position is the place of the slider, from 0 to FEEL_TICKS.
+    pub position: f64,
+    /// summary is the line under the slider.
+    pub summary: str,
+}
+
+/// feel_position returns the slider position of a sensitivity.
+pub fn feel_position(value: f64) -> f64 {
+    let kept = std.num.clamp(value, FEEL_LOW, FEEL_HIGH)
+    std.num.clamp(FEEL_TICKS * (kept / FEEL_LOW).log2() / (FEEL_HIGH / FEEL_LOW).log2(), 0.0, FEEL_TICKS)
+}
+
+/// feel_value returns the sensitivity at a slider position.
+pub fn feel_value(position: f64) -> f64 { FEEL_LOW * (FEEL_HIGH / FEEL_LOW).pow(std.num.clamp(position, 0.0, FEEL_TICKS) / FEEL_TICKS) }
+
+/// feel_name returns the name of the preset closest to a sensitivity, or Custom when none is close.
+pub fn feel_name(value: f64) -> str {
+    // Find the closest preset. The slower one wins a tie.
+    if !value.is_finite() || value <= 0.0 { return "Custom" }
+    let best: u64 = 0
+    for at in 1..FEEL_PRESETS.len() { if feel_distance(value, at) < feel_distance(value, best) { best = at } }
+
+    // Name it if it is close.
+    if feel_distance(value, best) <= FEEL_NEAR.log2() { FEEL_PRESETS[best].label.clone() } else { "Custom" }
+}
+
+/// feel_distance returns how far a sensitivity is from a preset on the slider's scale.
+priv fn feel_distance(value: f64, at: u64) -> f64 { (value / FEEL_PRESETS[at].value).log2().abs() }
+
+/// feel_summary returns the line for a sensitivity.
+priv fn feel_summary(value: f64) -> str { "Current: ${short_number(value, 3)} (${feel_name(value)})" }
+
+/// typed_feel returns the sensitivity in a field, or the normal one if the field holds no positive number.
+priv fn typed_feel(field: str) -> f64 {
+    if parse_number(field, "") is .Ok(value) { if value > 0.0 { return value } }
+    FEEL_NORMAL
+}
+
+/// new returns the card for a saved sensitivity.
+pub fn CameraFeel.new(field: str) -> CameraFeel {
+    let value = typed_feel(field)
+    CameraFeel { field: field.clone(), position: feel_position(value), summary: feel_summary(value) }
+}
+
+/// type_text changes the text of the field, and moves the slider. Save the field when the person presses Enter.
+pub fn CameraFeel.type_text(mut feel: CameraFeel, field: str) { feel = CameraFeel.new(field) }
+
+/// drag moves the slider. The field keeps its text until the person lets go.
+pub fn CameraFeel.drag(mut feel: CameraFeel, position: f64) {
+    feel.position = position
+    feel.summary = feel_summary(feel_value(position))
+}
+
+/// release ends a drag of the slider. Save the field afterwards.
+pub fn CameraFeel.release(mut feel: CameraFeel) { feel.choose(feel_value(feel.position)) }
+
+/// choose sets a sensitivity, such as a preset, and limits it to the slider. Save the field afterwards.
+pub fn CameraFeel.choose(mut feel: CameraFeel, value: f64) {
+    let kept = feel_value(feel_position(value))
+    feel = CameraFeel { field: short_number(kept, 4), position: feel_position(kept), summary: feel_summary(kept) }
+}

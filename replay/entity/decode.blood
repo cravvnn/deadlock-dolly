@@ -1,0 +1,93 @@
+namespace dolly_replay.entity
+
+/// MAX_ENTITIES is how many entities a match can have at a time.
+pub const MAX_ENTITIES: u64 = 16384
+
+/// SERIAL_BITS is the size of a serial.
+priv const SERIAL_BITS: u64 = 17
+
+/// Parsed holds the entries of a message.
+@derive(Eq)
+pub struct Parsed {
+    /// ops holds the entries in the order of their entities.
+    pub ops: Vec<Op> = [],
+    /// sizes holds the number of bits of each list of fields.
+    pub sizes: Vec<u32> = [],
+}
+
+/// parse reads the entity data of a message for a state, which it does not change. Count is the number of entries.
+pub fn parse(model: Model, state: State, data: [u8], count: u64) -> Parsed fails { EntityError } {
+    // Entries name their entities in order.
+    let parsed = Parsed {}
+    let r = dolly_replay.bitio.BitReader.new(data)
+    let next: u64 = 0
+    for _ in 0..count {
+        // An entry starts with the distance from the last entity.
+        let .Ok(distance) = try r.read_ubitvar() else { fail EntityError { reason: .CutShort } }
+        let place = next + distance.to_u64()
+        if place >= MAX_ENTITIES { fail EntityError { reason: .BadIndex } }
+        let index = place.to_u32()
+        next = place + 1
+
+        // Two bits hold the action.
+        let .Ok(command) = try r.read_bits(2) else { fail EntityError { reason: .CutShort, index: .Some(index) } }
+        let action: Action = match command {
+            0 => {
+                if state.entities[place] is .Some(entity) {
+                    .Update { class: entity.class, changes: read_changes(model, .Some(index), entity.class, mut r, mut parsed.sizes)? }
+                } else { fail EntityError { reason: .UnknownEntity, index: .Some(index) } }
+            },
+            1 => .Leave,
+            2 => read_create(model, index, mut r, mut parsed.sizes)?,
+            _ => .Delete,
+        }
+        parsed.ops.push(Op { index, action })
+    }
+    parsed
+}
+
+/// decode_fields reads the fields of an entity on their own, as in a baseline. Index names the entity for errors.
+pub fn decode_fields(model: Model, index: Option<u32>, class: u32, data: [u8]) -> Fields fails { EntityError } {
+    // The size does not matter here.
+    let sizes: Vec<u32> = []
+    let r = dolly_replay.bitio.BitReader.new(data)
+    let fields = Fields.new()
+    fields.apply(read_changes(model, index, class, mut r, mut sizes)?)
+    fields
+}
+
+/// read_create reads the rest of an entry that creates an entity.
+priv fn read_create(model: Model, index: u32, mut r: dolly_replay.bitio.BitReader, mut sizes: Vec<u32>) -> Action fails { EntityError } {
+    // Three numbers come before the fields.
+    let cut = EntityError { reason: .CutShort, index: .Some(index) }
+    let .Ok(class) = try r.read_bits(model.schema.class_bits) else { fail cut }
+    let .Ok(serial) = try r.read_bits(SERIAL_BITS) else { fail cut }
+    let .Ok(extra) = try r.read_uvarint32() else { fail cut }
+    .Create { class, serial, extra, changes: read_changes(model, .Some(index), class, mut r, mut sizes)? }
+}
+
+/// read_changes reads a list of fields: all paths, then all values. It appends the number of bits to the sizes.
+priv fn read_changes(
+    model: Model, index: Option<u32>, class: u32, mut r: dolly_replay.bitio.BitReader, mut sizes: Vec<u32>,
+) -> Vec<Change> fails { EntityError } {
+    // Read the paths.
+    let start = r.pos()
+    let error = EntityError { reason: .UnknownClass, index, class: .Some(class) }
+    let .Some(layout) = model.layouts.get_view(class) else { fail error }
+    let paths = try { dolly_replay.s2.read_paths(mut r)? } catch {
+        dolly_replay.s2.FieldError.BadPath => fail EntityError { reason: .BadPath, ..error },
+        dolly_replay.bitio.BitError.Overflow => fail EntityError { reason: .CutShort, ..error },
+        dolly_replay.bitio.BitError.Varint | dolly_replay.bitio.BitError.TextTooLong => fail EntityError { reason: .BadPath, ..error },
+    }
+
+    // Read a value for each path.
+    let changes = Vec.with_capacity<Change>(paths.len())
+    for path in paths {
+        let .Some(leaf) = leaf_at(model, layout, path) else { fail EntityError { reason: .BadPath, path: .Some(path), ..error } }
+        let read = try dolly_replay.s2.Value.read(mut r, leaf.decoder)
+        let .Ok(value) = read else { fail EntityError { reason: .BadValue, path: .Some(path), ..error } }
+        changes.push(Change { path, value, role: leaf.role, field: .Some(leaf.field) })
+    }
+    sizes.push((r.pos() - start).to_u32())
+    changes
+}

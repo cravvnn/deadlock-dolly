@@ -1,0 +1,192 @@
+/// Tiled optical still capture transaction state machine and atomic output writer.
+namespace dolly_media.tiled_still
+
+/// CvarEntry stores one journaled CVAR name and its saved value for unconditional restore.
+@derive(Eq)
+pub struct CvarEntry {
+    /// name is the Source 2 CVAR name.
+    pub name: str,
+    /// saved_value is the original value captured before override.
+    pub saved_value: f64,
+}
+
+/// CapturePhase models the lifecycle of a tiled or optical still transaction.
+@derive(Eq)
+pub enum CapturePhase {
+    /// Idle means no capture is running.
+    Idle,
+    /// Preparing means anti-seam CVARs and exposure pin are being journaled.
+    Preparing,
+    /// Capturing tracks active progress across tiles or optical sub-frames.
+    Capturing {
+        /// completed is the count of finished tiles or samples.
+        completed: u64,
+        /// total is the total planned tile or sample count.
+        total: u64,
+    },
+    /// Stitching means linear bands are being cross-faded and encoded.
+    Stitching,
+    /// Completed holds the primary output PNG path.
+    Completed(str),
+    /// Cancelled means the user cancelled; CVARs must be restored.
+    Cancelled,
+    /// Failed holds the error message; CVARs must be restored.
+    Failed(str),
+}
+
+/// TiledStillTx tracks anti-seam CVAR journaling and capture lifecycle transitions.
+@derive(Eq)
+pub struct TiledStillTx {
+    /// phase is the current capture lifecycle state.
+    pub phase: CapturePhase = .Idle,
+    /// journal stores every modified CVAR so cleanup restores original values unconditionally.
+    pub journal: Vec<CvarEntry> = [],
+    /// cvars_restored reports whether every journaled CVAR has been restored.
+    pub cvars_restored: bool = true,
+    /// clock_frozen reports whether replay/weather time is locked for the run.
+    pub clock_frozen: bool = false,
+    /// exposure_pinned reports whether auto-exposure is locked to the metering frame.
+    pub exposure_pinned: bool = false,
+}
+
+/// begin transitions Idle to Preparing and marks clock freeze and exposure pin active.
+pub fn TiledStillTx.begin(mut tx: TiledStillTx, total_tiles: u64) -> TiledStillTx fails { TiledStillError } {
+    // Reject active runs and initialize journaling, clock freeze, and exposure pin.
+    if total_tiles == 0 { fail TiledStillError.InvalidResolution }
+    if !(tx.phase is .Idle || tx.phase is .Completed(_) || tx.phase is .Cancelled || tx.phase is .Failed(_)) {
+        fail TiledStillError.InvalidTransition { state: tx.phase_name() }
+    }
+    tx.phase = .Preparing
+    tx.journal = []
+    tx.cvars_restored = false
+    tx.clock_frozen = true
+    tx.exposure_pinned = true
+    tx.clone()
+}
+
+/// journal_cvar records an original CVAR value before overriding it.
+pub fn TiledStillTx.journal_cvar(mut tx: TiledStillTx, name: str, saved_value: f64) {
+    for entry in tx.journal {
+        if entry.name == name { return }
+    }
+    tx.journal.push(CvarEntry { name: name.clone(), saved_value })
+}
+
+/// start_capturing transitions Preparing to Capturing(0, total).
+pub fn TiledStillTx.start_capturing(mut tx: TiledStillTx, total: u64) fails { TiledStillError } {
+    if !(tx.phase is .Preparing) {
+        fail TiledStillError.InvalidTransition { state: tx.phase_name() }
+    }
+    tx.phase = .Capturing { completed: 0, total: std.num.max(1, total) }
+}
+
+/// record_tile advances capture progress by one tile.
+pub fn TiledStillTx.record_tile(mut tx: TiledStillTx) fails { TiledStillError } {
+    let CapturePhase.Capturing { completed, total } = tx.phase else {
+        fail TiledStillError.InvalidTransition { state: tx.phase_name() }
+    }
+    let next = std.num.min(total, completed + 1)
+    tx.phase = if next >= total { .Stitching } else { .Capturing { completed: next, total } }
+}
+
+/// finish marks the transaction Completed and releases lock flags once CVARs are restored.
+pub fn TiledStillTx.finish(mut tx: TiledStillTx, output_path: str) fails { TiledStillError } {
+    if !(tx.phase is .Stitching || tx.phase is .Capturing { .. }) {
+        fail TiledStillError.InvalidTransition { state: tx.phase_name() }
+    }
+    tx.phase = .Completed(output_path.clone())
+    tx.clock_frozen = false
+    tx.exposure_pinned = false
+}
+
+/// cancel transitions any active capture to Cancelled and clears lock flags.
+pub fn TiledStillTx.cancel(mut tx: TiledStillTx) {
+    tx.phase = .Cancelled
+    tx.clock_frozen = false
+    tx.exposure_pinned = false
+}
+
+/// fail_tx transitions any active capture to Failed with message and clears lock flags.
+pub fn TiledStillTx.fail_tx(mut tx: TiledStillTx, message: str) {
+    tx.phase = .Failed(message.clone())
+    tx.clock_frozen = false
+    tx.exposure_pinned = false
+}
+
+/// mark_cvars_restored marks the CVAR journal restored and clears saved entries.
+pub fn TiledStillTx.mark_cvars_restored(mut tx: TiledStillTx) -> Vec<CvarEntry> {
+    // Snapshot journaled entries and clear lock flags.
+    let out = tx.journal.clone()
+    tx.journal = []
+    tx.cvars_restored = true
+    tx.clock_frozen = false
+    tx.exposure_pinned = false
+    out
+}
+
+/// phase_name returns a short diagnostic name for the current phase.
+pub fn TiledStillTx.phase_name(tx: TiledStillTx) -> str {
+    match tx.phase {
+        .Idle => "Idle",
+        .Preparing => "Preparing",
+        .Capturing { .. } => "Capturing",
+        .Stitching => "Stitching",
+        .Completed(_) => "Completed",
+        .Cancelled => "Cancelled",
+        .Failed(_) => "Failed",
+    }
+}
+
+/// TiledStillManifest is the JSON metadata written beside still_tiled.png.
+@derive(Eq, std.Json)
+pub struct TiledStillManifest {
+    /// width is the final output width in pixels.
+    pub width: u64,
+    /// height is the final output height in pixels.
+    pub height: u64,
+    /// ssaa is the supersampling mode (1, 2, or 4).
+    pub ssaa: u64,
+    /// cols is the tile grid column count.
+    pub cols: u64,
+    /// rows is the tile grid row count.
+    pub rows: u64,
+    /// odt is the output display transform name.
+    pub odt: str,
+    /// projection_unstitched records that off-axis shear was kept per tile.
+    pub projection_unstitched: bool = true,
+}
+
+/// write_tiled_still_outputs writes still_tiled.png and tiled_still_manifest.json atomically.
+pub fn write_tiled_still_outputs(
+    output_dir: str, final_img: LinearRgbImage, cols: u64, rows: u64, ssaa: u64, odt: str = "reinhard",
+) -> (str, str) needs { std.sys.Fs } fails { TiledStillError } {
+    // Encode final linear image to sRGB PNG bytes.
+    let png_path = std.path.join(output_dir, "still_tiled.png")
+    let manifest_path = std.path.join(output_dir, "tiled_still_manifest.json")
+    let srgb = srgb_encode_linear(final_img, odt)
+    let png_bytes = encode_rgb_png(final_img.width, final_img.height, srgb)?
+
+    // Encode companion tiled still manifest JSON.
+    let manifest = TiledStillManifest {
+        width: final_img.width,
+        height: final_img.height,
+        ssaa,
+        cols,
+        rows,
+        odt: odt.clone(),
+    }
+    let manifest_bytes = std.bytes.of_str(std.json.encode_pretty(manifest))
+
+    // Publish PNG and manifest atomically via staged rename.
+    try {
+        dolly_media.aov_export.exr_io.publish_file(png_path, png_bytes)?
+    } catch {
+        std.sys.IoError { .. } => fail TiledStillError.IoFailed { path: png_path.clone() },
+    }
+    try {
+        dolly_media.aov_export.exr_io.publish_file(manifest_path, manifest_bytes)?
+    } catch {
+        std.sys.IoError { .. } => fail TiledStillError.IoFailed { path: manifest_path.clone() },
+    }
+    (png_path, manifest_path)
+}

@@ -1,0 +1,116 @@
+namespace dolly_anim.face
+
+/// TakeSettings says how a captured take becomes pose keys.
+@derive(Eq)
+pub struct TakeSettings {
+    /// start is the time of the timeline at which the take begins, in seconds.
+    pub start: f64 = 0.0,
+    /// thinning says how many keys the take gets.
+    pub thinning: Thinning = Thinning {},
+    /// ease says how the pose moves from one new key to the next.
+    pub ease: dolly_anim.timeline.Ease = dolly_anim.timeline.SMOOTH,
+    /// base is the pose under the face where the character has no keys.
+    pub base: dolly_anim.rig.Pose = dolly_anim.rig.Pose {},
+    /// keeps_body puts the face on top of the body animation. Old keys that only move the face go, and keys of the body between them get the captured face.
+    /// Without it, every new key holds the base pose, and old keys stay as they are.
+    pub keeps_body: bool = true,
+}
+
+/// with_face_take returns a timeline with a captured take as pose keys of a character, and the number of those keys.
+/// The first sample lies at the start. Samples past the end of the longest timeline are left out.
+pub fn with_face_take(
+    timeline: dolly_anim.timeline.Timeline, uid: u32, samples: [FaceSample], settings: TakeSettings,
+) -> (dolly_anim.timeline.Timeline, u64) fails { dolly_anim.timeline.TimelineError, dolly_anim.rig.RigError } {
+    // Choose the samples that become keys.
+    let out = timeline.checked()?
+    let kept = thinned(samples, settings.thinning)
+    if kept.is_empty() { return (out, 0) }
+    let origin = kept[0].time
+    let take: Vec<FaceSample> = []
+    for sample in kept {
+        let time = key_time(settings.start, sample.time - origin)
+        if time > dolly_anim.timeline.TIME.high { break }
+        if !take.is_empty() && (time - take[take.len() - 1].time).abs() < dolly_anim.timeline.SAME_TIME { continue }
+        take.push(FaceSample { time, patch: sample.patch.clone() })
+    }
+    if take.is_empty() { return (out, 0) }
+
+    // Put every key on the base pose.
+    if !settings.keeps_body {
+        for key in take { out = out.capture_pose(uid, key.time, key.patch.onto(settings.base)?, settings.ease, .Follow)?.0 }
+        return (out, take.len())
+    }
+
+    // Move the captured face into the keys of the body, then add keys on top of the body between them.
+    let dense: Vec<FaceSample> = []
+    for sample in samples { dense.push(FaceSample { time: key_time(settings.start, sample.time - origin), patch: sample.patch.clone() }) }
+    dense.sort_by_key { sample => sample.time }
+    out = with_face_replaced(out, uid, (take[0].time, take[take.len() - 1].time), dense)?
+    let body = out.clone()
+    for key in take { out = out.capture_pose(uid, key.time, key.patch.onto(body_at(out, body, uid, key.time, settings.base)?)?, settings.ease, .Follow)?.0 }
+    (out, take.len())
+}
+
+/// key_time returns the time of a key in the timeline, rounded to the four decimals that are saved.
+priv fn key_time(start: f64, since: f64) -> f64 { dolly_anim.rounded(std.num.max(0.0f64, start + since), 4) }
+
+/// with_face_replaced returns the timeline without the keys of a character in a span that only move its face. The other keys there get the captured face.
+priv fn with_face_replaced(
+    timeline: dolly_anim.timeline.Timeline, uid: u32, span: (f64, f64), dense: [FaceSample],
+) -> dolly_anim.timeline.Timeline fails { dolly_anim.timeline.TimelineError, dolly_anim.rig.RigError } {
+    let (low, high) = (span.0 - dolly_anim.timeline.SAME_TIME, span.1 + dolly_anim.timeline.SAME_TIME)
+    let poses: Vec<dolly_anim.timeline.PoseKey> = []
+    for key in timeline.poses {
+        let is_inside = key.uid == uid && key.time >= low && key.time <= high
+        if is_inside && moves_only_face(key) { continue }
+        let pose = if is_inside { patch_at(dense, key.time).onto(key.pose)? } else { key.pose.clone() }
+        poses.push(dolly_anim.timeline.PoseKey { pose, ..key.clone() })
+    }
+    (dolly_anim.timeline.Timeline { poses: move poses, ..timeline.clone() }).checked()?
+}
+
+/// moves_only_face reports whether a key holds nothing but the face and the angle of the head.
+priv fn moves_only_face(key: dolly_anim.timeline.PoseKey) -> bool {
+    // Look for a part that no face can move.
+    if key.cloth is .Some(_) { return false }
+    if key.pose != (dolly_anim.rig.Pose { details: key.pose.details.clone(), controls: key.pose.controls }) { return false }
+    if key.pose.details.has(.Hands) || key.pose.details.has(.Extras) { return false }
+
+    // Look for another control.
+    let controls = key.pose.controls
+    for control in [dolly_anim.rig.Control.HeadYaw, dolly_anim.rig.Control.HeadPitch, dolly_anim.rig.Control.HeadRoll] { controls[control.index()] = 0.0 }
+    controls == [0.0; 16]
+}
+
+/// patch_at returns the captured face at a time, given samples in order of time. The first and the last hold.
+priv fn patch_at(samples: [FaceSample], time: f64) -> FacePatch {
+    // Hold the ends.
+    let last = samples.len() - 1
+    if time <= samples[0].time { return samples[0].patch.clone() }
+    if time >= samples[last].time { return samples[last].patch.clone() }
+
+    // Find the first sample that is not earlier, and blend with the one before it.
+    let (low, high) = (1u64, last)
+    while low < high {
+        let middle = (low + high) / 2
+        if samples[middle].time < time { low = middle + 1 } else { high = middle }
+    }
+    let start = samples[low - 1].time
+    samples[low - 1].patch.between(samples[low].patch, (time - start) / (samples[low].time - start))
+}
+
+/// body_at returns the pose of the body under a new key, given the timeline with the keys added so far and the one before the first of them.
+priv fn body_at(
+    timeline: dolly_anim.timeline.Timeline, body: dolly_anim.timeline.Timeline, uid: u32, time: f64, base: dolly_anim.rig.Pose,
+) -> dolly_anim.rig.Pose fails { dolly_anim.timeline.TimelineError } {
+    // Take the pose that plays, or the base pose when no key exists.
+    let out = body.pose_at(uid, time)? ?? base.clone()
+
+    // Keep the cloth of a key that the new one replaces, or the cloth that plays.
+    if timeline.key_at(.Poses, uid, time) is .Some(key) && timeline.poses[key.at].cloth is .Some(cloth) {
+        out.cloth = cloth
+    } else if body.cloth_at(uid, time) is .Some(cloth) {
+        out.cloth = cloth
+    }
+    out
+}

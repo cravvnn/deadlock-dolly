@@ -1,0 +1,223 @@
+namespace dolly_core.runtime.env
+
+/// CAPTURE_MODE names the player layer color sequence capture protocol.
+pub const CAPTURE_MODE: str = "color-sequence-v3"
+/// OWNER_LAYOUT_CLASS is the scene node class queried for m_pOwner.
+pub const OWNER_LAYOUT_CLASS: str = "CGameSceneNode"
+/// OWNER_FIELD_NAME is the owner pointer field name inside CGameSceneNode.
+pub const OWNER_FIELD_NAME: str = "m_pOwner"
+/// PARENT_FIELD_NAME is the parent pointer field name inside CGameSceneNode.
+pub const PARENT_FIELD_NAME: str = "m_pParent"
+/// ENTITY_LAYOUT_CLASS is the entity base class queried for m_pGameSceneNode.
+pub const ENTITY_LAYOUT_CLASS: str = "C_BaseEntity"
+/// ENTITY_SCENE_NODE_FIELD is the scene node pointer field inside C_BaseEntity.
+pub const ENTITY_SCENE_NODE_FIELD: str = "m_pGameSceneNode"
+/// SCENE_NODE_FIELD_OFFSET is the fallback scene node offset.
+pub const SCENE_NODE_FIELD_OFFSET: i64 = 816
+/// MARKER_NAME is the player layer capture request marker filename.
+pub const MARKER_NAME: str = "dolly_owner_start.txt"
+/// STATUS_NAME is the player layer capture status filename.
+pub const STATUS_NAME: str = "dolly_owner_status.txt"
+/// PACING_NAME is the player layer capture pacing report filename.
+pub const PACING_NAME: str = "dolly_owner_pacing.txt"
+/// STOP_NAME is the player layer capture stop sentinel filename.
+pub const STOP_NAME: str = "dolly_owner_stop.txt"
+/// BUNDLE_NAME is the raw player layer color frame bundle filename.
+pub const BUNDLE_NAME: str = "dolly_owner_color_frame.bin"
+/// META_NAME is the player layer frame metadata filename.
+pub const META_NAME: str = "dolly_owner_frame_meta.bin"
+/// BUNDLE_MAGIC is the 64-bit magic identifier for player layer frame bundles.
+pub const BUNDLE_MAGIC: u64 = 0x314641524C4F4344
+/// MAX_ENGINE_FPS is the maximum supported fixed-step engine frame rate.
+pub const MAX_ENGINE_FPS: f64 = 600.0
+/// MAX_SHOT_SIDECAR_BYTES caps shot.json sidecar reads at 40 MiB.
+pub const MAX_SHOT_SIDECAR_BYTES: u64 = 40 * 1024 * 1024
+/// DIAGNOSTIC_LIMIT caps preserved diagnostic text reads at 64 KiB.
+pub const DIAGNOSTIC_LIMIT: u64 = 64 * 1024
+
+/// MIN_SCHEMA_OFFSET is the lowest accepted field offset from schema layout text.
+priv const MIN_SCHEMA_OFFSET: i64 = 8
+/// MAX_SCHEMA_OFFSET is the highest accepted field offset from schema layout text.
+priv const MAX_SCHEMA_OFFSET: i64 = 0x4000
+
+/// PlayerLayerError reports why a player layer setup or validation step failed.
+@derive(Eq)
+pub struct PlayerLayerError {
+    /// message explains the failure for the user.
+    pub message: str,
+}
+
+/// pl_err constructs a PlayerLayerError from message.
+priv fn pl_err(message: str) -> PlayerLayerError { PlayerLayerError { message: message.clone() } }
+
+/// PlayerLayerHost abstracts filesystem access for player layer capture control.
+pub trait PlayerLayerHost {
+    /// rt_pl_free_bytes returns free bytes available under deployment_dir.
+    fn rt_pl_free_bytes(mut host: Self, deployment_dir: str) -> u64 fails { PlayerLayerError }
+    /// rt_pl_write_text writes text atomically to path.
+    fn rt_pl_write_text(mut host: Self, path: str, content: str) fails { PlayerLayerError }
+    /// rt_pl_read_text reads text from path, or none when absent.
+    fn rt_pl_read_text(mut host: Self, path: str) -> Option<str> fails { PlayerLayerError }
+    /// rt_pl_remove removes path if present.
+    fn rt_pl_remove(mut host: Self, path: str)
+}
+
+/// PacingInfo holds parsed frame pacing counters reported by the player layer capture.
+@derive(Copy, Eq)
+pub struct PacingInfo {
+    /// request_id identifies the capture request when present.
+    pub request_id: i64 = 0,
+    /// captured is the number of frames captured.
+    pub captured: i64 = 0,
+    /// dropped is the number of frames dropped.
+    pub dropped: i64 = 0,
+    /// expected is the total requested frame count.
+    pub expected: i64 = 0,
+}
+
+/// parse_owner_offset extracts CGameSceneNode.m_pOwner byte offset from schema console output.
+pub fn parse_owner_offset(layout_text: str) -> i64 fails { PlayerLayerError } {
+    parse_schema_field_offset(layout_text, OWNER_FIELD_NAME)?
+}
+
+/// parse_parent_offset extracts optional CGameSceneNode.m_pParent byte offset from schema output.
+pub fn parse_parent_offset(layout_text: str) -> Option<i64> {
+    (try parse_schema_field_offset(layout_text, PARENT_FIELD_NAME)).ok()
+}
+
+/// parse_scene_node_offset extracts C_BaseEntity.m_pGameSceneNode byte offset from schema output.
+pub fn parse_scene_node_offset(layout_text: str) -> i64 fails { PlayerLayerError } {
+    parse_schema_field_offset(layout_text, ENTITY_SCENE_NODE_FIELD)?
+}
+
+/// parse_schema_field_offset scans whitespace-separated schema dump lines for a root field offset.
+priv fn parse_schema_field_offset(layout_text: str, field: str) -> i64 fails { PlayerLayerError } {
+    // Match rows shaped like: [+] <outer> <offset> <kind> <m_field> <type>.
+    let lines = std.text.split(layout_text, "\n")
+    for line in lines {
+        let trimmed = std.text.trim(line)
+        if trimmed.is_empty() || trimmed.starts_with("+") { continue }
+        let tokens = split_ws(trimmed)
+        if tokens.len() < 5 { continue }
+        if tokens[3] != field { continue }
+        let outer = (try std.num.parse_i64(tokens[0])).ok() ?? -1
+        if outer != 0 { continue }
+        let .Some(offset) = (try std.num.parse_i64(tokens[1])).ok() else { continue }
+        if offset < MIN_SCHEMA_OFFSET || offset > MAX_SCHEMA_OFFSET {
+            fail pl_err("$field is outside the reviewed offset range.")
+        }
+        return offset
+    }
+    fail pl_err("The game did not report $field; the player layer is unavailable.")
+}
+
+/// validate_shot_sidecar_size enforces that a color take's shot.json sidecar fits in 40 MiB.
+pub fn validate_shot_sidecar_size(byte_len: u64) fails { PlayerLayerError } {
+    if byte_len == 0 || byte_len > MAX_SHOT_SIDECAR_BYTES {
+        fail pl_err("color metadata exceeds the read budget")
+    }
+}
+
+/// validate_engine_rate validates fps, speed, and optional motion blur sub_steps and returns the derived fixed-step engine FPS.
+pub fn validate_engine_rate(fps: i64, speed: f64, sub_steps: i64 = 1) -> f64 fails { PlayerLayerError } {
+    // Reject non-positive inputs and enforce MAX_ENGINE_FPS with motion blur sub-steps.
+    if fps <= 0 || !speed.is_finite() || speed <= 0.0 {
+        fail pl_err("Player layer capture requires positive fps and speed.")
+    }
+    let steps = if sub_steps > 1 { sub_steps } else { 1 }
+    let engine_fps = fps.to_f64() * steps.to_f64() / speed
+    if !engine_fps.is_finite() || engine_fps > MAX_ENGINE_FPS + 1e-6 {
+        if steps > 1 {
+            fail pl_err("The Players layer with motion blur exceeds the maximum engine frame rate.")
+        }
+        fail pl_err("Player layer capture exceeds the maximum engine frame rate.")
+    }
+    engine_fps
+}
+
+/// edge_aa_metadata_value returns the EXR dollyEdgeAA attribute string value.
+pub fn edge_aa_metadata_value(edge_aa: bool) -> str { if edge_aa { "1" } else { "0" } }
+
+/// validate_capture_target ensures a capture target is players or npcs.
+pub fn validate_capture_target(target: str) fails { PlayerLayerError } {
+    if target != "players" && target != "npcs" {
+        fail pl_err("Unsupported capture target: $target")
+    }
+}
+
+/// required_bundle_bytes computes the raw linear RGBA16F byte budget for frames.
+pub fn required_bundle_bytes(width: u64, height: u64, frames: u64) -> u64 fails { PlayerLayerError } {
+    if width == 0 || height == 0 || frames == 0 {
+        fail pl_err("Player layer capture dimensions and frame count must be positive.")
+    }
+    let per_frame = width * height * 8
+    per_frame * frames + 4096
+}
+
+/// validate_linear_rgba16f_size checks that a raw pixel buffer matches width x height RGBA16F.
+pub fn validate_linear_rgba16f_size(width: u64, height: u64, pixel_len: u64) fails { PlayerLayerError } {
+    if width == 0 || height == 0 || pixel_len != width * height * 8 {
+        fail pl_err("Player layer frame pixel buffer has an unexpected size.")
+    }
+}
+
+/// marker_text formats the dolly_owner_start.txt control marker payload.
+pub fn marker_text(
+    owner_offset: i64, frames: i64, back_offset: i64 = SCENE_NODE_FIELD_OFFSET,
+    request_id: str = "", parent_offset: Option<i64> = .None, target: str = "players",
+) -> str {
+    // Emit required capture mode, target kind, and schema offsets.
+    let clean_target = if target == "npcs" { "npcs" } else { "players" }
+    let lines: Vec<str> = [
+        "mode=$CAPTURE_MODE",
+        "target=$clean_target",
+        "owner_offset=$owner_offset",
+        "back_offset=$back_offset",
+        "frames=$frames",
+    ]
+    if parent_offset is .Some(parent) { lines.push("parent_offset=$parent") }
+    if !std.text.trim(request_id).is_empty() { lines.push("request_id=${std.text.trim(request_id)}") }
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// parse_pacing_text parses key=value counters from dolly_owner_pacing.txt.
+pub fn parse_pacing_text(text: str) -> PacingInfo {
+    let info = PacingInfo {}
+    for line in std.text.split(text, "\n") {
+        let .Some(eq) = (try std.text.find(line, "=")).ok() else { continue }
+        let key = std.text.trim(line[..eq].clone())
+        let val = (try std.num.parse_i64(std.text.trim(line[eq + 1..].clone()))).ok() ?? 0
+        match key {
+            "request_id" => info.request_id = val,
+            "captured" => info.captured = val,
+            "dropped" => info.dropped = val,
+            "expected" => info.expected = val,
+            _ => {},
+        }
+    }
+    info
+}
+
+/// capture_status reads and trims status text, optionally filtering by request_id prefix.
+pub fn capture_status<H: PlayerLayerHost>(
+    mut host: H, deployment_dir: str, request_id: str = "",
+) -> str fails { PlayerLayerError } {
+    let raw = host.rt_pl_read_text("$deployment_dir/$STATUS_NAME")? ?? ""
+    let trimmed = std.text.trim(raw)
+    if request_id.is_empty() || trimmed.is_empty() { return trimmed }
+    if trimmed.contains(request_id) { trimmed } else { "" }
+}
+
+/// split_ws splits a line into non-empty ASCII whitespace-delimited tokens.
+priv fn split_ws(line: str) -> Vec<str> {
+    // Scan byte spans separated by spaces or tabs.
+    let out: Vec<str> = []
+    let i: u64 = 0
+    while i < line.len() {
+        while i < line.len() && (line.byte(i) == ' ' || line.byte(i) == '\t') { i += 1 }
+        let start = i
+        while i < line.len() && line.byte(i) != ' ' && line.byte(i) != '\t' { i += 1 }
+        if i > start { out.push(line[start..i].clone()) }
+    }
+    out
+}

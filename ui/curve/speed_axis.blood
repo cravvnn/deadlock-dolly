@@ -1,0 +1,42 @@
+namespace dolly_ui.curve
+
+/// SPEED is the range of playback speeds.
+pub const SPEED: ValueRange = ValueRange { low: 0.05, high: 4.0 }
+
+/// SPEED_TICKS are the speeds that the speed axis marks, besides 1.
+pub const SPEED_TICKS: [f64; 6] = [0.05, 0.1, 0.25, 0.5, 2.0, 4.0]
+
+/// SPEED_SNAP is how close to normal speed a speed snaps to it.
+priv const SPEED_SNAP: f64 = 0.03
+
+/// speed_height returns the value of a speed on the axis. Each doubling adds 1.
+priv fn speed_height(speed: f64) -> f64 { std.num.clamp(speed, SPEED.low, SPEED.high).log2() }
+
+/// speed_plot returns the plot of the speed curve on a canvas.
+pub fn speed_plot(view: TimelineView, duration: f64, width: f64, height: f64, scale: f64) -> PlotBounds {
+    let (start, end) = view.window(duration)
+    PlotBounds { rect: plot_rect(width, height, scale), start, end, range: ValueRange { low: speed_height(SPEED.low), high: speed_height(SPEED.high) } }
+}
+
+/// speed_y returns the canvas y of a speed.
+pub fn PlotBounds.speed_y(plot: PlotBounds, speed: f64) -> f64 { plot.y_at(speed_height(speed)) }
+
+/// speed_at returns the speed at a canvas y, as snap_speed rounds it.
+pub fn PlotBounds.speed_at(plot: PlotBounds, y: f64) -> f64 { snap_speed(2.0f64.pow(plot.value_at(y))) }
+
+/// snap_speed moves a speed into range and rounds it to two decimals. A speed close to 1 becomes 1.
+pub fn snap_speed(speed: f64) -> f64 {
+    let kept = rounded(std.num.clamp(speed, SPEED.low, SPEED.high), 2)
+    if (kept - 1.0).abs() <= SPEED_SNAP { 1.0 } else { kept }
+}
+
+/// speed_text returns a speed as the axis shows it, such as 0.25x.
+pub fn speed_text(speed: f64) -> str { "${without_zeros(std.text.fmt_f64_fixed_ties_even(speed, 2))}x" }
+
+/// speed_labels returns the labels of the speed axis.
+pub fn PlotBounds.speed_labels(plot: PlotBounds, scale: f64) -> Vec<AxisLabel> {
+    let x = plot.rect.left - whole_px(scale, 8.0)
+    let labels: Vec<AxisLabel> = [AxisLabel { x, y: plot.speed_y(speed), side: .End, text: speed_text(speed) } for speed in SPEED_TICKS]
+    labels.push(AxisLabel { x, y: plot.speed_y(1.0), side: .End, text: speed_text(1.0) })
+    labels
+}

@@ -1,0 +1,89 @@
+namespace dolly_media.blender_rig
+
+/// BoneFamily says what a bone outside the body and the limbs belongs to.
+@derive(Copy, Eq)
+pub enum BoneFamily {
+    /// Prop is a weapon or a thing that the hero carries.
+    Prop,
+    /// Face is a part of the face.
+    Face,
+    /// Cloth is cloth, hair, a wing, a tail or something else that swings.
+    Cloth,
+}
+
+/// PROP_WORDS lists how the names of weapons and carried things start.
+priv const PROP_WORDS: [str; 30] = [
+    "weapon", "gun", "book", "suitcase", "umbrella", "purse", "holster", "bag", "mag", "magazine", "cocking", "bowtie", "shield", "sword", "blade", "bow",
+    "arrow", "lantern", "staff", "pistol", "rifle", "shotgun", "turret", "bomb", "grenade", "card", "coin", "object_hand", "plug", "lock",
+]
+
+/// CLOTH_WORDS lists how the names of swinging parts start.
+priv const CLOTH_WORDS: [str; 36] = [
+    "coat", "hair", "fur", "wing", "tail", "earring", "feather", "cape", "cloth", "skirt", "scarf", "flaps", "collar", "cable", "hose", "vine", "frog",
+    "belt", "ribbon", "tassel", "braid", "ponytail", "shawl", "fringe", "sleeve", "strap", "chain", "pendant", "belly", "surge", "segment", "piston", "flip",
+    "page", "front_cover", "back_cover",
+]
+
+/// FACE_WORDS lists the whole words for the parts of a face.
+priv const FACE_WORDS: [str; 16] = [
+    "eye", "brow", "eyebrow", "lid", "eyelid", "cheek", "lip", "mouth", "nose", "nostril", "chin", "jaw", "tongue", "teeth", "glasses", "cig",
+]
+
+/// HELPER_STARTS lists how the names of the game's helper bones start.
+priv const HELPER_STARTS: [str; 6] = ["attachhand_", "weaponik_", "weaponhier_", "chesthier_", "scapulaaim", "rib_inner"]
+
+/// HELPER_PARTS lists the parts that only the names of helper bones have.
+priv const HELPER_PARTS: [str; 6] = ["_helper", "muzzle_", "aimup_", "aimat_", "aimintent", "_target_"]
+
+/// HELPER_ENDS lists how the names of helper bones end.
+priv const HELPER_ENDS: [str; 7] = ["_iktarget", "_offset", "_notwist", "_jnt", "_target", "_slide", "pivot"]
+
+/// HELPER_NAMES lists whole names of helper bones.
+priv const HELPER_NAMES: [str; 6] = ["root_motion", "attachworld", "palm_l", "palm_r", "sole_l", "sole_r"]
+
+/// find reads the family from the name of a bone. A prop comes before a face, and a face before cloth.
+pub fn BoneFamily.find(name: str) -> Option<BoneFamily> {
+    // The order matters, because a name can hold several words.
+    let low = std.text.lower(name)
+    if has_word(low, PROP_WORDS, false) { return .Some(.Prop) }
+    if has_word(low, FACE_WORDS, true) { return .Some(.Face) }
+    if has_word(low, CLOTH_WORDS, false) { return .Some(.Cloth) }
+    .None
+}
+
+/// is_helper says whether a bone only helps the game and needs no control.
+pub fn is_helper(name: str) -> bool {
+    // Compare whole names, starts, parts and ends.
+    let low = std.text.lower(name)
+    if HELPER_NAMES.any({ word => low == word }) || HELPER_STARTS.any({ word => low.starts_with(word) }) { return true }
+    if HELPER_PARTS.any({ word => low.contains(word) }) || HELPER_ENDS.any({ word => low.ends_with(word) }) { return true }
+
+    // Some ends can have a side after them.
+    let core = if low.ends_with("_l") || low.ends_with("_r") { low[0..low.len() - 2].clone() } else { low.clone() }
+    if core.ends_with("_end") || core.ends_with("_fx") { return true }
+
+    // A twist can have a number after it.
+    let at = (try std.text.find_from(low, "_twist", 0)).ok()
+    while at is .Some(start) {
+        let after = start + "_twist".len()
+        if std.text.skip_bytes(low, after, { b => std.text.is_ascii_digit(b) }) == low.len() { return true }
+        at = (try std.text.find_from(low, "_twist", after)).ok()
+    }
+    false
+}
+
+/// has_word says whether one of the words stands at the start of the name or after an underscore.
+/// A whole word also needs an underscore, a digit or the end of the name after it.
+priv fn has_word(name: str, words: [str], is_whole: bool) -> bool {
+    let start: u64 = 0
+    for part in std.text.split(name, "_") {
+        for word in words {
+            if !name[start..].starts_with(word) { continue }
+            let after = start + word.len()
+            if !is_whole || after == name.len() || name[after..].starts_with("_") { return true }
+            if std.text.skip_bytes(name, after, { b => std.text.is_ascii_digit(b) }) > after { return true }
+        }
+        start += part.len() + 1
+    }
+    false
+}

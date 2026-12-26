@@ -1,0 +1,303 @@
+namespace dolly_ui.scene_stage.stage
+
+/// StageSetup holds live Stage mode map, hero, backdrop, lighting, and quiet-event preferences.
+@derive(Eq)
+pub struct StageSetup {
+    /// map_id is the live Stage map identifier (dl_hideout or dl_midtown).
+    pub map_id: str = HIDEOUT_MAP,
+    /// hero_name is the spawned player/stage hero label.
+    pub hero_name: str = "Abrams",
+    /// backdrop is the active Stage backdrop preset.
+    pub backdrop: str = "Map Default",
+    /// lighting_preset is the active Stage lighting setup.
+    pub lighting_preset: str = "Map Default",
+    /// pause_map_events silences STAGE_QUIET_CVARS matching stage_mode.py.
+    pub pause_map_events: bool = true,
+    /// hide_local_hero hides the local playable hero from the camera frame.
+    pub hide_local_hero: bool = true,
+}
+
+/// TimelineSummary holds counts and transport state for the Stage animation timeline.
+@derive(Copy, Eq)
+pub struct TimelineSummary {
+    /// duration_s is the timeline length in seconds in [1, 300].
+    pub duration_s: f64 = ANIM_DURATION_DEFAULT,
+    /// playhead_s is the current playhead time in seconds.
+    pub playhead_s: f64 = 0.0,
+    /// is_playing reports whether timeline playback is running.
+    pub is_playing: bool = false,
+    /// is_looping reports whether playback loops at duration_s.
+    pub is_looping: bool = true,
+    /// clip_count is the active animation clip strip count (0..64).
+    pub clip_count: u64 = 0,
+    /// pose_key_count is the active whole-pose key count (0..128).
+    pub pose_key_count: u64 = 0,
+    /// move_key_count is the active move key count (0..256).
+    pub move_key_count: u64 = 0,
+    /// fx_cue_count is the active FX cue count.
+    pub fx_cue_count: u64 = 0,
+}
+
+/// PoseEntry represents one saved pose in the pose library.
+@derive(Eq)
+pub struct PoseEntry {
+    /// id identifies the pose (user poses start at 100).
+    pub id: u32,
+    /// name is the display name (1..64 chars).
+    pub name: str,
+    /// hero_tag filters poses for a matching hero (empty means shared).
+    pub hero_tag: str = "",
+    /// mask is full, upper, face, or hands.
+    pub mask: str = "full",
+    /// is_builtin marks read-only built-in poses.
+    pub is_builtin: bool = false,
+}
+
+/// HeroTakeStatus tracks live hero performance take recording.
+@derive(Eq)
+pub enum HeroTakeStatus {
+    /// Idle means no hero take is recording.
+    Idle,
+    /// Recording tracks target hero name and recorded frame count.
+    Recording {
+        /// hero_name is the recorded hero.
+        hero_name: str,
+        /// frames is the captured frame count.
+        frames: u64,
+    },
+    /// Ready holds the finished take summary waiting to bake or discard.
+    Ready(str),
+}
+
+/// RagdollConfig holds XPBD settle parameters matching ragdoll_settle.py defaults.
+@derive(Copy, Eq)
+pub struct RagdollConfig {
+    /// gravity is downward acceleration.
+    pub gravity: f64 = RAGDOLL_GRAVITY,
+    /// dt is physics step duration in seconds.
+    pub dt: f64 = RAGDOLL_DT,
+    /// substeps is solver substeps per frame.
+    pub substeps: u32 = RAGDOLL_SUBSTEPS,
+    /// constraint_iters is XPBD passes per substep.
+    pub constraint_iters: u32 = RAGDOLL_ITERS,
+    /// damping is velocity damping factor.
+    pub damping: f64 = RAGDOLL_DAMPING,
+    /// friction is ground friction coefficient.
+    pub friction: f64 = RAGDOLL_FRICTION,
+    /// restitution is bounce coefficient.
+    pub restitution: f64 = RAGDOLL_RESTITUTION,
+    /// max_steps is the simulation step budget.
+    pub max_steps: u32 = RAGDOLL_MAX_STEPS,
+    /// settle_energy is the kinetic energy stop threshold.
+    pub settle_energy: f64 = RAGDOLL_SETTLE_ENERGY,
+    /// settle_speed is the RMS speed stop threshold.
+    pub settle_speed: f64 = RAGDOLL_SETTLE_SPEED,
+    /// hold_steps is consecutive quiet steps before stopping.
+    pub hold_steps: u32 = RAGDOLL_HOLD_STEPS,
+}
+
+/// RagdollStatus tracks the ragdoll settle solver state.
+@derive(Eq)
+pub enum RagdollStatus {
+    /// Idle means no settle run is active.
+    Idle,
+    /// Settling tracks current step out of max_steps.
+    Settling {
+        /// step is the current simulation step.
+        step: u32,
+        /// max_steps is the step budget.
+        max_steps: u32,
+    },
+    /// Settled holds the completion summary.
+    Settled(str),
+}
+
+/// StageConstraint describes one bone or object constraint matching stage_constraints.py.
+@derive(Eq)
+pub struct StageConstraint {
+    /// id uniquely identifies the constraint.
+    pub id: u32,
+    /// slave_uid is the driven object uid.
+    pub slave_uid: u64,
+    /// target_uid is the driving object uid (0 for world space).
+    pub target_uid: u64,
+    /// kind is parent, point, orient, or aim.
+    pub kind: str = "parent",
+    /// target_anchor is origin, pelvis, chest, head, hand_l, hand_r, muzzle, or bone.
+    pub target_anchor: str = "hand_r",
+    /// target_bone names a bone when target_anchor is "bone".
+    pub target_bone: str = "",
+    /// influence ranges from 0 to 1.
+    pub influence: f64 = 1.0,
+    /// maintain_offset preserves relative transform when attaching.
+    pub maintain_offset: bool = true,
+    /// is_muted temporarily disables this constraint.
+    pub is_muted: bool = false,
+}
+
+/// CollabRole names a peer's permission level inside a Stage Collab room.
+@derive(Copy, Eq)
+pub enum CollabRole {
+    /// Host owns the room and can change peer roles, summon, kick, and push timelines.
+    Host,
+    /// Editor can modify the shared Stage scene.
+    Editor,
+    /// Viewer has read-only access to the room.
+    Viewer,
+}
+
+/// key returns the serialized role name.
+pub fn CollabRole.key(role: CollabRole) -> str {
+    match role {
+        .Host => "host",
+        .Editor => "editor",
+        .Viewer => "viewer",
+    }
+}
+
+/// label returns the pill caption matching collab_ui.py.
+pub fn CollabRole.label(role: CollabRole) -> str {
+    match role {
+        .Host => "Host",
+        .Editor => "Editor",
+        .Viewer => "Viewer",
+    }
+}
+
+/// CollabPeer represents one collaborator listed in the Stage Collab room card.
+@derive(Eq)
+pub struct CollabPeer {
+    /// id uniquely identifies the peer.
+    pub id: str,
+    /// name is the peer display name.
+    pub name: str,
+    /// role is Host, Editor, or Viewer.
+    pub role: CollabRole,
+    /// activity describes what the peer is currently doing.
+    pub activity: str = "",
+    /// color_rgba holds the packed 0xRRGGBBAA dot color.
+    pub color_rgba: u32 = 0x5aa0ffff,
+}
+
+/// CollabRoomStatus holds the projected state of a Stage Collab room.
+@derive(Eq)
+pub struct CollabRoomStatus {
+    /// is_connected reports whether this client is in a room.
+    pub is_connected: bool = false,
+    /// is_host reports whether this client hosts the room.
+    pub is_host: bool = false,
+    /// mode is "relay" or "lan".
+    pub mode: str = "relay",
+    /// room_code is the shareable room code when connected.
+    pub room_code: str = "",
+    /// mirror_followed_timeline mirrors a followed peer's timeline when true.
+    pub mirror_followed_timeline: bool = false,
+    /// following_peer_id holds the peer currently being followed, if any.
+    pub following_peer_id: str = "",
+    /// filter_query filters peers and host workshop actions.
+    pub filter_query: str = "",
+    /// peers lists connected peers.
+    pub peers: Vec<CollabPeer> = [],
+}
+
+/// role_toggle_target matches collab_ui.role_toggle_target.
+pub fn role_toggle_target(role: CollabRole) -> CollabRole {
+    if role == .Editor { .Viewer } else { .Editor }
+}
+
+/// role_toggle_label matches collab_ui.role_toggle_label.
+pub fn role_toggle_label(role: CollabRole) -> str {
+    match role_toggle_target(role) {
+        .Viewer => "Make Viewer",
+        _ => "Make Editor",
+    }
+}
+
+/// collab_hex_color formats a packed 0xRRGGBBAA integer as "#rrggbb" matching collab_ui._hex_color.
+pub fn collab_hex_color(rgba: u32) -> str {
+    // Shift off the alpha byte and hex-encode RGB bytes.
+    let rgb = (rgba >> 8) & 0xffffff
+    let r = ((rgb >> 16) & 0xff).to_u8()
+    let g = ((rgb >> 8) & 0xff).to_u8()
+    let b = (rgb & 0xff).to_u8()
+    "#${std.text.to_hex([r, g, b])}"
+}
+
+/// collab_matches checks whether every whitespace-separated word in query appears in text.
+pub fn collab_matches(query: str, text: str) -> bool {
+    // Split query into words and require every word to appear in the folded haystack.
+    let hay = std.text.lower(text)
+    let trimmed = std.text.lower(std.text.trim(query))
+    if trimmed == "" { return true }
+    let start: u64 = 0
+    for at in 0..trimmed.len() {
+        let ch = trimmed.byte(at)
+        if ch == ' ' || ch == '\t' {
+            if at > start && !hay.contains(trimmed[start..at].clone()) { return false }
+            start = at + 1
+        }
+    }
+    if trimmed.len() > start && !hay.contains(trimmed[start..trimmed.len()].clone()) { return false }
+    true
+}
+
+/// filtered_peers returns peers matching room.filter_query across name, role, and activity.
+pub fn filtered_peers(room: CollabRoomStatus) -> Vec<CollabPeer> {
+    let out: Vec<CollabPeer> = []
+    for peer in room.peers {
+        let hay = "${peer.name} ${peer.role.label()} ${peer.activity}"
+        if collab_matches(room.filter_query, hay) { out.push(peer.clone()) }
+    }
+    out
+}
+
+/// filtered_workshop_actions returns host workshop actions matching query.
+pub fn filtered_workshop_actions(query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for item in WORKSHOP_ACTIONS {
+        let hay = "${item.label} ${item.keywords}"
+        if collab_matches(query, hay) { out.push(item.action_id.clone()) }
+    }
+    out
+}
+
+/// validate_pose_name validates a pose library name against POSE_NAME_MAX.
+pub fn validate_pose_name(name: str) -> Result<str, str> {
+    // Trim whitespace and enforce non-empty length and control-byte rules.
+    let trimmed = std.text.trim(name)
+    if trimmed == "" { return .Err("Enter a pose name.") }
+    if trimmed.len() > POSE_NAME_MAX { return .Err("Pose name must be at most 64 characters.") }
+    if dolly_ui.pages.path_has_control(trimmed) { return .Err("Pose name cannot contain control characters.") }
+    .Ok(trimmed)
+}
+
+/// filter_poses filters pose library entries by optional hero tag and search query.
+pub fn filter_poses(poses: [PoseEntry], hero_filter: str, query: str) -> Vec<PoseEntry> {
+    // Match optional hero tag (shared poses always match) and folded query.
+    let want_hero = dolly_ui.pages.trim_lower(hero_filter)
+    let out: Vec<PoseEntry> = []
+    for pose in poses {
+        let pose_hero = dolly_ui.pages.trim_lower(pose.hero_tag)
+        if want_hero != "" && pose_hero != "" && pose_hero != want_hero { continue }
+        if collab_matches(query, "${pose.name} ${pose.hero_tag} ${pose.mask}") { out.push(pose.clone()) }
+    }
+    out
+}
+
+/// validate_constraint checks kind, anchor, bone length, and influence bounds matching stage_constraints.py.
+pub fn validate_constraint(constraint: StageConstraint) -> Result<bool, str> {
+    // Validate kind and anchor against the declared enum lists.
+    if !contains_str(CONSTRAINT_KINDS, constraint.kind) { return .Err("Unknown constraint kind.") }
+    if !contains_str(CONSTRAINT_ANCHORS, constraint.target_anchor) { return .Err("Unknown constraint anchor.") }
+
+    // Validate bone name when target_anchor is "bone" and check influence bounds.
+    if constraint.target_anchor == "bone" {
+        let bone = std.text.trim(constraint.target_bone)
+        if bone == "" { return .Err("Enter a target bone name.") }
+        if bone.len() > MAX_BONE_NAME_BYTES { return .Err("Bone name must be at most 47 bytes.") }
+    }
+    if !constraint.influence.is_finite() || constraint.influence < 0.0 || constraint.influence > 1.0 {
+        return .Err("Influence must be between 0 and 1.")
+    }
+    .Ok(true)
+}

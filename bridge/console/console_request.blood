@@ -1,0 +1,184 @@
+namespace dolly_bridge
+
+/// COMPLETION_LIMIT is the number of messages that one request can wait for.
+priv const COMPLETION_LIMIT: u64 = 8
+/// COMPLETION_CHARS is the longest text of such a message.
+priv const COMPLETION_CHARS: u64 = 512
+
+/// ConsoleRequest is a command whose reply Dolly needs.
+pub struct ConsoleRequest {
+    /// command is the console command. It must come from Dolly itself and never from a project file or a web page.
+    pub command: str,
+    /// timeout is how many seconds the whole reply may take.
+    pub timeout: f64,
+    /// completion lists messages that the game prints after it runs the command. The reply is complete when all of them arrived or the game rejected the command.
+    pub completion: Vec<CountedMessage>,
+    /// allows_tail is true when the end of a reply that is too long is still useful. Otherwise such a reply is a failure.
+    pub allows_tail: bool,
+}
+
+/// ConsoleReply is how a request ended.
+@derive(Eq)
+pub enum ConsoleReply {
+    /// Text is the game's reply.
+    Text(str),
+    /// Failed means that the connection or the reply is unusable, and says why.
+    Failed(str),
+    /// TimedOut means that the reply did not arrive in time, and says what is missing.
+    TimedOut(str),
+}
+
+/// PendingRequest collects the reply to one request. Two printed marks with random names enclose the reply.
+pub struct PendingRequest {
+    /// name is the first word of the command.
+    priv name: str,
+    /// request is what the caller asked for.
+    priv request: ConsoleRequest,
+    /// begin is the mark before the reply.
+    priv begin: str,
+    /// end is the mark after the reply.
+    priv end: str,
+    /// deadline is when the request times out.
+    priv deadline: f64,
+    /// filter removes the repeated warnings.
+    priv filter: WarningFilter,
+    /// text is what arrived so far. Once the first mark arrived, it holds only what follows it.
+    priv text: str,
+    /// scanned is where the first line starts that was not searched for a mark.
+    priv scanned: u64,
+    /// has_begun is true once the first mark arrived.
+    priv has_begun: bool,
+    /// has_ended is true once the second mark arrived.
+    priv has_ended: bool,
+}
+
+/// check_request fails when a request cannot be sent.
+priv fn check_request(request: ConsoleRequest) fails { BridgeError } {
+    if !request.timeout.is_finite() || request.timeout <= 0.0 { fail refused("Timeout must be finite and greater than zero.") }
+    check_command(request.command)?
+    if request.completion.len() > COMPLETION_LIMIT { fail refused("A request can wait for at most 8 messages.") }
+    for message in request.completion {
+        let size = std.text.char_count(message.before) + std.text.char_count(message.after)
+        if message.before.is_empty() || size > COMPLETION_CHARS { fail refused("Each completion message must contain 1 to 512 characters.") }
+    }
+}
+
+/// mark_name returns the text of a mark with random bytes in it.
+priv fn mark_name(kind: str, random: [u8]) -> str { "DOLLY_${kind}_${std.text.to_hex(random.to_vec())}" }
+
+/// new_pending_request starts a request at the time `now`. The marks contain `nonce`, 24 random bytes that nobody can guess.
+priv fn new_pending_request(move request: ConsoleRequest, nonce: [u8], now: f64) -> PendingRequest fails { BridgeError } {
+    // Check the request.
+    check_request(request)?
+    if nonce.len() != 24 { fail refused("A request needs 24 random bytes.") }
+
+    // Name the request by the first word of its command.
+    let start = skip_space(request.command, 0)
+    let end = std.text.find_byte_from(request.command, start, { byte => std.text.is_ascii_space(byte) }) ?? request.command.len()
+    PendingRequest {
+        name: request.command[start..end].clone(), begin: mark_name("BEGIN", nonce[0..12]), end: mark_name("END", nonce[12..24]),
+        deadline: now + request.timeout, request: move request, filter: new_warning_filter(), text: "", scanned: 0, has_begun: false, has_ended: false,
+    }
+}
+
+/// commands returns the commands to send together. The empty lines keep other text away from the marks.
+pub fn PendingRequest.commands(pending: PendingRequest) -> Vec<str> {
+    ["echo \"\"", "echo ${pending.begin}", pending.request.command.clone(), "echo \"\"", "echo ${pending.end}"]
+}
+
+/// find_mark returns where the line with a printed mark starts and ends, searching only finished lines that it has not seen.
+/// The mark must end the line. Only names in square brackets or the end of a repeated warning may come before it,
+/// because the game can also print the `echo` command itself.
+priv fn PendingRequest.find_mark(mut pending: PendingRequest, mark: str) -> Option<(u64, u64)> {
+    while find_after(pending.text, "\n", pending.scanned) is .Some(at) {
+        // Take the next line.
+        let start = pending.scanned
+        pending.scanned = at + 1
+        let line = pending.text[start..at].clone()
+        let end = std.text.rskip_bytes(line, line.len(), { byte => is_blank(byte) || byte == '\r' })
+        if end < mark.len() || !std.text.matches_at(line, end - mark.len(), mark) { continue }
+
+        // Check what comes before the mark.
+        let prefix = line[0..end - mark.len()].clone()
+        if skip_tags(prefix) == prefix.len() || ends_warning(prefix) { return .Some((start, at + 1)) }
+    }
+    .None
+}
+
+/// drop_echo removes the lines that repeat the command with the second mark.
+priv fn drop_echo(text: str, mark: str) -> str {
+    let out = ""
+    for line in text_lines(text) {
+        let content = text[line.start..line.next].clone()
+        if !(content.contains(mark) && content.contains("echo")) { out.push(content) }
+    }
+    out
+}
+
+/// add adds text from the game and returns the reply when it is complete. A reply may have up to `limit` bytes.
+pub fn PendingRequest.add(mut pending: PendingRequest, chunk: str, limit: u64) -> Option<ConsoleReply> {
+    // Start after the first mark.
+    pending.text.push(pending.filter.feed(chunk))
+    if !pending.has_begun {
+        let mark = pending.begin.clone()
+        if pending.find_mark(mark) is .Some((_, end)) {
+            pending.text = pending.text[end..pending.text.len()].clone()
+            pending.scanned = 0
+            pending.has_begun = true
+        }
+    }
+
+    // Stop at the second mark. What follows it only matters when messages are still to come.
+    if pending.has_begun && !pending.has_ended {
+        let mark = pending.end.clone()
+        if pending.find_mark(mark) is .Some((start, end)) {
+            let rest = if pending.request.completion.is_empty() { "" } else { pending.text[end..pending.text.len()].clone() }
+            pending.text = drop_echo("${pending.text[0..start]}${rest}", mark)
+            pending.has_ended = true
+        }
+    }
+
+    // Limit the size.
+    if pending.text.len() > limit {
+        if !pending.request.allows_tail {
+            let problem = "Console response exceeds the configured size limit (${limit} bytes) for '${pending.name}'"
+            return .Some(ConsoleReply.Failed("${problem}; the game console is flooding. Repair or verify the game files, or restart the session."))
+        }
+        if pending.text.len() > 2 * limit {
+            let kept = text_tail(pending.text, limit)
+            let cut = pending.text.len() - kept.len()
+            pending.scanned = if pending.scanned > cut { pending.scanned - cut } else { 0 }
+            pending.text = kept
+        }
+    }
+    if pending.is_complete() { .Some(ConsoleReply.Text(pending.reply(limit))) } else { .None }
+}
+
+/// is_complete reports whether everything arrived that the request waits for.
+priv fn PendingRequest.is_complete(pending: PendingRequest) -> bool {
+    if !pending.has_ended { return false }
+    if pending.request.completion.all({ message => message.is_in(pending.text) }) { return true }
+    error_text(pending.text).is_some()
+}
+
+/// reply returns the text of a complete reply. The end of a long one starts with the last answer about the replay.
+priv fn PendingRequest.reply(pending: PendingRequest, limit: u64) -> str {
+    let text = pending.text.clone()
+    if pending.request.allows_tail {
+        let start = std.num.max(text.rfind("Demo contents for") ?? 0, text.rfind("Playing back demo:") ?? 0)
+        text = text_tail(text[start..text.len()].clone(), limit)
+    }
+    std.text.trim_bytes(text, { byte => byte == '\r' || byte == '\n' })
+}
+
+/// timed_out returns the failure of a request whose time ran out.
+pub fn PendingRequest.timed_out(pending: PendingRequest, protocol: str) -> ConsoleReply {
+    // Without the second mark, the game did not finish the command.
+    let seconds = "${pending.request.timeout}"
+    let limit = "within ${seconds.strip_suffix(".0") ?? seconds}s."
+    if !pending.has_ended { return ConsoleReply.TimedOut("No complete ${protocol} response to '${pending.name}' ${limit}") }
+
+    // Otherwise only the later messages are missing.
+    let problem = "${protocol} acknowledged '${pending.name}', but the expected completion messages did not arrive ${limit}"
+    ConsoleReply.TimedOut("${problem} Export diagnostics to inspect the received console text.")
+}

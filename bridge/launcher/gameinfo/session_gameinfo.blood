@@ -1,0 +1,84 @@
+namespace dolly_bridge
+
+/// OVERLAY_PREFIX starts the name of the temporary folder that a session adds to the game.
+pub const OVERLAY_PREFIX: str = "citadel_dolly_"
+/// SESSION_MARKER starts the `gameinfo.gi` of a session, which tells mod managers that Dolly owns it.
+pub const SESSION_MARKER: str = "// EXCLUSIVE_MOD_GAMEINFO: DOLLY"
+
+/// is_overlay_name reports whether a folder's name is one that Dolly gives to a session's temporary folder.
+pub fn is_overlay_name(name: str) -> bool {
+    let is_plain = std.bytes.of_str(name).all({ byte => is_ascii_digit(byte) || byte >= 'a' && byte <= 'z' || byte == '_' })
+    name.starts_with(OVERLAY_PREFIX) && name.len() > OVERLAY_PREFIX.len() && is_plain
+}
+
+/// replacement returns the comment that takes the place of a search path during a session, or empty text for a path that stays.
+priv fn replacement(entry: ConfigEntry, isolates_settings: bool) -> str {
+    if isolates_settings && (is_named(entry, "Mod") || is_named(entry, "Write")) { return "// Dolly session-only settings mount replaces this entry." }
+    let is_unlocker = is_named(entry, "Game") && std.text.lower(plain_folder(entry.value)) == "citadel/cvar_unlocker"
+    if is_unlocker { "// Existing unlocker mount temporarily replaced by Dolly." } else { "" }
+}
+
+/// session_lines returns the search paths that a session adds.
+priv fn session_lines(paths: [ConfigEntry], overlay_name: str, isolates_settings: bool) -> Vec<str> {
+    // Isolated settings go to the session's own folder.
+    let unlocker = quoted_path("${overlay_name}/cvar_unlocker")
+    let lines: Vec<str> = ["// Dolly temporary development mount; original bytes are backed up in this session's logs."]
+    if isolates_settings {
+        lines.push("Mod\t${unlocker}")
+        lines.push("Mod\t\"citadel\"")
+        lines.push("Write\t${quoted_path("${overlay_name}/session-files")}")
+    } else {
+        // Otherwise only a missing path is added.
+        if !paths.any({ entry => is_named(entry, "Mod") }) { lines.push("Mod\t\"citadel\"") }
+        if !paths.any({ entry => is_named(entry, "Write") }) { lines.push("Write\t\"citadel\"") }
+    }
+
+    // The game loads the unlocker from the first Game path.
+    lines.push("Game\t${unlocker}")
+    lines
+}
+
+/// is_marked reports whether the first line of a file is the session marker.
+priv fn is_marked(text: str) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        let next = std.text.decode_char(text, at)
+        let is_line_end = next.c >= 10 && next.c <= 13 || next.c >= 28 && next.c <= 30 || next.c == 0x85 || next.c == 0x2028 || next.c == 0x2029
+        if next.c == 0xfeff || is_line_end || !is_key_value_space(next.c) { break }
+        at += next.len
+    }
+    std.text.matches_at(text, at, SESSION_MARKER)
+}
+
+/// make_gameinfo returns the `gameinfo.gi` of a session, which loads Dolly's plugin from its temporary folder.
+/// With `isolates_settings` the game also keeps its settings in that folder. Everything else in the file stays as it is.
+pub fn make_gameinfo(original: str, overlay_name: str, isolates_settings: bool) -> str fails { BridgeError } {
+    // Find the search paths.
+    if !is_overlay_name(overlay_name) { fail refused("Invalid temporary plugin directory name.") }
+    let paths = search_entries(parse_config(original)?)?
+    let first_game = first_game_path(paths)?
+
+    // Copy the file, putting the new paths before the first Game path and comments in place of others.
+    let gap = "${line_ending(original)}${line_indent(original, first_game)}"
+    let out: str = ""
+    let kept: u64 = 0
+    for entry in paths {
+        let comment = replacement(entry, isolates_settings)
+        if entry.start != first_game && comment.is_empty() { continue }
+        out.push(original[kept..entry.start])
+        kept = entry.start
+        if entry.start == first_game { out.push("${std.text.join(session_lines(paths, overlay_name, isolates_settings), gap)}${gap}") }
+        if !comment.is_empty() {
+            out.push(comment)
+            kept = entry.end
+        }
+    }
+    out.push(original[kept..original.len()])
+
+    // Mark the file after its byte order mark, and make sure that the game can read it.
+    let mark_end: u64 = if out.starts_with("\u{feff}") { 3 } else { 0 }
+    let body = out[mark_end..out.len()]
+    let marked = if is_marked(body) { out.clone() } else { "${out[0..mark_end]}${SESSION_MARKER}${line_ending(original)}${body}" }
+    let _ = parse_config(marked)?
+    marked
+}

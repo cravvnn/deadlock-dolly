@@ -1,0 +1,129 @@
+namespace dolly_media.blender_map.stage
+
+/// SKY_ENDINGS are the endings of a picture of the sky, the best first.
+priv const SKY_ENDINGS: [str; 3] = [".exr", ".png", ".hdr"]
+
+/// MapFiles say where a map and its export are.
+@derive(Eq)
+priv struct MapFiles {
+    /// map is the name of the map.
+    map: str,
+    /// variant is its version.
+    variant: dolly_media.blender.MapVariant,
+    /// game_path is the folder of the game.
+    game_path: str,
+    /// archive is the map's archive.
+    archive: str,
+    /// folder is the folder for its export.
+    folder: str,
+}
+
+/// find_probe_pictures returns the probes with the paths of their pictures. It exports the pictures if they are not there yet.
+priv fn find_probe_pictures(
+    files: MapFiles, probes: Vec<dolly_media.blender.MapProbe>,
+) -> Vec<dolly_media.blender.MapProbe> needs { std.sys.Fs, dolly_media.blender_map.MapTools } {
+    // One file of the game holds all pictures.
+    let folder = std.path.join(files.folder, "cubemaps")
+    if probes.is_empty() { return [] }
+    if find_file(folder, "env_cubemap_array_f", ".exr").is_none() {
+        dolly_media.blender_map.MapTools.report("Extracting ${files.map} indoor HDRI radiance probes (first time only)...")
+        let _ = extract(files.archive, "maps/${files.map}/cubemaps/env_cubemap_array.vtex_c", [], folder, 120)
+    }
+
+    // The number of a picture is at the end of its name.
+    let paths: Map<i64, str> = Map.new()
+    for path in dolly_media.blender_map.gltf.files_below(folder) {
+        let name = std.text.lower(std.path.file_name(path) ?? "")
+        if name.contains("env_cubemap_array_f") && picture_number(name) is .Some(number) { paths.insert(number, path.clone()) }
+    }
+    let out: Vec<dolly_media.blender.MapProbe> = []
+    for probe in probes {
+        let found = probe.clone()
+        if paths.lookup(probe.index) is .Some(path) { found.picture_path = path }
+        out.push(found)
+    }
+    out
+}
+
+/// picture_number returns the number in a name such as "env_cubemap_array_f7.exr".
+priv fn picture_number(name: str) -> Option<i64> {
+    // The digits come right before the ending.
+    if !name.ends_with(".exr") { return .None }
+    let end = name.len() - 4
+    let start = std.text.rskip_bytes(name, end, { b => std.text.is_ascii_digit(b) })
+    if start == end || !name[..start].ends_with("_f") { return .None }
+    (try std.num.parse_i64(name[start..end])).ok()
+}
+
+/// find_lightmaps returns the paths of the baked light and of its directions, or empty texts. It exports them if they are not there yet.
+priv fn find_lightmaps(files: MapFiles) -> (str, str) needs { std.sys.Fs, dolly_media.blender_map.MapTools } {
+    // Keep the ones from an earlier export.
+    let folder = std.path.join(files.folder, "lightmaps")
+    let (light, shape) = ("directional_irradiance_sh2_dc", "directional_irradiance_sh2_lum")
+    if find_file(folder, light, ".exr") is .Some(path) { return (path, find_file(folder, shape, ".png") ?? "") }
+
+    // The map's data names them.
+    let .Some(data) = read_data(files.archive, "maps/${files.map}/world.vwrld_c", 60) else { return ("", "") }
+    let options: Vec<str> = ["--texture_decode_flags", "none"]
+    let (light_path, shape_path) = ("", "")
+    if texture_named(data, "$light.vtex") is .Some(name) {
+        dolly_media.blender_map.MapTools.report("Extracting ${files.map} baked Source 2 irradiance lightmap (EXR)...")
+        if extract(files.archive, "${name}_c", options, folder, 300) { light_path = find_file(folder, light, ".exr") ?? "" }
+    }
+    if texture_named(data, "$shape.vtex") is .Some(name) {
+        if extract(files.archive, "${name}_c", options, folder, 180) { shape_path = find_file(folder, shape, ".png") ?? "" }
+    }
+    (light_path, shape_path)
+}
+
+/// texture_named returns the last texture in a map's data whose path contains a name in lower case.
+priv fn texture_named(data: str, name: str) -> Option<str> {
+    // Each texture stands in quotes after "resource:".
+    let found: Option<str> = .None
+    let mark = "resource:\""
+    let at: u64 = 0
+    while std.text.find_sub_in(data, at, data.len(), mark) is .Some(start) {
+        let end = std.text.skip_bytes(data, start + mark.len(), { b => b != '"' })
+        let path = data[start + mark.len()..end].clone()
+        if end < data.len() && path.ends_with(".vtex") && std.text.lower(path).contains(name) { found = .Some(path) }
+        at = end
+    }
+    found
+}
+
+/// find_sky returns the path of the picture of the sky, or empty text, and how much brighter or darker the game shows it.
+priv fn find_sky(files: MapFiles, name: str) -> (str, f64) needs { std.sys.Fs, dolly_media.blender_map.MapTools } {
+    // The classic map has its own sky.
+    if name.is_empty() { return ("", 0.0) }
+    let path = if files.variant == .Classic { classic_sky(compiled_path(name)) } else { compiled_path(name) }
+    let archive = stock_archive(files.game_path)
+    if dolly_media.vpk_particles.file_stat(archive).is_none() { return ("", 0.0) }
+    let bias = 0.0
+    let run = dolly_media.blender_map.MapTools.run_viewer(["-i", archive.clone(), "-f", path.clone(), "--block", "DATA"], 30)
+    if run is .Exited { code, output, .. } { if code == 0 { bias = exposure_bias(output) } }
+
+    // Keep the picture from an earlier export.
+    let folder = std.path.join(files.folder, "skybox")
+    let stem = dolly_media.blender_map.gltf.name_stem(path)
+    for ending in SKY_ENDINGS {
+        for found in dolly_media.blender_map.gltf.files_below(folder) {
+            if std.text.lower(std.path.file_name(found) ?? "") == "$stem$ending" { return (found.clone(), bias) }
+        }
+    }
+
+    // The new picture can have another name.
+    if !extract(archive, path, [], folder, 60) { return ("", bias) }
+    for ending in SKY_ENDINGS { if find_file(folder, "", ending) is .Some(found) { return (found, bias) } }
+    ("", bias)
+}
+
+/// exposure_bias returns how much brighter or darker the game shows a sky, from the data of its material.
+priv fn exposure_bias(data: str) -> f64 {
+    // The value is in the same block as the name.
+    let .Some(start) = std.text.find_sub_in(data, 0, data.len(), "\"g_flBrightnessExposureBias\"") else { return 0.0 }
+    let end = std.text.skip_bytes(data, start, { b => b != '}' })
+    let .Some(name) = std.text.find_sub_in(data, start, end, "m_flValue") else { return 0.0 }
+    let from = std.text.skip_bytes(data, name + 9, { b => b == ' ' || b == '\t' || b == '\r' || b == '\n' || b == '=' })
+    let to = std.text.skip_bytes(data, from, { b => std.text.is_ascii_digit(b) || b == '.' || b == '-' || b == '+' || b == 'e' || b == 'E' })
+    std.num.parse_f64(data[from..std.num.max(from, to)]) ?? 0.0
+}

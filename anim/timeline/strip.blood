@@ -1,0 +1,183 @@
+namespace dolly_anim.timeline
+
+/// MASKS lists the masks in wire order. Append only.
+pub const MASKS: [Mask; 5] = [Mask.Full, Mask.Upper, Mask.Lower, Mask.Arms, Mask.Head]
+/// REFERENCES lists the additive references in wire order. Append only.
+pub const REFERENCES: [Reference; 3] = [Reference.Bind, Reference.FirstFrame, Reference.Identity]
+/// STRIP_DURATION is the range of the length of a strip in seconds.
+pub const STRIP_DURATION: dolly_anim.Range = dolly_anim.Range { low: 0.05, high: 300.0 }
+/// HOLD_LEAD is how long before the end of a finished strip the held frame lies, in seconds. A looping clip would already start over at the end.
+priv const HOLD_LEAD: f64 = 1e-4
+/// LOOPING is the strip flag for repeating the clip.
+priv const LOOPING: u32 = 1
+/// IN_PLACE is the strip flag for holding the character in place.
+priv const IN_PLACE: u32 = 2
+/// ADDITIVE is the strip flag for adding the clip to the ones below.
+priv const ADDITIVE: u32 = 32
+/// STRIP_FLAGS is every bit that a flags word may use.
+priv const STRIP_FLAGS: u32 = 0xFFFF
+
+/// Mask is the part of the body that a strip moves.
+@derive(Copy, Eq)
+pub enum Mask {
+    /// Full moves the whole body.
+    Full,
+    /// Upper moves the upper body.
+    Upper,
+    /// Lower moves the legs and hips.
+    Lower,
+    /// Arms moves both arms.
+    Arms,
+    /// Head moves the head.
+    Head,
+}
+
+/// name returns the saved name.
+pub fn Mask.name(mask: Mask) -> str {
+    match mask {
+        .Full => "full",
+        .Upper => "upper",
+        .Lower => "lower",
+        .Arms => "arms",
+        .Head => "head",
+    }
+}
+
+/// index returns the wire number.
+pub fn Mask.index(mask: Mask) -> u32 {
+    match mask {
+        .Full => 0,
+        .Upper => 1,
+        .Lower => 2,
+        .Arms => 3,
+        .Head => 4,
+    }
+}
+
+/// drives_legs reports whether a strip with this mask moves the legs, which then cannot stay pinned.
+pub fn Mask.drives_legs(mask: Mask) -> bool { mask == .Full || mask == .Lower }
+
+/// Reference is the pose that an additive strip is measured from. Only the difference is added.
+@derive(Copy, Eq)
+pub enum Reference {
+    /// Bind is the rest position of the model.
+    Bind,
+    /// FirstFrame is the first frame of the clip.
+    FirstFrame,
+    /// Identity is no pose, for a clip that already holds differences.
+    Identity,
+}
+
+/// name returns the saved name.
+pub fn Reference.name(reference: Reference) -> str {
+    match reference {
+        .Bind => "bind",
+        .FirstFrame => "clip_first_frame",
+        .Identity => "identity",
+    }
+}
+
+/// index returns the wire number.
+pub fn Reference.index(reference: Reference) -> u32 {
+    match reference {
+        .Bind => 0,
+        .FirstFrame => 1,
+        .Identity => 2,
+    }
+}
+
+/// Strip plays an animation clip on a character for a span of the shot.
+@derive(Eq)
+pub struct Strip {
+    /// uid is the character.
+    pub uid: u32,
+    /// clip_id is the hash of the clip's path. A strip that has a path takes the id from it.
+    pub clip_id: u32 = 0,
+    /// path is the clip's path in the game files, or empty when only the id is known.
+    pub path: str = "",
+    /// start is when the strip starts, in seconds.
+    pub start: f64 = 0.0,
+    /// duration is how long it plays, in seconds.
+    pub duration: f64 = 1.0,
+    /// trim_in is the time inside the clip at which the strip starts, in seconds.
+    pub trim_in: f64 = 0.0,
+    /// speed scales the playback.
+    pub speed: f64 = 1.0,
+    /// looping reports whether the clip repeats.
+    pub looping: bool = true,
+    /// in_place reports whether the clip leaves the character where it stands.
+    pub in_place: bool = true,
+    /// mask is the part of the body that the strip moves.
+    pub mask: Mask = Mask.Full,
+    /// additive is the reference of a strip that is added to the ones below, or none for a strip that replaces them.
+    pub additive: Option<Reference> = .None,
+    /// weight is how strongly the strip acts, from 0 to 1.
+    pub weight: f64 = 1.0,
+}
+
+/// end returns when the strip ends, in seconds.
+pub fn Strip.end(strip: Strip) -> f64 { strip.start + strip.duration }
+
+/// clip_time returns the time inside the clip at a time of the shot.
+pub fn Strip.clip_time(strip: Strip, t: f64) -> f64 { strip.trim_in + std.num.max(0.0f64, t - strip.start) * strip.speed }
+
+/// held_time returns the time inside the clip of the frame that a finished strip holds.
+pub fn Strip.held_time(strip: Strip) -> f64 { strip.clip_time(strip.end() - std.num.min(HOLD_LEAD, strip.duration * 0.5)) }
+
+/// blends reports whether the strip takes part in crossfades, which only strips on the whole body do.
+pub fn Strip.blends(strip: Strip) -> bool { strip.mask == .Full && strip.additive is .None }
+
+/// checked_strip returns a strip in its saved form. It fails when a part is out of range.
+priv fn checked_strip(strip: Strip, label: str) -> Strip fails { TimelineError } {
+    // Find out which clip it is.
+    let out = strip.clone()
+    if !strip.path.is_empty() {
+        out.path = try { dolly_anim.rig.clip_path(strip.path)? } catch { dolly_anim.rig.RigError { message } => fail invalid(message) }
+        out.clip_id = dolly_anim.rig.clip_id(out.path)
+        if strip.clip_id != 0 && strip.clip_id != out.clip_id { fail invalid("$label clip_id does not match its path") }
+    }
+    if out.clip_id == 0 { fail invalid("$label needs a clip path or a non-zero clip_id") }
+    check_uid(strip.uid, label)?
+
+    // Check the numbers. A length that single precision left just short of the shortest one becomes that.
+    let is_nearly = strip.duration >= STRIP_DURATION.low - 1e-5 && strip.duration < STRIP_DURATION.low
+    out.start = setting(strip.start, TIME, "$label start")?
+    out.duration = setting(if is_nearly { STRIP_DURATION.low } else { strip.duration }, STRIP_DURATION, "$label duration")?
+    out.trim_in = setting(strip.trim_in, dolly_anim.rig.CLIP_TIME, "$label trim")?
+    out.speed = dolly_anim.rounded(within(strip.speed, dolly_anim.rig.CLIP_SPEED, "$label speed")?, 2)
+    out.weight = dolly_anim.rounded(within(strip.weight, dolly_anim.UNIT, "$label weight")?, 2)
+    out
+}
+
+/// flags returns the flags word of the block. It holds the weight in percent plus one, or zero for the full weight.
+pub fn Strip.flags(strip: Strip) -> u32 {
+    // Add the switches and choices.
+    let out = strip.mask.index() << 2
+    if strip.looping { out |= LOOPING }
+    if strip.in_place { out |= IN_PLACE }
+    if strip.additive is .Some(reference) { out |= ADDITIVE | reference.index() << 6 }
+
+    // Add the weight.
+    let percent = dolly_anim.rounded(std.num.clamp(strip.weight, 0.0f64, 1.0) * 100.0, 0).to_u32()
+    if percent < 100 { out |= (percent + 1) << 8 }
+    out
+}
+
+/// with_flags returns the strip with the settings of a flags word.
+pub fn Strip.with_flags(strip: Strip, flags: u32) -> Strip fails { TimelineError } {
+    // Refuse a word that no strip has.
+    let (mask, reference, weight) = (flags >> 2 & 7, flags >> 6 & 3, flags >> 8)
+    if flags & STRIP_FLAGS != flags { fail invalid("The clip strip flags are invalid") }
+    if mask.to_u64() >= MASKS.len() { fail invalid("The clip strip mask is invalid") }
+    if reference.to_u64() >= REFERENCES.len() || reference != 0 && flags & ADDITIVE == 0 { fail invalid("The clip strip additive_ref is invalid") }
+    if weight > 101 { fail invalid("The clip strip weight is invalid") }
+
+    // Split it.
+    let out = strip.clone()
+    out.looping = flags & LOOPING != 0
+    out.in_place = flags & IN_PLACE != 0
+    out.mask = MASKS[mask.to_u64()]
+    out.additive = if flags & ADDITIVE != 0 { .Some(REFERENCES[reference.to_u64()]) } else { .None }
+    out.weight = if weight == 0 { 1.0 } else { dolly_anim.rounded((weight - 1).to_f64() / 100.0, 2) }
+    out
+}

@@ -1,0 +1,66 @@
+namespace dolly_bridge
+
+/// player_demo_message tells the user how to record a replay that Deadlock can play.
+pub fn player_demo_message() -> str {
+    std.text.join([
+        "This demo was recorded with the in-game \"record\" command. Deadlock cannot play that kind of demo back correctly:",
+        "heroes and models stay frozen and seeking stops the replay. Record it again with SourceTV instead.",
+        "In the Deadlock console enter tv_enable 1, load your map again (for example: map dl_midtown),",
+        "then tv_record <name> to start and tv_stoprecord to finish. The new .dem opens in Dolly normally.",
+    ], " ")
+}
+
+/// DemoFile is a replay that the user chose.
+@derive(Eq)
+pub struct DemoFile {
+    /// path is the absolute path without links.
+    pub path: str,
+    /// is_file is true when a file is at the path.
+    pub is_file: bool = true,
+    /// is_player_recorded is true for a recording made with the game's own `record` command.
+    pub is_player_recorded: bool = false,
+}
+
+/// check fails unless the game can play the replay.
+pub fn DemoFile.check(demo: DemoFile) fails { BridgeError } {
+    let name = std.text.lower(path_name(demo.path))
+    if !name.ends_with(".dem") || name == ".dem" || !demo.is_file { fail refused("Select an existing, extracted .dem replay file.") }
+    if !is_console_safe(demo.path) {
+        fail refused("The replay path contains console separators. Move it to a folder without quotes, semicolons, or plus signs.")
+    }
+    if demo.is_player_recorded { fail refused(player_demo_message()) }
+}
+
+/// check_console_port returns a port for the game's console, or fails when a program without rights cannot use it.
+pub fn check_console_port(port: i64) -> u16 fails { BridgeError } {
+    if port < 1024 || port > 65535 { fail refused("Console port must be an integer from 1024 through 65535.") }
+    port.to_u16()
+}
+
+/// build_command returns the program and the arguments that start the game for a session.
+/// `overlay_dir` is the session's temporary folder and `launch_options` the text that the user typed.
+/// The replay is only checked, because Dolly loads it once the game runs.
+pub fn build_command(
+    paths: GamePaths, overlay_dir: str, port: i64, demo: Option<DemoFile>, protocol: ConsoleProtocol, launch_options: str,
+) -> Vec<str> fails { BridgeError } {
+    // Check the session.
+    let console = check_console_port(port)?
+    if !is_same_path(path_parent(overlay_dir), paths.game_dir) || !is_overlay_name(path_name(overlay_dir)) {
+        fail refused("The temporary plugin directory must be inside this Deadlock installation.")
+    }
+    if demo is .Some(file) { file.check()? }
+    let options = parse_launch_options(launch_options)?
+
+    // The development switches keep the game off the official servers.
+    let command: Vec<str> = [paths.executable.clone(), "-dev", "-insecure", "-console"]
+    if protocol == .VConsole { command.push("-vconsole") }
+    command.push(if protocol == .VConsole { "-vconport" } else { "-netconport" })
+    command.push("${console}")
+    command.push("-game")
+    command.push(paths.citadel_dir.clone())
+
+    // The user's options come before the renderer.
+    for option in options { command.push(option.clone()) }
+    command.push("-dx11")
+    command
+}

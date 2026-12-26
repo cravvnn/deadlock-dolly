@@ -1,0 +1,152 @@
+namespace dolly_media.vpk_thumbs
+
+/// part returns a byte of the digest as a number from 0 to 1.
+priv fn part(brush: Brush, index: u64) -> f64 { brush.digest[index].to_f64() / 255.0 }
+
+/// around returns the point at an angle and a distance from the middle.
+priv fn around(angle: f64, distance: f64) -> Point { Point { x: MIDDLE.x + std.f64.cos(angle) * distance, y: MIDDLE.y + std.f64.sin(angle) * distance } }
+
+/// main_light returns a light in the main color.
+priv fn main_light(brush: Brush, radius: f64, strength: f64, falloff: f64) -> Glow { Glow { radius, color: brush.look.primary, strength, falloff } }
+
+/// bright_light returns a light in the color of the bright parts.
+priv fn bright_light(brush: Brush, radius: f64, strength: f64, falloff: f64) -> Glow { Glow { radius, color: brush.look.secondary, strength, falloff } }
+
+/// draw_ring draws a flat circle of dots.
+priv fn draw_ring(mut brush: Brush) {
+    // Every third dot has a bright core.
+    let distance = 25.0 + part(brush, 2) * 6.0
+    let outer = main_light(brush, 7.0, 0.48, 1.9)
+    let core = bright_light(brush, 3.6, 0.65, 1.5)
+    for i in 0..28 {
+        let angle = brush.phase + i.to_f64() / 28.0 * std.f64.TAU
+        let at = Point { x: MIDDLE.x + std.f64.cos(angle) * distance, y: MIDDLE.y + std.f64.sin(angle) * distance * 0.78 }
+        brush.canvas.glow(at, outer)
+        if i % 3 == 0 { brush.canvas.glow(at, core) }
+    }
+
+    // Light the middle.
+    brush.canvas.glow(MIDDLE, bright_light(brush, 14.0, 0.55, 2.2))
+}
+
+/// draw_beam draws a jagged line across the tile.
+priv fn draw_beam(mut brush: Brush) {
+    // Bend the line at four points.
+    let angle = -0.55 + (part(brush, 2) - 0.5) * 0.55
+    let (dx, dy) = (std.f64.cos(angle) * 34.0, std.f64.sin(angle) * 34.0)
+    let points: Vec<Point> = [Point { x: MIDDLE.x - dx, y: MIDDLE.y - dy }]
+    for i in 1..5 {
+        let along = i.to_f64() / 5.0
+        let jitter = (part(brush, 3 + i) - 0.5) * 14.0
+        let x = MIDDLE.x - dx + 2.0 * dx * along - std.f64.sin(angle) * jitter
+        points.push(Point { x, y: MIDDLE.y - dy + 2.0 * dy * along + std.f64.cos(angle) * jitter })
+    }
+    points.push(Point { x: MIDDLE.x + dx, y: MIDDLE.y + dy })
+
+    // Draw each piece with a bright core.
+    let outer = main_light(brush, 7.5, 0.34, 1.7)
+    let core = bright_light(brush, 2.8, 0.72, 1.7)
+    for i in 1..points.len() {
+        brush.canvas.line(points[i - 1], points[i], outer)
+        brush.canvas.line(points[i - 1], points[i], core)
+    }
+
+    // Light both ends.
+    let end = bright_light(brush, 9.0, 0.6, 2.0)
+    brush.canvas.glow(points[0], end)
+    brush.canvas.glow(points[points.len() - 1], end)
+}
+
+/// draw_flame draws a rising fire with sparks.
+priv fn draw_flame(mut brush: Brush) {
+    // The fire sways, narrows and gets brighter toward the top.
+    for i in 0..9 {
+        let up = i.to_f64() / 8.0
+        let sway = std.f64.sin(brush.phase + up * 4.2) * (6.0 * up)
+        let color = if up < 0.55 { brush.look.primary } else { brush.look.secondary }
+        let light = Glow { radius: (1.0 - up * 0.65) * 19.0, color, strength: 0.45 * (1.0 - up * 0.35), falloff: 1.7 }
+        brush.canvas.glow(Point { x: MIDDLE.x + sway, y: 96.0 * 0.74 - up * 48.0 }, light)
+    }
+
+    // Scatter the sparks.
+    let spark = bright_light(brush, 3.2, 0.75, 1.6)
+    for i in 0..6 {
+        let at = Point { x: MIDDLE.x + (part(brush, 4 + i) - 0.5) * 38.0, y: 96.0 * 0.22 + part(brush, 10 + i) * 44.0 }
+        brush.canvas.glow(at, spark)
+    }
+}
+
+/// draw_smoke draws a soft cloud in both colors.
+priv fn draw_smoke(mut brush: Brush) {
+    for i in 0..10 {
+        let angle = brush.phase + i.to_f64() * 0.72
+        let distance = 6.0 + part(brush, 2 + i) * 20.0
+        let at = Point { x: MIDDLE.x + std.f64.cos(angle) * distance, y: MIDDLE.y + std.f64.sin(angle) * distance * 0.85 }
+        let color = if i % 2 == 0 { brush.look.primary } else { brush.look.secondary }
+        brush.canvas.glow(at, Glow { radius: 14.0 + part(brush, 12 + i % 6) * 12.0, color, strength: 0.24, falloff: 1.5 })
+    }
+}
+
+/// draw_trail draws a wave that gets thicker to the right.
+priv fn draw_trail(mut brush: Brush) {
+    // Find the points of the wave.
+    let points: Vec<Point> = []
+    for i in 0..8 {
+        let along = i.to_f64() / 7.0
+        points.push(Point { x: 16.0 + along * 64.0, y: MIDDLE.y + std.f64.sin(brush.phase + along * 3.8) * 18.0 })
+    }
+
+    // Draw each piece with a bright core.
+    for i in 0..7 {
+        let width = 3.5 + i.to_f64() / 7.0 * 5.5
+        let outer = main_light(brush, width, 0.32, 1.7)
+        let core = bright_light(brush, width * 0.45, 0.55, 1.7)
+        brush.canvas.line(points[i], points[i + 1], outer)
+        brush.canvas.line(points[i], points[i + 1], core)
+    }
+
+    // Light the head.
+    brush.canvas.glow(points[7], bright_light(brush, 11.0, 0.8, 2.0))
+}
+
+/// draw_orb draws a ball with six small lights around it.
+priv fn draw_orb(mut brush: Brush) {
+    // Draw the ball.
+    brush.canvas.glow(MIDDLE, main_light(brush, 26.0, 0.72, 1.8))
+    brush.canvas.glow(Point { x: MIDDLE.x - 3.0, y: MIDDLE.y - 3.0 }, bright_light(brush, 14.0, 0.85, 1.6))
+
+    // Draw the small lights.
+    let small = bright_light(brush, 4.0, 0.65, 1.6)
+    for i in 0..6 { brush.canvas.glow(around(brush.phase + i.to_f64() / 6.0 * std.f64.TAU, 28.0), small) }
+}
+
+/// draw_spark draws 8 to 12 rays.
+priv fn draw_spark(mut brush: Brush) {
+    // Each ray ends in a bright point.
+    let rays = 8 + brush.digest[2].to_u64() % 5
+    let ray = main_light(brush, 3.6, 0.38, 1.7)
+    let tip = bright_light(brush, 3.0, 0.78, 1.5)
+    for i in 0..rays {
+        let end = around(brush.phase + i.to_f64() / rays.to_f64() * std.f64.TAU, 16.0 + part(brush, 3 + i % 12) * 20.0)
+        brush.canvas.line(MIDDLE, end, ray)
+        brush.canvas.glow(end, tip)
+    }
+
+    // Light the middle.
+    brush.canvas.glow(MIDDLE, bright_light(brush, 13.0, 0.88, 1.8))
+}
+
+/// draw_burst draws a cloud of dots around a bright middle.
+priv fn draw_burst(mut brush: Brush) {
+    // Every third dot is bright.
+    let count = (10.0 + brush.look.density * 8.0).to_u64()
+    for i in 0..count {
+        let angle = brush.phase + i.to_f64() / count.to_f64() * std.f64.TAU + (part(brush, i % 16) - 0.5) * 0.4
+        let distance = 8.0 + part(brush, (i * 3 + 2) % 20) * 26.0
+        let color = if i % 3 == 0 { brush.look.secondary } else { brush.look.primary }
+        brush.canvas.glow(around(angle, distance), Glow { radius: 4.5 + part(brush, (i * 5 + 1) % 20) * 8.0, color, strength: 0.52, falloff: 1.8 })
+    }
+
+    // Light the middle.
+    brush.canvas.glow(MIDDLE, bright_light(brush, 15.0, 0.72, 2.0))
+}

@@ -1,0 +1,271 @@
+namespace dolly_ui.pages.camera
+
+/// CaptureMode determines how spacing between captured camera keys is computed.
+@derive(Copy, Eq)
+pub enum CaptureMode {
+    /// ReplayTiming uses timestamps from the live replay.
+    ReplayTiming,
+    /// TimedShot spaces cameras evenly by segment_seconds.
+    TimedShot,
+}
+
+/// label returns the dropdown text for the capture mode.
+pub fn CaptureMode.label(mode: CaptureMode) -> str {
+    match mode {
+        .ReplayTiming => "Replay timing",
+        .TimedShot => "Timed shot",
+    }
+}
+
+/// AttachPoint specifies what part of a hero the camera follows.
+@derive(Copy, Eq)
+pub enum AttachPoint {
+    /// Eyes attaches to the player's eye viewpoint.
+    Eyes,
+    /// Weapon attaches to the active weapon bone.
+    Weapon,
+    /// Bone attaches to a chosen skeleton bone.
+    Bone,
+}
+
+/// label returns the display name of the attach point.
+pub fn AttachPoint.label(point: AttachPoint) -> str {
+    match point {
+        .Eyes => "Eyes",
+        .Weapon => "Weapon",
+        .Bone => "Bone",
+    }
+}
+
+/// ClearanceMode controls how attachment offset handles geometry clearance.
+@derive(Copy, Eq)
+pub enum ClearanceMode {
+    /// ExactOffset keeps the user's forward/sideways/up offsets verbatim.
+    ExactOffset,
+    /// Automatic keeps head POV tight and widens spacing for other bones.
+    Automatic,
+}
+
+/// label returns the dropdown text for the clearance mode.
+pub fn ClearanceMode.label(mode: ClearanceMode) -> str {
+    match mode {
+        .ExactOffset => "Exact offset",
+        .Automatic => "Automatic clearance",
+    }
+}
+
+/// AttachState holds all fields of the Attach Camera card.
+@derive(Eq)
+pub struct AttachState {
+    /// enabled toggles attachment to a player.
+    pub enabled: bool = false,
+    /// player is the selected player name or id.
+    pub player: str = "",
+    /// point is Eyes, Weapon, or Bone.
+    pub point: AttachPoint = .Eyes,
+    /// bone is the target bone name when point is Bone.
+    pub bone: str = "head",
+    /// forward_x is the Forward offset in [-10, 10].
+    pub forward_x: f64 = 0.0,
+    /// sideways_y is the Sideways offset in [-10, 10].
+    pub sideways_y: f64 = 0.0,
+    /// up_z is the Up offset in [-10, 10].
+    pub up_z: f64 = 0.0,
+    /// pitch is the pitch offset in [-180, 180].
+    pub pitch: f64 = 0.0,
+    /// yaw is the yaw offset in [-180, 180].
+    pub yaw: f64 = 0.0,
+    /// roll is the roll offset in [-180, 180].
+    pub roll: f64 = 0.0,
+    /// smoothing is the follow smoothing in [0, 1].
+    pub smoothing: f64 = 0.0,
+    /// hide_hero hides the attached hero model.
+    pub hide_hero: bool = true,
+    /// lock_vertical_aim locks vertical pitch tilting on bone/weapon attachments.
+    pub lock_vertical_aim: bool = false,
+    /// clearance chooses ExactOffset or Automatic.
+    pub clearance: ClearanceMode = .ExactOffset,
+    /// source_blend is the transition duration in seconds in [0, 10].
+    pub source_blend: f64 = 0.0,
+}
+
+/// CameraKeyframe is the pure view-model record for one row in the Cameras table.
+@derive(Eq)
+pub struct CameraKeyframe {
+    /// id identifies this keyframe across edits and reordering.
+    pub id: u64,
+    /// view_label describes the camera view (for example "Free camera" or hero name).
+    pub view_label: str,
+    /// time_s is the arrival time in seconds.
+    pub time_s: f64,
+    /// aspect_ratio is the frame aspect ratio.
+    pub aspect_ratio: f64,
+    /// fov_deg is the vertical/horizontal FOV field stored alongside the camera.
+    pub fov_deg: f64 = 90.0,
+    /// roll_deg is the camera bank angle in degrees.
+    pub roll_deg: f64 = 0.0,
+    /// speed is the local playback speed multiplier.
+    pub speed: f64 = 1.0,
+    /// attach holds the optional per-camera attachment configuration.
+    pub attach: Option<AttachState> = .None,
+}
+
+/// CameraRow holds formatted cells for the Cameras table.
+@derive(Eq)
+pub struct CameraRow {
+    /// id is the keyframe id.
+    pub id: u64,
+    /// view_text is the Camera column text.
+    pub view_text: str,
+    /// time_text is the Arrive · seconds column text.
+    pub time_text: str,
+    /// aspect_text is the Aspect ratio column text.
+    pub aspect_text: str,
+    /// roll_text is the Bank ° column text.
+    pub roll_text: str,
+    /// is_selected marks the active row.
+    pub is_selected: bool,
+}
+
+/// LeftShareResult holds the resolved table row count and curve lane spare height.
+@derive(Copy, Eq)
+pub struct LeftShareResult {
+    /// rows is the fitted table row count in [3, 8].
+    pub rows: i64,
+    /// table_extra_px is the extra device height given to the table block.
+    pub table_extra_px: i64,
+    /// lanes_extra_px is the extra device height given to the curve lanes block.
+    pub lanes_extra_px: i64,
+}
+
+/// fit_camera_rows clamps the desired table row count to TABLE_MIN_ROWS..=TABLE_MAX_ROWS.
+pub fn fit_camera_rows(count: u64) -> i64 {
+    std.num.clamp(count.to_i64(), TABLE_MIN_ROWS, TABLE_MAX_ROWS)
+}
+
+/// share_left_extra splits spare left-column height between camera table rows and curve lanes.
+pub fn share_left_extra(extra_px: i64, wanted_rows: i64, row_px: i64, is_two_columns: bool) -> LeftShareResult {
+    // Clamp row bounds and allocate whole rows before handing leftovers to curve lanes.
+    let clamped_wanted = std.num.clamp(wanted_rows, TABLE_MIN_ROWS, TABLE_MAX_ROWS)
+    let pitch = std.num.max(1i64, row_px)
+    let rows = if is_two_columns {
+        let usable = std.num.max(0i64, extra_px) / pitch
+        TABLE_MIN_ROWS + std.num.min(clamped_wanted - TABLE_MIN_ROWS, usable)
+    } else {
+        clamped_wanted
+    }
+    let table_extra_px = (rows - TABLE_MIN_ROWS) * pitch
+    let lanes_extra_px = if is_two_columns { std.num.max(0i64, extra_px - table_extra_px) } else { 0 }
+    LeftShareResult { rows, table_extra_px, lanes_extra_px }
+}
+
+/// share_right_extra keeps spare height on Attach Camera only up to stretch_limit_px.
+pub fn share_right_extra(extra_px: i64, stretch_limit_px: i64) -> i64 {
+    if extra_px >= 0 && extra_px <= stretch_limit_px { extra_px } else { 0 }
+}
+
+/// format_aspect formats an aspect ratio cleanly with up to 3 significant digits.
+pub fn format_aspect(value: f64) -> str { std.text.fmt_f64_fixed_ties_even(value, 2) }
+
+/// keyframe_row formats one CameraKeyframe into a CameraRow.
+pub fn keyframe_row(key: CameraKeyframe, is_selected: bool) -> CameraRow {
+    CameraRow {
+        id: key.id,
+        view_text: key.view_label.clone(),
+        time_text: std.text.fmt_f64_fixed_ties_even(key.time_s, 2),
+        aspect_text: format_aspect(key.aspect_ratio),
+        roll_text: std.text.fmt_f64_fixed_ties_even(key.roll_deg, 1),
+        is_selected,
+    }
+}
+
+/// parse_aspect parses an aspect ratio decimal or preset ("16:9", "21:9", "4:3", "1:1", "9:16").
+pub fn parse_aspect(text: str) -> Result<f64, str> {
+    // Match named presets first, then fall back to numeric parsing and range checks.
+    let trimmed = std.text.trim(text)
+    let preset: Option<f64> = match trimmed {
+        "16:9" => .Some(16.0 / 9.0),
+        "21:9" => .Some(21.0 / 9.0),
+        "4:3" => .Some(4.0 / 3.0),
+        "1:1" => .Some(1.0),
+        "9:16" => .Some(9.0 / 16.0),
+        _ => .None,
+    }
+    let value = match preset {
+        .Some(v) => v,
+        .None => match dolly_ui.shell.parse_number(trimmed, "Aspect ratio") {
+            .Ok(v) => v,
+            .Err(err) => return .Err(err),
+        },
+    }
+    if value < MIN_ASPECT || value > MAX_ASPECT {
+        return .Err("Aspect ratio must be between 0.5 and 4.0.")
+    }
+    .Ok(value)
+}
+
+/// validate_spacing validates the timed-shot spacing input in seconds.
+pub fn validate_spacing(text: str) -> Result<f64, str> {
+    let value = match dolly_ui.shell.parse_number(text, "Spacing") {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    if value <= 0.0 || value > 600.0 {
+        return .Err("Spacing must be greater than 0 and at most 600 s.")
+    }
+    .Ok(value)
+}
+
+/// validate_key_fields validates edited aspect ratio, arrival time, bank angle, FOV, and speed.
+pub fn validate_key_fields(aspect_text: str, time_text: str, roll_text: str, fov_deg: f64, speed: f64) -> Result<(f64, f64, f64, f64, f64), str> {
+    // Parse and bound aspect ratio, arrival time, bank angle, FOV, and speed.
+    let aspect = match parse_aspect(aspect_text) {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    let time_s = match dolly_ui.shell.parse_number(time_text, "Arrive time") {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    if time_s < 0.0 { return .Err("Arrive time must be 0 or greater.") }
+    let roll_deg = match dolly_ui.shell.parse_number(roll_text, "Bank angle") {
+        .Ok(v) => v,
+        .Err(err) => return .Err(err),
+    }
+    if roll_deg < -180.0 || roll_deg > 180.0 { return .Err("Bank angle must be between -180 and 180 degrees.") }
+    if !fov_deg.is_finite() || fov_deg < 10.0 || fov_deg > 160.0 { return .Err("FOV must be between 10 and 160 degrees.") }
+    if !speed.is_finite() || speed < 0.05 || speed > 4.0 { return .Err("Speed must be between 0.05x and 4.0x.") }
+    .Ok((aspect, time_s, roll_deg, fov_deg, speed))
+}
+
+/// clamp_attach_offsets clamps all attachment sliders into their declared control bounds.
+pub fn clamp_attach_offsets(attach: AttachState) -> AttachState {
+    // Clamp linear translation offsets.
+    let forward_x = std.num.clamp(attach.forward_x, -10.0, 10.0)
+    let sideways_y = std.num.clamp(attach.sideways_y, -10.0, 10.0)
+    let up_z = std.num.clamp(attach.up_z, -10.0, 10.0)
+
+    // Clamp angular offsets and transition smoothing bounds.
+    let pitch = std.num.clamp(attach.pitch, -180.0, 180.0)
+    let yaw = std.num.clamp(attach.yaw, -180.0, 180.0)
+    let roll = std.num.clamp(attach.roll, -180.0, 180.0)
+    let smoothing = std.num.clamp(attach.smoothing, 0.0, 1.0)
+    let source_blend = std.num.clamp(attach.source_blend, 0.0, 10.0)
+    AttachState {
+        enabled: attach.enabled,
+        player: attach.player.clone(),
+        point: attach.point,
+        bone: attach.bone.clone(),
+        forward_x,
+        sideways_y,
+        up_z,
+        pitch,
+        yaw,
+        roll,
+        smoothing,
+        hide_hero: attach.hide_hero,
+        lock_vertical_aim: attach.lock_vertical_aim,
+        clearance: attach.clearance,
+        source_blend,
+    }
+}

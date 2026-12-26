@@ -1,0 +1,119 @@
+namespace dolly_bridge
+
+/// UPDATE_MANIFEST is the name of the file that lists the files of a release.
+pub const UPDATE_MANIFEST: str = "UPDATE_MANIFEST.json"
+/// UPDATE_MANIFEST_BYTES is the largest list that Dolly reads.
+pub const UPDATE_MANIFEST_BYTES: u64 = 8388608
+/// APP_FILE is the program in current releases. Older ones have `DollyUpdater.exe` instead.
+priv const APP_FILE: str = "_internal/DollyApp.exe"
+/// RELEASE_FILES lists the files outside the folder `_internal` that belong to Dolly. An update never touches other files there.
+priv const RELEASE_FILES: [str; 10] = [
+    "Dolly.exe", "DollyUpdater.exe", "BUILD_INFO.json", "LICENSE.txt", "Start_Here.txt", "Video_and_ReShade.md", "LAYER_EXPORT.md", "Updating.md",
+    "Supported_Camera_Cvars.md", "Supported_Camera_Cvars.json",
+]
+/// REQUIRED_FILES lists files without which Dolly does not run.
+priv const REQUIRED_FILES: [str; 3] = ["Dolly.exe", "_internal/native/bin/win64/DollyNative.dll", "_internal/third_party/ffmpeg/bin/ffmpeg.exe"]
+
+/// is_device_name reports whether Windows reserves a file name for a device, with or without an extension.
+priv fn is_device_name(part: str) -> bool {
+    let lower = std.text.lower(part)
+    let name = lower[0..find_after(lower, ".", 0) ?? lower.len()].clone()
+    if ["con", "prn", "aux", "nul"].any({ device => device == name }) { return true }
+    name.len() == 4 && (name.starts_with("com") || name.starts_with("lpt")) && name.byte(3) >= '1' && name.byte(3) <= '9'
+}
+
+/// check_update_path fails when a path could lead outside the update's folder or does not name the same file on every computer.
+priv fn check_update_path(name: str) fails { BridgeError } {
+    let is_plain = std.bytes.of_str(name).all({ byte => byte >= 32 && byte != 92 && byte != ':' })
+    let is_safe = name.split("/").all({ part => !part.is_empty() && !part.ends_with(".") && !part.ends_with(" ") && !is_device_name(part) })
+    if !is_plain || !is_safe { fail refused("Unsafe update path") }
+}
+
+/// is_release_file reports whether a file belongs to Dolly, so that an update may replace it.
+pub fn is_release_file(name: str) -> bool fails { BridgeError } {
+    check_update_path(name)?
+    RELEASE_FILES.any({ file => file == name }) || name.starts_with("_internal/")
+}
+
+/// UpdateManifest lists the files of a release with their SHA-256 hashes.
+@derive(Eq)
+pub struct UpdateManifest {
+    /// schema is 2 for releases with the program in `_internal`, and 1 for older ones.
+    pub schema: u32,
+    /// version is the release's version.
+    pub version: str,
+    /// files holds the hashes in lowercase hexadecimal by the file's path.
+    pub files: Map<str, str>,
+}
+
+/// check_update_files fails when the list is incomplete or names a file that an update must not replace.
+priv fn check_update_files(schema: u32, files: Map<str, str>) fails { BridgeError } {
+    // Windows ignores case, so no two paths may differ only by it.
+    let seen: Set<str> = Set.new()
+    for name in files.keys_view() {
+        let is_owned = is_release_file(name)?
+        if !is_owned || !seen.insert(std.text.lower(name)) || !is_lower_hex(files.lookup(name) ?? "", SHA256_DIGITS) { fail refused("Invalid update manifest file") }
+    }
+
+    // Dolly must be able to start.
+    let program = if schema == 2 { APP_FILE } else { "DollyUpdater.exe" }
+    if !files.contains(program) || !REQUIRED_FILES.all({ name => files.contains(name) }) { fail refused("Update is missing required application files") }
+}
+
+/// parse_update_manifest reads the file `UPDATE_MANIFEST` of a release.
+pub fn parse_update_manifest(data: [u8]) -> UpdateManifest fails { BridgeError } {
+    // Check that this version knows the format.
+    if data.len() > UPDATE_MANIFEST_BYTES { fail refused("Update manifest is too large") }
+    let document = parse_json(data, "Update manifest is not valid JSON")?
+    let schema_value = document.get_view("schema") ?? NO_JSON
+    let schema = if is_integer_number(schema_value) { schema_value.as_i64() ?? 0 } else { 0 }
+    let listed = document.get_view("files") ?? NO_JSON
+    let version = (document.get_view("version") ?? NO_JSON).as_str()
+    if !(schema == 1 || schema == 2) || !listed.is_object() || version.is_none() { fail refused("Unsupported update manifest") }
+    let _ = parse_release_version(version ?? "")?
+
+    // Read the files.
+    let files: Map<str, str> = Map.new()
+    for name in member_names(listed) { files.insert(name.clone(), (listed.get_view(name) ?? NO_JSON).as_str() ?? "") }
+    check_update_files(schema.to_u32(), files)?
+    UpdateManifest { schema: schema.to_u32(), version: version ?? "", files }
+}
+
+/// new_update_manifest lists a new release from the hashes of the files in its folder. It leaves out files that do not belong to Dolly.
+pub fn new_update_manifest(version: str, found: Map<str, str>) -> UpdateManifest fails { BridgeError } {
+    // Sort the paths by folder.
+    let names: Vec<str> = []
+    for name in found.keys_view() { if is_release_file(name)? { names.push(name.clone()) } }
+    names.sort_by({ (a: str, b: str) -> std.Ordering => a.replace("/", "\0").cmp(b.replace("/", "\0")) })
+
+    // Check the list as a reader would.
+    let _ = parse_release_version(version)?
+    let schema: u32 = if found.contains(APP_FILE) { 2 } else { 1 }
+    let files: Map<str, str> = Map.new()
+    for name in names { files.insert(name.clone(), found.lookup(name) ?? "") }
+    check_update_files(schema, files)?
+    UpdateManifest { schema, version: version.clone(), files }
+}
+
+/// ascii_json returns a text as JSON with only ASCII characters.
+priv fn ascii_json(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str_with(mut out, text, std.json.PutStrOptions { escape_non_ascii: true })
+    out.to_str() ?? ""
+}
+
+/// text returns the content of the file `UPDATE_MANIFEST`.
+pub fn UpdateManifest.text(manifest: UpdateManifest) -> str {
+    let rows: Vec<str> = []
+    for name in manifest.files.keys_view() { rows.push("    ${ascii_json(name)}: ${ascii_json(manifest.files.lookup(name) ?? "")}") }
+    "{\n  \"schema\": ${manifest.schema},\n  \"version\": ${ascii_json(manifest.version)},\n  \"files\": {\n${std.text.join(rows, ",\n")}\n  }\n}\n"
+}
+
+/// check_files fails when an unpacked release is not the wanted version or a file has another hash.
+/// `found` holds the SHA-256 hashes of the unpacked files by their path.
+pub fn UpdateManifest.check_files(manifest: UpdateManifest, version: str, found: Map<str, str>) fails { BridgeError } {
+    if manifest.version != version { fail refused("Release version disagrees with package") }
+    for name in manifest.files.keys_view() {
+        if found.lookup(name) != manifest.files.lookup(name) { fail refused("Update package file checksum mismatch: ${name}") }
+    }
+}

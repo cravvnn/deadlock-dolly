@@ -1,0 +1,39 @@
+namespace dolly_anim.timeline
+
+/// TimelineError is a refused timeline, edit or block, worded for the person making it.
+@derive(Eq)
+pub struct TimelineError {
+    /// message says what is wrong.
+    pub message: str,
+}
+
+/// invalid creates a timeline error with this message.
+priv fn invalid(message: str) -> TimelineError { TimelineError { message: message.clone() } }
+
+/// within returns a value that must lie in a range, without rounding it.
+priv fn within(value: f64, range: dolly_anim.Range, label: str) -> f64 fails { TimelineError } {
+    if !value.is_finite() { fail invalid("$label must be a finite number") }
+    if !range.contains(value) { fail invalid("$label must be ${range.text()}") }
+    value
+}
+
+/// setting returns a value that must lie in a range, rounded to the four decimals that are saved.
+priv fn setting(value: f64, range: dolly_anim.Range, label: str) -> f64 fails { TimelineError } { dolly_anim.rounded(within(value, range, label)?, 4) }
+
+/// clamped_setting returns a finite value moved into a range and rounded to four decimals.
+priv fn clamped_setting(value: f64, range: dolly_anim.Range) -> f64 { dolly_anim.rounded(std.num.clamp(value, range.low, range.high), 4) }
+
+/// checked_place returns a position whose coordinates are in range and rounded to four decimals.
+priv fn checked_place(at: dolly_anim.cinema.Vec3, label: str) -> dolly_anim.cinema.Vec3 fails { TimelineError } {
+    dolly_anim.cinema.Vec3 { x: setting(at.x, POSITION, label)?, y: setting(at.y, POSITION, label)?, z: setting(at.z, POSITION, label)? }
+}
+
+/// checked_turn returns angles that are in range and rounded to four decimals.
+priv fn checked_turn(turn: dolly_anim.cinema.Angles, label: str) -> dolly_anim.cinema.Angles fails { TimelineError } {
+    dolly_anim.cinema.Angles { pitch: setting(turn.pitch, ANGLE, label)?, yaw: setting(turn.yaw, ANGLE, label)?, roll: setting(turn.roll, ANGLE, label)? }
+}
+
+/// check_uid fails when a uid is zero, which names no object.
+priv fn check_uid(uid: u32, label: str) fails { TimelineError } {
+    if uid == 0 { fail invalid("$label uid must name a placed object") }
+}

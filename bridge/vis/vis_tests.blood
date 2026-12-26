@@ -1,0 +1,116 @@
+namespace dolly_bridge
+
+/// VIEW_OPTIONS selects the second key of the shot that these tests draw.
+priv const VIEW_OPTIONS: ViewerOptions = ViewerOptions { sequence: 8, selected_camera: 1, sample_budget: 99, revision: 5, session_id: 9 }
+
+/// two_keys returns a shot of two seconds whose second key has its own curves. The path is only as long as a real one.
+priv fn two_keys() -> ViewerShot {
+    let steady = ViewerTangent { incoming: 3.0, outgoing: 3.0 }
+    let first = ViewerKey { time: 0.0, values: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 2.0], tangents: [steady, steady, steady] }
+    let broken = ViewerTangent { mode: .Broken, incoming: 1.0, outgoing: -2.0 }
+    let linked = ViewerTangent { mode: .Linked, incoming: 0.5, outgoing: 0.5 }
+    let tangents = [broken, ViewerTangent { mode: .Flat, incoming: 8.0 }, linked]
+    let last = ViewerKey { time: 2.0, values: [7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 1.5], tangents }
+    ViewerShot { keys: [first, last], path: zeros(456), is_unwrapped: true, is_smooth: true }
+}
+
+/// other_camera returns a camera with one key and a path of this many sevens.
+priv fn other_camera(id: u32, size: u64) -> ViewerCamera { ViewerCamera { id, times: [0.5], attached: [true], path: [7 for _ in 0..size] } }
+
+/// shot_refusal returns why a shot is refused.
+priv fn shot_refusal(shot: ViewerShot, options: ViewerOptions) -> str { refusal(try pack_visualization(shot, options)) }
+
+test "the path guides match the Python message" {
+    let message = pack_visualization(two_keys(), VIEW_OPTIONS)?
+    assert message.len() == 808
+    assert digest(message[0..352]) == 0x2f7a_b8f8_fc97_456a
+}
+
+test "cuts and other cameras follow the edited camera's path" {
+    // The path through the cuts alone needs version 5.
+    let shot = two_keys()
+    shot.cut_path = [1, 2, 3]
+    let cuts = pack_visualization(shot, VIEW_OPTIONS)?
+    assert word_at(cuts, 12) == 5 && word_at(cuts, 56) == 7 && word_at(cuts, 60) == 3
+    assert cuts[808..811] == [1, 2, 3]
+
+    // The others are written in the order of their numbers.
+    shot.others = [other_camera(5, 2), other_camera(2, 1)]
+    let full = pack_visualization(shot, VIEW_OPTIONS)?
+    assert word_at(full, 12) == 6 && word_at(full, 56) == 15
+    assert word_at(full, 60) == 16 + 64 + 3 + 9 + 1 + 9 + 2
+
+    // The end starts with the size of the cuts, the edited camera, and the others as bits.
+    assert [word_at(full, 808), word_at(full, 812), word_at(full, 816), word_at(full, 820)] == [3, 0, 1 << 2 | 1 << 5, 0]
+    assert word_at(full, 824 + 2 * 4) == 1 && word_at(full, 824 + 5 * 4) == 2
+    assert word_at(full, 856) == 2 && word_at(full, 856 + 2 * 4) == 1
+    assert double_at(full, 891) == 0.5 && full[899] == 1 && full[900] == 7
+}
+
+test "other cameras that do not fit are left out" {
+    let shot = two_keys()
+    shot.others = [other_camera(1, VIEWER_BYTES)]
+    let message = pack_visualization(shot, VIEW_OPTIONS)?
+    assert word_at(message, 12) == 4 && message.len() == 808
+
+    // The edited camera itself must fit.
+    shot.path = zeros(VIEWER_BYTES)
+    assert shot_refusal(shot, VIEW_OPTIONS) == "Viewer packet exceeds its fixed mapping size"
+}
+
+test "a shot without keys hides the guides" {
+    let hidden = pack_visualization(ViewerShot { keys: [], path: [] }, VIEW_OPTIONS)?
+    assert hidden == hide_visualization(VIEW_OPTIONS)?
+    assert hidden.len() == VIEWER_HEADER_BYTES
+    assert word_at(hidden, 16) == 0 && long_at(hidden, 44) == 9
+
+    // Bad options and shots are refused.
+    assert refusal(try hide_visualization(ViewerOptions { sequence: 3 })) == "Viewer sequence must be even"
+    assert shot_refusal(two_keys(), ViewerOptions { selected_camera: 2 }) == "Selected camera is outside this shot"
+    assert shot_refusal(two_keys(), ViewerOptions { marker_budget: 129 }) == "Viewer marker budget must be an integer from 1 to 128"
+    let twice = two_keys()
+    twice.others = [other_camera(1, 1), other_camera(1, 1)]
+    assert shot_refusal(twice, VIEW_OPTIONS) == "Viewer camera is outside this shot"
+}
+
+/// GESTURE drags the second key's third curve in the game.
+priv const GESTURE: PreviewGesture = PreviewGesture { source: .Native, token: 3, revision: 5, session_id: 9, selected_camera: 1, channel: 2, key_time: 2.0 }
+
+/// preview_refusal returns why these guides cannot be shown for a gesture.
+priv fn preview_refusal(gesture: PreviewGesture, guides: [u8]) -> str { refusal(try pack_preview(6, .Some(gesture), .Some(guides.to_vec()))) }
+
+test "a preview carries the guides of its gesture" {
+    // The guides follow the gesture unchanged.
+    let guides = pack_visualization(two_keys(), VIEW_OPTIONS)?
+    let message = pack_preview(6, .Some(GESTURE), .Some(guides.clone()))?
+    assert message.len() == 872
+    assert has_magic(message, "DLYPRV01")
+    assert [word_at(message, 8), word_at(message, 12), word_at(message, 16), word_at(message, 20)] == [6, 1, 1, 2]
+    assert [word_at(message, 24), word_at(message, 28), word_at(message, 40), word_at(message, 44)] == [3, 5, 1, 2]
+    assert long_at(message, 32) == 9 && double_at(message, 48) == 2.0 && word_at(message, 56) == 808
+    assert message[64..872] == guides
+
+    // Without guides or a gesture, only the start is sent.
+    assert pack_preview(6, .Some(GESTURE), .None)?.len() == PREVIEW_HEADER_BYTES
+    assert word_at(pack_preview(6, .None, .None)?, 20) == 0
+}
+
+test "a preview refuses guides of another gesture" {
+    let guides = pack_visualization(two_keys(), VIEW_OPTIONS)?
+    let mismatch = "Preview viewer packet does not match its gesture identity or bounds"
+    assert preview_refusal(PreviewGesture { revision: 6, ..GESTURE }, guides) == mismatch
+    assert preview_refusal(PreviewGesture { selected_camera: 0, ..GESTURE }, guides) == mismatch
+    assert preview_refusal(GESTURE, guides[0..807]) == mismatch
+    assert preview_refusal(PreviewGesture { key_time: 1.0, ..GESTURE }, guides) == "Preview viewer packet changed the selected key time"
+
+    // The gesture and the sequence must be complete.
+    assert preview_refusal(PreviewGesture { token: 0, ..GESTURE }, guides) == "Preview requires a complete gesture identity"
+    assert preview_refusal(PreviewGesture { channel: 7, ..GESTURE }, guides) == "Preview channel must be an integer from 0 to 6"
+    assert refusal(try pack_preview(5, .None, .None)) == "Preview sequence must be even"
+    assert refusal(try pack_preview(6, .None, .Some(guides))) == "Preview requires a compiled viewer packet"
+
+    // Guides with cuts are for a finished edit.
+    let shot = two_keys()
+    shot.cut_path = [1]
+    assert preview_refusal(GESTURE, pack_visualization(shot, VIEW_OPTIONS)?) == mismatch
+}

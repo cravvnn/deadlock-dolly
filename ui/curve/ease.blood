@@ -1,0 +1,140 @@
+namespace dolly_ui.curve
+
+/// EASE_GRID is the number of steps from 0 to 1 on the grid that the game stores handles on.
+priv const EASE_GRID: f64 = 127.0
+
+/// EASE_SOLVED is how close in x the solver has to come.
+priv const EASE_SOLVED: f64 = 1e-9
+
+/// LINEAR_HANDLES are the handles that draw the linear ease.
+pub const LINEAR_HANDLES: [f64; 4] = [1.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0]
+
+/// SMOOTH_HANDLES are the handles that draw the smooth ease.
+pub const SMOOTH_HANDLES: [f64; 4] = [1.0 / 3.0, 0.0, 2.0 / 3.0, 1.0]
+
+/// CurveEase says how a value moves from one key to the next.
+@derive(Copy, Eq)
+pub enum CurveEase {
+    /// Linear moves at a constant speed.
+    Linear,
+    /// Smooth starts and stops gently.
+    Smooth,
+    /// Step holds the value until the next key.
+    Step,
+    /// Custom follows a cubic curve that the user shaped.
+    Custom {
+        /// handles are x1, y1, x2 and y2 of the two handles, as parts of the way between the keys.
+        handles: [f64; 4],
+    },
+}
+
+/// HandleSide says which end of a curve between two keys a handle belongs to.
+@derive(Copy, Eq)
+pub enum HandleSide {
+    /// Out is the handle of the first key.
+    Out,
+    /// In is the handle of the second key.
+    In,
+}
+
+/// handle_start returns where the handle starts in the list of four numbers.
+priv fn handle_start(side: HandleSide) -> u64 { if side == .Out { 0 } else { 2 } }
+
+/// grid_handles returns handles where the grid of the game places them.
+priv fn grid_handles(handles: [f64; 4]) -> [f64; 4] {
+    [grid_x(handles[0]), grid_y(handles[1]), grid_x(handles[2]), grid_y(handles[3])]
+}
+
+/// grid_x moves the horizontal part of a handle from 0 to 1 onto the grid.
+priv fn grid_x(x: f64) -> f64 { (std.num.clamp(x, 0.0, 1.0) * EASE_GRID + 0.5).floor() / EASE_GRID }
+
+/// grid_y moves the vertical part of a handle from -0.5 to 1.5 onto the grid. The game cannot store the highest step.
+priv fn grid_y(y: f64) -> f64 { (std.num.clamp((std.num.clamp(y, -0.5, 1.5) * EASE_GRID + 64.5).floor(), 1.0, 254.0) - 64.0) / EASE_GRID }
+
+/// rounded rounds a number to some decimals, as it is saved. It never returns negative zero.
+priv fn rounded(value: f64, decimals: u64) -> f64 {
+    if !value.is_finite() { return value }
+    (std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(value, decimals)) ?? value) + 0.0
+}
+
+/// quantize_handles moves finite handles into range and onto the grid of the game, with the four decimals that are saved.
+pub fn quantize_handles(handles: [f64; 4]) -> [f64; 4] {
+    let out = grid_handles(handles)
+    for at in 0..4 { out[at] = rounded(out[at], 4) }
+    out
+}
+
+/// preset_of returns the preset that some handles draw, if they draw one.
+pub fn preset_of(handles: [f64; 4]) -> Option<CurveEase> {
+    let grid = quantize_handles(handles)
+    if grid == quantize_handles(LINEAR_HANDLES) { return .Some(.Linear) }
+    if grid == quantize_handles(SMOOTH_HANDLES) { return .Some(.Smooth) }
+    .None
+}
+
+/// handles returns the handles that draw the ease. Step has none.
+pub fn CurveEase.handles(ease: CurveEase) -> Option<[f64; 4]> {
+    match ease {
+        .Linear => .Some(LINEAR_HANDLES),
+        .Smooth => .Some(SMOOTH_HANDLES),
+        .Step => .None,
+        .Custom { handles } => .Some(handles),
+    }
+}
+
+/// at returns how much of the movement is done after a part of the time, both from 0 to 1. A custom ease may overshoot.
+pub fn CurveEase.at(ease: CurveEase, part: f64) -> f64 {
+    let u = if part.is_finite() { std.num.clamp(part, 0.0, 1.0) } else { 0.0 }
+    match ease {
+        .Linear => u,
+        .Smooth => u * u * (3.0 - 2.0 * u),
+        .Step => if u >= 1.0 { 1.0 } else { 0.0 },
+        .Custom { handles } => if part.is_finite() { eased_by(grid_handles(handles), u) } else { 0.0 },
+    }
+}
+
+/// cubic_at returns one coordinate of a cubic curve from 0 to 1 with these two control values.
+priv fn cubic_at(p1: f64, p2: f64, t: f64) -> f64 {
+    let v = 1.0 - t
+    3.0 * v * v * t * p1 + 3.0 * v * t * t * p2 + t * t * t
+}
+
+/// cubic_slope returns how fast that coordinate changes.
+priv fn cubic_slope(p1: f64, p2: f64, t: f64) -> f64 {
+    let v = 1.0 - t
+    3.0 * v * v * p1 + 6.0 * v * t * (p2 - p1) + 3.0 * t * t * (1.0 - p2)
+}
+
+/// eased_by returns the height of a curve at a horizontal position from 0 to 1.
+priv fn eased_by(handles: [f64; 4], u: f64) -> f64 {
+    cubic_at(handles[1], handles[3], crossing(handles[0], handles[2], u) ?? halved_crossing(handles[0], handles[2], u))
+}
+
+/// crossing returns where a curve crosses a horizontal position. It returns none when eight steps are not enough or a step leaves the curve.
+priv fn crossing(x1: f64, x2: f64, u: f64) -> Option<f64> {
+    // Start at the position itself.
+    let t = u
+    for _ in 0..8 {
+        let error = cubic_at(x1, x2, t) - u
+        if error.abs() < EASE_SOLVED { return .Some(t) }
+
+        // A flat curve would send the next step far away.
+        let slope = cubic_slope(x1, x2, t)
+        if slope.abs() < 1e-6 { return .None }
+        t -= error / slope
+        if t < 0.0 || t > 1.0 { return .None }
+    }
+    .None
+}
+
+/// halved_crossing returns where a curve crosses a horizontal position by halving the interval up to 60 times.
+priv fn halved_crossing(x1: f64, x2: f64, u: f64) -> f64 {
+    let (low, high, t) = (0.0f64, 1.0f64, u)
+    for _ in 0..60 {
+        let x = cubic_at(x1, x2, t)
+        if (x - u).abs() < EASE_SOLVED { break }
+        if x < u { low = t } else { high = t }
+        t = 0.5 * (low + high)
+    }
+    t
+}

@@ -1,0 +1,70 @@
+namespace dolly_media.vpk_models
+
+/// ModelFilter picks the rows to show.
+@derive(Copy, Eq)
+pub enum ModelFilter {
+    /// All shows every model.
+    All,
+    /// Favorites shows the models with a star.
+    Favorites,
+    /// Only shows one group.
+    Only(ModelCategory),
+}
+
+/// CharacterFilter picks the characters to show.
+@derive(Copy, Eq)
+pub enum CharacterFilter {
+    /// All shows every character.
+    All,
+    /// Favorites shows the characters with a star.
+    Favorites,
+    /// Modded shows the characters that a mod changes or adds.
+    Modded,
+    /// Only shows one group.
+    Only(CharacterGroup),
+}
+
+/// search_text returns the text of a row that a query can match.
+priv fn search_text(row: ModelRow) -> str {
+    let others = if row.category == .Characters { std.text.join(search_names(row.path), " ") } else { "" }
+    "${row.name} ${row.path} $others"
+}
+
+/// search returns the rows that have every word of a query, at most `limit` of them.
+pub fn ModelCatalog.search(catalog: ModelCatalog, query: str, filter: ModelFilter, limit: u64) -> Vec<ModelRow> {
+    let words = std.text.split_whitespace(std.text.lower(query))
+    let found: Vec<ModelRow> = []
+    for row in catalog.rows {
+        if found.len() >= limit { break }
+        let is_shown = match filter {
+            .All => true,
+            .Favorites => row.is_favorite,
+            .Only(category) => row.category == category,
+        }
+        if is_shown && (words.is_empty() || dolly_media.vpk_particles.has_words(search_text(row), words)) { found.push(row.clone()) }
+    }
+    found
+}
+
+/// search_characters returns the characters that have every word of a query, at most `limit` of them.
+/// The name of a mod and the word "mod" also find its models.
+pub fn ModelCatalog.search_characters(catalog: ModelCatalog, query: str, filter: CharacterFilter, limit: u64) -> Vec<ModelRow> {
+    let words = std.text.split_whitespace(std.text.lower(query))
+    let found: Vec<ModelRow> = []
+    for row in catalog.rows {
+        // Check the filter.
+        if found.len() >= limit { break }
+        let is_shown = row.category == .Characters && match filter {
+            .All => true,
+            .Favorites => row.is_favorite,
+            .Modded => !row.mod_name.is_empty(),
+            .Only(group) => CharacterGroup.of_path(row.path) == group,
+        }
+        if !is_shown { continue }
+
+        // Check the words.
+        let text = if words.is_empty() { "" } else if row.mod_name.is_empty() { search_text(row) } else { "${search_text(row)} ${row.mod_name} mod" }
+        if dolly_media.vpk_particles.has_words(text, words) { found.push(row.clone()) }
+    }
+    found
+}

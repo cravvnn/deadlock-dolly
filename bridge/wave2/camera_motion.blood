@@ -1,0 +1,161 @@
+namespace dolly_bridge
+
+/// CameraPose is where a camera stands and looks.
+@derive(Copy, Eq)
+pub struct CameraPose {
+    /// position is the place in the world.
+    pub position: [f64; 3],
+    /// angles is the pitch, yaw, and roll in degrees.
+    pub angles: [f64; 3],
+}
+
+/// or_default returns a number, or `fallback` when it is not positive.
+priv fn or_default(value: f64, fallback: f64) -> f64 { if value > 0.0 { value } else { fallback } }
+
+/// spring_drag bounces the camera up and down.
+priv fn spring_drag(mut pose: CameraPose, values: [f64], time: f64, weight: f64) {
+    // The bounce fades over ten seconds and then starts again.
+    let frequency = or_default(values[0], 2.0).min(12.0).max(0.25)
+    let strength = (if values[1] != 0.0 { values[1] } else { 4.0 }).min(64.0).max(0.0)
+    let lag = (time * frequency * 0.5).sin() * (-0.08 * time.max(0.0).rem_euclid(10.0)).exp()
+
+    // It moves the camera and tilts it.
+    pose.position[2] += lag * strength * 0.25 * weight
+    pose.angles[0] += lag * strength * 0.15 * weight
+}
+
+/// handheld shakes the camera with a few waves that do not repeat together.
+priv fn handheld(mut pose: CameraPose, values: [f64], seed: u32, time: f64, weight: f64) {
+    // Mix the waves.
+    let rate = time * or_default(values[0], 1.6).min(8.0).max(0.2)
+    let strength = or_default(values[1], 1.0).min(5.0).max(0.0)
+    let phase = seed.to_f64() * 1.37
+    let across = (rate * 2.0 * std.f64.PI + phase).sin() * 0.65 + (rate * 4.7 * std.f64.PI + phase * 1.9).sin() * 0.35
+    let along = (rate * 1.7 * std.f64.PI + phase * 0.7).cos() * 0.65 + (rate * 3.9 * std.f64.PI + phase * 2.3).sin() * 0.35
+    let twist = (rate * 1.1 * std.f64.PI + phase * 1.3).sin()
+
+    // Move the camera.
+    pose.position[0] += across * 2.2 * strength * weight
+    pose.position[1] += along * 2.2 * strength * weight
+    pose.position[2] += (across - along) * 1.4 * strength * weight
+
+    // Turn it.
+    pose.angles[0] += along * 0.65 * strength * weight
+    pose.angles[1] += across * 0.55 * strength * weight
+    pose.angles[2] += twist * 0.85 * strength * weight
+}
+
+/// orbit_offset moves the camera around a circle that starts where it stands.
+priv fn orbit_offset(mut pose: CameraPose, values: [f64], time: f64, weight: f64) {
+    // Find the place on the circle.
+    let radius = values[0].min(500.0).max(0.0)
+    let turned = values[1].min(360.0).max(-360.0) * time
+    let angle = turned * (std.f64.PI / 180.0)
+
+    // Move the camera there and turn it a little.
+    pose.position[0] += (angle.cos() - 1.0) * radius * weight
+    pose.position[1] += angle.sin() * radius * weight
+    pose.position[2] += values[2].min(200.0).max(-200.0) * weight
+    pose.angles[1] += turned * weight * 0.25
+}
+
+/// safe_math raises the camera by a formula, or by a wave when there is none.
+priv fn safe_math(mut pose: CameraPose, modifier: CameraModifier, values: [f64], time: f64, duration: f64, weight: f64) fails { BridgeError } {
+    if !modifier.formula.trim().is_empty() {
+        pose.position[2] += evaluate_formula(modifier.formula, time, duration)? * weight
+        return
+    }
+    let wave = (time * values[1] * 2.0 * std.f64.PI + values[3]).sin()
+    pose.position[2] += wave * values[0] * weight
+    pose.angles[2] += wave * values[2] * weight
+}
+
+/// apply_modifiers returns a camera's pose at `time` seconds of a shot after the first five modifiers, in order.
+/// It fails when a formula is not valid.
+pub fn apply_modifiers(modifiers: [CameraModifier], pose: CameraPose, time: f64, duration: f64) -> CameraPose fails { BridgeError } {
+    let moved = pose
+    for index in 0..std.num.min(modifiers.len(), MODIFIER_ROWS) {
+        // Skip what is off.
+        let modifier = modifiers[index]
+        let weight = fit(modifier.weight, 0.0, 1.0, 1.0)
+        if !modifier.is_enabled || weight <= 0.0 { continue }
+
+        // Apply the rest.
+        let values: Vec<f64> = [fit(value, -10000.0, 10000.0, 0.0) for value in modifier.values]
+        match modifier.kind {
+            .Nothing => {},
+            .SpringDrag => spring_drag(mut moved, values, time, weight),
+            .Handheld => handheld(mut moved, values, std.num.max(modifier.seed, 1), time, weight),
+            .HorizonLock => { moved.angles[2] += (values[0].min(45.0).max(-45.0) - moved.angles[2]) * weight },
+            .OrbitOffset => orbit_offset(mut moved, values, time, weight),
+            .SafeMath => safe_math(mut moved, modifier, values, time, duration, weight)?,
+        }
+    }
+    moved
+}
+
+/// SurfaceHit is the nearest wall that the game found.
+@derive(Copy)
+pub struct SurfaceHit {
+    /// position is a point on the wall.
+    pub position: [f64; 3],
+    /// normal points away from the wall and may have any length.
+    pub normal: [f64; 3],
+}
+
+/// guard_surfaces returns a camera's place after it is moved off the floor and away from a wall.
+/// `cushion` is the distance to keep from the wall, and `floor_clearance` the height to keep above the floor.
+pub fn guard_surfaces(place: [f64; 3], floor: Option<f64>, wall: Option<SurfaceHit>, cushion: f64, floor_clearance: f64) -> [f64; 3] {
+    // Raise it above the floor.
+    let moved = place
+    if floor is .Some(height) {
+        let lowest = height + fit(floor_clearance, 4.0, 64.0, 12.0)
+        if height.is_finite() && moved[2] < lowest { moved[2] = lowest }
+    }
+
+    // Measure how far it is from the wall.
+    let .Some(hit) = wall else { return moved }
+    let n = hit.normal
+    let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
+    if !(length > 0.000001) { return moved }
+    let away = [n[0] / length, n[1] / length, n[2] / length]
+    let distance = (moved[0] - hit.position[0]) * away[0] + (moved[1] - hit.position[1]) * away[1] + (moved[2] - hit.position[2]) * away[2]
+
+    // Push it away.
+    let push = fit(cushion, 4.0, 96.0, 18.0) - distance
+    if push > 0.0 { for axis in 0..3 { moved[axis] += away[axis] * push } }
+    moved
+}
+
+/// Capsule is the upright space that a character fills.
+@derive(Copy)
+pub struct Capsule {
+    /// x is the center along X.
+    pub x: f64,
+    /// y is the center along Y.
+    pub y: f64,
+    /// bottom is the lower end of the center line.
+    pub bottom: f64 = 0.0,
+    /// top is the upper end of the center line.
+    pub top: f64 = 84.0,
+    /// radius is the distance from the center line to the side, and at least 4.
+    pub radius: f64 = 24.0,
+}
+
+/// guard_characters returns a camera's place after it is moved out of each character in order.
+pub fn guard_characters(place: [f64; 3], characters: [Capsule], cushion: f64) -> [f64; 3] {
+    let moved = place
+    for character in characters {
+        // Find the way from the nearest point of the center line.
+        let low = character.bottom.min(character.top)
+        let high = character.bottom.max(character.top)
+        let away = [moved[0] - character.x, moved[1] - character.y, moved[2] - moved[2].min(high).max(low)]
+        let distance = (away[0] * away[0] + away[1] * away[1] + away[2] * away[2]).sqrt()
+        let nearest = character.radius.max(4.0) + fit(cushion, 4.0, 96.0, 18.0)
+
+        // From the center line itself, any side will do.
+        if distance >= nearest { continue }
+        if distance > 0.0001 { for axis in 0..3 { moved[axis] += away[axis] / distance * (nearest - distance) } } else { moved[0] += nearest }
+    }
+    moved
+}

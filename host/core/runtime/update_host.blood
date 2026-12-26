@@ -1,0 +1,80 @@
+namespace dolly_host.core
+
+/// OsUpdateHost implements dolly_core.runtime.updater.UpdateHost using std.sys.Fs and std.sys.Process.
+pub struct OsUpdateHost {
+/// release_url is the HTTPS release JSON endpoint fetched via curl.
+pub release_url: str = "",
+/// health_cmd is the optional executable invoked during rt_upd_health_check.
+pub health_cmd: str = "",
+/// progress holds recorded status updates.
+pub progress: Vec<str> = [],
+}
+
+/// rt_upd_fetch_latest fetches release JSON bytes using curl.
+pub fn OsUpdateHost.rt_upd_fetch_latest(
+    mut host: OsUpdateHost,
+) -> Vec<u8> needs { std.sys.Process } fails { dolly_core.runtime.updater.UpdaterError } {
+    // Fetch release manifest JSON over HTTPS with curl.
+    if host.release_url.is_empty() {
+        fail dolly_core.runtime.updater.UpdaterError { message: "No update release URL configured" }
+    }
+        let res = try core_run_argv("curl", ["-fsSL", host.release_url.clone()])
+    let .Ok((code, stdout, stderr)) = res else {
+        fail dolly_core.runtime.updater.UpdaterError { message: "Failed to run curl" }
+    }
+    if code != 0 {
+        fail dolly_core.runtime.updater.UpdaterError { message: std.text.trim(stderr) }
+    }
+    std.bytes.of_str(stdout)
+}
+
+/// rt_upd_read_file reads a bounded regular file from disk.
+pub fn OsUpdateHost.rt_upd_read_file(mut _host: OsUpdateHost, path: str) -> Vec<u8> needs { std.sys.Fs } fails { dolly_core.runtime.updater.UpdaterError } {
+        try { core_read_bounded(path, dolly_core.runtime.updater.MAX_DOWNLOAD_BYTES)? } catch {
+        std.sys.IoError { path: p, .. } => fail dolly_core.runtime.updater.UpdaterError { message: "Could not read: $p" },
+    }
+}
+
+/// rt_upd_sha256 computes the lowercase SHA-256 hex digest of path.
+pub fn OsUpdateHost.rt_upd_sha256(mut _host: OsUpdateHost, path: str) -> str needs { std.sys.Fs } fails { dolly_core.runtime.updater.UpdaterError } {
+        try { core_sha256_file_hex(path, dolly_core.runtime.updater.MAX_DOWNLOAD_BYTES)? } catch {
+        std.sys.IoError { path: p, .. } => fail dolly_core.runtime.updater.UpdaterError { message: "Could not hash: $p" },
+    }
+}
+
+/// rt_upd_replace atomically replaces target_path with source_path.
+pub fn OsUpdateHost.rt_upd_replace(mut _host: OsUpdateHost, source_path: str, target_path: str) needs { std.sys.Fs } fails { dolly_core.runtime.updater.UpdaterError } {
+        try { core_ensure_parent(target_path)?; std.sys.Fs.rename(source_path, target_path)? } catch {
+        std.sys.IoError { path: p, .. } => fail dolly_core.runtime.updater.UpdaterError { message: "Could not replace: $p" },
+    }
+}
+
+/// rt_upd_remove removes a managed file if present.
+pub fn OsUpdateHost.rt_upd_remove(mut _host: OsUpdateHost, path: str) needs { std.sys.Fs } fails { dolly_core.runtime.updater.UpdaterError } {
+        if !core_is_plain_file(path) { return }
+    try { std.sys.Fs.remove(path)? } catch {
+        std.sys.IoError { path: p, .. } => fail dolly_core.runtime.updater.UpdaterError { message: "Could not remove: $p" },
+    }
+}
+
+/// rt_upd_health_check runs health_cmd when configured, else checks target_root exists.
+pub fn OsUpdateHost.rt_upd_health_check(
+    mut host: OsUpdateHost, target_root: str,
+) needs { std.sys.Fs, std.sys.Process } fails { dolly_core.runtime.updater.UpdaterError } {
+    if host.health_cmd.is_empty() {
+                if !core_is_plain_dir(target_root) {
+            fail dolly_core.runtime.updater.UpdaterError { message: "Update target directory missing: $target_root" }
+        }
+        return
+    }
+        let res = try core_run_argv(host.health_cmd, [target_root.clone()])
+    let .Ok((code, _, stderr)) = res else {
+        fail dolly_core.runtime.updater.UpdaterError { message: "Could not run update health check" }
+    }
+    if code != 0 {
+        fail dolly_core.runtime.updater.UpdaterError { message: "Update health check failed: ${std.text.trim(stderr)}" }
+    }
+}
+
+/// rt_upd_progress records a progress message.
+pub fn OsUpdateHost.rt_upd_progress(mut host: OsUpdateHost, message: str) { host.progress.push(message.clone()) }

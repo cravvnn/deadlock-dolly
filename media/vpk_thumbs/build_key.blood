@@ -1,0 +1,13 @@
+namespace dolly_media.vpk_thumbs
+
+/// RENDERER is the version of the drawing code. Change it when the tiles change.
+priv const RENDERER: str = "v1-particle-meta-1"
+
+/// KEY_CHARACTERS is the length of a key.
+priv const KEY_CHARACTERS: u64 = 24
+
+/// build_key returns text that changes when the game's archive or the drawing code changes. No archive gives a fixed key.
+pub fn build_key(archive: Option<dolly_media.vpk_particles.StockArchive>) -> str {
+    let state = if archive is .Some(stock) { "$RENDERER|${stock.size}|${stock.modified_ns}" } else { "$RENDERER|offline" }
+    std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(state)))[..KEY_CHARACTERS].clone()
+}

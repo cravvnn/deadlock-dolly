@@ -1,0 +1,37 @@
+namespace dolly_anim.cinema
+
+/// INTENSITY is the range of the shake intensity.
+pub const INTENSITY: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 3.0 }
+/// SPEED is the range of the shake speed.
+pub const SPEED: dolly_anim.Range = dolly_anim.Range { low: 0.25, high: 4.0 }
+/// KEY_TIME is the range of a shake key's time in seconds.
+pub const KEY_TIME: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 3600.0 }
+/// MAX_SHAKE_KEYS is the most shake keys a shot may hold.
+pub const MAX_SHAKE_KEYS: u64 = 16
+
+/// ShakeKey sets the shake strength at one shot time.
+@derive(Copy, Eq)
+pub struct ShakeKey {
+    /// time is the shot time in seconds.
+    pub time: f64,
+    /// intensity scales the shake.
+    pub intensity: f64,
+    /// speed scales how fast it moves.
+    pub speed: f64 = 1.0,
+}
+
+/// validate fails unless every value of the key is in range.
+pub fn ShakeKey.validate(key: ShakeKey) fails { CinemaError } {
+    check_number(key.time, "Shake key time", KEY_TIME)?
+    check_number(key.intensity, "Shake key intensity", INTENSITY)?
+    check_number(key.speed, "Shake key speed", SPEED)?
+}
+
+/// check_keys fails unless the keys are in range and in order of time.
+priv fn check_keys(keys: [ShakeKey]) fails { CinemaError } {
+    if keys.len() > MAX_SHAKE_KEYS { fail invalid("Shake keys must be a list of at most $MAX_SHAKE_KEYS entries") }
+    for at in 0..keys.len() {
+        keys[at].validate()?
+        if at > 0 && keys[at].time <= keys[at - 1].time { fail invalid("Shake keys must have strictly increasing times") }
+    }
+}

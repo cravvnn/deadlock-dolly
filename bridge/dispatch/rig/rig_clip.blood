@@ -1,0 +1,137 @@
+namespace dolly_bridge
+
+/// spoken_words returns a file name as words with capital first letters. Underscores separate the words.
+priv fn spoken_words(name: str) -> str { std.text.join([capital_word(word) for word in std.text.split(name, "_") if !word.is_empty()], " ") }
+
+/// capital_word returns a word with a capital first letter and small other letters. The word must not be empty.
+priv fn capital_word(word: str) -> str requires word.len() > 0 {
+    let first = std.text.scalar_len(word.byte(0))
+    "${std.text.upper(word[0..first])}${std.text.lower(word[first..word.len()])}"
+}
+
+/// file_stem returns the name of a file without its folders and everything after the first dot.
+priv fn file_stem(path: str) -> str {
+    let slash: Option<u64> = try std.text.rfind(path, "/")
+    let name = path[(if slash is .Some(at) { at + 1 } else { 0 })..path.len()]
+    let end = std.text.find(name, ".") ?? name.len()
+    name[0..end].clone()
+}
+
+/// clip_label returns what Dolly calls a clip.
+priv fn clip_label(source: ClipSource) -> str {
+    let .Path { path } = source else { return "the clip" }
+    let words = spoken_words(file_stem(path))
+    if words.is_empty() { "the clip" } else { words }
+}
+
+/// set_rig_clip plays a clip on a character, changes how it plays, or stops it.
+/// The pose holds the number of the clip or zero, the time, the speed, the switches and whether the person drags.
+priv fn set_rig_clip<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Check the numbers before the character.
+    let index = scene_index(event)?
+    let values = scene_values(event, 5)?
+    if !is_whole_in(values[0], 0.0, 4294967295.0) { fail refused("Choose a clip from the list") }
+    if !is_whole_in(values[3], 0.0, 7.0) || !is_switch(values[4]) { fail refused("The clip settings are invalid") }
+    let target = rig_target(host, index)?
+    let clip_id = values[0].to_u32()
+    let switches = values[3].to_u32()
+    let before = host.rig_look(target.index)
+
+    // Zero stops the clip, if there is one.
+    if clip_id == 0 {
+        if before.clip_id.is_none() { return }
+        return commit_rig(mut host, state, target, .StopClip, .Some("${target.label} stopped its clip."), .None)?
+    }
+
+    // Only a new clip needs a search in the game's files.
+    let is_same = before.clip_id == .Some(clip_id)
+    let path = if is_same { before.clip_path.clone() } else { host.clip_path(clip_id) }
+    let source: ClipSource = if path is .Some(known) { .Path { path: known.clone() } } else { .Id { clip_id } }
+    let clip = ClipPlay {
+        source, time: values[1], speed: values[2], is_looping: has_flag(switches, 1), is_in_place: has_flag(switches, 2), is_paused: has_flag(switches, 4),
+    }
+    let message: Option<str> = if is_same { .None } else { .Some("${target.label} plays ${clip_label(clip.source)}.") }
+    let key: Option<str> = if values[4] == 1.0 { rig_key(target, "clip") } else { .None }
+    commit_rig(mut host, state, target, .PlayClip { clip }, message, key)?
+}
+
+/// freeze_rig collects the bones of a frozen clip frame and replaces the clip with them when the last one arrives.
+/// The pose holds a token for the frame, the number of this bone, the number of all bones, the bone and its angles.
+priv fn freeze_rig<H: EditorHost>(mut host: H, mut state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Check the numbers before the character.
+    let index = scene_index(event)?
+    let values = scene_values(event, 7)?
+    let is_valid = is_whole(values[0]) && values[0] >= 1.0 && is_whole(values[1]) && is_whole_in(values[2], 0.0, 64.0) && is_whole(values[3])
+    if !is_valid { fail refused("The frozen pose is invalid") }
+    let target = rig_target(host, index)?
+    let total = values[2].to_u64()
+    let slot = whole_of(values[1])
+
+    // The first bone starts a new frame. Every other one must continue the same frame without a gap.
+    let frame = FrozenPose { index: target.index, uid: target.uid, token: values[0], total }
+    if slot != 0 {
+        let is_next = if state.frozen is .Some(kept) {
+            kept.index == frame.index && kept.uid == frame.uid && kept.token == frame.token && kept.total == total && kept.bones.len().to_i64() == slot
+        } else { false }
+        if !is_next {
+            state.frozen = .None
+            fail refused("The frozen pose arrived out of order; freeze again")
+        }
+        if state.frozen is .Some(kept) { frame.bones = kept.bones.clone() }
+    }
+
+    // A pose without bones is one event with a zero for the bone.
+    if total == 0 {
+        if values[3] != 0.0 { fail refused("The frozen pose is invalid") }
+    } else {
+        if slot >= total.to_i64() { fail refused("The frozen pose is invalid") }
+        let bone = FrozenBone { key: bone_key(values[3])?, angles: triple_at(values, 4) }
+        frame.bones.retain({ kept => kept.key != bone.key })
+        frame.bones.push(bone)
+    }
+    if frame.bones.len() < total {
+        state.frozen = .Some(frame)
+        return
+    }
+
+    // The frame is complete.
+    state.frozen = .None
+    let noun = if total == 1 { "bone" } else { "bones" }
+    let message = "Froze ${target.label}'s clip frame into $total $noun."
+    commit_rig(mut host, state, target, .Freeze { bones: frame.bones.clone() }, .Some(message), .None)?
+}
+
+/// set_rig_cloth changes how the cloth of a character moves.
+/// The pose holds the switches, the stiffness, the damping, the gravity, the wind and whether the person drags.
+priv fn set_rig_cloth<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Check the numbers before the character.
+    let index = scene_index(event)?
+    let values = scene_values(event, 6)?
+    if !is_whole_in(values[0], 0.0, 7.0) || !is_switch(values[5]) { fail refused("The cloth settings are invalid") }
+    let _ = need_number(values[1], 0.0, 1.0, "Cloth stiffness must be between 0 and 1")?
+    let _ = need_number(values[2], 0.0, 1.0, "Cloth damping must be between 0 and 1")?
+    let _ = need_number(values[3], 0.0, 2.0, "Cloth gravity must be between 0 and 2")?
+    let _ = need_number(values[4], 0.0, 2.0, "Cloth wind must be between 0 and 2")?
+    let target = rig_target(host, index)?
+
+    // The same settings need no undo step.
+    let switches = values[0].to_u32()
+    let cloth = ClothLook {
+        is_on: has_flag(switches, 1), is_frozen: has_flag(switches, 2), has_tails: has_flag(switches, 4), stiffness: values[1], damping: values[2],
+        gravity: values[3], wind: values[4],
+    }
+    let before = host.rig_look(target.index).cloth
+    let edit: RigEdit = .SetCloth { cloth }
+    if !host.preview_rig(target.index, edit)?.is_changed { return }
+
+    // Say which switch has changed.
+    let label = target.label.clone()
+    let message: Option<str> = if cloth.is_on != before.is_on {
+        .Some("Cloth simulation ${if cloth.is_on { "on" } else { "off" }} for $label.")
+    } else if cloth.is_frozen != before.is_frozen {
+        .Some("${if cloth.is_frozen { "Froze" } else { "Released" }} the drape of $label.")
+    } else if cloth.has_tails != before.has_tails {
+        .Some("Tail physics ${if cloth.has_tails { "on" } else { "off" }} for $label.")
+    } else { .None }
+    commit_rig(mut host, state, target, edit, message, if values[5] == 1.0 { rig_key(target, "cloth") } else { .None })?
+}

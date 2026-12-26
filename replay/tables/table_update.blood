@@ -1,0 +1,15 @@
+namespace dolly_replay.tables
+
+/// TableUpdate holds the changes to one table.
+@derive(Eq)
+pub struct TableUpdate {
+    /// table is the number of the table.
+    pub table: u64,
+    /// items holds the changed entries in index order.
+    pub items: Vec<TableItem>,
+}
+
+/// message encodes the changes for a table with a format.
+pub fn TableUpdate.message(u: TableUpdate, format: TableFormat) -> UpdateMessage {
+    UpdateMessage { table: u.table.to_i32(), count: u.items.len().to_i32(), data: format.encode(u.items) }
+}

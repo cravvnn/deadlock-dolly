@@ -1,0 +1,189 @@
+namespace dolly_replay.fetch
+
+/// MAX_ANSWER_BYTES is the largest answer of a server that counts.
+priv const MAX_ANSWER_BYTES: u64 = 1_048_576
+
+/// SaltQuestion is what a resolver wants to know, and from whom.
+@derive(Eq, Show)
+pub enum SaltQuestion {
+    /// Skip means that the resolver cannot ask anybody, for example because it is not set up.
+    Skip,
+    /// Run asks a program on this computer.
+    Run {
+        /// program is the path of the program.
+        program: str,
+        /// arguments holds what follows on its command line.
+        arguments: Vec<str>,
+        /// timeout_s is how long the program may take, in seconds.
+        timeout_s: f64,
+    },
+    /// Get asks a server.
+    Get {
+        /// request is the request.
+        request: HttpRequest,
+    },
+}
+
+/// SaltReply is what came back for a question.
+@derive(Eq, Show)
+pub enum SaltReply {
+    /// Ran is how the program ended.
+    Ran {
+        /// run holds the output or the reason why there is none. It is never Cancelled.
+        run: HelperRun,
+    },
+    /// Got is the answer of the server.
+    Got {
+        /// status is the HTTP status.
+        status: u16,
+        /// body is the content for status 200, and empty for any other.
+        body: Vec<u8>,
+    },
+    /// Unreachable means that the server did not answer in full.
+    Unreachable {
+        /// detail is the reason in words.
+        detail: str,
+    },
+}
+
+/// SaltAnswer is what a resolver makes of a reply.
+@derive(Eq, Show)
+pub enum SaltAnswer {
+    /// Found leads to the replay.
+    Found {
+        /// salts is the result.
+        salts: MatchSaltResult,
+    },
+    /// Nothing means that the next resolver should try.
+    Nothing {
+        /// reason is a line for the log, or empty.
+        reason: str,
+    },
+}
+
+/// SaltResolver knows whom to ask for the address of a replay and how to read the reply. It does not ask by itself.
+pub trait SaltResolver {
+    /// source_name returns the name of the source.
+    fn source_name(resolver: Self) -> str
+    /// question returns what to ask about a match.
+    fn question(resolver: Self, match_id: MatchId) -> SaltQuestion
+    /// read_reply reads the reply to the question at a time in seconds since 1970. It fails when the source could not tell or there is no replay.
+    fn read_reply(resolver: Self, match_id: MatchId, reply: SaltReply, now: u64) -> SaltAnswer fails { ReplayFetchError }
+}
+
+/// DefaultSaltResolver is one of the resolvers that Dolly has.
+@derive(Eq, Show)
+pub enum DefaultSaltResolver {
+    /// SteamGC asks the Steam helper.
+    SteamGC {
+        /// resolver is the resolver.
+        resolver: SteamGCHelperSaltResolver,
+    },
+    /// DeadlockAPI asks the Deadlock API.
+    DeadlockAPI {
+        /// resolver is the resolver.
+        resolver: DeadlockAPISaltResolver,
+    },
+}
+
+impl SaltResolver for DefaultSaltResolver {
+    /// source_name returns the name of the source.
+    fn source_name(resolver: DefaultSaltResolver) -> str {
+        match resolver {
+            .SteamGC { resolver: steam } => steam.source_name(),
+            .DeadlockAPI { resolver: api } => api.source_name(),
+        }
+    }
+
+    /// question returns the question of the resolver inside.
+    fn question(resolver: DefaultSaltResolver, match_id: MatchId) -> SaltQuestion {
+        match resolver {
+            .SteamGC { resolver: steam } => steam.question(match_id),
+            .DeadlockAPI { resolver: api } => api.question(match_id),
+        }
+    }
+
+    /// read_reply lets the resolver inside read the reply.
+    fn read_reply(resolver: DefaultSaltResolver, match_id: MatchId, reply: SaltReply, now: u64) -> SaltAnswer fails { ReplayFetchError } {
+        match resolver {
+            .SteamGC { resolver: steam } => steam.read_reply(match_id, reply, now)?,
+            .DeadlockAPI { resolver: api } => api.read_reply(match_id, reply, now)?,
+        }
+    }
+}
+
+/// default_salt_resolvers returns the Steam helper, whose path may be empty, and then the Deadlock API, which allows only a few questions.
+pub fn default_salt_resolvers(helper_path: str, user_agent: str, timeout_s: f64) -> Vec<DefaultSaltResolver> {
+    [
+        .SteamGC { resolver: SteamGCHelperSaltResolver { helper_path: helper_path.clone(), timeout_s: std.num.min(timeout_s, GC_TIMEOUT_S) } },
+        .DeadlockAPI { resolver: DeadlockAPISaltResolver { user_agent: user_agent.clone(), timeout_s } },
+    ]
+}
+
+/// resolve_match_salts asks the resolvers in order until one leads to the replay. It stops at once when a resolver says that the replay has expired.
+/// If all fail, it reports the last failure.
+pub fn resolve_match_salts<H: ReplayNetwork, R: SaltResolver>(mut host: H, match_id: MatchId, resolvers: [R]) -> MatchSaltResult fails { ReplayFetchError } {
+    // Somebody has to know.
+    let number = match_id.number()
+    check_cancelled(mut host)?
+    if resolvers.is_empty() { fail .Unavailable { detail: "No salt resolvers are configured to resolve match $number." } }
+
+    // Ask one after the other.
+    let last_error: ReplayFetchError = .Unavailable { detail: "Could not resolve replay download salt for match $number." }
+    for resolver in resolvers {
+        check_cancelled(mut host)?
+        let result = try ask(mut host, resolver, match_id)
+        match result {
+            .Ok(.Found { salts }) => if salts.has_replay_download() { return salts.clone() },
+            .Ok(.Nothing { reason }) => if !reason.is_empty() { host.log_line(reason) },
+            .Err(error) => {
+                if error is .Expired { .. } | .Cancelled { fail error.clone() }
+                host.log_line("Salt resolver ${resolver.source_name()} could not resolve match $number: ${error.message()}")
+                last_error = error.clone()
+            },
+        }
+    }
+    fail last_error
+}
+
+/// ask carries out the question of a resolver and lets it read the reply.
+priv fn ask<H: ReplayNetwork, R: SaltResolver>(mut host: H, resolver: R, match_id: MatchId) -> SaltAnswer fails { ReplayFetchError } {
+    let reply: SaltReply = match resolver.question(match_id) {
+        .Skip => return .Nothing { reason: "" },
+        .Run { program, arguments, timeout_s } => .Ran { run: ReplayNetwork.run_helper(mut host, program, arguments, timeout_s) },
+        .Get { request } => get_answer(mut host, request)?,
+    }
+    if reply is .Ran { run: .Cancelled } { fail .Cancelled }
+    resolver.read_reply(match_id, reply, host.unix_time())?
+}
+
+/// get_answer sends a request and returns the whole answer.
+priv fn get_answer<H: ReplayNetwork>(mut host: H, request: HttpRequest) -> SaltReply fails { ReplayFetchError } {
+    // The body of an error says nothing that the status does not.
+    let opened = try host.open_url(request)
+    let head = match opened {
+        .Ok(head) => head,
+        .Err(error) => return .Unreachable { detail: error.detail.clone() },
+    }
+    let reply = try read_answer(mut host, head.status)
+    host.close_body()
+    reply?
+}
+
+/// read_answer returns an open answer with its body, which normally has a few hundred bytes.
+priv fn read_answer<H: ReplayNetwork>(mut host: H, status: u16) -> SaltReply fails { ReplayFetchError } {
+    let body: Vec<u8> = []
+    if status != 200 { return .Got { status, body } }
+    while body.len() <= MAX_ANSWER_BYTES {
+        check_cancelled(mut host)?
+        let read = try host.read_body(CHUNK_BYTES)
+        match read {
+            .Ok(piece) => {
+                if piece.is_empty() { return .Got { status, body } }
+                body.push_bytes(piece)
+            },
+            .Err(error) => return .Unreachable { detail: error.detail.clone() },
+        }
+    }
+    .Unreachable { detail: "the answer has more than $MAX_ANSWER_BYTES bytes" }
+}

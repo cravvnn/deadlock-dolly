@@ -1,0 +1,35 @@
+namespace dolly_replay.catalog
+
+/// MomentKind says what makes a moment worth watching.
+@derive(Copy, Eq)
+pub enum MomentKind {
+    /// KillStreak means one player killed several others in quick succession.
+    KillStreak,
+    /// Ultimate means a player used an ultimate ability.
+    Ultimate,
+    /// Objective means a team took or lost an objective.
+    Objective,
+    /// Teamfight means many players died in quick succession.
+    Teamfight,
+}
+
+/// MOMENT_KINDS lists every kind in the order of the menu.
+pub const MOMENT_KINDS: [MomentKind; 4] = [.KillStreak, .Ultimate, .Objective, .Teamfight]
+
+/// name returns the name of the kind in files and searches.
+pub fn MomentKind.name(kind: MomentKind) -> str {
+    match kind {
+        .KillStreak => "kill_streak",
+        .Ultimate => "ultimate",
+        .Objective => "objective",
+        .Teamfight => "teamfight",
+    }
+}
+
+/// parse returns the kind with a name in any case, or none.
+pub fn MomentKind.parse(name: str) -> Option<MomentKind> {
+    for kind in MOMENT_KINDS {
+        if std.text.eq_fold(kind.name(), name) { return .Some(kind) }
+    }
+    .None
+}

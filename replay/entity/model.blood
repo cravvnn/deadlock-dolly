@@ -1,0 +1,135 @@
+namespace dolly_replay.entity
+
+/// TRANSFORM_NODES holds the parts of an entity that can hold its place in the world. The first one that a class has counts.
+priv const TRANSFORM_NODES: [str; 3] = ["CBodyComponent.m_skeletonInstance.", "CBodyComponent.m_sceneNode.", "CBodyComponent."]
+
+/// TRANSFORM_FIELDS holds the fields for the place and the angles.
+priv const TRANSFORM_FIELDS: [str; 7] = [
+    "m_vecOrigin.m_cellX", "m_vecOrigin.m_cellY", "m_vecOrigin.m_cellZ", "m_vecOrigin.m_vecX", "m_vecOrigin.m_vecY",
+    "m_vecOrigin.m_vecZ", "m_angRotation",
+]
+
+/// FRAME_FIELD holds a counter that tells the client not to interpolate an entity's move.
+priv const FRAME_FIELD: str = "m_ubInterpolationFrame"
+
+/// SERIAL_FIELDS holds the counters that tell the client not to interpolate an animation.
+priv const SERIAL_FIELDS: [str; 2] = [
+    "CBodyComponent.m_skeletonInstance.m_modelState.m_nAnimStateNoInterpSerialNumber",
+    "CBodyComponent.m_skeletonInstance.m_modelState.m_nRootBoneOffsetResetSerialNumber",
+]
+
+/// POSE_FIELD holds the recipe for an animated pose. Its first four bytes are a server tick, lowest byte first.
+priv const POSE_FIELD: str = "CBodyComponent.m_animationController.m_SerializePoseRecipeAG2Dynamic"
+
+/// Counter is a value that a jump raises so the client does not interpolate.
+@derive(Copy, Eq)
+priv struct Counter {
+    /// path is the place of the value.
+    priv path: dolly_replay.s2.Path,
+    /// mask is the highest value. The one after it is zero.
+    priv mask: u64,
+    /// is_optional says whether a jump leaves the value out when the entity does not have it.
+    priv is_optional: bool,
+}
+
+/// Layout holds the places in a class that this package treats in a special way.
+priv struct Layout {
+    /// serializer is the number of the serializer with the fields.
+    priv serializer: u64,
+    /// transform holds the paths that place the entity in the world.
+    priv transform: Vec<dolly_replay.s2.Path>,
+    /// counters holds the values that a jump raises, in the order of TRANSFORM_FIELDS.
+    priv counters: Vec<Counter>,
+    /// pose is the path of the pose recipe, or none.
+    priv pose: Option<dolly_replay.s2.Path>,
+}
+
+/// Model is the schema of a replay with everything this package looks up by name.
+pub struct Model {
+    /// schema describes the entities.
+    pub schema: dolly_replay.s2.Schema,
+    /// layouts maps the number of each class that has fields to its special places.
+    priv layouts: Map<u32, Layout>,
+    /// kinds holds, for each field by number, how its value moves with match time, or none.
+    priv kinds: Vec<Option<dolly_replay.rebase.Kind>>,
+}
+
+/// new returns the model for a schema. It looks up each name once for each class.
+pub fn Model.new(move schema: dolly_replay.s2.Schema) -> Model {
+    // Sort out the fields that hold times.
+    let kinds: Vec<Option<dolly_replay.rebase.Kind>> = []
+    for field in schema.fields { kinds.push(dolly_replay.rebase.kind_of(field.name, encoding_of(field.shape), field.time)) }
+
+    // Find the special places of each class.
+    let layouts = Map.new<u32, Layout>()
+    for (id, class) in schema.classes.entries() {
+        if class.serializer is .Some(serializer) { layouts.insert(id, layout_for(schema, serializer)) }
+    }
+    Model { schema, layouts, kinds }
+}
+
+/// kind_at returns how the value of a change moves with match time, or none when it stays.
+priv fn kind_at(model: Model, change: Change) -> Option<dolly_replay.rebase.Kind> {
+    if change.role != .Value { return .None }
+    if change.field is .Some(field) { model.kinds[field] } else { .None }
+}
+
+/// leaf_at returns what a path leads to in a class, or none.
+priv fn leaf_at(model: Model, layout: Layout, path: dolly_replay.s2.Path) -> Option<dolly_replay.s2.Leaf> { model.schema.resolve(layout.serializer, path) }
+
+/// change_to returns the change that sets a value.
+priv fn change_to(model: Model, layout: Layout, path: dolly_replay.s2.Path, move value: dolly_replay.s2.Value) -> Change {
+    let .Some(leaf) = leaf_at(model, layout, path) else { return Change { path, value } }
+    Change { path, value, role: leaf.role, field: .Some(leaf.field) }
+}
+
+/// encoding_of returns how the values of a field are stored, as far as it matters for times.
+priv fn encoding_of(shape: dolly_replay.s2.Shape) -> dolly_replay.rebase.Encoding {
+    // A table has no value of its own.
+    let decoder = match shape {
+        .Simple(decoder) | .FixedArray(decoder) | .VariableArray(decoder) => decoder,
+        .FixedTable(_) | .VariableTable(_) => return .Other,
+    }
+    match decoder {
+        .Float(.Float32) => .Float32,
+        .Float(.SimTime) => .SimTime,
+        .Uvarint32 => .Uvarint,
+        .Varint32 => .Varint,
+        _ => .Other,
+    }
+}
+
+/// layout_for finds the special places of a class.
+priv fn layout_for(schema: dolly_replay.s2.Schema, serializer: u64) -> Layout {
+    // The frame counter has two bits and the serials have eight.
+    let counters: Vec<Counter> = []
+    if find_byte(schema, serializer, FRAME_FIELD) is .Some(path) { counters.push(Counter { path, mask: 3, is_optional: false }) }
+    for name in SERIAL_FIELDS {
+        if find_byte(schema, serializer, name) is .Some(path) { counters.push(Counter { path, mask: 0xFF, is_optional: true }) }
+    }
+
+    // The recipe is an array of bytes, and its path comes from the first one.
+    let first = schema.find(serializer, "$POSE_FIELD.0")
+    let pose: Option<dolly_replay.s2.Path> = .None
+    if first is .Some(path) && schema.resolve(serializer, path) is .Some(leaf) {
+        if leaf.decoder == .Fixed8 && schema.fields[leaf.field].shape is .VariableArray(_) { pose = .Some(path.first(path.depth - 1)) }
+    }
+    Layout { serializer, transform: find_transform(schema, serializer), counters, pose }
+}
+
+/// find_byte returns the path of a field that holds eight bits, or none.
+priv fn find_byte(schema: dolly_replay.s2.Schema, serializer: u64, name: str) -> Option<dolly_replay.s2.Path> {
+    let .Some(path) = schema.find(serializer, name) else { return .None }
+    let .Some(leaf) = schema.resolve(serializer, path) else { return .None }
+    if leaf.decoder == .Fixed8 { .Some(path) } else { .None }
+}
+
+/// find_transform returns the paths that place an entity in the world.
+priv fn find_transform(schema: dolly_replay.s2.Schema, serializer: u64) -> Vec<dolly_replay.s2.Path> {
+    let paths: Vec<dolly_replay.s2.Path> = []
+    for node in TRANSFORM_NODES {
+        for name in TRANSFORM_FIELDS { if schema.find(serializer, "$node$name") is .Some(path) { paths.push(path) } }
+        if !paths.is_empty() { break }
+    }
+    paths
+}

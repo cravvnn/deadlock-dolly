@@ -1,0 +1,98 @@
+/// Camera page view rendering capture options, keyframe list, Selected Camera inspector, and Curve Editor.
+namespace dolly_app
+
+/// draw_camera_page renders the full Camera studio page.
+pub fn draw_camera_page(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    let title_st = txt_style(mut v, c_text(), 21.0, ui.FACE_SEMIBOLD)
+    let card_st = card_style(mut v)
+    v.col("page_camera", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }) { mut v =>
+        // Page heading and update banner.
+        v.col("hdr", ui.Box { w: .Fill, h: .Hug, gap: 4.0 }) { mut v =>
+            v.text("title", "Camera", title_st)
+            v.describe_heading()
+            hint_line(mut v, "sub", "Capture camera keys, tune attachment and Dead-Eyes aim, and shape curves.")
+        }
+        draw_update_notice(s, mut v)
+
+        // Capture & live assist options card.
+        v.col("capture_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            v.row("cap_top", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                // Capture mode selector and keyframe add action.
+                section_heading(mut v, "cap_title", "Capture & Assist")
+                v.space()
+                dolly_tab(mut v, "cm_rep", "Replay timing", s.camera.capture_mode == .ReplayTiming, .CameraCaptureMode(.ReplayTiming))
+                dolly_tab(mut v, "cm_timed", "Timed shot", s.camera.capture_mode == .TimedShot, .CameraCaptureMode(.TimedShot))
+                dolly_btn_sm(mut v, "cap_add", "Capture here", true, .CameraCaptureHere)
+            }
+            v.row("cap_flags", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                dolly_toggle_chip(mut v, "dead_eyes", "Dead-Eyes aim", s.camera_dead_eyes, .CameraToggleDeadEyes)
+                dolly_toggle_chip(mut v, "attach", "Attach hero", s.camera.attach.enabled, .CameraToggleAttach)
+                dolly_toggle_chip(mut v, "follow", "Follow", s.camera_follow, .CameraToggleFollow)
+                dolly_toggle_chip(mut v, "vpick", "Viewport pick", s.camera_viewport_pick, .CameraToggleViewportPick)
+            }
+            v.row("interp_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                hint_line(mut v, "ilbl", "Path interpolation:")
+                for mode in ["spline", "smooth", "linear", "track"] {
+                    let mode_owned = mode.clone()
+                    dolly_tab(mut v, "interp_$mode_owned", mode_owned.clone(), s.camera.interpolation == mode_owned, .CameraSetInterpolation(mode_owned))
+                }
+            }
+        }
+
+        // Keyframe list + Selected Camera draft inspector.
+        draw_keyframes_and_inspector(s, card_st, mut v)
+
+        // Embedded interactive ui.canvas Camera Curves editor.
+        draw_curve_editor(s, mut v)
+        error_banner(mut v, "cam_err", s.camera.last_error)
+    }
+}
+
+/// draw_keyframes_and_inspector renders the camera key list alongside the Selected Camera editor.
+priv fn draw_keyframes_and_inspector(s: DollyAppState, card_st: ui.StyleId, mut v: ui.View<DollyMsg>) {
+    // Prepare list item styles and grid column proportions.
+    let rows = s.camera.rows()
+    let row_sel = v.style(ui.Style { bg: .Some(c_selected()), radius: 4.0, pad: ui.Insets.xy(10.0, 6.0) })
+    let row_idle = v.style(ui.Style { bg: .Some(c_field()), hover_bg: .Some(c_button()), radius: 4.0, pad: ui.Insets.xy(10.0, 6.0) })
+    let text_st = txt_style(mut v, c_text(), 12.0, ui.FACE_MEDIUM)
+    let mono_st = txt_style(mut v, c_text_dim(), 11.0, ui.FACE_TABULAR_MONO)
+    let cols: [ui.GridTrack; 2] = [.Fr(1.6), .Fr(1.0)]
+
+    // Render split keyframe list and Selected Camera inspector.
+    v.grid("cam_split", ui.Box { w: .Fill, h: .Hug, gap: 14.0 }, cols) { mut v =>
+        // Left: Cameras list.
+        v.col("keys_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            v.row("khdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                section_heading(mut v, "k_title", "Cameras (${rows.len()})")
+                v.space()
+                dolly_btn_danger(mut v, "k_del", "Delete", .CameraDeleteSelected)
+            }
+            for idx in 0..rows.len() {
+                let row = rows[idx].clone()
+                let is_sel = Option.Some(row.id) == s.camera.selected_id
+                v.row("kf_$idx", ui.Box { style: if is_sel { row_sel } else { row_idle }, w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                    v.on_click(.CameraSelectKey(row.id))
+                    v.text("lbl", row.view_text, text_st)
+                    v.space()
+                    v.text("meta", "${row.time_text} · ${row.aspect_text}", mono_st)
+                }
+            }
+        }
+
+        // Right: Selected Camera editor.
+        v.col("sel_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+            // Selected keyframe arrival time and aspect ratio inputs.
+            section_heading(mut v, "sc_title", "Selected Camera")
+            hint_line(mut v, "sc_info", s.camera.selected_text())
+            let ft = field_spec(mut v, 140.0)
+            v.field("draft_time", "Arrive (s)", s.camera.draft_time, ft, { move t => DollyMsg.CameraSetDraftTime(move t) })
+            let fa = field_spec(mut v, 140.0)
+            v.field("draft_aspect", "Aspect ratio", s.camera.draft_aspect, fa, { move t => DollyMsg.CameraSetDraftAspect(move t) })
+
+            // Roll angle input and apply button.
+            let fr = field_spec(mut v, 140.0)
+            v.field("draft_roll", "Roll (deg)", s.camera.draft_roll, fr, { move t => DollyMsg.CameraSetDraftRoll(move t) })
+            dolly_btn_sm(mut v, "commit_key", "Apply camera key", true, .CameraCommitSelected)
+        }
+    }
+}

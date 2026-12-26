@@ -1,0 +1,296 @@
+namespace dolly_bridge
+
+/// CAMERA_KEY_LIMIT is the greatest number of keys that the game can draw.
+priv const CAMERA_KEY_LIMIT: i64 = 4096
+/// CURVE_LIMIT is the greatest number that a person can set in the game.
+priv const CURVE_LIMIT: f64 = 100000000.0
+/// NOT_A_FREE_KEY is what Dolly says when a person edits the curves of an attached camera.
+priv const NOT_A_FREE_KEY: str = "Curves edit free-camera keys. Use attachment offsets for a tracked camera."
+/// TANGENT_MODES lists the modes, at the number that the game sends for them.
+priv const TANGENT_MODES: [TangentMode; 4] = [.Auto, .Flat, .Linked, .Broken]
+/// TANGENT_NAMES lists what people call them.
+priv const TANGENT_NAMES: [str; 4] = ["Auto", "Flat", "Linked", "Broken"]
+/// CHANNEL_NAMES lists what Dolly calls the curves of the path.
+priv const CHANNEL_NAMES: [str; 7] = ["x", "y", "z", "pitch", "yaw", "roll", "aspect ratio"]
+
+/// PanelState says who uses the keyboard and the mouse in the game.
+@derive(Copy, Eq)
+pub struct PanelState {
+    /// is_enabled is true when the editor in the game is on.
+    pub is_enabled: bool = false,
+    /// is_ready is true when it has drawn itself.
+    pub is_ready: bool = false,
+    /// is_focused is true when the game's window is in front.
+    pub is_focused: bool = false,
+    /// is_paused is true while the replay stands still.
+    pub is_paused: bool = false,
+    /// owner receives the keyboard and the mouse.
+    pub owner: InputOwner = .Disabled,
+}
+
+/// CurvePreview is a curve that a person drags right now. The game draws it, and the shot stays as it is.
+@derive(Copy, Eq)
+pub struct CurvePreview {
+    /// token is the number of the drag and is never zero. A greater one is newer, and the numbers start again after the last one.
+    pub token: u32,
+    /// at is the key.
+    pub at: u64,
+    /// change is the new form of the curve.
+    pub change: CurveChange,
+}
+
+/// CurveChange is what a drag does to a curve.
+@derive(Copy, Eq)
+pub enum CurveChange {
+    /// Value sets the number of a curve.
+    Value {
+        /// channel is the number of the curve as in `ShotKey.channel`.
+        channel: u32,
+        /// value is the new number.
+        value: f64,
+    },
+    /// Tangent sets how a curve of the position passes through the key.
+    Tangent {
+        /// axis is 0 for x, 1 for y and 2 for z.
+        axis: u32,
+        /// mode chooses who sets the slopes.
+        mode: TangentMode,
+        /// slopes holds the slope before and after the key.
+        slopes: [f64; 2],
+    },
+}
+
+/// route_curves handles the actions for the curves of the path. It returns false for other actions.
+priv fn route_curves<H: EditorHost>(mut host: H, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // An edit ends the drag that led to it.
+    let is_edit = ["set_camera_curve_value", "set_camera_position_tangents", "set_camera_ease"].any({ name => name == action })
+    if !is_edit && action != "select_curve_camera" { return false }
+    if is_edit { host.end_curve_preview() }
+    let is_done = match action {
+        "set_camera_position_tangents" => edit_tangent(mut host, event)?,
+        "set_camera_ease" => edit_ease(mut host, event)?,
+        "select_curve_camera" => select_curve_camera(mut host, event)?,
+        _ => edit_curve_value(mut host, event)?,
+    }
+    if is_done { host.publish_editor() }
+    true
+}
+
+/// is_word reports whether a number is a whole one of 32 bits.
+priv fn is_word(value: f64) -> bool { is_whole_in(value, 0.0, 4294967295.0) }
+
+/// check_curve_event fails unless an event has seven usable numbers. The fifth and the sixth one are the halves of the session.
+priv fn check_curve_event(event: EditorEvent, message: str) fails { BridgeError } {
+    if event.pose.len() != 7 || !all_finite(event.pose) || !is_whole(event.value) { fail refused(message) }
+    if event.pose[6] != 0.0 || !is_word(event.pose[4]) || !is_word(event.pose[5]) { fail refused(message) }
+}
+
+/// is_same_shot reports whether an event with seven numbers names this state of the shot.
+priv fn is_same_shot(path: ShotPath, event: EditorEvent) -> bool requires event.pose.len() == 7 {
+    let session = event.pose[4].to_u64() | event.pose[5].to_u64() << 32
+    if path.identity is .Some(identity) { session != 0 && identity.session == session && path.has_revision(event.pose[0]) } else { false }
+}
+
+/// check_same_shot fails when the person saw another state of the shot.
+priv fn check_same_shot(path: ShotPath, event: EditorEvent) fails { BridgeError } requires event.pose.len() == 7 {
+    if !is_same_shot(path, event) { fail refused("The shot changed. Select the camera again.") }
+}
+
+/// check_key_time fails when a key is no longer at the moment that the person saw.
+priv fn check_key_time(key: ShotKey, time: f64) fails { BridgeError } {
+    if key.time != time { fail refused("The camera timing changed. Select the camera again.") }
+}
+
+/// can_use_panel reports whether a person can edit in the game's panel now, and shows why not.
+priv fn can_use_panel<H: EditorHost>(mut host: H, noun: str) -> bool {
+    // The panel must be in front, and the replay must stand still.
+    if !host.is_shot_editable() { return false }
+    let panel = host.panel_state()
+    if panel.is_enabled && panel.is_ready && panel.is_focused && panel.is_paused && panel.owner == .Panel { return true }
+    EditorHost.show_message(mut host, "$noun edit cancelled. Pause the replay and return to Dolly's controls.")
+    false
+}
+
+/// is_still_selected reports whether a key is the selected one, and shows a message if not.
+priv fn is_still_selected<H: EditorHost>(mut host: H, path: ShotPath, at: u64, noun: str) -> bool {
+    if (path.selected ?? 0) == at { return true }
+    EditorHost.show_message(mut host, "$noun edit cancelled because the selected camera changed.")
+    false
+}
+
+/// edit_tangent chooses how a curve passes through a key. The event's value holds the key, the axis and the mode.
+priv fn edit_tangent<H: EditorHost>(mut host: H, event: EditorEvent) -> bool fails { BridgeError } {
+    // Take the numbers apart.
+    let refusal = "Invalid in-game arrival/departure edit"
+    check_curve_event(event, refusal)?
+    let packed = whole_of(event.value)
+    if packed < 0 || packed >= CAMERA_KEY_LIMIT * 12 || !is_word(event.pose[0]) || event.pose[0] == 0.0 { fail refused(refusal) }
+
+    // The value counts the axes of a key, and the modes of an axis.
+    let at = (packed / 12).to_u64()
+    let axis = (packed % 12 / 4).to_u64()
+    let mode = (packed % 4).to_u64()
+    let slopes = [event.pose[1], event.pose[2]]
+
+    // The key must be the one that the person saw.
+    let path = host.shot_path()
+    check_same_shot(path, event)?
+    if at >= path.keys.len() { fail refused("Choose a camera for its arrival/departure controls.") }
+    if mode < 2 && !all_rest(slopes) || mode == 2 && slopes[0] != slopes[1] {
+        fail refused("Auto and Flat use zero slope payloads; Linked arrival/departure slopes must match.")
+    }
+
+    // Only a free key of a smooth path has slopes.
+    let key = path.keys[at]
+    check_key_time(key, event.pose[3])?
+    if !key.is_free { fail refused(NOT_A_FREE_KEY) }
+    if !path.is_smooth { fail refused("Arrival/departure controls apply in Smooth mode; saved handles are preserved in other modes.") }
+    if !can_use_panel(mut host, "Arrival/departure") || !is_still_selected(mut host, path, at, "Arrival/departure") { return false }
+
+    // Change it.
+    let edit: ShotEdit = .SetTangent { at, axis: axis.to_u32(), mode: TANGENT_MODES[mode], slopes }
+    if !commit_shot(mut host, edit, .Some(key.time), .None)? { return false }
+    let curve = ["X", "Y", "Z"][axis]
+    EditorHost.show_message(
+        mut host, "Camera ${camera_number(at)} $curve arrival/departure set to ${TANGENT_NAMES[mode]}. Preview to check the move.",
+    )
+    true
+}
+
+/// segment_ease reads how the camera moves to the next key from the word that the game stores.
+/// The highest bit marks a curve with seven bits for x and eight bits for y of each handle. The next one marks a ready-made ease.
+pub fn segment_ease(word: u32) -> SegmentEase fails { BridgeError } {
+    if word == 0 { return .Shot }
+    if word >> 30 == 2 {
+        return .Curve { handles: [handle_x(word), handle_y(word >> 7), handle_x(word >> 15), handle_y(word >> 22)] }
+    }
+    match word {
+        0x4000_0000 => .Linear,
+        0x4000_0001 => .Smooth,
+        0x4000_0002 => .Step,
+        _ => fail refused("The camera ease is invalid"),
+    }
+}
+
+/// handle_x returns the place of a handle in time, from 0 to 1.
+priv fn handle_x(word: u32) -> f64 { round_decimals((word & 127).to_f64() / 127.0, 4) }
+
+/// handle_y returns the place of a handle in the movement, from -0.5 to 1.5.
+priv fn handle_y(word: u32) -> f64 { tidy(((word & 255).to_f64().max(1.0).min(254.0) - 64.0) / 127.0, 4) }
+
+/// ease_name returns what people call an ease.
+priv fn ease_name(ease: SegmentEase) -> str {
+    match ease {
+        .Shot => "The shot's interpolation",
+        .Linear => "Linear",
+        .Smooth => "Easy Ease",
+        .Step => "Step",
+        .Curve { .. } => "Custom ease",
+    }
+}
+
+/// edit_ease chooses how the camera moves from one key to the next.
+priv fn edit_ease<H: EditorHost>(mut host: H, event: EditorEvent) -> bool fails { BridgeError } {
+    // The third number of the pose is the ease.
+    let refusal = "Invalid in-game camera ease"
+    check_curve_event(event, refusal)?
+    if event.pose[1] != 0.0 || !is_word(event.pose[2]) { fail refused(refusal) }
+
+    // The last key has no way to a next one.
+    let path = host.shot_path()
+    check_same_shot(path, event)?
+    if !is_whole_in(event.value, 0.0, path.keys.len().to_f64() - 2.0) { fail refused("Ease shapes the segment from a camera key to the next one.") }
+    let at = event.value.to_u64()
+    let ease = segment_ease(event.pose[2].to_u32())?
+    check_key_time(path.keys[at], event.pose[3])?
+    if !can_use_panel(mut host, "Ease") { return false }
+
+    // The selection stays where it is.
+    let shown = path.keys[path.selected ?? at].time
+    if !commit_shot(mut host, .SetEase { at, ease }, .Some(shown), .None)? { return false }
+    let segment = "Camera ${camera_number(at)} to ${camera_number(at + 1)}"
+    EditorHost.show_message(mut host, "$segment: ${ease_name(ease)}. Preview to check the move.")
+    true
+}
+
+/// curve_key returns the key that an event about the value of a curve names.
+priv fn curve_key(path: ShotPath, event: EditorEvent, is_allowed: bool) -> u64 fails { BridgeError } requires event.pose.len() == 7 {
+    check_same_shot(path, event)?
+    if !is_allowed || !is_whole_in(event.value, 0.0, path.keys.len().to_f64() - 1.0) {
+        fail refused("Choose a valid camera curve value (aspect ratio 0.5 to 4).")
+    }
+    check_key_time(path.keys[event.value.to_u64()], event.pose[3])?
+    event.value.to_u64()
+}
+
+/// select_curve_camera selects the key of a curve and shows it in the list.
+priv fn select_curve_camera<H: EditorHost>(mut host: H, event: EditorEvent) -> bool fails { BridgeError } {
+    // The page of the list must show the key.
+    check_curve_event(event, "Invalid in-game curve edit")?
+    let at = curve_key(host.shot_path(), event, all_rest(event.pose[1..3]))?
+    if !can_use_panel(mut host, "Curve") { return false }
+    host.set_camera_page(at - at % CAMERA_LIST_ROWS)
+    host.select_camera(at)
+    true
+}
+
+/// edit_curve_value sets the number of a curve at a key.
+priv fn edit_curve_value<H: EditorHost>(mut host: H, event: EditorEvent) -> bool fails { BridgeError } {
+    // The second number of the pose is the curve, and the third one is its new number.
+    check_curve_event(event, "Invalid in-game curve edit")?
+    let (channel, value) = (event.pose[1], event.pose[2])
+    let is_shape = value >= 0.5 && value <= 4.0
+    let path = host.shot_path()
+    let at = curve_key(path, event, is_whole_in(channel, 0.0, 6.0) && value.abs() <= CURVE_LIMIT && (channel != 6.0 || is_shape))?
+    let key = path.keys[at]
+    if !key.is_free { fail refused(NOT_A_FREE_KEY) }
+    if !can_use_panel(mut host, "Curve") || !is_still_selected(mut host, path, at, "Curve") { return false }
+
+    // The desktop can set greater numbers than the game can show.
+    let curve = channel.to_u64()
+    let before = key.channel(curve)
+    if before.abs() > CURVE_LIMIT { fail refused("This authored value is outside the in-game curve editor range.") }
+    if value == before { return false }
+    let _ = commit_shot(mut host, .SetChannel { at, channel: curve.to_u32(), value }, .Some(key.time), .None)?
+    let unit = if curve < 3 { " units" } else if curve < 6 { " degrees" } else { "" }
+    EditorHost.show_message(
+        mut host, "Camera ${camera_number(at)} ${CHANNEL_NAMES[curve]} set to ${short_number(value)}$unit. Preview to check the move.",
+    )
+    true
+}
+
+/// route_curve_preview handles the drag of a curve, which works even while Dolly runs a task. It returns false for other actions.
+/// Dolly drops a drag of another state of the shot without a message, because the next one is already on its way.
+priv fn route_curve_preview<H: EditorHost>(mut host: H, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // The last number of the pose is the drag.
+    let is_tangent = action == "preview_camera_position_tangents"
+    let is_end = action == "clear_camera_curve_preview"
+    if !is_tangent && !is_end && action != "preview_camera_curve_value" { return false }
+    let rows = if is_tangent { 12 } else { 1 }
+    let is_whole_event = event.pose.len() == 7 && all_finite(event.pose) && is_whole_in(event.value, 0.0, (CAMERA_KEY_LIMIT * rows - 1).to_f64())
+    if !is_whole_event || ![0u64, 4, 5, 6].all({ at => is_word(event.pose[at]) }) || event.pose[0] == 0.0 || event.pose[6] == 0.0 {
+        fail refused("Invalid render-only curve preview request")
+    }
+    let path = host.shot_path()
+    if !is_same_shot(path, event) { return true }
+
+    // Find the key and the curve.
+    let packed = event.value.to_u64()
+    let (channel, value) = (event.pose[1], event.pose[2])
+    if !is_tangent && !is_end && !is_whole_in(channel, 0.0, 6.0) { fail refused("Invalid curve preview channel") }
+    let at = packed / rows.to_u64()
+    if at >= path.keys.len() || path.keys[at].time != event.pose[3] { return true }
+    let token = event.pose[6].to_u32()
+    if is_end {
+        if channel != 0.0 || value != 0.0 { fail refused("Invalid terminal curve preview request") }
+        host.stop_curve_preview(token)
+        return true
+    }
+
+    // The host shows it if nothing else uses the view.
+    let change: CurveChange = if is_tangent {
+        .Tangent { axis: (packed % 12 / 4).to_u32(), mode: TANGENT_MODES[packed % 4], slopes: [channel, value] }
+    } else { .Value { channel: channel.to_u32(), value } }
+    host.preview_curve(CurvePreview { token, at, change })
+    true
+}

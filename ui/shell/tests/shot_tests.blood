@@ -1,0 +1,184 @@
+namespace dolly_ui.shell
+
+/// DeleteCase is a shot, a camera to delete and the shot afterwards. The numbers of a shot are in shot_numbers.
+@derive(Eq)
+priv struct DeleteCase {
+    /// times are the times of the cameras.
+    times: Vec<f64>,
+    /// first are the times of the keys of the first setting.
+    first: Vec<f64>,
+    /// second are the times of the keys of the second setting.
+    second: Vec<f64>,
+    /// rate is the tick rate.
+    rate: f64,
+    /// tick is the start tick.
+    tick: i64,
+    /// has_cuts says whether the shot has several cameras.
+    has_cuts: bool,
+    /// can_rebase says whether the shot may start later.
+    can_rebase: bool,
+    /// index is the camera to delete.
+    index: u64,
+    /// want is the shot afterwards, or nothing for an error.
+    want: Vec<f64>,
+}
+
+/// CaptureCase is a shot, a new camera and the shot afterwards.
+@derive(Eq)
+priv struct CaptureCase {
+    /// times are the times of the cameras.
+    times: Vec<f64>,
+    /// playhead is where the person captures.
+    playhead: f64,
+    /// kind is the plan: 0 to start, 1 to append and 2 to replace.
+    kind: u32,
+    /// at is the camera to replace.
+    at: u64,
+    /// plan_time is the time in the plan.
+    plan_time: f64,
+    /// time is the time of the new camera.
+    time: f64,
+    /// is_attached says whether the new camera follows something.
+    is_attached: bool,
+    /// tick is the replay tick, or -1.
+    tick: i64,
+    /// error is the message, or nothing.
+    error: str,
+    /// want is the shot afterwards, and then 1 if it moves on a spline.
+    want: Vec<f64>,
+}
+
+/// table_key returns the camera of the tables with a number.
+priv fn table_key(time: f64, view: i64, number: i64, is_attached: bool) -> ShotKey<i64, i64> {
+    let tangents = AUTO_TANGENTS
+    tangents[0] = .Linked { slope: number.to_f64() }
+    ShotKey {
+        time, view, attached: if is_attached { .Some(view) } else { .None }, aspect: 1.5, tangents,
+        ease: if number % 2 == 1 { .Some(.Smooth) } else { .None }, source_blend: number.to_f64() / 4.0,
+    }
+}
+
+/// table_shot returns the shot of the tables with these camera times.
+priv fn table_shot(times: [f64]) -> ShotDraft<i64, i64> {
+    let keys: Vec<ShotKey<i64, i64>> = []
+    for at in 0..times.len() { keys.push(table_key(times[at], at.to_i64(), at.to_i64() + 1, at % 3 == 1)) }
+    ShotDraft { keys, start_tick: 10, interpolation: .Linear }
+}
+
+/// table_track returns the setting of the tables with these key times.
+priv fn table_track(name: str, times: [f64], base: f64) -> SettingTrack {
+    let keys: Vec<SettingKey> = []
+    for at in 0..times.len() { keys.push(SettingKey { time: times[at], value: .Number(base + at.to_f64()) }) }
+    SettingTrack { name: name.clone(), keys }
+}
+
+/// table_value plays a setting of the tables.
+priv fn table_value(name: str, time: f64) -> SettingValue { .Number(if name == "t0" { time * 10.0 } else { time * 10.0 + 1.0 }) }
+
+/// shot_numbers writes a shot like the tables: the start tick, the cameras and then the settings.
+priv fn shot_numbers(shot: ShotDraft<i64, i64>) -> Vec<f64> {
+    // Write the cameras.
+    let out: Vec<f64> = [shot.start_tick.to_f64(), shot.keys.len().to_f64()]
+    for key in shot.keys {
+        let slope = if key.tangents[0] is .Linked { slope } { slope } else { -1.0 }
+        let follows = (key.attached ?? -1).to_f64()
+        for number in [key.time, key.view.to_f64(), slope, if key.ease.is_some() { 1.0 } else { 0.0 }, key.source_blend, follows] { out.push(number) }
+    }
+
+    // Write the settings.
+    for track in shot.tracks {
+        out.push(track.keys.len().to_f64())
+        for key in track.keys {
+            out.push(key.time)
+            out.push(if key.value is .Number(value) { value } else { -1.0 })
+        }
+    }
+    out
+}
+
+/// times_of returns the times of the cameras.
+priv fn times_of(keys: [ShotKey<i64, i64>]) -> Vec<f64> { [key.time for key in keys] }
+
+test "deleting a camera gives the shot of the Python app" {
+    for row in DELETE_CASES {
+        let shot = table_shot(row.times)
+        shot.tracks = [table_track("t0", row.first, 0.0), table_track("t1", row.second, 100.0)]
+        shot.tick_rate = row.rate
+        shot.start_tick = row.tick
+        shot.has_cuts = row.has_cuts
+        match delete_camera(shot, row.index, row.can_rebase, table_value) {
+            .Ok(draft) => { assert row.want.len() > 0 && shot_numbers(draft) == row.want },
+            .Err(message) => { assert row.want.len() == 0 && message == "Choose a camera to delete." },
+        }
+    }
+}
+
+test "capturing at the playhead gives the shot of the Python app" {
+    for row in CAPTURE_CASES {
+        // Plan it.
+        let shot = table_shot(row.times)
+        let want: CapturePlan = match row.kind {
+            0 => .Start { time: row.plan_time },
+            1 => .Append { time: row.plan_time },
+            _ => .Replace { index: row.at, time: row.plan_time },
+        }
+        assert capture_plan(shot.keys, row.playhead) == .Ok(want)
+
+        // Do it.
+        let tick: Option<i64> = if row.tick < 0 { .None } else { .Some(row.tick) }
+        match finish_capture(shot, want, table_key(row.time, 50, 60, row.is_attached), tick) {
+            .Ok(draft) => {
+                let got = shot_numbers(draft)
+                got.push(if draft.interpolation == .Spline { 1.0 } else { 0.0 })
+                assert row.error == "" && got == row.want
+            },
+            .Err(message) => { assert row.error != "" && message == row.error },
+        }
+    }
+}
+
+test "a playhead without a time captures nothing" {
+    let shot = table_shot([1.0])
+    for time in [std.f64.NAN, std.f64.INFINITY] {
+        assert capture_plan(shot.keys, time) == .Err("The Anim playhead is unavailable. Move the playhead and capture again.")
+    }
+
+    // The first of two cameras at the same distance wins.
+    assert capture_plan(table_shot([1.0, 1.0]).keys, 1.0) == .Ok(.Replace { index: 0, time: 1.0 })
+    assert finish_capture(shot, .Replace { index: 1, time: 1.0 }, table_key(1.0, 9, 9, false), .None) == .Err("Choose a camera to replace.")
+}
+
+test "a commit sorts the cameras and leaves the old shot alone" {
+    let shot = table_shot([4.0])
+    let draft = commit_camera(shot, [table_key(2.0, 7, 1, false), table_key(1.0, 8, 2, true)])
+    assert times_of(draft.keys) == [1.0, 2.0] && draft.keys[0].view == 8 && draft.start_tick == 10
+    assert times_of(shot.keys) == [4.0]
+    assert commit_camera(shot, []).keys.len() == 0
+}
+
+test "a setting without a number keeps its value when the shot starts later" {
+    let shot = table_shot([0.0, 1.0])
+    let color: SettingValue = .Numbers([0.1, 0.2, 0.3])
+    shot.tracks = [SettingTrack { name: "tint", keys: [SettingKey { time: 0.5, value: .Number(1.0) }, SettingKey { time: 3.0, value: color.clone() }] }]
+    let .Ok(draft) = delete_camera(shot, 0, true, { _, _ => .Number(6.0) }) else {
+        assert false
+        return
+    }
+    assert draft.start_tick == 74 && times_of(draft.keys) == [0.0]
+    assert draft.tracks[0].keys == [SettingKey { time: 0.0, value: .Number(6.0) }, SettingKey { time: 2.0, value: color }]
+}
+
+test "resetting an angle clears one channel of every camera" {
+    let keys = table_shot([0.0, 1.0]).keys
+    keys[1].curves = [.Some(5.0), .Some(6.0), .None]
+    let (yaw, has_yaw) = reset_rotation(keys, 1)
+    assert has_yaw && yaw[1].curves == [.Some(5.0), .None, .None] && yaw[0] == keys[0]
+    let (roll, has_roll) = reset_rotation(keys, 2)
+    assert !has_roll && roll == keys
+}
+
+test "resetting the aspect ratio changes one camera" {
+    let keys = table_shot([0.0, 1.0]).keys
+    let reset = reset_aspect(keys, 1, 2.0)
+    assert reset[1].aspect == 2.0 && reset[0].aspect == 1.5 && keys[1].aspect == 1.5
+}

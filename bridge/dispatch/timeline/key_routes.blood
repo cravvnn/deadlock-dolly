@@ -1,0 +1,97 @@
+namespace dolly_bridge
+
+/// BAD_KEY_EDIT is what Dolly says when the numbers for a key make no sense.
+priv const BAD_KEY_EDIT: str = "The keyframe edit is invalid"
+
+/// edit_key sets, moves, shapes or removes a pose key or a move key. The pose starts with what to do.
+priv fn edit_key<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent, track: KeyTrack) fails { BridgeError } {
+    // The graph and the ease editor have their own numbers.
+    let values = scene_values(event, 7)?
+    if values[0] == 4.0 { return set_key_value(mut host, state, event, track, values)? }
+    if values[0] == 5.0 { return set_key_handles(mut host, state, event, track, values)? }
+
+    // Only pose keys can hold a cloth, and only a new move key can bring its ease.
+    let is_new = values[0] == 0.0
+    let has_cloth = track == .Poses && (is_new || values[0] == 3.0) && values[2] == 1.0
+    let has_ease = track == .Moves && is_new && is_whole_in(values[3], 0.0, 3.0)
+    let unused: u64 = if has_ease { 4 } else if has_cloth { 3 } else { 2 }
+    let is_valid = is_whole_in(values[0], 0.0, 3.0) && all_rest(values[unused..6]) && is_switch(values[6]) && (values[6] == 0.0 || values[0] == 1.0)
+    if !is_valid || has_ease && values[2] != 0.0 { fail refused(BAD_KEY_EDIT) }
+    if is_new {
+        let ease: u64 = if track == .Poses { 1 } else if has_ease && values[3] > 0.0 { values[3].to_u64() - 1 } else { 0 }
+        return capture_key(mut host, state, event, track, values[1], ease, has_cloth)?
+    }
+
+    // The others need a key.
+    let (key, uid) = chosen_key(host, event, track)?
+    match values[0].to_u64() {
+        1 => {
+            let step: Option<str> = if values[6] == 1.0 { .Some("anim:${track.noun()}:${key.at}:$uid") } else { .None }
+            commit_timeline(mut host, state, .MoveKey { key, time: values[1] }, .None, step)?
+        },
+        2 => {
+            let ease = need_whole(values[1], 0, 2, "Choose Linear, Smooth or Step")?.to_u64()
+            commit_timeline(mut host, state, .SetKeyEase { keys: [key], ease: KEY_EASES[ease].clone() }, .Some("${KEY_EASE_NAMES[ease]} easing."), .None)?
+        },
+        _ => {
+            if values[1] != 0.0 { fail refused(BAD_KEY_EDIT) }
+            let edit: TimelineEdit = if has_cloth { .RemoveCloth { at: key.at } } else { .RemoveKey { key } }
+            let _ = host.edit_timeline(edit)?
+            let label = uid_label(host, uid)
+            finish_scene(mut host, state, .Some("Removed a ${if has_cloth { "cloth" } else { track.noun() }} key of $label."), .None)
+        },
+    }
+}
+
+/// chosen_key returns the key with the number of an event, and the identity of its object.
+priv fn chosen_key<H: EditorHost>(host: H, event: EditorEvent, track: KeyTrack) -> (KeyRef, u32) fails { BridgeError } {
+    let timeline = host.stage_timeline()
+    let uids = if track == .Poses { timeline.pose_uids.clone() } else { timeline.move_uids.clone() }
+    let at = timeline_index(event, uids.len())?
+    (KeyRef { track, at }, uids[at])
+}
+
+/// capture_key sets a key for an object.
+priv fn capture_key<H: EditorHost>(
+    mut host: H, state: DispatchState, event: EditorEvent, track: KeyTrack, time: f64, ease: u64, has_cloth: bool,
+) fails { BridgeError } requires ease < 3 {
+    // Only a character has a pose.
+    let items = host.stage_items()
+    let index = timeline_index(event, items.len())?
+    if track == .Poses && items[index].kind != .Character { fail refused("Pose keys go on a character") }
+    let _ = host.edit_timeline(.CaptureKey { index, track, time, ease: KEY_EASES[ease].clone(), has_cloth })?
+    let what = if has_cloth { "cloth" } else { track.noun() }
+    finish_scene(mut host, state, .Some("Keyed the $what of ${items[index].label_or("the object")} at ${two_places(time)} s."), .None)
+}
+
+/// set_key_value moves a key in the graph.
+/// The pose holds the curve, the new number, whether the key also moves in time, the new time, a zero and whether the person drags.
+priv fn set_key_value<H: EditorHost>(
+    mut host: H, state: DispatchState, event: EditorEvent, track: KeyTrack, values: [f64],
+) fails { BridgeError } requires values.len() == 7 {
+    // Check the numbers before the key.
+    let is_valid = is_switch(values[3]) && (values[3] == 1.0 || values[4] == 0.0) && values[5] == 0.0 && is_switch(values[6]) && is_whole(values[1])
+    if !is_valid { fail refused(BAD_KEY_EDIT) }
+    let (key, uid) = chosen_key(host, event, track)?
+
+    // Both changes are one step.
+    let time: Option<f64> = if values[3] == 1.0 { .Some(values[4]) } else { .None }
+    let step: Option<str> = if values[6] == 1.0 { .Some("anim:${track.noun()}:value:${key.at}:$uid") } else { .None }
+    let message = "Edited a ${track.noun()} key of ${uid_label(host, uid)}."
+    commit_timeline(mut host, state, .SetKeyValue { key, channel: whole_of(values[1]), value: values[2], time }, .Some(message), step)?
+}
+
+/// set_key_handles shapes the way to the next key. The pose holds x and y of both handles.
+priv fn set_key_handles<H: EditorHost>(
+    mut host: H, state: DispatchState, event: EditorEvent, track: KeyTrack, values: [f64],
+) fails { BridgeError } requires values.len() == 7 {
+    // Check the numbers before the key.
+    let are_times = [values[1], values[3]].all({ x => x >= 0.0 && x <= 1.0 })
+    let are_heights = [values[2], values[4]].all({ y => y >= -0.5 && y <= 1.5 })
+    if !all_rest(values[5..7]) || !are_times || !are_heights { fail refused("The Bezier handles are invalid") }
+    let (key, uid) = chosen_key(host, event, track)?
+
+    // The same shape needs no undo step.
+    let message = "Shaped the ease of a ${track.noun()} key of ${uid_label(host, uid)}."
+    commit_timeline(mut host, state, .SetKeyHandles { key, handles: [values[1], values[2], values[3], values[4]] }, .Some(message), .None)?
+}

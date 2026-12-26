@@ -1,0 +1,59 @@
+namespace dolly_bridge
+
+/// NATIVE_ABI is the version of the messages between Dolly and the game's camera module.
+pub const NATIVE_ABI: u32 = 4
+
+/// is_x64_library reports whether a file is a library for 64-bit Windows.
+priv fn is_x64_library(data: [u8]) -> bool {
+    // The first header locates the second one.
+    if data.len() < 64 || !has_magic(data, "MZ") { return false }
+    let at = word_at(data, 60).to_u64()
+    if at < 64 || at + 26 > data.len() || !has_magic(data[at..data.len()], "PE\0\0") { return false }
+
+    // The second one names the processor, says that the file is a library, and has the 64-bit form.
+    half_at(data, at + 4) == 0x8664 && half_at(data, at + 22) & 0x2000 != 0 && half_at(data, at + 24) == 0x20b
+}
+
+/// check_native_helper fails unless `library` is the file `DollyNative.dll` that belongs to this version.
+/// `build_info` is the content of the `build_info.json` beside it, and `sha256` the hash of `library` as the host computed it.
+pub fn check_native_helper(build_info: [u8], library: [u8], sha256: str) fails { NativeError } {
+    // The build must be the one that the package names.
+    let info = or_refused(try parse_json(build_info, "The native camera helper is missing or invalid. Extract the complete Dolly package or rebuild it."))?
+    let abi = if info.get_view("abi") is .Some(value) { value.as_u64() ?? 0 } else { 0 }
+    let expected = if info.get_view("sha256") is .Some(value) { value.as_str() ?? "" } else { "" }
+    if abi != NATIVE_ABI.to_u64() || !is_lower_hex(expected, SHA256_DIGITS) || expected != sha256 {
+        fail NativeError.Refused("The native camera helper failed its ABI or SHA-256 check. Extract the complete matching Dolly package.")
+    }
+
+    // Windows must be able to load it.
+    if !is_x64_library(library) { fail NativeError.Refused("The native camera helper must be a Windows x64 DLL.") }
+}
+
+/// check_helper_version fails unless the loaded library speaks the same version.
+/// `version` is what its `DollyNativeProtocolVersion` returned, or nothing when one of the atomic functions is missing.
+pub fn check_helper_version(version: Option<u32>) fails { NativeError } {
+    let .Some(known) = version else {
+        fail NativeError.Refused(
+            "This native camera helper is from an older build. Rebuild Dolly and replace the complete package, including _internal.",
+        )
+    }
+    if known != NATIVE_ABI {
+        fail NativeError.Refused("The loaded native camera helper has a different protocol. Restart Dolly with the complete updated package.")
+    }
+}
+
+/// helper_load_message tells the user why Windows did not load the library at `path`.
+/// `code` is the Windows error, if there is one, and `reason` its text.
+pub fn helper_load_message(code: Option<u32>, path: str, reason: str) -> str {
+    match code ?? 0 {
+        4551 => std.text.join([
+            "Windows Application Control blocked DollyNative.dll (WinError 4551).",
+            "Right-click the Dolly ZIP, choose Properties > Unblock before extracting, and extract the complete package again.",
+            "If it persists, allow Dolly in Windows Security or Smart App Control, or use a machine where Application Control is not enforced.",
+            "This is a Windows policy, not a missing Dolly file.",
+        ], " "),
+        126 => "The native camera helper or one of its dependencies is missing from ${path} (WinError 126). Extract the complete Dolly package.",
+        193 => "The native camera helper at ${path} is not a valid Windows x64 DLL (WinError 193). Extract the complete package.",
+        _ => "The native camera helper could not load from ${path}: ${reason}. Rebuild Dolly or extract the complete updated package.",
+    }
+}

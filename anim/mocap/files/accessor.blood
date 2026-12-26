@@ -1,0 +1,167 @@
+namespace dolly_anim.mocap
+
+/// MAX_ROWS is the most rows that an accessor may have: three for each frame of a cubic spline, with room to spare.
+priv const MAX_ROWS: u64 = MAX_FRAMES * 4
+
+/// Component is the type of a number in a glTF buffer.
+@derive(Copy, Eq)
+priv enum Component {
+    /// I8 is a signed byte.
+    I8,
+    /// U8 is an unsigned byte.
+    U8,
+    /// I16 is a signed 16-bit number.
+    I16,
+    /// U16 is an unsigned 16-bit number.
+    U16,
+    /// U32 is an unsigned 32-bit number.
+    U32,
+    /// F32 is a single-precision float.
+    F32,
+}
+
+/// from_code returns the type with a glTF number.
+priv fn Component.from_code(code: u64) -> Option<Component> {
+    match code {
+        5120 => .Some(.I8),
+        5121 => .Some(.U8),
+        5122 => .Some(.I16),
+        5123 => .Some(.U16),
+        5125 => .Some(.U32),
+        5126 => .Some(.F32),
+        _ => .None,
+    }
+}
+
+/// size returns the number of bytes.
+priv fn Component.size(component: Component) -> u64 {
+    match component {
+        .I8 => 1,
+        .U8 => 1,
+        .I16 => 2,
+        .U16 => 2,
+        .U32 => 4,
+        .F32 => 4,
+    }
+}
+
+/// load reads a number.
+priv fn Component.load(component: Component, data: [u8], at: u64) -> f64 {
+    match component {
+        .I8 => signed(data[at].to_f64(), 256.0),
+        .U8 => data[at].to_f64(),
+        .I16 => signed(std.bytes.load_u16_le(data, at).to_f64(), 65536.0),
+        .U16 => std.bytes.load_u16_le(data, at).to_f64(),
+        .U32 => std.bytes.load_u32_le(data, at).to_f64(),
+        .F32 => dolly_anim.load_f32(data, at),
+    }
+}
+
+/// signed returns the two's complement value of an unsigned number that has `limit` values.
+priv fn signed(value: f64, limit: f64) -> f64 { if value >= limit * 0.5 { value - limit } else { value } }
+
+/// full returns the number that stands for one in normalized data. 32-bit numbers are never scaled.
+priv fn Component.full(component: Component) -> f64 {
+    match component {
+        .I8 => 127.0,
+        .U8 => 255.0,
+        .I16 => 32767.0,
+        .U16 => 65535.0,
+        .U32 => 1.0,
+        .F32 => 1.0,
+    }
+}
+
+/// Rows is the content of an accessor.
+priv struct Rows {
+    /// width is the count of numbers in a row.
+    priv width: u64,
+    /// numbers holds the rows one after another.
+    priv numbers: Vec<f64> = [],
+}
+
+/// row_total returns the number of rows.
+priv fn row_total(rows: Rows) -> u64 { rows.numbers.len() / rows.width }
+
+/// width_of returns how many numbers a row of an accessor type has.
+priv fn width_of(name: str) -> Option<u64> {
+    match name {
+        "SCALAR" => .Some(1),
+        "VEC2" => .Some(2),
+        "VEC3" => .Some(3),
+        "VEC4" => .Some(4),
+        "MAT4" => .Some(16),
+        _ => .None,
+    }
+}
+
+/// entry returns an element of a list member, or none when there is no such list or element.
+priv fn entry(value: std.json.Value, key: str, at: u64) -> Option<view std.json.Value> {
+    let .Some(member) = value.get_view(key) else { return .None }
+    let .List { items } = member else { return .None }
+    if at < member.len() { .Some(items[at]) } else { .None }
+}
+
+/// entries returns the length of a list member, or zero when there is no such list.
+priv fn entries(value: std.json.Value, key: str) -> u64 {
+    let .Some(member) = value.get_view(key) else { return 0 }
+    if member.is_array() { member.len() } else { 0 }
+}
+
+/// index_of returns a member that is a whole number, or none.
+priv fn index_of(value: std.json.Value, key: str) -> Option<u64> {
+    let .Some(member) = value.get_view(key) else { return .None }
+    member.as_u64()
+}
+
+/// extent returns a member that counts bytes or rows, or zero when it is missing. It is never larger than a file.
+priv fn extent(value: std.json.Value, key: str) -> u64 fails { MocapError } {
+    if value.get_view(key) is .None { return 0 }
+    let .Some(number) = index_of(value, key) else { fail invalid("glTF $key must be a whole number") }
+    if number > MAX_FILE_BYTES { fail invalid("glTF $key $number out of bounds") }
+    number
+}
+
+/// text_of returns a text member, or an empty text for any other value.
+priv fn text_of(value: std.json.Value, key: str) -> str {
+    let .Some(member) = value.get_view(key) else { return "" }
+    member.as_str() ?? ""
+}
+
+/// read_rows returns the content of an accessor.
+priv fn read_rows(gltf: Gltf, files: [OutsideFile], at: u64) -> Rows fails { MocapError } {
+    // Find the accessor and its data.
+    let .Some(accessor) = entry(gltf.root, "accessors", at) else { fail invalid("glTF accessor index $at out of range") }
+    let .Some(place) = index_of(accessor, "bufferView") else { fail invalid("glTF accessor is missing a valid bufferView") }
+    let .Some(section) = entry(gltf.root, "bufferViews", place) else { fail invalid("glTF accessor is missing a valid bufferView") }
+    let data = buffer_data(gltf, files, extent(section, "buffer")?)?.view_of()
+
+    // Read the layout.
+    let code = index_of(accessor, "componentType") ?? 0
+    let .Some(component) = Component.from_code(code) else { fail invalid("Unsupported glTF accessor componentType $code") }
+    let kind = text_of(accessor, "type")
+    let .Some(width) = width_of(kind) else { fail invalid("Unsupported glTF accessor type $kind") }
+    let count = extent(accessor, "count")?
+    if count > MAX_ROWS { fail invalid("glTF accessor count $count out of bounds") }
+    let is_scaled = component != .F32 && accessor.get_view("normalized") is .Some(.Bool { value: true })
+
+    // Check that every row lies in the buffer.
+    let size = width * component.size()
+    let stride = extent(section, "byteStride")?
+    if stride == 0 { stride = size }
+    if stride < size { fail invalid("glTF bufferView byteStride is smaller than element size") }
+    let start = extent(section, "byteOffset")? + extent(accessor, "byteOffset")?
+    let end = if count == 0 { start } else { start + (count - 1) * stride + size }
+    if end > data.len() { fail invalid("glTF accessor reads past end of buffer") }
+
+    // Read the rows.
+    let out = Rows { width }
+    for row in 0..count {
+        for column in 0..width {
+            let number = component.load(data, start + row * stride + column * component.size())
+            if !number.is_finite() { fail invalid("glTF accessor $at holds a value that is not a finite number") }
+            out.numbers.push(if is_scaled { std.num.max(-1.0f64, number / component.full()) } else { number })
+        }
+    }
+    out
+}

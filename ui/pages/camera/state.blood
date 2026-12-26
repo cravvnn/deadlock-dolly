@@ -1,0 +1,387 @@
+namespace dolly_ui.pages.camera
+
+/// CameraAction enumerates user intents handled by CameraPage.
+@derive(Eq)
+pub enum CameraAction {
+    /// SetCaptureMode switches between Replay timing and Timed shot.
+    SetCaptureMode(CaptureMode),
+    /// SetSegmentSeconds edits the Timed shot spacing text field.
+    SetSegmentSeconds(str),
+    /// ToggleHotkey switches the camera capture hotkey.
+    ToggleHotkey(bool),
+    /// StartPathHere starts a new path at the current playhead.
+    StartPathHere,
+    /// CaptureHere appends a new keyframe at the current view.
+    CaptureHere(CameraKeyframe),
+    /// ReplaceSelected replaces the selected keyframe with the given view.
+    ReplaceSelected(CameraKeyframe),
+    /// SelectKey selects a keyframe by id.
+    SelectKey(Option<u64>),
+    /// DeleteSelected removes the currently selected keyframe.
+    DeleteSelected,
+    /// SetKeyDraft updates the aspect, time, and roll text fields for the selected keyframe.
+    SetKeyDraft {
+        /// aspect_text is the edited Aspect ratio field.
+        aspect_text: str,
+        /// time_text is the edited Arrive · seconds field.
+        time_text: str,
+        /// roll_text is the edited Bank · degrees field.
+        roll_text: str,
+    },
+    /// SetKeyFov updates the draft FOV in degrees.
+    SetKeyFov(f64),
+    /// SetKeySpeed updates the draft speed multiplier.
+    SetKeySpeed(f64),
+    /// CommitSelected validates and writes the draft fields back to the selected keyframe.
+    CommitSelected,
+    /// SetInterpolation changes the path interpolation mode.
+    SetInterpolation(str),
+    /// SetLensInterpolation changes the lens/framing interpolation mode.
+    SetLensInterpolation(str),
+    /// SetStandardAspect sets the Normal aspect preset text.
+    SetStandardAspect(str),
+    /// ResetAspect resets the selected keyframe draft aspect ratio to standard_aspect.
+    ResetAspect,
+    /// PreviewSelected asks the host to preview the selected camera keyframe.
+    PreviewSelected,
+    /// SetAttachPoint changes the attach point dropdown; "Bone Picker..." triggers the picker.
+    SetAttachPoint(str),
+    /// UpdateAttach replaces the attach draft with clamped slider values.
+    UpdateAttach(AttachState),
+    /// ApplyAttach commits the attach draft to the selected camera or to all cameras.
+    ApplyAttach {
+        /// apply_all is true when pressing "Apply to all".
+        apply_all: bool,
+    },
+    /// OpenBonePicker asks the host to open the bone picker.
+    OpenBonePicker,
+    /// CancelBonePicker asks the host to cancel bone picking.
+    CancelBonePicker,
+    /// OpenCoordinates asks the host to open the coordinates dialog.
+    OpenCoordinates,
+    /// OpenCameraRigs asks the host to open physical camera rigs.
+    OpenCameraRigs,
+    /// ShowKeybinds navigates to Controls.
+    ShowKeybinds,
+}
+
+/// CameraCommand describes the host side effect requested by CameraPage.dispatch.
+@derive(Eq)
+pub enum CameraCommand {
+    /// None means state changed without host side effects.
+    None,
+    /// StartPath asks the host to begin a camera path.
+    StartPath,
+    /// ApplyOptions asks the host to persist interpolation or aspect options.
+    ApplyOptions,
+    /// PreviewKey asks the host to move the game camera to keyframe id.
+    PreviewKey(u64),
+    /// ApplyAttachTo asks the host to persist attachment for one key or all keys.
+    ApplyAttachTo {
+        /// apply_all is true for Apply to all.
+        apply_all: bool,
+        /// target_id is the selected key id when apply_all is false.
+        target_id: Option<u64>,
+    },
+    /// OpenBonePicker opens the in-game bone picker.
+    OpenBonePicker,
+    /// CancelBonePicker cancels the in-game bone picker.
+    CancelBonePicker,
+    /// OpenCoordinatesDialog opens the coordinates editor.
+    OpenCoordinatesDialog,
+    /// OpenCameraRigsDialog opens the physical camera rigs dialog.
+    OpenCameraRigsDialog,
+    /// ShowControls navigates to Controls.
+    ShowControls,
+    /// SetCaptureHotkey enables or disables capture hotkey listening.
+    SetCaptureHotkey(bool),
+}
+
+/// CameraPage holds the pure view-model state of the Camera page.
+@derive(Eq)
+pub struct CameraPage {
+    /// capture_mode is Replay timing or Timed shot.
+    pub capture_mode: CaptureMode = .ReplayTiming,
+    /// segment_seconds holds the Timed shot spacing text.
+    pub segment_seconds: str = "2.0",
+    /// hotkey_enabled reflects the capture hotkey checkbox.
+    pub hotkey_enabled: bool = false,
+    /// interpolation is spline, smooth, linear, or track.
+    pub interpolation: str = "spline",
+    /// lens_interpolation is smooth, linear, or step.
+    pub lens_interpolation: str = "smooth",
+    /// standard_aspect is the Normal aspect preset label.
+    pub standard_aspect: str = "16:9",
+    /// keyframes are the captured cameras sorted by arrival time.
+    pub keyframes: Vec<CameraKeyframe> = [],
+    /// selected_id is the active keyframe id, if any.
+    pub selected_id: Option<u64> = .None,
+    /// draft_aspect is the Aspect ratio text field.
+    pub draft_aspect: str = "",
+    /// draft_time is the Arrive · seconds text field.
+    pub draft_time: str = "",
+    /// draft_roll is the Bank · degrees text field.
+    pub draft_roll: str = "",
+    /// draft_fov is the draft FOV value in degrees.
+    pub draft_fov: f64 = 90.0,
+    /// draft_speed is the draft local speed multiplier.
+    pub draft_speed: f64 = 1.0,
+    /// attach holds the Attach Camera card values.
+    pub attach: AttachState = AttachState {},
+    /// last_error holds the latest validation message or empty string.
+    pub last_error: str = "",
+    /// next_id assigns ids to newly added keyframes when needed.
+    next_id: u64 = 1,
+}
+
+/// new creates a default CameraPage with no keyframes selected.
+pub fn CameraPage.new() -> CameraPage { CameraPage {} }
+
+/// is_spacing_enabled reports whether the Spacing entry accepts edits.
+pub fn CameraPage.is_spacing_enabled(page: CameraPage) -> bool { page.capture_mode == .TimedShot }
+
+/// is_bone_row_visible reports whether the custom Bone combobox row is shown.
+pub fn CameraPage.is_bone_row_visible(page: CameraPage) -> bool { page.attach.point == .Bone }
+
+/// selected_text returns the selected camera label or NO_SELECTION.
+pub fn CameraPage.selected_text(page: CameraPage) -> str {
+    let .Some(id) = page.selected_id else { return NO_SELECTION }
+    for key in page.keyframes {
+        if key.id == id { return key.view_label.clone() }
+    }
+    NO_SELECTION
+}
+
+/// selected_tone returns "dim" when nothing is selected and "text" otherwise.
+pub fn CameraPage.selected_tone(page: CameraPage) -> str {
+    if page.selected_text() == NO_SELECTION { "dim" } else { "text" }
+}
+
+/// wanted_rows returns the ideal table row count clamped to TABLE_MIN_ROWS..=TABLE_MAX_ROWS.
+pub fn CameraPage.wanted_rows(page: CameraPage) -> i64 { fit_camera_rows(page.keyframes.len()) }
+
+/// rows returns all camera rows formatted for the Cameras table.
+pub fn CameraPage.rows(page: CameraPage) -> Vec<CameraRow> {
+    [keyframe_row(key, page.selected_id == .Some(key.id)) for key in page.keyframes]
+}
+
+/// sort_keyframes orders keyframes stably by ascending arrival time.
+priv fn sort_keyframes(mut page: CameraPage) {
+    for i in 1..page.keyframes.len() {
+        let item = page.keyframes[i].clone()
+        let j = i
+        while j > 0 && item.time_s < page.keyframes[j - 1].time_s {
+            page.keyframes[j] = page.keyframes[j - 1].clone()
+            j -= 1
+        }
+        page.keyframes[j] = item
+    }
+}
+
+/// load_draft copies the selected keyframe's fields into the editor draft.
+priv fn load_draft(mut page: CameraPage) {
+    let .Some(id) = page.selected_id else {
+        page.draft_aspect = ""
+        page.draft_time = ""
+        page.draft_roll = ""
+        return
+    }
+    for key in page.keyframes {
+        if key.id == id {
+            page.draft_aspect = format_aspect(key.aspect_ratio)
+            page.draft_time = std.text.fmt_f64_fixed_ties_even(key.time_s, 2)
+            page.draft_roll = std.text.fmt_f64_fixed_ties_even(key.roll_deg, 1)
+            page.draft_fov = key.fov_deg
+            page.draft_speed = key.speed
+            if key.attach is .Some(attach) { page.attach = attach.clone() }
+            return
+        }
+    }
+}
+
+/// find_key_index returns the index of a keyframe id, if present.
+priv fn find_key_index(page: CameraPage, id: u64) -> Option<u64> {
+    for at in 0..page.keyframes.len() {
+        if page.keyframes[at].id == id { return .Some(at) }
+    }
+    .None
+}
+
+/// is_in_list reports whether name is in items.
+priv fn is_in_list(name: str, items: [str]) -> bool {
+    for item in items {
+        if item == name { return true }
+    }
+    false
+}
+
+/// dispatch applies a CameraAction to page and returns the resulting CameraCommand.
+pub fn CameraPage.dispatch(mut page: CameraPage, action: CameraAction) -> CameraCommand {
+    page.last_error = ""
+    match action {
+        .SetCaptureMode(mode) => { page.capture_mode = mode; .None },
+        .SetSegmentSeconds(text) => {
+            page.segment_seconds = text.clone()
+            if page.capture_mode == .TimedShot {
+                if validate_spacing(text) is .Err(err) { page.last_error = err }
+            }
+            .None
+        },
+        .ToggleHotkey(enabled) => { page.hotkey_enabled = enabled; .SetCaptureHotkey(enabled) },
+        .StartPathHere => .StartPath,
+        .CaptureHere(raw_key) => {
+            // Assign a unique id if caller passed 0, then sort and select the new keyframe.
+            let key = raw_key.clone()
+            if key.id == 0 {
+                key.id = page.next_id
+                page.next_id += 1
+            } else if key.id >= page.next_id {
+                page.next_id = key.id + 1
+            }
+            let added_id = key.id
+            page.keyframes.push(key)
+            sort_keyframes(mut page)
+            page.selected_id = .Some(added_id)
+            load_draft(mut page)
+            .None
+        },
+        .ReplaceSelected(raw_key) => {
+            let .Some(sel) = page.selected_id else {
+                page.last_error = NO_SELECTION
+                return .None
+            }
+            let .Some(at) = find_key_index(page, sel) else { return .None }
+            let key = raw_key.clone()
+            key.id = sel
+            page.keyframes[at] = key
+            sort_keyframes(mut page)
+            load_draft(mut page)
+            .None
+        },
+        .SelectKey(maybe_id) => {
+            page.selected_id = match maybe_id {
+                .Some(id) => if find_key_index(page, id).is_some() { .Some(id) } else { .None },
+                .None => .None,
+            }
+            load_draft(mut page)
+            .None
+        },
+        .DeleteSelected => {
+            let .Some(sel) = page.selected_id else {
+                page.last_error = NO_SELECTION
+                return .None
+            }
+            page.keyframes = [key.clone() for key in page.keyframes if key.id != sel]
+            page.selected_id = if page.keyframes.len() > 0 { .Some(page.keyframes[0].id) } else { .None }
+            load_draft(mut page)
+            .None
+        },
+        .SetKeyDraft { aspect_text, time_text, roll_text } => {
+            page.draft_aspect = aspect_text.clone()
+            page.draft_time = time_text.clone()
+            page.draft_roll = roll_text.clone()
+            .None
+        },
+        .SetKeyFov(fov) => { page.draft_fov = fov; .None },
+        .SetKeySpeed(speed) => { page.draft_speed = speed; .None },
+        .CommitSelected => {
+            // Validate all draft values before mutating the keyframe table.
+            let .Some(sel) = page.selected_id else {
+                page.last_error = NO_SELECTION
+                return .None
+            }
+            let .Some(at) = find_key_index(page, sel) else { return .None }
+            let (aspect, time_s, roll_deg, fov_deg, speed) = match validate_key_fields(
+                page.draft_aspect, page.draft_time, page.draft_roll, page.draft_fov, page.draft_speed
+            ) {
+                .Ok(values) => values,
+                .Err(err) => {
+                    page.last_error = err
+                    return .None
+                },
+            }
+            page.keyframes[at].aspect_ratio = aspect
+            page.keyframes[at].time_s = time_s
+            page.keyframes[at].roll_deg = roll_deg
+            page.keyframes[at].fov_deg = fov_deg
+            page.keyframes[at].speed = speed
+            sort_keyframes(mut page)
+            load_draft(mut page)
+            .ApplyOptions
+        },
+        .SetInterpolation(mode) => {
+            if !is_in_list(mode, INTERPOLATIONS) {
+                page.last_error = "Unknown interpolation mode."
+                return .None
+            }
+            page.interpolation = mode.clone()
+            .ApplyOptions
+        },
+        .SetLensInterpolation(mode) => {
+            if !is_in_list(mode, LENS_INTERPOLATIONS) {
+                page.last_error = "Unknown lens interpolation mode."
+                return .None
+            }
+            page.lens_interpolation = mode.clone()
+            .ApplyOptions
+        },
+        .SetStandardAspect(text) => {
+            if parse_aspect(text) is .Err(err) {
+                page.last_error = err
+                return .None
+            }
+            page.standard_aspect = text.clone()
+            .ApplyOptions
+        },
+        .ResetAspect => {
+            let value = match parse_aspect(page.standard_aspect) {
+                .Ok(v) => v,
+                .Err(_) => DEFAULT_ASPECT,
+            }
+            page.draft_aspect = format_aspect(value)
+            if page.selected_id is .Some(sel) {
+                if find_key_index(page, sel) is .Some(at) { page.keyframes[at].aspect_ratio = value }
+            }
+            .ApplyOptions
+        },
+        .PreviewSelected => {
+            let .Some(sel) = page.selected_id else {
+                page.last_error = NO_SELECTION
+                return .None
+            }
+            .PreviewKey(sel)
+        },
+        .SetAttachPoint(label) => {
+            if label == BONE_PICKER_OPTION { return .OpenBonePicker }
+            page.attach.point = match label {
+                "Weapon" => .Weapon,
+                "Bone" => .Bone,
+                _ => .Eyes,
+            }
+            .None
+        },
+        .UpdateAttach(attach) => {
+            page.attach = clamp_attach_offsets(attach)
+            .None
+        },
+        .ApplyAttach { apply_all } => {
+            let clamped = clamp_attach_offsets(page.attach.clone())
+            page.attach = clamped.clone()
+            if apply_all {
+                for at in 0..page.keyframes.len() { page.keyframes[at].attach = .Some(clamped.clone()) }
+                return .ApplyAttachTo { apply_all: true, target_id: .None }
+            }
+            let .Some(sel) = page.selected_id else {
+                page.last_error = NO_SELECTION
+                return .None
+            }
+            if find_key_index(page, sel) is .Some(at) { page.keyframes[at].attach = .Some(clamped) }
+            .ApplyAttachTo { apply_all: false, target_id: .Some(sel) }
+        },
+        .OpenBonePicker => .OpenBonePicker,
+        .CancelBonePicker => .CancelBonePicker,
+        .OpenCoordinates => .OpenCoordinatesDialog,
+        .OpenCameraRigs => .OpenCameraRigsDialog,
+        .ShowKeybinds => .ShowControls,
+    }
+}

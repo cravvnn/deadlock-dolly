@@ -1,0 +1,61 @@
+namespace dolly_camera
+
+/// GizmoMarks are the points that explain a rig's mechanism in the viewport.
+@derive(Eq)
+pub enum GizmoMarks {
+    /// Rail shows the track's control points.
+    Rail(Vec<Vec3>),
+    /// Crane shows the boom at both ends of its swing.
+    Crane {
+        /// pivot is the fixed end of the boom.
+        pivot: Vec3,
+        /// boom_start is the camera's first place.
+        boom_start: Vec3,
+        /// boom_end is the camera's last place.
+        boom_end: Vec3,
+    },
+    /// Orbit shows the circle.
+    Orbit {
+        /// center is the authored middle of the circle.
+        center: Vec3,
+        /// radius is the distance from the center.
+        radius: f64,
+    },
+    /// Tripod shows where the camera stands and first aims.
+    Tripod {
+        /// pivot is the camera's place.
+        pivot: Vec3,
+        /// aim_target is the first point it aims at, if any.
+        aim_target: Option<Vec3>,
+    },
+}
+
+/// RigGizmo is a rig's drawing in the viewport.
+@derive(Eq)
+pub struct RigGizmo {
+    /// path is the camera's way through the world.
+    pub path: Vec<Vec3>,
+    /// marks explain the mechanism.
+    pub marks: GizmoMarks,
+}
+
+/// rig_gizmo returns a rig's drawing with a path of at least `segments` pieces, from 4 to 256.
+/// `anchor_of` is the same as for `compile_rig`.
+pub fn rig_gizmo(rig: CameraRig, segments: u64, anchor_of: (RigTarget, f64) -> Option<Vec3>) -> RigGizmo fails { CameraError } {
+    // Trace the camera's way.
+    if segments < 4 || segments > 256 { fail invalid("Gizmo segments must be a whole number between 4 and 256") }
+    let keys = compile_rig(rig, .Some(segments + 1), { (target: RigTarget, time: f64) -> Option<Vec3> => anchor_of(target, time) })?
+    let path: Vec<Vec3> = [Vec3 { x: key.x, y: key.y, z: key.z } for key in keys]
+
+    // Mark the mechanism.
+    let marks = match rig.shape {
+        .Rail(rail) => GizmoMarks.Rail(rail.points.clone()),
+        .Crane(crane) => GizmoMarks.Crane { pivot: crane.pivot, boom_start: path[0], boom_end: path[path.len() - 1] },
+        .Orbit(orbit) => GizmoMarks.Orbit { center: orbit.center, radius: orbit.radius },
+        .Tripod(tripod) => {
+            let found: Option<Vec3> = if rig.look_at is .Some(target) { anchor_of(target, rig.start_time) } else { .None }
+            GizmoMarks.Tripod { pivot: tripod.position, aim_target: offset_point(if found.is_some() { found } else { rig.look_at_pos }, rig.look_at_offset) }
+        },
+    }
+    RigGizmo { path: move path, marks: move marks }
+}

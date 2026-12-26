@@ -1,0 +1,132 @@
+namespace dolly_core
+
+/// PathInterpolation says how the position and the angles move between keys that have no ease.
+@derive(Copy, Eq)
+pub enum PathInterpolation {
+    /// Linear moves at a constant speed between keys.
+    Linear,
+    /// Smooth averages the speed at each key and is the only mode that uses key tangents.
+    Smooth,
+    /// Spline keeps the acceleration continuous.
+    Spline,
+    /// Track moves along a rail whose shape ignores key timing. The angles move as in Smooth.
+    Track,
+}
+
+/// ValueInterpolation says how a lens channel or a value track moves between keys.
+@derive(Copy, Eq)
+pub enum ValueInterpolation {
+    /// Linear changes at a constant rate.
+    Linear,
+    /// Smooth eases without passing a key's value.
+    Smooth,
+    /// Step holds each value until the next key.
+    Step,
+}
+
+/// PathRotation selects how yaw and roll turn between two keys.
+@derive(Copy, Eq)
+pub enum PathRotation {
+    /// Shortest turns the shorter way around.
+    Shortest,
+    /// Unwrapped turns through every degree between the authored angles.
+    Unwrapped,
+}
+
+/// PathStyle holds the settings that all cameras of a shot share.
+@derive(Copy, Eq)
+pub struct PathStyle {
+    /// interpolation moves the position, the angles and the field of view.
+    pub interpolation: PathInterpolation = PathInterpolation.Smooth,
+    /// lens moves the aspect ratio and the lens scale.
+    pub lens: ValueInterpolation = ValueInterpolation.Smooth,
+    /// rotation selects how yaw and roll turn.
+    pub rotation: PathRotation = PathRotation.Shortest,
+}
+
+/// CameraPath is one camera's keys in time order and how it moves between them.
+@derive(Eq)
+pub struct CameraPath {
+    /// keys holds the authored poses.
+    pub keys: Vec<CameraKey> = [],
+    /// style holds the shot's settings.
+    pub style: PathStyle = PathStyle {},
+}
+
+/// validate checks the keys, their times and the reach of their authored slopes.
+pub fn CameraPath.validate(path: CameraPath) fails { PathError } {
+    // Check each key and then the order of the keys.
+    if path.keys.len() > MAX_PATH_KEYS { fail refused("Camera keyframes exceeds the 100,000 key limit") }
+    for i in 0..path.keys.len() { check_key(path.keys[i], i)? }
+    check_times(path_times(path), "Camera keyframes")?
+
+    // Authored slopes must keep the camera in range.
+    if path.style.interpolation != .Smooth || path.keys.len() < 2 { return }
+    for axis in PATH_AXES {
+        if sets_tangent(path, axis) { path.check_axis(axis)? }
+    }
+}
+
+/// check_axis checks the pieces next to a key with an authored slope.
+priv fn CameraPath.check_axis(path: CameraPath, axis: PathAxis) fails { PathError } {
+    let c = axis_channel(path, axis)
+    let .Hermite { incoming, outgoing, .. } = c.curve else {
+        fail refused("Authored ${axis.name()} slopes cannot be represented at these camera times")
+    }
+    for i in 0..path.keys.len() - 1 {
+        if path.keys[i].tangent(axis) != .Auto || path.keys[i + 1].tangent(axis) != .Auto {
+            let label = "Authored ${axis.name()} segment ${i + 1}"
+            check_segment(c.values[i], c.values[i + 1], c.times[i + 1] - c.times[i], outgoing[i], incoming[i + 1], label)?
+        }
+    }
+}
+
+/// plays_linear says whether keys without an ease move at a constant speed.
+pub fn CameraPath.plays_linear(path: CameraPath) -> bool { path.keys.len() == 2 || path.style.interpolation == .Linear }
+
+/// slopes returns the incoming and outgoing slope that one axis plays at a key, in game units per second.
+/// Eases do not change it, and a slope that overflows reads as zero.
+pub fn CameraPath.slopes(path: CameraPath, index: u64, axis: PathAxis) -> (f64, f64) fails { PathError } {
+    // Build the channels of a valid path.
+    let time = path.key_at(index, "tangent")?.time
+    path.validate()?
+    let channels = axis_channels(path)
+
+    // Read the slopes where the axis passes the key. A rail has more joints than keys.
+    let at: u64 = match axis {
+        .X => 0,
+        .Y => 1,
+        .Z => 2,
+    }
+    let c: view PathChannel = channels[at]
+    joint_slopes(c, interval_at(c.times, time, c.times.len() - 1))
+}
+
+/// set_ease changes how the camera leaves a key and says whether anything changed. None follows the path's interpolation.
+pub fn CameraPath.set_ease(mut path: CameraPath, index: u64, ease: Option<KeyEase>) -> bool fails { PathError } {
+    let key = path.key_at(index, "ease")?
+    if key.ease == ease { return false }
+    path.keys[index].ease = ease
+    true
+}
+
+/// set_tangent changes the slope of one axis at a key and says whether anything changed. A refused slope changes nothing.
+pub fn CameraPath.set_tangent(mut path: CameraPath, index: u64, axis: PathAxis, tangent: KeyTangent) -> bool fails { PathError } {
+    // Refuse what no path can hold, even when it is not in use yet.
+    let key = path.key_at(index, "tangent")?
+    check_tangent(tangent, "Camera tangent")?
+    if key.tangent(axis) == tangent { return false }
+
+    // Check the path with the new slope before keeping it.
+    let next = path.clone()
+    next.keys[index] = key.with_tangent(axis, tangent)
+    next.validate()?
+    path.keys[index] = key.with_tangent(axis, tangent)
+    true
+}
+
+/// key_at returns a key and fails when the index names none; `what` names what the caller wanted to change.
+priv fn CameraPath.key_at(path: CameraPath, index: u64, what: str) -> CameraKey fails { PathError } {
+    if index >= path.keys.len() { fail refused("Choose a camera keyframe for its $what") }
+    path.keys[index].clone()
+}

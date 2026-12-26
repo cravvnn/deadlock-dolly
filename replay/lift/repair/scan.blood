@@ -1,0 +1,215 @@
+namespace dolly_replay.lift.repair
+
+/// MAX_GROUPS bounds distinct incomplete or updated spawn groups tracked in one scan.
+priv const MAX_GROUPS: u64 = 256
+/// MAX_DUPLICATES bounds occurrences of one identical incomplete load record.
+priv const MAX_DUPLICATES: u64 = 16
+/// MAX_UPDATES bounds manifest update records tracked per spawn group.
+priv const MAX_UPDATES: u64 = 4096
+/// MAX_MESSAGES_PER_PACKET bounds network messages walked in one packet.
+priv const MAX_MESSAGES_PER_PACKET: u64 = 100000
+
+/// ManifestOccurrence records one occurrence of an incomplete spawn-group load message.
+@derive(Copy, Eq)
+pub struct ManifestOccurrence {
+    /// record_offset is the byte offset of the containing demo record.
+    pub record_offset: u64,
+    /// ordinal is the message index inside that packet.
+    pub ordinal: u64,
+    /// bit_position is the bit offset of the incomplete flag inside the decoded packet.
+    pub bit_position: u64,
+}
+
+/// ManifestLoadKey uniquely identifies one repeated incomplete spawn-group load payload.
+@derive(Eq)
+pub struct ManifestLoadKey {
+    /// record_offset is the containing record offset.
+    pub record_offset: u64,
+    /// group is the spawn group identifier.
+    pub group: u64,
+    /// payload is the exact message payload bytes used to verify identity.
+    pub payload: Vec<u8>,
+}
+
+/// ManifestUpdate records a completed manifest update for a spawn group.
+@derive(Copy, Eq)
+pub struct ManifestUpdate {
+    /// group is the spawn group identifier.
+    pub group: u64,
+    /// record_offset is the containing demo record offset.
+    pub record_offset: u64,
+    /// ordinal is the message index inside that packet.
+    pub ordinal: u64,
+}
+
+/// RepairScan collects incomplete spawn-group loads and subsequent manifest updates.
+@derive(Eq)
+pub struct RepairScan {
+    /// loads stores distinct incomplete load keys with their occurrences.
+    pub loads: Vec<(ManifestLoadKey, Vec<ManifestOccurrence>)> = [],
+    /// updates stores completed manifest update positions per group.
+    pub updates: Vec<ManifestUpdate> = [],
+}
+
+/// RecordPatch lists the bit offsets to clear in one demo record.
+@derive(Eq)
+pub struct RecordPatch {
+    /// record_offset is the demo record byte offset.
+    pub record_offset: u64,
+    /// bits holds the exact bit positions inside the decoded record payload.
+    pub bits: Vec<u64>,
+}
+
+/// network_range locates the embedded network message bytes inside a packet or full packet.
+pub fn network_range(packet: [u8], kind: u32) -> Option<(u64, u64)> fails { RepairError } {
+    // Full packet snapshots wrap CDemoPacket inside field 2.
+    let base: u64 = 0
+    let nested_span: Option<FieldSpan> = if kind == dolly_replay.demofile.FULL_PACKET {
+        let wrapper = byte_field_range(packet, 2, false)?
+        if wrapper.is_none() { return .None }
+        let .Some(w) = wrapper else { return .None }
+        base = w.data_start
+        byte_field_range(packet[w.data_start..w.data_end], 3, true)?
+    } else {
+        byte_field_range(packet, 3, true)?
+    }
+    let .Some(inner) = nested_span else { return .None }
+    .Some((base + inner.data_start, base + inner.data_end))
+}
+
+/// scan_packet walks spawn-group load and update messages in a decoded demo packet.
+pub fn scan_packet(mut scan: RepairScan, packet: [u8], kind: u32, record_offset: u64) fails { RepairError } {
+    // Extract the network byte stream slice.
+    let .Some((start, end)) = network_range(packet, kind)? else { return }
+    let network = packet[start..end]
+    let cursor = BitCursor {}
+    let total_bits = network.len() * 8
+    let ordinal: u64 = 0
+
+    // Walk each network message and inspect CSVCMsg_CreateStringTable/SpawnGroup kinds 8 and 9.
+    while total_bits > cursor.position && total_bits - cursor.position > 8 {
+        let message = cursor.read_ubitvar(network)?
+        let length = cursor.read_net_varint(network)?
+        let body = cursor.position
+        let end_bit = body + length * 8
+        if end_bit > total_bits { fail repair_err("The replay's message stream is truncated.") }
+        if message == 8 || message == 9 {
+            let payload: Vec<u8> = []
+            for _ in 0..length { payload.push(cursor.read_bits(network, 8)?.to_u8()) }
+            inspect_spawn_message(mut scan, message, payload, start, body, record_offset, ordinal)?
+        } else {
+            cursor.position = end_bit
+        }
+        ordinal += 1
+        if ordinal > MAX_MESSAGES_PER_PACKET { fail repair_err("The replay's packet has too many messages to repair safely.") }
+    }
+}
+
+/// inspect_spawn_message records qualifying incomplete loads (kind 8) or completed updates (kind 9).
+priv fn inspect_spawn_message(
+    mut scan: RepairScan, message: u64, payload: [u8], start: u64, body: u64, record_offset: u64, ordinal: u64,
+) fails { RepairError } {
+    // Parse protobuf fields and inspect incomplete spawn-group loads (kind 8).
+    let rows = proto_fields(payload)?
+    if message == 8 {
+        let group = one_field(rows, 4, 0)?
+        let manifest = one_field(rows, 8, 2)?
+        let flags = one_field(rows, 9, 0)?
+        let incomplete = one_field(rows, 11, 0)?
+        let is_match = group is .Some(g) && g.varint_value > 0 && g.varint_value <= 0xFFFFFFFF
+            && manifest is .Some(m) && m.end > m.start
+            && flags is .Some(f) && (f.varint_value & 8) == 0
+            && incomplete is .Some(inc) && inc.varint_value == 1
+        if !is_match { return }
+        let .Some(g) = group else { return }
+        let .Some(inc) = incomplete else { return }
+        if inc.end - inc.start != 1 || payload[inc.start] != 1 { fail repair_err("The replay has a noncanonical manifest flag.") }
+        let key = ManifestLoadKey { record_offset, group: g.varint_value, payload: payload.to_vec() }
+        let occ = ManifestOccurrence { record_offset, ordinal, bit_position: start * 8 + body + inc.start * 8 }
+        record_load(mut scan, key, occ)?
+        return
+    }
+
+    // Record completed spawn-group manifest updates (kind 9).
+    let group = one_field(rows, 1, 0)?
+    let manifest = one_field(rows, 2, 2)?
+    let incomplete = one_field(rows, 3, 0)?
+    if group is .Some(g) && g.varint_value > 0 && g.varint_value <= 0xFFFFFFFF
+        && manifest is .Some(m) && m.end > m.start
+        && incomplete is .Some(inc) && inc.varint_value == 0 {
+        record_update(mut scan, ManifestUpdate { group: g.varint_value, record_offset, ordinal })?
+    }
+}
+
+/// record_load appends an occurrence under its matching load key within safety limits.
+priv fn record_load(mut scan: RepairScan, key: ManifestLoadKey, occ: ManifestOccurrence) fails { RepairError } {
+    for i in 0..scan.loads.len() {
+        if scan.loads[i].0 == key {
+            scan.loads[i].1.push(occ)
+            if scan.loads[i].1.len() > MAX_DUPLICATES {
+                fail repair_err("The replay has too many incomplete groups to repair safely.")
+            }
+            return
+        }
+    }
+    if scan.loads.len() >= MAX_GROUPS { fail repair_err("The replay has too many incomplete groups to repair safely.") }
+    scan.loads.push((key.clone(), [occ]))
+}
+
+/// record_update appends a manifest update while enforcing the per-group limit.
+priv fn record_update(mut scan: RepairScan, update: ManifestUpdate) fails { RepairError } {
+    let count: u64 = 0
+    for existing in scan.updates {
+        if existing.group == update.group { count += 1 }
+    }
+    if count >= MAX_UPDATES { fail repair_err("The replay has too many manifest updates to repair safely.") }
+    scan.updates.push(update)
+}
+
+/// manifest_patches returns sorted per-record bit patches for pairs followed by a completed update.
+pub fn manifest_patches(scan: RepairScan) -> Vec<RecordPatch> {
+    // Select load keys that occurred exactly twice and precede a matching update.
+    let patches: Vec<RecordPatch> = []
+    for entry in scan.loads {
+        let key = entry.0.clone()
+        let occs = entry.1.clone()
+        if occs.len() != 2 { continue }
+        let last_rec = if occs[0].record_offset > occs[1].record_offset { occs[0].record_offset } else { occs[1].record_offset }
+        let last_ord = if occs[0].record_offset == occs[1].record_offset {
+            std.num.max(occs[0].ordinal, occs[1].ordinal)
+        } else if occs[0].record_offset > occs[1].record_offset {
+            occs[0].ordinal
+        } else {
+            occs[1].ordinal
+        }
+        let has_later = scan.updates.any({ u =>
+            u.group == key.group && (u.record_offset > last_rec || (u.record_offset == last_rec && u.ordinal > last_ord))
+        })
+        if !has_later { continue }
+        let bits: Vec<u64> = [o.bit_position for o in occs]
+        append_patch(mut patches, key.record_offset, bits)
+    }
+
+    // Order patches by record offset.
+    for i in 1..patches.len() {
+        let j = i
+        while j > 0 && patches[j].record_offset < patches[j - 1].record_offset {
+            let tmp = patches[j].clone()
+            patches[j] = patches[j - 1].clone()
+            patches[j - 1] = tmp
+            j -= 1
+        }
+    }
+    patches
+}
+
+/// append_patch merges bit positions for the same record offset.
+priv fn append_patch(mut patches: Vec<RecordPatch>, record_offset: u64, bits: [u64]) {
+    for i in 0..patches.len() {
+        if patches[i].record_offset == record_offset {
+            for bit in bits { patches[i].bits.push(bit) }
+            return
+        }
+    }
+    patches.push(RecordPatch { record_offset, bits: bits.to_vec() })
+}

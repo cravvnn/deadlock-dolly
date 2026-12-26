@@ -1,0 +1,62 @@
+namespace dolly_camera
+
+/// BundleView is where the camera of one captured frame stood and looked.
+@derive(Eq)
+pub struct BundleView {
+    /// matrix maps the world to the view as a row vector, stored by rows.
+    pub matrix: [f64; 16],
+    /// position is the camera's place in the world.
+    pub position: Vec3,
+    /// up is the camera's upward axis.
+    pub up: Vec3,
+    /// forward is the axis the camera looks along.
+    pub forward: Vec3,
+}
+
+/// CameraRecord is the camera that the game used for one frame of a depth take.
+@derive(Eq)
+pub struct CameraRecord {
+    /// frame is the index of the encoded color frame.
+    pub frame: i64,
+    /// sample identifies the captured scene and grows with every record.
+    pub sample: i64,
+    /// replay_time is the replay's time in seconds.
+    pub replay_time: f64,
+    /// capture_pts_100ns is the capture time in units of 100 nanoseconds.
+    pub capture_pts_100ns: i64,
+    /// view is the camera's place, which a projection-only record lacks.
+    pub view: Option<BundleView>,
+    /// projection maps the view to clip space as a column vector, stored by rows.
+    pub projection: [f64; 16],
+    /// inverse_z inverts the projection's lower right two by two block.
+    pub inverse_z: [f64; 4],
+    /// viewport_min is the device depth of clip depth zero.
+    pub viewport_min: f64,
+    /// viewport_max is the device depth of clip depth one.
+    pub viewport_max: f64,
+    /// near is the nearest distance that the game draws.
+    pub near: f64,
+    /// far is the farthest distance that the game draws, or nothing when it is infinite.
+    pub far: Option<f64>,
+}
+
+/// CameraBundle is the content of the `camera.json` file beside a depth take.
+@derive(Eq)
+pub struct CameraBundle {
+    /// complete is true when every frame of the take has a full record.
+    pub complete: bool,
+    /// frames is the number of frames in the take.
+    pub frames: i64,
+    /// width is the depth image's width in pixels.
+    pub width: i64,
+    /// height is the depth image's height in pixels.
+    pub height: i64,
+    /// color_width is the color recording's width in pixels.
+    pub color_width: i64,
+    /// color_height is the color recording's height in pixels.
+    pub color_height: i64,
+    /// records lists the cameras in frame order.
+    pub records: Vec<CameraRecord>,
+    /// partial_reason tells why the bundle is incomplete, or is empty.
+    pub partial_reason: str = "",
+}

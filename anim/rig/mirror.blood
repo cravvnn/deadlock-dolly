@@ -1,0 +1,88 @@
+namespace dolly_anim.rig
+
+/// SIDED_BONES lists the bones that most characters have on each side, without the side.
+priv const SIDED_BONES: [str; 12] = [
+    "clavicle", "arm_upper", "arm_lower", "hand", "leg_upper", "leg_lower", "ankle", "ball", "eye", "eyelid_upper", "eyelid_lower", "brow",
+]
+/// FINGERS lists the fingers, whose bones are also on each side.
+priv const FINGERS: [str; 5] = ["thumb", "index", "middle", "ring", "pinky"]
+/// JOINTS lists the bones of each finger.
+priv const JOINTS: [str; 4] = ["meta", "0", "1", "2"]
+
+/// mirror_bone_name returns the name of the bone on the other side, or the same name for a bone in the middle.
+/// It exchanges the parts L and R or Left and Right between underscores, and keeps their case.
+pub fn mirror_bone_name(name: str) -> str {
+    let parts = name.split("_")
+    std.text.join([mirror_word(part) for part in parts], "_")
+}
+
+/// mirror_word returns the opposite side in the same case, or the same word when it names no side.
+priv fn mirror_word(word: str) -> str {
+    // Find the opposite side.
+    let swap = match std.text.lower(word) {
+        "l" => "r",
+        "r" => "l",
+        "left" => "right",
+        "right" => "left",
+        _ => { return word.clone() }
+    }
+
+    // Copy the case.
+    if word == std.text.upper(word) { return std.text.upper(swap) }
+    if word.byte(0) >= 'A' && word.byte(0) <= 'Z' { return "${std.text.upper(swap[0..1])}${swap[1..swap.len()]}" }
+    swap
+}
+
+/// BoneMirror finds the bone on the other side of a character.
+pub struct BoneMirror {
+    /// partners holds the key of the opposite bone for each bone on a side.
+    priv partners: Map<u32, u32>,
+}
+
+/// of_skeleton returns the pairs among a character's bone names and the usual sided bones.
+/// A key is a hash, so a bone in neither list has no partner.
+pub fn BoneMirror.of_skeleton(names: [str]) -> BoneMirror {
+    // Start with the usual bones.
+    let mirror = BoneMirror { partners: Map.new() }
+    for bone in SIDED_BONES { mirror.add("${bone}_L") }
+    for finger in FINGERS {
+        for joint in JOINTS { mirror.add("finger_${finger}_${joint}_L") }
+    }
+
+    // Add the character's own.
+    for name in names { mirror.add(name) }
+    mirror
+}
+
+/// add records a bone and its opposite. A bone in the middle or with an unusable name is skipped.
+priv fn BoneMirror.add(mut mirror: BoneMirror, name: str) {
+    // Find both keys.
+    let partner = mirror_bone_name(name)
+    if partner == name { return }
+    if (try BoneKey.of_name(name)) is .Ok(a) && (try BoneKey.of_name(partner)) is .Ok(b) {
+        mirror.partners.insert(a.to_bits(), b.to_bits())
+        mirror.partners.insert(b.to_bits(), a.to_bits())
+    }
+}
+
+/// partner returns the key of the opposite bone, or the same key when none is known.
+pub fn BoneMirror.partner(mirror: BoneMirror, key: BoneKey) -> BoneKey { BoneKey { bits: mirror.partners.get(key.to_bits()) ?? key.to_bits() } }
+
+/// mirrored returns the pose with left and right exchanged. The mode, clip, cloth, mesh groups and look target stay.
+pub fn Pose.mirrored(pose: Pose, mirror: BoneMirror) -> Pose fails { RigError } {
+    // Mirror every part but the bones.
+    let ready = pose.checked()?
+    let out = ready.clone()
+    out.details = ready.details.mirrored()
+    out.ik = ready.ik.mirrored()
+    out.root = ready.root.mirrored()
+    for info in CONTROLS { out.controls[info.control.index()] = ready.control(info.partner) * (if info.flips { -1.0 } else { 1.0 }) }
+
+    // Move each override to the opposite bone.
+    out.bones = []
+    for bone in ready.bones {
+        let angles = dolly_anim.cinema.Angles { pitch: bone.angles.pitch, yaw: 0.0 - bone.angles.yaw, roll: 0.0 - bone.angles.roll }
+        put_bone(mut out.bones, BonePose { key: mirror.partner(bone.key), angles })
+    }
+    out.checked()?
+}

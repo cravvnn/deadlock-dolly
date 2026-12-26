@@ -1,0 +1,46 @@
+namespace dolly_anim.ragdoll
+
+/// DEGREE is one degree in radians.
+priv const DEGREE: f64 = std.f64.PI / 180.0
+/// RADIAN is one radian in degrees.
+priv const RADIAN: f64 = 180.0 / std.f64.PI
+/// UP is the direction away from the ground.
+priv const UP: dolly_anim.cinema.Vec3 = dolly_anim.cinema.Vec3 { x: 0.0, y: 0.0, z: 1.0 }
+
+/// finite_or returns a value, or a fallback when it is infinite or not a number.
+priv fn finite_or(value: f64, fallback: f64) -> f64 { if value.is_finite() { value } else { fallback } }
+
+/// bounded returns a value moved into a range. A value that is not finite becomes zero, or the low end of a range without zero.
+priv fn bounded(value: f64, low: f64, high: f64) -> f64 {
+    if !value.is_finite() { return if low <= 0.0 && high >= 0.0 { 0.0 } else { low } }
+    std.num.min(high, std.num.max(low, value))
+}
+
+/// finite_vec3 returns a vector, with the fallback's coordinate for each one that is not finite.
+priv fn finite_vec3(v: dolly_anim.cinema.Vec3, fallback: dolly_anim.cinema.Vec3) -> dolly_anim.cinema.Vec3 {
+    dolly_anim.cinema.Vec3 { x: finite_or(v.x, fallback.x), y: finite_or(v.y, fallback.y), z: finite_or(v.z, fallback.z) }
+}
+
+/// at_most returns a vector, shortened when it is longer than a limit.
+priv fn at_most(v: dolly_anim.cinema.Vec3, limit: f64) -> dolly_anim.cinema.Vec3 {
+    let length = v.length()
+    if length > limit { v.scaled(limit / length) } else { v }
+}
+
+/// wrap_degrees returns the equivalent angle above -180 and up to 180 degrees.
+priv fn wrap_degrees(degrees: f64) -> f64 {
+    let turn = degrees % 360.0
+    if turn > 180.0 { return turn - 360.0 }
+    if turn <= -180.0 { turn + 360.0 } else { turn }
+}
+
+/// turned returns a vector turned to the left by an angle in degrees.
+priv fn turned(v: dolly_anim.cinema.Vec3, degrees: f64) -> dolly_anim.cinema.Vec3 {
+    let (sin, cos) = std.f64.sin_cos(degrees * DEGREE)
+    dolly_anim.cinema.Vec3 { x: v.x * cos - v.y * sin, y: v.x * sin + v.y * cos, z: v.z }
+}
+
+/// rounded_vec3 returns a vector rounded to four decimals.
+priv fn rounded_vec3(v: dolly_anim.cinema.Vec3) -> dolly_anim.cinema.Vec3 {
+    dolly_anim.cinema.Vec3 { x: dolly_anim.rounded(v.x, 4), y: dolly_anim.rounded(v.y, 4), z: dolly_anim.rounded(v.z, 4) }
+}

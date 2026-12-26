@@ -1,0 +1,133 @@
+namespace dolly_ui.sound_browser
+
+/// DUCK_ATTACK is how long before speech the music starts to get quieter, in seconds.
+priv const DUCK_ATTACK: f64 = 0.04
+
+/// DUCK_RELEASE is how long after speech the music gets louder, in seconds.
+priv const DUCK_RELEASE: f64 = 0.35
+
+/// MusicBar is a column of the music waveform. Each height counts from the middle of the lane.
+@derive(Copy, Eq)
+pub struct MusicBar {
+    /// x is the middle of the column.
+    pub x: f64,
+    /// full is the height without speech. Draw it behind the others when the column is ducked.
+    pub full: f64,
+    /// envelope is the height of the loudest sound.
+    pub envelope: f64,
+    /// core is the height of the usual sound.
+    pub core: f64,
+    /// is_played is whether the column lies before the playhead.
+    pub is_played: bool,
+    /// is_ducked is whether speech makes the music clearly quieter here.
+    pub is_ducked: bool,
+}
+
+/// ClipLabel is what a voice or sound effect clip shows.
+@derive(Eq)
+pub struct ClipLabel {
+    /// name is who speaks, cut to the room, or empty on a narrow clip.
+    pub name: str = "",
+    /// name_x is where the name starts.
+    pub name_x: f64,
+    /// turn is the place in the conversation, or empty without room for it.
+    pub turn: str = "",
+    /// turn_x is where the turn starts.
+    pub turn_x: f64,
+    /// bars is the waveform in the room behind the text. A silent clip has none.
+    pub bars: Vec<WaveBar> = [],
+}
+
+/// duck_gain returns the loudness of the music at a time, from 0 to 1. `speech` holds the start and end of each spoken line in seconds.
+pub fn duck_gain(time: f64, speech: [(f64, f64)], duck_db: f64) -> f64 {
+    let depth: f64 = 0.0
+    for (start, end) in speech {
+        let near = if time < start { (time - start + DUCK_ATTACK) / DUCK_ATTACK } else if time > end { 1.0 - (time - end) / DUCK_RELEASE } else { 1.0 }
+        depth = std.num.max(depth, dolly_ui.smoothstep(near))
+    }
+    1.0 - depth * (1.0 - 10.0f64.pow(duck_db / 20.0))
+}
+
+/// speech_times returns the start and end of each spoken line that sounds, in seconds.
+priv fn speech_times(view: TrackView) -> Vec<(f64, f64)> {
+    let out: Vec<(f64, f64)> = []
+    let .Some(track) = view.track else { return out }
+    for clip in track.clips {
+        let (start, bus) = clip_place(view, clip)
+        if bus != .Voice || clip.is_muted { continue }
+        let from = std.num.max(0.0, start)
+        out.push((from, from + std.num.max(0.3, length_or(clip, 1.8))))
+    }
+    out
+}
+
+/// music_bars returns the waveform of a clip on the music lane.
+pub fn TrackView.music_bars(view: TrackView, clip: TrackClip) -> Vec<MusicBar> {
+    // Find what to draw.
+    let out: Vec<MusicBar> = []
+    let .Some(rect) = clip_rect(view, clip) else { return out }
+    let mix = if view.track is .Some(track) { track.mix } else { MixSettings {} }
+    let speech = if mix.ducks_music && !clip.is_muted { speech_times(view) } else { [] }
+    let peaks = if clip.peaks.len() > 0 { clip.peaks.clone() } else { speech_peaks(clip.name, 96) }
+    let start = clip_place(view, clip).0
+    let length = std.num.max(0.5, length_or(clip, view.duration))
+    let half = (rect.bottom - rect.top) * 0.43
+
+    // Draw a column every few pixels.
+    let step = std.num.max(1.0, px(view.scale, 2.0))
+    let x = whole(rect.left)
+    while x < whole(rect.right) {
+        let time = view.time_at(x)
+        let peak = peak_at(peaks, (time - start) / length)
+        let gain = duck_gain(time, speech, mix.duck_db)
+        out.push(MusicBar {
+            x, full: std.num.max(1.0, peak * half), envelope: std.num.max(1.0, peak * gain * half), core: std.num.max(1.0, peak * 0.56 * gain * half),
+            is_played: time <= view.playhead, is_ducked: gain < 0.96,
+        })
+        x += step
+    }
+    out
+}
+
+/// clip_label returns what to write on a clip of the voice or sound effect lane. `measure` returns the width of a text in pixels.
+pub fn TrackView.clip_label(view: TrackView, clip: TrackClip, rect: Rect, measure: str -> f64) -> ClipLabel {
+    // Write the speaker.
+    let scale = view.scale
+    let out = ClipLabel { name_x: rect.left + px(scale, 8.0), turn_x: 0.0 }
+    let end = rect.left + px(scale, 5.0)
+    if rect.right - rect.left >= px(scale, 56.0) {
+        let tag = speaker_tag(clip.name)
+        let room = whole(rect.right - rect.left - px(scale, 14.0))
+        out.name = elided(tag.name, room, measure)
+        end = out.name_x + measure(out.name)
+
+        // Write the turn if it fits.
+        let turn_width = measure(tag.turn)
+        if !tag.turn.is_empty() && !clip.is_muted && room - measure(out.name) - px(scale, 5.0) >= turn_width {
+            out.turn = tag.turn
+            out.turn_x = end + px(scale, 5.0)
+            end = out.turn_x + turn_width
+        }
+    }
+
+    // Fill the rest with bars.
+    if !clip.is_muted && rect.right - end >= px(scale, 22.0) { out.bars = view.clip_bars(clip, rect, end + px(scale, 8.0)) }
+    out
+}
+
+/// clip_bars returns the bars from a place to the right end of a clip.
+priv fn TrackView.clip_bars(view: TrackView, clip: TrackClip, rect: Rect, left: f64) -> Vec<WaveBar> {
+    // Count the bars.
+    let peaks = speech_peaks(clip.name, 28)
+    let step = px(view.scale, 3.0)
+    let count = std.num.max(2, ((rect.right - px(view.scale, 6.0) - left) / step).to_u64())
+    let height = (rect.bottom - rect.top) * 0.27
+
+    // Size each one by the sound at its place.
+    let out: Vec<WaveBar> = []
+    for at in 0..count {
+        let x = left + at.to_f64() * step
+        out.push(WaveBar { x, reach: std.num.max(1.0, peaks[at * peaks.len() / count] * height), is_played: view.time_at(x) <= view.playhead })
+    }
+    out
+}

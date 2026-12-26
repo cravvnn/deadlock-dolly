@@ -1,0 +1,109 @@
+namespace dolly_anim.ragdoll
+
+/// BONE_COUNT is the number of bones. Bone i ends at joint i + 1.
+priv const BONE_COUNT: u64 = 16
+/// BRACE_COUNT is the number of braces.
+priv const BRACE_COUNT: u64 = 7
+
+/// Link keeps two joints at a fixed distance.
+@derive(Copy)
+priv struct Link {
+    /// from is the index of the first joint, which is the parent when the link is a bone.
+    priv from: u64,
+    /// to is the index of the second joint.
+    priv to: u64,
+    /// length is the distance in units.
+    priv length: f64,
+}
+
+/// Body is the ragdoll in motion. A joint's speed is the distance from where it was one part of a step ago.
+priv struct Body {
+    /// at holds the position of each joint.
+    priv at: [dolly_anim.cinema.Vec3; 17],
+    /// was holds the position of each joint one part of a step ago.
+    priv was: [dolly_anim.cinema.Vec3; 17],
+    /// radii holds the size of each joint's ball.
+    priv radii: [f64; 17],
+    /// touches holds whether each joint touched a surface in this part of a step.
+    priv touches: [bool; 17],
+    /// normals holds the direction of the last surface that each joint touched in this part of a step.
+    priv normals: [dolly_anim.cinema.Vec3; 17],
+    /// bones holds the bones in order of the joints they end at.
+    priv bones: [Link; 16],
+    /// braces holds the braces in the order they are solved.
+    priv braces: [Link; 7],
+}
+
+/// link_between creates a link with the length that it has in a standing body.
+priv fn link_between(from: Joint, to: Joint, scale: f64) -> Link { Link { from: from.index(), to: to.index(), length: rest_offset(from, to).length() * scale } }
+
+/// standing_body creates a body at rest that stands on a point and faces along a yaw angle.
+priv fn standing_body(origin: dolly_anim.cinema.Vec3, yaw: f64, scale: f64) -> Body {
+    // Place the joints.
+    let none = dolly_anim.cinema.Vec3 {}
+    let pelvis = Link { from: 0, to: 0, length: 0.0 }
+    let body = Body { at: [none; 17], was: [none; 17], radii: [0.0; 17], touches: [false; 17], normals: [UP; 17], bones: [pelvis; 16], braces: [pelvis; 7] }
+    for i in 0..JOINT_COUNT {
+        body.at[i] = origin.plus(turned(JOINTS[i].rest.scaled(scale), yaw))
+        body.was[i] = body.at[i]
+        body.radii[i] = std.num.max(0.5f64, JOINTS[i].radius * scale)
+    }
+
+    // Measure the bones and braces.
+    for i in 0..BONE_COUNT { body.bones[i] = link_between(JOINTS[i + 1].parent, JOINTS[i + 1].joint, scale) }
+    for i in 0..BRACE_COUNT { body.braces[i] = link_between(BRACES[i].0, BRACES[i].1, scale) }
+    body
+}
+
+/// share_gap moves two joints in opposite directions, the lighter one further, until `to` has moved by `gap` as seen from `from`.
+priv fn share_gap(mut body: Body, from: u64, to: u64, gap: dolly_anim.cinema.Vec3) {
+    let (a, b) = (1.0 / JOINTS[from].mass, 1.0 / JOINTS[to].mass)
+    let sum = a + b
+    body.at[from] = body.at[from].plus(gap.scaled(-a / sum))
+    body.at[to] = body.at[to].plus(gap.scaled(b / sum))
+}
+
+/// hold_link brings the joints of a link back to their distance.
+priv fn hold_link(mut body: Body, link: Link) {
+    // Two joints in the same place have no direction, so the second goes on top.
+    let gap = body.at[link.to].minus(body.at[link.from])
+    let distance = gap.length()
+    if distance < 1e-8 {
+        body.at[link.to] = body.at[link.from].plus(dolly_anim.cinema.Vec3 { z: link.length })
+        return
+    }
+
+    // Move each joint by its share of the error.
+    let (a, b) = (1.0 / JOINTS[link.from].mass, 1.0 / JOINTS[link.to].mass)
+    let error = (distance - link.length) / (distance * (a + b))
+    body.at[link.from] = body.at[link.from].plus(gap.scaled(a * error))
+    body.at[link.to] = body.at[link.to].plus(gap.scaled(-b * error))
+}
+
+/// touch_joints moves every joint out of a surface and remembers the contact.
+priv fn touch_joints<S: Surface>(mut body: Body, surface: S) {
+    for i in 0..JOINT_COUNT {
+        let contact = surface.contact(body.at[i], body.radii[i])
+        if !contact.touches { continue }
+        body.at[i] = contact.position
+        body.touches[i] = true
+        body.normals[i] = contact.normal
+    }
+}
+
+/// touch_bones moves the middle of every bone out of a surface, together with both ends.
+priv fn touch_bones<S: Surface>(mut body: Body, surface: S) {
+    for bone in body.bones {
+        // Try a ball halfway between the ends.
+        let middle = body.at[bone.from].plus(body.at[bone.to]).scaled(0.5)
+        let contact = surface.contact(middle, 0.5 * (body.radii[bone.from] + body.radii[bone.to]))
+        if !contact.touches { continue }
+
+        // Move both ends by the same distance.
+        let push = contact.position.minus(middle)
+        body.at[bone.from] = body.at[bone.from].plus(push)
+        body.at[bone.to] = body.at[bone.to].plus(push)
+        body.touches[bone.from] = true
+        body.touches[bone.to] = true
+    }
+}

@@ -1,0 +1,57 @@
+namespace dolly_host.replay.tests
+
+test "OsLiftHost and OsRepairHost work against real temporary files" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+        let dir = std.path.join(base, "g3_host_lift_${std.sys.Clock.now()}")
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+
+        let lift = dolly_host.replay.OsLiftHost { base_dir: dir.clone() }
+        assert lift.lift_home_dir() == dir
+        assert lift.lift_now_ms() > 0
+        let req_path = std.path.join(dir, "lift/request.txt")
+        lift.lift_write_request(req_path, "id=1\n")?
+        assert lift.lift_read_file(req_path)? == "id=1\n"
+
+        let repair = dolly_host.replay.OsRepairHost {}
+        let stamp = repair.repair_file_stamp(req_path)?
+        assert stamp.size == 5
+        assert repair.repair_read_all(req_path)?.len() == 5
+
+        let out_path = std.path.join(dir, "lift/repaired.dem")
+        repair.repair_write_new(out_path, std.bytes.of_str("ok"))?
+        assert (try repair.repair_write_new(out_path, std.bytes.of_str("no"))).is_err()
+    }
+}
+
+test "OsReplayFiles and OsReplayNetwork handle file temp lifecycle and file URL fetch" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Net.Live } {
+        let base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+        let dir = std.path.join(base, "g3_host_fetch_${std.sys.Clock.now()}")
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+
+        let files = dolly_host.replay.OsReplayFiles {}
+        let tmp = files.create_temp(dir, "dl_", ".part")?
+        files.append_temp(tmp, std.bytes.of_str("hello "))?
+        files.append_temp(tmp, std.bytes.of_str("world"))?
+        let sha = files.finish_temp(tmp)?
+        assert sha == "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+        assert files.read_temp(tmp, 6, 5)? == std.bytes.of_str("world")
+
+        let target = std.path.join(dir, "final.dem")
+        assert files.publish_temp(tmp, target)?
+        assert !files.publish_temp(tmp, target)?
+        assert files.size_at(target) == .Some(11)
+
+        let net = dolly_host.replay.OsReplayNetwork {}
+        let head = net.open_url(dolly_replay.fetch.HttpRequest {
+            url: "file://$target", user_agent: "dolly-test", timeout_s: 5.0,
+        })?
+        assert head.status == 200 && head.content_length == .Some(11)
+        let body = net.read_body(64)
+        assert body == std.bytes.of_str("hello world")
+        net.close_body()
+    }
+}

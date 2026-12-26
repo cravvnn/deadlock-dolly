@@ -1,0 +1,167 @@
+namespace dolly_ui.shell
+
+/// moment returns a frame at a time on a display with 100 frames a second.
+priv fn moment(now_ms: f64) -> dolly_ui.MotionFrame { dolly_ui.MotionFrame { now_ms, frame_ms: 10.0, is_smooth: true } }
+
+/// STILL is a frame for a person who turned animations off.
+priv const STILL: dolly_ui.MotionFrame = dolly_ui.MotionFrame { now_ms: 0.0, frame_ms: 10.0, is_smooth: false }
+
+test "the rows stand under each other at every scale" {
+    let bar = Sidebar.new(1.0)
+    let large = Sidebar.new(1.5)
+    let titles: Vec<str> = [page.title() for page in PAGES]
+    assert std.text.join(titles, " ") == "Home Camera Look Scene Export Tools Controls Settings" && Page.Export.icon() == "export"
+    for page in PAGES {
+        let top = bar.top(page)
+        assert PAGES[page.index()] == page && top == 121 + 40 * page.index().to_i64()
+        assert large.top(page) == 182 + 60 * page.index().to_i64()
+        assert bar.click(top) == .Some(page) && bar.click(top + 39) == .Some(page)
+    }
+    assert bar.click(120).is_none() && bar.click(441).is_none()
+}
+
+test "a row that is off cannot be opened, hovered or focused" {
+    let bar = Sidebar.new(1.0)
+    bar.set_enabled(.Camera, false)
+    bar.set_enabled(.Settings, false)
+    bar.point(.Some(170), moment(0.0))
+    assert bar.click(170).is_none() && bar.hovered().is_none() && !bar.is_moving() && !bar.is_enabled(.Camera)
+    assert bar.look(.Camera) == RowLook { fade: .Light(0), ink: dolly_ui.DESKTOP.dim, icon: 0 }
+
+    // The keys skip it.
+    bar.focus()
+    assert bar.press(.Down).is_none() && bar.focused() == .Some(.Look)
+    let _ = bar.press(.End)
+    assert bar.focused() == .Some(.Controls) && bar.press(.Open) == .Some(.Controls)
+
+    // A focused row that goes off no longer answers.
+    bar.set_enabled(.Controls, false)
+    assert bar.press(.Open).is_none() && bar.press(.Up).is_none() && bar.focused() == .Some(.Controls)
+}
+
+test "turning off the hovered row puts its light out" {
+    let bar = Sidebar.new(1.0)
+    bar.point(.Some(121), STILL)
+    assert bar.look(.Home) == RowLook { fade: .Light(HOVER_STEPS), ink: dolly_ui.DESKTOP.text, icon: HOVER_STEPS }
+    bar.set_enabled(.Home, false)
+    bar.set_enabled(.Home, true)
+    assert bar.look(.Home).icon == HOVER_STEPS
+    bar.set_enabled(.Home, false)
+    assert bar.look(.Home).icon == 0
+
+    // A row away from the pointer stays dark.
+    bar.set_enabled(.Look, false)
+    bar.set_enabled(.Look, true)
+    assert bar.look(.Look).icon == 0
+}
+
+test "the keys start at the open page and stop at the ends" {
+    let bar = Sidebar.new(1.0)
+    assert bar.press(.Down).is_none() && bar.focused().is_none()
+    bar.focus()
+    assert bar.focused() == .Some(.Home)
+    let _ = bar.press(.Up)
+    assert bar.focused() == .Some(.Home)
+
+    // Start at the open page.
+    bar.select(.Some(.Tools), STILL)
+    bar.focus()
+    assert bar.focused() == .Some(.Tools)
+    for want in [Page.Controls, Page.Settings, Page.Settings] {
+        let _ = bar.press(.Down)
+        assert bar.focused() == .Some(want)
+    }
+    let _ = bar.press(.Up)
+    assert bar.focused() == .Some(.Controls)
+    let _ = bar.press(.Home)
+    assert bar.focused() == .Some(.Home) && bar.selected() == .Some(.Tools)
+    bar.blur()
+    assert bar.focused().is_none()
+
+    // An open page that is off cannot take the focus.
+    bar.set_enabled(.Tools, false)
+    bar.focus()
+    assert bar.focused() == .Some(.Home) && bar.selected() == .Some(.Tools)
+}
+
+test "a sidebar with every row off has no focus" {
+    let bar = Sidebar.new(1.0)
+    for page in PAGES { bar.set_enabled(page, false) }
+    bar.focus()
+    assert bar.focused().is_none() && bar.press(.Open).is_none()
+}
+
+test "the highlight slides to the open page" {
+    // The first page needs no slide.
+    let bar = Sidebar.new(1.0)
+    assert bar.highlight().is_none()
+    bar.select(.Some(.Home), moment(0.0))
+    assert bar.highlight() == .Some(121) && !bar.is_moving() && bar.look(.Home).fade == .Selected
+
+    // The page opens at once, and the highlight follows.
+    bar.select(.Some(.Settings), moment(0.0))
+    let start = bar.highlight() ?? 0
+    assert bar.selected() == .Some(.Settings) && bar.is_moving() && start > 121 && start < 401
+    assert bar.look(.Settings) == RowLook { fade: .Light(0), ink: dolly_ui.DESKTOP.text, icon: HOVER_STEPS }
+    bar.tick(20.0)
+    let middle = bar.highlight() ?? 0
+    assert middle > start && middle < 401
+
+    // Another page takes the highlight from where it is.
+    bar.select(.Some(.Home), moment(20.0))
+    let back = bar.highlight() ?? 0
+    assert back > 121 && back <= middle
+    bar.tick(210.0)
+    assert !bar.is_moving() && bar.highlight() == .Some(121) && bar.look(.Home).fade == .Selected
+}
+
+test "the highlight jumps without animations and goes away without a page" {
+    let bar = Sidebar.new(1.0)
+    bar.select(.Some(.Home), STILL)
+    bar.select(.Some(.Look), STILL)
+    assert !bar.is_moving() && bar.highlight() == .Some(201)
+    bar.select(.None, moment(0.0))
+    assert bar.highlight().is_none() && !bar.is_moving() && bar.look(.Look).fade == .Light(0)
+}
+
+test "a row lights up under the pointer and fades behind it" {
+    // Fade in.
+    let bar = Sidebar.new(1.0)
+    bar.point(.Some(165), moment(0.0))
+    let first = bar.look(.Camera).icon
+    assert bar.hovered() == .Some(.Camera) && bar.is_moving() && first > 0 && first < HOVER_STEPS
+    bar.tick(110.0)
+    assert !bar.is_moving() && bar.look(.Camera) == RowLook { fade: .Light(HOVER_STEPS), ink: dolly_ui.DESKTOP.text, icon: HOVER_STEPS }
+
+    // Moving inside the row changes nothing. The next row lights while the first fades for longer.
+    bar.point(.Some(166), moment(120.0))
+    assert !bar.is_moving()
+    bar.point(.Some(205), moment(200.0))
+    bar.tick(310.0)
+    assert bar.look(.Look).icon == HOVER_STEPS && bar.is_moving()
+    bar.tick(370.0)
+    assert !bar.is_moving() && bar.look(.Camera) == RowLook { fade: .Light(0), ink: dolly_ui.DESKTOP.muted, icon: 0 }
+    bar.point(.None, STILL)
+    assert bar.hovered().is_none() && bar.look(.Look).icon == 0
+}
+
+test "the open page keeps its light under the highlight" {
+    let bar = Sidebar.new(1.0)
+    bar.select(.Some(.Home), STILL)
+    bar.point(.Some(130), moment(0.0))
+    assert !bar.is_moving() && bar.look(.Home).fade == .Selected
+
+    // The row is still under the pointer when another page opens.
+    bar.select(.Some(.Look), STILL)
+    assert bar.look(.Home).fade == .Light(HOVER_STEPS)
+}
+
+test "a fade starts at a fifth and ends at the strength of the open page" {
+    assert RowFade.Light(0).strength() == 0.2 && RowFade.Selected.strength() == 0.6
+    assert is_near(RowFade.Light(HOVER_STEPS).strength(), 0.6)
+}
+
+test "the brand names the driver and warns about the console" {
+    assert driver_line("1.2", NATIVE_DRIVER) == DriverLine { version: "1.2  ·  ", driver: "Native driver", ink: dolly_ui.DESKTOP.dim }
+    assert driver_line("1.2", "DRIVER · CONSOLE") == DriverLine { version: "1.2  ·  ", driver: "Console driver", ink: dolly_ui.DESKTOP.warn }
+}

@@ -1,0 +1,124 @@
+namespace dolly_media.blender_map.gltf
+
+/// Elements are the values of one attribute of a mesh, such as its positions.
+priv struct Elements {
+    /// kind is the number that glTF uses for the type of a value.
+    kind: u64,
+    /// width is how many values belong to one corner.
+    width: u64,
+    /// count is the number of corners.
+    count: u64,
+    /// is_scaled says whether whole numbers stand for values from 0 to 1 or from -1 to 1.
+    is_scaled: bool,
+    /// bytes holds the values without gaps.
+    bytes: Vec<u8>,
+}
+
+/// value_bytes returns the size of a value, or none for an unknown type.
+priv fn value_bytes(kind: u64) -> Option<u64> {
+    match kind {
+        5120 | 5121 => .Some(1),
+        5122 | 5123 => .Some(2),
+        5125 | 5126 => .Some(4),
+        _ => .None,
+    }
+}
+
+/// type_width returns how many values belong to one corner, or none for a matrix.
+priv fn type_width(name: str) -> Option<u64> {
+    match name {
+        "SCALAR" => .Some(1),
+        "VEC2" => .Some(2),
+        "VEC3" => .Some(3),
+        "VEC4" => .Some(4),
+        _ => .None,
+    }
+}
+
+/// read_elements reads the values of an attribute. It reads only their part of the file.
+priv fn read_elements(world: World, at: u64) -> Elements needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    // The header says what the values are.
+    let accessor = entry(world.document, "accessors", at)?
+    let kind = needed_count(accessor, "componentType")?
+    let .Some(size) = value_bytes(kind) else { fail dolly_media.blender_map.bad_world("accessor $at has an unknown type") }
+    let .Some(width) = type_width(text_of(accessor, "type")) else { fail dolly_media.blender_map.bad_world("accessor $at has an unknown width") }
+    let count = needed_count(accessor, "count")?
+    if count > 4294967295 { fail dolly_media.blender_map.bad_world("accessor $at is too long") }
+    let is_scaled = if accessor.get_view("normalized") is .Some(flag) { flag.as_bool() ?? false } else { false }
+
+    // Values without a place in a file are zero.
+    let element = size * width
+    let .Some(view_at) = count_at(accessor, "bufferView")? else {
+        return Elements { kind, width, count, is_scaled, bytes: Vec.filled(count * element, 0) }
+    }
+    if count == 0 { return Elements { kind, width, count, is_scaled, bytes: [] } }
+
+    // Find their place.
+    let place = entry(world.document, "bufferViews", view_at)?
+    let buffer = entry(world.document, "buffers", needed_count(place, "buffer")?)?
+    let start = (count_at(place, "byteOffset")? ?? 0) + (count_at(accessor, "byteOffset")? ?? 0)
+    let stated = count_at(place, "byteStride")? ?? 0
+    let stride = if stated == 0 { element } else { stated }
+    if stride < element || stride > 65536 { fail dolly_media.blender_map.bad_world("bufferView $view_at has a wrong stride") }
+    let raw = read_part(std.path.join(world.folder, text_of(buffer, "uri")), start, (count - 1) * stride + element)?
+    if stride == element { return Elements { kind, width, count, is_scaled, bytes: raw } }
+
+    // Drop the other attributes between them.
+    let bytes = std.bytes.Bytes.with_capacity(count * element)
+    for i in 0..count { bytes.push_bytes(raw[i * stride..i * stride + element]) }
+    Elements { kind, width, count, is_scaled, bytes: std.bytes.Bytes.into_vec(move bytes) }
+}
+
+/// read_part reads a part of a file. The file has to hold all of it.
+priv fn read_part(path: str, start: u64, bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { dolly_media.blender_map.MapError } {
+    try {
+        let file = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        if std.sys.Fs.size(file)? < start + bytes { fail dolly_media.blender_map.bad_world("a file ends too early") }
+        std.sys.Fs.read_exact_at(file, start, bytes)?
+    } catch { std.sys.IoError { .. } => fail dolly_media.blender_map.file_error(path), _ => ? }
+}
+
+/// value returns one value as a number.
+priv fn Elements.value(elements: Elements, at: u64) -> f32 {
+    match elements.kind {
+        5126 => std.f32.from_bits(std.bytes.load_u32_le(elements.bytes, at * 4)),
+        5125 => std.bytes.load_u32_le(elements.bytes, at * 4).to_f32(),
+        5123 => {
+            let number = std.bytes.load_u16_le(elements.bytes, at * 2).to_f32()
+            if elements.is_scaled { number / 65535.0 } else { number }
+        },
+        5121 => if elements.is_scaled { elements.bytes[at].to_f32() / 255.0 } else { elements.bytes[at].to_f32() },
+        5122 => signed_value(std.bytes.load_i16_le(elements.bytes, at * 2).to_f32(), 32767.0, elements.is_scaled),
+        _ => signed_value(elements.bytes[at].to_i64().to_f32() - if elements.bytes[at] > 127 { 256.0 } else { 0.0 }, 127.0, elements.is_scaled),
+    }
+}
+
+/// signed_value returns a whole number, or the value from -1 to 1 that it stands for.
+priv fn signed_value(number: f32, limit: f32, is_scaled: bool) -> f32 { if is_scaled { std.num.max(number / limit, -1.0) } else { number } }
+
+/// pick returns the first values of some corners, with zeros in place of values that an attribute lacks.
+priv fn pick(elements: Elements, corners: [u32], width: u64) -> Vec<f32> fails { dolly_media.blender_map.MapError } {
+    // Every corner needs a value.
+    let out: Vec<f32> = Vec.with_capacity(corners.len() * width)
+    for corner in corners {
+        if corner.to_u64() >= elements.count { fail dolly_media.blender_map.bad_world("a mesh has too few values") }
+        for i in 0..width { out.push(if i < elements.width { elements.value(corner.to_u64() * elements.width + i) } else { 0.0 }) }
+    }
+    out
+}
+
+/// corner_list returns the values as places in a list of corners.
+priv fn corner_list(elements: Elements) -> Vec<u32> fails { dolly_media.blender_map.MapError } {
+    // Only whole numbers can point.
+    let out: Vec<u32> = Vec.with_capacity(elements.count * elements.width)
+    for i in 0..elements.count * elements.width {
+        out.push(match elements.kind {
+            5125 => std.bytes.load_u32_le(elements.bytes, i * 4),
+            5123 => std.bytes.load_u16_le(elements.bytes, i * 2).to_u32(),
+            5121 => elements.bytes[i].to_u32(),
+            _ => fail dolly_media.blender_map.bad_world("the corners of a triangle are not whole numbers"),
+        })
+    }
+    out
+}

@@ -1,0 +1,49 @@
+namespace dolly_anim.audio
+
+/// DUCK_STEPS lists the choices for the change of the music under speech in decibels.
+priv const DUCK_STEPS: [f64; 4] = [-6.0, -12.0, -18.0, -24.0]
+
+/// has_main reports whether a group is the music and holds the main file. The switches of the two then act as one.
+priv fn has_main(track: AudioTrack, bus: Bus) -> bool { bus == .Music && track.bus == .Music }
+
+/// is_bus_muted reports whether the switch of a group is off. A muted main file counts for the music that it belongs to.
+pub fn AudioTrack.is_bus_muted(track: AudioTrack, bus: Bus) -> bool { track.muted_buses.contains(bus) || has_main(track, bus) && track.is_muted }
+
+/// is_silent reports whether nothing in a group plays, because its switch is off or another group plays alone.
+pub fn AudioTrack.is_silent(track: AudioTrack, bus: Bus) -> bool {
+    if track.is_empty() { return false }
+    if track.solo is .Some(solo) && solo != bus { return true }
+    track.is_bus_muted(bus)
+}
+
+/// with_bus_muted sets the switch of a group. For the music it also sets the one of the main file that belongs to it.
+pub fn AudioTrack.with_bus_muted(track: AudioTrack, bus: Bus, is_muted: bool) -> AudioTrack fails { AudioError } {
+    // Exchange the switch.
+    let out = track.checked()?
+    out.muted_buses.retain { other => other != bus }
+    if is_muted { out.muted_buses.push(bus) }
+    if has_main(out, bus) { out.is_muted = is_muted }
+    out.checked()?
+}
+
+/// with_solo_toggled lets a group play alone, or all of them when it already does.
+pub fn AudioTrack.with_solo_toggled(track: AudioTrack, bus: Bus) -> AudioTrack fails { AudioError } {
+    let out = track.checked()?
+    out.solo = if out.solo is .Some(solo) && solo == bus { .None } else { .Some(bus) }
+    out.checked()?
+}
+
+/// with_next_duck_step lowers the music under speech by the next choice, and starts over after the last one.
+pub fn AudioTrack.with_next_duck_step(track: AudioTrack) -> AudioTrack fails { AudioError } {
+    // Find the choice after the current one.
+    let out = track.checked()?
+    let next = DUCK_STEPS[0]
+    for at in 0..DUCK_STEPS.len() {
+        if (out.duck_db - DUCK_STEPS[at]).abs() < 0.5 { next = DUCK_STEPS[(at + 1) % DUCK_STEPS.len()] }
+    }
+
+    // Use it.
+    out.duck_db = next
+    out.ducks_music = true
+    out.checked()?
+}

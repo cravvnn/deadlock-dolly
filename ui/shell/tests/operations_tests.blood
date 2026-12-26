@@ -1,0 +1,78 @@
+namespace dolly_ui.shell
+
+/// running returns operations with one that runs.
+priv fn running(label: str) -> (Operations, u64) {
+    let operations = Operations {}
+    let id = match operations.submit(label, false) {
+        .Ok(number) => number,
+        .Err(_) => 0,
+    }
+    assert operations.shown(id)
+    (operations, id)
+}
+
+test "an operation holds the worker until the screen takes its result" {
+    let (operations, id) = running("Seek")
+    assert operations.busy_label() == .Some("Seek") && operations.submit("Other", false) == .Err(.Busy)
+    operations.finish(id, .None)
+    assert operations.busy_label() == .Some("Seek") && operations.submit("Other", false) == .Err(.Busy)
+
+    // The result frees it.
+    let news = operations.take(EVENT_BATCH)
+    assert news == [.Done { id, label: "Seek" }] && news[0].status() == .Some("Seek complete.") && news[0].log_line().is_none()
+    assert operations.busy_label().is_none() && operations.submit("Other", false) == .Ok(id + 1) && operations.busy_label() == .Some("Other")
+}
+
+test "a failure shows its message and logs its label" {
+    let (operations, id) = running("Seek")
+    operations.finish(id, .Some("No replay."))
+    let news = operations.take(EVENT_BATCH)
+    assert news[0].status() == .Some("No replay.") && news[0].log_line() == .Some("Seek: No replay.") && operations.busy_label().is_none()
+}
+
+test "a long failure is cut between characters" {
+    let event = OperationEvent.Failed { id: 1, label: "Seek", message: "${std.text.repeat("é", 239)}→x" }
+    assert event.status() == .Some("${std.text.repeat("é", 239)}→")
+    assert event.log_line() == .Some("Seek: ${std.text.repeat("é", 239)}→x")
+    assert first_chars("abc", 3) == "abc" && first_chars("abc", 2) == "ab" && first_chars("", 2) == ""
+}
+
+test "a result counts once and only for the running operation" {
+    let (operations, id) = running("Seek")
+    operations.finish(id + 1, .None)
+    assert operations.take(EVENT_BATCH).len() == 0
+    operations.finish(id, .None)
+    operations.finish(id, .Some("late"))
+    assert operations.take(EVENT_BATCH) == [.Done { id, label: "Seek" }]
+    operations.finish(id, .None)
+    assert operations.take(EVENT_BATCH).len() == 0
+}
+
+test "the screen takes events in order and in batches" {
+    let (operations, id) = running("Seek")
+    operations.log("one")
+    operations.log("two")
+    operations.finish(id, .None)
+    let first = operations.take(2)
+    assert first == [.Log("one"), .Log("two")] && first[0].log_line() == .Some("one") && first[0].status().is_none()
+    assert operations.busy_label() == .Some("Seek") && operations.take(2).len() == 1 && operations.busy_label().is_none()
+}
+
+test "a full queue drops log lines but never a result" {
+    let (operations, id) = running("Seek")
+    for _ in 0..EVENT_LIMIT + 3 { operations.log("x") }
+    operations.finish(id, .None)
+    assert operations.dropped_logs == 3
+    let events = operations.take(EVENT_LIMIT + 3)
+    assert events.len() == EVENT_LIMIT + 1 && events[EVENT_LIMIT] == .Done { id, label: "Seek" }
+}
+
+test "a refused operation leaves the running one alone" {
+    let operations = Operations {}
+    assert operations.submit("Seek", true) == .Err(.PickingBone) && operations.busy_label().is_none()
+    assert operations.submit("Seek", false) == .Ok(1)
+    operations.show_failed(1)
+    assert operations.busy_label().is_none() && !operations.shown(1)
+    operations.close()
+    assert operations.submit("Seek", false) == .Err(.Closed)
+}

@@ -1,0 +1,77 @@
+namespace dolly_replay.workspace.packets
+
+/// SOURCETV_CLIENT_NAME is the client name in a replay that the match server recorded.
+pub const SOURCETV_CLIENT_NAME: str = "SourceTV Demo"
+
+/// HEADER_BYTES is how much of the start of a replay replay_header needs.
+pub const HEADER_BYTES: u64 = 65567
+
+/// HeaderValue is a value in the header of a replay.
+@derive(Eq)
+pub enum HeaderValue {
+    /// Number is a number, such as a build.
+    Number {
+        /// number is its value.
+        number: u32,
+    },
+    /// Text is text, such as the name of a map.
+    Text {
+        /// text is not empty.
+        text: str,
+    },
+}
+
+/// ReplayHeader describes the server, the map and the game build of a replay.
+@derive(Eq)
+pub struct ReplayHeader {
+    /// values pairs names such as map_name and build_num with their values. It lists only what the replay says.
+    pub values: Vec<(str, HeaderValue)>,
+}
+
+/// text returns the text with a name, if there is one.
+pub fn ReplayHeader.text(header: ReplayHeader, name: str) -> Option<str> {
+    for entry in header.values {
+        if entry.0 == name && entry.1 is .Text { text } { return .Some(text.clone()) }
+    }
+    .None
+}
+
+/// recorded_by_player returns the name of the player who recorded the replay, or none if the match server did or nobody knows.
+pub fn ReplayHeader.recorded_by_player(header: ReplayHeader) -> Option<str> {
+    let .Some(client) = header.text("client_name") else { return .None }
+    if client == SOURCETV_CLIENT_NAME { .None } else { .Some(client) }
+}
+
+/// replay_header reads the first record of a replay, or returns none when the file does not start like a replay.
+/// The caller passes the first HEADER_BYTES of the file, or all of a shorter one, and the size of the whole file.
+pub fn replay_header(start: [u8], size: u64) -> Option<ReplayHeader> {
+    // The two offsets must be inside the file.
+    let .Some(places) = dolly_replay.demofile.DemoHeader.parse(start) else { return .None }
+    if size > MAX_REPLAY_BYTES || !has_places(places, size) { return .None }
+
+    // Read the first record.
+    let .Ok(record) = try read_record(start, dolly_replay.demofile.HEADER_SIZE) else { return .None }
+    if record.size == 0 || (try check_first(record, start)).is_err() { return .None }
+    let .Ok(fields) = try read_metadata(start[record.end - record.size..record.end]) else { return .None }
+
+    // Give the known fields names.
+    let names: [(u32, str); 10] = [
+        (2, "patch_version"), (3, "server_name"), (4, "client_name"), (5, "map_name"), (6, "game_directory"),
+        (7, "fullpackets_version"), (11, "demo_version_name"), (12, "demo_version_guid"), (13, "build_num"), (14, "game_build_num"),
+    ]
+    let values: Vec<(str, HeaderValue)> = []
+    for entry in names {
+        if named_value(fields, entry.0) is .Some(value) { values.push((entry.1.clone(), value)) }
+    }
+    .Some(ReplayHeader { values })
+}
+
+/// named_value returns a field as a value for the user, or none if it is missing, empty or of another type.
+priv fn named_value(fields: Map<u32, MetaValue>, number: u32) -> Option<HeaderValue> {
+    let .Some(field) = fields.lookup(number) else { return .None }
+    match field {
+        .Number { number: value } => .Some(.Number { number: value }),
+        .Bytes { bytes } => if bytes.is_empty() { .None } else { .Some(.Text { text: std.text.from_utf8_lossy(bytes) }) },
+        _ => .None,
+    }
+}

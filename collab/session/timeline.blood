@@ -1,0 +1,114 @@
+namespace dolly_collab
+
+/// set_mirror chooses whether following a peer also shows its timeline.
+pub fn CollabSession.set_mirror(mut session: CollabSession, is_wanted: bool) {
+    session.wants_mirror = is_wanted
+    session.room.unmirrored = 0
+    update_mirror(mut session)
+}
+
+/// mirrored_peer returns the peer whose timeline shows in place of the user's own, or zero.
+pub fn CollabSession.mirrored_peer(session: CollabSession) -> u64 { if session.room.mirror is .Some(mirror) { mirror.peer_id } else { 0 } }
+
+/// update_mirror shows, changes or removes the timeline of the followed peer.
+priv fn update_mirror(mut session: CollabSession) {
+    // Find out whose timeline to show.
+    let followed = session.room.follow_peer_id
+    let is_shown = session.is_connected() && session.wants_mirror && session.room.unmirrored != followed && session.peer(followed).is_some()
+    let target = if is_shown { followed } else { 0 }
+
+    // A timeline without items changes its length without an edit.
+    if target == session.mirrored_peer() {
+        if session.room.mirror is .Some(mirror) { if mirror.length != session.empty_length(target) { session.show_timeline() } }
+        return
+    }
+
+    // Change over.
+    session.end_mirror()
+    if target != 0 {
+        session.room.mirror = .Some(Mirror { peer_id: target, length: Playback {} })
+        session.show_timeline()
+    }
+}
+
+/// empty_length returns the length and loop of a peer's timeline from its presence, or nothing when the timeline itself has them.
+priv fn CollabSession.empty_length(session: CollabSession, peer_id: u64) -> Playback {
+    if session.room.synced.items.contains("tl:$peer_id:meta") { return Playback {} }
+    let playback = session.peer_playback(peer_id)
+    Playback { is_loop: playback.is_loop, duration_s: playback.duration_s }
+}
+
+/// peer_playback returns what the timeline of a peer is doing.
+priv fn CollabSession.peer_playback(session: CollabSession, peer_id: u64) -> Playback {
+    if session.peer(peer_id) is .Some(peer) { peer.presence.playback } else { Playback {} }
+}
+
+/// show_timeline shows the timeline of the mirrored peer as it is now. The caller also needs it after something else changed the shown one.
+pub fn CollabSession.show_timeline(mut session: CollabSession) {
+    let peer_id = session.mirrored_peer()
+    if peer_id == 0 { return }
+    session.room.mirror = .Some(Mirror { peer_id, length: session.empty_length(peer_id) })
+    session.effects.push(.ShowTimeline { peer_id, items: owned_timeline(session.room.synced, peer_id), playback: session.peer_playback(peer_id) })
+}
+
+/// end_mirror puts the user's own timeline back.
+priv fn CollabSession.end_mirror(mut session: CollabSession) {
+    if session.room.mirror.is_none() { return }
+    session.room.mirror = .None
+    session.effects.push(.RestoreTimeline)
+}
+
+/// copy_timeline replaces the user's own timeline with a copy of a peer's. Following that peer goes on without its timeline.
+pub fn CollabSession.copy_timeline(mut session: CollabSession, peer_id: u64) fails { SessionError } {
+    // Check that there is something to copy.
+    if !session.is_connected() { fail SessionError.NotConnected }
+    if !session.can_edit() { fail SessionError.CannotCopy }
+    if peer_id == 0 || peer_id == session.room.peer_id { fail SessionError.CopiesSelf }
+    if !session.room.synced.has_timeline_of(peer_id) { fail SessionError.NoTimeline { name: session.peer_name(peer_id) } }
+
+    // The copy goes into the user's own timeline.
+    if session.room.mirror.is_some() {
+        session.room.unmirrored = session.room.follow_peer_id
+        session.end_mirror()
+    }
+    session.effects.push(.CopyTimeline { peer_id, items: owned_timeline(session.room.synced, peer_id), playback: session.peer_playback(peer_id) })
+    session.notice = "Copied ${session.peer_name(peer_id)}'s timeline into yours."
+}
+
+/// push_timeline hands the host's timeline to everybody, who then copy it.
+pub fn CollabSession.push_timeline(mut session: CollabSession, now: Moment) fails { SessionError } {
+    // The room needs the timeline first.
+    if !session.is_host() { fail SessionError.NotHost }
+    session.flush(now)
+    let peer_id = session.room.peer_id
+    if !session.room.synced.has_timeline_of(peer_id) { fail SessionError.EmptyTimeline }
+
+    // A number tells pushes apart.
+    let number = std.num.max(push_number_of(session.room.synced.get(PUSH_KEY)), session.room.push_seen ?? 0) + 1
+    session.room.push_seen = .Some(number)
+    send_changes(mut session, [StageChange { key: PUSH_KEY.clone(), value: .Some("{\"from_peer_id\":$peer_id,\"seq\":$number}") }], now)
+    session.notice = "Pushed your timeline to everyone in the room."
+}
+
+/// handle_push copies the timeline that the host handed out.
+priv fn handle_push(mut session: CollabSession, value: Option<str>) {
+    // Each push counts once.
+    let number = push_number_of(value)
+    if number <= (session.room.push_seen ?? 0) { return }
+    session.room.push_seen = .Some(number)
+    let parsed = try parse_json(value.clone().unwrap_or(""))
+    let source = if parsed is .Ok(push) { uid_field(push, "from_peer_id") } else { 0 }
+
+    // Only the host may do this to others.
+    let .Some(peer) = session.peer(source) else { return }
+    if source == session.room.peer_id || peer.role != .Host { return }
+    if !session.can_edit() {
+        session.notice = "${peer.name} shared their timeline (follow them to watch it)."
+        return
+    }
+    let copied = try session.copy_timeline(source)
+    session.notice = match copied {
+        .Ok(_) => "Host shared their timeline: ${peer.name}'s is now yours (Undo puts yours back).",
+        .Err(error) => error.message(),
+    }
+}

@@ -1,0 +1,62 @@
+namespace dolly_media.blender_rig
+
+/// settings returns the settings of a kind of link as text.
+priv fn settings(kind: LinkKind) -> str { std.json.encode(settings_json(RigLink { bone: "a", kind: kind.clone() })) }
+
+test "links use the names of Blender" {
+    // Check what only one kind of link has.
+    let local = "\"target_space\":\"LOCAL\",\"owner_space\":\"LOCAL\""
+    let bend = "\"use_x\":true,\"use_y\":false,\"use_z\":false"
+    assert settings(.CopyAll) == "{\"influence\":1.0}" || settings(.CopyAll) == "{\"influence\":1}"
+    assert settings(.CopyBend { is_reversed: true, is_added: false }).contains("$bend,\"invert_x\":true,$local}")
+    assert settings(.CopyBend { is_reversed: false, is_added: true }).contains("$bend,\"invert_x\":false,$local,\"mix_mode\":\"ADD\"}")
+    assert settings(.CopyTwist).contains("\"use_x\":false,\"use_y\":true,\"use_z\":false,$local}")
+    assert settings(.LookAt).contains("\"track_axis\":\"TRACK_Y\"") && settings(.Reach).contains("\"chain_count\":2")
+
+    // Angles are in radians, and an axis without limits stays free.
+    let limited = settings_json(RigLink { bone: "a", kind: .Limit { limits: TurnLimits { x: .Some([0.0, 60.0]) } } })
+    let most = limited.get("max_x")?.as_f64() ?? 0.0
+    assert most > 1.047197 && most < 1.047198 && limited.get_view("use_limit_y").is_none()
+}
+
+test "shapes are closed drawings" {
+    // The counts come from the Python version: points, then lines.
+    let counts: Vec<(RigShape, u64, u64)> = [
+        (.Root, 41, 37), (.Center, 8, 8), (.Pelvis, 8, 12), (.Clavicle, 6, 6), (.Cube, 8, 12), (.Foot, 12, 14), (.Roll, 7, 7), (.Pole, 6, 12), (.Eyes, 6, 6),
+        (.Eye, 20, 18), (.Curl, 8, 12), (.Pin, 7, 13), (.Prop, 10, 7), (.Circle, 24, 24), (.Ring, 24, 24), (.Head, 27, 26),
+    ]
+    assert counts.len() == RIG_SHAPES.len()
+
+    // Every line ends at two different points.
+    for (shape, points, lines) in counts {
+        let mesh = shape.mesh()
+        assert mesh.points.len() == points && mesh.lines.len() == lines
+        assert !mesh.lines.any({ line => line.0 >= points || line.1 >= points || line.0 == line.1 })
+    }
+
+    // A circle goes from each point to the next one and back to the first.
+    let circle = RigShape.Circle.mesh()
+    assert circle.lines[0] == (0, 1) && circle.lines[22] == (22, 23) && circle.lines[23] == (23, 0)
+    assert is_near(circle.points[0], 0.65, 0.5, 0.0) && is_near(circle.points[6], 0.0, 0.5, 0.65)
+}
+
+test "the script holds the tables and the plans" {
+    // The module has every table.
+    let module = rig_module()
+    assert !module.contains("# TABLES") && module.contains("\nLAYERS = json.loads(\"[[\\\"Main\\\",true],[\\\"Arms IK\\\",true],[\\\"Arms FK\\\",false]")
+    assert module.contains("\nSHAPES = json.loads(\"") && module.contains("\nSIDEBAR = \"\\\"\\\"\\\"Dolly Rig sidebar")
+    assert module.contains("def build_rig(scene, arm, plan):") && !module.contains("for _name, _plan in")
+
+    // A name cannot end the text that holds it.
+    let hero = "a\"b\\c\n🌄"
+    let plan = RigPlan.build(Skeleton { bones: [SkeletonBone { name: "hips" }] }, hero, false)?
+    let script = rig_script([RigTarget { armature: hero.clone(), plan }])
+    assert script.starts_with(module) && script.contains("a\\\\\\\"b\\\\\\\\c\\\\n🌄") && !script.contains(hero)
+    assert script.trim_end().lines().len() == module.trim_end().lines().len() + 4
+}
+
+test "each layer has its own name" {
+    let names: Set<str> = Set.new()
+    for layer in RIG_LAYERS { assert names.insert(layer.title()) }
+    assert !RigLayer.Deform.is_visible() && !RigLayer.Mechanism.is_visible() && RigLayer.Main.is_visible() && !RigLayer.ArmsFk.is_visible()
+}

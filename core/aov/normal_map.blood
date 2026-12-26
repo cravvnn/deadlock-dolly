@@ -1,0 +1,134 @@
+namespace dolly_core.aov
+
+/// NO_NORMAL marks a pixel without a surface.
+pub const NO_NORMAL: (f32, f32, f32) = (0.0, 0.0, 0.0)
+/// CHANNELS is how many numbers each pixel has.
+priv const CHANNELS: u64 = 3
+/// UPRIGHT is how much of a normal must point up or down to count as floor or ceiling.
+priv const UPRIGHT: f32 = 0.7
+/// MIN_UP_FRACTION is the share of floor pixels a plausible picture has.
+priv const MIN_UP_FRACTION: f64 = 0.01
+
+/// FloorPolarity counts how many normals point up and down.
+@derive(Copy, Eq)
+pub struct FloorPolarity {
+    /// valid_pixels is how many pixels have a normal.
+    pub valid_pixels: u64 = 0,
+    /// upward_pixels is how many face up like a floor.
+    pub upward_pixels: u64 = 0,
+    /// downward_pixels is how many face down like a ceiling.
+    pub downward_pixels: u64 = 0,
+    /// upward_fraction is the share of valid pixels facing up.
+    pub upward_fraction: f64 = 0.0,
+    /// mean_unit_error is how far the lengths are from 1 on average.
+    pub mean_unit_error: f64 = 0.0,
+    /// z_up_plausible says whether the picture looks like world space with z up.
+    pub z_up_plausible: bool = false,
+}
+
+/// NormalMap is an image of world-space normals.
+@derive(Eq)
+pub struct NormalMap {
+    /// width is the number of columns.
+    priv width: u64,
+    /// height is the number of rows.
+    priv height: u64,
+    /// values holds x, y and z for each pixel, in rows from the top.
+    priv values: Vec<f32>,
+}
+
+/// new checks the buffer's length and returns the image.
+pub fn NormalMap.new(width: u64, height: u64, move values: Vec<f32>) -> NormalMap fails { NormalsError } {
+    if values.len() != width * height * CHANNELS { fail NormalsError.SizeMismatch }
+    NormalMap { width, height, values: move values }
+}
+
+/// decode turns captured colors from 0 to 1 into unit normals. Black and non-finite pixels get none.
+/// Channels after the third are ignored.
+pub fn NormalMap.decode(width: u64, height: u64, channels: u64, encoded: [f32]) -> NormalMap fails { NormalsError } {
+    // Check the buffer's shape.
+    if channels < CHANNELS { fail NormalsError.TooFewChannels }
+    if encoded.len() != width * height * channels { fail NormalsError.SizeMismatch }
+
+    // Decode each pixel.
+    let values: Vec<f32> = Vec.with_capacity(width * height * CHANNELS)
+    for i in 0..width * height {
+        let at = i * channels
+        push_normal(mut values, decode_color(encoded[at], encoded[at + 1], encoded[at + 2]))
+    }
+    NormalMap { width, height, values: move values }
+}
+
+/// mask_sky clears the normals of pixels whose depth is sky, so they never carry a direction.
+pub fn NormalMap.mask_sky(mut n: NormalMap, depth: DepthMap, sky_depth: f64 = DEFAULT_SKY_DEPTH) fails { NormalsError } {
+    if depth.columns() != n.width || depth.rows() != n.height { fail NormalsError.SizeMismatch }
+    let limit = sky_depth.to_f32()
+    for i in 0..n.width * n.height {
+        if depth.surface_at((i % n.width).to_i64(), (i / n.width).to_i64(), limit) == 0.0 {
+            for c in 0..CHANNELS { n.values[i * CHANNELS + c] = 0.0 }
+        }
+    }
+}
+
+/// columns returns the image's width in pixels.
+pub fn NormalMap.columns(n: NormalMap) -> u64 { n.width }
+
+/// rows returns the image's height in pixels.
+pub fn NormalMap.rows(n: NormalMap) -> u64 { n.height }
+
+/// at returns one pixel's normal and traps outside the image.
+pub fn NormalMap.at(n: NormalMap, column: u64, row: u64) -> (f32, f32, f32) {
+    let i = (row * n.width + column) * CHANNELS
+    (n.values[i], n.values[i + 1], n.values[i + 2])
+}
+
+/// half_channel returns one axis (0 for x, 1 for y, 2 for z) as the half floats an EXR file stores.
+pub fn NormalMap.half_channel(n: NormalMap, axis: u64) -> Vec<f16> requires axis < 3 {
+    [n.values[i * CHANNELS + axis].to_f16() for i in 0..n.width * n.height]
+}
+
+/// check_polarity counts up and down facing pixels to check that captured normals have z up.
+pub fn NormalMap.check_polarity(n: NormalMap, min_up_fraction: f64 = MIN_UP_FRACTION) -> FloorPolarity {
+    // Count the pixels and add up the length errors.
+    let p = FloorPolarity {}
+    let error: f64 = 0.0
+    for i in 0..n.width * n.height {
+        let normal: (f32, f32, f32) = (n.values[i * CHANNELS], n.values[i * CHANNELS + 1], n.values[i * CHANNELS + 2])
+        let length = length_of(normal)
+        if std.f32.is_finite(length) && length > 0.5 {
+            p.valid_pixels += 1
+            error += std.f32.abs(length - 1.0).to_f64()
+            if normal.2 > UPRIGHT { p.upward_pixels += 1 }
+            if normal.2 < -UPRIGHT { p.downward_pixels += 1 }
+        }
+    }
+    if p.valid_pixels == 0 { return p }
+
+    // Judge the result.
+    p.upward_fraction = p.upward_pixels.to_f64() / p.valid_pixels.to_f64()
+    p.mean_unit_error = error / p.valid_pixels.to_f64()
+    p.z_up_plausible = p.upward_pixels >= p.downward_pixels && p.upward_fraction >= min_up_fraction
+    p
+}
+
+/// push_normal appends one pixel to a normal buffer.
+priv fn push_normal(mut values: Vec<f32>, normal: (f32, f32, f32)) {
+    values.push(normal.0)
+    values.push(normal.1)
+    values.push(normal.2)
+}
+
+/// decode_color returns the unit normal a captured color stands for.
+priv fn decode_color(r: f32, g: f32, b: f32) -> (f32, f32, f32) {
+    // Black is sky, not a direction.
+    if r <= 1.0e-4 && g <= 1.0e-4 && b <= 1.0e-4 { return NO_NORMAL }
+
+    // Move 0 to 1 onto -1 to 1 and scale to unit length.
+    let normal: (f32, f32, f32) = (r * 2.0 - 1.0, g * 2.0 - 1.0, b * 2.0 - 1.0)
+    if !std.f32.is_finite(normal.0) || !std.f32.is_finite(normal.1) || !std.f32.is_finite(normal.2) { return NO_NORMAL }
+    let length = length_of(normal)
+    if length > 1.0e-5 { (normal.0 / length, normal.1 / length, normal.2 / length) } else { NO_NORMAL }
+}
+
+/// length_of returns a direction's length.
+priv fn length_of(n: (f32, f32, f32)) -> f32 { std.f32.sqrt(n.0 * n.0 + n.1 * n.1 + n.2 * n.2) }

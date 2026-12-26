@@ -1,0 +1,20 @@
+namespace dolly_anim.timeline
+
+/// StageObject is a placed object as it is now, outside the timeline.
+@derive(Eq)
+pub struct StageObject {
+    /// uid identifies the object.
+    pub uid: u32,
+    /// is_character reports whether the object has a skeleton that clips and poses can move.
+    pub is_character: bool = false,
+    /// look is where the object is and how it looks. Only a light has a light there.
+    pub look: Look = Look {},
+}
+
+/// position_of returns where a list holds an object, or none when it is gone.
+priv fn position_of(objects: [StageObject], uid: u32) -> Option<u64> {
+    for at in 0..objects.len() {
+        if objects[at].uid == uid { return .Some(at) }
+    }
+    .None
+}

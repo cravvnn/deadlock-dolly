@@ -1,0 +1,124 @@
+namespace dolly_camera
+
+/// AE_IMPORT is the part of the After Effects script that builds the composition from the data above it.
+priv const AE_IMPORT: str = r##"    function importVideo() {
+        var file = SCRIPT_FOLDER ? new File(SCRIPT_FOLDER.fsName + "/" + VIDEO_FILE) : null;
+        if (!file || !file.exists) {
+            file = File.openDialog("Locate " + VIDEO_FILE + " for " + SHOT_NAME);
+            if (!file) return null;
+        }
+        var item = null;
+        for (var n = 1; n <= app.project.numItems && !item; n++) {
+            var candidate = app.project.item(n);
+            if (candidate instanceof FootageItem && candidate.file && candidate.file.fsName === file.fsName)
+                item = candidate;
+        }
+        item = item || app.project.importFile(new ImportOptions(file));
+        // One video frame per comp frame, so each frame meets its camera key.
+        item.mainSource.conformFrameRate = FPS;
+        return item;
+    }
+
+    app.beginUndoGroup("Import Dolly camera");
+    try {
+        if (!app.project) app.newProject();
+        var footage = null, footageError = null;
+        if (IMPORT_VIDEO && VIDEO_FILE) {
+            try { footage = importVideo(); }
+            catch (error) { footageError = error.toString(); }
+        }
+        if (footage) {
+            COMP_WIDTH = footage.width;
+            COMP_HEIGHT = footage.height;
+        }
+        var comp = app.project.items.addComp(SHOT_NAME + " (Dolly Camera)", COMP_WIDTH, COMP_HEIGHT,
+                                             1, FRAMES / FPS, FPS);
+        // Camera, markers, and video layers
+        if (footage) comp.layers.add(footage);
+        if (ADD_KEY_MARKERS) {
+            for (var k = 0; k < dollyKeys.length; k++) {
+                var key = dollyKeys[k]; // [key number, video seconds, x, y, z]
+                var marker = comp.layers.addNull();
+                marker.name = "Dolly key " + key[0] + " @ " + key[1].toFixed(3) + "s";
+                marker.threeDLayer = true;
+                marker.guideLayer = true;
+                marker.property("ADBE Transform Group").property("ADBE Position")
+                    .setValue([key[2] * SCALE, key[3] * SCALE, key[4] * SCALE]);
+            }
+        }
+        var camera = comp.layers.addCamera("Dolly camera", [COMP_WIDTH / 2, COMP_HEIGHT / 2]);
+        camera.autoOrient = AutoOrientType.NO_AUTO_ORIENT;
+        var times = [], scaled = [], xs = [], ys = [], zs = [], zooms = [];
+        for (var i = 0; i < positions.length; i++) {
+            var p = positions[i], r = rotations[i];
+            times.push(frameNumbers[i] / FPS);
+            scaled.push([p[0] * SCALE, p[1] * SCALE, p[2] * SCALE]);
+            xs.push(r[0]); ys.push(r[1]); zs.push(r[2]);
+            zooms.push((COMP_WIDTH / 2) / Math.tan(fovs[i] * Math.PI / 360));
+        }
+        var transform = camera.property("ADBE Transform Group");
+        transform.property("ADBE Position").setValuesAtTimes(times, scaled);
+        transform.property("ADBE Orientation").setValue([0, 0, 0]);
+        transform.property("ADBE Rotate X").setValuesAtTimes(times, xs);
+        transform.property("ADBE Rotate Y").setValuesAtTimes(times, ys);
+        transform.property("ADBE Rotate Z").setValuesAtTimes(times, zs);
+        var options = camera.property("ADBE Camera Options Group");
+        options.property("ADBE Camera Zoom").setValuesAtTimes(times, zooms);
+        // Always set it: some renderers turn depth of field on for a new camera.
+        options.property("ADBE Camera Depth of Field").setValue(dof ? 1 : 0);
+        if (dof) {
+            var focuses = [], apertures = [];
+            for (var d = 0; d < dof.length; d++) {
+                focuses.push(dof[d][0] * SCALE);
+                apertures.push(dof[d][1] * SCALE);
+            }
+            options.property("ADBE Camera Blur Level").setValue(100);
+            options.property("ADBE Camera Focus Distance").setValuesAtTimes(times, focuses);
+            options.property("ADBE Camera Aperture").setValuesAtTimes(times, apertures);
+        }
+"##
+
+/// AE_HOLDS keeps the camera still between the last frame before a cut and the first one after it.
+priv const AE_HOLDS: str = r##"        // Camera cuts: hold the frame before each cut and mark it on the comp.
+        var held = [transform.property("ADBE Position"), transform.property("ADBE Rotate X"),
+                    transform.property("ADBE Rotate Y"), transform.property("ADBE Rotate Z"),
+                    options.property("ADBE Camera Zoom")];
+        if (dof) {
+            held.push(options.property("ADBE Camera Focus Distance"));
+            held.push(options.property("ADBE Camera Aperture"));
+        }
+        for (var c = 0; c < cutFrames.length; c++) {
+            var before = cutFrames[c][0]; // 1-based key of the frame before the cut
+            for (var h = 0; h < held.length; h++) {
+                if (before >= 1 && before <= held[h].numKeys)
+                    held[h].setInterpolationTypeAtKey(before, KeyframeInterpolationType.LINEAR,
+                                                      KeyframeInterpolationType.HOLD);
+            }
+            comp.markerProperty.setValueAtTime(cutFrames[c][0] / FPS,
+                                               new MarkerValue("Cut to " + cutFrames[c][1]));
+        }
+"##
+
+/// AE_FINISH shows the composition and reports what went wrong.
+priv const AE_FINISH: str = r##"        comp.openInViewer();
+        if (footageError) {
+            var message = "Dolly camera imported, but After Effects could not import " + VIDEO_FILE + ".\n\n" +
+                "Convert the video to an After Effects-supported format, keeping its dimensions, frame count and " +
+                FPS + " FPS, then add it to this composition starting at frame 0.\n\n" + footageError;
+            comp.comment = message;
+            alert(message);
+        }
+    } catch (error) {
+        alert("Dolly camera import failed: " + error.toString());
+    } finally {
+        app.endUndoGroup();
+    }
+})();
+"##
+
+/// AE_SETTINGS holds the settings that a user may change.
+priv const AE_SETTINGS: str = r##"    var SCALE = 1.0;
+    var ADD_KEY_MARKERS = true;
+    var IMPORT_VIDEO = true;
+
+"##

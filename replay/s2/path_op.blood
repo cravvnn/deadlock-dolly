@@ -1,0 +1,160 @@
+namespace dolly_replay.s2
+
+/// MAX_CODE_BITS is the length of the longest code.
+priv const MAX_CODE_BITS: u64 = 17
+
+/// PathOp turns one path of an entity into the next one. The game writes a list of paths as such steps.
+/// Numbers that a variant does not hold follow its code in the stream.
+@derive(Copy, Eq)
+priv enum PathOp {
+    /// Step adds 1 to 4 to the last part.
+    Step(u64),
+    /// StepMore adds a number from the stream and 5 to the last part.
+    StepMore,
+    /// PushZero adds 0 or 1 to the last part, then appends a zero.
+    PushZero(u64),
+    /// PushOne adds 0 or 1 to the last part, then appends a number from the stream.
+    PushOne(u64),
+    /// PushZeroAfter adds a number from the stream to the last part, then appends a zero.
+    PushZeroAfter,
+    /// PushOneAfter adds a number and 2 to the last part, then appends a number and 1.
+    PushOneAfter,
+    /// PushPacked does the same as PushOneAfter, with numbers of 3 or 4 bits.
+    PushPacked(u64),
+    /// PushMany adds to the last part, then appends several numbers.
+    PushMany {
+        /// count is how many numbers it appends.
+        count: u64,
+        /// lead is what it adds: 0, 1, or for 2 a number from the stream and 2.
+        lead: u64,
+        /// is_packed says whether the appended numbers have five bits.
+        is_packed: bool,
+    },
+    /// PushAny reads how many numbers to append.
+    PushAny,
+    /// PushAnyAndMove changes any part, then reads how many numbers to append.
+    PushAnyAndMove,
+    /// PopOneStep removes the last part and adds 1 to the one before.
+    PopOneStep,
+    /// PopOneMore removes the last part and adds a number and 1 to the one before.
+    PopOneMore,
+    /// PopAllStep keeps the first part only and adds 1.
+    PopAllStep,
+    /// PopAllMore keeps the first part only and adds a number and 1.
+    PopAllMore,
+    /// PopAllPacked does the same as PopAllMore, with a number of 3 or 6 bits.
+    PopAllPacked(u64),
+    /// PopStep reads how many parts to remove, then adds 1.
+    PopStep,
+    /// PopMove reads how many parts to remove, then adds a signed number.
+    PopMove,
+    /// PopAndMove reads how many parts to remove, then changes any part.
+    PopAndMove,
+    /// Move changes any part by signed numbers.
+    Move,
+    /// StepParent adds 1 to the part before the last.
+    StepParent,
+    /// MovePacked changes any part by -7 to 8.
+    MovePacked,
+    /// Finish ends the list.
+    Finish,
+}
+
+/// Code is the Huffman code of a step.
+@derive(Copy, Eq)
+priv struct Code {
+    /// length is the number of bits.
+    priv length: u64,
+    /// bits holds the code. The stream starts with the lowest bit.
+    priv bits: u64,
+}
+
+/// OPS holds every step. The shortest codes come first, because the reader tries them in this order.
+priv const OPS: [PathOp; 40] = [
+    .Step(1),
+    .Finish,
+    .Step(2),
+    .PushPacked(3),
+    .StepMore,
+    .PushOne(1),
+    .Step(3),
+    .PopAllStep,
+    .Step(4),
+    .PushZero(1),
+    .PushZeroAfter,
+    .PushOneAfter,
+    .PopAllPacked(6),
+    .PushPacked(4),
+    .PushAnyAndMove,
+    .PopAllMore,
+    .PopAllPacked(3),
+    .StepParent,
+    .MovePacked,
+    .Move,
+    .PushZero(0),
+    .PushOne(0),
+    .PopOneStep,
+    .PushMany { count: 2, lead: 0, is_packed: false },
+    .PushMany { count: 3, lead: 2, is_packed: true },
+    .PushAny,
+    .PopOneMore,
+    .PopStep,
+    .PopMove,
+    .PopAndMove,
+    .PushMany { count: 2, lead: 0, is_packed: true },
+    .PushMany { count: 3, lead: 0, is_packed: false },
+    .PushMany { count: 3, lead: 0, is_packed: true },
+    .PushMany { count: 2, lead: 1, is_packed: false },
+    .PushMany { count: 2, lead: 1, is_packed: true },
+    .PushMany { count: 3, lead: 1, is_packed: false },
+    .PushMany { count: 3, lead: 1, is_packed: true },
+    .PushMany { count: 2, lead: 2, is_packed: false },
+    .PushMany { count: 2, lead: 2, is_packed: true },
+    .PushMany { count: 3, lead: 2, is_packed: false },
+]
+
+/// code_for returns the code of a step.
+priv fn code_for(op: PathOp) -> Code {
+    match op {
+        .Step(1) => Code { length: 1, bits: 0x0 },
+        .Step(2) => Code { length: 4, bits: 0x7 },
+        .Step(3) => Code { length: 6, bits: 0x13 },
+        .Step(_) => Code { length: 8, bits: 0xFB },
+        .StepMore => Code { length: 5, bits: 0xB },
+        .PushZero(0) => Code { length: 12, bits: 0xB1B },
+        .PushOne(0) => Code { length: 15, bits: 0x531B },
+        .PushZero(_) => Code { length: 8, bits: 0x5B },
+        .PushOne(_) => Code { length: 5, bits: 0x3 },
+        .PushZeroAfter => Code { length: 8, bits: 0x3B },
+        .PushOneAfter => Code { length: 8, bits: 0x9B },
+        .PushPacked(3) => Code { length: 4, bits: 0xF },
+        .PushPacked(_) => Code { length: 9, bits: 0xDB },
+        .PushMany { count: 2, lead: 0, is_packed: false } => Code { length: 16, bits: 0x131B },
+        .PushMany { count: 2, lead: 0, is_packed: true } => Code { length: 17, bits: 0x1931B },
+        .PushMany { count: 3, lead: 0, is_packed: false } => Code { length: 17, bits: 0x931B },
+        .PushMany { count: 3, lead: 0, is_packed: true } => Code { length: 17, bits: 0x1731B },
+        .PushMany { count: 2, lead: 1, is_packed: false } => Code { length: 17, bits: 0x731B },
+        .PushMany { count: 2, lead: 1, is_packed: true } => Code { length: 17, bits: 0x1F31B },
+        .PushMany { count: 3, lead: 1, is_packed: false } => Code { length: 17, bits: 0xF31B },
+        .PushMany { count: 3, lead: 1, is_packed: true } => Code { length: 17, bits: 0x1331B },
+        .PushMany { count: 2, lead: 2, is_packed: false } => Code { length: 17, bits: 0x331B },
+        .PushMany { count: 2, lead: 2, is_packed: true } => Code { length: 17, bits: 0x1B31B },
+        .PushMany { count: 3, lead: 2, is_packed: false } => Code { length: 17, bits: 0xB31B },
+        .PushMany { .. } => Code { length: 16, bits: 0xA31B },
+        .PushAny => Code { length: 16, bits: 0x231B },
+        .PushAnyAndMove => Code { length: 9, bits: 0x1BB },
+        .PopOneStep => Code { length: 15, bits: 0x431B },
+        .PopOneMore => Code { length: 16, bits: 0xE31B },
+        .PopAllStep => Code { length: 6, bits: 0x33 },
+        .PopAllMore => Code { length: 9, bits: 0x1B },
+        .PopAllPacked(3) => Code { length: 9, bits: 0xBB },
+        .PopAllPacked(_) => Code { length: 8, bits: 0x7B },
+        .PopStep => Code { length: 16, bits: 0x631B },
+        .PopMove => Code { length: 16, bits: 0x831B },
+        .PopAndMove => Code { length: 16, bits: 0x31B },
+        .Move => Code { length: 11, bits: 0x71B },
+        .StepParent => Code { length: 9, bits: 0x1DB },
+        .MovePacked => Code { length: 10, bits: 0x11B },
+        .Finish => Code { length: 2, bits: 0x1 },
+    }
+}

@@ -1,0 +1,47 @@
+namespace dolly_media.vpk_particles
+
+/// ArchiveTree is the list of files in an archive as the archive stores it.
+pub struct ArchiveTree {
+    /// data_start is where the index's own data starts, right after the list.
+    pub data_start: u64,
+    /// bytes is the list.
+    pub bytes: Vec<u8>,
+}
+
+/// read reads the list of files from the index of an archive.
+pub fn ArchiveTree.read(path: str) -> ArchiveTree needs { std.sys.Fs } fails { CatalogError } {
+    try { read_tree(path)? } catch { std.sys.IoError { .. } => fail file_error(path), _ => ? }
+}
+
+/// read_range reads a part of a file. It returns less at the end of the file.
+pub fn read_range(path: str, start: u64, bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { CatalogError } {
+    try {
+        let file = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        read_span(file, start, bytes)?
+    } catch { std.sys.IoError { .. } => fail file_error(path) }
+}
+
+/// read_tree reads the list of files from an index.
+priv fn read_tree(path: str) -> ArchiveTree needs { std.sys.Fs } fails { std.sys.IoError, CatalogError } {
+    // Read the header.
+    let file = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move file)
+    let span = tree_span(read_span(file, 0, 12)?)?
+
+    // Read the list.
+    let tree = read_span(file, span.start, span.bytes)?
+    if tree.len() != span.bytes { fail damaged("Truncated VPK directory tree.") }
+    ArchiveTree { data_start: span.start + span.bytes, bytes: tree }
+}
+
+/// read_span reads a part of a file. It returns less at the end of the file.
+priv fn read_span(file: std.os.Fd, start: u64, bytes: u64) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data = std.bytes.Bytes.new()
+    while data.len() < bytes {
+        let at = start + data.len()
+        let left = bytes - data.len()
+        if std.sys.Fs.read_at(file, at, left, mut data)? == 0 { break }
+    }
+    std.bytes.Bytes.into_vec(move data)
+}

@@ -1,0 +1,200 @@
+namespace dolly_replay.tables
+
+/// demo returns a demo file table whose values are the keys with an exclamation mark. An empty key makes an empty item.
+priv fn demo(name: str, keys: [str]) -> Vec<DemoTable> {
+    let items: Vec<DemoItem> = []
+    for key in keys {
+        items.push(if key.is_empty() { DemoItem {} } else { DemoItem { key: .Some(std.bytes.of_str(key)), value: .Some(std.bytes.of_str("$key!")) } })
+    }
+    [DemoTable { name: name.clone(), items }]
+}
+
+/// entries returns a copy of a table's entries.
+priv fn entries(tables: StringTables, number: u64) -> Vec<Option<TableEntry>> { tables.with(number) { table => table.entries.clone() } ?? Vec.new<Option<TableEntry>>() }
+
+/// item returns an item with a text key and value.
+priv fn item(index: u64, key: str, value: str) -> TableItem {
+    TableItem { index, key: .Some(std.bytes.of_str(key)), value: .Some(std.bytes.of_str(value)) }
+}
+
+/// create returns a message that creates a table.
+priv fn create(name: str, format: TableFormat, items: [TableItem]) -> CreateMessage {
+    CreateMessage {
+        name: name.clone(),
+        count: items.len().to_i32(),
+        fixed_size: format.fixed_bits.is_some(),
+        fixed_bits: (format.fixed_bits ?? 0).to_i32(),
+        flags: format.flags,
+        data: format.encode(items),
+        varint_sizes: format.varint_sizes,
+    }
+}
+
+test "snapshots stay as they were" {
+    // An empty item leaves a gap.
+    let tables = StringTables.new()
+    defer tables.release()
+    tables.apply_demo(demo("ActiveModifiers", ["a", "", "c"]))
+    assert entries(tables, 0).len() == 3
+    assert entries(tables, 0)[1].is_none()
+
+    // Changes to one set leave the other alone, in both directions.
+    let earlier = tables.snapshot()
+    defer earlier.release()
+    let later = earlier.snapshot()
+    defer later.release()
+    later.apply_demo(demo("ActiveModifiers", ["a", "b", "C", "d"]))
+    later.apply_demo(demo("Extra", ["x"]))
+    assert entries(earlier, 0) == entries(tables, 0)
+    assert earlier.len() == 1 && later.len() == 2
+    assert earlier.number("Extra") == .None && later.number("Extra") == .Some(1)
+
+    // The changes bring a client that holds the snapshot up to date.
+    let updates = later.changes_from(earlier, [])
+    assert updates.len() == 1
+    assert updates[0].items.len() == 3
+    let client = earlier.snapshot()
+    defer client.release()
+    let applied = client.apply_update(updates[0].message(TableFormat {}))?
+    assert applied == updates[0]
+    assert entries(client, 0) == entries(later, 0)
+
+    // Resending includes every entry.
+    let whole = later.changes_from(later, ["ActiveModifiers"])
+    assert whole.len() == 1 && whole[0].items.len() == 4
+    assert later.changes_from(later, []).is_empty()
+
+    // The demo file keeps the gaps.
+    let back = StringTables.new()
+    defer back.release()
+    back.apply_demo(earlier.to_demo())
+    assert entries(back, 0) == entries(earlier, 0)
+}
+
+test "every format survives a round trip" {
+    let items: Vec<TableItem> = [
+        item(0, "first", "ab"), TableItem { index: 1, value: .Some(b"cd".to_vec()) }, TableItem { index: 40, key: .Some([0xFF, 0xFE]) },
+        TableItem { index: 41 }, item(0xFFFFF, "", "zz"),
+    ]
+    for flags in [0i32, 1] {
+        for varint_sizes in [false, true] {
+            for bits in [0u64, 16] {
+                let fixed_bits: Option<u64> = if bits == 0 { .None } else { .Some(bits) }
+                let format = TableFormat { flags, fixed_bits, varint_sizes }
+                assert format.decode(format.encode(items), 5)? == items
+            }
+        }
+    }
+}
+
+test "fixed values can end inside a byte" {
+    let format = TableFormat { fixed_bits: .Some(3) }
+    let items: Vec<TableItem> = [TableItem { index: 0, value: .Some([5]) }, TableItem { index: 1, value: .Some([2]) }]
+    assert format.decode(format.encode(items), 2)? == items
+}
+
+test "keys can start like earlier keys" {
+    // Write 34 keys, so the two oldest leave the history, then borrow from the oldest that is left.
+    let writer = dolly_replay.bitio.BitWriter.new()
+    for i in 0u64..34 {
+        writer.write_bits(3, 2)
+        writer.write_bool(false)
+        writer.write_text(std.bytes.of_str("key$i"))
+        writer.write_bool(false)
+    }
+    for start in [(0u32, 31u32), (1, 4)] {
+        writer.write_bits(3, 2)
+        writer.write_bool(true)
+        writer.write_bits(start.0, 5)
+        writer.write_bits(start.1, 5)
+        writer.write_text(b"+")
+        writer.write_bool(false)
+    }
+    let items = TableFormat {}.decode(writer.finish(), 36)?
+    assert items[34].key == .Some(b"key2+".to_vec())
+    assert items[35].key == .Some(b"key4+".to_vec())
+}
+
+test "a position without a key gives an empty start" {
+    let writer = dolly_replay.bitio.BitWriter.new()
+    writer.write_bits(7, 3)
+    writer.write_bits(9, 5)
+    writer.write_bits(9, 5)
+    writer.write_text(b"x")
+    writer.write_bool(false)
+    assert TableFormat {}.decode(writer.finish(), 1)?[0].key == .Some(b"x".to_vec())
+}
+
+test "compressed values are unpacked" {
+    let value: Vec<u8> = [7u8 for _ in 0u64..1000]
+    let block = dolly_replay.snappy.encode(value)
+    let writer = dolly_replay.bitio.BitWriter.new()
+    writer.write_bits(5, 3)
+    writer.write_bool(true)
+    writer.write_bits(block.len().to_u32(), 17)
+    writer.write_bytes(block)
+    assert TableFormat { flags: 1 }.decode(writer.finish(), 1)?[0].value == .Some(value)
+}
+
+test "damaged items are refused" {
+    // Counts must fit the data.
+    let format = TableFormat {}
+    let data = format.encode([item(0, "key", "value")])
+    for count in [-1i32, 1000000, 0x7FFFFFFF] { assert (try format.decode(data, count)) == .Err(TableError.BadData) }
+    for end in 0..data.len() - 1 { assert (try format.decode(data.view_of()[..end], 1)) == .Err(TableError.BadData) }
+
+    // Indexes, keys and values have limits.
+    let far = format.encode([TableItem { index: 0x100000 }])
+    assert (try format.decode(far, 1)) == .Err(TableError.BadData)
+    let long: Vec<u8> = [65u8 for _ in 0u64..1025]
+    assert (try format.decode(format.encode([TableItem { index: 0, key: .Some(long) }]), 1)) == .Err(TableError.BadData)
+    let wide = TableFormat { fixed_bits: .Some(0x1FFFF * 8 + 1) }
+    assert (try wide.decode([7u8], 1)) == .Err(TableError.BadData)
+}
+
+test "tables are created, updated and kept after errors" {
+    // Create a table from compressed items.
+    let tables = StringTables.new()
+    defer tables.release()
+    let format = TableFormat { flags: 1, varint_sizes: true }
+    let message = create("userinfo", format, [item(0, "a", "1"), item(3, "b", "2")])
+    message.data = dolly_replay.snappy.encode(message.data)
+    message.compressed = true
+    assert tables.apply_create(message)? == 0
+    assert tables.with(0) { table => table.format } == .Some(format)
+    assert entries(tables, 0).len() == 4
+
+    // An update changes only the parts it has.
+    let update = TableUpdate { table: 0, items: [TableItem { index: 3, value: .Some([]) }] }
+    let _ = tables.apply_update(update.message(format))?
+    assert entries(tables, 0)[3] == .Some(TableEntry { key: b"b".to_vec(), value: .Some([]) })
+
+    // Messages that fail change nothing.
+    let before = tables.snapshot()
+    defer before.release()
+    for table in [-1i32, 1] { assert (try tables.apply_update(UpdateMessage { table, count: 0, data: [] })) == .Err(TableError.UnknownTable) }
+    assert (try tables.apply_update(UpdateMessage { table: 0, count: 5, data: [0xFF] })) == .Err(TableError.BadData)
+    assert (try tables.apply_create(CreateMessage { name: "new", count: 9, data: [] })) == .Err(TableError.BadData)
+    assert (try tables.apply_create(CreateMessage { name: "new", count: 0, data: [], fixed_size: true, fixed_bits: -1 })) == .Err(TableError.BadData)
+    assert (try tables.apply_create(CreateMessage { name: "new", count: 0, data: [], compressed: true })) == .Err(TableError.BadData)
+    assert tables.len() == 1
+    assert tables.changes_from(before, []).is_empty()
+
+    // Creating a table again merges into it.
+    assert tables.apply_create(create("userinfo", TableFormat {}, [item(1, "c", "3")]))? == 0
+    assert entries(tables, 0).len() == 4
+    assert entries(before, 0)[1].is_none()
+}
+
+test "a removed value becomes an empty one" {
+    let earlier = StringTables.new()
+    defer earlier.release()
+    earlier.apply_demo(demo("t", ["a", "b"]))
+    let later = StringTables.new()
+    defer later.release()
+    later.apply_demo([DemoTable { name: "t", items: [DemoItem { key: .Some(b"a".to_vec()) }], flags: .Some(1), clientside: [DemoItem {}] }])
+    let updates = later.changes_from(earlier, [])
+    assert updates == [TableUpdate { table: 0, items: [TableItem { index: 0, value: .Some([]) }] }]
+    assert later.to_demo()[0].clientside == [DemoItem { key: .Some([]) }]
+    assert later.to_demo()[0].flags == .Some(1)
+}

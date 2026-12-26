@@ -1,0 +1,52 @@
+namespace dolly_host.bridge
+
+/// NativePollHost reads editor status telemetry and writes ordered event acknowledgements to shm.
+pub struct NativePollHost {
+    /// shm is the shared-memory handle backing DLYEDS01 status and DLYEDIT1 ack words.
+    pub shm: ShmBlockMemory,
+    /// acked records every event sequence acknowledged through pub_poll_ack.
+    pub acked: Vec<u32> = [],
+    /// last_ack stores the latest acknowledged sequence written at DLYEDIT1 offset.
+    pub last_ack: u32 = 0,
+    /// enabled reflects whether the native editor reports itself active.
+    pub enabled: bool = true,
+    /// pending_events holds queued EditorEvents read from the status ring.
+    pub pending_events: Vec<dolly_bridge.publication.session.EditorEvent> = [],
+    /// dropped_count records cumulative dropped_events reported by the native module.
+    pub dropped_count: u32 = 0,
+    /// roster_polls counts roster refresh invocations.
+    pub roster_polls: u32 = 0,
+    /// disabled_inputs counts external input suppression invocations.
+    pub disabled_inputs: u32 = 0,
+}
+
+impl dolly_bridge.publication.session.SessionPollHost for NativePollHost {
+    /// pub_poll_enabled reports whether the native editor reports itself enabled.
+    fn pub_poll_enabled(mut host: NativePollHost) -> bool { host.enabled }
+
+    /// pub_poll_dropped_events returns the cumulative dropped_events counter.
+    fn pub_poll_dropped_events(mut host: NativePollHost) -> u32 { host.dropped_count }
+
+    /// pub_poll_events returns queued native-editor events in sequence order.
+    fn pub_poll_events(mut host: NativePollHost) -> Vec<dolly_bridge.publication.session.EditorEvent> {
+        let out: Vec<dolly_bridge.publication.session.EditorEvent> = []
+        for ev in host.pending_events { out.push(ev.clone()) }
+        out
+    }
+
+    /// pub_poll_dispatch accepts each valid event for ordered acknowledgement.
+    fn pub_poll_dispatch(mut host: NativePollHost, _event: dolly_bridge.publication.session.EditorEvent) -> bool { true }
+
+    /// pub_poll_ack persists sequence into the DLYEDIT1 ack slot in shared memory.
+    fn pub_poll_ack(mut host: NativePollHost, sequence: u32) {
+        host.last_ack = sequence
+        host.acked.push(sequence)
+        dolly_bridge.SharedMemory.set_atomic_word(mut host.shm, OFFSET_EDIT1 + 36, sequence)
+    }
+
+    /// pub_poll_refresh_roster increments the roster refresh counter.
+    fn pub_poll_refresh_roster(mut host: NativePollHost) { host.roster_polls += 1 }
+
+    /// pub_poll_disable_external_input increments the external input disable counter.
+    fn pub_poll_disable_external_input(mut host: NativePollHost) { host.disabled_inputs += 1 }
+}

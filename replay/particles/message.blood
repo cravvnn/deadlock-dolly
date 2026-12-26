@@ -1,0 +1,131 @@
+namespace dolly_replay.particles
+
+/// NO_ENTITY is the entity handle of a particle that belongs to no entity.
+pub const NO_ENTITY: u32 = 0xFFFFFF
+
+/// ParticleMessage holds what this package reads from a CUserMsg_ParticleManager.
+@derive(Copy, Eq)
+pub struct ParticleMessage {
+    /// event_type is what the message does.
+    pub event_type: i32 = 0,
+    /// index is the number of the particle.
+    pub index: u32 = 0,
+    /// system is the resource id of the particle system, if the event names one.
+    pub system: u64 = 0,
+    /// entity is the entity handle, if the event names one.
+    pub entity: u32 = 0,
+    /// immediate says whether an event that ends particles also removes them from view.
+    pub immediate: bool = false,
+}
+
+/// read_message reads a whole message. It fails when any field at the top or in the part it needs is malformed.
+pub fn read_message(data: [u8]) -> ParticleMessage fails { dolly_replay.wire.WireError } {
+    // Every message has a type and an index.
+    let event_type = dolly_replay.wire.low_i32(dolly_replay.wire.last_value(data, 1, .Varint)?)
+    let message = ParticleMessage { event_type, index: low_u32(dolly_replay.wire.last_value(data, 2, .Varint)?) }
+
+    // The type says which field holds the rest.
+    match event_type {
+        CREATE => {
+            let part = read_part(data, 4)?
+            message.system = dolly_replay.wire.last_value(part, 1, .Fixed64)?
+            message.entity = low_u32(dolly_replay.wire.last_value(part, 3, .Varint)?)
+        },
+        DESTROY => message.immediate = dolly_replay.wire.last_value(read_part(data, 5)?, 1, .Varint)? != 0,
+        DESTROY_INVOLVING => {
+            let part = read_part(data, 6)?
+            message.entity = low_u32(dolly_replay.wire.last_value(part, 3, .Varint)?)
+            message.immediate = dolly_replay.wire.last_value(part, 1, .Varint)? != 0
+        },
+        DESTROY_NAMED => {
+            let part = read_part(data, 26)?
+            message.system = dolly_replay.wire.last_value(part, 1, .Fixed64)?
+            message.entity = low_u32(dolly_replay.wire.last_value(part, 2, .Varint)?)
+            message.immediate = dolly_replay.wire.last_value(part, 3, .Varint)? != 0
+        },
+        _ => {},
+    }
+    message
+}
+
+/// type_and_index returns the event type and the particle index. It does not check the rest of the message.
+pub fn type_and_index(data: [u8]) -> (i32, u32) {
+    let event_type = dolly_replay.wire.first_varint(data, 1) ?? 0
+    (dolly_replay.wire.low_i32(event_type), low_u32(dolly_replay.wire.first_varint(data, 2) ?? 0))
+}
+
+/// event_key returns a number that is equal for two events when the later one replaces the earlier one.
+/// It joins the event type and the first number in the event's part, which is the control point where there is one.
+pub fn event_key(event_type: i32, data: [u8]) -> u64 {
+    // Cumulative events never replace each other, so their number does not matter.
+    let key = event_type.cast_unsigned().to_u64() << 32
+    if is_cumulative(event_type) { return key }
+
+    // The part is the first message after the type and the index.
+    let at: u64 = 0
+    while at < data.len() {
+        let .Ok(field) = try dolly_replay.wire.read_field(data, at) else { return key }
+        if field.wire == .Bytes && field.number >= 3 {
+            return key | low_u32(dolly_replay.wire.first_varint(data[field.body..field.end], 1) ?? 0).to_u64()
+        }
+        at = field.end
+    }
+    key
+}
+
+/// with_index returns a copy of a message for another particle index. Every other field keeps its bytes.
+pub fn with_index(data: [u8], index: u32) -> Vec<u8> fails { dolly_replay.wire.WireError } {
+    // Replace the first index and leave out any other.
+    let out = std.bytes.Bytes.with_capacity(data.len() + 6)
+    let is_written = false
+    let at: u64 = 0
+    while at < data.len() {
+        let field = dolly_replay.wire.read_field(data, at)?
+        if field.number != 2 || field.wire != .Varint {
+            out.push_bytes(data[at..field.end])
+        } else if !is_written {
+            dolly_replay.wire.push_varint_field(mut out, 2, index.to_u64())
+            is_written = true
+        }
+        at = field.end
+    }
+
+    // A message without an index stands for index 0.
+    if !is_written { dolly_replay.wire.push_varint_field(mut out, 2, index.to_u64()) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// destroy_message returns a message that ends a particle.
+pub fn destroy_message(index: u32, immediate: bool) -> Vec<u8> {
+    let part = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut part, 1, if immediate { 1 } else { 0 })
+    build_message(DESTROY, index, 5, std.bytes.Bytes.into_vec(move part))
+}
+
+/// release_message returns a message that gives up a particle's index.
+pub fn release_message(index: u32) -> Vec<u8> { build_message(RELEASE, index, 3, []) }
+
+/// skip_message returns a message that moves a particle ahead by a number of seconds.
+pub fn skip_message(index: u32, seconds: f32) -> Vec<u8> {
+    let part = std.bytes.Bytes.new()
+    dolly_replay.wire.push_f32_field(mut part, 1, seconds)
+    build_message(SKIP_TO_TIME, index, 27, std.bytes.Bytes.into_vec(move part))
+}
+
+/// build_message returns a message with one part.
+priv fn build_message(event_type: i32, index: u32, number: u64, part: [u8]) -> Vec<u8> {
+    // Every part is small.
+    let out = std.bytes.Bytes.with_capacity(24)
+    dolly_replay.wire.push_varint_field(mut out, 1, dolly_replay.wire.i32_varint(event_type))
+    dolly_replay.wire.push_varint_field(mut out, 2, index.to_u64())
+    dolly_replay.wire.push_bytes_field(mut out, number, part)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// read_part returns the message inside a field, or no bytes when the field is missing.
+priv fn read_part(data: [u8], number: u64) -> [u8] fails { dolly_replay.wire.WireError } {
+    if dolly_replay.wire.last_field(data, number, .Bytes)? is .Some(field) { data[field.body..field.end] } else { data[0..0] }
+}
+
+/// low_u32 returns the uint32 that a varint field stores.
+priv fn low_u32(value: u64) -> u32 { (value & 0xFFFFFFFF).to_u32() }

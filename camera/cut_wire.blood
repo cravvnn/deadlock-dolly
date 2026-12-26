@@ -1,0 +1,240 @@
+namespace dolly_camera
+
+/// BLOCK_BYTES is the size of the camera cut block.
+pub const BLOCK_BYTES: u64 = 640
+/// PAGE_OFFSET is the block's position in the Anim page.
+pub const PAGE_OFFSET: u64 = 56640
+/// CUTS_OFFSET is the block's position in the shared mapping.
+pub const CUTS_OFFSET: u64 = 2260288
+/// ABI is the block's layout version.
+pub const ABI: u32 = 1
+/// NAME_WORDS is the number of 32-bit words that carry a camera name in an action.
+pub const NAME_WORDS: u64 = 6
+/// NAME_MAX_BYTES is the longest camera name in UTF-8 bytes.
+pub const NAME_MAX_BYTES: u64 = 23
+/// KEYS_OFFSET is the position of the key counts, after the header.
+priv const KEYS_OFFSET: u64 = 32
+/// NAMES_OFFSET is the position of the names, after eight key counts.
+priv const NAMES_OFFSET: u64 = 64
+/// STRIPS_OFFSET is the position of the cut strips, after eight names.
+priv const STRIPS_OFFSET: u64 = 256
+/// STRIP_BYTES is the size of one cut strip.
+priv const STRIP_BYTES: u64 = 12
+
+/// BlockCamera is a camera as the block describes it.
+@derive(Eq)
+pub struct BlockCamera {
+    /// id is the camera's number.
+    pub id: u64,
+    /// name is the camera's name.
+    pub name: str,
+    /// keys is the number of keys the camera holds.
+    pub keys: u64,
+}
+
+/// BlockCut is a cut strip as the block describes it, in single precision.
+@derive(Copy, Eq)
+pub struct BlockCut {
+    /// cam_id is the camera to show.
+    pub cam_id: u64,
+    /// start_s is the shot time in seconds at which the strip starts.
+    pub start_s: f64,
+    /// duration_s is the length of the strip in seconds.
+    pub duration_s: f64,
+}
+
+/// CutBlock is the content of a camera cut block.
+@derive(Eq)
+pub struct CutBlock {
+    /// sequence is the publication number, which is even once the block is complete.
+    pub sequence: u64,
+    /// active is the camera being edited.
+    pub active: u64,
+    /// cameras lists the shot's cameras.
+    pub cameras: Vec<BlockCamera> = [],
+    /// cuts lists the cut strips.
+    pub cuts: Vec<BlockCut> = [],
+}
+
+/// ActionKind is which editor action a request belongs to.
+@derive(Copy, Eq)
+pub enum ActionKind {
+    /// Camera selects, adds, deletes, or renames a camera.
+    Camera,
+    /// Cut edits a cut strip.
+    Cut,
+}
+
+/// pack_cuts writes the 640-byte block that shows a shot's cameras and cuts to the game.
+pub fn pack_cuts(sequence: u32, shot: Shot) -> Vec<u8> fails { CameraError } {
+    // Collect the camera mask, key counts, and padded names in id order.
+    let mask: u64 = 0
+    let counts = std.bytes.Bytes.new()
+    let names = std.bytes.Bytes.new()
+    for cam_id in 0..MAX_CAMERAS {
+        if shot.has_camera(cam_id) {
+            mask |= 1 << cam_id
+            counts.push_u32_le(shot.camera_keys(cam_id)?.len().to_u32())
+            names.push_str(shot.camera_name(cam_id))
+        }
+        counts.resize(4 * (cam_id + 1), 0)
+        names.resize(CAMERA_NAME_BYTES * (cam_id + 1), 0)
+    }
+
+    // Write the header.
+    let block = std.bytes.Bytes.with_capacity(BLOCK_BYTES)
+    block.push_str("DLYCUT01")
+    block.push_u32_le(sequence)
+    block.push_u32_le(ABI)
+    block.push_u32_le(shot.active_camera_id.to_u32())
+    block.push_u32_le(mask.to_u32())
+    block.push_u32_le(shot.camera_cuts.len().to_u32())
+    block.push_u32_le(0)
+
+    // Append the tables and pad the unused strips.
+    block.push_bytes(counts)
+    block.push_bytes(names)
+    for cut in shot.camera_cuts {
+        block.push_u32_le(cut.cam_id.to_u32())
+        block.push_u32_le(cut.start_s.to_f32().to_bits())
+        block.push_u32_le(cut.duration_s.to_f32().to_bits())
+    }
+    block.resize(BLOCK_BYTES, 0)
+    std.bytes.Bytes.into_vec(move block)
+}
+
+/// read_word reads a little-endian 32-bit word.
+priv fn read_word(data: [u8], at: u64) -> u64 {
+    data[at].to_u64() | data[at + 1].to_u64() << 8 | data[at + 2].to_u64() << 16 | data[at + 3].to_u64() << 24
+}
+
+/// read_seconds reads a little-endian single-precision number.
+priv fn read_seconds(data: [u8], at: u64) -> f64 { std.f32.from_bits(read_word(data, at).to_u32()).to_f64() }
+
+/// unpack_cuts reads a block, or returns nothing when it is malformed, of another version, or half written.
+pub fn unpack_cuts(data: [u8]) -> Option<CutBlock> {
+    // Check the header, whose mask must include Cam A and the active camera.
+    if data.len() != BLOCK_BYTES || !data[0..8].starts_with("DLYCUT01") { return .None }
+    let sequence = read_word(data, 8)
+    let active = read_word(data, 16)
+    let mask = read_word(data, 20)
+    let count = read_word(data, 24)
+    if read_word(data, 12) != ABI.to_u64() || read_word(data, 28) != 0 || sequence % 2 == 1 || count > MAX_CAMERA_CUTS { return .None }
+    if mask % 2 == 0 || mask >> MAX_CAMERAS != 0 || active >= MAX_CAMERAS || !in_mask(mask, active) { return .None }
+
+    // Read the cameras in the mask.
+    let block = CutBlock { sequence, active }
+    for id in 0..MAX_CAMERAS {
+        if !in_mask(mask, id) { continue }
+        let from = NAMES_OFFSET + id * CAMERA_NAME_BYTES
+        let end = std.bytes.find_byte(data, from, from + CAMERA_NAME_BYTES, 0)
+        let name = try { std.text.from_utf8_slice(data[from..end])? } catch { std.Malformed { .. } => { return .None } }
+        block.cameras.push(BlockCamera { id, name, keys: read_word(data, KEYS_OFFSET + 4 * id) })
+    }
+
+    // Read the strips, which may only name those cameras.
+    for index in 0..count {
+        let at = STRIPS_OFFSET + index * STRIP_BYTES
+        let cam_id = read_word(data, at)
+        if cam_id >= MAX_CAMERAS || !in_mask(mask, cam_id) { return .None }
+        block.cuts.push(BlockCut { cam_id, start_s: read_seconds(data, at + 4), duration_s: read_seconds(data, at + 8) })
+    }
+    .Some(move block)
+}
+
+/// in_mask reports whether a camera mask includes a camera.
+priv fn in_mask(mask: u64, cam_id: u64) -> bool { mask >> cam_id & 1 == 1 }
+
+/// encode_name packs a camera name into the six numbers that a rename action carries.
+pub fn encode_name(name: str) -> Vec<f64> fails { CameraError } {
+    // Pad the name to six words.
+    validate_camera_name(name)?
+    let raw = std.bytes.Bytes.new()
+    raw.push_str(name)
+    raw.resize(NAME_WORDS * 4, 0)
+
+    // Every 32-bit word is exact in binary64.
+    [read_word(raw, 4 * at).to_f64() for at in 0..NAME_WORDS]
+}
+
+/// decode_name reads the camera name that `encode_name` packed, failing on anything it would not have written.
+pub fn decode_name(words: [f64]) -> str fails { CameraError } {
+    // Collect the bytes of the six words.
+    if words.len() != NAME_WORDS { fail invalid("A camera name is six words") }
+    let raw = std.bytes.Bytes.new()
+    for word in words {
+        if !is_whole_below(word, 4294967296.0) { fail invalid("A camera name word must be a whole 32-bit number") }
+        raw.push_u32_le(word.to_u32())
+    }
+
+    // Only the padding may hold NUL bytes.
+    let bytes = raw.view_of()
+    let end = std.bytes.find_byte(bytes, 0, bytes.len(), 0)
+    let padded = end <= NAME_MAX_BYTES
+    for at in end..bytes.len() {
+        if bytes[at] != 0 { padded = false }
+    }
+    if !padded { fail invalid("A camera name is at most 23 bytes with no NUL inside") }
+
+    // The rest must be a valid name.
+    let name = try { raw.to_str_range(0, end)? } catch { std.Malformed { .. } => { fail invalid("A camera name must be UTF-8 text") } }
+    validate_camera_name(name)?
+    name
+}
+
+/// is_whole_below reports whether a value is a whole number from 0 up to, but not including, `limit`.
+priv fn is_whole_below(value: f64, limit: f64) -> bool { value >= 0.0 && value < limit && value == value.floor() }
+
+/// is_within reports whether a value lies in the closed range from `low` to `high`.
+priv fn is_within(value: f64, low: f64, high: f64) -> bool { value >= low && value <= high }
+
+/// all_zero reports whether every value is zero.
+priv fn all_zero(values: [f64]) -> bool {
+    for value in values {
+        if value != 0.0 { return false }
+    }
+    true
+}
+
+/// is_valid_action reports whether an editor action's value and its seven-number pose are well formed.
+/// The value is the camera id or strip index, and the pose starts with the operation.
+pub fn is_valid_action(kind: ActionKind, value: f64, pose: [f64]) -> bool {
+    // The pose must be seven finite numbers.
+    if pose.len() != 7 { return false }
+    for number in pose {
+        if !number.is_finite() { return false }
+    }
+
+    // Each action has its own target range and operations.
+    match kind {
+        .Camera => is_whole_below(value, MAX_CAMERAS.to_f64()) && is_valid_camera_operation(pose),
+        .Cut => is_whole_below(value, MAX_CAMERA_CUTS.to_f64()) && is_valid_cut_operation(pose),
+    }
+}
+
+/// is_valid_camera_operation checks a camera action's pose: 0 selects, 1 adds, 2 deletes, and 3 renames.
+priv fn is_valid_camera_operation(pose: [f64]) -> bool {
+    if pose[0] == 3.0 {
+        return try { decode_name(pose[1..7])?.len() > 0 } catch { CameraError { .. } => false }
+    }
+    is_whole_below(pose[0], 3.0) && all_zero(pose[1..7])
+}
+
+/// is_valid_cut_operation checks a cut action's pose: 0 adds, 1 edits, 2 switches, 3 splits, 4 deletes, and 5 blends.
+priv fn is_valid_cut_operation(pose: [f64]) -> bool {
+    // Adding and editing take a start and a length, and only a drag may merge.
+    if !is_whole_below(pose[0], 6.0) { return false }
+    let merges = pose[6] == 0.0 || pose[6] == 1.0
+    let timed = is_within(pose[1], 0.0, CUT_TIME_LIMIT)
+    let placed = timed && is_within(pose[2], CUT_MIN - 1e-6, CUT_TIME_LIMIT) && all_zero(pose[3..6])
+
+    // The other operations take a camera, a time, a blend, or nothing.
+    match pose[0].to_u64() {
+        0 => placed && pose[6] == 0.0,
+        1 => placed && merges,
+        2 => is_whole_below(pose[1], MAX_CAMERAS.to_f64()) && all_zero(pose[2..7]),
+        3 => timed && is_whole_below(pose[2], MAX_CAMERAS.to_f64() + 1.0) && all_zero(pose[3..7]),
+        4 => all_zero(pose[1..7]),
+        _ => is_within(pose[1], 0.0, BLEND_MAX) && is_whole_below(pose[2], 4.0) && all_zero(pose[3..6]) && merges,
+    }
+}

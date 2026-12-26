@@ -1,0 +1,122 @@
+namespace dolly_media.vpk_models
+
+/// ModelCategory is a group of models in the model browser.
+@derive(Copy, Eq)
+pub enum ModelCategory {
+    /// Props holds single things.
+    Props,
+    /// Street holds what stands on a street.
+    Street,
+    /// Architecture holds buildings and their parts.
+    Architecture,
+    /// Vehicles holds cars and buses.
+    Vehicles,
+    /// Foliage holds plants.
+    Foliage,
+    /// Misc holds everything else.
+    Misc,
+    /// Characters holds heroes, their weapons and the other characters.
+    Characters,
+}
+
+/// CharacterGroup is a group of models among the characters.
+@derive(Copy, Eq)
+pub enum CharacterGroup {
+    /// Heroes holds the bodies of the heroes in the game.
+    Heroes,
+    /// Older holds the bodies of older and unfinished heroes.
+    Older,
+    /// Weapons holds weapons and other gear.
+    Weapons,
+    /// Npcs holds troopers and bosses.
+    Npcs,
+}
+
+/// MODEL_CATEGORIES lists the groups in the order to show them.
+pub const MODEL_CATEGORIES: [ModelCategory; 7] = [.Props, .Street, .Architecture, .Vehicles, .Foliage, .Misc, .Characters]
+
+/// CHARACTER_FOLDERS lists the folders with characters.
+priv const CHARACTER_FOLDERS: [str; 5] = ["models/heroes/", "models/heroes_wip/", "models/heroes_staging/", "models/npc/", "models/npc_units/"]
+
+/// PLANT_WORDS lists parts of a path that mark a plant.
+priv const PLANT_WORDS: [str; 10] = ["foliage", "canopy", "fir_tree", "fern", "bush", "shrub", "vine", "flowers", "hedge", "grass"]
+
+/// CATEGORY_FOLDERS maps the folders below "models/" to their groups.
+priv const CATEGORY_FOLDERS: [(str, ModelCategory); 21] = [
+    ("props_street", .Street), ("street", .Street), ("railings", .Street), ("pipes", .Street), ("clutter", .Street), ("props_city", .Street),
+    ("diner", .Street), ("wallstreet", .Street), ("architecture", .Architecture), ("props_structures", .Architecture), ("factory", .Architecture),
+    ("backdrop", .Architecture), ("buildings", .Architecture), ("waterfront", .Architecture), ("rooftop", .Architecture), ("park", .Architecture),
+    ("props", .Props), ("props_gameplay", .Props), ("props_endgame", .Props), ("props_industrial", .Props), ("items", .Props),
+]
+
+/// GEAR_WORDS lists parts of a path that mark a weapon or other gear.
+priv const GEAR_WORDS: [str; 59] = [
+    "gun", "weapon", "sword", "bow", "arrow", "hat", "bomb", "projectile", "turret", "pet", "owl", "pigeon", "feather", "effect", "pickscreen",
+    "picker", "pillow", "helper", "stage", "bubble", "hourglass", "crane", "hand", "mortar", "crossbow", "statue", "prefab", "boulder", "swoosh",
+    "ability", "dagger", "spray", "bat", "chain", "nail", "bell", "door", "trolley", "key", "dragon", "horse", "shield", "canister", "gravestone",
+    "grave", "ampoule", "piece", "grenade", "armor", "knights", "boot", "scraps", "crow", "leaf", "bg", "wall", "roller", "nashala", "profanity",
+]
+
+/// label returns the name of a group, which the saved list uses too.
+pub fn ModelCategory.label(category: ModelCategory) -> str {
+    match category {
+        .Props => "Props",
+        .Street => "Street",
+        .Architecture => "Architecture",
+        .Vehicles => "Vehicles",
+        .Foliage => "Foliage",
+        .Misc => "Misc",
+        .Characters => "Characters",
+    }
+}
+
+/// from_label returns the group with a name.
+pub fn ModelCategory.from_label(label: str) -> Option<ModelCategory> {
+    for category in MODEL_CATEGORIES { if category.label() == label { return .Some(category) } }
+    .None
+}
+
+/// is_character says whether a model is a character or lies among the characters' gear. Things that a hero can hold are not.
+pub fn is_character(path: str) -> bool {
+    let lower = std.text.lower(original_path(path))
+    if !CHARACTER_FOLDERS.any({ folder => lower.starts_with(folder) }) || lower.contains("/helper/") || lower.contains("_hero_select") { return false }
+    !HELD_THINGS.any({ held => lower == "${MODELS}$held${MODEL_ENDING}" })
+}
+
+/// of_path returns the group of a model.
+pub fn ModelCategory.of_path(path: str) -> ModelCategory {
+    // The first match counts.
+    let lower = std.text.lower(original_path(path))
+    if is_character(lower) { return .Characters }
+    if lower.starts_with("models/props_vehicles/") || lower.contains("/vehicle") { return .Vehicles }
+    if PLANT_WORDS.any({ word => lower.contains(word) }) { return .Foliage }
+
+    // The folder decides about the others.
+    for (folder, category) in CATEGORY_FOLDERS { if lower.starts_with("models/$folder/") { return category } }
+    if lower.contains("/props_") { .Props } else { .Misc }
+}
+
+/// label returns the name to show for a group.
+pub fn CharacterGroup.label(group: CharacterGroup) -> str {
+    match group {
+        .Heroes => "Heroes",
+        .Older => "WIP / Legacy",
+        .Weapons => "Weapons & Gear",
+        .Npcs => "NPCs & Bosses",
+    }
+}
+
+/// of_path returns the group of a character.
+pub fn CharacterGroup.of_path(path: str) -> CharacterGroup {
+    // Look for known models first.
+    let lower = std.text.lower(original_path(path))
+    if lower.starts_with("models/npc/") || lower.starts_with("models/npc_units/") { return .Npcs }
+    let key = model_key(path)
+    if lower.starts_with(MODELS) && CURRENT_HEROES.any({ known => known == key }) { return .Heroes }
+    if lower.starts_with(MODELS) && OLDER_HEROES.any({ known => known == key }) { return .Older }
+
+    // A new hero's body has the name of its folder.
+    if GEAR_WORDS.any({ word => lower.contains(word) }) { return .Weapons }
+    let parts = std.text.split(key, "/")
+    if parts.len() >= 2 && parts[parts.len() - 1] == parts[parts.len() - 2] { .Heroes } else { .Weapons }
+}

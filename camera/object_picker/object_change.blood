@@ -1,0 +1,118 @@
+namespace dolly_camera.object_picker
+
+/// ObjectChange is a new value for a setting of an object.
+@derive(Eq)
+pub enum ObjectChange {
+    /// Name sets the name.
+    Name(str),
+    /// Color sets the color.
+    Color([f64; 3]),
+    /// Intensity sets the brightness or the density.
+    Intensity(f64),
+    /// Radius sets the reach.
+    Radius(f64),
+    /// InnerCone sets the inner cone.
+    InnerCone(f64),
+    /// OuterCone sets the outer cone.
+    OuterCone(f64),
+    /// CastsShadows sets whether it casts shadows.
+    CastsShadows(bool),
+    /// InPlayerMatte sets whether the export counts it as a player.
+    InPlayerMatte(bool),
+    /// Visible sets whether the game draws it.
+    Visible(bool),
+    /// Type sets how a light shines or the shape of a fog volume.
+    Type(LightType),
+    /// Softness sets the softness of a light, a plume or a fog volume.
+    Softness(f64),
+    /// SoftY sets the softness of a light up and down, or none to follow the softness.
+    SoftY(Option<f64>),
+    /// LuminaireScale sets the size of a lamp.
+    LuminaireScale(f64),
+    /// LightsFog sets whether a light shows in the fog.
+    LightsFog(bool),
+    /// FollowsCamera sets whether a light moves with the camera.
+    FollowsCamera(bool),
+    /// NaturalFalloff sets whether a light fades with the square of the distance.
+    NaturalFalloff(bool),
+    /// FogHeightFalloff sets how fast a fog volume thins out upward.
+    FogHeightFalloff(f64),
+}
+
+/// with_changes returns the stage with other settings for an object. The changes apply in order.
+pub fn Stage.with_changes(stage: Stage, index: u64, changes: [ObjectChange]) -> Stage fails { dolly_camera.CameraError } {
+    // Check the object, and then change a copy.
+    if index >= stage.objects.len() { fail refused(CHOOSE_OBJECT) }
+    if changes.len() == 0 { return stage.clone() }
+    let next = stage.clone()
+    for change in changes { next.objects[index] = changed(next.objects[index], change)? }
+    checked(move next)?
+}
+
+/// changed returns an object with one other setting.
+priv fn changed(object: PlacedObject, change: ObjectChange) -> PlacedObject fails { dolly_camera.CameraError } {
+    let out = object.clone()
+    match change {
+        // Every object has these.
+        .Name(name) => { out.name = name.clone() },
+        .Color(color) => { out.color = color },
+        .Intensity(value) => { out.intensity = value },
+        .Radius(value) => { out.radius = value },
+        .InnerCone(value) => { out.inner_cone = value },
+        .OuterCone(value) => { out.outer_cone = value },
+        .CastsShadows(is_on) => { out.casts_shadows = is_on },
+        .InPlayerMatte(is_on) => { out.is_in_player_matte = is_on },
+        .Visible(is_on) => { out.is_visible = is_on },
+
+        // Some objects have these.
+        .Type(light_type) => {
+            check_type(object.kind(), light_type)?
+            out.light_type = light_type
+            if object.kind() == .Light { out.library = light_type.library_object() }
+        },
+        .Softness(value) => {
+            if object.kind() == .Prop { fail refused(NOT_A_LIGHT) }
+            out.softness = value
+        },
+        .FogHeightFalloff(value) => {
+            if object.kind() != .FogVolume { fail refused("Only a fog volume has vertical height falloff") }
+            out.fog_height_falloff = value
+        },
+
+        // Only a light has these.
+        .SoftY(value) => {
+            check_is_light(object, NOT_A_LIGHT)?
+            out.soft_y = value
+        },
+        .LuminaireScale(value) => {
+            check_is_light(object, NOT_A_LIGHT)?
+            out.luminaire_scale = value
+        },
+        .LightsFog(is_on) => {
+            check_is_light(object, "Only a light scatters in volumetric fog")?
+            out.lights_fog = is_on
+        },
+        .FollowsCamera(is_on) => {
+            check_is_light(object, "Only a light can attach to the camera")?
+            out.follows_camera = is_on
+        },
+        .NaturalFalloff(is_on) => {
+            check_is_light(object, "Only a light has a falloff curve")?
+            out.has_natural_falloff = is_on
+        },
+    }
+    out
+}
+
+/// NOT_A_LIGHT is the message for a light setting on something else.
+priv const NOT_A_LIGHT: str = "A placed prop is not a light"
+
+/// check_is_light fails with a message when an object is no light.
+priv fn check_is_light(object: PlacedObject, message: str) fails { dolly_camera.CameraError } { if object.kind() != .Light { fail refused(message) } }
+
+/// check_type fails when an object of a kind cannot have a light type.
+priv fn check_type(kind: ObjectKind, light_type: LightType) fails { dolly_camera.CameraError } {
+    if kind == .FogVolume {
+        if light_type != .Omni && light_type != .Spot { fail refused("Fog volume shape must be box (omni) or sphere (spot)") }
+    } else if kind != .Light { fail refused(NOT_A_LIGHT) }
+}

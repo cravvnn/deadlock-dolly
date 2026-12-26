@@ -1,0 +1,280 @@
+namespace dolly_anim.rig
+
+/// GROUP_SIZE is the number of details in every group.
+pub const GROUP_SIZE: u64 = 8
+/// DETAIL_GROUPS lists the groups in wire order. Append only.
+pub const DETAIL_GROUPS: [DetailGroup; 5] = [DetailGroup.Hands, DetailGroup.Face, DetailGroup.Extras, DetailGroup.Expression, DetailGroup.Sides]
+/// HAND_PRESETS lists the saved names of the hand shapes in wire order. Append only.
+pub const HAND_PRESETS: [str; 6] = ["none", "relax", "fist", "grip", "point", "open"]
+/// FACE_PRESETS lists the saved names of the facial expressions in wire order. Append only.
+pub const FACE_PRESETS: [str; 9] = ["none", "happy", "angry", "sad", "surprised", "smirk", "focused", "shout", "wink"]
+/// FACE_PRESET_LABELS lists the names of the facial expressions shown to the user, in wire order.
+pub const FACE_PRESET_LABELS: [str; 9] = ["", "Happy", "Angry", "Sad", "Surprised", "Smirk", "Focused", "Shout", "Wink"]
+/// HAND_SHAPES holds the finger shape of each hand preset in wire order.
+pub const HAND_SHAPES: [HandShape; 6] = [
+    HandShape { curl: 0, spread: 0, thumb: 0 },
+    HandShape { curl: 35, spread: 10, thumb: 20 },
+    HandShape { curl: 100, spread: 0, thumb: 90 },
+    HandShape { curl: 70, spread: 0, thumb: 60 },
+    HandShape { curl: 100, spread: 0, thumb: 85 },
+    HandShape { curl: -15, spread: 70, thumb: -30 },
+]
+/// DETAILS describes the details in wire order, eight for each group. Append only.
+pub const DETAILS: [DetailInfo; 40] = [
+    DetailInfo { detail: Detail.PresetL, name: "preset_l", low: 0, high: 5, partner: Detail.PresetR, flips: false, kind: DetailKind.Hand },
+    DetailInfo { detail: Detail.CurlL, name: "curl_l", low: -30, high: 100, partner: Detail.CurlR, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.SpreadL, name: "spread_l", low: -30, high: 100, partner: Detail.SpreadR, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.ThumbL, name: "thumb_l", low: -50, high: 100, partner: Detail.ThumbR, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.PresetR, name: "preset_r", low: 0, high: 5, partner: Detail.PresetL, flips: false, kind: DetailKind.Hand },
+    DetailInfo { detail: Detail.CurlR, name: "curl_r", low: -30, high: 100, partner: Detail.CurlL, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.SpreadR, name: "spread_r", low: -30, high: 100, partner: Detail.SpreadL, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.ThumbR, name: "thumb_r", low: -50, high: 100, partner: Detail.ThumbL, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.LookAt, name: "look_at", low: 0, high: 1, partner: Detail.LookAt, flips: false, kind: DetailKind.Switch },
+    DetailInfo { detail: Detail.HeadFollow, name: "head_follow", low: 0, high: 60, partner: Detail.HeadFollow, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.EyeYaw, name: "eye_yaw", low: -40, high: 40, partner: Detail.EyeYaw, flips: true, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.EyePitch, name: "eye_pitch", low: -30, high: 30, partner: Detail.EyePitch, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.Blink, name: "blink", low: 0, high: 100, partner: Detail.Blink, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.Smile, name: "smile", low: -100, high: 100, partner: Detail.Smile, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.Brows, name: "brows", low: -100, high: 100, partner: Detail.Brows, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.Jaw, name: "jaw", low: 0, high: 100, partner: Detail.Jaw, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.KrillYaw, name: "krill_yaw", low: -60, high: 60, partner: Detail.KrillYaw, flips: true, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.KrillPitch, name: "krill_pitch", low: -45, high: 45, partner: Detail.KrillPitch, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.KrillArms, name: "krill_arms", low: -100, high: 100, partner: Detail.KrillArms, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.KrillBend, name: "krill_bend", low: -100, high: 100, partner: Detail.KrillBend, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.WingFlap, name: "wing_flap", low: -100, high: 100, partner: Detail.WingFlap, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.WingFold, name: "wing_fold", low: 0, high: 100, partner: Detail.WingFold, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.TailCurl, name: "tail_curl", low: -100, high: 100, partner: Detail.TailCurl, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.TailSway, name: "tail_sway", low: -100, high: 100, partner: Detail.TailSway, flips: true, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.Preset, name: "preset", low: 0, high: 8, partner: Detail.Preset, flips: false, kind: DetailKind.Face },
+    DetailInfo { detail: Detail.Strength, name: "strength", low: 0, high: 100, partner: Detail.Strength, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.Squint, name: "squint", low: -100, high: 100, partner: Detail.Squint, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.Sneer, name: "sneer", low: 0, high: 100, partner: Detail.Sneer, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.Pucker, name: "pucker", low: -100, high: 100, partner: Detail.Pucker, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.BrowTilt, name: "brow_tilt", low: -100, high: 100, partner: Detail.BrowTilt, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.JawSide, name: "jaw_side", low: -100, high: 100, partner: Detail.JawSide, flips: true, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.Tongue, name: "tongue", low: 0, high: 100, partner: Detail.Tongue, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.BlinkDelta, name: "blink_delta", low: -100, high: 100, partner: Detail.BlinkDelta, flips: true, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.SmileDelta, name: "smile_delta", low: -100, high: 100, partner: Detail.SmileDelta, flips: true, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.BrowsDelta, name: "brows_delta", low: -100, high: 100, partner: Detail.BrowsDelta, flips: true, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.SquintDelta, name: "squint_delta", low: -100, high: 100, partner: Detail.SquintDelta, flips: true, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.CheekL, name: "cheek_l", low: 0, high: 100, partner: Detail.CheekR, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.CheekR, name: "cheek_r", low: 0, high: 100, partner: Detail.CheekL, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.UpperLip, name: "upper_lip", low: -100, high: 100, partner: Detail.UpperLip, flips: false, kind: DetailKind.Amount },
+    DetailInfo { detail: Detail.LowerLip, name: "lower_lip", low: -100, high: 100, partner: Detail.LowerLip, flips: false, kind: DetailKind.Amount },
+]
+
+/// DetailGroup is a set of eight details that travel in one row.
+@derive(Copy, Eq)
+pub enum DetailGroup {
+    /// Hands shapes the fingers.
+    Hands,
+    /// Face moves the eyes, brows and mouth.
+    Face,
+    /// Extras moves the parts that only some heroes have.
+    Extras,
+    /// Expression is a facial expression and its fine tuning.
+    Expression,
+    /// Sides makes the two halves of the face differ.
+    Sides,
+}
+
+/// Detail is one slider or choice for the hands, face or extras.
+@derive(Copy, Eq)
+pub enum Detail {
+    /// PresetL is the shape of the left hand.
+    PresetL,
+    /// CurlL curls the left fingers.
+    CurlL,
+    /// SpreadL spreads the left fingers.
+    SpreadL,
+    /// ThumbL folds the left thumb.
+    ThumbL,
+    /// PresetR is the shape of the right hand.
+    PresetR,
+    /// CurlR curls the right fingers.
+    CurlR,
+    /// SpreadR spreads the right fingers.
+    SpreadR,
+    /// ThumbR folds the right thumb.
+    ThumbR,
+    /// LookAt turns the eyes to the look target.
+    LookAt,
+    /// HeadFollow is how far the head follows the eyes.
+    HeadFollow,
+    /// EyeYaw turns the eyes sideways in degrees.
+    EyeYaw,
+    /// EyePitch turns the eyes up or down in degrees.
+    EyePitch,
+    /// Blink closes the eyelids.
+    Blink,
+    /// Smile raises or lowers the corners of the mouth.
+    Smile,
+    /// Brows raises or lowers the brows.
+    Brows,
+    /// Jaw opens the jaw.
+    Jaw,
+    /// KrillYaw turns Krill's head in degrees.
+    KrillYaw,
+    /// KrillPitch pitches Krill's head in degrees.
+    KrillPitch,
+    /// KrillArms moves Krill's arms.
+    KrillArms,
+    /// KrillBend bends Krill's body.
+    KrillBend,
+    /// WingFlap raises or lowers the wings.
+    WingFlap,
+    /// WingFold folds the wings.
+    WingFold,
+    /// TailCurl curls the tail.
+    TailCurl,
+    /// TailSway sways the tail to the side.
+    TailSway,
+    /// Preset is the facial expression.
+    Preset,
+    /// Strength scales the facial expression.
+    Strength,
+    /// Squint narrows or widens the eyes.
+    Squint,
+    /// Sneer is the strength of the sneer.
+    Sneer,
+    /// Pucker purses or stretches the lips.
+    Pucker,
+    /// BrowTilt tilts the brows.
+    BrowTilt,
+    /// JawSide moves the jaw to the side.
+    JawSide,
+    /// Tongue puts out the tongue.
+    Tongue,
+    /// BlinkDelta is the left minus the right eyelid.
+    BlinkDelta,
+    /// SmileDelta is the left minus the right mouth corner.
+    SmileDelta,
+    /// BrowsDelta is the left minus the right brow.
+    BrowsDelta,
+    /// SquintDelta is the left minus the right squint.
+    SquintDelta,
+    /// CheekL puffs the left cheek.
+    CheekL,
+    /// CheekR puffs the right cheek.
+    CheekR,
+    /// UpperLip moves the upper lip.
+    UpperLip,
+    /// LowerLip moves the lower lip.
+    LowerLip,
+}
+
+/// DetailKind says how a detail is saved.
+@derive(Copy, Eq)
+pub enum DetailKind {
+    /// Amount is saved as a whole number.
+    Amount,
+    /// Switch is saved as true or false.
+    Switch,
+    /// Hand is saved as the name of a hand shape.
+    Hand,
+    /// Face is saved as the name of a facial expression.
+    Face,
+}
+
+/// DetailInfo describes a detail.
+pub struct DetailInfo {
+    /// detail is the detail described.
+    pub detail: Detail,
+    /// name is the saved name.
+    pub name: str,
+    /// low is the smallest allowed value.
+    pub low: i32,
+    /// high is the largest allowed value.
+    pub high: i32,
+    /// partner is the detail on the other side of the body, or the detail itself in the middle.
+    pub partner: Detail,
+    /// flips reports whether mirroring the pose changes the sign.
+    pub flips: bool,
+    /// kind says how the value is saved.
+    pub kind: DetailKind,
+}
+
+/// HandShape is a finger shape in percent.
+@derive(Copy, Eq)
+pub struct HandShape {
+    /// curl closes the fingers.
+    pub curl: i32,
+    /// spread moves the fingers apart.
+    pub spread: i32,
+    /// thumb folds the thumb.
+    pub thumb: i32,
+}
+
+/// index returns the wire number.
+pub fn DetailGroup.index(group: DetailGroup) -> u64 {
+    match group {
+        .Hands => 0,
+        .Face => 1,
+        .Extras => 2,
+        .Expression => 3,
+        .Sides => 4,
+    }
+}
+
+/// name returns the saved name.
+pub fn DetailGroup.name(group: DetailGroup) -> str {
+    match group {
+        .Hands => "hands",
+        .Face => "face",
+        .Extras => "extras",
+        .Expression => "face_expr",
+        .Sides => "face_lr",
+    }
+}
+
+/// detail returns the detail at a place from 0 to 7 in the group.
+pub fn DetailGroup.detail(group: DetailGroup, at: u64) -> Detail { DETAILS[group.index() * GROUP_SIZE + at].detail }
+
+/// index returns the wire number, which counts through every group.
+pub fn Detail.index(detail: Detail) -> u64 {
+    match detail {
+        .PresetL => 0,
+        .CurlL => 1,
+        .SpreadL => 2,
+        .ThumbL => 3,
+        .PresetR => 4,
+        .CurlR => 5,
+        .SpreadR => 6,
+        .ThumbR => 7,
+        .LookAt => 8,
+        .HeadFollow => 9,
+        .EyeYaw => 10,
+        .EyePitch => 11,
+        .Blink => 12,
+        .Smile => 13,
+        .Brows => 14,
+        .Jaw => 15,
+        .KrillYaw => 16,
+        .KrillPitch => 17,
+        .KrillArms => 18,
+        .KrillBend => 19,
+        .WingFlap => 20,
+        .WingFold => 21,
+        .TailCurl => 22,
+        .TailSway => 23,
+        .Preset => 24,
+        .Strength => 25,
+        .Squint => 26,
+        .Sneer => 27,
+        .Pucker => 28,
+        .BrowTilt => 29,
+        .JawSide => 30,
+        .Tongue => 31,
+        .BlinkDelta => 32,
+        .SmileDelta => 33,
+        .BrowsDelta => 34,
+        .SquintDelta => 35,
+        .CheekL => 36,
+        .CheekR => 37,
+        .UpperLip => 38,
+        .LowerLip => 39,
+    }
+}
+
+/// name returns the saved name.
+pub fn Detail.name(detail: Detail) -> str { DETAILS[detail.index()].name.clone() }

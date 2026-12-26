@@ -1,0 +1,71 @@
+namespace dolly_core.controller.app.diagnostics
+
+/// DEFAULT_MOUNT_LIMIT is the maximum number of overlay entries listed in a diagnostics report.
+pub const DEFAULT_MOUNT_LIMIT: u64 = 60
+
+/// MountListing captures the entries found inside a temporary overlay mount directory.
+@derive(Eq)
+pub struct MountListing {
+    /// present is true when the overlay path exists as a directory.
+    pub present: bool,
+    /// entries lists relative POSIX paths, with trailing "/" on plain directories.
+    pub entries: Vec<str> = [],
+    /// truncated is true when more entries existed than the configured limit.
+    pub truncated: bool = false,
+}
+
+/// sort_casefold sorts a list of names in ascending case-insensitive ASCII order.
+priv fn sort_casefold(names: Vec<str>) -> Vec<str> {
+    // Insertion sort on a local owned copy is simple and fast for overlay directory sizes.
+    let sorted: Vec<str> = names.clone()
+    let i: u64 = 1
+    while i < sorted.len() {
+        let j = i
+        while j > 0 && std.text.lower(sorted[j - 1]) > std.text.lower(sorted[j]) {
+            let tmp = sorted[j - 1].clone()
+            sorted[j - 1] = sorted[j].clone()
+            sorted[j] = tmp
+            j -= 1
+        }
+        i += 1
+    }
+    sorted
+}
+
+/// relative_entry formats a child name relative to the overlay root, appending "/" for plain directories.
+priv fn relative_entry(prefix: str, name: str, is_plain_dir: bool) -> str {
+    let rel = if prefix.is_empty() { name.clone() } else { "$prefix/$name" }
+    if is_plain_dir { "$rel/" } else { rel }
+}
+
+/// mount_listing inspects overlay and overlay/cvar_unlocker without following symlinks or junctions.
+pub fn mount_listing<F: DiagFs>(mut fs: F, overlay: Option<str>, limit: u64 = DEFAULT_MOUNT_LIMIT) -> MountListing {
+    // Return absent when no overlay directory was supplied or it is not a directory.
+    let .Some(raw_root) = overlay else { return MountListing { present: false } }
+    let root = normalize_slash(raw_root)
+    if root.is_empty() || !fs.ctrl_diag_is_dir(root) { return MountListing { present: false } }
+
+    // Walk the overlay root and its cvar_unlocker subdirectory in sorted order.
+    let scan_dirs: [(str, str); 2] = [
+        (root.clone(), ""),
+        (path_join(root, "cvar_unlocker"), "cvar_unlocker"),
+    ]
+    let entries: Vec<str> = []
+    let truncated = false
+    for (dir_path, rel_prefix) in scan_dirs {
+        if !fs.ctrl_diag_is_plain(dir_path) { continue }
+        let .Some(raw_children) = fs.ctrl_diag_list_dir(dir_path) else { continue }
+        let children = sort_casefold(raw_children)
+        for child_name in children {
+            if entries.len() >= limit {
+                truncated = true
+                break
+            }
+            let child_path = path_join(dir_path, child_name)
+            let is_plain_dir = fs.ctrl_diag_is_dir(child_path) && fs.ctrl_diag_is_plain(child_path)
+            entries.push(relative_entry(rel_prefix, child_name, is_plain_dir))
+        }
+        if truncated { break }
+    }
+    MountListing { present: true, entries, truncated }
+}

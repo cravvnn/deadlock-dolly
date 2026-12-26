@@ -1,0 +1,63 @@
+namespace dolly
+
+/// run_replay_serve launches the live JSONL replay stream server over stdio via dolly_host.replay.
+pub fn run_replay_serve(
+    dem_path: str, ring_path: str, ring_cap: u64,
+) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    // Open or create the shared-memory file ring and serve stdio JSONL control lines.
+    let byte_len = dolly_replay.ipc.size_for(ring_cap)
+    let owner = try { dolly_host.replay.open_file_ring(ring_path, byte_len)? } catch {
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("Could not open replay ring file: $path")
+            return EXIT_RUNTIME
+        },
+    }
+    let mem = dolly_host.replay.FileRingMemory {
+        path: owner.memory.path.clone(), byte_len: owner.memory.byte_len,
+        handle: owner.memory.handle, is_fallback: owner.memory.is_fallback,
+        fallback_bytes: owner.memory.fallback_bytes.clone(),
+    }
+    defer { let _ = (try dolly_host.replay.FileRingOwner.close(move owner)).ok() }
+
+    // Initialize ReplayStreamServer and pump stdio until EOF or close.
+    let srv = try { dolly_host.replay.open_replay_server(mem, ring_cap, dem_path, "stub.dem", 0)? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("Could not initialize replay stream server.")
+            return EXIT_RUNTIME
+        },
+    }
+    try { dolly_host.replay.serve_replay_stdio(mut srv)? } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("Replay stream server I/O error.")
+            return EXIT_RUNTIME
+        },
+    }
+    0
+}
+
+/// format_replay_repair reads source via dolly_host.replay.OsRepairHost, repairs it, and writes output without overwriting.
+pub fn format_replay_repair(source: str, output: str) -> str needs { std.sys.Fs } fails { blood_cli.ExitError } {
+    // Read source replay bytes and stamp through OsRepairHost.
+    let host = dolly_host.replay.OsRepairHost {}
+    let _stamp = try { host.repair_file_stamp(source)? } catch {
+        dolly_replay.lift.repair.RepairError { message } => fail runtime_err(message),
+    }
+    let raw = try { host.repair_read_all(source)? } catch {
+        dolly_replay.lift.repair.RepairError { message } => fail runtime_err(message),
+    }
+
+    // Repair bytes and write exclusively to output.
+    let repaired = try { dolly_replay.lift.repair.repair_bytes(raw)? } catch {
+        dolly_replay.lift.repair.RepairError { message } => fail refused(message),
+    }
+    try { host.repair_write_new(output, repaired.bytes)? } catch {
+        dolly_replay.lift.repair.RepairError { message } => fail refused(message),
+    }
+    let st = repaired.stats
+    "repaired: $output\npatched_records: ${st.patched_records}\ncleared_flags: ${st.cleared_flags}\nbyte_delta: ${st.byte_delta}\n"
+}
+
+/// runtime_err wraps message in an EXIT_RUNTIME blood_cli.ExitError.
+priv fn runtime_err(message: str) -> blood_cli.ExitError {
+    blood_cli.ExitError { code: EXIT_RUNTIME, message: message.clone() }
+}

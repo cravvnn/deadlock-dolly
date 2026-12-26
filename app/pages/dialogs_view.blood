@@ -1,0 +1,120 @@
+/// Modal dialogs (Error, Unsaved/ThreeChoice, SeasonalMap, MatchFetch, ScreenshotCard) and toast overlay.
+namespace dolly_app
+
+/// draw_modal_overlay renders the active modal dialog over a 65% dark scrim when one is open.
+pub fn draw_modal_overlay(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    if s.active_dialog is .None { return }
+    let scrim = v.style(ui.Style {
+        bg: .Some(c_scrim()),
+        overlay: true,
+        pad: ui.Insets.all(24.0),
+    })
+    let dialog_box = v.style(ui.Style {
+        bg: .Some(c_bg()),
+        border: .Some(c_card_edge_pinned()),
+        border_w: 1.0,
+        radius: 10.0,
+        pad: ui.Insets.all(22.0),
+    })
+    v.stack("modal_scrim", ui.Box { style: scrim, w: .Fill, h: .Fill, align: .Center, justify: .Center }) { mut v =>
+        v.col("modal_box", ui.Box { style: dialog_box, w: .Fixed(460.0), h: .Hug, gap: 12.0 }) { mut v =>
+            match s.active_dialog.clone() {
+                .None => {},
+                .Error(err) => draw_error_modal(err, mut v),
+                .Unsaved(choice) => draw_unsaved_modal(choice, mut v),
+                .Seasonal(sea) => draw_seasonal_modal(sea, mut v),
+                .MatchFetch(mf) => draw_match_fetch_modal(mf, mut v),
+                .Screenshot => draw_screenshot_modal(s, mut v),
+            }
+        }
+    }
+}
+
+/// draw_error_modal renders an ErrorDialogState prompt with dismiss action.
+priv fn draw_error_modal(err: dolly_ui.app.dialogs.ErrorDialogState, mut v: ui.View<DollyMsg>) {
+    section_heading(mut v, "err_t", err.title)
+    hint_line(mut v, "err_m", err.message)
+    v.row("err_btns", ui.Box { w: .Fill, h: .Hug, justify: .End, gap: 8.0 }) { mut v =>
+        dolly_btn(mut v, "err_ok", "Close", true, .DialogClose)
+    }
+}
+
+/// draw_unsaved_modal renders the ThreeChoiceDialogState prompt before losing unsaved work.
+priv fn draw_unsaved_modal(dlg: dolly_ui.app.dialogs.ThreeChoiceDialogState, mut v: ui.View<DollyMsg>) {
+    section_heading(mut v, "us_t", dlg.title)
+    hint_line(mut v, "us_m", dlg.message)
+    v.row("us_btns", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        dolly_btn_sm(mut v, "us_keep", dlg.third_label, false, .DialogResolveUnsaved(.Third))
+        v.space()
+        dolly_btn_danger(mut v, "us_disc", dlg.second_label, .DialogResolveUnsaved(.Second))
+        dolly_btn(mut v, "us_save", dlg.first_label, true, .DialogResolveUnsaved(.First))
+    }
+}
+
+/// draw_seasonal_modal renders the SeasonalMapDialogState cache download prompt.
+priv fn draw_seasonal_modal(sea: dolly_ui.app.dialogs.SeasonalMapDialogState, mut v: ui.View<DollyMsg>) {
+    section_heading(mut v, "sea_t", sea.title_text())
+    let detail = match sea.phase.clone() {
+        .IdleReady(bytes) => "Cached size: ${dolly_ui.app.dialogs.format_seasonal_size(bytes)}",
+        .IdleMissing => "Download pre-winter map files to disable seasonal snow in replays.",
+        .AwaitingQr => "Approve the Steam login QR code to continue.",
+        .Downloading(msg) => msg,
+        .Failed(msg) => msg,
+    }
+    hint_line(mut v, "sea_m", detail)
+    v.row("sea_btns", ui.Box { w: .Fill, h: .Hug, justify: .End, gap: 8.0 }) { mut v =>
+        dolly_btn_sm(mut v, "sea_close", "Close", false, .DialogClose)
+        dolly_btn(mut v, "sea_go", sea.primary_button_label(), true, .DialogClose)
+    }
+}
+
+/// draw_match_fetch_modal renders the MatchFetchDialogState replay download dialog.
+priv fn draw_match_fetch_modal(mf: dolly_ui.app.dialogs.MatchFetchDialogState, mut v: ui.View<DollyMsg>) {
+    // Render Match ID field, optional validation error, and action buttons.
+    section_heading(mut v, "mf_dt", "Fetch Deadlock Match Replay")
+    let sf = field_spec(mut v, 260.0)
+    v.field("mf_id", "Match ID", mf.match_id_input, sf, { move raw => DollyMsg.DialogMatchFetchSetId(move raw) })
+    let err_msg = if mf.phase.clone() is .Failed(msg) { msg } else { "" }
+    error_banner(mut v, "mf_err", err_msg)
+    v.row("mf_btns", ui.Box { w: .Fill, h: .Hug, justify: .End, gap: 8.0 }) { mut v =>
+        dolly_btn_sm(mut v, "mf_cancel", "Cancel", false, .DialogClose)
+        dolly_btn(mut v, "mf_start", "Download replay", true, .DialogMatchFetchStart)
+    }
+}
+
+/// draw_screenshot_modal renders ScreenshotCardState guards and depth EXR toggle.
+priv fn draw_screenshot_modal(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    section_heading(mut v, "sc_dt", "Capture High-Res Still")
+    hint_line(mut v, "sc_size", dolly_ui.app.dialogs.screenshot_size_text(.Some((s.export.width, s.export.height))))
+    dolly_toggle_chip(mut v, "sc_depth", "Include EXR depth", s.screenshot.include_depth, .DialogScreenshotToggleDepth)
+    v.row("sc_btns", ui.Box { w: .Fill, h: .Hug, justify: .End, gap: 8.0 }) { mut v =>
+        dolly_btn_sm(mut v, "sc_cancel", "Close", false, .DialogClose)
+        dolly_btn(mut v, "sc_go", "Capture still", true, .DialogScreenshotCapture)
+    }
+}
+
+/// draw_toast_strip renders queued transient notifications inside the footer area when present.
+pub fn draw_toast_strip(s: DollyAppState, mut v: ui.View<DollyMsg>) {
+    // Show the newest toast notification above the footer when the queue is non-empty.
+    if s.shell.toasts.len() == 0 { return }
+    let idx = s.shell.toasts.len() - 1
+    let item = s.shell.toasts[idx].clone()
+    let border_col = match item.kind {
+        .Info => c_accent(),
+        .Warn => c_warn(),
+        .Error => c_danger(),
+    }
+    let bar = v.style(ui.Style {
+        bg: .Some(c_panel()),
+        border: .Some(border_col),
+        border_w: 1.0,
+        radius: 4.0,
+        pad: ui.Insets.xy(10.0, 5.0),
+    })
+    let fg = txt_style(mut v, c_text(), 11.5, ui.FACE_MEDIUM)
+    v.row("toast_bar", ui.Box { style: bar, w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+        v.text("t_msg", item.message, fg)
+        v.space()
+        dolly_btn_sm(mut v, "t_dismiss", "Dismiss", false, .DismissToast(item.id))
+    }
+}

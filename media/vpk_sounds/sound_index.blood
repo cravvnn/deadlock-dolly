@@ -1,0 +1,59 @@
+namespace dolly_media.vpk_sounds
+
+/// SOUND_INDEX is the name of the file with the list.
+pub const SOUND_INDEX: str = "vpk_sounds.idx"
+
+/// INDEX_MARK starts a file with the list of sounds.
+priv const INDEX_MARK: str = "DLYVSIDX"
+
+/// INDEX_VERSION is the version of the file's format.
+priv const INDEX_VERSION: str = "3"
+
+/// MAX_SOUNDS is the largest number of sounds in a list.
+priv const MAX_SOUNDS: u64 = 250000
+
+/// to_index returns the content of the file with the list.
+pub fn SoundCatalog.to_index(catalog: SoundCatalog) -> str {
+    let out = dolly_media.vpk_particles.index_header(INDEX_MARK, INDEX_VERSION, catalog.archive, catalog.rows.len())
+    for row in catalog.rows {
+        // A sound outside a conversation has no name and turn zero.
+        let conversation = if row.turn is .Some(turn) { turn.conversation.clone() } else { "" }
+        out.push("${row.id}\t${row.category.label()}\t${row.hero}\t${dolly_media.vpk_particles.index_field(row.hero_name)}\t")
+        out.push("${conversation}\t${turn_number(row)}\t${dolly_media.vpk_particles.index_field(row.name)}\t")
+        out.push("${row.path}\t${dolly_media.vpk_particles.index_field(row.transcript)}\n")
+    }
+    out
+}
+
+/// from_index reads the content of a file with a list. It returns none for a damaged file or another format.
+pub fn SoundCatalog.from_index(text: str) -> Option<SoundCatalog> {
+    // Check the header.
+    if !text.ends_with("\n") { return .None }
+    let lines = std.text.split(text, "\n")
+    let .Some(header) = dolly_media.vpk_particles.read_index_header(lines[0], INDEX_MARK, INDEX_VERSION) else { return .None }
+    if header.count != lines.len() - 2 || header.count > MAX_SOUNDS { return .None }
+
+    // Read the rows.
+    let rows: Vec<SoundRow> = []
+    for line in lines[1..lines.len() - 1] {
+        let .Some(row) = read_sound_row(line, rows.len()) else { return .None }
+        rows.push(row)
+    }
+    .Some(SoundCatalog.from_rows(header.archive, move rows))
+}
+
+/// read_sound_row reads the row with a number.
+priv fn read_sound_row(line: str, id: u64) -> Option<SoundRow> {
+    // Check the fields.
+    let fields = std.text.split(line, "\t")
+    if fields.len() != 9 || fields[0] != "$id" || !is_sound_path(fields[7]) { return .None }
+    let .Some(category) = SoundCategory.from_label(fields[1]) else { return .None }
+    let .Some(number) = dolly_media.vpk_particles.index_number(fields[5]) else { return .None }
+
+    // Return the row.
+    let turn: Option<ConversationTurn> = if fields[4].is_empty() { .None } else { .Some(ConversationTurn { conversation: fields[4].clone(), turn: number }) }
+    .Some(SoundRow {
+        id, category, hero: fields[2].clone(), hero_name: fields[3].clone(), turn, name: fields[6].clone(), path: fields[7].clone(),
+        transcript: fields[8].clone(),
+    })
+}

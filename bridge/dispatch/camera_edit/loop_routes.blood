@@ -1,0 +1,170 @@
+namespace dolly_bridge
+
+/// ReplayMarks is what Dolly remembers about a replay beside the shot: a part to repeat, and bookmarks.
+@derive(Copy, Eq)
+pub struct ReplayMarks {
+    /// is_available is true when a replay is open.
+    pub is_available: bool = false,
+    /// is_read_only is true when a newer Dolly has saved the marks.
+    pub is_read_only: bool = false,
+    /// has_loop is true when the loop has a start and an end.
+    pub has_loop: bool = false,
+    /// exports_loop is true when videos show only the part between them.
+    pub exports_loop: bool = false,
+}
+
+/// MarkEdit is a change to the marks.
+@derive(Eq)
+pub enum MarkEdit {
+    /// SetLoopStart sets where the loop starts.
+    SetLoopStart {
+        /// tick is the moment, or nothing for the one that the game shows.
+        tick: Option<u32>,
+    },
+    /// SetLoopEnd sets where the loop ends.
+    SetLoopEnd {
+        /// tick is the moment, or nothing for the one that the game shows.
+        tick: Option<u32>,
+    },
+    /// TurnLoop turns the loop on or off.
+    TurnLoop {
+        /// is_on is the choice, or nothing to change it.
+        is_on: Option<bool>,
+    },
+    /// ClearLoop forgets the loop.
+    ClearLoop,
+    /// SetLoop sets both ends of the loop.
+    SetLoop {
+        /// start is the first tick.
+        start: u32,
+        /// end is the last tick.
+        end: u32,
+    },
+    /// AddBookmark sets a bookmark, or changes the one that is already there.
+    AddBookmark {
+        /// tick is the moment.
+        tick: u32,
+        /// label is its name, or empty.
+        label: str,
+        /// color is the number of its color, from 0 to 7.
+        color: u32,
+    },
+    /// RemoveBookmark removes the bookmark at a moment.
+    RemoveBookmark {
+        /// tick is the moment.
+        tick: u32,
+    },
+    /// ExportLoop chooses whether videos show only the loop.
+    ExportLoop {
+        /// is_on is the choice.
+        is_on: bool,
+    },
+    /// DismissResume takes the offer to go on at the last moment away.
+    DismissResume,
+}
+
+/// need_choice returns a whole number from 0 to `high`, or asks for a valid one.
+priv fn need_choice(value: f64, high: i64, what: str) -> u32 fails { BridgeError } { need_whole(value, 0, high, "Choose a valid $what.")?.to_u32() }
+
+/// route_marks handles the actions for the loop and the bookmarks of the replay. It returns false for other actions.
+priv fn route_marks<H: EditorHost>(mut host: H, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // Only these actions are for the marks.
+    let actions = [
+        "set_loop_in", "set_loop_out", "toggle_loop_region", "clear_loop_region", "set_loop_range", "set_demo_marker", "remove_demo_marker",
+        "set_export_loop_range", "dismiss_demo_resume",
+    ]
+    if !(actions.any({ name => name == action })) { return false }
+    if marks_refusal(host, action) is .Some(reason) {
+        tell_marks(mut host, reason)
+        return true
+    }
+    let edit = mark_edit(action, event)?
+    if edit is .TurnLoop { .. } {
+        if !host.replay_marks().has_loop {
+            tell_marks(mut host, "Set In ([) and Out (]) first.")
+            return true
+        }
+    }
+
+    // The fast replay engine repeats the loop by itself, and it needs a while to learn about a new one.
+    let is_loop = match edit { .SetLoopStart { .. } | .SetLoopEnd { .. } | .TurnLoop { .. } | .ClearLoop | .SetLoop { .. } => true, _ => false }
+    if is_loop && host.editor_activity().has_fast_replay {
+        let _ = host.start_task(.EditMarks { edit })
+        return true
+    }
+    let refusal: Option<str> = try { host.edit_marks(edit)?; .None } catch { BridgeError { message } => .Some(message.clone()) }
+    finish_mark_edit(mut host, edit, refusal)
+    true
+}
+
+/// marks_refusal returns why the marks cannot change now, or nothing.
+priv fn marks_refusal<H: EditorHost>(host: H, action: str) -> Option<str> {
+    // The first reason that applies is the most useful one.
+    let activity = host.editor_activity()
+    if activity.is_on_stage { return .Some("A live stage has no replay to loop.") }
+    let marks = host.replay_marks()
+    if !marks.is_available { return .Some("Open a replay to set a loop region or bookmarks.") }
+    if marks.is_read_only { return .Some("This replay's workspace is read-only here (it was saved by a newer Dolly).") }
+    if action == "dismiss_demo_resume" || !activity.is_shooting() { return .None }
+    .Some("Stop playback or recording before changing the loop or bookmarks.")
+}
+
+/// tell_marks shows a message, and sends the marks and the state of the editor to the game.
+priv fn tell_marks<H: EditorHost>(mut host: H, message: str) {
+    EditorHost.show_message(mut host, message)
+    host.publish_marks()
+    host.publish_editor()
+}
+
+/// mark_edit returns the change that an event asks for.
+priv fn mark_edit(action: str, event: EditorEvent) -> MarkEdit fails { BridgeError } {
+    let value = event.value
+    match action {
+        "set_loop_in" | "set_loop_out" => {
+            // The game sends -1 for the moment that it shows.
+            let sent = need_whole(value, -1, LAST_TICK, "Choose a valid replay tick.")?
+            let tick: Option<u32> = if sent < 0 { .None } else { .Some(sent.to_u32()) }
+            if action == "set_loop_in" { .SetLoopStart { tick } } else { .SetLoopEnd { tick } }
+        },
+        "toggle_loop_region" => {
+            let mode = need_choice(value, 2, "loop toggle")?
+            .TurnLoop { is_on: if mode == 2 { .None } else { .Some(mode == 1) } }
+        },
+        "clear_loop_region" => {
+            let _ = need_choice(value, 0, "loop command")?
+            .ClearLoop
+        },
+        "set_loop_range" => {
+            let _ = need_choice(value, 0, "loop command")?
+            if event.pose.len() < 2 { fail refused("A loop range needs In and Out.") }
+            .SetLoop { start: need_choice(event.pose[0], LAST_TICK, "loop In tick")?, end: need_choice(event.pose[1], LAST_TICK, "loop Out tick")? }
+        },
+        "set_demo_marker" => {
+            // The name fills the rest of the pose.
+            let tick = need_choice(value, LAST_TICK, "replay tick")?
+            let color = need_choice(if event.pose.len() > 0 { event.pose[0] } else { 0.0 }, 7, "bookmark colour")?
+            .AddBookmark { tick, label: if event.pose.len() >= 7 { parse_label_pose(event.pose[1..7])? } else { "" }, color }
+        },
+        "remove_demo_marker" => .RemoveBookmark { tick: need_choice(value, LAST_TICK, "replay tick")? },
+        "set_export_loop_range" => .ExportLoop { is_on: need_choice(value, 1, "range export toggle")? == 1 },
+        _ => {
+            let _ = need_choice(value, 0, "resume command")?
+            .DismissResume
+        },
+    }
+}
+
+/// finish_mark_edit shows what became of a change. `refusal` says why it failed, or is nothing.
+pub fn finish_mark_edit<H: EditorHost>(mut host: H, edit: MarkEdit, refusal: Option<str>) {
+    // Most changes are visible in the game without a message.
+    let message: Option<str> = if refusal is .Some(reason) { .Some(reason.clone()) } else {
+        match edit {
+            .ExportLoop { .. } => .Some(if host.replay_marks().exports_loop { "Exports record the In/Out range." } else { "Exports record the whole shot." }),
+            .RemoveBookmark { .. } => .Some("Bookmark removed."),
+            _ => .None,
+        }
+    }
+    if message is .Some(text) { EditorHost.show_message(mut host, text) }
+    host.publish_marks()
+    host.publish_editor()
+}

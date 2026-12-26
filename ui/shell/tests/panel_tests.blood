@@ -1,0 +1,202 @@
+namespace dolly_ui.shell
+
+/// PanelStep is an edit of the panel and then a refresh.
+@derive(Eq)
+priv struct PanelStep {
+    /// session starts a new panel when it changes.
+    session: u64,
+    /// edit is what the person does first. The numbers are in replay_panel_edit.
+    edit: u32,
+    /// typed is the text that the person types.
+    typed: str,
+    /// focus is where the person types during the refresh: 1 for a loop field and 2 for the notes.
+    focus: u32,
+    /// live is 0 without a replay, 1 with only its workspace and 2 with a stream.
+    live: u32,
+    /// tick is the current tick, or -1.
+    tick: i64,
+    /// total is the length, or -1.
+    total: i64,
+    /// flags are 1 for paused, 2 for exporting and 4 for a loop.
+    flags: u32,
+    /// hidden are the HIDE bits, with others that the panel ignores.
+    hidden: u32,
+    /// start is the first tick of the loop, or -1.
+    start: i64,
+    /// end is the last tick of the loop, or -1.
+    end: i64,
+    /// marks chooses a list of bookmarks.
+    marks: u32,
+    /// notes are the saved notes.
+    notes: str,
+    /// reason says why the last replay did not start.
+    reason: str,
+    /// headline is the line at the top.
+    headline: str,
+    /// shown is what else the panel shows, and then the commands and errors.
+    shown: str,
+}
+
+/// known reads a tick from the table.
+priv fn known(tick: i64) -> Option<i64> { if tick < 0 { .None } else { .Some(tick) } }
+
+/// step_status returns the status of a step.
+priv fn step_status(step: PanelStep) -> ReplayStatus {
+    let stream = ReplayStream {
+        tick: known(step.tick), total_ticks: known(step.total), is_paused: step.flags & 1 != 0, is_exporting: step.flags & 2 != 0, hidden: step.hidden,
+    }
+    let bookmarks: Vec<Bookmark> = match step.marks {
+        0 => [],
+        1 => [Bookmark { tick: 5 }],
+        _ => [Bookmark { tick: 1234567, label: "Ace" }, Bookmark { tick: 12, label: "x" }],
+    }
+    ReplayStatus {
+        stream: if step.live == 2 { .Some(stream) } else { .None }, has_workspace: step.live == 1, reason: step.reason.clone(),
+        loop_part: LoopRegion { is_on: step.flags & 4 != 0, start: known(step.start), end: known(step.end) }, bookmarks, notes: step.notes.clone(),
+    }
+}
+
+/// command_text writes a command like the table.
+priv fn command_text(command: PanelCommand) -> str {
+    match command {
+        .Hide(bits) => "hide $bits",
+        .Loop(part) => "loop ${part.is_on} ${part.start ?? -1} ${part.end ?? -1}",
+        .Step(ticks) => "step $ticks",
+        .PlayPause => "play",
+        .Seek(tick) => "seek $tick",
+        .AddBookmark(bookmark) => "add ${bookmark.tick} ${bookmark.label}",
+        .RemoveBookmark(tick) => "remove $tick",
+        .SaveNotes(notes) => "notes $notes",
+    }
+}
+
+/// answer_text writes the answer of a loop edit like the table.
+priv fn answer_text(answer: Result<Option<PanelCommand>, str>) -> str {
+    match answer {
+        .Ok(command) => if command is .Some(found) { command_text(found) } else { "" },
+        .Err(message) => "error $message",
+    }
+}
+
+/// replay_panel_edit does an edit of the table: 1 and 2 type in the loop fields, 3 types notes, 4 checks the loop, 5 sets In and 6 hides neutrals.
+priv fn replay_panel_edit(mut panel: ReplayPanel, step: PanelStep) -> str {
+    match step.edit {
+        1 => { panel.loop_in = step.typed.clone() },
+        2 => { panel.loop_out = step.typed.clone() },
+        3 => { if panel.is_editable { panel.notes = step.typed.clone() } },
+        4 => { return answer_text(panel.toggle_loop()) },
+        5 => { return answer_text(panel.set_mark(.In, 77)) },
+        6 => { if panel.toggle_hidden(HIDE_NEUTRALS) is .Some(command) { return command_text(command) } },
+        _ => {},
+    }
+    ""
+}
+
+/// ink_name returns the name of the color of the dot.
+priv fn ink_name(ink: dolly_ui.Color) -> str {
+    if ink == dolly_ui.DESKTOP.warn { "warn" } else if ink == dolly_ui.DESKTOP.status_busy { "status_busy" } else { "dim" }
+}
+
+/// panel_text writes what the panel shows like the table.
+priv fn panel_text(panel: ReplayPanel, news: [str]) -> str {
+    let rows: Vec<str> = [bookmark.row_text() for bookmark in panel.bookmarks]
+    let said: Vec<str> = [line.clone() for line in news if line != ""]
+    let parts: Vec<str> = [
+        panel.headline.tag.clone(), ink_name(panel.headline.ink), panel.loop_in.clone(), panel.loop_out.clone(), "${panel.is_loop_on}", "${panel.hidden}",
+        panel.notes.clone(), std.text.join(rows, "/"), std.text.join(said, "/"),
+    ]
+    std.text.join(parts, "|")
+}
+
+/// live_panel returns a panel with a stream and two bookmarks.
+priv fn live_panel() -> ReplayPanel {
+    let panel = ReplayPanel.new()
+    let marks: Vec<Bookmark> = [Bookmark { tick: 30, label: "a" }, Bookmark { tick: 20 }]
+    let _ = panel.refresh(ReplayStatus { stream: .Some(ReplayStream { tick: .Some(9) }), bookmarks: marks }, .Elsewhere)
+    panel
+}
+
+test "the panel shows and sends what the Python panel does" {
+    let panel = ReplayPanel.new()
+    let session: u64 = 0
+    for step in PANEL_STEPS {
+        if step.session != session { panel = ReplayPanel.new() }
+        session = step.session
+        let edit = replay_panel_edit(mut panel, step)
+        let focus: PanelFocus = match step.focus {
+            0 => .Elsewhere,
+            1 => .Loop,
+            _ => .Notes,
+        }
+        let unsaved = if panel.refresh(step_status(step), focus) is .Some(command) { command_text(command) } else { "" }
+        assert panel.headline.text == step.headline && panel_text(panel, [edit, unsaved]) == step.shown
+        assert panel.is_live == (step.live == 2) && panel.is_editable == (step.live > 0)
+    }
+}
+
+test "a panel without a replay sends nothing" {
+    let panel = ReplayPanel.new()
+    panel.bookmark_field = "kept"
+    assert panel.step(1).is_none() && panel.play_pause().is_none() && panel.toggle_hidden(HIDE_TROOPERS).is_none() && panel.hidden == 0
+    assert panel.toggle_loop() == .Ok(.None) && !panel.is_loop_on && panel.set_mark(.Out, 5) == .Ok(.None) && panel.loop_out == ""
+    assert panel.add_bookmark(5).is_none() && panel.bookmark_field == "kept" && panel.leave_notes().is_none()
+}
+
+test "a live panel steps and plays" {
+    let panel = live_panel()
+    assert panel.step(-1) == .Some(.Step(-1)) && panel.play_pause() == .Some(.PlayPause)
+}
+
+test "a workspace without a stream keeps the loop but not the transport" {
+    let panel = ReplayPanel.new()
+    assert panel.refresh(ReplayStatus { has_workspace: true }, .Elsewhere).is_none()
+    assert panel.step(1).is_none() && panel.play_pause().is_none()
+    assert panel.set_mark(.Out, 64) == .Ok(.None) && panel.loop_out == "64"
+    assert panel.toggle_loop() == .Ok(.Some(.Loop(LoopRegion { is_on: true, start: .Some(0), end: .Some(64) })))
+}
+
+test "a wrong loop turns itself off and says why" {
+    let panel = live_panel()
+    panel.loop_in = "64"
+    panel.loop_out = "64"
+    assert panel.toggle_loop() == .Err("Loop Out must be after Loop In.") && !panel.is_loop_on
+
+    // Without the loop, the ends may be in any order.
+    assert panel.apply_loop() == .Ok(.Some(.Loop(LoopRegion { start: .Some(64), end: .Some(64) })))
+    panel.loop_out = "x"
+    assert panel.apply_loop() == .Err("Loop Out must be a whole replay tick.")
+}
+
+test "ticks are whole and not negative" {
+    assert parse_tick(" 12 ", "T") == .Ok(12) && parse_tick("+7", "T") == .Ok(7) && parse_tick("-0", "T") == .Ok(0)
+    assert parse_tick("-3", "T") == .Err("T must not be negative.")
+    for text in ["", "-", "1.5", "1e3", "ten", "--1", "99999999999999999999"] { assert parse_tick(text, "T") == .Err("T must be a whole replay tick.") }
+}
+
+test "a bookmark is saved, opened and removed at its tick" {
+    // Nothing is selected at first.
+    let panel = live_panel()
+    assert panel.jump().is_none() && panel.remove().is_none()
+    panel.bookmark_field = "  Ace "
+    assert panel.add_bookmark(44) == .Some(.AddBookmark(Bookmark { tick: 44, label: "Ace" })) && panel.bookmark_field == ""
+
+    // Select the second row, and then a row that is not there.
+    panel.mark(1)
+    assert panel.marked() == .Some(1) && panel.jump() == .Some(.Seek(20)) && panel.remove() == .Some(.RemoveBookmark(20))
+    panel.mark(2)
+    assert panel.marked().is_none() && panel.jump().is_none()
+
+    // Another list clears the selection, and the same list keeps it.
+    panel.mark(0)
+    let same = panel.bookmarks.clone()
+    let _ = panel.refresh(ReplayStatus { has_workspace: true, bookmarks: same }, .Elsewhere)
+    assert panel.marked() == .Some(0)
+    let _ = panel.refresh(ReplayStatus { has_workspace: true, bookmarks: [Bookmark { tick: 1 }] }, .Elsewhere)
+    assert panel.marked().is_none()
+}
+
+test "notes are saved once" {
+    let panel = live_panel()
+    panel.notes = "hello"
+    assert panel.leave_notes() == .Some(.SaveNotes("hello")) && panel.leave_notes().is_none()
+}

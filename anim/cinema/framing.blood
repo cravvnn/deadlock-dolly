@@ -1,0 +1,209 @@
+namespace dolly_anim.cinema
+
+/// THIRDS is the flag of the rule of thirds grid.
+priv const THIRDS: u32 = 1
+/// CROSS is the flag of the center cross.
+priv const CROSS: u32 = 2
+/// SAFE is the flag of the title safe frame.
+priv const SAFE: u32 = 4
+/// EXTENDED marks flags that carry more than the original on or off.
+priv const EXTENDED: u32 = 0x8000
+/// ASPECT_SHIFT is the position of the three aspect bits.
+priv const ASPECT_SHIFT: u32 = 4
+/// OPACITY_SHIFT is the position of the seven opacity bits.
+priv const OPACITY_SHIFT: u32 = 8
+/// OPACITY_MASK selects the opacity after shifting.
+priv const OPACITY_MASK: u32 = 0x7F
+/// SOCIAL_SHIFT is the position of the two social safe area bits.
+priv const SOCIAL_SHIFT: u32 = 16
+/// ALLOWED holds every bit that extended flags may use.
+priv const ALLOWED: u32 = 0x3FFF7
+/// ASPECTS lists the mattes in wire order. Append only.
+pub const ASPECTS: [Aspect; 8] = [
+    Aspect.Off, Aspect.Scope, Aspect.TwoToOne, Aspect.Flat, Aspect.Wide, Aspect.Vertical, Aspect.Academy, Aspect.Square,
+]
+/// SOCIAL_SAFES lists the social safe areas in wire order. Append only.
+pub const SOCIAL_SAFES: [SocialSafe; 4] = [SocialSafe.Off, SocialSafe.TikTok, SocialSafe.Reels, SocialSafe.Shorts]
+
+/// Aspect is the shape of the matte over the viewport.
+@derive(Copy, Eq)
+pub enum Aspect {
+    /// Off shows no matte.
+    Off,
+    /// Scope is 2.39:1.
+    Scope,
+    /// TwoToOne is 2.00:1.
+    TwoToOne,
+    /// Flat is 1.85:1.
+    Flat,
+    /// Wide is 16:9.
+    Wide,
+    /// Vertical is 9:16.
+    Vertical,
+    /// Academy is 4:3.
+    Academy,
+    /// Square is 1:1.
+    Square,
+}
+
+/// label returns the name shown to the user.
+pub fn Aspect.label(aspect: Aspect) -> str {
+    match aspect {
+        .Off => "Off",
+        .Scope => "2.39:1 Scope",
+        .TwoToOne => "2.00:1",
+        .Flat => "1.85:1",
+        .Wide => "16:9",
+        .Vertical => "9:16",
+        .Academy => "4:3",
+        .Square => "1:1 Square",
+    }
+}
+
+/// ratio returns the width divided by the height, or none without a matte.
+pub fn Aspect.ratio(aspect: Aspect) -> Option<f64> {
+    match aspect {
+        .Off => .None,
+        .Scope => .Some(2.39),
+        .TwoToOne => .Some(2.0),
+        .Flat => .Some(1.85),
+        .Wide => .Some(16.0 / 9.0),
+        .Vertical => .Some(9.0 / 16.0),
+        .Academy => .Some(4.0 / 3.0),
+        .Square => .Some(1.0),
+    }
+}
+
+/// index returns the wire number.
+pub fn Aspect.index(aspect: Aspect) -> u32 {
+    match aspect {
+        .Off => 0,
+        .Scope => 1,
+        .TwoToOne => 2,
+        .Flat => 3,
+        .Wide => 4,
+        .Vertical => 5,
+        .Academy => 6,
+        .Square => 7,
+    }
+}
+
+/// SocialSafe is the app whose buttons the safe area avoids.
+@derive(Copy, Eq)
+pub enum SocialSafe {
+    /// Off shows no safe area.
+    Off,
+    /// TikTok avoids the TikTok interface.
+    TikTok,
+    /// Reels avoids the Instagram Reels interface.
+    Reels,
+    /// Shorts avoids the YouTube Shorts interface.
+    Shorts,
+}
+
+/// label returns the name shown to the user.
+pub fn SocialSafe.label(social: SocialSafe) -> str {
+    match social {
+        .Off => "Off",
+        .TikTok => "TikTok",
+        .Reels => "Reels",
+        .Shorts => "Shorts",
+    }
+}
+
+/// index returns the wire number.
+pub fn SocialSafe.index(social: SocialSafe) -> u32 {
+    match social {
+        .Off => 0,
+        .TikTok => 1,
+        .Reels => 2,
+        .Shorts => 3,
+    }
+}
+
+/// FramingGuide is the set of lines drawn over the viewport to help frame a shot.
+@derive(Copy, Eq)
+pub struct FramingGuide {
+    /// thirds shows the rule of thirds grid.
+    pub thirds: bool = true,
+    /// cross shows the center cross.
+    pub cross: bool = true,
+    /// safe shows the title safe frame.
+    pub safe: bool = false,
+    /// aspect is the matte.
+    pub aspect: Aspect = Aspect.Off,
+    /// opacity is the strength of the lines and matte in percent.
+    pub opacity: u32 = 75,
+    /// social_safe is the social safe area, which shows only with another guide.
+    pub social_safe: SocialSafe = SocialSafe.Off,
+}
+
+/// is_active reports whether the guide draws anything.
+pub fn FramingGuide.is_active(guide: FramingGuide) -> bool { guide.thirds || guide.cross || guide.safe || guide.aspect != .Off }
+
+/// framing_flags returns the flags that show a guide, or zero when it is hidden. The default guide keeps the original flag 1.
+pub fn framing_flags(enabled: bool, guide: FramingGuide) -> u32 {
+    // Keep the two values that older builds know.
+    if !enabled || !guide.is_active() { return 0 }
+    if guide == (FramingGuide {}) { return 1 }
+
+    // Pack everything else into its own bits.
+    let lines = (if guide.thirds { THIRDS } else { 0 }) | (if guide.cross { CROSS } else { 0 }) | (if guide.safe { SAFE } else { 0 })
+    let opacity = (guide.opacity & OPACITY_MASK) << OPACITY_SHIFT
+    EXTENDED | lines | guide.aspect.index() << ASPECT_SHIFT | opacity | guide.social_safe.index() << SOCIAL_SHIFT
+}
+
+/// are_valid_framing_flags reports whether flags are ones that `framing_flags` could return.
+pub fn are_valid_framing_flags(flags: u32) -> bool {
+    if flags & EXTENDED == 0 { return flags <= 1 }
+    flags & ~ALLOWED == 0 && (flags >> OPACITY_SHIFT & OPACITY_MASK) <= 100
+}
+
+/// decode_framing_flags returns the guide that flags show, or none when they are invalid or show nothing.
+pub fn decode_framing_flags(flags: u32) -> Option<FramingGuide> {
+    // Read the original on or off.
+    if !are_valid_framing_flags(flags) { return .None }
+    if flags & EXTENDED == 0 { return if flags == 1 { .Some(FramingGuide {}) } else { .None } }
+
+    // Read the extended bits.
+    let guide = FramingGuide {
+        thirds: flags & THIRDS != 0,
+        cross: flags & CROSS != 0,
+        safe: flags & SAFE != 0,
+        aspect: ASPECTS[(flags >> ASPECT_SHIFT & 7).to_u64()],
+        opacity: flags >> OPACITY_SHIFT & OPACITY_MASK,
+        social_safe: SOCIAL_SAFES[(flags >> SOCIAL_SHIFT & 3).to_u64()],
+    }
+    if guide.is_active() { .Some(guide) } else { .None }
+}
+
+/// Rect is an area of the viewport in pixels.
+@derive(Copy, Eq)
+pub struct Rect {
+    /// left is the left edge.
+    pub left: f64,
+    /// top is the top edge.
+    pub top: f64,
+    /// right is the right edge.
+    pub right: f64,
+    /// bottom is the bottom edge.
+    pub bottom: f64,
+}
+
+/// matte_rect returns the largest centered area of a viewport with the matte's shape, or the whole viewport without one.
+pub fn matte_rect(width: f64, height: f64, aspect: Aspect) -> Rect {
+    // Keep the whole viewport without a matte or a size.
+    let whole = Rect { left: 0.0, top: 0.0, right: width, bottom: height }
+    let .Some(ratio) = aspect.ratio() else { return whole }
+    if width <= 0.0 || height <= 0.0 { return whole }
+
+    // Trim the sides of a wider viewport and the top and bottom of a narrower one.
+    if width / height > ratio {
+        let inner = height * ratio
+        let left = (width - inner) * 0.5
+        return Rect { left, top: 0.0, right: left + inner, bottom: height }
+    }
+    let inner = width / ratio
+    let top = (height - inner) * 0.5
+    Rect { left: 0.0, top, right: width, bottom: top + inner }
+}

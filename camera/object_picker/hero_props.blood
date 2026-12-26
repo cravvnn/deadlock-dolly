@@ -1,0 +1,81 @@
+namespace dolly_camera.object_picker
+
+/// HeroProp is a thing that a character can hold.
+pub struct HeroProp {
+    /// label is the name to show.
+    pub label: str,
+    /// model is the path of its model.
+    pub model: str,
+    /// point is the attach point that holds it.
+    pub point: str,
+    /// position is where it sits at the attach point.
+    pub position: [f64; 3] = [3.0, 0.0, 0.0],
+}
+
+/// HERO_PROPS lists the things to hold. The game reads the place in this list, so new entries go at the end.
+pub const HERO_PROPS: [HeroProp; 27] = [
+HeroProp { label: "Hook Hand", model: "models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c", point: "hand_R", position: [2.0, 0.0, 0.0] },
+    HeroProp { label: "Sticky Bomb", model: "models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c", point: "hand_L", position: [4.0, 0.0, 0.0] },
+    HeroProp { label: "Chain", model: "models/heroes_wip/punkgoat/punkgoat_chain.vmdl_c", point: "hand_L" },
+    HeroProp { label: "Nail", model: "models/heroes_wip/punkgoat/punkgoat_nail.vmdl_c", point: "hand_R" },
+    HeroProp { label: "Bat Base", model: "models/heroes_wip/punkgoat/punkgoat_bat_base.vmdl_c", point: "hand_R" },
+    HeroProp { label: "Hat", model: "models/heroes_staging/astro/astro_hat.vmdl_c", point: "head", position: [0.0, 0.0, 0.0] },
+    HeroProp { label: "Hourglass", model: "models/heroes_staging/chrono/chrono_hourglass.vmdl_c", point: "hand_L" },
+    HeroProp { label: "Dagger", model: "models/heroes_staging/shiv/shiv_dagger_model.vmdl_c", point: "hand_L" },
+    HeroProp { label: "Knight Shield", model: "models/heroes_wip/chessmaster/chessmaster_knightshield.vmdl_c", point: "hand_L" },
+    HeroProp { label: "Bell", model: "models/heroes_wip/doorman/doorman_bell.vmdl_c", point: "hand_L" },
+    HeroProp { label: "Sword", model: "models/heroes_wip/bookworm/bookworm_sword.vmdl_c", point: "hand_R" },
+    HeroProp { label: "Shield", model: "models/heroes_wip/bookworm/bookworm_shield.vmdl_c", point: "hand_L" },
+    HeroProp { label: "Bottle", model: "models/heroes_wip/werewolf/werewolf_bottle.vmdl_c", point: "hand_L" },
+    HeroProp { label: "Bola", model: "models/heroes_wip/werewolf/werewolf_bola.vmdl_c", point: "hand_R" },
+    HeroProp { label: "Ampoule", model: "models/heroes_wip/nurse/nurse_ampoule.vmdl_c", point: "hand_R" },
+    HeroProp { label: "Leech Jar", model: "models/heroes_wip/nurse/nurse_leech_jar.vmdl_c", point: "hand_L" },
+    HeroProp { label: "Pizza", model: "models/heroes_wip/ratking/ratking_pizza_prop.vmdl_c", point: "hand_L" },
+    HeroProp { label: "Grenade", model: "models/heroes_wip/ratking/ratking_grenade.vmdl_c", point: "hand_R" },
+    HeroProp { label: "Canister", model: "models/heroes_wip/mcginnis/healing_canister/healing_canister.vmdl_c", point: "hand_L" },
+    HeroProp { label: "Arrow", model: "models/heroes_staging/archer/archer_arrow.vmdl_c", point: "hand_R" },
+    HeroProp { label: "Pillow", model: "models/heroes_wip/familiar/familiar_pillow.vmdl_c", point: "hand_L" },
+    HeroProp { label: "Pigeon", model: "models/heroes_wip/baba/baba_pigeon.vmdl_c", point: "hand_L" },
+    HeroProp { label: "Haze Dagger", model: "models/abilities/haze_dagger_model.vmdl_c", point: "hand_L" },
+    HeroProp { label: "Riot Shield", model: "models/weapons/shieldguy/shieldguy_shield.vmdl_c", point: "hand_L" },
+    HeroProp { label: "Frag Grenade", model: "models/weapons/grenade/grenade.vmdl_c", point: "hand_R" },
+    HeroProp { label: "Vindicta Drone", model: "models/weapons/hornet/hornet_drone.vmdl_c", point: "head", position: [0.0, 0.0, 0.0] },
+    HeroProp { label: "Abrams Tome", model: "models/heroes_staging/atlas_detective_v2/book_fx_model.vmdl_c", point: "hand_L" },
+]
+
+/// STOCK_COPIES is the folder of the copies that Dolly makes of the models of the game.
+priv const STOCK_COPIES: str = "models/dolly_stock/"
+
+/// CHARACTER_FOLDERS lists the folders that hold characters.
+priv const CHARACTER_FOLDERS: [str; 5] = ["models/heroes/", "models/heroes_wip/", "models/heroes_staging/", "models/npc/", "models/npc_units/"]
+
+/// plain_path returns a model path in lower case, with the original path for a copy.
+priv fn plain_path(model: str) -> str {
+    let path = std.text.lower(model.replace("\\", "/"))
+    if path.starts_with(STOCK_COPIES) { "models/${path[STOCK_COPIES.len()..path.len()]}" } else { path }
+}
+
+/// is_same_model reports whether two paths name the same model, with or without the "_c" of a compiled one.
+priv fn is_same_model(first: str, second: str) -> bool { source_path(first) == source_path(second) }
+
+/// source_path returns the plain path of a model without the "_c" of a compiled one.
+priv fn source_path(model: str) -> str {
+    let path = plain_path(model)
+    if path.ends_with(".vmdl_c") { path[0..path.len() - 2].clone() } else { path }
+}
+
+/// is_model_file reports whether a path names a compiled model.
+priv fn is_model_file(model: str) -> bool { std.text.lower(model).ends_with(".vmdl_c") }
+
+/// is_character_model reports whether a model has a skeleton to pose. The things that a hero holds lie in the same folders but have none.
+pub fn is_character_model(model: str) -> bool {
+    let path = plain_path(model)
+    if !CHARACTER_FOLDERS.any({ folder => path.starts_with(folder) }) || path.contains("/helper/") || path.contains("_hero_select") { return false }
+    !HERO_PROPS.any({ prop => prop.model == path })
+}
+
+/// is_prop_model reports whether a model is the one of an entry of HERO_PROPS.
+pub fn is_prop_model(prop: u64, model: str) -> bool { prop < HERO_PROPS.len() && is_same_model(model, HERO_PROPS[prop].model) }
+
+/// can_hold reports whether a character can hold an entry of HERO_PROPS. A thing cannot hold itself.
+pub fn can_hold(model: str, prop: u64) -> bool { prop < HERO_PROPS.len() && !is_same_model(model, HERO_PROPS[prop].model) }

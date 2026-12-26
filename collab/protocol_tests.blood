@@ -1,0 +1,187 @@
+namespace dolly_collab
+
+/// error_code returns the code of the error that decoding a message raises, or none when it decodes.
+priv fn error_code(frame: [u8]) -> Option<ErrorCode> {
+    try {
+        let _ = decode_message(frame)?
+        Option<ErrorCode>.None
+    } catch {
+        ProtocolError { code, .. } => .Some(code)
+    }
+}
+
+/// canonical returns the canonical form of JSON text, or the word refused.
+priv fn canonical(text: str) -> str {
+    try { canonical_json(parse_json(text)?)? } catch { ProtocolError { .. } => "refused" }
+}
+
+/// FakeHasher joins its inputs, which shows what a real hasher would receive.
+@derive(Copy)
+priv struct FakeHasher {}
+
+impl PasscodeHasher for FakeHasher {
+    /// derive_key returns the salt and passcode.
+    fn derive_key(hasher: FakeHasher, passcode: str, salt: str) -> str { "$salt/$passcode" }
+}
+
+test "json: numbers get their canonical spelling" {
+    let cases = [
+        ("0.0", "0.0"), ("-0.0", "-0.0"), ("-0", "0"), ("2.50", "2.5"), ("1E5", "100000.0"), ("1e15", "1000000000000000.0"), ("1e16", "1e+16"),
+        ("1.5e16", "1.5e+16"), ("1e22", "1e+22"), ("0.0001", "0.0001"), ("0.00001", "1e-05"), ("1.234e-7", "1.234e-07"), ("5e-324", "5e-324"),
+        ("1.7976931348623157e308", "1.7976931348623157e+308"), ("1e100", "1e+100"), ("-1e-10", "-1e-10"),
+        ("123456789012345678901234567890", "123456789012345678901234567890"),
+    ]
+    for pair in cases { std.r#test.assert_eq_str(pair.0, canonical(pair.0), pair.1) }
+    for bad in ["1e400", "NaN", "01", "\"\\ud800\"", "[1] x", "", "\"a\tb\""] { std.r#test.assert_eq_str(bad, canonical(bad), "refused") }
+}
+
+test "json: canonical text sorts keys, keeps the last duplicate and escapes little" {
+    let text = r#"{"b":[1,2.50,-0,1E5,-0.0,1e16,1e-5],"a":"x\u00e9\u0001\b\/\u007f\ud83d\ude00\n\r\t\f\"\\","b":[3,1.0]}"#
+    let del = std.text.from_scalar(127)
+    assert canonical(text) == "{\"a\":\"xé\\u0001\\b/$del😀\\n\\r\\t\\f\\\"\\\\\",\"b\":[3,1.0]}"
+    assert encode_json(parse_json(text)?, .Inserted)?.starts_with("{\"b\":[3,1.0],\"a\":")
+}
+
+test "protocol: names round trip and roles have the right powers" {
+    for kind in MESSAGE_TYPES { assert MessageType.from_name(kind.name()) == .Some(kind) }
+    for code in ERROR_CODES { assert ErrorCode.from_name(code.name()) == .Some(code) }
+    for role in ROLES { assert Role.from_name(role.name()) == .Some(role) }
+    assert MessageType.from_name("future").is_none() && ErrorCode.from_name("").is_none() && Role.from_name("Host").is_none()
+    assert Role.Host.can_write() && Role.Editor.can_write() && !Role.Viewer.can_write()
+    assert !Role.Host.is_assignable() && Role.Editor.is_assignable() && Role.Viewer.is_assignable()
+    let host_only = [kind.name() for kind in MESSAGE_TYPES if kind.is_host_only()]
+    assert std.text.join(host_only, " ") == "role workshop kick summon"
+    assert CloseCode.TooBig.number() == 1009 && CloseCode.BadRequest.number() == 4000 && CloseCode.RateLimited.number() == 4008
+}
+
+test "protocol: messages encode and decode" {
+    let ping = decode_message("{\"t\":\"ping\",\"ts\":5}")?
+    assert encode_message(ping, MAX_FRAME_BYTES)? == "{\"t\":\"ping\",\"ts\":5}"
+    let large = std.json.object()
+    large.push("t", json_from_text("op"))
+    large.push("blob", json_from_text(std.text.repeat("x", MAX_FRAME_BYTES)))
+    let refused = try encode_message(large.finish(), MAX_FRAME_BYTES)
+    assert refused == .Err(ProtocolError { code: .TooLarge, message: "op message exceeds 262144 bytes" })
+    assert (try encode_message(parse_json("{\"x\":1}")?, 100)).is_err()
+    assert (try encode_message(parse_json("{\"t\":1}")?, 100)).is_err()
+    for bad in ["{", "[]", "5", "{\"t\":\"x\",\"s\":\"\\ud800\"}"] { assert error_code(bad) == .Some(.BadRequest) }
+    assert error_code(b"\xff") == .Some(.BadRequest)
+    let error = error_message(.Locked, "Locked by A")
+    error.push("uid", json_from_uint(3))
+    assert encode_message(error.finish(), MAX_FRAME_BYTES)? == "{\"t\":\"err\",\"code\":\"locked\",\"msg\":\"Locked by A\",\"uid\":3}"
+}
+
+test "protocol: the frame limit counts UTF-8 bytes" {
+    let characters = MAX_FRAME_BYTES / 2 + 16
+    let large = "{\"t\":\"x\",\"s\":\"${std.text.repeat("é", characters)}\"}"
+    assert std.text.char_count(large) < MAX_FRAME_BYTES
+    assert error_code(large) == .Some(.TooLarge)
+    assert error_code("{\"t\":\"x\",\"s\":\"${std.text.repeat("é", 1000)}\"}").is_none()
+}
+
+test "protocol: loose values are clamped" {
+    let ideographic = std.text.from_scalar(0x3000)
+    let hard = std.text.from_scalar(0xa0)
+    assert clamp_string(json_from_text("  abcd "), 3, "fb") == "abc"
+    assert clamp_string(json_from_text("${ideographic}é${hard}x"), 3, "fb") == "é${hard}x"
+    assert clamp_string(json_from_text(" \n "), 3, "fb") == ""
+    assert clamp_string(json_from_uint(5), 3, "fb") == "fb"
+    for pair in [("0", 0.0f64), ("1.5", 1.5), ("86400", 86400.0)] { assert clamp_seconds(parse_json(pair.0)?) == .Some(pair.1) }
+    for bad in ["86400.1", "-1", "true", "\"1\"", "null", "1e400"] { assert clamp_seconds(parse_json(bad)?).is_none() }
+}
+
+test "room: codes normalize and generate" {
+    for text in ["dolly-ab3xyz", " AB3 XYZ ", "DOLLY-AB3-XYZ"] { assert normalize_room_code(text) == .Some("AB3XYZ") }
+    assert format_room_code("ab3xyz") == .Some("DOLLY-AB3XYZ")
+    for bad in ["AB3XY", "AB3XYZ7", "AB0XYZ", "ABIXYZ", "AB1XYZ", "", "DOLLY-", "ABCDé", "éééé"] {
+        assert !is_room_code(bad)
+        assert format_room_code(bad).is_none()
+    }
+
+    let seen: Set<str> = Set.new()
+    for value in 0..256 {
+        let byte = value.to_u8()
+        let code = generate_room_code([byte, byte ^ 1, 7, 31, 32, 255])
+        assert normalize_room_code(code) == .Some(code.clone())
+        seen.insert(move code)
+    }
+    assert seen.len() == 32
+    assert ROOM_ALPHABET.len() == 32 && !ROOM_ALPHABET.contains("0") && !ROOM_ALPHABET.contains("1") && !ROOM_ALPHABET.contains("I") && !ROOM_ALPHABET.contains("O")
+}
+
+test "room: limits, colors and the relay match every other peer" {
+    assert MAX_FRAME_BYTES == 256 * 1024 && MAX_PEERS == 8 && LOCK_TTL_MS == 15_000 && MAX_STATE_BYTES == 12 * 1024 * 1024
+    let colors: Set<u32> = Set.new()
+    for color in PEER_COLORS {
+        assert color & 0xff == 0xff
+        colors.insert(color)
+    }
+    assert colors.len() == 8
+    assert peer_color(9) == PEER_COLORS[1]
+    assert relay_url(" ") == DEFAULT_RELAY_URL && relay_url(" wss://x ") == "wss://x"
+}
+
+test "room: passcodes are checked through the hasher" {
+    let entropy: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 255]
+    let salt = new_salt(entropy)
+    assert salt == "000102030405060708090a0b0c0d0eff"
+    let digest = FakeHasher {}.derive_key("open sesame", salt)
+    assert verify_passcode(FakeHasher {}, "open sesame", salt, digest)
+    assert !verify_passcode(FakeHasher {}, "open sesam", salt, digest)
+    assert !verify_passcode(FakeHasher {}, "open sesamE", salt, digest)
+    assert !verify_passcode(FakeHasher {}, "open sesame", "other", digest)
+    assert verify_passcode(FakeHasher {}, "", salt, "") && !verify_passcode(FakeHasher {}, "x", salt, "")
+}
+
+test "keys: the grammar accepts what this version writes" {
+    for key in [
+        "scene:7", "rig:abc", "anim_strip:1", "anim_pose:x", "anim_move:m", "anim_fx:f", "anim_cut:c", "anim_marker:m", "anim_meta", "cam:k",
+        "weather:preset", "atmo:sky_tint", "stage:meta", "post_fx:lut", "fx_filter:hidden", "tl:1:meta", "scene:__proto__",
+    ] { std.r#test.assert_msg(is_valid_key(key), key) }
+    for key in ["scene:", "scene", "bogus:1", "weather:nope", "atmo:fog", "stage:other", "", "scene:a\nb", "tl:1:meta\n", ":x"] {
+        std.r#test.assert_msg(!is_valid_key(key), key)
+    }
+    assert is_wire_key("bogus:1") && is_wire_key(std.text.repeat("é", 256)) && !is_wire_key(std.text.repeat("x", 257))
+    assert !is_valid_key("scene:${std.text.repeat("x", 300)}")
+    for key in RESERVED_KEYS { assert !is_wire_key(key) && (try validate_wire_key(key)).is_err() && (try validate_key(key)).is_err() }
+    assert key_namespace("stage:meta") == "stage:meta" && key_namespace("rig:1:ik") == "rig" && key_namespace("x") == "x"
+}
+
+test "keys: scene and rig keys share an object's lock" {
+    for pair in [("scene:42", 42u64), ("rig:42", 42), ("scene:42:pose", 42), ("rig:7/ik", 7), ("rig:7.ik", 7)] { assert lock_uid_for_key(pair.0) == .Some(pair.1) }
+    for key in ["scene:abc", "scene:0", "cam:3", "stage:meta", "scene:42x", "scene:", "scene:42\n"] { assert lock_uid_for_key(key).is_none() }
+    assert lock_uid("7")? == 7 && lock_uid("rig:7:ik")? == 7
+    for bad in ["cam:k", "scene:abc", "0", "-3", ""] { assert (try lock_uid(bad)).is_err() }
+}
+
+test "keys: IDs are positive safe integers" {
+    for text in ["5", "\"5\"", "\"005\""] { assert uid_from_json(parse_json(text)?) == .Some(5) }
+    for text in ["0", "-1", "\"x\"", "1.5", "5.0", "true", "null", "1152921504606846976", "\"\"", "\"+5\"", "\"99999999999999999999999\""] {
+        std.r#test.assert_msg(uid_from_json(parse_json(text)?).is_none(), text)
+    }
+    assert parse_uid("9007199254740991") == .Some(MAX_SAFE_INT) && parse_uid("9007199254740992").is_none()
+}
+
+test "keys: timeline keys split into owner and mirrored key" {
+    let cases: Vec<(str, u64, str)> = [
+        ("tl:1:meta", 1, "anim_meta"), ("tl:1:cinema", 1, "anim_cinema"), ("tl:1:speed", 1, "anim_speed"), ("tl:1:strip:a:b", 1, "anim_strip:a:b"),
+        ("tl:9007199254740991:cam:k", 9_007_199_254_740_991, "cam:k"),
+    ]
+    for case in cases {
+        assert split_timeline_key(case.0) == .Some(TimelineKey { owner: case.1, key: case.2.clone() })
+        assert timeline_key(case.1, case.2) == .Some(case.0.clone())
+        assert timeline_owner(case.0) == .Some(case.1)
+    }
+    for key in [
+        "tl:1:meta:x", "tl:0:meta", "tl:01:meta", "tl:1:strip:", "tl:1:strip", "tl:9007199254740992:cam:k", "tl:1:bogus:x", "tl:1:cut:a\nb", "tl:x:cam:k",
+        "tl:12345678901234567:cam:k", "tl:1:CAM:k", "tl:", "tl:1", "tl::meta",
+    ] { std.r#test.assert_msg(split_timeline_key(key).is_none(), key) }
+    assert timeline_key(1, "scene:7").is_none() && timeline_key(1, "strip").is_none()
+    assert timeline_owner("tl:3:future:x") == .Some(3) && timeline_owner("tl:x:cam:k").is_none() && timeline_owner("cam:3").is_none()
+}
+
+test "keys: peers write their own timelines and the host writes all" {
+    assert may_write_key("scene:1", 2, .Editor) && may_write_key("tl:2:meta", 2, .Editor) && may_write_key("tl:2:meta", 1, .Host)
+    assert !may_write_key("tl:2:meta", 3, .Editor) && !may_write_key("tl:x:meta", 1, .Host)
+    assert may_write_key("stage:timeline_push", 1, .Host) && !may_write_key("stage:timeline_push", 1, .Editor)
+}

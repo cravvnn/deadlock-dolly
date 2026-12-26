@@ -1,0 +1,71 @@
+namespace dolly_replay.to_stage
+
+/// StageEase is how a value moves from one key to the next.
+@derive(Copy, Eq, Show)
+pub enum StageEase {
+    /// Linear moves at a constant speed.
+    Linear,
+    /// Smooth starts and ends slowly.
+    Smooth,
+    /// Step waits and then jumps.
+    Step,
+}
+
+/// name returns the name in a saved timeline.
+pub fn StageEase.name(ease: StageEase) -> str {
+    match ease {
+        .Linear => "linear",
+        .Smooth => "smooth",
+        .Step => "step",
+    }
+}
+
+/// from_name returns the ease with a name. Any other name means linear.
+pub fn StageEase.from_name(name: str) -> StageEase {
+    match name {
+        "smooth" => .Smooth,
+        "step" => .Step,
+        _ => .Linear,
+    }
+}
+
+/// StageChange is what a key sets on an actor.
+pub enum StageChange {
+    /// Pose sets the pose. The value is a pose that StageRules.read_pose returned.
+    Pose(std.json.Value),
+    /// Move sets the place and the look.
+    Move {
+        /// position is the place in the world.
+        position: [f64; 3],
+        /// angles are pitch, yaw and roll in degrees.
+        angles: [f64; 3],
+        /// scale is the size.
+        scale: f64,
+        /// is_visible says whether the actor shows.
+        is_visible: bool,
+    },
+}
+
+/// StageKey is a new key for the timeline.
+pub struct StageKey {
+    /// uid is the number of the actor.
+    pub uid: u32,
+    /// time_s is the time in seconds.
+    pub time_s: f64,
+    /// ease leads to the next key.
+    pub ease: StageEase,
+    /// change is what the key sets.
+    pub change: StageChange,
+}
+
+/// StageRules checks poses and edits timelines. The caller implements it with its rig and its timeline, so that both have one owner.
+/// Poses and timelines have the form in which a project saves them.
+pub trait StageRules {
+    /// read_pose checks a pose and returns it without the parts at rest. If is_old is true, a pose with edits but without a mode becomes Posed.
+    fn read_pose(rules: Self, pose: std.json.Value, is_old: bool) -> std.json.Value fails { StageError }
+    /// pose_rows returns how many rows of the block for the game a checked pose needs.
+    fn pose_rows(rules: Self, pose: std.json.Value) -> u64 fails { StageError }
+    /// capture_keys adds keys to a timeline in the given order and then sets its length. A key replaces the one at its time.
+    /// Null or an empty object stands for a new timeline.
+    fn capture_keys(rules: Self, timeline: std.json.Value, keys: [StageKey], duration_s: f64) -> std.json.Value fails { StageError }
+}

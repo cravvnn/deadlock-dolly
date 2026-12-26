@@ -1,0 +1,183 @@
+namespace dolly_media.blender
+
+/// RootKey is where an object stands in one frame.
+@derive(Eq)
+pub struct RootKey {
+    /// frame is the number of the frame.
+    pub frame: i64,
+    /// position is its place.
+    pub position: [f64; 3],
+    /// angles are its pitch, yaw and roll in degrees.
+    pub angles: [f64; 3],
+    /// scale is its size along each axis.
+    pub scale: [f64; 3],
+}
+
+/// BoneKey is how a bone stands in one frame.
+@derive(Eq)
+pub struct BoneKey {
+    /// frame is the number of the frame.
+    pub frame: i64,
+    /// turn is its rotation as w, x, y and z.
+    pub turn: Option<[f64; 4]> = .None,
+    /// position is its place, in the game's units.
+    pub position: Option<[f64; 3]> = .None,
+}
+
+/// ObjectMotion is how an object and its bones move.
+@derive(Eq)
+pub struct ObjectMotion {
+    /// roots are the places of the object, sorted by frame.
+    pub roots: Vec<RootKey> = [],
+    /// bones maps the name of each bone to its keys, sorted by frame.
+    pub bones: Map<str, Vec<BoneKey>> = Map.new<str, Vec<BoneKey>>(),
+}
+
+/// turn_of returns the rotation for a pitch, a yaw and a roll in degrees as w, x, y and z.
+pub fn turn_of(angles: [f64; 3]) -> [f64; 4] {
+    // Take half of each angle.
+    let half = std.f64.PI / 180.0 * 0.5
+    let (sp, cp) = std.f64.sin_cos(angles[0] * half)
+    let (sy, cy) = std.f64.sin_cos(angles[1] * half)
+    let (sr, cr) = std.f64.sin_cos(angles[2] * half)
+
+    // Turn around the roll first, then the pitch, then the yaw.
+    [cr * cp * cy + sr * sp * sy, sr * cp * cy - cr * sp * sy, cr * sp * cy + sr * cp * sy, cr * cp * sy - sr * sp * cy]
+}
+
+/// numbers_at returns the numbers in a JSON list, or none if any member is not a number.
+priv fn numbers_at(value: std.json.Value) -> Option<Vec<f64>> {
+    let .List { items } = value else { return .None }
+    let numbers: Vec<f64> = []
+    for i in 0..items.len() {
+        let .Some(number) = items[i].as_f64() else { return .None }
+        numbers.push(number)
+    }
+    .Some(numbers)
+}
+
+/// three_at returns the first three numbers in a member that holds a list.
+priv fn three_at(value: std.json.Value, name: str) -> Option<[f64; 3]> {
+    let .Some(member) = value.get_view(name) else { return .None }
+    let .Some(numbers) = numbers_at(member) else { return .None }
+    if numbers.len() < 3 { .None } else { .Some([numbers[0], numbers[1], numbers[2]]) }
+}
+
+/// frame_of returns the frame of a key in the timeline.
+priv fn frame_of(key: std.json.Value, fps: f64) -> i64 {
+    let time = if key.get_view("time_s") is .Some(member) { member.as_f64() ?? 0.0 } else { 0.0 }
+    (time * fps).round_ties_even().to_i64()
+}
+
+/// is_for says whether a key in the timeline belongs to an object. The number of the object can also be text.
+priv fn is_for(key: std.json.Value, uid: u64) -> bool {
+    let .Some(member) = key.get_view("uid") else { return false }
+    let text = member.as_str() ?? ""
+    if text.is_empty() { member.as_f64() == .Some(uid.to_f64()) } else { text == "$uid" }
+}
+
+/// bone_key reads how a bone stands: three angles in degrees, or an object with a rotation or angles and a place.
+priv fn bone_key(value: std.json.Value, frame: i64) -> Option<BoneKey> {
+    // Three angles are the usual form.
+    if value is .List { .. } {
+        let numbers = numbers_at(value) ?? []
+        if numbers.len() < 3 { return .None }
+        return .Some(BoneKey { frame, turn: .Some(turn_of([numbers[0], numbers[1], numbers[2]])) })
+    }
+
+    // A key from a replay has the rotation itself.
+    let key = BoneKey { frame, position: three_at(value, "pos") }
+    let quat: Vec<f64> = if value.get_view("quat") is .Some(member) { numbers_at(member) ?? [] } else { [] }
+    if quat.len() == 4 { key.turn = .Some([quat[0], quat[1], quat[2], quat[3]]) } else if three_at(value, "angles") is .Some(angles) {
+        key.turn = .Some(turn_of(angles))
+    }
+    if key.turn.is_none() && key.position.is_none() { .None } else { .Some(key) }
+}
+
+/// put_key adds a key to a sorted list. It replaces a key with the same frame.
+priv fn put_key(mut keys: Vec<BoneKey>, move key: BoneKey) {
+    let at = keys.len()
+    while at > 0 && keys[at - 1].frame > key.frame { at -= 1 }
+    if at > 0 && keys[at - 1].frame == key.frame { keys[at - 1] = key } else {
+        keys.push(key)
+        for i in 1..keys.len() - at { keys.swap(keys.len() - i, keys.len() - i - 1) }
+    }
+}
+
+/// add_pose adds a key for every bone in a pose.
+priv fn ObjectMotion.add_pose(mut motion: ObjectMotion, pose: std.json.Value, frame: i64) {
+    let .Some(bones) = pose.get_view("bones") else { return }
+    let .Object { keys, values } = bones else { return }
+    for i in 0..keys.len() {
+        // A value that is no pose does not count.
+        let .Some(key) = bone_key(values[i], frame) else { continue }
+        let track = motion.bones.lookup(keys[i]) ?? []
+        put_key(mut track, key)
+        motion.bones.insert(keys[i].clone(), track)
+    }
+}
+
+/// from_timeline reads the keys of an object in the timeline. Without any key for its bones, the object keeps its own pose.
+pub fn ObjectMotion.from_timeline(timeline: std.json.Value, object: SceneObject, fps: f64) -> ObjectMotion {
+    // Read the places. The last key in a frame counts.
+    let motion = ObjectMotion {}
+    let roots: Map<i64, RootKey> = Map.new<i64, RootKey>()
+    for key in keys_of(timeline, "moves", object.uid) {
+        let frame = frame_of(key, fps)
+        roots.insert(frame, root_key(key, object, frame))
+    }
+    motion.roots = [root.clone() for root in roots.values_view()]
+    motion.roots.sort_by({ a, b => a.frame.cmp(b.frame) })
+
+    // Read the poses. A bone that a pose leaves out stands at rest in its frame.
+    let poses = keys_of(timeline, "poses", object.uid)
+    for key in poses { if key.get_view("pose") is .Some(pose) { motion.add_pose(pose, frame_of(key, fps)) } }
+    for name in motion.bones.keys_view().to_vec() {
+        let track = motion.bones.lookup(name) ?? []
+        for key in poses {
+            let frame = frame_of(key, fps)
+            if !track.any({ known => known.frame == frame }) { put_key(mut track, BoneKey { frame, turn: .Some([1.0, 0.0, 0.0, 0.0]) }) }
+        }
+        motion.bones.insert(name.clone(), track)
+    }
+    if motion.bones.len() == 0 { motion.add_pose(object.pose, 0) }
+    motion
+}
+
+/// keys_of returns the keys in one list of the timeline that belong to an object.
+priv fn keys_of(timeline: std.json.Value, name: str, uid: u64) -> Vec<std.json.Value> {
+    // A missing list has no keys.
+    let found: Vec<std.json.Value> = []
+    let .Some(member) = timeline.get_view(name) else { return found }
+    let .List { items } = member else { return found }
+    for i in 0..items.len() { if is_for(items[i], uid) { found.push(items[i].clone()) } }
+    found
+}
+
+/// root_key reads where an object stands. What the key leaves out stays as it is on the stage.
+priv fn root_key(key: std.json.Value, object: SceneObject, frame: i64) -> RootKey {
+    let one = if key.get_view("scale") is .Some(member) { member.as_f64() ?? size_of(object) } else { size_of(object) }
+    let scale = three_at(key, "scale") ?? [one, one, one]
+    RootKey { frame, position: three_at(key, "position") ?? object.position, angles: three_at(key, "angles") ?? object.angles, scale }
+}
+
+/// root_json returns a place for Dolly's script.
+priv fn root_json(key: RootKey) -> std.json.Value {
+    // The scale is always a list.
+    let out = std.json.object()
+    out.push("frame", whole_json(key.frame))
+    out.push("position", numbers_json(key.position))
+    out.push("angles", numbers_json(key.angles))
+    out.push("scale", numbers_json(key.scale))
+    out.finish()
+}
+
+/// bone_json returns how a bone stands for Dolly's script. It leaves out what the key does not say.
+priv fn bone_json(key: BoneKey) -> std.json.Value {
+    // Every key has a frame.
+    let out = std.json.object()
+    out.push("frame", whole_json(key.frame))
+    if key.turn is .Some(turn) { out.push("quat_wxyz", numbers_json(turn)) }
+    if key.position is .Some(position) { out.push("pos_u", numbers_json(position)) }
+    out.finish()
+}

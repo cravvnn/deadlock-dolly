@@ -1,0 +1,52 @@
+namespace dolly_replay.microdemo
+
+/// BASELINES is the string table that holds the first values of the entities of each class. Its keys are class numbers.
+priv const BASELINES: str = "instancebaseline"
+
+/// BaselineSet remembers the first values of entities for a TableSet, as dolly_replay.index.Baselines does for StringTables.
+/// It checks the stored bytes before each use, so one set can serve the replay and the client in turn.
+priv struct BaselineSet {
+    /// fields maps the number of a class to its values, for the classes that prepare_baselines has seen last.
+    priv fields: Map<u32, dolly_replay.entity.Fields> = Map.new<u32, dolly_replay.entity.Fields>(),
+    /// stored maps the number of a class to the bytes that the values come from.
+    priv stored: Map<u32, Vec<u8>> = Map.new<u32, Vec<u8>>(),
+}
+
+/// prepare_baselines makes the values of some classes right for some string tables. A class without a baseline gets none.
+/// It reads each key of one table once, and decodes only values that differ from those of the last time.
+priv fn prepare_baselines(
+    mut b: BaselineSet, model: dolly_replay.entity.Model, set: TableSet, classes: Set<u32>,
+) fails { dolly_replay.entity.EntityError } {
+    // Find the entries. The last one of a class counts.
+    if classes.is_empty() { return }
+    let names = Map.new<Vec<u8>, u32>()
+    for class in classes.items() { names.insert(std.bytes.of_str("$class"), class) }
+    let places = Map.new<u32, u64>()
+    let table = table_number(set, BASELINES) ?? set.tables.len()
+    if table < set.tables.len() {
+        for at in 0..set.tables[table].entries.len() {
+            if set.tables[table].entries[at] is .Some(entry) && names.lookup(entry.key) is .Some(class) { places.insert(class, at) }
+        }
+    }
+
+    // Decode the values that changed, and forget the classes without an entry.
+    for class in classes.items() {
+        let .Some(at) = places.lookup(class) else {
+            b.fields.remove(class)
+            b.stored.remove(class)
+            continue
+        }
+        let .Some(entry) = set.tables[table].entries[at] else { continue }
+        let bytes = entry.value.clone() ?? Vec.new<u8>()
+        if b.stored.get_view(class) is .Some(old) && old == bytes { continue }
+        b.fields.insert(class, dolly_replay.entity.decode_fields(model, .None, class, bytes)?)
+        b.stored.insert(class, bytes)
+    }
+}
+
+/// created_classes returns the classes of the entities that some entries create.
+priv fn created_classes(ops: [dolly_replay.entity.Op]) -> Set<u32> {
+    let classes = Set.new<u32>()
+    for op in ops { if op.action is .Create { class, .. } { classes.insert(class) } }
+    classes
+}

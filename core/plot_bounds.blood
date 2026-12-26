@@ -1,0 +1,47 @@
+namespace dolly_core
+
+/// PlotBounds maps shot time and channel values to a canvas rectangle and back.
+@derive(Copy, Eq)
+pub struct PlotBounds {
+    /// left is the canvas x of the start time.
+    pub left: f64,
+    /// top is the canvas y of the high value.
+    pub top: f64,
+    /// right is the canvas x of the end time.
+    pub right: f64,
+    /// bottom is the canvas y of the low value.
+    pub bottom: f64,
+    /// start is the first visible time in seconds.
+    pub start: f64,
+    /// end is the last visible time in seconds.
+    pub end: f64,
+    /// low is the channel value at the bottom edge.
+    pub low: f64,
+    /// high is the channel value at the top edge.
+    pub high: f64,
+}
+
+/// duration returns the visible time span in seconds.
+pub fn PlotBounds.duration(b: PlotBounds) -> f64 { b.end - b.start }
+
+/// point returns the canvas position of a value at a time, and fails when the value range is empty.
+pub fn PlotBounds.point(b: PlotBounds, time: f64, value: f64) -> (f64, f64) fails { std.DivByZero } {
+    (b.x_at(time), b.bottom - divide(value - b.low, b.high - b.low)? * (b.bottom - b.top))
+}
+
+/// x_at returns the canvas x of a time, treating an empty time range as one second.
+pub fn PlotBounds.x_at(b: PlotBounds, time: f64) -> f64 {
+    let span = if b.end > b.start { b.end - b.start } else { 1.0 }
+    b.left + (time - b.start) / span * (b.right - b.left)
+}
+
+/// time_at returns the time under a canvas x, treating an empty width as one pixel.
+pub fn PlotBounds.time_at(b: PlotBounds, x: f64) -> f64 {
+    let width = if b.right > b.left { b.right - b.left } else { 1.0 }
+    b.start + (x - b.left) / width * (b.end - b.start)
+}
+
+/// value_at returns the value under a canvas y, and fails when the plot has no height.
+pub fn PlotBounds.value_at(b: PlotBounds, y: f64) -> f64 fails { std.DivByZero } {
+    b.low + divide(b.bottom - y, b.bottom - b.top)? * (b.high - b.low)
+}

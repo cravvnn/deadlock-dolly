@@ -1,0 +1,21 @@
+namespace dolly_bridge
+
+/// Heartbeat tells the game that Dolly still runs. The game ends a shot when the beat stops.
+/// It never waits for the bridge: the host can beat ten times a second on a thread of its own.
+@derive(Eq)
+pub struct Heartbeat {
+    /// count is the number of beats.
+    priv count: u64 = 0,
+    /// is_stopped is true at the end of the session.
+    priv is_stopped: bool = false,
+}
+
+/// beat writes the next number. No other message touches its place.
+pub fn Heartbeat.beat<M: SharedMemory>(mut heartbeat: Heartbeat, mut memory: M) {
+    if heartbeat.is_stopped { return }
+    heartbeat.count = heartbeat.count.wrapping_add(1)
+    memory.set_atomic_long(32, heartbeat.count)
+}
+
+/// stop ends the beat. The host calls it before it frees the memory.
+pub fn Heartbeat.stop(mut heartbeat: Heartbeat) { heartbeat.is_stopped = true }

@@ -1,0 +1,24 @@
+namespace dolly_replay.index
+
+/// ReplayFile gives access to the bytes of a replay. A build reads them from disk.
+pub trait ReplayFile {
+    /// file_size returns the size of the file.
+    fn file_size(file: Self) -> u64
+
+    /// read_at returns the bytes from an offset on. The caller asks only for bytes inside the file.
+    fn read_at(mut file: Self, offset: u64, count: u64) -> Vec<u8> fails { IndexError }
+}
+
+/// ReplayBytes is a replay in memory.
+pub struct ReplayBytes {
+    /// bytes holds the whole file.
+    pub bytes: Vec<u8>,
+}
+
+impl ReplayFile for ReplayBytes {
+    /// file_size returns the size of the file.
+    fn file_size(file: ReplayBytes) -> u64 { file.bytes.len() }
+
+    /// read_at returns a copy of some bytes.
+    fn read_at(mut file: ReplayBytes, offset: u64, count: u64) -> Vec<u8> fails { IndexError } { file.bytes.view_of()[offset..offset + count].to_vec() }
+}

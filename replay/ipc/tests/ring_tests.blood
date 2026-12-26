@@ -1,0 +1,263 @@
+namespace dolly_replay.ipc
+
+/// new_ring returns an empty ring in plain memory.
+priv fn new_ring(capacity: u64) -> SharedRing<PlainMemory> fails { RingError } {
+    SharedRing.create(PlainMemory.new(size_for(capacity)), capacity, new_info())?
+}
+
+/// new_info returns the description of the replay in the tests.
+priv fn new_info() -> RingInfo {
+    RingInfo { tick_interval: 0.015625, total_ticks: 1000, server_pid: 7, stub_base: 64000, stub_name: "stub.dem", replay_name: "match.dem" }
+}
+
+/// envelope returns an envelope with the ticks of a record.
+priv fn envelope(tick: u32) -> dolly_replay.stream.Envelope {
+    dolly_replay.stream.Envelope { server_tick: 64000 + tick, replay_tick: tick, replay_time: 0.0, seek_seq: 0, flags: 0 }
+}
+
+/// packet returns the frame of a record whose size depends on its tick.
+priv fn packet(tick: u32) -> Vec<u8> {
+    let payload = Vec.filled<u8>(100 + tick.to_u64() * 37 % 500, (tick % 251).to_u8())
+    dolly_replay.stream.frame(dolly_replay.demofile.PACKET, tick, payload)
+}
+
+/// text_at returns the text at a place up to its zero.
+priv fn text_at(memory: PlainMemory, place: u64) -> str {
+    let end = place
+    while memory.bytes[end] != 0 { end += 1 }
+    std.text.from_utf8_lossy(memory.bytes.view_of()[place..end])
+}
+
+test "the header is where the client looks for it" {
+    // The places are those of the native client, and not taken from the constants.
+    let ring = new_ring(4096)?
+    let bytes: [u8] = ring.memory.bytes
+    assert std.text.from_utf8_lossy(bytes[..8]) == "DLYRSM01"
+    for (place, value) in [(8u64, 1u32), (12, 4096), (16, 4096), (20, 0), (24, 4096), (84, 0x3C800000), (88, 1000), (108, 7), (124, 64000)] {
+        assert std.bytes.load_u32_le(bytes, place) == value
+    }
+    for place in [64u64, 68, 92, 104, 140, 144] { assert std.bytes.load_u32_le(bytes, place) == 0xFFFFFFFF }
+    assert text_at(ring.memory, 256) == "stub.dem" && text_at(ring.memory, 768) == "match.dem"
+
+    // The numbers that the client counts start at zero.
+    assert ring.state() == dolly_replay.stream.RingState { capacity: 4096, read_pos: 0, write_pos: 0 }
+    for (place, value) in [(112u64, 2u32), (128, 3), (132, 5), (136, 7), (92, 11), (80, 2), (120, 9), (140, 12), (144, 64012)] {
+        ring.memory.store_u32(place, value)
+    }
+    let state = ring.state()
+    assert state.stalls == 2 && state.short_reads == 3 && state.refused_seeks == 5 && state.unexpected_calls == 7
+    assert state.demo_tick == .Some(11) && state.is_attached
+    assert ring.client_status() == 9 && ring.executed_ticks() == (Option.Some(12u32), Option.Some(64012u32))
+}
+
+test "a client opens only a ring that it knows" {
+    // The ring itself opens again with its content.
+    let ring = new_ring(4096)?
+    let end = ring.append(envelope(1), packet(1))?
+    let again = SharedRing.open(PlainMemory { bytes: ring.memory.bytes.clone() })?
+    assert again.state().write_pos == end && again.claim().is_some()
+
+    // Damage at each place has its own error.
+    for (place, value, wanted) in [
+        (0u64, 0u32, RingError.NotARing), (8, 2, RingError.BadVersion), (12, 64, RingError.BadVersion), (24, 64, RingError.BadVersion),
+        (16, 0, RingError.BadCapacity), (16, 5000, RingError.BadCapacity), (16, 8192, RingError.TooSmall),
+    ] {
+        let memory = PlainMemory { bytes: ring.memory.bytes.clone() }
+        memory.store_u32(place, value)
+        let opened = try SharedRing.open(move memory)
+        assert opened.is_err() && (opened is .Err(error) && error == wanted)
+    }
+}
+
+test "a ring needs a fitting size and short names" {
+    // The capacity must be a power of two.
+    for (size, capacity, wanted) in [
+        (8192u64, 2048u64, RingError.BadCapacity), (20000, 5000, RingError.BadCapacity), (8191, 4096, RingError.TooSmall), (10, 4096, RingError.TooSmall),
+    ] {
+        let made = try SharedRing.create(PlainMemory.new(size), capacity, new_info())
+        assert made is .Err(error) && error == wanted
+    }
+
+    // A name needs room for its zero.
+    let long = std.text.from_utf8_lossy(Vec.filled<u8>(512, 0x61))
+    let made = try SharedRing.create(PlainMemory.new(8192), 4096, RingInfo { stub_name: long, ..new_info() })
+    assert made is .Err(error) && error == .NameTooLong
+}
+
+test "records survive many turns around the ring" {
+    // The client claims a record whenever the next one does not fit.
+    let ring = new_ring(4096)?
+    let next: u32 = 0
+    for tick in 0u32..2000 {
+        let end: Option<u64> = try ring.append(envelope(tick), packet(tick))
+        while end.is_none() {
+            let .Some(record) = ring.claim() else { break }
+            assert record == Claimed { envelope: envelope(next), frame: packet(next) }
+            next += 1
+            end = try ring.append(envelope(tick), packet(tick))
+        }
+        assert end == .Some(ring.state().write_pos)
+    }
+    while ring.claim() is .Some(record) {
+        assert record == Claimed { envelope: envelope(next), frame: packet(next) }
+        next += 1
+    }
+
+    // The client says where it is.
+    let state = ring.state()
+    assert next == 2000 && state.write_pos > 40960 && state.unread() == 0 && state.demo_tick == .Some(1999)
+    assert ring.memory.load_u32(64) == 65999 && ring.memory.load_u32(68) == 1999 && ring.memory.load_u32(116) == 2000
+}
+
+test "a discard drops exactly the unread records" {
+    // The client has two of five records.
+    let ring = new_ring(65536)?
+    let ends: Vec<u64> = []
+    for tick in 0u32..5 { ends.push(ring.append(envelope(tick), packet(tick))?) }
+    assert ring.claim().is_some() && ring.claim().is_some()
+    assert ring.discard(9) == ends[1]
+    let state = ring.state()
+    assert state.unread() == 0 && state.generation == 1 && ring.memory.load_u64(56) == 9
+    assert ring.claim().is_none() && state.demo_tick == .Some(1)
+
+    // The next record comes after the discarded ones, and an empty discard does not count.
+    let wanted = dolly_replay.stream.Envelope { seek_seq: 9, flags: dolly_replay.stream.RECORD_SEEK, replay_time: 0.5, ..envelope(2) }
+    let _ = ring.append(wanted, packet(2))?
+    assert ring.claim() is .Some(record) && record.envelope == wanted
+    assert ring.discard(10) == ring.state().read_pos && ring.state().generation == 1
+}
+
+/// RacingMemory is memory whose other side moves the read position just before a swap.
+priv struct RacingMemory {
+    /// plain holds the bytes.
+    priv plain: PlainMemory,
+    /// moves holds the read positions to come. The last one comes first.
+    priv moves: Vec<u64> = [],
+}
+
+impl Memory for RacingMemory {
+    /// byte_count returns the number of bytes.
+    fn byte_count(memory: RacingMemory) -> u64 { memory.plain.byte_count() }
+
+    /// load_u32 returns a number.
+    fn load_u32(memory: RacingMemory, offset: u64) -> u32 { memory.plain.load_u32(offset) }
+
+    /// load_u64 returns a number.
+    fn load_u64(memory: RacingMemory, offset: u64) -> u64 { memory.plain.load_u64(offset) }
+
+    /// store_u32 stores a number.
+    fn store_u32(mut memory: RacingMemory, offset: u64, value: u32) { memory.plain.store_u32(offset, value) }
+
+    /// store_u64 stores a number.
+    fn store_u64(mut memory: RacingMemory, offset: u64, value: u64) { memory.plain.store_u64(offset, value) }
+
+    /// swap_u64 lets the other side go first.
+    fn swap_u64(mut memory: RacingMemory, offset: u64, expected: u64, value: u64) -> bool {
+        let move_to = try memory.moves.pop()
+        if move_to is .Ok(position) { memory.plain.store_u64(offset, position) }
+        memory.plain.swap_u64(offset, expected, value)
+    }
+
+    /// set_bits sets bits.
+    fn set_bits(mut memory: RacingMemory, offset: u64, bits: u32) { memory.plain.set_bits(offset, bits) }
+
+    /// clear_bits clears bits.
+    fn clear_bits(mut memory: RacingMemory, offset: u64, bits: u32) { memory.plain.clear_bits(offset, bits) }
+
+    /// load_bytes returns some bytes.
+    fn load_bytes(memory: RacingMemory, offset: u64, count: u64) -> Vec<u8> { memory.plain.load_bytes(offset, count) }
+
+    /// store_bytes stores some bytes.
+    fn store_bytes(mut memory: RacingMemory, offset: u64, bytes: [u8]) { memory.plain.store_bytes(offset, bytes) }
+}
+
+test "a record is claimed or discarded but never both" {
+    // The client claims two records while the server discards. The discard starts after them.
+    let ring = SharedRing.create(RacingMemory { plain: PlainMemory.new(size_for(4096)) }, 4096, new_info())?
+    let first = ring.append(envelope(1), packet(1))?
+    let second = ring.append(envelope(2), packet(2))?
+    let last = ring.append(envelope(3), packet(3))?
+    ring.memory.moves = [second, first]
+    assert ring.discard(4) == second && ring.state().read_pos == last && ring.state().generation == 1
+
+    // The server discards a record after the client has copied it.
+    let end = ring.append(envelope(5), packet(5))?
+    ring.memory.moves = [end]
+    assert ring.claim().is_none() && ring.state().demo_tick == .None
+}
+
+test "a damaged ring stops the client but not the server" {
+    // A size beyond the written bytes is no record.
+    let ring = new_ring(4096)?
+    let _ = ring.append(envelope(1), packet(1))?
+    ring.memory.store_u32(HEADER_BYTES, 5000)
+    assert ring.claim().is_none()
+    ring.memory.store_u32(HEADER_BYTES, 3)
+    assert ring.claim().is_none()
+
+    // A read position after the write position leaves room for records.
+    ring.memory.store_u64(40, 1 << 40)
+    assert ring.state().unread() == 0 && (try ring.append(envelope(2), packet(2))).is_ok()
+    let _ = ring.discard(1)
+    assert ring.state().unread() == 0 && ring.memory.load_u64(40) == ring.state().write_pos
+}
+
+test "a record must fit" {
+    // One never fits, and the other only once the client has claimed something.
+    let ring = new_ring(4096)?
+    let large = try ring.append(envelope(1), Vec.zeroed_u8(5000))
+    assert large is .Err(error) && error.message() == "ipc: record larger than the ring"
+    let _ = ring.append(envelope(1), Vec.zeroed_u8(4000))?
+    let full = try ring.append(envelope(2), Vec.zeroed_u8(100))
+    assert full is .Err(error) && error.message() == "ipc: ring full"
+}
+
+test "frames say what they hold" {
+    // The payload has sizes around each length of the number.
+    for size in [0u64, 1, 127, 128, 300000] {
+        let frame = dolly_replay.stream.frame(71, 1048576, Vec.zeroed_u8(size))
+        assert read_header(frame) is .Some(header) && header == FrameHeader { kind: 71, demo_tick: 1048576, payload: frame.len() - size }
+    }
+    for bytes in [b"\x07\x01\x05\x00".to_vec(), b"\x07\x01".to_vec(), b"\x07\x01\x00\x00".to_vec(), Vec.filled<u8>(12, 0xFF)] {
+        assert read_header(bytes).is_none()
+    }
+}
+
+/// mark returns a clock mark of a running clock.
+priv fn mark(replay_tick: u32, seconds: f32) -> dolly_replay.stream.MatchClock { dolly_replay.stream.MatchClock { replay_tick, seconds } }
+
+test "the clock gets a mark only when the client would be wrong" {
+    // Ten ticks later the clock shows what the client expects.
+    let ring = new_ring(4096)?
+    assert ring.clock_marks().is_empty()
+    ring.publish_clock(mark(25000, 300.5), true)
+    ring.publish_clock(mark(25010, 300.65625), false)
+    assert ring.clock_marks() == [mark(25000, 300.5)]
+
+    // A pause and a forced mark are new, and a paused clock stays.
+    let paused = dolly_replay.stream.MatchClock { is_paused: true, ..mark(25020, 300.8125) }
+    ring.publish_clock(paused, false)
+    ring.publish_clock(dolly_replay.stream.MatchClock { replay_tick: 25500, ..paused }, false)
+    ring.publish_clock(mark(60000, 847.375), true)
+    assert ring.clock_marks() == [mark(25000, 300.5), paused, mark(60000, 847.375)]
+
+    // A changed mark replaces the one for its tick. An equal one and one without a number write nothing.
+    let seq = ring.memory.load_u32(1280)
+    ring.publish_clock(mark(60000, 847.375), true)
+    ring.publish_clock(mark(61000, 0.0f32 / 0.0), true)
+    assert ring.memory.load_u32(1280) == seq
+    ring.publish_clock(mark(25000, 301.0), false)
+    assert ring.clock_marks()[0] == mark(25000, 301.0) && ring.clock_marks().len() == 3
+}
+
+test "the oldest clock mark goes first" {
+    // Sixteen marks fit. Two more replace the first two.
+    let ring = new_ring(4096)?
+    for i in 0u32..18 { ring.publish_clock(mark(i * 1000, 1.0), true) }
+    let marks = ring.clock_marks()
+    assert marks.len() == 16 && marks[0].replay_tick == 16000 && marks[1].replay_tick == 17000 && marks[2].replay_tick == 2000
+
+    // A reader gets nothing while the server writes.
+    ring.memory.store_u32(1280, ring.memory.load_u32(1280) + 1)
+    assert ring.clock_marks().is_empty()
+}

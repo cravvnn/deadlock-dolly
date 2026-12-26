@@ -1,0 +1,72 @@
+namespace dolly_ui.pages.controls
+
+/// TITLE is the Controls page heading.
+pub const TITLE: str = "Controls"
+
+/// SUBTITLE explains the Controls page under the heading.
+pub const SUBTITLE: str = "Click a shortcut and press its replacement. Changes are saved across launches."
+
+/// FEEDBACK_INFO explains F7 reservation and mouse side buttons.
+pub const FEEDBACK_INFO: str = "F7 is reserved for the game console and releases camera input. Mouse 4 and Mouse 5 are the usual side buttons."
+
+/// SEARCH_PLACEHOLDER is shown in the empty Controls search box.
+pub const SEARCH_PLACEHOLDER: str = "Find an action or shortcut"
+
+/// EMPTY_TEXT is shown when a search matches no controls or reference gestures.
+pub const EMPTY_TEXT: str = "No matching controls."
+
+/// UNBOUND labels an action with no assigned shortcut.
+pub const UNBOUND: str = "Unbound"
+
+/// MOVEMENT names the Movement shortcut card.
+pub const MOVEMENT: str = "Movement"
+
+/// SCENE_BUILDER_GROUP names the rebindable object-transform card.
+pub const SCENE_BUILDER_GROUP: str = "Object Transforms"
+
+/// SCENE_STUDIO_GROUP names the rebindable Scene Studio card.
+pub const SCENE_STUDIO_GROUP: str = "Scene Studio"
+
+/// REFERENCE_GROUP names the read-only gesture reference card.
+pub const REFERENCE_GROUP: str = "Viewport & Timeline"
+
+/// TAB_REPLAY_HINT explains Replay tab scoping.
+pub const TAB_REPLAY_HINT: str = "Replay shortcuts also carry over into Scene Builder."
+
+/// TAB_SCENE_HINT explains Scene Builder tab scoping.
+pub const TAB_SCENE_HINT: str = "Active in the Scene viewport while an object is selected. Replay shortcuts still apply."
+
+/// DEFAULT_MOVEMENT_SPEED is the initial free-camera movement speed text.
+pub const DEFAULT_MOVEMENT_SPEED: str = "400"
+
+/// ReferenceRow pairs a fixed gesture description with its key chord label.
+pub struct ReferenceRow {
+    /// label describes the gesture.
+    pub label: str,
+    /// keys describes the fixed chord or mouse action.
+    pub keys: str,
+}
+
+/// REFERENCE_ROWS lists the read-only Viewport & Timeline gestures matching controls_page.py.
+pub const REFERENCE_ROWS: [ReferenceRow; 9] = [
+    ReferenceRow { label: "Orbit camera", keys: "Middle-drag" },
+    ReferenceRow { label: "Pan camera", keys: "Shift + Middle-drag" },
+    ReferenceRow { label: "Dolly / zoom camera", keys: "Scroll wheel" },
+    ReferenceRow { label: "Fine / Fast / Snap transform", keys: "Ctrl / Shift / Alt" },
+    ReferenceRow { label: "Confirm transform", keys: "Left-click / Enter" },
+    ReferenceRow { label: "Cancel transform", keys: "Right-click / Esc" },
+    ReferenceRow { label: "Play / pause Anim timeline", keys: "Space" },
+    ReferenceRow { label: "Delete selected object or key", keys: "Delete / Backspace" },
+    ReferenceRow { label: "Save shot / scene", keys: "Ctrl + S" },
+]
+
+/// SCENE_TRANSFORM_IDS lists the 6 Scene Builder transform actions.
+pub const SCENE_TRANSFORM_IDS: [str; 6] = [
+    "scene_move", "scene_rotate", "scene_scale", "scene_axis_x", "scene_axis_y", "scene_axis_z",
+]
+
+/// SCENE_STUDIO_IDS lists the 7 Scene Studio actions.
+pub const SCENE_STUDIO_IDS: [str; 7] = [
+    "scene_outliner", "scene_whisper", "scene_search", "scene_drop",
+    "scene_studio_layout", "scene_settings", "scene_fx_filter",
+]

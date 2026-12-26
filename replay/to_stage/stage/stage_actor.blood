@@ -1,0 +1,50 @@
+namespace dolly_replay.to_stage
+
+/// StageActor is a hero or a thing on the stage.
+pub struct StageActor {
+    /// uid is the number that keys and records use for the actor.
+    pub uid: u32,
+    /// name is the name to show. No two actors have the same one.
+    pub name: str,
+    /// model is the path of the model.
+    pub model: str,
+    /// position is the place in the world.
+    pub position: [f64; 3],
+    /// angles are pitch, yaw and roll in degrees.
+    pub angles: [f64; 3],
+    /// scale is the size.
+    pub scale: f64 = 1.0,
+    /// is_player puts the actor into the Players pass of an export.
+    pub is_player: bool = false,
+    /// pose is the checked pose, or null.
+    pub pose: std.json.Value = .Null,
+}
+
+/// to_json returns the saved form of an actor.
+pub fn StageActor.to_json(actor: StageActor) -> std.json.Value {
+    // Write the model and its place.
+    let out = std.json.object()
+    out.push("library_id", text_value("stock_prop"))
+    out.push("model", text_value(actor.model))
+    out.push("position", triple_value(actor.position))
+    out.push("angles", triple_value(actor.angles))
+    out.push("scale", std.json.Value.from_f64(actor.scale))
+    out.push("kind", text_value("prop"))
+    out.push("name", text_value(actor.name))
+
+    // The format wants the settings of a light for everything.
+    out.push("light_type", text_value("spot"))
+    out.push("color", triple_value([1.0, 0.85, 0.65]))
+    out.push("intensity", std.json.Value.from_f64(3.0))
+    out.push("radius", std.json.Value.from_f64(640.0))
+    out.push("inner_cone", std.json.Value.from_f64(22.0))
+    out.push("outer_cone", std.json.Value.from_f64(42.0))
+
+    // Write how it shows.
+    out.push("cast_shadows", flag_value(true))
+    out.push("include_in_players", flag_value(actor.is_player))
+    out.push("visible", flag_value(true))
+    out.push("uid", std.json.Value.from_u64(actor.uid.to_u64()))
+    if !is_empty_object(actor.pose) { out.push("rig_pose", actor.pose) }
+    std.json.ObjectBuilder.finish(move out)
+}

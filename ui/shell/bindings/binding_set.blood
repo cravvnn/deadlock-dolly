@@ -1,0 +1,98 @@
+namespace dolly_ui.shell
+
+/// BindingSet holds the shortcut of every control.
+@derive(Eq)
+pub struct BindingSet {
+    /// shortcuts are the shortcuts in the order of ACTIONS. A control without one has none.
+    shortcuts: Vec<Option<Shortcut>>,
+}
+
+/// BindingRefusal is why a set of shortcuts cannot work.
+@derive(Copy, Eq)
+pub enum BindingRefusal {
+    /// HeldModifier means that a modifier used as a key has other modifiers.
+    HeldModifier,
+    /// ModifierAlone means that a control cannot use a modifier as its key.
+    ModifierAlone(Action),
+    /// CaptureKey means that the capture shortcut cannot use the key.
+    CaptureKey,
+    /// Reserved means that the key already does something while an object moves.
+    Reserved(Key, Action),
+    /// Taken means that two controls would have the same shortcut at the same time.
+    Taken(Shortcut, Action, Action),
+}
+
+/// message returns the text to show.
+pub fn BindingRefusal.message(refusal: BindingRefusal) -> str {
+    match refusal {
+        .HeldModifier => "A modifier used as a movement key cannot have extra modifiers.",
+        .ModifierAlone(action) => "${action.label()} needs a keyboard key or mouse button, not a modifier alone.",
+        .CaptureKey => "Choose a supported capture key or Mouse4, Mouse5 or MiddleMouse.",
+        .Reserved(key, action) =>
+            "${key_name(key)} confirms, cancels or orbits a viewport transform. Choose another key for ${action.label()}.",
+        .Taken(shortcut, first, second) =>
+            "${shortcut_label(shortcut)} is assigned to both ${first.label()} and ${second.label()}. Choose a different binding or clear one.",
+    }
+}
+
+/// default_bindings returns the shortcuts of a new installation.
+pub fn default_bindings() -> BindingSet {
+    let shortcuts: Vec<Option<Shortcut>> = []
+    for info in ACTIONS { shortcuts.push(if key_named(info.key) is .Some(key) { .Some(Shortcut { key, modifiers: info.held }) } else { .None }) }
+    BindingSet { shortcuts }
+}
+
+/// shortcut returns the shortcut of a control.
+pub fn BindingSet.shortcut(bindings: BindingSet, action: Action) -> Option<Shortcut> { bindings.shortcuts[action.at] }
+
+/// with_shortcut returns the set with another shortcut for a control, or with none. It does not check the result.
+pub fn BindingSet.with_shortcut(bindings: BindingSet, action: Action, shortcut: Option<Shortcut>) -> BindingSet {
+    let next = bindings.clone()
+    next.shortcuts[action.at] = shortcut
+    next
+}
+
+/// refusal returns the first reason why the set cannot work, or none when it can.
+pub fn BindingSet.refusal(bindings: BindingSet) -> Option<BindingRefusal> {
+    // Look for a shortcut that can never work.
+    for shortcut in bindings.shortcuts {
+        if shortcut is .Some(held) { if is_modifier(held.key) && held.modifiers.is_any() { return .Some(.HeldModifier) } }
+    }
+
+    // Check each control against the ones before it.
+    for at in 0..ACTIONS.len() {
+        let .Some(shortcut) = bindings.shortcuts[at] else { continue }
+        let action = Action { at }
+
+        // Check the shortcut by itself.
+        if key_refusal(action, shortcut) is .Some(refusal) { return .Some(refusal) }
+
+        // Compare it with the ones before. ReShade comes last and names itself first.
+        for other in 0..at {
+            if bindings.shortcuts[other] != .Some(shortcut) || !do_overlap(ACTIONS[other].scope, ACTIONS[at].scope) { continue }
+            let earlier = Action { at: other }
+            return .Some(if action.scope() == .ReShade { .Taken(shortcut, action, earlier) } else { .Taken(shortcut, earlier, action) })
+        }
+    }
+    .None
+}
+
+/// key_refusal returns why a control cannot use a shortcut, whatever the others use.
+priv fn key_refusal(action: Action, shortcut: Shortcut) -> Option<BindingRefusal> {
+    // A modifier alone can only move the camera.
+    let scope = action.scope()
+    if is_modifier(shortcut.key) && scope != .Movement { return .Some(.ModifierAlone(action)) }
+    if action.at == CAPTURE && !is_capture_key(shortcut.key) { return .Some(.CaptureKey) }
+
+    // Three keys finish or steer a move of an object.
+    let is_scene = scope == .Transform || scope == .Studio
+    let name = key_name(shortcut.key)
+    if is_scene && (name == "Enter" || name == "Escape" || name == "MiddleMouse") { return .Some(.Reserved(shortcut.key, action)) }
+    .None
+}
+
+/// do_overlap reports whether shortcuts of two scopes can work at the same time.
+priv fn do_overlap(first: ActionScope, second: ActionScope) -> bool {
+    if first == .Transform || second == .Transform { return first == second || first == .Studio || second == .Studio }
+    true
+}

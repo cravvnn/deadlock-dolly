@@ -1,0 +1,94 @@
+namespace dolly_camera
+
+/// SPAN_SLACK absorbs floating point error when a key is compared with the ends of a span, in seconds.
+priv const SPAN_SLACK: f64 = 1e-9
+
+/// TimedKey is a key at the shot time at which it plays.
+@derive(Copy)
+priv struct TimedKey {
+    /// time is the shot time in seconds.
+    time: f64,
+    /// order is the key's place before sorting, which keeps keys at one time in order.
+    order: u64,
+    /// position is the authored place.
+    position: Vec3,
+    /// is_attached is true when the key follows a player, so that its place is not authored.
+    is_attached: bool,
+}
+
+/// Arrival is when and where a take reaches a shot time.
+@derive(Copy, Eq)
+pub struct Arrival {
+    /// time is the video time in seconds.
+    pub time: f64,
+    /// position is the camera's place in the world.
+    pub position: Vec3,
+}
+
+/// arrival_at returns when and where the frames first reach a shot time, or nothing when they never do.
+/// A shot time up to one frame before the first frame or after the last one counts as that frame.
+pub fn arrival_at(frames: [TakeFrame], phase: f64) -> Option<Arrival> {
+    // Accept a time just before the first frame.
+    if frames.is_empty() { return .None }
+    let first: view TakeFrame = frames[0]
+    let last: view TakeFrame = frames[frames.len() - 1]
+    let step = if frames.len() > 1 { (last.phase - frames[frames.len() - 2].phase).abs() } else { 0.0 }
+    if first.phase - step <= phase && phase < first.phase { return .Some(Arrival { time: first.time, position: first.position }) }
+
+    // Find the frames around it. A recorded phase can go back, so the first pair counts.
+    for index in 1..frames.len() {
+        let before: view TakeFrame = frames[index - 1]
+        let after: view TakeFrame = frames[index]
+        if before.phase <= phase && phase <= after.phase {
+            let span = after.phase - before.phase
+            let weight = if span > 0.0 { (phase - before.phase) / span } else { 0.0 }
+            return .Some(Arrival { time: mix(before.time, after.time, weight), position: mix_points(before.position, after.position, weight) })
+        }
+    }
+
+    // Accept a time just after the last frame.
+    if last.phase <= phase && phase <= last.phase + step { .Some(Arrival { time: last.time, position: last.position }) } else { .None }
+}
+
+/// timed_keys returns the keys that play, in time order.
+priv fn timed_keys(shot: Shot, spans: [CameraSpan]) -> Vec<TimedKey> fails { CameraError } {
+    // Without cuts the camera being edited plays.
+    let timed: Vec<TimedKey> = []
+    if spans.is_empty() {
+        for key in shot.keyframes { timed.push(timed_key(key, 0.0, timed.len())) }
+        return timed
+    }
+
+    // With cuts each span plays a part of its camera. The last span includes its end.
+    for index in 0..spans.len() {
+        let span = spans[index]
+        let limit = if index + 1 == spans.len() { span.end + SPAN_SLACK } else { span.end - SPAN_SLACK }
+        for key in shot.camera_keys(span.cam_id)? {
+            let time = key.time - span.offset
+            let is_inside = if index + 1 == spans.len() { time <= limit } else { time < limit }
+            if span.begin - SPAN_SLACK <= time && is_inside { timed.push(timed_key(key, span.offset, timed.len())) }
+        }
+    }
+    timed.sort_by({ (a: TimedKey, b: TimedKey) -> std.Ordering => if a.time == b.time { a.order.cmp(b.order) } else { a.time.cmp(b.time) } })
+    timed
+}
+
+/// timed_key returns a key of a camera whose own time is `offset` ahead of the shot time.
+priv fn timed_key(key: Keyframe, offset: f64, order: u64) -> TimedKey {
+    TimedKey { time: key.time - offset, order, position: Vec3 { x: key.x, y: key.y, z: key.z }, is_attached: key.source != CameraSource.Free }
+}
+
+/// key_markers returns a marker for every key that the frames reach. The numbers also count the keys left out.
+/// A recorded take marks where the camera was; an authored one marks the key itself and leaves out keys that follow a player.
+pub fn key_markers(shot: Shot, spans: [CameraSpan], frames: [TakeFrame], is_recorded: bool) -> Vec<KeyMarker> fails { CameraError } {
+    let markers: Vec<KeyMarker> = []
+    let keys = timed_keys(shot, spans)?
+    for index in 0..keys.len() {
+        let key = keys[index]
+        if !is_recorded && key.is_attached { continue }
+        if arrival_at(frames, key.time) is .Some(arrival) {
+            markers.push(KeyMarker { number: index + 1, time: arrival.time, position: if is_recorded { arrival.position } else { key.position } })
+        }
+    }
+    markers
+}

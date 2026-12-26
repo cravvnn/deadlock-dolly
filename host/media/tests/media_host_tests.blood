@@ -1,0 +1,83 @@
+namespace dolly_host.media
+
+/// media_temp_dir creates a unique temporary directory under TMPDIR for media host tests.
+priv fn media_temp_dir(label: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let tmp = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+    let base = std.path.join(tmp, "dolly_host_media_${label}_${std.sys.Clock.now()}")
+    std.sys.Fs.remove_tree(base)?
+    std.sys.Fs.make_dir_all(base)?
+    base
+}
+
+test "OsStageExportFs writes USDA atomically and refuses overwrite when false" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let dir = media_temp_dir("usd")?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let fs = OsStageExportFs {}
+        let target = std.path.join(dir, "sub/shot.usda")
+        fs.stage_exp_write_atomic(target, "#usda 1.0\n", false)?
+        assert std.sys.Fs.read_text(target)? == "#usda 1.0\n"
+        assert (try fs.stage_exp_write_atomic(target, "#usda 2.0\n", false)).is_err()
+        fs.stage_exp_write_atomic(target, "#usda 2.0\n", true)?
+        assert std.sys.Fs.read_text(target)? == "#usda 2.0\n"
+    }
+}
+
+test "AovFs and BlenderMapFs manage pass and manifest directories atomically" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let dir = media_temp_dir("dirs")?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+
+        // AovFs filters EXR files and cleans pass directories.
+        let aov = AovFs { root_dir: std.path.join(dir, "aov") }
+        let _ = aov.ensure_pass_dir("depth")?
+        let _ = aov.write_pass_atomic("depth", "0002.exr", [1u8, 2, 3])?
+        let _ = aov.write_pass_atomic("depth", "0001.EXR", [4u8, 5])?
+        let _ = aov.write_pass_atomic("depth", "notes.txt", [6u8])?
+        assert aov.list_pass_files("depth")? == ["0001.EXR", "0002.exr", "notes.txt"]
+        assert aov.exr_files("depth")? == ["0001.EXR", "0002.exr"]
+        aov.remove_pass_dir("depth")?
+        assert !(try std.sys.Fs.exists(std.path.join(aov.root_dir, "depth")))?
+
+        // BlenderMapFs writes, reads, lists, and deletes map manifests.
+        let bmap = BlenderMapFs { work_dir: std.path.join(dir, "bmap") }
+        let _ = bmap.ensure_dir()?
+        let _ = bmap.write_manifest_atomic("scene.json", r#"{"map":"dl_midtown"}"#)?
+        assert std.text.from_utf8_lossy(bmap.read_manifest("scene.json", 16 * 1024 * 1024)?) == r#"{"map":"dl_midtown"}"#
+        assert bmap.list_assets()? == ["scene.json"]
+        bmap.remove_work_dir()?
+    }
+}
+
+test "OsBundleFs checks plain files, reads bounded bytes, imports LUTs, and merges poses" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let dir = media_temp_dir("bundle")?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+        let fs = OsBundleFs {}
+        let src_lut = std.path.join(dir, "cine.cube")
+        media_write_atomic(src_lut, std.bytes.of_str("TITLE cine\n"))?
+        assert fs.bundle_exp_is_plain_file(src_lut)
+        assert fs.bundle_exp_is_plain_dir(dir)
+        assert fs.bundle_exp_read_plain_file(src_lut, 64, "LUT")?.len() == 11
+        assert fs.bundle_exp_import_lut(src_lut, std.path.join(dir, "luts"))? == "cine.cube"
+        assert fs.bundle_exp_merge_poses(b"{\"hero\":[]}", std.path.join(dir, "poses"))? == 1
+        assert media_sha256_hex([]) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+}
+
+test "ProcessRunner captures stdout, stderr, exit codes, and missing binary errors" {
+    provide { std.sys.SystemProcess } {
+        let runner = ProcessRunner {
+            ffmpeg_bin: "/bin/sh",
+            ffprobe_bin: "/bin/sh",
+            blender_bin: "/bin/sh",
+            s2v_bin: "/bin/sh",
+        }
+        let ok = runner.run_ffmpeg(["-c", "echo out_ok"])?
+        assert ok.ok && ok.exit_code == 0 && std.text.trim(ok.stdout) == "out_ok"
+        let fail_res = runner.run_ffprobe(["-c", "echo bad_err >&2; exit 7"])?
+        assert !fail_res.ok && fail_res.exit_code == 7 && std.text.trim(fail_res.stderr) == "bad_err"
+        let missing = ProcessRunner { ffmpeg_bin: "/nonexistent/dolly_missing_bin" }
+        assert (try missing.run_ffmpeg([])).is_err()
+    }
+}

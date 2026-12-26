@@ -1,0 +1,220 @@
+namespace dolly_camera
+
+/// no_anchor is the scene without characters.
+priv fn no_anchor(_target: RigTarget, _time: f64) -> Option<Vec3> { .None }
+
+/// near reports whether two numbers agree to about five decimals.
+priv fn near(a: f64, b: f64) -> bool { (a - b).abs() < 0.00001 }
+
+/// is_rising reports whether numbers never fall.
+priv fn is_rising(numbers: [f64]) -> bool {
+    for index in 1..numbers.len() { if numbers[index] < numbers[index - 1] { return false } }
+    true
+}
+
+/// compile_still compiles a rig in a scene without characters.
+priv fn compile_still(rig: CameraRig) -> Vec<Keyframe> fails { CameraError } {
+    compile_rig(rig, .None, { (target: RigTarget, time: f64) -> Option<Vec3> => no_anchor(target, time) })?
+}
+
+/// line_rig creates a straight rail along X.
+priv fn line_rig() -> CameraRig {
+    let points: Vec<Vec3> = [Vec3 { z: 64.0 }, Vec3 { x: 200.0, z: 64.0 }]
+    CameraRig { rig_id: "line", shape: RigShape.Rail(Rail { points: move points }), duration: 2.0, samples: 11, ease: .Linear }
+}
+
+/// circle_rig creates an orbit around the origin.
+priv fn circle_rig(end_angle: f64) -> CameraRig {
+    let orbit = Orbit { center: Vec3 { z: 50.0 }, radius: 150.0, height_offset: 20.0, end_angle, helix_lift: 120.0 }
+    CameraRig { rig_id: "circle", shape: RigShape.Orbit(move orbit), samples: 8, ease: .Linear }
+}
+
+/// saved_rig reads a rig from JSON text.
+priv fn saved_rig(text: str) -> CameraRig fails { CameraError } {
+    let value = try { std.json.decode<std.json.Value>(text)? } catch { std.json.Bad { .. } => { fail invalid("bad JSON") } }
+    CameraRig.from_json(value)?
+}
+
+test "every ease starts at zero, ends at one, and never goes back" {
+    for ease in [RigEase.Linear, .EaseIn, .EaseOut, .EaseInOut] {
+        assert near(ease.progress(0.0), 0.0) && near(ease.progress(1.0), 1.0)
+        let steps: Vec<f64> = [ease.progress(step.to_f64() / 20.0) for step in 0..21]
+        assert is_rising(steps)
+    }
+    assert RigEase.EaseIn.progress(0.25) < 0.25
+    assert RigEase.EaseOut.progress(0.25) > 0.25
+    assert near(RigEase.EaseInOut.progress(0.5), 0.5)
+}
+
+test "a banked arc keeps its lens and ends on its last point" {
+    let points: Vec<Vec3> = [Vec3 { z: 64.0 }, Vec3 { x: 200.0, z: 64.0 }, Vec3 { x: 200.0, y: 200.0, z: 96.0 }]
+    let shape = RigShape.Rail(Rail { points: move points, track_mode: .Arc, bank_limit: 12.0, bank_gain: 2.5 })
+    let keys = compile_still(CameraRig { rig_id: "arc", shape: move shape, start_time: 1.0, samples: 25, fov: 75.0, aspect_ratio: 2.0, lens_scale: .Some(0.6125) })?
+    assert keys.len() == 25
+    let has_bank = false
+    for key in keys {
+        assert key.fov == 75.0 && key.aspect_ratio == 2.0 && key.lens_scale == .Some(0.6125)
+        assert key.roll.abs() <= 12.000001
+        if key.roll.abs() > 1.0 { has_bank = true }
+    }
+    assert has_bank
+    assert near(keys[0].time, 1.0) && near(keys[24].time, 5.0)
+    assert near(keys[0].x, 0.0) && near(keys[24].x, 200.0) && near(keys[24].y, 200.0) && near(keys[24].z, 96.0)
+}
+
+test "a rail with a target aims at it from every key" {
+    let keys = compile_still(CameraRig { look_at_pos: .Some(Vec3 { x: 100.0, y: 100.0, z: 64.0 }), ..line_rig() })?
+    assert near(keys[5].x, 100.0) && near(keys[5].pitch, 0.0) && near(keys[5].yaw, 90.0)
+}
+
+test "a crane keeps its boom length and turns through every degree" {
+    let pivot = Vec3 { x: 50.0, y: -30.0, z: 10.0 }
+    let crane = Crane { pivot, boom_length: 250.0, start_yaw: 0.0, end_yaw: 270.0, start_pitch: 0.0, end_pitch: 60.0 }
+    let keys = compile_still(CameraRig { rig_id: "crane", shape: RigShape.Crane(move crane), samples: 17, ease: .Linear })?
+    for key in keys { assert near((Vec3 { x: key.x, y: key.y, z: key.z }).minus(pivot).length(), 250.0) && key.roll == 0.0 }
+    let yaws: Vec<f64> = [key.yaw for key in keys]
+    assert is_rising(yaws) && near(yaws[0], 0.0) && near(yaws[keys.len() - 1], 270.0)
+}
+
+test "a crane without a level head pitches with its boom" {
+    let crane = Crane { boom_length: 100.0, start_yaw: 0.0, end_yaw: 90.0, start_pitch: 10.0, end_pitch: 40.0, stabilize_head: false }
+    let keys = compile_still(CameraRig { rig_id: "crane", shape: RigShape.Crane(move crane), samples: 5, ease: .Linear })?
+    assert near(keys[0].pitch, -10.0) && near(keys[4].pitch, -40.0)
+}
+
+test "an orbit of a turn and a half never steps more than thirty degrees" {
+    let keys = compile_still(circle_rig(540.0))?
+    assert keys.len() >= 19
+    for index in 1..keys.len() {
+        let step = keys[index].yaw - keys[index - 1].yaw
+        assert step > 0.0 && step <= 30.000001
+        assert near(keys[index].x.hypot(keys[index].y), 150.0)
+    }
+    assert near(keys[0].z, 70.0) && near(keys[keys.len() - 1].z, 190.0)
+    assert near(keys[keys.len() - 1].yaw - keys[0].yaw, 540.0)
+}
+
+test "an orbit follows a character that moves" {
+    let orbit = Orbit { radius: 100.0, height_offset: 0.0, start_angle: 0.0, end_angle: 360.0 }
+    let rig = CameraRig { rig_id: "hero", shape: RigShape.Orbit(move orbit), samples: 17, ease: .Linear, look_at: .Some(RigTarget { uid: 42, anchor: .Chest }) }
+    let keys = compile_rig(rig, .None, { (target: RigTarget, time: f64) -> Option<Vec3> => .Some(Vec3 { x: time * 100.0, z: target.anchor.height() }) })?
+    assert near(keys[0].x, 100.0) && near(keys[0].z, 52.0)
+    assert near(keys[keys.len() - 1].x, 500.0) && near(keys[keys.len() - 1].z, 52.0)
+}
+
+test "a damped tripod lags behind and stays in place" {
+    let position = Vec3 { x: 10.0, y: 20.0, z: 64.0 }
+    let end_angles: Option<Angles> = .Some(Angles { pitch: 15.0, yaw: 90.0, roll: -5.0 })
+    let firm = compile_still(CameraRig { rig_id: "firm", shape: RigShape.Tripod(Tripod { position, end_angles }), samples: 21, ease: .Linear, duration: 2.0 })?
+    let shape = RigShape.Tripod(Tripod { position, end_angles, pan_damping: 0.5, tilt_damping: 0.5, roll_damping: 0.5 })
+    let slow = compile_still(CameraRig { rig_id: "slow", shape: move shape, samples: 21, ease: .Linear, duration: 2.0 })?
+    for key in slow { assert key.x == 10.0 && key.y == 20.0 && key.z == 64.0 }
+    assert slow[10].yaw < firm[10].yaw && slow[10].pitch < firm[10].pitch && slow[10].roll > firm[10].roll
+    assert slow[20].yaw > slow[10].yaw
+}
+
+test "a gizmo shows the path and the mechanism" {
+    let gizmo = rig_gizmo(line_rig(), 12, { (target: RigTarget, time: f64) -> Option<Vec3> => no_anchor(target, time) })?
+    assert gizmo.path.len() >= 13
+    assert gizmo.marks == GizmoMarks.Rail([Vec3 { z: 64.0 }, Vec3 { x: 200.0, z: 64.0 }])
+    let aimed = CameraRig { rig_id: "t", shape: RigShape.Tripod(Tripod {}), look_at_pos: .Some(Vec3 { x: 100.0 }) }
+    let marks = rig_gizmo(aimed, 4, { (target: RigTarget, time: f64) -> Option<Vec3> => no_anchor(target, time) })?.marks
+    assert marks == GizmoMarks.Tripod { pivot: Vec3 {}, aim_target: .Some(Vec3 { x: 100.0 }) }
+    let refused = try rig_gizmo(line_rig(), 3, { (target: RigTarget, time: f64) -> Option<Vec3> => no_anchor(target, time) })
+    assert refusal(refused) == "Gizmo segments must be a whole number between 4 and 256"
+}
+
+test "every kind of rig survives saving" {
+    let rail = RigShape.Rail(Rail {
+        points: [Vec3 { z: 64.0 }, Vec3 { x: 120.0, y: 40.0, z: 80.0 }], track_mode: .Arc, arc_height: 12.0, aim_mode: .Fixed,
+        base_angles: Angles { yaw: 5.0 }, bank_limit: 10.0, bank_gain: 1.5,
+    })
+    let crane = RigShape.Crane(Crane { boom_length: 180.0, start_yaw: -45.0, end_yaw: 180.0, stabilize_head: false })
+    let orbit = RigShape.Orbit(Orbit { radius: 220.0, end_angle: 450.0, helix_lift: 60.0, pitch_offset: -5.0, yaw_offset: 10.0, roll: 2.5 })
+    let tripod = RigShape.Tripod(Tripod { end_angles: .Some(Angles { yaw: 120.0 }), pan_damping: 0.4, tilt_damping: 0.3, roll_damping: 0.2 })
+    let shapes: Vec<RigShape> = [move rail, move crane, move orbit, move tripod]
+    for shape in shapes {
+        let rig = CameraRig {
+            rig_id: "saved", name: "Hero 360", shape: shape.clone(), start_time: 0.5, samples: 20, ease: .EaseOut, lens_scale: .Some(0.68),
+            look_at: .Some(RigTarget { uid: 99, anchor: .Head }), look_at_offset: Vec3 { z: 4.0 }, focus: .Some(RigTarget { uid: 7, anchor: .Chest }),
+        }
+        assert CameraRig.from_json(rig.to_json()?)? == rig
+    }
+}
+
+test "a saved rig may leave out what has a default" {
+    let rig = saved_rig("{\"rig_id\":\"t\",\"rig_type\":\"tripod\",\"lens_scale\":null,\"look_at_uid\":0}")?
+    assert rig == CameraRig { rig_id: "t", shape: RigShape.Tripod(Tripod {}) }
+}
+
+test "a saved rig with a mistake is refused" {
+    assert refusal(try saved_rig("[]")) == "Camera rig must be an object"
+    assert refusal(try saved_rig("{\"rig_id\":\"a\"}")) == "Camera rig is missing required field: rig_id or rig_type"
+    assert refusal(try saved_rig("{\"rig_id\":\"a\",\"rig_type\":\"drone\"}")) == "Rig type must be one of: rail, crane, orbit, tripod"
+    let unknown = "{\"rig_id\":\"a\",\"rig_type\":\"tripod\",\"zoom\":1,\"radius\":2}"
+    assert refusal(try saved_rig(unknown)) == "Unknown camera rig field(s): radius, zoom"
+    assert refusal(try saved_rig("{\"rig_id\":\"a\",\"rig_type\":\"tripod\",\"samples\":24.0}")) != ""
+    assert refusal(try saved_rig("{\"rig_id\":\"a\",\"rig_type\":\"crane\",\"stabilize_head\":1}")) == "Crane stabilize_head must be true or false"
+}
+
+test "a rig outside its limits is refused" {
+    let point: Vec<Vec3> = [Vec3 {}]
+    assert refusal(try (CameraRig { rig_id: "", shape: RigShape.Tripod(Tripod {}) }).validate()) != ""
+    assert refusal(try (CameraRig { rig_id: "r", shape: RigShape.Rail(Rail { points: move point }) }).validate()) != ""
+    assert refusal(try (CameraRig { rig_id: "c", shape: RigShape.Crane(Crane { boom_length: 0.0 }) }).validate()) != ""
+    assert refusal(try (CameraRig { rig_id: "o", shape: RigShape.Orbit(Orbit { radius: -5.0 }) }).validate()) != ""
+    assert refusal(try (CameraRig { rig_id: "t", shape: RigShape.Tripod(Tripod { pan_damping: -0.1 }) }).validate()) != ""
+    assert refusal(try circle_rig(4000.0).validate()) != ""
+}
+
+test "applying a rig stores it and replaces the keys" {
+    let shot = apply_rig(single_camera(), circle_rig(540.0), RigUse {}, { (target: RigTarget, time: f64) -> Option<Vec3> => no_anchor(target, time) })?
+    assert shot.camera_rigs.len() == 1 && shot.rotation_mode == .Unwrapped
+    assert shot.keyframes.len() >= 19
+    let again = recompile_rig(shot, "circle", true, { (target: RigTarget, time: f64) -> Option<Vec3> => no_anchor(target, time) })?
+    assert again == shot
+    let removed = remove_rig(shot, "circle")?
+    assert removed.camera_rigs.is_empty() && removed.keyframes == shot.keyframes
+    let missing = try recompile_rig(removed, "circle", true, { (target: RigTarget, time: f64) -> Option<Vec3> => no_anchor(target, time) })
+    assert refusal(missing) == "Camera rig not found: circle"
+}
+
+test "a merged rig keeps the keys outside its move" {
+    let shot = Shot { keyframes: [key_at(0.0, 0.0, 0.0), key_at(2.0, 20.0, 0.0), key_at(4.0, 40.0, 0.0)] }
+    let rig = CameraRig { start_time: 1.0, ..line_rig() }
+    let merged = apply_rig(shot, rig, RigUse { replaces_keys: false, saves_rig: false }, { (target: RigTarget, time: f64) -> Option<Vec3> => no_anchor(target, time) })?
+    assert merged.camera_rigs.is_empty() && merged.keyframes.len() == 13
+    assert merged.keyframes[0].time == 0.0 && merged.keyframes[12].time == 4.0
+}
+
+test "a shot holds at most thirty two rigs with different names" {
+    let shot = single_camera()
+    for index in 0..32 { shot = add_rig(shot, CameraRig { rig_id: "rig-${index}", ..line_rig() })? }
+    assert add_rig(shot, CameraRig { rig_id: "rig-5", ..line_rig() })?.camera_rigs.len() == 32
+    assert refusal(try add_rig(shot, line_rig())) == "A shot holds at most 32 camera rigs"
+    shot.camera_rigs[1].rig_id = "rig-0"
+    assert refusal(try shot.validate()) == "Duplicate camera rig id: rig-0"
+}
+
+test "a quick rig fills in its keys and names" {
+    let rig = (QuickRig { kind: .Orbit, anchor: Vec3 {}, sweep: 720.0 }).build()?
+    assert rig.rig_id == "orbit-1" && rig.samples == 49
+    rig.validate()?
+    let rail = (QuickRig { kind: .Rail, anchor: Vec3 {}, lift: 30.0, samples: 5 }).build()?
+    assert rail.samples == 5
+    assert compile_still(rail)?.len() == 5
+    assert refusal(try (QuickRig { kind: .Rail, anchor: Vec3 {}, span: 0.0 }).build()) != ""
+}
+
+test "a camera on a bone follows its character" {
+    let moves: Vec<HeroMove> = [
+        HeroMove { time_s: 2.0, position: Vec3 { x: 200.0 }, angles: Angles { yaw: 90.0 } },
+        HeroMove { time_s: 0.0, position: Vec3 {}, angles: Angles {} },
+    ]
+    let hero = StageHero { position: Vec3 {}, moves: move moves }
+    let keys = build_bone_camera(hero, BoneCamera { start_s: 0.0, duration_s: 2.0, sample_hz: 2.0 })
+    assert keys.len() == 5
+    assert keys[0].x == -95.0 && keys[0].z == 76.0 && keys[0].yaw == 0.0
+    assert keys[4].x == 200.0 && keys[4].y == -95.0 && keys[4].yaw == 90.0
+    assert keys[2].yaw == 45.0
+}

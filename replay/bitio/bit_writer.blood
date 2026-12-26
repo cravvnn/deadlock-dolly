@@ -1,0 +1,100 @@
+namespace dolly_replay.bitio
+
+/// BitWriter appends values to a bit stream, starting with the lowest bit of the first byte.
+pub struct BitWriter {
+    /// inner is the underlying s2replay.wire bit writer.
+    priv inner: s2replay.wire.Writer,
+}
+
+/// new returns an empty writer.
+pub fn BitWriter.new() -> BitWriter { BitWriter { inner: s2replay.wire.Writer.new() } }
+
+/// len returns how many bits have been written.
+pub fn BitWriter.len(w: BitWriter) -> u64 { w.inner.position() }
+
+/// finish returns the bytes, with zeros after the last bit, and leaves the writer empty.
+pub fn BitWriter.finish(mut w: BitWriter) -> Vec<u8> {
+    std.mem.replace(mut w.inner, s2replay.wire.Writer.new()).finish()
+}
+
+/// write_bits64 writes the lowest bits of a number, at most 64.
+pub fn BitWriter.write_bits64(mut w: BitWriter, value: u64, count: u64) {
+    if count == 0 { return }
+    if count <= 32 {
+        w.inner.bits(value.to_u32(), count.to_u32())
+        return
+    }
+    w.inner.bits(value.to_u32(), 32)
+    w.inner.bits((value >> 32).to_u32(), (count - 32).to_u32())
+}
+
+/// write_bits writes the lowest bits of a number, at most 32.
+pub fn BitWriter.write_bits(mut w: BitWriter, value: u32, count: u64) { w.inner.bits(value, count.to_u32()) }
+
+/// write_bool writes one bit.
+pub fn BitWriter.write_bool(mut w: BitWriter, value: bool) { w.inner.bits(if value { 1 } else { 0 }, 1) }
+
+/// write_byte writes eight bits.
+pub fn BitWriter.write_byte(mut w: BitWriter, value: u8) { w.inner.bits(value.to_u32(), 8) }
+
+/// write_f32 writes the 32 bits of a float.
+pub fn BitWriter.write_f32(mut w: BitWriter, value: f32) { w.inner.bits(value.to_bits(), 32) }
+
+/// write_bytes writes whole bytes, which may start at any bit.
+pub fn BitWriter.write_bytes(mut w: BitWriter, bytes: [u8]) { w.copy_bits(bytes, 0, bytes.len() * 8) }
+
+/// copy_bits copies bits from a position in other bytes. The caller keeps the range inside them.
+pub fn BitWriter.copy_bits(mut w: BitWriter, bytes: [u8], pos: u64, count: u64) {
+    let done: u64 = 0
+    while done < count {
+        let size = std.num.min(count - done, 64u64)
+        w.write_bits64(bits_at(bytes, pos + done, size), size)
+        done += size
+    }
+}
+
+/// write_uvarint writes a number in groups of seven bits, lowest first.
+pub fn BitWriter.write_uvarint(mut w: BitWriter, value: u64) {
+    if value <= 0xFFFFFFFF {
+        w.inner.uvarint32(value.to_u32())
+        return
+    }
+    let rest = value
+    while rest >= 0x80 {
+        w.write_byte(((rest & 0x7F) | 0x80).to_u8())
+        rest = rest >> 7
+    }
+    w.write_byte(rest.to_u8())
+}
+
+/// write_varint writes a signed number by zigzag. Numbers of 32 and of 64 bits look the same.
+pub fn BitWriter.write_varint(mut w: BitWriter, value: i64) { w.write_uvarint(zigzag64(value)) }
+
+/// write_ubitvar writes a number whose first six bits hold four value bits and the size of the rest.
+pub fn BitWriter.write_ubitvar(mut w: BitWriter, value: u32) { w.inner.ubitvar(value) }
+
+/// write_ubitvar_fp writes a number of a field path, which must be below 0x80000000.
+pub fn BitWriter.write_ubitvar_fp(mut w: BitWriter, value: u32) {
+    match ubitvar_fp_bits(value) {
+        3 => write_marked(mut w, value, 1, 2),
+        6 => write_marked(mut w, value, 2, 4),
+        13 => write_marked(mut w, value, 3, 10),
+        21 => write_marked(mut w, value, 4, 17),
+        _ => {
+            w.write_bits64(0, 4)
+            w.write_bits(value, 31)
+        },
+    }
+}
+
+/// write_text writes bytes and a zero byte. The bytes must not hold a zero themselves.
+pub fn BitWriter.write_text(mut w: BitWriter, text: [u8]) {
+    w.write_bytes(text)
+    w.write_byte(0)
+}
+
+/// write_marked writes zeros, a one that ends the marker, and a number.
+priv fn write_marked(mut w: BitWriter, value: u32, marker: u64, count: u64) {
+    w.write_bits64(1u64 << (marker - 1), marker)
+    w.write_bits(value, count)
+}

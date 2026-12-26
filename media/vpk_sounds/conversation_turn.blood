@@ -1,0 +1,43 @@
+namespace dolly_media.vpk_sounds
+
+/// ConversationTurn is the place of a line in a conversation.
+@derive(Eq)
+pub struct ConversationTurn {
+    /// conversation is the name of the conversation, such as "match_start_atlas_bebop_convo01".
+    pub conversation: str,
+    /// turn is the number of the line. Lines with the same number are variants.
+    pub turn: u64,
+}
+
+/// from_stem reads the place in a conversation from a file name such as "atlas_match_start_atlas_bebop_convo01_03_alt_01":
+/// the speaker, the occasion, the number of the conversation, the turn and a variant.
+pub fn ConversationTurn.from_stem(stem: str) -> Option<ConversationTurn> {
+    // Skip the speaker, which has no underscore.
+    let name = std.text.lower(stem)
+    if name.len() != std.text.skip_bytes(name, 0, { b => std.text.is_ascii_alnum(b) || b == '_' }) { return .None }
+    let start = (name.find("_") ?? 0) + 1
+    if start == 1 { return .None }
+
+    // Take the first "_convo" that both numbers follow. The occasion before it is never empty.
+    let at = start + 1
+    while (try name.find_from("_convo", at)).ok() is .Some(mark) {
+        at = mark + 1
+        let number_end = std.text.skip_bytes(name, mark + 6, { b => std.text.is_ascii_digit(b) })
+        let turn_start = number_end + 1
+        if number_end == mark + 6 || number_end == name.len() || name.byte(number_end) != '_' { continue }
+        let turn_end = std.text.skip_bytes(name, turn_start, { b => std.text.is_ascii_digit(b) })
+        let is_end = turn_end == name.len() || (name.byte(turn_end) == '_' && turn_end + 1 < name.len())
+        if turn_end == turn_start || !is_end { continue }
+        let number: Option<i64> = try std.num.parse_i64(name[turn_start..turn_end])
+        let .Some(turn) = number else { return .None }
+        return .Some(ConversationTurn { conversation: "${name[start..mark]}_convo${two_digits(name[mark + 6..number_end])}", turn: turn.to_u64() })
+    }
+    .None
+}
+
+/// two_digits returns a whole number with at least two digits and no other leading zeros.
+priv fn two_digits(digits: str) -> str {
+    let start: u64 = 0
+    while start + 2 < digits.len() && digits.byte(start) == '0' { start += 1 }
+    if digits.len() == 1 { "0$digits" } else { digits[start..].clone() }
+}

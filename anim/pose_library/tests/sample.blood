@@ -1,0 +1,69 @@
+namespace dolly_anim.pose_library
+
+/// refusal returns the sentence of a failure, or empty text after a success.
+priv fn refusal<T>(result: Result<T, LibraryError>) -> str { if result is .Err(error) { error.message.clone() } else { "" } }
+
+/// pose_of returns the pose of a JSON text.
+priv fn pose_of(text: str) -> dolly_anim.rig.Pose fails { dolly_anim.rig.RigError, std.json.Bad } {
+    dolly_anim.rig.Pose.from_json(std.json.Value.parse(text)?)?
+}
+
+/// saved_text returns the JSON text of a pose.
+priv fn saved_text(pose: dolly_anim.rig.Pose) -> str fails { dolly_anim.rig.RigError } { pose.to_json()?.encode() }
+
+/// key_of returns the saved form of a bone's key.
+priv fn key_of(name: str) -> str fails { dolly_anim.rig.RigError } { dolly_anim.rig.BoneKey.of_name(name)?.text() }
+
+/// pixel_rows returns the unpacked rows of a PNG file that encode_png wrote. Each row starts with its filter.
+priv fn pixel_rows(file: [u8]) -> Vec<u8> fails { std.compress.deflate.Error } {
+    // The pixels follow the mark, the header and the start of their own part.
+    let length = std.bytes.load_u32_be(file, 33).to_u64()
+    let options = std.compress.deflate.Options { max_out: 4194304, size_hint: 65536 }
+    std.compress.deflate.inflate_zlib(file[41..41 + length], options)?
+}
+
+/// MemoryStore is a folder in memory that can be told to fail.
+priv struct MemoryStore {
+    /// files maps names to contents.
+    files: Map<str, Vec<u8>> = Map.new<str, Vec<u8>>(),
+    /// log lists what was done, such as "replace poses.json".
+    log: Vec<str> = [],
+    /// broken is the entry of the log that fails, or empty text.
+    broken: str = "",
+}
+
+/// put_text stores text in a file without logging it.
+priv fn put_text(mut store: MemoryStore, name: str, text: str) { store.files.insert(name.clone(), std.bytes.of_str(text)) }
+
+/// text_of returns the text of a file, or empty text if there is no such file.
+priv fn text_of(store: MemoryStore, name: str) -> str { std.text.from_utf8_lossy(store.files.lookup(name) ?? []) }
+
+/// note logs an operation, or fails if the store was told so.
+priv fn note(mut store: MemoryStore, operation: str) fails { StoreError } {
+    if store.broken == operation { fail StoreError { detail: "$operation failed" } }
+    store.log.push(operation.clone())
+}
+
+impl PoseStore for MemoryStore {
+    /// read_pose_file returns the start of a file.
+    fn read_pose_file(mut store: MemoryStore, name: str, limit: u64) -> Option<Vec<u8>> fails { StoreError } {
+        note(mut store, "read $name")?
+        let .Some(data) = store.files.lookup(name) else { return .None }
+        .Some(data[..std.num.min(limit, data.len())].to_vec())
+    }
+    /// replace_pose_file stores a file.
+    fn replace_pose_file(mut store: MemoryStore, name: str, data: [u8]) fails { StoreError } {
+        note(mut store, "replace $name")?
+        store.files.insert(name.clone(), data.to_vec())
+    }
+    /// remove_pose_file deletes a file.
+    fn remove_pose_file(mut store: MemoryStore, name: str) fails { StoreError } {
+        note(mut store, "remove $name")?
+        let _ = store.files.remove(name)
+    }
+    /// back_up_pose_file copies a file.
+    fn back_up_pose_file(mut store: MemoryStore, name: str, keep: u64) fails { StoreError } {
+        note(mut store, "back up $name, keep $keep")?
+        store.files.insert("$name.bak", store.files.lookup(name) ?? [])
+    }
+}

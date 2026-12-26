@@ -1,0 +1,49 @@
+namespace dolly_bridge
+
+/// NativeDiagnostics is everything that the bridge knows, for a report of a problem. A part that fails does not hide the others.
+@derive(Eq)
+pub struct NativeDiagnostics {
+    /// status is what the camera does.
+    pub status: Reading<NativeStatus>,
+    /// editor is what the editor in the game does.
+    pub editor: Reading<EditorStatus>,
+    /// last_fault is the last command that the game refused.
+    pub last_fault: Option<NativeFault>,
+    /// roster lists the players that the camera can follow.
+    pub roster: Reading<Roster>,
+    /// bones lists the bones of the chosen player.
+    pub bones: Reading<BoneList>,
+    /// attach_result is where the game attached the camera.
+    pub attach_result: Reading<AttachResult>,
+    /// graphics is the history of the game's drawing.
+    pub graphics: ReportHistory<GraphicsReport>,
+    /// input is the history of the mouse.
+    pub input: ReportHistory<InputReport>,
+    /// views is the history of the camera.
+    pub views: ReportHistory<NativeStatus>,
+}
+
+/// present returns a result as a part of a report that is never missing.
+priv fn present<T>(move result: Result<T, NativeError>) -> Reading<T> {
+    match move result {
+        .Ok(value) => Reading.Found(move value),
+        .Err(error) => Reading.Failed(error.message()),
+    }
+}
+
+/// diagnostics reads every report once. After the end of the session only the histories and the last fault are left.
+pub fn NativeBridge.diagnostics<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M) -> NativeDiagnostics {
+    // Read what the game reports now.
+    let status = present(try bridge.status(mut memory))
+    let editor = reading_of(try bridge.editor_status(mut memory))
+    let roster = present(try bridge.roster(mut memory))
+    let bones = reading_of(try bridge.bones(mut memory))
+    let attach_result = reading_of(try bridge.attach_result(mut memory))
+    bridge.refresh_histories(mut memory)
+
+    // Add what the bridge remembers.
+    NativeDiagnostics {
+        status, editor, last_fault: bridge.last_fault(), roster, bones, attach_result, graphics: bridge.graphics_history(), input: bridge.input_history(),
+        views: bridge.view_history(),
+    }
+}

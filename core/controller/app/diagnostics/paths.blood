@@ -1,0 +1,152 @@
+namespace dolly_core.controller.app.diagnostics
+
+/// MAX_DIAG_FALLBACK_SEQUENCE is the exclusive upper bound when searching for a writable fallback archive name.
+pub const MAX_DIAG_FALLBACK_SEQUENCE: u64 = 1000
+
+/// DEFAULT_DIAG_FILE_LIMIT is the maximum byte tail read from ordinary diagnostic files.
+pub const DEFAULT_DIAG_FILE_LIMIT: u64 = 2000000
+
+/// DiagError reports a file read failure while collecting diagnostics.
+@derive(Eq)
+pub struct DiagError {
+    /// message describes the underlying filesystem error.
+    pub message: str,
+}
+
+/// DiagFs abstracts the filesystem, compression, and clock queries needed by diagnostics helpers so core stays pure.
+pub trait DiagFs {
+    /// ctrl_diag_exists returns whether a path exists on disk.
+    fn ctrl_diag_exists(mut fs: Self, path: str) -> bool
+    /// ctrl_diag_is_symlink returns whether a path is a symbolic link.
+    fn ctrl_diag_is_symlink(mut fs: Self, path: str) -> bool
+    /// ctrl_diag_is_dir returns whether a path is a directory.
+    fn ctrl_diag_is_dir(mut fs: Self, path: str) -> bool
+    /// ctrl_diag_is_plain returns whether a path is neither a symlink nor a junction/reparse point.
+    fn ctrl_diag_is_plain(mut fs: Self, path: str) -> bool
+    /// ctrl_diag_mkdir_all creates a directory and any missing parents, returning false on failure.
+    fn ctrl_diag_mkdir_all(mut fs: Self, path: str) -> bool
+    /// ctrl_diag_try_create_exclusive probes whether path can be created exclusively (and removes the probe file).
+    fn ctrl_diag_try_create_exclusive(mut fs: Self, path: str) -> bool
+    /// ctrl_diag_list_dir returns the direct child names inside path, or none on failure.
+    fn ctrl_diag_list_dir(mut fs: Self, path: str) -> Option<Vec<str>>
+    /// ctrl_diag_read_tail reads up to limit trailing bytes from an ordinary file.
+    fn ctrl_diag_read_tail(mut fs: Self, path: str, limit: u64) -> str fails { DiagError }
+    /// ctrl_diag_read_diagnostic_log reads up to limit bytes from a structured diagnostic log file.
+    fn ctrl_diag_read_diagnostic_log(mut fs: Self, path: str, limit: u64) -> str fails { DiagError }
+    /// ctrl_diag_file_size returns the byte length of path if it is a readable regular file.
+    fn ctrl_diag_file_size(mut fs: Self, path: str) -> Option<u64>
+    /// ctrl_diag_compressed_size returns the raw deflate level-9 byte length of data.
+    fn ctrl_diag_compressed_size(mut fs: Self, data: [u8]) -> u64
+    /// ctrl_diag_file_compressed_size stream-deflates path at level 9 and returns the size if within limit_bytes.
+    fn ctrl_diag_file_compressed_size(mut fs: Self, path: str, limit_bytes: i64) -> Option<u64>
+    /// ctrl_diag_timestamp_utc returns the current timestamp formatted as YYYYMMDD_HHMMSS.
+    fn ctrl_diag_timestamp_utc(mut fs: Self) -> str
+}
+
+/// normalize_slash replaces backslashes with forward slashes and trims trailing slashes except for roots.
+pub fn normalize_slash(path: str) -> str {
+    // Convert backslashes to forward slashes and strip trailing slashes except on root.
+    let out: Vec<u8> = []
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        out.push(if b == '\\' { '/' } else { b })
+    }
+    let text = (try std.text.from_utf8(out)).unwrap_or("")
+    let end = text.len()
+    while end > 1 && text.byte(end - 1) == '/' { end -= 1 }
+    text[0..end].clone()
+}
+
+/// path_name returns the final segment of a path after the last separator.
+pub fn path_name(path: str) -> str {
+    let clean = normalize_slash(path)
+    match (try std.text.rfind(clean, "/")).ok() {
+        .Some(idx) => clean[idx + 1..clean.len()].clone(),
+        .None => clean,
+    }
+}
+
+/// path_parent returns the directory holding path, or an empty string when there is no separator.
+pub fn path_parent(path: str) -> str {
+    let clean = normalize_slash(path)
+    match (try std.text.rfind(clean, "/")).ok() {
+        .Some(idx) => if idx == 0 { "/" } else { clean[0..idx].clone() },
+        .None => "",
+    }
+}
+
+/// path_stem_suffix splits the basename of path into (stem, suffix) matching pathlib.Path.
+pub fn path_stem_suffix(path: str) -> (str, str) {
+    let name = path_name(path)
+    match (try std.text.rfind(name, ".")).ok() {
+        .Some(dot) => {
+            if dot == 0 { (name, "") } else { (name[0..dot].clone(), name[dot..name.len()].clone()) }
+        }
+        .None => (name, ""),
+    }
+}
+
+/// path_join joins a parent path and a child segment with a single forward slash.
+pub fn path_join(parent: str, child: str) -> str {
+    let left = normalize_slash(parent)
+    if left.is_empty() { return child.clone() }
+    if left == "/" { return "/$child" }
+    "$left/$child"
+}
+
+/// has_zip_suffix returns whether path ends with .zip ignoring ASCII case.
+pub fn has_zip_suffix(path: str) -> bool {
+    let (_, suffix) = path_stem_suffix(path)
+    std.text.lower(suffix) == ".zip"
+}
+
+/// diagnostics_destination chooses a free, writable .zip path without overwriting or colliding with a symlink.
+pub fn diagnostics_destination<F: DiagFs>(mut fs: F, destination: str) -> str {
+    // Turn folder destinations into a timestamped archive name inside that folder.
+    let target = normalize_slash(destination)
+    if !has_zip_suffix(target) {
+        let stamp = fs.ctrl_diag_timestamp_utc()
+        target = path_join(target, "Dolly_diagnostics_${stamp}.zip")
+    }
+
+    // Best-effort creation of the parent directory.
+    let parent = path_parent(target)
+    if !parent.is_empty() { let _ = fs.ctrl_diag_mkdir_all(parent) }
+
+    // Advance _2, _3, ... until neither a file nor a symlink exists at candidate.
+    let (stem, suffix) = path_stem_suffix(target)
+    let candidate = target.clone()
+    let sequence: u64 = 2
+    while fs.ctrl_diag_exists(candidate) || fs.ctrl_diag_is_symlink(candidate) {
+        let numbered = "${stem}_${sequence}${suffix}"
+        candidate = path_join(parent, numbered)
+        sequence += 1
+    }
+
+    // Return the first free name that passes an exclusive-create writability probe.
+    if fs.ctrl_diag_try_create_exclusive(candidate) { return candidate }
+    let retry: u64 = 2
+    while retry < MAX_DIAG_FALLBACK_SEQUENCE {
+        let alt = path_join(parent, "${stem}_${retry}${suffix}")
+        if !fs.ctrl_diag_exists(alt) && !fs.ctrl_diag_is_symlink(alt) && fs.ctrl_diag_try_create_exclusive(alt) {
+            return alt
+        }
+        retry += 1
+    }
+    candidate
+}
+
+/// diagnostic_file_text reads a diagnostic file or returns a readable placeholder when opening fails.
+pub fn diagnostic_file_text<F: DiagFs>(mut fs: F, path: str, limit: u64 = DEFAULT_DIAG_FILE_LIMIT) -> str {
+    let name = path_name(path)
+    let is_structured = name == "engine_console.log" || name == "console_transcript.log"
+    let read = if is_structured {
+        try fs.ctrl_diag_read_diagnostic_log(path, limit)
+    } else {
+        try fs.ctrl_diag_read_tail(path, limit)
+    }
+    match read {
+        .Ok(text) => text,
+        .Err(err) => "[Dolly could not read $name: ${err.message}]\n",
+    }
+}

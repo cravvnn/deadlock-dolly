@@ -1,0 +1,94 @@
+namespace dolly_camera
+
+/// known_hero returns the official name of the hero whose body model has this file name, or empty text.
+priv fn known_hero(stem: str) -> str {
+    match stem {
+        "abrams" | "atlas" => "Abrams",
+        "archer" | "archer_v2" | "orion" => "Grey Talon",
+        "astro" => "Holliday",
+        "bebop" => "Bebop",
+        "bookworm" => "Paige",
+        "chrono" => "Paradox",
+        "digger" | "krill" => "Mo & Krill",
+        "doorman" => "The Doorman",
+        "drifter" => "Drifter",
+        "dynamo" => "Dynamo",
+        "familiar" | "familiar_wip" => "Rem",
+        "fencer" => "Apollo",
+        "frank" => "Victor",
+        "geist" | "ghost" => "Lady Geist",
+        "gigawatt" | "gigawatt_prisoner" => "Seven",
+        "haze" => "Haze",
+        "hornet" => "Vindicta",
+        "inferno" => "Infernus",
+        "ivy" | "tengu" => "Ivy",
+        "kelvin" => "Kelvin",
+        "lash" => "Lash",
+        "magician" => "Sinclair",
+        "mcginnis" | "engineer" | "forge" => "McGinnis",
+        "mirage" => "Mirage",
+        "nano" => "Calico",
+        "necro" => "Graves",
+        "pocket" | "synth" => "Pocket",
+        "priest" => "Venator",
+        "punkgoat" => "Billy",
+        "shiv" => "Shiv",
+        "unicorn" => "Celeste",
+        "vampirebat" => "Mina",
+        "viper" => "Vyper",
+        "viscous" => "Viscous",
+        "warden" => "Warden",
+        "werewolf" => "Silver",
+        "werewolf_transform" => "Silver (Transformed)",
+        "wraith" => "Wraith",
+        "yamato" => "Yamato",
+        "artist" => "Violet",
+        "atlas_detective" => "Abrams Detective",
+        "baba" => "Baba",
+        "chessmaster" => "Solomon",
+        "deadpack" => "Deadman Danny",
+        "frank_basebody" => "Victor Basebody",
+        "nurse" => "Nurse Harrow",
+        "operative" => "Raven",
+        "prof_dynamo" => "Prof. Dynamo",
+        "ratking" => "Rat King",
+        "slork" => "Fathom",
+        "wrecker" => "Wrecker",
+        "yakuza" => "The Boss",
+        _ => "",
+    }
+}
+
+/// model_stem returns a model path's lowercase file name without its last extension.
+priv fn model_stem(model: str) -> str {
+    // Find the last part of the path that names something.
+    let name = ""
+    for part in model.replace("\\", "/").split("/") { if !part.is_empty() && part != "." { name = part.clone() } }
+
+    // Drop the extension unless only dots come before it.
+    let end = name.len()
+    while end > 0 && name.byte(end - 1) != 46 { end -= 1 }
+    let has_name = false
+    for index in 0..end { if name.byte(index) != 46 { has_name = true } }
+    let stem = if has_name { name[0..end - 1].clone() } else { name.clone() }
+    std.text.lower(stem).trim().clone()
+}
+
+/// title_case returns text with underscores as spaces and every word capitalized.
+priv fn title_case(text: str) -> str {
+    let title = ""
+    let is_inside = false
+    for char in text.replace("_", " ").chars() {
+        std.text.push_char(mut title, if is_inside { char } else { std.text.upper_char(char) })
+        is_inside = std.text.is_alphabetic(char)
+    }
+    title
+}
+
+/// hero_name returns the name to show for a player's body model, taken from its file name when the hero is unknown.
+pub fn hero_name(model: str) -> str {
+    let stem = model_stem(model)
+    if stem.is_empty() { return "Unknown" }
+    let known = known_hero(stem)
+    if known.is_empty() { title_case(stem) } else { known }
+}

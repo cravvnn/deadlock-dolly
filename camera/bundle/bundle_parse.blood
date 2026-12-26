@@ -1,0 +1,146 @@
+namespace dolly_camera
+
+/// BUNDLE_FORMAT names the file format.
+pub const BUNDLE_FORMAT: str = "deadlock-dolly-camera"
+/// MAX_BUNDLE_BYTES is the largest file that is read.
+pub const MAX_BUNDLE_BYTES: u64 = 128 * 1024 * 1024
+
+/// check_number returns a finite number, or fails naming `label`.
+priv fn check_number(value: std.json.Value, label: str) -> f64 fails { CameraError } {
+    let .Some(number) = json_number(value) else { fail invalid("${label} is not a number") }
+    if !number.is_finite() { fail invalid("${label} is not finite") }
+    number
+}
+
+/// read_integer returns a required whole member that fits 64 bits.
+priv fn read_integer(value: std.json.Value, key: str, owner: str, label: str) -> i64 fails { CameraError } {
+    let .Some(number) = json_integer(required_member(value, key, owner)?) else { fail invalid("${label} is not an integer") }
+    number
+}
+
+/// read_numbers returns a required member that is an array of `count` finite numbers.
+priv fn read_numbers(value: std.json.Value, key: str, count: u64, owner: str) -> Vec<f64> fails { CameraError } {
+    // The array must have the exact length.
+    let label = "${owner} ${key}"
+    let .List { items } = required_member(value, key, owner)? else { fail invalid("${label} must be ${count} numbers") }
+    if items.len() != count { fail invalid("${label} must be ${count} numbers") }
+
+    // Every item must be finite.
+    let numbers: Vec<f64> = []
+    for index in 0..count { numbers.push(check_number(items[index], label)?) }
+    numbers
+}
+
+/// read_matrix returns a required member that is a four by four matrix.
+priv fn read_matrix(value: std.json.Value, key: str, owner: str) -> [f64; 16] fails { CameraError } {
+    let numbers = read_numbers(value, key, 16, owner)?
+    let matrix = [0.0f64; 16]
+    for index in 0..16 { matrix[index] = numbers[index] }
+    matrix
+}
+
+/// read_axes returns a required member that is a vector.
+priv fn read_axes(value: std.json.Value, key: str, owner: str) -> Vec3 fails { CameraError } {
+    let numbers = read_numbers(value, key, 3, owner)?
+    Vec3 { x: numbers[0], y: numbers[1], z: numbers[2] }
+}
+
+/// parse_view reads the place of a record's camera, which only a complete record has.
+priv fn parse_view(value: std.json.Value, is_complete: bool, owner: str) -> Option<BundleView> fails { CameraError } {
+    // A projection-only record must not carry a view.
+    if !is_complete {
+        for key in ["view", "position", "up", "forward"] {
+            if value.get_view(key).is_some() { fail invalid("${owner} is projection-only but carries view fields") }
+        }
+        return .None
+    }
+
+    // A complete record needs all of it.
+    .Some(BundleView {
+        matrix: read_matrix(value, "view", owner)?, position: read_axes(value, "position", owner)?,
+        up: read_axes(value, "up", owner)?, forward: read_axes(value, "forward", owner)?,
+    })
+}
+
+/// parse_record reads one record of a bundle.
+priv fn parse_record(value: std.json.Value, index: u64) -> CameraRecord fails { CameraError } {
+    // Read the record's place in the take.
+    let owner = "record ${index}"
+    if !value.is_object() { fail invalid("${owner} is not an object") }
+    let frame = read_integer(value, "frame", owner, "${owner} frame")?
+    if frame < 0 { fail invalid("${owner} frame is negative") }
+    let sample = read_integer(value, "sample", owner, "${owner} sample")?
+    let replay_time = check_number(required_member(value, "replay_time", owner)?, "${owner} replay_time")?
+    if replay_time < 0.0 { fail invalid("${owner} replay_time is negative") }
+    let capture_pts_100ns = read_integer(value, "capture_pts_100ns", owner, "${owner} capture_pts_100ns")?
+
+    // The state decides whether the record has a view.
+    let state = member_text(value, "state")
+    if state != "complete" && state != "projection-only" { fail invalid("${owner} has an unknown state") }
+
+    // Read how depth is stored.
+    let projection = read_matrix(value, "projection", owner)?
+    let inverse = read_numbers(value, "inverse_z", 4, owner)?
+    let viewport = read_numbers(value, "viewport", 2, owner)?
+    if !(viewport[0] >= 0.0 && viewport[0] < viewport[1] && viewport[1] <= 1.0) { fail invalid("${owner} has an invalid viewport") }
+
+    // Read the clip range.
+    let near = check_number(required_member(value, "near", owner)?, "${owner} near")?
+    let far_member = required_member(value, "far", owner)?
+    let far: Option<f64> = if far_member.is_null() { .None } else { .Some(check_number(far_member, "${owner} far")?) }
+    if near < 0.0 || (far ?? std.f64.INFINITY) <= near { fail invalid("${owner} has an invalid clip range") }
+    CameraRecord {
+        frame, sample, replay_time, capture_pts_100ns, view: parse_view(value, state == "complete", owner)?, projection,
+        inverse_z: [inverse[0], inverse[1], inverse[2], inverse[3]], viewport_min: viewport[0], viewport_max: viewport[1], near, far,
+    }
+}
+
+/// member_text returns a text member, or empty text when it is missing or another type.
+priv fn member_text(value: std.json.Value, key: str) -> str {
+    let .Some(member) = value.get_view(key) else { return "" }
+    member.as_str() ?? ""
+}
+
+/// parse_reason returns why a bundle is incomplete, or empty text.
+priv fn parse_reason(value: std.json.Value) -> str fails { CameraError } {
+    let .Some(member) = value.get_view("partial_reason") else { return "" }
+    if member.is_null() { return "" }
+    let .Str { value: text } = member else { fail invalid("partial_reason must be a string") }
+    text.clone()
+}
+
+/// parse_bundle reads a bundle from the text of its file.
+/// A bundle that parses may still contradict itself; `validate` finds that.
+pub fn parse_bundle(bytes: [u8]) -> CameraBundle fails { CameraError } {
+    if bytes.is_empty() || bytes.len() > MAX_BUNDLE_BYTES { fail invalid("camera bundle is missing or oversized") }
+    let value = try { std.json.decode_bytes<std.json.Value>(bytes)? } catch {
+        std.json.Bad { .. } => { fail invalid("camera bundle could not be read: it is not valid JSON") },
+    }
+    CameraBundle.from_json(value)?
+}
+
+/// from_json reads a bundle from parsed JSON, ignoring members it does not know.
+pub fn CameraBundle.from_json(value: std.json.Value) -> CameraBundle fails { CameraError } {
+    // The file must be a bundle of a known version.
+    if !value.is_object() { fail invalid("top level is not an object") }
+    if member_text(value, "format") != BUNDLE_FORMAT { fail invalid("not a Dolly camera bundle") }
+    let version = if value.get_view("version") is .Some(member) { json_integer(member) ?? 0 } else { 0 }
+    if version != 1 { fail invalid("unsupported camera bundle version") }
+
+    // Read the take's size.
+    let flag: Option<bool> = if value.get_view("complete") is .Some(member) { member.as_bool() } else { .None }
+    let .Some(complete) = flag else { fail invalid("complete must be a boolean") }
+    let frames = read_integer(value, "frames", "header", "frames")?
+    let width = read_integer(value, "width", "header", "width")?
+    let height = read_integer(value, "height", "header", "height")?
+    let color_width = read_integer(value, "color_width", "header", "color_width")?
+    let color_height = read_integer(value, "color_height", "header", "color_height")?
+    if frames < 0 || width <= 0 || height <= 0 || color_width < 0 || color_height < 0 { fail invalid("negative or empty dimensions") }
+
+    // Read the records.
+    let partial_reason = parse_reason(value)?
+    let .List { items } = required_member(value, "records", "header")? else { fail invalid("records must be an array") }
+    let records: Vec<CameraRecord> = []
+    for index in 0..items.len() { records.push(parse_record(items[index], index)?) }
+    CameraBundle { complete, frames, width, height, color_width, color_height, records: move records, partial_reason }
+}

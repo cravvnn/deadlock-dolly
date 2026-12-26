@@ -1,0 +1,149 @@
+namespace dolly_anim.ragdoll
+
+/// MAX_SPEED is the largest speed of a joint in units per second. A stronger push is reduced to it.
+pub const MAX_SPEED: f64 = 2400.0
+/// MAX_SPIN is the largest spin in degrees per second.
+pub const MAX_SPIN: f64 = 720.0
+/// LAST_PASSES is the number of passes that restore the bones after the joint limits.
+priv const LAST_PASSES: u64 = 3
+
+/// Drop is the start of a fall. Numbers that are not finite count as zero.
+@derive(Eq)
+pub struct Drop {
+    /// origin is the point between the feet of the standing body.
+    pub origin: dolly_anim.cinema.Vec3 = dolly_anim.cinema.Vec3 {},
+    /// yaw is the direction that the body faces in degrees.
+    pub yaw: f64 = 0.0,
+    /// push is the speed of the whole body in units per second. It is shortened to MAX_SPEED.
+    pub push: dolly_anim.cinema.Vec3 = dolly_anim.cinema.Vec3 {},
+    /// spin is the turning speed about the X, Y and Z axes in degrees per second. It is shortened to MAX_SPIN.
+    pub spin: dolly_anim.cinema.Vec3 = dolly_anim.cinema.Vec3 {},
+}
+
+/// Motion is how much a body moves.
+@derive(Copy)
+priv struct Motion {
+    /// energy is the kinetic energy of all joints.
+    priv energy: f64,
+    /// speed is the speed of the fastest joint in units per second.
+    priv speed: f64,
+}
+
+/// settle lets a standing body fall on a surface until it lies still or runs out of steps. The same drop always ends the same way.
+pub fn settle<S: Surface>(drop: Drop, surface: S, settings: Settings) -> RagdollResult fails { dolly_anim.rig.RigError } {
+    // Stand the body up and push it.
+    let ready = checked_settings(settings)
+    let origin = finite_vec3(drop.origin, dolly_anim.cinema.Vec3 {})
+    let yaw = wrap_degrees(finite_or(drop.yaw, 0.0))
+    let body = standing_body(origin, yaw, ready.scale)
+    push_body(mut body, drop, yaw, part_seconds(ready))
+
+    // Step until it has been calm for long enough.
+    let (steps, calm) = (0u64, 0u64)
+    let motion = Motion { energy: 0.0, speed: 0.0 }
+    while steps < ready.max_steps && calm < ready.calm_steps {
+        for _ in 0..ready.substeps { step_body(mut body, surface, ready) }
+        steps += 1
+        motion = motion_of(mut body, origin, part_seconds(ready))
+        calm = if motion.energy <= ready.calm_energy && motion.speed <= ready.calm_speed { calm + 1 } else { 0 }
+    }
+    result_of(body, ready, steps, calm >= ready.calm_steps, motion)?
+}
+
+/// push_body gives each joint its first speed. A body that is dropped without a push leans forward a little, so that it does not stay upright.
+priv fn push_body(mut body: Body, drop: Drop, yaw: f64, seconds: f64) {
+    // Limit the push and the spin.
+    let zero = dolly_anim.cinema.Vec3 {}
+    let push = at_most(finite_vec3(drop.push, zero), MAX_SPEED)
+    let degrees = at_most(finite_vec3(drop.spin, zero), MAX_SPIN)
+    let spin = dolly_anim.cinema.Vec3 { x: degrees.x * DEGREE, y: degrees.y * DEGREE, z: degrees.z * DEGREE }
+    let is_still = push.dot(push) < 1e-6 && spin.dot(spin) < 1e-6
+
+    // Store the speed as the place where each joint was before.
+    for i in 0..JOINT_COUNT {
+        let arm = body.at[i].minus(body.at[0])
+        let speed = push.plus(spin.cross(arm))
+        if is_still && i > 0 {
+            let lean = std.num.max(0.0f64, arm.z) * 0.45
+            speed = speed.plus(turned(dolly_anim.cinema.Vec3 { x: lean, y: -lean * 0.25 }, yaw))
+        }
+        body.was[i] = body.at[i].minus(at_most(speed, MAX_SPEED).scaled(seconds))
+    }
+}
+
+/// step_body moves the body through one part of a step.
+priv fn step_body<S: Surface>(mut body: Body, surface: S, settings: Settings) {
+    // Move freely.
+    fall_freely(mut body, settings)
+    body.touches = [false; 17]
+    body.normals = [UP; 17]
+
+    // Restore the bones, and in the second half of the passes also the joint limits.
+    for pass in 0..settings.iterations {
+        for bone in body.bones { hold_link(mut body, bone) }
+        for brace in body.braces { hold_link(mut body, brace) }
+        if pass >= settings.iterations / 2 { limit_joints(mut body) }
+        touch_joints(mut body, surface)
+        touch_bones(mut body, surface)
+    }
+
+    // End with the bones and contacts alone.
+    for _ in 0..LAST_PASSES {
+        for bone in body.bones { hold_link(mut body, bone) }
+        touch_joints(mut body, surface)
+    }
+    if settings.friction > 0.0 { rub(mut body, settings) }
+}
+
+/// fall_freely moves every joint by its damped speed and gravity.
+priv fn fall_freely(mut body: Body, settings: Settings) {
+    let seconds = part_seconds(settings)
+    let kept = std.f64.exp(-settings.damping * seconds) / seconds
+    let drop = dolly_anim.cinema.Vec3 { z: -settings.gravity * seconds * seconds }
+    for i in 0..JOINT_COUNT {
+        let speed = at_most(body.at[i].minus(body.was[i]).scaled(kept), MAX_SPEED)
+        body.was[i] = body.at[i]
+        body.at[i] = body.at[i].plus(speed.scaled(seconds)).plus(drop)
+    }
+}
+
+/// rub slows every joint that touches a surface, and stops it when it is slow enough to stick.
+priv fn rub(mut body: Body, settings: Settings) {
+    let seconds = part_seconds(settings)
+    let sticks = 10.0 * seconds
+    for i in 0..JOINT_COUNT {
+        // Stop a slow joint.
+        if !body.touches[i] { continue }
+        let moved = body.at[i].minus(body.was[i])
+        if moved.length() < sticks {
+            body.was[i] = body.at[i]
+            continue
+        }
+
+        // Split the motion of a faster one, keep part of each side and drop a weak bounce.
+        let normal = body.normals[i]
+        let away = moved.dot(normal)
+        let along = moved.minus(normal.scaled(away))
+        let kept = if along.length() < sticks { dolly_anim.cinema.Vec3 {} } else { along.scaled(1.0 - settings.friction) }
+        let bounce = std.num.max(0.0f64, away) * settings.restitution
+        if bounce < 4.0 * seconds { bounce = 0.0 }
+        body.was[i] = body.at[i].minus(kept.plus(normal.scaled(bounce)))
+    }
+}
+
+/// motion_of measures the body. A joint whose speed is no longer a number goes back to the origin and stops.
+priv fn motion_of(mut body: Body, origin: dolly_anim.cinema.Vec3, seconds: f64) -> Motion {
+    let out = Motion { energy: 0.0, speed: 0.0 }
+    for i in 0..JOINT_COUNT {
+        let speed = body.at[i].minus(body.was[i]).scaled(1.0 / seconds)
+        let squared = speed.dot(speed)
+        if !squared.is_finite() {
+            body.at[i] = origin
+            body.was[i] = origin
+            squared = 0.0
+        }
+        out.energy += 0.5 * JOINTS[i].mass * squared
+        out.speed = std.num.max(out.speed, std.f64.sqrt(squared))
+    }
+    out
+}

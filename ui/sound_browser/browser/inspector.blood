@@ -1,0 +1,118 @@
+namespace dolly_ui.sound_browser
+
+/// Inspector is what the strip under the lanes says about the marked clip.
+@derive(Eq)
+pub struct Inspector {
+    /// label is the name of the clip, or a hint without one.
+    pub label: str,
+    /// bus is the lane of the clip. Its color marks the name.
+    pub bus: Option<TrackBus>,
+    /// gain is the loudness at the slider.
+    pub gain: str,
+    /// is_muted is whether the clip is silent.
+    pub is_muted: bool,
+}
+
+/// Detail is what the pane beside the list says about the open item.
+@derive(Eq)
+pub struct Detail {
+    /// title is the name.
+    pub title: str,
+    /// subtitle is the hero, or the number of lines.
+    pub subtitle: str,
+    /// badge is the hero and the category of a sound.
+    pub badge: str = "",
+    /// parent is the link to the conversation that holds the sound, or empty.
+    pub parent: str = "",
+    /// play is the text of the button that plays.
+    pub play: str,
+    /// add is the text of the button that puts the item on the track.
+    pub add: str,
+}
+
+/// detail returns the texts of the pane beside the list.
+pub fn SoundBrowser.detail(browser: SoundBrowser) -> Detail {
+    match browser.open {
+        .Nothing => Detail { title: "Select a conversation", subtitle: "", play: "Play all", add: "Add to Voice lane" },
+        .Conversation(conversation) => Detail {
+            title: conversation.link.title.clone(), subtitle: conversation.turn_count(), play: "Play all", add: "Add to Voice lane",
+        },
+        .Sound(sound) => Detail {
+            title: sound.name.clone(), subtitle: sound.hero_name.clone(), badge: "${sound.hero_name} · ${sound.category.label()}",
+            parent: if sound.conversation is .Some(link) { "Part of ${link.title}" } else { "" }, play: "Play",
+            add: "Add to ${sound.default_bus().label()} lane",
+        },
+    }
+}
+
+/// inspector returns the texts of the strip under the lanes.
+pub fn SoundBrowser.inspector(browser: SoundBrowser) -> Inspector {
+    let gain = "${signed_text(browser.gain_field, 1)} dB"
+    let .Some(clip) = browser.tracks.selected_clip() else {
+        return Inspector { label: "Select a clip to edit, or drag directly on lanes.", bus: .None, gain, is_muted: false }
+    }
+    Inspector { label: if clip.name.is_empty() { "Clip" } else { clip.name.clone() }, bus: .Some(clip.bus), gain, is_muted: clip.is_muted }
+}
+
+/// fill_inspector fills the fields from the marked clip.
+priv fn SoundBrowser.fill_inspector(mut browser: SoundBrowser) {
+    let clip = browser.tracks.selected_clip()
+    browser.start_field = if clip is .Some(known) { fixed_text(known.start, 2) } else { "0.00" }
+    browser.gain_field = if clip is .Some(known) { known.gain_db } else { 0.0 }
+}
+
+/// show_track shows the saved track and the playhead of the shot.
+pub fn SoundBrowser.show_track(mut browser: SoundBrowser, move track: Option<StageTrack>, playhead: f64) {
+    browser.tracks.show(track, playhead)
+    browser.fill_inspector()
+}
+
+/// track_saved shows the track after the caller did an edit or a job, and says so with its note.
+pub fn SoundBrowser.track_saved(mut browser: SoundBrowser, move track: Option<StageTrack>, playhead: f64, note: str) {
+    browser.message = note.clone()
+    browser.show_track(track, playhead)
+}
+
+/// on_track does what the person asks for with the lanes.
+pub fn SoundBrowser.on_track(mut browser: SoundBrowser, event: TrackEvent) -> Vec<BrowserCommand> {
+    match event {
+        .Select(_) => {
+            browser.fill_inspector()
+            []
+        },
+        .Scrub(time) => [.MovePlayhead(time)],
+        .Audition(id) => if clip_with_id(browser.tracks, id) is .Some(clip) { listen_to_clip(mut browser, clip) } else { [] },
+        .Edit(edit) => [.Edit(edit)],
+    }
+}
+
+/// commit_start moves the marked clip to the time in the field. It ignores a text that is not a number.
+/// It also ignores the text that the field got from the clip, because that is rounded and would move the clip.
+pub fn SoundBrowser.commit_start(browser: SoundBrowser) -> Option<BrowserCommand> {
+    let .Some(clip) = browser.tracks.selected_clip() else { return .None }
+    if browser.start_field == fixed_text(clip.start, 2) { return .None }
+    let .Ok(start) = dolly_ui.shell.parse_number(browser.start_field, "Start") else { return .None }
+    .Some(.Edit(.Start { id: clip.id, start }))
+}
+
+/// commit_gain gives the marked clip the loudness at the slider, in steps of 0.1. A slider that did not move changes nothing.
+pub fn SoundBrowser.commit_gain(browser: SoundBrowser) -> Option<BrowserCommand> {
+    let .Some(clip) = browser.tracks.selected_clip() else { return .None }
+    if browser.gain_field == clip.gain_db { return .None }
+    .Some(.Edit(.Gain { id: clip.id, gain_db: rounded(browser.gain_field, 1) }))
+}
+
+/// commit_mute turns the marked clip silent, or on again.
+pub fn SoundBrowser.commit_mute(browser: SoundBrowser, is_muted: bool) -> Option<BrowserCommand> {
+    if browser.tracks.selected_clip() is .Some(clip) { .Some(.Edit(.Mute { id: clip.id, is_muted })) } else { .None }
+}
+
+/// commit_mix replaces the settings of the whole track. A shot without a track has none.
+pub fn SoundBrowser.commit_mix(browser: SoundBrowser, mix: MixSettings) -> Option<BrowserCommand> {
+    if browser.tracks.track().is_some() { .Some(.Edit(.Mix(mix))) } else { .None }
+}
+
+/// remove_clip removes the marked clip.
+pub fn SoundBrowser.remove_clip(browser: SoundBrowser) -> Option<BrowserCommand> {
+    if browser.tracks.press_delete() is .Some(.Edit(edit)) { .Some(.Edit(edit)) } else { .None }
+}

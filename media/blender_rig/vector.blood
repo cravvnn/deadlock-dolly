@@ -1,0 +1,57 @@
+namespace dolly_media.blender_rig
+
+/// Vector is a place or a direction in the armature. In a hero, x points to the hero's left, y to the back and z up.
+@derive(Copy, Eq)
+pub struct Vector {
+    /// x is the first number.
+    pub x: f64 = 0.0,
+    /// y is the second number.
+    pub y: f64 = 0.0,
+    /// z is the third number.
+    pub z: f64 = 0.0,
+}
+
+/// UP points up.
+priv const UP: Vector = Vector { x: 0.0, y: 0.0, z: 1.0 }
+
+/// FRONT points to where the hero looks.
+priv const FRONT: Vector = Vector { x: 0.0, y: -1.0, z: 0.0 }
+
+/// plus adds two vectors.
+priv fn plus(a: Vector, b: Vector) -> Vector { Vector { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+/// minus returns the way from b to a.
+priv fn minus(a: Vector, b: Vector) -> Vector { Vector { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+/// times makes a vector longer or shorter.
+priv fn times(a: Vector, factor: f64) -> Vector { Vector { x: a.x * factor, y: a.y * factor, z: a.z * factor } }
+
+/// along returns the place at a distance from a start.
+priv fn along(start: Vector, way: Vector, distance: f64) -> Vector { plus(start, times(way, distance)) }
+
+/// dot returns the dot product.
+priv fn dot(a: Vector, b: Vector) -> f64 { a.x * b.x + a.y * b.y + a.z * b.z }
+
+/// cross returns the cross product.
+priv fn cross(a: Vector, b: Vector) -> Vector { Vector { x: a.y * b.z - a.z * b.y, y: a.z * b.x - a.x * b.z, z: a.x * b.y - a.y * b.x } }
+
+/// length returns the length of a vector.
+priv fn length(a: Vector) -> f64 { std.f64.sqrt(dot(a, a)) }
+
+/// direction returns a vector of length one, or the fallback if the vector is too short.
+priv fn direction(a: Vector, fallback: Vector) -> Vector {
+    let size = length(a)
+    if size < 0.00001 { fallback } else { times(a, 1.0 / size) }
+}
+
+/// bend_direction returns the way in which a limb bends, seen from the line between its ends. An almost straight limb has the fallback.
+priv fn bend_direction(start: Vector, middle: Vector, end: Vector, fallback: Vector) -> Vector {
+    let bend = minus(middle, times(plus(start, end), 0.5))
+    if length(bend) < 0.015 { fallback } else { direction(bend, fallback) }
+}
+
+/// roll_toward returns where the z axis of a bone must point so that its x axis points to a side. The pole of the limb then needs no angle.
+priv fn roll_toward(head: Vector, tail: Vector, side: Vector, fallback: Vector) -> Vector {
+    let way = direction(minus(tail, head), Vector { z: -1.0 })
+    direction(cross(side, way), fallback)
+}

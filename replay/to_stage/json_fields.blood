@@ -1,0 +1,126 @@
+namespace dolly_replay.to_stage
+
+/// member returns a member of an object, or null if there is none.
+priv fn member(value: std.json.Value, name: str) -> std.json.Value { value.get(name) ?? std.json.Value.Null }
+
+/// has_member says whether an object has a member, which may be null.
+priv fn has_member(value: std.json.Value, name: str) -> bool { value.get_view(name).is_some() }
+
+/// is_empty_object says whether a value is null or an object without members.
+priv fn is_empty_object(value: std.json.Value) -> bool { value.is_null() || (value.is_object() && value.len() == 0) }
+
+/// whole_number returns a number of at most 64 bits that has neither a fraction nor an exponent.
+priv fn whole_number(value: std.json.Value) -> Option<i64> {
+    let .Number { value: number } = value else { return .None }
+    try std.num.parse_i64(number.text)
+}
+
+/// decimal_number returns any finite number.
+priv fn decimal_number(value: std.json.Value) -> Option<f64> {
+    let .Number { value: number } = value else { return .None }
+    let .Ok(parsed) = try std.num.parse_f64(number.text) else { return .None }
+    if std.f64.is_finite(parsed) { .Some(parsed) } else { .None }
+}
+
+/// truncated returns a number without its fraction. A number beyond 64 bits becomes the nearest one that fits.
+priv fn truncated(value: f64) -> i64 {
+    if value >= 9223372036854775807.0 { return std.i64.MAX }
+    if value <= -9223372036854775808.0 { return std.i64.MIN }
+    value.to_i64()
+}
+
+/// read_whole returns a member as a whole number, or a fallback if it is missing. It drops the fraction of a number and refuses other values.
+priv fn read_whole(value: std.json.Value, name: str, fallback: i64) -> i64 fails { StageError } {
+    // A whole number keeps every digit.
+    if !has_member(value, name) { return fallback }
+    let found = member(value, name)
+    if whole_number(found) is .Some(number) { return number }
+
+    // Cut the fraction of any other number.
+    let .Some(number) = decimal_number(found) else { fail refused("$name must be a number") }
+    truncated(number)
+}
+
+/// not_negative returns a number, or zero in place of a negative one.
+priv fn not_negative(value: f64) -> f64 { if value > 0.0 { value } else { 0.0 } }
+
+/// triple returns the first three numbers of a list, with zero for each that is not a finite number. Any other value gives zeros.
+priv fn triple(value: std.json.Value) -> [f64; 3] {
+    let .List { items } = value else { return [0.0; 3] }
+    if value.len() < 3 { return [0.0; 3] }
+    [decimal_number(items[0]) ?? 0.0, decimal_number(items[1]) ?? 0.0, decimal_number(items[2]) ?? 0.0]
+}
+
+/// optional_triple returns what triple does, or none for null.
+priv fn optional_triple(value: std.json.Value) -> Option<[f64; 3]> { if value.is_null() { .None } else { .Some(triple(value)) } }
+
+/// text_of returns a string, or the digits of a number. Any other value gives empty text.
+priv fn text_of(value: std.json.Value) -> str {
+    match value {
+        .Str { value: text } => text.clone(),
+        .Number { value: number } => number.text.clone(),
+        _ => "",
+    }
+}
+
+/// text_or returns a member as text, or a fallback if it is missing.
+priv fn text_or(value: std.json.Value, name: str, fallback: str) -> str { if has_member(value, name) { text_of(member(value, name)) } else { fallback.clone() } }
+
+/// is_set says whether a value counts as true. Null, false, zero and everything empty do not.
+priv fn is_set(value: std.json.Value) -> bool {
+    match value {
+        .Null => false,
+        .Bool { value: flag } => flag,
+        .Number { .. } => decimal_number(value) != .Some(0.0),
+        .Str { value: text } => !text.is_empty(),
+        _ => value.len() > 0,
+    }
+}
+
+/// first_set returns the first of some members that counts as true, or null.
+priv fn first_set(value: std.json.Value, names: [str]) -> std.json.Value {
+    for name in names {
+        let found = member(value, name)
+        if is_set(found) { return found }
+    }
+    std.json.Value.Null
+}
+
+/// with_member returns an object with a member replaced, or added at the end.
+priv fn with_member(value: std.json.Value, name: str, item: std.json.Value) -> std.json.Value {
+    // Copy the other members.
+    let out = std.json.object()
+    let is_new = true
+    if value is .Object { keys, values } {
+        for at in 0..value.len() {
+            let is_same = keys[at] == name
+            if is_same { is_new = false }
+            if is_same { out.push(name, item) } else { out.push(keys[at], values[at]) }
+        }
+    }
+
+    // Add a new one.
+    if is_new { out.push(name, item) }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// list_of returns the items of a list, or none for any other value.
+priv fn list_of(value: std.json.Value) -> Vec<std.json.Value> { if value is .List { items } { Vec { items: items.clone() } } else { [] } }
+
+/// list_value returns a JSON list.
+priv fn list_value(values: [std.json.Value]) -> std.json.Value {
+    let items: buf<std.json.Value> = std.buf.new()
+    for value in values { items.push(value.clone()) }
+    std.json.Value.List { items: move items }
+}
+
+/// text_value returns a JSON string.
+priv fn text_value(text: str) -> std.json.Value { std.json.Value.Str { value: text.clone() } }
+
+/// flag_value returns true or false in JSON.
+priv fn flag_value(flag: bool) -> std.json.Value { std.json.Value.Bool { value: flag } }
+
+/// triple_value returns a JSON list of three numbers.
+priv fn triple_value(numbers: [f64; 3]) -> std.json.Value {
+    list_value([std.json.Value.from_f64(numbers[0]), std.json.Value.from_f64(numbers[1]), std.json.Value.from_f64(numbers[2])])
+}

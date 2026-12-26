@@ -1,0 +1,33 @@
+Package {
+    name: "dolly_host"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "dolly_anim" }
+        Dep { name: "dolly_bridge" }
+        Dep { name: "dolly_camera" }
+        Dep { name: "dolly_collab" }
+        Dep { name: "dolly_common" }
+        Dep { name: "dolly_core" }
+        Dep { name: "dolly_media", caps: [.Fs] }
+        Dep { name: "dolly_replay" }
+    ]
+    ffi: .Some { value: Ffi {
+        symbols: ["dolly_win32_shm_*"]
+        common: Link { include_dirs: ["bridge"] }
+        macos: Link {
+            c_sources: ["bridge/win32_shm.c"]
+            include_dirs: ["bridge"]
+            c_flags: ["-std=c23"]
+        }
+        linux: Link {
+            c_sources: ["bridge/win32_shm.c"]
+            include_dirs: ["bridge"]
+            c_flags: ["-std=c23"]
+        }
+        windows: Link {
+            c_sources: ["bridge/win32_shm.c"]
+            include_dirs: ["bridge"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE"]
+        }
+    } }
+}

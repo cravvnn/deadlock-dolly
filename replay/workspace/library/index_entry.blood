@@ -1,0 +1,71 @@
+namespace dolly_replay.workspace
+
+/// IndexEntry is the summary of one workspace. It lets a list of replays show badges without opening every file.
+@derive(Eq)
+pub struct IndexEntry {
+    /// key is the key of the workspace.
+    pub key: str,
+    /// name is the file name of the replay.
+    pub name: str,
+    /// size is the size of the replay in bytes.
+    pub size: i64,
+    /// has_loop says whether the loop is complete.
+    pub has_loop: bool,
+    /// markers is the number of bookmarks.
+    pub markers: u64,
+    /// shots is the number of recent shots.
+    pub shots: u64,
+    /// resume_seconds is the time at which the user stopped watching, if known.
+    pub resume_seconds: Option<f64>,
+    /// updated is when the workspace was saved.
+    pub updated: str,
+}
+
+/// of returns the entry for a workspace.
+pub fn IndexEntry.of(w: DemoWorkspace) -> IndexEntry {
+    IndexEntry {
+        key: w.key.clone(),
+        name: w.name.clone(),
+        size: w.size,
+        has_loop: w.is_loop_complete(),
+        markers: w.markers.len(),
+        shots: w.recent_shots.len(),
+        resume_seconds: w.resume_seconds(),
+        updated: w.updated.clone(),
+    }
+}
+
+/// entry_value returns the JSON object of an entry.
+priv fn entry_value(entry: IndexEntry) -> std.json.Value {
+    // The names are in alphabetical order.
+    let out = std.json.object()
+    out.push("loop", std.json.Value.Bool { value: entry.has_loop })
+    out.push("markers", std.json.Value.from_u64(entry.markers))
+    out.push("name", text_value(entry.name))
+    out.push("resume", optional_decimal_value(entry.resume_seconds))
+
+    // The rest follows.
+    out.push("shots", std.json.Value.from_u64(entry.shots))
+    out.push("size", std.json.Value.from_i64(entry.size))
+    out.push("updated", text_value(entry.updated))
+    out.finish()
+}
+
+/// read_entry returns the entry in a JSON object, or none when it makes no sense.
+priv fn read_entry(key: str, value: std.json.Value) -> Option<IndexEntry> {
+    // Every field must be there. The time to resume at may be null.
+    if !has_fields(value, ["name", "size", "loop", "markers", "shots", "resume", "updated"]) { return .None }
+    let resume = value.get("resume") ?? std.json.Value.Null
+    let resume_seconds = decimal_number(resume)
+    if resume_seconds.is_none() && !resume.is_null() { return .None }
+    let .Ok(markers) = try read_whole(value, "markers", "") else { return .None }
+    let .Ok(shots) = try read_whole(value, "shots", "") else { return .None }
+    if markers < 0 || shots < 0 { return .None }
+
+    // Read the rest.
+    let .Ok(name) = try read_text(value, "name", "") else { return .None }
+    let .Ok(size) = try read_whole(value, "size", "") else { return .None }
+    let .Ok(has_loop) = try read_flag(value, "loop", "") else { return .None }
+    let .Ok(updated) = try read_text(value, "updated", "") else { return .None }
+    .Some(IndexEntry { key: key.clone(), name, size, has_loop, markers: markers.to_u64(), shots: shots.to_u64(), resume_seconds, updated })
+}

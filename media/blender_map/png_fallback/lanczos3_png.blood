@@ -1,0 +1,301 @@
+/// Zero-PIL PNG RGBA decoder, separable Lanczos-3 downscaler, foliage alpha coverage preservation, and DLYSPX01 header check.
+namespace dolly_media.blender_map.png_fallback
+
+/// PNG_SIG is the 8-byte PNG signature.
+priv const PNG_SIG: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+
+/// SPATIAL_INDEX_MAGIC is the 8-byte magic header for DLYSPX01 world spatial index caches.
+pub const SPATIAL_INDEX_MAGIC: [u8; 8] = ['D', 'L', 'Y', 'S', 'P', 'X', '0', '1']
+
+/// SPATIAL_INDEX_VERSION is the supported DLYSPX01 cache version.
+pub const SPATIAL_INDEX_VERSION: u32 = 1
+
+/// DecodedRgba holds an 8-bit non-interlaced RGBA image decoded without PIL.
+@derive(Eq)
+pub struct DecodedRgba {
+    /// width is the image width in pixels.
+    pub width: u64,
+    /// height is the image height in pixels.
+    pub height: u64,
+    /// has_alpha reports whether the source PNG carried an alpha channel (color type 6).
+    pub has_alpha: bool,
+    /// pixels holds width * height * 4 row-major RGBA bytes.
+    pub pixels: Vec<u8>,
+}
+
+/// decode_png_rgba_no_pil decodes an 8-bit non-interlaced RGB (type 2) or RGBA (type 6) PNG.
+pub fn decode_png_rgba_no_pil(raw: [u8]) -> Option<DecodedRgba> {
+    // Validate PNG signature and initialize header fields.
+    if raw.len() < 33 || !std.bytes.starts_with(raw, PNG_SIG) { return .None }
+    let pos: u64 = 8
+    let width: u64 = 0
+    let height: u64 = 0
+    let bit_depth: u8 = 0
+    let color_type: u8 = 0
+    let interlace: u8 = 0
+    let idat = std.bytes.Bytes.new()
+
+    // Walk chunks collecting IHDR metadata and concatenated IDAT bytes.
+    while pos + 12 <= raw.len() {
+        let len_r = std.bytes.Reader.new(raw[pos..pos + 4])
+        let ln = (len_r.u32_be() ?? 0).to_u64()
+        let tag = raw[pos + 4..pos + 8]
+        if pos + 12 + ln > raw.len() { return .None }
+        let chunk = raw[pos + 8..pos + 8 + ln]
+        pos += 12 + ln
+        if std.bytes.eq(tag, b"IHDR") && chunk.len() >= 13 {
+            let hr = std.bytes.Reader.new(chunk)
+            width = (hr.u32_be() ?? 0).to_u64()
+            height = (hr.u32_be() ?? 0).to_u64()
+            bit_depth = hr.u8() ?? 0
+            color_type = hr.u8() ?? 0
+            let _ = hr.u8()
+            let _ = hr.u8()
+            interlace = hr.u8() ?? 0
+        } else if std.bytes.eq(tag, b"IDAT") {
+            idat.push_bytes(chunk)
+        } else if std.bytes.eq(tag, b"IEND") {
+            break
+        }
+    }
+    if width == 0 || height == 0 || bit_depth != 8 || interlace != 0 { return .None }
+    if color_type != 2 && color_type != 6 { return .None }
+
+    // Validate image parameters and inflate scanline bytes.
+    let bpp: u64 = if color_type == 6 { 4 } else { 3 }
+    let stride = width * bpp
+    let expected = height * (stride + 1)
+    let options = std.compress.deflate.Options { max_out: expected, size_hint: expected }
+    let .Ok(dec) = (try std.compress.deflate.inflate_zlib(idat, options)) else { return .None }
+    if dec.len() < expected { return .None }
+
+    // Reconstruct filtered scanlines into packed RGBA pixels.
+    let prev: Vec<u8> = Vec.filled(stride, 0)
+    let recon: Vec<u8> = Vec.filled(stride, 0)
+    let pixels: Vec<u8> = Vec.with_capacity(width * height * 4)
+    for y in 0..height {
+        let off = y * (stride + 1)
+        let ftype = dec[off]
+        for x in 0..stride {
+            let cur = dec[off + 1 + x].to_i32()
+            let a = if x >= bpp { recon[x - bpp].to_i32() } else { 0 }
+            let b = prev[x].to_i32()
+            let c = if x >= bpp { prev[x - bpp].to_i32() } else { 0 }
+            let pred = match ftype {
+                0 => 0,
+                1 => a,
+                2 => b,
+                3 => (a + b) / 2,
+                4 => paeth(a, b, c),
+                _ => { return .None },
+            }
+            recon[x] = ((cur + pred) & 0xFF).to_u8()
+        }
+        for px in 0..width {
+            let p = px * bpp
+            pixels.push(recon[p])
+            pixels.push(recon[p + 1])
+            pixels.push(recon[p + 2])
+            pixels.push(if bpp == 4 { recon[p + 3] } else { 255 })
+        }
+        for x in 0..stride { prev[x] = recon[x] }
+    }
+    .Some(DecodedRgba { width, height, has_alpha: bpp == 4, pixels })
+}
+
+/// paeth implements the PNG Paeth predictor.
+priv fn paeth(a: i32, b: i32, c: i32) -> i32 {
+    // Evaluate absolute predictor distances and pick the nearest neighbor.
+    let p = a + b - c
+    let pa = if p >= a { p - a } else { a - p }
+    let pb = if p >= b { p - b } else { b - p }
+    let pc = if p >= c { p - c } else { c - p }
+    if pa <= pb && pa <= pc { a } else if pb <= pc { b } else { c }
+}
+
+/// sinc computes normalized sin(pi * x) / (pi * x).
+priv fn sinc(x: f64) -> f64 {
+    if std.f64.abs(x) < 0.00000001 { return 1.0 }
+    let px = std.f64.PI * x
+    std.f64.sin(px) / px
+}
+
+/// lanczos3_axis_weights builds normalized row weights mapping src_n samples to dst_n samples.
+priv fn lanczos3_axis_weights(src_n: u64, dst_n: u64) -> Vec<Vec<f64>> {
+    // Compute normalized Lanczos-3 kernel weights per destination pixel.
+    let scale = src_n.to_f64() / dst_n.to_f64()
+    let inv_scale = 1.0 / std.num.max(1.0, scale)
+    let out: Vec<Vec<f64>> = Vec.with_capacity(dst_n)
+    for d in 0..dst_n {
+        let center = (d.to_f64() + 0.5) * scale - 0.5
+        let row: Vec<f64> = Vec.with_capacity(src_n)
+        let sum: f64 = 0.0
+        for s in 0..src_n {
+            let u = (s.to_f64() - center) * inv_scale
+            let w = if std.f64.abs(u) < 3.0 { sinc(u) * sinc(u / 3.0) } else { 0.0 }
+            row.push(w)
+            sum += w
+        }
+        let norm = if std.f64.abs(sum) < 0.000000001 { 1.0 } else { sum }
+        out.push([v / norm for v in row])
+    }
+    out
+}
+
+/// lanczos3_downscale_rgba downscales an RGBA image using separable Lanczos-3 filtering (zero PIL).
+pub fn lanczos3_downscale_rgba(src: DecodedRgba, new_w: u64, new_h: u64) -> DecodedRgba {
+    // Compute separable vertical and horizontal Lanczos-3 weights.
+    if src.width == 0 || src.height == 0 || new_w == 0 || new_h == 0 {
+        return DecodedRgba { width: 0, height: 0, has_alpha: src.has_alpha, pixels: [] }
+    }
+    let wy = lanczos3_axis_weights(src.height, new_h)
+    let wx = lanczos3_axis_weights(src.width, new_w)
+
+    // Vertical pass.
+    let tmp: Vec<f64> = Vec.filled(new_h * src.width * 4, 0.0)
+    for dy in 0..new_h {
+        let ry = wy[dy]
+        for sx in 0..src.width {
+            let r: f64 = 0.0
+            let g: f64 = 0.0
+            let b: f64 = 0.0
+            let a: f64 = 0.0
+            for sy in 0..src.height {
+                let w = ry[sy]
+                if w == 0.0 { continue }
+                let p = (sy * src.width + sx) * 4
+                r += src.pixels[p].to_f64() * w
+                g += src.pixels[p + 1].to_f64() * w
+                b += src.pixels[p + 2].to_f64() * w
+                a += src.pixels[p + 3].to_f64() * w
+            }
+            let d = (dy * src.width + sx) * 4
+            tmp[d] = r
+            tmp[d + 1] = g
+            tmp[d + 2] = b
+            tmp[d + 3] = a
+        }
+    }
+
+    // Horizontal pass with uint8 clamping.
+    let pixels: Vec<u8> = Vec.with_capacity(new_h * new_w * 4)
+    for dy in 0..new_h {
+        for dx in 0..new_w {
+            let rx = wx[dx]
+            let r: f64 = 0.0
+            let g: f64 = 0.0
+            let b: f64 = 0.0
+            let a: f64 = 0.0
+            for sx in 0..src.width {
+                let w = rx[sx]
+                if w == 0.0 { continue }
+                let p = (dy * src.width + sx) * 4
+                r += tmp[p] * w
+                g += tmp[p + 1] * w
+                b += tmp[p + 2] * w
+                a += tmp[p + 3] * w
+            }
+            pixels.push(clamp_u8(r))
+            pixels.push(clamp_u8(g))
+            pixels.push(clamp_u8(b))
+            pixels.push(clamp_u8(a))
+        }
+    }
+    DecodedRgba { width: new_w, height: new_h, has_alpha: src.has_alpha, pixels }
+}
+
+/// clamp_u8 rounds and clamps a float channel value into 0..=255.
+priv fn clamp_u8(v: f64) -> u8 {
+    std.num.clamp(std.f64.round_ties_even(v), 0.0, 255.0).to_u8()
+}
+
+/// preserve_alpha_coverage scales the downscaled alpha channel so coverage at alpha_ref matches full resolution.
+pub fn preserve_alpha_coverage(full_rgba: DecodedRgba, small_rgba: DecodedRgba, alpha_ref: f64 = 0.5) -> DecodedRgba {
+    // Binary search alpha multiplier matching full-resolution foliage coverage.
+    let target_cov = alpha_coverage(full_rgba.pixels, alpha_ref)
+    if target_cov <= 0.001 || target_cov >= 0.999 { return small_rgba.clone() }
+    let lo: f64 = 0.5
+    let hi: f64 = 4.0
+    let best_scale: f64 = 1.0
+    let best_err = std.f64.abs(alpha_coverage(small_rgba.pixels, alpha_ref) - target_cov)
+
+    // Refine multiplier over 14 bisection steps.
+    for _ in 0..14 {
+        let mid = 0.5 * (lo + hi)
+        let cov = scaled_alpha_coverage(small_rgba.pixels, alpha_ref, mid)
+        let err = std.f64.abs(cov - target_cov)
+        if err < best_err {
+            best_err = err
+            best_scale = mid
+        }
+        if cov < target_cov { lo = mid } else { hi = mid }
+    }
+    let out = small_rgba.pixels.clone()
+    let count = out.len() / 4
+    for i in 0..count {
+        let p = i * 4 + 3
+        let scaled = (out[p].to_f64() / 255.0) * best_scale * 255.0
+        out[p] = clamp_u8(scaled)
+    }
+    DecodedRgba { width: small_rgba.width, height: small_rgba.height, has_alpha: small_rgba.has_alpha, pixels: out }
+}
+
+/// alpha_coverage computes the fraction of pixels with alpha >= alpha_ref.
+pub fn alpha_coverage(pixels: [u8], alpha_ref: f64) -> f64 {
+    scaled_alpha_coverage(pixels, alpha_ref, 1.0)
+}
+
+/// scaled_alpha_coverage computes coverage after multiplying normalized alpha by scale.
+priv fn scaled_alpha_coverage(pixels: [u8], alpha_ref: f64, scale: f64) -> f64 {
+    // Count pixels whose scaled alpha meets alpha_ref.
+    let count = pixels.len() / 4
+    if count == 0 { return 0.0 }
+    let hit: u64 = 0
+    for i in 0..count {
+        let a = (pixels[i * 4 + 3].to_f64() / 255.0) * scale
+        if a >= alpha_ref { hit += 1 }
+    }
+    hit.to_f64() / count.to_f64()
+}
+
+/// encode_rgba_png encodes an RGBA image into a PNG byte buffer.
+pub fn encode_rgba_png(img: DecodedRgba) -> Vec<u8> {
+    // Prepend filter byte 0 to every RGBA scanline.
+    let stride = img.width * 4
+    let rows = std.bytes.Bytes.with_capacity((stride + 1) * img.height)
+    for y in 0..img.height {
+        rows.push_byte(0)
+        rows.push_bytes(img.pixels[y * stride..(y + 1) * stride])
+    }
+
+    // Assemble PNG signature, IHDR, compressed IDAT, and IEND chunks.
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(PNG_SIG)
+    let ihdr = std.bytes.Bytes.new()
+    ihdr.push_u32_be(img.width.to_u32())
+    ihdr.push_u32_be(img.height.to_u32())
+    ihdr.push_bytes([8, 6, 0, 0, 0])
+
+    // Write IHDR, compressed IDAT, and terminating IEND chunks.
+    push_png_chunk(mut out, "IHDR", std.bytes.Bytes.into_vec(move ihdr))
+    push_png_chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib_level(rows, 4))
+    push_png_chunk(mut out, "IEND", [])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// push_png_chunk appends one CRC-checked PNG chunk.
+priv fn push_png_chunk(mut out: std.bytes.Bytes, kind: str, content: [u8]) {
+    // Write chunk length, tag, payload, and CRC32.
+    let name = std.bytes.of_str(kind)
+    out.push_u32_be(content.len().to_u32())
+    out.push_bytes(name)
+    out.push_bytes(content)
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(name), content))
+}
+
+/// has_valid_spatial_index_header checks the DLYSPX01 magic and version prefix.
+pub fn has_valid_spatial_index_header(data: [u8]) -> bool {
+    if data.len() < 12 || !std.bytes.starts_with(data, SPATIAL_INDEX_MAGIC) { return false }
+    let r = std.bytes.Reader.new(data[8..12])
+    (r.u32_le() ?? 0) == SPATIAL_INDEX_VERSION
+}

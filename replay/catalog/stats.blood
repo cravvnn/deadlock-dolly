@@ -1,0 +1,49 @@
+namespace dolly_replay.catalog
+
+/// CatalogStats says how much the catalog holds.
+@derive(Eq)
+pub struct CatalogStats {
+    /// schema_version is the version of the saved catalog.
+    pub schema_version: i64 = SCHEMA_VERSION,
+    /// demo_count is the number of replays.
+    pub demo_count: u64 = 0,
+    /// moment_count is the number of moments.
+    pub moment_count: u64 = 0,
+    /// roster_count is the number of players on all rosters.
+    pub roster_count: u64 = 0,
+    /// kinds holds the number of moments of each kind that has any, in the order of the names.
+    pub kinds: Vec<(MomentKind, u64)> = [],
+    /// maps holds the number of replays on each known map, in the order of the names.
+    pub maps: Vec<(str, u64)> = [],
+}
+
+/// stats counts what the catalog holds.
+pub fn ReplayCatalog.stats(catalog: ReplayCatalog) -> CatalogStats {
+    // Count everything once.
+    let stats = CatalogStats { demo_count: catalog.demos.len() }
+    let kinds = Map.new<str, u64>()
+    let maps = Map.new<str, u64>()
+    for demo in catalog.demos.values_view() {
+        stats.moment_count += demo.moment_count()
+        stats.roster_count += demo.details.roster.len()
+        for moment in demo.details.moments { count(mut kinds, moment.kind.name()) }
+        if !demo.details.map_name.is_empty() { count(mut maps, demo.details.map_name) }
+    }
+
+    // Order the names.
+    for (name, number) in sorted_counts(kinds) {
+        if MomentKind.parse(name) is .Some(kind) { stats.kinds.push((kind, number)) }
+    }
+    stats.maps = sorted_counts(maps)
+    stats
+}
+
+/// count adds one to the number for a name.
+priv fn count(mut counts: Map<str, u64>, name: str) { counts.insert(name.clone(), (counts.lookup(name) ?? 0) + 1) }
+
+/// sorted_counts returns the numbers in the order of their names.
+priv fn sorted_counts(counts: Map<str, u64>) -> Vec<(str, u64)> {
+    let entries = counts.entries()
+    entries.sort_by { a, b => std.text.cmp(a.0, b.0) }
+    entries
+}

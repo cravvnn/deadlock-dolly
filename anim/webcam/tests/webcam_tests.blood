@@ -1,0 +1,262 @@
+namespace dolly_anim.webcam
+
+/// is_near says whether two numbers agree within a tiny tolerance.
+priv fn is_near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9
+}
+
+/// assert_channel asserts that a reading holds a channel with the wanted value or with none.
+priv fn assert_channel(reading: dolly_anim.face.FaceReading, channel: dolly_anim.face.Channel, want: Option<f64>) {
+    // The reading must hold the value, or nothing when none is wanted.
+    let got = reading.get(channel)
+    if want is .Some(value) {
+        if got is .Some(seen) {
+            assert is_near(seen, value)
+        } else {
+            assert false
+        }
+    } else {
+        assert got == .None
+    }
+}
+
+/// small_picture returns a two by two picture of twelve bytes.
+priv fn small_picture() -> Picture {
+    let pixels: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+    Picture { width: 2, height: 2, pixels: pixels }
+}
+
+/// blank returns a picture of a size with a number of zero bytes.
+priv fn blank(width: u64, height: u64, count: u64) -> Picture { Picture { width, height, pixels: [0u8 for _ in 0..count] } }
+
+/// jaw_detection returns a detection with one jaw score.
+priv fn jaw_detection(score: f64) -> Detection {
+    Detection { scores: [Score { name: "jawOpen", score: score }] }
+}
+
+test "detector scores become face channels" {
+    // The detector sends scores that are clamped or left out.
+    let scores: Vec<Score> = [
+        Score { name: "jawOpen", score: 0.5 }, Score { name: "eyeBlinkLeft", score: 1.5 },
+        Score { name: "eyeBlinkRight", score: -0.5 }, Score { name: "mouthSmileLeft", score: std.f64.NAN },
+        Score { name: "_neutral", score: 0.9 }, Score { name: "headYaw", score: 0.4 },
+    ]
+    let got = Detection { scores: scores }.reading()
+
+    // Only the jaw and the two eyes are held, the values inside their range.
+    let want = dolly_anim.face.FaceReading.new()
+    want.set(dolly_anim.face.Channel.JawOpen, 0.5)
+    want.set(dolly_anim.face.Channel.EyeBlinkLeft, 1.0)
+    want.set(dolly_anim.face.Channel.EyeBlinkRight, 0.0)
+    assert got == want
+}
+
+test "a head matrix gives the yaw and the place" {
+    // A matrix turned twenty degrees about the y axis gives its angles and place.
+    let c = 0.9396926207859084
+    let s = 0.3420201433256687
+    let matrix: [[f64; 4]; 4] = [[c, 0.0, s, 8.5], [0.0, 1.0, 0.0, -3.0], [-s, 0.0, c, -52.0], [0.0, 0.0, 0.0, 1.0]]
+    let reading = head_reading(matrix)
+
+    // The angles are read from the turned matrix.
+    assert_channel(reading, dolly_anim.face.Channel.HeadPitch, .Some(0.0))
+    assert_channel(reading, dolly_anim.face.Channel.HeadYaw, .Some(20.0))
+    assert_channel(reading, dolly_anim.face.Channel.HeadRoll, .Some(0.0))
+
+    // The place comes from the last column.
+    assert_channel(reading, dolly_anim.face.Channel.HeadX, .Some(8.5))
+    assert_channel(reading, dolly_anim.face.Channel.HeadY, .Some(-3.0))
+    assert_channel(reading, dolly_anim.face.Channel.HeadZ, .Some(-52.0))
+}
+
+test "a sideways head limits the yaw" {
+    // At a right angle the pitch and the roll turn the same way, and the pitch gets all of it.
+    let matrix: [[f64; 4]; 4] = [
+        [0.0, -0.5, 0.8660254037844386, 0.0], [0.0, 0.8660254037844386, 0.5, 0.0],
+        [-1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0],
+    ]
+    let reading = head_reading(matrix)
+    assert_channel(reading, dolly_anim.face.Channel.HeadPitch, .Some(-30.0))
+    assert_channel(reading, dolly_anim.face.Channel.HeadYaw, .Some(80.0))
+    assert_channel(reading, dolly_anim.face.Channel.HeadRoll, .Some(0.0))
+}
+
+test "a tilted head limits the roll" {
+    // A roll of eighty degrees is read as sixty.
+    let c = 0.17364817766693041
+    let s = 0.984807753012208
+    let matrix: [[f64; 4]; 4] = [[c, -s, 0.0, 250.0], [s, c, 0.0, -250.0], [0.0, 0.0, 1.0, 400.0], [0.0, 0.0, 0.0, 1.0]]
+    let reading = head_reading(matrix)
+
+    // The angles are limited to the range of the head.
+    assert_channel(reading, dolly_anim.face.Channel.HeadRoll, .Some(60.0))
+    assert_channel(reading, dolly_anim.face.Channel.HeadYaw, .Some(0.0))
+    assert_channel(reading, dolly_anim.face.Channel.HeadPitch, .Some(0.0))
+
+    // The position is limited as well.
+    assert_channel(reading, dolly_anim.face.Channel.HeadX, .Some(200.0))
+    assert_channel(reading, dolly_anim.face.Channel.HeadY, .Some(-200.0))
+    assert_channel(reading, dolly_anim.face.Channel.HeadZ, .Some(300.0))
+}
+
+test "broken numbers give no place or no reading" {
+    // A matrix without a place keeps the angles and leaves out the place.
+    let c = 0.9396926207859084
+    let s = 0.3420201433256687
+    let broken: [[f64; 4]; 4] = [[c, 0.0, s, std.f64.NAN], [0.0, 1.0, 0.0, -3.0], [-s, 0.0, c, -52.0], [0.0, 0.0, 0.0, 1.0]]
+    let reading = head_reading(broken)
+    assert_channel(reading, dolly_anim.face.Channel.HeadYaw, .Some(20.0))
+
+    // The three place channels are missing.
+    assert_channel(reading, dolly_anim.face.Channel.HeadX, .None)
+    assert_channel(reading, dolly_anim.face.Channel.HeadY, .None)
+    assert_channel(reading, dolly_anim.face.Channel.HeadZ, .None)
+
+    // A matrix with a broken corner gives an empty reading.
+    let corner: [[f64; 4]; 4] = [[c, 0.0, s, 8.5], [0.0, 1.0, 0.0, -3.0], [-s, 0.0, std.f64.NAN, -52.0], [0.0, 0.0, 0.0, 1.0]]
+    assert head_reading(corner) == dolly_anim.face.FaceReading.new()
+    let side: [[f64; 4]; 4] = [[c, 0.0, s, 8.5], [0.0, 1.0, std.f64.NAN, -3.0], [-s, 0.0, c, -52.0], [0.0, 0.0, 0.0, 1.0]]
+    assert head_reading(side) == dolly_anim.face.FaceReading.new()
+}
+
+test "a picture writes a ppm and mirrors itself" {
+    // A two by two picture writes its header and its pixels.
+    let picture = small_picture()
+    let ppm = std.text.from_hex("50360a3220320a3235350a0102030405060708090a0b0c")?
+    assert picture.to_ppm()? == ppm
+
+    // Mirroring swaps the two pixels of each row.
+    let swapped: Vec<u8> = [4, 5, 6, 1, 2, 3, 10, 11, 12, 7, 8, 9]
+    assert picture.mirrored()? == Picture { width: 2, height: 2, pixels: swapped }
+
+    // A picture with too few or too many bytes is refused.
+    let short = blank(3, 2, 12)
+    let long = blank(2, 2, 13)
+    let bad_short = try short.to_ppm()
+    assert bad_short is .Err(e) && e.message == "Invalid RGB preview buffer dimensions"
+    let bad_long = try long.mirrored()
+    assert bad_long is .Err(e) && e.message == "Invalid RGB preview buffer dimensions"
+
+    // Thirteen pixels do not fill rows of four.
+    let uneven = try blank(4, 3, 39).to_ppm()
+    assert uneven is .Err(e) && e.message == "Invalid RGB preview buffer dimensions"
+
+    // An empty picture of no size is refused as well.
+    let zero = blank(0, 0, 0)
+    let bad_zero = try zero.to_ppm()
+    assert bad_zero is .Err(e) && e.message == "Invalid RGB preview buffer dimensions"
+}
+
+test "a tracker mirrors a picture when asked" {
+    // A tracker that mirrors gives the mirrored picture, and one that does not gives the same one.
+    let mirroring = WebcamTracker.new(WebcamSettings { mirrors: true })
+    let plain = WebcamTracker.new(WebcamSettings { mirrors: false })
+    assert mirroring.prepared(small_picture())? == small_picture().mirrored()?
+    assert plain.prepared(small_picture())? == small_picture()
+
+    // A camera that cannot be opened names its index.
+    let closed = WebcamTracker.new(WebcamSettings { camera: 2 })
+    assert closed.open_error() == "Could not open webcam 2. Check camera permissions or try another camera index."
+}
+
+test "stamps always grow" {
+    // A stamp follows the clock, and goes on by one when the clock stands or goes back.
+    let tracker = WebcamTracker.new(WebcamSettings {})
+    assert tracker.next_stamp(10.0) == 0
+    assert tracker.next_stamp(10.25) == 250
+    assert tracker.next_stamp(10.25) == 251
+    assert tracker.next_stamp(10.0) == 252
+    assert tracker.next_stamp(11.0) == 1000
+}
+
+test "a shown picture is kept for a while" {
+    // The first picture becomes the preview at once.
+    let tracker = WebcamTracker.new(WebcamSettings { mirrors: false })
+    let shown = tracker.prepared(small_picture())?
+    assert tracker.wants_preview(5.0)
+    tracker.show(shown, 5.0)?
+
+    // The next one has to wait.
+    assert !tracker.wants_preview(5.05)
+    assert tracker.wants_preview(5.07)
+    assert tracker.preview().picture == small_picture().to_ppm()?
+    assert !tracker.preview().has_face
+
+    // A detection shows a face, and a missing detection clears it.
+    let _ = tracker.receive(.Some(Detection {}), 5.0)
+    assert tracker.preview().has_face
+    let none = tracker.receive(.None, 5.1)
+    assert none == .None && !tracker.preview().has_face
+}
+
+test "a channel that the detector leaves out is at rest" {
+    // A tracker on camera 3 takes a detection with one jaw score at 1.0.
+    let tracker = WebcamTracker.new(WebcamSettings { camera: 3 })
+    let .Some(frame) = tracker.receive(.Some(jaw_detection(0.8)), 1.0) else { assert false; return }
+    assert frame.time == 1.0
+
+    // The status names the camera and counts one packet.
+    let status = tracker.face.status()
+    assert status.received == 1 && status.sender == "webcam:3"
+    assert status.time == 1.0 && status.rate == 1
+
+    // A detection without scores is at rest, as on a fresh tracker.
+    let resting = WebcamTracker.new(WebcamSettings { camera: 3 })
+    let .Some(fresh) = resting.receive(.Some(Detection {}), 1.1) else { assert false; return }
+    let .Some(empty) = tracker.receive(.Some(Detection {}), 1.1) else { assert false; return }
+    assert empty.patch == fresh.patch && empty.facs == fresh.facs
+    assert tracker.face.status().received == 2
+}
+
+test "a recording holds the frames it saw" {
+    // Record two detections with a missing one between them.
+    let tracker = WebcamTracker.new(WebcamSettings { camera: 3 })
+    tracker.face.start_recording()
+    let .Some(first) = tracker.receive(.Some(jaw_detection(0.8)), 1.0) else { assert false; return }
+    let missing = tracker.receive(.None, 1.1)
+
+    // The missing detection gives no frame and no sample.
+    assert missing == .None
+    let .Some(last) = tracker.receive(.Some(Detection {}), 1.2) else { assert false; return }
+
+    // The recording holds the two frames at their times with their patches.
+    let samples = tracker.face.stop_recording()
+    assert samples.len() == 2
+    assert is_near(samples[0].time, 1.0) && is_near(samples[1].time, 1.2)
+    assert samples[0].patch == first.patch && samples[1].patch == last.patch
+}
+
+/// turned returns a detection of a head at the origin with a yaw in degrees.
+priv fn turned(yaw: f64) -> Detection {
+    let (s, c) = (std.f64.sin(yaw * std.f64.PI / 180.0), std.f64.cos(yaw * std.f64.PI / 180.0))
+    Detection { matrix: .Some([[c, 0.0, s, 0.0], [0.0, 1.0, 0.0, 0.0], [-s, 0.0, c, 0.0], [0.0, 0.0, 0.0, 1.0]]) }
+}
+
+/// yaw_after returns the yaw that the character gets from a detection.
+priv fn yaw_after(mut tracker: WebcamTracker, yaw: f64, time: f64) -> Option<f64> {
+    let frame = tracker.receive(.Some(turned(yaw)), time)?
+    let head = frame.patch.head?
+    .Some(head.yaw)
+}
+
+test "a calibrated head turns from the last reading" {
+    // The filter holds the second angle back.
+    let tracker = WebcamTracker.new(WebcamSettings {})
+    assert yaw_after(mut tracker, 20.0, 1.0) == .Some(20.0)
+    assert yaw_after(mut tracker, 30.0, 1.1) == .Some(28.23)
+
+    // The neutral head is the one that the detector saw, not the smooth one.
+    tracker.face.calibrate()
+    assert yaw_after(mut tracker, 40.0, 1.2) == .Some(10.0)
+    assert tracker.face.status().rate == 3
+
+    // Only the last second counts for the rate.
+    let _ = yaw_after(mut tracker, 40.0, 2.5)
+    assert tracker.face.status().rate == 1
+}
+
+test "a tracker records only after the start" {
+    let tracker = WebcamTracker.new(WebcamSettings {})
+    let _ = tracker.receive(.Some(jaw_detection(0.8)), 1.0)
+    assert tracker.face.stop_recording().is_empty()
+}

@@ -1,0 +1,125 @@
+namespace dolly_bridge
+
+/// GRAPHICS_REPORT_OFFSET is where the game reports how it draws.
+pub const GRAPHICS_REPORT_OFFSET: u64 = 2098176
+/// GRAPHICS_REPORT_BYTES is the size of that report.
+pub const GRAPHICS_REPORT_BYTES: u64 = 1024
+
+/// RendererState is whether Dolly knows the game's renderer.
+@derive(Copy, Eq)
+pub enum RendererState {
+    /// Waiting means that nothing was drawn yet.
+    Waiting,
+    /// Supported means that Dolly knows it.
+    Supported,
+    /// Unsupported means that it does not.
+    Unsupported,
+    /// Unreadable means that its memory cannot be read.
+    Unreadable,
+    /// Racing means that the renderer changed it at the same time.
+    Racing,
+}
+
+/// OverlayTimes is how long Dolly's own drawing takes, which newer game modules report.
+@derive(Eq)
+pub struct OverlayTimes {
+    /// draw_frames counts the frames with Dolly's panel.
+    pub draw_frames: u64,
+    /// guide_frames counts the frames with path guides.
+    pub guide_frames: u64,
+    /// draw_us holds the last and the longest time for the panel in microseconds.
+    pub draw_us: [u64; 2],
+    /// present_us holds the last and the longest time for a whole frame.
+    pub present_us: [u64; 2],
+    /// lock_skips counts the frames without the panel because its data was being changed.
+    pub lock_skips: u64,
+    /// active_since_ms holds when the current panel and the current frame started, or zeros.
+    pub active_since_ms: [u64; 2],
+    /// guide_lines and the next field count what the guides draw.
+    pub guide_lines: u64,
+    /// guide_labels counts the guides' texts.
+    pub guide_labels: u64,
+}
+
+/// GraphicsReport is what the game observed while it drew. It never controls the camera.
+@derive(Eq)
+pub struct GraphicsReport {
+    /// sample counts the reports.
+    pub sample: u64,
+    /// uptime_ms is how long the module has run.
+    pub uptime_ms: u64,
+    /// main_view_frames counts the frames of the replay, when it is known.
+    pub main_view_frames: Option<u64>,
+    /// present_calls counts the frames that the game showed.
+    pub present_calls: u64,
+    /// panel_frames counts the frames with Dolly's panel.
+    pub panel_frames: u64,
+    /// starts holds how often the panel tried to start and how often it did.
+    pub starts: [u64; 2],
+    /// release_calls counts how often it was removed.
+    pub release_calls: u64,
+    /// resize_calls counts the changes of the window's size.
+    pub resize_calls: u64,
+    /// state says whether Dolly knows the renderer.
+    pub state: RendererState,
+    /// flags holds the switches as the game reports them.
+    pub flags: u32,
+    /// queue holds the renderer's pending count, capacity, allocated slots, head, and tail, when they are known.
+    pub queue: Option<[u32; 5]>,
+    /// queue_frames holds the frames of the retirement, the execution, the head, and the tail, when they are known.
+    pub queue_frames: [Option<u32>; 4],
+    /// image_size is the size of the renderer's module.
+    pub image_size: u32,
+    /// renderer_sha256 is the hash of the renderer's module, or empty.
+    pub renderer_sha256: str,
+    /// message is what the game tells the user.
+    pub message: str,
+    /// overlay holds the times, when the module reports them.
+    pub overlay: Option<OverlayTimes>,
+    /// layers lists other programs that draw into the game, or is empty.
+    pub layers: str,
+}
+
+/// RENDERER_STATES lists the states by the number that the game uses.
+priv const RENDERER_STATES: [RendererState; 5] = [.Waiting, .Supported, .Unsupported, .Unreadable, .Racing]
+
+/// read_overlay reads the times of Dolly's own drawing.
+priv fn read_overlay(data: [u8]) -> OverlayTimes {
+    OverlayTimes {
+        draw_frames: long_at(data, 400), guide_frames: long_at(data, 408), draw_us: [long_at(data, 416), long_at(data, 424)],
+        present_us: [long_at(data, 432), long_at(data, 440)], lock_skips: long_at(data, 448),
+        active_since_ms: [long_at(data, 456), long_at(data, 464)], guide_lines: long_at(data, 472), guide_labels: long_at(data, 480),
+    }
+}
+
+/// parse_graphics_report reads the report, or returns nothing when the game has not written one.
+pub fn parse_graphics_report(data: [u8]) -> Option<GraphicsReport> fails { BridgeError } {
+    // Check that this version knows the format.
+    if data.len() != GRAPHICS_REPORT_BYTES { fail refused("Unrecognized graphics diagnostic snapshot") }
+    if data.all({ byte => byte == 0 }) { return .None }
+    let abi = word_at(data, 12)
+    let state = word_at(data, 16)
+    let flags = word_at(data, 20)
+    let is_known = has_magic(data, "DLYGFX01") && word_at(data, 8) & 1 == 0 && abi >= 1 && abi <= 3 && state < 5 && flags <= 127
+    if !is_known { fail refused("Unrecognized graphics diagnostic snapshot") }
+
+    // The hash is empty until the renderer is loaded.
+    let sha256 = name_at(data, 136, 65) ?? "?"
+    if !sha256.is_empty() && !is_lower_hex(sha256, SHA256_DIGITS) { fail refused("Invalid renderer diagnostic fingerprint") }
+
+    // A flag says for each number of the renderer whether it is known.
+    let queue = [0u32; 5]
+    for index in 0..5 { queue[index] = word_at(data, 96 + index * 4) }
+    let frames: [Option<u32>; 4] = [.None, .None, .None, .None]
+    for index in 0..4 { if flags >> (index.to_u32() + 2) & 1 == 1 { frames[index] = .Some(word_at(data, 116 + index * 4)) } }
+
+    // Newer modules report more.
+    .Some(GraphicsReport {
+        sample: long_at(data, 24), uptime_ms: long_at(data, 32), main_view_frames: if flags & 64 != 0 { .Some(long_at(data, 40)) } else { .None },
+        present_calls: long_at(data, 48), panel_frames: long_at(data, 56), starts: [long_at(data, 64), long_at(data, 72)],
+        release_calls: long_at(data, 80), resize_calls: long_at(data, 88), state: RENDERER_STATES[state.to_u64()], flags,
+        queue: if flags & 1 != 0 { .Some(queue) } else { .None }, queue_frames: frames, image_size: word_at(data, 132),
+        renderer_sha256: sha256, message: text_at(data, 208, 192), overlay: if abi >= 2 { .Some(read_overlay(data)) } else { .None },
+        layers: if abi >= 3 { text_at(data, 512, 512) } else { "" },
+    })
+}

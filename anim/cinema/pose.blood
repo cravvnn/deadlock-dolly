@@ -1,0 +1,43 @@
+namespace dolly_anim.cinema
+
+/// AIM_EPSILON is the distance below which a target has no usable direction.
+priv const AIM_EPSILON: f64 = 1e-4
+
+/// Pose is where a camera is and where it looks.
+@derive(Copy, Eq)
+pub struct Pose {
+    /// position is the world position.
+    pub position: Vec3,
+    /// angles is the rotation.
+    pub angles: Angles,
+}
+
+/// look_at turns a pose toward a target by `weight`, the short way around, and keeps its roll.
+/// A target straight above or below keeps the yaw, and one at the camera keeps every angle.
+pub fn Pose.look_at(pose: Pose, target: Vec3, weight: f64) -> Angles {
+    // Measure the direction to the target.
+    let to = target.minus(pose.position)
+    let flat = std.f64.hypot(to.x, to.y)
+    let angles = pose.angles
+    if flat < AIM_EPSILON && std.f64.abs(to.z) < AIM_EPSILON { return angles }
+
+    // Blend each angle toward it.
+    let out = angles
+    out.pitch += wrap_180(std.f64.atan2(-to.z, flat) / DEGREE - angles.pitch) * weight
+    if flat >= AIM_EPSILON { out.yaw += wrap_180(std.f64.atan2(to.y, to.x) / DEGREE - angles.yaw) * weight }
+    out
+}
+
+/// shaken moves a pose along its own axes and adds the angles of a shake sample.
+pub fn Pose.shaken(pose: Pose, shake: ShakeSample) -> Pose {
+    let axes = pose.angles.axes()
+    let from = pose.position
+    Pose {
+        position: Vec3 {
+            x: from.x + axes.right.x * shake.right + axes.forward.x * shake.forward + axes.up.x * shake.up,
+            y: from.y + axes.right.y * shake.right + axes.forward.y * shake.forward + axes.up.y * shake.up,
+            z: from.z + axes.right.z * shake.right + axes.forward.z * shake.forward + axes.up.z * shake.up,
+        },
+        angles: Angles { pitch: pose.angles.pitch + shake.pitch, yaw: pose.angles.yaw + shake.yaw, roll: pose.angles.roll + shake.roll },
+    }
+}

@@ -1,0 +1,158 @@
+namespace dolly_anim.constraints
+
+/// TOO_WEAK is the influence at or below which a constraint does not act.
+priv const TOO_WEAK: f64 = 1e-7
+
+/// Placement is where an object is at one time.
+@derive(Copy, Eq)
+pub struct Placement {
+    /// uid identifies the object.
+    pub uid: u32,
+    /// position is its position in the world.
+    pub position: dolly_anim.cinema.Vec3 = dolly_anim.cinema.Vec3 {},
+    /// angles is its rotation in degrees.
+    pub angles: dolly_anim.cinema.Angles = dolly_anim.cinema.Angles {},
+}
+
+/// AnchorResolver finds the parts of posed characters outside this package, which knows only where each object is.
+pub trait AnchorResolver {
+    /// resolve returns where an anchor of a target is. The target is already solved, and the bone name is empty unless the anchor is a bone.
+    fn resolve(resolver: Self, target: Placement, anchor: Anchor, bone: str) -> Placement
+}
+
+/// OriginOnly treats every anchor as the origin of its object.
+@derive(Copy, Eq)
+pub struct OriginOnly {}
+
+impl AnchorResolver for OriginOnly {
+    /// resolve returns the target itself.
+    fn resolve(resolver: OriginOnly, target: Placement, anchor: Anchor, bone: str) -> Placement { target }
+}
+
+/// Pull is where one constraint alone would put its object.
+priv struct Pull {
+    /// position is where the object should be, or none when the constraint only turns it.
+    position: Option<dolly_anim.cinema.Vec3>,
+    /// rotation is how it should be turned, or none when the constraint only moves it.
+    rotation: Option<Quat>,
+}
+
+/// placement_of returns where an object is, or none when the list lacks it.
+pub fn placement_of(placements: [Placement], uid: u32) -> Option<Placement> {
+    for placement in placements {
+        if placement.uid == uid { return .Some(placement) }
+    }
+    .None
+}
+
+/// target_placement returns where the target of a constraint is, or none when the scene lacks it. The world itself is at zero.
+priv fn target_placement<R: AnchorResolver>(item: Constraint, placements: [Placement], resolver: R) -> Option<Placement> {
+    if item.target_uid == 0 { return .Some(Placement { uid: 0 }) }
+    let .Some(target) = placement_of(placements, item.target_uid) else { return .None }
+    .Some(resolver.resolve(target, item.anchor, item.bone))
+}
+
+/// solve returns where every object is at a time after the constraints have acted.
+/// The placements hold each object before any constraint. Constraints on objects that are missing from them do nothing.
+pub fn ConstraintOrder.solve<R: AnchorResolver>(order: ConstraintOrder, placements: [Placement], t: f64, resolver: R) -> Vec<Placement> {
+    // Solve each object with all its constraints at once.
+    let out = placements.to_vec()
+    let start: u64 = 0
+    while start < order.ordered.len() {
+        let end = start + 1
+        while end < order.ordered.len() && order.ordered[end].slave_uid == order.ordered[start].slave_uid { end += 1 }
+        let group = order.ordered.view_of()[start..end]
+        start = end
+
+        // Later objects may follow this one, so store its new place.
+        for at in 0..out.len() {
+            if out[at].uid != group[0].slave_uid { continue }
+            out[at] = blend(group, out[at], out, t, resolver)
+            break
+        }
+    }
+    out
+}
+
+/// blend returns where an object is after its constraints have pulled it from its base.
+/// Each pull is weighted by its influence. When the weights add up to less than one, the object stays part of the way at its base.
+priv fn blend<R: AnchorResolver>(group: [Constraint], base: Placement, placements: [Placement], t: f64, resolver: R) -> Placement {
+    // Add up the pulls.
+    let (moved, turned) = (0.0f64, 0.0f64)
+    let place = dolly_anim.cinema.Vec3 {}
+    let rotation = Quat {}
+    for item in group {
+        let weight = item.influence_at(t)
+        if weight <= TOO_WEAK { continue }
+        let .Some(target) = target_placement(item, placements, resolver) else { continue }
+        let pull = item.pull(base, target)
+        if pull.position is .Some(at) {
+            moved += weight
+            place = dolly_anim.cinema.Vec3 { x: place.x + weight * at.x, y: place.y + weight * at.y, z: place.z + weight * at.z }
+        }
+        if pull.rotation is .Some(turn) {
+            turned += weight
+            rotation = if turned == weight { turn } else { rotation.slerp(turn, weight / turned) }
+        }
+    }
+
+    // Move the object toward the average place and rotation.
+    let out = base
+    if moved > 0.0 {
+        let mean = dolly_anim.cinema.Vec3 { x: place.x / moved, y: place.y / moved, z: place.z / moved }
+        let (way, part) = (mean.minus(base.position), std.num.min(moved, 1.0))
+        out.position = base.position.plus(dolly_anim.cinema.Vec3 { x: way.x * part, y: way.y * part, z: way.z * part })
+    }
+    let from = Quat.from_angles(base.angles)
+    out.angles = (if turned > 0.0 { from.slerp(rotation, std.num.min(turned, 1.0)) } else { from }).to_angles()
+    out
+}
+
+/// pull returns where the constraint alone would put its object, given where the object and the target are.
+priv fn Constraint.pull(item: Constraint, slave: Placement, target: Placement) -> Pull {
+    // Leave the offsets out when the constraint ignores them.
+    let place = if item.keeps_offset { item.offset_position } else { dolly_anim.cinema.Vec3 {} }
+    let turn = if item.keeps_offset { Quat.from_angles(item.offset_rotation) } else { Quat {} }
+    let rotation = Quat.from_angles(target.angles)
+
+    // Apply them to the target.
+    match item.kind {
+        .Parent => Pull { position: .Some(target.position.plus(rotation.rotate(place))), rotation: .Some(rotation.times(turn)) },
+        .Point => Pull { position: .Some(target.position.plus(place)), rotation: .None },
+        .Orient => Pull { position: .None, rotation: .Some(rotation.times(turn)) },
+        .Aim => Pull { position: .None, rotation: .Some(look_at(slave.position, target.position).times(turn)) },
+    }
+}
+
+/// keeping_place returns the constraint with the offsets that leave its object where it is now. It stays unchanged when the scene lacks either object.
+pub fn Constraint.keeping_place<R: AnchorResolver>(item: Constraint, placements: [Placement], resolver: R) -> Constraint {
+    // Find both objects.
+    let out = item.clone()
+    let .Some(slave) = placement_of(placements, item.slave_uid) else { return out }
+    let .Some(target) = target_placement(item, placements, resolver) else { return out }
+
+    // Measure one from the other.
+    let (place, turn) = offsets(slave, target, item.kind)
+    out.offset_position = place
+    out.offset_rotation = turn
+    out
+}
+
+/// offsets returns the position and rotation of an object relative to a target. A part that the kind does not use is zero.
+pub fn offsets(slave: Placement, target: Placement, kind: Kind) -> (dolly_anim.cinema.Vec3, dolly_anim.cinema.Angles) {
+    // Measure both from the target.
+    let way = slave.position.minus(target.position)
+    let to_target = Quat.from_angles(target.angles).inverse()
+    let turn = rounded_angles(to_target.times(Quat.from_angles(slave.angles)).to_angles())
+
+    // Keep the parts that the kind uses.
+    match kind {
+        .Parent => (rounded_place(to_target.rotate(way)), turn),
+        .Point => (rounded_place(way), dolly_anim.cinema.Angles {}),
+        .Orient => (dolly_anim.cinema.Vec3 {}, turn),
+        .Aim => {
+            let aimed = look_at(slave.position, target.position).inverse().times(Quat.from_angles(slave.angles))
+            (dolly_anim.cinema.Vec3 {}, rounded_angles(aimed.to_angles()))
+        }
+    }
+}

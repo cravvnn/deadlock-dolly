@@ -1,0 +1,70 @@
+namespace dolly_core.aov
+
+/// MASK_BEAUTY_HDR asks the recorder for the picture before tone mapping.
+priv const MASK_BEAUTY_HDR: u32 = 1
+/// MASK_NORMAL_WS asks the recorder for world normals.
+priv const MASK_NORMAL_WS: u32 = 4
+/// MASK_EMISSION asks the recorder for emitted light.
+priv const MASK_EMISSION: u32 = 16
+/// MASK_SHADOWS asks the recorder for the unshadowed picture.
+priv const MASK_SHADOWS: u32 = 32
+/// FLAG_REQUIRE_HDR_PROOF refuses a capture that never exceeds display range.
+priv const FLAG_REQUIRE_HDR_PROOF: u32 = 1
+/// FLAG_WRITE_EXPOSURE_META stores the exposure in each file.
+priv const FLAG_WRITE_EXPOSURE_META: u32 = 2
+/// FLAG_DECODE_NORMAL_WS turns encoded colors into signed normals.
+priv const FLAG_DECODE_NORMAL_WS: u32 = 8
+
+/// NativePass is one capture pass the in-game recorder runs.
+@derive(Copy, Eq)
+pub enum NativePass {
+    /// BeautyHdr captures the picture before tone mapping.
+    BeautyHdr,
+    /// NormalWs captures world normals.
+    NormalWs,
+    /// Emission captures emitted light.
+    Emission,
+    /// Unshadowed captures the picture with shadows off.
+    Unshadowed,
+}
+
+/// from_name returns the pass with a saved name.
+pub fn NativePass.from_name(name: str) -> Option<NativePass> {
+    match name {
+        "beauty_hdr" => .Some(.BeautyHdr),
+        "normal_ws" => .Some(.NormalWs),
+        "emission" => .Some(.Emission),
+        "unshadowed" => .Some(.Unshadowed),
+        _ => .None,
+    }
+}
+
+/// AovCommand is what the recorder is told about one capture pass.
+@derive(Eq)
+pub struct AovCommand {
+    /// mask selects the pass.
+    pub mask: u32,
+    /// flags holds the capture options.
+    pub flags: u32,
+    /// tap_mode is which render target to read.
+    pub tap_mode: HdrTapMode,
+    /// compression is how to compress the files.
+    pub compression: ExrCompression,
+    /// exposure_scale multiplies the picture, or 0 to leave it.
+    pub exposure_scale: f64,
+    /// tile_size is the EXR tile size in pixels, or 0 for scan lines.
+    pub tile_size: u32,
+    /// dir is the absolute folder for the files.
+    pub dir: str,
+}
+
+/// native_command returns the recorder's command for one pass. `dir` must already be absolute.
+pub fn native_command(p: AovProfile, pass: NativePass, dir: str, exposure_scale: f64 = 0.0, tile_size: u32 = 0) -> AovCommand {
+    let codes: (u32, u32) = match pass {
+        .BeautyHdr => (MASK_BEAUTY_HDR, FLAG_REQUIRE_HDR_PROOF | FLAG_WRITE_EXPOSURE_META),
+        .NormalWs => (MASK_NORMAL_WS, FLAG_DECODE_NORMAL_WS),
+        .Emission => (MASK_EMISSION, FLAG_WRITE_EXPOSURE_META),
+        .Unshadowed => (MASK_SHADOWS, FLAG_REQUIRE_HDR_PROOF | FLAG_WRITE_EXPOSURE_META),
+    }
+    AovCommand { mask: codes.0, flags: codes.1, tap_mode: p.tap_mode, compression: p.compression, exposure_scale, tile_size, dir: dir.clone() }
+}

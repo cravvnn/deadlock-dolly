@@ -1,0 +1,156 @@
+namespace dolly_media.vpk_sounds
+
+/// sample_stock returns an archive that no test opens.
+priv fn sample_stock() -> dolly_media.vpk_particles.StockArchive {
+    dolly_media.vpk_particles.StockArchive { path: "C:/game/citadel/pak01_dir.vpk", size: 123456, modified_ns: 789012 }
+}
+
+/// SAMPLE_PATHS are sounds of every kind, sorted.
+priv const SAMPLE_PATHS: [str; 10] = [
+    "sounds/abilities/atlas/atlas_charge_impact_01.vsnd_c", "sounds/vo/announcer/female_patron/patron_female_match_start_01.vsnd_c",
+    "sounds/vo/atlas/atlas_kill_streak_01.vsnd_c", "sounds/vo/atlas/atlas_match_start_atlas_bebop_convo01_01.vsnd_c",
+    "sounds/vo/atlas/atlas_match_start_atlas_bebop_convo01_03.vsnd_c", "sounds/vo/bebop/bebop_match_start_atlas_bebop_convo01_02.vsnd_c",
+    "sounds/vo/bebop/bebop_match_start_atlas_bebop_convo01_04.vsnd_c", "sounds/vo/gigawatt/gigawatt_ult_ready_01.vsnd_c", "sounds/vo/readme.vsnd_c",
+    "sounds/weapons/haze/haze_wpn_fire_01.vsnd_c",
+]
+
+/// SAMPLE_TEXT is a text file of the game.
+priv const SAMPLE_TEXT: str = r#"﻿"lang"
+{
+  "Language" "English"
+  "Tokens"
+    "atlas_match_start_atlas_bebop_convo01_01_hero_zipline_3d" "You're Mikhail's son, right?"
+    "atlas_ally_01_hero_3d" "Let's go!"
+    "atlas_ally_01_2d" "Go."
+    "atlas_said" "He \"said\"\nC:\\x"
+    "atlas_empty" "  "
+    "atlas_open" "no end
+    "atlas_joined""text"
+  }
+"#
+
+/// sample_catalog returns the list of the sample sounds.
+priv fn sample_catalog() -> SoundCatalog { SoundCatalog.from_paths(sample_stock(), SAMPLE_PATHS, Transcripts.parse(SAMPLE_TEXT)) }
+
+/// place returns the place in a conversation as text.
+priv fn place(stem: str) -> str { if ConversationTurn.from_stem(stem) is .Some(turn) { "${turn.conversation} ${turn.turn}" } else { "" } }
+
+/// find returns the ids of the sounds that match a query.
+priv fn find(text: str, hero: str, filter: SoundFilter) -> Vec<u64> {
+    let query = SoundQuery { text: text.clone(), hero: hero.clone(), limit: 50 }
+    [row.id for row in sample_catalog().search(query, filter)]
+}
+
+test "a path tells the group, the hero and the name" {
+    let rows = sample_catalog().rows
+    let names: Vec<str> = ["${row.category.label()}/${row.hero_name}/${row.name}" for row in rows]
+    assert names[0] == "Abilities/Abrams/Charge Impact 01" && names[1] == "Voicelines/Sapphire Patron/Patron Female Match Start 01"
+    assert names[7] == "Voicelines/Seven/ULT Ready 01" && names[8] == "Weapons/Haze/Wpn Fire 01" && names.len() == 9
+    for path in ["sounds/music/a/b.vsnd_c", "sounds/vo/a/b.vsnd", "sounds/vo/a/../b.vsnd_c", "sounds/vo/a\\b/c.vsnd_c", "/sounds/vo/a/b.vsnd_c"] {
+        assert SoundEntry.from_path(path).is_none()
+    }
+}
+
+test "unknown heroes get a readable name" {
+    assert hero_name(" HAZE ") == "Haze" && hero_name("mokrill") == "Mo & Krill" && hero_name("") == "General"
+    assert hero_name("new_hero2x") == "New Hero2X"
+}
+
+test "a file name tells the place in a conversation" {
+    assert place("artist_match_start_artist_atlas_convo01_01") == "match_start_artist_atlas_convo01 1"
+    assert place("artist_x_convo2_05_alt_01") == "x_convo02 5" && place("Artist_X_CONVO010_3") == "x_convo10 3" && place("a_b_convo000_1") == "b_convo00 1"
+    assert place("a_convo_convo01_02") == "convo_convo01 2" && place("a_x_convo1_y_convo2_3") == "x_convo1_y_convo02 3"
+    for stem in ["", "a", "_x_convo01_01", "a_convo01_01", "a_x_convo01", "a_x_convo01_", "a_x_convo01_01_", "a_x_convo_01", "a_x_convo01_1b", "a b_x_convo01_01"] {
+        assert place(stem) == ""
+    }
+}
+
+test "lines of several heroes form a conversation" {
+    let catalog = sample_catalog()
+    assert catalog.conversations.len() == 1
+    let conversation = catalog.conversations[0].clone()
+    assert conversation.title == "Abrams ↔ Bebop · Convo 01" && conversation.rows == [3, 5, 4, 6]
+    assert conversation.speakers == [Speaker { hero: "atlas", name: "Abrams" }, Speaker { hero: "bebop", name: "Bebop" }]
+    assert catalog.heroes == ["Abrams", "Bebop", "Haze", "Sapphire Patron", "Seven"]
+    assert catalog.conversation(" MATCH_start_atlas_bebop_convo01 ") == .Some(conversation) && catalog.conversation("convo01").is_none()
+}
+
+test "conversations are sorted by their speakers" {
+    let paths = ["sounds/vo/atlas/atlas_z_convo02_01.vsnd_c", "sounds/vo/atlas/atlas_z_convo01_01.vsnd_c", "sounds/vo/astro/astro_b_convo01_01.vsnd_c"]
+    let titles: Vec<str> = [found.title.clone() for found in SoundCatalog.from_paths(sample_stock(), paths, Transcripts {}).conversations]
+    assert titles == ["Abrams · Convo 01", "Abrams · Convo 02", "Holliday · Convo 01"]
+}
+
+test "the text of a line is found without extra words" {
+    // The keys add roles to the name of a sound.
+    let transcripts = Transcripts.parse(SAMPLE_TEXT)
+    assert transcripts.find("atlas_match_start_atlas_bebop_convo01_01") == .Some("You're Mikhail's son, right?")
+    assert transcripts.find("ATLAS_ally_01") == .Some("Let's go!") && transcripts.find("atlas_ally_01_2d") == .Some("Go.")
+    assert transcripts.find("atlas_ally_01_announcer") == .Some("Let's go!") && transcripts.find("atlas_said") == .Some("He \"said\" C:\\x")
+
+    // The name can have up to six more words.
+    assert transcripts.find("atlas_ally_01_a_b_c_d_e_f") == .Some("Let's go!") && transcripts.find("atlas_ally_01_a_b_c_d_e_f_g").is_none()
+    for stem in ["", "atlas", "atlas_empty", "atlas_open", "atlas_joined", "language", "_3d"] { assert transcripts.find(stem).is_none() }
+}
+
+test "search looks at names, places and words" {
+    assert find("", "", .All).len() == 9 && find("", "", .Conversations) == [3, 4, 5, 6] && find("", "", .Only(.Weapons)) == [8]
+    assert find("seven", "", .Only(.Voicelines)) == [7] && find("mikhail SON", "", .All) == [3] && find("convo01 _04", "", .All) == [6]
+    assert find("", " Atlas ", .All) == [0, 2, 3, 4] && find("", "abrams", .Only(.Abilities)) == [0] && find("", "atl", .All).is_empty()
+    assert sample_catalog().search(SoundQuery { limit: 2 }, .All).len() == 2
+}
+
+test "search finds conversations by hero and by words" {
+    let catalog = sample_catalog()
+    for query in [SoundQuery { hero: "bebop", limit: 9 }, SoundQuery { text: "right? abrams", limit: 9 }, SoundQuery { limit: 1 }] {
+        assert catalog.search_conversations(query).len() == 1
+    }
+    for query in [SoundQuery { hero: "haze", limit: 9 }, SoundQuery { text: "seven", limit: 9 }, SoundQuery { limit: 0 }] {
+        assert catalog.search_conversations(query).is_empty()
+    }
+}
+
+test "a saved list of sounds is read back" {
+    let catalog = sample_catalog()
+    let text = catalog.to_index()
+    assert text.starts_with("DLYVSIDX\t3\t123456\t789012\t9\tC:/game/citadel/pak01_dir.vpk\n0\tAbilities\tatlas\tAbrams\t\t0\tCharge Impact 01\tsounds/")
+    assert SoundCatalog.from_index(text) == .Some(catalog)
+}
+
+test "a damaged list of sounds is refused" {
+    let text = sample_catalog().to_index()
+    for end in 0..text.len() { if text.is_char_boundary(end) { assert SoundCatalog.from_index(text[..end]).is_none() } }
+    let changes = [
+        ("DLYVSIDX\t3", "DLYVSIDX\t2"), ("\t9\tC:", "\t8\tC:"), ("\n1\tVoice", "\n2\tVoice"), ("Weapons", "Music"), ("\t0\tCharge", "\tx\tCharge"),
+        ("sounds/weapons/", "../weapons/"), ("Charge Impact 01\t", "Charge Impact 01 "),
+    ]
+    for change in changes {
+        assert text.contains(change.0)
+        assert SoundCatalog.from_index(text.replace(change.0, change.1)).is_none()
+    }
+}
+
+test "sounds are listed with their text and kept until the game changes" {
+    provide { std.sys.MemFs } {
+        // Make the list.
+        let path = "/game/citadel/pak01_dir.vpk"
+        let folder = "/game/citadel/resource/localization/citadel_generated_vo"
+        let file = dolly_media.vpk_particles.SampleFile { folder: "sounds/vo/atlas", name: "atlas_said" }
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write("$folder/citadel_generated_vo_english.txt", std.bytes.of_str(SAMPLE_TEXT))?
+        std.sys.Fs.write(path, dolly_media.vpk_particles.sample_archive("vsnd_c", [file.clone()]))?
+        let archive = dolly_media.vpk_particles.StockArchive.open(path)?
+        let catalog = load_sounds(archive, "/cache")?
+        assert catalog.rows.len() == 1 && catalog.rows[0].transcript == "He \"said\" C:\\x"
+
+        // The saved list answers without the archive.
+        std.sys.Fs.remove(path)?
+        assert load_sounds(archive, "/cache")? == catalog
+        assert (try load_sounds(archive, "/other")) == .Err(dolly_media.vpk_particles.file_error(path))
+
+        // A folder that cannot be written does not stop the list.
+        std.sys.Fs.write(path, dolly_media.vpk_particles.sample_archive("vsnd_c", [file, dolly_media.vpk_particles.SampleFile { folder: "sounds/vo/a", name: "b" }]))?
+        std.sys.Fs.write("/blocked", b"file")?
+        assert load_sounds(dolly_media.vpk_particles.StockArchive.open(path)?, "/blocked")?.rows.len() == 2
+    }
+}

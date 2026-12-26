@@ -1,0 +1,29 @@
+namespace dolly_core.controller
+
+/// or_problem returns an answer, or the message of a fault.
+priv fn or_problem(answer: Result<str, GameFault>) -> str {
+    match answer {
+        .Ok(text) => text.clone(),
+        .Err(fault) => "! ${fault.message}",
+    }
+}
+
+/// map_name checks the name of a map and returns it.
+priv fn map_name(text: str) -> str fails { GameFault } { validate_stage_map(text)?.name() }
+
+/// stage_answer answers a question of the table.
+priv fn stage_answer(question: str, input: str) -> str {
+    match question {
+        "validate" => or_problem(try map_name(input)),
+        "session" => or_problem(try stage_session_name(input)),
+        "map" => if is_stage_session_name(input) { stage_map_of(input) ?? "?" } else { "-" },
+        _ => if hero_in(input) is .Some(hero) { "<$hero>" } else { "-" },
+    }
+}
+
+test "names of maps and heroes give the answers of the Python app" {
+    for at in 0..STAGE_ANSWERS.len() {
+        let (question, input, answer) = STAGE_ANSWERS[at].clone()
+        assert (at, stage_answer(question, input)) == (at, answer)
+    }
+}

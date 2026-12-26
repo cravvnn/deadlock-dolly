@@ -1,0 +1,157 @@
+namespace dolly_replay.workspace
+
+/// WORKSPACE_FORMAT is the format name inside a workspace file.
+pub const WORKSPACE_FORMAT: str = "dolly-demo-workspace"
+
+/// WORKSPACE_VERSION is the version that this package writes.
+pub const WORKSPACE_VERSION: i64 = 1
+
+/// MAX_WORKSPACE_BYTES is the size of the largest workspace file.
+pub const MAX_WORKSPACE_BYTES: u64 = 65536
+
+/// WORKSPACE_FIELDS lists the fields that every workspace file has.
+priv const WORKSPACE_FIELDS: [str; 12] = [
+    "format", "version", "demo", "updated", "loop", "markers", "last_tick", "hide_mask", "fx_filter", "recent_shots", "notes", "hero_renames",
+]
+
+/// Decoded is what the bytes of a workspace file turned out to be.
+@derive(Eq)
+pub enum Decoded {
+    /// Ready means the file is sound.
+    Ready {
+        /// workspace is its content.
+        workspace: DemoWorkspace,
+    },
+    /// Newer means a later version of Dolly wrote the file, so this one must leave it alone.
+    Newer,
+    /// Invalid means the file is damaged or belongs to another replay. The user may still want its bytes.
+    Invalid,
+}
+
+/// decode reads a workspace file that belongs to a key.
+pub fn DemoWorkspace.decode(data: [u8], key: str) -> Decoded {
+    // Nothing reads a file that is too large or not strict JSON.
+    if data.len() > MAX_WORKSPACE_BYTES { return .Invalid }
+    let .Some(document) = parse_unique(data) else { return .Invalid }
+
+    // A newer file may have any other fields.
+    if document.get_view("format") is .Some(format) && format.as_str_view() == .Some(WORKSPACE_FORMAT) {
+        let version = if document.get_view("version") is .Some(value) { whole_number(value) ?? 0 } else { 0 }
+        if version > WORKSPACE_VERSION { return .Newer }
+    }
+    let .Ok(workspace) = try DemoWorkspace.from_json(document, .Some(key.clone())) else { return .Invalid }
+    .Ready { workspace }
+}
+
+/// from_json reads a workspace document. It accepts only the exact fields and values that to_json writes.
+/// Files from before the render history may lack that field.
+pub fn DemoWorkspace.from_json(document: std.json.Value, key: Option<str> = .None) -> DemoWorkspace fails { WorkspaceError } {
+    // Check the fields and the version.
+    if !document.is_object() { fail refused("A replay workspace must be a JSON object.") }
+    let has_history = document.get_view("render_history").is_some()
+    let names = WORKSPACE_FIELDS[..].to_vec()
+    if has_history { names.push("render_history") }
+    if !has_fields(document, names) { fail refused("The replay workspace has missing or unknown fields.") }
+    let unsupported = "The replay workspace format is not supported."
+    if read_text(document, "format", unsupported)? != WORKSPACE_FORMAT || read_whole(document, "version", unsupported)? != WORKSPACE_VERSION {
+        fail refused(unsupported)
+    }
+
+    // Read the facts about the replay.
+    let demo = read_group(document, "demo", ["key", "name", "size", "sha256", "total_ticks", "tick_rate"], "demo")?
+    let rate_field = demo.get("tick_rate") ?? std.json.Value.Null
+    let rate = decimal_number(rate_field)
+    if rate.is_none() && !rate_field.is_null() { fail refused("The replay workspace tick rate is invalid.") }
+    let span = read_group(document, "loop", ["in_tick", "out_tick", "enabled"], "loop")?
+    let bad_point = "A loop point is not a valid replay tick."
+
+    // Put the rest together.
+    let updated = read_text(document, "updated", "The replay workspace timestamp is invalid.")?
+    if updated.is_empty() { fail refused("The replay workspace timestamp is invalid.") }
+    let render_history = if has_history { read_render_history(document)? } else { [] }
+    let workspace = DemoWorkspace {
+        key: read_text(demo, "key", "The replay workspace key is invalid.")?,
+        name: read_text(demo, "name", "The replay workspace demo name is invalid.")?,
+        size: read_whole(demo, "size", "The replay workspace demo size is invalid.")?,
+        sha256: read_text(demo, "sha256", "The replay workspace SHA-256 is invalid.")?,
+        total_ticks: read_optional_whole(demo, "total_ticks", "The replay workspace length is invalid.")?,
+        tick_rate: rate,
+        updated,
+        loop_in: read_optional_whole(span, "in_tick", bad_point)?,
+        loop_out: read_optional_whole(span, "out_tick", bad_point)?,
+        loop_enabled: read_flag(span, "enabled", "The loop toggle must be on or off.")?,
+        markers: read_markers(document)?,
+        last_tick: read_optional_whole(document, "last_tick", "The resume tick is invalid.")?,
+        hide_mask: read_whole(document, "hide_mask", "The replay entity filter is invalid.")?,
+        fx_filter: read_fx_filter(document)?,
+        recent_shots: read_texts(document, "recent_shots", "The replay's recent shots are invalid.")?,
+        notes: read_text(document, "notes", "Replay notes are invalid.")?,
+        hero_renames: read_renames(document)?,
+        render_history,
+    }
+    workspace.check(key)?
+    workspace
+}
+
+/// read_group returns an object field that has exactly the given names.
+priv fn read_group(document: std.json.Value, name: str, names: [str], title: str) -> std.json.Value fails { WorkspaceError } {
+    let group = document.get(name) ?? std.json.Value.Null
+    if !has_fields(group, names) { fail refused("The replay workspace $title has missing or unknown fields.") }
+    group
+}
+
+/// read_markers returns the bookmarks.
+priv fn read_markers(document: std.json.Value) -> Vec<Marker> fails { WorkspaceError } {
+    let markers: Vec<Marker> = []
+    for entry in read_list(document, "markers", "Replay bookmarks must be a list.")? {
+        if !has_fields(entry, ["tick", "label", "color"]) { fail refused("A replay bookmark has missing or unknown fields.") }
+        let tick = read_whole(entry, "tick", "Bookmarks must have unique, ascending replay ticks.")?
+        let label = read_text(entry, "label", "A bookmark label is empty or longer than 32 bytes.")?
+        markers.push(Marker { tick, label, color: read_whole(entry, "color", "A bookmark colour is out of range.")? })
+    }
+    markers
+}
+
+/// read_fx_filter returns the filter for effects.
+priv fn read_fx_filter(document: std.json.Value) -> FxFilter fails { WorkspaceError } {
+    let fx = read_group(document, "fx_filter", ["hide_all", "hidden"], "FX filter")?
+    let refusal = "The replay FX filter is invalid."
+    FxFilter { hide_all: read_flag(fx, "hide_all", refusal)?, hidden: read_texts(fx, "hidden", refusal)? }
+}
+
+/// read_renames returns the hero names in the order written.
+priv fn read_renames(document: std.json.Value) -> Vec<(str, str)> fails { WorkspaceError } {
+    // Keep the order, because the user sees it.
+    let renames: Vec<(str, str)> = []
+    let group = document.get("hero_renames") ?? std.json.Value.Null
+    let .Object { keys, values } = group else { fail refused("Hero renames must be an object.") }
+    for i in 0..keys.len() {
+        let .Some(shown) = values[i].as_str() else { fail refused("Hero renames are invalid.") }
+        renames.push((keys[i].clone(), shown))
+    }
+    renames
+}
+
+/// read_render_history returns the finished takes.
+priv fn read_render_history(document: std.json.Value) -> Vec<RenderTake> fails { WorkspaceError } {
+    let names: [str; 10] = [
+        "codec", "passes", "fps", "shutter_samples", "shutter_angle", "resolution", "output_path", "timestamp_utc", "shot_name", "preset_summary",
+    ]
+    let takes: Vec<RenderTake> = []
+    for entry in read_list(document, "render_history", "Render history must be a JSON list.")? {
+        if !has_fields(entry, names) { fail refused("A render history entry has missing or unknown fields.") }
+        takes.push(RenderTake {
+            codec: read_text(entry, "codec", "Render history codec is invalid.")?,
+            passes: read_texts(entry, "passes", "Render history passes must be a list of pass names.")?,
+            fps: read_whole(entry, "fps", "Render history FPS must be an integer between 1 and 1000.")?,
+            shutter_samples: read_whole(entry, "shutter_samples", "Render history shutter_samples must be 1, 4, 8, 16 or 32.")?,
+            shutter_angle: read_whole(entry, "shutter_angle", "Render history shutter_angle must be 90, 180 or 360.")?,
+            resolution: read_text(entry, "resolution", "Render history resolution must be empty or WIDTHxHEIGHT.")?,
+            output_path: read_text(entry, "output_path", "Render history output_path is invalid.")?,
+            timestamp_utc: read_text(entry, "timestamp_utc", "Render history timestamp_utc must be YYYY-MM-DDTHH:MM:SSZ.")?,
+            shot_name: read_text(entry, "shot_name", "Render history shot_name is invalid.")?,
+            preset_summary: read_text(entry, "preset_summary", "Render history preset_summary is invalid.")?,
+        })
+    }
+    takes
+}

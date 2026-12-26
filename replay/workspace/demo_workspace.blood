@@ -1,0 +1,196 @@
+namespace dolly_replay.workspace
+
+/// MAX_TICK is the last tick a replay can have.
+pub const MAX_TICK: i64 = 0x7FFFFFFF
+
+/// MIN_LOOP_TICKS is the length of the shortest loop in ticks.
+pub const MIN_LOOP_TICKS: i64 = 16
+
+/// FILTER_MASK holds the bits for hiding troopers, neutrals and soul orbs.
+pub const FILTER_MASK: i64 = 14
+
+/// MAX_RECENT_SHOTS is how many shots a replay remembers.
+pub const MAX_RECENT_SHOTS: u64 = 8
+
+/// MAX_NOTES is the length of the longest notes in characters.
+pub const MAX_NOTES: u64 = 4000
+
+/// MAX_HERO_RENAMES is how many heroes can have another name.
+pub const MAX_HERO_RENAMES: u64 = 32
+
+/// MAX_RENAME is the length of the longest hero name in characters.
+pub const MAX_RENAME: u64 = 64
+
+/// MAX_REPLAY_NAME is the length of the longest replay file name in characters.
+pub const MAX_REPLAY_NAME: u64 = 260
+
+/// MAX_SHOT_PATH is the length of the longest shot path in characters.
+priv const MAX_SHOT_PATH: u64 = 512
+
+/// LOOP_INCOMPLETE is the refusal for an action that needs both ends of the loop.
+priv const LOOP_INCOMPLETE: str = "Set In ([) and Out (]) first."
+
+/// DemoWorkspace is what the user keeps about one replay. The functions that change it return a new value and leave the old one alone.
+@derive(Eq)
+pub struct DemoWorkspace {
+    /// key names the replay by its content, as demo_key returns it.
+    pub key: str = "",
+    /// name is the file name that the replay had last.
+    pub name: str = "",
+    /// size is the size of the replay in bytes.
+    pub size: i64 = 0,
+    /// sha256 is the hash of the whole replay in lowercase hexadecimal, or empty while nobody has computed it.
+    pub sha256: str = "",
+    /// total_ticks is the length of the replay, if known.
+    pub total_ticks: Option<i64> = .None,
+    /// tick_rate is the number of ticks for each second, if known.
+    pub tick_rate: Option<f64> = .None,
+    /// updated is when the workspace was last saved, such as 2026-12-24T18:04:11Z, or empty before that.
+    pub updated: str = "",
+    /// loop_in is the first tick of the loop, if set.
+    pub loop_in: Option<i64> = .None,
+    /// loop_out is the last tick of the loop, if set.
+    pub loop_out: Option<i64> = .None,
+    /// loop_enabled says whether playback repeats the loop.
+    pub loop_enabled: bool = false,
+    /// markers holds the bookmarks in the order of their ticks.
+    pub markers: Vec<Marker> = [],
+    /// last_tick is where the user stopped watching, if that was not near an end of the replay.
+    pub last_tick: Option<i64> = .None,
+    /// hide_mask holds the FILTER_MASK bits of what is hidden.
+    pub hide_mask: i64 = 0,
+    /// fx_filter says which effects are hidden.
+    pub fx_filter: FxFilter = FxFilter {},
+    /// recent_shots holds the paths of shots made from the replay. The latest comes first.
+    pub recent_shots: Vec<str> = [],
+    /// notes is the user's text.
+    pub notes: str = "",
+    /// hero_renames pairs hero names with the names shown instead.
+    pub hero_renames: Vec<(str, str)> = [],
+    /// render_history holds the last finished takes. The latest comes last.
+    pub render_history: Vec<RenderTake> = [],
+}
+
+/// is_loop_complete says whether the loop has both ends and is long enough.
+pub fn DemoWorkspace.is_loop_complete(w: DemoWorkspace) -> bool { is_loop(w.loop_in, w.loop_out) }
+
+/// is_empty says whether the user has kept nothing about the replay, so that no file is needed.
+pub fn DemoWorkspace.is_empty(w: DemoWorkspace) -> bool {
+    w.loop_in.is_none() && w.loop_out.is_none() && !w.loop_enabled && w.markers.is_empty() && w.last_tick.is_none() && w.hide_mask == 0
+        && w.fx_filter == FxFilter {} && w.recent_shots.is_empty() && trim_space(w.notes).is_empty() && w.hero_renames.is_empty()
+        && w.render_history.is_empty()
+}
+
+/// has_same_content says whether two workspaces differ at most in when they were saved.
+pub fn DemoWorkspace.has_same_content(w: DemoWorkspace, other: DemoWorkspace) -> bool {
+    DemoWorkspace { updated: "", ..w.clone() } == DemoWorkspace { updated: "", ..other.clone() }
+}
+
+/// check refuses a workspace that must not be stored. A caller that names a key also refuses the workspace of another replay.
+pub fn DemoWorkspace.check(w: DemoWorkspace, key: Option<str> = .None) fails { WorkspaceError } {
+    // Check what identifies the replay.
+    if !is_demo_key(w.key) { fail refused("The replay workspace key is invalid.") }
+    if key is .Some(wanted) && wanted != w.key { fail refused("The replay workspace belongs to another replay.") }
+    check_replay(w)?
+
+    // Check the loop and the bookmarks.
+    check_loop(w)?
+    check_markers(w.markers)?
+    if w.last_tick is .Some(tick) && !is_tick(tick) { fail refused("The resume tick is invalid.") }
+
+    // Check the filters and the lists.
+    if !is_hide_mask(w.hide_mask) { fail refused("The replay entity filter is invalid.") }
+    if !w.fx_filter.is_valid() { fail refused("The replay FX filter is invalid.") }
+    check_shots(w.recent_shots)?
+    let layout = w.notes.replace("\n", "").replace("\t", "")
+    if std.text.char_count(w.notes) > MAX_NOTES || has_control(layout) { fail refused("Replay notes are invalid.") }
+    check_renames(w.hero_renames)?
+    check_render_history(w.render_history)?
+}
+
+/// check_replay refuses wrong facts about the replay file.
+priv fn check_replay(w: DemoWorkspace) fails { WorkspaceError } {
+    // Check the file.
+    let name: view str = w.name
+    if !is_replay_name(name) || has_control(name) || name.contains("/") || name.contains("\\") {
+        fail refused("The replay workspace demo name is invalid.")
+    }
+    if w.size < 0 { fail refused("The replay workspace demo size is invalid.") }
+    if !w.sha256.is_empty() && !is_sha256(w.sha256) { fail refused("The replay workspace SHA-256 is invalid.") }
+
+    // Check the times.
+    if w.total_ticks is .Some(ticks) && !is_length(ticks) { fail refused("The replay workspace length is invalid.") }
+    if w.tick_rate is .Some(rate) && !is_tick_rate(rate) { fail refused("The replay workspace tick rate is invalid.") }
+    if !w.updated.is_empty() && !is_timestamp(w.updated) { fail refused("The replay workspace timestamp is invalid.") }
+}
+
+/// check_loop refuses a loop with wrong ends, and one that is on but not complete.
+priv fn check_loop(w: DemoWorkspace) fails { WorkspaceError } {
+    // Check the ends first, because the length depends on them.
+    let is_in_wrong = if w.loop_in is .Some(tick) { !is_tick(tick) } else { false }
+    let is_out_wrong = if w.loop_out is .Some(tick) { !is_tick(tick) } else { false }
+    if is_in_wrong || is_out_wrong { fail refused("A loop point is not a valid replay tick.") }
+    let is_whole = w.is_loop_complete()
+    if w.loop_in.is_some() && w.loop_out.is_some() && !is_whole { fail refused("Loop region must be at least $MIN_LOOP_TICKS ticks.") }
+    if w.loop_enabled && !is_whole { fail refused(LOOP_INCOMPLETE) }
+}
+
+/// check_shots refuses shot paths that are repeated, too many or not absolute.
+priv fn check_shots(shots: [str]) fails { WorkspaceError } {
+    if shots.len() > MAX_RECENT_SHOTS { fail refused("The replay's recent shots are invalid.") }
+    for i in 0..shots.len() {
+        if !is_shot_path(shots[i]) || has_text(shots[..i], shots[i]) { fail refused("The replay's recent shots are invalid.") }
+    }
+}
+
+/// check_renames refuses hero names that are blank, too long, too many or repeated.
+priv fn check_renames(renames: [(str, str)]) fails { WorkspaceError } {
+    if renames.len() > MAX_HERO_RENAMES { fail refused("Hero renames are invalid.") }
+    let heroes = Set.new<str>()
+    for rename in renames {
+        if !is_rename(rename.0) || !is_rename(rename.1) || heroes.contains(rename.0) { fail refused("Hero renames are invalid.") }
+        heroes.insert(rename.0.clone())
+    }
+}
+
+/// is_rename says whether text can be either name of a hero.
+priv fn is_rename(text: str) -> bool { !text.is_empty() && std.text.char_count(text) <= MAX_RENAME && !has_control(text) }
+
+/// is_replay_name says whether a file name has a length that a workspace can hold.
+priv fn is_replay_name(name: str) -> bool { !name.is_empty() && std.text.char_count(name) <= MAX_REPLAY_NAME }
+
+/// is_shot_path says whether text is the absolute path of a JSON file, on Windows or elsewhere.
+priv fn is_shot_path(path: str) -> bool {
+    if path.is_empty() || std.text.char_count(path) > MAX_SHOT_PATH || has_control(path) { return false }
+    std.text.lower(path).ends_with(".json") && (path.starts_with("/") || is_windows_path(path))
+}
+
+/// is_windows_path says whether an absolute path starts with a drive or a network share.
+priv fn is_windows_path(path: str) -> bool {
+    if path.starts_with("\\\\") { return true }
+    if path.len() < 3 || path.byte(1) != 0x3A || (path.byte(2) != 0x2F && path.byte(2) != 0x5C) { return false }
+    let drive = path.byte(0) | 0x20
+    drive >= 0x61 && drive <= 0x7A
+}
+
+/// is_tick says whether a number can be a tick of a replay.
+priv fn is_tick(tick: i64) -> bool { tick >= 0 && tick <= MAX_TICK }
+
+/// is_length says whether a number can be the length of a replay in ticks.
+priv fn is_length(ticks: i64) -> bool { ticks >= 1 && ticks <= MAX_TICK }
+
+/// is_tick_rate says whether a number can be a tick rate.
+priv fn is_tick_rate(rate: f64) -> bool { rate > 1.0 && rate <= 1024.0 }
+
+/// is_loop says whether two ends make a loop.
+priv fn is_loop(start: Option<i64>, end: Option<i64>) -> bool {
+    let .Some(first) = start else { return false }
+    let .Some(last) = end else { return false }
+    last - first >= MIN_LOOP_TICKS
+}
+
+/// is_hide_mask says whether a number holds only FILTER_MASK bits.
+priv fn is_hide_mask(mask: i64) -> bool { mask >= 0 && mask & FILTER_MASK == mask }
+
+/// is_sha256 says whether text is a SHA-256 hash in lowercase hexadecimal.
+priv fn is_sha256(text: str) -> bool { is_lower_hex(text, 64) }

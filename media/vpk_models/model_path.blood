@@ -1,0 +1,112 @@
+namespace dolly_media.vpk_models
+
+/// STOCK_COPIES is the folder with copies of the game's own models. Dolly makes them so that a mod does not replace them.
+pub const STOCK_COPIES: str = "models/dolly_stock/"
+
+/// MODELS is the folder with every model.
+priv const MODELS: str = "models/"
+
+/// MODEL_ENDING ends the path of a compiled model.
+priv const MODEL_ENDING: str = ".vmdl_c"
+
+/// MAX_PATH_CHARACTERS is the longest path of a model that the game's side accepts.
+priv const MAX_PATH_CHARACTERS: u64 = 255
+
+/// UPPER_WORDS lists the words that a name shows in capitals.
+priv const UPPER_WORDS: [str; 15] = [
+    "ac", "atm", "fx", "hd", "hud", "id", "lod", "md", "npc", "sm", "tv", "ui", "uv", "vfx", "xl",
+]
+
+/// HIDDEN_FOLDERS lists the folders whose models make no sense on a stage.
+priv const HIDDEN_FOLDERS: [str; 13] = [
+    "models/dev/", "models/editor/", "models/tools/", "models/_internal/", "models/abilities/", "models/effects/", "models/fx/", "models/vfx/",
+    "models/particles/", "models/particle/", "models/projectiles/", "models/ui/", "models/hud/",
+]
+
+/// HIDDEN_WORDS lists parts of a path that mark a helper or a test.
+priv const HIDDEN_WORDS: [str; 21] = [
+    "skybox", "cubemap", "reflection_probe", "/error", "_brush", "artist_", "_fx", "_vfx", "_gib", "_collision", "_phys", "_hitbox", "_ragdoll",
+    "_proxy", "_occluder", "clip_", "nodraw", "placeholder", "test_", "dev_", "debug_",
+]
+
+/// FOLDER_STARTS lists what a folder's name can start with that says nothing about its models.
+priv const FOLDER_STARTS: [str; 4] = ["props_", "prop_", "arch_", "models_"]
+
+/// has_start says whether text starts with plain letters, in any case.
+priv fn has_start(text: str, start: str) -> bool {
+    text.len() >= start.len() && text.is_char_boundary(start.len()) && std.text.eq_ignore_ascii_case(text[..start.len()], start)
+}
+
+/// has_end says whether text ends with plain letters, in any case.
+priv fn has_end(text: str, end: str) -> bool {
+    if text.len() < end.len() { return false }
+    let at = text.len() - end.len()
+    text.is_char_boundary(at) && std.text.eq_ignore_ascii_case(text[at..], end)
+}
+
+/// is_stock_copy says whether a path names one of Dolly's copies of the game's own models.
+pub fn is_stock_copy(path: str) -> bool { has_start(path.replace("\\", "/"), STOCK_COPIES) }
+
+/// original_path returns the path of the model that a copy was made from. Any other path only gets forward slashes.
+pub fn original_path(path: str) -> str {
+    let plain = path.replace("\\", "/")
+    if has_start(plain, STOCK_COPIES) { "${MODELS}${plain[STOCK_COPIES.len()..]}" } else { plain }
+}
+
+/// stock_copy_path returns where Dolly puts its copy of a model.
+pub fn stock_copy_path(path: str) -> str {
+    let plain = path.replace("\\", "/")
+    if has_start(plain, STOCK_COPIES) { return plain }
+    "${STOCK_COPIES}${if has_start(plain, MODELS) { plain[MODELS.len()..].clone() } else { plain }}"
+}
+
+/// is_plain_path says whether text is the path of a model file without any detours, in any folder.
+priv fn is_plain_path(path: str) -> bool {
+    let is_plain = std.text.split(path, "/").all({ part => !part.is_empty() && part != "." && part != ".." })
+    is_plain && !path.contains("\\") && has_end(path, MODEL_ENDING)
+}
+
+/// is_short says whether a path has no more characters than the game's side accepts.
+priv fn is_short(path: str) -> bool { path.len() <= MAX_PATH_CHARACTERS || dolly_media.vpk_particles.first_characters(path, MAX_PATH_CHARACTERS).len() == path.len() }
+
+/// is_model_path says whether text is the path of a model below "models/", such as "models/props_street/bin.vmdl_c".
+pub fn is_model_path(path: str) -> bool { is_short(path) && is_plain_path(path) && has_start(path, MODELS) }
+
+/// is_placeable says whether the model browser can offer a model. It leaves out helpers, tests and parts of effects.
+pub fn is_placeable(path: str) -> bool {
+    if !is_model_path(path) { return false }
+    let lower = std.text.lower(original_path(path))
+    if lower == "models/error.vmdl_c" { return false }
+    !HIDDEN_FOLDERS.any({ folder => lower.starts_with(folder) }) && !HIDDEN_WORDS.any({ word => lower.contains(word) })
+}
+
+/// model_name turns the file name of a path into words, such as "Citi Crate 01".
+pub fn model_name(path: str) -> str {
+    // Take the file name.
+    let parts = path_parts(path)
+    let stem = if parts.is_empty() { "" } else { parts[parts.len() - 1].clone() }
+    if has_end(stem, MODEL_ENDING) { stem = stem[..stem.len() - MODEL_ENDING.len()].clone() }
+
+    // Write each word with a capital.
+    let words: Vec<str> = []
+    for word in std.text.split_whitespace(stem.replace("_", " ").replace("-", " ")) {
+        let is_upper = UPPER_WORDS.any({ known => known == std.text.lower(word) })
+        words.push(if is_upper { std.text.upper(word) } else { dolly_media.vpk_particles.capitalized(word) })
+    }
+    if !words.is_empty() { std.text.join(words, " ") } else if !stem.is_empty() { stem } else { "Model" }
+}
+
+/// path_parts returns the folders and the file name in a path.
+priv fn path_parts(path: str) -> Vec<str> { [part.clone() for part in std.text.split(path, "/") if !part.is_empty() && part != "."] }
+
+/// folder_label returns the name to show for the folder of a model, or empty text if the name says nothing.
+priv fn folder_label(path: str) -> str {
+    // Take the last folder.
+    let parts = path_parts(original_path(path))
+    if parts.len() < 2 || parts[parts.len() - 2] == "models" { return "" }
+
+    // Leave out the start that says nothing.
+    let folder = parts[parts.len() - 2].clone()
+    for start in FOLDER_STARTS { if has_start(folder, start) && folder.len() > start.len() { return model_name(folder[start.len()..].clone()) } }
+    model_name(folder)
+}

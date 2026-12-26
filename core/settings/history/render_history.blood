@@ -1,0 +1,371 @@
+namespace dolly_core.settings.history
+
+/// HistoryStore abstracts render history persistence so core stays pure.
+pub trait HistoryStore {
+    /// cfg_read_history reads raw JSON text for render history.
+    fn cfg_read_history(store: Self) -> Result<Option<str>, str>
+    /// cfg_write_history writes raw JSON text for render history.
+    fn cfg_write_history(mut store: Self, text: str) -> Result<bool, str>
+}
+
+/// RenderTakeEntry holds metadata for one recorded export take matching dolly/render_history.py.
+@derive(Eq, std.Json)
+pub struct RenderTakeEntry {
+    /// codec is the encoder codec identifier.
+    pub codec: str,
+    /// passes lists exported pass identifiers.
+    pub passes: Vec<str> = [],
+    /// fps is the integer output frame rate in [1, 1000].
+    pub fps: u32,
+    /// shutter_samples is 1, 4, 8, 16, or 32.
+    pub shutter_samples: u32 = 1,
+    /// shutter_angle is 90, 180, or 360.
+    pub shutter_angle: u32 = DEFAULT_SHUTTER_ANGLE,
+    /// resolution is empty or "WIDTHxHEIGHT".
+    pub resolution: str = "",
+    /// output_path is the exported video path.
+    pub output_path: str,
+    /// timestamp_utc is formatted as YYYY-MM-DDTHH:MM:SSZ.
+    pub timestamp_utc: str,
+    /// shot_name is the optional shot name.
+    pub shot_name: str = "",
+    /// preset_summary is the human-readable summary string.
+    pub preset_summary: str = "",
+}
+
+/// RecalledSettings holds the Export settings restored from a history entry.
+@derive(Eq)
+pub struct RecalledSettings {
+    /// codec is the restored encoder codec.
+    pub codec: str,
+    /// passes is the full pass list.
+    pub passes: Vec<str>,
+    /// fps is the restored integer frame rate.
+    pub fps: u32,
+    /// shutter_samples is the restored shutter sample count.
+    pub shutter_samples: u32,
+    /// shutter_angle is the restored shutter angle.
+    pub shutter_angle: u32,
+    /// resolution is the restored resolution string.
+    pub resolution: str,
+    /// depth is true when depth or depth_exr is present.
+    pub depth: bool,
+    /// depth_exr is true when depth_exr is present.
+    pub depth_exr: bool,
+    /// layers lists recalled LAYER_PASSES in order.
+    pub layers: Vec<str>,
+    /// bundle_audio is true when "audio" is present.
+    pub bundle_audio: bool,
+    /// camera_track is true when "camera_track" is present.
+    pub camera_track: bool,
+    /// shot_name is the recorded shot name.
+    pub shot_name: str,
+    /// preset_summary is the recorded summary string.
+    pub preset_summary: str,
+}
+
+/// has_control reports whether text contains ASCII control bytes (< 32 or 127).
+priv fn has_control(text: str) -> bool {
+    for at in 0..text.len() {
+        let ch = text.byte(at)
+        if ch < 32 || ch == 127 { return true }
+    }
+    false
+}
+
+/// strip_control removes ASCII control bytes and trims surrounding whitespace.
+priv fn strip_control(text: str) -> str {
+    let out = ""
+    for ch in text.chars() {
+        if ch >= 0x20 && ch != 0x7F { std.text.push_scalar(mut out, ch) }
+    }
+    std.text.trim(out).clone()
+}
+
+/// is_codec_valid matches [A-Za-z0-9_.-]{1,64}.
+pub fn is_codec_valid(codec: str) -> bool {
+    if codec.len() == 0 || codec.len() > MAX_CODEC_LEN { return false }
+    for at in 0..codec.len() {
+        let ch = codec.byte(at)
+        let ok = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z')
+            || (ch >= '0' && ch <= '9') || ch == '_' || ch == '.' || ch == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// is_pass_valid matches [a-z][a-z0-9_-]{0,31}.
+pub fn is_pass_valid(pass_name: str) -> bool {
+    // Enforce lowercase leading letter and valid pass-name characters.
+    if pass_name.len() == 0 || pass_name.len() > MAX_PASS_LEN { return false }
+    let first = pass_name.byte(0)
+    if first < 'a' || first > 'z' { return false }
+    for at in 1..pass_name.len() {
+        let ch = pass_name.byte(at)
+        let ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+/// is_valid_passes checks pass count, syntax, and uniqueness.
+pub fn is_valid_passes(passes: [str]) -> bool {
+    if passes.len() > MAX_PASSES { return false }
+    let seen: Vec<str> = []
+    for item in passes {
+        if !is_pass_valid(item) || seen.contains(item) { return false }
+        seen.push(item.clone())
+    }
+    true
+}
+
+/// is_valid_resolution checks empty or WIDTHxHEIGHT inside [16, 16384].
+pub fn is_valid_resolution(res: str) -> bool {
+    // Allow blank resolution and cap total string length.
+    if res.len() > MAX_RESOLUTION_LEN { return false }
+    if res == "" { return true }
+
+    // Locate the 'x' separator and validate width and height digit runs.
+    let split_at: Option<u64> = .None
+    for at in 0..res.len() {
+        if res.byte(at) == 'x' {
+            if split_at.is_some() { return false }
+            split_at = .Some(at)
+        }
+    }
+    let .Some(idx) = split_at else { return false }
+
+    // Parse width and height runs and enforce pixel dimension bounds.
+    let w_str = res[0..idx]
+    let h_str = res[idx + 1..res.len()]
+    if w_str.len() < 2 || w_str.len() > 5 || h_str.len() < 2 || h_str.len() > 5 { return false }
+    let w = std.num.parse_u32(w_str) ?? 0
+    let h = std.num.parse_u32(h_str) ?? 0
+    w >= MIN_RESOLUTION_DIM && w <= MAX_RESOLUTION_DIM && h >= MIN_RESOLUTION_DIM && h <= MAX_RESOLUTION_DIM
+}
+
+/// is_valid_timestamp checks YYYY-MM-DDTHH:MM:SSZ with basic calendar bounds.
+pub fn is_valid_timestamp(ts: str) -> bool {
+    // Check exact fixed length and literal delimiter positions.
+    if ts.len() != 20 { return false }
+    if ts.byte(4) != '-' || ts.byte(7) != '-' || ts.byte(10) != 'T'
+        || ts.byte(13) != ':' || ts.byte(16) != ':' || ts.byte(19) != 'Z' { return false }
+
+    // Parse month, day, hour, minute, and second ranges.
+    let month = std.num.parse_u32(ts[5..7]) ?? 0
+    let day = std.num.parse_u32(ts[8..10]) ?? 0
+    let hour = std.num.parse_u32(ts[11..13]) ?? 99
+    let minute = std.num.parse_u32(ts[14..16]) ?? 99
+    let second = std.num.parse_u32(ts[17..19]) ?? 99
+    let _ = std.num.parse_u32(ts[0..4]) ?? return false
+    month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59 && second <= 59
+}
+
+/// has_u32 reports whether target occurs in items.
+priv fn has_u32(items: [u32], target: u32) -> bool {
+    for item in items {
+        if item == target { return true }
+    }
+    false
+}
+
+/// has_str reports whether target occurs in items.
+priv fn has_str(items: [str], target: str) -> bool {
+    for item in items {
+        if item == target { return true }
+    }
+    false
+}
+
+/// build_preset_summary formats the summary line matching render_history.build_preset_summary.
+pub fn build_preset_summary(
+    codec: str,
+    fps: u32,
+    resolution: str,
+    passes: [str],
+    shutter_samples: u32,
+    shutter_angle: u32,
+) -> str {
+    // Assemble non-empty summary parts and clamp to MAX_PRESET_SUMMARY_LEN.
+    let parts: Vec<str> = [codec.clone(), "$fps FPS"]
+    if resolution != "" { parts.push(resolution.clone()) }
+    if shutter_samples > 1 { parts.push("${shutter_samples}x ${shutter_angle}deg") }
+    if passes.len() > 0 { parts.push(std.text.join(passes.to_vec(), "+")) }
+    let joined = std.text.join(parts, " · ")
+    let limit = std.num.min(joined.len(), MAX_PRESET_SUMMARY_LEN)
+    joined[0..limit].clone()
+}
+
+/// validate_entry checks every field constraint matching render_history.validate_entry.
+pub fn validate_entry(entry: RenderTakeEntry) -> Result<bool, str> {
+    // Validate codec, passes, frame rate, and shutter parameters.
+    if !is_codec_valid(entry.codec) { return .Err("Render history codec is invalid.") }
+    if !is_valid_passes(entry.passes) { return .Err("Render history passes are invalid.") }
+    if entry.fps < MIN_FPS || entry.fps > MAX_FPS {
+        return .Err("Render history FPS must be an integer between 1 and 1000.")
+    }
+    if !has_u32(SHUTTER_SAMPLES, entry.shutter_samples) {
+        return .Err("Render history shutter_samples must be 1, 4, 8, 16 or 32.")
+    }
+    if !has_u32(SHUTTER_ANGLES, entry.shutter_angle) {
+        return .Err("Render history shutter_angle must be 90, 180 or 360.")
+    }
+
+    // Validate resolution, output path, timestamp, and display strings.
+    if !is_valid_resolution(entry.resolution) {
+        return .Err("Render history resolution must be empty or WIDTHxHEIGHT.")
+    }
+    if std.text.trim(entry.output_path) == "" || entry.output_path.len() > MAX_OUTPUT_PATH_LEN || has_control(entry.output_path) {
+        return .Err("Render history output_path is invalid.")
+    }
+    if !is_valid_timestamp(entry.timestamp_utc) {
+        return .Err("Render history timestamp_utc must be YYYY-MM-DDTHH:MM:SSZ.")
+    }
+    if entry.shot_name.len() > MAX_SHOT_NAME_LEN || has_control(entry.shot_name) {
+        return .Err("Render history shot_name is invalid.")
+    }
+    if entry.preset_summary.len() > MAX_PRESET_SUMMARY_LEN || has_control(entry.preset_summary) {
+        return .Err("Render history preset_summary is invalid.")
+    }
+    .Ok(true)
+}
+
+/// sanitize_entry strips control bytes, deduplicates passes, fills preset_summary, and validates.
+pub fn sanitize_entry(raw: RenderTakeEntry) -> Result<RenderTakeEntry, str> {
+    // Clean codec and deduplicate lowercased pass tokens.
+    let codec = strip_control(raw.codec)
+    let passes: Vec<str> = []
+    for item in raw.passes {
+        let token = std.text.lower(strip_control(item))
+        if token != "" && !passes.contains(token) { passes.push(token) }
+    }
+
+    // Clean resolution, output path, shot name, and preset summary.
+    let res_clean = std.text.lower(strip_control(raw.resolution)).replace("×", "x").replace(" ", "")
+    let output_path = std.text.trim(raw.output_path).clone()
+    let timestamp_utc = std.text.trim(raw.timestamp_utc).clone()
+    let shot_raw = strip_control(raw.shot_name)
+    let shot_name = shot_raw[0..std.num.min(shot_raw.len(), MAX_SHOT_NAME_LEN)].clone()
+    let sum_raw = strip_control(raw.preset_summary)
+    let preset_summary = if sum_raw != "" {
+        sum_raw[0..std.num.min(sum_raw.len(), MAX_PRESET_SUMMARY_LEN)].clone()
+    } else {
+        build_preset_summary(codec, raw.fps, res_clean, passes, raw.shutter_samples, raw.shutter_angle)
+    }
+
+    // Validate the sanitized record before returning.
+    let entry = RenderTakeEntry {
+        codec,
+        passes,
+        fps: raw.fps,
+        shutter_samples: raw.shutter_samples,
+        shutter_angle: raw.shutter_angle,
+        resolution: res_clean,
+        output_path,
+        timestamp_utc,
+        shot_name,
+        preset_summary,
+    }
+    let _ = validate_entry(entry)?
+    .Ok(entry)
+}
+
+/// add_entry validates, appends, and prunes history to the most recent max_entries takes.
+pub fn add_entry(history: [RenderTakeEntry], raw: RenderTakeEntry, max_entries: u64) -> Result<Vec<RenderTakeEntry>, str> {
+    // Sanitize the new take, append it, and keep only the newest max_entries.
+    if max_entries == 0 { return .Err("max_entries must be a positive integer.") }
+    let clean = sanitize_entry(raw)?
+    let combined: Vec<RenderTakeEntry> = [item.clone() for item in history]
+    combined.push(clean)
+    if combined.len() <= max_entries { return .Ok(combined) }
+
+    // Copy only the trailing max_entries items.
+    let start = combined.len() - max_entries
+    let pruned: Vec<RenderTakeEntry> = []
+    for at in start..combined.len() { pruned.push(combined[at].clone()) }
+    .Ok(pruned)
+}
+
+/// encode_history_json validates and encodes a list of render take entries as JSON.
+pub fn encode_history_json(entries: [RenderTakeEntry]) -> Result<str, str> {
+    if entries.len() > MAX_ENTRIES { return .Err("Render history keeps at most 20 takes.") }
+    for entry in entries {
+        let _ = validate_entry(entry)?
+    }
+    let owned: Vec<RenderTakeEntry> = [item.clone() for item in entries]
+    .Ok(std.json.encode(owned))
+}
+
+/// decode_history_json parses and validates a JSON array of render take entries.
+pub fn decode_history_json(text: str, max_entries: u64) -> Result<Vec<RenderTakeEntry>, str> {
+    // Parse JSON array and enforce the maximum history count.
+    if max_entries == 0 { return .Err("max_entries must be a positive integer.") }
+    let .Some(parsed) = (try std.json.Value.parse(text)).ok() else {
+        return .Err("Render history is not valid UTF-8 JSON.")
+    }
+    let .List { items } = parsed else { return .Err("Render history must be a JSON list.") }
+    if items.len() > max_entries { return .Err("Render history keeps at most $max_entries takes.") }
+
+    // Decode and validate each entry object strictly.
+    let out: Vec<RenderTakeEntry> = []
+    let list_items: Vec<std.json.Value> = Vec { items: items.clone() }
+    for item in list_items {
+        let codec = (item.get("codec") ?? std.json.Value.Null).as_str() ?? ""
+        let fps = ((item.get("fps") ?? std.json.Value.Null).as_i64() ?? 0).to_u32()
+        let shutter_samples = ((item.get("shutter_samples") ?? std.json.Value.Null).as_i64() ?? 0).to_u32()
+        let shutter_angle = ((item.get("shutter_angle") ?? std.json.Value.Null).as_i64() ?? 0).to_u32()
+        let resolution = (item.get("resolution") ?? std.json.Value.Null).as_str() ?? ""
+        let output_path = (item.get("output_path") ?? std.json.Value.Null).as_str() ?? ""
+        let timestamp_utc = (item.get("timestamp_utc") ?? std.json.Value.Null).as_str() ?? ""
+        let shot_name = (item.get("shot_name") ?? std.json.Value.Null).as_str() ?? ""
+        let preset_summary = (item.get("preset_summary") ?? std.json.Value.Null).as_str() ?? ""
+        let passes: Vec<str> = []
+        if (item.get("passes") ?? std.json.Value.Null) is .List { items: raw_passes } {
+            let pass_items: Vec<std.json.Value> = Vec { items: raw_passes.clone() }
+            for p in pass_items {
+                if p.as_str() is .Some(ps) { passes.push(ps.clone()) } else { return .Err("Render history passes must be a list of pass names.") }
+            }
+        } else {
+            return .Err("Render history passes must be a list of pass names.")
+        }
+        let entry = RenderTakeEntry {
+            codec: codec.clone(),
+            passes,
+            fps,
+            shutter_samples,
+            shutter_angle,
+            resolution: resolution.clone(),
+            output_path: output_path.clone(),
+            timestamp_utc: timestamp_utc.clone(),
+            shot_name: shot_name.clone(),
+            preset_summary: preset_summary.clone(),
+        }
+        let _ = validate_entry(entry)?
+        out.push(entry)
+    }
+    .Ok(out)
+}
+
+/// recall_settings maps a validated RenderTakeEntry back into Export settings matching render_history.py.
+pub fn recall_settings(entry: RenderTakeEntry) -> Result<RecalledSettings, str> {
+    // Derive depth, layer, audio, and camera track flags from validated passes.
+    let _ = validate_entry(entry)?
+    let has_depth = entry.passes.contains("depth")
+    let has_depth_exr = entry.passes.contains("depth_exr")
+    let layers: Vec<str> = [p.clone() for p in entry.passes if has_str(LAYER_PASSES, p)]
+    .Ok(RecalledSettings {
+        codec: entry.codec.clone(),
+        passes: entry.passes.clone(),
+        fps: entry.fps,
+        shutter_samples: entry.shutter_samples,
+        shutter_angle: entry.shutter_angle,
+        resolution: entry.resolution.clone(),
+        depth: has_depth || has_depth_exr,
+        depth_exr: has_depth_exr,
+        layers,
+        bundle_audio: entry.passes.contains("audio"),
+        camera_track: entry.passes.contains("camera_track"),
+        shot_name: entry.shot_name.clone(),
+        preset_summary: entry.preset_summary.clone(),
+    })
+}

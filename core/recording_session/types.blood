@@ -1,0 +1,151 @@
+namespace dolly_core.recording_session
+
+/// ExtractedPasses separates requested render passes by category.
+@derive(Eq)
+pub struct ExtractedPasses {
+    /// depth enables depth export (true when depth or depth_exr is requested).
+    pub depth: bool = false,
+    /// depth_exr enables floating-point EXR depth export.
+    pub depth_exr: bool = false,
+    /// layers lists requested scene isolation layer names in canonical order.
+    pub layers: Vec<str> = [],
+    /// audio bundles take audio with the rendered output.
+    pub audio: bool = false,
+    /// camera_track exports camera track metadata beside the take.
+    pub camera_track: bool = false,
+}
+
+/// extract_passes classifies a queue item's passes list into RecordingOptions toggles.
+pub fn extract_passes(passes: [str]) -> ExtractedPasses {
+    // Partition lowercase pass names into depth, isolation layers, audio, and camera track.
+    let lower: Vec<str> = [std.text.lower(p) for p in passes]
+    let depth_exr = lower.any({ p => p == "depth_exr" })
+    let depth = depth_exr || lower.any({ p => p == "depth" })
+    let layers: Vec<str> = []
+    for name in ["world", "players", "npcs", "effects", "sky"] {
+        if lower.any({ p => p == name }) { layers.push(name.clone()) }
+    }
+    ExtractedPasses {
+        depth,
+        depth_exr,
+        layers,
+        audio: lower.any({ p => p == "audio" }),
+        camera_track: lower.any({ p => p == "camera_track" }),
+    }
+}
+
+/// RecordingOptions holds validated options for one synchronous recording take.
+@derive(Eq)
+pub struct RecordingOptions {
+    /// output_path is the target video output path.
+    pub output_path: str,
+    /// fps is the target frame rate.
+    pub fps: i64 = 60,
+    /// codec is the video codec name.
+    pub codec: str = "auto",
+    /// container is mp4, mkv, or mov.
+    pub container: str = "mp4",
+    /// shutter_samples is the motion-blur sample count.
+    pub shutter_samples: i64 = 1,
+    /// shutter_angle is the motion-blur shutter angle in degrees.
+    pub shutter_angle: i64 = 180,
+    /// depth enables depth export when not already completed.
+    pub depth: bool = false,
+    /// depth_exr enables EXR depth export when not already completed.
+    pub depth_exr: bool = false,
+    /// remaining_layers lists scene isolation layers not yet completed.
+    pub remaining_layers: Vec<str> = [],
+    /// bundle_audio enables audio bundling when not already completed.
+    pub bundle_audio: bool = false,
+    /// camera_track enables camera track export when not already completed.
+    pub camera_track: bool = false,
+    /// trim_window is an optional (in_s, out_s) play window.
+    pub trim_window: Option<(f64, f64)> = .None,
+}
+
+/// RecordingError explains why a recording take could not start or complete.
+@derive(Eq)
+pub struct RecordingError {
+    /// message is the human-readable failure reason.
+    pub message: str,
+}
+
+/// RecordingOutcome reports the terminal result of executing one queue item.
+@derive(Eq)
+pub struct RecordingOutcome {
+    /// state is "completed", "cancelled", or "failed".
+    pub state: str,
+    /// output_path is the final output file path.
+    pub output_path: str,
+    /// resumed_skip is true when checkpointed passes already satisfied the item.
+    pub resumed_skip: bool = false,
+    /// error explains a failure when state is "failed".
+    pub error: str = "",
+}
+
+/// path_container derives a supported container extension (mp4, mkv, mov) from output_path.
+priv fn path_container(output_path: str) -> str {
+    let lower = std.text.lower(output_path)
+    if lower.ends_with(".mkv") { return "mkv" }
+    if lower.ends_with(".mov") { return "mov" }
+    "mp4"
+}
+
+/// build_recording_options computes remaining passes and validated take options for spec.
+pub fn build_recording_options(
+    spec: dolly_core.render_queue.QueueItemSpec,
+    completed_passes: [str],
+) -> RecordingOptions {
+    // Filter out layers already finalized in completed_passes.
+    let parsed = extract_passes(spec.passes)
+    let remaining_layers: Vec<str> = []
+    for layer in parsed.layers {
+        if !completed_passes.any({ done => done == layer }) {
+            remaining_layers.push(layer.clone())
+        }
+    }
+    let has_depth = completed_passes.any({ done => done == "depth" || done == "depth_exr" })
+    let has_depth_exr = completed_passes.any({ done => done == "depth_exr" })
+    let has_audio = completed_passes.any({ done => done == "audio" })
+    let has_cam = completed_passes.any({ done => done == "camera_track" })
+
+    // Build the final RecordingOptions with optional trim window.
+    let trim_window: Option<(f64, f64)> = match (spec.trim_in_s, spec.trim_out_s) {
+        (.Some(start), .Some(end)) => .Some((start, end)),
+        _ => .None,
+    }
+    RecordingOptions {
+        output_path: spec.output_path.clone(),
+        fps: spec.fps,
+        codec: spec.codec.clone(),
+        container: path_container(spec.output_path),
+        shutter_samples: spec.shutter_samples,
+        shutter_angle: spec.shutter_angle,
+        depth: parsed.depth && !has_depth,
+        depth_exr: parsed.depth_exr && !has_depth_exr,
+        remaining_layers,
+        bundle_audio: parsed.audio && !has_audio,
+        camera_track: parsed.camera_track && !has_cam,
+        trim_window,
+    }
+}
+
+/// RecordingHost abstracts live controller + video export calls for synchronous take execution.
+pub trait RecordingHost {
+    /// rec_sess_client_resolution returns the active game client resolution as "WxH", or empty if unknown.
+    fn rec_sess_client_resolution(mut host: Self) -> str
+    /// rec_sess_output_exists reports whether output_path already exists on disk.
+    fn rec_sess_output_exists(mut host: Self, output_path: str) -> bool
+    /// rec_sess_run_take executes one take and returns its terminal outcome.
+    fn rec_sess_run_take(
+        mut host: Self,
+        spec: dolly_core.render_queue.QueueItemSpec,
+        options: RecordingOptions,
+    ) -> RecordingOutcome fails { RecordingError }
+    /// rec_sess_recover_failure cleans up export, playback, and layer state after error or cancel.
+    fn rec_sess_recover_failure(mut host: Self)
+    /// rec_sess_finalize_sidecar writes sidecar metadata after a successful take.
+    fn rec_sess_finalize_sidecar(mut host: Self, spec: dolly_core.render_queue.QueueItemSpec)
+    /// rec_sess_record_history logs the completed take in render history.
+    fn rec_sess_record_history(mut host: Self, spec: dolly_core.render_queue.QueueItemSpec)
+}

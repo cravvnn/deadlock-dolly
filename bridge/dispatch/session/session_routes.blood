@@ -1,0 +1,205 @@
+namespace dolly_bridge
+
+/// route_session handles the actions for the replay, the game and the shot as a whole. It returns false for other actions.
+priv fn route_session<H: EditorHost>(mut host: H, mut state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // Some actions only need the host.
+    if shot_command(action) is .Some(command) {
+        host.run_command(command)
+        return true
+    }
+    if plain_request(action) is .Some(request) {
+        let _ = host.start_task(.Game { request })
+        return true
+    }
+
+    // The others need a check or a choice.
+    match action {
+        "prepare_cinematic" => prepare_cinematic(mut host, mut state, event)?,
+        "seek_replay_tick" => seek_tick(mut host, event)?,
+        "seek_shot" => seek_shot(mut host, event)?,
+        "step_replay_ticks" => step_replay(mut host, event)?,
+        "focus_replay_player" => focus_player(mut host, event)?,
+        "start_game_follow" => follow_player(mut host, event)?,
+        "stop" => stop_dolly(mut host, mut state),
+        "flight" => {
+            // A target that was missing can be there now.
+            host.forget_attach_target()
+            host.publish_editor()
+            let _ = host.start_task(.Game { request: .Fly { owner: .Flight } })
+        },
+        "panel" => open_panel(mut host, event.value),
+        "set_debug_view" => change_debug_view(mut host, event.value)?,
+        "set_playback_speed" | "set_playback_rate" => set_playback(mut host, action, event.value)?,
+        "framing_grid" => switch_guide(mut host),
+        "set_pause_after_capture" => {
+            let pauses = need_switch(event.value, "Pause after capture must be on or off.")?
+            let _ = host.start_task(.SaveCapturePause { pauses })
+        },
+        "set_speed" => {
+            let speed = need_number(event.value, 1.0, 10000.0, "Movement speed must be between 1 and 10,000")?
+            let _ = host.start_task(.SaveMoveSpeed { speed })
+        },
+        _ => return route_game_setting(mut host, action, event.value)?,
+    }
+    true
+}
+
+/// shot_command returns the command of an action, or nothing for another action.
+priv fn shot_command(action: str) -> Option<ShotCommand> {
+    match action {
+        "play_path" => .Some(.Play),
+        "start_video" => .Some(.StartVideo),
+        "stop_video" => .Some(.StopVideo),
+        "export_blender" => .Some(.ExportBlender),
+        "cancel_blender" => .Some(.CancelBlender),
+        "take_screenshot" => .Some(.TakeScreenshot),
+        _ => .None,
+    }
+}
+
+/// plain_request returns the request of an action that needs nothing else, or nothing for another action.
+priv fn plain_request(action: str) -> Option<GameRequest> {
+    match action {
+        "play_pause" => .Some(.TogglePlayback),
+        "destroy_ragdolls" => .Some(.ClearRagdolls),
+        "toggle_citadel_glow" => .Some(.ToggleGlow),
+        "toggle_healthbars" => .Some(.ToggleHealthBars),
+        "near_player_opacity_fix" => .Some(.ToggleNearPlayers),
+        "toggle_no_pop_in" => .Some(.TogglePopIn),
+        "toggle_auto_exposure_lock" => .Some(.ToggleExposureLock),
+        "stop_game_follow" => .Some(.StopFollow),
+        "seek_back" => .Some(.SeekBy { seconds: -1.0 }),
+        "seek_forward" => .Some(.SeekBy { seconds: 1.0 }),
+        _ => .None,
+    }
+}
+
+/// route_game_setting handles the actions that change one setting of the game. It returns false for other actions.
+priv fn route_game_setting<H: EditorHost>(mut host: H, action: str, value: f64) -> bool fails { BridgeError } {
+    let request: GameRequest = match action {
+        "set_replay_hud" => .SetReplayHud { is_visible: need_switch(value, "Choose whether to show the replay HUD.")? },
+        "set_stage_map_events" => {
+            let are_paused = need_switch(value, "Pause map events must be on or off.")?
+            if !host.editor_activity().is_on_stage { fail refused("Pause map events is a Stage setting.") }
+            .SetMapEvents { are_paused }
+        },
+        "set_exposure_pin" => {
+            if value != 0.0 { let _ = need_number(value, 0.1, 4.0, "Exposure pin must be 0 (auto) or between 0.1 and 4.0.")? }
+            .PinExposure { exposure: value }
+        },
+        "console" => .SetConsole { is_open: value != 0.0 },
+        "game_ui" => .SetGameUi { is_visible: value != 0.0 },
+        _ => return false,
+    }
+    let _ = host.start_task(.Game { request })
+    true
+}
+
+/// seek_tick moves the replay to a tick.
+priv fn seek_tick<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // A playing shot moves the replay by itself.
+    let tick = need_whole(event.value, 0, LAST_TICK, "Choose a valid replay tick")?.to_u32()
+    let activity = host.editor_activity()
+    if activity.is_camera_attached || activity.is_replay_playing { fail refused("Pause the shot and detach the camera before seeking") }
+
+    // The fast replay engine follows the mouse. It cannot take a followed player along.
+    if activity.is_fast_replay_active && !activity.is_watching_player { return host.scrub_replay(tick) }
+    let _ = host.start_task(.Game { request: .SeekTick { tick } })
+}
+
+/// seek_shot shows a moment of the shot between two keys.
+priv fn seek_shot<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // Dolly shows the moment at once, and the game follows.
+    let path = host.shot_path()
+    if path.keys.is_empty() { fail refused("Choose a time within the current shot.") }
+    let time = need_number(event.value, 0.0, path.duration, "Choose a time within the current shot.")?
+    let activity = host.editor_activity()
+    if activity.is_replay_playing || activity.is_path_playing { fail refused("Pause shot playback before seeking an in-between view.") }
+    host.set_shot_time(time)
+    let _ = host.start_task(.Game { request: .ShowMoment { time, is_on_stage: activity.is_on_stage } })
+}
+
+/// step_replay moves the paused replay by a few ticks.
+priv fn step_replay<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    if host.editor_activity().is_camera_attached { fail refused("Detach the camera before stepping with a fixed view.") }
+    if !is_choice(event.value.abs(), [1.0, 2.0, 5.0, 10.0, 25.0]) { fail refused("Choose a tick step of 1, 2, 5, 10 or 25.") }
+    let _ = host.start_task(.StepReplay { ticks: event.value.to_i64(), identity: host.shot_path().identity })
+}
+
+/// finish_replay_step shows the moment of the shot after the replay has moved to a tick, unless the shot is another one now.
+pub fn finish_replay_step<H: EditorHost>(mut host: H, identity: Option<ShotIdentity>, tick: i64) {
+    let path = host.shot_path()
+    if path.identity != identity || path.keys.is_empty() { return }
+    host.set_shot_time(((tick - path.start_tick).to_f64() / path.tick_rate).max(0.0))
+}
+
+/// stop_dolly ends everything that Dolly does in the game.
+priv fn stop_dolly<H: EditorHost>(mut host: H, mut state: DispatchState) {
+    cancel_cinematic(mut host, mut state)
+    if host.editor_activity().is_camera_attached { let_go(mut host) }
+    let _ = host.start_task(.Game { request: .Stop })
+}
+
+/// let_go takes the camera off its player.
+priv fn let_go<H: EditorHost>(mut host: H) {
+    host.set_camera_attached(false)
+    host.forget_attach_target()
+    host.publish_editor()
+}
+
+/// open_panel gives the keyboard and the mouse to the panel, or lets the person turn the view around the panel's target.
+priv fn open_panel<H: EditorHost>(mut host: H, value: f64) {
+    let request: GameRequest = if value == 1.0 {
+        .OpenPanel { keeps_player_view: host.video_source().is_player_view || host.editor_activity().is_following }
+    } else if value == 2.0 { .Fly { owner: .Panel } } else { return }
+    let _ = host.start_task(.Game { request })
+}
+
+/// change_debug_view shows the picture of the game in another way.
+priv fn change_debug_view<H: EditorHost>(mut host: H, value: f64) fails { BridgeError } {
+    // A video must look the same from its start to its end.
+    let view = need_whole(value, 0, DEBUG_VIEWS.to_i64() - 1, "Choose a valid debug view.")?.to_u32()
+    let activity = host.editor_activity()
+    let is_working = activity.is_path_playing || activity.is_replay_playing || activity.is_recording || activity.is_recording_layers
+    if is_working || activity.is_exporting_scene || !activity.is_game_ready {
+        host.publish_editor()
+        fail refused("Pause playback and finish exports before changing the debug view.")
+    }
+    let _ = host.start_task(.ShowDebugView { view })
+}
+
+/// finish_debug_view shows which view the game uses now. It can be another one than the person has chosen.
+pub fn finish_debug_view<H: EditorHost>(mut host: H, view: u32) {
+    host.set_debug_view(view)
+    host.publish_editor()
+}
+
+/// set_playback changes how fast the shot plays, or how often the camera moves in a second.
+priv fn set_playback<H: EditorHost>(mut host: H, action: str, value: f64) fails { BridgeError } {
+    // The speed also changes the replay.
+    let activity = host.editor_activity()
+    if !value.is_finite() { fail refused("Playback option must be a finite number") }
+    if action == "set_playback_speed" {
+        let speed = need_number(value, 0.05, 4.0, "Playback speed must be between 0.05 and 4.")?
+        if activity.is_exporting_steps { return tell(mut host, "Stop the fixed-step export before changing playback speed.") }
+        host.set_play_speed(speed)
+        let _ = host.start_task(.Game { request: .SetPlaybackSpeed { speed } })
+        return host.publish_editor()
+    }
+
+    // The playing path keeps its rate.
+    if activity.is_replay_playing || activity.is_path_playing { return EditorHost.show_message(mut host, "Stop path playback before changing the update rate.") }
+    if !is_choice(value, [30.0, 60.0, 120.0]) { fail refused("Choose a playback update rate of 30, 60, or 120.") }
+    host.set_play_rate(value.to_u32())
+    host.publish_editor()
+}
+
+/// switch_guide shows or hides the framing guide. A guide without lines becomes the usual one, or the person would see nothing.
+priv fn switch_guide<H: EditorHost>(mut host: H) {
+    // Saving the settings takes a while, so the guide follows later.
+    let is_on = !host.has_framing_guide()
+    let guide = host.framing_guide()
+    if is_on && !is_guide_on(guide) { host.set_framing_guide(FramingGuide { opacity: guide.opacity }) }
+    EditorHost.show_message(mut host, if is_on { "Framing guide on." } else { "Framing guide off." })
+    let _ = host.start_task(.SaveGuideSwitch { is_on })
+}

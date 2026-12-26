@@ -1,0 +1,93 @@
+namespace dolly_anim.audio
+
+/// HOP is the time in seconds between two measurements of the loudness.
+priv const HOP: f64 = 0.01
+/// LOWEST_RATE is the number of samples in a second that is enough to measure the loudness.
+priv const LOWEST_RATE: u32 = 11025
+/// ONSET_GAP is the fewest measurements between two onsets.
+priv const ONSET_GAP: u64 = 10
+
+/// loudness_steps returns the loudness of a recording every hundredth of a second.
+priv fn loudness_steps(recording: dolly_anim.lipsync.Recording) -> Vec<f64> {
+    // Leave out samples that are not needed.
+    let count = recording.samples.len()
+    if recording.rate == 0 || count == 0 { return [] }
+    let stride = std.num.max(1u32, recording.rate / LOWEST_RATE).to_u64()
+    let hop = std.num.max(1u64, std.f64.round_ties_even(recording.rate.to_f64() * HOP).to_u64())
+
+    // Measure each step. A recording shorter than a step has one.
+    let out: Vec<f64> = []
+    let start: u64 = 0
+    while start == 0 || start + hop <= count {
+        let (energy, taken, at): (f64, u64, u64) = (0.0, 0, start)
+        while at < std.num.min(count, start + hop) {
+            energy += recording.samples[at] * recording.samples[at]
+            taken += 1
+            at += stride
+        }
+        out.push(std.f64.sqrt(energy / taken.to_f64()))
+        start += hop
+    }
+    out
+}
+
+/// smoothed returns the average of each value with its neighbors up to a distance.
+priv fn smoothed(values: [f64], radius: u64) -> Vec<f64> {
+    // Add the values up, so that each average needs only two sums.
+    let sums: Vec<f64> = [0.0]
+    for at in 0..values.len() { sums.push(sums[at] + values[at]) }
+
+    // Take the averages.
+    let out: Vec<f64> = Vec.with_capacity(values.len())
+    for at in 0..values.len() {
+        let (start, end) = (at - std.num.min(at, radius), std.num.min(values.len(), at + radius + 1))
+        out.push((sums[end] - sums[start]) / (end - start).to_f64())
+    }
+    out
+}
+
+/// highest returns the highest value of a list, or zero when none is above it.
+priv fn highest(values: [f64]) -> f64 {
+    let top: f64 = 0.0
+    for value in values { top = std.num.max(top, value) }
+    top
+}
+
+/// novelty_of returns how much louder each step is than the one before, compared with the steps around it.
+priv fn novelty_of(loudness: [f64]) -> Vec<f64> {
+    // A silent recording has nothing new.
+    let top = highest(loudness)
+    if loudness.len() < 2 || top <= 1e-9 { return Vec.filled(loudness.len(), 0.0) }
+
+    // Measure the rises on a scale like that of the ear.
+    let scale = 1000.0 / top
+    let levels: Vec<f64> = [std.f64.log1p(scale * value) for value in loudness]
+    let rises: Vec<f64> = [if at == 0 { 0.0 } else { std.num.max(0.0f64, levels[at] - levels[at - 1]) } for at in 0..levels.len()]
+
+    // Leave out what is usual nearby.
+    let usual = smoothed(rises, 25)
+    [std.num.max(0.0f64, rises[at] - usual[at]) for at in 0..rises.len()]
+}
+
+/// onsets_of returns the steps at which a sound begins: peaks that stand out from the steps around them.
+priv fn onsets_of(novelty: [f64]) -> Vec<u64> {
+    // A silent recording has none.
+    let count = novelty.len()
+    let top = highest(novelty)
+    if count < 3 || top <= 1e-9 { return [] }
+    let usual = smoothed(novelty, 15)
+
+    // Of two peaks that are too close, the higher one stays.
+    let out: Vec<u64> = []
+    for at in 1..count - 1 {
+        let value = novelty[at]
+        if value < 0.08 * top || value < 1.5 * usual[at] || novelty[at - 1] == value { continue }
+        if value < highest(novelty[at - std.num.min(at, 3)..std.num.min(count, at + 4)]) { continue }
+        if out.is_empty() || at - out[out.len() - 1] >= ONSET_GAP {
+            out.push(at)
+        } else if value > novelty[out[out.len() - 1]] {
+            out[out.len() - 1] = at
+        }
+    }
+    out
+}

@@ -1,0 +1,93 @@
+namespace dolly_replay.stream
+
+/// Envelope is what the client learns about a record before it reads it.
+@derive(Copy, Eq)
+pub struct Envelope {
+    /// server_tick is the server tick that the client holds after the record.
+    pub server_tick: u32,
+    /// replay_tick is the tick of the replay that it shows then.
+    pub replay_tick: u32,
+    /// replay_time is replay_tick in seconds.
+    pub replay_time: f32,
+    /// seek_seq is the number of the request that caused the last seek.
+    pub seek_seq: u32,
+    /// flags holds the RECORD bits.
+    pub flags: u32,
+}
+
+/// RingState is what a ring holds at one moment. The client can claim records at any time, so read_pos can already be higher.
+@derive(Copy, Eq)
+pub struct RingState {
+    /// capacity is the size of the ring in bytes.
+    pub capacity: u64,
+    /// read_pos is the offset up to which the client has claimed records.
+    pub read_pos: u64,
+    /// write_pos is the offset after the last record.
+    pub write_pos: u64,
+    /// generation counts how often the session has discarded records.
+    pub generation: u64 = 0,
+    /// flags holds the ring flags.
+    pub flags: u32 = 0,
+    /// is_attached says whether the client has switched from the stub file to the ring.
+    pub is_attached: bool = false,
+    /// demo_tick is the demo tick of the last record that the client claimed, or none.
+    /// The client can set it a moment after it has moved read_pos.
+    pub demo_tick: Option<u32> = .None,
+    /// stalls counts how often the client found the ring empty.
+    pub stalls: u32 = 0,
+    /// short_reads counts how often the client read past the end of a record.
+    pub short_reads: u32 = 0,
+    /// refused_seeks counts the seeks in the file that the client could not follow.
+    pub refused_seeks: u32 = 0,
+    /// unexpected_calls counts the calls that the game should never make.
+    pub unexpected_calls: u32 = 0,
+}
+
+/// unread returns the number of bytes that the client has not claimed.
+pub fn RingState.unread(s: RingState) -> u64 { s.write_pos - s.read_pos }
+
+/// Attachment is the place in the stub file where the client switched to the ring.
+@derive(Copy, Eq)
+pub struct Attachment {
+    /// offset is the client's position in the file, or zero when it is unknown.
+    pub offset: u64,
+    /// demo_tick is the demo tick that the client was at, or none.
+    pub demo_tick: Option<u32>,
+}
+
+/// Ring hands records to the client, which claims them in order and at any time.
+/// The session is the only writer. A build puts the ring in shared memory.
+pub trait Ring {
+    /// state returns what the ring holds now.
+    fn state(ring: Self) -> RingState
+
+    /// attachment returns where the client switched to the ring. It counts only once the state says that the client is attached.
+    fn attachment(ring: Self) -> Attachment
+
+    /// set_flags sets some of the ring flags.
+    fn set_flags(mut ring: Self, flags: u32)
+
+    /// clear_flags clears some of the ring flags.
+    fn clear_flags(mut ring: Self, flags: u32)
+
+    /// append adds a record, whose frame comes from the function frame, and returns the offset after it.
+    fn append(mut ring: Self, envelope: Envelope, frame: [u8]) -> u64 fails { StreamError }
+
+    /// discard drops the records that the client has not claimed, for a request with a number.
+    /// It returns the read offset before that. The client has claimed every record that ends there or before.
+    fn discard(mut ring: Self, seq: u32) -> u64
+
+    /// publish_clock tells the client the match clock. Unless is_forced is set, the ring can leave out what the client can work out.
+    fn publish_clock(mut ring: Self, clock: MatchClock, is_forced: bool)
+}
+
+/// frame returns a record as a replay file stores it, without compression.
+pub fn frame(kind: u32, demo_tick: u32, payload: [u8]) -> Vec<u8> {
+    // Three numbers come before the payload.
+    let out = std.bytes.Bytes.with_capacity(payload.len() + 15)
+    dolly_replay.wire.push_uvarint(mut out, kind.to_u64())
+    dolly_replay.wire.push_uvarint(mut out, demo_tick.to_u64())
+    dolly_replay.wire.push_uvarint(mut out, payload.len())
+    out.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move out)
+}

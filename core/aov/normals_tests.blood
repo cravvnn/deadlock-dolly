@@ -1,0 +1,110 @@
+namespace dolly_core.aov
+
+/// close says whether a normal is within `limit` of a direction on each axis.
+priv fn close(n: (f32, f32, f32), want: (f32, f32, f32), limit: f32) -> bool {
+    std.f32.abs(n.0 - want.0) <= limit && std.f32.abs(n.1 - want.1) <= limit && std.f32.abs(n.2 - want.2) <= limit
+}
+
+/// level_rays returns a level camera with a 90 degree view of a 64 by 48 picture.
+priv fn level_rays() -> ViewRays fails { NormalsError } { ViewRays.from_angles(0.0, 0.0, 0.0, 90.0, 64.0 / 48.0)? }
+
+test "captured floor normals decode and sky is cleared" {
+    let encoded: Vec<f32> = [if i % 3 == 2 { 1.0 } else { 0.5 } for i in 0..192]
+    let depths: Vec<f32> = [if i < 16 { std.f32.INFINITY } else { 120.0 } for i in 0..64]
+    let normals = NormalMap.decode(8, 8, 3, encoded)?
+    assert close(normals.at(4, 0), (0.0, 0.0, 1.0), 1e-4)
+    normals.mask_sky(DepthMap.new(8, 8, move depths)?)?
+    assert close(normals.at(4, 4), (0.0, 0.0, 1.0), 1e-4)
+    assert normals.at(4, 0) == NO_NORMAL
+    let polarity = normals.check_polarity()
+    assert polarity.z_up_plausible
+    assert polarity.valid_pixels == 48
+    assert polarity.upward_pixels == 48
+}
+
+test "decoding drops black, broken and centred colors" {
+    let encoded: Vec<f32> = [
+        0.0, 0.0, 0.0, 9.0, std.f32.NAN, 1.0, 1.0, 9.0, 0.5, 0.5, 0.5, 9.0, 1.0, 1.0, 0.5, 9.0,
+    ]
+    let normals = NormalMap.decode(4, 1, 4, encoded)?
+    for column in 0..3 { assert normals.at(column, 0) == NO_NORMAL }
+    assert close(normals.at(3, 0), (0.70710677, 0.70710677, 0.0), 1e-6)
+}
+
+test "polarity rejects a picture of ceilings" {
+    let down = NormalMap.new(2, 1, [0.0, 0.0, -1.0, 0.0, 0.0, -1.0])?.check_polarity()
+    assert down.downward_pixels == 2 && !down.z_up_plausible
+    assert NormalMap.new(1, 1, [0.0, 0.0, 0.0])?.check_polarity() == FloorPolarity {}
+}
+
+test "a floor seen from above points up" {
+    let rays = level_rays()?
+    let depths: Vec<f32> = []
+    for row in 0..48 {
+        let height = 1.0 - (row.to_f64() + 0.5) / 48.0 * 2.0
+        let z = if row < 26 { std.f64.INFINITY } else { -64.0 / (height * rays.tan_y) }
+        for _ in 0..64 { depths.push(z.to_f32()) }
+    }
+    let normals = normals_from_depth(DepthMap.new(64, 48, move depths)?, rays)?
+    for row in 30..46 {
+        for column in 4..60 { assert close(normals.at(column, row), (0.0, 0.0, 1.0), 1e-3) }
+    }
+    for row in 0..24 {
+        for column in 0..64 { assert normals.at(column, row) == NO_NORMAL }
+    }
+}
+
+test "walls stay sharp at a depth edge" {
+    let depths: Vec<f32> = [if i % 64 < 32 { 100.0 } else { 500.0 } for i in 0..3072]
+    let normals = normals_from_depth(DepthMap.new(64, 48, move depths)?, level_rays()?)?
+    for row in 4..44 {
+        assert close(normals.at(31, row), (-1.0, 0.0, 0.0), 1e-3)
+        assert close(normals.at(32, row), (-1.0, 0.0, 0.0), 1e-3)
+    }
+    let half = normals.half_channel(0)
+    assert half.len() == 3072
+    assert std.f64.abs(half[10 * 64 + 10].to_f64() + 1.0) < 1e-3
+}
+
+test "a pixel without neighbours has no normal" {
+    let depths: Vec<f32> = [if i == 4 { 10.0 } else { 0.0 } for i in 0..9]
+    let normals = normals_from_depth(DepthMap.new(3, 3, move depths)?, level_rays()?)?
+    assert normals.at(1, 1) == NO_NORMAL
+}
+
+test "recorded projections match camera angles" {
+    let rays = level_rays()?
+    let projection: Vec<f64> = [0.0 for _ in 0..16]
+    projection[0] = 2.0 / rays.tan_x
+    projection[5] = -2.0 / rays.tan_y
+    projection[14] = -2.0
+    let recorded = ViewRays.from_projection(rays.forward, rays.up, projection)?
+    assert std.f64.abs(recorded.tan_x - rays.tan_x) < 1e-12
+    assert std.f64.abs(recorded.tan_y - rays.tan_y) < 1e-12
+    assert recorded.right == rays.right
+}
+
+test "bad normal inputs are refused" {
+    let size = try DepthMap.new(2, 2, [1.0])
+    assert size is .Err(e) && e == .SizeMismatch
+    let channels = try NormalMap.decode(1, 1, 2, [1.0, 1.0])
+    assert channels is .Err(e) && e == .TooFewChannels
+    let small = try normals_from_depth(DepthMap.new(2, 2, [1.0, 1.0, 1.0, 1.0])?, level_rays()?)
+    assert small is .Err(e) && e == .TooSmall
+    for fov in [1.0f64, 179.0, std.f64.NAN] {
+        let rays = try ViewRays.from_angles(0.0, 0.0, 0.0, fov, 1.0)
+        assert rays is .Err(e) && e == .InvalidFov
+    }
+    let axis = dolly_core.Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+    let flat = try ViewRays.from_projection(axis, axis, [0.0, 0.0, 0.0, 0.0, 0.0, 1.0])
+    assert flat is .Err(e) && e == .InvalidProjection
+}
+
+test "normal files describe themselves" {
+    assert normal_attributes(.Captured)[1] == ("dollyNormalSource", "normal_ws")
+    assert normal_attributes(.DepthGeometric)[0] == ("dollyAovPass", "normal_depth")
+    let manifest = std.json.Value.parse(depth_normal_manifest(64, 48, 12, .Uncompressed))?
+    assert manifest.len() == 10
+    assert manifest.get("frames_written")?.as_u64() == .Some(12)
+    assert manifest.get("compression")?.as_str() == .Some("none")
+}

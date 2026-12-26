@@ -1,0 +1,392 @@
+namespace dolly_core.controller
+
+/// StageSetup describes a game with a stage for a test. Something happens from a call on if its number is not 0.
+@derive(Eq)
+priv struct StageSetup {
+    /// fail_at is the call that fails, or 0.
+    fail_at: u64 = 0,
+    /// fault_kind is how a line for the console fails.
+    fault_kind: str = "other",
+    /// gone_at ends the game.
+    gone_at: u64 = 0,
+    /// is_crash says whether it ends with an error.
+    is_crash: bool = false,
+    /// explains says whether a failed console turns out to be a crash.
+    explains: bool = false,
+    /// cancel_at cancels the start.
+    cancel_at: u64 = 0,
+    /// cancel_time does the same at a time of the clock, or is 0.
+    cancel_time: f64 = 0.0,
+    /// stop_at stops what Dolly does.
+    stop_at: u64 = 0,
+    /// stop_time does the same at a time of the clock, or is 0.
+    stop_time: f64 = 0.0,
+    /// record_at starts a video.
+    record_at: u64 = 0,
+    /// swap_at replaces the run of the game.
+    swap_at: u64 = 0,
+    /// slow_at lets a recording slow the game down.
+    slow_at: u64 = 0,
+    /// fast_at ends that.
+    fast_at: u64 = 0,
+    /// has_console says whether Dolly has a console.
+    has_console: bool = true,
+    /// has_camera says whether the plugin runs.
+    has_camera: bool = true,
+    /// cost is the time of a call in seconds.
+    cost: f64 = 0.01,
+    /// missing lists what the game does not know, with "," between.
+    missing: str = "",
+    /// cvars changes values of the user, such as "a=1 b=2".
+    cvars: str = "",
+    /// stuck is a cvar that keeps its value.
+    stuck: str = "",
+    /// replay_at starts a replay.
+    replay_at: u64 = 0,
+    /// is_unclear says whether nobody can tell if a replay plays.
+    is_unclear: bool = false,
+    /// port_waits is how many looks the console needs to appear.
+    port_waits: u64 = 0,
+    /// hideout_waits is how many looks the first map needs.
+    hideout_waits: u64 = 0,
+    /// load_waits is how many looks another map needs.
+    load_waits: u64 = 0,
+    /// is_silent is how many questions the console does not answer after a load.
+    is_silent: u64 = 0,
+    /// hero is the hero that the game gives the user.
+    hero: str = "hero_atlas",
+    /// hero_waits is how many questions it takes to appear.
+    hero_waits: u64 = 1,
+    /// has_free says whether the user flies.
+    has_free: bool = false,
+    /// wants_panel says whether the user has started a shot from the panel.
+    wants_panel: bool = false,
+    /// is_exporting says whether the shot belongs to an export.
+    is_exporting: bool = false,
+    /// has_leftovers says whether an earlier shot has left something changed.
+    has_leftovers: bool = false,
+    /// is_writing says whether a recording still writes frames.
+    is_writing: bool = false,
+    /// owns says whether the plugin has the camera.
+    owns: bool = false,
+    /// visible says whether the user plays the hero.
+    visible: bool = false,
+    /// broken_at gives the plugin another state.
+    broken_at: u64 = 0,
+    /// broken_state is that state.
+    broken_state: str = "fault",
+    /// message is what the plugin says.
+    message: str = "",
+    /// lost_at gives the session another name.
+    lost_at: u64 = 0,
+    /// frame is the number of the last frame.
+    frame: i64 = 100,
+    /// frame_step is how many frames the game draws between two looks.
+    frame_step: i64 = 1,
+    /// advance is how far the shot plays between two looks in seconds.
+    advance: f64 = 0.5,
+    /// overshoot is how far the shot ends behind its end.
+    overshoot: f64 = 0.0,
+    /// back_at turns the time of the shot back.
+    back_at: u64 = 0,
+    /// effects is how many settings the shot changes.
+    effects: u64 = 0,
+    /// effect_off is how far their time is off.
+    effect_off: f64 = 0.0,
+    /// effect_error_at lets one of them fail.
+    effect_error_at: u64 = 0,
+    /// effect_change_at adds one.
+    effect_change_at: u64 = 0,
+    /// pose is what the plugin says about the camera.
+    pose: str = "whole",
+    /// no_effects says whether the plugin is too old for them.
+    no_effects: bool = false,
+    /// timeout_at lets questions about a replay time out.
+    timeout_at: u64 = 0,
+}
+
+/// FakeStage is a game with a stage and the rest of Dolly.
+priv struct FakeStage {
+    /// setup is what they do.
+    setup: StageSetup,
+    /// map is the open map.
+    map: Option<StageMap> = .None,
+    /// calls counts the calls.
+    calls: u64 = 0,
+    /// log lists what Dolly did.
+    log: Vec<str> = [],
+    /// time is the clock.
+    time: f64 = 100.0,
+    /// cvars are the cvars with their values.
+    cvars: Vec<(str, f64)> = [],
+    /// ports counts the looks at the port of the console.
+    ports: u64 = 0,
+    /// hideouts counts the looks at the first map.
+    hideouts: u64 = 0,
+    /// loads is how many looks the present load still needs.
+    loads: u64 = 0,
+    /// asks counts the questions for the hero.
+    asks: u64 = 0,
+    /// echoes counts the questions for an answer.
+    echoes: u64 = 0,
+    /// world is the number of the map.
+    world: i64 = 1,
+    /// has_team says whether the user has a team.
+    has_team: bool = false,
+    /// has_chosen says whether the user has chosen a hero.
+    has_chosen: bool = false,
+    /// shot is the state of the shot.
+    shot: StageCameraState = StageCameraState.Probe,
+    /// session is the name that the plugin knows.
+    session: str = "",
+    /// phase is the time of the shot.
+    phase: f64 = 0.0,
+    /// duration is the length of the shot.
+    duration: f64 = 0.0,
+    /// keeps_follow is what Dolly said when the game last got the camera.
+    keeps_follow: Option<bool> = .None,
+    /// has_take says whether Dolly records the hero.
+    has_take: bool = false,
+}
+
+/// stage_cvars returns the user's values of the setup.
+priv fn stage_cvars(setup: StageSetup) -> Vec<(str, f64)> {
+    // Start with a game that knows everything.
+    let rows: Vec<(str, f64)> = [
+        ("citadel_hud_visible", 1.0), ("citadel_hide_replay_hud", 0.0), ("hud_free_cursor", 1.0), ("r_drawviewmodel", 1.0),
+        ("citadel_hud_hide_own_health", 0.0), ("citadel_photomode_enabled", 0.0), ("host_framerate", 0.0), ("r_wait_on_present", 0.0),
+        ("snd_mute_losefocus", 1.0), ("r_aspectratio", 0.0), ("r_citadel_depthoffield_enable", 0.0), ("r_depth_of_field", 1.0),
+        ("r_citadel_depthoffield_aperture_diameter", 1.0), ("r_citadel_depthoffield_focus_distance", 1.0),
+    ]
+    for (name, _) in NPC_OFF { rows.push((name.clone(), 1.0)) }
+    for (name, _) in QUIET_VALUES { rows.push((name.clone(), 2.5)) }
+
+    // Change it as the setup says.
+    let missing = std.text.split(setup.missing, ",")
+    rows = [row.clone() for row in rows if !missing.contains(row.0)]
+    for word in words(setup.cvars) {
+        let parts = std.text.split(word, "=")
+        for row in mut rows { if row.0 == parts[0] { row.1 = real(parts[1]) } }
+    }
+    rows
+}
+
+/// is_due says whether a call has come.
+priv fn is_due(sim: FakeStage, call: u64) -> bool { call > 0 && sim.calls >= call }
+
+/// has_passed says whether the clock has reached a time.
+priv fn has_passed(sim: FakeStage, time: f64) -> bool { time > 0.0 && sim.time >= time }
+
+/// is_running says whether the game runs.
+priv fn is_running(sim: FakeStage) -> bool { !is_due(sim, sim.setup.gone_at) }
+
+/// stage_call notes a call, and fails if it is its turn.
+priv fn stage_call(mut sim: FakeStage, name: str) fails { GameFault } {
+    sim.calls += 1
+    sim.time += sim.setup.cost
+    sim.log.push(name.clone())
+    if sim.calls == sim.setup.fail_at { fail refused("dropped ${sim.calls}") }
+}
+
+/// console_call does the same for a line to the console, which fails in the way of the setup.
+priv fn console_call(mut sim: FakeStage, name: str) fails { StageFault } {
+    stage_call(mut sim, name) catch { GameFault { message } => {
+        let kind = match sim.setup.fault_kind {
+            "timeout" => StageFaultKind.TimedOut,
+            "console" => StageFaultKind.ConsoleFailed,
+            _ => StageFaultKind.Refused,
+        }
+        fail StageFault { kind, message: if sim.setup.fault_kind == "gone" { "The Console is disconnected ${sim.calls}" } else { message } }
+    } }
+}
+
+/// run_line does a line for the console and returns what the game prints.
+priv fn run_line(mut sim: FakeStage, line: str) -> str fails { StageFault } {
+    let printed: Vec<str> = []
+    for command in std.text.split(line, "; ") {
+        // Print or change a cvar.
+        let w = std.text.split(command, " ")
+        for row in mut sim.cvars {
+            if row.0 != w[0] { continue }
+            if w.len() == 1 { printed.push("${row.0} = ${numeric(row.1) ?? "?"}") }
+            if w.len() == 2 && row.0 != sim.setup.stuck { row.1 = real(w[1]) }
+        }
+
+        // Do what the other commands do.
+        match w[0] {
+            "map" => {
+                sim.loads = sim.setup.load_waits
+                if sim.setup.fault_kind != "stuck" { sim.world += 1 }
+            },
+            "changeteam" => sim.has_team = true,
+            "selecthero" => sim.has_chosen = true,
+            "echo" => {
+                sim.echoes += 1
+                if sim.echoes <= sim.setup.is_silent { fail StageFault { kind: .TimedOut, message: "quiet" } }
+            },
+            "ent_find" => printed.push(player_line(mut sim)),
+            _ => {},
+        }
+    }
+    std.text.join(printed, "\n")
+}
+
+/// player_line prints the user.
+priv fn player_line(mut sim: FakeStage) -> str {
+    if sim.has_chosen { sim.asks += 1 }
+    if sim.setup.hero == "unknown" || !sim.has_team { return "'player' is not here" }
+    let hero = if sim.asks >= sim.setup.hero_waits { sim.setup.hero.clone() } else { "" }
+    "x 'player' 'player' : 5 'player'\t:  '$hero' y"
+}
+
+/// state_of returns the state with a name.
+priv fn state_of(name: str) -> StageCameraState {
+    for state in [StageCameraState.Starting, .Probe, .Armed, .Playing, .Completed, .Stopped, .Unsupported] { if state.name() == name { return state } }
+    .Fault
+}
+
+/// setup_pose returns the camera of the setup, moved by a distance.
+priv fn setup_pose(kind: str, by: f64) -> Option<CameraPose> {
+    let y = if kind == "bad" { std.f64.INFINITY } else { 2.0 }
+    let roll = if kind == "nan" { std.f64.NAN } else { 6.0 }
+    let pose = CameraPose { x: 1.0 + by, y: y + by, z: 3.0 + by, pitch: 4.0 + by, yaw: 5.0 + by, roll: roll + by, aspect_ratio: 1.25 + by }
+    if kind == "none" { .None } else { .Some(pose) }
+}
+
+/// report returns what the plugin reports now.
+priv fn report(sim: FakeStage) -> StageStatus {
+    // The setup can break it.
+    let setup = sim.setup.clone()
+    let state = if is_due(sim, setup.broken_at) { state_of(setup.broken_state) } else { sim.shot }
+    let session: str = if is_due(sim, setup.lost_at) { "stage:other" } else { sim.session.clone() }
+    let phase = sim.phase - if is_due(sim, setup.back_at) { 2.0 } else { 0.0 }
+
+    // An old plugin says nothing about effects.
+    let status = StageStatus {
+        session, state, message: setup.message, frame_count: setup.frame, phase, applied_pose: setup_pose(setup.pose, 0.0),
+        original_pose: setup_pose(setup.pose, 1.0),
+    }
+    if setup.no_effects { return status }
+    let effect_count = setup.effects + if is_due(sim, setup.effect_change_at) { 1 } else { 0 }
+    StageStatus { effect_count, has_effect_error: is_due(sim, setup.effect_error_at), effect_phase: phase + setup.effect_off, ..status }
+}
+
+/// path_pose returns the camera of the shot.
+priv fn path_pose(time: f64) -> CameraPose { CameraPose { x: time, y: 1.0, z: 2.0, pitch: 3.0, yaw: 4.0, roll: 5.0, aspect_ratio: 1.5 } }
+
+impl GameConsole for FakeStage {
+    /// send_commands is a line of an export.
+    fn send_commands(mut sim: Self, command: str) -> str fails { GameFault } {
+        console_call(mut sim, "> $command") catch { StageFault { message, .. } => { fail refused(message) } }
+        run_line(mut sim, command) catch { StageFault { message, .. } => { fail refused(message) } }
+    }
+
+    /// is_connected needs a game with a console.
+    fn is_connected(mut sim: Self) -> bool { is_running(sim) && sim.setup.has_console }
+
+    /// is_alive follows the setup.
+    fn is_alive(mut sim: Self) -> bool { is_running(sim) }
+}
+
+impl GameState for FakeStage {
+    /// context knows only the run of the game.
+    fn context(mut sim: Self) -> GameContext { GameContext { session: if is_due(sim, sim.setup.swap_at) { 1 } else { 0 }, demo: "" } }
+
+    /// require_connection notes the call.
+    fn require_connection(mut sim: Self) fails { GameFault } { stage_call(mut sim, "connection")? }
+
+    /// is_stage looks at the open map.
+    fn is_stage(mut sim: Self) -> bool { sim.map.is_some() }
+
+    /// is_recording follows the setup.
+    fn is_recording(mut sim: Self) -> bool { is_due(sim, sim.setup.record_at) }
+
+    /// has_native_flight is not used.
+    fn has_native_flight(mut _sim: Self) -> bool { true }
+
+    /// forget_camera notes the call.
+    fn forget_camera(mut sim: Self) { sim.log.push("forget") }
+
+    /// now_seconds reads the clock.
+    fn now_seconds(mut sim: Self) -> f64 { sim.time }
+
+    /// wait_seconds moves it.
+    fn wait_seconds(mut sim: Self, seconds: f64) {
+        sim.time += seconds
+        sim.log.push("wait ${four(seconds)}")
+    }
+}
+
+impl TimingHost for FakeStage {
+    /// publish_rate needs the plugin.
+    fn publish_rate(mut sim: Self, fps: u32) fails { GameFault } { if sim.setup.has_camera { stage_call(mut sim, "rate $fps")? } }
+
+    /// chosen_speed is not used.
+    fn chosen_speed(mut _sim: Self) -> f64 { 1.0 }
+}
+
+impl GameUiHost for FakeStage {
+    /// is_fast_replay is not used.
+    fn is_fast_replay(mut _sim: Self) -> bool { false }
+
+    /// owns_camera follows the calls.
+    fn owns_camera(mut sim: Self) -> bool { sim.setup.owns }
+
+    /// is_flying is not used.
+    fn is_flying(mut _sim: Self) -> bool { false }
+
+    /// require_camera notes the call.
+    fn require_camera(mut sim: Self) fails { GameFault } { stage_call(mut sim, "camera?")? }
+
+    /// check_replay is not used.
+    fn check_replay(mut _sim: Self) fails { GameFault } {}
+
+    /// original_value is not used.
+    fn original_value(mut _sim: Self, _setting: UiSetting) -> Option<f64> { .None }
+
+    /// set_owner is not used.
+    fn set_owner(mut _sim: Self, _owner: UiOwner) fails { GameFault } {}
+
+    /// is_console_open is not used.
+    fn is_console_open(mut _sim: Self) -> bool { false }
+
+    /// close_console notes the call.
+    fn close_console(mut sim: Self) fails { GameFault } { stage_call(mut sim, "close")? }
+
+    /// hand_over_camera gives the camera to the game.
+    fn hand_over_camera(mut sim: Self, mut _ui: GameUi, keeps_follow: bool) fails { GameFault } {
+        sim.keeps_follow = .Some(keeps_follow)
+        stage_call(mut sim, "hand_over")?
+        sim.setup.owns = false
+    }
+
+    /// restore_playback notes the call.
+    fn restore_playback(mut sim: Self, mut _ui: GameUi) fails { GameFault } { stage_call(mut sim, "playback")? }
+
+    /// start_flight is not used.
+    fn start_flight(mut _sim: Self, mut _ui: GameUi) fails { GameFault } {}
+
+    /// play_hero is not used.
+    fn play_hero(mut _sim: Self, mut _ui: GameUi) fails { GameFault } {}
+
+    /// hide_stage_ui is not used.
+    fn hide_stage_ui(mut _sim: Self) fails { GameFault } {}
+
+    /// own_health_value is not used.
+    fn own_health_value(mut _sim: Self) -> Option<f64> { .None }
+
+    /// can_find_heroes is not used.
+    fn can_find_heroes(mut _sim: Self) -> bool { false }
+
+    /// followed_hero is not used.
+    fn followed_hero(mut _sim: Self) -> u32 fails { GameFault } { 0 }
+
+    /// check_selection is not used.
+    fn check_selection(mut _sim: Self) fails { GameFault } {}
+
+    /// shown_hero is not used.
+    fn shown_hero(mut _sim: Self) -> u32 fails { GameFault } { 0 }
+
+    /// players is not used.
+    fn players(mut _sim: Self) -> Option<Vec<ReplayPlayer>> fails { GameFault } { .None }
+}

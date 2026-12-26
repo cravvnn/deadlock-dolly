@@ -1,0 +1,124 @@
+namespace dolly_bridge
+
+/// NewEffect is an effect that a route adds to the timeline.
+@derive(Eq)
+pub struct NewEffect {
+    /// effect is the effect.
+    pub effect: GameEffect,
+    /// uid is the object that carries it.
+    pub uid: u32,
+    /// anchor is a name from `EFFECT_ANCHORS`.
+    pub anchor: str,
+    /// start is where the effect begins on the timeline in seconds.
+    pub start: f64,
+    /// length is how long it plays in seconds.
+    pub length: f64,
+}
+
+/// ClipEffects is what a clip strip plays beside the movement.
+@derive(Eq)
+pub struct ClipEffects {
+    /// label is what Dolly calls the clip.
+    pub label: str,
+    /// effects lists the effects that the game's files have, in the order of their times. The character carries them.
+    pub effects: Vec<NewEffect> = [],
+}
+
+/// TimelineEffect is what the routes need to know about an effect on the timeline.
+@derive(Eq)
+pub struct TimelineEffect {
+    /// id is the number that the effect keeps.
+    pub id: u32,
+    /// name is what people call it.
+    pub name: str,
+    /// uid is the object that carries it, or zero for a place in the world.
+    pub uid: u32 = 0,
+    /// row is its row on the timeline, from 0 to 7.
+    pub row: u32 = 0,
+}
+
+/// EffectPlace says where an effect goes when somebody else carries it.
+@derive(Copy, Eq)
+pub enum EffectPlace {
+    /// Keep leaves the numbers of its place as they are.
+    Keep,
+    /// AtAnchor puts it exactly on the new anchor.
+    AtAnchor,
+    /// InWorld leaves it where its old object is at the moment when the effect begins.
+    InWorld,
+}
+
+/// EffectEdit is a change to one effect on the timeline.
+@derive(Eq)
+pub enum EffectEdit {
+    /// Remove removes the effect.
+    Remove,
+    /// Move sets when it plays.
+    Move {
+        /// start is where the effect begins in seconds.
+        start: f64,
+        /// length is how long it plays in seconds.
+        length: f64,
+    },
+    /// Offset sets its distance from the anchor, or its place in the world.
+    Offset {
+        /// position holds x, y and z.
+        position: [f64; 3],
+    },
+    /// Turn sets its direction.
+    Turn {
+        /// angles holds pitch, yaw and roll.
+        angles: [f64; 3],
+    },
+    /// ResetPlace takes the direction back, and puts an effect on an object exactly on its anchor.
+    ResetPlace,
+    /// Retarget chooses who carries it and how it looks.
+    Retarget {
+        /// uid is the object that carries it, or zero for the world.
+        uid: u32,
+        /// anchor is a name from `EFFECT_ANCHORS`.
+        anchor: str,
+        /// place says where it goes.
+        place: EffectPlace,
+        /// scale is its size, from 0.1 to 10.
+        scale: f64,
+        /// radius is the first number of its control point 1, from 0 to 2000.
+        radius: f64,
+        /// row is its row on the timeline.
+        row: u32,
+    },
+    /// SetPointKey sets a key for a control point.
+    SetPointKey {
+        /// point is the control point, from 0 to 3.
+        point: u32,
+        /// time is the moment after the start of the effect in seconds.
+        time: f64,
+        /// value holds the three numbers of the control point.
+        value: [f64; 3],
+        /// is_cubic is true for a curved way between the keys.
+        is_cubic: bool,
+    },
+    /// LinkPoint chooses what a control point follows. Its keys stay.
+    LinkPoint {
+        /// point is the control point.
+        point: u32,
+        /// is_cubic is true for a curved way between the keys.
+        is_cubic: bool,
+        /// uid is the object that it follows, or zero for none.
+        uid: u32,
+        /// anchor is a name from `EFFECT_ANCHORS`.
+        anchor: str,
+    },
+    /// RemovePointKey removes the key of a control point at a moment, if there is one.
+    RemovePointKey {
+        /// point is the control point.
+        point: u32,
+        /// time is the moment in seconds.
+        time: f64,
+    },
+    /// ClearPoint removes all keys of a control point and what it follows.
+    ClearPoint {
+        /// point is the control point.
+        point: u32,
+    },
+}

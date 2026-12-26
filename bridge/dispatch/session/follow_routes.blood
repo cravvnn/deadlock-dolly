@@ -1,0 +1,71 @@
+namespace dolly_bridge
+
+/// FollowLook is how the camera of the game follows a player.
+@derive(Copy, Eq)
+pub struct FollowLook {
+    /// mode selects the camera of the game.
+    pub mode: FollowMode = .PlayerView,
+    /// uses_offsets replaces the hero's own camera position with the three distances.
+    pub uses_offsets: bool = false,
+    /// distance is how far the camera stays behind, from 0 to 400.
+    pub distance: f64 = 135.0,
+    /// shoulder is how far the camera stays to the right, from -150 to 150.
+    pub shoulder: f64 = 34.0,
+    /// height is how far the camera stays above, from -150 to 150.
+    pub height: f64 = 0.0,
+}
+
+/// check_follow fails when the game would refuse a distance.
+priv fn check_follow(look: FollowLook) fails { BridgeError } {
+    if look.distance < 0.0 { fail refused("Game Follow distance must be nonnegative") }
+    for (value, limit, axis) in [(look.distance, 400.0f64, "x"), (look.shoulder, 150.0, "y"), (look.height, 150.0, "z")] {
+        if !value.is_finite() { fail refused("Game Follow settings must be finite numbers") }
+        if value.abs() > limit { fail refused("Game Follow setting is outside its reviewed range: citadel_camera_override_${axis}_offset") }
+    }
+}
+
+/// follow_player makes the camera of the game follow a player, or changes how it follows.
+/// The value is the distance. The pose holds the shoulder, the height and the place of the player in the list, or -1 for a change.
+priv fn follow_player<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // A camera on a bone cannot follow another player.
+    if host.editor_activity().is_camera_attached { fail refused("Detach the bone preview before Game Follow.") }
+    if event.pose.len() != 7 { fail refused("Invalid Game Follow update.") }
+    let pose = event.pose
+    let look = FollowLook { distance: event.value, shoulder: pose[0], height: pose[1] }
+    if pose[2] == -1.0 {
+        // The game counts the two modes from 2.
+        if pose[3] != 2.0 && pose[3] != 3.0 || !is_switch(pose[4]) || !all_rest(pose[5..7]) { fail refused("Invalid Game Follow update.") }
+        look.mode = if pose[3] == 2.0 { .HeroChase } else { .PlayerView }
+        look.uses_offsets = pose[4] == 1.0
+        check_follow(look)?
+        let _ = host.start_task(.Game { request: .UpdateFollow { look } })
+        return
+    }
+
+    // The mode of the last time counts again.
+    if host.follow_look() is .Some(last) {
+        look.mode = last.mode
+        look.uses_offsets = last.uses_offsets
+    }
+    check_follow(look)?
+
+    // The person must have seen this list.
+    let players = host.attach_players()
+    let changed = "The player list changed. Select the hero again."
+    if !is_whole_in(pose[2], 0.0, players.len().to_f64() - 1.0) { fail refused(changed) }
+    let player = players[pose[2].to_u64()].clone()
+    let is_player = player.handle.to_f64() == pose[3] && player.entity_id.to_f64() == pose[4]
+    let is_model = (player.model & 0xffff_ffff).to_f64() == pose[5] && (player.model >> 32).to_f64() == pose[6]
+    if !is_player || !is_model { fail refused(changed) }
+    let _ = host.start_task(.Game { request: .StartFollow { look, player } })
+}
+
+/// focus_player moves the camera of the replay to a player and stays there.
+priv fn focus_player<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    let is_known = is_whole_in(event.value, 1.0, 32766.0) && host.replay_players().contains(event.value.to_u32())
+    if !is_known || host.editor_activity().is_camera_attached { fail refused("Choose an available replay player and detach the bone camera.") }
+    let _ = host.start_task(.FollowPlayer { player: event.value.to_u32() })
+}
+
+/// finish_following shows why the camera does not follow a player yet. `note` is nothing when it does.
+pub fn finish_following<H: EditorHost>(mut host: H, note: Option<str>) { if note is .Some(reason) { tell(mut host, reason) } }

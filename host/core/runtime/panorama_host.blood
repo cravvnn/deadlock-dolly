@@ -1,0 +1,23 @@
+namespace dolly_host.core
+
+/// OsPanoramaHost reads Panorama override files from a directory root and computes real SHA-256 digests.
+pub struct OsPanoramaHost {
+/// overrides_dir is the root directory containing extracted Panorama entries.
+pub overrides_dir: str,
+}
+
+/// rt_pano_read_entry reads virtual_path from overrides_dir.
+pub fn OsPanoramaHost.rt_pano_read_entry(
+    mut host: OsPanoramaHost, _vpk_path: str, virtual_path: str,
+) -> Vec<u8> needs { std.sys.Fs } fails { dolly_core.runtime.assets.AssetsError } {
+    if !core_safe_rel_path(virtual_path) {
+        fail dolly_core.runtime.assets.AssetsError { message: "Unsafe Panorama entry path: $virtual_path" }
+    }
+    let path = core_join(host.overrides_dir, virtual_path)
+        try { core_read_bounded(path, 16 * 1024 * 1024)? } catch {
+        std.sys.IoError { path: p, .. } => fail dolly_core.runtime.assets.AssetsError { message: "Could not read Panorama entry: $p" },
+    }
+}
+
+/// rt_pano_sha256 computes the lowercase SHA-256 hex digest of bytes.
+pub fn OsPanoramaHost.rt_pano_sha256(mut _host: OsPanoramaHost, bytes: [u8]) -> str { core_sha256_hex(bytes) }

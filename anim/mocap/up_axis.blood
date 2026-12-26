@@ -1,0 +1,20 @@
+namespace dolly_anim.mocap
+
+/// UpAxis is the axis that points up in a file.
+@derive(Copy, Eq)
+pub enum UpAxis {
+    /// Y is up and Z is forward, as in BVH and glTF files.
+    Y,
+    /// Z is up and X is forward, as in the game.
+    Z,
+}
+
+/// game_place returns a position of the file in the axes of the game.
+priv fn game_place(up: UpAxis, at: dolly_anim.cinema.Vec3) -> dolly_anim.cinema.Vec3 {
+    if up == .Y { dolly_anim.cinema.Vec3 { x: at.z, y: at.x, z: at.y } } else { at }
+}
+
+/// game_turn returns a rotation of the file in the axes of the game.
+priv fn game_turn(up: UpAxis, q: dolly_anim.constraints.Quat) -> dolly_anim.constraints.Quat {
+    if up == .Y { dolly_anim.constraints.Quat { x: q.z, y: q.x, z: q.y, w: q.w } } else { q }
+}

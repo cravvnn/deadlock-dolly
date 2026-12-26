@@ -1,0 +1,85 @@
+namespace dolly_core.controller.app.session
+
+/// ControllerErrorKind classifies every typed failure raised by controller session orchestration.
+@derive(Copy, Eq)
+pub enum ControllerErrorKind {
+    /// Runtime represents a general operational failure matching Python RuntimeError.
+    Runtime,
+    /// Value represents an invalid caller argument or configuration matching Python ValueError.
+    Value,
+    /// CameraPosition matches CameraPositionError (eligible for one paused refresh).
+    CameraPosition,
+    /// StartupTimeout matches StartupTimeout (a bounded startup wait reached its deadline).
+    StartupTimeout,
+    /// PreloadUnavailable matches PreloadUnavailableError (hideout intro/preload could not be verified).
+    PreloadUnavailable,
+    /// StartupAcknowledgementRequired matches StartupAcknowledgementRequired, a subtype of PreloadUnavailableError.
+    StartupAcknowledgementRequired,
+}
+
+/// ControllerError pairs a structured error kind with a user-facing message.
+@derive(Eq)
+pub struct ControllerError {
+    /// kind identifies the error class for recovery routing and telemetry.
+    pub kind: ControllerErrorKind,
+    /// message is the human-readable failure text.
+    pub message: str,
+}
+
+/// runtime_error creates a general operational error matching Python RuntimeError.
+pub fn runtime_error(message: str) -> ControllerError {
+    ControllerError { kind: .Runtime, message: message.clone() }
+}
+
+/// value_error creates an invalid argument error matching Python ValueError.
+pub fn value_error(message: str) -> ControllerError {
+    ControllerError { kind: .Value, message: message.clone() }
+}
+
+/// camera_position_error creates a CameraPositionError eligible for one paused refresh.
+pub fn camera_position_error(message: str) -> ControllerError {
+    ControllerError { kind: .CameraPosition, message: message.clone() }
+}
+
+/// startup_timeout creates a StartupTimeout for a bounded startup wait that hit its deadline.
+pub fn startup_timeout(message: str) -> ControllerError {
+    ControllerError { kind: .StartupTimeout, message: message.clone() }
+}
+
+/// preload_unavailable_error creates a PreloadUnavailableError when hideout preload verification fails.
+pub fn preload_unavailable_error(message: str) -> ControllerError {
+    ControllerError { kind: .PreloadUnavailable, message: message.clone() }
+}
+
+/// startup_acknowledgement_required creates a StartupAcknowledgementRequired when the hideout intro never started.
+pub fn startup_acknowledgement_required(message: str) -> ControllerError {
+    ControllerError { kind: .StartupAcknowledgementRequired, message: message.clone() }
+}
+
+/// is_camera_position reports whether the error is a CameraPositionError.
+pub fn ControllerError.is_camera_position(err: ControllerError) -> bool { err.kind == .CameraPosition }
+
+/// is_startup_timeout reports whether the error is a StartupTimeout.
+pub fn ControllerError.is_startup_timeout(err: ControllerError) -> bool { err.kind == .StartupTimeout }
+
+/// is_preload_unavailable reports whether the error is PreloadUnavailableError or its StartupAcknowledgementRequired subtype.
+pub fn ControllerError.is_preload_unavailable(err: ControllerError) -> bool {
+    err.kind == .PreloadUnavailable || err.kind == .StartupAcknowledgementRequired
+}
+
+/// is_acknowledgement_required reports whether the error requires the user to dismiss a game startup screen.
+pub fn ControllerError.is_acknowledgement_required(err: ControllerError) -> bool {
+    err.kind == .StartupAcknowledgementRequired
+}
+
+/// type_name returns the Python exception class name recorded in launch_attempt diagnostics.
+pub fn ControllerError.type_name(err: ControllerError) -> str {
+    match err.kind {
+        .Runtime => "RuntimeError",
+        .Value => "ValueError",
+        .CameraPosition => "CameraPositionError",
+        .StartupTimeout => "StartupTimeout",
+        .PreloadUnavailable => "PreloadUnavailableError",
+        .StartupAcknowledgementRequired => "StartupAcknowledgementRequired",
+    }
+}

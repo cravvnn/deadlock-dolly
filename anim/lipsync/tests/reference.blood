@@ -1,0 +1,126 @@
+namespace dolly_anim.lipsync
+
+/// numbers returns the numbers of a JSON list.
+priv fn numbers(value: std.json.Value) -> Vec<f64> {
+    let .List { items } = value else { return [] }
+    [dolly_anim.number_of(items[at]) ?? 0.0 for at in 0..value.len()]
+}
+
+/// flag_of returns whether a member of an object is true.
+priv fn flag_of(value: std.json.Value, key: str) -> bool { if value.get_view(key) is .Some(found) { found is .Bool { value: true } } else { false } }
+
+/// number_in returns a number of an object, or a fallback when it is missing.
+priv fn number_in(value: std.json.Value, key: str, fallback: f64) -> f64 { if value.get_view(key) is .Some(found) { dolly_anim.loose_number(found) } else { fallback } }
+
+/// noise steps a random generator and returns a number from -1 to 1.
+priv fn noise(mut state: u32) -> f64 { next_random(mut state) * 2.0 - 1.0 }
+
+/// test_recording creates a recording from tones. Each one has a length in seconds, a volume, a frequency and a share of noise.
+priv fn test_recording(rate: u32, tones: [[f64; 4]]) -> Recording {
+    let state: u32 = 7
+    let samples: Vec<f64> = []
+    for tone in tones {
+        for at in 0..(tone[0] * rate.to_f64()).to_u64() {
+            let hiss = noise(mut state)
+            let wave = std.f64.sin(2.0 * std.f64.PI * tone[2] * (at.to_f64() / rate.to_f64()))
+            samples.push(round_even(bounded(tone[1] * (wave * (1.0 - tone[3]) + tone[3] * hiss), -1.0, 1.0) * 32767.0) / 32768.0)
+        }
+    }
+    Recording { samples: move samples, rate }
+}
+
+/// lipsync_of moves the face along with the recording or the cues of a scene.
+priv fn lipsync_of(scene: std.json.Value) -> LipSync fails { std.NotFound, LipSyncError } {
+    // Read the settings.
+    let c = scene.get("c")?
+    let settings = LipSyncSettings {
+        fps: number_in(c, "fps", 30.0), sensitivity: number_in(c, "sensitivity", 1.0), gain: number_in(c, "gain", 1.0),
+        smoothing: number_in(c, "smoothing", 0.45), blinks: flag_of(c, "add_blinks"), head: flag_of(c, "add_head_emphasis"),
+    }
+
+    // Read the tones of a recording.
+    if scene.get_view("segs") is .Some(list) {
+        let .List { items } = list else { fail invalid("no tones") }
+        let tones: Vec<[f64; 4]> = []
+        for at in 0..list.len() {
+            let tone = numbers(items[at])
+            tones.push([tone[0], tone[1], tone[2], tone[3]])
+        }
+        return LipSync.from_recording(test_recording(number_in(scene, "rate", 0.0).to_u32(), tones), settings)?
+    }
+
+    // Read the cues.
+    let list = scene.get("cues")?
+    let .List { items } = list else { fail invalid("no cues") }
+    let cues: Vec<VisemeCue> = []
+    for at in 0..list.len() {
+        let times = numbers(items[at])
+        let .List { items: parts } = items[at] else { fail invalid("no cue") }
+        cues.push(VisemeCue { start: times[0], end: times[1], viseme: Viseme.from_name(parts[2].as_str() ?? "") ?? .X })
+    }
+    LipSync.from_cues(cues, number_in(scene, "dur", 0.0), 16000, waveform([], WAVEFORM_BARS), settings)?
+}
+
+/// patch_gap returns the largest difference between a patch and the reference's twelve numbers.
+priv fn patch_gap(patch: FacePatch, want: std.json.Value) -> f64 {
+    let (have, wanted) = (channels_of(patch), numbers(want))
+    let worst: f64 = 0.0
+    for at in 0..12 { worst = std.num.max(worst, (have[at] - wanted[at]).abs()) }
+    worst
+}
+
+/// list_gap returns the largest difference between two lists of numbers, which must be equally long.
+priv fn list_gap(a: [f64], b: [f64]) -> f64 {
+    if a.len() != b.len() { return std.f64.INFINITY }
+    let worst: f64 = 0.0
+    for at in 0..a.len() { worst = std.num.max(worst, (a[at] - b[at]).abs()) }
+    worst
+}
+
+/// difference describes the first way in which a scene differs from the reference, or returns an empty text.
+priv fn difference(scene: std.json.Value) -> str fails { std.NotFound, LipSyncError, dolly_anim.rig.RigError } {
+    // Compare the frames.
+    let sync = lipsync_of(scene)?
+    let want = scene.get("r")?
+    let times: Vec<f64> = [frame.time for frame in sync.frames]
+    if list_gap(times, numbers(want.get("f")?)) > 1e-9 { return "times of ${sync.frames.len()} frames" }
+
+    // Compare the patches.
+    let patches = want.get("p")?
+    let .List { items } = patches else { return "no patches" }
+    for at in 0..patches.len() {
+        let gap = patch_gap(sync.frames[at].patch, items[at])
+        if gap > 1e-9 { return "frame $at by $gap" }
+    }
+
+    // Compare the waveform and the length.
+    if want.get_view("w") is .Some(peaks) && list_gap(sync.peaks, numbers(peaks)) > 1e-9 { return "waveform" }
+    if (sync.seconds - dolly_anim.loose_number(want.get("d")?)).abs() > 1e-9 { return "length" }
+
+    // Compare the nearest frames and the keys.
+    let near = want.get("a")?
+    let .List { items: nearest } = near else { return "no nearest" }
+    let asked: [f64; 3] = [0.31, 1.0166, 99.0]
+    for at in 0..near.len() {
+        if patch_gap(sync.patch_at(asked[at]), nearest[at]) > 1e-9 { return "nearest frame $at" }
+    }
+    key_difference(sync, scene, want)?
+}
+
+/// key_difference compares the keys of a lip-sync laid over a pose.
+priv fn key_difference(sync: LipSync, scene: std.json.Value, want: std.json.Value) -> str fails { std.NotFound, dolly_anim.rig.RigError } {
+    // Compare the times.
+    let k = numbers(scene.get("k")?)
+    let parts = if k[3] == 0.0 { Parts.Head } else if k[2] == 0.0 { Parts.Face } else { Parts.Both }
+    let keys = sync.to_keys(KeySettings { start: k[0], tolerance: k[1], parts })
+    let times: Vec<f64> = [key.time for key in keys]
+    if list_gap(times, numbers(want.get("kt")?)) > 1e-9 { return "times of ${keys.len()} keys" }
+
+    // Compare the poses.
+    let base = dolly_anim.rig.Pose.from_json(scene.get("b")?)?
+    let .List { items } = want.get("kp")? else { return "no keys" }
+    for at in 0..keys.len() {
+        if keys[at].patch.onto(base)? != dolly_anim.rig.Pose.from_json(items[at])? { return "key $at" }
+    }
+    ""
+}

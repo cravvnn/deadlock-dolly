@@ -1,0 +1,119 @@
+namespace dolly_anim.lipsync
+
+/// Viseme is a shape of the mouth, named by the letters of Rhubarb Lip Sync.
+@derive(Copy, Eq)
+pub enum Viseme {
+    /// X is a closed, resting mouth.
+    X,
+    /// A is pressed lips, as in P, B and M.
+    A,
+    /// B is a slightly open mouth with clenched teeth, as in K, S and T.
+    B,
+    /// C is an open mouth, as in the E of "red".
+    C,
+    /// D is a wide open mouth, as in the A of "father".
+    D,
+    /// E is a slightly rounded mouth, as in the O of "off".
+    E,
+    /// F is puckered lips, as in the OO of "you".
+    F,
+    /// G is the upper teeth on the lower lip, as in F and V.
+    G,
+    /// H is the tongue behind the upper teeth, as in L.
+    H,
+}
+
+/// VisemeInfo is the look of a viseme.
+priv struct VisemeInfo {
+    /// name is the letter.
+    priv name: str,
+    /// mouth is the shape of the mouth.
+    priv mouth: Mouth,
+    /// activity is how active the voice is, from 0 to 1.
+    priv activity: f64,
+}
+
+/// VISEMES describes the visemes in the order of Viseme.
+priv const VISEMES: [VisemeInfo; 9] = [
+    VisemeInfo {
+        name: "X", activity: 0.0,
+        mouth: Mouth { jaw: 0.0, smile: 0.0, pucker: 0.0, sneer: 0.0, tongue: 0.0, upper_lip: 0.0, lower_lip: 0.0 },
+    },
+    VisemeInfo {
+        name: "A", activity: 0.35,
+        mouth: Mouth { jaw: 0.0, smile: -6.0, pucker: 10.0, sneer: 0.0, tongue: 0.0, upper_lip: -45.0, lower_lip: -35.0 },
+    },
+    VisemeInfo {
+        name: "B", activity: 0.65,
+        mouth: Mouth { jaw: 22.0, smile: 36.0, pucker: -22.0, sneer: 14.0, tongue: 0.0, upper_lip: 12.0, lower_lip: 18.0 },
+    },
+    VisemeInfo {
+        name: "C", activity: 0.85,
+        mouth: Mouth { jaw: 58.0, smile: 24.0, pucker: -10.0, sneer: 6.0, tongue: 0.0, upper_lip: 18.0, lower_lip: 32.0 },
+    },
+    VisemeInfo {
+        name: "D", activity: 1.0,
+        mouth: Mouth { jaw: 92.0, smile: 10.0, pucker: -15.0, sneer: 4.0, tongue: 0.0, upper_lip: 22.0, lower_lip: 45.0 },
+    },
+    VisemeInfo {
+        name: "E", activity: 0.8,
+        mouth: Mouth { jaw: 48.0, smile: -10.0, pucker: 48.0, sneer: 0.0, tongue: 0.0, upper_lip: 10.0, lower_lip: 24.0 },
+    },
+    VisemeInfo {
+        name: "F", activity: 0.7,
+        mouth: Mouth { jaw: 20.0, smile: -18.0, pucker: 85.0, sneer: 0.0, tongue: 0.0, upper_lip: 8.0, lower_lip: 14.0 },
+    },
+    VisemeInfo {
+        name: "G", activity: 0.65,
+        mouth: Mouth { jaw: 16.0, smile: 8.0, pucker: 12.0, sneer: 20.0, tongue: 0.0, upper_lip: 30.0, lower_lip: -55.0 },
+    },
+    VisemeInfo {
+        name: "H", activity: 0.75,
+        mouth: Mouth { jaw: 42.0, smile: 14.0, pucker: -6.0, sneer: 4.0, tongue: 35.0, upper_lip: 15.0, lower_lip: 20.0 },
+    },
+]
+
+/// VisemeCue is a viseme with the time that it is held.
+@derive(Copy, Eq)
+pub struct VisemeCue {
+    /// start is when it begins in seconds.
+    pub start: f64,
+    /// end is when it ends in seconds.
+    pub end: f64,
+    /// viseme is the shape.
+    pub viseme: Viseme,
+}
+
+/// viseme_index returns the position of the viseme in the order of Viseme.
+priv fn viseme_index(viseme: Viseme) -> u64 {
+    match viseme {
+        .X => 0,
+        .A => 1,
+        .B => 2,
+        .C => 3,
+        .D => 4,
+        .E => 5,
+        .F => 6,
+        .G => 7,
+        .H => 8,
+    }
+}
+
+/// name returns the letter of the viseme.
+pub fn Viseme.name(viseme: Viseme) -> str { VISEMES[viseme_index(viseme)].name.clone() }
+
+/// from_name returns the viseme with a letter in either case.
+pub fn Viseme.from_name(name: str) -> Option<Viseme> {
+    match std.text.upper(name) {
+        "X" => .Some(.X),
+        "A" => .Some(.A),
+        "B" => .Some(.B),
+        "C" => .Some(.C),
+        "D" => .Some(.D),
+        "E" => .Some(.E),
+        "F" => .Some(.F),
+        "G" => .Some(.G),
+        "H" => .Some(.H),
+        _ => .None,
+    }
+}

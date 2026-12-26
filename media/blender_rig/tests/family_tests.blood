@@ -1,0 +1,47 @@
+namespace dolly_media.blender_rig
+
+test "helper bones are told apart by name" {
+    // The answers come from the patterns of the Python version.
+    let helpers: Vec<str> = [
+        "ROOT_MOTION", "attachworld", "attachhand_L", "foo_iktarget", "arm_offset", "arm_twist", "arm_TWIST12", "x_twist_twist3", "leg_notwist", "a_helper_2",
+        "knee_jnt", "toe_end", "toe_end_L", "toe_end_r", "glow_fx", "glow_fx_R", "my_muzzle_1", "weaponik_x", "weaponhier_1", "chesthier_1", "scapulaaim_L",
+        "aimup_L", "aimat_x", "xaimintenty", "eye_target", "eye_target_1", "door_slide", "leg_pivot", "pivot", "palm_L", "sole_R", "rib_inner_2",
+    ]
+    for name in helpers { assert is_helper(name) }
+    let others: Vec<str> = [
+        "root_motion_2", "attachworld_1", "xattachhand_L", "foo_iktarget_1", "offset", "arm_twist_1", "arm_twist1x", "twist", "helper", "knee_jnt2",
+        "toe_end_x", "end", "glow_fx_1", "muzzle", "a_weaponik_x", "xscapulaaim", "target", "eye_targets", "door_slide_1", "pivots", "palm_LL", "palm_x",
+        "rib_outer", "wingtip", "my_wing", "swing", "weapon_eye", "eye_coat", "eyebrow_1", "eye1", "eyes", "Eye", "eyelash", "lip", "lipstick", "lip_L",
+        "a_jaw2", "noselid", "nose_lid", "cigar", "cig", "front_cover", "cover", "back_covers", "page_3", "object_hand", "object_hands", "bowtie", "elbow",
+        "rainbow", "x_bow", "magic", "plugs", "lock", "clock", "flock", "belly", "glasses_2", "tail", "tailored", "curtail", "LOCK_1", "ponytail", "chinstrap",
+        "chin_strap", "umbrella_page", "hair__eye", "_gun", "gun_", "_",
+    ]
+    for name in others { assert !is_helper(name) }
+}
+
+test "loose bones belong to a family by name" {
+    // The answers come from the patterns of the Python version.
+    let props: Vec<str> = [
+        "weaponik_x", "a_weaponik_x", "weaponhier_1", "weapon_eye", "object_hand", "object_hands", "bowtie", "x_bow", "magic", "plugs", "lock", "LOCK_1",
+        "umbrella_page", "_gun", "gun_",
+    ]
+    for name in props { assert BoneFamily.find(name) == .Some(.Prop) }
+    let faces: Vec<str> = [
+        "eye_target", "eye_target_1", "eye_targets", "eye_coat", "eyebrow_1", "eye1", "Eye", "lip", "lip_L", "a_jaw2", "nose_lid", "cig", "glasses_2",
+        "chin_strap", "hair__eye",
+    ]
+    for name in faces { assert BoneFamily.find(name) == .Some(.Face) }
+    let cloths: Vec<str> = [
+        "wingtip", "my_wing", "front_cover", "back_covers", "page_3", "belly", "tail", "tailored", "ponytail",
+    ]
+    for name in cloths { assert BoneFamily.find(name) == .Some(.Cloth) }
+    let others: Vec<str> = [
+        "ROOT_MOTION", "root_motion_2", "attachworld", "attachworld_1", "attachhand_L", "xattachhand_L", "foo_iktarget", "foo_iktarget_1", "arm_offset",
+        "offset", "arm_twist", "arm_TWIST12", "arm_twist_1", "arm_twist1x", "twist", "x_twist_twist3", "leg_notwist", "a_helper_2", "helper", "knee_jnt",
+        "knee_jnt2", "toe_end", "toe_end_L", "toe_end_r", "toe_end_x", "end", "glow_fx", "glow_fx_R", "glow_fx_1", "my_muzzle_1", "muzzle", "chesthier_1",
+        "scapulaaim_L", "xscapulaaim", "aimup_L", "aimat_x", "xaimintenty", "target", "door_slide", "door_slide_1", "leg_pivot", "pivot", "pivots", "palm_L",
+        "palm_LL", "palm_x", "sole_R", "rib_inner_2", "rib_outer", "swing", "eyes", "eyelash", "lipstick", "noselid", "cigar", "cover", "elbow", "rainbow",
+        "clock", "flock", "curtail", "chinstrap", "_",
+    ]
+    for name in others { assert BoneFamily.find(name).is_none() }
+}

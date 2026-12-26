@@ -1,0 +1,129 @@
+namespace dolly_replay.index
+
+/// Viewer is a client of the sample replay with everything that it needs to seek. The caller must release it.
+priv linear struct Viewer {
+    /// file holds the replay.
+    priv file: ReplayBytes,
+    /// ix is its index.
+    priv ix: Index,
+    /// cache belongs to the index.
+    priv cache: Cache,
+    /// mirror holds what the client has.
+    priv mirror: Mirror,
+}
+
+/// new_viewer returns a client at a tick.
+priv fn new_viewer(tick: u32) -> Viewer fails { IndexError, dolly_replay.wire.WireError } {
+    // The first particle of the client is number 100.
+    let file = sample()?
+    let ix = build(mut file)?
+    let cache = Cache.new()
+    let start = try ix.state_at(mut file, mut cache, tick)
+    match move start {
+        .Ok(moment) => {
+            let mirror = Mirror.new(moment, 100)
+            moment.release()
+            Viewer { file, ix: move ix, cache, mirror: move mirror }
+        },
+        .Err(error) => {
+            ix.release()
+            fail error.clone()
+        },
+    }
+}
+
+/// release frees the client.
+priv fn Viewer.release(move v: Viewer) {
+    let Viewer { ix, mirror, .. } = move v
+    ix.release()
+    mirror.release()
+}
+
+/// seek moves the client to a tick. It fails when applying the plan leads elsewhere.
+priv fn seek(mut v: Viewer, tick: u32, options: SeekOptions = SeekOptions {}) -> SeekPlan fails { IndexError, dolly_replay.entity.EntityError } {
+    // Plan the seek.
+    let before = v.mirror.state.clone()
+    let moment = v.ix.state_at(mut v.file, mut v.cache, tick)?
+    defer moment.release()
+    let plan = v.ix.plan_seek(mut v.mirror, moment, mut v.cache.baselines, options)?
+
+    // Follow it as a client does.
+    before.apply(v.ix.signon.model, v.cache.baselines.fields, plan.ops)?
+    for at in 0..before.entities.len() { if before.entities[at] is .Some(entity) && !entity.is_active { before.entities[at] = .None } }
+    let is_same = describe(v.ix.signon.model, before)? == describe(v.ix.signon.model, v.mirror.state)?
+    if !is_same || v.mirror.tables.to_demo() != moment.tables.to_demo() { fail IndexError { cause: .Damaged, tick: .Some(tick) } }
+    plan
+}
+
+/// names returns what a plan does to each entity as text.
+priv fn names(plan: SeekPlan) -> str {
+    let parts: Vec<str> = []
+    for op in plan.ops {
+        let text = match op.action {
+            .Create { class, .. } => "create $class",
+            .Update { .. } => "update",
+            .Leave => "leave",
+            .Delete => "delete",
+        }
+        parts.push("${op.index} $text")
+    }
+    std.text.join(parts, ", ")
+}
+
+test "a seek brings the client to the state at the tick" {
+    // Entity 7 is a player at 60, missing at 75 and a trooper at 90. Entity 6 sleeps from 120 on.
+    let viewer = new_viewer(0)?
+    defer viewer.release()
+    for (tick, wanted) in [
+        (60u32, "5 update, 7 create 1"), (75, "5 update, 7 delete"), (90, "5 update, 7 create 3"), (125, "5 update, 6 leave"), (60, "5 update, 6 create 2, 7 create 1"),
+        (60, ""),
+    ] {
+        let plan = seek(mut viewer, tick)?
+        assert plan.tick == tick && plan.server_tick == tick + 1000 && names(plan) == wanted
+        assert describe(viewer.ix.signon.model, viewer.mirror.state)? == expected(tick).replace(", 6:2.1 1 - asleep", "")
+    }
+}
+
+test "a seek changes only the string tables that differ" {
+    // Table 1 changes at 40 and table 0 at 240.
+    let viewer = new_viewer(20)?
+    defer viewer.release()
+    let first = seek(mut viewer, 60)?
+    assert first.tables.len() == 1 && first.tables[0].table == 1 && first.tables[0].items.len() == 1
+    assert seek(mut viewer, 200)?.tables.is_empty()
+    let second = seek(mut viewer, 250)?
+    assert second.tables.len() == 1 && second.tables[0].table == 0 && second.tables[0].items[0].index == 2
+
+    // The caller can ask for a whole table.
+    let whole = seek(mut viewer, 250, SeekOptions { resend_tables: ["other"] })?
+    assert whole.tables.len() == 1 && whole.tables[0].items.len() == 2
+}
+
+test "a seek hides and shows entities at once" {
+    // The client has the trigger and the trooper until the mask names them.
+    let viewer = new_viewer(90)?
+    defer viewer.release()
+    assert names(seek(mut viewer, 90, SeekOptions { hide_mask: STRIP | TROOPER })?) == "6 delete, 7 delete"
+    assert names(seek(mut viewer, 95, SeekOptions { hide_mask: STRIP })?) == "5 update, 7 create 3"
+    assert names(seek(mut viewer, 95)?) == "6 create 2"
+    assert describe(viewer.ix.signon.model, viewer.mirror.state)? == expected(95)
+}
+
+test "a seek plans particles" {
+    // The particle shows from 20 until 128 ticks after its release at 130. It starts 40 ticks into its life.
+    let viewer = new_viewer(0)?
+    defer viewer.release()
+    let shown = seek(mut viewer, 60)?.particles
+    assert shown.count == 1 && shown.controlled.len() == 2 && shown.controlled[1] == dolly_replay.particles.skip_message(100, 0.625)
+    let released = seek(mut viewer, 140)?.particles
+    assert released.count == 1 && released.controlled.is_empty() && released.teardown.len() == 2
+    assert seek(mut viewer, 270)?.particles.count == 0
+
+    // A seek to before the match leads to its first tick for particles too.
+    let start = seek(mut viewer, 0)?
+    assert start.tick == FIRST && start.particles.count == 0
+
+    // A filter keeps the system away from the client.
+    let filter = dolly_replay.particles.Filter.hiding([SYSTEM])
+    assert seek(mut viewer, 60, SeekOptions { fx_filter: filter })?.particles.count == 0
+}

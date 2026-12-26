@@ -1,0 +1,148 @@
+namespace dolly_bridge
+
+/// FakeV028Host records calls made through dispatch_v028_action.
+struct FakeV028Host {
+    light_mounts: u32 = 0,
+    killfeeds: u32 = 0,
+    queues: u32 = 0,
+    opticals: u32 = 0,
+    face_pins: u32 = 0,
+    ik_spaces: u32 = 0,
+    placed_meshes: u32 = 0,
+    mesh_looks: u32 = 0,
+}
+
+impl EditorV028Host for FakeV028Host {
+    fn ed_v028_light_mount(mut host: Self, edit: LightMountEdit) fails { BridgeError } {
+        let _ = edit
+        host.light_mounts += 1
+    }
+    fn ed_v028_killfeed(mut host: Self, edit: KillFeedEdit) fails { BridgeError } {
+        let _ = edit
+        host.killfeeds += 1
+    }
+    fn ed_v028_render_queue(mut host: Self, cmd: RenderQueueCommand) fails { BridgeError } {
+        let _ = cmd
+        host.queues += 1
+    }
+    fn ed_v028_optical_still(mut host: Self, event: EditorEvent) fails { BridgeError } {
+        let _ = event
+        host.opticals += 1
+    }
+    fn ed_v028_face_pins(mut host: Self, commit: FacePinsCommit) fails { BridgeError } {
+        let _ = commit
+        host.face_pins += 1
+    }
+    fn ed_v028_ik_pole_space(mut host: Self, edit: IkPoleSpaceEdit) fails { BridgeError } {
+        let _ = edit
+        host.ik_spaces += 1
+    }
+    fn ed_v028_place_mesh(mut host: Self, req: PlaceMeshRequest) fails { BridgeError } {
+        let _ = req
+        host.placed_meshes += 1
+    }
+    fn ed_v028_mesh_look(mut host: Self, edit: MeshLookEdit) fails { BridgeError } {
+        let _ = edit
+        host.mesh_looks += 1
+    }
+}
+
+test "console batching plans bounded chunks and finds markers" {
+    let cmds: [str; 4] = ["sv_cheats 1", "demo_pause", "r_drawparticles 1", "fog_enable 0"]
+    let chunks = plan_console_batches(cmds, "DLYM", 1024, 2)
+    assert chunks.len() == 2
+    assert chunks[0].marker == "DLYM_1" && chunks[1].marker == "DLYM_2"
+    let cmd_str = build_batch_command(chunks[0])
+    assert cmd_str == "sv_cheats 1; demo_pause; echo DLYM_1"
+    assert find_printed_marker("ok\nDLYM_1\ndone", "DLYM_1").is_some()
+    assert parse_supports_output("demo_pause", "Unknown command: demo_pause") == .Some(false)
+    assert parse_supports_output("demo_pause", "demo_pause : pauses playback") == .Some(true)
+    assert trim_truncated_output("aéé", 4) == "aé"
+}
+
+test "custom map validation rejects traversal and accepts clean spec" {
+    let ok = validate_custom_map(CustomMapSpec { map_name: "midtown_v2", vpk_path: "C:/maps/midtown.vpk" })?
+    assert ok.map_name == "midtown_v2"
+    assert (try validate_custom_map(CustomMapSpec { map_name: "bad/name", vpk_path: "C:/maps/a.vpk" })).is_err()
+    assert (try validate_custom_map(CustomMapSpec { map_name: "ok", vpk_path: "../evil.vpk" })).is_err()
+}
+
+test "dispatch_v028_action routes all new Actions 262..273" {
+    let host = FakeV028Host {}
+    assert dispatch_v028_action(mut host, "scene_sandbox_light_mount", EditorEvent {
+        sequence: 1, action: 262, value: 7.0, pose: [0.0, 5.0, 9.0, 3.0, 0.0, 0.0, 0.0], tick: 0, is_paused: false,
+    })?
+    assert dispatch_v028_action(mut host, "set_kill_feed_config", EditorEvent {
+        sequence: 2, action: 263, value: 11.0, pose: [1.0, 1.0, 150.0, 40.0, 0.8, 0.0, 0.0], tick: 0, is_paused: false,
+    })?
+    assert dispatch_v028_action(mut host, "render_queue_pause_resume", EditorEvent {
+        sequence: 3, action: 265, value: 2.0, pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], tick: 0, is_paused: false,
+    })?
+    assert dispatch_v028_action(mut host, "set_optical_still_config", EditorEvent {
+        sequence: 4, action: 269, value: 1.0, pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], tick: 0, is_paused: false,
+    })?
+    // Face pin: detail_id=1 (index 0), val=128+15=143 -> word = 1 | (143 << 8) = 36609
+    assert dispatch_v028_action(mut host, "scene_sandbox_rig_face_pins", EditorEvent {
+        sequence: 5, action: 270, value: 0.0, pose: [36609.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0], tick: 0, is_paused: false,
+    })?
+    assert dispatch_v028_action(mut host, "scene_sandbox_rig_ik_space", EditorEvent {
+        sequence: 6, action: 271, value: 0.0, pose: [4626.0, 1.0, 2.0, 3.0, 5.0, 9.0, 0.0], tick: 0, is_paused: false,
+    })?
+    assert dispatch_v028_action(mut host, "scene_sandbox_place_mesh", EditorEvent {
+        sequence: 7, action: 272, value: 1.0, pose: [10.0, 20.0, 30.0, 90.0, 0.0, 0.0, 0.0], tick: 0, is_paused: false,
+    })?
+    // "HI" = 0x48, 0x49 -> 0x4948 = 18760
+    assert dispatch_v028_action(mut host, "scene_sandbox_set_mesh_look", EditorEvent {
+        sequence: 8, action: 273, value: 0.0, pose: [4.0, 18760.0, 0.0, 0.0, 0.0, 0.0, 0.0], tick: 0, is_paused: false,
+    })?
+    assert host.light_mounts == 1 && host.killfeeds == 1 && host.queues == 1 && host.opticals == 1
+    assert host.face_pins == 1 && host.ik_spaces == 1 && host.placed_meshes == 1 && host.mesh_looks == 1
+
+    let chunk = decode_text3d_chunk([4.0, 18760.0, 0.0, 0.0, 0.0, 0.0, 0.0])?
+    assert chunk == "HI"
+
+    let pins = decode_face_pins(EditorEvent {
+        sequence: 9, action: 270, value: 0.0, pose: [36609.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0], tick: 0, is_paused: false,
+    })?
+    assert pins.deltas.len() == 1 && pins.deltas[0].detail_index == 0 && pins.deltas[0].value == 15
+
+    let kf = apply_killfeed_edit(dolly_bridge.wire.KillFeedConfig {}, decode_killfeed_edit(EditorEvent {
+        sequence: 10, action: 263, value: 11.0, pose: [1.0, 1.0, 200.0, 50.0, 1.0, 0.0, 0.0], tick: 0, is_paused: false,
+    })?)
+    assert kf.projectile_follow && kf.projectile_behind == 200.0 && kf.projectile_height == 50.0
+}
+
+test "native bridge v028 writers publish all 4 blocks and media tail" {
+    let game = new_plain_memory(NATIVE_MEMORY_BYTES)
+    let bridge = new_native_bridge(mut game, 42, plain_config())?
+
+    let kf = dolly_bridge.wire.pack_killfeed(dolly_bridge.wire.KillFeedConfig { enabled: true }, 2, [], 0, 0)
+    assert bridge.write_killfeed_block(mut game, kf)? == 2
+
+    let lm = dolly_bridge.wire.pack_light_mount_rows([dolly_bridge.wire.LightMountRow { uid: 1 }], 2)
+    assert bridge.write_light_mount_block(mut game, lm)? == 2
+
+    let rq = dolly_bridge.wire.pack_queue_snapshot(dolly_bridge.wire.QueueWireSnapshot { queue_state: "idle" }, 2)?
+    assert bridge.write_render_queue_block(mut game, rq)? == 2
+
+    let cm = dolly_bridge.wire.pack_custom_mesh_rows([dolly_bridge.wire.CustomMeshWireRow { uid: 1 }], 2)?
+    assert bridge.write_custom_mesh_block(mut game, cm)? == 2
+
+    let media = new_plain_memory(8192)
+    let opt = dolly_bridge.wire.pack_optical_still(dolly_bridge.wire.OpticalStillConfig { mode: "still_optical_hdr" }, 2)?
+    assert write_optical_still_media_tail(mut media, opt, 0)? == 2
+    assert word_at(media.bytes, dolly_bridge.wire.OPTICAL_STILL_OFFSET + 8) == 2
+}
+
+test "publication v028 batch state coalesces rapid edits" {
+    let batch = dolly_bridge.publication.session.PublishBatchState {}
+    assert dolly_bridge.publication.session.is_coalescable_editor_action("scene_sandbox_light_mount")
+    assert dolly_bridge.publication.session.is_coalescable_editor_action("scene_sandbox_rig_face_pins")
+    assert dolly_bridge.publication.session.request_deferred_publish(mut batch)
+    dolly_bridge.publication.session.begin_publish_batch(mut batch)
+    dolly_bridge.publication.session.begin_publish_batch(mut batch)
+    assert !dolly_bridge.publication.session.request_deferred_publish(mut batch)
+    assert !dolly_bridge.publication.session.end_publish_batch(mut batch)
+    assert dolly_bridge.publication.session.end_publish_batch(mut batch)
+    assert !dolly_bridge.publication.session.end_publish_batch(mut batch)
+}

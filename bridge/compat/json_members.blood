@@ -1,0 +1,43 @@
+namespace dolly_bridge
+
+/// NO_JSON is a value that is not an object.
+priv const NO_JSON: std.json.Value = std.json.Value.Null
+
+/// parse_json reads a JSON document in UTF-8, or fails with this message.
+priv fn parse_json(data: [u8], message: str) -> std.json.Value fails { BridgeError } {
+    try { std.json.Value.parse_bytes(data)? } catch { std.json.Bad { .. } => { fail refused(message) } }
+}
+
+/// member_names returns the different names in an object in the order of their first use.
+/// A repeated name has the value that comes last, which `get_view` returns.
+priv fn member_names(value: std.json.Value) -> Vec<str> {
+    let names: Set<str> = Set.new()
+    if value is .Object { keys, .. } {
+        for index in 0..keys.len() { let _ = names.insert(keys[index].clone()) }
+    }
+    names.items()
+}
+
+/// has_only reports whether an object has no names besides these.
+priv fn has_only(value: std.json.Value, names: [str]) -> bool { member_names(value).all({ name => names.any({ known => known == name }) }) }
+
+/// has_all reports whether an object has every one of these names.
+priv fn has_all(value: std.json.Value, names: [str]) -> bool { names.all({ name => value.get_view(name).is_some() }) }
+
+/// json_items returns the values in a list, or nothing when the value is not a list.
+priv fn json_items(value: std.json.Value) -> Option<Vec<std.json.Value>> {
+    let .List { items } = value else { return .None }
+    let out: Vec<std.json.Value> = []
+    for index in 0..items.len() { out.push(items[index].clone()) }
+    .Some(out)
+}
+
+/// is_lower_hex reports whether text has exactly this many lowercase hexadecimal digits.
+priv fn is_lower_hex(text: str, digits: u64) -> bool {
+    text.len() == digits && std.bytes.of_str(text).all({ byte => is_ascii_digit(byte) || byte >= 'a' && byte <= 'f' })
+}
+
+/// SHA256_DIGITS is the number of hexadecimal digits in a SHA-256 hash.
+priv const SHA256_DIGITS: u64 = 64
+/// SHA1_DIGITS is the number of hexadecimal digits in a SHA-1 hash.
+priv const SHA1_DIGITS: u64 = 40

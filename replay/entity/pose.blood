@@ -1,0 +1,41 @@
+namespace dolly_replay.entity
+
+/// TICK_BYTES is how many bytes at the start of a pose recipe hold its tick.
+priv const TICK_BYTES: u64 = 4
+
+/// pose_tick returns the server tick in the pose recipe of an entity, or none when the entity has no recipe.
+pub fn pose_tick(model: Model, class: u32, fields: Fields) -> Option<u32> {
+    // The recipe must be long enough.
+    let .Some(layout) = model.layouts.get_view(class) else { return .None }
+    let .Some(pose) = layout.pose else { return .None }
+    let .Some(length) = fields.get(pose) else { return .None }
+    if (length.uvarint() ?? 0) < TICK_BYTES { return .None }
+
+    // Join the bytes.
+    let tick: u32 = 0
+    for i in 0..TICK_BYTES {
+        let .Some(value) = fields.get(pose.child(i)) else { return .None }
+        tick = tick | ((value.word & 0xFF).to_u32() << (i * 8).to_u32())
+    }
+    .Some(tick)
+}
+
+/// rebase_pose moves the tick of the pose recipe in some changes. Fields holds the values of the entity after the changes, without a shift.
+/// If one byte of the tick or the length changes, all four bytes go out, because the shift can carry into the others.
+/// Force sends them although nothing changes, which a new shift requires.
+pub fn rebase_pose(model: Model, class: u32, fields: Fields, mut changes: Vec<Change>, shift: dolly_replay.rebase.Shift, force: bool) {
+    // Leave changes alone that do not touch the tick.
+    let .Some(layout) = model.layouts.get_view(class) else { return }
+    let .Some(pose) = layout.pose else { return }
+    let end = if pose.depth < dolly_replay.s2.MAX_DEPTH { pose.child(TICK_BYTES) } else { pose }
+    let at = place_in(changes, pose)
+    if !force && (at == changes.len() || !changes[at].path.is_before(end)) { return }
+    let .Some(tick) = pose_tick(model, class, fields) else { return }
+
+    // Write each byte of the moved tick.
+    let moved = shift.tick(tick.to_u64())
+    for i in 0..TICK_BYTES {
+        let value = dolly_replay.s2.Value.of_byte(moved >> (i * 8))
+        put_change(mut changes, change_to(model, layout, pose.child(i), value))
+    }
+}

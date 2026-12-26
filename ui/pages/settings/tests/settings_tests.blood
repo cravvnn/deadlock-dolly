@@ -1,0 +1,49 @@
+namespace dolly_ui.pages.settings
+
+test "sensitivity mapping matches settings_page.py Python parity" {
+    assert (sensitivity_to_position(0.005) - 0.0).abs() < 1e-4
+    assert (sensitivity_to_position(0.02) - 231.378213).abs() < 0.01
+    assert (sensitivity_to_position(0.05) - 384.310893).abs() < 0.01
+    assert (sensitivity_to_position(0.12) - 530.430215).abs() < 0.01
+    assert (sensitivity_to_position(0.25) - 652.932680).abs() < 0.01
+    assert (sensitivity_to_position(0.5) - 768.621787).abs() < 0.01
+    assert (sensitivity_to_position(2.0) - 1000.0).abs() < 1e-4
+    assert (position_to_sensitivity(530.430215) - 0.12).abs() < 0.001
+    assert sensitivity_preset_name(0.12) == "Normal"
+    assert sensitivity_preset_name(1.5) == "Custom"
+}
+
+test "validation checks paths, ReShade DLL extension, and launch options" {
+    assert validate_settings("C:\\Games\\deadlock.exe", "D:\\replays", "D:\\cache", "C:\\fx\\ReShade64.dll", "-novid").is_valid()
+    assert validate_executable_path("/bad\n/deadlock.exe") != ""
+    assert validate_folder_path("/bad\r/replays", "Replay folder") != ""
+    assert validate_reshade_path("C:\\fx\\ReShade64.txt") != ""
+    assert validate_launch_options("-novid\n-dev") != ""
+}
+
+test "persistence lifecycle, UI scale mapping, and ReShade actions work" {
+    let page = SettingsPage.new()
+    assert page.persistence == .Clean && page.ui_scale_label() == "Auto (Windows DPI)"
+    assert page.dispatch(.SetUiScale("150%")) == .PersistUiScale("1.5")
+    assert page.ui_scale_id == "1.5" && page.ui_scale_label() == "150%"
+
+    // Invalid save fails and preserves error state.
+    let _ = page.dispatch(.SetReshadeRuntime("C:\\fx\\bad.exe"))
+    assert page.dispatch(.SavePaths) == .None && page.last_error != ""
+    if page.persistence is .SaveFailed(_) { assert true } else { assert false }
+
+    // Fixing path allows save -> Saving -> Saved.
+    let _ = page.dispatch(.SetReshadeRuntime("C:\\fx\\ReShade64.dll"))
+    let _ = page.dispatch(.SetGamePath("C:\\Games\\deadlock.exe"))
+    assert page.is_dirty()
+    assert page.dispatch(.SavePaths) == .PersistPaths && page.persistence == .Saving
+    let _ = page.dispatch(.MarkSaved("Saved."))
+    assert page.persistence == .Saved("Saved.")
+
+    // ReShade enable, disable, and forget lifecycle.
+    assert page.dispatch(.EnableReshade) == .ConfigureReshade("C:\\fx\\ReShade64.dll")
+    assert page.is_reshade_disable_enabled()
+    assert page.dispatch(.DisableReshade) == .DisableReshadeSession && !page.is_reshade_disable_enabled()
+    assert page.dispatch(.DisableReshade) == .None
+    assert page.dispatch(.ForgetReshade) == .ForgetReshadeRuntime && page.reshade_runtime_path == ""
+}

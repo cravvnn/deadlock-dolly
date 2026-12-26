@@ -1,0 +1,70 @@
+namespace dolly_replay.index
+
+/// WINDOW is how many bytes a stream reads at once, unless a record is longer.
+priv const WINDOW: u64 = 0x100000
+
+/// RecordStream reads the records in a part of a file one after the other. It holds only a window of the file.
+pub struct RecordStream {
+    /// window holds bytes of the file.
+    priv window: Vec<u8> = [],
+    /// base is the offset of the window.
+    priv base: u64,
+    /// at is the offset of the next record.
+    priv at: u64,
+    /// end is the offset after the part.
+    priv end: u64,
+}
+
+/// new returns a stream of the records from one offset to another. A record must start at each of them.
+pub fn RecordStream.new(start: u64, end: u64) -> RecordStream { RecordStream { base: start, at: start, end } }
+
+/// offset returns the offset of the next record.
+pub fn RecordStream.offset(s: RecordStream) -> u64 { s.at }
+
+/// next_info describes the next record and skips it. It returns none at the end of the part.
+pub fn RecordStream.next_info<F: ReplayFile>(mut s: RecordStream, mut file: F) -> Option<dolly_replay.demofile.RecordInfo> fails { IndexError } {
+    while true {
+        // Look at what the window holds.
+        let reader = dolly_replay.demofile.RecordReader.new(s.window.view_of()[s.at - s.base..], s.at)
+        let read = try reader.next_info()
+        let next = reader.offset()
+        let is_complete = s.base + s.window.len() == s.end
+        match read {
+            .Ok(found) => {
+                if found.is_some() || is_complete {
+                    s.at = next
+                    return found
+                }
+            },
+            .Err(error) => if error != .Truncated || is_complete { fail IndexError { cause: .Record(error) } },
+        }
+
+        // The window ends inside the record.
+        load_more(mut s, mut file)?
+    }
+    .None
+}
+
+/// next reads the next record. It returns none at the end of the part.
+pub fn RecordStream.next<F: ReplayFile>(mut s: RecordStream, mut file: F) -> Option<dolly_replay.demofile.Record> fails { IndexError } {
+    // Afterwards the window holds the whole record.
+    let .Some(info) = s.next_info(mut file)? else { return .None }
+    let bytes = s.window.view_of()[info.offset - s.base..s.at - s.base]
+    let reader = dolly_replay.demofile.RecordReader.new(bytes, info.offset)
+    reader.next() catch { error => fail IndexError { cause: .Record(error) } }
+}
+
+/// load_more drops the bytes before the next record and adds at least as many as are left, so that a long record needs few turns.
+priv fn load_more<F: ReplayFile>(mut s: RecordStream, mut file: F) fails { IndexError } {
+    // Read on from the end of the window.
+    let kept = s.window.view_of()[s.at - s.base..].to_vec()
+    let start = s.at + kept.len()
+    let count = std.num.min(std.num.max(kept.len(), WINDOW), s.end - start)
+    let more = file.read_at(start, count)?
+    if more.len() != count { fail IndexError { cause: .Source("the replay file is shorter than before") } }
+
+    // The window starts at the next record now.
+    kept.append_move(more)
+    s.window = kept
+    s.base = s.at
+}

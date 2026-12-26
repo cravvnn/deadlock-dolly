@@ -1,0 +1,49 @@
+namespace dolly_replay.s2
+
+/// MAX_DEPTH is how many parts a path can have.
+pub const MAX_DEPTH: u64 = 8
+
+/// Path is the place of a value in an entity: the number of a field, then the numbers of the parts inside it.
+/// It keeps four parts of 16 bits in each word, the first one highest, so comparing words compares paths.
+@derive(Copy, Eq)
+pub struct Path {
+    /// high holds the first four parts. Parts that the path does not have are zero.
+    priv high: u64 = 0,
+    /// low holds the last four parts.
+    priv low: u64 = 0,
+    /// depth is the number of parts.
+    pub depth: u64 = 0,
+}
+
+/// of returns a path with some parts, at most MAX_DEPTH, each below 65536.
+pub fn Path.of(parts: [u64]) -> Path {
+    let path = Path {}
+    for part in parts { path = path.child(part) }
+    path
+}
+
+/// child returns the path with one more part. The path must have fewer than MAX_DEPTH parts, and the part must be below 65536.
+pub fn Path.child(p: Path, part: u64) -> Path {
+    let shifted = part << (48 - (p.depth & 3) * 16)
+    if p.depth < 4 { Path { high: p.high | shifted, low: 0, depth: p.depth + 1 } } else { Path { high: p.high, low: p.low | shifted, depth: p.depth + 1 } }
+}
+
+/// part returns one part, or zero when the path is shorter.
+pub fn Path.part(p: Path, at: u64) -> u64 { ((if at < 4 { p.high } else { p.low }) >> (48 - (at & 3) * 16)) & 0xFFFF }
+
+/// first returns the path of the first parts. The path must have at least that many.
+pub fn Path.first(p: Path, count: u64) -> Path {
+    Path { high: p.high & mask_for(count), low: if count > 4 { p.low & mask_for(count - 4) } else { 0 }, depth: count }
+}
+
+/// contains says whether another path lies below this one.
+pub fn Path.contains(p: Path, other: Path) -> bool { other.depth > p.depth && other.first(p.depth) == p }
+
+/// is_before says whether the path comes before another one. A path comes before the paths below it.
+pub fn Path.is_before(p: Path, other: Path) -> bool {
+    if p.high != other.high { return p.high < other.high }
+    if p.low != other.low { p.low < other.low } else { p.depth < other.depth }
+}
+
+/// mask_for returns the bits of the first parts in a word.
+priv fn mask_for(count: u64) -> u64 { if count == 0 { 0 } else if count >= 4 { std.u64.MAX } else { std.u64.MAX << (64 - count * 16) } }

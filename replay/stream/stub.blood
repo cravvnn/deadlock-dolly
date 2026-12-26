@@ -1,0 +1,33 @@
+namespace dolly_replay.stream
+
+/// StubMark is the end of a packet in the stub.
+@derive(Copy, Eq)
+pub struct StubMark {
+    /// end is the offset after the packet in the file.
+    pub end: u64,
+    /// tick is its demo tick.
+    pub tick: u32,
+    /// server_tick is the server tick that the client holds after it.
+    pub server_tick: u32,
+}
+
+/// Stub describes the short replay file that the client plays until it switches to the ring.
+@derive(Eq)
+pub struct Stub {
+    /// base is the server tick at demo tick zero.
+    pub base: u32,
+    /// idle_ticks is the last demo tick in the file.
+    pub idle_ticks: u32,
+    /// marks holds the end of each packet in the order of the file.
+    pub marks: Vec<StubMark> = [],
+}
+
+/// handed_at returns the last packet that a client has read at an offset, or none before the first one ends.
+pub fn Stub.handed_at(s: Stub, offset: u64) -> Option<StubMark> {
+    let found: Option<StubMark> = .None
+    for mark in s.marks {
+        if mark.end > offset { break }
+        found = .Some(mark)
+    }
+    found
+}

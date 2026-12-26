@@ -1,0 +1,134 @@
+namespace dolly_replay.to_stage
+
+/// stage returns the document of a stage with two heroes and a crate.
+priv fn stage() -> std.json.Value fails { StageError } {
+    let moment = moment_of([hero_at(4, "haze"), hero_at(5, "abrams")])
+    moment.scene_entities = [EntitySnapshot { entity_slot: 9, kind: "breakable", scale: 2.0 }]
+    stage_of(moment)?.to_json()
+}
+
+/// sample returns a sample that moves the actor.
+priv fn sample(time_s: f64, x: f64) -> BoneStripSample { BoneStripSample { time_s, root_position: .Some([x, 0.0, 0.0]) } }
+
+/// first_key returns the start of the first key that a strip gives, or empty text if it finds no actor.
+priv fn first_key(project: std.json.Value, strip: BoneStrip) -> str fails { StageError } {
+    let moving = strip.clone()
+    moving.samples = [sample(0.0, 7.0)]
+    let lines = key_lines(attach_bone_strips(FakeRules {}, project, [moving])?)
+    if lines.is_empty() { "" } else { lines[0][..1].clone() }
+}
+
+test "samples become keys in the order of their times" {
+    let turn = BoneStripSample { time_s: 1.0, pose: json("{'rows':1}"), root_angles: .Some([0.0, 90.0, 0.0]), ease: .Smooth }
+    let strip = BoneStrip { slot: .Some(4), samples: [sample(2.5, 8.0), turn, sample(1.0, 7.0), sample(-3.0, 6.0)], source_start_tick: 100, source_end_tick: 260 }
+    let project = attach_bone_strips(FakeRules {}, stage()?, [strip])?
+    let expected = [
+        "1 at 0.0 linear: move 6.0 5.0 1.0 true", "1 at 1.0 smooth: pose {\"preset\":\"idle\",\"rows\":1}", "1 at 1.0 smooth: move 1.0 90.0 1.0 true",
+        "1 at 1.0 linear: move 7.0 5.0 1.0 true", "1 at 2.5 linear: move 8.0 5.0 1.0 true",
+    ]
+    assert std.text.join(key_lines(project), "; ") == std.text.join(expected[..].to_vec(), "; ")
+    assert decimal_number(member(member(project, "anim_timeline"), "duration_s")) == .Some(3.0)
+    let .Some(moment) = ReplayMoment.from_json(member(project, "replay_moment"))? else { fail refused("no moment") }
+    assert moment.has_bone_strips && moment.source_start_tick == .Some(100) && moment.source_end_tick == .Some(260) && moment.heroes.len() == 2
+}
+
+test "a strip finds its actor by number, slot or name" {
+    // Rename an actor, as a user might.
+    let project = stage()?
+    let actors = list_of(member(project, "objects"))
+    actors[1] = with_member(actors[1], "name", text_value("Bob"))
+    let renamed = with_member(project, "objects", list_value(actors))
+
+    // The more certain way wins.
+    assert first_key(project, BoneStrip { uid: 2, slot: .Some(4) })? == "2" && first_key(project, BoneStrip { uid: 99, slot: .Some(4) })? == "1"
+    assert first_key(project, BoneStrip { entity_slot: .Some(9), slot: .Some(4) })? == "3"
+    assert first_key(project, BoneStrip { entity_slot: .Some(8), slot: .Some(5) })? == "2"
+    assert first_key(renamed, BoneStrip { hero_name: " ABRAMS " })? == "2" && first_key(renamed, BoneStrip { hero_name: "bob" })? == "2"
+    assert first_key(project, BoneStrip { hero_name: "gold crate" })? == "3"
+    assert first_key(project, BoneStrip { hero_name: "nobody" })? == "" && first_key(project, BoneStrip {})? == ""
+}
+
+test "a hero record without its character does not count" {
+    let project = stage()?
+    let actors = list_of(member(project, "objects"))
+    actors[0] = with_member(actors[0], "model", text_value("models/props/a.vmdl_c"))
+    assert first_key(with_member(project, "objects", list_value(actors)), BoneStrip { slot: .Some(4) })? == ""
+}
+
+test "a thing moves but takes no pose" {
+    let both = BoneStripSample { time_s: 0.0, pose: json("{'bad':1}"), root_angles: .Some([0.0, 1.0, 0.0]) }
+    let project = attach_bone_strips(FakeRules {}, stage()?, [BoneStrip { uid: 3, samples: [both.clone()] }])?
+    assert std.text.join(key_lines(project), "; ") == "3 at 0.0 linear: move 0.0 1.0 2.0 true"
+    assert (try attach_bone_strips(FakeRules {}, stage()?, [BoneStrip { uid: 1, samples: [both] }])).is_err()
+}
+
+test "without keys the project stays the same" {
+    let project = stage()?
+    let strips = [BoneStrip { slot: .Some(77), samples: [sample(0.0, 1.0)] }, BoneStrip { uid: 1 }, BoneStrip { uid: 1, samples: [BoneStripSample { time_s: 1.0 }] }]
+    assert attach_bone_strips(FakeRules {}, project, strips)?.encode() == project.encode()
+}
+
+test "the timeline grows with the keys but never shrinks" {
+    let wrong: Vec<str> = []
+    let cases: Vec<(str, f64, f64)> = [
+        ("null", 0.0, 1.0), ("{}", 0.2, 1.0), ("null", 2.0, 2.0), ("null", 2.1, 3.0), ("null", 999.0, 300.0), ("{'duration_s':12.5,'loop':true}", 3.0, 13.0),
+        ("{'loop':true}", 3.0, 15.0), ("{'duration_s':2,'fx':[1]}", 7.5, 8.0),
+    ]
+    for (timeline, time, duration) in cases {
+        let project = with_member(stage()?, "anim_timeline", json(timeline))
+        let after = member(attach_bone_strips(FakeRules {}, project, [BoneStrip { uid: 1, samples: [sample(time, 1.0)] }])?, "anim_timeline")
+        if decimal_number(member(after, "duration_s")) != .Some(duration) { wrong.push("$timeline at $time") }
+        if has_member(json(timeline), "loop") != has_member(after, "loop") { wrong.push("$timeline lost its loop") }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "the range covers all strips that found an actor" {
+    let near = BoneStrip { uid: 1, samples: [sample(0.0, 1.0)], source_start_tick: 100, source_end_tick: 200 }
+    let far = BoneStrip { uid: 2, source_start_tick: 50, source_end_tick: 300 }
+    let lost = BoneStrip { uid: 99, source_start_tick: 1, source_end_tick: 999 }
+    let wrong: Vec<str> = []
+    let cases: Vec<(StripRange, i64, i64)> = [
+        (StripRange {}, 50, 300), (StripRange { start_tick: .Some(20), end_tick: .Some(400) }, 20, 400),
+        (StripRange { start_tick: .Some(70), end_tick: .Some(250) }, 50, 300),
+    ]
+    for (range, start, end) in cases {
+        let record = member(attach_bone_strips(FakeRules {}, stage()?, [near.clone(), far.clone(), lost.clone()], range)?, "replay_moment")
+        if whole_number(member(record, "source_start_tick")) != .Some(start) { wrong.push("start $start") }
+        if whole_number(member(record, "source_end_tick")) != .Some(end) { wrong.push("end $end") }
+    }
+    assert std.text.join(wrong, "; ") == ""
+
+    // Without any ticks, the strips start at the frozen tick.
+    let record = member(attach_bone_strips(FakeRules {}, stage()?, [BoneStrip { uid: 1, samples: [sample(0.0, 1.0)] }])?, "replay_moment")
+    assert whole_number(member(record, "source_start_tick")) == .Some(24000) && !has_member(record, "source_end_tick")
+}
+
+test "an older project gets a record and a version that can hold it" {
+    let old = json("{'version':17,'name':'x','objects':[{'uid':3,'model':'$HAZE','name':'Haze','position':[1,2,3],'angles':[0,0,0],'visible':false}]}")
+    let strip = BoneStrip { hero_name: "haze", samples: [BoneStripSample { time_s: 0.0, root_angles: .Some([0.0, 1.0, 0.0]) }], source_start_tick: 12 }
+    let project = attach_bone_strips(FakeRules {}, old, [strip.clone()])?
+    assert whole_number(member(project, "version")) == .Some(28) && text_of(member(project, "name")) == "x"
+    assert std.text.join(key_lines(project), "; ") == "3 at 0.0 linear: move 1.0 1.0 1.0 false"
+    let .Some(moment) = ReplayMoment.from_json(member(project, "replay_moment"))? else { fail refused("no moment") }
+    assert moment == ReplayMoment { source_tick: 12, source_map: MIDTOWN_MAP, has_bone_strips: true, source_start_tick: .Some(12) }
+    let newer = attach_bone_strips(FakeRules {}, with_member(old, "version", json("29")), [strip])?
+    assert whole_number(member(newer, "version")) == .Some(29)
+}
+
+test "a strip can come from JSON" {
+    let samples = "[{'time_s':-1,'pose_patch':{},'root_position':[1,2,3],'easing':'step'},5]"
+    let strip = BoneStrip.from_json(json("{'uid':4294967297,'slot':4.0,'hero_name':'Haze','source_start_tick':-1,'samples':$samples}"))?
+    assert strip.uid == 0 && strip.slot == .Some(4) && strip.entity_slot == .None && strip.source_start_tick == 0 && strip.sample_rate_hz == 30.0
+    assert strip.samples.len() == 1 && strip.samples[0].time_s == 0.0 && strip.samples[0].pose.is_null() && strip.samples[0].ease == .Step
+    assert strip.samples[0].root_position == .Some([1.0, 2.0, 3.0]) && strip.samples[0].root_angles == .None
+    assert (try BoneStrip.from_json(json("[]"))).is_err() && (try BoneStrip.from_json(json("{'slot':'x'}"))).is_err()
+    assert StageEase.from_name("odd") == .Linear && StageEase.from_name("smooth") == .Smooth
+}
+
+test "a refusal of the timeline reaches the caller" {
+    let strip = BoneStrip { uid: 1, samples: [sample(9.0, 1.0)] }
+    let refusal = try attach_bone_strips(FakeRules { limit: 5.0 }, stage()?, [strip])
+    assert refusal is .Err(error) && error.message == "too long"
+    assert (try attach_bone_strips(FakeRules {}, json("[]"), [])).is_err()
+}

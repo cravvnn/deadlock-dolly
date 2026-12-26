@@ -1,0 +1,103 @@
+namespace dolly_anim.audio
+
+/// MAX_BEATS is the most beats of a track.
+pub const MAX_BEATS: u64 = 512
+/// MAX_PEAKS is the most bars of the small waveform.
+pub const MAX_PEAKS: u64 = 256
+/// BPM is the range of a known tempo in beats per minute.
+priv const BPM: dolly_anim.Range = dolly_anim.Range { low: 40.0, high: 240.0 }
+/// DUCK is the range by which speech can lower the music, in decibels.
+pub const DUCK: dolly_anim.Range = dolly_anim.Range { low: -24.0, high: -3.0 }
+/// DUCK_DB is the usual change of the music under speech in decibels.
+pub const DUCK_DB: f64 = -12.0
+/// SAME_BEAT is the time in seconds up to which two beats are one.
+priv const SAME_BEAT: f64 = 1e-3
+
+/// AudioTrack is the sound of a shot: a main file, clips and markers. Its functions return a new track, so the caller can keep the old one to undo an edit.
+/// To change a plain setting, change its field and call checked.
+@derive(Eq)
+pub struct AudioTrack {
+    /// path is the main file, or empty without one.
+    pub path: str = "",
+    /// name is what the timeline shows. An empty one becomes the name of the file.
+    pub name: str = "",
+    /// duration is the length of the main file in seconds.
+    pub duration: f64 = 0.0,
+    /// offset is the time of the timeline at which the main file starts, in seconds.
+    pub offset: f64 = 0.0,
+    /// gain_db is the change in the loudness of the main file in decibels.
+    pub gain_db: f64 = 0.0,
+    /// is_muted silences the main file.
+    pub is_muted: bool = false,
+    /// snaps_to_beats moves times to a beat or marker nearby.
+    pub snaps_to_beats: bool = false,
+    /// is_exported adds the sound to exported videos.
+    pub is_exported: bool = false,
+    /// bpm is the tempo in beats per minute, or zero when it is not known.
+    pub bpm: f64 = 0.0,
+    /// beats holds the times of the beats in seconds from the start of the main file.
+    pub beats: Vec<f64> = [],
+    /// markers holds the named points of the timeline.
+    pub markers: Vec<Marker> = [],
+    /// peaks holds the small waveform of the main file from 0 to 1.
+    pub peaks: Vec<f64> = [],
+    /// bus is the group that the main file belongs to.
+    pub bus: Bus = Bus.Music,
+    /// clips holds the other files.
+    pub clips: Vec<AudioClip> = [],
+    /// exports_stems writes a file for each group beside the mix.
+    pub exports_stems: bool = false,
+    /// ducks_music lowers the music while someone speaks.
+    pub ducks_music: bool = false,
+    /// duck_db is the change of the music under speech in decibels.
+    pub duck_db: f64 = DUCK_DB,
+    /// muted_buses holds the groups that are silent.
+    pub muted_buses: Vec<Bus> = [],
+    /// solo is the only group that plays, or none when all do.
+    pub solo: Option<Bus> = .None,
+}
+
+/// is_empty reports whether the track has no file and no marker. A shot does not save such a track.
+pub fn AudioTrack.is_empty(track: AudioTrack) -> bool { track.path.is_empty() && track.markers.is_empty() && track.clips.is_empty() }
+
+/// checked returns the track in its saved form: numbers in range, lists in order and texts short enough. It refuses numbers that are not finite.
+/// The settings of an empty track return to the defaults.
+pub fn AudioTrack.checked(track: AudioTrack) -> AudioTrack fails { AudioError } {
+    // Check the parts that make a track.
+    let out = track.clone()
+    out.path = checked_path(track.path, "Anim audio")?
+    out.markers = checked_markers(track.markers)?
+    out.clips = checked_clips(track.clips)?
+    if out.is_empty() { return AudioTrack {} }
+
+    // Check the main file.
+    out.name = checked_name(track.name, out.path)
+    out.duration = fitted(track.duration, SECONDS, 4, "Anim audio duration")?
+    out.offset = fitted(track.offset, OFFSET, 4, "Anim audio offset")?
+    out.gain_db = fitted(track.gain_db, GAIN, 2, "Anim audio gain")?
+    out.bpm = if finite(track.bpm, "Anim audio BPM")? > 0.0 { fitted(track.bpm, BPM, 2, "Anim audio BPM")? } else { 0.0 }
+    out.beats = checked_beats(track.beats)?
+    out.peaks.truncate(MAX_PEAKS)
+    for at in 0..out.peaks.len() { out.peaks[at] = fitted(out.peaks[at], dolly_anim.UNIT, 3, "Anim audio waveform peak")? }
+
+    // Check the groups.
+    out.duck_db = fitted(track.duck_db, DUCK, 1, "Anim audio duck amount")?
+    out.muted_buses = [bus for bus in BUSES if track.muted_buses.contains(bus)]
+    out
+}
+
+/// checked_beats returns the beats in order without twins.
+priv fn checked_beats(beats: [f64]) -> Vec<f64> fails { AudioError } {
+    // Sort them.
+    let sorted: Vec<f64> = []
+    for beat in beats { sorted.push(fitted(beat, SECONDS, 4, "Anim audio beats")?) }
+    sorted.sort()
+
+    // Drop the twins.
+    let out: Vec<f64> = []
+    for beat in sorted {
+        if out.is_empty() || beat - out[out.len() - 1] > SAME_BEAT { out.push(beat) }
+    }
+    out.truncate(MAX_BEATS)
+    out
+}

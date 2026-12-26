@@ -1,0 +1,175 @@
+namespace dolly_ui
+
+/// ExportEvent is something that can happen during a layered export.
+@derive(Copy, Eq)
+priv enum ExportEvent { Advance, AdvancePicking, Shown, ShowFails, WorkerRuns, WorkerLoses, Recorded }
+
+/// ExportRun is a layered export with the worker and the recorder around it.
+@derive(Eq)
+priv struct ExportRun {
+    /// jobs is the export.
+    jobs: LayerJobs,
+    /// planned is the plan before the job that the screen is about to show.
+    planned: LayerPipeline,
+    /// offer is the job that the screen is about to show.
+    offer: Option<LayerOffer>,
+    /// worker is the job that the worker has.
+    worker: Option<LayerWork>,
+    /// sent are the jobs that the worker was given.
+    sent: Vec<LayerWork>,
+    /// is_recording is whether the recorder runs.
+    is_recording: bool,
+    /// is_lost is whether the app does not know if the worker got a job.
+    is_lost: bool,
+    /// failures counts the jobs that the screen could not show.
+    failures: u64,
+}
+
+/// sample_takes returns the takes of an export with a players layer, a sky layer and a depth pass.
+priv fn sample_takes() -> Vec<LayerTake> {
+    [
+        LayerTake { layer: "players", pass: .Capture }, LayerTake { layer: "sky", pass: .Named("black") },
+        LayerTake { layer: "sky", pass: .White }, LayerTake { layer: "aov", pass: .Named("normal_ws") },
+    ]
+}
+
+/// expected_jobs returns the jobs of the sample export in order.
+priv fn expected_jobs() -> Vec<LayerWork> {
+    let takes = sample_takes()
+    [
+        .Take(takes[0].clone()), .Capture("players"), .Take(takes[1].clone()), .Take(takes[2].clone()), .Combine("sky"), .Take(takes[3].clone()),
+        .Restore("shot"),
+    ]
+}
+
+/// start_export returns the sample export after its first recording.
+priv fn start_export() -> ExportRun {
+    let jobs = LayerJobs.new()
+    jobs.pipeline.begin("shot", sample_takes())
+    assert jobs.advance(LayerConditions {}) == .Ok(.None)
+    assert jobs.pipeline.take_completed()
+    let planned = jobs.pipeline.clone()
+    ExportRun { jobs, planned, offer: .None, worker: .None, sent: [], is_recording: false, is_lost: false, failures: 0 }
+}
+
+/// offer_step asks for the next job and checks that a refusal changes nothing.
+priv fn offer_step(mut run: ExportRun, is_picking_bone: bool) {
+    let before = run.jobs.clone()
+    match run.jobs.advance(LayerConditions { is_recording: run.is_recording, is_picking_bone }) {
+        .Err(refusal) => { assert refusal == .PickingBone && is_picking_bone && run.jobs == before },
+        .Ok(offer) => {
+            if offer.is_none() {
+                assert run.jobs == before
+                return
+            }
+            assert run.offer.is_none() && !run.is_lost && !is_picking_bone && run.jobs.queue.is_busy()
+            run.planned = before.pipeline
+            run.offer = offer.clone()
+        },
+    }
+}
+
+/// worker_step runs the worker's job to its end.
+priv fn worker_step(mut run: ExportRun) {
+    let .Some(work) = run.worker.take() else { return }
+    if work is .Take(_) {
+        run.jobs.pipeline.take_started()
+        run.is_recording = true
+    }
+    if work is .Capture(_) || work is .Combine(_) { run.jobs.pipeline.build_completed() }
+    run.jobs.queue.finished(run.jobs.queue.last_id)
+}
+
+/// export_step applies an event.
+priv fn export_step(before: ExportRun, event: ExportEvent) -> ExportRun {
+    let run = before.clone()
+    match event {
+        .Advance => { offer_step(mut run, false) },
+        .AdvancePicking => { offer_step(mut run, true) },
+        .Shown => {
+            let .Some(offer) = run.offer.take() else { return before.clone() }
+            assert run.jobs.announced(offer.id + 1) == .None
+            assert run.jobs.announced(offer.id) == .Some(offer.work.clone()) && run.jobs.announced(offer.id) == .None
+            run.worker = .Some(offer.work.clone())
+            run.sent.push(offer.work.clone())
+        },
+        .ShowFails => {
+            if run.failures == 2 { return run }
+            let .Some(offer) = run.offer.take() else { return run }
+            run.failures += 1
+            run.jobs.announce_failed(offer.id)
+            assert run.jobs.pipeline == before.planned && !run.jobs.queue.is_busy()
+        },
+        .WorkerRuns => { worker_step(mut run) },
+        .WorkerLoses => { if run.worker.take().is_some() { run.is_lost = true } },
+        .Recorded => {
+            if !run.is_recording { return run }
+            run.is_recording = false
+            assert !run.jobs.pipeline.take_completed()
+        },
+    }
+    run
+}
+
+test "a layered export sends each job once and in order" {
+    // Try every order of refusals, failures and lost jobs.
+    let events: [ExportEvent; 7] = [.Advance, .AdvancePicking, .Shown, .ShowFails, .WorkerRuns, .WorkerLoses, .Recorded]
+    let expected = expected_jobs()
+    let runs = reach(start_export(), events, { run, event => export_step(run, event) })
+    assert runs.len() > 50
+
+    // Check the jobs that the worker got.
+    let finished: u64 = 0
+    for run in runs {
+        assert run.sent.len() <= expected.len()
+        for at in 0..run.sent.len() { assert run.sent[at] == expected[at] }
+        if run.is_lost { assert run.jobs.queue.is_busy() && run.offer.is_none() }
+
+        // The export ends, or something can still move it on.
+        let is_idle = run.offer.is_none() && run.worker.is_none() && !run.is_recording && !run.is_lost
+        if run.sent.len() == expected.len() && is_idle {
+            finished += 1
+            assert !run.jobs.pipeline.is_active() && !run.jobs.queue.is_busy()
+        } else if is_idle { assert run.jobs.pipeline.next(false) == .Some(expected[run.sent.len()].clone()) }
+    }
+    assert finished == 3
+}
+
+test "a layered export waits for the recorder" {
+    let run = start_export()
+    assert run.jobs.advance(LayerConditions { is_recording: true }) == .Ok(.None)
+    let offer = run.jobs.advance(LayerConditions {})
+    assert offer == .Ok(.Some(LayerOffer { id: 1, work: .Take(sample_takes()[0].clone()) }))
+    assert run.jobs.advance(LayerConditions {}) == .Ok(.None)
+}
+
+test "clearing an export drops a job that the worker does not have" {
+    let run = start_export()
+    let _ = run.jobs.advance(LayerConditions {})
+    run.jobs.clear()
+    assert run.jobs.announced(1) == .None && !run.jobs.queue.is_busy() && !run.jobs.pipeline.is_active()
+    run.jobs.announce_failed(1)
+    assert !run.jobs.pipeline.is_active()
+}
+
+test "closing the queue keeps the job in the plan" {
+    let run = start_export()
+    let _ = run.jobs.advance(LayerConditions {})
+    run.jobs.queue.close()
+    assert run.jobs.announced(1) == .None && run.jobs.pipeline == run.planned && !run.jobs.queue.is_busy()
+    assert run.jobs.advance(LayerConditions {}) == .Err(.Closed)
+}
+
+test "a failed take drops the export" {
+    let run = start_export()
+    run.jobs.pipeline.take_started()
+    assert run.jobs.pipeline.fail() && !run.jobs.pipeline.is_active()
+    assert !run.jobs.pipeline.fail() && run.jobs.advance(LayerConditions {}) == .Ok(.None)
+}
+
+test "each layer job has a label" {
+    assert [work.label() for work in expected_jobs()] == [
+        "Recording layer take", "Building players layer", "Recording layer take", "Recording layer take", "Building layer alpha", "Recording layer take",
+        "Restoring scene layers",
+    ]
+}

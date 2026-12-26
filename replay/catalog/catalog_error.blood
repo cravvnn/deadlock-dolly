@@ -1,0 +1,26 @@
+namespace dolly_replay.catalog
+
+/// SCHEMA_VERSION is the version of the saved catalog that this code reads and writes.
+pub const SCHEMA_VERSION: i64 = 2
+
+/// CatalogSchemaError says that a later version of Dolly saved the catalog.
+@derive(Copy, Eq)
+pub struct CatalogSchemaError {
+    /// found is the version of the saved catalog.
+    pub found: i64,
+}
+
+/// message returns the sentence shown to the user.
+pub fn CatalogSchemaError.message(error: CatalogSchemaError) -> str {
+    "Catalog schema version ${error.found} is newer than supported version $SCHEMA_VERSION."
+}
+
+/// EventsError says why the events of a replay cannot be read.
+@derive(Eq)
+pub struct EventsError {
+    /// detail is the sentence shown to the user.
+    pub detail: str,
+}
+
+/// unreadable returns the error with a sentence.
+priv fn unreadable(detail: str) -> EventsError { EventsError { detail: detail.clone() } }

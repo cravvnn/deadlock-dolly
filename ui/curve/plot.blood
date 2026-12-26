@@ -1,0 +1,113 @@
+namespace dolly_ui.curve
+
+/// ValueRange is the range of values that a plot shows.
+@derive(Copy, Eq)
+pub struct ValueRange {
+    /// low is the value at the bottom edge.
+    pub low: f64,
+    /// high is the value at the top edge.
+    pub high: f64,
+}
+
+/// PlotRect is the part of the canvas inside the axis labels, in device pixels.
+@derive(Copy, Eq)
+pub struct PlotRect {
+    /// left is the x of the left edge.
+    pub left: f64,
+    /// top is the y of the top edge.
+    pub top: f64,
+    /// right is the x of the right edge.
+    pub right: f64,
+    /// bottom is the y of the bottom edge.
+    pub bottom: f64,
+}
+
+/// PlotBounds maps times and values to canvas positions and back. It divides values by the largest magnitude first, so that
+/// a range that spans most of f64 cannot overflow.
+@derive(Copy, Eq)
+pub struct PlotBounds {
+    /// rect is the part of the canvas to draw in.
+    pub rect: PlotRect,
+    /// start is the time at the left edge, in seconds.
+    pub start: f64,
+    /// end is the time at the right edge, in seconds.
+    pub end: f64,
+    /// range holds the values at the bottom and top edges.
+    pub range: ValueRange,
+}
+
+/// plot_rect returns where to draw the plot on a canvas. A canvas that is too small gives a plot that runs past its edge.
+pub fn plot_rect(width: f64, height: f64, scale: f64) -> PlotRect {
+    PlotRect {
+        left: whole_px(scale, 52.0), top: whole_px(scale, 16.0), right: std.num.max(whole_px(scale, 76.0), width - whole_px(scale, 14.0)),
+        bottom: std.num.max(whole_px(scale, 47.0), height - whole_px(scale, 40.0)),
+    }
+}
+
+/// whole_px converts design pixels to whole device pixels.
+priv fn whole_px(scale: f64, design: f64) -> f64 { dolly_ui.even_px(scale, design).to_f64() }
+
+/// duration returns the visible time in seconds.
+pub fn PlotBounds.duration(plot: PlotBounds) -> f64 { plot.end - plot.start }
+
+/// magnitude returns the largest magnitude in the value range, and at least 1.
+priv fn PlotBounds.magnitude(plot: PlotBounds) -> f64 { std.num.max(std.num.max(plot.range.low.abs(), plot.range.high.abs()), 1.0) }
+
+/// x_at returns the canvas x of a time. An empty time range counts as one second.
+pub fn PlotBounds.x_at(plot: PlotBounds, time: f64) -> f64 {
+    let span = if plot.end > plot.start { plot.end - plot.start } else { 1.0 }
+    plot.rect.left + (time - plot.start) / span * (plot.rect.right - plot.rect.left)
+}
+
+/// y_at returns the canvas y of a value. An empty value range puts every value on the bottom edge.
+pub fn PlotBounds.y_at(plot: PlotBounds, value: f64) -> f64 {
+    // Measure the range.
+    let scale = plot.magnitude()
+    let low = plot.range.low / scale
+    let span = plot.range.high / scale - low
+    if span == 0.0 { return plot.rect.bottom }
+
+    // Place the value.
+    plot.rect.bottom - (value / scale - low) / span * (plot.rect.bottom - plot.rect.top)
+}
+
+/// point returns the canvas position of a value at a time.
+pub fn PlotBounds.point(plot: PlotBounds, time: f64, value: f64) -> (f64, f64) { (plot.x_at(time), plot.y_at(value)) }
+
+/// time_at returns the time at a canvas x. A plot without a width counts as one pixel wide.
+pub fn PlotBounds.time_at(plot: PlotBounds, x: f64) -> f64 {
+    let width = if plot.rect.right > plot.rect.left { plot.rect.right - plot.rect.left } else { 1.0 }
+    plot.start + (x - plot.rect.left) / width * (plot.end - plot.start)
+}
+
+/// value_at returns the value at a canvas y. A plot without a height gives the low value.
+pub fn PlotBounds.value_at(plot: PlotBounds, y: f64) -> f64 {
+    // Measure the plot.
+    let height = plot.rect.bottom - plot.rect.top
+    if height == 0.0 { return plot.range.low }
+    let scale = plot.magnitude()
+
+    // Read the value.
+    let low = plot.range.low / scale
+    scale * (low + (plot.rect.bottom - y) / height * (plot.range.high / scale - low))
+}
+
+/// range_of returns the lowest and highest of some values, or none for an empty list.
+priv fn range_of(values: [f64]) -> Option<ValueRange> {
+    if values.len() == 0 { return .None }
+    let range = ValueRange { low: values[0], high: values[0] }
+    for value in values { range = ValueRange { low: std.num.min(range.low, value), high: std.num.max(range.high, value) } }
+    .Some(range)
+}
+
+/// fit_range returns a range that shows some values with room around them. It is at least 2.6 times `least` high.
+priv fn fit_range(shown: ValueRange, least: f64) -> ValueRange {
+    // Measure in parts of the largest magnitude, so that nothing overflows.
+    let scale = std.num.max(std.num.max(shown.low.abs(), shown.high.abs()), 1.0)
+    let middle = (shown.low / scale + shown.high / scale) / 2.0
+    let span = std.num.max(std.num.max(shown.high / scale - shown.low / scale, 2.0 * least / scale), 1e-12)
+    let limit = std.f64.MAX / scale
+
+    // Leave room above and below.
+    ValueRange { low: std.num.max(-limit, middle - span * 0.65) * scale, high: std.num.min(limit, middle + span * 0.65) * scale }
+}

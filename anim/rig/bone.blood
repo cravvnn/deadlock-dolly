@@ -1,0 +1,81 @@
+namespace dolly_anim.rig
+
+/// BONE_KEY_BIT is the bit that every bone key has set, which tells it apart from the other row keys.
+pub const BONE_KEY_BIT: u32 = 0x80000000
+/// BONE_ANGLE is the range of each angle of a bone override in degrees.
+pub const BONE_ANGLE: dolly_anim.Range = dolly_anim.Range { low: -180.0, high: 180.0 }
+
+/// BoneKey identifies a bone by a hash of its name, so a pose fits every build of a model that keeps the name.
+@derive(Copy, Eq)
+pub struct BoneKey {
+    /// bits is the hash with BONE_KEY_BIT set.
+    priv bits: u32,
+}
+
+/// BonePose is the extra rotation of one bone.
+@derive(Copy, Eq)
+pub struct BonePose {
+    /// key identifies the bone.
+    pub key: BoneKey,
+    /// angles is the rotation about the character's axes in degrees.
+    pub angles: dolly_anim.cinema.Angles,
+}
+
+/// hash_name returns the 32-bit FNV-1a hash of a name in lower case.
+priv fn hash_name(name: str) -> u32 {
+    let hash: u32 = 2166136261
+    for byte in std.bytes.of_str(std.text.lower(name)) { hash = (hash ^ byte.to_u32()).wrapping_mul(16777619) }
+    hash
+}
+
+/// is_ascii reports whether a text holds only ASCII characters.
+priv fn is_ascii(text: str) -> bool {
+    for at in 0..text.len() {
+        if text.byte(at) > 127 { return false }
+    }
+    true
+}
+
+/// of_name returns the key of the bone with a name. Case does not matter.
+pub fn BoneKey.of_name(name: str) -> BoneKey fails { RigError } {
+    if name.is_empty() { fail invalid("A bone name is required") }
+    if !is_ascii(name) { fail invalid("A bone name must be ASCII") }
+    BoneKey { bits: hash_name(name) | BONE_KEY_BIT }
+}
+
+/// from_bits returns the key with a number, which must have bit 31 set.
+pub fn BoneKey.from_bits(bits: u32) -> BoneKey fails { RigError } {
+    if bits & BONE_KEY_BIT == 0 { fail invalid("A bone key must be a 32-bit value with bit 31 set") }
+    BoneKey { bits }
+}
+
+/// hex_digit returns the value of a lowercase hexadecimal digit.
+priv fn hex_digit(byte: u8) -> Option<u32> {
+    if byte >= '0' && byte <= '9' { return .Some((byte - '0').to_u32()) }
+    if byte >= 'a' && byte <= 'f' { return .Some((byte - 'a').to_u32() + 10) }
+    .None
+}
+
+/// parse reads the saved form of a key, or returns none for any other text.
+pub fn BoneKey.parse(text: str) -> Option<BoneKey> {
+    // Read eight lowercase hexadecimal digits.
+    if text.len() != 8 { return .None }
+    let bits: u32 = 0
+    for at in 0..8 {
+        let .Some(digit) = hex_digit(text.byte(at)) else { return .None }
+        bits = bits << 4 | digit
+    }
+
+    // A smaller number is not a bone key.
+    if bits & BONE_KEY_BIT == 0 { .None } else { .Some(BoneKey { bits }) }
+}
+
+/// to_bits returns the number of the key.
+pub fn BoneKey.to_bits(key: BoneKey) -> u32 { key.bits }
+
+/// text returns the saved form, which is eight lowercase hexadecimal digits.
+pub fn BoneKey.text(key: BoneKey) -> str {
+    let block = std.bytes.Bytes.with_capacity(4)
+    block.push_u32_be(key.bits)
+    std.enc.hex_str(block)
+}

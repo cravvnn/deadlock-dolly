@@ -1,0 +1,150 @@
+namespace dolly_replay.to_stage
+
+test "a name or a number finds the model of a hero" {
+    let cases: Vec<(str, HeroId, str, Option<str>)> = [
+        ("hero_atlas", HeroId.Name(""), "", .Some("models/heroes_wip/abrams/abrams.vmdl_c")),
+        ("Abrams", HeroId.Name(""), "", .Some("models/heroes_wip/abrams/abrams.vmdl_c")),
+        ("", HeroId.Number(6), "", .Some("models/heroes_wip/abrams/abrams.vmdl_c")),
+        ("", HeroId.Name("6"), "", .Some("models/heroes_wip/abrams/abrams.vmdl_c")),
+        ("", HeroId.Name("006"), "", .Some("models/heroes_wip/abrams/abrams.vmdl_c")),
+        ("hero_orion", HeroId.Name(""), "", .Some("models/heroes_staging/archer/archer.vmdl_c")),
+        ("Grey Talon", HeroId.Name(""), "", .Some("models/heroes_staging/archer/archer.vmdl_c")),
+        ("Seven", HeroId.Name(""), "", .Some("models/heroes_staging/gigawatt_prisoner/gigawatt_prisoner.vmdl_c")),
+        ("Mo & Krill", HeroId.Name(""), "", .Some("models/heroes_staging/digger/digger.vmdl_c")),
+        ("Lady Geist", HeroId.Name(""), "", .Some("models/heroes_wip/geist/geist.vmdl_c")),
+        ("citadel_hero_haze", HeroId.Name(""), "", .Some("models/heroes_staging/haze/haze.vmdl_c")),
+        ("  HAZE ", HeroId.Name(""), "", .Some("models/heroes_staging/haze/haze.vmdl_c")),
+        ("haze", HeroId.Number(6), "", .Some("models/heroes_wip/abrams/abrams.vmdl_c")),
+        ("unknown_nonexistent_hero", HeroId.Name(""), "", .None),
+        ("", HeroId.Number(5), "", .None),
+    ]
+    let wrong: Vec<str> = []
+    for (name, id, model_path, expected) in cases {
+        let query = HeroQuery { name: name.clone(), id: id.clone(), model_path: model_path.clone() }
+        let actual = resolve_hero_model(query, [])
+        if actual != expected {
+            wrong.push("hero model failed for name=${name} model_path=${model_path}")
+        }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "a path or the catalog finds the model of a hero" {
+    // A hero that is newer than Dolly comes from the catalog, and its weapon does not count.
+    let catalog: Vec<str> = ["models/heroes_wip/newguy/newguy_gun.vmdl_c", "models/heroes_wip/newguy/newguy.vmdl"]
+    assert resolve_hero_model(HeroQuery { name: "hero_newguy" }, catalog) == .Some("models/heroes_wip/newguy/newguy.vmdl_c")
+    assert resolve_hero_model(HeroQuery { name: "newguy_gun" }, catalog) == .None
+
+    // A path must be plain and name a character.
+    let cases: Vec<(str, HeroId, str, Option<str>)> = [
+        ("", HeroId.Name(""), "x/haze.vmdl", .Some("models/heroes_staging/haze/haze.vmdl_c")),
+        ("", HeroId.Name(""), "models\\dolly_stock\\heroes_staging\\haze\\haze.vmdl", .Some("models/heroes_staging/haze/haze.vmdl_c")),
+        ("Abrams", HeroId.Name(""), "models/heroes_staging/haze/haze.vmdl_c", .Some("models/heroes_staging/haze/haze.vmdl_c")),
+        ("", HeroId.Name(""), "../haze.vmdl_c", .None),
+        ("", HeroId.Name(""), "custom/haze.vmdl_c", .None),
+        ("", HeroId.Name(""), "addons/mod/haze.vmdl_c", .None),
+        ("", HeroId.Name(""), "/haze.vmdl_c", .None),
+        ("", HeroId.Name(""), "models/error.vmdl_c", .None),
+        ("", HeroId.Name(""), "models/props_street/barrel_01.vmdl_c", .None),
+        ("", HeroId.Name(""), "models/heroes_staging/astro/astro_hat.vmdl_c", .None),
+        ("", HeroId.Name(""), "models/heroes_staging//haze/haze.vmdl_c", .Some("models/heroes_staging/haze/haze.vmdl_c")),
+    ]
+    let wrong: Vec<str> = []
+    for (name, id, model_path, expected) in cases {
+        let query = HeroQuery { name: name.clone(), id: id.clone(), model_path: model_path.clone() }
+        let actual = resolve_hero_model(query, [])
+        if actual != expected {
+            wrong.push("hero path failed for name=${name} model_path=${model_path}")
+        }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "a hero shows the name that players know" {
+    let cases: Vec<(str, HeroId, str, str)> = [
+        ("hero_atlas", HeroId.Name(""), "", "Abrams"),
+        ("hero_orion", HeroId.Name(""), "", "Grey Talon"),
+        ("", HeroId.Name(""), "models/heroes_staging/ghost/ghost.vmdl_c", "Lady Geist (Legacy)"),
+        ("", HeroId.Name(""), "models/heroes_wip/werewolf/transform/werewolf_transform.vmdl_c", "Silver (Transformed)"),
+        ("hero_new_guy", HeroId.Name(""), "", "New Guy"),
+        (" Somebody ", HeroId.Name(""), "", "Somebody"),
+        ("", HeroId.Number(999), "", "Hero 999"),
+        ("", HeroId.Number(6), "models/heroes_wip/newguy/newguy.vmdl_c", "Abrams"),
+        ("", HeroId.Name(" odd "), "", "odd"),
+        ("", HeroId.Name(""), "", "Hero"),
+    ]
+    let wrong: Vec<str> = []
+    for (name, id, model_path, expected) in cases {
+        let query = HeroQuery { name: name.clone(), id: id.clone(), model_path: model_path.clone() }
+        let actual = hero_display_name(query)
+        if actual != expected {
+            wrong.push("hero display failed for name=${name} model_path=${model_path}: got ${actual}, expected ${expected}")
+        }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "the path, the class or the kind finds the model of an entity" {
+    let cases: Vec<(str, str, str, Option<Vec<str>>, Option<str>)> = [
+        ("npc_boss_tier2", "", "", .None, .Some("models/npc/boss_tier_02_sun_walker_v2/boss_tier_02_sun_walker.vmdl_c")),
+        ("npc_trooper_neutral", "", "", .None, .Some("models/npc/neutral_drain_creature/neutral_drain_creature.vmdl_c")),
+        ("npc_trooper_neutral_node", "", "", .None, .Some("models/npc_units/troopers/amber_trooper_01/amber_trooper_01.vmdl_c")),
+        ("", "walker", "", .None, .Some("models/npc/boss_tier_02_sun_walker_v2/boss_tier_02_sun_walker.vmdl_c")),
+        ("", "npc", "", .None, .None),
+        ("npc_turret", "walker", "", .None, .Some("models/heroes_wip/mcginnis/turret/turret.vmdl_c")),
+        ("", "", "models\\props\\a.vmdl", .None, .Some("models/props/a.vmdl_c")),
+        ("", "", "props/a.vmdl_c", .None, .None),
+        ("", "mid_boss", "models/a.vmdl_c", .Some(["MODELS/NPC/MIDBOSS/MIDBOSS.vmdl_c"]), .Some("models/npc/midboss/midboss.vmdl_c")),
+        ("", "", "models/a.vmdl_c", .Some([]), .Some("models/a.vmdl_c")),
+    ]
+    let wrong: Vec<str> = []
+    for (designer, kind, model_path, catalog, expected) in cases {
+        let query = EntityQuery { kind: kind.clone(), designer_name: designer.clone(), model_path: model_path.clone(), display_name: "" }
+        let actual = resolve_entity_model(query, catalog.clone())
+        if actual != expected {
+            wrong.push("entity model failed for designer=${designer} kind=${kind} model=${model_path}")
+        }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "an entity shows its own name or one for its model" {
+    let cases: Vec<(str, str, str, str, str)> = [
+        ("", "", "models/npc/patron_sapphire/p.vmdl_c", "", "Sapphire Patron"),
+        ("walker", "", "models/npc/boss_defense/boss_defense.vmdl_c", "", "Base Guardian"),
+        ("npc", "", "", "", "NPC"),
+        ("odd", "", "models/props/big_old_barrel.vmdl_c", "", "Big Old Barrel"),
+        ("odd", "func_door", "", "", "Func Door"),
+        ("", "", "", "", "Scene Prop"),
+        ("walker", "", "", " Big Bob ", "Big Bob"),
+    ]
+    let wrong: Vec<str> = []
+    for (kind, designer, model_path, display, expected) in cases {
+        let query = EntityQuery { kind: kind.clone(), designer_name: designer.clone(), model_path: model_path.clone(), display_name: display.clone() }
+        let actual = entity_display_name(query)
+        if actual != expected {
+            wrong.push("entity display failed for kind=${kind} designer=${designer} model=${model_path}: got ${actual}, expected ${expected}")
+        }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "a stage is on midtown or in the hideout" {
+    let cases: Vec<(str, str)> = [
+        ("dl_midtown", "dl_midtown"),
+        ("street_test", "dl_midtown"),
+        ("dl_hideout", "dl_hideout"),
+        ("hideout", "dl_hideout"),
+        ("DL Hideout", "dl_hideout"),
+        ("", "dl_midtown"),
+        ("some_custom_replay_map", "dl_midtown"),
+    ]
+    let wrong: Vec<str> = []
+    for (map, expected) in cases {
+        let actual = normalize_stage_map(map.clone())
+        if actual != expected {
+            wrong.push("map normalization failed for ${map}: got ${actual}, expected ${expected}")
+        }
+    }
+    assert std.text.join(wrong, "; ") == ""
+}

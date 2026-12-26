@@ -1,0 +1,192 @@
+namespace dolly_media.blender_rig
+
+/// skeleton_of returns a skeleton from names, parents and places. An empty parent means none.
+priv fn skeleton_of(rows: Vec<(str, str, [f64; 3])>) -> Skeleton {
+    let names: Vec<str> = [row.0.clone() for row in rows]
+    let bones: Vec<SkeletonBone> = []
+    for (name, parent, head) in rows {
+        let at: Option<u64> = .None
+        for i in 0..names.len() { if names[i] == parent { at = .Some(i) } }
+        bones.push(SkeletonBone { name: name.clone(), parent: at, head: Vector { x: head[0], y: head[1], z: head[2] } })
+    }
+    Skeleton { bones }
+}
+
+/// hero_rows returns the bones of a small hero. The right side mirrors the left one.
+priv fn hero_rows() -> Vec<(str, str, [f64; 3])> {
+    // These are the bones of the middle and the left.
+    let rows: Vec<(str, str, [f64; 3])> = [
+        ("pelvis", "", [0.0, 0.0, 1.15]), ("spine_0", "pelvis", [0.0, 0.0, 1.25]), ("spine_1", "spine_0", [0.0, 0.02, 1.55]),
+        ("neck_0", "spine_1", [0.0, 0.02, 1.82]), ("head", "neck_0", [0.0, -0.02, 1.98]), ("eye_0_L", "head", [0.04, -0.09, 2.04]),
+        ("eye_0_R", "head", [-0.04, -0.09, 2.04]), ("jaw_0", "head", [0.0, -0.06, 1.92]), ("glasses_main_0", "head", [0.0, -0.1, 2.04]),
+        ("coat_0", "pelvis", [0.0, 0.14, 1.0]), ("weapon_hand_R", "hand_R", [-0.48, -0.1, 1.25]), ("clavicle_L", "spine_1", [0.04, 0.0, 1.76]),
+        ("arm_upper_L", "clavicle_L", [0.2, 0.02, 1.72]), ("arm_lower_L", "arm_upper_L", [0.36, 0.06, 1.44]),
+        ("arm_lower_L_TWIST", "arm_lower_L", [0.42, 0.0, 1.32]), ("hand_L", "arm_lower_L", [0.48, -0.04, 1.22]),
+        ("finger_index_0_L", "hand_L", [0.5, -0.1, 1.15]), ("finger_index_1_L", "finger_index_0_L", [0.51, -0.14, 1.1]),
+        ("finger_index_2_L", "finger_index_1_L", [0.51, -0.17, 1.06]), ("leg_upper_L", "pelvis", [0.14, 0.0, 1.08]),
+        ("leg_lower_L", "leg_upper_L", [0.16, -0.05, 0.62]), ("ankle_L", "leg_lower_L", [0.17, 0.04, 0.16]), ("ball_L", "ankle_L", [0.18, -0.08, 0.04]),
+    ]
+    let all: Vec<(str, str, [f64; 3])> = []
+    for (name, parent, head) in rows { all.push((name.clone(), parent.clone(), head)) }
+
+    // Mirror the limbs.
+    for (name, parent, head) in rows {
+        if name == "eye_0_L" || !name.contains("_L") { continue }
+        all.push((name.replace("_L", "_R"), parent.replace("_L", "_R"), [-head[0], head[1], head[2]]))
+    }
+    all
+}
+
+/// without returns the rows without some bones.
+priv fn without(rows: Vec<(str, str, [f64; 3])>, names: Vec<str>) -> Vec<(str, str, [f64; 3])> {
+    let kept: Vec<(str, str, [f64; 3])> = []
+    for (name, parent, head) in rows { if !names.contains(name) { kept.push((name.clone(), parent.clone(), head)) } }
+    kept
+}
+
+/// bone_named returns a bone of the rig, or a bone without a name.
+priv fn bone_named(plan: RigPlan, name: str) -> RigBone {
+    for bone in plan.bones { if bone.name == name { return bone.clone() } }
+    RigBone { name: "", parent: "" }
+}
+
+/// links_of returns the links of a bone.
+priv fn links_of(plan: RigPlan, name: str) -> Vec<RigLink> { [link.clone() for link in plan.links if link.bone == name] }
+
+/// is_near says whether a place is where the Python version puts it.
+priv fn is_near(place: Vector, x: f64, y: f64, z: f64) -> bool { length(minus(place, Vector { x, y, z })) < 0.00003 }
+
+test "a hero gets the rig of the Python version" {
+    // Compare the numbers that the Python version reports.
+    let plan = RigPlan.build(skeleton_of(hero_rows()), "TestHero", false)?
+    let numbers = "\"source_bones\":35,\"controls\":50,\"driven_deforms\":35,\"limbs\":[\"arm_L\",\"arm_R\",\"leg_L\",\"leg_R\"]"
+    let start = "{\"rigged\":true,\"hero_name\":\"TestHero\""
+    assert std.json.encode(plan.report_json()) == "$start,$numbers,\"has_eyes\":true,\"has_jaw\":true,\"weapons\":1,\"cloth_chains\":1,\"face_extra\":1}"
+
+    // Compare places that Blender showed after the Python version built the rig: first the start of a bone, then its end.
+    let places: Vec<(str, [f64; 6])> = [
+        ("CTRL_Root", [0.0, 0.0, 0.0, 0.0, -0.52191, 0.0]), ("CTRL_Eyes_Target", [0.0, -0.61191, 2.04, 0.0, -0.69732, 2.04]),
+        ("CTRL_Elbow_Pole_L", [0.42798, 0.29794, 1.33803, 0.42798, 0.38334, 1.33803]), ("CTRL_Knee_Pole_R", [-0.19652, -0.56128, 0.62, -0.19652, -0.65617, 0.62]),
+        ("CTRL_Foot_IK_L", [0.17, 0.04, 0.0, 0.19418, -0.25022, 0.0]), ("CTRL_FootRoll_L", [0.15897, 0.17239, 0.07591, 0.16842, 0.05891, 0.07591]),
+        ("MCH_ToeTip_Pivot_L", [0.18788, -0.17457, 0.0, 0.19418, -0.25022, 0.0]), ("CTRL_Hand_IK_R", [-0.48, -0.04, 1.22, -0.50288, -0.10864, 1.13992]),
+        ("CTRL_Fingers_Curl_L", [0.57799, -0.07775, 1.17596, 0.60012, -0.14414, 1.0985]), ("CTRL_Finger_index_2_L", [0.51, -0.17, 1.06, 0.51, -0.18822, 1.03571]),
+        ("CTRL_Sec_coat_0", [0.0, 0.14, 1.0, 0.0, 0.19827, 0.93756]), ("CTRL_Prop_weapon_hand_R", [-0.48, -0.1, 1.25, -0.48, -0.21883, 1.30941]),
+    ]
+    for (name, p) in places {
+        let bone = bone_named(plan, name)
+        assert bone.name == name && is_near(bone.head, p[0], p[1], p[2]) && is_near(bone.tail, p[3], p[4], p[5])
+    }
+}
+
+test "every name in a plan exists" {
+    // A parent comes first, and a copied bone is in the skeleton.
+    let plan = RigPlan.build(skeleton_of(hero_rows()), "TestHero", false)?
+    let known: Set<str> = Set.new()
+    for bone in plan.bones {
+        assert bone.parent.is_empty() == (bone.name == "CTRL_Root") && (bone.parent.is_empty() || known.contains(bone.parent))
+        assert bone.copied.is_empty() || plan.skeleton.bones.any({ source => source.name == bone.copied })
+        assert known.insert(bone.name.clone())
+    }
+
+    // Links go between bones that are there, and switches are properties.
+    for bone in plan.skeleton.bones { assert known.insert(bone.name.clone()) }
+    for link in plan.links {
+        assert known.contains(link.bone) && (link.target.is_empty() || known.contains(link.target)) && (link.pole.is_empty() || known.contains(link.pole))
+        assert link.switch.is_empty() || plan.switches.any({ switch => switch.name == link.switch })
+    }
+    assert plan.binds.len() == plan.skeleton.bones.len() && plan.bones.len() > 100 && plan.links.len() > 60
+}
+
+test "an animation plays until the person takes over" {
+    let resting = RigPlan.build(skeleton_of(hero_rows()), "A", false)?
+    let moving = RigPlan.build(skeleton_of(hero_rows()), "A", true)?
+    assert resting.switches[0].name == "dolly_rig_influence" && resting.switches[0].value == 1.0 && moving.switches[0].value == 0.0
+    assert resting.bones == moving.bones && resting.links == moving.links
+}
+
+test "a thing without a pelvis gets a minimal rig" {
+    let plan = RigPlan.build(skeleton_of([("base", "", [0.0, 0.0, 0.0]), ("gun_yaw", "base", [0.0, 0.0, 0.5])]), "Turret", false)?
+    assert plan.is_minimal && plan.bones.is_empty() && plan.links.is_empty() && plan.switches.len() == 3
+    assert std.json.encode(plan.report_json()) == "{\"rigged\":true,\"minimal\":true,\"controls\":2}"
+    assert std.json.encode(plan.sidebar_json()) == "{\"hero_name\":\"Turret\",\"limbs\":{},\"ctrl_to_deform\":[]}"
+}
+
+test "missing bones leave out what needs them" {
+    // Without the ball, a leg has no toes. Without the shin, there is no leg. Without fingers, nothing curls.
+    let missing: Vec<str> = ["ball_L", "leg_lower_R", "finger_index_0_R", "finger_index_1_R", "finger_index_2_R", "clavicle_L", "jaw_0", "eye_0_L"]
+    let plan = RigPlan.build(skeleton_of(without(hero_rows(), missing)), "A", false)?
+    assert [limb.name.clone() for limb in plan.limbs] == ["arm_L", "arm_R", "leg_L"]
+    let absent: Vec<str> = ["CTRL_Toe_FK_L", "CTRL_Toe_IK_L", "MCH_Toe_L", "CTRL_Fingers_Curl_R", "CTRL_Clavicle_L", "CTRL_Jaw", "CTRL_Eyes_Target"]
+    for name in absent { assert bone_named(plan, name).name == "" }
+    assert plan.limbs[2].toe == "" && plan.limbs[2].controls.len() == 3 && plan.limbs[2].parts.len() == 3 && !plan.has_eyes && !plan.has_jaw
+
+    // The arm then hangs from the chest, and the ball gets a place on the floor in front of the ankle.
+    assert bone_named(plan, "CTRL_UpperArm_FK_L").parent == "CTRL_Chest" && bone_named(plan, "CTRL_UpperArm_FK_R").parent == "CTRL_Clavicle_R"
+    assert is_near(bone_named(plan, "MCH_Ball_Pivot_L").head, 0.17, 0.04 - 0.16 * 2.23 / 2.35, 0.04 * 2.23 / 2.35)
+
+    // A hero can be a pelvis and nothing else.
+    let alone = RigPlan.build(skeleton_of([("Hips", "", [0.0, 0.0, 0.5])]), "A", false)?
+    assert [bone.name.clone() for bone in alone.bones] == ["CTRL_Root", "CTRL_COG", "CTRL_Pelvis", "MCH_BIND_Hips"]
+}
+
+test "loose bones follow the nearest bone with a control" {
+    // Add a gun with a part, a tail below a bone without a family, and a bone whose name has no room for a prefix.
+    let rows = hero_rows()
+    let long = "coat_${"x".repeat(49)}"
+    let more: Vec<(str, str, [f64; 3])> = [
+        ("gun_0", "hand_L", [0.5, -0.2, 1.2]), ("trigger", "gun_0", [0.5, -0.22, 1.15]), ("mystery", "pelvis", [0.3, 0.3, 1.0]), ("tail_0", "mystery", [0.0, 0.2, 1.0]),
+        ("tip", "tail_0", [0.0, 0.4, 1.0]), ("page_helper_0", "pelvis", [0.0, 0.0, 1.0]), ("card", "", [0.0, 0.0, 1.0]), (long.clone(), "pelvis", [0.0, 0.1, 1.0]),
+        (long[0..53].clone(), "pelvis", [0.0, 0.1, 1.0]),
+    ]
+    for (name, parent, head) in more { rows.push((name.clone(), parent.clone(), head)) }
+    let plan = RigPlan.build(skeleton_of(rows), "A", false)?
+
+    // A bone without a family takes the one of its parent.
+    let parents: Vec<(str, str)> = [
+        ("CTRL_Prop_gun_0", "MCH_Hand_L"), ("CTRL_Prop_trigger", "CTRL_Prop_gun_0"), ("CTRL_Sec_tail_0", "CTRL_Pelvis"), ("CTRL_Sec_tip", "CTRL_Sec_tail_0"),
+        ("CTRL_Prop_card", "CTRL_Root"), ("CTRL_Sec_${long[0..53]}", "CTRL_Pelvis"),
+    ]
+    for (name, parent) in parents { assert bone_named(plan, name).parent == parent }
+    for name in ["mystery", "page_helper_0", long] { assert !plan.binds.any({ bind => bind.deform == name }) }
+    assert plan.props == 3 && plan.cloths == 5 && plan.faces == 1 && bone_named(plan, "CTRL_Prop_trigger").layer == .Cloth
+
+    // Names must fit in Blender.
+    for bone in plan.bones { assert bone.name.len() <= 63 }
+}
+
+test "twist bones turn with the hand and the head" {
+    // Add the other kinds of twist bones.
+    let rows = hero_rows()
+    let more: Vec<(str, str, [f64; 3])> = [
+        ("arm_lower_L_TWIST1", "arm_lower_L", [0.45, 0.0, 1.28]), ("arm_upper_L_TWIST", "arm_upper_L", [0.28, 0.04, 1.58]),
+        ("leg_upper_R_TWIST", "leg_upper_R", [-0.15, 0.0, 0.9]), ("neck_0_twist", "neck_0", [0.0, 0.0, 1.9]), ("leg_lower_L_TWIST", "leg_lower_L", [0.15, 0.0, 0.4]),
+    ]
+    for (name, parent, head) in more { rows.push((name.clone(), parent.clone(), head)) }
+    let plan = RigPlan.build(skeleton_of(rows), "A", false)?
+
+    // Compare what turns them and how much.
+    let turned: Vec<(str, str, f64)> = [
+        ("MCH_TWIST_arm_lower_L_TWIST", "MCH_Hand_L", 0.35), ("MCH_TWIST_arm_lower_L_TWIST1", "MCH_Hand_L", 0.55), ("MCH_TWIST_neck_0_twist", "CTRL_Head", 0.5),
+    ]
+    for (name, target, strength) in turned {
+        assert links_of(plan, name) == [RigLink { bone: name.clone(), target: target.clone(), kind: .CopyTwist, name: "Dolly_Twist", strength }]
+    }
+
+    // The others only follow their limb. The shin has no twist.
+    assert bone_named(plan, "MCH_TWIST_arm_upper_L_TWIST").parent == "MCH_UpperArm_L" && links_of(plan, "MCH_TWIST_arm_upper_L_TWIST").is_empty()
+    assert bone_named(plan, "MCH_TWIST_leg_upper_R_TWIST").parent == "MCH_Thigh_R" && bone_named(plan, "MCH_TWIST_leg_lower_L_TWIST").name == ""
+}
+
+test "a limb mixes its two ways of moving" {
+    // The single controls come first, so the target wins when its switch is on.
+    let plan = RigPlan.build(skeleton_of(hero_rows()), "A", false)?
+    let mixed = links_of(plan, "MCH_Foot_L")
+    assert mixed.len() == 2 && mixed[0].target == "CTRL_Foot_FK_L" && mixed[0].switch == ""
+    assert mixed[1].target == "MCH_Ankle_IK_Target_L" && mixed[1].switch == "leg_ik_L"
+    let reach = links_of(plan, "MCH_LowerArm_IK_R")
+    assert reach == [RigLink { bone: "MCH_LowerArm_IK_R", target: "CTRL_Hand_IK_R", pole: "CTRL_Elbow_Pole_R", kind: .Reach }]
+
+    // The thumb would curl less than the other fingers, and the middle part curls most.
+    let strengths: Vec<f64> = [links_of(plan, "CTRL_Finger_index_${i}_L")[0].strength for i in 0..3]
+    assert strengths == [0.7, 1.0, 0.85]
+}

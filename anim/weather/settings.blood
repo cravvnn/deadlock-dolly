@@ -1,0 +1,171 @@
+namespace dolly_anim.weather
+
+/// Color is a color whose channels run from 0 to 1.
+@derive(Copy, Eq)
+pub struct Color {
+    /// r is the red channel.
+    pub r: f64,
+    /// g is the green channel.
+    pub g: f64,
+    /// b is the blue channel.
+    pub b: f64,
+}
+
+/// WeatherSettings is a shot's weather, lens rain, fog and sky.
+@derive(Eq)
+pub struct WeatherSettings {
+    /// preset is the recipe that the other weather values started from.
+    pub preset: WeatherPreset = WeatherPreset.Off,
+    /// intensity scales the whole effect.
+    pub intensity: f64 = 1.0,
+    /// wind_direction is where the wind blows toward in degrees, with 0 along X and 90 along Y.
+    pub wind_direction: f64 = 30.0,
+    /// wind_speed is the speed of the wind.
+    pub wind_speed: f64 = 180.0,
+    /// gusts is the strength of the gusts.
+    pub gusts: f64 = 1.0,
+    /// coating is how much settles on surfaces.
+    pub coating: f64 = 0.0,
+    /// height_ceiling is the height of the weather.
+    pub height_ceiling: f64 = 180.0,
+    /// build_up is the time in seconds over which the coating settles.
+    pub build_up: f64 = 0.0,
+    /// flake_size scales the particles.
+    pub flake_size: f64 = 1.0,
+    /// density scales their number.
+    pub density: f64 = 1.0,
+    /// hero_wakes lets heroes stir the air.
+    pub hero_wakes: bool = true,
+    /// include_in_effects renders the weather in the effects pass.
+    pub include_in_effects: bool = true,
+    /// lens_rain puts drops on the lens.
+    pub lens_rain: bool = false,
+    /// hero_tracks lets heroes leave tracks in the coating.
+    pub hero_tracks: bool = true,
+    /// quality is the rendering quality.
+    pub quality: Quality = Quality.Standard,
+    /// lens_amount is the amount of drops.
+    pub lens_amount: f64 = 0.35,
+    /// lens_size is the size of the drops.
+    pub lens_size: f64 = 1.0,
+    /// lens_slide is how fast they slide.
+    pub lens_slide: f64 = 1.0,
+    /// lens_trails is the length of the trails they leave.
+    pub lens_trails: f64 = 0.35,
+    /// lens_refraction is how strongly they bend the picture.
+    pub lens_refraction: f64 = 0.75,
+    /// lens_softness blurs their edges.
+    pub lens_softness: f64 = 0.5,
+    /// lens_motion_reaction is how much camera motion moves them.
+    pub lens_motion_reaction: f64 = 0.0,
+    /// wet_ground is how wet the ground looks, even without weather.
+    pub wet_ground: f64 = 0.0,
+    /// fog_color is the color of the fog.
+    pub fog_color: Color = Color { r: 0.72, g: 0.78, b: 0.86 },
+    /// fog_alpha is the opacity of the fog, or zero for none.
+    pub fog_alpha: f64 = 0.0,
+    /// fog_start is the distance at which the fog starts.
+    pub fog_start: f64 = 200.0,
+    /// fog_end is the distance at which it is full.
+    pub fog_end: f64 = 4000.0,
+    /// fog_clear_indoors keeps the fog out of buildings.
+    pub fog_clear_indoors: bool = false,
+    /// sky is the sky behind the map.
+    pub sky: Sky = Sky.Off,
+    /// sky_path is the image of a custom sky, which stays while another sky is chosen.
+    pub sky_path: str = "",
+    /// sky_yaw rotates the sky in degrees.
+    pub sky_yaw: f64 = 0.0,
+    /// sky_exposure scales the brightness of the sky.
+    pub sky_exposure: f64 = 1.0,
+    /// sky_tint colors the sky.
+    pub sky_tint: Color = Color { r: 1.0, g: 1.0, b: 1.0 },
+}
+
+/// from_preset returns the settings that a preset starts with.
+pub fn WeatherSettings.from_preset(preset: WeatherPreset) -> WeatherSettings { (WeatherSettings {}).with_preset(preset) }
+
+/// with_preset switches to a preset and its wind, coating and height, and keeps every other choice.
+pub fn WeatherSettings.with_preset(settings: WeatherSettings, preset: WeatherPreset) -> WeatherSettings {
+    // Take the preset's own values.
+    let out = settings.clone()
+    out.preset = preset
+    out.wind_speed = PRESETS[preset.index().to_u64()].wind_speed
+    out.gusts = PRESETS[preset.index().to_u64()].gusts
+    out.coating = PRESETS[preset.index().to_u64()].coating
+    out.height_ceiling = PRESETS[preset.index().to_u64()].height_ceiling
+    out
+}
+
+/// with_fog_reset removes the fog and keeps the sky.
+pub fn WeatherSettings.with_fog_reset(settings: WeatherSettings) -> WeatherSettings {
+    // Take the fog of an untouched shot.
+    let fresh = WeatherSettings {}
+    let out = settings.clone()
+    out.fog_color = fresh.fog_color
+    out.fog_alpha = fresh.fog_alpha
+    out.fog_start = fresh.fog_start
+    out.fog_end = fresh.fog_end
+    out.fog_clear_indoors = fresh.fog_clear_indoors
+    out
+}
+
+/// with_sky_reset restores the map's own sky and keeps the fog.
+pub fn WeatherSettings.with_sky_reset(settings: WeatherSettings) -> WeatherSettings {
+    // Take the sky of an untouched shot.
+    let fresh = WeatherSettings {}
+    let out = settings.clone()
+    out.sky = fresh.sky
+    out.sky_path = ""
+    out.sky_yaw = fresh.sky_yaw
+    out.sky_exposure = fresh.sky_exposure
+    out.sky_tint = fresh.sky_tint
+    out
+}
+
+/// is_enabled reports whether there is any weather, apart from fog, sky and wet ground.
+pub fn WeatherSettings.is_enabled(settings: WeatherSettings) -> bool { settings.preset != .Off }
+
+/// fog_on reports whether the fog is visible.
+pub fn WeatherSettings.fog_on(settings: WeatherSettings) -> bool { settings.fog_alpha > 0.0 }
+
+/// sky_on reports whether another sky replaces the map's. A custom sky needs its image.
+pub fn WeatherSettings.sky_on(settings: WeatherSettings) -> bool { settings.sky != .Off && (settings.sky != .Custom || settings.sky_path != "") }
+
+/// atmosphere_used reports whether the shot changes any fog or sky setting, and so must save them.
+pub fn WeatherSettings.atmosphere_used(settings: WeatherSettings) -> bool { settings != settings.with_fog_reset().with_sky_reset() }
+
+/// lens_used reports whether the shot changes any lens rain setting, and so must save them.
+pub fn WeatherSettings.lens_used(settings: WeatherSettings) -> bool {
+    let fresh = WeatherSettings {}
+    let shape = settings.lens_size != fresh.lens_size || settings.lens_slide != fresh.lens_slide || settings.lens_trails != fresh.lens_trails
+    let look = settings.lens_amount != fresh.lens_amount || settings.lens_refraction != fresh.lens_refraction || settings.lens_softness != fresh.lens_softness
+    settings.lens_rain || settings.lens_motion_reaction > 0.0 || shape || look
+}
+
+/// tracks_shown reports whether heroes leave visible tracks, which needs a coating that takes them or wet ground.
+pub fn WeatherSettings.tracks_shown(settings: WeatherSettings) -> bool {
+    let coated = PRESETS[settings.preset.index().to_u64()].shows_tracks && settings.coating > 0.0
+    settings.hero_tracks && (coated || settings.wet_ground > 0.0)
+}
+
+/// surface_extras reports whether the lens block needs its longer form.
+pub fn WeatherSettings.surface_extras(settings: WeatherSettings) -> bool { settings.lens_motion_reaction > 0.0 || settings.wet_ground > 0.0 }
+
+/// legacy_particle_weather returns the weather that replaces a retired snow or rain particle effect, or none for any other effect.
+pub fn legacy_particle_weather(particle: str, intensity: f64) -> Option<WeatherSettings> {
+    // Find the preset that looks like the old effect.
+    let preset: WeatherPreset = match particle {
+        "snow_flakes" => .LightSnow,
+        "snow_long_fall" => .LightSnow,
+        "snow_machine" => .LightSnow,
+        "snow_heavy" => .Blizzard,
+        "rain" => .RainStorm,
+        _ => { return .None },
+    }
+
+    // Hold the old intensity to the weather's range.
+    let settings = WeatherSettings.from_preset(preset)
+    settings.intensity = if intensity < INTENSITY.low { INTENSITY.low } else if intensity > INTENSITY.high { INTENSITY.high } else { intensity }
+    .Some(move settings)
+}

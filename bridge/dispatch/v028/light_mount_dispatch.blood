@@ -1,0 +1,78 @@
+namespace dolly_bridge
+
+/// LightMountEdit represents one decoded Action 262 (scene_sandbox_light_mount) operation.
+@derive(Eq)
+pub enum LightMountEdit {
+    /// Mount sets mount mode, target UID, and anchor point.
+    Mount { uid: u32, mode: str, target_uid: u32, anchor: str },
+    /// Offset sets local mount offset XYZ clamped to [-8192, 8192].
+    Offset { uid: u32, offset: [f64; 3] },
+    /// Dynamics sets orbit speed deg/s and lag seconds.
+    Dynamics { uid: u32, orbit_speed_deg: f64, lag_seconds: f64 },
+    /// LockOn sets lock-on mode, target UID, and anchor point.
+    LockOn { uid: u32, mode: str, target_uid: u32, anchor: str },
+    /// Isolation sets hero-only isolation mode and optional specific hero UID.
+    Isolation { uid: u32, mode: str, target_uid: u32 },
+    /// BeamHaze enables or configures per-light spotlight beam haze.
+    BeamHaze { uid: u32, enabled: bool, intensity: f64, g: f64, falloff: f64 },
+}
+
+/// decode_light_mount validates and decodes an Action 262 event payload.
+pub fn decode_light_mount(event: EditorEvent) -> LightMountEdit fails { BridgeError } {
+    // Validate target light UID and operation selector.
+    let uid = need_whole(event.value, 1, 4294967295, "Light mount requires a valid light uid.")?.to_u32()
+    let op = need_whole(event.pose[0], 0, 5, "Unknown light mount operation.")?
+
+    // Handle mount mode, target, and anchor updates.
+    if op == 0 {
+        let mode_i = need_whole(event.pose[1], 0, 5, "Unknown light mount mode.")?.to_u8()
+        let target = need_whole(event.pose[2], 0, 4294967295, "Invalid mount target uid.")?.to_u32()
+        let anchor_i = need_whole(event.pose[3], 0, 5, "Unknown light mount anchor.")?.to_u8()
+        return .Mount {
+            uid,
+            mode: dolly_bridge.wire.mount_mode_name(mode_i),
+            target_uid: target,
+            anchor: dolly_bridge.wire.anchor_name(anchor_i),
+        }
+    }
+
+    // Handle offset and dynamic orbit/lag updates.
+    if op == 1 {
+        let ox = fit(event.pose[1], -dolly_bridge.wire.LIGHT_MOUNT_MAX_OFFSET, dolly_bridge.wire.LIGHT_MOUNT_MAX_OFFSET, 0.0)
+        let oy = fit(event.pose[2], -dolly_bridge.wire.LIGHT_MOUNT_MAX_OFFSET, dolly_bridge.wire.LIGHT_MOUNT_MAX_OFFSET, 0.0)
+        let oz = fit(event.pose[3], -dolly_bridge.wire.LIGHT_MOUNT_MAX_OFFSET, dolly_bridge.wire.LIGHT_MOUNT_MAX_OFFSET, 0.0)
+        return .Offset { uid, offset: [ox, oy, oz] }
+    }
+    if op == 2 {
+        let spd = fit(event.pose[1], -dolly_bridge.wire.LIGHT_MOUNT_MAX_ORBIT_SPEED, dolly_bridge.wire.LIGHT_MOUNT_MAX_ORBIT_SPEED, 0.0)
+        let lag = fit(event.pose[2], 0.0, dolly_bridge.wire.LIGHT_MOUNT_MAX_LAG_SECONDS, 0.0)
+        return .Dynamics { uid, orbit_speed_deg: spd, lag_seconds: lag }
+    }
+
+    // Handle lock-on targeting and hero-only isolation.
+    if op == 3 {
+        let lock_i = need_whole(event.pose[1], 0, 1, "Light lock-on mode must be off or target.")?.to_u8()
+        let target = need_whole(event.pose[2], 0, 4294967295, "Invalid lock-on target uid.")?.to_u32()
+        let anchor_i = need_whole(event.pose[3], 0, 5, "Unknown light lock-on anchor.")?.to_u8()
+        return .LockOn {
+            uid,
+            mode: dolly_bridge.wire.lock_on_name(lock_i),
+            target_uid: target,
+            anchor: dolly_bridge.wire.anchor_name(anchor_i),
+        }
+    }
+    if op == 4 {
+        let iso_i = need_whole(event.pose[1], 0, 2, "Unknown hero isolation mode.")?.to_u8()
+        let mode = dolly_bridge.wire.isolation_name(iso_i)
+        let raw_target = need_whole(event.pose[2], 0, 4294967295, "Invalid isolation target uid.")?.to_u32()
+        let target = if mode == "specific_hero" { raw_target } else { 0u32 }
+        return .Isolation { uid, mode, target_uid: target }
+    }
+
+    // Decode spotlight beam haze parameters.
+    let enabled = need_whole(event.pose[1], 0, 1, "Invalid beam haze toggle.")? != 0
+    let intensity = fit(event.pose[2], 0.0, 2.5, 0.65)
+    let g = fit(event.pose[3], 0.0, 0.92, 0.55)
+    let falloff = fit(event.pose[4], 0.2, 4.0, 1.2)
+    .BeamHaze { uid, enabled, intensity, g, falloff }
+}

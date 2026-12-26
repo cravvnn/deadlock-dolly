@@ -1,0 +1,40 @@
+namespace dolly_ui.curve
+
+/// AnimEdit is a finished change of a move key or a face key, for the app to save.
+@derive(Copy, Eq)
+pub enum AnimEdit {
+    /// Ease chooses a preset.
+    Ease {
+        /// index is the key.
+        index: u64,
+        /// ease is the preset.
+        ease: CurveEase,
+    },
+    /// Value changes the number of a key and may move the key.
+    Value {
+        /// index is the key.
+        index: u64,
+        /// channel is the channel.
+        channel: AnimChannel,
+        /// value is the new number. The timeline limits it to the range of the channel.
+        value: f64,
+        /// time is the new time in seconds, or none to stay.
+        time: Option<f64>,
+    },
+    /// Handles shapes the curve after a key.
+    Handles {
+        /// index is the key.
+        index: u64,
+        /// handles are the new handles.
+        handles: [f64; 4],
+    },
+}
+
+/// words returns the edit as the seven numbers that the timeline takes.
+pub fn AnimEdit.words(edit: AnimEdit) -> [f64; 7] {
+    match edit {
+        .Ease { ease, .. } => [2.0, if ease == .Linear { 0.0 } else if ease == .Smooth { 1.0 } else { 2.0 }, 0.0, 0.0, 0.0, 0.0, 0.0],
+        .Value { channel, value, time, .. } => [4.0, channel.wire().to_f64(), value, if time.is_some() { 1.0 } else { 0.0 }, time ?? 0.0, 0.0, 0.0],
+        .Handles { handles, .. } => [5.0, handles[0], handles[1], handles[2], handles[3], 0.0, 0.0],
+    }
+}

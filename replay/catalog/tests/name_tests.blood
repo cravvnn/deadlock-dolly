@@ -1,0 +1,65 @@
+namespace dolly_replay.catalog
+
+test "a match id needs at least five digits" {
+    assert infer_match_id("/r/1234.dem") == ""
+    assert infer_match_id("/r/12345.dem") == "12345"
+}
+
+test "a match id runs up to fifteen digits" {
+    assert infer_match_id("/r/123456789012345.dem") == "123456789012345"
+    assert infer_match_id("/r/1234567890123456.dem") == ""
+    assert infer_match_id("/r/1234567890123456_55555.dem") == "55555"
+}
+
+test "the first digit run of the file name wins" {
+    assert infer_match_id("/r/12345_67890.dem") == "12345"
+    assert infer_match_id("C:\\replays\\yard12345_match.dem") == "12345"
+}
+
+test "only the file name without extension is searched" {
+    assert infer_match_id("/r/12345/cat.dem") == ""
+    assert infer_match_id("/r/cat.12345") == ""
+    assert infer_match_id("C:\\r\\12345.dem") == "12345"
+}
+
+test "events cache candidates follow the path and the stem" {
+    assert events_cache_candidates("C:\\r\\a.b.dem") == ["C:\\r\\a.b.dem.dolly-events.json", "C:\\r\\a.b.dolly-events.json"]
+    assert events_cache_candidates("/r/notes") == ["/r/notes.dolly-events.json", "/r/notes.dolly-events.json"]
+    assert events_cache_candidates("/r/a.") == ["/r/a..dolly-events.json", "/r/a..dolly-events.json"]
+    assert events_cache_candidates("/r/.dem") == ["/r/.dem.dolly-events.json", "/r/.dem.dolly-events.json"]
+    assert events_cache_candidates("/r.dot/name") == ["/r.dot/name.dolly-events.json", "/r.dot/name.dolly-events.json"]
+}
+
+test "file name is the tail after either separator" {
+    let unix = DemoFile { path: "/r/cat/12345.dem", size_bytes: 1, mtime_ns: 2 }
+    assert unix.name() == "12345.dem"
+    let windows = DemoFile { path: "C:\\r\\cat\\midboss.dem", size_bytes: 1, mtime_ns: 2 }
+    assert windows.name() == "midboss.dem"
+}
+
+test "a stream stub name starts with dolly_stream_" {
+    let stub = DemoFile { path: "C:\\r\\DOLLY_STREAM_ab.dem", size_bytes: 0, mtime_ns: 0 }
+    assert stub.is_stream_stub()
+    let real = DemoFile { path: "C:\\r\\midboss.dem", size_bytes: 1, mtime_ns: 1 }
+    assert !real.is_stream_stub()
+    let embedded = DemoFile { path: "/r/x_dolly_stream_.dem", size_bytes: 1, mtime_ns: 1 }
+    assert !embedded.is_stream_stub()
+}
+
+test "moment kinds parse in any case and name themselves" {
+    assert MomentKind.parse("KILL_STREAK") == .Some(MomentKind.KillStreak)
+    assert MomentKind.parse("Ultimate") == .Some(MomentKind.Ultimate)
+    assert MomentKind.parse("teamfight") == .Some(MomentKind.Teamfight)
+    assert MomentKind.Objective.name() == "objective"
+}
+
+test "an unknown moment kind does not parse" {
+    assert MomentKind.parse("double_kill") == .None
+    assert MomentKind.parse("") == .None
+}
+
+test "event sources name themselves in lower case" {
+    assert EventSource.Cache.name() == "cache"
+    assert EventSource.Indexer.name() == "indexer"
+    assert EventSource.Metadata.name() == "metadata"
+}

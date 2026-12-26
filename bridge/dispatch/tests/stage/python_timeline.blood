@@ -1,0 +1,470 @@
+namespace dolly_bridge
+
+/// TIMELINE_COUNT is the number of events about the timeline, its strips and its keys.
+priv const TIMELINE_COUNT: u64 = 216
+
+/// PYTHON_TIMELINE_EVENTS is a recording of events about the timeline, its strips and its keys.
+/// It starts with the shots that the events share. Each event holds the action, the value, the pose, the host, the steps and the message.
+priv const PYTHON_TIMELINE_EVENTS: str = r##"{"scenes":[[[1,"Bebop","character",1,0,0,10,20,30,0,-37.5,0,"models/heroes_staging/bebop/bebop.vmdl_c"
+],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Bebop","character",1,0,0,5,5,5,0,45,0,
+"models/heroes_staging/bebop/bebop.vmdl_c"],[4,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,0,0,
+"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Bebop",
+"character",1,0,0,5,5,5,0,45,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[4,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0
+,0,10,20,30,0,90,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"]
+,[3,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,90,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,
+"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Bebop","character",1,0,0,5,5,5,0,45,0,
+"models/heroes_staging/bebop/bebop.vmdl_c"],[4,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,-37.5,0,
+"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Spot light",
+"light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,0,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0
+,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Spot light","light",1,0,0,1,2,30,0,0,0,""]]],"timelines":[[1,15,0,0,[],[],[],[]],[1,8,0
+,0,[],[],[],[]],[1,123.4568,0,0,[],[],[],[]],[1,123.4568,3.3333,0,[],[],[],[]],[1,123.4568,123.4568,0,[],[],[],[]],[1,123.4568,123.4568,1,[],[],[],[]]
+,[0,123.4568,123.4568,1,[],[],[2],[]],[0,100,100,1,[],[],[2],[]],[0,15,0,0,[[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,15,0,0,
+[[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[],[],[]]
+,[0,15,0,0,[[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[],[],[]],[0,15,0,0,[],[1,1,1],[2,2,1],[]],[0,15,0,1,[],[1,1,1],[2,2,
+1],[]],[0,15,15,1,[],[1,1,1],[2,2,1],[]],[0,15,15,0,[],[1,1,1],[2,2,1],[]],[0,15,0,0,[],[1,1],[1,2,2,1],[]],[0,10.25,0,0,[],[1,1],[1,2,2,1],[]],[0,15,
+3.3333,0,[],[1,1],[1,2,2,1],[]],[0,15,1,0,[],[1,1],[1,2,2,1],[]],[0,15,0,0,[[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,
+"models/heroes/clips/idle.vnmclip_c"]],[1],[1,1,2,2,1],[]],[0,8,0,0,[[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,
+"models/heroes/clips/idle.vnmclip_c"]],[1],[1,1,2,2,1],[]],[0,15,15,0,[],[1,1],[1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1,1],[2,2,1],[]],[0,15,15,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1,1],[2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/idle.vnmclip_c"],[1,
+"models/heroes/clips/run__n.vnmclip_c"],[3,"models/heroes/clips/idle.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/idle.vnmclip_c"],[1,
+"models/heroes/clips/run__n.vnmclip_c"],[3,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"],[3,"models/heroes/clips/idle.vnmclip_c"],[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/idle.vnmclip_c"],[1,
+"models/heroes/clips/run__n.vnmclip_c"],[3,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"],[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[3,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"],[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[],[],[]],[0,15,0
+,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"],[3,""]],[],
+[],[]],[0,15,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,
+"models/heroes/clips/idle.vnmclip_c"],[3,""],[3,""]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/idle.vnmclip_c"],[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[1,1],[]],[0,15,0,0,[[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,
+"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],
+[]],[0,15,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1
+,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[3,"models/heroes/clips/run__n.vnmclip_c"]],[],[],
+[]],[0,15,0,0,[[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[3,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1
+,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[],[1,1],[]],[0,15,0,0
+,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"],[1,
+"models/heroes/clips/run__n.vnmclip_c"]],[],[1,1],[]],[0,15,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],
+[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,""]],[],[],[]],[0,15,0,0
+,[[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,""],[3,"models/heroes/clips/idle.vnmclip_c"
+]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"
+]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]
+,[1,"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"],
+[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"],[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"],[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[],[1,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[],[],[]],[0,15,0,0
+,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]],
+[0,15,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"],[1
+,"models/heroes/clips/run__n.vnmclip_c"]],[],[],[]],[0,15,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[1
+,1,1],[2,2,1],[]],[0,15,0,0,[[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1],[1,1,2,2,1],[]],[0,15,0,
+0,[[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1],[1,1,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1],[1,1,2,1,4],[]],[0,15,0,0,[],[1,1],[1,2,1],[]],[0,15,0,0
+,[[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1,1,1],[2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1,1,1],[2,2,1,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1,1],[1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1,1],[1,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1,1,3],[1,2,1],[]],[0,15,0,0,[],[1],[1,2,2,1],[]]
+,[0,15,0,0,[],[1],[1,2,2,1,1],[]],[0,15,0,0,[[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1
+,1,1],[2,2,1],[]],[0,15,0,0,[],[1,1,1,1],[2,2,1],[]],[0,15,0,0,[],[1],[1,1,2,2,1],[]],[0,15,0,0,[],[1],[1,1,2,2,1,1],[]],[0,15,0,0,[],[1],[1,1,2,2,1,
+2],[]],[0,15,0,0,[[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[1,1,1],[2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[1,1,1],[2,2,1,3],[]],[0,15,0,0,[],[1,1,1],[2,2,1,2],[]],[0,
+15,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1],[1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[1,1],[1,2,2,1],[]]],"cameras":[[0,[[0,"Cam A"]],[]],[0,[[0,"Cam A"],
+[1,"Cam B"]],[[1,2,1,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0],[0,3.5,2,0]]],[1,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0]]],[1,[[0,"Cam A"],[1,"Cam B"]]
+,[[1,2,1,0],[0,3.5,2,0]]]],"audios":[],"cases":[[["scene_anim_timeline",0,[0,8,0,0,0,0,0],{"items":0,"timeline":[0,1],"cameras":[0],"audio":[-1],
+"clock":100},[["timeline",["duration"],[8]],["message",["The timeline lasts 8 s."],[]],["publish",[],[]]],""],["scene_anim_timeline",0,[0,8,0,0,0,0,0]
+,{"items":0,"timeline":[1],"cameras":[0],"audio":[-1],"clock":103,"changed":false},[["timeline",["duration"],[8]],["publish",[],[]]],""],[
+"scene_anim_timeline",0,[0,123.45678,0,0,0,0,0],{"items":0,"timeline":[1,2],"cameras":[0],"audio":[-1],"clock":103.25},[["timeline",["duration"],
+[123.4568]],["message",["The timeline lasts 123.457 s."],[]],["publish",[],[]]],""],["scene_anim_timeline",0,[2,0,0,0,0,0,0],{"items":0,"timeline":[2]
+,"cameras":[0],"audio":[-1],"clock":106.25},[["timeline",["loop"],[0]],["message",["The timeline plays once."],[]],["publish",[],[]]],""],[
+"scene_anim_timeline",0,[2,0,0,0,0,0,0],{"items":0,"timeline":[2],"cameras":[0],"audio":[-1],"clock":107.75,"changed":false},[["timeline",["loop"],
+[0]],["publish",[],[]]],""],["scene_anim_timeline",0,[1,3.33333,0,0,0,0,0],{"items":0,"timeline":[2,3],"cameras":[0],"audio":[-1],"clock":108,
+"changed":false},[["playhead",[],[3.3333]],["publish",[],[]]],""],["scene_anim_timeline",0,[1,123.45685,0,0,0,0,0],{"items":0,"timeline":[3,4],
+"cameras":[0],"audio":[-1],"clock":111,"changed":false},[["playhead",[],[123.4568]],["publish",[],[]]],""],["scene_anim_timeline",0,[3,1,0,0,0,0,0],{
+"items":0,"timeline":[4,5],"cameras":[0],"audio":[-1],"clock":112.5,"changed":false},[["auto_key",[],[1]],["message",[
+"Auto-Key on: edits key the object at the playhead."],[]],["publish",[],[]]],""],["scene_anim_move_key",1,[0,1,0,0,0,0,0],{"items":0,"timeline":[5,6],
+"cameras":[0],"audio":[-1],"clock":115.5},[["timeline",["capture","moves","linear",""],[1,1]],["record",["scene","-"],[]],["message",[
+"Keyed the move of Citi Crate 01 at 1.00 s."],[]],["publish",[],[]]],""],["scene_anim_timeline",0,[0,123.45678,0,0,0,0,0],{"items":0,"timeline":[6],
+"cameras":[0],"audio":[-1],"clock":117,"changed":false},[["timeline",["duration"],[123.4568]]],""],["scene_anim_timeline",0,[0,99.99999,0,0,0,0,0],{
+"items":0,"timeline":[6,7],"cameras":[0],"audio":[-1],"clock":117.25},[["timeline",["duration"],[100]],["record",["scene","-"],[]],["message",[
+"The timeline lasts 100 s."],[]],["publish",[],[]]],""],["scene_anim_timeline",0,[2,1,0,0,0,0,0],{"items":0,"timeline":[7],"cameras":[0],"audio":[-1],
+"clock":117.5},[["timeline",["loop"],[1]],["record",["scene","-"],[]],["message",["The timeline loops."],[]],["publish",[],[]]],""]],[[
+"scene_anim_clip",0,[3,566696795,1,0.25,1,3,2],{"items":1,"timeline":[0,8],"cameras":[0],"audio":[-1],"selected":0,"capture":"F6","clock":117.75,"own"
+:566696795,"clip":"models/heroes/clips/hero_walk_fast.vnmclip_c"},[["timeline",["chain"],[0,0.25,2]],["record",["scene","-"],[]],["message",[
+"Bebop chains Hero Walk Fast (1 clip in chain)."],[]],["publish",[],[]]],""],["scene_anim_clip",0,[0,566696795,20,1,1,96,0],{"items":1,"timeline":[8,
+9],"cameras":[0],"audio":[-1],"selected":0,"capture":"F6","clock":119.25,"clip":"models/heroes/clips/hero_walk_fast.vnmclip_c"},[["timeline",[
+"add_clip","models/heroes/clips/hero_walk_fast.vnmclip_c","full"],[0,0,20,1,1,0,0,1,1]],["record",["scene","-"],[]],["message",[
+"Bebop plays Hero Walk Fast at 20.00 s."],[]],["publish",[],[]]],""],["scene_anim_clip",0,[3,4036651154,1,0.25,1,3,2],{"items":1,"timeline":[9,10],
+"cameras":[0],"audio":[-1],"selected":0,"capture":"F6","clock":119.5,"clip":"models/heroes/clips/idle.vnmclip_c"},[["timeline",["chain",
+"models/heroes/clips/idle.vnmclip_c","full"],[0,0.25,-1,0,1,1,1,1,0,1]],["record",["scene","-"],[]],["message",[
+"Bebop chains Idle (3 clips in chain)."],[]],["publish",[],[]]],""],["scene_anim_clip",0,[3,4036651154,1,0.25,1,3,2],{"items":1,"timeline":[10,11],
+"cameras":[0],"audio":[-1],"selected":0,"capture":"F6","clock":119.75,"own":566696795,"clip":"models/heroes/clips/idle.vnmclip_c"},[["timeline",[
+"chain","models/heroes/clips/idle.vnmclip_c","full"],[0,0.25,-1,0,1,1,1,1,0,1]],["record",["scene","-"],[]],["message",[
+"Bebop chains Idle (4 clips in chain)."],[]],["publish",[],[]]],""]],[["scene_anim_timeline",0,[1,0,0,0,0,0,0],{"items":1,"timeline":[12],"cameras"
+:[0],"audio":[-1],"selected":2,"clock":134,"changed":false},[["playhead",[],[0]],["publish",[],[]]],""],["scene_anim_timeline",0,[3,0,0,0,0,0,0],{
+"items":1,"timeline":[12],"cameras":[0],"audio":[-1],"selected":2,"clock":134.25,"position":1.75,"changed":false},[],""],["scene_anim_timeline",0,[3,1
+,0,0,0,0,0],{"items":1,"timeline":[12,13],"cameras":[0],"audio":[-1],"selected":2,"clock":137.25,"position":1.75,"changed":false},[["auto_key",[],[1]]
+,["message",["Auto-Key on: edits key the object at the playhead."],[]],["publish",[],[]]],""],["scene_anim_timeline",0,[0.5,301,0,0,0,0,0],{"items":1,
+"timeline":[13],"cameras":[0],"audio":[-1],"selected":2,"clock":138.75,"position":1.75,"changed":false},[],"The timeline settings are invalid"],[
+"scene_anim_timeline",0,[3,1,0,0,0,0,0],{"items":1,"timeline":[13],"cameras":[0],"audio":[-1],"selected":2,"clock":139,"changed":false},[],""],[
+"scene_anim_timeline",0,[1,15.00005,0,0,0,0,0],{"items":1,"timeline":[13,14],"cameras":[0],"audio":[-1],"selected":2,"clock":142,"position":1.75,
+"changed":false},[["playhead",[],[15]],["publish",[],[]]],""],["scene_anim_timeline",0,[3,0,0,0,0,0,0],{"items":1,"timeline":[14,15],"cameras":[0],
+"audio":[-1],"selected":2,"images":false,"clock":143.5,"position":1.75,"changed":false},[["auto_key",[],[0]],["message",["Auto-Key off."],[]],[
+"publish",[],[]]],""],["scene_anim_timeline",0,[0,8,0,0,0,0,1],{"items":1,"timeline":[15],"cameras":[0],"audio":[-1],"selected":2,"images":false,
+"clock":145,"changed":false},[],"The timeline settings are invalid"]],[["scene_anim_timeline",0,[0,15,0,0,0,0,0],{"items":2,"timeline":[16],"cameras"
+:[0],"audio":[-1],"selected":2,"clock":179,"position":1.75,"changed":false},[["timeline",["duration"],[15]]],""],["scene_anim_timeline",0,[2,1,0,0,0,0
+,0],{"items":2,"timeline":[16],"cameras":[0],"audio":[-1],"selected":2,"images":false,"clock":180.5,"changed":false},[["timeline",["loop"],[1]]],""]],
+[["scene_anim_timeline",0,[2,0.5,0,0,0,0,0],{"items":3,"timeline":[16],"cameras":[0],"audio":[-1],"selected":2,"capture":"F6","clock":209.75,"changed"
+:false},[],"Loop must be on or off"],["scene_anim_timeline",0,[0,0.5,0,0,0,0,0],{"items":3,"timeline":[16],"cameras":[0],"audio":[-1],"selected":2,
+"capture":"F6","clock":210,"changed":false},[],"The timeline lasts 1 to 300 seconds"],["scene_anim_timeline",0,[0,10.25,0,0,0,0,0],{"items":3,
+"timeline":[16,17],"cameras":[0],"audio":[-1],"selected":2,"capture":"F6","clock":211.5},[["timeline",["duration"],[10.25]],["record",["scene","-"],
+[]],["message",["The timeline lasts 10.25 s."],[]],["publish",[],[]]],""],["scene_anim_timeline",0,[3,2,0,0,0,0,0],{"items":3,"timeline":[17],
+"cameras":[0],"audio":[-1],"selected":2,"capture":"F6","clock":214.5,"changed":false},[],"Auto-Key must be on or off"],["scene_anim_timeline",0,[0,8,0
+,0,0,0,0],{"items":3,"timeline":[17],"cameras":[0],"audio":[-1],"selected":2,"busy":true,"capture":"F6","clock":217.5,"position":1.75,"changed":false}
+,[],"not handled"]],[["scene_anim_timeline",0,[1,3.33333,0,0,0,0,0],{"items":1,"timeline":[16,18],"cameras":[0],"audio":[-1],"selected":0,"clock"
+:318.25,"changed":false},[["playhead",[],[3.3333]],["publish",[],[]]],""],["scene_anim_timeline",0,[2,1,0,0,0,0,0],{"items":1,"timeline":[18],
+"cameras":[0],"audio":[-1],"selected":0,"busy":true,"clock":318.5,"changed":false},[],"not handled"],["scene_anim_timeline",0.5,[1,-5e-05,0,0,0,0,0],{
+"items":1,"timeline":[18],"cameras":[0],"audio":[-1],"selected":0,"clock":321.5,"position":1.75,"changed":false},[],
+"The timeline settings are invalid"],["scene_anim_timeline",0,[1,16,0,0,0,0,0],{"items":1,"timeline":[18],"cameras":[0],"audio":[-1],"selected":0,
+"clock":321.75,"position":1.75,"changed":false},[],"The playhead must stay inside the timeline"],["scene_anim_timeline",0,[1,1,0,0,0,0,0],{"items":1,
+"timeline":[18,19],"cameras":[0],"audio":[-1],"selected":0,"clock":322,"position":1.75,"changed":false},[["playhead",[],[1]],["publish",[],[]]],""],[
+"scene_anim_timeline",0,[0,301,0,0,0,0,0],{"items":1,"timeline":[19],"cameras":[0],"audio":[-1],"selected":0,"clock":325,"position":1.75,"changed"
+:false},[],"The timeline lasts 1 to 300 seconds"],["scene_anim_timeline",1000000000000,[0,3.14159,0,0,0,0,0],{"items":1,"timeline":[19],"cameras":[0],
+"audio":[-1],"selected":0,"clock":328,"changed":false},[],"The timeline settings are invalid"],["scene_anim_timeline",0,[3,1,0,0,0,0,1],{"items":1,
+"timeline":[19],"cameras":[0],"audio":[-1],"selected":0,"clock":328.25,"position":1.75,"changed":false},[],"The timeline settings are invalid"]],[[
+"scene_anim_timeline",0,[0,10.25,0,0,0,0,0],{"items":1,"timeline":[16,17],"cameras":[0],"audio":[-1],"selected":2,"clock":340.75,"position":1.75},[[
+"timeline",["duration"],[10.25]],["record",["scene","queue:1"],[]],["message",["The timeline lasts 10.25 s."],[]],["publish",[],[]]],"",["queue:1"]]],
+[["scene_anim_timeline",0,[0,8,0,0,0,0,0],{"items":1,"timeline":[20,21],"cameras":[0],"audio":[-1],"selected":0,"clock":606.25},[["timeline",[
+"duration"],[8]],["record",["scene","queue:o"],[]],["message",["The timeline lasts 8 s."],[]],["publish",[],[]]],"",["queue:o","queue:d"]]],[[
+"scene_anim_timeline",-1,[0,300,0,0,0,0,0],{"items":0,"timeline":[12],"cameras":[0],"audio":[-1],"selected":2,"capture":"F6","clock":1230.75,"changed"
+:false},[],"The timeline settings are invalid"],["scene_anim_timeline",-1,[2,1,0,0,0,0,0],{"items":0,"timeline":[12],"cameras":[0],"audio":[-1],
+"selected":2,"capture":"F6","clock":1231,"changed":false},[],"The timeline settings are invalid"]],[["scene_anim_timeline",0,[1,15.00005,0,0,0,0,0],{
+"items":1,"timeline":[16,22],"cameras":[0],"audio":[-1],"clock":1242.25,"position":1.75,"changed":false},[["playhead",[],[15]],["publish",[],[]]],""],
+["scene_anim_timeline",0,[3,0,0,0,0,0,0],{"items":1,"timeline":[22],"cameras":[0],"audio":[-1],"busy":true,"clock":1242.5,"position":1.75,"changed"
+:false},[],"not handled"]],[["scene_anim_timeline",0,[1,15,0,0,0,0,0],{"items":3,"timeline":[23,24],"cameras":[0],"audio":[-1],"selected":0,"capture":
+"F6","clock":1383.5,"changed":false},[["playhead",[],[15]],["publish",[],[]]],""],["scene_anim_timeline",0,[1,9,0,0,0,0,0],{"items":3,"timeline":[24],
+"cameras":[0],"audio":[-1],"selected":0,"images":false,"busy":true,"capture":"F6","clock":1383.75,"position":1.75,"changed":false},[],"not handled"]],
+[["scene_anim_clip",2,[3,4036651154,2,0,1,3,0],{"items":1,"timeline":[25,26],"cameras":[0],"audio":[-1],"capture":"F6","clock":2071.25,"clip":
+"models/heroes/clips/idle.vnmclip_c"},[["timeline",["chain","models/heroes/clips/idle.vnmclip_c","full"],[2,0,-1,0,2,1,1,1,0,1]],["record",["scene",
+"-"],[]],["message",["Bebop chains Idle (1 clip in chain)."],[]],["publish",[],[]]],""],["scene_anim_clip",2,[4,1.5,0,0,0,0,0],{"items":1,"timeline"
+:[26],"cameras":[0],"audio":[-1],"capture":"F6","clock":2072.75,"changed":false},[],"The clip chain is invalid"],["scene_anim_clip",0,[3,4036651154,2,
+1,1,1,2],{"items":1,"timeline":[26,27],"cameras":[0],"audio":[-1],"capture":"F6","clock":2075.75,"clip":"models/heroes/clips/idle.vnmclip_c"},[[
+"timeline",["chain","models/heroes/clips/idle.vnmclip_c","full"],[0,1,-1,0,2,1,1,0,0,1]],["record",["scene","-"],[]],["message",[
+"Bebop chains Idle (3 clips in chain)."],[]],["publish",[],[]]],""],["scene_anim_clip",0,[5,0,0,0,0,0,0],{"items":1,"timeline":[27],"cameras":[0],
+"audio":[-1],"images":false,"capture":"F6","clock":2077.25,"refuse":"This clip strip is already In place","changed":false},[["bake_motion",[],[0]]],
+"This clip strip is already In place"],["scene_anim_clip",0,[3,4036651154,1,0,1,3,0],{"items":1,"timeline":[27,28],"cameras":[0],"audio":[-1],"images"
+:false,"capture":"F6","clock":2080.25,"position":1.75,"clip":"models/heroes/clips/idle.vnmclip_c"},[["timeline",["chain",
+"models/heroes/clips/idle.vnmclip_c","full"],[0,0,-1,0,1,1,1,1,0,1]],["record",["scene","-"],[]],["message",["Bebop chains Idle (4 clips in chain)."],
+[]],["publish",[],[]]],""],["scene_anim_clip",0.5,[3,566696795,1,0,1,0,1.5],{"items":1,"timeline":[28],"cameras":[0],"audio":[-1],"images":false,
+"capture":"F6","clock":2080.5,"changed":false},[],"Choose a timeline item first"],["scene_anim_clip",0,[3,566696795,2,1,1,1,2],{"items":1,"timeline"
+:[28,29],"cameras":[0],"audio":[-1],"images":false,"capture":"F6","clock":2080.75,"clip":"models/heroes/clips/hero_walk_fast.vnmclip_c"},[["timeline",
+["chain","models/heroes/clips/hero_walk_fast.vnmclip_c","full"],[0,1,-1,0,2,1,1,0,0,1]],["record",["scene","-"],[]],["message",[
+"Bebop chains Hero Walk Fast (5 clips in chain)."],[]],["publish",[],[]]],""],["scene_anim_clip",0,[2,0,0,0,0,0,0],{"items":1,"timeline":[29,30],
+"cameras":[0],"audio":[-1],"capture":"F6","clock":2082.25,"position":1.75},[["timeline",["remove_clip"],[0]],["record",["scene","-"],[]],["message",[
+"Removed a clip strip from Bebop."],[]],["publish",[],[]]],""]],[["scene_anim_clip",0,[4,1.5,0,0,0,0,0],{"items":1,"timeline":[31],"cameras":[0],
+"audio":[-1],"selected":0,"capture":"F6","clock":2083.75,"motion":-2,"changed":false},[],"The clip chain is invalid"],["scene_anim_clip",3,[0,
+566696795,1,0.01,0.5,258,0],{"items":1,"timeline":[31],"cameras":[0],"audio":[-1],"selected":0,"capture":"F6","clock":2084,"clip":
+"models/heroes/clips/hero_walk_fast.vnmclip_c","changed":false},[],"Clip strips go on a character"],["scene_anim_clip",0,[5,0,0,0,0,0,0],{"items":1,
+"timeline":[31],"cameras":[0],"audio":[-1],"selected":0,"capture":"F6","clock":2085.5,"motion":-1,"changed":false},[["bake_motion",[],[0]]],
+"The stock Deadlock VPK is needed to read this clip's root motion"],["scene_anim_clip",0,[1,7.125,0.2,0.25,1.5,1,0],{"items":1,"timeline":[31],
+"cameras":[0],"audio":[-1],"selected":0,"images":false,"capture":"F6","clock":2087},[["timeline",["change_clip","full"],[0,7.125,0.2,0.25,1.5,1,0,0,
+1]],["record",["scene","-"],[]],["publish",[],[]]],""],["scene_anim_clip",0,[3,4036651154,2,0.25,1,1,1.5],{"items":1,"timeline":[31,32],"cameras":[0],
+"audio":[-1],"selected":0,"capture":"F6","clock":2088.5,"clip":"models/heroes/clips/idle.vnmclip_c","motion":-1},[["timeline",["chain",
+"models/heroes/clips/idle.vnmclip_c","full"],[0,0.25,-1,0,2,1,1,0,0,1]],["record",["scene","-"],[]],["message",[
+"Bebop chains Idle (3 clips in chain)."],[]],["publish",[],[]]],""],["scene_anim_clip",2,[0,77,0,2.5,0.5,7,0],{"items":1,"timeline":[32,33],"cameras"
+:[0],"audio":[-1],"selected":0,"capture":"F6","clock":2091.5,"position":1.75},[["timeline",["add_clip","","upper"],[2,77,0,2.5,0.5,1,1,0,1]],["record"
+,["scene","-"],[]],["message",["Bebop plays the clip at 0.00 s."],[]],["publish",[],[]]],""],["scene_anim_clip",3,[4,0.25,0,0,0,0,0],{"items":1,
+"timeline":[33,34],"cameras":[0],"audio":[-1],"selected":0,"images":false,"capture":"F6","clock":2094.5,"position":1.75},[["timeline",["repeat"],[3,
+0.25]],["record",["scene","-"],[]],["message",["Bebop chains another the clip (2 clips in chain)."],[]],["publish",[],[]]],""]],[["scene_anim_clip",0,
+[2,0,0,0,0,0,0],{"items":1,"timeline":[35,8],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":2105},[["timeline",["remove_clip"],[0]],[
+"record",["scene","queue:1"],[]],["message",["Removed a clip strip from Bebop."],[]],["publish",[],[]]],"",["queue:1"]],["scene_anim_clip",0,[1,7.125,
+1,0,1.5,64,0],{"items":1,"timeline":[8],"cameras":[0],"audio":[-1],"selected":1,"images":false,"capture":"F6","clock":2105.25,"changed":false},[],
+"The clip strip additive_ref is invalid"],["scene_anim_clip",0,[4,0,0,0,0,0,0],{"items":1,"timeline":[8,9],"cameras":[0],"audio":[-1],"selected":1,
+"capture":"F6","clock":2106.75,"motion":-2},[["timeline",["repeat"],[0,0]],["record",["scene","queue:1"],[]],["message",[
+"Bebop chains another Hero Walk Fast (2 clips in chain)."],[]],["publish",[],[]]],""],["scene_anim_clip",1,[5,0,0,0,0,0,0],{"items":1,"timeline":[9,
+36],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":2109.75,"position":1.75,"motion":2},[["bake_motion",[],[1]],["record",["scene",
+"queue:1"],[]],["message",["Baked 2 Move keys for Bebop (set In place) — edit in Curves -> Move."],[]],["publish",[],[]]],""],["scene_anim_clip",0,[1,
+3,0.2,0.25,1,64,0],{"items":1,"timeline":[36],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":2112.75,"changed":false},[],
+"The clip strip additive_ref is invalid"],["scene_anim_clip",2,[1,1,1,0.25,1,25859,0],{"items":1,"timeline":[36],"cameras":[0],"audio":[-1],"selected"
+:1,"images":false,"capture":"F6","clock":2115.75,"position":1.75,"motion":-2,"changed":false},[],"Choose a timeline item first"]],[["scene_anim_clip",
+0,[4,0,0,0,0,0,0],{"items":4,"timeline":[37,38],"cameras":[0],"audio":[-1],"selected":0,"images":false,"capture":"F6","clock":2142},[["timeline",[
+"repeat"],[0,0]],["record",["scene","-"],[]],["message",["Bebop chains another Hero Walk Fast (3 clips in chain)."],[]],["publish",[],[]]],""],[
+"scene_anim_clip",0,[2,0,0,0,0,0,0],{"items":4,"timeline":[38,31],"cameras":[0],"audio":[-1],"selected":0,"capture":"F6","clock":2142.25},[["timeline"
+,["remove_clip"],[0]],["record",["scene","-"],[]],["message",["Removed a clip strip from Bebop."],[]],["publish",[],[]]],""],["scene_anim_clip",2,[0,
+429811163,1,0.01,1,7,0],{"items":4,"timeline":[31],"cameras":[0],"audio":[-1],"selected":0,"capture":"F6","clock":2143.75,"clip":
+"models/heroes/clips/run__n.vnmclip_c","changed":false},[],"Clip strips go on a character"],["scene_anim_clip",0,[3,566696795,2,0,1,0,0],{"items":4,
+"timeline":[31,39],"cameras":[0],"audio":[-1],"selected":0,"capture":"F6","clock":2146.75,"clip":"models/heroes/clips/hero_walk_fast.vnmclip_c"},[[
+"timeline",["chain","models/heroes/clips/hero_walk_fast.vnmclip_c","full"],[0,0,-1,0,2,1,0,0,0,1]],["record",["scene","-"],[]],["message",[
+"Bebop chains Hero Walk Fast (3 clips in chain)."],[]],["publish",[],[]]],""],["scene_anim_clip",0,[5,0,0,0,0,0,0],{"items":4,"timeline":[39],
+"cameras":[0],"audio":[-1],"selected":0,"capture":"F6","clock":2148.25,"position":1.75,"motion":-2,"changed":false},[["bake_motion",[],[0]]],
+"This clip has no root motion to bake"],["scene_anim_clip",1,[1,4.999,1,0,1.5,20,1],{"items":4,"timeline":[39],"cameras":[0],"audio":[-1],"selected":0
+,"capture":"F6","clock":2148.5,"changed":false},[],"The clip strip mask is invalid"],["scene_anim_clip",0,[],{"items":4,"timeline":[39],"cameras":[0],
+"audio":[-1],"selected":0,"capture":"F6","clock":2151.5,"position":1.75,"changed":false},[],"Scene sandbox value is missing"],["scene_anim_clip",0,[3,
+429811163,1,1,1,3,0],{"items":4,"timeline":[39,40],"cameras":[0],"audio":[-1],"selected":0,"capture":"F6","clock":2153,"position":1.75,"clip":
+"models/heroes/clips/run__n.vnmclip_c"},[["timeline",["chain","models/heroes/clips/run__n.vnmclip_c","full"],[0,1,-1,0,1,1,1,1,0,1]],["record",[
+"scene","-"],[]],["message",["Bebop chains Run N (4 clips in chain)."],[]],["publish",[],[]]],""]],[["scene_anim_clip",0,[3,4036651154,2,1,1,3,0],{
+"items":1,"timeline":[41,42],"cameras":[0],"audio":[-1],"selected":2,"clock":2154.5,"clip":"models/heroes/clips/idle.vnmclip_c"},[["timeline",["chain"
+,"models/heroes/clips/idle.vnmclip_c","full"],[0,1,-1,0,2,1,1,1,0,1]],["record",["scene","-"],[]],["message",["Bebop chains Idle (3 clips in chain)."]
+,[]],["publish",[],[]]],""],["scene_anim_clip",1,[1,3,2.5,0.25,1.5,25859,1],{"items":1,"timeline":[42],"cameras":[0],"audio":[-1],"selected":2,
+"images":false,"clock":2157.5,"position":1.75,"motion":-1},[["timeline",["change_clip","full"],[1,3,2.5,0.25,1.5,1,1,0,1]],["record",["scene",
+"anim:clip:1:1"],[]],["publish",[],[]]],""]],[["scene_anim_clip",2,[3,429811163,2,0,1,2,2],{"items":0,"timeline":[9,43],"cameras":[0],"audio":[-1],
+"selected":2,"capture":"F6","clock":2167,"clip":"models/heroes/clips/run__n.vnmclip_c","motion":-1},[["timeline",["chain",
+"models/heroes/clips/run__n.vnmclip_c","full"],[2,0,-1,0,2,1,0,1,0,1]],["record",["scene","queue:o"],[]],["message",[
+"Bebop chains Run N (1 clip in chain)."],[]],["publish",[],[]]],"",["queue:o","queue:d"]],["scene_anim_clip",0,[3,566696795,1,1,1,1,1.5],{"items":0,
+"timeline":[43,44],"cameras":[0],"audio":[-1],"selected":2,"images":false,"capture":"F6","clock":2170,"position":1.75,"clip":
+"models/heroes/clips/hero_walk_fast.vnmclip_c"},[["timeline",["chain","models/heroes/clips/hero_walk_fast.vnmclip_c","full"],[0,1,-1,0,1,1,1,0,0,1]],[
+"record",["scene","queue:o"],[]],["message",["Bebop chains Hero Walk Fast (3 clips in chain)."],[]],["publish",[],[]]],""],["scene_anim_clip",3,[1,2,1
+,0,1,3,1],{"items":0,"timeline":[44],"cameras":[0],"audio":[-1],"selected":2,"capture":"F6","clock":2171.5},[["timeline",["change_clip","full"],[3,2,1
+,0,1,1,1,0,1]],["record",["scene","queue:d"],[]],["publish",[],[]]],""]],[["scene_anim_clip",1,[1,300,0.2,0,1,224,1],{"items":2,"timeline":[41],
+"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":2285,"changed":false},[],"The clip strip additive_ref is invalid"],["scene_anim_clip",0
+,[1,4.999,0.2,0.25,1.5,20,1],{"items":2,"timeline":[41],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":2286.5,"position":1.75,
+"changed":false},[],"The clip strip mask is invalid"],["scene_anim_clip",0,[0,429811163,1.25,0.01,1,43,0],{"items":2,"timeline":[41,45],"cameras":[0],
+"audio":[-1],"selected":1,"capture":"F6","clock":2286.75,"clip":"models/heroes/clips/run__n.vnmclip_c","motion":-2},[["timeline",["add_clip",
+"models/heroes/clips/run__n.vnmclip_c","lower"],[0,0,1.25,0.05,1,1,1,1,1]],["record",["scene","-"],[]],["message",["Bebop plays Run N at 1.25 s."],[]]
+,["publish",[],[]]],""],["scene_anim_clip",0,[5,0,0,0,0,0,0],{"items":2,"timeline":[45,46],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6",
+"clock":2288.25,"motion":2},[["bake_motion",[],[0]],["record",["scene","-"],[]],["message",[
+"Baked 2 Move keys for Bebop (set In place) — edit in Curves -> Move."],[]],["publish",[],[]]],""],["scene_anim_clip",2,[3,429811163,1,1,1,2,0],{
+"items":2,"timeline":[46],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":2291.25,"clip":"models/heroes/clips/run__n.vnmclip_c",
+"changed":false},[],"Clip strips go on a character"],["scene_anim_clip",2,[4,0,0,0,0,0,0],{"items":2,"timeline":[46,47],"cameras":[0],"audio":[-1],
+"selected":1,"capture":"F6","clock":2291.5,"position":1.75,"motion":-2},[["timeline",["repeat"],[2,0]],["record",["scene","-"],[]],["message",[
+"Bebop chains another Run N (4 clips in chain)."],[]],["publish",[],[]]],""]],[["scene_anim_clip",0,[2,0,0,0,0,0,0],{"items":0,"timeline":[48],
+"cameras":[0],"audio":[-1],"selected":2,"busy":true,"capture":"F6","clock":2317,"changed":false},[],"not handled"]],[["scene_anim_clip",0,[3,429811163
+,"nan",0,1,0,2],{"items":0,"timeline":[35],"cameras":[0],"audio":[-1],"selected":2,"capture":"F6","clock":2476.25,"position":1.75,"clip":
+"models/heroes/clips/run__n.vnmclip_c","motion":-2,"changed":false},[],"Scene sandbox value is invalid"],["scene_anim_clip",1,[1,2,0.2,0.25,1.5,26112,
+1],{"items":0,"timeline":[35],"cameras":[0],"audio":[-1],"selected":2,"capture":"F6","clock":2479.25,"changed":false},[],
+"The clip strip weight is invalid"]],[["scene_anim_clip",99,[4,0,0,0,0,0,0],{"items":3,"timeline":[41],"cameras":[0],"audio":[-1],"selected":1,
+"images":false,"clock":2684.25,"position":1.75,"changed":false},[],"Choose a timeline item first"]],[["scene_anim_clip",1,[4,1.5,0,0,0,0,0],{"items":3
+,"timeline":[9],"cameras":[1],"audio":[-1],"clock":2702.5,"changed":false},[],"The clip chain is invalid"],["scene_anim_clip",0,[0,77,1.25,0.01,2,0,0]
+,{"items":3,"timeline":[9,49],"cameras":[1],"audio":[-1],"clock":2704,"position":1.75},[["timeline",["add_clip","","full"],[0,77,1.25,0.05,2,0,0,0,1]]
+,["record",["scene","-"],[]],["message",["Bebop plays the clip at 1.25 s."],[]],["publish",[],[]]],""],["scene_anim_clip",2,[0,4036651154,1,0.01,2,224
+,0],{"items":3,"timeline":[49],"cameras":[1],"audio":[-1],"clock":2705.5,"clip":"models/heroes/clips/idle.vnmclip_c","changed":false},[],
+"The clip strip additive_ref is invalid"],["scene_anim_clip",2,[0,4036651154,2.0004,0.01,1,2,0],{"items":3,"timeline":[49,50],"cameras":[1],"audio"
+:[-1],"clock":2708.5,"clip":"models/heroes/clips/idle.vnmclip_c"},[["timeline",["add_clip","models/heroes/clips/idle.vnmclip_c","full"],[2,0,2.0004,
+0.05,1,0,1,0,1]],["record",["scene","-"],[]],["message",["Bebop plays Idle at 2.00 s."],[]],["publish",[],[]]],""]],[["scene_anim_clip",0,[3,429811163
+,2,1,1,2,2],{"items":1,"timeline":[48,51],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":2716.5,"clip":
+"models/heroes/clips/run__n.vnmclip_c"},[["timeline",["chain","models/heroes/clips/run__n.vnmclip_c","full"],[0,1,-1,0,2,1,0,1,0,1]],["record",[
+"scene","-"],[]],["message",["Bebop chains Run N (3 clips in chain)."],[]],["publish",[],[]]],""],["scene_anim_clip",0,[1,1.25,0.2,0,1.5,96,2],{
+"items":1,"timeline":[51],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":2716.75,"changed":false,"path":true},[],
+"The clip strip is invalid"],["scene_anim_clip",0,[3,429811163,2,1,1,0,1.5],{"items":1,"timeline":[51,52],"cameras":[0],"audio":[-1],"selected":1,
+"capture":"F6","clock":2719.75,"clip":"models/heroes/clips/run__n.vnmclip_c"},[["timeline",["chain","models/heroes/clips/run__n.vnmclip_c","full"],[0,
+1,-1,0,2,1,0,0,0,1]],["record",["scene","-"],[]],["message",["Bebop chains Run N (4 clips in chain)."],[]],["publish",[],[]]],""],["scene_anim_clip",3
+,[0,566696795,14.9,"nan",1,96,0],{"items":1,"timeline":[52],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":2720,"clip":
+"models/heroes/clips/hero_walk_fast.vnmclip_c","motion":-2,"changed":false},[],"Scene sandbox value is invalid"]],[["scene_anim_clip",0,[3,429811163,1
+,1,1,2,0],{"items":0,"timeline":[48,51],"cameras":[0],"audio":[-1],"selected":0,"clock":2795.5,"clip":"models/heroes/clips/run__n.vnmclip_c"},[[
+"timeline",["chain","models/heroes/clips/run__n.vnmclip_c","full"],[0,1,-1,0,1,1,0,1,0,1]],["record",["scene","-"],[]],["message",[
+"Bebop chains Run N (3 clips in chain)."],[]],["publish",[],[]]],""],["scene_anim_clip",2,[3,429811163,2,1,1,3,0],{"items":0,"timeline":[51],"cameras"
+:[0],"audio":[-1],"selected":0,"busy":true,"clock":2797,"clip":"models/heroes/clips/run__n.vnmclip_c","changed":false,"path":true},[],"not handled"],[
+"scene_anim_clip",2,[0,566696795,7.125,2.5,0.5,26112,0],{"items":0,"timeline":[51],"cameras":[0],"audio":[-1],"selected":0,"clock":2798.5,"clip":
+"models/heroes/clips/hero_walk_fast.vnmclip_c","changed":false},[],"The clip strip weight is invalid"],["scene_anim_clip",0,[3,566696795,1,0.25,1,2,0]
+,{"items":0,"timeline":[51,53],"cameras":[0],"audio":[-1],"selected":0,"clock":2798.75,"clip":"models/heroes/clips/hero_walk_fast.vnmclip_c"},[[
+"timeline",["chain","models/heroes/clips/hero_walk_fast.vnmclip_c","full"],[0,0.25,-1,0,1,1,0,1,0,1]],["record",["scene","-"],[]],["message",[
+"Bebop chains Hero Walk Fast (4 clips in chain)."],[]],["publish",[],[]]],""],["scene_anim_clip",0,[3,4036651154,2,0,1,1,0],{"items":0,"timeline":[53,
+54],"cameras":[0],"audio":[-1],"selected":0,"clock":2799,"clip":"models/heroes/clips/idle.vnmclip_c"},[["timeline",["chain",
+"models/heroes/clips/idle.vnmclip_c","full"],[0,0,-1,0,2,1,1,0,0,1]],["record",["scene","-"],[]],["message",["Bebop chains Idle (5 clips in chain)."],
+[]],["publish",[],[]]],""],["scene_anim_clip",4,[5,0,0,0,0,0,0],{"items":0,"timeline":[54,55],"cameras":[0],"audio":[-1],"selected":0,"clock":2800.5,
+"motion":2},[["bake_motion",[],[4]],["record",["scene","-"],[]],["message",["Baked 2 Move keys for Bebop (set In place) — edit in Curves -> Move."],
+[]],["publish",[],[]]],""],["scene_anim_clip",99,[5,0,0,0,0,0,0],{"items":0,"timeline":[55],"cameras":[0],"audio":[-1],"selected":0,"clock":2803.5,
+"changed":false},[],"Choose a timeline item first"]],[["scene_anim_clip",1,[1,2,1,0,1,3,1],{"items":0,"timeline":[56],"cameras":[0],"audio":[-1],
+"selected":0,"images":false,"clock":2816.5},[["timeline",["change_clip","full"],[1,2,1,0,1,1,1,0,1]],["record",["scene","anim:clip:1:1"],[]],[
+"publish",[],[]]],""],["scene_anim_clip",1,[4,0,0,0,0,0,0],{"items":0,"timeline":[56,57],"cameras":[0],"audio":[-1],"selected":0,"clock":2819.5},[[
+"timeline",["repeat"],[1,0]],["record",["scene","-"],[]],["message",["Bebop chains another Idle (3 clips in chain)."],[]],["publish",[],[]]],""]],[[
+"scene_anim_clip",0,[1,7.125,1,1000000000,1.5,13073,0],{"items":3,"timeline":[31],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock"
+:3233.75,"position":1.75,"motion":-1,"refuse":"Anim timeline clip 0 trim must be between 0 and 3600","changed":false},[["timeline",["change_clip",
+"head"],[0,7.125,1,1000000000,1.5,1,0,0,0.5]]],"Anim timeline clip 0 trim must be between 0 and 3600"],["scene_anim_clip",0,[1,2.0004,2.5,0,1,64,2],{
+"items":3,"timeline":[31],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":3235.25,"changed":false},[],"The clip strip is invalid"],[
+"scene_anim_clip",1,[2,0,0,0,0,0,2],{"items":3,"timeline":[31],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":3236.75,"position":1.75,
+"motion":-2,"changed":false},[],"The clip strip is invalid"]],[["scene_anim_clip",1,[4,0.25,0,0,0,0,0],{"items":1,"timeline":[31],"cameras":[1],
+"audio":[-1],"selected":0,"busy":true,"capture":"F6","clock":3345.25,"position":1.75,"changed":false},[],"not handled"],["scene_anim_clip",0,[0,
+429811163,0,0.01,1,0,0],{"items":1,"timeline":[31,58],"cameras":[1],"audio":[-1],"selected":0,"images":false,"capture":"F6","clock":3348.25,"position"
+:1.75,"clip":"models/heroes/clips/run__n.vnmclip_c"},[["timeline",["add_clip","models/heroes/clips/run__n.vnmclip_c","full"],[0,0,0,0.05,1,0,0,0,1]],[
+"record",["scene","-"],[]],["message",["Bebop plays Run N at 0.00 s."],[]],["publish",[],[]]],""],["scene_anim_clip",0,[3,566696795,1],{"items":1,
+"timeline":[58],"cameras":[1],"audio":[-1],"selected":0,"capture":"F6","clock":3348.5,"position":1.75,"changed":false},[],
+"Scene sandbox value is missing"],["scene_anim_clip",0,[3,429811163,2,1,1,1,1.5],{"items":1,"timeline":[58,59],"cameras":[1],"audio":[-1],"selected":0
+,"capture":"F6","clock":3348.75,"clip":"models/heroes/clips/run__n.vnmclip_c","motion":-2},[["timeline",["chain",
+"models/heroes/clips/run__n.vnmclip_c","full"],[0,1,-1,0,2,1,1,0,0,1]],["record",["scene","-"],[]],["message",[
+"Bebop chains Run N (4 clips in chain)."],[]],["publish",[],[]]],""],["scene_anim_clip",4,[2,0,0,0,0,0,0],{"items":1,"timeline":[59],"cameras":[1],
+"audio":[-1],"selected":0,"capture":"F6","clock":3349,"motion":-2,"changed":false},[],"Choose a timeline item first"]],[["scene_anim_clip",0,[5,0,0,0,
+0,0,2],{"items":5,"timeline":[37],"cameras":[0],"audio":[-1],"clock":3548.5,"changed":false},[],"The clip strip is invalid",["queue:o","queue:d"]]],[[
+"scene_anim_clip",1,[1,0,2.5,0,1,224,0],{"items":2,"timeline":[60],"cameras":[0],"audio":[-1],"selected":1,"busy":true,"clock":3856.75,"motion":-2,
+"changed":false},[],"not handled"]],[["scene_anim_move_key",2,[3,0,0,0,0,0,0],{"items":3,"timeline":[61,62],"cameras":[0],"audio":[-1],"selected":2,
+"capture":"F6","clock":3973.75},[["timeline",["remove_key","moves"],[2]],["record",["scene","queue:o"],[]],["message",[
+"Removed a move key of Citi Crate 01."],[]],["publish",[],[]]],"",["queue:o","queue:d"]],["scene_anim_move_key",0,[4,3,45,0,0,0,1],{"items":3,
+"timeline":[62],"cameras":[0],"audio":[-1],"selected":2,"capture":"F6","clock":3975.25},[["timeline",["value","moves"],[0,3,45,-1]],["record",["scene"
+,"queue:d"],[]],["message",["Edited a move key of Bebop."],[]],["publish",[],[]]],""],["scene_anim_pose_key",0,[1,2,0,0,0,0,0],{"items":3,"timeline"
+:[62],"cameras":[0],"audio":[-1],"selected":2,"images":false,"capture":"F6","clock":3978.25},[["timeline",["move_key","poses"],[0,2]],["record",[
+"scene","queue:o"],[]],["publish",[],[]]],""],["scene_anim_move_key",1,[5,0.42,0,1,1,0,0],{"items":3,"timeline":[62],"cameras":[0],"audio":[-1],
+"selected":2,"capture":"F6","clock":3978.5},[["timeline",["handles","moves"],[1,0.42,0,1,1]],["record",["scene","queue:o"],[]],["message",[
+"Shaped the ease of a move key of Bebop."],[]],["publish",[],[]]],""],["scene_anim_move_key",3,[0,15,0,2,0,0,0],{"items":3,"timeline":[62,63],
+"cameras":[0],"audio":[-1],"selected":2,"capture":"F6","clock":3978.75},[["timeline",["capture","moves","smooth",""],[3,15]],["record",["scene",
+"queue:o"],[]],["message",["Keyed the move of Spot light at 15.00 s."],[]],["publish",[],[]]],""],["scene_anim_move_key",4,[1,2,0,0,0,0,1],{"items":3,
+"timeline":[63],"cameras":[0],"audio":[-1],"selected":2,"capture":"F6","clock":3980.25,"position":1.75},[["timeline",["move_key","moves"],[4,2]],[
+"record",["scene","queue:d"],[]],["publish",[],[]]],""],["scene_anim_pose_key",0,[3,0,1,0,0,0,0],{"items":3,"timeline":[63],"cameras":[0],"audio":[-1]
+,"selected":2,"capture":"F6","clock":3983.25,"position":1.75,"changed":false},[["timeline",["remove_cloth"],[0]],["record",["scene","queue:o"],[]],[
+"message",["Removed a cloth key of Bebop."],[]],["publish",[],[]]],""],["scene_anim_pose_key",0,[1,2,0,0,0,0,1],{"items":3,"timeline":[63],"cameras"
+:[0],"audio":[-1],"selected":2,"capture":"F6","clock":3983.5,"changed":false},[["timeline",["move_key","poses"],[0,2]]],""]],[["scene_anim_move_key",1
+,[3,0,0,0,0,0,0],{"items":4,"timeline":[16,64],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":3985},[["timeline",["remove_key","moves"
+],[1]],["record",["scene","-"],[]],["message",["Removed a move key of Citi Crate 01."],[]],["publish",[],[]]],""],["scene_anim_pose_key",1,[0,2,1,0,0,
+0,0],{"items":4,"timeline":[64],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":3986.5,"position":1.75,"changed":false},[],
+"Pose keys go on a character"],["scene_anim_pose_key",1,[2,0,0,0,0,0,0],{"items":4,"timeline":[64],"cameras":[0],"audio":[-1],"selected":1,"capture":
+"F6","clock":3986.75},[["timeline",["ease","linear"],[0,1]],["record",["scene","-"],[]],["message",["Linear easing."],[]],["publish",[],[]]],""],[
+"scene_anim_pose_key",0,[2,2,0,0,0,0,0],{"items":4,"timeline":[64],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":3988.25},[[
+"timeline",["ease","step"],[0,0]],["record",["scene","-"],[]],["message",["Step easing."],[]],["publish",[],[]]],""],["scene_anim_pose_key",0,[4,99,0,
+0,0,0,0],{"items":4,"timeline":[64],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":3991.25,"refuse":"Choose a face channel","changed"
+:false},[["timeline",["value","poses"],[0,99,0,-1]]],"Choose a face channel"],["scene_anim_move_key",2,[4,3,0,0,0,0,1],{"items":4,"timeline":[64],
+"cameras":[0],"audio":[-1],"selected":1,"images":false,"capture":"F6","clock":3992.75,"changed":false},[["timeline",["value","moves"],[2,3,0,-1]]],""
+]],[["scene_anim_pose_key",2,[2,3,0,0,0,0,0],{"items":3,"timeline":[65],"cameras":[0],"audio":[-1],"selected":1,"clock":3996,"changed":false},[],
+"Choose Linear, Smooth or Step",["queue:o","queue:d"]],["scene_anim_pose_key",2,[1,1,0,0,0,0,0],{"items":3,"timeline":[65],"cameras":[0],"audio":[-1],
+"selected":1,"clock":3999},[["timeline",["move_key","poses"],[2,1]],["record",["scene","queue:o"],[]],["publish",[],[]]],""],["scene_anim_move_key",0,
+[5,0.42,-0.5,0.75,0.9,0,0],{"items":3,"timeline":[65],"cameras":[0],"audio":[-1],"selected":1,"clock":3999.25},[["timeline",["handles","moves"],[0,
+0.42,-0.5,0.75,0.9]],["record",["scene","queue:o"],[]],["message",["Shaped the ease of a move key of Citi Crate 01."],[]],["publish",[],[]]],""],[
+"scene_anim_move_key",0,[0,0.5,0,3,0,0,0],{"items":3,"timeline":[65,66],"cameras":[0],"audio":[-1],"selected":1,"clock":3999.5},[["timeline",[
+"capture","moves","step",""],[0,0.5]],["record",["scene","queue:o"],[]],["message",["Keyed the move of Bebop at 0.50 s."],[]],["publish",[],[]]],""],[
+"scene_anim_move_key",0,[5,0.25,-0.5,0.75,0.9,0,0],{"items":3,"timeline":[66],"cameras":[0],"audio":[-1],"selected":1,"images":false,"clock":4001},[[
+"timeline",["handles","moves"],[0,0.25,-0.5,0.75,0.9]],["record",["scene","queue:o"],[]],["message",["Shaped the ease of a move key of Citi Crate 01."
+],[]],["publish",[],[]]],""],["scene_anim_pose_key",3,[0,1.25,0,0,0,0,0],{"items":3,"timeline":[66],"cameras":[0],"audio":[-1],"selected":1,"clock"
+:4001.25,"position":1.75,"changed":false},[],"Pose keys go on a character"],["scene_anim_move_key",2,[3,0,0,0,0,0,0],{"items":3,"timeline":[66,65],
+"cameras":[0],"audio":[-1],"selected":1,"clock":4002.75},[["timeline",["remove_key","moves"],[2]],["record",["scene","queue:o"],[]],["message",[
+"Removed a move key of Bebop."],[]],["publish",[],[]]],""],["scene_anim_pose_key",1,[],{"items":3,"timeline":[65],"cameras":[0],"audio":[-1],
+"selected":1,"clock":4005.75,"position":1.75,"changed":false},[],"Scene sandbox value is missing"]],[["scene_anim_move_key",1,[3,0,0,0,0,0,0],{"items"
+:0,"timeline":[67,68],"cameras":[0],"audio":[-1],"selected":1,"images":false,"capture":"F6","clock":4007.25,"position":1.75},[["timeline",[
+"remove_key","moves"],[1]],["record",["scene","-"],[]],["message",["Removed a move key of Citi Crate 01."],[]],["publish",[],[]]],""],[
+"scene_anim_pose_key",2,[0,1,1,0,0,0,0],{"items":0,"timeline":[68,69],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":4010.25},[[
+"timeline",["capture","poses","smooth","cloth"],[2,1]],["record",["scene","-"],[]],["message",["Keyed the cloth of Bebop at 1.00 s."],[]],["publish",
+[],[]]],""],["scene_anim_pose_key",1,[0,2.0004,0,0,0,0,0],{"items":0,"timeline":[69],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock"
+:4011.75,"changed":false},[],"Pose keys go on a character"],["scene_anim_move_key",2,[1,2.0004,0,0,0,0,0],{"items":0,"timeline":[69],"cameras":[0],
+"audio":[-1],"selected":1,"capture":"F6","clock":4012,"position":1.75},[["timeline",["move_key","moves"],[2,2.0004]],["record",["scene","-"],[]],[
+"publish",[],[]]],""],["scene_anim_move_key",2,[1,1,0,0,0,0,1],{"items":0,"timeline":[69],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6",
+"clock":4012.25,"position":1.75},[["timeline",["move_key","moves"],[2,1]],["record",["scene","anim:move:2:1"],[]],["publish",[],[]]],""],[
+"scene_anim_pose_key",1,[5,0.42,0.1,1,1.5,0,0],{"items":0,"timeline":[69],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":4015.25},[[
+"timeline",["handles","poses"],[1,0.42,0.1,1,1.5]],["record",["scene","-"],[]],["message",["Shaped the ease of a pose key of Bebop."],[]],["publish",
+[],[]]],""],["scene_anim_move_key",1,[4,3,5,1,14.9,0,0],{"items":0,"timeline":[69],"cameras":[0],"audio":[-1],"selected":1,"images":false,"capture":
+"F6","clock":4015.5,"position":1.75},[["timeline",["value","moves"],[1,3,5,14.9]],["record",["scene","-"],[]],["message",[
+"Edited a move key of Citi Crate 01."],[]],["publish",[],[]]],""]],[["scene_anim_pose_key",1,[3,0,1,0,0,0,0],{"items":1,"timeline":[16],"cameras":[1],
+"audio":[-1],"clock":4018.5,"changed":false},[["timeline",["remove_cloth"],[1]],["record",["scene","-"],[]],["message",[
+"Removed a cloth key of Bebop."],[]],["publish",[],[]]],""],["scene_anim_pose_key",0,[3,0,0,0,0,0,0],{"items":1,"timeline":[16,70],"cameras":[1],
+"audio":[-1],"clock":4020},[["timeline",["remove_key","poses"],[0]],["record",["scene","-"],[]],["message",["Removed a pose key of Bebop."],[]],[
+"publish",[],[]]],""],["scene_anim_pose_key",0,[1,14.9,0,0,0,0,1],{"items":1,"timeline":[70],"cameras":[1],"audio":[-1],"images":false,"clock"
+:4020.25},[["timeline",["move_key","poses"],[0,14.9]],["record",["scene","anim:pose:0:1"],[]],["publish",[],[]]],""],["scene_anim_pose_key",0,[1,3,0,0
+,0,0,0],{"items":1,"timeline":[70],"cameras":[1],"audio":[-1],"images":false,"clock":4021.75,"path":true},[["timeline",["move_key","poses"],[0,3]],[
+"record",["scene","-"],[]],["publish",[],[]]],""],["scene_anim_move_key",0,[0,2.0004,0,0,0,0,0],{"items":1,"timeline":[70,71],"cameras":[1],"audio"
+:[-1],"clock":4022,"position":1.75},[["timeline",["capture","moves","linear",""],[0,2.0004]],["record",["scene","-"],[]],["message",[
+"Keyed the move of Bebop at 2.00 s."],[]],["publish",[],[]]],""],["scene_anim_pose_key",0,[1,1,0,0,0,0,0],{"items":1,"timeline":[71],"cameras":[1],
+"audio":[-1],"images":false,"clock":4025},[["timeline",["move_key","poses"],[0,1]],["record",["scene","-"],[]],["publish",[],[]]],""],[
+"scene_anim_pose_key",1,[0,7.125,0,0,0,0,1000000000],{"items":1,"timeline":[71],"cameras":[1],"audio":[-1],"clock":4028,"position":1.75,"changed"
+:false},[],"The keyframe edit is invalid"]],[["scene_anim_pose_key",2,[2,3,0,0,0,0,0],{"items":4,"timeline":[72],"cameras":[0],"audio":[-1],"capture":
+"F6","clock":4060.25,"changed":false},[],"Choose Linear, Smooth or Step"],["scene_anim_pose_key",2,[4,3,0,1,2.0004,0,0],{"items":4,"timeline":[72],
+"cameras":[0],"audio":[-1],"busy":true,"capture":"F6","clock":4060.5,"changed":false},[],"not handled"],["scene_anim_pose_key",0,[2,0,0],{"items":4,
+"timeline":[72],"cameras":[0],"audio":[-1],"capture":"F6","clock":4063.5,"position":1.75,"changed":false},[],"Scene sandbox value is missing"],[
+"scene_anim_move_key",1,[2,3,0,0,0,0,0],{"items":4,"timeline":[72],"cameras":[0],"audio":[-1],"capture":"F6","clock":4065,"position":1.75,"changed"
+:false},[],"Choose Linear, Smooth or Step"],["scene_anim_move_key",1,[2,0,0,0,0,0,0],{"items":4,"timeline":[72],"cameras":[0],"audio":[-1],"capture":
+"F6","clock":4068,"position":1.75,"changed":false},[["timeline",["ease","linear"],[1,1]]],""],["scene_anim_pose_key",0,[1,7.125,0,0,0,0,1],{"items":4,
+"timeline":[72],"cameras":[0],"audio":[-1],"capture":"F6","clock":4069.5},[["timeline",["move_key","poses"],[0,7.125]],["record",["scene",
+"anim:pose:0:1"],[]],["publish",[],[]]],""],["scene_anim_pose_key",2,[4,3,5,0,0,0,0],{"items":4,"timeline":[72],"cameras":[0],"audio":[-1],"capture":
+"F6","clock":4071,"refuse":"Choose a face channel","changed":false},[["timeline",["value","poses"],[2,3,5,-1]]],"Choose a face channel"],[
+"scene_anim_move_key",99,[1,14.9,0,0,0,0,0],{"items":4,"timeline":[72],"cameras":[0],"audio":[-1],"capture":"F6","clock":4071.25,"changed":false},[],
+"Choose a timeline item first"]],[["scene_anim_move_key",1,[1,15,0,0,0,0,1],{"items":1,"timeline":[12],"cameras":[2],"audio":[-1],"selected":2,
+"capture":"F6","clock":4072.75,"position":1.75},[["timeline",["move_key","moves"],[1,15]],["record",["scene","anim:move:1:2"],[]],["publish",[],[]]],
+""],["scene_anim_pose_key",0.5,[3,0,1,0,0,0,0],{"items":1,"timeline":[12],"cameras":[2],"audio":[-1],"selected":2,"images":false,"capture":"F6",
+"clock":4074.25,"position":1.75,"changed":false},[],"Choose a timeline item first"],["scene_anim_pose_key",1000000000000,[2,2,0,0,0,0,0],{"items":1,
+"timeline":[12],"cameras":[2],"audio":[-1],"selected":2,"capture":"F6","clock":4074.5,"changed":false},[],"Choose a timeline item first"],[
+"scene_anim_pose_key",0,[0,15,0,0,0,0,0],{"items":1,"timeline":[12,73],"cameras":[2],"audio":[-1],"selected":2,"capture":"F6","clock":4074.75,
+"position":1.75},[["timeline",["capture","poses","smooth",""],[0,15]],["record",["scene","-"],[]],["message",["Keyed the pose of Bebop at 15.00 s."],
+[]],["publish",[],[]]],""]],[["scene_anim_move_key",0,[0,7.125,0,3,0,0,0],{"items":5,"timeline":[74,75],"cameras":[0],"audio":[-1],"capture":"F6",
+"clock":4118,"position":1.75},[["timeline",["capture","moves","step",""],[0,7.125]],["record",["scene","-"],[]],["message",[
+"Keyed the move of Bebop at 7.12 s."],[]],["publish",[],[]]],""],["scene_anim_pose_key",2,[0,7.125,0,0,0,0,0],{"items":5,"timeline":[75],"cameras":[0]
+,"audio":[-1],"capture":"F6","clock":4118.25,"changed":false},[],"Pose keys go on a character"],["scene_anim_pose_key",0,[3,0,1,0,0,0,0],{"items":5,
+"timeline":[75],"cameras":[0],"audio":[-1],"capture":"F6","clock":4119.75,"changed":false},[["timeline",["remove_cloth"],[0]],["record",["scene","-"],
+[]],["message",["Removed a cloth key of Bebop."],[]],["publish",[],[]]],""],["scene_anim_move_key",4,[4,1,45,1,15,0,1],{"items":5,"timeline":[75],
+"cameras":[0],"audio":[-1],"busy":true,"capture":"F6","clock":4120,"changed":false},[],"not handled"],["scene_anim_move_key",0,[2,2,0,0,0,0,0],{
+"items":5,"timeline":[75],"cameras":[0],"audio":[-1],"capture":"F6","clock":4120.25,"position":1.75},[["timeline",["ease","step"],[1,0]],["record",[
+"scene","-"],[]],["message",["Step easing."],[]],["publish",[],[]]],""]],[["scene_anim_move_key",0,[4,99,5,0,0,0,0],{"items":3,"timeline":[74],
+"cameras":[0],"audio":[-1],"selected":1,"clock":4146.75,"refuse":"Choose a graph channel","changed":false},[["timeline",["value","moves"],[0,99,5,
+-1]]],"Choose a graph channel"]],[["scene_anim_pose_key",0,[3,0,1,0,0,0,0],{"items":0,"timeline":[74],"cameras":[0],"audio":[-1],"busy":true,"capture"
+:"F6","clock":4159.25,"position":1.75,"changed":false},[],"not handled"],["scene_anim_move_key",0,[4,1,5,0,0,"nan",0],{"items":0,"timeline":[74],
+"cameras":[0],"audio":[-1],"capture":"F6","clock":4159.5,"position":1.75,"changed":false},[],"Scene sandbox value is invalid"],["scene_anim_move_key",
+2,[2,3,0,0,0,0,2],{"items":0,"timeline":[74],"cameras":[0],"audio":[-1],"images":false,"capture":"F6","clock":4159.75,"changed":false},[],
+"The keyframe edit is invalid"],["scene_anim_move_key",1,[0,1,0,1,0,0,0],{"items":0,"timeline":[74,76],"cameras":[0],"audio":[-1],"capture":"F6",
+"clock":4160,"position":1.75},[["timeline",["capture","moves","linear",""],[1,1]],["record",["scene","-"],[]],["message",[
+"Keyed the move of Citi Crate 01 at 1.00 s."],[]],["publish",[],[]]],""],["scene_anim_move_key",1,[1,0.5,0,0,0,0,1],{"items":0,"timeline":[76],
+"cameras":[0],"audio":[-1],"capture":"F6","clock":4161.5,"position":1.75},[["timeline",["move_key","moves"],[1,0.5]],["record",["scene",
+"anim:move:1:1"],[]],["publish",[],[]]],""],["scene_anim_move_key",5,[3,0,0,0,0,0,0],{"items":0,"timeline":[76,74],"cameras":[0],"audio":[-1],
+"capture":"F6","clock":4163},[["timeline",["remove_key","moves"],[5]],["record",["scene","-"],[]],["message",["Removed a move key of Citi Crate 01."],
+[]],["publish",[],[]]],""],["scene_anim_pose_key",0,[4,0,5,0,0,0,1],{"items":0,"timeline":[74],"cameras":[0],"audio":[-1],"capture":"F6","clock"
+:4163.25,"refuse":"Choose a face channel","changed":false},[["timeline",["value","poses"],[0,0,5,-1]]],"Choose a face channel"],["scene_anim_pose_key"
+,99,[4,2,12.5,0,0,0,0],{"items":0,"timeline":[74],"cameras":[0],"audio":[-1],"capture":"F6","clock":4163.5,"changed":false},[],
+"Choose a timeline item first"]],[["scene_anim_pose_key",1,[0,1,1,0,0,0,0],{"items":1,"timeline":[77],"cameras":[0],"audio":[-1],"capture":"F6",
+"clock":4165,"changed":false},[],"Pose keys go on a character",["queue:1"]],["scene_anim_move_key",3,[0,1.25,0],{"items":1,"timeline":[77],"cameras"
+:[0],"audio":[-1],"capture":"F6","clock":4168,"changed":false},[],"Scene sandbox value is missing"],["scene_anim_pose_key",1,[1,0.5,0,0,0,0,1],{
+"items":1,"timeline":[77],"cameras":[0],"audio":[-1],"capture":"F6","clock":4168.25},[["timeline",["move_key","poses"],[1,0.5]],["record",["scene",
+"queue:1"],[]],["publish",[],[]]],""],["scene_anim_move_key",0,[1,3,0,0,0,0,1],{"items":1,"timeline":[77],"cameras":[0],"audio":[-1],"capture":"F6",
+"clock":4168.5,"position":1.75},[["timeline",["move_key","moves"],[0,3]],["record",["scene","queue:1"],[]],["publish",[],[]]],""],[
+"scene_anim_move_key",2,[0,2,0,2,0,0,0],{"items":1,"timeline":[77,78],"cameras":[0],"audio":[-1],"capture":"F6","clock":4168.75,"position":1.75},[[
+"timeline",["capture","moves","smooth",""],[2,2]],["record",["scene","queue:1"],[]],["message",["Keyed the move of Bebop at 2.00 s."],[]],["publish",
+[],[]]],""],["scene_anim_pose_key",2,[2,1,0,0,0,0,0],{"items":1,"timeline":[78],"cameras":[0],"audio":[-1],"capture":"F6","clock":4169,"position":1.75
+,"changed":false},[["timeline",["ease","smooth"],[0,2]]],""]],[["scene_anim_move_key",2,[4,3,5,0,0,0,1],{"items":1,"timeline":[12],"cameras":[0],
+"audio":[-1],"clock":4169.75},[["timeline",["value","moves"],[2,3,5,-1]],["record",["scene","anim:move:value:2:1"],[]],["message",[
+"Edited a move key of Bebop."],[]],["publish",[],[]]],""],["scene_anim_move_key",1,[2,1,0,0,0,0,0],{"items":1,"timeline":[12],"cameras":[0],"audio"
+:[-1],"images":false,"clock":4170,"position":1.75},[["timeline",["ease","smooth"],[1,1]],["record",["scene","-"],[]],["message",["Smooth easing."],[]]
+,["publish",[],[]]],""]],[["scene_anim_move_key",1,[0,0,0,2,0,0,0],{"items":2,"timeline":[12,79],"cameras":[0],"audio":[-1],"selected":0,"capture":
+"F6","clock":4195.25},[["timeline",["capture","moves","smooth",""],[1,0]],["record",["scene","-"],[]],["message",[
+"Keyed the move of Citi Crate 01 at 0.00 s."],[]],["publish",[],[]]],""],["scene_anim_move_key",0,[1,2.0004,0,0,0,0,1],{"items":2,"timeline":[79],
+"cameras":[0],"audio":[-1],"selected":0,"capture":"F6","clock":4198.25,"position":1.75,"refuse":"Another key of this object sits at that time",
+"changed":false},[["timeline",["move_key","moves"],[0,2.0004]]],"Another key of this object sits at that time"],["scene_anim_pose_key",2,[2,2,0,0,0,0,
+0],{"items":2,"timeline":[79],"cameras":[0],"audio":[-1],"selected":0,"images":false,"busy":true,"capture":"F6","clock":4199.75,"changed":false},[],
+"not handled"]],[["scene_anim_move_key",-1,[2,0,0,0,0,0,0],{"items":3,"timeline":[80],"cameras":[0],"audio":[-1],"selected":2,"clock":4265.75,
+"changed":false},[],"Choose a timeline item first",["queue:o","queue:d"]]],[["scene_anim_pose_key",2,[3],{"items":3,"timeline":[12],"cameras":[0],
+"audio":[-1],"selected":0,"images":false,"clock":4291,"position":1.75,"changed":false},[],"Scene sandbox value is missing",["queue:o","queue:d"]]],[[
+"scene_anim_pose_key",99,[1,4.999,0,0,0,0,1],{"items":0,"timeline":[16],"cameras":[3],"audio":[-1],"capture":"F6","clock":4294.25,"changed":false},[],
+"Choose a timeline item first"]],[["scene_anim_pose_key",0,[0,-1,1,0,0,0,0],{"items":2,"timeline":[12],"cameras":[1],"audio":[-1],"capture":"F6",
+"clock":4318.25,"position":1.75,"refuse":"Pose key time must be between 0 and 300","changed":false},[["timeline",["capture","poses","smooth","cloth"],
+[0,-1]]],"Pose key time must be between 0 and 300"]],[["scene_anim_move_key",1,[0,7.125,0,3,0,0,0],{"items":0,"timeline":[16],"cameras":[0],"audio"
+:[-1],"selected":1,"busy":true,"clock":4357,"changed":false},[],"not handled"]],[["scene_anim_move_key",1,[1,2,0,0,0,0,0],{"items":5,"timeline":[12],
+"cameras":[0],"audio":[-1],"clock":4485.25,"changed":false},[["timeline",["move_key","moves"],[1,2]]],""],["scene_anim_move_key",2,["nan",3,5,0,0,0,1]
+,{"items":5,"timeline":[12],"cameras":[0],"audio":[-1],"images":false,"clock":4485.5,"changed":false},[],"Scene sandbox value is invalid"],[
+"scene_anim_pose_key",1,[2,2,0,0,0,0,0],{"items":5,"timeline":[12],"cameras":[0],"audio":[-1],"clock":4487},[["timeline",["ease","step"],[0,1]],[
+"record",["scene","-"],[]],["message",["Step easing."],[]],["publish",[],[]]],""],["scene_anim_pose_key",2,[1,0,0,0,0,0,1],{"items":5,"timeline":[12],
+"cameras":[0],"audio":[-1],"images":false,"clock":4487.25,"refuse":"Another key of this object sits at that time","changed":false},[["timeline",[
+"move_key","poses"],[2,0]]],"Another key of this object sits at that time"]],[["scene_anim_pose_key",0,[-1,1,0,0,0,0,0],{"items":3,"timeline":[81],
+"cameras":[4],"audio":[-1],"selected":1,"clock":4632,"changed":false},[],"The keyframe edit is invalid"]],[["scene_anim_move_key",3,[5,0.42,-0.5,0.58,
+1,0,0],{"items":0,"timeline":[16],"cameras":[0],"audio":[-1],"selected":1,"clock":4859,"position":1.75},[["timeline",["handles","moves"],[3,0.42,-0.5,
+0.58,1]],["record",["scene","queue:o"],[]],["message",["Shaped the ease of a move key of Bebop."],[]],["publish",[],[]]],"",["queue:o","queue:d"]],[
+"scene_anim_move_key",0,[4,1,5,0,0,0,1],{"items":0,"timeline":[16],"cameras":[0],"audio":[-1],"selected":1,"clock":4860.5},[["timeline",["value",
+"moves"],[0,1,5,-1]],["record",["scene","queue:d"],[]],["message",["Edited a move key of Bebop."],[]],["publish",[],[]]],""],["scene_anim_pose_key",1,
+[1,4.999,0,0,0,0,1],{"items":0,"timeline":[16],"cameras":[0],"audio":[-1],"selected":1,"clock":4860.75},[["timeline",["move_key","poses"],[1,4.999]],[
+"record",["scene","queue:d"],[]],["publish",[],[]]],""],["scene_anim_pose_key",1,[1,7.125,0,0,0,0,1],{"items":0,"timeline":[16],"cameras":[0],"audio"
+:[-1],"selected":1,"images":false,"clock":4862.25,"path":true},[["timeline",["move_key","poses"],[1,7.125]],["record",["scene","queue:d"],[]],[
+"publish",[],[]]],""],["scene_anim_move_key",1000000000000,[4,3,45,0,0,0,0],{"items":0,"timeline":[16],"cameras":[0],"audio":[-1],"selected":1,"clock"
+:4863.75,"changed":false,"path":true},[],"Choose a timeline item first"],["scene_anim_move_key",2,[4,99,5,1,2.0004,0,0],{"items":0,"timeline":[16],
+"cameras":[0],"audio":[-1],"selected":1,"clock":4864,"position":1.75,"refuse":"Choose a graph channel","changed":false},[["timeline",["value","moves"]
+,[2,99,5,2.0004]]],"Choose a graph channel"],["scene_anim_move_key",0,[5,0,0.1,0.58,1,0,0],{"items":0,"timeline":[16],"cameras":[0],"audio":[-1],
+"selected":1,"clock":4865.5},[["timeline",["handles","moves"],[0,0,0.1,0.58,1]],["record",["scene","queue:o"],[]],["message",[
+"Shaped the ease of a move key of Bebop."],[]],["publish",[],[]]],""],["scene_anim_pose_key",1,[1000000000,0,45,0,0,0,1],{"items":0,"timeline":[16],
+"cameras":[0],"audio":[-1],"selected":1,"clock":4865.75,"changed":false},[],"The keyframe edit is invalid"]],[["scene_anim_pose_key",1,[4,1,12.5,0,0,0
+,1],{"items":4,"timeline":[12],"cameras":[0],"audio":[-1],"selected":2,"clock":4880,"position":1.75,"refuse":"Choose a face channel","changed":false},
+[["timeline",["value","poses"],[1,1,12.5,-1]]],"Choose a face channel"],["scene_anim_pose_key",0,[0,"nan",0,0,0,0,0],{"items":4,"timeline":[12],
+"cameras":[0],"audio":[-1],"selected":2,"images":false,"clock":4883,"position":1.75,"changed":false},[],"Scene sandbox value is invalid"],[
+"scene_anim_move_key",1000000000000,[3,0,0,0,0,0,0],{"items":4,"timeline":[12],"cameras":[0],"audio":[-1],"selected":2,"clock":4883.25,"changed"
+:false},[],"Choose a timeline item first"]],[["scene_anim_pose_key",-1,[5,0,0,0.75,1,0,0],{"items":5,"timeline":[12],"cameras":[0],"audio":[-1],
+"selected":0,"clock":4967,"changed":false},[],"Choose a timeline item first"]],[["scene_anim_move_key",3,[],{"items":0,"timeline":[12],"cameras":[0],
+"audio":[-1],"selected":0,"clock":5045.5,"position":1.75,"changed":false},[],"Scene sandbox value is missing"]],[["scene_anim_move_key",2,[1,3,0,0,0,0
+,0],{"items":3,"timeline":[16],"cameras":[0],"audio":[-1],"busy":true,"capture":"F6","clock":5358,"changed":false},[],"not handled",["queue:o",
+"queue:d"]]],[["scene_anim_pose_key",1,[5,0.42,-0.5,0.75,1,0,0],{"items":4,"timeline":[16],"cameras":[0],"audio":[-1],"images":false,"busy":true,
+"capture":"F6","clock":5419.25,"changed":false},[],"not handled",["queue:1"]]]]}"##

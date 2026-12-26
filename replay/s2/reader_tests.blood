@@ -1,0 +1,118 @@
+namespace dolly_replay.s2
+
+/// message returns a CSVCMsg_FlattenedSerializer with a size in front. Each field is the numbers and values of its varint fields.
+priv fn message(symbols: [str], fields: Vec<Vec<(u64, u64)>>, serializers: Vec<(u64, Vec<u64>)>) -> Vec<u8> {
+    // The game writes the serializers first.
+    let out = std.bytes.Bytes.new()
+    for (name, places) in serializers {
+        let raw = std.bytes.Bytes.new()
+        dolly_replay.wire.push_varint_field(mut raw, 1, name)
+        for place in places { dolly_replay.wire.push_varint_field(mut raw, 3, place) }
+        dolly_replay.wire.push_bytes_field(mut out, 1, raw)
+    }
+    for symbol in symbols { dolly_replay.wire.push_bytes_field(mut out, 2, std.bytes.of_str(symbol)) }
+    for field in fields {
+        let raw = std.bytes.Bytes.new()
+        for (number, value) in field { dolly_replay.wire.push_varint_field(mut raw, number, value) }
+        dolly_replay.wire.push_bytes_field(mut out, 3, raw)
+    }
+
+    // Put the size in front.
+    let sized = std.bytes.Bytes.new()
+    dolly_replay.wire.push_uvarint(mut sized, out.len())
+    sized.push_bytes(out)
+    std.bytes.Bytes.into_vec(move sized)
+}
+
+/// classes returns a CDemoClassInfo.
+priv fn classes(list: Vec<(u64, str)>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for (id, name) in list {
+        let raw = std.bytes.Bytes.new()
+        dolly_replay.wire.push_varint_field(mut raw, 1, id)
+        dolly_replay.wire.push_bytes_field(mut raw, 2, std.bytes.of_str(name))
+        dolly_replay.wire.push_bytes_field(mut out, 1, raw)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// shape_of returns the shape of a field with a type and an encoder, and with ten bits if is_short is set.
+priv fn shape_of(type_name: str, encoder: str = "", is_short: bool = false) -> Shape fails { dolly_replay.wire.WireError } {
+    let schema = Schema {}
+    let field: Vec<(u64, u64)> = [(1, 0), (2, 1), (10, 2)]
+    if is_short { field.push((3, 10)) }
+    schema.read_send_tables(message([type_name.clone(), "m_x", encoder.clone(), "Owner"], [field], [(3, [0])]))?
+    schema.fields[0].shape
+}
+
+test "the type and the encoder of a field say how it is stored" {
+    // Values
+    assert shape_of("int32")? == .Simple(.Varint32) && shape_of("int8", "fixed8")? == .Simple(.SignedFixed8) && shape_of("uint16", "fixed8")? == .Simple(.Fixed8)
+    assert shape_of("CStrongHandle")? == .Simple(.Uvarint64) && shape_of("uint64", "fixed64")? == .Simple(.Fixed64) && shape_of("CUnknown")? == .Simple(.Uvarint32)
+    assert shape_of("char")? == .Simple(.Uvarint32) && shape_of("char[128]")? == .Simple(.Text) && shape_of("CBodyComponent")? == .Simple(.Component)
+
+    // Floats, vectors and angles
+    assert shape_of("float32")? == .Simple(.Float(.Float32)) && shape_of("float32", "coord")? == .Simple(.Float(.Coord))
+    assert shape_of("float32", "", true)? == .Simple(.Float(.Quantized(Quantized.new(10, 0, 0.0, 1.0))))
+    assert shape_of("Vector", "normal")? == .Simple(.Normal) && shape_of("Vector2D", "coord")? == .Simple(.Vector { count: 2, part: .Coord })
+    assert shape_of("QAngle")? == .Simple(.CoordAngles) && shape_of("QAngle", "qangle_precise")? == .Simple(.PreciseAngles)
+    assert shape_of("QAngle", "", true)? == .Simple(.Angles(10)) && shape_of("QAngle", "qangle_pitch_yaw", true)? == .Simple(.PitchYaw(10))
+
+    // Arrays
+    assert shape_of("int32[MAX_ITEM_STOCKS]")? == .FixedArray(.Varint32) && shape_of("int32[]")? == .Simple(.Varint32)
+    assert shape_of("CUtlVector< int32 >")? == .VariableArray(.Varint32) && shape_of("CNetworkUtlVectorBase< CHandle< CBaseEntity > >")? == .VariableArray(.Uvarint32)
+}
+
+test "a schema grows with each message" {
+    // Part comes before Owner, which has it twice: behind a pointer and in a list. Later has no fields yet, so its type counts.
+    let schema = Schema {}
+    let symbols = [
+        "Part", "Owner", "Later", "GameTime_t", "m_flStart", "Part*", "m_pPart", "CUtlVector< Part >", "m_vecParts", "(root)", "a.b",
+        "m_flSimulationTime", "float32",
+    ]
+    let fields: Vec<Vec<(u64, u64)>> = [
+        [(1, 3), (2, 4), (9, 10)], [(1, 5), (2, 6), (7, 0), (9, 9)], [(1, 7), (2, 8), (7, 0)], [(1, 5), (2, 6), (7, 2)], [(1, 12), (2, 11)],
+    ]
+    schema.read_class_info(classes([(3, "Owner"), (9, "Part")]))?
+    assert schema.class_bits == 4 && schema.classes.get(3)? == Class { name: "Owner", serializer: .None }
+    schema.read_send_tables(message(symbols, fields, [(0, [0, 4]), (1, [1, 2, 3, 0, 77])]))?
+
+    // A field that two serializers share is there once, and a place without a field is left out.
+    assert schema.serializers == [[0u64, 1], [2, 3, 4, 0]]
+    assert schema.fields[0] == Field { node: "a.b", name: "m_flStart", shape: .Simple(.Float(.Float32)), time: .GameTime }
+    assert schema.fields[1].shape == .Simple(.Float(.SimTime)) && schema.fields[2] == Field { name: "m_pPart", shape: .FixedTable(0) }
+    assert schema.fields[3].shape == .VariableTable(0) && schema.fields[4].shape == .Simple(.Uvarint32)
+    assert schema.classes.get(3)? == Class { name: "Owner", serializer: .Some(1) }
+
+    // The server's count wins over the highest class number.
+    let info = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut info, 11, 700)
+    dolly_replay.wire.push_f32_field(mut info, 13, 0.015625)
+    schema.read_server_info(info)?
+    assert schema.class_bits == 10 && schema.tick_interval == 0.015625
+    schema.read_server_info([])?
+    assert schema.class_bits == 10 && schema.tick_interval == 0.015625
+}
+
+test "a class number can get a new name" {
+    // The old name leads nowhere, so a new serializer for it does not change the class.
+    let schema = Schema {}
+    schema.read_class_info(classes([(5, "Old")]))?
+    schema.read_class_info(classes([(5, "New")]))?
+    schema.read_send_tables(message(["Old"], [], [(0, [])]))?
+    assert schema.class_named("Old") == .None && schema.class_named("New") == .Some(5)
+    assert schema.classes.get(5)? == Class { name: "New", serializer: .None }
+}
+
+test "a schema message can lack its size, and a damaged one changes nothing" {
+    // Without the size the data is the message.
+    let sized = message(["int32", "m_x", "Owner"], [[(1, 0), (2, 1)]], [(2, [0])])
+    let schema = Schema {}
+    schema.read_send_tables(sized[1..sized.len()])?
+    assert schema.fields.len() == 1 && schema.fields[0].name == "m_x"
+
+    // Cut the last field short.
+    let empty = Schema {}
+    assert (try empty.read_send_tables(sized[1..sized.len() - 1])).err() == .Some(dolly_replay.wire.WireError.Malformed)
+    assert empty.fields.is_empty() && empty.serializers.is_empty()
+}

@@ -1,0 +1,144 @@
+namespace dolly_bridge
+
+/// SearchKind is the kind of a search path that a mod manager may add.
+/// The variants are in the order of their names in `SEARCH_KINDS`.
+@derive(Copy, Eq)
+pub enum SearchKind {
+    /// Game is a folder whose content the game loads.
+    Game,
+    /// Mod is a folder that belongs to a mod.
+    Mod,
+    /// Write is a folder in which the game saves files.
+    Write,
+    /// AddonRoot is a folder of addons.
+    AddonRoot,
+    /// OfficialAddonRoot is a folder of the game's own addons.
+    OfficialAddonRoot,
+}
+
+/// SEARCH_KINDS lists the kinds.
+priv const SEARCH_KINDS: [SearchKind; 5] = [SearchKind.Game, SearchKind.Mod, SearchKind.Write, SearchKind.AddonRoot, SearchKind.OfficialAddonRoot]
+
+/// name returns the kind's name in `gameinfo.gi`.
+pub fn SearchKind.name(kind: SearchKind) -> str {
+    match kind {
+        .Game => "Game",
+        .Mod => "Mod",
+        .Write => "Write",
+        .AddonRoot => "AddonRoot",
+        .OfficialAddonRoot => "OfficialAddonRoot",
+    }
+}
+
+/// SearchMount is a search path that a mod manager added.
+@derive(Eq)
+pub struct SearchMount {
+    /// kind says what the game does with the folder.
+    pub kind: SearchKind,
+    /// path is the folder in the game's folder, with forward slashes and none at its ends.
+    pub path: str,
+}
+
+/// entry_kind returns the kind of a search path, or nothing for one that mod managers do not add.
+priv fn entry_kind(entry: ConfigEntry) -> Option<SearchKind> {
+    for kind in SEARCH_KINDS {
+        if is_named(entry, kind.name()) { return .Some(kind) }
+    }
+    .None
+}
+
+/// is_addon_folder reports whether a path is a folder below `citadel`.
+priv fn is_addon_folder(path: str) -> bool {
+    let is_below = path.len() > 8 && std.text.eq_ignore_ascii_case(path[0..std.text.floor_char_boundary(path, 8)], "citadel/") && path.byte(8) != '/'
+    is_below && !std.bytes.of_str(path)[9..].any({ byte => byte == '\n' })
+}
+
+/// mod_search_paths returns the search paths that a mod manager added to the installed `gameinfo.gi`, without repetitions.
+/// They are the folders below `citadel`, the folders of addons, and the paths for the game's own two folders.
+pub fn mod_search_paths(text: str) -> Vec<SearchMount> fails { BridgeError } {
+    let mounts: Vec<SearchMount> = []
+    for entry in search_entries(parse_config(text)?)? {
+        // Leave out what the game needs without mods.
+        let .Some(kind) = entry_kind(entry) else { continue }
+        let path = plain_folder(entry.value)
+        let folder = std.text.lower(path)
+        let is_own = folder == "citadel" || folder == "core"
+        if kind == .Game && !is_addon_folder(path) || (kind == .Mod || kind == .Write) && !is_own { continue }
+
+        // Keep the first of equal ones.
+        let mount = SearchMount { kind, path }
+        if !mounts.contains(mount) { mounts.push(move mount) }
+    }
+    mounts
+}
+
+/// addon_config_block returns the text of the first AddonConfig block, or nothing without one.
+priv fn addon_config_block(text: str) -> Option<str> fails { BridgeError } {
+    let entries = parse_config(text)?
+    let .Some(root) = only_block(entries, "GameInfo") else { return .None }
+    for entry in entries[root].children {
+        if entry.is_block && is_named(entry, "AddonConfig") { return .Some(text[entry.start..entry.end].clone()) }
+    }
+    .None
+}
+
+/// with_addon_config puts an AddonConfig block before the FileSystem block of a file that has none.
+priv fn with_addon_config(editing: str, config: str) -> str fails { BridgeError } {
+    // Leave a file with its own block as it is.
+    let entries = parse_config(editing)?
+    let root = only_block(entries, "GameInfo") ?? { fail refused("Expected one GameInfo block in the current gameinfo.gi.") }
+    let settings = entries[root].children.view_of()
+    if settings.any({ entry => is_named(entry, "AddonConfig") }) { return editing.clone() }
+
+    // Use the line endings of the file.
+    let system = settings.find_index({ entry => is_named(entry, "FileSystem") }) ?? {
+        fail refused("Expected one FileSystem block in the current gameinfo.gi.")
+    }
+    let ending = line_ending(editing)
+    let block = config.replace("\r\n", "\n").replace("\n", ending)
+    let at = settings[system].start
+    "${editing[0..at]}${block}${ending}${editing[at..editing.len()]}"
+}
+
+/// add_mount adds a line for a mount unless the file or an earlier line already has it.
+priv fn add_mount(mut lines: Vec<str>, mut existing: Vec<str>, name: str, path: str) -> bool {
+    // Compare without the case of letters.
+    let known = std.text.lower("${name}\t${path}")
+    if existing.contains(known) { return false }
+    existing.push(move known)
+
+    // Write the path as it was given.
+    lines.push("${name}\t${quoted_path(path)}")
+    true
+}
+
+/// merge_addon_mounts adds the mod manager's mounts and addon settings of the installed file to Dolly's editing configuration.
+/// `mounts` lists the mounts to keep. Without a list all of them are kept, and an empty list also leaves out the addon settings.
+pub fn merge_addon_mounts(original: str, editing: str, mounts: Option<Vec<SearchMount>>) -> str fails { BridgeError } {
+    // Find what to carry over.
+    let chosen = if mounts is .Some(given) { given.clone() } else { mod_search_paths(original)? }
+    let config: Option<str> = if mounts.is_some() && chosen.is_empty() { .None } else { addon_config_block(original)? }
+    if chosen.is_empty() && config.is_none() { return editing.clone() }
+    let result = if config is .Some(block) { with_addon_config(editing, block)? } else { editing.clone() }
+
+    // Add the mounts that the file lacks.
+    let paths = search_entries(parse_config(result)?)?
+    let existing: Vec<str> = [std.text.lower("${entry.key}\t${plain_folder(entry.value)}") for entry in paths]
+    let lines: Vec<str> = []
+    let has_content = false
+    for mount in chosen {
+        let is_new = add_mount(mut lines, mut existing, mount.kind.name(), mount.path)
+        if is_new && mount.kind == .Game { has_content = true }
+    }
+
+    // Addons need the game's own folders as mods as well.
+    if has_content {
+        for (name, path) in [("Mod", "citadel"), ("Write", "citadel"), ("Mod", "core"), ("Write", "core")] {
+            let _ = add_mount(mut lines, mut existing, name, path)
+        }
+    }
+    if lines.is_empty() { return result }
+    let merged = lines_before(result, first_game_path(paths)?, lines)
+    let _ = parse_config(merged)?
+    merged
+}

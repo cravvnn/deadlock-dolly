@@ -1,0 +1,39 @@
+namespace dolly_bridge
+
+/// LABEL_SLOTS is the number of pose values that carry a bookmark's name.
+priv const LABEL_SLOTS: u64 = 6
+/// SLOT_BYTES is the number of bytes in one of them, which a 64-bit float holds exactly.
+priv const SLOT_BYTES: u64 = 6
+
+/// pack_label_pose returns a bookmark's name as the last six pose values of the `set_demo_marker` action.
+pub fn pack_label_pose(label: str) -> [f64; 6] {
+    // Cut the name and fill it with zeros.
+    let bytes = std.bytes.of_str(text_prefix(label, BOOKMARK_LABEL_BYTES))
+    bytes.resize_u8(LABEL_SLOTS * SLOT_BYTES, 0)
+
+    // The first byte of each value is the lowest.
+    let values = [0.0f64; 6]
+    for slot in 0..LABEL_SLOTS {
+        let number: u64 = 0
+        for index in 0..SLOT_BYTES { number = number | bytes[slot * SLOT_BYTES + index].to_u64() << (index * 8).to_u32() }
+        values[slot] = number.to_f64()
+    }
+    values
+}
+
+/// parse_label_pose reads a bookmark's name from six pose values.
+pub fn parse_label_pose(values: [f64]) -> str fails { BridgeError } {
+    // Collect the bytes.
+    if values.len() != LABEL_SLOTS { fail refused("A bookmark label needs six slots.") }
+    let bytes: Vec<u8> = []
+    for value in values {
+        if !(value >= 0.0 && value < 281474976710656.0) || value.floor() != value { fail refused("The bookmark label is invalid.") }
+        let number = value.to_u64()
+        for index in 0..SLOT_BYTES { bytes.push((number >> (index * 8).to_u32() & 255).to_u8()) }
+    }
+
+    // A zero ends the name.
+    let end = text_end(bytes, 0, bytes.len())
+    if end > BOOKMARK_LABEL_BYTES { fail refused("The bookmark label is longer than 32 bytes.") }
+    try { std.text.from_utf8_slice(bytes.view_of()[0..end])? } catch { std.Malformed { .. } => { fail refused("The bookmark label is not valid UTF-8.") } }
+}

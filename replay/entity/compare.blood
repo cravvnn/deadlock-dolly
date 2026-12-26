@@ -1,0 +1,95 @@
+namespace dolly_replay.entity
+
+/// compare returns the changes that turn the values of an entity into newer ones.
+/// A value that is gone becomes zero, unless a length or a presence bit already says that it is gone.
+/// If resend is set, values that hold match times are included although they are equal.
+priv fn compare(model: Model, layout: Layout, old: Fields, new: Fields, resend: bool) -> Vec<Change> { merge(model, layout, old, new, resend, false) }
+
+/// compare_to_baseline returns the changes that a new entity needs after the baseline of its class.
+/// It does not repeat a zero that the baseline already holds.
+priv fn compare_to_baseline(model: Model, layout: Layout, baseline: Fields, new: Fields, resend: bool) -> Vec<Change> {
+    merge(model, layout, baseline, new, resend, true)
+}
+
+/// merge walks through two lists of values side by side. It reads each value once.
+priv fn merge(model: Model, layout: Layout, old: Fields, new: Fields, resend: bool, skip_equal_zeros: bool) -> Vec<Change> {
+    // Both lists are in the order of their paths.
+    let changes: Vec<Change> = []
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < old.entries.len() || j < new.entries.len() {
+        // A path that only the old values have is gone.
+        if j == new.entries.len() || i < old.entries.len() && old.entries[i].path.is_before(new.entries[j].path) {
+            let path = old.entries[i].path
+            i += 1
+            let .Some(change) = zero_for(model, layout, new, path) else { continue }
+            if !changes.is_empty() && changes[changes.len() - 1].path == change.path { continue }
+            if skip_equal_zeros && old.get(change.path) is .Some(value) && value == change.value { continue }
+            changes.push(change)
+            continue
+        }
+
+        // Another path is new, or both have it.
+        let entry: view Entry = new.entries[j]
+        j += 1
+        if i < old.entries.len() && old.entries[i].path == entry.path {
+            i += 1
+            if old.entries[i - 1].value == entry.value {
+                if !resend { continue }
+                let change = change_to(model, layout, entry.path, entry.value.clone())
+                if kind_at(model, change).is_some() { changes.push(change) }
+                continue
+            }
+        }
+        changes.push(change_to(model, layout, entry.path, entry.value.clone()))
+    }
+    changes
+}
+
+/// zero_for returns the change that clears a value that the new values do not have, or none when nothing needs to be sent.
+priv fn zero_for(model: Model, layout: Layout, new: Fields, path: dolly_replay.s2.Path) -> Option<Change> {
+    // A shorter length or a cleared presence bit above the path already removes it.
+    for guard in model.schema.guards(layout.serializer, path) {
+        let .Some(value) = new.get(guard.path) else {
+            if new.has_below(guard.path) { continue }
+            return cleared(model, layout, guard.path, false)
+        }
+        if guard.role == .Length {
+            if guard.element >= (value.uvarint() ?? 0) { return .None }
+        } else if value.word == 0 { return .None }
+    }
+
+    // A length or a bit with values below it must stay.
+    if leaf_at(model, layout, path) is .Some(leaf) && leaf.role != .Value && new.has_below(path) { return .None }
+    cleared(model, layout, path, true)
+}
+
+/// cleared returns the change that sets a path to zero, or none when it leads nowhere. A plain value is cleared only if the caller allows it.
+priv fn cleared(model: Model, layout: Layout, path: dolly_replay.s2.Path, allow_value: bool) -> Option<Change> {
+    let .Some(leaf) = leaf_at(model, layout, path) else { return .None }
+    if leaf.role == .Value && !allow_value { return .None }
+    .Some(Change { path, value: leaf.decoder.zero(), role: leaf.role, field: .Some(leaf.field) })
+}
+
+/// place_in returns the place of the first change that does not come before a path.
+priv fn place_in(changes: [Change], path: dolly_replay.s2.Path) -> u64 {
+    let low: u64 = 0
+    let high = changes.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if changes[middle].path.is_before(path) { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// find_change returns the value that some changes give a path, or none.
+priv fn find_change(changes: [Change], path: dolly_replay.s2.Path) -> Option<view dolly_replay.s2.Value> {
+    let at = place_in(changes, path)
+    if at < changes.len() && changes[at].path == path { .Some(changes[at].value) } else { .None }
+}
+
+/// put_change adds a change in the order of the paths, or replaces the one for the same path.
+priv fn put_change(mut changes: Vec<Change>, move change: Change) {
+    let at = place_in(changes, change.path)
+    if at < changes.len() && changes[at].path == change.path { changes[at] = change } else { changes.insert(at, change) ?? () }
+}

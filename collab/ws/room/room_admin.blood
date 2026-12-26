@@ -1,0 +1,76 @@
+namespace dolly_collab
+
+/// assignable_field returns the role in a member, or none for one that a host cannot give.
+priv fn assignable_field(message: std.json.Value, key: str) -> Option<Role> {
+    let .Some(role) = role_field(message, key) else { return .None }
+    if role.is_assignable() { .Some(role) } else { .None }
+}
+
+/// target_of returns the position of the peer that a message is about, or refuses a message about nobody.
+priv fn target_of(mut room: ServerRoom, connection: u64, message: std.json.Value) -> Option<u64> {
+    let found = peer_with_id(room, uid_field(message, "target_peer_id"))
+    if found.is_none() { refuse(mut room, connection, .NoPeer, "No such peer") }
+    found
+}
+
+/// give_role changes the role of a peer. A viewer loses its locks, and the result says whether it had any.
+priv fn give_role(mut room: ServerRoom, at: u64, role: Role, now: Moment) -> bool {
+    room.peers[at].role = role
+    role == .Viewer && !room.locks.release_all_for_peer(room.peers[at].peer_id, now.wall_ms).is_empty()
+}
+
+/// take_role changes what one peer may do.
+priv fn take_role(mut room: ServerRoom, at: u64, message: std.json.Value, now: Moment) {
+    // The host stays the host.
+    let connection = room.peers[at].connection
+    let .Some(target) = target_of(mut room, connection, message) else { return }
+    if room.peers[target].role == .Host {
+        refuse(mut room, connection, .BadRole, "The host cannot be demoted")
+        return
+    }
+    let .Some(role) = assignable_field(message, "role") else {
+        refuse(mut room, connection, .BadRole, "Role must be editor or viewer")
+        return
+    }
+
+    // Tell everybody.
+    let has_released = give_role(mut room, target, role, now)
+    show_peers(mut room, .None)
+    if has_released { show_locks(mut room, now) }
+}
+
+/// take_workshop changes the role that new peers get, and that of everybody but the host if wanted.
+priv fn take_workshop(mut room: ServerRoom, at: u64, message: std.json.Value, now: Moment) {
+    // Read the role.
+    let .Some(role) = assignable_field(message, "default_role") else {
+        refuse(mut room, room.peers[at].connection, .BadRole, "default_role must be editor or viewer")
+        return
+    }
+    room.default_role = role
+
+    // Give it to the others.
+    let has_released = false
+    if is_true_field(message, "apply_to_existing") {
+        for index in 0..room.peers.len() {
+            if room.peers[index].role != .Host && give_role(mut room, index, role, now) { has_released = true }
+        }
+    }
+    show_peers(mut room, .None)
+    if has_released { show_locks(mut room, now) }
+}
+
+/// take_kick removes a peer from the room.
+priv fn take_kick(mut room: ServerRoom, at: u64, message: std.json.Value, now: Moment) {
+    // The host would leave a room without rules.
+    let connection = room.peers[at].connection
+    let .Some(target) = target_of(mut room, connection, message) else { return }
+    if target == at {
+        refuse(mut room, connection, .BadRequest, "The host cannot kick themselves")
+        return
+    }
+
+    // The peer learns the reason before its connection closes.
+    let gone = room.peers[target].connection
+    send_to(mut room, gone, "{\"t\":\"kicked\",\"reason\":${quoted(text_field(message, "reason", MAX_REASON_CHARS, ""))}}")
+    expel(mut room, gone, .Kicked, "kicked", now)
+}

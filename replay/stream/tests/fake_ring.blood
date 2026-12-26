@@ -1,0 +1,98 @@
+namespace dolly_replay.stream
+
+/// Claimed is a record that the client has claimed.
+priv struct Claimed {
+    /// envelope describes the record.
+    priv envelope: Envelope,
+    /// demo_tick is its demo tick.
+    priv demo_tick: u32,
+    /// payload is its content.
+    priv payload: Vec<u8>,
+}
+
+/// Slot is a record in the fake ring.
+priv struct Slot {
+    /// end is the offset after it.
+    priv end: u64,
+    /// envelope describes it.
+    priv envelope: Envelope,
+    /// frame holds its bytes.
+    priv frame: Vec<u8>,
+}
+
+/// FakeRing is a ring in plain memory. The client can also claim records in the middle of a discard, as the game can.
+priv struct FakeRing {
+    /// now is the state.
+    priv now: RingState = RingState { capacity: 65536, read_pos: 0, write_pos: 0 },
+    /// place is where the client attached.
+    priv place: Attachment = Attachment { offset: 0, demo_tick: .None },
+    /// slots holds the unread records.
+    priv slots: Vec<Slot> = [],
+    /// race is how many records the client claims at the start of each discard.
+    priv race: u64 = 0,
+    /// raced holds the records that it claimed that way.
+    priv raced: Vec<Claimed> = [],
+    /// bare counts the discards without the SEEKING flag.
+    priv bare: u64 = 0,
+    /// clocks holds the ticks of the published clocks.
+    priv clocks: Vec<u32> = [],
+}
+
+/// claim gives the client the oldest unread record.
+priv fn claim(mut ring: FakeRing) -> Option<Claimed> {
+    // Take the record out.
+    if ring.slots.is_empty() { return .None }
+    ring.slots.reverse()
+    let taken = try ring.slots.pop()
+    ring.slots.reverse()
+    let .Ok(slot) = taken else { return .None }
+
+    // The frame is a record of a replay file.
+    let reader = dolly_replay.demofile.RecordReader.new(slot.frame, 0)
+    let read = try reader.next()
+    let .Ok(found) = read else { return .None }
+    let .Some(record) = found else { return .None }
+    ring.now.read_pos = slot.end
+    ring.now.demo_tick = .Some(record.info.tick)
+    .Some(Claimed { envelope: slot.envelope, demo_tick: record.info.tick, payload: record.payload })
+}
+
+impl Ring for FakeRing {
+    /// state returns the state.
+    fn state(ring: FakeRing) -> RingState { ring.now }
+
+    /// attachment returns where the client attached.
+    fn attachment(ring: FakeRing) -> Attachment { ring.place }
+
+    /// set_flags sets flags.
+    fn set_flags(mut ring: FakeRing, flags: u32) { ring.now.flags = ring.now.flags | flags }
+
+    /// clear_flags clears flags.
+    fn clear_flags(mut ring: FakeRing, flags: u32) { ring.now.flags = ring.now.flags & (0xFFFFFFFF ^ flags) }
+
+    /// append adds a record.
+    fn append(mut ring: FakeRing, envelope: Envelope, frame: [u8]) -> u64 fails { StreamError } {
+        // The size includes an envelope of 24 bytes and fills whole words.
+        let size = (frame.len() + 31) / 8 * 8
+        if size > ring.now.capacity - ring.now.unread() { fail StreamError.Ring("full") }
+        ring.now.write_pos += size
+        ring.slots.push(Slot { end: ring.now.write_pos, envelope, frame: frame.to_vec() })
+        ring.now.write_pos
+    }
+
+    /// discard drops the unread records after the client has claimed some.
+    fn discard(mut ring: FakeRing, seq: u32) -> u64 {
+        // Only a discard of something counts.
+        for _ in 0..ring.race { if claim(mut ring) is .Some(record) { ring.raced.push(record) } }
+        let read_pos = ring.now.read_pos
+        if ring.slots.is_empty() { return read_pos }
+        if ring.now.flags & SEEKING == 0 { ring.bare += 1 }
+        ring.slots.clear()
+        ring.now.read_pos = ring.now.write_pos
+        ring.now.generation += 1
+        read_pos
+    }
+
+    /// publish_clock remembers the tick.
+    fn publish_clock(mut ring: FakeRing, clock: MatchClock, is_forced: bool) { ring.clocks.push(clock.replay_tick) }
+}

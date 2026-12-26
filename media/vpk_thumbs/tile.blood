@@ -1,0 +1,111 @@
+namespace dolly_media.vpk_thumbs
+
+/// PNG_MARK starts every PNG file.
+pub const PNG_MARK: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+
+/// MIDDLE is the center of a tile.
+priv const MIDDLE: Point = Point { x: 48.0, y: 48.0 }
+
+/// Brush is what the shapes draw with.
+priv struct Brush {
+    /// canvas is the tile.
+    canvas: Canvas,
+    /// look is the effect's appearance.
+    look: EffectLook,
+    /// digest varies the picture. It is the SHA-1 of the effect's path.
+    digest: [u8; 20],
+    /// phase is the angle at which the picture starts.
+    phase: f64,
+}
+
+/// draw_tile returns the pixels of an effect's tile. The path must be plain. The same path and look always give the same pixels.
+pub fn draw_tile(path: str, look: EffectLook) -> Canvas {
+    // Start with a wide light in the main color.
+    let digest = path_digest(path)
+    let brush = Brush { canvas: Canvas.new(), look: look.clone(), digest, phase: digest[1].to_f64() / 255.0 * std.f64.TAU }
+    brush.canvas.glow(MIDDLE, Glow { radius: 42.0, color: look.primary, strength: 0.28, falloff: 1.8 })
+
+    // Draw the shape.
+    match look.shape {
+        .Ring => draw_ring(mut brush),
+        .Beam => draw_beam(mut brush),
+        .Flame => draw_flame(mut brush),
+        .Smoke => draw_smoke(mut brush),
+        .Trail => draw_trail(mut brush),
+        .Orb => draw_orb(mut brush),
+        .Spark => draw_spark(mut brush),
+        .Burst => draw_burst(mut brush),
+    }
+    brush.canvas
+}
+
+/// render_tile returns the PNG file of an effect's tile. Empty content leaves the path and the group to decide the look.
+pub fn render_tile(effect: str, category: Option<dolly_media.vpk_particles.EffectCategory>, content: [u8]) -> Vec<u8> fails { ThumbError } {
+    let path = effect_path(effect)?
+    let look = EffectLook.find(path, category ?? dolly_media.vpk_particles.EffectCategory.of_path(path), content)
+    encode_png(draw_tile(path, look).pixels)
+}
+
+/// encode_png returns a PNG file with the pixels of a tile.
+priv fn encode_png(pixels: [u8]) -> Vec<u8> {
+    // Each row starts with its filter: none.
+    let rows = std.bytes.Bytes.with_capacity(pixels.len() + TILE_SIZE)
+    for y in 0..TILE_SIZE {
+        rows.push_byte(0)
+        rows.push_bytes(pixels[y * TILE_SIZE * 4..(y + 1) * TILE_SIZE * 4])
+    }
+
+    // Write the three parts of the file.
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(PNG_MARK)
+    push_chunk(mut out, "IHDR", tile_header())
+    push_chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib_level(rows, 6))
+    push_chunk(mut out, "IEND", [])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// tile_header returns the header of a tile: its size, and 8 bits for each of red, green, blue and alpha.
+priv fn tile_header() -> Vec<u8> {
+    // The size comes first, then the format.
+    let header = std.bytes.Bytes.new()
+    header.push_u32_be(TILE_SIZE.to_u32())
+    header.push_u32_be(TILE_SIZE.to_u32())
+    header.push_bytes([8, 6, 0, 0, 0])
+    std.bytes.Bytes.into_vec(move header)
+}
+
+/// push_chunk adds a part of a PNG file.
+priv fn push_chunk(mut out: std.bytes.Bytes, kind: str, content: [u8]) {
+    // The checksum covers the name and the content.
+    let name = std.bytes.of_str(kind)
+    out.push_u32_be(content.len().to_u32())
+    out.push_bytes(name)
+    out.push_bytes(content)
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(name), content))
+}
+
+/// is_tile says whether bytes are a whole PNG file of a tile's size. It checks every part, but does not unpack the pixels.
+pub fn is_tile(file: [u8]) -> bool {
+    // The header comes first.
+    if !std.bytes.starts_with(file, PNG_MARK) { return false }
+    let reader = std.bytes.Reader.new(file[PNG_MARK.len()..])
+    let is_first = true
+    let has_pixels = false
+    while !reader.is_empty() {
+        // Read one part.
+        let .Some(length) = reader.u32_be() else { return false }
+        let start = PNG_MARK.len() + reader.pos()
+        if reader.skip(4 + length.to_u64()).is_none() { return false }
+        let kind = file[start..start + 4]
+        let content = file[start + 4..start + 4 + length.to_u64()]
+        if reader.u32_be() != .Some(std.hash.crc32(file[start..start + 4 + length.to_u64()])) { return false }
+
+        // Check its place.
+        if is_first != std.bytes.eq(kind, std.bytes.of_str("IHDR")) { return false }
+        if is_first && (content.len() != 13 || !std.bytes.starts_with(content, tile_header()[..8])) { return false }
+        is_first = false
+        if std.bytes.eq(kind, std.bytes.of_str("IDAT")) { has_pixels = true }
+        if std.bytes.eq(kind, std.bytes.of_str("IEND")) { return has_pixels && reader.is_empty() }
+    }
+    false
+}

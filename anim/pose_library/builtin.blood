@@ -1,0 +1,64 @@
+namespace dolly_anim.pose_library
+
+/// BUILTIN_NAMES lists the poses that come with Dolly. Each one's place is its number, so append only.
+pub const BUILTIN_NAMES: [str; 6] = ["Heroic Stance", "Action Sprint", "Guard Ready", "Casual Wave", "Dramatic Look Back", "Arms Crossed"]
+
+/// BUILTIN_CONTROLS holds the quick controls of the built-in poses: the number of the pose, the control and its value in degrees.
+priv const BUILTIN_CONTROLS: [(u16, dolly_anim.rig.Control, f64); 43] = [
+    (0, dolly_anim.rig.Control.HeadPitch, -8.0), (0, dolly_anim.rig.Control.SpineBend, -5.0), (0, dolly_anim.rig.Control.ArmLRaise, 12.0),
+    (0, dolly_anim.rig.Control.ArmRRaise, 12.0), (0, dolly_anim.rig.Control.ElbowL, 15.0), (0, dolly_anim.rig.Control.ElbowR, 15.0),
+    (0, dolly_anim.rig.Control.LegLStride, 10.0), (0, dolly_anim.rig.Control.LegRStride, -8.0),
+    (1, dolly_anim.rig.Control.HeadPitch, -15.0), (1, dolly_anim.rig.Control.SpineBend, 20.0), (1, dolly_anim.rig.Control.ArmLSwing, -45.0),
+    (1, dolly_anim.rig.Control.ArmRSwing, 60.0), (1, dolly_anim.rig.Control.ElbowL, 80.0), (1, dolly_anim.rig.Control.ElbowR, 95.0),
+    (1, dolly_anim.rig.Control.LegLStride, 55.0), (1, dolly_anim.rig.Control.LegRStride, -35.0), (1, dolly_anim.rig.Control.KneeL, 70.0),
+    (1, dolly_anim.rig.Control.KneeR, 45.0),
+    (2, dolly_anim.rig.Control.SpineBend, 12.0), (2, dolly_anim.rig.Control.ArmLRaise, 20.0), (2, dolly_anim.rig.Control.ArmLSwing, 55.0),
+    (2, dolly_anim.rig.Control.ArmRRaise, 20.0), (2, dolly_anim.rig.Control.ArmRSwing, 50.0), (2, dolly_anim.rig.Control.ElbowL, 110.0),
+    (2, dolly_anim.rig.Control.ElbowR, 115.0), (2, dolly_anim.rig.Control.LegLStride, 15.0), (2, dolly_anim.rig.Control.LegRStride, -10.0),
+    (2, dolly_anim.rig.Control.KneeL, 20.0), (2, dolly_anim.rig.Control.KneeR, 20.0),
+    (3, dolly_anim.rig.Control.HeadYaw, 10.0), (3, dolly_anim.rig.Control.ArmRRaise, 140.0), (3, dolly_anim.rig.Control.ArmRSwing, 20.0),
+    (3, dolly_anim.rig.Control.ElbowR, 60.0),
+    (4, dolly_anim.rig.Control.HeadPitch, 5.0), (4, dolly_anim.rig.Control.HeadYaw, 70.0), (4, dolly_anim.rig.Control.SpineTwist, 35.0),
+    (5, dolly_anim.rig.Control.HeadPitch, -5.0), (5, dolly_anim.rig.Control.ArmLRaise, 10.0), (5, dolly_anim.rig.Control.ArmLSwing, 70.0),
+    (5, dolly_anim.rig.Control.ArmRRaise, 10.0), (5, dolly_anim.rig.Control.ArmRSwing, 70.0), (5, dolly_anim.rig.Control.ElbowL, 130.0),
+    (5, dolly_anim.rig.Control.ElbowR, 125.0),
+]
+/// BUILTIN_DETAILS holds the details of the built-in poses: the number of the pose, the detail and its value. A preset has the number of its name.
+priv const BUILTIN_DETAILS: [(u16, dolly_anim.rig.Detail, i32); 23] = [
+    (0, dolly_anim.rig.Detail.PresetL, 2), (0, dolly_anim.rig.Detail.PresetR, 2), (0, dolly_anim.rig.Detail.Preset, 6),
+    (0, dolly_anim.rig.Detail.Strength, 60),
+    (1, dolly_anim.rig.Detail.PresetL, 2), (1, dolly_anim.rig.Detail.PresetR, 2), (1, dolly_anim.rig.Detail.Preset, 7),
+    (1, dolly_anim.rig.Detail.Strength, 45),
+    (2, dolly_anim.rig.Detail.PresetL, 2), (2, dolly_anim.rig.Detail.PresetR, 2), (2, dolly_anim.rig.Detail.Preset, 2),
+    (2, dolly_anim.rig.Detail.Strength, 50),
+    (3, dolly_anim.rig.Detail.PresetR, 5), (3, dolly_anim.rig.Detail.PresetL, 1), (3, dolly_anim.rig.Detail.Preset, 1),
+    (3, dolly_anim.rig.Detail.Strength, 80),
+    (4, dolly_anim.rig.Detail.EyeYaw, 25), (4, dolly_anim.rig.Detail.Preset, 6), (4, dolly_anim.rig.Detail.Strength, 70),
+    (5, dolly_anim.rig.Detail.PresetL, 1), (5, dolly_anim.rig.Detail.PresetR, 1), (5, dolly_anim.rig.Detail.Preset, 5),
+    (5, dolly_anim.rig.Detail.Strength, 60),
+]
+
+/// builtin_poses returns the poses that come with Dolly. They suit every hero that can be posed.
+pub fn builtin_poses() -> Vec<LibraryPose> fails { LibraryError } {
+    let out: Vec<LibraryPose> = []
+    for at in 0..BUILTIN_NAMES.len() {
+        // Set the controls.
+        let id = at.to_u16()
+        let layers = PoseLayers {}
+        for (pose, control, degrees) in BUILTIN_CONTROLS {
+            if pose == id { layers.controls[control.index()] = degrees }
+        }
+
+        // Set the details, whose tables hold only values in range.
+        for (pose, detail, value) in BUILTIN_DETAILS {
+            if pose != id { continue }
+            let changed = try layers.details.with(detail, value)
+            match changed {
+                .Ok(details) => { layers.details = details },
+                .Err(error) => fail refused(error.message),
+            }
+        }
+        out.push(LibraryPose { id, name: BUILTIN_NAMES[at].clone(), layers })
+    }
+    out
+}

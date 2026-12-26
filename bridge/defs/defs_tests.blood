@@ -1,0 +1,113 @@
+namespace dolly_bridge
+
+/// definitions_text returns a document with these members after the version.
+priv fn definitions_text(members: str) -> str { "{\"format\": 1, \"native_abi\": 4${if members.is_empty() { "" } else { ", " }}${members}}" }
+
+/// read_definitions reads a document with these members.
+priv fn read_definitions(members: str) -> Definitions fails { BridgeError } { parse_definitions(std.bytes.of_str(definitions_text(members)), 4)? }
+
+/// definitions_refusal returns why a document with these members is refused.
+priv fn definitions_refusal(members: str) -> str { refusal(try read_definitions(members)) }
+
+/// tier0_text returns a layout named "modern" with these members added, and builds that use the layouts in `profiles`.
+priv fn tier0_text(extra: str, profiles: str) -> str {
+    let offsets = "\"table\": \"0x313208\", \"setter\": \"0x20fea0\", \"find\": \"0x6c6b0\", \"data\": 443888"
+    let layout = "\"modern\": {${offsets}, \"data_slot\": 41, \"extended\": true${extra}}"
+    "\"tier0\": {\"layouts\": {${layout}}, \"profiles\": [${profiles}]}"
+}
+
+/// client_text returns a client profile with these members added. Its setup function starts with 32 bytes of 0x48.
+priv fn client_text(extra: str) -> str {
+    let places = "\"main_view_setup\": \"0x10\", \"main_view_caller\": 32, \"primary_vtable\": 48, \"globals\": 64, \"engine_client\": 80"
+    let profile = "\"sha256\": \"${fake_hash("c")}\", \"image_size\": \"0x4655000\", ${places}, \"setup_prologue\": \"${"48".repeat(32)}\"${extra}"
+    "\"client\": {\"profiles\": [{${profile}}]}"
+}
+
+test "an empty document adds nothing" {
+    let definitions = read_definitions("\"notes\": \"nothing yet\", \"updated\": null")?
+    assert definitions.is_empty()
+    assert definitions.describe() == "empty"
+    assert definitions.notes == "nothing yet"
+    assert definitions.native_document() == "DOLLY_DEFINITIONS 1\nabi 4\nend\n"
+}
+
+test "the game module gets one line for each layout and build" {
+    // The value types only appear when the document has them.
+    let build = "{\"sha256\": \"${fake_hash("a")}\", \"image_size\": 255, \"layout\": \"modern\"}"
+    let start = "DOLLY_DEFINITIONS 1\nabi 4\n+cvar modern 0x313208 0x20fea0 0x6c6b0 0x6c5f0 41 1"
+    let plain = read_definitions(tier0_text("", build))?
+    assert plain.native_document() == "${start}\n+tier0 ${fake_hash("a")} 0xff modern\nend\n"
+    assert plain.describe() == "1 tier0"
+    assert read_definitions(tier0_text(", \"season2_types\": true", ""))?.native_document() == "${start} 1\nend\n"
+    assert read_definitions(tier0_text(", \"season2_types\": false", ""))?.native_document() == "${start} 0\nend\n"
+
+    // A layout without a build adds nothing.
+    assert read_definitions(tier0_text("", ""))?.is_empty()
+}
+
+test "layouts are written by name" {
+    let fields: Vec<str> = []
+    for name in ENGINE_LAYOUT_FIELDS { fields.push("\"${name}\": ${fields.len()}") }
+    let layout = "{${std.text.join(fields, ", ")}}"
+    let text = read_definitions("\"engine\": {\"layouts\": {\"b\": ${layout}, \"a\": ${layout}}}")?.native_document()
+    let offsets = "0x0 0x1 0x2 0x3 0x4 0x5 0x6 0x7 0x8"
+    assert text == "DOLLY_DEFINITIONS 1\nabi 4\n+layout a ${offsets}\n+layout b ${offsets}\nend\n"
+}
+
+test "a client profile may have a pattern" {
+    // A dash stands for a missing pattern.
+    let places = "0x4655000 0x10 0x20 0x30 0x40 0x50 0x0 0x0 0x0 ${"48".repeat(32)}"
+    let line = "+client ${fake_hash("c")} ${places}"
+    assert read_definitions(client_text(""))?.native_document().contains("${line} - -\n")
+    let pattern = ", \"signature\": \"4899\", \"signature_mask\": \"0100\""
+    assert read_definitions(client_text(pattern))?.native_document().contains("${line} 4899 0100\n")
+
+    // The bytes that must match have to be those of the function.
+    let field = "definitions: client.profiles[0]"
+    assert definitions_refusal(client_text(pattern.replace("0100", "0101"))) == "${field} signature disagrees with its prologue"
+    assert definitions_refusal(client_text(pattern.replace("0100", "0102"))) == "${field} has an invalid signature mask"
+    assert definitions_refusal(client_text(", \"signature\": \"48\"")) == "${field} needs both signature and signature_mask"
+}
+
+test "a document with any problem is refused" {
+    // Check the start of the document.
+    assert refusal(try parse_definitions(std.bytes.of_str("{"), 4)) == "definitions: document is not valid UTF-8 JSON"
+    assert refusal(try parse_definitions(zeros(DEFINITIONS_BYTES + 1), 4)) == "definitions: document is too large"
+    assert refusal(try parse_definitions(std.bytes.of_str(definitions_text("")), 5)) == "definitions: document targets another native ABI"
+    assert definitions_refusal("\"remove\": 1") == "definitions: document has unexpected fields"
+
+    // Check the builds.
+    assert definitions_refusal("\"modules\": {\"evil.dll\": {\"accepted\": []}}") == "definitions: unknown module evil.dll"
+    let lost = "{\"sha256\": \"${fake_hash("a")}\", \"image_size\": 1, \"layout\": \"old\"}"
+    assert definitions_refusal(tier0_text("", lost)) == "definitions: tier0 profile names an unknown layout"
+    for value in ["1", "\"true\"", "null"] {
+        assert definitions_refusal(tier0_text(", \"season2_types\": ${value}", "")) == "definitions: tier0.layouts.modern.season2_types must be boolean"
+    }
+    let size = client_text("").replace("0x4655000", "0x40000001")
+    assert definitions_refusal(size) == "definitions: client.profiles[0].image_size is out of range"
+}
+
+test "published files of the game stay in its folder" {
+    // One version need not be in a list.
+    let file = "{\"bytes\": 5, \"sha1\": \"${"b".repeat(40)}\"}"
+    let definitions = read_definitions("\"editing\": {\"stock_provenance_files\": {\"game/core/cfg/a.cfg\": ${file}}}")?
+    assert definitions.stock_files.lookup("game/core/cfg/a.cfg") == .Some([StockFile { bytes: 5, sha1: "b".repeat(40) }])
+    for path in ["/a", "a/../b", "a\\\\b"] {
+        assert definitions_refusal("\"editing\": {\"stock_provenance_files\": {\"${path}\": ${file}}}") == "definitions: unsafe stock provenance path"
+    }
+}
+
+test "fog volumes need a reviewed build" {
+    // The release knows this build, but nobody tried it in the running game.
+    let client = "64f021e1dbead528f175ee20504493d6788c31566e536c9e2df93ef4942a940d"
+    let known = find_fog_profile(Definitions {}, std.text.ascii_upper_str(client), .Some(RELEASE_FOG_SCENE)) ?? { fail refused("missing") }
+    assert known.build == 6913 && !known.is_live_verified
+    assert find_fog_profile(Definitions {}, client, .Some(fake_hash("a"))) == .None
+    assert find_fog_profile(Definitions {}, "", .None) == .None
+
+    // A published review comes first.
+    let row = "\"build\": 6913, \"client_sha256\": \"${client}\", \"scenesystem_sha256\": \"${RELEASE_FOG_SCENE}\", \"live_verified\": true"
+    let published = read_definitions("\"fog_volume\": {\"profiles\": [{${row}}]}")?
+    let verified = find_fog_profile(published, client, .None) ?? { fail refused("missing") }
+    assert verified.is_live_verified && verified.entity_class == "env_volumetric_fog_volume"
+}

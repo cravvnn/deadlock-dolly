@@ -1,0 +1,219 @@
+namespace dolly_ui.pages.tools
+
+/// ToolsAction enumerates user intents handled by ToolsPage.
+@derive(Eq)
+pub enum ToolsAction {
+    /// SetMode switches between Catalog, Stage, and History tabs.
+    SetMode(ToolsMode),
+    /// SetMomentQuery edits the Moment Finder search input.
+    SetMomentQuery(str),
+    /// ToggleIndexing toggles background replay folder indexing.
+    ToggleIndexing,
+    /// SelectMoment chooses a row index in the Moment Finder table.
+    SelectMoment(Option<u64>),
+    /// JumpToSelectedMoment jumps to the selected indexed moment.
+    JumpToSelectedMoment,
+    /// SelectTake chooses a row index in the Recent Takes table.
+    SelectTake(Option<u64>),
+    /// RecallSelectedTake restores Export settings from the selected take.
+    RecallSelectedTake,
+    /// RevealSelectedTake reveals the selected take's output folder.
+    RevealSelectedTake,
+    /// RefreshHistory requests reloading render history from disk.
+    RefreshHistory,
+    /// LaunchTool activates a studio tool launcher when its readiness is Ready.
+    LaunchTool(ToolKind),
+}
+
+/// ToolsCommand describes host side effects emitted by ToolsPage.dispatch.
+@derive(Eq)
+pub enum ToolsCommand {
+    /// None means state changed without host side effects.
+    None,
+    /// IndexReplayFolder starts or cancels background folder indexing.
+    IndexReplayFolder,
+    /// JumpToMoment opens the replay at the selected moment index.
+    JumpToMoment(u64),
+    /// RecallRenderTake restores Export settings from the selected take index.
+    RecallRenderTake(u64),
+    /// RevealRenderTake opens the folder of the selected take index.
+    RevealRenderTake(u64),
+    /// ReloadRenderHistory reloads recent takes from storage.
+    ReloadRenderHistory,
+    /// RunTool invokes the named ready studio tool launcher.
+    RunTool(ToolKind),
+}
+
+/// ToolsPage holds the pure view-model state of the Studio Tools page.
+@derive(Eq)
+pub struct ToolsPage {
+    /// mode selects Catalog, Stage, or History.
+    pub mode: ToolsMode = .Catalog,
+    /// moment_query holds the Moment Finder search query.
+    pub moment_query: str = "",
+    /// moment_status holds the Moment Finder status line.
+    pub moment_status: str = DEFAULT_MOMENT_STATUS,
+    /// is_indexing reports whether background catalog indexing is running.
+    pub is_indexing: bool = false,
+    /// moments holds up to MAX_MOMENT_ROWS catalog results.
+    pub moments: Vec<MomentRecord> = [],
+    /// selected_moment is the selected row index in moments.
+    pub selected_moment: Option<u64> = .None,
+    /// history_status holds the Recent Takes status line.
+    pub history_status: str = DEFAULT_HISTORY_STATUS,
+    /// history holds up to MAX_HISTORY_ROWS recent render takes.
+    pub history: Vec<RenderTakeRecord> = [],
+    /// selected_take is the selected row index in history.
+    pub selected_take: Option<u64> = .None,
+    /// launchers holds readiness states for all studio workflow tools.
+    pub launchers: Vec<ToolLauncher>,
+    /// last_error holds the latest blocked-launch or validation message.
+    pub last_error: str = "",
+}
+
+/// new creates a default ToolsPage in Catalog mode with all launchers ready.
+pub fn ToolsPage.new() -> ToolsPage {
+    ToolsPage { launchers: default_launchers() }
+}
+
+/// index_button_label returns "Cancel Index" while indexing, otherwise "Index Folder…".
+pub fn ToolsPage.index_button_label(page: ToolsPage) -> str {
+    if page.is_indexing { "Cancel Index" } else { "Index Folder…" }
+}
+
+/// set_moments replaces catalog moments (capped to MAX_MOMENT_ROWS), updates status, and selects row 0.
+pub fn ToolsPage.set_moments(mut page: ToolsPage, rows: [MomentRecord]) {
+    // Keep at most MAX_MOMENT_ROWS entries and select row 0 when non-empty.
+    let limit = std.num.min(MAX_MOMENT_ROWS, rows.len())
+    let kept: Vec<MomentRecord> = []
+    for at in 0..limit { kept.push(rows[at].clone()) }
+    page.moments = kept
+    page.moment_status = if page.moments.len() > 0 {
+        "${page.moments.len()} indexed moment(s) shown."
+    } else {
+        "No matching moments indexed yet."
+    }
+    page.selected_moment = if page.moments.len() > 0 { .Some(0) } else { .None }
+}
+
+/// set_history replaces recent render takes (capped to MAX_HISTORY_ROWS), updates status, and selects row 0.
+pub fn ToolsPage.set_history(mut page: ToolsPage, rows: [RenderTakeRecord]) {
+    // Keep at most MAX_HISTORY_ROWS entries and select row 0 when non-empty.
+    let limit = std.num.min(MAX_HISTORY_ROWS, rows.len())
+    let kept: Vec<RenderTakeRecord> = []
+    for at in 0..limit { kept.push(rows[at].clone()) }
+    page.history = kept
+    page.history_status = if page.history.len() > 0 {
+        "${page.history.len()} recent take(s)."
+    } else {
+        DEFAULT_HISTORY_STATUS
+    }
+    page.selected_take = if page.history.len() > 0 { .Some(0) } else { .None }
+}
+
+/// set_indexing updates indexing flag and optionally overrides moment_status.
+pub fn ToolsPage.set_indexing(mut page: ToolsPage, is_active: bool, status_override: Option<str>) {
+    page.is_indexing = is_active
+    if status_override is .Some(text) { page.moment_status = text.clone() }
+}
+
+/// set_tool_readiness updates the readiness state for one studio tool launcher.
+pub fn ToolsPage.set_tool_readiness(mut page: ToolsPage, kind: ToolKind, readiness: ToolReadiness) {
+    for at in 0..page.launchers.len() {
+        if page.launchers[at].kind == kind {
+            page.launchers[at].readiness = readiness.clone()
+            return
+        }
+    }
+    page.launchers.push(ToolLauncher { kind, readiness: readiness.clone() })
+}
+
+/// tool_readiness returns the current readiness state for kind.
+pub fn ToolsPage.tool_readiness(page: ToolsPage, kind: ToolKind) -> ToolReadiness {
+    for launcher in page.launchers {
+        if launcher.kind == kind { return launcher.readiness.clone() }
+    }
+    .Ready
+}
+
+/// ready_tool_count returns the number of studio tool launchers currently Ready.
+pub fn ToolsPage.ready_tool_count(page: ToolsPage) -> u64 {
+    let count: u64 = 0
+    for launcher in page.launchers {
+        if launcher.readiness.is_ready() { count += 1 }
+    }
+    count
+}
+
+/// moment_rows returns formatted rows for the Moment Finder table.
+pub fn ToolsPage.moment_rows(page: ToolsPage) -> Vec<MomentRow> {
+    [format_moment_row(row) for row in page.moments]
+}
+
+/// selected_moment_detail returns the formatted Selected Moment inspector.
+pub fn ToolsPage.selected_moment_detail(page: ToolsPage) -> MomentDetail {
+    let record: Option<MomentRecord> = match page.selected_moment {
+        .Some(idx) if idx < page.moments.len() => .Some(page.moments[idx].clone()),
+        _ => .None,
+    }
+    format_moment_detail(record)
+}
+
+/// history_rows returns formatted rows for the Recent Takes table.
+pub fn ToolsPage.history_rows(page: ToolsPage) -> Vec<RenderTakeRow> {
+    [format_take_row(row) for row in page.history]
+}
+
+/// selected_take_detail returns the formatted Take Details inspector.
+pub fn ToolsPage.selected_take_detail(page: ToolsPage) -> TakeDetail {
+    let record: Option<RenderTakeRecord> = match page.selected_take {
+        .Some(idx) if idx < page.history.len() => .Some(page.history[idx].clone()),
+        _ => .None,
+    }
+    format_take_detail(record)
+}
+
+/// dispatch applies a ToolsAction to page and returns the resulting ToolsCommand.
+pub fn ToolsPage.dispatch(mut page: ToolsPage, action: ToolsAction) -> ToolsCommand {
+    page.last_error = ""
+    match action {
+        .SetMode(mode) => { page.mode = mode; .None },
+        .SetMomentQuery(query) => { page.moment_query = query.clone(); .None },
+        .ToggleIndexing => .IndexReplayFolder,
+        .SelectMoment(idx) => {
+            page.selected_moment = match idx {
+                .Some(i) if i < page.moments.len() => .Some(i),
+                _ => .None,
+            }
+            .None
+        },
+        .JumpToSelectedMoment => {
+            let .Some(idx) = page.selected_moment else { return .None }
+            .JumpToMoment(idx)
+        },
+        .SelectTake(idx) => {
+            page.selected_take = match idx {
+                .Some(i) if i < page.history.len() => .Some(i),
+                _ => .None,
+            }
+            .None
+        },
+        .RecallSelectedTake => {
+            let .Some(idx) = page.selected_take else { return .None }
+            .RecallRenderTake(idx)
+        },
+        .RevealSelectedTake => {
+            let .Some(idx) = page.selected_take else { return .None }
+            .RevealRenderTake(idx)
+        },
+        .RefreshHistory => .ReloadRenderHistory,
+        .LaunchTool(kind) => {
+            let state = page.tool_readiness(kind)
+            if !state.is_ready() {
+                page.last_error = state.status_text()
+                return .None
+            }
+            .RunTool(kind)
+        },
+    }
+}

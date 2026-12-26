@@ -1,0 +1,76 @@
+namespace dolly_anim.weather
+
+/// SKY_PATH_BYTES is the size of the sky file name in the block, which must also hold a final NUL.
+pub const SKY_PATH_BYTES: u64 = 520
+
+/// PathRoot is what comes before the folders of a Windows path.
+@derive(Copy)
+priv struct PathRoot {
+    /// is_full reports whether the path names a place on its own.
+    is_full: bool,
+    /// len is the length of the drive or share.
+    len: u64,
+}
+
+/// is_separator reports whether a byte separates folders.
+priv fn is_separator(byte: u8) -> bool { byte == '\\' || byte == '/' }
+
+/// next_separator returns the position of the first separator from `from`, or the length without one.
+priv fn next_separator(path: str, from: u64) -> u64 {
+    let at = from
+    while at < path.len() && !is_separator(path.byte(at)) { at += 1 }
+    at
+}
+
+/// path_root splits off a drive such as "C:\" or a share such as "\\server\share\".
+priv fn path_root(path: str) -> PathRoot {
+    // A drive makes a full path only with a separator after it.
+    if path.len() >= 2 && path.byte(1) == ':' {
+        let is_full = path.len() > 2 && is_separator(path.byte(2))
+        return PathRoot { is_full, len: if is_full { 3 } else { 2 } }
+    }
+    if path.is_empty() || !is_separator(path.byte(0)) { return PathRoot { is_full: false, len: 0 } }
+    if path.len() == 1 || !is_separator(path.byte(1)) { return PathRoot { is_full: false, len: 1 } }
+
+    // A share is a server and a name. The long form "\\?\UNC\server\share" puts them later.
+    let from: u64 = if std.text.lower(path).replace("/", "\\").starts_with("\\\\?\\unc\\") { 8 } else { 2 }
+    let share_end = next_separator(path, next_separator(path, from) + 1)
+    PathRoot { is_full: true, len: std.num.min(share_end + 1, path.len()) }
+}
+
+/// file_name returns the last name in a Windows path, or nothing when the path has only a drive or share.
+priv fn file_name(path: str) -> str {
+    // Skip empty names and "." as Windows does.
+    let at = path_root(path).len
+    let name = ""
+    while at < path.len() {
+        let end = next_separator(path, at)
+        let part: view str = path[at..end]
+        if part != "" && part != "." { name = part.to_owned() }
+        at = end + 1
+    }
+    name
+}
+
+/// check_sky_path fails unless a path is one the game can open as a panorama.
+priv fn check_sky_path(path: str) fails { WeatherError } {
+    // The text must fit the block.
+    if path.trim_view().is_empty() { fail invalid("Choose a sky image") }
+    if path.contains("\0") { fail invalid("The sky image path is invalid") }
+    if path.len() >= SKY_PATH_BYTES { fail invalid("The sky image path is too long for the game to open") }
+
+    // It must name an image from the root of a drive or share.
+    if !path_root(path).is_full { fail invalid("The sky image path must be a full path") }
+    if !is_panorama(file_name(path)) { fail invalid("The sky image must be a .png, .jpg or .hdr panorama") }
+}
+
+/// is_panorama reports whether a file name has the extension of a supported image. A name that is only an extension has none.
+priv fn is_panorama(name: str) -> bool {
+    // Dots at the start belong to the name.
+    let start: u64 = 0
+    while start < name.len() && name.byte(start) == '.' { start += 1 }
+    let rest = std.text.lower(name[start..])
+
+    // Compare the end of the rest.
+    rest.ends_with(".png") || rest.ends_with(".jpg") || rest.ends_with(".jpeg") || rest.ends_with(".hdr")
+}

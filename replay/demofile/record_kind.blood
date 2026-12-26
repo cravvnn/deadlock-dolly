@@ -1,0 +1,55 @@
+namespace dolly_replay.demofile
+
+/// SIGNON_TICK is the tick of records from before the match starts.
+pub const SIGNON_TICK: u32 = 0xFFFFFFFF
+
+/// COMPRESSED is the bit that marks a record with a Snappy payload. It is not part of the kind.
+pub const COMPRESSED: u32 = 64
+
+/// STOP ends the recording.
+pub const STOP: u32 = 0
+
+/// FILE_HEADER describes the server and the game build.
+pub const FILE_HEADER: u32 = 1
+
+/// FILE_INFO holds the length and the players of the match.
+pub const FILE_INFO: u32 = 2
+
+/// SYNC_TICK ends the signon records.
+pub const SYNC_TICK: u32 = 3
+
+/// SEND_TABLES holds the entity field layouts.
+pub const SEND_TABLES: u32 = 4
+
+/// CLASS_INFO numbers the entity classes.
+pub const CLASS_INFO: u32 = 5
+
+/// STRING_TABLES holds all string tables.
+pub const STRING_TABLES: u32 = 6
+
+/// PACKET holds the messages of one tick.
+pub const PACKET: u32 = 7
+
+/// SIGNON_PACKET holds messages from before the match starts.
+pub const SIGNON_PACKET: u32 = 8
+
+/// CONSOLE_CMD is a console command.
+pub const CONSOLE_CMD: u32 = 9
+
+/// USER_CMD is a player's input.
+pub const USER_CMD: u32 = 12
+
+/// FULL_PACKET holds the string tables and a packet with every entity.
+pub const FULL_PACKET: u32 = 13
+
+/// SAVE_GAME is a saved game.
+pub const SAVE_GAME: u32 = 14
+
+/// SPAWN_GROUPS holds messages about spawn groups.
+pub const SPAWN_GROUPS: u32 = 15
+
+/// ANIMATION_DATA holds animation data.
+pub const ANIMATION_DATA: u32 = 16
+
+/// RECOVERY holds a CDemoRecovery message.
+pub const RECOVERY: u32 = 18

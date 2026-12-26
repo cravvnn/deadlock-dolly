@@ -1,0 +1,186 @@
+namespace dolly_replay.ipc
+
+/// reply_line returns the line that answers a request. Info is JSON text that describes the replay, or none to leave it out.
+/// It fails only when the info is not JSON.
+pub fn reply_line(message: Message, reply: dolly_replay.stream.Reply, info: Option<str>) -> Vec<u8> fails { std.json.Bad } {
+    // Leave out marks that do not apply.
+    let w = begin_reply(message, true)
+    write_mark(mut w, "stale", reply.is_stale)
+    write_mark(mut w, "pending", reply.is_pending)
+    w.key("status")
+    write_status(mut w, reply.status)
+
+    // Add what the request asked for.
+    if info is .Some(json) { w.field_raw("info", json)? }
+    if reply.seek is .Some(seek) {
+        w.key("seek")
+        write_seek(mut w, seek)
+    }
+    if reply.fx is .Some(fx) {
+        w.key("fx")
+        write_fx(mut w, fx)
+    }
+    end_line(w)
+}
+
+/// error_line returns the line that answers a request that failed.
+pub fn error_line(message: Message, error: str) -> Vec<u8> {
+    let w = begin_reply(message, false)
+    w.field_str("error", error)
+    end_line(w)
+}
+
+/// begin_reply starts a reply with the parts that tell the client which request it belongs to.
+priv fn begin_reply(message: Message, is_ok: bool) -> std.json.Writer {
+    // Requests without a number get none back.
+    let w = std.json.Writer.with_capacity(1024)
+    w.begin_object()
+    w.field_bool("ok", is_ok)
+    w.field_str("op", message.op)
+    if message.seq != 0 { w.field_u64("seq", message.seq.to_u64()) }
+    w
+}
+
+/// end_line ends a reply and returns its bytes with a line feed.
+priv fn end_line(move w: std.json.Writer) -> Vec<u8> {
+    w.end_object()
+    let line = std.bytes.Bytes.into_vec(w.finish_bytes())
+    line.push(0x0A)
+    line
+}
+
+/// write_mark writes a part that is there only when it is true.
+priv fn write_mark(mut w: std.json.Writer, name: str, value: bool) { if value { w.field_bool(name, true) } }
+
+/// write_seek writes a seek.
+priv fn write_seek(mut w: std.json.Writer, seek: dolly_replay.stream.SeekResult) {
+    // The numbers are always there.
+    w.begin_object()
+    w.field_u64("seq", seek.seq.to_u64())
+    w.field_u64("replay_tick", seek.replay_tick.to_u64())
+    w.field_u64("server_tick", seek.server_tick.to_u64())
+    w.field_u64("delta_from", seek.delta_from.to_u64())
+    w.field_u64("demo_tick", seek.demo_tick.to_u64())
+    w.field_u64("bytes", seek.size)
+
+    // The marks are there only when they apply.
+    write_mark(mut w, "full", seek.is_full)
+    write_mark(mut w, "flushed", seek.was_flushed)
+    write_mark(mut w, "post_flushed", seek.is_flushed_after)
+    w.end_object()
+}
+
+/// write_fx writes a list of particle systems.
+priv fn write_fx(mut w: std.json.Writer, fx: dolly_replay.stream.FxList) {
+    // Describe the filter.
+    w.begin_object()
+    w.field_u64("tick", fx.tick.to_u64())
+    w.field_bool("hide_all", fx.hide_all)
+    w.field_u64("solo", fx.solo ?? 0)
+    w.field("hidden", fx.hidden)
+
+    // List the systems.
+    w.key("items")
+    w.begin_array()
+    for item in fx.items { write_item(mut w, item) }
+    w.end_array()
+    w.end_object()
+}
+
+/// write_item writes a particle system.
+priv fn write_item(mut w: std.json.Writer, item: dolly_replay.particles.CatalogItem) {
+    // Say what it is.
+    let category: u64 = match item.label.category {
+        .Abilities => 0,
+        .Combat => 1,
+        .World => 2,
+    }
+    w.begin_object()
+    w.field_u64("hash", item.system)
+    w.field_str("path", item.path)
+    w.field_str("name", item.label.name)
+    w.field_str("owner", item.label.owner)
+    w.field_u64("category", category)
+
+    // Say where it shows.
+    w.field_u64("instances", item.instances)
+    w.field_bool("emitting", item.instances > 0)
+    w.field_u64("last_tick", item.last_tick.to_u64())
+    w.field_u64("entity", item.entity.to_u64())
+    w.field_bool("hidden", item.hidden)
+    w.field_bool("solo", item.solo)
+    w.end_object()
+}
+
+/// write_status writes a status. Ticks are zero before the client attaches.
+priv fn write_status(mut w: std.json.Writer, status: dolly_replay.stream.Status) {
+    // Say what the session does.
+    w.begin_object()
+    w.field_bool("attached", status.handed.is_some())
+    w.field_bool("playing", status.is_playing)
+    w.field_bool("export", status.is_export)
+    w.field_bool("at_end", status.ring.flags & dolly_replay.stream.AT_END != 0)
+    w.field_f64("rate", status.rate)
+
+    // Say where the client and the session are.
+    let start = dolly_replay.stream.Position { server_tick: 0, replay_tick: 0 }
+    let handed = status.handed ?? start
+    let produced = status.produced ?? start
+    w.field_u64("handed_server_tick", handed.server_tick.to_u64())
+    w.field_u64("handed_replay_tick", handed.replay_tick.to_u64())
+    w.field_u64("produced_server_tick", produced.server_tick.to_u64())
+    w.field_u64("produced_replay_tick", produced.replay_tick.to_u64())
+    w.field_u64("unread_records", status.unread)
+
+    // Add the rest in groups.
+    write_ring(mut w, status.ring)
+    write_order(mut w, status)
+    write_counters(mut w, status)
+    if status.last_error is .Some(error) { w.field_str("last_error", error.message()) }
+    w.field_bool("fx_hide_all", status.fx_hide_all)
+    w.field_u64("fx_hidden", status.fx_hidden)
+    w.field_u64("fx_solo", status.fx_solo ?? 0)
+    w.end_object()
+}
+
+/// write_ring writes the parts of a status about the ring.
+priv fn write_ring(mut w: std.json.Writer, ring: dolly_replay.stream.RingState) {
+    // Say what the ring holds.
+    w.field_u64("unread_bytes", ring.unread())
+    w.field_u64("read_pos", ring.read_pos)
+    w.field_u64("write_pos", ring.write_pos)
+    w.field_u64("ring_generation", ring.generation)
+
+    // Say what went wrong in the client.
+    w.field_u64("stalls", ring.stalls.to_u64())
+    w.field_u64("short_reads", ring.short_reads.to_u64())
+    w.field_u64("refused_seeks", ring.refused_seeks.to_u64())
+    w.field_u64("unexpected_calls", ring.unexpected_calls.to_u64())
+}
+
+/// write_order writes the parts of a status that requests have set.
+priv fn write_order(mut w: std.json.Writer, status: dolly_replay.stream.Status) {
+    // Write the numbers of the last requests.
+    w.field_u64("seq", status.seq.to_u64())
+    w.field_u64("epoch", status.epoch.to_u64())
+    w.field_u64("seek_seq", status.seek_seq.to_u64())
+    w.field_u64("hide_mask", status.hide_mask.to_u64())
+
+    // Write the loop and what is still to do.
+    w.field_bool("loop_enabled", status.loop_range.is_enabled)
+    w.field_u64("loop_in", status.loop_range.start.to_u64())
+    w.field_u64("loop_out", status.loop_range.end.to_u64())
+    w.field_bool("loop_armed", status.loop_range.is_armed)
+    w.field_u64("step_queue", status.step_queue.to_u64())
+    w.field_bool("pending_seek", status.has_pending_seek)
+}
+
+/// write_counters writes the parts of a status that count what the session has done.
+priv fn write_counters(mut w: std.json.Writer, status: dolly_replay.stream.Status) {
+    // Flushes come from the source of the records.
+    w.field_u64("records", status.counters.records)
+    w.field_u64("seeks", status.counters.seeks)
+    w.field_u64("discarded", status.counters.discarded)
+    w.field_u64("loops", status.counters.loops)
+    w.field_u64("flushes", status.flushes)
+}

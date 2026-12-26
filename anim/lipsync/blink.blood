@@ -1,0 +1,39 @@
+namespace dolly_anim.lipsync
+
+/// BLINK_SECONDS is the length of a blink.
+priv const BLINK_SECONDS: f64 = 0.13
+
+/// next_random steps a random generator and returns a number from zero up to, but not including, one.
+priv fn next_random(mut state: u32) -> f64 {
+    state = state.wrapping_mul(1664525).wrapping_add(1013904223)
+    state.to_f64() / 4294967296.0
+}
+
+/// blink_times returns when the blinks of a clip begin, in seconds. A clip of the same length always blinks at the same times.
+pub fn blink_times(seconds: f64) -> Vec<f64> {
+    // Seed the generator with the length in milliseconds.
+    let length = bounded(seconds, 0.0, 1e9)
+    let state = ((round_even(length * 1000.0).to_u64() & 0xFFFFFFFF) * 2654435761 + 12345 & 0xFFFFFFFF).to_u32()
+
+    // Leave between 3.2 and 4.6 seconds from one blink to the next.
+    let out: Vec<f64> = []
+    let time = 0.9 + next_random(mut state) * 1.1
+    while time < length - 0.15 {
+        out.push(dolly_anim.rounded(time, 4))
+        time += 3.2 + next_random(mut state) * 1.4
+    }
+    out
+}
+
+/// blink_at returns how far the eyes are closed at a time, from 0 to 100.
+priv fn blink_at(time: f64, onsets: [f64]) -> f64 {
+    for onset in onsets {
+        // Close within the first third, stay closed and open again.
+        let part = (time - onset) / BLINK_SECONDS
+        if part < 0.0 { return 0.0 }
+        if part > 1.0 { continue }
+        if part < 0.35 { return 100.0 * (part / 0.35) }
+        return if part < 0.55 { 100.0 } else { 100.0 * (1.0 - (part - 0.55) / 0.45) }
+    }
+    0.0
+}

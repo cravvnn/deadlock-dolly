@@ -1,0 +1,44 @@
+namespace dolly_bridge
+
+/// hex_word writes a number as the game module reads it, such as 0x1f.
+priv fn hex_word(value: u32) -> str { "0x${std.text.fmt_hex_u64(value.to_u64(), 1)}" }
+
+/// hex_words writes numbers with spaces between them.
+priv fn hex_words(values: [u32]) -> str { std.text.join([hex_word(value) for value in values], " ") }
+
+/// client_line writes one build of `client.dll`.
+priv fn client_line(profile: ClientProfile) -> str {
+    // Collect the places.
+    let places = hex_words([
+        profile.image_size, profile.main_view_setup, profile.main_view_caller, profile.primary_vtable, profile.globals, profile.engine_client,
+        profile.render_fraction, profile.camera_layout_revision, profile.view_setup_delegate,
+    ])
+
+    // A dash stands for a missing pattern.
+    let pattern = if profile.signature is .Some(known) { "${std.text.to_hex(known.bytes)} ${std.text.to_hex(known.mask)}" } else { "- -" }
+    "+client ${profile.sha256} ${places} ${std.text.to_hex(profile.setup_prologue)} ${pattern}"
+}
+
+/// native_document returns the definitions as the text file that the game module reads, which has one entry per line.
+pub fn Definitions.native_document(definitions: Definitions) -> str {
+    // Write the replay controls, with the layouts by name.
+    let lines: Vec<str> = ["DOLLY_DEFINITIONS 1", "abi 4"]
+    let engine = definitions.engine_layouts.clone()
+    engine.sort_by({ (a: EngineLayout, b: EngineLayout) -> std.Ordering => a.name.cmp(b.name) })
+    for layout in engine { lines.push("+layout ${layout.name} ${hex_words(layout.offsets)}") }
+    for build in definitions.engine_builds { lines.push("+engine ${build.sha256} ${hex_word(build.image_size)} ${build.layout}") }
+
+    // Write the console variables. The value types only appear when the document has them, so that older modules can still read the line.
+    let tier0 = definitions.tier0_layouts.clone()
+    tier0.sort_by({ (a: Tier0Layout, b: Tier0Layout) -> std.Ordering => a.name.cmp(b.name) })
+    for layout in tier0 {
+        let types = if layout.season2_types is .Some(is_on) { " ${flag(is_on, 1)}" } else { "" }
+        lines.push("+cvar ${layout.name} ${hex_words(layout.offsets)} ${layout.data_slot} ${flag(layout.is_extended, 1)}${types}")
+    }
+    for build in definitions.tier0_builds { lines.push("+tier0 ${build.sha256} ${hex_word(build.image_size)} ${build.layout}") }
+
+    // Write the camera.
+    for profile in definitions.client_profiles { lines.push(client_line(profile)) }
+    lines.push("end\n")
+    std.text.join(lines, "\n")
+}

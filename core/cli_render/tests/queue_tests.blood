@@ -1,0 +1,99 @@
+namespace dolly_core.cli_render
+
+/// refusal returns the code and the path of the error for a queue in the folder "/w/q", or "fine".
+priv fn refusal(content: str) -> str fails { std.json.Bad, std.NotFound } {
+    let files = python_files()?
+    try {
+        let _ = parse_queue(mut files, "/w/q/x.json", std.bytes.of_str(content))?
+        "fine"
+    } catch { ValidationError { code, path, .. } => "$code $path", Interrupted {} => "stopped" }
+}
+
+/// items_text returns a queue with many items.
+priv fn items_text(number: u64) -> str {
+    let items: Vec<str> = ["{\"shot\":\"../a.dolly.json\",\"output\":\"$i.mp4\"}" for i in 0..number]
+    "{\"items\":[${std.text.join(items, ",")}]}"
+}
+
+test "a queue has at most 500 items" {
+    assert refusal(items_text(500))? == "fine"
+    assert refusal(items_text(501))? == "queue_too_many_items /w/q/x.json"
+}
+
+test "the file of a queue has a largest size" {
+    let bytes = std.bytes.of_str(items_text(1))
+    assert (try queue_json("/q", bytes, bytes.len())).is_ok()
+    assert (try queue_json("/q", bytes, bytes.len() - 1)) == .Err(in_queue("/q", "queue_too_large", "Queue manifest exceeds ${bytes.len() - 1} bytes."))
+    assert MAX_QUEUE_BYTES == 2 * 1024 * 1024
+}
+
+test "numbers in names have at least three digits" {
+    let cases: Vec<(u64, str)> = [(1, "item-001"), (9, "item-009"), (10, "item-010"), (99, "item-099"), (100, "item-100"), (1000, "item-1000")]
+    for (number, name) in cases { std.r#test.assert_eq_str(name, numbered("item", number), name) }
+}
+
+test "a blank output is refused for one shot and for several" {
+    // The Python version would write several videos to the top folder.
+    let files = python_files()?
+    let cases: Vec<Vec<str>> = [["a.dolly.json"], ["a.dolly.json", "b.dolly.json"]]
+    for shots in cases {
+        let code = try { build_queue(mut files, RenderArguments { shots: shots.clone(), output: "  " })?.source } catch {
+            ValidationError { code, .. } => code.clone(),
+            CliUsageError { message } => message.clone(),
+            Interrupted {} => "stopped",
+        }
+        std.r#test.assert_eq_str("code", code, "invalid_output_path")
+    }
+}
+
+test "a queue refuses paths that lead nowhere" {
+    // An error about a path names the path as the user wrote it if it cannot be a path at all.
+    assert refusal("{\"items\":[{\"shot\":\"a\\u0001b\"}]}")? == "invalid_shot_path a\u{1}b"
+    let start = "{\"items\":[{\"shot\":\"../a.dolly.json\",\"output\":\"a.mp4\""
+    assert refusal("$start,\"demo\":\"  \"}]}")? == "invalid_demo_path /w/q/x.json" && refusal("$start,\"demo\":\"\"}]}")? == "fine"
+    assert refusal("$start,\"passes\":{\"color\":1}}]}")? == "invalid_render_settings /w/q/a.mp4"
+
+    // The longest output path has 512 characters.
+    let folder = "/${std.text.repeat("é", 507)}"
+    assert refusal("{\"items\":[{\"shot\":\"../a.dolly.json\",\"output\":\"$folder.mp4\"}]}")? == "fine"
+    assert refusal("{\"items\":[{\"shot\":\"../a.dolly.json\",\"output\":\"${folder}é.mp4\"}]}")? == "invalid_render_settings ${folder}é.mp4"
+}
+
+test "a queue refuses a name that is there twice at any depth" {
+    let twice = "{\"a\":1,\"a\":2}"
+    for content in [twice, "{\"items\":[[$twice]]}", "{\"defaults\":$twice}"] { assert refusal(content)? == "invalid_queue_json /w/q/x.json" }
+    assert repeated_field(std.json.Value.parse("[{\"a\":1},{\"a\":{\"a\":1}}]")?).is_none()
+    assert parse_json([0x7B, 0xFF, 0x7D]).is_none()
+}
+
+test "a path without a flag is a queue by its name or its content" {
+    // The content counts if the name says nothing.
+    let files = python_files()?
+    files.contents.insert("/w/format.txt", "{\"format\":\"dolly-render-queue\"}")
+    files.contents.insert("/w/locked.json", "locked")
+    for (path, is_found) in [
+        ("q/two.json", true), ("format.txt", true), ("My_QUEUE.json", true), ("a.dolly.json", false), ("locked.json", false), ("q/syntax.json", false),
+        ("q/list.json", false), ("out", false), ("queue.json.txt", false), ("", false),
+    ] { std.r#test.assert_eq(path, is_queue(mut files, path), is_found) }
+
+    // A queue that cannot be read is an error of its own.
+    let read = try { load_queue_manifest(mut files, "locked.json")?.source } catch {
+        ValidationError { code, message, .. } => "$code: $message",
+        Interrupted {} => "stopped",
+    }
+    std.r#test.assert_eq_str("locked", read, "queue_read_error: Could not read queue manifest: no permission")
+}
+
+test "names of videos work on every system" {
+    let cases: Vec<(str, str)> = [
+        ("Take A", "Take A"), ("a<b>c:d\"e/f\\g|h?i*j", "a_b_c_d_e_f_g_h_i_j"), (" . x . ", "x"), ("...", "shot"), ("", "shot"), ("nul", "_nul"),
+        ("Com1.txt", "_Com1.txt"), ("com¹", "_com¹"), ("com10", "com10"), ("com", "com"), ("CONOUT$ .a", "_CONOUT$ .a"), ("tab\there", "tab_here"), ("Höhe", "Höhe"),
+    ]
+    for (name, stem) in cases { std.r#test.assert_eq_str(name, safe_stem(name), stem) }
+
+    // The shot's file gives the name if the shot has none.
+    assert file_stem("/a/b.dolly.json") == "b.dolly" && file_stem("/a/.json") == ".json" && file_stem("/a/b") == "b" && file_stem("/a/b.") == "b."
+    assert video_in("/", Shot { path: "", name: "a" }) == "/a.mp4" && video_in("/x", Shot { path: "", name: "a" }) == "/x/a.mp4"
+    let long = Shot { path: "", name: " a\u{7}${std.text.repeat("é", 300)}" }
+    assert shown_name(long) == "a${std.text.repeat("é", 255)}"
+}

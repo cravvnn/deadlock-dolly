@@ -1,0 +1,71 @@
+namespace dolly_collab
+
+/// pose_member returns the pose in a message as JSON, or refuses one that is too large.
+priv fn pose_member(mut room: ServerRoom, connection: u64, message: std.json.Value) -> Option<str> {
+    // A peer without a camera sends none.
+    let .Some(member) = json_field(message, "pose") else { return .Some("null") }
+
+    // A number that no peer can read counts as too large.
+    let encoded = try encode_json(member, .Inserted)
+    if encoded is .Ok(text) { if text.len() <= MAX_POSE_BYTES { return .Some(text.clone()) } }
+    refuse(mut room, connection, .TooLarge, "pose exceeds $MAX_POSE_BYTES bytes")
+    .None
+}
+
+/// take_presence stores what a peer shows of itself. The others see the last of several messages in a short time.
+priv fn take_presence(mut room: ServerRoom, at: u64, message: std.json.Value, now: Moment) {
+    // Take over the members that belong to the list of peers.
+    let .Some(pose) = pose_member(mut room, room.peers[at].connection, message) else { return }
+    room.peers[at].selected_uid = uid_field(message, "selected_uid")
+    room.peers[at].dragging_uid = uid_field(message, "dragging_uid")
+    room.peers[at].follow_peer_id = uid_field(message, "follow_peer_id")
+    room.peers[at].activity = text_field(message, "activity", MAX_ACTIVITY_CHARS, room.peers[at].activity)
+    room.peers[at].presence = .Some(presence_json(room.peers[at], pose, message))
+    if presence_at(room, at) is .Some(due_at) { if now.seconds >= due_at { show_presence(mut room, at, now) } }
+
+    // A new name changes the list of peers.
+    let name = text_field(message, "name", MAX_NAME_CHARS, "")
+    if !name.is_empty() && name != room.peers[at].name {
+        room.peers[at].name = move name
+        show_peers(mut room, .None)
+    }
+
+    // Dragging an object keeps its lock.
+    if room.peers[at].dragging_uid != 0 { renew_lock(mut room, room.peers[at].dragging_uid, room.peers[at].peer_id, now) }
+}
+
+/// presence_json encodes a presence message for the others. Playback stands in it only when the peer sent it.
+priv fn presence_json(peer: ServerPeer, pose: str, message: std.json.Value) -> str {
+    // The members keep the order of the reference host.
+    let out = "{\"t\":\"presence\",\"from\":${peer.peer_id},\"pose\":$pose,\"selected_uid\":${peer.selected_uid},\"dragging_uid\":${peer.dragging_uid}"
+    out.push(",\"follow_peer_id\":${peer.follow_peer_id},\"activity\":${quoted(peer.activity)}")
+    for key in ["playhead_s", "duration_s"] {
+        if json_field(message, key) is .Some(member) { if clamp_seconds(member) is .Some(seconds) { out.push(",\"$key\":${float_text(seconds)}") } }
+    }
+    for key in ["playing", "loop", "clean_view"] {
+        if json_field(message, key) is .Some(.Bool { value }) { out.push(",\"$key\":$value") }
+    }
+    out.push("}")
+    out
+}
+
+/// presence_at returns when the others may see the waiting presence of a peer, or none when none waits.
+priv fn presence_at(room: ServerRoom, at: u64) -> Option<f64> {
+    if room.peers[at].presence.is_none() { return .None }
+    .Some(room.peers[at].shown_at + room.limits.presence_interval_s)
+}
+
+/// show_presence sends the waiting presence of a peer to the others.
+priv fn show_presence(mut room: ServerRoom, at: u64, now: Moment) {
+    let .Some(text) = room.peers[at].presence.take() else { return }
+    room.peers[at].shown_at = now.seconds
+    send_all(mut room, text, .Some(room.peers[at].connection))
+}
+
+/// take_summon moves every camera to the host's.
+priv fn take_summon(mut room: ServerRoom, at: u64, message: std.json.Value) {
+    let connection = room.peers[at].connection
+    let .Some(pose) = pose_member(mut room, connection, message) else { return }
+    let from = "\"from\":${room.peers[at].peer_id},\"name\":${quoted(room.peers[at].name)}"
+    send_all(mut room, "{\"t\":\"summon\",$from,\"pose\":$pose}", .Some(connection))
+}

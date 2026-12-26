@@ -1,0 +1,98 @@
+namespace dolly_host.bridge
+
+/// TcpConsoleHost sends Source 2 VConsole commands over TCP netcon and reads PRNT replies.
+pub struct TcpConsoleHost {
+    /// host is the TCP host or IP address (typically "127.0.0.1").
+    pub host: str = "127.0.0.1",
+    /// port is the Source 2 vconsole TCP port (default 29090).
+    pub port: u16 = 29090,
+    /// protocol_version is the VConsole CMND protocol version.
+    pub protocol_version: u32 = dolly_bridge.VCONSOLE_VERSION,
+    /// reader buffers partial VConsole packets across TCP reads.
+    pub reader: dolly_bridge.VConsoleReader = dolly_bridge.new_vconsole_reader(),
+    /// log_path is the optional console.log file path read via Fs.
+    pub log_path: str = "",
+}
+
+/// new_tcp_console_host constructs a TcpConsoleHost targeting host:port.
+pub fn new_tcp_console_host(host: str, port: u16, log_path: str = "") -> TcpConsoleHost {
+    TcpConsoleHost { host: host.clone(), port, log_path: log_path.clone() }
+}
+
+/// send_command_once connects over TCP, writes one encoded CMND packet, and reads PRNT lines.
+pub fn TcpConsoleHost.send_command_once(
+    mut console: TcpConsoleHost,
+    command: str,
+) -> Vec<str> needs { std.sys.Net } fails { dolly_bridge.BridgeError, std.sys.IoError } {
+    // Encode the VConsole CMND packet and resolve the loopback or IP address.
+    let packet = dolly_bridge.encode_command(command, console.protocol_version)?
+    let addr = match (try std.sys.SocketAddr.parse_ip(console.host, console.port)).ok() {
+        .Some(parsed) => parsed,
+        .None => std.sys.SocketAddr.localhost(console.port),
+    }
+
+    // Connect, transmit the packet, and read PRNT responses until EOF or error.
+    let fd = std.sys.Net.connect(addr, .None)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, packet)?
+    std.sys.Net.shutdown_write(fd)?
+    let lines: Vec<str> = []
+    let rx = std.bytes.Bytes.with_capacity(4096)
+    while true {
+        rx.clear()
+        let got = try std.sys.Net.recv_upto(fd, mut rx, 4096)
+        match move got {
+            .Ok(0) => break,
+            .Ok(_) => {
+                let prints = console.reader.feed(rx.view_of())?
+                for chunk in prints {
+                    lines.push((try std.text.from_utf8(chunk)).unwrap_or(""))
+                }
+            },
+            .Err(_) => break,
+        }
+    }
+    lines
+}
+
+/// read_console_log reads up to max_bytes from the configured console.log file.
+pub fn TcpConsoleHost.read_console_log(
+    console: TcpConsoleHost,
+    max_bytes: u64 = 65536,
+) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if console.log_path.is_empty() { return "" }
+    let bytes = std.sys.Fs.read_regular_bounded(console.log_path, max_bytes)?
+    (try std.text.from_utf8(bytes.into_vec())).unwrap_or("")
+}
+
+/// send_debug_command executes a command over TCP netcon for DebugViewState callers.
+pub fn TcpConsoleHost.send_debug_command(
+    mut console: TcpConsoleHost,
+    command: str,
+    allow_error: bool,
+) needs { std.sys.Net } fails { dolly_bridge.publication.fx.DebugViewError } {
+    try {
+        let _ = console.send_command_once(command)?
+    } catch {
+        _ => if !allow_error {
+            fail dolly_bridge.publication.fx.DebugViewError { message: "TCP console command failed: $command" }
+        },
+    }
+}
+
+/// read_debug_cvar queries a cvar value over TCP netcon and parses the first numeric reply.
+pub fn TcpConsoleHost.read_debug_cvar(
+    mut console: TcpConsoleHost,
+    name: str,
+) -> f64 needs { std.sys.Net } fails { dolly_bridge.publication.fx.DebugViewError } {
+    let lines = try {
+        console.send_command_once(name)?
+    } catch {
+        _ => fail dolly_bridge.publication.fx.DebugViewError { message: "Failed reading cvar $name" },
+    }
+    for line in lines {
+        let trimmed = std.text.trim(line)
+        if (try std.num.parse_f64(trimmed)).ok() is .Some(v) { return v }
+    }
+    0.0
+}

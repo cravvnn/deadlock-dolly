@@ -1,0 +1,85 @@
+namespace dolly_collab
+
+/// FOLLOW_INTERVAL_S is the time between two steps towards the followed camera.
+priv const FOLLOW_INTERVAL_S: f64 = 0.2
+
+/// follow makes the local camera follow a peer, or nobody for zero.
+pub fn CollabSession.follow(mut session: CollabSession, peer_id: u64) fails { SessionError } {
+    // Two peers that follow each other would never move.
+    let name = session.peer_name(peer_id)
+    if peer_id != 0 {
+        if peer_id == session.room.peer_id { fail SessionError.FollowsSelf }
+        if session.peer(peer_id).is_none() { fail SessionError.PeerLeft }
+        if is_follow_loop(session.room.peers, session.room.peer_id, peer_id) { fail SessionError.FollowsYou { name } }
+    }
+
+    // Start from the current camera.
+    session.room.follow_peer_id = peer_id
+    session.room.eased = .None
+    session.room.eased_at = LONG_AGO
+    session.room.unmirrored = 0
+    update_mirror(mut session)
+
+    // Say what shows now.
+    let detail = if session.room.mirror.is_some() { " (viewing their timeline)" } else { "" }
+    session.notice = if peer_id == 0 { "Stopped following." } else { "Following $name$detail." }
+}
+
+/// following returns the followed peer, or zero.
+pub fn CollabSession.following(session: CollabSession) -> u64 { session.room.follow_peer_id }
+
+/// jump_to_peer moves the local camera to a peer's once.
+pub fn CollabSession.jump_to_peer(mut session: CollabSession, peer_id: u64) fails { SessionError } {
+    let .Some(peer) = session.peer(peer_id) else { fail SessionError.PeerLeft }
+    let .Some(pose) = peer.presence.pose else { fail SessionError.NoPeerCamera }
+    move_camera(mut session, pose, true)
+    session.notice = "Jumped to ${peer.name}'s view."
+}
+
+/// move_camera moves the local camera.
+priv fn move_camera(mut session: CollabSession, pose: [f64; 7], is_jump: bool) {
+    session.room.camera = .Some(pose)
+    session.effects.push(.MoveCamera { pose, is_jump })
+}
+
+/// check_follow ends a follow that can no longer go on. Two peers can start to follow each other before either hears of it, so both check.
+priv fn check_follow(mut session: CollabSession) {
+    // The peer may be gone.
+    let target = session.room.follow_peer_id
+    if target == 0 { return }
+    if session.peer(target).is_none() {
+        session.room.follow_peer_id = 0
+        session.notice = "The collaborator you followed left."
+        return
+    }
+
+    // The peer may follow back.
+    if is_follow_loop(session.room.peers, session.room.peer_id, target) {
+        session.room.follow_peer_id = 0
+        session.notice = "Stopped following ${session.peer_name(target)} because they are following you."
+    }
+}
+
+/// follow_step returns the next step towards the followed camera, or none when there is nothing to do or the game does it.
+priv fn follow_step(session: CollabSession) -> Option<PoseStep> {
+    // Both cameras must be known.
+    if session.has_native_follow || session.room.follow_peer_id == 0 { return .None }
+    let .Some(peer) = session.peer(session.room.follow_peer_id) else { return .None }
+    let .Some(target) = peer.presence.pose else { return .None }
+
+    // Go on from the last step.
+    let from = session.room.eased ?? session.room.camera ?? target
+    if from == target { .None } else { .Some(ease_pose(from, target)) }
+}
+
+/// step_camera takes a step towards the followed camera when it is time.
+priv fn step_camera(mut session: CollabSession, now: Moment) {
+    // Wait for the next turn.
+    if now.seconds - session.room.eased_at < FOLLOW_INTERVAL_S { return }
+    let .Some(step) = follow_step(session) else { return }
+
+    // Remember where the step ended.
+    session.room.eased = .Some(step.pose)
+    session.room.eased_at = now.seconds
+    move_camera(mut session, step.pose, step.is_last)
+}

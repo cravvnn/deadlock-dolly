@@ -1,0 +1,140 @@
+namespace dolly_bridge
+
+/// FakeGame is the shared memory with a game that a test controls. Its clock only moves when a test or the bridge waits.
+priv struct FakeGame {
+    /// plain holds the bytes.
+    plain: PlainMemory,
+    /// seconds is the time.
+    seconds: f64 = 0.0,
+    /// torn_at is the place of a sequence that changes at every look while `torn_looks` is not zero.
+    torn_at: u64 = 0,
+    /// torn_looks counts the looks that are left.
+    torn_looks: u32 = 0,
+    /// writes lists the places of the bridge's writes in their order.
+    writes: Vec<u64> = [],
+}
+
+impl SharedMemory for FakeGame {
+    /// mapped_size returns the number of bytes.
+    fn mapped_size(memory: FakeGame) -> u64 { memory.plain.bytes.len() }
+
+    /// atomic_word returns a number, which a torn message changes at every look.
+    fn atomic_word(mut memory: FakeGame, offset: u64) -> u32 {
+        let value = memory.plain.atomic_word(offset)
+        if memory.torn_looks > 0 && offset == memory.torn_at {
+            memory.torn_looks -= 1
+            memory.plain.set_atomic_word(offset, value + 2)
+        }
+        value
+    }
+
+    /// set_atomic_word stores a number of four bytes.
+    fn set_atomic_word(mut memory: FakeGame, offset: u64, value: u32) {
+        memory.writes.push(offset)
+        memory.plain.set_atomic_word(offset, value)
+    }
+
+    /// set_atomic_long stores a number of eight bytes.
+    fn set_atomic_long(mut memory: FakeGame, offset: u64, value: u64) {
+        memory.writes.push(offset)
+        memory.plain.set_atomic_long(offset, value)
+    }
+
+    /// copy_out returns a copy of some bytes.
+    fn copy_out(mut memory: FakeGame, offset: u64, count: u64) -> Vec<u8> { memory.plain.copy_out(offset, count) }
+
+    /// copy_in stores some bytes.
+    fn copy_in(mut memory: FakeGame, offset: u64, bytes: [u8]) {
+        memory.writes.push(offset)
+        memory.plain.copy_in(offset, bytes)
+    }
+
+    /// seconds_now returns the time.
+    fn seconds_now(mut memory: FakeGame) -> f64 { memory.seconds }
+
+    /// wait_briefly moves the clock.
+    fn wait_briefly(mut memory: FakeGame) { memory.seconds += 0.0005 }
+}
+
+/// GAME_PID is the process of the game in these tests.
+priv const GAME_PID: u32 = 77
+
+/// new_fake_game returns memory of the right size.
+priv fn new_fake_game() -> FakeGame { FakeGame { plain: new_plain_memory(NATIVE_MEMORY_BYTES) } }
+
+/// bound_bridge starts a session with a game.
+priv fn bound_bridge(mut game: FakeGame) -> NativeBridge fails { NativeError } {
+    let bridge = new_native_bridge(mut game, 42, plain_config())?
+    bridge.bind_game(mut game, GAME_PID)?
+    bridge
+}
+
+/// place writes something that the game reports.
+priv fn place(mut game: FakeGame, offset: u64, data: [u8]) { game.plain.copy_in(offset, data) }
+
+/// control_word returns a number of the control message.
+priv fn control_word(game: FakeGame, at: u64) -> u32 { word_at(game.plain.bytes, at) }
+
+/// camera_report returns the camera's report after a command.
+priv fn camera_report(state: u32, ack: u32, message: str) -> Vec<u8> {
+    // Write the numbers, each with a value of its own.
+    let out = new_block("DLYSTAT1")
+    out.words([4u32, NATIVE_ABI, state, GAME_PID, ack, 0])
+    out.long(1000)
+    out.doubles([10.5, 20.5, 1.25])
+    out.words([0xffff_ffffu32, 1])
+
+    // Write what the game wanted and what it used.
+    out.doubles([1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 1.5])
+    out.doubles([11.0, 12.0, 13.0, 14.0, 15.0, 16.0, 2.5])
+    out.doubles([90.0, 75.0])
+    out.long(3000)
+
+    // Write the texts and the times.
+    out.text(message, 256)
+    out.text("match.dem", 512)
+    out.doubles([16.5, 8.25])
+    out.words([3u32, 0])
+    out.long(4000)
+    out.double(1.5)
+    out.finish()
+}
+
+/// report_state makes the camera report a state after the last command.
+priv fn report_state(mut game: FakeGame, state: u32) {
+    let command = control_word(game, 16)
+    place(mut game, CONTROL_BYTES, camera_report(state, command, "message"))
+}
+
+/// native_refusal returns the message of a failed result, or empty text.
+priv fn native_refusal<T>(result: Result<T, NativeError>) -> str {
+    match result {
+        .Ok(_) => "",
+        .Err(error) => error.message(),
+    }
+}
+
+/// poll_once moves the last command on without any signal.
+priv fn poll_once(mut bridge: NativeBridge, mut game: FakeGame) -> NativeProgress fails { NativeError } { bridge.poll(mut game, HostSignals {})? }
+
+/// poll_refusal returns why the last command failed.
+priv fn poll_refusal(mut bridge: NativeBridge, mut game: FakeGame) -> str { native_refusal(try poll_once(mut bridge, mut game)) }
+
+/// ends_in reports whether the last command ends with this state.
+priv fn ends_in(mut bridge: NativeBridge, mut game: FakeGame, state: NativeState) -> bool fails { NativeError } {
+    let progress = poll_once(mut bridge, mut game)?
+    if progress is .Finished(status) { status.state == state } else { false }
+}
+
+/// small_shot is a shot of three bytes that lasts ten seconds.
+priv fn small_shot() -> ShotRequest { ShotRequest { payload: [1, 2, 3], duration: 10.0, start: 2.0, speed: 0.5, session_name: "match.dem" } }
+
+/// prepared_bridge starts a session whose shot is loaded.
+priv fn prepared_bridge(mut game: FakeGame) -> NativeBridge fails { NativeError } {
+    // The game answers at once.
+    let bridge = bound_bridge(mut game)?
+    bridge.begin_prepare(mut game, small_shot(), 5.0)?
+    report_state(mut game, 2)
+    let _ = poll_once(mut bridge, mut game)?
+    bridge
+}

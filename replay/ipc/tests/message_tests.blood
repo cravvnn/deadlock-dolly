@@ -1,0 +1,73 @@
+namespace dolly_replay.ipc
+
+/// read returns the message of a line.
+priv fn read(line: str) -> Message fails { RequestError } { read_message(std.bytes.of_str(line))? }
+
+test "lines arrive in any pieces" {
+    // The first line ends in the third piece, which also holds the second line.
+    let buffer = LineBuffer {}
+    buffer.push(b"{\"op\"")
+    assert buffer.take_line()?.is_none()
+    buffer.push(b":1}\r")
+    assert buffer.take_line()?.is_none()
+    buffer.push(b"\n\nlast")
+    assert buffer.take_line()? == .Some(b"{\"op\":1}".to_vec()) && buffer.take_line()? == .Some(Vec.new<u8>())
+    assert buffer.take_line()?.is_none()
+
+    // A closed connection can end without a line feed.
+    assert buffer.take_rest()? == .Some(b"last".to_vec()) && buffer.take_rest()?.is_none()
+}
+
+test "a long line ends the connection" {
+    // The longest line fits with either end.
+    let longest = Vec.filled<u8>(MAX_REQUEST_BYTES, 0x20)
+    for end in [b"\n".to_vec(), b"\r\n".to_vec()] {
+        let buffer = LineBuffer {}
+        buffer.push(longest)
+        assert buffer.take_line()?.is_none()
+        buffer.push(end)
+        assert buffer.take_line()? == .Some(longest.clone())
+    }
+
+    // One more byte does not, with or without an end.
+    let buffer = LineBuffer {}
+    buffer.push(longest)
+    buffer.push(b"  ")
+    assert (try buffer.take_line()) is .Err(error) && error == .TooLong
+    buffer.push(b"\n")
+    assert (try buffer.take_line()) is .Err(again) && again == .TooLong
+}
+
+test "a message holds what the line says" {
+    let line = "{\"op\":\"seek\",\"seq\":4,\"epoch\":2,\"replay_sha256\":\"ab\",\"replay_tick\":50000,\"snap\":false,\"full\":true,\"rate\":null,\"new\":[1]}"
+    let message = read(line)?
+    assert message == Message { op: "seek", seq: 4, epoch: 2, digest: "ab", tick: .Some(50000), is_jump: .Some(false), is_full: .Some(true) }
+    let filter = read("{\"op\":\"set_fx_filter\",\"hide_all\":true,\"hidden\":[18446744073709551615,7],\"solo\":3}")?
+    assert filter.hidden == [18446744073709551615, 7] && filter.solo == .Some(3) && filter.hide_all == .Some(true)
+}
+
+test "a line that is no request is refused" {
+    for line in ["", "seek", "[]", "{\"op\":3}", "{\"op\":\"seek\",\"replay_tick\":-1}", "{\"replay_tick\":4294967296}", "{\"op\":\"play\"", "{\"op\":\"play\"} {}"] {
+        assert (try read(line)) is .Err(error) && error is .BadJson(_)
+    }
+}
+
+test "messages name commands" {
+    // Parts that are missing have the values that the client expects.
+    assert Message { op: "seek", tick: .Some(5) }.command()? is .Seek { tick: 5, is_jump: true, is_full: false }
+    assert Message { op: "open" }.command()? is .Status && Message { op: "close" }.command()? is .Close
+    assert Message { op: "play" }.command()? is .Play(.None) && Message { op: "step" }.command()? is .Step(0)
+    assert Message { op: "set_loop", loop_start: .Some(3), loop_end: .Some(9) }.command()? is .SetLoop { start: 3, end: 9 }
+    assert Message { op: "set_loop", is_enabled: .Some(false) }.command()? is .ClearLoop
+    assert Message { op: "set_export" }.command()? is .SetExport(false) && Message { op: "fx_list" }.command()? is .ListFx(.None)
+    assert Message { op: "set_filter", hide_mask: .Some(255) }.command()? is .SetFilter(255)
+    assert Message { op: "set_fx_filter", hidden: [4], solo: .Some(0) }.command()? is .SetFxFilter(filter) && filter.solo.is_none() && filter.hides(4)
+
+    // Others name none.
+    for (message, wanted) in [
+        (Message { op: "seek" }, "seek: replay_tick is required"), (Message { op: "set_filter" }, "set_filter: hide_mask must be 0..255"),
+        (Message { op: "set_filter", hide_mask: .Some(256) }, "set_filter: hide_mask must be 0..255"), (Message { op: "jump" }, "unknown op \"jump\""),
+    ] {
+        assert (try message.command()) is .Err(error) && error.message() == wanted
+    }
+}

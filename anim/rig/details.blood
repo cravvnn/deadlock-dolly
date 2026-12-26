@@ -1,0 +1,170 @@
+namespace dolly_anim.rig
+
+/// BIAS is added to each detail in a row, so that every byte is positive.
+priv const BIAS: i32 = 128
+
+/// Details holds the value of every hand, face and extra detail. Zero is at rest.
+@derive(Eq)
+pub struct Details {
+    /// values holds the values in wire order.
+    priv values: [i32; 40] = [0; 40],
+}
+
+/// get returns the value of a detail.
+pub fn Details.get(details: Details, detail: Detail) -> i32 { details.values[detail.index()] }
+
+/// with returns the details with one value changed.
+pub fn Details.with(details: Details, detail: Detail, value: i32) -> Details fails { RigError } {
+    check_detail(detail, value.to_f64(), detail.name())?
+    let out = details.clone()
+    out.values[detail.index()] = value
+    out
+}
+
+/// group returns the eight values of a group in wire order.
+pub fn Details.group(details: Details, group: DetailGroup) -> [i32; 8] {
+    let out: [i32; 8] = [0; 8]
+    for at in 0..GROUP_SIZE { out[at] = details.get(group.detail(at)) }
+    out
+}
+
+/// with_group returns the details with the eight values of a group replaced.
+pub fn Details.with_group(details: Details, group: DetailGroup, values: [i32; 8]) -> Details fails { RigError } {
+    let out = details.clone()
+    for at in 0..GROUP_SIZE { out = out.with(group.detail(at), values[at])? }
+    out
+}
+
+/// has reports whether any detail of a group is away from rest.
+pub fn Details.has(details: Details, group: DetailGroup) -> bool {
+    for value in details.group(group) {
+        if value != 0 { return true }
+    }
+    false
+}
+
+/// check_detail returns a detail's value as an integer, which must be whole and in range.
+priv fn check_detail(detail: Detail, value: f64, label: str) -> i32 fails { RigError } {
+    let info = DETAILS[detail.index()]
+    check_finite(value, label)?
+    if value != std.f64.floor(value) || value < info.low.to_f64() || value > info.high.to_f64() {
+        fail invalid("$label must be a whole number between ${info.low} and ${info.high}")
+    }
+    value.to_i32()
+}
+
+/// position returns where a list holds a name.
+priv fn position(names: [str], name: str) -> Option<u64> {
+    for at in 0..names.len() {
+        if names[at] == name { return .Some(at) }
+    }
+    .None
+}
+
+/// preset_value returns the number of a hand shape or facial expression, given its name.
+priv fn preset_value(names: [str], name: str, label: str) -> i32 fails { RigError } {
+    let .Some(at) = position(names, name) else { fail invalid("$label must be one of ${dolly_anim.listed(names)}") }
+    at.to_i32()
+}
+
+/// read_detail returns the value of a saved detail. A preset may be a name or a number.
+priv fn read_detail(detail: Detail, value: std.json.Value, label: str) -> i32 fails { RigError } {
+    // Read the forms that only some kinds have.
+    let kind = DETAILS[detail.index()].kind
+    if value is .Str { value: name } {
+        if kind == .Hand { return preset_value(HAND_PRESETS, name, label)? }
+        if kind == .Face { return preset_value(FACE_PRESETS, name, label)? }
+    }
+    if value is .Bool { value: on } && kind == .Switch { return if on { 1 } else { 0 } }
+
+    // Read every other form as a number.
+    check_detail(detail, dolly_anim.loose_number(value), label)?
+}
+
+/// read_group returns the details with one group read from its saved form, where null leaves the whole group at rest.
+priv fn read_group(details: Details, group: DetailGroup, value: std.json.Value, label: str) -> Details fails { RigError } {
+    // Refuse anything but the group's own members.
+    if value is .Null { return details.with_group(group, [0; 8])? }
+    let names: Vec<str> = [group.detail(at).name() for at in 0..GROUP_SIZE]
+    if !value.is_object() || dolly_anim.first_unknown(value, names) is .Some(_) {
+        fail invalid("$label ${group.name()} must hold only ${dolly_anim.listed(names)}")
+    }
+
+    // Read each member in wire order.
+    let values: [i32; 8] = [0; 8]
+    for at in 0..GROUP_SIZE {
+        let detail = group.detail(at)
+        if value.get_view(names[at]) is .Some(member) { values[at] = read_detail(detail, member, "$label ${detail.name()}")? }
+    }
+    details.with_group(group, values)?
+}
+
+/// group_from_json returns the details with one group read from its saved form. Members that are missing are at rest.
+pub fn Details.group_from_json(details: Details, group: DetailGroup, value: std.json.Value) -> Details fails { RigError } {
+    read_group(details, group, value, "Rig details")?
+}
+
+/// group_to_json returns the saved form of a group without the details at rest.
+pub fn Details.group_to_json(details: Details, group: DetailGroup) -> std.json.Value {
+    let out = std.json.object()
+    for at in 0..GROUP_SIZE {
+        let detail = group.detail(at)
+        if details.get(detail) != 0 { out.push(detail.name(), detail_value(detail, details.get(detail))) }
+    }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// detail_value returns the saved form of a detail's value.
+priv fn detail_value(detail: Detail, value: i32) -> std.json.Value {
+    match DETAILS[detail.index()].kind {
+        .Amount => std.json.Value.from_i64(value.to_i64()),
+        .Switch => std.json.Value.Bool { value: value != 0 },
+        .Hand => dolly_anim.text_value(HAND_PRESETS[value.to_u64()]),
+        .Face => dolly_anim.text_value(FACE_PRESETS[value.to_u64()]),
+    }
+}
+
+/// group_to_row returns the row of a group. It packs the group number and the eight values into the bytes of three numbers.
+pub fn Details.group_to_row(details: Details, group: DetailGroup) -> Row {
+    let bytes: [u32; 9] = [group.index().to_u32(), 0, 0, 0, 0, 0, 0, 0, 0]
+    let values = details.group(group)
+    for at in 0..GROUP_SIZE { bytes[at + 1] = (values[at] + BIAS).to_u32() }
+    Row { key: DETAIL_KEY, values: [packed(bytes[0..3]), packed(bytes[3..6]), packed(bytes[6..9])] }
+}
+
+/// packed returns three bytes as one number with the first byte lowest.
+priv fn packed(bytes: [u32]) -> f64 { (bytes[0] | bytes[1] << 8 | bytes[2] << 16).to_f64() }
+
+/// with_row returns the details with the group of a row replaced, and says which group that was.
+pub fn Details.with_row(details: Details, row: Row) -> (Details, DetailGroup) fails { RigError } {
+    // Find the group.
+    if !are_whole(row.values, 16777216.0) { fail invalid("Rig detail row is out of range") }
+    let number = row.values[0].to_u64() & 0xFF
+    if number >= DETAIL_GROUPS.len() { fail invalid("Rig detail row names an unknown group") }
+    let group = DETAIL_GROUPS[number]
+
+    // Read the eight bytes after the group number.
+    let values: [i32; 8] = [0; 8]
+    for at in 0..GROUP_SIZE {
+        let word = row.values[(at + 1) / 3].to_u32()
+        let value = (word >> (8 * ((at + 1) % 3)).to_u32() & 0xFF).to_i32() - BIAS
+        let info = DETAILS[group.detail(at).index()]
+        if value < info.low || value > info.high { fail invalid("Rig detail row is out of range") }
+        values[at] = value
+    }
+
+    // A group at rest has no row.
+    let out = details.with_group(group, values)?
+    if !out.has(group) { fail invalid("Rig detail row is at rest") }
+    (out, group)
+}
+
+/// mirrored returns the details with left and right exchanged.
+pub fn Details.mirrored(details: Details) -> Details {
+    let out = Details {}
+    for info in DETAILS {
+        let value = details.get(info.partner)
+        out.values[info.detail.index()] = if info.flips { -value } else { value }
+    }
+    out
+}

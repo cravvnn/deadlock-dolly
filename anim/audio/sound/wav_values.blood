@@ -1,0 +1,43 @@
+// This file belongs to the namespace of the lip sync, because the reader for the samples of a WAV file is private there.
+namespace dolly_anim.lipsync
+
+/// WavValues holds the samples of a WAV file with all of its channels.
+pub struct WavValues {
+    /// values holds the samples from -1 to 1, one for each channel in turn.
+    pub values: Vec<f64>,
+    /// rate is the number of frames in a second.
+    pub rate: u32,
+    /// channels is the number of channels.
+    pub channels: u64,
+    /// width is the size of a sample in the file in bytes.
+    pub width: u64,
+}
+
+/// from_wav reads a WAV file with whole-number samples of 8, 16, 24 or 32 bits. It returns none for any other file, which needs a converter first.
+/// A file that was cut short keeps the whole frames it has.
+pub fn WavValues.from_wav(data: [u8]) -> Option<WavValues> {
+    // Check the file type.
+    let reader = std.bytes.Reader.new(data)
+    if !is_name(reader.take(4) ?? b"", b"RIFF") || reader.skip(4).is_none() || !is_name(reader.take(4) ?? b"", b"WAVE") { return .None }
+
+    // Walk the chunks until the samples.
+    let format: Option<WaveFormat> = .None
+    while reader.remaining() >= 8 {
+        let name = reader.take(4) ?? b""
+        let (is_format, is_data) = (is_name(name, b"fmt "), is_name(name, b"data"))
+        let size = (reader.u32_le() ?? 0).to_u64()
+        let start = reader.pos()
+        let body = data[start..start + std.num.min(size, reader.remaining())]
+        if is_data {
+            let found = format?
+            let count = body.len() / (found.width * found.channels) * found.channels
+            let values: Vec<f64> = [read_value(body, at * found.width, found.width) for at in 0..count]
+            return .Some(WavValues { values: move values, rate: found.rate, channels: found.channels, width: found.width })
+        }
+        if is_format { format = try { Option.Some(read_format(body)?) } catch { LipSyncError { .. } => return .None } }
+
+        // Chunks start at even offsets.
+        reader.skip(size + size % 2)?
+    }
+    .None
+}

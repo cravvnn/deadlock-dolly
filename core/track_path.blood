@@ -1,0 +1,132 @@
+namespace dolly_core
+
+/// MIN_PIECES is how many pieces a moving key interval starts with.
+priv const MIN_PIECES: u64 = 2
+/// MAX_PIECES is the most pieces a key interval is split into.
+priv const MAX_PIECES: u64 = 16
+/// TOLERANCE is the largest distance a piece may stray from the exact path, in game units.
+priv const TOLERANCE: f64 = 0.05
+/// MAX_SEGMENTS is how many pieces the native path format can hold.
+priv const MAX_SEGMENTS: u64 = 4095
+/// HOLD_EPSILON is the relative distance below which two key positions count as one.
+priv const HOLD_EPSILON: f64 = 1e-6
+
+/// TrackKey is one authored camera position.
+@derive(Copy, Eq)
+pub struct TrackKey {
+    /// time is when the camera reaches the point, in shot seconds.
+    pub time: f64,
+    /// point is the authored camera position.
+    pub point: Vec3,
+}
+
+/// TrackKnot is one joint of the sampled motion.
+@derive(Copy, Eq)
+pub struct TrackKnot {
+    /// time is the shot time in seconds.
+    pub time: f64,
+    /// point is the camera position.
+    pub point: Vec3,
+    /// velocity is the exact time derivative of the position.
+    pub velocity: Vec3,
+}
+
+/// TrackTable is the motion as contiguous cubic Hermite pieces between knots.
+/// The editor and native playback both read it, so preview and playback match.
+@derive(Eq)
+pub struct TrackTable {
+    /// knots holds the joints in time order, with every key time among them.
+    pub knots: Vec<TrackKnot>,
+}
+
+/// build_track moves a camera along a rail through the keys, reaching each at its time.
+/// The rail's shape ignores key timing, and consecutive keys at one position hold still.
+/// It returns none for fewer than two keys, coinciding key times, or motion that overflows.
+/// It does not cache: keep the table until the keys change.
+pub fn build_track(keys: [TrackKey]) -> Option<TrackTable> {
+    if keys.len() < 2 { return .None }
+    try { sample_track(keys)? } catch { std.DivByZero { .. } => .None }
+}
+
+/// sample_track splits the motion into pieces and fails when keys are too close to separate.
+priv fn sample_track(keys: [TrackKey]) -> Option<TrackTable> fails { std.DivByZero } {
+    // Merge consecutive keys at one position into one rail point.
+    let positions: Vec<Vec3> = [key.point for key in keys]
+    let apart = HOLD_EPSILON * largest_magnitude(positions)
+    let points: Vec<Vec3> = [positions[0]]
+    let point_of: Vec<u64> = [0]
+    for i in 1..positions.len() {
+        if positions[i].minus(points[points.len() - 1]).norm() > apart { points.push(positions[i]) }
+        point_of.push(points.len() - 1)
+    }
+
+    // A camera that never moves needs no rail.
+    if points.len() == 1 {
+        return .Some(TrackTable { knots: [TrackKnot { time: key.time, point: key.point, velocity: Vec3.zero() } for key in keys] })
+    }
+
+    // Build the rail and time the push along it.
+    let rail = build_rail(points)?
+    let distances: Vec<f64> = [rail.starts[p] for p in point_of]
+    let times: Vec<f64> = [key.time for key in keys]
+    let motion = time_rail(move times, move distances, move rail)?
+
+    // Split each key interval until its pieces follow the path.
+    let share = MAX_SEGMENTS / (keys.len() - 1)
+    let cap = std.num.clamp(share, 1, MAX_PIECES)
+    let knots: Vec<TrackKnot> = [TrackKnot { point: keys[0].point, ..sample_motion(motion, keys[0].time, 0)? }]
+    for i in 0..keys.len() - 1 { push_interval(mut knots, motion, keys, i, cap)? }
+
+    // Refuse motion that overflowed.
+    for knot in knots {
+        if !knot.point.is_finite() || !knot.velocity.is_finite() { return .None }
+    }
+    .Some(TrackTable { knots: move knots })
+}
+
+/// push_interval appends the knots after key `i` up to and including the next key.
+priv fn push_interval(mut knots: Vec<TrackKnot>, motion: Motion, keys: [TrackKey], i: u64, cap: u64) fails { std.DivByZero } {
+    // A hold is a single motionless piece.
+    if motion.distances[i] == motion.distances[i + 1] {
+        knots.push(TrackKnot { time: keys[i + 1].time, point: keys[i + 1].point, velocity: Vec3.zero() })
+        return
+    }
+
+    // Double the pieces until they stay within tolerance or reach the cap.
+    let pieces = std.num.min(MIN_PIECES, cap)
+    let grid = sample_interval(motion, keys, i, pieces)?
+    while !(worst_deviation(motion, grid, i)? <= TOLERANCE) && pieces < cap {
+        pieces = std.num.min(pieces * 2, cap)
+        grid = sample_interval(motion, keys, i, pieces)?
+    }
+
+    // The previous interval already added the first knot.
+    for k in 1..grid.len() { knots.push(grid[k]) }
+}
+
+/// sample_interval returns evenly spaced knots across one key interval, ending exactly on the next key.
+priv fn sample_interval(motion: Motion, keys: [TrackKey], i: u64, pieces: u64) -> Vec<TrackKnot> fails { std.DivByZero } {
+    // Sample the interior knots.
+    let t0 = keys[i].time
+    let next = keys[i + 1]
+    let grid: Vec<TrackKnot> = Vec.with_capacity(pieces + 1)
+    for k in 0..pieces { grid.push(sample_motion(motion, t0 + (next.time - t0) * k.to_f64() / pieces.to_f64(), i)?) }
+
+    // Land on the authored key.
+    grid.push(TrackKnot { point: next.point, ..sample_motion(motion, next.time, i)? })
+    grid
+}
+
+/// worst_deviation returns the largest gap between the pieces and the exact path at their midpoints.
+priv fn worst_deviation(motion: Motion, grid: [TrackKnot], i: u64) -> f64 fails { std.DivByZero } {
+    let worst: f64 = 0.0
+    let halfway = value_weights(0.5)
+    for k in 0..grid.len() - 1 {
+        let a = grid[k]
+        let b = grid[k + 1]
+        let exact = sample_motion(motion, (a.time + b.time) / 2.0, i)?.point
+        let drawn = blend_points(halfway, a.point, b.point, a.velocity, b.velocity, b.time - a.time)
+        worst = greater(worst, exact.minus(drawn).norm())
+    }
+    worst
+}

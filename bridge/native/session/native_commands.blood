@@ -1,0 +1,407 @@
+namespace dolly_bridge
+
+/// NativeGoal is the command that waits, which says when it is done and what to undo after a failure.
+@derive(Copy, Eq)
+priv enum NativeGoal {
+    /// Prepare loads a shot.
+    Prepare,
+    /// Play plays it.
+    Play,
+    /// Release gives the camera back.
+    Release,
+    /// Hold stops at the current moment.
+    Hold,
+    /// Flight lets the user fly, with this owner of the input. It needs a paused replay or not.
+    Flight { owner: InputOwner, needs_pause: bool },
+    /// Close ends the session.
+    Close,
+}
+
+/// NativeStep is what a command waits for. Each step has the time when it gives up.
+@derive(Copy, Eq)
+priv enum NativeStep {
+    /// SceneLoads waits for the models of the placed scene, but starts without them in the end.
+    SceneLoads { deadline: f64 },
+    /// EditorStarts waits until the editor in the game takes input.
+    EditorStarts { deadline: f64 },
+    /// GameAnswers waits for the game to acknowledge a command.
+    GameAnswers { command: u32, deadline: f64 },
+}
+
+/// NativeOperation is a command that waits for the game.
+priv struct NativeOperation {
+    /// goal is the command.
+    goal: NativeGoal,
+    /// step is what it waits for now.
+    step: NativeStep,
+    /// timeout is how long each step may take in seconds.
+    timeout: f64,
+    /// payload is the shot or the camera's place for a later step.
+    payload: Vec<u8> = [],
+    /// editor is the last report of the editor, for the message after a timeout.
+    editor: Option<EditorStatus> = .None,
+}
+
+/// HostSignals is what the host knows and the game's memory does not show.
+@derive(Copy, Eq)
+pub struct HostSignals {
+    /// has_exited is true when the game's process has ended.
+    pub has_exited: bool = false,
+    /// is_cancelled is true when the user no longer wants to fly the camera.
+    pub is_cancelled: bool = false,
+}
+
+/// NativeProgress is how far the last command is.
+@derive(Eq)
+pub enum NativeProgress {
+    /// Idle means that no command waits.
+    Idle,
+    /// Waiting means that the host should call `poll` again after this many seconds.
+    Waiting(f64),
+    /// Finished holds the report that ended the command.
+    Finished(NativeStatus),
+    /// Closed means that the session ended. The host stops the heartbeat, closes the side channels, and frees the memory.
+    Closed,
+}
+
+/// ShotRequest is a shot that the game should load.
+pub struct ShotRequest {
+    /// payload is the compiled shot.
+    pub payload: Vec<u8>,
+    /// duration is its length in seconds.
+    pub duration: f64,
+    /// start is where it starts in seconds.
+    pub start: f64 = 0.0,
+    /// speed is how fast it plays.
+    pub speed: f64 = 1.0,
+    /// session_name is the current replay, or `stage:` with the name of a map.
+    pub session_name: str,
+    /// is_frozen keeps the replay paused, for a preview.
+    pub is_frozen: bool = false,
+    /// follows_pov leaves the view to the player whom the game shows.
+    pub follows_pov: bool = false,
+    /// overrides_game is true when the shot has effects, setup values, or a key that is not free, which a player's view cannot have.
+    pub overrides_game: bool = false,
+    /// particles is what falls around the camera.
+    pub particles: Particles = Particles {},
+    /// weather holds the packed weather, lens, atmosphere, and extended atmosphere, whose rain starts at `weather_start_tick`.
+    pub weather: Vec<Vec<u8>> = [],
+    /// has_scene waits for the models of placed objects first.
+    pub has_scene: bool = false,
+}
+
+/// FlightRequest asks for a camera that the user flies.
+@derive(Eq)
+pub struct FlightRequest {
+    /// session_name is the current replay, or `stage:` with the name of a map.
+    pub session_name: str,
+    /// pose is the first place, angles, and framing, or nothing for the game's own.
+    pub pose: Option<[f64; 7]> = .None,
+    /// owner is who receives the input afterwards: the camera or the panel.
+    pub owner: InputOwner = InputOwner.Flight,
+    /// playback says whether the replay plays. Nothing leaves it as it is, without waiting for a pause.
+    pub playback: Option<bool> = .Some(false),
+    /// phase is the shot time in seconds.
+    pub phase: f64 = 0.0,
+}
+
+/// weather_start_tick returns the tick at which a shot's rain starts. The stage has no replay, so it starts at zero.
+pub fn weather_start_tick(session_name: str, start_tick: u32) -> u32 { if is_stage_session(session_name) { 0 } else { start_tick } }
+
+/// check_timeout returns how long a command may take.
+priv fn check_timeout(timeout: f64) -> f64 fails { NativeError } { check_number(timeout, "Native acknowledgment timeout", false)? }
+
+/// await_answer sends a command and makes the operation wait for its answer.
+priv fn await_answer<M: SharedMemory>(
+    mut bridge: NativeBridge, mut memory: M, mode: ControlMode, payload: [u8], timeout: f64,
+) -> NativeStep fails { NativeError } {
+    let command = send_control(mut bridge, mut memory, mode, payload, true)?
+    NativeStep.GameAnswers { command, deadline: memory.seconds_now() + timeout }
+}
+
+/// check_shot_request fails when the game cannot play a shot.
+priv fn check_shot_request(shot: ShotRequest) fails { NativeError } {
+    // Check the numbers and the name.
+    let start = check_number(shot.start, "Start time", false)?
+    let _ = check_number(shot.speed, "Playback speed", true)?
+    check_session_name(shot.session_name, "Native camera requires the current replay name", "Replay name is too long for the native camera protocol")?
+    if shot.follows_pov && (shot.is_frozen || shot.overrides_game) {
+        fail NativeError.Invalid("POV segments cannot override the game's camera or effects")
+    }
+    if !(start <= shot.duration) { fail NativeError.Invalid("Native start time exceeds the shot duration") }
+
+    // Check the shot itself.
+    check_payload(shot.payload)?
+    check_particles(shot.particles)?
+}
+
+/// begin_prepare starts to load a shot. After `poll` finishes, `begin_play` can play it.
+pub fn NativeBridge.begin_prepare<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, shot: ShotRequest, timeout: f64) fails { NativeError } {
+    // Check the shot before anything changes.
+    let limit = check_timeout(timeout)?
+    check_shot_request(shot)?
+    check_idle(bridge)?
+    if bridge.game_pid == 0 { fail NativeError.Refused("Native camera requires its launched game process") }
+    let _ = bridge.send_blocks(mut memory, shot.weather)?
+
+    // The next control message describes this shot.
+    bridge.is_prepared = false
+    bridge.is_manual = false
+    bridge.start = shot.start
+    bridge.speed = shot.speed
+    bridge.session_name = shot.session_name.clone()
+    bridge.is_frozen = shot.is_frozen
+    bridge.follows_pov = shot.follows_pov
+    bridge.particles = shot.particles
+
+    // Placed models load first.
+    update_flags(mut bridge)
+    let step = if shot.has_scene {
+        NativeStep.SceneLoads { deadline: memory.seconds_now() + limit.min(5.0) }
+    } else { await_answer(mut bridge, mut memory, .Prepare, shot.payload, limit)? }
+    bridge.operation = .Some(NativeOperation { goal: .Prepare, step, timeout: limit, payload: shot.payload.clone() })
+}
+
+/// begin_play starts the shot that was prepared.
+pub fn NativeBridge.begin_play<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, timeout: f64) fails { NativeError } {
+    // The camera gets the input while the shot plays.
+    let limit = check_timeout(timeout)?
+    check_idle(bridge)?
+    if !bridge.is_prepared { fail NativeError.Refused("Prepare a native camera path before playing") }
+    if bridge.editor.is_enabled { bridge.set_input_owner(mut memory, .Flight)? }
+    let step = await_answer(mut bridge, mut memory, .Play, [], limit)?
+    bridge.operation = .Some(NativeOperation { goal: .Play, step, timeout: limit })
+}
+
+/// begin_release gives the camera back to the game. It also ends a command that still waits, so that the user can always stop.
+pub fn NativeBridge.begin_release<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, timeout: f64) fails { NativeError } {
+    // Undo the command that waits, as if it had failed.
+    let limit = check_timeout(timeout)?
+    check_open(bridge)?
+    if is_closing(bridge) { fail NativeError.Refused("Native camera session is closed") }
+    if bridge.operation.take() is .Some(waiting) { undo_command(mut bridge, mut memory, waiting.goal)? }
+    start_release(mut bridge, mut memory, .Release, limit)?
+}
+
+/// start_release forgets the shot and waits until the game has its own camera.
+priv fn start_release<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, goal: NativeGoal, limit: f64) fails { NativeError } {
+    bridge.is_prepared = false
+    bridge.is_manual = false
+    let step = await_answer(mut bridge, mut memory, .Release, [], limit)?
+    bridge.operation = .Some(NativeOperation { goal, step, timeout: limit })
+}
+
+/// begin_hold stops the camera where it is.
+pub fn NativeBridge.begin_hold<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, timeout: f64) fails { NativeError } {
+    // A flight can stop as well as a shot.
+    let limit = check_timeout(timeout)?
+    check_idle(bridge)?
+    if !bridge.is_prepared && !bridge.is_manual { fail NativeError.Refused("Prepare a native camera path before holding") }
+    let step = await_answer(mut bridge, mut memory, .Hold, [], limit)?
+    bridge.operation = .Some(NativeOperation { goal: .Hold, step, timeout: limit })
+}
+
+/// begin_flight starts a camera that the user flies.
+pub fn NativeBridge.begin_flight<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, flight: FlightRequest, timeout: f64) fails { NativeError } {
+    // Check the request before anything changes.
+    let limit = check_timeout(timeout)?
+    let phase = check_number(flight.phase, "Manual camera phase", false)?
+    if flight.owner != .Flight && flight.owner != .Panel { fail NativeError.Invalid("Native flight owner must be flight or panel") }
+    check_session_name(flight.session_name, "Native flight requires the current replay name", "Replay name is too long")?
+    let payload = new_block("")
+    if flight.pose is .Some(pose) {
+        check_pose(pose)?
+        payload.doubles(pose)
+    }
+    check_idle(bridge)?
+    if bridge.game_pid == 0 { fail NativeError.Refused("Native flight requires its launched game process") }
+
+    // The next control message describes the flight.
+    bridge.is_prepared = false
+    bridge.is_manual = false
+    bridge.session_name = flight.session_name.clone()
+    bridge.start = phase
+    bridge.speed = 1.0
+    bridge.is_frozen = flight.playback != .Some(true)
+    bridge.follows_pov = false
+    update_flags(mut bridge)
+
+    // The panel keeps the input until the editor is ready.
+    let config = EditorConfig { is_enabled: true, owner: .Panel, ..bridge.editor.clone() }
+    write_editor(mut bridge, mut memory, config, true)?
+    bridge.operation = .Some(NativeOperation {
+        goal: .Flight { owner: flight.owner, needs_pause: flight.playback == .Some(false) },
+        step: .EditorStarts { deadline: memory.seconds_now() + limit }, timeout: limit, payload: payload.finish(),
+    })
+}
+
+/// is_closing reports whether the session waits for its end.
+priv fn is_closing(bridge: NativeBridge) -> bool { if bridge.operation is .Some(waiting) { waiting.goal == .Close } else { false } }
+
+/// begin_close ends the session, also while another command waits. `poll` then returns `Closed` even when the game does not answer.
+pub fn NativeBridge.begin_close<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M) {
+    // Nothing here may keep the session open, and a second call must not start the wait again.
+    if bridge.is_closed || is_closing(bridge) { return }
+    bridge.operation = .None
+    bridge.refresh_histories(mut memory)
+    let started = try start_release(mut bridge, mut memory, .Close, 0.25)
+    if started is .Err(_) { bridge.is_closed = true }
+}
+
+/// scene_delay returns how long to wait for the placed models, or zero when the shot can start.
+/// A shot without its models is better than none, so nothing here fails.
+priv fn scene_delay<M: SharedMemory>(bridge: NativeBridge, mut memory: M, deadline: f64) -> f64 {
+    let found = try bridge.scene_report(mut memory)
+    let is_loading = if found is .Ok(.Some(report)) { report.loading_models.cast_signed() > 0 } else { false }
+    if is_loading { (deadline - memory.seconds_now()).min(0.02).max(0.0) } else { 0.0 }
+}
+
+/// is_editor_ready reports whether the editor can take the input of a flight.
+priv fn is_editor_ready(editor: EditorStatus, needs_pause: bool) -> bool {
+    editor.is_enabled && editor.is_ready && editor.has_overlay && editor.has_input && (editor.is_paused || !needs_pause)
+}
+
+/// editor_timeout_message says what the editor still waits for.
+priv fn editor_timeout_message(editor: Option<EditorStatus>, needs_pause: bool) -> str {
+    // Without a report everything is missing.
+    let missing: Vec<str> = []
+    let has_report = editor.is_some()
+    let known = editor.clone()
+    if !has_report || known is .Some(report) && !report.has_overlay { missing.push("DX11 panel") }
+    if !has_report || known is .Some(report) && !report.has_input { missing.push("game input") }
+    if !has_report || known is .Some(report) && !report.is_ready { missing.push("replay view") }
+    if needs_pause && (!has_report || known is .Some(report) && !report.is_paused) { missing.push("paused replay") }
+    if missing.is_empty() { missing.push("editor initialization") }
+
+    // Say what the user can do.
+    let list = std.text.join(missing, ", ")
+    "Timed out waiting for ${list}. Let the replay finish loading, then retry Paused camera. Export diagnostics if it persists."
+}
+
+/// check_waiting returns how long to wait at most `pause` seconds, or fails when the game has ended or the time is over.
+priv fn check_waiting<M: SharedMemory>(mut memory: M, signals: HostSignals, deadline: f64, pause: f64, late: str) -> f64 fails { NativeError } {
+    if signals.has_exited { fail NativeError.Refused("Deadlock exited before the native camera answered.") }
+    let remaining = deadline - memory.seconds_now()
+    if remaining <= 0.0 { fail NativeError.Refused(late.clone()) }
+    remaining.min(pause)
+}
+
+/// editor_delay returns how long to wait for the editor, or zero when it is ready.
+priv fn editor_delay<M: SharedMemory>(
+    mut bridge: NativeBridge, mut memory: M, mut operation: NativeOperation, needs_pause: bool, deadline: f64, signals: HostSignals,
+) -> f64 fails { NativeError } {
+    // An unsupported game never gets ready.
+    if signals.is_cancelled { fail NativeError.Refused("Opening the paused camera was cancelled.") }
+    let status = try bridge.status(mut memory)
+    if status is .Err(error) && !error.is_busy() { fail error.clone() }
+    if status is .Ok(known) {
+        if known.state == .Unsupported {
+            fail NativeError.Refused(if known.message.is_empty() { "Native camera does not support this game build" } else { known.message.clone() })
+        }
+
+        // The game changes both reports often, so a busy one only costs time.
+        let editor = try bridge.editor_status(mut memory)
+        if editor is .Err(error) && !error.is_busy() { fail error.clone() }
+        if editor is .Ok(report) { operation.editor = report.clone() }
+        if editor is .Ok(.Some(report)) && is_editor_ready(report, needs_pause) { return 0.0 }
+    }
+    check_waiting(mut memory, signals, deadline, 0.02, editor_timeout_message(operation.editor, needs_pause))?
+}
+
+/// is_goal_state reports whether a state ends a command well.
+priv fn is_goal_state(goal: NativeGoal, state: NativeState) -> bool {
+    match goal {
+        .Prepare | .Hold | .Flight { owner: _, needs_pause: _ } => state == .Armed,
+        .Play => state == .Playing || state == .Completed,
+        .Release | .Close => state == .Stopped,
+    }
+}
+
+/// fault_message tells the user why the game refused a command.
+priv fn fault_message(status: NativeStatus) -> str {
+    let message = if status.message.is_empty() { "Native camera refused this game build or view" } else { status.message.clone() }
+    if status.effect_error == 0 || message.lower().contains("effect error") { return message }
+    "${message} (native effect error ${status.effect_error})"
+}
+
+/// check_answer looks for the game's answer to a command.
+priv fn check_answer<M: SharedMemory>(
+    mut bridge: NativeBridge, mut memory: M, goal: NativeGoal, command: u32, deadline: f64, signals: HostSignals,
+) -> NativeProgress fails { NativeError } {
+    // Without a game nobody answers.
+    let found = try bridge.status(mut memory)
+    if found is .Err(error) && (!error.is_busy() || bridge.game_pid == 0) { fail error.clone() }
+    let pending = if found is .Err(error) { error.message() } else { "" }
+    if found is .Ok(status) {
+        if bridge.game_pid == 0 { return NativeProgress.Finished(status.clone()) }
+
+        // The fault of an earlier command stays visible until the game sees this one. An unsupported game never recovers.
+        let is_acknowledged = status.ack_command == command
+        if status.state == .Unsupported || is_acknowledged && status.state == .Fault {
+            bridge.last_fault = .Some(NativeFault { command, status: status.clone() })
+            fail NativeError.Refused(fault_message(status))
+        }
+        if is_acknowledged && is_goal_state(goal, status.state) { return NativeProgress.Finished(status.clone()) }
+        pending = status.message.clone()
+    }
+    NativeProgress.Waiting(check_waiting(mut memory, signals, deadline, 0.01, "Native camera did not acknowledge the command in time: ${pending}")?)
+}
+
+/// advance_operation does what a command can do now.
+priv fn advance_operation<M: SharedMemory>(
+    mut bridge: NativeBridge, mut memory: M, mut operation: NativeOperation, signals: HostSignals,
+) -> NativeProgress fails { NativeError } {
+    // The steps before the command itself.
+    if operation.step is .SceneLoads { deadline } {
+        let delay = scene_delay(bridge, mut memory, deadline)
+        if delay > 0.0 { return NativeProgress.Waiting(delay) }
+        operation.step = await_answer(mut bridge, mut memory, .Prepare, operation.payload, operation.timeout)?
+    }
+    if operation.step is .EditorStarts { deadline } && operation.goal is .Flight { owner, needs_pause } {
+        let delay = editor_delay(mut bridge, mut memory, mut operation, needs_pause, deadline, signals)?
+        if delay > 0.0 { return NativeProgress.Waiting(delay) }
+        bridge.set_input_owner(mut memory, owner)?
+        operation.step = await_answer(mut bridge, mut memory, .Flight, operation.payload, operation.timeout)?
+    }
+
+    // The command itself.
+    if operation.step is .GameAnswers { command, deadline } {
+        return check_answer(mut bridge, mut memory, operation.goal, command, deadline, signals)?
+    }
+    NativeProgress.Idle
+}
+
+/// undo_command gives the camera back to the game after a command failed, so that no half-started shot stays.
+priv fn undo_command<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, goal: NativeGoal) fails { NativeError } {
+    // A hold leaves the shot as it was.
+    if goal == .Release || goal == .Hold || goal == .Close { return }
+    bridge.is_prepared = false
+    let _ = send_control(mut bridge, mut memory, .Release, [], true)?
+    let is_flight = goal is .Flight { owner: _, needs_pause: _ }
+    if is_flight || goal == .Play && bridge.editor.is_enabled { bridge.set_input_owner(mut memory, .Panel)? }
+}
+
+/// poll moves the last command on. The host calls it until it returns something else than `Waiting`.
+/// After an error the command is over and the game has its own camera again, except for a hold, which changes nothing.
+pub fn NativeBridge.poll<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, signals: HostSignals) -> NativeProgress fails { NativeError } {
+    // Take the command out, so that its own changes are not refused.
+    let .Some(operation) = bridge.operation.take() else { return if bridge.is_closed { NativeProgress.Closed } else { NativeProgress.Idle } }
+    let goal = operation.goal
+    let result = try advance_operation(mut bridge, mut memory, mut operation, signals)
+    if result is .Ok(.Waiting(_)) {
+        bridge.operation = .Some(move operation)
+        return result?
+    }
+
+    // The session ends with or without an answer.
+    if goal == .Close {
+        bridge.is_closed = true
+        return NativeProgress.Closed
+    }
+    if result.is_err() { undo_command(mut bridge, mut memory, goal)? }
+
+    // Remember what the game does now.
+    if result.is_ok() && goal == .Prepare { bridge.is_prepared = true }
+    if result.is_ok() && goal is .Flight { owner: _, needs_pause: _ } { bridge.is_manual = true }
+    result?
+}

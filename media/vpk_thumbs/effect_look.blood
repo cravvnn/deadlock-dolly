@@ -1,0 +1,134 @@
+namespace dolly_media.vpk_thumbs
+
+/// SCAN_BYTES is how much of a compiled effect is searched.
+pub const SCAN_BYTES: u64 = 524288
+
+/// Rgb is a color.
+@derive(Copy, Eq)
+pub struct Rgb {
+    /// red is the amount of red.
+    pub red: u8,
+    /// green is the amount of green.
+    pub green: u8,
+    /// blue is the amount of blue.
+    pub blue: u8,
+}
+
+/// EffectShape is what a tile shows.
+@derive(Copy, Eq)
+pub enum EffectShape {
+    /// Burst is a cloud of dots.
+    Burst,
+    /// Flame is a rising fire.
+    Flame,
+    /// Beam is a jagged line.
+    Beam,
+    /// Smoke is a soft cloud.
+    Smoke,
+    /// Ring is a circle of dots.
+    Ring,
+    /// Spark is a star of rays.
+    Spark,
+    /// Orb is a ball with small lights around it.
+    Orb,
+    /// Trail is a curved line that grows.
+    Trail,
+}
+
+/// EffectLook is what the path and the content of an effect say about its appearance.
+@derive(Eq)
+pub struct EffectLook {
+    /// primary is the main color.
+    pub primary: Rgb,
+    /// secondary is the color of the bright parts.
+    pub secondary: Rgb,
+    /// shape is what the tile shows.
+    pub shape: EffectShape,
+    /// density is how full a burst is, up to 1.
+    pub density: f64,
+    /// has_own_colors says whether the colors come from the effect's content.
+    pub has_own_colors: bool,
+    /// parts names the known parts of the effect's content.
+    pub parts: Vec<str>,
+}
+
+/// WordStyle is the look of the effects whose path contains one of a few words.
+priv struct WordStyle {
+    /// words are the words, with spaces between them.
+    words: str,
+    /// shape is what the tile shows.
+    shape: EffectShape,
+    /// primary is the main color.
+    primary: Rgb,
+    /// secondary is the color of the bright parts.
+    secondary: Rgb,
+}
+
+/// PART_SHAPES maps the parts of a compiled effect to a shape and a short name. The first part found sets the shape.
+priv const PART_SHAPES: [(str, EffectShape, str); 10] = [
+    ("C_OP_LightningSnapshotGenerator", .Beam, "lightning"), ("C_OP_RenderRopes", .Beam, "ropes"), ("C_OP_RenderTrails", .Trail, "trails"),
+    ("C_INIT_RingWave", .Ring, "ring_wave"), ("C_OP_Spin", .Ring, "spin"), ("C_OP_TurbulenceForce", .Smoke, "turbulence"),
+    ("C_OP_RenderDeferredLight", .Orb, "light"), ("C_OP_RenderProjected", .Ring, "projected"), ("C_OP_RenderSprites", .Burst, "sprites"),
+    ("C_OP_RenderModels", .Orb, "models"),
+]
+
+/// rgb returns a color.
+priv fn rgb(red: u8, green: u8, blue: u8) -> Rgb { Rgb { red, green, blue } }
+
+/// word_styles returns the looks by word. The first match counts, so "ash" makes smoke of "flash" and "lash" too.
+priv fn word_styles() -> Vec<WordStyle> {
+    [
+        WordStyle { words: "fire flame burn inferno candle campfire ember lava", shape: .Flame, primary: rgb(255, 118, 34), secondary: rgb(255, 218, 96) },
+        WordStyle { words: "lightning electric gigawatt tesla shock volt arc beam laser", shape: .Beam, primary: rgb(92, 208, 255), secondary: rgb(192, 142, 255) },
+        WordStyle { words: "smoke fog cloud mist invis dust steam ash", shape: .Smoke, primary: rgb(142, 162, 188), secondary: rgb(206, 218, 234) },
+        WordStyle { words: "singularity portal vortex ring nova aoe slam wave pulse", shape: .Ring, primary: rgb(166, 98, 255), secondary: rgb(104, 216, 255) },
+        WordStyle { words: "muzzle flash tracer bullet shot impact spark explode bomb", shape: .Spark, primary: rgb(255, 168, 56), secondary: rgb(255, 240, 178) },
+        WordStyle { words: "water splash ice frost kelvin snow rain", shape: .Burst, primary: rgb(82, 196, 248), secondary: rgb(196, 240, 255) },
+        WordStyle { words: "heal regen buff spirit soul orb shield ward", shape: .Orb, primary: rgb(84, 224, 152), secondary: rgb(198, 255, 222) },
+        WordStyle { words: "blood gore vampire bat crimson bleed", shape: .Burst, primary: rgb(214, 48, 68), secondary: rgb(252, 138, 148) },
+        WordStyle { words: "trail ribbon rope tether whip lash chain", shape: .Trail, primary: rgb(236, 118, 198), secondary: rgb(146, 206, 255) },
+    ]
+}
+
+/// group_colors returns the colors of a group of effects.
+priv fn group_colors(category: dolly_media.vpk_particles.EffectCategory) -> (Rgb, Rgb) {
+    match category {
+        .Abilities => (rgb(158, 99, 255), rgb(235, 168, 255)),
+        .Weapons => (rgb(236, 152, 62), rgb(255, 224, 138)),
+        .Environment => (rgb(66, 196, 168), rgb(168, 240, 224)),
+        .Items => (rgb(232, 200, 121), rgb(255, 238, 184)),
+        .Npc => (rgb(217, 92, 110), rgb(248, 174, 182)),
+    }
+}
+
+/// find returns the look of an effect. The path must be plain. Empty content leaves the path and the group to decide.
+pub fn EffectLook.find(path: str, category: dolly_media.vpk_particles.EffectCategory, content: [u8]) -> EffectLook {
+    // Start with the group and the words of the path.
+    let (primary, secondary) = group_colors(category)
+    let shape = EffectShape.Burst
+    for style in word_styles() {
+        if !std.text.split(style.words, " ").any({ word => path.contains(word) }) { continue }
+        shape = style.shape
+        primary = style.primary
+        secondary = style.secondary
+        break
+    }
+
+    // The parts of the content name a better shape.
+    let start = content[..std.num.min(content.len(), SCAN_BYTES)]
+    let parts: Vec<str> = []
+    for (token, part_shape, name) in PART_SHAPES {
+        if std.bytes.find(start, 0, start.len(), std.bytes.of_str(token)) == start.len() { continue }
+        if parts.is_empty() { shape = part_shape }
+        parts.push(name.clone())
+    }
+
+    // Colors in the content win.
+    let colors = content_colors(start)
+    if !colors.is_empty() {
+        primary = colors[0]
+        secondary = if colors.len() > 1 { colors[1] } else { brightened(primary) }
+    }
+    let density = 0.45 + path_digest(path)[0].to_f64() / 255.0 * 0.45 + if parts.is_empty() { 0.0 } else { 0.08 }
+    EffectLook { primary, secondary, shape, density, has_own_colors: !colors.is_empty(), parts }
+}

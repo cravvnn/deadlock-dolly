@@ -1,0 +1,34 @@
+/// Unit tests for the Kara Render Queue drawer view-model and reducer.
+namespace dolly_ui.render_queue
+
+test "render queue drawer adds, reorders, skips, retries, pauses, and handles crash recovery" {
+    let q = RenderQueueState {}
+    assert !q.drawer_open && q.status_line() == "Queue idle (0 shots)."
+    assert q.crash_banner().is_none()
+
+    assert q.dispatch(.ToggleDrawer) == .None && q.drawer_open
+    assert q.dispatch(.AddCurrent { id: "s1", shot_name: "Opener", passes_summary: "Beauty + Depth" }) == .PersistSpecs
+    assert q.dispatch(.AddCurrent { id: "s2", shot_name: "Push", passes_summary: "Beauty" }) == .PersistSpecs
+    assert q.dispatch(.AddCurrent { id: "s2", shot_name: "Dup", passes_summary: "Beauty" }) == .None
+    assert q.items.len() == 2
+
+    assert q.dispatch(.MoveUp("s2")) == .PersistSpecs
+    assert q.items[0].id == "s2" && q.items[1].id == "s1"
+    assert q.dispatch(.MoveDown("s2")) == .PersistSpecs
+    assert q.items[0].id == "s1"
+
+    assert q.dispatch(.StartOrResume) == .StartRunner && q.phase == .Running
+    assert q.dispatch(.Pause) == .PauseRunner && q.phase == .Paused
+    assert q.dispatch(.StartOrResume) == .StartRunner && q.phase == .Running
+
+    assert q.dispatch(.MarkItemStatus { id: "s1", status: .Running, error: "" }) == .PersistSpecs
+    assert q.dispatch(.MarkInterrupted) == .PersistSpecs
+    assert q.phase == .PausedAfterCrash && q.crash_banner().is_some()
+    assert q.items[0].status == .Failed
+
+    assert q.dispatch(.RetryFailed) == .PersistSpecs
+    assert q.phase == .Idle && q.items[0].status == .Pending
+    assert q.dispatch(.SkipItem("s2")) == .PersistSpecs && q.items[1].status == .Skipped
+    assert q.dispatch(.CancelAll) == .CancelRunner && q.items[0].status == .Cancelled
+    assert q.dispatch(.RemoveItem("s1")) == .PersistSpecs && q.items.len() == 1
+}

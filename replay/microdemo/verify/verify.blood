@@ -1,0 +1,149 @@
+namespace dolly_replay.microdemo
+
+/// Reference is the match in the replay at the tick that a demo shows.
+priv struct Reference {
+    /// now is the match.
+    priv now: Target,
+    /// source reads the packets after it.
+    priv source: Source,
+    /// tick is the tick of the demo.
+    priv tick: u32 = 0,
+    /// baselines holds the first values of entities.
+    priv baselines: BaselineSet = BaselineSet {},
+}
+
+/// Player is the client that plays a demo.
+priv struct Player {
+    /// now is what it holds.
+    priv now: Target,
+    /// baselines holds the first values of entities.
+    priv baselines: BaselineSet = BaselineSet {},
+    /// last_server is the server tick of its last entity message, or none before the first one.
+    priv last_server: Option<u32> = .None,
+}
+
+/// verify_demo plays a demo from write_demo as the game does, and compares the client with the replay.
+/// Options must be those of write_demo. It compares the whole match at every tick that is a multiple of a number, at the last one and at a jump.
+/// It returns an error only when it cannot read the demo or the replay.
+pub fn verify_demo<F: dolly_replay.index.ReplayFile>(
+    ix: dolly_replay.index.Index, mut file: F, demo: [u8], options: DemoOptions, every: u32,
+) -> Check fails { DemoError } {
+    // Find where the demo starts.
+    let c = Check {}
+    let cache = dolly_replay.index.Cache.new()
+    let start = std.num.max(options.start, ix.first_tick)
+    let offset = server_offset(ix, mut file, mut cache)?
+    let base = start.to_i64() + offset + options.rebase.to_i64()
+    let last = std.num.min(options.ticks, ix.last_tick - std.num.min(start, ix.last_tick))
+    let first = load_target(ix, mut file, mut cache, start)?
+    let reference = Reference { now: first, source: open_source(ix, start + 1) }
+
+    // Read the records before the match.
+    let copy = dolly_replay.index.ReplayBytes { bytes: demo.to_vec() }
+    let signon = dolly_replay.index.read_signon(mut copy) catch { error => fail DemoError.Index(error) }
+    let at = signon.end
+    c.records = signon.records.len()
+    compare_signon(mut c, signon.records, ix.signon.records, base)
+    let now = Target { tick: 0, server_tick: 0, state: dolly_replay.entity.State.new(), set: copy_frozen(signon.tables) }
+    signon.release()
+
+    // Play the match.
+    let player = Player { now }
+    let hidden = dolly_replay.index.hidden_classes(ix.signon.model.schema, if options.is_stripped { dolly_replay.index.STRIP } else { 0 })
+    let reader = dolly_replay.demofile.RecordReader.new(demo[at..], at)
+    while true {
+        let read = reader.next() catch { error => fail DemoError.Index(dolly_replay.index.IndexError { cause: .Record(error) }) }
+        let .Some(record) = read else { return c }
+        c.records += 1
+        let is_full = record.info.kind == dolly_replay.demofile.FULL_PACKET
+        if !is_full && record.info.kind != dolly_replay.demofile.PACKET { continue }
+        if !is_full { c.packets += 1 }
+        play_record(mut c, mut player, ix.signon.model, record, base)?
+
+        // Compare after the full packet if the tick has one.
+        let tick = record.info.tick
+        if !is_full && (tick == 0 || options.keyframe_every > 0 && tick % options.keyframe_every == 0) { continue }
+        let is_near_jump = is_jump_at(options, tick) || tick > 0 && is_jump_at(options, tick - 1)
+        if every > 0 && tick % every != 0 && tick != last && !is_near_jump { continue }
+        follow_demo(mut reference, ix, mut file, mut cache, options, tick)?
+        let ticks = (base + tick.to_i64() - reference.now.tick.to_i64() - offset).to_i32()
+        let shift = dolly_replay.rebase.Shift { ticks, interval: ix.signon.model.schema.tick_interval.to_f64() }
+        let has_jumped = if options.jump is .Some(jump) { tick >= jump.at } else { false }
+        compare_states(mut c, ix.signon.model, player.now.state, reference.now, hidden, shift, tick, has_jumped) catch { error => fail entity_fault(error, tick) }
+        compare_tables(mut c, player.now.set, reference.now.set, shift, tick) catch { error => fail wire_fault(error, tick) }
+        c.checked += 1
+    }
+    c
+}
+
+/// is_jump_at says whether a demo seeks at a tick.
+priv fn is_jump_at(options: DemoOptions, tick: u32) -> bool { if options.jump is .Some(jump) { jump.at == tick } else { false } }
+
+/// compare_signon compares the records before the match. Only the server tick in the header can differ.
+priv fn compare_signon(mut c: Check, records: [dolly_replay.demofile.Record], wanted: [dolly_replay.demofile.Record], base: i64) {
+    if records.len() != wanted.len() { note_mismatch(mut c, "the signon has ${records.len()} records instead of ${wanted.len()}") }
+    for at in 0..std.num.min(records.len(), wanted.len()) {
+        let is_header = records[at].info.kind == dolly_replay.demofile.FILE_HEADER
+        let is_same = records[at].info.kind == wanted[at].info.kind && (is_header || records[at].payload == wanted[at].payload)
+        if !is_same { note_mismatch(mut c, "record $at of the signon differs") }
+        if is_header && dolly_replay.wire.first_varint(records[at].payload, 15) != .Some(base.cast_unsigned()) {
+            note_mismatch(mut c, "the header does not start at the server tick $base")
+        }
+    }
+}
+
+/// play_record applies a packet to the client and checks its entity messages.
+priv fn play_record(
+    mut c: Check, mut p: Player, model: dolly_replay.entity.Model, record: dolly_replay.demofile.Record, base: i64,
+) fails { DemoError } {
+    // A full packet repeats the tables.
+    let tick = record.info.tick
+    let packet = dolly_replay.index.read_packet(record) catch { error => fail DemoError.Index(error) }
+    p.now.tick = tick
+    load_tables(mut p.now.set, packet.tables)
+    for message in packet.messages {
+        if message.kind == dolly_replay.index.PACKET_ENTITIES { check_entities(mut c, mut p, model, message.data, base + tick.to_i64())? }
+        let _ = apply_message(mut p.now, model, mut p.baselines, message)?
+    }
+}
+
+/// check_entities checks the parts of an entity message that the client needs besides the entries.
+priv fn check_entities(mut c: Check, mut p: Player, model: dolly_replay.entity.Model, message: [u8], wanted: i64) fails { DemoError } {
+    // The server ticks must go on without a gap.
+    let tick = p.now.tick
+    let entities = dolly_replay.index.read_entities(message) catch { error => fail wire_fault(error, tick) }
+    if entities.server_tick.to_i64() != wanted { note_mismatch(mut c, "tick $tick: the server tick is ${entities.server_tick} instead of $wanted") }
+    if entities.is_delta && p.last_server is .Some(last) {
+        let from = dolly_replay.wire.first_varint(message, 6)
+        if from != .Some(last.to_u64()) { note_mismatch(mut c, "tick $tick: the message does not start from the server tick $last") }
+    }
+    p.last_server = .Some(entities.server_tick)
+
+    // The sizes must be those of the entries.
+    let state = if entities.is_delta { p.now.state.clone() } else { dolly_replay.entity.State.new() }
+    let parsed = dolly_replay.entity.parse(model, state, entities.data, entities.count) catch { error => fail entity_fault(error, tick) }
+    let sizes = dolly_replay.wire.last_field(message, 13, .Bytes) catch { error => fail wire_fault(error, tick) }
+    let is_same = if sizes is .Some(field) { message[field.body..field.end] == dolly_replay.entity.serialize_sizes(parsed.sizes) } else { false }
+    if !is_same { note_mismatch(mut c, "tick $tick: the sizes of the entries are wrong") }
+}
+
+/// follow_demo brings the reference to the tick of the replay that a tick of the demo shows.
+priv fn follow_demo<F: dolly_replay.index.ReplayFile>(
+    mut r: Reference, ix: dolly_replay.index.Index, mut file: F, mut cache: dolly_replay.index.Cache, options: DemoOptions, tick: u32,
+) fails { DemoError } {
+    while r.tick < tick {
+        // A seek takes it to another tick.
+        r.tick += 1
+        if options.jump is .Some(jump) && jump.at == r.tick {
+            r.now = load_target(ix, mut file, mut cache, jump.to)?
+            r.source = open_source(ix, r.now.tick + 1)
+            continue
+        }
+
+        // Otherwise it plays the next one.
+        r.now.tick += 1
+        for messages in read_tick(mut r.source, mut file, r.now.tick)? {
+            for message in messages { let _ = apply_message(mut r.now, ix.signon.model, mut r.baselines, message)? }
+        }
+    }
+}

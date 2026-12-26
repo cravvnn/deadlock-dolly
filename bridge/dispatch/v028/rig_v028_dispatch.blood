@@ -1,0 +1,117 @@
+namespace dolly_bridge
+
+/// FACE_PIN_DETAIL_COUNT is the number of addressable detail channels in Action 270 packets.
+pub const FACE_PIN_DETAIL_COUNT: u32 = 14
+
+/// FACE_PIN_DETAIL_BIAS is the unsigned wire bias subtracted to recover signed [-128, 127] values.
+pub const FACE_PIN_DETAIL_BIAS: i64 = 128
+
+/// IK_POLE_LIMBS lists IK limb names indexed by Action 271 nibble (bits 4..7).
+pub const IK_POLE_LIMBS: [str; 4] = ["hand_l", "hand_r", "foot_l", "foot_r"]
+
+/// IK_POLE_SPACES lists IK coordinate spaces indexed by Action 271 byte (bits 8..11).
+pub const IK_POLE_SPACES: [str; 3] = ["world", "character", "object"]
+
+/// FacePinDelta pairs a 0-based detail index with a signed control value.
+@derive(Copy, Eq)
+pub struct FacePinDelta {
+    /// detail_index selects the face detail channel (0..13).
+    pub detail_index: u8,
+    /// value is the signed pin offset after subtracting FACE_PIN_DETAIL_BIAS.
+    pub value: i32,
+}
+
+/// FacePinsCommit holds an atomic Action 270 commit of 1..8 face pin deltas.
+@derive(Eq)
+pub struct FacePinsCommit {
+    /// index is the target placed character index (0..63).
+    pub index: i64,
+    /// deltas lists decoded channel updates.
+    pub deltas: Vec<FacePinDelta>,
+    /// merge_mode is 0 (separate), 1 (merge drag), or 2 (finalize).
+    pub merge_mode: u8,
+}
+
+/// decode_face_pins validates and decodes an Action 270 (scene_sandbox_rig_face_pins) packet.
+pub fn decode_face_pins(event: EditorEvent) -> FacePinsCommit fails { BridgeError } {
+    // Validate target index and face pin packet header.
+    let index = need_whole(event.value, 0, 63, "Choose a placed object first.")?
+    let count = need_whole(event.pose[4], 1, 8, "Face pin packet header is invalid.")?.to_u64()
+    let reserved = need_whole(event.pose[5], 0, 0, "Face pin packet header is invalid.")?
+    let _ = reserved
+    let merge = need_whole(event.pose[6], 0, 2, "Face pin packet header is invalid.")?.to_u8()
+
+    // Unpack each (detail_id, biased_value) pair from pose[0..4].
+    let deltas: Vec<FacePinDelta> = []
+    for i in 0..count {
+        let word = need_whole(event.pose[i / 2], 0, 4294967295, "Face pin packed word is out of range.")?.to_u32()
+        let pair = if (i % 2) == 0 { word & 0xFFFF } else { (word >> 16) & 0xFFFF }
+        let raw_id = pair & 0xFF
+        let raw_val = (pair >> 8) & 0xFF
+        if raw_id == 0 || raw_id > FACE_PIN_DETAIL_COUNT {
+            fail refused("Face pin detail id is out of range.")
+        }
+        deltas.push(FacePinDelta {
+            detail_index: (raw_id - 1).to_u8(),
+            value: raw_val.to_i32() - FACE_PIN_DETAIL_BIAS.to_i32(),
+        })
+    }
+    FacePinsCommit { index, deltas, merge_mode: merge }
+}
+
+/// IkPoleSpaceEdit represents one decoded Action 271 (scene_sandbox_rig_ik_space) command.
+@derive(Eq)
+pub struct IkPoleSpaceEdit {
+    /// index is the target placed character index (0..63).
+    pub index: i64,
+    /// op is 0 (set pole), 1 (clear pole to roll), 2 (switch target space), or 3 (switch pole space).
+    pub op: u8,
+    /// limb selects one of IK_POLE_LIMBS.
+    pub limb: str,
+    /// space selects one of IK_POLE_SPACES.
+    pub space: str,
+    /// merge_mode is 0 (separate), 1 (merge drag), or 2 (finalize).
+    pub merge_mode: u8,
+    /// xyz carries pole position, roll (xyz[0]), or converted target coordinates.
+    pub xyz: [f64; 3],
+    /// target_uid identifies the reference object for Object space.
+    pub target_uid: u32,
+    /// bone_key identifies the reference bone for Object space.
+    pub bone_key: u32,
+}
+
+/// decode_ik_pole_space validates and decodes an Action 271 packet.
+pub fn decode_ik_pole_space(event: EditorEvent) -> IkPoleSpaceEdit fails { BridgeError } {
+    // Validate target index and packed header fields.
+    let index = need_whole(event.value, 0, 63, "Choose a placed object first.")?
+    let header = need_whole(event.pose[0], 0, 65535, "IK pole/space header is invalid.")?.to_u32()
+
+    // Verify trailing reserved word is zero.
+    let _ = need_whole(event.pose[6], 0, 0, "IK pole/space header is invalid.")?
+
+    // Extract packed nibble fields from the header word.
+    let op = (header & 0xF).to_u8()
+    let limb_idx = ((header >> 4) & 0xF).to_u64()
+    let space_idx = ((header >> 8) & 0xF).to_u64()
+    let merge = ((header >> 12) & 0xF).to_u8()
+
+    // Check unpacked ranges and read position, target UID, and bone key.
+    if op > 3 || limb_idx >= IK_POLE_LIMBS.len() || space_idx >= IK_POLE_SPACES.len() || merge > 2 {
+        fail refused("IK pole/space command parameters are out of range.")
+    }
+    let x = need_number(event.pose[1], -1000000.0, 1000000.0, "IK pole/space X is invalid.")?
+    let y = need_number(event.pose[2], -1000000.0, 1000000.0, "IK pole/space Y is invalid.")?
+    let z = need_number(event.pose[3], -1000000.0, 1000000.0, "IK pole/space Z is invalid.")?
+    let target_uid = need_whole(event.pose[4], 0, 4294967295, "IK target uid is invalid.")?.to_u32()
+    let bone_key = need_whole(event.pose[5], 0, 4294967295, "IK bone key is invalid.")?.to_u32()
+    IkPoleSpaceEdit {
+        index,
+        op,
+        limb: IK_POLE_LIMBS[limb_idx],
+        space: IK_POLE_SPACES[space_idx],
+        merge_mode: merge,
+        xyz: [x, y, z],
+        target_uid,
+        bone_key,
+    }
+}

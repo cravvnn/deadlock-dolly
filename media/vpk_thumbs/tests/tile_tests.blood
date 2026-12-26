@@ -1,0 +1,62 @@
+namespace dolly_media.vpk_thumbs
+
+/// PIXELS pairs an effect of each shape with the SHA-256 of the pixels that the reference draws.
+priv const PIXELS: [(str, str); 8] = [
+    ("particles/abilities/dynamo/dynamo_singularity.vpcf", "77c9533cd61ba4299f55541490648a96eafc397317ee20ae13c53cfee839ae5d"),
+    ("particles/environment/creep_campfire.vpcf", "03f040e8b8bef0c547f03084b4298091608d6d16b77214ebb4528f26b5c9aa73"),
+    ("particles/abilities/gigawatt/gigawatt_lightning_ball.vpcf", "93aa3f4ff1201a9d05ce745ff20cb7ec39227cb33ecede89197b7536c81e56ef"),
+    ("particles/abilities/haze/haze_invis_smoke_bomb.vpcf", "49362eac8c1eb5844aba3bf62555d7831790df2a1281b453f59ee90841b99f6a"),
+    ("particles/items/spirit_shield.vpcf", "768ad043022abe836df074ec3f0a82ff5f081c12544c8d15dbd67d6f2e3476b2"),
+    ("particles/npc/guard.vpcf", "1d6b0be645ad5a38268b85a5c47e82f3576c5badcf4e8ab9ab4fefee01dd9866"),
+    ("particles/weapon_fx/tracer_round.vpcf", "cf4d4c92403411f4d1f79f6abe68f655682d5985b365250ac8d93005de6be97e"),
+    ("particles/npc/ribbon.vpcf", "aa8a0b8e912c28b0cdf13583b247ffad0c6b170d7e55961629b85bcdb7d93e2e"),
+]
+
+/// pixel_hash returns the SHA-256 of an effect's pixels.
+priv fn pixel_hash(path: str, content: [u8]) -> str {
+    let look = EffectLook.find(path, dolly_media.vpk_particles.EffectCategory.of_path(path), content)
+    std.enc.hex_32(std.crypto.sha256(draw_tile(path, look).pixels))
+}
+
+test "every shape matches the reference pixel by pixel" {
+    for (path, hash) in PIXELS { assert pixel_hash(path, b"") == hash }
+    let muzzle = "particles/weapon_fx/default_muzzle_flash.vpcf"
+    assert pixel_hash(muzzle, b"C_OP_RenderSprites m_vColor = [0.2, 0.8, 1.0]") == "30d6b77251dcc1b3456facb6e20151c5e73243f15e534d51a131cf32e46e38e6"
+}
+
+test "a tile file holds the drawn pixels" {
+    // Unpack the only pixel part, which follows the header.
+    let file = render_tile(GUARD, .None, b"")?
+    let reader = std.bytes.Reader.new(file[33..])
+    let length = reader.u32_be() ?? 0
+    let options = std.compress.deflate.Options { max_out: 40000, size_hint: 36960 }
+    let rows = std.compress.deflate.inflate_zlib(file[41..41 + length.to_u64()], options)?
+    assert rows.len() == 36960
+
+    // Each row starts with a zero.
+    let look = EffectLook.find(GUARD, .Npc, b"")
+    let pixels = draw_tile(GUARD, look).pixels
+    for y in 0..96 { assert rows[y * 385] == 0 && std.bytes.eq(rows[y * 385 + 1..(y + 1) * 385], pixels[y * 384..(y + 1) * 384]) }
+}
+
+test "only a whole tile file is a tile" {
+    // Cut and change a good file.
+    let file = render_tile(GUARD, .None, b"")?
+    assert is_tile(file) && (try render_tile("x", .None, b"")) == .Err(ThumbError.NotEffect)
+    for end in 0..file.len() { assert !is_tile(file[..end]) }
+    for at in [0u64, 12, 19, 60, file.len() - 1] {
+        let changed = file.clone()
+        changed[at] = changed[at] ^ 1
+        assert !is_tile(changed)
+    }
+    file.push(0)
+    assert !is_tile(file)
+
+    // A valid file of another size is no tile.
+    let other = std.bytes.Bytes.new()
+    other.push_bytes(PNG_MARK)
+    push_chunk(mut other, "IHDR", [0, 0, 0, 95, 0, 0, 0, 96, 8, 6, 0, 0, 0])
+    push_chunk(mut other, "IDAT", [0])
+    push_chunk(mut other, "IEND", [])
+    assert !is_tile(other)
+}

@@ -1,0 +1,315 @@
+namespace dolly_core.controller.app.diagnostics
+
+/// CRASH_ZIP_BUDGET_BYTES is the 9.5 MiB default archive cap sized for chat attachments.
+pub const CRASH_ZIP_BUDGET_BYTES: u64 = 9961472
+
+/// CRASH_ZIP_RESERVE_BYTES reserves headroom for zip headers and late manifest fields.
+pub const CRASH_ZIP_RESERVE_BYTES: u64 = 65536
+
+/// CRASH_ZIP_ENTRY_OVERHEAD estimates per-entry ZIP metadata overhead for inline text/bytes.
+pub const CRASH_ZIP_ENTRY_OVERHEAD: u64 = 128
+
+/// CRASH_ZIP_DUMP_OVERHEAD estimates per-entry ZIP metadata overhead for minidump files.
+pub const CRASH_ZIP_DUMP_OVERHEAD: u64 = 256
+
+/// CRASH_ZIP_MAX_PROBE_RAW skips compression probing on dumps larger than 64 MiB.
+pub const CRASH_ZIP_MAX_PROBE_RAW: u64 = 67108864
+
+/// CRASH_DUMP_MAX_BYTES ignores minidump files larger than 256 MiB when scanning crash folders.
+pub const CRASH_DUMP_MAX_BYTES: u64 = 268435456
+
+/// PREV_SESSION_FILE_LIMIT caps bytes read from each file of a previous session.
+pub const PREV_SESSION_FILE_LIMIT: u64 = 512000
+
+/// DEFAULT_CRASH_DUMP_LIMIT caps how many newest minidumps are considered per export.
+pub const DEFAULT_CRASH_DUMP_LIMIT: u64 = 3
+
+/// ArchivePayload holds the content of one planned diagnostics archive entry.
+@derive(Eq)
+pub enum ArchivePayload {
+    /// Text stores UTF-8 content to be written directly.
+    Text(str),
+    /// Bytes stores raw binary content to be written directly.
+    Bytes(Vec<u8>),
+}
+
+/// PlannedEntry represents one inline entry accepted into the diagnostics archive plan.
+@derive(Eq)
+pub struct PlannedEntry {
+    /// archive_path is the relative ZIP member path such as "logs/recent_console.txt".
+    pub archive_path: str,
+    /// payload is the entry bytes or text.
+    pub payload: ArchivePayload,
+    /// compressed_bytes is the estimated raw deflate size without metadata overhead.
+    pub compressed_bytes: u64,
+}
+
+/// DumpCandidate describes a minidump file discovered on disk before budget filtering.
+@derive(Eq)
+pub struct DumpCandidate {
+    /// path is the filesystem path of the minidump.
+    pub path: str,
+    /// name is the basename stored under "crashes/" in the archive.
+    pub name: str,
+    /// raw_bytes is the uncompressed file size reported by stat.
+    pub raw_bytes: u64,
+    /// mtime_epoch is the modification time used to sort newest first.
+    pub mtime_epoch: i64 = 0,
+}
+
+/// OmittedDump records a minidump excluded from the archive due to the size budget.
+@derive(Eq)
+pub struct OmittedDump {
+    /// name is the basename of the omitted minidump.
+    pub name: str,
+    /// bytes is the uncompressed byte size of the omitted minidump.
+    pub bytes: u64,
+    /// reason is the machine-readable omission reason ("zip_budget").
+    pub reason: str,
+}
+
+/// PreviousSession describes an older session directory whose logs may be included after current session logs.
+@derive(Eq)
+pub struct PreviousSession {
+    /// name is the folder basename used under "previous_sessions/<name>/".
+    pub name: str,
+    /// dir is the full directory path on disk.
+    pub dir: str,
+}
+
+/// ArchiveInput gathers all inputs required to assemble a budgeted diagnostics archive plan.
+@derive(Eq)
+pub struct ArchiveInput {
+    /// report_json holds the JSON manifest object encoded as a UTF-8 JSON object string.
+    pub report_json: str,
+    /// history is optional recent console output text stored at "logs/recent_console.txt".
+    pub history: Option<str> = .None,
+    /// root_logs lists log file paths from the application logs directory.
+    pub root_logs: Vec<str> = [],
+    /// session_dir is the active session directory, if any.
+    pub session_dir: Option<str> = .None,
+    /// session_files lists filenames to inspect under session_dir and previous_sessions.
+    pub session_files: Vec<str> = [],
+    /// previous_sessions lists recent prior session directories (excluding the active session).
+    pub previous_sessions: Vec<PreviousSession> = [],
+    /// dumps lists candidate crash dump files sorted newest first.
+    pub dumps: Vec<DumpCandidate> = [],
+    /// max_bytes is the optional total ZIP byte budget (none disables filtering).
+    pub max_bytes: Option<u64> = .Some(CRASH_ZIP_BUDGET_BYTES),
+}
+
+/// BundlePlan holds the final manifest JSON, accepted entries, accepted dumps, and budget accounting.
+@derive(Eq)
+pub struct BundlePlan {
+    /// manifest_json is the final diagnostics.json payload including crash_dumps_omitted when non-empty.
+    pub manifest_json: str,
+    /// core_entries are current-run console and session entries.
+    pub core_entries: Vec<PlannedEntry> = [],
+    /// prev_entries are retained entries from previous sessions.
+    pub prev_entries: Vec<PlannedEntry> = [],
+    /// included_dumps are the minidump files to copy into "crashes/".
+    pub included_dumps: Vec<DumpCandidate> = [],
+    /// omitted_dumps records minidumps dropped to stay within max_bytes.
+    pub omitted_dumps: Vec<OmittedDump> = [],
+    /// used_bytes is the accounted compressed budget consumed by manifest, reserve, and entries.
+    pub used_bytes: u64 = 0,
+    /// budget_left is the remaining byte allowance after filtering, or none when unbounded.
+    pub budget_left: Option<u64> = .None,
+}
+
+/// str_bytes copies the raw UTF-8 bytes of text into a Vec<u8>.
+priv fn str_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() { out.push(text.byte(i)) }
+    out
+}
+
+/// append_omitted_dumps inserts the crash_dumps_omitted array into a JSON object string when omitted is non-empty.
+pub fn append_omitted_dumps(report_json: str, omitted: [OmittedDump]) -> str {
+    // Parse the manifest object before appending omitted dump entries.
+    if omitted.is_empty() { return report_json.clone() }
+    let parsed = (try std.json.Value.parse(report_json)).ok()
+    let .Some(value) = parsed else { return report_json.clone() }
+    let .Object { keys, values } = value else { return report_json.clone() }
+
+    // Re-encode the object with crash_dumps_omitted appended.
+    let items: buf<std.json.Value> = std.buf.new()
+    for dump in omitted {
+        let obj = std.json.object()
+        obj.push("name", std.json.Value.Str { value: dump.name.clone() })
+        obj.push("bytes", std.json.Value.from_i64(dump.bytes.to_i64()))
+        obj.push("reason", std.json.Value.Str { value: dump.reason.clone() })
+        items.push(std.json.ObjectBuilder.finish(move obj))
+    }
+    let out = std.json.object()
+    for i in 0..keys.len() {
+        out.push(keys[i].clone(), values[i].clone())
+    }
+    out.push("crash_dumps_omitted", std.json.Value.List { items: move items })
+    std.json.encode_pretty(std.json.ObjectBuilder.finish(move out))
+}
+
+/// select_crash_dumps deduplicates by normalized path, skips dumps over CRASH_DUMP_MAX_BYTES, sorts newest first, and caps at limit.
+pub fn select_crash_dumps(candidates: [DumpCandidate], limit: u64 = DEFAULT_CRASH_DUMP_LIMIT) -> Vec<DumpCandidate> {
+    // Deduplicate by normalized path while keeping the entry whose mtime is recorded.
+    let kept: Vec<DumpCandidate> = []
+    for item in candidates {
+        if item.raw_bytes > CRASH_DUMP_MAX_BYTES { continue }
+        let norm = normalize_slash(item.path)
+        let seen = false
+        for existing in kept {
+            if normalize_slash(existing.path) == norm { seen = true }
+        }
+        if !seen { kept.push(item.clone()) }
+    }
+
+    // Sort newest first by mtime_epoch, breaking ties deterministically by name.
+    let i: u64 = 1
+    while i < kept.len() {
+        let j = i
+        while j > 0 {
+            let prev = kept[j - 1].clone()
+            let curr = kept[j].clone()
+            let should_swap = curr.mtime_epoch > prev.mtime_epoch
+                || (curr.mtime_epoch == prev.mtime_epoch && std.text.lower(curr.name) < std.text.lower(prev.name))
+            if !should_swap { break }
+            kept[j - 1] = curr
+            kept[j] = prev
+            j -= 1
+        }
+        i += 1
+    }
+
+    // Return at most limit newest dumps.
+    let out: Vec<DumpCandidate> = []
+    let cap = if limit < kept.len() { limit } else { kept.len() }
+    for idx in 0..cap { out.push(kept[idx].clone()) }
+    out
+}
+
+/// parse_session_dir_timestamp extracts YYYYMMDD_HHMMSS from a session directory name matching YYYYMMDD_HHMMSS_<10 hex>.
+pub fn parse_session_dir_timestamp(dir_name: str) -> Option<str> {
+    // Exact length is 8 + 1 + 6 + 1 + 10 = 26 characters.
+    if dir_name.len() != 26 { return .None }
+    if dir_name.byte(8) != '_' || dir_name.byte(15) != '_' { return .None }
+    for i in 0..8 { if !std.text.is_ascii_digit(dir_name.byte(i)) { return .None } }
+    for i in 9..15 { if !std.text.is_ascii_digit(dir_name.byte(i)) { return .None } }
+    for i in 16..26 {
+        let b = dir_name.byte(i)
+        let is_hex = std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'f') || (b >= 'A' && b <= 'F')
+        if !is_hex { return .None }
+    }
+    .Some(dir_name[0..15].clone())
+}
+
+/// filter_entries_within_budget keeps entries whose compressed size plus entry overhead fit in max_bytes.
+priv fn filter_entries_within_budget(
+    entries: [PlannedEntry],
+    start_used: u64,
+    max_bytes: u64,
+) -> (Vec<PlannedEntry>, u64) {
+    let used = start_used
+    let kept: Vec<PlannedEntry> = []
+    for entry in entries {
+        let cost = entry.compressed_bytes + CRASH_ZIP_ENTRY_OVERHEAD
+        if used + cost <= max_bytes {
+            kept.push(entry.clone())
+            used += cost
+        }
+    }
+    (kept, used)
+}
+
+/// assemble_diagnostics_bundle collects logs, applies the ZIP budget to core, previous sessions, and dumps, and builds the manifest.
+pub fn assemble_diagnostics_bundle<F: DiagFs>(mut fs: F, input: ArchiveInput) -> BundlePlan {
+    // Gather current-session core entries in archive order.
+    let core_raw: Vec<PlannedEntry> = []
+    if input.history is .Some(hist) {
+        let csize = fs.ctrl_diag_compressed_size(str_bytes(hist))
+        core_raw.push(PlannedEntry { archive_path: "logs/recent_console.txt", payload: .Text(hist.clone()), compressed_bytes: csize })
+    }
+    for log_path in input.root_logs {
+        if fs.ctrl_diag_exists(log_path) && !fs.ctrl_diag_is_dir(log_path) {
+            let text = diagnostic_file_text(mut fs, log_path, DEFAULT_DIAG_FILE_LIMIT)
+            let csize = fs.ctrl_diag_compressed_size(str_bytes(text))
+            core_raw.push(PlannedEntry { archive_path: "logs/${path_name(log_path)}", payload: .Text(text), compressed_bytes: csize })
+        }
+    }
+    if input.session_dir is .Some(sdir) {
+        for name in input.session_files {
+            let file_path = path_join(sdir, name)
+            if fs.ctrl_diag_exists(file_path) && !fs.ctrl_diag_is_dir(file_path) {
+                let text = diagnostic_file_text(mut fs, file_path, DEFAULT_DIAG_FILE_LIMIT)
+                let csize = fs.ctrl_diag_compressed_size(str_bytes(text))
+                core_raw.push(PlannedEntry { archive_path: "session/$name", payload: .Text(text), compressed_bytes: csize })
+            }
+        }
+    }
+
+    // Gather previous-session entries excluding the active session directory.
+    let active_norm = match input.session_dir {
+        .Some(sdir) => normalize_slash(sdir),
+        .None => "",
+    }
+    let prev_raw: Vec<PlannedEntry> = []
+    for prev in input.previous_sessions {
+        if !active_norm.is_empty() && normalize_slash(prev.dir) == active_norm { continue }
+        for name in input.session_files {
+            let file_path = path_join(prev.dir, name)
+            if fs.ctrl_diag_exists(file_path) && !fs.ctrl_diag_is_dir(file_path) {
+                let text = diagnostic_file_text(mut fs, file_path, PREV_SESSION_FILE_LIMIT)
+                let csize = fs.ctrl_diag_compressed_size(str_bytes(text))
+                let arc = "previous_sessions/${prev.name}/$name"
+                prev_raw.push(PlannedEntry { archive_path: arc, payload: .Text(text), compressed_bytes: csize })
+            }
+        }
+    }
+
+    // Reserve base manifest size and apply budget filtering when max_bytes is set.
+    let core_kept: Vec<PlannedEntry> = core_raw
+    let prev_kept: Vec<PlannedEntry> = prev_raw
+    let used: u64 = 0
+    let budget_left: Option<u64> = .None
+    if input.max_bytes is .Some(max_bytes) {
+        let base_bytes = str_bytes(input.report_json)
+        used = fs.ctrl_diag_compressed_size(base_bytes) + CRASH_ZIP_RESERVE_BYTES
+        let (ck, used_after_core) = filter_entries_within_budget(core_kept, used, max_bytes)
+        core_kept = ck
+        used = used_after_core
+        let (pk, used_after_prev) = filter_entries_within_budget(prev_kept, used, max_bytes)
+        prev_kept = pk
+        used = used_after_prev
+        budget_left = .Some(if max_bytes > used { max_bytes - used } else { 0 })
+    }
+
+    // Probe candidate minidumps in order, recording omissions with reason "zip_budget".
+    let included_dumps: Vec<DumpCandidate> = []
+    let omitted_dumps: Vec<OmittedDump> = []
+    for dump in input.dumps {
+        let raw_opt = fs.ctrl_diag_file_size(dump.path)
+        let .Some(raw_size) = raw_opt else { continue }
+        match budget_left {
+            .None => included_dumps.push(DumpCandidate { raw_bytes: raw_size, ..dump.clone() }),
+            .Some(left) => {
+                if raw_size > CRASH_ZIP_MAX_PROBE_RAW {
+                    omitted_dumps.push(OmittedDump { name: dump.name.clone(), bytes: raw_size, reason: "zip_budget" })
+                    continue
+                }
+                let probe_limit = left.to_i64() - CRASH_ZIP_DUMP_OVERHEAD.to_i64()
+                match fs.ctrl_diag_file_compressed_size(dump.path, probe_limit) {
+                    .None => omitted_dumps.push(OmittedDump { name: dump.name.clone(), bytes: raw_size, reason: "zip_budget" }),
+                    .Some(csize) => {
+                        included_dumps.push(DumpCandidate { raw_bytes: raw_size, ..dump.clone() })
+                        let cost = csize + CRASH_ZIP_DUMP_OVERHEAD
+                        used += cost
+                        budget_left = .Some(if left > cost { left - cost } else { 0 })
+                    }
+                }
+            }
+        }
+    }
+
+    // Produce the final manifest JSON with omitted dumps recorded when present.
+    let manifest_json = append_omitted_dumps(input.report_json, omitted_dumps)
+    BundlePlan { manifest_json, core_entries: core_kept, prev_entries: prev_kept, included_dumps, omitted_dumps, used_bytes: used, budget_left }
+}

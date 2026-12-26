@@ -1,0 +1,48 @@
+namespace dolly_replay.fetch
+
+/// DEMO_SUFFIX ends the name of a replay.
+priv const DEMO_SUFFIX: str = ".dem"
+
+/// find_local_replay looks for the replay of a match in folders, which may be missing. The first folder with a file named after the match alone wins.
+/// Without one, the first folder with a file such as 51541762_1234.dem does. Within a folder the newest file wins.
+pub fn find_local_replay<H: ReplayFiles>(mut host: H, match_id: MatchId, folders: [str]) -> Option<FolderFile> {
+    // Keep the first file with a longer name in case no folder has an exact one.
+    let longer: Option<FolderFile> = .None
+    for folder in folders {
+        if folder.is_empty() { continue }
+        for file in newest_replays(host.list_files(folder)) {
+            if stem_of(file.name) == "${match_id.number()}" { return .Some(file.clone()) }
+            if longer.is_none() && matches_local_demo(file.name, match_id) { longer = .Some(file.clone()) }
+        }
+    }
+    longer
+}
+
+/// matches_local_demo says whether a file name is that of a match, alone or before an underscore.
+pub fn matches_local_demo(name: str, match_id: MatchId) -> bool {
+    let stem = stem_of(name)
+    stem == "${match_id.number()}" || stem.starts_with("${match_id.number()}_")
+}
+
+/// stem_of returns a file name in lower case without its last ending.
+priv fn stem_of(name: str) -> str {
+    let lower = std.text.lower(name)
+    let dot = lower.len()
+    for at in 1..lower.len() { if lower.byte(at) == '.' { dot = at } }
+    lower[..dot].clone()
+}
+
+/// newest_replays returns the replays among the files of a folder, the newest first.
+priv fn newest_replays(files: [FolderFile]) -> Vec<FolderFile> {
+    // Leave out other files.
+    let replays: Vec<FolderFile> = []
+    for file in files { if std.text.lower(file.name).ends_with(DEMO_SUFFIX) { replays.push(file.clone()) } }
+
+    // Files of the same age go by name.
+    replays.sort_by({ (a: FolderFile, b: FolderFile) -> std.Ordering =>
+        if a.modified_ns != b.modified_ns { return b.modified_ns.cmp(a.modified_ns) }
+        let by_name = std.text.lower(a.name).cmp(std.text.lower(b.name))
+        if by_name != .Equal { by_name } else { a.path.cmp(b.path) }
+    })
+    replays
+}

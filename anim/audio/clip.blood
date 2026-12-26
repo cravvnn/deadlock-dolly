@@ -1,0 +1,65 @@
+namespace dolly_anim.audio
+
+/// MAX_CLIPS is the most clips of a track.
+pub const MAX_CLIPS: u64 = 64
+/// SECONDS is the range of the length of a file in seconds.
+pub const SECONDS: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 3600.0 }
+/// OFFSET is the range of the time at which a file starts, in seconds.
+pub const OFFSET: dolly_anim.Range = dolly_anim.Range { low: -600.0, high: 3600.0 }
+/// GAIN is the range of a change in loudness in decibels.
+pub const GAIN: dolly_anim.Range = dolly_anim.Range { low: -36.0, high: 12.0 }
+
+/// AudioClip is a sound file that plays once at a time of the timeline.
+@derive(Eq)
+pub struct AudioClip {
+    /// id tells the clips of a track apart. A track gives a new number to a clip with zero.
+    pub id: u32 = 0,
+    /// path is the file.
+    pub path: str,
+    /// name is what the timeline shows. An empty one becomes the name of the file.
+    pub name: str = "",
+    /// bus is the group that the clip belongs to.
+    pub bus: Bus = Bus.Voice,
+    /// start is the time of the timeline at which it starts, in seconds.
+    pub start: f64 = 0.0,
+    /// duration is its length in seconds, or zero when it is not known.
+    pub duration: f64 = 0.0,
+    /// gain_db is the change in loudness in decibels.
+    pub gain_db: f64 = 0.0,
+    /// is_muted silences it.
+    pub is_muted: bool = false,
+}
+
+/// checked_clips returns the first clips of a list, as many as a track holds, in order of their start.
+priv fn checked_clips(clips: [AudioClip]) -> Vec<AudioClip> fails { AudioError } {
+    // Check each clip.
+    let out: Vec<AudioClip> = []
+    let highest: u32 = 0
+    for at in 0..std.num.min(clips.len(), MAX_CLIPS) {
+        let clip = checked_clip(clips[at], "Audio clip $at")?
+
+        // Give it a number of its own.
+        if clip.id == 0 && highest < std.u32.MAX { clip.id = highest + 1 }
+        if clip.id == 0 || out.any({ other => other.id == clip.id }) { fail invalid("Audio clip $at id must be a unique positive integer") }
+        highest = std.num.max(highest, clip.id)
+        out.push(clip)
+    }
+
+    // Of clips that start together, the lower number comes first.
+    out.sort_by_key { clip => clip.id }
+    out.sort_by_key { clip => clip.start }
+    out
+}
+
+/// checked_clip returns a clip in its saved form. It keeps its number.
+priv fn checked_clip(clip: AudioClip, label: str) -> AudioClip fails { AudioError } {
+    // Check the file.
+    let path = checked_path(clip.path, label)?
+    if path.is_empty() { fail invalid("$label is missing its file path") }
+
+    // Check the rest.
+    AudioClip {
+        name: checked_name(clip.name, path), start: fitted(clip.start, OFFSET, 4, "$label start")?, duration: fitted(clip.duration, SECONDS, 4, "$label duration")?,
+        gain_db: fitted(clip.gain_db, GAIN, 2, "$label gain")?, path, ..clip.clone()
+    }
+}

@@ -1,0 +1,234 @@
+namespace dolly_media.stage_export.tests
+
+/// StoredFile represents one in-memory file for stage export and shot bundle tests.
+@derive(Eq)
+pub struct StoredFile {
+    /// path is the normalized path key.
+    pub path: str,
+    /// data holds the file bytes.
+    pub data: Vec<u8>,
+}
+
+/// StoredZip maps an archive path to its in-memory member list and entry metadata overrides.
+@derive(Eq)
+pub struct StoredZip {
+    /// path is the archive path key.
+    pub path: str,
+    /// members stores member payloads.
+    pub members: Vec<dolly_media.stage_export.shot_pack.BundleMember>,
+    /// infos overrides entry metadata when testing flags like encrypted/dir/symlink.
+    pub infos: Vec<dolly_media.stage_export.shot_pack.ArchiveEntryInfo> = [],
+    /// size_override overrides reported archive size when testing size caps.
+    pub size_override: Option<u64> = .None,
+}
+
+/// FakeStageFs implements both StageExportFs and BundleFs purely in memory.
+@derive(Eq)
+pub struct FakeStageFs {
+    /// files stores plain files.
+    pub files: Vec<StoredFile> = [],
+    /// plain_dirs lists valid non-symlink directories.
+    pub plain_dirs: Vec<str> = ["/out", "/luts", "/poses", "/unpack"],
+    /// zips stores in-memory .dlypack archives.
+    pub zips: Vec<StoredZip> = [],
+    /// merged_pose_count is returned by bundle_exp_merge_poses.
+    pub merged_pose_count: u64 = 2,
+    /// imported_lut_name overrides the imported LUT basename when non-empty.
+    pub imported_lut_name: str = "",
+    /// writes records every written path.
+    pub writes: Vec<str> = [],
+}
+
+/// find_file_idx finds path in files.
+priv fn find_file_idx(fs: FakeStageFs, path: str) -> Option<u64> {
+    let norm = dolly_media.stage_export.shot_pack.normalize_path(path)
+    for i in 0..fs.files.len() {
+        if dolly_media.stage_export.shot_pack.normalize_path(fs.files[i].path) == norm { return .Some(i) }
+    }
+    .None
+}
+
+/// find_zip_idx finds path in zips.
+priv fn find_zip_idx(fs: FakeStageFs, path: str) -> Option<u64> {
+    let norm = dolly_media.stage_export.shot_pack.normalize_path(path)
+    for i in 0..fs.zips.len() {
+        if dolly_media.stage_export.shot_pack.normalize_path(fs.zips[i].path) == norm { return .Some(i) }
+    }
+    .None
+}
+
+/// put_file replaces or inserts a file entry.
+priv fn put_file(mut fs: FakeStageFs, path: str, data: Vec<u8>) {
+    let norm = dolly_media.stage_export.shot_pack.normalize_path(path)
+    fs.writes.push(norm.clone())
+    if find_file_idx(fs, norm) is .Some(idx) {
+        fs.files[idx] = StoredFile { path: norm, data: data.clone() }
+    } else {
+        fs.files.push(StoredFile { path: norm, data: data.clone() })
+    }
+}
+
+/// zip_digest computes a deterministic SHA-256 hex digest over sorted archive members.
+priv fn zip_digest(members: [dolly_media.stage_export.shot_pack.BundleMember]) -> str {
+    // Copy and sort member names ascending for deterministic hashing.
+    let names: Vec<str> = []
+    for member in members { names.push(member.name.clone()) }
+    names.sort()
+    let combined: Vec<u8> = []
+    for name in names {
+        for member in members {
+            if member.name == name {
+                for b in dolly_media.stage_export.shot_pack.str_bytes("$name:") { combined.push(b) }
+                for b in member.data { combined.push(b) }
+                combined.push('\n')
+                break
+            }
+        }
+    }
+    dolly_media.stage_export.shot_pack.sha256_hex(combined)
+}
+
+impl dolly_media.stage_export.usd.StageExportFs for FakeStageFs {
+    /// stage_exp_write_atomic writes UTF-8 text atomically and honors overwrite = false.
+    fn stage_exp_write_atomic(
+        mut fs: Self,
+        path: str,
+        text: str,
+        overwrite: bool,
+    ) fails { dolly_media.stage_export.usd.StageExportError } {
+        if !overwrite && find_file_idx(fs, path).is_some() {
+            fail dolly_media.stage_export.usd.StageExportError { message: "Refusing to overwrite existing file: $path" }
+        }
+        put_file(mut fs, path, dolly_media.stage_export.shot_pack.str_bytes(text))
+    }
+}
+
+impl dolly_media.stage_export.shot_pack.BundleFs for FakeStageFs {
+    /// bundle_exp_is_plain_file checks whether path is stored as a file or archive.
+    fn bundle_exp_is_plain_file(mut fs: Self, path: str) -> bool {
+        find_file_idx(fs, path).is_some() || find_zip_idx(fs, path).is_some()
+    }
+
+    /// bundle_exp_is_plain_dir checks whether path appears in plain_dirs.
+    fn bundle_exp_is_plain_dir(mut fs: Self, path: str) -> bool {
+        let norm = dolly_media.stage_export.shot_pack.normalize_path(path)
+        for d in fs.plain_dirs {
+            if dolly_media.stage_export.shot_pack.normalize_path(d) == norm { return true }
+        }
+        false
+    }
+
+    /// bundle_exp_read_plain_file reads a stored file enforcing max_bytes.
+    fn bundle_exp_read_plain_file(
+        mut fs: Self,
+        path: str,
+        max_bytes: u64,
+        label: str,
+    ) -> Vec<u8> fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+        let .Some(idx) = find_file_idx(fs, path) else {
+            fail dolly_media.stage_export.shot_pack.bundle_error("$label does not exist: $path")
+        }
+        let data = fs.files[idx].data.clone()
+        if data.len() > max_bytes {
+            fail dolly_media.stage_export.shot_pack.bundle_error("$label exceeds byte limit")
+        }
+        data
+    }
+
+    /// bundle_exp_write_atomic writes bytes to files.
+    fn bundle_exp_write_atomic(
+        mut fs: Self,
+        path: str,
+        data: [u8],
+    ) fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+        put_file(mut fs, path, data.to_vec())
+    }
+
+    /// bundle_exp_write_zip stores sorted archive members and returns a deterministic digest.
+    fn bundle_exp_write_zip(
+        mut fs: Self,
+        destination: str,
+        members: [dolly_media.stage_export.shot_pack.BundleMember],
+    ) -> str fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+        // Compute deterministic digest and store archive by normalized path.
+        let norm = dolly_media.stage_export.shot_pack.normalize_path(destination)
+        let stored = members.to_vec()
+        let digest = zip_digest(stored)
+        let entry = StoredZip { path: norm.clone(), members: stored }
+        if find_zip_idx(fs, norm) is .Some(idx) {
+            fs.zips[idx] = entry
+        } else {
+            fs.zips.push(entry)
+        }
+        fs.writes.push(norm)
+        digest
+    }
+
+    /// bundle_exp_archive_size returns total member bytes or size_override.
+    fn bundle_exp_archive_size(mut fs: Self, path: str) -> u64 fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+        // Return the configured override or sum uncompressed member sizes.
+        let .Some(idx) = find_zip_idx(fs, path) else {
+            fail dolly_media.stage_export.shot_pack.bundle_error("Not a valid .dlypack ZIP archive")
+        }
+        if fs.zips[idx].size_override is .Some(sz) { return sz }
+        let total: u64 = 0
+        for member in fs.zips[idx].members { total += member.data.len() }
+        total
+    }
+
+    /// bundle_exp_list_zip returns explicit infos override or metadata derived from members.
+    fn bundle_exp_list_zip(
+        mut fs: Self,
+        path: str,
+    ) -> Vec<dolly_media.stage_export.shot_pack.ArchiveEntryInfo> fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+        // Return scripted metadata overrides when set, otherwise derive from stored members.
+        let .Some(idx) = find_zip_idx(fs, path) else {
+            fail dolly_media.stage_export.shot_pack.bundle_error("Not a valid .dlypack ZIP archive")
+        }
+        if !fs.zips[idx].infos.is_empty() { return fs.zips[idx].infos.clone() }
+        let out: Vec<dolly_media.stage_export.shot_pack.ArchiveEntryInfo> = []
+        for member in fs.zips[idx].members {
+            out.push(dolly_media.stage_export.shot_pack.ArchiveEntryInfo { name: member.name.clone(), file_size: member.data.len() })
+        }
+        out
+    }
+
+    /// bundle_exp_read_zip_member returns member bytes enforcing max_bytes.
+    fn bundle_exp_read_zip_member(
+        mut fs: Self,
+        path: str,
+        member: str,
+        max_bytes: u64,
+    ) -> Vec<u8> fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+        let .Some(idx) = find_zip_idx(fs, path) else {
+            fail dolly_media.stage_export.shot_pack.bundle_error("Not a valid .dlypack ZIP archive")
+        }
+        for entry in fs.zips[idx].members {
+            if entry.name == member {
+                if entry.data.len() > max_bytes {
+                    fail dolly_media.stage_export.shot_pack.bundle_error("Archive member exceeds size limit: '$member'")
+                }
+                return entry.data.clone()
+            }
+        }
+        fail dolly_media.stage_export.shot_pack.bundle_error("Missing archive member: '$member'")
+    }
+
+    /// bundle_exp_import_lut returns imported_lut_name or the source basename.
+    fn bundle_exp_import_lut(
+        mut fs: Self,
+        source_path: str,
+        lut_dir: str,
+    ) -> str fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+        if !fs.imported_lut_name.is_empty() { fs.imported_lut_name.clone() } else { dolly_media.stage_export.shot_pack.path_basename(source_path) }
+    }
+
+    /// bundle_exp_merge_poses returns the configured merged_pose_count.
+    fn bundle_exp_merge_poses(
+        mut fs: Self,
+        raw_poses: [u8],
+        pose_store_dir: str,
+    ) -> u64 fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+        fs.merged_pose_count
+    }
+}

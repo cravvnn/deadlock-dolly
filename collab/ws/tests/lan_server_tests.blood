@@ -1,0 +1,147 @@
+namespace dolly_collab
+
+/// at_time returns a time on both clocks.
+priv fn at_time(seconds: f64) -> Moment { Moment { seconds, wall_ms: 1_000_000 } }
+
+/// SAMPLE_KEY is the key of the example in the protocol.
+priv const SAMPLE_KEY: str = "dGhlIHNhbXBsZSBub25jZQ=="
+
+/// request_for returns the bytes of a request for a path.
+priv fn request_for(path: str) -> Vec<u8> {
+    let about = "Host: h\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n"
+    std.bytes.of_str("GET $path HTTP/1.1\r\n${about}Sec-WebSocket-Key: $SAMPLE_KEY\r\n\r\n")
+}
+
+/// reply returns the frame of the server for a text.
+priv fn reply(text: str) -> Vec<u8> { Frame { opcode: .Text, payload: std.bytes.of_str(text) }.encode(.None) }
+
+/// tell gives bytes to the server at second 100 and returns what it does.
+priv fn tell(mut server: LanServer, connection: u64, bytes: [u8]) -> Vec<ServerEffect> {
+    server.received(connection, bytes, FakeHasher {}, at_time(100.0))
+    server.take_effects()
+}
+
+/// tick_at does what is due at a time and returns what the server does.
+priv fn tick_at(mut server: LanServer, seconds: f64) -> Vec<ServerEffect> {
+    server.tick(at_time(seconds))
+    server.take_effects()
+}
+
+/// call_in accepts a connection at second 100 and returns its number.
+priv fn call_in(mut server: LanServer) -> u64 {
+    let salt: Vec<u8> = [7u8 for _ in 0..SALT_BYTES]
+    server.accept(salt, at_time(100.0))
+}
+
+/// come_in accepts a connection that asks for room ABC234 and sends a text at once.
+priv fn come_in(mut server: LanServer, text: str) -> u64 {
+    let connection = call_in(mut server)
+    let bytes = request_for("/room/ABC234")
+    bytes.push_bytes(frame_bytes(.Text, std.bytes.of_str(text), true))
+    let _ = tell(mut server, connection, bytes)
+    connection
+}
+
+/// ping_frame returns the smallest message that the server answers.
+priv fn ping_frame() -> Vec<u8> { frame_bytes(.Text, b"ping", true) }
+
+test "lan server: a request may come in pieces, with frames right behind it" {
+    let server = LanServer.new(RoomLimits {})
+    let connection = call_in(mut server)
+    let bytes = request_for("/room/dolly-abc234?v=1")
+    bytes.push_bytes(ping_frame())
+    assert tell(mut server, connection, bytes[..20]).is_empty()
+    assert tell(mut server, connection, bytes[20..]) == [
+        .Write { connections: [connection], bytes: std.bytes.of_str(upgrade_response(SAMPLE_KEY)) },
+        .Write { connections: [connection], bytes: reply("pong") },
+    ]
+}
+
+test "lan server: a request for something else is refused and forgotten" {
+    let server = LanServer.new(RoomLimits {})
+    let connection = call_in(mut server)
+    let refusal = HttpRefusal { status: .NotFound, body: "no such room path; use /room/<code>" }
+    assert tell(mut server, connection, request_for("/other")) == [
+        .Write { connections: [connection], bytes: std.bytes.of_str(refusal.encode()) }, .Hangup { connection },
+    ]
+    assert tell(mut server, connection, ping_frame()).is_empty()
+    assert server.next_deadline(at_time(100.0)) == .None && server.connections.is_empty() && server.rooms.is_empty()
+}
+
+test "lan server: a connection that asks for nothing ends after ten seconds" {
+    let server = LanServer.new(RoomLimits {})
+    let connection = call_in(mut server)
+    assert server.next_deadline(at_time(100.0)) == .Some(110.0)
+    assert tick_at(mut server, 109.9).is_empty()
+    assert tick_at(mut server, 110.0) == [.Hangup { connection }]
+}
+
+test "lan server: silent connections make place for the next one" {
+    let server = LanServer.new(RoomLimits { max_peers: 1 })
+    for _ in 0..5 { let _ = come_in(mut server, "ping") }
+    let sixth = call_in(mut server)
+    assert tell(mut server, sixth, request_for("/room/ABC234")) == [
+        .Write { connections: [6], bytes: std.bytes.of_str(upgrade_response(SAMPLE_KEY)) },
+        .Write { connections: [1], bytes: goodbye(1008, "hello timeout") },
+    ]
+
+    // The first one never answers the goodbye.
+    assert server.next_deadline(at_time(100.0)) == .Some(101.0)
+    assert tick_at(mut server, 101.0) == [.Hangup { connection: 1 }]
+}
+
+test "lan server: one write carries an edit to all others, and a broken connection is announced" {
+    let server = LanServer.new(RoomLimits {})
+    let _ = come_in(mut server, r#"{"t":"hello","create":true}"#)
+    for _ in 0..2 { let _ = come_in(mut server, r#"{"t":"hello"}"#) }
+    let edit = frame_bytes(.Text, std.bytes.of_str(edit_text(3, 1_000_000, "scene:1", "1")), true)
+    let relayed = r#"{"t":"op","from":3,"ops":[{"key":"scene:1","hlc":[1000000,0,3],"value":1,"deleted":false}]}"#
+    assert tell(mut server, 3, edit) == [.Write { connections: [1, 2], bytes: reply(relayed) }]
+
+    // Nobody writes to the one that is gone.
+    server.lost(2, at_time(100.0))
+    for effect in server.take_effects() { if effect is .Write { connections, .. } { assert connections == [1, 3] } else { assert false } }
+    assert tell(mut server, 3, frame_bytes(.Binary, b"x", true)) == [
+        .Write { connections: [3], bytes: reply(r#"{"t":"err","code":"bad_frame","msg":"Binary frames are not supported"}"#) },
+    ]
+}
+
+test "lan server: a peer that does not read is dropped, and one that does is not" {
+    // The upgrade and the first answer already wait.
+    let server = LanServer.new(RoomLimits {})
+    let connection = come_in(mut server, "ping")
+    let answer: ServerEffect = .Write { connections: [connection], bytes: reply("pong") }
+    for _ in 2..MAX_UNSENT { assert tell(mut server, connection, ping_frame()) == [answer.clone()] }
+    assert tell(mut server, connection, ping_frame()) == [answer.clone(), .Abort { connection }]
+    assert server.connections.is_empty() && server.rooms.is_empty()
+
+    // Every write that leaves makes place for another.
+    let reader = LanServer.new(RoomLimits {})
+    let _ = come_in(mut reader, "ping")
+    for _ in 0..MAX_UNSENT + 10 {
+        assert tell(mut reader, 1, ping_frame()) == [answer.clone()]
+        reader.written(1)
+    }
+}
+
+test "lan server: stop says goodbye and waits for the answers" {
+    let server = LanServer.new(RoomLimits {})
+    let _ = come_in(mut server, r#"{"t":"hello","create":true}"#)
+    let _ = call_in(mut server)
+    server.stop(at_time(100.0))
+    assert server.take_effects() == [.Write { connections: [1], bytes: goodbye(1001, "host stopped") }, .Hangup { connection: 2 }]
+    assert tell(mut server, 1, frame_bytes(.Close, SocketClose { code: 1001 }.encode(), true)) == [.Hangup { connection: 1 }]
+    assert server.connections.is_empty() && server.next_deadline(at_time(100.0)) == .None
+}
+
+test "lan server: a peer that says goodbye leaves the room at once" {
+    let server = LanServer.new(RoomLimits {})
+    let _ = come_in(mut server, r#"{"t":"hello","name":"Ann","create":true}"#)
+    let _ = come_in(mut server, r#"{"t":"hello"}"#)
+    let effects = tell(mut server, 2, frame_bytes(.Close, SocketClose { code: 1000 }.encode(), true))
+    let alone = "{\"t\":\"peers\",\"default_role\":\"editor\",\"peers\":[${row(1, "Ann", "host")}]}"
+    assert effects == [
+        .Write { connections: [2], bytes: goodbye(1000, "") }, .Hangup { connection: 2 },
+        .Write { connections: [1], bytes: reply(alone) }, .Write { connections: [1], bytes: reply(NO_LOCKS) },
+    ]
+}

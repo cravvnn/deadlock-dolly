@@ -1,0 +1,75 @@
+namespace dolly_media.player_pixels
+
+/// ShutterPlanPayload holds the serialized shutter settings forwarded to the player encode worker.
+@derive(Eq)
+pub struct ShutterPlanPayload {
+    /// samples is the number of sub-samples blended per output frame.
+    pub samples: u32,
+    /// angle is the shutter angle in degrees.
+    pub angle: u32,
+    /// profile is the wire key of the shutter weighting profile.
+    pub profile: str,
+    /// centered reports whether the open shutter window is centered on the frame interval.
+    pub centered: bool,
+}
+
+/// EncodeWorkerRequest describes the request.json payload written by player_encode.encode_in_worker.
+@derive(Eq)
+pub struct EncodeWorkerRequest {
+    /// ffmpeg is the resolved FFmpeg executable path.
+    pub ffmpeg: str,
+    /// bundle is the raw player capture bundle path.
+    pub bundle: str,
+    /// output is the staged output movie path.
+    pub output: str,
+    /// partial is the partial output movie path.
+    pub partial: str,
+    /// fps is the target output frame rate.
+    pub fps: u32,
+    /// resource_mode selects Background, Balanced, or Fast CPU priority.
+    pub resource_mode: str,
+    /// edge_aa enables morphological silhouette edge AA during encoding.
+    pub edge_aa: bool = false,
+    /// shutter_plan carries active motion-blur settings when samples > 1.
+    pub shutter_plan: Option<ShutterPlanPayload> = .None,
+}
+
+/// shutter_payload_from converts a video Shutter into an active worker payload, or none when blur is off.
+pub fn shutter_payload_from(shutter: dolly_media.video.Shutter) -> Option<ShutterPlanPayload> {
+    if !shutter.is_active() { return .None }
+    .Some(ShutterPlanPayload {
+        samples: shutter.samples,
+        angle: shutter.angle,
+        profile: shutter.profile.key(),
+        centered: shutter.centered,
+    })
+}
+
+/// to_json encodes an EncodeWorkerRequest into request.json format matching player_encode.py.
+pub fn EncodeWorkerRequest.to_json(req: EncodeWorkerRequest) -> std.json.Value {
+    // Write baseline worker fields including edge_aa unconditionally.
+    let keys: Vec<str> = ["ffmpeg", "bundle", "output", "partial", "fps", "resource_mode", "edge_aa"]
+    let values: Vec<std.json.Value> = [
+        .Str(req.ffmpeg.clone()),
+        .Str(req.bundle.clone()),
+        .Str(req.output.clone()),
+        .Str(req.partial.clone()),
+        std.json.Value.from_i64(req.fps.to_i64()),
+        .Str(req.resource_mode.clone()),
+        .Bool(req.edge_aa),
+    ]
+
+    // Include shutter_plan only when motion blur has more than one sample.
+    if req.shutter_plan is .Some(plan) && plan.samples > 1 {
+        let pkeys: Vec<str> = ["samples", "angle", "profile", "centered"]
+        let pvals: Vec<std.json.Value> = [
+            std.json.Value.from_i64(plan.samples.to_i64()),
+            std.json.Value.from_i64(plan.angle.to_i64()),
+            .Str(plan.profile.clone()),
+            .Bool(plan.centered),
+        ]
+        keys.push("shutter_plan")
+        values.push(std.json.Value.Object { keys: pkeys.items, values: pvals.items })
+    }
+    std.json.Value.Object { keys: keys.items, values: values.items }
+}

@@ -1,0 +1,84 @@
+namespace dolly_ui
+
+/// FontWeight is the weight that a face is drawn at.
+@derive(Copy, Eq)
+pub enum FontWeight {
+    /// Normal draws the face as it is.
+    Normal,
+    /// Bold draws the bold face of the family.
+    Bold,
+}
+
+/// FontFace is a font family at one size.
+@derive(Eq)
+pub struct FontFace {
+    /// family is the name that the system lists.
+    pub family: str,
+    /// size is the height of the em square in design pixels.
+    pub size: u32,
+    /// weight is the weight to ask for.
+    pub weight: FontWeight,
+}
+
+/// TypeRole is what a piece of text is for.
+@derive(Copy, Eq)
+pub enum TypeRole {
+    /// Wordmark is the name of the app.
+    Wordmark,
+    /// PageTitle is the title of a page.
+    PageTitle,
+    /// CardTitle is the title of a card.
+    CardTitle,
+    /// Sticker is the label on a hand-cut paper button.
+    Sticker,
+    /// Body is ordinary text.
+    Body,
+    /// Small is a caption or a hint.
+    Small,
+    /// Icon is a glyph from an icon font.
+    Icon,
+}
+
+/// face returns a font face.
+priv fn face(family: str, size: u32, weight: FontWeight) -> FontFace { FontFace { family: family.clone(), size: size, weight: weight } }
+
+/// title_faces returns the faces for a title, starting with the VALVE one.
+priv fn title_faces(family: str, size: u32) -> Vec<FontFace> {
+    [face(family, size, .Normal), face("Inter SemiBold", size, .Normal), face("Segoe UI Semibold", size, .Normal), face("Segoe UI", size, .Bold)]
+}
+
+/// faces returns the faces for a role, the preferred one first. Every list ends with a face that Windows includes.
+pub fn TypeRole.faces(role: TypeRole) -> Vec<FontFace> {
+    match role {
+        .Wordmark | .PageTitle => title_faces("VALVE Oracle Medium", 21),
+        .CardTitle => title_faces("VALVE Oracle SemiBold", 15),
+        .Sticker => [
+            face("VALVE Pulp Bold", 16, .Normal), face("Inter", 16, .Bold), face("Segoe UI Black", 16, .Normal), face("Segoe UI", 16, .Bold),
+        ],
+        .Body => [face("Inter", 12, .Normal), face("Segoe UI", 12, .Normal)],
+        .Small => [face("Inter", 11, .Normal), face("Segoe UI", 11, .Normal)],
+        .Icon => [face("Segoe Fluent Icons", 13, .Normal), face("Segoe MDL2 Assets", 13, .Normal)],
+    }
+}
+
+/// choose returns the first face whose family is installed. If none is, it returns the last face, and the system picks a substitute.
+pub fn TypeRole.choose(role: TypeRole, installed: [str]) -> FontFace {
+    let faces = role.faces()
+    for candidate in faces { if installed.any({ name => name == candidate.family }) { return candidate.clone() } }
+    faces[faces.len() - 1].clone()
+}
+
+/// line_height returns the height of a line in design pixels, if the design sets one.
+pub fn TypeRole.line_height(role: TypeRole) -> Option<u32> { if role == .CardTitle { .Some(18) } else { .None } }
+
+/// is_uppercase reports whether the text is drawn in capitals.
+pub fn TypeRole.is_uppercase(role: TypeRole) -> bool { role == .Sticker }
+
+/// true_descent returns how far a family reaches below the baseline, as a part of its size. The VALVE fonts report too little, so use this to center them.
+pub fn true_descent(family: str) -> Option<f64> {
+    match family {
+        "VALVE Oracle Medium" | "VALVE Oracle SemiBold" => .Some(0.3),
+        "VALVE Pulp Bold" => .Some(0.4),
+        _ => .None,
+    }
+}

@@ -1,0 +1,81 @@
+namespace dolly_core.controller
+
+/// STEP_CHUNK is how many ticks the server queues with one request.
+priv const STEP_CHUNK: i64 = 1024
+
+/// is_player_paused says whether the game's own player stands still.
+pub fn FastReplay.is_player_paused(fast: FastReplay) -> bool { fast.player_is_paused }
+
+/// pause_player stops the game's own player unless it stands still.
+pub fn FastReplay.pause_player<H: StreamHost>(mut fast: FastReplay, mut host: H) fails { FastReplayError } {
+    if fast.player_is_paused { return }
+    if fast.has_player { if (try host.pause_player()) is .Err(fault) { fail stream_error("The replay could not be paused: ${fault.message}") } }
+    fast.player_is_paused = true
+}
+
+/// resume_player lets the game's own player run unless it runs.
+pub fn FastReplay.resume_player<H: StreamHost>(mut fast: FastReplay, mut host: H) fails { FastReplayError } {
+    if !fast.player_is_paused { return }
+    if fast.has_player { if (try host.resume_player()) is .Err(fault) { fail stream_error("The replay could not be resumed: ${fault.message}") } }
+    fast.player_is_paused = false
+}
+
+/// resume_briefly lets a paused player run, so that the game reads what the server has sent. It returns whether it did so.
+priv fn resume_briefly<H: StreamHost>(mut fast: FastReplay, mut host: H) -> bool fails { FastReplayError } {
+    if !fast.player_is_paused { return false }
+    fast.resume_player(mut host)?
+    true
+}
+
+/// pause_again ends resume_briefly. If the user has started the replay meanwhile, the player goes on.
+priv fn pause_again<H: StreamHost>(mut fast: FastReplay, mut host: H) {
+    if fast.player_is_paused || !fast.is_paused(mut host) { return }
+    if (try fast.pause_player(mut host)) is .Err(problem) { host.warn_stream("Fast Replay Engine could not pause the replay again: ${problem.message}") }
+}
+
+/// pause stops the replay.
+pub fn FastReplay.pause<H: StreamHost>(mut fast: FastReplay, mut host: H) fails { FastReplayError } {
+    fast.drag.phase = .Idle
+    fast.pause_player(mut host)?
+    check_open(fast)?
+    host.stream_pause()?
+}
+
+/// play lets the replay run, at another speed if there is one. An export can queue some ticks before the game reads the first.
+pub fn FastReplay.play<H: StreamHost>(mut fast: FastReplay, mut host: H, rate: Option<f64> = .None, steps: i64 = 0) fails { FastReplayError } {
+    // The server goes first, so that the game never waits.
+    fast.rate = rate ?? fast.rate
+    fast.drag.phase = .Idle
+    check_open(fast)?
+    host.stream_play(fast.rate)?
+    let _ = queue_steps(mut host, steps)?
+    fast.resume_player(mut host)?
+}
+
+/// queue_steps queues ticks, and returns the last tick of the server if it tells.
+priv fn queue_steps<H: StreamHost>(mut host: H, count: i64) -> Option<u32> fails { FastReplayError } {
+    let (left, produced) = (count, Option<u32>.None)
+    while left > 0 {
+        let chunk = std.num.min(left, STEP_CHUNK)
+        produced = host.stream_step(chunk)?
+        left -= chunk
+    }
+    produced
+}
+
+/// note_player tells the stream what the game's own player really does.
+pub fn FastReplay.note_player(mut fast: FastReplay, is_paused: bool) { fast.player_is_paused = is_paused }
+
+/// follow_player makes the server do what the game's own player does already, because the user has typed a command into the console. It returns
+/// whether the server had to change. Without this the game would run out of ticks.
+pub fn FastReplay.follow_player<H: StreamHost>(mut fast: FastReplay, mut host: H, is_paused: bool) -> bool fails { FastReplayError } {
+    // Remember the player.
+    fast.drag.phase = .Idle
+    fast.player_is_paused = is_paused
+    if fast.is_paused(mut host) == is_paused { return false }
+
+    // Change the server.
+    check_open(fast)?
+    if is_paused { host.stream_pause()? } else { host.stream_play(fast.rate)? }
+    true
+}

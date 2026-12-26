@@ -1,0 +1,53 @@
+namespace dolly_replay.microdemo
+
+/// TEMPLATE_FIELDS holds the fields of a CSVCMsg_PacketEntities that a new message takes from the replay: the entity limit, the spawn groups
+/// and the numbers of the players' commands.
+priv const TEMPLATE_FIELDS: [u64; 6] = [1, 9, 10, 11, 20, 21]
+
+/// Frame is what a CSVCMsg_PacketEntities changes in the client.
+priv struct Frame {
+    /// count is the number of entries.
+    priv count: u64,
+    /// encoded holds the entries.
+    priv encoded: dolly_replay.entity.Encoded,
+    /// server_tick is the server tick after the message.
+    priv server_tick: u32,
+    /// delta_from is the server tick that the client must hold, or none for a list of every entity.
+    priv delta_from: Option<u32>,
+}
+
+/// template_of returns the fields of a message that new messages take over.
+priv fn template_of(message: [u8]) -> Vec<u8> fails { dolly_replay.wire.WireError } { keep_fields(message, TEMPLATE_FIELDS)? }
+
+/// default_template returns the fields for a tick without a message.
+priv fn default_template(entity_count: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut out, 1, entity_count)
+    dolly_replay.wire.push_varint_field(mut out, 9, 0)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// new_entities returns a CSVCMsg_PacketEntities. Asleep is its list of dormant entities, or none to leave the list out.
+priv fn new_entities(template: [u8], frame: Frame, asleep: Option<Vec<Sleep>>) -> Vec<u8> fails { dolly_replay.wire.WireError } {
+    // The client uses its own baselines and does not change them.
+    let edits: Vec<Edit> = [set_number(2, frame.count), set_number(3, if frame.delta_from.is_some() { 1 } else { 0 }), set_number(4, 0), set_number(5, 0)]
+    push_frame(mut edits, frame)
+    if asleep is .Some(list) { edits.push(set_bytes(19, encode_sleeps(list))) }
+    edit_message(template, edits)?
+}
+
+/// changed_entities returns a message of the replay with other entries. Asleep replaces its list of dormant entities if it is not none.
+priv fn changed_entities(message: [u8], frame: Frame, asleep: Option<Edit>) -> Vec<u8> fails { dolly_replay.wire.WireError } {
+    let edits: Vec<Edit> = [set_number(2, frame.count)]
+    push_frame(mut edits, frame)
+    if asleep is .Some(edit) { edits.push(edit.clone()) }
+    edit_message(message, edits)?
+}
+
+/// push_frame adds the edits that both kinds of messages have.
+priv fn push_frame(mut edits: Vec<Edit>, frame: Frame) {
+    if frame.delta_from is .Some(tick) { edits.push(set_number(6, dolly_replay.wire.i32_varint(tick.cast_signed()))) }
+    edits.push(if frame.encoded.data.is_empty() { Edit { number: 7 } } else { set_bytes(7, frame.encoded.data) })
+    edits.push(set_number(12, frame.server_tick.to_u64()))
+    edits.push(set_bytes(13, frame.encoded.serialized_entities()))
+}

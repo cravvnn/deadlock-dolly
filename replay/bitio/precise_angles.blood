@@ -1,0 +1,42 @@
+namespace dolly_replay.bitio
+
+/// ANGLE_BITS is the size of one stored angle.
+priv const ANGLE_BITS: u64 = 20
+
+/// PreciseAngles are pitch, yaw and roll as stored, each in 20 bits, or none when the angle is zero.
+@derive(Copy, Eq)
+pub struct PreciseAngles {
+    /// pitch is the stored pitch.
+    pub pitch: Option<u32>,
+    /// yaw is the stored yaw.
+    pub yaw: Option<u32>,
+    /// roll is the stored roll.
+    pub roll: Option<u32>,
+}
+
+/// read reads three angles.
+pub fn PreciseAngles.read(mut r: BitReader) -> PreciseAngles fails { BitError } {
+    // Three bits say which angles follow.
+    let has_pitch = r.read_bool()?
+    let has_yaw = r.read_bool()?
+    let has_roll = r.read_bool()?
+
+    // Read those angles.
+    let pitch = read_angle(mut r, has_pitch)?
+    let yaw = read_angle(mut r, has_yaw)?
+    PreciseAngles { pitch, yaw, roll: read_angle(mut r, has_roll)? }
+}
+
+/// write writes the three angles.
+pub fn PreciseAngles.write(a: PreciseAngles, mut w: BitWriter) {
+    for angle in [a.pitch, a.yaw, a.roll] { w.write_bool(angle.is_some()) }
+    for angle in [a.pitch, a.yaw, a.roll] {
+        if angle is .Some(stored) { w.write_bits(stored, ANGLE_BITS) }
+    }
+}
+
+/// angle_degrees turns an angle stored in a number of bits, at most 32, into degrees.
+pub fn angle_degrees(stored: u32, bits: u64) -> f32 { stored.to_f32() * 360.0f32 / (1u64 << bits).to_f32() }
+
+/// read_angle reads an angle if it is stored.
+priv fn read_angle(mut r: BitReader, stored: bool) -> Option<u32> fails { BitError } { if stored { .Some(r.read_bits(ANGLE_BITS)?) } else { .None } }

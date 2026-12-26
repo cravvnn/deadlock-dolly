@@ -1,0 +1,106 @@
+namespace dolly_core.controller
+
+/// STARTUP_SECONDS is how long most steps of a start may take.
+priv const STARTUP_SECONDS: f64 = 120.0
+
+/// STARTUP_WAIT is the time between two looks in seconds.
+priv const STARTUP_WAIT: f64 = 0.05
+
+/// StageWait is something that a start waits for.
+@derive(Copy, Eq)
+priv enum StageWait {
+    /// Console is a connection to the console.
+    Console,
+    /// FirstMap is the hideout. It has to draw a frame after this one.
+    FirstMap(i64),
+    /// NewWorld is another map than the one with this number. It has to draw LOAD_FRAMES frames after this one.
+    NewWorld(Option<i64>, i64),
+    /// Answer is a console that answers again.
+    Answer,
+}
+
+/// LOAD_FRAMES is how many frames the game has to draw on a new map.
+priv const LOAD_FRAMES: i64 = 60
+
+/// is_there looks for what a start waits for.
+priv fn is_there<H: StageHost>(mut stage: StageMode, mut host: H, wait: StageWait) -> bool fails { StageFault } {
+    match wait {
+        .Console => {
+            // The port can still belong to another program.
+            if !host.owns_console_port() { return false }
+            if (try host.connect_console()) is .Err(fault) {
+                host.note_startup("connection_wait", fault.message)
+                return false
+            }
+            true
+        },
+        .FirstMap(frame) => host.is_hideout_ready(frame)?,
+        .NewWorld(generation, frame) => is_loaded(mut stage, mut host, generation, frame) catch { GameFault { message } => {
+            fail StageFault { kind: .Refused, message }
+        } },
+        .Answer => {
+            let request = StageRequest { command: "echo DOLLY_STAGE_READY", limit_seconds: 4.0 }
+            let answer: Result<str, StageFault> = try host.ask_game(request)
+            if answer is .Err(fault) {
+                if fault.kind == .Refused { fail fault.clone() }
+                return false
+            }
+            true
+        },
+    }
+}
+
+/// is_loaded says whether the game shows a new map, and notes it.
+priv fn is_loaded<H: StageHost>(mut stage: StageMode, mut host: H, generation: Option<i64>, frame: i64) -> bool fails { GameFault } {
+    // The plugin must have survived the change.
+    let status = host.camera_status()?
+    if status.state == .Fault || status.state == .Unsupported { fail refused("Native camera failed while loading the stage: ${status.message}") }
+
+    // The map must be new, whole and on the screen.
+    let world = host.stage_world()?
+    if world.generation == generation || !world.is_ready || status.frame_count <= frame + LOAD_FRAMES { return false }
+    stage.entry = .Some(StageEntry {
+        map: open_map(stage)?, is_loaded: true, world_generation: world.generation, frame_count: status.frame_count,
+    })
+    true
+}
+
+/// wait_for waits until something is there. The label says what Dolly is doing, such as "loading the map".
+priv fn wait_for<H: GameConsole + GameState + StageHost>(
+    mut stage: StageMode, mut host: H, wait: StageWait, label: str, limit_seconds: f64 = STARTUP_SECONDS,
+) fails { GameFault } {
+    let deadline = host.now_seconds() + limit_seconds
+    loop {
+        // The user can cancel, and the game can end.
+        host.check_startup()?
+        if !host.is_alive() {
+            let what = if host.has_crashed() { host.death_message(label) } else { "Deadlock closed while $label." }
+            fail refused("$what Export diagnostics to inspect startup.")
+        }
+
+        // A console that fails is often the first sign of a crash.
+        let session = host.context().session
+        let found: Result<bool, StageFault> = try is_there(mut stage, mut host, wait)
+        host.check_startup()?
+        if found is .Err(fault) {
+            if host.context().session == session && is_drop(fault) && host.await_crash(label) is .Some(crash) {
+                fail refused("$crash Export diagnostics to inspect startup.")
+            }
+            fail refused(fault.message)
+        }
+        if found == .Ok(true) { return }
+
+        // Give up in time.
+        if host.now_seconds() >= deadline {
+            let start = "Timed out after ${numeric(limit_seconds)?}s $label. The replay was not marked ready."
+            fail refused("$start Use the manual startup controls, or export diagnostics to inspect the last recorded startup stage.")
+        }
+        host.wait_seconds(STARTUP_WAIT)
+    }
+}
+
+/// is_drop says whether a fault can mean that the game has gone.
+priv fn is_drop(fault: StageFault) -> bool {
+    let text = std.text.lower(fault.message)
+    fault.kind != .Refused || text.contains("console is disconnected") || text.contains("game closed the console")
+}

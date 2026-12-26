@@ -1,0 +1,24 @@
+namespace dolly_core.controller.app.session
+
+/// ProbeResult captures the command capabilities confirmed for the current replay.
+@derive(Eq)
+pub struct ProbeResult {
+    /// capabilities maps each probed command/cvar name to availability.
+    pub capabilities: Vec<(str, bool)> = [],
+    /// live_tick_available is true when demo_info reported a live tick.
+    pub live_tick_available: bool = false,
+    /// replay_tick_rate is the resolved replay tick rate, if known.
+    pub replay_tick_rate: Option<f64> = .None,
+    /// has_native_status is true when the native bridge responded to status().
+    pub has_native_status: bool = false,
+    /// failure records the last probe failure reason, if any.
+    pub failure: Option<str> = .None,
+}
+
+/// has_capability returns whether command name was confirmed available in the latest probe.
+pub fn ProbeResult.has_capability(probe: ProbeResult, name: str) -> bool {
+    for (cap_name, ok) in probe.capabilities {
+        if cap_name == name { return ok }
+    }
+    false
+}

@@ -1,0 +1,140 @@
+namespace dolly_bridge
+
+/// GameinfoWrite asks to replace `gameinfo.gi` in one step, so that a crash leaves either the old or the new file.
+/// The host reads the file again just before that and fails when it no longer has the expected hash, because Steam does not take Dolly's lock.
+@derive(Eq)
+pub struct GameinfoWrite {
+    /// path is the file.
+    pub path: str,
+    /// expected_sha256 is the hash of the file that the task decided to replace.
+    pub expected_sha256: str,
+    /// bytes is its new content.
+    pub bytes: Vec<u8>,
+    /// mode holds the file's permissions, or nothing to keep those that it has.
+    pub mode: Option<u32>,
+}
+
+/// JournalWrite asks to replace a session's `session.json` in one step.
+@derive(Eq)
+pub struct JournalWrite {
+    /// session_dir is the session's folder.
+    pub session_dir: str,
+    /// bytes is the new content.
+    pub bytes: Vec<u8>,
+}
+
+/// OverlayRemoval asks to remove what Dolly put into a session's temporary folder.
+@derive(Eq)
+pub struct OverlayRemoval {
+    /// overlay_dir is the temporary folder.
+    pub overlay_dir: str,
+    /// game is the installation that has the folder.
+    pub game: GamePaths,
+    /// session_dir is the session's folder.
+    pub session_dir: str,
+}
+
+/// RecoveryRequest is one thing that a recovery needs from the host. The host answers each with a `HostReply`,
+/// and with `Failed` whenever it could not do it.
+@derive(Eq)
+pub enum RecoveryRequest {
+    /// IsGameRunning asks whether any Deadlock runs. The reply is a flag.
+    IsGameRunning,
+    /// ListSessions asks for the folders below `logs` that have a `session.json`. The reply is paths.
+    ListSessions,
+    /// PeekJournal asks for the `session.json` in a folder and follows links. It only serves to find sessions with something left to do.
+    /// The reply is a file.
+    PeekJournal(str),
+    /// ReadJournal asks for the `session.json` in a folder. The reply is a file, or `Linked` when it or a folder above it is a link.
+    ReadJournal(str),
+    /// ReadFile asks for a file. The reply is a file, or `Linked` when it is a link.
+    ReadFile(str),
+    /// Resolve asks for absolute paths without links. The reply has a path for each one given, and empty text stays empty.
+    /// A path to a missing file or drive is no failure: the host resolves the part that exists and keeps the rest.
+    Resolve(Vec<str>),
+    /// CheckGame asks for the installation that has a folder. The reply is a game.
+    CheckGame(str),
+    /// DiscoverGame asks for the installation that Steam knows. The reply is a game or `NoGame`.
+    DiscoverGame,
+    /// IsGraphicsPending asks whether a session's graphics settings still wait to be restored. The reply is a flag.
+    IsGraphicsPending(str),
+    /// Exists asks whether anything is at a path. The reply is a flag.
+    Exists(str),
+    /// TakeLock waits for the lock that every Dolly takes before it changes the game's files. The reply is `Done`.
+    /// The lock counts: a launch that already holds it can run a recovery, and still holds it afterwards.
+    TakeLock,
+    /// ReleaseLock ends the last `TakeLock` and does nothing without one. The recovery goes on whatever the reply,
+    /// so the host must make sure that other copies of Dolly can take the lock again.
+    ReleaseLock,
+    /// WriteGameinfo replaces `gameinfo.gi`. The reply is `Done` once the new file is safe on the disk.
+    WriteGameinfo(GameinfoWrite),
+    /// SaveJournal replaces a `session.json`. The reply is `Done` once the new file is safe on the disk.
+    SaveJournal(JournalWrite),
+    /// RestoreGraphics restores the graphics settings of a session. The reply is `Done`.
+    RestoreGraphics(str),
+    /// RemoveOverlay removes a temporary folder that the game no longer loads. The reply is a flag that is true when it was removed.
+    RemoveOverlay(OverlayRemoval),
+    /// RecoverOrphans cleans up temporary folders without a session, taking the lock itself. The reply is the folders of their sessions.
+    RecoverOrphans(GamePaths),
+}
+
+/// HostFile is the content of a file.
+@derive(Eq)
+pub struct HostFile {
+    /// bytes is the content.
+    pub bytes: Vec<u8>,
+    /// sha256 is the SHA-256 hash of exactly these bytes in lowercase hexadecimal digits.
+    pub sha256: str,
+}
+
+/// HostReply is the host's answer to a request.
+@derive(Eq)
+pub enum HostReply {
+    /// Done says that the host did it.
+    Done,
+    /// Flag answers a question.
+    Flag(bool),
+    /// Paths lists paths.
+    Paths(Vec<str>),
+    /// File is a file that was read.
+    File(HostFile),
+    /// Linked says that the file is a link, which the host does not follow.
+    Linked,
+    /// Game is an installation of the game.
+    Game(GamePaths),
+    /// NoGame says that there is no installation.
+    NoGame,
+    /// Failed says why the host could not do it.
+    Failed(str),
+}
+
+/// reply_error returns the error for a reply that is not what the request asked for.
+priv fn reply_error(reply: HostReply) -> BridgeError {
+    if reply is .Failed(message) { refused(message) } else { refused("The host gave an unexpected reply.") }
+}
+
+/// flag_reply returns the answer to a question.
+priv fn flag_reply(reply: HostReply) -> bool fails { BridgeError } {
+    let .Flag(is_true) = reply else { fail reply_error(reply) }
+    is_true
+}
+
+/// paths_reply returns the paths that the host listed.
+priv fn paths_reply(reply: HostReply) -> Vec<str> fails { BridgeError } {
+    let .Paths(paths) = reply else { fail reply_error(reply) }
+    paths.clone()
+}
+
+/// game_reply returns the installation that the host found.
+priv fn game_reply(reply: HostReply) -> GamePaths fails { BridgeError } {
+    let .Game(game) = reply else { fail reply_error(reply) }
+    game.clone()
+}
+
+/// done_reply fails unless the host did what it was asked.
+priv fn done_reply(reply: HostReply) fails { BridgeError } {
+    if !(reply is .Done) { fail reply_error(reply) }
+}
+
+/// path_in returns the path of a name in a folder with the folder's own kind of slash.
+priv fn path_in(folder: str, name: str) -> str { if folder.contains("\\") { "${folder}\\${name}" } else { "${folder}/${name}" } }

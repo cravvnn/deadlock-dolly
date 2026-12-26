@@ -1,0 +1,32 @@
+namespace dolly_host.core
+
+/// OsPreloadHost reads code slices from a module binary file on disk.
+pub struct OsPreloadHost {
+/// module_path is the binary image path read at RVA offsets.
+pub module_path: str,
+/// manager_ready reports whether the caller confirmed manager initialization.
+pub manager_ready: bool = false,
+/// intro_done reports whether the caller confirmed intro completion.
+pub intro_done: bool = false,
+}
+
+/// rt_preload_read_code reads size bytes starting at rva from module_path.
+pub fn OsPreloadHost.rt_preload_read_code(mut host: OsPreloadHost, rva: u64, size: u64) -> Vec<u8> needs { std.sys.Fs } fails { dolly_core.runtime.assets.AssetsError } {
+    // Open module read-only and read the requested RVA slice.
+    let fd = try { std.sys.Fs.open(host.module_path, .Read)? } catch {
+        std.sys.IoError { .. } => fail dolly_core.runtime.assets.AssetsError { message: "Could not open module: ${host.module_path}" },
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let out = std.bytes.Bytes.new()
+    let read_res = try std.sys.Fs.read_at(fd, rva, size, mut out)
+    if read_res is .Err(_) {
+        fail dolly_core.runtime.assets.AssetsError { message: "Could not read module slice at $rva" }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// rt_preload_manager_ready reports whether the resource manager is ready.
+pub fn OsPreloadHost.rt_preload_manager_ready(mut host: OsPreloadHost) -> bool { host.manager_ready }
+
+/// rt_preload_intro_done reports whether the intro escape check completed.
+pub fn OsPreloadHost.rt_preload_intro_done(mut host: OsPreloadHost) -> bool { host.intro_done }

@@ -1,0 +1,216 @@
+namespace dolly_anim.pose_library
+
+/// THUMB_REFUSAL is the answer to a thumbnail name that is not plain.
+priv const THUMB_REFUSAL: str = "Thumbnail must be a plain .png filename inside pose_thumbs/"
+
+/// ENTRY_REFUSALS pairs saved poses with the reason that Dolly skips them.
+priv const ENTRY_REFUSALS: [(str, str); 17] = [
+    ("{\"id\":99,\"name\":\"A\",\"pose\":{}}", "A saved pose needs a number from 100 to 65535"),
+    ("{\"id\":65536,\"name\":\"A\",\"pose\":{}}", "A saved pose needs a number from 100 to 65535"),
+    ("{\"id\":-1,\"name\":\"A\",\"pose\":{}}", "A saved pose needs a number from 100 to 65535"),
+    ("{\"id\":100.0,\"name\":\"A\",\"pose\":{}}", "A saved pose needs a number from 100 to 65535"),
+    ("{\"id\":\"100\",\"name\":\"A\",\"pose\":{}}", "A saved pose needs a number from 100 to 65535"),
+    ("{\"id\":true,\"name\":\"A\",\"pose\":{}}", "A saved pose needs a number from 100 to 65535"),
+    ("{\"name\":\"A\",\"pose\":{}}", "A saved pose needs a number from 100 to 65535"),
+    ("{\"id\":100,\"pose\":{}}", "A pose needs a name"),
+    ("{\"id\":100,\"name\":3,\"pose\":{}}", "A pose name must be text"),
+    ("{\"id\":100,\"name\":\"A\"}", "A saved pose needs its layers"),
+    ("{\"id\":100,\"name\":\"A\",\"pose\":{},\"hero_tag\":3}", "A hero tag must be text"),
+    ("{\"id\":100,\"name\":\"A\",\"pose\":{},\"layer_mask\":3}", "Pose mask must be text"),
+    ("{\"id\":100,\"name\":\"A\",\"pose\":{},\"layer_mask\":\"legs\"}", "Pose mask must be one of full, upper, face, hands"),
+    ("{\"id\":100,\"name\":\"A\",\"pose\":{},\"thumbnail\":3}", "Thumbnail name must be text"),
+    ("{\"id\":100,\"name\":\"A\",\"pose\":{},\"thumbnail\":\"../a.png\"}", THUMB_REFUSAL),
+    ("{\"id\":100,\"name\":\"A\",\"pose\":null}", "Library pose must hold only controls, bones, hands, face, face_expr, face_lr, extras, ik"),
+    ("{\"id\":100,\"name\":\"A\",\"pose\":{\"controls\":{\"head_yaw\":81}}}", "Library pose head_yaw must be between -80 and 80"),
+]
+
+/// FULL_FILE is the library file of the sample, as the first release of Dolly wrote it.
+priv const FULL_FILE: str = r#"{
+  "format": 2,
+  "poses": [
+    {
+      "hero_tag": "hero_haze",
+      "id": 100,
+      "layer_mask": "upper",
+      "name": "Haze\u00e9 \u007f \ud83c\udfac",
+      "pose": {
+        "bones": {
+          "d4b652a1": [
+            1.0,
+            2.0,
+            3.0
+          ]
+        },
+        "controls": {
+          "arm_l_raise": 1.25,
+          "head_yaw": 20.0
+        },
+        "hands": {
+          "preset_l": "fist"
+        },
+        "ik": {
+          "arm_l": {
+            "roll": 12.0,
+            "target": [
+              10.0,
+              8.5,
+              40.0
+            ]
+          }
+        }
+      },
+      "thumbnail": "a.png"
+    }
+  ]
+}
+"#
+
+/// SAMPLE_POSE is the pose of the sample.
+priv const SAMPLE_POSE: str = r#"{"controls":{"head_yaw":20.0,"arm_l_raise":1.25},"bones":{"d4b652a1":[1.0,2.0,3.0]},
+"hands":{"preset_l":"fist"},"ik":{"arm_l":{"target":[10,8.5,40],"roll":12}}}"#
+
+/// sample_pose returns a saved pose with something in every field.
+priv fn sample_pose() -> LibraryPose fails { LibraryError, dolly_anim.rig.RigError, std.json.Bad } {
+    let layers = PoseLayers.of_pose(pose_of(SAMPLE_POSE)?)?
+    LibraryPose { id: 100, name: "Hazeé \u{7f} 🎬", layers, hero: "hero_haze", mask: .Upper, thumbnail: .Some("a.png") }
+}
+
+/// entry_text returns the JSON text of a small saved pose.
+priv fn entry_text(id: u64, name: str) -> str { "{\"id\":$id,\"name\":\"$name\",\"pose\":{\"controls\":{\"head_yaw\":5}}}" }
+
+/// names_in returns the names of the poses that Dolly understands in a library file.
+priv fn names_in(text: str) -> Vec<str> { [pose.name.clone() for pose in decode_poses(std.bytes.of_str(text)).poses] }
+
+test "a name becomes one short line" {
+    // Every kind of space separates words.
+    for (raw, clean) in [
+        ("  A\tB \n C ", "A B C"), ("a\u{0}b", "a b"), ("a\u{1c}\u{1f}b", "a b"), ("a\u{a0}b", "a b"), ("a\u{2028}\u{3000}b", "a b"), ("\u{1b}", "\u{1b}"),
+    ] { assert clean_name(raw)? == clean }
+    for blank in ["", " \t\n", "\u{0}\u{3000}"] { assert refusal(try clean_name(blank)) == "A pose needs a name" }
+
+    // The limit counts characters, and a cut never leaves a space at the end.
+    assert clean_name("x".repeat(70))? == "x".repeat(64)
+    assert clean_name("${"x".repeat(62)} yz")? == "${"x".repeat(62)} y"
+    assert clean_name("${"x".repeat(63)} y")? == "x".repeat(63)
+
+    // The game reads at most 255 bytes.
+    assert clean_name("🎬".repeat(64))? == "🎬".repeat(63)
+    let longest = "${"🎬".repeat(63)}中"
+    assert longest.len() == 255 && clean_name(longest)? == longest
+}
+
+test "a hero tag has only plain characters" {
+    // One underscore replaces each run of other characters.
+    for (raw, clean) in [
+        ("Hero Haze", "hero_haze"), (" _HERO_haze_ ", "hero_haze"), ("hero--x", "hero--x"), ("a !! b", "a_b"), ("a _b", "a__b"), ("***", ""), ("z9é0", "z9_0"),
+    ] { assert clean_hero_tag(raw) == clean }
+
+    // Cleaning a tag again changes nothing, even when the cut falls on an underscore.
+    assert clean_hero_tag("a".repeat(70)) == "a".repeat(64)
+    assert clean_hero_tag("${"a".repeat(63)}_b") == "a".repeat(63)
+}
+
+test "a thumbnail has a plain file name" {
+    // Spaces around the name do not matter.
+    for blank in ["", "  "] { assert clean_thumb_name(blank)? == .None }
+    for (raw, clean) in [(" a.png ", "a.png"), ("\u{a0}a.png", "a.png"), ("x.png.png", "x.png.png"), ("A-_.b.png", "A-_.b.png"), ("7.png", "7.png")] {
+        assert clean_thumb_name(raw)? == .Some(clean.clone())
+    }
+
+    // No name may lead out of the folder.
+    for bad in ["../a.png", "s/a.png", "s\\a.png", "a..png", ".png", "_a.png", "-a.png", "a b.png", "a.PNG", "a.jpg", "é.png", "a:b.png"] {
+        assert refusal(try clean_thumb_name(bad)) == THUMB_REFUSAL
+    }
+    let longest = "${"a".repeat(64)}.png"
+    assert clean_thumb_name(longest)? == .Some(longest.clone())
+    assert refusal(try clean_thumb_name("a$longest")) == THUMB_REFUSAL
+
+    // Only a name has a path.
+    assert thumb_path(thumb_name(100))? == "pose_thumbs/100.png"
+    assert refusal(try thumb_path(" ")) == "Thumbnail filename is required"
+}
+
+test "a numbered name takes the first free number" {
+    // Case does not matter.
+    let none: Vec<str> = []
+    let some: Vec<str> = ["pose 1", "POSE 2", "Pose 4", "É 1"]
+    assert numbered_name("Pose", none)? == "Pose 1"
+    assert numbered_name("Pose", some)? == "Pose 3"
+    assert numbered_name("é", some)? == "é 2"
+
+    // Every number up to the count may be taken.
+    let full: Vec<str> = ["a 1", "a 2"]
+    assert numbered_name("a", full)? == "a 3"
+
+    // The number always fits.
+    assert numbered_name("x".repeat(64), none)? == "${"x".repeat(58)} 1"
+    assert refusal(try numbered_name(" ", none)) == "A pose needs a name"
+}
+
+test "Dolly reads a pose of the first version" {
+    // It had no hero, mask or thumbnail.
+    let text = "{\"id\":100,\"name\":\" Old\\tone \",\"pose\":{\"controls\":{\"head_yaw\":15.0}}}"
+    let expected = LibraryPose { id: 100, name: "Old one", layers: PoseLayers.of_pose(pose_of("{\"controls\":{\"head_yaw\":15}}")?)? }
+    assert LibraryPose.from_json(std.json.Value.parse(text)?)? == expected
+
+    // Null counts as missing.
+    let nulls = "${text[..text.len() - 1]},\"hero_tag\":null,\"layer_mask\":null,\"thumbnail\":null}"
+    assert LibraryPose.from_json(std.json.Value.parse(nulls)?)? == expected
+    let tagged = "${text[..text.len() - 1]},\"hero_tag\":\"Hero Haze\"}"
+    assert LibraryPose.from_json(std.json.Value.parse(tagged)?)?.hero == "hero_haze"
+    assert LibraryPose.from_json(std.json.Value.parse(entry_text(65535, "Last"))?)?.id == 65535
+}
+
+test "Dolly refuses a damaged saved pose" {
+    for (text, reason) in ENTRY_REFUSALS { assert refusal(try LibraryPose.from_json(std.json.Value.parse(text)?)) == reason }
+}
+
+test "a library file comes back as it was saved" {
+    // The bytes are the ones that earlier releases wrote.
+    let pose = sample_pose()?
+    let poses: Vec<LibraryPose> = [pose.clone()]
+    let data = encode_poses(poses)?
+    assert std.text.from_utf8_lossy(data) == FULL_FILE
+
+    // Reading them gives the same pose.
+    let read = decode_poses(data)
+    assert read.is_whole && read.poses == poses
+}
+
+test "Dolly keeps the good poses of a damaged file" {
+    // It skips what it cannot read and sorts the rest by number.
+    let items = "${entry_text(102, "C")},{\"id\":100},${entry_text(100, "A")},${entry_text(100, "Twin")},\"junk\",${entry_text(101, "B")}"
+    let text = "{\"format\":1,\"poses\":[$items]}"
+    assert names_in(text) == ["A", "B", "C"]
+    assert !decode_poses(std.bytes.of_str(text)).is_whole
+
+    // A file that is no library holds nothing.
+    for bad in [
+        "{not json", "", "[]", "{\"poses\":[]}", "{\"format\":3,\"poses\":[]}", "{\"format\":\"2\",\"poses\":[]}", "{\"format\":2,\"poses\":{}}", "{\"format\":2}",
+    ] {
+        let read = decode_poses(std.bytes.of_str(bad))
+        assert !read.is_whole && read.poses.is_empty()
+    }
+    for good in ["{\"format\":1,\"poses\":[]}", "{\"format\":2,\"poses\":[]}"] { assert decode_poses(std.bytes.of_str(good)).is_whole }
+}
+
+test "Dolly reads at most 128 poses and 8 MiB" {
+    // The poses after the limit are lost, so the file counts as damaged.
+    let items: Vec<str> = [entry_text(at, "P$at") for at in 100..229]
+    let most = decode_poses(std.bytes.of_str("{\"format\":2,\"poses\":[${std.text.join(items[..128].to_vec(), ",")}]}"))
+    let more = decode_poses(std.bytes.of_str("{\"format\":2,\"poses\":[${std.text.join(items, ",")}]}"))
+    assert most.is_whole && most.poses.len() == 128
+    assert !more.is_whole && more.poses == most.poses
+
+    // Spaces make a file longer without changing it.
+    let empty = "{\"format\":2,\"poses\":[]}"
+    let largest = "$empty${" ".repeat(MAX_STORE_BYTES - empty.len())}"
+    assert decode_poses(std.bytes.of_str(largest)).is_whole
+    assert !decode_poses(std.bytes.of_str("$largest ")).is_whole
+}
+
+test "the list for the game has one line for each pose" {
+    let pose = sample_pose()?
+    let poses: Vec<LibraryPose> = [pose.clone(), LibraryPose { id: 5, name: "a\tb\nc", ..pose }]
+    assert index_text(poses) == "DLYPLIB1\t1\t2\n100\t0\tHazeé \u{7f} 🎬\n5\t1\ta b c\n"
+}

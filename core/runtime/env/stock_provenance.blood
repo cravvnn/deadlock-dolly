@@ -1,0 +1,109 @@
+namespace dolly_core.runtime.env
+
+/// CONFIGURATION_MODULES lists the core engine DLLs checked alongside stock configs.
+pub const CONFIGURATION_MODULES: [str; 4] = [
+    "bin/win64/engine2.dll",
+    "bin/win64/tier0.dll",
+    "bin/win64/filesystem_stdio.dll",
+    "bin/win64/rendersystemdx11.dll",
+]
+/// MAX_PROVENANCE_MANIFEST_BYTES bounds stock provenance manifest reads at 16 MiB.
+pub const MAX_PROVENANCE_MANIFEST_BYTES: u64 = 16 * 1024 * 1024
+/// MAX_PROVENANCE_TOTAL_BYTES bounds total provenance reads at 64 MiB.
+pub const MAX_PROVENANCE_TOTAL_BYTES: u64 = 64 * 1024 * 1024
+/// MAX_REVIEWED_DEPOTS caps reviewed Steam depot manifest identities.
+pub const MAX_REVIEWED_DEPOTS: u64 = 64
+
+/// ProvenanceError explains why stock configuration provenance verification failed.
+@derive(Eq)
+pub struct ProvenanceError {
+    /// message explains the refusal.
+    pub message: str,
+}
+
+/// prov_err constructs a ProvenanceError from message.
+priv fn prov_err(message: str) -> ProvenanceError { ProvenanceError { message: message.clone() } }
+
+/// ProvenanceStamp identifies one file state for TOCTOU-safe provenance checks.
+@derive(Copy, Eq)
+pub struct ProvenanceStamp {
+    /// dev is the device id.
+    pub dev: u64,
+    /// ino is the inode id.
+    pub ino: u64,
+    /// size is the byte length.
+    pub size: u64,
+    /// mtime_ns is the modification time in nanoseconds.
+    pub mtime_ns: i64,
+}
+
+/// ProvenanceHost abstracts bounded, stamped file reads for pure provenance verification.
+pub trait ProvenanceHost {
+    /// rt_prov_stamp returns the current ProvenanceStamp for path.
+    fn rt_prov_stamp(mut host: Self, path: str) -> ProvenanceStamp fails { ProvenanceError }
+    /// rt_prov_read reads up to limit bytes from path.
+    fn rt_prov_read(mut host: Self, path: str, limit: u64) -> Vec<u8> fails { ProvenanceError }
+}
+
+/// is_stock_config_path reports whether a normalized game path is a tracked stock config file.
+pub fn is_stock_config_path(path: str) -> bool {
+    let lower = std.text.lower(path.replace("\\", "/"))
+    if lower == "game/citadel/gameinfo.gi" { return true }
+    (lower.starts_with("game/citadel/cfg/") && lower.len() > 17)
+        || (lower.starts_with("game/core/cfg/") && lower.len() > 14)
+}
+
+/// is_video_resource reports whether a relative path is one of the tracked video defaults files.
+pub fn is_video_resource(relative: str) -> bool {
+    let lower = std.text.lower(relative.replace("\\", "/"))
+    lower == "cfg/video_version.txt"
+        || lower == "cfg/video_defaults_0.txt"
+        || lower == "cfg/video_defaults_1.txt"
+        || lower == "cfg/video_defaults_2.txt"
+        || lower == "cfg/video_defaults_3.txt"
+}
+
+/// read_stamped_bounded reads path within limit while checking before/after stamps match.
+pub fn read_stamped_bounded<H: ProvenanceHost>(
+    mut host: H, path: str, limit: u64,
+) -> (Vec<u8>, ProvenanceStamp) fails { ProvenanceError } {
+    // Reject non-absolute or oversized paths before reading.
+    if !path.starts_with("/") && !(path.len() >= 3 && path.byte(1) == ':') {
+        fail prov_err("Linked or relative stock provenance path")
+    }
+    let before = host.rt_prov_stamp(path)?
+    if before.size > limit { fail prov_err("Oversized or non-file stock provenance input") }
+
+    // Read bytes and verify the stamp did not change concurrently.
+    let bytes = host.rt_prov_read(path, limit)?
+    let after = host.rt_prov_stamp(path)?
+    if bytes.len() > limit || bytes.len() != before.size || before != after {
+        fail prov_err("Stock provenance input changed while reading")
+    }
+    (bytes, before)
+}
+
+/// parse_unique_json_object parses JSON bytes while rejecting duplicate keys at any object level.
+pub fn parse_unique_json_object(raw: [u8]) -> std.json.Value fails { ProvenanceError } {
+    let doc = try { std.json.decode_bytes<std.json.Value>(raw)? } catch {
+        std.json.Bad { .. } => fail prov_err("Stock provenance JSON is invalid"),
+    }
+    if !doc.is_object() { fail prov_err("Stock provenance JSON must be an object") }
+    check_unique_keys(doc)?
+    doc
+}
+
+/// check_unique_keys recursively rejects duplicate member names inside JSON objects.
+priv fn check_unique_keys(value: std.json.Value) fails { ProvenanceError } {
+    if value is .Object { keys, values } {
+        let seen: Set<str> = Set.new()
+        for i in 0..keys.len() {
+            if !seen.insert(keys[i].clone()) { fail prov_err("Duplicate stock provenance JSON key") }
+            check_unique_keys(values[i])?
+        }
+        return
+    }
+    if value is .List { items } {
+        for i in 0..items.len() { check_unique_keys(items[i])? }
+    }
+}

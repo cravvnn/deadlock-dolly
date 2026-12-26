@@ -1,0 +1,82 @@
+namespace dolly_replay.ipc
+
+/// Claimed is a record that the client has taken out of the ring.
+@derive(Eq)
+pub struct Claimed {
+    /// envelope describes the record.
+    pub envelope: dolly_replay.stream.Envelope,
+    /// frame holds the record as a replay file stores it, without compression.
+    pub frame: Vec<u8>,
+}
+
+/// FrameHeader is the start of a frame.
+@derive(Copy, Eq)
+pub struct FrameHeader {
+    /// kind says what the payload holds, such as dolly_replay.demofile.PACKET.
+    pub kind: u32,
+    /// demo_tick is the demo tick.
+    pub demo_tick: u32,
+    /// payload is the place of the payload in the frame. It goes on to the end.
+    pub payload: u64,
+}
+
+/// attach tells the server that the client reads from the ring now.
+/// The offset is the client's position in the stub, or zero when it is unknown. The demo tick is the one that it was at.
+pub fn SharedRing.attach<M: Memory>(mut ring: SharedRing<M>, offset: u64, demo_tick: Option<u32>) {
+    ring.memory.store_u64(AT_ATTACH_OFFSET, offset)
+    ring.memory.store_u32(AT_ATTACH_DEMO_TICK, demo_tick ?? NO_TICK)
+    ring.memory.set_bits(AT_FLAGS, STREAM_ATTACHED)
+}
+
+/// claim takes the oldest record that nobody has claimed, or returns none when there is none.
+/// The game's client is native code that follows the same steps.
+pub fn SharedRing.claim<M: Memory>(mut ring: SharedRing<M>) -> Option<Claimed> {
+    while true {
+        // The server can discard the record at any time, so its size can be nonsense.
+        let read_pos = ring.memory.load_u64(AT_READ_POS)
+        let write_pos = ring.memory.load_u64(AT_WRITE_POS)
+        if read_pos >= write_pos { return .None }
+        let head = get(ring, read_pos, ENVELOPE_BYTES)
+        let size = std.bytes.load_u32_le(head, 0).to_u64()
+        if size < ENVELOPE_BYTES || size > write_pos - read_pos {
+            if ring.memory.load_u64(AT_READ_POS) == read_pos { return .None }
+            continue
+        }
+
+        // Only a record that is still there after the copy counts.
+        let frame = get(ring, read_pos + ENVELOPE_BYTES, size - ENVELOPE_BYTES)
+        if !ring.memory.swap_u64(AT_READ_POS, read_pos, read_pos + record_size(frame.len())) { continue }
+        let envelope = dolly_replay.stream.Envelope {
+            server_tick: std.bytes.load_u32_le(head, 4), replay_tick: std.bytes.load_u32_le(head, 8),
+            replay_time: std.f32.from_bits(std.bytes.load_u32_le(head, 12)), seek_seq: std.bytes.load_u32_le(head, 16),
+            flags: std.bytes.load_u32_le(head, 20),
+        }
+        report(mut ring, envelope, frame)
+        return .Some(Claimed { envelope, frame })
+    }
+    .None
+}
+
+/// report tells the server where the client is.
+priv fn report<M: Memory>(mut ring: SharedRing<M>, envelope: dolly_replay.stream.Envelope, frame: [u8]) {
+    // The demo tick is in the frame only.
+    ring.memory.store_u32(AT_HANDED_SERVER_TICK, envelope.server_tick)
+    ring.memory.store_u32(AT_ACTIVE_REPLAY_TICK, envelope.replay_tick)
+    ring.memory.store_u32(AT_ACTIVE_REPLAY_TIME, envelope.replay_time.to_bits())
+    ring.memory.store_u32(AT_ACTIVE_SEEK_SEQ, envelope.seek_seq)
+    ring.memory.store_u32(AT_RECORDS_HANDED, ring.memory.load_u32(AT_RECORDS_HANDED).wrapping_add(1))
+    if read_header(frame) is .Some(header) { ring.memory.store_u32(AT_HANDED_DEMO_TICK, header.demo_tick) }
+}
+
+/// read_header reads the start of a frame. It returns none when a number is malformed or the payload has another size than the frame says.
+pub fn read_header(frame: [u8]) -> Option<FrameHeader> {
+    // Three numbers come before the payload.
+    let r = dolly_replay.bitio.BitReader.new(frame)
+    let .Ok(kind) = try r.read_uvarint64() else { return .None }
+    let .Ok(demo_tick) = try r.read_uvarint64() else { return .None }
+    let .Ok(size) = try r.read_uvarint64() else { return .None }
+
+    // The payload must fill the rest.
+    if kind > 0xFFFFFFFF || demo_tick > 0xFFFFFFFF || size != r.remaining() / 8 { return .None }
+    .Some(FrameHeader { kind: kind.to_u32(), demo_tick: demo_tick.to_u32(), payload: r.pos() / 8 })
+}

@@ -1,0 +1,143 @@
+namespace dolly_anim.face
+
+/// HEAD_TURN_NAMES lists the addresses in small letters that hold the pitch, yaw and roll of the head in degrees.
+priv const HEAD_TURN_NAMES: [str; 3] = ["hrt", "headrotate", "headrotation"]
+/// HEAD_PLACE_NAMES lists the addresses in small letters that hold the position of the head in centimeters.
+priv const HEAD_PLACE_NAMES: [str; 5] = ["ht", "headtranslate", "headtranslation", "headpos", "headposition"]
+/// PACKED_NAMES lists the addresses in small letters that hold every blend shape in order, and perhaps the angles.
+priv const PACKED_NAMES: [str; 4] = ["livelink", "arkit", "blendshapes", "face"]
+
+/// FaceSource is the protocol that brought a reading.
+@derive(Eq)
+pub enum FaceSource {
+    /// Osc is an app that sends OSC messages.
+    Osc,
+    /// LiveLink is Live Link Face with its own packets.
+    LiveLink {
+        /// subject is the name that the person gave the face in the app, which may be empty.
+        subject: str,
+    },
+}
+
+/// label returns the name shown to the user.
+pub fn FaceSource.label(source: FaceSource) -> str {
+    match source {
+        .Osc => "OSC",
+        .LiveLink { subject } => if subject.is_empty() { "LiveLink" } else { "LiveLink ($subject)" },
+    }
+}
+
+/// decode_face returns the reading of one packet from a phone and its protocol. An OSC packet about something else gives an empty reading.
+pub fn decode_face(data: [u8]) -> (FaceReading, FaceSource) fails { FaceError } {
+    if data.len() == 0 || data.len() > MAX_PACKET { fail invalid("Datagram size out of bounds") }
+    if data[0] == 0x2F || is_bundle(data) { return (read_messages(decode_osc(data)?), FaceSource.Osc) }
+    let (reading, subject) = decode_live_link(data)?
+    (reading, FaceSource.LiveLink { subject })
+}
+
+/// read_messages returns what OSC messages say about a face. A later message replaces the channels of an earlier one, and messages about other things are ignored.
+pub fn read_messages(messages: [OscMessage]) -> FaceReading {
+    // Look at the last part of each address.
+    let reading = FaceReading {}
+    for message in messages {
+        let parts = message.address.split("/")
+        let leaf = parts[parts.len() - 1]
+        let name = std.text.ascii_lower_str(leaf)
+
+        // Read the form that the address stands for.
+        if leaf == "W" {
+            read_indexed(mut reading, message.args)
+        } else if is_listed(HEAD_TURN_NAMES, name) {
+            read_head_turn(mut reading, message.args)
+        } else if is_listed(HEAD_PLACE_NAMES, name) {
+            read_head_place(mut reading, message.args)
+        } else if is_listed(PACKED_NAMES, name) {
+            read_packed(mut reading, message.args)
+        } else if Channel.from_name(name) is .Some(channel) {
+            read_single(mut reading, channel, message.args)
+        }
+    }
+    reading
+}
+
+/// is_listed reports whether a list holds a name.
+priv fn is_listed(names: [str], name: str) -> bool {
+    for known in names {
+        if known == name { return true }
+    }
+    false
+}
+
+/// number_of returns the value of a number, or none for any other argument. A flag is not a number.
+priv fn number_of(arg: OscValue) -> Option<f64> {
+    match arg {
+        .Int { value } => .Some(value.to_f64()),
+        .Real { value } => .Some(value),
+        _ => .None,
+    }
+}
+
+/// first_three returns the first three arguments, which must all be finite numbers.
+priv fn first_three(args: [OscValue]) -> Option<[f64; 3]> {
+    if args.len() < 3 { return .None }
+    let out: [f64; 3] = [0.0; 3]
+    for at in 0..3 {
+        let .Some(value) = number_of(args[at]) else { return .None }
+        if !value.is_finite() { return .None }
+        out[at] = value
+    }
+    .Some(out)
+}
+
+/// read_indexed reads one blend shape that a message names by its position.
+priv fn read_indexed(mut reading: FaceReading, args: [OscValue]) {
+    if args.len() < 2 { return }
+    let .Int { value: index } = args[0] else { return }
+    let .Some(value) = number_of(args[1]) else { return }
+    if index >= 0 && index.to_u64() < BLEND_SHAPES && value.is_finite() { reading.values[index.to_u64()] = .Some(clamped(value, 0.0, 1.0)) }
+}
+
+/// read_head_turn reads the pitch, yaw and roll of the head.
+priv fn read_head_turn(mut reading: FaceReading, args: [OscValue]) {
+    let .Some(turn) = first_three(args) else { return }
+    reading.set(.HeadPitch, turn[0])
+    reading.set(.HeadYaw, turn[1])
+    reading.set(.HeadRoll, turn[2])
+}
+
+/// read_head_place reads the position of the head.
+priv fn read_head_place(mut reading: FaceReading, args: [OscValue]) {
+    let .Some(place) = first_three(args) else { return }
+    reading.set(.HeadX, clamped(place[0], -200.0, 200.0))
+    reading.set(.HeadY, clamped(place[1], -200.0, 200.0))
+    reading.set(.HeadZ, clamped(place[2], -300.0, 300.0))
+}
+
+/// read_packed reads a message with every blend shape in order, which the angles in radians may follow.
+priv fn read_packed(mut reading: FaceReading, args: [OscValue]) {
+    // Collect the numbers.
+    let numbers: Vec<f64> = []
+    for arg in args {
+        if number_of(arg) is .Some(value) { numbers.push(value) }
+    }
+    if numbers.len() < BLEND_SHAPES { return }
+
+    // Keep an angle that is not finite as it was.
+    for at in 0..BLEND_SHAPES { reading.values[at] = .Some(clamped(numbers[at], 0.0, 1.0)) }
+    if numbers.len() < BLEND_SHAPES + ANGLES { return }
+    for at in BLEND_SHAPES..BLEND_SHAPES + ANGLES {
+        if numbers[at].is_finite() { reading.values[at] = .Some(degrees(numbers[at])) }
+    }
+}
+
+/// read_single reads the channel that a message is named after from its first number. Angles arrive in radians.
+priv fn read_single(mut reading: FaceReading, channel: Channel, args: [OscValue]) {
+    for arg in args {
+        let .Some(value) = number_of(arg) else { continue }
+        if !value.is_finite() { return }
+        let at = channel.index()
+        let changed = if at < BLEND_SHAPES { clamped(value, 0.0, 1.0) } else if at < BLEND_SHAPES + ANGLES { degrees(value) } else { clamped(value, -300.0, 300.0) }
+        reading.set(channel, changed)
+        return
+    }
+}

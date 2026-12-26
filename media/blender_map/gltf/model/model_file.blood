@@ -1,0 +1,151 @@
+namespace dolly_media.blender_map.gltf
+
+/// ModelFile is a GLB file: a glTF document and its values in one file.
+priv struct ModelFile {
+    /// document is the glTF document.
+    document: std.json.Value,
+    /// rest holds the bytes after the document.
+    rest: Vec<u8>,
+}
+
+/// document_length returns the length of the document from the first 20 bytes of a GLB file, or none for another file.
+priv fn document_length(start: [u8]) -> Option<u64> {
+    if start.len() < 20 || !std.bytes.starts_with(start, std.bytes.of_str("glTF")) { return .None }
+    .Some(std.bytes.load_u32_le(start, 12).to_u64())
+}
+
+/// parse reads a GLB file, or returns none if it is damaged.
+priv fn ModelFile.parse(bytes: [u8]) -> Option<ModelFile> {
+    // The document has to be whole.
+    let .Some(length) = document_length(bytes) else { return .None }
+    if bytes.len() < 20 + length { return .None }
+    let parsed: Option<std.json.Value> = (try std.json.Value.parse_bytes(bytes[20..20 + length])).ok()
+    let .Some(document) = parsed else { return .None }
+    .Some(ModelFile { document, rest: bytes[20 + length..].to_vec() })
+}
+
+/// to_bytes returns the file. Spaces fill the document up to a multiple of four.
+priv fn ModelFile.to_bytes(file: ModelFile) -> Vec<u8> {
+    // Write the document first to know its length.
+    let text = std.json.encode(file.document)
+    while text.len() % 4 != 0 { text.push(" ") }
+
+    // Write the header.
+    let out = std.bytes.Bytes.with_capacity(20 + text.len() + file.rest.len())
+    out.push_str("glTF")
+    out.push_u32_le(2)
+    out.push_u32_le((20 + text.len() + file.rest.len()).to_u32())
+
+    // Write the document and the rest.
+    out.push_u32_le(text.len().to_u32())
+    out.push_str("JSON")
+    out.push_str(text)
+    out.push_bytes(file.rest)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// is_ready_model says whether a GLB file is whole and has the marks that clean_model adds. It reads only the document.
+pub fn is_ready_model(path: str) -> bool needs { std.sys.Fs } {
+    // Read the length, then the document.
+    let start: Option<Vec<u8>> = (try dolly_media.vpk_particles.read_range(path, 0, 20)).ok()
+    let .Some(length) = document_length(start ?? []) else { return false }
+    let text: Option<Vec<u8>> = (try dolly_media.vpk_particles.read_range(path, 20, length)).ok()
+    let parsed: Option<std.json.Value> = (try std.json.Value.parse_bytes(text ?? [])).ok()
+
+    // Files of older versions lack the mark.
+    let .Some(document) = parsed else { return false }
+    if document.get_view("extras") is .Some(extras) { has_switch(extras, "dolly_rig_glb_v1") } else { false }
+}
+
+/// clean_model returns a GLB file without the parts that make a hero glow, or none for a damaged file.
+/// It marks the meshes that the game hides at first, and the file itself.
+pub fn clean_model(bytes: [u8], hidden: Set<u64>) -> Option<Vec<u8>> fails { dolly_media.blender_map.MapError } {
+    // Clean the materials.
+    let .Some(file) = ModelFile.parse(bytes) else { return .None }
+    let materials: Vec<std.json.Value> = []
+    for i in 0..list_length(file.document, "materials") { materials.push(clean_material(entry(file.document, "materials", i)?)) }
+    if !materials.is_empty() { file.document = with_member(file.document, "materials", list_json(materials)) }
+    for name in ["extensionsUsed", "extensionsRequired"] { file.document = without_unlit(file.document, name)? }
+
+    // Mark the hidden meshes.
+    let nodes: Vec<std.json.Value> = []
+    for i in 0..list_length(file.document, "nodes") {
+        let node = entry(file.document, "nodes", i)?
+        let is_hidden = if count_at(node, "mesh")? is .Some(mesh) { hidden.contains(mesh) } else { false }
+        nodes.push(if is_hidden { marked(node, ["dolly_hidden_default_bodygroup"]) } else { node.to_owned() })
+    }
+    if !nodes.is_empty() { file.document = with_member(file.document, "nodes", list_json(nodes)) }
+
+    // Mark the file.
+    file.document = marked(file.document, ["dolly_bodygroups_v1", "dolly_rig_glb_v1"])
+    .Some(file.to_bytes())
+}
+
+/// marked returns an object with marks in its extras.
+priv fn marked(object: std.json.Value, names: [str]) -> std.json.Value {
+    let extras = if object.get_view("extras") is .Some(found) { found.to_owned() } else { std.json.object().finish() }
+    for name in names { extras = with_member(extras, name, std.json.Value.Bool { value: true }) }
+    with_member(object, "extras", extras)
+}
+
+/// clean_material returns a material that takes its light from the scene. It glows only if the game's own material does.
+priv fn clean_material(material: std.json.Value) -> std.json.Value {
+    // The switch is among the facts that Source2Viewer adds.
+    let glows = false
+    if material.get_view("extras") is .Some(extras) {
+        if extras.get_view("vmat") is .Some(vmat) { if vmat.get_view("IntParams") is .Some(switches) { glows = has_switch(switches, "F_SELF_ILLUM") } }
+    }
+    let out = if glows { material.clone() } else { without_member(material, "emissiveFactor") }
+
+    // An unlit material ignores the lamps.
+    let .Some(extensions) = material.get_view("extensions") else { return out }
+    if extensions.get_view("KHR_materials_unlit").is_none() { return out }
+    let others = without_member(extensions, "KHR_materials_unlit")
+    if others.len() > 0 { with_member(out, "extensions", others) } else { without_member(out, "extensions") }
+}
+
+/// without_unlit returns a document whose list of extensions does not name unlit materials.
+priv fn without_unlit(document: std.json.Value, name: str) -> std.json.Value fails { dolly_media.blender_map.MapError } {
+    // An empty list is not allowed.
+    if document.get_view(name).is_none() { return document.clone() }
+    let kept: Vec<std.json.Value> = []
+    for i in 0..list_length(document, name) {
+        let extension = entry(document, name, i)?
+        if (extension.as_str() ?? "") != "KHR_materials_unlit" { kept.push(extension.to_owned()) }
+    }
+    if kept.is_empty() { without_member(document, name) } else { with_member(document, name, list_json(kept)) }
+}
+
+/// hidden_meshes returns the meshes that the game hides at first, from the text of a model's data.
+pub fn hidden_meshes(text: str) -> Set<u64> {
+    // Each mesh belongs to some groups, and the model shows some groups at first.
+    let hidden: Set<u64> = Set.new()
+    let .Some(shown_at) = value_start(text, "m_nDefaultMeshGroupMask") else { return hidden }
+    let .Some(list_at) = value_start(text, "m_refMeshGroupMasks") else { return hidden }
+    let shown = std.num.parse_u64(text[shown_at..std.text.skip_bytes(text, shown_at, { b => std.text.is_ascii_digit(b) })]) ?? 0
+    if shown == 0 || list_at >= text.len() || text.byte(list_at) != '[' { return hidden }
+
+    // Compare the groups.
+    let end = std.text.skip_bytes(text, list_at, { b => b != ']' })
+    if end == text.len() { return hidden }
+    let mesh: u64 = 0
+    let at = list_at
+    loop {
+        at = std.text.skip_bytes(text, at, { b => !std.text.is_ascii_digit(b) })
+        if at >= end { break }
+        let stop = std.text.skip_bytes(text, at, { b => std.text.is_ascii_digit(b) })
+        let groups = std.num.parse_u64(text[at..stop]) ?? 0
+        if groups != 0 && groups & shown == 0 { let _ = hidden.insert(mesh) }
+        mesh += 1
+        at = stop
+    }
+    hidden
+}
+
+/// value_start returns where the value after a name and an equals sign starts.
+priv fn value_start(text: str, name: str) -> Option<u64> {
+    let .Some(found) = std.text.find_sub_in(text, 0, text.len(), name) else { return .None }
+    let sign = std.text.skip_bytes(text, found + name.len(), { b => b == ' ' || b == '\t' || b == '\r' || b == '\n' })
+    if sign >= text.len() || text.byte(sign) != '=' { return .None }
+    .Some(std.text.skip_bytes(text, sign + 1, { b => b == ' ' || b == '\t' || b == '\r' || b == '\n' }))
+}

@@ -1,0 +1,63 @@
+namespace dolly_anim.takes
+
+/// Gait is how a hero moves.
+@derive(Copy, Eq)
+pub enum Gait {
+    /// Idle stands still.
+    Idle,
+    /// Walk moves slowly.
+    Walk,
+    /// Run moves at the usual speed.
+    Run,
+    /// Sprint moves fast.
+    Sprint,
+    /// Air jumps or falls.
+    Air,
+    /// Crouch stays low.
+    Crouch,
+}
+
+/// GaitLimits holds the highest speed of each gait in units per second. A faster hero sprints.
+@derive(Copy, Eq)
+pub struct GaitLimits {
+    /// idle is the highest speed of a hero that counts as standing.
+    pub idle: f64 = 25.0,
+    /// walk is the highest speed of a walk.
+    pub walk: f64 = 180.0,
+    /// run is the highest speed of a run.
+    pub run: f64 = 360.0,
+}
+
+/// name returns the name of the gait in the path of a clip.
+pub fn Gait.name(gait: Gait) -> str {
+    match gait {
+        .Idle => "idle",
+        .Walk => "walk",
+        .Run => "run",
+        .Sprint => "sprint",
+        .Air => "air",
+        .Crouch => "crouch",
+    }
+}
+
+/// repeats reports whether the clip of the gait starts over while the gait lasts. A jump plays once.
+pub fn Gait.repeats(gait: Gait) -> bool { gait != .Air }
+
+/// clip_words returns the parts of file names that the clips of the gait have, best first.
+priv fn clip_words(gait: Gait) -> Vec<str> {
+    match gait {
+        .Idle => ["stand_idle", "combat_idle", "idle_stand", "idle"],
+        .Walk => ["walk_f", "walk_fwd", "walk_forward", "walk", "jog"],
+        .Run => ["run_f", "run_fwd", "run_forward", "run", "sprint"],
+        .Sprint => ["sprint_f", "sprint_fwd", "sprint", "run_fast", "run_f", "run"],
+        .Air => ["jump_loop", "jump", "air_loop", "air", "fall"],
+        .Crouch => ["crouch_idle", "crouch_walk", "crouch"],
+    }
+}
+
+/// gait returns how the hero moves.
+pub fn HeroSample.gait(sample: HeroSample, limits: GaitLimits) -> Gait {
+    if !sample.is_grounded { return .Air }
+    if sample.is_crouching { return .Crouch }
+    if sample.speed <= limits.idle { .Idle } else if sample.speed <= limits.walk { .Walk } else if sample.speed <= limits.run { .Run } else { .Sprint }
+}

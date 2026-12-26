@@ -1,0 +1,62 @@
+namespace dolly_bridge
+
+/// NativeError says why the game's camera did not do what Dolly asked.
+@derive(Eq)
+pub enum NativeError {
+    /// Refused means that the session cannot do it now.
+    Refused(str),
+    /// Invalid means that a value from Dolly is wrong.
+    Invalid(str),
+    /// StatusBusy means that the game was writing its report during every read, so the caller can try again.
+    StatusBusy(str),
+    /// EditorStatusBusy means the same for the editor's report.
+    EditorStatusBusy(str),
+}
+
+/// message returns the text for the user.
+pub fn NativeError.message(error: NativeError) -> str {
+    match error {
+        .Refused(message) | .Invalid(message) | .StatusBusy(message) | .EditorStatusBusy(message) => message.clone(),
+    }
+}
+
+/// is_busy reports whether another try can succeed at once.
+pub fn NativeError.is_busy(error: NativeError) -> bool { error is .StatusBusy(_) || error is .EditorStatusBusy(_) }
+
+/// or_invalid returns a result and turns its error into one for a wrong value.
+priv fn or_invalid<T>(move result: Result<T, BridgeError>) -> T fails { NativeError } {
+    match move result {
+        .Ok(value) => value,
+        .Err(error) => { fail NativeError.Invalid(error.message.clone()) },
+    }
+}
+
+/// or_refused returns a result and turns its error into one for a report that this version does not know.
+priv fn or_refused<T>(move result: Result<T, BridgeError>) -> T fails { NativeError } {
+    match move result {
+        .Ok(value) => value,
+        .Err(error) => { fail NativeError.Refused(error.message.clone()) },
+    }
+}
+
+/// Reading is one part of the game's report. A part that fails does not hide the others.
+@derive(Eq)
+pub enum Reading<T> {
+    /// Found holds what the game reported.
+    Found(T),
+    /// Missing means that the game has not reported it, such as an older game module.
+    Missing,
+    /// Failed says why the report cannot be read.
+    Failed(str),
+}
+
+/// reading_of returns a result as a part of a report.
+priv fn reading_of<T>(move result: Result<Option<T>, NativeError>) -> Reading<T> {
+    match move result {
+        .Ok(found) => match move found {
+            .Some(value) => Reading.Found(move value),
+            .None => Reading.Missing,
+        },
+        .Err(error) => Reading.Failed(error.message()),
+    }
+}

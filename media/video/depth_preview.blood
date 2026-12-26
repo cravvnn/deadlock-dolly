@@ -1,0 +1,74 @@
+namespace dolly_media.video
+
+/// DepthPreview is the gray video that shows depth. The recorder writes its raw pixels, and FFmpeg makes a video of them.
+@derive(Eq)
+pub struct DepthPreview {
+    /// source is the file with the raw pixels, one byte each.
+    pub source: str,
+    /// width is the width of the picture in pixels.
+    pub width: u64,
+    /// height is the height of the picture in pixels.
+    pub height: u64,
+}
+
+/// find returns the raw pixels in a depth folder. The file name holds the size, such as "preview_1920x1080.raw".
+pub fn DepthPreview.find(folder: str) -> Option<DepthPreview> needs { std.sys.Fs } {
+    let entries = (try std.sys.Fs.list(folder)).ok() ?? []
+    for entry in entries {
+        if !entry.name.starts_with("preview_") || !entry.name.ends_with(".raw") { continue }
+        let size = entry.name["preview_".len()..entry.name.len() - ".raw".len()].clone()
+        let sides = std.text.split(size, "x")
+        if sides.len() != 2 { continue }
+        let (width, height) = (pixel_count(sides[0]), pixel_count(sides[1]))
+        if width > 0 && height > 0 { return .Some(DepthPreview { source: std.path.join(folder, entry.name), width, height }) }
+    }
+    .None
+}
+
+/// pixel_count reads a number of pixels. Other text gives zero.
+priv fn pixel_count(text: str) -> u64 {
+    let is_number = !text.is_empty() && text.len() <= 9 && std.text.skip_bytes(text, 0, { b => std.text.is_ascii_digit(b) }) == text.len()
+    if is_number { std.num.parse_u64(text) ?? 0 } else { 0 }
+}
+
+/// target returns the video to write beside the raw pixels. Lossless video needs MKV.
+pub fn DepthPreview.target(preview: DepthPreview, options: VideoOptions) -> str {
+    std.path.join(folder_of(preview.source), if options.recorded_codec() == .Lossless { "preview.mkv" } else { "preview.mp4" })
+}
+
+/// command returns the FFmpeg command that makes the video.
+pub fn DepthPreview.command(preview: DepthPreview, ffmpeg: str, options: VideoOptions) -> Vec<str> {
+    // Describe the raw pixels.
+    let codec = options.recorded_codec()
+    let command: Vec<str> = [
+        ffmpeg.clone(), "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pixel_format", "gray", "-video_size",
+        "${preview.width}x${preview.height}", "-framerate", "${options.fps}", "-i", preview.source.clone(), "-c:v", codec.preview_encoder(),
+    ]
+
+    // Every codec but the lossless one needs color and an even size.
+    if codec != .Lossless {
+        add_words(mut command, ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p", "-b:v", "${options.bitrate}"])
+    }
+    command.push(preview.target(options))
+    command
+}
+
+/// timeout returns how many seconds FFmpeg gets for the video.
+pub fn DepthPreview.timeout(preview: DepthPreview) -> f64 needs { std.sys.Fs } {
+    let bytes = if (try std.sys.Fs.stat(preview.source)) is .Ok(stat) { stat.len } else { 0 }
+    longer(120.0, 0.5 * (bytes / (preview.width * preview.height)).to_f64())
+}
+
+/// finish removes the raw pixels after FFmpeg made the video, and returns the video. After a failure, the raw pixels stay.
+pub fn DepthPreview.finish(preview: DepthPreview, options: VideoOptions, exit_code: i64, errors: str) -> str needs { std.sys.Fs } fails { VideoError } {
+    // Remove a video that is not usable.
+    let target = preview.target(options)
+    if !has_content(exit_code, target) {
+        let _ = try std.sys.Fs.remove(target)
+        fail VideoError.EncodeFailed { detail: last_line(errors) }
+    }
+
+    // The raw pixels are of no more use. If they cannot be removed, the video is still good.
+    let _ = try std.sys.Fs.remove(preview.source)
+    target
+}

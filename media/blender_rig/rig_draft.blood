@@ -1,0 +1,85 @@
+namespace dolly_media.blender_rig
+
+/// RigSide is a side of the hero.
+@derive(Copy, Eq)
+priv enum RigSide {
+    /// Left is the hero's left side, where x is positive.
+    Left,
+    /// Right is the hero's right side.
+    Right,
+}
+
+/// letter returns the letter at the end of the names of a side.
+priv fn letter(side: RigSide) -> str { if side == .Left { "L" } else { "R" } }
+
+/// side_color returns the color for the controls of a side.
+priv fn side_color(side: RigSide) -> RigColor { if side == .Left { .Left } else { .Right } }
+
+/// outward returns the direction away from the middle of the hero.
+priv fn outward(side: RigSide) -> Vector { Vector { x: if side == .Left { 1.0 } else { -1.0 } } }
+
+/// RigDraft is a plan that is not complete yet.
+priv struct RigDraft {
+    /// plan is the plan so far.
+    pub plan: RigPlan,
+    /// unit is the size of the hero. It is 1 for a hero of about 2.1 meters.
+    pub unit: f64,
+    /// drivers names the bone of the rig that moves each bone of the skeleton, or holds empty text.
+    pub drivers: Vec<str>,
+    /// chest is the control at the top of the spine.
+    pub chest: str = "CTRL_COG",
+    /// neck is the control of the neck, or the chest.
+    pub neck: str = "CTRL_COG",
+    /// head is the control of the head, or the neck.
+    pub head: str = "CTRL_COG",
+}
+
+/// start_draft measures the hero and starts a plan.
+priv fn start_draft(plan: RigPlan, pelvis: u64) -> RigDraft {
+    let above_pelvis = plus(plan.skeleton.bones[pelvis].head, Vector { z: 0.85 })
+    let head = if plan.skeleton.find(["head", "bip_head"]) is .Some(at) { plan.skeleton.bones[at].head } else { above_pelvis }
+    let height = if head.z + 0.25 > 1.1 { head.z + 0.25 } else { 1.1 }
+    RigDraft { plan: plan.clone(), unit: height / 2.35, drivers: ["" for _ in plan.skeleton.bones] }
+}
+
+/// place returns where a bone of the skeleton starts.
+priv fn place(draft: RigDraft, index: u64) -> Vector { draft.plan.skeleton.bones[index].head }
+
+/// add_bone adds a bone to the rig.
+priv fn add_bone(mut draft: RigDraft, move bone: RigBone) { draft.plan.bones.push(bone) }
+
+/// add_link adds a constraint to the rig.
+priv fn add_link(mut draft: RigDraft, move link: RigLink) { draft.plan.links.push(link) }
+
+/// add_switch adds a property that a person can change.
+priv fn add_switch(mut draft: RigDraft, name: str, value: f64, note: str) {
+    draft.plan.switches.push(RigSwitch { name: name.clone(), value, note: note.clone() })
+}
+
+/// bind lets a bone of the rig move a bone of the skeleton. A hidden bone between them keeps the rest pose as it was.
+/// The first bone that moves a bone of the skeleton keeps it.
+priv fn bind(mut draft: RigDraft, index: u64, driver: str, control: str) {
+    // Skip a bone that is taken.
+    if !draft.drivers[index].is_empty() { return }
+    draft.drivers[index] = driver.clone()
+    let deform = draft.plan.skeleton.bones[index].name.clone()
+    let between = "MCH_BIND_$deform"
+
+    // Tie the bones together.
+    add_bone(mut draft, RigBone { name: between.clone(), parent: driver.clone(), copied: deform.clone() })
+    add_link(mut draft, RigLink { bone: deform.clone(), target: between, kind: .CopyAll, name: "Dolly_ControlRig", switch: "dolly_rig_influence" })
+    draft.plan.binds.push(RigBind { deform, control: control.clone() })
+}
+
+/// add_limb adds a limb whose hidden parts follow the single controls or the bones that reach for the target, depending on the switch.
+priv fn add_limb(mut draft: RigDraft, move limb: RigLimb, reached: Vec<str>) {
+    for i in 0..limb.parts.len() {
+        let part = limb.parts[i].clone()
+        add_link(mut draft, RigLink { bone: part.clone(), target: limb.controls[i].clone(), kind: .CopyAll, name: "Dolly_FK" })
+        add_link(mut draft, RigLink { bone: part, target: reached[i].clone(), kind: .CopyAll, name: "Dolly_IK", switch: limb.switch.clone() })
+    }
+    draft.plan.limbs.push(limb)
+}
+
+/// has_limb says whether the rig has a limb.
+priv fn has_limb(draft: RigDraft, name: str) -> bool { draft.plan.limbs.any({ limb => limb.name == name }) }

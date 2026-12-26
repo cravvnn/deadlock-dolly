@@ -1,0 +1,43 @@
+namespace dolly_ui.shell
+
+/// SideMouseState is what the system says about the mouse at one moment.
+@derive(Copy, Eq)
+pub struct SideMouseState {
+    /// is_focused says whether the recording window has the focus.
+    pub is_focused: bool,
+    /// is_system_key_down says whether a Windows key is down.
+    pub is_system_key_down: bool = false,
+    /// is_back_down says whether the back button is down.
+    pub is_back_down: bool = false,
+    /// is_forward_down says whether the forward button is down.
+    pub is_forward_down: bool = false,
+}
+
+/// SideMouse finds presses of the side buttons on Windows, which does not send them to the window. A button counts only after it was seen up,
+/// so that a button held from before is not a press.
+@derive(Copy, Eq)
+pub struct SideMouse {
+    /// is_back_armed says whether the next press of the back button counts.
+    is_back_armed: bool = false,
+    /// is_forward_armed says whether the next press of the forward button counts.
+    is_forward_armed: bool = false,
+}
+
+/// is_input_blocked reports whether to ignore the keyboard and the mouse.
+pub fn is_input_blocked(state: SideMouseState) -> bool { !state.is_focused || state.is_system_key_down }
+
+/// observe compares the buttons with the last look and returns the new presses. The caller stops after the first press that it uses.
+pub fn SideMouse.observe(mut mouse: SideMouse, state: SideMouseState) -> Vec<KeyHit> {
+    // Forget everything while the input belongs to someone else.
+    let presses: Vec<KeyHit> = []
+    if is_input_blocked(state) {
+        mouse = SideMouse {}
+        return presses
+    }
+
+    // Report the buttons that went down.
+    if state.is_back_down && mouse.is_back_armed { presses.push(usable("Mouse4")) }
+    if state.is_forward_down && mouse.is_forward_armed { presses.push(usable("Mouse5")) }
+    mouse = SideMouse { is_back_armed: !state.is_back_down, is_forward_armed: !state.is_forward_down }
+    presses
+}

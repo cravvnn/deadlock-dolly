@@ -1,0 +1,210 @@
+namespace dolly_bridge
+
+/// CONSOLE_REPLY_BYTES is the usual size limit of a reply.
+pub const CONSOLE_REPLY_BYTES: u64 = 1048576
+/// CONSOLE_HISTORY_BYTES is how much of the recent output a diagnostic export usually has.
+pub const CONSOLE_HISTORY_BYTES: u64 = 262144
+
+/// ConsoleProtocol is how the game's console sends text.
+@derive(Copy, Eq)
+pub enum ConsoleProtocol {
+    /// VConsole wraps commands and messages in packets.
+    VConsole,
+    /// NetCon sends plain lines.
+    NetCon,
+}
+
+/// name returns the protocol's name in messages.
+priv fn ConsoleProtocol.name(protocol: ConsoleProtocol) -> str { if protocol == .VConsole { "vconsole" } else { "netcon" } }
+
+/// Console is the state of the connection to the game's console. It opens no socket and reads no clock:
+/// the caller moves the bytes and passes the time in seconds, which must never go back.
+/// The caller must also check that a replay is open before it sends a camera command.
+pub struct Console {
+    /// protocol is how the game sends text.
+    priv protocol: ConsoleProtocol,
+    /// version is the VConsole version to send.
+    priv version: u32,
+    /// limit is the largest reply in bytes. The history keeps twice as much.
+    priv limit: u64,
+    /// is_open is true while the caller has a connection.
+    priv is_open: bool,
+    /// failure says why the last connection ended.
+    priv failure: str,
+    /// packets splits VConsole bytes.
+    priv packets: VConsoleReader,
+    /// lines decodes NetCon bytes.
+    priv lines: ConsoleTextReader,
+    /// history holds the recent text by its sequence.
+    priv history: std.BTreeMap<u64, str>,
+    /// history_bytes is the size of that text.
+    priv history_bytes: u64,
+    /// sequence counts the texts.
+    priv sequence: u64,
+    /// pending is the request that waits for its reply.
+    priv pending: Option<PendingRequest>,
+    /// reply is the result of the last request until the caller takes it.
+    priv reply: Option<ConsoleReply>,
+    /// has_warnings is true once a reply contained one of the repeated warnings.
+    priv has_warnings: bool,
+}
+
+/// new_console creates the state for a protocol. A reply may have up to `limit` bytes.
+pub fn new_console(protocol: ConsoleProtocol, limit: u64, version: u32) -> Console fails { BridgeError } {
+    if limit < 1024 { fail refused("Response limit must be at least 1024 bytes.") }
+    Console {
+        protocol, version, limit, is_open: false, failure: "", packets: new_vconsole_reader(), lines: new_console_text_reader(),
+        history: std.BTreeMap.new<u64, str>(), history_bytes: 0, sequence: 0, pending: .None, reply: .None, has_warnings: false,
+    }
+}
+
+/// check_console_address returns the numeric address to connect to. Only addresses of this computer are allowed.
+pub fn check_console_address(host: str, port: u16) -> str fails { BridgeError } {
+    // Read the address.
+    let address = if host == "localhost" { "127.0.0.1" } else { host.clone() }
+    let parsed = try { std.sys.IpAddr.parse(address)? } catch {
+        std.Malformed { .. } => { fail refused("Only numeric loopback console addresses are supported.") }
+    }
+
+    // Check that it stays on this computer.
+    let is_local = match parsed {
+        .V4(ip) => ip.octets()[0] == 127,
+        .V6(ip) => ip.hi == 0 && (ip.lo == 1 || ip.lo >> 24 == 0xffff_7f),
+    }
+    if !is_local { fail refused("The dolly console must be on this computer's loopback address.") }
+    if port == 0 { fail refused("Invalid console port.") }
+    address
+}
+
+/// is_connected reports whether commands can be sent.
+pub fn Console.is_connected(console: Console) -> bool { console.is_open }
+
+/// failure returns why the connection ended, or empty text while it is open or before the first one.
+pub fn Console.failure(console: Console) -> str { console.failure.clone() }
+
+/// has_warnings reports whether replies of this connection contained the repeated replay warnings, which the replies leave out.
+pub fn Console.has_warnings(console: Console) -> bool { console.has_warnings }
+
+/// open records a new connection and forgets the text of the last one.
+pub fn Console.open(mut console: Console) {
+    // Fail what waits for the last connection.
+    console.close()
+    console.is_open = true
+    console.failure = ""
+
+    // Start with empty buffers.
+    console.packets = new_vconsole_reader()
+    console.lines = new_console_text_reader()
+    console.history = std.BTreeMap.new<u64, str>()
+    console.history_bytes = 0
+    console.sequence = 0
+    console.has_warnings = false
+}
+
+/// close records that the caller closed the connection.
+pub fn Console.close(mut console: Console) { console.end("Console connection closed.") }
+
+/// lost records that the connection failed, such as when the game closed it. It keeps the recent output.
+pub fn Console.lost(mut console: Console, reason: str) { if console.is_open { console.end(reason) } }
+
+/// end closes the connection for a reason and fails the request that waits.
+priv fn Console.end(mut console: Console, reason: str) {
+    console.is_open = false
+    console.failure = reason.clone()
+    if console.pending.is_some() { console.finish(ConsoleReply.Failed(reason.clone())) }
+}
+
+/// finish ends the request that waits.
+priv fn Console.finish(mut console: Console, move reply: ConsoleReply) {
+    console.pending = .None
+    console.reply = .Some(move reply)
+}
+
+/// encode returns the bytes of commands to send in one write, so that the game reads them together.
+priv fn Console.encode(console: Console, commands: [str]) -> Vec<u8> fails { BridgeError } {
+    let out: Vec<u8> = []
+    for command in commands {
+        let packet = encode_command(command, console.version)?
+        if console.protocol == .VConsole { out.push_bytes(packet) } else { out.push_bytes(std.bytes.of_str("${command}\n")) }
+    }
+    if !console.is_open { fail refused(if console.failure.is_empty() { "Console is not connected." } else { console.failure.clone() }) }
+    out
+}
+
+/// send returns the bytes that run a command without waiting for a reply.
+pub fn Console.send(console: Console, command: str) -> Vec<u8> fails { BridgeError } { console.encode([command.clone()])? }
+
+/// begin starts a request at the time `now` and returns the bytes to send. `nonce` holds 24 random bytes.
+/// Only one request can wait at a time. Text that arrived before it never counts as its reply.
+pub fn Console.begin(mut console: Console, move request: ConsoleRequest, nonce: [u8], now: f64) -> Vec<u8> fails { BridgeError } {
+    // Prepare the request.
+    if console.pending.is_some() || console.reply.is_some() { fail refused("Another console request is not finished.") }
+    let pending = new_pending_request(move request, nonce, now)?
+
+    // Keep it only when its commands can be sent.
+    let bytes = console.encode(pending.commands())?
+    console.pending = .Some(move pending)
+    bytes
+}
+
+/// receive adds bytes from the game and returns their text, which a caller can save to a transcript.
+/// When the bytes are invalid, it ends the connection, so the caller must close its socket if `is_connected` becomes false.
+pub fn Console.receive<L: LegacyText>(mut console: Console, data: [u8], legacy: L) -> str {
+    // Decode the text.
+    if !console.is_open { return "" }
+    let texts: Vec<str> = []
+    if console.protocol == .NetCon { texts.push(console.lines.feed(data, legacy)) } else {
+        let packets = try { console.packets.feed(data)? } catch {
+            BridgeError { message } => {
+                console.end(message)
+                return ""
+            }
+        }
+        for packet in packets { texts.push(decode_console_text(packet, legacy)) }
+    }
+
+    // Keep it for diagnostics.
+    for text in texts { console.remember(text) }
+    let chunk = std.text.join(texts, "")
+
+    // Add it to the reply.
+    if console.pending.take() is .Some(pending) {
+        let reply = pending.add(chunk, console.limit)
+        if pending.filter.is_used { console.has_warnings = true }
+        console.pending = .Some(move pending)
+        if reply is .Some(done) { console.finish(done) }
+    }
+    chunk
+}
+
+/// remember adds text to the history and drops the oldest text when there is too much.
+priv fn Console.remember(mut console: Console, text: str) {
+    // Add the text.
+    if text.is_empty() { return }
+    console.sequence += 1
+    console.history_bytes += text.len()
+    console.history.insert(console.sequence, text.clone())
+
+    // The oldest text has the lowest sequence.
+    while console.history_bytes > console.limit * 2 {
+        let oldest = console.sequence + 1 - console.history.len()
+        if console.history.remove(oldest) is .Some(old) { console.history_bytes -= old.len() }
+    }
+}
+
+/// poll returns the result of the request once it ended, and fails the request when its time ran out.
+pub fn Console.poll(mut console: Console, now: f64) -> Option<ConsoleReply> {
+    if console.pending is .Some(pending) { if now >= pending.deadline { console.finish(pending.timed_out(console.protocol.name())) } }
+    console.reply.take()
+}
+
+/// next_deadline returns when the caller must call `poll` next, if a request waits.
+pub fn Console.next_deadline(console: Console) -> Option<f64> { if console.pending is .Some(pending) { .Some(pending.deadline) } else { .None } }
+
+/// recent_output returns the end of the received text in at most `limit` bytes.
+pub fn Console.recent_output(console: Console, limit: u64) -> str fails { BridgeError } {
+    if limit == 0 { fail refused("Console history limit must be a positive integer.") }
+    let out = ""
+    console.history.for_each({ _, text => out.push(text) })
+    text_tail(out, limit)
+}

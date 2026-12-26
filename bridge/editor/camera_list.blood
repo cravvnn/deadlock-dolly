@@ -1,0 +1,58 @@
+namespace dolly_bridge
+
+/// CAMERA_LIST_ROWS is the number of camera keys on one page of the list.
+pub const CAMERA_LIST_ROWS: u64 = 32
+
+/// CameraRow is one camera key in the game's list.
+@derive(Copy)
+pub struct CameraRow {
+    /// time is the shot time in seconds.
+    pub time: f64,
+    /// aspect_ratio is the framing width divided by its height.
+    pub aspect_ratio: f64,
+    /// roll is the roll in degrees.
+    pub roll: f64,
+    /// is_attached is true when a player carries the camera.
+    pub is_attached: bool,
+}
+
+/// CameraList is what the game's list of camera keys shows.
+pub struct CameraList {
+    /// keys lists every key of the edited camera in time order.
+    pub keys: Vec<CameraRow>,
+    /// revision identifies this version of the keys and is never zero.
+    pub revision: u32,
+    /// first is the index of the page's first key: a multiple of the page size, or where the last full page starts.
+    pub first: u32 = 0,
+    /// can_undo is true when there is an edit to undo.
+    pub can_undo: bool = false,
+    /// can_redo is true when there is an edit to redo.
+    pub can_redo: bool = false,
+}
+
+/// pack returns the message with one page of the list.
+pub fn CameraList.pack(list: CameraList, sequence: u32) -> Vec<u8> fails { BridgeError } {
+    // The page must start where the game can ask for one.
+    let first = list.first.to_u64()
+    let total = list.keys.len()
+    let is_page = first % CAMERA_LIST_ROWS == 0 || first + CAMERA_LIST_ROWS == total
+    if list.revision == 0 || first > 0 && first >= total || !is_page { fail refused("Invalid camera list page or revision") }
+
+    // Describe the page.
+    let count = std.num.min(CAMERA_LIST_ROWS, total - first)
+    let out = new_block("DLYCAMS1")
+    out.words([sequence, 1, list.revision, total.to_u32(), list.first, count.to_u32(), flag(list.can_undo, 1) | flag(list.can_redo, 2), 0])
+
+    // Write its keys, whose times must grow.
+    let previous = -1.0
+    for index in first..first + count {
+        let row = list.keys[index]
+        let is_valid = row.time.is_finite() && row.time >= 0.0 && row.time > previous && row.roll.is_finite()
+        if !is_valid || !(row.aspect_ratio >= 0.5 && row.aspect_ratio <= 4.0) { fail refused("Invalid camera list row") }
+        out.doubles([row.time, row.aspect_ratio, row.roll])
+        out.words([flag(row.is_attached, 1), 0])
+        previous = row.time
+    }
+    out.fill(40 + CAMERA_LIST_ROWS * 32)
+    out.finish()
+}

@@ -1,0 +1,143 @@
+namespace dolly_core.aov
+
+/// PROFILE_FIELDS lists the fields a saved profile may have.
+priv const PROFILE_FIELDS: [str; 9] = [
+    "beauty_hdr", "players_hdr", "normal_mode", "emission", "shadows", "include_ao_in_shadows", "compression", "multipart", "tap_mode",
+]
+
+/// ProfileError says why a saved profile was refused.
+@derive(Eq)
+pub enum ProfileError {
+    /// NotAnObject means the value is not a JSON object.
+    NotAnObject,
+    /// UnknownFields means the object has fields this version does not know.
+    UnknownFields {
+        /// names lists the fields in alphabetical order.
+        names: Vec<str>,
+    },
+    /// Unsupported means an option has a value this version does not know.
+    Unsupported {
+        /// option names the option.
+        option: str,
+        /// value is the refused text.
+        value: str,
+    },
+}
+
+/// message returns the text shown to the user.
+pub fn ProfileError.message(e: ProfileError) -> str {
+    match e {
+        .NotAnObject => "aov_profile must be a JSON object",
+        .UnknownFields { names } => "Unknown aov_profile fields: ${std.text.join(names, ", ")}",
+        .Unsupported { option, value } => "Unsupported $option: '$value'",
+    }
+}
+
+/// ProfileRecord is the saved form of a profile.
+@derive(std.Json)
+priv struct ProfileRecord {
+    /// beauty_hdr is the beauty pass option.
+    beauty_hdr: bool,
+    /// players_hdr is the players pass option.
+    players_hdr: bool,
+    /// normal_mode is the normal mode's name.
+    normal_mode: str,
+    /// emission is the emission pass option.
+    emission: bool,
+    /// shadows is the shadow pass option.
+    shadows: bool,
+    /// include_ao_in_shadows is the ambient occlusion option.
+    include_ao_in_shadows: bool,
+    /// compression is the compression's name.
+    compression: str,
+    /// multipart is the multipart option.
+    multipart: bool,
+    /// tap_mode is the tap mode's name.
+    tap_mode: str,
+}
+
+/// profile_to_json returns the saved form with every field.
+pub fn profile_to_json(p: AovProfile) -> str {
+    std.json.encode(ProfileRecord {
+        beauty_hdr: p.beauty_hdr,
+        players_hdr: p.players_hdr,
+        normal_mode: p.normal_mode.name(),
+        emission: p.emission,
+        shadows: p.shadows,
+        include_ao_in_shadows: p.include_ao_in_shadows,
+        compression: p.compression.name(),
+        multipart: p.multipart,
+        tap_mode: p.tap_mode.name(),
+    })
+}
+
+/// profile_from_json reads the saved form. Null and missing fields take the defaults, and unknown fields are refused.
+/// Options accept any JSON value and count as on unless it is false, null, zero or empty.
+pub fn profile_from_json(value: std.json.Value) -> AovProfile fails { ProfileError } {
+    // Refuse anything but the known fields.
+    if value.is_null() { return AovProfile {} }
+    let unknown = unknown_fields(value)?
+    if unknown.len() > 0 { fail ProfileError.UnknownFields { names: move unknown } }
+
+    // Read the named choices; only the normal mode is case sensitive.
+    let normal = choice_text(value, "normal_mode", "off")
+    let .Some(normal_mode) = NormalMode.from_name(normal) else { fail ProfileError.Unsupported { option: "normal_mode", value: normal } }
+    let packing = std.text.lower(choice_text(value, "compression", "zip"))
+    let .Some(compression) = ExrCompression.from_name(packing) else { fail ProfileError.Unsupported { option: "EXR compression", value: packing } }
+    let tap = std.text.lower(choice_text(value, "tap_mode", "auto"))
+    let .Some(tap_mode) = HdrTapMode.from_name(tap) else { fail ProfileError.Unsupported { option: "HDR tap_mode", value: tap } }
+
+    // Read the switches.
+    AovProfile {
+        beauty_hdr: switch_on(value, "beauty_hdr"),
+        players_hdr: switch_on(value, "players_hdr"),
+        normal_mode,
+        emission: switch_on(value, "emission"),
+        shadows: switch_on(value, "shadows"),
+        include_ao_in_shadows: switch_on(value, "include_ao_in_shadows"),
+        compression,
+        multipart: switch_on(value, "multipart"),
+        tap_mode,
+    }
+}
+
+/// unknown_fields returns an object's unknown field names in order, and fails on any other value.
+priv fn unknown_fields(value: std.json.Value) -> Vec<str> fails { ProfileError } {
+    // Collect each unknown name once.
+    let .Object { keys, .. } = value else { fail ProfileError.NotAnObject }
+    let unknown: Vec<str> = []
+    for i in 0..value.len() {
+        let name: view str = std.buf.get(keys, i)
+        if !is_profile_field(name) && !unknown.contains(name) { unknown.push(name.to_owned()) }
+    }
+
+    // List them in alphabetical order.
+    unknown.sort()
+    unknown
+}
+
+/// is_profile_field says whether a saved profile may have a field.
+priv fn is_profile_field(name: str) -> bool {
+    for field in PROFILE_FIELDS {
+        if field == name { return true }
+    }
+    false
+}
+
+/// choice_text returns a field's text, its JSON when it is not text, or `fallback` when it is missing.
+priv fn choice_text(value: std.json.Value, name: str, fallback: str) -> str {
+    let .Some(field) = value.get_view(name) else { return fallback.clone() }
+    field.as_str() ?? field.encode()
+}
+
+/// switch_on says whether an option is present and not false, null, zero or empty.
+priv fn switch_on(value: std.json.Value, name: str) -> bool {
+    let .Some(field) = value.get_view(name) else { return false }
+    match field.kind() {
+        .Null => false,
+        .Bool => field.as_bool() ?? false,
+        .Number => (field.as_f64() ?? 1.0) != 0.0,
+        .Str => field.as_str() is .Some(text) && !text.is_empty(),
+        .Array | .Object => field.len() > 0,
+    }
+}

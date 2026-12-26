@@ -1,0 +1,49 @@
+namespace dolly_bridge
+
+/// CinematicRequest names a request of the game to prepare the shot. The game waits for the answer with the same numbers.
+@derive(Copy, Eq)
+pub struct CinematicRequest {
+    /// token is the number of the request and is never zero.
+    pub token: u32,
+    /// identity is the state of the shot that the game wants to play.
+    pub identity: ShotIdentity,
+}
+
+/// prepare_cinematic moves the replay to the start of the shot, so that the game can play it.
+priv fn prepare_cinematic<H: EditorHost>(mut host: H, mut state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // The person must have seen this path.
+    let path = host.shot_path()
+    let activity = host.editor_activity()
+    let is_idle = !activity.is_path_playing && !activity.is_camera_attached
+    let is_known = is_whole_in(event.value, 1.0, 4294967295.0) && path.has_revision(pose_at(event, 0)) && path.keys.len() >= 2
+    let refusal = "Review the current path before preparing a cinematic."
+    if !is_idle || !is_known { fail refused(refusal) }
+    let .Some(identity) = path.identity else { fail refused(refusal) }
+
+    // The game shows that Dolly works on it.
+    let request = CinematicRequest { token: event.value.to_u32(), identity }
+    host.report_cinematic(request, .Preparing)
+    state.cinematic = .Some(request)
+
+    // A stage has no replay to move.
+    if activity.is_on_stage {
+        host.report_cinematic(request, .Ready)
+        return host.set_shot_time(0.0)
+    }
+    if !host.start_task(.PrepareCinematic { request }) { host.report_cinematic(request, .Failed) }
+}
+
+/// finish_cinematic tells the game whether the shot can start. `is_done` is false when the replay did not move.
+pub fn finish_cinematic<H: EditorHost>(mut host: H, state: DispatchState, request: CinematicRequest, is_done: bool) {
+    // The person can have changed the shot or stopped Dolly in the meantime.
+    let is_current = host.shot_path().identity == .Some(request.identity) && state.cinematic == .Some(request)
+    host.report_cinematic(request, if is_done && is_current { .Ready } else { .Failed })
+    if is_done && is_current { host.set_shot_time(0.0) }
+}
+
+/// cancel_cinematic tells the game that a shot will not start.
+priv fn cancel_cinematic<H: EditorHost>(mut host: H, mut state: DispatchState) {
+    let .Some(request) = state.cinematic else { return }
+    state.cinematic = .None
+    host.report_cinematic(request, .Failed)
+}

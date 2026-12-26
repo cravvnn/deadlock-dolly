@@ -1,0 +1,70 @@
+namespace dolly_media.vpk_thumbs
+
+/// MAX_WAITING is how many jobs a queue holds.
+pub const MAX_WAITING: u64 = 256
+
+/// TileJob is a tile to draw.
+@derive(Eq)
+pub struct TileJob {
+    /// path is the plain path of the effect.
+    pub path: str,
+    /// category is the group of the effect.
+    pub category: dolly_media.vpk_particles.EffectCategory,
+}
+
+/// TileQueue decides which tiles to draw next. It starts no tasks: a caller takes a job, draws the tile and reports back.
+pub struct TileQueue {
+    /// limit is how many jobs can wait.
+    priv limit: u64 = MAX_WAITING,
+    /// waiting are the jobs that nobody has taken, the oldest first.
+    priv waiting: Vec<TileJob> = [],
+    /// open are the paths of the jobs that are not finished.
+    priv open: Set<str> = Set.new<str>(),
+    /// is_closed says whether the queue has stopped.
+    priv is_closed: bool = false,
+}
+
+/// new returns an empty queue. At least one job can wait.
+pub fn TileQueue.new(limit: u64) -> TileQueue { TileQueue { limit: std.num.max(limit, 1) } }
+
+/// submit adds a job for an effect and says whether it did. It leaves out an effect that has a tile or an open job, a path that names
+/// no effect, and everything while the queue is full or closed. Refresh the cache first, or a tile of an older version counts.
+pub fn TileQueue.submit(
+    mut queue: TileQueue, cache: TileCache, effect: str, category: dolly_media.vpk_particles.EffectCategory,
+) -> bool needs { std.sys.Fs } {
+    // Check the cheap reasons before the disk.
+    let .Some(path) = (try effect_path(effect)).ok() else { return false }
+    if queue.is_closed || queue.waiting.len() >= queue.limit || queue.open.contains(path) { return false }
+    if (try cache.has(path)).ok() ?? true { return false }
+
+    // Add the job.
+    let _ = queue.open.insert(path.clone())
+    queue.waiting.push(TileJob { path, category })
+    true
+}
+
+/// request refreshes the cache, adds jobs for the effects of a list and returns how many it added.
+pub fn TileQueue.request(
+    mut queue: TileQueue, cache: TileCache, rows: [dolly_media.vpk_particles.EffectRow],
+) -> u64 needs { std.sys.Fs } fails { ThumbError } {
+    let _ = cache.refresh()?
+    let added: u64 = 0
+    for row in rows { if queue.submit(cache, row.path, row.category) { added += 1 } }
+    added
+}
+
+/// next takes the oldest job. Call finish after it, whether or not the tile could be drawn.
+pub fn TileQueue.next(mut queue: TileQueue) -> Option<TileJob> { (try queue.waiting.remove(0)).ok() }
+
+/// finish closes a job, so that its effect can be asked for again.
+pub fn TileQueue.finish(mut queue: TileQueue, job: TileJob) { let _ = queue.open.remove(job.path) }
+
+/// is_idle says whether every job is finished.
+pub fn TileQueue.is_idle(queue: TileQueue) -> bool { queue.open.is_empty() }
+
+/// close drops the waiting jobs and refuses new ones. A job that was taken can still finish.
+pub fn TileQueue.close(mut queue: TileQueue) {
+    queue.is_closed = true
+    for job in queue.waiting { let _ = queue.open.remove(job.path) }
+    queue.waiting = []
+}

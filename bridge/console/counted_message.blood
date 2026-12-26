@@ -1,0 +1,20 @@
+namespace dolly_bridge
+
+/// CountedMessage is a message with a number in it, such as "Removed hidden flags from 12 cvars".
+pub struct CountedMessage {
+    /// before is the text before the number.
+    pub before: str,
+    /// after is the text after the number, which ends a word.
+    pub after: str,
+}
+
+/// is_in reports whether a text contains the message with any number.
+pub fn CountedMessage.is_in(message: CountedMessage, text: str) -> bool {
+    let at: u64 = 0
+    while find_after(text, message.before, at) is .Some(found) {
+        at = found + message.before.len()
+        let end = skip_digits(text, at)
+        if end > at && std.text.matches_at(text, end, message.after) && is_word_edge(text, end + message.after.len()) { return true }
+    }
+    false
+}

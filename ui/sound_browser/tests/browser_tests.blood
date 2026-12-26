@@ -1,0 +1,126 @@
+namespace dolly_ui.sound_browser
+
+/// sample_heroes lists the heroes of the sample.
+priv const SAMPLE_HEROES: [(str, str); 2] = [("haze", "Haze"), ("vindicta", "Vindicta")]
+
+/// ready_browser returns a window whose list shows two conversations with 2 and 3 lines. The first one is open.
+priv fn ready_browser() -> SoundBrowser {
+    let browser = SoundBrowser.new(1.0)
+    browser.list.resize(300.0, 200.0)
+    browser.script.resize(416.0, 200.0)
+    browser.tracks.resize(1136.0, TRACK_HEIGHT)
+    browser.show_track(.Some(sample_track()), 0.0)
+    let _ = browser.load(.Ready { sounds: 1234, conversations: 1002 }, SAMPLE_HEROES)
+    browser.show_results(current_request(browser), .Conversations([sample_talk("c1", 2), sample_talk("c2", 3)]))
+    browser
+}
+
+/// sound_browser returns a window whose list shows a voice line and the sound of a gun. The line is open.
+priv fn sound_browser() -> SoundBrowser {
+    let browser = ready_browser()
+    let _ = browser.choose_category(.Voicelines)
+    browser.show_results(current_request(browser), .Sounds([sample_line("c2", 2), sample_shot()]))
+    browser
+}
+
+test "the window says how far the sounds are" {
+    // Go through each state.
+    let browser = SoundBrowser.new(1.0)
+    assert browser.catalog().pill() == "Indexing…" && browser.count() == "Indexing stock sounds…"
+    assert browser.load(.Missing, []).is_empty() && browser.catalog().pill() == "VPK missing"
+    assert browser.count() == "Set your Deadlock folder in Settings to browse stock sounds."
+    assert browser.load(.Failed("no such file"), []).is_empty() && browser.catalog().pill() == "Index failed"
+    assert browser.count() == "Could not read stock VPK: no such file" && browser.type_query("haze").is_empty()
+
+    // Search once they are ready.
+    let commands = browser.load(.Ready { sounds: 1234, conversations: 1002 }, SAMPLE_HEROES)
+    assert commands == [.Search(SearchRequest { category: .Conversations, text: "haze", hero: "", limit: 300 })]
+    assert browser.catalog().pill() == "1,234 sounds" && browser.count() == "0 of 1,002" && browser.heroes().0.len() == 3
+}
+
+test "each filter asks for new results" {
+    // Change one filter after the other.
+    let browser = ready_browser()
+    let request = SearchRequest { category: .Conversations, text: "", hero: "", limit: 300 }
+    request.text = "hello there"
+    assert browser.type_query("  hello there ") == [.Search(request.clone())] && browser.query() == "  hello there "
+    request.hero = "vindicta"
+    assert browser.shows_hero() && browser.choose_hero(2) == [.Search(request.clone())] && !browser.shows_hero()
+    request.category = .Weapons
+    request.limit = 400
+    assert browser.choose_category(.Weapons) == [.Search(request.clone())] && browser.switch.active == .Weapons
+
+    // Ignore choices that change nothing.
+    assert browser.choose_category(.Weapons).is_empty() && browser.choose_hero(3).is_empty() && browser.heroes().1 == 2
+
+    // Keep the hero if the new sounds include them.
+    let _ = browser.load(.Ready { sounds: 1, conversations: 1 }, [("vindicta", "Vindicta")])
+    assert browser.heroes().1 == 1
+    let _ = browser.load(.Ready { sounds: 1, conversations: 1 }, [("haze", "Haze")])
+    assert browser.heroes().1 == 0
+}
+
+test "late results of an old search do not show" {
+    let browser = ready_browser()
+    let old = current_request(browser)
+    let _ = browser.type_query("gun")
+    browser.show_results(old, .Conversations([sample_talk("c9", 1)]))
+    assert browser.results().len() == 2 && browser.count() == "2 of 1,002"
+}
+
+test "the pane shows the open row and keeps it when nothing is found" {
+    // Show the first conversation.
+    let browser = ready_browser()
+    let talk = Detail { title: "Haze ↔ Vindicta · Greeting", subtitle: "2 turns", play: "Play all", add: "Add to Voice lane" }
+    assert browser.detail() == talk && browser.list.selected() == .Some(0) && browser.script.layout().len() == 2
+
+    // Show another one.
+    assert browser.on_list(.Select(1)).is_empty() && browser.detail().subtitle == "3 turns" && browser.script.layout().len() == 3
+    let _ = browser.on_list(.Select(9))
+    assert browser.detail().subtitle == "3 turns"
+
+    // Keep it without results.
+    let _ = browser.type_query("zzz")
+    browser.show_results(current_request(browser), .Conversations([]))
+    assert browser.detail().subtitle == "3 turns" && browser.list.selected().is_none() && browser.count() == "0 of 1,002"
+}
+
+test "a sound names its hero, category and conversation" {
+    // Show a line.
+    let browser = sound_browser()
+    assert browser.detail() == Detail {
+        title: "Line 2", subtitle: "Vindicta", badge: "Vindicta · Voicelines", parent: "Part of Haze ↔ Vindicta · Greeting", play: "Play", add: "Add to Voice lane",
+    }
+    assert browser.wave() == speech_peaks("vo/c2/2", 96) && browser.count() == "2 of 1,234"
+
+    // Show a sound without a conversation.
+    let _ = browser.on_list(.Select(1))
+    assert browser.detail().parent.is_empty() && browser.detail().add == "Add to SFX lane" && browser.detail().badge == "Haze · Weapons"
+    assert browser.open_parent().is_empty()
+
+    // Show the hints before anything is open.
+    let empty = SoundBrowser.new(1.0)
+    assert empty.detail().title == "Select a conversation" && empty.open_item() == .Nothing && empty.toggle_play().is_empty() && empty.add_open().is_empty()
+}
+
+test "the link opens the conversation of a line" {
+    // Drop the filters.
+    let browser = sound_browser()
+    let _ = browser.type_query("line")
+    let _ = browser.choose_hero(1)
+    assert browser.open_parent() == [.Search(SearchRequest { category: .Conversations, text: "", hero: "", limit: 300 })] && browser.query().is_empty()
+
+    // Open the row of the conversation.
+    let found: Vec<ConversationItem> = [sample_talk("c1", 2), sample_talk("c2", 3), sample_talk("c3", 4)]
+    browser.show_results(current_request(browser), .Conversations(found.clone()))
+    assert browser.list.selected() == .Some(1) && browser.detail().subtitle == "3 turns"
+
+    // Open the first row for the next results, and when another filter comes in between.
+    browser.show_results(current_request(browser), .Conversations(found.clone()))
+    assert browser.list.selected() == .Some(0)
+    let other = sound_browser()
+    let _ = other.open_parent()
+    let _ = other.type_query("x")
+    other.show_results(current_request(other), .Conversations(found))
+    assert other.list.selected() == .Some(0)
+}

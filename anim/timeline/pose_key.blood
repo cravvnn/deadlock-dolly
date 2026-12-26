@@ -1,0 +1,54 @@
+namespace dolly_anim.timeline
+
+/// PoseKey sets the pose of a character at one time.
+@derive(Eq)
+pub struct PoseKey {
+    /// uid is the character.
+    pub uid: u32,
+    /// time is the time in seconds.
+    pub time: f64,
+    /// ease says how the pose moves on to the next key.
+    pub ease: Ease = SMOOTH,
+    /// pose holds the controls, bones, details, limb pins and root. The other parts of a pose are not animated, so they must be at rest.
+    pub pose: dolly_anim.rig.Pose,
+    /// cloth holds the cloth settings, or none when the key leaves them alone.
+    pub cloth: Option<dolly_anim.rig.Cloth> = .None,
+}
+
+impl Keyed for PoseKey {
+    /// owner returns the character.
+    fn owner(key: PoseKey) -> u32 { key.uid }
+    /// seconds returns the time.
+    fn seconds(key: PoseKey) -> f64 { key.time }
+}
+
+/// animated_pose returns the parts of a pose that a key holds. The mode, clip, cloth, mesh groups and look target are left out.
+pub fn animated_pose(pose: dolly_anim.rig.Pose) -> dolly_anim.rig.Pose {
+    dolly_anim.rig.Pose { stated_mode: .None, clip: .None, cloth: dolly_anim.rig.Cloth {}, mesh_groups: .None, look: .Camera, ..pose.clone() }
+}
+
+/// checked_pose_key returns a key in its saved form, with the number of rows that the block needs for it.
+priv fn checked_pose_key(key: PoseKey, label: str) -> (PoseKey, u64) fails { TimelineError } {
+    // Check the pose.
+    let out = key.clone()
+    out.pose = try { key.pose.checked()? } catch { dolly_anim.rig.RigError { message } => fail invalid("$label: $message") }
+    if out.pose != animated_pose(out.pose) {
+        fail invalid("$label pose holds only controls, bones, hands, face, extras, face_expr, face_lr, ik, root_pos and root_rot")
+    }
+
+    // Check the rest.
+    let rows = pose_key_rows(out)?.len()
+    if rows > dolly_anim.rig.MAX_ROWS { fail invalid("$label pose holds too many bones") }
+    check_uid(key.uid, label)?
+    out.time = setting(key.time, TIME, "$label time")?
+    (out, rows)
+}
+
+/// pose_key_rows returns the rows of a pose key, with the cloth last.
+priv fn pose_key_rows(key: PoseKey) -> Vec<dolly_anim.rig.Row> fails { TimelineError } {
+    try {
+        let rows = key.pose.to_rows()?
+        if key.cloth is .Some(cloth) { rows.push(cloth.to_row()?) }
+        rows
+    } catch { dolly_anim.rig.RigError { message } => fail invalid(message) }
+}

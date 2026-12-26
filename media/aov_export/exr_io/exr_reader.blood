@@ -1,0 +1,110 @@
+namespace dolly_media.aov_export.exr_io
+
+/// ChannelDecoder collects the values of one channel. Only the list for its type is filled.
+priv struct ChannelDecoder {
+    /// kind is the name and the type of the channel.
+    priv kind: ChannelKind,
+    /// halves holds the values of 16 bits.
+    priv halves: Vec<f16> = [],
+    /// floats holds the values of 32 bits.
+    priv floats: Vec<f32> = [],
+}
+
+/// read_exr reads one picture of a file, by default the first.
+pub fn read_exr(path: str, index: u64 = 0) -> ExrPart needs { std.sys.Fs } fails { ExrError } {
+    let parts = read_exr_parts(path)?
+    let count = parts.len()
+    if index >= count { fail ExrError.PartIndex { index, count } }
+    parts.remove(index) ?? fail ExrError.PartIndex { index, count }
+}
+
+/// read_exr_parts reads every picture of a file.
+pub fn read_exr_parts(path: str) -> Vec<ExrPart> needs { std.sys.Fs } fails { ExrError } {
+    let data = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => fail ExrError.Unreadable { path: path.clone() } }
+    parse_exr(data)?
+}
+
+/// parse_exr decodes a file with plain lines, HALF or FLOAT channels, and no, ZIPS or ZIP compression.
+/// Memory grows with the decoded lines, so a small file cannot claim a large picture.
+pub fn parse_exr(data: [u8]) -> Vec<ExrPart> fails { ExrError } {
+    // The offset tables of all parts follow the headers.
+    let reader = std.bytes.Reader.new(data)
+    let (headers, has_parts) = parse_headers(data, mut reader)?
+    let chunks: u64 = 0
+    for header in headers { chunks += chunk_count(header.compression, header.height) }
+    if reader.remaining() < chunks * 8 { fail truncated("offset table") }
+
+    // No block can start before the end of the tables.
+    let start = reader.pos() + chunks * 8
+    let parts: Vec<ExrPart> = []
+    for header in move headers {
+        let index: Option<i32> = if has_parts { .Some(parts.len().to_i32()) } else { .None }
+        parts.push(read_part(data, mut reader, move header, start, index)?)
+    }
+    parts
+}
+
+/// read_part decodes the blocks of a part, whose offsets come next in the table.
+priv fn read_part(data: [u8], mut table: std.bytes.Reader, move header: PartHeader, start: u64, index: Option<i32>) -> ExrPart fails { ExrError } {
+    // Prepare the channels.
+    let line_bytes: u64 = 0
+    let decoders: Vec<ChannelDecoder> = []
+    for kind in header.channels {
+        line_bytes += header.width * (if kind.is_half { 2 } else { 4 })
+        decoders.push(ChannelDecoder { kind: kind.clone() })
+    }
+
+    // The table lists the blocks from top to bottom, in whatever order the file stores them.
+    let lines = lines_per_chunk(header.compression)
+    for chunk in 0..chunk_count(header.compression, header.height) {
+        let first = chunk * lines
+        let count = std.num.min(lines, header.height - first)
+        let stored = find_chunk(data, table.u64_le() ?? 0, start, index, header.first_line + first.to_i64())?
+        if header.compression == .Uncompressed {
+            if stored.len() != count * line_bytes { fail ExrError.ChunkShape }
+            push_lines(mut decoders, stored, header.width, count)
+        } else {
+            push_lines(mut decoders, unpack_chunk(stored, count * line_bytes)?, header.width, count)
+        }
+    }
+
+    // Hand over the values.
+    let PartHeader { name, width, height, compression, texts, numbers, chromaticities, .. } = move header
+    let channels: Vec<ExrChannel> = []
+    for decoder in move decoders { channels.push(decoder.finish()) }
+    ExrPart { name, width, height, channels, compression, texts, numbers, chromaticities }
+}
+
+/// find_chunk returns the stored lines of the block at an offset, which must belong to the part and start with the expected line.
+priv fn find_chunk(data: [u8], offset: u64, start: u64, index: Option<i32>, line: i64) -> [u8] from { data } fails { ExrError } {
+    // Read the fields before the lines. A file with parts first gives the number of the part.
+    let reader = std.bytes.Reader.new(data)
+    if offset < start || reader.seek(offset).is_none() { fail ExrError.ChunkOffset }
+    if index.is_some() && reader.i32_le() != index { fail ExrError.ChunkShape }
+    let .Some(found) = reader.i32_le() else { fail ExrError.ChunkOffset }
+    let .Some(size) = reader.i32_le() else { fail ExrError.ChunkOffset }
+
+    // The whole block must lie inside the file.
+    if found.to_i64() != line || size < 0 || size.to_u64() > reader.remaining() { fail ExrError.ChunkShape }
+    data[reader.pos()..reader.pos() + size.to_u64()]
+}
+
+/// push_lines appends whole lines, which hold the values of one channel after the other.
+priv fn push_lines(mut decoders: Vec<ChannelDecoder>, raw: [u8], width: u64, count: u64) {
+    let reader = std.bytes.Reader.new(raw)
+    for _ in 0..count {
+        for decoder in mut decoders {
+            if decoder.kind.is_half {
+                for _ in 0..width { decoder.halves.push(std.f16.from_bits(reader.u16_le() ?? 0)) }
+            } else {
+                for _ in 0..width { decoder.floats.push(std.f32.from_bits(reader.u32_le() ?? 0)) }
+            }
+        }
+    }
+}
+
+/// finish returns the channel with its values.
+priv fn ChannelDecoder.finish(move decoder: ChannelDecoder) -> ExrChannel {
+    let ChannelDecoder { kind, halves, floats } = move decoder
+    ExrChannel { name: kind.name.clone(), samples: if kind.is_half { .Half(move halves) } else { .Float(move floats) } }
+}

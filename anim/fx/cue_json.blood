@@ -1,0 +1,188 @@
+namespace dolly_anim.fx
+
+/// CUE_FIELDS lists the members a saved cue may have.
+priv const CUE_FIELDS: [str; 13] = [
+    "id", "path", "name", "start_s", "duration_s", "uid", "anchor", "position", "angles", "scale", "cp1_radius", "track", "cp_tracks",
+]
+/// TRACK_FIELDS lists the members a saved control point track may have.
+priv const TRACK_FIELDS: [str; 4] = ["interp", "target_uid", "target_anchor", "keys"]
+/// POINT_KEY_FIELDS lists the members a saved control point key may have.
+priv const POINT_KEY_FIELDS: [str; 2] = ["t", "value"]
+
+/// from_json reads the cues of a saved shot, where null means none.
+pub fn from_json(value: std.json.Value) -> Vec<Cue> fails { CueError } {
+    // Check the list before the cues.
+    if value is .Null { return [] }
+    let .List { items } = value else { fail invalid("Stage FX must be a list") }
+    if value.len() > MAX_CUES { fail invalid("Stage FX holds at most $MAX_CUES effects") }
+    let cues: Vec<Cue> = []
+    for at in 0..value.len() { cues.push(read_cue(items[at], "Stage FX cue $at")?) }
+    checked(cues)?
+}
+
+/// check_members fails unless a value is an object with only known members.
+priv fn check_members(value: std.json.Value, known: [str], label: str) fails { CueError } {
+    if !value.is_object() || dolly_anim.first_unknown(value, known) is .Some(_) { fail invalid("$label must hold only ${dolly_anim.listed(known)}") }
+}
+
+/// member_number returns a member's number, a fallback when it is missing, or NaN for any other value.
+priv fn member_number(value: std.json.Value, key: str, fallback: f64) -> f64 {
+    if value.get_view(key) is .Some(member) { dolly_anim.loose_number(member) } else { fallback }
+}
+
+/// member_whole returns a member's whole number up to a limit, or a fallback when it is missing.
+priv fn member_whole(value: std.json.Value, key: str, limit: u32, fallback: u32, label: str) -> u32 fails { CueError } {
+    let .Some(member) = value.get_view(key) else { return fallback }
+    let number = member.as_u64() ?? 0x100000000
+    if number > limit.to_u64() { fail invalid("$label $key must be a whole number from 0 to $limit") }
+    number.to_u32()
+}
+
+/// member_anchor returns the anchor that a member names, or the origin when it is missing.
+priv fn member_anchor(value: std.json.Value, key: str) -> Anchor fails { CueError } {
+    let .Some(member) = value.get_view(key) else { return .Origin }
+    let .Some(anchor) = Anchor.from_name(member.as_str() ?? "") else {
+        fail invalid("Choose an anchor: Origin, Pelvis, Chest, Head, Hand R, Hand L, Muzzle, Muzzle L, Muzzle R")
+    }
+    anchor
+}
+
+/// member_triple returns the three numbers of a member, or zeros when it is missing.
+priv fn member_triple(value: std.json.Value, key: str, label: str) -> [f64; 3] fails { CueError } {
+    let .Some(member) = value.get_view(key) else { return [0.0; 3] }
+    let .Some(numbers) = dolly_anim.triple(member) else { fail invalid("$label $key must hold three numbers") }
+    numbers
+}
+
+/// read_cue reads one saved cue. Members that are missing take their defaults.
+priv fn read_cue(value: std.json.Value, label: str) -> Cue fails { CueError } {
+    // Read what plays and where it rides.
+    check_members(value, CUE_FIELDS, label)?
+    let path = effect_path(if value.get_view("path") is .Some(member) { member.as_str() ?? "" } else { "" })?
+    let cue = Cue { id: member_whole(value, "id", 0xFFFFFFFF, 0, label)?, path }
+    cue.uid = member_whole(value, "uid", 0xFFFFFFFF, 0, label)?
+    cue.anchor = member_anchor(value, "anchor")?
+    cue.track = member_whole(value, "track", MAX_TRACK, 0, label)?
+    if value.get_view("cp_tracks") is .Some(member) { cue.points = read_tracks(member, "$label cp_tracks")? }
+    if value.get_view("name") is .Some(member) && !(member is .Null) {
+        let .Str { value: name } = member else { fail invalid("$label name must be 1 to $MAX_NAME printable characters") }
+        cue.name = name.clone()
+    }
+
+    // Read the numbers.
+    cue.start = member_number(value, "start_s", 0.0)
+    cue.duration = member_number(value, "duration_s", 3.0)
+    let (at, turn) = (member_triple(value, "position", label)?, member_triple(value, "angles", label)?)
+    cue.position = dolly_anim.cinema.Vec3 { x: at[0], y: at[1], z: at[2] }
+    cue.angles = dolly_anim.cinema.Angles { pitch: turn[0], yaw: turn[1], roll: turn[2] }
+    cue.scale = member_number(value, "scale", 1.0)
+    cue.area_radius = member_number(value, "cp1_radius", 0.0)
+    checked_cue(cue, label)?
+}
+
+/// read_tracks reads the control point tracks of a saved cue, which are named by the number of their control point.
+priv fn read_tracks(value: std.json.Value, label: str) -> [Option<PointTrack>; 4] fails { CueError } {
+    // Null means none.
+    let out: [Option<PointTrack>; 4] = [.None, .None, .None, .None]
+    if value is .Null { return out }
+    let .Object { keys, values } = value else { fail invalid("$label must be a dict") }
+
+    // Read the track of each control point.
+    for at in 0..value.len() {
+        let name: view str = std.buf.get(keys, at)
+        if name.len() != 1 || name.byte(0) < '0' || name.byte(0) > '3' { fail invalid("$label index must be unique in 0..3") }
+        out[(name.byte(0) - '0').to_u64()] = .Some(read_track(values[at], "$label CP$name")?)
+    }
+    out
+}
+
+/// read_track reads one saved control point track.
+priv fn read_track(value: std.json.Value, label: str) -> PointTrack fails { CueError } {
+    // Read the choices.
+    check_members(value, TRACK_FIELDS, label)?
+    let track = PointTrack {}
+    if value.get_view("interp") is .Some(member) {
+        track.curve = match member.as_str() ?? "" {
+            "linear" => Curve.Linear,
+            "cubic" => Curve.Cubic,
+            _ => fail invalid("$label interp must be one of linear, cubic"),
+        }
+    }
+    track.target_uid = member_whole(value, "target_uid", 0xFFFFFFFF, 0, label)?
+    track.target_anchor = member_anchor(value, "target_anchor")?
+
+    // Read the keys.
+    let .Some(member) = value.get_view("keys") else { return track }
+    if member is .Null { return track }
+    let .List { items } = member else { fail invalid("$label keys must be a list") }
+    if member.len() > MAX_POINT_KEYS { fail invalid("$label holds at most $MAX_POINT_KEYS keys") }
+    for at in 0..member.len() { track.keys.push(read_point_key(items[at], "$label key $at")?) }
+    track
+}
+
+/// read_point_key reads a saved control point key, which is an object or a list of the time and three numbers.
+priv fn read_point_key(value: std.json.Value, label: str) -> PointKey fails { CueError } {
+    // Read the list.
+    if value is .List { items } && value.len() == 4 {
+        let numbers = [dolly_anim.loose_number(items[1]), dolly_anim.loose_number(items[2]), dolly_anim.loose_number(items[3])]
+        return PointKey { time: dolly_anim.loose_number(items[0]), value: numbers }
+    }
+
+    // Read the object.
+    check_members(value, POINT_KEY_FIELDS, label)?
+    let .Some(member) = value.get_view("value") else { fail invalid("$label value must hold three numbers") }
+    let .Some(numbers) = dolly_anim.triple(member) else { fail invalid("$label value must hold three numbers") }
+    PointKey { time: member_number(value, "t", std.f64.NAN), value: numbers }
+}
+
+/// to_json returns the saved form of the cues of a shot.
+pub fn to_json(cues: [Cue]) -> std.json.Value fails { CueError } {
+    let items: buf<std.json.Value> = std.buf.new()
+    for cue in checked(cues)? { items.push(cue_value(cue)) }
+    std.json.Value.List { items: move items }
+}
+
+/// cue_value returns the saved form of a cue. The track is left out in the first row, and so are control points without tracks.
+priv fn cue_value(cue: Cue) -> std.json.Value {
+    // Write what plays, when and where.
+    let out = std.json.object()
+    out.push("id", std.json.Value.from_u64(cue.id.to_u64()))
+    out.push("path", dolly_anim.text_value(cue.path))
+    out.push("name", dolly_anim.text_value(cue.name))
+    out.push("start_s", std.json.Value.from_f64(cue.start))
+    out.push("duration_s", std.json.Value.from_f64(cue.duration))
+    out.push("uid", std.json.Value.from_u64(cue.uid.to_u64()))
+    out.push("anchor", dolly_anim.text_value(cue.anchor.name()))
+
+    // Write the look and the tracks.
+    let (at, turn) = (cue.position, cue.angles)
+    out.push("position", dolly_anim.number_list([at.x, at.y, at.z]))
+    out.push("angles", dolly_anim.number_list([turn.pitch, turn.yaw, turn.roll]))
+    out.push("scale", std.json.Value.from_f64(cue.scale))
+    out.push("cp1_radius", std.json.Value.from_f64(cue.area_radius))
+    if cue.track != 0 { out.push("track", std.json.Value.from_u64(cue.track.to_u64())) }
+    if cue.points != [.None, .None, .None, .None] { out.push("cp_tracks", tracks_value(cue.points)) }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// tracks_value returns the saved form of the control point tracks.
+priv fn tracks_value(points: [Option<PointTrack>]) -> std.json.Value {
+    let out = std.json.object()
+    for at in 0..points.len() {
+        let .Some(track) = points[at] else { continue }
+        let keys: buf<std.json.Value> = std.buf.new()
+        for key in track.keys {
+            let item = std.json.object()
+            item.push("t", std.json.Value.from_f64(key.time))
+            item.push("value", dolly_anim.number_list(key.value))
+            keys.push(std.json.ObjectBuilder.finish(move item))
+        }
+        let member = std.json.object()
+        member.push("interp", dolly_anim.text_value(if track.curve == .Cubic { "cubic" } else { "linear" }))
+        member.push("target_uid", std.json.Value.from_u64(track.target_uid.to_u64()))
+        member.push("target_anchor", dolly_anim.text_value(track.target_anchor.name()))
+        member.push("keys", std.json.Value.List { items: move keys })
+        out.push("$at", std.json.ObjectBuilder.finish(move member))
+    }
+    std.json.ObjectBuilder.finish(move out)
+}

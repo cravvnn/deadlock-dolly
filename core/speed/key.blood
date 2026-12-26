@@ -1,0 +1,131 @@
+namespace dolly_core.speed
+
+/// MIN_SPEED is the slowest playback speed, in shot seconds per output second.
+pub const MIN_SPEED: f64 = 0.05
+/// MAX_SPEED is the fastest playback speed, in shot seconds per output second.
+pub const MAX_SPEED: f64 = 4.0
+/// MAX_KEYS is the most speed keys a shot holds.
+pub const MAX_KEYS: u64 = 64
+/// KEY_GAP is the shortest time between two speed keys, in seconds.
+pub const KEY_GAP: f64 = 0.01
+/// TIME_LIMIT is the latest shot time a speed key can have, in seconds.
+pub const TIME_LIMIT: f64 = 86400.0
+/// SLACK forgives rounding when times and speeds are checked against their limits.
+priv const SLACK: f64 = 1e-9
+
+/// SpeedEase is how the speed changes from one key to the next.
+@derive(Copy, Eq)
+pub enum SpeedEase {
+    /// Linear changes the speed at a constant rate.
+    Linear,
+    /// Smooth eases out of one speed and into the next.
+    Smooth,
+    /// Step keeps the speed until the next key.
+    Step,
+}
+
+/// name returns the ease's saved name.
+pub fn SpeedEase.name(e: SpeedEase) -> str {
+    match e {
+        .Linear => "linear",
+        .Smooth => "smooth",
+        .Step => "step",
+    }
+}
+
+/// from_name returns the ease with a saved name.
+pub fn SpeedEase.from_name(name: str) -> Option<SpeedEase> {
+    match name {
+        "linear" => .Some(.Linear),
+        "smooth" => .Some(.Smooth),
+        "step" => .Some(.Step),
+        _ => .None,
+    }
+}
+
+/// from_wire returns the ease with an editor wire number.
+pub fn SpeedEase.from_wire(id: f64) -> Option<SpeedEase> {
+    if id == 0.0 { return .Some(.Linear) }
+    if id == 1.0 { return .Some(.Smooth) }
+    if id == 2.0 { .Some(.Step) } else { .None }
+}
+
+/// SpeedKey sets the playback speed at one shot time.
+@derive(Copy, Eq)
+pub struct SpeedKey {
+    /// time_s is the shot time in seconds.
+    pub time_s: f64,
+    /// speed is how many shot seconds pass per output second.
+    pub speed: f64,
+    /// ease is how the speed changes until the next key.
+    pub ease: SpeedEase = .Smooth,
+}
+
+/// SpeedError says why speed keys or a speed gain were refused.
+@derive(Eq)
+pub enum SpeedError {
+    /// TooManyKeys means the shot already holds the most keys it can.
+    TooManyKeys,
+    /// NotFinite means a number was infinite or NaN.
+    NotFinite {
+        /// what names the number.
+        what: str,
+    },
+    /// KeyTime means a key is before the shot starts or past the time limit.
+    KeyTime {
+        /// index is the key's position in the list.
+        index: u64,
+    },
+    /// KeyOrder means two keys are out of order or too close.
+    KeyOrder,
+    /// KeySpeed means a key's speed is outside the limits.
+    KeySpeed {
+        /// index is the key's position in the list.
+        index: u64,
+    },
+    /// NoSuchKey means the index names no key.
+    NoSuchKey,
+    /// InvalidGain means the global speed is not a positive number.
+    InvalidGain,
+}
+
+/// message returns the text shown to the user.
+pub fn SpeedError.message(e: SpeedError) -> str {
+    match e {
+        .TooManyKeys => "A shot holds at most $MAX_KEYS speed keys",
+        .NotFinite { what } => "$what must be a finite number",
+        .KeyTime { index } => "Speed key $index must be at 0 s or later",
+        .KeyOrder => "Speed keys must be sorted and at least 0.01 s apart",
+        .KeySpeed { index } => "Speed key $index must be 0.05x to 4x",
+        .NoSuchKey => "Choose a speed key first",
+        .InvalidGain => "The speed gain must be a positive number",
+    }
+}
+
+/// check_keys fails unless the keys are in order, spaced apart and within the limits.
+priv fn check_keys(keys: [SpeedKey]) fails { SpeedError } {
+    if keys.len() > MAX_KEYS { fail SpeedError.TooManyKeys }
+    for i in 0..keys.len() {
+        let key = keys[i]
+        if !std.f64.is_finite(key.time_s) { fail SpeedError.NotFinite { what: "Speed key $i time" } }
+        if key.time_s < 0.0 || key.time_s > TIME_LIMIT { fail SpeedError.KeyTime { index: i } }
+        if i > 0 && key.time_s < keys[i - 1].time_s + KEY_GAP - SLACK { fail SpeedError.KeyOrder }
+        if !std.f64.is_finite(key.speed) { fail SpeedError.NotFinite { what: "Speed key $i speed" } }
+        if key.speed < MIN_SPEED - SLACK || key.speed > MAX_SPEED + SLACK { fail SpeedError.KeySpeed { index: i } }
+    }
+}
+
+/// authored_time limits a time to the shot range and rounds it to four decimals.
+priv fn authored_time(time_s: f64) -> f64 fails { SpeedError } {
+    if !std.f64.is_finite(time_s) { fail SpeedError.NotFinite { what: "Speed key time" } }
+    round_to_4(dolly_core.bound(time_s, 0.0, TIME_LIMIT))
+}
+
+/// authored_speed limits a speed to the supported range and rounds it to four decimals.
+priv fn authored_speed(speed: f64) -> f64 fails { SpeedError } {
+    if !std.f64.is_finite(speed) { fail SpeedError.NotFinite { what: "Speed" } }
+    round_to_4(dolly_core.bound(speed, MIN_SPEED, MAX_SPEED))
+}
+
+/// round_to_4 rounds to the float nearest the four decimal text of `x`, so saved values stay short.
+priv fn round_to_4(x: f64) -> f64 { std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(x, 4)) ?? x }

@@ -1,0 +1,110 @@
+namespace dolly_media.vpk_thumbs
+
+/// TILE_SIZE is the width and the height of a tile in pixels.
+pub const TILE_SIZE: u64 = 96
+
+/// LAST_INNER is the last row and column inside the frame.
+priv const LAST_INNER: f64 = 94.0
+
+/// Point is a place on a tile. The top left corner is zero.
+@derive(Copy, Eq)
+pub struct Point {
+    /// x is the distance from the left edge.
+    pub x: f64,
+    /// y is the distance from the top edge.
+    pub y: f64,
+}
+
+/// Glow is a soft round light.
+@derive(Copy)
+pub struct Glow {
+    /// radius is where the light ends.
+    pub radius: f64,
+    /// color is the light's color.
+    pub color: Rgb,
+    /// strength is the brightness in the middle.
+    pub strength: f64,
+    /// falloff is how fast the light fades. A larger number fades faster.
+    pub falloff: f64 = 2.0,
+}
+
+/// Canvas is a tile while it is drawn.
+pub struct Canvas {
+    /// pixels are the red, green, blue and alpha of each pixel, row by row.
+    pub pixels: Vec<u8>,
+}
+
+/// new returns an empty panel: a dark gradient with a frame.
+pub fn Canvas.new() -> Canvas {
+    let pixels = Vec.with_capacity<u8>(TILE_SIZE * TILE_SIZE * 4)
+    for y in 0..TILE_SIZE {
+        // The panel gets darker toward the bottom.
+        let part = y.to_f64() / (TILE_SIZE - 1).to_f64()
+        let panel = Rgb { red: (21.0 - 6.0 * part).to_u8(), green: (23.0 - 7.0 * part).to_u8(), blue: (27.0 - 9.0 * part).to_u8() }
+
+        // Write one row.
+        for x in 0..TILE_SIZE {
+            let is_frame = x == 0 || y == 0 || x == TILE_SIZE - 1 || y == TILE_SIZE - 1
+            let color = if is_frame { Rgb { red: 41, green: 41, blue: 45 } } else { panel }
+            pixels.push(color.red)
+            pixels.push(color.green)
+            pixels.push(color.blue)
+            pixels.push(255)
+        }
+    }
+    Canvas { pixels }
+}
+
+/// glow adds a light. The frame stays as it is.
+pub fn Canvas.glow(mut canvas: Canvas, center: Point, light: Glow) {
+    // Find the pixels that the light can reach.
+    if light.radius <= 0.5 || light.strength <= 0.0 { return }
+    let left = larger(1.0, std.f64.floor(center.x - light.radius))
+    let right = smaller(LAST_INNER, std.f64.ceil(center.x + light.radius))
+    let top = larger(1.0, std.f64.floor(center.y - light.radius))
+    let bottom = smaller(LAST_INNER, std.f64.ceil(center.y + light.radius))
+    if right < left || bottom < top { return }
+
+    // Light each pixel by its distance from the middle.
+    let scale = 1.0 / light.radius
+    for y in top.to_u64()..bottom.to_u64() + 1 {
+        let dy = (y.to_f64() - center.y) * scale
+        for x in left.to_u64()..right.to_u64() + 1 {
+            let dx = (x.to_f64() - center.x) * scale
+            let square = dx * dx + dy * dy
+            if square >= 1.0 { continue }
+            canvas.add(x, y, light.color, std.f64.pow(1.0 - std.f64.sqrt(square), light.falloff) * light.strength)
+        }
+    }
+}
+
+/// line adds a row of lights between two points.
+pub fn Canvas.line(mut canvas: Canvas, from: Point, to: Point, light: Glow) {
+    let steps = larger(4.0, std.f64.floor(std.f64.hypot(to.x - from.x, to.y - from.y) * 1.1)).to_u64()
+    for i in 0..steps + 1 {
+        let part = i.to_f64() / steps.to_f64()
+        canvas.glow(Point { x: from.x + (to.x - from.x) * part, y: from.y + (to.y - from.y) * part }, Glow { falloff: 1.7, ..light })
+    }
+}
+
+/// add adds light to one pixel.
+priv fn Canvas.add(mut canvas: Canvas, x: u64, y: u64, color: Rgb, strength: f64) {
+    // A light has at most its full color.
+    let part = smaller(1.0, strength)
+    if part <= 0.0 { return }
+
+    // The alpha is already full.
+    let at = (y * TILE_SIZE + x) * 4
+    canvas.pixels[at] = brighter(canvas.pixels[at], color.red, part)
+    canvas.pixels[at + 1] = brighter(canvas.pixels[at + 1], color.green, part)
+    canvas.pixels[at + 2] = brighter(canvas.pixels[at + 2], color.blue, part)
+}
+
+/// brighter adds a part of a light to a value and stops at the brightest one.
+priv fn brighter(value: u8, light: u8, part: f64) -> u8 { smaller(255.0, value.to_f64() + light.to_f64() * part).to_u8() }
+
+/// larger returns the larger of two numbers.
+priv fn larger(a: f64, b: f64) -> f64 { if b > a { b } else { a } }
+
+/// smaller returns the smaller of two numbers.
+priv fn smaller(a: f64, b: f64) -> f64 { if b < a { b } else { a } }

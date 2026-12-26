@@ -1,0 +1,100 @@
+namespace dolly_host.bridge
+
+/// OFFSET_CAM01 is the DLYCAM01 camera control header offset.
+pub const OFFSET_CAM01: u64 = 0
+
+/// OFFSET_EDIT1 is the DLYEDIT1 editor config offset.
+pub const OFFSET_EDIT1: u64 = 576
+
+/// OFFSET_CON01 is the DLYCON01 stage constraints offset.
+pub const OFFSET_CON01: u64 = 2314240
+
+/// OFFSET_PFX03 is the DLYPFX03 moustache and glass-edge optics offset.
+pub const OFFSET_PFX03: u64 = 2327328
+
+/// OFFSET_ODOF1 is the DLYODOF1 5-stage optical DOF offset.
+pub const OFFSET_ODOF1: u64 = 2327456
+
+/// SIZE_EDIT1 is the byte size of DLYEDIT1.
+pub const SIZE_EDIT1: u64 = 448
+
+/// SIZE_CON01 is the byte size of DLYCON01.
+pub const SIZE_CON01: u64 = 13088
+
+/// SIZE_PFX03 is the byte size of DLYPFX03.
+pub const SIZE_PFX03: u64 = 128
+
+/// SIZE_ODOF1 is the byte size of DLYODOF1.
+pub const SIZE_ODOF1: u64 = 96
+
+/// write_seqlock_block writes data at offset under an odd seqlock sequence and publishes even.
+pub fn write_seqlock_block(mut mem: ShmBlockMemory, offset: u64, data: [u8]) -> u32 {
+    // Advance from the current word so readers see odd during the copy and even once complete.
+    let current = dolly_bridge.SharedMemory.atomic_word(mut mem, offset + 8)
+    let odd = if current >= 0xFFFF_FFFC { 1u32 } else { (current & ~1u32) + 1u32 }
+    let even = odd.wrapping_add(1u32)
+    dolly_bridge.SharedMemory.set_atomic_word(mut mem, offset + 8, odd)
+
+    // Copy magic prefix and payload body while readers treat odd sequence as busy.
+    if data.len() >= 8 { dolly_bridge.SharedMemory.copy_in(mut mem, offset, data[0..8]) }
+    if data.len() > 12 { dolly_bridge.SharedMemory.copy_in(mut mem, offset + 12, data[12..data.len()]) }
+    dolly_bridge.SharedMemory.set_atomic_word(mut mem, offset + 8, even)
+    even
+}
+
+/// read_seqlock_block reads size bytes at offset consistently, retrying up to tries times.
+pub fn read_seqlock_block(mut mem: ShmBlockMemory, offset: u64, size: u64, tries: u64 = 4) -> Option<Vec<u8>> {
+    for _ in 0..tries {
+        let before = dolly_bridge.SharedMemory.atomic_word(mut mem, offset + 8)
+        if (before & 1u32) != 0 {
+            dolly_bridge.SharedMemory.wait_briefly(mut mem)
+            continue
+        }
+        let data = dolly_bridge.SharedMemory.copy_out(mut mem, offset, size)
+        let after = dolly_bridge.SharedMemory.atomic_word(mut mem, offset + 8)
+        if after == before && data.len() >= 12 && std.bytes.load_u32_le(data, 8) == before {
+            return .Some(move data)
+        }
+        dolly_bridge.SharedMemory.wait_briefly(mut mem)
+    }
+    .None
+}
+
+/// write_cam01_header writes a DLYCAM01 header block at offset 0 using seqlock ordering.
+pub fn write_cam01_header(mut mem: ShmBlockMemory, data: [u8]) -> u32 {
+    write_seqlock_block(mut mem, OFFSET_CAM01, data)
+}
+
+/// write_edit1 writes a 448-byte DLYEDIT1 configuration block at offset 576.
+pub fn write_edit1(mut mem: ShmBlockMemory, data: [u8]) -> u32 {
+    write_seqlock_block(mut mem, OFFSET_EDIT1, data)
+}
+
+/// write_con01 writes a 13088-byte DLYCON01 stage constraints block at offset 2314240.
+pub fn write_con01(mut mem: ShmBlockMemory, data: [u8]) -> u32 {
+    write_seqlock_block(mut mem, OFFSET_CON01, data)
+}
+
+/// write_pfx03 writes a 128-byte DLYPFX03 optics block at offset 2327328.
+pub fn write_pfx03(mut mem: ShmBlockMemory, pfx: dolly_bridge.publication.fx.PostFx) -> u32 fails { dolly_bridge.publication.fx.PostFxError } {
+    let raw = pfx.pack_optics_wire(0)?
+    write_seqlock_block(mut mem, OFFSET_PFX03, raw)
+}
+
+/// read_pfx03 reads and decodes the DLYPFX03 optics block at offset 2327328.
+pub fn read_pfx03(mut mem: ShmBlockMemory) -> Option<dolly_bridge.publication.fx.PostFxOptics> fails { dolly_bridge.publication.fx.PostFxError } {
+    let .Some(raw) = read_seqlock_block(mut mem, OFFSET_PFX03, SIZE_PFX03) else { return .None }
+    .Some(dolly_bridge.publication.fx.unpack_post_fx_optics_wire(raw)?)
+}
+
+/// write_odof1 writes a 96-byte DLYODOF1 optical DOF block at offset 2327456.
+pub fn write_odof1(mut mem: ShmBlockMemory, dof: dolly_bridge.publication.fx.OpticalDof) -> u32 {
+    let raw = dof.pack_wire(0)
+    write_seqlock_block(mut mem, OFFSET_ODOF1, raw)
+}
+
+/// read_odof1 reads and decodes the DLYODOF1 optical DOF block at offset 2327456.
+pub fn read_odof1(mut mem: ShmBlockMemory) -> Option<dolly_bridge.publication.fx.OpticalDof> fails { dolly_bridge.publication.fx.OpticalDofError } {
+    let .Some(raw) = read_seqlock_block(mut mem, OFFSET_ODOF1, SIZE_ODOF1) else { return .None }
+    .Some(dolly_bridge.publication.fx.unpack_optical_dof_wire(raw)?)
+}

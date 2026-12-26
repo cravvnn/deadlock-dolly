@@ -1,0 +1,143 @@
+namespace dolly_media.stage_export.usd
+
+/// build_stage_usd validates input parameters and serializes the full /Dolly USDA document.
+pub fn build_stage_usd(input: StageSceneInput) -> StageExportOutput fails { StageExportError } {
+    // Validate fps, speed, and optional video_frames override.
+    if !std.f64.is_finite(input.fps) || input.fps <= 0.0 {
+        fail StageExportError { message: "Invalid fps (${input.fps})" }
+    }
+    if !std.f64.is_finite(input.speed) || input.speed <= 0.0 {
+        fail StageExportError { message: "Invalid export speed (${input.speed})" }
+    }
+    if input.video_frames is .Some(vf) && vf < 1 {
+        fail StageExportError { message: "Invalid frame count ($vf)" }
+    }
+
+    // Derive frame indices, origin, end time code, and warnings from camera take or animation span.
+    let warnings: Vec<str> = []
+    let frame_indices: Vec<i64> = []
+    let origin: [f64; 3] = [0.0, 0.0, 0.0]
+    let end_time_code: i64 = 0
+    let camera_source: str = "none"
+    let take_size: Option<(u64, u64)> = .None
+    if input.camera_take is .Some(take) && !take.frames.is_empty() {
+        for w in take.warnings { warnings.push(w.clone()) }
+        for f in take.frames { frame_indices.push(f.frame) }
+        origin = take.frames[0].position
+        end_time_code = if take.video_frames > 1 { take.video_frames - 1 } else { 0 }
+        camera_source = take.source.clone()
+        take_size = take.size
+    } else {
+        let dur = if input.anim_end_seconds > 0.0 { input.anim_end_seconds / input.speed } else { 0.0 }
+        let count = std.f64.floor(dur * input.fps + 1e-9).to_i64() + 1
+        if input.video_frames is .Some(vf) && vf < count { count = vf }
+        for i in 0..count { frame_indices.push(i) }
+        let total = input.video_frames ?? count
+        end_time_code = if total > 1 { total - 1 } else { 0 }
+        warnings.push("No camera keyframes; exported Stage without a camera prim.")
+    }
+
+    // Resolve output dimensions and assemble /Dolly child sections.
+    let (def_w, def_h) = comp_size(input.standard_aspect)
+    let (take_w, take_h) = take_size ?? (def_w, def_h)
+    let width = input.width ?? take_w
+    let height = input.height ?? take_h
+    let sections: Vec<str> = []
+    if input.camera_take is .Some(take) && !take.frames.is_empty() {
+        sections.push(build_camera_and_keys(take, width, height, origin))
+    }
+
+    // Partition objects into Lights, Props, and Actors.
+    let lights: Vec<StageObjectSpec> = []
+    let props: Vec<StageObjectSpec> = []
+    let actors: Vec<StageObjectSpec> = []
+    for obj in input.objects {
+        if obj.is_light { lights.push(obj.clone()) }
+        else if obj.is_character { actors.push(obj.clone()) }
+        else { props.push(obj.clone()) }
+    }
+
+    // Emit /Dolly/Lights, /Dolly/Props, and /Dolly/Actors sections when non-empty.
+    if !lights.is_empty() {
+        let used: Vec<str> = []
+        let blocks: Vec<str> = []
+        for obj in lights {
+            let ident = usd_ident(prim_base_name(obj, "Light_${obj.light_type}"), "Light", mut used)
+            blocks.push(build_light_prim(obj, ident, origin, frame_indices, input.map_name))
+        }
+        sections.push("    def Xform \"Lights\"\n    {\n${std.text.join(blocks, "\n\n")}\n    }")
+    }
+    if !props.is_empty() {
+        let used: Vec<str> = []
+        let blocks: Vec<str> = []
+        for obj in props {
+            let ident = usd_ident(prim_base_name(obj, obj.library_id), "Prop", mut used)
+            blocks.push(build_xform_prim(obj, ident, origin, frame_indices, input.map_name, false))
+        }
+        sections.push("    def Xform \"Props\"\n    {\n${std.text.join(blocks, "\n\n")}\n    }")
+    }
+    if !actors.is_empty() {
+        let used: Vec<str> = []
+        let blocks: Vec<str> = []
+        for obj in actors {
+            let ident = usd_ident(prim_base_name(obj, "Actor"), "Actor", mut used)
+            blocks.push(build_xform_prim(obj, ident, origin, frame_indices, input.map_name, true))
+        }
+        sections.push("    def Xform \"Actors\"\n    {\n${std.text.join(blocks, "\n\n")}\n    }")
+    }
+
+    // Assemble layer metadata and wrap sections under def Xform "Dolly".
+    let meta: Vec<str> = [
+        "        string exporter = ${usd_string(STAGE_USD_EXPORTER)}",
+        "        int schemaVersion = $STAGE_USD_SCHEMA_VERSION",
+        "        string shot = ${usd_string(input.shot_name)}",
+        "        string cameraSource = ${usd_string(camera_source)}",
+        "        string timing = \"encoded-frame-conform\"",
+        "        string projectionPolicy = \"stable-camera\"",
+        "        double3 origin = ${usd_tuple([origin[0], origin[1], origin[2]])}",
+    ]
+    if !input.map_name.is_empty() { meta.push("        string mapName = ${usd_string(input.map_name)}") }
+    if input.camera_take is .Some(take) && !take.cuts.is_empty() {
+        let cut_lits: Vec<str> = []
+        for cut in take.cuts { cut_lits.push(usd_string("${cut.frame}: ${cut.name}")) }
+        meta.push("        string[] cameraCuts = [${std.text.join(cut_lits, ", ")}]")
+    }
+
+    // Format the final USDA layer header and body.
+    let fps_lit = usd_number(input.fps)
+    let lines: Vec<str> = [
+        "#usda 1.0",
+        "(",
+        "    defaultPrim = \"Dolly\"",
+        "    doc = \"Deadlock Dolly Stage Scene\"",
+        "    customLayerData = {",
+        std.text.join(meta, "\n"),
+        "    }",
+        "    metersPerUnit = ${usd_number(USD_METERS_PER_UNIT)}",
+        "    upAxis = \"Z\"",
+        "    framesPerSecond = $fps_lit",
+        "    timeCodesPerSecond = $fps_lit",
+        "    startTimeCode = 0",
+        "    endTimeCode = $end_time_code",
+        ")",
+        "",
+        "def Xform \"Dolly\"",
+        "{",
+        std.text.join(sections, "\n\n"),
+        "}",
+        "",
+    ]
+    StageExportOutput { usda: std.text.join(lines, "\n"), warnings }
+}
+
+/// export_stage_usd builds the USDA document and writes it atomically through fs.
+pub fn export_stage_usd<F: StageExportFs>(
+    mut fs: F,
+    input: StageSceneInput,
+    path: str,
+    overwrite: bool = false,
+) -> Vec<str> fails { StageExportError } {
+    let output = build_stage_usd(input)?
+    fs.stage_exp_write_atomic(path, output.usda, overwrite)?
+    output.warnings
+}

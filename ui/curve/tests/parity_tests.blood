@@ -1,0 +1,237 @@
+namespace dolly_ui.curve
+
+/// is_near says whether two numbers agree within a relative 1e-10.
+priv fn is_near(got: f64, want: f64) -> bool { (got - want).abs() <= 1e-10 * std.num.max(1.0, want.abs()) }
+
+/// are_near says whether two lists of numbers agree.
+priv fn are_near(got: [f64], want: [f64]) -> bool {
+    if got.len() != want.len() { return false }
+    for at in 0..got.len() { if !is_near(got[at], want[at]) { return false } }
+    true
+}
+
+/// four reads four numbers from a row of a table.
+priv fn four(row: [f64], at: u64) -> [f64; 4] { [row[at], row[at + 1], row[at + 2], row[at + 3]] }
+
+/// canvas_plot reads a canvas, a scale, times and values from the start of a row.
+priv fn canvas_plot(row: [f64]) -> PlotBounds {
+    PlotBounds { rect: plot_rect(row[0], row[1], row[2]), start: row[3], end: row[4], range: ValueRange { low: row[5], high: row[6] } }
+}
+
+/// side_of reads a side from a table.
+priv fn side_of(number: f64) -> HandleSide { if number == 0.0 { .Out } else { .In } }
+
+/// anim_keys returns the move keys of the table.
+priv fn anim_keys() -> Vec<AnimKey> {
+    let keys: Vec<AnimKey> = []
+    for row in ANIM_KEYS {
+        let ease: CurveEase = if row[3] == 0.0 { .Linear } else if row[3] == 1.0 { .Smooth } else if row[3] == 2.0 { .Step } else { .Custom { handles: four(row, 4) } }
+        let pose = AnimPose.Move { position: [0.0, row[2], 0.0], angles: [1.0, 2.0, 3.0], scale: 1.0, light: .None }
+        keys.push(AnimKey { uid: row[0].to_u32(), time: row[1], ease, pose: move pose })
+    }
+    keys
+}
+
+/// Y_CHANNEL is the channel of the tables.
+priv const Y_CHANNEL: AnimChannel = AnimChannel { source: AnimSource.Move, at: 1 }
+
+/// turning_shot returns a shot with these yaw angles, as the tables use it.
+priv fn turning_shot(yaws: [f64]) -> CurveShot {
+    let keys: Vec<CurveKey> = []
+    for at in 0..yaws.len() {
+        let n = at.to_f64()
+        let angles: [f64; 3] = [5.0 * n, yaws[at], -yaws[at] / 2.0]
+        let values: [f64; 7] = [n * 40.0 - (at % 3).to_f64() * 55.0, -3.0 * n, 64.0, angles[0], angles[1], angles[2], 1.5 + 0.2 * n]
+        keys.push(CurveKey { time: n * 1.5 + 0.25 * (at % 2).to_f64(), values, captured: angles })
+    }
+    let duration = if keys.len() > 0 { keys[keys.len() - 1].time } else { 0.0 }
+    CurveShot { duration, keys: move keys, interpolation: .Linear, lens: .Linear }
+}
+
+/// yaw_angles returns the yaw angles of the table.
+priv fn yaw_angles() -> Vec<f64> { [row[0] for row in YAWS] }
+
+/// eased_shot returns the shot of the tables with an ease of every kind and an edited yaw angle.
+priv fn eased_shot() -> CurveShot {
+    let shot = turning_shot(yaw_angles())
+    shot.keys[0].ease = .Some(.Step)
+    shot.keys[1].ease = .Some(.Linear)
+    shot.keys[2].ease = .Some(.Custom { handles: quantize_handles([0.1, -0.5, 0.3, 1.5]) })
+    shot.keys[3].ease = .Some(.Smooth)
+    shot.keys[5].ease = .Some(.Step)
+    shot.keys[2].values[4] = 55.0
+    shot
+}
+
+/// play plays a shot whose keys without an ease move at a constant speed. A smooth ease plays on the grid of the game.
+priv fn play(shot: CurveShot, channel: Channel, time: f64) -> f64 {
+    let (keys, values) = (shot.keys.clone(), shot.display_values(channel))
+    if time <= keys[0].time { return values[0] }
+    for at in 1..keys.len() {
+        if time >= keys[at].time { continue }
+        let part = (time - keys[at - 1].time) / (keys[at].time - keys[at - 1].time)
+        let ease = keys[at - 1].ease ?? CurveEase.Linear
+        let done = if ease == .Smooth { (CurveEase.Custom { handles: SMOOTH_HANDLES }).at(part) } else { ease.at(part) }
+        let kept = if channel == .AspectRatio { std.num.clamp(done, 0.0, 1.0) } else { done }
+        return values[at - 1] + (values[at] - values[at - 1]) * kept
+    }
+    values[values.len() - 1]
+}
+
+test "a plot maps times and values like the reference" {
+    for row in PLOTS {
+        let rect = PlotRect { left: row[3], top: row[4], right: row[5], bottom: row[6] }
+        assert plot_rect(row[0], row[1], row[2]) == rect
+        let plot = PlotBounds { rect, start: row[7], end: row[8], range: ValueRange { low: row[9], high: row[10] } }
+        let (x, y) = plot.point(row[11], row[12])
+        assert are_near([x, y, plot.time_at(row[15]), plot.value_at(row[16])], [row[13], row[14], row[17], row[18]])
+    }
+}
+
+test "tangent handles end where the reference puts them" {
+    let shown: u64 = 0
+    for row in TANGENTS {
+        let arm = tangent_handle(canvas_plot(row), row[7], row[8], .Some(row[9]), row[10], row[2])
+        assert arm.is_some() == row[11].is_finite()
+        if arm is .Some(end) {
+            assert are_near([end.x, end.y, end.delta], [row[11], row[12], row[13]])
+            shown += 1
+        }
+    }
+    assert shown >= 8 && shown < TANGENTS.len()
+}
+
+test "eases follow the reference" {
+    for row in EASES {
+        assert quantize_handles(four(row, 0)) == four(row, 4)
+        let ease = CurveEase.Custom { handles: four(row, 0) }
+        assert are_near([ease.at(0.03), ease.at(0.31), ease.at(0.5), ease.at(0.77), ease.at(0.98)], [row[8], row[9], row[10], row[11], row[12]])
+    }
+}
+
+test "dragged handles land and snap like the reference" {
+    let snapped: u64 = 0
+    for row in HANDLE_DRAGS {
+        let plot = canvas_plot(row)
+        let span = curve_span(plot, plot.point(row[7], row[8]), plot.point(row[9], row[10]), row[2])
+        assert span.is_flat == (row[18] == 1.0) && is_near(span.rise, row[19])
+        let side = side_of(row[11])
+        let out = span.drag_handle(side, four(row, 12), row[16], row[17], row[2])
+        assert out == four(row, 20)
+        let at = handle_start(side)
+        for preset in [quantize_handles(LINEAR_HANDLES), quantize_handles(SMOOTH_HANDLES)] {
+            if out[at] == preset[at] && out[at + 1] == preset[at + 1] { snapped += 1 }
+        }
+    }
+    assert snapped > 3 && snapped < HANDLE_DRAGS.len()
+}
+
+test "curves are clipped like the reference" {
+    let plot = PlotBounds { rect: PlotRect { left: 52.0, top: 16.0, right: 786.0, bottom: 260.0 }, start: 0.0, end: 10.0, range: ValueRange { low: -1.0, high: 1.0 } }
+    let wave: Vec<(f64, f64)> = [(at.to_f64() * 0.5 - 1.0, 2.0 * std.f64.sin(at.to_f64() * 0.7)) for at in 0u64..26]
+    let curves: Vec<Vec<(f64, f64)>> = [move wave, [(0.0, -1.0), (10.0, 1.0)], [(2.0, 5.0), (3.0, 5.0), (4.0, 0.0), (5.0, 0.0), (6.0, -5.0)], [(-5.0, 0.0), (-1.0, 0.0)]]
+    let at: u64 = 0
+    for curve in 0..curves.len() {
+        let paths = clipped_paths(plot, curves[curve])
+        for path in 0..paths.len() {
+            for point in paths[path] {
+                assert are_near([curve.to_f64(), path.to_f64(), point.0, point.1], CLIPPED[at])
+                at += 1
+            }
+        }
+    }
+    assert at == CLIPPED.len()
+}
+
+test "the visible time follows the reference" {
+    let view = TimelineView {}
+    for row in VIEWS {
+        if row[0] == 1.0 { view.pan(row[1], 12.5) } else { view.zoom(row[1], row[2], 12.5) }
+        let (long, short) = (view.window(12.5), view.window(3.0))
+        assert are_near([view.start, view.end, long.0, long.1, short.0, short.1], [row[3], row[4], row[5], row[6], row[7], row[8]])
+    }
+}
+
+test "the curve of an object follows the reference" {
+    let rows = anim_track(anim_keys(), 7, Y_CHANNEL)
+    assert rows.len() == ANIM_ROWS.len()
+    for at in 0..rows.len() { assert are_near([rows[at].index.to_f64(), rows[at].time, rows[at].value], ANIM_ROWS[at]) }
+    let samples = anim_samples(rows, -1.0, 9.5)
+    let last = ANIM_SAMPLES.len() - 1
+    assert samples.len().to_f64() == ANIM_SAMPLES[last][0]
+    for at in 0..last { assert are_near([samples[at * 7].0, samples[at * 7].1], ANIM_SAMPLES[at]) }
+}
+
+test "the handles of an object follow the reference" {
+    let rows = anim_track(anim_keys(), 7, Y_CHANNEL)
+    let count: u64 = 0
+    for at in 0..rows.len() { count += anim_handle_points(rows, .Some(at)).len() }
+    assert count == ANIM_HANDLES.len()
+    for row in ANIM_HANDLES {
+        let (position, side) = (row[0].to_u64(), side_of(row[1]))
+        let marks = anim_handle_points(rows, .Some(position))
+        assert marks.any({ mark => mark.side == side && are_near([mark.time, mark.value], [row[2], row[3]]) })
+        let (index, handles) = anim_drag_handles(rows, position, side, row[4], row[5]) ?? (99, LINEAR_HANDLES)
+        assert index.to_f64() == row[6] && handles == four(row, 7)
+    }
+}
+
+test "angles, slopes and offsets follow the reference" {
+    let shot = turning_shot(yaw_angles())
+    let unwrapped = CurveShot { turns_shortest: false, ..shot.clone() }
+    let shortest: Vec<f64> = [row[1] for row in YAWS]
+    let authored: Vec<f64> = [row[2] for row in YAWS]
+    assert are_near(shot.display_values(.Yaw), shortest) && are_near(unwrapped.display_values(.Yaw), authored)
+    for at in 0..SIDES.len() {
+        let (before, after) = shot.tangent_times(at)
+        assert before.is_some() == (at > 0) && after.is_some() == (at + 1 < SIDES.len())
+        let (incoming, outgoing) = shot.secant_slopes(at, .X) ?? (0.5, 0.5)
+        assert are_near([before ?? 99.0, after ?? 99.0, incoming, outgoing], SIDES[at])
+    }
+    for row in BRANCHES {
+        let (first, second) = (turning_shot([row[0], 0.0]), turning_shot([row[1], 0.0]))
+        assert [first.branch_offset(second, .Yaw), first.branch_offset(second, .Pitch), first.branch_offset(second, .Roll)] == [row[2], row[3], row[4]]
+    }
+}
+
+test "plots fit and widen like the reference" {
+    for at in 0..FITS.len() {
+        let row = FITS[at]
+        let state = CurveWorkspace {}
+        state.refresh(eased_shot(), .Some(0), 0.0, CurveContext { session: 1, revision: 1 }, play)
+        if at >= 7 { state.view = TimelineView { start: 1.2, end: 4.8 } }
+        let channel = CHANNELS[at % 7]
+        let plot = state.bounds(channel, 640.0, 220.0, row[0], play)
+        let samples = eased_shot().samples(channel, plot.start, plot.end, play)
+        let sum: f64 = 0.0
+        for pair in samples { sum += pair.1 }
+        assert are_near([plot.start, plot.end, plot.range.low, plot.range.high, samples.len().to_f64(), sum], [row[1], row[2], row[3], row[4], row[5], row[6]])
+    }
+
+    // One ease overshoots and another swings back.
+    let state = CurveWorkspace {}
+    state.refresh(eased_shot(), .Some(0), 0.0, CurveContext { session: 1, revision: 1 }, play)
+    let before: Vec<ValueRange> = [state.bounds(channel, 640.0, 220.0, 1.0, play).range for channel in CHANNELS]
+    let changed = eased_shot()
+    changed.keys[0].ease = .Some(.Custom { handles: quantize_handles([0.2, 1.5, 0.8, 1.5]) })
+    changed.keys[5].ease = .Some(.Custom { handles: quantize_handles([0.2, -0.5, 0.8, -0.5]) })
+    state.refresh(move changed, .Some(0), 0.0, CurveContext { session: 1, revision: 2 }, play)
+    let (lower, higher) = (0u64, 0u64)
+    for channel in CHANNELS {
+        let range = state.bounds(channel, 640.0, 220.0, 1.0, play).range
+        assert are_near([range.low, range.high], WIDENED[channel.index()])
+        if range.low < before[channel.index()].low { lower += 1 }
+        if range.high > before[channel.index()].high { higher += 1 }
+    }
+    assert lower > 0 && higher > 0 && lower + higher < 14
+}
+
+test "axis texts and speeds follow the reference" {
+    let values: [f64; 12] = [0.0, 9999.96, 9999.94, -12345.5, 12346.5, 1e10, -1.23456e10, 1.2345e10, 1.2355e10, 9.9996e12, 1e100, 1.5e300]
+    let texts: [str; 12] = [
+        "0.0", "10000.0", "9999.9", "-12346", "12346", "1e+10", "-1.235e+10", "1.234e+10", "1.236e+10", "1e+13", "1e+100", "1.5e+300",
+    ]
+    for at in 0..12 { assert Channel.X.axis_text(values[at]) == texts[at] }
+    assert Channel.AspectRatio.axis_text(16.0 / 9.0) == "1.778"
+    for row in SPEEDS { assert snap_speed(row[0]) == row[1] }
+}

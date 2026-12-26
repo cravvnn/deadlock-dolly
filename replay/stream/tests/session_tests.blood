@@ -1,0 +1,151 @@
+namespace dolly_replay.stream
+
+test "a client gets a full record first and changes afterwards" {
+    // The playback starts with a full record at the server tick after the stub.
+    let c = new_client()?
+    let status = ask(mut c, .Play(.Some(0.5)))?.status
+    assert status.rate == 0.5 && status.is_playing && status.handed == .Some(Position { server_tick: BASE + SWAP, replay_tick: 0 })
+    let first = read(mut c, 1)?
+    assert first.len() == 1 && c.full == 1 && first[0].server_tick == BASE + SWAP + 1 && first[0].replay_time == 0.015625
+    assert problem(c) == ""
+
+    // Then come changes.
+    assert read(mut c, 300)?.len() == 300 && c.full == 1 && c.position.replay_tick == 301
+    assert problem(c) == ""
+}
+
+test "a seek before the client attaches waits for it" {
+    // The session keeps the seek.
+    let session = new_session(new_live())?
+    let reply = session.handle(Request { command: .Seek { tick: 3000 }, seq: 1 })?
+    assert reply.is_pending && reply.seek == .None && reply.status.has_pending_seek && reply.status.handed == .None
+    assert session.pump()? == 0 && session.ring.slots.is_empty()
+
+    // The client reads it first.
+    attach_at(mut session, 1050, .Some(5))
+    assert session.pump()? == 0 && session.status().unread == 8 && !session.status().has_pending_seek
+    let .Some(record) = claim(mut session.ring) else { fail StreamError.Ring("empty") }
+    assert record.envelope.replay_tick == 3000 && record.envelope.server_tick == BASE + 6 && record.demo_tick == 6
+}
+
+test "the place of the switch comes from the offset, the demo tick or the start" {
+    let cases: Vec<(u64, Option<u32>, u32)> = [(1059, .Some(9), 5), (999, .Some(9), 9), (0, .Some(320), 320), (0, .Some(321), 0), (0, .None, 0)]
+    for (offset, demo_tick, wanted) in cases {
+        let session = new_session(new_live())?
+        attach_at(mut session, offset, demo_tick)
+        let _ = session.pump()?
+        assert session.status().handed == .Some(Position { server_tick: BASE + wanted, replay_tick: 0 })
+    }
+}
+
+test "every request leaves a full lead" {
+    // A seek while paused comes with idle records.
+    let c = new_client()?
+    assert ask(mut c, .Seek { tick: 3000 })?.status.unread == 8
+    let paused = read(mut c, 8)?
+    assert paused[0].flags == RECORD_SEEK && paused[0].seek_seq == 1 && paused[0].replay_tick == 3000
+    for envelope in paused[1..8] { assert envelope.flags == RECORD_IDLE && envelope.replay_tick == 3000 }
+
+    // Steps come before idle records.
+    assert ask(mut c, .Step(2))?.status.unread == 8
+    let stepped = read(mut c, 8)?
+    assert stepped[0].flags == RECORD_STEP && stepped[1].replay_tick == 3002 && stepped[2].flags == RECORD_IDLE
+
+    // The playback starts at once, and a seek goes on from its target.
+    assert ask(mut c, .Play(.None))?.status.unread == 32
+    for envelope in read(mut c, 32)? { assert envelope.flags == 0 }
+    assert ask(mut c, .Seek { tick: 2000 })?.status.unread == 32
+    let _ = read(mut c, 32)?
+    assert c.position.replay_tick >= 2029 && problem(c) == ""
+
+    // A pause takes the lead back.
+    assert ask(mut c, .Pause)?.status.unread == 8
+    let tick = c.position.replay_tick
+    for envelope in read(mut c, 8)? { assert envelope.flags == RECORD_IDLE && envelope.replay_tick == tick }
+    assert problem(c) == ""
+}
+
+test "full seeks work with and without a filter" {
+    // The playback goes on from a full record.
+    let c = new_client()?
+    let reply = ask(mut c, .Seek { tick: 2500, is_full: true })?
+    assert (reply.seek ?? SeekResult { seq: 0, replay_tick: 0, server_tick: 0, delta_from: 0, demo_tick: 0, is_full: false, was_flushed: false,
+        is_flushed_after: false, size: 0 }).is_full
+    let _ = read(mut c, 4)?
+    assert c.full == 1 && problem(c) == ""
+    let _ = ask(mut c, .Play(.None))?
+    let _ = read(mut c, 40)?
+    assert problem(c) == ""
+
+    // Hidden entities stay away.
+    assert ask(mut c, .SetFilter(2 | PRESERVED))?.status.hide_mask == 2
+    let _ = read(mut c, 10)?
+    assert problem(c) == "" && ask(mut c, .SetFilter(2))?.seek == .None
+    let _ = ask(mut c, .Seek { tick: 1200, is_full: true })?
+    let _ = read(mut c, 20)?
+    assert c.full == 2 && problem(c) == ""
+}
+
+test "late requests change nothing" {
+    // An older number loses, and so does an older epoch.
+    let c = new_client()?
+    let _ = c.session.handle(Request { command: .Seek { tick: 500 }, seq: 5, epoch: 2 })?
+    for (seq, epoch) in [(5u32, 2u32), (4, 2), (9, 1), (0, 1)] {
+        let reply = c.session.handle(Request { command: .Play(.None), seq, epoch })?
+        assert reply.is_stale && !reply.status.is_playing && reply.status.seq == 5 && reply.status.epoch == 2
+    }
+
+    // Questions, requests outside the order and new epochs always count.
+    assert !c.session.handle(Request { command: .Status, seq: 1 })?.is_stale
+    assert c.session.handle(Request { command: .Play(.None) })?.status.is_playing
+    let status = c.session.handle(Request { command: .Pause, seq: 1, epoch: 3 })?.status
+    assert !status.is_playing && status.seq == 1 && status.epoch == 3
+}
+
+test "an export gives exactly the steps" {
+    // Nothing comes without a step.
+    let c = new_client()?
+    let _ = seek_to(mut c, 700)?
+    let _ = read(mut c, 1)?
+    assert ask(mut c, .SetExport(true))?.status.unread == 0 && c.session.ring.now.flags & EXPORTING != 0
+    assert c.session.pump()? == 0
+    assert ask(mut c, .Step(100))?.status.step_queue > 0
+    let envelopes = read(mut c, 500)?
+    assert envelopes.len() >= 100 && c.position.replay_tick == 800 && problem(c) == ""
+
+    // Afterwards the session writes idle records again.
+    assert ask(mut c, .SetExport(false))?.status.ring.flags & EXPORTING == 0 && c.session.pump()? == 8
+}
+
+test "the playback stops at the end" {
+    let c = new_client()?
+    let _ = ask(mut c, .Seek { tick: LAST + 50 })?
+    let _ = read(mut c, 1)?
+    assert c.position.replay_tick == LAST && ask(mut c, .Step(3))?.status.step_queue == 0
+    assert c.session.ring.now.flags & AT_END != 0
+    let _ = ask(mut c, .Play(.None))?
+    for envelope in read(mut c, 20)? { assert envelope.flags == RECORD_IDLE }
+    let _ = seek_to(mut c, 100)?
+    assert c.session.ring.now.flags & AT_END == 0
+}
+
+test "bad requests fail and the session goes on" {
+    // The session refuses these before it does anything.
+    let session = new_session(new_live())?
+    assert (try session.handle(Request { command: .Step(1) })).err() == .Some(StreamError.NotAttached)
+    assert (try session.handle(Request { command: .Step(1025) })).err() == .Some(StreamError.StepTooLong)
+    assert session.status().last_error == .Some(StreamError.StepTooLong)
+    assert StreamError.StepTooLong.message() == "step: count must be at most 1024"
+    assert (try Session.new(new_live(), FakeRing {}, Stub { base: 0, idle_ticks: 0 }, Options { lead: 8, history: 8 })) is .Err(.BadOptions)
+
+    // A tick that the source cannot read leaves the client where it is.
+    let c = new_client()?
+    let _ = seek_to(mut c, 900)?
+    let _ = read(mut c, 3)?
+    c.session.live.broken_tick = .Some(1200)
+    assert (try ask(mut c, .Seek { tick: 1200 })).err() == .Some(StreamError.Source("broken tick"))
+    assert read(mut c, 5)?.len() == 5 && c.position.replay_tick == 900 && problem(c) == ""
+    let _ = seek_to(mut c, 1300)?
+    let _ = read(mut c, 5)?
+    assert c.position.replay_tick == 1300 && problem(c) == ""
+}

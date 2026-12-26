@@ -1,0 +1,104 @@
+namespace dolly_replay.rebase
+
+/// Rule says what to do with one field of a message.
+@derive(Copy, Eq)
+priv enum Rule {
+    /// Keep copies the field.
+    Keep,
+    /// Move shifts the field.
+    Move(Kind),
+    /// Enter shifts fields of the message inside the field.
+    Enter,
+}
+
+/// Layout names a message whose fields can hold match times.
+@derive(Copy, Eq)
+priv enum Layout {
+    /// Message is a network message with a type number.
+    Message(u32),
+    /// Part is the message inside a field that the rules enter, named by the type number of the outer message.
+    Part(u32),
+    /// Modifier is a CModifierTableEntry.
+    Modifier,
+}
+
+/// message moves the match times in a network message. It returns none when the message stays as it is.
+pub fn Shift.message(s: Shift, kind: u32, data: [u8]) -> Option<Vec<u8>> fails { dolly_replay.wire.WireError } {
+    if s.ticks == 0 || !has_rule(kind) { return .None }
+    .Some(patch(s, data, .Message(kind))?)
+}
+
+/// modifier moves the time in an entry of the ActiveModifiers string table. It returns none when the entry stays as it is.
+pub fn Shift.modifier(s: Shift, data: [u8]) -> Option<Vec<u8>> fails { dolly_replay.wire.WireError } {
+    if s.ticks == 0 { return .None }
+    .Some(patch(s, data, .Modifier)?)
+}
+
+/// has_rule says whether messages with a type number hold match times.
+pub fn has_rule(kind: u32) -> bool {
+    match kind {
+        4 | 207 | 208 | 300 | 310 | 327 | 337 | 340 | 347 => true,
+        _ => false,
+    }
+}
+
+/// rule_for returns the rule for a field.
+priv fn rule_for(layout: Layout, number: u64) -> Rule {
+    match (layout, number) {
+        // CNETMsg_Tick.tick
+        (.Message(4), 1) => .Move(.Tick),
+        // CMsgSource1LegacyGameEvent.server_tick
+        (.Message(207), 4) => .Move(.SignedTick),
+        // CMsgSosStartSoundEvent.start_time
+        (.Message(208), 6) => .Move(.Time),
+        // CCitadelUserMessage_Damage.server_tick
+        (.Message(300), 29) => .Move(.SignedTick),
+        // CCitadelUserMsg_RecentDamageSummary
+        (.Message(310), 3 | 4) => .Move(.Time),
+        (.Message(310), 7) => .Enter,
+        (.Part(310), 4 | 5) => .Move(.Time),
+        // CCitadelUserMessage_AuraModifierApplied
+        (.Message(327), 5 | 6) => .Move(.Time),
+        // CCitadelUserMsg_StaminaConsumed.gametime
+        (.Message(337), 7) => .Move(.Time),
+        // CCitadelUserMsg_ParticipantStartSoundEvent.event.start_time
+        (.Message(340), 1) => .Enter,
+        (.Part(340), 6) => .Move(.Time),
+        // CCitadelUserMsg_BossKilled.gametime
+        (.Message(347), 6) => .Move(.Time),
+        // CModifierTableEntry.last_applied_time
+        (.Modifier, 7) => .Move(.Time),
+        _ => .Keep,
+    }
+}
+
+/// patch returns a copy of a message with its times moved. Every other field keeps its bytes.
+priv fn patch(s: Shift, data: [u8], layout: Layout) -> Vec<u8> fails { dolly_replay.wire.WireError } {
+    let out = std.bytes.Bytes.with_capacity(data.len() + 8)
+    let at: u64 = 0
+    while at < data.len() {
+        let field = dolly_replay.wire.read_field(data, at)?
+        match (rule_for(layout, field.number), field.wire) {
+            (.Move(.Time), .Fixed32) => {
+                out.push_bytes(data[at..field.tag_end])
+                out.push_u32_le(s.value(.Time, field.value).to_u32())
+            },
+            (.Move(.Tick), .Varint) => {
+                out.push_bytes(data[at..field.tag_end])
+                dolly_replay.wire.push_uvarint(mut out, s.tick(field.value))
+            },
+            (.Move(.SignedTick), .Varint) => {
+                let tick = s.signed_tick(dolly_replay.wire.low_i32(field.value))
+                out.push_bytes(data[at..field.tag_end])
+                dolly_replay.wire.push_uvarint(mut out, dolly_replay.wire.i32_varint(tick))
+            },
+            (.Enter, .Bytes) => dolly_replay.wire.push_bytes_field(mut out, field.number, patch(s, data[field.body..field.end], part_of(layout))?),
+            _ => out.push_bytes(data[at..field.end]),
+        }
+        at = field.end
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// part_of returns the layout of the message that the rules enter.
+priv fn part_of(layout: Layout) -> Layout { if layout is .Message(kind) { .Part(kind) } else { layout } }

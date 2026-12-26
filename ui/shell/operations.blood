@@ -1,0 +1,145 @@
+namespace dolly_ui.shell
+
+/// EVENT_LIMIT is how many events can wait before a log line is dropped.
+pub const EVENT_LIMIT: u64 = 4096
+
+/// EVENT_BATCH is how many events the screen handles at a time.
+pub const EVENT_BATCH: u64 = 100
+
+/// STATUS_CHARS is how many characters of an error the status bar shows.
+priv const STATUS_CHARS: u64 = 240
+
+/// OperationEvent is news from the worker for the screen.
+@derive(Eq)
+pub enum OperationEvent {
+    /// Log is a line for the activity log.
+    Log(str),
+    /// Done means that an operation succeeded.
+    Done {
+        /// id is the number of the operation.
+        id: u64,
+        /// label is its name.
+        label: str,
+    },
+    /// Failed means that an operation did not succeed.
+    Failed {
+        /// id is the number of the operation.
+        id: u64,
+        /// label is its name.
+        label: str,
+        /// message says why.
+        message: str,
+    },
+}
+
+/// Operations runs one operation at a time and keeps the news about them in order. The next operation can start when the screen has taken the
+/// news about the last one, not before.
+@derive(Eq)
+pub struct Operations {
+    /// jobs is the queue that admits an operation.
+    jobs: dolly_ui.JobQueue = dolly_ui.JobQueue {},
+    /// label is the name of the latest operation.
+    label: str = "",
+    /// events are the news that the screen has not taken, oldest first.
+    events: Vec<OperationEvent> = [],
+    /// dropped_logs is how many log lines were dropped.
+    pub dropped_logs: u64 = 0,
+}
+
+/// busy_label returns the name of the operation in progress.
+pub fn Operations.busy_label(operations: Operations) -> Option<str> { if operations.jobs.is_busy() { .Some(operations.label.clone()) } else { .None } }
+
+/// submit reserves the worker for an operation and returns its number. Show the operation next, and then call `shown` or `show_failed`.
+pub fn Operations.submit(mut operations: Operations, label: str, is_picking_bone: bool) -> Result<u64, dolly_ui.JobRefusal> {
+    let answer = operations.jobs.submit(is_picking_bone)
+    if answer is .Ok(_) { operations.label = label.clone() }
+    answer
+}
+
+/// shown takes the news that the screen shows an operation. It returns whether to give the operation to the worker.
+pub fn Operations.shown(mut operations: Operations, id: u64) -> bool { operations.jobs.announced(id) }
+
+/// show_failed takes the news that the screen could not show an operation. The worker never gets it.
+pub fn Operations.show_failed(mut operations: Operations, id: u64) { operations.jobs.announce_failed(id) }
+
+/// log adds a line for the activity log. It drops the line when too many events wait.
+pub fn Operations.log(mut operations: Operations, line: str) {
+    if operations.events.len() >= EVENT_LIMIT { operations.dropped_logs += 1 } else { operations.events.push(.Log(line.clone())) }
+}
+
+/// finish takes the result of the running operation from the worker. `error` says why it failed. The result is never dropped.
+pub fn Operations.finish(mut operations: Operations, id: u64, error: Option<str>) {
+    // Ignore a result that does not belong to the running operation or that came before.
+    if operations.jobs.phase != .Running(id) || has_result(operations.events, id) { return }
+
+    // Queue the news.
+    let label = operations.label.clone()
+    if error is .Some(message) {
+        operations.events.push(.Failed { id, label, message: message.clone() })
+    } else { operations.events.push(.Done { id, label }) }
+}
+
+/// has_result reports whether the result of an operation waits for the screen.
+priv fn has_result(events: [OperationEvent], id: u64) -> bool {
+    for event in events {
+        match event {
+            .Log(_) => {},
+            .Done { id: other, .. } => { if other == id { return true } },
+            .Failed { id: other, .. } => { if other == id { return true } },
+        }
+    }
+    false
+}
+
+/// take returns the oldest events, up to a limit. A result among them frees the worker for the next operation.
+pub fn Operations.take(mut operations: Operations, limit: u64) -> Vec<OperationEvent> {
+    // Split the events.
+    let taken: Vec<OperationEvent> = []
+    let left: Vec<OperationEvent> = []
+    for event in operations.events { if taken.len() < limit { taken.push(event.clone()) } else { left.push(event.clone()) } }
+    operations.events = left
+
+    // Free the worker.
+    for event in taken {
+        match event {
+            .Log(_) => {},
+            .Done { id, .. } => { operations.jobs.finished(id) },
+            .Failed { id, .. } => { operations.jobs.finished(id) },
+        }
+    }
+    taken
+}
+
+/// close stops new operations. A running one can still finish.
+pub fn Operations.close(mut operations: Operations) { operations.jobs.close() }
+
+/// status returns the line for the status bar after an event. A long error is cut. A log line has none.
+pub fn OperationEvent.status(event: OperationEvent) -> Option<str> {
+    match event {
+        .Log(_) => .None,
+        .Done { label, .. } => .Some("$label complete."),
+        .Failed { message, .. } => .Some(first_chars(message, STATUS_CHARS)),
+    }
+}
+
+/// log_line returns the line for the activity log after an event. A success has none.
+pub fn OperationEvent.log_line(event: OperationEvent) -> Option<str> {
+    match event {
+        .Log(line) => .Some(line.clone()),
+        .Done { .. } => .None,
+        .Failed { label, message, .. } => .Some("$label: $message"),
+    }
+}
+
+/// first_chars returns the start of a text, up to a number of characters.
+priv fn first_chars(text: str, count: u64) -> str {
+    // Find the byte where the first extra character starts.
+    let seen: u64 = 0
+    for at in 0..text.len() {
+        let byte = text.byte(at).to_u32()
+        if byte >= 128 && byte < 192 { continue }
+        if seen == count { return text[0..at].clone() }
+        seen += 1
+    }
+    text.clone()
+}

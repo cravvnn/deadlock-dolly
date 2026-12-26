@@ -1,0 +1,350 @@
+namespace dolly_core.controller
+
+/// StageFaultKind says how the game did not answer.
+@derive(Copy, Eq)
+pub enum StageFaultKind {
+    /// TimedOut means that no answer came in time.
+    TimedOut,
+    /// ConsoleFailed means that the console had another problem.
+    ConsoleFailed,
+    /// Refused means that something else went wrong.
+    Refused,
+}
+
+/// StageFault says why the game did not answer.
+@derive(Eq)
+pub struct StageFault {
+    /// kind says how.
+    pub kind: StageFaultKind,
+    /// message is the text for the user.
+    pub message: str,
+}
+
+/// StageRequest is a line for the console.
+@derive(Eq)
+pub struct StageRequest {
+    /// command is the line, with "; " between its commands.
+    pub command: str,
+    /// limit_seconds is how long the game may take.
+    pub limit_seconds: f64 = 3.0,
+    /// allows_errors says whether an answer with an error message is good enough. Without it, such an answer is a fault.
+    pub allows_errors: bool = false,
+}
+
+/// StageCameraState is what Dolly's plugin in the game does.
+@derive(Copy, Eq)
+pub enum StageCameraState {
+    /// Starting means that the plugin is not ready.
+    Starting,
+    /// Probe means that it looks for the view of the game.
+    Probe,
+    /// Armed means that it holds the camera.
+    Armed,
+    /// Playing means that a shot plays.
+    Playing,
+    /// Completed means that a shot has reached its end.
+    Completed,
+    /// Stopped means that the game has the camera.
+    Stopped,
+    /// Fault means that the plugin has given up.
+    Fault,
+    /// Unsupported means that it does not know this build of the game.
+    Unsupported,
+}
+
+/// name returns the name of a state for a message.
+pub fn StageCameraState.name(state: StageCameraState) -> str {
+    match state {
+        .Starting => "starting",
+        .Probe => "probe",
+        .Armed => "armed",
+        .Playing => "playing",
+        .Completed => "completed",
+        .Stopped => "stopped",
+        .Fault => "fault",
+        .Unsupported => "unsupported",
+    }
+}
+
+/// StageStatus is what Dolly's plugin in the game reports.
+@derive(Eq)
+pub struct StageStatus {
+    /// session is the name of the replay or the map, or empty.
+    pub session: str = "",
+    /// state is what the plugin does.
+    pub state: StageCameraState = StageCameraState.Probe,
+    /// message explains the state, or is empty.
+    pub message: str = "",
+    /// frame_count counts the frames that the game has drawn.
+    pub frame_count: i64 = 0,
+    /// phase is the time of the shot in seconds.
+    pub phase: f64 = 0.0,
+    /// effect_count is how many settings the shot changes.
+    pub effect_count: u64 = 0,
+    /// has_effect_error says whether one of them failed.
+    pub has_effect_error: bool = false,
+    /// effect_phase is the time of the shot for which the game has the settings, or -1.
+    pub effect_phase: f64 = -1.0,
+    /// applied_pose is the camera that the plugin has set.
+    pub applied_pose: Option<CameraPose> = .None,
+    /// original_pose is the camera of the game itself.
+    pub original_pose: Option<CameraPose> = .None,
+}
+
+/// explain returns the reason for a state.
+priv fn explain(status: StageStatus) -> str { if status.message.is_empty() { status.state.name() } else { status.message.clone() } }
+
+/// StageWorld is the map as Dolly's plugin sees it.
+@derive(Copy, Eq)
+pub struct StageWorld {
+    /// generation changes with each map that the game loads.
+    pub generation: Option<i64> = .None,
+    /// is_ready says whether objects can be placed.
+    pub is_ready: bool = false,
+}
+
+/// StageLaunch says how to start the game.
+@derive(Eq)
+pub struct StageLaunch {
+    /// game_path is where the game is.
+    pub game_path: str,
+    /// map is the name of the map.
+    pub map: str,
+    /// protocol is the kind of console connection.
+    pub protocol: str = "netcon",
+    /// uses_native says whether Dolly's plugin moves the camera.
+    pub uses_native: bool = true,
+    /// options are more options for the command line.
+    pub options: str = "",
+    /// graphics_profile is the name of a graphics profile, or empty.
+    pub graphics_profile: str = "",
+    /// allows_mods says whether mods can replace files that Dolly needs.
+    pub allows_mods: bool = false,
+    /// uses_dlss turns NVIDIA DLSS on.
+    pub uses_dlss: bool = false,
+    /// skips_mods starts the game without mods.
+    pub skips_mods: bool = false,
+    /// has_no_snow removes the snow of the season from the map.
+    pub has_no_snow: bool = false,
+}
+
+/// StartupStep is how far a start has come.
+@derive(Copy, Eq)
+pub enum StartupStep {
+    /// WaitingConsole waits for the console of the game.
+    WaitingConsole,
+    /// WaitingHideout waits for the first map.
+    WaitingHideout,
+    /// InitializingUnlocker makes hidden cvars available.
+    InitializingUnlocker,
+    /// LoadingStage loads the map of the stage.
+    LoadingStage,
+    /// StageReady means that Dolly can move the camera.
+    StageReady,
+    /// EnteringEditor opens the stage for the user.
+    EnteringEditor,
+    /// EditingReady means that the user can start.
+    EditingReady,
+}
+
+/// name returns the name of a step in Dolly's state.
+pub fn StartupStep.name(step: StartupStep) -> str {
+    match step {
+        .WaitingConsole => "waiting_console",
+        .WaitingHideout => "waiting_hideout",
+        .InitializingUnlocker => "initializing_unlocker",
+        .LoadingStage => "loading_stage",
+        .StageReady => "stage_ready",
+        .EnteringEditor => "entering_editor",
+        .EditingReady => "editing_ready",
+    }
+}
+
+/// StageNotice says what a message for the user means for the rest of Dolly.
+@derive(Eq)
+pub enum StageNotice {
+    /// Startup belongs to a step of a start.
+    Startup(StartupStep),
+    /// Remark changes nothing else.
+    Remark,
+    /// HeroPlays means that the user plays the hero. No shot plays, and nobody flies.
+    HeroPlays,
+    /// ShotStarted means that a shot plays from a time in seconds. An earlier error is over.
+    ShotStarted(f64),
+    /// ShotFailed means that no shot plays any more, because of an error.
+    ShotFailed(str),
+    /// ShotFinished means that a shot has reached its end.
+    ShotFinished(ShotEnd),
+}
+
+/// ShotEnd is what the user has after a shot.
+@derive(Copy, Eq)
+pub enum ShotEnd {
+    /// Panel means Dolly's panel. It says whether the user can fly from there.
+    Panel(bool),
+    /// Flight means the free camera.
+    Flight,
+    /// Held means that the last view stays.
+    Held,
+}
+
+/// StageTakeStart says how to record the hero of the user.
+@derive(Eq)
+pub struct StageTakeStart {
+    /// actor is the number of the character that gets the movement.
+    pub actor: i64,
+    /// hero is the name of the hero in the game.
+    pub hero: str,
+    /// start_time is where the recording starts in the shot, in seconds.
+    pub start_time: f64 = 0.0,
+    /// samples_per_second is how often Dolly notes where the hero is.
+    pub samples_per_second: f64 = 30.0,
+}
+
+/// StageHeroSample is where the user's hero was. Dolly does not know its speed, and takes it for a hero who walks upright on the ground.
+@derive(Eq)
+pub struct StageHeroSample {
+    /// seconds is the time of now_seconds.
+    pub seconds: f64,
+    /// position is the place.
+    pub position: [f64; 3],
+    /// yaw is the direction in degrees.
+    pub yaw: f64,
+    /// hero is the name of the hero in the game.
+    pub hero: str,
+}
+
+/// StageHost is what a map without a replay needs from the game, from Dolly's plugin in it and from the rest of Dolly. "The shot" is the one
+/// that the caller plays or prepares.
+pub trait StageHost {
+    /// ask_game sends a line to the console and returns the answer.
+    fn ask_game(mut host: Self, request: StageRequest) -> str fails { StageFault }
+    /// has_console says whether Dolly has a console, even if it has lost the connection since.
+    fn has_console(mut host: Self) -> bool
+    /// plays_replay asks the game whether a replay plays. It returns none if the answer is unclear.
+    fn plays_replay(mut host: Self, limit_seconds: f64) -> Option<bool> fails { StageFault }
+    /// has_game_command says whether the game knows a command. If nobody can tell, the answer is yes.
+    fn has_game_command(mut host: Self, name: str) -> bool
+
+    /// refuse_second_game fails while a game that Dolly has started runs.
+    fn refuse_second_game(mut host: Self) fails { GameFault }
+    /// check_startup fails when the user has cancelled the start.
+    fn check_startup(mut host: Self) fails { GameFault }
+    /// launch_stage starts the game with an open stage. It forgets everything about an earlier game.
+    fn launch_stage(mut host: Self, map: StageMap, launch: StageLaunch) fails { GameFault }
+    /// owns_console_port says whether the console belongs to the game that Dolly has started.
+    fn owns_console_port(mut host: Self) -> bool
+    /// connect_console connects to it.
+    fn connect_console(mut host: Self) fails { GameFault }
+    /// is_hideout_ready says whether the game shows its first map and knows the command for hidden cvars.
+    fn is_hideout_ready(mut host: Self, first_frame: i64) -> bool fails { StageFault }
+    /// unlock_cvars makes hidden cvars available.
+    fn unlock_cvars(mut host: Self) fails { GameFault }
+    /// require_unlocker fails unless unlock_cvars has worked.
+    fn require_unlocker(mut host: Self) fails { GameFault }
+    /// wait_preload waits until the game has loaded its shaders.
+    fn wait_preload(mut host: Self, first_frame: i64) fails { GameFault }
+    /// has_crashed says whether the game has ended with an error.
+    fn has_crashed(mut host: Self) -> bool
+    /// death_message explains the end of the game. The context says what Dolly was doing, such as "loading the map".
+    fn death_message(mut host: Self, context: str) -> str
+    /// await_crash waits a moment after the console has failed, and returns the explanation if the game has ended.
+    fn await_crash(mut host: Self, context: str) -> Option<str>
+    /// fail_startup notes why a start failed and tells the user. It returns the message, which can be a better one.
+    fn fail_startup(mut host: Self, message: str) -> str
+    /// note_startup adds a problem that does not stop the start to the diagnostics.
+    fn note_startup(mut host: Self, name: str, message: str)
+    /// apply_appearance gives the scene the look that the user has chosen.
+    fn apply_appearance(mut host: Self) fails { GameFault }
+    /// note_renderer adds the state of the graphics to the diagnostics.
+    fn note_renderer(mut host: Self)
+
+    /// has_stage_camera says whether the plugin runs.
+    fn has_stage_camera(mut host: Self) -> bool
+    /// camera_status returns what the plugin reports.
+    fn camera_status(mut host: Self) -> StageStatus fails { GameFault }
+    /// stage_world returns the map as the plugin sees it.
+    fn stage_world(mut host: Self) -> StageWorld fails { GameFault }
+    /// publish_weather_map tells the plugin the map, if it wants to know.
+    fn publish_weather_map(mut host: Self, map: StageMap) fails { GameFault }
+    /// open_stage_editor turns the editor of the plugin on for a stage. The game keeps the camera and the mouse.
+    fn open_stage_editor(mut host: Self) fails { GameFault }
+    /// drop_stage_camera forgets that the plugin has had the camera.
+    fn drop_stage_camera(mut host: Self)
+    /// hold_stage_camera stops a shot where it is.
+    fn hold_stage_camera(mut host: Self) fails { GameFault }
+    /// release_stage_camera gives the camera to the game.
+    fn release_stage_camera(mut host: Self) fails { GameFault }
+    /// has_free_camera says whether the user can fly the camera.
+    fn has_free_camera(mut host: Self) -> bool
+    /// fly_from gives the user the free camera at a place, and hides what the game shows.
+    fn fly_from(mut host: Self, mut stage: StageMode, mut ui: GameUi, pose: CameraPose) fails { GameFault }
+    /// show_debug_view shows a debug view of the scene again if Dolly has hidden it.
+    fn show_debug_view(mut host: Self)
+
+    /// stop_stage ends every movement of the camera and restores what a shot has changed.
+    fn stop_stage(mut host: Self, mut ui: GameUi) fails { GameFault }
+    /// stop_for_shot does the same before a new shot. It can leave the layers of a recording alone.
+    fn stop_for_shot(mut host: Self, mut ui: GameUi, keeps_layers: bool) fails { GameFault }
+    /// is_stage_stopped says whether the user has stopped what Dolly does.
+    fn is_stage_stopped(mut host: Self) -> bool
+    /// clear_stage_stop forgets an earlier stop.
+    fn clear_stage_stop(mut host: Self)
+    /// check_shot_effects fails when the game cannot show the settings of the shot.
+    fn check_shot_effects(mut host: Self) fails { GameFault }
+    /// check_shot_depth fails when the plugin cannot blur the depth as the shot wants.
+    fn check_shot_depth(mut host: Self) fails { GameFault }
+    /// shot_pose returns the camera of the shot at a time in seconds.
+    fn shot_pose(mut host: Self, time: f64) -> CameraPose fails { GameFault }
+    /// shot_effect_count returns how many settings the shot changes.
+    fn shot_effect_count(mut host: Self, time: f64) -> u64
+    /// has_unrestored_settings says whether an earlier shot has left something changed.
+    fn has_unrestored_settings(mut host: Self) -> bool
+    /// save_shot_settings notes the user's values of what the shot changes.
+    fn save_shot_settings(mut host: Self) fails { GameFault }
+    /// set_while_playing changes a cvar until the end of the shot. A cvar that the game does not have does not matter.
+    fn set_while_playing(mut host: Self, name: str, value: f64) fails { GameFault }
+    /// prepare_stage_shot gives the shot to the plugin. From here on the plugin has the camera, even after a failure.
+    fn prepare_stage_shot(mut host: Self, session: str, start: f64, speed: f64) fails { GameFault }
+    /// play_stage_shot starts it.
+    fn play_stage_shot(mut host: Self) fails { GameFault }
+    /// note_stage_pose is told where the camera is at a time of the shot.
+    fn note_stage_pose(mut host: Self, pose: CameraPose, time: f64)
+    /// wants_panel says whether the user has started a shot from Dolly's panel in the game, and it does not belong to an export.
+    fn wants_panel(mut host: Self) -> bool
+    /// is_exporting_take says whether the shot belongs to an export.
+    fn is_exporting_take(mut host: Self) -> bool
+    /// finish_shot restores what the shot has changed. Afterwards the user has the free camera or the panel, or the last view stays.
+    fn finish_shot(mut host: Self, to_flight: bool, to_panel: bool) fails { GameFault }
+    /// is_capture_slow says whether a recording makes the game wait right now, so that no new frame has to come.
+    fn is_capture_slow(mut host: Self) -> bool
+    /// is_writer_busy says whether a recording with a fixed frame rate still writes frames.
+    fn is_writer_busy(mut host: Self) -> bool
+    /// wait_recorder waits until the recorder runs.
+    fn wait_recorder(mut host: Self) fails { GameFault }
+
+    /// is_stage_take_running says whether Dolly records the hero of the user.
+    fn is_stage_take_running(mut host: Self) -> bool
+    /// begin_stage_take starts such a recording. Dolly then calls sample_hero again and again.
+    fn begin_stage_take(mut host: Self, take: StageTakeStart) fails { GameFault }
+    /// end_stage_take ends it and returns what it has recorded.
+    fn end_stage_take(mut host: Self) -> Vec<StageHeroSample>
+    /// drop_stage_take ends it and forgets it.
+    fn drop_stage_take(mut host: Self)
+
+    /// show_stage shows a message.
+    fn show_stage(mut host: Self, notice: StageNotice, message: str)
+    /// log_stage writes a line into the log.
+    fn log_stage(mut host: Self, message: str)
+}
+
+/// ask sends a line to the console. The caller does not have to know how it failed.
+priv fn ask<H: StageHost>(mut host: H, command: str, allows_errors: bool = false) -> str fails { GameFault } {
+    host.ask_game(StageRequest { command: command.clone(), allows_errors }) catch { StageFault { message, .. } => { fail refused(message) } }
+}
+
+/// tell sends a line to the console whose answer does not matter.
+priv fn tell<H: StageHost>(mut host: H, command: str) fails { GameFault } { let _ = ask(mut host, command, true)? }
+
+/// show_step shows a message for a step of a start.
+priv fn show_step<H: StageHost>(mut host: H, step: StartupStep, message: str) { host.show_stage(.Startup(step), message) }

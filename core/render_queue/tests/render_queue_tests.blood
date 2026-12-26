@@ -1,0 +1,95 @@
+namespace dolly_core.render_queue
+
+/// FakeQueueStore holds in-memory WAL state, PID liveness, and recorded partial cleanups.
+struct FakeQueueStore {
+    /// wal holds the current persisted WAL JSON string.
+    wal: Option<str> = .None,
+    /// quarantined holds any corrupt backup filename written.
+    quarantined: str = "",
+    /// live_pids lists PIDs considered alive.
+    live_pids: Vec<i64> = [],
+    /// cleaned records output paths passed to cleanup.
+    cleaned: Vec<str> = [],
+}
+
+impl RenderQueueStore for FakeQueueStore {
+    fn rq_store_read_wal(store: Self) -> Result<Option<str>, str> { .Ok(store.wal.clone()) }
+    fn rq_store_write_wal(mut store: Self, text: str) -> Result<bool, str> {
+        store.wal = .Some(text.clone())
+        .Ok(true)
+    }
+    fn rq_store_quarantine_wal(mut store: Self, backup_name: str) -> Result<str, str> {
+        store.quarantined = backup_name.clone()
+        .Ok(backup_name.clone())
+    }
+    fn rq_store_is_pid_alive(store: Self, pid: i64) -> bool { store.live_pids.any({ live => live == pid }) }
+    fn rq_store_cleanup_partials(mut store: Self, output_path: str, _output_dir: str) -> Vec<str> {
+        let removed = "$output_path.partial.mp4"
+        store.cleaned.push(removed.clone())
+        [removed]
+    }
+}
+
+test "render queue validates DAG dependencies and enforces order constraints" {
+    let a = QueueItemSpec { item_id: "a", shot_path: "/s/a.dolly.json", output_path: "/o/a.mp4" }
+    let b = QueueItemSpec { item_id: "b", shot_path: "/s/b.dolly.json", output_path: "/o/b.mp4", depends_on: ["a"] }
+    let c = QueueItemSpec { item_id: "c", shot_path: "/s/c.dolly.json", output_path: "/o/c.mp4", depends_on: ["c"] }
+    assert (try new_engine([c])).is_err()
+
+    let missing = QueueItemSpec { item_id: "m", depends_on: ["nope"] }
+    assert (try new_engine([missing])).is_err()
+
+    let cyc_a = QueueItemSpec { item_id: "x", depends_on: ["y"] }
+    let cyc_b = QueueItemSpec { item_id: "y", depends_on: ["x"] }
+    assert (try new_engine([cyc_a, cyc_b])).is_err()
+
+    let engine = new_engine([a, b], "run1")?
+    assert !engine.move_item("b", -1)
+    assert engine.next_runnable_item_id() == .Some("a")
+    assert engine.is_blocked_by_dep("b").0
+    let _ = engine.mark_preparing("a", 42, "2026-12-26T00:00:00Z")?
+    assert engine.next_runnable_item_id().is_none()
+    engine.mark_completed("a", "/o/a.mp4", "2026-12-26T00:00:05Z")
+    assert engine.next_runnable_item_id() == .Some("b")
+}
+
+test "render queue enforces AttemptsBounded retry guard and crash recovery" {
+    let spec = QueueItemSpec { item_id: "shot1", shot_path: "/s/1.dolly.json", output_path: "/o/1.mp4", max_retries: 1 }
+    let engine = new_engine([spec.clone()], "run2")?
+    let _ = engine.mark_preparing("shot1", 999, "t1")?
+    engine.mark_failed("shot1", "boom", "render_failed", "t2")
+    assert engine.retry_item("shot1", "t3")
+    let _ = engine.mark_preparing("shot1", 999, "t4")?
+    engine.mark_failed("shot1", "boom2", "render_failed", "t5")
+    // max_retries=1 allows 2 total attempts (initial + 1 retry); third must be refused.
+    assert !engine.retry_item("shot1", "t6")
+
+    // Live PID conflict prevents clobbering an active external runner.
+    let crashed = new_engine([spec.clone()], "run3")?
+    let _ = crashed.mark_preparing("shot1", 777, "t1")?
+    crashed.mark_running("shot1", "/o/1", "color", 777, "t2")?
+    let wal_text = crashed.to_state_json()
+
+    let live_store = FakeQueueStore { wal: .Some(wal_text.clone()), live_pids: [777] }
+    let conflict = try load_and_recover(mut live_store, [spec.clone()], 888, "t3", "20261226T000000Z", "abc123")
+    match conflict {
+        .Err(fault) => assert fault.is_active_runner_conflict,
+        .Ok(_) => assert false,
+    }
+
+    // Dead PID cleans partials and transitions to PausedAfterCrash (never auto-resumes).
+    let dead_store = FakeQueueStore { wal: .Some(wal_text), live_pids: [] }
+    let recovered = load_and_recover(mut dead_store, [spec.clone()], 888, "t3", "20261226T000000Z", "abc123")?
+    assert recovered.status == .PausedAfterCrash
+    let .Some(st1) = recovered.item_state("shot1") else { assert false; return }
+    assert st1.status == .PausedCrash
+    assert dead_store.cleaned.len() == 1
+    recovered.resume("t4")
+    let .Some(st2) = recovered.item_state("shot1") else { assert false; return }
+    assert recovered.status == .Idle && st2.status == .Pending
+
+    // Corrupt WAL is quarantined safely.
+    let corrupt_store = FakeQueueStore { wal: .Some("{not json") }
+    let clean = load_and_recover(mut corrupt_store, [spec], 888, "t3", "20261226T000000Z", "def456", "queue.state.json")?
+    assert clean.status == .Idle && corrupt_store.quarantined == "queue.state.corrupt-20261226T000000Z-def456.json"
+}

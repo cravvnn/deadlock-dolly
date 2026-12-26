@@ -1,0 +1,40 @@
+namespace dolly_bridge
+
+/// WAVE_ROWS is the number of steps in the timeline's detailed waveform.
+pub const WAVE_ROWS: u64 = 2048
+/// ANIM_WAVE_BYTES is the size of the waveform message.
+pub const ANIM_WAVE_BYTES: u64 = 4120
+
+/// pack_anim_wave returns the message with the detailed waveform: the loudest and the average level from 0 to 1 at even steps.
+/// The averages are left out when there are fewer of them than peaks.
+pub fn pack_anim_wave(sequence: u32, peaks: [f64], averages: [f64]) -> Vec<u8> {
+    // Count the steps.
+    let count = std.num.min(peaks.len(), WAVE_ROWS)
+    let has_averages = count > 0 && averages.len() >= count
+    let out = new_block("DLYWAV01")
+    out.words([sequence, 1, flag(has_averages, 1), count.to_u32()])
+
+    // Write the levels.
+    push_levels(mut out, peaks, WAVE_ROWS)
+    push_levels(mut out, averages[0..if has_averages { averages.len() } else { 0 }], WAVE_ROWS)
+    out.finish()
+}
+
+/// AnimWaveReport is the content of a waveform message, for tests and diagnostics.
+@derive(Eq)
+pub struct AnimWaveReport {
+    /// sequence is the message's sequence.
+    pub sequence: u32,
+    /// peaks lists the loudest level of each step from 0 to 255.
+    pub peaks: Vec<u8>,
+    /// averages lists the average level of each step from 0 to 255, or is empty.
+    pub averages: Vec<u8>,
+}
+
+/// parse_anim_wave reads a waveform message.
+pub fn parse_anim_wave(data: [u8]) -> AnimWaveReport fails { BridgeError } {
+    if data.len() < ANIM_WAVE_BYTES || !has_magic(data, "DLYWAV01") || word_at(data, 12) != 1 { fail refused("Invalid DLYWAV01 message") }
+    let count = word_at(data, 20)
+    let average_count = if word_at(data, 16) & 1 != 0 { count } else { 0 }
+    AnimWaveReport { sequence: word_at(data, 8), peaks: bytes_at(data, 24, count, WAVE_ROWS), averages: bytes_at(data, 2072, average_count, WAVE_ROWS) }
+}

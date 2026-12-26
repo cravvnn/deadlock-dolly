@@ -1,0 +1,91 @@
+namespace dolly_bridge
+
+/// SHAKE_KEY_ADD is the number that adds a key instead of choosing a kind of shake.
+priv const SHAKE_KEY_ADD: i64 = 10
+/// SHAKE_KEY_DELETE is the number that deletes a key.
+priv const SHAKE_KEY_DELETE: i64 = 11
+/// SHAKE_KEY_CLEAR is the number that deletes all keys.
+priv const SHAKE_KEY_CLEAR: i64 = 12
+
+/// is_shake_valid reports whether the camera can shake this strongly and this fast.
+priv fn is_shake_valid(intensity: f64, speed: f64) -> bool { intensity >= 0.0 && intensity <= 3.0 && speed >= 0.25 && speed <= 4.0 }
+
+/// set_shake changes how the camera shakes, or one of the keys for it.
+priv fn set_shake<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Three numbers are for the keys.
+    if !is_whole(event.value) { fail refused("The camera shake request is invalid") }
+    let choice = whole_of(event.value)
+    let values = scene_values(event, 7)?
+    if choice == SHAKE_KEY_ADD { return add_shake_key(mut host, state, values)? }
+    if choice == SHAKE_KEY_DELETE { return delete_shake_key(mut host, state, values)? }
+    if choice == SHAKE_KEY_CLEAR { return clear_shake_keys(mut host, state, values)? }
+
+    // The others are the kinds of shake. The pose holds the strength, the speed and the seed.
+    let is_kind = choice >= 0 && choice.to_u64() < SHAKE_KINDS.len()
+    if !is_kind || !all_rest(values[3..7]) || !is_shake_valid(values[0], values[1]) || !is_whole_in(values[2], 1.0, 9999.0) {
+        fail refused("The camera shake request is invalid")
+    }
+
+    // Change only this part of the look.
+    let kind = choice.to_u64()
+    let look = host.cinema_look()
+    look.shake_kind = SHAKE_KINDS[kind].clone()
+    look.shake_intensity = tidy(values[0], 4)
+    look.shake_speed = tidy(values[1], 4)
+    look.shake_seed = values[2].to_u32()
+    finish_cinema(mut host, state, look, if kind == 0 { "Camera shake off." } else { "Camera shake: ${SHAKE_NAMES[kind]}." }, .Some("cinema:shake"))
+}
+
+/// seconds_text returns a time with two decimals.
+priv fn seconds_text(time: f64) -> str { std.text.fmt_f64_fixed_ties_even(time, 2) }
+
+/// add_shake_key adds a key. It replaces the first key within a twentieth of a second.
+priv fn add_shake_key<H: EditorHost>(mut host: H, state: DispatchState, values: [f64]) fails { BridgeError } {
+    // The numbers are the time, the strength and the speed.
+    if !all_rest(values[3..7]) || values[0] < 0.0 || values[0] > 3600.0 || !is_shake_valid(values[1], values[2]) {
+        fail refused("The camera shake keyframe values are out of range")
+    }
+    let key = CameraShakeKey { time: tidy(values[0], 2), intensity: tidy(values[1], 4), speed: tidy(values[2], 4) }
+
+    // Find its place.
+    let look = host.cinema_look()
+    let near: Option<u64> = .None
+    for at in 0..look.shake_keys.len() { if near.is_none() && (look.shake_keys[at].time - key.time).abs() <= 0.05 { near = .Some(at) } }
+    if near is .Some(at) { look.shake_keys[at] = key } else {
+        if look.shake_keys.len() >= MAX_SHAKE_KEYS { fail refused("At most $MAX_SHAKE_KEYS camera shake keyframes are supported") }
+        look.shake_keys.push(key)
+    }
+
+    // Two keys cannot have the same time. The later one in the list counts.
+    look.shake_keys.sort_by({ (a: CameraShakeKey, b: CameraShakeKey) -> std.Ordering => a.time.cmp(b.time) })
+    let kept: Vec<CameraShakeKey> = []
+    for next in look.shake_keys {
+        let last = kept.len().to_i64() - 1
+        if last >= 0 && (next.time - kept[last.to_u64()].time).abs() < 0.0001 { kept[last.to_u64()] = next } else { kept.push(next) }
+    }
+    look.shake_keys = kept
+    let percent = (values[1] * 100.0).round_ties_even().to_i64()
+    finish_cinema(mut host, state, look, "Shake key at ${seconds_text(key.time)} s ($percent%).", .None)
+}
+
+/// delete_shake_key deletes the key with a number.
+priv fn delete_shake_key<H: EditorHost>(mut host: H, state: DispatchState, values: [f64]) fails { BridgeError } {
+    // Find the key.
+    let look = host.cinema_look()
+    let is_key = is_whole(values[0]) && values[0] >= 0.0 && values[0] < look.shake_keys.len().to_f64()
+    if !is_key || !all_rest(values[1..7]) { fail refused("The camera shake keyframe index is invalid") }
+
+    // Delete it.
+    let at = values[0].to_u64()
+    let time = look.shake_keys[at].time
+    look.shake_keys = [look.shake_keys[other] for other in 0..look.shake_keys.len() if other != at]
+    finish_cinema(mut host, state, look, "Deleted shake key at ${seconds_text(time)} s.", .None)
+}
+
+/// clear_shake_keys deletes every key.
+priv fn clear_shake_keys<H: EditorHost>(mut host: H, state: DispatchState, values: [f64]) fails { BridgeError } {
+    if !all_rest(values) { fail refused("The camera shake clear request is invalid") }
+    let look = host.cinema_look()
+    look.shake_keys = []
+    finish_cinema(mut host, state, look, "Cleared camera shake keyframes.", .None)
+}

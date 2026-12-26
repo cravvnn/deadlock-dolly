@@ -1,0 +1,81 @@
+namespace dolly_anim.webcam
+
+/// PREVIEW_STEP is the shortest time between two previews in seconds.
+priv const PREVIEW_STEP: f64 = 0.066
+
+/// WebcamSettings says which camera to use and how the face moves a character.
+@derive(Eq)
+pub struct WebcamSettings {
+    /// camera is the number of the camera, starting at zero.
+    pub camera: u32 = 0,
+    /// mirrors exchanges left and right in each picture before the detector sees it.
+    pub mirrors: bool = true,
+    /// face says how the face moves a character.
+    pub face: dolly_anim.face.CaptureSettings = dolly_anim.face.CaptureSettings {},
+}
+
+/// Preview is what the window shows of the camera.
+@derive(Eq)
+pub struct Preview {
+    /// picture is the last small picture as a PPM file, or nothing before the first one.
+    pub picture: Vec<u8> = [],
+    /// has_face reports whether the last picture showed a face.
+    pub has_face: bool = false,
+}
+
+/// WebcamTracker turns the faces that a detector finds in the pictures of a camera into a smooth face.
+/// The caller reads the camera, runs the detector, and gives the time of a clock that never goes back, in seconds.
+pub struct WebcamTracker {
+    /// settings says which camera to use and how its pictures are prepared.
+    priv settings: WebcamSettings,
+    /// face smooths, calibrates and records the face.
+    pub face: dolly_anim.face.FaceTracker,
+    /// began is when the first picture arrived, or none before it.
+    priv began: Option<f64> = .None,
+    /// stamp is the number of the last picture in milliseconds.
+    priv stamp: i64 = -1,
+    /// shown is when the preview last changed, or none before the first one.
+    priv shown: Option<f64> = .None,
+    /// preview is what the window shows.
+    priv preview: Preview = Preview {},
+}
+
+/// new creates a tracker that has not seen a picture yet.
+pub fn WebcamTracker.new(settings: WebcamSettings) -> WebcamTracker { WebcamTracker { settings: settings.clone(), face: dolly_anim.face.FaceTracker.new(settings.face) } }
+
+/// open_error returns what to tell the user when the camera does not open.
+pub fn WebcamTracker.open_error(tracker: WebcamTracker) -> str {
+    "Could not open webcam ${tracker.settings.camera}. Check camera permissions or try another camera index."
+}
+
+/// prepared returns the picture that the detector gets.
+pub fn WebcamTracker.prepared(tracker: WebcamTracker, picture: Picture) -> Picture fails { PictureError } {
+    if tracker.settings.mirrors { picture.mirrored()? } else { picture.clone() }
+}
+
+/// next_stamp returns the time of a picture in milliseconds since the first one. The detector refuses a time that does not grow, so it always does.
+pub fn WebcamTracker.next_stamp(mut tracker: WebcamTracker, time: f64) -> i64 {
+    let began = tracker.began ?? time
+    tracker.began = .Some(began)
+    tracker.stamp = std.num.max(tracker.stamp + 1, ((time - began) * 1000.0).to_i64())
+    tracker.stamp
+}
+
+/// wants_preview reports whether the preview is old enough to change.
+pub fn WebcamTracker.wants_preview(tracker: WebcamTracker, time: f64) -> bool { if tracker.shown is .Some(last) { time - last >= PREVIEW_STEP } else { true } }
+
+/// show changes the preview to a small picture.
+pub fn WebcamTracker.show(mut tracker: WebcamTracker, picture: Picture, time: f64) fails { PictureError } {
+    tracker.preview.picture = picture.to_ppm()?
+    tracker.shown = .Some(time)
+}
+
+/// receive takes what the detector found in a picture and returns the new face, or none when it found none.
+pub fn WebcamTracker.receive(mut tracker: WebcamTracker, detection: Option<Detection>, time: f64) -> Option<dolly_anim.face.FaceFrame> {
+    tracker.preview.has_face = detection is .Some(_)
+    let .Some(found) = detection else { return .None }
+    .Some(tracker.face.receive_reading(found.reading(), "webcam:${tracker.settings.camera}", time))
+}
+
+/// preview returns what the window shows.
+pub fn WebcamTracker.preview(tracker: WebcamTracker) -> Preview { tracker.preview.clone() }

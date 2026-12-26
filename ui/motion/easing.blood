@@ -1,0 +1,47 @@
+namespace dolly_ui
+
+/// HOVER_IN_MS is the time that a control takes to light up under the pointer.
+pub const HOVER_IN_MS: f64 = 120.0
+
+/// HOVER_OUT_MS is the time that a control takes to return to rest.
+pub const HOVER_OUT_MS: f64 = 180.0
+
+/// PRESS_MS is the time that a control takes to show a press.
+pub const PRESS_MS: f64 = 120.0
+
+/// SLIDE_MS is the time that a panel or a switch takes to slide.
+pub const SLIDE_MS: f64 = 200.0
+
+/// WHEEL_MS is the time that a page takes to follow the wheel.
+pub const WHEEL_MS: f64 = 140.0
+
+/// FADE_MS is the time that the fade at a cut edge takes to appear or go.
+pub const FADE_MS: f64 = 150.0
+
+/// NOTICE_IN_MS is the time that a notice takes to slide in.
+pub const NOTICE_IN_MS: f64 = 220.0
+
+/// BOIL_MS is the time that hand-cut artwork holds each pose.
+pub const BOIL_MS: f64 = 500.0
+
+/// RESIZE_SETTLE_MS is the time without a move after which the window counts as still.
+pub const RESIZE_SETTLE_MS: f64 = 250.0
+
+/// ease_out maps the elapsed part of a motion to the part of the way covered. It starts fast and slows down.
+pub fn ease_out(part: f64) -> f64 {
+    let left = 1.0 - std.num.clamp(part, 0.0, 1.0)
+    1.0 - left * left * left
+}
+
+/// smoothstep maps 0 to 1 onto 0 to 1, level at both ends.
+pub fn smoothstep(part: f64) -> f64 {
+    let at = std.num.clamp(part, 0.0, 1.0)
+    at * at * (3.0 - 2.0 * at)
+}
+
+/// frame_ms returns the time between frames for a monitor's refresh rate. A rate outside 60 to 240 Hz counts as 60.
+pub fn frame_ms(refresh_hz: Option<u32>) -> f64 {
+    let known = refresh_hz ?? 60
+    let rate: u32 = if known >= 60 && known <= 240 { known } else { 60 }
+    (1000 / rate).to_f64()
+}

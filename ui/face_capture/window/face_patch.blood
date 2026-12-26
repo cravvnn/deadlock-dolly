@@ -1,0 +1,77 @@
+namespace dolly_ui.face_capture
+
+/// NO_ASYMMETRY is the text while both sides of the face do the same.
+priv const NO_ASYMMETRY: str = "L/R symmetric"
+
+/// FacePatch is a face as the window shows it.
+@derive(Copy, Eq)
+pub struct FacePatch {
+    /// yaw is how far the head turns to the side, in degrees.
+    pub yaw: f64 = 0.0,
+    /// pitch is how far it nods.
+    pub pitch: f64 = 0.0,
+    /// roll is how far it tilts.
+    pub roll: f64 = 0.0,
+    /// levels are the values of FACE_METERS in the same order.
+    pub levels: [f64; 10] = [0.0; 10],
+    /// blink_delta is how much more the left eye closes than the middle of both. The right one closes less by the same amount.
+    pub blink_delta: f64 = 0.0,
+    /// smile_delta says the same of the corners of the mouth.
+    pub smile_delta: f64 = 0.0,
+    /// brows_delta says the same of the brows.
+    pub brows_delta: f64 = 0.0,
+    /// squint_delta says the same of the narrowed eyes.
+    pub squint_delta: f64 = 0.0,
+    /// left_cheek is how far the left cheek puffs out.
+    pub left_cheek: f64 = 0.0,
+    /// right_cheek is how far the right one does.
+    pub right_cheek: f64 = 0.0,
+}
+
+/// level returns the value of a meter.
+pub fn FacePatch.level(patch: FacePatch, meter: FaceMeter) -> f64 {
+    for at in 0..METER_COUNT { if FACE_METERS[at] == meter { return patch.levels[at] } }
+    0.0
+}
+
+/// routed drops what does not move the hero.
+pub fn FacePatch.routed(patch: FacePatch, route: FaceRoute) -> FacePatch {
+    let still = if route.drives_morphs { patch } else { FacePatch { yaw: patch.yaw, pitch: patch.pitch, roll: patch.roll } }
+    if route.drives_head { still } else { FacePatch { yaw: 0.0, pitch: 0.0, roll: 0.0, ..still } }
+}
+
+/// head_text writes how the head turns. The place of the head in centimeters follows if it has moved.
+pub fn FacePatch.head_text(patch: FacePatch, place: Option<[f64; 3]>) -> str {
+    // Write the turns in columns.
+    let (yaw, pitch, roll) = (padded(signed_text(patch.yaw, 1), 5), padded(signed_text(patch.pitch, 1), 5), padded(signed_text(patch.roll, 1), 5))
+    let turns = "Yaw $yaw°  Pitch $pitch°  Roll $roll°"
+
+    // Half a centimeter is noise.
+    let .Some(moved) = place else { return turns }
+    if !moved.any({ distance => distance.abs() >= 0.5 }) { return turns }
+    "$turns  XYZ ${signed_text(moved[0], 0)}/${signed_text(moved[1], 0)}/${signed_text(moved[2], 0)}cm"
+}
+
+/// sides_text writes the first three parts of the face whose sides differ.
+pub fn FacePatch.sides_text(patch: FacePatch) -> str {
+    // Both sides differ from the middle by the same amount.
+    let parts: Vec<str> = []
+    let pairs = [
+        ("Blink", FaceMeter.Blink, patch.blink_delta), ("Smile", FaceMeter.Smile, patch.smile_delta),
+        ("Brows", FaceMeter.Brows, patch.brows_delta), ("Squint", FaceMeter.Squint, patch.squint_delta),
+    ]
+    for (name, meter, delta) in pairs {
+        if delta == 0.0 { continue }
+        let level = patch.level(meter)
+        parts.push("$name ${side_value(level + delta)} / ${side_value(level - delta)}")
+    }
+
+    // The cheeks have their own values.
+    if patch.left_cheek != patch.right_cheek { parts.push("Cheek ${patch.left_cheek.to_i64()} / ${patch.right_cheek.to_i64()}") }
+    if parts.is_empty() { return NO_ASYMMETRY }
+    let shown: Vec<str> = [parts[at].clone() for at in 0..std.num.min(3u64, parts.len())]
+    "Asymmetric L/R · ${std.text.join(shown, " · ")}"
+}
+
+/// side_value returns the value of one side as a whole number from -100 to 100.
+priv fn side_value(value: f64) -> i64 { within(value, -100.0, 100.0).to_i64() }

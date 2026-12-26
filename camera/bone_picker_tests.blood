@@ -1,0 +1,298 @@
+namespace dolly_camera
+
+/// attached_key creates a camera at a time that follows a player's eyes.
+priv fn attached_key(time: f64) -> Keyframe {
+    let target = AttachKey { handle: 4097, entity_id: 1, model: "models/heroes/hornet/hornet.vmdl" }
+    Keyframe { time, x: 1.0, y: 2.0, z: 3.0, pitch: 4.0, yaw: 5.0, roll: 6.0, source: CameraSource.Attach(target) }
+}
+
+/// picker_keys returns an attached camera followed by a free one.
+priv fn picker_keys() -> Vec<Keyframe> { [attached_key(0.0), Keyframe { time: 1.0, source: CameraSource.Free, ..attached_key(0.0) }] }
+
+/// ready_host reports a paused game in free flight with the first camera selected.
+priv fn ready_host() -> PickerHost {
+    PickerHost { bridge: .Some(7), can_attach: true, selected: .Some(0), ready: true, is_flying: true, paused: true }
+}
+
+/// opened_picker returns a picker that is shown in the game and has no queued effects.
+priv fn opened_picker(keys: [Keyframe], host: PickerHost) -> BonePicker fails { CameraError } {
+    let picker = BonePicker.new()
+    picker.apply(PickerEvent.Open, keys, host, 0.0)?
+    picker.apply(PickerEvent.Start { is_recording: false }, keys, host, 0.0)?
+    picker.apply(PickerEvent.Started, keys, host, 0.0)?
+    let _ = picker.take_effects()
+    picker
+}
+
+/// good_answer is the game's answer that chooses the right clavicle in session 2.
+priv fn good_answer() -> PickerResult {
+    PickerResult {
+        request: 2, finishing: true, ready: true, selected: 5, name: "clavicle_R", handle: 4097, entity_id: 1,
+        model: model_token("models/heroes/hornet/hornet.vmdl"),
+    }
+}
+
+/// finish_with confirms bone 5 in session 2 with this answer.
+priv fn finish_with(move read: PickerRead) -> PickerEvent { PickerEvent.Finish { request: .Some(2), selected: 5, read: move read } }
+
+test "opening pauses the replay and shows the picker" {
+    let keys = picker_keys()
+    let host = PickerHost { paused: false, is_flying: false, is_following: true, ..ready_host() }
+    let picker = BonePicker.new()
+    assert picker.apply(PickerEvent.Open, keys, host, 0.0)?
+    assert picker.take_effects() == [PickerEffect.SubmitStart]
+    assert !picker.is_open()
+    assert picker.apply(PickerEvent.Start { is_recording: false }, keys, host, 0.0)?
+    assert picker.take_effects() == [PickerEffect.EnterFlight, PickerEffect.ToggleReplay, PickerEffect.ShowPanel]
+    assert picker.apply(PickerEvent.Started, keys, host, 0.0)?
+    assert picker.take_effects() == [PickerEffect.Publish]
+    assert picker.is_open()
+    assert picker.apply(PickerEvent.Cancel { resumes: true }, keys, host, 0.0)?
+    assert picker.take_effects() == [PickerEffect.Publish, PickerEffect.ToggleReplay]
+    assert picker.status == "Bone Picker cancelled. Your saved camera is unchanged."
+}
+
+test "opening without a highlighted row uses the first camera" {
+    let keys = picker_keys()
+    let host = PickerHost { selected: .None, ..ready_host() }
+    let picker = BonePicker.new()
+    assert picker.apply(PickerEvent.Open, keys, host, 0.0)?
+    assert picker.take_effects() == [PickerEffect.SelectCamera(0), PickerEffect.SubmitStart]
+    assert picker.apply(PickerEvent.Started, keys, host, 0.0)?
+    assert picker.is_open()
+}
+
+test "opening explains what is missing" {
+    let keys = picker_keys()
+    let ready = ready_host()
+    let missing = "Bone Picker requires a connected Native replay and a selected player."
+    let cases: Vec<(PickerHost, str)> = [
+        (PickerHost { busy: true, ..ready }, "Finish the current operation before opening Bone Picker."),
+        (PickerHost { playing: true, ..ready }, "Finish the current operation before opening Bone Picker."),
+        (PickerHost { bridge: .None, ..ready }, missing.clone()),
+        (PickerHost { can_attach: false, ..ready }, missing.clone()),
+        (PickerHost { selected: .Some(1), ..ready }, "Choose an attached player before opening Bone Picker."),
+        (PickerHost { is_flying: false, ..ready }, "Enter the Native camera editor before opening Bone Picker."),
+        (PickerHost { ready: false, is_following: true, ..ready }, "Enter the Native camera editor before opening Bone Picker."),
+    ]
+    for case in cases {
+        let picker = BonePicker.new()
+        assert refusal(try picker.apply(PickerEvent.Open, keys, case.0, 0.0)) == case.1
+        assert picker.take_effects().is_empty()
+    }
+    let empty: Vec<Keyframe> = []
+    let picker = BonePicker.new()
+    assert refusal(try picker.apply(PickerEvent.Open, empty, ready, 0.0)) == "Select a camera and a player before opening Bone Picker."
+}
+
+test "opening stops for a recording or a changed camera" {
+    let keys = picker_keys()
+    let host = PickerHost { paused: false, ..ready_host() }
+    let picker = BonePicker.new()
+    assert picker.apply(PickerEvent.Open, keys, host, 0.0)?
+    assert refusal(try picker.apply(PickerEvent.Start { is_recording: true }, keys, host, 0.0)) == "Finish recording before opening Bone Picker."
+    assert picker.take_effects() == [PickerEffect.SubmitStart]
+    assert picker.apply(PickerEvent.Open, keys, host, 0.0)?
+    let _ = picker.take_effects()
+    let moved = PickerHost { selected: .Some(1), ..host }
+    assert refusal(try picker.apply(PickerEvent.Started, keys, moved, 0.0)) == "The selected camera changed while opening Bone Picker."
+    assert picker.take_effects() == [PickerEffect.ToggleReplay]
+    assert !picker.is_open()
+}
+
+test "a lost console cancels the picker and restores the preview" {
+    let keys = picker_keys()
+    let picker = BonePicker.new()
+    picker.preview_attach = true
+    assert picker.apply(PickerEvent.Open, keys, ready_host(), 0.0)?
+    assert picker.apply(PickerEvent.Started, keys, ready_host(), 0.0)?
+    assert picker.apply(PickerEvent.Configure { is_active: false }, keys, ready_host(), 0.0)?
+    assert !picker.is_open()
+    assert picker.preview_attach
+    assert picker.status.contains("Bone Picker cancelled")
+}
+
+test "a lost bridge cancels the picker without a preview" {
+    let keys = picker_keys()
+    let picker = BonePicker.new()
+    picker.preview_attach = true
+    assert picker.apply(PickerEvent.Open, keys, ready_host(), 0.0)?
+    assert picker.apply(PickerEvent.Started, keys, ready_host(), 0.0)?
+    assert picker.apply(PickerEvent.Configure { is_active: false }, keys, PickerHost { bridge: .None, ..ready_host() }, 0.0)?
+    assert !picker.is_open()
+    assert !picker.preview_attach
+}
+
+test "a changed camera drops the picker at the next publication" {
+    let keys = picker_keys()
+    let picker = opened_picker(keys, ready_host())?
+    assert picker.apply(PickerEvent.Configure { is_active: true }, keys, ready_host(), 0.0)?
+    assert picker.is_open()
+    keys[0].x = 9.0
+    assert picker.apply(PickerEvent.Configure { is_active: true }, keys, ready_host(), 0.0)?
+    assert !picker.is_open()
+}
+
+test "the request is the first published picker sequence" {
+    let keys = picker_keys()
+    let picker = opened_picker(keys, ready_host())?
+    assert picker.request() == .None
+    assert picker.apply(PickerEvent.Published { sequence: 12 }, keys, ready_host(), 0.0)?
+    assert picker.apply(PickerEvent.Published { sequence: 14 }, keys, ready_host(), 0.0)?
+    assert picker.request() == .Some(12)
+}
+
+test "finishing attaches the camera to the bone" {
+    let keys = picker_keys()
+    let picker = opened_picker(keys, ready_host())?
+    assert picker.apply(PickerEvent.Published { sequence: 2 }, keys, ready_host(), 0.0)?
+    assert picker.apply(finish_with(PickerRead.Answer(good_answer())), keys, ready_host(), 0.0)?
+    assert picker.preview_attach
+    assert !picker.is_open()
+    assert picker.status == "Attached preview: clavicle_R. Reopen Bone Picker to change it."
+    let expected = picker_keys()
+    let target = AttachKey { handle: 4097, entity_id: 1, model: "models/heroes/hornet/hornet.vmdl", point: AttachPoint.Bone("clavicle_R") }
+    expected[0].source = CameraSource.Attach(move target)
+    assert picker.take_effects() == [PickerEffect.CommitCamera { keys: move expected, time: 0.0 }, PickerEffect.Publish]
+    assert keys == picker_keys()
+    assert refusal(try picker.apply(finish_with(PickerRead.Pending), keys, ready_host(), 0.0)) == "This Bone Picker session has already ended."
+}
+
+test "finishing refuses answers for another player" {
+    let keys = picker_keys()
+    let changed = "The selected player's bone data changed; reopen Bone Picker."
+    let answers: Vec<(PickerResult, str)> = [
+        (PickerResult { handle: 1, ..good_answer() }, changed.clone()),
+        (PickerResult { entity_id: 2, ..good_answer() }, changed.clone()),
+        (PickerResult { model: 0, ..good_answer() }, changed.clone()),
+        (PickerResult { ready: false, ..good_answer() }, changed.clone()),
+        (PickerResult { name: "", ..good_answer() }, changed.clone()),
+        (PickerResult { name: "bad bone", ..good_answer() }, "Camera keyframe 0.bone must be a bone name no longer than 64 characters"),
+    ]
+    for case in answers {
+        let picker = opened_picker(keys, ready_host())?
+        assert picker.apply(PickerEvent.Published { sequence: 2 }, keys, ready_host(), 0.0)?
+        assert refusal(try picker.apply(finish_with(PickerRead.Answer(case.0.clone())), keys, ready_host(), 0.0)) == case.1
+        assert picker.take_effects() == [PickerEffect.Publish]
+        assert !picker.is_open()
+    }
+}
+
+test "a mismatched confirmation keeps the picker open" {
+    let keys = picker_keys()
+    let picker = opened_picker(keys, ready_host())?
+    assert picker.apply(PickerEvent.Published { sequence: 4 }, keys, ready_host(), 0.0)?
+    let older = "This bone selection belongs to an older picker session."
+    assert refusal(try picker.apply(finish_with(PickerRead.Answer(good_answer())), keys, ready_host(), 0.0)) == older
+    let answer = PickerResult { request: 4, selected: 6, ..good_answer() }
+    let event = PickerEvent.Finish { request: .Some(4), selected: 5, read: PickerRead.Answer(move answer) }
+    assert refusal(try picker.apply(event, keys, ready_host(), 0.0)) == "The Bone Picker selection changed before it was applied."
+    assert picker.is_open()
+}
+
+test "a busy answer waits five seconds" {
+    let keys = picker_keys()
+    let picker = opened_picker(keys, PickerHost { paused: false, ..ready_host() })?
+    assert picker.apply(PickerEvent.Published { sequence: 2 }, keys, ready_host(), 0.0)?
+    assert picker.next_deadline() == .None
+    assert !picker.apply(finish_with(PickerRead.Pending), keys, ready_host(), 10.0)?
+    assert !picker.apply(finish_with(PickerRead.Answer(PickerResult { finishing: false, ..good_answer() })), keys, ready_host(), 15.0)?
+    assert picker.next_deadline() == .Some(15.0)
+    assert picker.request() == .Some(2)
+    let late = "Bone Picker did not finish responding. Reopen it and try again."
+    assert refusal(try picker.apply(finish_with(PickerRead.Pending), keys, ready_host(), 15.1)) == late
+    assert picker.take_effects() == [PickerEffect.Publish]
+    assert !picker.is_open()
+}
+
+test "an unreadable answer ends the picker" {
+    let keys = picker_keys()
+    let picker = opened_picker(keys, ready_host())?
+    assert refusal(try picker.apply(finish_with(PickerRead.Failed("Native closed.")), keys, ready_host(), 0.0)) == "Native closed."
+    assert !picker.is_open()
+}
+
+test "every short event order keeps the session consistent" {
+    // Events: open, start, publish, finish, cancel, lose the editor, and reconnect.
+    let keys = picker_keys()
+    let finished: u64 = 0
+    let discarded: u64 = 0
+    for code in 0..117649 {
+        let picker = BonePicker.new()
+        let is_active = true
+        let sequence: u64 = 0
+        let latched: Option<u64> = .None
+        let rest = code
+        for _ in 0..6 {
+            let was_open = picker.is_open()
+            match rest % 7 {
+                0 => { if is_active { let _ = try picker.apply(PickerEvent.Open, keys, ready_host(), 0.0) } },
+                1 => { let _ = try picker.apply(PickerEvent.Started, keys, ready_host(), 0.0) },
+                2 => {
+                    let _ = try picker.apply(PickerEvent.Configure { is_active }, keys, ready_host(), 0.0)
+                    if was_open && !is_active { discarded += 1 }
+                    assert is_active || !picker.is_open()
+                    if picker.is_open() {
+                        sequence += 1
+                        latched = .Some(latched ?? sequence)
+                        let _ = try picker.apply(PickerEvent.Published { sequence }, keys, ready_host(), 0.0)
+                    }
+                },
+                3 => {
+                    if is_active {
+                        let request = latched ?? 0
+                        let read = PickerRead.Answer(PickerResult { request, ..good_answer() })
+                        let _ = try picker.apply(PickerEvent.Finish { request: latched, selected: 5, read: move read }, keys, ready_host(), 0.0)
+                        if was_open && !picker.is_open() { finished += 1 }
+                        assert picker.is_open() == (was_open && latched.is_none())
+                    }
+                },
+                4 => { let _ = try picker.apply(PickerEvent.Cancel { resumes: true }, keys, ready_host(), 0.0) },
+                5 => { is_active = false },
+                _ => { if !picker.is_open() { is_active = true } },
+            }
+            if !picker.is_open() { latched = .None }
+            assert picker.request() == latched
+            rest /= 7
+        }
+    }
+    assert finished > 0
+    assert discarded > 0
+}
+
+test "model tokens are FNV-1a hashes" {
+    assert model_token("") == 14695981039346656037
+    assert model_token("a") == 12638187200555641996
+}
+
+test "bone names follow the model's naming" {
+    for name in ["head", "_root.x", "clavicle_R", "$$cloth_m0p12"] { assert is_bone_name(name) }
+    for name in ["", "9lives", "two words", "$$cloth_m0p", "$$cloth_mp1", "$$cloth_m0p1x", "$$head"] { assert !is_bone_name(name) }
+}
+
+test "a bone camera starts a shot at the captured tick" {
+    let shot = Shot {}
+    let start = start_attached_view(shot, PickerHost { is_following: true, ..ready_host() })?
+    assert start.leaves_follow
+    let free = Keyframe { source: CameraSource.Free, ..attached_key(0.0) }
+    let captured = CapturedView { key: free.clone(), tick: .Some(640) }
+    let started = start.finish(shot, true, ready_host(), captured, 32.0, { mut key => key.source = attached_key(0.0).source })?
+    assert started == Shot { keyframes: [attached_key(0.0)], start_tick: 640, tick_rate: 32.0 }
+    let changed = "The replay or shot changed while starting the bone camera."
+    assert refusal(try start.finish(shot, false, ready_host(), captured, 32.0, { mut key => key.x = 0.0 })) == changed
+    let elsewhere = PickerHost { bridge: .Some(8), ..ready_host() }
+    assert refusal(try start.finish(shot, true, elsewhere, captured, 32.0, { mut key => key.x = 0.0 })) == changed
+    let untimed = CapturedView { key: move free, tick: .None }
+    let retry = "The replay start tick is unavailable. Retry while paused."
+    assert refusal(try start.finish(shot, true, ready_host(), untimed, 32.0, { mut key => key.x = 0.0 })) == retry
+    assert refusal(try start_attached_view(started, ready_host())) == "Finish the current operation before starting a bone camera."
+    assert refusal(try start_attached_view(shot, PickerHost {})) == "Bone cameras require a connected Native replay."
+}
+
+test "a timed attachment holds one view" {
+    let shot = Shot { keyframes: [attached_key(3.0)] }
+    assert timed_attachment(shot, 2.5)?.keyframes == [attached_key(0.0), attached_key(2.5)]
+    let range = "Choose a bone camera duration between 0.1 and 120 replay seconds."
+    for duration in [0.05f64, 120.5, std.f64.NAN] { assert refusal(try timed_attachment(shot, duration)) == range }
+    assert refusal(try timed_attachment(Shot { keyframes: picker_keys() }, 2.0)) == "Choose a single attached camera first."
+}

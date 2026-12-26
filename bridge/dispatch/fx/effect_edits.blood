@@ -1,0 +1,198 @@
+namespace dolly_bridge
+
+/// CUE_LIMIT is the greatest number of effects on a timeline.
+priv const CUE_LIMIT: u64 = 32
+/// CUE_WORLD is how far from the middle of the world an effect can be.
+priv const CUE_WORLD: f64 = 1000000.0
+/// LAST_ID is the greatest number of an object.
+priv const LAST_ID: f64 = 4294967295.0
+
+/// CueEdit is a checked change to an effect with its message and its undo step.
+priv struct CueEdit {
+    /// edit is the change.
+    edit: EffectEdit,
+    /// message is what Dolly says, or nothing for a slider.
+    message: Option<str> = .None,
+    /// key names the undo step, or is empty for a new one.
+    key: Option<str> = .None,
+}
+
+/// edit_effect changes an effect on the timeline, or adds the ones of a clip or a gun.
+/// The first number of the pose says what to do, and the event's value is the effect.
+priv fn edit_effect<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Two operations add effects instead of changing one.
+    let values = scene_values(event, 7)?
+    if !is_whole_in(event.value, 0.0, CUE_LIMIT.to_f64() - 1.0) || !is_effect_edit(values, event.value) { fail refused("The effect edit is invalid") }
+    if values[0] == 4.0 { return add_clip_effects(mut host, state, values[1].to_u64())? }
+    if values[0] == 5.0 { return add_muzzle_flash(mut host, state, values)? }
+
+    // The others need an effect.
+    let at = event.value.to_u64()
+    let effects = host.stage_timeline().effects
+    if at >= effects.len() { fail refused("Choose an effect on the timeline first") }
+    let change = cue_edit(host, effects[at], values)?
+    commit_timeline(mut host, state, .EditEffect { at, edit: change.edit.clone() }, change.message.clone(), change.key.clone())?
+}
+
+/// is_cue_length reports whether an effect can play this long.
+priv fn is_cue_length(seconds: f64) -> bool { seconds >= 0.1 && seconds <= LONGEST_TIMELINE }
+
+/// are_within reports whether no number is farther from zero than a limit.
+priv fn are_within(values: [f64], limit: f64) -> bool { values.all({ value => value.abs() <= limit }) }
+
+/// is_effect_edit reports whether the seven numbers of an edit are in their limits. The unused ones must be zero.
+priv fn is_effect_edit(values: [f64], effect: f64) -> bool requires values.len() == 7 {
+    if !is_whole_in(values[0], 0.0, 7.0) { return false }
+    match values[0].to_u64() {
+        0 => is_timeline_time(values[1]) && is_cue_length(values[2]) && all_rest(values[3..7]),
+        1 => all_rest(values[1..7]),
+        2 => {
+            let is_target = is_whole_in(values[1], 0.0, LAST_ID) && is_whole_in(values[2], 0.0, 8.0) && is_whole_in(values[5], 0.0, 7.0)
+            is_target && values[3] >= 0.1 && values[3] <= 10.0 && values[4] >= 0.0 && values[4] <= 2000.0 && values[6] == 0.0
+        },
+        3 => {
+            let limit = match values[4] { which if which == 2.0 => 0.0, which if which == 1.0 => 3600.0, _ => CUE_WORLD }
+            is_whole_in(values[4], 0.0, 2.0) && values[5] == 0.0 && is_switch(values[6]) && are_within(values[1..4], limit)
+        },
+        4 => effect == 0.0 && is_whole_in(values[1], 0.0, 63.0) && all_rest(values[2..7]),
+        5 => {
+            let is_gun = is_whole_in(values[1], 1.0, LAST_ID) && is_whole_in(values[3], 6.0, 8.0)
+            effect == 0.0 && is_gun && is_timeline_time(values[2]) && is_cue_length(values[4]) && all_rest(values[5..7])
+        },
+        6 => is_whole_in(values[1], 0.0, 3.0) && is_timeline_time(values[2]) && are_within(values[3..6], CUE_WORLD) && is_switch(values[6]),
+        _ => is_whole_in(values[1], 0.0, 3.0) && is_point_edit(values),
+    }
+}
+
+/// is_point_edit reports whether the numbers after the control point are in their limits.
+priv fn is_point_edit(values: [f64]) -> bool requires values.len() == 7 {
+    // A control point follows a part of an object only if it follows an object.
+    if values[2] == 0.0 {
+        let is_link = is_switch(values[3]) && is_whole_in(values[4], 0.0, LAST_ID) && is_whole_in(values[5], 0.0, 8.0)
+        return is_link && (values[4] != 0.0 || values[5] == 0.0) && values[6] == 0.0
+    }
+    if values[2] == 1.0 { return is_timeline_time(values[3]) && all_rest(values[4..7]) }
+    values[2] == 2.0 && all_rest(values[3..7])
+}
+
+/// effect_target returns the index of the object that carries an effect, or nothing for the world.
+priv fn effect_target(items: [StageItem], uid: u32) -> Option<u64> fails { BridgeError } {
+    if uid == 0 { return .None }
+    .Some(index_of_uid(items, uid) ?? { fail refused(NO_EFFECT_TARGET) })
+}
+
+/// effect_anchor returns the name of a part. Only a character has parts.
+priv fn effect_anchor(items: [StageItem], target: Option<u64>, part: f64) -> str requires part >= 0.0 && part <= 8.0 {
+    if target is .Some(at) { if items[at].kind == .Character { return EFFECT_ANCHORS[part.to_u64()].clone() } }
+    EFFECT_ANCHORS[0].clone()
+}
+
+/// cue_edit returns what the numbers of an edit do to an effect.
+priv fn cue_edit<H: EditorHost>(host: H, effect: TimelineEffect, values: [f64]) -> CueEdit fails { BridgeError } requires values.len() == 7 {
+    // A drag in the view and the sliders make one undo step.
+    let name = effect.name.clone()
+    match values[0].to_u64() {
+        0 => CueEdit {
+            edit: .Move { start: values[1], length: values[2] },
+            message: .Some("$name plays ${two_places(values[1])} s to ${two_places(values[1] + values[2])} s."),
+        },
+        1 => CueEdit { edit: .Remove, message: .Some("Removed $name from the timeline.") },
+        2 => retarget_effect(host, effect, values)?,
+        3 => {
+            if values[4] == 2.0 { return CueEdit { edit: .ResetPlace, message: .Some("$name is back on its anchor.") } }
+            let is_turn = values[4] == 1.0
+            let key: Option<str> = if values[6] == 1.0 { .Some("fx:${effect.id}:place:${values[4].to_u64()}") } else { .None }
+            CueEdit { edit: if is_turn { .Turn { angles: triple_at(values, 1) } } else { .Offset { position: triple_at(values, 1) } }, key }
+        },
+        6 => {
+            let edit: EffectEdit = .SetPointKey { point: values[1].to_u32(), time: values[2], value: triple_at(values, 3), is_cubic: values[6] == 1.0 }
+            CueEdit { edit, message: .Some("$name CP${values[1].to_u64()} key set at ${two_places(values[2])} s.") }
+        },
+        _ => point_edit(host, name, values)?,
+    }
+}
+
+/// point_edit returns what the numbers of an edit do to a control point.
+priv fn point_edit<H: EditorHost>(host: H, name: str, values: [f64]) -> CueEdit fails { BridgeError } requires values.len() == 7 {
+    // The third number says what to do.
+    let point = values[1].to_u32()
+    if values[2] == 1.0 { return CueEdit { edit: .RemovePointKey { point, time: values[3] }, message: .Some("Removed $name CP$point key.") } }
+    if values[2] == 2.0 { return CueEdit { edit: .ClearPoint { point }, message: .Some("Cleared $name CP$point.") } }
+
+    // The control point follows an object from now on.
+    let items = host.stage_items()
+    let uid = values[4].to_u32()
+    let anchor = effect_anchor(items, effect_target(items, uid)?, values[5])
+    CueEdit { edit: .LinkPoint { point, is_cubic: values[3] == 1.0, uid, anchor }, message: .Some("$name CP$point updated.") }
+}
+
+/// retarget_effect returns the edit that gives an effect to somebody else or changes its look.
+priv fn retarget_effect<H: EditorHost>(host: H, effect: TimelineEffect, values: [f64]) -> CueEdit fails { BridgeError } requires values.len() == 7 {
+    // An effect that goes back to the world stays where its object is.
+    let items = host.stage_items()
+    let (uid, row) = (values[1].to_u32(), values[5].to_u32())
+    let target = effect_target(items, uid)?
+    let place: EffectPlace = if uid == effect.uid { .Keep } else if uid != 0 { .AtAnchor } else {
+        if index_of_uid(items, effect.uid).is_some() { .InWorld } else { .Keep }
+    }
+
+    // The message names the greatest change.
+    let edit: EffectEdit = .Retarget { uid, anchor: effect_anchor(items, target, values[2]), place, scale: values[3], radius: values[4], row }
+    let name = effect.name.clone()
+    if uid != effect.uid {
+        let message = if target is .Some(at) { "$name rides ${items[at].label_or("the object")}." } else { "$name stays in the world." }
+        return CueEdit { edit, message: .Some(message) }
+    }
+    if row != effect.row { return CueEdit { edit, message: .Some("$name moved to FX ${row + 1}.") } }
+    CueEdit { edit, key: .Some("fx:${effect.id}:tune") }
+}
+
+/// add_clip_effects puts the effects of a clip strip on the timeline.
+priv fn add_clip_effects<H: EditorHost>(mut host: H, state: DispatchState, at: u64) fails { BridgeError } {
+    // The character of the strip carries them.
+    let strips = host.stage_timeline().clips
+    if at >= strips.len() { fail refused("Choose a clip strip first") }
+    let items = host.stage_items()
+    let target = effect_target(items, strips[at].uid)?
+    let found = host.clip_effects(at)? ?? { fail refused("The stock Deadlock VPK is needed to read the clip's FX events") }
+    if found.effects.is_empty() { return tell(mut host, "No stock FX events in this clip.") }
+
+    // The flash of a gun jumps to the gun.
+    let effects = found.effects.clone()
+    for effect in mut effects {
+        let is_character = target is .Some(index) && items[index].kind == .Character
+        if !is_character { effect.anchor = "origin" } else if effect.effect.is_muzzle_flash && !effect.anchor.starts_with("muzzle") { effect.anchor = "muzzle" }
+    }
+    let label = found.label.clone()
+    add_effects(mut host, state, effects, { count => "Added $count FX ${if count == 1 { "cue" } else { "cues" }} from $label" })?
+}
+
+/// add_muzzle_flash puts the flash of a character's gun on the timeline.
+/// The pose holds the character, the start, the barrel and the length after the operation.
+priv fn add_muzzle_flash<H: EditorHost>(mut host: H, state: DispatchState, values: [f64]) fails { BridgeError } requires values.len() == 7 {
+    // Only a character holds a gun.
+    let items = host.stage_items()
+    let uid = values[1].to_u32()
+    let at = index_of_uid(items, uid) ?? { fail refused(NO_EFFECT_TARGET) }
+    if items[at].kind != .Character { fail refused("A muzzle flash rides a character") }
+
+    // The host knows the flash of each hero.
+    let start = values[2]
+    let flash = NewEffect { effect: host.muzzle_flash(at), uid, anchor: EFFECT_ANCHORS[values[3].to_u64()].clone(), start, length: values[4] }
+    let message = "Added a muzzle flash on ${items[at].label_or("the character")} at ${two_places(start)} s"
+    add_effects(mut host, state, [flash], { _count => message.clone() })?
+}
+
+/// add_effects adds as many effects as the timeline can hold. `describe` returns the message for a number of effects without the point.
+priv fn add_effects<H: EditorHost>(mut host: H, state: DispatchState, effects: [NewEffect], describe: (u64) -> str) fails { BridgeError } {
+    // The first ones win.
+    let used = host.stage_timeline().effects.len()
+    if used >= CUE_LIMIT { fail refused("The timeline holds at most $CUE_LIMIT effects") }
+    let count = std.num.min(effects.len(), CUE_LIMIT - used)
+    let _ = host.edit_timeline(.AddEffects { effects: effects[0..count].to_vec() })?
+
+    // Say how many are missing.
+    let rest = effects.len() - count
+    let note = if rest > 0 { " ($rest more did not fit)" } else { "" }
+    finish_scene(mut host, state, .Some("${describe(count)}$note."), .None)
+}

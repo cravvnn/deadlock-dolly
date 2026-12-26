@@ -1,0 +1,64 @@
+namespace dolly_media.blender_rig
+
+/// FINGERS lists the fingers in the game's words.
+priv const FINGERS: [str; 5] = ["thumb", "index", "middle", "ring", "pinky"]
+
+/// FINGER_PARTS lists the parts of a finger from the palm to the tip.
+priv const FINGER_PARTS: [str; 4] = ["meta", "0", "1", "2"]
+
+/// add_fingers adds a control for each part of each finger, and one that curls them all.
+/// The hand starts at the wrist, points along the way and has a length.
+priv fn add_fingers(mut draft: RigDraft, side: RigSide, wrist: Vector, way: Vector, hand_length: f64) {
+    // A hand without fingers gets nothing.
+    let (u, s, hand) = (draft.unit, letter(side), "MCH_Hand_${letter(side)}")
+    let fingers: Vec<(str, Vec<(str, u64)>)> = []
+    for finger in FINGERS {
+        let parts: Vec<(str, u64)> = []
+        for part in FINGER_PARTS { if draft.plan.skeleton.find(["finger_${finger}_${part}_$s"]) is .Some(at) { parts.push((part.clone(), at)) } }
+        if !parts.is_empty() { fingers.push((finger.clone(), parts)) }
+    }
+    if fingers.is_empty() { return }
+
+    // Add the shared control on the back of the hand.
+    let palm = palm_direction(draft, side, way)
+    let start = along(along(wrist, way, hand_length * 0.55), palm, -0.09 * u)
+    let curl = "CTRL_Fingers_Curl_$s"
+    let shared = RigBone { name: curl.clone(), parent: hand.clone(), head: start, tail: along(start, way, 0.11 * u), up: .Some(palm), is_bone_sized: true }
+    let look = ControlLook { layer: .Fingers, color: side_color(side), shape: .Curl, locks: BoneLocks { is_place_locked: true } }
+    add_bone(mut draft, dressed(look, shared, 1.0))
+
+    // Add the parts of each finger. The thumb bends across the palm.
+    let small = ControlLook { layer: .FingersDetail, shape: .Circle, locks: TURN_ONLY, ..look }
+    for (finger, parts) in fingers {
+        let up = if finger == "thumb" { direction(plus(palm, Vector { y: -0.65 }), palm) } else { palm }
+        let parent = hand.clone()
+        for i in 0..parts.len() {
+            let (part, at) = parts[i].clone()
+            // A part ends where the next one starts. The last one goes on in the same direction.
+            let head = place(draft, at)
+            let last_way = if i > 0 { direction(minus(head, place(draft, parts[i - 1].1)), way) } else { way }
+            let tail = if i + 1 < parts.len() { place(draft, parts[i + 1].1) } else { along(head, last_way, 0.032 * u) }
+            let name = "CTRL_Finger_${finger}_${part}_$s"
+            add_bone(mut draft, dressed(small, RigBone { name: name.clone(), parent, head, tail, up: .Some(up) }, 0.025 * u))
+            bind(mut draft, at, name, name)
+            parent = name.clone()
+
+            // The shared control bends the parts by different amounts.
+            if part == "meta" { continue }
+            let strength = if finger == "thumb" { 0.45 } else if part == "0" { 0.70 } else if part == "1" { 1.0 } else { 0.85 }
+            let bend: LinkKind = .CopyBend { is_reversed: false, is_added: true }
+            add_link(mut draft, RigLink { bone: name, target: curl.clone(), kind: bend, name: "Dolly_MasterCurl", strength })
+        }
+    }
+}
+
+/// palm_direction returns where the palm looks. It comes from the line between the first and the last finger.
+priv fn palm_direction(draft: RigDraft, side: RigSide, way: Vector) -> Vector {
+    // Without both fingers, the palm looks to the body.
+    let (s, inward) = (letter(side), times(outward(side), -1.0))
+    let .Some(index) = draft.plan.skeleton.find(["finger_index_0_$s"]) else { return inward }
+    let .Some(pinky) = draft.plan.skeleton.find(["finger_pinky_0_$s"]) else { return inward }
+    let across = direction(minus(place(draft, pinky), place(draft, index)), Vector { y: 1.0 })
+    let palm = direction(cross(way, across), inward)
+    if dot(palm, inward) < 0.0 { times(palm, -1.0) } else { palm }
+}

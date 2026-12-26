@@ -1,0 +1,111 @@
+namespace dolly_anim.ragdoll
+
+/// SIDE_SLACK is how far a hinge gives sideways in degrees.
+priv const SIDE_SLACK: f64 = 12.0
+
+/// Frame is the direction that a part of the body faces.
+priv struct Frame {
+    /// forward points out of the front.
+    priv forward: dolly_anim.cinema.Vec3,
+    /// left points out of the left side.
+    priv left: dolly_anim.cinema.Vec3,
+    /// up points along the spine.
+    priv up: dolly_anim.cinema.Vec3,
+}
+
+/// frame_of creates a frame from a vector to the left and one up. The up vector keeps its direction.
+priv fn frame_of(left: dolly_anim.cinema.Vec3, up: dolly_anim.cinema.Vec3) -> Frame {
+    let top = up.unit(UP)
+    let forward = left.cross(top).unit(dolly_anim.cinema.Vec3 { x: 1.0 })
+    Frame { forward, left: top.cross(forward).unit(dolly_anim.cinema.Vec3 { y: 1.0 }), up: top }
+}
+
+/// between returns the vector from the first joint to the second.
+priv fn between(at: [dolly_anim.cinema.Vec3; 17], from: Joint, to: Joint) -> dolly_anim.cinema.Vec3 { at[to.index()].minus(at[from.index()]) }
+
+/// pelvis_frame returns the direction that the pelvis faces.
+priv fn pelvis_frame(at: [dolly_anim.cinema.Vec3; 17]) -> Frame { frame_of(between(at, .HipR, .HipL), between(at, .Pelvis, .Spine)) }
+
+/// chest_frame returns the direction that the chest faces.
+priv fn chest_frame(at: [dolly_anim.cinema.Vec3; 17]) -> Frame { frame_of(between(at, .ShoulderR, .ShoulderL), between(at, .Spine, .Chest)) }
+
+/// guide returns the direction that a limited bone turns around: the middle of its cone, or the way its hinge bends.
+priv fn guide(joint: Joint, pelvis: Frame, chest: Frame) -> dolly_anim.cinema.Vec3 {
+    match joint {
+        .Neck | .Head => chest.up,
+        .ElbowL => chest.up.scaled(-0.9).plus(chest.left.scaled(0.35)).unit(UP),
+        .ElbowR => chest.up.scaled(-0.9).plus(chest.left.scaled(-0.35)).unit(UP),
+        .HandL | .HandR => chest.forward,
+        .KneeL | .KneeR => pelvis.up.scaled(-1.0),
+        .FootL | .FootR => pelvis.forward.scaled(-1.0),
+        _ => pelvis.up,
+    }
+}
+
+/// limit_joints turns every bone that has gone too far back to its limit.
+priv fn limit_joints(mut body: Body) {
+    let (pelvis, chest) = (pelvis_frame(body.at), chest_frame(body.at))
+    for i in 0..BONE_COUNT {
+        let info = JOINTS[i + 1]
+        let bone = body.bones[i]
+        match info.limit {
+            .Free => {},
+            .Cone { degrees } => limit_cone(mut body, bone, guide(info.joint, pelvis, chest), degrees),
+            .Hinge { degrees } => limit_hinge(mut body, bone, guide(info.joint, pelvis, chest), degrees),
+        }
+    }
+}
+
+/// limit_cone keeps a bone within an angle of a direction.
+priv fn limit_cone(mut body: Body, bone: Link, middle: dolly_anim.cinema.Vec3, degrees: f64) {
+    // Leave a bone that is inside the cone.
+    let gap = body.at[bone.to].minus(body.at[bone.from])
+    let distance = gap.length()
+    if distance < 1e-8 { return }
+    let now = gap.scaled(1.0 / distance)
+    let axis = middle.unit(now)
+    let along = bounded(now.dot(axis), -1.0, 1.0)
+    let (sin, cos) = std.f64.sin_cos(degrees * DEGREE)
+    if along >= cos { return }
+
+    // Find the side that the bone leans to. A bone that points straight back may go to any side.
+    let side = now.minus(axis.scaled(along))
+    if side.dot(side) < 1e-10 {
+        side = axis.cross(if axis.x.abs() < 0.9 { dolly_anim.cinema.Vec3 { x: 1.0 } } else { dolly_anim.cinema.Vec3 { y: 1.0 } })
+    }
+
+    // Turn it to the edge of the cone on that side.
+    let target = axis.scaled(cos).plus(side.unit(UP).scaled(sin)).scaled(bone.length)
+    share_gap(mut body, bone.from, bone.to, target.minus(gap))
+}
+
+/// limit_hinge keeps a bone in the plane of its hinge and between straight and fully bent.
+priv fn limit_hinge(mut body: Body, bone: Link, forward: dolly_anim.cinema.Vec3, degrees: f64) {
+    // Take the direction of the bone above, which is where a straight joint points.
+    let above = body.bones[bone.from - 1]
+    let straight = body.at[above.to].minus(body.at[above.from]).unit(dolly_anim.cinema.Vec3 { z: -1.0 })
+    let gap = body.at[bone.to].minus(body.at[bone.from])
+    let distance = gap.length()
+    if distance < 1e-8 { return }
+    let now = gap.scaled(1.0 / distance)
+
+    // Find the direction of a right angle bend. There is none when the bone above points along it.
+    let across = forward.minus(straight.scaled(forward.dot(straight)))
+    if across.dot(across) < 1e-8 { return }
+    let bent = across.unit(UP)
+    let side = straight.cross(bent).unit(UP)
+
+    // Bring the bend and the sideways part into range.
+    let slack = std.f64.sin(SIDE_SLACK * DEGREE)
+    let sideways = now.dot(side)
+    let kept_side = bounded(sideways, -slack, slack)
+    let bend = std.f64.atan2(now.dot(bent), now.dot(straight))
+    let kept_bend = bounded(bend, 0.0, degrees * DEGREE)
+    if (kept_bend - bend).abs() < 1e-6 && (kept_side - sideways).abs() < 1e-6 { return }
+
+    // Turn the bone to the nearest allowed direction.
+    let flat = std.f64.sqrt(std.num.max(0.0f64, 1.0 - kept_side * kept_side))
+    let (sin, cos) = std.f64.sin_cos(kept_bend)
+    let target = straight.scaled(cos * flat).plus(bent.scaled(sin * flat)).plus(side.scaled(kept_side)).unit(straight).scaled(bone.length)
+    share_gap(mut body, bone.from, bone.to, target.minus(gap))
+}

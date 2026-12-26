@@ -1,0 +1,196 @@
+namespace dolly_replay.workspace.packets
+
+/// STAMP is how a replay starts.
+priv const STAMP: [u8; 8] = [0x50, 0x42, 0x44, 0x45, 0x4D, 0x53, 0x32, 0]
+
+/// Part is a record of a test replay.
+@derive(Eq)
+priv struct Part {
+    /// command is the kind, with the bit for compression.
+    priv command: u32,
+    /// tick is the tick.
+    priv tick: u32,
+    /// payload is the content.
+    priv payload: Vec<u8> = [],
+}
+
+/// file_header returns the payload of the first record.
+priv fn file_header(client: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_bytes_field(mut out, 1, STAMP)
+    dolly_replay.wire.push_varint_field(mut out, 2, 47)
+    dolly_replay.wire.push_bytes_field(mut out, 4, std.bytes.of_str(client))
+    dolly_replay.wire.push_bytes_field(mut out, 5, std.bytes.of_str("dl_midtown"))
+    dolly_replay.wire.push_bytes_field(mut out, 6, [])
+    dolly_replay.wire.push_varint_field(mut out, 13, 10854)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// file_info returns the payload of the FILE_INFO record.
+priv fn file_info(seconds: f32, ticks: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_f32_field(mut out, 1, seconds)
+    dolly_replay.wire.push_varint_field(mut out, 2, ticks)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// parts returns the records of a sound replay: the header, packets at 0, 10, 10 and 300, the end and the two last records.
+priv fn parts() -> Vec<Part> {
+    [
+        Part { command: 1, tick: 0xFFFFFFFF, payload: file_header("Bob") }, Part { command: 7, tick: 0, payload: [1] }, Part { command: 71, tick: 10, payload: [1, 2] },
+        Part { command: 7, tick: 10, payload: [3] }, Part { command: 7, tick: 300, payload: [4] }, Part { command: 0, tick: 320 }, Part { command: 15, tick: 320 },
+        Part { command: 2, tick: 320, payload: file_info(5.0, 320) },
+    ]
+}
+
+/// write returns a file with some records. The header points to the last SPAWN_GROUPS and FILE_INFO records.
+priv fn write(records: [Part]) -> Vec<u8> {
+    // Note where the records are.
+    let body = std.bytes.Bytes.new()
+    let info: u32 = 16
+    let spawn_groups: u32 = 16
+    for part in records {
+        if part.command & 63 == 2 { info = (16 + body.len()).to_u32() }
+        if part.command & 63 == 15 { spawn_groups = (16 + body.len()).to_u32() }
+        dolly_replay.wire.push_uvarint(mut body, part.command.to_u64())
+        dolly_replay.wire.push_uvarint(mut body, part.tick.to_u64())
+        dolly_replay.wire.push_uvarint(mut body, part.payload.len())
+        body.push_bytes(part.payload)
+    }
+
+    // Put the header in front.
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(dolly_replay.demofile.DemoHeader { file_info: info, spawn_groups }.encode())
+    out.push_bytes(std.bytes.Bytes.into_vec(move body))
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// reason returns why a file has no index, or empty text if it has one.
+priv fn reason(data: [u8]) -> str {
+    let result = try PacketIndex.read(data, { => false })
+    let .Err(error) = result else { return "" }
+    if error is .Unsupported { reason: text } { text.clone() } else { "cancelled" }
+}
+
+/// without returns the sound records except one.
+priv fn without(at: u64) -> Vec<Part> {
+    let out: Vec<Part> = []
+    let all = parts()
+    for i in 0..all.len() {
+        if i != at { out.push(all[i].clone()) }
+    }
+    out
+}
+
+/// changed returns the sound records with one replaced.
+priv fn changed(at: u64, part: Part) -> Vec<Part> {
+    let out = parts()
+    out[at] = part.clone()
+    out
+}
+
+test "an index lists the ticks with packets once" {
+    // The rate follows from the length.
+    let index = PacketIndex.read(write(parts()), { => false })?
+    assert index == PacketIndex { ticks: [0, 10, 300], total_ticks: 320, playback_seconds: .Some(5.0) } && index.tick_rate() == .Some(64.0)
+
+    // Look on both sides of the packets.
+    let following: Vec<Option<u32>> = [index.following(-1), index.following(0), index.following(1), index.following(10), index.following(11), index.following(301)]
+    assert following == [Option<u32>.None, .None, .Some(10), .Some(10), .Some(300), .None]
+    let preceding: Vec<Option<u32>> = [index.preceding(0), index.preceding(9), index.preceding(10), index.preceding(299), index.preceding(9000000000)]
+    assert preceding == [Option<u32>.None, .Some(0), .Some(10), .Some(10), .Some(300)]
+
+    // Before the first packet there is nothing to snap to.
+    let late = PacketIndex { ticks: [50], total_ticks: 60 }
+    assert late.following(49) == .None && late.following(50) == .Some(50) && late.preceding(49) == .None && late.tick_rate() == .None
+}
+
+test "a length that makes no sense is left out" {
+    for seconds in [0.0f32, -1.0, f32.from_bits(0x7F800000), f32.from_bits(0x7FC00000)] {
+        let index = PacketIndex.read(write(changed(7, Part { command: 2, tick: 320, payload: file_info(seconds, 320) })), { => false })?
+        assert index.playback_seconds == .None && index.total_ticks == 320
+    }
+}
+
+test "damaged recordings have no index" {
+    // Each case breaks one rule. The reasons are the ones of the Python version.
+    let info = file_info(5.0, 320)
+    let packet = Part { command: 7, tick: 5, payload: [1] }
+    let signon = Part { command: 7, tick: 0xFFFFFFFF, payload: [1] }
+    let cases: Vec<(Vec<Part>, str)> = [
+        (parts(), ""),
+        (without(0), "Missing initial file header"),
+        (changed(0, Part { command: 65, tick: 0, payload: file_header("Bob") }), "Missing initial file header"),
+        (changed(0, Part { command: 1, tick: 1, payload: file_header("Bob") }), "Missing initial file header"),
+        (changed(0, Part { command: 1, tick: 0, payload: [0x0A, 1, 0x50] }), "Mismatched file stamp"),
+        (changed(1, Part { command: 1, tick: 0, payload: file_header("Bob") }), "Repeated file header"),
+        (changed(1, Part { command: 19, tick: 0 }), "Unsupported replay command"),
+        (changed(1, Part { command: 7, tick: 0 }), "Invalid packet record"),
+        (changed(1, signon), "Invalid packet record"),
+        (changed(3, packet), "Nonmonotonic replay ticks"),
+        (changed(4, Part { command: 7, tick: 0x80000000, payload: [1] }), "Nonmonotonic replay ticks"),
+        (changed(4, Part { command: 5, tick: 0xFFFFFFFF }), "Signon record after playback"),
+        (changed(5, Part { command: 0, tick: 320, payload: [1] }), "Invalid Stop record"),
+        (changed(5, Part { command: 64, tick: 320 }), "Invalid Stop record"),
+        (changed(4, Part { command: 0, tick: 300 }), "Playback data after Stop"),
+        (without(5), "Invalid completed FileInfo"),
+        (without(6), "Mismatched spawn-groups offset"),
+        (without(7), "Invalid completed FileInfo"),
+        (changed(7, Part { command: 66, tick: 320, payload: info.clone() }), "Invalid completed FileInfo"),
+        (changed(7, Part { command: 2, tick: 321, payload: info.clone() }), "Mismatched playback tick count"),
+        (changed(7, Part { command: 2, tick: 321, payload: file_info(5.0, 321) }), "Incomplete replay packet index"),
+        (changed(7, Part { command: 2, tick: 320, payload: [0x10, 0xC0, 2, 0x10, 0xC0, 2] }), "Unsupported metadata fields"),
+        (changed(7, Part { command: 2, tick: 320, payload: [0x0D, 1, 2] }), "Truncated fixed metadata"),
+        (changed(7, Part { command: 2, tick: 320, payload: [0x09, 1, 2] }), "Truncated fixed metadata"),
+        (changed(7, Part { command: 2, tick: 320, payload: [0x0A, 9, 2] }), "Truncated metadata string"),
+        (changed(7, Part { command: 2, tick: 320, payload: [0x0B] }), "Unsupported metadata wire type"),
+        (changed(7, Part { command: 2, tick: 320, payload: [0x08, 0xFF, 0xFF, 0xFF, 0xFF, 0x10] }), "Oversized uint32 varint"),
+        (changed(1, Part { command: 2, tick: 0, payload: info.clone() }), "Mismatched FileInfo offset"),
+    ]
+    let wrong: Vec<str> = []
+    for (records, expected) in cases {
+        let found = reason(write(records))
+        if found != expected { wrong.push("$expected: $found") }
+    }
+    assert std.text.join(wrong, "; ") == ""
+
+    // The bytes around the records count too.
+    let sound = write(parts())
+    assert reason(sound[..15]) == "Unsupported replay header" && reason(sound[..16]) == "Incomplete replay header"
+    let cut = write(parts())
+    cut.push(0x87)
+    assert reason(cut) == "Truncated varint"
+    let long = write(parts())
+    for byte in [0x0Fu8, 0xC0, 0x02, 0x01] { long.push(byte) }
+    assert reason(long) == "Replay payload outside file"
+}
+
+test "the caller can stop the scan" {
+    let asked: u64 = 0
+    let index = try PacketIndex.read(write(parts()), { =>
+        asked += 1
+        true
+    })
+    assert index == Result<PacketIndex, PacketError>.Err(PacketError.Cancelled) && asked == 1
+}
+
+test "the header says who recorded a replay" {
+    // Empty and unknown fields are left out.
+    let data = write(parts())
+    let header = replay_header(data, data.len()) ?? ReplayHeader { values: [] }
+    let expected: Vec<(str, HeaderValue)> = [
+        ("patch_version", .Number { number: 47 }), ("client_name", .Text { text: "Bob" }), ("map_name", .Text { text: "dl_midtown" }),
+        ("build_num", .Number { number: 10854 }),
+    ]
+    assert header.values == expected && header.recorded_by_player() == .Some("Bob")
+
+    // The match server uses a name of its own.
+    let server = write(changed(0, Part { command: 1, tick: 0xFFFFFFFF, payload: file_header(SOURCETV_CLIENT_NAME) }))
+    let served = replay_header(server, server.len()) ?? ReplayHeader { values: [] }
+    assert served.values.len() == 4 && served.recorded_by_player() == .None
+
+    // The start of the file is enough, but the offsets must fit the whole file.
+    let start = data[..57]
+    assert replay_header(start, data.len()) == .Some(header) && replay_header(start, 57) == .None
+    assert replay_header(data[..56], data.len()) == .None && replay_header(data, MAX_REPLAY_BYTES + 1) == .None
+}

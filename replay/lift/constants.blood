@@ -1,0 +1,163 @@
+namespace dolly_replay.lift
+
+/// FORMAT_VERSION is the supported .dlylift JSON artifact format version.
+pub const FORMAT_VERSION: i64 = 1
+/// DEFAULT_SPAN_SECONDS is the default capture span length in seconds.
+pub const DEFAULT_SPAN_SECONDS: f64 = 3.0
+/// MIN_SPAN_SECONDS is the shortest capture span length in seconds.
+pub const MIN_SPAN_SECONDS: f64 = 0.5
+/// MAX_SPAN_SECONDS is the longest capture span length in seconds.
+pub const MAX_SPAN_SECONDS: f64 = 300.0
+/// DEFAULT_SAMPLE_HZ is the default bone capture rate in samples per second.
+pub const DEFAULT_SAMPLE_HZ: i64 = 15
+/// MIN_SAMPLE_HZ is the lowest bone capture rate in samples per second.
+pub const MIN_SAMPLE_HZ: i64 = 5
+/// MAX_SAMPLE_HZ is the highest bone capture rate in samples per second.
+pub const MAX_SAMPLE_HZ: i64 = 30
+/// MAX_HEROES is the maximum number of heroes lifted into one stage.
+pub const MAX_HEROES: i64 = 12
+/// MAX_SCENE_ENTITIES is the maximum number of scene entities requested in a lift.
+pub const MAX_SCENE_ENTITIES: i64 = 32
+/// DEFAULT_MAX_SCENE_ENTITIES is the default cap on lifted scene entities.
+pub const DEFAULT_MAX_SCENE_ENTITIES: i64 = 24
+/// DEFAULT_SCENE_RADIUS is the default inclusion radius for scene entities.
+pub const DEFAULT_SCENE_RADIUS: f64 = 2800.0
+/// MAX_SAMPLES is the hard cap on samples requested in one lift capture.
+pub const MAX_SAMPLES: i64 = 9000
+/// DEFAULT_NEAR_CAMERA_RADIUS is the default radius for near camera hero filtering.
+pub const DEFAULT_NEAR_CAMERA_RADIUS: f64 = 2400.0
+/// DEFAULT_POS_EPSILON is the default root position error tolerance in game units.
+pub const DEFAULT_POS_EPSILON: f64 = 1.5
+/// DEFAULT_YAW_EPSILON is the default root yaw error tolerance in degrees.
+pub const DEFAULT_YAW_EPSILON: f64 = 1.5
+
+/// MAX_ANIM_DURATION is the longest stage duration in seconds supported by lift output.
+pub const MAX_ANIM_DURATION: f64 = 300.0
+/// MIN_ANIM_DURATION is the shortest stage duration in seconds supported by lift output.
+pub const MIN_ANIM_DURATION: f64 = 0.5
+/// MAX_STAGE_OBJECTS is the total actor slot budget on one stage project.
+pub const MAX_STAGE_OBJECTS: u64 = 64
+/// MAX_POSE_KEYS is the total pose key budget across actors in a lifted stage.
+pub const MAX_POSE_KEYS: u64 = 256
+/// MAX_MOVE_KEYS is the total move key budget across actors in a lifted stage.
+pub const MAX_MOVE_KEYS: u64 = 512
+/// MAX_POSE_ROWS is the total pose row budget across all lifted pose keys.
+pub const MAX_POSE_ROWS: u64 = 4096
+/// MAX_WIRE_ROWS is the initial pose row budget across all placed actors.
+pub const MAX_WIRE_ROWS: u64 = 1024
+/// MAX_BONES_PER_OBJECT is the bone cap for a single actor pose.
+pub const MAX_BONES_PER_OBJECT: u64 = 128
+
+/// LiftError reports why a replay lift operation was refused.
+@derive(Eq)
+pub struct LiftError {
+    /// message explains the failure for the user.
+    pub message: str,
+}
+
+/// lift_err builds a LiftError from a message.
+priv fn lift_err(message: str) -> LiftError { LiftError { message: message.clone() } }
+
+/// FilterMode selects which heroes are retained when lifting a replay span.
+@derive(Copy, Eq)
+pub enum FilterMode {
+    /// NearCamera keeps heroes within the camera radius.
+    NearCamera,
+    /// Selected keeps the chosen hero handle when present.
+    Selected,
+    /// All keeps every hero up to the actor cap.
+    All,
+}
+
+/// name returns the canonical snake case identifier of a filter mode.
+pub fn FilterMode.name(mode: FilterMode) -> str {
+    match mode {
+        .NearCamera => "near_camera",
+        .Selected => "selected",
+        .All => "all",
+    }
+}
+
+/// label returns the human readable label of a filter mode.
+pub fn FilterMode.label(mode: FilterMode) -> str {
+    match mode {
+        .NearCamera => "Near camera",
+        .Selected => "Selected",
+        .All => "All",
+    }
+}
+
+/// id returns the integer wire identifier of a filter mode.
+pub fn FilterMode.id(mode: FilterMode) -> i64 {
+    match mode {
+        .NearCamera => 0,
+        .Selected => 1,
+        .All => 2,
+    }
+}
+
+/// filter_mode_from_id maps a numeric identifier to a FilterMode, defaulting to NearCamera.
+pub fn filter_mode_from_id(id: i64) -> FilterMode {
+    match id {
+        1 => .Selected,
+        2 => .All,
+        _ => .NearCamera,
+    }
+}
+
+/// normalize_filter_mode parses a filter mode name or alias, defaulting to NearCamera.
+pub fn normalize_filter_mode(raw: str) -> FilterMode {
+    let text = std.text.lower(std.text.trim(raw)).replace(" ", "_")
+    match text {
+        "selected" => .Selected,
+        "all" => .All,
+        _ => .NearCamera,
+    }
+}
+
+/// CameraSource selects which camera track populates the lifted stage project.
+@derive(Copy, Eq)
+pub enum CameraSource {
+    /// LiveF9 uses camera samples captured live during the lift.
+    LiveF9,
+    /// Campath uses authored replay camera keyframes when present.
+    Campath,
+}
+
+/// name returns the canonical identifier of a camera source.
+pub fn CameraSource.name(source: CameraSource) -> str {
+    match source {
+        .LiveF9 => "live_f9",
+        .Campath => "campath",
+    }
+}
+
+/// id returns the integer wire identifier of a camera source.
+pub fn CameraSource.id(source: CameraSource) -> i64 {
+    match source {
+        .LiveF9 => 0,
+        .Campath => 1,
+    }
+}
+
+/// camera_source_from_id maps a numeric identifier to a CameraSource, defaulting to LiveF9.
+pub fn camera_source_from_id(id: i64) -> CameraSource { if id == 1 { .Campath } else { .LiveF9 } }
+
+/// normalize_camera_source parses a camera source name or alias, defaulting to LiveF9.
+pub fn normalize_camera_source(raw: str) -> CameraSource {
+    let text = std.text.lower(std.text.trim(raw)).replace(" ", "_")
+    match text {
+        "campath" | "path" | "camera_path" | "replay_path" | "replay_campath" => .Campath,
+        _ => .LiveF9,
+    }
+}
+
+/// clamp_f64 restricts value to the inclusive interval [low, high].
+priv fn clamp_f64(value: f64, low: f64, high: f64) -> f64 {
+    if value < low { low } else if value > high { high } else { value }
+}
+
+/// clamp_i64 restricts value to the inclusive interval [low, high].
+priv fn clamp_i64(value: i64, low: i64, high: i64) -> i64 {
+    if value < low { low } else if value > high { high } else { value }
+}

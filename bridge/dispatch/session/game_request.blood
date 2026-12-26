@@ -1,0 +1,157 @@
+namespace dolly_bridge
+
+/// GameRequest is something that Dolly asks the game for. The host sends it in the background, and nothing follows when it succeeds.
+@derive(Eq)
+pub enum GameRequest {
+    /// ViewCamera moves the paused camera to a key.
+    ViewCamera {
+        /// index is the key.
+        index: u64,
+    },
+    /// SeekCamera moves the replay to the moment of a key and shows the shot there.
+    SeekCamera {
+        /// time is the moment in seconds.
+        time: f64,
+    },
+    /// ShowMoment moves the replay to the moment that Dolly shows. On a stage it moves the camera.
+    ShowMoment {
+        /// time is the moment in seconds.
+        time: f64,
+        /// is_on_stage is true when a stage is open.
+        is_on_stage: bool,
+    },
+    /// SeekTick moves the replay to a tick.
+    SeekTick {
+        /// tick is the tick.
+        tick: u32,
+    },
+    /// SeekBy moves the replay by some seconds.
+    SeekBy {
+        /// seconds is the distance. A negative one goes back.
+        seconds: f64,
+    },
+    /// TogglePlayback pauses the replay or lets it run.
+    TogglePlayback,
+    /// ClearRagdolls removes the bodies of dead heroes.
+    ClearRagdolls,
+    /// ToggleGlow shows or hides the glow around heroes.
+    ToggleGlow,
+    /// ToggleHealthBars shows or hides the health bars.
+    ToggleHealthBars,
+    /// ToggleNearPlayers changes whether a hero near the camera becomes transparent.
+    ToggleNearPlayers,
+    /// TogglePopIn changes whether far objects appear late.
+    TogglePopIn,
+    /// ToggleExposureLock lets the exposure change or keeps it.
+    ToggleExposureLock,
+    /// SetReplayHud shows or hides the HUD of the replay.
+    SetReplayHud {
+        /// is_visible is the choice.
+        is_visible: bool,
+    },
+    /// SetMapEvents stops the events of the stage's map or lets them happen.
+    SetMapEvents {
+        /// are_paused is the choice.
+        are_paused: bool,
+    },
+    /// PinExposure keeps one exposure.
+    PinExposure {
+        /// exposure is from 0.1 to 4, or zero to let the game choose.
+        exposure: f64,
+    },
+    /// SetPlaybackSpeed changes how fast the replay runs.
+    SetPlaybackSpeed {
+        /// speed is from 0.05 to 4.
+        speed: f64,
+    },
+    /// Stop ends what Dolly does in the game and restores its settings, except the speed.
+    Stop,
+    /// SetConsole opens or closes the console of the game.
+    SetConsole {
+        /// is_open is the choice.
+        is_open: bool,
+    },
+    /// SetGameUi shows or hides the interface of the game.
+    SetGameUi {
+        /// is_visible is the choice.
+        is_visible: bool,
+    },
+    /// Fly lets the camera fly freely.
+    Fly {
+        /// owner receives the keyboard and the mouse.
+        owner: InputOwner,
+    },
+    /// LetGo takes the camera off its player. The person can then turn the view with the panel open.
+    LetGo,
+    /// OpenPanel gives the keyboard and the mouse to the panel of Dolly.
+    OpenPanel {
+        /// keeps_player_view is true when the camera must stay with a player.
+        keeps_player_view: bool,
+    },
+    /// StartFollow pauses the replay and makes the camera of the game follow a player.
+    StartFollow {
+        /// look says how it follows.
+        look: FollowLook,
+        /// player is the player.
+        player: RosterPlayer,
+    },
+    /// UpdateFollow changes how the camera follows the player.
+    UpdateFollow {
+        /// look says how it follows.
+        look: FollowLook,
+    },
+    /// StopFollow restores the camera settings of the game.
+    StopFollow,
+}
+
+/// label returns what Dolly shows while the request runs.
+pub fn GameRequest.label(request: GameRequest) -> str {
+    match request {
+        .ViewCamera { .. } => "Viewing saved camera",
+        .SeekCamera { .. } => "Seeking saved camera",
+        .ShowMoment { is_on_stage, .. } => if is_on_stage { "Positioning stage camera" } else { "Seeking replay" },
+        .SeekBy { .. } => "Seeking replay",
+        .SeekTick { .. } => "Seeking replay tick",
+        .TogglePlayback => "Toggling replay playback",
+        .ClearRagdolls => "Clearing ragdolls",
+        .ToggleGlow => "Toggling Citadel glow",
+        .ToggleHealthBars => "Toggling health bars",
+        .ToggleNearPlayers => "Toggling near-player opacity",
+        .TogglePopIn => "Toggling no pop-in",
+        .ToggleExposureLock => "Toggling auto-exposure lock",
+        .SetReplayHud { .. } => "Changing replay HUD",
+        .SetMapEvents { are_paused } => if are_paused { "Pausing map events" } else { "Resuming map events" },
+        .PinExposure { .. } => "Updating exposure pin",
+        .SetPlaybackSpeed { .. } => "Applying playback speed",
+        .Stop => "Stopping and restoring",
+        .SetConsole { .. } => "Toggling game console",
+        .SetGameUi { .. } => "Switching replay UI",
+        .Fly { owner } => if owner == .Flight { "Entering free camera" } else { "Activating viewport orbit" },
+        .LetGo => "Detaching camera",
+        .OpenPanel { .. } => "Opening in-game editor",
+        .StartFollow { .. } => "Starting Game Follow",
+        .UpdateFollow { .. } => "Updating Game Follow",
+        .StopFollow => "Restoring Game Follow settings",
+    }
+}
+
+/// HeldInput is what the game says about the keyboard and the mouse after a request has failed.
+@derive(Copy, Eq)
+pub struct HeldInput {
+    /// is_console_open is true when the console is open.
+    pub is_console_open: bool = false,
+    /// is_game_ui_visible is true when the interface of the game is certainly visible.
+    pub is_game_ui_visible: bool = false,
+    /// is_disabled is true when Dolly receives nothing.
+    pub is_disabled: bool = false,
+    /// is_probed is true when Dolly knows what this game can do.
+    pub is_probed: bool = false,
+}
+
+/// owner_after_failure returns who must receive the keyboard and the mouse after a request has failed.
+/// The person needs the panel to try again, unless something else is certainly in front of it.
+pub fn owner_after_failure(report: HeldInput) -> InputOwner {
+    if report.is_console_open { return .Console }
+    if report.is_game_ui_visible { return .GameUi }
+    if report.is_disabled && !report.is_probed { .Disabled } else { .Panel }
+}

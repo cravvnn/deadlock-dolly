@@ -1,0 +1,50 @@
+namespace dolly_media.aov_export
+
+/// DEFAULT_SHADOW_FLOOR is the brightness below which the shadow fades to one.
+pub const DEFAULT_SHADOW_FLOOR: f32 = 5.0e-4
+
+/// MIN_LIGHT is the smallest brightness that divides another.
+priv const MIN_LIGHT: f32 = 1.0e-6
+
+/// shadow_multiply returns the picture that turns the unshadowed light into the lit one when both are multiplied, from 0 to 1.
+/// It first takes the emitted light off both. A black surface, or one that only glows, gets one instead of a noisy ratio.
+/// A pixel that is not finite in either picture also gets one.
+pub fn shadow_multiply(
+    lit: RgbImage, unshadowed: RgbImage, emission: Option<view RgbImage> = .None, floor: f32 = DEFAULT_SHADOW_FLOOR,
+) -> RgbImage fails { AovExportError } {
+    // The pictures must cover the same pixels.
+    if !lit.has_size_of(unshadowed) { fail AovExportError.SizeMismatch { name: "unshadowed" } }
+    if emission is .Some(image) && !image.has_size_of(lit) { fail AovExportError.SizeMismatch { name: "emission" } }
+    let (lights, bases) = (lit.view_values(), unshadowed.view_values())
+
+    // Work on one pixel after the other.
+    let values: Vec<f32> = Vec.with_capacity(lights.len())
+    for i in 0..lights.len() / 3 {
+        let is_usable = is_finite_pixel(lights, i * 3) && is_finite_pixel(bases, i * 3)
+        for at in i * 3..i * 3 + 3 {
+            let glow: f32 = if emission is .Some(image) { emitted(image.view_values()[at]) } else { 0.0 }
+            values.push(if is_usable { shadow_ratio(above_zero(lights[at] - glow), above_zero(bases[at] - glow), floor) } else { 1.0 })
+        }
+    }
+    RgbImage.new(lit.columns(), lit.rows(), move values)?
+}
+
+/// shadow_ratio divides the lit by the unshadowed light and fades to one below the floor.
+priv fn shadow_ratio(light: f32, base: f32, floor: f32) -> f32 {
+    let ratio = at_most_one(light / (if base > MIN_LIGHT { base } else { MIN_LIGHT }))
+    let t = at_most_one(base / (if floor > MIN_LIGHT { floor } else { MIN_LIGHT }))
+    let weight = t * t * (3.0 - 2.0 * t)
+    at_most_one(1.0 - weight + ratio * weight)
+}
+
+/// emitted returns the light to take off. A value that is not finite takes off none.
+priv fn emitted(value: f32) -> f32 { if std.f32.is_finite(value) { above_zero(value) } else { 0.0 } }
+
+/// above_zero raises a negative number to zero.
+priv fn above_zero(value: f32) -> f32 { if value > 0.0 { value } else { 0.0 } }
+
+/// at_most_one lowers a number above one to one.
+priv fn at_most_one(value: f32) -> f32 { if value < 1.0 { value } else { 1.0 } }
+
+/// is_finite_pixel says whether the three values from a place are finite.
+priv fn is_finite_pixel(values: [f32], at: u64) -> bool { std.f32.is_finite(values[at]) && std.f32.is_finite(values[at + 1]) && std.f32.is_finite(values[at + 2]) }

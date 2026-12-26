@@ -1,0 +1,121 @@
+namespace dolly_ui.shell
+
+/// ActionScope says when a shortcut works. Two shortcuts can share a key only when they never work at the same time.
+@derive(Copy, Eq)
+pub enum ActionScope {
+    /// Replay works while a replay plays.
+    Replay,
+    /// Movement works in flight. Its key can be a modifier alone.
+    Movement,
+    /// Transform works while an object is selected in the scene.
+    Transform,
+    /// Studio works in the scene, next to all others.
+    Studio,
+    /// ReShade opens the menu of ReShade, which knows nothing about our shortcuts.
+    ReShade,
+}
+
+/// ActionInfo is a control that has a shortcut.
+pub struct ActionInfo {
+    /// id is the name in the settings file.
+    pub id: str,
+    /// label is the text to show.
+    pub label: str,
+    /// scope says when the shortcut works.
+    pub scope: ActionScope,
+    /// key is the name of the key at first, or empty for none.
+    key: str,
+    /// held are the modifiers at first.
+    held: Modifiers = Modifiers {},
+}
+
+/// CTRL_ALT holds Ctrl and Alt.
+priv const CTRL_ALT: Modifiers = Modifiers { ctrl: true, alt: true }
+
+/// CTRL holds Ctrl.
+priv const CTRL: Modifiers = Modifiers { ctrl: true }
+
+/// ALT holds Alt.
+priv const ALT: Modifiers = Modifiers { alt: true }
+
+/// SHIFT holds Shift.
+priv const SHIFT: Modifiers = Modifiers { shift: true }
+
+/// ACTIONS lists the controls in the order to check them. The native editor knows the first 26 by their place, so never reorder them.
+pub const ACTIONS: [ActionInfo; 50] = [
+    ActionInfo { id: "capture", label: "Capture camera", scope: .Replay, key: "K", held: CTRL_ALT },
+    ActionInfo { id: "replace", label: "Replace selected camera", scope: .Replay, key: "R", held: CTRL_ALT },
+    ActionInfo { id: "play_pause", label: "Pause / resume replay", scope: .Replay, key: "P" },
+    ActionInfo { id: "play_path", label: "Play camera path", scope: .Replay, key: "F5" },
+    ActionInfo { id: "stop", label: "Stop / restore", scope: .Replay, key: "Backspace" },
+    ActionInfo { id: "previous_view", label: "Previous camera", scope: .Replay, key: "PageUp" },
+    ActionInfo { id: "next_view", label: "Next camera", scope: .Replay, key: "PageDown" },
+    ActionInfo { id: "seek_back", label: "Seek backward", scope: .Replay, key: "Comma" },
+    ActionInfo { id: "seek_forward", label: "Seek forward", scope: .Replay, key: "Period" },
+    ActionInfo { id: "panel", label: "Toggle Dolly panel", scope: .Replay, key: "F8" },
+    ActionInfo { id: "game_ui", label: "Toggle game UI", scope: .Replay, key: "F9" },
+    ActionInfo { id: "flight", label: "Enter paused flight", scope: .Replay, key: "F10" },
+    ActionInfo { id: "move_forward", label: "Move forward", scope: .Movement, key: "W" },
+    ActionInfo { id: "move_back", label: "Move backward", scope: .Movement, key: "S" },
+    ActionInfo { id: "move_left", label: "Move left", scope: .Movement, key: "A" },
+    ActionInfo { id: "move_right", label: "Move right", scope: .Movement, key: "D" },
+    ActionInfo { id: "move_up", label: "Move up", scope: .Movement, key: "Space" },
+    ActionInfo { id: "move_down", label: "Move down", scope: .Movement, key: "Ctrl" },
+    ActionInfo { id: "move_fast", label: "Move faster", scope: .Movement, key: "Shift" },
+    ActionInfo { id: "move_slow", label: "Move slowly", scope: .Movement, key: "Alt" },
+    ActionInfo { id: "look_left", label: "Look left", scope: .Movement, key: "Left" },
+    ActionInfo { id: "look_right", label: "Look right", scope: .Movement, key: "Right" },
+    ActionInfo { id: "look_up", label: "Look up", scope: .Movement, key: "Up" },
+    ActionInfo { id: "look_down", label: "Look down", scope: .Movement, key: "Down" },
+    ActionInfo { id: "roll_left", label: "Roll left", scope: .Movement, key: "Q" },
+    ActionInfo { id: "roll_right", label: "Roll right", scope: .Movement, key: "E" },
+    ActionInfo { id: "framing_grid", label: "Toggle framing guide", scope: .Replay, key: "G", held: ALT },
+    ActionInfo { id: "object_picker", label: "Toggle Object Picker", scope: .Replay, key: "" },
+    ActionInfo { id: "level_view", label: "Level view and normal framing", scope: .Replay, key: "R" },
+    ActionInfo { id: "scene_move", label: "Move object", scope: .Transform, key: "G" },
+    ActionInfo { id: "scene_rotate", label: "Rotate object", scope: .Transform, key: "R" },
+    ActionInfo { id: "scene_scale", label: "Scale object", scope: .Transform, key: "S" },
+    ActionInfo { id: "scene_axis_x", label: "Lock X axis", scope: .Transform, key: "X" },
+    ActionInfo { id: "scene_axis_y", label: "Lock Y axis", scope: .Transform, key: "Y" },
+    ActionInfo { id: "scene_axis_z", label: "Lock Z axis", scope: .Transform, key: "Z" },
+    ActionInfo { id: "scene_outliner", label: "Toggle Scene Outliner", scope: .Studio, key: "O" },
+    ActionInfo { id: "scene_whisper", label: "Collapse / expand timeline", scope: .Studio, key: "T" },
+    ActionInfo { id: "scene_search", label: "Quick search palette", scope: .Studio, key: "K" },
+    ActionInfo { id: "scene_drop", label: "Drop object to surface", scope: .Studio, key: "D", held: SHIFT },
+    ActionInfo { id: "scene_studio_layout", label: "Toggle Studio / Classic layout", scope: .Studio, key: "U" },
+    ActionInfo { id: "scene_settings", label: "In-game settings", scope: .Studio, key: "Comma", held: CTRL },
+    ActionInfo { id: "scene_fx_filter", label: "Toggle FX filter", scope: .Studio, key: "V" },
+    ActionInfo { id: "set_loop_in", label: "Set loop In", scope: .Replay, key: "LeftBracket" },
+    ActionInfo { id: "set_loop_out", label: "Set loop Out", scope: .Replay, key: "RightBracket" },
+    ActionInfo { id: "toggle_loop_region", label: "Toggle loop region", scope: .Replay, key: "L", held: SHIFT },
+    ActionInfo { id: "clear_loop_region", label: "Clear loop region", scope: .Replay, key: "L", held: ALT },
+    ActionInfo { id: "add_demo_marker", label: "Add bookmark", scope: .Replay, key: "M" },
+    ActionInfo { id: "record_video", label: "Start / stop recording", scope: .Replay, key: "F4" },
+    ActionInfo { id: "clear_camera_path", label: "Clear all cameras", scope: .Replay, key: "Backspace", held: CTRL_ALT },
+    ActionInfo { id: "reshade", label: "ReShade menu", scope: .ReShade, key: "F11" },
+]
+
+/// Action is a control in ACTIONS that can have a shortcut.
+@derive(Copy, Eq)
+pub struct Action {
+    /// at is the place in ACTIONS.
+    at: u64,
+}
+
+/// OBJECT_PICKER is the control that is not finished. It never has a shortcut, but settings files still name it.
+priv const OBJECT_PICKER: u64 = 27
+
+/// CAPTURE is the control that captures a camera.
+priv const CAPTURE: u64 = 0
+
+/// find_action returns the control with a name from the settings file. The Object Picker is not available.
+pub fn find_action(id: str) -> Option<Action> {
+    for at in 0..ACTIONS.len() { if ACTIONS[at].id == id && at != OBJECT_PICKER { return .Some(Action { at }) } }
+    .None
+}
+
+/// label returns the text to show.
+pub fn Action.label(action: Action) -> str { ACTIONS[action.at].label.clone() }
+
+/// scope returns when the shortcut works.
+pub fn Action.scope(action: Action) -> ActionScope { ACTIONS[action.at].scope }

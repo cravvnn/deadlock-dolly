@@ -1,0 +1,204 @@
+namespace dolly_ui.sound_browser
+
+/// sample_list returns a list of voice lines on a canvas of 300 by 200 pixels.
+priv fn sample_list(rows: u64) -> SoundList {
+    let list = SoundList.new(1.0)
+    list.resize(300.0, 200.0)
+    list.show(.Voicelines, rows)
+    list
+}
+
+/// center returns the point in the middle of a rect.
+priv fn center(rect: Rect) -> Point {
+    Point { x: (rect.left + rect.right) / 2.0, y: (rect.top + rect.bottom) / 2.0 }
+}
+
+test "show selects row 0 or nothing and resets scroll and hover" {
+    // The user hovers a row and scrolls down before showing the rows again.
+    let list = sample_list(20)
+    list.point(.Some(Point { x: 10.0, y: 50.0 }))
+    list.wheel(false)
+    assert list.hover == .Some(1) && list.offset == 70.4
+
+    // Showing twenty rows selects the first row and forgets the scroll and hover.
+    list.show(.Voicelines, 20)
+    assert list.selected() == .Some(0)
+    assert list.offset == 0.0 && list.hover == .None && list.button() == .None
+
+    // Showing no rows selects nothing and still forgets the scroll.
+    list.point(.Some(Point { x: 10.0, y: 50.0 }))
+    list.wheel(false)
+    assert list.offset == 70.4
+    list.show(.Voicelines, 0)
+    assert list.selected() == .None && list.offset == 0.0 && list.hover == .None
+}
+
+test "select scrolls just far enough and refuses a row past the end" {
+    // Selecting row 10 of twenty rows scrolls so the row ends at the bottom.
+    let list = sample_list(20)
+    let chosen = list.select(10)
+    assert chosen
+    assert list.offset == 152.0
+    let rows = list.layout(false)
+    assert rows.len() == 9
+    assert rows[6].row == 10 && rows[6].rect.bottom == 200.0
+    assert rows[7].rect.top == 200.0
+
+    // Selecting row 1 scrolls back up only as far as that row needs.
+    let back = list.select(1)
+    assert back
+    assert list.offset == 32.0
+
+    // A row past the end is refused and leaves the list as it was.
+    let missing = list.select(20)
+    assert missing == false
+    assert list.offset == 32.0 && list.selected() == .Some(1)
+}
+
+test "the wheel scrolls two point two rows and stops at both ends" {
+    // One notch down scrolls 70.4 pixels and the first shown row starts above the top.
+    let list = sample_list(20)
+    list.wheel(false)
+    assert list.offset == 70.4
+    let rows = list.layout(false)
+    assert rows[0].row == 2 && rows[0].rect.top == -6.0
+
+    // One notch up from the top keeps the first row at the top.
+    list.wheel(true)
+    let top_rows = list.layout(false)
+    assert list.offset == 0.0
+    assert top_rows[0].row == 0 && top_rows[0].rect.top == 0.0
+
+    // Enough notches down stop at the end with the first shown row 24 pixels above the top.
+    for notch in 0..8 {
+        list.wheel(false)
+    }
+    assert list.offset == 440.0
+    let end_rows = list.layout(false)
+    assert end_rows[0].row == 13 && end_rows[0].rect.top == -24.0
+    list.wheel(false)
+    assert list.offset == 440.0
+}
+
+test "press selects the row under the pointer and ignores a press below the rows" {
+    // A press at y 100 opens row 3.
+    let list = sample_list(10)
+    let event = list.press(Point { x: 10.0, y: 100.0 })
+    assert event == .Some(.Select(3))
+    assert list.selected() == .Some(3)
+
+    // A press below the last of three rows does nothing and leaves nothing to drag.
+    let short = sample_list(3)
+    let below = short.press(Point { x: 10.0, y: 150.0 })
+    assert below == .None
+    let dragged = short.drag(Point { x: 10.0, y: 170.0 })
+    assert dragged == .None
+    assert short.selected() == .Some(0)
+}
+
+test "the buttons play and add a hovered row while a press without hover selects it" {
+    // Pointing at row 1 shows its play and add buttons on that row.
+    let list = sample_list(10)
+    list.point(.Some(Point { x: 10.0, y: 40.0 }))
+    let rows = list.layout(false)
+    let expected_buttons: (Rect, Rect) = (
+        Rect { left: 236.0, top: 37.0, right: 258.0, bottom: 59.0 },
+        Rect { left: 262.0, top: 37.0, right: 284.0, bottom: 59.0 }
+    )
+    assert rows[1].buttons == .Some(expected_buttons)
+    let (play, add) = rows[1].buttons ?? expected_buttons
+
+    // Pressing the play button plays row 1 and pressing the add button adds row 1.
+    let play_center = center(play)
+    let add_center = center(add)
+    let played = list.press(play_center)
+    assert played == .Some(.Play(1))
+    let added = list.press(add_center)
+    assert added == .Some(.Add(1))
+
+    // The same press on a list with no hover opens row 1 instead.
+    let fresh = sample_list(10)
+    let selected = fresh.press(play_center)
+    assert selected == .Some(.Select(1))
+}
+
+test "a drag starts only after more than eight pixels and only once" {
+    // A press on row 1 holds the row for a drag.
+    let list = sample_list(10)
+    let pressed = list.press(Point { x: 10.0, y: 40.0 })
+    assert pressed == .Some(.Select(1))
+
+    // A move of 8 pixels does not start a drag, and 9 pixels starts one.
+    let near = list.drag(Point { x: 18.0, y: 40.0 })
+    assert near == .None
+    let far = list.drag(Point { x: 19.0, y: 40.0 })
+    assert far == .Some(.Drag(1))
+
+    // After the drag starts, further moves do nothing until another press.
+    let after = list.drag(Point { x: 30.0, y: 40.0 })
+    assert after == .None
+    let again = list.press(Point { x: 10.0, y: 40.0 })
+    assert again == .Some(.Select(1))
+    list.release()
+    let released = list.drag(Point { x: 40.0, y: 40.0 })
+    assert released == .None
+}
+
+test "the thumb grabs at the right edge and scales its drag with the list" {
+    // Pressing the right edge of twenty rows keeps the selected row and grabs the thumb.
+    let list = sample_list(20)
+    let chosen = list.select(2)
+    assert chosen
+    let grabbed = list.press(Point { x: 295.0, y: 100.0 })
+    assert grabbed == .None
+    assert list.selected() == .Some(2)
+
+    // Dragging the thumb 50 pixels scrolls 160 pixels.
+    let moved = list.drag(Point { x: 295.0, y: 150.0 })
+    assert moved == .None
+    assert list.offset == 160.0
+
+    // Three rows leave no thumb to grab.
+    let short = sample_list(3)
+    assert short.thumb() == .None
+}
+
+test "layout shows the hero column and places separator lines around the open row" {
+    // With no hover every visible row has room for the hero name.
+    let list = sample_list(10)
+    let plain = list.layout(true)
+    assert plain.len() == 8
+    assert !plain.any({ row => row.hero_width != 96.0 })
+
+    // The open row is row 2 and the hovered row is row 5.
+    let chosen = list.select(2)
+    assert chosen
+    list.point(.Some(Point { x: 10.0, y: 170.0 }))
+    let rows = list.layout(true)
+    assert rows[5].row == 5 && rows[5].hero_width == 0.0
+    assert rows[4].hero_width == 96.0 && rows[6].hero_width == 96.0
+
+    // The open row, the row after it and the hovered row have no separator line.
+    assert rows[0].has_line == false && rows[1].has_line == true
+    assert rows[2].has_line == false && rows[3].has_line == false
+    assert rows[4].has_line == true && rows[5].has_line == false
+    assert rows[6].has_line == true && rows[7].has_line == true
+
+    // Conversation rows never show the hero column.
+    list.show(.Conversations, 10)
+    let talk = list.layout(true)
+    assert talk.len() == 6
+    assert !talk.any({ row => row.hero_width != 0.0 })
+}
+
+test "double click plays the row under the pointer" {
+    // A double click at y 40 plays row 1.
+    let list = sample_list(10)
+    let played = list.double_click(40.0)
+    assert played == .Some(.Play(1))
+
+    // A double click below the last of three rows does nothing.
+    let short = sample_list(3)
+    let missing = short.double_click(150.0)
+    assert missing == .None
+}

@@ -1,0 +1,282 @@
+namespace dolly_bridge
+
+/// DISCORD_APPLICATION is Dolly's number at Discord.
+pub const DISCORD_APPLICATION: str = "1564091346917138512"
+/// PRESENCE_UPDATE_SECONDS is the shortest time between two activities. Discord ignores faster changes.
+priv const PRESENCE_UPDATE_SECONDS: f64 = 15.0
+/// PRESENCE_RETRY_SECONDS is the time between two attempts to reach Discord.
+priv const PRESENCE_RETRY_SECONDS: f64 = 30.0
+/// PRESENCE_REPLY_SECONDS is how long Discord may take to answer.
+priv const PRESENCE_REPLY_SECONDS: f64 = 2.0
+
+/// PresenceStatus is what the settings page shows.
+@derive(Copy, Eq)
+pub enum PresenceStatus {
+    /// Off means that the person does not share the activity.
+    Off,
+    /// Waiting means that Discord is not running or refused the activity. Dolly tries again.
+    Waiting,
+    /// Sharing means that Discord shows an activity.
+    Sharing,
+}
+
+/// PresenceEvent is something that happened to the session with Discord.
+pub enum PresenceEvent {
+    /// Changed gives the activity and whether the person shares it.
+    Changed(Activity, bool),
+    /// Opened means that the caller opened the pipe.
+    Opened,
+    /// Received gives bytes from Discord.
+    Received(Vec<u8>),
+    /// Lost means that the caller could not open, read, or write the pipe, and says why.
+    Lost(str),
+    /// Elapsed means that time passed.
+    Elapsed,
+    /// Stopped means that Dolly closes.
+    Stopped,
+}
+
+/// PresenceEffect is what the caller must do next, in order.
+@derive(Eq)
+pub enum PresenceEffect {
+    /// Open asks for the first pipe from `discord-ipc-0` to `discord-ipc-9` that opens. The caller answers with `Opened` or `Lost`.
+    Open,
+    /// Send gives bytes to write.
+    Send(Vec<u8>),
+    /// Close asks to close the pipe or to stop opening it. A write just before it may fail. The caller reports nothing more about this pipe.
+    Close,
+}
+
+/// PresenceLink is the state of the pipe.
+priv enum PresenceLink {
+    /// Closed means that there is no pipe.
+    Closed,
+    /// Opening means that the caller opens one.
+    Opening,
+    /// Greeting means that Dolly introduced itself and Discord must answer until this time.
+    Greeting(f64),
+    /// Ready means that Discord accepts an activity.
+    Ready,
+    /// Sending means that Discord must confirm the request with this name until this time.
+    Sending(str, Activity, f64),
+}
+
+/// Presence decides when Dolly tells Discord what the person does. It opens no pipe and reads no clock:
+/// the caller passes each event with the time in seconds, which must never go back or be negative, and carries out the effects.
+pub struct Presence {
+    /// application is Dolly's number at Discord.
+    priv application: str,
+    /// version is Dolly's version.
+    priv version: str,
+    /// process is the number of Dolly's process, by which Discord notices when Dolly ends.
+    priv process: u32,
+    /// started is when Dolly started in Unix seconds.
+    priv started: u64,
+    /// is_enabled is true while the person shares the activity.
+    priv is_enabled: bool,
+    /// is_stopped is true once Dolly closes.
+    priv is_stopped: bool,
+    /// activity is what the person does now.
+    priv activity: Activity,
+    /// shown is the activity that Discord confirmed in this session.
+    priv shown: Option<Activity>,
+    /// status is what the settings page shows.
+    priv status: PresenceStatus,
+    /// problem says why there is no session, or is empty.
+    priv problem: str,
+    /// link is the state of the pipe.
+    priv link: PresenceLink,
+    /// reader splits the bytes from Discord.
+    priv reader: DiscordFrameReader,
+    /// next_open is when Dolly may open a pipe again.
+    priv next_open: f64,
+    /// next_update is when Dolly may send another activity.
+    priv next_update: f64,
+    /// requests counts the requests, which gives each one a different name.
+    priv requests: u64,
+}
+
+/// new_presence creates the state with sharing turned off.
+pub fn new_presence(application: str, version: str, process: u32, started: u64) -> Presence fails { BridgeError } {
+    if application.is_empty() || skip_digits(application, 0) != application.len() { fail refused("Invalid Discord application ID") }
+    Presence {
+        application: application.clone(), version: version.clone(), process, started, is_enabled: false, is_stopped: false, activity: work_activity("Ready to create"),
+        shown: .None, status: .Off, problem: "", link: .Closed, reader: new_discord_frame_reader(), next_open: 0.0, next_update: 0.0, requests: 0,
+    }
+}
+
+/// status returns what the settings page shows.
+pub fn Presence.status(presence: Presence) -> PresenceStatus { presence.status }
+
+/// problem returns why there is no session, or empty text. The caller can write it to the log when it changes.
+pub fn Presence.problem(presence: Presence) -> str { presence.problem.clone() }
+
+/// next_deadline returns when the caller must report `Elapsed` next, if the state waits for a time.
+pub fn Presence.next_deadline(presence: Presence) -> Option<f64> {
+    if !presence.is_enabled || presence.is_stopped { return .None }
+    match presence.link {
+        .Closed => .Some(presence.next_open),
+        .Opening => .None,
+        .Greeting(deadline) => .Some(deadline),
+        .Sending(_, _, deadline) => .Some(deadline),
+        .Ready => if presence.shown == .Some(presence.activity.clone()) { .None } else { .Some(presence.next_update) },
+    }
+}
+
+/// apply records an event at the time `now` and returns what to do.
+pub fn Presence.apply(mut presence: Presence, move event: PresenceEvent, now: f64) -> Vec<PresenceEffect> {
+    let effects: Vec<PresenceEffect> = []
+    match move event {
+        .Changed(activity, is_enabled) => {
+            // Turning it on tries at once.
+            if is_enabled != presence.is_enabled { presence.next_open = 0.0 }
+            presence.is_enabled = is_enabled
+            presence.activity = activity
+        },
+        .Opened => { if presence.link is .Opening { presence.greet(mut effects, now) } },
+        .Received(data) => {
+            let has_session = !(presence.link is .Closed || presence.link is .Opening)
+            if has_session { try { presence.read(data, mut effects, now)? } catch { BridgeError { message } => { presence.drop_link(message, mut effects, now) } } }
+        },
+        .Lost(reason) => {
+            // A pipe that did not open needs no closing.
+            let is_known = !(presence.link is .Closed)
+            if presence.link is .Opening { presence.link = .Closed }
+            if is_known { presence.drop_link(reason, mut effects, now) }
+        },
+        .Elapsed => {},
+        .Stopped => { presence.is_stopped = true },
+    }
+    presence.advance(mut effects, now)
+    effects
+}
+
+/// advance does what is due at the time `now`.
+priv fn Presence.advance(mut presence: Presence, mut effects: Vec<PresenceEffect>, now: f64) {
+    // Without sharing, there is no session.
+    if !presence.is_enabled || presence.is_stopped {
+        presence.disconnect(mut effects)
+        presence.status = .Off
+        presence.problem = ""
+        return
+    }
+
+    // Look at the time.
+    let is_due = if presence.next_deadline() is .Some(deadline) { now >= deadline } else { false }
+    if !is_due { return }
+    match presence.link {
+        .Closed => {
+            presence.next_open = now + PRESENCE_RETRY_SECONDS
+            presence.link = .Opening
+            effects.push(PresenceEffect.Open)
+        },
+        .Ready => { presence.share(mut effects, now) },
+        _ => { presence.drop_link("Discord RPC response timed out", mut effects, now) },
+    }
+}
+
+/// push_frame adds the bytes of a message to the effects. Dolly's own messages are always small enough.
+priv fn push_frame(mut effects: Vec<PresenceEffect>, opcode: DiscordOpcode, body: [u8]) {
+    let frame = DiscordFrame { opcode, body: body.to_vec() }
+    if (try frame.bytes()).ok() is .Some(bytes) { effects.push(PresenceEffect.Send(bytes)) }
+}
+
+/// greet introduces Dolly on a new pipe.
+priv fn Presence.greet(mut presence: Presence, mut effects: Vec<PresenceEffect>, now: f64) {
+    presence.reader = new_discord_frame_reader()
+    presence.link = .Greeting(now + PRESENCE_REPLY_SECONDS)
+    push_frame(mut effects, .Handshake, std.bytes.of_str("{\"v\":1,\"client_id\":${presence_json(presence.application)}}"))
+}
+
+/// presence_json returns a text as JSON.
+priv fn presence_json(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, text)
+    out.to_str() ?? ""
+}
+
+/// request sends an activity as JSON, or `null` to clear it, and returns the request's name.
+priv fn Presence.request(mut presence: Presence, activity: str, mut effects: Vec<PresenceEffect>) -> str {
+    // Discord repeats the name in its answer.
+    presence.requests += 1
+    let nonce = std.text.fmt_hex_u64(presence.requests, 32)
+
+    // Discord clears the activity by itself when the process ends.
+    let arguments = "{\"pid\":${presence.process},\"activity\":${activity}}"
+    push_frame(mut effects, .Request, std.bytes.of_str("{\"cmd\":\"SET_ACTIVITY\",\"args\":${arguments},\"nonce\":\"${nonce}\"}"))
+    nonce
+}
+
+/// share sends the current activity.
+priv fn Presence.share(mut presence: Presence, mut effects: Vec<PresenceEffect>, now: f64) {
+    // Describe the work and link to Dolly.
+    let lines = "\"details\":${presence_json(presence.activity.details)},\"state\":${presence_json(presence.activity.state)}"
+    let image = "\"large_image\":\"https://raw.githubusercontent.com/cravvnn/deadlock-dolly/main/assets/dolly.png\""
+    let assets = "{${image},\"large_text\":${presence_json("Deadlock Dolly ${presence.version}")}}"
+    let download = "{\"label\":\"Get Dolly\",\"url\":\"https://github.com/cravvnn/deadlock-dolly/releases\"}"
+    let community = "{\"label\":\"Editing community\",\"url\":\"https://discord.gg/deadlockediting\"}"
+    let times = "{\"start\":${presence.started}}"
+
+    // Wait for the confirmation.
+    let activity = "{\"type\":0,${lines},\"timestamps\":${times},\"assets\":${assets},\"buttons\":[${download},${community}]}"
+    let nonce = presence.request(activity, mut effects)
+    presence.link = .Sending(nonce, presence.activity.clone(), now + PRESENCE_REPLY_SECONDS)
+}
+
+/// read handles bytes from Discord, and fails when the session cannot go on.
+priv fn Presence.read(mut presence: Presence, data: [u8], mut effects: Vec<PresenceEffect>, now: f64) fails { BridgeError } {
+    // Handle every message before looking for an answer, because Discord may close the session right after it.
+    let replies: Vec<std.json.Value> = []
+    for frame in presence.reader.feed(data)? {
+        match frame.opcode {
+            .Ping => { push_frame(mut effects, .Pong, frame.body) },
+            .Pong => {},
+            .Close => { fail refused("Discord closed the RPC session") },
+            .Handshake => { fail refused("Unexpected Discord RPC opcode") },
+            .Request => {
+                let value = parse_json(frame.body, "Discord sent invalid JSON")?
+                if !value.is_object() || text_member(value, "evt") == "ERROR" { fail refused("Discord rejected the RPC request") }
+                replies.push(value)
+            },
+        }
+    }
+
+    // Look for the answer that Dolly waits for.
+    let link = presence.link.clone()
+    match link {
+        .Greeting(_) => {
+            if !replies.any({ value => text_member(value, "evt") == "READY" }) { return }
+            presence.link = .Ready
+            presence.next_update = 0.0
+            presence.problem = ""
+        },
+        .Sending(nonce, activity, _) => {
+            if !replies.any({ value => text_member(value, "nonce") == nonce && text_member(value, "cmd") == "SET_ACTIVITY" }) { return }
+            presence.link = .Ready
+            presence.next_update = now + PRESENCE_UPDATE_SECONDS
+            presence.shown = .Some(activity.clone())
+            presence.status = .Sharing
+        },
+        _ => {},
+    }
+}
+
+/// drop_link ends the session for a reason and waits before the next attempt.
+priv fn Presence.drop_link(mut presence: Presence, reason: str, mut effects: Vec<PresenceEffect>, now: f64) {
+    presence.disconnect(mut effects)
+    presence.next_open = now + PRESENCE_RETRY_SECONDS
+    presence.status = .Waiting
+    presence.problem = reason.clone()
+}
+
+/// disconnect clears the activity in Discord and closes the pipe, if there is one.
+priv fn Presence.disconnect(mut presence: Presence, mut effects: Vec<PresenceEffect>) {
+    // Discord only accepts the request after its greeting.
+    let is_greeted = presence.link is .Ready || presence.link is .Sending(_, _, _)
+    if is_greeted { let _ = presence.request("null", mut effects) }
+
+    // Forget the session.
+    if !(presence.link is .Closed) { effects.push(PresenceEffect.Close) }
+    presence.link = .Closed
+    presence.shown = .None
+}

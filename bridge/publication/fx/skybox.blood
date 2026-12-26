@@ -1,0 +1,157 @@
+namespace dolly_bridge.publication.fx
+
+/// SKY_OFF keeps the map's original sky.
+pub const SKY_OFF: str = "off"
+
+/// SKY_CUSTOM loads a user-supplied equirectangular panorama.
+pub const SKY_CUSTOM: str = "custom"
+
+/// SKY_PATH_BYTES is the wire buffer length (including NUL) for sky image paths.
+pub const SKY_PATH_BYTES: u64 = 520
+
+/// SKY_CACHE_MAGIC identifies the DLYSKY01 stock sky cache header.
+pub const SKY_CACHE_MAGIC: str = "DLYSKY01"
+
+/// SKY_CACHE_HEADER_SIZE is the packed byte length of the DLYSKY01 header (28 bytes).
+pub const SKY_CACHE_HEADER_SIZE: u64 = 28
+
+/// SKY_CACHE_FORMAT_BC6H_CUBE identifies unsigned BC6H cube textures.
+pub const SKY_CACHE_FORMAT_BC6H_CUBE: u32 = 1
+
+/// SKY_CACHE_MAX_FACE caps cached cubemap face dimensions.
+pub const SKY_CACHE_MAX_FACE: u32 = 512
+
+/// PROCEDURAL_SKIES lists built-in procedural sky IDs in wire order.
+pub const PROCEDURAL_SKIES: [(str, str); 5] = [
+    ("studio_neutral", "Studio Neutral"),
+    ("sunset_dusk", "Sunset Dusk"),
+    ("midnight_moon", "Midnight Moon"),
+    ("overcast_soft", "Overcast Soft"),
+    ("neon_night", "Neon Night"),
+]
+
+/// STOCK_SKIES lists curated Deadlock stock sky IDs in wire order.
+pub const STOCK_SKIES: [(str, str); 13] = [
+    ("stock_dl_dusk", "Deadlock Dusk"),
+    ("stock_dl_late_dusk", "Deadlock Late Dusk"),
+    ("stock_midtown_dusk", "Midtown Dusk"),
+    ("stock_midtown_halloween", "Midtown Halloween"),
+    ("stock_hideout_sunset", "Hideout Sunset Clouds"),
+    ("stock_hideout_winter", "Hideout Winter Sunset"),
+    ("stock_hideout_storm", "Hideout Storm"),
+    ("stock_sandbox", "Sandbox Sky"),
+    ("stock_new_york_sunset", "New York Sunset"),
+    ("stock_spruit_sunrise", "Spruit Sunrise"),
+    ("stock_overcast", "Overcast"),
+    ("stock_low_moon", "Low Moon"),
+    ("stock_night_urban", "Night Urban"),
+]
+
+/// SkyError reports invalid sky selections, paths, or cache headers.
+@derive(Eq)
+pub struct SkyError {
+    /// message describes the sky validation failure.
+    pub message: str,
+}
+
+/// sky_error builds a SkyError with message.
+priv fn sky_error(message: str) -> SkyError { SkyError { message: message.clone() } }
+
+/// sky_wire_choice returns the (kind, index) pair on the atmosphere wire.
+pub fn sky_wire_choice(sky: str) -> (u32, u32) fails { SkyError } {
+    // Map off, custom, procedural, and stock sky IDs to wire (kind, index) pairs.
+    if sky == SKY_OFF { return (0, 0) }
+    if sky == SKY_CUSTOM { return (3, 0) }
+    for i in 0..PROCEDURAL_SKIES.len() {
+        if PROCEDURAL_SKIES[i].0 == sky { return (1, i.to_u32()) }
+    }
+    for i in 0..STOCK_SKIES.len() {
+        if STOCK_SKIES[i].0 == sky { return (2, i.to_u32()) }
+    }
+    fail sky_error("Choose a sky from the list")
+}
+
+/// sky_label returns the display label for sky ID, falling back to the raw ID.
+pub fn sky_label(sky: str) -> str {
+    // Return human-readable display labels for built-in and stock sky IDs.
+    if sky == SKY_OFF { return "Off (map sky)" }
+    if sky == SKY_CUSTOM { return "Custom image" }
+    for (id, label) in PROCEDURAL_SKIES {
+        if id == sky { return label.clone() }
+    }
+    for (id, label) in STOCK_SKIES {
+        if id == sky { return "Deadlock: $label" }
+    }
+    sky.clone()
+}
+
+/// is_stock_sky reports whether sky names a curated Deadlock stock sky.
+pub fn is_stock_sky(sky: str) -> bool {
+    for (id, _) in STOCK_SKIES {
+        if id == sky { return true }
+    }
+    false
+}
+
+/// validate_custom_sky_path checks non-emptiness, length, absoluteness, and .png/.jpg/.jpeg/.hdr suffix.
+pub fn validate_custom_sky_path(path: str) -> str fails { SkyError } {
+    // Enforce non-empty absolute path within wire capacity and allowed image suffixes.
+    if std.text.trim(path).is_empty() { fail sky_error("Choose a sky image") }
+    if path.len() >= SKY_PATH_BYTES { fail sky_error("The sky image path is too long for the game to open") }
+    let is_abs = path.starts_with("/") || (path.len() >= 3 && path.byte(1) == ':' && (path.byte(2) == '\\' || path.byte(2) == '/'))
+    if !is_abs { fail sky_error("The sky image path must be a full path") }
+    let low = std.text.lower(path)
+    let ok = low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".hdr")
+    if !ok { fail sky_error("The sky image must be a .png, .jpg or .hdr panorama") }
+    path.clone()
+}
+
+/// bc6h_bytes returns the BC6H block byte size for a square face of size pixels.
+pub fn bc6h_bytes(size: u32) -> u64 {
+    let blocks = (size.to_u64() + 3) / 4
+    blocks * blocks * 16
+}
+
+/// SkyCacheHeader holds decoded DLYSKY01 cache metadata.
+@derive(Copy, Eq)
+pub struct SkyCacheHeader {
+    /// face is the largest cubemap face dimension in pixels.
+    pub face: u32,
+    /// mip_count counts mip levels stored in the cache.
+    pub mip_count: u32,
+    /// face_count counts cubemap faces (6).
+    pub face_count: u32,
+    /// source_length records the source VPK entry byte length.
+    pub source_length: u32,
+}
+
+/// pack_sky_cache_header encodes the 28-byte DLYSKY01 header.
+pub fn pack_sky_cache_header(face: u32, mip_count: u32, face_count: u32, source_length: u32) -> Vec<u8> {
+    // Write magic, format tag, dimensions, and source byte length.
+    let buf = dolly_bridge.publication.wire.zeros(SKY_CACHE_HEADER_SIZE)
+    dolly_bridge.publication.wire.put_magic(mut buf, 0, SKY_CACHE_MAGIC)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 8, SKY_CACHE_FORMAT_BC6H_CUBE)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 12, face)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 16, mip_count)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 20, face_count)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 24, source_length)
+    buf
+}
+
+/// read_sky_cache_header decodes and validates a DLYSKY01 cache header.
+pub fn read_sky_cache_header(data: [u8]) -> Option<SkyCacheHeader> {
+    // Read header fields from the 28-byte DLYSKY01 prefix.
+    if data.len() < SKY_CACHE_HEADER_SIZE { return .None }
+    let magic = dolly_bridge.publication.wire.read_magic(data, 0, 8)
+    let fmt = dolly_bridge.publication.wire.get_u32_le(data, 8)
+    let face = dolly_bridge.publication.wire.get_u32_le(data, 12)
+    let mip_count = dolly_bridge.publication.wire.get_u32_le(data, 16)
+    let face_count = dolly_bridge.publication.wire.get_u32_le(data, 20)
+    let source_length = dolly_bridge.publication.wire.get_u32_le(data, 24)
+
+    // Verify magic, format, face bounds, mip count, and cubemap face count.
+    let valid = magic == SKY_CACHE_MAGIC && fmt == SKY_CACHE_FORMAT_BC6H_CUBE
+        && face > 0 && face <= SKY_CACHE_MAX_FACE && mip_count > 0 && face_count == 6
+    if !valid { return .None }
+    .Some(SkyCacheHeader { face, mip_count, face_count, source_length })
+}

@@ -1,0 +1,126 @@
+namespace dolly_replay.workspace
+
+/// DEFAULT_REPLAY_NAME is the name of a replay whose own name does not fit.
+priv const DEFAULT_REPLAY_NAME: str = "replay.dem"
+
+/// WorkspaceLibrary loads and saves workspaces. It remembers which files it could not read, so that it never overwrites one without a backup.
+/// One library must do all the work on a store, one call at a time.
+pub struct WorkspaceLibrary {
+    /// unread holds the names of the files that could not be read.
+    priv unread: Set<str>,
+}
+
+/// new returns a library that has read nothing.
+pub fn WorkspaceLibrary.new() -> WorkspaceLibrary { WorkspaceLibrary { unread: Set.new<str>() } }
+
+/// load returns the workspace of a replay. When the file belongs to another replay with the same key, it uses a file with a longer key.
+pub fn WorkspaceLibrary.load<S: WorkspaceStore>(mut library: WorkspaceLibrary, mut store: S, replay: ReplayFile) -> Loaded fails { WorkspaceError } {
+    let loaded = load_key(mut library, mut store, replay.key, replay)?
+    let stored: view str = loaded.workspace.sha256
+    if loaded.state != .Ready || !is_sha256(replay.sha256) || stored.is_empty() || stored == replay.sha256 { return loaded }
+    load_key(mut library, mut store, collision_key(replay.key, replay.sha256), replay)?
+}
+
+/// save stores a workspace under its key and returns what it stored. The time now becomes the time of the save.
+/// It writes nothing if the content is the same, and removes the file when the workspace is empty.
+/// It backs up an unreadable file first and refuses to touch one from a later version of Dolly.
+pub fn WorkspaceLibrary.save<S: WorkspaceStore>(
+    mut library: WorkspaceLibrary, mut store: S, w: DemoWorkspace, now: str,
+) -> DemoWorkspace fails { WorkspaceError } {
+    // Look at the present file.
+    w.check()?
+    let file = workspace_file(w.key)?
+    let is_unread = library.unread.contains(file)
+    let read = try store.read_file(file, MAX_WORKSPACE_BYTES + 1)
+    if read is .Err(error) { fail refused(error.detail) }
+    let old = read.ok() ?? .None
+    let before: Option<Decoded> = if old is .Some(data) { .Some(DemoWorkspace.decode(data, w.key)) } else { .None }
+
+    // An unchanged file stays as it is, and one that nobody else has a copy of must not get lost.
+    if before is .Some(.Ready { workspace }) && !is_unread && !w.is_empty() && workspace.has_same_content(w) { return w.clone() }
+    if before == .Some(Decoded.Newer) { fail refused("This replay workspace was saved by a newer Dolly; it is left unchanged.") }
+    let dated = DemoWorkspace { updated: now.clone(), ..w.clone() }
+    let data = if w.is_empty() { [] } else { dated.encode()? }
+    let is_damaged = before.is_some() && (is_unread || before == .Some(Decoded.Invalid))
+    if is_damaged && (try store.back_up(file, MAX_BACKUPS)) is .Err(error) { fail refused(error.detail) }
+
+    // Write the new file, or remove it when there is nothing to keep.
+    if !w.is_empty() {
+        if (try store.replace_file(file, data)) is .Err(error) { fail refused(error.detail) }
+    } else if before.is_some() && (try store.remove_file(file)) is .Err(error) {
+        fail refused(error.detail)
+    }
+    library.unread.remove(file)
+    refresh_index(mut store, dated)
+    if w.is_empty() { w.clone() } else { dated }
+}
+
+/// import_legacy saves the content of an old sidecar as the workspace of a replay that has none.
+/// The caller may call it only after load returned Missing for the replay's own key, and may delete the sidecar only if the outcome says so.
+pub fn WorkspaceLibrary.import_legacy<S: WorkspaceStore>(
+    mut library: WorkspaceLibrary, mut store: S, replay: ReplayFile, legacy: LegacyWorkspace, now: str,
+) -> LegacyOutcome {
+    // Give the workspace to the replay.
+    let LegacyImport { workspace, dropped } = DemoWorkspace.from_legacy(legacy)
+    let owned = with_replay(workspace, replay.key, replay)
+
+    // The user can go on with the workspace even if it could not be saved.
+    let saved = try library.save(mut store, owned, now)
+    let error: Option<WorkspaceError> = saved.clone().err()
+    LegacyOutcome { loaded: Loaded { workspace: saved.ok() ?? owned, key: replay.key.clone(), state: .Ready }, dropped, error }
+}
+
+/// repair_index makes the index agree with a workspace that load returned.
+pub fn WorkspaceLibrary.repair_index<S: WorkspaceStore>(mut _library: WorkspaceLibrary, mut store: S, loaded: Loaded) {
+    if loaded.state == .Ready || loaded.state == .Missing { refresh_index(mut store, DemoWorkspace { key: loaded.key.clone(), ..loaded.workspace.clone() }) }
+}
+
+/// load_key returns the workspace in the file of a key.
+priv fn load_key<S: WorkspaceStore>(mut library: WorkspaceLibrary, mut store: S, key: str, replay: ReplayFile) -> Loaded fails { WorkspaceError } {
+    // Read the file. One that cannot be read may still hold something.
+    let file = workspace_file(key)?
+    let read = try store.read_file(file, MAX_WORKSPACE_BYTES + 1)
+    let has_failed = read.is_err()
+    let data = read.ok() ?? .None
+    let decoded: Option<Decoded> = if data is .Some(bytes) { .Some(DemoWorkspace.decode(bytes, key)) } else { .None }
+
+    // Start with an empty workspace unless the file is sound.
+    let state: LoadState = .Missing
+    let workspace = DemoWorkspace {}
+    if decoded is .Some(.Ready { workspace: found }) {
+        workspace = found.clone()
+        state = .Ready
+        library.unread.remove(file)
+    } else if decoded == .Some(Decoded.Newer) {
+        state = .Newer
+    } else if has_failed || decoded.is_some() {
+        library.unread.insert(file)
+        state = .Invalid
+    }
+    Loaded { workspace: with_replay(workspace, key, replay), key: key.clone(), state }
+}
+
+/// with_replay gives a workspace the key, name and size of its replay, and the hash if it has none.
+priv fn with_replay(w: DemoWorkspace, key: str, replay: ReplayFile) -> DemoWorkspace {
+    // A name that does not fit leaves the old one in place.
+    let old_name = if w.name.is_empty() { DEFAULT_REPLAY_NAME.clone() } else { w.name.clone() }
+    let name = if is_replay_name(replay.name) { replay.name.clone() } else { old_name }
+    let out = DemoWorkspace { key: key.clone(), name, size: replay.size, ..w.clone() }
+    if out.sha256.is_empty() && is_sha256(replay.sha256) { out.sha256 = replay.sha256.clone() }
+    out
+}
+
+/// refresh_index puts a workspace into the index file, or takes it out when it is empty.
+/// A failure does no harm, because the index only repeats what the workspace files say and repair_index can set it right.
+priv fn refresh_index<S: WorkspaceStore>(mut store: S, w: DemoWorkspace) {
+    let index = read_index(mut store)
+    let updated = if w.is_empty() { index.without(w.key) } else { index.with(IndexEntry.of(w)) }
+    if updated == index { return }
+    let _ = try store.replace_file(INDEX_FILE, updated.encode())
+}
+
+/// read_index returns the index file, or an empty index if it cannot be read.
+pub fn read_index<S: WorkspaceStore>(mut store: S) -> WorkspaceIndex {
+    let .Ok(.Some(data)) = try store.read_file(INDEX_FILE, MAX_INDEX_BYTES + 1) else { return WorkspaceIndex {} }
+    WorkspaceIndex.decode(data)
+}

@@ -1,0 +1,22 @@
+namespace dolly_replay.particles
+
+/// Plan holds the messages that bring a client's particles to a tick.
+@derive(Eq)
+pub struct Plan {
+    /// teardown removes the particles that the client holds.
+    pub teardown: Vec<Vec<u8>> = [],
+    /// controlled creates the particles that the server can still change.
+    pub controlled: Vec<Vec<u8>> = [],
+    /// released creates the particles that the server has released and that still show. The newest comes first.
+    pub released: Vec<Vec<u8>> = [],
+    /// count is how many particles the plan creates.
+    pub count: u64 = 0,
+}
+
+/// messages returns every message of the plan in the order to send.
+pub fn Plan.messages(move p: Plan) -> Vec<Vec<u8>> {
+    let Plan { teardown, controlled, released, .. } = move p
+    teardown.append_move(move controlled)
+    teardown.append_move(move released)
+    teardown
+}

@@ -1,0 +1,86 @@
+namespace dolly_media.stage_export.audio
+
+/// MovieWaveState tracks the pure state machine of one frame-locked engine movie WAV capture.
+@derive(Eq)
+pub struct MovieWaveState {
+    /// name is the capture identifier matching dolly_audio_<10 lowercase hex chars>.
+    pub name: str,
+    /// movie_root is the absolute movie output root directory.
+    pub movie_root: str,
+    /// folder is the timestamped capture folder reported by startmovie.
+    pub folder: Option<str> = .None,
+    /// started is true once startmovie confirmed recording began.
+    pub started: bool = false,
+    /// finished is true once endmovie confirmed recording ended.
+    pub finished: bool = false,
+    /// movie_engine_seconds records the engine clock captured when recording began.
+    pub movie_engine_seconds: Option<f64> = .None,
+}
+
+/// new creates a MovieWaveState for a capture name and absolute movie root.
+pub fn MovieWaveState.new(name: str, movie_root: str) -> MovieWaveState fails { AudioExportError } {
+    if !validate_capture_name(name) {
+        fail audio_error("The movie audio capture name is invalid.")
+    }
+    if movie_root.is_empty() || (!movie_root.starts_with("/") && !(movie_root.len() >= 3 && movie_root.byte(1) == ':')) {
+        fail audio_error("The movie audio output root changed; its files were kept.")
+    }
+    MovieWaveState { name: name.clone(), movie_root: movie_root.clone() }
+}
+
+/// start_command validates state and returns the console startmovie command.
+pub fn MovieWaveState.start_command(wave: MovieWaveState, fps: i64) -> str fails { AudioExportError } {
+    if wave.started { fail audio_error("The movie audio take is already recording.") }
+    if !validate_capture_name(wave.name) { fail audio_error("The movie audio capture name is invalid.") }
+    if fps <= 0 { fail audio_error("Movie audio framerate must be positive.") }
+    "startmovie ${wave.name} wav framerate $fps"
+}
+
+/// record_started parses the startmovie response and transitions the wave state to started.
+pub fn MovieWaveState.record_started(
+    mut wave: MovieWaveState,
+    response: str,
+    engine_seconds: Option<f64> = .None,
+) -> str fails { AudioExportError } {
+    // Reject double starts, parse timestamp folder, and transition state.
+    if wave.started { fail audio_error("The movie audio take is already recording.") }
+    let .Some(ts_folder) = parse_movie_start_folder(response) else {
+        fail audio_error("The game did not start the movie audio take.")
+    }
+    let sep = if wave.movie_root.ends_with("/") { "" } else { "/" }
+    let full = "${wave.movie_root}$sep$ts_folder"
+    wave.folder = .Some(full.clone())
+    wave.started = true
+    wave.movie_engine_seconds = engine_seconds
+    full
+}
+
+/// record_finished verifies the endmovie response and transitions the wave state to finished.
+pub fn MovieWaveState.record_finished(mut wave: MovieWaveState, response: str) fails { AudioExportError } {
+    if !wave.started { fail audio_error("The movie audio take was not started.") }
+    if !response.contains("Finishing movie") {
+        fail audio_error("The game did not finish the movie audio take.")
+    }
+    wave.finished = true
+}
+
+/// record_cancelled confirms endmovie if a started take has not yet finished.
+pub fn MovieWaveState.record_cancelled(mut wave: MovieWaveState, response: Option<str>) fails { AudioExportError } {
+    if wave.started && !wave.finished {
+        let .Some(text) = response else {
+            fail audio_error("Movie audio stop was not confirmed; its WAV was kept.")
+        }
+        if !text.contains("Finishing movie") {
+            fail audio_error("Movie audio stop was not confirmed; its WAV was kept.")
+        }
+        wave.finished = true
+    }
+    wave.folder = .None
+}
+
+/// wav_path returns the expected capture WAV path inside folder, or none if unstarted.
+pub fn MovieWaveState.wav_path(wave: MovieWaveState) -> Option<str> {
+    let .Some(folder) = wave.folder else { return .None }
+    let sep = if folder.ends_with("/") { "" } else { "/" }
+    .Some("$folder$sep${wave.name}.wav")
+}

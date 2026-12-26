@@ -1,0 +1,129 @@
+namespace dolly_replay.to_stage
+
+/// STATUS is what the bridge reports, as in the test of the Python version.
+priv const STATUS: [str; 2] = [
+    "{'tick':18432,'engine_time':288.0,'demo_name':'match_991234.dem','map_name':'street_test','original_pose':[10,20,30,1,2,3,85],",
+    "'applied_pose':[1024.5,-512.25,220,12.5,-45,2,72],'applied_fov':72,'original_fov':85}",
+]
+
+/// status returns the report of the bridge with one part replaced.
+priv fn status(old: str = "none", new: str = "") -> std.json.Value { json(std.text.join(STATUS[..].to_vec(), "").replace(old, new)) }
+
+/// freeze returns the moment for a status and a list of players.
+priv fn freeze(report: std.json.Value, players: str = "[]") -> MomentSnapshot fails { StageError } {
+    freeze_moment(FakeRules {}, report, CaptureOptions { roster: .Some(json(players)) })?
+}
+
+/// frozen returns the only hero of a moment with one player.
+priv fn frozen(player: str) -> HeroSnapshot fails { StageError } {
+    let moment = freeze(status(), "[$player]")?
+    if moment.heroes.len() != 1 { fail refused("${moment.heroes.len()} heroes") }
+    moment.heroes[0].clone()
+}
+
+test "a moment has the camera, the time and the living heroes" {
+    let abrams = "{'slot':0,'hero_id':6,'hero_name':'hero_atlas','team':2,'position':[1200,-400,64],'angles':[4,135,0],'alive':true}"
+    let others = "{'slot':1,'hero_id':'haze','alive':false},{'slot':2,'hero_name':'nobody'},5,{'slot':3,'hero_id':'haze','origin':[1,2,3]}"
+    let moment = freeze(status(), "[$abrams,$others,{'hero_id':6}]")?
+    assert moment.tick == 18432 && moment.match_time_s == 288.0 && moment.demo_path == "match_991234.dem" && moment.map_name == "street_test"
+    assert moment.camera_position == [1024.5, -512.25, 220.0] && moment.camera_angles == [12.5, -45.0, 2.0] && moment.camera_fov == 72.0
+    assert moment.heroes.len() == 3 && moment.heroes[0].model_path == ABRAMS && moment.heroes[0].hero_name == "Abrams"
+    assert moment.heroes[0].position == [1200.0, -400.0, 64.0] && moment.heroes[0].team == 2 && moment.heroes[0].hero_id == HeroId.Number(6)
+    assert moment.heroes[1].slot == 3 && moment.heroes[1].position == [1.0, 2.0, 3.0]
+
+    // A player without a slot takes the place in the list, in which only players count.
+    assert moment.heroes[2].slot == 4
+}
+
+test "dead heroes stay if the caller wants them" {
+    let options = CaptureOptions { roster: .Some(json("{'players':[{'hero_id':6,'alive':false}]}")), include_dead: true }
+    let moment = freeze_moment(FakeRules {}, status(), options)?
+    assert moment.heroes.len() == 1 && !moment.heroes[0].is_alive
+}
+
+test "the camera falls back to the pose of the game" {
+    let zero = freeze(status("[1024.5,-512.25,220,12.5,-45,2,72]", "[0,0,0,0,0,0,72]"))?
+    assert zero.camera_position == [10.0, 20.0, 30.0] && zero.camera_fov == 85.0
+    let broken = freeze(status("-512.25", "'x'"))?
+    assert broken.camera_position == [10.0, 20.0, 30.0]
+    let beside = freeze(status("'applied_fov':72", "'applied_fov':null").clone())?
+    assert beside.camera_fov == 72.0
+    let wide = freeze(status("'applied_fov':72", "'applied_fov':180"))?
+    assert wide.camera_fov == 90.0
+    let own = freeze(json("{'camera_position':[7,8,9],'applied_fov':50,'applied_pose':[1,1,1,1,1,1,60]}"))?
+    assert own.camera_position == [7.0, 8.0, 9.0] && own.camera_angles == [0.0, 0.0, 0.0] && own.camera_fov == 50.0
+    assert freeze(json("{}"))?.camera_fov == 90.0
+}
+
+test "the options win over the status" {
+    let options = CaptureOptions { demo_path: " x.dem ", map_name: "dl_hideout", tick: .Some(128), match_time_s: .Some(-1.0) }
+    let moment = freeze_moment(FakeRules {}, status(), options)?
+    assert moment.demo_path == "x.dem" && moment.map_name == "dl_hideout" && moment.tick == 128 && moment.match_time_s == 0.0
+}
+
+test "missing times come from the tick" {
+    let moment = freeze(json("{'tick':128.9}"))?
+    assert moment.tick == 128 && moment.match_time_s == 2.0 && moment.map_name == "dl_midtown" && moment.tick_rate == 64.0
+    assert freeze(json("{'tick':-5}"))?.tick == 0 && freeze(json("{'tick':'5'}"))?.tick == 0 && freeze(json("{'tick':true}"))?.tick == 0
+    let slow = freeze_moment(FakeRules {}, json("{'tick':60}"), CaptureOptions { tick_rate: 30.0 })?
+    assert slow.match_time_s == 2.0 && slow.tick_rate == 30.0
+    assert freeze_moment(FakeRules {}, json("{'tick':64}"), CaptureOptions { tick_rate: 0.0 })?.match_time_s == 1.0
+}
+
+test "the roster can lie in several places" {
+    let wrong: Vec<str> = []
+    for place in ["{'roster':{'players':[{'hero_id':6}]}}", "{'players':[{'hero_id':6}]}", "{'heroes':[{'hero_id':6}]}"] {
+        if freeze_moment(FakeRules {}, json(place), CaptureOptions {})?.heroes.len() != 1 { wrong.push(place.clone()) }
+    }
+    if freeze(json("{}"), "{'heroes':[{'hero_id':6}]}")?.heroes.len() != 1 { wrong.push("heroes of the roster") }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "a player lives unless a member says otherwise" {
+    let wrong: Vec<str> = []
+    let cases: Vec<(str, bool)> = [
+        ("{}", true), ("{'alive':0,'health':5}", false), ("{'is_alive':false}", false), ("{'life_state':0,'health':0}", true), ("{'life_state':1}", false),
+        ("{'life_state':true,'health':0}", false), ("{'health':0.5}", true), ("{'health':-1}", false), ("{'health':'none'}", true),
+    ]
+    for (entry, lives) in cases { if is_alive(json(entry)) != lives { wrong.push(entry.clone()) } }
+    assert std.text.join(wrong, "; ") == ""
+}
+
+test "a player's members have other names and forms" {
+    let hero = frozen("{'player_slot':4,'codename':'haze','team_num':3,'x':1,'z':3,'yaw':90,'rig_pose':{'rows':2},'clip_path':' A\\\\B.vnmclip_c','clip_time':-2}")?
+    assert hero.slot == 4 && hero.hero_id == HeroId.Name("haze") && hero.team == 3 && hero.position == [1.0, 0.0, 3.0] && hero.angles == [0.0, 90.0, 0.0]
+    assert hero.pose.encode() == json("{'rows':2}").encode() && hero.clip_path == .Some("a/b.vnmclip_c") && hero.clip_time == .Some(0.0)
+    let plain = frozen("{'slot':-1,'hero_id':true,'name':'Seven','team':1.5}")?
+    assert plain.slot == 0 && plain.hero_id == HeroId.Name("gigawatt_prisoner") && plain.team == 0 && plain.pose.is_null() && plain.clip_path == .None
+}
+
+test "a clip must belong to the game" {
+    let wrong: Vec<str> = []
+    for path in ["", "../a.vnmclip_c", "/a.vnmclip_c", "a b.vnmclip_c", "a.vnmclip", ".vnmclip_c", "a.vnmclip_c/", "${"z".repeat(246)}.vnmclip_c"] {
+        if clip_path(path).is_some() { wrong.push(path.clone()) }
+    }
+    assert std.text.join(wrong, "; ") == "" && clip_path("${"z".repeat(245)}.vnmclip_c").is_some()
+}
+
+test "a bad pose or status is refused" {
+    assert (try freeze(status(), "[{'hero_id':6,'pose_patch':{'bad':1}}]")).is_err() && (try freeze(json("[]"))).is_err()
+}
+
+test "a snapshot survives a round trip" {
+    let clip: Option<str> = .Some("a.vnmclip_c")
+    let hero = HeroSnapshot { pose: json("{'rows':1}"), clip_path: clip, clip_time: .Some(1.5), hero_id: .Number(6), is_alive: false, ..hero_at(3, "Abrams") }
+    let entity = EntitySnapshot { entity_slot: 9, kind: "walker", scale: 2.0, pose: json("{'rows':1}") }
+    let moment = moment_of([hero])
+    moment.scene_entities = [entity]
+    let saved = moment.to_json()
+    assert MomentSnapshot.from_json(saved)?.to_json().encode() == saved.encode()
+    assert list_of(member(saved, "scene_entities")).len() == 1 && has_member(list_of(member(saved, "heroes"))[0], "clip_time")
+}
+
+test "reading a snapshot moves numbers into their ranges" {
+    let entity = EntitySnapshot.from_json(json("{'entity_slot':-1,'scale':99,'priority':9,'position':[1,2]}"))?
+    assert entity.entity_slot == 0 && entity.scale == 20.0 && entity.priority == 5 && entity.position == [0.0, 0.0, 0.0] && entity.kind == "prop"
+    let moment = MomentSnapshot.from_json(json("{'tick':-3,'camera_fov':0.5,'tick_rate':-1,'match_time_s':-1}"))?
+    assert moment.tick == 0 && moment.camera_fov == 90.0 && moment.tick_rate == 64.0 && moment.match_time_s == 0.0 && moment.map_name == "dl_midtown"
+    assert (try MomentSnapshot.from_json(json("{'heroes':[5]}"))).is_err() && (try HeroSnapshot.from_json(json("{'slot':'x'}"))).is_err()
+}

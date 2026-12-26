@@ -1,0 +1,44 @@
+namespace dolly_replay.microdemo
+
+/// LiveOptions says how a stream starts.
+@derive(Copy, Eq)
+pub struct LiveOptions {
+    /// start is the tick of the replay that the client shows first. A tick before the match stands for its first one.
+    pub start: u32 = 0,
+    /// idle_ticks is how many ticks the stub lasts after its opening packet.
+    pub idle_ticks: u32,
+    /// hide_mask holds the kinds of entities that the client must not see.
+    pub hide_mask: u8 = 0,
+    /// strips_messages leaves out the messages that a viewer does not need.
+    pub strips_messages: bool = false,
+    /// attaches_by_change lets the first record hold only what changed since the stub, instead of every entity.
+    pub attaches_by_change: bool = false,
+    /// skips_flushes turns flush records off.
+    pub skips_flushes: bool = false,
+}
+
+/// StubFile is the short demo file that the client plays before it switches to the stream.
+@derive(Eq)
+pub struct StubFile {
+    /// bytes holds the whole file.
+    pub bytes: Vec<u8>,
+    /// stub describes it for the session.
+    pub stub: dolly_replay.stream.Stub,
+}
+
+/// DECLARED_TICKS is the length that a stub claims to have, so that the game does not stop at its end.
+priv const DECLARED_TICKS: u32 = 100000000
+
+/// SPARE_TICKS is how far the server ticks of a stream lie above those of the recording.
+priv const SPARE_TICKS: i64 = 6400
+
+/// MIN_BASE is the lowest server tick at which a stream starts.
+priv const MIN_BASE: i64 = 64000
+
+/// live_base returns the client's server tick at the start of a stub. It lies after every server tick of the recording,
+/// so nothing in the recording can look like the client's future.
+priv fn live_base(ix: dolly_replay.index.Index, offset: i64, idle_ticks: u32) -> u32 fails { DemoError } {
+    let base = std.num.max(ix.last_tick.to_i64() + offset + SPARE_TICKS, MIN_BASE)
+    if base + idle_ticks.to_i64() + ix.last_tick.to_i64() * 4 > std.i32.MAX.to_i64() { fail DemoError.NoRoom }
+    base.to_u32()
+}

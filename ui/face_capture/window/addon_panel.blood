@@ -1,0 +1,21 @@
+namespace dolly_ui.face_capture
+
+/// AddonPanel is what the window shows about the add-on.
+@derive(Eq)
+pub struct AddonPanel {
+    /// status is what is there.
+    pub status: AddonStatus = AddonStatus {},
+    /// pill is the short status.
+    pub pill: StatusPill = StatusPill {},
+    /// note is the text below.
+    pub note: str = "",
+    /// is_installing says whether an installation runs.
+    pub is_installing: bool = false,
+}
+
+/// show_addon takes a new status.
+priv fn show_addon(mut panel: AddonPanel, status: AddonStatus) {
+    panel.status = status
+    panel.note = status.summary()
+    panel.pill = if status.is_ready() { pill(.Live, "Add-on ready") } else { pill(.Wait, "Add-on missing") }
+}

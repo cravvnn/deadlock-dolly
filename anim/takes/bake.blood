@@ -1,0 +1,157 @@
+namespace dolly_anim.takes
+
+/// BakeSettings says how a take becomes keys and strips.
+@derive(Eq)
+pub struct BakeSettings {
+    /// start is the time of the timeline at which the take begins, in seconds.
+    pub start: f64 = 0.0,
+    /// path says how many move keys the take gets. The room that is left in the timeline limits them too.
+    pub path: PathSettings = PathSettings {},
+    /// gaits says how the clips are chosen, or none to leave the strips of the timeline as they are.
+    pub gaits: Option<GaitSettings> = .Some(GaitSettings {}),
+    /// crossfade is how long two clips overlap, in seconds.
+    pub crossfade: f64 = 0.12,
+    /// ease says how the hero moves on to the next key.
+    pub ease: dolly_anim.timeline.Ease = dolly_anim.timeline.LINEAR,
+    /// scale is the size of the character.
+    pub scale: f64 = 1.0,
+    /// visible reports whether the character shows.
+    pub visible: bool = true,
+    /// replaces removes the move keys and strips that the character has during the take.
+    pub replaces: bool = true,
+    /// grows makes the timeline longer when the take ends after it.
+    pub grows: bool = true,
+}
+
+/// BakedTake is a timeline with a take in it.
+@derive(Eq)
+pub struct BakedTake {
+    /// timeline is the new timeline.
+    pub timeline: dolly_anim.timeline.Timeline,
+    /// samples is the number of samples that fit into the timeline.
+    pub samples: u64 = 0,
+    /// start is when the take begins in the timeline, in seconds.
+    pub start: f64,
+    /// end is when it ends, in seconds.
+    pub end: f64,
+    /// path holds the samples that became move keys, with their times in the timeline.
+    pub path: Vec<HeroSample> = [],
+    /// spans holds the gaits that became strips, without the crossfades.
+    pub spans: Vec<GaitSpan> = [],
+}
+
+/// bake returns a timeline with the take of a character as move keys and strips that play in place.
+/// Samples past the end of the longest timeline are left out. A take without samples changes nothing.
+pub fn bake(
+    timeline: dolly_anim.timeline.Timeline, uid: u32, samples: [HeroSample], settings: BakeSettings,
+) -> BakedTake fails { dolly_anim.timeline.TimelineError, dolly_anim.rig.RigError } {
+    // Move the samples to their place in the timeline.
+    if uid == 0 { fail no_actor() }
+    let start = std.num.min(at_least(settings.start, 0.0), dolly_anim.timeline.TIME.high)
+    let out = BakedTake { timeline: timeline.checked()?, start, end: start }
+    let placed = placed_at(in_order(samples), start)
+    if placed.is_empty() { return out }
+    out.samples = placed.len()
+    out.start = placed[0].time
+    out.end = placed[placed.len() - 1].time
+
+    // Make room, then add the keys and the strips.
+    if settings.replaces { out.timeline = cleared(out.timeline, uid, (out.start, out.end), settings.gaits is .Some(_))? }
+    add_keys(mut out, uid, placed, settings)?
+    if settings.gaits is .Some(gaits) { add_strips(mut out, uid, gait_spans(placed, gaits)?, settings.crossfade)? }
+
+    // Make the timeline longer.
+    if settings.grows && !out.timeline.is_empty() && out.end > out.timeline.duration {
+        out.timeline = out.timeline.with_duration(std.num.min(dolly_anim.timeline.DURATION.high, std.f64.ceil(out.end - 1e-4)))?
+    }
+    out
+}
+
+/// no_actor returns the error for a take without a character.
+priv fn no_actor() -> dolly_anim.timeline.TimelineError { dolly_anim.timeline.TimelineError { message: "actor_uid must name a placed Stage actor" } }
+
+/// placed_at returns samples in order of time so that the first one lies at a time of the timeline.
+priv fn placed_at(samples: [HeroSample], start: f64) -> Vec<HeroSample> {
+    let out: Vec<HeroSample> = []
+    for sample in samples {
+        let time = dolly_anim.rounded(start + (sample.time - samples[0].time), 4)
+        if time > dolly_anim.timeline.TIME.high { break }
+        out.push(HeroSample { time, ..sample.clone() })
+    }
+    out
+}
+
+/// cleared returns the timeline without what the character does in a span. Strips that reach out of it are cut off.
+priv fn cleared(
+    timeline: dolly_anim.timeline.Timeline, uid: u32, span: (f64, f64), strips: bool,
+) -> dolly_anim.timeline.Timeline fails { dolly_anim.timeline.TimelineError } {
+    // Drop the move keys.
+    let (low, high) = (span.0 - dolly_anim.timeline.SAME_TIME, span.1 + dolly_anim.timeline.SAME_TIME)
+    let out = timeline.clone()
+    out.moves.retain { key => key.uid != uid || key.time < low || key.time > high }
+
+    // Cut the strips, unless the take is too short for one of its own.
+    if strips && span.1 - span.0 >= dolly_anim.timeline.STRIP_DURATION.low {
+        out.strips = []
+        for strip in timeline.strips { cut_strip(mut out.strips, strip, uid, span) }
+    }
+    out.checked()?
+}
+
+/// cut_strip appends what is left of a strip outside of a span. The strips of other characters stay whole.
+priv fn cut_strip(mut strips: Vec<dolly_anim.timeline.Strip>, strip: dolly_anim.timeline.Strip, uid: u32, span: (f64, f64)) {
+    // Keep a strip that only touches the span.
+    let (start, end) = (strip.start, strip.end())
+    let (near, shortest) = (dolly_anim.timeline.SAME_TIME, dolly_anim.timeline.STRIP_DURATION.low)
+    if strip.uid != uid || end <= span.0 + near || start >= span.1 - near {
+        strips.push(strip.clone())
+        return
+    }
+
+    // Keep the part before the span, and the part after it from the frame that it has reached.
+    if start < span.0 - shortest { strips.push(dolly_anim.timeline.Strip { duration: dolly_anim.rounded(span.0 - start, 4), ..strip.clone() }) }
+    if end > span.1 + shortest {
+        let trim_in = dolly_anim.rounded(std.num.min(dolly_anim.rig.CLIP_TIME.high, strip.trim_in + (span.1 - start) * strip.speed), 4)
+        strips.push(dolly_anim.timeline.Strip {
+            start: dolly_anim.rounded(span.1, 4), duration: dolly_anim.rounded(end - span.1, 4), trim_in, ..strip.clone()
+        })
+    }
+}
+
+/// add_keys thins the path out to the room in the timeline and adds a move key for each sample that stays.
+priv fn add_keys(mut baked: BakedTake, uid: u32, samples: [HeroSample], settings: BakeSettings) fails { dolly_anim.timeline.TimelineError } {
+    // Choose the samples. With room for a single key, the first one stays.
+    let room = dolly_anim.timeline.MAX_MOVE_KEYS - baked.timeline.moves.len()
+    if room == 0 { return }
+    baked.path = if room == 1 { [samples[0].clone()] } else { thinned_path(samples, PathSettings { max_keys: room, ..settings.path }) }
+
+    // Add their keys.
+    for sample in baked.path {
+        let turn = sample.angles
+        let angles = dolly_anim.cinema.Angles { pitch: wrapped(turn.pitch), yaw: wrapped(turn.yaw), roll: wrapped(turn.roll) }
+        let look = dolly_anim.timeline.Look { position: sample.position, angles, scale: settings.scale, visible: .Some(settings.visible) }
+        baked.timeline = baked.timeline.capture_move(uid, sample.time, look, settings.ease)?.0
+    }
+}
+
+/// add_strips adds a strip for each span until the timeline is full. Each one starts early, so that it overlaps the one before.
+priv fn add_strips(mut baked: BakedTake, uid: u32, spans: [GaitSpan], crossfade: f64) fails { dolly_anim.timeline.TimelineError } {
+    let room = dolly_anim.timeline.MAX_STRIPS - baked.timeline.strips.len()
+    let before: Option<f64> = .None
+    for at in 0..std.num.min(room, spans.len()) {
+        // Overlap the strip before.
+        let span = spans[at].clone()
+        let (start, duration) = (span.start, span.length())
+        let blend = if before is .Some(length) { dolly_anim.timeline.chain_blend(crossfade, length, duration) } else { 0.0 }
+        if blend > 1e-4 && start >= blend {
+            start = dolly_anim.rounded(start - blend, 4)
+            duration = dolly_anim.rounded(span.end - start, 4)
+        }
+
+        // Add the strip.
+        let strip = dolly_anim.timeline.Strip { uid, path: span.clip.clone(), start, duration, looping: span.gait.repeats() }
+        baked.timeline = baked.timeline.add_strip(strip)?.0
+        baked.spans.push(span)
+        before = .Some(duration)
+    }
+}

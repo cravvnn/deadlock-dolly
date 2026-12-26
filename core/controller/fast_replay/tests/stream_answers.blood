@@ -1,0 +1,41 @@
+namespace dolly_core.controller
+
+/// FIRST is the digest "<d>" of the table.
+priv const FIRST: str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+
+/// SECOND is the digest "<e>" of the table.
+priv const SECOND: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+/// executed_answer reads "server demo wanted wanted_demo settle" and says whether the game shows the jump.
+priv fn executed_answer(input: str) -> bool {
+    let ticks: Vec<Option<u32>> = [if word == "-" { Option<u32>.None } else { .Some(whole(word).to_u32()) } for word in words(input)]
+    let header = StreamHeader { executed_server_tick: ticks[0], executed_demo_tick: ticks[1] }
+    executed(header, StreamMark { server_tick: ticks[2], demo_tick: ticks[3] }, ticks[4] ?? 0)
+}
+
+/// stream_answer answers a question of the table.
+priv fn stream_answer(question: str, input: str) -> str {
+    match question {
+        "stub" => flag(is_stream_stub(input)),
+        "owner" => if stub_owner(input) is .Some(pid) { "$pid" } else { "-" },
+        "citadel" => citadel_dir(input),
+        "cache" => stream_cache_dir(input),
+        "engine" => engine_dll(input),
+        "same" => {
+            let parts = std.text.split(input, "|")
+            flag(is_same_replay(parts[0], parts[1]))
+        },
+        "split" => std.text.join(split_commands(input), "|"),
+        "handles" => flag(handles_command(input)),
+        "executed" => flag(executed_answer(input)),
+        _ => std.text.join(reviewed_engines(std.text.split(input.replace("<d>", FIRST).replace("<e>", SECOND), "#")), ","),
+    }
+}
+
+test "names, paths, commands and profiles give the answers of the Python app" {
+    for at in 0..STREAM_ANSWERS.len() {
+        let (question, input, answer) = STREAM_ANSWERS[at].clone()
+        let wanted = answer.replace("<d>", FIRST).replace("<e>", SECOND)
+        assert (at, stream_answer(question, input)) == (at, wanted)
+    }
+}

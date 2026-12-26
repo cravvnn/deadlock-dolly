@@ -1,0 +1,56 @@
+namespace dolly_core
+
+/// scalar_of returns the number read from console text, or NaN when it is refused.
+priv fn scalar_of(name: str, output: str) -> f64 {
+    let read = try read_cvar_value(name, output)
+    match read {
+        .Ok(.Scalar(number)) => number,
+        .Ok(.Components(_)) | .Err(_) => std.f64.NAN,
+    }
+}
+
+/// ranges_of returns the numbers read for the depth of field ranges, or an empty list when refused.
+priv fn ranges_of(output: str) -> Vec<f64> {
+    let read = try read_cvar_value("r_dof_override_ranges", output)
+    match read {
+        .Ok(.Components(numbers)) => numbers.clone(),
+        .Ok(.Scalar(_)) | .Err(_) => [],
+    }
+}
+
+test "scalar values are read from console text" {
+    let cases: Vec<(str, str, f64)> = [
+        ("fov", "fov = 90", 90.0), ("fov", "\"fov\" = \"90.5\" ( def. \"60\" )", 90.5), ("fov", "myfov = 3\nfov: 7", 7.0),
+        ("FOV", "fov = TRUE", 1.0), ("hud", "hud = false", 0.0), ("fov", "fov = \"true\"", 1.0), ("fov", "fov = 1e999\nfov = 2", 2.0),
+        ("fov", "fov = 12abc\nfov = 4,", 4.0), ("fov", "cam.fov = 5", 5.0), ("fov", "fov fov = 6", 6.0), ("fov", "fov = -.5e1]", -5.0),
+        ("fov", "fov=5\rfov=6", 5.0), ("fov", "fov = 1.", 1.0), ("fov", "fov =\u{a0}8", 8.0), ("fov", "fov = 1\u{1c}x", 1.0),
+        ("fov", "fov = , fov = 3", 3.0),
+    ]
+    for case in cases { std.r#test.assert_eq(case.1, scalar_of(case.0, case.1), case.2) }
+}
+
+test "unusable scalar text is refused" {
+    for output in ["", "fov = nan", "fov = 5(def)", "fov 90", "\u{e9}fov = 1", "fov = 1e999", "fov = 1e", "fov =", "fovx = 1", "fo"] {
+        std.r#test.assert_eq(output, std.f64.is_nan(scalar_of("fov", output)), true)
+    }
+    assert std.f64.is_nan(scalar_of("", "= 1"))
+}
+
+test "refusal names the cvar" {
+    let message = try { read_cvar_value("fov", "")?; "" } catch { UnreadableCvar { name } => UnreadableCvar { name }.message() }
+    assert message == "Could not read the current value of fov. Export diagnostics."
+}
+
+test "component values are read from console text" {
+    let four: Vec<f64> = [1.0, 2.0, 3.0, 4.0]
+    assert ranges_of("r_dof_override_ranges = 1 2 3 4 (def)") == four
+    assert ranges_of("\"r_dof_override_ranges\" = \"1 2 3 4\" // x") == four
+    assert ranges_of("R_DOF_OVERRIDE_RANGES = 1 2 3 4//hi") == four
+    assert ranges_of("r_dof_override_ranges = 1 2 3\nr_dof_override_ranges: -1 .5 1e2 4. [x]") == [-1.0, 0.5, 100.0, 4.0]
+}
+
+test "unusable component text is refused" {
+    for output in ["r_dof_override_ranges = \"1 2 3 4", "r_dof_override_ranges = 1 2 3 1e999", "r_dof_override_ranges = 1 2 3 4 5", "r_dof_override_ranges = 1 2 3 nan"] {
+        std.r#test.assert_eq(output, ranges_of(output).len(), 0)
+    }
+}

@@ -1,0 +1,185 @@
+namespace dolly_replay.workspace
+
+/// RESUME_OFFER_SECONDS is how long the offer to resume stays after a replay opens.
+pub const RESUME_OFFER_SECONDS: f64 = 30.0
+
+/// NEWER_WORKSPACE is the sentence for a workspace that only a later version can change.
+priv const NEWER_WORKSPACE: str = "This replay's workspace was saved by a newer Dolly; it is read-only here."
+
+/// Playback is what the running game says about the replay. Each part is none while unknown.
+@derive(Copy, Eq)
+pub struct Playback {
+    /// tick is the tick on the screen.
+    pub tick: Option<i64> = .None,
+    /// total_ticks is the length of the replay.
+    pub total_ticks: Option<i64> = .None,
+    /// tick_rate is the number of ticks for each second.
+    pub tick_rate: Option<f64> = .None,
+}
+
+/// OpenReplay is the workspace of the open replay with the state that lasts until it closes.
+@derive(Eq)
+priv struct OpenReplay {
+    /// path is the absolute path of the replay as path_identity returns it.
+    priv path: str,
+    /// key is the key to save under, or empty when the workspace cannot be saved.
+    priv key: str,
+    /// state says where the workspace comes from.
+    priv state: LoadState,
+    /// workspace is the present content.
+    priv workspace: DemoWorkspace,
+    /// needs_save says whether the content may differ from the file.
+    priv needs_save: bool = false,
+    /// has_save_failed says whether the user already knows that saving does not work.
+    priv has_save_failed: bool = false,
+    /// exports_loop says whether an export covers only the loop.
+    priv exports_loop: bool = false,
+    /// resume_tick is the tick to offer to the user.
+    priv resume_tick: Option<i64> = .None,
+    /// opened_at is when the replay was opened, in seconds of a clock that never goes back.
+    priv opened_at: f64 = 0.0,
+}
+
+/// WorkspaceSession follows the workspace of the open replay and decides when the game repeats the loop.
+/// It does no work outside itself. After a change, the caller calls save, and sends what loop_command returns.
+@derive(Eq)
+pub struct WorkspaceSession {
+    /// open_replay is the open replay, if any.
+    priv open_replay: Option<OpenReplay> = .None,
+    /// on_stage says whether the game shows a live stage instead of a replay. A stage has no workspace.
+    pub on_stage: bool = false,
+    /// holds is how many takes keep the loop off at the moment.
+    priv holds: u64 = 0,
+    /// has_play_hold says whether one of them is the playback of a shot.
+    priv has_play_hold: bool = false,
+}
+
+/// new returns a session without a replay.
+pub fn WorkspaceSession.new() -> WorkspaceSession { WorkspaceSession {} }
+
+/// is_open says whether the session already has the workspace for a replay. The caller must then not open it again.
+/// It notes the hash of the whole replay. If the hash shows that the replay is another one, the session drops the old workspace without saving.
+pub fn WorkspaceSession.is_open(mut s: WorkspaceSession, path: str, sha256: str = "") -> bool {
+    // Another path means another replay.
+    if s.on_stage { return true }
+    let .Some(replay) = s.open_replay.clone() else { return false }
+    if replay.path != path_identity(path) { return false }
+
+    // Compare the hashes if both are known.
+    let known: view str = replay.workspace.sha256
+    if !sha256.is_empty() && !known.is_empty() && known != sha256 {
+        s.open_replay = .None
+        return false
+    }
+    if known.is_empty() && !is_read_only(replay) { set_content(mut s, replay.workspace.with_demo(.None, .None, sha256)) }
+    true
+}
+
+/// open starts with a workspace that a library loaded. The caller closes the last one first.
+/// It returns a sentence for the user if the workspace cannot be changed.
+pub fn WorkspaceSession.open(mut s: WorkspaceSession, path: str, loaded: Loaded, now: f64) -> Option<str> {
+    s.open_replay = .Some(OpenReplay {
+        path: path_identity(path),
+        key: loaded.key.clone(),
+        state: loaded.state,
+        workspace: loaded.workspace.clone(),
+        resume_tick: loaded.workspace.last_tick,
+        opened_at: now,
+    })
+    if loaded.state == .Newer { .Some(NEWER_WORKSPACE.clone()) } else { .None }
+}
+
+/// open_unavailable starts with an empty workspace that cannot be saved, for a replay whose key is unknown. It returns a sentence for the user.
+pub fn WorkspaceSession.open_unavailable(mut s: WorkspaceSession, path: str, reason: str) -> str {
+    s.open_replay = .Some(OpenReplay { path: path_identity(path), key: "", state: .Unavailable, workspace: DemoWorkspace {} })
+    "Replay workspace unavailable: $reason"
+}
+
+/// checkpoint notes the length and tick rate of the replay and where the user is.
+pub fn WorkspaceSession.checkpoint(mut s: WorkspaceSession, playback: Playback) fails { WorkspaceError } {
+    // A position counts only together with the length and the tick rate.
+    let .Some(w) = writable(s) else { return }
+    let total = known_total(s, playback)
+    let rate = known_rate(s, playback)
+    let updated = w.with_demo(total, rate)
+    if playback.tick is .Some(tick) { updated = updated.with_last_tick(tick, total, rate)? }
+    set_content(mut s, updated)
+}
+
+/// save stores the workspace if it may have changed. It returns a sentence for the user the first time that saving fails.
+/// The next call tries again. The time now becomes the time of the save.
+pub fn WorkspaceSession.save<S: WorkspaceStore>(mut s: WorkspaceSession, mut library: WorkspaceLibrary, mut store: S, now: str) -> Option<str> {
+    // Skip a workspace without changes.
+    let .Some(replay) = s.open_replay.clone() else { return .None }
+    if !replay.needs_save || is_read_only(replay) { return .None }
+
+    // Keep the changes if they could not be saved.
+    let saved = try library.save(mut store, DemoWorkspace { key: replay.key.clone(), ..replay.workspace.clone() }, now)
+    if saved is .Err(error) {
+        s.open_replay = .Some(OpenReplay { has_save_failed: true, ..replay.clone() })
+        return if replay.has_save_failed { .None } else { .Some("Replay workspace could not be saved: ${error.detail}") }
+    }
+    s.open_replay = .Some(OpenReplay { workspace: saved.ok() ?? replay.workspace.clone(), needs_save: false, has_save_failed: false, ..replay.clone() })
+    .None
+}
+
+/// close takes a last checkpoint, saves and forgets the replay. It returns a sentence for the user if something could not be saved.
+pub fn WorkspaceSession.close<S: WorkspaceStore>(
+    mut s: WorkspaceSession, mut library: WorkspaceLibrary, mut store: S, playback: Playback, now: str,
+) -> Option<str> {
+    let noted = try s.checkpoint(playback)
+    let problem = s.save(mut library, mut store, now)
+    s.open_replay = .None
+    if noted is .Err(error) && problem.is_none() { .Some("Replay workspace could not be saved: ${error.detail}") } else { problem }
+}
+
+/// workspace returns the workspace of the open replay.
+pub fn WorkspaceSession.workspace(s: WorkspaceSession) -> Option<DemoWorkspace> {
+    let .Some(replay) = s.open_replay else { return .None }
+    .Some(replay.workspace.clone())
+}
+
+/// needs_save says whether save has something to do.
+pub fn WorkspaceSession.needs_save(s: WorkspaceSession) -> bool { if s.open_replay is .Some(replay) { replay.needs_save && !is_read_only(replay) } else { false } }
+
+/// known_total returns the length of the replay as the game or else the workspace knows it.
+priv fn known_total(s: WorkspaceSession, playback: Playback) -> Option<i64> {
+    if playback.total_ticks is .Some(total) && total != 0 { return .Some(total) }
+    if s.open_replay is .Some(replay) { replay.workspace.total_ticks } else { .None }
+}
+
+/// known_rate returns the tick rate as the game or else the workspace knows it.
+priv fn known_rate(s: WorkspaceSession, playback: Playback) -> Option<f64> {
+    if playback.tick_rate is .Some(rate) && rate != 0.0 { return .Some(rate) }
+    if s.open_replay is .Some(replay) { replay.workspace.tick_rate } else { .None }
+}
+
+/// is_read_only says whether nobody can save the workspace of a replay.
+priv fn is_read_only(replay: OpenReplay) -> bool { replay.state == .Newer || replay.key.is_empty() }
+
+/// writable returns the workspace if it can be saved.
+priv fn writable(s: WorkspaceSession) -> Option<DemoWorkspace> {
+    let .Some(replay) = s.open_replay else { return .None }
+    if is_read_only(replay) { .None } else { .Some(replay.workspace.clone()) }
+}
+
+/// required returns the workspace for a change that the user asked for, or says why there is none.
+priv fn required(s: WorkspaceSession) -> DemoWorkspace fails { WorkspaceError } {
+    if s.on_stage { fail refused("A live stage has no replay to loop.") }
+    let .Some(replay) = s.open_replay else { fail refused("Open a replay first.") }
+    if replay.state == .Newer { fail refused(NEWER_WORKSPACE) }
+    replay.workspace.clone()
+}
+
+/// set_content replaces the workspace.
+priv fn set_content(mut s: WorkspaceSession, updated: DemoWorkspace) { let _ = change_content(mut s, updated) }
+
+/// change_content replaces the workspace and says whether it changed. An export cannot cover a loop that is no longer complete.
+priv fn change_content(mut s: WorkspaceSession, updated: DemoWorkspace) -> bool {
+    // A take that covers the loop needs a complete one.
+    let .Some(replay) = s.open_replay.clone() else { return false }
+    if replay.workspace == updated { return false }
+    let exports_loop = replay.exports_loop && updated.is_loop_complete()
+    s.open_replay = .Some(OpenReplay { workspace: updated.clone(), needs_save: true, exports_loop, ..replay })
+    true
+}

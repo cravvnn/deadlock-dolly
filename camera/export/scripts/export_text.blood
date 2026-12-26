@@ -1,0 +1,60 @@
+namespace dolly_camera
+
+/// CameraExport is an exported file and what the user should know about it.
+@derive(Eq)
+pub struct CameraExport {
+    /// text is the content of the file.
+    pub text: str,
+    /// warnings tells what the file leaves out.
+    pub warnings: Vec<str>,
+}
+
+/// ExportOptions describes the shot and the video that an exported camera belongs to.
+@derive(Eq)
+pub struct ExportOptions {
+    /// name is the shot's name.
+    pub name: str,
+    /// fps is the number of video frames in a second.
+    pub fps: f64,
+    /// standard_aspect is the shot's aspect ratio, which gives the height of a take of unknown size.
+    pub standard_aspect: f64 = STANDARD_ASPECT,
+    /// width replaces the take's width in pixels, if set.
+    pub width: Option<i64> = .None,
+    /// height replaces the take's height in pixels, if set.
+    pub height: Option<i64> = .None,
+}
+
+/// check_export fails unless the options and the take can be exported.
+priv fn check_export(take: CameraTake, options: ExportOptions, dof: DepthOfField) fails { CameraError } {
+    check_fps(options.fps)?
+    if take.frames.is_empty() { fail invalid("The camera has no frames to export.") }
+    if !dof.lenses.is_empty() && dof.lenses.len() != take.frames.len() { fail invalid("Every camera frame needs a depth of field lens.") }
+    if (options.width ?? 1) <= 0 || (options.height ?? 1) <= 0 { fail invalid("The export size must be positive.") }
+}
+
+/// export_size returns the picture's size: the options, then the take, then the shot's aspect ratio decide each side.
+priv fn export_size(take: CameraTake, options: ExportOptions) -> PictureSize {
+    let fallback = take.size ?? picture_size(options.standard_aspect, DEFAULT_WIDTH)
+    PictureSize { width: options.width ?? fallback.width, height: options.height ?? fallback.height }
+}
+
+/// export_number writes a number with at most six decimals and ten significant digits.
+priv fn export_number(value: f64) -> str { format_significant(round_decimals(value, 6), 10) }
+
+/// script_list writes values as a script's array.
+priv fn script_list(values: Vec<str>) -> str { "[${std.text.join(values, ",")}]" }
+
+/// script_text writes text as a string literal of plain ASCII, which JSON and scripts read alike.
+priv fn script_text(text: str) -> str { ascii_json(text_value(text)) }
+
+/// ascii_json writes JSON as indented ASCII text. Blood leaves the delete character as it is, so it is escaped here.
+priv fn ascii_json(value: std.json.Value) -> str {
+    std.json.encode_pretty_with(value, std.json.PrettyOptions { escape_non_ascii: true }).replace("\u{7f}", "\\u007f")
+}
+
+/// all_warnings returns what a take and its depth of field leave out.
+priv fn all_warnings(take: CameraTake, dof: DepthOfField) -> Vec<str> {
+    let warnings = take.warnings.clone()
+    for note in dof.notes { warnings.push(note.clone()) }
+    warnings
+}

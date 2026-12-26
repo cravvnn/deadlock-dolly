@@ -1,0 +1,189 @@
+namespace dolly_anim.face
+
+/// packet returns one OSC message with a real argument for each number.
+priv fn packet(address: str, numbers: [f64]) -> Vec<u8> fails { FaceError } {
+    let args: Vec<OscValue> = []
+    for number in numbers {
+        args.push(.Real { value: number })
+    }
+    (OscMessage { address: address.clone(), args }).encode()?
+}
+
+/// jaw_of returns the jaw morph of a frame, or -1 when the frame or its morphs are none.
+priv fn jaw_of(frame: Option<FaceFrame>) -> i32 {
+    let .Some(seen) = frame else { return -1 }
+    let .Some(morphs) = seen.patch.morphs else { return -1 }
+    morphs.get(.Jaw)
+}
+
+test "a jaw follows without jitter" {
+    // A half open jaw reaches its own morph value.
+    let tracker = FaceTracker.new(CaptureSettings {})
+    let low = packet("/jawOpen", [0.5])?
+    let first = tracker.receive(low, "phone", 1.0)
+    assert jaw_of(first) == 49
+
+    // A jump up moves the jaw at once, and a drop at the same time hardly counts.
+    let high = packet("/jawOpen", [1.0])?
+    assert jaw_of(tracker.receive(high, "phone", 1.05)) == 68
+    let back = packet("/jawOpen", [0.0])?
+    assert jaw_of(tracker.receive(back, "phone", 1.05)) == 68
+}
+
+test "the head leans the body from where it first was" {
+    // The first position is where the head is at rest.
+    let tracker = FaceTracker.new(CaptureSettings {})
+    let first = packet("/HT", [10.0, 20.0, -5.0])?
+    let .Some(frame) = tracker.receive(first, "phone", 1.1) else { assert false; return }
+    let .Some(rest) = frame.patch.lean else { assert false; return }
+    assert rest == Lean {}
+
+    // A later one leans the body by the smoothed distance from there.
+    let next = packet("/HT", [14.0, 21.0, -1.0])?
+    let .Some(later) = tracker.receive(next, "phone", 1.2) else { assert false; return }
+    let .Some(lean) = later.patch.lean else { assert false; return }
+    assert lean == (Lean { bend: 3.36, side: 3.18 })
+    let offset = tracker.head_offset()
+    assert (offset.x - 2.8439318262830664).abs() < 1e-12 && (offset.y - 0.5778779560071325).abs() < 1e-12
+    assert (offset.z - 2.8439318262830664).abs() < 1e-12
+}
+
+test "calibration takes the face as it is for rest" {
+    // A full open jaw is taken as rest by the calibration.
+    let tracker = FaceTracker.new(CaptureSettings {})
+    let first = packet("/jawOpen", [1.0])?
+    let _ = tracker.receive(first, "phone", 1.0)
+    tracker.calibrate()
+
+    // After calibration the same jaw reads as zero, and clearing it reads full again.
+    let calm = packet("/jawOpen", [1.0])?
+    assert jaw_of(tracker.receive(calm, "phone", 1.1)) == 0
+    assert tracker.status().is_calibrated
+    tracker.clear_calibration()
+    let free = packet("/jawOpen", [1.0])?
+    assert jaw_of(tracker.receive(free, "phone", 1.2)) == 100
+    assert !tracker.status().is_calibrated
+}
+
+test "calibration moves the place of the head" {
+    // The head moves away from the first position.
+    let tracker = FaceTracker.new(CaptureSettings {})
+    let first = packet("/HT", [10.0, 20.0, -5.0])?
+    let _ = tracker.receive(first, "phone", 1.0)
+    let next = packet("/HT", [14.0, 21.0, -1.0])?
+    let .Some(lean) = tracker.receive(next, "phone", 1.1) else { assert false; return }
+    assert lean.patch.lean != .Some(Lean { bend: 0.0, side: 0.0 })
+
+    // After calibration the same position leaves no offset and no lean.
+    tracker.calibrate()
+    let again = packet("/HT", [14.0, 21.0, -1.0])?
+    let .Some(later) = tracker.receive(again, "phone", 1.2) else { assert false; return }
+    let offset = tracker.head_offset()
+    assert offset == dolly_anim.cinema.Vec3 { x: 0.0, y: 0.0, z: 0.0 }
+    assert later.patch.lean == .Some(Lean { bend: 0.0, side: 0.0 })
+}
+
+test "the status counts packets" {
+    // Two good packets are counted at their rate.
+    let tracker = FaceTracker.new(CaptureSettings {})
+    let first = packet("/jawOpen", [0.5])?
+    let _ = tracker.receive(first, "phone", 1.0)
+    let second = packet("/jawOpen", [0.5])?
+    let _ = tracker.receive(second, "phone", 1.5)
+
+    // Junk bytes and an unused address are taken, and only the junk is dropped.
+    let junk = std.text.from_hex("deadbeef30313233343536373839")?
+    let bad = tracker.receive(junk, "", 1.6)
+    assert bad is .None
+    let other = packet("/other", [1.0])?
+    let odd = tracker.receive(other, "phone", 1.7)
+    assert odd is .None
+
+    // The status names the last good packet and the last dropped one.
+    let expected = CaptureStatus {
+        received: 2, dropped: 1, sender: "phone", source: .Some(.Osc),
+        preview: "de ad be ef 30 31 32 33 34 35 36 37", time: 1.5, rate: 2,
+    }
+    assert tracker.status() == expected
+
+    // A Live Link packet from another sender is counted and named.
+    let live = encode_live_link(FaceReading.new(), LiveLinkHeader {})
+    let _ = tracker.receive(live, "tablet", 2.2)
+    let after = tracker.status()
+    assert after.received == 3 && after.rate == 2 && after.sender == "tablet"
+    assert after.source == .Some(.LiveLink { subject: "iPhone" })
+
+    // A damaged packet is dropped and kept in the preview.
+    let broken = std.text.from_hex("00")?
+    let result = tracker.receive(broken, "stranger", 2.3)
+    assert result is .None
+    let last = tracker.status()
+    assert last.dropped == 2 && last.sender == "stranger" && last.preview == "00"
+}
+
+test "a recording holds the frames" {
+    // A packet before recording starts is not kept.
+    let tracker = FaceTracker.new(CaptureSettings {})
+    let early = packet("/jawOpen", [0.5])?
+    let _ = tracker.receive(early, "phone", 1.9)
+    tracker.start_recording()
+
+    // The two packets while recording give their frames.
+    let a = packet("/jawOpen", [0.5])?
+    let .Some(fa) = tracker.receive(a, "phone", 2.0) else { assert false; return }
+    let b = packet("/jawOpen", [0.7])?
+    let .Some(fb) = tracker.receive(b, "phone", 2.1) else { assert false; return }
+    let samples = tracker.stop_recording()
+
+    // The samples hold exactly those frames.
+    let want: Vec<FaceSample> = [
+        FaceSample { time: fa.time, patch: fa.patch.clone() },
+        FaceSample { time: fb.time, patch: fb.patch.clone() },
+    ]
+    assert samples == want
+    let more = packet("/jawOpen", [0.9])?
+
+    // A further packet after the stop is not recorded, and a second stop gives nothing.
+    let _ = tracker.receive(more, "phone", 2.5)
+    let again = tracker.stop_recording()
+    let none: Vec<FaceSample> = []
+    assert again == none
+
+    // Starting again drops what was recorded between the two starts.
+    tracker.start_recording()
+    let gone = packet("/jawOpen", [0.3])?
+    let _ = tracker.receive(gone, "phone", 3.0)
+    tracker.start_recording()
+    let last = packet("/jawOpen", [0.6])?
+    let .Some(kept) = tracker.receive(last, "phone", 3.1) else { assert false; return }
+
+    // Only the packet after the second start is kept.
+    let only = tracker.stop_recording()
+    let want_last: Vec<FaceSample> = [FaceSample { time: kept.time, patch: kept.patch.clone() }]
+    assert only == want_last
+}
+
+test "a reading of a wink keeps its side" {
+    // A Live Link packet with the left eye closed gives a frame.
+    let tracker = FaceTracker.new(CaptureSettings {})
+    let reading = FaceReading.new()
+    reading.set(.EyeBlinkLeft, 1.0)
+    let live = encode_live_link(reading, LiveLinkHeader {})
+    let .Some(frame) = tracker.receive(live, "phone", 1.0) else { assert false; return }
+
+    // The blink morphs and the eye sides hold the wink.
+    let .Some(morphs) = frame.patch.morphs.clone() else { assert false; return }
+    assert morphs.get(.Blink) == 50 && morphs.get(.BlinkDelta) == 50
+    assert frame.facs[1] == Sides { left: 1.0, right: 0.0 }
+    assert frame.facs[0] == Sides { left: -1.0, right: 0.0 }
+    let wink: Vec<Difference> = [Difference { label: "Blink", left: 100, right: 0 }]
+    assert morphs.differences() == wink
+}
+
+test "movement names" {
+    // Each known name gives its travel, and an unknown one gives none.
+    assert Travel.from_name("lean") == .Some(.Lean)
+    assert Travel.from_name("root") == .Some(.Root)
+    assert Travel.from_name("both") == .Some(.Both)
+    assert Travel.from_name("sideways") == .None
+}

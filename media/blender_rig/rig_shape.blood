@@ -1,0 +1,194 @@
+namespace dolly_media.blender_rig
+
+/// RigShape is the drawing that stands for a control in Blender.
+@derive(Copy, Eq)
+pub enum RigShape {
+    /// Root is a large circle on the floor with an arrow to the back.
+    Root,
+    /// Center is a ring with eight corners around the hips.
+    Center,
+    /// Pelvis is a flat diamond with a smaller one behind it.
+    Pelvis,
+    /// Clavicle is a thin blade over the shoulder.
+    Clavicle,
+    /// Cube is a box for the hand.
+    Cube,
+    /// Foot is the outline of a sole.
+    Foot,
+    /// Roll is a bow behind the heel.
+    Roll,
+    /// Pole is a small diamond for the elbow and the knee.
+    Pole,
+    /// Eyes is a wide frame in front of both eyes.
+    Eyes,
+    /// Eye is a small circle in front of one eye.
+    Eye,
+    /// Curl is a bar over the fingers.
+    Curl,
+    /// Pin is a needle with a head.
+    Pin,
+    /// Prop is a cross with a square.
+    Prop,
+    /// Circle is a circle around the middle of a bone.
+    Circle,
+    /// Ring is a wide circle near the start of a bone.
+    Ring,
+    /// Head is a circle with a nose.
+    Head,
+}
+
+/// RIG_SHAPES lists every shape.
+pub const RIG_SHAPES: [RigShape; 16] = [
+    .Root, .Center, .Pelvis, .Clavicle, .Cube, .Foot, .Roll, .Pole, .Eyes, .Eye, .Curl, .Pin, .Prop, .Circle, .Ring, .Head,
+]
+
+/// ShapeMesh is a drawing made of lines. A bone of length one points along y.
+@derive(Eq)
+pub struct ShapeMesh {
+    /// points holds the ends of the lines.
+    pub points: Vec<Vector>,
+    /// lines holds the places of the two ends of each line.
+    pub lines: Vec<(u64, u64)>,
+}
+
+/// object_name returns the name of the object in Blender.
+pub fn RigShape.object_name(shape: RigShape) -> str {
+    let name = match shape {
+        .Root => "Root",
+        .Center => "COG",
+        .Pelvis => "Pelvis",
+        .Clavicle => "Clavicle",
+        .Cube => "Cube",
+        .Foot => "Foot",
+        .Roll => "FootRoll",
+        .Pole => "Pole",
+        .Eyes => "EyeMaster",
+        .Eye => "EyeSub",
+        .Curl => "FingerCurl",
+        .Pin => "Pin",
+        .Prop => "Prop",
+        .Circle => "Circle",
+        .Ring => "RingBase",
+        .Head => "Head",
+    }
+    "WGT_Dolly_$name"
+}
+
+/// mesh returns the lines of the shape.
+pub fn RigShape.mesh(shape: RigShape) -> ShapeMesh {
+    match shape {
+        .Root => root_mesh(),
+        .Center => center_mesh(),
+        .Pelvis => prism_mesh([
+            (0.0, 0.0, 0.85), (0.85, 0.0, 0.0), (0.0, 0.0, -0.85), (-0.85, 0.0, 0.0),
+            (0.0, 0.25, 0.55), (0.55, 0.25, 0.0), (0.0, 0.25, -0.55), (-0.55, 0.25, 0.0),
+        ]),
+        .Clavicle => loop_mesh([
+            (0.0, 0.15, 0.25), (0.0, 0.50, 0.42), (0.0, 0.90, 0.30), (0.0, 0.90, -0.15), (0.0, 0.50, -0.10), (0.0, 0.15, 0.0),
+        ]),
+        .Cube => prism_mesh([
+            (-0.58, 0.0, -0.58), (0.58, 0.0, -0.58), (0.58, 0.0, 0.58), (-0.58, 0.0, 0.58),
+            (-0.58, 1.0, -0.58), (0.58, 1.0, -0.58), (0.58, 1.0, 0.58), (-0.58, 1.0, 0.58),
+        ]),
+        .Foot => foot_mesh(),
+        .Roll => loop_mesh([
+            (-0.55, 0.0, 0.0), (-0.35, 0.35, 0.20), (0.0, 0.50, 0.28), (0.35, 0.35, 0.20), (0.55, 0.0, 0.0), (0.35, -0.25, -0.10), (-0.35, -0.25, -0.10),
+        ]),
+        .Pole => ShapeMesh {
+            points: points_at([(0.0, 0.65, 0.0), (0.0, -0.65, 0.0), (0.65, 0.0, 0.0), (-0.65, 0.0, 0.0), (0.0, 0.0, 0.65), (0.0, 0.0, -0.65)]),
+            lines: [(0, 2), (0, 3), (0, 4), (0, 5), (1, 2), (1, 3), (1, 4), (1, 5), (2, 4), (4, 3), (3, 5), (5, 2)],
+        },
+        .Eyes => loop_mesh([
+            (-1.25, 0.0, -0.45), (1.25, 0.0, -0.45), (1.40, 0.0, 0.0), (1.25, 0.0, 0.45), (-1.25, 0.0, 0.45), (-1.40, 0.0, 0.0),
+        ]),
+        .Eye => circle_mesh(0.45, 16, 0.0, [(-0.60, 0.0, 0.0), (-0.30, 0.0, 0.0), (0.30, 0.0, 0.0), (0.60, 0.0, 0.0)], [(0, 1), (2, 3)]),
+        .Curl => prism_mesh([
+            (-0.22, 0.0, -0.10), (0.22, 0.0, -0.10), (0.22, 1.0, -0.10), (-0.22, 1.0, -0.10),
+            (-0.22, 0.0, 0.10), (0.22, 0.0, 0.10), (0.22, 1.0, 0.10), (-0.22, 1.0, 0.10),
+        ]),
+        .Pin => ShapeMesh {
+            points: points_at([
+                (0.0, 0.0, 0.0), (0.0, 0.72, 0.0), (0.18, 0.85, 0.0), (-0.18, 0.85, 0.0), (0.0, 0.85, 0.18), (0.0, 0.85, -0.18), (0.0, 1.02, 0.0),
+            ]),
+            lines: [(0, 1), (1, 2), (1, 3), (1, 4), (1, 5), (2, 6), (3, 6), (4, 6), (5, 6), (2, 4), (4, 3), (3, 5), (5, 2)],
+        },
+        .Prop => ShapeMesh {
+            points: points_at([
+                (-0.75, 0.0, 0.0), (0.75, 0.0, 0.0), (0.0, 0.0, -0.75), (0.0, 0.0, 0.75), (0.0, 0.0, 0.0), (0.0, 1.0, 0.0),
+                (-0.45, 0.5, -0.45), (0.45, 0.5, -0.45), (0.45, 0.5, 0.45), (-0.45, 0.5, 0.45),
+            ]),
+            lines: [(0, 1), (2, 3), (4, 5), (6, 7), (7, 8), (8, 9), (9, 6)],
+        },
+        .Circle => circle_mesh(0.65, 24, 0.5, [], []),
+        .Ring => circle_mesh(0.82, 24, 0.15, [], []),
+        .Head => circle_mesh(0.85, 24, 0.65, [(0.0, 0.65, -1.10), (-0.20, 0.65, -0.82), (0.20, 0.65, -0.82)], [(1, 0), (0, 2)]),
+    }
+}
+
+/// points_at turns numbers into places.
+priv fn points_at(numbers: [(f64, f64, f64)]) -> Vec<Vector> { [Vector { x, y, z } for (x, y, z) in numbers] }
+
+/// loop_lines returns the lines from each of some points to the next one and back to the first.
+priv fn loop_lines(first: u64, count: u64) -> Vec<(u64, u64)> { [(first + i, first + (i + 1) % count) for i in 0..count] }
+
+/// loop_mesh returns a closed line through the points.
+priv fn loop_mesh(numbers: [(f64, f64, f64)]) -> ShapeMesh { ShapeMesh { points: points_at(numbers), lines: loop_lines(0, numbers.len()) } }
+
+/// prism_mesh returns two closed lines of four points with a line between each pair.
+priv fn prism_mesh(numbers: [(f64, f64, f64)]) -> ShapeMesh {
+    let lines = loop_lines(0, 4)
+    for line in loop_lines(4, 4) { lines.push(line) }
+    for i in 0..4 { lines.push((i, i + 4)) }
+    ShapeMesh { points: points_at(numbers), lines }
+}
+
+/// circle_mesh returns a circle around the bone at a distance from its start, with more points and lines.
+priv fn circle_mesh(radius: f64, count: u64, distance: f64, more: [(f64, f64, f64)], more_lines: [(u64, u64)]) -> ShapeMesh {
+    // The extra lines count from the first extra point.
+    let points: Vec<Vector> = []
+    for i in 0..count {
+        let angle = 2.0 * std.f64.PI * i.to_f64() / count.to_f64()
+        points.push(Vector { x: std.f64.cos(angle) * radius, y: distance, z: std.f64.sin(angle) * radius })
+    }
+    for point in points_at(more) { points.push(point) }
+    let lines = loop_lines(0, count)
+    for (a, b) in more_lines { lines.push((count + a, count + b)) }
+    ShapeMesh { points, lines }
+}
+
+/// root_mesh returns a circle that lies flat, with an arrow and three marks.
+priv fn root_mesh() -> ShapeMesh {
+    // Lay the circle on the floor and add the marks.
+    let marks: Vec<(f64, f64, f64)> = [
+        (0.0, 1.38, 0.0), (-0.28, 1.05, 0.0), (0.28, 1.05, 0.0), (-1.12, 0.0, 0.0), (-0.95, 0.0, 0.0),
+        (0.95, 0.0, 0.0), (1.12, 0.0, 0.0), (0.0, -0.95, 0.0), (0.0, -1.12, 0.0),
+    ]
+    let round = circle_mesh(1.0, 32, 0.0, [], [(1, 0), (0, 2), (3, 4), (5, 6), (7, 8)])
+    let points = [Vector { x: point.x, y: point.z, z: 0.0 } for point in round.points]
+    for point in points_at(marks) { points.push(point) }
+    ShapeMesh { points, lines: round.lines.clone() }
+}
+
+/// center_mesh returns a ring with eight corners. Four of them stand out.
+priv fn center_mesh() -> ShapeMesh {
+    let points: Vec<Vector> = []
+    for i in 0..8 {
+        let angle = 2.0 * std.f64.PI * i.to_f64() / 8.0 + std.f64.PI / 8.0
+        let radius = if i == 1 || i == 2 || i == 5 || i == 6 { 1.05 } else { 0.92 }
+        points.push(Vector { x: std.f64.cos(angle) * radius, z: std.f64.sin(angle) * radius })
+    }
+    ShapeMesh { points, lines: loop_lines(0, 8) }
+}
+
+/// foot_mesh returns the outline of a sole with a raised line at the heel and at the toes.
+priv fn foot_mesh() -> ShapeMesh {
+    // The first eight points go around the sole.
+    let points = points_at([
+        (-0.34, -0.25, 0.0), (0.34, -0.25, 0.0), (0.42, 0.35, 0.0), (0.44, 0.90, 0.0), (0.28, 1.18, 0.0), (-0.28, 1.18, 0.0),
+        (-0.44, 0.90, 0.0), (-0.42, 0.35, 0.0), (-0.34, -0.25, 0.14), (0.34, -0.25, 0.14), (0.28, 1.18, 0.14), (-0.28, 1.18, 0.14),
+    ])
+    let lines = loop_lines(0, 8)
+    let more: Vec<(u64, u64)> = [(0, 8), (1, 9), (8, 9), (4, 10), (5, 11), (10, 11)]
+    for line in more { lines.push(line) }
+    ShapeMesh { points, lines }
+}

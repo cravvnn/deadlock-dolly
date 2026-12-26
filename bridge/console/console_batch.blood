@@ -1,0 +1,110 @@
+namespace dolly_bridge
+
+/// CONSOLE_BATCH_MAX_BYTES caps encoded command payload size per VConsole batch chunk.
+pub const CONSOLE_BATCH_MAX_BYTES: u64 = 1024
+
+/// CONSOLE_BATCH_MAX_COMMANDS caps commands packed into a single batch chunk.
+pub const CONSOLE_BATCH_MAX_COMMANDS: u64 = 16
+
+/// utf8_len returns the UTF-8 byte length of text.
+pub fn utf8_len(text: str) -> u64 { std.bytes.of_str(text).len() }
+
+/// trim_truncated_output trims output so its UTF-8 byte length does not exceed max_bytes without splitting a character.
+pub fn trim_truncated_output(output: str, max_bytes: u64) -> str {
+    let end = std.num.min(output.len(), max_bytes)
+    while end > 0 && !output.is_char_boundary(end) { end -= 1 }
+    output[0..end].clone()
+}
+
+/// is_printed_marker_line reports whether a console line equals marker after trimming whitespace.
+pub fn is_printed_marker_line(line: str, marker: str) -> bool {
+    let trimmed = std.text.trim(line)
+    trimmed == marker
+}
+
+/// find_printed_marker returns the byte start and end of a standalone printed marker line, or none.
+pub fn find_printed_marker(output: str, marker: str) -> Option<(u64, u64)> {
+    if marker.is_empty() { return .None }
+    let offset: u64 = 0
+    for line in output.split("\n") {
+        let next = offset + line.len()
+        if is_printed_marker_line(line, marker) {
+            return .Some((offset, next))
+        }
+        offset = next + 1
+    }
+    .None
+}
+
+/// parse_supports_output inspects a console reply for whether command name is recognized.
+pub fn parse_supports_output(name: str, output: str) -> Option<bool> {
+    // Normalize command name and reply text for case-insensitive matching.
+    if name.is_empty() { return .None }
+    let needle = std.text.lower(name)
+    let low = std.text.lower(output)
+    if low.contains("unknown command") && low.contains(needle) {
+        return .Some(false)
+    }
+    if low.contains(needle) {
+        return .Some(true)
+    }
+    .None
+}
+
+/// BatchChunk groups console commands whose combined encoded size fits inside max_bytes.
+@derive(Eq)
+pub struct BatchChunk {
+    /// commands lists commands sent together in one VConsole roundtrip.
+    pub commands: Vec<str>,
+    /// marker is the sentinel printed after the last command in this chunk.
+    pub marker: str,
+    /// byte_count is the total UTF-8 byte count including separators.
+    pub byte_count: u64,
+}
+
+/// plan_console_batches partitions commands into bounded chunks with unique end markers.
+pub fn plan_console_batches(
+    commands: [str],
+    marker_prefix: str,
+    max_bytes: u64 = CONSOLE_BATCH_MAX_BYTES,
+    max_commands: u64 = CONSOLE_BATCH_MAX_COMMANDS,
+) -> Vec<BatchChunk> {
+    // Initialize chunk accumulators with safe lower bounds.
+    let chunks: Vec<BatchChunk> = []
+    let cap_bytes = if max_bytes < 64 { 64u64 } else { max_bytes }
+    let cap_cmds = if max_commands == 0 { 1u64 } else { max_commands }
+    let current: Vec<str> = []
+    let cur_bytes: u64 = 0
+    let seq: u64 = 0
+
+    // Pack commands into chunks until byte or command caps would overflow.
+    for cmd in commands {
+        let add_bytes = utf8_len(cmd) + 2
+        let overflow_bytes = !current.is_empty() && cur_bytes + add_bytes > cap_bytes
+        let overflow_count = !current.is_empty() && current.len() >= cap_cmds
+        if overflow_bytes || overflow_count {
+            seq += 1
+            chunks.push(BatchChunk { commands: current, marker: "${marker_prefix}_${seq}", byte_count: cur_bytes })
+            current = []
+            cur_bytes = 0
+        }
+        current.push(cmd.clone())
+        cur_bytes += add_bytes
+    }
+
+    // Flush any trailing partial chunk with the final marker.
+    if !current.is_empty() {
+        seq += 1
+        chunks.push(BatchChunk { commands: current, marker: "${marker_prefix}_${seq}", byte_count: cur_bytes })
+    }
+    chunks
+}
+
+/// build_batch_command joins chunk commands and appends an echo sentinel for framing.
+pub fn build_batch_command(chunk: BatchChunk) -> str {
+    let out = ""
+    for cmd in chunk.commands {
+        out = "${out}${cmd}; "
+    }
+    "${out}echo ${chunk.marker}"
+}

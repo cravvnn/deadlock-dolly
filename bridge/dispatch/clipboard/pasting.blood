@@ -1,0 +1,88 @@
+namespace dolly_bridge
+
+/// KEY_NUDGE is how far a copied key moves if it would cover its original, in seconds.
+priv const KEY_NUDGE: f64 = 0.25
+/// SAME_TIME is how close two keys are when they count as one, in seconds.
+priv const SAME_TIME: f64 = 0.001
+
+/// kept_items returns the items whose object or camera is still in the shot.
+priv fn kept_items<H: EditorHost>(host: H, items: [CopiedItem]) -> Vec<CopiedItem> {
+    let scene = host.stage_items()
+    let cameras = host.stage_cameras()
+    [item.clone() for item in items if has_owner(scene, cameras, item)]
+}
+
+/// has_owner reports whether the object or the camera of an item is still in the shot.
+priv fn has_owner(scene: [StageItem], cameras: StageCameras, item: CopiedItem) -> bool {
+    if item.list == .Cuts { return cameras.has_camera(item.owner) }
+    if item.owner == 0 { return item.list == .Effects }
+    let .Some(at) = index_of_uid(scene, item.owner) else { return false }
+    scene[at].kind == .Character || !needs_character(item.list)
+}
+
+/// paste_offset returns how far items move so that the first one begins at `target`.
+/// If they would end after `limit`, they move back, but never before the start of the timeline.
+priv fn paste_offset(items: [CopiedItem], target: f64, limit: f64) -> f64 {
+    // Nothing needs no place.
+    if items.len() == 0 { return 0.0 }
+    let (first, last) = (first_start(items), last_end(items))
+    let offset = target - first
+    if last - first <= limit { offset = offset.min(limit - last) }
+    offset.max(-first)
+}
+
+/// paste_items adds copies so that the first one begins at `target`.
+/// Only duplicates can make the timeline longer. Stacked effects stay at their time.
+priv fn paste_items<H: EditorHost>(
+    mut host: H, state: DispatchState, items: [CopiedItem], target: f64, is_duplicate: bool, stacks_effects: bool,
+) fails { BridgeError } {
+    // Objects and cameras can be gone since the person copied the items.
+    if items.len() == 0 { fail refused("Copy a clip, key, effect or cut first") }
+    let kept = kept_items(host, items)
+    if kept.is_empty() { fail refused("The copied timeline items' targets are no longer in the shot") }
+
+    // Without the lost items, the effects can need fewer rows.
+    let effects: Vec<CopiedItem> = [item.clone() for item in kept if item.list == .Effects]
+    let is_stacked = stacks_effects && !effects.is_empty() && host.can_stack_effects(effects)?
+    let moving: Vec<CopiedItem> = [item.clone() for item in kept if !is_stacked || item.list != .Effects]
+    let offset = paste_offset(moving, target, if is_duplicate { LONGEST_TIMELINE } else { host.stage_timeline().duration })
+    if !host.paste_items(ItemPaste { items: kept.clone(), offset, can_grow: is_duplicate, stacks_effects: is_stacked })? { return host.publish_editor() }
+
+    // Say where the copies begin.
+    let start = if moving.is_empty() { first_start(effects) } else { offset + first_start(moving) }
+    let count = kept.len()
+    let verb = if is_duplicate { "Duplicated" } else { "Pasted" }
+    finish_scene(mut host, state, .Some("$verb $count timeline item${plural_end(count)} at ${two_places(start)} s."), .None)
+}
+
+/// duplicate_staged adds copies of the selection. The values hold the playhead and the overlap of clips.
+priv fn duplicate_staged<H: EditorHost>(mut host: H, mut state: DispatchState, values: [f64]) fails { BridgeError } requires values.len() == 7 {
+    // An action with wrong numbers keeps the selection.
+    if !all_rest(values[2..7]) || !is_timeline_time(values[0]) || !is_blend(values[1]) { fail refused(BAD_CLIPBOARD) }
+    let items: Vec<CopiedItem> = [one.item.clone() for one in take_staged(mut state)]
+    if items.is_empty() { fail refused("Select a clip, key, effect or cut to duplicate") }
+
+    // Effects go below their originals if there are enough rows.
+    let effects: Vec<CopiedItem> = [item.clone() for item in items if item.list == .Effects]
+    let is_stacked = !effects.is_empty() && host.can_stack_effects(effects)?
+    let moving: Vec<CopiedItem> = [item.clone() for item in items if !is_stacked || item.list != .Effects]
+    paste_items(mut host, state, items, if moving.is_empty() { 0.0 } else { duplicate_target(moving, values[0], values[1]) }, true, is_stacked)?
+}
+
+/// duplicate_target returns where copies begin: after strips, and for keys at the playhead unless one of them is there.
+priv fn duplicate_target(items: [CopiedItem], playhead: f64, blend: f64) -> f64 requires items.len() > 0 {
+    // Keys alone have no length.
+    if !items.any({ item => item.list != .Poses && item.list != .Moves }) {
+        let is_free = items.all({ item => (playhead - item.start).abs() >= SAME_TIME })
+        return if is_free { playhead } else { first_start(items) + KEY_NUDGE }
+    }
+
+    // A clip can overlap the original by half of the shortest strip. Cut strips never overlap.
+    let end = last_end(items)
+    let shortest: Option<f64> = .None
+    for item in items {
+        if item.list == .Cuts { return end }
+        if item.list == .Clips { shortest = .Some((item.end - item.start).max(0.0).min(shortest ?? LONGEST_TIMELINE)) }
+    }
+    if shortest is .Some(length) { (end - blend.min(length * 0.5)).max(0.0) } else { end }
+}

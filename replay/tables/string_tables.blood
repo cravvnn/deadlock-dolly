@@ -1,0 +1,161 @@
+namespace dolly_replay.tables
+
+/// MAX_TABLE_DATA is the largest decompressed content of a create message.
+priv const MAX_TABLE_DATA: u64 = 0x1000000
+
+/// StringTables holds the string tables of a match, numbered in the order of creation.
+/// A set and its snapshots share their tables. Before a set changes a table that another set still holds, it copies that table.
+/// The caller must release every set and every snapshot.
+pub linear struct StringTables {
+    /// tables holds the tables by number.
+    priv tables: Vec<Shared<StringTable>>,
+    /// numbers maps the name of each table to its number.
+    priv numbers: Map<str, u64>,
+}
+
+/// new returns an empty set.
+pub fn StringTables.new() -> StringTables { StringTables { tables: Vec.new_linear<Shared<StringTable>>(), numbers: Map.new<str, u64>() } }
+
+/// release frees the set. Tables that a snapshot still holds stay alive.
+pub fn StringTables.release(move ts: StringTables) {
+    let StringTables { tables, .. } = move ts
+    tables.drain_with { move table => table.release() }
+}
+
+/// snapshot returns a second set with the same content. Later changes to either set leave the other alone.
+/// It increments one atomic count for each table and copies the table names, but no entries.
+pub fn StringTables.snapshot(ts: StringTables) -> StringTables {
+    let tables = Vec.new_linear<Shared<StringTable>>()
+    for i in 0..ts.len() { tables.push_linear(ts.tables.view_linear()[i].share()) }
+    StringTables { tables: move tables, numbers: ts.numbers.clone() }
+}
+
+/// len returns the number of tables.
+pub fn StringTables.len(ts: StringTables) -> u64 { ts.tables.len_linear() }
+
+/// number returns the number of the table with a name.
+pub fn StringTables.number(ts: StringTables, name: str) -> Option<u64> { ts.numbers.lookup(name) }
+
+/// with calls a function with a table and returns its result, or none when there is no table with that number.
+pub fn StringTables.with<R>(ts: StringTables, number: u64, f: |StringTable| -> R from { f }) -> Option<R> {
+    if number >= ts.len() { return .None }
+    .Some(ts.tables.view_linear()[number].with(f))
+}
+
+/// apply_create creates a table, or changes the one with the same name, and returns its number.
+/// A message that fails changes nothing.
+pub fn StringTables.apply_create(mut ts: StringTables, message: CreateMessage) -> u64 fails { TableError } {
+    // Read the settings.
+    let bits: Option<u64> = .None
+    if message.fixed_size {
+        if message.fixed_bits < 0 { fail TableError.BadData }
+        bits = .Some(message.fixed_bits.to_u64())
+    }
+    let format = TableFormat { flags: message.flags, fixed_bits: bits, varint_sizes: message.varint_sizes }
+
+    // Decode the items before anything changes.
+    let items = if message.compressed { format.decode(unpack(message.data)?, message.count)? } else { format.decode(message.data, message.count)? }
+
+    // Apply them.
+    let number = number_or_create(mut ts, message.name)
+    let table = take_table(mut ts, number)
+    table.format = format
+    table.merge(items)
+    put_table(mut ts, number, table)
+    number
+}
+
+/// apply_update changes the entries that a message lists, and returns what it changed.
+/// A message that fails changes nothing.
+pub fn StringTables.apply_update(mut ts: StringTables, message: UpdateMessage) -> TableUpdate fails { TableError } {
+    // Find the table.
+    if message.table < 0 { fail TableError.UnknownTable }
+    let number = message.table.to_u64()
+    let .Some(format) = ts.with(number) { table => table.format } else { fail TableError.UnknownTable }
+
+    // Decode the items before anything changes.
+    let items = format.decode(message.data, message.count)?
+    let table = take_table(mut ts, number)
+    table.merge(items)
+    put_table(mut ts, number, table)
+    TableUpdate { table: number, items }
+}
+
+/// apply_demo takes the tables that the demo file stores.
+pub fn StringTables.apply_demo(mut ts: StringTables, tables: [DemoTable]) {
+    for source in tables {
+        let number = number_or_create(mut ts, source.name)
+        let table = take_table(mut ts, number)
+        table.load(source)
+        put_table(mut ts, number, table)
+    }
+}
+
+/// to_demo returns all tables as the demo file stores them.
+pub fn StringTables.to_demo(ts: StringTables) -> Vec<DemoTable> {
+    let tables: Vec<DemoTable> = []
+    for i in 0..ts.len() {
+        tables.push(ts.tables.view_linear()[i].with { table => table.to_demo() })
+    }
+    tables
+}
+
+/// changes_from returns the updates that bring a client from an earlier state to this one.
+/// Tables named in resend are sent whole. Both sets are only read, so a caller that writes each tick needs no snapshot.
+/// It compares every entry of every table, including those that both sets share.
+pub fn StringTables.changes_from(ts: StringTables, earlier: StringTables, resend: [str]) -> Vec<TableUpdate> {
+    let updates: Vec<TableUpdate> = []
+    let whole = resend.to_vec()
+    for i in 0..std.num.min(ts.len(), earlier.len()) {
+        let items = ts.tables.view_linear()[i].with { table =>
+            earlier.tables.view_linear()[i].with { old =>
+                if old.name == table.name { table.changes_from(old, whole.contains(table.name)) } else { Vec.new<TableItem>() }
+            }
+        }
+        if !items.is_empty() { updates.push(TableUpdate { table: i, items }) }
+    }
+    updates
+}
+
+/// unpack decompresses the content of a create message.
+priv fn unpack(data: [u8]) -> Vec<u8> fails { TableError } {
+    let unpacked = try dolly_replay.snappy.decode(data, MAX_TABLE_DATA)
+    let .Ok(content) = unpacked else { fail TableError.BadData }
+    content
+}
+
+/// number_or_create returns the number of the table with a name, and creates an empty table when there is none.
+priv fn number_or_create(mut ts: StringTables, name: str) -> u64 {
+    // Keep the table that has the name.
+    if ts.numbers.lookup(name) is .Some(number) { return number }
+
+    // Add an empty table at the end.
+    let number = ts.len()
+    ts.numbers.insert(name.clone(), number)
+    ts.tables.push_linear(Shared.new(StringTable { name: name.clone() }))
+    number
+}
+
+/// take_table removes a table for a change, and copies it only when a snapshot holds it too.
+/// The last table fills its place until put_table returns it.
+priv fn take_table(mut ts: StringTables, number: u64) -> StringTable {
+    // The caller has checked the number, so there is a table to take.
+    ts.tables.swap(number, ts.len() - 1)
+    let .Ok(shared) = try ts.tables.pop_linear() else { return StringTable { name: "" } }
+
+    // A shared table stays with the snapshot.
+    match shared.try_unwrap() {
+        .Ok(table) => table,
+        .Err(held) => {
+            let copy = held.with { table => table.clone() }
+            held.release()
+            copy
+        },
+    }
+}
+
+/// put_table returns a changed table to its number.
+priv fn put_table(mut ts: StringTables, number: u64, move table: StringTable) {
+    ts.tables.push_linear(Shared.new(table))
+    ts.tables.swap(number, ts.len() - 1)
+}

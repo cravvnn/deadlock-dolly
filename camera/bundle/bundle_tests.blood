@@ -1,0 +1,104 @@
+namespace dolly_camera
+
+/// bundle_text returns the file of a one-frame bundle, with one piece of text replaced.
+priv fn bundle_text(old: str, new: str) -> str {
+    // Write the header and one sound record of a camera at the origin.
+    let members: Vec<str> = [
+        "{\"format\":\"deadlock-dolly-camera\",\"version\":1,\"complete\":true,\"frames\":1,\"width\":2560,\"height\":1440",
+        "\"color_width\":2560,\"color_height\":1440,\"records\":[{\"frame\":0,\"sample\":0,\"replay_time\":12.5",
+        "\"capture_pts_100ns\":0,\"state\":\"complete\",\"view\":[1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1]",
+        "\"position\":[0,0,0],\"up\":[0,1,0],\"forward\":[0,0,-1],\"projection\":[1,0,0,0,0,1,0,0,0,0,0,7,0,0,-1,0]",
+        "\"inverse_z\":[0,-1,0.14285714285714285,0],\"viewport\":[0,1],\"near\":7,\"far\":null}]}",
+    ]
+
+    // Change it.
+    std.text.join(members, ",").replace(old, new)
+}
+
+/// changed_bundle reads the one-frame bundle with one piece of text replaced.
+priv fn changed_bundle(old: str, new: str) -> CameraBundle fails { CameraError } { parse_bundle(std.bytes.of_str(bundle_text(old, new)))? }
+
+/// manifest reads a manifest from JSON text.
+priv fn manifest(text: str) -> std.json.Value { try { std.json.decode<std.json.Value>(text)? } catch { std.json.Bad { .. } => std.json.Value.Null } }
+
+test "the documented bundle is sound" {
+    let bundle = changed_bundle("", "")?
+    assert bundle.complete && bundle.records.len() == 1
+    assert bundle.records[0].far.is_none() && bundle.records[0].view.is_some()
+    assert bundle.validate(true).is_empty()
+}
+
+test "a point ahead of the camera projects to its pixel and distance" {
+    let bundle = changed_bundle("", "")?
+    let .Some(center) = bundle.project(bundle.records[0], Vec3 { z: -14.0 }) else { assert false; return }
+    assert center.x == 1280.0 && center.y == 720.0 && center.device_z == 0.5
+    assert (center.distance - 14.0).abs() < 1e-9
+    let .Some(corner) = bundle.project(bundle.records[0], Vec3 { x: 14.0, y: 14.0, z: -14.0 }) else { assert false; return }
+    assert corner.x == 2560.0 && corner.y == 0.0
+    assert bundle.project(bundle.records[0], Vec3 { z: 14.0 }).is_none()
+    assert bundle.project(bundle.records[0], Vec3 { z: -1.0 }).is_none()
+}
+
+test "depth zero of an infinite range is infinitely far" {
+    let record = changed_bundle("", "")?.records[0].clone()
+    assert record.linearize(0.0) == .Some(std.f64.INFINITY)
+    assert record.linearize(1.5).is_none() && record.linearize(std.f64.NAN).is_none()
+}
+
+test "a file that is not a bundle is refused" {
+    assert refusal(try parse_bundle([])) == "camera bundle is missing or oversized"
+    assert refusal(try changed_bundle("{", "")) == "camera bundle could not be read: it is not valid JSON"
+    assert refusal(try parse_bundle(std.bytes.of_str("[]"))) == "top level is not an object"
+    assert refusal(try changed_bundle("dolly-camera", "dolly-depth")) == "not a Dolly camera bundle"
+    for version in ["true", "1.0", "2", "null"] {
+        assert refusal(try changed_bundle("\"version\":1", "\"version\":${version}")) == "unsupported camera bundle version"
+    }
+    assert refusal(try changed_bundle("\"complete\":true", "\"complete\":1")) == "complete must be a boolean"
+    assert refusal(try changed_bundle("\"width\":2560", "\"width\":0")) == "negative or empty dimensions"
+}
+
+test "a record with a mistake is refused by name" {
+    assert refusal(try changed_bundle("\"sample\":0,", "")) == "record 0 is missing sample"
+    assert refusal(try changed_bundle("\"near\":7", "\"near\":1e400")) == "record 0 near is not finite"
+    assert refusal(try changed_bundle("\"near\":7", "\"near\":true")) == "record 0 near is not a number"
+    assert refusal(try changed_bundle("\"far\":null", "\"far\":7")) == "record 0 has an invalid clip range"
+    assert refusal(try changed_bundle("\"viewport\":[0,1]", "\"viewport\":[1,0]")) == "record 0 has an invalid viewport"
+    assert refusal(try changed_bundle("\"up\":[0,1,0]", "\"up\":[0,1]")) == "record 0 up must be 3 numbers"
+    assert refusal(try changed_bundle("\"complete\",", "\"projection-only\",")) == "record 0 is projection-only but carries view fields"
+    assert refusal(try changed_bundle("\"complete\",", "\"late\",")) == "record 0 has an unknown state"
+}
+
+test "a bundle that contradicts itself is reported" {
+    let shifted = changed_bundle("\"position\":[0,0,0]", "\"position\":[1,0,0]")?
+    assert shifted.validate(false) == ["record 0: view translation does not match the position"]
+    let turned = changed_bundle("\"up\":[0,1,0]", "\"up\":[1,0,0]")?
+    assert turned.validate(false) == ["record 0: up/forward disagree with the view axes"]
+    let huge = changed_bundle("\"view\":[1,0,0,0,0,1", "\"view\":[1e308,1e308,1e308,0,0,1e308")?
+    assert huge.validate(false) == ["record 0: view axes are not orthonormal"]
+    let oblique = changed_bundle("\"projection\":[1,0,0", "\"projection\":[1,0.5,0")?
+    assert oblique.validate(false) == ["record 0: projection is oblique or malformed"]
+    let jitter = changed_bundle("\"projection\":[1,0,0", "\"projection\":[1,0,0.01")?
+    assert jitter.validate(false) == ["record 0: projection jitter exceeds one depth pixel"]
+    let inverse = changed_bundle("\"inverse_z\":[0,-1", "\"inverse_z\":[0,1")?
+    assert inverse.validate(false) == ["record 0: inverse_z does not invert the projection"]
+}
+
+test "an incomplete bundle must say why" {
+    let partial = changed_bundle("\"complete\":true", "\"complete\":false")?
+    assert partial.validate(true) == ["incomplete bundle has no partial_reason", "bundle is not complete"]
+    let late = changed_bundle("\"frame\":0", "\"frame\":1")?
+    assert late.validate(false) == ["record 1: frame index is not sequential"]
+}
+
+test "a bundle is compared with its manifest" {
+    let bundle = changed_bundle("", "")?
+    assert bundle.compare_manifest(manifest("{\"frames\":1,\"complete\":true,\"width\":2560,\"height\":0}")).is_empty()
+    assert bundle.compare_manifest(manifest("{\"frames\":2,\"width\":1}")) == ["frame count differs from the manifest (1 vs 2)", "width differs from the manifest"]
+    assert bundle.compare_manifest(manifest("[]")) == ["manifest is not an object"]
+}
+
+test "infinite numbers are never close" {
+    assert is_close(1.0001, 1.0, 0.001)
+    assert !is_close(std.f64.INFINITY, 1.0, 0.001) && !is_close(std.f64.INFINITY, std.f64.INFINITY, 0.001)
+    assert !is_close(std.f64.NAN, 0.0, 0.001) && !is_close(2.0, 1.0, 0.001)
+}

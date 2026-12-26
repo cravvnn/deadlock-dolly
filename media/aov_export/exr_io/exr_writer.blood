@@ -1,0 +1,108 @@
+namespace dolly_media.aov_export.exr_io
+
+/// MAX_CHUNK_BYTES is the largest block of lines whose size a file can store.
+priv const MAX_CHUNK_BYTES: u64 = 0x7FFFFFFF
+
+/// write_exr writes a file with one picture, in one step. It creates the folder.
+pub fn write_exr(path: str, move part: ExrPart) needs { std.sys.Fs } fails { ExrError } {
+    let parts: Vec<ExrPart> = []
+    parts.push(move part)
+    write_exr_parts(path, parts)?
+}
+
+/// write_exr_parts writes a file with one or more pictures, in one step. It creates the folder.
+pub fn write_exr_parts(path: str, parts: [ExrPart]) needs { std.sys.Fs } fails { ExrError } {
+    let data = encode_exr(parts)?
+    try { publish_file(path, data)? } catch { std.sys.IoError { .. } => fail ExrError.Unwritable { path: path.clone() } }
+}
+
+/// encode_exr returns the bytes of a file. Several pictures make a file of version 2 with parts, whose names must differ.
+/// A part without a name gets its place as a name, such as "part_0".
+pub fn encode_exr(parts: [ExrPart]) -> Vec<u8> fails { ExrError } {
+    // Check everything before writing anything.
+    if parts.len() == 0 { fail ExrError.NoParts }
+    let has_parts = parts.len() > 1
+    let names = [if parts[i].name.is_empty() { "part_$i" } else { parts[i].name.clone() } for i in 0..parts.len()]
+    for part in parts { part.check()? }
+    if has_parts && repeated(names) is .Some(name) { fail ExrError.RepeatedPart { name } }
+
+    // Write the headers. An empty header ends the list of a file with parts.
+    let flags = (if parts.any({ part => part.has_long_name() }) { FLAG_LONG_NAMES } else { 0 }) | (if has_parts { FLAG_MULTIPART } else { 0 })
+    let orders = [sorted_places(channel_names(part)) for part in parts]
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(MAGIC)
+    out.push_u32_le(VERSION | flags)
+    for i in 0..parts.len() { push_header(mut out, parts[i], orders[i], if has_parts { .Some(names[i].clone()) } else { .None }) }
+    if has_parts { out.push_byte(0) }
+
+    // Leave room for the offset of each block, then write the blocks.
+    let table = out.len()
+    for part in parts { out.resize(out.len() + 8 * chunk_count(part.compression, part.height), 0) }
+    for i in 0..parts.len() { push_chunks(mut out, mut table, parts[i], orders[i], if has_parts { .Some(i.to_u32()) } else { .None }) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// push_chunks appends the blocks of a part and stores their offsets in the table, which it moves on to the next part.
+priv fn push_chunks(mut out: std.bytes.Bytes, mut table: u64, part: ExrPart, order: [u64], index: Option<u32>) {
+    // Use the same buffers for every block.
+    let raw = std.bytes.Bytes.new()
+    let packed: Vec<u8> = []
+    let scratch = std.compress.deflate.CompressScratch.new()
+    let lines = lines_per_chunk(part.compression)
+
+    // Each line holds the values of one channel after the other.
+    for chunk in 0..chunk_count(part.compression, part.height) {
+        let first = chunk * lines
+        raw.clear()
+        for y in first..std.num.min(first + lines, part.height) {
+            for at in order { push_line(part.channels[at].samples, y * part.width, part.width, mut raw) }
+        }
+
+        // Store the offset, then the part, the first line and the size before the lines.
+        out.put_u64_le(table, out.len())
+        table += 8
+        if index is .Some(number) { out.push_u32_le(number) }
+        out.push_u32_le(first.to_u32())
+        if part.compression != .Uncompressed { pack_chunk(raw, mut scratch, mut packed) }
+        let stored: [u8] = if part.compression == .Uncompressed { raw.view_of() } else { packed.view_of() }
+        out.push_u32_le(stored.len().to_u32())
+        out.push_bytes(stored)
+    }
+}
+
+/// check refuses a part that a file cannot hold.
+priv fn ExrPart.check(part: ExrPart) fails { ExrError } {
+    // Each channel needs its own name and a value for each pixel.
+    let count = checked_pixels(part.width, part.height)?
+    if part.channels.len() == 0 { fail ExrError.NoChannels }
+    let line_bytes: u64 = 0
+    for channel in part.channels {
+        if !is_plain_name(channel.name) { fail ExrError.ChannelName { name: channel.name.clone() } }
+        if channel.samples.count() != count { fail ExrError.ChannelSize { channel: channel.name.clone() } }
+        line_bytes += part.width * (if channel.samples is .Half(_) { 2 } else { 4 })
+    }
+    if repeated(channel_names(part)) is .Some(name) { fail ExrError.RepeatedChannel { name } }
+    if line_bytes * std.num.min(lines_per_chunk(part.compression), part.height) > MAX_CHUNK_BYTES { fail ExrError.Dimensions }
+
+    // Further attributes cannot replace a header field or each other.
+    let keys = entry_names(part.texts)
+    for key in entry_names(part.numbers) { keys.push(key.clone()) }
+    for key in keys {
+        if !is_plain_name(key) { fail ExrError.AttributeName { name: key.clone() } }
+        if is_reserved(key) { fail ExrError.ReservedAttribute { name: key.clone() } }
+    }
+    if repeated(keys) is .Some(name) { fail ExrError.AttributeName { name } }
+}
+
+/// has_long_name says whether a channel or an attribute has a name that needs the flag for long names.
+priv fn ExrPart.has_long_name(part: ExrPart) -> bool {
+    part.channels.any({ channel => channel.name.len() > MAX_SHORT_NAME }) || part.texts.any({ entry => entry.0.len() > MAX_SHORT_NAME })
+        || part.numbers.any({ entry => entry.0.len() > MAX_SHORT_NAME })
+}
+
+/// repeated returns a name that is in a list more than once.
+priv fn repeated(names: [str]) -> Option<str> {
+    let seen: Set<str> = Set.new()
+    for name in names { if !seen.insert(name.clone()) { return .Some(name.clone()) } }
+    .None
+}

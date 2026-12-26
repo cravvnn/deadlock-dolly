@@ -1,0 +1,157 @@
+namespace dolly_bridge
+
+/// ROOM_LETTERS lists the letters and digits that a room code can have. None of them looks like another one.
+priv const ROOM_LETTERS: str = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+/// LONGEST_PLAYBACK is the greatest moment that the others in a room can learn about, in seconds.
+priv const LONGEST_PLAYBACK: f64 = 86400.0
+
+/// is_waiting_command reports whether a command to the room moves the camera, which must wait for a running task.
+priv fn is_waiting_command(event: EditorEvent) -> bool { event_operation(event) == .Some(5) || event_operation(event) == .Some(12) }
+
+/// room_number returns a whole number from `low` to `high`, or names the wrong one.
+priv fn room_number(value: f64, label: str, low: i64, high: i64) -> u32 fails { BridgeError } {
+    need_whole(value, low, high, "Stage Collab $label is invalid.")?.to_u32()
+}
+
+/// room_switch returns whether a switch is on, or names it.
+priv fn room_switch(value: f64, label: str) -> bool fails { BridgeError } { room_number(value, label, 0, 1)? == 1 }
+
+/// room_peer returns the number of a person.
+priv fn room_peer(value: f64) -> u32 fails { BridgeError } { room_number(value, "peer", 0, 4294967295)? }
+
+/// room_seconds returns a moment or a length.
+priv fn room_seconds(value: f64, label: str) -> f64 fails { BridgeError } { need_number(value, 0.0, LONGEST_PLAYBACK, "Stage Collab $label is invalid.")? }
+
+/// room_text reads a short text after the operation. Each number holds six bytes, with the first one at the low end, and a zero ends the text.
+priv fn room_text(event: EditorEvent) -> str fails { BridgeError } requires event.pose.len() > 1 {
+    // The text has at most 24 bytes.
+    let bytes: Vec<u8> = []
+    for word in event.pose[1..std.num.min(event.pose.len(), 5)] {
+        if !is_whole_in(word, 0.0, 281474976710655.0) { fail refused("The room code payload is invalid") }
+        for place in 0..6u32 { bytes.push((word.to_u64() >> (place * 8) & 255).to_u8()) }
+    }
+
+    // Other letters could look like the ones of a code.
+    let all = bytes.view_of()
+    let end = std.bytes.find_byte(all, 0, all.len(), 0)
+    if all[0..end].any({ byte => byte > 127 }) { fail refused("The room code payload is not ASCII") }
+    std.text.trim(std.text.from_utf8_lossy(all[0..end]))
+}
+
+/// is_room_code reports whether a text is the code of a room. The prefix, spaces, dashes and small letters are fine.
+priv fn is_room_code(text: str) -> bool {
+    // Look at each letter once.
+    let letters = std.text.upper(std.text.trim(text))
+    let code = if letters.starts_with("DOLLY-") { letters[6..letters.len()].clone() } else { letters }
+    let count: u64 = 0
+    for byte in std.bytes.of_str(code) {
+        if byte == '-' || byte == ' ' || byte >= 9 && byte <= 13 { continue }
+        if !std.bytes.of_str(ROOM_LETTERS).contains(byte) { return false }
+        count += 1
+    }
+    count == 6
+}
+
+/// run_room_command does what a person asks the room for. The first number of the pose is the place of the command in `COLLAB_OPS`.
+priv fn run_room_command<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // The window of the room opens without a room.
+    if event.pose.is_empty() { fail refused("Stage Collab command is missing its operation.") }
+    let command = COLLAB_OPS[room_number(event.pose[0], "operation", 0, COLLAB_OPS.len().to_i64() - 1)?.to_u64()].clone()
+    let choice = if event.pose.len() > 1 { event.pose[1] } else { 0.0 }
+    if command == "open_desktop_dialog" {
+        if !host.open_room_window() { fail refused("Open Stage Collab from the desktop File menu.") }
+        return tell(mut host, "Stage Collab is open on the desktop.")
+    }
+    if !host.has_collab() { fail refused("Stage Collab is not available in this build.") }
+
+    // Two commands need more than one answer of the host.
+    if command == "copy_code" { return copy_room_code(mut host)? }
+    if command == "set_display_name" { return set_room_name(mut host, event)? }
+    let request = room_request(host, command, event, choice)?
+    host.ask_room(request)?
+
+    // Most of them show their result in the list of people.
+    if command == "set_local_playback" { return }
+    if room_message(request) is .Some(message) { EditorHost.show_message(mut host, message) }
+    host.publish_editor()
+}
+
+/// room_request returns what a command asks the room for.
+priv fn room_request<H: EditorHost>(host: H, command: str, event: EditorEvent, choice: f64) -> RoomRequest fails { BridgeError } {
+    let value = event.value
+    match command {
+        "host_room" => .Open { is_local: room_switch(value, "mode")?, lets_edit: room_switch(choice, "default role")? },
+        "join_room" => {
+            // In the local network, an address can come before the code.
+            let is_local = room_switch(value, "mode")?
+            if event.pose.len() < 4 { fail refused("Stage Collab join is missing its room code.") }
+            let code = room_text(event)?
+            if code.is_empty() { fail refused("Enter a room code to join.") }
+            if is_local && code.contains(":") && !is_room_code(code) { .SetAddress { address: code } } else { .Join { is_local, code } }
+        },
+        "leave_room" => .Leave,
+        "jump_to_peer" => .JumpTo { peer: room_peer(value)? },
+        "follow_peer" => .Follow { peer: room_peer(value)? },
+        "set_role" => .SetRole { peer: room_peer(value)?, can_edit: room_switch(choice, "role")? },
+        "workshop_mode" => .SetUsualRole { can_edit: room_switch(value, "default role")?, is_for_all: room_switch(choice, "apply flag")? },
+        "kick_peer" => .Remove { peer: room_peer(value)? },
+        "summon_all" => .CallAll,
+        "drag_lock" => {
+            let uid = room_number(value, "object", 1, 4294967295)?
+            if !room_switch(choice, "lock flag")? { return .Unlock { uid } }
+            let items = host.stage_items()
+            .Lock { uid, label: if index_of_uid(items, uid) is .Some(at) { items[at].name.clone() } else { "" } }
+        },
+        "copy_peer_timeline" => .CopyTimeline { peer: room_number(value, "peer", 1, 4294967295)? },
+        "push_timeline_all" => .PushTimeline,
+        "set_passcode" => {
+            if event.pose.len() < 2 { fail refused("Stage Collab passcode is missing.") }
+            .SetPasscode { passcode: room_text(event)? }
+        },
+        "set_timeline_mirror" => .MirrorTimeline { is_on: room_switch(value, "mirror flag")? },
+        _ => .ShowPlayback { playback: room_playback(event, choice)? },
+    }
+}
+
+/// room_playback reads how the timeline plays. The game can leave the last numbers out.
+priv fn room_playback(event: EditorEvent, playhead: f64) -> RoomPlayback fails { BridgeError } {
+    let rest = [0.0f64, 0.0, 0.0]
+    for at in 0..3 { if event.pose.len() > at + 2 { rest[at] = event.pose[at + 2] } }
+    RoomPlayback {
+        is_playing: room_switch(event.value, "playing flag")?, playhead: room_seconds(playhead, "playhead")?, is_looping: room_switch(rest[0], "loop flag")?,
+        duration: room_seconds(rest[1], "duration")?, has_clean_view: room_switch(rest[2], "clean view flag")?,
+    }
+}
+
+/// room_message says what the room does after a request, or returns nothing when the person sees it anyway.
+priv fn room_message(request: RoomRequest) -> Option<str> {
+    match request {
+        .Open { .. } => .Some("Opening a Stage Collab room..."),
+        .SetAddress { address } => .Some("LAN host set to $address. Now enter the room code."),
+        .Join { .. } => .Some("Joining the Stage Collab room..."),
+        .Leave => .Some("Left the Stage Collab room."),
+        .CopyTimeline { .. } => .Some("Copied the collaborator's timeline into yours."),
+        .PushTimeline => .Some("Pushed your timeline to the room."),
+        .SetPasscode { passcode } => .Some(if passcode.is_empty() { "Room passcode cleared." } else { "Room passcode set." }),
+        .MirrorTimeline { is_on } => .Some(if is_on { "Following shows the collaborator's timeline." } else { "Following keeps your own timeline." }),
+        _ => .None,
+    }
+}
+
+/// copy_room_code puts the code of the room or its address into the clipboard of the computer.
+priv fn copy_room_code<H: EditorHost>(mut host: H) fails { BridgeError } {
+    let text = host.room_share_text()
+    if text.is_empty() { fail refused("Host or join a room first.") }
+    host.copy_text(text)
+    tell(mut host, "Copied $text to the clipboard.")
+}
+
+/// set_room_name chooses the name that the others see. The event's value is 1 for the name on Steam.
+priv fn set_room_name<H: EditorHost>(mut host: H, event: EditorEvent) fails { BridgeError } {
+    // The room can clean the name.
+    let is_from_steam = room_switch(event.value, "name mode")?
+    if !is_from_steam && event.pose.len() < 2 { fail refused("Stage Collab display name is missing.") }
+    let wanted = if is_from_steam { host.steam_name() } else { room_text(event)? }
+    let name = host.set_room_name(wanted)?
+    tell(mut host, "Stage Collab name: $name${if is_from_steam { " (from Steam)" } else { "" }}")
+}

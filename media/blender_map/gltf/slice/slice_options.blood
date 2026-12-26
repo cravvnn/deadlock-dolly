@@ -1,0 +1,45 @@
+namespace dolly_media.blender_map.gltf
+
+/// MAX_VIEWS is the largest number of moments of the shot to look at.
+priv const MAX_VIEWS: u64 = 24
+
+/// SliceRequest says which part of a map to cut out.
+@derive(Eq)
+pub struct SliceRequest {
+    /// frames are the cameras of the shot.
+    pub frames: Vec<dolly_media.blender.CameraFrame>,
+    /// actors are the places of the heroes in the game.
+    pub actors: Vec<[f64; 3]> = [],
+    /// folder is where the new files belong.
+    pub folder: str,
+    /// width is the width of the picture in pixels.
+    pub width: u32 = 1920,
+    /// height is the height of the picture in pixels.
+    pub height: u32 = 1080,
+    /// mode says how much of the map to cut out.
+    pub mode: dolly_media.blender.MapMode = .StrictFrustum,
+    /// visible_margin_u is how far around the picture the cut goes, in the game's units.
+    pub visible_margin_u: f64 = 600.0,
+    /// shadow_margin_u is how far around the camera things can still cast shadows, in the game's units.
+    pub shadow_margin_u: f64 = 2400.0,
+    /// max_texture_size is the longest side of a texture in pixels. Zero keeps every size.
+    pub max_texture_size: u32 = 0,
+}
+
+/// SlicedWorld is the part of a map around a shot.
+@derive(Eq)
+pub struct SlicedWorld {
+    /// scene is the part for the export to Blender.
+    pub scene: dolly_media.blender.MapScene,
+    /// visible_nodes is the number of pieces that the camera sees.
+    pub visible_nodes: u64,
+    /// shell_nodes is the number of pieces around them that cast shadows.
+    pub shell_nodes: u64,
+}
+
+/// picked_frames returns at most 24 frames with even steps between them. The first and the last one are always among them.
+priv fn picked_frames(frames: [dolly_media.blender.CameraFrame]) -> Vec<dolly_media.blender.CameraFrame> {
+    if frames.len() <= MAX_VIEWS { return [frame.clone() for frame in frames] }
+    let step = (frames.len() - 1).to_f64() / (MAX_VIEWS - 1).to_f64()
+    [frames[std.f64.round_ties_even(i.to_f64() * step).to_u64()].clone() for i in 0..MAX_VIEWS]
+}

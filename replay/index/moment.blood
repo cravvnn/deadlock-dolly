@@ -1,0 +1,98 @@
+namespace dolly_replay.index
+
+/// Moment holds a match at one tick. The caller must release it.
+pub linear struct Moment {
+    /// tick is the tick of the replay.
+    pub tick: u32,
+    /// server_tick is the server tick, or zero before the first entities.
+    pub server_tick: u32,
+    /// state holds the entities.
+    pub state: dolly_replay.entity.State,
+    /// tables holds the string tables.
+    pub tables: dolly_replay.tables.StringTables,
+}
+
+/// Effect says what a message changed.
+@derive(Eq)
+pub enum Effect {
+    /// Nothing means that the message is about something else.
+    Nothing,
+    /// Tables means that a string table changed.
+    Tables,
+    /// Entities means that entities changed.
+    Entities {
+        /// ops holds the entries of the message.
+        ops: Vec<dolly_replay.entity.Op>,
+        /// removed holds the entities that a message without them removed.
+        removed: Vec<u32>,
+    },
+}
+
+/// start returns a match without entities, with the string tables from a snapshot.
+pub fn Moment.start(tables: dolly_replay.tables.StringTables) -> Moment {
+    Moment { tick: 0, server_tick: 0, state: dolly_replay.entity.State.new(), tables: tables.snapshot() }
+}
+
+/// release frees the moment.
+pub fn Moment.release(move m: Moment) {
+    let Moment { tables, .. } = move m
+    tables.release()
+}
+
+/// apply takes over the changes in a message. Moment.tick is only for errors here.
+/// After an error the moment can hold a part of the changes.
+pub fn Moment.apply(
+    mut m: Moment, model: dolly_replay.entity.Model, mut baselines: Baselines, message: dolly_replay.demofile.Message,
+) -> Effect fails { IndexError } {
+    match message.kind {
+        CREATE_STRING_TABLE => {
+            let create = read_create_table(message.data) catch { error => fail wire_error(error, m.tick) }
+            let _ = m.tables.apply_create(create) catch { error => fail table_error(error, m.tick) }
+            .Tables
+        },
+        UPDATE_STRING_TABLE => {
+            let update = read_update_table(message.data) catch { error => fail wire_error(error, m.tick) }
+            let _ = m.tables.apply_update(update) catch { error => fail table_error(error, m.tick) }
+            .Tables
+        },
+        PACKET_ENTITIES => {
+            let entities = read_entities(message.data) catch { error => fail wire_error(error, m.tick) }
+            m.server_tick = entities.server_tick
+            apply_entities(mut m, model, mut baselines, entities) catch { error => fail entity_error(error, m.tick) }
+        },
+        _ => .Nothing,
+    }
+}
+
+/// apply_packet takes over a packet at a tick.
+pub fn Moment.apply_packet(
+    mut m: Moment, model: dolly_replay.entity.Model, mut baselines: Baselines, tick: u32, packet: Packet,
+) fails { IndexError } {
+    m.tick = tick
+    m.tables.apply_demo(packet.tables)
+    for message in packet.messages { let _ = m.apply(model, mut baselines, message)? }
+}
+
+/// apply_entities changes the entities.
+priv fn apply_entities(
+    mut m: Moment, model: dolly_replay.entity.Model, mut baselines: Baselines, message: EntitiesMessage,
+) -> Effect fails { dolly_replay.entity.EntityError } {
+    // A full list does not refer to the current entities.
+    let parsed = if message.is_delta {
+        dolly_replay.entity.parse(model, m.state, message.data, message.count)?
+    } else {
+        dolly_replay.entity.parse(model, dolly_replay.entity.State.new(), message.data, message.count)?
+    }
+
+    // New entities start from the baselines of their classes.
+    let classes = Set.new<u32>()
+    for op in parsed.ops { if op.action is .Create { class, .. } { classes.insert(class) } }
+    baselines.prepare(model, m.tables, classes)?
+    let removed: Vec<u32> = []
+    if message.is_delta {
+        m.state.apply(model, baselines.fields, parsed.ops)?
+    } else {
+        removed = m.state.apply_full(model, baselines.fields, parsed.ops)?
+    }
+    .Entities { ops: parsed.ops, removed }
+}

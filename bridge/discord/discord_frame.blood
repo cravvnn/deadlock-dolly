@@ -1,0 +1,57 @@
+namespace dolly_bridge
+
+/// DISCORD_FRAME_BYTES is the largest message that Dolly sends or reads.
+pub const DISCORD_FRAME_BYTES: u64 = 65536
+/// DISCORD_FRAMES is the number of messages that Discord may send at once.
+priv const DISCORD_FRAMES: u64 = 32
+
+/// DiscordOpcode is the kind of a message.
+@derive(Copy, Eq)
+pub enum DiscordOpcode {
+    /// Handshake starts a session.
+    Handshake,
+    /// Request is a command, a reply, or an event.
+    Request,
+    /// Close ends the session.
+    Close,
+    /// Ping asks for an answer.
+    Ping,
+    /// Pong answers a ping.
+    Pong,
+}
+
+/// DISCORD_OPCODES lists the kinds by their number.
+priv const DISCORD_OPCODES: [DiscordOpcode; 5] = [DiscordOpcode.Handshake, DiscordOpcode.Request, DiscordOpcode.Close, DiscordOpcode.Ping, DiscordOpcode.Pong]
+
+/// number returns the kind's number in `DISCORD_OPCODES`.
+priv fn DiscordOpcode.number(opcode: DiscordOpcode) -> u32 {
+    match opcode {
+        .Handshake => 0,
+        .Request => 1,
+        .Close => 2,
+        .Ping => 3,
+        .Pong => 4,
+    }
+}
+
+/// DiscordFrame is one message.
+@derive(Eq)
+pub struct DiscordFrame {
+    /// opcode is its kind.
+    pub opcode: DiscordOpcode,
+    /// body is its content, usually JSON.
+    pub body: Vec<u8>,
+}
+
+/// bytes returns the message as Discord reads it.
+pub fn DiscordFrame.bytes(frame: DiscordFrame) -> Vec<u8> fails { BridgeError } {
+    // Limit the size.
+    if frame.body.len() > DISCORD_FRAME_BYTES { fail refused("Discord RPC frame is too large") }
+
+    // The header holds the kind and the size.
+    let out = new_block("")
+    out.word(frame.opcode.number())
+    out.word(frame.body.len().to_u32())
+    out.raw(frame.body)
+    out.finish()
+}

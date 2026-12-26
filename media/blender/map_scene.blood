@@ -1,0 +1,98 @@
+namespace dolly_media.blender
+
+/// MapSky is the light and the sky of a map.
+@derive(Eq)
+pub struct MapSky {
+    /// sun_direction points to the sun.
+    pub sun_direction: [f64; 3] = [-0.5, 0.5, 0.707],
+    /// sun_color holds red, green and blue from 0 to 1.
+    pub sun_color: [f64; 3] = [1.0, 0.94, 0.86],
+    /// sun_brightness is the strength of the sun.
+    pub sun_brightness: f64 = 2.0,
+    /// color holds the red, green and blue of the sky's light.
+    pub color: [f64; 3] = [0.38, 0.52, 0.74],
+    /// intensity is the strength of the sky's light.
+    pub intensity: f64 = 0.8,
+    /// name is the material of the sky.
+    pub name: str = "",
+    /// picture_path is the EXR file with the sky.
+    pub picture_path: str = "",
+    /// tint holds the red, green and blue that change the picture.
+    pub tint: [f64; 3] = [1.0, 1.0, 1.0],
+    /// yaw turns the picture, in degrees.
+    pub yaw: f64 = 0.0,
+    /// brightness_scale changes the brightness of the picture.
+    pub brightness_scale: f64 = 1.0,
+    /// exposure_bias changes the brightness of the picture in steps of the camera's exposure.
+    pub exposure_bias: f64 = 0.0,
+    /// lightmap_path is the EXR file with the baked light.
+    pub lightmap_path: str = "",
+    /// lightmap_shape_path is the PNG file with the directions of the baked light.
+    pub lightmap_shape_path: str = "",
+    /// fog_color holds red, green and blue from 0 to 1.
+    pub fog_color: [f64; 3] = [0.5, 0.58, 0.68],
+    /// fog_start_u is where the fog starts, in the game's units from the camera.
+    pub fog_start_u: f64 = 1800.0,
+    /// fog_end_u is where the fog is thickest.
+    pub fog_end_u: f64 = 18000.0,
+}
+
+/// MapScene is the part of a map around the shot. The caller cuts it out of the whole map.
+@derive(Eq)
+pub struct MapScene {
+    /// folder is the folder with the exported map.
+    pub folder: str = "",
+    /// visible_path is the glTF file with what the camera sees, or empty text.
+    pub visible_path: str = "",
+    /// shell_path is the glTF file with what is around it, or empty text.
+    pub shell_path: str = "",
+    /// left_out is the number of pieces that are in neither file.
+    pub left_out: u64 = 0,
+    /// sky is the light and the sky.
+    pub sky: MapSky = MapSky {},
+    /// lights are the lamps near the shot.
+    pub lights: Vec<MapLight> = [],
+    /// probes are the pictures for reflections near the shot.
+    pub probes: Vec<MapProbe> = [],
+    /// fogs are the boxes with fog near the shot.
+    pub fogs: Vec<MapFog> = [],
+    /// fog_lights are the lamps that light the fog.
+    pub fog_lights: Vec<MapLight> = [],
+    /// glows are the glowing pictures near the shot.
+    pub glows: Vec<MapGlow> = [],
+}
+
+/// environment_json returns the light, the sky and the records for Dolly's script.
+priv fn environment_json(map: MapScene) -> std.json.Value {
+    // The sun.
+    let sky: view MapSky = map.sky
+    let out = std.json.object()
+    out.push("sun_direction_source", numbers_json(sky.sun_direction))
+    out.push("sun_color", numbers_json(sky.sun_color))
+    out.push("sun_brightness", number_json(sky.sun_brightness))
+
+    // The sky.
+    out.push("sky_color", numbers_json(sky.color))
+    out.push("sky_intensity", number_json(sky.intensity))
+    out.push("sky_name", text_json(sky.name))
+    out.push("skybox_exr", text_json(sky.picture_path))
+    out.push("sky_tint", numbers_json(sky.tint))
+    out.push("sky_yaw", number_json(sky.yaw))
+    out.push("sky_brightness_scale", number_json(sky.brightness_scale))
+    out.push("sky_exposure_bias", number_json(sky.exposure_bias))
+
+    // The baked light and the fog.
+    out.push("lightmap_dc_exr", text_json(sky.lightmap_path))
+    out.push("lightmap_lum_png", text_json(sky.lightmap_shape_path))
+    out.push("fog_color", numbers_json(sky.fog_color))
+    out.push("fog_start_u", number_json(sky.fog_start_u))
+    out.push("fog_end_u", number_json(sky.fog_end_u))
+
+    // The records.
+    out.push("active_lights", list_json([light_json(light) for light in map.lights]))
+    out.push("active_probes", list_json([probe_json(probe) for probe in map.probes]))
+    out.push("active_fog_volumes", list_json([fog_json(fog) for fog in map.fogs]))
+    out.push("active_volumetric_lights", list_json([light_json(light) for light in map.fog_lights]))
+    out.push("active_glow_sprites", list_json([glow_json(glow) for glow in map.glows]))
+    out.finish()
+}

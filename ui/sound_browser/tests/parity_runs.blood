@@ -1,0 +1,268 @@
+namespace dolly_ui.sound_browser
+
+/// Draws is a row of numbers that looks random. The Python script that made the digests draws the same numbers.
+@derive(Copy)
+priv struct Draws {
+    /// state is where the row stands.
+    state: u64,
+}
+
+/// draws starts the row of a run.
+priv fn draws(run: u64) -> Draws { Draws { state: run * 7919 + 17 } }
+
+/// draw returns a number below a limit.
+priv fn draw(mut row: Draws, limit: u64) -> u64 {
+    row.state = (row.state * 1103515245 + 12345) & 0x7FFFFFFF
+    (row.state >> 8) % limit
+}
+
+/// draw_real returns a number below a limit in steps of a part.
+priv fn draw_real(mut row: Draws, limit: u64, parts: f64) -> f64 { draw(mut row, limit).to_f64() / parts }
+
+/// draw_one_in is true once in so many draws.
+priv fn draw_one_in(mut row: Draws, count: u64) -> bool { draw(mut row, count) == 0 }
+
+/// draw_scale returns a size of the interface.
+priv fn draw_scale(mut row: Draws) -> f64 {
+    let scales: [f64; 4] = [1.0, 1.25, 1.5, 2.0]
+    scales[draw(mut row, 4)]
+}
+
+/// draw_point returns a point in an area.
+priv fn draw_point(mut row: Draws, width: u64, height: u64) -> Point {
+    let x = draw_real(mut row, width, 1.0)
+    at(x, draw_real(mut row, height, 1.0))
+}
+
+/// real_text writes a number with three decimals.
+priv fn real_text(value: f64) -> str {
+    let text = fixed_text(value, 3)
+    if text == "-0.000" { "0.000" } else { text }
+}
+
+/// reach_text writes the reach of a bar. The Python script halves the length of a line, so a tie needs a push to round the same way.
+priv fn reach_text(value: f64) -> str { real_text(value + 1e-7) }
+
+/// rect_text writes the edges of a rectangle.
+priv fn rect_text(rect: Rect) -> str { "${real_text(rect.left)} ${real_text(rect.top)} ${real_text(rect.right)} ${real_text(rect.bottom)}" }
+
+/// maybe_rect writes a rectangle, or a dash without one.
+priv fn maybe_rect(rect: Option<Rect>) -> str { if rect is .Some(found) { rect_text(found) } else { "-" } }
+
+/// row_text writes the number of a row, or a dash without one.
+priv fn row_text(row: Option<u64>) -> str { if row is .Some(found) { "$found" } else { "-" } }
+
+/// flag writes a yes or a no.
+priv fn flag(is_on: bool) -> str { if is_on { "1" } else { "0" } }
+
+/// joined writes texts with a line between them.
+priv fn joined(texts: Vec<str>) -> str { std.text.join(texts, " | ") }
+
+/// digest returns the FNV-1a hash of lines, starting from the hash of earlier ones.
+priv fn digest(before: u64, lines: [str]) -> u64 {
+    let hash = before
+    for line in lines {
+        for byte in std.bytes.of_str(line) { hash = (hash ^ byte.to_u64()).wrapping_mul(0x100_0000_01b3) }
+        hash = (hash ^ 10).wrapping_mul(0x100_0000_01b3)
+    }
+    hash
+}
+
+/// list_event writes what the person asks for with the list.
+priv fn list_event(event: Option<ListEvent>) -> str {
+    match event {
+        .Some(.Select(row)) => "select $row",
+        .Some(.Play(row)) => "play $row",
+        .Some(.Add(row)) => "add $row",
+        .Some(.Drag(row)) => "drag $row",
+        .None => "",
+    }
+}
+
+/// list_lines writes everything that the list shows.
+priv fn list_lines(mut out: Vec<str>, list: SoundList, shows_hero: bool, title: str) {
+    // Write the state.
+    let button = if list.button == .Some(.Play) { "play" } else if list.button == .Some(.Add) { "add" } else { "-" }
+    out.push(title.clone())
+    out.push("list ${real_text(list.offset)} ${row_text(list.selected)} ${row_text(list.hover)} $button")
+
+    // Write the rows.
+    let rows: Vec<str> = []
+    let buttons: Vec<str> = []
+    for row in list.layout(shows_hero) {
+        let hero = if row.hero_width > 0.0 { " ${real_text(row.hero_width)}" } else { "" }
+        rows.push("${real_text(row.rect.top)} ${flag(row.has_line)} ${real_text(row.name_width)}$hero")
+        if row.buttons is .Some(pair) {
+            buttons.push(rect_text(pair.0))
+            buttons.push(rect_text(pair.1))
+        }
+    }
+    out.push("rows ${joined(rows)}")
+    out.push("buttons ${joined(buttons)}")
+    out.push("thumb ${maybe_rect(list.thumb())}")
+}
+
+/// button_point returns a point on one of the visible buttons, or none without buttons.
+priv fn button_point(mut row: Draws, list: SoundList) -> Option<Point> {
+    for line in list.layout(true) {
+        let .Some(pair) = line.buttons else { continue }
+        let rect = if draw(mut row, 2) == 0 { pair.0 } else { pair.1 }
+        return .Some(at(rect.left + 3.0, rect.top + 3.0))
+    }
+    .None
+}
+
+/// list_step does something with the list.
+priv fn list_step(mut row: Draws, mut list: SoundList, width: u64, height: u64) -> str {
+    // Choose what to do and where.
+    let kind = draw(mut row, 12)
+    let place = draw_point(mut row, width, height)
+    if kind == 0 || kind == 5 { place = button_point(mut row, list) ?? place }
+    if kind == 4 && draw_one_in(mut row, 3) { place = at(width.to_f64() - 3.0, place.y) }
+
+    // Do it.
+    match kind {
+        0 | 1 | 2 => { list.point(.Some(place)) },
+        3 => { list.point(.None) },
+        4 | 5 => {
+            list.release()
+            return list_event(list.press(place))
+        },
+        6 | 7 | 8 => { return list_event(list.drag(place)) },
+        9 => { list.wheel(draw_one_in(mut row, 3)) },
+        10 => { return list_event(list.double_click(place.y)) },
+        _ => {
+            list.release()
+            let _ = list.select(draw(mut row, 32))
+        },
+    }
+    ""
+}
+
+/// list_run writes what happens in a run of the list.
+priv fn list_run(run: u64) -> Vec<str> {
+    // Fill a list.
+    let row = draws(run + 1000)
+    let list = SoundList.new(draw_scale(mut row))
+    let (width, height) = (300 + draw(mut row, 200), 100 + draw(mut row, 200))
+    let category = if draw(mut row, 2) == 0 { SoundCategory.Conversations } else { SoundCategory.Voicelines }
+    let rows = draw(mut row, 30)
+    let shows_hero = draw_one_in(mut row, 2)
+    list.resize(width.to_f64(), height.to_f64())
+    list.show(category, rows)
+
+    // Use it.
+    let out: Vec<str> = []
+    list_lines(mut out, list, shows_hero, "0 ")
+    for step in 1..17 {
+        let event = list_step(mut row, mut list, width, height)
+        list_lines(mut out, list, shows_hero, "$step $event")
+    }
+    out
+}
+
+/// script_event writes what the person asks for with a line.
+priv fn script_event(event: Option<ScriptEvent>) -> str {
+    match event {
+        .Some(.Play(turn)) => "play $turn",
+        .Some(.Add(turn)) => "add $turn",
+        .Some(.Drag(turn)) => "drag $turn",
+        .None => "",
+    }
+}
+
+/// script_lines writes everything that the script shows.
+priv fn script_lines(mut out: Vec<str>, script: ScriptView, title: str) {
+    // Write the state.
+    out.push(title.clone())
+    out.push("script ${real_text(script.offset)} ${row_text(script.hover)} ${flag(script.is_on_add)}")
+
+    // Write the lines.
+    let texts: Vec<str> = []
+    let bubbles: Vec<str> = []
+    let buttons: Vec<str> = []
+    for turn in script.layout() {
+        if turn.speaker is .Some(speaker) {
+            let half = ((speaker.disc.right - speaker.disc.left) / 2.0).floor()
+            let x = if turn.is_right { speaker.disc.right - half } else { speaker.disc.left + half }
+            let y = real_text(speaker.disc.top + half)
+            texts.push("${speaker.initial}@${real_text(x)} $y")
+            texts.push("${speaker.name}@${real_text(speaker.name_x)} $y")
+        }
+        texts.push(turn.seconds.clone())
+        bubbles.push(rect_text(turn.bubble))
+        if turn.is_hovered { buttons.push(rect_text(turn.add)) }
+    }
+    out.push("texts ${joined(texts)}")
+    out.push("bubbles ${joined(bubbles)}")
+    out.push("add ${joined(buttons)}")
+    out.push("thumb ${maybe_rect(script.thumb())}")
+}
+
+/// script_point returns a point on a bubble, on the visible button or beside them.
+priv fn script_point(mut row: Draws, script: ScriptView, height: u64) -> Point {
+    // Look beside the lines.
+    let kind = draw(mut row, 4)
+    let boxes = script.layout()
+    if kind == 0 || boxes.is_empty() { return at(1.0, draw_real(mut row, height, 1.0)) }
+
+    // Look at a line.
+    if kind == 1 { for turn in boxes { if turn.is_hovered { return at(turn.add.left + 9.0, turn.add.top + 9.0) } } }
+    let bubble = boxes[draw(mut row, boxes.len())].bubble
+    at(bubble.left + 9.0, bubble.top + 9.0)
+}
+
+/// script_step does something with the script.
+priv fn script_step(mut row: Draws, mut script: ScriptView, width: u64, height: u64, turns: u64) -> str {
+    match draw(mut row, 9) {
+        0 | 1 | 2 => { script.point(.Some(script_point(mut row, script, height))) },
+        3 => { script.point(.None) },
+        4 => { return script_event(script.press(script_point(mut row, script, height))) },
+        5 => { return script_event(script.drag(draw_point(mut row, width, height))) },
+        6 => { return script_event(script.release()) },
+        7 => { script.wheel(draw_one_in(mut row, 4)) },
+        _ => {
+            let turn = draw(mut row, 12)
+            let part = draw_real(mut row, 11, 10.0)
+            if turn < turns { script.mark_playing(turn, part) }
+        },
+    }
+    ""
+}
+
+/// script_run writes what happens in a run of the script.
+priv fn script_run(run: u64) -> Vec<str> {
+    // Choose the size.
+    let row = draws(run + 2000)
+    let script = ScriptView.new(draw_scale(mut row))
+    let (width, height) = (200 + draw(mut row, 500), 80 + draw(mut row, 300))
+    let speakers = 1 + draw(mut row, 2)
+    let count = draw(mut row, 12)
+
+    // Let one or two heroes speak.
+    let talk = sample_talk("$run", 0)
+    if speakers == 1 { talk.speakers = [ConversationSpeaker { hero: "haze", name: "Haze" }] }
+    for turn in 0..count { talk.turns.push(SoundItem { path: "vo/$run/$turn", ..sample_line("$run", if draw(mut row, speakers) == 0 { 1 } else { 2 }) }) }
+    script.resize(width.to_f64(), height.to_f64())
+    script.show(talk)
+
+    // Decode some lines.
+    for turn in 0..count {
+        if !draw_one_in(mut row, 2) { continue }
+        let peaks: Vec<f64> = []
+        for _ in 0..48 { peaks.push(draw_real(mut row, 101, 100.0)) }
+        script.add_wave("vo/$run/$turn", SoundWave { peaks, seconds: draw_real(mut row, 60, 10.0) })
+    }
+
+    // Use it.
+    let out: Vec<str> = []
+    script_lines(mut out, script, "0 ")
+    for step in 1..15 {
+        let event = script_step(mut row, mut script, width, height, count)
+        script_lines(mut out, script, "$step $event")
+    }
+    let bars: Vec<str> = []
+    for turn in script.layout() { for bar in turn.bars { bars.push("${real_text(bar.x)}:${reach_text(bar.reach)}${if bar.is_played { "p" } else { "" }}") } }
+    out.push("bars ${std.text.join(bars, " ")}")
+    out
+}

@@ -1,0 +1,46 @@
+namespace dolly_ui.pages.tools
+
+/// TITLE is the Studio Tools page heading.
+pub const TITLE: str = "Tools"
+
+/// SUBTITLE explains the Studio Tools page under the heading.
+pub const SUBTITLE: str = "Replay catalog search, Stage authoring workflows, and recent render take history."
+
+/// TOOLS_COLUMNS defines the two-column bento widths for the Studio Tools page.
+pub const TOOLS_COLUMNS: dolly_ui.pages.ColumnSpec = dolly_ui.pages.ColumnSpec { main: 613, side: 297, gap: 20, main_min: 520, side_min: 297 }
+
+/// BENTO_GAP is the gutter between cards in design pixels.
+pub const BENTO_GAP: i64 = 20
+
+/// MAX_MOMENT_ROWS caps displayed catalog rows matching studio_tools_page.py.
+pub const MAX_MOMENT_ROWS: u64 = 80
+
+/// MAX_HISTORY_ROWS caps displayed render history rows matching studio_tools_page.py.
+pub const MAX_HISTORY_ROWS: u64 = 20
+
+/// MOMENT_INFO_P1 stores a wrapped segment of MOMENT_INFO.
+priv const MOMENT_INFO_P1: str = "Indexes folders of .dem replays in the background into Dolly's local SQLite catalog (replay_catalog.db) "
+
+/// MOMENT_INFO_P2 stores a wrapped segment of MOMENT_INFO.
+priv const MOMENT_INFO_P2: str = "keyed by file SHA-256 for instant cross-demo search."
+
+/// MOMENT_INFO explains the Replay Catalog background indexer.
+pub const MOMENT_INFO: str = "${MOMENT_INFO_P1}${MOMENT_INFO_P2}"
+
+/// STAGE_MAIN_INFO explains Replay-to-Stage and mocap authoring actions.
+pub const STAGE_MAIN_INFO: str = "Bring Replay moments or external skeletal motion capture (.bvh / .glb) onto the active Stage timeline."
+
+/// HISTORY_INFO_P1 stores a wrapped segment of HISTORY_INFO.
+priv const HISTORY_INFO_P1: str = "Last 20 recorded takes saved with the workspace. Recall Settings restores FPS, codec, bitrate, shutter, "
+
+/// HISTORY_INFO_P2 stores a wrapped segment of HISTORY_INFO.
+priv const HISTORY_INFO_P2: str = "and capture layer switches in one click."
+
+/// HISTORY_INFO explains the bounded render take list.
+pub const HISTORY_INFO: str = "${HISTORY_INFO_P1}${HISTORY_INFO_P2}"
+
+/// DEFAULT_MOMENT_STATUS is the initial Moment Finder status message.
+pub const DEFAULT_MOMENT_STATUS: str = "Index a replay folder or search indexed moments."
+
+/// DEFAULT_HISTORY_STATUS is the empty render history status message.
+pub const DEFAULT_HISTORY_STATUS: str = "No recorded takes yet."

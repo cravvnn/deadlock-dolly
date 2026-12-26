@@ -1,0 +1,42 @@
+namespace dolly_replay.to_stage
+
+/// EntityRecord links an actor to something else in the replay.
+@derive(Eq, Show)
+pub struct EntityRecord {
+    /// uid is the number of the actor.
+    pub uid: u32 = 0,
+    /// entity_slot is the entity's place in the game's list.
+    pub entity_slot: i64 = 0,
+    /// kind is Dolly's name for the kind.
+    pub kind: str = "prop",
+    /// name is the name of the actor.
+    pub name: str = "",
+    /// model_path is the path of the actor's model.
+    pub model_path: str = "",
+}
+
+/// from_json reads the link between an actor and an entity.
+pub fn EntityRecord.from_json(value: std.json.Value, label: str) -> EntityRecord fails { StageError } {
+    if !value.is_object() { fail refused("$label must be an object") }
+    let uid = uid_of(value, label)?
+    let entity_slot = record_number(value, "entity_slot", false, label)?
+    EntityRecord {
+        uid,
+        entity_slot,
+        kind: first_characters(text_or(value, "kind", "prop"), 32),
+        name: first_characters(text_or(value, "name", ""), NAME_MAX),
+        model_path: text_or(value, "model_path", ""),
+    }
+}
+
+/// to_json returns the saved form.
+pub fn EntityRecord.to_json(entity: EntityRecord) -> std.json.Value {
+    // Write the members in the order of the older versions.
+    let out = std.json.object()
+    out.push("uid", std.json.Value.from_u64(entity.uid.to_u64()))
+    out.push("entity_slot", std.json.Value.from_i64(entity.entity_slot))
+    out.push("kind", text_value(entity.kind))
+    out.push("name", text_value(entity.name))
+    out.push("model_path", text_value(entity.model_path))
+    std.json.ObjectBuilder.finish(move out)
+}

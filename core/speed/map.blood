@@ -1,0 +1,155 @@
+namespace dolly_core.speed
+
+/// SpeedPiece is a stretch of shot time over which the speed changes at a constant rate.
+@derive(Copy, Eq)
+pub struct SpeedPiece {
+    /// begin is the first shot time in seconds.
+    pub begin: f64,
+    /// end is the last shot time in seconds.
+    pub end: f64,
+    /// begin_speed is the speed at the start.
+    pub begin_speed: f64,
+    /// end_speed is the speed at the end.
+    pub end_speed: f64,
+    /// out_begin is the output time at the start, in seconds.
+    pub out_begin: f64,
+}
+
+/// SpeedMap converts between shot time and output time. It has at least one piece, and the pieces are contiguous.
+@derive(Eq)
+pub struct SpeedMap {
+    /// pieces holds the stretches in time order.
+    priv pieces: Vec<SpeedPiece>,
+    /// shot_duration is the shot's length in seconds.
+    priv shot_duration: f64,
+    /// out_duration is the length of the rendered video in seconds.
+    priv out_duration: f64,
+}
+
+/// piece_count returns how many pieces the map has.
+pub fn SpeedMap.piece_count(m: SpeedMap) -> u64 { m.pieces.len() }
+
+/// piece returns one piece and traps past the end.
+pub fn SpeedMap.piece(m: SpeedMap, index: u64) -> SpeedPiece { m.pieces[index] }
+
+/// shot_seconds returns the shot's length in seconds.
+pub fn SpeedMap.shot_seconds(m: SpeedMap) -> f64 { m.shot_duration }
+
+/// out_seconds returns the length of the rendered video in seconds.
+pub fn SpeedMap.out_seconds(m: SpeedMap) -> f64 { m.out_duration }
+
+/// min_speed returns the slowest speed in the shot.
+pub fn SpeedMap.min_speed(m: SpeedMap) -> f64 {
+    let slowest = m.pieces[0].begin_speed
+    for p in m.pieces { slowest = dolly_core.lesser(slowest, dolly_core.lesser(p.begin_speed, p.end_speed)) }
+    slowest
+}
+
+/// max_speed returns the fastest speed in the shot.
+pub fn SpeedMap.max_speed(m: SpeedMap) -> f64 {
+    let fastest = m.pieces[0].begin_speed
+    for p in m.pieces { fastest = dolly_core.greater(fastest, dolly_core.greater(p.begin_speed, p.end_speed)) }
+    fastest
+}
+
+/// speed_at returns the speed at a shot time, holding the first and last speeds outside the shot.
+pub fn SpeedMap.speed_at(m: SpeedMap, t: f64) -> f64 {
+    let p = m.piece_at(t) { q => q.begin }
+    let u = dolly_core.bound((t - p.begin) / (p.end - p.begin), 0.0, 1.0)
+    p.begin_speed + (p.end_speed - p.begin_speed) * u
+}
+
+/// out_time returns the output time at which a shot time plays.
+pub fn SpeedMap.out_time(m: SpeedMap, t: f64) -> f64 {
+    // Outside the shot the first and last speeds carry on.
+    if t <= 0.0 { return t / m.pieces[0].begin_speed }
+    if t >= m.shot_duration { return m.out_duration + (t - m.shot_duration) / m.pieces[m.pieces.len() - 1].end_speed }
+
+    // Inside it, add the part of the piece up to t.
+    let p = m.piece_at(t) { q => q.begin }
+    let speed = p.begin_speed + (p.end_speed - p.begin_speed) * (t - p.begin) / (p.end - p.begin)
+    p.out_begin + span_seconds(t - p.begin, p.begin_speed, speed)
+}
+
+/// shot_time returns the shot time that plays at an output time.
+pub fn SpeedMap.shot_time(m: SpeedMap, out: f64) -> f64 {
+    // Outside the video the first and last speeds carry on.
+    if out <= 0.0 { return out * m.pieces[0].begin_speed }
+    if out >= m.out_duration { return m.shot_duration + (out - m.out_duration) * m.pieces[m.pieces.len() - 1].end_speed }
+
+    // Inside it, the speed grows exponentially over output time; a series covers near constant speed.
+    let p = m.piece_at(out) { q => q.out_begin }
+    let elapsed = out - p.out_begin
+    let z = (p.end_speed - p.begin_speed) / (p.end - p.begin) * elapsed
+    let growth = if std.f64.abs(z) > 1e-9 { std.f64.expm1(z) / z } else { 1.0 + z / 2.0 }
+    dolly_core.lesser(p.end, p.begin + p.begin_speed * elapsed * growth)
+}
+
+/// advance returns the shot time `seconds` of output after shot time `t`.
+pub fn SpeedMap.advance(m: SpeedMap, t: f64, seconds: f64) -> f64 { m.shot_time(m.out_time(t) + seconds) }
+
+/// frames returns how many video frames the shot renders, and at least one.
+pub fn SpeedMap.frames(m: SpeedMap, fps: f64) -> u64 { std.num.max(1, std.f64.ceil(m.out_duration * fps - 1e-6).to_u64()) }
+
+/// piece_at returns the last piece whose start is at or before `x`, or the first piece.
+priv fn SpeedMap.piece_at(m: SpeedMap, x: f64, start: SpeedPiece -> f64) -> SpeedPiece {
+    // Bisect for the first piece that starts after x.
+    let low: u64 = 0
+    let high = m.pieces.len()
+    while low < high {
+        let mid = low + (high - low) / 2
+        if x < start(m.pieces[mid]) { high = mid } else { low = mid + 1 }
+    }
+    m.pieces[if low == 0 { 0 } else { low - 1 }]
+}
+
+/// span_seconds returns the output time of `dt` shot seconds while the speed changes at a constant rate.
+priv fn span_seconds(dt: f64, begin_speed: f64, end_speed: f64) -> f64 {
+    let r = (end_speed - begin_speed) / begin_speed
+    dt / begin_speed * (if std.f64.abs(r) > 1e-9 { std.f64.log1p(r) / r } else { 1.0 - r / 2.0 })
+}
+
+/// build_map joins (time, speed) points into a map, scaling by `gain` and holding speeds to the limits.
+priv fn build_map(points: [(f64, f64)], duration: f64, gain: f64) -> SpeedMap {
+    // Add each stretch of the curve that lies inside the shot.
+    let m = SpeedMap { pieces: [], shot_duration: duration, out_duration: 0.0 }
+    for i in 1..points.len() {
+        let a = points[i - 1]
+        let b = points[i]
+        if b.0 > a.0 && a.0 < duration {
+            let cut = if b.0 > duration { (duration, a.1 + (b.1 - a.1) * (duration - a.0) / (b.0 - a.0)) } else { b }
+            push_stretch(mut m, (a.0, a.1 * gain), (cut.0, cut.1 * gain))
+        }
+    }
+
+    // A map always has a piece, even when rounding leaves no stretch.
+    if m.pieces.len() == 0 {
+        let speed = dolly_core.bound(points[points.len() - 1].1 * gain, MIN_SPEED, MAX_SPEED)
+        m.pieces.push(SpeedPiece { begin: 0.0, end: duration, begin_speed: speed, end_speed: speed, out_begin: 0.0 })
+        m.out_duration = duration / speed
+    }
+    m
+}
+
+/// push_stretch adds one straight stretch, split where it crosses a speed limit.
+priv fn push_stretch(mut m: SpeedMap, a: (f64, f64), b: (f64, f64)) {
+    // Find the crossings in time order.
+    let cuts: Vec<f64> = [a.0]
+    for limit in [MIN_SPEED, MAX_SPEED] {
+        if (a.1 - limit) * (b.1 - limit) < 0.0 { cuts.push(a.0 + (b.0 - a.0) * (limit - a.1) / (b.1 - a.1)) }
+    }
+    cuts.sort()
+    cuts.push(b.0)
+
+    // Add a piece between each pair.
+    for i in 1..cuts.len() {
+        let begin = cuts[i - 1]
+        let end = cuts[i]
+        if end > begin {
+            let begin_speed = dolly_core.bound(a.1 + (b.1 - a.1) * (begin - a.0) / (b.0 - a.0), MIN_SPEED, MAX_SPEED)
+            let end_speed = dolly_core.bound(a.1 + (b.1 - a.1) * (end - a.0) / (b.0 - a.0), MIN_SPEED, MAX_SPEED)
+            m.pieces.push(SpeedPiece { begin, end, begin_speed, end_speed, out_begin: m.out_duration })
+            m.out_duration += span_seconds(end - begin, begin_speed, end_speed)
+        }
+    }
+}

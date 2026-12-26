@@ -1,0 +1,187 @@
+namespace dolly_camera
+
+/// TRACK_FORMAT names the format of a recorded camera track.
+pub const TRACK_FORMAT: str = "deadlock-dolly-camera-track"
+/// MAX_TRACK_BYTES is the largest track file that is read.
+pub const MAX_TRACK_BYTES: u64 = 128 * 1024 * 1024
+/// TRACK_FIELDS names the columns of a row. The first version has no capture_time.
+priv const TRACK_FIELDS: [str; 11] = ["frame", "video_time", "phase", "x", "y", "z", "pitch", "yaw", "roll", "horizontal_fov", "capture_time"]
+
+/// RecordingStatus is what the recorder reported about the video that a track must belong to.
+@derive(Copy, Eq)
+pub struct RecordingStatus {
+    /// frames_written is the number of frames in the video.
+    pub frames_written: i64,
+    /// first_qpc is the performance counter at the first frame.
+    pub first_qpc: i64,
+    /// qpc_frequency is the counter's steps in a second.
+    pub qpc_frequency: i64,
+    /// width is the video's width in pixels.
+    pub width: i64,
+    /// height is the video's height in pixels.
+    pub height: i64,
+    /// fps is the video's frame rate.
+    pub fps: i64,
+}
+
+/// TrackHeader is what a track says before its rows.
+@derive(Copy)
+priv struct TrackHeader {
+    /// is_first_version is true for the format without a capture time or a recording to identify.
+    is_first_version: bool,
+    /// is_fixed_step says whether the game's clock advanced by the same step for every frame.
+    is_fixed_step: bool,
+    /// size is the video's size, which the first version lacks.
+    size: Option<PictureSize>,
+    /// first_qpc is the performance counter at the first frame, which the first version lacks.
+    first_qpc: Option<i64>,
+    /// has_depth is true when the recording also saved depth.
+    has_depth: bool,
+}
+
+/// member_flag returns a member that is true or false.
+priv fn member_flag(value: std.json.Value, key: str) -> Option<bool> {
+    let .Some(member) = value.get_view(key) else { return .None }
+    member.as_bool()
+}
+
+/// member_integer returns a whole member that fits 64 bits.
+priv fn member_integer(value: std.json.Value, key: str) -> Option<i64> {
+    let .Some(member) = value.get_view(key) else { return .None }
+    json_integer(member)
+}
+
+/// has_track_fields reports whether a track names its columns as its version requires.
+priv fn has_track_fields(value: std.json.Value, count: u64) -> bool {
+    // The list must have the exact length.
+    let .Some(member) = value.get_view("fields") else { return false }
+    let .List { items } = member else { return false }
+    if items.len() != count { return false }
+
+    // Every name must match.
+    for index in 0..count {
+        if items[index].as_str() != .Some(TRACK_FIELDS[index]) { return false }
+    }
+    true
+}
+
+/// check_track_rate fails unless the track was recorded at the video's frame rate.
+priv fn check_track_rate(value: std.json.Value, fps: f64) fails { CameraError } {
+    // The rate must be a positive number.
+    let member = value.get_view("fps")
+    let recorded = if member is .Some(found) { json_number(found) ?? 0.0 } else { 0.0 }
+    if recorded.is_finite() && recorded > 0.0 && (recorded - fps).abs() <= 1e-9 * recorded.max(fps) { return }
+
+    // Quote what the file says.
+    let text = if member is .Some(found) { std.json.encode(found) } else { "unknown" }
+    fail invalid("The camera data was recorded at ${text} fps, not ${export_number(fps)} fps")
+}
+
+/// check_status fails unless a track of the second version belongs to the recording.
+priv fn check_status(value: std.json.Value, status: RecordingStatus) fails { CameraError } {
+    let expected = [
+        ("frames_written", status.frames_written), ("first_qpc", status.first_qpc), ("qpc_frequency", status.qpc_frequency),
+        ("width", status.width), ("height", status.height),
+    ]
+    for (field, number) in expected {
+        if member_integer(value, field) != .Some(number) { fail invalid("Camera data belongs to a different recording (${field})") }
+    }
+    let .Some(rate) = value.get_view("fps") else { fail invalid("Camera data belongs to a different recording (fps)") }
+    if json_number(rate) != .Some(status.fps.to_f64()) { fail invalid("Camera data belongs to a different recording (fps)") }
+}
+
+/// parse_track_header reads and checks everything but the rows.
+priv fn parse_track_header(value: std.json.Value, fps: f64) -> TrackHeader fails { CameraError } {
+    // The file must be a track of a known version.
+    let version = member_integer(value, "version") ?? 0
+    let is_first_version = version == 1
+    let is_known = member_text(value, "format") == TRACK_FORMAT && (is_first_version || version == 2)
+    if !is_known || !has_track_fields(value, if is_first_version { 10 } else { 11 }) { fail invalid("Not a supported camera track") }
+    check_track_rate(value, fps)?
+    let .Some(is_fixed_step) = member_flag(value, "fixed_step") else { fail invalid("The camera data has no valid time policy") }
+
+    // The first version says nothing about its recording.
+    if is_first_version { return TrackHeader { is_first_version, is_fixed_step, size: .None, first_qpc: .None, has_depth: false } }
+    if member_flag(value, "complete") != .Some(true) {
+        let reason = member_text(value, "partial_reason")
+        fail invalid("Incomplete camera data: ${if reason.is_empty() { "unknown reason" } else { reason }}")
+    }
+
+    // The second version identifies it.
+    for field in ["width", "height", "first_qpc", "qpc_frequency"] {
+        if (member_integer(value, field) ?? 0) <= 0 { fail invalid("Camera data has no valid ${field}") }
+    }
+    let has_depth = member_flag(value, "depth")
+    if member_text(value, "source") != TakeSource.NativeViewHook.name() || has_depth.is_none() { fail invalid("Camera data has no valid source") }
+    let size = PictureSize { width: member_integer(value, "width") ?? 0, height: member_integer(value, "height") ?? 0 }
+    TrackHeader { is_first_version, is_fixed_step, size: .Some(size), first_qpc: member_integer(value, "first_qpc"), has_depth: has_depth ?? false }
+}
+
+/// parse_track_row reads the camera of one frame. `last_time` is the video time of the frame before, or -1.
+priv fn parse_track_row(value: std.json.Value, frame: u64, last_time: f64, fps: f64, count: u64) -> TakeFrame fails { CameraError } {
+    // Every column must hold a finite number.
+    let .List { items } = value else { fail invalid("The camera data has an invalid frame") }
+    if items.len() != count { fail invalid("The camera data has an invalid frame") }
+    let row = [0.0f64; 11]
+    for index in 0..count {
+        let number = json_number(items[index]) ?? std.f64.NAN
+        if !number.is_finite() { fail invalid("The camera data has an invalid frame") }
+        row[index] = number
+    }
+
+    // Rows follow the video, one for each frame.
+    let video_time = row[1]
+    let capture_time = if count == 11 { row[10] } else { video_time }
+    let is_ordered = row[0] == frame.to_f64() && video_time >= 0.0 && video_time >= last_time
+    if !is_ordered || row[2] < 0.0 || capture_time < 0.0 || !(row[9] > 1.0 && row[9] < 179.0) {
+        fail invalid("The camera data has an invalid or missing frame")
+    }
+
+    // The video plays at a constant rate, whatever the capture times were.
+    TakeFrame {
+        frame, time: frame.to_f64() / fps, position: Vec3 { x: row[3], y: row[4], z: row[5] }, angles: Angles { pitch: row[6], yaw: row[7], roll: row[8] },
+        fov: row[9], phase: row[2], capture_time: .Some(capture_time), video_time: .Some(video_time),
+    }
+}
+
+/// parse_camera_track reads the text of a `.camera-track.json` file that was recorded with a video.
+/// With a status it also checks that the track belongs to that recording.
+/// It reads every row once and holds the parsed file and the frames in memory.
+pub fn parse_camera_track(bytes: [u8], fps: f64, status: Option<RecordingStatus>) -> CameraTake fails { CameraError } {
+    // Read the file.
+    check_fps(fps)?
+    if bytes.is_empty() || bytes.len() > MAX_TRACK_BYTES { fail invalid("Camera data is empty or exceeds the 128 MiB limit") }
+    let value = try { std.json.decode_bytes<std.json.Value>(bytes)? } catch {
+        std.json.Bad { .. } => { fail invalid("The camera data is not valid JSON") },
+    }
+    let header = parse_track_header(value, fps)?
+
+    // Every encoded frame needs a row.
+    let written = member_integer(value, "frames_written") ?? 0
+    if written <= 0 || written > MAX_CAMERA_FRAMES.to_i64() { fail incomplete_track() }
+    let .Some(rows) = value.get_view("frames") else { fail incomplete_track() }
+    let .List { items } = rows else { fail incomplete_track() }
+    if items.len() != written.to_u64() { fail incomplete_track() }
+
+    // The track must belong to the recording.
+    if status is .Some(expected) {
+        if header.is_first_version { fail invalid("Legacy camera data cannot identify this recording") }
+        check_status(value, expected)?
+    }
+
+    // Read the rows.
+    let frames: Vec<TakeFrame> = []
+    let last_time = -1.0
+    for index in 0..items.len() {
+        let frame = parse_track_row(items[index], index, last_time, fps, if header.is_first_version { 10 } else { 11 })?
+        last_time = frame.video_time ?? last_time
+        frames.push(frame)
+    }
+    CameraTake {
+        frames: move frames, video_frames: written.to_u64(), source: TakeSource.NativeViewHook, size: header.size, first_qpc: header.first_qpc,
+        is_fixed_step: .Some(header.is_fixed_step), has_depth: header.has_depth,
+    }
+}
+
+/// incomplete_track creates the error for a track that lacks rows.
+priv fn incomplete_track() -> CameraError { invalid("Incomplete camera data: every encoded frame needs a camera row") }

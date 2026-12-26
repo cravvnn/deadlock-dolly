@@ -1,0 +1,284 @@
+namespace dolly_media.stage_export.shot_pack
+
+/// find_member_bytes returns the bytes for name from members, or none.
+priv fn find_member_bytes(members: [BundleMember], name: str) -> Option<Vec<u8>> {
+    for member in members {
+        if member.name == name { return .Some(member.data.clone()) }
+    }
+    .None
+}
+
+/// find_checksum looks up name in a parsed SHA256SUMS list.
+priv fn find_checksum(checksums: [(str, str)], name: str) -> Option<str> {
+    for (entry_name, digest) in checksums {
+        if entry_name == name { return .Some(digest.clone()) }
+    }
+    .None
+}
+
+/// find_extracted looks up member path in an extracted (member, absolute_path) list.
+priv fn find_extracted(extracted: [(str, str)], member: str) -> Option<str> {
+    for (key, value) in extracted {
+        if key == member { return .Some(value.clone()) }
+    }
+    .None
+}
+
+/// verify_archive reads and validates all members, SHA256SUMS, and manifest metadata of a .dlypack.
+pub fn verify_archive<F: BundleFs>(
+    mut fs: F,
+    pack_path: str,
+) -> (Vec<BundleMember>, std.json.Value, str, Vec<(str, str)>) fails { ShotBundleError } {
+    // Reject missing, symlinked, or oversized archive files.
+    if !fs.bundle_exp_is_plain_file(pack_path) {
+        fail bundle_error("Shot pack does not exist or is not a plain file: $pack_path")
+    }
+    let archive_size = fs.bundle_exp_archive_size(pack_path)?
+    if archive_size > MAX_ARCHIVE_BYTES {
+        fail bundle_error("Shot pack archive exceeds the 128 MiB limit")
+    }
+
+    // List entries and enforce count, name allowlist, uniqueness, and safety flags.
+    let infos = fs.bundle_exp_list_zip(pack_path)?
+    if infos.len() > MAX_MEMBERS {
+        fail bundle_error("Shot pack contains too many entries (max $MAX_MEMBERS)")
+    }
+    let seen_lower: Vec<str> = []
+    let names: Vec<str> = []
+    for info in infos {
+        if info.is_encrypted { fail bundle_error("Encrypted archive member is not supported: '${info.name}'") }
+        if info.is_dir { fail bundle_error("Directory entry not permitted in archive: '${info.name}'") }
+        if info.is_symlink { fail bundle_error("Symlink entry not permitted in archive: '${info.name}'") }
+        let _ = validate_member_name(info.name)?
+        let low = std.text.lower(info.name)
+        for existing in seen_lower {
+            if existing == low { fail bundle_error("Duplicate archive member: '${info.name}'") }
+        }
+        seen_lower.push(low)
+        names.push(info.name.clone())
+    }
+
+    // Require manifest.json, shot.json, and SHA256SUMS.
+    let required: [str; 3] = ["manifest.json", "shot.json", "SHA256SUMS"]
+    for req in required {
+        let present = false
+        for name in names {
+            if name == req { present = true }
+        }
+        if !present { fail bundle_error("Shot pack is missing required file: $req") }
+    }
+
+    // Read and parse SHA256SUMS and check exact member set equality.
+    let sums_raw = fs.bundle_exp_read_zip_member(pack_path, "SHA256SUMS", MAX_SHA256SUMS_BYTES)?
+    if sums_raw.len() > MAX_TOTAL_BYTES { fail bundle_error("SHA256SUMS exceeds total size cap") }
+    let checksums = parse_sha256sums(sums_raw)?
+    let expected_names: Vec<str> = []
+    for name in names {
+        if name != "SHA256SUMS" { expected_names.push(name.clone()) }
+    }
+    expected_names.sort()
+
+    // Verify no archive members are unlisted and no checksum entries are missing.
+    let missing: Vec<str> = []
+    for name in expected_names {
+        if find_checksum(checksums, name).is_none() { missing.push(name.clone()) }
+    }
+    let extra: Vec<str> = []
+    for (name, _) in checksums {
+        let found = false
+        for exp in expected_names {
+            if exp == name { found = true }
+        }
+        if !found { extra.push(name.clone()) }
+    }
+    if !missing.is_empty() || !extra.is_empty() {
+        let parts: Vec<str> = []
+        if !missing.is_empty() { parts.push("unlisted members: ${std.text.join(missing, ", ")}") }
+        if !extra.is_empty() { parts.push("missing members: ${std.text.join(extra, ", ")}") }
+        fail bundle_error("SHA256SUMS mismatch (${std.text.join(parts, "; ")})")
+    }
+
+    // Read every member within remaining total budget and verify its SHA-256 digest.
+    let remaining: u64 = MAX_TOTAL_BYTES - sums_raw.len()
+    let members: Vec<BundleMember> = []
+    for name in expected_names {
+        let cap: u64 = if name == "manifest.json" {
+            MAX_MANIFEST_BYTES
+        } else if name == "shot.json" {
+            MAX_PROJECT_BYTES
+        } else {
+            MAX_MEMBER_BYTES
+        }
+        let limit = if cap < remaining { cap } else { remaining }
+        let data = fs.bundle_exp_read_zip_member(pack_path, name, limit)?
+        if data.len() > limit { fail bundle_error("Archive member exceeds size limit: '$name'") }
+        remaining -= data.len()
+        let actual = sha256_hex(data)
+        let expected = find_checksum(checksums, name) ?? ""
+        if actual != expected { fail bundle_error("SHA-256 verification failed for '$name'") }
+        members.push(BundleMember { name: name.clone(), data })
+    }
+
+    // Strictly parse manifest.json and verify format, version, and shot_sha256.
+    let man_bytes = find_member_bytes(members, "manifest.json") ?? []
+    let manifest_json = (try std.text.from_utf8(man_bytes.clone())).unwrap_or("")
+    let manifest = parse_json_strict(man_bytes, "manifest.json")?
+    if !(manifest is .Object { .. }) { fail bundle_error("manifest.json must be a JSON object") }
+    let fmt = match object_get(manifest, "format") {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+    if fmt != MANIFEST_FORMAT { fail bundle_error("Unsupported shot pack format") }
+    let ver = match object_get(manifest, "version") {
+        .Some(v) => match v { .Number { value } => (try std.num.parse_i64(value.text)).ok() ?? -1, _ => -1 },
+        .None => -1,
+    }
+    if ver != MANIFEST_VERSION { fail bundle_error("Unsupported shot pack version: $ver") }
+
+    // Confirm shot_sha256 in manifest matches SHA256SUMS.
+    let shot_sha = match object_get(manifest, "shot_sha256") {
+        .Some(v) => v.as_str() ?? "",
+        .None => "",
+    }
+    let expected_shot = find_checksum(checksums, "shot.json") ?? ""
+    if shot_sha != expected_shot { fail bundle_error("Manifest shot_sha256 does not match shot.json") }
+    (members, manifest, manifest_json, checksums)
+}
+
+/// inspect_pack verifies a .dlypack archive and returns its manifest and checksums without extracting.
+pub fn inspect_pack<F: BundleFs>(mut fs: F, pack_path: str) -> InspectResult fails { ShotBundleError } {
+    // Verify archive integrity and collect member names and total uncompressed bytes.
+    let (members, _, manifest_json, checksums) = verify_archive(mut fs, pack_path)?
+    let names: Vec<str> = []
+    let total_bytes: u64 = 0
+    for member in members {
+        names.push(member.name.clone())
+        total_bytes += member.data.len()
+    }
+    InspectResult { path: pack_path.clone(), manifest_json, members: names, checksums, total_bytes }
+}
+
+/// unpack_shot verifies a .dlypack, writes assets to destination_dir, and rebinds shot.json asset references.
+pub fn unpack_shot<F: BundleFs>(
+    mut fs: F,
+    pack_path: str,
+    destination_dir: str,
+    lut_dir: str = "",
+    pose_store_dir: str = "",
+    import_poses: bool = true,
+) -> UnpackResult fails { ShotBundleError } {
+    // Verify the archive and parse shot.json before touching destination_dir.
+    let (members, manifest, manifest_json, _) = verify_archive(mut fs, pack_path)?
+    let shot_bytes = find_member_bytes(members, "shot.json") ?? []
+    let shot_val = parse_json_strict(shot_bytes, "shot.json")?
+    if !(shot_val is .Object { .. }) { fail bundle_error("shot.json must be a JSON object") }
+    if !fs.bundle_exp_is_plain_dir(destination_dir) {
+        fail bundle_error("Destination directory must not be a symlink")
+    }
+
+    // Write verified asset files under destination_dir.
+    let extracted: Vec<(str, str)> = []
+    let prefabs: Vec<str> = []
+    let lut_members: Vec<str> = []
+    for member in members {
+        if !member.name.starts_with("assets/") { continue }
+        let rel = validate_member_name(member.name)?
+        let dest_path = path_join(destination_dir, rel)
+        fs.bundle_exp_write_atomic(dest_path, member.data)?
+        extracted.push((member.name.clone(), dest_path.clone()))
+        if member.name.starts_with("assets/prefabs/") { prefabs.push(dest_path.clone()) }
+        if member.name.starts_with("assets/luts/") { lut_members.push(member.name.clone()) }
+    }
+
+    // Import referenced custom LUT if present.
+    let imported_lut: str = ""
+    let lut_member: Option<str> = match object_get(manifest, "assets") {
+        .Some(assets) => match object_get(assets, "lut") {
+            .Some(lut_meta) => match object_get(lut_meta, "member") {
+                .Some(m) => match m.as_str() { .Some(s) => Option.Some(s.clone()), .None => Option.None },
+                .None => Option.None,
+            },
+            .None => Option.None,
+        },
+        .None => Option.None,
+    }
+    if lut_member.is_none() && !lut_members.is_empty() { lut_member = Option.Some(lut_members[0].clone()) }
+    if lut_member is .Some(lm) {
+        if find_extracted(extracted, lm) is .Some(lut_path) {
+            imported_lut = fs.bundle_exp_import_lut(lut_path, lut_dir)?
+            if object_get(shot_val, "post_fx") is .Some(pfx) {
+                if object_get(pfx, "lut") is .Some(lut_obj) {
+                    let new_lut = object_with(lut_obj, "file", std.json.Value.Str { value: imported_lut.clone() })
+                    shot_val = object_with(shot_val, "post_fx", object_with(pfx, "lut", new_lut))
+                }
+            }
+        }
+    }
+
+    // Rebind anim_audio path and clip paths to extracted absolute paths.
+    if object_get(shot_val, "anim_audio") is .Some(audio_obj) {
+        let updated = audio_obj.clone()
+        if object_get(audio_obj, "path") is .Some(pv) {
+            if pv.as_str() is .Some(ref_path) {
+                if find_extracted(extracted, ref_path) is .Some(abs) {
+                    updated = object_with(updated, "path", std.json.Value.Str { value: abs })
+                }
+            }
+        }
+        if object_get(audio_obj, "clips") is .Some(cv) {
+            if cv is .List { items } {
+                let rebound: buf<std.json.Value> = std.buf.new()
+                for i in 0..items.len() {
+                    let clip = items[i]
+                    let new_clip = clip.clone()
+                    if object_get(clip, "path") is .Some(cp) {
+                        if cp.as_str() is .Some(cref) {
+                            if find_extracted(extracted, cref) is .Some(abs) {
+                                new_clip = object_with(new_clip, "path", std.json.Value.Str { value: abs })
+                            }
+                        }
+                    }
+                    rebound.push(new_clip)
+                }
+                updated = object_with(updated, "clips", std.json.Value.List { items: move rebound })
+            }
+        }
+        shot_val = object_with(shot_val, "anim_audio", updated)
+    }
+
+    // Rebind weather.sky_path and optionally merge user poses.
+    if object_get(shot_val, "weather") is .Some(w_obj) {
+        if object_get(w_obj, "sky_path") is .Some(sv) {
+            if sv.as_str() is .Some(sref) {
+                if find_extracted(extracted, sref) is .Some(abs) {
+                    shot_val = object_with(shot_val, "weather", object_with(w_obj, "sky_path", std.json.Value.Str { value: abs }))
+                }
+            }
+        }
+    }
+    let imported_poses: u64 = 0
+    if import_poses {
+        if find_member_bytes(members, "assets/poses/poses.json") is .Some(poses_bytes) {
+            imported_poses = fs.bundle_exp_merge_poses(poses_bytes, pose_store_dir)?
+        }
+    }
+
+    // Write rebound shot.json and manifest.json atomically.
+    let out_shot_bytes = canonical_json_bytes(shot_val)
+    let out_shot_json = (try std.text.from_utf8(out_shot_bytes.clone())).unwrap_or("")
+    let shot_path = path_join(destination_dir, "shot.json")
+    fs.bundle_exp_write_atomic(shot_path, out_shot_bytes)?
+    fs.bundle_exp_write_atomic(path_join(destination_dir, "manifest.json"), str_bytes(manifest_json))?
+
+    UnpackResult {
+        shot_json: out_shot_json,
+        manifest_json,
+        shot_path,
+        extracted_dir: destination_dir.clone(),
+        assets: extracted,
+        imported_lut,
+        imported_poses,
+        prefabs,
+        warnings: [],
+    }
+}

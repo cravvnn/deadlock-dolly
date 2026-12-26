@@ -1,0 +1,57 @@
+namespace dolly_replay.workspace.packets
+
+/// DemoFileInfo holds the O(1) summary read directly from a PBDEMS2 header's file_info_offset.
+@derive(Copy, Eq)
+pub struct DemoFileInfo {
+    /// total_ticks is the replay duration in ticks.
+    pub total_ticks: u32,
+    /// playback_seconds is the replay duration in seconds when present.
+    pub playback_seconds: Option<f64> = .None,
+}
+
+/// tick_rate returns ticks per second when both total_ticks and playback_seconds are positive.
+pub fn DemoFileInfo.tick_rate(info: DemoFileInfo) -> Option<f64> {
+    let seconds = info.playback_seconds ?? 0.0
+    if !(seconds > 0.0) || info.total_ticks == 0 { return .None }
+    .Some(info.total_ticks.to_f64() / seconds)
+}
+
+/// read_demo_file_info_fast seeks directly to header.file_info in O(1) after verifying FILE_HEADER and SPAWN_GROUPS.
+pub fn read_demo_file_info_fast(replay: [u8]) -> Option<DemoFileInfo> {
+    // Check header bounds and locate both summary offsets.
+    if replay.len() < 16 || replay.len() > MAX_REPLAY_BYTES { return .None }
+    let .Some(header) = dolly_replay.demofile.DemoHeader.parse(replay) else { return .None }
+    let info_offset = header.file_info.to_u64()
+    let spawn_offset = header.spawn_groups.to_u64()
+    if info_offset < 16 || info_offset >= replay.len() || spawn_offset < 16 || spawn_offset >= replay.len() {
+        return .None
+    }
+
+    // Verify opening FILE_HEADER and SPAWN_GROUPS records.
+    let first_res = try read_record(replay, 16)
+    let .Ok(first) = first_res else { return .None }
+    if first.kind != dolly_replay.demofile.FILE_HEADER || first.size == 0 || first.size > 65536 {
+        return .None
+    }
+    let spawn_res = try read_record(replay, spawn_offset)
+    let .Ok(spawn) = spawn_res else { return .None }
+    if spawn.kind != dolly_replay.demofile.SPAWN_GROUPS { return .None }
+
+    // Decode the single FILE_INFO record at file_info_offset.
+    let info_res = try read_record(replay, info_offset)
+    let .Ok(info) = info_res else { return .None }
+    let bad_tick = info.tick == dolly_replay.demofile.SIGNON_TICK || info.tick > 0x7FFFFFFF
+    if info.kind != dolly_replay.demofile.FILE_INFO || info.is_compressed || bad_tick || info.size > MAX_METADATA {
+        return .None
+    }
+    let sec_res = try read_playback_seconds(replay[info.end - info.size..info.end], info.tick)
+    let .Ok(seconds) = sec_res else { return .None }
+    .Some(DemoFileInfo { total_ticks: info.tick, playback_seconds: seconds })
+}
+
+/// read_demo_total_ticks returns total playback ticks via read_demo_file_info_fast, falling back to full scan.
+pub fn read_demo_total_ticks(replay: [u8]) -> Option<u32> {
+    if read_demo_file_info_fast(replay) is .Some(info) { return .Some(info.total_ticks) }
+    let full = try PacketIndex.read(replay, { => false })
+    if full is .Ok(index) { .Some(index.total_ticks) } else { .None }
+}

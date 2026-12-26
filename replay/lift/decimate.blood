@@ -1,0 +1,174 @@
+namespace dolly_replay.lift
+
+/// wrap_delta wraps an angle difference in degrees into [-180, 180).
+priv fn wrap_delta(delta: f64) -> f64 {
+    let shifted = (delta + 180.0) % 360.0
+    let positive = if shifted < 0.0 { shifted + 360.0 } else { shifted }
+    positive - 180.0
+}
+
+/// angle_diff_deg returns the shortest angular distance between two degree angles.
+pub fn angle_diff_deg(a: f64, b: f64) -> f64 { wrap_delta(a - b).abs() }
+
+/// lerp_angle_deg interpolates linearly between two degree angles along the shortest arc.
+pub fn lerp_angle_deg(a: f64, b: f64, t: f64) -> f64 { a + wrap_delta(b - a) * t }
+
+/// dist3 returns the Euclidean distance between two 3D positions.
+pub fn dist3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let dx = a[0] - b[0]
+    let dy = a[1] - b[1]
+    let dz = a[2] - b[2]
+    (dx * dx + dy * dy + dz * dz).sqrt()
+}
+
+/// uniform_sample_indices returns up to max_keys evenly spaced indices in [0, count).
+pub fn uniform_sample_indices(count: u64, max_keys: u64) -> Vec<u64> {
+    // Handle trivial and empty cases first.
+    let out: Vec<u64> = []
+    if count == 0 || max_keys == 0 { return out }
+    if count <= max_keys { return [i for i in 0..count] }
+    if max_keys == 1 { return [0] }
+
+    // Round evenly spaced steps and deduplicate via ascending check.
+    let step = (count - 1).to_f64() / (max_keys - 1).to_f64()
+    for i in 0..max_keys {
+        let idx = std.num.min(count - 1, std.f64.round_ties_even(i.to_f64() * step).to_u64())
+        if out.is_empty() || idx > out[out.len() - 1] { out.push(idx) }
+    }
+    out
+}
+
+/// rdp_decimate_move_samples simplifies root motion samples using iterative Ramer-Douglas-Peucker.
+pub fn rdp_decimate_move_samples(
+    samples: [LiftSample], pos_epsilon: f64 = DEFAULT_POS_EPSILON, yaw_epsilon: f64 = DEFAULT_YAW_EPSILON,
+) -> Vec<u64> {
+    // Preserve endpoints for short sequences.
+    let n = samples.len()
+    if n <= 2 { return [i for i in 0..n] }
+    let kept: Set<u64> = Set.new()
+    kept.insert(0)
+    kept.insert(n - 1)
+    let stack: Vec<(u64, u64)> = [(0, n - 1)]
+
+    // Repeatedly split each span at the sample exceeding the error tolerance by the most.
+    while !stack.is_empty() {
+        let .Some((lo, hi)) = (try stack.pop()).ok() else { break }
+        if hi <= lo + 1 { continue }
+        let (best_idx, best_score) = worst_move_sample(samples, lo, hi, pos_epsilon, yaw_epsilon)
+        if best_idx > lo && best_score > 1.0 {
+            kept.insert(best_idx)
+            stack.push((lo, best_idx))
+            stack.push((best_idx, hi))
+        }
+    }
+    let ordered: Vec<u64> = [idx for idx in 0..n if kept.contains(idx)]
+    ordered
+}
+
+/// worst_move_sample finds the interior sample with the largest normalized move error.
+priv fn worst_move_sample(samples: [LiftSample], lo: u64, hi: u64, pos_epsilon: f64, yaw_epsilon: f64) -> (u64, f64) {
+    // Precompute segment endpoints and tolerance floors.
+    let t0 = samples[lo].time_s
+    let dt = if samples[hi].time_s - t0 > 1e-6 { samples[hi].time_s - t0 } else { 1e-6 }
+    let p0 = samples[lo].origin
+    let p1 = samples[hi].origin
+    let y0 = samples[lo].angles[1]
+    let y1 = samples[hi].angles[1]
+    let pos_tol = if pos_epsilon > 1e-3 { pos_epsilon } else { 1e-3 }
+    let yaw_tol = if yaw_epsilon > 1e-3 { yaw_epsilon } else { 1e-3 }
+
+    // Scan all interior samples for the peak normalized error.
+    let best_idx = lo
+    let best_score = 0.0
+    for idx in lo + 1..hi {
+        let frac = clamp_f64((samples[idx].time_s - t0) / dt, 0.0, 1.0)
+        let interp: [f64; 3] = [
+            p0[0] + (p1[0] - p0[0]) * frac,
+            p0[1] + (p1[1] - p0[1]) * frac,
+            p0[2] + (p1[2] - p0[2]) * frac,
+        ]
+        let pos_err = dist3(samples[idx].origin, interp) / pos_tol
+        let yaw_err = angle_diff_deg(samples[idx].angles[1], lerp_angle_deg(y0, y1, frac)) / yaw_tol
+        let score = if pos_err > yaw_err { pos_err } else { yaw_err }
+        if score > best_score {
+            best_score = score
+            best_idx = idx
+        }
+    }
+    (best_idx, best_score)
+}
+
+/// rdp_decimate_camera_samples simplifies camera track samples and caps the output at max_keys.
+pub fn rdp_decimate_camera_samples(
+    samples: [LiftCameraSample], pos_epsilon: f64 = 2.0, angle_epsilon: f64 = 0.75, fov_epsilon: f64 = 0.5, max_keys: u64 = 96,
+) -> Vec<u64> {
+    // Preserve endpoints for short sequences.
+    let n = samples.len()
+    if n <= 2 { return [i for i in 0..n] }
+    let kept: Set<u64> = Set.new()
+    kept.insert(0)
+    kept.insert(n - 1)
+    let stack: Vec<(u64, u64)> = [(0, n - 1)]
+
+    // Split spans until every interior sample fits within the normalized tolerances.
+    while !stack.is_empty() {
+        let .Some((lo, hi)) = (try stack.pop()).ok() else { break }
+        if hi <= lo + 1 { continue }
+        let worst = worst_camera_sample(samples, lo, hi, pos_epsilon, angle_epsilon, fov_epsilon)
+        if worst > lo {
+            kept.insert(worst)
+            stack.push((lo, worst))
+            stack.push((worst, hi))
+        }
+    }
+
+    // Cap the kept index list uniformly when it exceeds max_keys.
+    let ordered: Vec<u64> = [idx for idx in 0..n if kept.contains(idx)]
+    if ordered.len() <= max_keys { return ordered }
+    let picked = uniform_sample_indices(ordered.len(), max_keys)
+    [ordered[i] for i in picked]
+}
+
+/// worst_camera_sample returns the index with the largest error above 1.0, or lo when none exceed it.
+priv fn worst_camera_sample(
+    samples: [LiftCameraSample], lo: u64, hi: u64, pos_epsilon: f64, angle_epsilon: f64, fov_epsilon: f64,
+) -> u64 {
+    // Compute segment delta and tolerance floors.
+    let p0 = samples[lo]
+    let p1 = samples[hi]
+    let dt = p1.time_s - p0.time_s
+    let pos_tol = if pos_epsilon > 0.1 { pos_epsilon } else { 0.1 }
+    let ang_tol = if angle_epsilon > 0.05 { angle_epsilon } else { 0.05 }
+    let fov_tol = if fov_epsilon > 0.05 { fov_epsilon } else { 0.05 }
+
+    // Evaluate each interior sample across position, angles and FOV.
+    let worst_idx = lo
+    let worst_score = 1.0
+    for i in lo + 1..hi {
+        let pi = samples[i]
+        let u = if dt > 1e-6 { (pi.time_s - p0.time_s) / dt } else { (i - lo).to_f64() / (hi - lo).to_f64() }
+        let interp: [f64; 3] = [
+            p0.position[0] + (p1.position[0] - p0.position[0]) * u,
+            p0.position[1] + (p1.position[1] - p0.position[1]) * u,
+            p0.position[2] + (p1.position[2] - p0.position[2]) * u,
+        ]
+        let pos_err = dist3(pi.position, interp) / pos_tol
+        let e0 = angle_diff_deg(pi.angles[0], lerp_angle_deg(p0.angles[0], p1.angles[0], u))
+        let e1 = angle_diff_deg(pi.angles[1], lerp_angle_deg(p0.angles[1], p1.angles[1], u))
+        let e2 = angle_diff_deg(pi.angles[2], lerp_angle_deg(p0.angles[2], p1.angles[2], u))
+        let ang_err = max3(e0, e1, e2) / ang_tol
+        let fov_err = (pi.fov - (p0.fov + (p1.fov - p0.fov) * u)).abs() / fov_tol
+        let score = max3(pos_err, ang_err, fov_err)
+        if score > worst_score {
+            worst_score = score
+            worst_idx = i
+        }
+    }
+    worst_idx
+}
+
+/// max3 returns the largest of three numbers.
+priv fn max3(a: f64, b: f64, c: f64) -> f64 {
+    let ab = if a > b { a } else { b }
+    if ab > c { ab } else { c }
+}

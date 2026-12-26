@@ -1,0 +1,176 @@
+namespace dolly_camera.object_picker
+
+/// MAX_OBJECTS is the number of objects that a shot can hold.
+pub const MAX_OBJECTS: u64 = 64
+
+/// MAX_PLUMES is the number of plumes that a shot can hold.
+pub const MAX_PLUMES: u64 = 16
+
+/// MAX_FOG_VOLUMES is the number of fog volumes that a shot can hold.
+pub const MAX_FOG_VOLUMES: u64 = 16
+
+/// MAX_RIG_ROWS is the number of rows in the pose block of the game, for all objects together.
+pub const MAX_RIG_ROWS: u64 = 512
+
+/// UID_MAX is the largest uid.
+priv const UID_MAX: u64 = 4294967295
+
+/// CHOOSE_OBJECT is the message when no object is selected.
+priv const CHOOSE_OBJECT: str = "Choose a placed object first"
+
+/// POSES_FULL is the message when the pose block of the game has no room.
+priv const POSES_FULL: str = "The scene holds too many posed bones; reset a pose first"
+
+/// UidLane keeps the uids of people who edit together apart. Each person only gives out uids with the same remainder.
+@derive(Copy, Eq)
+pub struct UidLane {
+    /// lane is the remainder.
+    lane: u64,
+    /// modulus is the number of lanes.
+    modulus: u64,
+}
+
+/// Stage is the part of a project that the Object Picker edits. An edit returns a new stage and leaves the old one alone.
+@derive(Eq)
+pub struct Stage {
+    /// objects are the placed objects.
+    pub objects: Vec<PlacedObject> = [],
+    /// look_at is the uid that the camera turns to, or 0.
+    pub look_at: u32 = 0,
+    /// focus is the uid that the camera focuses on, or 0.
+    pub focus: u32 = 0,
+    /// lane is the lane of this person while several people edit. It is not part of the shot.
+    pub lane: Option<UidLane> = .None,
+}
+
+/// uid_lane returns the lane of a person. Any whole number works, and wraps around.
+pub fn uid_lane(lane: i64, modulus: u64) -> UidLane fails { dolly_camera.CameraError } {
+    if modulus < 2 || modulus > 4096 { fail refused("uid lane modulus must be 2..4096") }
+    let rest = lane % modulus.to_i64()
+    UidLane { lane: (if rest < 0 { rest + modulus.to_i64() } else { rest }).to_u64(), modulus }
+}
+
+/// plume_count returns the number of plumes.
+pub fn Stage.plume_count(stage: Stage) -> u64 { count_of(stage.objects, .Plume) }
+
+/// fog_volume_count returns the number of fog volumes.
+pub fn Stage.fog_volume_count(stage: Stage) -> u64 { count_of(stage.objects, .FogVolume) }
+
+/// count_of returns the number of objects of a kind.
+priv fn count_of(objects: [PlacedObject], kind: ObjectKind) -> u64 {
+    let count: u64 = 0
+    for object in objects { if object.kind() == kind { count += 1 } }
+    count
+}
+
+/// check_plume_room fails when another plume does not fit.
+priv fn check_plume_room(objects: [PlacedObject]) fails { dolly_camera.CameraError } {
+    if count_of(objects, .Plume) >= MAX_PLUMES { fail refused("A shot holds at most $MAX_PLUMES volumetric plumes; delete one before adding another") }
+}
+
+/// check_fog_room fails when another fog volume does not fit.
+priv fn check_fog_room(objects: [PlacedObject]) fails { dolly_camera.CameraError } {
+    if count_of(objects, .FogVolume) >= MAX_FOG_VOLUMES {
+        fail refused("A shot holds at most $MAX_FOG_VOLUMES localized fog volumes; delete one before adding another")
+    }
+}
+
+/// check_object_room fails when another object does not fit.
+priv fn check_object_room(objects: [PlacedObject]) fails { dolly_camera.CameraError } {
+    if objects.len() >= MAX_OBJECTS { fail refused("Place at most $MAX_OBJECTS objects in a shot") }
+}
+
+/// rig_rows_of returns the number of rows that objects take in the pose block of the game.
+priv fn rig_rows_of(objects: [PlacedObject]) -> u64 {
+    let rows: u64 = 0
+    for object in objects { rows += object.rig_rows() }
+    rows
+}
+
+/// place_of returns where a uid is in a list. Uid 0 names nothing.
+priv fn place_of(objects: [PlacedObject], uid: u32) -> Option<u64> {
+    if uid == 0 { return .None }
+    for at in 0..objects.len() { if objects[at].uid == uid { return .Some(at) } }
+    .None
+}
+
+/// highest_uid returns the largest uid in use.
+priv fn highest_uid(objects: [PlacedObject]) -> u64 {
+    let highest: u64 = 0
+    for object in objects { highest = std.num.max(highest, object.uid.to_u64()) }
+    highest
+}
+
+/// next_uid returns the uid for a new object. It is above all others, and in the lane of the person.
+pub fn Stage.next_uid(stage: Stage) -> u32 {
+    let uid = highest_uid(stage.objects) + 1
+    if stage.lane is .Some(own) { uid += (own.lane + own.modulus - uid % own.modulus) % own.modulus }
+    std.num.min(uid, UID_MAX).to_u32()
+}
+
+/// with_uids returns objects that all have their own uid. It keeps the first use of each uid.
+pub fn with_uids(objects: [PlacedObject]) -> Vec<PlacedObject> {
+    let out: Vec<PlacedObject> = []
+    let next = std.num.min(highest_uid(objects) + 1, UID_MAX)
+    for object in objects {
+        let row = object.clone()
+        if row.uid == 0 || place_of(out, row.uid).is_some() {
+            row.uid = next.to_u32()
+            next = std.num.min(next + 1, UID_MAX)
+        }
+        out.push(move row)
+    }
+    out
+}
+
+/// is_held_by reports whether an object rides on another one, directly or through others.
+priv fn is_held_by(objects: [PlacedObject], object: PlacedObject, uid: u32) -> bool {
+    // A chain cannot be longer than the list unless it runs in a circle.
+    let holder = object.holder()
+    for _ in 0..objects.len() + 1 {
+        if holder == 0 { return false }
+        if holder == uid { return true }
+        let .Some(at) = place_of(objects, holder) else { return false }
+        holder = objects[at].holder()
+    }
+    false
+}
+
+/// check fails with the first thing that is wrong with the objects.
+pub fn Stage.check(stage: Stage) fails { dolly_camera.CameraError } {
+    // Check each object by itself.
+    let objects = stage.objects
+    if objects.len() > MAX_OBJECTS { fail refused("A shot can hold at most $MAX_OBJECTS placed objects") }
+    for at in 0..objects.len() {
+        check_object(objects[at], entry_label(at))?
+        if place_of(objects, objects[at].uid) is .Some(first) { if first < at { fail refused("${entry_label(at)} has a duplicate uid") } }
+    }
+
+    // Check the limits.
+    if stage.plume_count() > MAX_PLUMES { fail refused("Placed objects can hold at most $MAX_PLUMES volumetric plumes") }
+    if stage.fog_volume_count() > MAX_FOG_VOLUMES { fail refused("Placed objects can hold at most $MAX_FOG_VOLUMES localized fog volumes") }
+
+    // Check what the objects refer to.
+    for at in 0..objects.len() {
+        let holder = objects[at].holder()
+        if holder == 0 { continue }
+        if place_of(objects, holder).is_none() { fail refused("${entry_label(at)} is parented to an object that is not placed") }
+        if is_held_by(objects, objects[at], objects[at].uid) { fail refused("${entry_label(at)} has a parenting cycle") }
+    }
+    for at in 0..objects.len() {
+        let target = objects[at].pose.look_at
+        if target != 0 && (target == objects[at].uid || place_of(objects, target).is_none()) {
+            fail refused("${entry_label(at)} looks at an object that is not placed")
+        }
+    }
+    if rig_rows_of(objects) > MAX_RIG_ROWS { fail refused("Placed objects can store at most $MAX_RIG_ROWS pose entries across all characters") }
+}
+
+/// entry_label names an object in an error.
+priv fn entry_label(at: u64) -> str { "Placed objects entry $at" }
+
+/// checked returns a changed stage if nothing is wrong with it.
+priv fn checked(move stage: Stage) -> Stage fails { dolly_camera.CameraError } {
+    stage.check()?
+    stage
+}

@@ -1,0 +1,25 @@
+namespace dolly_host.core
+
+/// OsHistoryStore persists render-history.json atomically under app_dir.
+@derive(Eq)
+pub struct OsHistoryStore {
+/// app_dir is the Dolly configuration directory.
+pub app_dir: str,
+}
+
+/// cfg_read_history reads render-history.json when present.
+pub fn OsHistoryStore.cfg_read_history(store: OsHistoryStore) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    let path = core_join(store.app_dir, "render-history.json")
+        try { .Ok(core_read_opt_text(path)?) } catch {
+        std.sys.IoError { path: p, .. } => .Err("Could not read render history: $p"),
+        std.Malformed { .. } => .Err("render-history.json is not valid UTF-8"),
+    }
+}
+
+/// cfg_write_history writes render-history.json durably and atomically.
+pub fn OsHistoryStore.cfg_write_history(mut store: OsHistoryStore, text: str) -> Result<bool, str> needs { std.sys.Fs } {
+    let path = core_join(store.app_dir, "render-history.json")
+        try { core_write_atomic_text(path, text)?; .Ok(true) } catch {
+        std.sys.IoError { path: p, .. } => .Err("Could not write render history: $p"),
+    }
+}

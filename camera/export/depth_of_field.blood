@@ -1,0 +1,146 @@
+namespace dolly_camera
+
+/// DEFAULT_FOCUS is the focus distance of the game's own depth of field, in game units.
+priv const DEFAULT_FOCUS: f64 = 200.0
+/// CRISP_BLUR is the blur at the edge of a range that looks sharp, as a share of the picture's width.
+priv const CRISP_BLUR: f64 = 1.0 / 1500.0
+/// FULL_BLUR is the blur where a range is fully blurry, as a share of the picture's width.
+priv const FULL_BLUR: f64 = 1.0 / 50.0
+/// MODE_NOTE tells the user that a mode of the game's lens is not exported.
+priv const MODE_NOTE: str = "Citadel near-only and far-only modes are exported as normal depth of field."
+/// LENS_NOTE tells the user how blur ranges are exported.
+priv const LENS_NOTE: str = "Native DOF is approximated by a lens: focus and the sharp range follow it, but its blur ramp and ground tilt don't."
+/// RANGE_NOTE tells the user that a blur range is not exported.
+priv const RANGE_NOTE: str = "Native DOF has no blurry range beyond its crisp range, so it isn't exported."
+
+/// DofSettings holds the shot's depth of field variables at one shot time. A switch is on when it is not zero.
+@derive(Eq)
+pub struct DofSettings {
+    /// depth_of_field is r_depth_of_field, the switch for all blur.
+    pub depth_of_field: f64 = 0.0,
+    /// citadel_enable is r_citadel_depthoffield_enable, the switch for the game's lens.
+    pub citadel_enable: f64 = 0.0,
+    /// citadel_aperture is r_citadel_depthoffield_aperture_diameter.
+    pub citadel_aperture: f64 = 0.0,
+    /// citadel_focus is r_citadel_depthoffield_focus_distance, if the shot sets it.
+    pub citadel_focus: Option<f64> = .None,
+    /// citadel_mode is r_citadel_depthoffield_mode, which is zero for a normal lens.
+    pub citadel_mode: f64 = 0.0,
+    /// dof_override is r_dof_override, the switch for blur ranges.
+    pub dof_override: f64 = 0.0,
+    /// ranges is r_dof_override_ranges. All zeros stand for the four separate variables.
+    pub ranges: BlurRanges = BlurRanges { near_blurry: 0.0, near_crisp: 0.0, far_crisp: 0.0, far_blurry: 0.0 },
+    /// separate_ranges holds r_dof_override_near_blurry and its three siblings.
+    pub separate_ranges: BlurRanges = BlurRanges {},
+}
+
+/// BlurRanges holds the distances in game units between which the picture is sharp. The defaults are the game's.
+@derive(Copy, Eq)
+pub struct BlurRanges {
+    /// near_blurry is the distance up to which near things are fully blurry.
+    pub near_blurry: f64 = -100.0,
+    /// near_crisp is the distance from which near things are sharp.
+    pub near_crisp: f64 = 0.0,
+    /// far_crisp is the distance up to which far things are sharp.
+    pub far_crisp: f64 = 180.0,
+    /// far_blurry is the distance from which far things are fully blurry.
+    pub far_blurry: f64 = 2000.0,
+}
+
+/// FocusLens is a lens that blurs what is out of focus.
+@derive(Copy, Eq)
+pub struct FocusLens {
+    /// distance is the focus distance in game units.
+    pub distance: f64,
+    /// aperture is the diameter of the opening in game units. Zero blurs nothing.
+    pub aperture: f64,
+}
+
+/// DepthOfField is the lens of every frame of a take.
+@derive(Eq)
+pub struct DepthOfField {
+    /// lenses holds one lens for each frame, or nothing when no frame has blur.
+    pub lenses: Vec<FocusLens> = [],
+    /// notes tells the user what the lenses leave out, in alphabetical order.
+    pub notes: Vec<str> = [],
+}
+
+/// add_note adds a note once.
+priv fn add_note(mut notes: Vec<str>, note: str) {
+    if !notes.contains(note) { notes.push(note.clone()) }
+}
+
+/// lens returns the lens whose blur comes closest to the ranges, or nothing when they have no blurry part.
+pub fn BlurRanges.lens(ranges: BlurRanges, fov: f64) -> Option<FocusLens> {
+    // A side blurs when its distances are in order.
+    let (near_crisp, far_crisp) = (ranges.near_crisp, ranges.far_crisp)
+    let is_near = 0.0 < ranges.near_blurry && ranges.near_blurry < near_crisp
+    let is_far = 0.0 < far_crisp && far_crisp < ranges.far_blurry
+    if !is_near && !is_far { return .None }
+
+    // A lens blurs at a constant rate over the inverse of the distance.
+    let spread = FULL_BLUR - CRISP_BLUR
+    let (inverse, rate) = if is_near && is_far && near_crisp < far_crisp {
+        let middle = (1.0 / near_crisp + 1.0 / far_crisp) / 2.0
+        (middle, CRISP_BLUR / (1.0 / near_crisp - middle))
+    } else if is_far {
+        let slope = spread / (1.0 / far_crisp - 1.0 / ranges.far_blurry)
+        (1.0 / far_crisp + CRISP_BLUR / slope, slope)
+    } else {
+        let slope = spread / (1.0 / ranges.near_blurry - 1.0 / near_crisp)
+        (1.0 / near_crisp - CRISP_BLUR / slope, slope)
+    }
+
+    // The rate becomes an aperture through the width of the view.
+    let distance = if inverse > 0.0 { (1.0 / inverse).max(1.0).min(1000000.0) } else { 1000000.0 }
+    .Some(FocusLens { distance, aperture: rate * 2.0 * (radians(fov) / 2.0).tan() })
+}
+
+/// frame_lens returns the lens of one frame, or nothing without blur. `pulled` is the distance to a followed target.
+priv fn frame_lens(settings: DofSettings, fov: f64, pulled: Option<f64>, mut notes: Vec<str>) -> Option<FocusLens> {
+    // The game's lens comes first, and a followed target replaces its focus.
+    if settings.depth_of_field == 0.0 { return .None }
+    if settings.citadel_enable != 0.0 && settings.citadel_aperture > 0.0 {
+        if settings.citadel_mode != 0.0 { add_note(mut notes, MODE_NOTE) }
+        if pulled is .Some(distance) { return .Some(FocusLens { distance, aperture: settings.citadel_aperture }) }
+        if settings.citadel_focus.is_none() {
+            add_note(mut notes, "No Citadel focus distance is authored - exported at ${format_significant(DEFAULT_FOCUS, 6)} inches.")
+        }
+        return .Some(FocusLens { distance: (settings.citadel_focus ?? DEFAULT_FOCUS).max(1.0), aperture: settings.citadel_aperture })
+    }
+
+    // Blur ranges come second.
+    if settings.dof_override == 0.0 { return .None }
+    let r = settings.ranges
+    let is_unset = r.near_blurry == 0.0 && r.near_crisp == 0.0 && r.far_crisp == 0.0 && r.far_blurry == 0.0
+    let lens = (if is_unset { settings.separate_ranges } else { r }).lens(fov)
+    add_note(mut notes, if lens.is_some() { LENS_NOTE } else { RANGE_NOTE })
+    lens
+}
+
+/// depth_of_field returns the lens of every frame. `settings_at` returns the variables at a shot time and is called once per frame.
+/// `pulls` holds the smoothed distance to the followed target in each frame, or is empty when the focus follows nothing.
+/// A frame without blur keeps the nearest earlier focus with a closed aperture, so that the focus never jumps.
+pub fn depth_of_field(frames: [TakeFrame], settings_at: (f64) -> DofSettings, pulls: [Option<f64>]) -> DepthOfField {
+    // Find each frame's lens.
+    let notes: Vec<str> = []
+    let found: Vec<Option<FocusLens>> = []
+    let focus: Option<f64> = .None
+    for index in 0..frames.len() {
+        let pulled: Option<f64> = if index < pulls.len() { pulls[index] } else { .None }
+        let lens = frame_lens(settings_at(frames[index].phase.max(0.0)), frames[index].fov, pulled, mut notes)
+        if focus.is_none() && lens is .Some(first) { focus = .Some(first.distance) }
+        found.push(lens)
+    }
+    notes.sort()
+    let .Some(distance) = focus else { return DepthOfField { notes: move notes } }
+
+    // Close the aperture where there is none.
+    let lenses: Vec<FocusLens> = []
+    for lens in found {
+        let next = lens ?? FocusLens { distance, aperture: 0.0 }
+        distance = next.distance
+        lenses.push(next)
+    }
+    DepthOfField { lenses: move lenses, notes: move notes }
+}

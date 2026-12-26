@@ -1,0 +1,122 @@
+namespace dolly_anim.timeline
+
+/// TIME is the range of a time in seconds.
+pub const TIME: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 300.0 }
+/// DURATION is the range of the length of a timeline in seconds.
+pub const DURATION: dolly_anim.Range = dolly_anim.Range { low: 1.0, high: 300.0 }
+/// MAX_STRIPS is the most clip strips that the block has room for.
+pub const MAX_STRIPS: u64 = 64
+/// MAX_POSE_KEYS is the most pose keys that the block has room for.
+pub const MAX_POSE_KEYS: u64 = 128
+/// MAX_MOVE_KEYS is the most move keys that the block has room for.
+pub const MAX_MOVE_KEYS: u64 = dolly_anim.constraints.MAX_MOVE_KEYS
+/// MAX_POSE_ROWS is the most rows that all pose keys may need together.
+pub const MAX_POSE_ROWS: u64 = 2048
+/// SHORTEST_PLAYBACK is the length in seconds up to which the content is a single moment, which cannot be played.
+priv const SHORTEST_PLAYBACK: f64 = 1e-3
+
+/// Timeline is the animation of a shot. Its functions return a new timeline, so the caller can keep the old one to undo an edit.
+@derive(Eq)
+pub struct Timeline {
+    /// duration is the length in seconds.
+    pub duration: f64 = 15.0,
+    /// loops reports whether playback starts over at the end.
+    pub loops: bool = true,
+    /// strips holds the clips that play on characters.
+    pub strips: Vec<Strip> = [],
+    /// poses holds the pose keys of characters in any order.
+    pub poses: Vec<PoseKey> = [],
+    /// moves holds the move keys of objects in any order.
+    pub moves: Vec<MoveKey> = [],
+    /// cues holds the particle effects. They reach the game in their own block.
+    pub cues: Vec<dolly_anim.fx.Cue> = [],
+    /// constraints holds the constraints between objects. They reach the game in their own block.
+    pub constraints: Vec<dolly_anim.constraints.Constraint> = [],
+}
+
+/// is_empty reports whether the timeline animates nothing.
+pub fn Timeline.is_empty(timeline: Timeline) -> bool {
+    timeline.strips.is_empty() && timeline.poses.is_empty() && timeline.moves.is_empty() && timeline.cues.is_empty() && timeline.constraints.is_empty()
+}
+
+/// checked returns the timeline in its saved form. It fails when a part is out of range or there are too many.
+/// A shot does not save the settings of an empty timeline, so they return to the defaults.
+pub fn Timeline.checked(timeline: Timeline) -> Timeline fails { TimelineError } {
+    // Check the length and the counts.
+    let out = Timeline { duration: setting(timeline.duration, DURATION, "Anim timeline duration")?, loops: timeline.loops }
+    check_count(timeline.strips.len(), MAX_STRIPS, "clips")?
+    check_count(timeline.poses.len(), MAX_POSE_KEYS, "poses")?
+    check_count(timeline.moves.len(), MAX_MOVE_KEYS, "moves")?
+
+    // Check each strip and key.
+    let total: u64 = 0
+    for at in 0..timeline.strips.len() { out.strips.push(checked_strip(timeline.strips[at], "Anim timeline clip $at")?) }
+    for at in 0..timeline.poses.len() {
+        let (key, rows) = checked_pose_key(timeline.poses[at], "Anim timeline pose $at")?
+        out.poses.push(key)
+        total += rows
+    }
+    for at in 0..timeline.moves.len() { out.moves.push(checked_move_key(timeline.moves[at], "Anim timeline move $at")?) }
+
+    // Check the cues and constraints.
+    out.cues = checked_cues(timeline.cues)?
+    out.constraints = checked_constraints(timeline.constraints)?
+
+    // Compare the keys with one another.
+    check_twins(out.poses)?
+    check_twins(out.moves)?
+    if total > MAX_POSE_ROWS { fail invalid("Anim timeline pose keys hold too many bones") }
+    if out.is_empty() { Timeline {} } else { out }
+}
+
+/// check_count fails when a list is too long for the block.
+priv fn check_count(count: u64, limit: u64, name: str) fails { TimelineError } {
+    if count > limit { fail invalid("Anim timeline holds at most $limit $name") }
+}
+
+/// checked_cues returns the cues in their saved form.
+priv fn checked_cues(cues: [dolly_anim.fx.Cue]) -> Vec<dolly_anim.fx.Cue> fails { TimelineError } {
+    try { dolly_anim.fx.checked(cues)? } catch { dolly_anim.fx.CueError { message } => fail invalid(message) }
+}
+
+/// checked_constraints returns the constraints in their saved form.
+priv fn checked_constraints(items: [dolly_anim.constraints.Constraint]) -> Vec<dolly_anim.constraints.Constraint> fails { TimelineError } {
+    try { dolly_anim.constraints.checked(items)? } catch { dolly_anim.constraints.ConstraintError { message } => fail invalid(message) }
+}
+
+/// content_end returns when the last strip, key, cue or constraint key ends, but never more than the duration.
+pub fn Timeline.content_end(timeline: Timeline) -> f64 {
+    // Start with the cues and constraints.
+    let end = std.num.max(dolly_anim.fx.content_end(timeline.cues), dolly_anim.constraints.content_end(timeline.constraints))
+
+    // Add the strips and keys.
+    for strip in timeline.strips { end = std.num.max(end, strip.end()) }
+    for key in timeline.poses { end = std.num.max(end, key.time) }
+    for key in timeline.moves { end = std.num.max(end, key.time) }
+    std.num.min(end, timeline.duration)
+}
+
+/// playback_end returns when playback stops or starts over: at the end of the content, or at the duration when the content is a single moment.
+pub fn Timeline.playback_end(timeline: Timeline) -> f64 {
+    let end = timeline.content_end()
+    if end > SHORTEST_PLAYBACK { end } else { timeline.duration }
+}
+
+/// wrapped_time returns a time of a clock that keeps running as a time from zero to a duration. It starts over or stops at the end.
+pub fn wrapped_time(time: f64, duration: f64, loops: bool) -> f64 {
+    // Stop at the end.
+    if !time.is_finite() || !(duration > 0.0) { return 0.0 }
+    if !loops { return std.num.clamp(time, 0.0f64, duration) }
+
+    // Start over at the end.
+    let rest = time % duration
+    if rest < 0.0 { rest + duration } else { rest }
+}
+
+/// seek_time returns the time that a user asked for. Unlike a running clock, it may be the very end of a looping timeline.
+pub fn seek_time(time: f64, duration: f64, loops: bool) -> f64 {
+    if time >= 0.0 && time <= duration && duration > 0.0 { time } else { wrapped_time(time, duration, loops) }
+}
+
+/// grown returns the duration, or the next whole second after the end of the content when that is later.
+priv fn grown(duration: f64, end: f64) -> f64 { if end > duration { std.num.clamp(std.f64.ceil(end - 1e-4), DURATION.low, DURATION.high) } else { duration } }

@@ -1,0 +1,272 @@
+namespace dolly_bridge
+
+/// FORMULA_LIMIT is the length limit of a formula in characters.
+priv const FORMULA_LIMIT: u64 = 120
+/// FORMULA_DEPTH is how many operations may be nested in each other.
+priv const FORMULA_DEPTH: u64 = 12
+
+/// Operation is one step of a formula, whose operands are the numbers of earlier steps.
+priv enum Operation {
+    /// Number is a constant.
+    Number(f64),
+    /// Name is a variable or the name of a function.
+    Name(str),
+    /// Same is a number with a plus sign.
+    Same(u64),
+    /// Negative is a number with a minus sign.
+    Negative(u64),
+    /// Add is a sum.
+    Add(u64, u64),
+    /// Subtract is a difference.
+    Subtract(u64, u64),
+    /// Multiply is a product.
+    Multiply(u64, u64),
+    /// Divide is a quotient.
+    Divide(u64, u64),
+    /// Call applies a function to one or two numbers.
+    Call(u64, Vec<u64>),
+}
+
+/// Formula is a parsed formula.
+priv struct Formula {
+    /// text is the source.
+    text: str,
+    /// at is the offset of the next character.
+    at: u64 = 0,
+    /// open is the number of open parentheses, inside which lines may break.
+    open: u64 = 0,
+    /// steps lists the operations so that operands come first.
+    steps: Vec<Operation> = [],
+}
+
+/// unsupported is the refusal of anything but simple arithmetic.
+priv fn unsupported() -> BridgeError { refused("Unsupported syntax in camera math expression.") }
+
+/// is_name_byte reports whether a byte may continue a name.
+priv fn is_name_byte(byte: u8) -> bool { std.text.is_ascii_alpha(byte) || is_ascii_digit(byte) || byte == '_' || byte >= 0x80 }
+
+/// peek skips spaces and returns the next byte, or zero at the end.
+priv fn peek(mut formula: Formula) -> u8 {
+    while formula.at < formula.text.len() {
+        let byte = formula.text.byte(formula.at)
+        let is_space = byte == ' ' || byte == 9 || byte == 12 || (formula.open > 0 && (byte == 10 || byte == 13))
+        if !is_space { return byte }
+        formula.at += 1
+    }
+    0
+}
+
+/// add_step appends an operation and returns its number.
+priv fn add_step(mut formula: Formula, move step: Operation) -> u64 {
+    formula.steps.push(move step)
+    formula.steps.len() - 1
+}
+
+/// parse_sum reads terms joined by plus and minus.
+priv fn parse_sum(mut formula: Formula) -> u64 fails { BridgeError } {
+    let left = parse_product(mut formula)?
+    loop {
+        let sign = peek(mut formula)
+        if sign != '+' && sign != '-' { return left }
+        formula.at += 1
+        let right = parse_product(mut formula)?
+        left = add_step(mut formula, if sign == '+' { Operation.Add(left, right) } else { Operation.Subtract(left, right) })
+    }
+}
+
+/// parse_product reads factors joined by times and divide.
+priv fn parse_product(mut formula: Formula) -> u64 fails { BridgeError } {
+    let left = parse_signed(mut formula)?
+    loop {
+        // A doubled sign is a power or a whole division.
+        let sign = peek(mut formula)
+        if sign != '*' && sign != '/' { return left }
+        formula.at += 1
+        if formula.at < formula.text.len() && formula.text.byte(formula.at) == sign { fail unsupported() }
+
+        // Join the factors from the left.
+        let right = parse_signed(mut formula)?
+        left = add_step(mut formula, if sign == '*' { Operation.Multiply(left, right) } else { Operation.Divide(left, right) })
+    }
+}
+
+/// parse_signed reads a factor with any number of signs before it.
+priv fn parse_signed(mut formula: Formula) -> u64 fails { BridgeError } {
+    // The sign nearest to the factor applies first.
+    let sign = peek(mut formula)
+    if sign != '+' && sign != '-' { return parse_call(mut formula)? }
+    formula.at += 1
+    let operand = parse_signed(mut formula)?
+    add_step(mut formula, if sign == '+' { Operation.Same(operand) } else { Operation.Negative(operand) })
+}
+
+/// parse_call reads a factor and the arguments that it is called with, if any.
+priv fn parse_call(mut formula: Formula) -> u64 fails { BridgeError } {
+    let left = parse_atom(mut formula)?
+    while peek(mut formula) == '(' {
+        // Read the arguments, which may end with a comma.
+        formula.at += 1
+        formula.open += 1
+        let arguments: Vec<u64> = []
+        while peek(mut formula) != ')' {
+            arguments.push(parse_sum(mut formula)?)
+            if peek(mut formula) == ',' { formula.at += 1 } else if peek(mut formula) != ')' { fail unsupported() }
+        }
+
+        // Call what came before them.
+        formula.at += 1
+        formula.open -= 1
+        left = add_step(mut formula, Operation.Call(left, move arguments))
+    }
+    left
+}
+
+/// parse_atom reads a number, a name, or a formula in parentheses.
+priv fn parse_atom(mut formula: Formula) -> u64 fails { BridgeError } {
+    // Parentheses leave no step of their own.
+    let first = peek(mut formula)
+    if first == '(' {
+        formula.at += 1
+        formula.open += 1
+        let inner = parse_sum(mut formula)?
+        if peek(mut formula) != ')' { fail unsupported() }
+        formula.at += 1
+        formula.open -= 1
+        return inner
+    }
+
+    // The rest are single words.
+    if is_ascii_digit(first) || first == '.' { return parse_constant(mut formula)? }
+    if !is_name_byte(first) { fail unsupported() }
+    let start = formula.at
+    while formula.at < formula.text.len() && is_name_byte(formula.text.byte(formula.at)) { formula.at += 1 }
+    let name = formula.text[start..formula.at].clone()
+    add_step(mut formula, Operation.Name(name))
+}
+
+/// skip_number_digits moves past decimal digits and returns how many there were.
+priv fn skip_number_digits(mut formula: Formula) -> u64 {
+    let start = formula.at
+    while formula.at < formula.text.len() && is_ascii_digit(formula.text.byte(formula.at)) { formula.at += 1 }
+    formula.at - start
+}
+
+/// next_is reports whether the next byte is one of two, without skipping spaces.
+priv fn next_is(formula: Formula, first: u8, second: u8) -> bool {
+    formula.at < formula.text.len() && (formula.text.byte(formula.at) == first || formula.text.byte(formula.at) == second)
+}
+
+/// parse_constant reads a decimal number.
+priv fn parse_constant(mut formula: Formula) -> u64 fails { BridgeError } {
+    // Read the digits around the point.
+    let start = formula.at
+    let whole = skip_number_digits(mut formula)
+    let is_integer = !next_is(formula, '.', '.')
+    if !is_integer {
+        formula.at += 1
+        if whole + skip_number_digits(mut formula) == 0 { fail unsupported() }
+    }
+
+    // Read the exponent.
+    let has_exponent = next_is(formula, 'e', 'E')
+    if has_exponent {
+        formula.at += 1
+        if next_is(formula, '+', '-') { formula.at += 1 }
+        if skip_number_digits(mut formula) == 0 { fail unsupported() }
+    }
+
+    // A name must not follow, and a whole number must not start with a zero unless it is zero.
+    let text = formula.text[start..formula.at].clone()
+    if formula.at < formula.text.len() && (is_name_byte(formula.text.byte(formula.at)) || formula.text.byte(formula.at) == '.') { fail unsupported() }
+    let has_leading_zero = is_integer && !has_exponent && text.starts_with("0") && !std.bytes.of_str(text).all({ byte => byte == '0' })
+    if has_leading_zero { fail unsupported() }
+    add_step(mut formula, Operation.Number(std.num.parse_f64(text) ?? std.f64.INFINITY))
+}
+
+/// FormulaTime is the moment at which a formula is evaluated.
+@derive(Copy)
+priv struct FormulaTime {
+    /// t is the time in seconds.
+    t: f64,
+    /// u is the fraction of the shot that has passed.
+    u: f64,
+}
+
+/// variable returns the value of a name.
+priv fn variable(name: str, time: FormulaTime) -> f64 fails { BridgeError } {
+    match name {
+        "t" => time.t,
+        "u" => time.u,
+        "pi" => std.f64.PI,
+        "tau" => std.f64.PI * 2.0,
+        _ => { fail refused("Unsupported identifier: ${name}") },
+    }
+}
+
+/// apply_function returns the result of a named function.
+priv fn apply_function(name: str, arguments: [f64]) -> f64 fails { BridgeError } {
+    // Two functions compare two numbers.
+    let first = arguments[0]
+    if arguments.len() == 2 {
+        if name == "min" { return if arguments[1] < first { arguments[1] } else { first } }
+        if name == "max" { return if arguments[1] > first { arguments[1] } else { first } }
+        fail refused("Unsupported function call arguments.")
+    }
+
+    // The others take one, and an angle must be finite.
+    if name == "abs" { return first.abs() }
+    if name == "sqrt" { return if first > 0.0 { first.sqrt() } else { 0.0 } }
+    if first.is_infinite() || name == "min" || name == "max" { fail refused("Unsupported function call arguments.") }
+    match name {
+        "sin" => first.sin(),
+        "cos" => first.cos(),
+        _ => first.tan(),
+    }
+}
+
+/// evaluate returns the value of a step that is nested `depth` deep.
+priv fn evaluate(formula: Formula, step: u64, time: FormulaTime, depth: u64) -> f64 fails { BridgeError } {
+    if depth > FORMULA_DEPTH { fail refused("Expression nesting too deep.") }
+    match formula.steps[step] {
+        .Number(value) => value,
+        .Name(name) => variable(name, time)?,
+        .Same(a) => evaluate(formula, a, time, depth + 1)?,
+        .Negative(a) => -evaluate(formula, a, time, depth + 1)?,
+        .Add(a, b) => evaluate(formula, a, time, depth + 1)? + evaluate(formula, b, time, depth + 1)?,
+        .Subtract(a, b) => evaluate(formula, a, time, depth + 1)? - evaluate(formula, b, time, depth + 1)?,
+        .Multiply(a, b) => evaluate(formula, a, time, depth + 1)? * evaluate(formula, b, time, depth + 1)?,
+        .Divide(a, b) => divide(evaluate(formula, a, time, depth + 1)?, evaluate(formula, b, time, depth + 1)?),
+        .Call(function, arguments) => {
+            // Only a known function can be called, with one or two numbers.
+            let .Name(name) = formula.steps[function] else { fail unsupported() }
+            if !["sin", "cos", "tan", "abs", "min", "max", "sqrt"].any({ known => known == name }) { fail unsupported() }
+            if arguments.is_empty() || arguments.len() > 2 { fail refused("Unsupported function call arguments.") }
+
+            // Evaluate its arguments first.
+            let values: Vec<f64> = []
+            for argument in arguments { values.push(evaluate(formula, argument, time, depth + 1)?) }
+            apply_function(name, values)?
+        },
+    }
+}
+
+/// divide returns a quotient, or zero when the divisor is almost zero.
+priv fn divide(a: f64, b: f64) -> f64 { if b.abs() > 0.000000001 { a / b } else { 0.0 } }
+
+/// evaluate_formula returns the value of a person's formula at `time` seconds of a shot, held to -1000 through 1000.
+/// A formula uses the time `t`, the fraction `u` of the shot, `pi`, `tau`, arithmetic, and sin, cos, tan, abs, min, max, and sqrt.
+/// Numbers are decimal, without separators. A result that is not finite becomes zero.
+pub fn evaluate_formula(text: str, time: f64, duration: f64) -> f64 fails { BridgeError } {
+    // Parse all of the text.
+    let source = text.trim().clone()
+    let length: u64 = 0
+    for _ in source.chars() { length += 1 }
+    if length == 0 || length > FORMULA_LIMIT { fail refused("Expression must be 1..120 characters.") }
+    let formula = Formula { text: source }
+    let root = parse_sum(mut formula)?
+    if peek(mut formula) != 0 || formula.at < formula.text.len() { fail unsupported() }
+
+    // Evaluate it.
+    let value = evaluate(formula, root, FormulaTime { t: time, u: time / duration.max(0.000001) }, 1)?
+    if value.is_finite() { value.min(1000.0).max(-1000.0) } else { 0.0 }
+}

@@ -1,0 +1,15 @@
+namespace dolly_replay.catalog
+
+/// Kill is the death of one player.
+@derive(Copy, Eq, Hash)
+pub struct Kill {
+    /// tick is when the player died.
+    pub tick: i64,
+    /// killer is the number of the player who killed, or zero for anything else that did.
+    pub killer: i64,
+    /// victim is the number of the player who died.
+    pub victim: i64,
+}
+
+/// is_credited says whether one player killed another.
+pub fn Kill.is_credited(kill: Kill) -> bool { kill.killer != 0 && kill.killer != kill.victim }

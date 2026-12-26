@@ -1,0 +1,131 @@
+namespace dolly_ui.shell
+
+/// CLOCK is a shot of 20 seconds that starts at tick 1000.
+priv const CLOCK: ShotClock = ShotClock { duration: 20.0, has_keys: true, start_tick: 1000 }
+
+/// LIVE is a connected app with a live replay.
+priv const LIVE: PlaybackStatus = PlaybackStatus { is_connected: true, is_replay_live: true }
+
+/// error_of returns the message of a refused time or speed.
+priv fn error_of<T>(answer: Result<T, str>) -> str {
+    match answer {
+        .Ok(_) => "",
+        .Err(message) => message.clone(),
+    }
+}
+
+test "the slider reaches the end of the shot and gives an empty shot ten seconds" {
+    let empty = ShotClock {}
+    assert empty.limit_for(0.0) == 10.0 && empty.limit_for(12.5) == 12.5
+    assert (ShotClock { duration: 30.0 }).limit_for(12.5) == 30.0
+    assert CLOCK.limit_for(5.0) == 20.0 && CLOCK.limit_for(50.0) == 20.0
+    assert (ShotClock { duration: 0.25, has_keys: true }).limit_for(9.0) == 1.0
+    assert (ShotClock { duration: -4.0, has_keys: true }).limit_for(0.0) == 1.0
+}
+
+test "a drag shows ticks of a live replay" {
+    // A move of the slider without the pointer changes only the field.
+    let card = PlaybackCard {}
+    assert card.slide(1.23456, CLOCK, LIVE).is_none()
+    assert card.time == 1.23456 && card.time_field == "1.235"
+
+    // A half goes to the even tick.
+    card.press()
+    assert card.slide(0.5078125, CLOCK, LIVE) == .Some(1032) && card.slide(0.5234375, CLOCK, LIVE) == .Some(1034)
+    assert card.slide(2.0, CLOCK, LIVE) == .Some(1128) && card.time_field == "2"
+
+    // Playback and a replay that is not live show none.
+    assert card.slide(2.0, CLOCK, PlaybackStatus { is_playing: true, is_replay_live: true }).is_none()
+    assert card.slide(2.0, CLOCK, PlaybackStatus { is_connected: true }).is_none()
+    card.release()
+    assert card.slide(3.0, CLOCK, LIVE).is_none() && !card.is_dragging
+}
+
+test "playback moves the slider unless the person holds it" {
+    let card = PlaybackCard {}
+    let playing = PlaybackStatus { is_playing: true }
+    card.follow(4.0, CLOCK, LIVE)
+    assert card.time == 0.0
+    card.follow(4.123456789012, CLOCK, playing)
+    assert card.time == 4.123456789012 && card.time_field == "4.12345679" && card.limit == 20.0
+    card.press()
+    card.follow(5.0, CLOCK, playing)
+    assert card.time == 4.123456789012
+}
+
+test "a typed time moves the slider or says what is wrong" {
+    let card = PlaybackCard {}
+    card.time_field = " 2.50 "
+    assert card.read_time(CLOCK) == .Ok(2.5) && card.time == 2.5 && card.time_field == "2.5" && card.limit == 20.0
+    let texts: [str; 3] = ["x", "inf", "-1"]
+    let errors: [str; 3] = ["Shot time must be a number.", "Shot time must be finite.", "Shot time must be non-negative."]
+    for at in 0..3 {
+        card.time_field = texts[at].clone()
+        assert error_of(card.read_time(CLOCK)) == errors[at]
+        assert card.time == 2.5 && card.time_field == texts[at]
+    }
+}
+
+test "the speed field keeps what the person typed when the app says the same" {
+    let card = PlaybackCard {}
+    card.speed_field = "0.5"
+    card.show_speed("0.5")
+    assert card.speed_field == "0.5" && card.speed() == "0.5"
+    card.show_speed(" 2 ")
+    assert card.speed_field == "2x" && card.speed() == "2"
+}
+
+test "a new speed goes to the game when it can" {
+    let card = PlaybackCard {}
+    for text in SPEEDS {
+        card.speed_field = speed_label(text)
+        assert card.new_speed(LIVE).is_some()
+    }
+    assert card.new_speed(LIVE) == .Some(4.0)
+    assert card.new_speed(PlaybackStatus { is_connected: true, is_busy: true }).is_none() && card.new_speed(PlaybackStatus {}).is_none()
+    for text in ["", "fast", "0.049", "4.01x", "inf"] {
+        card.speed_field = text.clone()
+        assert card.new_speed(LIVE).is_none()
+    }
+}
+
+test "play takes the options of the card" {
+    let card = PlaybackCard {}
+    assert card.play() == .Ok(PlayRequest { start: 0.0, speed: 1.0, rate: 120, is_frozen: false, hides_hud: true, smoothing: .Balanced })
+    card.choose_rate(30)
+    card.choose_rate(50)
+    card.smoothing = .Off
+    card.is_frozen = true
+    card.hides_hud = false
+    card.speed_field = "0.05x"
+    assert card.play() == .Ok(PlayRequest { start: 0.0, speed: 0.05, rate: 30, is_frozen: true, hides_hud: false, smoothing: .Off })
+
+    // Say what is wrong with the speed.
+    card.speed_field = "5x"
+    assert error_of(card.play()) == "Playback speed must be between 0.05 and 4."
+    card.speed_field = "x"
+    assert error_of(card.play()) == "Playback speed must be a number."
+}
+
+test "the smoothing choices have names and lengths" {
+    let names: Vec<str> = ["${choice.title()} ${choice.window_ms()}" for choice in SMOOTHINGS]
+    assert std.text.join(names, ", ") == "Off 0, Light 80, Balanced 160, Strong 280"
+}
+
+test "each state of the app turns off its controls" {
+    let all = PlaybackControls { can_set_speed: true, can_smooth: true, shows_smoothing: true, can_seek: true }
+    assert (PlaybackStatus {}).controls() == all
+    assert (PlaybackStatus { is_busy: true }).controls() == PlaybackControls { can_set_speed: false, ..all }
+    assert (PlaybackStatus { is_playing: true }).controls() == PlaybackControls { can_set_speed: false, can_smooth: false, ..all }
+    assert (PlaybackStatus { is_native: true }).controls() == PlaybackControls { can_smooth: false, shows_smoothing: false, ..all }
+    assert (PlaybackStatus { is_on_stage: true }).controls() == PlaybackControls { can_seek: false, ..all }
+}
+
+test "the card grows with its options" {
+    let card = PlaybackCard {}
+    let native = PlaybackStatus { is_native: true }
+    assert card.height(PlaybackStatus {}, 1.0) == 103
+    card.is_open = true
+    assert card.height(PlaybackStatus {}, 1.0) == 216 && card.height(native, 1.0) == 176 && card.height(PlaybackStatus {}, 2.0) == 432
+    assert tick_label(.Some(1234)) == "Replay tick 1,234" && tick_label(.None) == ""
+}

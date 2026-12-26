@@ -1,0 +1,71 @@
+namespace dolly_replay.microdemo
+
+/// Edit replaces a field of an encoded message.
+@derive(Eq)
+priv struct Edit {
+    /// number is the number of the field.
+    priv number: u64,
+    /// field is the new field with its tag, or no bytes to remove the field.
+    priv field: Vec<u8> = [],
+}
+
+/// set_number returns the edit that stores a number.
+priv fn set_number(number: u64, value: u64) -> Edit {
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut out, number, value)
+    Edit { number, field: std.bytes.Bytes.into_vec(move out) }
+}
+
+/// set_bytes returns the edit that stores bytes, text or a message.
+priv fn set_bytes(number: u64, value: [u8]) -> Edit {
+    let out = std.bytes.Bytes.with_capacity(value.len() + 8)
+    dolly_replay.wire.push_bytes_field(mut out, number, value)
+    Edit { number, field: std.bytes.Bytes.into_vec(move out) }
+}
+
+/// set_f32 returns the edit that stores a float.
+priv fn set_f32(number: u64, value: f32) -> Edit {
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_f32_field(mut out, number, value)
+    Edit { number, field: std.bytes.Bytes.into_vec(move out) }
+}
+
+/// edit_message returns a copy of a message with some fields replaced. The edits must be in the order of their numbers.
+/// Every other field keeps its bytes. The fields stay in order if they were.
+priv fn edit_message(data: [u8], edits: [Edit]) -> Vec<u8> fails { dolly_replay.wire.WireError } {
+    // A new field goes before the first field with a higher number.
+    let out = std.bytes.Bytes.with_capacity(data.len() + 32)
+    let next: u64 = 0
+    let at: u64 = 0
+    while at < data.len() {
+        let field = dolly_replay.wire.read_field(data, at)?
+        while next < edits.len() && edits[next].number <= field.number {
+            out.push_bytes(edits[next].field)
+            next += 1
+        }
+        if !is_edited(edits, field.number) { out.push_bytes(data[at..field.end]) }
+        at = field.end
+    }
+
+    // The others go to the end.
+    for i in next..edits.len() { out.push_bytes(edits[i].field) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// is_edited says whether an edit replaces a field.
+priv fn is_edited(edits: [Edit], number: u64) -> bool {
+    for edit in edits { if edit.number == number { return true } }
+    false
+}
+
+/// keep_fields returns a message with only some fields of another one.
+priv fn keep_fields(data: [u8], numbers: [u64]) -> Vec<u8> fails { dolly_replay.wire.WireError } {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < data.len() {
+        let field = dolly_replay.wire.read_field(data, at)?
+        for number in numbers { if number == field.number { out.push_bytes(data[at..field.end]) } }
+        at = field.end
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

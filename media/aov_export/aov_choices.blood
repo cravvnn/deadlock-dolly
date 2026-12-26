@@ -1,0 +1,67 @@
+namespace dolly_media.aov_export
+
+/// NormalChoice is where the normals of a take come from.
+@derive(Copy, Eq)
+pub enum NormalChoice {
+    /// Off writes no normals.
+    Off,
+    /// WorldSpace uses the normals that the game drew.
+    WorldSpace,
+    /// DepthGeometric makes normals from depth.
+    DepthGeometric,
+}
+
+/// AovChoices is what the project asks of the EXR passes. The project's own type has the same choices.
+@derive(Copy, Eq)
+pub struct AovChoices {
+    /// beauty_hdr keeps the picture before tone mapping.
+    pub beauty_hdr: bool = false,
+    /// players_hdr keeps the players alone.
+    pub players_hdr: bool = false,
+    /// normals is the source of the normals.
+    pub normals: NormalChoice = .Off,
+    /// emission keeps the light that surfaces give off.
+    pub emission: bool = false,
+    /// shadows makes the shadow pass.
+    pub shadows: bool = false,
+    /// includes_ao says that the shadow pass also holds ambient occlusion.
+    pub includes_ao: bool = false,
+    /// compression is how the files are compressed.
+    pub compression: dolly_media.aov_export.exr_io.ExrCompression = .Zip,
+    /// multipart also joins the passes into one file for each frame.
+    pub multipart: bool = false,
+    /// crypto_hero exports the hero Cryptomatte v1.2.0 layer.
+    pub crypto_hero: bool = false,
+    /// crypto_object exports the object Cryptomatte v1.2.0 layer.
+    pub crypto_object: bool = false,
+    /// crypto_material exports the material Cryptomatte v1.2.0 layer.
+    pub crypto_material: bool = false,
+    /// shutter_linear integrates motion blur in scene-linear HDR before tonemapping.
+    pub shutter_linear: bool = false,
+    /// shutter_profile selects the weighting profile across the open shutter window.
+    pub shutter_profile: dolly_media.video.ShutterProfile = .Box,
+    /// shutter_centered centers the open shutter window inside the frame interval.
+    pub shutter_centered: bool = false,
+    /// odt_mode selects the output display transform applied after linear integration.
+    pub odt_mode: dolly_media.video.OdtMode = .Deadlock,
+    /// lut_shaper selects the shaper curve applied before custom LUT lookup.
+    pub lut_shaper: dolly_media.video.LutShaper = .Srgb,
+}
+
+/// any_crypto says whether any Cryptomatte v1.2.0 layer is enabled.
+pub fn AovChoices.any_crypto(c: AovChoices) -> bool { c.crypto_hero || c.crypto_object || c.crypto_material }
+
+/// has_cinema_craft_fields says whether any Cryptomatte, linear shutter, ODT, or LUT shaper option differs from default.
+pub fn AovChoices.has_cinema_craft_fields(c: AovChoices) -> bool {
+    c.any_crypto()
+        || c.shutter_linear
+        || c.shutter_profile != .Box
+        || c.shutter_centered
+        || c.odt_mode != .Deadlock
+        || c.lut_shaper != .Srgb
+}
+
+/// is_any says whether there is any pass.
+pub fn AovChoices.is_any(c: AovChoices) -> bool {
+    c.beauty_hdr || c.players_hdr || c.normals != .Off || c.emission || c.shadows || c.any_crypto()
+}

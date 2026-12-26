@@ -1,0 +1,153 @@
+namespace dolly_replay.lift.stream_client
+
+/// STREAM_ABI is the expected replay server control and ring protocol version.
+pub const STREAM_ABI: u32 = 1
+/// STREAM_MAGIC identifies a valid mapped shared-memory ring header.
+pub const STREAM_MAGIC: [u8; 8] = [0x44, 0x4C, 0x59, 0x52, 0x53, 0x4D, 0x30, 0x31]
+/// STREAM_HEADER_BYTES is the fixed size of the ring header in bytes.
+pub const STREAM_HEADER_BYTES: u64 = 4096
+/// NO_TICK represents an unset tick field in the ring header.
+pub const NO_TICK: u32 = 0xFFFFFFFF
+
+/// FLAG_SERVER_READY indicates the replay server finished initialization.
+pub const FLAG_SERVER_READY: u32 = 1 << 0
+/// FLAG_STREAM_ATTACHED indicates the game attached to the ring.
+pub const FLAG_STREAM_ATTACHED: u32 = 1 << 1
+/// FLAG_PAUSED indicates playback is paused.
+pub const FLAG_PAUSED: u32 = 1 << 2
+/// FLAG_LOCKSTEP_EXPORT indicates frame-locked export mode is active.
+pub const FLAG_LOCKSTEP_EXPORT: u32 = 1 << 3
+/// FLAG_CLOSING indicates the server is shutting down.
+pub const FLAG_CLOSING: u32 = 1 << 4
+/// FLAG_CLIENT_DETACHED indicates the game detached from the ring.
+pub const FLAG_CLIENT_DETACHED: u32 = 1 << 5
+/// FLAG_AT_END indicates playback reached the end of the replay.
+pub const FLAG_AT_END: u32 = 1 << 6
+/// FLAG_ARMED indicates the stream is armed for attach.
+pub const FLAG_ARMED: u32 = 1 << 7
+/// FLAG_SEEKING indicates a seek operation is in flight.
+pub const FLAG_SEEKING: u32 = 1 << 8
+
+/// HIDE_STRIP hides map prop strip entities.
+pub const HIDE_STRIP: u32 = 1
+/// HIDE_TROOPERS hides trooper entities.
+pub const HIDE_TROOPERS: u32 = 2
+/// HIDE_NEUTRALS hides neutral camp entities.
+pub const HIDE_NEUTRALS: u32 = 4
+/// HIDE_SOUL_ORBS hides soul orb entities.
+pub const HIDE_SOUL_ORBS: u32 = 8
+
+/// RingHeader holds the decoded fields of a replay stream shared-memory ring header.
+@derive(Eq)
+pub struct RingHeader {
+    /// version is the ring ABI version.
+    pub version: u32,
+    /// header_bytes is the header length in bytes.
+    pub header_bytes: u32,
+    /// ring_capacity is the power-of-two ring buffer size in bytes.
+    pub ring_capacity: u64,
+    /// ring_offset is the byte offset where ring data begins.
+    pub ring_offset: u64,
+    /// write_pos is the server's logical write cursor.
+    pub write_pos: u64,
+    /// read_pos is the client's logical read cursor.
+    pub read_pos: u64,
+    /// ring_generation counts ring resets.
+    pub ring_generation: u64,
+    /// cancel_generation counts cancelled operations.
+    pub cancel_generation: u64,
+    /// handed_server_tick is the latest server tick written to the ring.
+    pub handed_server_tick: u32,
+    /// active_replay_tick is the active replay tick.
+    pub active_replay_tick: u32,
+    /// active_seek_seq is the sequence number of the active seek.
+    pub active_seek_seq: u32,
+    /// state_flags holds the RING FLAG_* bitmask.
+    pub state_flags: u32,
+    /// total_ticks is the replay's total tick count.
+    pub total_ticks: u32,
+    /// server_pid is the replay server process id.
+    pub server_pid: u32,
+    /// stall_count counts ring backpressure stalls.
+    pub stall_count: u32,
+    /// records_handed counts records handed through the ring.
+    pub records_handed: u32,
+    /// executed_demo_tick is the latest demo tick executed by the game.
+    pub executed_demo_tick: u32,
+    /// executed_server_tick is the latest server tick executed by the game.
+    pub executed_server_tick: u32,
+    /// stub_name is the NUL-terminated stub demo path stored at offset 256.
+    pub stub_name: str,
+    /// replay_name is the NUL-terminated replay path stored at offset 768.
+    pub replay_name: str,
+}
+
+/// flag_names returns the sorted list of set flag names in state_flags.
+pub fn RingHeader.flag_names(header: RingHeader) -> Vec<str> {
+    let table: [(str, u32); 9] = [
+        ("armed", FLAG_ARMED), ("at_end", FLAG_AT_END), ("client_detached", FLAG_CLIENT_DETACHED),
+        ("closing", FLAG_CLOSING), ("lockstep_export", FLAG_LOCKSTEP_EXPORT), ("paused", FLAG_PAUSED),
+        ("seeking", FLAG_SEEKING), ("server_ready", FLAG_SERVER_READY), ("stream_attached", FLAG_STREAM_ATTACHED),
+    ]
+    let names: Vec<str> = []
+    for entry in table {
+        if (header.state_flags & entry.1) != 0 { names.push(entry.0.clone()) }
+    }
+    names
+}
+
+/// parse_ring_header validates magic, layout, capacity and ABI version before decoding a ring header.
+pub fn parse_ring_header(data: [u8]) -> RingHeader fails { StreamClientError } {
+    // Validate magic, header size, offset, power-of-two capacity and ABI version.
+    if data.len() < 148 { fail stream_err("Replay ring header is truncated.") }
+    if std.bytes.cmp(data[..8], STREAM_MAGIC) != .Equal { fail stream_err("Replay ring has an unknown layout.") }
+
+    // Check layout geometry, power-of-two capacity and ABI version.
+    let version = std.bytes.load_u32_le(data, 8)
+    let header_bytes = std.bytes.load_u32_le(data, 12)
+    let ring_capacity = std.bytes.load_u64_le(data, 16)
+    let ring_offset = std.bytes.load_u64_le(data, 24)
+    let is_pow2 = ring_capacity != 0 && (ring_capacity & (ring_capacity - 1)) == 0
+    if ring_offset != STREAM_HEADER_BYTES || !is_pow2 { fail stream_err("Replay ring has an unknown layout.") }
+    if version != STREAM_ABI { fail stream_err("Replay ring version is not supported.") }
+
+    // Decode all remaining counters and optional NUL-terminated path strings.
+    let stub_name = if data.len() >= 768 { c_string_at(data, 256, 512) } else { "" }
+    let replay_name = if data.len() >= 1280 { c_string_at(data, 768, 512) } else { "" }
+    RingHeader {
+        version, header_bytes, ring_capacity, ring_offset,
+        write_pos: std.bytes.load_u64_le(data, 32), read_pos: std.bytes.load_u64_le(data, 40),
+        ring_generation: std.bytes.load_u64_le(data, 48), cancel_generation: std.bytes.load_u64_le(data, 56),
+        handed_server_tick: std.bytes.load_u32_le(data, 64), active_replay_tick: std.bytes.load_u32_le(data, 68),
+        active_seek_seq: std.bytes.load_u32_le(data, 76), state_flags: std.bytes.load_u32_le(data, 80),
+        total_ticks: std.bytes.load_u32_le(data, 88), server_pid: std.bytes.load_u32_le(data, 108),
+        stall_count: std.bytes.load_u32_le(data, 112), records_handed: std.bytes.load_u32_le(data, 116),
+        executed_demo_tick: std.bytes.load_u32_le(data, 140), executed_server_tick: std.bytes.load_u32_le(data, 144),
+        stub_name, replay_name,
+    }
+}
+
+/// read_ring_slice copies size bytes starting at logical offset position with power-of-two wrap-around.
+pub fn read_ring_slice(ring_data: [u8], position: u64, size: u64) -> Vec<u8> fails { StreamClientError } {
+    // Require a power-of-two ring buffer and bounded read size.
+    let capacity = ring_data.len()
+    let is_pow2 = capacity != 0 && (capacity & (capacity - 1)) == 0
+    if !is_pow2 { fail stream_err("Replay ring has an unknown layout.") }
+    if size > capacity { fail stream_err("read larger than the ring") }
+
+    // Copy the tail chunk and wrap to index zero when needed.
+    let at = position & (capacity - 1)
+    let first = std.num.min(size, capacity - at)
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(ring_data[at..at + first])
+    if first < size { out.push_bytes(ring_data[..size - first]) }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// c_string_at decodes a NUL-terminated UTF-8 string slice inside data.
+priv fn c_string_at(data: [u8], offset: u64, max_len: u64) -> str {
+    let end = offset
+    let limit = offset + max_len
+    while end < limit && data[end] != 0 { end += 1 }
+    std.text.from_utf8_lossy(data[offset..end])
+}

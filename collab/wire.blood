@@ -1,0 +1,426 @@
+namespace dolly_collab
+
+/// COLLAB_MAGIC starts every presence block.
+priv const COLLAB_MAGIC: [u8; 8] = b"DLYPER01"
+
+/// COLLAB_ABI is the layout version shared with the native panel.
+pub const COLLAB_ABI: u32 = 2
+
+/// COLLAB_MAX_PEERS is the number of peer rows in a block.
+pub const COLLAB_MAX_PEERS: u64 = 8
+
+/// COLLAB_HEADER_BYTES is the size of the block's header.
+pub const COLLAB_HEADER_BYTES: u64 = 160
+
+/// COLLAB_PEER_BYTES is the size of one peer row.
+pub const COLLAB_PEER_BYTES: u64 = 184
+
+/// COLLAB_BLOCK_BYTES is the size of a block.
+pub const COLLAB_BLOCK_BYTES: u64 = COLLAB_HEADER_BYTES + COLLAB_MAX_PEERS * COLLAB_PEER_BYTES
+
+/// ROOM_CODE_BYTES is the size of the room code field, NUL included.
+priv const ROOM_CODE_BYTES: u64 = 16
+
+/// NOTICE_BYTES is the size of the notice field, NUL included.
+priv const NOTICE_BYTES: u64 = 96
+
+/// NAME_BYTES is the size of a peer's name field, NUL included.
+priv const NAME_BYTES: u64 = 32
+
+/// ACTIVITY_BYTES is the size of a peer's activity field, NUL included.
+priv const ACTIVITY_BYTES: u64 = 48
+
+/// FLAG_FOLLOW_ACTIVE marks that the local camera follows a peer.
+pub const FLAG_FOLLOW_ACTIVE: u32 = 1
+
+/// FLAG_HAS_PASSCODE marks that the room needs a passcode.
+pub const FLAG_HAS_PASSCODE: u32 = 2
+
+/// FLAG_HAS_WARNING marks that the notice is a warning.
+pub const FLAG_HAS_WARNING: u32 = 4
+
+/// FLAG_MIRROR_TIMELINE marks that the local timeline mirrors the followed peer's.
+pub const FLAG_MIRROR_TIMELINE: u32 = 8
+
+/// FLAG_MIRROR_PREF marks that the user wants to mirror timelines while following.
+pub const FLAG_MIRROR_PREF: u32 = 16
+
+/// HEADER_FLAGS combines every header flag.
+priv const HEADER_FLAGS: u32 = 31
+
+/// PEER_CAMERA_VALID marks a row whose pose is known.
+pub const PEER_CAMERA_VALID: u32 = 1
+
+/// PEER_DRAGGING marks a peer that drags an object.
+pub const PEER_DRAGGING: u32 = 2
+
+/// PEER_IS_SELF marks the local peer.
+pub const PEER_IS_SELF: u32 = 4
+
+/// PEER_FOLLOWING_ME marks a peer whose camera follows the local peer.
+pub const PEER_FOLLOWING_ME: u32 = 8
+
+/// PEER_FLAGS combines every peer flag.
+priv const PEER_FLAGS: u32 = 15
+
+/// PEER_TL_PLAYING marks a peer whose timeline plays.
+pub const PEER_TL_PLAYING: u32 = 1
+
+/// PEER_TL_LOOP marks a peer whose timeline loops.
+pub const PEER_TL_LOOP: u32 = 2
+
+/// PEER_TL_HAS_TIMELINE marks a peer that has a timeline.
+pub const PEER_TL_HAS_TIMELINE: u32 = 4
+
+/// PEER_TL_CLEAN_VIEW marks a peer that hides its overlays.
+pub const PEER_TL_CLEAN_VIEW: u32 = 8
+
+/// PEER_TL_FLAGS combines every timeline flag.
+priv const PEER_TL_FLAGS: u32 = 15
+
+/// DEFAULT_POSE is the pose written for a peer without a camera: the origin with a 90 degree field of view.
+priv const DEFAULT_POSE: [f64; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 90.0]
+
+/// CODE_CHUNKS is the number of numbers that carry a room code in a panel command.
+pub const CODE_CHUNKS: u64 = 4
+
+/// CODE_CHUNK_BYTES is the number of characters in each number, which a double holds exactly.
+priv const CODE_CHUNK_BYTES: u64 = 6
+
+/// CODE_MAX_BYTES is the longest text a panel command carries.
+pub const CODE_MAX_BYTES: u64 = CODE_CHUNKS * CODE_CHUNK_BYTES
+
+/// CODE_CHUNK_LIMIT is the first number too large for CODE_CHUNK_BYTES characters.
+priv const CODE_CHUNK_LIMIT: f64 = 281474976710656.0
+
+/// WireError reports a block or room code payload that cannot be encoded or decoded.
+@derive(Copy, Eq, Show)
+pub enum WireError {
+    /// Truncated means that the block is too short.
+    Truncated,
+    /// UnknownFormat means that the magic or layout version differs.
+    UnknownFormat,
+    /// WriteInProgress means that the odd sequence marks a block being written.
+    WriteInProgress,
+    /// InvalidField means that a header field is out of range.
+    InvalidField,
+    /// InvalidCamera means that a pose is not finite.
+    InvalidCamera,
+    /// InvalidPlayback means that a playhead or duration is out of range.
+    InvalidPlayback,
+    /// InvalidTimelineFlags means that a row has unknown timeline flags.
+    InvalidTimelineFlags,
+    /// InvalidCode means that a room code or its payload is malformed.
+    InvalidCode,
+}
+
+/// ConnectionState is the state of the local session.
+@derive(Copy, Eq, Show)
+pub enum ConnectionState {
+    /// Disconnected means that there is no session.
+    Disconnected,
+    /// Connecting means that the session waits for the room.
+    Connecting,
+    /// Connected means that the peer is in a room.
+    Connected,
+    /// Error means that the session failed, for the reason in the notice.
+    Error,
+}
+
+/// CONNECTION_STATES lists the states by wire number.
+priv const CONNECTION_STATES: [ConnectionState; 4] = [.Disconnected, .Connecting, .Connected, .Error]
+
+/// RoomMode is how the session reaches its room.
+@derive(Copy, Eq, Show)
+pub enum RoomMode {
+    /// Relay goes through the relay server.
+    Relay,
+    /// Lan connects to a host on the local network.
+    Lan,
+}
+
+/// ROLES lists the roles by wire number.
+priv const ROLES: [Role; 3] = [.Viewer, .Editor, .Host]
+
+/// role_code returns a role's number in the block.
+pub fn role_code(role: Role) -> u32 {
+    match role {
+        .Viewer => 0,
+        .Editor => 1,
+        .Host => 2,
+    }
+}
+
+/// role_from_code returns the role with a number, and Viewer for an unknown one.
+pub fn role_from_code(code: u32) -> Role { if code < 3 { ROLES[code.to_u64()] } else { .Viewer } }
+
+/// CollabPeer is one peer row of a block.
+@derive(Eq)
+pub struct CollabPeer {
+    /// peer_id is the peer's ID in the room.
+    pub peer_id: u64,
+    /// role is what the peer may do.
+    pub role: Role = .Viewer,
+    /// flags combines PEER flags. Encoding derives PEER_CAMERA_VALID from the pose and adds PEER_DRAGGING for a dragged object.
+    pub flags: u32 = 0,
+    /// color is the peer's color as 0xRRGGBBAA.
+    pub color: u32 = 0,
+    /// selected_uid is the selected object, or zero.
+    pub selected_uid: u64 = 0,
+    /// dragging_uid is the dragged object, or zero.
+    pub dragging_uid: u64 = 0,
+    /// follow_peer_id is the peer whose camera this one follows, or zero.
+    pub follow_peer_id: u64 = 0,
+    /// pose is the camera as x, y, z, pitch, yaw, roll and field of view.
+    pub pose: Option<[f64; 7]> = .None,
+    /// name is the peer's display name.
+    pub name: str = "",
+    /// activity says what the peer is doing.
+    pub activity: str = "",
+    /// playhead_s is the position of the peer's timeline in seconds.
+    pub playhead_s: f64 = 0.0,
+    /// duration_s is the length of the peer's timeline in seconds.
+    pub duration_s: f64 = 0.0,
+    /// timeline_flags combines PEER_TL flags.
+    pub timeline_flags: u32 = 0,
+}
+
+/// CollabBlock is the presence block that the desktop publishes to the in-game panel.
+/// Its encoding matches native/include/dolly_collab_wire.hpp byte for byte.
+@derive(Eq)
+pub struct CollabBlock {
+    /// sequence is the seqlock word. The publisher of the block replaces it.
+    pub sequence: u32 = 0,
+    /// state is the state of the local session.
+    pub state: ConnectionState = .Disconnected,
+    /// mode is how the session reaches its room.
+    pub mode: RoomMode = .Relay,
+    /// local_peer_id is the local peer's ID, or zero.
+    pub local_peer_id: u64 = 0,
+    /// local_role is what the local peer may do.
+    pub local_role: Role = .Viewer,
+    /// default_role is the role that new peers get. Encoding turns Host into Editor.
+    pub default_role: Role = .Editor,
+    /// flags combines FLAG flags. Encoding drops unknown ones.
+    pub flags: u32 = 0,
+    /// follow_peer_id is the peer that the local camera follows, or zero.
+    pub follow_peer_id: u64 = 0,
+    /// room_code is the room code as people see it.
+    pub room_code: str = "",
+    /// notice is a message for the user.
+    pub notice: str = "",
+    /// peers holds the rows. Encoding drops those past COLLAB_MAX_PEERS.
+    pub peers: Vec<CollabPeer> = [],
+}
+
+/// disconnected returns the block of a session that has ended, with a notice that says why.
+pub fn CollabBlock.disconnected(notice: str) -> CollabBlock { CollabBlock { notice: notice.clone() } }
+
+/// encode returns the COLLAB_BLOCK_BYTES bytes of the block.
+pub fn CollabBlock.encode(block: CollabBlock) -> Vec<u8> {
+    // The header starts with the magic and ten words.
+    let count = std.num.min(block.peers.len(), COLLAB_MAX_PEERS)
+    let out: Vec<u8> = []
+    out.push_bytes(COLLAB_MAGIC)
+    let state = CONNECTION_STATES.find_index({ state => state == block.state }).unwrap_or(0).to_u32()
+    let mode: u32 = if block.mode == .Lan { 1 } else { 0 }
+    let default_role = std.num.min(role_code(block.default_role), role_code(.Editor))
+    push_words(mut out, [
+        block.sequence, COLLAB_ABI, state, mode, low_word(block.local_peer_id), role_code(block.local_role), default_role, block.flags & HEADER_FLAGS,
+        low_word(block.follow_peer_id), count.to_u32(),
+    ])
+
+    // Two texts end the header.
+    push_text(mut out, block.room_code, ROOM_CODE_BYTES)
+    push_text(mut out, block.notice, NOTICE_BYTES)
+
+    // Unused rows stay zero.
+    for index in 0..count { push_peer(mut out, block.peers[index]) }
+    out.resize_u8(COLLAB_BLOCK_BYTES, 0)
+    out
+}
+
+/// push_words appends little-endian 32-bit words.
+priv fn push_words(mut out: Vec<u8>, words: [u32]) {
+    for word in words { out.push_u32_le(word) }
+}
+
+/// low_word keeps the low 32 bits of an ID, which is all the panel shows.
+priv fn low_word(number: u64) -> u32 { (number & 0xffff_ffff).to_u32() }
+
+/// push_peer appends one peer row.
+priv fn push_peer(mut out: Vec<u8>, peer: CollabPeer) {
+    // Two flags follow from other members.
+    let flags = peer.flags & PEER_FLAGS & ~PEER_CAMERA_VALID
+    if peer.pose.is_some() { flags = flags | PEER_CAMERA_VALID }
+    if low_word(peer.dragging_uid) != 0 { flags = flags | PEER_DRAGGING }
+    push_words(mut out, [
+        low_word(peer.peer_id), role_code(peer.role), flags, peer.color, low_word(peer.selected_uid), low_word(peer.dragging_uid),
+        low_word(peer.follow_peer_id),
+    ])
+
+    // The panel cannot draw a pose that is not finite.
+    let pose = if peer.pose is .Some(known) { known } else { DEFAULT_POSE }
+    for number in pose { out.push_u64_le((if number.is_finite() { number } else { 0.0 }).to_bits()) }
+    push_text(mut out, peer.name, NAME_BYTES)
+    push_text(mut out, peer.activity, ACTIVITY_BYTES)
+
+    // Two reserved words separate the playback times from the timeline flags.
+    push_words(mut out, [seconds_bits(peer.playhead_s), seconds_bits(peer.duration_s), 0, 0, peer.timeline_flags & PEER_TL_FLAGS])
+}
+
+/// seconds_bits returns a time as a single-precision number, clamped to a day. Times that are not finite become zero.
+priv fn seconds_bits(seconds: f64) -> u32 {
+    if !seconds.is_finite() { return 0 }
+    std.f64.clamp(seconds, 0.0, MAX_TIMELINE_SECONDS).to_f32().to_bits()
+}
+
+/// push_text appends text without NUL characters in a field that always ends with one.
+/// Text that is too long loses the last character before the cut when that is not ASCII, even a complete one.
+priv fn push_text(mut out: Vec<u8>, text: str, size: u64) {
+    // Find the cut.
+    let clean = text.replace("\0", "")
+    let end = clean.len()
+    if end > size - 1 {
+        end = size - 1
+        while end > 0 && clean.byte(end - 1) & 0xc0 == 0x80 { end = end - 1 }
+        if end > 0 && clean.byte(end - 1) >= 0x80 { end = end - 1 }
+    }
+
+    // Zeros fill the field.
+    let field_end = out.len() + size
+    out.push_bytes(clean[..end])
+    out.resize_u8(field_end, 0)
+}
+
+/// decode reads a block and fails for one that this version could not have written.
+pub fn CollabBlock.decode(bytes: [u8]) -> CollabBlock fails { WireError } {
+    // Check the size and format before the content.
+    if bytes.len() < COLLAB_BLOCK_BYTES { fail WireError.Truncated }
+    if bytes[..8] != COLLAB_MAGIC || word_at(bytes, 12) != COLLAB_ABI { fail WireError.UnknownFormat }
+    let sequence = word_at(bytes, 8)
+    if sequence & 1 == 1 { fail WireError.WriteInProgress }
+
+    // Check the header's numbers.
+    let state = word_at(bytes, 16).to_u64()
+    let mode = word_at(bytes, 20)
+    let local_role = word_at(bytes, 28)
+    let default_role = word_at(bytes, 32)
+    let flags = word_at(bytes, 36)
+    let count = word_at(bytes, 44).to_u64()
+    if state >= CONNECTION_STATES.len() || mode > 1 || local_role > role_code(.Host) || default_role > role_code(.Editor) { fail WireError.InvalidField }
+    if flags & ~HEADER_FLAGS != 0 || count > COLLAB_MAX_PEERS { fail WireError.InvalidField }
+
+    // Read the rows in use.
+    let peers: Vec<CollabPeer> = []
+    for index in 0..count { peers.push(decode_peer(bytes[COLLAB_HEADER_BYTES + index * COLLAB_PEER_BYTES..])?) }
+
+    CollabBlock {
+        sequence,
+        state: CONNECTION_STATES[state],
+        mode: if mode == 1 { .Lan } else { .Relay },
+        local_peer_id: word_at(bytes, 24).to_u64(),
+        local_role: role_from_code(local_role),
+        default_role: role_from_code(default_role),
+        flags,
+        follow_peer_id: word_at(bytes, 40).to_u64(),
+        room_code: text_at(bytes, 48, ROOM_CODE_BYTES),
+        notice: text_at(bytes, 64, NOTICE_BYTES),
+        peers: move peers,
+    }
+}
+
+/// decode_peer reads the peer row at the start of the bytes.
+priv fn decode_peer(row: [u8]) -> CollabPeer fails { WireError } {
+    // Check the pose even when the row marks it unknown.
+    let pose = DEFAULT_POSE
+    for index in 0..pose.len() {
+        pose[index] = std.f64.from_bits(word_at(row, 28 + index * 8).to_u64() | word_at(row, 32 + index * 8).to_u64() << 32)
+        if !pose[index].is_finite() { fail WireError.InvalidCamera }
+    }
+
+    // Check the playback.
+    let playhead_s = std.f32.from_bits(word_at(row, 164)).to_f64()
+    let duration_s = std.f32.from_bits(word_at(row, 168)).to_f64()
+    for seconds in [playhead_s, duration_s] {
+        if !(seconds >= 0.0 && seconds <= MAX_TIMELINE_SECONDS) { fail WireError.InvalidPlayback }
+    }
+    let timeline_flags = word_at(row, 180)
+    if timeline_flags & ~PEER_TL_FLAGS != 0 { fail WireError.InvalidTimelineFlags }
+
+    // Report the pose only when it is known.
+    let flags = word_at(row, 8)
+    CollabPeer {
+        peer_id: word_at(row, 0).to_u64(),
+        role: role_from_code(word_at(row, 4)),
+        flags,
+        color: word_at(row, 12),
+        selected_uid: word_at(row, 16).to_u64(),
+        dragging_uid: word_at(row, 20).to_u64(),
+        follow_peer_id: word_at(row, 24).to_u64(),
+        pose: if flags & PEER_CAMERA_VALID != 0 { .Some(pose) } else { .None },
+        name: text_at(row, 84, NAME_BYTES),
+        activity: text_at(row, 116, ACTIVITY_BYTES),
+        playhead_s,
+        duration_s,
+        timeline_flags,
+    }
+}
+
+/// word_at reads a little-endian 32-bit word.
+priv fn word_at(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() | bytes[at + 1].to_u32() << 8 | bytes[at + 2].to_u32() << 16 | bytes[at + 3].to_u32() << 24
+}
+
+/// text_at reads a field up to its first NUL and replaces malformed UTF-8.
+priv fn text_at(bytes: [u8], at: u64, size: u64) -> str {
+    let end = at
+    while end < at + size && bytes[end] != 0 { end = end + 1 }
+    std.text.from_utf8_lossy(bytes[at..end])
+}
+
+/// parse_rgba reads #RRGGBB as an opaque color and #RRGGBBAA as written. Other text yields zero.
+pub fn parse_rgba(text: str) -> u32 {
+    // Sum up the digits after the optional mark.
+    let digits = trim_space(text)
+    if digits.starts_with("#") { digits = digits[1..].clone() }
+    if digits.len() != 6 && digits.len() != 8 { return 0 }
+    let color: u32 = 0
+    for index in 0..digits.len() {
+        let digit = digits.byte(index)
+        if !std.text.is_ascii_hexdigit(digit) { return 0 }
+        color = color << 4 | (if std.text.is_ascii_digit(digit) { digit - '0' } else { std.text.ascii_lower(digit) - 'a' + 10 }).to_u32()
+    }
+
+    // Six digits leave the color opaque.
+    if digits.len() == 6 { color << 8 | 0xff } else { color }
+}
+
+/// encode_code_chunks packs ASCII text of at most CODE_MAX_BYTES characters into numbers for a panel command.
+pub fn encode_code_chunks(code: str) -> [f64; 4] fails { WireError } {
+    // Doubles hold six characters each, first character lowest.
+    if code.len() > CODE_MAX_BYTES || !code.is_ascii() || code.contains("\0") { fail WireError.InvalidCode }
+    let words: [u64; 4] = [0, 0, 0, 0]
+    for index in 0..code.len() {
+        let chunk = index / CODE_CHUNK_BYTES
+        words[chunk] = words[chunk] | code.byte(index).to_u64() << (index % CODE_CHUNK_BYTES * 8)
+    }
+
+    [words[0].to_f64(), words[1].to_f64(), words[2].to_f64(), words[3].to_f64()]
+}
+
+/// decode_code_chunks reads the text of a panel command. Older panels send fewer than CODE_CHUNKS numbers.
+pub fn decode_code_chunks(chunks: [f64]) -> str fails { WireError } {
+    // Unpack whole numbers only.
+    if chunks.is_empty() || chunks.len() > CODE_CHUNKS { fail WireError.InvalidCode }
+    let bytes: Vec<u8> = []
+    for chunk in chunks {
+        if !(chunk >= 0.0 && chunk < CODE_CHUNK_LIMIT) || chunk != chunk.floor() { fail WireError.InvalidCode }
+        for index in 0..CODE_CHUNK_BYTES { bytes.push((chunk.to_u64() >> (index * 8) & 0xff).to_u8()) }
+    }
+
+    // The text ends at the first NUL.
+    let text = text_at(bytes, 0, bytes.len())
+    if !text.is_ascii() { fail WireError.InvalidCode }
+    trim_space(text)
+}

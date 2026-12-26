@@ -1,0 +1,149 @@
+namespace dolly_anim.timeline
+
+/// DEGREE is one degree in radians.
+priv const DEGREE: f64 = std.f64.PI / 180.0
+/// BAKE_STEPS is the range of the number of steps that a bake measures.
+priv const BAKE_STEPS: dolly_anim.Range = dolly_anim.Range { low: 2.0, high: 96.0 }
+/// SMALLEST_TRAVEL is the distance in units, and the turn in degrees, below which a clip does not move its character.
+priv const SMALLEST_TRAVEL: f64 = 0.5
+
+/// BakeSettings says how closely the baked keys follow the clip.
+@derive(Copy, Eq)
+pub struct BakeSettings {
+    /// rate is the number of measurements in a second, at least 2.
+    pub rate: f64 = 12.0,
+    /// distance is how far the keys may be from a measurement in units.
+    pub distance: f64 = 0.75,
+    /// turn is how far the keys may be turned from a measurement in degrees.
+    pub turn: f64 = 0.75,
+}
+
+/// Sample is where a character is at one time.
+@derive(Copy)
+priv struct Sample {
+    /// time is the time in seconds.
+    time: f64,
+    /// position is the position in the world.
+    position: dolly_anim.cinema.Vec3,
+    /// yaw is the heading in degrees.
+    yaw: f64,
+}
+
+/// bake_motion returns the timeline with the movement of a travelling strip turned into move keys, and the number of keys.
+/// The strip then plays in place. The movement starts from the character's move keys, or from `placed` when it has none.
+pub fn Timeline.bake_motion<M: RootMotion>(
+    timeline: Timeline, at: u64, placed: Look, motion: M, settings: BakeSettings,
+) -> (Timeline, u64) fails { TimelineError } {
+    // Check the strip.
+    let out = timeline.checked()?
+    check_strip(out.strips, at)?
+    let strip = out.strips[at].clone()
+    if strip.in_place { fail invalid("This clip strip is already In place") }
+    let end = std.num.min(out.duration, strip.end())
+    if end <= strip.start + 1e-4 { fail invalid("This clip strip is too short to bake") }
+
+    // Measure the movement and keep the samples that matter.
+    let base = out.look_at(strip.uid, strip.start) ?? placed.clone()
+    if !base.scale.is_finite() || base.scale <= 0.0 { base.scale = 1.0 }
+    let samples = measured(strip, end, base, motion, settings)?
+    let room = MAX_MOVE_KEYS - out.moves.len()
+    if room < 2 { fail invalid("Timeline already has $MAX_MOVE_KEYS Move keys") }
+    let kept = fitted(needed(samples, settings), room)
+
+    // Write them as move keys.
+    for index in kept {
+        let angles = dolly_anim.cinema.Angles { pitch: dolly_anim.rounded(base.angles.pitch, 3), yaw: samples[index].yaw, roll: dolly_anim.rounded(base.angles.roll, 3) }
+        let look = Look { position: samples[index].position, angles, scale: base.scale, visible: .Some(true) }
+        let _ = place_move(mut out.moves, MoveKey { uid: strip.uid, time: samples[index].time, ease: SMOOTH, look }, true)?
+    }
+    out.strips[at].in_place = true
+    (out.checked()?, kept.len())
+}
+
+/// wrapped_degrees returns the equivalent angle from -180 up to, but not including, 180.
+priv fn wrapped_degrees(degrees: f64) -> f64 { wrapped_time(degrees + 180.0, 360.0, true) - 180.0 }
+
+/// measured returns where a strip carries its character at even times from its start to an end.
+priv fn measured<M: RootMotion>(strip: Strip, end: f64, base: Look, motion: M, settings: BakeSettings) -> Vec<Sample> fails { TimelineError } {
+    // Work out the steps and the start.
+    let rate = if settings.rate > 2.0 { settings.rate } else { 2.0 }
+    let steps = std.num.clamp(std.f64.ceil((end - strip.start) * rate), BAKE_STEPS.low, BAKE_STEPS.high).to_u64()
+    let back = motion.moved(strip, strip.clip_time(strip.start)).inverse()
+    let (s, c) = std.f64.sin_cos(base.angles.yaw * DEGREE)
+
+    // Turn each movement into a place in the world.
+    let (out, travel, turn): (Vec<Sample>, f64, f64) = ([], 0.0, 0.0)
+    for step in 0..steps + 1 {
+        let t = strip.start + (end - strip.start) * (step.to_f64() / steps.to_f64())
+        let moved = back.then(motion.moved(strip, strip.clip_time(t)))
+        if !moved.x.is_finite() || !moved.y.is_finite() || !moved.yaw.is_finite() { fail invalid("This clip has root motion that is not finite") }
+        let x = base.position.x + (c * moved.x - s * moved.y) * base.scale
+        let y = base.position.y + (s * moved.x + c * moved.y) * base.scale
+        let turned = wrapped_degrees(moved.yaw / DEGREE)
+        travel = std.num.max(travel, std.f64.hypot(x - base.position.x, y - base.position.y))
+        turn = std.num.max(turn, turned.abs())
+        let position = dolly_anim.cinema.Vec3 { x: dolly_anim.rounded(x, 3), y: dolly_anim.rounded(y, 3), z: dolly_anim.rounded(base.position.z, 3) }
+        out.push(Sample { time: dolly_anim.rounded(t, 4), position, yaw: dolly_anim.rounded(wrapped_degrees(base.angles.yaw + turned), 3) })
+    }
+
+    // Refuse a clip that stands still.
+    if travel < SMALLEST_TRAVEL && turn < SMALLEST_TRAVEL { fail invalid("This clip has no root motion to bake") }
+    out
+}
+
+/// needed returns the positions of the samples that a straight line between their neighbors would miss, with the first and the last.
+priv fn needed(samples: [Sample], settings: BakeSettings) -> Vec<u64> {
+    // Always split a span at its worst sample.
+    let last = samples.len() - 1
+    let (kept, spans): (Vec<u64>, Vec<(u64, u64)>) = ([0, last], [(0, last)])
+    let done: u64 = 0
+    while done < spans.len() {
+        let (from, to) = spans[done]
+        done += 1
+        let .Some(at) = worst_sample(samples, from, to, settings) else { continue }
+        kept.push(at)
+        spans.push((from, at))
+        spans.push((at, to))
+    }
+    kept.sort()
+    kept
+}
+
+/// worst_sample returns the sample between two others that is furthest from the line between them, or none when all are close enough.
+priv fn worst_sample(samples: [Sample], from: u64, to: u64, settings: BakeSettings) -> Option<u64> {
+    // Measure the line.
+    let (a, b) = (samples[from], samples[to])
+    let span = b.time - a.time
+    let distance = if settings.distance > 1e-3 { settings.distance } else { 1e-3 }
+    let turn = if settings.turn > 1e-3 { settings.turn } else { 1e-3 }
+
+    // Compare every sample with it.
+    let (worst, found) = (1.0f64, Option<u64>.None)
+    for at in from + 1..to {
+        let u = if span > 1e-9 { (samples[at].time - a.time) / span } else { 0.0 }
+        let missed = samples[at].position.minus(mixed_place(a.position, b.position, u)).length() / distance
+        let twisted = wrapped_degrees(samples[at].yaw - mixed_degrees(a.yaw, b.yaw, u)).abs() / turn
+        let error = std.num.max(missed, twisted)
+        if error > worst {
+            worst = error
+            found = .Some(at)
+        }
+    }
+    found
+}
+
+/// fitted returns the positions thinned out evenly until they fit into the room for keys. The last one stays.
+priv fn fitted(kept: [u64], room: u64) -> Vec<u64> {
+    // Take every few of them.
+    if kept.len() <= room { return kept.to_vec() }
+    let stride = std.num.max(1u64, (kept.len() - 1) / (room - 1))
+    let out: Vec<u64> = [kept[at] for at in 0..kept.len() if at % stride == 0]
+
+    // End with the last.
+    let last = kept[kept.len() - 1]
+    if out[out.len() - 1] != last {
+        if out.len() >= room { out[out.len() - 1] = last } else { out.push(last) }
+    }
+    out.truncate(room)
+    out
+}

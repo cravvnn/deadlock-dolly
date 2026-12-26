@@ -1,0 +1,29 @@
+namespace dolly_ui.face_capture
+
+/// NO_HERO is the text of the list without a character.
+pub const NO_HERO: str = "(Place a character in Scene first)"
+
+/// SceneItem is an object of the scene.
+@derive(Eq)
+pub struct SceneItem {
+    /// uid is the number of the object, or 0 if it has none.
+    pub uid: i64,
+    /// name is the name that the person gave it, or empty.
+    pub name: str = "",
+    /// is_character says whether it is a hero.
+    pub is_character: bool = true,
+}
+
+/// HeroChoice is a character that can get the movements.
+@derive(Eq)
+pub struct HeroChoice {
+    /// index is the place in the list of objects.
+    pub index: u64,
+    /// uid is the number of the object. It stays the same when the list changes.
+    pub uid: i64,
+    /// label is the text in the list.
+    pub label: str,
+}
+
+/// is_in says whether the character is still at its place in the scene.
+pub fn HeroChoice.is_in(hero: HeroChoice, scene: [SceneItem]) -> bool { hero.index < scene.len() && scene[hero.index].uid == hero.uid }

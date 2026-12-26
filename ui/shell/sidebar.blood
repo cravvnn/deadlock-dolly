@@ -1,0 +1,238 @@
+namespace dolly_ui.shell
+
+/// PAGES lists the pages in the order of the sidebar.
+pub const PAGES: [Page; 8] = [.Home, .Camera, .Look, .Scene, .Export, .Tools, .Controls, .Settings]
+
+/// NAV_TOP is the top of the first row in design pixels.
+priv const NAV_TOP: f64 = 121.0
+
+/// NAV_HEIGHT is the height of a row in design pixels.
+priv const NAV_HEIGHT: f64 = 40.0
+
+/// Page is a page of the window.
+@derive(Copy, Eq)
+pub enum Page {
+    /// Home launches the game and lists the replays.
+    Home,
+    /// Camera edits the cameras.
+    Camera,
+    /// Look edits the animated settings of the game.
+    Look,
+    /// Scene edits the weather and the objects.
+    Scene,
+    /// Export records videos and pictures.
+    Export,
+    /// Tools finds moments and records motion.
+    Tools,
+    /// Controls edits the shortcuts.
+    Controls,
+    /// Settings holds everything else.
+    Settings,
+}
+
+/// NavKey is a key that the sidebar handles while it has the focus.
+@derive(Copy, Eq)
+pub enum NavKey {
+    /// Up moves to the row above.
+    Up,
+    /// Down moves to the row below.
+    Down,
+    /// Home moves to the first row.
+    Home,
+    /// End moves to the last row.
+    End,
+    /// Open opens the page of the row. Enter and Space both do that.
+    Open,
+}
+
+/// Sidebar is the state of the page list. A row that is off cannot be hovered, focused or opened.
+@derive(Eq)
+pub struct Sidebar {
+    /// row_top is the top of the first row in device pixels.
+    row_top: i64,
+    /// row_height is the height of a row in device pixels.
+    row_height: i64,
+    /// enabled says which rows are on, in the order of PAGES.
+    enabled: [bool; 8] = [true, true, true, true, true, true, true, true],
+    /// selected is the open page.
+    selected: Option<Page> = .None,
+    /// hovered is the row under the pointer.
+    hovered: Option<Page> = .None,
+    /// focused is the row that the keys act on.
+    focused: Option<Page> = .None,
+    /// hovers are how far each row is lit, from 0 to 1.
+    hovers: Vec<dolly_ui.Motion>,
+    /// slide is the top of the highlight on its way to the open page.
+    slide: Option<dolly_ui.Motion> = .None,
+}
+
+/// index returns the place of the page in PAGES.
+pub fn Page.index(page: Page) -> u64 {
+    match page {
+        .Home => 0,
+        .Camera => 1,
+        .Look => 2,
+        .Scene => 3,
+        .Export => 4,
+        .Tools => 5,
+        .Controls => 6,
+        .Settings => 7,
+    }
+}
+
+/// title returns the text of the row.
+pub fn Page.title(page: Page) -> str {
+    match page {
+        .Home => "Home",
+        .Camera => "Camera",
+        .Look => "Look",
+        .Scene => "Scene",
+        .Export => "Export",
+        .Tools => "Tools",
+        .Controls => "Controls",
+        .Settings => "Settings",
+    }
+}
+
+/// icon returns the name of the icon in the art set.
+pub fn Page.icon(page: Page) -> str { std.text.lower(page.title()) }
+
+/// new returns a sidebar without an open page.
+pub fn Sidebar.new(scale: f64) -> Sidebar {
+    let hovers: Vec<dolly_ui.Motion> = [dolly_ui.Motion.at_rest(0.0) for _ in PAGES]
+    Sidebar { row_top: dolly_ui.px(scale, NAV_TOP), row_height: dolly_ui.px(scale, NAV_HEIGHT), hovers }
+}
+
+/// top returns the top of a row in device pixels.
+pub fn Sidebar.top(bar: Sidebar, page: Page) -> i64 { bar.row_top + page.index().to_i64() * bar.row_height }
+
+/// selected returns the open page.
+pub fn Sidebar.selected(bar: Sidebar) -> Option<Page> { bar.selected }
+
+/// focused returns the row to draw the focus ring around.
+pub fn Sidebar.focused(bar: Sidebar) -> Option<Page> { bar.focused }
+
+/// hovered returns the row under the pointer. The pointer is a hand while there is one.
+pub fn Sidebar.hovered(bar: Sidebar) -> Option<Page> { bar.hovered }
+
+/// is_enabled reports whether a row is on.
+pub fn Sidebar.is_enabled(bar: Sidebar, page: Page) -> bool { bar.enabled[page.index()] }
+
+/// is_moving reports whether the sidebar still needs frames.
+pub fn Sidebar.is_moving(bar: Sidebar) -> bool { bar.slide.is_some() || bar.hovers.any({ hover => hover.is_moving() }) }
+
+/// highlight returns the top of the highlight in device pixels, or none when no page is open.
+pub fn Sidebar.highlight(bar: Sidebar) -> Option<i64> {
+    let .Some(page) = bar.selected else { return .None }
+    if bar.slide is .Some(slide) { .Some((slide.value + 0.5).to_i64()) } else { .Some(bar.top(page)) }
+}
+
+/// set_enabled turns a row on or off. The open page stays open.
+pub fn Sidebar.set_enabled(mut bar: Sidebar, page: Page, is_enabled: bool) {
+    bar.enabled[page.index()] = is_enabled
+    bar.hovers[page.index()] = dolly_ui.Motion.at_rest(if is_enabled && bar.hovered == .Some(page) { 1.0 } else { 0.0 })
+}
+
+/// select shows which page is open. The page changes at once and only the highlight slides.
+pub fn Sidebar.select(mut bar: Sidebar, page: Option<Page>, frame: dolly_ui.MotionFrame) {
+    // Remember the page.
+    if page == bar.selected { return }
+    let previous = bar.selected
+    bar.selected = page
+
+    // Slide from where the highlight is, if it is anywhere.
+    let start = bar.slide
+    bar.slide = .None
+    if previous is .Some(from) {
+        if page is .Some(to) {
+            let slide = start ?? dolly_ui.Motion.at_rest(bar.top(from).to_f64())
+            slide.move_to(bar.top(to).to_f64(), dolly_ui.SLIDE_MS, frame)
+            if slide.is_moving() { bar.slide = .Some(slide) }
+        }
+    }
+}
+
+/// light fades a row in when the pointer enters it and out when the pointer leaves it.
+priv fn Sidebar.light(mut bar: Sidebar, page: Page, is_hovered: bool, frame: dolly_ui.MotionFrame) {
+    // Skip a row that is there or on its way.
+    let at = page.index()
+    let target = if is_hovered && bar.is_enabled(page) { 1.0 } else { 0.0 }
+    if bar.hovers[at].target == target { return }
+
+    // The highlight hides the light of the open page.
+    if bar.selected == .Some(page) && bar.slide.is_none() {
+        bar.hovers[at] = dolly_ui.Motion.at_rest(target)
+        return
+    }
+    bar.hovers[at].move_to(target, if is_hovered { dolly_ui.HOVER_IN_MS } else { dolly_ui.HOVER_OUT_MS }, frame)
+}
+
+/// page_at returns the row at a height, whether it is on or off.
+priv fn Sidebar.page_at(bar: Sidebar, y: i64) -> Option<Page> {
+    for page in PAGES { if bar.top(page) <= y && y < bar.top(page) + bar.row_height { return .Some(page) } }
+    .None
+}
+
+/// point moves the pointer to a height in the sidebar, or out of it.
+pub fn Sidebar.point(mut bar: Sidebar, y: Option<i64>, frame: dolly_ui.MotionFrame) {
+    // Find the row.
+    let next: Option<Page> = .None
+    if y is .Some(height) { if bar.page_at(height) is .Some(page) { if bar.is_enabled(page) { next = .Some(page) } } }
+    if next == bar.hovered { return }
+
+    // Move the light.
+    let left = bar.hovered
+    bar.hovered = next
+    if left is .Some(page) { bar.light(page, false, frame) }
+    if next is .Some(page) { bar.light(page, true, frame) }
+}
+
+/// click returns the page to open after a click at a height.
+pub fn Sidebar.click(bar: Sidebar, y: i64) -> Option<Page> {
+    let .Some(page) = bar.page_at(y) else { return .None }
+    if bar.is_enabled(page) { .Some(page) } else { .None }
+}
+
+/// focus gives the sidebar the focus. The keys start at the open page, or at the first row.
+pub fn Sidebar.focus(mut bar: Sidebar) {
+    let rows = bar.enabled_pages()
+    bar.focused = if rows.len() > 0 { .Some(rows[0]) } else { .None }
+    if bar.selected is .Some(page) { if bar.is_enabled(page) { bar.focused = .Some(page) } }
+}
+
+/// blur takes the focus away.
+pub fn Sidebar.blur(mut bar: Sidebar) { bar.focused = .None }
+
+/// enabled_pages returns the pages whose row is on.
+priv fn Sidebar.enabled_pages(bar: Sidebar) -> Vec<Page> { [page for page in PAGES if bar.is_enabled(page)] }
+
+/// press handles a key and returns the page to open. The arrow keys skip rows that are off and stop at the ends.
+pub fn Sidebar.press(mut bar: Sidebar, key: NavKey) -> Option<Page> {
+    // Find the focused row.
+    let .Some(page) = bar.focused else { return .None }
+    let rows = bar.enabled_pages()
+    let at = rows.index_of(page) ?? rows.len()
+    if at == rows.len() { return .None }
+
+    // Move or open.
+    let last = rows.len() - 1
+    match key {
+        .Up => { bar.focused = .Some(rows[if at > 0 { at - 1 } else { 0 }]) },
+        .Down => { bar.focused = .Some(rows[std.num.min(at + 1, last)]) },
+        .Home => { bar.focused = .Some(rows[0]) },
+        .End => { bar.focused = .Some(rows[last]) },
+        .Open => { return .Some(page) },
+    }
+    .None
+}
+
+/// tick moves the lights and the highlight to where they belong at a time.
+pub fn Sidebar.tick(mut bar: Sidebar, now_ms: f64) {
+    // Move the lights.
+    for at in 0..bar.hovers.len() { if bar.hovers[at].is_moving() { bar.hovers[at].tick(now_ms) } }
+
+    // Move the highlight.
+    let .Some(slide) = bar.slide else { return }
+    slide.tick(now_ms)
+    bar.slide = if slide.is_moving() { .Some(slide) } else { .None }
+}

@@ -1,0 +1,161 @@
+namespace dolly_collab
+
+/// take_hello lets a connection create or join the room, or turns it away.
+priv fn take_hello<H: PasscodeHasher>(mut room: ServerRoom, connection: u64, message: std.json.Value, hasher: H, now: Moment) {
+    // Both sides must speak the same version.
+    let version = if json_field(message, "v") is .Some(member) { json_uint(member) } else { Option.Some(PROTOCOL_VERSION) }
+    if version != .Some(PROTOCOL_VERSION) {
+        turn_away(mut room, connection, .BadVersion, "Unsupported protocol version (room speaks v$PROTOCOL_VERSION)", .BadRequest)
+        return
+    }
+
+    // Read what the peer says about itself.
+    let passcode = first_characters(if json_field(message, "passcode") is .Some(member) { json_text(member).unwrap_or("") } else { "" }, MAX_PASSCODE_CHARS)
+    let name = text_field(message, "name", MAX_NAME_CHARS, "")
+    if is_true_field(message, "create") {
+        create_room(mut room, connection, message, name, passcode, hasher, now)
+        return
+    }
+
+    // A guest needs a room, its passcode and a free place.
+    if !room.is_created {
+        turn_away(mut room, connection, .NoRoom, "No room with this code", .NoRoom)
+    } else if !verify_passcode(hasher, passcode, room.passcode.salt, room.passcode.digest) {
+        turn_away(mut room, connection, .BadPasscode, "Wrong passcode", .BadPasscode)
+    } else if room.peers.len() >= room.limits.max_peers {
+        turn_away(mut room, connection, .RoomFull, "Room is full (${room.limits.max_peers} peers)", .RoomFull)
+    } else {
+        // Whoever comes first into an empty room is its host.
+        let is_shy = role_field(message, "want_role") == .Some(.Viewer)
+        admit(mut room, connection, name, if room.peers.is_empty() { .Host } else if is_shy { .Viewer } else { room.default_role }, now)
+    }
+}
+
+/// first_characters returns the start of a text without trimming it, because a passcode may contain spaces.
+priv fn first_characters(text: str, limit: u64) -> str {
+    let out = ""
+    let count: u64 = 0
+    for character in text.chars() {
+        if count < limit { std.text.push_scalar(mut out, character) }
+        count = count + 1
+    }
+    out
+}
+
+/// create_room makes the peer the host of the room. A host who comes back to an empty room with the same passcode finds its state.
+priv fn create_room<H: PasscodeHasher>(mut room: ServerRoom, connection: u64, message: std.json.Value, name: str, passcode: str, hasher: H, now: Moment) {
+    // Nobody takes over a room in use.
+    if !room.peers.is_empty() {
+        turn_away(mut room, connection, .RoomExists, "A room with this code is already active", .RoomExists)
+        return
+    }
+
+    // Anybody else starts a new room.
+    if !room.is_created || !verify_passcode(hasher, passcode, room.passcode.salt, room.passcode.digest) {
+        forget_state(mut room)
+        room.map = ""
+        room.default_role = .Editor
+        room.next_peer_id = 1
+        room.is_created = true
+        let entropy: Vec<u8> = []
+        for newcomer in room.newcomers { if newcomer.connection == connection { entropy = newcomer.entropy.clone() } }
+        room.passcode = if passcode.is_empty() { Passcode {} } else {
+            let salt = new_salt(entropy)
+            Passcode { digest: hasher.derive_key(passcode, salt), salt: move salt }
+        }
+    }
+
+    // Take over what the host says about it.
+    let map = text_field(message, "map", MAX_MAP_CHARS, "")
+    if !map.is_empty() { room.map = move map }
+    if role_field(message, "default_role") is .Some(role) { if role.is_assignable() { room.default_role = role } }
+    admit(mut room, connection, name, .Host, now)
+}
+
+/// forget_state empties the document and the locks.
+priv fn forget_state(mut room: ServerRoom) {
+    room.document = CollabDocument.new()
+    room.state_bytes = 0
+    room.locks = SoftLockTable.new(room.limits.lock_ttl_ms)
+}
+
+/// turn_away refuses a hello and closes the connection.
+priv fn turn_away(mut room: ServerRoom, connection: u64, code: ErrorCode, message: str, close: CloseCode) {
+    refuse(mut room, connection, code, message)
+    room.newcomers.retain { newcomer => newcomer.connection != connection }
+    close_connection(mut room, connection, close, code.name())
+}
+
+/// admit makes a newcomer a peer, sends it the room and tells the others.
+priv fn admit(mut room: ServerRoom, connection: u64, name: str, role: Role, now: Moment) {
+    // The newcomer keeps its bucket, so that joining gives no new messages.
+    let .Some(from) = room.newcomers.find_index({ newcomer => newcomer.connection == connection }) else { return }
+    let bucket = room.newcomers[from].bucket
+    let _ = room.newcomers.try_remove(from)
+
+    // Peers get numbers in turn and the first free color.
+    let peer_id = room.next_peer_id
+    room.next_peer_id = peer_id + 1
+    let color = peer_color(peer_id - 1)
+    for back in 0..PEER_COLORS.len() {
+        let candidate = PEER_COLORS[PEER_COLORS.len() - 1 - back]
+        if room.peers.find_index({ peer => peer.color == candidate }).is_none() { color = candidate }
+    }
+    let known = if name.is_empty() { "Peer $peer_id" } else { name.clone() }
+    room.peers.push(ServerPeer { connection, bucket, peer_id, name: move known, role, color })
+    room.forget_at = .None
+
+    // A large state follows the welcome in pieces.
+    let pieces = state_pieces(room.document.entries())
+    let about = "\"room\":\"${room.code}\",\"peer_id\":$peer_id,\"role\":\"${role.name()}\",\"color\":$color,\"map\":${quoted(room.map)}"
+    let others = "\"default_role\":\"${room.default_role.name()}\",\"peers\":${peers_json(room)},\"locks\":${locks_json(mut room, now)}"
+    send_to(mut room, connection, "{\"t\":\"welcome\",\"v\":$PROTOCOL_VERSION,$about,$others,\"state\":${ops_to_state(pieces[0])}}")
+    for index in 1..pieces.len() { send_to(mut room, connection, "{\"t\":\"snapshot\",\"state\":${ops_to_state(pieces[index])}}") }
+    show_peers(mut room, .Some(connection))
+}
+
+/// peers_json encodes the list of peers.
+priv fn peers_json(room: ServerRoom) -> str {
+    let rows: Vec<str> = []
+    for peer in room.peers {
+        let who = "\"peer_id\":${peer.peer_id},\"name\":${quoted(peer.name)},\"role\":\"${peer.role.name()}\",\"color\":${peer.color}"
+        let doing = "\"selected_uid\":${peer.selected_uid},\"dragging_uid\":${peer.dragging_uid},\"follow_peer_id\":${peer.follow_peer_id}"
+        rows.push("{$who,$doing,\"activity\":${quoted(peer.activity)}}")
+    }
+    "[${std.text.join(rows, ",")}]"
+}
+
+/// show_peers sends the list of peers to everybody, or to everybody but one connection.
+priv fn show_peers(mut room: ServerRoom, except: Option<u64>) {
+    let text = "{\"t\":\"peers\",\"default_role\":\"${room.default_role.name()}\",\"peers\":${peers_json(room)}}"
+    send_all(mut room, text, except)
+}
+
+/// remove forgets a connection that has closed. The caller calls it for every connection, even after the room said goodbye.
+pub fn ServerRoom.remove(mut room: ServerRoom, connection: u64, now: Moment) {
+    // Nobody has seen a newcomer.
+    room.newcomers.retain { newcomer => newcomer.connection != connection }
+    let .Some(at) = peer_at(room, connection) else { return }
+    let was_host = room.peers[at].role == .Host
+    let _ = room.locks.release_all_for_peer(room.peers[at].peer_id, now.wall_ms)
+    let _ = room.peers.try_remove(at)
+
+    // An empty room waits for somebody to come back.
+    if room.peers.is_empty() {
+        room.forget_at = .Some(now.seconds + room.limits.idle_cleanup_s)
+        return
+    }
+
+    // The first editor takes over from the host, or else the first viewer.
+    if was_host && room.peers.find_index({ peer => peer.role == .Host }).is_none() {
+        room.peers[room.peers.find_index({ peer => peer.role == .Editor }).unwrap_or(0)].role = .Host
+    }
+    show_peers(mut room, .None)
+    show_locks(mut room, now)
+}
+
+/// expel removes a connection and says goodbye on it.
+priv fn expel(mut room: ServerRoom, connection: u64, code: CloseCode, reason: str, now: Moment) {
+    room.remove(connection, now)
+    close_connection(mut room, connection, code, reason)
+}

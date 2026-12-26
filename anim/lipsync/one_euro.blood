@@ -1,0 +1,43 @@
+namespace dolly_anim.lipsync
+
+/// SPEED_CUTOFF is how fast the filter's idea of the speed may change, in hertz.
+priv const SPEED_CUTOFF: f64 = 1.0
+
+/// OneEuro is a filter that removes jitter from a slow signal and follows a fast one closely.
+@derive(Copy)
+priv struct OneEuro {
+    /// cutoff is the lowest frequency that it removes from a signal at rest, in hertz.
+    priv cutoff: f64,
+    /// beta raises the cutoff for each unit of speed.
+    priv beta: f64,
+    /// last is the last filtered value with its time, or none before the first value.
+    priv last: Option<(f64, f64)> = .None,
+    /// speed is the filtered speed.
+    priv speed: f64 = 0.0,
+}
+
+/// weight returns how much of a new value the filter takes over after some seconds.
+priv fn weight(cutoff: f64, seconds: f64) -> f64 {
+    let lag = 1.0 / (2.0 * std.f64.PI * cutoff)
+    1.0 / (1.0 + lag / std.num.max(seconds, 1e-4))
+}
+
+/// filtered puts a value through the filter. The first value passes unchanged, and one that is not finite repeats the last.
+priv fn filtered(mut filter: OneEuro, value: f64, time: f64) -> f64 {
+    // Handle a value without a predecessor.
+    let previous = filter.last
+    if !value.is_finite() { return if previous is .Some(last) { last.0 } else { 0.0 } }
+    let .Some(last) = previous else {
+        filter.last = .Some((value, time))
+        return value
+    }
+
+    // Filter the speed, then the value by a cutoff that depends on it.
+    let seconds = std.num.max(1e-4, time - last.1)
+    let keep = weight(SPEED_CUTOFF, seconds)
+    filter.speed = keep * ((value - last.0) / seconds) + (1.0 - keep) * filter.speed
+    let share = weight(filter.cutoff + filter.beta * filter.speed.abs(), seconds)
+    let out = share * value + (1.0 - share) * last.0
+    filter.last = .Some((out, time))
+    out
+}

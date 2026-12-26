@@ -1,0 +1,85 @@
+namespace dolly_camera
+
+/// AttachOffsets locates the usable fields of the attach camera in the game's memory.
+pub struct AttachOffsets {
+    /// fields holds each usable field's purpose and byte offset.
+    priv fields: Vec<(AttachPurpose, u64)>,
+}
+
+/// get returns the byte offset of a field, or nothing when an optional field is not usable.
+pub fn AttachOffsets.get(offsets: AttachOffsets, purpose: AttachPurpose) -> Option<u64> {
+    for (candidate, offset) in offsets.fields { if candidate == purpose { return .Some(offset) } }
+    .None
+}
+
+/// parse_fields returns the offsets of every usable field, failing when a required one is not usable.
+pub fn parse_fields(layouts: Map<str, str>) -> AttachOffsets fails { CameraError } {
+    // Sort the fields into usable ones and problems.
+    let fields: Vec<(AttachPurpose, u64)> = []
+    let problems: Vec<str> = []
+    for report in report_fields(layouts) {
+        if report.status is .Usable(offset) { fields.push((report.field.purpose, offset)) } else if report.field.is_required { problems.push(report.problem()) }
+    }
+
+    // Name every problem at once.
+    let joined = std.text.join(problems, "; ")
+    if !problems.is_empty() { fail invalid("Attach camera fields are unavailable: ${joined}") }
+    AttachOffsets { fields: move fields }
+}
+
+/// LayoutQuery is one console command that the editor sends to learn a class's layout.
+@derive(Eq)
+pub struct LayoutQuery {
+    /// class_name is the game class.
+    pub class_name: str,
+    /// command is the console command.
+    pub command: str,
+}
+
+/// attach_queries returns the console commands whose replies `resolve_attach_block` needs.
+pub fn attach_queries() -> Vec<LayoutQuery> {
+    [
+        LayoutQuery { class_name: NODE, command: "schema_detailed_class_layout CGameSceneNode" },
+        LayoutQuery { class_name: "C_BaseModelEntity", command: "schema_detailed_class_layout C_BaseModelEntity" },
+        LayoutQuery { class_name: "C_CitadelPlayerPawn", command: "schema_dump_binding C_CitadelPlayerPawn" },
+        LayoutQuery { class_name: "C_BaseEntity", command: "schema_detailed_class_layout C_BaseEntity" },
+    ]
+}
+
+/// resolve_attach_block returns the byte offsets that the game module needs, in the order in which it reads them:
+/// scene node, owner, player origin, player angles, eye offset, eye angles, scene child, and scene sibling.
+/// `layouts` holds the replies to `attach_queries` by class name.
+pub fn resolve_attach_block(layouts: Map<str, str>) -> Vec<u64> fails { CameraError } {
+    // Find the links between players and scene nodes.
+    let offsets = parse_fields(layouts)?
+    let scene_node = parse_link(layouts.lookup("C_BaseEntity") ?? "", "m_pGameSceneNode")?
+    let block: Vec<u64> = [scene_node, parse_link(layouts.lookup(NODE) ?? "", "m_pOwner")?]
+
+    // Append the fields, which are all required.
+    let order = [AttachPurpose.PlayerOrigin, .PlayerAngles, .EyeOffset, .EyeAngles, .SceneChild, .SceneSibling]
+    for purpose in order { if offsets.get(purpose) is .Some(offset) { block.push(offset) } }
+    block
+}
+
+/// decode_view_offset reads the eyes' offset from the bytes of the game's view offset field.
+/// It returns nothing when the bytes are too short or a component is implausible.
+pub fn decode_view_offset(bytes: [u8]) -> Option<Vec3> {
+    // Each component is a little-endian 32-bit number every eight bytes from byte 16.
+    if bytes.len() < 36 { return .None }
+    let numbers: [f64; 3] = [0.0, 0.0, 0.0]
+    for index in 0..3 {
+        let at = 16 + index * 8
+        let bits = bytes[at].to_u32() | bytes[at + 1].to_u32() << 8 | bytes[at + 2].to_u32() << 16 | bytes[at + 3].to_u32() << 24
+        numbers[index] = std.f32.from_bits(bits).to_f64()
+        if !(numbers[index].abs() <= 200.0) { return .None }
+    }
+
+    // Name them.
+    .Some(Vec3 { x: numbers[0], y: numbers[1], z: numbers[2] })
+}
+
+/// parse_life_state_offset extracts the optional C_BaseEntity.m_lifeState offset when within reviewed bounds.
+pub fn parse_life_state_offset(base_entity_layout: str) -> Option<u64> {
+    let .Ok(field) = try parse_field(base_entity_layout, "m_lifeState") else { return .None }
+    .Some(field.offset)
+}

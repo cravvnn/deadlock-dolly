@@ -1,0 +1,86 @@
+namespace dolly_bridge
+
+/// PARTICLE_REPORT_OFFSET is where the game reports the falling particles.
+pub const PARTICLE_REPORT_OFFSET: u64 = 2119592
+/// PARTICLE_REPORT_BYTES is the size of that report.
+pub const PARTICLE_REPORT_BYTES: u64 = 84
+/// FOLLOW_REPORT_OFFSET is where the game reports how it moves the camera that follows a player.
+pub const FOLLOW_REPORT_OFFSET: u64 = 2120240
+/// FOLLOW_REPORT_BYTES is the size of that report.
+pub const FOLLOW_REPORT_BYTES: u64 = 56
+
+/// PARTICLE_STATES names the states of the particles by the number that the game uses.
+pub const PARTICLE_STATES: [str; 8] = [
+    "unavailable", "ready", "configured", "running", "waiting", "seeking", "manager_unavailable", "create_failed",
+]
+
+/// ParticleReport is what the game did with the particles. The numbers count since the game started.
+@derive(Eq)
+pub struct ParticleReport {
+    /// state is an index in `PARTICLE_STATES`.
+    pub state: u32,
+    /// handles is the number of particle systems, up to six.
+    pub handles: u32,
+    /// starts counts the systems that started.
+    pub starts: u32,
+    /// start_failures counts those that did not.
+    pub start_failures: u32,
+    /// frames counts the frames.
+    pub frames: u32,
+    /// running_frames counts the frames with particles.
+    pub running_frames: u32,
+    /// resets counts how often everything started again.
+    pub resets: u32,
+    /// stops counts the ends by their cause: turned off, changed, seek, backward, invalid, shutdown, and failed to start.
+    pub stops: [u32; 7],
+    /// state_changes counts the changes of the state.
+    pub state_changes: u32,
+    /// max_backward_delta is the longest jump back in seconds.
+    pub max_backward_delta: f64,
+}
+
+/// parse_particle_report reads the report, or returns nothing when the game has not written one.
+pub fn parse_particle_report(data: [u8]) -> Option<ParticleReport> fails { BridgeError } {
+    // Check that this version knows the format.
+    if data.len() != PARTICLE_REPORT_BYTES { fail refused("Native confetti diagnostics are invalid") }
+    if data.all({ byte => byte == 0 }) { return .None }
+    if !has_magic(data, "DLYCFT01") || word_at(data, 12) != 1 { fail refused("Native confetti diagnostics do not match this editor build") }
+    if word_at(data, 16) >= 8 || word_at(data, 20) > 6 { fail refused("Native confetti diagnostics are invalid") }
+
+    // Read the numbers.
+    let stops = [0u32; 7]
+    for index in 0..7 { stops[index] = word_at(data, 44 + index * 4) }
+    .Some(ParticleReport {
+        state: word_at(data, 16), handles: word_at(data, 20), starts: word_at(data, 24), start_failures: word_at(data, 28), frames: word_at(data, 32),
+        running_frames: word_at(data, 36), resets: word_at(data, 40), stops, state_changes: word_at(data, 72), max_backward_delta: double_at(data, 76),
+    })
+}
+
+/// FollowReport is how the game moved the camera that follows a player.
+@derive(Copy, Eq)
+pub struct FollowReport {
+    /// is_installed is true when the game can move it.
+    pub is_installed: bool,
+    /// target_handle identifies the player.
+    pub target_handle: u32,
+    /// scopes counts the frames in which the camera followed.
+    pub scopes: u64,
+    /// blends counts the frames between two cameras.
+    pub blends: u64,
+    /// corrections counts the frames in which the camera was moved.
+    pub corrections: u64,
+    /// rejected counts the frames in which it could not be.
+    pub rejected: u64,
+}
+
+/// parse_follow_report reads the report, or returns nothing when the game has not written one.
+pub fn parse_follow_report(data: [u8]) -> Option<FollowReport> fails { BridgeError } {
+    if data.len() == FOLLOW_REPORT_BYTES && data.all({ byte => byte == 0 }) { return .None }
+    if data.len() != FOLLOW_REPORT_BYTES || !has_magic(data, "DLYFANC1") || word_at(data, 12) != 1 || word_at(data, 16) > 1 {
+        fail refused("Native Follow camera diagnostics do not match this editor build")
+    }
+    .Some(FollowReport {
+        is_installed: word_at(data, 16) == 1, target_handle: word_at(data, 20), scopes: long_at(data, 24), blends: long_at(data, 32),
+        corrections: long_at(data, 40), rejected: long_at(data, 48),
+    })
+}

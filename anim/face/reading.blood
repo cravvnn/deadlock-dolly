@@ -1,0 +1,38 @@
+namespace dolly_anim.face
+
+/// FaceReading holds the channels that one or more packets measured. A channel that no packet named has no value.
+@derive(Eq)
+pub struct FaceReading {
+    /// values holds the value of each channel in order.
+    priv values: [Option<f64>; 64] = [Option<f64>.None; 64],
+}
+
+/// new returns a reading without any channel.
+pub fn FaceReading.new() -> FaceReading { FaceReading {} }
+
+/// get returns the value of a channel, or none when it was not measured.
+pub fn FaceReading.get(reading: FaceReading, channel: Channel) -> Option<f64> { reading.values[channel.index()] }
+
+/// value returns the value of a channel, or zero when it was not measured.
+pub fn FaceReading.value(reading: FaceReading, channel: Channel) -> f64 { reading.get(channel) ?? 0.0 }
+
+/// has reports whether any of these channels was measured.
+pub fn FaceReading.has(reading: FaceReading, channels: [Channel]) -> bool {
+    for channel in channels {
+        if reading.get(channel) is .Some(_) { return true }
+    }
+    false
+}
+
+/// set gives a channel a value.
+pub fn FaceReading.set(mut reading: FaceReading, channel: Channel, value: f64) { reading.values[channel.index()] = .Some(value) }
+
+/// is_empty reports whether no channel was measured.
+pub fn FaceReading.is_empty(reading: FaceReading) -> bool { reading == FaceReading {} }
+
+/// update takes over every channel that a newer reading measured and keeps the others.
+pub fn FaceReading.update(mut reading: FaceReading, newer: FaceReading) {
+    for at in 0..CHANNEL_COUNT {
+        if newer.values[at] is .Some(value) { reading.values[at] = .Some(value) }
+    }
+}

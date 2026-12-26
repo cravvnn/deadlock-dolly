@@ -1,0 +1,135 @@
+namespace dolly_replay.index
+
+/// wrong_ticks returns the ticks from FIRST to LAST at which an index gives another match than expected. It asks for them out of order.
+priv fn wrong_ticks(options: Options, limit: u64) -> Vec<u32> fails { IndexError, dolly_replay.wire.WireError, dolly_replay.entity.EntityError } {
+    // The tables come from a player that starts at the first tick.
+    let file = sample()?
+    let ix = build(mut file, options)?
+    defer ix.release()
+    let cache = Cache.new(limit)
+    let wrong: Vec<u32> = []
+    let count = LAST - FIRST + 1
+    for i in 0..count {
+        let tick = FIRST + i * 97 % count
+        let moment = ix.state_at(mut file, mut cache, tick)?
+        defer moment.release()
+        let server_tick = 1000 + (if tick >= GAP && tick < GAP_END { GAP - 1 } else { tick })
+        let is_right = moment.tick == tick && moment.server_tick == server_tick && moment.tables.to_demo() == tables_at(file, tick)?
+        if !is_right || describe(ix.signon.model, moment.state)? != expected(tick) { wrong.push(tick) }
+    }
+    wrong
+}
+
+/// tables_at returns the string tables at a tick after playing everything before it.
+priv fn tables_at(source: ReplayBytes, tick: u32) -> Vec<dolly_replay.tables.DemoTable> fails { IndexError } {
+    // Start where the match starts.
+    let file = ReplayBytes { bytes: source.bytes.clone() }
+    let signon = read_signon(mut file)?
+    defer signon.release()
+    let tables = signon.tables.snapshot()
+    defer tables.release()
+    let moment = Moment.start(tables)
+    defer moment.release()
+
+    // Play each packet. Full packets only repeat them.
+    let baselines = Baselines {}
+    let stream = RecordStream.new(signon.end, file.file_size())
+    while stream.next(mut file)? is .Some(record) {
+        if record.info.tick > tick { break }
+        if record.info.kind == dolly_replay.demofile.PACKET {
+            moment.apply_packet(signon.model, mut baselines, record.info.tick, read_packet(record)?)?
+        }
+    }
+    moment.tables.to_demo()
+}
+
+test "an index lists what the replay holds" {
+    // The full packet starts a second segment.
+    let file = sample()?
+    let ix = build(mut file)?
+    defer ix.release()
+    assert ix.first_tick == FIRST && ix.last_tick == STOP_TICK && ix.stride == DEFAULT_STRIDE
+    assert ix.segments.len() == 2 && ix.segments[0].start == ix.signon.end && ix.segments[0].end == ix.segments[1].start
+    assert ix.segments[0].tick == FIRST && ix.segments[1].tick == FULL
+
+    // Ticks without a record lead to the next one.
+    assert ix.offsets.len() == LAST.to_u64() + 1 && ix.offsets[0] == ix.offsets[FIRST.to_u64()]
+    assert ix.offsets[GAP.to_u64()] == ix.offsets[GAP_END.to_u64()] && ix.offsets[FULL.to_u64()] < ix.segments[1].start
+
+    // The tail starts with the end of the recording.
+    let kinds: Vec<u32> = []
+    for record in ix.tail { kinds.push(record.info.kind) }
+    assert kinds == [dolly_replay.demofile.STOP, dolly_replay.demofile.FILE_INFO] && ix.tail[1].payload == [4u8, 5]
+    assert ix.spawn_groups == [Dated { tick: 30, message: message(SPAWN_GROUP_LOAD, [1, 2, 3]) }]
+}
+
+test "an index follows particles and counts its parts" {
+    // The only particle is released at tick 130.
+    let file = sample()?
+    let ix = build(mut file)?
+    defer ix.release()
+    let particles = ix.particles.records.view_of()
+    assert particles.len() == 1 && particles[0].create == 20 && particles[0].release == 130 && particles[0].system == SYSTEM
+
+    // There are 211 packets, a full one and the end. Each packet has two messages, six have another one, and the full one has one.
+    assert ix.stats.records == 213 && ix.stats.messages == 211 * 2 + 6 + 1 && ix.stats.keyframes == 5
+    assert ix.stats.particle_messages == 2 && ix.stats.spawn_group_loads == 1 && ix.stats.change_bytes == 0
+}
+
+test "entities that do not change share their values" {
+    // The trigger does not change before tick 100. The full packet starts everything anew, and later only the player changes.
+    let file = sample()?
+    let ix = build(mut file)?
+    defer ix.release()
+    let blobs: Vec<Vec<u32>> = []
+    for keyframe in ix.keyframes.view_linear() { blobs.push(keyframe.blobs.clone()) }
+    assert blobs == [[0u32, 1], [1, 2, 3], [4, 5, 6], [5, 6, 7], [5, 6, 8]]
+}
+
+test "the state at each tick is that of the match" {
+    for stride in [64u32, 50, 7, 1000] { assert wrong_ticks(Options { stride }, DEFAULT_CACHE_BYTES)?.is_empty() }
+}
+
+test "an index can keep the changes instead of reading the file" {
+    // The stride with the full packet spans both segments and keeps the changes of each.
+    for stride in [64u32, 50, 7, 1000] { assert wrong_ticks(Options { stride, keeps_changes: true }, DEFAULT_CACHE_BYTES)?.is_empty() }
+
+    // It needs the file no more.
+    let file = sample()?
+    let ix = build(mut file, Options { keeps_changes: true })?
+    defer ix.release()
+    let empty = ReplayBytes { bytes: [] }
+    let cache = Cache.new()
+    let moment = ix.state_at(mut empty, mut cache, 99)?
+    defer moment.release()
+    assert describe(ix.signon.model, moment.state)? == expected(99) && ix.stats.change_bytes > 0
+}
+
+test "the first tick counts once" {
+    // The player is created before its baseline changes. Creating it again would give it the new health.
+    let messages = [entities(5, false, [created(5, 1, 1, [])])?, update_table(1, [baseline(500)])]
+    let file = ReplayBytes { bytes: match_with(messages) }
+    for keeps_changes in [false, true] {
+        let ix = build(mut file, Options { keeps_changes })?
+        defer ix.release()
+        let cache = Cache.new()
+        let moment = ix.state_at(mut file, mut cache, 6)?
+        defer moment.release()
+        assert describe(ix.signon.model, moment.state)? == "5:1.1 100 -"
+    }
+}
+
+test "a small cache drops chunks but not the right answer" { assert wrong_ticks(Options { stride: 7 }, 1)?.is_empty() }
+
+test "ticks outside the match stand for its ends" {
+    let file = sample()?
+    let ix = build(mut file)?
+    defer ix.release()
+    let cache = Cache.new()
+    for (tick, wanted) in [(0u32, FIRST), (9, FIRST), (STOP_TICK, LAST), (0xFFFFFFFF, LAST)] {
+        let moment = ix.state_at(mut file, mut cache, tick)?
+        defer moment.release()
+        assert describe(ix.signon.model, moment.state)? == expected(wanted)
+        assert moment.tick == (if wanted == FIRST { FIRST } else { STOP_TICK })
+    }
+}

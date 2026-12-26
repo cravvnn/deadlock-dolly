@@ -1,0 +1,164 @@
+namespace dolly_bridge
+
+/// real returns a number of a list. Text stands for the numbers that JSON does not have.
+priv fn real(value: std.json.Value, at: u64) -> f64 fails { std.NotFound } {
+    let found = value.at(at)?
+    match found.as_str() ?? "" { "nan" => std.f64.NAN, "inf" => std.f64.INFINITY, _ => found.as_f64() ?? std.f64.NAN }
+}
+
+/// words_at returns the text at a place of a list.
+priv fn words_at(value: std.json.Value, at: u64) -> str fails { std.NotFound } { value.at(at)?.as_str() ?? "" }
+
+/// reals returns all numbers of a list.
+priv fn reals(value: std.json.Value) -> Vec<f64> fails { std.NotFound } {
+    let all: Vec<f64> = []
+    for at in 0..value.len() { all.push(real(value, at)?) }
+    all
+}
+
+/// script_text returns a text of an object, or empty text.
+priv fn script_text(value: std.json.Value, name: str) -> str { if value.get_view(name) is .Some(found) { found.as_str() ?? "" } else { "" } }
+
+/// script_switch returns a switch of an object, or `fallback`.
+priv fn script_switch(value: std.json.Value, name: str, fallback: bool) -> bool {
+    if value.get_view(name) is .Some(found) { found.as_bool() ?? fallback } else { fallback }
+}
+
+/// read_items reads the objects of a scene.
+priv fn read_items(rows: std.json.Value) -> Vec<StageItem> fails { std.NotFound } {
+    let items: Vec<StageItem> = []
+    for at in 0..rows.len() {
+        // The numbers of the place follow the first six members.
+        let row = rows.at(at)?
+        let numbers = [real(row, 6 + n)? for n in 0..6]
+        let kind: ItemKind = match words_at(row, 2)? { "character" => .Character, "light" => .Light, "plume" => .Plume, "fog" => .FogVolume, _ => .Prop }
+        items.push(StageItem {
+            uid: real(row, 0)?.to_u32(), name: words_at(row, 1)?, kind, is_visible: real(row, 3)? == 1.0, rides_camera: real(row, 4)? == 1.0,
+            parent_uid: real(row, 5)?.to_u32(), position: triple_at(numbers, 0), angles: triple_at(numbers, 3),
+        })
+    }
+    items
+}
+
+/// read_look reads what a pose looks like.
+priv fn read_look(row: std.json.Value) -> RigLook fails { std.NotFound } {
+    // The cloth holds three switches and four numbers.
+    let cloth = row.at(2)?
+    let settings = ClothLook {
+        is_on: cloth.at(0)?.as_bool() ?? false, is_frozen: cloth.at(1)?.as_bool() ?? false, has_tails: cloth.at(2)?.as_bool() ?? false,
+        stiffness: real(cloth, 3)?, damping: real(cloth, 4)?, gravity: real(cloth, 5)?, wind: real(cloth, 6)?,
+    }
+
+    // Every group holds eight controls.
+    let groups = row.at(3)?
+    let details: Vec<Vec<i64>> = []
+    for at in 0..groups.len() { details.push([value.to_i64() for value in reals(groups.at(at)?)?]) }
+    let limbs = row.at(5)?
+    let id = real(row, 0)?
+    let path = words_at(row, 1)?
+    RigLook {
+        clip_id: if id.is_nan() { .None } else { .Some(id.to_u32()) }, clip_path: if path.is_empty() { .None } else { .Some(path) }, cloth: settings, details,
+        has_root: row.at(4)?.as_bool() ?? false, limbs: [words_at(limbs, at)? for at in 0..limbs.len()],
+    }
+}
+
+/// read_sky reads a sky and a fog.
+priv fn read_sky(row: std.json.Value) -> SkyAndFog fails { std.NotFound } {
+    let numbers = [real(row, at)? for at in 0..12]
+    SkyAndFog {
+        fog_color: triple_at(numbers, 0), fog_alpha: numbers[3], fog_start: numbers[4], fog_end: numbers[5], is_clear_indoors: numbers[6] == 1.0,
+        sky_yaw: numbers[7], sky_exposure: numbers[8], sky_tint: triple_at(numbers, 9), sky: words_at(row, 12)?, sky_path: words_at(row, 13)?,
+    }
+}
+
+/// read_cinema reads the look of a camera.
+priv fn read_cinema(row: std.json.Value) -> CinemaLook fails { std.NotFound } {
+    let numbers = [real(row, at)? for at in 0..11]
+    let keys = reals(row.at(14)?)?
+    CinemaLook {
+        look_at_uid: numbers[0].to_u32(), look_at_weight: numbers[1], look_at_offset: triple_at(numbers, 2), focus_uid: numbers[5].to_u32(),
+        focus_offset: numbers[6], focus_smoothing: numbers[7], shake_intensity: numbers[8], shake_speed: numbers[9], shake_seed: numbers[10].to_u32(),
+        look_at_anchor: words_at(row, 11)?, focus_anchor: words_at(row, 12)?, shake_kind: words_at(row, 13)?,
+        shake_keys: [CameraShakeKey { time: keys[at * 3], intensity: keys[at * 3 + 1], speed: keys[at * 3 + 2] } for at in 0..keys.len() / 3],
+    }
+}
+
+/// ScriptTables holds the scenes and poses that many scripts share.
+priv struct ScriptTables {
+    /// scenes lists the scenes.
+    scenes: Vec<Vec<StageItem>>,
+    /// looks lists the poses.
+    looks: Vec<RigLook>,
+}
+
+/// read_tables reads the scenes and the poses.
+priv fn read_tables() -> ScriptTables fails { std.json.Bad, std.NotFound } {
+    let scenes = std.json.Value.parse(PYTHON_SCENES)?
+    let looks = std.json.Value.parse(PYTHON_LOOKS)?
+    ScriptTables { scenes: [read_items(scenes.at(at)?)? for at in 0..scenes.len()], looks: [read_look(looks.at(at)?)? for at in 0..looks.len()] }
+}
+
+/// catalog_of returns the two models of the scripts.
+priv fn catalog_of() -> Vec<CatalogModel> {
+    let hero = "models/heroes_staging/atlas_detective_v2/atlas_detective.vmdl_c"
+    [
+        CatalogModel { model: "models/props_street/citi_crate_01.vmdl_c", name: "Citi Crate 01", category: "Street" },
+        CatalogModel { model: hero, name: "Abrams", category: "Heroes" },
+    ]
+}
+
+/// read_host prepares a host for one event.
+priv fn read_host(script: std.json.Value, tables: ScriptTables) -> ScriptedHost fails { std.NotFound } {
+    // Without other members, the scene stays as it is.
+    let items = tables.scenes[script.get("items")?.as_u64() ?? 0].clone()
+    let host = ScriptedHost { items: items.clone(), after: items.clone(), shown: items.clone(), models: catalog_of() }
+    if script.get_view("after") is .Some(at) { host.after = tables.scenes[at.as_u64() ?? 0].clone() }
+    if script.get_view("shown") is .Some(at) { host.shown = tables.scenes[at.as_u64() ?? 0].clone() }
+    if script.get_view("keys") is .Some(keys) { host.keys = [real(keys, 0)?.to_u64(), real(keys, 1)?.to_u64()] }
+
+    // Reasons to fail are empty for most events.
+    host.refusal = script_text(script, "refuse")
+    host.rig_refusal = script_text(script, "rigrefuse")
+    host.library_refusal = script_text(script, "librefuse")
+    if script.get_view("library") is .Some(name) { host.library = .Some(name.as_str() ?? "") }
+    let clip = script_text(script, "clip")
+    if !clip.is_empty() { host.clip = .Some(clip) }
+
+    // Switches that most events leave alone.
+    host.has_guide = script_switch(script, "guide", false)
+    host.has_window = script_switch(script, "images", false)
+    host.can_start = script_switch(script, "starts", true)
+
+    // What goes on around the shot.
+    if script.get_view("camera") is .Some(camera) { host.camera = camera_from(reals(camera)?) }
+    if script.get_view("activity") is .Some(row) {
+        let on = [value == 1.0 for value in reals(row)?]
+        host.activity = EditorActivity { is_path_playing: on[0], is_camera_attached: on[1], is_following: on[2], is_replay_playing: on[3], is_recording: on[4] }
+    }
+    if script.get_view("reports") is .Some(rows) {
+        for at in 0..rows.len() {
+            let row = rows.at(at)?
+            host.reports.push(CameraReport { applied: reals(row.at(0)?)?, original: reals(row.at(1)?)?, pose: reals(row.at(2)?)? })
+        }
+    }
+    if script.get_view("heroes") is .Some(rows) {
+        for at in 0..rows.len() {
+            let row = rows.at(at)?
+            let hero = ReplayHero {
+                entity: real(row, 0)?.to_u32(), label: words_at(row, 1)?, hero: words_at(row, 2)?, name: words_at(row, 3)?, model_path: words_at(row, 4)?,
+            }
+            host.heroes.push(hero)
+        }
+    }
+
+    // The looks.
+    if script.get_view("sky") is .Some(row) { host.sky = read_sky(row)? }
+    if script.get_view("cinema") is .Some(row) { host.cinema = read_cinema(row)? }
+    if script.get_view("looks") is .Some(pair) {
+        host.look = tables.looks[real(pair, 0)?.to_u64()].clone()
+        let next = real(pair, 1)?
+        if next >= 0.0 { host.next_look = tables.looks[next.to_u64()].clone() }
+    }
+    host.is_rig_changed = script_switch(script, "changed", false)
+    host
+}

@@ -1,0 +1,60 @@
+namespace dolly_core.aov
+
+/// DEFAULT_SKY_DEPTH is the distance from which a pixel counts as sky, in game units.
+pub const DEFAULT_SKY_DEPTH: f64 = 1.0e6
+
+/// NormalsError says why normals could not be made.
+@derive(Copy, Eq)
+pub enum NormalsError {
+    /// SizeMismatch means a buffer does not hold the number of pixels its size says.
+    SizeMismatch,
+    /// TooFewChannels means a color buffer has fewer than three channels.
+    TooFewChannels,
+    /// TooSmall means a depth image is under three pixels wide or high.
+    TooSmall,
+    /// InvalidProjection means the camera's projection cannot be inverted.
+    InvalidProjection,
+    /// InvalidFov means the field of view is not between 1 and 179 degrees.
+    InvalidFov,
+}
+
+/// message returns the text shown to the user.
+pub fn NormalsError.message(e: NormalsError) -> str {
+    match e {
+        .SizeMismatch => "The image buffer does not match its size",
+        .TooFewChannels => "Normals need an image with at least three channels",
+        .TooSmall => "Depth images must be at least 3 by 3 pixels",
+        .InvalidProjection => "The camera projection is not valid",
+        .InvalidFov => "The horizontal field of view must be between 1 and 179 degrees",
+    }
+}
+
+/// DepthMap is an image of distances along the camera axis, in game units.
+@derive(Eq)
+pub struct DepthMap {
+    /// width is the number of columns.
+    priv width: u64,
+    /// height is the number of rows.
+    priv height: u64,
+    /// depths holds the rows from the top.
+    priv depths: Vec<f32>,
+}
+
+/// new checks the buffer's length and returns the image.
+pub fn DepthMap.new(width: u64, height: u64, move depths: Vec<f32>) -> DepthMap fails { NormalsError } {
+    if depths.len() != width * height { fail NormalsError.SizeMismatch }
+    DepthMap { width, height, depths: move depths }
+}
+
+/// columns returns the image's width in pixels.
+pub fn DepthMap.columns(d: DepthMap) -> u64 { d.width }
+
+/// rows returns the image's height in pixels.
+pub fn DepthMap.rows(d: DepthMap) -> u64 { d.height }
+
+/// surface_at returns a pixel's distance, or 0 for sky and for places outside the image.
+pub fn DepthMap.surface_at(d: DepthMap, column: i64, row: i64, sky_depth: f32) -> f32 {
+    if column < 0 || row < 0 || column >= d.width.to_i64() || row >= d.height.to_i64() { return 0.0 }
+    let z = d.depths[row.to_u64() * d.width + column.to_u64()]
+    if std.f32.is_finite(z) && z > 0.0 && z < sky_depth { z } else { 0.0 }
+}

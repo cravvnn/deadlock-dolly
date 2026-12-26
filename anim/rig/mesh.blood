@@ -1,0 +1,18 @@
+namespace dolly_anim.rig
+
+/// MESH_VALID is the flag in the last value of every mesh row.
+priv const MESH_VALID: u64 = 0x10000
+
+/// mesh_to_row returns the row of a mesh group mask, where bit i shows mesh group i of the model.
+/// The mask travels as three whole numbers, because a float cannot hold 64 bits.
+pub fn mesh_to_row(mask: u64) -> Row {
+    Row { key: MESH_KEY, values: [(mask & 0xFFFFFF).to_f64(), (mask >> 24 & 0xFFFFFF).to_f64(), (mask >> 48 | MESH_VALID).to_f64()] }
+}
+
+/// mesh_from_row returns the mesh group mask in a row.
+pub fn mesh_from_row(row: Row) -> u64 fails { RigError } {
+    if !are_whole(row.values, 16777216.0) { fail invalid("Mesh group row values must be whole numbers below 2^24") }
+    let (low, middle, high) = (row.values[0].to_u64(), row.values[1].to_u64(), row.values[2].to_u64())
+    if high >> 16 != 1 { fail invalid("Mesh group row is missing its valid flag") }
+    low | middle << 24 | (high & 0xFFFF) << 48
+}

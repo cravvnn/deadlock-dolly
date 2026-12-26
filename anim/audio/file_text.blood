@@ -1,0 +1,48 @@
+namespace dolly_anim.audio
+
+/// MAX_PATH is the most characters of a file path.
+priv const MAX_PATH: u64 = 1024
+/// MAX_NAME is the most characters of a name. The rest is cut off.
+priv const MAX_NAME: u64 = 128
+
+/// is_blank reports whether a character counts as white space at the ends of a text. The four separators of ASCII do too.
+priv fn is_blank(char: std.text.Char) -> bool { std.text.is_whitespace(char) || char >= 28 && char <= 31 }
+
+/// trimmed returns a text without the white space at its ends.
+priv fn trimmed(text: str) -> str {
+    // Collect white space until something follows it.
+    let (out, gap) = ("", "")
+    for char in text.chars() {
+        if is_blank(char) {
+            if !out.is_empty() { std.text.push_char(mut gap, char) }
+            continue
+        }
+        out.push(gap)
+        gap = ""
+        std.text.push_char(mut out, char)
+    }
+    out
+}
+
+/// first_chars returns at most a number of characters from the start of a text.
+priv fn first_chars(text: str, count: u64) -> str {
+    let (out, taken): (str, u64) = ("", 0)
+    for char in text.chars() {
+        if taken == count { break }
+        std.text.push_char(mut out, char)
+        taken += 1
+    }
+    out
+}
+
+/// checked_path returns a file path without white space at its ends.
+priv fn checked_path(path: str, label: str) -> str fails { AudioError } {
+    if path.contains("\0") || std.text.char_count(path) > MAX_PATH { fail invalid("$label path must be text no longer than $MAX_PATH characters") }
+    trimmed(path)
+}
+
+/// checked_name returns a name that is short enough, or the name of the file for an empty one.
+priv fn checked_name(name: str, path: str) -> str {
+    let given = trimmed(name)
+    trimmed(first_chars(if given.is_empty() { dolly_anim.weather.windows_file_name(path) } else { given }, MAX_NAME))
+}

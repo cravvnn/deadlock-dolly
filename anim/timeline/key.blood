@@ -1,0 +1,29 @@
+namespace dolly_anim.timeline
+
+/// SAME_TIME is the difference in seconds below which an edit treats two keys as one.
+pub const SAME_TIME: f64 = 1e-3
+/// Keyed is a key that belongs to one object and has one time.
+priv trait Keyed {
+    /// owner returns the uid of the object.
+    fn owner(key: Self) -> u32
+    /// seconds returns the time in seconds.
+    fn seconds(key: Self) -> f64
+}
+
+/// check_twins fails when one object has two keys at one time, given keys whose times are rounded.
+priv fn check_twins<K: Keyed>(keys: [K]) fails { TimelineError } {
+    let places: Vec<(u32, i64)> = []
+    for key in keys { places.push((key.owner(), std.f64.floor(key.seconds() * 10000.0 + 0.5).to_i64())) }
+    places.sort()
+    for at in 1..std.num.max(1u64, places.len()) {
+        if places[at] == places[at - 1] { fail invalid("Anim timeline holds two keys at one time for one object") }
+    }
+}
+
+/// position_at returns the first key of an object within a thousandth of a second of a time.
+priv fn position_at<K: Keyed>(keys: [K], uid: u32, time: f64) -> Option<u64> {
+    for at in 0..keys.len() {
+        if keys[at].owner() == uid && (keys[at].seconds() - time).abs() < SAME_TIME { return .Some(at) }
+    }
+    .None
+}

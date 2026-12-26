@@ -1,0 +1,42 @@
+namespace dolly_replay.particles
+
+/// MAX_HIDDEN is how many systems a request may hide.
+pub const MAX_HIDDEN: u64 = 1024
+
+/// Filter says which particle systems the user hides.
+pub struct Filter {
+    /// hide_all hides every system.
+    pub hide_all: bool = false,
+    /// solo is the only system to show, whatever hidden says about it.
+    pub solo: Option<u64> = .None,
+    /// hidden holds the systems to hide while solo is none.
+    pub hidden: Set<u64> = Set.new<u64>(),
+}
+
+/// hiding returns a filter that hides some systems.
+pub fn Filter.hiding(systems: [u64]) -> Filter {
+    let hidden = Set.new<u64>()
+    for system in systems { hidden.insert(system) }
+    Filter { hidden }
+}
+
+/// is_active says whether the filter can hide anything.
+pub fn Filter.is_active(f: Filter) -> bool { f.hide_all || f.solo.is_some() || !f.hidden.is_empty() }
+
+/// hides says whether the filter hides a system.
+pub fn Filter.hides(f: Filter, system: u64) -> bool {
+    if f.hide_all { return true }
+    if f.solo is .Some(solo) { system != solo } else { f.hidden.contains(system) }
+}
+
+/// is_same says whether two filters hold the same settings.
+pub fn Filter.is_same(f: Filter, other: Filter) -> bool {
+    f.hide_all == other.hide_all && f.solo == other.solo && f.hidden.len() == other.hidden.len() && f.hidden.is_subset(other.hidden)
+}
+
+/// hidden_list returns the hidden systems in ascending order.
+pub fn Filter.hidden_list(f: Filter) -> Vec<u64> {
+    let systems = f.hidden.items()
+    systems.sort()
+    systems
+}

@@ -1,0 +1,122 @@
+namespace dolly_host.core
+
+/// make_temp_dir creates a unique temporary directory under TMPDIR for integration tests.
+priv fn make_temp_dir(label: str) -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let tmp = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+    let base = core_join(tmp, "dolly_host_core_${label}_${std.sys.Clock.now()}")
+    std.sys.Fs.remove_tree(base)?
+    std.sys.Fs.make_dir_all(base)?
+    base
+}
+
+test "settings, profile, history, seasonal, and session stores roundtrip atomically on disk" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = make_temp_dir("stores")?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+
+        // SettingsStore writes and reads settings.json and library.json.
+        let settings = OsSettingsStore { app_dir: dir.clone() }
+        assert settings.cfg_read_settings() == .Ok(.None)
+        assert settings.cfg_write_settings(r#"{"fps":60}"#) == .Ok(true)
+        assert settings.cfg_read_settings() == .Ok(.Some(r#"{"fps":60}"#))
+        assert settings.cfg_write_library(r#"{"session_mode":"stage"}"#) == .Ok(true)
+        assert settings.cfg_read_library() == .Ok(.Some(r#"{"session_mode":"stage"}"#))
+
+        // ProfileStore and HistoryStore persist JSON documents atomically.
+        let profiles = OsProfileStore { app_dir: dir.clone() }
+        assert profiles.cfg_write_profile_library(r#"{"format":2}"#) == .Ok(true)
+        assert profiles.cfg_read_profile_library() == .Ok(.Some(r#"{"format":2}"#))
+        let history = OsHistoryStore { app_dir: dir.clone() }
+        assert history.cfg_write_history("[]") == .Ok(true)
+        assert history.cfg_read_history() == .Ok(.Some("[]"))
+
+        // SeasonalStore reads plain VPK size and 12-byte header.
+        let vpk_dir = core_join(dir, "seasonal")
+        let vpk_bytes: Vec<u8> = [0x34, 0x12, 0xAA, 0x55, 2, 0, 0, 0, 0, 0, 0, 0, 99, 100]
+        core_write_atomic_bytes(core_join(vpk_dir, "dl_midtown.vpk"), vpk_bytes)?
+        let seasonal = OsSeasonalStore { cache_dir: vpk_dir }
+        assert seasonal.cfg_cached_map_size("dl_midtown.vpk") == .Some(14)
+        assert seasonal.cfg_read_vpk_header("dl_midtown.vpk") is .Some(hdr) && hdr.len() == 12
+        assert seasonal.cfg_cached_map_size("../escape.vpk").is_none()
+
+        // SessionFs reads marker and removes only owned relative files and empty dirs.
+        let overlay = core_join(dir, "ov1")
+        core_write_atomic_text(core_join(overlay, ".dolly-session.json"), r#"{"owner":"Deadlock Dolly"}"#)?
+        core_write_atomic_text(core_join(overlay, "sub/file.txt"), "data")?
+        let sess = OsSessionFs { overlays_root: dir.clone(), process_name: "" }
+        assert !sess.sess_is_game_running()
+        assert sess.sess_read_marker("ov1") == .Ok(.Some(r#"{"owner":"Deadlock Dolly"}"#))
+        assert sess.sess_remove_file("ov1", "sub/file.txt") == .Ok(true)
+        assert sess.sess_remove_dir("ov1", "sub") == .Ok(true)
+        assert sess.sess_remove_file("ov1", "../bad").is_err()
+    }
+}
+
+test "OsRenderFiles and OsItemRunner validate real shots and execute real subprocesses" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = make_temp_dir("render")?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+
+        // Write a real shot JSON and check OsRenderFiles resolution and shot_name.
+        let shot_path = core_join(dir, "shot.json")
+        core_write_atomic_text(shot_path, r#"{"name":"Midtown Test"}"#)?
+        let files = OsRenderFiles { cwd: dir.clone() }
+        let resolved = files.whole_path("", "shot.json")
+        assert files.path_kind(resolved) == .File
+        assert files.shot_name(resolved)? == "Midtown Test"
+        assert files.read_start(resolved, 8)?.len() == 8
+        assert !files.is_stopped()
+
+        // Run a real subprocess through OsItemRunner and verify reported result.
+        let runner = OsItemRunner { command: "/bin/echo", base_args: [] }
+        let item = dolly_core.cli_render.QueueItem { item_id: "i1", shot_path: resolved, output_path: core_join(dir, "out.mp4"), shot_name: "Midtown Test" }
+        runner.start_item(item)
+        let step = runner.next_step()
+        assert step is .Reported { result } && result.ok && result.status == "ok"
+    }
+}
+
+test "runtime OS adapters hash, read stamped files, edit reshade configs, and run health checks" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemProcess } {
+        let dir = make_temp_dir("runtime")?
+        defer { let _ = try std.sys.Fs.remove_tree(dir) }
+
+        // Real SHA-256 matches empty-string test vector.
+        assert core_sha256_hex([]) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+        // CompatHost, ProvenanceHost, ReshadeHost, DesktopHost, PanoramaHost, PreloadHost.
+        let sample = core_join(dir, "sample.bin")
+        core_write_atomic_bytes(sample, [1u8, 2, 3, 4, 5, 6, 7, 8])?
+        let compat = OsCompatHost {}
+        assert compat.rt_compat_exists(sample)
+        assert compat.rt_compat_sha256(sample)? == core_sha256_hex([1u8, 2, 3, 4, 5, 6, 7, 8])
+        assert compat.rt_compat_pe_header(sample)?.len() == 8
+
+        let prov = OsProvenanceHost {}
+        let stamp = prov.rt_prov_stamp(sample)?
+        assert stamp.size == 8 && prov.rt_prov_read(sample, 16)?.len() == 8
+
+        let preload = OsPreloadHost { module_path: sample.clone(), manager_ready: true }
+        assert preload.rt_preload_read_code(2, 3)? == [3u8, 4, 5] && preload.rt_preload_manager_ready()
+
+        let reshade = OsReshadeHost {}
+        let ini = core_join(dir, "ReShade.ini")
+        reshade.rt_rs_write_text(ini, "[GENERAL]\nKey=1\n")?
+        assert reshade.rt_rs_exists(ini) && reshade.rt_rs_read_text(ini)?.contains("Key=1")
+
+        let desk = OsDesktopHost {}
+        let rep = core_join(dir, "report.json")
+        desk.rt_desk_write_report(rep, r#"{"ok":true}"#)?
+        assert core_is_plain_file(rep)
+
+        let upd = OsUpdateHost { health_cmd: "/bin/true" }
+        upd.rt_upd_health_check(dir)?
+        let src = core_join(dir, "new.txt")
+        let dst = core_join(dir, "dst.txt")
+        core_write_atomic_text(src, "updated")?
+        upd.rt_upd_replace(src, dst)?
+        assert std.sys.Fs.read_text(dst)? == "updated"
+        upd.rt_upd_remove(dst)?
+        assert !core_is_plain_file(dst)
+    }
+}

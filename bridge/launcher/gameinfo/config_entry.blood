@@ -1,0 +1,143 @@
+namespace dolly_bridge
+
+/// ConfigEntry is one entry of a configuration file with its place in the text, so that an edit can leave the rest as it is.
+@derive(Eq)
+priv struct ConfigEntry {
+    /// key is the entry's name.
+    key: str,
+    /// value is its text, which is empty for a block.
+    value: str,
+    /// is_block is true when the entry holds other entries in braces.
+    is_block: bool,
+    /// children lists the entries of a block.
+    children: Vec<ConfigEntry>,
+    /// start is the offset of the key in bytes.
+    start: u64,
+    /// end is the offset after the value and the conditions that follow it.
+    end: u64,
+}
+
+/// PlacedToken is a word or a sign with its place in the text.
+@derive(Eq)
+priv struct PlacedToken {
+    /// token is the word or the sign.
+    token: KeyValueToken,
+    /// start is its first byte.
+    start: u64,
+    /// end is the offset after its last byte.
+    end: u64,
+}
+
+/// placed_tokens splits a file into words and signs.
+priv fn placed_tokens(text: str) -> Vec<PlacedToken> fails { BridgeError } {
+    let tokens: Vec<PlacedToken> = []
+    let at: u64 = 0
+    while at < text.len() {
+        if skip_blank(text, mut at)? { continue }
+        let start = at
+        let token = read_token(text, mut at)?
+        tokens.push(PlacedToken { token: move token, start, end: at })
+    }
+    tokens
+}
+
+/// config_block reads entries up to the closing brace, or up to the end of the file when `depth` is zero.
+priv fn config_block(tokens: [PlacedToken], mut at: u64, depth: u64) -> Vec<ConfigEntry> fails { BridgeError } {
+    // Limit the nesting.
+    if depth > KEY_VALUE_DEPTH { fail refused("Configuration nesting exceeds the parser capacity.") }
+    let entries: Vec<ConfigEntry> = []
+    while at < tokens.len() {
+        // A closing brace ends the block.
+        if tokens[at].token == .Close {
+            if depth == 0 { fail refused("gameinfo.gi has an unmatched closing brace.") }
+            at += 1
+            return entries
+        }
+
+        // An entry is a key and its value.
+        let start = tokens[at].start
+        let .Text(key) = tokens[at].token else { fail refused("Unsupported gameinfo.gi key syntax.") }
+        if at + 1 >= tokens.len() { fail refused("gameinfo.gi ends before a key's value.") }
+        at += 2
+        let entry = match tokens[at - 1].token {
+            .Text(value) => ConfigEntry { key: key.clone(), value: value.clone(), is_block: false, children: [], start, end: 0 },
+            .Open => ConfigEntry { key: key.clone(), value: "", is_block: true, children: config_block(tokens, mut at, depth + 1)?, start, end: 0 },
+            _ => { fail refused("Unsupported gameinfo.gi value syntax.") },
+        }
+
+        // Conditions belong to the entry before them.
+        while at < tokens.len() && tokens[at].token == .Condition { at += 1 }
+        entry.end = tokens[at - 1].end
+        entries.push(move entry)
+    }
+    if depth > 0 { fail refused("gameinfo.gi has an unclosed block.") }
+    entries
+}
+
+/// parse_config reads the entries of a configuration file with their places.
+priv fn parse_config(text: str) -> Vec<ConfigEntry> fails { BridgeError } {
+    let tokens = placed_tokens(text)?
+    let at: u64 = 0
+    config_block(tokens, mut at, 0)?
+}
+
+/// is_named reports whether an entry has a name, ignoring the case of its letters.
+priv fn is_named(entry: ConfigEntry, name: str) -> bool { std.text.lower(entry.key) == std.text.lower(name) }
+
+/// only_block returns the index of the only entry with a name. It returns nothing when there are more or when it is not a block.
+priv fn only_block(entries: [ConfigEntry], name: str) -> Option<u64> {
+    let found: Vec<u64> = [index for index in 0..entries.len() if is_named(entries[index], name)]
+    if found.len() == 1 && entries[found[0]].is_block { .Some(found[0]) } else { .None }
+}
+
+/// search_entries returns the search paths of a `gameinfo.gi`, or fails unless it has exactly one flat list of them.
+priv fn search_entries(entries: [ConfigEntry]) -> Vec<ConfigEntry> fails { BridgeError } {
+    // Walk down to the list.
+    let root = only_block(entries, "GameInfo") ?? { fail refused("Expected one GameInfo block in the current gameinfo.gi.") }
+    let settings = entries[root].children.view_of()
+    let system = only_block(settings, "FileSystem") ?? { fail refused("Expected one FileSystem block in the current gameinfo.gi.") }
+    let places = settings[system].children.view_of()
+    let search = only_block(places, "SearchPaths") ?? { fail refused("Expected one FileSystem/SearchPaths block in gameinfo.gi.") }
+
+    // Every entry must be a path.
+    let paths = places[search].children.clone()
+    if paths.any({ entry => entry.is_block }) { fail refused("Nested SearchPaths entries are not supported; original file was not changed.") }
+    paths
+}
+
+/// first_game_path returns the place of the first Game search path, before which Dolly puts its own.
+priv fn first_game_path(paths: [ConfigEntry]) -> u64 fails { BridgeError } {
+    for entry in paths {
+        if is_named(entry, "Game") { return entry.start }
+    }
+    fail refused("Current gameinfo.gi has no Game search path.")
+}
+
+/// line_ending returns the line ending that a file uses.
+priv fn line_ending(text: str) -> str { if text.contains("\r\n") { "\r\n" } else { "\n" } }
+
+/// line_indent returns the space before an entry, or three tabs when something else is on its line.
+priv fn line_indent(text: str, at: u64) -> str {
+    // Find the start of the line.
+    let from = at
+    while from > 0 && text.byte(from - 1) != '\n' { from -= 1 }
+
+    // Keep the text before the entry only when all of it is space.
+    let prefix = text[from..at]
+    for c in prefix.chars() {
+        if c == 0xfeff || !is_key_value_space(c) { return "\t\t\t" }
+    }
+    prefix.clone()
+}
+
+/// lines_before returns a text with new lines put before the entry at an offset.
+priv fn lines_before(text: str, at: u64, lines: Vec<str>) -> str {
+    let gap = "${line_ending(text)}${line_indent(text, at)}"
+    "${text[0..at]}${std.text.join(lines, gap)}${gap}${text[at..text.len()]}"
+}
+
+/// quoted_path writes a path as a quoted value with forward slashes.
+priv fn quoted_path(path: str) -> str { "\"${path.replace("\\", "/").replace("\"", "\\\"")}\"" }
+
+/// plain_folder returns a path with forward slashes and without slashes at its ends.
+priv fn plain_folder(path: str) -> str { std.text.trim_bytes(path.replace("\\", "/"), { byte => byte == '/' }).clone() }

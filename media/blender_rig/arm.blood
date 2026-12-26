@@ -1,0 +1,102 @@
+namespace dolly_media.blender_rig
+
+/// add_arm adds an arm that reaches for a target or turns part by part, and its fingers.
+priv fn add_arm(mut draft: RigDraft, side: RigSide) {
+    // An arm needs its three bones.
+    let (u, s) = (draft.unit, letter(side))
+    let .Some(upper) = draft.plan.skeleton.find(["arm_upper_$s", "bip_upperArm_$s"]) else { return }
+    let .Some(lower) = draft.plan.skeleton.find(["arm_lower_$s", "bip_lowerArm_$s"]) else { return }
+    let .Some(hand) = draft.plan.skeleton.find(["hand_$s", "bip_hand_$s"]) else { return }
+    let (switch, chest_switch) = ("arm_ik_$s", "arm_ik_follow_$s")
+    add_switch(mut draft, switch, 1.0, "1.0 = $s Arm IK; 0.0 = $s Arm FK")
+    add_switch(mut draft, chest_switch, 0.0, "1.0 = $s IK Hand follows Chest; 0.0 = World/Root")
+
+    // Measure it. The hand points to the first finger.
+    let (a, b, c) = (place(draft, upper), place(draft, lower), place(draft, hand))
+    let shoulder = add_clavicle(mut draft, side, a)
+    let forearm = direction(minus(c, b), Vector { z: -0.3, ..outward(side) })
+    let finger = draft.plan.skeleton.find(["finger_middle_0_$s", "finger_index_0_$s"])
+    let way = if finger is .Some(at) { direction(minus(place(draft, at), c), forearm) } else { forearm }
+    let hand_length = between(0.10 * u, length(minus(c, b)) * 0.40, 0.22 * u)
+    let d = along(c, way, hand_length)
+    let bend = bend_direction(a, b, c, Vector { y: 1.0 })
+
+    // These three bones have the same place in every version of the arm.
+    let first = RigBone { name: "", parent: shoulder, head: a, tail: b, up: .Some(roll_toward(a, b, bend, UP)) }
+    let second = RigBone { name: "", parent: "", head: b, tail: c, up: .Some(roll_toward(b, c, bend, UP)) }
+    let third = RigBone { name: "", parent: "", head: c, tail: d, up: .Some(roll_toward(c, d, bend, UP)) }
+
+    // Add the controls that turn each part.
+    let controls: Vec<str> = ["CTRL_UpperArm_FK_$s", "CTRL_LowerArm_FK_$s", "CTRL_Hand_FK_$s"]
+    let look = ControlLook { layer: .ArmsFk, color: side_color(side), shape: .Circle, locks: TURN_ONLY }
+    add_bone(mut draft, dressed(look, RigBone { name: controls[0].clone(), ..first.clone() }, 0.16 * u))
+    add_bone(mut draft, dressed(look, RigBone { name: controls[1].clone(), parent: controls[0].clone(), ..second.clone() }, 0.14 * u))
+    add_bone(mut draft, dressed(look, RigBone { name: controls[2].clone(), parent: controls[1].clone(), ..third.clone() }, 0.12 * u))
+
+    // Add the version that reaches for the target. The target can follow the chest.
+    let reach = "MCH_LowerArm_IK_$s"
+    add_bone(mut draft, RigBone { name: "MCH_UpperArm_IK_$s", ..first.clone() })
+    add_bone(mut draft, RigBone { name: reach.clone(), parent: "MCH_UpperArm_IK_$s", is_connected: true, ..second.clone() })
+    add_bone(mut draft, RigBone { name: "MCH_Hand_IK_Space_$s", parent: "CTRL_Root", ..third.clone() })
+    add_link(mut draft, RigLink { bone: "MCH_Hand_IK_Space_$s", target: draft.chest.clone(), kind: .Follow, switch: chest_switch.clone() })
+    let (target, pole) = ("CTRL_Hand_IK_$s", "CTRL_Elbow_Pole_$s")
+    let goal = ControlLook { layer: .ArmsIk, color: .Target, shape: .Cube, locks: NOT_SIZE }
+    add_bone(mut draft, dressed(goal, RigBone { name: target.clone(), parent: "MCH_Hand_IK_Space_$s", ..third.clone() }, 0.15 * u))
+
+    // The elbow points to the pole.
+    let elbow = along(b, bend, (length(minus(b, a)) + length(minus(c, b))) * 0.45)
+    let point = RigBone { name: pole.clone(), parent: "CTRL_Root", head: elbow, tail: plus(elbow, Vector { y: 0.09 * u }), up: .Some(UP) }
+    add_bone(mut draft, dressed(ControlLook { shape: .Pole, locks: MOVE_ONLY, ..goal }, point, 0.09 * u))
+    add_link(mut draft, RigLink { bone: reach.clone(), target: target.clone(), pole: pole.clone(), kind: .Reach })
+
+    // Add the hidden bones that mix the two versions and move the game's bones.
+    let parts: Vec<str> = ["MCH_UpperArm_$s", "MCH_LowerArm_$s", "MCH_Hand_$s"]
+    add_bone(mut draft, RigBone { name: parts[0].clone(), ..first })
+    bind(mut draft, upper, parts[0], controls[0])
+    add_bone(mut draft, RigBone { name: parts[1].clone(), parent: parts[0].clone(), ..second })
+    bind(mut draft, lower, parts[1], controls[1])
+    add_bone(mut draft, RigBone { name: parts[2].clone(), parent: parts[1].clone(), ..third })
+    bind(mut draft, hand, parts[2], controls[2])
+
+    // Let the switch choose between them.
+    let reached: Vec<str> = ["MCH_UpperArm_IK_$s", reach, target.clone()]
+    add_limb(mut draft, RigLimb { name: "arm_$s", switch, chest_switch, controls, parts, target, pole }, reached)
+    add_fingers(mut draft, side, c, way, hand_length)
+}
+
+/// add_clavicle adds the control of the collar bone, and returns the bone that the arm hangs from.
+priv fn add_clavicle(mut draft: RigDraft, side: RigSide, end: Vector) -> str {
+    // Without a collar bone, the arm hangs from the chest.
+    let s = letter(side)
+    let .Some(at) = draft.plan.skeleton.find(["clavicle_$s", "bip_collar_$s"]) else { return draft.chest.clone() }
+    let name = "CTRL_Clavicle_$s"
+    let look = ControlLook { layer: .ArmsIk, color: side_color(side), shape: .Clavicle, locks: TURN_ONLY }
+    let bone = RigBone { name: name.clone(), parent: draft.chest.clone(), head: place(draft, at), tail: end, up: .Some(UP), is_bone_sized: true }
+    add_bone(mut draft, dressed(look, bone, 0.85))
+    bind(mut draft, at, name, name)
+    name
+}
+
+/// ControlLook is how the controls of a limb look and what a person can do with them.
+@derive(Copy)
+priv struct ControlLook {
+    /// layer is the bone collection.
+    pub layer: RigLayer,
+    /// color is the color.
+    pub color: RigColor,
+    /// shape is the drawing.
+    pub shape: RigShape,
+    /// locks are the changes that Blender refuses.
+    pub locks: BoneLocks,
+}
+
+/// dressed gives a bone a look.
+priv fn dressed(look: ControlLook, move bone: RigBone, scale: f64) -> RigBone {
+    RigBone { layer: look.layer, color: look.color, shape: .Some(look.shape), locks: look.locks, scale, ..bone }
+}
+
+/// between returns the number, or the nearer end if it is outside.
+priv fn between(low: f64, number: f64, high: f64) -> f64 {
+    let smaller = if number < high { number } else { high }
+    if smaller > low { smaller } else { low }
+}

@@ -1,0 +1,165 @@
+namespace dolly_collab
+
+/// NAMESPACE_DOMAINS pairs each key namespace with the stage domain that holds its items.
+priv const NAMESPACE_DOMAINS: [(str, str); 15] = [
+    ("scene", "scene"), ("rig", "rigs"), ("anim_strip", "anim_strips"), ("anim_pose", "anim_poses"), ("anim_move", "anim_moves"), ("anim_fx", "anim_fx"),
+    ("anim_con", "anim_constraints"), ("anim_cut", "anim_cuts"), ("anim_marker", "anim_markers"), ("cam", "cameras"), ("weather", "weather"),
+    ("atmo", "atmosphere"), ("post_fx", "post_fx"), ("fx_filter", "fx_filter"), ("tl", "timelines"),
+]
+
+/// EXACT_DOMAINS pairs each key that stands for one value with the stage domain that is that value.
+priv const EXACT_DOMAINS: [(str, str); 4] = [
+    ("anim_meta", "anim_meta"), ("anim_speed", "anim_speed"), ("stage:meta", "stage"), ("stage:timeline_push", "timeline_push"),
+]
+
+/// EMPTY_VALUES lists the canonical values that mean an exact domain is unset.
+priv const EMPTY_VALUES: [str; 8] = ["null", "false", "0", "0.0", "-0.0", "\"\"", "[]", "{}"]
+
+/// FlatState maps keys to canonical JSON values.
+/// It is the form in which stage states are compared, and it may hold keys that this version does not write.
+@derive(Eq, Show)
+pub struct FlatState {
+    /// items holds the values in key order.
+    priv items: std.BTreeMap<str, str>,
+}
+
+/// new returns an empty state.
+pub fn FlatState.new() -> FlatState { FlatState { items: std.BTreeMap.new() } }
+
+/// set stores a value under a key.
+pub fn FlatState.set(mut state: FlatState, key: str, value: std.json.Value) fails { ProtocolError } {
+    let text = canonical_json(value)?
+    state.items.insert(key.clone(), move text)
+}
+
+/// remove drops a key and reports whether it was there.
+pub fn FlatState.remove(mut state: FlatState, key: str) -> bool { state.items.remove(key).is_some() }
+
+/// get returns the canonical JSON value of a key.
+pub fn FlatState.get(state: FlatState, key: str) -> Option<str> { state.items.get_cloned(key) }
+
+/// keys returns the keys in order.
+pub fn FlatState.keys(state: FlatState) -> Vec<str> { state.items.keys_cloned() }
+
+/// to_json encodes the state as one canonical JSON object from key to value.
+pub fn FlatState.to_json(state: FlatState) -> str { encode_members(state.items) }
+
+/// encode_members encodes a map of canonical values as a canonical object.
+priv fn encode_members(items: std.BTreeMap<str, str>) -> str {
+    let out = "{"
+    items.for_each { key, value =>
+        if out.len() > 1 { out.push(",") }
+        push_string(mut out, key)
+        out.push(":")
+        out.push(value)
+    }
+    out.push("}")
+    out
+}
+
+/// is_stage_state reports whether a value is an object that holds stage domains only.
+pub fn is_stage_state(state: std.json.Value) -> bool {
+    let .Object { keys, .. } = state else { return false }
+    for index in 0..keys.len() {
+        let known = EXACT_DOMAINS.any { pair => pair.1 == keys[index] } || NAMESPACE_DOMAINS.any { pair => pair.1 == keys[index] }
+        if !known { return false }
+    }
+    true
+}
+
+/// flatten_stage_state turns a stage state, an object from domain to items, into keys and values.
+/// It fails for domains and items that this version does not know.
+pub fn flatten_stage_state(state: std.json.Value) -> FlatState fails { ProtocolError } {
+    // Every member of a state is a domain.
+    let .Object { keys, values } = state else { fail bad_request("stage state must be an object") }
+    let flat = FlatState.new()
+    for index in 0..keys.len() {
+        if exact_key(keys[index]) is .Some(key) {
+            // An unset exact domain has no key.
+            let text = canonical_json(values[index])?
+            if !EMPTY_VALUES.any({ empty => empty == text }) { flat.items.insert(move key, move text) }
+        } else {
+            // Items of the other domains get one key each.
+            let .Some(space) = domain_namespace(keys[index]) else { fail bad_request("unknown stage domain: ${std.text.fmt_quoted(keys[index])}") }
+            let .Object { keys: idents, values: items } = values[index] else { fail bad_request("stage domain must be an object") }
+            for item in 0..idents.len() {
+                let key = "$space:${idents[item]}"
+                validate_key(key)?
+                flat.set(key, items[item])?
+            }
+        }
+    }
+    flat
+}
+
+/// exact_key returns the key of a domain that is one value.
+priv fn exact_key(domain: str) -> Option<str> {
+    for pair in EXACT_DOMAINS {
+        if pair.1 == domain { return .Some(pair.0.clone()) }
+    }
+    .None
+}
+
+/// domain_namespace returns the key namespace of a domain that holds items.
+priv fn domain_namespace(domain: str) -> Option<str> {
+    for pair in NAMESPACE_DOMAINS {
+        if pair.1 == domain { return .Some(pair.0.clone()) }
+    }
+    .None
+}
+
+/// group_flat_state encodes a state as a canonical stage state with every domain present.
+/// Keys without a domain are left out, so a newer or hostile peer cannot break the stage.
+pub fn group_flat_state(flat: FlatState) -> str {
+    // Domains that hold items start empty.
+    let groups: Map<str, std.BTreeMap<str, str>> = Map.new()
+    for pair in NAMESPACE_DOMAINS { groups.insert(pair.0.clone(), std.BTreeMap.new()) }
+    let domains: std.BTreeMap<str, str> = std.BTreeMap.new()
+    for pair in EXACT_DOMAINS { domains.insert(pair.1.clone(), "{}") }
+
+    // Sort each value into its domain.
+    flat.items.for_each { key, value =>
+        if is_valid_key(key) {
+            if exact_domain(key) is .Some(domain) {
+                domains.insert(move domain, value.clone())
+            } else {
+                let space = key_namespace(key)
+                let _ = groups.modify(space) { mut items =>
+                    items.insert(key[space.len() + 1..].clone(), value.clone())
+                }
+            }
+        }
+    }
+
+    // Encode the domains in order.
+    for pair in NAMESPACE_DOMAINS {
+        if groups.get_view(pair.0) is .Some(items) { domains.insert(pair.1.clone(), encode_members(items)) }
+    }
+    encode_members(domains)
+}
+
+/// exact_domain returns the domain of a key that stands for one value.
+priv fn exact_domain(key: str) -> Option<str> {
+    for pair in EXACT_DOMAINS {
+        if pair.0 == key { return .Some(pair.1.clone()) }
+    }
+    .None
+}
+
+/// diff_states returns the operations that turn one state into another, in key order.
+/// Keys that this version does not write are left alone, so they are never deleted on behalf of a newer peer.
+pub fn diff_states(old: FlatState, new: FlatState, mut clock: HybridClock, now_ms: u64) -> Vec<CrdtOp> {
+    // Visit every key of either state in order.
+    let keys: std.BTreeMap<str, ()> = std.BTreeMap.new()
+    for key in old.items.keys_cloned() { keys.insert(key.clone(), ()) }
+    for key in new.items.keys_cloned() { keys.insert(key.clone(), ()) }
+
+    // Stamp only the keys that changed.
+    let ops: Vec<CrdtOp> = []
+    for key in keys.keys_cloned() {
+        if is_valid_key(key) && old.items.get_view(key) != new.items.get_view(key) {
+            ops.push(new_op(key, clock.tick(now_ms), new.items.get_cloned(key)))
+        }
+    }
+    ops
+}

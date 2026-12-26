@@ -1,0 +1,163 @@
+namespace dolly_anim.face
+
+/// MAX_SAMPLES is the most frames that one recording holds, which is ten minutes at 60 frames a second.
+pub const MAX_SAMPLES: u64 = 36000
+/// PREVIEW is the number of bytes of an unreadable packet that the status shows.
+priv const PREVIEW: u64 = 12
+
+/// CaptureStatus tells the user whether packets arrive and can be read.
+@derive(Eq)
+pub struct CaptureStatus {
+    /// received is the number of packets that moved the face.
+    pub received: u64 = 0,
+    /// dropped is the number of packets that could not be read.
+    pub dropped: u64 = 0,
+    /// sender is the address that sent the last packet.
+    pub sender: str = "",
+    /// source is the protocol of the last packet that moved the face.
+    pub source: Option<FaceSource> = .None,
+    /// preview holds the first bytes of the last unreadable packet as hexadecimal numbers.
+    pub preview: str = "",
+    /// time is when the face last moved, in seconds.
+    pub time: f64 = 0.0,
+    /// rate is the number of packets that moved the face in the last second.
+    pub rate: u64 = 0,
+    /// is_calibrated reports whether the user has set a neutral face.
+    pub is_calibrated: bool = false,
+}
+
+/// FaceFrame is the face after a packet.
+@derive(Eq)
+pub struct FaceFrame {
+    /// time is when the packet arrived, in seconds.
+    pub time: f64,
+    /// patch is what the face changes in a pose.
+    pub patch: FacePatch,
+    /// facs holds the facial controllers in the order of lipsync.FACS_NAMES.
+    pub facs: [Sides; 24],
+}
+
+/// FaceTracker turns the packets of a phone into a smooth face. The caller receives the packets, and gives each one with the time of a clock that never goes back.
+pub struct FaceTracker {
+    /// settings says how the face moves a character. A change of the filter applies after the next calibration.
+    pub settings: CaptureSettings = CaptureSettings {},
+    /// filters holds the filter of each channel that has arrived.
+    priv filters: [Option<dolly_anim.lipsync.Steady>; 64] = [Option<dolly_anim.lipsync.Steady>.None; 64],
+    /// raw holds the last value of each channel as it arrived.
+    priv raw: FaceReading = FaceReading {},
+    /// neutral holds the values of the face at rest.
+    priv neutral: FaceReading = FaceReading {},
+    /// smooth holds each channel without its neutral value and without jitter.
+    priv smooth: FaceReading = FaceReading {},
+    /// status counts the packets.
+    priv status: CaptureStatus = CaptureStatus {},
+    /// arrivals holds when the packets of the last second arrived.
+    priv arrivals: Vec<f64> = [],
+    /// is_recording reports whether new frames are recorded.
+    priv is_recording: bool = false,
+    /// recorded holds the frames of the running recording.
+    priv recorded: Vec<FaceSample> = [],
+}
+
+/// new creates a tracker that has not seen a face yet.
+pub fn FaceTracker.new(settings: CaptureSettings) -> FaceTracker { FaceTracker { settings } }
+
+/// receive reads one packet and returns the new face. It returns none for a packet that cannot be read, which the status counts, and for one without a face.
+pub fn FaceTracker.receive(mut tracker: FaceTracker, data: [u8], sender: str, time: f64) -> Option<FaceFrame> {
+    // Read the packet.
+    let (reading, source) = try { decode_face(data)? } catch {
+        FaceError { .. } => {
+            note_drop(mut tracker.status, data, sender)
+            return .None
+        },
+    }
+    if reading.is_empty() { return .None }
+
+    // Smooth the channels that it holds.
+    tracker.raw.update(reading)
+    for at in 0..CHANNEL_COUNT {
+        if reading.values[at] is .Some(value) { smooth_channel(mut tracker, at, value, time) }
+    }
+
+    // Count it.
+    tracker.arrivals.push(time)
+    tracker.arrivals.retain { arrival => arrival >= time - 1.0 }
+    tracker.status = CaptureStatus {
+        received: tracker.status.received + 1, sender: sender.clone(), source: .Some(source), time, rate: tracker.arrivals.len(), ..tracker.status.clone()
+    }
+
+    // Pose the face and record it.
+    let frame = FaceFrame { time, patch: tracker.smooth.to_patch(tracker.settings), facs: tracker.smooth.facs() }
+    if tracker.is_recording && tracker.recorded.len() < MAX_SAMPLES { tracker.recorded.push(FaceSample { time, patch: frame.patch.clone() }) }
+    .Some(frame)
+}
+
+/// note_drop counts a packet that could not be read.
+priv fn note_drop(mut status: CaptureStatus, data: [u8], sender: str) {
+    // Show how it starts.
+    let preview = ""
+    for at in 0..std.num.min(PREVIEW, data.len()) {
+        if at > 0 { preview.push(" ") }
+        std.text.push_hex_u64(mut preview, data[at].to_u64(), 2)
+    }
+    status.preview = preview
+
+    // Count it. A packet without a sender keeps the last one.
+    status.dropped += 1
+    if !sender.is_empty() { status.sender = sender.clone() }
+}
+
+/// smooth_channel takes a new value of a channel. The first position of the head is where the head is at rest.
+priv fn smooth_channel(mut tracker: FaceTracker, at: u64, value: f64, time: f64) {
+    // Remove the neutral value.
+    if at >= BLEND_SHAPES + ANGLES && tracker.neutral.values[at] is .None { tracker.neutral.values[at] = .Some(value) }
+    let is_shape = at < BLEND_SHAPES
+    let change = value - (tracker.neutral.values[at] ?? 0.0)
+
+    // Remove the jitter.
+    let filter = tracker.filters[at] ?? dolly_anim.lipsync.Steady.new(tracker.settings.cutoff, tracker.settings.beta)
+    let smooth = filter.step(if is_shape { clamped(change, 0.0, 1.0) } else { change }, time)
+    tracker.filters[at] = .Some(filter)
+    tracker.smooth.values[at] = .Some(if is_shape { clamped(smooth, 0.0, 1.0) } else { smooth })
+}
+
+/// calibrate takes the face as it is now as the face at rest.
+pub fn FaceTracker.calibrate(mut tracker: FaceTracker) {
+    tracker.neutral = tracker.raw.clone()
+    forget_motion(mut tracker)
+    tracker.status.is_calibrated = true
+}
+
+/// clear_calibration goes back to the phone's own idea of a face at rest.
+pub fn FaceTracker.clear_calibration(mut tracker: FaceTracker) {
+    tracker.neutral = FaceReading {}
+    forget_motion(mut tracker)
+    tracker.status.is_calibrated = false
+}
+
+/// forget_motion starts every channel anew.
+priv fn forget_motion(mut tracker: FaceTracker) {
+    tracker.smooth = FaceReading {}
+    tracker.filters = [Option<dolly_anim.lipsync.Steady>.None; 64]
+}
+
+/// start_recording starts a recording and drops the one that runs.
+pub fn FaceTracker.start_recording(mut tracker: FaceTracker) {
+    tracker.recorded = []
+    tracker.is_recording = true
+}
+
+/// stop_recording ends the recording and returns its frames, or nothing when none runs.
+pub fn FaceTracker.stop_recording(mut tracker: FaceTracker) -> Vec<FaceSample> {
+    let out = std.mem.replace(mut tracker.recorded, [])
+    tracker.is_recording = false
+    out
+}
+
+/// status returns the counts of packets so far.
+pub fn FaceTracker.status(tracker: FaceTracker) -> CaptureStatus { tracker.status.clone() }
+
+/// head_offset returns how far the head is from its place at rest, in centimeters.
+pub fn FaceTracker.head_offset(tracker: FaceTracker) -> dolly_anim.cinema.Vec3 {
+    dolly_anim.cinema.Vec3 { x: tracker.smooth.value(.HeadX), y: tracker.smooth.value(.HeadY), z: tracker.smooth.value(.HeadZ) }
+}

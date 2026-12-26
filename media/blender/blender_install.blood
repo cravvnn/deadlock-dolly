@@ -1,0 +1,80 @@
+namespace dolly_media.blender
+
+/// PROGRAM is the name of Blender's program on Windows.
+priv const PROGRAM: str = "blender.exe"
+
+/// BlenderInstall is an installed Blender.
+@derive(Eq)
+pub struct BlenderInstall {
+    /// path is the program.
+    pub path: str,
+    /// version is what the program says about itself.
+    pub version: BlenderVersion,
+}
+
+/// BlenderPlaces are the places where Blender can be. The caller knows the system's folders and settings.
+@derive(Eq)
+pub struct BlenderPlaces {
+    /// preferred is the program that the person selected, or empty text.
+    pub preferred: str = "",
+    /// override is the program that a setting of the system names, or empty text.
+    pub override: str = "",
+    /// program_folders are the folders with installed programs.
+    pub program_folders: Vec<str> = [],
+    /// others are more programs to try, such as the one from Steam.
+    pub others: Vec<str> = [],
+}
+
+/// find_programs returns the programs to ask for their version, the selected one first.
+pub fn find_programs(places: BlenderPlaces) -> Vec<str> needs { std.sys.Fs } {
+    // The launcher only starts the program next to it.
+    let paths: Vec<str> = []
+    if !places.preferred.is_empty() {
+        let beside = std.path.join(std.path.parent(places.preferred) ?? "", PROGRAM)
+        let is_launcher = std.text.eq_ignore_ascii_case(std.path.file_name(places.preferred) ?? "", "blender-launcher.exe")
+        paths.push(if is_launcher && is_program(beside) { beside } else { places.preferred.clone() })
+    }
+    paths.push(std.text.trim(places.override))
+
+    // Each version has its own folder. Newer ones come first.
+    for folder in places.program_folders {
+        let parent = std.path.join(folder, "Blender Foundation")
+        let listed = try std.sys.Fs.list(parent)
+        let .Ok(entries) = listed else { continue }
+        let names: Vec<str> = [entry.name.clone() for entry in entries]
+        names.sort()
+        names.reverse()
+        for name in names { paths.push(std.path.join(std.path.join(parent, name), PROGRAM)) }
+    }
+    for path in places.others { paths.push(path.clone()) }
+
+    // Leave out what is missing or repeated.
+    let found: Vec<str> = []
+    for path in paths {
+        let is_known = found.any({ known => std.text.lower(known) == std.text.lower(path) })
+        if !path.is_empty() && !is_known && is_program(path) { found.push(path.clone()) }
+    }
+    found
+}
+
+/// is_program says whether a path names a file.
+priv fn is_program(path: str) -> bool needs { std.sys.Fs } { dolly_media.vpk_particles.file_stat(path).is_some() }
+
+/// choose_blender returns the Blender to use among the programs that told their version, in the order of the candidates.
+/// The selected program counts first if it is new enough, and otherwise the newest one.
+pub fn choose_blender(installs: [BlenderInstall], preferred: str) -> BlenderInstall fails { BlenderError } {
+    // Look for the best one.
+    let best: Option<BlenderInstall> = .None
+    for install in installs {
+        if !install.version.is_supported() { continue }
+        if !preferred.is_empty() && install.path == preferred { return install.clone() }
+        let is_better = if best is .Some(known) { install.version.cmp(known.version) == .Greater } else { true }
+        if is_better { best = .Some(install.clone()) }
+    }
+    if best is .Some(found) { return found }
+
+    // Say what is wrong.
+    if installs.len() == 0 { fail BlenderError.NotFound }
+    let old: Vec<str> = ["${install.path} (${install.version.major}.${install.version.minor}.${install.version.patch})" for install in installs]
+    fail BlenderError.TooOld { found: std.text.join(old, ", ") }
+}

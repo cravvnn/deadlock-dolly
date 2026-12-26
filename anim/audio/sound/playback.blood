@@ -1,0 +1,63 @@
+namespace dolly_anim.audio
+
+/// SHORTEST_LOOP is the length in seconds up to which a range is too short to repeat.
+priv const SHORTEST_LOOP: f64 = 0.05
+
+/// Playback is a sound that plays along with the timeline. The caller owns the sound card and the clock.
+/// After a change it stops the card, asks for the current playback with resumed, changes a setting and starts again.
+@derive(Copy, Eq)
+pub struct Playback {
+    /// playhead is the time of the timeline at which it started, in seconds.
+    pub playhead: f64,
+    /// started is the time of the caller's clock at that moment, in seconds.
+    pub started: f64,
+    /// offset is the time of the timeline at which the sound starts, in seconds.
+    pub offset: f64 = 0.0,
+    /// gain_db is the change in loudness in decibels.
+    pub gain_db: f64 = 0.0,
+    /// is_muted reports whether the timeline runs without the sound.
+    pub is_muted: bool = false,
+    /// range holds the start and the end of the range that repeats, or none when it plays once.
+    priv range: Option<(f64, f64)> = .None,
+}
+
+/// PlaybackSound is what the sound card gets.
+@derive(Eq)
+pub struct PlaybackSound {
+    /// head plays first and once.
+    pub head: Sound,
+    /// rest repeats after it until playback stops, if a range repeats.
+    pub rest: Option<Sound> = .None,
+}
+
+/// new starts playback at a time of the timeline. A range that is long enough repeats, and a time outside of it moves to its start.
+pub fn Playback.new(playhead: f64, clock: f64, range: Option<(f64, f64)>) -> Playback {
+    // Playback starts at zero or later.
+    let out = Playback { playhead: if playhead > 0.0 { playhead } else { 0.0 }, started: clock }
+    if range is .Some(span) && span.1 - span.0 > SHORTEST_LOOP {
+        out.range = .Some(span)
+        if out.playhead < span.0 || out.playhead >= span.1 { out.playhead = span.0 }
+    }
+    out
+}
+
+/// position returns the time of the timeline at a time of the clock.
+pub fn Playback.position(playback: Playback, clock: f64) -> f64 {
+    let time = playback.playhead + (clock - playback.started)
+    if playback.range is .Some(span) && time >= span.1 { span.0 + (time - span.1) % (span.1 - span.0) } else { time }
+}
+
+/// resumed returns the same playback as if it started now.
+pub fn Playback.resumed(playback: Playback, clock: f64) -> Playback { Playback { playhead: playback.position(clock), started: clock, ..playback } }
+
+/// output returns what the sound card plays, or none when there is nothing to hear.
+pub fn Playback.output(playback: Playback, sound: Sound) -> Option<PlaybackSound> {
+    // Play to the end of the range or of the sound.
+    if playback.is_muted || sound.frames() == 0 { return .None }
+    let end = if playback.range is .Some(span) { span.1 } else { playback.offset + sound.seconds() }
+    let head = sound.render(playback.playhead, end, playback.offset, playback.gain_db)
+
+    // Repeat the range after it.
+    if playback.range is .Some(span) { return .Some(PlaybackSound { head, rest: .Some(sound.render(span.0, span.1, playback.offset, playback.gain_db)) }) }
+    if head.frames() == 0 { .None } else { .Some(PlaybackSound { head }) }
+}

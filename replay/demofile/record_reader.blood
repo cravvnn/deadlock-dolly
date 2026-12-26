@@ -1,0 +1,114 @@
+namespace dolly_replay.demofile
+
+/// MAX_RECORD is the largest payload a record can have, stored or decompressed.
+pub const MAX_RECORD: u64 = 0x40000000
+
+/// RecordError says why the next record could not be read.
+@derive(Copy, Eq)
+pub enum RecordError {
+    /// Truncated means the bytes end inside the record. A caller that reads a file in parts can add more and try again.
+    Truncated,
+    /// Malformed means a number in front of the payload is too long or too large.
+    Malformed,
+    /// Corrupt means a compressed payload does not decode.
+    Corrupt {
+        /// offset is the offset of the record in the file.
+        offset: u64,
+    },
+}
+
+/// RecordInfo describes a record without its payload.
+@derive(Copy, Eq)
+pub struct RecordInfo {
+    /// kind says what the record holds, such as PACKET.
+    pub kind: u32,
+    /// compressed says whether the file stores the payload as a Snappy block.
+    pub compressed: bool,
+    /// tick is the tick of the record, or SIGNON_TICK.
+    pub tick: u32,
+    /// offset is the offset of the record in the file.
+    pub offset: u64,
+    /// size is the size of the stored payload.
+    pub size: u64,
+}
+
+/// Record is a record with its payload.
+@derive(Eq)
+pub struct Record {
+    /// info describes the record.
+    pub info: RecordInfo,
+    /// payload is the content.
+    pub payload: Vec<u8>,
+}
+
+/// RecordReader reads records from borrowed bytes. A failed read leaves it before the record.
+@derive(Copy)
+pub struct RecordReader {
+    /// bytes is the part of the file being read.
+    priv bytes: [u8],
+    /// base is the offset of the first byte in the file.
+    priv base: u64,
+    /// at is the position in bytes.
+    priv at: u64,
+}
+
+/// new returns a reader for a part of a file that starts with a record at an offset. A whole file has its first record at HEADER_SIZE.
+pub fn RecordReader.new(bytes: [u8], base: u64) -> RecordReader { RecordReader { bytes, base, at: 0 } }
+
+/// offset returns the offset of the next record in the file.
+pub fn RecordReader.offset(r: RecordReader) -> u64 { r.base + r.at }
+
+/// next reads a record and decompresses its payload. It returns none at the end of the bytes.
+pub fn RecordReader.next(mut r: RecordReader) -> Option<Record> fails { RecordError } {
+    // Copy a plain payload as it is.
+    let start = r.at
+    let .Some(info) = r.next_info()? else { return .None }
+    let from = r.at - info.size
+    if !info.compressed { return .Some(Record { info, payload: r.bytes[from..r.at].to_vec() }) }
+
+    // Stay before a record that does not decode.
+    let decoded = try dolly_replay.snappy.decode(r.bytes[from..r.at], MAX_RECORD)
+    let .Ok(payload) = decoded else {
+        r.at = start
+        fail RecordError.Corrupt { offset: info.offset }
+    }
+    .Some(Record { info, payload })
+}
+
+/// next_stored reads a record and leaves a compressed payload as it is.
+pub fn RecordReader.next_stored(mut r: RecordReader) -> Option<Record> fails { RecordError } {
+    let .Some(info) = r.next_info()? else { return .None }
+    .Some(Record { info, payload: r.bytes[r.at - info.size..r.at].to_vec() })
+}
+
+/// next_info reads what a record is and skips its payload.
+pub fn RecordReader.next_info(mut r: RecordReader) -> Option<RecordInfo> fails { RecordError } {
+    // Read the numbers in front of the payload. The position moves only once the record is complete.
+    if r.at == r.bytes.len() { return .None }
+    let at = r.at
+    let command = read_number(r.bytes, mut at)? & 0xFFFFFFFF
+    let tick = read_number(r.bytes, mut at)? & 0xFFFFFFFF
+    let size = read_number(r.bytes, mut at)?
+
+    // The payload must be complete too.
+    if size > MAX_RECORD { fail RecordError.Malformed }
+    if size > r.bytes.len() - at { fail RecordError.Truncated }
+    let offset = r.offset()
+    r.at = at + size
+    let mark = COMPRESSED.to_u64()
+    let kind = (command & (0xFFFFFFFF - mark)).to_u32()
+    .Some(RecordInfo { kind, compressed: command & mark != 0, tick: tick.to_u32(), offset, size })
+}
+
+/// read_number reads a number in groups of seven bits. Bits beyond 64 are dropped.
+priv fn read_number(bytes: [u8], mut at: u64) -> u64 fails { RecordError } {
+    let value: u64 = 0
+    for i in 0u64..10 {
+        if at == bytes.len() { fail RecordError.Truncated }
+        let byte = bytes[at]
+        at += 1
+        value = value | ((byte & 0x7F).to_u64() << (i * 7))
+        if byte < 0x80 { return value }
+    }
+    fail RecordError.Malformed
+}

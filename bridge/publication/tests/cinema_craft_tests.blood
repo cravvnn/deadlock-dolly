@@ -1,0 +1,141 @@
+namespace dolly_bridge.publication.tests
+
+test "optical dof 5-stage wire layout and clamping parity" {
+    assert dolly_bridge.publication.fx.OPTICAL_DOF_OFFSET == 2327456
+    assert dolly_bridge.publication.fx.OPTICAL_DOF_WIRE_SIZE == 96
+    assert dolly_bridge.publication.fx.clamp_dof_blades(0) == 0
+    assert dolly_bridge.publication.fx.clamp_dof_blades(3) == 5
+    assert dolly_bridge.publication.fx.clamp_dof_blades(12) == 9
+
+    let dof = dolly_bridge.publication.fx.OpticalDof {
+        enabled: true,
+        blades: 9,
+        aperture_fstop: 1.4,
+        focal_length_mm: 85.0,
+        quality: "cinema",
+    }
+    let packed = dof.pack_wire(4)
+    assert packed.len() == 96
+    assert dolly_bridge.publication.wire.read_magic(packed, 0, 8) == "DLYODOF1"
+    assert dolly_bridge.publication.wire.get_u32_le(packed, 16) == 7
+    assert dolly_bridge.publication.wire.get_u32_le(packed, 20) == 9
+    assert dolly_bridge.publication.wire.get_u32_le(packed, 84) == 2
+
+    let dec = dolly_bridge.publication.fx.unpack_optical_dof_wire(packed)?
+    assert dec.enabled && dec.rack_link && dec.catseye_enabled && !dec.autofocus_lock
+    assert dec.blades == 9
+    assert dec.quality == "cinema"
+    assert std.f64.abs(dec.aperture_fstop - 1.4) < 1e-4
+
+    // Truncated buffer and bad flag bits are refused.
+    assert (try dolly_bridge.publication.fx.unpack_optical_dof_wire(packed[0..64])).is_err()
+    dolly_bridge.publication.wire.put_u32_le(mut packed, 16, 0x10)
+    assert (try dolly_bridge.publication.fx.unpack_optical_dof_wire(packed)).is_err()
+}
+
+test "moustache and glass-edge optics wire parity" {
+    assert dolly_bridge.publication.fx.OPTICS_WIRE_OFFSET == 2327328
+    assert dolly_bridge.publication.fx.OPTICS_WIRE_SIZE == 128
+
+    let pfx = dolly_bridge.publication.fx.PostFx {
+        moustache_enabled: true,
+        warp_k1: -0.12,
+        warp_k2: 0.05,
+        glass_edge_enabled: true,
+        edge_ca: 0.3,
+        edge_softness: 0.2,
+        glass_rim: 0.4,
+        barrel_ring: 0.1,
+        still_warp: false,
+    }
+    assert !pfx.optics_is_default()
+    assert pfx.any_active()
+    let summary = dolly_bridge.publication.fx.post_fx_summary(pfx.clone())
+    assert summary.contains("Moustache") && summary.contains("Glass edge")
+
+    let raw = pfx.pack_optics_wire(6)?
+    assert raw.len() == 128
+    assert dolly_bridge.publication.wire.read_magic(raw, 0, 8) == "DLYPFX03"
+    assert dolly_bridge.publication.wire.get_u32_le(raw, 16) == 3
+
+    let dec = dolly_bridge.publication.fx.unpack_post_fx_optics_wire(raw)?
+    assert dec.moustache_enabled && dec.glass_edge_enabled && !dec.still_warp
+    assert std.f64.abs(dec.warp_k1 + 0.12) < 1e-5
+    assert std.f64.abs(dec.edge_ca - 0.3) < 1e-5
+
+    // Non-zero tail padding must be rejected.
+    dolly_bridge.publication.wire.put_f32_le(mut raw, 48, 1.0)
+    assert (try dolly_bridge.publication.fx.unpack_post_fx_optics_wire(raw)).is_err()
+}
+
+test "fx ability slot encoding and media_wire aov parity" {
+    assert dolly_bridge.publication.fx.ability_slot_for("particles/abilities/atlas/atlas_ability_2_punch.vpcf") == 2
+    assert dolly_bridge.publication.fx.ability_slot_for("particles/abilities/atlas/atlas_ultimate_slam.vpcf") == 4
+    assert dolly_bridge.publication.fx.ability_slot_for("particles/ui/ping.vpcf") == 0
+
+    let item = dolly_bridge.publication.fx.item_for("particles/abilities/atlas/atlas_ability_2_punch.vpcf", 3, true)
+    let packed_fx = dolly_bridge.publication.fx.pack_fx_filter(4, [item], dolly_bridge.publication.fx.FxFilter {})
+    let dec_fx = dolly_bridge.publication.fx.unpack_fx_filter(packed_fx)?.get()?
+    assert dec_fx.items[0].ability_slot == 2
+
+    let cmd = dolly_bridge.publication.wire.AovCommand {
+        sequence: 4,
+        aov_mask: dolly_bridge.publication.wire.AOV_CRYPTO_HERO | dolly_bridge.publication.wire.AOV_CRYPTO_OBJECT,
+        flags: dolly_bridge.publication.wire.AOV_FLAG_LINEAR_SHUTTER
+            | dolly_bridge.publication.wire.AOV_FLAG_CENTERED_SHUTTER
+            | dolly_bridge.publication.wire.AOV_FLAG_PRE_TONEMAP_POST_FX,
+        shutter_profile: 2,
+        odt_mode: 1,
+        lut_shaper: 2,
+        crypto_ranks: 6,
+        aov_dir: "/out",
+    }
+    let aov = dolly_bridge.publication.wire.pack_aov_command(cmd)?
+    assert aov.len() == 1024
+    assert dolly_bridge.publication.wire.get_u32_le(aov, 16) == 0x300
+    assert dolly_bridge.publication.wire.get_u32_le(aov, 20) == 0xE0
+    assert dolly_bridge.publication.wire.get_u32_le(aov, 40) == 2
+    assert dolly_bridge.publication.wire.get_u32_le(aov, 44) == 1
+    assert dolly_bridge.publication.wire.get_u32_le(aov, 48) == 2
+    assert dolly_bridge.publication.wire.get_u32_le(aov, 52) == 6
+
+    let tail = dolly_bridge.publication.wire.zeros(12)
+    dolly_bridge.publication.wire.put_u32_le(mut tail, 0, 17)
+    dolly_bridge.publication.wire.put_u32_le(mut tail, 4, 1)
+    dolly_bridge.publication.wire.put_u32_le(mut tail, 8, 1)
+    let ext = dolly_bridge.publication.wire.unpack_aov_status_ext(tail, 0)?
+    assert ext.crypto_unique_ids == 17 && ext.crypto_overflow && ext.shutter_linear_active
+}
+
+test "dead-eyes attach, wave2 pre-tonemap, and cinema craft dispatch" {
+    let flags = dolly_bridge.publication.wire.attach_segment_flags(true, false, "free", false, "ragdoll")
+    assert flags == 1 | 2 | 64 | 128
+    assert dolly_bridge.publication.wire.attach_segment_version(true, false, false, false) == 5
+
+    let w2 = dolly_bridge.PostFx { pre_tonemap_post_fx: true, odt_mode: 2, lut_shaper: 1 }
+    let w2_raw = w2.pack(4)?
+    assert dolly_bridge.publication.wire.get_u32_le(w2_raw, 16) == 0xD2
+    let w2_dec = dolly_bridge.parse_post_fx(w2_raw)?
+    assert w2_dec.pre_tonemap_post_fx && w2_dec.odt_mode == 2 && w2_dec.lut_shaper == 1
+
+    let (pfx, msg) = dolly_bridge.publication.session.apply_post_fx_optics_event(dolly_bridge.publication.fx.PostFx {}, 1, [-0.5, 0.5])?
+    assert pfx.moustache_enabled && pfx.warp_k1 == -0.35 && pfx.warp_k2 == 0.25 && msg.contains("Moustache")
+    assert dolly_bridge.publication.session.decode_hud_preset_event(257)? == dolly_bridge.publication.session.HudPresetCommand.SetFollows(true)
+    assert dolly_bridge.publication.session.decode_hud_preset_event(16 + 2)?
+        == dolly_bridge.publication.session.HudPresetCommand.SetKindPreset { camera_kind: "path", preset_name: "broadcast" }
+    assert (try dolly_bridge.publication.session.decode_hud_preset_event(4)).is_err()
+
+    assert dolly_bridge.publication.session.decode_dead_eyes_event(0, [2.0])? == dolly_bridge.publication.session.DeadEyesCommand.SetMode("ragdoll")
+    assert dolly_bridge.publication.session.decode_dead_eyes_event(1, [1.0])? == dolly_bridge.publication.session.DeadEyesCommand.SetFreeAim(true)
+    assert dolly_bridge.publication.session.decode_dead_eyes_event(2, [1.0])? == dolly_bridge.publication.session.DeadEyesCommand.SetRespawn("reacquire")
+
+    let odof = dolly_bridge.publication.session.apply_wave2_optical_dof_event(dolly_bridge.publication.fx.OpticalDof {}, [8.0, 5.0, 6.0, 2.0])?
+    assert odof.enabled && !odof.rack_link && odof.catseye_enabled && odof.blades == 6 && odof.quality == "cinema"
+    assert dolly_bridge.publication.session.fx_hover_blink_hidden(0.05)
+    assert !dolly_bridge.publication.session.fx_hover_blink_hidden(0.25)
+
+    // High-res color stills honor still_warp while non-color plates and video layers always hold.
+    assert !dolly_bridge.publication.session.post_fx_warp_hold(false, false, false, true, true, "color")
+    assert dolly_bridge.publication.session.post_fx_warp_hold(false, false, false, true, false, "color")
+    assert dolly_bridge.publication.session.post_fx_warp_hold(false, false, true, true, true, "depth")
+}

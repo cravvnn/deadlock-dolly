@@ -1,0 +1,57 @@
+namespace dolly_bridge
+
+/// INPUT_REPORT_OFFSET is where the game reports the mouse.
+pub const INPUT_REPORT_OFFSET: u64 = 2100736
+/// INPUT_REPORT_BYTES is the size of that report.
+pub const INPUT_REPORT_BYTES: u64 = 128
+
+/// INPUT_FLAGS names the bits of `InputReport.flags` from the lowest one.
+pub const INPUT_FLAGS: [str; 14] = [
+    "raw_registration_known", "raw_mouse_registered", "target_is_game_window", "ready", "manual_active", "focused", "flight_owner", "cursor_clipped",
+    "no_legacy", "game_menu", "game_menu_cursor_showing", "game_menu_cursor_seen", "game_menu_game_clip", "game_menu_auto_returned",
+]
+
+/// InputReport is what the game observed about the mouse. The numbers count since the game started.
+@derive(Eq)
+pub struct InputReport {
+    /// sequence is the message's sequence.
+    pub sequence: u32,
+    /// flags holds the switches in `INPUT_FLAGS`.
+    pub flags: u32,
+    /// registration_flags is how the game asked Windows for the mouse.
+    pub registration_flags: u32,
+    /// raw_packets counts the mouse messages.
+    pub raw_packets: u64,
+    /// relative_packets counts those that tell a movement.
+    pub relative_packets: u64,
+    /// accepted_packets counts those that moved the camera.
+    pub accepted_packets: u64,
+    /// legacy_moves counts the older kind of message.
+    pub legacy_moves: u64,
+    /// consumed_frames counts the frames that used a movement.
+    pub consumed_frames: u64,
+    /// cursor_syncs counts the changes of the cursor.
+    pub cursor_syncs: u64,
+    /// cursor_failures counts those that failed.
+    pub cursor_failures: u64,
+    /// registration_target identifies the window that receives the mouse.
+    pub registration_target: u64,
+    /// last_cursor_error is the Windows error of the last failure.
+    pub last_cursor_error: u32,
+}
+
+/// parse_input_report reads the report, or returns nothing when the game has not written one.
+pub fn parse_input_report(data: [u8]) -> Option<InputReport> fails { BridgeError } {
+    // Check that this version knows the format.
+    if data.len() != INPUT_REPORT_BYTES { fail refused("Native input diagnostic snapshot has the wrong size") }
+    if data.all({ byte => byte == 0 }) { return .None }
+    let is_known = has_magic(data, "DLYINP01") && word_at(data, 8) & 1 == 0 && word_at(data, 12) == 1 && word_at(data, 16) <= 16383
+    if !is_known { fail refused("Unrecognized input diagnostic snapshot") }
+
+    // Read the numbers.
+    .Some(InputReport {
+        sequence: word_at(data, 8), flags: word_at(data, 16), registration_flags: word_at(data, 20), raw_packets: long_at(data, 24),
+        relative_packets: long_at(data, 32), accepted_packets: long_at(data, 40), legacy_moves: long_at(data, 48), consumed_frames: long_at(data, 56),
+        cursor_syncs: long_at(data, 64), cursor_failures: long_at(data, 72), registration_target: long_at(data, 80), last_cursor_error: word_at(data, 88),
+    })
+}

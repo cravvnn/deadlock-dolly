@@ -1,0 +1,167 @@
+namespace dolly_ui.sound_browser
+
+test "the lanes cover every clip and at least 10 seconds" {
+    // Round up to an even number of seconds.
+    let rows: [(f64, f64, f64); 6] = [(0.0, 1.0, 10.0), (9.0, 1.0, 10.0), (9.0, 1.5, 12.0), (9.5, 0.2, 12.0), (12.0, 0.0, 14.0), (-5.0, 11.0, 12.0)]
+    for (start, duration, want) in rows { assert sample_view(StageTrack { clips: [sample_clip(1, .Voice, start, duration)] }).duration() == want }
+
+    // Show 10 seconds without a track.
+    let view = TrackView.new(1.0)
+    view.show(.None, -3.0)
+    assert view.duration() == 10.0 && view.window() == (0.0, 10.0) && view.playhead() == 0.0 && view.track().is_none()
+}
+
+test "a whole view follows the track and a zoomed one stays" {
+    // Follow a longer track.
+    let view = sample_view(sample_track())
+    let long = StageTrack { clips: [sample_clip(1, .Voice, 0.0, 40.0)] }
+    view.show(.Some(long.clone()), 0.0)
+    assert view.window() == (0.0, 40.0)
+
+    // Keep a zoomed view, and move it back inside a shorter track.
+    view.zoom(1132.0, true)
+    assert is_near(view.window().0, 7.2) && is_near(view.window().1, 32.8)
+    view.show(.Some(long), 0.0)
+    assert is_near(view.window().0, 7.2)
+    view.show(.Some(StageTrack { clips: [sample_clip(1, .Voice, 0.0, 36.0)] }), 0.0)
+    assert is_near(view.window().0, 3.2) && is_near(view.window().1, 32.8)
+    view.show(.Some(sample_track()), 0.0)
+    assert view.window() == (0.0, 10.0)
+}
+
+test "the wheel zooms around the pointer and pans" {
+    // Zoom in to 3 seconds and keep the time under the pointer.
+    let view = sample_view(sample_track())
+    let time = view.time_at(632.0)
+    for _ in 0..9 {
+        view.zoom(632.0, true)
+        assert is_near(view.time_at(632.0), time)
+    }
+    assert view.window().1 == 3.0
+
+    // Pan by an eighth of the view and stop at the ends.
+    view.pan(true)
+    assert is_near(view.window().0, 3.5 - 0.36)
+    for _ in 0..20 { view.pan(false) }
+    assert view.window().0 == 7.0
+    for _ in 0..30 { view.pan(true) }
+    assert view.window().0 == 0.0
+
+    // Zoom out to the whole track.
+    for _ in 0..9 { view.zoom(632.0, false) }
+    assert view.window() == (0.0, 10.0)
+}
+
+test "the layout places the lanes, the ruler and the bar" {
+    // Place the lanes from the top.
+    let layout = sample_view(sample_track()).layout() ?? no_layout()
+    assert [(lane.rect.top, lane.rect.bottom) for lane in layout.lanes] == [(20.0, 56.0), (58.0, 88.0), (90.0, 114.0)]
+    assert [lane.mute for lane in layout.lanes] == [square(100.0, 29.0, 18.0), square(100.0, 64.0, 18.0), square(100.0, 93.0, 18.0)]
+    assert layout.lanes[0].rect.left == 132.0 && layout.lanes[0].rect.right == 1132.0 && layout.bar == Rect { left: 132.0, top: 118.0, right: 1132.0, bottom: 131.0 }
+
+    // Place the clips on them.
+    assert layout.lanes[0].clips == [ClipBox { id: 0, rect: Rect { left: 134.0, top: 20.0, right: 1130.0, bottom: 56.0 }, is_selected: false, is_muted: false }]
+    assert layout.lanes[1].clips[0].rect == Rect { left: 332.0, top: 60.0, right: 532.0, bottom: 86.0 }
+    assert layout.lanes[2].clips[0].rect == Rect { left: 732.0, top: 92.0, right: 832.0, bottom: 112.0 }
+
+    // Draw a tick each second.
+    assert layout.ticks.len() == 11 && layout.ticks[1] == RulerTick { x: 232.0, text: "1s", is_left: false } && layout.ticks[10].is_left && !layout.ticks[9].is_left
+    assert layout.playhead == .Some(132.0) && layout.ruler == 18.0 && layout.thumb == Rect { left: 134.0, top: 120.0, right: 1130.0, bottom: 129.0 }
+}
+
+/// no_layout returns an empty layout, which no test expects.
+priv fn no_layout() -> TrackLayout {
+    let none = square(0.0, 0.0, 0.0)
+    TrackLayout { ruler: 0.0, ticks: [], lanes: [], bar: none, thumb: none, playhead: .None }
+}
+
+test "the ruler spreads its ticks over a longer time" {
+    // Choose the step.
+    assert tick_step(10.0) == 1.0 && tick_step(10.1) == 2.0 && tick_step(24.0) == 2.0 && tick_step(24.1) == 5.0
+
+    // Start at the first whole step in view.
+    let view = sample_view(StageTrack { clips: [sample_clip(1, .Voice, 0.0, 40.0)] })
+    view.start = 7.0
+    view.span = 20.0
+    let layout = view.layout() ?? no_layout()
+    assert [tick.text.clone() for tick in layout.ticks] == ["8s", "10s", "12s", "14s", "16s", "18s", "20s", "22s", "24s", "26s"]
+    assert layout.ticks[0].x == 182.0 && layout.playhead.is_none()
+    assert layout.thumb == Rect { left: 132.0 + 175.0 + 2.0, top: 120.0, right: 132.0 + 675.0 - 2.0, bottom: 129.0 }
+}
+
+test "a clip outside the view is not drawn and a short one stays wide enough" {
+    // Show the time from 2 to 5 seconds.
+    let clips: Vec<TrackClip> = [sample_clip(1, .Voice, 0.0, 1.0), sample_clip(2, .Voice, 5.5, 1.0), sample_clip(3, .Sfx, 3.0, 0.01), sample_clip(4, .Sfx, 1.0, 9.0)]
+    let view = sample_view(StageTrack { clips })
+    view.start = 2.0
+    view.span = 3.0
+    let layout = view.layout() ?? no_layout()
+    assert layout.lanes[1].clips.is_empty() && !layout.lanes[1].is_empty && layout.lanes[0].is_empty
+    assert layout.lanes[2].clips[1].rect.left == 133.0 && layout.lanes[2].clips[1].rect.right == 1131.0
+
+    // Show a short clip as 0.35 seconds, and as 12 pixels when that is less.
+    let short = layout.lanes[2].clips[0].rect
+    assert is_near(short.right - short.left, 0.35 / 3.0 * 1000.0)
+    let far = sample_view(StageTrack { clips: [sample_clip(1, .Sfx, 3.0, 0.01), sample_clip(2, .Voice, 0.0, 100.0)] })
+    let thin = (far.layout() ?? no_layout()).lanes[2].clips[0].rect
+    assert is_near(thin.right - thin.left, 12.0)
+}
+
+test "a clip without a length shows a usual one" {
+    // The song fills the lanes, and a line lasts 1.8 seconds.
+    let view = sample_view(StageTrack { clips: [sample_clip(MAIN_CLIP, .Music, 0.0, 0.0), sample_clip(1, .Voice, 1.0, 0.0)] })
+    let layout = view.layout() ?? no_layout()
+    assert layout.lanes[0].clips[0].rect.right == 1130.0 && is_near(layout.lanes[1].clips[0].rect.right, 412.0)
+}
+
+test "a lane is silent when all its clips are" {
+    // Mute one of two lines.
+    let track = StageTrack { clips: [sample_clip(1, .Voice, 0.0, 1.0), sample_clip(2, .Voice, 2.0, 1.0)], mix: MixSettings { ducks_music: true, duck_db: -18.0 } }
+    track.clips[0].is_muted = true
+    let one = sample_view(track).layout() ?? no_layout()
+    assert !one.lanes[1].is_muted && !one.lanes[0].is_muted && one.lanes[1].clips[0].is_muted && one.lanes[0].duck == .Some("Duck −18 dB")
+    assert one.lanes[1].duck.is_none()
+
+    // Mute the other one too.
+    track.clips[1].is_muted = true
+    track.mix.ducks_music = false
+    let both = sample_view(track).layout() ?? no_layout()
+    assert both.lanes[1].is_muted && !both.lanes[2].is_muted && both.lanes[0].duck.is_none()
+}
+
+test "a ghost shows where a dragged sound would land" {
+    // Show it on its lane only.
+    let view = sample_view(sample_track())
+    view.show_ghost(.Some(DropGhost { bus: .Voice, start: 5.0, duration: 2.0 }))
+    let layout = view.layout() ?? no_layout()
+    assert layout.lanes[1].ghost == .Some(Rect { left: 632.0, top: 60.0, right: 832.0, bottom: 86.0 }) && layout.lanes[2].ghost.is_none()
+
+    // Keep it wide enough, inside the lane, and hide it past the end.
+    let rows: [(f64, f64, Option<(f64, f64)>); 3] = [(5.0, 0.01, .Some((632.0, 648.0))), (9.5, 4.0, .Some((1082.0, 1131.0))), (12.0, 1.8, .None)]
+    for (start, duration, want) in rows {
+        view.show_ghost(.Some(DropGhost { bus: .Sfx, start, duration }))
+        let shown = (view.layout() ?? no_layout()).lanes[2].ghost
+        let got: Option<(f64, f64)> = if shown is .Some(rect) { .Some((rect.left, rect.right)) } else { .None }
+        assert got == want
+    }
+}
+
+test "a canvas that is too small ignores the pointer" {
+    // Shrink the canvas below each limit.
+    let view = sample_view(sample_track())
+    view.resize(219.0, TRACK_HEIGHT)
+    assert view.layout().is_none() && view.press(at(150.0, 5.0)).is_none() && view.lane_at(70.0).is_none() && view.double_click(at(150.0, 40.0)).is_none()
+    view.resize(1136.0, 89.0)
+    assert view.layout().is_none()
+    view.resize(220.0, 90.0)
+    assert view.layout().is_some() && view.lane_at(70.0) == .Some(.Voice)
+}
+
+test "the lanes scale with the interface" {
+    let view = TrackView.new(1.5)
+    view.resize(1136.0, 203.0)
+    view.show(.Some(sample_track()), 0.0)
+    let layout = view.layout() ?? no_layout()
+    assert layout.lanes[0].rect == Rect { left: 198.0, top: 30.0, right: 1130.0, bottom: 84.0 } && layout.lanes[2].rect.bottom == 171.0
+    assert layout.lanes[1].mute == square(150.0, 96.0, 27.0) && layout.bar.top == 177.0 && layout.bar.bottom == 197.0
+}

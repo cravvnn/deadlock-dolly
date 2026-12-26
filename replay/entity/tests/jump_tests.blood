@@ -1,0 +1,166 @@
+namespace dolly_replay.entity
+
+/// tick_of returns the tick in a pawn's pose recipe.
+priv fn tick_of(model: Model, fields: Fields) -> Option<u32> { pose_tick(model, 1, fields) }
+
+/// rebased returns some changes with the pose tick moved.
+priv fn rebased(model: Model, fields: Fields, changes: [Change], count: i32, force: bool) -> Vec<Change> {
+    let out = changes.to_vec()
+    rebase_pose(model, 1, fields, mut out, ticks(count), force)
+    out
+}
+
+/// change_byte returns a change of one byte of the recipe.
+priv fn change_byte(place: u64, value: u64) -> Change { Change { path: at([RECIPE, place]), value: byte(value) } }
+
+/// counters_of returns the three counters that some changes set.
+priv fn counters_of(changes: [Change]) -> Vec<Option<u64>> {
+    let found: Vec<Option<u64>> = []
+    for place in [FRAME, ANIM_SERIAL, ROOT_SERIAL] {
+        found.push(if find_change(changes, at([place])) is .Some(value) { .Some(value.word) } else { .None })
+    }
+    found
+}
+
+/// jump returns the entries of a jump.
+priv fn jump(model: Model, from: State, to: State, held: Held) -> Vec<Op> fails { EntityError } {
+    diff(model, from, to, Map.new<u32, Fields>(), Rules { is_jump: true }, held)?.ops
+}
+
+test "a change of one tick byte sends all four" {
+    // The new tick 0x100FF carries into the second byte when it moves by one.
+    let model = pawn_model()
+    let source = pawn(0x000100FE, 5)
+    let client = state_with(3, pawn(0x000100FF, 5))
+    let delta = [change_byte(0, 0xFF)]
+    source.apply(delta)
+    let changes = rebased(model, source, delta, 1, false)
+    assert changes.len() == 4
+    send(model, mut client, Map.new<u32, Fields>(), [Op { index: 3, action: .Update { class: 1, changes } }], .None)?
+    assert tick_of(model, values_at(client, 3)) == .Some(0x00010100) && tick_of(model, source) == .Some(0x000100FF)
+
+    // Other changes stay.
+    let more = [change_byte(0, 0x00), change_byte(1, 0xA3), Change { path: at([HEALTH]), value: number(90) }]
+    source = pawn(0x0000A2FF, 5)
+    source.apply(more)
+    let fields = pawn(1, 5)
+    fields.apply(rebased(model, source, more, 147470, false))
+    assert tick_of(model, fields) == .Some(0x0000A300 + 147470) && word_at(fields, [HEALTH]) == .Some(90)
+}
+
+test "changes elsewhere leave the pose tick alone" {
+    // Byte five does not belong to the tick.
+    let model = pawn_model()
+    let source = pawn(5000, 5)
+    assert rebased(model, source, [Change { path: at([HEALTH]), value: number(1) }], 10, false).len() == 1
+    assert rebased(model, source, [change_byte(5, 1)], 10, false).len() == 1
+
+    // A recipe that grows gets a moved tick, and one of three bytes has none.
+    let length = [Change { path: at([RECIPE]), value: number(8), role: .Length }]
+    source.apply(rebased(model, source, length, 100, false))
+    assert tick_of(model, source) == .Some(5100)
+    let short = Fields.new()
+    set_recipe(mut short, 0, 3)
+    assert rebased(model, short, length, 100, true).len() == 1 && tick_of(model, short) == .None
+}
+
+test "special pose ticks are sent without a shift" {
+    let model = pawn_model()
+    for tick in [0u64, 0x80000000, 0xFFFFFFFF] {
+        let fields = pawn(777, 5)
+        fields.apply(rebased(model, pawn(tick, 5), [], 100, true))
+        assert tick_of(model, fields) == .Some(tick.to_u32())
+    }
+}
+
+test "a new entity gets a moved pose tick" {
+    // The baseline holds the same tick, so a plain entry leaves it out.
+    let model = pawn_model()
+    let baselines = Map.new<u32, Fields>()
+    baselines.insert(1, pawn(9000, 5))
+    let state = state_with(2, pawn(9000, 5))
+    assert changes_of(full_frame(model, state, baselines, Rules {})?[0]).is_empty()
+    let ops = full_frame(model, state, baselines, Rules { pose: .Some(ticks(500)) })?
+    assert changes_of(ops[0]).len() == 4
+    let client = State.new()
+    send(model, mut client, baselines, ops, .None)?
+    assert tick_of(model, values_at(client, 2)) == .Some(9500)
+}
+
+test "a new shift sends every pose tick" {
+    // With the old shift nothing changes.
+    let model = pawn_model()
+    let baselines = Map.new<u32, Fields>()
+    let state = state_with(4, pawn(0x1234FF, 5))
+    assert diff(model, state, state, baselines, Rules { pose: .Some(ticks(64)) }, Held.new())?.ops.is_empty()
+    let ops = diff(model, state, state, baselines, Rules { pose: .Some(ticks(64)), resend_pose: true }, Held.new())?.ops
+    assert ops.len() == 1 && changes_of(ops[0]).len() == 4
+    let client = state_with(4, pawn(0x123509, 5))
+    send(model, mut client, baselines, ops, .None)?
+    assert tick_of(model, values_at(client, 4)) == .Some(0x1234FF + 64)
+}
+
+test "a jump raises the counters of an entity that moved" {
+    // The frame counter wraps after 3 and the serials after 255.
+    let model = pawn_model()
+    let from = state_with(6, pawn(100, 5))
+    let to = state_with(6, pawn(100, 9))
+    let rules = Rules { is_jump: true }
+    let found = diff(model, from, to, Map.new<u32, Fields>(), rules, Held.new())?
+    let raised: Vec<Option<u64>> = [.Some(0), .Some(0), .Some(8)]
+    assert found.ops.len() == 1 && counters_of(changes_of(found.ops[0])) == raised
+
+    // The mirror has them, and the target does not.
+    let mirrored = values_at(found.mirror(model, to, rules)?, 6)
+    assert word_at(mirrored, [ANIM_SERIAL]) == .Some(0) && word_at(mirrored, [ROOT_SERIAL]) == .Some(8)
+    assert word_at(values_at(to, 6), [ANIM_SERIAL]) == .Some(255)
+    let held = Held.new()
+    assert counters_of(changes_of(full_frame_after(model, from, to, Map.new<u32, Fields>(), rules, mut held)?[0])) == raised
+
+    // An entity that stays is left alone, and a counter that the replay changes is sent as it is.
+    assert jump(model, from, from, Held.new())?.is_empty()
+    let fields = pawn(100, 9)
+    fields.set(at([ROOT_SERIAL]), byte(40), .Value)
+    assert counters_of(changes_of(jump(model, from, state_with(6, move fields), Held.new())?[0])) == [Option.Some(0u64), .Some(0), .Some(40)]
+}
+
+test "each jump raises the counters again" {
+    // The second jump goes back, so the replay's values stay the same.
+    let model = pawn_model()
+    let here = state_with(6, pawn(100, 5))
+    let there = state_with(6, pawn(100, 9))
+    let held = Held.new()
+    held.follow_jump(model, jump(model, here, there, held)?)
+    let saved = held.clone()
+    let second = jump(model, there, here, held)?
+    assert counters_of(changes_of(second[0])) == [Option.Some(1u64), .Some(1), .Some(9)]
+    held.follow_jump(model, second)
+    assert saved.get(6, at([ANIM_SERIAL])) == .Some(0) && held.get(6, at([ANIM_SERIAL])) == .Some(1)
+
+    // Full frames count the same way. One without a jump forgets the counters.
+    let full = Held.new()
+    let baselines = Map.new<u32, Fields>()
+    let rules = Rules { is_jump: true }
+    full_frame_after(model, here, there, baselines, rules, mut full)?
+    assert counters_of(changes_of(full_frame_after(model, there, here, baselines, rules, mut full)?[0])) == [Option.Some(1u64), .Some(1), .Some(9)]
+    assert full.len() == 1
+    full_frame_after(model, here, there, baselines, Rules {}, mut full)?
+    assert full.len() == 0
+
+    // The replay's own changes replace the raised counters.
+    held.follow([Op { index: 6, action: .Update { class: 1, changes: [Change { path: at([ANIM_SERIAL]), value: byte(17) }] } }])
+    assert held.get(6, at([ANIM_SERIAL])) == .None && held.get(6, at([ROOT_SERIAL])) == .Some(9)
+    held.follow([Op { index: 6, action: .Create { class: 1, serial: 1, extra: 0, changes: [] } }])
+    assert held.len() == 0
+}
+
+test "a jump never repeats a counter that the client has" {
+    // The replay changes the serial to the number that an earlier jump gave the client.
+    let model = pawn_model()
+    let held = Held.new()
+    held.follow_jump(model, [Op { index: 6, action: .Update { class: 1, changes: [Change { path: at([ROOT_SERIAL]), value: byte(40) }] } }])
+    let fields = pawn(100, 9)
+    fields.set(at([ROOT_SERIAL]), byte(40), .Value)
+    let ops = jump(model, state_with(6, pawn(100, 5)), state_with(6, move fields), held)?
+    assert counters_of(changes_of(ops[0]))[2] == .Some(41)
+}

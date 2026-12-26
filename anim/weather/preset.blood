@@ -1,0 +1,133 @@
+namespace dolly_anim.weather
+
+/// PRESETS describes the weather presets in wire order. Append only.
+pub const PRESETS: [PresetInfo; 8] = [
+    PresetInfo {
+        preset: WeatherPreset.Off, name: "off", label: "Off", description: "No weather.",
+        wind_speed: 180.0, gusts: 1.0, coating: 0.0, height_ceiling: 180.0, shows_tracks: false,
+    },
+    PresetInfo {
+        preset: WeatherPreset.LightSnow, name: "light_snow", label: "Light snow", description: "Soft snowfall drifting on a light breeze.",
+        wind_speed: 90.0, gusts: 0.5, coating: 0.35, height_ceiling: 260.0, shows_tracks: true,
+    },
+    PresetInfo {
+        preset: WeatherPreset.Blizzard, name: "blizzard", label: "Blizzard", description: "Dense snow, drifting ground haze and strong gusts.",
+        wind_speed: 420.0, gusts: 1.4, coating: 0.7, height_ceiling: 320.0, shows_tracks: true,
+    },
+    PresetInfo {
+        preset: WeatherPreset.RainStorm, name: "rain_storm", label: "Rain storm", description: "Wind-driven rain with wet surfaces.",
+        wind_speed: 260.0, gusts: 1.1, coating: 0.6, height_ceiling: 140.0, shows_tracks: false,
+    },
+    PresetInfo {
+        preset: WeatherPreset.Sandstorm, name: "sandstorm", label: "Sandstorm", description: "Sand lifted and carried through the streets.",
+        wind_speed: 380.0, gusts: 1.25, coating: 0.35, height_ceiling: 220.0, shows_tracks: true,
+    },
+    PresetInfo {
+        preset: WeatherPreset.DustHaze, name: "dust_haze", label: "Dust haze", description: "Thin, high dust in a steady wind.",
+        wind_speed: 140.0, gusts: 0.6, coating: 0.15, height_ceiling: 320.0, shows_tracks: true,
+    },
+    PresetInfo {
+        preset: WeatherPreset.GroundFog, name: "ground_fog", label: "Ground fog", description: "A dense, floor-hugging fog blanket.",
+        wind_speed: 45.0, gusts: 0.25, coating: 0.1, height_ceiling: 120.0, shows_tracks: false,
+    },
+    PresetInfo {
+        preset: WeatherPreset.Ash, name: "ash", label: "Ash", description: "Falling ash and embers.",
+        wind_speed: 120.0, gusts: 0.7, coating: 0.3, height_ceiling: 240.0, shows_tracks: true,
+    },
+]
+
+/// WeatherPreset is a recipe of precipitation, wind and surface coating.
+@derive(Copy, Eq)
+pub enum WeatherPreset {
+    /// Off has no weather.
+    Off,
+    /// LightSnow is soft snowfall.
+    LightSnow,
+    /// Blizzard is dense, gusty snow.
+    Blizzard,
+    /// RainStorm is rain driven by wind.
+    RainStorm,
+    /// Sandstorm is sand carried by strong wind.
+    Sandstorm,
+    /// DustHaze is thin, high dust.
+    DustHaze,
+    /// GroundFog is fog that hugs the floor.
+    GroundFog,
+    /// Ash is falling ash and embers.
+    Ash,
+}
+
+/// PresetInfo describes a preset and the settings it starts from.
+/// A shot stores the resulting settings, so changing a default never alters a saved shot.
+pub struct PresetInfo {
+    /// preset is the preset described.
+    pub preset: WeatherPreset,
+    /// name is the saved name.
+    pub name: str,
+    /// label is the name shown to the user.
+    pub label: str,
+    /// description says what the weather looks like.
+    pub description: str,
+    /// wind_speed is the starting wind speed.
+    pub wind_speed: f64,
+    /// gusts is the starting gust strength.
+    pub gusts: f64,
+    /// coating is the starting surface coating.
+    pub coating: f64,
+    /// height_ceiling is the starting height of the weather.
+    pub height_ceiling: f64,
+    /// shows_tracks reports whether heroes leave tracks in the coating.
+    pub shows_tracks: bool,
+}
+
+/// index returns the wire number.
+pub fn WeatherPreset.index(preset: WeatherPreset) -> u32 {
+    match preset {
+        .Off => 0,
+        .LightSnow => 1,
+        .Blizzard => 2,
+        .RainStorm => 3,
+        .Sandstorm => 4,
+        .DustHaze => 5,
+        .GroundFog => 6,
+        .Ash => 7,
+    }
+}
+
+/// name returns the saved name.
+pub fn WeatherPreset.name(preset: WeatherPreset) -> str { PRESETS[preset.index().to_u64()].name.clone() }
+
+/// label returns the name shown to the user.
+pub fn WeatherPreset.label(preset: WeatherPreset) -> str { PRESETS[preset.index().to_u64()].label.clone() }
+
+/// from_name returns the preset with a saved name.
+pub fn WeatherPreset.from_name(name: str) -> Option<WeatherPreset> {
+    for info in PRESETS {
+        if info.name == name { return .Some(info.preset) }
+    }
+    .None
+}
+
+/// Quality is the rendering quality of the weather.
+@derive(Copy, Eq)
+pub enum Quality {
+    /// Standard is the default quality.
+    Standard,
+    /// High spends more time on each frame.
+    High,
+}
+
+/// name returns the saved name.
+pub fn Quality.name(quality: Quality) -> str { if quality == .High { "high" } else { "standard" } }
+
+/// label returns the name shown to the user.
+pub fn Quality.label(quality: Quality) -> str { if quality == .High { "High" } else { "Standard" } }
+
+/// from_name returns the quality with a saved name.
+pub fn Quality.from_name(name: str) -> Option<Quality> {
+    match name {
+        "standard" => .Some(.Standard),
+        "high" => .Some(.High),
+        _ => .None,
+    }
+}

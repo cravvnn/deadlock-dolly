@@ -1,0 +1,162 @@
+namespace dolly_ui.shell
+
+/// bits reads modifiers from a table: 1 for Ctrl, 2 for Alt and 4 for Shift.
+priv fn bits(number: u32) -> Modifiers { Modifiers { ctrl: number & 1 != 0, alt: number & 2 != 0, shift: number & 4 != 0 } }
+
+/// hit_named reads a key from a table.
+priv fn hit_named(name: str) -> KeyHit {
+    let names: [str; 6] = ["Win_L", "Win_R", "Super_L", "Super_R", "Meta_L", "Meta_R"]
+    let keys: [SystemKey; 6] = [.WinLeft, .WinRight, .SuperLeft, .SuperRight, .MetaLeft, .MetaRight]
+    for at in 0..names.len() { if names[at] == name { return .System(keys[at]) } }
+    if name == "F7" { .Console } else { usable(name) }
+}
+
+/// action_named returns a control that the tables name.
+priv fn action_named(id: str) -> Action { find_action(id) ?? Action { at: ACTIONS.len() } }
+
+/// shortcut_of reads a shortcut from a table. No key means no shortcut.
+priv fn shortcut_of(key: str, held: u32) -> Option<Shortcut> {
+    if key_named(key) is .Some(found) { .Some(Shortcut { key: found, modifiers: bits(held) }) } else { .None }
+}
+
+/// message_of returns why shortcuts do not work, or nothing.
+priv fn message_of(bindings: BindingSet) -> str { if bindings.refusal() is .Some(refusal) { refusal.message() } else { "" } }
+
+/// capture_text writes a recording like the tables.
+priv fn capture_text(capture: BindingCapture, is_done: bool) -> str {
+    let end = if is_done { "|yes" } else { "" }
+    match capture.phase {
+        .Listening => "L||${capture.error}$end",
+        .Ready(shortcut) => "R|${shortcut_label(shortcut)}|${capture.error}$end",
+        .Cancelled => "C||${capture.error}$end",
+    }
+}
+
+/// replay_capture_step does a step of the tables: 0 is a press, 1 a release, 2 a lost focus, 3 the Escape button and 4 a retry.
+priv fn replay_capture_step(mut capture: BindingCapture, step: u32, key: str, held: u32) -> bool {
+    match step {
+        0 => { return capture.press(hit_named(key), bits(held)) },
+        1 => { return capture.release(hit_named(key)) },
+        2 => { capture.lose_focus() },
+        3 => { return capture.use_escape(bits(held)) },
+        _ => { capture.retry() },
+    }
+    false
+}
+
+test "the controls and the keys are those of the Python app" {
+    let start = default_bindings()
+    assert ACTION_ROWS.len() == ACTIONS.len() && start.refusal().is_none()
+    for at in 0..ACTIONS.len() {
+        let (id, label, shown) = ACTION_ROWS[at]
+        let action = Action { at }
+        assert ACTIONS[at].id == id && action.label() == label
+        assert (if start.shortcut(action) is .Some(shortcut) { shortcut_label(shortcut) } else { "" }) == shown
+        assert find_action(id) == (if id == "object_picker" { .None } else { .Some(action) })
+    }
+    assert key_choices().len() == KEY_ROWS.len() && find_action("missing").is_none()
+    for at in 0..KEY_ROWS.len() { assert key_name(Key { at }) == KEY_ROWS[at].0 && key_code(Key { at }) == KEY_ROWS[at].1 }
+}
+
+test "key events name the keys of the Python app" {
+    for (symbol, name) in SYMBOL_ROWS { assert key_hit(.Symbol(symbol.clone()), false) == hit_named(name) }
+    for (button, windows, other) in BUTTON_ROWS {
+        assert key_hit(.Button(button), true) == hit_named(windows)
+        assert key_hit(.Button(button), false) == hit_named(other)
+    }
+    for (state, windows, other) in STATE_ROWS {
+        assert held_modifiers(state, true) == bits(windows)
+        assert held_modifiers(state, false) == bits(other)
+    }
+
+    // The table lists only the codes that name a key.
+    let next: u64 = 0
+    for code in 0u32..256 {
+        let want = if next < CODE_ROWS.len() && CODE_ROWS[next].0 == code { CODE_ROWS[next].1.clone() } else { "" }
+        if want != "" { next += 1 }
+        assert key_hit(.Code(code), true) == hit_named(want)
+    }
+    assert next == CODE_ROWS.len()
+}
+
+test "shortcuts are refused with the messages of the Python app" {
+    let next: u64 = 0
+    for at in 0..REFUSAL_TEXTS.len() {
+        let bindings = default_bindings()
+        while next < REFUSAL_CHANGES.len() && REFUSAL_CHANGES[next].0 == at {
+            let (_, id, key, held) = REFUSAL_CHANGES[next]
+            bindings = bindings.with_shortcut(action_named(id), shortcut_of(key, held))
+            next += 1
+        }
+        assert message_of(bindings) == REFUSAL_TEXTS[at]
+    }
+    assert next == REFUSAL_CHANGES.len()
+}
+
+test "recordings go through the states of the Python app" {
+    let capture = BindingCapture.new(default_bindings(), action_named("capture"))
+    for (step, key, held, want) in CAPTURE_STEPS {
+        if step == 9 {
+            capture = BindingCapture.new(default_bindings(), action_named(key))
+            assert capture_text(capture, false) == want
+        } else {
+            let is_done = replay_capture_step(mut capture, step, key, held)
+            assert capture_text(capture, is_done) == want
+        }
+    }
+}
+
+test "a modifier alone counts only when nothing else went down" {
+    // The release of another key changes nothing.
+    let action = action_named("move_down")
+    let capture = BindingCapture.new(default_bindings(), action)
+    let _ = capture.press(usable("Shift"), bits(0))
+    assert !capture.release(usable("Ctrl")) && capture.phase == .Listening
+
+    // A second modifier or a held one spoils it.
+    capture.retry()
+    let _ = capture.press(usable("Ctrl"), bits(0))
+    let _ = capture.press(usable("Shift"), bits(0))
+    assert !capture.release(usable("Ctrl")) && capture.phase == .Listening
+    let _ = capture.press(usable("Ctrl"), bits(5))
+    assert !capture.release(usable("Ctrl")) && capture.phase == .Listening
+
+    // A repeated press of the same key does not.
+    let _ = capture.press(usable("Ctrl"), bits(0))
+    let _ = capture.press(usable("Ctrl"), bits(1))
+    assert capture.release(usable("Ctrl")) && capture.phase == .Ready(Shortcut { key: key_named("Ctrl") ?? Key { at: 0 } })
+}
+
+test "a recording saves only when the person confirms and nothing else changed" {
+    // Nothing is recorded yet.
+    let start = default_bindings()
+    let action = action_named("capture")
+    let capture = BindingCapture.new(start, action)
+    assert capture.confirm(start) == .Err("Record a shortcut before saving.")
+
+    // Record one.
+    assert capture.press(usable("P"), bits(3))
+    let want = start.with_shortcut(action, shortcut_of("P", 3))
+    assert capture.confirm(start) == .Ok(want)
+    assert start == default_bindings()
+
+    // Refuse it after another change, and after the person cancels.
+    let changed = cleared_binding(start, action_named("panel"))
+    assert changed.shortcut(action_named("panel")).is_none() && changed != start
+    assert capture.confirm(changed) == .Err("Controls changed while this window was open. Record the shortcut again.")
+    capture.cancel()
+    capture.retry()
+    assert capture.phase == .Cancelled && capture.confirm(start) == .Err("Record a shortcut before saving.")
+}
+
+test "the side buttons count once and only in the recording window" {
+    let mouse = SideMouse {}
+    for (flags, want) in SIDE_ROWS {
+        let state = SideMouseState {
+            is_focused: flags & 1 != 0, is_system_key_down: flags & 2 != 0, is_back_down: flags & 4 != 0, is_forward_down: flags & 8 != 0,
+        }
+        let names: Vec<str> = [if hit is .Usable(key) { key_name(key) } else { "?" } for hit in mouse.observe(state)]
+        assert std.text.join(names, "+") == want
+        assert is_input_blocked(state) == (flags & 3 != 1)
+    }
+}

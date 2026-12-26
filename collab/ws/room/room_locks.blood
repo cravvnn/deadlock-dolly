@@ -1,0 +1,88 @@
+namespace dolly_collab
+
+/// take_lock acquires, renews or releases the lock of an object. The host may take over the locks of others.
+priv fn take_lock(mut room: ServerRoom, at: u64, message: std.json.Value, now: Moment) {
+    // Read the request.
+    let connection = room.peers[at].connection
+    let uid = uid_field(message, "uid")
+    let action = text_field(message, "action", MAX_NAME_CHARS, "")
+    if uid == 0 {
+        refuse(mut room, connection, .BadRequest, "lock.uid must be a positive integer")
+        return
+    }
+    if action != "acquire" && action != "release" {
+        refuse(mut room, connection, .BadRequest, "lock.action must be acquire or release")
+        return
+    }
+
+    // Others keep their locks.
+    let peer_id = room.peers[at].peer_id
+    if !room.peers[at].role.can_write() {
+        refuse(mut room, connection, .ReadOnly, "Viewers cannot $action locks")
+        return
+    }
+    if room.peers[at].role != .Host && room.locks.is_locked_by_other(uid, peer_id, now.wall_ms) {
+        let owner = room.locks.owner(uid, now.wall_ms).unwrap_or(0)
+        let name = if peer_with_id(room, owner) is .Some(holder) { room.peers[holder].name.clone() } else { "" }
+        refuse_about(mut room, connection, .Locked, "Locked by $name", if action == "acquire" { ",\"uid\":$uid,\"peer_id\":$owner" } else { "" })
+        return
+    }
+
+    // Releasing a lock that nobody holds changes nothing.
+    if action == "release" {
+        if room.locks.release(uid, peer_id, .Allowed, now.wall_ms) { show_locks(mut room, now) }
+        return
+    }
+
+    // Only new locks count towards the limit.
+    if room.locks.owner(uid, now.wall_ms) != .Some(peer_id) {
+        if room.locks.held_by(peer_id, now.wall_ms).len() >= MAX_LOCKS_PER_PEER {
+            refuse_about(mut room, connection, .StateFull, "A peer can hold at most $MAX_LOCKS_PER_PEER locks", ",\"uid\":$uid")
+            return
+        }
+        let taken = try room.locks.acquire(uid, peer_id, .Allowed, now.wall_ms)
+        if taken.is_ok() { show_locks(mut room, now) }
+    } else { renew_lock(mut room, uid, peer_id, now) }
+}
+
+/// renew_lock extends a lock that the peer still holds. The others hear of it only after a third of its lifetime.
+priv fn renew_lock(mut room: ServerRoom, uid: u64, peer_id: u64, now: Moment) {
+    let before = if room.locks.locks.get_view(uid) is .Some(lock) { lock.expires_ms } else { 0 }
+    if room.locks.renew(uid, peer_id, now.wall_ms) && now.wall_ms + room.limits.lock_ttl_ms >= before + room.limits.lock_ttl_ms / 3 { show_locks(mut room, now) }
+}
+
+/// locks_json encodes the map of locks.
+priv fn locks_json(mut room: ServerRoom, now: Moment) -> str {
+    let rows: Vec<str> = []
+    for lock in room.locks.entries(now.wall_ms) {
+        if peer_with_id(room, lock.owner) is .Some(at) {
+            let owner = "\"peer_id\":${lock.owner},\"name\":${quoted(room.peers[at].name)},\"color\":${room.peers[at].color}"
+            rows.push("\"${lock.uid}\":{$owner,\"expires_at\":${lock.expires_ms}}")
+        }
+    }
+    "{${std.text.join(rows, ",")}}"
+}
+
+/// show_locks sends the map of locks to everybody.
+priv fn show_locks(mut room: ServerRoom, now: Moment) {
+    room.shown_locks = [(lock.uid, lock.owner) for lock in room.locks.entries(now.wall_ms)]
+    let text = "{\"t\":\"locks\",\"locks\":${locks_json(mut room, now)}}"
+    send_all(mut room, text, .None)
+}
+
+/// lost_lock_at returns when to tell the peers that a lock has expired, on the clock of Moment.seconds.
+priv fn lost_lock_at(room: ServerRoom, now: Moment) -> Option<f64> {
+    let next: Option<f64> = .None
+    for shown in room.shown_locks {
+        // A lock that is gone from the table is late already. The extra millisecond makes up for rounding.
+        let expires_ms = if room.locks.locks.get_view(shown.0) is .Some(lock) { lock.expires_ms } else { 0 }
+        next = sooner(next, if expires_ms <= now.wall_ms { now.seconds } else { now.seconds + (expires_ms - now.wall_ms + 1).to_f64() / 1000.0 })
+    }
+    next
+}
+
+/// expire_locks tells the peers when locks have expired.
+priv fn expire_locks(mut room: ServerRoom, now: Moment) {
+    let held = [(lock.uid, lock.owner) for lock in room.locks.entries(now.wall_ms)]
+    if held != room.shown_locks { show_locks(mut room, now) }
+}

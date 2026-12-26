@@ -1,0 +1,87 @@
+namespace dolly_media.aov_export
+
+/// DepthView is a depth frame whose normals are wanted.
+pub struct DepthView {
+    /// number is the frame number in the file name. The camera record with this number belongs to it.
+    pub number: u64,
+    /// place is the place of the frame in the folder, from zero. Without a record for the number, the record at this place belongs to it.
+    pub place: u64,
+    /// frame holds the distances.
+    pub frame: dolly_media.exr.DepthFrame,
+}
+
+/// NormalManifest describes a pass of normals that were made from depth. Its fields are the saved form.
+@derive(Eq, std.Json)
+pub struct NormalManifest {
+    /// format names the kind of file.
+    pub format: str = "deadlock-dolly-aov",
+    /// version is the version of the form.
+    pub version: u64 = 1,
+    /// pass is the name of the pass.
+    pub pass: str = "normal_depth",
+    /// source says how the normals were made.
+    pub source: str = "depth_geometric",
+    /// width is the number of pixels in a line.
+    pub width: u64 = 0,
+    /// height is the number of lines.
+    pub height: u64 = 0,
+    /// frames_written is the number of frames.
+    pub frames_written: u64 = 0,
+    /// compression is the name of the compression.
+    pub compression: str,
+    /// normal_space names the axes.
+    pub normal_space: str = "world_z_up",
+    /// pattern is the form of the file names.
+    pub pattern: str = "frame_%06d.exr",
+}
+
+/// write_normal_frames writes the normals of every depth frame and describes the pass.
+/// `normals` returns x, y and z for each pixel of a frame, or a sentence that says why it cannot. The caller can cancel before each frame.
+pub fn write_normal_frames(
+    depth: str, output: str, compression: dolly_media.aov_export.exr_io.ExrCompression, normals: DepthView -> Result<Vec<f32>, str>, cancelled: () -> bool,
+) -> NormalManifest needs { std.sys.Fs } fails { AovExportError } {
+    // An empty folder gives a pass without frames.
+    let manifest = NormalManifest { compression: compression.name() }
+    let names = exr_files(depth, "")
+
+    // The frames of the pass count from one.
+    for place in 0..names.len() {
+        if cancelled() { fail AovExportError.Cancelled }
+        let path = std.path.join(depth, names[place])
+        let view_of_frame = DepthView { number: frame_number(names[place], "") ?? place, place, frame: read_distances(path)? }
+        let made = normals(view_of_frame)
+        if made is .Err(reason) { fail AovExportError.Normals { path, reason: reason.clone() } }
+        let .Ok(values) = move made else { fail AovExportError.Normals { path, reason: "" } }
+
+        // Store the normals.
+        let (width, height) = (view_of_frame.frame.width, view_of_frame.frame.height)
+        if values.len() != width * height * 3 { fail AovExportError.SizeMismatch { name: names[place].clone() } }
+        let parts: Vec<dolly_media.aov_export.exr_io.ExrPart> = []
+        parts.push(normal_part(width, height, values, compression))
+        let digits = ""
+        std.text.push_u64_pad_start(mut digits, place + 1, 6, std.text.Char(0x30))
+        write_frame(std.path.join(output, "frame_$digits.exr"), parts)?
+        manifest.width = width
+        manifest.height = height
+        manifest.frames_written += 1
+    }
+    write_manifest(output, std.json.encode_pretty(manifest))?
+    manifest
+}
+
+/// normal_part returns the picture that a frame of normals stores.
+priv fn normal_part(
+    width: u64, height: u64, values: [f32], compression: dolly_media.aov_export.exr_io.ExrCompression,
+) -> dolly_media.aov_export.exr_io.ExrPart {
+    // Each axis is a channel.
+    let channels: Vec<dolly_media.aov_export.exr_io.ExrChannel> = []
+    for (axis, name) in [(0u64, "normal.X"), (1, "normal.Y"), (2, "normal.Z")] {
+        channels.push(dolly_media.aov_export.exr_io.ExrChannel { name: name.clone(), samples: .Half([values[i * 3 + axis].to_f16() for i in 0..width * height]) })
+    }
+
+    // Directions are data, so they have no chromaticities.
+    let texts: Vec<(str, str)> = [
+        ("dollyAovPass", "normal_depth"), ("dollyNormalSource", "depth_geometric"), ("dollyNormalSpace", "world_z_up"), ("dollyColorSpace", "data_linear"),
+    ]
+    dolly_media.aov_export.exr_io.ExrPart { width, height, channels, compression, texts, chromaticities: .None }
+}

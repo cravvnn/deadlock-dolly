@@ -1,0 +1,37 @@
+namespace dolly_anim.lipsync
+
+/// FPS is the range of the frame rate.
+pub const FPS: dolly_anim.Range = dolly_anim.Range { low: 5.0, high: 120.0 }
+/// SENSITIVITY is the range of the sensitivity.
+pub const SENSITIVITY: dolly_anim.Range = dolly_anim.Range { low: 0.25, high: 3.0 }
+/// GAIN is the range of the gain.
+pub const GAIN: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 2.5 }
+
+/// LipSyncSettings tunes how a voice moves the face. Numbers out of range are moved into it.
+@derive(Copy, Eq)
+pub struct LipSyncSettings {
+    /// fps is the number of face frames in a second.
+    pub fps: f64 = 30.0,
+    /// sensitivity scales the loudness of the voice. It has no effect on cues.
+    pub sensitivity: f64 = 1.0,
+    /// gain scales every movement of the mouth and brows.
+    pub gain: f64 = 1.0,
+    /// smoothing is how slowly the face follows the voice, from 0 to 1.
+    pub smoothing: f64 = 0.45,
+    /// blinks adds blinks.
+    pub blinks: bool = true,
+    /// head adds small nods and turns of the head.
+    pub head: bool = true,
+}
+
+/// checked_settings returns the settings with every number in range.
+priv fn checked_settings(settings: LipSyncSettings) -> LipSyncSettings {
+    LipSyncSettings {
+        fps: setting(settings.fps, FPS, 30.0),
+        sensitivity: setting(settings.sensitivity, SENSITIVITY, 1.0),
+        gain: setting(settings.gain, GAIN, 1.0),
+        smoothing: setting(settings.smoothing, dolly_anim.UNIT, 0.45),
+        blinks: settings.blinks,
+        head: settings.head,
+    }
+}

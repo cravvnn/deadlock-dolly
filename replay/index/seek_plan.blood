@@ -1,0 +1,91 @@
+namespace dolly_replay.index
+
+/// Mirror holds what a client of a replay has. The caller must release it.
+pub linear struct Mirror {
+    /// state holds the client's entities. After a seek it leaves out dormant ones, and a later seek creates them again.
+    pub state: dolly_replay.entity.State,
+    /// tables holds its string tables.
+    pub tables: dolly_replay.tables.StringTables,
+    /// particles holds its particles.
+    pub particles: dolly_replay.particles.Client,
+}
+
+/// SeekOptions says how to seek.
+pub struct SeekOptions {
+    /// hide_mask holds the kinds of entities that the client must not see. A change from one seek to the next takes effect at once.
+    pub hide_mask: u8 = 0,
+    /// is_jump says whether the client must not interpolate the moves.
+    pub is_jump: bool = false,
+    /// resend_times says whether to send every value that holds a match time.
+    pub resend_times: bool = false,
+    /// resend_tables holds the names of the string tables to send whole.
+    pub resend_tables: Vec<str> = [],
+    /// fx_filter holds the particle systems that the client must not see.
+    pub fx_filter: dolly_replay.particles.Filter = dolly_replay.particles.Filter {},
+}
+
+/// SeekPlan holds what a client needs to get from its moment to another.
+@derive(Eq)
+pub struct SeekPlan {
+    /// tick is the tick of the replay afterwards.
+    pub tick: u32,
+    /// server_tick is the server tick of the replay then.
+    pub server_tick: u32,
+    /// tables holds the changes to the string tables. The client needs them first.
+    pub tables: Vec<dolly_replay.tables.TableUpdate>,
+    /// ops holds the changes to the entities.
+    pub ops: Vec<dolly_replay.entity.Op>,
+    /// particles holds the messages for the particles.
+    pub particles: dolly_replay.particles.Plan,
+}
+
+/// new returns the mirror of a client that has everything of a moment but no particles. Its particles get indexes from a first one.
+pub fn Mirror.new(moment: Moment, first_particle: u32) -> Mirror {
+    Mirror { state: moment.state.clone(), tables: moment.tables.snapshot(), particles: dolly_replay.particles.Client.new(first_particle) }
+}
+
+/// release frees the mirror.
+pub fn Mirror.release(move m: Mirror) {
+    let Mirror { tables, .. } = move m
+    tables.release()
+}
+
+/// plan_seek returns what takes a client to a moment of the replay, and leaves the mirror there. The moment comes from state_at.
+/// An error leaves the mirror's entities and string tables as they were, but the client should then get everything again.
+/// It compares every entity and every string table entry of both moments.
+pub fn Index.plan_seek(
+    ix: Index, mut mirror: Mirror, target: Moment, mut baselines: Baselines, options: SeekOptions,
+) -> SeekPlan fails { IndexError } {
+    // New entities start from the baselines of their classes.
+    let model: view dolly_replay.entity.Model = ix.signon.model
+    let classes = Set.new<u32>()
+    for at in 0..target.state.entities.len() {
+        let .Some(entity) = target.state.entities[at] else { continue }
+        if mirror.state.entities[at] is .Some(old) && old.class == entity.class && old.serial == entity.serial { continue }
+        classes.insert(entity.class)
+    }
+    baselines.prepare(model, target.tables, classes) catch { error => fail entity_error(error, target.tick) }
+
+    // The mirror has no hidden entities, so nothing was hidden before.
+    let rules = dolly_replay.entity.Rules {
+        hidden: hidden_classes(model.schema, options.hide_mask), is_jump: options.is_jump, resend_times: options.resend_times,
+    }
+    let diff = dolly_replay.entity.diff(model, mirror.state, target.state, baselines.fields, rules, dolly_replay.entity.Held.new()) catch {
+        error => fail entity_error(error, target.tick)
+    }
+    let state = diff.mirror(model, target.state, rules) catch { error => fail entity_error(error, target.tick) }
+    let tables = target.tables.changes_from(mirror.tables, options.resend_tables)
+
+    // Particles need the length of a tick.
+    let interval = model.schema.tick_interval
+    let rate = if interval > 0.0 { 1.0 / interval } else { 64.0 }
+    let particles = mirror.particles.plan_seek(ix.particles, target.tick, rate, options.fx_filter) catch {
+        error => fail wire_error(error, target.tick)
+    }
+
+    // The client is there now.
+    mirror.state = state
+    let old = std.mem.replace(mut mirror.tables, target.tables.snapshot())
+    old.release()
+    SeekPlan { tick: target.tick, server_tick: target.server_tick, tables, ops: diff.ops, particles }
+}

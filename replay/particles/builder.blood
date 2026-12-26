@@ -1,0 +1,98 @@
+namespace dolly_replay.particles
+
+/// Builder collects the particles of a replay from its messages in order.
+pub struct Builder {
+    /// records holds the particles in the order of creation.
+    priv records: Vec<Record>,
+    /// live maps each particle index in use to the place of its record.
+    priv live: Map<u32, u64>,
+    /// by_entity maps each entity handle to the places of its records.
+    priv by_entity: Map<u32, Vec<u64>>,
+    /// orphans counts the messages about particles that the replay never created.
+    priv orphans: u64 = 0,
+}
+
+/// new returns a builder without particles.
+pub fn Builder.new() -> Builder {
+    Builder { records: Vec.new<Record>(), live: Map.new<u32, u64>(), by_entity: Map.new<u32, Vec<u64>>() }
+}
+
+/// add follows one particle message. Signon says whether it comes from before the match.
+/// A malformed message changes nothing.
+pub fn Builder.add(mut b: Builder, tick: u32, data: [u8], signon: bool) fails { dolly_replay.wire.WireError } {
+    // These events do not name a particle by its index.
+    let message = read_message(data)?
+    match message.event_type {
+        CREATE => {
+            create(mut b, tick, message, data, signon)
+            return
+        },
+        DESTROY_INVOLVING => {
+            destroy_involving(mut b, tick, message)
+            return
+        },
+        DESTROY_NAMED => {
+            destroy_named(mut b, tick, message)
+            return
+        },
+        FREEZE_INVOLVING => return,
+        _ => {},
+    }
+
+    // The others do.
+    let .Some(at) = b.live.lookup(message.index) else {
+        b.orphans += 1
+        return
+    }
+    match message.event_type {
+        DESTROY => destroy(mut b, at, tick, message.immediate),
+        RELEASE => {
+            if b.records[at].release == NEVER { b.records[at].release = tick }
+            let _ = b.live.remove(message.index)
+        },
+        _ => {
+            let event_type = message.event_type
+            b.records[at].events.push(Event { tick, event_type, key: event_key(event_type, data), data: data.to_vec() })
+        },
+    }
+}
+
+/// build returns the index of all particles so far and uses up the builder.
+pub fn Builder.build(move b: Builder) -> Index {
+    let Builder { records, orphans, .. } = move b
+    Index.new(move records, orphans)
+}
+
+/// create adds a particle. An earlier one with the same index ends if the server never ended it.
+priv fn create(mut b: Builder, tick: u32, message: ParticleMessage, data: [u8], signon: bool) {
+    // End the earlier particle.
+    let at = b.records.len()
+    let earlier = b.live.replace(message.index, at)
+    if earlier is .Some(old) { if b.records[old].destroy == NEVER { b.records[old].destroy = tick } }
+
+    // Add the new one.
+    b.records.push(Record { index: message.index, create: tick, system: message.system, entity: message.entity, signon, data: data.to_vec() })
+    if message.entity == NO_ENTITY { return }
+    let places = b.by_entity.remove(message.entity) ?? Vec.new<u64>()
+    places.push(at)
+    b.by_entity.insert(message.entity, places)
+}
+
+/// destroy ends a particle unless it has already ended.
+priv fn destroy(mut b: Builder, at: u64, tick: u32, immediate: bool) {
+    if b.records[at].destroy != NEVER { return }
+    b.records[at].destroy = tick
+    b.records[at].immediate = immediate
+}
+
+/// destroy_involving ends every particle on an entity.
+priv fn destroy_involving(mut b: Builder, tick: u32, message: ParticleMessage) {
+    let .Some(places) = b.by_entity.remove(message.entity) else { return }
+    for at in places { destroy(mut b, at, tick, message.immediate) }
+}
+
+/// destroy_named ends an entity's particles of one system.
+priv fn destroy_named(mut b: Builder, tick: u32, message: ParticleMessage) {
+    let .Some(places) = b.by_entity.lookup(message.entity) else { return }
+    for at in places { if b.records[at].system == message.system { destroy(mut b, at, tick, message.immediate) } }
+}

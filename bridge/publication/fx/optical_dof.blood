@@ -1,0 +1,252 @@
+namespace dolly_bridge.publication.fx
+
+/// OPTICAL_DOF_MAGIC identifies the DLYODOF1 5-stage optical DOF wire block.
+pub const OPTICAL_DOF_MAGIC: str = "DLYODOF1"
+
+/// OPTICAL_DOF_ABI is the supported DLYODOF1 wire ABI version.
+pub const OPTICAL_DOF_ABI: u32 = 1
+
+/// OPTICAL_DOF_OFFSET is the shared-memory byte offset immediately after DLYPFX03.
+pub const OPTICAL_DOF_OFFSET: u64 = 2327456
+
+/// OPTICAL_DOF_WIRE_SIZE is the packed byte size of DLYODOF1 (<8s4I15f3I = 96 bytes).
+pub const OPTICAL_DOF_WIRE_SIZE: u64 = 96
+
+/// OPTICAL_DOF_FLAG_ENABLED enables pre-tonemap 5-stage optical DOF.
+pub const OPTICAL_DOF_FLAG_ENABLED: u32 = 1
+
+/// OPTICAL_DOF_FLAG_RACK_LINK links focus distance to the camera rack target.
+pub const OPTICAL_DOF_FLAG_RACK_LINK: u32 = 2
+
+/// OPTICAL_DOF_FLAG_CATSEYE enables optical vignetting catseye shaping.
+pub const OPTICAL_DOF_FLAG_CATSEYE: u32 = 4
+
+/// OPTICAL_DOF_FLAG_AUTOFOCUS_LOCK freezes autofocus tracking when set.
+pub const OPTICAL_DOF_FLAG_AUTOFOCUS_LOCK: u32 = 8
+
+/// OPTICAL_DOF_FLAG_MASK masks all four supported DLYODOF1 flag bits.
+pub const OPTICAL_DOF_FLAG_MASK: u32 = 0xF
+
+/// OPTICAL_DOF_QUALITIES lists supported quality mode names in wire order.
+pub const OPTICAL_DOF_QUALITIES: [str; 3] = ["draft", "balanced", "cinema"]
+
+/// SUPPRESS_ENGINE_DOF_CVARS lists engine DOF ConVars disabled while optical DOF runs.
+pub const SUPPRESS_ENGINE_DOF_CVARS: [str; 2] = ["r_depth_of_field", "r_citadel_depthoffield_enable"]
+
+/// OpticalDofError reports invalid or truncated DLYODOF1 wire blocks.
+@derive(Eq)
+pub struct OpticalDofError {
+    /// message describes the optical DOF error.
+    pub message: str,
+}
+
+/// optical_dof_error creates an OpticalDofError with message.
+priv fn optical_dof_error(message: str) -> OpticalDofError { OpticalDofError { message: message.clone() } }
+
+/// clamp_dof_f clamps value to [low, high], falling back to fallback when non-finite.
+priv fn clamp_dof_f(value: f64, low: f64, high: f64, fallback: f64) -> f64 {
+    if !std.f64.is_finite(value) { return fallback }
+    dolly_common.clamp_f64(value, low, high)
+}
+
+/// clamp_dof_blades maps 0 to circular bokeh (0) and clamps nonzero blades into [5, 9].
+pub fn clamp_dof_blades(blades: i64) -> u32 {
+    if blades <= 0 { return 0 }
+    if blades < 5 { return 5 }
+    if blades > 9 { return 9 }
+    blades.to_u32()
+}
+
+/// optical_dof_quality_code returns the wire code for quality name, defaulting to balanced (1).
+pub fn optical_dof_quality_code(quality: str) -> u32 {
+    let low = std.text.lower(std.text.trim(quality))
+    for i in 0..OPTICAL_DOF_QUALITIES.len() {
+        if OPTICAL_DOF_QUALITIES[i] == low { return i.to_u32() }
+    }
+    1
+}
+
+/// optical_dof_quality_name returns the canonical quality name for code, defaulting to balanced.
+pub fn optical_dof_quality_name(code: u32) -> str {
+    let idx = code.to_u64()
+    if idx < OPTICAL_DOF_QUALITIES.len() { OPTICAL_DOF_QUALITIES[idx] } else { "balanced" }
+}
+
+/// OpticalDof holds pre-tonemap 5-stage True Lens Fill optical DOF settings.
+@derive(Eq)
+pub struct OpticalDof {
+    /// enabled turns the optical DOF pipeline on.
+    pub enabled: bool = false,
+    /// rack_link couples focus distance to camera rack focus.
+    pub rack_link: bool = true,
+    /// catseye_enabled applies aperture vignetting near frame edges.
+    pub catseye_enabled: bool = true,
+    /// autofocus_lock locks autofocus tracking.
+    pub autofocus_lock: bool = false,
+    /// blades counts aperture blades (0 circular, or 5..9).
+    pub blades: u32 = 7,
+    /// aperture_fstop sets lens aperture in [1.2, 22.0].
+    pub aperture_fstop: f64 = 2.8,
+    /// focal_length_mm sets lens focal length in [14.0, 200.0].
+    pub focal_length_mm: f64 = 50.0,
+    /// focus_distance sets focus plane distance in [10.0, 5000.0].
+    pub focus_distance: f64 = 320.0,
+    /// sensor_width_mm sets horizontal sensor size in [12.0, 70.0].
+    pub sensor_width_mm: f64 = 36.0,
+    /// max_coc_px caps maximum circle-of-confusion radius in [2.0, 64.0].
+    pub max_coc_px: f64 = 24.0,
+    /// blade_rotation rotates the aperture iris in [0.0, 360.0] degrees.
+    pub blade_rotation: f64 = 0.0,
+    /// anamorphic_squeeze shapes bokeh aspect ratio in [0.5, 2.0].
+    pub anamorphic_squeeze: f64 = 1.0,
+    /// catseye_strength controls edge catseye intensity in [0.0, 1.0].
+    pub catseye_strength: f64 = 0.35,
+    /// bokeh_highlight_boost amplifies bright specular disks in [0.0, 4.0].
+    pub bokeh_highlight_boost: f64 = 1.0,
+    /// bokeh_threshold sets the luminance cutoff for highlight boost in [0.5, 10.0].
+    pub bokeh_threshold: f64 = 1.5,
+    /// near_bias scales foreground blur strength in [0.0, 2.0].
+    pub near_bias: f64 = 1.0,
+    /// far_bias scales background blur strength in [0.0, 2.0].
+    pub far_bias: f64 = 1.0,
+    /// pull_push_strength blends the pull-push hole-fill stage in [0.0, 1.0].
+    pub pull_push_strength: f64 = 0.85,
+    /// quality selects "draft", "balanced", or "cinema".
+    pub quality: str = "balanced",
+}
+
+/// normalized clamps every OpticalDof parameter into its wire contract range.
+pub fn OpticalDof.normalized(dof: OpticalDof) -> OpticalDof {
+    // Normalize aperture, lens geometry, and shaping parameters.
+    let blades = clamp_dof_blades(dof.blades.to_i64())
+    let aperture_fstop = clamp_dof_f(dof.aperture_fstop, 1.2, 22.0, 2.8)
+    let focal_length_mm = clamp_dof_f(dof.focal_length_mm, 14.0, 200.0, 50.0)
+    let focus_distance = clamp_dof_f(dof.focus_distance, 10.0, 5000.0, 320.0)
+    let sensor_width_mm = clamp_dof_f(dof.sensor_width_mm, 12.0, 70.0, 36.0)
+    let max_coc_px = clamp_dof_f(dof.max_coc_px, 2.0, 64.0, 24.0)
+
+    // Normalize bokeh shape and highlight controls.
+    let blade_rotation = clamp_dof_f(dof.blade_rotation, 0.0, 360.0, 0.0)
+    let anamorphic_squeeze = clamp_dof_f(dof.anamorphic_squeeze, 0.5, 2.0, 1.0)
+    let catseye_strength = clamp_dof_f(dof.catseye_strength, 0.0, 1.0, 0.35)
+    let bokeh_highlight_boost = clamp_dof_f(dof.bokeh_highlight_boost, 0.0, 4.0, 1.0)
+    let bokeh_threshold = clamp_dof_f(dof.bokeh_threshold, 0.5, 10.0, 1.5)
+
+    // Normalize near/far biases, pull-push blend, and quality label.
+    let near_bias = clamp_dof_f(dof.near_bias, 0.0, 2.0, 1.0)
+    let far_bias = clamp_dof_f(dof.far_bias, 0.0, 2.0, 1.0)
+    let pull_push_strength = clamp_dof_f(dof.pull_push_strength, 0.0, 1.0, 0.85)
+    let quality = optical_dof_quality_name(optical_dof_quality_code(dof.quality))
+
+    // Return the clamped OpticalDof record preserving boolean flags.
+    OpticalDof {
+        enabled: dof.enabled,
+        rack_link: dof.rack_link,
+        catseye_enabled: dof.catseye_enabled,
+        autofocus_lock: dof.autofocus_lock,
+        blades,
+        aperture_fstop,
+        focal_length_mm,
+        focus_distance,
+        sensor_width_mm,
+        max_coc_px,
+        blade_rotation,
+        anamorphic_squeeze,
+        catseye_strength,
+        bokeh_highlight_boost,
+        bokeh_threshold,
+        near_bias,
+        far_bias,
+        pull_push_strength,
+        quality,
+    }
+}
+
+/// is_default reports whether dof equals the default OpticalDof configuration.
+pub fn OpticalDof.is_default(dof: OpticalDof) -> bool {
+    dof.normalized() == OpticalDof {}
+}
+
+/// wire_flags packs the four OpticalDof switches into the DLYODOF1 flags bitmask.
+pub fn OpticalDof.wire_flags(dof: OpticalDof) -> u32 {
+    (if dof.enabled { OPTICAL_DOF_FLAG_ENABLED } else { 0 })
+        | (if dof.rack_link { OPTICAL_DOF_FLAG_RACK_LINK } else { 0 })
+        | (if dof.catseye_enabled { OPTICAL_DOF_FLAG_CATSEYE } else { 0 })
+        | (if dof.autofocus_lock { OPTICAL_DOF_FLAG_AUTOFOCUS_LOCK } else { 0 })
+}
+
+/// pack_wire encodes a normalized OpticalDof struct into the 96-byte DLYODOF1 block.
+pub fn OpticalDof.pack_wire(dof: OpticalDof, sequence: u32 = 0) -> Vec<u8> {
+    // Normalize settings and write the 24-byte <8s4I header.
+    let s = dof.normalized()
+    let buf = dolly_bridge.publication.wire.zeros(OPTICAL_DOF_WIRE_SIZE)
+    dolly_bridge.publication.wire.put_magic(mut buf, 0, OPTICAL_DOF_MAGIC)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 8, sequence)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 12, OPTICAL_DOF_ABI)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 16, s.wire_flags())
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 20, s.blades)
+
+    // Write the 13 active floats followed by 2 zero reserved floats.
+    let vals: [f64; 15] = [
+        s.aperture_fstop, s.focal_length_mm, s.focus_distance, s.sensor_width_mm,
+        s.max_coc_px, s.blade_rotation, s.anamorphic_squeeze, s.catseye_strength,
+        s.bokeh_highlight_boost, s.bokeh_threshold, s.near_bias, s.far_bias,
+        s.pull_push_strength, 0.0, 0.0,
+    ]
+    for i in 0..15 { dolly_bridge.publication.wire.put_f32_le(mut buf, 24 + i * 4, vals[i]) }
+
+    // Write quality code at offset 84 and zero trailing pad words.
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 84, optical_dof_quality_code(s.quality))
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 88, 0)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 92, 0)
+    buf
+}
+
+/// unpack_optical_dof_wire decodes and validates a 96-byte DLYODOF1 wire block.
+pub fn unpack_optical_dof_wire(data: [u8]) -> OpticalDof fails { OpticalDofError } {
+    // Read header magic, ABI, flags, blades, and quality word.
+    if data.len() < OPTICAL_DOF_WIRE_SIZE { fail optical_dof_error("Optical DOF wire block is truncated") }
+    let magic = dolly_bridge.publication.wire.read_magic(data, 0, 8)
+    let abi = dolly_bridge.publication.wire.get_u32_le(data, 12)
+    let flags = dolly_bridge.publication.wire.get_u32_le(data, 16)
+    let blades = dolly_bridge.publication.wire.get_u32_le(data, 20)
+    let quality = dolly_bridge.publication.wire.get_u32_le(data, 84)
+
+    // Verify magic, ABI, flag mask, and quality range.
+    if magic != OPTICAL_DOF_MAGIC || abi != OPTICAL_DOF_ABI {
+        fail optical_dof_error("Invalid Optical DOF wire magic or ABI")
+    }
+    if (flags & ~OPTICAL_DOF_FLAG_MASK) != 0 { fail optical_dof_error("Unknown Optical DOF wire flags") }
+    if quality.to_u64() >= OPTICAL_DOF_QUALITIES.len() { fail optical_dof_error("Invalid Optical DOF quality code") }
+
+    // Read all 13 active float32 fields and verify finiteness.
+    let vals: [f64; 13] = [0.0; 13]
+    for i in 0..13 {
+        let v = dolly_bridge.publication.wire.get_f32_le(data, 24 + i * 4)
+        if !std.f64.is_finite(v) { fail optical_dof_error("Optical DOF wire block contains a non-finite float") }
+        vals[i] = v
+    }
+
+    // Reconstruct the normalized OpticalDof settings.
+    OpticalDof {
+        enabled: (flags & OPTICAL_DOF_FLAG_ENABLED) != 0,
+        rack_link: (flags & OPTICAL_DOF_FLAG_RACK_LINK) != 0,
+        catseye_enabled: (flags & OPTICAL_DOF_FLAG_CATSEYE) != 0,
+        autofocus_lock: (flags & OPTICAL_DOF_FLAG_AUTOFOCUS_LOCK) != 0,
+        blades,
+        aperture_fstop: vals[0],
+        focal_length_mm: vals[1],
+        focus_distance: vals[2],
+        sensor_width_mm: vals[3],
+        max_coc_px: vals[4],
+        blade_rotation: vals[5],
+        anamorphic_squeeze: vals[6],
+        catseye_strength: vals[7],
+        bokeh_highlight_boost: vals[8],
+        bokeh_threshold: vals[9],
+        near_bias: vals[10],
+        far_bias: vals[11],
+        pull_push_strength: vals[12],
+        quality: optical_dof_quality_name(quality),
+    }.normalized()
+}

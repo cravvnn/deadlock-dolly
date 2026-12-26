@@ -1,0 +1,66 @@
+namespace dolly_ui.face_capture
+
+/// ButtonLook is a button of the window.
+@derive(Eq)
+pub struct ButtonLook {
+    /// text is what it says.
+    pub text: str,
+    /// is_enabled says whether the person can press it.
+    pub is_enabled: bool,
+}
+
+/// CaptureControls says how the controls of the window look. The sections of the sources follow FaceCapture.source.
+@derive(Eq)
+pub struct CaptureControls {
+    /// start starts or stops the source or the preview.
+    pub start: ButtonLook,
+    /// record starts, cancels or ends a recording, or writes the lip sync.
+    pub record: ButtonLook,
+    /// can_calibrate says whether the person can calibrate, or forget that again.
+    pub can_calibrate: bool,
+    /// can_change_source says whether the person can choose another source, port or webcam.
+    pub can_change_source: bool,
+    /// has_record_options says whether the options of a recording show.
+    pub has_record_options: bool,
+    /// can_use_timeline says whether the timeline has a voice clip.
+    pub can_use_timeline: bool,
+    /// can_edit_start says whether the person can type the start of the lip sync.
+    pub can_edit_start: bool,
+    /// can_edit_transcript says whether the analyzer reads a transcript.
+    pub can_edit_transcript: bool,
+    /// can_analyze_again says whether there is a clip to analyze.
+    pub can_analyze_again: bool,
+    /// has_install says whether the button shows that installs the add-on.
+    pub has_install: bool,
+    /// can_install says whether the person can press it.
+    pub can_install: bool,
+}
+
+/// controls returns how the controls look now.
+pub fn FaceCapture.controls(window: FaceCapture) -> CaptureControls {
+    // A voice clip needs other buttons than a source of faces.
+    let (is_running, is_voice, is_ready) = (window.is_running(), window.source == .VoiceClip, window.voice.is_ready())
+    let start: ButtonLook = if is_voice {
+        ButtonLook { text: if window.is_previewing() { "Stop Preview" } else { "Preview Meters" }, is_enabled: is_ready }
+    } else { ButtonLook { text: if is_running { "Stop" } else { "Start Listening" }, is_enabled: true } }
+    let record: ButtonLook = if is_voice { ButtonLook { text: "Write Lip-Sync Keys", is_enabled: is_ready } } else {
+        ButtonLook { text: window.record_text(), is_enabled: true }
+    }
+
+    // The rest follows from the state.
+    CaptureControls {
+        start, record, can_calibrate: is_running, can_change_source: !is_running, has_record_options: !is_voice,
+        can_use_timeline: window.has_timeline_voice, can_edit_start: !window.settings.starts_at_playhead,
+        can_edit_transcript: window.settings.analyzer == .Rhubarb, can_analyze_again: is_ready, has_install: !window.addon.status.is_ready(),
+        can_install: !window.addon.is_installing,
+    }
+}
+
+/// record_text returns the text of the button that records.
+priv fn FaceCapture.record_text(window: FaceCapture) -> str {
+    match window.take {
+        .Waiting => "Record to Anim Timeline",
+        .Counting(_) => "Cancel",
+        .Recording(_) => "Stop & Write Keys",
+    }
+}

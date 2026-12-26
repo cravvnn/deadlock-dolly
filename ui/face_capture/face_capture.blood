@@ -1,0 +1,264 @@
+namespace dolly_ui.face_capture
+
+/// FaceSource is where the faces come from.
+@derive(Copy, Eq)
+pub enum FaceSource {
+    /// LiveLink is the app Live Link Face on an iPhone. It can also be an app that sends OSC.
+    LiveLink,
+    /// Webcam is a camera of this computer with the add-on.
+    Webcam,
+    /// VoiceClip is a file with speech.
+    VoiceClip,
+}
+
+/// WebcamPicture is what the small preview of the webcam shows.
+@derive(Copy, Eq)
+pub enum WebcamPicture {
+    /// Off means that the camera is off.
+    Off,
+    /// Shown is a picture. It says whether it has a face.
+    Shown(bool),
+}
+
+/// TakePhase is where a recording is.
+@derive(Copy, Eq)
+priv enum TakePhase {
+    /// Waiting means that nothing records.
+    Waiting,
+    /// Counting counts down to the start. It holds the seconds after the present one.
+    Counting(u32),
+    /// Recording means that the source records.
+    Recording(TakeStart),
+}
+
+/// TakeStart is how a recording has started.
+@derive(Copy, Eq)
+priv struct TakeStart {
+    /// playhead is where the playhead was in seconds.
+    playhead: f64,
+    /// began is the time of the clock.
+    began: f64,
+    /// has_playback says whether the timeline plays with it.
+    has_playback: bool,
+}
+
+/// FaceCapture is the window that moves the face of a hero with an iPhone, a webcam or a voice clip, and records that onto the timeline.
+///
+/// The host draws it and does the slow work. It calls poll about thirty times in a second while the window is open. While is_counting is true it
+/// calls countdown_tick once in a second, and while is_previewing is true it calls preview_tick about thirty times in a second.
+@derive(Eq)
+pub struct FaceCapture {
+    /// settings is what the person has chosen.
+    pub settings: CaptureSettings = CaptureSettings {},
+    /// heroes is the list of characters.
+    pub heroes: HeroPicker = HeroPicker {},
+    /// pill is the status in the title.
+    pub pill: StatusPill = StatusPill {},
+    /// message is the text beside the buttons.
+    pub message: str = "",
+    /// port_note is the text below the port.
+    pub port_note: str = "Waiting to start · accepts Live Link binary & OSC",
+    /// face is what the meters show.
+    pub face: FacePatch = FacePatch {},
+    /// head_text is how the head turns.
+    pub head_text: str = "Yaw +0.0°  Pitch +0.0°  Roll +0.0°",
+    /// picture is the preview of the webcam.
+    pub picture: WebcamPicture = WebcamPicture.Off,
+    /// addon is the panel of the webcam add-on.
+    pub addon: AddonPanel = AddonPanel {},
+    /// voice is the voice clip.
+    pub voice: VoiceState = VoiceState.Empty,
+    /// waveform is its picture.
+    pub waveform: AudioWaveform = AudioWaveform {},
+    /// rhubarb is the path of Rhubarb, or none if nobody has found it.
+    pub rhubarb: Option<str> = .None,
+    /// addresses are the network addresses of this computer. The first one is the best.
+    pub addresses: Vec<str>,
+    /// source is the chosen kind of source.
+    priv source: FaceSource = FaceSource.LiveLink,
+    /// active is the source that runs.
+    priv active: Option<ActiveSource> = .None,
+    /// take is where a recording is.
+    priv take: TakePhase = TakePhase.Waiting,
+    /// preview_began is when the preview of the clip has started.
+    priv preview_began: Option<f64> = .None,
+    /// ticket belongs to the last analysis. An answer with another one is too late.
+    priv ticket: u64 = 0,
+    /// has_timeline_voice says whether the timeline has a clip.
+    priv has_timeline_voice: bool = false,
+    /// timeline_checked is when Dolly has last looked for it.
+    priv timeline_checked: f64 = 0.0,
+    /// noted is when port_note has last changed.
+    priv noted: f64 = 0.0,
+    /// shown_packet is the count of packets at the last face that the meters show.
+    priv shown_packet: Option<u64> = .None,
+    /// is_closed says whether the window has gone.
+    priv is_closed: bool = false,
+}
+
+/// open creates the window. It needs the network addresses of this computer.
+pub fn FaceCapture.open<H: FaceCaptureHost>(mut host: H, addresses: [str]) -> FaceCapture {
+    // Fill in what the host knows.
+    let window = FaceCapture { addresses: addresses.to_vec(), rhubarb: host.find_rhubarb(.None) }
+    window.sync_voice_start(mut host)
+    window.refresh_heroes(mut host)
+    show_addon(mut window.addon, host.webcam_addon())
+    window
+}
+
+/// source returns the chosen kind of source.
+pub fn FaceCapture.source(window: FaceCapture) -> FaceSource { window.source }
+
+/// is_running says whether a source of faces runs.
+pub fn FaceCapture.is_running(window: FaceCapture) -> bool { window.active.is_some() }
+
+/// is_counting says whether the window counts down to a recording.
+pub fn FaceCapture.is_counting(window: FaceCapture) -> bool { window.take is .Counting(_) }
+
+/// is_recording says whether the source records.
+pub fn FaceCapture.is_recording(window: FaceCapture) -> bool { window.take is .Recording(_) }
+
+/// is_previewing says whether the voice clip plays on the meters.
+pub fn FaceCapture.is_previewing(window: FaceCapture) -> bool { window.preview_began.is_some() }
+
+/// sides_text says which parts of the face differ between left and right.
+pub fn FaceCapture.sides_text(window: FaceCapture) -> str { window.face.sides_text() }
+
+/// refresh_heroes looks for the characters of the scene.
+pub fn FaceCapture.refresh_heroes<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) { window.heroes.refresh(host.capture_scene()) }
+
+/// set_source chooses another kind of source. That works only while none runs.
+pub fn FaceCapture.set_source<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H, source: FaceSource) {
+    // End what belongs to the old one.
+    if window.active.is_some() || source == window.source { return }
+    stop_preview(mut window, mut host, "")
+    window.source = source
+    window.message = ""
+
+    // Look for what the new one needs.
+    window.pill = pill(.Idle, if source == .VoiceClip && window.voice.is_ready() { "Audio ready" } else { "Idle" })
+    if source == .Webcam { show_addon(mut window.addon, host.webcam_addon()) }
+    if source == .VoiceClip {
+        window.sync_voice_start(mut host)
+        check_timeline(mut window, mut host)
+    }
+}
+
+/// copy_address puts the address for the iPhone into the clipboard.
+pub fn FaceCapture.copy_address<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    let address = first_address(window.addresses)
+    if host.copy_capture_text(address) { window.message = "Copied $address" }
+}
+
+/// settings_changed gives new settings to a source that runs.
+pub fn FaceCapture.settings_changed<H: FaceCaptureHost>(window: FaceCapture, mut host: H) {
+    if window.active.is_some() { host.configure_faces(window.settings.config()) }
+}
+
+/// toggle_start starts or stops the source, or the preview of the voice clip.
+pub fn FaceCapture.toggle_start<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    if window.source == .VoiceClip { return toggle_preview(mut window, mut host) }
+    if window.active.is_some() { return stop_source(mut window, mut host) }
+    let _ = start_source(mut window, mut host)
+}
+
+/// start_source starts the chosen source and returns whether that worked.
+priv fn start_source<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) -> bool {
+    // The first face and the first note must show.
+    let config = window.settings.config()
+    window.shown_packet = .None
+    window.noted = 0.0
+
+    // Start it. The person must close another program that uses the same port.
+    if window.source == .LiveLink {
+        let port = host.listen_for_faces(config) catch { CaptureFault { message } => {
+            warn(mut host, "Face Capture", "Could not bind UDP port ${config.port}:\n$message")
+            window.pill = pill(.Error, "Port busy")
+            return false
+        } }
+        window.active = .Some(.LiveLink(port))
+        window.pill = pill(.Wait, "Listening · UDP $port")
+        window.port_note = no_packets(port)
+    } else {
+        let camera = window.settings.camera_index()
+        host.watch_webcam(config, camera) catch { CaptureFault { message } => {
+            warn(mut host, "Webcam Face Capture", message)
+            window.pill = pill(.Error, "Add-on missing")
+            return false
+        } }
+        window.active = .Some(.Webcam(camera))
+        window.pill = pill(.Wait, "Starting webcam #$camera")
+    }
+
+    // Tell everyone.
+    window.message = ""
+    host.publish_capture()
+    true
+}
+
+/// stop_source stops the source. It writes a recording that runs.
+priv fn stop_source<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    // The recording needs the source.
+    if window.is_recording() { finish_take(mut window, mut host) }
+    window.take = .Waiting
+    if window.active.is_some() { host.stop_faces() }
+    window.active = .None
+
+    // Show that nothing runs.
+    window.pill = StatusPill {}
+    window.port_note = WAITING
+    window.picture = .Off
+    host.publish_capture()
+}
+
+/// calibrate takes the present face as the resting one.
+pub fn FaceCapture.calibrate<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    if window.active.is_none() { return }
+    host.calibrate_faces()
+    window.message = "Calibrated neutral expression and resting head angle."
+}
+
+/// clear_calibration forgets the resting face.
+pub fn FaceCapture.clear_calibration<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    if window.active.is_none() { return }
+    host.reset_faces()
+    window.message = "Cleared neutral calibration."
+}
+
+/// install_addon starts the installation of the webcam add-on.
+pub fn FaceCapture.install_addon<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    // The host does it in the background.
+    if window.addon.is_installing { return }
+    window.addon.is_installing = true
+    window.addon.pill = pill(.Wait, "Installing…")
+    window.addon.note = "Installing optional Webcam MediaPipe add-on (this may take a minute)…"
+    host.install_addon()
+}
+
+/// addon_progress shows how far the installation is.
+pub fn FaceCapture.addon_progress(mut window: FaceCapture, note: str) { if !window.is_closed { window.addon.note = note.clone() } }
+
+/// addon_installed takes the result of the installation.
+pub fn FaceCapture.addon_installed<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H, result: Result<AddonStatus, CaptureFault>) {
+    window.addon.is_installing = false
+    if window.is_closed { return }
+    match result {
+        .Ok(status) => {
+            show_addon(mut window.addon, status)
+            window.message = "Webcam add-on installed."
+        },
+        .Err(fault) => {
+            window.addon.note = "Install failed: ${fault.message}"
+            window.addon.pill = pill(.Error, "Install failed")
+            warn(mut host, "Webcam Add-On", if fault.message.is_empty() { "Install failed." } else { fault.message.clone() })
+        },
+    }
+}
+
+/// close stops everything before the window goes. It writes a recording that runs. Answers that come later change nothing.
+pub fn FaceCapture.close<H: FaceCaptureHost>(mut window: FaceCapture, mut host: H) {
+    if window.is_closed { return }
+    window.is_closed = true
+    window.preview_began = .None
+    stop_source(mut window, mut host)
+}

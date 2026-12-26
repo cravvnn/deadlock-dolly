@@ -1,0 +1,54 @@
+namespace dolly_anim.ragdoll
+
+/// Settings tunes the simulation. Numbers out of range are moved into it, and ones that are not finite count as the default.
+@derive(Eq)
+pub struct Settings {
+    /// gravity is the downward acceleration in units per second squared, from 0 to 4000.
+    pub gravity: f64 = 600.0,
+    /// step_seconds is the length of a step, from 1/240 to 1/15 of a second.
+    pub step_seconds: f64 = 0.016666666666666666,
+    /// substeps is the number of parts that each step is solved in, from 1 to 8.
+    pub substeps: u64 = 2,
+    /// iterations is the number of passes over the bones in each part, from 2 to 32.
+    pub iterations: u64 = 12,
+    /// damping is the rate at which speed fades per second, from 0 to 30.
+    pub damping: f64 = 2.2,
+    /// friction is the share of sideways motion lost on each contact, from 0 to 1.
+    pub friction: f64 = 0.72,
+    /// restitution is the share of upward motion kept on each contact, from 0 to 0.5.
+    pub restitution: f64 = 0.08,
+    /// max_steps is the number of steps after which the body stops wherever it is, from 1 to 3600.
+    pub max_steps: u64 = 360,
+    /// calm_energy is the largest kinetic energy of a body at rest.
+    pub calm_energy: f64 = 45.0,
+    /// calm_speed is the largest speed of a joint at rest in units per second.
+    pub calm_speed: f64 = 2.5,
+    /// calm_steps is the number of steps in a row that the body must be at rest, at least 1.
+    pub calm_steps: u64 = 6,
+    /// scale is the size of the body, from 0.1 to 10.
+    pub scale: f64 = 1.0,
+}
+
+/// DEFAULTS holds the default settings.
+priv const DEFAULTS: Settings = Settings {}
+
+/// checked_settings returns the settings with every number in range.
+priv fn checked_settings(settings: Settings) -> Settings {
+    Settings {
+        gravity: bounded(finite_or(settings.gravity, DEFAULTS.gravity), 0.0, 4000.0),
+        step_seconds: bounded(finite_or(settings.step_seconds, DEFAULTS.step_seconds), 1.0 / 240.0, 1.0 / 15.0),
+        substeps: std.num.clamp(settings.substeps, 1u64, 8),
+        iterations: std.num.clamp(settings.iterations, 2u64, 32),
+        damping: bounded(finite_or(settings.damping, DEFAULTS.damping), 0.0, 30.0),
+        friction: bounded(finite_or(settings.friction, DEFAULTS.friction), 0.0, 1.0),
+        restitution: bounded(finite_or(settings.restitution, DEFAULTS.restitution), 0.0, 0.5),
+        max_steps: std.num.clamp(settings.max_steps, 1u64, 3600),
+        calm_energy: std.num.max(0.0f64, finite_or(settings.calm_energy, DEFAULTS.calm_energy)),
+        calm_speed: std.num.max(0.0f64, finite_or(settings.calm_speed, DEFAULTS.calm_speed)),
+        calm_steps: std.num.max(1u64, settings.calm_steps),
+        scale: bounded(finite_or(settings.scale, DEFAULTS.scale), 0.1, 10.0),
+    }
+}
+
+/// part_seconds returns the length of one part of a step.
+priv fn part_seconds(settings: Settings) -> f64 { settings.step_seconds / settings.substeps.to_f64() }

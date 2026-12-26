@@ -1,0 +1,61 @@
+namespace dolly_core.controller
+
+/// MAX_ENGINE_FPS is the highest frame rate that Dolly asks the game for with motion blur.
+pub const MAX_ENGINE_FPS: f64 = 3840.0
+
+/// MAX_MOVIE_FPS is the highest frame rate that the sound recorder of the game accepts.
+pub const MAX_MOVIE_FPS: f64 = 10000.0
+
+/// ExportRate says how fast an export runs.
+@derive(Copy, Eq)
+pub struct ExportRate {
+    /// fps is the frame rate of the video.
+    pub fps: u32,
+    /// speed is the speed of the replay.
+    pub speed: f64 = 1.0,
+    /// sub_steps is how many frames the game draws for each frame of the video. More than one give motion blur.
+    pub sub_steps: u32 = 1,
+    /// samples is how many of them the motion blur mixes, or 0 if the caller does not know.
+    pub samples: u32 = 0,
+    /// slowest is the slowest speed of a shot whose speed changes. It decides how many frames the game has to draw.
+    pub slowest: Option<f64> = .None,
+}
+
+/// engine_fps returns how many frames the game has to draw in a second of its own time.
+pub fn engine_fps(fps: u32, speed: f64, sub_steps: u32) -> f64 {
+    if !speed.is_finite() || speed <= 0.0 { return std.f64.INFINITY }
+    fps.to_f64() * std.num.max(1u32, sub_steps).to_f64() / speed
+}
+
+/// slowest_speed returns the speed that decides the frame rate of the game.
+pub fn ExportRate.slowest_speed(rate: ExportRate) -> f64 { rate.slowest ?? rate.speed }
+
+/// check fails when the game cannot export at a rate.
+pub fn ExportRate.check(rate: ExportRate) fails { GameFault } {
+    // Check the numbers on their own.
+    if ![30u32, 60, 120, 300, 600].any({ known => known == rate.fps }) { fail refused("Fixed-step export requires 30, 60, 120, 300 or 600 FPS.") }
+    if !(0.05 <= rate.speed && rate.speed <= 4.0) { fail refused("Export speed must be between 0.05 and 4.") }
+    if rate.sub_steps < 1 || rate.sub_steps > 128 { fail refused("Motion blur sub-steps must be an integer between 1 and 128.") }
+    let slowest = rate.slowest_speed()
+    if !(0.05 <= slowest && slowest <= 16.0) { fail refused("The slowest export speed must be between 0.05 and 16.") }
+
+    // Motion blur multiplies the frame rate.
+    if rate.sub_steps == 1 { return }
+    check_limit(engine_fps(rate.fps, slowest, rate.sub_steps), MAX_ENGINE_FPS)?
+    check_limit(rate.fps.to_f64() * rate.sub_steps.to_f64(), MAX_MOVIE_FPS)?
+}
+
+/// check_limit fails when motion blur needs a higher frame rate than the limit.
+priv fn check_limit(fps: f64, limit: f64) fails { GameFault } {
+    if fps <= limit + 1e-6 { return }
+    let asked = std.text.fmt_f64_fixed_ties_even(fps, 0)
+    fail refused("Motion blur asks the game for $asked frames per second (limit ${limit.to_u64()}). Lower the motion blur samples or the video FPS.")
+}
+
+/// message describes an export for the user once it can start.
+pub fn ExportRate.message(rate: ExportRate) -> str {
+    let start = "Fixed-step export at ${rate.fps} FPS, ${numeric(rate.speed) ?? "?"}x"
+    if rate.sub_steps <= 1 { return "$start; each rendered frame is captured." }
+    if rate.samples == 0 { return "$start, motion blur (${rate.sub_steps} engine frames per video frame)." }
+    "$start, motion blur ${rate.samples}x at ${360 * rate.samples / rate.sub_steps}° (${rate.sub_steps} engine frames per video frame)."
+}

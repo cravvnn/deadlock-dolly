@@ -1,0 +1,56 @@
+namespace dolly_core.cli_render
+
+/// QueueItem is a shot to render.
+@derive(Eq)
+pub struct QueueItem {
+    /// item_id is the name of the item in the queue.
+    pub item_id: str,
+    /// shot_path is the shot.
+    pub shot_path: str,
+    /// output_path is the video to write.
+    pub output_path: str,
+    /// shot_name is the name of the shot.
+    pub shot_name: str,
+    /// demo_path is the replay, or none to use the one of the shot.
+    pub demo_path: Option<str> = .None,
+    /// settings says how to render the shot.
+    pub settings: RenderSettings = RenderSettings {},
+    /// enabled says whether to render the item at all.
+    pub enabled: bool = true,
+    /// kind is "shot", "film_shot", "film_stitch" or "still".
+    pub kind: str = "shot",
+    /// film_path is an optional parent film manifest path.
+    pub film_path: Option<str> = .None,
+    /// depends_on lists item ids that must complete before this item runs.
+    pub depends_on: Vec<str> = [],
+    /// priority_group is an optional scheduling group name.
+    pub priority_group: str = "",
+    /// max_retries bounds automatic retries for this item (0..5).
+    pub max_retries: i64 = 1,
+    /// trim_in_s is an optional trim start time in seconds.
+    pub trim_in_s: Option<f64> = .None,
+    /// trim_out_s is an optional trim end time in seconds.
+    pub trim_out_s: Option<f64> = .None,
+}
+
+/// ItemResult is what became of an item.
+@derive(Eq)
+pub struct ItemResult {
+    /// item_id is the name of the item in the queue.
+    pub item_id: str,
+    /// ok says whether the item is fine.
+    pub ok: bool,
+    /// output_path is the video.
+    pub output_path: str,
+    /// status is a word for scripts, such as "completed" or "skipped".
+    pub status: str,
+    /// message is the text for the user.
+    pub message: str = "",
+    /// duration_s is how long it took in seconds. Zero means that the runner did not measure it.
+    pub duration_s: f64 = 0.0,
+}
+
+/// item_result returns what became of an item.
+priv fn item_result(item: QueueItem, ok: bool, status: str, message: str, duration_s: f64) -> ItemResult {
+    ItemResult { item_id: item.item_id.clone(), ok, output_path: item.output_path.clone(), status: status.clone(), message: message.clone(), duration_s }
+}

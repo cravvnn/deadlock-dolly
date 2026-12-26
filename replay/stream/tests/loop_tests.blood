@@ -1,0 +1,101 @@
+namespace dolly_replay.stream
+
+/// START is the start of the loop in the tests.
+priv const START: u32 = 1500
+
+/// END is its end.
+priv const END: u32 = 1520
+
+/// looping returns a client with a loop, after a seek to a tick.
+priv fn looping(tick: u32) -> Client fails { StreamError } {
+    let c = new_client()?
+    let _ = ask(mut c, .SetLoop { start: START, end: END })?
+    let _ = seek_to(mut c, tick)?
+    c
+}
+
+test "bad loops change nothing" {
+    // The loop must start before it ends, and end in the replay.
+    let c = new_client()?
+    let wanted = ask(mut c, .SetLoop { start: START, end: END })?.status.loop_range
+    assert wanted == Loop { start: START, end: END, is_enabled: true, is_armed: true }
+    for (start, end) in [(END, END), (END, START), (START, LAST + 1)] {
+        assert (try ask(mut c, .SetLoop { start, end })).err() == .Some(StreamError.BadLoop { last: LAST })
+        assert c.session.status().loop_range == wanted
+    }
+
+    // Clearing the loop keeps its ticks.
+    assert ask(mut c, .ClearLoop)?.status.loop_range == Loop { is_enabled: false, ..wanted }
+}
+
+test "the playback repeats the loop" {
+    // It can start inside the loop or before it.
+    for tick in [START, START - 50] {
+        let c = looping(tick)?
+        let _ = ask(mut c, .Play(.None))?
+        let envelopes = read(mut c, 160)?
+        assert highest(envelopes) == END && loops_in(envelopes, START) >= 2
+        assert c.session.status().counters.loops >= 2 && problem(c) == ""
+    }
+}
+
+test "a seek past the end leaves the loop, and a seek back returns to it" {
+    // Past the end the playback goes on.
+    let c = looping(END + 30)?
+    assert !c.session.status().loop_range.is_armed && c.session.status().loop_range.is_enabled
+    let _ = ask(mut c, .Play(.None))?
+    let past = read(mut c, 64)?
+    assert loops_in(past, START) == 0 && c.position.replay_tick > END + 40
+
+    // Before the end it repeats again. A flush before the seek still shows the old tick.
+    if seek_to(mut c, START + 10)?.was_flushed { let _ = read(mut c, 1)? }
+    assert c.session.status().loop_range.is_armed
+    let inside = read(mut c, 64)?
+    assert loops_in(inside, START) > 0 && highest(inside) <= END && problem(c) == ""
+}
+
+test "steps, an export and a pause ignore the loop" {
+    // Steps cross the end.
+    let c = looping(START + 10)?
+    let _ = read(mut c, 8)?
+    let _ = ask(mut c, .Step(15))?
+    let stepped = read(mut c, 15)?
+    assert loops_in(stepped, START) == 0 && c.position.replay_tick > END && c.session.status().counters.loops == 0
+
+    // So do steps of an export while the session plays.
+    let e = looping(START + 10)?
+    let _ = read(mut e, 1)?
+    let _ = ask(mut e, .SetExport(true))?
+    let _ = ask(mut e, .Play(.None))?
+    let _ = ask(mut e, .Step(15))?
+    let _ = read(mut e, 40)?
+    assert e.position.replay_tick == START + 25 && e.session.status().counters.loops == 0
+
+    // After the export the playback returns to the start.
+    let _ = ask(mut e, .SetExport(false))?
+    let after = read(mut e, 64)?
+    assert loops_in(after, START) > 0 && problem(e) == ""
+}
+
+test "a new loop takes back the ticks past its end" {
+    // The lead already reaches past the new end.
+    let c = new_client()?
+    let _ = seek_to(mut c, START)?
+    let _ = ask(mut c, .Play(.None))?
+    let _ = read(mut c, 16)?
+    let _ = c.session.pump()?
+    let before = c.session.status()
+    let end = c.position.replay_tick + 4
+    let after = ask(mut c, .SetLoop { start: end - 12, end })?.status
+    assert after.counters.discarded > before.counters.discarded && after.unread == 32 && after.loop_range.is_armed
+
+    // The client never sees them.
+    let envelopes = read(mut c, 64)?
+    assert highest(envelopes) == end && loops_in(envelopes, end - 12) > 0 && problem(c) == ""
+
+    // Without the loop the playback goes on, and the lead stays.
+    let records = c.session.status().counters.records
+    assert ask(mut c, .ClearLoop)?.status.counters.records == records
+    let _ = read(mut c, 100)?
+    assert c.position.replay_tick > end + 20 && problem(c) == ""
+}

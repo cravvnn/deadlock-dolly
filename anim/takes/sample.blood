@@ -1,0 +1,82 @@
+namespace dolly_anim.takes
+
+/// HeroSample is where a hero was and what it did at one time of a take.
+@derive(Eq)
+pub struct HeroSample {
+    /// time is the time in seconds, counted from the start of the take.
+    pub time: f64,
+    /// position is the position in the world.
+    pub position: dolly_anim.cinema.Vec3,
+    /// angles is the direction of the hero in degrees.
+    pub angles: dolly_anim.cinema.Angles = dolly_anim.cinema.Angles {},
+    /// speed is how fast the hero moves in units per second. The recorder measures a speed of zero itself.
+    pub speed: f64 = 0.0,
+    /// is_grounded reports whether the hero stands on something.
+    pub is_grounded: bool = true,
+    /// is_crouching reports whether the hero crouches.
+    pub is_crouching: bool = false,
+    /// hero is the name of the hero in the game, such as hero_atlas, or empty when it is not known.
+    pub hero: str = "",
+    /// clip is the path of the animation that the game played, or empty when it is not known.
+    pub clip: str = "",
+}
+
+/// usable returns the sample without the numbers that are not finite, or none when its time, position or yaw is such a number.
+pub fn HeroSample.usable(sample: HeroSample) -> Option<HeroSample> {
+    // Refuse a sample without a place.
+    let (at, turn) = (sample.position, sample.angles)
+    let needed: [f64; 5] = [sample.time, at.x, at.y, at.z, turn.yaw]
+    for number in needed {
+        if !number.is_finite() { return .None }
+    }
+
+    // Put the other numbers at rest.
+    let out = sample.clone()
+    out.speed = std.num.max(0.0f64, finite(sample.speed))
+    out.angles.pitch = finite(turn.pitch)
+    out.angles.roll = finite(turn.roll)
+    .Some(out)
+}
+
+/// finite returns a number, or zero when it is infinite or not a number.
+priv fn finite(value: f64) -> f64 { if value.is_finite() { value } else { 0.0 } }
+
+/// at_least returns a number that is no smaller than a limit. One that is not a number becomes the limit.
+priv fn at_least(value: f64, low: f64) -> f64 { if value > low { value } else { low } }
+
+/// in_order returns the usable samples in order of time. Of two at the same time, the later one in the list stays.
+priv fn in_order(samples: [HeroSample]) -> Vec<HeroSample> {
+    // Sort the usable samples.
+    let sorted: Vec<HeroSample> = []
+    for sample in samples {
+        if sample.usable() is .Some(good) { sorted.push(good) }
+    }
+    sorted.sort_by_key { sample => sample.time }
+
+    // Drop the twins.
+    let out: Vec<HeroSample> = []
+    for sample in sorted {
+        if !out.is_empty() && sample.time - out[out.len() - 1].time <= 1e-9 { out[out.len() - 1] = sample.clone() } else { out.push(sample.clone()) }
+    }
+    out
+}
+
+/// turn_between returns the shortest turn from one angle to another, from -180 to 180 degrees.
+pub fn turn_between(from: f64, to: f64) -> f64 {
+    let turn = (to - from) % 360.0
+    if turn > 180.0 { turn - 360.0 } else if turn < -180.0 { turn + 360.0 } else { turn }
+}
+
+/// unwrapped returns yaw angles that go on past 180 degrees instead of jumping to -180.
+pub fn unwrapped(yaws: [f64]) -> Vec<f64> {
+    let out: Vec<f64> = []
+    for at in 0..yaws.len() { out.push(if at == 0 { yaws[0] } else { out[at - 1] + turn_between(yaws[at - 1], yaws[at]) }) }
+    out
+}
+
+/// wrapped returns the equivalent angle above -180 and up to 180 degrees.
+priv fn wrapped(degrees: f64) -> f64 {
+    let turn = degrees % 360.0
+    let out = if turn > 180.0 { turn - 360.0 } else if turn <= -180.0 { turn + 360.0 } else { turn }
+    if out.abs() < 1e-9 { 0.0 } else { out }
+}

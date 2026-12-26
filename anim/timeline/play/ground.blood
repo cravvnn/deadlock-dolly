@@ -1,0 +1,30 @@
+namespace dolly_anim.timeline
+
+/// Ground is a movement across the ground: a position and a turn about the vertical.
+@derive(Copy, Eq)
+pub struct Ground {
+    /// x is the distance forward in units.
+    pub x: f64 = 0.0,
+    /// y is the distance to the left in units.
+    pub y: f64 = 0.0,
+    /// yaw is the turn in radians.
+    pub yaw: f64 = 0.0,
+}
+
+/// then returns the movement that makes one movement and then another in the direction where the first one ends.
+pub fn Ground.then(first: Ground, next: Ground) -> Ground {
+    let (s, c) = std.f64.sin_cos(first.yaw)
+    Ground { x: first.x + c * next.x - s * next.y, y: first.y + s * next.x + c * next.y, yaw: first.yaw + next.yaw }
+}
+
+/// inverse returns the movement that undoes this one.
+pub fn Ground.inverse(ground: Ground) -> Ground {
+    let (s, c) = std.f64.sin_cos(ground.yaw)
+    Ground { x: -(c * ground.x + s * ground.y), y: -(-s * ground.x + c * ground.y), yaw: -ground.yaw }
+}
+
+/// RootMotion reads how far the clips in the game files move a character. This package cannot read them.
+pub trait RootMotion {
+    /// moved returns how far the clip of a strip has moved its character at a time inside the clip. A strip that plays in place may return zero.
+    fn moved(motion: Self, strip: Strip, clip_time: f64) -> Ground
+}

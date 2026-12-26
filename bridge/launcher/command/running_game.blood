@@ -1,0 +1,53 @@
+namespace dolly_bridge
+
+/// GameProcess is a running game.
+@derive(Eq)
+pub struct GameProcess {
+    /// pid is the number of the process.
+    pub pid: u32,
+    /// path is the program's path, or empty when Windows does not tell.
+    pub path: str = "",
+    /// session is the number of the Windows session, when it is known.
+    pub session: Option<u32> = .None,
+    /// window_title is the title of its visible window, or empty without one.
+    pub window_title: str = "",
+}
+
+/// is_game_running reports whether one of the running programs is the game.
+pub fn is_game_running(programs: [str]) -> bool {
+    programs.any({ name => std.text.lower(name) == "deadlock.exe" || std.text.lower(name) == "citadel.exe" })
+}
+
+/// shown_process describes a running game in one line.
+priv fn shown_process(process: GameProcess) -> str {
+    // Join the words of the title, which may hold line breaks.
+    let words: Vec<str> = []
+    let word: str = ""
+    for c in process.window_title.chars() {
+        if c != 0xfeff && is_key_value_space(c) {
+            if !word.is_empty() { words.push(word.clone()) }
+            word = ""
+        } else { word.push_char(c) }
+    }
+    if !word.is_empty() { words.push(move word) }
+
+    // Say what is not known.
+    let path = if process.path.is_empty() { "path unavailable" } else { process.path }
+    let session = if process.session is .Some(number) { "session ${number}" } else { "session unavailable" }
+    let window = if process.window_title.is_empty() { "no visible window" } else { "visible window \"${std.text.join(words, " ")}\"" }
+    "PID ${process.pid}, ${path}, ${session}, ${window}"
+}
+
+/// already_running_message tells the user which games to close before Dolly can start the one at `selected`.
+pub fn already_running_message(processes: [GameProcess], selected: str) -> str {
+    // Without details, only say what to do.
+    if processes.is_empty() {
+        return "Deadlock is already running. Exit Deadlock before using Dolly; Dolly only controls the development session it launches."
+    }
+
+    // Point out a game from another folder.
+    let shown = std.text.join([shown_process(process) for process in processes], "; ")
+    let is_other = processes.any({ process => !process.path.is_empty() && !is_same_path(process.path, selected) })
+    let place = if is_other { "That process is from a different installation than Dolly's selection (${selected})." } else { "Dolly is configured for ${selected}." }
+    "Deadlock is already running: ${shown}. ${place} Exit Deadlock, then retry."
+}

@@ -1,0 +1,70 @@
+namespace dolly_camera
+
+/// MIN_FIELD_OFFSET is the lowest byte offset that a field may plausibly have.
+priv const MIN_FIELD_OFFSET: u64 = 8
+/// MAX_FIELD_OFFSET is the highest byte offset that a field may plausibly have.
+priv const MAX_FIELD_OFFSET: u64 = 0x8000
+/// MAX_LINK_OFFSET is the highest plausible byte offset of the links between players and scene nodes.
+priv const MAX_LINK_OFFSET: u64 = 0x4000
+
+/// LayoutField is a field as the game's console reports it.
+@derive(Eq)
+pub struct LayoutField {
+    /// offset is the byte offset in its class.
+    pub offset: u64,
+    /// type_name is the reported type.
+    pub type_name: str,
+}
+
+/// parse_offset returns a decimal number, or the highest number when it does not fit, which no range allows.
+priv fn parse_offset(text: str) -> Option<u64> {
+    if text.is_empty() || skip_digits(text, 0) != text.len() { return .None }
+    let parsed: Option<u64> = try std.num.parse_u64(text)
+    .Some(parsed ?? std.u64.MAX)
+}
+
+/// next_word returns the word at or after `from` and the offset behind it.
+priv fn next_word(line: str, from: u64) -> (str, u64) {
+    // Skip the space before the word, then find its end.
+    let start = from
+    while start < line.len() && is_space(line.byte(start).to_u32()) { start += 1 }
+    let end = start
+    while end < line.len() && !is_space(line.byte(end).to_u32()) { end += 1 }
+    (line[start..end].clone(), end)
+}
+
+/// parse_row returns the field on one line of a layout when it is named `field` and belongs to the class itself.
+/// A row holds the outer offset, the offset, the class, the name, and the type; a leading plus marks an inlined member.
+priv fn parse_row(line: str, field: str) -> Option<LayoutField> {
+    // Only the class's own fields have outer offset zero.
+    let (outer, outer_end) = next_word(line, 0)
+    if parse_offset(outer) != .Some(0) { return .None }
+    let (digits, digits_end) = next_word(line, outer_end)
+    let .Some(offset) = parse_offset(digits) else { return .None }
+
+    // The rest of the line after the name is the type.
+    let (_, class_end) = next_word(line, digits_end)
+    let (name, name_end) = next_word(line, class_end)
+    let type_name = line[name_end..line.len()].trim().clone()
+    if name != field || type_name.is_empty() { .None } else { .Some(LayoutField { offset, type_name }) }
+}
+
+/// find_field returns the first report of a class's own field in the console's layout text.
+priv fn find_field(layout: str, field: str) -> Option<LayoutField> {
+    for line in layout.lines() { if parse_row(line, field) is .Some(found) { return .Some(LayoutField { ..found }) } }
+    .None
+}
+
+/// parse_field returns a class's own field from the console's layout text, refusing an implausible offset.
+pub fn parse_field(layout: str, field: str) -> LayoutField fails { CameraError } {
+    let .Some(found) = find_field(layout, field) else { fail invalid("The game did not report ${field}.") }
+    if found.offset < MIN_FIELD_OFFSET || found.offset > MAX_FIELD_OFFSET { fail invalid("${field} is outside the reviewed offset range.") }
+    found
+}
+
+/// parse_link returns the offset of a link between players and scene nodes, refusing an implausible one.
+priv fn parse_link(layout: str, field: str) -> u64 fails { CameraError } {
+    let .Some(found) = find_field(layout, field) else { fail invalid("The game did not report ${field}; the player layer is unavailable.") }
+    if found.offset < MIN_FIELD_OFFSET || found.offset > MAX_LINK_OFFSET { fail invalid("${field} is outside the reviewed offset range.") }
+    found.offset
+}

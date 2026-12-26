@@ -1,0 +1,111 @@
+namespace dolly_media.blender_map.gltf
+
+/// is_near says whether two points are equal apart from a rounding error.
+priv fn is_near(a: [f64; 3], b: [f64; 3]) -> bool { length(minus(a, b)) < 1e-9 }
+
+/// UNIT_BOX is a box around the origin with sides of two.
+priv const UNIT_BOX: Bounds = Bounds { low: [-1.0, -1.0, -1.0], high: [1.0, 1.0, 1.0] }
+
+/// box_at returns a small box around a point.
+priv fn box_at(p: [f64; 3]) -> Bounds { UNIT_BOX.placed(Matrix { rows: [[0.1, 0.0, 0.0, p[0]], [0.0, 0.1, 0.0, p[1]], [0.0, 0.0, 0.1, p[2]], [0.0, 0.0, 0.0, 1.0]] }) }
+
+test "the axes of the game become those of a glTF file" {
+    // The game's X, Y and Z become Z, X and Y.
+    assert is_near(place_to_gltf([100.0, 200.0, 300.0]), [5.08, 7.62, 2.54])
+    assert is_near(direction_to_gltf([0.0, 3.0, 4.0]), [0.6, 0.8, 0.0]) && is_near(direction_to_gltf([2.0, 0.0, 0.0]), [0.0, 0.0, 1.0])
+    assert is_near(direction_to_gltf([0.0, 0.0, 0.0]), [0.0, 1.0, 0.0])
+
+    // Without a turn, a view looks along X, and its right side is at negative Y.
+    let ahead = Basis.from_angles([0.0, 0.0, 0.0])
+    assert is_near(ahead.forward, [1.0, 0.0, 0.0]) && is_near(ahead.right, [0.0, -1.0, 0.0]) && is_near(ahead.up, [0.0, 0.0, 1.0])
+
+    // A positive pitch looks down, a positive yaw turns left, and a positive roll lowers the right side.
+    assert is_near(Basis.from_angles([90.0, 0.0, 0.0]).forward, [0.0, 0.0, -1.0]) && is_near(Basis.from_angles([90.0, 0.0, 0.0]).up, [1.0, 0.0, 0.0])
+    assert is_near(Basis.from_angles([0.0, 90.0, 0.0]).forward, [0.0, 1.0, 0.0]) && is_near(Basis.from_angles([0.0, 90.0, 0.0]).right, [1.0, 0.0, 0.0])
+    assert is_near(Basis.from_angles([0.0, 0.0, 90.0]).right, [0.0, 0.0, -1.0]) && is_near(Basis.from_angles([0.0, 0.0, 90.0]).up, [0.0, -1.0, 0.0])
+}
+
+test "a node scales, turns and then moves" {
+    // This quaternion turns by 90 degrees around Y, so X becomes negative Z.
+    let turn = "\"rotation\":[0,0.7071067811865476,0,0.7071067811865476]"
+    let node = node_matrix(std.json.Value.parse("{\"translation\":[10,20,30],$turn,\"scale\":[2,3,4]}")?)?
+    assert is_near(node.place([1.0, 0.0, 0.0]), [10.0, 20.0, 28.0]) && is_near(node.place([0.0, 1.0, 1.0]), [14.0, 23.0, 30.0])
+    assert is_near(node.turn([1.0, 0.0, 0.0]), [0.0, 0.0, -2.0]) && (node.determinant() - 24.0).abs() < 1e-9
+
+    // A matrix comes column by column and replaces the other members.
+    let listed = node_matrix(std.json.Value.parse("{\"matrix\":[0,1,0,0,0,0,1,0,1,0,0,0,7,8,9,1],\"scale\":[5,5,5]}")?)?
+    assert is_near(listed.place([1.0, 0.0, 0.0]), [7.0, 9.0, 9.0]) && is_near(listed.place([0.0, 1.0, 0.0]), [7.0, 8.0, 10.0])
+
+    // The product applies the second matrix first.
+    assert is_near(node.times(listed).place([1.0, 0.0, 0.0]), node.place([7.0, 9.0, 9.0]))
+    assert node_matrix(std.json.Value.parse("{}")?)? == IDENTITY && (try node_matrix(std.json.Value.parse("{\"scale\":[1,2]}")?)).is_err()
+}
+
+test "normals stay upright on a stretched and mirrored surface" {
+    // The surface x + y = 0 becomes x / 2 + y = 0. Its normal is (1, 2, 0) apart from its length.
+    let stretch = node_matrix(std.json.Value.parse("{\"scale\":[2,1,1]}")?)?
+    assert is_near(stretch.for_normals().turn([1.0, 1.0, 0.0]), [0.5, 1.0, 0.0])
+
+    // A slanted matrix shows whether the rows and the columns are in place. x becomes x + y, so the normal of x = 0 is (1, -1, 0).
+    let slant = Matrix { rows: [[1.0, 1.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]] }
+    assert is_near(slant.for_normals().turn([1.0, 0.0, 0.0]), [1.0, -1.0, 0.0]) && is_near(slant.for_normals().turn([0.0, 1.0, 0.0]), [0.0, 1.0, 0.0])
+    assert node_matrix(std.json.Value.parse("{\"scale\":[-2,1,1]}")?)?.determinant() == -2.0
+}
+
+test "a box grows, moves and measures" {
+    // Join two boxes.
+    let box = Bounds { low: [0.0, 0.0, 0.0], high: [2.0, 4.0, 4.0] }
+    assert box.join(Bounds { low: [-1.0, 1.0, 1.0], high: [1.0, 1.0, 9.0] }) == Bounds { low: [-1.0, 0.0, 0.0], high: [2.0, 4.0, 9.0] }
+    assert box.center() == [1.0, 2.0, 2.0] && box.radius() == 3.0
+
+    // The distance is zero inside.
+    assert box.distance([1.0, 1.0, 1.0]) == 0.0 && box.distance([5.0, 2.0, 8.0]) == 5.0 && box.distance([-3.0, -4.0, 1.0]) == 5.0
+
+    // A mirror swaps the low and the high side.
+    let mirror = node_matrix(std.json.Value.parse("{\"scale\":[-1,1,1],\"translation\":[0,10,0]}")?)?
+    assert box.placed(mirror) == Bounds { low: [-2.0, 10.0, 0.0], high: [0.0, 14.0, 4.0] }
+}
+
+test "a camera sees the boxes in its picture" {
+    // A view with a width of 90 degrees is as wide as twice the distance. The camera looks along Z, and its right side is at negative X.
+    let square = Frustum.from_camera(dolly_media.blender.CameraFrame { frame: 0, position: [0.0, 0.0, 0.0], angles: [0.0, 0.0, 0.0], fov: 90.0 })
+    assert is_near(square.basis.forward, [0.0, 0.0, 1.0]) && is_near(square.basis.right, [-1.0, 0.0, 0.0])
+    assert square.sees(box_at([0.0, 0.0, 10.0]), 2.0, 0.0, 100.0) && !square.sees(box_at([0.0, 0.0, -10.0]), 2.0, 0.0, 100.0)
+
+    // The sides are at 10 and the upper edge at 5. The box itself reaches 0.1 times the square root of 2 farther.
+    assert square.sees(box_at([9.9, 0.0, 10.0]), 2.0, 0.0, 100.0) && !square.sees(box_at([-10.4, 0.0, 10.0]), 2.0, 0.0, 100.0)
+    assert square.sees(box_at([0.0, 4.9, 10.0]), 2.0, 0.0, 100.0) && !square.sees(box_at([0.0, 5.4, 10.0]), 2.0, 0.0, 100.0)
+
+    // A margin and the farthest distance move the edges.
+    assert square.sees(box_at([-10.4, 0.0, 10.0]), 2.0, 1.0, 100.0)
+    assert !square.sees(box_at([0.0, 0.0, 101.0]), 2.0, 0.0, 100.0) && square.sees(box_at([0.0, 0.0, 99.0]), 2.0, 0.0, 100.0)
+}
+
+test "a deep box counts a little farther ahead than its middle" {
+    // Its middle is 10 ahead, and it reaches 4. The view is 11 wide there, and the box adds 4 times the square root of 2.
+    let square = Frustum { position: [0.0, 0.0, 0.0], basis: Basis.from_angles([0.0, 0.0, 0.0]).to_gltf(), fov: 90.0 }
+    assert square.sees(Bounds { low: [12.5, -4.0, 6.0], high: [20.5, 4.0, 14.0] }, 1.0, 0.0, 100.0)
+    assert !square.sees(Bounds { low: [13.0, -4.0, 6.0], high: [21.0, 4.0, 14.0] }, 1.0, 0.0, 100.0)
+}
+
+test "a cut keeps the triangles in view and near a hero" {
+    // Each triangle is a point at a distance ahead, so only its place counts.
+    let square = Frustum { position: [0.0, 0.0, 0.0], basis: Basis.from_angles([0.0, 0.0, 0.0]).to_gltf(), fov: 90.0 }
+    let cut = TriangleCut { frustums: [square], actors: [[0.0, 0.0, -20.0]], aspect: 1.0, side_margin: 1.0, behind_margin: 1.0, far: 50.0, actor_radius: 3.0 }
+    let positions: Vec<f32> = []
+    for z in [10.0f32, -2.0, -0.5, 60.0, 49.0, -18.0, -24.0] { for number in [0.0f32, 0.0, z] { positions.push(number) } }
+    let corners: Vec<u32> = [(i / 3).to_u32() for i in 0..21u64]
+    assert kept_triangles(cut, positions, corners) == [0, 0, 0, 2, 2, 2, 4, 4, 4, 5, 5, 5]
+
+    // Without a view, every triangle stays.
+    cut.frustums = []
+    assert kept_triangles(cut, positions, corners) == corners
+}
+
+test "a long shot counts with 24 of its frames" {
+    // The first and the last one are among them.
+    let at: [f64; 3] = [0.0, 0.0, 0.0]
+    let frames: Vec<dolly_media.blender.CameraFrame> = [dolly_media.blender.CameraFrame { frame: i, position: at, angles: at, fov: 60.0 } for i in 0..100i64]
+    let picked = picked_frames(frames)
+    assert picked.len() == 24 && picked[0].frame == 0 && picked[1].frame == 4 && picked[23].frame == 99 && picked_frames(frames[..24]).len() == 24
+}

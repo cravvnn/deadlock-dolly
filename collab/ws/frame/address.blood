@@ -1,0 +1,49 @@
+namespace dolly_collab
+
+/// SocketAddress is where a client finds a web socket.
+@derive(Eq, Show)
+pub struct SocketAddress {
+    /// host is the name or IP address to connect to, without brackets.
+    pub host: str,
+    /// port is the port to connect to.
+    pub port: u16,
+    /// is_secure says that the connection uses TLS and checks the certificate for the host.
+    pub is_secure: bool,
+    /// host_header is the host as the request names it.
+    pub host_header: str,
+    /// path is what to ask the server for, the query included.
+    pub path: str,
+}
+
+/// parse returns the parts of a ws:// or wss:// address.
+pub fn SocketAddress.parse(url: str) -> SocketAddress fails { HandshakeError } {
+    // The scheme chooses the port.
+    let mark = url.find("://") ?? url.len()
+    let scheme = std.text.lower(url[..mark])
+    if mark == url.len() || scheme != "ws" && scheme != "wss" { fail not_an_address(url) }
+    let is_secure = scheme == "wss"
+
+    // Split the rest. A fragment never reaches the server.
+    let start = mark + 3
+    let host_end = start
+    while host_end < url.len() && !(url.byte(host_end) is '/' | '?' | '#') { host_end = host_end + 1 }
+    let path_end = url.find_from("#", host_end) ?? url.len()
+    let path = url[host_end..path_end].clone()
+    if !path.starts_with("/") { path = "/$path" }
+
+    // The host with its port ends in the digits of the port.
+    let parsed = try parse_host(url[start..host_end], if is_secure { 443 } else { 80 })
+    let .Ok(full) = parsed else { fail not_an_address(url) }
+    let colon = full.len() - 1
+    while full.byte(colon) != ':' { colon = colon - 1 }
+    let port = std.num.parse_u64(full[colon + 1..]) ?? 0
+
+    // The request names the port only when the address does.
+    let name = full[..colon].clone()
+    let is_bare = std.text.lower(url[start..host_end]) == name
+    let host = if name.starts_with("[") { name[1..name.len() - 1].clone() } else { name.clone() }
+    SocketAddress { host: move host, port: port.to_u16(), is_secure, host_header: if is_bare { name } else { full }, path: move path }
+}
+
+/// not_an_address returns the error for text that is no address of a web socket.
+priv fn not_an_address(url: str) -> HandshakeError { bad_handshake("not a ws:// or wss:// address: ${std.text.fmt_quoted(url)}") }

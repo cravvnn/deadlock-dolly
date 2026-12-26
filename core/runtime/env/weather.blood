@@ -1,0 +1,298 @@
+namespace dolly_core.runtime.env
+
+/// WIRE_MAGIC identifies the native wind-fluid weather block (DLYWTHR1).
+pub const WIRE_MAGIC: [u8; 8] = [0x44, 0x4C, 0x59, 0x57, 0x54, 0x48, 0x52, 0x31]
+/// WIRE_ABI is the weather wire block ABI version.
+pub const WIRE_ABI: u32 = 1
+/// WIRE_FLAG_HERO_WAKES enables hero wake turbulence.
+pub const WIRE_FLAG_HERO_WAKES: u32 = 1
+/// WIRE_FLAG_INCLUDE_IN_EFFECTS includes weather in the effects pass.
+pub const WIRE_FLAG_INCLUDE_IN_EFFECTS: u32 = 2
+/// WIRE_FLAG_HERO_TRACKS enables hero surface tracks.
+pub const WIRE_FLAG_HERO_TRACKS: u32 = 4
+/// WIRE_FLAG_HIGH_QUALITY selects high quality fluid simulation.
+pub const WIRE_FLAG_HIGH_QUALITY: u32 = 8
+
+/// WIND_DIRECTION_DEFAULT is the default wind yaw in degrees (+X = 0, +Y = 90).
+pub const WIND_DIRECTION_DEFAULT: f64 = 30.0
+/// FOG_START_DEFAULT is the default fog start distance in game units.
+pub const FOG_START_DEFAULT: f64 = 200.0
+/// FOG_END_DEFAULT is the default fog end distance in game units.
+pub const FOG_END_DEFAULT: f64 = 4000.0
+
+/// WeatherError explains why a weather preset or setting was refused.
+@derive(Eq)
+pub struct WeatherError {
+    /// message describes the validation failure.
+    pub message: str,
+}
+
+/// weather_err constructs a WeatherError from message.
+priv fn weather_err(message: str) -> WeatherError { WeatherError { message: message.clone() } }
+
+/// WeatherPreset enumerates protocol-stable weather preset identifiers.
+@derive(Copy, Eq)
+pub enum WeatherPreset {
+    /// Off disables weather.
+    Off,
+    /// LightSnow renders soft drifting snowfall.
+    LightSnow,
+    /// Blizzard renders dense snow with strong gusts.
+    Blizzard,
+    /// RainStorm renders wind-driven rain and wet surfaces.
+    RainStorm,
+    /// Sandstorm renders blowing sand through streets.
+    Sandstorm,
+    /// DustHaze renders thin high dust.
+    DustHaze,
+    /// GroundFog renders a floor-hugging fog blanket.
+    GroundFog,
+    /// Ash renders falling ash and embers.
+    Ash,
+}
+
+/// id returns the protocol-stable string identifier for a preset.
+pub fn WeatherPreset.id(preset: WeatherPreset) -> str {
+    match preset {
+        .Off => "off",
+        .LightSnow => "light_snow",
+        .Blizzard => "blizzard",
+        .RainStorm => "rain_storm",
+        .Sandstorm => "sandstorm",
+        .DustHaze => "dust_haze",
+        .GroundFog => "ground_fog",
+        .Ash => "ash",
+    }
+}
+
+/// label returns the display name of a weather preset.
+pub fn WeatherPreset.label(preset: WeatherPreset) -> str {
+    match preset {
+        .Off => "Off",
+        .LightSnow => "Light snow",
+        .Blizzard => "Blizzard",
+        .RainStorm => "Rain storm",
+        .Sandstorm => "Sandstorm",
+        .DustHaze => "Dust haze",
+        .GroundFog => "Ground fog",
+        .Ash => "Ash",
+    }
+}
+
+/// wire_id returns the stable integer index mirroring native/include/dolly_weather_state.hpp.
+pub fn WeatherPreset.wire_id(preset: WeatherPreset) -> u32 {
+    match preset {
+        .Off => 0, .LightSnow => 1, .Blizzard => 2, .RainStorm => 3,
+        .Sandstorm => 4, .DustHaze => 5, .GroundFog => 6, .Ash => 7,
+    }
+}
+
+/// supports_tracks reports whether a preset emits persistent hero surface tracks.
+pub fn WeatherPreset.supports_tracks(preset: WeatherPreset) -> bool {
+    match preset {
+        .LightSnow | .Blizzard | .Sandstorm | .DustHaze | .Ash => true,
+        _ => false,
+    }
+}
+
+/// weather_preset_from_id parses a preset id or legacy particle weather alias.
+pub fn weather_preset_from_id(raw: str) -> Option<WeatherPreset> {
+    match std.text.lower(std.text.trim(raw)) {
+        "off" => .Some(.Off),
+        "light_snow" | "snow_flakes" | "snow_long_fall" | "snow_machine" => .Some(.LightSnow),
+        "blizzard" | "snow_heavy" => .Some(.Blizzard),
+        "rain_storm" | "rain" => .Some(.RainStorm),
+        "sandstorm" => .Some(.Sandstorm),
+        "dust_haze" => .Some(.DustHaze),
+        "ground_fog" => .Some(.GroundFog),
+        "ash" => .Some(.Ash),
+        _ => .None,
+    }
+}
+
+/// WeatherQuality selects the fluid simulation resolution tier.
+@derive(Copy, Eq)
+pub enum WeatherQuality {
+    /// Standard uses the default simulation resolution.
+    Standard,
+    /// High selects the higher-resolution simulation pass.
+    High,
+}
+
+/// id returns the canonical string identifier of a quality tier.
+pub fn WeatherQuality.id(quality: WeatherQuality) -> str {
+    match quality {
+        .Standard => "standard",
+        .High => "high",
+    }
+}
+
+/// WeatherSettings holds all per-shot weather, lens rain and atmosphere parameters.
+@derive(Eq)
+pub struct WeatherSettings {
+    /// preset selects the base weather recipe.
+    pub preset: WeatherPreset = .Off,
+    /// intensity scales precipitation and volume density in [0.1, 3.0].
+    pub intensity: f64 = 1.0,
+    /// wind_direction is wind yaw in degrees (0 along +X, 90 along +Y).
+    pub wind_direction: f64 = WIND_DIRECTION_DEFAULT,
+    /// wind_speed is wind speed in game units per second in [0.0, 900.0].
+    pub wind_speed: f64 = 180.0,
+    /// gusts scales wind turbulence in [0.0, 2.5].
+    pub gusts: f64 = 1.0,
+    /// coating controls surface accumulation in [0.0, 1.0].
+    pub coating: f64 = 0.0,
+    /// height_ceiling caps weather height above ground in [32.0, 800.0].
+    pub height_ceiling: f64 = 180.0,
+    /// build_up controls accumulation time in seconds in [0.0, 600.0].
+    pub build_up: f64 = 0.0,
+    /// flake_size scales precipitation element size in [0.25, 3.0].
+    pub flake_size: f64 = 1.0,
+    /// density scales precipitation particle density in [0.1, 4.0].
+    pub density: f64 = 1.0,
+    /// hero_wakes enables hero wake interaction when true.
+    pub hero_wakes: bool = true,
+    /// include_in_effects routes weather into the effects pass when true.
+    pub include_in_effects: bool = false,
+    /// lens_rain enables lens droplet rendering when true.
+    pub lens_rain: bool = false,
+    /// hero_tracks enables ground track imprinting for supported presets.
+    pub hero_tracks: bool = false,
+    /// quality selects Standard or High fluid simulation quality.
+    pub quality: WeatherQuality = .Standard,
+    /// lens_motion_reaction scales droplet response to camera motion in [0.0, 1.0].
+    pub lens_motion_reaction: f64 = 0.0,
+    /// wet_ground scales puddle and wet surface response in [0.0, 1.0].
+    pub wet_ground: f64 = 0.0,
+    /// fog_color holds linear RGB fog color channels in [0.0, 1.0].
+    pub fog_color: [f64; 3] = [0.72, 0.78, 0.86],
+    /// fog_alpha holds fog opacity in [0.0, 1.0].
+    pub fog_alpha: f64 = 0.0,
+    /// fog_start holds fog start distance in [0.0, 20000.0].
+    pub fog_start: f64 = FOG_START_DEFAULT,
+    /// fog_end holds fog end distance in [100.0, 40000.0].
+    pub fog_end: f64 = FOG_END_DEFAULT,
+    /// fog_clear_indoors reduces fog inside interiors when true.
+    pub fog_clear_indoors: bool = false,
+}
+
+/// preset_defaults returns (wind_speed, gusts, coating, height_ceiling) for preset.
+priv fn preset_defaults(preset: WeatherPreset) -> (f64, f64, f64, f64) {
+    match preset {
+        .Off => (180.0, 1.0, 0.0, 180.0),
+        .LightSnow => (90.0, 0.5, 0.35, 260.0),
+        .Blizzard => (420.0, 1.4, 0.7, 320.0),
+        .RainStorm => (260.0, 1.1, 0.6, 140.0),
+        .Sandstorm => (380.0, 1.25, 0.35, 220.0),
+        .DustHaze => (140.0, 0.6, 0.15, 320.0),
+        .GroundFog => (45.0, 0.25, 0.1, 120.0),
+        .Ash => (120.0, 0.7, 0.3, 240.0),
+    }
+}
+
+/// with_preset applies the recipe defaults for preset while keeping other fields intact.
+pub fn WeatherSettings.with_preset(settings: WeatherSettings, preset: WeatherPreset) -> WeatherSettings {
+    let (wind_speed, gusts, coating, height_ceiling) = preset_defaults(preset)
+    WeatherSettings { preset, wind_speed, gusts, coating, height_ceiling, ..settings.clone() }
+}
+
+/// with_fog_reset restores all fog parameters to their defaults.
+pub fn WeatherSettings.with_fog_reset(settings: WeatherSettings) -> WeatherSettings {
+    WeatherSettings {
+        fog_color: [0.72, 0.78, 0.86], fog_alpha: 0.0,
+        fog_start: FOG_START_DEFAULT, fog_end: FOG_END_DEFAULT, fog_clear_indoors: false,
+        ..settings.clone()
+    }
+}
+
+/// surface_extras reports whether lens motion reaction or wet ground requires ABI 2.
+pub fn WeatherSettings.surface_extras(settings: WeatherSettings) -> bool {
+    settings.lens_motion_reaction > 0.0 || settings.wet_ground > 0.0
+}
+
+/// wire_flags computes the WIRE_FLAG_* bitmask for publishing to the native engine.
+pub fn WeatherSettings.wire_flags(settings: WeatherSettings) -> u32 {
+    // Pack active weather flags for the native engine block.
+    let flags: u32 = 0
+    if settings.hero_wakes { flags = flags | WIRE_FLAG_HERO_WAKES }
+    if settings.include_in_effects { flags = flags | WIRE_FLAG_INCLUDE_IN_EFFECTS }
+    if settings.hero_tracks && settings.preset.supports_tracks() { flags = flags | WIRE_FLAG_HERO_TRACKS }
+    if settings.quality == .High { flags = flags | WIRE_FLAG_HIGH_QUALITY }
+    flags
+}
+
+/// validate checks every numeric range and fog ordering invariant.
+pub fn WeatherSettings.validate(settings: WeatherSettings) fails { WeatherError } {
+    // Validate core weather and simulation parameters.
+    check_range(settings.intensity, "intensity", 0.1, 3.0)?
+    check_range(settings.wind_direction, "wind direction", -360.0, 360.0)?
+    check_range(settings.wind_speed, "wind speed", 0.0, 900.0)?
+    check_range(settings.gusts, "gusts", 0.0, 2.5)?
+    check_range(settings.coating, "coating", 0.0, 1.0)?
+    check_range(settings.height_ceiling, "height ceiling", 32.0, 800.0)?
+
+    // Validate buildup and precipitation particle scale bounds.
+    check_range(settings.build_up, "build up", 0.0, 600.0)?
+    check_range(settings.flake_size, "flake size", 0.25, 3.0)?
+    check_range(settings.density, "density", 0.1, 4.0)?
+
+    // Validate lens extras and atmosphere fog ranges.
+    check_range(settings.lens_motion_reaction, "lens motion reaction", 0.0, 1.0)?
+    check_range(settings.wet_ground, "wet ground", 0.0, 1.0)?
+    for ch in settings.fog_color { check_range(ch, "fog colour", 0.0, 1.0)? }
+    check_range(settings.fog_alpha, "fog opacity", 0.0, 1.0)?
+    check_range(settings.fog_start, "fog start", 0.0, 20000.0)?
+    check_range(settings.fog_end, "fog end", 100.0, 40000.0)?
+    if settings.fog_end <= settings.fog_start { fail weather_err("Fog end must be farther than fog start") }
+}
+
+/// check_range fails when value is non-finite or outside [low, high].
+priv fn check_range(value: f64, label: str, low: f64, high: f64) fails { WeatherError } {
+    if !value.is_finite() || value < low || value > high {
+        fail weather_err("$label must be between $low and $high")
+    }
+}
+
+/// pack_wire_header encodes the weather wire magic, sequence, ABI, flags and preset id.
+pub fn WeatherSettings.pack_wire_header(settings: WeatherSettings, sequence: u32) -> Vec<u8> {
+    // Encode magic, sequence, ABI version, flags and preset index.
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(WIRE_MAGIC)
+    out.push_u32_le(sequence)
+    out.push_u32_le(WIRE_ABI)
+    out.push_u32_le(settings.wire_flags())
+    out.push_u32_le(settings.preset.wire_id())
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// to_json validates and serializes weather settings into a JSON object.
+pub fn WeatherSettings.to_json(settings: WeatherSettings) -> std.json.Value fails { WeatherError } {
+    // Validate before encoding so persisted shots stay consistent.
+    settings.validate()?
+    let out = std.json.object()
+    out.push("preset", .Str { value: settings.preset.id() })
+    out.push("intensity", std.json.Value.from_f64(settings.intensity))
+    out.push("wind_direction", std.json.Value.from_f64(settings.wind_direction))
+    out.push("wind_speed", std.json.Value.from_f64(settings.wind_speed))
+
+    // Append wind turbulence and surface coating.
+    out.push("gusts", std.json.Value.from_f64(settings.gusts))
+    out.push("coating", std.json.Value.from_f64(settings.coating))
+
+    // Append height ceiling, quality preset, and boolean effect toggles.
+    out.push("height_ceiling", std.json.Value.from_f64(settings.height_ceiling))
+    out.push("quality", .Str { value: settings.quality.id() })
+    out.push("hero_wakes", .Bool { value: settings.hero_wakes })
+    out.push("include_in_effects", .Bool { value: settings.include_in_effects })
+    out.push("lens_rain", .Bool { value: settings.lens_rain })
+    out.push("hero_tracks", .Bool { value: settings.hero_tracks })
+
+    // Omit zero surface extras to keep older shot files stable.
+    if settings.lens_motion_reaction > 0.0 {
+        out.push("lens_motion_reaction", std.json.Value.from_f64(settings.lens_motion_reaction))
+    }
+    if settings.wet_ground > 0.0 {
+        out.push("wet_ground", std.json.Value.from_f64(settings.wet_ground))
+    }
+    out.finish()
+}

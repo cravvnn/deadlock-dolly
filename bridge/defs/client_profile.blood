@@ -1,0 +1,96 @@
+namespace dolly_bridge
+
+/// CLIENT_REQUIRED names the members that every client profile has.
+priv const CLIENT_REQUIRED: [str; 8] = [
+    "sha256", "image_size", "main_view_setup", "main_view_caller", "primary_vtable", "globals", "engine_client", "setup_prologue",
+]
+/// CLIENT_NAMES names every member that a client profile can have.
+priv const CLIENT_NAMES: [str; 13] = [
+    "sha256", "image_size", "main_view_setup", "main_view_caller", "primary_vtable", "globals", "engine_client", "setup_prologue", "render_fraction",
+    "camera_layout_revision", "view_setup_delegate", "signature", "signature_mask",
+]
+/// PROLOGUE_BYTES is the number of bytes that identify the start of a function.
+priv const PROLOGUE_BYTES: u64 = 32
+
+/// BytePattern finds a function in a module.
+@derive(Eq)
+pub struct BytePattern {
+    /// bytes lists the expected bytes.
+    pub bytes: Vec<u8>,
+    /// mask holds a one for each byte that must match and a zero for each that may differ.
+    pub mask: Vec<u8>,
+}
+
+/// ClientProfile locates the camera in one build of `client.dll`. Every place is an offset from the module's start.
+@derive(Eq)
+pub struct ClientProfile {
+    /// sha256 is the module's SHA-256 hash.
+    pub sha256: str,
+    /// image_size is the module's size in memory.
+    pub image_size: u32,
+    /// main_view_setup is the function that sets up the camera.
+    pub main_view_setup: u32,
+    /// main_view_caller is the place that calls it.
+    pub main_view_caller: u32,
+    /// primary_vtable is the table of the object that it belongs to.
+    pub primary_vtable: u32,
+    /// globals is the pointer to the game's clock.
+    pub globals: u32,
+    /// engine_client is the pointer to the engine.
+    pub engine_client: u32,
+    /// render_fraction is the function that returns the fraction of a tick, or zero without one.
+    pub render_fraction: u32,
+    /// camera_layout_revision is the number of the camera's memory layout.
+    pub camera_layout_revision: u32,
+    /// view_setup_delegate is the function that newer builds call instead, or zero without one.
+    pub view_setup_delegate: u32,
+    /// setup_prologue is the first 32 bytes of the setup function.
+    pub setup_prologue: Vec<u8>,
+    /// signature finds the function when it moved, if the document has one.
+    pub signature: Option<BytePattern>,
+}
+
+/// parse_signature reads the pattern of the setup function, if the profile has one. It must agree with the function's first bytes.
+priv fn parse_signature(data: std.json.Value, field: str, prologue: [u8]) -> Option<BytePattern> fails { BridgeError } {
+    // The bytes and the mask belong together.
+    let has_bytes = data.get_view("signature").is_some()
+    let has_mask = data.get_view("signature_mask").is_some()
+    if !has_bytes && !has_mask { return .None }
+    if !has_bytes || !has_mask { fail bad_definitions("${field} needs both signature and signature_mask") }
+
+    // Check the mask.
+    let bytes = definition_bytes(data, "signature", field)?
+    let mask = definition_bytes(data, "signature_mask", field)?
+    if bytes.is_empty() || bytes.len() != mask.len() || mask.any({ bit => bit > 1 }) { fail bad_definitions("${field} has an invalid signature mask") }
+
+    // Compare the bytes that must match.
+    for index in 0..std.num.min(prologue.len(), bytes.len()) {
+        if mask[index] == 1 && bytes[index] != prologue[index] { fail bad_definitions("${field} signature disagrees with its prologue") }
+    }
+    .Some(BytePattern { bytes, mask })
+}
+
+/// parse_client_profile reads one build of `client.dll`.
+priv fn parse_client_profile(data: std.json.Value, field: str) -> ClientProfile fails { BridgeError } {
+    // Check the names.
+    if !data.is_object() { fail bad_definitions("${field} must be an object") }
+    if !has_only(data, CLIENT_NAMES) || !has_all(data, CLIENT_REQUIRED) { fail bad_definitions("${field} has unexpected fields") }
+    let setup_prologue = definition_bytes(data, "setup_prologue", field)?
+    if setup_prologue.len() != PROLOGUE_BYTES { fail bad_definitions("${field}.setup_prologue must be 32 bytes") }
+
+    // Read the places.
+    ClientProfile {
+        signature: parse_signature(data, field, setup_prologue)?,
+        sha256: definition_hash(data, "sha256", field)?,
+        image_size: definition_member(data, "image_size", field, IMAGE_LIMIT)?,
+        main_view_setup: definition_member(data, "main_view_setup", field, RVA_LIMIT)?,
+        main_view_caller: definition_member(data, "main_view_caller", field, RVA_LIMIT)?,
+        primary_vtable: definition_member(data, "primary_vtable", field, RVA_LIMIT)?,
+        globals: definition_member(data, "globals", field, RVA_LIMIT)?,
+        engine_client: definition_member(data, "engine_client", field, RVA_LIMIT)?,
+        render_fraction: definition_optional(data, "render_fraction", field, RVA_LIMIT)?,
+        camera_layout_revision: definition_optional(data, "camera_layout_revision", field, 255)?,
+        view_setup_delegate: definition_optional(data, "view_setup_delegate", field, RVA_LIMIT)?,
+        setup_prologue,
+    }
+}

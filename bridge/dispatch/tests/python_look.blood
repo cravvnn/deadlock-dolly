@@ -1,0 +1,371 @@
+namespace dolly_bridge
+
+/// PYTHON_LOOK_EVENTS holds cases for the sky and the camera: action, value, pose, host, steps and message of each event.
+priv const PYTHON_LOOK_EVENTS: str = r##"[[["set_fog_color",0,[0.1,0.2,0.3,0],{"items":0,"camera":[5,6,7,1,30,0]},[["sky",["off",""],[0.1,0.2,0.3,0,
+200,4000,0,0,1,1,1,1]],["record",["weather","-"],[]],["send_weather",[],[]],["message",[
+"Fog colour changed."],[]],["publish",[],[]]],""],["set_fog_color",0,[0.1,0.2,0.4,1],{"items":0,"camera":[5,6,
+7,1,30,0],"sky":[0.1,0.2,0.3,0,200,4000,0,0,1,1,1,1,"off",""]},[["sky",["off",""],[0.1,0.2,0.4,0,200,4000,0,0,
+1,1,1,1]],["record",["weather","weather:fog_color"],[]],["send_weather",[],[]],["message",[
+"Fog colour changed."],[]],["publish",[],[]]],""],["set_fog_color",0,[0.1,0.2,0.4,1],{"items":0,"camera":[5,6,
+7,1,30,0],"sky":[0.1,0.2,0.4,0,200,4000,0,0,1,1,1,1,"off",""]},[["publish",[],[]]],""],["set_fog_opacity",35,[
+],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0,200,4000,0,0,1,1,1,1,"off",""]},[["sky",["off",""],[
+0.1,0.2,0.4,0.35,200,4000,0,0,1,1,1,1]],["record",["weather","weather:fog_alpha"],[]],["send_weather",[],[]],[
+"publish",[],[]]],""],["set_fog_start",500,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,200,
+4000,0,0,1,1,1,1,"off",""]},[["sky",["off",""],[0.1,0.2,0.4,0.35,500,4000,0,0,1,1,1,1]],["record",["weather",
+"weather:fog_start"],[]],["send_weather",[],[]],["publish",[],[]]],""],["set_fog_start",4000,[],{"items":0,
+"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,500,4000,0,0,1,1,1,1,"off",""]},[["sky",["off",""],[0.1,0.2,
+0.4,0.35,4000,4100,0,0,1,1,1,1]],["record",["weather","weather:fog_start"],[]],["send_weather",[],[]],[
+"publish",[],[]]],""],["set_fog_start",19999,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,
+4000,4100,0,0,1,1,1,1,"off",""]},[["sky",["off",""],[0.1,0.2,0.4,0.35,19999,20099,0,0,1,1,1,1]],["record",[
+"weather","weather:fog_start"],[]],["send_weather",[],[]],["publish",[],[]]],""],["set_fog_end",19999,[],{
+"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,19999,20099,0,0,1,1,1,1,"off",""]},[["sky",["off",
+""],[0.1,0.2,0.4,0.35,19899,19999,0,0,1,1,1,1]],["record",["weather","weather:fog_end"],[]],["send_weather",[
+],[]],["publish",[],[]]],""],["set_fog_end",100,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,
+19899,19999,0,0,1,1,1,1,"off",""]},[["sky",["off",""],[0.1,0.2,0.4,0.35,0,100,0,0,1,1,1,1]],["record",[
+"weather","weather:fog_end"],[]],["send_weather",[],[]],["publish",[],[]]],""],["set_fog_end",150,[],{
+"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,0,100,0,0,1,1,1,1,"off",""]},[["sky",["off",""],[
+0.1,0.2,0.4,0.35,0,150,0,0,1,1,1,1]],["record",["weather","weather:fog_end"],[]],["send_weather",[],[]],[
+"publish",[],[]]],""],["set_fog_start",150,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,0,
+150,0,0,1,1,1,1,"off",""]},[["sky",["off",""],[0.1,0.2,0.4,0.35,150,250,0,0,1,1,1,1]],["record",["weather",
+"weather:fog_start"],[]],["send_weather",[],[]],["publish",[],[]]],""],["set_fog_clear_indoors",1,[],{
+"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,0,1,1,1,1,"off",""]},[["sky",["off",""],[
+0.1,0.2,0.4,0.35,150,250,1,0,1,1,1,1]],["record",["weather","-"],[]],["send_weather",[],[]],["message",[
+"Clear indoors fog enabled."],[]],["publish",[],[]]],""],["set_fog_clear_indoors",1,[],{"items":0,"camera":[5,
+6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,1,0,1,1,1,1,"off",""]},[["publish",[],[]]],""],[
+"set_fog_clear_indoors",0,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,1,0,1,1,1,1,
+"off",""]},[["sky",["off",""],[0.1,0.2,0.4,0.35,150,250,0,0,1,1,1,1]],["record",["weather","-"],[]],[
+"send_weather",[],[]],["message",["Clear indoors fog disabled."],[]],["publish",[],[]]],""],["set_sky_tint",0,
+[0.5,0.6,0.7,1],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,0,1,1,1,1,"off",""]},[[
+"sky",["off",""],[0.1,0.2,0.4,0.35,150,250,0,0,1,0.5,0.6,0.7]],["record",["weather","weather:sky_tint"],[]],[
+"send_weather",[],[]],["message",["Sky tint changed."],[]],["publish",[],[]]],""],["set_sky_tint",0,[0.5,0.6,
+0.8,0],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,0,1,0.5,0.6,0.7,"off",""]},[[
+"sky",["off",""],[0.1,0.2,0.4,0.35,150,250,0,0,1,0.5,0.6,0.8]],["record",["weather","-"],[]],["send_weather",[
+],[]],["message",["Sky tint changed."],[]],["publish",[],[]]],""],["set_sky_yaw",360,[],{"items":0,"camera":[
+5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,0,1,0.5,0.6,0.8,"off",""]},[["sky",["off",""],[0.1,0.2,0.4,
+0.35,150,250,0,360,1,0.5,0.6,0.8]],["record",["weather","weather:sky_yaw"],[]],["send_weather",[],[]],[
+"publish",[],[]]],""],["set_sky_exposure",0.1,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,
+150,250,0,360,1,0.5,0.6,0.8,"off",""]},[["sky",["off",""],[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8]],[
+"record",["weather","weather:sky_exposure"],[]],["send_weather",[],[]],["publish",[],[]]],""],["set_sky",0,[],
+{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8,"off",""]},[[
+"publish",[],[]]],""],["set_sky",1,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,
+360,0.1,0.5,0.6,0.8,"off",""]},[["sky",["studio_neutral",""],[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,
+0.8]],["record",["weather","-"],[]],["send_weather",[],[]],["message",["Sky: Studio Neutral."],[]],["publish",
+[],[]]],""],["set_sky",2,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,
+0.6,0.8,"studio_neutral",""]},[["sky",["sunset_dusk",""],[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8]],[
+"record",["weather","-"],[]],["send_weather",[],[]],["message",["Sky: Sunset Dusk."],[]],["publish",[],[]]],
+""],["set_sky",3,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8,
+"sunset_dusk",""]},[["sky",["midnight_moon",""],[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8]],["record",[
+"weather","-"],[]],["send_weather",[],[]],["message",["Sky: Midnight Moon."],[]],["publish",[],[]]],""],[
+"set_sky",4,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8,
+"midnight_moon",""]},[["sky",["overcast_soft",""],[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8]],["record",
+["weather","-"],[]],["send_weather",[],[]],["message",["Sky: Overcast Soft."],[]],["publish",[],[]]],""],[
+"set_sky",5,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8,
+"overcast_soft",""]},[["sky",["neon_night",""],[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8]],["record",[
+"weather","-"],[]],["send_weather",[],[]],["message",["Sky: Neon Night."],[]],["publish",[],[]]],""],[
+"set_sky",6,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8,
+"neon_night",""]},[["sky",["stock_dl_dusk",""],[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8]],["record",[
+"weather","-"],[]],["load_sky",["stock_dl_dusk"],[]],["send_weather",[],[]],["message",[
+"Sky: Deadlock: Deadlock Dusk."],[]],["publish",[],[]]],""],["set_sky",7,[],{"items":0,"camera":[5,6,7,1,30,
+0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8,"stock_dl_dusk",""]},[["sky",["stock_dl_late_dusk",
+""],[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8]],["record",["weather","-"],[]],["load_sky",[
+"stock_dl_late_dusk"],[]],["send_weather",[],[]],["message",["Sky: Deadlock: Deadlock Late Dusk."],[]],[
+"publish",[],[]]],""],["set_sky",8,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,
+360,0.1,0.5,0.6,0.8,"stock_dl_late_dusk",""]},[["sky",["stock_midtown_dusk",""],[0.1,0.2,0.4,0.35,150,250,0,
+360,0.1,0.5,0.6,0.8]],["record",["weather","-"],[]],["load_sky",["stock_midtown_dusk"],[]],["send_weather",[],
+[]],["message",["Sky: Deadlock: Midtown Dusk."],[]],["publish",[],[]]],""],["set_sky",9,[],{"items":0,
+"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8,"stock_midtown_dusk",""]},[[
+"sky",["stock_midtown_halloween",""],[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8]],["record",["weather",
+"-"],[]],["load_sky",["stock_midtown_halloween"],[]],["send_weather",[],[]],["message",[
+"Sky: Deadlock: Midtown Halloween."],[]],["publish",[],[]]],""],["set_sky",10,[],{"items":0,"camera":[5,6,7,1,
+30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8,"stock_midtown_halloween",""]},[["sky",[
+"stock_hideout_sunset",""],[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8]],["record",["weather","-"],[]],[
+"load_sky",["stock_hideout_sunset"],[]],["send_weather",[],[]],["message",[
+"Sky: Deadlock: Hideout Sunset Clouds."],[]],["publish",[],[]]],""],["set_sky",11,[],{"items":0,"camera":[5,6,
+7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8,"stock_hideout_sunset",""]},[["sky",[
+"stock_hideout_winter",""],[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8]],["record",["weather","-"],[]],[
+"load_sky",["stock_hideout_winter"],[]],["send_weather",[],[]],["message",[
+"Sky: Deadlock: Hideout Winter Sunset."],[]],["publish",[],[]]],""],["set_sky",12,[],{"items":0,"camera":[5,6,
+7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8,"stock_hideout_winter",""]},[["sky",[
+"stock_hideout_storm",""],[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8]],["record",["weather","-"],[]],[
+"load_sky",["stock_hideout_storm"],[]],["send_weather",[],[]],["message",["Sky: Deadlock: Hideout Storm."],[
+]],["publish",[],[]]],""],["set_sky",13,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,
+0,360,0.1,0.5,0.6,0.8,"stock_hideout_storm",""]},[["sky",["stock_sandbox",""],[0.1,0.2,0.4,0.35,150,250,0,360,
+0.1,0.5,0.6,0.8]],["record",["weather","-"],[]],["load_sky",["stock_sandbox"],[]],["send_weather",[],[]],[
+"message",["Sky: Deadlock: Sandbox Sky."],[]],["publish",[],[]]],""],["set_sky",14,[],{"items":0,"camera":[5,
+6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8,"stock_sandbox",""]},[["sky",[
+"stock_new_york_sunset",""],[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8]],["record",["weather","-"],[]],[
+"load_sky",["stock_new_york_sunset"],[]],["send_weather",[],[]],["message",[
+"Sky: Deadlock: New York Sunset."],[]],["publish",[],[]]],""],["set_sky",15,[],{"items":0,"camera":[5,6,7,1,
+30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8,"stock_new_york_sunset",""]},[["sky",[
+"stock_spruit_sunrise",""],[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8]],["record",["weather","-"],[]],[
+"load_sky",["stock_spruit_sunrise"],[]],["send_weather",[],[]],["message",["Sky: Deadlock: Spruit Sunrise."],[
+]],["publish",[],[]]],""],["set_sky",16,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,
+0,360,0.1,0.5,0.6,0.8,"stock_spruit_sunrise",""]},[["sky",["stock_overcast",""],[0.1,0.2,0.4,0.35,150,250,0,
+360,0.1,0.5,0.6,0.8]],["record",["weather","-"],[]],["load_sky",["stock_overcast"],[]],["send_weather",[],[]],
+["message",["Sky: Deadlock: Overcast."],[]],["publish",[],[]]],""],["set_sky",17,[],{"items":0,"camera":[5,6,
+7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8,"stock_overcast",""]},[["sky",[
+"stock_low_moon",""],[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8]],["record",["weather","-"],[]],[
+"load_sky",["stock_low_moon"],[]],["send_weather",[],[]],["message",["Sky: Deadlock: Low Moon."],[]],[
+"publish",[],[]]],""],["set_sky",18,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,
+360,0.1,0.5,0.6,0.8,"stock_low_moon",""]},[["sky",["stock_night_urban",""],[0.1,0.2,0.4,0.35,150,250,0,360,
+0.1,0.5,0.6,0.8]],["record",["weather","-"],[]],["load_sky",["stock_night_urban"],[]],["send_weather",[],[]],[
+"message",["Sky: Deadlock: Night Urban."],[]],["publish",[],[]]],""],["set_sky",19,[],{"items":0,"camera":[5,
+6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8,"stock_night_urban",""]},[["message",[
+"Choose a custom sky image on the desktop Scene page."],[]],["publish",[],[]]],""],["reset_atmosphere",0,[],{
+"items":0,"camera":[5,6,7,1,30,0],"sky":[0.1,0.2,0.4,0.35,150,250,0,360,0.1,0.5,0.6,0.8,"stock_night_urban",
+""]},[["sky",["stock_night_urban",""],[0.72,0.78,0.86,0,200,4000,0,360,0.1,0.5,0.6,0.8]],["record",["weather",
+"-"],[]],["load_sky",["stock_night_urban"],[]],["send_weather",[],[]],["message",["Fog layer reset."],[]],[
+"publish",[],[]]],""],["reset_atmosphere",1,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.72,0.78,0.86,0,200,
+4000,0,360,0.1,0.5,0.6,0.8,"stock_night_urban",""]},[["sky",["off",""],[0.72,0.78,0.86,0,200,4000,0,0,1,1,1,
+1]],["record",["weather","-"],[]],["send_weather",[],[]],["message",["Sky reset to the map's own sky."],[]],[
+"publish",[],[]]],""],["reset_atmosphere",1,[],{"items":0,"camera":[5,6,7,1,30,0]},[["publish",[],[]]],""],[
+"set_fog_end",40000,[],{"items":0,"camera":[5,6,7,1,30,0]},[["sky",["off",""],[0.72,0.78,0.86,0,200,40000,0,0,
+1,1,1,1]],["record",["weather","weather:fog_end"],[]],["send_weather",[],[]],["publish",[],[]]],""],[
+"set_fog_start",20000,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.72,0.78,0.86,0,200,40000,0,0,1,1,1,1,
+"off",""]},[["sky",["off",""],[0.72,0.78,0.86,0,20000,40000,0,0,1,1,1,1]],["record",["weather",
+"weather:fog_start"],[]],["send_weather",[],[]],["publish",[],[]]],""],["set_fog_end",40001,[],{"items":0,
+"camera":[5,6,7,1,30,0],"sky":[0.72,0.78,0.86,0,20000,40000,0,0,1,1,1,1,"off",""]},[],
+"Weather fog end must be between 100 and 40000"],["set_fog_end",99,[],{"items":0,"camera":[5,6,7,1,30,0],
+"sky":[0.72,0.78,0.86,0,20000,40000,0,0,1,1,1,1,"off",""]},[],
+"Weather fog end must be between 100 and 40000"],["set_fog_start",20001,[],{"items":0,"camera":[5,6,7,1,30,0],
+"sky":[0.72,0.78,0.86,0,20000,40000,0,0,1,1,1,1,"off",""]},[],
+"Weather fog start must be between 0 and 20000"],["set_fog_start",-1,[],{"items":0,"camera":[5,6,7,1,30,0],
+"sky":[0.72,0.78,0.86,0,20000,40000,0,0,1,1,1,1,"off",""]},[],
+"Weather fog start must be between 0 and 20000"],["set_fog_start",40000,[],{"items":0,"camera":[5,6,7,1,30,0],
+"sky":[0.72,0.78,0.86,0,20000,40000,0,0,1,1,1,1,"off",""]},[],
+"Weather fog start must be between 0 and 20000"],["set_fog_opacity",101,[],{"items":0,"camera":[5,6,7,1,30,0],
+"sky":[0.72,0.78,0.86,0,20000,40000,0,0,1,1,1,1,"off",""]},[],"Weather fog opacity must be between 0 and 1"],[
+"set_sky_yaw",361,[],{"items":0,"camera":[5,6,7,1,30,0],"sky":[0.72,0.78,0.86,0,20000,40000,0,0,1,1,1,1,"off",
+""]},[],"Weather sky yaw must be between 0 and 360"],["set_sky_exposure",4.5,[],{"items":0,"camera":[5,6,7,1,
+30,0],"sky":[0.72,0.78,0.86,0,20000,40000,0,0,1,1,1,1,"off",""]},[],
+"Weather sky exposure must be between 0.1 and 4"]],[["set_sky",19,[],{"items":0,"images":true},[[
+"choose_image",[],[]],["message",["Choose a custom sky image (.png, .jpg or .hdr)."],[]],["publish",[],[]]],
+""],["reset_atmosphere",0,[],{"items":0,"images":true},[["publish",[],[]]],""],["reset_atmosphere",1,[],{
+"items":0,"images":true},[["publish",[],[]]],""]],[["set_sky",19,[],{"items":0,"sky":[0.72,0.78,0.86,0,200,
+4000,0,0,1,1,1,1,"off","C:\\a.png"],"images":true},[["sky",["custom","C:\\a.png"],[0.72,0.78,0.86,0,200,4000,
+0,0,1,1,1,1]],["record",["weather","-"],[]],["send_weather",[],[]],["message",["Sky: Custom image."],[]],[
+"publish",[],[]]],""],["reset_atmosphere",0,[],{"items":0,"sky":[0.72,0.78,0.86,0,200,4000,0,0,1,1,1,1,
+"custom","C:\\a.png"],"images":true},[["publish",[],[]]],""],["reset_atmosphere",1,[],{"items":0,"sky":[0.72,
+0.78,0.86,0,200,4000,0,0,1,1,1,1,"custom","C:\\a.png"],"images":true},[["sky",["off",""],[0.72,0.78,0.86,0,
+200,4000,0,0,1,1,1,1]],["record",["weather","-"],[]],["send_weather",[],[]],["message",[
+"Sky reset to the map's own sky."],[]],["publish",[],[]]],""]],[["set_sky",19,[],{"items":0,"sky":[0.72,0.78,
+0.86,0,200,4000,0,0,1,1,1,1,"custom","C:\\a.png"],"images":true},[["choose_image",[],[]],["message",[
+"Choose a custom sky image (.png, .jpg or .hdr)."],[]],["publish",[],[]]],""],["reset_atmosphere",0,[],{
+"items":0,"sky":[0.72,0.78,0.86,0,200,4000,0,0,1,1,1,1,"custom","C:\\a.png"],"images":true},[["publish",[],[
+]]],""],["reset_atmosphere",1,[],{"items":0,"sky":[0.72,0.78,0.86,0,200,4000,0,0,1,1,1,1,"custom",
+"C:\\a.png"],"images":true},[["sky",["off",""],[0.72,0.78,0.86,0,200,4000,0,0,1,1,1,1]],["record",["weather",
+"-"],[]],["send_weather",[],[]],["message",["Sky reset to the map's own sky."],[]],["publish",[],[]]],""]],[[
+"set_sky",19,[],{"items":0,"sky":[0.72,0.78,0.86,0,200,4000,0,0,1,1,1,1,"custom","C:\\a.png"]},[["message",[
+"Choose a custom sky image on the desktop Scene page."],[]],["publish",[],[]]],""],["reset_atmosphere",0,[],{
+"items":0,"sky":[0.72,0.78,0.86,0,200,4000,0,0,1,1,1,1,"custom","C:\\a.png"]},[["publish",[],[]]],""],[
+"reset_atmosphere",1,[],{"items":0,"sky":[0.72,0.78,0.86,0,200,4000,0,0,1,1,1,1,"custom","C:\\a.png"]},[[
+"sky",["off",""],[0.72,0.78,0.86,0,200,4000,0,0,1,1,1,1]],["record",["weather","-"],[]],["send_weather",[],[
+]],["message",["Sky reset to the map's own sky."],[]],["publish",[],[]]],""]],[["set_sky",19,[],{"items":0,
+"sky":[0.72,0.78,0.86,0,200,4000,0,0,1,1,1,1,"stock_dl_dusk","C:\\a.png"]},[["sky",["custom","C:\\a.png"],[
+0.72,0.78,0.86,0,200,4000,0,0,1,1,1,1]],["record",["weather","-"],[]],["send_weather",[],[]],["message",[
+"Sky: Custom image."],[]],["publish",[],[]]],""],["reset_atmosphere",0,[],{"items":0,"sky":[0.72,0.78,0.86,0,
+200,4000,0,0,1,1,1,1,"custom","C:\\a.png"]},[["publish",[],[]]],""],["reset_atmosphere",1,[],{"items":0,
+"sky":[0.72,0.78,0.86,0,200,4000,0,0,1,1,1,1,"custom","C:\\a.png"]},[["sky",["off",""],[0.72,0.78,0.86,0,200,
+4000,0,0,1,1,1,1]],["record",["weather","-"],[]],["send_weather",[],[]],["message",[
+"Sky reset to the map's own sky."],[]],["publish",[],[]]],""]],[["set_camera_look_at",1,[3,1,0,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"heroes":[[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,
+"","","","models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[["cinema",[
+"head","head","off"],[1,1,0,0,0,0,0,0,1,1,1]],["record",["scene","cinema:look_at"],[]],["message",[
+"Camera looks at Crate."],[]],["publish",[],[]]],""],["set_camera_look_at",1,[3,1,0,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"cinema":[1,1,0,0,0,0,0,0,1,1,1,"head","head","off",[]],"heroes":[[5,"Haze","","",""],
+[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","","models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"",
+"","",""],[9,"Late","","",""]]},[["publish",[],[]]],""],["set_camera_look_at",1,[0,0.123456,1000,-1000,5,0,0],
+{"items":0,"camera":[5,6,7,1,30,0],"cinema":[1,1,0,0,0,0,0,0,1,1,1,"head","head","off",[]],"heroes":[[5,
+"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[["cinema",["origin",
+"head","off"],[1,0.1235,1000,-1000,5,0,0,0,1,1,1]],["record",["scene","cinema:look_at"],[]],["message",[
+"Camera looks at Crate."],[]],["publish",[],[]]],""],["set_camera_look_at",2147483653,[2,1,0,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"cinema":[1,0.1235,1000,-1000,5,0,0,0,1,1,1,"origin","head","off",[]],
+"heroes":[[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[["cinema",["chest",
+"head","off"],[2147483653,1,0,0,0,0,0,0,1,1,1]],["record",["scene","cinema:look_at"],[]],["message",[
+"Camera looks at Haze (5)."],[]],["publish",[],[]]],""],["set_camera_look_at",2147483654,[2,1,0,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"cinema":[2147483653,1,0,0,0,0,0,0,1,1,1,"chest","head","off",[]],"heroes":[
+[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[["cinema",["chest",
+"head","off"],[2147483654,1,0,0,0,0,0,0,1,1,1]],["record",["scene","cinema:look_at"],[]],["message",[
+"Camera looks at Infernus (6)."],[]],["publish",[],[]]],""],["set_camera_look_at",2147483655,[2,1,0,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"cinema":[2147483654,1,0,0,0,0,0,0,1,1,1,"chest","head","off",[]],"heroes":[
+[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[["cinema",["chest",
+"head","off"],[2147483655,1,0,0,0,0,0,0,1,1,1]],["record",["scene","cinema:look_at"],[]],["message",[
+"Camera looks at Bob (7)."],[]],["publish",[],[]]],""],["set_camera_look_at",2147483656,[2,1,0,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"cinema":[2147483655,1,0,0,0,0,0,0,1,1,1,"chest","head","off",[]],"heroes":[
+[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[["cinema",["chest",
+"head","off"],[2147483656,1,0,0,0,0,0,0,1,1,1]],["record",["scene","cinema:look_at"],[]],["message",[
+"Camera looks at Mc Ginnis O'Neil2X (8)."],[]],["publish",[],[]]],""],["set_camera_look_at",2147483657,[2,1,0,
+0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"cinema":[2147483656,1,0,0,0,0,0,0,1,1,1,"chest","head","off",[]],
+"heroes":[[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[["cinema",["chest",
+"head","off"],[2147483657,1,0,0,0,0,0,0,1,1,1]],["record",["scene","cinema:look_at"],[]],["message",[
+"Camera looks at Late (9)."],[]],["publish",[],[]]],""],["set_camera_look_at",2147483658,[2,1,0,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"cinema":[2147483657,1,0,0,0,0,0,0,1,1,1,"chest","head","off",[]],"heroes":[
+[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[["cinema",["chest",
+"head","off"],[2147483658,1,0,0,0,0,0,0,1,1,1]],["record",["scene","cinema:look_at"],[]],["message",[
+"Camera looks at hero (10)."],[]],["publish",[],[]]],""],["set_camera_look_at",0,[3,1,0,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"cinema":[2147483658,1,0,0,0,0,0,0,1,1,1,"chest","head","off",[]],"heroes":[[5,"Haze",
+"","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[["cinema",["head",
+"head","off"],[0,1,0,0,0,0,0,0,1,1,1]],["record",["scene","cinema:look_at"],[]],["message",[
+"Camera Look-At off."],[]],["publish",[],[]]],""],["set_camera_look_at",1,[3,1.1,0,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"heroes":[[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[],
+"The Look-At request is invalid"],["set_camera_look_at",1,[3,1,1001,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,
+0],"heroes":[[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[],
+"The Look-At request is invalid"],["set_camera_look_at",1,[4,1,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],
+"heroes":[[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[],
+"Choose an anchor: Origin, Pelvis, Chest or Head"],["set_camera_look_at",2147483648,[1,1,0,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"heroes":[[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,
+"","","","models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[],
+"The Look-At target is not in the scene"],["set_camera_look_at",77,[4,1,0,0,0,0,0],{"items":0,"camera":[5,6,7,
+1,30,0],"heroes":[[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[],
+"The Look-At target is not in the scene"],["set_camera_focus_target",2,[1,-500,2,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"heroes":[[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[["cinema",["head",
+"pelvis","off"],[0,1,0,0,0,2,-500,2,1,1,1]],["record",["scene","cinema:focus"],[]],["message",[
+"Focus follows Abrams."],[]],["publish",[],[]]],""],["set_camera_focus_target",2,[1,1.23456,0.12345,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,2,-500,2,1,1,1,"head","pelvis","off",[]],"heroes":[[5,
+"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[["cinema",["head",
+"pelvis","off"],[0,1,0,0,0,2,1.235,0.123,1,1,1]],["record",["scene","cinema:focus"],[]],["message",[
+"Focus follows Abrams."],[]],["publish",[],[]]],""],["set_camera_focus_target",0,[3,0,0,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,2,1.235,0.123,1,1,1,"head","pelvis","off",[]],"heroes":[[5,"Haze",
+"","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[["cinema",["head",
+"head","off"],[0,1,0,0,0,0,0,0,1,1,1]],["record",["scene","cinema:focus"],[]],["message",["Manual focus."],[
+]],["publish",[],[]]],""],["set_camera_focus_target",1,[1,501,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],
+"heroes":[[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[],
+"The focus target request is invalid"],["set_camera_focus_target",1,[1,0,2.1,0,0,0,0],{"items":0,"camera":[5,
+6,7,1,30,0],"heroes":[[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[],
+"The focus target request is invalid"],["set_camera_focus_target",1,[1.5,0,0,0,0,0,0],{"items":0,"camera":[5,
+6,7,1,30,0],"heroes":[[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[],
+"Choose an anchor: Origin, Pelvis, Chest or Head"],["set_camera_focus_target",88,[1,0,0,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"heroes":[[5,"Haze","","",""],[6,"","Infernus","",""],[7,"","","Bob",""],[8,"","","",
+"models\\heroes\\mc_ginnis_o'neil2x.v1.vmdl_c"],[9,"","","",""],[9,"Late","","",""]]},[],
+"The focus target is not in the scene"]],[["set_camera_look_at",1,[3,1,0,0,0,0,0],{"items":25},[["cinema",[
+"head","head","off"],[1,1,0,0,0,0,0,0,1,1,1]],["record",["scene","cinema:look_at"],[]],["message",[
+"Camera looks at the object."],[]],["publish",[],[]]],""],["set_camera_focus_target",2147483651,[3,0,0,0,0,0,
+0],{"items":25,"cinema":[1,1,0,0,0,0,0,0,1,1,1,"head","head","off",[]]},[["cinema",["head","head","off"],[1,1,
+0,0,0,2147483651,0,0,1,1,1]],["record",["scene","cinema:focus"],[]],["message",["Focus follows hero (3)."],[
+]],["publish",[],[]]],""]],[["set_camera_shake",1,[1.23456,2,9,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0]},[[
+"cinema",["head","head","handheld"],[0,1,0,0,0,0,0,0,1.2346,2,9]],["record",["scene","cinema:shake"],[]],[
+"message",["Camera shake: Handheld."],[]],["publish",[],[]]],""],["set_camera_shake",2,[1.23456,2,9,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,1.2346,2,9,"head","head","handheld",[]]},[[
+"cinema",["head","head","breath"],[0,1,0,0,0,0,0,0,1.2346,2,9]],["record",["scene","cinema:shake"],[]],[
+"message",["Camera shake: Breath."],[]],["publish",[],[]]],""],["set_camera_shake",3,[1.23456,2,9,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,1.2346,2,9,"head","head","breath",[]]},[["cinema",
+["head","head","walk"],[0,1,0,0,0,0,0,0,1.2346,2,9]],["record",["scene","cinema:shake"],[]],["message",[
+"Camera shake: Walk."],[]],["publish",[],[]]],""],["set_camera_shake",4,[1.23456,2,9,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,1.2346,2,9,"head","head","walk",[]]},[["cinema",["head",
+"head","impact"],[0,1,0,0,0,0,0,0,1.2346,2,9]],["record",["scene","cinema:shake"],[]],["message",[
+"Camera shake: Impact."],[]],["publish",[],[]]],""],["set_camera_shake",0,[1.23456,2,9,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,1.2346,2,9,"head","head","impact",[]]},[["cinema",["head",
+"head","off"],[0,1,0,0,0,0,0,0,1.2346,2,9]],["record",["scene","cinema:shake"],[]],["message",[
+"Camera shake off."],[]],["publish",[],[]]],""],["set_camera_shake",1,[3,4,9999,0,0,0,0],{"items":0,"camera":[
+5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,1.2346,2,9,"head","head","off",[]]},[["cinema",["head","head",
+"handheld"],[0,1,0,0,0,0,0,0,3,4,9999]],["record",["scene","cinema:shake"],[]],["message",[
+"Camera shake: Handheld."],[]],["publish",[],[]]],""],["set_camera_shake",1,[3.1,4,1,0,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,3,4,9999,"head","head","handheld",[]]},[],
+"The camera shake request is invalid"],["set_camera_shake",1,[1,0.2,1,0,0,0,0],{"items":0,"camera":[5,6,7,1,
+30,0],"cinema":[0,1,0,0,0,0,0,0,3,4,9999,"head","head","handheld",[]]},[],
+"The camera shake request is invalid"],["set_camera_shake",1,[1,1,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,
+0],"cinema":[0,1,0,0,0,0,0,0,3,4,9999,"head","head","handheld",[]]},[],"The camera shake request is invalid"],
+["set_camera_shake",5,[1,1,1,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,3,4,9999,
+"head","head","handheld",[]]},[],"The camera shake request is invalid"],["set_camera_shake",10,[5.004,1,1,0,0,
+0,0],{"items":0,"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,3,4,9999,"head","head","handheld",[]]},[[
+"cinema",["head","head","handheld"],[0,1,0,0,0,0,0,0,3,4,9999,5,1,1]],["record",["scene","-"],[]],["message",[
+"Shake key at 5.00 s (100%)."],[]],["publish",[],[]]],""],["set_camera_shake",10,[2,0.125,1,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,3,4,9999,"head","head","handheld",[5,1,1]]},[[
+"cinema",["head","head","handheld"],[0,1,0,0,0,0,0,0,3,4,9999,2,0.125,1,5,1,1]],["record",["scene","-"],[]],[
+"message",["Shake key at 2.00 s (12%)."],[]],["publish",[],[]]],""],["set_camera_shake",10,[5.05,0.5,2,0,0,0,
+0],{"items":0,"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,3,4,9999,"head","head","handheld",[2,0.125,1,
+5,1,1]]},[["cinema",["head","head","handheld"],[0,1,0,0,0,0,0,0,3,4,9999,2,0.125,1,5.05,0.5,2]],["record",[
+"scene","-"],[]],["message",["Shake key at 5.05 s (50%)."],[]],["publish",[],[]]],""],["set_camera_shake",10,[
+5.2,0.005,2,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,3,4,9999,"head","head",
+"handheld",[2,0.125,1,5.05,0.5,2]]},[["cinema",["head","head","handheld"],[0,1,0,0,0,0,0,0,3,4,9999,2,0.125,1,
+5.05,0.5,2,5.2,0.005,2]],["record",["scene","-"],[]],["message",["Shake key at 5.20 s (0%)."],[]],["publish",[
+],[]]],""],["set_camera_shake",10,[5.12,1,1,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,
+0,0,3,4,9999,"head","head","handheld",[2,0.125,1,5.05,0.5,2,5.2,0.005,2]]},[["cinema",["head","head",
+"handheld"],[0,1,0,0,0,0,0,0,3,4,9999,2,0.125,1,5.05,0.5,2,5.12,1,1,5.2,0.005,2]],["record",["scene","-"],[]],
+["message",["Shake key at 5.12 s (100%)."],[]],["publish",[],[]]],""],["set_camera_shake",10,[5.16,3,1,0,0,0,
+0],{"items":0,"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,3,4,9999,"head","head","handheld",[2,0.125,1,
+5.05,0.5,2,5.12,1,1,5.2,0.005,2]]},[["cinema",["head","head","handheld"],[0,1,0,0,0,0,0,0,3,4,9999,2,0.125,1,
+5.05,0.5,2,5.16,3,1,5.2,0.005,2]],["record",["scene","-"],[]],["message",["Shake key at 5.16 s (300%)."],[]],[
+"publish",[],[]]],""],["set_camera_shake",10,[3601,1,1,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"cinema":[
+0,1,0,0,0,0,0,0,3,4,9999,"head","head","handheld",[2,0.125,1,5.05,0.5,2,5.16,3,1,5.2,0.005,2]]},[],
+"The camera shake keyframe values are out of range"],["set_camera_shake",10,[1,1,1,1,0,0,0],{"items":0,
+"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,3,4,9999,"head","head","handheld",[2,0.125,1,5.05,0.5,2,
+5.16,3,1,5.2,0.005,2]]},[],"The camera shake keyframe values are out of range"],["set_camera_shake",11,[1,0,0,
+0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,3,4,9999,"head","head","handheld",[2,
+0.125,1,5.05,0.5,2,5.16,3,1,5.2,0.005,2]]},[["cinema",["head","head","handheld"],[0,1,0,0,0,0,0,0,3,4,9999,2,
+0.125,1,5.16,3,1,5.2,0.005,2]],["record",["scene","-"],[]],["message",["Deleted shake key at 5.05 s."],[]],[
+"publish",[],[]]],""],["set_camera_shake",11,[9,0,0,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"cinema":[0,1,
+0,0,0,0,0,0,3,4,9999,"head","head","handheld",[2,0.125,1,5.16,3,1,5.2,0.005,2]]},[],
+"The camera shake keyframe index is invalid"],["set_camera_shake",11,[-1,0,0,0,0,0,0],{"items":0,"camera":[5,
+6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,3,4,9999,"head","head","handheld",[2,0.125,1,5.16,3,1,5.2,0.005,2]]},[],
+"The camera shake keyframe index is invalid"],["set_camera_shake",12,[1,0,0,0,0,0,0],{"items":0,"camera":[5,6,
+7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,3,4,9999,"head","head","handheld",[2,0.125,1,5.16,3,1,5.2,0.005,2]]},[],
+"The camera shake clear request is invalid"],["set_camera_shake",12,[0,0,0,0,0,0,0],{"items":0,"camera":[5,6,
+7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,3,4,9999,"head","head","handheld",[2,0.125,1,5.16,3,1,5.2,0.005,2]]},[[
+"cinema",["head","head","handheld"],[0,1,0,0,0,0,0,0,3,4,9999]],["record",["scene","-"],[]],["message",[
+"Cleared camera shake keyframes."],[]],["publish",[],[]]],""],["set_camera_shake",12,[0,0,0,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"cinema":[0,1,0,0,0,0,0,0,3,4,9999,"head","head","handheld",[]]},[[
+"publish",[],[]]],""]],[["set_camera_shake",10,[20,1,1,0,0,0,0],{"items":0,"cinema":[0,1,0,0,0,0,0,0,1,1,1,
+"head","head","off",[0,1,1,1,1,1,2,1,1,3,1,1,4,1,1,5,1,1,6,1,1,7,1,1,8,1,1,9,1,1,10,1,1,11,1,1,12,1,1,13,1,1,
+14,1,1,15,1,1]]},[],"At most 16 camera shake keyframes are supported"],["set_camera_shake",10,[3.04,2,1,0,0,0,
+0],{"items":0,"cinema":[0,1,0,0,0,0,0,0,1,1,1,"head","head","off",[0,1,1,1,1,1,2,1,1,3,1,1,4,1,1,5,1,1,6,1,1,
+7,1,1,8,1,1,9,1,1,10,1,1,11,1,1,12,1,1,13,1,1,14,1,1,15,1,1]]},[["cinema",["head","head","off"],[0,1,0,0,0,0,
+0,0,1,1,1,0,1,1,1,1,1,2,1,1,3.04,2,1,4,1,1,5,1,1,6,1,1,7,1,1,8,1,1,9,1,1,10,1,1,11,1,1,12,1,1,13,1,1,14,1,1,
+15,1,1]],["record",["scene","-"],[]],["message",["Shake key at 3.04 s (200%)."],[]],["publish",[],[]]],""]],[[
+"set_camera_shake",10,[5.04,0.5,1,0,0,0,0],{"items":0,"cinema":[0,1,0,0,0,0,0,0,1,1,1,"head","head","off",[5,
+1,1,5.04,2,1,5.08,3,1]]},[["cinema",["head","head","off"],[0,1,0,0,0,0,0,0,1,1,1,5.04,2,1,5.08,3,1]],[
+"record",["scene","-"],[]],["message",["Shake key at 5.04 s (50%)."],[]],["publish",[],[]]],""],[
+"set_camera_shake",10,[5.08,0.5,1,0,0,0,0],{"items":0,"cinema":[0,1,0,0,0,0,0,0,1,1,1,"head","head","off",[
+5.04,2,1,5.08,3,1]]},[["cinema",["head","head","off"],[0,1,0,0,0,0,0,0,1,1,1,5.08,3,1]],["record",["scene",
+"-"],[]],["message",["Shake key at 5.08 s (50%)."],[]],["publish",[],[]]],""]],[["set_framing_guide",0,[0,75,
+3,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"starts":true},[["save_guide",[],[]],["guide",[],[3,0,75,0]],[
+"message",["Viewport guides on."],[]],["publish",[],[]]],""],["set_framing_guide",0,[5,75,3,2,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"starts":true},[["save_guide",[],[]],["guide",[],[3,5,75,2]],["message",[
+"Viewport guides on (9:16 matte)."],[]],["publish",[],[]]],""],["set_framing_guide",0,[0,75,0,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0]},[["guide",[],[0,0,75,0]],["message",["Viewport guides off."],[]],[
+"publish",[],[]]],""]],[["set_framing_guide",0,[0,75,3,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],
+"guide":true},[["guide",[],[3,0,75,0]],["message",["Viewport guides on."],[]],["publish",[],[]]],""],[
+"set_framing_guide",0,[1,100,0,3,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"guide":true},[["guide",[],[0,1,
+100,3]],["message",["Viewport guides on (2.39:1 Scope matte)."],[]],["publish",[],[]]],""],[
+"set_framing_guide",0,[2,100,0,3,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"guide":true},[["guide",[],[0,2,
+100,3]],["message",["Viewport guides on (2.00:1 matte)."],[]],["publish",[],[]]],""],["set_framing_guide",0,[
+3,100,0,3,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"guide":true},[["guide",[],[0,3,100,3]],["message",[
+"Viewport guides on (1.85:1 matte)."],[]],["publish",[],[]]],""],["set_framing_guide",0,[4,100,0,3,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"guide":true},[["guide",[],[0,4,100,3]],["message",[
+"Viewport guides on (16:9 matte)."],[]],["publish",[],[]]],""],["set_framing_guide",0,[5,100,0,3,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"guide":true},[["guide",[],[0,5,100,3]],["message",[
+"Viewport guides on (9:16 matte)."],[]],["publish",[],[]]],""],["set_framing_guide",0,[6,100,0,3,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"guide":true},[["guide",[],[0,6,100,3]],["message",[
+"Viewport guides on (4:3 matte)."],[]],["publish",[],[]]],""],["set_framing_guide",0,[7,100,0,3,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"guide":true},[["guide",[],[0,7,100,3]],["message",[
+"Viewport guides on (1:1 Square matte)."],[]],["publish",[],[]]],""],["set_framing_guide",0,[0,75,0,1,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"guide":true,"starts":true},[["save_guide",[],[]],["guide",[],[0,0,75,1]],[
+"message",["Viewport guides off."],[]],["publish",[],[]]],""],["set_framing_guide",0,[8,75,3,0,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"guide":true},[],"The viewport guide request is invalid"],[
+"set_framing_guide",0,[0,101,3,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"guide":true},[],
+"The viewport guide request is invalid"],["set_framing_guide",0,[0,1,8,0,0,0,0],{"items":0,"camera":[5,6,7,1,
+30,0],"guide":true},[],"The viewport guide request is invalid"],["set_framing_guide",0,[0,1,1,4,0,0,0],{
+"items":0,"camera":[5,6,7,1,30,0],"guide":true},[],"The viewport guide request is invalid"],[
+"set_framing_guide",1,[0,1,1,0,0,0,0],{"items":0,"camera":[5,6,7,1,30,0],"guide":true},[],
+"The viewport guide request is invalid"]]]"##
+
+/// LOOK_COUNT is the number of events for the sky and the camera.
+priv const LOOK_COUNT: u64 = 135

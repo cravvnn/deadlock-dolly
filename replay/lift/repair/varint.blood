@@ -1,0 +1,201 @@
+namespace dolly_replay.lift.repair
+
+/// RepairError reports why a replay could not be repaired safely.
+@derive(Eq)
+pub struct RepairError {
+    /// message describes the refusal reason.
+    pub message: str,
+}
+
+/// repair_err builds a RepairError from a message.
+priv fn repair_err(message: str) -> RepairError { RepairError { message: message.clone() } }
+
+/// read_varint decodes an unsigned little-endian varint of at most limit bytes.
+pub fn read_varint(data: [u8], position: u64, limit: u64 = 5) -> (u64, u64) fails { RepairError } {
+    // Accumulate 7-bit groups until the continuation bit clears.
+    let value: u64 = 0
+    let pos = position
+    for shift in 0..limit {
+        if pos >= data.len() { fail repair_err("The replay contains a truncated value.") }
+        let byte = data[pos]
+        pos += 1
+        if limit == 5 && shift == 4 && byte > 15 { fail repair_err("The replay contains an oversized value.") }
+        if limit == 10 && shift == 9 && byte > 1 { fail repair_err("The replay contains an oversized value.") }
+        value = value | ((byte & 127).to_u64() << (shift * 7))
+        if (byte & 128) == 0 { return (value, pos) }
+    }
+    fail repair_err("The replay contains an oversized value.")
+}
+
+/// write_varint encodes an unsigned integer as a little-endian varint.
+pub fn write_varint(value: u64) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    let rest = value
+    loop {
+        let low = (rest & 127).to_u8()
+        rest = rest >> 7
+        if rest == 0 {
+            out.push_byte(low)
+            return std.bytes.Bytes.into_vec(move out)
+        }
+        out.push_byte(low | 128)
+    }
+}
+
+/// FieldSpan records the byte offsets of a length-delimited protobuf field.
+@derive(Copy, Eq)
+pub struct FieldSpan {
+    /// length_start is where the field's length varint begins.
+    pub length_start: u64,
+    /// data_start is where the field payload begins.
+    pub data_start: u64,
+    /// data_end is the exclusive end of the field payload.
+    pub data_end: u64,
+}
+
+/// byte_field_range locates a unique length-delimited protobuf field inside packet.
+pub fn byte_field_range(packet: [u8], field: u64, required: bool = true) -> Option<FieldSpan> fails { RepairError } {
+    // Walk top level protobuf tags while enforcing uniqueness on field.
+    let pos: u64 = 0
+    let found: Option<FieldSpan> = .None
+    while pos < packet.len() {
+        let (key, next_pos) = read_varint(packet, pos, 5)?
+        pos = next_pos
+        let number = key >> 3
+        let wire = key & 7
+        if number == 0 { fail repair_err("The replay's first packet is invalid.") }
+        if wire == 0 {
+            let (_, after) = read_varint(packet, pos, 10)?
+            pos = after
+        } else if wire == 1 {
+            pos += 8
+        } else if wire == 5 {
+            pos += 4
+        } else if wire == 2 {
+            let length_start = pos
+            let (length, body_start) = read_varint(packet, pos, 5)?
+            if length > packet.len() || body_start > packet.len() - length { fail repair_err("The replay's first packet is truncated.") }
+            let end = body_start + length
+            if number == field {
+                if found.is_some() { fail repair_err("The replay has an ambiguous first packet.") }
+                found = .Some(FieldSpan { length_start, data_start: body_start, data_end: end })
+            }
+            pos = end
+        } else {
+            fail repair_err("The replay uses an unsupported packet format.")
+        }
+        if pos > packet.len() { fail repair_err("The replay's first packet is truncated.") }
+    }
+    if found.is_none() && required { fail repair_err("The replay has no first packet data to repair.") }
+    found
+}
+
+/// ProtoField holds one decoded protobuf field together with its value offsets.
+@derive(Eq)
+pub struct ProtoField {
+    /// number is the protobuf field number.
+    pub number: u64,
+    /// wire is the protobuf wire type (0, 1, 2, or 5).
+    pub wire: u64,
+    /// varint_value holds the decoded integer for wire type 0.
+    pub varint_value: u64 = 0,
+    /// start is where the encoded value starts in the payload.
+    pub start: u64,
+    /// end is the exclusive end of the encoded value in the payload.
+    pub end: u64,
+}
+
+/// proto_fields parses all top level fields of a spawn-group protobuf message.
+pub fn proto_fields(data: [u8]) -> Vec<ProtoField> fails { RepairError } {
+    // Walk every tag and record its wire type and value byte range.
+    let rows: Vec<ProtoField> = []
+    let pos: u64 = 0
+    while pos < data.len() {
+        let (key, next_pos) = read_varint(data, pos, 5)?
+        pos = next_pos
+        let field = key >> 3
+        let wire = key & 7
+        if field == 0 { fail repair_err("The replay has an invalid spawn-group message.") }
+        if wire == 0 {
+            let start = pos
+            let (value, after) = read_varint(data, pos, 10)?
+            pos = after
+            rows.push(ProtoField { number: field, wire, varint_value: value, start, end: pos })
+        } else if wire == 2 {
+            let (length, start) = read_varint(data, pos, 5)?
+            if length > data.len() || start > data.len() - length { fail repair_err("The replay has a truncated spawn-group message.") }
+            pos = start + length
+            rows.push(ProtoField { number: field, wire, start, end: pos })
+        } else if wire == 1 || wire == 5 {
+            let start = pos
+            let width: u64 = if wire == 1 { 8 } else { 4 }
+            if width > data.len() - pos { fail repair_err("The replay has a truncated spawn-group message.") }
+            pos = start + width
+            rows.push(ProtoField { number: field, wire, start, end: pos })
+        } else {
+            fail repair_err("The replay uses an unsupported spawn-group message.")
+        }
+    }
+    rows
+}
+
+/// one_field returns the unique field matching number and wire, or none if absent.
+pub fn one_field(rows: [ProtoField], number: u64, wire: u64) -> Option<ProtoField> fails { RepairError } {
+    let found: Option<ProtoField> = .None
+    for row in rows {
+        if row.number == number {
+            if found.is_some() || row.wire != wire { fail repair_err("The replay has an ambiguous spawn-group message.") }
+            found = .Some(row.clone())
+        }
+    }
+    found
+}
+
+/// BitCursor reads unaligned little-endian bitfields from a Source 2 network stream.
+@derive(Copy)
+pub struct BitCursor {
+    /// position is the current bit offset into the stream.
+    pub position: u64 = 0,
+}
+
+/// read_bits extracts count bits (at most 32) from data at the cursor position.
+pub fn BitCursor.read_bits(mut cursor: BitCursor, data: [u8], count: u64) -> u64 fails { RepairError } {
+    // Bounds check before touching any bytes.
+    let total_bits = data.len() * 8
+    if count > total_bits || cursor.position > total_bits - count {
+        fail repair_err("The replay's message stream is truncated.")
+    }
+    let start = cursor.position
+    cursor.position = start + count
+
+    // Gather bits across little-endian bytes.
+    let first_byte = start / 8
+    let last_byte = (start + count + 7) / 8
+    let value: u64 = 0
+    for idx in first_byte..last_byte { value = value | (data[idx].to_u64() << ((idx - first_byte) * 8)) }
+    let mask = if count >= 64 { std.u64.MAX } else { (1u64 << count) - 1 }
+    (value >> (start % 8)) & mask
+}
+
+/// read_ubitvar reads a Source 2 variable-width unsigned message kind.
+pub fn BitCursor.read_ubitvar(mut cursor: BitCursor, data: [u8]) -> u64 fails { RepairError } {
+    // Decode the 6-bit prefix and optional extended width selector.
+    let first = cursor.read_bits(data, 6)?
+    let selector = first & 48
+    if selector == 0 { return first }
+    let extra: u64 = if selector == 16 { 4 } else if selector == 32 { 8 } else { 28 }
+    (first & 15) | (cursor.read_bits(data, extra)? << 4)
+}
+
+/// read_net_varint reads a 32-bit varint from the bit stream.
+pub fn BitCursor.read_net_varint(mut cursor: BitCursor, data: [u8]) -> u64 fails { RepairError } {
+    // Accumulate up to five 7-bit groups from the bit stream.
+    let value: u64 = 0
+    for index in 0..5 {
+        let byte = cursor.read_bits(data, 8)?
+        if index == 4 && byte > 15 { fail repair_err("The replay's message length is invalid.") }
+        value = value | ((byte & 127) << (7 * index))
+        if (byte & 128) == 0 { return value }
+    }
+    fail repair_err("The replay's message length is invalid.")
+}

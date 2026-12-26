@@ -1,0 +1,106 @@
+namespace dolly_camera.object_picker
+
+/// Placement is where an object is and how large.
+@derive(Copy, Eq)
+pub struct Placement {
+    /// position is its place.
+    pub position: [f64; 3] = [0.0, 0.0, 0.0],
+    /// angles are its pitch, yaw and roll in degrees.
+    pub angles: [f64; 3] = [0.0, 0.0, 0.0],
+    /// scale is its size.
+    pub scale: f64 = 1.0,
+}
+
+/// TransformChange is a new place, direction or size. An object keeps what is none.
+@derive(Eq)
+pub struct TransformChange {
+    /// position is the new place.
+    pub position: Option<[f64; 3]> = .None,
+    /// angles are the new pitch, yaw and roll in degrees.
+    pub angles: Option<[f64; 3]> = .None,
+    /// scale is the new size.
+    pub scale: Option<f64> = .None,
+}
+
+/// FocusView is where a camera stands to show an object.
+@derive(Copy, Eq)
+pub struct FocusView {
+    /// position is the place of the camera.
+    pub position: dolly_camera.Vec3,
+    /// angles are the direction of the camera.
+    pub angles: dolly_camera.Angles,
+}
+
+/// FOCUS_DISTANCE is the usual distance of the camera from an object.
+pub const FOCUS_DISTANCE: f64 = 210.0
+
+/// FOCUS_NEAR is the shortest distance of the camera from an object.
+priv const FOCUS_NEAR: f64 = 180.0
+
+/// FOCUS_FAR is the longest distance of the camera from an object.
+priv const FOCUS_FAR: f64 = 240.0
+
+/// FOCUS_SIDE is how far the camera stands to the side of where the object looks, in degrees.
+priv const FOCUS_SIDE: f64 = 25.0
+
+/// FOCUS_HEIGHT is how far the camera stands above the object.
+priv const FOCUS_HEIGHT: f64 = 64.0
+
+/// FOCUS_AIM is how far above the object the camera looks.
+priv const FOCUS_AIM: f64 = 32.0
+
+/// selected returns the index if there is an object there.
+pub fn Stage.selected(stage: Stage, index: u64) -> Option<u64> { if index < stage.objects.len() { .Some(index) } else { .None } }
+
+/// with_transform returns the stage with an object moved, turned or scaled.
+pub fn Stage.with_transform(stage: Stage, index: u64, change: TransformChange) -> Stage fails { dolly_camera.CameraError } {
+    // Check the object, and then move a copy.
+    if index >= stage.objects.len() { fail refused(CHOOSE_OBJECT) }
+    let next = stage.clone()
+    let old = stage.objects[index].placement()
+    next.objects[index].put(Placement { position: change.position ?? old.position, angles: change.angles ?? old.angles, scale: change.scale ?? old.scale })
+    checked(move next)?
+}
+
+/// placement returns where the object is.
+pub fn PlacedObject.placement(object: PlacedObject) -> Placement { Placement { position: object.position, angles: object.angles, scale: object.scale } }
+
+/// put moves the object to a placement.
+pub fn PlacedObject.put(mut object: PlacedObject, placement: Placement) {
+    object.position = placement.position
+    object.angles = placement.angles
+    object.scale = placement.scale
+}
+
+/// aim_from_camera returns the stage with an object at the place of the camera, turned the same way. A light or a plume does not tilt.
+pub fn Stage.aim_from_camera(stage: Stage, index: u64, position: [f64; 3], angles: [f64; 3]) -> Stage fails { dolly_camera.CameraError } {
+    // Refuse what cannot follow.
+    if index >= stage.objects.len() { fail refused(CHOOSE_OBJECT) }
+    let object = stage.objects[index]
+    if object.holder() != 0 { fail refused("Held props follow their character's bone and cannot aim from camera") }
+    if !is_finite_triple(position) { fail refused("Camera aim needs a world position") }
+    if !is_finite_triple(angles) { fail refused("Camera aim needs three camera angles") }
+
+    // Move it.
+    let is_level = object.kind() == .Light || object.kind() == .Plume
+    let turned = [angles[0], angles[1], if is_level { 0.0 } else { angles[2] }]
+    stage.with_transform(index, TransformChange { position: .Some(position), angles: .Some(turned) })?
+}
+
+/// focus_view returns where the camera shows an object from the front, a little to the side and from above.
+pub fn PlacedObject.focus_view(object: PlacedObject, distance: f64) -> FocusView fails { dolly_camera.CameraError } {
+    // Check the numbers.
+    if !(FOCUS_NEAR <= distance && distance <= FOCUS_FAR) { fail refused("Focus distance must be between 180 and 240 units") }
+    let (place, angles) = (object.position, object.angles)
+    if !is_finite_triple(place) || !is_finite_triple(angles) { fail refused("Placed object transform is invalid") }
+
+    // Stand in front of the object.
+    let side = (angles[1] + FOCUS_SIDE) * (std.f64.PI / 180.0)
+    let position = dolly_camera.Vec3 { x: place[0] + side.cos() * distance, y: place[1] + side.sin() * distance, z: place[2] + FOCUS_HEIGHT }
+
+    // Look back at it.
+    let to_degrees = 180.0 / std.f64.PI
+    let yaw = (place[1] - position.y).atan2(place[0] - position.x) * to_degrees % 360.0
+    let pitch = (position.z - (place[2] + FOCUS_AIM)).atan2(distance) * to_degrees
+    FocusView { position, angles: dolly_camera.Angles { pitch, yaw: if yaw < 0.0 { yaw + 360.0 } else { yaw }, roll: 0.0 } }
+}

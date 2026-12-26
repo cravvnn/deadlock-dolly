@@ -1,0 +1,41 @@
+namespace dolly_host.core
+
+/// OsPlayerLayerHost implements player layer marker file I/O and disk free-space checks.
+pub struct OsPlayerLayerHost {}
+
+/// rt_pl_free_bytes queries available bytes on deployment_dir using df -Pk.
+pub fn OsPlayerLayerHost.rt_pl_free_bytes(
+    mut _host: OsPlayerLayerHost, deployment_dir: str,
+) -> u64 needs { std.sys.Process } fails { dolly_core.runtime.env.PlayerLayerError } {
+    // Parse POSIX df -Pk output and convert available KiB to bytes.
+    let .Ok((code, stdout, _)) = try core_run_argv("df", ["-Pk", deployment_dir.clone()]) else {
+        fail dolly_core.runtime.env.PlayerLayerError { message: "Could not query free disk space" }
+    }
+    if code != 0 { fail dolly_core.runtime.env.PlayerLayerError { message: "df failed for $deployment_dir" } }
+    let lines = std.text.split(stdout, "\n")
+    if lines.len() < 2 { fail dolly_core.runtime.env.PlayerLayerError { message: "Unexpected df output" } }
+    let parts = [p.clone() for p in std.text.split(lines[1], " ") if !p.is_empty()]
+    if parts.len() < 4 { fail dolly_core.runtime.env.PlayerLayerError { message: "Unexpected df columns" } }
+    let avail_kb = (try std.num.parse_u64(parts[3])).ok() ?? 0
+    avail_kb * 1024
+}
+
+/// rt_pl_write_text writes content atomically to path.
+pub fn OsPlayerLayerHost.rt_pl_write_text(mut _host: OsPlayerLayerHost, path: str, content: str) needs { std.sys.Fs } fails { dolly_core.runtime.env.PlayerLayerError } {
+        try { core_write_atomic_text(path, content)? } catch {
+        std.sys.IoError { path: p, .. } => fail dolly_core.runtime.env.PlayerLayerError { message: "Could not write: $p" },
+    }
+}
+
+/// rt_pl_read_text reads text from path, returning none when absent.
+pub fn OsPlayerLayerHost.rt_pl_read_text(mut _host: OsPlayerLayerHost, path: str) -> Option<str> needs { std.sys.Fs } fails { dolly_core.runtime.env.PlayerLayerError } {
+        try { core_read_opt_text(path)? } catch {
+        std.sys.IoError { path: p, .. } => fail dolly_core.runtime.env.PlayerLayerError { message: "Could not read: $p" },
+        std.Malformed { .. } => fail dolly_core.runtime.env.PlayerLayerError { message: "Invalid UTF-8: $path" },
+    }
+}
+
+/// rt_pl_remove deletes path when present as a regular file.
+pub fn OsPlayerLayerHost.rt_pl_remove(mut _host: OsPlayerLayerHost, path: str) needs { std.sys.Fs } {
+        if core_is_plain_file(path) { let _ = try std.sys.Fs.remove(path) }
+}

@@ -1,0 +1,256 @@
+namespace dolly_ui.scene_stage.scene
+
+/// SceneMode selects between Weather and Objects and lights tabs.
+@derive(Copy, Eq)
+pub enum SceneMode {
+    /// Weather edits per-shot weather, precipitation, wind, ground, lens, and atmosphere.
+    Weather,
+    /// Objects edits the asset browser, placed objects list, and selected object inspector.
+    Objects,
+}
+
+/// key returns the serialized mode string matching scene_page.py.
+pub fn SceneMode.key(mode: SceneMode) -> str {
+    match mode {
+        .Weather => "weather",
+        .Objects => "objects",
+    }
+}
+
+/// label returns the segmented tab label.
+pub fn SceneMode.label(mode: SceneMode) -> str {
+    match mode {
+        .Weather => "Weather",
+        .Objects => "Objects and lights",
+    }
+}
+
+/// CatalogSource selects which asset category tab is active in the Asset browser.
+@derive(Copy, Eq)
+pub enum CatalogSource {
+    /// Props browses stock VPK props and scenery.
+    Props,
+    /// Characters browses heroes, modded models, gear, and NPCs.
+    Characters,
+    /// Lights browses custom lights, plumes, and fog volumes.
+    Lights,
+}
+
+/// key returns the source identifier matching scene_page.py.
+pub fn CatalogSource.key(source: CatalogSource) -> str {
+    match source {
+        .Props => "props",
+        .Characters => "characters",
+        .Lights => "lights",
+    }
+}
+
+/// CatalogEntry holds metadata for one stock or modded asset tile.
+@derive(Eq)
+pub struct CatalogEntry {
+    /// id uniquely identifies the catalog model.
+    pub id: u64,
+    /// name is the display name shown beneath the tile.
+    pub name: str,
+    /// model is the internal VPK model path.
+    pub model: str,
+    /// category is the prop category or character subcategory.
+    pub category: str,
+    /// alias is the optional internal alias shown in the detail label.
+    pub alias: str = "",
+    /// mod_pack names the source mod pack when not stock.
+    pub mod_pack: str = "",
+    /// is_favorite reports whether this asset is starred.
+    pub is_favorite: bool = false,
+}
+
+/// TileGridLayout holds computed tile dimensions and scrollheight matching scene_page._redraw_tile_grid.
+@derive(Copy, Eq)
+pub struct TileGridLayout {
+    /// cols is the number of tiles per row (minimum 3).
+    pub cols: i64,
+    /// tile_w is the device-pixel width of each tile.
+    pub tile_w: i64,
+    /// tile_h is the device-pixel height of each tile.
+    pub tile_h: i64,
+    /// thumb_sz is the device-pixel thumbnail square side length.
+    pub thumb_sz: i64,
+    /// rows is the total number of rows needed for item_count tiles.
+    pub rows: i64,
+    /// total_height is the canvas scrollregion height in device pixels.
+    pub total_height: i64,
+}
+
+/// FilterComboSpec describes the category dropdown values and enabled state for a CatalogSource.
+@derive(Eq)
+pub struct FilterComboSpec {
+    /// is_enabled reports whether the dropdown accepts selection.
+    pub is_enabled: bool,
+    /// selected holds the normalized active filter label.
+    pub selected: str,
+    /// choices holds the allowed dropdown labels.
+    pub choices: Vec<str>,
+}
+
+/// FavoriteButtonView describes the text and enabled state of the Favorite button.
+@derive(Eq)
+pub struct FavoriteButtonView {
+    /// label is "★ Favorited" or "☆ Favorite".
+    pub label: str,
+    /// is_enabled reports whether the button can be clicked.
+    pub is_enabled: bool,
+}
+
+/// ScrollbarThumbSpan holds the vertical offset and height of the catalog grid scrollbar thumb.
+@derive(Copy, Eq)
+pub struct ScrollbarThumbSpan {
+    /// is_visible is false when all content fits in the viewport.
+    pub is_visible: bool,
+    /// y0 is the top coordinate of the thumb in pixels.
+    pub y0: f64,
+    /// y1 is the bottom coordinate of the thumb in pixels.
+    pub y1: f64,
+}
+
+/// compute_tile_grid computes the tile grid layout matching scene_page._redraw_tile_grid.
+pub fn compute_tile_grid(canvas_width: i64, item_count: u64, scale: f64) -> TileGridLayout {
+    // Compute padding, usable width, column count, and tile dimensions.
+    let width = std.num.max(canvas_width, dolly_ui.px(scale, 520.0))
+    let pad = dolly_ui.px(scale, 8.0)
+    let gap = dolly_ui.px(scale, 8.0)
+    let usable = std.num.max(dolly_ui.px(scale, 200.0), width - 2 * pad)
+    let cols = std.num.max(3i64, usable / dolly_ui.px(scale, 108.0))
+    let tile_w = std.num.max(dolly_ui.px(scale, 86.0), (usable - gap * (cols - 1)) / cols)
+    let tile_h = dolly_ui.px(scale, 110.0)
+    let thumb_sz = dolly_ui.px(scale, 70.0)
+
+    // Compute row count and total scrollregion height.
+    if item_count == 0 {
+        return TileGridLayout { cols, tile_w, tile_h, thumb_sz, rows: 0, total_height: dolly_ui.px(scale, 100.0) }
+    }
+    let count = item_count.to_i64()
+    let rows = (count + cols - 1) / cols
+    let raw_h = pad * 2 + rows * tile_h + std.num.max(0i64, rows - 1) * gap
+    let total_height = std.num.max(raw_h, dolly_ui.px(scale, 120.0))
+    TileGridLayout { cols, tile_w, tile_h, thumb_sz, rows, total_height }
+}
+
+/// scrollbar_thumb_span computes the custom catalog scrollbar thumb matching scene_page._draw_grid_vbar.
+pub fn scrollbar_thumb_span(height: i64, first_raw: f64, last_raw: f64) -> ScrollbarThumbSpan {
+    // Clamp the visible range and hide the thumb when content fills the viewport.
+    let first = std.num.clamp(first_raw, 0.0, 1.0)
+    let last = std.num.clamp(last_raw, first, 1.0)
+    if last - first >= 0.999 {
+        return ScrollbarThumbSpan { is_visible: false, y0: 0.0, y1: 0.0 }
+    }
+
+    // Compute padded thumb span and bounds inside the track.
+    let h = std.num.max(height, 20i64).to_f64()
+    let pad = 2.0
+    let track_h = std.num.max(1.0, h - 2.0 * pad)
+    let span = std.num.max(24.0, (last - first) * track_h)
+    let y0 = pad + first * (track_h - span) / std.num.max(1e-6, 1.0 - (last - first))
+    let y1 = std.num.min(h - pad, y0 + span)
+    ScrollbarThumbSpan { is_visible: true, y0, y1 }
+}
+
+/// format_asset_label formats the selected catalog caption matching scene_page._format_asset_label.
+pub fn format_asset_label(entry: CatalogEntry) -> str {
+    let base = if entry.alias != "" { "${entry.name} · Internal name: ${entry.alias}" } else { entry.name.clone() }
+    if entry.mod_pack != "" { "$base · Mod: ${entry.mod_pack}" } else { base }
+}
+
+/// format_light_asset_label formats the selected light tile caption matching scene_page._grid_click.
+pub fn format_light_asset_label(label: str) -> str {
+    if label == PLUME_LABEL {
+        "Volumetric plume"
+    } else if label == FOG_VOLUME_LABEL {
+        "Localized fog volume"
+    } else {
+        "$label light"
+    }
+}
+
+/// catalog_status_text formats the catalog trailing status matching scene_page.refresh_catalog.
+pub fn catalog_status_text(total: u64, shown: u64, message: str) -> str {
+    if message != "" { return message.clone() }
+    "${dolly_ui.shell.grouped(total.to_i64())} models · $shown shown"
+}
+
+/// filter_combo_spec returns dropdown choices and normalized selection matching scene_page._sync_category_styles.
+pub fn filter_combo_spec(source: CatalogSource, prop_category: str, char_subcategory: str) -> FilterComboSpec {
+    match source {
+        .Lights => FilterComboSpec { is_enabled: false, selected: "All lights", choices: ["All lights"] },
+        .Characters => {
+            let choices: Vec<str> = [item.clone() for item in CHARACTER_SUBCATEGORIES]
+            let selected = if choices.contains(char_subcategory) { char_subcategory.clone() } else { "Heroes" }
+            FilterComboSpec { is_enabled: true, selected, choices }
+        },
+        .Props => {
+            let choices: Vec<str> = [item.clone() for item in PROP_CATEGORY_FILTERS]
+            let selected = if choices.contains(prop_category) { prop_category.clone() } else { "All" }
+            FilterComboSpec { is_enabled: true, selected, choices }
+        },
+    }
+}
+
+/// favorite_button_view computes Favorite button label and state matching scene_page._sync_favorite_button.
+pub fn favorite_button_view(source: CatalogSource, selected: Option<CatalogEntry>) -> FavoriteButtonView {
+    if source == .Lights {
+        return FavoriteButtonView { label: "☆ Favorite", is_enabled: false }
+    }
+    let .Some(entry) = selected else {
+        return FavoriteButtonView { label: "☆ Favorite", is_enabled: false }
+    }
+    let label = if entry.is_favorite { "★ Favorited" } else { "☆ Favorite" }
+    FavoriteButtonView { label, is_enabled: true }
+}
+
+/// filter_catalog_entries filters entries by category and search query, capped at MAX_CATALOG_ROWS.
+pub fn filter_catalog_entries(entries: [CatalogEntry], category: str, query: str) -> Vec<CatalogEntry> {
+    // Normalize query once and filter matching entries in source order.
+    let needle = dolly_ui.pages.trim_lower(query)
+    let out: Vec<CatalogEntry> = []
+    for entry in entries {
+        if out.len() >= MAX_CATALOG_ROWS { break }
+        let cat_ok = if category == "" || category == "All" {
+            true
+        } else if category == "Favorites" {
+            entry.is_favorite
+        } else {
+            entry.category == category
+        }
+        if !cat_ok { continue }
+        if needle == "" {
+            out.push(entry.clone())
+            continue
+        }
+        let hay = std.text.lower("${entry.name} ${entry.model} ${entry.alias} ${entry.mod_pack}")
+        if hay.contains(needle) { out.push(entry.clone()) }
+    }
+    out
+}
+
+/// light_label_for_type maps an internal light type id to its display label matching vpk_thumbnails.LIGHT_LABELS.
+pub fn light_label_for_type(light_type: str) -> str {
+    match std.text.lower(light_type) {
+        "omni" => "Omni",
+        "spot" => "Spot",
+        "directional" => "Directional",
+        "ortho" => "Ortho",
+        "barn" => "Barn",
+        _ => "Light",
+    }
+}
+
+/// light_type_for_label maps a display label back to its internal light type id.
+pub fn light_type_for_label(label: str) -> str {
+    match label {
+        "Omni" => "omni",
+        "Spot" => "spot",
+        "Directional" => "directional",
+        "Ortho" => "ortho",
+        "Barn" => "barn",
+        _ => "spot",
+    }
+}

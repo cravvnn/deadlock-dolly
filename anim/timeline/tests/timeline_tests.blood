@@ -1,0 +1,272 @@
+namespace dolly_anim.timeline
+
+/// REFUSALS pairs saved timelines with the reference's error text.
+priv const REFUSALS: [(str, str); 55] = [
+    ("[]", "Anim timeline must hold only duration_s, loop, clips, poses, moves, fx and constraints"),
+    ("{\"tracks\":[]}", "Anim timeline must hold only duration_s, loop, clips, poses, moves, fx and constraints"),
+    ("{\"clips\":\"nope\"}", "Anim timeline clips must be a list"),
+    ("{\"poses\":{}}", "Anim timeline poses must be a list"),
+    ("{\"moves\":null}", "Anim timeline moves must be a list"),
+    ("{\"duration_s\":0.5,\"clips\":[{\"uid\":7,\"clip_id\":9}]}", "Anim timeline duration must be between 1 and 300"),
+    ("{\"duration_s\":301}", "Anim timeline duration must be between 1 and 300"),
+    ("{\"duration_s\":\"a\"}", "Anim timeline duration must be a finite number"),
+    ("{\"loop\":1}", "Anim timeline loop must be true or false"),
+    ("{\"clips\":[{\"clip_id\":9}]}", "Anim timeline clip 0 uid must name a placed object"),
+    ("{\"clips\":[{\"uid\":0,\"clip_id\":9}]}", "Anim timeline clip 0 uid must name a placed object"),
+    ("{\"clips\":[{\"uid\":7}]}", "Anim timeline clip 0 needs a clip path or a non-zero clip_id"),
+    ("{\"clips\":[{\"uid\":7,\"clip_id\":0}]}", "Anim timeline clip 0 needs a clip path or a non-zero clip_id"),
+    ("{\"clips\":[{\"uid\":1.5,\"clip_id\":9}]}", "Anim timeline clip 0 uid must name a placed object"),
+    ("{\"clips\":[{\"uid\":7,\"clip_id\":9,\"start_s\":-1}]}", "Anim timeline clip 0 start must be between 0 and 300"),
+    ("{\"clips\":[{\"uid\":7,\"clip_id\":9,\"start_s\":null}]}", "Anim timeline clip 0 start must be a finite number"),
+    ("{\"clips\":[{\"uid\":7,\"clip_id\":9,\"duration_s\":0.01}]}", "Anim timeline clip 0 duration must be between 0.05 and 300"),
+    ("{\"clips\":[{\"uid\":7,\"clip_id\":9,\"speed\":9}]}", "Anim timeline clip 0 speed must be between 0.25 and 2"),
+    ("{\"clips\":[{\"uid\":7,\"clip_id\":9,\"trim_in_s\":-0.5}]}", "Anim timeline clip 0 trim must be between 0 and 3600"),
+    ("{\"clips\":[{\"uid\":7,\"clip_id\":9,\"loop\":1}]}", "Anim timeline clip 0 loop must be true or false"),
+    ("{\"clips\":[{\"uid\":7,\"clip_id\":9,\"extra\":1}]}",
+     "Anim timeline clip 0 must hold only uid, clip_id, path, start_s, duration_s, trim_in_s, speed, loop, in_place, mask, additive, additive_ref, weight"),
+    ("{\"clips\":[{\"uid\":7,\"clip_id\":9,\"mask\":\"legs\"}]}", "Anim timeline clip 0 mask must be one of full, upper, lower, arms, head"),
+    ("{\"clips\":[{\"uid\":7,\"clip_id\":9,\"additive\":1}]}", "Anim timeline clip 0 additive must be true or false"),
+    ("{\"clips\":[{\"uid\":7,\"clip_id\":9,\"additive_ref\":\"x\"}]}", "Anim timeline clip 0 additive_ref must be one of bind, clip_first_frame, identity"),
+    ("{\"clips\":[{\"uid\":7,\"clip_id\":9,\"weight\":1.5}]}", "Anim timeline clip 0 weight must be between 0 and 1"),
+    ("{\"clips\":[{\"uid\":7,\"clip_id\":9,\"path\":\"a/b.vnmclip_c\"}]}", "Anim timeline clip 0 clip_id does not match its path"),
+    ("{\"clips\":[{\"uid\":7,\"path\":\"a.txt\"}]}", "A clip must be a stock .vnmclip_c path"),
+    ("{\"poses\":[{\"uid\":7}]}", "Anim timeline pose 0 time must be a finite number"),
+    ("{\"poses\":[{\"uid\":7,\"time_s\":301}]}", "Anim timeline pose 0 time must be between 0 and 300"),
+    ("{\"poses\":[{\"uid\":7,\"time_s\":1,\"easing\":\"bounce\"}]}", "Anim timeline pose 0 easing must be one of linear, smooth, step"),
+    ("{\"poses\":[{\"uid\":7,\"time_s\":1,\"pose\":{\"preset\":\"idle\",\"root_pos\":[1,0,0]}}]}",
+     "Anim timeline pose 0 pose holds only controls, bones, hands, face, extras, face_expr, face_lr, ik, root_pos and root_rot"),
+    ("{\"poses\":[{\"uid\":7,\"time_s\":1,\"extra\":1}]}", "Anim timeline pose 0 must hold only uid, time_s, easing, pose, cloth, bezier"),
+    ("{\"poses\":[{\"uid\":7,\"time_s\":1,\"bezier\":\"ease\"}]}", "Anim timeline pose 0 bezier must hold x1, y1, x2 and y2"),
+    ("{\"poses\":[{\"uid\":7,\"time_s\":1},{\"uid\":7,\"time_s\":1}]}", "Anim timeline holds two keys at one time for one object"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1}]}", "Anim timeline move 0 position must hold three numbers"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0]}]}", "Anim timeline move 0 angles must hold three numbers"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[2000000,0,0],\"angles\":[0,0,0]}]}", "Anim timeline move 0 position must be between -1e+06 and 1e+06"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,100001,0]}]}", "Anim timeline move 0 angles must be between -100000 and 100000"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"scale\":0}]}", "Anim timeline move 0 scale must be between 0.05 and 20"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"visible\":1}]}", "Anim timeline move 0 visible must be true or false"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"intensity\":1}]}",
+     "Anim timeline move 0 light keys carry both intensity and color"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"color\":[1,1,1]}]}",
+     "Anim timeline move 0 light keys carry both intensity and color"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"intensity\":-1,\"color\":[1,1,1]}]}",
+     "Anim timeline move 0 intensity must be between 0 and 100"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"intensity\":1,\"color\":[2,1,1]}]}",
+     "Anim timeline move 0 color must be between 0 and 1"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"intensity\":1,\"color\":\"red\"}]}",
+     "Anim timeline move 0 color must be red, green and blue"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"radius\":20}]}",
+     "Anim timeline move 0 light keys carry radius and both cones together"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"intensity\":1,\"color\":[1,1,1],\"radius\":20}]}",
+     "Anim timeline move 0 light keys carry radius and both cones together"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"intensity\":1,\"color\":[1,1,1],\"radius\":1,\"inner_cone\":1,\"outer_cone\":1}]}",
+     "Anim timeline move 0 radius must be between 16 and 16384"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"softness\":0.5}]}", "Anim timeline move 0 softness belongs on a light key"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"intensity\":1,\"color\":[1,1,1],\"softness\":2}]}",
+     "Anim timeline move 0 softness must be between 0 and 1"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"bezier\":[1.1,0,1,1]}]}", "Anim timeline move 0 bezier must be between 0 and 1"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"bezier\":[0,-0.6,1,1]}]}",
+     "Anim timeline move 0 bezier must be between -0.5 and 1.5"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"bezier\":[0,0,1]}]}", "Anim timeline move 0 bezier must hold x1, y1, x2 and y2"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0],\"bezier\":[0,0,1,null]}]}", "Anim timeline move 0 bezier must be a finite number"),
+    ("{\"moves\":[{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0]},{\"uid\":7,\"time_s\":1,\"position\":[0,0,0],\"angles\":[0,0,0]}]}",
+     "Anim timeline holds two keys at one time for one object"),
+]
+
+/// refusal returns the message of a refused timeline, or an empty text.
+priv fn refusal(text: str) -> str fails { std.json.Bad } {
+    let value = std.json.Value.parse(text)?
+    try {
+        let _ = Timeline.from_json(value)?
+        ""
+    } catch { TimelineError { message } => message }
+}
+
+/// passes checks cases against the reference's results.
+priv fn passes(cases: [str]) needs { std.r#test.Asserts } fails { std.json.Bad } {
+    for text in cases { assert verdict(text)? == "" }
+}
+
+/// prop returns a placed object that is not a light.
+priv fn prop(uid: u32) -> StageObject { StageObject { uid, look: Look { visible: .Some(true) } } }
+
+/// with_moves returns a timeline with move keys of one object, spaced by a tenth of a second.
+priv fn with_moves(uid: u32, total: u64) -> Timeline {
+    let out = Timeline { duration: 60.0 }
+    for at in 0..total { out.moves.push(MoveKey { uid, time: dolly_anim.rounded(at.to_f64() * 0.1, 4), look: Look {} }) }
+    out
+}
+
+/// message_of returns the message of a refused edit, or an empty text.
+priv fn message_of<T>(result: std.Result<T, TimelineError>) -> str { if result is .Err(error) { error.message.clone() } else { "" } }
+
+test "saved timelines match the reference" {
+    passes([case_validate(), case_ends(), case_duration(), case_retime(), case_prune(), case_cues(), case_cons()])?
+}
+
+test "strip edits match the reference" { passes([case_add(), case_delstrip(), case_plan(), case_chain(), case_paste(), case_offset()])? }
+
+test "key edits match the reference" {
+    passes([case_cappose(), case_capmove(), case_movekey(), case_easing(), case_bezier(), case_delkey(), case_clearcloth(), case_clearmoves()])?
+    passes([case_reverse(), case_space(), case_scale(), case_channel(), case_face()])?
+}
+
+test "playback matches the reference" { passes([case_look(), case_cloths(), case_poseat(), case_layers(), case_offsets(), case_bake()])? }
+
+test "blocks match the reference" { passes([case_pack(), case_unpack()])? }
+
+test "a wrong result does not pass" {
+    let changed = case_ends().replace("\"op\":\"ends\"", "\"op\":\"validate\"")
+    assert verdict(changed)? != ""
+}
+
+test "refusals match the reference" {
+    for (text, message) in REFUSALS { assert refusal(text)? == message }
+}
+
+test "an empty timeline has default settings" {
+    let empty = Timeline.from_json(std.json.Value.parse("{\"duration_s\":20,\"loop\":false}")?)?
+    assert empty == Timeline {}
+    assert empty.to_json()?.encode() == "{}"
+    assert empty.with_duration(20.0)? == Timeline {}
+}
+
+test "a stray reference is dropped from a strip that is not additive" {
+    let saved = "{\"clips\":[{\"uid\":7,\"clip_id\":9,\"additive_ref\":\"identity\"}]}"
+    let timeline = Timeline.from_json(std.json.Value.parse(saved)?)?
+    assert timeline.strips[0].additive is .None
+    assert timeline.strips[0].flags() == 3
+}
+
+test "every list has the limit of the block" {
+    // Go one past each limit.
+    let long = with_moves(9, 257)
+    assert message_of(try long.checked()) == "Anim timeline holds at most 256 moves"
+    let strips = Timeline { strips: [Strip { uid: 7, clip_id: 1 } for _ in 0..65] }
+    assert message_of(try strips.checked()) == "Anim timeline holds at most 64 clips"
+    let poses = Timeline { poses: [PoseKey { uid: 7, time: at.to_f64(), pose: dolly_anim.rig.Pose {} } for at in 0..129] }
+    assert message_of(try poses.checked()) == "Anim timeline holds at most 128 poses"
+}
+
+test "a full list of move keys refuses a new key but replaces an old one" {
+    // Every way to add a key stops at 256.
+    let full = with_moves(9, 256).checked()?
+    let look = Look { scale: 2.0 }
+    assert message_of(try full.capture_move(9, 50.0, look, LINEAR)) == "The timeline holds at most 256 move keys"
+    let item = Item.Move { key: MoveKey { uid: 9, time: 50.0, look: look.clone() } }
+    assert message_of(try full.paste([item], 0.0, .Fixed)) == "The timeline holds at most 256 move keys"
+
+    // Replacing one keeps its ease.
+    let (replaced, at) = full.capture_move(9, 0.3004, look, LINEAR)?
+    assert at == 3
+    assert replaced.moves.len() == 256
+    assert replaced.moves[3].look.scale == 2.0
+    assert replaced.moves[3].ease == SMOOTH
+}
+
+test "a bake of root motion stops at 256 move keys" {
+    // Leave room for five keys on another object.
+    let strip = Strip { uid: 3, clip_id: 7 * 3 * 5 + 1, duration: 8.0, in_place: false }
+    let crowded = Timeline { strips: [strip], ..with_moves(9, 251) }
+    let closely = BakeSettings { rate: 12.0, distance: 0.0, turn: 0.0 }
+    let (baked, written) = crowded.bake_motion(0, Look {}, SwayMotion {}, closely)?
+    assert written == 5
+    assert baked.moves.len() == 256
+    assert baked.moves[255].time == 8.0
+    assert baked.strips[0].in_place
+
+    // One key is not enough for a movement.
+    let packed = Timeline { strips: crowded.strips.clone(), ..with_moves(9, 255) }
+    assert message_of(try packed.bake_motion(0, Look {}, SwayMotion {}, closely)) == "Timeline already has 256 Move keys"
+}
+
+test "a constraint bake fits beside other move keys" {
+    // The bake lowers its rate to the 56 keys that are left.
+    let timeline = with_moves(9, 200).checked()?
+    let times = dolly_anim.constraints.bake_times(0.0, 10.0, 30.0, 200)?
+    assert times.len() == 56
+    for time in times { timeline = timeline.capture_move(5, time, Look {}, LINEAR)?.0 }
+    assert timeline.moves.len() == MAX_MOVE_KEYS
+}
+
+test "pose keys share 2048 rows" {
+    let bones: Vec<dolly_anim.rig.BonePose> = []
+    for at in 0..64 {
+        bones.push(dolly_anim.rig.BonePose { key: dolly_anim.rig.BoneKey.of_name("bone_$at")?, angles: dolly_anim.cinema.Angles { yaw: 5.0 } })
+    }
+    let pose = dolly_anim.rig.Pose { bones }
+    let fits = Timeline { poses: [PoseKey { uid: 7, time: at.to_f64(), pose: pose.clone() } for at in 0..32] }
+    assert fits.checked()?.poses.len() == 32
+    fits.poses.push(PoseKey { uid: 7, time: 40.0, pose: dolly_anim.rig.Pose {}, cloth: .Some(dolly_anim.rig.Cloth {}) })
+    assert message_of(try fits.checked()) == "Anim timeline pose keys hold too many bones"
+}
+
+test "a chain at the end of the longest timeline has no room" {
+    let full = Timeline { duration: 300.0, strips: [Strip { uid: 3, clip_id: 1, duration: 300.0 }] }
+    assert full.plan_chain(3, 1.0, 0.0, .None) is .None
+    assert message_of(try full.chain_strip(Strip { uid: 3, clip_id: 2 }, 0.0, .None)) == "The timeline ends at 300 s; there is no room to chain"
+}
+
+test "a chained character does not jump between strips" {
+    // Let a travelling clip hand over to a turning one and back.
+    let run = Strip { uid: 3, clip_id: 1, in_place: false }
+    let turn = Strip { uid: 3, clip_id: 8, start: 0.85, looping: false, in_place: false }
+    let timeline = Timeline { strips: [run, turn, Strip { start: 1.7, ..run.clone() }] }
+
+    // Follow it in small steps.
+    let (last, worst) = (Ground {}, 0.0f64)
+    for step in 0..700 {
+        let now = shown(timeline, step.to_f64() * 0.005)
+        if step > 0 { worst = std.num.max(worst, std.f64.hypot(now.x - last.x, now.y - last.y)) }
+        last = now
+    }
+    assert worst < 1.5
+    assert std.f64.hypot(last.x, last.y) > 40.0
+    assert shown(timeline, 3.0) == shown(timeline, 9.0)
+}
+
+/// shown returns where the strips show character 3 at a time.
+priv fn shown(timeline: Timeline, t: f64) -> Ground {
+    let out = Ground {}
+    for layer in timeline.layers_at(3, t) {
+        let place = timeline.chain_offset(layer.at, SwayMotion {}).then(SwayMotion {}.moved(timeline.strips[layer.at], layer.clip_time))
+        out = Ground { x: out.x + place.x * layer.weight, y: out.y + place.y * layer.weight, yaw: out.yaw + place.yaw * layer.weight }
+    }
+    out
+}
+
+test "no more than six strips act at once" {
+    let strips = [Strip { uid: 3, clip_id: 1, start: at.to_f64() * 0.1, duration: 5.0 } for at in 0..8]
+    let layers = (Timeline { strips }).layers_at(3, 2.0)
+    assert [layer.at for layer in layers] == [2, 3, 4, 5, 6, 7]
+}
+
+test "a clock wraps and a seek does not" {
+    assert wrapped_time(12.5, 10.0, true) == 2.5
+    assert wrapped_time(-2.5, 10.0, true) == 7.5
+    assert wrapped_time(12.5, 10.0, false) == 10.0
+    assert wrapped_time(std.f64.NAN, 10.0, true) == 0.0
+    assert seek_time(10.0, 10.0, true) == 10.0
+    assert seek_time(12.5, 10.0, true) == 2.5
+}
+
+test "an edit refuses a time that is not a number" {
+    let timeline = with_moves(9, 2)
+    assert message_of(try timeline.with_duration(std.f64.NAN)) == "Timeline duration must be a finite number"
+    assert message_of(try timeline.capture_move(9, std.f64.NAN, Look {}, LINEAR)) == "Move key time must be a finite number"
+    assert message_of(try timeline.paste([], std.f64.INFINITY, .Fixed)) == "Paste offset must be a finite number"
+    assert timeline.plan_chain(9, std.f64.NAN, std.f64.NAN, .Some(std.f64.NAN)) is .Some(_)
+}
+
+test "a strip whose length is not a number does not stop a chain" {
+    // The run at the playhead would go on forever if such a strip always came next.
+    let broken = Strip { uid: 3, clip_id: 2, duration: std.f64.NAN }
+    let timeline = Timeline { strips: [Strip { uid: 3, clip_id: 1 }, broken] }
+    assert timeline.plan_chain(3, 1.0, 0.0, .Some(0.5)) is .Some(_)
+}
+
+test "changing one number of an old light key gives it a whole shape" {
+    let key = MoveKey { uid: 9, time: 0.0, look: Look { light: .Some(Light {}) } }
+    let timeline = (Timeline { moves: [key] }).with_channel(0, .Radius, 50.0)?
+    let .Some(light) = timeline.moves[0].look.light else { fail invalid("no light") }
+    assert light.shape == .Some(LightShape { radius: 50.0 })
+}

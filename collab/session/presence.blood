@@ -1,0 +1,80 @@
+namespace dolly_collab
+
+/// PRESENCE_INTERVAL_S is the shortest time between two presence messages.
+priv const PRESENCE_INTERVAL_S: f64 = 1.0 / 15.0
+
+/// DRAG_KEEPALIVE_S is how often presence renews the lock of an object that holds still, well within LOCK_TTL_MS.
+priv const DRAG_KEEPALIVE_S: f64 = 5.0
+
+/// PresenceRule says when to send presence.
+@derive(Copy, Eq)
+priv enum PresenceRule {
+    /// IfDue sends changes, not too often.
+    IfDue,
+    /// Always sends at once.
+    Always,
+}
+
+/// clean_activity trims an activity and names an empty one.
+priv fn clean_activity(text: str) -> str {
+    let clean = clamp_string(json_from_text(text), MAX_ACTIVITY_CHARS, "")
+    if clean.is_empty() { "Idle" } else { clean }
+}
+
+/// set_selected tells others which object is selected. Zero means none.
+pub fn CollabSession.set_selected(mut session: CollabSession, uid: u64) { session.room.selected_uid = uid }
+
+/// set_activity tells others what the user is doing.
+pub fn CollabSession.set_activity(mut session: CollabSession, text: str) { session.room.activity = clean_activity(text) }
+
+/// set_camera tells others where the camera is. A pose with a number that is not finite is ignored.
+pub fn CollabSession.set_camera(mut session: CollabSession, pose: [f64; 7]) { if clean_pose(pose) is .Some(clean) { session.room.camera = .Some(clean) } }
+
+/// set_playback tells others what the user's own timeline is doing. Times out of range move into it.
+pub fn CollabSession.set_playback(mut session: CollabSession, playback: Playback) {
+    session.playback = Playback { playhead_s: timeline_seconds(playback.playhead_s), duration_s: timeline_seconds(playback.duration_s), ..playback }
+}
+
+/// timeline_seconds moves a time into the range of a timeline.
+priv fn timeline_seconds(seconds: f64) -> f64 { if seconds.is_finite() { std.f64.clamp(seconds, 0.0, MAX_TIMELINE_SECONDS) } else { 0.0 } }
+
+/// local_presence returns what the user shows of themselves.
+/// A follower has no camera of their own, and somebody else's timeline is not playing here.
+priv fn local_presence(session: CollabSession) -> Presence {
+    let room: view Room = session.room
+    Presence {
+        pose: if room.follow_peer_id == 0 { room.camera } else { .None },
+        selected_uid: room.selected_uid,
+        dragging_uid: if room.drag is .Some(drag) { drag.uid } else { 0 },
+        follow_peer_id: room.follow_peer_id,
+        activity: room.activity.clone(),
+        playback: if room.mirror.is_some() { Playback {} } else {
+            Playback {
+                playhead_s: round_decimals(session.playback.playhead_s, 3), duration_s: round_decimals(session.playback.duration_s, 3), ..session.playback
+            }
+        },
+    }
+}
+
+/// presence_due_at returns when presence has to go out, or none while the user holds still.
+priv fn presence_due_at(session: CollabSession) -> Option<f64> {
+    if !session.is_online() { return .None }
+    if session.room.sent != .Some(local_presence(session)) { return .Some(session.room.sent_at + PRESENCE_INTERVAL_S) }
+    if session.room.drag.is_some() { .Some(session.room.sent_at + DRAG_KEEPALIVE_S) } else { .None }
+}
+
+/// send_presence tells the room what the user shows of themselves.
+priv fn send_presence(mut session: CollabSession, now: Moment, rule: PresenceRule) {
+    // Holding still sends nothing.
+    if !session.is_online() { return }
+    if rule == .IfDue {
+        let .Some(due_at) = presence_due_at(session) else { return }
+        if now.seconds < due_at { return }
+    }
+
+    // Remember what went out.
+    let presence = local_presence(session)
+    send_text(mut session, presence_message(presence, session.display_name))
+    session.room.sent = .Some(move presence)
+    session.room.sent_at = now.seconds
+}

@@ -1,0 +1,34 @@
+namespace dolly_replay.index
+
+/// DEFAULT_CACHE_BYTES is how many bytes of entity values a cache keeps unless the caller wants another limit.
+pub const DEFAULT_CACHE_BYTES: u64 = 0x2000000
+
+/// Cache keeps what one reader of an index has decoded, so that it need not decode it again. A cache fits one index only.
+pub struct Cache {
+    /// limit is how many bytes of chunks to keep.
+    priv limit: u64,
+    /// size is how many it keeps now.
+    priv size: u64 = 0,
+    /// chunks maps the number of a chunk to its bytes after decompression. The oldest comes first.
+    priv chunks: Map<u32, Vec<u8>> = Map.new<u32, Vec<u8>>(),
+    /// baselines holds the first values of entities. A diff needs them for the entities that it creates.
+    pub baselines: Baselines = Baselines {},
+}
+
+/// new returns an empty cache. It keeps the last chunk even if that alone is larger than the limit.
+pub fn Cache.new(limit: u64 = DEFAULT_CACHE_BYTES) -> Cache { Cache { limit } }
+
+/// load_chunk makes sure that a cache has a chunk.
+priv fn load_chunk(mut c: Cache, ix: Index, chunk: u32) fails { IndexError } {
+    // Decompress it.
+    if c.chunks.contains(chunk) { return }
+    let bytes = dolly_replay.snappy.decode(ix.chunks[chunk.to_u64()], 0xFFFFFFFF) catch { _ => fail IndexError { cause: .Damaged } }
+    c.size += bytes.len()
+    c.chunks.insert(chunk, bytes)
+
+    // Drop the oldest ones.
+    while c.size > c.limit && c.chunks.len() > 1 {
+        let oldest = c.chunks.keys_view()[0]
+        if c.chunks.shift_remove(oldest) is .Some(dropped) { c.size -= dropped.len() }
+    }
+}

@@ -1,0 +1,143 @@
+namespace dolly_ui.sound_browser
+
+/// view_of returns the lanes with some clips, from a time on. A second is 100 pixels wide.
+priv fn view_of(move clips: Vec<TrackClip>, start: f64) -> TrackView {
+    let view = sample_view(StageTrack { clips })
+    view.start = start
+    view.span = 10.0
+    view
+}
+
+/// edges returns the left and right edges of the first clip on a lane.
+priv fn edges(view: TrackView, lane: u64) -> Option<(f64, f64)> {
+    let clips = (view.layout() ?? no_layout()).lanes[lane].clips
+    if clips.is_empty() { .None } else { .Some((clips[0].rect.left, clips[0].rect.right)) }
+}
+
+test "new lanes show 16 seconds from the start" {
+    let view = TrackView.new(1.0)
+    assert view.playhead() == 0.0 && view.window() == (0.0, 16.0) && MixSettings {} == MixSettings { is_exported: false, exports_stems: false }
+    assert (sample_view(sample_track()).layout() ?? no_layout()).bar.bottom + 4.0 == TRACK_HEIGHT
+}
+
+test "a clip at the edge of the view shows once it is wide enough" {
+    // Show at least half a second of music, and more than 2 pixels.
+    assert edges(view_of([sample_clip(1, .Music, 1.0, 0.2)], 0.0), 0) == .Some((232.0, 282.0))
+    assert edges(view_of([sample_clip(1, .Music, 9.955, 1.0)], 0.0), 0).is_some() && edges(view_of([sample_clip(1, .Music, 9.965, 1.0)], 0.0), 0).is_none()
+
+    // Show the end of a line that starts before the view.
+    assert edges(view_of([sample_clip(1, .Voice, 0.0, 2.025)], 2.0), 1).is_some() && edges(view_of([sample_clip(1, .Voice, 0.0, 2.015)], 2.0), 1).is_none()
+
+    // Show the start of a line that ends behind it.
+    assert edges(view_of([sample_clip(1, .Voice, 11.975, 2.0)], 2.0), 1).is_some() && edges(view_of([sample_clip(1, .Voice, 11.985, 2.0)], 2.0), 1).is_none()
+    assert edges(view_of([sample_clip(1, .Voice, 9.0, 3.0)], 0.0), 1) == .Some((1032.0, 1131.0))
+}
+
+test "the last time on the ruler moves to the left of its line" {
+    // Leave 22 pixels for the text.
+    let clips: Vec<TrackClip> = [sample_clip(1, .Voice, 0.0, 12.0)]
+    let near = (view_of(clips.clone(), 0.225).layout() ?? no_layout()).ticks
+    let far = (view_of(clips, 0.215).layout() ?? no_layout()).ticks
+    assert near[near.len() - 1].text == "10s" && !near[near.len() - 1].is_left && far[far.len() - 1].is_left
+}
+
+test "a ghost and the scroll thumb stay inside their lanes" {
+    // Leave a margin at the left.
+    let view = sample_view(sample_track())
+    view.show_ghost(.Some(DropGhost { bus: .Voice, start: 0.0, duration: 1.0 }))
+    assert ((view.layout() ?? no_layout()).lanes[1].ghost ?? square(0.0, 0.0, 0.0)).left == 133.0
+
+    // Keep the thumb 24 pixels wide for a long track.
+    let long = sample_view(StageTrack { clips: [sample_clip(1, .Voice, 0.0, 1000.0)] })
+    long.span = 3.0
+    let thumb = (long.layout() ?? no_layout()).thumb
+    assert thumb.left == 134.0 && thumb.right == 154.0
+
+    // Show the playhead at the very end.
+    view.playhead = 10.0
+    assert (view.layout() ?? no_layout()).playhead == .Some(1132.0)
+}
+
+test "the ruler and the lanes include their edges" {
+    let view = sample_view(sample_track())
+    assert view.press(at(132.0, 5.0)) == .Some(.Scrub(0.0)) && view.press(at(1132.0, 5.0)) == .Some(.Scrub(10.0)) && view.press(at(1133.0, 5.0)).is_none()
+    let rows: [(f64, Option<TrackBus>); 6] = [(19.0, .None), (20.0, .Some(.Music)), (56.0, .Some(.Music)), (57.0, .None), (58.0, .Some(.Voice)), (114.0, .Some(.Sfx))]
+    for (y, bus) in rows { assert view.lane_at(y) == bus }
+}
+
+test "a second press forgets the clip of the first one" {
+    let view = sample_view(sample_track())
+    let _ = view.press(at(400.0, 70.0))
+    let _ = view.drag(at(600.0, 70.0))
+    let _ = view.press(at(1000.0, 70.0))
+    assert view.release().is_none()
+}
+
+test "the wheel zooms from the edge of the lanes when the pointer is beside them" {
+    // Point at the left and the right of the lanes.
+    let rows: [(f64, f64); 2] = [(32.0, 3.6), (1232.0, 5.12)]
+    for (x, start) in rows {
+        let view = sample_view(sample_track())
+        view.start = 4.0
+        view.span = 4.0
+        view.zoom(x, true)
+        assert is_near(view.window().0, start) && is_near(view.window().1, 3.28)
+    }
+
+    // Stop at the end of the track.
+    let end = sample_view(sample_track())
+    end.start = 6.0
+    end.span = 4.0
+    end.zoom(132.0, false)
+    assert is_near(end.window().0, 5.12) && is_near(end.window().1, 4.88)
+}
+
+test "a slightly zoomed view stays when the track comes again" {
+    let view = sample_view(sample_track())
+    view.span = 9.8
+    view.show(.Some(sample_track()), 0.0)
+    assert view.window().1 == 9.8
+}
+
+test "a short or unknown line still lowers the music" {
+    // Count at least 0.3 seconds, and 1.8 for an unknown length.
+    let view = sample_view(StageTrack { clips: [sample_clip(1, .Voice, -1.0, 0.1), sample_clip(2, .Voice, 5.0, 0.0), sample_clip(3, .Sfx, 1.0, 1.0)] })
+    assert speech_times(view) == [(0.0, 0.3), (5.0, 6.8)]
+}
+
+test "the music bars follow the song from its start" {
+    // Start the song in the middle.
+    let song = TrackClip { peaks: [0.0, 1.0], ..sample_clip(MAIN_CLIP, .Music, 2.0, 4.0) }
+    let bars = view_of([song.clone()], 0.0).music_bars(song)
+    assert bars[0].x == 332.0 && bars[99].full == 1.0 && bars[100].full == 15.48 && bars[199].full == 15.48
+
+    // Count half a second for a very short one.
+    let hit = TrackClip { duration: 0.2, ..song.clone() }
+    let short = view_of([hit.clone()], 0.0).music_bars(hit)
+    assert short.len() == 25 && short[12].full == 1.0 && short[13].full == 15.48
+}
+
+test "the window starts quiet and stops at the last row" {
+    // Show nothing at first.
+    let fresh = SoundBrowser.new(1.0)
+    assert fresh.inspector().gain == "+0.0 dB"
+
+    // Ignore the row behind the last one in both kinds of list.
+    let talks = ready_browser()
+    let _ = talks.on_list(.Select(2))
+    let sounds = sound_browser()
+    let _ = sounds.on_list(.Select(2))
+    assert talks.detail().subtitle == "2 turns" && sounds.detail().title == "Line 2"
+}
+
+test "a stopped line loses its mark and keeps its waveform" {
+    // Wait at most 2 seconds between two lines.
+    let browser = ready_browser()
+    browser.gap_field = "9"
+    let _ = browser.toggle_play()
+    assert browser.decoded(1, wave_of(1.0)) == [.PlayDecoded { ticket: 1, rest: 2.0 }] && browser.script.layout()[0].is_decoded
+
+    // Stop it.
+    let _ = browser.toggle_play()
+    assert browser.script.playing().is_none() && browser.script.layout()[0].is_decoded
+}

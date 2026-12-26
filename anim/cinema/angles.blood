@@ -1,0 +1,40 @@
+namespace dolly_anim.cinema
+
+/// DEGREE is one degree in radians.
+priv const DEGREE: f64 = std.f64.PI / 180.0
+
+/// Angles is a camera rotation in degrees.
+@derive(Copy, Eq)
+pub struct Angles {
+    /// pitch is the vertical angle, positive when looking down.
+    pub pitch: f64 = 0.0,
+    /// yaw is the horizontal angle.
+    pub yaw: f64 = 0.0,
+    /// roll is the tilt.
+    pub roll: f64 = 0.0,
+}
+
+/// Axes holds the unit vectors of a camera.
+pub struct Axes {
+    /// forward points where the camera looks.
+    pub forward: Vec3,
+    /// right points to the right of the frame.
+    pub right: Vec3,
+    /// up points to the top of the frame.
+    pub up: Vec3,
+}
+
+/// axes returns the unit vectors of a rotation.
+pub fn Angles.axes(angles: Angles) -> Axes {
+    let (sp, cp) = std.f64.sin_cos(angles.pitch * DEGREE)
+    let (sy, cy) = std.f64.sin_cos(angles.yaw * DEGREE)
+    let (sr, cr) = std.f64.sin_cos(angles.roll * DEGREE)
+    Axes {
+        forward: Vec3 { x: cp * cy, y: cp * sy, z: -sp },
+        right: Vec3 { x: -sr * sp * cy + cr * sy, y: -sr * sp * sy - cr * cy, z: -sr * cp },
+        up: Vec3 { x: cr * sp * cy + sr * sy, y: cr * sp * sy - sr * cy, z: cr * cp },
+    }
+}
+
+/// wrap_180 returns the equivalent angle from -180 up to, but not including, 180 degrees.
+pub fn wrap_180(degrees: f64) -> f64 { degrees - 360.0 * std.f64.floor((degrees + 180.0) / 360.0) }

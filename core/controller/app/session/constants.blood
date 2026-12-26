@@ -1,0 +1,168 @@
+namespace dolly_core.controller.app.session
+
+/// DEFAULT_CONSOLE_PORT is the default netcon/vconsole TCP port used for launched sessions.
+pub const DEFAULT_CONSOLE_PORT: u32 = 29090
+
+/// ASPECT_CVAR is the console variable controlling horizontal aspect ratio overrides.
+pub const ASPECT_CVAR: str = "r_aspectratio"
+
+/// STANDARD_ASPECT is the default 16:9 framing aspect ratio.
+pub const STANDARD_ASPECT: f64 = 1.7777777777777777
+
+/// ASPECT_MIN is the lowest supported framing aspect ratio.
+pub const ASPECT_MIN: f64 = 0.5
+
+/// ASPECT_MAX is the highest supported framing aspect ratio.
+pub const ASPECT_MAX: f64 = 4.0
+
+/// MIN_SAFE_SEEK_REPLAY_BUILD is the earliest client build considered safe for far replay seeks.
+pub const MIN_SAFE_SEEK_REPLAY_BUILD: i64 = 6801
+
+/// MIN_SAFE_SEEK_TICK is the lowest demo tick safe to pass to CDemoPlayer::SkipToTick.
+pub const MIN_SAFE_SEEK_TICK: i64 = 1
+
+/// CAMERA_SETTLE_INTERVAL is the delay in seconds between camera settle samples.
+pub const CAMERA_SETTLE_INTERVAL: f64 = 0.02
+
+/// CAMERA_SETTLE_SAMPLES is the number of matching samples required for a settled camera.
+pub const CAMERA_SETTLE_SAMPLES: u64 = 3
+
+/// CAMERA_SETTLE_LIMIT is the maximum number of settle probes before failing.
+pub const CAMERA_SETTLE_LIMIT: u64 = 18
+
+/// CAMERA_POSITION_TOLERANCE is the maximum allowed distance error in world units.
+pub const CAMERA_POSITION_TOLERANCE: f64 = 0.5
+
+/// CAMERA_STABILITY_TOLERANCE is the maximum unit drift allowed between consecutive settle samples.
+pub const CAMERA_STABILITY_TOLERANCE: f64 = 0.2
+
+/// CAMERA_MAX_OFFSET is the largest permitted camera calibration offset per axis.
+pub const CAMERA_MAX_OFFSET: f64 = 256.0
+
+/// CAMERA_HEIGHT_PROBE is the vertical offset probed during camera calibration.
+pub const CAMERA_HEIGHT_PROBE: f64 = 16.0
+
+/// CAMERA_CORRECTION_LIMIT is the maximum number of convergence correction passes.
+pub const CAMERA_CORRECTION_LIMIT: u64 = 12
+
+/// SEEK_SETTLE_INTERVAL is the pause between replay tick checks while settling a seek.
+pub const SEEK_SETTLE_INTERVAL: f64 = 0.01
+
+/// SEEK_SETTLE_SAMPLES is the number of consecutive matching ticks required after a seek.
+pub const SEEK_SETTLE_SAMPLES: u64 = 3
+
+/// SEEK_FORWARD_OVERSHOOT_TICKS bounds acceptable forward overshoot during a seek.
+pub const SEEK_FORWARD_OVERSHOOT_TICKS: i64 = 4
+
+/// SEEK_REPORTED_FORWARD_OVERSHOOT_TICKS bounds forward overshoot when the engine reported a forward skip.
+pub const SEEK_REPORTED_FORWARD_OVERSHOOT_TICKS: i64 = 6
+
+/// CAMERA_DRIFT_LIMIT bounds camera drift in world units before counting a drift sample.
+pub const CAMERA_DRIFT_LIMIT: f64 = 64.0
+
+/// CAMERA_DRIFT_SAMPLES is the number of consecutive drift samples that trigger recovery.
+pub const CAMERA_DRIFT_SAMPLES: u64 = 3
+
+/// NATIVE_PAUSE_TIMEOUT is the default seconds to wait for a paused native camera frame.
+pub const NATIVE_PAUSE_TIMEOUT: f64 = 8.0
+
+/// PRELOAD_INTRO_STALL_SECONDS ends automatic startup early when the hideout intro never begins.
+pub const PRELOAD_INTRO_STALL_SECONDS: f64 = 45.0
+
+/// PRELOAD_STALL_SECONDS ends verified preload waiting after silence without progress or an active job.
+pub const PRELOAD_STALL_SECONDS: f64 = 120.0
+
+/// PRELOAD_MAX_SECONDS is the hard ceiling for an actively progressing verified preload wait.
+pub const PRELOAD_MAX_SECONDS: f64 = 900.0
+
+/// REPLAY_PRESHOW_TIMESCALE accelerates the replay intro before pausing at the ready camera.
+pub const REPLAY_PRESHOW_TIMESCALE: f64 = 10.0
+
+/// SHOT_REPLAY_RESET_SECONDS is the age threshold after which a shot replay may be reset.
+pub const SHOT_REPLAY_RESET_SECONDS: f64 = 120.0
+
+/// SHOT_REPLAY_INACTIVE_SECONDS is the inactivity threshold for shot replay resets.
+pub const SHOT_REPLAY_INACTIVE_SECONDS: f64 = 30.0
+
+/// CRASH_EXIT_WAIT_SECONDS bounds how long disconnect checks wait for a crashed process to report its exit code.
+pub const CRASH_EXIT_WAIT_SECONDS: f64 = 3.0
+
+/// EXPOSURE_PIN_MIN is the lowest valid mat_tonemap_force_scale override.
+pub const EXPOSURE_PIN_MIN: f64 = 0.1
+
+/// EXPOSURE_PIN_MAX is the highest valid mat_tonemap_force_scale override.
+pub const EXPOSURE_PIN_MAX: f64 = 4.0
+
+/// EXPOSURE_PIN_CVAR is the console variable used for manual exposure pinning.
+pub const EXPOSURE_PIN_CVAR: str = "mat_tonemap_force_scale"
+
+/// DRAW_PARTICLES_CVAR is the console variable toggling particle rendering.
+pub const DRAW_PARTICLES_CVAR: str = "r_drawparticles"
+
+/// STAGE_NO_REPLAY_SEEK explains why replay seeking is unavailable in stage mode.
+pub const STAGE_NO_REPLAY_SEEK: str = "A stage has no replay to seek. Play the shot or move the camera instead."
+
+/// REPLAY_HUD_NAMES lists the replay HUD console variables toggled together.
+pub const REPLAY_HUD_NAMES: [str; 3] = ["citadel_hud_visible", "citadel_hide_replay_hud", "hud_free_cursor"]
+
+/// HEALTHBAR_SWITCH_CVARS lists the healthbar visibility console variables.
+pub const HEALTHBAR_SWITCH_CVARS: [str; 2] = ["citadel_healthbars_enabled", "citadel_unit_status_use_new"]
+
+/// HEALTHBAR_SCALE_CVARS lists the healthbar distance-scaling console variables.
+pub const HEALTHBAR_SCALE_CVARS: [str; 2] = ["citadel_unit_status_min_distance_scale", "citadel_unit_status_max_distance_scale"]
+
+/// NO_POP_IN_CVARS lists the LOD fade console variables overridden when No Pop-In is enabled.
+pub const NO_POP_IN_CVARS: [(str, f64); 3] = [
+    ("sc_fade_distance_scale_override", 100.0),
+    ("r_size_cull_threshold", 0.0),
+    ("r_size_cull_threshold_fade", 0.0),
+]
+
+/// EXPOSURE_LOCK_CVARS lists the tonemap console variables overridden when auto-exposure lock is enabled.
+pub const EXPOSURE_LOCK_CVARS: [(str, f64); 1] = [("mat_tonemap_force_rate", 0.0)]
+
+/// REPLAY_CLEANUP_COMMANDS lists the cleanup console commands run before playback or settling.
+pub const REPLAY_CLEANUP_COMMANDS: [str; 10] = [
+    "cl_destroy_ragdolls",
+    "citadel_clear_all_post_process_effects",
+    "r_cleardecals",
+    "cl_ent_remove_all citadel_artist_visionblocker",
+    "cl_ent_remove_all C_Citadel_Artist_VisionBlocker",
+    "cl_ent_remove_all citadel_artist_strokeblocker",
+    "cl_ent_remove_all C_Citadel_Artist_StrokeBlocker",
+    "cl_ent_remove_all citadel_artist_solidblocker",
+    "cl_ent_remove_all C_Citadel_Artist_SolidBlocker",
+    "particle_stop_all",
+]
+
+/// REQUIRED_PROBE_COMMANDS lists the replay and camera commands required before playback can begin.
+pub const REQUIRED_PROBE_COMMANDS: [str; 8] = [
+    "spec_goto",
+    "spec_pos",
+    "cl_citadel_forceangles",
+    "demo_info",
+    "demo_pause",
+    "demo_resume",
+    "demo_gototick",
+    "demo_timescale",
+]
+
+/// PROBE_COMMANDS lists all console commands and cvars checked during capability probing.
+pub const PROBE_COMMANDS: [str; 13] = [
+    "spec_goto",
+    "spec_pos",
+    "cl_citadel_forceangles",
+    "demo_info",
+    "demo_pause",
+    "demo_resume",
+    "demo_gototick",
+    "demo_timescale",
+    "r_aspectratio",
+    "r_citadel_depthoffield_enable",
+    "r_citadel_depthoffield_aperture_diameter",
+    "r_citadel_depthoffield_focus_distance",
+    "r_depth_of_field",
+]
+
+/// LEGACY_FOV_CONTROLS lists deprecated FOV console variables replaced by the Framing curve.
+pub const LEGACY_FOV_CONTROLS: [str; 3] = ["fov_desired", "cl_fov", "r_fieldofview"]

@@ -1,0 +1,94 @@
+namespace dolly_anim.mocap
+
+/// SHORTEST is the length in seconds up to which a clip is a single moment.
+priv const SHORTEST: f64 = 1e-6
+
+/// Moment is a point in a clip, between two frames.
+@derive(Copy, Eq)
+priv struct Moment {
+    /// time is the time from the first frame in seconds, rounded to four decimals.
+    priv time: f64 = 0.0,
+    /// frame is the frame before the point.
+    priv frame: u64 = 0,
+    /// part is how far the point lies toward the next frame, from 0 to 1.
+    priv part: f64 = 0.0,
+}
+
+/// Stance holds the rotation and position of every joint relative to its parent at one moment.
+priv struct Stance {
+    /// turns holds the rotations.
+    priv turns: Vec<dolly_anim.constraints.Quat> = [],
+    /// places holds the positions.
+    priv places: Vec<dolly_anim.cinema.Vec3> = [],
+}
+
+/// moments_of returns evenly spaced points of the clip, `rate` per second, and its end. The clip is cut after `longest` seconds.
+priv fn moments_of(clip: Clip, rate: f64, longest: Option<f64>) -> Vec<Moment> fails { MocapError } {
+    // Find the length to read.
+    if !rate.is_finite() || rate <= 0.0 { fail invalid("sample_hz must be a positive number") }
+    let length = clip.duration()
+    if longest is .Some(limit) {
+        if !limit.is_finite() || limit < 0.0 { fail invalid("max_duration_s must be non-negative") }
+        length = std.num.min(length, limit)
+    }
+    if clip.times.is_empty() { return [] }
+    if length <= SHORTEST { return [Moment {}] }
+    if length * rate > MAX_FRAMES.to_f64() { fail invalid("Sampling the mocap clip at this rate would exceed $MAX_FRAMES frames") }
+
+    // Step through it and end exactly at its length.
+    let out: Vec<Moment> = []
+    let (time, frame) = (0.0f64, 0u64)
+    while time < length - SHORTEST {
+        frame = clip.frame_before(time, frame)
+        out.push(clip.moment_after(frame, time))
+        time += 1.0 / rate
+    }
+    out.push(clip.moment_after(clip.frame_before(length, frame), length))
+    out
+}
+
+/// frame_before returns the last frame at or before a time, looking from another frame onward. It never returns the last frame of the clip.
+priv fn Clip.frame_before(clip: Clip, time: f64, from: u64) -> u64 {
+    let frame = from
+    while frame + 2 < clip.times.len() && clip.times[frame + 1] - clip.times[0] <= time { frame += 1 }
+    frame
+}
+
+/// moment_after returns the point at a time between a frame and the next one.
+priv fn Clip.moment_after(clip: Clip, frame: u64, time: f64) -> Moment {
+    let start = clip.times[frame] - clip.times[0]
+    let span = clip.times[frame + 1] - clip.times[0] - start
+    let part = if span > 1e-9 { std.num.clamp((time - start) / span, 0.0f64, 1.0) } else { 0.0 }
+    Moment { time: dolly_anim.rounded(time, 4), frame, part }
+}
+
+/// stance_of returns the skeleton at a moment. A joint without motion is at rest.
+priv fn stance_of(clip: Clip, moment: Moment) -> Stance {
+    // Blend the two frames around the moment.
+    let out = Stance {}
+    let next = std.num.min(moment.frame + 1, clip.times.len() - 1)
+    for joint in clip.joints {
+        out.turns.push(if joint.turns.is_empty() { joint.rest } else { joint.turns[moment.frame].slerp(joint.turns[next], moment.part) })
+        out.places.push(if joint.places.is_empty() { joint.offset } else { between(joint.places[moment.frame], joint.places[next], moment.part) })
+    }
+    out
+}
+
+/// between returns the point part of the way from a to b.
+priv fn between(a: dolly_anim.cinema.Vec3, b: dolly_anim.cinema.Vec3, part: f64) -> dolly_anim.cinema.Vec3 { a.plus(b.minus(a).scaled(part)) }
+
+/// world_places returns the position of every joint in the space of the file.
+priv fn world_places(clip: Clip, stance: Stance) -> Vec<dolly_anim.cinema.Vec3> {
+    let turns: Vec<dolly_anim.constraints.Quat> = []
+    let places: Vec<dolly_anim.cinema.Vec3> = []
+    for at in 0..clip.joints.len() {
+        let (turn, place) = (stance.turns[at], stance.places[at])
+        if clip.joints[at].parent is .Some(parent) {
+            place = places[parent].plus(turns[parent].rotate(place))
+            turn = turns[parent].times(turn)
+        }
+        turns.push(turn)
+        places.push(place)
+    }
+    places
+}

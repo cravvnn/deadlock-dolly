@@ -1,0 +1,86 @@
+namespace dolly_bridge
+
+/// WEATHER_NAMES lists what people call the kinds of weather, at the number that the game sends for them.
+pub const WEATHER_NAMES: [str; 8] = ["Off", "Light snow", "Blizzard", "Rain storm", "Sandstorm", "Dust haze", "Ground fog", "Ash"]
+/// WEATHER_SWITCHES lists the actions for the switches of the weather, in the order of `WeatherLook.switches`.
+pub const WEATHER_SWITCHES: [str; 4] = ["set_weather_hero_wakes", "set_weather_include_effects", "set_lens_rain", "set_weather_hero_tracks"]
+/// WEATHER_SLIDERS lists the sliders of the weather, in the order of `WeatherLook.amounts`.
+pub const WEATHER_SLIDERS: [WeatherSlider; 17] = [
+    WeatherSlider { action: "set_weather_intensity", slider: Slider { name: "intensity", low: 0.1, high: 3.0 } },
+    WeatherSlider { action: "set_wind_direction", slider: Slider { name: "wind direction", low: 0.0, high: 360.0 } },
+    WeatherSlider { action: "set_wind_speed", slider: Slider { name: "wind speed", low: 0.0, high: 900.0 } },
+    WeatherSlider { action: "set_wind_gusts", slider: Slider { name: "gusts", low: 0.0, high: 2.5 } },
+    WeatherSlider { action: "set_weather_coating", slider: Slider { name: "coating", low: 0.0, high: 1.0 } },
+    WeatherSlider { action: "set_weather_height_ceiling", slider: Slider { name: "height ceiling", low: 32.0, high: 800.0 } },
+    WeatherSlider { action: "set_weather_build_up", slider: Slider { name: "build-up", low: 0.0, high: 600.0 } },
+    WeatherSlider { action: "set_flake_size", slider: Slider { name: "flake size", low: 0.25, high: 3.0 } },
+    WeatherSlider { action: "set_precipitation_density", slider: Slider { name: "density", low: 0.1, high: 4.0 } },
+    WeatherSlider { action: "set_lens_amount", slider: Slider { name: "lens amount", low: 0.0, high: 1.0 } },
+    WeatherSlider { action: "set_lens_size", slider: Slider { name: "lens size", low: 0.3, high: 3.0 } },
+    WeatherSlider { action: "set_lens_slide", slider: Slider { name: "lens slide", low: 0.0, high: 2.0 } },
+    WeatherSlider { action: "set_lens_trails", slider: Slider { name: "lens trails", low: 0.0, high: 1.0 } },
+    WeatherSlider { action: "set_lens_refraction", slider: Slider { name: "lens refraction", low: 0.0, high: 2.0 } },
+    WeatherSlider { action: "set_lens_softness", slider: Slider { name: "lens softness", low: 0.0, high: 1.0 } },
+    WeatherSlider { action: "set_lens_motion_reaction", slider: Slider { name: "lens motion reaction", low: 0.0, high: 1.0 } },
+    WeatherSlider { action: "set_wet_ground", slider: Slider { name: "wet ground", low: 0.0, high: 1.0 } },
+]
+/// WEATHER_RECIPES holds the wind speed, the gusts, the coating and the height ceiling of each kind of weather.
+priv const WEATHER_RECIPES: [[f64; 4]; 8] = [
+    [180.0, 1.0, 0.0, 180.0], [90.0, 0.5, 0.35, 260.0], [420.0, 1.4, 0.7, 320.0], [260.0, 1.1, 0.6, 140.0], [380.0, 1.25, 0.35, 220.0],
+    [140.0, 0.6, 0.15, 320.0], [45.0, 0.25, 0.1, 120.0], [120.0, 0.7, 0.3, 240.0],
+]
+/// WIND_SPEED is the place of the first number of a recipe in `WeatherLook.amounts`. The others follow it.
+priv const WIND_SPEED: u64 = 2
+
+/// WeatherSlider is a slider with the action that moves it.
+@derive(Eq)
+pub struct WeatherSlider {
+    /// action is the name of the action.
+    pub action: str,
+    /// slider is the slider.
+    pub slider: Slider,
+}
+
+/// WeatherLook is the shot's weather without its sky and its fog layer.
+@derive(Eq)
+pub struct WeatherLook {
+    /// preset is the number of the kind of weather in `WEATHER_NAMES`.
+    pub preset: u32 = 0,
+    /// amounts holds the numbers of `WEATHER_SLIDERS`.
+    pub amounts: [f64; 17] = [1.0, 30.0, 180.0, 1.0, 0.0, 180.0, 0.0, 1.0, 1.0, 0.35, 1.0, 1.0, 0.35, 0.75, 0.5, 0.0, 0.0],
+    /// switches says which of `WEATHER_SWITCHES` are on.
+    pub switches: [bool; 4] = [true, true, false, true],
+    /// has_high_quality is true for finer weather.
+    pub has_high_quality: bool = false,
+}
+
+/// route_weather handles the actions for the weather. It returns false for other actions.
+priv fn route_weather<H: EditorHost>(mut host: H, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // The tables know most actions.
+    let slider = WEATHER_SLIDERS.find_index({ row => row.action == action })
+    let switch = WEATHER_SWITCHES.find_index({ name => name == action })
+    if slider.is_none() && switch.is_none() && action != "set_weather_preset" && action != "set_weather_quality" { return false }
+    let look = host.weather_look()
+    let value = event.value
+    if !value.is_finite() { fail refused("Weather values must be numbers.") }
+
+    // Change one thing. Another kind of weather brings its own wind and its own ground.
+    if slider is .Some(at) {
+        let limits = WEATHER_SLIDERS[at].slider
+        look.amounts[at] = need_number(value, limits.low, limits.high, "Weather ${limits.limits()}")?
+    } else if switch is .Some(at) {
+        look.switches[at] = need_switch(value, "Weather switches must be on or off.")?
+    } else if action == "set_weather_quality" {
+        look.has_high_quality = need_whole(value, 0, 1, "Weather quality must be standard or high.")? == 1
+    } else {
+        look.preset = need_whole(value, 0, WEATHER_NAMES.len().to_i64() - 1, "Choose a weather preset from the library.")?.to_u32()
+        for part in 0..4 { look.amounts[WIND_SPEED + part] = WEATHER_RECIPES[look.preset.to_u64()][part] }
+    }
+
+    // Store it, and then show it in the game.
+    host.set_weather_look(look)
+    host.record_edit(.Weather, drag_key(host.shot_path(), action))
+    host.send_weather()
+    tell(mut host, "Weather: ${WEATHER_NAMES[look.preset.to_u64()]}.")
+    true
+}

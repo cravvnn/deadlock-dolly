@@ -1,0 +1,47 @@
+namespace dolly_media.aov_export.exr_io
+
+/// ZIP_LEVEL is the effort of the compressor, from 0 to 9.
+priv const ZIP_LEVEL: u8 = 4
+
+/// pack_chunk compresses a block of lines into `out`, which it clears first. A block that would not shrink is stored plain.
+priv fn pack_chunk(raw: [u8], mut scratch: std.compress.deflate.CompressScratch, mut out: Vec<u8>) {
+    // Put the bytes with even places first, so that similar bytes meet.
+    out.clear()
+    let half = (raw.len() + 1) / 2
+    let mixed: Vec<u8> = Vec.with_capacity(raw.len())
+    for i in 0..half { mixed.push(raw[i * 2]) }
+    for i in 0..raw.len() - half { mixed.push(raw[i * 2 + 1]) }
+
+    // Store the difference to the byte before, which is often the same number.
+    let before: u32 = 128
+    for i in 0..mixed.len() {
+        let byte = mixed[i].to_u32()
+        mixed[i] = ((byte + 384 - before) & 0xFF).to_u8()
+        before = byte
+    }
+
+    // The first byte has no byte before it and stays as it is.
+    if raw.len() > 0 { mixed[0] = raw[0] }
+    let _ = std.compress.deflate.deflate_zlib_level_with_scratch_into(mixed, ZIP_LEVEL, mut scratch, mut out)
+    if out.len() >= raw.len() {
+        out.clear()
+        out.push_bytes(raw)
+    }
+}
+
+/// unpack_chunk returns a compressed block of lines, which must have a known size.
+priv fn unpack_chunk(stored: [u8], size: u64) -> Vec<u8> fails { ExrError } {
+    // A block of the full size is stored plain.
+    if stored.len() == size { return stored.to_vec() }
+    if stored.len() > size { fail ExrError.Corrupt }
+
+    // Decompress, then add up the differences between neighboring bytes.
+    let options = std.compress.deflate.Options { max_out: size, size_hint: size }
+    let .Ok(mixed) = (try std.compress.deflate.inflate_zlib(stored, options)) else { fail ExrError.Corrupt }
+    if mixed.len() != size { fail ExrError.Corrupt }
+    for i in 1..size { mixed[i] = ((mixed[i - 1].to_u32() + mixed[i].to_u32() + 128) & 0xFF).to_u8() }
+
+    // The first half holds the bytes with even places.
+    let half = (size + 1) / 2
+    [if i % 2 == 0 { mixed[i / 2] } else { mixed[half + i / 2] } for i in 0..size]
+}

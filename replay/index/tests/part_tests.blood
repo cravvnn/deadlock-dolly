@@ -1,0 +1,77 @@
+namespace dolly_replay.index
+
+test "a stream reads records of any size in order" {
+    // One record is longer than a few windows, and others cross the end of one.
+    let writer = dolly_replay.demofile.RecordWriter.new(false)
+    let sizes = [3u64, 700000, 700000, 0, 5000000, 1, 1048576, 2]
+    let start = writer.offset()
+    for at in 0..sizes.len() { let _ = writer.write(dolly_replay.demofile.PACKET, at.to_u32(), Vec.filled<u8>(sizes[at], at.to_u8())) }
+    let file = ReplayBytes { bytes: writer.take_bytes() }
+
+    // Read them with and without their content.
+    let stream = RecordStream.new(start, file.file_size())
+    let infos = RecordStream.new(start, file.file_size())
+    for at in 0..sizes.len() {
+        let .Some(record) = stream.next(mut file)? else { fail IndexError { cause: .Damaged } }
+        assert record.info.tick == at.to_u32() && record.payload == Vec.filled<u8>(sizes[at], at.to_u8())
+        assert infos.next_info(mut file)? == .Some(record.info) && infos.offset() == stream.offset()
+    }
+    assert stream.next(mut file)?.is_none() && infos.next_info(mut file)?.is_none() && stream.offset() == file.file_size()
+}
+
+test "a log keeps messages in order" {
+    let log = LogWriter.new()
+    assert log.is_empty()
+    let messages = [Dated { tick: 3, message: message(55, [1, 2]) }, Dated { tick: 3, message: message(44, []) }, Dated { tick: 0x1FFFF, message: message(45, [7]) }]
+    for entry in messages { log.add(entry.tick, entry.message) }
+    let block = log.finish()
+    assert log.is_empty() && read_log(block)? == messages
+    assert (try read_log(block[..block.len() - 1])).err() == .Some(IndexError { cause: .Damaged })
+}
+
+test "the names of classes say what a mask hides" {
+    // Names from the game
+    for (name, mask) in [
+        ("CCitadelPlayerPawn", 0u8), ("CTriggerMultiple", STRIP), ("CCitadelObserverPawn", STRIP), ("CNPC_Trooper", TROOPER), ("CNPC_TrooperBoss", TROOPER),
+        ("CNPC_TrooperNeutral", NEUTRAL), ("CNPC_NeutralGuardian", NEUTRAL), ("CItemXP", SOUL_ORB), ("CWorld", dolly_replay.stream.PRESERVED),
+        ("CCitadelPlayerController", dolly_replay.stream.PRESERVED), ("CCitadelTeam", dolly_replay.stream.PRESERVED),
+    ] { assert mask_for(name) == mask }
+
+    // The mask of a client chooses among them, but cannot hide a preserved class.
+    let schema = dolly_replay.s2.Schema {}
+    schema.read_class_info(class_info())?
+    schema.classes.insert(9, dolly_replay.s2.Class { name: "CWorld", serializer: .None })
+    let hidden = hidden_classes(schema, 0xFF)
+    assert hidden.len() == 2 && hidden.contains(2) && hidden.contains(3)
+    assert hidden_classes(schema, 0).is_empty() && hidden_classes(schema, TROOPER).contains(3) && !hidden_classes(schema, TROOPER).contains(2)
+}
+
+test "baselines follow the string table" {
+    // Class 3 has no baseline.
+    let model = model()?
+    let baselines = Baselines {}
+    let tables = dolly_replay.tables.StringTables.new()
+    defer tables.release()
+    let wanted = Set.new<u32>()
+    wanted.insert(1)
+    wanted.insert(3)
+    let _ = tables.apply_create(read_create_table(create_table("instancebaseline", [baseline(100)]).data)?)?
+    baselines.prepare(model, tables, wanted)?
+    assert baselines.fields.len() == 1 && text_at(baselines.fields.get(1)?, HEALTH) == "100"
+
+    // A moment before and after a change can use the same baselines.
+    let earlier = tables.snapshot()
+    defer earlier.release()
+    let _ = tables.apply_update(read_update_table(update_table(0, [baseline(500)]).data)?)?
+    baselines.prepare(model, tables, wanted)?
+    assert text_at(baselines.fields.get(1)?, HEALTH) == "500"
+    baselines.prepare(model, earlier, wanted)?
+    assert text_at(baselines.fields.get(1)?, HEALTH) == "100"
+    baselines.prepare(model, tables, wanted)?
+    assert text_at(baselines.fields.get(1)?, HEALTH) == "500"
+}
+
+test "only plain numbers name a class" {
+    assert class_in(b"0") == .Some(0) && class_in(b"472") == .Some(472) && class_in(b"4294967295") == .Some(0xFFFFFFFF)
+    for key in ["", "01", "-1", "+1", "1a", "4294967296", "99999999999"] { assert class_in(std.bytes.of_str(key)) == .None }
+}

@@ -1,0 +1,107 @@
+namespace dolly_camera
+
+/// USD_APERTURE is the width of the exported camera's film in millimeters.
+priv const USD_APERTURE: f64 = 36.0
+
+/// usd_matrix writes a camera's exact axes and place as a USD matrix, which multiplies row vectors.
+priv fn usd_matrix(axes: ViewAxes, place: Vec3) -> str {
+    let (r, u, f) = (axes.right, axes.up, axes.forward)
+    let rows: Vec<str> = [
+        usd_tuple([r.x, r.y, r.z, 0.0]), usd_tuple([u.x, u.y, u.z, 0.0]), usd_tuple([-f.x, -f.y, -f.z, 0.0]), usd_tuple([place.x, place.y, place.z, 1.0]),
+    ]
+    "(${std.text.join(rows, ", ")})"
+}
+
+/// usd_transform writes the camera's movement, as matrices when every frame has exact axes and as rotations otherwise.
+priv fn usd_transform(take: CameraTake) -> str {
+    // Keep the renderer's axes when they are known.
+    let origin = take.frames[0].position
+    let matrices: Vec<str> = []
+    for frame in take.frames {
+        if frame.axes is .Some(axes) { matrices.push(usd_matrix(axes, frame.position.minus(origin))) }
+    }
+    if matrices.len() == take.frames.len() {
+        let samples = usd_samples(take, matrices)
+        return "        matrix4d xformOp:transform.timeSamples = ${samples}\n        uniform token[] xformOpOrder = [\"xformOp:transform\"]"
+    }
+
+    // Otherwise write the place and the turns apart.
+    let places: Vec<str> = [usd_point(frame.position.minus(origin)) for frame in take.frames]
+    let turns: Vec<str> = [usd_tuple([turn.x, turn.y, turn.z]) for turn in usd_rotations(take.frames)]
+    let lines: Vec<str> = [
+        "        double3 xformOp:translate.timeSamples = ${usd_samples(take, places)}",
+        "        float3 xformOp:rotateXYZ.timeSamples = ${usd_samples(take, turns)}",
+        "        uniform token[] xformOpOrder = [\"xformOp:translate\", \"xformOp:rotateXYZ\"]",
+    ]
+    std.text.join(lines, "\n")
+}
+
+/// focal_length returns the focal length in millimeters of a horizontal field of view in degrees.
+priv fn focal_length(fov: f64) -> f64 { USD_APERTURE / 2.0 / (radians(fov) / 2.0).tan() }
+
+/// usd_focus writes the lens of every frame, or nothing without depth of field.
+priv fn usd_focus(take: CameraTake, dof: DepthOfField) -> str {
+    // The f-stop is the focal length in centimeters divided by the aperture. Zero turns the blur off.
+    if dof.lenses.is_empty() { return "" }
+    let distances: Vec<str> = [export_number(lens.distance) for lens in dof.lenses]
+    let stops: Vec<str> = []
+    for index in 0..dof.lenses.len() {
+        let aperture = dof.lenses[index].aperture
+        stops.push(if aperture == 0.0 { "0" } else { export_number(focal_length(take.frames[index].fov) / 10.0 / aperture) })
+    }
+
+    // Write both properties.
+    "        float focusDistance.timeSamples = ${usd_samples(take, distances)}\n        float fStop.timeSamples = ${usd_samples(take, stops)}\n"
+}
+
+/// usd_marker writes a key of the shot as an empty object.
+priv fn usd_marker(marker: KeyMarker, origin: Vec3) -> str {
+    let time = std.text.fmt_f64_fixed_ties_even(marker.time, 3)
+    let lines: Vec<str> = [
+        "", "        def Xform \"Key_${if marker.number < 10 { "0" } else { "" }}${marker.number}\" (",
+        "            doc = \"Dolly key ${marker.number} @ ${time}s\"", "        )", "        {",
+        "            double3 xformOp:translate = ${usd_point(marker.position.minus(origin))}",
+        "            uniform token[] xformOpOrder = [\"xformOp:translate\"]", "        }", "",
+    ]
+    std.text.join(lines, "\n")
+}
+
+/// usd_header writes the description of the file.
+priv fn usd_header(take: CameraTake, options: ExportOptions) -> str {
+    // Name the cuts.
+    let names: Vec<str> = [usd_text("${cut.frame}: ${cut.camera}") for cut in take.cuts]
+    let cuts = if names.is_empty() { "" } else { "\n        string[] cameraCuts = [${std.text.join(names, ", ")}]" }
+    let last = if take.video_frames > 0 { take.video_frames - 1 } else { 0 }
+
+    // Describe the shot, its units, and its time.
+    let lines: Vec<str> = [
+        "#usda 1.0", "(", "    defaultPrim = \"Dolly\"", "    doc = \"Deadlock Dolly Camera\"", "    customLayerData = {",
+        "        string shot = ${usd_text(options.name)}", "        string cameraSource = ${usd_text(take.source.name())}",
+        "        string timing = \"encoded-frame-conform\"", "        string projectionPolicy = \"stable-camera\"",
+        "        double3 origin = ${usd_point(take.frames[0].position)}${cuts}", "    }", "    metersPerUnit = 0.0254", "    upAxis = \"Z\"",
+        "    framesPerSecond = ${export_number(options.fps)}", "    timeCodesPerSecond = ${export_number(options.fps)}", "    startTimeCode = 0",
+        "    endTimeCode = ${last}", ")", "", "",
+    ]
+    std.text.join(lines, "\n")
+}
+
+/// usd_export returns a USD text file (.usda) with the camera of a take and an empty object for each key.
+/// Z points up, a unit is an inch, and the first camera stands at the origin.
+pub fn usd_export(take: CameraTake, options: ExportOptions, dof: DepthOfField) -> CameraExport fails { CameraError } {
+    // Measure the film and the lens.
+    check_export(take, options, dof)?
+    let size = export_size(take, options)
+    let film_height = USD_APERTURE * size.height.to_f64() / size.width.to_f64()
+    let focals: Vec<str> = [export_number(focal_length(frame.fov)) for frame in take.frames]
+    let origin = take.frames[0].position
+    let markers = std.text.join([usd_marker(marker, origin) for marker in take.markers], "")
+
+    // Write the camera and the keys.
+    let lines: Vec<str> = [
+        "def Xform \"Dolly\"", "{", "    def Camera \"Camera\"", "    {", "        token projection = \"perspective\"",
+        "        float2 clippingRange = (1, 1000000)", "        float horizontalAperture = ${export_number(USD_APERTURE)}",
+        "        float verticalAperture = ${export_number(film_height)}", "        float focalLength.timeSamples = ${usd_samples(take, focals)}",
+        "${usd_focus(take, dof)}${usd_transform(take)}", "    }", "", "    def Xform \"Keys\"", "    {${markers}    }", "}", "",
+    ]
+    CameraExport { text: "${usd_header(take, options)}${std.text.join(lines, "\n")}", warnings: all_warnings(take, dof) }
+}

@@ -1,0 +1,17 @@
+namespace dolly_host.core
+
+/// OsDesktopHost emits notifications to stderr and writes self-test reports atomically.
+pub struct OsDesktopHost {}
+
+/// rt_desk_notify prints an error or informational notice to stderr.
+pub fn OsDesktopHost.rt_desk_notify(mut _host: OsDesktopHost, message: str, is_error: bool) needs { std.sys.Stdio } {
+    let prefix = if is_error { "error: " } else { "info: " }
+    std.sys.Stdio.eprintln("$prefix$message")
+}
+
+/// rt_desk_write_report writes the self-test report JSON payload atomically.
+pub fn OsDesktopHost.rt_desk_write_report(mut _host: OsDesktopHost, path: str, content: str) needs { std.sys.Fs } fails { dolly_core.runtime.assets.AssetsError } {
+        try { core_write_atomic_text(path, content)? } catch {
+        std.sys.IoError { path: p, .. } => fail dolly_core.runtime.assets.AssetsError { message: "Could not write report: $p" },
+    }
+}

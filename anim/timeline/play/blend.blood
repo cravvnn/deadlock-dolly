@@ -1,0 +1,71 @@
+namespace dolly_anim.timeline
+
+/// blended_pose returns the pose part of the way from one to another. The part lies between 0 and 1.
+priv fn blended_pose(a: dolly_anim.rig.Pose, b: dolly_anim.rig.Pose, u: f64) -> dolly_anim.rig.Pose fails { TimelineError } {
+    // Blend the controls and the root.
+    let out = dolly_anim.rig.Pose { ik: blended_ik(a.ik, b.ik, u), bones: blended_bones(a.bones, b.bones, u) }
+    for info in dolly_anim.rig.CONTROLS {
+        let at = info.control.index()
+        out.controls[at] = std.num.clamp(mixed(a.controls[at], b.controls[at], u), info.range.low, info.range.high)
+    }
+    let (from, to) = (a.root.rotation, b.root.rotation)
+    out.root.position = mixed_place(a.root.position, b.root.position, u)
+    out.root.rotation = dolly_anim.cinema.Angles { pitch: mixed(from.pitch, to.pitch, u), yaw: mixed(from.yaw, to.yaw, u), roll: mixed(from.roll, to.roll, u) }
+
+    // Blend the details. Shapes, expressions and switches change in the middle.
+    try {
+        for info in dolly_anim.rig.DETAILS {
+            let (from, to) = (a.details.get(info.detail), b.details.get(info.detail))
+            let step = if u < 0.5 { from } else { to }
+            let value = if info.kind == .Amount { std.f64.floor(mixed(from.to_f64(), to.to_f64(), u) + 0.5).to_i32() } else { step }
+            if value != 0 { out.details = out.details.with(info.detail, value)? }
+        }
+        out.checked()?
+    } catch { dolly_anim.rig.RigError { message } => fail invalid(message) }
+}
+
+/// blended_bones returns the overrides part of the way between two lists. A bone that only one list turns blends with its rest rotation.
+priv fn blended_bones(a: [dolly_anim.rig.BonePose], b: [dolly_anim.rig.BonePose], u: f64) -> Vec<dolly_anim.rig.BonePose> {
+    // Blend the bones of the first list.
+    let out: Vec<dolly_anim.rig.BonePose> = []
+    let rest = dolly_anim.cinema.Angles {}
+    for bone in a { push_blended(mut out, bone.key, bone.angles, bone_angles(b, bone.key) ?? rest, u) }
+
+    // Add the ones that only the second list has.
+    for bone in b {
+        if bone_angles(a, bone.key) is .None { push_blended(mut out, bone.key, rest, bone.angles, u) }
+    }
+    out
+}
+
+/// push_blended adds the rotation of a bone part of the way between two, the short way around, unless it is at rest.
+priv fn push_blended(
+    mut bones: Vec<dolly_anim.rig.BonePose>, key: dolly_anim.rig.BoneKey, from: dolly_anim.cinema.Angles, to: dolly_anim.cinema.Angles, u: f64,
+) {
+    let turn = dolly_anim.constraints.Quat.from_angles(from).slerp(dolly_anim.constraints.Quat.from_angles(to), u)
+    let angles = turn.to_angles()
+    if std.num.max(angles.pitch.abs(), std.num.max(angles.yaw.abs(), angles.roll.abs())) > 1e-9 { bones.push(dolly_anim.rig.BonePose { key, angles }) }
+}
+
+/// bone_angles returns the angles of a bone in a list.
+priv fn bone_angles(bones: [dolly_anim.rig.BonePose], key: dolly_anim.rig.BoneKey) -> Option<dolly_anim.cinema.Angles> {
+    for bone in bones {
+        if bone.key == key { return .Some(bone.angles) }
+    }
+    .None
+}
+
+/// blended_ik returns the pins part of the way from one set to another. A limb that only one set pins is pinned or free as in the nearer one.
+priv fn blended_ik(a: dolly_anim.rig.LimbIk, b: dolly_anim.rig.LimbIk, u: f64) -> dolly_anim.rig.LimbIk {
+    // Take the switches from the nearer set.
+    let out = if u < 0.5 { a.clone() } else { b.clone() }
+    out.pelvis = mixed(a.pelvis, b.pelvis, u)
+
+    // Blend the limbs that both pin.
+    for at in 0..dolly_anim.rig.LIMBS.len() {
+        if a.pins[at] is .Some(from) && b.pins[at] is .Some(to) {
+            out.pins[at] = .Some(dolly_anim.rig.LimbPin { target: mixed_place(from.target, to.target, u), roll: mixed(from.roll, to.roll, u) })
+        }
+    }
+    out
+}

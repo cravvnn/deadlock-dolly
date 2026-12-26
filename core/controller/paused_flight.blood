@@ -1,0 +1,228 @@
+namespace dolly_core.controller
+
+/// READBACK_SECONDS is the time between two questions where the camera really is.
+pub const READBACK_SECONDS: f64 = 0.25
+
+/// FLIGHT_STARTED is the message when a flight starts.
+pub const FLIGHT_STARTED: str = "Paused camera movement active. Escape stops movement; the replay stays paused."
+
+/// FLIGHT_ESCAPED is the message after the user ended a flight with a key.
+pub const FLIGHT_ESCAPED: str = "Paused camera movement stopped. Replay and current view remain paused."
+
+/// FLIGHT_STOPPED is the message after Dolly's own button ended a flight.
+pub const FLIGHT_STOPPED: str = "Paused camera movement stopped. Current camera settings are held."
+
+/// WrittenPose is a camera that the game has accepted, for the check that the picture follows.
+@derive(Eq)
+pub struct WrittenPose {
+    /// pose is the camera.
+    pub pose: CameraPose,
+    /// answer is what the game printed.
+    pub answer: str,
+    /// sent_at is the time before the command.
+    pub sent_at: f64,
+    /// received_at is the time after the answer.
+    pub received_at: f64,
+    /// is_sampled says whether the answer tells where the camera really was.
+    pub is_sampled: bool,
+}
+
+/// FlightHost is what a flight has to know and do beside the console.
+pub trait FlightHost {
+    /// read_motion returns what the user holds down.
+    fn read_motion(mut host: Self) -> CameraMotion fails { GameFault }
+    /// is_flight_stopped says whether another part of Dolly wants the flight to end.
+    fn is_flight_stopped(mut host: Self) -> bool
+    /// allow_motion takes such a wish back.
+    fn allow_motion(mut host: Self)
+    /// check_tick fails unless the replay is still paused at the tick of the paused camera, and then forgets that camera. It reads the tick from
+    /// an answer of the game, or asks the game without one.
+    fn check_tick(mut host: Self, answer: Option<str>) fails { GameFault }
+    /// pose_commands returns the commands that put the camera somewhere.
+    fn pose_commands(mut host: Self, pose: CameraPose) -> str fails { GameFault }
+    /// note_pose is told of each camera that the game has accepted. It fails when the picture no longer follows, and otherwise keeps the camera.
+    fn note_pose(mut host: Self, written: WrittenPose) fails { GameFault }
+    /// paused_pose returns the camera that Dolly holds. check_tick has passed before.
+    fn paused_pose(mut host: Self) -> CameraPose
+    /// halt ends every movement of the camera. The native camera stays where it is if it holds.
+    fn halt(mut host: Self, holds: bool) fails { GameFault }
+    /// native_pose returns the camera of the plugin.
+    fn native_pose(mut host: Self) -> CameraPose fails { GameFault }
+    /// enter_native_flight gives the camera to the plugin, which starts at a pose or at the present view.
+    fn enter_native_flight(mut host: Self, pose: Option<CameraPose>) fails { GameFault }
+}
+
+/// FlightOptions is how the user wants to fly.
+@derive(Copy, Eq)
+pub struct FlightOptions {
+    /// speed is how fast the camera moves.
+    pub speed: FlightSpeed = FlightSpeed {},
+    /// rate is how often in a second Dolly moves the camera.
+    pub rate: u32 = 60,
+}
+
+/// check_options fails when the camera cannot fly like that.
+priv fn check_options(options: FlightOptions) fails { GameFault } {
+    check_speed(options.speed)?
+    if options.rate != 30 && options.rate != 60 && options.rate != 120 { fail refused("Choose a command rate of 30, 60, or 120.") }
+}
+
+/// FlightState is whether a flight goes on.
+@derive(Eq)
+pub enum FlightState {
+    /// Flying means that it goes on.
+    Flying,
+    /// Stopped means that another part of Dolly ended it.
+    Stopped,
+    /// Escaped means that the user ended it.
+    Escaped,
+    /// Failed means that something went wrong. It has the reason in words.
+    Failed(str),
+}
+
+/// PausedFlight moves the camera of a paused replay with console commands. It follows real time, because the replay stands still.
+@derive(Eq)
+pub struct PausedFlight {
+    /// options is how the user flies.
+    pub options: FlightOptions,
+    /// state says whether it goes on.
+    pub state: FlightState = FlightState.Flying,
+    /// updates is how often the camera has moved.
+    pub updates: u64 = 0,
+    /// elapsed is the time of the flight in seconds.
+    pub elapsed: f64 = 0.0,
+    /// began is the time of the start.
+    priv began: f64,
+    /// previous is the time of the last step.
+    priv previous: f64,
+    /// next_frame is the time of the next step.
+    priv next_frame: f64,
+    /// readback is when the game next has to say where the camera is.
+    priv readback: Readback = Readback {},
+}
+
+/// Readback is when the game next has to say where the camera is.
+@derive(Copy, Eq)
+pub struct Readback {
+    /// due is the time. The first command always asks.
+    pub due: f64 = 0.0,
+}
+
+/// start_paused_flight starts a flight. With Dolly's plugin in the game it hands over the camera instead and returns none.
+/// Otherwise the caller shows FLIGHT_STARTED and then runs the steps.
+pub fn start_paused_flight<H: GameState + FlightHost>(mut host: H, options: FlightOptions) -> Option<PausedFlight> fails { GameFault } {
+    // The plugin flies better.
+    check_options(options)?
+    if host.has_native_flight() {
+        host.enter_native_flight(.None)?
+        return .None
+    }
+
+    // Take the camera.
+    host.halt(false)?
+    host.check_tick(.None)?
+    host.allow_motion()
+    let now = host.now_seconds()
+    .Some(PausedFlight { options, began: now, previous: now, next_frame: now })
+}
+
+/// step moves the camera once. It returns how many seconds the caller has to wait before the next step, or none after the end.
+pub fn PausedFlight.step<H: GameConsole + GameState + FlightHost>(mut flight: PausedFlight, mut host: H) -> Option<f64> {
+    // Leave a flight that is over alone.
+    if flight.state != .Flying { return .None }
+    if host.is_flight_stopped() {
+        flight.state = .Stopped
+        return .None
+    }
+
+    // A failure leaves the camera at an unknown place.
+    if (try flight.fly(mut host)) is .Err(fault) {
+        flight.state = .Failed(fault.message.clone())
+        host.forget_camera()
+    }
+    if flight.state != .Flying { return .None }
+
+    // Count, and plan the next step. A late step does not make the next ones hurry.
+    flight.elapsed = dolly_core.greater(0.0, host.now_seconds() - flight.began)
+    flight.next_frame += 1.0 / flight.options.rate.to_f64()
+    let now = host.now_seconds()
+    flight.next_frame = dolly_core.greater(now, flight.next_frame)
+    .Some(flight.next_frame - now)
+}
+
+/// fly moves the camera by what the user holds down.
+priv fn PausedFlight.fly<H: GameConsole + GameState + FlightHost>(mut flight: PausedFlight, mut host: H) fails { GameFault } {
+    // Read the keys.
+    let now = host.now_seconds()
+    let motion = host.read_motion()?
+    motion.check()?
+    if motion.is_stop {
+        flight.state = .Escaped
+        return
+    }
+
+    // Move the camera. While it stands still, the replay must stand still too.
+    let old = host.paused_pose()
+    let pose = move_camera(old, motion, dolly_core.greater(0.0, now - flight.previous), flight.options.speed)?
+    flight.previous = now
+    if pose == old { return host.check_tick(.None)? }
+    if write_pose(mut host, mut flight.readback, pose)? { flight.updates += 1 } else { flight.state = .Stopped }
+}
+
+/// write_pose puts the camera somewhere and returns true, or returns false when the flight has to end.
+priv fn write_pose<H: GameConsole + GameState + FlightHost>(mut host: H, mut readback: Readback, pose: CameraPose) -> bool fails { GameFault } {
+    // The replay can move at any time.
+    host.check_tick(.None)?
+    if host.is_flight_stopped() { return false }
+
+    // Send the camera with a question for the tick, and now and then for the place.
+    let sent_at = host.now_seconds()
+    let is_sampled = sent_at >= readback.due
+    let commands = host.pose_commands(pose)?
+    let answer = host.send_commands("$commands${if is_sampled { "; spec_pos" } else { "" }}; demo_goto")?
+    let received_at = host.now_seconds()
+    host.check_tick(.Some(answer.clone()))?
+
+    // Pass on the answer.
+    if is_sampled { readback.due = received_at + READBACK_SECONDS }
+    host.note_pose(WrittenPose { pose: pose.clone(), answer, sent_at, received_at, is_sampled })?
+    true
+}
+
+/// updates_per_second returns how often the camera moves in a second.
+pub fn PausedFlight.updates_per_second(flight: PausedFlight) -> f64 { if flight.elapsed > 0.0 { flight.updates.to_f64() / flight.elapsed } else { 0.0 } }
+
+/// end_message returns the text for the user after a flight. A stop by another part of Dolly has none, because that part explains itself.
+pub fn PausedFlight.end_message(flight: PausedFlight) -> Option<str> {
+    match flight.state {
+        .Flying | .Stopped => .None,
+        .Escaped => .Some(FLIGHT_ESCAPED.clone()),
+        .Failed(message) => .Some(message.clone()),
+    }
+}
+
+/// nudge_camera moves a paused camera once and returns where it is. It uses the readback time of the last flight.
+pub fn nudge_camera<H: GameConsole + GameState + FlightHost>(
+    mut host: H, mut readback: Readback, motion: CameraMotion, seconds: f64, speed: FlightSpeed,
+) -> CameraPose fails { GameFault } {
+    // A wrong motion must not stop the camera.
+    motion.check()?
+
+    // The plugin starts again at the new place and holds it.
+    let is_native = host.has_native_flight()
+    host.halt(is_native)?
+    host.check_tick(.None)?
+    if is_native {
+        let start = host.native_pose()?
+        host.enter_native_flight(.Some(move_camera(start, motion, seconds, speed)?))?
+        host.halt(true)?
+        return host.paused_pose()
+    }
+
+    // The console moves it with one command.
+    let old = host.paused_pose()
+    let pose = move_camera(old, motion, seconds, speed)?
+    host.allow_motion()
+    if pose != old { let _ = write_pose(mut host, mut readback, pose)? }
+    host.paused_pose()
+}

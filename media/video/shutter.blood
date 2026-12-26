@@ -1,0 +1,345 @@
+namespace dolly_media.video
+
+/// SHUTTER_SAMPLES lists how many pictures can be blended into a frame. One is no motion blur.
+pub const SHUTTER_SAMPLES: [u32; 5] = [1, 4, 8, 16, 32]
+
+/// SHUTTER_ANGLES lists how long the shutter can stay open, in degrees. 360 is the whole time of a frame.
+pub const SHUTTER_ANGLES: [u32; 3] = [90, 180, 360]
+
+/// MAX_ENGINE_FPS is the highest frame rate that the game can be asked for.
+pub const MAX_ENGINE_FPS: f64 = 3840.0
+
+/// MAX_PLAYERS_ENGINE_FPS is the highest frame rate allowed when capturing Players, NPCs, or Players HDR.
+pub const MAX_PLAYERS_ENGINE_FPS: f64 = 600.0
+
+/// MAX_MOVIE_FPS is the highest frame rate that the game's sound recorder accepts.
+pub const MAX_MOVIE_FPS: f64 = 10000.0
+
+/// SHUTTER_PROFILES lists the wire keys of the shutter weighting profiles.
+pub const SHUTTER_PROFILES: [str; 3] = ["box", "trapezoid", "bell"]
+
+/// SHUTTER_PROFILE_LABELS lists the desktop labels of the shutter weighting profiles.
+pub const SHUTTER_PROFILE_LABELS: [str; 3] = ["Box", "Trapezoid", "Bell"]
+
+/// ODT_MODES lists the wire keys of the supported output display transforms.
+pub const ODT_MODES: [str; 4] = ["deadlock", "agx", "aces", "custom_lut"]
+
+/// ODT_LABELS lists the desktop labels of the supported output display transforms.
+pub const ODT_LABELS: [str; 4] = ["Deadlock", "AgX", "ACES", "Custom LUT"]
+
+/// LUT_SHAPERS lists the wire keys of the supported custom LUT shaper curves.
+pub const LUT_SHAPERS: [str; 3] = ["srgb", "agx_log", "acescct"]
+
+/// LUT_SHAPER_LABELS lists the desktop labels of the supported custom LUT shaper curves.
+pub const LUT_SHAPER_LABELS: [str; 3] = ["sRGB", "AgX Log", "ACEScct"]
+
+/// ROUNDING is how far a rate can lie above its limit through rounding.
+priv const ROUNDING: f64 = 0.000001
+
+/// PI is the circle constant used by the bell shutter profile.
+priv const PI: f64 = 3.141592653589793
+
+/// ShutterProfile selects how samples across an open shutter window are weighted.
+@derive(Copy, Eq)
+pub enum ShutterProfile {
+    /// Box weights every sample equally.
+    Box,
+    /// Trapezoid ramps smoothly over the first and last fifth of the window.
+    Trapezoid,
+    /// Bell applies a raised cosine weighting across the window.
+    Bell,
+}
+
+/// key returns the wire key of a shutter profile.
+pub fn ShutterProfile.key(profile: ShutterProfile) -> str {
+    match profile {
+        .Box => "box",
+        .Trapezoid => "trapezoid",
+        .Bell => "bell",
+    }
+}
+
+/// label returns the desktop label of a shutter profile.
+pub fn ShutterProfile.label(profile: ShutterProfile) -> str {
+    match profile {
+        .Box => "Box",
+        .Trapezoid => "Trapezoid",
+        .Bell => "Bell",
+    }
+}
+
+/// code returns the integer wire code of a shutter profile.
+pub fn ShutterProfile.code(profile: ShutterProfile) -> u32 {
+    match profile {
+        .Box => 0,
+        .Trapezoid => 1,
+        .Bell => 2,
+    }
+}
+
+/// from_code converts an integer wire code into a shutter profile, defaulting to Box.
+pub fn ShutterProfile.from_code(code: u32) -> ShutterProfile {
+    match code {
+        1 => .Trapezoid,
+        2 => .Bell,
+        _ => .Box,
+    }
+}
+
+/// parse converts a key or label into a shutter profile, defaulting to Box.
+pub fn ShutterProfile.parse(text: str) -> ShutterProfile {
+    match std.text.lower(std.text.trim(text)) {
+        "trapezoid" => .Trapezoid,
+        "bell" => .Bell,
+        _ => .Box,
+    }
+}
+
+/// valid_shutter_profile reports whether text names a supported shutter profile key.
+pub fn valid_shutter_profile(text: str) -> bool {
+    SHUTTER_PROFILES.any({ key => key == text })
+}
+
+/// raw_weight returns the unnormalized shutter weight of sample_idx within samples.
+pub fn ShutterProfile.raw_weight(profile: ShutterProfile, sample_idx: u32, samples: u32) -> f64 {
+    if samples == 0 || sample_idx >= samples { return 0.0 }
+    if profile == .Box || samples == 1 { return 1.0 }
+    let u = (sample_idx.to_f64() + 0.5) / samples.to_f64()
+    match profile {
+        .Box => 1.0,
+        .Trapezoid => {
+            let edge = if u < 1.0 - u { u } else { 1.0 - u }
+            let scaled = edge / 0.20
+            if scaled < 1.0 { scaled } else { 1.0 }
+        },
+        .Bell => 0.5 - 0.5 * std.f64.cos(2.0 * PI * u),
+    }
+}
+
+/// weights returns normalized weights across samples that sum to one.
+pub fn ShutterProfile.weights(profile: ShutterProfile, samples: u32) -> Vec<f64> {
+    // Handle single-sample and empty windows without dividing by zero.
+    if samples <= 1 { return [1.0] }
+    let raw: Vec<f64> = []
+    let total = 0.0
+    for idx in 0..samples {
+        let w = profile.raw_weight(idx, samples)
+        raw.push(w)
+        total += w
+    }
+
+    // Normalize weights or fall back to uniform weights when the sum is non-positive.
+    if total <= 0.0 {
+        let even = 1.0 / samples.to_f64()
+        return [even for _ in 0..samples]
+    }
+    [w / total for w in raw]
+}
+
+/// weight returns the normalized weight of sample_idx within samples.
+pub fn ShutterProfile.weight(profile: ShutterProfile, sample_idx: u32, samples: u32) -> f64 {
+    if samples == 0 || sample_idx >= samples { return 0.0 }
+    let all = profile.weights(samples)
+    all[sample_idx.to_u64()]
+}
+
+/// OdtMode selects the output display transform applied after linear shutter integration.
+@derive(Copy, Eq)
+pub enum OdtMode {
+    /// Deadlock keeps the game's native tonemapping curve.
+    Deadlock,
+    /// Agx applies the AgX display transform.
+    Agx,
+    /// Aces applies the ACES display transform.
+    Aces,
+    /// CustomLut applies a user-supplied LUT with the selected shaper.
+    CustomLut,
+}
+
+/// key returns the wire key of an ODT mode.
+pub fn OdtMode.key(mode: OdtMode) -> str {
+    match mode {
+        .Deadlock => "deadlock",
+        .Agx => "agx",
+        .Aces => "aces",
+        .CustomLut => "custom_lut",
+    }
+}
+
+/// label returns the desktop label of an ODT mode.
+pub fn OdtMode.label(mode: OdtMode) -> str {
+    match mode {
+        .Deadlock => "Deadlock",
+        .Agx => "AgX",
+        .Aces => "ACES",
+        .CustomLut => "Custom LUT",
+    }
+}
+
+/// code returns the integer wire code of an ODT mode.
+pub fn OdtMode.code(mode: OdtMode) -> u32 {
+    match mode {
+        .Deadlock => 0,
+        .Agx => 1,
+        .Aces => 2,
+        .CustomLut => 3,
+    }
+}
+
+/// parse converts a key or label into an ODT mode, defaulting to Deadlock.
+pub fn OdtMode.parse(text: str) -> OdtMode {
+    match std.text.lower(std.text.trim(text)) {
+        "agx" => .Agx,
+        "aces" => .Aces,
+        "custom_lut" | "custom lut" => .CustomLut,
+        _ => .Deadlock,
+    }
+}
+
+/// LutShaper selects the shaper curve applied before a custom 3D LUT lookup.
+@derive(Copy, Eq)
+pub enum LutShaper {
+    /// Srgb shapes linear input with sRGB transfer encoding.
+    Srgb,
+    /// AgxLog shapes linear input with AgX Log encoding.
+    AgxLog,
+    /// Acescct shapes linear input with ACEScct encoding.
+    Acescct,
+}
+
+/// key returns the wire key of a LUT shaper.
+pub fn LutShaper.key(shaper: LutShaper) -> str {
+    match shaper {
+        .Srgb => "srgb",
+        .AgxLog => "agx_log",
+        .Acescct => "acescct",
+    }
+}
+
+/// label returns the desktop label of a LUT shaper.
+pub fn LutShaper.label(shaper: LutShaper) -> str {
+    match shaper {
+        .Srgb => "sRGB",
+        .AgxLog => "AgX Log",
+        .Acescct => "ACEScct",
+    }
+}
+
+/// code returns the integer wire code of a LUT shaper.
+pub fn LutShaper.code(shaper: LutShaper) -> u32 {
+    match shaper {
+        .Srgb => 0,
+        .AgxLog => 1,
+        .Acescct => 2,
+    }
+}
+
+/// parse converts a key or label into a LUT shaper, defaulting to Srgb.
+pub fn LutShaper.parse(text: str) -> LutShaper {
+    match std.text.lower(std.text.trim(text)) {
+        "agx_log" | "agx log" => .AgxLog,
+        "acescct" => .Acescct,
+        _ => .Srgb,
+    }
+}
+
+/// Shutter is the motion blur of a video.
+@derive(Copy, Eq)
+pub struct Shutter {
+    /// samples is how many pictures are blended into a frame.
+    pub samples: u32 = 1,
+    /// angle is how long the shutter stays open, in degrees.
+    pub angle: u32 = 180,
+    /// profile weights the samples across the open shutter window.
+    pub profile: ShutterProfile = .Box,
+    /// centered places the open shutter window around the middle of the frame interval.
+    pub centered: bool = false,
+}
+
+/// is_active says whether there is any motion blur.
+pub fn Shutter.is_active(shutter: Shutter) -> bool { shutter.samples > 1 }
+
+/// sub_steps returns how many pictures the game draws for a frame. Those taken while the shutter is closed are left out.
+pub fn Shutter.sub_steps(shutter: Shutter) -> u32 { if shutter.is_active() { shutter.samples * 360 / shutter.angle } else { 1 } }
+
+/// win_start returns the first open sub-step index inside the frame interval.
+pub fn Shutter.win_start(shutter: Shutter) -> u32 {
+    if shutter.is_active() && shutter.centered { (shutter.sub_steps() - shutter.samples) / 2 } else { 0 }
+}
+
+/// sharp_step returns the picture in the middle of the open time. Depth and the camera belong to it.
+pub fn Shutter.sharp_step(shutter: Shutter) -> u32 { if shutter.is_active() { shutter.win_start() + shutter.samples / 2 } else { 0 } }
+
+/// engine_fps returns the frame rate that the game must reach at a speed above zero.
+pub fn Shutter.engine_fps(shutter: Shutter, fps: u32, speed: f64) -> f64 { fps.to_f64() * shutter.sub_steps().to_f64() / speed }
+
+/// check refuses values that are not offered.
+pub fn Shutter.check(shutter: Shutter) fails { VideoError } {
+    if !SHUTTER_SAMPLES.any({ samples => samples == shutter.samples }) { fail refused("Motion blur samples must be Off, 4, 8, 16 or 32.") }
+    if !SHUTTER_ANGLES.any({ angle => angle == shutter.angle }) { fail refused("Shutter angle must be 90, 180 or 360 degrees.") }
+}
+
+/// check_rate refuses motion blur that asks too much of the game. The speed is the slowest one in the video.
+pub fn Shutter.check_rate(shutter: Shutter, fps: u32, speed: f64) fails { VideoError } {
+    shutter.check_rate_for(fps, speed, false)?
+}
+
+/// check_rate_for enforces the 600 Hz Players cap when players_cap is true, otherwise the standard 3840 Hz cap.
+pub fn Shutter.check_rate_for(shutter: Shutter, fps: u32, speed: f64, players_cap: bool) fails { VideoError } {
+    // Check the engine rate against the Players or general ceiling, then the recorder ceiling.
+    let engine = shutter.engine_fps(fps, speed)
+    if players_cap && engine > MAX_PLAYERS_ENGINE_FPS + ROUNDING { fail players_rate_error(engine, MAX_PLAYERS_ENGINE_FPS) }
+    if engine > MAX_ENGINE_FPS + ROUNDING { fail rate_error(engine, MAX_ENGINE_FPS) }
+    let movie = shutter.engine_fps(fps, 1.0)
+    if movie > MAX_MOVIE_FPS + ROUNDING { fail rate_error(movie, MAX_MOVIE_FPS) }
+}
+
+/// limited returns the motion blur with the most samples, up to its own, that the game can reach. An angle that is not offered gives none.
+pub fn Shutter.limited(shutter: Shutter, fps: u32, speed: f64) -> Shutter {
+    shutter.limited_for(fps, speed, MAX_ENGINE_FPS)
+}
+
+/// limited_for returns the largest fitting sample count under max_engine_fps.
+pub fn Shutter.limited_for(shutter: Shutter, fps: u32, speed: f64, max_engine_fps: f64) -> Shutter {
+    // Pick the largest sample count that stays under both the engine cap and movie recorder cap.
+    if !SHUTTER_ANGLES.any({ angle => angle == shutter.angle }) { return Shutter {} }
+    for samples in [32u32, 16, 8, 4] {
+        let candidate = Shutter { samples, angle: shutter.angle, profile: shutter.profile, centered: shutter.centered }
+        let engine = candidate.engine_fps(fps, speed)
+        let movie = candidate.engine_fps(fps, 1.0)
+        if samples <= shutter.samples && engine <= max_engine_fps + ROUNDING && movie <= MAX_MOVIE_FPS + ROUNDING { return candidate }
+    }
+    Shutter { samples: 1, angle: shutter.angle, profile: shutter.profile, centered: shutter.centered }
+}
+
+/// shutter_limit_text formats the muted status line shown when requested motion blur exceeds the engine cap.
+pub fn shutter_limit_text(fps: u32, speed: f64, requested: u32, effective: u32, players_cap: bool) -> str {
+    // Format the limit warning when the effective sample count falls below what was requested.
+    if requested <= 1 || effective == requested { return "" }
+    let suffix = if players_cap { " (Players 600 Hz cap)" } else { " speed" }
+    let speed_text = format_speed_text(speed)
+    if effective > 1 { return "Limited to ${effective}× at $fps FPS, ${speed_text}$suffix" }
+    if players_cap { return "Exceeds Players 600 Hz cap at $fps FPS, ${speed_text}" }
+    "Not available at $fps FPS, ${speed_text} speed"
+}
+
+/// format_speed_text renders a speed multiplier with a trailing multiplication sign.
+priv fn format_speed_text(speed: f64) -> str {
+    let text = "$speed"
+    let trimmed = if text.ends_with(".0") { text[..text.len() - 2].clone() } else { text }
+    "${trimmed}×"
+}
+
+/// rate_error returns the error for a frame rate above a limit.
+priv fn rate_error(rate: f64, limit: f64) -> VideoError {
+    let rounded = std.f64.round_ties_even(if rate < 1.0e15 { rate } else { 1.0e15 }).to_u64()
+    let problem = "Motion blur asks the game for $rounded frames per second (limit ${limit.to_u64()})."
+    refused("$problem Lower the motion blur samples or the video FPS.")
+}
+
+/// players_rate_error returns the error for a Players/NPCs motion-blur frame rate above the Players limit.
+priv fn players_rate_error(rate: f64, limit: f64) -> VideoError {
+    let rounded = std.f64.round_ties_even(if rate < 1.0e15 { rate } else { 1.0e15 }).to_u64()
+    let problem = "Motion blur with the Players layer asks the game for $rounded frames per second (Players limit ${limit.to_u64()})."
+    refused("$problem Lower the motion blur samples, shutter angle, or video FPS.")
+}

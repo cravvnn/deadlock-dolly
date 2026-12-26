@@ -1,0 +1,49 @@
+namespace dolly_bridge
+
+/// PARTICLE_KINDS lists what people call the particles that fall around the camera, at the number that the game sends for them.
+pub const PARTICLE_KINDS: [str; 8] = [
+    "Confetti", "Snow - light flakes", "Snow - long fall", "Snow - heavy", "Snow machine", "Frozen flakes", "Rain", "Frozen - classic crystals",
+]
+
+/// route_particles handles the actions for the particles that fall around the camera. It returns false for other actions.
+priv fn route_particles<H: EditorHost>(mut host: H, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // Every action changes one number or switch.
+    let particles = host.falling_particles()
+    let value = event.value
+    match action {
+        "set_confetti_enabled" => particles.is_enabled = need_switch(value, CONFETTI_SWITCH)?,
+        "set_confetti_despawn_on_ground" => particles.despawns_on_ground = need_switch(value, CONFETTI_SWITCH)?,
+        "set_confetti_spawn_height" => {
+            let height = need_number(value, 100.0, 1500.0, "Confetti spawn height must be between 100 and 1500 units.")?
+            particles.spawn_height = round_decimals(height, 0)
+        },
+        "set_particle_preset" | "set_particle_intensity" => {
+            if !value.is_finite() { fail refused("Particle values must be numbers.") }
+            if action == "set_particle_preset" {
+                particles.preset = need_whole(value, 0, PARTICLE_KINDS.len().to_i64() - 1, "Choose a particle preset from the library.")?.to_u32()
+            } else { particles.intensity = need_number(value, 0.25, 3.0, "Particle intensity is out of range.")? }
+        },
+        _ => return false,
+    }
+
+    // Store them, and then show them in the game.
+    host.set_falling_particles(particles)
+    host.record_edit(.Particles, drag_key(host.shot_path(), action))
+    host.send_particles()
+    let is_confetti = action.starts_with("set_confetti_")
+    tell(mut host, if is_confetti { confetti_message(particles) } else { "Particles: ${particle_name(particles.preset)}." })
+    true
+}
+
+/// CONFETTI_SWITCH is what Dolly says when a switch is neither on nor off.
+priv const CONFETTI_SWITCH: str = "Confetti switch must be on or off."
+
+/// particle_name returns what people call a kind of particles.
+priv fn particle_name(preset: u32) -> str { if preset.to_u64() < PARTICLE_KINDS.len() { PARTICLE_KINDS[preset.to_u64()].clone() } else { "$preset" } }
+
+/// confetti_message says how the confetti falls.
+priv fn confetti_message(particles: Particles) -> str {
+    if !particles.is_enabled { return "Confetti rain disabled for this shot." }
+    let end = if particles.despawns_on_ground { "despawns on ground." } else { "remains on the ground." }
+    "Confetti rain enabled at ${short_number(particles.spawn_height)} units; $end"
+}

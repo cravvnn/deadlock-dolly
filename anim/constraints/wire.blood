@@ -1,0 +1,145 @@
+namespace dolly_anim.constraints
+
+/// CONSTRAINTS_OFFSET is the block's position in the shared mapping.
+pub const CONSTRAINTS_OFFSET: u64 = 2314240
+/// PAGE_BYTES is the size of the page that holds the block.
+pub const PAGE_BYTES: u64 = 16384
+/// BLOCK_BYTES is the size of the block, which has room for every constraint and key.
+pub const BLOCK_BYTES: u64 = 13088
+/// ABI is the layout version.
+priv const ABI: u32 = 1
+/// HEADER_BYTES is the size of the block before its first constraint.
+priv const HEADER_BYTES: u64 = 32
+/// CONSTRAINT_BYTES is the size of one constraint.
+priv const CONSTRAINT_BYTES: u64 = 108
+/// BONE_BYTES is the size of a bone name with its padding.
+priv const BONE_BYTES: u64 = 48
+/// KEYS_AT is the position of the first influence key.
+priv const KEYS_AT: u64 = 6944
+/// KEY_BYTES is the size of one influence key.
+priv const KEY_BYTES: u64 = 12
+/// KEEPS_OFFSET is the flag of a constraint that applies its offsets.
+priv const KEEPS_OFFSET: u32 = 1
+/// MUTED is the flag of a constraint that is switched off.
+priv const MUTED: u32 = 2
+
+/// pack returns the 13,088-byte block that sends the constraints to the game.
+pub fn pack(sequence: u32, constraints: [Constraint]) -> Vec<u8> fails { ConstraintError } {
+    // Write the header with its reserved fields at zero.
+    let items = checked(constraints)?
+    let total: u64 = 0
+    for item in items { total += item.keys.len() }
+    let block = std.bytes.Bytes.with_capacity(BLOCK_BYTES)
+    block.push_str("DLYCON01")
+    for field in [sequence, ABI, 0, items.len().to_u32(), total.to_u32(), 0] { block.push_u32_le(field) }
+
+    // Write each constraint with the place of its first key.
+    let first: u64 = 0
+    for item in items {
+        push_constraint(mut block, item, first)
+        first += item.keys.len()
+    }
+
+    // Write the keys after the room for every constraint.
+    let out = std.bytes.Bytes.into_vec(move block)
+    out.resize_u8(KEYS_AT, 0)
+    for item in items { out.append_move(key_bytes(item.keys)) }
+    out.resize_u8(BLOCK_BYTES, 0)
+    out
+}
+
+/// push_constraint appends one constraint.
+priv fn push_constraint(mut block: std.bytes.Bytes, item: Constraint, first: u64) {
+    // Write the whole numbers.
+    let flags: u32 = 0
+    if item.keeps_offset { flags |= KEEPS_OFFSET }
+    if item.muted { flags |= MUTED }
+    let run = item.keys.len().to_u32()
+    for field in [item.id, item.slave_uid, item.target_uid, item.kind.index(), item.anchor.index(), flags, first.to_u32(), run] { block.push_u32_le(field) }
+
+    // Write the measurements.
+    let (at, turn) = (item.offset_position, item.offset_rotation)
+    for number in [item.influence, at.x, at.y, at.z, turn.pitch, turn.yaw, turn.roll] { dolly_anim.push_f32(mut block, number) }
+
+    // Write the bone name and its padding.
+    block.push_str(item.bone)
+    for _ in item.bone.len()..BONE_BYTES { block.push_byte(0) }
+}
+
+/// key_bytes returns influence keys as the block holds them.
+priv fn key_bytes(keys: [InfluenceKey]) -> Vec<u8> {
+    let block = std.bytes.Bytes.new()
+    for key in keys {
+        dolly_anim.push_f32(mut block, key.time)
+        dolly_anim.push_f32(mut block, key.influence)
+        block.push_u32_le(key.easing.index())
+    }
+    std.bytes.Bytes.into_vec(move block)
+}
+
+/// unpack returns the sequence and the constraints in a block.
+pub fn unpack(data: [u8]) -> (u32, Vec<Constraint>) fails { ConstraintError } {
+    // Check the size and header.
+    if data.len() < BLOCK_BYTES { fail invalid("DLYCON01 block requires at least $BLOCK_BYTES bytes") }
+    let (abi, count, total) = (std.bytes.load_u32_le(data, 12), std.bytes.load_u32_le(data, 20).to_u64(), std.bytes.load_u32_le(data, 24).to_u64())
+    if !data[0..8].starts_with("DLYCON01") { fail invalid("Unexpected DLYCON01 magic") }
+    if abi != ABI { fail invalid("Unsupported DLYCON01 ABI $abi") }
+    if std.bytes.load_u32_le(data, 16) != 0 || std.bytes.load_u32_le(data, 28) != 0 { fail invalid("DLYCON01 header holds non-zero reserved/flags bits") }
+    if count > MAX_CONSTRAINTS { fail invalid("DLYCON01 constraint_count $count exceeds $MAX_CONSTRAINTS") }
+    if total > MAX_KEYS { fail invalid("DLYCON01 key_count $total exceeds $MAX_KEYS") }
+
+    // Read the keys first, because each constraint takes a run of them.
+    let keys: Vec<InfluenceKey> = []
+    for at in 0..total { keys.push(load_key(data, at)?) }
+    let items: Vec<Constraint> = []
+    for at in 0..count { items.push(load_constraint(data, at, keys)?) }
+    (std.bytes.load_u32_le(data, 8), checked(items)?)
+}
+
+/// load_number reads a single-precision number and rounds it to the four decimals that are saved.
+priv fn load_number(data: [u8], at: u64) -> f64 { dolly_anim.rounded(dolly_anim.load_f32(data, at), 4) }
+
+/// load_key reads one influence key.
+priv fn load_key(data: [u8], index: u64) -> InfluenceKey fails { ConstraintError } {
+    let at = KEYS_AT + index * KEY_BYTES
+    let number = std.bytes.load_u32_le(data, at + 8)
+    let .Some(easing) = Easing.from_index(number) else { fail invalid("DLYCON01 key $index easing $number is out of range") }
+    InfluenceKey { time: load_number(data, at), influence: load_number(data, at + 4), easing }
+}
+
+/// load_constraint reads one constraint and copies its run of keys.
+priv fn load_constraint(data: [u8], index: u64, keys: [InfluenceKey]) -> Constraint fails { ConstraintError } {
+    // Read the choices.
+    let start = HEADER_BYTES + index * CONSTRAINT_BYTES
+    let (kind_number, anchor_number, flags) = (std.bytes.load_u32_le(data, start + 12), std.bytes.load_u32_le(data, start + 16), std.bytes.load_u32_le(data, start + 20))
+    let .Some(kind) = Kind.from_index(kind_number) else { fail invalid("DLYCON01 constraint $index kind $kind_number is out of range") }
+    let .Some(anchor) = Anchor.from_index(anchor_number) else { fail invalid("DLYCON01 constraint $index anchor $anchor_number is out of range") }
+    if flags > KEEPS_OFFSET | MUTED { fail invalid("DLYCON01 constraint $index holds unknown flags $flags") }
+
+    // Find the keys and the bone name.
+    let first = std.bytes.load_u32_le(data, start + 24).to_u64()
+    let end = first + std.bytes.load_u32_le(data, start + 28).to_u64()
+    if end > keys.len() { fail invalid("DLYCON01 constraint $index key slice out of bounds") }
+    let numbers = start + 32
+    let bone = load_name(data[numbers + 28..numbers + 28 + BONE_BYTES], index)?
+
+    // Read the measurements.
+    Constraint {
+        id: std.bytes.load_u32_le(data, start), slave_uid: std.bytes.load_u32_le(data, start + 4), target_uid: std.bytes.load_u32_le(data, start + 8), kind, anchor, bone,
+        influence: load_number(data, numbers), keeps_offset: flags & KEEPS_OFFSET != 0,
+        offset_position: dolly_anim.cinema.Vec3 { x: load_number(data, numbers + 4), y: load_number(data, numbers + 8), z: load_number(data, numbers + 12) },
+        offset_rotation: dolly_anim.cinema.Angles { pitch: load_number(data, numbers + 16), yaw: load_number(data, numbers + 20), roll: load_number(data, numbers + 24) },
+        muted: flags & MUTED != 0, keys: keys[first..end].to_vec(),
+    }
+}
+
+/// load_name reads the ASCII text before the first zero byte.
+priv fn load_name(data: [u8], index: u64) -> str fails { ConstraintError } {
+    let out = ""
+    for byte in data {
+        if byte == 0 { break }
+        if byte > 127 { fail invalid("DLYCON01 constraint $index target_bone must be ASCII") }
+        out.push_byte(byte)
+    }
+    out
+}

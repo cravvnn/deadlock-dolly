@@ -1,0 +1,91 @@
+namespace dolly_ui.pages.look
+
+/// TITLE is the Look page heading.
+pub const TITLE: str = "Look"
+
+/// SUBTITLE explains the Look page under the heading.
+pub const SUBTITLE: str = "Animate camera variables over the shot, set fixed values and add particles."
+
+/// LOOK_COLUMNS defines the two-column bento widths for the Look page.
+pub const LOOK_COLUMNS: dolly_ui.pages.ColumnSpec = dolly_ui.pages.ColumnSpec { main: 613, side: 297, gap: 20, main_min: 520, side_min: 297 }
+
+/// BENTO_GAP is the gutter between cards in design pixels.
+pub const BENTO_GAP: i64 = 20
+
+/// RANGE_INFO describes the four-value Range DOF syntax.
+pub const RANGE_INFO: str = "Range DOF: near blurry · near crisp · far crisp · far blurry. Enter four numbers separated by spaces."
+
+/// FIXED_INFO_P1 stores a wrapped segment of FIXED_INFO.
+priv const FIXED_INFO_P1: str = "Fixed values… opens a separate dialog on Look. These values are applied for the shot; a track with the "
+
+/// FIXED_INFO_P2 stores a wrapped segment of FIXED_INFO.
+priv const FIXED_INFO_P2: str = "same name overrides the fixed value while the shot runs."
+
+/// FIXED_INFO describes the Fixed values dialog button.
+pub const FIXED_INFO: str = "${FIXED_INFO_P1}${FIXED_INFO_P2}"
+
+/// DEBUG_VIEW_INFO_P1 stores a wrapped segment of DEBUG_VIEW_INFO.
+priv const DEBUG_VIEW_INFO_P1: str = "Live rendering overlay for inspecting the replay; stays active during playback and export. Visibility "
+
+/// DEBUG_VIEW_INFO_P2 stores a wrapped segment of DEBUG_VIEW_INFO.
+priv const DEBUG_VIEW_INFO_P2: str = "grid and Particle overlays make the game and exports very slow; Dolly pauses them while seeking. Not "
+
+/// DEBUG_VIEW_INFO_P3 stores a wrapped segment of DEBUG_VIEW_INFO.
+priv const DEBUG_VIEW_INFO_P3: str = "saved in shots or settings, and resets to Normal when the session ends."
+
+/// DEBUG_VIEW_INFO describes the live Debug View overlay selector.
+pub const DEBUG_VIEW_INFO: str = "${DEBUG_VIEW_INFO_P1}${DEBUG_VIEW_INFO_P2}${DEBUG_VIEW_INFO_P3}"
+
+/// HEIGHT_UNIT is the label shown beside the particle spawn height entry.
+pub const HEIGHT_UNIT: str = "units (100–1500)"
+
+/// CAPTION_WIDTH is the minimum slider label width in design pixels.
+pub const CAPTION_WIDTH: i64 = 135
+
+/// TABLE_ROWS is the default visible row count in the track and value tables.
+pub const TABLE_ROWS: i64 = 2
+
+/// TABLE_HEADING is the table header height in design pixels.
+pub const TABLE_HEADING: i64 = 26
+
+/// TABLE_ROW is the table row height in design pixels.
+pub const TABLE_ROW: i64 = 36
+
+/// DOF_SENSOR_MIN is the lowest Citadel DoF sensor size.
+pub const DOF_SENSOR_MIN: f64 = 0.5
+
+/// DOF_SENSOR_MAX is the highest Citadel DoF sensor size.
+pub const DOF_SENSOR_MAX: f64 = 3.0
+
+/// DOF_SENSOR_STEP is the rounding increment for Citadel DoF sensor size.
+pub const DOF_SENSOR_STEP: f64 = 0.05
+
+/// DOF_FOCUS_MIN is the closest Citadel DoF focus distance in inches.
+pub const DOF_FOCUS_MIN: f64 = 0.0
+
+/// DOF_FOCUS_MAX is the farthest Citadel DoF focus distance in inches.
+pub const DOF_FOCUS_MAX: f64 = 10000.0
+
+/// SPAWN_HEIGHT_MIN is the lowest valid particle spawn height.
+pub const SPAWN_HEIGHT_MIN: f64 = 100.0
+
+/// SPAWN_HEIGHT_MAX is the highest valid particle spawn height.
+pub const SPAWN_HEIGHT_MAX: f64 = 1500.0
+
+/// RANGE_DOF_TRACK_NAME is the variable name inserted by the Range DOF preset button.
+pub const RANGE_DOF_TRACK_NAME: str = "r_depth_of_field"
+
+/// CITADEL_DOF_TRACK_NAME is the variable name inserted by the Citadel DOF preset button.
+pub const CITADEL_DOF_TRACK_NAME: str = "citadel_dof_focus_distance"
+
+/// CURVES lists the supported animated track curve modes.
+pub const CURVES: [str; 3] = ["step", "linear", "smooth"]
+
+/// WEATHER_PRESETS lists built-in weather environment presets.
+pub const WEATHER_PRESETS: [str; 5] = ["Clear", "Rain", "Heavy Rain", "Storm", "Snow"]
+
+/// SKY_PRESETS lists built-in skybox mood presets.
+pub const SKY_PRESETS: [str; 5] = ["Default", "Dusk", "Sunset", "Overcast", "Night"]
+
+/// POST_FX_PRESETS lists built-in post-FX grading presets.
+pub const POST_FX_PRESETS: [str; 5] = ["Neutral", "Warm Cinema", "Cool Noir", "Crisp Broadcast", "High Contrast"]

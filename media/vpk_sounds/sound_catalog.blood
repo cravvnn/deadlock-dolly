@@ -1,0 +1,78 @@
+namespace dolly_media.vpk_sounds
+
+/// SoundRow is one sound that the person can hear or place.
+@derive(Eq)
+pub struct SoundRow {
+    /// id is the place of the row in the list. It stays the same for one version of the game.
+    pub id: u64,
+    /// category is the group of the sound.
+    pub category: SoundCategory,
+    /// hero is the folder of the hero or the announcer.
+    pub hero: str,
+    /// hero_name is the name to show for the hero.
+    pub hero_name: str,
+    /// turn is the place in a conversation, if the line belongs to one.
+    pub turn: Option<ConversationTurn>,
+    /// name is the name to show for the sound.
+    pub name: str,
+    /// path is where the sound lies in the archive.
+    pub path: str,
+    /// transcript is what the hero says, or empty text.
+    pub transcript: str,
+}
+
+/// SoundCatalog lists the sounds of one version of the game.
+@derive(Eq)
+pub struct SoundCatalog {
+    /// archive is the game's archive that holds the sounds.
+    pub archive: dolly_media.vpk_particles.StockArchive,
+    /// rows are the sounds, sorted by path.
+    pub rows: Vec<SoundRow>,
+    /// heroes are the names of the heroes, sorted.
+    pub heroes: Vec<str>,
+    /// conversations are the exchanges, sorted by speakers.
+    pub conversations: Vec<Conversation>,
+}
+
+/// from_paths lists the sounds among the sorted paths of an archive.
+pub fn SoundCatalog.from_paths(archive: dolly_media.vpk_particles.StockArchive, paths: [str], transcripts: Transcripts) -> SoundCatalog {
+    let rows: Vec<SoundRow> = []
+    for path in paths {
+        let .Some(entry) = SoundEntry.from_path(path) else { continue }
+        let words = if entry.category == .Voicelines { transcripts.find(sound_stem(path)) ?? "" } else { "" }
+        rows.push(SoundRow {
+            id: rows.len(), category: entry.category, hero_name: hero_name(entry.hero), hero: entry.hero.clone(), turn: entry.turn.clone(),
+            name: entry.label.clone(), path: path.clone(), transcript: words,
+        })
+    }
+    SoundCatalog.from_rows(archive, move rows)
+}
+
+/// from_rows finds the heroes and the conversations of a list.
+pub fn SoundCatalog.from_rows(archive: dolly_media.vpk_particles.StockArchive, move rows: Vec<SoundRow>) -> SoundCatalog {
+    let heroes = hero_list(rows)
+    let conversations = find_conversations(rows)
+    SoundCatalog { archive: archive.clone(), rows, heroes, conversations }
+}
+
+/// hero_list returns every hero's name once, sorted without regard to case. The spelling of a voice line counts most.
+priv fn hero_list(rows: [SoundRow]) -> Vec<str> {
+    // Collect the names.
+    let names: Map<str, str> = Map.new<str, str>()
+    for row in rows {
+        let key = std.text.lower(row.hero_name)
+        if row.category == .Voicelines || !names.contains(key) { names.insert(key, row.hero_name.clone()) }
+    }
+
+    // Sort them.
+    let entries = names.entries()
+    entries.sort_by({ a, b => a.0.cmp(b.0) })
+    [entry.1.clone() for entry in entries]
+}
+
+/// conversation returns the conversation with a name, in any case.
+pub fn SoundCatalog.conversation(catalog: SoundCatalog, id: str) -> Option<Conversation> {
+    let wanted = std.text.lower(std.text.trim(id))
+    for conversation in catalog.conversations { if std.text.lower(conversation.id) == wanted { return .Some(conversation.clone()) } }
+    .None
+}

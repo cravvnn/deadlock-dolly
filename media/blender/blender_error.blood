@@ -1,0 +1,35 @@
+namespace dolly_media.blender
+
+/// BlenderError says why a scene could not be exported to Blender.
+@derive(Eq)
+pub enum BlenderError {
+    /// NotFound means that no Blender is installed.
+    NotFound,
+    /// TooOld means that every installed Blender is too old.
+    TooOld {
+        /// found lists the installations and their versions.
+        found: str,
+    },
+    /// Failed means that Blender ended without writing the scene.
+    Failed {
+        /// exit_code is the number that Blender ended with.
+        exit_code: i64,
+        /// output is the end of what Blender wrote.
+        output: str,
+    },
+    /// File means that a file could not be read or written.
+    File {
+        /// path is the file.
+        path: str,
+    },
+}
+
+/// message returns the sentence shown to the user.
+pub fn BlenderError.message(e: BlenderError) -> str {
+    match e {
+        .NotFound => "Blender 5.3 or newer was not found. Install Blender 5.3+ or select blender.exe in the Export to Blender dialog.",
+        .TooOld { found } => "Found Blender $found, but Deadlock Dolly requires Blender 5.3 or newer for EEVEE Material Lighting NPR shaders.",
+        .Failed { exit_code, output } => "Blender scene assembly failed (exit $exit_code): $output",
+        .File { path } => "The file could not be read or written: $path",
+    }
+}

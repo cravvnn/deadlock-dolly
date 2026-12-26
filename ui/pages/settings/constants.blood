@@ -1,0 +1,58 @@
+namespace dolly_ui.pages.settings
+
+/// TITLE is the Settings page heading.
+pub const TITLE: str = "Settings"
+
+/// SUBTITLE explains the Settings page under the heading.
+pub const SUBTITLE: str = "Set the game and replay paths, replay graphics profiles, ReShade and update checks."
+
+/// UPDATES_INFO explains manual update installation.
+pub const UPDATES_INFO: str = "Nothing downloads or installs until you choose Update now."
+
+/// UPDATE_STATUS is the initial update check description.
+pub const UPDATE_STATUS: str = "Checks published Latest releases; experimental pre-releases are ignored."
+
+/// UI_SCALE_STATUS explains when display scale changes take effect.
+pub const UI_SCALE_STATUS: str = "Changes apply on the next launch. Drag window edges or maximize to expand layouts."
+
+/// DLSS_INFO_P1 stores a wrapped segment of DLSS_INFO.
+priv const DLSS_INFO_P1: str = "Dolly keeps engine, received console and native-hook diagnostics with DLSS. Some game output before the "
+
+/// DLSS_INFO_P2 stores a wrapped segment of DLSS_INFO.
+priv const DLSS_INFO_P2: str = "engine logger starts may be unavailable. Turn this off before a new launch to use standard game logging "
+
+/// DLSS_INFO_P3 stores a wrapped segment of DLSS_INFO.
+priv const DLSS_INFO_P3: str = "when troubleshooting."
+
+/// DLSS_INFO describes NVIDIA DLSS logging and troubleshooting behavior.
+pub const DLSS_INFO: str = "${DLSS_INFO_P1}${DLSS_INFO_P2}${DLSS_INFO_P3}"
+
+/// DLSS_NOTE_P1 stores a wrapped segment of DLSS_NOTE.
+priv const DLSS_NOTE_P1: str = "Applies to the next launch. Then choose NVIDIA DLSS in the game's Video settings. Requires a compatible "
+
+/// DLSS_NOTE_P2 stores a wrapped segment of DLSS_NOTE.
+priv const DLSS_NOTE_P2: str = "NVIDIA GPU; affects previews and recorded Color video."
+
+/// DLSS_NOTE describes when DLSS applies.
+pub const DLSS_NOTE: str = "${DLSS_NOTE_P1}${DLSS_NOTE_P2}"
+
+/// DISCORD_STATUS_DEFAULT is the initial Discord Rich Presence note.
+pub const DISCORD_STATUS_DEFAULT: str = "Requires the Discord desktop app and activity sharing enabled in Discord."
+
+/// MOD_OVERRIDES_NOTE warns about extra mods overriding HUD hiding.
+pub const MOD_OVERRIDES_NOTE: str = "Extra mods can change the captured view or override Dolly's interface hiding. This applies to the next replay session."
+
+/// LABEL_WIDTH is the standard form label width in design pixels.
+pub const LABEL_WIDTH: i64 = 125
+
+/// INDENT is the left indent of path action button rows in design pixels.
+pub const INDENT: i64 = 135
+
+/// SENSITIVITY_MIN is the lowest mouse sensitivity supported by the slider.
+pub const SENSITIVITY_MIN: f64 = 0.005
+
+/// SENSITIVITY_MAX is the highest mouse sensitivity supported by the slider.
+pub const SENSITIVITY_MAX: f64 = 2.0
+
+/// SENSITIVITY_TICKS is the slider upper bound.
+pub const SENSITIVITY_TICKS: f64 = 1000.0

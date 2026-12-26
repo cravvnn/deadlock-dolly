@@ -1,0 +1,130 @@
+namespace dolly_core.controller
+
+/// STAGE_READY is the message after a start.
+priv const STAGE_READY: str = "Stage ready. Walk around or press Esc to swap hero; use your Dolly panel or free camera bind to enter Native Camera."
+
+/// start starts the game, opens a map without a replay and gives the user a hero.
+pub fn StageMode.start<H: GameConsole + GameState + GameUiHost + StageHost>(
+    mut stage: StageMode, mut host: H, mut ui: GameUi, launch: StageLaunch,
+) fails { GameFault } {
+    // Refuse a wrong wish before anything changes.
+    let map = validate_stage_map(launch.map)?
+    if !launch.uses_native { fail refused("Stage mode needs the Native camera driver.") }
+    host.refuse_second_game()?
+
+    // The host explains a failure.
+    if (try run_startup(mut stage, mut host, mut ui, map, launch)) is .Err(fault) { fail refused(host.fail_startup(fault.message)) }
+}
+
+/// run_startup does the steps of a start.
+priv fn run_startup<H: GameConsole + GameState + GameUiHost + StageHost>(
+    mut stage: StageMode, mut host: H, mut ui: GameUi, map: StageMap, launch: StageLaunch,
+) fails { GameFault } {
+    // Start the game and wait for its first map.
+    host.check_startup()?
+    host.launch_stage(map, launch)?
+    stage.open(map)
+    show_step(mut host, .WaitingConsole, "Starting Deadlock for the stage. Waiting for its console connection...")
+    wait_for(mut stage, mut host, .Console, "waiting for the game console")?
+
+    // Dolly's plugin must see it.
+    if !host.has_stage_camera() { fail refused("$NO_CAMERA Rebuild the complete Windows package.") }
+    let first_frame = host.camera_status()?.frame_count
+    show_step(mut host, .WaitingHideout, "Connected. Waiting for the rendered hideout and unlocker command...")
+    wait_for(mut stage, mut host, .FirstMap(first_frame), "waiting for hideout readiness")?
+
+    // Get everything ready for the camera.
+    show_step(mut host, .InitializingUnlocker, "Hideout ready. Initializing the camera CVAR unlocker...")
+    host.check_startup()?
+    host.unlock_cvars()?
+    host.check_startup()?
+    wait_for_preload(mut host, first_frame)?
+    host.check_startup()?
+
+    // Open the map.
+    stage.enter_map(mut host)?
+    host.publish_weather_map(map)?
+    host.drop_stage_camera()
+    ui.is_visible = true
+    host.open_stage_editor()?
+    stage.check_controls(mut host, mut ui)?
+    host.check_startup()?
+    host.apply_appearance()?
+
+    // Give it to the user.
+    show_step(mut host, .EnteringEditor, "Opening the playable stage...")
+    host.close_console()?
+    host.open_stage_editor()?
+    show_step(mut host, .EditingReady, STAGE_READY)
+    host.note_renderer()
+}
+
+/// wait_for_preload waits until the game has loaded its shaders. A stage works without that, unless the game has ended.
+priv fn wait_for_preload<H: GameConsole + StageHost>(mut host: H, first_frame: i64) fails { GameFault } {
+    let result = try host.wait_preload(first_frame)
+    if result is .Err(fault) {
+        host.check_startup()?
+        if !host.is_alive() { fail fault.clone() }
+        host.log_stage("Stage startup continues without a dashboard preload: ${fault.message}")
+        host.note_startup("stage_preload", fault.message)
+    }
+}
+
+/// StageControls is what the game can do on a map without a replay.
+@derive(Eq)
+pub struct StageControls {
+    /// capabilities are the commands and cvars that Dolly has looked for, and whether the game has them.
+    pub capabilities: Vec<(str, bool)>,
+    /// camera is what the plugin reported, or none if it did not answer.
+    pub camera: Option<StageStatus> = .None,
+}
+
+/// has_control says whether the game has a command or a cvar.
+priv fn has_control(controls: StageControls, name: str) -> bool { controls.capabilities.any({ row => row.0 == name && row.1 }) }
+
+/// CONTROLS are the commands and cvars that Dolly looks for. The first ones are commands.
+priv const CONTROLS: [str; 9] = [
+    "spec_goto", "spec_pos", "cl_citadel_forceangles", "host_framerate", "r_aspectratio", "r_citadel_depthoffield_enable",
+    "r_citadel_depthoffield_aperture_diameter", "r_citadel_depthoffield_focus_distance", "r_depth_of_field",
+]
+
+/// COMMAND_COUNT is how many of them are commands.
+priv const COMMAND_COUNT: u64 = 3
+
+/// NEEDED are the ones without which Dolly cannot move the camera.
+priv const NEEDED: [str; 4] = ["spec_goto", "cl_citadel_forceangles", "host_framerate", "r_aspectratio"]
+
+/// check_controls checks that Dolly can move the camera on the open map.
+pub fn StageMode.check_controls<H: StageHost>(mut stage: StageMode, mut host: H, mut ui: GameUi) fails { GameFault } {
+    // The game must stand still.
+    host.stop_stage(mut ui)?
+    host.require_unlocker()?
+    tell(mut host, "version")?
+    need_stage(stage, mut host)?
+
+    // Look for each control.
+    let capabilities: Vec<(str, bool)> = []
+    for at in 0..CONTROLS.len() {
+        let name = CONTROLS[at]
+        let is_known = if at < COMMAND_COUNT { host.has_game_command(name) } else {
+            let output = ask(mut host, name, true)?
+            (try value_in(name, output)) is .Ok(_)
+        }
+        capabilities.push((name.clone(), is_known))
+    }
+    let controls = StageControls { capabilities }
+    stage.controls = .Some(controls.clone())
+
+    // The plugin must see the map.
+    if !host.has_stage_camera() { fail refused(NO_CAMERA) }
+    let status = host.camera_status()?
+    stage.controls = .Some(StageControls { camera: .Some(status.clone()), ..controls.clone() })
+    let is_broken = status.state == .Starting || status.state == .Fault || status.state == .Unsupported
+    if is_broken { fail refused("Native camera is not ready: ${explain(status)}") }
+    if status.frame_count <= 0 { fail refused("Native camera has not seen a rendered stage view.") }
+
+    // Dolly cannot do without some of the controls.
+    let missing: Vec<str> = [name.clone() for name in NEEDED if !has_control(controls, name)]
+    if !missing.is_empty() { fail refused("Required controls were not confirmed: ${std.text.join(missing, ", ")}. Export diagnostics.") }
+    show_step(mut host, .StageReady, "Stage camera controls found.")
+}

@@ -1,0 +1,1378 @@
+namespace dolly_camera.object_picker
+
+// The rows in this file come from the functions of the same purpose in dolly/object_picker.py and the modules that it uses.
+
+/// SESSIONS has sessions of edits, and the stage or the message after each. The edits are in replay_step.
+priv const SESSIONS: [PickerStep; 381] = [
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "stock", at: 2, to: 0, text: "Hero 1", n: [377.0, 14.114, -567.611, 31.0, 142.0, 15.0, 1.0], want: [
+        "1#1;0 0\nstock_prop|Hero 1|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|377 14.114 -567.611 31 142 15 1 1 0.85 0.65 3 640 22 42 0 -1",
+        " 1 0.25|111000|\nstock_prop|Hero 1|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|377 14.114 -567.611 31 142 15 1 1 0.85 0.65 3 640 22",
+        " 42 0 -1 1 0.25|111000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 0, to: 0, n: [-644.769, 702.685, -458.0, 25.0, 154.0, 15.0, 2.0], want: [
+        "1#1 2#1;0 0\nstock_prop|Hero 1|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|377 14.114 -567.611 31 142 15 1 1 0.85 0.65 3 640 22 42 ",
+        "0 -1 1 0.25|111000|\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|-644.769 702.685 -458 25 154 15 2 1 0.85 0.65 3 640 22 42 0 -1 1",
+        " 0.25|111000|\n;m1;p1",
+    ] },
+    PickerStep { op: "stock", at: 4, to: 0, n: [-872.999, 0.0, 0.0, 28.0, -13.0, 0.0, 2.0], want: [
+        "1#1 2#1 3;0 0\nstock_prop|Hero 1|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|377 14.114 -567.611 31 142 15 1 1 0.85 0.65 3 640 22 4",
+        "2 0 -1 1 0.25|111000|\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|-872.999 0 0 28 -13 0 2 1 0.85 0.65 3 640 22 42",
+        " 0 -1 1 0.25|101000|\n;m1 2;p1 2",
+    ] },
+    PickerStep { op: "detach", at: 2, to: 0, n: [-496.0, -399.307, 612.388, -25.0, -19.0, 0.0, 2.0], want: ["! This prop is not attached to a character"] },
+    PickerStep { op: "move", at: 0, to: 3, n: [0.0, 0.0, 0.0, 30.0, 12.0, 15.0, 0.5], want: [
+        "1#1 2#1 3;0 0\nstock_prop|Hero 1|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 0 0 30 12 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|1",
+        "11000|\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|-872.999 0 0 28 -13 0 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|10",
+        "1000|\n;m1 2 3;p1 2",
+    ] },
+    PickerStep { op: "aim", at: 1, to: 0, n: [0.0, 0.0, -489.0, -45.0, 169.0, 15.0, 1.0], want: [
+        "1#1 2#1 3;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 -489 -45 169 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstoc",
+        "k_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|-872.999 0 0 28 -13 0 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2",
+        " 3;p1 2",
+    ] },
+    PickerStep { op: "attach", at: 2, to: 0, text: "80000000", n: [0.0, -414.369, 0.0, -37.0, -85.0, 0.0, 2.0],
+        want: ["! Choose a socket or a bone to attach to"] },
+    PickerStep { op: "light", at: 1, to: 0, n: [-524.28, -252.0, 0.0, 5.0, 5000.0, 0.0, 1.0], want: [
+        "1#1 2#1 3 4;0 0\nstock_prop|Hero 1|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 0 0 30 12 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25",
+        "|111000|\nspot_light|Spot light||spot|-524.28 -252 0 0 0 0 1 1 0.85 0.65 5 5000 22 42 0 -1 1 0.25|101000|\n;m1 2 3;p1 2",
+    ] },
+    PickerStep { op: "change", at: 1, to: 7, want: [
+        "1#1 2#1 3 4;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 -489 -45 169 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\nsp",
+        "ot_light|Spot light||spot|-524.28 -252 0 0 0 0 1 1 0.85 0.65 5 5000 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4;p1 2",
+    ] },
+    PickerStep { op: "dup", at: 0, to: 0, n: [1000000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#1 2#1 3 4 5#1;0 0\nstock_prop|Hero 1|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 0 0 30 12 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 ",
+        "0.25|111000|\nstock_prop|Hero 2|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|1000000 0 0 30 12 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0",
+        ".25|111000|\n;m1 2 3 4;p1 2",
+    ] },
+    PickerStep { op: "hero", at: 0, to: 0, want: [
+        "1#1 2#1 3 4 5#1 6>1;0 0\nstock_prop|Hero 1|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 0 0 30 12 15 1 1 0.85 0.65 3 640 22 42 0 -",
+        "1 1 0.25|111000|\nstock_prop|Hero 1 Hook Hand|models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c|spot|2 0 0 0 0 0 1 1 0.85 0.65 3 640 2",
+        "2 42 0 -1 1 0.25|111000|hand_R\n;m1 2 3 4 5;p1 2 5",
+    ] },
+    PickerStep { op: "camera", at: 4, to: 0, want: [
+        "1#1 2#1 3 4 5#1 6>1;4 0\nstock_prop|Hero 1|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 0 0 30 12 15 1 1 0.85 0.65 3 640 22 42 0 -",
+        "1 1 0.25|111000|\nstock_prop|Hero 1 Hook Hand|models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c|spot|2 0 0 0 0 0 1 1 0.85 0.65 3 640 2",
+        "2 42 0 -1 1 0.25|111000|hand_R",
+    ] },
+    PickerStep { op: "change", at: 3, to: 0, text: "üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü", n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#1 2#1 3 4 5#1 6>1;4 0\nspot_light|üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü||spot|-524.28 -252 0 0 0 0 1 1 0.85 0.65",
+        " 5 5000 22 42 0 -1 1 0.25|101000|\nstock_prop|Hero 1 Hook Hand|models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c|spot|2 0 0 0 0 0 1 1 ",
+        "0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|hand_R\n;m1 2 3 4 5 6;p1 2 5",
+    ] },
+    PickerStep { op: "pose", at: 4, to: 0, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#1 2#1 3 4 5#1 6>1;4 0\nstock_prop|Hero 2|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|1000000 0 0 30 12 15 1 1 0.85 0.65 3 640 22 ",
+        "42 0 -1 1 0.25|111000|\nstock_prop|Hero 1 Hook Hand|models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c|spot|2 0 0 0 0 0 1 1 0.85 0.65 3",
+        " 640 22 42 0 -1 1 0.25|111000|hand_R",
+    ] },
+    PickerStep { op: "stock", at: 5, to: 0, text: "Prop 09", n: [228.0, 341.0, 0.0, 15.0, 15.0, 15.0, 2.0], want: [
+        "1#1 2#1 3 4 5#1 6>1 7;4 0\nstock_prop|Hero 1|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 0 0 30 12 15 1 1 0.85 0.65 3 640 22 42 0",
+        " -1 1 0.25|111000|\nstock_prop|Prop 09|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|228 341 0 15 15 15 2 1 0.85 0.65 3 640 22 42",
+        " 0 -1 1 0.25|101000|\n;m1 2 3 4 5 6;p1 2 5",
+    ] },
+    PickerStep { op: "stock", at: 0, to: 0, n: [0.0, 375.536, -343.745, -86.0, 148.0, 0.0, 0.5], want: [
+        "1#1 2#1 3 4 5#1 6>1 7 8#1;4 0\nstock_prop|Hero 1|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 0 0 30 12 15 1 1 0.85 0.65 3 640 22 ",
+        "42 0 -1 1 0.25|111000|\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 375.536 -343.745 -86 148 0 0.5 1 0.85 0.65 3 640 22 42 0 -1",
+        " 1 0.25|111000|\n;m1 2 3 4 5 6 7;p1 2 5",
+    ] },
+    PickerStep { op: "plume", at: 2, to: 1, text: "Smoke", n: [-703.764, 170.0, 0.0, -39.0, 63.0, 0.0, 1.0], want: [
+        "1#1 2#1 3 4 5#1 6>1 7 8#1 9;4 0\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|-872.999 0 0 28 -13 0 2 1 0.85 0.65 3",
+        " 640 22 42 0 -1 1 0.25|101000|\nplume|Smoke||spot|-703.764 170 0 -39 63 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 2 3 4 5 6 ",
+        "7 8;p1 2 5 8",
+    ] },
+    PickerStep { op: "attach", at: 2, to: 5, text: "hand_L", n: [355.161, 0.0, 627.771, -33.0, -136.0, 0.0, 2.5], want: [
+        "1#1 2#1 3>6 4 5#1 6>1 7 8#1 9;4 0\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|355.161 0 627.771 -33 -136 0 2.5 1 ",
+        "0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|hand_L\nplume|Smoke||spot|-703.764 170 0 -39 63 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|00100",
+        "0|\n;m1 2 4 5 6 7 8 9;p1 2 5 8",
+    ] },
+    PickerStep { op: "pose", at: 0, to: 0, n: [5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#5 2#1 3>6 4 5#1 6>1 7 8#1 9;4 0\nstock_prop|Hero 1|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 0 0 30 12 15 1 1 0.85 0.65 3 640",
+        " 22 42 0 -1 1 0.25|111000|\nplume|Smoke||spot|-703.764 170 0 -39 63 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|",
+    ] },
+    PickerStep { op: "place", at: 14, to: 0, text: "Box", n: [0.0, 0.0, 0.0, 30.0, -104.0, 15.0, 2.5], want: [
+        "1#5 2#1 3>6 4 5#1 6>1 7 8#1 9 10;4 0\nstock_prop|Hero 1|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 0 0 30 12 15 1 1 0.85 0.65 3 ",
+        "640 22 42 0 -1 1 0.25|111000|\nstock_prop|Box||spot|0 0 0 30 -104 15 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4 5 6 7 8 9;p1 2",
+        " 5 8",
+    ] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "stock", at: 3, to: 0, text: "Hero 1", n: [-412.0, 105.795, 249.968, 41.0, 106.0, 0.0, 1.0], want: [
+        "1#1;0 0\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-412 105.795 249.968 41 106 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n",
+        "stock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-412 105.795 249.968 41 106 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 4, to: 0, n: [621.469, 0.0, 491.0, 56.0, 74.0, 0.0, 0.5], want: [
+        "1#1 2;0 0\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-412 105.795 249.968 41 106 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000",
+        "|\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|621.469 0 491 56 74 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|10100",
+        "0|\n;m1;p1",
+    ] },
+    PickerStep { op: "stock", at: 3, to: 0, n: [15.0, 0.0, 751.236, 54.0, -118.0, 0.0, 1.0], want: [
+        "1#1 2 3#1;0 0\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-412 105.795 249.968 41 106 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11",
+        "1000|\nstock_prop|Melee|models/npc/troopers/melee.vmdl_c|spot|15 0 751.236 54 -118 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1 2;p1",
+    ] },
+    PickerStep { op: "pose", at: 0, to: 2, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1@2#2 2 3#1;0 0\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-412 105.795 249.968 41 106 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|",
+        "111000|\nstock_prop|Melee|models/npc/troopers/melee.vmdl_c|spot|15 0 751.236 54 -118 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|",
+    ] },
+    PickerStep { op: "dup", at: 0, to: 0, n: [24.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1@2#2 2 3#1 4@2#2;0 0\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-412 105.795 249.968 41 106 0 1 1 0.85 0.65 3 640 22 42 0 -1 1",
+        " 0.25|111000|\nstock_prop|Hero 2|models/npc/troopers/melee.vmdl_c|spot|-388 105.795 249.968 41 106 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11",
+        "1000|\n;m1 2 3;p1 3",
+    ] },
+    PickerStep { op: "attach", at: 3, to: 3, text: "hand_L", n: [0.0, -532.321, 249.241, -35.0, 97.0, 15.0, 2.0], want: ["! An object cannot ride on itself"] },
+    PickerStep { op: "dup", at: 1, to: 0, n: [2000000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Duplicate offset is invalid"] },
+    PickerStep { op: "hero", at: 3, to: 1, want: [
+        "1@2#2 2 3#1 4@2#2 5>4;0 0\nstock_prop|Hero 2|models/npc/troopers/melee.vmdl_c|spot|-388 105.795 249.968 41 106 0 1 1 0.85 0.65 3 640 22 42 0 ",
+        "-1 1 0.25|111000|\nstock_prop|Hero 2 Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 3 640 22",
+        " 42 0 -1 1 0.25|111000|hand_L\n;m1 2 3 4;p1 3 4",
+    ] },
+    PickerStep { op: "preset", at: 1, to: 6, want: ["! A placed prop is not a light"] },
+    PickerStep { op: "stock", at: 1, to: 0, text: "Prop 09", n: [364.0, -36.0, 759.353, -48.0, -132.0, 15.0, 1.0], want: [
+        "1@2#2 2 3#1 4@2#2 5>4 6#1;0 0\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-412 105.795 249.968 41 106 0 1 1 0.85 0.65 3 640 22 4",
+        "2 0 -1 1 0.25|111000|\nstock_prop|Prop 09|models/heroes_staging/bebop/bebop.vmdl_c|spot|364 -36 759.353 -48 -132 15 1 1 0.85 0.65 3 640 22 42",
+        " 0 -1 1 0.25|111000|\n;m1 2 3 4 5;p1 3 4",
+    ] },
+    PickerStep { op: "dup", at: 5, to: 0, n: [2000000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Duplicate offset is invalid"] },
+    PickerStep { op: "camera", at: 6, to: 5, want: [
+        "1@2#2 2 3#1 4@2#2 5>4 6#1;6 5\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-412 105.795 249.968 41 106 0 1 1 0.85 0.65 3 640 22 4",
+        "2 0 -1 1 0.25|111000|\nstock_prop|Prop 09|models/heroes_staging/bebop/bebop.vmdl_c|spot|364 -36 759.353 -48 -132 15 1 1 0.85 0.65 3 640 22 42",
+        " 0 -1 1 0.25|111000|",
+    ] },
+    PickerStep { op: "hero", at: 5, to: 5, want: [
+        "1@2#2 2 3#1 4@2#2 5>4 6#1 7>6;6 5\nstock_prop|Prop 09|models/heroes_staging/bebop/bebop.vmdl_c|spot|364 -36 759.353 -48 -132 15 1 1 0.85 0.65",
+        " 3 640 22 42 0 -1 1 0.25|111000|\nstock_prop|Prop 09 Hat|models/heroes_staging/astro/astro_hat.vmdl_c|spot|0 0 0 0 0 0 1 1 0.85 0.65 3 640 22",
+        " 42 0 -1 1 0.25|111000|head\n;m1 2 3 4 5 6;p1 3 4 6",
+    ] },
+    PickerStep { op: "plume", at: 3, to: 0, n: [-236.0, 63.0, 0.0, 73.0, 47.0, 15.0, 1.0], want: [
+        "1@2#2 2 3#1 4@2#2 5>4 6#1 7>6 8;6 5\nstock_prop|Hero 2|models/npc/troopers/melee.vmdl_c|spot|-388 105.795 249.968 41 106 0 1 1 0.85 0.65 3 64",
+        "0 22 42 0 -1 1 0.25|111000|\nplume|Volumetric plume||spot|-236 63 0 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 2 3 4 5 ",
+        "6 7;p1 3 4 6",
+    ] },
+    PickerStep { op: "preset", at: 7, to: 1, want: [
+        "1@2#2 2 3#1 4@2#2 5>4 6#1 7>6 8;6 5\nplume|Volumetric plume||spot|-236 63 0 -90 0 0 1 0.92 0.94 0.97 1 320 0 28 0.45 -1 1 0.25|001000|\nplume|",
+        "Volumetric plume||spot|-236 63 0 -90 0 0 1 0.92 0.94 0.97 1 320 0 28 0.45 -1 1 0.25|001000|\n;m1 2 3 4 5 6 7 8;p1 3 4 6",
+    ] },
+    PickerStep { op: "attach", at: 2, to: 6, text: "9a3c12ef", n: [715.576, -809.715, 0.0, 19.0, 64.0, 0.0, 2000000.0],
+        want: ["! Placed objects entry 2 scale must be between 0.05 and 20"] },
+    PickerStep { op: "fog", at: 1, to: 0, text: "Haze", n: [0.0, -149.448, 251.268, 100.0, 0.0, 0.0, 2.0], want: [
+        "1@2#2 2 3#1 4@2#2 5>4 6#1 7>6 8 9;6 5\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-412 105.795 249.968 41 106 0 1 1 0.85 0.65 3 ",
+        "640 22 42 0 -1 1 0.25|111000|\nfog_volume|Haze||omni|0 -149.448 251.268 0 0 0 2 0.78 0.82 0.88 0.6 100 4.2 0.96 0.5 -1 1 0.55|001000|\n;m1 2 3",
+        " 4 5 6 7 8;p1 3 4 6",
+    ] },
+    PickerStep { op: "move", at: 7, to: 3, n: [303.0, -411.279, 116.803, -42.0, 144.0, 0.0, 1.0], want: [
+        "1@2#2 2 3#1 4@2#2 5>4 6#1 7>6 8 9;6 5\nplume|Volumetric plume||spot|303 -411.279 116.803 -42 144 0 1 0.92 0.94 0.97 1 320 0 28 0.45 -1 1 0.25",
+        "|001000|\nfog_volume|Haze||omni|0 -149.448 251.268 0 0 0 2 0.78 0.82 0.88 0.6 100 4.2 0.96 0.5 -1 1 0.55|001000|\n;m1 2 3 4 5 6 7 8 9;p1 3 4 6",
+    ] },
+    PickerStep { op: "place", at: 11, to: 0, text: "Box", n: [0.0, 0.0, 0.0, 83.0, -98.0, 15.0, 1.0], want: [
+        "1@2#2 2 3#1 4@2#2 5>4 6#1 7>6 8 9 10;6 5\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-412 105.795 249.968 41 106 0 1 1 0.85 0.65",
+        " 3 640 22 42 0 -1 1 0.25|111000|\ndirectional_light|Box||directional|0 0 0 83 -98 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4 ",
+        "5 6 7 8 9;p1 3 4 6",
+    ] },
+    PickerStep { op: "camera", at: 3, to: 6, want: [
+        "1@2#2 2 3#1 4@2#2 5>4 6#1 7>6 8 9 10;3 6\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-412 105.795 249.968 41 106 0 1 1 0.85 0.65",
+        " 3 640 22 42 0 -1 1 0.25|111000|\ndirectional_light|Box||directional|0 0 0 83 -98 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|",
+    ] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "stock", at: 0, to: 0, text: "Hero 1", n: [356.0, 87.504, 345.0, 77.0, 9.0, 15.0, 1.0], want: [
+        "1#1;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|356 87.504 345 77 9 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock",
+        "_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|356 87.504 345 77 9 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 2, to: 0, n: [-420.0, 122.342, 0.0, -71.0, -22.0, 0.0, 2.5], want: [
+        "1#1 2#1;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|356 87.504 345 77 9 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\ns",
+        "tock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-420 122.342 0 -71 -22 0 2.5 1 0.85 0.65 3 640 22 42 0 -",
+        "1 1 0.25|111000|\n;m1;p1",
+    ] },
+    PickerStep { op: "stock", at: 3, to: 0, n: [-353.151, 282.0, 402.0, 78.0, -13.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|356 87.504 345 77 9 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11100",
+        "0|\nstock_prop|Melee|models/npc/troopers/melee.vmdl_c|spot|-353.151 282 402 78 -13 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1 2;p1 2",
+    ] },
+    PickerStep { op: "change", at: 1, to: 0, text: "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx", want: [
+        "1#1 2#1 3#1;0 0\nstock_prop|xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|models/heroes_staging/archer_v2/archer_v2.vmdl_c",
+        "|spot|-420 122.342 0 -71 -22 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock_prop|Melee|models/npc/troopers/melee.vmdl_c|spot|-353.1",
+        "51 282 402 78 -13 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1 2 3;p1 2 3",
+    ] },
+    PickerStep { op: "dup", at: 1, to: 0, n: [24.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1 4#1;0 0\nstock_prop|xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|models/heroes_staging/archer_v2/archer_v2.vm",
+        "dl_c|spot|-420 122.342 0 -71 -22 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock_prop|xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+        "xxxxxxxxxxxxxxxxxx|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-396 122.342 0 -71 -22 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11",
+        "1000|\n;m1 2 3;p1 2 3",
+    ] },
+    PickerStep { op: "light", at: 2, to: 0, text: "Key", n: [0.0, 442.425, 0.0, 100.0, 640.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1 4#1 5;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|356 87.504 345 77 9 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25",
+        "|111000|\ndirectional_light|Key||directional|0 442.425 0 0 0 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4;p1 2 3 4",
+    ] },
+    PickerStep { op: "attach", at: 0, to: 0, text: "hand_L", n: [587.218, -143.0, 353.0, 48.0, 147.0, 0.0, 2.0], want: ["! An object cannot ride on itself"] },
+    PickerStep { op: "change", at: 1, to: 4, want: [
+        "1#1 2#1 3#1 4#1 5;0 0\nstock_prop|xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|models/heroes_staging/archer_v2/archer_v2.",
+        "vmdl_c|spot|-420 122.342 0 -71 -22 0 2.5 1 0.85 0.65 3 640 0 42 0 -1 1 0.25|111000|\ndirectional_light|Key||directional|0 442.425 0 0 0 0 1 1",
+        " 0.85 0.65 100 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4 5;p1 2 3 4",
+    ] },
+    PickerStep { op: "detach", at: 4, to: 0, n: [109.0, -311.0, -324.0, 70.0, 100.0, 15.0, 0.5], want: ["! This prop is not attached to a character"] },
+    PickerStep { op: "pose", at: 0, to: 2, n: [5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1@2#6 2#1 3#1 4#1 5;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|356 87.504 345 77 9 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.",
+        "25|111000|\ndirectional_light|Key||directional|0 442.425 0 0 0 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|101000|",
+    ] },
+    PickerStep { op: "preset", at: 1, to: 2, want: ["! A placed prop is not a light"] },
+    PickerStep { op: "remove", at: 0, to: 0, want: [
+        "2#1 3#1 4#1 5;0 0\nstock_prop|xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|models/heroes_staging/archer_v2/archer_v2.vmdl",
+        "_c|spot|-420 122.342 0 -71 -22 0 2.5 1 0.85 0.65 3 640 0 42 0 -1 1 0.25|111000|\ndirectional_light|Key||directional|0 442.425 0 0 0 0 1 1 0.8",
+        "5 0.65 100 640 22 42 0 -1 1 0.25|101000|\n;m2 3 4 5;p2 3 4",
+    ] },
+    PickerStep { op: "attach", at: 3, to: 1, text: "hand_L", n: [38.0, 0.0, 69.0, 80.0, -146.0, 0.0, 1.0], want: [
+        "2#1 3#1 4#1 5>3;0 0\ndirectional_light|Key||directional|38 0 69 80 -146 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|101000|hand_L\ndirectional_l",
+        "ight|Key||directional|38 0 69 80 -146 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|101000|hand_L\n;m2 3 4;p2 3 4",
+    ] },
+    PickerStep { op: "attach", at: 0, to: 3, text: "hand_L", n: [0.0, -200.0, -881.152, -38.0, 135.0, 0.0, 1.0], want: [
+        "2>5#1 3#1 4#1 5>3;0 0\nstock_prop|xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|models/heroes_staging/archer_v2/archer_v2.",
+        "vmdl_c|spot|0 -200 -881.152 -38 135 0 1 1 0.85 0.65 3 640 0 42 0 -1 1 0.25|111000|hand_L\ndirectional_light|Key||directional|38 0 69 80 -146 ",
+        "0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|101000|hand_L\n;m3 4 5;p2 3 4",
+    ] },
+    PickerStep { op: "attach", at: 3, to: 1, text: "hand_L", n: [248.0, 467.0, 241.0, 7.0, -133.0, 0.0, 1.0], want: [
+        "2>5#1 3#1 4#1 5>3;0 0\ndirectional_light|Key||directional|248 467 241 7 -133 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|101000|hand_L\ndirectio",
+        "nal_light|Key||directional|248 467 241 7 -133 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|101000|hand_L\n;m2 3 4 5;p2 3 4",
+    ] },
+    PickerStep { op: "preset", at: 0, to: 6, want: ["! A placed prop is not a light"] },
+    PickerStep { op: "pose", at: 1, to: 5, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "2>5#1 3@5#2 4#1 5>3;0 0\nstock_prop|Melee|models/npc/troopers/melee.vmdl_c|spot|-353.151 282 402 78 -13 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.",
+        "25|111000|\ndirectional_light|Key||directional|248 467 241 7 -133 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|101000|hand_L",
+    ] },
+    PickerStep { op: "move", at: 1, to: 3, n: [-478.953, 24.202, -543.295, 90.0, -80.0, 15.0, 1.0], want: [
+        "2>5#1 3@5#2 4#1 5>3;0 0\nstock_prop|Melee|models/npc/troopers/melee.vmdl_c|spot|-478.953 24.202 -543.295 90 -80 15 1 1 0.85 0.65 3 640 22 42 ",
+        "0 -1 1 0.25|111000|\ndirectional_light|Key||directional|248 467 241 7 -133 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|101000|hand_L\n;m2 3 4 5;",
+        "p2 3 4",
+    ] },
+    PickerStep { op: "attach", at: 1, to: 0, text: "8000000g", n: [0.0, 451.0, -26.0, -56.0, -58.0, 15.0, 2.0],
+        want: ["! Choose a socket or a bone to attach to"] },
+    PickerStep { op: "attach", at: 0, to: 3, text: "head", n: [-601.424, 61.0, -173.898, -55.0, -23.0, 15.0, 2.5], want: [
+        "2>5#1 3@5#2 4#1 5>3;0 0\nstock_prop|xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx|models/heroes_staging/archer_v2/archer_v",
+        "2.vmdl_c|spot|-601.424 61 -173.898 -55 -23 15 2.5 1 0.85 0.65 3 640 0 42 0 -1 1 0.25|111000|head\ndirectional_light|Key||directional|248 467 ",
+        "241 7 -133 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|101000|hand_L\n;m3 4 5;p2 3 4",
+    ] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "stock", at: 2, to: 0, n: [0.0, 83.0, 0.0, 55.0, -10.0, 0.0, 2.5], want: [
+        "1#1;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 83 0 55 -10 0 2.5 1 0.85 0.65 3 640 22 42 0 -",
+        "1 1 0.25|111000|\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 83 0 55 -10 0 2.5 1 0.85 0.65 3 640 ",
+        "22 42 0 -1 1 0.25|111000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 0, to: 0, text: "Hero 1", n: [187.0, 0.0, -278.198, 86.0, 109.0, 0.0, 1.0], want: [
+        "1#1 2#1;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 83 0 55 -10 0 2.5 1 0.85 0.65 3 640 22 42",
+        " 0 -1 1 0.25|111000|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|187 0 -278.198 86 109 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25",
+        "|111000|\n;m1;p1",
+    ] },
+    PickerStep { op: "stock", at: 2, to: 0, n: [729.778, 0.0, -693.672, -6.0, 88.0, 15.0, 0.5], want: [
+        "1#1 2#1 3#1;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 83 0 55 -10 0 2.5 1 0.85 0.65 3 640 2",
+        "2 42 0 -1 1 0.25|111000|\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|729.778 0 -693.672 -6 88 15 0.",
+        "5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1 2;p1 2",
+    ] },
+    PickerStep { op: "move", at: 0, to: 6, n: [242.0, 249.0, 521.221, -73.0, -55.0, 0.0, 0.5], want: [
+        "1#1 2#1 3#1;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 83 0 -73 -55 0 0.5 1 0.85 0.65 3 640 ",
+        "22 42 0 -1 1 0.25|111000|\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|729.778 0 -693.672 -6 88 15 0",
+        ".5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1 2 3;p1 2 3",
+    ] },
+    PickerStep { op: "dup", at: 1, to: 0, n: [24.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1 4#1;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|187 0 -278.198 86 109 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|",
+        "111000|\nstock_prop|Hero 2|models/heroes_wip/lash/lash.vmdl_c|spot|211 0 -278.198 86 109 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1 ",
+        "2 3;p1 2 3",
+    ] },
+    PickerStep { op: "plume", at: 3, to: 1, text: "Smoke", n: [0.0, 403.0, -367.009, -14.0, -168.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1 4#1 5;0 0\nstock_prop|Hero 2|models/heroes_wip/lash/lash.vmdl_c|spot|211 0 -278.198 86 109 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.2",
+        "5|111000|\nplume|Smoke||spot|0 403 -367.009 -14 -168 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 2 3 4;p1 2 3 4",
+    ] },
+    PickerStep { op: "move", at: 2, to: 3, n: [-469.0, 0.0, 456.0, -38.0, -77.0, 0.0, 2.5], want: [
+        "1#1 2#1 3#1 4#1 5;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-469 0 456 -38 -77 0 0.5 1 0.85 0",
+        ".65 3 640 22 42 0 -1 1 0.25|111000|\nplume|Smoke||spot|0 403 -367.009 -14 -168 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 2 3",
+        " 4 5;p1 2 3 4",
+    ] },
+    PickerStep { op: "change", at: 2, to: 8, want: [
+        "1#1 2#1 3#1 4#1 5;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-469 0 456 -38 -77 0 0.5 1 0.85 0",
+        ".65 3 640 22 42 0 -1 1 0.25|110000|\nplume|Smoke||spot|0 403 -367.009 -14 -168 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 2 3",
+        " 4 5;p1 2 3 4",
+    ] },
+    PickerStep { op: "pose", at: 0, to: 2, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1@2#2 2#1 3#1 4#1 5;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 83 0 -73 -55 0 0.5 1 0.85 0.6",
+        "5 3 640 22 42 0 -1 1 0.25|111000|\nplume|Smoke||spot|0 403 -367.009 -14 -168 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|",
+    ] },
+    PickerStep { op: "stock", at: 2, to: 0, n: [-493.0, -448.374, 0.0, -28.0, -89.0, 0.0, 2.5], want: [
+        "1@2#2 2#1 3#1 4#1 5 6#1;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 83 0 -73 -55 0 0.5 1 0.85",
+        " 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-493 -448.374 0 -",
+        "28 -89 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1 2 3 4 5;p1 2 3 4",
+    ] },
+    PickerStep { op: "pose", at: 5, to: 4, n: [30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1@2#2 2#1 3#1 4#1 5 6@4#31;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-493 -448.374 0 -28 -89 ",
+        "0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-493 ",
+        "-448.374 0 -28 -89 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|",
+    ] },
+    PickerStep { op: "pose", at: 5, to: 3, n: [5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1@2#2 2#1 3#1 4#1 5 6@3#6;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-493 -448.374 0 -28 -89 0",
+        " 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-493 -",
+        "448.374 0 -28 -89 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|",
+    ] },
+    PickerStep { op: "stock", at: 0, to: 0, n: [0.0, 0.0, 123.0, 38.0, 46.0, 15.0, 1.0], want: [
+        "1@2#2 2#1 3#1 4#1 5 6@3#6 7#1;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 83 0 -73 -55 0 0.5 ",
+        "1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 123 38 46 15 1 1 0.85 0.65 3 640 22 ",
+        "42 0 -1 1 0.25|111000|\n;m1 2 3 4 5 6;p1 2 3 4 6",
+    ] },
+    PickerStep { op: "hero", at: 1, to: 1, want: [
+        "1@2#2 2#1 3#1 4#1 5 6@3#6 7#1 8>2;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|187 0 -278.198 86 109 0 1 1 0.85 0.65 3 640 ",
+        "22 42 0 -1 1 0.25|111000|\nstock_prop|Hero 1 Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 ",
+        "3 640 22 42 0 -1 1 0.25|111000|hand_L\n;m1 2 3 4 5 6 7;p1 2 3 4 6 7",
+    ] },
+    PickerStep { op: "change", at: 4, to: 14, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Only a light can attach to the camera"] },
+    PickerStep { op: "plume", at: 0, to: 0, text: "Smoke", n: [65.0, 0.0, -344.159, -35.0, -160.0, 0.0, 1.0], want: [
+        "1@2#2 2#1 3#1 4#1 5 6@3#6 7#1 8>2 9;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 83 0 -73 -55 ",
+        "0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nplume|Smoke||spot|65 0 -344.159 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|00100",
+        "0|\n;m1 2 3 4 5 6 7 8;p1 2 3 4 6 7",
+    ] },
+    PickerStep { op: "dup", at: 2, to: 0, want: [
+        "1@2#2 2#1 3#1 4#1 5 6@3#6 7#1 8>2 9 10#1;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-469 0 456",
+        " -38 -77 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|110000|\nstock_prop|Grey Talon (Legacy) 2|models/heroes_staging/archer_v2/archer_v2.vmdl_c",
+        "|spot|-469 0 456 -38 -77 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|110000|\n;m1 2 3 4 5 6 7 8 9;p1 2 3 4 6 7",
+    ] },
+    PickerStep { op: "dup", at: 7, to: 0, n: [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Duplicate offset is invalid"] },
+    PickerStep { op: "stock", at: 6, to: 0, n: [-343.0, 478.237, 0.0, -8.0, 16.0, 0.0, 1.0], want: ["! Choose a stock model from the catalog"] },
+    PickerStep { op: "change", at: 8, to: 8, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1@2#2 2#1 3#1 4#1 5 6@3#6 7#1 8>2 9 10#1;0 0\nplume|Smoke||spot|65 0 -344.159 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\nst",
+        "ock_prop|Grey Talon (Legacy) 2|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-469 0 456 -38 -77 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1",
+        " 0.25|110000|\n;m1 2 3 4 5 6 7 8 9 10;p1 2 3 4 6 7 10",
+    ] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "stock", at: 0, to: 0, n: [-233.166, 0.0, 234.709, -88.0, -28.0, 15.0, 2.5], want: [
+        "1#1;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|-233.166 0 234.709 -88 -28 15 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000",
+        "|\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|-233.166 0 234.709 -88 -28 15 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 0, to: 0, n: [340.58, -375.0, -260.0, -67.0, 38.0, 0.0, 0.5], want: [
+        "1#1 2#1;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|-233.166 0 234.709 -88 -28 15 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11",
+        "1000|\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|340.58 -375 -260 -67 38 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1;",
+        "p1",
+    ] },
+    PickerStep { op: "stock", at: 2, to: 0, n: [1.0, -209.0, -274.0, -39.0, 63.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|-233.166 0 234.709 -88 -28 15 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.2",
+        "5|111000|\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|1 -209 -274 -39 63 0 1 1 0.85 0.65 3 640 22 4",
+        "2 0 -1 1 0.25|111000|\n;m1 2;p1 2",
+    ] },
+    PickerStep { op: "aim", at: 0, to: 0, n: [0.0, 148.748, 95.741, -85.0, 20.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 148.748 95.741 -85 20 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11",
+        "1000|\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|1 -209 -274 -39 63 0 1 1 0.85 0.65 3 640 22 42 0 ",
+        "-1 1 0.25|111000|\n;m1 2 3;p1 2 3",
+    ] },
+    PickerStep { op: "hero", at: 1, to: 5, want: [
+        "1#1 2#1 3#1 4>2;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|340.58 -375 -260 -67 38 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.2",
+        "5|111000|\nstock_prop|Lash Hat|models/heroes_staging/astro/astro_hat.vmdl_c|spot|0 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|hea",
+        "d\n;m1 2 3;p1 2 3",
+    ] },
+    PickerStep { op: "dup", at: 2, to: 0, n: [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Duplicate offset is invalid"] },
+    PickerStep { op: "place", at: 2, to: 0, text: "Kiste ä 9", n: [-347.0, 0.0, 37.069, 10.0, -179.0, 0.0, 2.0], want: [
+        "1#1 2#1 3#1 4>2 5;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 148.748 95.741 -85 20 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0",
+        ".25|111000|\nsphere|Kiste ä 9||spot|-347 0 37.069 10 -179 0 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4;p1 2 3",
+    ] },
+    PickerStep { op: "place", at: 9, to: 0, text: "Box", n: [0.0, 0.0, 0.0, -50.0, -10.0, 15.0, 2.5], want: [
+        "1#1 2#1 3#1 4>2 5 6;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 148.748 95.741 -85 20 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1",
+        " 0.25|111000|\nomni_light|Box||omni|0 0 0 -50 -10 15 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4 5;p1 2 3",
+    ] },
+    PickerStep { op: "detach", at: 3, to: 0, n: [-258.0, 371.12, 0.0, -73.0, -128.0, 15.0, 1.0], want: [
+        "1#1 2#1 3#1 4 5 6;0 0\nstock_prop|Lash Hat|models/heroes_staging/astro/astro_hat.vmdl_c|spot|-258 371.12 0 -73 -128 15 1 1 0.85 0.65 3 640 22",
+        " 42 0 -1 1 0.25|111000|\nomni_light|Box||omni|0 0 0 -50 -10 15 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3 5 6;p1 2 3",
+    ] },
+    PickerStep { op: "stock", at: 3, to: 0, text: "Prop 09", n: [-442.988, 257.0, -241.0, 4.0, 169.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1 4 5 6 7#1;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 148.748 95.741 -85 20 0 2.5 1 0.85 0.65 3 640 22 42 0 -1",
+        " 1 0.25|111000|\nstock_prop|Prop 09|models/npc/troopers/melee.vmdl_c|spot|-442.988 257 -241 4 169 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111",
+        "000|\n;m1 2 3 4 5 6;p1 2 3",
+    ] },
+    PickerStep { op: "fog", at: 1, to: 0, text: "Haze", n: [137.0, 0.0, -115.0, 100.0, 0.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1 4 5 6 7#1 8;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 148.748 95.741 -85 20 0 2.5 1 0.85 0.65 3 640 22 42 0 ",
+        "-1 1 0.25|111000|\nfog_volume|Haze||omni|137 0 -115 0 0 0 1 0.78 0.82 0.88 0.6 100 4.2 0.96 0.5 -1 1 0.55|001000|\n;m1 2 3 4 5 6 7;p1 2 3 7",
+    ] },
+    PickerStep { op: "change", at: 4, to: 15, want: ["! Only a light has a falloff curve"] },
+    PickerStep { op: "plume", at: 2, to: 1, n: [69.0, 0.0, 0.0, -21.0, 109.0, 15.0, 1.0], want: [
+        "1#1 2#1 3#1 4 5 6 7#1 8 9;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|1 -209 -274 -39 63 0 1 1 ",
+        "0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nplume|Volumetric plume||spot|69 0 0 -21 109 15 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000",
+        "|\n;m1 2 3 4 5 6 7 8;p1 2 3 7",
+    ] },
+    PickerStep { op: "hero", at: 0, to: 1, want: [
+        "1#1 2#1 3#1 4 5 6 7#1 8 9 10>1;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 148.748 95.741 -85 20 0 2.5 1 0.85 0.65 3 640 2",
+        "2 42 0 -1 1 0.25|111000|\nstock_prop|Lash Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 3 6",
+        "40 22 42 0 -1 1 0.25|111000|hand_L\n;m1 2 3 4 5 6 7 8 9;p1 2 3 7",
+    ] },
+    PickerStep { op: "dup", at: 8, to: 0, n: [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Duplicate offset is invalid"] },
+    PickerStep { op: "pose", at: 2, to: 7, n: [30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#1 2#1 3@7#31 4 5 6 7#1 8 9 10>1;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|1 -209 -274 -39 6",
+        "3 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock_prop|Lash Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 ",
+        "0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|hand_L",
+    ] },
+    PickerStep { op: "change", at: 8, to: 11, n: [0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! A placed prop is not a light"] },
+    PickerStep { op: "dup", at: 2, to: 0, n: [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Duplicate offset is invalid"] },
+    PickerStep { op: "aim", at: 3, to: 0, n: [0.0, 92.0, 0.0, 37.0, 29.0, 15.0, 1.0], want: [
+        "1#1 2#1 3@7#31 4 5 6 7#1 8 9 10>1;0 0\nstock_prop|Lash Hat|models/heroes_staging/astro/astro_hat.vmdl_c|spot|0 92 0 37 29 15 1 1 0.85 0.65 3 ",
+        "640 22 42 0 -1 1 0.25|111000|\nstock_prop|Lash Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.6",
+        "5 3 640 22 42 0 -1 1 0.25|111000|hand_L\n;m1 2 3 4 5 6 7 8 9 10;p1 2 3 7",
+    ] },
+    PickerStep { op: "pose", at: 6, to: 6, n: [30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#1 2#1 3@7#31 4 5 6 7@6#31 8 9 10>1;0 0\nstock_prop|Prop 09|models/npc/troopers/melee.vmdl_c|spot|-442.988 257 -241 4 169 0 1 1 0.85 0.65 3 ",
+        "640 22 42 0 -1 1 0.25|111000|\nstock_prop|Lash Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.6",
+        "5 3 640 22 42 0 -1 1 0.25|111000|hand_L",
+    ] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "lane", at: 1, to: 8, want: [";0 0"] },
+    PickerStep { op: "stock", at: 4, to: 0, text: "Hero 1", n: [-84.211, -22.0, -485.952, 48.0, 113.0, 0.0, 2.0], want: [
+        "1;0 0\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|-84.211 -22 -485.952 48 113 0 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|10",
+        "1000|\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|-84.211 -22 -485.952 48 113 0 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|10",
+        "1000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 0, to: 0, text: "Hero 1", n: [142.0, 0.0, -315.476, 29.0, -12.0, 0.0, 2.5], want: [
+        "1 9#1;0 0\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|-84.211 -22 -485.952 48 113 0 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.2",
+        "5|101000|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|142 0 -315.476 29 -12 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n",
+        ";m1;p",
+    ] },
+    PickerStep { op: "stock", at: 3, to: 0, n: [426.151, 0.0, 270.0, -62.0, -61.0, 0.0, 2.5], want: [
+        "1 9#1 17#1;0 0\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|-84.211 -22 -485.952 48 113 0 2 1 0.85 0.65 3 640 22 42 0 -1 ",
+        "1 0.25|101000|\nstock_prop|Melee|models/npc/troopers/melee.vmdl_c|spot|426.151 0 270 -62 -61 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000",
+        "|\n;m1 9;p9",
+    ] },
+    PickerStep { op: "detach", at: 0, to: 0, n: [0.0, 666.175, -150.0, 26.0, -74.0, 15.0, 1.0], want: ["! This prop is not attached to a character"] },
+    PickerStep { op: "plume", at: 1, to: 0, n: [68.0, 397.0, -799.302, -74.0, -103.0, 0.0, 1.0], want: [
+        "1 9#1 17#1 25;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|142 0 -315.476 29 -12 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|",
+        "111000|\nplume|Volumetric plume||spot|68 397 -799.302 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 9 17;p9 17",
+    ] },
+    PickerStep { op: "preset", at: 3, to: 3, want: [
+        "1 9#1 17#1 25;0 0\nplume|Volumetric plume||spot|68 397 -799.302 -90 0 0 1 1 0.52 0.22 1.2 320 0 35 0.325 -1 1 0.25|001000|\nplume|Volumetric p",
+        "lume||spot|68 397 -799.302 -90 0 0 1 1 0.52 0.22 1.2 320 0 35 0.325 -1 1 0.25|001000|\n;m1 9 17 25;p9 17",
+    ] },
+    PickerStep { op: "remove", at: 2, to: 0, want: [
+        "1 9#1 25;0 0\nplume|Volumetric plume||spot|68 397 -799.302 -90 0 0 1 1 0.52 0.22 1.2 320 0 35 0.325 -1 1 0.25|001000|\nplume|Volumetric plume|",
+        "|spot|68 397 -799.302 -90 0 0 1 1 0.52 0.22 1.2 320 0 35 0.325 -1 1 0.25|001000|\n;m1 9 25;p9",
+    ] },
+    PickerStep { op: "camera", at: 1, to: 1, want: [
+        "1 9#1 25;1 1\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|-84.211 -22 -485.952 48 113 0 2 1 0.85 0.65 3 640 22 42 0 -1 1 ",
+        "0.25|101000|\nplume|Volumetric plume||spot|68 397 -799.302 -90 0 0 1 1 0.52 0.22 1.2 320 0 35 0.325 -1 1 0.25|001000|",
+    ] },
+    PickerStep { op: "hero", at: 1, to: 1, want: [
+        "1 9#1 25 33>9;1 1\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|142 0 -315.476 29 -12 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|",
+        "111000|\nstock_prop|Hero 1 Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1 1",
+        " 0.25|111000|hand_L\n;m1 9 25;p9",
+    ] },
+    PickerStep { op: "remove", at: 2, to: 0, want: [
+        "1 9#1 33>9;1 1\nstock_prop|Hero 1 Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42",
+        " 0 -1 1 0.25|111000|hand_L\nstock_prop|Hero 1 Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65",
+        " 3 640 22 42 0 -1 1 0.25|111000|hand_L\n;m1 9 33;p9",
+    ] },
+    PickerStep { op: "plume", at: 2, to: 1, n: [0.0, 309.0, 401.521, 88.0, -4.0, 0.0, 1.0], want: [
+        "1 9#1 33>9 41;1 1\nstock_prop|Hero 1 Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 3 640 22",
+        " 42 0 -1 1 0.25|111000|hand_L\nplume|Volumetric plume||spot|0 309 401.521 88 -4 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 9 ",
+        "33;p9",
+    ] },
+    PickerStep { op: "change", at: 3, to: 14, want: ["! Only a light can attach to the camera"] },
+    PickerStep { op: "plume", at: 2, to: 0, n: [0.0, 0.0, -268.011, 53.0, 93.0, 0.0, 1.0], want: [
+        "1 9#1 33>9 41 49;1 1\nstock_prop|Hero 1 Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 3 640",
+        " 22 42 0 -1 1 0.25|111000|hand_L\nplume|Volumetric plume 2||spot|0 0 -268.011 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m",
+        "1 9 33 41;p9",
+    ] },
+    PickerStep { op: "move", at: 1, to: 1, n: [0.0, -248.0, 881.619, 25.0, -93.0, 15.0, 1.0], want: [
+        "1 9#1 33>9 41 49;1 1\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|0 -248 881.619 29 -12 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.",
+        "25|111000|\nplume|Volumetric plume 2||spot|0 0 -268.011 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 9 33 41 49;p9",
+    ] },
+    PickerStep { op: "hero", at: 1, to: 5, want: [
+        "1 9#1 33>9 41 49 57>9;1 1\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|0 -248 881.619 29 -12 0 2.5 1 0.85 0.65 3 640 22 42 0 -1",
+        " 1 0.25|111000|\nstock_prop|Hero 1 Hat|models/heroes_staging/astro/astro_hat.vmdl_c|spot|0 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11",
+        "1000|head\n;m1 9 33 41 49;p9",
+    ] },
+    PickerStep { op: "hero", at: 3, to: 5, want: ["! Only a placed character can hold a hero prop"] },
+    PickerStep { op: "plume", at: 4, to: 0, n: [-97.0, 0.0, -124.0, 8.0, 3.0, 15.0, 1.0], want: [
+        "1 9#1 33>9 41 49 57>9 65;1 1\nplume|Volumetric plume 2||spot|0 0 -268.011 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\nplume|",
+        "Volumetric plume 3||spot|-97 0 -124 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 9 33 41 49 57;p9",
+    ] },
+    PickerStep { op: "attach", at: 5, to: 1, text: "head", n: [0.0, 191.0, -467.0, -32.0, 86.0, 15.0, 2.0], want: [
+        "1 9#1 33>9 41 49 57>9 65;1 1\nstock_prop|Hero 1 Hat|models/heroes_staging/astro/astro_hat.vmdl_c|spot|0 191 -467 -32 86 15 2 1 0.85 0.65 3 64",
+        "0 22 42 0 -1 1 0.25|111000|head\nplume|Volumetric plume 3||spot|-97 0 -124 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 9",
+        " 33 41 49 57 65;p9",
+    ] },
+    PickerStep { op: "move", at: 4, to: 6, n: [196.553, -443.0, -380.0, -77.0, -133.0, 0.0, 1.0], want: [
+        "1 9#1 33>9 41 49 57>9 65;1 1\nplume|Volumetric plume 2||spot|0 0 -268.011 -77 -133 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\nplu",
+        "me|Volumetric plume 3||spot|-97 0 -124 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 9 33 41 49 57 65;p9",
+    ] },
+    PickerStep { op: "hero", at: 1, to: 5, want: [
+        "1 9#1 33>9 41 49 65;1 1\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|0 -248 881.619 29 -12 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1",
+        " 0.25|111000|\nplume|Volumetric plume 3||spot|-97 0 -124 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 9 33 41 49 65;p9",
+    ] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "stock", at: 0, to: 0, text: "Hero 1", n: [769.169, -859.779, -519.277, -89.0, 65.0, 0.0, 1.0], want: [
+        "1#1;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|769.169 -859.779 -519.277 -89 65 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|1",
+        "11000|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|769.169 -859.779 -519.277 -89 65 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11",
+        "1000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 4, to: 0, text: "Hero 1", n: [0.0, -324.0, 201.0, 24.0, 166.0, 0.0, 1.0], want: [
+        "1#1 2;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|769.169 -859.779 -519.277 -89 65 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25",
+        "|111000|\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|0 -324 201 24 166 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;",
+        "m1;p1",
+    ] },
+    PickerStep { op: "stock", at: 2, to: 0, n: [0.0, 355.0, 596.963, -62.0, 179.0, 0.0, 0.5], want: [
+        "1#1 2 3#1;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|769.169 -859.779 -519.277 -89 65 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 ",
+        "0.25|111000|\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 355 596.963 -62 179 0 0.5 1 0.85 0.65 3 ",
+        "640 22 42 0 -1 1 0.25|111000|\n;m1 2;p1",
+    ] },
+    PickerStep { op: "zero", at: 0, to: 0, want: [
+        "0#1 0 0#1;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|769.169 -859.779 -519.277 -89 65 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 ",
+        "0.25|111000|\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 355 596.963 -62 179 0 0.5 1 0.85 0.65 3 ",
+        "640 22 42 0 -1 1 0.25|111000|",
+    ] },
+    PickerStep { op: "pose", at: 2, to: 1, n: [30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "0#1 0 0@1#31;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 355 596.963 -62 179 0 0.5 1 0.85 0.6",
+        "5 3 640 22 42 0 -1 1 0.25|111000|\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 355 596.963 -62 179",
+        " 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|",
+    ] },
+    PickerStep { op: "fog", at: 2, to: 0, n: [-8.0, -165.0, -261.0, 8.0, 0.0, 0.0, 1.0], want: ["! Placed objects entry 3 radius must be between 16 and 16384"] },
+    PickerStep { op: "preset", at: 1, to: 0, want: ["! A placed prop is not a light"] },
+    PickerStep { op: "detach", at: 1, to: 0, n: [-159.0, 473.0, 0.0, -51.0, -69.0, 0.0, 2.0], want: ["! This prop is not attached to a character"] },
+    PickerStep { op: "attach", at: 0, to: 2, text: "hand_R", n: [0.0, 473.0, 643.704, 21.0, -124.0, 0.0, 1.0], want: [
+        "1>3#1 2 3@1#31;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|0 473 643.704 21 -124 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|1",
+        "11000|hand_R\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 355 596.963 -62 179 0 0.5 1 0.85 0.65 3 ",
+        "640 22 42 0 -1 1 0.25|111000|\n;m;p",
+    ] },
+    PickerStep { op: "pose", at: 2, to: 2, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1>3#1 2 3@2#2;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 355 596.963 -62 179 0 0.5 1 0.85 0.",
+        "65 3 640 22 42 0 -1 1 0.25|111000|\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 355 596.963 -62 17",
+        "9 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|",
+    ] },
+    PickerStep { op: "dup", at: 1, to: 0, n: [2000000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Duplicate offset is invalid"] },
+    PickerStep { op: "hero", at: 1, to: 22, want: ["! Only a placed character can hold a hero prop"] },
+    PickerStep { op: "detach", at: 0, to: 0, n: [-567.773, 211.0, -544.47, -64.0, 33.0, 0.0, 0.5], want: [
+        "1#1 2 3@2#2;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-567.773 211 -544.47 -64 33 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0",
+        ".25|111000|\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|0 355 596.963 -62 179 0 0.5 1 0.85 0.65 3 6",
+        "40 22 42 0 -1 1 0.25|111000|\n;m2 3;p1 3",
+    ] },
+    PickerStep { op: "move", at: 2, to: 5, n: [-295.866, 789.999, 0.0, 19.0, -170.0, 15.0, 0.5], want: [
+        "1#1 2 3@2#2;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-295.866 789.999 0 -62 179 0 0.5 1 0.85",
+        " 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-295.866 789.999 ",
+        "0 -62 179 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1 2 3;p1 3",
+    ] },
+    PickerStep { op: "stock", at: 10, to: 0, n: [-389.0, 480.0, 0.0, 86.0, 129.0, 15.0, 2.0], want: [
+        "1#1 2 3@2#2 4#1;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-567.773 211 -544.47 -64 33 0 0.5 1 0.85 0.65 3 640 22 42 0 -1",
+        " 1 0.25|111000|\nstock_prop|Lash|models/dolly_stock/heroes_wip/lash/lash.vmdl_c|spot|-389 480 0 86 129 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.",
+        "25|111000|\n;m1 2 3;p1 3",
+    ] },
+    PickerStep { op: "dup", at: 0, to: 0, n: [2000000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Duplicate offset is invalid"] },
+    PickerStep { op: "dup", at: 3, to: 0, n: [24.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#1 2 3@2#2 4#1 5#1;0 0\nstock_prop|Lash|models/dolly_stock/heroes_wip/lash/lash.vmdl_c|spot|-389 480 0 86 129 15 2 1 0.85 0.65 3 640 22 42 0",
+        " -1 1 0.25|111000|\nstock_prop|Lash 2|models/dolly_stock/heroes_wip/lash/lash.vmdl_c|spot|-365 480 0 86 129 15 2 1 0.85 0.65 3 640 22 42 0 -1",
+        " 1 0.25|111000|\n;m1 2 3 4;p1 3 4",
+    ] },
+    PickerStep { op: "aim", at: 1, to: 0, n: [407.595, 522.57, -758.567, -28.0, 46.0, 0.0, 1.0], want: [
+        "1#1 2 3@2#2 4#1 5#1;0 0\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|407.595 522.57 -758.567 -28 46 0 1 1 0.85 0.65 3 640",
+        " 22 42 0 -1 1 0.25|101000|\nstock_prop|Lash 2|models/dolly_stock/heroes_wip/lash/lash.vmdl_c|spot|-365 480 0 86 129 15 2 1 0.85 0.65 3 640 22",
+        " 42 0 -1 1 0.25|111000|\n;m1 2 3 4 5;p1 3 4 5",
+    ] },
+    PickerStep { op: "light", at: 0, to: 0, n: [0.0, 0.0, 0.0, 101.0, 16.0, 0.0, 1.0], want: ["! Placed objects entry 5 intensity must be between 0 and 100"] },
+    PickerStep { op: "preset", at: 3, to: 3, want: ["! A placed prop is not a light"] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "stock", at: 0, to: 0, n: [320.781, 406.0, 0.0, -21.0, -106.0, 0.0, 1.0], want: [
+        "1#1;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|320.781 406 0 -21 -106 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock",
+        "_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|320.781 406 0 -21 -106 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 4, to: 0, n: [192.0, 0.0, 48.429, 55.0, 46.0, 15.0, 1.0], want: [
+        "1#1 2;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|320.781 406 0 -21 -106 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nsto",
+        "ck_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|192 0 48.429 55 46 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1;",
+        "p1",
+    ] },
+    PickerStep { op: "stock", at: 0, to: 0, n: [0.0, -343.066, 15.0, 73.0, 111.0, 0.0, 1.0], want: [
+        "1#1 2 3#1;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|320.781 406 0 -21 -106 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|",
+        "\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 -343.066 15 73 111 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1 2;p1",
+    ] },
+    PickerStep { op: "detach", at: 2, to: 0, n: [0.0, -55.637, -109.976, 12.0, 98.0, 0.0, 1.0], want: ["! This prop is not attached to a character"] },
+    PickerStep { op: "place", at: 11, to: 0, text: "Kiste ä 9", n: [-275.0, 126.0, 0.0, -48.0, -25.0, 0.0, 1.0], want: [
+        "1#1 2 3#1 4;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|320.781 406 0 -21 -106 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11100",
+        "0|\ndirectional_light|Kiste ä 9||directional|-275 126 0 -48 -25 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3;p1 3",
+    ] },
+    PickerStep { op: "hero", at: 2, to: 27, want: ["! Choose one of the hero props"] },
+    PickerStep { op: "attach", at: 2, to: 2, text: "hand_L", n: [-339.0, 250.059, 203.0, 53.0, -123.0, 0.0, 2.5], want: ["! An object cannot ride on itself"] },
+    PickerStep { op: "change", at: 3, to: 1, n: [0.0, 0.25, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#1 2 3#1 4;0 0\ndirectional_light|Kiste ä 9||directional|-275 126 0 -48 -25 0 1 0 0.25 0 3 640 22 42 0 -1 1 0.25|101000|\ndirectional_light|K",
+        "iste ä 9||directional|-275 126 0 -48 -25 0 1 0 0.25 0 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4;p1 3",
+    ] },
+    PickerStep { op: "change", at: 1, to: 9, want: ["! A placed prop is not a light"] },
+    PickerStep { op: "preset", at: 3, to: 0, want: [
+        "1#1 2 3#1 4;0 0\ndirectional_light|Kiste ä 9||directional|-275 126 0 -48 -25 0 1 0.42 0.42 0.44 1.6 640 0 45 0.21 -1 1 0.25|101000|\ndirection",
+        "al_light|Kiste ä 9||directional|-275 126 0 -48 -25 0 1 0.42 0.42 0.44 1.6 640 0 45 0.21 -1 1 0.25|101000|\n;m1 2 3 4;p1 3",
+    ] },
+    PickerStep { op: "place", at: 3, to: 0, text: "Kiste ä 9", n: [82.0, 0.0, 0.0, -85.0, -98.0, 0.0, 1.0], want: [
+        "1#1 2 3#1 4 5;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|320.781 406 0 -21 -106 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111",
+        "000|\ncrate|Kiste ä 9||spot|82 0 0 -85 -98 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4;p1 3",
+    ] },
+    PickerStep { op: "change", at: 3, to: 14, want: [
+        "1#1 2 3#1 4 5;0 0\ndirectional_light|Kiste ä 9||directional|-275 126 0 -48 -25 0 1 0.42 0.42 0.44 1.6 640 0 45 0.21 -1 1 0.25|101000|\ncrate|K",
+        "iste ä 9||spot|82 0 0 -85 -98 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4 5;p1 3",
+    ] },
+    PickerStep { op: "hero", at: 2, to: 0, want: [
+        "1#1 2 3#1 4 5 6>3;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 -343.066 15 73 111 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|1",
+        "11000|\nstock_prop|Lash Hook Hand|models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c|spot|2 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 ",
+        "0.25|111000|hand_R\n;m1 2 3 4 5;p1 3",
+    ] },
+    PickerStep { op: "pose", at: 0, to: 3, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1@3#2 2 3#1 4 5 6>3;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|320.781 406 0 -21 -106 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.",
+        "25|111000|\nstock_prop|Lash Hook Hand|models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c|spot|2 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -",
+        "1 1 0.25|111000|hand_R",
+    ] },
+    PickerStep { op: "aim", at: 2, to: 0, n: [480.512, -458.0, 0.0, 31.0, -81.0, 0.0, 1.0], want: [
+        "1@3#2 2 3#1 4 5 6>3;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|480.512 -458 0 31 -81 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.2",
+        "5|111000|\nstock_prop|Lash Hook Hand|models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c|spot|2 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1",
+        " 1 0.25|111000|hand_R\n;m1 2 3 4 5 6;p1 3",
+    ] },
+    PickerStep { op: "fog", at: 1, to: 0, text: "Haze", n: [-3.201, -174.561, 326.368, 0.0, 0.0, 0.0, 2.5], want: [
+        "1@3#2 2 3#1 4 5 6>3 7;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|320.781 406 0 -21 -106 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 ",
+        "0.25|111000|\nfog_volume|Haze||omni|-3.201 -174.561 326.368 0 0 0 2.5 0.78 0.82 0.88 0.6 420 1 0.228571429 0.5 -1 1 0.55|001000|\n;m1 2 3 4 5 ",
+        "6;p1 3",
+    ] },
+    PickerStep { op: "attach", at: 5, to: 2, text: "hand_R", n: [0.0, 816.705, -2.0, 73.0, -119.0, 0.0, 21.0],
+        want: ["! Placed objects entry 5 scale must be between 0.05 and 20"] },
+    PickerStep { op: "attach", at: 5, to: 2, text: "head", n: [-291.0, -284.0, 0.0, 26.0, 62.0, 15.0, 2.0], want: [
+        "1@3#2 2 3#1 4 5 6>3 7;0 0\nstock_prop|Lash Hook Hand|models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c|spot|-291 -284 0 26 62 15 2 1 0",
+        ".85 0.65 3 640 22 42 0 -1 1 0.25|111000|head\nfog_volume|Haze||omni|-3.201 -174.561 326.368 0 0 0 2.5 0.78 0.82 0.88 0.6 420 1 0.228571429 0.",
+        "5 -1 1 0.55|001000|\n;m1 2 3 4 5 7;p1 3",
+    ] },
+    PickerStep { op: "change", at: 6, to: 13, want: ["! Only a light scatters in volumetric fog"] },
+    PickerStep { op: "change", at: 3, to: 10, want: [
+        "1@3#2 2 3#1 4 5 6>3 7;0 0\ndirectional_light|Kiste ä 9||directional|-275 126 0 -48 -25 0 1 0.42 0.42 0.44 1.6 640 0 45 0 -1 1 0.25|101000|\nfo",
+        "g_volume|Haze||omni|-3.201 -174.561 326.368 0 0 0 2.5 0.78 0.82 0.88 0.6 420 1 0.228571429 0.5 -1 1 0.55|001000|\n;m1 2 3 4 5 6 7;p1 3",
+    ] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "stock", at: 1, to: 0, n: [-638.622, -71.348, 884.087, -85.0, -32.0, 0.0, 0.5], want: [
+        "1#1;0 0\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|-638.622 -71.348 884.087 -85 -32 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1",
+        " 0.25|111000|\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|-638.622 -71.348 884.087 -85 -32 0 0.5 1 0.85 0.65 3 640 22 42 ",
+        "0 -1 1 0.25|111000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 0, to: 0, n: [-359.299, 0.0, 0.0, 1.0, 116.0, 15.0, 2.0], want: [
+        "1#1 2#1;0 0\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|-638.622 -71.348 884.087 -85 -32 0 0.5 1 0.85 0.65 3 640 22 42 0 ",
+        "-1 1 0.25|111000|\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|-359.299 0 0 1 116 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000",
+        "|\n;m1;p1",
+    ] },
+    PickerStep { op: "stock", at: 0, to: 0, text: "Hero 1", n: [-117.0, 518.907, 601.909, -27.0, -75.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1;0 0\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|-638.622 -71.348 884.087 -85 -32 0 0.5 1 0.85 0.65 3 640 22 4",
+        "2 0 -1 1 0.25|111000|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-117 518.907 601.909 -27 -75 0 1 1 0.85 0.65 3 640 22 42 0 -",
+        "1 1 0.25|111000|\n;m1 2;p1 2",
+    ] },
+    PickerStep { op: "camera", at: 3, to: 2, want: [
+        "1#1 2#1 3#1;3 2\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|-638.622 -71.348 884.087 -85 -32 0 0.5 1 0.85 0.65 3 640 22 4",
+        "2 0 -1 1 0.25|111000|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-117 518.907 601.909 -27 -75 0 1 1 0.85 0.65 3 640 22 42 0 -",
+        "1 1 0.25|111000|",
+    ] },
+    PickerStep { op: "pose", at: 1, to: 1, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#1 2@1#2 3#1;3 2\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|-359.299 0 0 1 116 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000",
+        "|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-117 518.907 601.909 -27 -75 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|",
+    ] },
+    PickerStep { op: "change", at: 2, to: 0, text: "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+        want: ["! Placed objects entry 2 name must be text no longer than 64 characters"] },
+    PickerStep { op: "change", at: 1, to: 9, n: [3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! A placed prop is not a light"] },
+    PickerStep { op: "dup", at: 0, to: 0, n: [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Duplicate offset is invalid"] },
+    PickerStep { op: "move", at: 0, to: 7, n: [0.0, -78.796, -238.514, 85.0, 56.0, 15.0, 1.0], want: [
+        "1#1 2@1#2 3#1;3 2\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|0 -78.796 -238.514 85 56 15 1 1 0.85 0.65 3 640 22 42 0 -1 ",
+        "1 0.25|111000|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-117 518.907 601.909 -27 -75 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.2",
+        "5|111000|\n;m1 2 3;p1 2 3",
+    ] },
+    PickerStep { op: "hero", at: 0, to: 5, want: [
+        "1#1 2@1#2 3#1 4>1;3 2\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|0 -78.796 -238.514 85 56 15 1 1 0.85 0.65 3 640 22 42 0",
+        " -1 1 0.25|111000|\nstock_prop|Bebop Hat|models/heroes_staging/astro/astro_hat.vmdl_c|spot|0 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|",
+        "111000|head\n;m1 2 3;p1 2 3",
+    ] },
+    PickerStep { op: "change", at: 0, to: 7, want: [
+        "1#1 2@1#2 3#1 4>1;3 2\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|0 -78.796 -238.514 85 56 15 1 1 0.85 0.65 3 640 22 42 0",
+        " -1 1 0.25|101000|\nstock_prop|Bebop Hat|models/heroes_staging/astro/astro_hat.vmdl_c|spot|0 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|",
+        "111000|head\n;m1 2 3 4;p1 2 3",
+    ] },
+    PickerStep { op: "move", at: 1, to: 0, n: [-1000001.0, -717.639, -427.936, -33.0, -96.0, 0.0, 1.0], want: [
+        "1#1 2@1#2 3#1 4>1;3 2\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|-359.299 0 0 1 116 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11",
+        "1000|\nstock_prop|Bebop Hat|models/heroes_staging/astro/astro_hat.vmdl_c|spot|0 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|head\n;",
+        "m1 2 3 4;p1 2 3",
+    ] },
+    PickerStep { op: "camera", at: 2, to: 4, want: [
+        "1#1 2@1#2 3#1 4>1;2 4\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|0 -78.796 -238.514 85 56 15 1 1 0.85 0.65 3 640 22 42 0",
+        " -1 1 0.25|101000|\nstock_prop|Bebop Hat|models/heroes_staging/astro/astro_hat.vmdl_c|spot|0 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|",
+        "111000|head",
+    ] },
+    PickerStep { op: "remove", at: 0, to: 0, want: [
+        "2#1 3#1;2 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|-359.299 0 0 1 116 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstoc",
+        "k_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-117 518.907 601.909 -27 -75 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m2 3;p2 ",
+        "3",
+    ] },
+    PickerStep { op: "attach", at: 1, to: 0, text: "hand_R", n: [0.0, 0.0, -252.426, 5.0, 105.0, 0.0, 0.5], want: [
+        "2#1 3>2#1;2 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 -252.426 5 105 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|",
+        "hand_R\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 -252.426 5 105 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|hand_R\n",
+        ";m2;p2 3",
+    ] },
+    PickerStep { op: "camera", at: 3, to: 2, want: [
+        "2#1 3>2#1;3 2\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|-359.299 0 0 1 116 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nst",
+        "ock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 -252.426 5 105 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|hand_R",
+    ] },
+    PickerStep { op: "dup", at: 0, to: 0, n: [1000000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "2#1 3>2#1 4#1;3 2\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|-359.299 0 0 1 116 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000",
+        "|\nstock_prop|Lash 2|models/heroes_wip/lash/lash.vmdl_c|spot|999640.701 0 0 1 116 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m2 3;p2 3",
+    ] },
+    PickerStep { op: "preset", at: 0, to: 0, want: ["! A placed prop is not a light"] },
+    PickerStep { op: "pose", at: 1, to: 0, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "2#1 3>2#1 4#1;3 2\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 -252.426 5 105 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111",
+        "000|hand_R\nstock_prop|Lash 2|models/heroes_wip/lash/lash.vmdl_c|spot|999640.701 0 0 1 116 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|",
+    ] },
+    PickerStep { op: "change", at: 0, to: 8, want: [
+        "2#1 3>2#1 4#1;3 2\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|-359.299 0 0 1 116 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|110000",
+        "|\nstock_prop|Lash 2|models/heroes_wip/lash/lash.vmdl_c|spot|999640.701 0 0 1 116 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m2 3 4;p2",
+        " 3 4",
+    ] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "stock", at: 4, to: 0, n: [-56.0, -318.91, -102.0, 80.0, -165.0, 0.0, 1.0], want: [
+        "1;0 0\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|-56 -318.91 -102 80 -165 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.2",
+        "5|101000|\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|-56 -318.91 -102 80 -165 0 1 1 0.85 0.65 3 640 22 42 0 -1 1",
+        " 0.25|101000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 1, to: 0, text: "Hero 1", n: [190.071, 369.0, 193.921, -90.0, -122.0, 0.0, 2.5], want: [
+        "1 2#1;0 0\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|-56 -318.91 -102 80 -165 0 1 1 0.85 0.65 3 640 22 42 0 -1 1",
+        " 0.25|101000|\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|190.071 369 193.921 -90 -122 0 2.5 1 0.85 0.65 3 640 22 42 0 -",
+        "1 1 0.25|111000|\n;m1;p",
+    ] },
+    PickerStep { op: "stock", at: 0, to: 0, text: "Hero 1", n: [-164.0, 0.0, 0.0, 33.0, -89.0, 15.0, 0.5], want: [
+        "1 2#1 3#1;0 0\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|-56 -318.91 -102 80 -165 0 1 1 0.85 0.65 3 640 22 42 0 ",
+        "-1 1 0.25|101000|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-164 0 0 33 -89 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11100",
+        "0|\n;m1 2;p2",
+    ] },
+    PickerStep { op: "hero", at: 2, to: 27, want: ["! Choose one of the hero props"] },
+    PickerStep { op: "change", at: 2, to: 11, n: [1.5, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! A placed prop is not a light"] },
+    PickerStep { op: "attach", at: 0, to: 2, text: "hand_L", n: [-683.395, 165.0, 0.0, -77.0, 166.0, 15.0, 1.0], want: [
+        "1>3 2#1 3#1;0 0\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|-683.395 165 0 -77 166 15 1 1 0.85 0.65 3 640 22 42 0",
+        " -1 1 0.25|101000|hand_L\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-164 0 0 33 -89 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.2",
+        "5|111000|\n;m2 3;p2 3",
+    ] },
+    PickerStep { op: "detach", at: 0, to: 0, n: [0.0, -663.224, 327.67, -16.0, -143.0, 0.0, 2.0], want: [
+        "1 2#1 3#1;0 0\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|0 -663.224 327.67 -16 -143 0 2 1 0.85 0.65 3 640 22 42 ",
+        "0 -1 1 0.25|101000|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-164 0 0 33 -89 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111",
+        "000|\n;m2 3;p2 3",
+    ] },
+    PickerStep { op: "change", at: 2, to: 7, want: [
+        "1 2#1 3#1;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-164 0 0 33 -89 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\ns",
+        "tock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-164 0 0 33 -89 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3;p2 3",
+    ] },
+    PickerStep { op: "camera", at: 1, to: 1, want: [
+        "1 2#1 3#1;1 1\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|0 -663.224 327.67 -16 -143 0 2 1 0.85 0.65 3 640 22 42 ",
+        "0 -1 1 0.25|101000|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-164 0 0 33 -89 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101",
+        "000|",
+    ] },
+    PickerStep { op: "pose", at: 2, to: 1, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1 2#1 3@1#2;1 1\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-164 0 0 33 -89 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|",
+        "\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-164 0 0 33 -89 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|",
+    ] },
+    PickerStep { op: "pose", at: 1, to: 1, n: [30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1 2@1#31 3@1#2;1 1\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|190.071 369 193.921 -90 -122 0 2.5 1 0.85 0.65 3 640 22 4",
+        "2 0 -1 1 0.25|111000|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-164 0 0 33 -89 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|1",
+        "01000|",
+    ] },
+    PickerStep { op: "change", at: 0, to: 2, n: [2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1 2@1#31 3@1#2;1 1\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|0 -663.224 327.67 -16 -143 0 2 1 0.85 0.65 2 640 2",
+        "2 42 0 -1 1 0.25|101000|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-164 0 0 33 -89 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.2",
+        "5|101000|\n;m1 2 3;p2 3",
+    ] },
+    PickerStep { op: "pose", at: 1, to: 0, n: [5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1 2#5 3@1#2;1 1\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|190.071 369 193.921 -90 -122 0 2.5 1 0.85 0.65 3 640 22 42 0",
+        " -1 1 0.25|111000|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-164 0 0 33 -89 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|1010",
+        "00|",
+    ] },
+    PickerStep { op: "move", at: 0, to: 1, n: [0.0, -644.035, 0.0, 46.0, -50.0, 0.0, 1.0], want: [
+        "1 2#5 3@1#2;1 1\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|0 -644.035 0 -16 -143 0 2 1 0.85 0.65 2 640 22 42 0 -",
+        "1 1 0.25|101000|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-164 0 0 33 -89 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000",
+        "|\n;m1 2 3;p2 3",
+    ] },
+    PickerStep { op: "attach", at: 1, to: 1, text: "7a3c12ef", n: [-399.219, -845.663, 83.0, 37.0, -82.0, 0.0, 1.0], want: ["! An object cannot ride on itself"] },
+    PickerStep { op: "attach", at: 1, to: 1, text: "hand_L", n: [0.0, 219.845, 88.0, 71.0, -134.0, 0.0, 2.0], want: ["! An object cannot ride on itself"] },
+    PickerStep { op: "move", at: 1, to: 7, n: [479.0, 0.0, 0.0, -50.0, 85.0, 15.0, 0.5], want: [
+        "1 2#5 3@1#2;1 1\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|479 0 0 -50 85 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11",
+        "1000|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-164 0 0 33 -89 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3;p",
+        "2 3",
+    ] },
+    PickerStep { op: "preset", at: 0, to: 6, want: ["! A placed prop is not a light"] },
+    PickerStep { op: "dup", at: 3, to: 0, n: [1000000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Choose a placed object first"] },
+    PickerStep { op: "hero", at: 1, to: 22, want: [
+        "1 2#5 3@1#2 4>2;1 1\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|479 0 0 -50 85 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.2",
+        "5|111000|\nstock_prop|Hero 1 Haze Dagger|models/abilities/haze_dagger_model.vmdl_c|spot|3 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111",
+        "000|hand_L\n;m1 2 3;p2 3",
+    ] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "stock", at: 0, to: 0, n: [0.0, 0.0, 0.0, -18.0, 151.0, 15.0, 2.0], want: [
+        "1#1;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 -18 151 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock_prop|La",
+        "sh|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 -18 151 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 1, to: 0, n: [483.0, 295.0, 333.479, -7.0, 110.0, 15.0, 1.0], want: [
+        "1#1 2#1;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 -18 151 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock_pro",
+        "p|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|483 295 333.479 -7 110 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1;p1",
+    ] },
+    PickerStep { op: "stock", at: 0, to: 0, n: [38.0, 0.0, 0.0, -1.0, -165.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 -18 151 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock",
+        "_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|38 0 0 -1 -165 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1 2;p1 2",
+    ] },
+    PickerStep { op: "stock", at: 6, to: 0, n: [335.808, 0.0, -393.0, -31.0, -85.0, 15.0, 1.0], want: ["! Choose a stock model from the catalog"] },
+    PickerStep { op: "stock", at: 5, to: 0, n: [0.0, -17.0, 456.0, 63.0, -5.0, 15.0, 1.0], want: [
+        "1#1 2#1 3#1 4;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 -18 151 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nsto",
+        "ck_prop|Bebop Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|0 -17 456 63 -5 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25",
+        "|101000|\n;m1 2 3;p1 2 3",
+    ] },
+    PickerStep { op: "attach", at: 1, to: 0, text: "hand_L", n: [610.555, -174.0, 0.0, -78.0, -29.0, 0.0, 1.0], want: [
+        "1#1 2>1#1 3#1 4;0 0\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|610.555 -174 0 -78 -29 0 1 1 0.85 0.65 3 640 22 42 0 -1 1",
+        " 0.25|111000|hand_L\nstock_prop|Bebop Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|0 -17 456 63 -5 15 1 1 0.85 0.65 ",
+        "3 640 22 42 0 -1 1 0.25|101000|\n;m1 3 4;p1 2 3",
+    ] },
+    PickerStep { op: "camera", at: 1, to: 4, want: [
+        "1#1 2>1#1 3#1 4;1 4\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 -18 151 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\ns",
+        "tock_prop|Bebop Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|0 -17 456 63 -5 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.",
+        "25|101000|",
+    ] },
+    PickerStep { op: "light", at: 3, to: 0, text: "Key", n: [0.0, 0.0, -383.0, 5.0, 16.0, 0.0, 1.0], want: [
+        "1#1 2>1#1 3#1 4 5;1 4\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 -18 151 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|",
+        "\northo_light|Key||ortho|0 0 -383 0 0 0 1 1 0.85 0.65 5 16 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4;p1 2 3",
+    ] },
+    PickerStep { op: "attach", at: 4, to: 3, text: "hand_L", n: [269.0, 843.546, 0.0, 82.0, -27.0, 0.0, 2.0], want: [
+        "1#1 2>1#1 3#1 4 5>4;1 4\northo_light|Key||ortho|269 843.546 0 82 -27 0 2 1 0.85 0.65 5 16 22 42 0 -1 1 0.25|101000|hand_L\northo_light|Key||or",
+        "tho|269 843.546 0 82 -27 0 2 1 0.85 0.65 5 16 22 42 0 -1 1 0.25|101000|hand_L\n;m1 2 3 4;p1 2 3",
+    ] },
+    PickerStep { op: "stock", at: 6, to: 0, n: [113.0, 0.0, 0.0, 35.0, -123.0, 15.0, 2.5], want: ["! Choose a stock model from the catalog"] },
+    PickerStep { op: "attach", at: 1, to: 0, text: "hand_L", n: [0.0, 782.669, -422.0, -27.0, -7.0, 0.0, 1.0], want: [
+        "1#1 2>1#1 3#1 4 5>4;1 4\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|0 782.669 -422 -27 -7 0 1 1 0.85 0.65 3 640 22 42 0 -",
+        "1 1 0.25|111000|hand_L\northo_light|Key||ortho|269 843.546 0 82 -27 0 2 1 0.85 0.65 5 16 22 42 0 -1 1 0.25|101000|hand_L\n;m1 2 3 4 5;p1 2 3",
+    ] },
+    PickerStep { op: "attach", at: 1, to: 0, text: "hand_L", n: [0.0, 424.292, 0.0, 27.0, 149.0, 0.0, 2.0], want: [
+        "1#1 2>1#1 3#1 4 5>4;1 4\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|0 424.292 0 27 149 0 2 1 0.85 0.65 3 640 22 42 0 -1 1",
+        " 0.25|111000|hand_L\northo_light|Key||ortho|269 843.546 0 82 -27 0 2 1 0.85 0.65 5 16 22 42 0 -1 1 0.25|101000|hand_L\n;m1 2 3 4 5;p1 2 3",
+    ] },
+    PickerStep { op: "light", at: 4, to: 0, n: [673.577, -396.0, 731.378, 100.0, 5000.0, 0.0, 1.0], want: [
+        "1#1 2>1#1 3#1 4 5>4 6;1 4\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 -18 151 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111",
+        "000|\nbarn_light|Barn light||barn|673.577 -396 731.378 0 0 0 1 1 0.85 0.65 100 5000 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4 5;p1 2 3",
+    ] },
+    PickerStep { op: "plume", at: 1, to: 1, n: [-832.817, -161.988, -298.369, -71.0, -150.0, 0.0, 1.0], want: [
+        "1#1 2>1#1 3#1 4 5>4 6 7;1 4\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|0 424.292 0 27 149 0 2 1 0.85 0.65 3 640 22 42 0 ",
+        "-1 1 0.25|111000|hand_L\nplume|Volumetric plume||spot|-832.817 -161.988 -298.369 -71 -150 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|0010",
+        "00|\n;m1 2 3 4 5 6;p1 2 3",
+    ] },
+    PickerStep { op: "dup", at: 5, to: 0, n: [2000000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Duplicate offset is invalid"] },
+    PickerStep { op: "attach", at: 1, to: 0, text: "head", n: [0.0, -360.0, 0.0, 83.0, -170.0, 15.0, 2.5], want: [
+        "1#1 2>1#1 3#1 4 5>4 6 7;1 4\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|0 -360 0 83 -170 15 2.5 1 0.85 0.65 3 640 22 42 0",
+        " -1 1 0.25|111000|head\nplume|Volumetric plume||spot|-832.817 -161.988 -298.369 -71 -150 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|00100",
+        "0|\n;m1 3 4 5 6 7;p1 2 3",
+    ] },
+    PickerStep { op: "stock", at: 9, to: 0, n: [183.0, 327.0, 497.829, 67.0, 128.0, 15.0, 1.0], want: [
+        "1#1 2>1#1 3#1 4 5>4 6 7 8;1 4\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 -18 151 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25",
+        "|111000|\nstock_prop|Box|models/props/box.vmdl_c|spot|183 327 497.829 67 128 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4 5 6 7",
+        ";p1 2 3",
+    ] },
+    PickerStep { op: "detach", at: 4, to: 0, n: [0.0, 0.0, 720.42, 11.0, -175.0, 15.0, 1.0], want: [
+        "1#1 2>1#1 3#1 4 5 6 7 8;1 4\northo_light|Key||ortho|0 0 720.42 11 -175 15 1 1 0.85 0.65 5 16 22 42 0 -1 1 0.25|101000|\nstock_prop|Box|models/",
+        "props/box.vmdl_c|spot|183 327 497.829 67 128 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4 6 7 8;p1 2 3",
+    ] },
+    PickerStep { op: "camera", at: 6, to: 1, want: [
+        "1#1 2>1#1 3#1 4 5 6 7 8;6 1\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 -18 151 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|1",
+        "11000|\nstock_prop|Box|models/props/box.vmdl_c|spot|183 327 497.829 67 128 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|",
+    ] },
+    PickerStep { op: "detach", at: 1, to: 0, n: [-421.137, -134.0, -387.762, 62.0, -112.0, 0.0, 2.5], want: [
+        "1#1 2#1 3#1 4 5 6 7 8;6 1\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|-421.137 -134 -387.762 62 -112 0 2.5 1 0.85 0.65 3 ",
+        "640 22 42 0 -1 1 0.25|111000|\nstock_prop|Box|models/props/box.vmdl_c|spot|183 327 497.829 67 128 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|10",
+        "1000|\n;m1 3 4 5 6 7 8;p1 2 3",
+    ] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "lane", at: 1, to: 8, want: [";0 0"] },
+    PickerStep { op: "stock", at: 3, to: 0, n: [139.0, -363.0, 0.0, 22.0, 17.0, 0.0, 2.5], want: [
+        "1#1;0 0\nstock_prop|Melee|models/npc/troopers/melee.vmdl_c|spot|139 -363 0 22 17 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock_prop",
+        "|Melee|models/npc/troopers/melee.vmdl_c|spot|139 -363 0 22 17 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 4, to: 0, n: [0.0, -191.0, 625.002, -37.0, -51.0, 0.0, 1.0], want: [
+        "1#1 9;0 0\nstock_prop|Melee|models/npc/troopers/melee.vmdl_c|spot|139 -363 0 22 17 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock_pr",
+        "op|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|0 -191 625.002 -37 -51 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1;p1",
+    ] },
+    PickerStep { op: "stock", at: 3, to: 0, text: "Hero 1", n: [0.0, 0.0, 390.956, 59.0, -180.0, 0.0, 1.0], want: [
+        "1#1 9 17#1;0 0\nstock_prop|Melee|models/npc/troopers/melee.vmdl_c|spot|139 -363 0 22 17 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nsto",
+        "ck_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|0 0 390.956 59 -180 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1 9;p1",
+    ] },
+    PickerStep { op: "detach", at: 2, to: 0, n: [-472.0, 0.0, 0.0, -6.0, -90.0, 15.0, 0.5], want: ["! This prop is not attached to a character"] },
+    PickerStep { op: "detach", at: 2, to: 0, n: [354.0, 204.0, -413.0, -38.0, -83.0, 0.0, 1.0], want: ["! This prop is not attached to a character"] },
+    PickerStep { op: "preset", at: 2, to: 6, want: ["! A placed prop is not a light"] },
+    PickerStep { op: "dup", at: 2, to: 0, n: [2000000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Duplicate offset is invalid"] },
+    PickerStep { op: "detach", at: 1, to: 0, n: [200000.0, 54.0, 0.0, -47.0, -29.0, 15.0, 1.0], want: ["! This prop is not attached to a character"] },
+    PickerStep { op: "dup", at: 0, to: 0, want: [
+        "1#1 9 17#1 25#1;0 0\nstock_prop|Melee|models/npc/troopers/melee.vmdl_c|spot|139 -363 0 22 17 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000",
+        "|\nstock_prop|Melee 2|models/npc/troopers/melee.vmdl_c|spot|139 -363 0 22 17 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1 9 17;p1 17",
+    ] },
+    PickerStep { op: "change", at: 4, to: 13, want: ["! Choose a placed object first"] },
+    PickerStep { op: "attach", at: 1, to: 1, text: "hand_L", n: [322.0, -693.844, 0.0, -84.0, 124.0, 0.0, 2.5], want: ["! An object cannot ride on itself"] },
+    PickerStep { op: "detach", at: 3, to: 0, n: [0.0, 699.761, 0.0, 36.0, -70.0, 0.0, 1.0], want: ["! This prop is not attached to a character"] },
+    PickerStep { op: "fog", at: 0, to: 0, n: [-204.0, 275.0, 0.0, 100.0, 0.0, 0.0, 2.0], want: [
+        "1#1 9 17#1 25#1 33;0 0\nstock_prop|Melee|models/npc/troopers/melee.vmdl_c|spot|139 -363 0 22 17 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111",
+        "000|\nfog_volume|Fog volume||omni|-204 275 0 0 0 0 2 0.68 0.75 0.86 0.75 100 1.8 1.4 0.4 -1 1 0.3|001000|\n;m1 9 17 25;p1 17 25",
+    ] },
+    PickerStep { op: "camera", at: 1, to: 17, want: [
+        "1#1 9 17#1 25#1 33;1 17\nstock_prop|Melee|models/npc/troopers/melee.vmdl_c|spot|139 -363 0 22 17 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11",
+        "1000|\nfog_volume|Fog volume||omni|-204 275 0 0 0 0 2 0.68 0.75 0.86 0.75 100 1.8 1.4 0.4 -1 1 0.3|001000|",
+    ] },
+    PickerStep { op: "plume", at: 0, to: 0, n: [0.0, -98.599, 578.999, 59.0, 150.0, 15.0, 1.0], want: [
+        "1#1 9 17#1 25#1 33 41;1 17\nstock_prop|Melee|models/npc/troopers/melee.vmdl_c|spot|139 -363 0 22 17 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25",
+        "|111000|\nplume|Volumetric plume||spot|0 -98.599 578.999 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 9 17 25 33;p1 17 25",
+    ] },
+    PickerStep { op: "hero", at: 2, to: 1, want: [
+        "1#1 9 17#1 25#1 33 41 49>17;1 17\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|0 0 390.956 59 -180 0 1 1 0.85 0.65 3 640 22 42 0 -",
+        "1 1 0.25|111000|\nstock_prop|Hero 1 Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 3 640 22 ",
+        "42 0 -1 1 0.25|111000|hand_L\n;m1 9 17 25 33 41;p1 17 25",
+    ] },
+    PickerStep { op: "preset", at: 2, to: 0, want: ["! A placed prop is not a light"] },
+    PickerStep { op: "plume", at: 5, to: 0, text: "Smoke", n: [-828.581, 0.0, 0.0, 29.0, -41.0, 0.0, 1.0], want: [
+        "1#1 9 17#1 25#1 33 41 49>17 57;1 17\nplume|Volumetric plume||spot|0 -98.599 578.999 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|0010",
+        "00|\nplume|Smoke||spot|-828.581 0 0 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 9 17 25 33 41 49;p1 17 25",
+    ] },
+    PickerStep { op: "hero", at: 3, to: 1, want: [
+        "1#1 9 17#1 25#1 33 41 49>17 57 65>25;1 17\nstock_prop|Melee 2|models/npc/troopers/melee.vmdl_c|spot|139 -363 0 22 17 0 2.5 1 0.85 0.65 3 640 ",
+        "22 42 0 -1 1 0.25|111000|\nstock_prop|Melee 2 Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65",
+        " 3 640 22 42 0 -1 1 0.25|111000|hand_L\n;m1 9 17 25 33 41 49 57;p1 17 25",
+    ] },
+    PickerStep { op: "hero", at: 3, to: 0, want: [
+        "1#1 9 17#1 25#1 33 41 49>17 57 65>25 73>25;1 17\nstock_prop|Melee 2|models/npc/troopers/melee.vmdl_c|spot|139 -363 0 22 17 0 2.5 1 0.85 0.65 ",
+        "3 640 22 42 0 -1 1 0.25|111000|\nstock_prop|Melee 2 Hook Hand|models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c|spot|2 0 0 0 0 0 1 1 0",
+        ".85 0.65 3 640 22 42 0 -1 1 0.25|111000|hand_R\n;m1 9 17 25 33 41 49 57 65;p1 17 25",
+    ] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "stock", at: 4, to: 0, n: [0.0, 0.0, 0.0, 59.0, 149.0, 15.0, 2.0], want: [
+        "1;0 0\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|0 0 0 59 149 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\ns",
+        "tock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|0 0 0 59 149 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 3, to: 0, n: [-18.0, -64.861, -512.387, -65.0, 119.0, 0.0, 2.0], want: [
+        "1 2#1;0 0\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|0 0 0 59 149 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|10100",
+        "0|\nstock_prop|Melee|models/npc/troopers/melee.vmdl_c|spot|-18 -64.861 -512.387 -65 119 0 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1;p",
+    ] },
+    PickerStep { op: "stock", at: 1, to: 0, text: "Hero 1", n: [272.0, -185.0, 422.202, 50.0, -86.0, 0.0, 1.0], want: [
+        "1 2#1 3#1;0 0\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|0 0 0 59 149 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|1",
+        "01000|\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|272 -185 422.202 50 -86 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11100",
+        "0|\n;m1 2;p2",
+    ] },
+    PickerStep { op: "change", at: 1, to: 11, want: ["! A placed prop is not a light"] },
+    PickerStep { op: "preset", at: 0, to: 5, want: ["! A placed prop is not a light"] },
+    PickerStep { op: "detach", at: 1, to: 0, n: [95.082, 0.0, 877.843, -21.0, -6.0, 15.0, 2.0], want: ["! This prop is not attached to a character"] },
+    PickerStep { op: "detach", at: 1, to: 0, n: [0.0, -52.0, 115.0, 68.0, 146.0, 0.0, 2.5], want: ["! This prop is not attached to a character"] },
+    PickerStep { op: "hero", at: 2, to: 1, want: [
+        "1 2#1 3#1 4>3;0 0\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|272 -185 422.202 50 -86 0 1 1 0.85 0.65 3 640 22 42 0 -1 1",
+        " 0.25|111000|\nstock_prop|Hero 1 Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 ",
+        "0 -1 1 0.25|111000|hand_L\n;m1 2 3;p2 3",
+    ] },
+    PickerStep { op: "camera", at: 3, to: 1, want: [
+        "1 2#1 3#1 4>3;3 1\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|0 0 0 59 149 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.",
+        "25|101000|\nstock_prop|Hero 1 Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -",
+        "1 1 0.25|111000|hand_L",
+    ] },
+    PickerStep { op: "change", at: 3, to: 13, want: ["! Only a light scatters in volumetric fog"] },
+    PickerStep { op: "attach", at: 0, to: 3, text: "head", n: [0.0, 205.0, 0.0, -5.0, -57.0, 0.0, 0.5], want: [
+        "1>4 2#1 3#1 4>3;3 1\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|0 205 0 -5 -57 0 0.5 1 0.85 0.65 3 640 22 42 0 -1",
+        " 1 0.25|101000|head\nstock_prop|Hero 1 Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 3 640 ",
+        "22 42 0 -1 1 0.25|111000|hand_L\n;m2 3 4;p2 3",
+    ] },
+    PickerStep { op: "hero", at: 1, to: 27, want: ["! Choose one of the hero props"] },
+    PickerStep { op: "remove", at: 1, to: 0, want: [
+        "1>4 3#1 4>3;3 1\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|272 -185 422.202 50 -86 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0",
+        ".25|111000|\nstock_prop|Hero 1 Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 ",
+        "-1 1 0.25|111000|hand_L\n;m1 3 4;p3",
+    ] },
+    PickerStep { op: "detach", at: 0, to: 0, n: [357.0, 0.0, -33.19, -53.0, 54.0, 15.0, 2.0], want: [
+        "1 3#1 4>3;3 1\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|357 0 -33.19 -53 54 15 2 1 0.85 0.65 3 640 22 42 0 -1 1",
+        " 0.25|101000|\nstock_prop|Hero 1 Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 ",
+        "0 -1 1 0.25|111000|hand_L\n;m3 4;p3",
+    ] },
+    PickerStep { op: "hero", at: 1, to: 1, want: [
+        "1 3#1;3 1\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|272 -185 422.202 50 -86 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11",
+        "1000|\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|272 -185 422.202 50 -86 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000",
+        "|\n;m1 3;p3",
+    ] },
+    PickerStep { op: "hero", at: 1, to: 27, want: ["! Choose one of the hero props"] },
+    PickerStep { op: "pose", at: 1, to: 0, n: [30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1 3#30;3 1\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|272 -185 422.202 50 -86 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|1",
+        "11000|\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|272 -185 422.202 50 -86 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11100",
+        "0|",
+    ] },
+    PickerStep { op: "move", at: 0, to: 5, n: [0.0, 62.0, 0.0, -13.0, 176.0, 0.0, 1.0], want: [
+        "1 3#30;3 1\nstock_prop|Citi Crate 01|models/props_street/citi_crate_01.vmdl_c|spot|0 62 0 -53 54 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101",
+        "000|\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|272 -185 422.202 50 -86 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|",
+        "\n;m1 3;p3",
+    ] },
+    PickerStep { op: "pose", at: 1, to: 0, n: [5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1 3#5;3 1\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|272 -185 422.202 50 -86 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11",
+        "1000|\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|272 -185 422.202 50 -86 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000",
+        "|",
+    ] },
+    PickerStep { op: "pose", at: 1, to: 0, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1 3#1;3 1\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|272 -185 422.202 50 -86 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11",
+        "1000|\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|272 -185 422.202 50 -86 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000",
+        "|",
+    ] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "stock", at: 2, to: 0, n: [-300.382, 0.0, 0.0, 58.0, 128.0, 15.0, 2.5], want: [
+        "1#1;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-300.382 0 0 58 128 15 2.5 1 0.85 0.65 3 640 22",
+        " 42 0 -1 1 0.25|111000|\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-300.382 0 0 58 128 15 2.5 1 0.",
+        "85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 4, to: 0, text: "Hero 1", n: [-71.0, -776.277, 796.371, -16.0, 102.0, 0.0, 2.0], want: [
+        "1#1 2;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-300.382 0 0 58 128 15 2.5 1 0.85 0.65 3 640 ",
+        "22 42 0 -1 1 0.25|111000|\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|-71 -776.277 796.371 -16 102 0 2 1 0.85 0.65 3 640",
+        " 22 42 0 -1 1 0.25|101000|\n;m1;p1",
+    ] },
+    PickerStep { op: "stock", at: 1, to: 0, text: "Hero 1", n: [6.0, -487.073, -656.472, 51.0, -44.0, 0.0, 2.0], want: [
+        "1#1 2 3#1;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-300.382 0 0 58 128 15 2.5 1 0.85 0.65 3 ",
+        "640 22 42 0 -1 1 0.25|111000|\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|6 -487.073 -656.472 51 -44 0 2 1 0.85 0.65 3 6",
+        "40 22 42 0 -1 1 0.25|111000|\n;m1 2;p1",
+    ] },
+    PickerStep { op: "hero", at: 2, to: 22, want: [
+        "1#1 2 3#1 4>3;0 0\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|6 -487.073 -656.472 51 -44 0 2 1 0.85 0.65 3 640 22 42 0 -",
+        "1 1 0.25|111000|\nstock_prop|Hero 1 Haze Dagger|models/abilities/haze_dagger_model.vmdl_c|spot|3 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0",
+        ".25|111000|hand_L\n;m1 2 3;p1 3",
+    ] },
+    PickerStep { op: "change", at: 1, to: 2, n: [4.5, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#1 2 3#1 4>3;0 0\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|-71 -776.277 796.371 -16 102 0 2 1 0.85 0.65 4.5 640 22 42",
+        " 0 -1 1 0.25|101000|\nstock_prop|Hero 1 Haze Dagger|models/abilities/haze_dagger_model.vmdl_c|spot|3 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1",
+        " 1 0.25|111000|hand_L\n;m1 2 3 4;p1 3",
+    ] },
+    PickerStep { op: "light", at: 0, to: 0, n: [-472.0, 0.0, 0.0, 5.0, 5000.0, 0.0, 1.0], want: [
+        "1#1 2 3#1 4>3 5;0 0\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-300.382 0 0 58 128 15 2.5 1 0.85 0",
+        ".65 3 640 22 42 0 -1 1 0.25|111000|\nomni_light|Omni light||omni|-472 0 0 0 0 0 1 1 0.85 0.65 5 5000 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4;p1 3",
+    ] },
+    PickerStep { op: "camera", at: 0, to: 2147483653, want: [
+        "1#1 2 3#1 4>3 5;0 2147483653\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-300.382 0 0 58 128 15 2.5",
+        " 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nomni_light|Omni light||omni|-472 0 0 0 0 0 1 1 0.85 0.65 5 5000 22 42 0 -1 1 0.25|101000|",
+    ] },
+    PickerStep { op: "preset", at: 0, to: 8, want: ["! Choose a fog volume preset"] },
+    PickerStep { op: "pose", at: 0, to: 0, n: [5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#5 2 3#1 4>3 5;0 2147483653\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-300.382 0 0 58 128 15 2.5",
+        " 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nomni_light|Omni light||omni|-472 0 0 0 0 0 1 1 0.85 0.65 5 5000 22 42 0 -1 1 0.25|101000|",
+    ] },
+    PickerStep { op: "camera", at: 4, to: 2147483653, want: [
+        "1#5 2 3#1 4>3 5;4 2147483653\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-300.382 0 0 58 128 15 2.5",
+        " 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nomni_light|Omni light||omni|-472 0 0 0 0 0 1 1 0.85 0.65 5 5000 22 42 0 -1 1 0.25|101000|",
+    ] },
+    PickerStep { op: "move", at: 1, to: 6, n: [0.0, 0.0, -105.0, 49.0, -155.0, 15.0, 2.5], want: [
+        "1#5 2 3#1 4>3 5;4 2147483653\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|-71 -776.277 796.371 49 -155 15 2.5 1 0.85 0.65",
+        " 4.5 640 22 42 0 -1 1 0.25|101000|\nomni_light|Omni light||omni|-472 0 0 0 0 0 1 1 0.85 0.65 5 5000 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4 5;p1 ",
+        "3",
+    ] },
+    PickerStep { op: "aim", at: 3, to: 0, n: [0.0, 343.0, 0.0, 90.0, -56.0, 15.0, 2.5],
+        want: ["! Held props follow their character's bone and cannot aim from camera"] },
+    PickerStep { op: "pose", at: 0, to: 3, n: [30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1@3#31 2 3#1 4>3 5;4 2147483653\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-300.382 0 0 58 128 15 ",
+        "2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nomni_light|Omni light||omni|-472 0 0 0 0 0 1 1 0.85 0.65 5 5000 22 42 0 -1 1 0.25|101000|",
+    ] },
+    PickerStep { op: "change", at: 4, to: 5, n: [30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1@3#31 2 3#1 4>3 5;4 2147483653\nomni_light|Omni light||omni|-472 0 0 0 0 0 1 1 0.85 0.65 5 5000 22 30 0 -1 1 0.25|101000|\nomni_light|Omni li",
+        "ght||omni|-472 0 0 0 0 0 1 1 0.85 0.65 5 5000 22 30 0 -1 1 0.25|101000|\n;m1 2 3 4 5;p1 3",
+    ] },
+    PickerStep { op: "remove", at: 5, to: 0, want: ["! Choose a placed object first"] },
+    PickerStep { op: "preset", at: 0, to: 3, want: ["! A placed prop is not a light"] },
+    PickerStep { op: "detach", at: 3, to: 0, n: [-490.0, 614.541, 0.0, 22.0, -43.0, 0.0, 1.0], want: [
+        "1@3#31 2 3#1 4 5;4 2147483653\nstock_prop|Hero 1 Haze Dagger|models/abilities/haze_dagger_model.vmdl_c|spot|-490 614.541 0 22 -43 0 1 1 0.85 ",
+        "0.65 3 640 22 42 0 -1 1 0.25|111000|\nomni_light|Omni light||omni|-472 0 0 0 0 0 1 1 0.85 0.65 5 5000 22 30 0 -1 1 0.25|101000|\n;m1 2 3 5;p1 ",
+        "3",
+    ] },
+    PickerStep { op: "camera", at: 3, to: 2147483653, want: [
+        "1@3#31 2 3#1 4 5;3 2147483653\nstock_prop|Grey Talon (Legacy)|models/heroes_staging/archer_v2/archer_v2.vmdl_c|spot|-300.382 0 0 58 128 15 2.",
+        "5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nomni_light|Omni light||omni|-472 0 0 0 0 0 1 1 0.85 0.65 5 5000 22 30 0 -1 1 0.25|101000|",
+    ] },
+    PickerStep { op: "attach", at: 2, to: 0, text: "hand_R", n: [770.75, 797.147, -505.138, 22.0, -70.0, 0.0, 1.0], want: [
+        "1@3#31 2 3>1#1 4 5;3 2147483653\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|770.75 797.147 -505.138 22 -70 0 1 1 0.85 0.",
+        "65 3 640 22 42 0 -1 1 0.25|111000|hand_R\nomni_light|Omni light||omni|-472 0 0 0 0 0 1 1 0.85 0.65 5 5000 22 30 0 -1 1 0.25|101000|\n;m1 2 4 5",
+        ";p1 3",
+    ] },
+    PickerStep { op: "attach", at: 1, to: 2, text: "hand_L", n: [0.0, 145.0, 0.0, 75.0, 130.0, 15.0, 2.0], want: [
+        "1@3#31 2>3 3>1#1 4 5;3 2147483653\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|0 145 0 75 130 15 2 1 0.85 0.65 4.5 640 22",
+        " 42 0 -1 1 0.25|101000|hand_L\nomni_light|Omni light||omni|-472 0 0 0 0 0 1 1 0.85 0.65 5 5000 22 30 0 -1 1 0.25|101000|\n;m1 3 4 5;p1 3",
+    ] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "stock", at: 0, to: 0, text: "Hero 1", n: [-341.0, -36.841, -218.0, -24.0, 11.0, 15.0, 1.0], want: [
+        "1#1;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-341 -36.841 -218 -24 11 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n",
+        "stock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-341 -36.841 -218 -24 11 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 3, to: 0, text: "Hero 1", n: [-222.288, 43.0, 0.0, -22.0, 0.0, 15.0, 1.0], want: [
+        "1#1 2#1;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-341 -36.841 -218 -24 11 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|1110",
+        "00|\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-222.288 43 0 -22 0 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1;p1",
+    ] },
+    PickerStep { op: "stock", at: 0, to: 0, n: [-729.957, -203.01, 325.0, -3.0, 11.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-341 -36.841 -218 -24 11 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|",
+        "111000|\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|-729.957 -203.01 325 -3 11 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;",
+        "m1 2;p1 2",
+    ] },
+    PickerStep { op: "place", at: 10, to: 0, n: [-59.0, 71.0, 0.0, -14.0, 62.0, 0.0, 2.5], want: [
+        "1#1 2#1 3#1 4;0 0\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-341 -36.841 -218 -24 11 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.2",
+        "5|111000|\nspot_light|||spot|-59 71 0 -14 62 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3;p1 2 3",
+    ] },
+    PickerStep { op: "attach", at: 0, to: 0, text: "hand_L", n: [-594.765, 437.0, 0.0, 39.0, -143.0, 0.0, 2.5], want: ["! An object cannot ride on itself"] },
+    PickerStep { op: "camera", at: 4, to: 2, want: [
+        "1#1 2#1 3#1 4;4 2\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-341 -36.841 -218 -24 11 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.2",
+        "5|111000|\nspot_light|||spot|-59 71 0 -14 62 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|",
+    ] },
+    PickerStep { op: "detach", at: 1, to: 0, n: [0.0, 0.0, 454.0, 21.0, 17.0, 0.0, 1.0], want: ["! This prop is not attached to a character"] },
+    PickerStep { op: "hero", at: 0, to: 22, want: [
+        "1#1 2#1 3#1 4 5>1;4 2\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-341 -36.841 -218 -24 11 15 1 1 0.85 0.65 3 640 22 42 0 -1 1",
+        " 0.25|111000|\nstock_prop|Hero 1 Haze Dagger|models/abilities/haze_dagger_model.vmdl_c|spot|3 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25",
+        "|111000|hand_L\n;m1 2 3 4;p1 2 3",
+    ] },
+    PickerStep { op: "change", at: 3, to: 0, text: "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy",
+        want: ["! Placed objects entry 3 name must be text no longer than 64 characters"] },
+    PickerStep { op: "hero", at: 0, to: 27, want: ["! Choose one of the hero props"] },
+    PickerStep { op: "detach", at: 4, to: 0, n: [-174.0, 407.0, -139.0, -61.0, 0.0, 0.0, 2.5], want: [
+        "1#1 2#1 3#1 4 5;4 2\nstock_prop|Hero 1 Haze Dagger|models/abilities/haze_dagger_model.vmdl_c|spot|-174 407 -139 -61 0 0 2.5 1 0.85 0.65 3 640",
+        " 22 42 0 -1 1 0.25|111000|\nstock_prop|Hero 1 Haze Dagger|models/abilities/haze_dagger_model.vmdl_c|spot|-174 407 -139 -61 0 0 2.5 1 0.85 0.6",
+        "5 3 640 22 42 0 -1 1 0.25|111000|\n;m1 2 3 4;p1 2 3",
+    ] },
+    PickerStep { op: "detach", at: 2, to: 0, n: [555.711, 735.842, 346.654, -88.0, 173.0, 0.0, 2.0], want: ["! This prop is not attached to a character"] },
+    PickerStep { op: "detach", at: 3, to: 0, n: [0.0, 0.0, 231.0, -90.0, -17.0, 0.0, 1.0], want: ["! This prop is not attached to a character"] },
+    PickerStep { op: "change", at: 3, to: 13, want: [
+        "1#1 2#1 3#1 4 5;4 2\nspot_light|||spot|-59 71 0 -14 62 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\nstock_prop|Hero 1 Haze Dagger|models",
+        "/abilities/haze_dagger_model.vmdl_c|spot|-174 407 -139 -61 0 0 2.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1 2 3 4 5;p1 2 3",
+    ] },
+    PickerStep { op: "move", at: 0, to: 4, n: [-367.0, -200.0, 0.0, 43.0, -132.0, 15.0, 1.0], want: [
+        "1#1 2#1 3#1 4 5;4 2\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-341 -36.841 -218 -24 11 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0",
+        ".25|111000|\nstock_prop|Hero 1 Haze Dagger|models/abilities/haze_dagger_model.vmdl_c|spot|-174 407 -139 -61 0 0 2.5 1 0.85 0.65 3 640 22 42 0",
+        " -1 1 0.25|111000|\n;m1 2 3 4 5;p1 2 3",
+    ] },
+    PickerStep { op: "hero", at: 0, to: 0, want: [
+        "1#1 2#1 3#1 4 5 6>1;4 2\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-341 -36.841 -218 -24 11 15 1 1 0.85 0.65 3 640 22 42 0 -1",
+        " 1 0.25|111000|\nstock_prop|Hero 1 Hook Hand|models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c|spot|2 0 0 0 0 0 1 1 0.85 0.65 3 640 22",
+        " 42 0 -1 1 0.25|111000|hand_R\n;m1 2 3 4 5;p1 2 3",
+    ] },
+    PickerStep { op: "aim", at: 4, to: 0, n: [-14.874, 13.796, 0.0, 49.0, -84.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1 4 5 6>1;4 2\nstock_prop|Hero 1 Haze Dagger|models/abilities/haze_dagger_model.vmdl_c|spot|-14.874 13.796 0 49 -84 0 2.5 1 0.85 0.",
+        "65 3 640 22 42 0 -1 1 0.25|111000|\nstock_prop|Hero 1 Hook Hand|models/heroes_staging/bebop/bebop_hand_projectile.vmdl_c|spot|2 0 0 0 0 0 1 1",
+        " 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|hand_R\n;m1 2 3 4 5 6;p1 2 3",
+    ] },
+    PickerStep { op: "dup", at: 5, to: 0, n: [2000000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Duplicate offset is invalid"] },
+    PickerStep { op: "fog", at: 1, to: 0, text: "Haze", n: [26.0, 624.675, 0.0, 0.0, 0.0, 0.0, 0.5], want: [
+        "1#1 2#1 3#1 4 5 6>1 7;4 2\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|-341 -36.841 -218 -24 11 15 1 1 0.85 0.65 3 640 22 42 0 ",
+        "-1 1 0.25|111000|\nfog_volume|Haze||omni|26 624.675 0 0 0 0 0.5 0.78 0.82 0.88 0.6 420 1 0.228571429 0.5 -1 1 0.55|001000|\n;m1 2 3 4 5 6;p1 2",
+        " 3",
+    ] },
+    PickerStep { op: "hero", at: 1, to: 1, want: [
+        "1#1 2#1 3#1 4 5 6>1 7 8>2;4 2\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-222.288 43 0 -22 0 15 1 1 0.85 0.65 3 640 22 42 0 -1 ",
+        "1 0.25|111000|\nstock_prop|Hero 1 Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42",
+        " 0 -1 1 0.25|111000|hand_L\n;m1 2 3 4 5 6 7;p1 2 3",
+    ] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "stock", at: 3, to: 0, text: "Hero 1", n: [-43.0, 467.17, -286.0, -80.0, -72.0, 0.0, 1.0], want: [
+        "1#1;0 0\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-43 467.17 -286 -80 -72 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstoc",
+        "k_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-43 467.17 -286 -80 -72 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 1, to: 0, n: [-7.0, 130.0, -279.0, 14.0, 48.0, 15.0, 1.0], want: [
+        "1#1 2#1;0 0\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-43 467.17 -286 -80 -72 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n",
+        "stock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|-7 130 -279 14 48 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1;p1",
+    ] },
+    PickerStep { op: "stock", at: 0, to: 0, text: "Hero 1", n: [0.0, 0.0, -298.0, -80.0, -69.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1;0 0\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-43 467.17 -286 -80 -72 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|1110",
+        "00|\nstock_prop|Hero 1|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 -298 -80 -69 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1 2;p1 2",
+    ] },
+    PickerStep { op: "place", at: 10, to: 0, n: [0.0, -180.0, 0.0, -86.0, -152.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1 4;0 0\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-43 467.17 -286 -80 -72 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11",
+        "1000|\nspot_light|||spot|0 -180 0 -86 -152 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3;p1 2 3",
+    ] },
+    PickerStep { op: "dup", at: 1, to: 0, want: [
+        "1#1 2#1 3#1 4 5#1;0 0\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|-7 130 -279 14 48 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0",
+        ".25|111000|\nstock_prop|Bebop 2|models/heroes_staging/bebop/bebop.vmdl_c|spot|-7 130 -279 14 48 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|1110",
+        "00|\n;m1 2 3 4;p1 2 3",
+    ] },
+    PickerStep { op: "attach", at: 4, to: 2, text: "hand_L", n: [57.0, -578.237, 0.0, -87.0, 133.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1 4 5>3#1;0 0\nstock_prop|Bebop 2|models/heroes_staging/bebop/bebop.vmdl_c|spot|57 -578.237 0 -87 133 0 1 1 0.85 0.65 3 640 22 42 0",
+        " -1 1 0.25|111000|hand_L\nstock_prop|Bebop 2|models/heroes_staging/bebop/bebop.vmdl_c|spot|57 -578.237 0 -87 133 0 1 1 0.85 0.65 3 640 22 42 ",
+        "0 -1 1 0.25|111000|hand_L\n;m1 2 3 4;p1 2 3 5",
+    ] },
+    PickerStep { op: "camera", at: 1, to: 2147483653, want: [
+        "1#1 2#1 3#1 4 5>3#1;1 2147483653\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-43 467.17 -286 -80 -72 0 1 1 0.85 0.65 3 640 22 42",
+        " 0 -1 1 0.25|111000|\nstock_prop|Bebop 2|models/heroes_staging/bebop/bebop.vmdl_c|spot|57 -578.237 0 -87 133 0 1 1 0.85 0.65 3 640 22 42 0 -1",
+        " 1 0.25|111000|hand_L",
+    ] },
+    PickerStep { op: "remove", at: 2, to: 0, want: [
+        "1#1 2#1 4;1 2147483653\nspot_light|||spot|0 -180 0 -86 -152 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\nspot_light|||spot|0 -180 0 -86 -1",
+        "52 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 4;p1 2",
+    ] },
+    PickerStep { op: "remove", at: 2, to: 0, want: [
+        "1#1 2#1;1 2147483653\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|-7 130 -279 14 48 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.",
+        "25|111000|\n;m1 2;p1 2",
+    ] },
+    PickerStep { op: "light", at: 3, to: 0, text: "Key", n: [83.0, 0.0, 414.0, 101.0, 15.0, 0.0, 1.0],
+        want: ["! Placed objects entry 2 intensity must be between 0 and 100"] },
+    PickerStep { op: "stock", at: 1, to: 0, n: [258.002, 151.409, 432.0, 12.0, -134.0, 15.0, 0.5], want: [
+        "1#1 2#1 3#1;1 2147483653\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-43 467.17 -286 -80 -72 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 ",
+        "0.25|111000|\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|258.002 151.409 432 12 -134 15 0.5 1 0.85 0.65 3 640 22 42 0 -1 ",
+        "1 0.25|111000|\n;m1 2;p1 2",
+    ] },
+    PickerStep { op: "dup", at: 0, to: 0, n: [1000000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#1 2#1 3#1 4#1;1 2147483653\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-43 467.17 -286 -80 -72 0 1 1 0.85 0.65 3 640 22 42 0 -",
+        "1 1 0.25|111000|\nstock_prop|Hero 2|models/npc/troopers/melee.vmdl_c|spot|999957 467.17 -286 -80 -72 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|",
+        "111000|\n;m1 2 3;p1 2 3",
+    ] },
+    PickerStep { op: "pose", at: 1, to: 1, n: [30.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#1 2@1#31 3#1 4#1;1 2147483653\nstock_prop|Bebop|models/heroes_staging/bebop/bebop.vmdl_c|spot|-7 130 -279 14 48 15 1 1 0.85 0.65 3 640 22 4",
+        "2 0 -1 1 0.25|111000|\nstock_prop|Hero 2|models/npc/troopers/melee.vmdl_c|spot|999957 467.17 -286 -80 -72 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 ",
+        "0.25|111000|",
+    ] },
+    PickerStep { op: "hero", at: 0, to: 22, want: [
+        "1#1 2@1#31 3#1 4#1 5>1;1 2147483653\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-43 467.17 -286 -80 -72 0 1 1 0.85 0.65 3 640 22",
+        " 42 0 -1 1 0.25|111000|\nstock_prop|Hero 1 Haze Dagger|models/abilities/haze_dagger_model.vmdl_c|spot|3 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0",
+        " -1 1 0.25|111000|hand_L\n;m1 2 3 4;p1 2 3 4",
+    ] },
+    PickerStep { op: "camera", at: 5, to: 0, want: [
+        "1#1 2@1#31 3#1 4#1 5>1;5 0\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-43 467.17 -286 -80 -72 0 1 1 0.85 0.65 3 640 22 42 0 -1 ",
+        "1 0.25|111000|\nstock_prop|Hero 1 Haze Dagger|models/abilities/haze_dagger_model.vmdl_c|spot|3 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.2",
+        "5|111000|hand_L",
+    ] },
+    PickerStep { op: "plume", at: 0, to: 1, n: [200000.0, 0.0, 442.0, -30.0, 7.0, 15.0, 1.0], want: [
+        "1#1 2@1#31 3#1 4#1 5>1 6;5 0\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-43 467.17 -286 -80 -72 0 1 1 0.85 0.65 3 640 22 42 0 -",
+        "1 1 0.25|111000|\nplume|Volumetric plume||spot|200000 0 442 -30 7 15 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 2 3 4 5;p1 2 3 ",
+        "4",
+    ] },
+    PickerStep { op: "plume", at: 5, to: 1, text: "Smoke", n: [-5.0, -101.0, -490.824, -6.0, -136.0, 0.0, 1.0], want: [
+        "1#1 2@1#31 3#1 4#1 5>1 6 7;5 0\nplume|Volumetric plume||spot|200000 0 442 -30 7 15 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\nplume",
+        "|Smoke||spot|-5 -101 -490.824 -6 -136 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 2 3 4 5 6;p1 2 3 4",
+    ] },
+    PickerStep { op: "detach", at: 4, to: 0, n: [-868.456, 0.0, -33.0, 31.0, -141.0, 0.0, 2.0], want: [
+        "1#1 2@1#31 3#1 4#1 5 6 7;5 0\nstock_prop|Hero 1 Haze Dagger|models/abilities/haze_dagger_model.vmdl_c|spot|-868.456 0 -33 31 -141 0 2 1 0.85 ",
+        "0.65 3 640 22 42 0 -1 1 0.25|111000|\nplume|Smoke||spot|-5 -101 -490.824 -6 -136 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 2",
+        " 3 4 6 7;p1 2 3 4",
+    ] },
+    PickerStep { op: "place", at: 1, to: 0, text: "Kiste ä 9", n: [-459.181, -348.0, 505.096, -9.0, -139.0, 15.0, 2.0], want: [
+        "1#1 2@1#31 3#1 4#1 5 6 7 8;5 0\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-43 467.17 -286 -80 -72 0 1 1 0.85 0.65 3 640 22 42 0",
+        " -1 1 0.25|111000|\narrow|Kiste ä 9||spot|-459.181 -348 505.096 -9 -139 15 2 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m1 2 3 4 5 6 7;p1 2",
+        " 3 4",
+    ] },
+    PickerStep { op: "attach", at: 0, to: 0, text: "hand_L", n: [0.0, 272.425, 226.0, 17.0, -66.0, 15.0, 1.0], want: ["! An object cannot ride on itself"] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "stock", at: 0, to: 0, n: [0.0, 0.0, 0.0, 86.0, -122.0, 0.0, 0.5], want: [
+        "1#1;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 86 -122 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock_prop|L",
+        "ash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 86 -122 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 3, to: 0, text: "Hero 1", n: [0.0, 393.0, 540.337, 90.0, 167.0, 0.0, 1.0], want: [
+        "1#1 2#1;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 86 -122 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstock_pr",
+        "op|Hero 1|models/npc/troopers/melee.vmdl_c|spot|0 393 540.337 90 167 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1;p1",
+    ] },
+    PickerStep { op: "stock", at: 0, to: 0, n: [0.0, -306.0, 404.521, 5.0, 138.0, 0.0, 0.5], want: [
+        "1#1 2#1 3#1;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 86 -122 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nstoc",
+        "k_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 -306 404.521 5 138 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m1 2;p1 2",
+    ] },
+    PickerStep { op: "place", at: 9, to: 0, text: "Kiste ä 9", n: [2000000.0, 0.0, 0.0, -63.0, -17.0, 15.0, 2.0],
+        want: ["! Placed objects entry 3 position is outside the reviewed range"] },
+    PickerStep { op: "change", at: 0, to: 15, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Only a light has a falloff curve"] },
+    PickerStep { op: "plume", at: 1, to: 0, n: [224.42, -30.0, -329.863, 31.0, -150.0, 15.0, 1.0], want: [
+        "1#1 2#1 3#1 4;0 0\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|0 393 540.337 90 167 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|11100",
+        "0|\nplume|Volumetric plume||spot|224.42 -30 -329.863 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 2 3;p1 2 3",
+    ] },
+    PickerStep { op: "change", at: 3, to: 6, want: [
+        "1#1 2#1 3#1 4;0 0\nplume|Volumetric plume||spot|224.42 -30 -329.863 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\nplume|Volume",
+        "tric plume||spot|224.42 -30 -329.863 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 2 3 4;p1 2 3",
+    ] },
+    PickerStep { op: "place", at: 16, to: 0, text: "Kiste ä 9", n: [-39.0, 0.0, -578.083, 73.0, 84.0, 0.0, 0.5], want: [
+        "1#1 2#1 3#1 4 5;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 86 -122 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n",
+        "fog_volume|Kiste ä 9||omni|-39 0 -578.083 73 84 0 0.5 0.72 0.78 0.86 0.85 256 1 0.5 0.35 -1 1 0.25|001000|\n;m1 2 3 4;p1 2 3",
+    ] },
+    PickerStep { op: "hero", at: 0, to: 22, want: [
+        "1#1 2#1 3#1 4 5 6>1;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 86 -122 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|1110",
+        "00|\nstock_prop|Lash Haze Dagger|models/abilities/haze_dagger_model.vmdl_c|spot|3 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|hand",
+        "_L\n;m1 2 3 4 5;p1 2 3",
+    ] },
+    PickerStep { op: "hero", at: 2, to: 1, want: [
+        "1#1 2#1 3#1 4 5 6>1 7>3;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 -306 404.521 5 138 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 ",
+        "1 0.25|111000|\nstock_prop|Lash Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 3 640 22 42 0",
+        " -1 1 0.25|111000|hand_L\n;m1 2 3 4 5 6;p1 2 3",
+    ] },
+    PickerStep { op: "hero", at: 1, to: 27, want: ["! Choose one of the hero props"] },
+    PickerStep { op: "attach", at: 2, to: 1, text: "hand_L", n: [0.0, 723.148, -251.733, -26.0, 35.0, 0.0, 2.5], want: [
+        "1#1 2#1 3>2#1 4 5 6>1 7>3;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 723.148 -251.733 -26 35 0 2.5 1 0.85 0.65 3 640 22 4",
+        "2 0 -1 1 0.25|111000|hand_L\nstock_prop|Lash Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|4 0 0 0 0 0 1 1 0.85 0.65 ",
+        "3 640 22 42 0 -1 1 0.25|111000|hand_L\n;m1 2 4 5 6 7;p1 2 3",
+    ] },
+    PickerStep { op: "plume", at: 5, to: 1, text: "Smoke", n: [44.0, 0.0, 64.0, -53.0, -37.0, 0.0, 1.0], want: [
+        "1#1 2#1 3>2#1 4 5 6>1 7>3 8;0 0\nstock_prop|Lash Haze Dagger|models/abilities/haze_dagger_model.vmdl_c|spot|3 0 0 0 0 0 1 1 0.85 0.65 3 640 2",
+        "2 42 0 -1 1 0.25|111000|hand_L\nplume|Smoke||spot|44 0 64 -53 -37 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 2 3 4 5 6 7;p1 2",
+        " 3",
+    ] },
+    PickerStep { op: "attach", at: 8, to: 1, text: "80000000", n: [0.0, 0.0, 428.087, 43.0, -66.0, 15.0, 1.0],
+        want: ["! Choose a placed prop and character first"] },
+    PickerStep { op: "remove", at: 1, to: 0, want: [
+        "1#1 4 5 6>1 8;0 0\nplume|Volumetric plume||spot|224.42 -30 -329.863 -90 0 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\nplume|Smoke|",
+        "|spot|44 0 64 -53 -37 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 4 5 6 8;p1",
+    ] },
+    PickerStep { op: "attach", at: 4, to: 0, text: "hand_L", n: [579.507, 0.0, -249.0, -1000001.0, 177.0, 15.0, 1.0],
+        want: ["! Placed objects entry 4 angles are outside the reviewed range"] },
+    PickerStep { op: "attach", at: 3, to: 3, text: "head", n: [-576.664, 0.0, -188.0, -78.0, -87.0, 0.0, 2.0], want: ["! An object cannot ride on itself"] },
+    PickerStep { op: "change", at: 3, to: 3, n: [3000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#1 4 5 6>1 8;0 0\nstock_prop|Lash Haze Dagger|models/abilities/haze_dagger_model.vmdl_c|spot|3 0 0 0 0 0 1 1 0.85 0.65 3 3000 22 42 0 -1 1 0",
+        ".25|111000|hand_L\nplume|Smoke||spot|44 0 64 -53 -37 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 4 5 6 8;p1",
+    ] },
+    PickerStep { op: "remove", at: 1, to: 0, want: [
+        "1#1 5 6>1 8;0 0\nfog_volume|Kiste ä 9||omni|-39 0 -578.083 73 84 0 0.5 0.72 0.78 0.86 0.85 256 1 0.5 0.35 -1 1 0.25|001000|\nplume|Smoke||spot",
+        "|44 0 64 -53 -37 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|\n;m1 5 6 8;p1",
+    ] },
+    PickerStep { op: "pose", at: 0, to: 0, n: [5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "1#5 5 6>1 8;0 0\nstock_prop|Lash|models/heroes_wip/lash/lash.vmdl_c|spot|0 0 0 86 -122 0 0.5 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\nplum",
+        "e|Smoke||spot|44 0 64 -53 -37 0 1 0.76 0.8 0.86 1 320 0 63.3 0.325 -1 1 0.25|001000|",
+    ] },
+    PickerStep { op: "new", at: 0, to: 0, want: [] },
+    PickerStep { op: "lane", at: 6, to: 8, want: [";0 0"] },
+    PickerStep { op: "stock", at: 4, to: 0, text: "Hero 1", n: [-462.0, 101.0, 0.0, 65.0, -126.0, 0.0, 1.0], want: [
+        "6;0 0\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|-462 101 0 65 -126 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\nsto",
+        "ck_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|-462 101 0 65 -126 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m;p",
+    ] },
+    PickerStep { op: "stock", at: 1, to: 0, text: "Hero 1", n: [476.0, 0.0, -488.615, 46.0, -28.0, 15.0, 1.0], want: [
+        "6 14#1;0 0\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|-462 101 0 65 -126 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|101000",
+        "|\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|476 0 -488.615 46 -28 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m6",
+        ";p",
+    ] },
+    PickerStep { op: "stock", at: 3, to: 0, text: "Hero 1", n: [-15.285, 88.0, 0.0, 72.0, -11.0, 0.0, 1.0], want: [
+        "6 14#1 22#1;0 0\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|-462 101 0 65 -126 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|1",
+        "01000|\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-15.285 88 0 72 -11 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;m6 14;p1",
+        "4",
+    ] },
+    PickerStep { op: "change", at: 2, to: 15, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Only a light has a falloff curve"] },
+    PickerStep { op: "dup", at: 1, to: 0, want: [
+        "6 14#1 22#1 30#1;0 0\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|476 0 -488.615 46 -28 15 1 1 0.85 0.65 3 640 22 42 0 -1",
+        " 1 0.25|111000|\nstock_prop|Hero 2|models/heroes_staging/bebop/bebop.vmdl_c|spot|476 0 -488.615 46 -28 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.",
+        "25|111000|\n;m6 14 22;p14 22",
+    ] },
+    PickerStep { op: "change", at: 2, to: 1, n: [0.5, 0.25, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "6 14#1 22#1 30#1;0 0\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-15.285 88 0 72 -11 0 1 0.5 0.25 0 3 640 22 42 0 -1 1 0.25|1110",
+        "00|\nstock_prop|Hero 2|models/heroes_staging/bebop/bebop.vmdl_c|spot|476 0 -488.615 46 -28 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|111000|\n;",
+        "m6 14 22 30;p14 22 30",
+    ] },
+    PickerStep { op: "light", at: 4, to: 0, text: "Key", n: [0.0, 191.995, -722.556, 101.0, 16.0, 0.0, 1.0],
+        want: ["! Placed objects entry 4 intensity must be between 0 and 100"] },
+    PickerStep { op: "camera", at: 30, to: 6, want: [
+        "6 14#1 22#1 30#1;30 6\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|-462 101 0 65 -126 0 1 1 0.85 0.65 3 640 22 42 0 -1 1 ",
+        "0.25|101000|\nstock_prop|Hero 2|models/heroes_staging/bebop/bebop.vmdl_c|spot|476 0 -488.615 46 -28 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.25|",
+        "111000|",
+    ] },
+    PickerStep { op: "aim", at: 1, to: 0, n: [48.0, 437.773, 0.0, -90.0, 129.0, 15.0, 1.0], want: [
+        "6 14#1 22#1 30#1;30 6\nstock_prop|Hero 1|models/heroes_staging/bebop/bebop.vmdl_c|spot|48 437.773 0 -90 129 15 1 1 0.85 0.65 3 640 22 42 0 -1",
+        " 1 0.25|111000|\nstock_prop|Hero 2|models/heroes_staging/bebop/bebop.vmdl_c|spot|476 0 -488.615 46 -28 15 1 1 0.85 0.65 3 640 22 42 0 -1 1 0.",
+        "25|111000|\n;m6 14 22 30;p14 22 30",
+    ] },
+    PickerStep { op: "change", at: 1, to: 15, want: ["! Only a light has a falloff curve"] },
+    PickerStep { op: "preset", at: 1, to: 8, want: ["! Choose a fog volume preset"] },
+    PickerStep { op: "light", at: 2, to: 0, n: [0.0, -79.0, -800.298, 100.0, 640.0, 0.0, 1.0], want: [
+        "6 14#1 22#1 30#1 38;30 6\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|-462 101 0 65 -126 0 1 1 0.85 0.65 3 640 22 42 0 -1",
+        " 1 0.25|101000|\ndirectional_light|Directional light||directional|0 -79 -800.298 0 0 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|101000|\n;m6 14",
+        " 22 30;p14 22 30",
+    ] },
+    PickerStep { op: "change", at: 4, to: 14, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "6 14#1 22#1 30#1 38;30 6\ndirectional_light|Directional light||directional|0 -79 -800.298 0 0 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|10101",
+        "0|\ndirectional_light|Directional light||directional|0 -79 -800.298 0 0 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|101010|\n;m6 14 22 30 38;p14",
+        " 22 30",
+    ] },
+    PickerStep { op: "attach", at: 0, to: 3, text: "8000000g", n: [432.931, -286.0, 0.0, 43.0, 29.0, 15.0, 1.0],
+        want: ["! Choose a socket or a bone to attach to"] },
+    PickerStep { op: "move", at: 4, to: 2, n: [226.0, 0.0, 0.0, 85.0, -103.0, 0.0, 1.0], want: [
+        "6 14#1 22#1 30#1 38;30 6\ndirectional_light|Directional light||directional|0 -79 -800.298 85 -103 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|1",
+        "01010|\ndirectional_light|Directional light||directional|0 -79 -800.298 85 -103 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|101010|\n;m6 14 22 3",
+        "0 38;p14 22 30",
+    ] },
+    PickerStep { op: "change", at: 4, to: 9, n: [2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "6 14#1 22#1 30#1 38;30 6\ndirectional_light|Directional light||directional|0 -79 -800.298 85 -103 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|1",
+        "01010|\ndirectional_light|Directional light||directional|0 -79 -800.298 85 -103 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|101010|\n;m6 14 22 3",
+        "0 38;p14 22 30",
+    ] },
+    PickerStep { op: "pose", at: 2, to: 0, n: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: [
+        "6 14#1 22#1 30#1 38;30 6\nstock_prop|Hero 1|models/npc/troopers/melee.vmdl_c|spot|-15.285 88 0 72 -11 0 1 0.5 0.25 0 3 640 22 42 0 -1 1 0.25|",
+        "111000|\ndirectional_light|Directional light||directional|0 -79 -800.298 85 -103 0 1 1 0.85 0.65 100 640 22 42 0 -1 1 0.25|101010|",
+    ] },
+    PickerStep { op: "dup", at: 2, to: 0, n: [-1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0], want: ["! Duplicate offset is invalid"] },
+    PickerStep { op: "change", at: 4, to: 12, n: [0.05, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        want: ["! Placed objects entry 4 luminaire scale must be between 0.1 and 10"] },
+    PickerStep { op: "stock", at: 5, to: 0, n: [-418.046, 0.0, -825.913, 51.0, 11.0, 0.0, 0.5], want: [
+        "6 14#1 22#1 30#1 38 46;30 6\nstock_prop|Hero 1|models/props_street/citi_crate_01.vmdl_c|spot|-462 101 0 65 -126 0 1 1 0.85 0.65 3 640 22 42 0",
+        " -1 1 0.25|101000|\nstock_prop|Bebop Sticky Bomb|models/heroes_staging/bebop/bebop_sticky_bomb.vmdl_c|spot|-418.046 0 -825.913 51 11 0 0.5 1 ",
+        "0.85 0.65 3 640 22 42 0 -1 1 0.25|101000|\n;m6 14 22 30 38;p14 22 30",
+    ] },
+]

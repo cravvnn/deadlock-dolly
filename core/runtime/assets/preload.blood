@@ -1,0 +1,58 @@
+namespace dolly_core.runtime.assets
+
+/// MAX_PRELOAD_FILE_BUDGET caps cached game file bytes at 128 MiB.
+pub const MAX_PRELOAD_FILE_BUDGET: u64 = 128 * 1024 * 1024
+
+/// PreloadSpan records an expected code byte sequence at a client module RVA.
+@derive(Eq)
+pub struct PreloadSpan {
+    /// name labels the span for diagnostics.
+    pub name: str,
+    /// rva is the relative virtual address inside client.dll.
+    pub rva: u64,
+    /// expected holds the reviewed byte signature.
+    pub expected: Vec<u8>,
+}
+
+/// PreloadState summarizes the current preload and post-intro escape status.
+@derive(Copy, Eq)
+pub enum PreloadState {
+    /// Ready means code spans and runtime pointers matched.
+    Ready,
+    /// Pending means initialization has not completed yet.
+    Pending,
+    /// Mismatch means observed code bytes diverged from the reviewed build.
+    Mismatch,
+}
+
+/// PreloadHost abstracts module reads and memory queries for pure preload checks.
+pub trait PreloadHost {
+    /// rt_preload_read_code reads size bytes at rva from the loaded game module.
+    fn rt_preload_read_code(mut host: Self, rva: u64, size: u64) -> Vec<u8> fails { AssetsError }
+    /// rt_preload_manager_ready reports whether the resource manager pointer is initialized.
+    fn rt_preload_manager_ready(mut host: Self) -> bool
+    /// rt_preload_intro_done reports whether the post-intro escape check passed.
+    fn rt_preload_intro_done(mut host: Self) -> bool
+}
+
+/// verify_code_spans checks every expected byte span through PreloadHost.
+pub fn verify_code_spans<H: PreloadHost>(mut host: H, spans: [PreloadSpan]) -> PreloadState fails { AssetsError } {
+    for span in spans {
+        let actual = host.rt_preload_read_code(span.rva, span.expected.len())?
+        if actual != span.expected { return .Mismatch }
+    }
+    if host.rt_preload_manager_ready() && host.rt_preload_intro_done() { .Ready } else { .Pending }
+}
+
+/// deduplicate_preload_paths normalizes, lowercases and deduplicates preload asset paths.
+pub fn deduplicate_preload_paths(paths: [str]) -> Vec<str> {
+    let seen: Set<str> = Set.new()
+    let out: Vec<str> = []
+    for raw in paths {
+        let cleaned = std.text.trim(raw).replace("\\", "/")
+        if cleaned.is_empty() { continue }
+        let key = std.text.lower(cleaned)
+        if seen.insert(key) { out.push(cleaned) }
+    }
+    out
+}

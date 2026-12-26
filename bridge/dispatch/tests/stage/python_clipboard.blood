@@ -1,0 +1,533 @@
+namespace dolly_bridge
+
+/// CLIPBOARD_COUNT is the number of events about the clipboard.
+priv const CLIPBOARD_COUNT: u64 = 200
+
+/// PYTHON_CLIPBOARD_EVENTS is a recording of events about the clipboard.
+/// It starts with the shots that the events share. Each event holds the action, the value, the pose, the host, the steps and the message.
+priv const PYTHON_CLIPBOARD_EVENTS: str = r##"{"scenes":[[[1,"Bebop","character",1,0,0,10,20,30,0,90,0,"models/heroes_staging/bebop/bebop.vmdl_c"],
+[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop",
+"character",1,0,0,10,20,30,0,90,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,
+"models/props_street/citi_crate_01.vmdl_c"],[3,"Bebop","character",1,0,0,5,5,5,0,45,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[4,"Spot light",
+"light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,0,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0
+,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,0,0,10,20,30,0,
+-37.5,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"],[3,"Bebop"
+,"character",1,0,0,5,5,5,0,45,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[4,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop","character",1,
+0,0,10,20,30,0,0,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,"models/props_street/citi_crate_01.vmdl_c"]
+,[3,"Bebop","character",1,0,0,5,5,5,0,45,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[4,"Spot light","light",1,0,0,1,2,30,0,0,0,""]],[[1,"Bebop",
+"character",1,0,0,10,20,30,0,-37.5,0,"models/heroes_staging/bebop/bebop.vmdl_c"],[2,"Citi Crate 01","prop",1,0,0,1,2,3,0,0,0,
+"models/props_street/citi_crate_01.vmdl_c"],[3,"Spot light","light",1,0,0,1,2,30,0,0,0,""]]],"timelines":[[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[1],[1,1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1],[1,1,2,2,1,1,1],[]],
+[0,15,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"],[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[1],[1,1,2,2,1,1,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"],[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[1,1],[1,1,2,2,1,1,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"],[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[1,1],[1,1,2,2,1,1,1,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1,1,1],[2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1],[1,1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1],[1,1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1],[1,2,2,1],[]],[0,15,2,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1],[1,2,2,1],[]],[0,15,2,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1,1],[1,2,2,1],[]],[0,15,2,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1,1],[1,2,2,1],[]],
+[0,15,0,0,[[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1,1],[2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[1],[1,1,2,2,1,1,1,2],[]],[0,15,0,0,[[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1,1],[2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1,1],[2,2,1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1,1],[1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[1,1,1],[2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[1,1,1],[2,2,1,2],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1,1],[1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[1,1],[1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[1,1],[1,2,2,1],[]],[0,18,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[1,1,1,1],[1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1],[1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1,1],
+[1,2,2,1],[]],[0,15,0,0,[[1,"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1],[1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1,1,1,1],[2,2,1],[]],[0,300,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1],[1,2,2,1,2],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1],[1,1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/idle.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1],[1,1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/idle.vnmclip_c"]],[1,1,1],[2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/hero_walk_fast.vnmclip_c"]],[1,1,1,1],[1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1,1],[2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/hero_walk_fast.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1],[1,1,2,2,1],[]],[0,15,0,0,[[1,
+"models/heroes/clips/run__n.vnmclip_c"],[1,"models/heroes/clips/run__n.vnmclip_c"]],[1,1,1,1],[2,2,1],[]]],"cameras":[[1,[[0,"Cam A"],[1,"Cam B"]],[[1
+,2,1,0],[0,3.5,2,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0],[0,3.5,2,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1
+,2,1,0],[0,3.5,2,0],[0,6,2,0]]],[0,[[0,"Cam A"]],[]],[1,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0]]],[1,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0],[1,3,0.5,0],[0,
+3.5,2,0]]],[1,[[0,"Cam A"],[1,"Cam B"]],[[1,0,0.5,0],[0,0.5,1.5,0],[1,2,1,0],[1,3,0.5,0],[0,3.5,2,0]]],[0,[[0,"Cam A"],[1,"Cam B"]],[[1,2,1,0],[1,3,1,
+0]]]],"audios":[],"cases":[[["scene_anim_clipboard",1,[3,48,1,0,0,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio":[-1],"clock":13496.75,"list":[[
+"clips",0,1,0,2,"20c1f6d5"],["clips",1,1,2.5,4.5,"9250384e"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,1,1.5,1.5,"6eed9897"
+],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],[
+"cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],"The timeline clipboard selection is invalid"],["scene_anim_clipboard"
+,1,[3,240,1,0,0,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio":[-1],"clock":13499.75,"list":[["clips",0,1,0,2,"20c1f6d5"],["clips",1,1,2.5,4.5,
+"9250384e"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,1,1.5,1.5,"6eed9897"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2
+,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,
+"56845717"]],"changed":false},[],"Choose a timeline item first"],["scene_anim_clipboard",1,[3,0,0,1,0,0,0],{"items":0,"timeline":[0],"cameras":[0],
+"audio":[-1],"clock":13501.25,"list":[["clips",0,1,0,2,"20c1f6d5"],["clips",1,1,2.5,4.5,"9250384e"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,
+"c7e70f2c"],["moves",1,1,1.5,1.5,"6eed9897"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["fx",0,0,1,2,
+"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],"Choose a timeline item first"]
+,["scene_anim_clipboard",1,[3,0,3,0,0,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio":[-1],"clock":13501.5,"list":[["clips",0,1,0,2,"20c1f6d5"],[
+"clips",1,1,2.5,4.5,"9250384e"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,1,1.5,1.5,"6eed9897"],["moves",2,2,0.5,0.5,
+"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],
+["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",1,[1,0,1,0,0,0,0],{"items":0,"timeline":[0],"cameras":[0],"audio"
+:[-1],"clock":13501.75,"list":[["clips",0,1,0,2,"20c1f6d5"],["clips",1,1,2.5,4.5,"9250384e"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"]
+,["moves",1,1,1.5,1.5,"6eed9897"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"]
+,["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",4,[7,0.25,0,0,
+0,0,0],{"items":0,"timeline":[0,1],"cameras":[0],"audio":[-1],"clock":13503.25},[["paste",["grows","","clips:20c1f6d5","moves:c7e70f2c",
+"moves:6eed9897"],[1.75,1,0,2,1,0,0,1,1.5,1.5]],["record",["scene","-"],[]],["message",["Duplicated 3 timeline items at 1.75 s."],[]],["publish",[],
+[]]],""],["scene_anim_clipboard",1,[1,0,3,0,0,0,0],{"items":0,"timeline":[1],"cameras":[0],"audio":[-1],"clock":13506.25,"list":[["clips",0,1,0,2,
+"20c1f6d5"],["clips",1,1,2.5,4.5,"9250384e"],["clips",2,1,1.75,3.75,"bd5828b2"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,1
+,1.5,1.5,"6eed9897"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["moves",5,1,1.75,1.75,"f56f8143"],[
+"moves",6,1,3.25,3.25,"79bb2d60"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],
+"changed":false},[],""],["scene_anim_clipboard",4,[7,1,0,0,0,0,0],{"items":0,"timeline":[1,2],"cameras":[0],"audio":[-1],"clock":13507.75},[["paste",[
+"grows","","clips:20c1f6d5","clips:9250384e"],[3.5,1,0,2,1,2.5,4.5]],["record",["scene","-"],[]],["message",["Duplicated 2 timeline items at 3.50 s."]
+,[]],["publish",[],[]]],""],["scene_anim_clipboard",1,[2,0,1,0,0,0,0],{"items":0,"timeline":[2],"cameras":[0],"audio":[-1],"clock":13508,"list":[[
+"clips",0,1,0,2,"20c1f6d5"],["clips",1,1,2.5,4.5,"9250384e"],["clips",2,1,1.75,3.75,"bd5828b2"],["clips",3,1,3.5,5.5,"72e3978d"],["clips",4,1,6,8,
+"400243c0"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,1,1.5,1.5,"6eed9897"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2
+,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["moves",5,1,1.75,1.75,"f56f8143"],["moves",6,1,3.25,3.25,"79bb2d60"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,
+4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",4,[0.0004,0,0,0,0,0,0],{
+"items":0,"timeline":[2,3],"cameras":[0],"audio":[-1],"clock":13511},[["paste",["grows","","poses:c896911d"],[-2.9996,1,3,3]],["record",["scene","-"],
+[]],["message",["Duplicated 1 timeline item at 0.00 s."],[]],["publish",[],[]]],""],["scene_anim_clipboard",1,[5,0,3,0,0,0,0],{"items":0,"timeline"
+:[3],"cameras":[0],"audio":[-1],"clock":13511.25,"list":[["clips",0,1,0,2,"20c1f6d5"],["clips",1,1,2.5,4.5,"9250384e"],["clips",2,1,1.75,3.75,
+"bd5828b2"],["clips",3,1,3.5,5.5,"72e3978d"],["clips",4,1,6,8,"400243c0"],["poses",0,1,3,3,"c896911d"],["poses",1,1,0.0004,0.0004,"0b00c7a9"],["moves"
+,0,1,0,0,"c7e70f2c"],["moves",1,1,1.5,1.5,"6eed9897"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],[
+"moves",5,1,1.75,1.75,"f56f8143"],["moves",6,1,3.25,3.25,"79bb2d60"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],[
+"cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",1,[3,0,1,0,0,0,0],{"items":0,"timeline":[3],"cameras":[0],"audio":[-1]
+,"clock":13512.75,"list":[["clips",0,1,0,2,"20c1f6d5"],["clips",1,1,2.5,4.5,"9250384e"],["clips",2,1,1.75,3.75,"bd5828b2"],["clips",3,1,3.5,5.5,
+"72e3978d"],["clips",4,1,6,8,"400243c0"],["poses",0,1,3,3,"c896911d"],["poses",1,1,0.0004,0.0004,"0b00c7a9"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,1
+,1.5,1.5,"6eed9897"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["moves",5,1,1.75,1.75,"f56f8143"],[
+"moves",6,1,3.25,3.25,"79bb2d60"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],
+"changed":false},[],""],["scene_anim_clipboard",4,[7,0,0,0,0,0,0],{"items":0,"timeline":[3,4],"cameras":[0],"audio":[-1],"clock":13513,"stack":true},
+[["paste",["grows","stacks","moves:c7e70f2c","fx:87cb8a7f","fx:3d1474b9"],[7,1,0,0,0,1,2,1,4,5]],["record",["scene","-"],[]],["message",[
+"Duplicated 3 timeline items at 7.00 s."],[]],["publish",[],[]]],""]],[["scene_anim_clipboard",4,[3,0,0,0,0,0,0],{"items":1,"timeline":[5],"cameras"
+:[1],"audio":[-1],"selected":1,"busy":true,"clock":13516,"position":1.75,"changed":false},[],"not handled"],["scene_anim_clipboard",1,[5,0,1,0,0,0,0],
+{"items":1,"timeline":[5],"cameras":[1],"audio":[-1],"selected":1,"clock":13517.5,"position":1.75,"list":[["clips",0,1,0,2,"5b8a9d45"],["clips",1,1,
+2.5,4.5,"72e5f46d"],["poses",0,1,0,0,"04707045"],["poses",1,1,1.5,1.5,"6571d648"],["poses",2,1,3,3,"c896911d"],["moves",0,2,0.5,0.5,"fb6af9d7"],[
+"moves",1,2,2,2,"a170ea4a"],["moves",2,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed"
+:false},[],""],["scene_anim_clipboard",4,[1,1,0,0,0,0,0],{"items":1,"timeline":[5],"cameras":[1],"audio":[-1],"selected":1,"clock":13520.5,"stack"
+:true},[["paste",["grows","stacks","fx:87cb8a7f"],[0,0,1,2]],["record",["scene","-"],[]],["message",["Duplicated 1 timeline item at 1.00 s."],[]],[
+"publish",[],[]]],""],["scene_anim_clipboard",1,[8,0,2,0,0,0,0],{"items":1,"timeline":[5],"cameras":[1],"audio":[-1],"selected":1,"images":false,
+"clock":13522,"list":[["clips",0,1,0,2,"5b8a9d45"],["clips",1,1,2.5,4.5,"72e5f46d"],["poses",0,1,0,0,"04707045"],["poses",1,1,1.5,1.5,"6571d648"],[
+"poses",2,1,3,3,"c896911d"],["moves",0,2,0.5,0.5,"fb6af9d7"],["moves",1,2,2,2,"a170ea4a"],["moves",2,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx"
+,1,1,4,5,"3d1474b9"],["fx",2,0,1,2,"64e9fcb1"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],"Choose a cut strip on the Camera lane first"],[
+"scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":1,"timeline":[5],"cameras":[1],"audio":[-1],"selected":1,"clock":13523.5,"position":1.75,"changed"
+:false},[],"Select a clip, key, effect or cut to copy"],["scene_anim_clipboard",9,[1.25,500,0,0,0,0,0],{"items":1,"timeline":[5],"cameras":[1],"audio"
+:[-1],"selected":1,"clock":13526.5,"changed":false},[],"Copy keys or clips from a character or prop first"]],[["scene_anim_clipboard",1,[8,0,-1,0,0,0,
+0],{"items":2,"timeline":[6],"cameras":[2],"audio":[-1],"selected":1,"capture":"F6","clock":13534,"list":[["clips",0,1,0,2,"c50933b2"],["clips",1,1,
+2.5,4.5,"99b79559"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,"59d9b2fb"],["moves",1,1,1.5,1.5,"d4398cbf"],["moves",2,2,0.5,0.5,"fb6af9d7"],[
+"moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"61d4d7a1"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,
+3.5,5.5,"56845717"]],"changed":false},[],"The timeline clipboard selection is invalid"],["scene_anim_clipboard",4,[7.125,0.25,0,0,0,0,0],{"items":2,
+"timeline":[6],"cameras":[2],"audio":[-1],"selected":1,"capture":"F6","clock":13537,"changed":false},[],
+"Select a clip, key, effect or cut to duplicate"],["scene_anim_clipboard",1,[2,0,1,0,0,0,0],{"items":2,"timeline":[6],"cameras":[2],"audio":[-1],
+"selected":1,"images":false,"capture":"F6","clock":13537.25,"list":[["clips",0,1,0,2,"c50933b2"],["clips",1,1,2.5,4.5,"99b79559"],["poses",0,1,3,3,
+"c896911d"],["moves",0,1,0,0,"59d9b2fb"],["moves",1,1,1.5,1.5,"d4398cbf"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3
+,3,"61d4d7a1"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""
+],["scene_anim_clipboard",4,[2.0004,1000000000,0,0,0,0,0],{"items":2,"timeline":[6],"cameras":[2],"audio":[-1],"selected":1,"capture":"F6","clock"
+:13540.25,"changed":false},[],"The timeline clipboard action is invalid"],["scene_anim_clipboard",1,[8,0,2,0,0,0,0],{"items":2,"timeline":[6],
+"cameras":[2],"audio":[-1],"selected":1,"images":false,"capture":"F6","clock":13541.75,"position":1.75,"list":[["clips",0,1,0,2,"c50933b2"],["clips",1
+,1,2.5,4.5,"99b79559"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,"59d9b2fb"],["moves",1,1,1.5,1.5,"d4398cbf"],["moves",2,2,0.5,0.5,"fb6af9d7"],[
+"moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"61d4d7a1"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,
+3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",4,[1,1,0,0,0,0,0],{"items":2,"timeline":[6,7],"cameras":[2,3],"audio":[-1],
+"selected":1,"capture":"F6","clock":13544.75},[["paste",["grows","","poses:c896911d","cuts:56845717"],[2.5,1,3,3,0,3.5,5.5]],["record",["scene","-"],
+[]],["message",["Duplicated 2 timeline items at 5.50 s."],[]],["publish",[],[]]],""],["scene_anim_clipboard",0,[0,0,0,0,0,0,0],{"items":2,"timeline"
+:[7],"cameras":[3],"audio":[-1],"selected":1,"capture":"F6","clock":13545,"changed":false},[],""]],[["scene_anim_clipboard",5,[2,0,0,0,0,0,0],{"items"
+:1,"timeline":[8],"cameras":[4],"audio":[-1],"selected":0,"capture":"F6","clock":13548.25,"position":1.75,"changed":false},[],
+"Select pose or move keys first"],["scene_anim_clipboard",1,[2,0,1,0,0,0,0],{"items":1,"timeline":[8],"cameras":[4],"audio":[-1],"selected":0,
+"capture":"F6","clock":13548.5,"list":[["clips",0,1,0,2,"c50933b2"],["clips",1,1,2.5,4.5,"99b79559"],["poses",0,1,0,0,"04707045"],["poses",1,1,3,3,
+"c896911d"],["moves",0,1,1.5,1.5,"6eed9897"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"885d3443"],["fx",0,0,1,2,
+"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"]],"changed":false},[],""],["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":1,"timeline":[8],"cameras":[4],
+"audio":[-1],"selected":0,"capture":"F6","clock":13550,"position":1.75,"changed":false},[["message",[
+"Copied 1 timeline item. Ctrl+V pastes at the playhead; Ctrl+Shift+V pastes onto selected object."],[]],["publish",[],[]]],""],["scene_anim_timeline",
+0,[1,2,0,0,0,0,0],{"items":1,"timeline":[8,9],"cameras":[4],"audio":[-1],"selected":0,"capture":"F6","clock":13553,"changed":false},[["playhead",[],
+[2]],["publish",[],[]]],""],["scene_anim_clipboard",9,[1.25,1,0,0,0,0,0],{"items":1,"timeline":[9,10],"cameras":[4],"audio":[-1],"selected":0,
+"capture":"F6","clock":13553.25,"position":1.75},[["paste",["fits","","poses:04707045"],[1.25,1,0,0]],["record",["scene","-"],[]],["message",[
+"Pasted 1 timeline item at 1.25 s."],[]],["publish",[],[]]],""],["scene_anim_clipboard",1,[1,0,2,0,0,0,0],{"items":1,"timeline":[10],"cameras":[4],
+"audio":[-1],"selected":0,"capture":"F6","clock":13553.5,"position":1.75,"list":[["clips",0,1,0,2,"c50933b2"],["clips",1,1,2.5,4.5,"99b79559"],[
+"poses",0,1,0,0,"04707045"],["poses",1,1,3,3,"c896911d"],["poses",2,1,1.25,1.25,"6973d30a"],["moves",0,1,1.5,1.5,"6eed9897"],["moves",1,2,0.5,0.5,
+"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"]],"changed":false},[],""],[
+"scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":1,"timeline":[10],"cameras":[4],"audio":[-1],"selected":0,"capture":"F6","clock":13555,"changed"
+:false},[["message",["Copied 1 timeline item. Ctrl+V pastes at the playhead; Ctrl+Shift+V pastes onto selected object."],[]],["publish",[],[]]],""],[
+"scene_anim_clipboard",9,[14.9,1,0,0,0,0,0],{"items":1,"timeline":[10,11],"cameras":[4],"audio":[-1],"selected":0,"capture":"F6","clock":13558},[[
+"paste",["fits","","clips:99b79559"],[10.5,1,2.5,4.5]],["record",["scene","-"],[]],["message",["Pasted 1 timeline item at 13.00 s."],[]],["publish",[]
+,[]]],""]],[["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":2,"timeline":[5],"cameras":[5],"audio":[-1],"selected":1,"clock":13561,"changed":false}
+,[],"Select a clip, key, effect or cut to copy"],["scene_anim_clipboard",1,[3,0,3,0,0,0,0],{"items":2,"timeline":[5],"cameras":[5],"audio":[-1],
+"selected":1,"clock":13561.25,"position":1.75,"list":[["clips",0,1,0,2,"3c8b51c4"],["clips",1,1,2.5,4.5,"796f4182"],["poses",0,1,0,0,"04707045"],[
+"poses",1,1,1.5,1.5,"6571d648"],["poses",2,1,3,3,"c896911d"],["moves",0,2,0.5,0.5,"fb6af9d7"],["moves",1,2,2,2,"a170ea4a"],["moves",2,1,3,3,"61d4d7a1"
+],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],""],["scene_anim_clipboard",6,[0,0,0,0,0,0,0],{
+"items":2,"timeline":[5],"cameras":[5],"audio":[-1],"selected":1,"clock":13564.25},[["timeline",["reverse"],[1,0,1,1]],["record",["scene","-"],[]],[
+"message",["Reversed timing of 2 keys."],[]],["publish",[],[]]],""],["scene_anim_clipboard",1,[2,0,5,0,0,0,2],{"items":2,"timeline":[5],"cameras":[5],
+"audio":[-1],"selected":1,"clock":13565.75,"list":[["clips",0,1,0,2,"3c8b51c4"],["clips",1,1,2.5,4.5,"796f4182"],["poses",0,1,0,0,"04707045"],["poses"
+,1,1,1.5,1.5,"6571d648"],["poses",2,1,3,3,"c896911d"],["moves",0,2,2,2,"a170ea4a"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,1,3,3,"61d4d7a1"],["fx"
+,0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],"Choose a timeline item first"],[
+"scene_anim_clipboard",4,[3,1,0,0,0,0,0],{"items":2,"timeline":[5],"cameras":[5],"audio":[-1],"selected":1,"clock":13566,"changed":false},[],
+"Select a clip, key, effect or cut to duplicate"],["scene_anim_clipboard",1,[9,0,1,0,0,0,0],{"items":2,"timeline":[5],"cameras":[5],"audio":[-1],
+"selected":1,"clock":13567.5,"position":1.75,"list":[["clips",0,1,0,2,"3c8b51c4"],["clips",1,1,2.5,4.5,"796f4182"],["poses",0,1,0,0,"04707045"],[
+"poses",1,1,1.5,1.5,"6571d648"],["poses",2,1,3,3,"c896911d"],["moves",0,2,2,2,"a170ea4a"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,1,3,3,"61d4d7a1"
+],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],"The timeline clipboard selection is invalid"],
+["scene_anim_clipboard",5,[2,0,0,0,0,0,0],{"items":2,"timeline":[5],"cameras":[5],"audio":[-1],"selected":1,"images":false,"clock":13570.5,"position"
+:1.75,"changed":false},[],"Select pose or move keys first"],["scene_anim_clipboard",6,[0,0,0,0,0,0,0],{"items":2,"timeline":[5],"cameras":[5],"audio"
+:[-1],"selected":1,"clock":13573.5,"changed":false},[],"Select pose or move keys first"]],[["scene_anim_clipboard",1,[2,0,4,0,0,0,0],{"items":3,
+"timeline":[12],"cameras":[5],"audio":[-1],"selected":2,"capture":"F6","clock":13587.5,"list":[["clips",0,1,0,2,"af8137bd"],["clips",1,1,2.5,4.5,
+"c60e4214"],["poses",0,1,0,0,"04707045"],["poses",1,1,1.5,1.5,"6571d648"],["poses",2,1,3,3,"c896911d"],["moves",0,2,0.5,0.5,"fb6af9d7"],["moves",1,2,2
+,2,"a170ea4a"],["moves",2,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],""],[
+"scene_anim_clipboard",6,[0,0,0,0,0,0,0],{"items":3,"timeline":[12],"cameras":[5],"audio":[-1],"selected":2,"capture":"F6","clock":13589,"position"
+:1.75,"refuse":"Select at least two keys to reverse timing","changed":false},[["timeline",["reverse"],[0,2]]],
+"Select at least two keys to reverse timing"],["scene_anim_clipboard",-1,[8,0,1,0,0,0,0],{"items":3,"timeline":[12],"cameras":[5],"audio":[-1],
+"selected":2,"capture":"F6","clock":13589.25,"changed":false},[],"The timeline clipboard action is invalid"],["scene_anim_clipboard",2,[0,0,0,0,0,0,0]
+,{"items":3,"timeline":[12],"cameras":[5],"audio":[-1],"selected":2,"capture":"F6","clock":13592.25,"changed":false},[],
+"Select a clip, key, effect or cut to copy"],["scene_anim_clipboard",9,[300,4,0,0,0,0,0],{"items":3,"timeline":[12],"cameras":[5],"audio":[-1],
+"selected":2,"capture":"F6","clock":13595.25,"changed":false},[],"Copy keys or clips from a character or prop first"],["scene_anim_clipboard",1,[3,0,1
+,0,0,0,0],{"items":3,"timeline":[12],"cameras":[5],"audio":[-1],"selected":2,"busy":true,"capture":"F6","clock":13596.75,"list":[["clips",0,1,0,2,
+"af8137bd"],["clips",1,1,2.5,4.5,"c60e4214"],["poses",0,1,0,0,"04707045"],["poses",1,1,1.5,1.5,"6571d648"],["poses",2,1,3,3,"c896911d"],["moves",0,2,
+0.5,0.5,"fb6af9d7"],["moves",1,2,2,2,"a170ea4a"],["moves",2,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,
+"2551ec1f"]],"changed":false},[],"not handled"],["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":3,"timeline":[12],"cameras":[5],"audio":[-1],
+"selected":2,"capture":"F6","clock":13599.75,"changed":false},[],"Select a clip, key, effect or cut to copy"],["scene_anim_clipboard",9,[4.999,3,0,0,0
+,0,0],{"items":3,"timeline":[12],"cameras":[5],"audio":[-1],"selected":2,"capture":"F6","clock":13601.25,"position":1.75,"changed":false},[],
+"Copy keys or clips from a character or prop first"]],[["scene_anim_clipboard",1,[3,0,7,0,0,0,0],{"items":1,"timeline":[0],"cameras":[2],"audio":[-1],
+"clock":13601.5,"list":[["clips",0,1,0,2,"20c1f6d5"],["clips",1,1,2.5,4.5,"8793b9e0"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],[
+"moves",1,1,1.5,1.5,"6eed9897"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],[
+"fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],"",["queue:o","queue:d"]],[
+"scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":1,"timeline":[0],"cameras":[2],"audio":[-1],"clock":13604.5,"changed":false},[["message",[
+"Copied 3 timeline items. Ctrl+V pastes at the playhead; Ctrl+Shift+V pastes onto selected object."],[]],["publish",[],[]]],""],[
+"scene_anim_clipboard",3,[7.125,0,0,0,0,0,0],{"items":1,"timeline":[0,13],"cameras":[2],"audio":[-1],"clock":13604.75,"position":1.75},[["paste",[
+"fits","","moves:c7e70f2c","moves:6eed9897","moves:fb6af9d7"],[7.125,1,0,0,1,1.5,1.5,2,0.5,0.5]],["record",["scene","queue:o"],[]],["message",[
+"Pasted 3 timeline items at 7.12 s."],[]],["publish",[],[]]],""],["scene_anim_clipboard",0,[0,0,0,0,0,0,0],{"items":1,"timeline":[13],"cameras":[2],
+"audio":[-1],"clock":13607.75,"changed":false},[],""],["scene_anim_clipboard",1,[2,0,1,0,0,0,0],{"items":1,"timeline":[13],"cameras":[2],"audio":[-1],
+"clock":13608,"list":[["clips",0,1,0,2,"20c1f6d5"],["clips",1,1,2.5,4.5,"8793b9e0"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves"
+,1,1,1.5,1.5,"6eed9897"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["moves",5,1,7.125,7.125,
+"6d9ed60b"],["moves",6,1,8.625,8.625,"80fb3dd1"],["moves",7,2,7.625,7.625,"db82ac62"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,
+2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",7,[0,0,0,0,0,0,0],{"items":1,"timeline":[13],
+"cameras":[2],"audio":[-1],"clock":13609.5,"refuse":"Select at least three keys on a track to space evenly","changed":false},[["timeline",["space"],[0
+,0]]],"Select at least three keys on a track to space evenly"]],[["scene_anim_clipboard",1,[4,0,1,0,0,0,0],{"items":3,"timeline":[14],"cameras":[2],
+"audio":[-1],"selected":0,"clock":13615.5,"list":[["clips",0,1,0,2,"3c8b51c4"],["clips",1,1,2.5,4.5,"c4c4b7fa"],["poses",0,1,0,0,"04707045"],["poses",
+1,1,1.5,1.5,"6571d648"],["poses",2,1,3,3,"c896911d"],["moves",0,2,0.5,0.5,"fb6af9d7"],["moves",1,2,2,2,"a170ea4a"],["moves",2,1,3,3,"47d2c471"],["fx",
+0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],
+"The timeline clipboard selection is invalid"],["scene_anim_clipboard",4,[0.5,0,0,0,0,0,0],{"items":3,"timeline":[14],"cameras":[2],"audio":[-1],
+"selected":0,"images":false,"clock":13615.75,"position":1.75,"changed":false},[],"Select a clip, key, effect or cut to duplicate"],[
+"scene_anim_clipboard",1,[3,0,7,0,0,0,0],{"items":3,"timeline":[14],"cameras":[2],"audio":[-1],"selected":0,"clock":13616,"position":1.75,"list":[[
+"clips",0,1,0,2,"3c8b51c4"],["clips",1,1,2.5,4.5,"c4c4b7fa"],["poses",0,1,0,0,"04707045"],["poses",1,1,1.5,1.5,"6571d648"],["poses",2,1,3,3,"c896911d"
+],["moves",0,2,0.5,0.5,"fb6af9d7"],["moves",1,2,2,2,"a170ea4a"],["moves",2,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],[
+"cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",4,[4.999,0,0,0,0,0,0],{"items":3,
+"timeline":[14,15],"cameras":[2],"audio":[-1],"selected":0,"clock":13619},[["paste",["grows","","moves:fb6af9d7","moves:a170ea4a","moves:47d2c471"],
+[4.499,2,0.5,0.5,2,2,2,1,3,3]],["record",["scene","-"],[]],["message",["Duplicated 3 timeline items at 5.00 s."],[]],["publish",[],[]]],""]],[[
+"scene_anim_clipboard",1,[8,0,1,0,0,0,0],{"items":0,"timeline":[16],"cameras":[0],"audio":[-1],"selected":0,"capture":"F6","clock":13650.75,"position"
+:1.75,"list":[["clips",0,1,0,2,"6ebb3fb1"],["clips",1,1,2.5,4.5,"796f4182"],["poses",0,1,1.5,1.5,"6571d648"],["poses",1,1,3,3,"c896911d"],["moves",0,1
+,0,0,"c7e70f2c"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,
+"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",4,[2,0.25,0,0,0,0,0],{"items"
+:0,"timeline":[16],"cameras":[0,6],"audio":[-1],"selected":0,"capture":"F6","clock":13651,"position":1.75},[["paste",["grows","","cuts:2551ec1f"],[1,1
+,2,3]],["record",["scene","-"],[]],["message",["Duplicated 1 timeline item at 3.00 s."],[]],["publish",[],[]]],""],["scene_anim_clipboard",9,[0,0,0,0,
+0,0,0],{"items":0,"timeline":[16],"cameras":[6],"audio":[-1],"selected":0,"capture":"F6","clock":13651.25,"changed":false},[],
+"The timeline clipboard action is invalid"],["scene_anim_clipboard",1,[9,0,1,0,0,0,0],{"items":0,"timeline":[16],"cameras":[6],"audio":[-1],"selected"
+:0,"capture":"F6","clock":13651.5,"list":[["clips",0,1,0,2,"6ebb3fb1"],["clips",1,1,2.5,4.5,"796f4182"],["poses",0,1,1.5,1.5,"6571d648"],["poses",1,1,
+3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"885d3443"],["fx",0,0,1,2,
+"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,1,3,3.5,"b07c449d"],["cuts",2,0,3.5,5.5,"56845717"]],"changed":false},[],
+"The timeline clipboard selection is invalid"],["scene_anim_clipboard",1,[8,0,6,0,0,0,0],{"items":0,"timeline":[16],"cameras":[6],"audio":[-1],
+"selected":0,"capture":"F6","clock":13651.75,"list":[["clips",0,1,0,2,"6ebb3fb1"],["clips",1,1,2.5,4.5,"796f4182"],["poses",0,1,1.5,1.5,"6571d648"],[
+"poses",1,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"885d3443"],[
+"fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,1,3,3.5,"b07c449d"],["cuts",2,0,3.5,5.5,"56845717"]],
+"changed":false},[],""],["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":0,"timeline":[16],"cameras":[6],"audio":[-1],"selected":0,"images":false,
+"capture":"F6","clock":13654.75,"changed":false},[["message",[
+"Copied 2 timeline items. Ctrl+V pastes at the playhead; Ctrl+Shift+V pastes onto selected object."],[]],["publish",[],[]]],""],[
+"scene_anim_clipboard",3,[0,0,0,0,0,0,0],{"items":0,"timeline":[16],"cameras":[6,7],"audio":[-1],"selected":0,"capture":"F6","clock":13655},[["paste",
+["fits","","cuts:b07c449d","cuts:56845717"],[-3,1,3,3.5,0,3.5,5.5]],["record",["scene","-"],[]],["message",["Pasted 2 timeline items at 0.00 s."],[]],
+["publish",[],[]]],""],["scene_anim_clipboard",2,[1,0,0,0,0,0,0],{"items":0,"timeline":[16],"cameras":[7],"audio":[-1],"selected":0,"capture":"F6",
+"clock":13655.25,"position":1.75,"changed":false,"path":true},[],"The timeline clipboard action is invalid"]],[["scene_anim_clipboard",8,[0.5,0,0,0,0,
+0,0],{"items":4,"timeline":[17],"cameras":[2],"audio":[-1],"selected":0,"clock":13699.75,"changed":false},[],"Select pose or move keys first"],[
+"scene_anim_clipboard",1,[3,0,2,0,0,0,0],{"items":4,"timeline":[17],"cameras":[2],"audio":[-1],"selected":0,"images":false,"clock":13701.25,"position"
+:1.75,"list":[["clips",0,1,0,2,"20c1f6d5"],["clips",1,1,2.5,4.5,"9250384e"],["poses",0,1,0,0,"04707045"],["poses",1,1,1.5,1.5,"6571d648"],["poses",2,1
+,3,3,"c896911d"],["moves",0,2,0.5,0.5,"fb6af9d7"],["moves",1,2,2,2,"a170ea4a"],["moves",2,1,3,3,"61d4d7a1"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,
+"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",1000000000000,[2,0,7,0,0,0,0]
+,{"items":4,"timeline":[17],"cameras":[2],"audio":[-1],"selected":0,"clock":13704.25,"position":1.75,"changed":false},[],
+"The timeline clipboard action is invalid"],["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":4,"timeline":[17],"cameras":[2],"audio":[-1],"selected"
+:0,"clock":13707.25,"position":1.75,"changed":false},[["message",[
+"Copied 1 timeline item. Ctrl+V pastes at the playhead; Ctrl+Shift+V pastes onto selected object."],[]],["publish",[],[]]],""],["scene_anim_clipboard"
+,3,[1.25,0,0,0,0,0,0],{"items":4,"timeline":[17,18],"cameras":[2],"audio":[-1],"selected":0,"clock":13707.5},[["paste",["fits","","moves:a170ea4a"],
+[-0.75,2,2,2]],["record",["scene","-"],[]],["message",["Pasted 1 timeline item at 1.25 s."],[]],["publish",[],[]]],""],["scene_anim_clipboard",3,[0.5,
+0,0,0,0,0,0],{"items":4,"timeline":[18],"cameras":[2],"audio":[-1],"selected":0,"clock":13710.5,"changed":false},[["paste",["fits","","moves:a170ea4a"
+],[-1.5,2,2,2]],["publish",[],[]]],""]],[["scene_anim_clipboard",1,[2,0,1,0,0,0,0],{"items":0,"timeline":[19],"cameras":[2],"audio":[-1],"capture":
+"F6","clock":13715.25,"position":1.75,"list":[["clips",0,1,0,2,"20c1f6d5"],["clips",1,1,2.5,4.5,"a78cf3bc"],["poses",0,1,0,0,"04707045"],["poses",1,1,
+3,3,"c896911d"],["moves",0,1,1.5,1.5,"6eed9897"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"885d3443"],["fx",0,0,
+1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard"
+,0,[0,0,0,0,0,0,0],{"items":0,"timeline":[19],"cameras":[2],"audio":[-1],"busy":true,"capture":"F6","clock":13718.25,"changed":false},[],"not handled"
+]],[["scene_anim_clipboard",4,[0.5,0,0,0,0,0,0],{"items":3,"timeline":[20],"cameras":[1],"audio":[-1],"images":false,"clock":13733.25,"changed":false}
+,[],"Select a clip, key, effect or cut to duplicate"],["scene_anim_clipboard",9,[0,0,0,0,0,0,0],{"items":3,"timeline":[20],"cameras":[1],"audio":[-1],
+"clock":13734.75,"changed":false},[],"The timeline clipboard action is invalid"],["scene_anim_clipboard",9,[0,0,0,0,0,0,2],{"items":3,"timeline":[20],
+"cameras":[1],"audio":[-1],"clock":13735,"position":1.75,"changed":false},[],"The timeline clipboard action is invalid"],["scene_anim_clipboard",3,[-1
+,0,0,0,0,0,0],{"items":3,"timeline":[20],"cameras":[1],"audio":[-1],"clock":13736.5,"position":1.75,"changed":false},[],
+"The timeline clipboard action is invalid"],["scene_anim_clipboard",1,[3,0,15,0,0,0,0],{"items":3,"timeline":[20],"cameras":[1],"audio":[-1],"clock"
+:13738,"list":[["clips",0,1,0,2,"3c8b51c4"],["clips",1,1,2.5,4.5,"8793b9e0"],["poses",0,1,0,0,"04707045"],["poses",1,1,3,3,"c896911d"],["moves",0,1,
+1.5,1.5,"1dbcde34"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5
+,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],""],["scene_anim_clipboard",5,[2,0,0,0,0,0,0],{"items":3,"timeline":[20],"cameras":[1],
+"audio":[-1],"clock":13741},[["timeline",["ease","step"],[1,0,1,1,1,2,1,3]],["record",["scene","-"],[]],["message",["Set 4 keys to Step."],[]],[
+"publish",[],[]]],""]],[["scene_anim_clipboard",1,[3,0,6,0,0,0,"nan"],{"items":3,"timeline":[21],"cameras":[1],"audio":[-1],"selected":1,"images"
+:false,"capture":"F6","clock":13770,"position":1.75,"list":[["clips",0,1,0,2,"2bc4b7be"],["clips",1,1,2.5,4.5,"8793b9e0"],["poses",0,1,0,0,"04707045"]
+,["poses",1,1,3,3,"c896911d"],["moves",0,1,1.5,1.5,"1dbcde34"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,
+"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],"Scene sandbox value is invalid"],[
+"scene_anim_clipboard",1,[2,0,3,0,0,0,0],{"items":3,"timeline":[21],"cameras":[1],"audio":[-1],"selected":1,"capture":"F6","clock":13770.25,"position"
+:1.75,"list":[["clips",0,1,0,2,"2bc4b7be"],["clips",1,1,2.5,4.5,"8793b9e0"],["poses",0,1,0,0,"04707045"],["poses",1,1,3,3,"c896911d"],["moves",0,1,1.5
+,1.5,"1dbcde34"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,
+"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],""],["scene_anim_clipboard",4,[15,0,0,0,0,0,0],{"items":3,"timeline":[21,22],"cameras"
+:[1],"audio":[-1],"selected":1,"images":false,"capture":"F6","clock":13770.5,"position":1.75},[["paste",["grows","","poses:04707045","poses:c896911d"]
+,[15,1,0,0,1,3,3]],["record",["scene","-"],[]],["message",["Duplicated 2 timeline items at 15.00 s."],[]],["publish",[],[]]],""]],[[
+"scene_anim_clipboard",4,[15,0,0,0,0,0,0],{"items":3,"timeline":[23],"cameras":[4],"audio":[-1],"capture":"F6","clock":13824,"changed":false},[],
+"Select a clip, key, effect or cut to duplicate"],["scene_anim_clipboard",99,[0,0,0,0,0,0,0],{"items":3,"timeline":[23],"cameras":[4],"audio":[-1],
+"capture":"F6","clock":13825.5,"position":1.75,"changed":false,"path":true},[],"The timeline clipboard action is invalid"],["scene_anim_clipboard",1,
+[1,0,1,0,0,0,0],{"items":3,"timeline":[23],"cameras":[4],"audio":[-1],"capture":"F6","clock":13827,"list":[["clips",0,1,0,2,"f9c9407a"],["clips",1,1,
+2.5,4.5,"c4c4b7fa"],["poses",0,1,1.5,1.5,"6571d648"],["poses",1,1,3,3,"c896911d"],["moves",0,1,0,0,"8a30175e"],["moves",1,2,0.5,0.5,"fb6af9d7"],[
+"moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"]],"changed":false},[],""],[
+"scene_anim_clipboard",4,[0.5,0.25,0,0,0,0,0],{"items":3,"timeline":[23,24],"cameras":[4],"audio":[-1],"images":false,"capture":"F6","clock":13828.5},
+[["paste",["grows","","clips:f9c9407a"],[1.75,1,0,2]],["record",["scene","-"],[]],["message",["Duplicated 1 timeline item at 1.75 s."],[]],["publish",
+[],[]]],""]],[["scene_anim_clipboard",8,[0.5,0,0,0,0,0,0],{"items":2,"timeline":[6],"cameras":[2],"audio":[-1],"selected":0,"images":false,"clock"
+:13957,"position":1.75,"changed":false},[],"Select pose or move keys first"],["scene_anim_clipboard",1,[2,0,"nan",0,0,0,0],{"items":2,"timeline":[6],
+"cameras":[2],"audio":[-1],"selected":0,"clock":13960,"list":[["clips",0,1,0,2,"c50933b2"],["clips",1,1,2.5,4.5,"99b79559"],["poses",0,1,3,3,
+"c896911d"],["moves",0,1,0,0,"59d9b2fb"],["moves",1,1,1.5,1.5,"d4398cbf"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3
+,3,"61d4d7a1"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],
+"Scene sandbox value is invalid"],["scene_anim_clipboard",-1,[1,0.25,0,0,0,0,0],{"items":2,"timeline":[6],"cameras":[2],"audio":[-1],"selected":0,
+"clock":13961.5,"changed":false},[],"The timeline clipboard action is invalid"],["scene_anim_clipboard",1,[3,0,21,0,0,0,0],{"items":2,"timeline":[6],
+"cameras":[2],"audio":[-1],"selected":0,"clock":13964.5,"position":1.75,"list":[["clips",0,1,0,2,"c50933b2"],["clips",1,1,2.5,4.5,"99b79559"],["poses"
+,0,1,3,3,"c896911d"],["moves",0,1,0,0,"59d9b2fb"],["moves",1,1,1.5,1.5,"d4398cbf"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],[
+"moves",4,1,3,3,"61d4d7a1"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed"
+:false},[],""],["scene_anim_clipboard",8,[1.3333333,0,0,0,0,0,0],{"items":2,"timeline":[6],"cameras":[2],"audio":[-1],"selected":0,"clock":13964.75},
+[["timeline",["scale"],[1.3333333,1,0,1,2,1,4]],["record",["scene","-"],[]],["message",["Scaled timing of 3 keys by 1.33333x."],[]],["publish",[],[]]]
+,""]],[["scene_anim_clipboard",1,[5,0,1,0,0,0,0],{"items":1,"timeline":[25],"cameras":[4],"audio":[-1],"selected":1,"clock":14019.25,"position":1.75,
+"list":[["clips",0,1,0,2,"5b8a9d45"],["clips",1,1,2.5,4.5,"c60e4214"],["poses",0,1,0,0,"04707045"],["poses",1,1,3,3,"c896911d"],["moves",0,1,1.5,1.5,
+"6eed9897"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,
+"3d1474b9"]],"changed":false},[],""],["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":1,"timeline":[25],"cameras":[4],"audio":[-1],"selected":1,
+"clock":14019.5,"changed":false},[["message",["Copied 1 timeline item. Ctrl+V pastes at the playhead; Ctrl+Shift+V pastes onto selected object."],[]],
+["publish",[],[]]],""],["scene_anim_clipboard",9,[4.999,1,0,0,0,0,0],{"items":1,"timeline":[25],"cameras":[4],"audio":[-1],"selected":1,"clock"
+:14022.5,"changed":false},[],"Copy pose keys, move keys or clips to paste onto another object"],["scene_anim_clipboard",5,[3,0,0,0,0,0,0],{"items":1,
+"timeline":[25],"cameras":[4],"audio":[-1],"selected":1,"images":false,"clock":14022.75,"position":1.75,"changed":false},[],
+"Select pose or move keys first"],["scene_anim_clipboard",4,[4.999,0,0,0,0,0,0],{"items":1,"timeline":[25],"cameras":[4],"audio":[-1],"selected":1,
+"clock":14025.75,"position":1.75,"changed":false},[],"Select a clip, key, effect or cut to duplicate"]],[["scene_anim_clipboard",1,[5,0,2,0,0,0,0],{
+"items":3,"timeline":[8],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":14046.25,"position":1.75,"list":[["clips",0,1,0,2,"c50933b2"],
+["clips",1,1,2.5,4.5,"99b79559"],["poses",0,1,0,0,"04707045"],["poses",1,1,3,3,"c896911d"],["moves",0,1,1.5,1.5,"1dbcde34"],["moves",1,2,0.5,0.5,
+"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],
+["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",5,[1,0,0,0,0,0,0],{"items":3,"timeline":[8],"cameras":[0],"audio"
+:[-1],"selected":1,"capture":"F6","clock":14049.25,"changed":false},[],"Select pose or move keys first"],["scene_anim_clipboard",1,[2,0,2,0,0,0,0],{
+"items":3,"timeline":[8],"cameras":[0],"audio":[-1],"selected":1,"busy":true,"capture":"F6","clock":14050.75,"position":1.75,"list":[["clips",0,1,0,2,
+"c50933b2"],["clips",1,1,2.5,4.5,"99b79559"],["poses",0,1,0,0,"04707045"],["poses",1,1,3,3,"c896911d"],["moves",0,1,1.5,1.5,"1dbcde34"],["moves",1,2,
+0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,
+"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],"not handled"],["scene_anim_clipboard",0,[0,0,0,0,0,0,0],{"items":3,"timeline":[8],
+"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":14053.75,"changed":false},[],""],["scene_anim_clipboard",2,["nan",0,0,0,0,0,0],{"items"
+:3,"timeline":[8],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":14054,"changed":false},[],"Scene sandbox value is invalid"],[
+"scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":3,"timeline":[8],"cameras":[0],"audio":[-1],"selected":1,"capture":"F6","clock":14054.25,"changed"
+:false},[],"Select a clip, key, effect or cut to copy"],["scene_anim_clipboard",8,[5,0,0,0,0,0,0],{"items":3,"timeline":[8],"cameras":[0],"audio":[-1]
+,"selected":1,"capture":"F6","clock":14057.25,"position":1.75,"changed":false},[],"Select pose or move keys first"]],[["scene_anim_clipboard",1,[1,0,3
+,0,0,0,0],{"items":2,"timeline":[14],"cameras":[4],"audio":[-1],"selected":1,"capture":"F6","clock":14173,"list":[["clips",0,1,0,2,"5b8a9d45"],[
+"clips",1,1,2.5,4.5,"99b79559"],["poses",0,1,0,0,"04707045"],["poses",1,1,1.5,1.5,"6571d648"],["poses",2,1,3,3,"c896911d"],["moves",0,2,0.5,0.5,
+"fb6af9d7"],["moves",1,2,2,2,"a170ea4a"],["moves",2,1,3,3,"61d4d7a1"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"]],"changed":false},[],""],[
+"scene_anim_clipboard",5,[0,0,0,0,0,0,0],{"items":2,"timeline":[14],"cameras":[4],"audio":[-1],"selected":1,"capture":"F6","clock":14174.5,"changed"
+:false},[],"Select pose or move keys first"],["scene_anim_clipboard",1,[8,0,1,0,0,0,0],{"items":2,"timeline":[14],"cameras":[4],"audio":[-1],
+"selected":1,"capture":"F6","clock":14176,"list":[["clips",0,1,0,2,"5b8a9d45"],["clips",1,1,2.5,4.5,"99b79559"],["poses",0,1,0,0,"04707045"],["poses",
+1,1,1.5,1.5,"6571d648"],["poses",2,1,3,3,"c896911d"],["moves",0,2,0.5,0.5,"fb6af9d7"],["moves",1,2,2,2,"a170ea4a"],["moves",2,1,3,3,"61d4d7a1"],["fx",
+0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"]],"changed":false,"path":true},[],"Choose a cut strip on the Camera lane first"],["scene_anim_clipboard",
+4,[15,0.25,0,0,0,0,0],{"items":2,"timeline":[14],"cameras":[4],"audio":[-1],"selected":1,"capture":"F6","clock":14179,"changed":false},[],
+"Select a clip, key, effect or cut to duplicate"],["scene_anim_clipboard",1,[2,0,2],{"items":2,"timeline":[14],"cameras":[4],"audio":[-1],"selected":1
+,"capture":"F6","clock":14180.5,"list":[["clips",0,1,0,2,"5b8a9d45"],["clips",1,1,2.5,4.5,"99b79559"],["poses",0,1,0,0,"04707045"],["poses",1,1,1.5,
+1.5,"6571d648"],["poses",2,1,3,3,"c896911d"],["moves",0,2,0.5,0.5,"fb6af9d7"],["moves",1,2,2,2,"a170ea4a"],["moves",2,1,3,3,"61d4d7a1"],["fx",0,0,1,2,
+"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"]],"changed":false},[],"Scene sandbox value is missing"],["scene_anim_clipboard",4,[300,1,0,0,0,0,0],{"items":2,
+"timeline":[14],"cameras":[4],"audio":[-1],"selected":1,"capture":"F6","clock":14182,"changed":false},[],
+"Select a clip, key, effect or cut to duplicate"],["scene_anim_clipboard",4,[1.25,0,0,0,0,0,0],{"items":2,"timeline":[14],"cameras":[4],"audio":[-1],
+"selected":1,"capture":"F6","clock":14182.25,"changed":false},[],"Select a clip, key, effect or cut to duplicate"]],[["scene_anim_clipboard",4,[300,
+0.25,0,0,0,0,0],{"items":5,"timeline":[14],"cameras":[1],"audio":[-1],"selected":2,"busy":true,"clock":14201,"changed":false},[],"not handled"],[
+"scene_anim_clipboard",1,[2,0,5,0,0,0,0],{"items":5,"timeline":[14],"cameras":[1],"audio":[-1],"selected":2,"clock":14201.25,"list":[["clips",0,1,0,2,
+"3c8b51c4"],["clips",1,1,2.5,4.5,"c4c4b7fa"],["poses",0,1,0,0,"04707045"],["poses",1,1,1.5,1.5,"6571d648"],["poses",2,1,3,3,"c896911d"],["moves",0,2,
+0.5,0.5,"fb6af9d7"],["moves",1,2,2,2,"a170ea4a"],["moves",2,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,
+"2551ec1f"]],"changed":false},[],""],["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":5,"timeline":[14],"cameras":[1],"audio":[-1],"selected":2,
+"clock":14201.5,"changed":false},[["message",["Copied 2 timeline items. Ctrl+V pastes at the playhead; Ctrl+Shift+V pastes onto selected object."],[]]
+,["publish",[],[]]],""],["scene_anim_clipboard",3,[15,0,0,0,0,0,0],{"items":5,"timeline":[14,26],"cameras":[1],"audio":[-1],"selected":2,"clock"
+:14201.75},[["paste",["fits","","poses:04707045","poses:c896911d"],[12,1,0,0,1,3,3]],["record",["scene","-"],[]],["message",[
+"Pasted 2 timeline items at 12.00 s."],[]],["publish",[],[]]],""],["scene_anim_clipboard",4,[1,0.25,0,0,0,0,0],{"items":5,"timeline":[26],"cameras"
+:[1],"audio":[-1],"selected":2,"clock":14204.75,"changed":false},[],"Select a clip, key, effect or cut to duplicate"]],[["scene_anim_clipboard",8,
+[1.3333333,0,0,0,0,0,0],{"items":3,"timeline":[8],"cameras":[2],"audio":[-1],"images":false,"capture":"F6","clock":14223,"position":1.75,"changed"
+:false,"path":true},[],"Select pose or move keys first"],["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":3,"timeline":[8],"cameras":[2],"audio"
+:[-1],"capture":"F6","clock":14223.25,"changed":false},[],"Select a clip, key, effect or cut to copy"],["scene_anim_clipboard",4,[4.999,0.25,0,0,0,0,
+0],{"items":3,"timeline":[8],"cameras":[2],"audio":[-1],"capture":"F6","clock":14226.25,"position":1.75,"changed":false},[],
+"Select a clip, key, effect or cut to duplicate"],["scene_anim_clipboard",1,["nan",0,1,0,0,0,0],{"items":3,"timeline":[8],"cameras":[2],"audio":[-1],
+"capture":"F6","clock":14229.25,"position":1.75,"list":[["clips",0,1,0,2,"c50933b2"],["clips",1,1,2.5,4.5,"c4c4b7fa"],["poses",0,1,1.5,1.5,"6571d648"]
+,["poses",1,1,3,3,"c896911d"],["moves",0,1,0,0,"8a30175e"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"47d2c471"],
+["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],
+"Scene sandbox value is invalid"],["scene_anim_clipboard",6,[0,0,0,0,0,0,0],{"items":3,"timeline":[8],"cameras":[2],"audio":[-1],"capture":"F6",
+"clock":14229.5,"changed":false},[],"Select pose or move keys first"],["scene_anim_clipboard",1,[3,0,2,0,0,0,0],{"items":3,"timeline":[8],"cameras"
+:[2],"audio":[-1],"capture":"F6","clock":14231,"list":[["clips",0,1,0,2,"c50933b2"],["clips",1,1,2.5,4.5,"c4c4b7fa"],["poses",0,1,1.5,1.5,"6571d648"],
+["poses",1,1,3,3,"c896911d"],["moves",0,1,0,0,"8a30175e"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"47d2c471"],[
+"fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],[
+"scene_anim_clipboard",4,[300,0.25,0,0,0,0,0],{"items":3,"timeline":[8,27],"cameras":[2],"audio":[-1],"capture":"F6","clock":14232.5,"position":1.75},
+[["paste",["grows","","moves:fb6af9d7"],[299.5,2,0.5,0.5]],["record",["scene","-"],[]],["message",["Duplicated 1 timeline item at 300.00 s."],[]],[
+"publish",[],[]]],""]],[["scene_anim_clipboard",1,[8,0,1,0,0,0,0],{"items":1,"timeline":[21],"cameras":[1],"audio":[-1],"images":false,"clock"
+:14261.25,"list":[["clips",0,1,0,2,"2bc4b7be"],["clips",1,1,2.5,4.5,"9250384e"],["poses",0,1,1.5,1.5,"6571d648"],["poses",1,1,3,3,"c896911d"],["moves"
+,0,1,0,0,"c7e70f2c"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,
+5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],""],["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":1,"timeline":[21],"cameras":[1],
+"audio":[-1],"clock":14261.5,"changed":false},[["message",[
+"Copied 1 timeline item. Ctrl+V pastes at the playhead; Ctrl+Shift+V pastes onto selected object."],[]],["publish",[],[]]],""],["scene_anim_clipboard"
+,9,[14.9,500,0,0,0,0,0],{"items":1,"timeline":[21],"cameras":[1],"audio":[-1],"clock":14264.5,"changed":false},[],
+"Copy pose keys, move keys or clips to paste onto another object"],["scene_anim_clipboard",1,[2,0,0.5,0,0,0,0],{"items":1,"timeline":[21],"cameras"
+:[1],"audio":[-1],"images":false,"clock":14267.5,"list":[["clips",0,1,0,2,"2bc4b7be"],["clips",1,1,2.5,4.5,"9250384e"],["poses",0,1,1.5,1.5,"6571d648"
+],["poses",1,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"885d3443"]
+,["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],"The timeline clipboard selection is invalid"],[
+"scene_anim_clipboard",1,[5,0,3,0,0,0,0],{"items":1,"timeline":[21],"cameras":[1],"audio":[-1],"images":false,"clock":14270.5,"list":[["clips",0,1,0,2
+,"2bc4b7be"],["clips",1,1,2.5,4.5,"9250384e"],["poses",0,1,1.5,1.5,"6571d648"],["poses",1,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,2,
+0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,
+"2551ec1f"]],"changed":false},[],""],["scene_anim_clipboard",4,[7.125,0,0,0,0,0,0],{"items":1,"timeline":[21],"cameras":[1],"audio":[-1],"clock":14272
+,"position":1.75,"stack":true},[["paste",["grows","stacks","fx:87cb8a7f","fx:3d1474b9"],[0,0,1,2,1,4,5]],["record",["scene","-"],[]],["message",[
+"Duplicated 2 timeline items at 1.00 s."],[]],["publish",[],[]]],""],["scene_anim_clipboard",1,[3,0,5,0,0,0,0],{"items":1,"timeline":[21],"cameras"
+:[1],"audio":[-1],"clock":14273.5,"list":[["clips",0,1,0,2,"2bc4b7be"],["clips",1,1,2.5,4.5,"9250384e"],["poses",0,1,1.5,1.5,"6571d648"],["poses",1,1,
+3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"885d3443"],["fx",0,0,1,2,
+"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["fx",2,0,1,2,"64e9fcb1"],["fx",3,1,4,5,"6d4dad50"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],""],[
+"scene_anim_clipboard",5,[3,0,0,0,0,0,0],{"items":1,"timeline":[21],"cameras":[1],"audio":[-1],"clock":14276.5,"changed":false},[],
+"The timeline easing action is invalid"]],[["scene_anim_clipboard",1,[3,0,13,0,0,0,0],{"items":0,"timeline":[28],"cameras":[1],"audio":[-1],"selected"
+:1,"clock":14302,"list":[["clips",0,1,0,2,"20c1f6d5"],["clips",1,1,2.5,4.5,"796f4182"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],[
+"moves",1,1,1.5,1.5,"6eed9897"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],[
+"fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],""],["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":0,"timeline":[28],
+"cameras":[1],"audio":[-1],"selected":1,"clock":14305,"changed":false},[["message",[
+"Copied 3 timeline items. Ctrl+V pastes at the playhead; Ctrl+Shift+V pastes onto selected object."],[]],["publish",[],[]]],""],["scene_anim_timeline"
+,0,[1,2,0,0,0,0,0],{"items":0,"timeline":[28],"cameras":[1],"audio":[-1],"selected":1,"busy":true,"clock":14305.25,"changed":false},[],"not handled"],
+["scene_anim_clipboard",9,[2,3,0,0,0,0,0],{"items":0,"timeline":[28],"cameras":[1],"audio":[-1],"selected":1,"clock":14306.75,"changed":false},[],
+"Copy keys from a single character or prop to paste onto another object"],["scene_anim_clipboard",1,[8,0,1,0,0,0,0],{"items":0,"timeline":[28],
+"cameras":[1],"audio":[-1],"selected":1,"images":false,"clock":14309.75,"list":[["clips",0,1,0,2,"20c1f6d5"],["clips",1,1,2.5,4.5,"796f4182"],["poses"
+,0,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,1,1.5,1.5,"6eed9897"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],[
+"moves",4,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false,"path":true},[],""],[
+"scene_anim_clipboard",4,[2.0004,0,0,0,0,0,0],{"items":0,"timeline":[28],"cameras":[1,8],"audio":[-1],"selected":1,"clock":14310},[["paste",["grows",
+"","cuts:2551ec1f"],[1,1,2,3]],["record",["scene","-"],[]],["message",["Duplicated 1 timeline item at 3.00 s."],[]],["publish",[],[]]],""]],[[
+"scene_anim_clipboard",1,[2,0,1,0,0,0,0],{"items":1,"timeline":[29],"cameras":[2],"audio":[-1],"selected":0,"clock":14320.75,"list":[["clips",0,1,0,2,
+"3c8b51c4"],["clips",1,1,2.5,4.5,"c4c4b7fa"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,1,1.5,1.5,"6eed9897"],["moves",2,2,
+0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,
+"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",5,[2,0,0,0,0,0,0],{"items":1,"timeline":[29],"cameras"
+:[2],"audio":[-1],"selected":0,"clock":14321},[["timeline",["ease","step"],[0,0]],["record",["scene","-"],[]],["message",["Set 1 key to Step."],[]],[
+"publish",[],[]]],""],["scene_anim_clipboard",1,[5,0,1,0,0,0,0],{"items":1,"timeline":[29],"cameras":[2],"audio":[-1],"selected":0,"clock":14322.5,
+"list":[["clips",0,1,0,2,"3c8b51c4"],["clips",1,1,2.5,4.5,"c4c4b7fa"],["poses",0,1,3,3,"03891cc7"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,1,1.5,1.5,
+"6eed9897"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,
+"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",0,[0,0,0,0,0,0,0],{"items":1,
+"timeline":[29],"cameras":[2],"audio":[-1],"selected":0,"clock":14325.5,"position":1.75,"changed":false},[],""],["scene_anim_clipboard",2,[0,0,0,0,0,0
+,0],{"items":1,"timeline":[29],"cameras":[2],"audio":[-1],"selected":0,"images":false,"clock":14325.75,"position":1.75,"changed":false},[],
+"Select a clip, key, effect or cut to copy"],["scene_anim_clipboard",1,[5,0,3,0,0,0,0],{"items":1,"timeline":[29],"cameras":[2],"audio":[-1],
+"selected":0,"busy":true,"clock":14326,"list":[["clips",0,1,0,2,"3c8b51c4"],["clips",1,1,2.5,4.5,"c4c4b7fa"],["poses",0,1,3,3,"03891cc7"],["moves",0,1
+,0,0,"c7e70f2c"],["moves",1,1,1.5,1.5,"6eed9897"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["fx",0,0
+,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],"not handled"],[
+"scene_anim_clipboard",1,[5,0,1,0,0,0,0],{"items":1,"timeline":[29],"cameras":[2],"audio":[-1],"selected":0,"clock":14329,"list":[["clips",0,1,0,2,
+"3c8b51c4"],["clips",1,1,2.5,4.5,"c4c4b7fa"],["poses",0,1,3,3,"03891cc7"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,1,1.5,1.5,"6eed9897"],["moves",2,2,
+0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,
+"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",4,[0.5,1,0,0,0,0,1000000000],{"items":1,"timeline":[29],
+"cameras":[2],"audio":[-1],"selected":0,"clock":14330.5,"changed":false},[],"The timeline clipboard action is invalid"]],[["scene_anim_clipboard",1,[2
+,0,5,0,0,0,0],{"items":0,"timeline":[30],"cameras":[2],"audio":[-1],"selected":0,"busy":true,"capture":"F6","clock":14378.25,"position":1.75,"list":[[
+"clips",0,1,0,2,"6ebb3fb1"],["clips",1,1,2.5,4.5,"32e5ab4c"],["poses",0,1,0,0,"04707045"],["poses",1,1,1.5,1.5,"6571d648"],["poses",2,1,3,3,"c896911d"
+],["moves",0,2,0.5,0.5,"fb6af9d7"],["moves",1,2,2,2,"a170ea4a"],["moves",2,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],[
+"cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],"not handled"],["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":0,
+"timeline":[30],"cameras":[2],"audio":[-1],"selected":0,"capture":"F6","clock":14378.5,"changed":false},[],"Select a clip, key, effect or cut to copy"
+],["scene_anim_clipboard",9,[1,1,0,0,0,0,0],{"items":0,"timeline":[30],"cameras":[2],"audio":[-1],"selected":0,"capture":"F6","clock":14381.5,
+"changed":false},[],"Copy keys or clips from a character or prop first"],["scene_anim_clipboard",1,[2,0,5,0,0,0,0],{"items":0,"timeline":[30],
+"cameras":[2],"audio":[-1],"selected":0,"capture":"F6","clock":14381.75,"position":1.75,"list":[["clips",0,1,0,2,"6ebb3fb1"],["clips",1,1,2.5,4.5,
+"32e5ab4c"],["poses",0,1,0,0,"04707045"],["poses",1,1,1.5,1.5,"6571d648"],["poses",2,1,3,3,"c896911d"],["moves",0,2,0.5,0.5,"fb6af9d7"],["moves",1,2,2
+,2,"a170ea4a"],["moves",2,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,
+"56845717"]],"changed":false},[],""],["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":0,"timeline":[30],"cameras":[2],"audio":[-1],"selected":0,
+"capture":"F6","clock":14383.25,"changed":false},[["message",[
+"Copied 2 timeline items. Ctrl+V pastes at the playhead; Ctrl+Shift+V pastes onto selected object."],[]],["publish",[],[]]],""],[
+"scene_anim_clipboard",9,[15,1,0,0,0,0,0],{"items":0,"timeline":[30],"cameras":[2],"audio":[-1],"selected":0,"images":false,"busy":true,"capture":"F6"
+,"clock":14383.5,"changed":false},[],"not handled"],["scene_anim_clipboard",1,[2,0,5,0,0,0,0],{"items":0,"timeline":[30],"cameras":[2],"audio":[-1],
+"selected":0,"capture":"F6","clock":14385,"list":[["clips",0,1,0,2,"6ebb3fb1"],["clips",1,1,2.5,4.5,"32e5ab4c"],["poses",0,1,0,0,"04707045"],["poses",
+1,1,1.5,1.5,"6571d648"],["poses",2,1,3,3,"c896911d"],["moves",0,2,0.5,0.5,"fb6af9d7"],["moves",1,2,2,2,"a170ea4a"],["moves",2,1,3,3,"885d3443"],["fx",
+0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],[
+"scene_anim_clipboard",0.5,[300,0,0,0,0,0,0],{"items":0,"timeline":[30],"cameras":[2],"audio":[-1],"selected":0,"capture":"F6","clock":14386.5,
+"changed":false},[],"The timeline clipboard action is invalid"]],[["scene_anim_clipboard",1,[2,0,3,0,0,0,0],{"items":0,"timeline":[16],"cameras":[5],
+"audio":[-1],"selected":2,"capture":"F6","clock":14405,"list":[["clips",0,1,0,2,"6ebb3fb1"],["clips",1,1,2.5,4.5,"a78cf3bc"],["poses",0,1,1.5,1.5,
+"6571d648"],["poses",1,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,
+"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],"",["queue:1"]],[
+"scene_anim_clipboard",4,[0.5,0,0,0,0,0,0],{"items":0,"timeline":[16,31],"cameras":[5],"audio":[-1],"selected":2,"capture":"F6","clock":14406.5},[[
+"paste",["grows","","poses:6571d648","poses:c896911d"],[-1,1,1.5,1.5,1,3,3]],["record",["scene","queue:1"],[]],["message",[
+"Duplicated 2 timeline items at 0.50 s."],[]],["publish",[],[]]],""]],[["scene_anim_clipboard",1,[2,0,2,0,0,0,0],{"items":2,"timeline":[32],"cameras"
+:[4],"audio":[-1],"selected":2,"images":false,"clock":14425.75,"position":1.75,"list":[["clips",0,1,0,2,"6ebb3fb1"],["clips",1,1,2.5,4.5,"c4c4b7fa"],[
+"poses",0,1,0,0,"04707045"],["poses",1,1,1.5,1.5,"6571d648"],["poses",2,1,3,3,"c896911d"],["moves",0,2,0.5,0.5,"fb6af9d7"],["moves",1,2,2,2,"a170ea4a"
+],["moves",2,1,3,3,"61d4d7a1"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"]],"changed":false},[],""],["scene_anim_clipboard",5,[1,0,0,0,0,0,0],
+{"items":2,"timeline":[32],"cameras":[4],"audio":[-1],"selected":2,"clock":14426,"changed":false},[["timeline",["ease","smooth"],[0,1]],["publish",[],
+[]]],""]],[["scene_anim_clipboard",8,[5,0,0,0,0,0,0],{"items":5,"timeline":[20],"cameras":[5],"audio":[-1],"selected":2,"capture":"F6","clock":14542.5
+,"changed":false},[],"Select pose or move keys first"],["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":5,"timeline":[20],"cameras":[5],"audio":[-1]
+,"selected":2,"capture":"F6","clock":14542.75,"position":1.75,"changed":false},[],"Select a clip, key, effect or cut to copy"],["scene_anim_clipboard"
+,1,[3,0,5,0,0,0,0],{"items":5,"timeline":[20],"cameras":[5],"audio":[-1],"selected":2,"busy":true,"capture":"F6","clock":14545.75,"position":1.75,
+"list":[["clips",0,1,0,2,"5b8a9d45"],["clips",1,1,2.5,4.5,"8793b9e0"],["poses",0,1,0,0,"04707045"],["poses",1,1,3,3,"c896911d"],["moves",0,1,1.5,1.5,
+"1dbcde34"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,
+"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],"not handled"],["scene_anim_clipboard",4,[4.999,0,0,0,0,0,0],{"items":5,"timeline":[20],
+"cameras":[5],"audio":[-1],"selected":2,"images":false,"capture":"F6","clock":14546,"position":1.75,"changed":false},[],
+"Select a clip, key, effect or cut to duplicate"],["scene_anim_clipboard",0,[0,0,0,0,0,0,0],{"items":5,"timeline":[20],"cameras":[5],"audio":[-1],
+"selected":2,"capture":"F6","clock":14546.25,"changed":false},[],""],["scene_anim_clipboard",4,[0,0,0,0,0,0,0],{"items":5,"timeline":[20],"cameras"
+:[5],"audio":[-1],"selected":2,"capture":"F6","clock":14547.75,"changed":false},[],"Select a clip, key, effect or cut to duplicate"],[
+"scene_anim_clipboard",1,[2,0,3,0,0,0,0],{"items":5,"timeline":[20],"cameras":[5],"audio":[-1],"selected":2,"capture":"F6","clock":14549.25,"list":[[
+"clips",0,1,0,2,"5b8a9d45"],["clips",1,1,2.5,4.5,"8793b9e0"],["poses",0,1,0,0,"04707045"],["poses",1,1,3,3,"c896911d"],["moves",0,1,1.5,1.5,"1dbcde34"
+],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],[
+"cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],""],["scene_anim_clipboard",5,[0,0,0,0,0,0,0],{"items":5,"timeline":[20],"cameras":[5],"audio":[-1],
+"selected":2,"capture":"F6","clock":14550.75,"position":1.75},[["timeline",["ease","linear"],[0,0,0,1]],["record",["scene","-"],[]],["message",[
+"Set 2 keys to Linear."],[]],["publish",[],[]]],""]],[["scene_anim_clipboard",4,[0,2,0,0,0,0,0],{"items":1,"timeline":[33],"cameras":[5],"audio":[-1],
+"clock":14626.75,"position":1.75,"changed":false},[],"The timeline clipboard action is invalid"],["scene_anim_clipboard",1,[1,0,3,0,0,0,0],{"items":1,
+"timeline":[33],"cameras":[5],"audio":[-1],"images":false,"busy":true,"clock":14628.25,"list":[["clips",0,1,0,2,"2bc4b7be"],["clips",1,1,2.5,4.5,
+"c60e4214"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,1,1.5,1.5,"6eed9897"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2
+,2,"a170ea4a"],["moves",4,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false,"path"
+:true},[],"not handled"]],[["scene_anim_clipboard",1,[1,0,6,0,0,0,0],{"items":3,"timeline":[12],"cameras":[2],"audio":[-1],"selected":2,"clock"
+:14650.5,"list":[["clips",0,1,0,2,"c50933b2"],["clips",1,1,2.5,4.5,"99b79559"],["poses",0,1,0,0,"04707045"],["poses",1,1,1.5,1.5,"6571d648"],["poses",
+2,1,3,3,"c896911d"],["moves",0,2,0.5,0.5,"fb6af9d7"],["moves",1,2,2,2,"a170ea4a"],["moves",2,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5
+,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],"Choose a timeline item first",["queue:o","queue:d"]],[
+"scene_anim_clipboard",6,[0,0,0,0,0,0,0],{"items":3,"timeline":[12],"cameras":[2],"audio":[-1],"selected":2,"clock":14652,"changed":false},[],
+"Select pose or move keys first"],["scene_anim_clipboard",1,[2,0,3,0,0,0,0],{"items":3,"timeline":[12],"cameras":[2],"audio":[-1],"selected":2,"clock"
+:14652.25,"list":[["clips",0,1,0,2,"c50933b2"],["clips",1,1,2.5,4.5,"99b79559"],["poses",0,1,0,0,"04707045"],["poses",1,1,1.5,1.5,"6571d648"],["poses"
+,2,1,3,3,"c896911d"],["moves",0,2,0.5,0.5,"fb6af9d7"],["moves",1,2,2,2,"a170ea4a"],["moves",2,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,
+5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",4,[3,1,0,0,0,0,0],{"items"
+:3,"timeline":[12,34],"cameras":[2],"audio":[-1],"selected":2,"clock":14655.25,"position":1.75},[["paste",["grows","","poses:04707045",
+"poses:6571d648"],[3,1,0,0,1,1.5,1.5]],["record",["scene","queue:o"],[]],["message",["Duplicated 2 timeline items at 3.00 s."],[]],["publish",[],[]]],
+""]],[["scene_anim_clipboard",1,[8,0,3,0,0,0,0],{"items":4,"timeline":[8],"cameras":[2],"audio":[-1],"selected":2,"clock":14660.25,"list":[["clips",0,
+1,0,2,"c50933b2"],["clips",1,1,2.5,4.5,"c60e4214"],["poses",0,1,0,0,"04707045"],["poses",1,1,3,3,"c896911d"],["moves",0,1,1.5,1.5,"d4398cbf"],["moves"
+,1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"61d4d7a1"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3
+,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",0,[0,0,0,0,0,0,0],{"items":4,"timeline":[8],"cameras"
+:[2],"audio":[-1],"selected":2,"clock":14661.75,"position":1.75,"changed":false},[],""],["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":4,
+"timeline":[8],"cameras":[2],"audio":[-1],"selected":2,"clock":14663.25,"changed":false},[],"Select a clip, key, effect or cut to copy"],[
+"scene_anim_clipboard",1,[5,0,2,0,0,0,1],{"items":4,"timeline":[8],"cameras":[2],"audio":[-1],"selected":2,"clock":14664.75,"list":[["clips",0,1,0,2,
+"c50933b2"],["clips",1,1,2.5,4.5,"c60e4214"],["poses",0,1,0,0,"04707045"],["poses",1,1,3,3,"c896911d"],["moves",0,1,1.5,1.5,"d4398cbf"],["moves",1,2,
+0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"61d4d7a1"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,
+"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],"Choose a timeline item first"],["scene_anim_clipboard",1,[1,0,3,0,0,0,0],{"items":4,
+"timeline":[8],"cameras":[2],"audio":[-1],"selected":2,"clock":14665,"list":[["clips",0,1,0,2,"c50933b2"],["clips",1,1,2.5,4.5,"c60e4214"],["poses",0,
+1,0,0,"04707045"],["poses",1,1,3,3,"c896911d"],["moves",0,1,1.5,1.5,"d4398cbf"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves"
+,3,1,3,3,"61d4d7a1"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],["cuts",1,0,3.5,5.5,"56845717"]],"changed":false}
+,[],""],["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":4,"timeline":[8],"cameras":[2],"audio":[-1],"selected":2,"busy":true,"clock":14666.5,
+"position":1.75,"changed":false},[],"not handled"],["scene_anim_clipboard",3,[1.25,0,0,0,0,0,0],{"items":4,"timeline":[8],"cameras":[2],"audio":[-1],
+"selected":2,"clock":14666.75,"changed":false},[],"Copy a clip, key, effect or cut first"],["scene_anim_clipboard",3,[0.5,0,0,0,0,0,0],{"items":4,
+"timeline":[8],"cameras":[2],"audio":[-1],"selected":2,"clock":14667,"changed":false,"path":true},[],"Copy a clip, key, effect or cut first"]],[[
+"scene_anim_clipboard",1,[2,0,3,0,0,0,0],{"items":5,"timeline":[20],"cameras":[2],"audio":[-1],"clock":14719.25,"list":[["clips",0,1,0,2,"3c8b51c4"],[
+"clips",1,1,2.5,4.5,"32e5ab4c"],["poses",0,1,0,0,"04707045"],["poses",1,1,3,3,"c896911d"],["moves",0,1,1.5,1.5,"1dbcde34"],["moves",1,2,0.5,0.5,
+"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"],
+["cuts",1,0,3.5,5.5,"56845717"]],"changed":false},[],""],["scene_anim_clipboard",2,[0,0,0,0,0,0,0],{"items":5,"timeline":[20],"cameras":[2],"audio"
+:[-1],"clock":14719.5,"changed":false,"path":true},[["message",[
+"Copied 2 timeline items. Ctrl+V pastes at the playhead; Ctrl+Shift+V pastes onto selected object."],[]],["publish",[],[]]],""],[
+"scene_anim_clipboard",9,[2,500,0,0,0,0,0],{"items":5,"timeline":[20],"cameras":[2],"audio":[-1],"clock":14719.75,"changed":false},[],
+"Select a character or prop in the shot first"],["scene_anim_clipboard",4,[14.9,1,0,0,0,0,0],{"items":5,"timeline":[20],"cameras":[2],"audio":[-1],
+"clock":14720,"changed":false},[],"Select a clip, key, effect or cut to duplicate"]],[["scene_anim_clipboard",0,[0,0,0,0,0,0,0],{"items":2,"timeline"
+:[8],"cameras":[1],"audio":[-1],"capture":"F6","clock":14775,"changed":false,"path":true},[],""],["scene_anim_clipboard",1,[1,5,1,0,0,0,0],{"items":2,
+"timeline":[8],"cameras":[1],"audio":[-1],"capture":"F6","clock":14775.25,"list":[["clips",0,1,0,2,"af8137bd"],["clips",1,1,2.5,4.5,"99b79559"],[
+"poses",0,1,0,0,"04707045"],["poses",1,1,3,3,"c896911d"],["moves",0,1,1.5,1.5,"d4398cbf"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"
+],["moves",3,1,3,3,"61d4d7a1"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],
+"The timeline clipboard selection is invalid"]],[["scene_anim_clipboard",7,[0,0,0,0,0,0,0],{"items":1,"timeline":[21],"cameras":[5],"audio":[-1],
+"selected":0,"busy":true,"clock":14848.75,"changed":false},[],"not handled"],["scene_anim_clipboard",1,[3,0,13,0,0,0,0],{"items":1,"timeline":[21],
+"cameras":[5],"audio":[-1],"selected":0,"clock":14851.75,"position":1.75,"list":[["clips",0,1,0,2,"f9c9407a"],["clips",1,1,2.5,4.5,"32e5ab4c"],[
+"poses",0,1,1.5,1.5,"6571d648"],["poses",1,1,3,3,"c896911d"],["moves",0,1,0,0,"c7e70f2c"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"
+],["moves",3,1,3,3,"885d3443"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],""],[
+"scene_anim_clipboard",5,[1,0,0,0,0,0,0],{"items":1,"timeline":[21],"cameras":[5],"audio":[-1],"selected":0,"clock":14853.25},[["timeline",["ease",
+"smooth"],[1,0,1,2,1,3]],["record",["scene","-"],[]],["message",["Set 3 keys to Smooth."],[]],["publish",[],[]]],""]],[["scene_anim_clipboard",1,[3,0,
+29,0,0,0,0],{"items":3,"timeline":[29],"cameras":[4],"audio":[-1],"selected":2,"clock":15246,"position":1.75,"list":[["clips",0,1,0,2,"3c8b51c4"],[
+"clips",1,1,2.5,4.5,"99b79559"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,"8a30175e"],["moves",1,1,1.5,1.5,"1dbcde34"],["moves",2,2,0.5,0.5,
+"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"]],"changed":false},[],""],[
+"scene_anim_clipboard",2,[0],{"items":3,"timeline":[29],"cameras":[4],"audio":[-1],"selected":2,"clock":15249,"changed":false},[],
+"Scene sandbox value is missing"],["scene_anim_clipboard",9,[0.5,2,0,0,0,0,0],{"items":3,"timeline":[29],"cameras":[4],"audio":[-1],"selected":2,
+"clock":15252,"changed":false},[],"Copy keys or clips from a character or prop first"],["scene_anim_clipboard",1,[2,0,1,0,0,0,0],{"items":3,"timeline"
+:[29],"cameras":[4],"audio":[-1],"selected":2,"clock":15255,"list":[["clips",0,1,0,2,"3c8b51c4"],["clips",1,1,2.5,4.5,"99b79559"],["poses",0,1,3,3,
+"c896911d"],["moves",0,1,0,0,"8a30175e"],["moves",1,1,1.5,1.5,"1dbcde34"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2,2,"a170ea4a"],["moves",4,1,3
+,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"]],"changed":false},[],""],["scene_anim_clipboard",1,[2,0,1,0,0,0,0],{"items":3,
+"timeline":[29],"cameras":[4],"audio":[-1],"selected":2,"clock":15255.25,"position":1.75,"list":[["clips",0,1,0,2,"3c8b51c4"],["clips",1,1,2.5,4.5,
+"99b79559"],["poses",0,1,3,3,"c896911d"],["moves",0,1,0,0,"8a30175e"],["moves",1,1,1.5,1.5,"1dbcde34"],["moves",2,2,0.5,0.5,"fb6af9d7"],["moves",3,2,2
+,2,"a170ea4a"],["moves",4,1,3,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"]],"changed":false},[],""],["scene_anim_clipboard",2,[0,
+0,0,0,0,0,0],{"items":3,"timeline":[29],"cameras":[4],"audio":[-1],"selected":2,"busy":true,"clock":15256.75,"changed":false},[],"not handled"],[
+"scene_anim_clipboard",3,[15,0,0,0,0,0,0],{"items":3,"timeline":[29],"cameras":[4],"audio":[-1],"selected":2,"clock":15257,"changed":false},[],
+"Copy a clip, key, effect or cut first"],["scene_anim_clipboard",3,[7.125,0,0,0,0,0,0],{"items":3,"timeline":[29],"cameras":[4],"audio":[-1],
+"selected":2,"clock":15258.5,"changed":false},[],"Copy a clip, key, effect or cut first"]],[["scene_anim_clipboard",1,[3,0,13,0,0,0,0],{"items":5,
+"timeline":[20],"cameras":[5],"audio":[-1],"clock":15371.25,"list":[["clips",0,1,0,2,"3c8b51c4"],["clips",1,1,2.5,4.5,"32e5ab4c"],["poses",0,1,0,0,
+"04707045"],["poses",1,1,3,3,"c896911d"],["moves",0,1,1.5,1.5,"1dbcde34"],["moves",1,2,0.5,0.5,"fb6af9d7"],["moves",2,2,2,2,"a170ea4a"],["moves",3,1,3
+,3,"47d2c471"],["fx",0,0,1,2,"87cb8a7f"],["fx",1,1,4,5,"3d1474b9"],["cuts",0,1,2,3,"2551ec1f"]],"changed":false},[],""],["scene_anim_clipboard",8,[1,0
+,0,0,0,0,0],{"items":5,"timeline":[20],"cameras":[5],"audio":[-1],"clock":15372.75,"changed":false},[],"The timeline scale action is invalid"]]]}"##

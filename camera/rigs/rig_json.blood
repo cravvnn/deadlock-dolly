@@ -1,0 +1,363 @@
+namespace dolly_camera
+
+/// COMMON_RIG_FIELDS are the members that every saved rig may have.
+priv const COMMON_RIG_FIELDS: [str; 16] = [
+    "rig_id", "rig_type", "name", "start_time", "duration", "samples", "ease", "fov", "aspect_ratio", "lens_scale",
+    "look_at_pos", "look_at_uid", "look_at_anchor", "look_at_offset", "focus_uid", "focus_anchor",
+]
+
+/// JsonMembers collects the members of an object in the order they are added.
+priv struct JsonMembers {
+    /// keys holds the member names.
+    keys: Vec<str> = [],
+    /// values holds the member values.
+    values: Vec<std.json.Value> = [],
+}
+
+/// add appends a member.
+priv fn JsonMembers.add(mut members: JsonMembers, key: str, move value: std.json.Value) {
+    members.keys.push(key.clone())
+    members.values.push(move value)
+}
+
+/// add_number appends a numeric member.
+priv fn JsonMembers.add_number(mut members: JsonMembers, key: str, number: f64) { members.add(key, std.json.Value.from_f64(number)) }
+
+/// add_nonzero appends a numeric member unless it is zero.
+priv fn JsonMembers.add_nonzero(mut members: JsonMembers, key: str, number: f64) { if number != 0.0 { members.add_number(key, number) } }
+
+/// add_text appends a text member.
+priv fn JsonMembers.add_text(mut members: JsonMembers, key: str, text: str) { members.add(key, std.json.Value.Str { value: text.clone() }) }
+
+/// into_object returns the object.
+priv fn JsonMembers.into_object(move members: JsonMembers) -> std.json.Value {
+    let JsonMembers { keys, values } = move members
+    let Vec { items: names } = move keys
+    let Vec { items } = move values
+    std.json.Value.Object { keys: move names, values: move items }
+}
+
+/// json_array returns an array of values.
+priv fn json_array(move values: Vec<std.json.Value>) -> std.json.Value {
+    let Vec { items } = move values
+    std.json.Value.List { items: move items }
+}
+
+/// vec3_json returns a vector as an array of three numbers.
+priv fn vec3_json(point: Vec3) -> std.json.Value {
+    json_array([std.json.Value.from_f64(point.x), std.json.Value.from_f64(point.y), std.json.Value.from_f64(point.z)])
+}
+
+/// angles_json returns angles as an array of pitch, yaw, and roll.
+priv fn angles_json(angles: Angles) -> std.json.Value { vec3_json(Vec3 { x: angles.pitch, y: angles.yaw, z: angles.roll }) }
+
+/// add_base_angles appends angles unless they are all zero.
+priv fn add_base_angles(mut members: JsonMembers, angles: Angles) {
+    if angles != (Angles {}) { members.add("base_angles", angles_json(angles)) }
+}
+
+/// add_target appends a target character, if there is one.
+priv fn add_target(mut members: JsonMembers, target: Option<RigTarget>, uid_key: str, anchor_key: str) {
+    let .Some(named) = target else { return }
+    members.add(uid_key, std.json.Value.from_u64(named.uid.to_u64()))
+    members.add_text(anchor_key, named.anchor.name())
+}
+
+/// to_json returns the rig as it is saved in a shot, leaving out optional members that hold their defaults.
+pub fn CameraRig.to_json(rig: CameraRig) -> std.json.Value fails { CameraError } {
+    // Write the timing and lens.
+    rig.validate()?
+    let members = JsonMembers {}
+    members.add_text("rig_id", rig.rig_id)
+    members.add_text("rig_type", rig.kind().name())
+    members.add_number("start_time", rig.start_time)
+    members.add_number("duration", rig.duration)
+    members.add("samples", std.json.Value.from_u64(rig.samples))
+    members.add_text("ease", rig.ease.name())
+
+    // Write the lens, the name, and the targets.
+    members.add_number("fov", rig.fov)
+    members.add_number("aspect_ratio", rig.aspect_ratio)
+    if !rig.name.is_empty() { members.add_text("name", rig.name) }
+    if rig.lens_scale is .Some(scale) { members.add_number("lens_scale", scale) }
+    if rig.look_at_pos is .Some(point) { members.add("look_at_pos", vec3_json(point)) }
+    add_target(mut members, rig.look_at, "look_at_uid", "look_at_anchor")
+    if rig.look_at_offset != (Vec3 {}) { members.add("look_at_offset", vec3_json(rig.look_at_offset)) }
+    add_target(mut members, rig.focus, "focus_uid", "focus_anchor")
+
+    // Write the mechanism.
+    match rig.shape {
+        .Rail(rail) => add_rail(mut members, rail),
+        .Crane(crane) => add_crane(mut members, crane),
+        .Orbit(orbit) => add_orbit(mut members, orbit),
+        .Tripod(tripod) => add_tripod(mut members, tripod),
+    }
+    JsonMembers.into_object(move members)
+}
+
+/// add_rail appends a rail's members.
+priv fn add_rail(mut members: JsonMembers, rail: Rail) {
+    // Write the track.
+    let points: Vec<std.json.Value> = []
+    for point in rail.points { points.push(vec3_json(point)) }
+    members.add("points", json_array(move points))
+    members.add_text("track_mode", rail.track_mode.name())
+    members.add_nonzero("arc_height", rail.arc_height)
+
+    // Write the camera on it.
+    members.add_text("aim_mode", rail.aim_mode.name())
+    add_base_angles(mut members, rail.base_angles)
+    if rail.bank_limit != 0.0 {
+        members.add_number("bank_limit", rail.bank_limit)
+        members.add_number("bank_gain", rail.bank_gain)
+    }
+}
+
+/// add_crane appends a crane's members.
+priv fn add_crane(mut members: JsonMembers, crane: Crane) {
+    // Write the boom and its swing.
+    members.add("pivot", vec3_json(crane.pivot))
+    members.add_number("boom_length", crane.boom_length)
+    members.add_number("start_yaw", crane.start_yaw)
+    members.add_number("end_yaw", crane.end_yaw)
+    members.add_number("start_pitch", crane.start_pitch)
+    members.add_number("end_pitch", crane.end_pitch)
+
+    // Write the camera on it.
+    members.add("stabilize_head", std.json.Value.Bool { value: crane.stabilize_head })
+    add_base_angles(mut members, crane.base_angles)
+}
+
+/// add_orbit appends an orbit's members.
+priv fn add_orbit(mut members: JsonMembers, orbit: Orbit) {
+    // Write the circle.
+    members.add("center", vec3_json(orbit.center))
+    members.add_number("radius", orbit.radius)
+    members.add_number("height_offset", orbit.height_offset)
+    members.add_number("start_angle", orbit.start_angle)
+    members.add_number("end_angle", orbit.end_angle)
+
+    // Write the optional rise and camera angles.
+    members.add_nonzero("helix_lift", orbit.helix_lift)
+    members.add_nonzero("pitch_offset", orbit.pitch_offset)
+    members.add_nonzero("yaw_offset", orbit.yaw_offset)
+    members.add_nonzero("roll", orbit.roll)
+}
+
+/// add_tripod appends a tripod's members.
+priv fn add_tripod(mut members: JsonMembers, tripod: Tripod) {
+    // Write its place and angles.
+    members.add("position", vec3_json(tripod.position))
+    members.add("base_angles", angles_json(tripod.base_angles))
+    if tripod.end_angles is .Some(angles) { members.add("end_angles", angles_json(angles)) }
+
+    // Write its lag.
+    members.add_number("pan_damping", tripod.pan_damping)
+    members.add_number("tilt_damping", tripod.tilt_damping)
+    members.add_number("roll_damping", tripod.roll_damping)
+}
+
+/// rig_fields returns the members that only a rig of this kind may have.
+priv fn rig_fields(kind: RigKind) -> Vec<str> {
+    match kind {
+        .Rail => ["points", "track_mode", "arc_height", "aim_mode", "base_angles", "bank_limit", "bank_gain"],
+        .Crane => ["pivot", "boom_length", "start_yaw", "end_yaw", "start_pitch", "end_pitch", "stabilize_head", "base_angles"],
+        .Orbit => ["center", "radius", "height_offset", "start_angle", "end_angle", "helix_lift", "pitch_offset", "yaw_offset", "roll"],
+        .Tripod => ["position", "base_angles", "end_angles", "pan_damping", "tilt_damping", "roll_damping"],
+    }
+}
+
+/// check_fields fails when a saved rig has members that its kind does not.
+priv fn check_fields(value: std.json.Value, kind: RigKind) fails { CameraError } {
+    // Collect the members that this version does not know.
+    let .Object { keys, .. } = value else { fail invalid("Camera rig must be an object") }
+    let own = rig_fields(kind)
+    let unknown: Vec<str> = []
+    for index in 0..keys.len() {
+        let known = own.contains(keys[index]) || COMMON_RIG_FIELDS.any({ field => field == keys[index] })
+        if !known && !unknown.contains(keys[index]) { unknown.push(keys[index].clone()) }
+    }
+
+    // Name them in order.
+    unknown.sort()
+    let names = std.text.join(unknown, ", ")
+    if !unknown.is_empty() { fail invalid("Unknown camera rig field(s): ${names}") }
+}
+
+/// read_number returns a numeric member, or `fallback` when it is missing.
+priv fn read_number(value: std.json.Value, key: str, fallback: f64) -> f64 fails { CameraError } {
+    let .Some(member) = value.get_view(key) else { return fallback }
+    let number = json_number(member) ?? std.f64.NAN
+    check_finite(number, "Rig ${key}")?
+    number
+}
+
+/// read_text returns a text member, or `fallback` when it is missing.
+priv fn read_text(value: std.json.Value, key: str, fallback: str) -> str fails { CameraError } {
+    let .Some(member) = value.get_view(key) else { return fallback.clone() }
+    let .Str { value: text } = member else { fail invalid("Rig ${key} must be text") }
+    text.clone()
+}
+
+/// read_count returns a whole member from 0 to 4294967295, or `fallback` when it is missing.
+priv fn read_count(value: std.json.Value, key: str, fallback: u32) -> u32 fails { CameraError } {
+    let .Some(member) = value.get_view(key) else { return fallback }
+    let number = json_integer(member) ?? -1
+    if number < 0 || number > 4294967295 { fail invalid("Rig ${key} must be a whole number between 0 and 4294967295") }
+    number.to_u32()
+}
+
+/// parse_vec3 reads an array of three finite numbers.
+priv fn parse_vec3(value: std.json.Value, label: str) -> Vec3 fails { CameraError } {
+    // Read the numbers one by one.
+    let .List { items } = value else { fail invalid("${label} must be three numbers") }
+    if items.len() != 3 { fail invalid("${label} must be three numbers") }
+    let numbers: [f64; 3] = [0.0, 0.0, 0.0]
+    for index in 0..3 {
+        numbers[index] = json_number(items[index]) ?? std.f64.NAN
+        check_finite(numbers[index], "${label}[${index}]")?
+    }
+
+    // Name them.
+    Vec3 { x: numbers[0], y: numbers[1], z: numbers[2] }
+}
+
+/// read_vec3 returns a vector member, or `fallback` when it is missing.
+priv fn read_vec3(value: std.json.Value, key: str, fallback: Vec3) -> Vec3 fails { CameraError } {
+    let .Some(member) = value.get_view(key) else { return fallback }
+    parse_vec3(member, "Rig ${key}")?
+}
+
+/// read_optional_vec3 returns a vector member that may be missing or null.
+priv fn read_optional_vec3(value: std.json.Value, key: str) -> Option<Vec3> fails { CameraError } {
+    let .Some(member) = value.get_view(key) else { return .None }
+    if member.is_null() { return .None }
+    .Some(parse_vec3(member, "Rig ${key}")?)
+}
+
+/// to_angles names a vector's components as pitch, yaw, and roll.
+priv fn to_angles(point: Vec3) -> Angles { Angles { pitch: point.x, yaw: point.y, roll: point.z } }
+
+/// read_target returns the target character that a rig names, or nothing for character zero.
+priv fn read_target(value: std.json.Value, uid_key: str, anchor_key: str) -> Option<RigTarget> fails { CameraError } {
+    let uid = read_count(value, uid_key, 0)?
+    let .Some(anchor) = Anchor.from_name(read_text(value, anchor_key, "head")?) else {
+        fail invalid("Rig ${anchor_key} must be one of: origin, pelvis, chest, head")
+    }
+    if uid == 0 { .None } else { .Some(RigTarget { uid, anchor }) }
+}
+
+/// from_json reads and validates a saved rig, failing on members this version does not know.
+pub fn CameraRig.from_json(value: std.json.Value) -> CameraRig fails { CameraError } {
+    // The rig's kind decides which members it may have.
+    if !value.is_object() { fail invalid("Camera rig must be an object") }
+    if value.get_view("rig_id").is_none() || value.get_view("rig_type").is_none() {
+        fail invalid("Camera rig is missing required field: rig_id or rig_type")
+    }
+    let .Some(kind) = RigKind.from_name(read_text(value, "rig_type", "")?) else { fail invalid("Rig type must be one of: rail, crane, orbit, tripod") }
+    check_fields(value, kind)?
+    let .Some(ease) = RigEase.from_name(read_text(value, "ease", "ease_in_out")?) else {
+        fail invalid("Rig ease must be one of: linear, ease_in, ease_out, ease_in_out")
+    }
+
+    // Read the mechanism.
+    let shape = match kind {
+        .Rail => RigShape.Rail(read_rail(value)?),
+        .Crane => RigShape.Crane(read_crane(value)?),
+        .Orbit => RigShape.Orbit(read_orbit(value)?),
+        .Tripod => RigShape.Tripod(read_tripod(value)?),
+    }
+
+    // Read what every rig has.
+    let base = CameraRig { rig_id: read_text(value, "rig_id", "")?, name: read_text(value, "name", "")?, shape: move shape }
+    let has_lens = if value.get_view("lens_scale") is .Some(member) { !member.is_null() } else { false }
+    let rig = CameraRig {
+        start_time: read_number(value, "start_time", base.start_time)?,
+        duration: read_number(value, "duration", base.duration)?,
+        samples: read_count(value, "samples", DEFAULT_SAMPLES.to_u32())?.to_u64(),
+        ease,
+        fov: read_number(value, "fov", base.fov)?,
+        aspect_ratio: read_number(value, "aspect_ratio", base.aspect_ratio)?,
+        lens_scale: if has_lens { .Some(read_number(value, "lens_scale", 1.0)?) } else { .None },
+        look_at_pos: read_optional_vec3(value, "look_at_pos")?,
+        look_at: read_target(value, "look_at_uid", "look_at_anchor")?,
+        look_at_offset: read_vec3(value, "look_at_offset", Vec3 {})?,
+        focus: read_target(value, "focus_uid", "focus_anchor")?,
+        ..base
+    }
+    rig.validate()?
+    rig
+}
+
+/// read_rail reads a rail's members.
+priv fn read_rail(value: std.json.Value) -> Rail fails { CameraError } {
+    // Read the track.
+    let points: Vec<Vec3> = []
+    if value.get_view("points") is .Some(member) {
+        let .List { items } = member else { fail invalid("Rail points must be a list") }
+        for index in 0..items.len() { points.push(parse_vec3(items[index], "Rail point ${index}")?) }
+    }
+    let .Some(track_mode) = TrackMode.from_name(read_text(value, "track_mode", "polyline")?) else {
+        fail invalid("Rail track_mode must be one of: polyline, arc")
+    }
+    let .Some(aim_mode) = AimMode.from_name(read_text(value, "aim_mode", "tangent")?) else {
+        fail invalid("Rail aim_mode must be one of: target, tangent, fixed")
+    }
+
+    // Read the camera on it.
+    let base = Rail { points: move points, track_mode, aim_mode }
+    Rail {
+        arc_height: read_number(value, "arc_height", base.arc_height)?,
+        base_angles: to_angles(read_vec3(value, "base_angles", Vec3 {})?),
+        bank_limit: read_number(value, "bank_limit", base.bank_limit)?,
+        bank_gain: read_number(value, "bank_gain", base.bank_gain)?,
+        ..base
+    }
+}
+
+/// read_crane reads a crane's members.
+priv fn read_crane(value: std.json.Value) -> Crane fails { CameraError } {
+    let base = Crane {}
+    let flag: Option<bool> = if value.get_view("stabilize_head") is .Some(member) { member.as_bool() } else { .Some(true) }
+    let .Some(stabilize_head) = flag else { fail invalid("Crane stabilize_head must be true or false") }
+    Crane {
+        pivot: read_vec3(value, "pivot", base.pivot)?,
+        boom_length: read_number(value, "boom_length", base.boom_length)?,
+        start_yaw: read_number(value, "start_yaw", base.start_yaw)?,
+        end_yaw: read_number(value, "end_yaw", base.end_yaw)?,
+        start_pitch: read_number(value, "start_pitch", base.start_pitch)?,
+        end_pitch: read_number(value, "end_pitch", base.end_pitch)?,
+        stabilize_head,
+        base_angles: to_angles(read_vec3(value, "base_angles", Vec3 {})?),
+    }
+}
+
+/// read_orbit reads an orbit's members.
+priv fn read_orbit(value: std.json.Value) -> Orbit fails { CameraError } {
+    let base = Orbit {}
+    Orbit {
+        center: read_vec3(value, "center", base.center)?,
+        radius: read_number(value, "radius", base.radius)?,
+        height_offset: read_number(value, "height_offset", base.height_offset)?,
+        start_angle: read_number(value, "start_angle", base.start_angle)?,
+        end_angle: read_number(value, "end_angle", base.end_angle)?,
+        helix_lift: read_number(value, "helix_lift", base.helix_lift)?,
+        pitch_offset: read_number(value, "pitch_offset", base.pitch_offset)?,
+        yaw_offset: read_number(value, "yaw_offset", base.yaw_offset)?,
+        roll: read_number(value, "roll", base.roll)?,
+    }
+}
+
+/// read_tripod reads a tripod's members.
+priv fn read_tripod(value: std.json.Value) -> Tripod fails { CameraError } {
+    let end = read_optional_vec3(value, "end_angles")?
+    let end_angles: Option<Angles> = if end is .Some(angles) { .Some(to_angles(angles)) } else { .None }
+    Tripod {
+        position: read_vec3(value, "position", Vec3 {})?,
+        base_angles: to_angles(read_vec3(value, "base_angles", Vec3 {})?),
+        end_angles,
+        pan_damping: read_number(value, "pan_damping", 0.0)?,
+        tilt_damping: read_number(value, "tilt_damping", 0.0)?,
+        roll_damping: read_number(value, "roll_damping", 0.0)?,
+    }
+}

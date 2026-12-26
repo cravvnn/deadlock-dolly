@@ -1,0 +1,201 @@
+namespace dolly_bridge
+
+/// NOT_PLAYING is how the game answers when no replay is open, in lowercase.
+priv const NOT_PLAYING: str = "not currently playing back a demo."
+
+/// DemoInfo is what the game says about the open replay.
+@derive(Eq)
+pub struct DemoInfo {
+    /// is_playing is true when a replay is open.
+    pub is_playing: bool,
+    /// tick is the replay tick, if the answer has it.
+    pub tick: Option<u64>,
+    /// name is the replay's file name, if the answer has it.
+    pub name: Option<str>,
+    /// is_paused is true when the game said that it paused the replay at this tick. False means that the answer does not tell.
+    pub is_paused: bool,
+    /// total_ticks is the length of the replay, if the answer has it.
+    pub total_ticks: Option<u64>,
+    /// playback_time is the length in seconds, if the answer has it.
+    pub playback_time: Option<f64>,
+    /// tick_rate is the average number of ticks in a second. It describes the file and is not a clock.
+    pub tick_rate: Option<f64>,
+}
+
+/// NO_DEMO is the answer without a replay.
+priv const NO_DEMO: DemoInfo = DemoInfo {
+    is_playing: false, tick: .None, name: .None, is_paused: false, total_ticks: .None, playback_time: .None, tick_rate: .None,
+}
+
+/// says_no_demo reports whether the game answered that no replay is open.
+priv fn says_no_demo(clean: str) -> bool {
+    let text = std.text.lower(clean)
+    let at: u64 = 0
+    while find_after(text, "error", at) is .Some(found) {
+        at = found + 5
+        let dash = skip_space(text, at)
+        if std.text.matches_at(text, dash, "-") && std.text.matches_at(text, skip_space(text, dash + 1), NOT_PLAYING) { return true }
+    }
+    false
+}
+
+/// read_count reads the whole number at `at` and moves past it, or returns nothing when there is none that ends a word.
+priv fn read_count(text: str, mut at: u64) -> Option<u64> {
+    let start = at
+    at = skip_digits(text, start)
+    if at == start || !is_word_edge(text, at) { return .None }
+    parse_count(text[start..at])
+}
+
+/// read_label moves past white space and then past `label`, and reports whether both were there.
+priv fn read_label(text: str, mut at: u64, label: str) -> bool {
+    let start = skip_space(text, at)
+    if start == at || !std.text.matches_at(text, start, label) { return false }
+    at = start + label.len()
+    true
+}
+
+/// skip_required_space moves past white space and reports whether there was any.
+priv fn skip_required_space(text: str, mut at: u64) -> bool { read_label(text, mut at, "") }
+
+/// run_end returns where the line that contains `at` ends.
+priv fn run_end(text: str, at: u64) -> u64 { std.text.skip_bytes(text, at, { byte => byte != '\r' && byte != '\n' }) }
+
+/// read_playing reads a quoted name and a tick after "Playing back demo:" and moves past them. The name may contain quotes.
+priv fn read_playing(text: str, mut at: u64) -> Option<DemoInfo> {
+    // The name starts after a quote.
+    let quote = skip_space(text, at)
+    if !std.text.matches_at(text, quote, "'") { return .None }
+
+    // The last quote on the line that a tick follows ends the name.
+    let end = run_end(text, quote + 1)
+    while end > quote + 2 {
+        end -= 1
+        if text.byte(end) != '\'' { continue }
+        let next = end + 1
+        if !read_label(text, mut next, "at tick") || !skip_required_space(text, mut next) { continue }
+        if read_count(text, mut next) is .Some(tick) {
+            at = next
+            return .Some(DemoInfo { is_playing: true, tick: .Some(tick), name: .Some(text[quote + 1..end].clone()), ..NO_DEMO })
+        }
+    }
+    .None
+}
+
+/// is_paused_at reports whether the game's last pause message after `from` names this tick.
+priv fn is_paused_at(text: str, from: u64, tick: u64) -> bool {
+    // Read every pause message, because only the last one counts.
+    let last: Option<u64> = .None
+    let at = from
+    while find_after(text, "Demo paused at engine time", at) is .Some(found) {
+        at = found + 26
+        let next = at
+        if !skip_required_space(text, mut next) { continue }
+        let end = std.text.skip_bytes(text, next, { byte => is_ascii_digit(byte) || byte == '-' || byte == '+' || byte == '.' || byte == 'e' || byte == 'E' })
+        if end == next || !std.text.matches_at(text, end, ",") { continue }
+        next = skip_space(text, end + 1)
+        if !std.text.matches_at(text, next, "demo tick") { continue }
+        next += 9
+        if !skip_required_space(text, mut next) { continue }
+        if read_count(text, mut next) is .Some(paused) { last = .Some(paused) }
+    }
+    last == .Some(tick)
+}
+
+/// read_header returns the replay's name in the heading "Demo contents for" and moves past the heading.
+priv fn read_header(text: str, mut at: u64) -> Option<str> {
+    // The heading ends with the last colon of its line. A name that is only a space counts as empty.
+    let start = skip_space(text, at)
+    if start == at || start == text.len() { return .None }
+    let end = run_end(text, start)
+    let has_blank_name = start > at + 1 && text.byte(start - 1) != '\r' && text.byte(start - 1) != '\n'
+    let first = if has_blank_name { start } else { start + std.text.decode_char(text, start).len }
+    while end > first {
+        end -= 1
+        if text.byte(end) == ':' && ends_line(text, end + 1) {
+            at = end + 1
+            return .Some(trim_space(text[start..end].clone()))
+        }
+    }
+    .None
+}
+
+/// read_field returns the word after a label at the start of a line, if there is one.
+priv fn read_field(fields: str, label: str) -> Option<str> {
+    let at: u64 = 0
+    while find_line(fields, label, at) is .Some(found) {
+        at = found + label.len()
+        let start = skip_space(fields, at)
+        let end = start
+        while end < fields.len() {
+            let next = std.text.decode_char(fields, end)
+            if is_space(next.c) { break }
+            end += next.len
+        }
+        if end > start { return .Some(fields[start..end].clone()) }
+    }
+    .None
+}
+
+/// read_contents reads the length of a replay from the text after its heading.
+priv fn read_contents(metadata: str, name: str) -> DemoInfo fails { BridgeError } {
+    // Both parts must be there.
+    if find_line(metadata, "DemoFileHeader:", 0).is_none() { fail refused("Incomplete demo_info response: missing DemoFileHeader.") }
+    let .Some(found) = find_line(metadata, "DemoFileInfo:", 0) else { fail refused("Incomplete demo_info response: missing DemoFileInfo.") }
+    let fields = metadata[found + 13..metadata.len()].clone()
+
+    // Read the length in ticks.
+    let total_ticks: Option<u64> = .None
+    if read_field(fields, "playback_ticks:") is .Some(word) {
+        let is_number = skip_digits(word, 0) == word.len()
+        total_ticks = if is_number { parse_count(word) } else { .None }
+        if total_ticks.is_none() { fail refused("Invalid total playback_ticks in demo_info metadata.") }
+    }
+
+    // Read the length in seconds.
+    let playback_time: Option<f64> = .None
+    if read_field(fields, "playback_time:") is .Some(word) {
+        let seconds = std.num.parse_f64(word) ?? -1.0
+        if !seconds.is_finite() || seconds < 0.0 { fail refused("Invalid total playback_time in demo_info metadata.") }
+        playback_time = .Some(seconds)
+    }
+
+    // Divide them when both are known.
+    let tick_rate: Option<f64> = .None
+    if total_ticks is .Some(ticks) { if playback_time is .Some(seconds) { if ticks > 0 && seconds > 0.0 { tick_rate = .Some(ticks.to_f64() / seconds) } } }
+    DemoInfo { is_playing: true, name: .Some(name.clone()), total_ticks, playback_time, tick_rate, ..NO_DEMO }
+}
+
+/// parse_demo_info reads the reply to `demo_info`. The current game sends the file's contents, which have no replay tick.
+/// Older versions send the name and the tick on one line.
+pub fn parse_demo_info(output: str) -> DemoInfo fails { BridgeError } {
+    // Look for the answer without a replay.
+    let clean = without_colors(output)
+    if says_no_demo(clean) { return NO_DEMO.clone() }
+
+    // Take the last line with a tick.
+    let playing: Option<DemoInfo> = .None
+    let start: u64 = 0
+    let at: u64 = 0
+    while find_after(clean, "Playing back demo:", at) is .Some(found) {
+        at = found + 18
+        if read_playing(clean, mut at) is .Some(info) {
+            playing = .Some(info)
+            start = found
+        }
+    }
+    if playing is .Some(info) { return DemoInfo { is_paused: is_paused_at(clean, start, info.tick ?? 0), ..info.clone() } }
+
+    // Otherwise take the last heading.
+    let name: Option<str> = .None
+    at = 0
+    while find_line(clean, "Demo contents for", at) is .Some(found) {
+        at = found + 17
+        if read_header(clean, mut at) is .Some(title) {
+            name = .Some(title)
+            start = at
+        }
+    }
+    let .Some(title) = name else { fail refused("Unrecognized demo_info output; capture diagnostics to update compatibility.") }
+    read_contents(clean[start..clean.len()].clone(), title)?
+}

@@ -1,0 +1,208 @@
+namespace dolly_anim.mocap
+
+/// Channel is a number that a BVH file stores for a joint in each frame.
+@derive(Copy, Eq)
+priv enum Channel {
+    /// MoveX is the X coordinate of the position.
+    MoveX,
+    /// MoveY is the Y coordinate of the position.
+    MoveY,
+    /// MoveZ is the Z coordinate of the position.
+    MoveZ,
+    /// TurnX is an angle about the X axis in degrees.
+    TurnX,
+    /// TurnY is an angle about the Y axis in degrees.
+    TurnY,
+    /// TurnZ is an angle about the Z axis in degrees.
+    TurnZ,
+    /// Other is a number that is not used.
+    Other,
+}
+
+/// from_name returns the channel with a name in any case.
+priv fn Channel.from_name(name: str) -> Channel {
+    match std.text.lower(name) {
+        "xposition" => .MoveX,
+        "yposition" => .MoveY,
+        "zposition" => .MoveZ,
+        "xrotation" => .TurnX,
+        "yrotation" => .TurnY,
+        "zrotation" => .TurnZ,
+        _ => .Other,
+    }
+}
+
+/// Skeleton is the first section of a BVH file.
+priv struct Skeleton {
+    /// joints holds the joints without motion.
+    priv joints: Vec<Joint> = [],
+    /// channels holds the channels of each joint in the order of the file.
+    priv channels: Vec<Vec<Channel>> = [],
+    /// open holds the blocks around the current line: the position of a joint, or none for an end site.
+    priv open: Vec<Option<u64>> = [],
+}
+
+/// from_bvh reads the text of a BVH file.
+pub fn Clip.from_bvh(text: str) -> Clip fails { MocapError } {
+    // Split it into lines.
+    check_size(text.len(), "BVH file")?
+    let lines: Vec<str> = []
+    for line in text.split("\n") {
+        if !line.trim_view().is_empty() { lines.push(line.trim()) }
+    }
+    if lines.is_empty() { fail invalid("BVH input is empty") }
+    if std.text.upper(lines[0]) != "HIERARCHY" { fail invalid("BVH file must start with HIERARCHY") }
+
+    // Read the skeleton.
+    let skeleton = Skeleton {}
+    let at = 1u64
+    while at < lines.len() && std.text.upper(lines[at]) != "MOTION" {
+        skeleton.read_line(lines[at])?
+        at += 1
+    }
+    if at >= lines.len() { fail invalid("BVH file is missing MOTION section") }
+    if skeleton.joints.is_empty() { fail invalid("BVH HIERARCHY contains no joints") }
+    read_motion(move skeleton, lines[at + 1..lines.len()])?
+}
+
+/// read_line reads one line of the skeleton. Lines of another kind are skipped.
+priv fn Skeleton.read_line(mut skeleton: Skeleton, line: str) fails { MocapError } {
+    // Read the lines that open and close a block.
+    let words = std.text.split_whitespace(line)
+    let head = std.text.upper(words[0])
+    if head == "ROOT" || head == "JOINT" { return skeleton.open_joint(head, line[words[0].len()..line.len()].trim())? }
+    if std.text.upper(line).starts_with("END SITE") || head == "ENDSITE" {
+        if !line.contains("}") { skeleton.open.push(.None) }
+        return
+    }
+    if line == "}" {
+        let _ = try { skeleton.open.pop()? } catch { std.NotFound => fail invalid("Unmatched closing brace in BVH HIERARCHY") }
+        return
+    }
+
+    // Read the lines that describe the current joint.
+    let current: Option<u64> = .None
+    if !skeleton.open.is_empty() { current = skeleton.open[skeleton.open.len() - 1] }
+    if head == "OFFSET" {
+        if words.len() != 4 { fail invalid("Invalid BVH OFFSET line: '$line'") }
+        let offset = dolly_anim.cinema.Vec3 { x: bvh_number(words[1]), y: bvh_number(words[2]), z: bvh_number(words[3]) }
+        if !is_finite_place(offset) { fail invalid("BVH OFFSET must hold finite numbers: $line") }
+        if current is .Some(joint) { skeleton.joints[joint].offset = offset }
+    }
+    if head == "CHANNELS" {
+        let channels = [Channel.from_name(words[at]) for at in 0..words.len() if at > 1]
+        if channels.is_empty() { fail invalid("Invalid BVH CHANNELS line: '$line'") }
+        if bvh_count(words[1]) != .Some(channels.len()) { fail invalid("BVH CHANNELS count mismatch: expected ${words[1]}, got ${channels.len()}") }
+        if current is .Some(joint) { skeleton.channels[joint] = channels }
+    }
+}
+
+/// open_joint adds a joint to the innermost open one.
+priv fn Skeleton.open_joint(mut skeleton: Skeleton, head: str, name: str) fails { MocapError } {
+    // Check the declaration.
+    if name.is_empty() { fail invalid("BVH $head declaration is missing a name") }
+    if skeleton.joints.len() >= MAX_JOINTS { fail invalid("BVH exceeds maximum of $MAX_JOINTS joints") }
+    let parent: Option<u64> = .None
+    if !skeleton.open.is_empty() { parent = skeleton.open[skeleton.open.len() - 1] }
+    if parent is .None && (head == "JOINT" || !skeleton.open.is_empty()) { fail invalid("BVH $head declared outside ROOT hierarchy") }
+
+    // Add the joint.
+    skeleton.open.push(.Some(skeleton.joints.len()))
+    skeleton.joints.push(Joint { name: name.clone(), parent })
+    skeleton.channels.push([])
+}
+
+/// bvh_number reads a number, or returns NaN for any other text.
+priv fn bvh_number(text: str) -> f64 { try { std.num.parse_f64(text)? } catch { std.Malformed => std.f64.NAN } }
+
+/// bvh_count reads a whole number, or returns none for any other text.
+priv fn bvh_count(text: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(text)?) } catch { std.Malformed => .None, std.Overflow => .None }
+}
+
+/// is_finite_place reports whether every coordinate is finite.
+priv fn is_finite_place(at: dolly_anim.cinema.Vec3) -> bool { at.x.is_finite() && at.y.is_finite() && at.z.is_finite() }
+
+/// read_motion reads the second section of the file into the joints. Frames missing from the end of the file are left out.
+priv fn read_motion(move skeleton: Skeleton, lines: [str]) -> Clip fails { MocapError } {
+    // Read the header.
+    let (count, seconds, first): (Option<u64>, Option<f64>, u64) = (.None, .None, 0)
+    while first < lines.len() && (count is .None || seconds is .None) {
+        let lower = std.text.lower(lines[first])
+        if lower.starts_with("frames:") { count = .Some(frame_count(lower["frames:".len()..lower.len()].trim())?) }
+        else if lower.starts_with("frame time:") { seconds = .Some(frame_seconds(lower["frame time:".len()..lower.len()].trim())?) }
+        else { break }
+        first += 1
+    }
+    let (.Some(frames), .Some(step)) = (count, seconds) else { fail invalid("BVH MOTION section must specify Frames and Frame Time") }
+
+    // Count the numbers in a frame.
+    let width = 0u64
+    for channels in skeleton.channels { width += channels.len() }
+    if width == 0 { fail invalid("BVH HIERARCHY defines no animated channels") }
+
+    // Read frame after frame.
+    let times: Vec<f64> = []
+    let numbers: Vec<f64> = []
+    let found = 0u64
+    for at in first..lines.len() {
+        if times.len() == frames { break }
+        for word in std.text.split_whitespace(lines[at]) {
+            if times.len() == frames { break }
+            found += 1
+            numbers.push(bvh_number(word))
+            if numbers.len() < width { continue }
+            for number in numbers {
+                if !number.is_finite() { fail invalid("BVH frame ${times.len()} holds a value that is not a finite number") }
+            }
+            skeleton.push_frame(numbers)
+            times.push(dolly_anim.rounded(times.len().to_f64() * step, 6))
+            numbers.clear()
+        }
+    }
+    if times.is_empty() && frames > 0 { fail invalid("BVH MOTION data truncated: expected ${frames * width} values, got $found") }
+    Clip.new(move times, move skeleton.joints)?
+}
+
+/// frame_count reads the number of frames.
+priv fn frame_count(text: str) -> u64 fails { MocapError } {
+    let .Some(count) = bvh_count(text) else { fail invalid("BVH frame count must be a whole number, got $text") }
+    if count > MAX_FRAMES { fail invalid("BVH frame count $count is out of bounds") }
+    count
+}
+
+/// frame_seconds reads the time between frames.
+priv fn frame_seconds(text: str) -> f64 fails { MocapError } {
+    let seconds = bvh_number(text)
+    if !seconds.is_finite() || seconds <= 0.0 { fail invalid("BVH Frame Time must be positive, got $text") }
+    seconds
+}
+
+/// push_frame adds the numbers of one frame to the motion of the joints.
+priv fn Skeleton.push_frame(mut skeleton: Skeleton, numbers: [f64]) {
+    let next = 0u64
+    for joint in 0..skeleton.joints.len() {
+        // Combine the channels. The first rotation in the file is the outermost.
+        let (place, turn) = (skeleton.joints[joint].offset, dolly_anim.constraints.Quat {})
+        let (moves, turns) = (false, false)
+        for channel in skeleton.channels[joint] {
+            let value = numbers[next]
+            next += 1
+            let (sin, cos) = std.f64.sin_cos(0.5 * (value * (std.f64.PI / 180.0)))
+            match channel {
+                .MoveX => place.x = value,
+                .MoveY => place.y = value,
+                .MoveZ => place.z = value,
+                .TurnX => turn = turn.times(dolly_anim.constraints.Quat { x: sin, w: cos }),
+                .TurnY => turn = turn.times(dolly_anim.constraints.Quat { y: sin, w: cos }),
+                .TurnZ => turn = turn.times(dolly_anim.constraints.Quat { z: sin, w: cos }),
+                .Other => {}
+            }
+            if channel == .MoveX || channel == .MoveY || channel == .MoveZ { moves = true } else if channel != .Other { turns = true }
+        }
+
+        // Keep the parts that have a channel.
+        if moves { skeleton.joints[joint].places.push(place) }
+        if turns { skeleton.joints[joint].turns.push(turn) }
+    }
+}

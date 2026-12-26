@@ -1,0 +1,85 @@
+namespace dolly_anim.timeline
+
+/// POSITION is the range of each coordinate of a move key.
+pub const POSITION: dolly_anim.Range = dolly_anim.Range { low: -1000000.0, high: 1000000.0 }
+/// ANGLE is the range of each angle of a move key in degrees.
+pub const ANGLE: dolly_anim.Range = dolly_anim.Range { low: -100000.0, high: 100000.0 }
+/// SCALE is the range of the scale of a move key.
+pub const SCALE: dolly_anim.Range = dolly_anim.Range { low: 0.05, high: 20.0 }
+/// INTENSITY is the range of the brightness of a light.
+pub const INTENSITY: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 100.0 }
+/// RADIUS is the range of the reach of a light in units.
+pub const RADIUS: dolly_anim.Range = dolly_anim.Range { low: 16.0, high: 16384.0 }
+/// INNER_CONE is the range of the inner cone of a light in degrees.
+pub const INNER_CONE: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 89.0 }
+/// OUTER_CONE is the range of the outer cone of a light in degrees.
+pub const OUTER_CONE: dolly_anim.Range = dolly_anim.Range { low: 1.0, high: 89.5 }
+
+/// LightShape is how far and how wide a light shines.
+@derive(Copy, Eq)
+pub struct LightShape {
+    /// radius is the reach in units.
+    pub radius: f64 = 640.0,
+    /// inner_cone is the half angle of the fully lit cone in degrees.
+    pub inner_cone: f64 = 22.0,
+    /// outer_cone is the half angle at which the light ends in degrees.
+    pub outer_cone: f64 = 42.0,
+}
+
+/// Light is the part of a move key that only a light has.
+@derive(Eq)
+pub struct Light {
+    /// intensity is the brightness.
+    pub intensity: f64 = 1.0,
+    /// color holds red, green and blue from 0 to 1.
+    pub color: [f64; 3] = [1.0, 1.0, 1.0],
+    /// shape is the reach and the cones, or none in a key from before they were animated.
+    pub shape: Option<LightShape> = .None,
+    /// softness softens the edge from 0 to 1, or none in a key from before it was animated.
+    pub softness: Option<f64> = .None,
+}
+
+/// Look is where an object is and how it looks at one time.
+@derive(Eq)
+pub struct Look {
+    /// position is the position in the world.
+    pub position: dolly_anim.cinema.Vec3 = dolly_anim.cinema.Vec3 {},
+    /// angles is the rotation in degrees.
+    pub angles: dolly_anim.cinema.Angles = dolly_anim.cinema.Angles {},
+    /// scale is the size.
+    pub scale: f64 = 1.0,
+    /// visible reports whether the object shows, or none in a key from before that was animated.
+    pub visible: Option<bool> = .None,
+    /// light holds the light, or none for any other object.
+    pub light: Option<Light> = .None,
+}
+
+/// checked_look returns a look whose numbers are in range and rounded to four decimals.
+priv fn checked_look(look: Look, label: str) -> Look fails { TimelineError } {
+    // Check the parts that every object has.
+    let position = checked_place(look.position, "$label position")?
+    let angles = checked_turn(look.angles, "$label angles")?
+    let scale = setting(look.scale, SCALE, "$label scale")?
+    let out = Look { position, angles, scale, visible: look.visible }
+
+    // Check the light.
+    if look.light is .Some(light) { out.light = .Some(checked_light(light, label)?) }
+    out
+}
+
+/// checked_light returns a light whose numbers are in range and rounded to four decimals.
+priv fn checked_light(light: Light, label: str) -> Light fails { TimelineError } {
+    // Check the brightness and color.
+    let out = light.clone()
+    out.intensity = setting(light.intensity, INTENSITY, "$label intensity")?
+    for at in 0..3 { out.color[at] = setting(light.color[at], dolly_anim.UNIT, "$label color")? }
+
+    // Check the shape and softness.
+    if light.shape is .Some(shape) {
+        let radius = setting(shape.radius, RADIUS, "$label radius")?
+        let inner_cone = setting(shape.inner_cone, INNER_CONE, "$label inner_cone")?
+        out.shape = .Some(LightShape { radius, inner_cone, outer_cone: setting(shape.outer_cone, OUTER_CONE, "$label outer_cone")? })
+    }
+    if light.softness is .Some(softness) { out.softness = .Some(setting(softness, dolly_anim.UNIT, "$label softness")?) }
+    out
+}

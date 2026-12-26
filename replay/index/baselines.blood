@@ -1,0 +1,76 @@
+namespace dolly_replay.index
+
+/// BASELINE_TABLE is the string table that holds the first values of the entities of each class. Its keys are class numbers.
+priv const BASELINE_TABLE: str = "instancebaseline"
+
+/// Baselines remembers the first values of entities, which a class needs only when a match creates one.
+/// It checks the stored bytes before each use, so one set can serve many moments of the same replay in any order.
+pub struct Baselines {
+    /// fields maps the number of a class to its values, for the classes that prepare has seen last.
+    pub fields: Map<u32, dolly_replay.entity.Fields> = Map.new<u32, dolly_replay.entity.Fields>(),
+    /// stored maps the number of a class to the bytes that the values come from.
+    priv stored: Map<u32, Vec<u8>> = Map.new<u32, Vec<u8>>(),
+}
+
+/// prepare makes the values of some classes right for the string tables of a moment. A class without a baseline gets none.
+/// It reads the key of each entry of one table, and decodes only values that differ from those of the last time.
+pub fn Baselines.prepare(
+    mut b: Baselines, model: dolly_replay.entity.Model, tables: dolly_replay.tables.StringTables, classes: Set<u32>,
+) fails { dolly_replay.entity.EntityError } {
+    // Find the bytes that changed.
+    if classes.is_empty() { return }
+    let number = tables.number(BASELINE_TABLE)
+    let places = Map.new<u32, u64>()
+    let changed: Vec<(u32, Vec<u8>)> = []
+    if number is .Some(table) {
+        places = tables.with(table) { entries => find_classes(entries, classes) } ?? Map.new<u32, u64>()
+        changed = tables.with(table) { entries => find_changes(entries, places, b.stored) } ?? Vec.new<(u32, Vec<u8>)>()
+    }
+
+    // Forget the classes that the table does not have now.
+    for class in classes.items() {
+        if places.contains(class) { continue }
+        b.fields.remove(class)
+        b.stored.remove(class)
+    }
+
+    // Decode the others.
+    for (class, bytes) in changed {
+        b.fields.insert(class, dolly_replay.entity.decode_fields(model, .None, class, bytes)?)
+        b.stored.insert(class, bytes.clone())
+    }
+}
+
+/// find_classes returns the places of the entries for some classes. The last entry of a class counts.
+priv fn find_classes(table: dolly_replay.tables.StringTable, classes: Set<u32>) -> Map<u32, u64> {
+    let places = Map.new<u32, u64>()
+    for at in 0..table.entries.len() {
+        if table.entries[at] is .Some(entry) && class_in(entry.key) is .Some(class) && classes.contains(class) { places.insert(class, at) }
+    }
+    places
+}
+
+/// find_changes returns the bytes of the entries that differ from the stored ones.
+priv fn find_changes(table: dolly_replay.tables.StringTable, places: Map<u32, u64>, stored: Map<u32, Vec<u8>>) -> Vec<(u32, Vec<u8>)> {
+    let changed: Vec<(u32, Vec<u8>)> = []
+    for (class, at) in places.entries() {
+        let .Some(entry) = table.entries[at] else { continue }
+        if entry.value is .Some(value) {
+            if stored.get_view(class) is .Some(old) && old == value { continue }
+            changed.push((class, value.clone()))
+        } else { changed.push((class, Vec.new<u8>())) }
+    }
+    changed
+}
+
+/// class_in returns the class number that a key holds, or none. The game writes it without zeros in front.
+priv fn class_in(key: [u8]) -> Option<u32> {
+    // Ten digits are enough for every number.
+    if key.is_empty() || key.len() > 10 || key[0] == 0x30 && key.len() > 1 { return .None }
+    let number: u64 = 0
+    for digit in key {
+        if digit < 0x30 || digit > 0x39 { return .None }
+        number = number * 10 + (digit - 0x30).to_u64()
+    }
+    if number > 0xFFFFFFFF { .None } else { .Some(number.to_u32()) }
+}

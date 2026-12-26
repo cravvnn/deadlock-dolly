@@ -1,0 +1,126 @@
+namespace dolly_anim.audio
+
+/// MIX_RATE is the number of frames in a second of a mix and of files that a converter reads.
+pub const MIX_RATE: u32 = 48000
+/// PLAYBACK_RATES lists the numbers of frames in a second that a sound card plays.
+priv const PLAYBACK_RATES: [u32; 7] = [8000, 11025, 16000, 22050, 32000, 44100, 48000]
+/// LONGEST_RENDER is the most seconds that are played or mixed at once.
+priv const LONGEST_RENDER: f64 = 600.0
+/// FULL is the value of a sample at full volume.
+priv const FULL: f32 = 32767.0
+
+/// Sound is decoded audio with one or two channels of 16-bit samples.
+@derive(Eq)
+pub struct Sound {
+    /// samples holds whole frames. A stereo frame is a left sample and a right one.
+    priv samples: Vec<i16> = [],
+    /// rate is the number of frames in a second, at least one.
+    priv rate: u32 = MIX_RATE,
+    /// is_stereo reports whether the sound has two channels.
+    priv is_stereo: bool = true,
+}
+
+/// silence returns a stereo sound without frames.
+pub fn Sound.silence() -> Sound { Sound {} }
+
+/// from_pcm reads little-endian 16-bit samples as a converter writes them. A frame that was cut short is left out.
+pub fn Sound.from_pcm(data: [u8], rate: u32, is_stereo: bool) -> Sound fails { AudioError } {
+    // Check the data.
+    let size: u64 = if is_stereo { 4 } else { 2 }
+    if rate == 0 { fail invalid("Invalid sample rate.") }
+    if data.len() < size { fail invalid("Decoded audio contains no samples") }
+
+    // Read the samples as two's complement.
+    let samples: Vec<i16> = Vec.with_capacity(data.len() / 2)
+    for at in 0..data.len() / size * size / 2 {
+        let value = std.bytes.load_u16_le(data, at * 2).to_i32()
+        samples.push((if value >= 32768 { value - 65536 } else { value }).to_i16())
+    }
+    Sound { samples: move samples, rate, is_stereo }
+}
+
+/// from_wav reads a WAV file at a rate that a sound card plays, and keeps the first two channels. It returns none when a converter must read the file.
+pub fn Sound.from_wav(data: [u8]) -> Option<Sound> {
+    // Read the file.
+    let wav = dolly_anim.lipsync.WavValues.from_wav(data)?
+    if wav.values.is_empty() || !PLAYBACK_RATES.any({ known => known == wav.rate }) { return .None }
+
+    // Samples that fit stay as they are. The others are scaled to full volume.
+    let kept = std.num.min(wav.channels, 2)
+    let fits = wav.width == 2 && wav.channels == kept
+    let samples: Vec<i16> = Vec.with_capacity(wav.values.len() / wav.channels * kept)
+    for at in 0..wav.values.len() {
+        if at % wav.channels >= kept { continue }
+        samples.push(if fits { (wav.values[at] * 32768.0).to_i16() } else { cut(wav.values[at].to_f32() * FULL) })
+    }
+    .Some(Sound { samples: move samples, rate: wav.rate, is_stereo: kept == 2 })
+}
+
+/// from_recording turns the recording of a voice into a sound at the nearest rate that a sound card plays.
+pub fn Sound.from_recording(recording: dolly_anim.lipsync.Recording) -> Sound {
+    // Find the rate.
+    let rate: u32 = 16000
+    if recording.rate > 0 {
+        rate = PLAYBACK_RATES[0]
+        for known in PLAYBACK_RATES {
+            if (known.to_i64() - recording.rate.to_i64()).abs() < (rate.to_i64() - recording.rate.to_i64()).abs() { rate = known }
+        }
+    }
+
+    // Repeat or skip samples to reach it.
+    let ratio = if recording.rate > 0 { recording.rate.to_f64() / rate.to_f64() } else { 1.0 }
+    let last = recording.samples.len()
+    let count = (last.to_f64() / ratio).to_u64()
+    Sound { samples: [cut(recording.samples[std.num.min(last - 1, (at.to_f64() * ratio).to_u64())].to_f32() * FULL) for at in 0..count], rate, is_stereo: false }
+}
+
+/// cut returns a value as a sample. A louder one is cut off at full volume, and one that is not a number is silent.
+priv fn cut(value: f32) -> i16 { if value.is_nan() { 0 } else { std.num.clamp(value, -FULL, FULL).to_i16() } }
+
+/// loudness returns the factor for a change in loudness in decibels.
+priv fn loudness(gain_db: f64) -> f64 { std.f64.pow(10.0, gain_db / 20.0) }
+
+/// channels returns the number of samples in a frame.
+pub fn Sound.channels(sound: Sound) -> u64 { if sound.is_stereo { 2 } else { 1 } }
+
+/// rate returns the number of frames in a second.
+pub fn Sound.rate(sound: Sound) -> u32 { sound.rate }
+
+/// samples returns the samples, one for each channel in turn.
+pub fn Sound.samples(sound: Sound) -> [i16] from { sound } { sound.samples }
+
+/// frames returns the number of frames.
+pub fn Sound.frames(sound: Sound) -> u64 { sound.samples.len() / sound.channels() }
+
+/// seconds returns the length.
+pub fn Sound.seconds(sound: Sound) -> f64 { sound.frames().to_f64() / sound.rate.to_f64() }
+
+/// mono returns the average of the channels of a frame, from -1 to 1.
+priv fn mono(sound: Sound, frame: u64) -> f64 {
+    if !sound.is_stereo { return sound.samples[frame].to_f64() / 32768.0 }
+    (sound.samples[frame * 2].to_f64() + sound.samples[frame * 2 + 1].to_f64()) / 65536.0
+}
+
+/// render returns what plays between two times of the timeline when the sound starts at an offset, for at most ten minutes.
+/// It is silent where the sound has not begun or has ended.
+pub fn Sound.render(sound: Sound, from: f64, to: f64, offset: f64, gain_db: f64) -> Sound {
+    // Find the frames.
+    let out = Sound { samples: [], rate: sound.rate, is_stereo: sound.is_stereo }
+    let rate = sound.rate.to_f64()
+    let first = std.f64.round_ties_even((from - offset) * rate)
+    if !(to > from) || !first.is_finite() { return out }
+    let count = std.f64.round_ties_even(std.num.min(to - from, LONGEST_RENDER) * rate).to_u64()
+
+    // Copy them at the new loudness.
+    let gain = dolly_anim.rounded(gain_db, 1)
+    let (factor, width, total) = (loudness(gain).to_f32(), sound.channels(), sound.frames().to_f64())
+    out.samples.reserve(count * width)
+    for at in 0..count {
+        let frame = first + at.to_f64()
+        for channel in 0..width {
+            let value = if frame >= 0.0 && frame < total { sound.samples[frame.to_u64() * width + channel] } else { 0 }
+            out.samples.push(if gain == 0.0 { value } else { cut(value.to_f32() * factor) })
+        }
+    }
+    out
+}

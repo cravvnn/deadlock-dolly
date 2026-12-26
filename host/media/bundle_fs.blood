@@ -1,0 +1,176 @@
+namespace dolly_host.media
+
+/// OsBundleFs implements dolly_media.stage_export.shot_pack.BundleFs using std.sys.Fs and zip/unzip subprocesses.
+pub struct OsBundleFs {
+/// zip_bin is the zip executable used to build shot bundles.
+pub zip_bin: str = "zip",
+/// unzip_bin is the unzip executable used to inspect and read shot bundles.
+pub unzip_bin: str = "unzip",
+}
+
+/// bundle_exp_is_plain_file returns true when path exists as a regular non-symlink file.
+pub fn OsBundleFs.bundle_exp_is_plain_file(mut _fs: OsBundleFs, path: str) -> bool needs { std.sys.Fs } {
+        let .Ok(st) = try std.sys.Fs.stat(path) else { return false }
+    st.kind == .File
+}
+
+/// bundle_exp_is_plain_dir returns true when path exists as a non-symlink directory.
+pub fn OsBundleFs.bundle_exp_is_plain_dir(mut _fs: OsBundleFs, path: str) -> bool needs { std.sys.Fs } {
+        let .Ok(st) = try std.sys.Fs.stat(path) else { return false }
+    st.kind == .Dir
+}
+
+/// bundle_exp_read_plain_file reads up to max_bytes from a regular non-symlink file.
+pub fn OsBundleFs.bundle_exp_read_plain_file(
+    mut _fs: OsBundleFs, path: str, max_bytes: u64, label: str,
+) -> Vec<u8> needs { std.sys.Fs } fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+    let buf = try { std.sys.Fs.read_regular_bounded(path, max_bytes)? } catch {
+        std.sys.IoError { .. } => fail media_err_bundle("Could not read $label: $path"),
+    }
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+/// bundle_exp_write_atomic writes data durably and atomically to path.
+pub fn OsBundleFs.bundle_exp_write_atomic(mut _fs: OsBundleFs, path: str, data: [u8]) needs { std.sys.Fs } fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+        try { media_write_atomic(path, data)? } catch {
+        std.sys.IoError { .. } => fail media_err_bundle("Could not write file: $path"),
+    }
+}
+
+/// bundle_exp_write_zip stages sorted members, builds a zip archive, and returns its SHA-256 hex digest.
+pub fn OsBundleFs.bundle_exp_write_zip(
+    mut fs: OsBundleFs, destination: str, members: [dolly_media.stage_export.shot_pack.BundleMember],
+) -> str needs { std.sys.Fs, std.sys.Process } fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+    // Stage each member into a sibling temporary directory.
+    let stage = "$destination.staging"
+    let temp_zip = "$destination.tmp"
+        try { media_ensure_parent(destination)?; std.sys.Fs.remove_tree(stage)?; std.sys.Fs.make_dir_all(stage)? } catch {
+        std.sys.IoError { .. } => fail media_err_bundle("Could not prepare bundle staging directory"),
+    }
+    defer { let _ = try std.sys.Fs.remove_tree(stage) }
+    let args: Vec<str> = ["-q", "-X", temp_zip.clone()]
+    for member in members {
+        if !media_safe_rel(member.name) { fail media_err_bundle("Unsafe bundle member path: ${member.name}") }
+        let target = std.path.join(stage, member.name)
+        try { media_write_atomic(target, member.data)? } catch {
+            std.sys.IoError { .. } => fail media_err_bundle("Could not stage bundle member: ${member.name}"),
+        }
+        args.push(member.name.clone())
+    }
+
+    // Build archive, compute digest, and move atomically into place.
+    let runner = ProcessRunner {}
+    let res = try { runner.run_argv(fs.zip_bin, args, stage)? } catch {
+        std.sys.IoError { .. } => fail media_err_bundle("Could not launch zip tool: ${fs.zip_bin}"),
+    }
+    if !res.ok { fail media_err_bundle("zip failed: ${std.text.trim(res.stderr)}") }
+    let zip_bytes = try { std.sys.Fs.read(temp_zip)? } catch {
+        std.sys.IoError { .. } => fail media_err_bundle("Could not read staged archive"),
+    }
+    let digest = media_sha256_hex(zip_bytes)
+    try { std.sys.Fs.rename(temp_zip, destination)? } catch {
+        std.sys.IoError { .. } => fail media_err_bundle("Could not commit bundle archive: $destination"),
+    }
+    digest
+}
+
+/// bundle_exp_archive_size returns the byte length of an existing plain archive file.
+pub fn OsBundleFs.bundle_exp_archive_size(mut _fs: OsBundleFs, path: str) -> u64 needs { std.sys.Fs } fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+        let st = try { std.sys.Fs.stat(path)? } catch {
+        std.sys.IoError { .. } => fail media_err_bundle("Could not stat archive: $path"),
+    }
+    if st.kind != .File { fail media_err_bundle("Archive path is not a regular file: $path") }
+    st.len
+}
+
+/// bundle_exp_list_zip lists entry names and sizes using unzip -l.
+pub fn OsBundleFs.bundle_exp_list_zip(
+    mut fs: OsBundleFs, path: str,
+) -> Vec<dolly_media.stage_export.shot_pack.ArchiveEntryInfo> needs { std.sys.Process } fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+    // Run unzip -l and parse entry rows between the dashed separators.
+        // List archive entries with unzip -l and parse entry rows.
+    let runner = ProcessRunner {}
+    let res = try { runner.run_argv(fs.unzip_bin, ["-l", path.clone()])? } catch {
+        std.sys.IoError { .. } => fail media_err_bundle("Could not launch unzip tool: ${fs.unzip_bin}"),
+    }
+    if !res.ok { fail media_err_bundle("unzip -l failed: ${std.text.trim(res.stderr)}") }
+    parse_unzip_list(res.stdout)
+}
+
+/// bundle_exp_read_zip_member extracts one archive entry bounded by max_bytes via unzip -p.
+pub fn OsBundleFs.bundle_exp_read_zip_member(
+    mut fs: OsBundleFs, path: str, member: str, max_bytes: u64,
+) -> Vec<u8> needs { std.sys.Process } fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+    // Stream the requested archive member and enforce max_bytes.
+    if !media_safe_rel(member) { fail media_err_bundle("Unsafe archive member: $member") }
+    let runner = ProcessRunner {}
+    let res = try { runner.run_argv(fs.unzip_bin, ["-p", path.clone(), member.clone()])? } catch {
+        std.sys.IoError { .. } => fail media_err_bundle("Could not launch unzip tool: ${fs.unzip_bin}"),
+    }
+    if !res.ok { fail media_err_bundle("unzip -p failed for $member: ${std.text.trim(res.stderr)}") }
+    let bytes = std.bytes.of_str(res.stdout)
+    if bytes.len() > max_bytes { fail media_err_bundle("Archive member exceeds read budget: $member") }
+    bytes
+}
+
+/// bundle_exp_import_lut copies a plain LUT file atomically into lut_dir and returns its basename.
+pub fn OsBundleFs.bundle_exp_import_lut(
+    mut _fs: OsBundleFs, source_path: str, lut_dir: str,
+) -> str needs { std.sys.Fs } fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+    // Validate basename, read bounded regular bytes, and write atomically into lut_dir.
+    let base = (try std.path.file_name_in(std.path.host_flavor(), source_path)).ok() ?? ""
+    if base.is_empty() || !media_safe_rel(base) { fail media_err_bundle("Invalid LUT basename: $source_path") }
+    let buf = try { std.sys.Fs.read_regular_bounded(source_path, 32 * 1024 * 1024)? } catch {
+        std.sys.IoError { .. } => fail media_err_bundle("Could not read LUT: $source_path"),
+    }
+    let bytes = std.bytes.Bytes.into_vec(move buf)
+    let dest = std.path.join(lut_dir, base)
+    try { media_write_atomic(dest, bytes)? } catch {
+        std.sys.IoError { .. } => fail media_err_bundle("Could not write LUT: $dest"),
+    }
+    base
+}
+
+/// bundle_exp_merge_poses validates and writes bundled poses JSON into pose_store_dir.
+pub fn OsBundleFs.bundle_exp_merge_poses(
+    mut _fs: OsBundleFs, raw_poses: [u8], pose_store_dir: str,
+) -> u64 needs { std.sys.Fs } fails { dolly_media.stage_export.shot_pack.ShotBundleError } {
+    // Parse bundled poses JSON, count entries, and persist atomically.
+    let doc = try { std.json.decode_bytes<std.json.Value>(raw_poses)? } catch {
+        std.json.Bad { .. } => fail media_err_bundle("Bundled poses JSON is malformed"),
+    }
+    let count: u64 = match doc {
+        .Object { keys, .. } => keys.len(),
+        .List { items } => items.len(),
+        _ => fail media_err_bundle("Bundled poses JSON must be an object or list"),
+    }
+    let dest = std.path.join(pose_store_dir, "imported_poses.json")
+        try { media_write_atomic(dest, raw_poses)? } catch {
+        std.sys.IoError { .. } => fail media_err_bundle("Could not write imported poses: $dest"),
+    }
+    count
+}
+
+/// parse_unzip_list extracts ArchiveEntryInfo rows from unzip -l stdout.
+priv fn parse_unzip_list(stdout: str) -> Vec<dolly_media.stage_export.shot_pack.ArchiveEntryInfo> {
+    // Toggle inside the listing table between the dashed header and footer lines.
+    let out: Vec<dolly_media.stage_export.shot_pack.ArchiveEntryInfo> = []
+    let in_rows = false
+    for line in std.text.split(stdout, "\n") {
+        let trimmed = std.text.trim(line)
+        if trimmed.starts_with("---") {
+            if in_rows { break }
+            in_rows = true
+            continue
+        }
+        if !in_rows || trimmed.is_empty() { continue }
+        let parts = [p.clone() for p in std.text.split(trimmed, " ") if !p.is_empty()]
+        if parts.len() < 4 { continue }
+        let size = (try std.num.parse_u64(parts[0])).ok() ?? 0
+        let name = parts[3].clone()
+        out.push(dolly_media.stage_export.shot_pack.ArchiveEntryInfo {
+            name: name.clone(), file_size: size, is_dir: name.ends_with("/"),
+        })
+    }
+    out
+}

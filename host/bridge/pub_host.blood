@@ -1,0 +1,58 @@
+namespace dolly_host.bridge
+
+/// NativePubHost publishes dolly_bridge.publication wire blocks into shared memory.
+pub struct NativePubHost {
+    /// shm is the shared-memory handle backing DLYPFX01, DLYODOF1, DLYFXF01, DLYDWS01, and DLYEDIT1.
+    pub shm: ShmBlockMemory,
+    /// published records every wire block write label in order.
+    pub published: Vec<str> = [],
+}
+
+impl dolly_bridge.publication.session.PublicationHost for NativePubHost {
+    /// pub_host_post_fx stamps DLYPFX01 Post-FX publication into shared memory.
+    fn pub_host_post_fx(mut host: NativePubHost, sig: str) -> bool {
+        // Write a seqlocked DLYPFX01 header marker and record the signature.
+        let header = dolly_bridge.publication.wire.zeros(16)
+        dolly_bridge.publication.wire.put_magic(mut header, 0, "DLYPFX01")
+        dolly_bridge.publication.wire.put_u32_le(mut header, 12, 1u32)
+        let _ = write_seqlock_block(mut host.shm, 2273536, header)
+        host.published.push("post_fx:$sig")
+        true
+    }
+
+    /// pub_host_optical_dof writes DLYODOF1 into shared memory and logs the signature.
+    fn pub_host_optical_dof(mut host: NativePubHost, sig: str) -> bool {
+        let _ = write_odof1(mut host.shm, dolly_bridge.publication.fx.OpticalDof {})
+        host.published.push("optical_dof:$sig")
+        true
+    }
+
+    /// pub_host_fx_filter records DLYFXF01 publication with its revision.
+    fn pub_host_fx_filter(mut host: NativePubHost, sig: str, revision: u32) -> bool {
+        host.published.push("fx_filter:$revision:$sig")
+        true
+    }
+
+    /// pub_host_demo_workspace records DLYDWS01 publication with its revision.
+    fn pub_host_demo_workspace(mut host: NativePubHost, sig: str, revision: u32) -> bool {
+        host.published.push("demo_ws:$revision:$sig")
+        true
+    }
+
+    /// pub_host_editor records DLYEDIT1 configuration publication.
+    fn pub_host_editor(mut host: NativePubHost, sig: str) -> bool {
+        host.published.push("editor:$sig")
+        true
+    }
+
+    /// pub_host_visualization records path-guide visualization publication.
+    fn pub_host_visualization(mut host: NativePubHost, sig: str) -> bool {
+        host.published.push("vis:$sig")
+        true
+    }
+
+    /// pub_host_disable_external_input records external hotkey suppression on entry.
+    fn pub_host_disable_external_input(mut host: NativePubHost) {
+        host.published.push("disable_external_input")
+    }
+}

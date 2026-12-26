@@ -1,0 +1,118 @@
+namespace dolly_anim.cinema
+
+/// close reports whether two numbers agree to a billionth.
+priv fn close(a: f64, b: f64) -> bool { std.f64.abs(a - b) <= 1e-9 }
+
+/// expect_vec3 checks each component of a vector.
+priv fn expect_vec3(got: Vec3, x: f64, y: f64, z: f64) { assert close(got.x, x) && close(got.y, y) && close(got.z, z) }
+
+/// expect_angles checks each angle of a rotation.
+priv fn expect_angles(got: Angles, pitch: f64, yaw: f64, roll: f64) { assert close(got.pitch, pitch) && close(got.yaw, yaw) && close(got.roll, roll) }
+
+/// EYE is the camera position of the reference cases.
+priv const EYE: Vec3 = Vec3 { x: 100.0, y: -50.0, z: 64.0 }
+/// TILTED is the camera rotation of the reference cases.
+priv const TILTED: Angles = Angles { pitch: 12.0, yaw: -35.0, roll: 8.0 }
+
+/// haze is a character in front of the origin.
+priv fn haze() -> Target { Target { uid: 7, position: Vec3 { x: 400.0 }, is_character: true } }
+
+test "camera axes match the reference" {
+    let axes = TILTED.axes()
+    expect_vec3(axes.forward, 0.8012516067574694, -0.5610424150542221, -0.20791169081775934)
+    expect_vec3(axes.right, -0.5916971797807649, -0.7945832687616745, -0.1361318347907717)
+    expect_vec3(axes.up, 0.0888274175469649, -0.23209661245726676, 0.9686283355228664)
+}
+
+test "angles wrap from -180 up to 180" {
+    assert wrap_180(180.0) == -180.0
+    assert wrap_180(-180.0) == -180.0
+    assert wrap_180(540.5) == -179.5
+    assert wrap_180(-725.0) == -5.0
+}
+
+test "look at turns the short way and keeps the roll" {
+    let pose = Pose { position: EYE, angles: Angles { pitch: 10.0, yaw: 170.0, roll: 5.0 } }
+    let target = Vec3 { x: -300.0, y: 80.0, z: 120.0 }
+    expect_angles(pose.look_at(target, 1.0), -7.584027916167727, 161.99583839408663, 5.0)
+    expect_angles(pose.look_at(target, 0.35), 3.845590229341296, 167.1985434379303, 5.0)
+    let near_wrap = Pose { position: Vec3 {}, angles: Angles { yaw: 170.0, roll: -12.0 } }
+    expect_angles(near_wrap.look_at(Vec3 { x: -100.0, y: -17.632698070846498 }, 0.5), 0.0, 180.0, -12.0)
+}
+
+test "look at keeps the yaw for a target straight below and every angle for one at the camera" {
+    let pose = Pose { position: EYE, angles: Angles { yaw: 42.0, roll: 5.0 } }
+    expect_angles(pose.look_at(Vec3 { x: 100.0, y: -50.0 }, 1.0), 90.0, 42.0, 5.0)
+    assert pose.look_at(EYE, 1.0) == pose.angles
+}
+
+test "shake moves the camera along its own axes" {
+    let shake = evaluate_shake(.Handheld, Strength { intensity: 1.0, speed: 1.0 }, 3, 1.3)
+    let got = Pose { position: EYE, angles: TILTED }.shaken(shake)
+    expect_vec3(got.position, 99.43158544041334, -50.009344978572045, 63.84850682338282)
+    expect_angles(got.angles, 11.73439807919842, -34.87683007578459, 8.15735416845982)
+}
+
+test "rack focus distance is held to the focus range" {
+    assert close(rack_focus_distance(EYE, Vec3 { x: -300.0, y: 80.0, z: 120.0 }, -20.0), 404.30649299769146)
+    assert rack_focus_distance(Vec3 {}, Vec3 {}, -5.0) == FOCUS_MIN
+    assert rack_focus_distance(Vec3 {}, Vec3 { x: 1e6 }, 0.0) == FOCUS_MAX
+}
+
+test "focus pull matches the reference and restarts on a step back" {
+    let pull = FocusPull {}
+    assert pull.sample(100.0, 0.0, 0.5) == 100.0
+    assert close(pull.sample(200.0, 1.0 / 30.0, 0.5), 106.44930149683822)
+    assert close(pull.sample(200.0, 1.0 / 30.0, 0.5), 112.48266809570524)
+    assert close(pull.sample(200.0, 0.0, 0.5), 112.48266809570524)
+    assert close(pull.sample(50.0, 0.25, 0.5), 87.89765390069361)
+    assert pull.sample(10.0, 1.0 / 30.0, 0.0) == 10.0
+    assert pull.sample(20.0, -1.0, 0.5) == 20.0
+    pull.reset()
+    assert pull.sample(300.0, 1.0 / 30.0, 0.5) == 300.0
+}
+
+test "anchors rise with the scale of characters only" {
+    let tall = Target { uid: 8, position: Vec3 { x: 1.0, y: 2.0, z: 3.0 }, scale: 1.5, is_character: true }
+    let crate = Target { uid: 9, position: Vec3 { y: 300.0, z: 10.0 } }
+    let targets = [haze(), tall, crate]
+    assert anchor_position(targets, 7, .Pelvis) is .Some(at) && at == (Vec3 { x: 400.0, z: 36.0 })
+    assert anchor_position(targets, 8, .Head) is .Some(at) && at == (Vec3 { x: 1.0, y: 2.0, z: 102.0 })
+    assert anchor_position(targets, 9, .Head) is .Some(at) && at == crate.position
+    assert anchor_position(targets, 4, .Head) is .None
+    assert anchor_position(targets, 0, .Head) is .None
+}
+
+test "camera applies look at and then the shake" {
+    let targets = [Target { uid: 7, position: Vec3 { x: 400.0, y: 20.0, z: 5.0 }, scale: 1.5, is_character: true }]
+    let settings = CinemaSettings {
+        look_at_uid: 7, look_at_anchor: .Chest, look_at_weight: 0.5, look_at_offset: Vec3 { x: 1.0, y: 2.0, z: 3.25 },
+        shake_preset: .Walk, shake_intensity: 1.25, shake_speed: 0.7, shake_seed: 42,
+        shake_keys: [ShakeKey { time: 0.1, intensity: 0.5 }, ShakeKey { time: 2.0, intensity: 1.7, speed: 2.5 }],
+    }
+    let got = settings.apply(targets, 1.3, Pose { position: EYE, angles: TILTED })
+    expect_vec3(got.position, 100.01895349300412, -50.0542320569367, 65.03831643897277)
+    expect_angles(got.angles, 3.70366185006086, -11.255832368989621, 7.6713936720113445)
+}
+
+test "camera keeps the authored pose without a target or shake" {
+    let pose = Pose { position: EYE, angles: TILTED }
+    assert (CinemaSettings {}).apply([haze()], 1.0, pose) == pose
+    assert CinemaSettings { look_at_uid: 99 }.apply([haze()], 1.0, pose) == pose
+}
+
+test "removing objects clears their targets but keeps replay heroes" {
+    let settings = CinemaSettings { look_at_uid: 7, focus_uid: 9, shake_preset: .Breath }
+    assert settings.without_missing([9]) == (CinemaSettings { focus_uid: 9, shake_preset: .Breath })
+    assert settings.without_missing([7, 9]) == settings
+    let hero = replay_hero_uid(5)
+    assert CinemaSettings { look_at_uid: hero }.without_missing([]).look_at_uid == hero
+}
+
+test "replay hero uids carry the entity index" {
+    assert replay_hero_uid(5) == 0x80000005
+    assert replay_hero_uid(0) == 0
+    assert replay_hero_entity(0x80000005) == 5
+    assert replay_hero_entity(5) == 0
+    assert !is_replay_hero(REPLAY_HERO)
+}

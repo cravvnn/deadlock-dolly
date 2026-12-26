@@ -1,0 +1,778 @@
+namespace dolly_anim.timeline
+
+/// case_ends returns one "ends" operation with the reference's result.
+priv fn case_ends() -> str {
+    std.text.join([
+        "{\"op\":\"ends\",\"t\":{\"duration_s\":2.4495201614090125,\"loop\":false,\"moves\":[],\"constraints\":[]},\"a\":{},\"w\":[0.0,15.0]}",
+    ], "")
+}
+
+/// case_duration returns one "duration" operation with the reference's result.
+priv fn case_duration() -> str {
+    std.text.join([
+        "{\"op\":\"duration\",\"t\":{\"duration_s\":6.7344,\"loop\":false,\"clips\":[{\"uid\":3,\"clip_id\":3268963078,\"start_s\":7.4028,\"duration_s\":5.7418",
+        ",\"trim_in_s\":1.9,\"speed\":1.91,\"loop\":false,\"in_place\":true},{\"uid\":3,\"clip_id\":3703699348,\"path\":\"models/heroes/a3.vnmclip_c\",\"start_",
+        "s\":2.8598,\"duration_s\":0.5573,\"trim_in_s\":2.2343,\"speed\":1.32,\"loop\":true,\"in_place\":true}],\"moves\":[{\"uid\":7,\"time_s\":3.3692,\"easin",
+        "g\":\"step\",\"position\":[-0.166,-38.118,306.4],\"angles\":[-316.693,106.0,-271.3],\"scale\":19.0},{\"uid\":7,\"time_s\":11.1633,\"easing\":\"step\",",
+        "\"position\":[5.921,-314.686,-474.1606],\"angles\":[115.7282,174.59,-149.4511],\"scale\":9.0},{\"uid\":3,\"time_s\":5.056,\"easing\":\"linear\",\"posi",
+        "tion\":[-180.5622,324.6472,63.8572],\"angles\":[319.0,-365.8351,229.044],\"scale\":4.5,\"visible\":false}]},\"a\":{\"v\":144.3},\"w\":{\"duration_s\":",
+        "144.3,\"loop\":false,\"clips\":[{\"uid\":3,\"clip_id\":3268963078,\"start_s\":7.4028,\"duration_s\":5.7418,\"trim_in_s\":1.9,\"speed\":1.91,\"loop\":f",
+        "alse,\"in_place\":true},{\"uid\":3,\"clip_id\":3703699348,\"path\":\"models/heroes/a3.vnmclip_c\",\"start_s\":2.8598,\"duration_s\":0.5573,\"trim_in_s",
+        "\":2.2343,\"speed\":1.32,\"loop\":true,\"in_place\":true}],\"moves\":[{\"uid\":7,\"time_s\":3.3692,\"easing\":\"step\",\"position\":[-0.166,-38.118,30",
+        "6.4],\"angles\":[-316.693,106.0,-271.3],\"scale\":19.0},{\"uid\":7,\"time_s\":11.1633,\"easing\":\"step\",\"position\":[5.921,-314.686,-474.1606],\"an",
+        "gles\":[115.7282,174.59,-149.4511],\"scale\":9.0},{\"uid\":3,\"time_s\":5.056,\"easing\":\"linear\",\"position\":[-180.5622,324.6472,63.8572],\"angles",
+        "\":[319.0,-365.8351,229.044],\"scale\":4.5,\"visible\":false}]}}",
+    ], "")
+}
+
+/// case_add returns one "add" operation with the reference's result.
+priv fn case_add() -> str {
+    std.text.join([
+        "{\"op\":\"add\",\"t\":{\"duration_s\":5.5,\"loop\":true,\"moves\":[{\"uid\":3,\"time_s\":10.6177,\"easing\":\"linear\",\"position\":[-235.0412,-134.0,",
+        "195.3484],\"angles\":[214.7046,-170.871,300.1257],\"scale\":0.5266}]},\"a\":{\"strip\":{\"uid\":3,\"clip_id\":704197079,\"start_s\":4.943020045522433,",
+        "\"duration_s\":5.57,\"trim_in_s\":2.01349695496679,\"speed\":1.9057170316888357,\"loop\":false,\"in_place\":false,\"mask\":\"lower\"}},\"w\":[{\"durat",
+        "ion_s\":5.5,\"loop\":true,\"clips\":[{\"uid\":3,\"clip_id\":704197079,\"start_s\":4.943,\"duration_s\":5.57,\"trim_in_s\":2.0135,\"speed\":1.91,\"loop",
+        "\":false,\"in_place\":false,\"mask\":\"lower\"}],\"moves\":[{\"uid\":3,\"time_s\":10.6177,\"easing\":\"linear\",\"position\":[-235.0412,-134.0,195.348",
+        "4],\"angles\":[214.7046,-170.871,300.1257],\"scale\":0.5266}]},0]}",
+    ], "")
+}
+
+/// case_delstrip returns one "delstrip" operation with the reference's result.
+priv fn case_delstrip() -> str {
+    std.text.join([
+        "{\"op\":\"delstrip\",\"t\":{\"duration_s\":15.0,\"loop\":true,\"clips\":[{\"uid\":7,\"clip_id\":3591170764,\"start_s\":0.1288,\"duration_s\":4.5334,\"",
+        "trim_in_s\":1.5985,\"speed\":1.85,\"loop\":false,\"in_place\":true},{\"uid\":7,\"clip_id\":3487258157,\"path\":\"models/heroes/a8.vnmclip_c\",\"start_",
+        "s\":3.97,\"duration_s\":2.2,\"trim_in_s\":0.6,\"speed\":1.0,\"loop\":true,\"in_place\":false,\"weight\":0.39}]},\"a\":{\"at\":1},\"w\":{\"duration_s\"",
+        ":15.0,\"loop\":true,\"clips\":[{\"uid\":7,\"clip_id\":3591170764,\"start_s\":0.1288,\"duration_s\":4.5334,\"trim_in_s\":1.5985,\"speed\":1.85,\"loop\"",
+        ":false,\"in_place\":true}]}}",
+    ], "")
+}
+
+/// case_cappose returns one "cappose" operation with the reference's result.
+priv fn case_cappose() -> str {
+    std.text.join([
+        "{\"op\":\"cappose\",\"t\":{\"duration_s\":2.4332,\"loop\":true,\"clips\":[{\"uid\":5,\"clip_id\":1423459882,\"path\":\"models/heroes/a5.vnmclip_c\",\"",
+        "start_s\":10.586,\"duration_s\":1.8155,\"trim_in_s\":1.1397,\"speed\":0.88,\"loop\":false,\"in_place\":false,\"additive\":true}],\"moves\":[{\"uid\":9",
+        ",\"time_s\":11.86,\"easing\":\"smooth\",\"position\":[351.5419,275.0353,-284.1234],\"angles\":[278.9834,-105.58,-15.8797],\"scale\":10.553,\"visible\"",
+        ":false,\"intensity\":40.9514,\"color\":[0.3353,0.6971,0.5192]},{\"uid\":5,\"time_s\":9.8,\"easing\":\"smooth\",\"position\":[447.7264,-492.8376,-279.4",
+        "],\"angles\":[-351.557,-270.0608,375.6],\"scale\":12.6026,\"visible\":false},{\"uid\":7,\"time_s\":0.69,\"easing\":\"step\",\"position\":[-298.2353,46",
+        "0.9624,-441.153],\"angles\":[-337.91,-346.3198,-396.413],\"scale\":16.1912},{\"uid\":3,\"time_s\":10.5598,\"easing\":\"smooth\",\"position\":[-109.3,-",
+        "26.8368,316.989],\"angles\":[-90.93,394.895,98.8779],\"scale\":15.0}],\"fx\":[{\"id\":1,\"path\":\"particles/ui/hud_aoe_FX-ring2.vpcf\",\"name\":\"Boo",
+        "m é\",\"start_s\":9.5,\"duration_s\":4.9869,\"uid\":0,\"anchor\":\"origin\",\"position\":[248.7491,-295.6576,364.7396],\"angles\":[-31.0782,-36.688,-5",
+        "8.0],\"scale\":4.7495,\"cp1_radius\":211.9408,\"track\":5},{\"id\":2,\"path\":\"particles/abilities/dynamo/dynamo_singularity.vpcf\",\"name\":\"Dynamo",
+        " Singularity\",\"start_s\":6.1209,\"duration_s\":1.2397,\"uid\":9,\"anchor\":\"chest\",\"position\":[-527.943,-602.209,178.3],\"angles\":[-70.0,-224.3",
+        "12,-159.245],\"scale\":0.5,\"cp1_radius\":1493.6031}]},\"a\":{\"uid\":7,\"t\":10.041196660943523,\"pose\":{\"face\":{\"eye_pitch\":15},\"extras\":{\"k",
+        "rill_bend\":19,\"tail_curl\":-51,\"tail_sway\":25},\"face_lr\":{\"upper_lip\":-92},\"controls\":{\"head_pitch\":43.32,\"spine_bend\":-24.8833085251567",
+        "07,\"arm_l_raise\":52.389,\"elbow_l\":15.247968013021756,\"leg_r_stride\":61.183069361350064,\"head_roll\":-43.026469291566585,\"spine_lean\":13.39246",
+        "251984111},\"bones\":{\"f3d10e4c\":[40.27101564556128,-62.121051058300395,-64.0]}},\"ease\":\"linear\",\"cloth\":false},\"w\":[{\"duration_s\":2.4332,",
+        "\"loop\":true,\"clips\":[{\"uid\":5,\"clip_id\":1423459882,\"path\":\"models/heroes/a5.vnmclip_c\",\"start_s\":10.586,\"duration_s\":1.8155,\"trim_in_",
+        "s\":1.1397,\"speed\":0.88,\"loop\":false,\"in_place\":false,\"additive\":true}],\"poses\":[{\"uid\":7,\"time_s\":10.0412,\"easing\":\"linear\",\"pose",
+        "\":{\"face\":{\"eye_pitch\":15},\"extras\":{\"krill_bend\":19,\"tail_curl\":-51,\"tail_sway\":25},\"face_lr\":{\"upper_lip\":-92},\"controls\":{\"head",
+        "_pitch\":43.32,\"spine_bend\":-24.883308525156707,\"arm_l_raise\":52.389,\"elbow_l\":15.247968013021756,\"leg_r_stride\":61.183069361350064,\"head_rol",
+        "l\":-43.026469291566585,\"spine_lean\":13.39246251984111},\"bones\":{\"f3d10e4c\":[40.27101564556128,-62.121051058300395,-64.0]}}}],\"moves\":[{\"uid",
+        "\":9,\"time_s\":11.86,\"easing\":\"smooth\",\"position\":[351.5419,275.0353,-284.1234],\"angles\":[278.9834,-105.58,-15.8797],\"scale\":10.553,\"visib",
+        "le\":false,\"intensity\":40.9514,\"color\":[0.3353,0.6971,0.5192]},{\"uid\":5,\"time_s\":9.8,\"easing\":\"smooth\",\"position\":[447.7264,-492.8376,-2",
+        "79.4],\"angles\":[-351.557,-270.0608,375.6],\"scale\":12.6026,\"visible\":false},{\"uid\":7,\"time_s\":0.69,\"easing\":\"step\",\"position\":[-298.235",
+        "3,460.9624,-441.153],\"angles\":[-337.91,-346.3198,-396.413],\"scale\":16.1912},{\"uid\":3,\"time_s\":10.5598,\"easing\":\"smooth\",\"position\":[-109",
+        ".3,-26.8368,316.989],\"angles\":[-90.93,394.895,98.8779],\"scale\":15.0}],\"fx\":[{\"id\":1,\"path\":\"particles/ui/hud_aoe_FX-ring2.vpcf\",\"name\":",
+        "\"Boom é\",\"start_s\":9.5,\"duration_s\":4.9869,\"uid\":0,\"anchor\":\"origin\",\"position\":[248.7491,-295.6576,364.7396],\"angles\":[-31.0782,-36.6",
+        "88,-58.0],\"scale\":4.7495,\"cp1_radius\":211.9408,\"track\":5},{\"id\":2,\"path\":\"particles/abilities/dynamo/dynamo_singularity.vpcf\",\"name\":\"D",
+        "ynamo Singularity\",\"start_s\":6.1209,\"duration_s\":1.2397,\"uid\":9,\"anchor\":\"chest\",\"position\":[-527.943,-602.209,178.3],\"angles\":[-70.0,-",
+        "224.312,-159.245],\"scale\":0.5,\"cp1_radius\":1493.6031}]},0]}",
+    ], "")
+}
+
+/// case_capmove returns one "capmove" operation with the reference's result.
+priv fn case_capmove() -> str {
+    std.text.join([
+        "{\"op\":\"capmove\",\"t\":{\"duration_s\":15.0,\"loop\":true,\"clips\":[{\"uid\":7,\"clip_id\":3703699348,\"path\":\"models/heroes/a3.vnmclip_c\",\"st",
+        "art_s\":7.48,\"duration_s\":1.3,\"trim_in_s\":2.0,\"speed\":0.39,\"loop\":true,\"in_place\":false},{\"uid\":5,\"clip_id\":1607605140,\"start_s\":10.69",
+        "62,\"duration_s\":3.1,\"trim_in_s\":0.834,\"speed\":1.65,\"loop\":false,\"in_place\":true},{\"uid\":3,\"clip_id\":4042794342,\"start_s\":4.8232,\"dura",
+        "tion_s\":1.523,\"trim_in_s\":0.2754,\"speed\":1.0,\"loop\":true,\"in_place\":false,\"additive\":true,\"weight\":0.53}],\"fx\":[{\"id\":1,\"path\":\"pa",
+        "rticles/x/_.vpcf\",\"name\":\"_\",\"start_s\":11.1186,\"duration_s\":1.5012,\"uid\":0,\"anchor\":\"origin\",\"position\":[577.2156,-428.9225,504.8336]",
+        ",\"angles\":[247.3135,-271.8551,-258.6687],\"scale\":3.0887,\"cp1_radius\":1211.2}]},\"a\":{\"uid\":3,\"t\":3.75,\"obj\":[{\"uid\":3,\"time_s\":0,\"po",
+        "sition\":[-226.2608261170601,215.5,65.3813350726125],\"angles\":[3.644,-4.0,135.36199071443662],\"scale\":1.7055191127059897,\"visible\":true},true],",
+        "\"ease\":\"step\"},\"w\":[{\"duration_s\":15.0,\"loop\":true,\"clips\":[{\"uid\":7,\"clip_id\":3703699348,\"path\":\"models/heroes/a3.vnmclip_c\",\"st",
+        "art_s\":7.48,\"duration_s\":1.3,\"trim_in_s\":2.0,\"speed\":0.39,\"loop\":true,\"in_place\":false},{\"uid\":5,\"clip_id\":1607605140,\"start_s\":10.69",
+        "62,\"duration_s\":3.1,\"trim_in_s\":0.834,\"speed\":1.65,\"loop\":false,\"in_place\":true},{\"uid\":3,\"clip_id\":4042794342,\"start_s\":4.8232,\"dura",
+        "tion_s\":1.523,\"trim_in_s\":0.2754,\"speed\":1.0,\"loop\":true,\"in_place\":false,\"additive\":true,\"weight\":0.53}],\"moves\":[{\"uid\":3,\"time_s",
+        "\":3.75,\"easing\":\"step\",\"position\":[-226.2608,215.5,65.3813],\"angles\":[3.644,-4.0,135.362],\"scale\":1.7055,\"visible\":true}],\"fx\":[{\"id\"",
+        ":1,\"path\":\"particles/x/_.vpcf\",\"name\":\"_\",\"start_s\":11.1186,\"duration_s\":1.5012,\"uid\":0,\"anchor\":\"origin\",\"position\":[577.2156,-42",
+        "8.9225,504.8336],\"angles\":[247.3135,-271.8551,-258.6687],\"scale\":3.0887,\"cp1_radius\":1211.2}]},0]}",
+    ], "")
+}
+
+/// case_movekey returns one "movekey" operation with the reference's result.
+priv fn case_movekey() -> str {
+    std.text.join([
+        "{\"op\":\"movekey\",\"t\":{\"duration_s\":6.74,\"loop\":false,\"clips\":[{\"uid\":3,\"clip_id\":1729463916,\"start_s\":3.5956,\"duration_s\":3.4679,\"",
+        "trim_in_s\":1.3171,\"speed\":0.27,\"loop\":true,\"in_place\":true,\"additive\":true,\"weight\":0.69}],\"moves\":[{\"uid\":9,\"time_s\":4.0,\"easing\":",
+        "\"step\",\"position\":[2.0,108.3509,-82.7082],\"angles\":[-92.8387,-355.572,375.5],\"scale\":1.393,\"visible\":false,\"intensity\":29.0,\"color\":[0.5",
+        "69,0.8074,0.5096],\"radius\":6672.241,\"inner_cone\":55.0,\"outer_cone\":7.2463,\"softness\":0.918},{\"uid\":3,\"time_s\":4.4754,\"easing\":\"step\",",
+        "\"position\":[405.945,-372.0,-60.7702],\"angles\":[-3.7801,241.1994,286.381],\"scale\":14.59,\"visible\":true}]},\"a\":{\"key\":[\"moves\",0],\"t\":0.",
+        "0},\"w\":{\"duration_s\":6.74,\"loop\":false,\"clips\":[{\"uid\":3,\"clip_id\":1729463916,\"start_s\":3.5956,\"duration_s\":3.4679,\"trim_in_s\":1.317",
+        "1,\"speed\":0.27,\"loop\":true,\"in_place\":true,\"additive\":true,\"weight\":0.69}],\"moves\":[{\"uid\":9,\"time_s\":0.0,\"easing\":\"step\",\"positi",
+        "on\":[2.0,108.3509,-82.7082],\"angles\":[-92.8387,-355.572,375.5],\"scale\":1.393,\"visible\":false,\"intensity\":29.0,\"color\":[0.569,0.8074,0.5096]",
+        ",\"radius\":6672.241,\"inner_cone\":55.0,\"outer_cone\":7.2463,\"softness\":0.918},{\"uid\":3,\"time_s\":4.4754,\"easing\":\"step\",\"position\":[405.",
+        "945,-372.0,-60.7702],\"angles\":[-3.7801,241.1994,286.381],\"scale\":14.59,\"visible\":true}]}}",
+    ], "")
+}
+
+/// case_easing returns one "easing" operation with the reference's result.
+priv fn case_easing() -> str {
+    std.text.join([
+        "{\"op\":\"easing\",\"t\":{\"duration_s\":15.8131,\"loop\":false,\"poses\":[{\"uid\":3,\"time_s\":9.41,\"easing\":\"smooth\",\"pose\":{\"face\":{\"smil",
+        "e\":65,\"jaw\":71},\"root_rot\":[0.1117,-120.24,88.0287],\"controls\":{\"head_roll\":-26.933727608852614},\"bones\":{\"b2694bc3\":[-39.0,-101.82,5.944",
+        "],\"bcc1ca29\":[-71.85836770877316,116.0,47.02847637989831]}},\"cloth\":{\"enabled\":false,\"freeze\":false,\"tails\":true,\"stiffness\":0.17,\"dampin",
+        "g\":0.07,\"gravity\":1.23,\"wind\":0.0},\"bezier\":[0.2992,0.0,0.7008,-0.189]},{\"uid\":3,\"time_s\":2.4359,\"easing\":\"smooth\",\"pose\":{\"extras\"",
+        ":{\"krill_arms\":-87,\"krill_bend\":68,\"wing_fold\":8},\"root_pos\":[19.417,-31.86,28.0],\"root_rot\":[-73.839,-94.48,-64.9889],\"controls\":{\"head_",
+        "yaw\":43.575144342424196,\"spine_twist\":37.558,\"arm_l_raise\":63.35863712673371,\"arm_r_raise\":102.0,\"arm_r_swing\":9.167449548219679,\"elbow_l\":",
+        "134.37963380537002},\"bones\":{\"bcc1ca29\":[158.6899825822585,-175.475,-99.54]}}}],\"moves\":[{\"uid\":3,\"time_s\":9.46,\"easing\":\"linear\",\"posi",
+        "tion\":[-92.1609,190.96,-470.7319],\"angles\":[282.0,-21.0,237.864],\"scale\":1.998}]},\"a\":{\"keys\":[[\"poses\",1],[\"moves\",0],[\"poses\",0]],\"e",
+        "ase\":\"step\"},\"w\":{\"duration_s\":15.8131,\"loop\":false,\"poses\":[{\"uid\":3,\"time_s\":9.41,\"easing\":\"step\",\"pose\":{\"face\":{\"smile\":6",
+        "5,\"jaw\":71},\"root_rot\":[0.1117,-120.24,88.0287],\"controls\":{\"head_roll\":-26.933727608852614},\"bones\":{\"b2694bc3\":[-39.0,-101.82,5.944],\"b",
+        "cc1ca29\":[-71.85836770877316,116.0,47.02847637989831]}},\"cloth\":{\"enabled\":false,\"freeze\":false,\"tails\":true,\"stiffness\":0.17,\"damping\":0",
+        ".07,\"gravity\":1.23,\"wind\":0.0}},{\"uid\":3,\"time_s\":2.4359,\"easing\":\"step\",\"pose\":{\"extras\":{\"krill_arms\":-87,\"krill_bend\":68,\"wing",
+        "_fold\":8},\"root_pos\":[19.417,-31.86,28.0],\"root_rot\":[-73.839,-94.48,-64.9889],\"controls\":{\"head_yaw\":43.575144342424196,\"spine_twist\":37.5",
+        "58,\"arm_l_raise\":63.35863712673371,\"arm_r_raise\":102.0,\"arm_r_swing\":9.167449548219679,\"elbow_l\":134.37963380537002},\"bones\":{\"bcc1ca29\":[",
+        "158.6899825822585,-175.475,-99.54]}}}],\"moves\":[{\"uid\":3,\"time_s\":9.46,\"easing\":\"step\",\"position\":[-92.1609,190.96,-470.7319],\"angles\":[",
+        "282.0,-21.0,237.864],\"scale\":1.998}]}}",
+    ], "")
+}
+
+/// case_delkey returns one "delkey" operation with the reference's result.
+priv fn case_delkey() -> str {
+    std.text.join([
+        "{\"op\":\"delkey\",\"t\":{\"duration_s\":12.1,\"loop\":false,\"clips\":[{\"uid\":7,\"clip_id\":348438372,\"start_s\":3.41,\"duration_s\":0.24,\"trim_i",
+        "n_s\":2.0,\"speed\":1.03,\"loop\":true,\"in_place\":false,\"weight\":0.63},{\"uid\":7,\"clip_id\":121611938,\"start_s\":5.06,\"duration_s\":4.5764,\"t",
+        "rim_in_s\":1.02,\"speed\":1.53,\"loop\":false,\"in_place\":false,\"weight\":0.49},{\"uid\":7,\"clip_id\":3333813439,\"start_s\":6.709,\"duration_s\":2",
+        ".0,\"trim_in_s\":0.2484,\"speed\":0.46,\"loop\":false,\"in_place\":false,\"mask\":\"arms\"},{\"uid\":5,\"clip_id\":1423459882,\"path\":\"models/heroes",
+        "/a5.vnmclip_c\",\"start_s\":3.0,\"duration_s\":0.1201,\"trim_in_s\":1.9,\"speed\":1.96,\"loop\":true,\"in_place\":false,\"weight\":0.87}],\"moves\":[{",
+        "\"uid\":9,\"time_s\":5.0,\"easing\":\"smooth\",\"position\":[-67.89,-474.2387,345.3889],\"angles\":[-272.826,-12.682,-203.0],\"scale\":18.78,\"visible",
+        "\":true,\"intensity\":4.5432,\"color\":[0.1,0.8089,0.1083],\"radius\":14907.0209,\"inner_cone\":83.2142,\"outer_cone\":12.9741,\"softness\":0.1978,\"b",
+        "ezier\":[0.2992,1.252,0.5039,-0.3937]}],\"fx\":[{\"id\":1,\"path\":\"particles/ui/hud_aoe_FX-ring2.vpcf\",\"name\":\"HUD AOE FX Ring2\",\"start_s\":9.",
+        "8128,\"duration_s\":3.6894,\"uid\":9,\"anchor\":\"hand_r\",\"position\":[-784.141,-85.4286,-683.9967],\"angles\":[234.464,-186.9969,58.08],\"scale\":2",
+        ".7716,\"cp1_radius\":1212.1531},{\"id\":2,\"path\":\"particles/x/_.vpcf\",\"name\":\"_\",\"start_s\":12.0,\"duration_s\":1.8556,\"uid\":9,\"anchor\":",
+        "\"head\",\"position\":[548.779,-728.4,-609.5911],\"angles\":[297.6987,-51.829,216.5644],\"scale\":9.66,\"cp1_radius\":893.734},{\"id\":3,\"path\":\"pa",
+        "rticles/abilities/dynamo/dynamo_singularity.vpcf\",\"name\":\"Boom é\",\"start_s\":5.5557,\"duration_s\":4.2211,\"uid\":0,\"anchor\":\"origin\",\"posi",
+        "tion\":[-127.334,145.7141,263.59],\"angles\":[36.9,77.1419,-93.6],\"scale\":8.0116,\"cp1_radius\":1490.2171}]},\"a\":{\"key\":[\"moves\",0]},\"w\":{\"",
+        "duration_s\":12.1,\"loop\":false,\"clips\":[{\"uid\":7,\"clip_id\":348438372,\"start_s\":3.41,\"duration_s\":0.24,\"trim_in_s\":2.0,\"speed\":1.03,\"l",
+        "oop\":true,\"in_place\":false,\"weight\":0.63},{\"uid\":7,\"clip_id\":121611938,\"start_s\":5.06,\"duration_s\":4.5764,\"trim_in_s\":1.02,\"speed\":1.",
+        "53,\"loop\":false,\"in_place\":false,\"weight\":0.49},{\"uid\":7,\"clip_id\":3333813439,\"start_s\":6.709,\"duration_s\":2.0,\"trim_in_s\":0.2484,\"sp",
+        "eed\":0.46,\"loop\":false,\"in_place\":false,\"mask\":\"arms\"},{\"uid\":5,\"clip_id\":1423459882,\"path\":\"models/heroes/a5.vnmclip_c\",\"start_s\":",
+        "3.0,\"duration_s\":0.1201,\"trim_in_s\":1.9,\"speed\":1.96,\"loop\":true,\"in_place\":false,\"weight\":0.87}],\"fx\":[{\"id\":1,\"path\":\"particles/u",
+        "i/hud_aoe_FX-ring2.vpcf\",\"name\":\"HUD AOE FX Ring2\",\"start_s\":9.8128,\"duration_s\":3.6894,\"uid\":9,\"anchor\":\"hand_r\",\"position\":[-784.14",
+        "1,-85.4286,-683.9967],\"angles\":[234.464,-186.9969,58.08],\"scale\":2.7716,\"cp1_radius\":1212.1531},{\"id\":2,\"path\":\"particles/x/_.vpcf\",\"name",
+        "\":\"_\",\"start_s\":12.0,\"duration_s\":1.8556,\"uid\":9,\"anchor\":\"head\",\"position\":[548.779,-728.4,-609.5911],\"angles\":[297.6987,-51.829,216",
+        ".5644],\"scale\":9.66,\"cp1_radius\":893.734},{\"id\":3,\"path\":\"particles/abilities/dynamo/dynamo_singularity.vpcf\",\"name\":\"Boom é\",\"start_s",
+        "\":5.5557,\"duration_s\":4.2211,\"uid\":0,\"anchor\":\"origin\",\"position\":[-127.334,145.7141,263.59],\"angles\":[36.9,77.1419,-93.6],\"scale\":8.01",
+        "16,\"cp1_radius\":1490.2171}]}}",
+    ], "")
+}
+
+/// case_clearcloth returns one "clearcloth" operation with the reference's result.
+priv fn case_clearcloth() -> str {
+    std.text.join([
+        "{\"op\":\"clearcloth\",\"t\":{\"duration_s\":1.0,\"loop\":true,\"clips\":[{\"uid\":3,\"clip_id\":1901899521,\"start_s\":2.85,\"duration_s\":2.7884,\"t",
+        "rim_in_s\":2.2174,\"speed\":1.0,\"loop\":false,\"in_place\":true,\"additive\":true},{\"uid\":5,\"clip_id\":2228263146,\"start_s\":7.8125,\"duration_s",
+        "\":1.3614,\"trim_in_s\":1.444,\"speed\":0.73,\"loop\":true,\"in_place\":false},{\"uid\":3,\"clip_id\":2125586474,\"start_s\":9.2591,\"duration_s\":2.0",
+        ",\"trim_in_s\":2.9,\"speed\":1.0,\"loop\":true,\"in_place\":false,\"mask\":\"head\"},{\"uid\":7,\"clip_id\":3471196566,\"start_s\":10.0139,\"duration_",
+        "s\":3.447,\"trim_in_s\":1.6232,\"speed\":1.26,\"loop\":true,\"in_place\":false,\"mask\":\"lower\",\"additive\":true,\"additive_ref\":\"identity\",\"we",
+        "ight\":0.9},{\"uid\":3,\"clip_id\":2427721216,\"start_s\":9.7498,\"duration_s\":1.8841,\"trim_in_s\":2.8148,\"speed\":0.9,\"loop\":true,\"in_place\":f",
+        "alse,\"additive\":true}],\"poses\":[{\"uid\":5,\"time_s\":9.0,\"easing\":\"step\",\"pose\":{\"root_pos\":[-16.0,-7.31,42.119],\"root_rot\":[13.7139,-4",
+        "2.1637,2.0311],\"controls\":{\"head_pitch\":-45.02,\"spine_bend\":-17.504435682181544,\"spine_twist\":7.821092774025516,\"arm_l_swing\":122.643,\"arm_",
+        "r_swing\":-2.19,\"elbow_r\":108.02415200732348,\"spine_lean\":8.0},\"bones\":{\"b2694bc3\":[-33.01248234119751,108.3,-105.71411567613829],\"d4b652a1\"",
+        ":[-101.24384230282344,-10.44431672488551,-174.20771330703653]}},\"cloth\":{\"enabled\":true,\"freeze\":false,\"tails\":true,\"stiffness\":0.49,\"dampi",
+        "ng\":0.61,\"gravity\":0.13,\"wind\":0.2}}],\"constraints\":[{\"id\":1,\"slave_uid\":9,\"target_uid\":7,\"kind\":\"point\",\"target_anchor\":\"origin\"",
+        ",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\":[0.0,0.0,0.0],\"muted\":false,\"influence_keys\":[{\"time_s\":",
+        "2.8,\"influence\":0.1,\"easing\":\"smooth\"},{\"time_s\":9.9,\"influence\":0.0625,\"easing\":\"linear\"}]},{\"id\":2,\"slave_uid\":11,\"target_uid\":7",
+        ",\"kind\":\"orient\",\"target_anchor\":\"origin\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\":[0.0,0.0,0.0]",
+        ",\"muted\":false}]},\"a\":{\"at\":0},\"w\":{\"duration_s\":1.0,\"loop\":true,\"clips\":[{\"uid\":3,\"clip_id\":1901899521,\"start_s\":2.85,\"duration_",
+        "s\":2.7884,\"trim_in_s\":2.2174,\"speed\":1.0,\"loop\":false,\"in_place\":true,\"additive\":true},{\"uid\":5,\"clip_id\":2228263146,\"start_s\":7.8125",
+        ",\"duration_s\":1.3614,\"trim_in_s\":1.444,\"speed\":0.73,\"loop\":true,\"in_place\":false},{\"uid\":3,\"clip_id\":2125586474,\"start_s\":9.2591,\"dur",
+        "ation_s\":2.0,\"trim_in_s\":2.9,\"speed\":1.0,\"loop\":true,\"in_place\":false,\"mask\":\"head\"},{\"uid\":7,\"clip_id\":3471196566,\"start_s\":10.013",
+        "9,\"duration_s\":3.447,\"trim_in_s\":1.6232,\"speed\":1.26,\"loop\":true,\"in_place\":false,\"mask\":\"lower\",\"additive\":true,\"additive_ref\":\"id",
+        "entity\",\"weight\":0.9},{\"uid\":3,\"clip_id\":2427721216,\"start_s\":9.7498,\"duration_s\":1.8841,\"trim_in_s\":2.8148,\"speed\":0.9,\"loop\":true,",
+        "\"in_place\":false,\"additive\":true}],\"poses\":[{\"uid\":5,\"time_s\":9.0,\"easing\":\"step\",\"pose\":{\"root_pos\":[-16.0,-7.31,42.119],\"root_rot",
+        "\":[13.7139,-42.1637,2.0311],\"controls\":{\"head_pitch\":-45.02,\"spine_bend\":-17.504435682181544,\"spine_twist\":7.821092774025516,\"arm_l_swing\":",
+        "122.643,\"arm_r_swing\":-2.19,\"elbow_r\":108.02415200732348,\"spine_lean\":8.0},\"bones\":{\"b2694bc3\":[-33.01248234119751,108.3,-105.71411567613829",
+        "],\"d4b652a1\":[-101.24384230282344,-10.44431672488551,-174.20771330703653]}}}],\"constraints\":[{\"id\":1,\"slave_uid\":9,\"target_uid\":7,\"kind\":",
+        "\"point\",\"target_anchor\":\"origin\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\":[0.0,0.0,0.0],\"muted\":",
+        "false,\"influence_keys\":[{\"time_s\":2.8,\"influence\":0.1,\"easing\":\"smooth\"},{\"time_s\":9.9,\"influence\":0.0625,\"easing\":\"linear\"}]},{\"id",
+        "\":2,\"slave_uid\":11,\"target_uid\":7,\"kind\":\"orient\",\"target_anchor\":\"origin\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0",
+        ",0.0,0.0],\"offset_rot\":[0.0,0.0,0.0],\"muted\":false}]}}",
+    ], "")
+}
+
+/// case_clearmoves returns one "clearmoves" operation with the reference's result.
+priv fn case_clearmoves() -> str {
+    std.text.join([
+        "{\"op\":\"clearmoves\",\"t\":{\"duration_s\":15.0,\"loop\":true,\"clips\":[{\"uid\":3,\"clip_id\":1093426916,\"start_s\":9.111,\"duration_s\":1.5435,",
+        "\"trim_in_s\":1.0219,\"speed\":0.42,\"loop\":true,\"in_place\":true,\"weight\":0.9},{\"uid\":3,\"clip_id\":1205471220,\"start_s\":11.8,\"duration_s\":",
+        "2.3797,\"trim_in_s\":0.8251,\"speed\":1.12,\"loop\":true,\"in_place\":false,\"additive\":true,\"additive_ref\":\"identity\",\"weight\":0.0}],\"moves\"",
+        ":[{\"uid\":9,\"time_s\":0.827,\"easing\":\"linear\",\"position\":[422.2431,-308.3342,-195.5],\"angles\":[-225.808,-22.374,-200.62],\"scale\":15.55},{",
+        "\"uid\":7,\"time_s\":8.861,\"easing\":\"linear\",\"position\":[196.5617,-132.1,-398.336],\"angles\":[-77.0,-154.5813,-197.6837],\"scale\":10.4136,\"vi",
+        "sible\":false},{\"uid\":9,\"time_s\":0.8282,\"easing\":\"linear\",\"position\":[422.2431,-308.3342,-195.5],\"angles\":[-225.808,-22.374,-200.62],\"sca",
+        "le\":15.55}]},\"a\":{\"uid\":9},\"w\":{\"duration_s\":15.0,\"loop\":true,\"clips\":[{\"uid\":3,\"clip_id\":1093426916,\"start_s\":9.111,\"duration_s\"",
+        ":1.5435,\"trim_in_s\":1.0219,\"speed\":0.42,\"loop\":true,\"in_place\":true,\"weight\":0.9},{\"uid\":3,\"clip_id\":1205471220,\"start_s\":11.8,\"durat",
+        "ion_s\":2.3797,\"trim_in_s\":0.8251,\"speed\":1.12,\"loop\":true,\"in_place\":false,\"additive\":true,\"additive_ref\":\"identity\",\"weight\":0.0}],",
+        "\"moves\":[{\"uid\":7,\"time_s\":8.861,\"easing\":\"linear\",\"position\":[196.5617,-132.1,-398.336],\"angles\":[-77.0,-154.5813,-197.6837],\"scale\":",
+        "10.4136,\"visible\":false}]}}",
+    ], "")
+}
+
+/// case_face returns one "face" operation with the reference's result.
+priv fn case_face() -> str {
+    std.text.join([
+        "{\"op\":\"face\",\"t\":{\"duration_s\":9.6989,\"loop\":true,\"poses\":[{\"uid\":3,\"time_s\":5.565,\"easing\":\"smooth\",\"pose\":{\"hands\":{\"preset",
+        "_l\":\"fist\",\"thumb_l\":-38,\"preset_r\":\"open\",\"thumb_r\":-14},\"face\":{\"eye_pitch\":-22,\"brows\":-4},\"ik\":{\"arm_r\":{\"target\":[28.4408,",
+        "10.6529,-9.3],\"roll\":-56.7},\"pelvis_z\":-16.6},\"controls\":{\"spine_bend\":12.655800468914634,\"arm_r_swing\":-0.13,\"elbow_l\":94.93809019197289,",
+        "\"leg_r_stride\":84.88428760548277},\"bones\":{\"bcc1ca29\":[-10.13,-166.1,124.12]}},\"cloth\":{\"enabled\":true,\"freeze\":false,\"tails\":true,\"sti",
+        "ffness\":0.9,\"damping\":0.22,\"gravity\":1.72,\"wind\":0.21},\"bezier\":[0.3858,0.3858,0.1181,0.2362]}],\"constraints\":[{\"id\":1,\"slave_uid\":7,\"",
+        "target_uid\":11,\"kind\":\"point\",\"target_anchor\":\"origin\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\"",
+        ":[0.0,0.0,0.0],\"muted\":false,\"influence_keys\":[{\"time_s\":7.1059,\"influence\":0.6469,\"easing\":\"step\"}]},{\"id\":2,\"slave_uid\":11,\"target_",
+        "uid\":9,\"kind\":\"orient\",\"target_anchor\":\"origin\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\":[0.0,0",
+        ".0,0.0],\"muted\":false,\"influence_keys\":[{\"time_s\":0.4624,\"influence\":0.319,\"easing\":\"smooth\"}]}]},\"a\":{\"at\":0,\"c\":13,\"v\":5.221},\"",
+        "w\":{\"duration_s\":9.6989,\"loop\":true,\"poses\":[{\"uid\":3,\"time_s\":5.565,\"easing\":\"smooth\",\"pose\":{\"hands\":{\"preset_l\":\"fist\",\"thu",
+        "mb_l\":-38,\"preset_r\":\"open\",\"thumb_r\":-14},\"face\":{\"eye_pitch\":-22,\"smile\":5,\"brows\":-4},\"ik\":{\"arm_r\":{\"target\":[28.4408,10.6529",
+        ",-9.3],\"roll\":-56.7},\"pelvis_z\":-16.6},\"controls\":{\"spine_bend\":12.655800468914634,\"arm_r_swing\":-0.13,\"elbow_l\":94.93809019197289,\"leg_r",
+        "_stride\":84.88428760548277},\"bones\":{\"bcc1ca29\":[-10.13,-166.1,124.12]}},\"cloth\":{\"enabled\":true,\"freeze\":false,\"tails\":true,\"stiffness",
+        "\":0.9,\"damping\":0.22,\"gravity\":1.72,\"wind\":0.21},\"bezier\":[0.3858,0.3858,0.1181,0.2362]}],\"constraints\":[{\"id\":1,\"slave_uid\":7,\"target",
+        "_uid\":11,\"kind\":\"point\",\"target_anchor\":\"origin\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\":[0.0,",
+        "0.0,0.0],\"muted\":false,\"influence_keys\":[{\"time_s\":7.1059,\"influence\":0.6469,\"easing\":\"step\"}]},{\"id\":2,\"slave_uid\":11,\"target_uid\":",
+        "9,\"kind\":\"orient\",\"target_anchor\":\"origin\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\":[0.0,0.0,0.0",
+        "],\"muted\":false,\"influence_keys\":[{\"time_s\":0.4624,\"influence\":0.319,\"easing\":\"smooth\"}]}]}}",
+    ], "")
+}
+
+/// case_offset returns one "offset" operation with the reference's result.
+priv fn case_offset() -> str {
+    std.text.join([
+        "{\"op\":\"offset\",\"t\":{},\"a\":{\"ix\":[],\"t\":11.71,\"d\":7.415404756703723,\"grow\":false},\"w\":0.0}",
+    ], "")
+}
+
+/// case_cloths returns one "cloths" operation with the reference's result.
+priv fn case_cloths() -> str {
+    std.text.join([
+        "{\"op\":\"cloths\",\"t\":{\"duration_s\":9.0,\"loop\":true,\"poses\":[{\"uid\":3,\"time_s\":0.5684,\"easing\":\"smooth\",\"pose\":{\"face_lr\":{\"blin",
+        "k_delta\":23},\"ik\":{\"arm_r\":{\"target\":[35.0805,22.623,33.708],\"roll\":91.1},\"leg_r\":{\"target\":[21.0503,-58.7263,-55.1429],\"roll\":-89.3}},",
+        "\"root_pos\":[45.0,5.7,-33.5517],\"controls\":{\"spine_twist\":48.73820258583298,\"arm_l_raise\":19.818693969824466,\"arm_l_swing\":64.01744934648818,",
+        "\"arm_r_raise\":74.991957770207,\"elbow_l\":19.30814667795664,\"elbow_r\":45.12944785953918,\"leg_l_stride\":16.929528342537253,\"leg_r_stride\":81.67",
+        "721389325666,\"head_roll\":-5.223,\"spine_lean\":32.165252688844475},\"bones\":{\"bd6a1fc0\":[-122.28196626949882,75.61063445633417,153.4],\"be6a2153",
+        "\":[-57.0539610736801,43.17272130509002,-21.5],\"d4b652a1\":[-51.62,-4.233181533433964,136.45350932361436]}},\"cloth\":{\"enabled\":true,\"freeze\":fa",
+        "lse,\"tails\":false,\"stiffness\":0.66,\"damping\":1.0,\"gravity\":0.0,\"wind\":0.62},\"bezier\":[0.3228,0.5984,0.3701,0.1575]},{\"uid\":3,\"time_s\":",
+        "10.7542,\"easing\":\"smooth\",\"pose\":{\"face\":{\"brows\":33,\"jaw\":41},\"root_rot\":[80.0,161.3749,10.5364],\"controls\":{\"head_yaw\":40.0,\"arm_",
+        "l_swing\":32.088503574025495,\"leg_r_stride\":-53.460748901848106,\"knee_r\":48.88074388128548,\"spine_lean\":33.88151021144644},\"bones\":{\"bd6a1fc0",
+        "\":[-6.422334092437154,142.0,-128.04506923843684],\"d4b652a1\":[6.281792661615725,55.122289264977525,-50.40887090865809],\"f3d10e4c\":[-79.9,-71.942,1",
+        "07.59]}},\"cloth\":{\"enabled\":false,\"freeze\":false,\"tails\":false,\"stiffness\":0.67,\"damping\":0.45,\"gravity\":0.1,\"wind\":0.35},\"bezier\":[",
+        "0.3622,0.9449,0.8268,-0.3543]}],\"moves\":[{\"uid\":5,\"time_s\":10.4449,\"easing\":\"step\",\"position\":[-278.3065,296.1281,-169.996],\"angles\":[-2",
+        "79.3054,-381.0,-124.5194],\"scale\":2.158},{\"uid\":9,\"time_s\":3.5395,\"easing\":\"smooth\",\"position\":[328.0,-264.2129,8.8],\"angles\":[-272.9946",
+        ",67.8,383.3031],\"scale\":9.31,\"visible\":true},{\"uid\":3,\"time_s\":6.9085,\"easing\":\"smooth\",\"position\":[470.9821,428.1,391.9],\"angles\":[-7",
+        "1.263,369.0,-88.2814],\"scale\":15.6},{\"uid\":9,\"time_s\":0.517,\"easing\":\"smooth\",\"position\":[39.6363,25.9861,-485.1606],\"angles\":[-28.1482,",
+        "-179.0,137.3],\"scale\":7.064,\"intensity\":22.645,\"color\":[0.69,0.2977,0.0],\"radius\":12798.64,\"inner_cone\":59.3359,\"outer_cone\":39.26,\"softn",
+        "ess\":0.7305},{\"uid\":3,\"time_s\":8.4502,\"easing\":\"smooth\",\"position\":[189.6,287.1892,-358.577],\"angles\":[310.417,343.0,-121.0],\"scale\":12",
+        ".7454,\"visible\":false},{\"uid\":7,\"time_s\":2.7191,\"easing\":\"smooth\",\"position\":[257.1225,-370.7318,387.5815],\"angles\":[124.4437,362.0,113.",
+        "236],\"scale\":1.0,\"visible\":true,\"bezier\":[0.1969,0.4094,0.7402,0.9213]}],\"fx\":[{\"id\":1,\"path\":\"particles/ui/hud_aoe_FX-ring2.vpcf\",\"nam",
+        "e\":\"HUD AOE FX Ring2\",\"start_s\":4.0,\"duration_s\":3.4,\"uid\":9,\"anchor\":\"origin\",\"position\":[-879.8819,765.177,-799.0],\"angles\":[254.32",
+        "43,-167.1872,-77.4099],\"scale\":3.2,\"cp1_radius\":1104.45,\"track\":6},{\"id\":2,\"path\":\"particles/x/_.vpcf\",\"name\":\"Boom é\",\"start_s\":7.9",
+        "6,\"duration_s\":1.486,\"uid\":3,\"anchor\":\"head\",\"position\":[-682.0,-611.1465,108.0],\"angles\":[-17.0,-81.0389,-229.62],\"scale\":0.2595,\"cp1_",
+        "radius\":1549.6072,\"cp_tracks\":{\"2\":{\"interp\":\"cubic\",\"target_uid\":0,\"target_anchor\":\"origin\",\"keys\":[{\"t\":1.8916,\"value\":[1.0,2.0",
+        ",3.0]},{\"t\":2.8829,\"value\":[1.0,2.0,3.0]},{\"t\":5.725,\"value\":[1.0,2.0,3.0]}]},\"3\":{\"interp\":\"linear\",\"target_uid\":3,\"target_anchor\":",
+        "\"chest\",\"keys\":[]}}}]},\"a\":{\"uid\":3,\"ts\":[2.733726003572217,13.182251919214806,9.880071464443377,6.9085]},\"w\":[{\"enabled\":true,\"freeze",
+        "\":false,\"tails\":false,\"stiffness\":0.6629823469435121,\"damping\":0.835970918106838,\"gravity\":0.02982346943512036,\"wind\":0.539476632525175},{",
+        "\"enabled\":false,\"freeze\":false,\"tails\":false,\"stiffness\":0.67,\"damping\":0.45,\"gravity\":0.1,\"wind\":0.35},{\"enabled\":false,\"freeze\":fa",
+        "lse,\"tails\":false,\"stiffness\":0.6688849707163045,\"damping\":0.5113266106032568,\"gravity\":0.08884970716304423,\"wind\":0.38010579065978056},{\"e",
+        "nabled\":false,\"freeze\":false,\"tails\":false,\"stiffness\":0.6657162338919642,\"damping\":0.6856071359419706,\"gravity\":0.05716233891964171,\"wind",
+        "\":0.46566168491696736}]}",
+    ], "")
+}
+
+/// case_offsets returns one "offsets" operation with the reference's result.
+priv fn case_offsets() -> str {
+    std.text.join([
+        "{\"op\":\"offsets\",\"t\":{\"duration_s\":13.5095,\"loop\":true,\"clips\":[{\"uid\":3,\"clip_id\":3670619527,\"start_s\":4.068,\"duration_s\":2.1756,",
+        "\"trim_in_s\":2.8392,\"speed\":1.0,\"loop\":false,\"in_place\":false,\"mask\":\"head\",\"weight\":0.76},{\"uid\":3,\"clip_id\":1235600050,\"start_s\":",
+        "11.3335,\"duration_s\":1.3811,\"trim_in_s\":2.91,\"speed\":0.94,\"loop\":false,\"in_place\":true,\"mask\":\"head\"},{\"uid\":7,\"clip_id\":2203088952,",
+        "\"path\":\"models/heroes/a7.vnmclip_c\",\"start_s\":3.0,\"duration_s\":4.494,\"trim_in_s\":0.9853,\"speed\":0.8,\"loop\":true,\"in_place\":false,\"add",
+        "itive\":true},{\"uid\":7,\"clip_id\":973203457,\"start_s\":7.6858,\"duration_s\":5.0,\"trim_in_s\":2.1388,\"speed\":0.94,\"loop\":true,\"in_place\":tr",
+        "ue,\"weight\":0.2},{\"uid\":7,\"clip_id\":781759971,\"start_s\":11.4367,\"duration_s\":3.562,\"trim_in_s\":2.0,\"speed\":0.37,\"loop\":true,\"in_place",
+        "\":false,\"mask\":\"arms\",\"weight\":0.38},{\"uid\":3,\"clip_id\":1175696096,\"start_s\":9.3117,\"duration_s\":3.1708,\"trim_in_s\":0.4402,\"speed\":",
+        "1.59,\"loop\":true,\"in_place\":false}],\"moves\":[{\"uid\":5,\"time_s\":2.2265,\"easing\":\"smooth\",\"position\":[-458.0,163.8964,8.2818],\"angles\"",
+        ":[328.0115,-202.6396,-210.0],\"scale\":15.5504,\"visible\":false}],\"constraints\":[{\"id\":1,\"slave_uid\":7,\"target_uid\":11,\"kind\":\"orient\",\"",
+        "target_anchor\":\"origin\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\":[0.0,0.0,0.0],\"muted\":false}]},\"a",
+        "\":{},\"w\":[[0.0,0.0,0.0],[140.53313093206103,266.6053640193527,1.0421351999999997],[0.0,0.0,0.0],[91.6084,0.0,0.0],[-75.6012102433197,-172.165461815",
+        "88546,0.8],[91.96556855752219,122.2860715984527,0.17608000000000001]]}",
+    ], "")
+}
+
+/// case_unpack returns one "unpack" operation with the reference's result.
+priv fn case_unpack() -> str {
+    std.text.join([
+        "{\"op\":\"unpack\",\"t\":{\"duration_s\":6.29,\"loop\":false,\"clips\":[{\"uid\":7,\"clip_id\":2372966489,\"start_s\":7.7615,\"duration_s\":4.0,\"trim",
+        "_in_s\":2.244,\"speed\":0.6,\"loop\":true,\"in_place\":true,\"mask\":\"head\",\"weight\":0.78},{\"uid\":5,\"clip_id\":2364868378,\"start_s\":3.087,\"d",
+        "uration_s\":3.0,\"trim_in_s\":0.5,\"speed\":0.37,\"loop\":false,\"in_place\":false},{\"uid\":5,\"clip_id\":1937692726,\"start_s\":7.4706,\"duration_s",
+        "\":0.7259,\"trim_in_s\":2.1901,\"speed\":2.0,\"loop\":true,\"in_place\":false,\"mask\":\"upper\",\"weight\":0.06},{\"uid\":7,\"clip_id\":2725450098,\"",
+        "start_s\":6.095,\"duration_s\":2.6674,\"trim_in_s\":0.7188,\"speed\":0.71,\"loop\":true,\"in_place\":false,\"mask\":\"head\"}],\"poses\":[{\"uid\":3,",
+        "\"time_s\":3.89,\"easing\":\"linear\",\"pose\":{\"face\":{\"eye_yaw\":-1,\"eye_pitch\":-1,\"brows\":93},\"face_lr\":{\"squint_delta\":39,\"cheek_l\":6",
+        "5,\"cheek_r\":86},\"controls\":{\"head_pitch\":-45.0,\"arm_r_swing\":74.56,\"elbow_l\":36.42325512152646,\"knee_r\":18.8},\"bones\":{\"b2694bc3\":[144",
+        ".74149303626018,-153.5,-86.58038992552629],\"bcc1ca29\":[99.0,-58.0,-25.223698507810155],\"bd6a1fc0\":[65.40255965932025,59.331,73.32115343183608],\"c",
+        "06a2479\":[-139.5108643571923,92.57794100828511,-53.39850851987475],\"d4b652a1\":[95.87880196744425,-87.57,117.8]}}},{\"uid\":5,\"time_s\":9.0,\"easin",
+        "g\":\"step\",\"pose\":{\"extras\":{\"tail_sway\":79},\"ik\":{\"arm_l\":{\"target\":[18.14,-56.465,-32.5],\"roll\":-21.9},\"leg_r\":{\"target\":[24.556",
+        "2,-34.7514,6.0241],\"roll\":-116.9},\"pelvis_z\":36.6},\"controls\":{\"head_pitch\":6.818365225346312,\"spine_twist\":21.88912597755491},\"bones\":{\"",
+        "bd6a1fc0\":[-26.85643722477701,147.215270530618,-90.96363236611815],\"be6a2153\":[44.73230915694785,-9.0,-115.07508122734534]}}}],\"moves\":[{\"uid\":",
+        "3,\"time_s\":8.8166,\"easing\":\"smooth\",\"position\":[-15.63,461.7834,210.6645],\"angles\":[177.7937,-191.487,-374.0],\"scale\":17.5,\"visible\":tru",
+        "e,\"bezier\":[1.0,0.7559,1.0,0.3858]},{\"uid\":3,\"time_s\":5.4771,\"easing\":\"smooth\",\"position\":[-283.7999,125.409,400.9967],\"angles\":[-206.90",
+        "58,28.2,-232.7],\"scale\":2.2213,\"visible\":true,\"bezier\":[0.8504,0.9528,0.9134,0.0]},{\"uid\":9,\"time_s\":9.5818,\"easing\":\"step\",\"position\"",
+        ":[-107.288,370.9911,385.29],\"angles\":[-0.7764,-35.3,-254.11],\"scale\":3.8,\"intensity\":15.4148,\"color\":[0.1066,0.8622,0.4581],\"radius\":15335.4",
+        "3,\"inner_cone\":66.4302,\"outer_cone\":80.0,\"softness\":0.7973}]},\"a\":{\"objs\":[[{\"uid\":3,\"time_s\":0,\"position\":[258.753,-376.5,120.5914395",
+        "3436023],\"angles\":[93.04484920923255,-122.03050449798863,-94.60248029894251],\"scale\":0.7678211799742042,\"visible\":true},true],[{\"uid\":5,\"time",
+        "_s\":0,\"position\":[349.5599158121868,492.0,425.5],\"angles\":[-133.37880231218517,153.03422254177423,-72.49669569025193],\"scale\":1.18,\"visible\":",
+        "true},true],[{\"uid\":7,\"time_s\":0,\"position\":[-430.8318337118633,99.10369447820437,145.647],\"angles\":[-76.0,-3.711090471015382,96.221],\"scale",
+        "\":1.0,\"visible\":false},true],[{\"uid\":9,\"time_s\":0,\"position\":[276.6973525942816,176.292,-120.88121537965714],\"angles\":[-109.06037702007364,",
+        "-1.8691273276826053,-28.46322367731301],\"scale\":1.8284981838181997,\"visible\":true,\"intensity\":62.095,\"color\":[0.759552224411659,0.360780537354",
+        "43605,1],\"radius\":727.9,\"inner_cone\":43.66512357094649,\"outer_cone\":41.99965173462172,\"softness\":0.149},false]],\"ph\":2.0,\"seq\":116},\"w\":",
+        "[116,2.0,{\"duration_s\":6.29,\"loop\":false,\"clips\":[{\"uid\":7,\"clip_id\":2372966489,\"start_s\":7.7615,\"duration_s\":4.0,\"trim_in_s\":2.244,\"",
+        "speed\":0.6,\"loop\":true,\"in_place\":true,\"mask\":\"head\",\"weight\":0.78},{\"uid\":5,\"clip_id\":2364868378,\"start_s\":3.087,\"duration_s\":3.0,",
+        "\"trim_in_s\":0.5,\"speed\":0.37,\"loop\":false,\"in_place\":false},{\"uid\":5,\"clip_id\":1937692726,\"start_s\":7.4706,\"duration_s\":0.7259,\"trim_",
+        "in_s\":2.1901,\"speed\":2.0,\"loop\":true,\"in_place\":false,\"mask\":\"upper\",\"weight\":0.06},{\"uid\":7,\"clip_id\":2725450098,\"start_s\":6.095,",
+        "\"duration_s\":2.6674,\"trim_in_s\":0.7188,\"speed\":0.71,\"loop\":true,\"in_place\":false,\"mask\":\"head\"}],\"poses\":[{\"uid\":3,\"time_s\":3.89,",
+        "\"easing\":\"linear\",\"pose\":{\"face\":{\"eye_yaw\":-1,\"eye_pitch\":-1,\"brows\":93},\"face_lr\":{\"squint_delta\":39,\"cheek_l\":65,\"cheek_r\":86",
+        "},\"controls\":{\"head_pitch\":-45.0,\"arm_r_swing\":74.55999755859375,\"elbow_l\":36.423255920410156,\"knee_r\":18.799999237060547},\"bones\":{\"b269",
+        "4bc3\":[144.74148559570312,-153.5,-86.58039093017578],\"bcc1ca29\":[99.0,-58.0,-25.223697662353516],\"bd6a1fc0\":[65.40255737304688,59.33100128173828,",
+        "73.32115173339844],\"c06a2479\":[-139.5108642578125,92.57794189453125,-53.39850997924805],\"d4b652a1\":[95.87879943847656,-87.56999969482422,117.80000",
+        "305175781]}}},{\"uid\":5,\"time_s\":9.0,\"easing\":\"step\",\"pose\":{\"extras\":{\"tail_sway\":79},\"ik\":{\"arm_l\":{\"target\":[18.14,-56.465,-32.5",
+        "],\"roll\":-21.9},\"leg_r\":{\"target\":[24.5562,-34.7514,6.0241],\"roll\":-116.9},\"pelvis_z\":36.6},\"controls\":{\"head_pitch\":6.818365097045898,",
+        "\"spine_twist\":21.88912582397461},\"bones\":{\"bd6a1fc0\":[-26.85643768310547,147.21527099609375,-90.96363067626953],\"be6a2153\":[44.73230743408203,",
+        "-9.0,-115.07508087158203]}}}],\"moves\":[{\"uid\":3,\"time_s\":8.8166,\"easing\":\"smooth\",\"position\":[-15.63,461.7834,210.6645],\"angles\":[177.79",
+        "37,-191.487,-374.0],\"scale\":17.5,\"visible\":true,\"bezier\":[1.0,0.7559,1.0,0.3858]},{\"uid\":3,\"time_s\":5.4771,\"easing\":\"smooth\",\"position",
+        "\":[-283.7999,125.409,400.9967],\"angles\":[-206.9058,28.2,-232.7],\"scale\":2.2213,\"visible\":true,\"bezier\":[0.8504,0.9528,0.9134,0.0]},{\"uid\":9",
+        ",\"time_s\":9.5818,\"easing\":\"step\",\"position\":[-107.288,370.9911,385.29],\"angles\":[-0.7764,-35.3,-254.11],\"scale\":3.8,\"visible\":true,\"int",
+        "ensity\":15.4148,\"color\":[0.1066,0.8622,0.4581],\"radius\":15335.4297,\"inner_cone\":66.4302,\"outer_cone\":80.0,\"softness\":0.7973}]}]}",
+    ], "")
+}
+
+/// case_cues returns one "cues" operation with the reference's result.
+priv fn case_cues() -> str {
+    std.text.join([
+        "{\"op\":\"cues\",\"t\":{\"duration_s\":9.315,\"loop\":true,\"moves\":[{\"uid\":9,\"time_s\":8.7524,\"easing\":\"smooth\",\"position\":[-325.0391,-487.",
+        "61,-160.8807],\"angles\":[-75.9676,-391.5505,319.1588],\"scale\":9.0,\"intensity\":44.02,\"color\":[0.6,0.6,0.6153],\"radius\":6610.9883,\"inner_cone",
+        "\":40.5193,\"outer_cone\":23.0,\"softness\":0.0016,\"bezier\":[0.1575,0.8583,0.1339,-0.0157]},{\"uid\":5,\"time_s\":5.4965,\"easing\":\"smooth\",\"pos",
+        "ition\":[-422.937,-62.0893,-420.6],\"angles\":[76.7655,283.3677,-294.291],\"scale\":4.468}],\"fx\":[{\"id\":1,\"path\":\"particles/ui/hud_aoe_FX-ring2",
+        ".vpcf\",\"name\":\"HUD AOE FX Ring2\",\"start_s\":7.1171,\"duration_s\":2.7286,\"uid\":9,\"anchor\":\"origin\",\"position\":[-527.0,434.0,16.6439],\"a",
+        "ngles\":[-282.2183,-26.0,32.1671],\"scale\":5.5095,\"cp1_radius\":1691.3,\"track\":1},{\"id\":2,\"path\":\"particles/abilities/dynamo/dynamo_singulari",
+        "ty.vpcf\",\"name\":\"Boom é\",\"start_s\":2.8149,\"duration_s\":5.35,\"uid\":9,\"anchor\":\"muzzle_r\",\"position\":[-177.0,-405.586,40.175],\"angles",
+        "\":[204.3265,152.976,-211.4385],\"scale\":8.959,\"cp1_radius\":1592.6494},{\"id\":3,\"path\":\"particles/x/_.vpcf\",\"name\":\"_\",\"start_s\":0.07,\"",
+        "duration_s\":1.2185,\"uid\":11,\"anchor\":\"chest\",\"position\":[-45.1329,-524.0,-212.7033],\"angles\":[-2.8844,-195.0,158.0],\"scale\":2.607,\"cp1_r",
+        "adius\":767.0}]},\"a\":{\"cues\":[]},\"w\":{\"duration_s\":9.315,\"loop\":true,\"moves\":[{\"uid\":9,\"time_s\":8.7524,\"easing\":\"smooth\",\"positio",
+        "n\":[-325.0391,-487.61,-160.8807],\"angles\":[-75.9676,-391.5505,319.1588],\"scale\":9.0,\"intensity\":44.02,\"color\":[0.6,0.6,0.6153],\"radius\":661",
+        "0.9883,\"inner_cone\":40.5193,\"outer_cone\":23.0,\"softness\":0.0016,\"bezier\":[0.1575,0.8583,0.1339,-0.0157]},{\"uid\":5,\"time_s\":5.4965,\"easing",
+        "\":\"smooth\",\"position\":[-422.937,-62.0893,-420.6],\"angles\":[76.7655,283.3677,-294.291],\"scale\":4.468}]}}",
+    ], "")
+}
+
+/// case_plan returns one "plan" operation with the reference's result.
+priv fn case_plan() -> str {
+    std.text.join([
+        "{\"op\":\"plan\",\"t\":{\"duration_s\":15.0,\"loop\":true,\"clips\":[{\"uid\":3,\"clip_id\":2267315109,\"start_s\":11.7285,\"duration_s\":0.5834,\"tri",
+        "m_in_s\":1.5457,\"speed\":1.8,\"loop\":true,\"in_place\":true},{\"uid\":5,\"clip_id\":2306521326,\"start_s\":3.0,\"duration_s\":4.9414,\"trim_in_s\":2",
+        ".2,\"speed\":0.92,\"loop\":false,\"in_place\":false,\"mask\":\"upper\"},{\"uid\":5,\"clip_id\":2602041214,\"path\":\"models/heroes/a9.vnmclip_c\",\"st",
+        "art_s\":0.3331,\"duration_s\":1.0,\"trim_in_s\":0.8938,\"speed\":1.26,\"loop\":true,\"in_place\":true,\"mask\":\"arms\",\"weight\":0.0},{\"uid\":7,\"c",
+        "lip_id\":1527126994,\"start_s\":8.7713,\"duration_s\":4.8465,\"trim_in_s\":2.7733,\"speed\":1.5,\"loop\":true,\"in_place\":true},{\"uid\":5,\"clip_id",
+        "\":2602041214,\"path\":\"models/heroes/a9.vnmclip_c\",\"start_s\":11.2266,\"duration_s\":1.9764,\"trim_in_s\":0.2425,\"speed\":1.0,\"loop\":false,\"in",
+        "_place\":true,\"mask\":\"arms\"},{\"uid\":3,\"clip_id\":2375381375,\"path\":\"models/heroes/a6.vnmclip_c\",\"start_s\":1.9138,\"duration_s\":4.9119,\"",
+        "trim_in_s\":1.093,\"speed\":1.9,\"loop\":true,\"in_place\":true,\"additive\":true,\"additive_ref\":\"identity\",\"weight\":0.52},{\"uid\":5,\"clip_id",
+        "\":1100387472,\"start_s\":4.7715,\"duration_s\":1.4439,\"trim_in_s\":2.3993,\"speed\":0.26,\"loop\":false,\"in_place\":false,\"weight\":0.58},{\"uid\"",
+        ":5,\"clip_id\":4250210304,\"start_s\":9.0,\"duration_s\":5.0,\"trim_in_s\":0.4524,\"speed\":0.76,\"loop\":true,\"in_place\":true,\"weight\":0.1}]},\"a",
+        "\":{\"uid\":3,\"len\":5.211,\"blend\":0.8937334832350106,\"t\":6.6},\"w\":[5.932,5.211,0.8936999999999999,15.0,5]}",
+    ], "")
+}
+
+/// case_paste returns one "paste" operation with the reference's result.
+priv fn case_paste() -> str {
+    std.text.join([
+        "{\"op\":\"paste\",\"t\":{\"duration_s\":8.803,\"loop\":true,\"clips\":[{\"uid\":7,\"clip_id\":4123127166,\"start_s\":2.0,\"duration_s\":3.8104,\"trim_",
+        "in_s\":0.6743,\"speed\":0.72,\"loop\":true,\"in_place\":false,\"mask\":\"lower\"}]},\"a\":{\"items\":[[\"clips\",{\"uid\":7,\"clip_id\":4123127166,\"s",
+        "tart_s\":2.0,\"duration_s\":3.8104,\"trim_in_s\":0.6743,\"speed\":0.72,\"loop\":true,\"in_place\":false,\"mask\":\"lower\"}]],\"o\":-0.76,\"grow\":fal",
+        "se},\"w\":{\"duration_s\":8.803,\"loop\":true,\"clips\":[{\"uid\":7,\"clip_id\":4123127166,\"start_s\":2.0,\"duration_s\":3.8104,\"trim_in_s\":0.6743,",
+        "\"speed\":0.72,\"loop\":true,\"in_place\":false,\"mask\":\"lower\"},{\"uid\":7,\"clip_id\":4123127166,\"start_s\":1.24,\"duration_s\":3.8104,\"trim_in",
+        "_s\":0.6743,\"speed\":0.72,\"loop\":true,\"in_place\":false,\"mask\":\"lower\"}]}}",
+    ], "")
+}
+
+/// case_retime returns one "retime" operation with the reference's result.
+priv fn case_retime() -> str {
+    std.text.join([
+        "{\"op\":\"retime\",\"t\":{\"duration_s\":4.6534,\"loop\":true,\"clips\":[{\"uid\":7,\"clip_id\":2642609035,\"start_s\":4.736,\"duration_s\":4.4984,\"t",
+        "rim_in_s\":2.7811,\"speed\":1.78,\"loop\":true,\"in_place\":false,\"weight\":0.0},{\"uid\":3,\"clip_id\":1805674913,\"start_s\":2.0203,\"duration_s\":",
+        "1.2045,\"trim_in_s\":1.79,\"speed\":1.12,\"loop\":false,\"in_place\":true},{\"uid\":7,\"clip_id\":4180067262,\"start_s\":0.8034,\"duration_s\":0.5354,",
+        "\"trim_in_s\":2.6573,\"speed\":0.28,\"loop\":true,\"in_place\":true,\"additive\":true,\"weight\":0.3}],\"moves\":[{\"uid\":7,\"time_s\":1.9323,\"easin",
+        "g\":\"smooth\",\"position\":[314.0829,409.8954,-203.4648],\"angles\":[-252.9249,-331.8081,20.8148],\"scale\":19.8274},{\"uid\":9,\"time_s\":5.755,\"ea",
+        "sing\":\"smooth\",\"position\":[-474.4151,493.7008,303.2304],\"angles\":[-49.2731,-248.8874,-98.9],\"scale\":7.0,\"visible\":true,\"intensity\":93.515",
+        "5,\"color\":[0.731,1.0,0.8434]},{\"uid\":3,\"time_s\":4.3149,\"easing\":\"linear\",\"position\":[-442.0,-436.7719,15.5076],\"angles\":[-124.3,-138.114",
+        "9,5.7344],\"scale\":18.7109},{\"uid\":9,\"time_s\":0.5429,\"easing\":\"step\",\"position\":[-278.478,450.8607,304.222],\"angles\":[-214.26,-87.07,-262",
+        ".0],\"scale\":6.396,\"intensity\":76.1421,\"color\":[0.7949,0.4676,0.3426],\"radius\":10831.088,\"inner_cone\":31.34,\"outer_cone\":39.6233,\"softness",
+        "\":0.153},{\"uid\":9,\"time_s\":10.6871,\"easing\":\"smooth\",\"position\":[106.0375,309.6127,-184.7007],\"angles\":[378.3129,-284.0,-194.0237],\"scal",
+        "e\":0.582,\"visible\":false,\"bezier\":[0.189,1.2047,0.3228,-0.0866]},{\"uid\":3,\"time_s\":1.0772,\"easing\":\"linear\",\"position\":[-492.0002,-370.",
+        "6,152.2371],\"angles\":[282.6706,-75.0273,78.5191],\"scale\":4.3175}],\"fx\":[{\"id\":1,\"path\":\"particles/x/_.vpcf\",\"name\":\"Boom é\",\"start_s",
+        "\":6.0,\"duration_s\":1.218,\"uid\":3,\"anchor\":\"origin\",\"position\":[776.0,722.9296,-507.2976],\"angles\":[-175.0,-168.0512,-296.37],\"scale\":5.",
+        "0,\"cp1_radius\":1718.1461,\"cp_tracks\":{\"2\":{\"interp\":\"cubic\",\"target_uid\":3,\"target_anchor\":\"chest\",\"keys\":[{\"t\":3.456,\"value\":[-",
+        "2.0012,-5.0,-4.823]},{\"t\":6.7082,\"value\":[7.4962,0.47,-3.0]}]},\"3\":{\"interp\":\"cubic\",\"target_uid\":9,\"target_anchor\":\"origin\",\"keys\":",
+        "[]}}},{\"id\":2,\"path\":\"particles/abilities/dynamo/dynamo_singularity.vpcf\",\"name\":\"Dynamo Singularity\",\"start_s\":9.0,\"duration_s\":1.0,\"u",
+        "id\":0,\"anchor\":\"origin\",\"position\":[739.0,263.5364,-174.8],\"angles\":[-80.1552,254.0,-162.0],\"scale\":8.019,\"cp1_radius\":1717.0632},{\"id\"",
+        ":3,\"path\":\"particles/x/_.vpcf\",\"name\":\"Boom é\",\"start_s\":3.82,\"duration_s\":3.9919,\"uid\":0,\"anchor\":\"origin\",\"position\":[728.2638,-",
+        "701.8695,872.096],\"angles\":[117.3103,-266.0619,-278.5217],\"scale\":8.7494,\"cp1_radius\":985.7869}]},\"a\":{\"v\":0.3799570462727081},\"w\":{\"dura",
+        "tion_s\":1.7681,\"loop\":true,\"clips\":[{\"uid\":7,\"clip_id\":2642609035,\"start_s\":1.7995,\"duration_s\":1.7092,\"trim_in_s\":2.7811,\"speed\":1.7",
+        "8,\"loop\":true,\"in_place\":false,\"weight\":0.0},{\"uid\":3,\"clip_id\":1805674913,\"start_s\":0.7676,\"duration_s\":0.4577,\"trim_in_s\":1.79,\"spe",
+        "ed\":1.12,\"loop\":false,\"in_place\":true},{\"uid\":7,\"clip_id\":4180067262,\"start_s\":0.3053,\"duration_s\":0.2034,\"trim_in_s\":2.6573,\"speed\":",
+        "0.28,\"loop\":true,\"in_place\":true,\"additive\":true,\"weight\":0.3}],\"moves\":[{\"uid\":7,\"time_s\":0.7342,\"easing\":\"smooth\",\"position\":[31",
+        "4.0829,409.8954,-203.4648],\"angles\":[-252.9249,-331.8081,20.8148],\"scale\":19.8274},{\"uid\":9,\"time_s\":2.1867,\"easing\":\"smooth\",\"position\"",
+        ":[-474.4151,493.7008,303.2304],\"angles\":[-49.2731,-248.8874,-98.9],\"scale\":7.0,\"visible\":true,\"intensity\":93.5155,\"color\":[0.731,1.0,0.8434]",
+        "},{\"uid\":3,\"time_s\":1.6395,\"easing\":\"linear\",\"position\":[-442.0,-436.7719,15.5076],\"angles\":[-124.3,-138.1149,5.7344],\"scale\":18.7109},{",
+        "\"uid\":9,\"time_s\":0.2063,\"easing\":\"step\",\"position\":[-278.478,450.8607,304.222],\"angles\":[-214.26,-87.07,-262.0],\"scale\":6.396,\"intensit",
+        "y\":76.1421,\"color\":[0.7949,0.4676,0.3426],\"radius\":10831.088,\"inner_cone\":31.34,\"outer_cone\":39.6233,\"softness\":0.153},{\"uid\":9,\"time_s",
+        "\":4.0606,\"easing\":\"smooth\",\"position\":[106.0375,309.6127,-184.7007],\"angles\":[378.3129,-284.0,-194.0237],\"scale\":0.582,\"visible\":false,\"",
+        "bezier\":[0.189,1.2047,0.3228,-0.0866]},{\"uid\":3,\"time_s\":0.4093,\"easing\":\"linear\",\"position\":[-492.0002,-370.6,152.2371],\"angles\":[282.67",
+        "06,-75.0273,78.5191],\"scale\":4.3175}],\"fx\":[{\"id\":1,\"path\":\"particles/x/_.vpcf\",\"name\":\"Boom é\",\"start_s\":2.2797,\"duration_s\":0.4628",
+        ",\"uid\":3,\"anchor\":\"origin\",\"position\":[776.0,722.9296,-507.2976],\"angles\":[-175.0,-168.0512,-296.37],\"scale\":5.0,\"cp1_radius\":1718.1461,",
+        "\"cp_tracks\":{\"2\":{\"interp\":\"cubic\",\"target_uid\":3,\"target_anchor\":\"chest\",\"keys\":[{\"t\":1.3131,\"value\":[-2.0012,-5.0,-4.823]},{\"t",
+        "\":2.5488,\"value\":[7.4962,0.47,-3.0]}]},\"3\":{\"interp\":\"cubic\",\"target_uid\":9,\"target_anchor\":\"origin\",\"keys\":[]}}},{\"id\":2,\"path\":",
+        "\"particles/abilities/dynamo/dynamo_singularity.vpcf\",\"name\":\"Dynamo Singularity\",\"start_s\":3.4196,\"duration_s\":0.38,\"uid\":0,\"anchor\":\"o",
+        "rigin\",\"position\":[739.0,263.5364,-174.8],\"angles\":[-80.1552,254.0,-162.0],\"scale\":8.019,\"cp1_radius\":1717.0632},{\"id\":3,\"path\":\"particl",
+        "es/x/_.vpcf\",\"name\":\"Boom é\",\"start_s\":1.4514,\"duration_s\":1.5168,\"uid\":0,\"anchor\":\"origin\",\"position\":[728.2638,-701.8695,872.096],",
+        "\"angles\":[117.3103,-266.0619,-278.5217],\"scale\":8.7494,\"cp1_radius\":985.7869}]}}",
+    ], "")
+}
+
+/// case_reverse returns one "reverse" operation with the reference's result.
+priv fn case_reverse() -> str {
+    std.text.join([
+        "{\"op\":\"reverse\",\"t\":{\"duration_s\":9.07,\"loop\":true,\"moves\":[{\"uid\":9,\"time_s\":1.6005,\"easing\":\"smooth\",\"position\":[-169.57,327.0",
+        ",-451.0],\"angles\":[-55.0,-357.91,-37.015],\"scale\":12.6,\"visible\":true,\"intensity\":89.6,\"color\":[0.8458,1.0,0.3616],\"softness\":0.0,\"bezier",
+        "\":[0.0866,0.0,0.9843,0.9606]},{\"uid\":9,\"time_s\":11.242,\"easing\":\"smooth\",\"position\":[350.0,485.0,-439.7545],\"angles\":[-332.3684,189.634,1",
+        "3.38],\"scale\":16.9305,\"intensity\":32.718,\"color\":[0.75,0.3469,0.7401],\"radius\":8732.8695,\"inner_cone\":72.5056,\"outer_cone\":47.5974,\"softn",
+        "ess\":0.8,\"bezier\":[0.2205,0.1181,0.0,0.4016]},{\"uid\":9,\"time_s\":0.4768,\"easing\":\"smooth\",\"position\":[-223.3666,21.904,-107.134],\"angles",
+        "\":[-34.9,-299.2104,114.2821],\"scale\":17.0574,\"bezier\":[0.0551,1.3307,0.2913,1.0709]}]},\"a\":{\"keys\":[[\"moves\",1],[\"moves\",2],[\"moves\",0]",
+        ",[\"moves\",1]]},\"w\":{\"duration_s\":9.07,\"loop\":true,\"moves\":[{\"uid\":9,\"time_s\":10.1183,\"easing\":\"smooth\",\"position\":[-169.57,327.0,-",
+        "451.0],\"angles\":[-55.0,-357.91,-37.015],\"scale\":12.6,\"visible\":true,\"intensity\":89.6,\"color\":[0.8458,1.0,0.3616],\"softness\":0.0,\"bezier\"",
+        ":[0.0866,0.0,0.9843,0.9606]},{\"uid\":9,\"time_s\":0.4768,\"easing\":\"smooth\",\"position\":[350.0,485.0,-439.7545],\"angles\":[-332.3684,189.634,13.",
+        "38],\"scale\":16.9305,\"intensity\":32.718,\"color\":[0.75,0.3469,0.7401],\"radius\":8732.8695,\"inner_cone\":72.5056,\"outer_cone\":47.5974,\"softnes",
+        "s\":0.8,\"bezier\":[0.2205,0.1181,0.0,0.4016]},{\"uid\":9,\"time_s\":11.242,\"easing\":\"smooth\",\"position\":[-223.3666,21.904,-107.134],\"angles\":",
+        "[-34.9,-299.2104,114.2821],\"scale\":17.0574,\"bezier\":[0.0551,1.3307,0.2913,1.0709]}]}}",
+    ], "")
+}
+
+/// case_scale returns one "scale" operation with the reference's result.
+priv fn case_scale() -> str {
+    std.text.join([
+        "{\"op\":\"scale\",\"t\":{\"duration_s\":15.3956,\"loop\":true,\"poses\":[{\"uid\":3,\"time_s\":0.3271,\"easing\":\"linear\",\"pose\":{\"root_pos\":[8.",
+        "2048,12.6428,10.6892],\"controls\":{\"head_yaw\":-55.99390975504845,\"leg_l_stride\":-58.337,\"head_roll\":-17.391},\"bones\":{\"b2694bc3\":[-18.28339",
+        "8330581264,28.33,102.71132603680508],\"bcc1ca29\":[134.0960457360984,38.11847823440931,-97.6],\"d4b652a1\":[27.809581389672502,59.992,-118.37665903395",
+        "057]}}}],\"moves\":[{\"uid\":7,\"time_s\":9.19,\"easing\":\"smooth\",\"position\":[76.903,26.29,-55.7],\"angles\":[147.1,63.063,3.54],\"scale\":10.3},",
+        "{\"uid\":9,\"time_s\":0.7,\"easing\":\"smooth\",\"position\":[-119.177,142.9,76.4931],\"angles\":[-81.0,-328.09,-284.6493],\"scale\":5.6016},{\"uid\":",
+        "7,\"time_s\":5.3344,\"easing\":\"smooth\",\"position\":[235.0,-392.12,404.6191],\"angles\":[-398.0988,173.3656,121.8821],\"scale\":15.0544,\"visible\"",
+        ":false},{\"uid\":7,\"time_s\":4.98,\"easing\":\"linear\",\"position\":[-475.88,-238.2053,355.0528],\"angles\":[-74.2505,101.7463,209.4725],\"scale\":1",
+        "9.8001},{\"uid\":7,\"time_s\":11.1733,\"easing\":\"smooth\",\"position\":[363.2939,298.4289,297.2572],\"angles\":[68.8,230.362,184.8],\"scale\":9.624,",
+        "\"bezier\":[0.9606,0.9213,0.4803,0.3307]},{\"uid\":9,\"time_s\":9.9226,\"easing\":\"smooth\",\"position\":[-43.0,-335.0233,-198.106],\"angles\":[-235.",
+        "9874,119.619,4.41],\"scale\":19.0594,\"intensity\":5.582,\"color\":[0.1244,0.4221,0.5013],\"softness\":0.548,\"bezier\":[0.0,-0.3622,0.2126,0.1969]}]}",
+        ",\"a\":{\"keys\":[[\"poses\",0],[\"moves\",2],[\"moves\",3],[\"moves\",4]],\"f\":0.34},\"w\":{\"duration_s\":15.3956,\"loop\":true,\"poses\":[{\"uid\"",
+        ":3,\"time_s\":0.3271,\"easing\":\"linear\",\"pose\":{\"root_pos\":[8.2048,12.6428,10.6892],\"controls\":{\"head_yaw\":-55.99390975504845,\"leg_l_strid",
+        "e\":-58.337,\"head_roll\":-17.391},\"bones\":{\"b2694bc3\":[-18.283398330581264,28.33,102.71132603680508],\"bcc1ca29\":[134.0960457360984,38.118478234",
+        "40931,-97.6],\"d4b652a1\":[27.809581389672502,59.992,-118.37665903395057]}}}],\"moves\":[{\"uid\":7,\"time_s\":9.19,\"easing\":\"smooth\",\"position\"",
+        ":[76.903,26.29,-55.7],\"angles\":[147.1,63.063,3.54],\"scale\":10.3},{\"uid\":9,\"time_s\":0.7,\"easing\":\"smooth\",\"position\":[-119.177,142.9,76.4",
+        "931],\"angles\":[-81.0,-328.09,-284.6493],\"scale\":5.6016},{\"uid\":7,\"time_s\":2.0296,\"easing\":\"smooth\",\"position\":[235.0,-392.12,404.6191],",
+        "\"angles\":[-398.0988,173.3656,121.8821],\"scale\":15.0544,\"visible\":false},{\"uid\":7,\"time_s\":1.9091,\"easing\":\"linear\",\"position\":[-475.88",
+        ",-238.2053,355.0528],\"angles\":[-74.2505,101.7463,209.4725],\"scale\":19.8001},{\"uid\":7,\"time_s\":4.0148,\"easing\":\"smooth\",\"position\":[363.2",
+        "939,298.4289,297.2572],\"angles\":[68.8,230.362,184.8],\"scale\":9.624,\"bezier\":[0.9606,0.9213,0.4803,0.3307]},{\"uid\":9,\"time_s\":9.9226,\"easing",
+        "\":\"smooth\",\"position\":[-43.0,-335.0233,-198.106],\"angles\":[-235.9874,119.619,4.41],\"scale\":19.0594,\"intensity\":5.582,\"color\":[0.1244,0.42",
+        "21,0.5013],\"softness\":0.548,\"bezier\":[0.0,-0.3622,0.2126,0.1969]}]}}",
+    ], "")
+}
+
+/// case_channel returns one "channel" operation with the reference's result.
+priv fn case_channel() -> str {
+    std.text.join([
+        "{\"op\":\"channel\",\"t\":{\"duration_s\":1.888,\"loop\":true,\"moves\":[{\"uid\":3,\"time_s\":9.49,\"easing\":\"linear\",\"position\":[155.2548,333.8",
+        "991,266.64],\"angles\":[266.2379,74.885,-181.3217],\"scale\":15.23},{\"uid\":5,\"time_s\":2.5972,\"easing\":\"smooth\",\"position\":[287.2615,352.0,-4",
+        "68.124],\"angles\":[-372.2569,-352.63,11.0413],\"scale\":15.93,\"bezier\":[0.3228,-0.1181,0.5039,0.2835]},{\"uid\":5,\"time_s\":2.5984,\"easing\":\"sm",
+        "ooth\",\"position\":[287.2615,352.0,-468.124],\"angles\":[-372.2569,-352.63,11.0413],\"scale\":15.93,\"bezier\":[0.3228,-0.1181,0.5039,0.2835]}]},\"a",
+        "\":{\"at\":2,\"c\":6,\"v\":-1696669.096},\"w\":{\"duration_s\":1.888,\"loop\":true,\"moves\":[{\"uid\":3,\"time_s\":9.49,\"easing\":\"linear\",\"posit",
+        "ion\":[155.2548,333.8991,266.64],\"angles\":[266.2379,74.885,-181.3217],\"scale\":15.23},{\"uid\":5,\"time_s\":2.5972,\"easing\":\"smooth\",\"position",
+        "\":[287.2615,352.0,-468.124],\"angles\":[-372.2569,-352.63,11.0413],\"scale\":15.93,\"bezier\":[0.3228,-0.1181,0.5039,0.2835]},{\"uid\":5,\"time_s\":2",
+        ".5984,\"easing\":\"smooth\",\"position\":[287.2615,352.0,-468.124],\"angles\":[-372.2569,-352.63,11.0413],\"scale\":0.05,\"bezier\":[0.3228,-0.1181,0.",
+        "5039,0.2835]}]}}",
+    ], "")
+}
+
+/// case_bezier returns one "bezier" operation with the reference's result.
+priv fn case_bezier() -> str {
+    std.text.join([
+        "{\"op\":\"bezier\",\"t\":{\"duration_s\":15.0,\"loop\":true,\"moves\":[{\"uid\":3,\"time_s\":4.7176,\"easing\":\"linear\",\"position\":[-341.2077,344.",
+        "7,490.0],\"angles\":[37.487,386.2688,234.642],\"scale\":18.2,\"visible\":true},{\"uid\":3,\"time_s\":8.4225,\"easing\":\"smooth\",\"position\":[-258.2",
+        "756,-480.8935,-420.4672],\"angles\":[342.1,-198.4795,85.972],\"scale\":9.9842,\"bezier\":[0.0157,1.1969,0.1969,1.0709]}],\"constraints\":[{\"id\":1,\"",
+        "slave_uid\":11,\"target_uid\":7,\"kind\":\"parent\",\"target_anchor\":\"origin\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0.",
+        "0],\"offset_rot\":[0.0,0.0,0.0],\"muted\":false}]},\"a\":{\"key\":[\"moves\",1],\"h\":[1.079072832486549,0.12,1.0,1.1]},\"w\":{\"duration_s\":15.0,\"l",
+        "oop\":true,\"moves\":[{\"uid\":3,\"time_s\":4.7176,\"easing\":\"linear\",\"position\":[-341.2077,344.7,490.0],\"angles\":[37.487,386.2688,234.642],\"s",
+        "cale\":18.2,\"visible\":true},{\"uid\":3,\"time_s\":8.4225,\"easing\":\"smooth\",\"position\":[-258.2756,-480.8935,-420.4672],\"angles\":[342.1,-198.4",
+        "795,85.972],\"scale\":9.9842,\"bezier\":[1.0,0.1181,1.0,1.1024]}],\"constraints\":[{\"id\":1,\"slave_uid\":11,\"target_uid\":7,\"kind\":\"parent\",\"t",
+        "arget_anchor\":\"origin\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\":[0.0,0.0,0.0],\"muted\":false}]}}",
+    ], "")
+}
+
+/// case_look returns one "look" operation with the reference's result.
+priv fn case_look() -> str {
+    std.text.join([
+        "{\"op\":\"look\",\"t\":{\"duration_s\":13.2149,\"loop\":false,\"clips\":[{\"uid\":5,\"clip_id\":2102546612,\"start_s\":4.1523,\"duration_s\":0.9002,\"",
+        "trim_in_s\":2.3,\"speed\":0.76,\"loop\":true,\"in_place\":true,\"mask\":\"upper\"},{\"uid\":3,\"clip_id\":2335100403,\"start_s\":10.79,\"duration_s\":",
+        "1.65,\"trim_in_s\":1.862,\"speed\":1.0,\"loop\":true,\"in_place\":true,\"mask\":\"upper\",\"weight\":0.63},{\"uid\":3,\"clip_id\":2815401161,\"start_s",
+        "\":1.02,\"duration_s\":4.3261,\"trim_in_s\":0.6236,\"speed\":1.35,\"loop\":true,\"in_place\":true}],\"moves\":[{\"uid\":5,\"time_s\":4.8034,\"easing\"",
+        ":\"smooth\",\"position\":[-424.8108,-439.7567,-30.3],\"angles\":[-5.8,68.6284,-44.955],\"scale\":15.9,\"visible\":false},{\"uid\":9,\"time_s\":2.4693,",
+        "\"easing\":\"smooth\",\"position\":[474.9084,-485.0,-424.432],\"angles\":[-26.8,118.6458,376.1849],\"scale\":2.8101,\"visible\":false,\"intensity\":43",
+        ".4095,\"color\":[0.75,1.0,0.3277],\"softness\":0.5605,\"bezier\":[0.3386,0.4961,0.2283,-0.4016]},{\"uid\":9,\"time_s\":9.775,\"easing\":\"step\",\"pos",
+        "ition\":[418.84,394.7004,286.0],\"angles\":[-296.478,70.3137,49.7705],\"scale\":13.1,\"visible\":false,\"intensity\":36.8149,\"color\":[0.6285,0.6106,",
+        "0.44],\"radius\":14673.4336,\"inner_cone\":9.02,\"outer_cone\":70.3271}]},\"a\":{\"uid\":9,\"ts\":[7.695533639979066,15.206736554657393,15.71,2.4693]}",
+        ",\"w\":[{\"position\":[445.56891610732464,-24.67019361743769,-52.67699681030439],\"angles\":[20.463714751165053,93.35456876370337,393.7595796809939],",
+        "\"scale\":8.19460098999151,\"visible\":false,\"intensity\":39.95867635461977,\"color\":[0.6864214549914024,0.7962346878489884,0.3864643671149425],\"ra",
+        "dius\":14673.4336,\"inner_cone\":9.02,\"outer_cone\":70.3271,\"softness\":0.5605},{\"position\":[418.84,394.7004,286.0],\"angles\":[-296.478,70.3137,4",
+        "9.7705],\"scale\":13.1,\"visible\":false,\"intensity\":36.8149,\"color\":[0.6285,0.6106,0.44],\"radius\":14673.4336,\"inner_cone\":9.02,\"outer_cone\"",
+        ":70.3271},{\"position\":[418.84,394.7004,286.0],\"angles\":[-296.478,70.3137,49.7705],\"scale\":13.1,\"visible\":false,\"intensity\":36.8149,\"color\"",
+        ":[0.6285,0.6106,0.44],\"radius\":14673.4336,\"inner_cone\":9.02,\"outer_cone\":70.3271},{\"position\":[474.9084,-485.0,-424.432],\"angles\":[-26.8,118",
+        ".6458,376.1849],\"scale\":2.8101,\"visible\":false,\"intensity\":43.4095,\"color\":[0.75,1.0,0.3277],\"radius\":14673.4336,\"inner_cone\":9.02,\"outer",
+        "_cone\":70.3271,\"softness\":0.5605}]}",
+    ], "")
+}
+
+/// case_poseat returns one "poseat" operation with the reference's result.
+priv fn case_poseat() -> str {
+    std.text.join([
+        "{\"op\":\"poseat\",\"t\":{\"duration_s\":15.0,\"loop\":false,\"clips\":[{\"uid\":3,\"clip_id\":2829950806,\"path\":\"models/heroes/a1.vnmclip_c\",\"st",
+        "art_s\":5.0278,\"duration_s\":5.9142,\"trim_in_s\":0.0,\"speed\":1.46,\"loop\":true,\"in_place\":true,\"additive\":true,\"additive_ref\":\"identity\"}",
+        ",{\"uid\":5,\"clip_id\":3421924972,\"start_s\":8.0912,\"duration_s\":3.7717,\"trim_in_s\":0.7233,\"speed\":1.14,\"loop\":true,\"in_place\":false},{\"u",
+        "id\":3,\"clip_id\":3058933310,\"start_s\":3.9641,\"duration_s\":0.463,\"trim_in_s\":2.2,\"speed\":1.77,\"loop\":true,\"in_place\":true,\"weight\":0.4}",
+        "],\"poses\":[{\"uid\":7,\"time_s\":6.4422,\"easing\":\"smooth\",\"pose\":{\"face\":{\"head_follow\":47,\"eye_pitch\":-27,\"blink\":100,\"smile\":-90},",
+        "\"extras\":{\"tail_sway\":-76},\"root_rot\":[97.2134,-93.9287,-63.0627],\"controls\":{\"arm_r_swing\":5.8},\"bones\":{\"c06a2479\":[100.28049151786598",
+        ",60.34768211034512,47.52],\"d4b652a1\":[-93.74,-97.0,-89.76]}},\"bezier\":[0.2992,-0.2362,0.5118,-0.1024]},{\"uid\":3,\"time_s\":11.1057,\"easing\":\"",
+        "linear\",\"pose\":{\"ik\":{\"arm_r\":{\"target\":[56.359,20.1228,16.43],\"roll\":-70.2},\"pelvis_z\":-5.3,\"stretch\":true},\"root_pos\":[11.0275,48.2",
+        "255,-31.4604],\"controls\":{\"arm_r_raise\":-25.33,\"head_roll\":25.964217832874283},\"bones\":{\"bd6a1fc0\":[-57.11586963509433,46.98,-169.6516918475",
+        "1207],\"c06a2479\":[-4.4,64.94975228830324,177.94134780955676],\"f3d10e4c\":[88.29764177978757,-8.912618104341504,-167.2814746425629]}},\"cloth\":{\"e",
+        "nabled\":true,\"freeze\":false,\"tails\":true,\"stiffness\":0.92,\"damping\":0.53,\"gravity\":0.74,\"wind\":1.08}},{\"uid\":3,\"time_s\":4.561,\"easin",
+        "g\":\"smooth\",\"pose\":{\"face_expr\":{\"squint\":-72,\"tongue\":99},\"face_lr\":{\"smile_delta\":-84,\"upper_lip\":-45,\"lower_lip\":5},\"ik\":{\"ar",
+        "m_r\":{\"target\":[-39.4,-9.1259,-56.575],\"roll\":-24.5},\"pelvis_z\":-4.9},\"root_pos\":[10.0,9.35,-7.0],\"controls\":{\"leg_l_stride\":6.6473480823",
+        "123055},\"bones\":{\"b2694bc3\":[100.61194820641833,120.33,-152.33934414233005]}}}]},\"a\":{\"uid\":3,\"ts\":[15.270146473001414,2.34,6.02227192196202",
+        "6,3.9641]},\"w\":[{\"ik\":{\"arm_r\":{\"target\":[56.359,20.1228,16.43],\"roll\":-70.2},\"pelvis_z\":-5.3,\"stretch\":true},\"root_pos\":[11.0275,48.2",
+        "255,-31.4604],\"controls\":{\"arm_r_raise\":-25.33,\"head_roll\":25.964217832874283},\"bones\":{\"bd6a1fc0\":[-57.11586963509433,46.98,-169.6516918475",
+        "1207],\"c06a2479\":[-4.4,64.94975228830324,177.94134780955676],\"f3d10e4c\":[88.29764177978757,-8.912618104341504,-167.2814746425629]}},{\"face_expr\"",
+        ":{\"squint\":-72,\"tongue\":99},\"face_lr\":{\"smile_delta\":-84,\"upper_lip\":-45,\"lower_lip\":5},\"ik\":{\"arm_r\":{\"target\":[-39.4,-9.1259,-56.5",
+        "75],\"roll\":-24.5},\"pelvis_z\":-4.9},\"root_pos\":[10.0,9.35,-7.0],\"controls\":{\"leg_l_stride\":6.6473480823123055},\"bones\":{\"b2694bc3\":[100.6",
+        "1194820641833,120.33,-152.33934414233005]}},{\"face_expr\":{\"squint\":-63,\"tongue\":86},\"face_lr\":{\"smile_delta\":-73,\"upper_lip\":-39,\"lower_l",
+        "ip\":4},\"ik\":{\"arm_r\":{\"target\":[-27.2104,-5.4027,-47.2819],\"roll\":-30.3},\"pelvis_z\":-5.0},\"root_pos\":[10.1308,14.2986,-10.1137],\"control",
+        "s\":{\"arm_r_raise\":-3.2243704307302568,\"leg_l_stride\":5.801177036146523,\"head_roll\":3.3051028913288225},\"bones\":{\"b2694bc3\":[68.401963344564",
+        "89,-46.51398491921194,32.329204439393685],\"bd6a1fc0\":[-8.62269920846245,-6.9150892808981315,-15.016912616655498],\"c06a2479\":[-12.164730169910642,1",
+        ".1198288638259857,-19.44710519394154],\"f3d10e4c\":[4.604377854586491,13.970946840286304,-14.431536886358758]}},{\"face_expr\":{\"squint\":-72,\"tongu",
+        "e\":99},\"face_lr\":{\"smile_delta\":-84,\"upper_lip\":-45,\"lower_lip\":5},\"ik\":{\"arm_r\":{\"target\":[-39.4,-9.1259,-56.575],\"roll\":-24.5},\"pe",
+        "lvis_z\":-4.9},\"root_pos\":[10.0,9.35,-7.0],\"controls\":{\"leg_l_stride\":6.6473480823123055},\"bones\":{\"b2694bc3\":[100.61194820641833,120.33,-15",
+        "2.33934414233005]}}]}",
+    ], "")
+}
+
+/// case_chain returns one "chain" operation with the reference's result.
+priv fn case_chain() -> str {
+    std.text.join([
+        "{\"op\":\"chain\",\"t\":{\"duration_s\":15.0,\"loop\":false,\"clips\":[{\"uid\":7,\"clip_id\":551211086,\"start_s\":6.4384,\"duration_s\":4.9234,\"tri",
+        "m_in_s\":2.76,\"speed\":1.57,\"loop\":true,\"in_place\":true,\"mask\":\"arms\"},{\"uid\":7,\"clip_id\":2203900486,\"start_s\":6.2542,\"duration_s\":1.",
+        "1218,\"trim_in_s\":2.47,\"speed\":1.04,\"loop\":true,\"in_place\":true,\"mask\":\"arms\",\"additive\":true,\"weight\":0.15}],\"moves\":[{\"uid\":5,\"t",
+        "ime_s\":9.2986,\"easing\":\"linear\",\"position\":[-247.5731,-230.1744,-109.693],\"angles\":[309.22,-390.9,1.7282],\"scale\":6.0799},{\"uid\":5,\"time",
+        "_s\":9.2998,\"easing\":\"linear\",\"position\":[-247.5731,-230.1744,-109.693],\"angles\":[309.22,-390.9,1.7282],\"scale\":6.0799}]},\"a\":{\"strip\":{",
+        "\"uid\":3,\"clip_id\":77,\"duration_s\":5.421},\"blend\":1.0708061000183016,\"t\":7.31},\"w\":[{\"duration_s\":15.0,\"loop\":false,\"clips\":[{\"uid\"",
+        ":7,\"clip_id\":551211086,\"start_s\":6.4384,\"duration_s\":4.9234,\"trim_in_s\":2.76,\"speed\":1.57,\"loop\":true,\"in_place\":true,\"mask\":\"arms\"}",
+        ",{\"uid\":7,\"clip_id\":2203900486,\"start_s\":6.2542,\"duration_s\":1.1218,\"trim_in_s\":2.47,\"speed\":1.04,\"loop\":true,\"in_place\":true,\"mask\"",
+        ":\"arms\",\"additive\":true,\"weight\":0.15},{\"uid\":3,\"clip_id\":77,\"start_s\":7.31,\"duration_s\":5.421,\"trim_in_s\":0.0,\"speed\":1.0,\"loop\":",
+        "true,\"in_place\":true}],\"moves\":[{\"uid\":5,\"time_s\":9.2986,\"easing\":\"linear\",\"position\":[-247.5731,-230.1744,-109.693],\"angles\":[309.22,",
+        "-390.9,1.7282],\"scale\":6.0799},{\"uid\":5,\"time_s\":9.2998,\"easing\":\"linear\",\"position\":[-247.5731,-230.1744,-109.693],\"angles\":[309.22,-39",
+        "0.9,1.7282],\"scale\":6.0799}]},2]}",
+    ], "")
+}
+
+/// case_cons returns one "cons" operation with the reference's result.
+priv fn case_cons() -> str {
+    std.text.join([
+        "{\"op\":\"cons\",\"t\":{},\"a\":{\"cons\":[{\"id\":1,\"slave_uid\":5,\"target_uid\":11,\"kind\":\"orient\"},{\"id\":2,\"slave_uid\":5,\"target_uid\":1",
+        "1,\"kind\":\"parent\"},{\"id\":3,\"slave_uid\":5,\"target_uid\":11,\"kind\":\"point\"},{\"id\":4,\"slave_uid\":3,\"target_uid\":11,\"kind\":\"parent\"",
+        "}]},\"w\":{\"duration_s\":15.0,\"loop\":true,\"constraints\":[{\"id\":1,\"slave_uid\":5,\"target_uid\":11,\"kind\":\"orient\",\"target_anchor\":\"orig",
+        "in\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\":[0.0,0.0,0.0],\"muted\":false},{\"id\":2,\"slave_uid\":5,",
+        "\"target_uid\":11,\"kind\":\"parent\",\"target_anchor\":\"origin\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_ro",
+        "t\":[0.0,0.0,0.0],\"muted\":false},{\"id\":3,\"slave_uid\":5,\"target_uid\":11,\"kind\":\"point\",\"target_anchor\":\"origin\",\"influence\":1.0,\"mai",
+        "ntain_offset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\":[0.0,0.0,0.0],\"muted\":false},{\"id\":4,\"slave_uid\":3,\"target_uid\":11,\"kind\":\"",
+        "parent\",\"target_anchor\":\"origin\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\":[0.0,0.0,0.0],\"muted\":f",
+        "alse}]}}",
+    ], "")
+}
+
+/// case_space returns one "space" operation with the reference's result.
+priv fn case_space() -> str {
+    std.text.join([
+        "{\"op\":\"space\",\"t\":{\"duration_s\":3.0,\"loop\":false,\"moves\":[{\"uid\":9,\"time_s\":3.2009,\"easing\":\"linear\",\"position\":[217.1111,371.36",
+        "5,-328.971],\"angles\":[279.601,-206.5107,130.1],\"scale\":9.77,\"intensity\":31.4643,\"color\":[0.6,0.4207,0.03],\"radius\":9378.8621,\"inner_cone\":",
+        "80.0,\"outer_cone\":80.5,\"softness\":0.0},{\"uid\":9,\"time_s\":9.6671,\"easing\":\"linear\",\"position\":[-467.8879,-324.1196,-439.3355],\"angles\":",
+        "[346.0,-236.6,224.15],\"scale\":14.7957,\"intensity\":72.8,\"color\":[0.8921,0.5708,0.1471],\"radius\":14210.0041,\"inner_cone\":42.935,\"outer_cone\"",
+        ":68.5561,\"softness\":0.3481},{\"uid\":5,\"time_s\":10.2727,\"easing\":\"step\",\"position\":[180.5,-483.736,-41.9401],\"angles\":[96.9,80.1606,-359.6",
+        "037],\"scale\":2.0,\"visible\":true},{\"uid\":3,\"time_s\":3.0,\"easing\":\"smooth\",\"position\":[441.84,252.667,408.905],\"angles\":[28.2,82.367,98.",
+        "872],\"scale\":6.1926,\"visible\":true},{\"uid\":9,\"time_s\":8.82,\"easing\":\"smooth\",\"position\":[360.01,-372.5806,-157.81],\"angles\":[216.65,20",
+        "8.7309,-279.7348],\"scale\":6.0,\"intensity\":68.9492,\"color\":[0.3846,0.519,0.7091],\"softness\":0.9975,\"bezier\":[0.5669,0.2205,0.0,0.4961]},{\"ui",
+        "d\":3,\"time_s\":10.4137,\"easing\":\"linear\",\"position\":[-138.8331,-419.9062,385.0447],\"angles\":[-117.078,206.2937,-186.8081],\"scale\":13.1337}",
+        ",{\"uid\":9,\"time_s\":4.2413,\"easing\":\"smooth\",\"position\":[31.6811,379.1,336.0],\"angles\":[-213.791,368.5035,-222.0],\"scale\":10.3453,\"visib",
+        "le\":false,\"intensity\":66.1618,\"color\":[0.4018,0.6788,0.0],\"softness\":0.1218,\"bezier\":[0.0,0.0787,0.9843,-0.2992]}],\"constraints\":[{\"id\":1",
+        ",\"slave_uid\":7,\"target_uid\":3,\"kind\":\"point\",\"target_anchor\":\"origin\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0",
+        ".0],\"offset_rot\":[0.0,0.0,0.0],\"muted\":false}]},\"a\":{\"keys\":[[\"moves\",6],[\"moves\",1],[\"moves\",2],[\"moves\",4],[\"moves\",0],[\"moves\",",
+        "5],[\"moves\",6]]},\"w\":{\"duration_s\":3.0,\"loop\":false,\"moves\":[{\"uid\":9,\"time_s\":3.2009,\"easing\":\"linear\",\"position\":[217.1111,371.3",
+        "65,-328.971],\"angles\":[279.601,-206.5107,130.1],\"scale\":9.77,\"intensity\":31.4643,\"color\":[0.6,0.4207,0.03],\"radius\":9378.8621,\"inner_cone\"",
+        ":80.0,\"outer_cone\":80.5,\"softness\":0.0},{\"uid\":9,\"time_s\":9.6671,\"easing\":\"linear\",\"position\":[-467.8879,-324.1196,-439.3355],\"angles\"",
+        ":[346.0,-236.6,224.15],\"scale\":14.7957,\"intensity\":72.8,\"color\":[0.8921,0.5708,0.1471],\"radius\":14210.0041,\"inner_cone\":42.935,\"outer_cone",
+        "\":68.5561,\"softness\":0.3481},{\"uid\":5,\"time_s\":10.2727,\"easing\":\"step\",\"position\":[180.5,-483.736,-41.9401],\"angles\":[96.9,80.1606,-359",
+        ".6037],\"scale\":2.0,\"visible\":true},{\"uid\":3,\"time_s\":3.0,\"easing\":\"smooth\",\"position\":[441.84,252.667,408.905],\"angles\":[28.2,82.367,9",
+        "8.872],\"scale\":6.1926,\"visible\":true},{\"uid\":9,\"time_s\":7.5117,\"easing\":\"smooth\",\"position\":[360.01,-372.5806,-157.81],\"angles\":[216.6",
+        "5,208.7309,-279.7348],\"scale\":6.0,\"intensity\":68.9492,\"color\":[0.3846,0.519,0.7091],\"softness\":0.9975,\"bezier\":[0.5669,0.2205,0.0,0.4961]},{",
+        "\"uid\":3,\"time_s\":10.4137,\"easing\":\"linear\",\"position\":[-138.8331,-419.9062,385.0447],\"angles\":[-117.078,206.2937,-186.8081],\"scale\":13.1",
+        "337},{\"uid\":9,\"time_s\":5.3563,\"easing\":\"smooth\",\"position\":[31.6811,379.1,336.0],\"angles\":[-213.791,368.5035,-222.0],\"scale\":10.3453,\"v",
+        "isible\":false,\"intensity\":66.1618,\"color\":[0.4018,0.6788,0.0],\"softness\":0.1218,\"bezier\":[0.0,0.0787,0.9843,-0.2992]}],\"constraints\":[{\"id",
+        "\":1,\"slave_uid\":7,\"target_uid\":3,\"kind\":\"point\",\"target_anchor\":\"origin\",\"influence\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0",
+        ".0,0.0],\"offset_rot\":[0.0,0.0,0.0],\"muted\":false}]}}",
+    ], "")
+}
+
+/// case_bake returns one "bake" operation with the reference's result.
+priv fn case_bake() -> str {
+    std.text.join([
+        "{\"op\":\"bake\",\"t\":{\"duration_s\":10.3591,\"loop\":false,\"clips\":[{\"uid\":3,\"clip_id\":1845314332,\"start_s\":4.8972,\"duration_s\":1.6276,\"",
+        "trim_in_s\":2.0,\"speed\":1.23,\"loop\":true,\"in_place\":false,\"mask\":\"upper\"}]},\"a\":{\"at\":0,\"obj\":[{\"uid\":3,\"time_s\":0,\"position\":[-",
+        "405.87309687292736,-336.5470762288651,141.9],\"angles\":[53.0,151.87788943668437,112.83541890928865],\"scale\":1.06,\"visible\":true},true],\"b\":{\"r",
+        "ate\":12.0,\"d\":2.5034332617729866,\"y\":2.5430353535533152}},\"w\":[{\"duration_s\":10.3591,\"loop\":false,\"clips\":[{\"uid\":3,\"clip_id\":1845314",
+        "332,\"start_s\":4.8972,\"duration_s\":1.6276,\"trim_in_s\":2.0,\"speed\":1.23,\"loop\":true,\"in_place\":true,\"mask\":\"upper\"}],\"moves\":[{\"uid\"",
+        ":3,\"time_s\":4.8972,\"easing\":\"smooth\",\"position\":[-405.873,-336.547,141.9],\"angles\":[53.0,151.878,112.835],\"scale\":1.06,\"visible\":true},{",
+        "\"uid\":3,\"time_s\":5.711,\"easing\":\"smooth\",\"position\":[-437.094,-349.944,141.9],\"angles\":[53.0,151.878,112.835],\"scale\":1.06,\"visible\":t",
+        "rue},{\"uid\":3,\"time_s\":6.5248,\"easing\":\"smooth\",\"position\":[-473.321,-372.707,141.9],\"angles\":[53.0,151.878,112.835],\"scale\":1.06,\"visi",
+        "ble\":true}]},3]}",
+    ], "")
+}
+
+/// case_layers returns one "layers" operation with the reference's result.
+priv fn case_layers() -> str {
+    std.text.join([
+        "{\"op\":\"layers\",\"t\":{\"duration_s\":5.8501,\"loop\":false,\"clips\":[{\"uid\":3,\"clip_id\":209440513,\"start_s\":7.5816,\"duration_s\":5.8,\"tri",
+        "m_in_s\":1.0,\"speed\":1.02,\"loop\":true,\"in_place\":false,\"additive\":true},{\"uid\":3,\"clip_id\":2026015512,\"start_s\":6.3902,\"duration_s\":5.",
+        "1422,\"trim_in_s\":1.3472,\"speed\":0.73,\"loop\":true,\"in_place\":false,\"mask\":\"lower\",\"weight\":0.4},{\"uid\":3,\"clip_id\":3703699348,\"path",
+        "\":\"models/heroes/a3.vnmclip_c\",\"start_s\":10.7982,\"duration_s\":1.0,\"trim_in_s\":0.6062,\"speed\":0.4,\"loop\":true,\"in_place\":true},{\"uid\":",
+        "3,\"clip_id\":1423459882,\"path\":\"models/heroes/a5.vnmclip_c\",\"start_s\":7.7934,\"duration_s\":0.5034,\"trim_in_s\":2.99,\"speed\":1.4,\"loop\":tr",
+        "ue,\"in_place\":false,\"weight\":0.81},{\"uid\":7,\"clip_id\":1386583035,\"start_s\":8.9095,\"duration_s\":5.7,\"trim_in_s\":1.9,\"speed\":1.86,\"loop",
+        "\":false,\"in_place\":false,\"mask\":\"lower\",\"additive\":true,\"weight\":0.94},{\"uid\":3,\"clip_id\":2981747761,\"start_s\":2.1154,\"duration_s\":",
+        "4.5664,\"trim_in_s\":2.3952,\"speed\":1.21,\"loop\":true,\"in_place\":true,\"weight\":0.07},{\"uid\":3,\"clip_id\":1203346917,\"path\":\"models/heroes",
+        "/a0.vnmclip_c\",\"start_s\":8.0556,\"duration_s\":3.141,\"trim_in_s\":2.6503,\"speed\":1.0,\"loop\":true,\"in_place\":true,\"mask\":\"arms\"}],\"poses",
+        "\":[{\"uid\":3,\"time_s\":2.1258,\"easing\":\"smooth\",\"pose\":{\"hands\":{\"preset_l\":\"open\",\"preset_r\":\"fist\",\"curl_r\":61},\"face\":{\"eye",
+        "_yaw\":-39,\"blink\":5,\"brows\":-87,\"jaw\":51},\"face_expr\":{\"squint\":-15,\"brow_tilt\":14},\"face_lr\":{\"smile_delta\":3,\"squint_delta\":60,\"",
+        "lower_lip\":-37},\"root_pos\":[-19.0,-9.8987,41.6],\"controls\":{\"spine_twist\":-23.0,\"arm_l_swing\":-6.276522642736381,\"arm_r_swing\":18.0,\"elbow",
+        "_l\":102.34717400215884,\"elbow_r\":48.34118328011288},\"bones\":{\"be6a2153\":[-9.122560528812187,-119.6444284752958,28.32]}},\"cloth\":{\"enabled\":",
+        "true,\"freeze\":false,\"tails\":false,\"stiffness\":0.73,\"damping\":0.54,\"gravity\":0.86,\"wind\":1.71}}]},\"a\":{\"uid\":3,\"ts\":[6.9,3.24,5.41,7.",
+        "7934]},\"w\":[[[1,1.719354,1.0]],[[5,3.755966,1.0]],[[5,6.381666,1.0]],[[1,2.371536,1.0],[0,1.2160360000000003,1.0],[3,2.99,1.0]]]}",
+    ], "")
+}
+
+/// case_validate returns one "validate" operation with the reference's result.
+priv fn case_validate() -> str {
+    std.text.join([
+        "{\"op\":\"validate\",\"t\":{\"duration_s\":8.733842054079531,\"clips\":[{\"uid\":7,\"start_s\":2.1,\"duration_s\":4.4,\"trim_in_s\":1.9033379721854662",
+        ",\"speed\":1.0,\"loop\":true,\"in_place\":true,\"path\":\"Models\\\\heroes/a7.vnmclip_c\",\"mask\":\"full\",\"additive\":true},{\"uid\":3,\"clip_id\":",
+        "4162826100,\"start_s\":7.956118353144063,\"duration_s\":0.4339689424991994,\"trim_in_s\":2.391037976196931,\"speed\":1.6180977151946565,\"loop\":false",
+        ",\"in_place\":false,\"mask\":\"upper\",\"additive\":true,\"additive_ref\":\"clip_first_frame\",\"weight\":0.5374032100615493},{\"uid\":5,\"clip_id\":2",
+        "466169223,\"start_s\":1.85,\"duration_s\":0.4828419669001775,\"trim_in_s\":0.8,\"speed\":0.7191398496788529,\"loop\":true,\"in_place\":true},{\"uid\":",
+        "3,\"clip_id\":4168407956,\"start_s\":4.0,\"duration_s\":1.483,\"trim_in_s\":0.21582408062712055,\"speed\":0.8778113123816143,\"loop\":false,\"in_place",
+        "\":true,\"mask\":\"upper\",\"additive\":true,\"additive_ref\":\"identity\",\"weight\":0.87}],\"poses\":[],\"moves\":[],\"fx\":[],\"constraints\":[{\"i",
+        "d\":1,\"slave_uid\":7,\"target_uid\":9,\"kind\":\"parent\",\"influence_keys\":[{\"time_s\":6.16,\"influence\":0,\"easing\":\"step\"},{\"time_s\":11.48",
+        "8055227030824,\"influence\":0.0883862329796209,\"easing\":\"smooth\"}]}]},\"a\":{},\"w\":{\"duration_s\":8.7338,\"loop\":true,\"clips\":[{\"uid\":7,\"",
+        "clip_id\":2203088952,\"path\":\"models/heroes/a7.vnmclip_c\",\"start_s\":2.1,\"duration_s\":4.4,\"trim_in_s\":1.9033,\"speed\":1.0,\"loop\":true,\"in_",
+        "place\":true,\"additive\":true},{\"uid\":3,\"clip_id\":4162826100,\"start_s\":7.9561,\"duration_s\":0.434,\"trim_in_s\":2.391,\"speed\":1.62,\"loop\":",
+        "false,\"in_place\":false,\"mask\":\"upper\",\"additive\":true,\"additive_ref\":\"clip_first_frame\",\"weight\":0.54},{\"uid\":5,\"clip_id\":2466169223",
+        ",\"start_s\":1.85,\"duration_s\":0.4828,\"trim_in_s\":0.8,\"speed\":0.72,\"loop\":true,\"in_place\":true},{\"uid\":3,\"clip_id\":4168407956,\"start_s",
+        "\":4.0,\"duration_s\":1.483,\"trim_in_s\":0.2158,\"speed\":0.88,\"loop\":false,\"in_place\":true,\"mask\":\"upper\",\"additive\":true,\"additive_ref\"",
+        ":\"identity\",\"weight\":0.87}],\"constraints\":[{\"id\":1,\"slave_uid\":7,\"target_uid\":9,\"kind\":\"parent\",\"target_anchor\":\"origin\",\"influen",
+        "ce\":1.0,\"maintain_offset\":true,\"offset_pos\":[0.0,0.0,0.0],\"offset_rot\":[0.0,0.0,0.0],\"muted\":false,\"influence_keys\":[{\"time_s\":6.16,\"inf",
+        "luence\":0.0,\"easing\":\"step\"},{\"time_s\":11.4881,\"influence\":0.0884,\"easing\":\"smooth\"}]}]}}",
+    ], "")
+}
+
+/// case_prune returns one "prune" operation with the reference's result.
+priv fn case_prune() -> str {
+    std.text.join([
+        "{\"op\":\"prune\",\"t\":{\"duration_s\":7.7493,\"loop\":true,\"clips\":[{\"uid\":7,\"clip_id\":2375381375,\"path\":\"models/heroes/a6.vnmclip_c\",\"st",
+        "art_s\":1.475,\"duration_s\":0.05,\"trim_in_s\":2.6153,\"speed\":1.95,\"loop\":false,\"in_place\":false},{\"uid\":5,\"clip_id\":469014586,\"start_s\":",
+        "11.2,\"duration_s\":5.3812,\"trim_in_s\":1.7081,\"speed\":0.79,\"loop\":true,\"in_place\":true,\"additive\":true,\"additive_ref\":\"clip_first_frame\"",
+        ",\"weight\":0.71},{\"uid\":7,\"clip_id\":3037512246,\"start_s\":10.0778,\"duration_s\":1.1781,\"trim_in_s\":0.7,\"speed\":0.36,\"loop\":false,\"in_pla",
+        "ce\":false,\"mask\":\"upper\",\"weight\":0.03},{\"uid\":3,\"clip_id\":3687625688,\"start_s\":8.7069,\"duration_s\":2.0359,\"trim_in_s\":2.8882,\"speed",
+        "\":1.04,\"loop\":false,\"in_place\":false},{\"uid\":7,\"clip_id\":1652746576,\"start_s\":3.889,\"duration_s\":2.382,\"trim_in_s\":0.444,\"speed\":1.43",
+        ",\"loop\":true,\"in_place\":true},{\"uid\":3,\"clip_id\":2905912959,\"start_s\":4.15,\"duration_s\":2.5461,\"trim_in_s\":2.1,\"speed\":0.43,\"loop\":t",
+        "rue,\"in_place\":true}],\"moves\":[{\"uid\":9,\"time_s\":3.5837,\"easing\":\"smooth\",\"position\":[-453.5266,478.2442,484.2507],\"angles\":[-41.18,-1",
+        "43.5826,342.3806],\"scale\":1.0,\"bezier\":[1.0,0.4488,1.0,-0.189]},{\"uid\":7,\"time_s\":3.9472,\"easing\":\"smooth\",\"position\":[-44.9568,331.45,-",
+        "416.334],\"angles\":[-53.299,-146.79,186.2],\"scale\":19.9371,\"bezier\":[0.0,1.189,0.378,0.2205]}],\"fx\":[{\"id\":1,\"path\":\"particles/x/_.vpcf\",",
+        "\"name\":\"Boom é\",\"start_s\":5.0428,\"duration_s\":3.9402,\"uid\":0,\"anchor\":\"origin\",\"position\":[-243.6,408.7825,878.26],\"angles\":[219.0,1",
+        "90.083,-209.7],\"scale\":4.0,\"cp1_radius\":1990.3194,\"cp_tracks\":{\"0\":{\"interp\":\"linear\",\"target_uid\":3,\"target_anchor\":\"chest\",\"keys",
+        "\":[]},\"1\":{\"interp\":\"cubic\",\"target_uid\":9,\"target_anchor\":\"pelvis\",\"keys\":[]}}},{\"id\":2,\"path\":\"particles/ui/hud_aoe_FX-ring2.vpc",
+        "f\",\"name\":\"HUD AOE FX Ring2\",\"start_s\":3.6552,\"duration_s\":1.2797,\"uid\":0,\"anchor\":\"origin\",\"position\":[-469.92,149.2057,-609.1048],",
+        "\"angles\":[-209.3,116.36,-87.2767],\"scale\":9.1,\"cp1_radius\":736.3518,\"track\":1,\"cp_tracks\":{\"0\":{\"interp\":\"cubic\",\"target_uid\":11,\"t",
+        "arget_anchor\":\"muzzle\",\"keys\":[{\"t\":4.9,\"value\":[1.0,2.0,3.0]},{\"t\":6.8447,\"value\":[1.0,2.0,3.0]}]},\"1\":{\"interp\":\"linear\",\"target",
+        "_uid\":9,\"target_anchor\":\"muzzle\",\"keys\":[]}}},{\"id\":3,\"path\":\"particles/ui/hud_aoe_FX-ring2.vpcf\",\"name\":\"HUD AOE FX Ring2\",\"start_s",
+        "\":5.8212,\"duration_s\":5.43,\"uid\":0,\"anchor\":\"origin\",\"position\":[432.0326,426.6403,-459.765],\"angles\":[35.1,185.42,104.49],\"scale\":6.84",
+        "18,\"cp1_radius\":477.8607}]},\"a\":{\"objs\":[[{\"uid\":11,\"time_s\":0,\"position\":[-322.1628092181288,181.0,-336.2614394088092],\"angles\":[86.112",
+        "24815566084,-133.87199477036916,175.9],\"scale\":1.8,\"visible\":true},false],[{\"uid\":5,\"time_s\":0,\"position\":[-234.8060636625966,-411.030490405",
+        "005,225.93],\"angles\":[152.9840606131982,101.8,-23.64520664680566],\"scale\":3.22394103699167,\"visible\":true},true],[{\"uid\":7,\"time_s\":0,\"posi",
+        "tion\":[-286.5626162451306,152.79039260651007,-17.967139310601],\"angles\":[-175.558,77.0,-61.48530063578998],\"scale\":5.0,\"visible\":true},true],[{",
+        "\"uid\":9,\"time_s\":0,\"position\":[255.83,-138.17359800025883,233.54],\"angles\":[-115.21034696322955,-43.336,76.999],\"scale\":2.3243075446994603,",
+        "\"visible\":true,\"intensity\":48.485,\"color\":[0.826759096838757,0.36,0.4],\"radius\":11087.968350179428,\"inner_cone\":82.98110859206967,\"outer_co",
+        "ne\":9.035659254863317,\"softness\":0.0061561126166690405},false],[{\"uid\":3,\"time_s\":0,\"position\":[-76.20682766669154,337.3695199344289,377.8503",
+        "60147889],\"angles\":[-61.56,74.62981059235267,-85.1],\"scale\":2.24,\"visible\":false},true]]},\"w\":{\"duration_s\":7.7493,\"loop\":true,\"clips\":[",
+        "{\"uid\":7,\"clip_id\":2375381375,\"path\":\"models/heroes/a6.vnmclip_c\",\"start_s\":1.475,\"duration_s\":0.05,\"trim_in_s\":2.6153,\"speed\":1.95,\"",
+        "loop\":false,\"in_place\":false},{\"uid\":5,\"clip_id\":469014586,\"start_s\":11.2,\"duration_s\":5.3812,\"trim_in_s\":1.7081,\"speed\":0.79,\"loop\":",
+        "true,\"in_place\":true,\"additive\":true,\"additive_ref\":\"clip_first_frame\",\"weight\":0.71},{\"uid\":7,\"clip_id\":3037512246,\"start_s\":10.0778,",
+        "\"duration_s\":1.1781,\"trim_in_s\":0.7,\"speed\":0.36,\"loop\":false,\"in_place\":false,\"mask\":\"upper\",\"weight\":0.03},{\"uid\":3,\"clip_id\":36",
+        "87625688,\"start_s\":8.7069,\"duration_s\":2.0359,\"trim_in_s\":2.8882,\"speed\":1.04,\"loop\":false,\"in_place\":false},{\"uid\":7,\"clip_id\":165274",
+        "6576,\"start_s\":3.889,\"duration_s\":2.382,\"trim_in_s\":0.444,\"speed\":1.43,\"loop\":true,\"in_place\":true},{\"uid\":3,\"clip_id\":2905912959,\"st",
+        "art_s\":4.15,\"duration_s\":2.5461,\"trim_in_s\":2.1,\"speed\":0.43,\"loop\":true,\"in_place\":true}],\"moves\":[{\"uid\":9,\"time_s\":3.5837,\"easing",
+        "\":\"smooth\",\"position\":[-453.5266,478.2442,484.2507],\"angles\":[-41.18,-143.5826,342.3806],\"scale\":1.0,\"bezier\":[1.0,0.4488,1.0,-0.189]},{\"u",
+        "id\":7,\"time_s\":3.9472,\"easing\":\"smooth\",\"position\":[-44.9568,331.45,-416.334],\"angles\":[-53.299,-146.79,186.2],\"scale\":19.9371,\"bezier\"",
+        ":[0.0,1.189,0.378,0.2205]}],\"fx\":[{\"id\":1,\"path\":\"particles/x/_.vpcf\",\"name\":\"Boom é\",\"start_s\":5.0428,\"duration_s\":3.9402,\"uid\":0,",
+        "\"anchor\":\"origin\",\"position\":[-243.6,408.7825,878.26],\"angles\":[219.0,190.083,-209.7],\"scale\":4.0,\"cp1_radius\":1990.3194,\"cp_tracks\":{\"",
+        "0\":{\"interp\":\"linear\",\"target_uid\":3,\"target_anchor\":\"chest\",\"keys\":[]},\"1\":{\"interp\":\"cubic\",\"target_uid\":9,\"target_anchor\":\"",
+        "origin\",\"keys\":[]}}},{\"id\":2,\"path\":\"particles/ui/hud_aoe_FX-ring2.vpcf\",\"name\":\"HUD AOE FX Ring2\",\"start_s\":3.6552,\"duration_s\":1.27",
+        "97,\"uid\":0,\"anchor\":\"origin\",\"position\":[-469.92,149.2057,-609.1048],\"angles\":[-209.3,116.36,-87.2767],\"scale\":9.1,\"cp1_radius\":736.3518",
+        ",\"track\":1,\"cp_tracks\":{\"0\":{\"interp\":\"cubic\",\"target_uid\":11,\"target_anchor\":\"origin\",\"keys\":[{\"t\":4.9,\"value\":[1.0,2.0,3.0]},{",
+        "\"t\":6.8447,\"value\":[1.0,2.0,3.0]}]},\"1\":{\"interp\":\"linear\",\"target_uid\":9,\"target_anchor\":\"origin\",\"keys\":[]}}},{\"id\":3,\"path\":",
+        "\"particles/ui/hud_aoe_FX-ring2.vpcf\",\"name\":\"HUD AOE FX Ring2\",\"start_s\":5.8212,\"duration_s\":5.43,\"uid\":0,\"anchor\":\"origin\",\"position",
+        "\":[432.0326,426.6403,-459.765],\"angles\":[35.1,185.42,104.49],\"scale\":6.8418,\"cp1_radius\":477.8607}]}}",
+    ], "")
+}
+
+/// case_pack returns one "pack" operation with the reference's result.
+priv fn case_pack() -> str {
+    std.text.join([
+        "{\"op\":\"pack\",\"t\":{\"duration_s\":11.938,\"loop\":true,\"clips\":[{\"uid\":3,\"clip_id\":3427822562,\"start_s\":9.0,\"duration_s\":4.0,\"trim_in_",
+        "s\":2.8,\"speed\":1.74,\"loop\":true,\"in_place\":false,\"mask\":\"arms\"},{\"uid\":7,\"clip_id\":119969706,\"start_s\":3.6527,\"duration_s\":1.668,\"",
+        "trim_in_s\":2.0736,\"speed\":1.53,\"loop\":false,\"in_place\":false,\"mask\":\"lower\"}],\"poses\":[{\"uid\":5,\"time_s\":4.9415,\"easing\":\"smooth\"",
+        ",\"pose\":{\"hands\":{\"preset_r\":\"grip\",\"curl_r\":26,\"spread_r\":89},\"face_expr\":{\"strength\":2,\"jaw_side\":75},\"controls\":{\"head_pitch\"",
+        ":-0.6923640269286437,\"arm_l_raise\":27.0,\"arm_r_swing\":-28.9,\"elbow_r\":92.11359005088707},\"bones\":{\"bcc1ca29\":[-155.49296374416895,15.7804834",
+        "85378824,-168.918],\"bd6a1fc0\":[-174.7379042026929,-89.16,125.168],\"be6a2153\":[58.24409764673709,-82.69,153.28473382744482],\"c06a2479\":[-17.09092",
+        "578715095,25.793612013246303,137.116],\"d4b652a1\":[-104.28507665778454,35.814099550927864,91.4059907605216]}},\"cloth\":{\"enabled\":true,\"freeze\":",
+        "true,\"tails\":false,\"stiffness\":0.55,\"damping\":0.3,\"gravity\":0.87,\"wind\":0.38}},{\"uid\":3,\"time_s\":5.678,\"easing\":\"linear\",\"pose\":{",
+        "\"face\":{\"head_follow\":37,\"smile\":-24},\"face_expr\":{\"sneer\":2,\"pucker\":89,\"brow_tilt\":54,\"jaw_side\":-78},\"ik\":{\"arm_l\":{\"target\":",
+        "[-56.192,58.1411,58.0],\"roll\":99.0},\"arm_r\":{\"target\":[-18.69,-7.9467,52.0],\"roll\":-103.1},\"leg_l\":{\"target\":[-33.5742,44.1959,-27.6186],",
+        "\"roll\":84.1},\"leg_r\":{\"target\":[-47.2431,5.49,10.0],\"roll\":79.0},\"pelvis_z\":1.5,\"stretch\":true},\"root_rot\":[72.3977,69.0,88.2504],\"cont",
+        "rols\":{\"spine_bend\":-13.443093441632204,\"spine_twist\":-19.858192371882126,\"arm_r_swing\":-56.93296565528095,\"leg_l_stride\":38.1,\"spine_lean\"",
+        ":-17.994074680777086}}}],\"moves\":[{\"uid\":5,\"time_s\":9.295,\"easing\":\"linear\",\"position\":[-361.0,-203.6618,10.3343],\"angles\":[360.4199,-21",
+        "3.7219,-359.15],\"scale\":2.75,\"visible\":false},{\"uid\":9,\"time_s\":9.6417,\"easing\":\"smooth\",\"position\":[231.0,18.0979,77.2837],\"angles\":[",
+        "46.5267,-322.9379,-112.6577],\"scale\":17.6366,\"visible\":false,\"intensity\":68.6307,\"color\":[0.7723,0.5921,0.516],\"bezier\":[0.5984,1.0315,0.803",
+        "1,0.0]},{\"uid\":7,\"time_s\":9.3321,\"easing\":\"smooth\",\"position\":[-388.7295,27.59,-320.0],\"angles\":[-295.0,-287.8496,222.0749],\"scale\":4.67",
+        "41,\"bezier\":[0.7717,0.6063,0.0,1.4094]},{\"uid\":9,\"time_s\":7.4287,\"easing\":\"smooth\",\"position\":[-69.5202,-145.0734,-258.7137],\"angles\":[2",
+        "47.0419,111.82,-373.7189],\"scale\":7.9514,\"intensity\":57.58,\"color\":[0.5,0.293,0.745],\"radius\":10156.2,\"inner_cone\":63.8977,\"outer_cone\":56",
+        ".0,\"softness\":0.1234,\"bezier\":[0.6772,1.1339,0.1024,0.5354]}]},\"a\":{\"objs\":[[{\"uid\":5,\"time_s\":0,\"position\":[-207.24,-45.323,293.4],\"an",
+        "gles\":[-44.65478112159249,130.57321318339473,61.57023794050289],\"scale\":2.08,\"visible\":true},false],[{\"uid\":11,\"time_s\":0,\"position\":[-155.",
+        "1,-149.31,-158.01],\"angles\":[-51.06510794724278,134.44551889149176,-63.0],\"scale\":3.409439051113005,\"visible\":true},false]],\"ph\":8.08003263130",
+        "2625,\"seq\":94,\"epoch\":745332623,\"auto\":true},\"w\":\"4783738a53c486aaad3566d1f25dd755dc214bd39c2a2bd4623ec43561777a0e\"}",
+    ], "")
+}

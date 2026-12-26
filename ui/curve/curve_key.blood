@@ -1,0 +1,24 @@
+namespace dolly_ui.curve
+
+/// CurveKey is what the editor needs to know about a camera key.
+@derive(Eq)
+pub struct CurveKey {
+    /// time is the time in seconds.
+    pub time: f64,
+    /// is_free says whether the camera is free. The editor cannot change a camera that is attached to something.
+    pub is_free: bool = true,
+    /// values are the numbers to play, in the order of CHANNELS.
+    pub values: [f64; 7],
+    /// captured are the pitch, yaw and roll before any edit.
+    pub captured: [f64; 3],
+    /// ease is how the camera moves to the next key, or none to follow the shot.
+    pub ease: Option<CurveEase> = .None,
+    /// tangents are the tangents of X, Y and Z.
+    pub tangents: [Tangent; 3] = [.Auto, .Auto, .Auto],
+}
+
+/// value returns the number of a channel.
+pub fn CurveKey.value(key: CurveKey, channel: Channel) -> f64 { key.values[channel.index()] }
+
+/// tangent returns the tangent of a channel. Only a position has one.
+pub fn CurveKey.tangent(key: CurveKey, channel: Channel) -> Tangent { if channel.is_position() { key.tangents[channel.index()] } else { .Auto } }

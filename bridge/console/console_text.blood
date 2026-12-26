@@ -1,0 +1,23 @@
+namespace dolly_bridge
+
+/// LegacyText decodes console text that is not UTF-8. The game can print a path in the language's older Windows encoding,
+/// so the caller decodes it with the active code page of the computer.
+pub trait LegacyText {
+    /// decode returns the text and marks the bytes that have no meaning in the encoding.
+    fn decode(encoding: Self, data: [u8]) -> str
+}
+
+/// WesternText decodes the Windows encoding for Western Europe, code page 1252.
+@derive(Copy)
+pub struct WesternText {}
+
+/// decode returns the text in code page 1252.
+impl LegacyText for WesternText {
+    /// decode returns the text in code page 1252.
+    fn decode(_encoding: WesternText, data: [u8]) -> str { std.text.from_windows_1252(data) }
+}
+
+/// decode_console_text decodes a whole message as UTF-8, or in the older encoding when it is not UTF-8.
+priv fn decode_console_text<L: LegacyText>(data: [u8], legacy: L) -> str {
+    try { std.text.from_utf8_slice(data)? } catch { std.Malformed { .. } => legacy.decode(data) }
+}

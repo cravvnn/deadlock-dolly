@@ -1,0 +1,56 @@
+namespace dolly_bridge
+
+/// HELPER_HASH is the hash that the build information names.
+priv const HELPER_HASH: str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+
+/// library_bytes returns the start of a library for 64-bit Windows, whose second header is at byte 64.
+priv fn library_bytes() -> Vec<u8> {
+    let data = zeros_of(90)
+    data.copy_from_slice(0, std.bytes.of_str("MZ"), 0, 2)
+    data[60] = 64
+    data.copy_from_slice(64, std.bytes.of_str("PE"), 0, 2)
+    data[68] = 0x64
+    data[69] = 0x86
+    data[87] = 0x20
+    data[88] = 0x0b
+    data[89] = 0x02
+    data
+}
+
+test "only a library for 64-bit Windows is accepted" {
+    // Each changed byte is one thing that Windows checks.
+    assert is_x64_library(library_bytes()) && !is_x64_library(library_bytes()[0..89]) && !is_x64_library([])
+    for at in [0u64, 60, 64, 66, 68, 69, 87, 88, 89] {
+        let wrong = library_bytes()
+        wrong[at] = 1
+        assert !is_x64_library(wrong)
+    }
+}
+
+test "the helper must be the one that the package names" {
+    // Both the version and the hash have to fit.
+    let library = library_bytes()
+    let good = "{\"abi\": 4, \"sha256\": \"${HELPER_HASH}\"}"
+    check_native_helper(std.bytes.of_str(good), library, HELPER_HASH)?
+    let failed = "The native camera helper failed its ABI or SHA-256 check. Extract the complete matching Dolly package."
+    for info in [good.replace("4,", "5,"), good.replace("4,", "\"4\","), good.replace("0011", "0012"), "[]", "{}"] {
+        assert native_refusal(try check_native_helper(std.bytes.of_str(info), library, HELPER_HASH)) == failed
+    }
+    assert native_refusal(try check_native_helper(std.bytes.of_str(good), library, "")) == failed
+    let missing = "The native camera helper is missing or invalid. Extract the complete Dolly package or rebuild it."
+    assert native_refusal(try check_native_helper(std.bytes.of_str("{"), library, HELPER_HASH)) == missing
+    assert native_refusal(try check_native_helper(std.bytes.of_str(good), [1], HELPER_HASH)) == "The native camera helper must be a Windows x64 DLL."
+}
+
+test "the loaded helper must speak the same version" {
+    check_helper_version(.Some(4))?
+    assert native_refusal(try check_helper_version(.Some(3))).starts_with("The loaded native camera helper has a different protocol.")
+    assert native_refusal(try check_helper_version(.None)).starts_with("This native camera helper is from an older build.")
+}
+
+test "a load error says what the user can do" {
+    assert helper_load_message(.Some(4551), "x.dll", "").contains("Properties > Unblock before extracting")
+    assert helper_load_message(.Some(126), "x.dll", "").contains("missing from x.dll (WinError 126)")
+    assert helper_load_message(.Some(193), "x.dll", "").contains("at x.dll is not a valid Windows x64 DLL (WinError 193)")
+    assert helper_load_message(.None, "x.dll", "no access").contains("could not load from x.dll: no access. Rebuild Dolly")
+}

@@ -1,0 +1,39 @@
+namespace dolly_ui.sound_browser
+
+/// SEGMENT_GAP is the space between two segments.
+priv const SEGMENT_GAP: f64 = 4.0
+
+/// SEGMENT_HEIGHT is the height of the switch.
+priv const SEGMENT_HEIGHT: f64 = 30.0
+
+/// SegmentSwitch lets the person choose a category. Exactly one is chosen.
+@derive(Copy, Eq)
+pub struct SegmentSwitch {
+    /// scale is the size of the interface.
+    pub scale: f64,
+    /// active is the chosen category.
+    pub active: SoundCategory = SoundCategory.Conversations,
+    /// hover is the category under the pointer.
+    pub hover: Option<SoundCategory> = .None,
+}
+
+/// rects returns where to draw each category, from left to right.
+pub fn SegmentSwitch.rects(switch: SegmentSwitch) -> Vec<(SoundCategory, Rect)> {
+    let out: Vec<(SoundCategory, Rect)> = []
+    let left: f64 = 0.0
+    for category in CATEGORIES {
+        let right = left + px(switch.scale, category_width(category))
+        out.push((category, Rect { left, top: 0.0, right, bottom: px(switch.scale, SEGMENT_HEIGHT) }))
+        left = right + px(switch.scale, SEGMENT_GAP)
+    }
+    out
+}
+
+/// category_at returns the category at a distance from the left edge.
+pub fn SegmentSwitch.category_at(switch: SegmentSwitch, x: f64) -> Option<SoundCategory> {
+    for (category, rect) in switch.rects() { if rect.left <= x && x <= rect.right { return .Some(category) } }
+    .None
+}
+
+/// point marks the category under the pointer. No distance means that the pointer left.
+pub fn SegmentSwitch.point(mut switch: SegmentSwitch, x: Option<f64>) { switch.hover = if x is .Some(at) { switch.category_at(at) } else { .None } }

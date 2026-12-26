@@ -1,0 +1,67 @@
+namespace dolly
+
+/// format_export_stage builds a stage USDA scene from shot metadata and writes it atomically via OsStageExportFs.
+pub fn format_export_stage(
+    shot_path: str, output_path: str, overwrite: bool,
+) -> str needs { std.sys.Fs } fails { blood_cli.ExitError } {
+    // Validate the input shot and build StageSceneInput metadata.
+    let shot = try { load_shot_file(shot_path)? } catch {
+        ShotError { message } => fail refused(message),
+    }
+    let input = dolly_media.stage_export.usd.StageSceneInput {
+        shot_name: if shot.name.is_empty() { "shot" } else { shot.name.clone() },
+        fps: 60.0,
+        anim_end_seconds: if shot.duration > 0.0 { shot.duration } else { 1.0 },
+    }
+
+    // Build USDA text and publish atomically through dolly_host.media.OsStageExportFs.
+    let built = try { dolly_media.stage_export.usd.build_stage_usd(input)? } catch {
+        dolly_media.stage_export.usd.StageExportError { message } => fail refused(message),
+    }
+    let fs = dolly_host.media.OsStageExportFs {}
+    try { fs.stage_exp_write_atomic(output_path, built.usda, overwrite)? } catch {
+        dolly_media.stage_export.usd.StageExportError { message } => fail refused(message),
+    }
+    "wrote: $output_path\nwarnings: ${built.warnings.len()}\n"
+}
+
+/// format_pack packages a Dolly shot file into a deterministic ZIP archive via dolly_host.media.OsBundleFs.
+pub fn format_pack(
+    shot_path: str, output_path: str,
+) -> str needs { std.sys.Fs, std.sys.Process } fails { blood_cli.ExitError } {
+    // Read the shot JSON and wrap it as a bundle member.
+    let shot_bytes = try { std.sys.Fs.read_regular_bounded(shot_path, dolly_core.MAX_SHOT_SIDECAR_BYTES)? } catch {
+        std.sys.IoError { .. } => fail refused("Could not read shot file: $shot_path"),
+    }
+    let raw = std.bytes.Bytes.into_vec(move shot_bytes)
+    let member = dolly_media.stage_export.shot_pack.BundleMember { name: "shot.dolly.json", data: raw }
+    let fs = dolly_host.media.OsBundleFs {}
+    let digest = try { fs.bundle_exp_write_zip(output_path, [move member])? } catch {
+        dolly_media.stage_export.shot_pack.ShotBundleError { message } => fail runtime_err(message),
+    }
+    "packed: $output_path\nsha256: $digest\n"
+}
+
+/// format_unpack inspects an existing shot bundle archive via dolly_host.media.OsBundleFs.
+pub fn format_unpack(
+    archive_path: str, out_dir: str,
+) -> str needs { std.sys.Fs, std.sys.Process } fails { blood_cli.ExitError } {
+    // List entries and extract each safe member atomically into out_dir.
+    let fs = dolly_host.media.OsBundleFs {}
+    let entries = try { fs.bundle_exp_list_zip(archive_path)? } catch {
+        dolly_media.stage_export.shot_pack.ShotBundleError { message } => fail runtime_err(message),
+    }
+    let written: u64 = 0
+    for entry in entries {
+        if entry.is_dir { continue }
+        let data = try { fs.bundle_exp_read_zip_member(archive_path, entry.name, dolly_core.MAX_SHOT_SIDECAR_BYTES)? } catch {
+            dolly_media.stage_export.shot_pack.ShotBundleError { message } => fail runtime_err(message),
+        }
+        let dest = std.path.join(out_dir, entry.name)
+        try { fs.bundle_exp_write_atomic(dest, data)? } catch {
+            dolly_media.stage_export.shot_pack.ShotBundleError { message } => fail runtime_err(message),
+        }
+        written += 1
+    }
+    "unpacked: $out_dir\nfiles: $written\n"
+}

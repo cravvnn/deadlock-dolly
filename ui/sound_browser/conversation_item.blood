@@ -1,0 +1,39 @@
+namespace dolly_ui.sound_browser
+
+/// ConversationSpeaker is someone who takes part in a conversation.
+@derive(Eq)
+pub struct ConversationSpeaker {
+    /// hero is the folder of the hero.
+    pub hero: str,
+    /// name is the name to show.
+    pub name: str,
+}
+
+/// ConversationItem is a conversation as the browser shows it.
+@derive(Eq)
+pub struct ConversationItem {
+    /// link names it.
+    pub link: ConversationLink,
+    /// speakers take part in it. The first one stands at the left.
+    pub speakers: Vec<ConversationSpeaker>,
+    /// turns are its lines in order.
+    pub turns: Vec<SoundItem>,
+}
+
+/// heading returns who talks to whom.
+pub fn ConversationItem.heading(conversation: ConversationItem) -> str {
+    match conversation.speakers.len() {
+        0 => "Hero",
+        1 => conversation.speakers[0].name.clone(),
+        _ => "${conversation.speakers[0].name} ↔ ${conversation.speakers[1].name}",
+    }
+}
+
+/// topic returns the part of the title behind the last dot, or the id if the title has no dot.
+pub fn ConversationItem.topic(conversation: ConversationItem) -> str {
+    let parts = conversation.link.title.split("·")
+    if parts.len() < 2 { conversation.link.id.clone() } else { std.text.trim(parts[parts.len() - 1]) }
+}
+
+/// turn_count returns the text that says how many lines there are.
+pub fn ConversationItem.turn_count(conversation: ConversationItem) -> str { "${conversation.turns.len()} turns" }

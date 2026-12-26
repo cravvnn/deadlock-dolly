@@ -1,0 +1,71 @@
+namespace dolly_media.blender_map.gltf
+
+/// Bounds is a box along the axes.
+@derive(Copy, Eq)
+pub struct Bounds {
+    /// low is the lowest corner.
+    pub low: [f64; 3],
+    /// high is the highest corner.
+    pub high: [f64; 3],
+}
+
+/// NOTHING holds no point. Joining it with a box gives the box.
+priv const NOTHING: Bounds = Bounds { low: [1e18, 1e18, 1e18], high: [-1e18, -1e18, -1e18] }
+
+/// join returns the smallest box around two boxes.
+pub fn Bounds.join(a: Bounds, b: Bounds) -> Bounds {
+    let out = a
+    for i in 0..3 {
+        out.low[i] = std.num.min(a.low[i], b.low[i])
+        out.high[i] = std.num.max(a.high[i], b.high[i])
+    }
+    out
+}
+
+/// center returns the middle of the box.
+pub fn Bounds.center(b: Bounds) -> [f64; 3] { [0.5 * (b.low[0] + b.high[0]), 0.5 * (b.low[1] + b.high[1]), 0.5 * (b.low[2] + b.high[2])] }
+
+/// radius returns the distance from the middle to a corner.
+pub fn Bounds.radius(b: Bounds) -> f64 { 0.5 * length(minus(b.high, b.low)) }
+
+/// distance returns how far a point is from the box. It is zero inside.
+pub fn Bounds.distance(b: Bounds, p: [f64; 3]) -> f64 {
+    let gap: [f64; 3] = [0.0, 0.0, 0.0]
+    for i in 0..3 { gap[i] = std.num.max(std.num.max(b.low[i] - p[i], 0.0), p[i] - b.high[i]) }
+    length(gap)
+}
+
+/// placed returns the box around the eight corners after a matrix moved them.
+pub fn Bounds.placed(b: Bounds, m: Matrix) -> Bounds {
+    let out = NOTHING
+    for i in 0..8u64 {
+        let corner = m.place([
+            if i & 1 == 0 { b.low[0] } else { b.high[0] }, if i & 2 == 0 { b.low[1] } else { b.high[1] }, if i & 4 == 0 { b.low[2] } else { b.high[2] },
+        ])
+        out = out.join(Bounds { low: corner, high: corner })
+    }
+    out
+}
+
+/// mesh_bounds returns the box around each mesh in its own space, or none for a mesh without a size.
+pub fn mesh_bounds(document: std.json.Value) -> Vec<Option<Bounds>> fails { dolly_media.blender_map.MapError } {
+    // The file says how large the list of positions is.
+    let all: Vec<Option<Bounds>> = []
+    for i in 0..list_length(document, "meshes") {
+        let mesh = entry(document, "meshes", i)?
+        let found: Option<Bounds> = .None
+        for j in 0..list_length(mesh, "primitives") {
+            let primitive = entry(mesh, "primitives", j)?
+            let .Some(attributes) = primitive.get_view("attributes") else { continue }
+            let .Some(at) = count_at(attributes, "POSITION")? else { continue }
+            if at >= list_length(document, "accessors") { continue }
+            let accessor = entry(document, "accessors", at)?
+            let .Some(low) = numbers_of(accessor, "min", 3)? else { continue }
+            let .Some(high) = numbers_of(accessor, "max", 3)? else { continue }
+            let box = Bounds { low: [low[0], low[1], low[2]], high: [high[0], high[1], high[2]] }
+            found = .Some((found ?? NOTHING).join(box))
+        }
+        all.push(found)
+    }
+    all
+}

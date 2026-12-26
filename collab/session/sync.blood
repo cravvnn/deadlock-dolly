@@ -1,0 +1,220 @@
+namespace dolly_collab
+
+/// SYNC_INTERVAL_S is the shortest time between two batches of edits.
+priv const SYNC_INTERVAL_S: f64 = 1.0 / 15.0
+
+/// sync gives the session the project after the user changed it, as its keys and values with the user's own timeline.
+/// Edits go out at most every SYNC_INTERVAL_S, with the state of the project at that time. A patch needs no sync.
+pub fn CollabSession.sync(mut session: CollabSession, project: FlatState, now: Moment) {
+    // Joining sends the last project given before it.
+    if session.link is .Idle | .Failed { return }
+    session.room.project = project.clone()
+    session.room.is_pending = true
+    if now.seconds - session.room.synced_at >= SYNC_INTERVAL_S { session.flush(now) }
+}
+
+/// flush sends the edits of the last project at once, for example when a drag ends.
+pub fn CollabSession.flush(mut session: CollabSession, now: Moment) {
+    // Compare the project with the room.
+    if !session.is_connected() { return }
+    session.room.is_pending = false
+    session.room.synced_at = now.seconds
+    let changes = diff_flat(session.room.synced, session.local_state())
+    changes.retain { change => may_write_key(change.key, session.room.peer_id, session.room.role) }
+
+    // A viewer keeps a timeline of their own, but gets the shared stage back.
+    if !session.can_edit() {
+        changes.retain { change => timeline_owner(change.key).is_none() }
+        if changes.is_empty() { return }
+        session.notice = "Read-only: you are a Viewer in this room."
+        session.revert(changes)
+        return
+    }
+
+    // Objects that others move go back, and everything else goes out.
+    let locked = [change.clone() for change in changes if session.is_locked_key(change.key)]
+    if !locked.is_empty() {
+        session.notice = "Locked: ${session.lock_owner_name(lock_uid_for_key(locked[0].key).unwrap_or(0))} is moving that object."
+        changes.retain { change => !session.is_locked_key(change.key) }
+        session.revert(locked)
+    }
+    send_changes(mut session, changes, now)
+}
+
+/// is_locked_key reports whether another peer moves the object of a key. The host may edit it all the same.
+priv fn CollabSession.is_locked_key(session: CollabSession, key: str) -> bool {
+    if session.is_host() { return false }
+    if lock_uid_for_key(key) is .Some(uid) { session.is_locked_by_other(uid) } else { false }
+}
+
+/// send_changes makes changes in the room.
+priv fn send_changes(mut session: CollabSession, changes: [StageChange], now: Moment) {
+    // The project and the room agree from here on.
+    if changes.is_empty() { return }
+    session.room.synced.patch(changes)
+    for change in changes { let _ = session.room.unshared.remove(change.key) }
+
+    // Tell the room.
+    let refused = session.room.replica.edit(changes, now.wall_ms)
+    report_large(mut session, refused)
+    send_edits(mut session)
+}
+
+/// report_large tells the user about values that no message can carry. They stay in the project.
+priv fn report_large(mut session: CollabSession, keys: [str]) {
+    for key in keys { session.room.unshared.insert(key.clone(), ()) }
+    if keys.len() > 0 { session.notice = "Too large to share: ${keys[0]}" }
+}
+
+/// warmup_s returns the time before the replay from the project.
+priv fn warmup_s(session: CollabSession) -> f64 {
+    let .Some(text) = session.room.project.get(META_KEY) else { return 0.0 }
+    let parsed = try parse_json(text)
+    let .Ok(meta) = parsed else { return 0.0 }
+    if json_field(meta, "warmup_seconds") is .Some(member) { json_float(member).unwrap_or(0.0) } else { 0.0 }
+}
+
+/// local_state returns the room as the project wants it.
+priv fn CollabSession.local_state(session: CollabSession) -> FlatState {
+    // The room chooses the map, and the host chooses it for the room.
+    let room: view Room = session.room
+    let map = ""
+    let is_paused = false
+    if room.synced.get(META_KEY) is .Some(text) {
+        let parsed = try parse_json(text)
+        if parsed is .Ok(meta) {
+            map = text_field(meta, "map_name", MAX_FRAME_BYTES, "")
+            is_paused = is_true_field(meta, "map_events_paused")
+        }
+    }
+    if session.is_host() && !room.order.map.is_empty() { map = room.order.map.clone() }
+
+    // The timeline goes under the user's own ID.
+    let out = shared_state(room.project)
+    out.items.insert(META_KEY.clone(), stage_meta(map, is_paused, warmup_s(session)))
+    timeline_to_owner(room.project, room.peer_id).items.for_each { key, value => out.items.insert(key.clone(), value.clone()) }
+
+    // The project says nothing about the timelines of others and about newer keys.
+    room.synced.items.for_each { key, value =>
+        if !is_shared_key(key) && timeline_owner(key) != .Some(room.peer_id) { out.items.insert(key.clone(), value.clone()) }
+    }
+
+    // A sky that is missing here must stay in the room.
+    let sky = quoted(room.missing_sky)
+    if !room.missing_sky.is_empty() && out.get(SKY_KEY) == .Some("\"\"") && room.synced.get(SKY_KEY) == .Some(sky.clone()) {
+        out.items.insert(SKY_KEY.clone(), move sky)
+    }
+    out
+}
+
+/// revert puts the synced values of some keys back into the project.
+priv fn CollabSession.revert(mut session: CollabSession, changes: [StageChange]) {
+    let old = [StageChange { key: change.key.clone(), value: session.room.synced.get(change.key) } for change in changes]
+    session.patch_project(old)
+}
+
+/// patch_project changes the project of the caller and the copy of it. Timelines of other peers never touch the project.
+priv fn CollabSession.patch_project(mut session: CollabSession, changes: [StageChange]) {
+    // Split the changes by where they go.
+    let shared: Vec<StageChange> = []
+    let timeline: Vec<StageChange> = []
+    for change in changes {
+        if change.key == META_KEY && change.value.is_none() {
+            // A project always has these settings, even when the room has none.
+            continue
+        } else if is_shared_key(change.key) {
+            shared.push(change.clone())
+        } else if split_timeline_key(change.key) is .Some(found) {
+            if found.owner == session.room.peer_id { timeline.push(StageChange { key: found.key.clone(), value: change.value.clone() }) }
+        }
+    }
+    if shared.is_empty() && timeline.is_empty() { return }
+
+    // The copy must not take the changes back with the next edit.
+    session.room.project.patch(shared)
+    session.room.project.patch(timeline)
+    session.effects.push(.Patch { shared, timeline })
+}
+
+/// apply_remote brings what changed in the room into the project. Only the changed keys cost time.
+priv fn apply_remote(mut session: CollabSession) {
+    // The first look finds an old push, which is not for this peer.
+    if session.room.push_seen.is_none() { session.room.push_seen = .Some(push_number_of(session.room.replica.get(PUSH_KEY))) }
+    let changes: Vec<StageChange> = []
+    for key in take_touched(mut session.room.replica) {
+        let before = session.room.synced.get(key)
+        let after = if is_room_key(key) { session.room.replica.get(key) } else { Option<str>.None }
+        if after.is_none() && session.room.unshared.contains(key) { continue }
+        let is_same = if before is .Some(old) { if after is .Some(new) { is_same_json(old, new) } else { false } } else { after.is_none() }
+        if !is_same { changes.push(StageChange { key: key.clone(), value: move after }) }
+    }
+    if changes.is_empty() { return }
+
+    // Agree with the room.
+    session.room.synced.patch(changes)
+    let is_mirrored = false
+    let push: Option<str> = .None
+    for change in changes {
+        if session.room.mirror is .Some(mirror) { if timeline_owner(change.key) == .Some(mirror.peer_id) { is_mirrored = true } }
+        if change.key == PUSH_KEY { push = change.value.clone() }
+        if change.key == META_KEY { session.take_map(change.value) }
+        if change.key == SKY_KEY { session.forget_missing_sky() }
+    }
+    session.patch_project(changes)
+
+    // Timelines of others follow.
+    if is_mirrored { session.show_timeline() }
+    if push.is_some() { handle_push(mut session, push) }
+}
+
+/// take_map takes over the name of the room's map.
+priv fn CollabSession.take_map(mut session: CollabSession, value: Option<str>) {
+    let .Some(text) = value else { return }
+    let parsed = try parse_json(text)
+    if parsed is .Ok(meta) {
+        let map = text_field(meta, "map_name", MAX_FRAME_BYTES, "")
+        if !map.is_empty() { session.room.map = move map }
+    }
+}
+
+/// forget_missing_sky drops the warning about a sky that the room no longer uses.
+priv fn CollabSession.forget_missing_sky(mut session: CollabSession) {
+    if session.room.missing_sky.is_empty() { return }
+    session.room.missing_sky = ""
+    if session.room.warning.starts_with("Missing custom sky") { session.room.warning = "" }
+}
+
+/// report_missing_sky tells the session that this computer lacks the sky of the last patch. The room keeps it although the project has none.
+pub fn CollabSession.report_missing_sky(mut session: CollabSession) {
+    // Name the file without its folder.
+    let .Some(text) = session.room.synced.get(SKY_KEY) else { return }
+    let parsed = try parse_json(text)
+    let .Ok(value) = parsed else { return }
+    let path = json_text(value).unwrap_or("")
+    if path.is_empty() { return }
+    session.room.missing_sky = path.clone()
+    session.room.warning = "Missing custom sky: ${file_name(path)} (the map's sky shows here)"
+}
+
+/// report_missing_models tells the session that this computer lacks the models of some patched objects.
+pub fn CollabSession.report_missing_models(mut session: CollabSession, paths: [str]) {
+    // Collect each name once.
+    for path in paths {
+        let name = file_name(path)
+        if !name.is_empty() && !session.room.missing_models.contains(name) { session.room.missing_models.push(move name) }
+    }
+    let count = session.room.missing_models.len()
+    if paths.len() == 0 || count == 0 { return }
+
+    // Two names are enough to show.
+    let names = session.room.missing_models.slice(0, std.num.min(count, 2))
+    let rest = if count > 2 { " (+${count - 2})" } else { "" }
+    session.room.warning = "Missing custom model: ${std.text.join(names, ", ")}$rest"
+}
+
+/// file_name returns the last part of a path with either kind of slash.
+priv fn file_name(path: str) -> str {
+    let clean = path.replace("\\", "/")
+    let parts = std.text.split(clean, "/")
+    parts[parts.len() - 1].clone()
+}

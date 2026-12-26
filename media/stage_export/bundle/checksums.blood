@@ -1,0 +1,158 @@
+namespace dolly_media.stage_export.shot_pack
+
+/// sha256_hex returns the lowercase 64-character hexadecimal SHA-256 digest of data.
+pub fn sha256_hex(data: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(data))
+}
+
+/// str_bytes copies raw UTF-8 bytes from text into an owned Vec<u8>.
+pub fn str_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() { out.push(text.byte(i)) }
+    out
+}
+
+/// is_lower_hex_64 reports whether text is exactly 64 lowercase hexadecimal characters.
+priv fn is_lower_hex_64(text: str) -> bool {
+    if text.len() != 64 { return false }
+    for i in 0..64 {
+        let b = text.byte(i)
+        let ok = std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'f')
+        if !ok { return false }
+    }
+    true
+}
+
+/// format_sha256sums emits canonical sorted "<sha256>  <path>\n" lines for all members.
+pub fn format_sha256sums(members: [BundleMember]) -> Vec<u8> {
+    // Copy and sort member names ascending.
+    let names: Vec<str> = []
+    for member in members { names.push(member.name.clone()) }
+    names.sort()
+
+    // Format one canonical double-space line per member.
+    let lines: Vec<str> = []
+    for name in names {
+        for member in members {
+            if member.name == name {
+                lines.push("${sha256_hex(member.data)}  $name\n")
+                break
+            }
+        }
+    }
+    str_bytes(std.text.join(lines, ""))
+}
+
+/// parse_sha256sums strictly parses and validates a SHA256SUMS manifest file.
+pub fn parse_sha256sums(raw: [u8]) -> Vec<(str, str)> fails { ShotBundleError } {
+    // Decode UTF-8 and prepare result storage before scanning lines.
+    let text = match (try std.text.from_utf8(raw.to_vec())).ok() {
+        .Some(decoded) => decoded,
+        .None => fail bundle_error("SHA256SUMS is not valid UTF-8"),
+    }
+    let out: Vec<(str, str)> = []
+    let line_no: u64 = 0
+    for line in std.text.split(text, "\n") {
+        line_no += 1
+        let clean = if line.ends_with("\r") { line[0..line.len() - 1].clone() } else { line.clone() }
+        if clean.is_empty() { continue }
+        if clean.len() < 67 || clean.byte(64) != ' ' || clean.byte(65) != ' ' {
+            fail bundle_error("Malformed SHA256SUMS line $line_no")
+        }
+        let digest = clean[0..64].clone()
+        let name = clean[66..clean.len()].clone()
+        if !is_lower_hex_64(digest) { fail bundle_error("Malformed SHA256SUMS line $line_no") }
+        if name == "SHA256SUMS" { fail bundle_error("SHA256SUMS must not list itself") }
+        let _ = validate_member_name(name)?
+        for (seen, _) in out {
+            if seen == name { fail bundle_error("Duplicate SHA256SUMS entry: '$name'") }
+        }
+        out.push((name, digest))
+    }
+    out
+}
+
+/// check_no_duplicate_keys recursively verifies that no JSON object repeats any key.
+priv fn check_no_duplicate_keys(value: std.json.Value) fails { ShotBundleError } {
+    if value is .List { items } {
+        for i in 0..items.len() { check_no_duplicate_keys(items[i])? }
+    }
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() {
+            check_no_duplicate_keys(values[i])?
+            for j in i + 1..keys.len() {
+                if keys[i] == keys[j] { fail bundle_error("Duplicate JSON key: ${keys[i]}") }
+            }
+        }
+    }
+}
+
+/// parse_json_strict decodes UTF-8 JSON while rejecting duplicate keys and non-finite numbers.
+pub fn parse_json_strict(raw: [u8], label: str) -> std.json.Value fails { ShotBundleError } {
+    let text = match (try std.text.from_utf8(raw.to_vec())).ok() {
+        .Some(decoded) => decoded,
+        .None => fail bundle_error("Invalid $label: invalid UTF-8"),
+    }
+    let value = match (try std.json.Value.parse(text)).ok() {
+        .Some(parsed) => parsed,
+        .None => fail bundle_error("Invalid $label: malformed JSON"),
+    }
+    check_no_duplicate_keys(value)?
+    value
+}
+
+/// compute_tick_span computes the rounded duration and tick span stored in manifest.json.
+pub fn compute_tick_span(start_tick: i64, tick_rate: f64, camera_duration_s: f64, anim_duration_s: f64) -> TickSpan {
+    // Clamp non-finite or non-positive durations and tick rate to safe defaults.
+    let rate = if std.f64.is_finite(tick_rate) && tick_rate > 0.0 { tick_rate } else { 64.0 }
+    let cam = if std.f64.is_finite(camera_duration_s) && camera_duration_s > 0.0 { camera_duration_s } else { 0.0 }
+    let anim = if std.f64.is_finite(anim_duration_s) && anim_duration_s > 0.0 { anim_duration_s } else { 0.0 }
+    let raw_dur = if cam > anim { cam } else { anim }
+    let duration_s = std.f64.round_ties_even(raw_dur * 10000.0) / 10000.0
+    let end_tick = if duration_s > 0.0 { start_tick + std.f64.ceil(duration_s * rate).to_i64() } else { start_tick }
+    TickSpan { start_tick, end_tick, tick_rate: rate, duration_s }
+}
+
+/// object_get returns a cloned member value from a JSON object when present.
+pub fn object_get(obj: std.json.Value, name: str) -> Option<std.json.Value> {
+    let .Object { keys, values } = obj else { return .None }
+    for i in 0..keys.len() {
+        if keys[i] == name { return .Some(values[i].clone()) }
+    }
+    .None
+}
+
+/// object_with replaces or appends key on a JSON object and returns the updated object.
+pub fn object_with(obj: std.json.Value, key: str, new_val: std.json.Value) -> std.json.Value {
+    // Copy existing object entries, replacing key in place or appending when new.
+    let out = std.json.object()
+    let replaced = false
+    if obj is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] == key {
+                out.push(key, new_val)
+                replaced = true
+            } else {
+                out.push(keys[i].clone(), values[i].clone())
+            }
+        }
+    }
+    if !replaced { out.push(key, new_val) }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// object_without removes key from a JSON object when present.
+pub fn object_without(obj: std.json.Value, key: str) -> std.json.Value {
+    let out = std.json.object()
+    if obj is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != key { out.push(keys[i].clone(), values[i].clone()) }
+        }
+    }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// canonical_json_bytes encodes a JSON value with indentation and trailing newline.
+pub fn canonical_json_bytes(value: std.json.Value) -> Vec<u8> {
+    str_bytes("${std.json.encode_pretty(value)}\n")
+}

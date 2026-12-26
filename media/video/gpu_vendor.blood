@@ -1,0 +1,72 @@
+namespace dolly_media.video
+
+/// GpuVendor is the maker of a graphics card.
+@derive(Copy, Eq)
+pub enum GpuVendor {
+    /// Nvidia makes cards with NVENC.
+    Nvidia,
+    /// Amd makes cards with AMF.
+    Amd,
+    /// Intel makes cards with Quick Sync.
+    Intel,
+}
+
+/// VENDORS lists the makers. If a computer has several cards, the first maker counts.
+priv const VENDORS: [GpuVendor; 3] = [.Nvidia, .Amd, .Intel]
+
+/// VENDOR_NUMBERS maps the numbers in a card's hardware id to the makers.
+priv const VENDOR_NUMBERS: [(str, GpuVendor); 4] = [("10de", .Nvidia), ("1002", .Amd), ("1022", .Amd), ("8086", .Intel)]
+
+/// VENDOR_WORDS maps parts of a card's name to the makers.
+priv const VENDOR_WORDS: [(str, GpuVendor); 13] = [
+    ("nvidia", .Nvidia), ("geforce", .Nvidia), ("quadro", .Nvidia), ("rtx ", .Nvidia), ("gtx ", .Nvidia), ("amd", .Amd), ("radeon", .Amd),
+    ("ati ", .Amd), ("firepro", .Amd), ("intel", .Intel), ("arc ", .Intel), ("iris", .Intel), ("uhd graphics", .Intel),
+]
+
+/// find returns the maker of a card, given its hardware id, such as "PCI\VEN_10DE&DEV_2684", and its name.
+pub fn GpuVendor.find(hardware_id: str, name: str) -> Option<GpuVendor> {
+    // The hardware id is certain.
+    let id = std.text.lower(hardware_id)
+    for (number, vendor) in VENDOR_NUMBERS { if id.contains("ven_$number") { return .Some(vendor) } }
+
+    // The name is the next best thing.
+    let words = std.text.lower(name)
+    for (word, vendor) in VENDOR_WORDS { if words.contains(word) { return .Some(vendor) } }
+    .None
+}
+
+/// preferred returns the maker whose card records the video.
+pub fn GpuVendor.preferred(present: [GpuVendor]) -> Option<GpuVendor> {
+    for vendor in VENDORS { if present.any({ found => found == vendor }) { return .Some(vendor) } }
+    .None
+}
+
+/// codec returns the H.264 encoder of a maker's cards.
+pub fn GpuVendor.codec(vendor: GpuVendor) -> VideoCodec {
+    match vendor {
+        .Nvidia => .H264Nvenc,
+        .Amd => .H264Amf,
+        .Intel => .H264Qsv,
+    }
+}
+
+/// probe_command returns the FFmpeg command that encodes one frame to nothing. It ends with zero if the encoder works.
+pub fn probe_command(ffmpeg: str, codec: VideoCodec) -> Vec<str> {
+    [
+        ffmpeg.clone(), "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=s=256x144", "-frames:v", "1", "-c:v", codec.encoder_name(),
+        "-f", "null", "-",
+    ]
+}
+
+/// encoders_command returns the FFmpeg command that lists its encoders.
+pub fn encoders_command(ffmpeg: str) -> Vec<str> { [ffmpeg.clone(), "-hide_banner", "-encoders"] }
+
+/// read_encoders returns the names of the video encoders in the list that FFmpeg prints.
+pub fn read_encoders(output: str) -> Vec<str> {
+    let names: Vec<str> = []
+    for line in output.lines() {
+        let fields = std.text.split_whitespace(line)
+        if fields.len() >= 2 && fields[0].starts_with("V") { names.push(fields[1].clone()) }
+    }
+    names
+}

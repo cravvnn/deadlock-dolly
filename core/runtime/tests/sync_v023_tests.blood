@@ -1,0 +1,76 @@
+namespace dolly_core.runtime.env
+
+test "definitions expose build 6965 pins and fog volume profiles 6950 through 6965" {
+    assert REVIEWED_BUILD == 6965
+    assert REVIEWED_UNLOCKER_VERSION == "v0.5.2-dolly-build-6965"
+    assert REVIEWED_UNLOCKER_SIZE == 322048
+    assert FOLLOW_TARGET_PLAYER_DATA_PREDICATE_SLOT == 2784
+    assert FOG_VOLUME_SCHEMA_FIELDS.len() == 11
+    assert BUNDLED_FOG_VOLUME_PROFILES.len() == 10
+
+    // Every new build profile resolves by build number and SHA-256.
+    let expected_builds: [i64; 10] = [6965, 6962, 6961, 6960, 6959, 6956, 6954, 6953, 6950, 6947]
+    for build in expected_builds {
+        let profile = fog_volume_profile_for_build(build)
+        assert profile is .Some(found) && found.build == build && !found.live_verified
+    }
+    let latest = fog_volume_profile_for_client_sha256(std.text.upper(REVIEWED_CLIENT_SHA256))
+    assert latest is .Some(found) && found.build == 6965
+    assert fog_volume_profile_for_build(6957).is_none()
+}
+
+test "hud_presets validate, resolve non-color plates to clean, and round-trip JSON and reserved bits" {
+    let defaults = default_hud_presets()
+    assert defaults.is_default()
+    assert defaults.resolve("pov", "color")? == "pov_full"
+    assert defaults.resolve("pov", "world")? == "clean"
+    assert defaults.resolve("pov", "players")? == "clean"
+    assert defaults.resolve("pov", "effects")? == "clean"
+    assert defaults.resolve("pov", "sky")? == "clean"
+    assert defaults.resolve("pov", "depth")? == "clean"
+
+    // Bit-packing preserves Follow rig option bits 0, 1, and 3.
+    let custom = defaults.with_enabled(true)?.with_kind_preset("free", "clean_killfeed")?.with_kind_preset("follow", "broadcast")?
+    assert !custom.is_default() && preset_uses_native_killfeed(custom.free)
+    let packed = custom.pack_follow_reserved(0xB)?
+    assert (packed & 0xB) == 0xB && (packed & (1 << 2)) != 0
+    assert unpack_follow_reserved(packed) == custom
+    assert unpack_follow_reserved(0xB).is_default()
+
+    // Strict JSON round-trip rejects unknown keys and non-bool flags.
+    let encoded = custom.to_json()?
+    assert hud_presets_from_json(encoded)? == custom
+    assert (try hud_presets_from_json(std.json.Value.parse(r#"{"unknown":"clean"}"#)?)).is_err()
+    assert (try hud_presets_from_json(std.json.Value.parse(r#"{"follows_camera_kind":1}"#)?)).is_err()
+    assert (try custom.with_kind_preset("path", "invalid")).is_err()
+    assert (try preset_label("invalid")).is_err()
+}
+
+test "hud_presets guard own health cvar and compute minimal diffs and precedence" {
+    let guarded = preset_cvar_targets("pov_full", false)?
+    let unguarded = preset_cvar_targets("pov_full", true)?
+    assert guarded[3] == ("citadel_hud_hide_own_health", 1.0)
+    assert unguarded[3] == ("citadel_hud_hide_own_health", 0.0)
+    let diff = hud_cvar_diff([("citadel_hud_visible", 1.0), ("citadel_hide_replay_hud", 1.0)], "broadcast", false)?
+    assert diff.len() == 3
+    assert highest_precedence_kind(["free", "path"]) == "path"
+    assert highest_precedence_kind(["follow", "pov", "free"]) == "pov"
+}
+
+test "player_layer enforces 40 MiB sidecar cap, sub_steps rate, npcs target and edge AA attr" {
+    assert MAX_SHOT_SIDECAR_BYTES == 40 * 1024 * 1024
+    validate_shot_sidecar_size(12 * 1024 * 1024)?
+    validate_shot_sidecar_size(MAX_SHOT_SIDECAR_BYTES)?
+    assert (try validate_shot_sidecar_size(0)).is_err()
+    assert (try validate_shot_sidecar_size(MAX_SHOT_SIDECAR_BYTES + 1)).is_err()
+
+    // Motion blur sub_steps multiply engine clock rate.
+    assert (validate_engine_rate(60, 0.5, 4)? - 480.0).abs() < 1e-9
+    assert (try validate_engine_rate(60, 0.25, 4)).is_err()
+    let npc_marker = marker_text(160, 12, 816, "req9", .None, "npcs")
+    assert npc_marker.contains("target=npcs\n")
+    validate_capture_target("players")?
+    validate_capture_target("npcs")?
+    assert (try validate_capture_target("props")).is_err()
+    assert edge_aa_metadata_value(true) == "1" && edge_aa_metadata_value(false) == "0"
+}

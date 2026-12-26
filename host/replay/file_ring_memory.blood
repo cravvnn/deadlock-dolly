@@ -1,0 +1,150 @@
+namespace dolly_host.replay
+
+/// FileRingMemory backs dolly_replay.ipc.Memory with a real OS file mapping via
+/// std.sys.mmap_shm_rw_fd, or a pure byte mirror when ENOSYS triggers fallback mode.
+pub struct FileRingMemory {
+    /// path is the shared-memory ring file path on disk.
+    pub path: str,
+    /// byte_len is the fixed byte length of the ring file.
+    pub byte_len: u64,
+    /// handle pins the active SharedReadWriteMap when POSIX mmap succeeded.
+    pub handle: std.SharedRwHandle = std.SharedRwHandle.empty(),
+    /// is_fallback is true when mmap_shm_rw_fd returned ENOSYS and Fs I/O is used.
+    pub is_fallback: bool = false,
+    /// fallback_bytes mirrors memory in fallback mode for pure trait reads and writes.
+    pub fallback_bytes: Vec<u8> = [],
+}
+
+/// write_ring_pin_bytes writes bytes to a pinned SharedReadWriteMap using aligned atomic stores.
+priv fn write_ring_pin_bytes(pin: std.SharedRwPin, offset: u64, bytes: [u8]) {
+    // Handle unaligned head bytes via read-modify-write on the enclosing u32 word.
+    let i: u64 = 0
+    let n = bytes.len()
+    while i < n && ((offset + i) & 7u64) != 0u64 {
+        let pos = offset + i
+        let aligned = pos & ~3u64
+        let shift = ((pos & 3u64) * 8u64).to_u32()
+        let cur = pin.load_u32_le(aligned)
+        let mask = 0xFFu32 << shift
+        let next = (cur & ~mask) | (bytes[i].to_u32() << shift)
+        let _ = pin.store_u32_le(aligned, next)
+        i += 1u64
+    }
+
+    // Stream bulk 8-byte aligned words directly into shared memory.
+    while i + 8u64 <= n {
+        let _ = pin.store_u64_le(offset + i, std.bytes.load_u64_le(bytes, i))
+        i += 8u64
+    }
+
+    // Handle trailing unaligned bytes via read-modify-write on the enclosing u32 word.
+    while i < n {
+        let pos = offset + i
+        let aligned = pos & ~3u64
+        let shift = ((pos & 3u64) * 8u64).to_u32()
+        let cur = pin.load_u32_le(aligned)
+        let mask = 0xFFu32 << shift
+        let next = (cur & ~mask) | (bytes[i].to_u32() << shift)
+        let _ = pin.store_u32_le(aligned, next)
+        i += 1u64
+    }
+    pin.fence_seq_cst()
+}
+
+/// sync_fallback_out flushes fallback_bytes to the ring file via std.sys.Fs.write_at.
+pub fn FileRingMemory.sync_fallback_out(memory: FileRingMemory) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !memory.is_fallback || memory.fallback_bytes.is_empty() { return }
+    let fd = std.sys.Fs.open(memory.path, std.sys.OpenHow.ReadWrite)?
+    defer std.sys.close_quiet(move fd)
+    let _ = std.sys.Fs.write_at(fd, 0u64, memory.fallback_bytes)?
+}
+
+impl dolly_replay.ipc.Memory for FileRingMemory {
+    /// byte_count returns the fixed ring byte length.
+    fn byte_count(memory: FileRingMemory) -> u64 { memory.byte_len }
+
+    /// load_u32 loads a little-endian u32 with Acquire order from the ring.
+    fn load_u32(memory: FileRingMemory, offset: u64) -> u32 {
+        if !memory.is_fallback && memory.handle.try_pin() is .Some(pin) {
+            let val = pin.load_u32_le(offset)
+            std.SharedRwPin.release(move pin)
+            return val
+        }
+        if offset + 4u64 <= memory.fallback_bytes.len() { return std.bytes.load_u32_le(memory.fallback_bytes, offset) }
+        0u32
+    }
+
+    /// load_u64 loads a little-endian u64 with Acquire order from the ring.
+    fn load_u64(memory: FileRingMemory, offset: u64) -> u64 {
+        if !memory.is_fallback && memory.handle.try_pin() is .Some(pin) {
+            let val = pin.load_u64_le(offset)
+            std.SharedRwPin.release(move pin)
+            return val
+        }
+        if offset + 8u64 <= memory.fallback_bytes.len() { return std.bytes.load_u64_le(memory.fallback_bytes, offset) }
+        0u64
+    }
+
+    /// store_u32 stores a little-endian u32 with Release order into the ring.
+    fn store_u32(mut memory: FileRingMemory, offset: u64, value: u32) {
+        if !memory.is_fallback && memory.handle.try_pin() is .Some(pin) {
+            let _ = pin.store_u32_le(offset, value)
+            pin.fence_seq_cst()
+            std.SharedRwPin.release(move pin)
+            return
+        }
+        if offset + 4u64 <= memory.fallback_bytes.len() { std.bytes.store_u32_le_slice(mut memory.fallback_bytes, offset, value) }
+    }
+
+    /// store_u64 stores a little-endian u64 with Release order into the ring.
+    fn store_u64(mut memory: FileRingMemory, offset: u64, value: u64) {
+        if !memory.is_fallback && memory.handle.try_pin() is .Some(pin) {
+            let _ = pin.store_u64_le(offset, value)
+            pin.fence_seq_cst()
+            std.SharedRwPin.release(move pin)
+            return
+        }
+        if offset + 8u64 <= memory.fallback_bytes.len() { std.bytes.store_u64_le_slice(mut memory.fallback_bytes, offset, value) }
+    }
+
+    /// swap_u64 compares and updates the u64 at offset.
+    fn swap_u64(mut memory: FileRingMemory, offset: u64, expected: u64, value: u64) -> bool {
+        if memory.load_u64(offset) != expected { return false }
+        memory.store_u64(offset, value)
+        true
+    }
+
+    /// set_bits sets bits in the u32 at offset.
+    fn set_bits(mut memory: FileRingMemory, offset: u64, bits: u32) {
+        memory.store_u32(offset, memory.load_u32(offset) | bits)
+    }
+
+    /// clear_bits clears bits in the u32 at offset.
+    fn clear_bits(mut memory: FileRingMemory, offset: u64, bits: u32) {
+        memory.store_u32(offset, memory.load_u32(offset) & (0xFFFFFFFF ^ bits))
+    }
+
+    /// load_bytes copies count bytes from offset using the pinned map or fallback buffer.
+    fn load_bytes(memory: FileRingMemory, offset: u64, count: u64) -> Vec<u8> {
+        if !memory.is_fallback && memory.handle.try_pin() is .Some(pin) {
+            let dst = Vec.zeroed_u8(count)
+            let got = pin.copy_out(offset, mut dst)
+            std.SharedRwPin.release(move pin)
+            if got == count { return dst }
+        }
+        if offset + count <= memory.fallback_bytes.len() { return memory.fallback_bytes.view_of()[offset..offset + count].to_vec() }
+        Vec.zeroed_u8(count)
+    }
+
+    /// store_bytes writes bytes to offset using aligned atomic stores on the pinned mapping.
+    fn store_bytes(mut memory: FileRingMemory, offset: u64, bytes: [u8]) {
+        if !memory.is_fallback && memory.handle.try_pin() is .Some(pin) {
+            write_ring_pin_bytes(pin, offset, bytes)
+            std.SharedRwPin.release(move pin)
+            return
+        }
+        if offset + bytes.len() <= memory.fallback_bytes.len() {
+            memory.fallback_bytes.copy_from_slice(offset, bytes, 0u64, bytes.len())
+        }
+    }
+}

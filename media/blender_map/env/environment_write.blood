@@ -1,0 +1,131 @@
+namespace dolly_media.blender_map.env
+
+/// ENVIRONMENT_VERSION is the version of the saved environment. Older ones miss facts from the map's files.
+pub const ENVIRONMENT_VERSION: i64 = 6
+
+/// text_json returns a JSON string.
+priv fn text_json(text: str) -> std.json.Value { std.json.Value.Str { value: text.clone() } }
+
+/// number_json returns a JSON number.
+priv fn number_json(number: f64) -> std.json.Value { std.json.Value.from_f64(number) }
+
+/// whole_json returns a JSON number without a fraction.
+priv fn whole_json(number: i64) -> std.json.Value { std.json.Value.from_i64(number) }
+
+/// flag_json returns a JSON truth value.
+priv fn flag_json(flag: bool) -> std.json.Value { std.json.Value.Bool { value: flag } }
+
+/// list_json returns a JSON list.
+priv fn list_json(move values: Vec<std.json.Value>) -> std.json.Value { std.json.Value.List { items: values.items } }
+
+/// numbers_json returns a JSON list of numbers.
+priv fn numbers_json(numbers: [f64]) -> std.json.Value { list_json([number_json(number) for number in numbers]) }
+
+/// to_json returns the environment as the cache keeps it. The names are those of the Python version.
+pub fn MapEnvironment.to_json(env: MapEnvironment) -> std.json.Value {
+    // The sun.
+    let sky: view dolly_media.blender.MapSky = env.sky
+    let out = std.json.object()
+    out.push("sun_angles", numbers_json(env.sun_angles))
+    out.push("sun_direction_source", numbers_json(sky.sun_direction))
+    out.push("sun_color", numbers_json(sky.sun_color))
+    out.push("sun_brightness", number_json(sky.sun_brightness))
+
+    // The sky.
+    out.push("sky_color", numbers_json(sky.color))
+    out.push("sky_intensity", number_json(sky.intensity))
+    out.push("sky_name", text_json(sky.name))
+    out.push("skybox_exr", text_json(sky.picture_path))
+    out.push("sky_tint", numbers_json(sky.tint))
+    out.push("sky_yaw", number_json(sky.yaw))
+    out.push("sky_brightness_scale", number_json(sky.brightness_scale))
+    out.push("sky_exposure_bias", number_json(sky.exposure_bias))
+
+    // The baked light and the fog.
+    out.push("lightmap_dc_exr", text_json(sky.lightmap_path))
+    out.push("lightmap_lum_png", text_json(sky.lightmap_shape_path))
+    out.push("fog_color", numbers_json(sky.fog_color))
+    out.push("fog_start_u", number_json(sky.fog_start_u))
+    out.push("fog_end_u", number_json(sky.fog_end_u))
+
+    // The records and the version.
+    out.push("lights", list_json([light_json(light) for light in env.lights]))
+    out.push("probes", list_json([probe_json(probe) for probe in env.probes]))
+    out.push("fog_volumes", list_json([fog_json(fog) for fog in env.fogs]))
+    out.push("glow_sprites", list_json([glow_json(glow) for glow in env.glows]))
+    out.push("_env_cache_version", whole_json(ENVIRONMENT_VERSION))
+    out.finish()
+}
+
+/// light_json returns a lamp.
+priv fn light_json(light: dolly_media.blender.MapLight) -> std.json.Value {
+    // The place, the color and the strength.
+    let out = std.json.object()
+    out.push("classname", text_json(light.classname))
+    out.push("origin", numbers_json(light.origin))
+    out.push("angles", numbers_json(light.angles))
+    out.push("color", numbers_json(light.color))
+    out.push("brightness", number_json(light.brightness))
+    out.push("lumens", number_json(light.lumens))
+    out.push("range_u", number_json(light.range_u))
+
+    // The shape.
+    out.push("outer_angle", number_json(light.outer_angle))
+    out.push("cast_shadows", flag_json(light.casts_shadows))
+    out.push("spot_blend", number_json(light.spot_blend))
+    out.push("size_m", numbers_json(light.size_m))
+    out.push("area_shape", whole_json(light.area_shape))
+
+    // The light in the fog.
+    out.push("directlight", whole_json(light.direct_light))
+    out.push("fog_mode", whole_json(light.fog_mode))
+    out.push("fog_strength", number_json(light.fog_strength))
+    out.finish()
+}
+
+/// probe_json returns a place with a picture.
+priv fn probe_json(probe: dolly_media.blender.MapProbe) -> std.json.Value {
+    // The picture.
+    let out = std.json.object()
+    out.push("array_index", whole_json(probe.index))
+    out.push("origin", numbers_json(probe.origin))
+    out.push("indoor_level", whole_json(probe.indoor_level))
+    out.push("exr_path", text_json(probe.picture_path))
+
+    // The part of the map that uses it.
+    out.push("box_mins", numbers_json(probe.box_mins))
+    out.push("box_maxs", numbers_json(probe.box_maxs))
+    out.push("edge_fade_dists", numbers_json(probe.edge_fades))
+    out.push("angles", numbers_json(probe.angles))
+    out.finish()
+}
+
+/// fog_json returns a box with fog.
+priv fn fog_json(fog: dolly_media.blender.MapFog) -> std.json.Value {
+    // The box.
+    let out = std.json.object()
+    out.push("name", text_json(fog.name))
+    out.push("origin", numbers_json(fog.origin))
+    out.push("angles", numbers_json(fog.angles))
+    out.push("box_mins", numbers_json(fog.box_mins))
+    out.push("box_maxs", numbers_json(fog.box_maxs))
+
+    // The look.
+    out.push("fog_strength", number_json(fog.strength))
+    out.push("tint_color", numbers_json(fog.tint))
+    out.push("override_tint", flag_json(fog.has_tint))
+    out.push("shape", whole_json(fog.shape))
+    out.push("falloff_exponent", number_json(fog.falloff))
+    out.finish()
+}
+
+/// glow_json returns a glowing picture.
+priv fn glow_json(glow: dolly_media.blender.MapGlow) -> std.json.Value {
+    // The names are those of the Python version.
+    let out = std.json.object()
+    out.push("effect", text_json(glow.effect))
+    out.push("origin", numbers_json(glow.origin))
+    out.push("tint_color", numbers_json(glow.tint))
+    out.push("is_beam", flag_json(glow.is_beam))
+    out.finish()
+}

@@ -1,0 +1,200 @@
+namespace dolly_media.blender_rig
+
+/// BUILD_SCRIPT builds a planned rig in Blender. The line "# TABLES" stands for the layers, the shapes and the sidebar.
+priv const BUILD_SCRIPT: str = r##""""Builds Dolly's control rig from a plan. Dolly wrote this file."""
+import json
+
+import bpy
+from mathutils import Vector
+
+# TABLES
+REST_TOLERANCE = 0.001
+
+
+def check_armature(arm, plan):
+    """Raise ValueError unless the armature has exactly the bones that the plan was made for."""
+    if arm is None or arm.type != "ARMATURE":
+        raise ValueError("The rig needs an armature.")
+    rest = {name: (parent, Vector(head)) for name, parent, head in plan["rest"]}
+    bones = arm.data.bones
+    missing, extra = sorted(rest.keys() - set(bones.keys())), sorted(set(bones.keys()) - rest.keys())
+    if missing or extra:
+        raise ValueError(f"The rig plan is for another skeleton (missing: {missing[:5]}, unknown: {extra[:5]}).")
+    for name, (parent, head) in rest.items():
+        bone = bones[name]
+        if (bone.parent.name if bone.parent else "") != parent:
+            raise ValueError(f"The rig plan is for another skeleton: {name} has another parent.")
+        if (bone.head_local - head).length > REST_TOLERANCE:
+            raise ValueError(f"The rig plan is for another skeleton: {name} is in another place.")
+
+
+def make_shapes(scene):
+    """Return the object of each shape. The objects stay hidden."""
+    col = bpy.data.collections.get("DollyRigWidgets")
+    if col is None:
+        col = bpy.data.collections.new("DollyRigWidgets")
+        scene.collection.children.link(col)
+    col.hide_viewport = col.hide_render = True
+    layer = scene.view_layers[0].layer_collection.children.get(col.name)
+    if layer is not None:
+        layer.exclude = True
+    shapes = {}
+    for name, points, lines in SHAPES:
+        obj = bpy.data.objects.get(name)
+        if obj is None:
+            mesh = bpy.data.meshes.new(name)
+            mesh.from_pydata(points, lines, [])
+            mesh.update()
+            obj = bpy.data.objects.new(name, mesh)
+            obj.hide_viewport = obj.hide_render = True
+            col.objects.link(obj)
+        shapes[name] = obj
+    return shapes
+
+
+def make_layers(data):
+    """Return the bone collection of each layer."""
+    for name, visible in LAYERS:
+        col = data.collections.get(name) or data.collections.new(name)
+        col.is_visible = visible
+    return {name: data.collections[name] for name, _ in LAYERS}
+
+
+def put_in_layer(data, bone, layer):
+    """Move a bone to one bone collection."""
+    for col in list(bone.collections):
+        col.unassign(bone)
+    layer.assign(bone)
+
+
+def paint(bone, pose_bone, palette):
+    """Color a bone in every mode."""
+    bone.color.palette = palette
+    pose_bone.color.palette = palette
+
+
+def add_switch(arm, name, value, note):
+    """Add a property from 0 to 1 to the armature."""
+    arm[name] = float(value)
+    arm.id_properties_ui(name).update(min=0.0, max=1.0, soft_min=0.0, soft_max=1.0, default=float(value), description=note)
+
+
+def add_edit_bone(edit_bones, item):
+    """Add a bone in edit mode."""
+    bone = edit_bones.new(item["name"])
+    if "copied" in item:
+        source = edit_bones[item["copied"]]
+        bone.head, bone.tail, bone.roll = source.head.copy(), source.tail.copy(), source.roll
+    else:
+        bone.head = Vector(item["head"])
+        tail = Vector(item["tail"])
+        # Blender deletes a bone without a length.
+        bone.tail = tail if (tail - bone.head).length >= 1e-4 else bone.head + Vector((0.0, 0.0, 0.08))
+    bone.use_deform = False
+    bone.parent = edit_bones[item["parent"]] if item["parent"] else None
+    if "up" in item:
+        bone.align_roll(Vector(item["up"]))
+    bone.use_connect = item.get("connected", False)
+
+
+def dress_bone(arm, item, layers, shapes):
+    """Give a bone its layer, color, shape and locks."""
+    bone, pose_bone = arm.data.bones[item["name"]], arm.pose.bones[item["name"]]
+    put_in_layer(arm.data, bone, layers[item["layer"]])
+    paint(bone, pose_bone, item["color"])
+    pose_bone.rotation_mode = item["rotation"]
+    if "shape" in item:
+        pose_bone.custom_shape = shapes[item["shape"]]
+        pose_bone.custom_shape_scale_xyz = (item["scale"],) * 3
+        pose_bone.custom_shape_wire_width = 2.0
+        pose_bone.use_custom_shape_bone_size = item["bone_sized"]
+    place, turn, size = item["locks"]
+    if place:
+        pose_bone.lock_location = (True, True, True)
+    if turn:
+        pose_bone.lock_rotation = (True, True, True)
+        pose_bone.lock_rotation_w = True
+    if size:
+        pose_bone.lock_scale = (True, True, True)
+
+
+def add_link(arm, link):
+    """Add a constraint. A switch on the armature can drive its influence."""
+    con = arm.pose.bones[link["bone"]].constraints.new(link["type"])
+    if "target" in link:
+        con.target, con.subtarget = arm, link["target"]
+    if "pole" in link:
+        con.pole_target, con.pole_subtarget = arm, link["pole"]
+    if link["type"] == "CHILD_OF":
+        con.inverse_matrix = arm.data.bones[link["target"]].matrix_local.inverted()
+    for key, value in link["settings"].items():
+        setattr(con, key, value)
+    if "switch" in link:
+        driver = con.driver_add("influence").driver
+        driver.type = "AVERAGE"
+        var = driver.variables.new()
+        var.name, var.type = "v", "SINGLE_PROP"
+        var.targets[0].id_type, var.targets[0].id = "OBJECT", arm
+        var.targets[0].data_path = f'["{link["switch"]}"]'
+
+
+def add_sidebar():
+    """Store the sidebar in the file, so that it opens with it, and start it now."""
+    text = bpy.data.texts.get("dolly_rig_ui.py") or bpy.data.texts.new("dolly_rig_ui.py")
+    text.clear()
+    text.write(SIDEBAR)
+    text.use_module = True
+    try:
+        space = {"__name__": "__main__"}
+        exec(compile(SIDEBAR, "dolly_rig_ui.py", "exec"), space, space)
+    except Exception as exc:
+        # The rig works without the sidebar.
+        print(f"[DollyRig] The sidebar did not start: {exc}")
+
+
+def build_rig(scene, arm, plan):
+    """Build the rig that Dolly planned for an armature and return the report. An armature with a rig stays as it is."""
+    if arm is not None and arm.get("dolly_rig_version"):
+        return {"rigged": True, "already_rigged": True}
+    check_armature(arm, plan)
+    view_layer = bpy.context.view_layer
+    active, selected = view_layer.objects.active, list(bpy.context.selected_objects)
+    if active is not None and active.mode != "OBJECT":
+        bpy.ops.object.mode_set(mode="OBJECT")
+    for obj in selected:
+        obj.select_set(False)
+    arm.hide_viewport = False
+    arm.select_set(True)
+    view_layer.objects.active = arm
+    try:
+        shapes, layers = make_shapes(scene), make_layers(arm.data)
+        for switch in plan["switches"]:
+            add_switch(arm, *switch)
+        arm.show_in_front = True
+        arm.data.display_type = "WIRE"
+        bpy.ops.object.mode_set(mode="EDIT")
+        for item in plan["bones"]:
+            add_edit_bone(arm.data.edit_bones, item)
+        bpy.ops.object.mode_set(mode="POSE")
+        for name, _, _ in plan["rest"]:
+            put_in_layer(arm.data, arm.data.bones[name], layers["Main" if plan["minimal"] else "Deform (Source 2)"])
+            if not plan["minimal"]:
+                paint(arm.data.bones[name], arm.pose.bones[name], "THEME10")
+        for item in plan["bones"]:
+            dress_bone(arm, item, layers, shapes)
+        for link in plan["links"]:
+            add_link(arm, link)
+        for col in list(arm.data.collections):
+            if col.name not in layers and len(col.bones) == 0:
+                arm.data.collections.remove(col)
+        arm["dolly_rig_version"] = 1
+        arm["dolly_rig_meta"] = json.dumps(plan["meta"], separators=(",", ":"))
+    finally:
+        bpy.ops.object.mode_set(mode="OBJECT")
+        arm.select_set(False)
+        for obj in selected:
+            obj.select_set(True)
+        view_layer.objects.active = active or arm
+    add_sidebar()
+    return plan["report"]
+"##

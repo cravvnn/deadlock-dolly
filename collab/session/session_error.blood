@@ -1,0 +1,81 @@
+namespace dolly_collab
+
+/// SessionError is the reason a session refuses what the user asked for.
+@derive(Eq, Show)
+pub enum SessionError {
+    /// InRoom means that the session is in a room already.
+    InRoom,
+    /// NotConnected means that there is no room to do this in.
+    NotConnected,
+    /// NotHost means that only the host may do this.
+    NotHost,
+    /// CannotMove means that a viewer tried to move an object.
+    CannotMove,
+    /// CannotCopy means that a viewer tried to copy a timeline.
+    CannotCopy,
+    /// Locked means that another peer moves the object.
+    Locked {
+        /// name is the peer's name.
+        name: str,
+    },
+    /// NoView means that the local camera is not known yet.
+    NoView,
+    /// NoPeerCamera means that the peer has not shared a camera.
+    NoPeerCamera,
+    /// PeerLeft means that the peer is not in the room.
+    PeerLeft,
+    /// FollowsSelf means that the user tried to follow themselves.
+    FollowsSelf,
+    /// FollowsYou means that the peer follows the local one, perhaps through others.
+    FollowsYou {
+        /// name is the peer's name.
+        name: str,
+    },
+    /// CopiesSelf means that a copy needs another peer.
+    CopiesSelf,
+    /// NoTimeline means that the peer has no timeline to copy.
+    NoTimeline {
+        /// name is the peer's name.
+        name: str,
+    },
+    /// EmptyTimeline means that the host has no timeline to hand out.
+    EmptyTimeline,
+    /// NoName means that a display name has no visible character.
+    NoName,
+    /// LongPasscode means that a passcode has more than MAX_PASSCODE_CHARS characters.
+    LongPasscode,
+    /// NoAddress means that the address is empty.
+    NoAddress,
+    /// BadAddress means that the address is not one of a web socket.
+    BadAddress,
+    /// NoCode means that neither the address nor the user names a room.
+    NoCode,
+    /// BadCode means that the text is no room code.
+    BadCode,
+}
+
+/// message returns what to tell the user.
+pub fn SessionError.message(error: SessionError) -> str {
+    match error {
+        .InRoom => "Leave the current Stage Collab room first",
+        .NotConnected => "Not connected to a Stage Collab room",
+        .NotHost => "Only the room's host can do that",
+        .CannotMove => "Viewers cannot move objects",
+        .CannotCopy => "Read-only: Viewers cannot change their timeline in this room",
+        .Locked { name } => "Locked by $name",
+        .NoView => "Move the camera first; there is no view to summon everyone to",
+        .NoPeerCamera => "That collaborator has not shared a camera yet",
+        .PeerLeft => "That collaborator is no longer in the room",
+        .FollowsSelf => "You cannot follow yourself",
+        .FollowsYou { name } => "$name is already following you",
+        .CopiesSelf => "Pick another collaborator's timeline to copy",
+        .NoTimeline { name } => "$name has no timeline to copy yet",
+        .EmptyTimeline => "Your timeline is empty; there is nothing to push",
+        .NoName => "Enter a display name",
+        .LongPasscode => "A passcode holds at most $MAX_PASSCODE_CHARS characters",
+        .NoAddress => "Enter the host's address (host:port)",
+        .BadAddress => "Enter the host's address as host:port or a ws:// URL",
+        .NoCode => "Enter the room code",
+        .BadCode => "That is not a room code",
+    }
+}

@@ -1,0 +1,64 @@
+namespace dolly_replay.particles
+
+/// BUCKET_TICKS is how many ticks share a list of particles.
+priv const BUCKET_TICKS: u32 = 1024
+
+/// Index finds the particles of a replay by tick.
+pub struct Index {
+    /// records holds the particles in the order of creation.
+    pub records: Vec<Record>,
+    /// orphans counts the messages about particles that the replay never created.
+    pub orphans: u64,
+    /// buckets holds, for each span of BUCKET_TICKS, the places of the records that show in it.
+    /// The last one also stands for every later tick, because only particles without an end show after it.
+    priv buckets: Vec<Vec<u64>>,
+}
+
+/// new returns an index of records. Its size grows with the length of the replay times the number of particles that never end.
+pub fn Index.new(move records: Vec<Record>, orphans: u64) -> Index {
+    // Find the last tick at which anything changes.
+    records.sort_by({ (a: Record, b: Record) -> std.Ordering => a.create.cmp(b.create) })
+    let top: u32 = 0
+    for record in records {
+        let end = record.end()
+        top = std.num.max(top, if end == NEVER { record.create } else { std.num.max(record.create, end) })
+    }
+
+    // Put each record in the buckets from its creation to its end.
+    let count = (top / BUCKET_TICKS).to_u64() + 1
+    let buckets: Vec<Vec<u64>> = Vec.with_capacity<Vec<u64>>(count)
+    for _ in 0..count { buckets.push(Vec.new<u64>()) }
+    for at in 0..records.len() {
+        let end = records[at].end()
+        let last = if end == NEVER || end == 0 { count - 1 } else { ((end - 1) / BUCKET_TICKS).to_u64() }
+        for bucket in (records[at].create / BUCKET_TICKS).to_u64()..last + 1 { buckets[bucket].push(at) }
+    }
+    Index { records, orphans, buckets }
+}
+
+/// active returns the places of the records that show at a tick, in the order of creation.
+pub fn Index.active(ix: Index, tick: u32) -> Vec<u64> {
+    let places: Vec<u64> = []
+    for at in ix.buckets[bucket_of(ix, tick)] {
+        if ix.records[at].create <= tick && ix.records[at].end() > tick { places.push(at) }
+    }
+    places
+}
+
+/// seen returns the places of the records that show at any tick from first to last.
+/// Records from the first bucket come first, and each record appears once.
+pub fn Index.seen(ix: Index, first: u32, last: u32) -> Vec<u64> {
+    let places: Vec<u64> = []
+    let start = bucket_of(ix, first)
+    for bucket in start..bucket_of(ix, last) + 1 {
+        for at in ix.buckets[bucket] {
+            // A record that began in an earlier bucket has been listed there.
+            let home = std.num.max(bucket_of(ix, ix.records[at].create), start)
+            if home == bucket && ix.records[at].create <= last && ix.records[at].end() > first { places.push(at) }
+        }
+    }
+    places
+}
+
+/// bucket_of returns the bucket for a tick.
+priv fn bucket_of(ix: Index, tick: u32) -> u64 { std.num.min((tick / BUCKET_TICKS).to_u64(), ix.buckets.len() - 1) }

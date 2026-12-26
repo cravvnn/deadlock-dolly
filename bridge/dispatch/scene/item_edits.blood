@@ -1,0 +1,135 @@
+namespace dolly_bridge
+
+/// move_item moves an object to where the person dragged it.
+priv fn move_item<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Check the object and the seven numbers.
+    let index = scene_index(event)?
+    if event.pose.len() < 7 || !all_finite(event.pose[0..7]) { fail refused("Scene sandbox transform is invalid") }
+    let at = need_item(host.stage_items(), index)?
+
+    // The whole drag is one undo step.
+    let place = ItemPlace { position: triple_at(event.pose, 0), angles: triple_at(event.pose, 3), scale: event.pose[6] }
+    host.edit_scene(.Move { index: at, place, is_keyed: true })?
+    let key = item_key(host.stage_items(), at, "transform")
+    finish_scene(mut host, state, .None, key)
+}
+
+/// change_item sets values of an object. Edits of the same `kind` in a row are one undo step.
+priv fn change_item<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent, kind: str, changes: [ItemChange]) fails { BridgeError } {
+    let at = need_item(host.stage_items(), scene_index(event)?)?
+    host.edit_scene(.Change { index: at, changes: changes.to_vec() })?
+    let key = item_key(host.stage_items(), at, kind)
+    finish_scene(mut host, state, .None, key)
+}
+
+/// set_light_kind makes a light another type of light.
+priv fn set_light_kind<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Check the type before the object.
+    let index = scene_index(event)?
+    let kind = scene_values(event, 1)?[0]
+    if !is_whole(kind) { fail refused("Choose a light type from the library") }
+    let name = LIGHT_KINDS[light_kind_at(whole_of(kind))?]
+    let at = need_item(host.stage_items(), index)?
+
+    // Several changes in a row are one undo step.
+    host.edit_scene(.SetLightKind { index: at, kind: name.clone() })?
+    let key = item_key(host.stage_items(), at, "light_type")
+    finish_scene(mut host, state, .None, key)
+}
+
+/// kind_of returns what an object is, or nothing when it is not in the scene.
+priv fn kind_of(items: [StageItem], index: i64) -> Option<ItemKind> { if item_in(items, index) is .Some(at) { .Some(items[at].kind) } else { .None } }
+
+/// set_softness sets how soft an object is.
+/// The pose holds the softness, a new intensity or zero, the softness from top to bottom or -1, the size of the lamp or zero, and a preset or zero.
+priv fn set_softness<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // A preset sets everything by itself.
+    let count = event.pose.len()
+    if count >= 5 {
+        let preset = scene_values(event, 5)?[4]
+        if preset != 0.0 { return use_preset(mut host, state, event, preset)? }
+    }
+
+    // Older versions of the game send fewer numbers.
+    let sent = scene_values(event, if count == 1 { 1 } else if count < 4 { 2 } else { 4 })?
+    let softness = sent[0]
+    let intensity = if sent.len() > 1 { sent[1] } else { 0.0 }
+    let vertical = if sent.len() > 2 { sent[2] } else { -1.0 }
+    let lamp_scale = if sent.len() > 2 { sent[3] } else { 0.0 }
+
+    // Check the limits.
+    if softness < 0.0 || softness > 1.0 { fail refused("Light softness must be between 0 and 100 %") }
+    let is_vertical_valid = vertical == -1.0 || vertical >= 0.0 && vertical <= 1.0
+    let is_lamp_valid = lamp_scale == 0.0 || lamp_scale >= 0.1 && lamp_scale <= 10.0
+    if !is_vertical_valid || !is_lamp_valid { fail refused("Light barn softness or luminaire scale is out of range") }
+
+    // A fog volume uses the third number for its height.
+    let changes: Vec<ItemChange> = [.Softness { amount: tidy(softness, 4) }]
+    if kind_of(host.stage_items(), scene_index(event)?) == .Some(.FogVolume) {
+        if vertical >= 0.0 { changes.push(.HeightFalloff { amount: tidy(vertical, 4) }) }
+    } else if lamp_scale != 0.0 {
+        changes.push(.Doors { vertical: if vertical == -1.0 { .None } else { .Some(tidy(vertical, 4)) }, lamp_scale: tidy(lamp_scale, 4) })
+    }
+
+    // The button for soft reflections also sets the intensity.
+    if intensity == 0.0 { return change_item(mut host, state, event, "softness", changes)? }
+    if intensity < 0.0 || intensity > 100.0 { fail refused("Light intensity is out of range") }
+    changes.push(.Intensity { amount: tidy(intensity, 4) })
+    change_item(mut host, state, event, "soft_reflection", changes)?
+}
+
+/// use_preset gives a fog volume or a plume one of its looks, which the game counts from one.
+priv fn use_preset<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent, preset: f64) fails { BridgeError } {
+    // Fog volumes have their own list.
+    let items = host.stage_items()
+    let index = scene_index(event)?
+    let kind = kind_of(items, index)
+    let is_fog = kind == .Some(.FogVolume)
+    let _ = need_whole(preset, 1, 4, if is_fog { "Choose a fog volume preset" } else { "Choose a plume preset" })?
+    if !is_fog && kind != .Some(.Plume) { fail refused("Presets apply to a volumetric plume") }
+
+    // Use the look.
+    let at = need_item(items, index)?
+    let choice = whole_of(preset).to_u64() - 1
+    if is_fog {
+        host.edit_scene(.UseFogPreset { index: at, preset: FOG_PRESETS[choice].clone() })?
+    } else {
+        host.edit_scene(.UsePlumePreset { index: at, preset: PLUME_PRESETS[choice].clone() })?
+    }
+    let key = item_key(host.stage_items(), at, if is_fog { "fog_preset" } else { "plume_preset" })
+    finish_scene(mut host, state, .None, key)
+}
+
+/// rename_item gives an object the name that the pose holds.
+priv fn rename_item<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Read the name.
+    let index = scene_index(event)?
+    let words = scene_values(event, 7)?
+    if words[6] != 0.0 { fail refused("The rename request is invalid") }
+    let name = packed_name(words[0..6])?
+
+    // Use it.
+    host.edit_scene(.Rename { index: need_item(host.stage_items(), index)?, name: name.clone() })?
+    finish_scene(mut host, state, .Some("Renamed to $name."), .None)
+}
+
+/// packed_name reads a name of at most 23 bytes from six numbers that hold four bytes each.
+priv fn packed_name(words: [f64]) -> str fails { BridgeError } {
+    // Collect the bytes.
+    let raw = std.bytes.Bytes.new()
+    for word in words {
+        if !is_whole_in(word, 0.0, 4294967295.0) { fail refused("A camera name word must be a whole 32-bit number") }
+        raw.push_u32_le(word.to_u32())
+    }
+
+    // Only zeros may follow the name.
+    let bytes = raw.view_of()
+    let end = std.bytes.find_byte(bytes, 0, bytes.len(), 0)
+    if end > 23 || !bytes[end..bytes.len()].all({ byte => byte == 0 }) { fail refused("A camera name is at most 23 bytes with no NUL inside") }
+    let name = try { std.text.from_utf8_slice(bytes[0..end])? } catch { std.Malformed { .. } => fail refused("A camera name must be UTF-8 text") }
+
+    // The name must be readable.
+    if std.text.trim(name).is_empty() { fail refused("Camera names must be nonempty text") }
+    if std.bytes.of_str(name).any({ byte => byte < 32 || byte == 127 }) { fail refused("Camera names cannot contain control characters") }
+    name.clone()
+}

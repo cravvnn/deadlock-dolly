@@ -1,0 +1,136 @@
+namespace dolly_core
+
+/// ARC_TABLE_STEPS is how many arc lengths each rail segment tabulates.
+priv const ARC_TABLE_STEPS: u64 = 32
+/// LOCATE_STEPS bounds the Newton steps that turn a distance into a curve parameter.
+priv const LOCATE_STEPS: u64 = 8
+/// GAUSS_LEGENDRE holds the five-point quadrature nodes and weights on -1 to 1.
+priv const GAUSS_LEGENDRE: [(f64, f64); 5] = [
+    (0.0, 0.5688888888888889),
+    (-0.5384693101056831, 0.47862867049936647),
+    (0.5384693101056831, 0.47862867049936647),
+    (-0.906179845938664, 0.23692688505618908),
+    (0.906179845938664, 0.23692688505618908),
+]
+
+/// RailSegment is one cubic piece of the rail with its arc length table.
+priv struct RailSegment {
+    /// p0 is the start point.
+    p0: Vec3,
+    /// p1 is the end point.
+    p1: Vec3,
+    /// m0 is the derivative by the parameter at the start.
+    m0: Vec3,
+    /// m1 is the derivative by the parameter at the end.
+    m1: Vec3,
+    /// lengths holds the arc length from the start to each table step.
+    lengths: Vec<f64>,
+}
+
+/// new builds a segment and tabulates its arc length.
+priv fn RailSegment.new(p0: Vec3, p1: Vec3, m0: Vec3, m1: Vec3) -> RailSegment {
+    let s = RailSegment { p0, p1, m0, m1, lengths: [0.0] }
+    for step in 0..ARC_TABLE_STEPS {
+        let grown = s.lengths[step] + s.arc_length(table_parameter(step), table_parameter(step + 1))
+        s.lengths.push(grown)
+    }
+    s
+}
+
+/// table_parameter returns the curve parameter of an arc table step.
+priv fn table_parameter(step: u64) -> f64 { step.to_f64() / ARC_TABLE_STEPS.to_f64() }
+
+/// segment_point returns the position at parameter `u`.
+priv fn segment_point(s: RailSegment, u: f64) -> Vec3 { blend_points(value_weights(u), s.p0, s.p1, s.m0, s.m1, 1.0) }
+
+/// segment_velocity returns the derivative by the parameter at `u`.
+priv fn segment_velocity(s: RailSegment, u: f64) -> Vec3 { blend_points(slope_weights(u), s.p0, s.p1, s.m0, s.m1, 1.0) }
+
+/// length returns the whole segment's arc length.
+priv fn RailSegment.length(s: RailSegment) -> f64 { s.lengths[ARC_TABLE_STEPS] }
+
+/// arc_length returns the distance along the curve between two parameters.
+priv fn RailSegment.arc_length(s: RailSegment, a: f64, b: f64) -> f64 {
+    let sum: f64 = 0.0
+    for node in GAUSS_LEGENDRE { sum += node.1 / 2.0 * segment_velocity(s, a + (b - a) * ((1.0 + node.0) / 2.0)).norm() }
+    (b - a) * sum
+}
+
+/// parameter_at returns the parameter `distance` along the segment.
+priv fn RailSegment.parameter_at(s: RailSegment, distance: f64) -> f64 {
+    // Find the table step that covers the distance and guess linearly inside it.
+    let local = bound(distance, 0.0, s.length())
+    let k = interval_at(s.lengths, local, ARC_TABLE_STEPS - 1)
+    let a = table_parameter(k)
+    let b = table_parameter(k + 1)
+    let target = local - s.lengths[k]
+    let step_length = s.lengths[k + 1] - s.lengths[k]
+    let u = if step_length > 0.0 { a + (b - a) * (target / step_length) } else { a }
+
+    // Refine with Newton steps, bisecting whenever one leaves the bracket.
+    let low = a
+    let high = b
+    let tolerance = 1e-9 * greater(1.0, s.length())
+    for _ in 0..LOCATE_STEPS {
+        let error = s.arc_length(a, u) - target
+        let speed = segment_velocity(s, u).norm()
+        if error > 0.0 { high = u } else { low = u }
+        if std.f64.abs(error) < tolerance { break }
+        let step = if speed > 1e-12 { u - error / speed } else { low }
+        u = if low < step && step < high { step } else { (low + high) / 2.0 }
+    }
+    u
+}
+
+/// Rail is a centripetal Catmull-Rom curve through distinct points, measured by distance.
+/// It cannot form cusps or loops inside a segment, whatever the key timing.
+priv struct Rail {
+    /// segments holds one cubic per pair of neighbouring points.
+    segments: Vec<RailSegment>,
+    /// starts holds the distance from the first point to each point.
+    starts: Vec<f64>,
+}
+
+/// build_rail joins the points and fails when two points are too close to separate.
+priv fn build_rail(points: [Vec3]) -> Rail fails { std.DivByZero } requires points.len() > 1 {
+    // Mirror the end points outwards so every point has two neighbours.
+    let count = points.len()
+    let extended: Vec<Vec3> = [points[0].minus(points[1].minus(points[0]))]
+    for p in points { extended.push(p) }
+    extended.push(points[count - 1].minus(points[count - 2].minus(points[count - 1])))
+
+    // Space the knots by the square root of the distance between points.
+    let shortest = 1e-12 * largest_magnitude(points)
+    let knots: Vec<f64> = [0.0]
+    for i in 0..count + 1 {
+        let gap = greater(std.f64.sqrt(extended[i + 1].minus(extended[i]).norm()), shortest)
+        knots.push(knots[i] + gap)
+    }
+
+    // Take the tangent at each point from its neighbours.
+    let tangents: Vec<Vec3> = Vec.with_capacity(count)
+    for i in 1..=count {
+        let before = extended[i].minus(extended[i - 1]).over(knots[i] - knots[i - 1])?
+        let across = extended[i + 1].minus(extended[i - 1]).over(knots[i + 1] - knots[i - 1])?
+        let after = extended[i + 1].minus(extended[i]).over(knots[i + 1] - knots[i])?
+        tangents.push(before.minus(across).plus(after))
+    }
+
+    // Join the points and add up the distances.
+    let rail = Rail { segments: [], starts: [0.0] }
+    for j in 0..count - 1 {
+        let span = knots[j + 2] - knots[j + 1]
+        let segment = RailSegment.new(points[j], points[j + 1], tangents[j].times(span), tangents[j + 1].times(span))
+        let reached = rail.starts[j] + segment.length()
+        rail.starts.push(reached)
+        rail.segments.push(move segment)
+    }
+    rail
+}
+
+/// locate_on_rail returns the segment and the parameter `distance` along the rail.
+priv fn locate_on_rail(r: Rail, distance: f64) -> (u64, f64) {
+    if distance <= 0.0 { return (0, 0.0) }
+    let j = interval_at(r.starts, distance, r.segments.len() - 1)
+    (j, r.segments[j].parameter_at(distance - r.starts[j]))
+}

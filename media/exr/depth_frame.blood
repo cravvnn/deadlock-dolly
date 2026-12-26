@@ -1,0 +1,98 @@
+namespace dolly_media.exr
+
+/// DepthFrame holds the distance of every pixel along the camera axis.
+@derive(Eq)
+pub struct DepthFrame {
+    /// width is the number of pixels in a line.
+    pub width: u64,
+    /// height is the number of lines.
+    pub height: u64,
+    /// distances holds the lines from top to bottom, each from left to right.
+    pub distances: Vec<f32>,
+}
+
+/// read loads a depth frame from a file.
+pub fn DepthFrame.read(path: str) -> DepthFrame needs { std.sys.Fs } fails { DepthExrError } {
+    let data = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => fail DepthExrError.Unreadable { path: path.clone() } }
+    DepthFrame.parse(data)?
+}
+
+/// parse decodes a single part EXR frame with one FLOAT channel named Z, stored plain or with ZIPS or ZIP compression.
+/// Memory grows with the decoded lines, so a small file cannot claim a large frame.
+pub fn DepthFrame.parse(data: [u8]) -> DepthFrame fails { DepthExrError } {
+    // Find the table with the offset of each line block.
+    let header = parse_header(data)?
+    let lines = lines_per_block(header.compression)
+    let blocks = (header.height + lines - 1) / lines
+    let table = std.bytes.Reader.new(data)
+    let _ = table.seek(header.end)
+    if table.remaining() < blocks * 8 { fail truncated("scanline table") }
+
+    // Decode the blocks from top to bottom.
+    let distances: Vec<f32> = []
+    for index in 0..blocks {
+        let offset = table.u64_le() ?? 0
+        if offset < header.end + blocks * 8 || offset > data.len() - 8 { fail DepthExrError.LineOffset }
+        let first = index * lines
+        let size = std.num.min(lines, header.height - first) * header.width * 4
+        let stored = read_block(data, offset, header.first_line + first.to_i64())?
+        if header.compression == .Plain {
+            if stored.len() != size { fail DepthExrError.LineShape }
+            push_floats(mut distances, stored)
+        } else {
+            push_block(mut distances, stored, size)?
+        }
+    }
+    DepthFrame { width: header.width, height: header.height, distances }
+}
+
+/// distance returns the distance at a pixel, or none outside the frame.
+pub fn DepthFrame.distance(f: DepthFrame, x: u64, y: u64) -> Option<f32> {
+    if x >= f.width || y >= f.height { return .None }
+    .Some(f.distances[y * f.width + x])
+}
+
+/// read_block returns the stored bytes of the block at an offset, which must start with the expected line.
+priv fn read_block(data: [u8], offset: u64, line: i64) -> [u8] from { data } fails { DepthExrError } {
+    // Read the line number and the size.
+    let reader = std.bytes.Reader.new(data)
+    let _ = reader.seek(offset)
+    let found = (reader.i32_le() ?? 0).to_i64()
+    let size = reader.i32_le() ?? -1
+
+    // The whole block must lie inside the file.
+    if found != line || size < 0 || size.to_u64() > reader.remaining() { fail DepthExrError.LineShape }
+    data[offset + 8..offset + 8 + size.to_u64()]
+}
+
+/// push_block decodes a ZIP block of a known size and appends its values.
+/// A block that would not shrink is stored plain.
+priv fn push_block(mut out: Vec<f32>, stored: [u8], size: u64) fails { DepthExrError } {
+    // Plain blocks have exactly the decoded size.
+    if stored.len() == size {
+        push_floats(mut out, stored)
+        return
+    }
+    if stored.len() > size { fail DepthExrError.Corrupt }
+
+    // Decompress, then undo the running differences between neighboring bytes.
+    let options = std.compress.deflate.Options { max_out: size, size_hint: size }
+    let inflated = try std.compress.deflate.inflate_zlib(stored, options)
+    let .Ok(bytes) = inflated else { fail DepthExrError.Corrupt }
+    if bytes.len() != size { fail DepthExrError.Corrupt }
+    for i in 1..size { bytes[i] = ((bytes[i - 1].to_u32() + bytes[i].to_u32() + 128) & 0xFF).to_u8() }
+
+    // The first half holds the even bytes and the second half the odd bytes.
+    let half = size / 2
+    for i in 0..size / 4 {
+        let low = bytes[i * 2].to_u32() | (bytes[half + i * 2].to_u32() << 8)
+        let high = bytes[i * 2 + 1].to_u32() | (bytes[half + i * 2 + 1].to_u32() << 8)
+        out.push(std.f32.from_bits(low | (high << 16)))
+    }
+}
+
+/// push_floats appends little endian values.
+priv fn push_floats(mut out: Vec<f32>, bytes: [u8]) {
+    let reader = std.bytes.Reader.new(bytes)
+    while reader.u32_le() is .Some(bits) { out.push(std.f32.from_bits(bits)) }
+}

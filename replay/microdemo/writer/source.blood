@@ -1,0 +1,39 @@
+namespace dolly_replay.microdemo
+
+/// Source reads the packets of a replay tick by tick. It holds only a window of the file.
+priv struct Source {
+    /// stream reads the records.
+    priv stream: dolly_replay.index.RecordStream,
+    /// next is a record that belongs to a later tick, or none.
+    priv next: Option<dolly_replay.demofile.Record> = .None,
+}
+
+/// open_source returns a source that starts at a tick. It reads nothing yet.
+priv fn open_source(ix: dolly_replay.index.Index, tick: u32) -> Source {
+    let end = if ix.segments.is_empty() { 0 } else { ix.segments[ix.segments.len() - 1].end }
+    let start = if tick.to_u64() < ix.offsets.len() { ix.offsets[tick.to_u64()] } else { end }
+    Source { stream: dolly_replay.index.RecordStream.new(start, end) }
+}
+
+/// read_tick returns the messages of each packet at a tick. The ticks must grow from call to call. It skips full packets, which repeat the others.
+priv fn read_tick<F: dolly_replay.index.ReplayFile>(
+    mut s: Source, mut file: F, tick: u32,
+) -> Vec<Vec<dolly_replay.demofile.Message>> fails { DemoError } {
+    let packets: Vec<Vec<dolly_replay.demofile.Message>> = []
+    while true {
+        // Take the record that is left from the last tick, or read one.
+        let record = std.Option.take(mut s.next)
+        if record.is_none() { record = s.stream.next(mut file) catch { error => fail DemoError.Index(error) } }
+        let .Some(found) = record else { return packets }
+        if found.info.tick > tick {
+            s.next = .Some(found)
+            return packets
+        }
+
+        // Skip what lies before the tick.
+        if found.info.tick != tick || found.info.kind != dolly_replay.demofile.PACKET { continue }
+        let packet = dolly_replay.index.read_packet(found) catch { error => fail DemoError.Index(error) }
+        packets.push(packet.messages)
+    }
+    packets
+}

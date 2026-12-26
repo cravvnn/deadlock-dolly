@@ -1,0 +1,102 @@
+namespace dolly_replay.index
+
+/// problem returns the message for a replay that no index can be built from, or no text when one can.
+priv fn problem(bytes: [u8]) -> str {
+    let file = ReplayBytes { bytes: bytes.to_vec() }
+    let built = try build(mut file, Options { keeps_changes: true })
+    match move built {
+        .Ok(ix) => {
+            ix.release()
+            ""
+        },
+        .Err(error) => error.message(),
+    }
+}
+
+/// match_with returns a replay whose match has one packet with some messages at tick 5, and then its end.
+priv fn match_with(messages: [dolly_replay.demofile.Message]) -> Vec<u8> {
+    let writer = write_signon()
+    let _ = writer.write(dolly_replay.demofile.PACKET, 5, packet(messages))
+    let _ = writer.write(dolly_replay.demofile.STOP, 6, [])
+    writer.take_bytes()
+}
+
+test "a file that is no whole replay is refused" {
+    // Cut the file at different places.
+    let bytes = sample()?.bytes
+    assert problem([]) == "index: not a replay file" && problem(b"PBDEMS1 and more text") == "index: not a replay file"
+    assert problem(bytes[..16]) == "index: the replay ends before the match starts"
+    assert problem(bytes) == ""
+
+    // Find the end of the signon and of the match.
+    let file = ReplayBytes { bytes: bytes.clone() }
+    let ix = build(mut file)?
+    let start = ix.signon.end
+    let second = ix.segments[1].start
+    let stop = ix.tail[0].info.offset
+    ix.release()
+    assert problem(bytes[..start]) == "index: replay has no DEM_Stop" && problem(bytes[..second]) == "index: replay has no DEM_Stop"
+    assert problem(bytes[..stop]) == "index: replay has no DEM_Stop" && problem(bytes[..second - 1]) == "index: damaged record"
+}
+
+test "damage after the match does no harm" {
+    // Cut the last record short.
+    let bytes = sample()?.bytes
+    let file = ReplayBytes { bytes: bytes[..bytes.len() - 1].to_vec() }
+    let ix = build(mut file)?
+    defer ix.release()
+    assert ix.tail.len() == 1 && ix.last_tick == STOP_TICK
+}
+
+test "an error names the tick and the cause" {
+    // Entities
+    assert problem(match_with([])) == ""
+    assert problem(match_with([entities(5, true, [updated(3, 1, [(HEALTH, 1)])])?])) == "index: tick 5: entity 3: update for unknown entity"
+
+    // String tables and other messages
+    assert problem(match_with([update_table(9, [baseline(1)])])) == "index: tick 5: unknown string table"
+    assert problem(match_with([message(PACKET_ENTITIES, [0x12, 0xFF])])) == "index: tick 5: damaged message"
+    assert problem(match_with([message(dolly_replay.particles.KIND, [0x12, 0xFF])])) == "index: tick 5: damaged message"
+}
+
+test "a tick that is too high is refused" {
+    // The highest one is fine for a match that starts there.
+    for (tick, wanted) in [(MAX_TICK + 1, "index: tick 16777216: a tick is too high"), (0xFFFFFFFE, "index: tick 4294967294: a tick is too high")] {
+        let writer = write_signon()
+        let _ = writer.write(dolly_replay.demofile.PACKET, tick, packet([]))
+        let _ = writer.write(dolly_replay.demofile.STOP, tick, [])
+        assert problem(writer.take_bytes()) == wanted
+    }
+}
+
+test "a file that shrinks is an error" {
+    // The index still knows where the packets were.
+    let file = sample()?
+    let ix = build(mut file)?
+    defer ix.release()
+    let shorter = ShrunkFile { size: file.file_size() }
+    let cache = Cache.new()
+    let read = try ix.state_at(mut shorter, mut cache, 99)
+    match move read {
+        .Ok(moment) => {
+            moment.release()
+            assert false
+        },
+        .Err(error) => assert error.cause == .Source("the replay file is shorter than before"),
+    }
+}
+
+/// ShrunkFile lost its content after someone asked for its size.
+@derive(Copy)
+priv struct ShrunkFile {
+    /// size is the old size.
+    priv size: u64,
+}
+
+impl ReplayFile for ShrunkFile {
+    /// file_size returns the old size.
+    fn file_size(file: ShrunkFile) -> u64 { file.size }
+
+    /// read_at finds nothing.
+    fn read_at(mut file: ShrunkFile, offset: u64, count: u64) -> Vec<u8> fails { IndexError } { Vec.new<u8>() }
+}

@@ -1,0 +1,102 @@
+namespace dolly_core.controller
+
+/// FREE_MODE is the value of SpectatorMode for a camera that follows nobody.
+priv const FREE_MODE: f64 = 1.0
+
+/// HERO_SECONDS is how long the game may take to follow a hero.
+priv const HERO_SECONDS: f64 = 5.0
+
+/// HERO_WAIT is the time between two looks at the hero in seconds.
+priv const HERO_WAIT: f64 = 0.05
+
+/// detach_view makes the game follow nobody, so that Dolly can move the camera. It remembers the hero and the way of following before.
+pub fn GameUi.detach_view<H: GameConsole + GameState + GameUiHost>(mut ui: GameUi, mut host: H) fails { GameFault } {
+    // The health panel must not lose its hero while it shows.
+    if host.is_stage() { return }
+    remember_hero(mut ui, mut host)
+    ui.hide_own_health(mut host)?
+
+    // Change the mode.
+    let present = read_number(mut host, UiSetting.SpectatorMode.name())?
+    if ![0.0f64, 1.0, 2.0, 3.0].any({ known => known == present }) {
+        fail refused("The game's spectator mode is unrecognized; camera handoff stopped.")
+    }
+    ui.saved.keep(.SpectatorMode, present)
+    if present != FREE_MODE { change_value(mut host, .SpectatorMode, FREE_MODE)? }
+}
+
+/// restore_view makes the game follow in the same way as before.
+pub fn GameUi.restore_view<H: GameConsole + GameState + GameUiHost>(mut ui: GameUi, mut host: H) fails { GameFault } {
+    let .Some(mode) = ui.saved.get(.SpectatorMode) else { return }
+    ui.hide_own_health(mut host)?
+    change_value(mut host, .SpectatorMode, mode)?
+    ui.saved.drop(.SpectatorMode)
+}
+
+/// remember_hero notes the followed hero if there is exactly one. Without it, only the game's choice of the hero is lost.
+priv fn remember_hero<H: GameState + GameUiHost>(mut ui: GameUi, mut host: H) {
+    // Ask the game and the plugin.
+    if ui.hero.is_some() || !host.can_find_heroes() { return }
+    let found: Result<u32, GameFault> = try host.followed_hero()
+    let .Ok(handle) = found else { return }
+    let known: Result<Option<Vec<ReplayPlayer>>, GameFault> = try host.players()
+    let .Ok(players) = known else { return }
+
+    // Note the model.
+    let rows = players.clone() ?? []
+    let paths: Vec<str> = [player.model_path.clone() for player in rows if player.handle == handle && !player.model_path.is_empty()]
+    if paths.len() == 1 { ui.hero = .Some(SavedHero { context: host.context(), model_path: paths[0].clone() }) }
+}
+
+/// hero_of finds the only hero with a model.
+priv fn hero_of<H: GameState + GameUiHost>(mut host: H, model_path: str) -> ReplayPlayer fails { GameFault } {
+    // Two heroes with one model cannot be told apart.
+    let rows: Vec<ReplayPlayer> = host.players()? ?? []
+    let found: Vec<ReplayPlayer> = [player.clone() for player in rows if player.model_path == model_path]
+    if found.len() != 1 { fail refused("Saved spectator hero is absent or ambiguous in the current replay.") }
+    if !found[0].is_valid() { fail refused("Saved spectator hero has no verified current identity.") }
+    found[0].clone()
+}
+
+/// is_valid says whether the numbers of a hero belong together. The lower 15 bits of a handle are the place in the list.
+pub fn ReplayPlayer.is_valid(player: ReplayPlayer) -> bool {
+    let index = player.entity_index
+    player.handle < 0xfffffffe && index > 0 && index < 0x7fff && player.handle & 0x7fff == index && !player.model.is_empty()
+}
+
+/// is_final says whether waiting cannot help, because Dolly does not know this build of the game.
+priv fn is_final(fault: GameFault) -> bool {
+    let text = std.text.lower(fault.message)
+    text.contains("reviewed build") || text.contains("predicates differ") || text.contains("object type differs")
+}
+
+/// restore_hero makes the game follow the remembered hero again and waits until it does. After a failure the hero stays noted.
+pub fn GameUi.restore_hero<H: GameConsole + GameState + GameUiHost>(mut ui: GameUi, mut host: H) fails { GameFault } {
+    // The hero has to belong to this replay, and the game needs the camera.
+    let .Some(saved) = ui.hero.clone() else { return }
+    if host.context() != saved.context { fail refused("Saved spectator hero belongs to a different replay session.") }
+    if host.owns_camera() { fail refused("Release Dolly camera before restoring the game hero.") }
+    host.check_replay()?
+    host.check_selection()?
+
+    // Follow the hero.
+    let hero = hero_of(mut host, saved.model_path)?
+    ui.hide_own_health(mut host)?
+    let _ = host.send_commands("spec_target ${hero.entity_index}")?
+    let deadline = host.now_seconds() + HERO_SECONDS
+
+    // Wait for the game. The hero must stay the same meanwhile.
+    loop {
+        host.check_replay()?
+        if hero_of(mut host, saved.model_path)? != hero { fail refused("Saved spectator hero identity changed during handoff.") }
+        let shown: Result<u32, GameFault> = try host.shown_hero()
+        let why = match shown {
+            .Ok(handle) => if handle == hero.handle { refused("") } else { refused("The game did not select the saved spectator hero.") },
+            .Err(fault) => fault.clone(),
+        }
+        if shown == .Ok(hero.handle) { break }
+        if is_final(why) || host.now_seconds() >= deadline { fail refused("Saved spectator hero handoff remains pending: ${why.message}") }
+        host.wait_seconds(HERO_WAIT)
+    }
+    ui.hero = .None
+}

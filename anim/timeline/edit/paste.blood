@@ -1,0 +1,93 @@
+namespace dolly_anim.timeline
+
+/// NUDGE is how far from the originals the editor places duplicated keys, in seconds.
+pub const NUDGE: f64 = 0.25
+
+/// Item is a copied strip or key.
+@derive(Eq)
+pub enum Item {
+    /// Strip is a strip.
+    Strip {
+        /// strip is the copy.
+        strip: Strip,
+    },
+    /// Pose is a pose key.
+    Pose {
+        /// key is the copy.
+        key: PoseKey,
+    },
+    /// Move is a move key.
+    Move {
+        /// key is the copy.
+        key: MoveKey,
+    },
+}
+
+/// span returns when an item starts and ends in seconds. A key does both at once.
+pub fn Item.span(item: Item) -> (f64, f64) {
+    match item {
+        .Strip { strip } => (strip.start, strip.end()),
+        .Pose { key } => (key.time, key.time),
+        .Move { key } => (key.time, key.time),
+    }
+}
+
+/// Room says whether pasted content may make the timeline longer.
+@derive(Copy, Eq)
+pub enum Room {
+    /// Fixed keeps the duration.
+    Fixed,
+    /// Grows lets the duration grow.
+    Grows,
+}
+
+/// paste_offset returns how far to move items so that the first one starts at a time, or earlier when they would not fit before the end.
+pub fn paste_offset(items: [Item], target: f64, duration: f64, room: Room) -> f64 {
+    // Measure the items.
+    if items.len() == 0 { return 0.0 }
+    let (first, last) = items[0].span()
+    for item in items {
+        let (start, end) = item.span()
+        first = std.num.min(first, start)
+        last = std.num.max(last, end)
+    }
+
+    // Move them back from the end, but never before the start.
+    let limit = if room == .Grows { TIME.high } else { duration }
+    let offset = target - first
+    if last - first <= limit { offset = std.num.min(offset, limit - last) }
+    std.num.max(offset, -first)
+}
+
+/// paste returns the timeline with copies of some items moved by an offset in seconds. A pasted key replaces the one that its object has at that time.
+pub fn Timeline.paste(timeline: Timeline, items: [Item], offset: f64, room: Room) -> Timeline fails { TimelineError } {
+    // Add each item.
+    if !offset.is_finite() { fail invalid("Paste offset must be a finite number") }
+    let out = timeline.clone()
+    let end = 0.0f64
+    for item in items {
+        match item {
+            .Strip { strip } => {
+                if out.strips.len() >= MAX_STRIPS { fail invalid("The timeline holds at most $MAX_STRIPS clip strips") }
+                let start = dolly_anim.rounded(std.num.max(0.0f64, strip.start + offset), 4)
+                end = std.num.max(end, start + strip.duration)
+                out.strips.push(Strip { start, ..strip.clone() })
+            }
+            .Pose { key } => {
+                let time = clamped_setting(key.time + offset, TIME)
+                end = std.num.max(end, time)
+                let _ = place_pose(mut out.poses, PoseKey { time, ..key.clone() }, false)?
+            }
+            .Move { key } => {
+                let time = clamped_setting(key.time + offset, TIME)
+                end = std.num.max(end, time)
+                let _ = place_move(mut out.moves, MoveKey { time, ..key.clone() }, false)?
+            }
+        }
+    }
+
+    // Make room for them.
+    if end > out.duration && room == .Fixed { fail invalid("The pasted items do not fit on the timeline") }
+    out.duration = grown(out.duration, end)
+    out.checked()?
+}

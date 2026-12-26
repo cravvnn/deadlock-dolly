@@ -1,0 +1,168 @@
+namespace dolly_replay.workspace
+
+/// MAX_RENDER_TAKES is how many finished takes a replay remembers.
+pub const MAX_RENDER_TAKES: u64 = 20
+
+/// MAX_PASSES is how many passes a take can list.
+priv const MAX_PASSES: u64 = 16
+
+/// MAX_OUTPUT_PATH is the length of the longest output path in characters.
+priv const MAX_OUTPUT_PATH: u64 = 512
+
+/// MAX_TAKE_TEXT is the length of the longest shot name or summary in characters.
+priv const MAX_TAKE_TEXT: u64 = 256
+
+/// RenderTake remembers the settings of a finished take, so that the user can render with them again.
+@derive(Eq)
+pub struct RenderTake {
+    /// codec is the name of the codec.
+    pub codec: str,
+    /// passes lists the names of the rendered passes.
+    pub passes: Vec<str> = ["color"],
+    /// fps is the number of frames for each second.
+    pub fps: i64,
+    /// shutter_samples is how many pictures make up one frame.
+    pub shutter_samples: i64 = 1,
+    /// shutter_angle is the open part of the shutter in degrees.
+    pub shutter_angle: i64 = 180,
+    /// resolution is the size of the picture, such as 1920x1080, or empty for the size of the game.
+    pub resolution: str = "",
+    /// output_path is where the take was written.
+    pub output_path: str,
+    /// timestamp_utc is when the take finished, such as 2026-12-24T18:04:11Z.
+    pub timestamp_utc: str = "",
+    /// shot_name is the name of the shot.
+    pub shot_name: str = "",
+    /// preset_summary describes the settings in one line.
+    pub preset_summary: str = "",
+}
+
+/// check refuses a take that a workspace cannot hold.
+pub fn RenderTake.check(take: RenderTake) fails { WorkspaceError } {
+    // Check the names and the numbers.
+    if !is_codec(take.codec) { fail refused("Render history codec is invalid.") }
+    if !are_passes(take.passes) { fail refused("Render history passes are invalid.") }
+    if take.fps < 1 || take.fps > 1000 { fail refused("Render history FPS must be an integer between 1 and 1000.") }
+    if !is_sample_count(take.shutter_samples) { fail refused("Render history shutter_samples must be 1, 4, 8, 16 or 32.") }
+    if take.shutter_angle != 90 && take.shutter_angle != 180 && take.shutter_angle != 360 { fail refused("Render history shutter_angle must be 90, 180 or 360.") }
+    if !is_resolution(take.resolution) { fail refused("Render history resolution must be empty or WIDTHxHEIGHT.") }
+
+    // Check the texts.
+    let path: view str = take.output_path
+    if trim_space(path).is_empty() || std.text.char_count(path) > MAX_OUTPUT_PATH || has_control(path) {
+        fail refused("Render history output_path is invalid.")
+    }
+    if !is_calendar_time(take.timestamp_utc) { fail refused("Render history timestamp_utc must be YYYY-MM-DDTHH:MM:SSZ.") }
+    if !is_take_text(take.shot_name) { fail refused("Render history shot_name is invalid.") }
+    if !is_take_text(take.preset_summary) { fail refused("Render history preset_summary is invalid.") }
+}
+
+/// cleaned returns a take with tidy texts. A take without a time gets the given one, and one without a summary gets a new one.
+pub fn RenderTake.cleaned(take: RenderTake, now: str) -> RenderTake fails { WorkspaceError } {
+    // Every pass counts once, in lower case.
+    let passes: Vec<str> = []
+    for pass in take.passes {
+        let name = std.text.lower(trim_space(without_control(pass)))
+        if !name.is_empty() && !passes.contains(name) { passes.push(name) }
+    }
+
+    // Tidy the texts.
+    let time = if take.timestamp_utc.is_empty() { now.clone() } else { trim_space(take.timestamp_utc) }
+    let size = std.text.lower(trim_space(without_control(take.resolution)))
+    let clean = RenderTake {
+        codec: trim_space(without_control(take.codec)),
+        passes,
+        resolution: size.replace("×", "x").replace(" ", ""),
+        output_path: trim_space(take.output_path),
+        timestamp_utc: time,
+        shot_name: first_characters(trim_space(without_control(take.shot_name)), MAX_TAKE_TEXT),
+        preset_summary: first_characters(trim_space(without_control(take.preset_summary)), MAX_TAKE_TEXT),
+        ..take.clone()
+    }
+
+    // Describe the settings if the caller did not.
+    if clean.preset_summary.is_empty() { clean.preset_summary = clean.describe() }
+    clean.check()?
+    clean
+}
+
+/// describe returns the settings in one line, such as "h264 · 60 FPS · 1920x1080".
+pub fn RenderTake.describe(take: RenderTake) -> str {
+    // Leave out what has its usual value.
+    let parts: Vec<str> = [take.codec.clone(), "${take.fps} FPS"]
+    if !take.resolution.is_empty() { parts.push(take.resolution.clone()) }
+    if take.shutter_samples > 1 { parts.push("${take.shutter_samples}x ${take.shutter_angle}deg") }
+    if take.passes.len() > 0 { parts.push(std.text.join(take.passes, "+")) }
+    first_characters(std.text.join(parts, " · "), MAX_TAKE_TEXT)
+}
+
+/// check_render_history refuses a list of takes that a workspace cannot hold.
+priv fn check_render_history(takes: [RenderTake]) fails { WorkspaceError } {
+    if takes.len() > MAX_RENDER_TAKES { fail refused("Render history keeps at most $MAX_RENDER_TAKES takes.") }
+    for take in takes { take.check()? }
+}
+
+/// is_sample_count says whether a frame can consist of a number of pictures.
+priv fn is_sample_count(count: i64) -> bool { count == 1 || count == 4 || count == 8 || count == 16 || count == 32 }
+
+/// is_codec says whether text is a codec name of ASCII letters, digits, underscores, dots and hyphens.
+priv fn is_codec(text: str) -> bool {
+    if text.is_empty() || text.len() > 64 { return false }
+    for byte in std.bytes.of_str(text) {
+        let is_letter = (byte | 0x20) >= 0x61 && (byte | 0x20) <= 0x7A
+        if !is_letter && !std.text.is_ascii_digit(byte) && byte != 0x5F && byte != 0x2E && byte != 0x2D { return false }
+    }
+    true
+}
+
+/// are_passes says whether names are distinct pass names.
+priv fn are_passes(names: [str]) -> bool {
+    if names.len() > MAX_PASSES { return false }
+    for i in 0..names.len() {
+        if !is_pass(names[i]) || has_text(names[..i], names[i]) { return false }
+    }
+    true
+}
+
+/// is_pass says whether text is a pass name, which starts with a lowercase letter.
+priv fn is_pass(text: str) -> bool {
+    if text.is_empty() || text.len() > 32 { return false }
+    for i in 0..text.len() {
+        let byte = text.byte(i)
+        let is_other = std.text.is_ascii_digit(byte) || byte == 0x5F || byte == 0x2D
+        if (byte < 0x61 || byte > 0x7A) && (i == 0 || !is_other) { return false }
+    }
+    true
+}
+
+/// is_resolution says whether text is empty or a size from 16x16 to 16384x16384.
+priv fn is_resolution(text: str) -> bool {
+    // Two sides of two to five digits each.
+    if text.is_empty() { return true }
+    let sides = std.text.split(text, "x")
+    if sides.len() != 2 { return false }
+    for side in sides {
+        if side.len() < 2 || side.len() > 5 || !std.bytes.of_str(side).all({ byte => std.text.is_ascii_digit(byte) }) { return false }
+        let length = std.num.parse_i64(side) ?? 0
+        if length < 16 || length > 16384 { return false }
+    }
+    true
+}
+
+/// is_take_text says whether text can be a shot name or a summary.
+priv fn is_take_text(text: str) -> bool { std.text.char_count(text) <= MAX_TAKE_TEXT && !has_control(text) }
+
+/// is_calendar_time says whether text is a time that exists, such as 2026-12-24T18:04:11Z.
+priv fn is_calendar_time(text: str) -> bool {
+    // Read the numbers between the fixed marks.
+    if !is_timestamp(text) { return false }
+    let year = std.num.parse_i32(text[..4]) ?? 0
+    let month = std.num.parse_i32(text[5..7]) ?? 0
+    let day = std.num.parse_i32(text[8..10]) ?? 0
+    if year == 0 || month < 1 || month > 12 || day < 1 { return false }
+
+    // February depends on the year.
+    let february = if std.time.is_leap(year) { 29 } else { 28 }
+    let days: [i32; 12] = [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    day <= days[(month - 1).to_u64()] && text[11..13].cmp("24") == .Less && text[14..16].cmp("60") == .Less && text[17..19].cmp("60") == .Less
+}

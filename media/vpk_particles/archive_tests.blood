@@ -1,0 +1,149 @@
+namespace dolly_media.vpk_particles
+
+/// SampleFile is a file to put in a sample archive.
+pub struct SampleFile {
+    /// folder is the folder of the file. A space stands for the top one.
+    pub folder: str,
+    /// name is the file name without the extension.
+    pub name: str,
+    /// length is the size of the file's content.
+    pub length: u32 = 4,
+    /// held is how many bytes of the content the list of files holds itself.
+    pub held: u16 = 0,
+}
+
+/// push_text adds text and a zero byte.
+priv fn push_text(mut out: std.bytes.Bytes, text: str) {
+    out.push_str(text)
+    out.push_byte(0)
+}
+
+/// sample_tree returns the list of files of an archive in which every file has one extension.
+priv fn sample_tree(extension: str, files: [SampleFile]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    push_text(mut out, extension)
+    for file in files {
+        push_text(mut out, file.folder)
+        push_text(mut out, file.name)
+        out.push_u32_le(7)
+        out.push_u16_le(file.held)
+        out.push_u16_le(0x7FFF)
+        out.push_u32_le(0)
+        out.push_u32_le(file.length)
+        out.push_u16_le(0xFFFF)
+        for _ in 0..file.held { out.push_byte(0x41) }
+        out.push_byte(0)
+    }
+    out.push_byte(0)
+    out.push_byte(0)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// sample_archive returns the index of an archive in which every file has one extension.
+pub fn sample_archive(extension: str, files: [SampleFile]) -> Vec<u8> {
+    let tree = sample_tree(extension, files)
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(0x55AA1234)
+    out.push_u32_le(1)
+    out.push_u32_le(tree.len().to_u32())
+    out.push_bytes(tree)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// filter accepts effects.
+priv fn filter() -> NameFilter { NameFilter { folders: ["particles/"], extensions: ["vpcf_c"], limit: 3 } }
+
+/// problem returns what is wrong with a list of files.
+priv fn problem(tree: [u8]) -> str {
+    let names = try list_names(tree, filter())
+    match names {
+        .Ok(_) => "",
+        .Err(e) => e.message(),
+    }
+}
+
+test "files are listed by folder and extension" {
+    let files = [
+        SampleFile { folder: "particles/fire", name: "b" }, SampleFile { folder: "models", name: "c" }, SampleFile { folder: " ", name: "top" },
+        SampleFile { folder: "particles", name: "a.x" }, SampleFile { folder: "particles", name: "empty", length: 0 },
+    ]
+    assert list_names(sample_tree("vpcf_c", files), filter())? == ["particles/a.x.vpcf_c", "particles/fire/b.vpcf_c"]
+    assert list_names(sample_tree("vmdl_c", files), filter())?.is_empty()
+    let held = SampleFile { folder: "particles", name: "held", length: 0, held: 3 }
+    assert list_names(sample_tree("vpcf_c", [held, SampleFile { folder: "particles", name: "next" }]), filter())? == ["particles/held.vpcf_c", "particles/next.vpcf_c"]
+    let every = NameFilter { folders: [""], extensions: ["vpcf_c"], limit: 9 }
+    assert list_names(sample_tree("vpcf_c", files), every)?.contains("top.vpcf_c")
+}
+
+test "a damaged list of files is refused" {
+    // Cut the list and change its bytes.
+    let file = SampleFile { folder: "particles", name: "a" }
+    let tree = sample_tree("vpcf_c", [file.clone()])
+    assert problem(tree) == "" && problem([]) == "Unterminated VPK tree string."
+    for end in 0..tree.len() { assert problem(tree[..end]) != "" }
+    let longer = tree.clone()
+    longer.push(0)
+    assert problem(longer) == "VPK tree length mismatch."
+    let broken = tree.clone()
+    broken[tree.len() - 5] = 0
+    assert problem(broken) == "Invalid VPK entry."
+    broken = tree.clone()
+    broken[7] = 0xFF
+    assert problem(broken) == "Invalid VPK entry."
+
+    // Check the limits.
+    assert problem(sample_tree("vpcf_c", [file.clone(), file])) == "Duplicate named VPK resource."
+    let many: Vec<SampleFile> = [SampleFile { folder: "particles", name: "f$i" } for i in 0..4]
+    assert problem(sample_tree("vpcf_c", many)) == "VPK entry limit exceeded."
+}
+
+test "the header of an archive is checked" {
+    let index = sample_archive("vpcf_c", [])
+    assert tree_span(index[..12])? == TreeSpan { start: 12, bytes: 9 }
+    index[4] = 2
+    assert tree_span(index[..12])?.start == 28
+    assert (try tree_span(index[..11])) == .Err(damaged("Truncated VPK header."))
+    for change in [(0u64, 0u8), (4, 3), (4, 0), (8, 0), (11, 4)] {
+        let broken = index.clone()
+        broken[change.0] = change.1
+        if change.0 == 11 { broken[8] = 1 }
+        assert (try tree_span(broken[..12])) == .Err(damaged("Unsupported or invalid VPK header."))
+    }
+}
+
+test "the game's archive is found from its folders" {
+    provide { std.sys.MemFs } {
+        // Only the game's own archive counts.
+        let index = "/steam/Deadlock/game/citadel/pak01_dir.vpk"
+        std.sys.Fs.make_dir_all("/steam/Deadlock/game/citadel/addons")?
+        std.sys.Fs.make_dir_all("/steam/Deadlock/game/bin/win64")?
+        std.sys.Fs.write("/steam/Deadlock/game/citadel/addons/pak02_dir.vpk", b"mod")?
+        std.sys.Fs.write("/steam/Deadlock/game/bin/win64/deadlock.exe", b"game")?
+        assert StockArchive.find("/steam/Deadlock").is_none()
+        std.sys.Fs.write(index, sample_archive("vpcf_c", []))?
+
+        // Look from every place.
+        for place in [index.clone(), "/steam/Deadlock", "/steam/Deadlock/game", "/steam/Deadlock/game/citadel", "/steam/Deadlock/game/bin/win64/deadlock.exe"] {
+            let .Some(archive) = StockArchive.find(place) else { fail std.NotFound {} }
+            assert archive.path == index && archive.size == 21
+        }
+        for place in ["", "/steam/Deadlock/game/citadel/addons/pak02_dir.vpk", "/other/place"] { assert StockArchive.find(place).is_none() }
+        assert (try StockArchive.open("/steam/Deadlock/game/citadel/addons/pak02_dir.vpk")) == .Err(CatalogError.NotStock)
+    }
+}
+
+test "an archive that changes or ends early is refused" {
+    provide { std.sys.MemFs } {
+        let file = SampleFile { folder: "particles", name: "a" }
+        let whole = sample_archive("vpcf_c", [file.clone()])
+        std.sys.Fs.write("/pak01_dir.vpk", whole)?
+        let archive = StockArchive.open("/pak01_dir.vpk")?
+        assert archive.list(filter())? == ["particles/a.vpcf_c"]
+        std.sys.Fs.write("/pak01_dir.vpk", sample_archive("vpcf_c", [file, SampleFile { folder: "particles", name: "b" }]))?
+        assert (try archive.list(filter())) == .Err(CatalogError.Changing)
+        std.sys.Fs.write("/pak01_dir.vpk", whole[..whole.len() - 1].to_vec())?
+        assert (try StockArchive.open("/pak01_dir.vpk")?.list(filter())) == .Err(damaged("Truncated VPK directory tree."))
+        std.sys.Fs.remove("/pak01_dir.vpk")?
+        assert (try archive.list(filter())) == .Err(file_error("/pak01_dir.vpk"))
+    }
+}

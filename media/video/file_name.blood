@@ -1,0 +1,90 @@
+namespace dolly_media.video
+
+/// MAX_NAME_CHARACTERS is the longest name that Dolly gives to a file, without the ending.
+priv const MAX_NAME_CHARACTERS: u64 = 80
+
+/// is_reserved says whether Windows keeps a name for a device, such as "con" or "COM1.txt".
+priv fn is_reserved(name: str) -> bool {
+    // Only the text before the first dot counts.
+    let base = std.text.upper(std.text.trim_end(std.text.split(name, ".")[0]))
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].any({ device => device == base }) { return true }
+
+    // Ports have one digit.
+    if !base.starts_with("COM") && !base.starts_with("LPT") { return false }
+    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"]
+    digits.any({ digit => digit == base[3..] })
+}
+
+/// without_marks replaces the characters that Windows refuses in a file name with underscores.
+priv fn without_marks(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let is_refused = c < 0x20 || (c < 0x7F && "<>:\"/\\|?*".contains(std.text.from_scalar(c)))
+        std.text.push_scalar(mut out, if is_refused { 0x5F } else { c })
+    }
+    out
+}
+
+/// trimmed removes spaces and dots from both ends.
+priv fn trimmed(text: str) -> str { std.text.trim_bytes(text, { b => b == ' ' || b == '.' }) }
+
+/// safe_stem turns the name of a shot into a file name without an ending. A name without usable characters gives the fallback.
+pub fn safe_stem(name: str, fallback: str) -> str {
+    let stem = trimmed(without_marks(name))
+    if stem.is_empty() { return fallback.clone() }
+    if is_reserved(stem) { "_$stem" } else { stem }
+}
+
+/// safe_segment turns text into a file name of at most 80 characters without ".." in it.
+priv fn safe_segment(text: str, fallback: str) -> str {
+    // Remove what a path cannot hold.
+    let name = without_marks(text).replace("\u{7f}", "_")
+    while name.contains("..") { name = name.replace("..", "_") }
+
+    // Shorten the rest.
+    safe_stem(dolly_media.vpk_particles.first_characters(trimmed(name), MAX_NAME_CHARACTERS), fallback)
+}
+
+/// name_start returns the offset of a path's last part. Either kind of slash separates parts.
+priv fn name_start(path: str) -> u64 { std.text.rskip_bytes(path, path.len(), { b => b != '/' && b != '\\' }) }
+
+/// without_suffix returns a path without the ending of its file name. A leading dot starts a name, not an ending.
+priv fn without_suffix(path: str) -> str {
+    let start = name_start(path)
+    let dot = std.text.rfind(path, ".") ?? 0
+    if dot <= start || dot + 1 == path.len() { path.clone() } else { path[..dot].clone() }
+}
+
+/// suffix_of returns the ending of a file name with its dot, or empty text.
+priv fn suffix_of(path: str) -> str { path[without_suffix(path).len()..].clone() }
+
+/// folder_of returns the folder of a path.
+priv fn folder_of(path: str) -> str { std.path.parent(path) ?? "." }
+
+/// partial_path returns where the recorder writes a video until it is finished, such as "take.partial.mp4".
+pub fn partial_path(path: str) -> str { "${without_suffix(path)}.partial${suffix_of(path)}" }
+
+/// is_taken says whether something has a path, even a broken link.
+priv fn is_taken(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat(path)).is_ok() }
+
+/// is_folder says whether a path leads to a folder, following links.
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(target) = (try std.sys.Fs.resolve(path)) else { return false }
+    if (try std.sys.Fs.stat(target)) is .Ok(stat) { stat.kind == .Dir } else { false }
+}
+
+/// default_path returns a free path in a folder for a new video. The stamp is the time, such as "20261122_100000".
+pub fn default_path(shot: str, folder: str, stamp: str) -> str needs { std.sys.Fs } {
+    // Name the video after the shot.
+    let name = dolly_media.vpk_particles.first_characters(trimmed(without_marks(shot)), MAX_NAME_CHARACTERS)
+    let stem = std.path.join(folder, "Dolly_${if name.is_empty() { "Dolly" } else { name }}_$stamp")
+    let path = "$stem.mp4"
+
+    // Count up until neither the video nor an unfinished one is there.
+    let number: u64 = 2
+    while is_taken(path) || is_taken(partial_path(path)) {
+        path = "${stem}_$number.mp4"
+        number += 1
+    }
+    path
+}

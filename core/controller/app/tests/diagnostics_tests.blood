@@ -1,0 +1,151 @@
+namespace dolly_core.controller.app.tests
+
+test "dof_shader_compile_failed matches python parity vectors" {
+    let cases: [(str, bool); 9] = [
+        ("", false),
+        ("ok shader compiled", false),
+        ("ERROR: Dynamic Shader Compile Unavailable!", true),
+        ("can't load vfx_dx11.dll", true),
+        ("cant-load_vfx", true),
+        ("InitDynamicShaderCompileDLL returned null", true),
+        ("INIT DYNAMIC SHADER COMPILE DLL", true),
+        ("partial dynamic shader", false),
+        ("vfx loaded ok", false),
+    ]
+    for (text, expected) in cases {
+        assert dolly_core.controller.app.diagnostics.dof_shader_compile_failed(text) == expected
+    }
+}
+
+test "reported_forward_seek matches python parity vectors" {
+    let seek_line = "Demo Skipping: skipping forward to demo tick 100 (game tick 600) from current 80 (580)"
+    let dup_seek = "$seek_line\n$seek_line"
+    let cases: [(str, i64, bool); 11] = [
+        (seek_line.clone(), 100, true),
+        ("demo skipping:SKIPPING FORWARD TO DEMO TICK 200\t(game tick 750)\nfrom current 150 (700)", 200, true),
+        (seek_line.clone(), 101, false),
+        ("Demo Skipping: skipping forward to demo tick 100 (game tick 601) from current 80 (580)", 100, false),
+        ("Demo Skipping: skipping forward to demo tick 80 (game tick 580) from current 80 (580)", 80, false),
+        ("Demo Skipping: skipping forward to demo tick 100 (game tick 600) from current 120 (620)", 100, false),
+        ("Demo Skipping: skipping forward to demo tick 2147483647 (game tick 2147483647) from current 0 (0)", 2147483647, true),
+        ("Demo Skipping: skipping forward to demo tick 2147483648 (game tick 2147483648) from current 0 (0)", 2147483648, false),
+        (dup_seek, 100, false),
+        ("Demo Skipping: skipping to demo tick 100 (game tick 600) from current 80 (580)", 100, false),
+        ("Demo Skipping: skipping forward to demo tick 50 (game tick 50) from current 0 (0)", 50, true),
+    ]
+    for (output, target, expected) in cases {
+        assert dolly_core.controller.app.diagnostics.reported_forward_seek(output, target) == expected
+    }
+}
+
+test "diagnostics_destination resolves folders, collisions, symlinks, and locked names" {
+    let fs = FakeDiagFs {
+        entries: [
+            FakeDiagEntry { path: "/dl/Dolly_diagnostics_20261225_133400.zip" },
+            FakeDiagEntry { path: "/dl/dolly.zip" },
+            FakeDiagEntry { path: "/dl/dolly_2.zip", is_symlink: true },
+        ],
+        blocked_writes: ["/dl/dolly_3.zip"],
+    }
+    let from_dir = dolly_core.controller.app.diagnostics.diagnostics_destination(mut fs, "/dl")
+    assert from_dir == "/dl/Dolly_diagnostics_20261225_133400_2.zip"
+    let from_file = dolly_core.controller.app.diagnostics.diagnostics_destination(mut fs, "/dl/dolly.zip")
+    assert from_file == "/dl/dolly_4.zip"
+    assert fs.created_dirs.len() == 2
+}
+
+test "diagnostic_file_text routes structured logs, tails ordinary files, and reports errors" {
+    let fs = FakeDiagFs {
+        entries: [
+            FakeDiagEntry { path: "/s/engine_console.log", content: "abcdef" },
+            FakeDiagEntry { path: "/s/console_transcript.log", content: "12345" },
+            FakeDiagEntry { path: "/s/launch.log", content: "hello world" },
+            FakeDiagEntry { path: "/s/bad.log", read_error: "Permission denied" },
+        ],
+    }
+    assert dolly_core.controller.app.diagnostics.diagnostic_file_text(mut fs, "/s/engine_console.log", 4) == "DIAG:cdef"
+    assert dolly_core.controller.app.diagnostics.diagnostic_file_text(mut fs, "/s/console_transcript.log", 5) == "DIAG:12345"
+    assert dolly_core.controller.app.diagnostics.diagnostic_file_text(mut fs, "/s/launch.log", 5) == "world"
+    assert dolly_core.controller.app.diagnostics.diagnostic_file_text(mut fs, "/s/bad.log") == "[Dolly could not read bad.log: Permission denied]\n"
+}
+
+test "mount_listing sorts case-insensitively, skips non-plain roots, and truncates" {
+    let fs = FakeDiagFs {
+        entries: [
+            FakeDiagEntry { path: "/ov", is_dir: true },
+            FakeDiagEntry { path: "/ov/zeta.txt" },
+            FakeDiagEntry { path: "/ov/Alpha.txt" },
+            FakeDiagEntry { path: "/ov/cvar_unlocker", is_dir: true },
+            FakeDiagEntry { path: "/ov/link_dir", is_dir: true, is_symlink: true, is_plain: false },
+            FakeDiagEntry { path: "/ov/cvar_unlocker/bin", is_dir: true },
+            FakeDiagEntry { path: "/ov/cvar_unlocker/Mod.dll" },
+        ],
+    }
+    let full = dolly_core.controller.app.diagnostics.mount_listing(mut fs, .Some("/ov"), 60)
+    assert full.present && !full.truncated
+    assert full.entries == ["Alpha.txt", "cvar_unlocker/", "link_dir", "zeta.txt", "cvar_unlocker/bin/", "cvar_unlocker/Mod.dll"]
+    let cut = dolly_core.controller.app.diagnostics.mount_listing(mut fs, .Some("/ov"), 3)
+    assert cut.present && cut.truncated && cut.entries.len() == 3
+    let missing = dolly_core.controller.app.diagnostics.mount_listing(mut fs, .None)
+    assert !missing.present
+}
+
+test "select_crash_dumps deduplicates, filters oversize, sorts newest first, and limits" {
+    let big = dolly_core.controller.app.diagnostics.CRASH_DUMP_MAX_BYTES + 1
+    let candidates = [
+        dolly_core.controller.app.diagnostics.DumpCandidate { path: "/a/one.mdmp", name: "one.mdmp", raw_bytes: 100, mtime_epoch: 10 },
+        dolly_core.controller.app.diagnostics.DumpCandidate { path: "/a\\one.mdmp", name: "one.mdmp", raw_bytes: 100, mtime_epoch: 99 },
+        dolly_core.controller.app.diagnostics.DumpCandidate { path: "/a/huge.mdmp", name: "huge.mdmp", raw_bytes: big, mtime_epoch: 200 },
+        dolly_core.controller.app.diagnostics.DumpCandidate { path: "/a/two.mdmp", name: "two.mdmp", raw_bytes: 100, mtime_epoch: 50 },
+        dolly_core.controller.app.diagnostics.DumpCandidate { path: "/a/three.mdmp", name: "three.mdmp", raw_bytes: 100, mtime_epoch: 30 },
+        dolly_core.controller.app.diagnostics.DumpCandidate { path: "/a/four.mdmp", name: "four.mdmp", raw_bytes: 100, mtime_epoch: 20 },
+    ]
+    let selected = dolly_core.controller.app.diagnostics.select_crash_dumps(candidates, 3)
+    assert selected.len() == 3
+    assert selected[0].name == "two.mdmp"
+    assert selected[1].name == "three.mdmp"
+    assert selected[2].name == "four.mdmp"
+    assert dolly_core.controller.app.diagnostics.parse_session_dir_timestamp("20261225_133400_a1b2c3d4e5") == .Some("20261225_133400")
+    assert dolly_core.controller.app.diagnostics.parse_session_dir_timestamp("bad_name") == .None
+}
+
+test "assemble_diagnostics_bundle enforces zip budget and records omitted dumps" {
+    let fs = FakeDiagFs {
+        entries: [
+            FakeDiagEntry { path: "/logs/dolly.log", content: "root-log" },
+            FakeDiagEntry { path: "/cur/launch.log", content: "cur-launch" },
+            FakeDiagEntry { path: "/prev/launch.log", content: "prev-launch" },
+            FakeDiagEntry { path: "/d/fit.mdmp", raw_size: .Some(1000), compressed_override: .Some(400) },
+            FakeDiagEntry { path: "/d/big.mdmp", raw_size: .Some(9000), compressed_override: .Some(5000) },
+            FakeDiagEntry { path: "/d/huge.mdmp", raw_size: .Some(dolly_core.controller.app.diagnostics.CRASH_ZIP_MAX_PROBE_RAW + 1) },
+        ],
+    }
+    let input = dolly_core.controller.app.diagnostics.ArchiveInput {
+        report_json: "{\"version\":\"1.0\"}",
+        history: .Some("recent"),
+        root_logs: ["/logs/dolly.log"],
+        session_dir: .Some("/cur"),
+        session_files: ["launch.log"],
+        previous_sessions: [
+            dolly_core.controller.app.diagnostics.PreviousSession { name: "cur", dir: "/cur" },
+            dolly_core.controller.app.diagnostics.PreviousSession { name: "prev", dir: "/prev" },
+        ],
+        dumps: [
+            dolly_core.controller.app.diagnostics.DumpCandidate { path: "/d/fit.mdmp", name: "fit.mdmp", raw_bytes: 1000 },
+            dolly_core.controller.app.diagnostics.DumpCandidate { path: "/d/big.mdmp", name: "big.mdmp", raw_bytes: 9000 },
+            dolly_core.controller.app.diagnostics.DumpCandidate { path: "/d/huge.mdmp", name: "huge.mdmp", raw_bytes: 70000000 },
+        ],
+        max_bytes: .Some(65536 + 1500),
+    }
+    let plan = dolly_core.controller.app.diagnostics.assemble_diagnostics_bundle(mut fs, input)
+    assert plan.core_entries.len() == 3
+    assert plan.prev_entries.len() == 1
+    assert plan.prev_entries[0].archive_path == "previous_sessions/prev/launch.log"
+    assert plan.included_dumps.len() == 1
+    assert plan.included_dumps[0].name == "fit.mdmp"
+    assert plan.omitted_dumps.len() == 2
+    assert plan.omitted_dumps[0].reason == "zip_budget"
+    assert plan.manifest_json.contains("crash_dumps_omitted")
+    assert plan.manifest_json.contains("big.mdmp")
+    assert plan.manifest_json.contains("huge.mdmp")
+}

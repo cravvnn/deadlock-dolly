@@ -1,0 +1,128 @@
+namespace dolly_replay.demofile
+
+/// repeated returns a byte string repeated a number of times.
+priv fn repeated(part: [u8], count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for _ in 0..count {
+        for byte in part { out.push(byte) }
+    }
+    out
+}
+
+test "packets hold messages at any bit offset" {
+    let expected: Vec<Message> = [
+        Message { kind: 4, data: [8, 1] }, Message { kind: 145, data: repeated([7u8], 300) }, Message { kind: 55, data: [] },
+        Message { kind: 0x2000, data: [1] },
+    ]
+    let packet = PacketWriter.new()
+    for message in expected { packet.add(message.kind, message.data) }
+    assert packet.len() > 0
+    assert read_messages(packet.finish())? == expected
+    assert packet.len() == 0
+    assert read_messages(packet.finish())?.is_empty()
+}
+
+test "a cut short packet is refused" {
+    let packet = PacketWriter.new()
+    packet.add(4, repeated([7u8], 300))
+    let data = packet.finish()
+    assert (try read_messages(data.view_of()[..200])) == .Err(dolly_replay.bitio.BitError.Overflow)
+}
+
+test "records are written and read" {
+    // Write a small file in two parts, as a caller would.
+    let writer = RecordWriter.new()
+    let expected: Vec<(u32, u32, Vec<u8>)> = [
+        (FILE_HEADER, SIGNON_TICK, b"header".to_vec()), (PACKET, 0, repeated(b"abc", 1000)), (PACKET, 1, [1, 2, 3]), (STOP, 1, []),
+        (FILE_INFO, 1, repeated([9u8], 500)),
+    ]
+    let file: Vec<u8> = []
+    let header = DemoHeader {}
+    for record in expected {
+        let offset = writer.write(record.0, record.1, record.2)
+        if record.0 == FILE_INFO { header.file_info = offset.to_u32() }
+        if record.0 == PACKET {
+            for byte in writer.take_bytes() { file.push(byte) }
+        }
+        assert writer.offset() > offset
+    }
+    for byte in writer.take_bytes() { file.push(byte) }
+    let start = header.encode()
+    for i in 0..start.len() { file[i] = start[i] }
+    assert writer.offset() == file.len()
+
+    // Read the records back. Only the large packet is compressed.
+    assert DemoHeader.parse(file) == .Some(header)
+    let reader = RecordReader.new(file.view_of()[HEADER_SIZE..], HEADER_SIZE)
+    for i in 0..expected.len() {
+        let .Some(record) = reader.next()? else { fail RecordError.Truncated }
+        assert record.info.kind == expected[i].0
+        assert record.info.tick == expected[i].1
+        assert record.payload == expected[i].2
+        assert record.info.compressed == (i == 1)
+        if i == 4 { assert record.info.offset == header.file_info.to_u64() }
+    }
+    assert reader.next()? == .None
+    assert reader.offset() == file.len()
+}
+
+test "records can be listed and copied without decompressing" {
+    // Write one compressed and one plain record.
+    let writer = RecordWriter.new()
+    let content = repeated(b"abc", 1000)
+    let _ = writer.write(PACKET, 5, content)
+    let last = writer.write(SYNC_TICK, 6, [])
+    let file = writer.take_bytes()
+
+    // Listing skips the payloads.
+    let start = RecordReader.new(file.view_of()[HEADER_SIZE..], HEADER_SIZE)
+    let lister = start
+    let .Some(info) = lister.next_info()? else { fail RecordError.Truncated }
+    assert info.compressed && info.kind == PACKET && info.tick == 5 && info.offset == HEADER_SIZE
+    let .Some(second) = lister.next_info()? else { fail RecordError.Truncated }
+    assert second.offset == last && second.size == 0
+    assert lister.next_info()? == .None
+
+    // A stored payload is still a block.
+    let copier = start
+    let .Some(stored) = copier.next_stored()? else { fail RecordError.Truncated }
+    assert stored.payload.len() == info.size
+    assert dolly_replay.snappy.decode(stored.payload, 3000)? == content
+}
+
+test "compression can be turned off" {
+    let writer = RecordWriter.new(false)
+    let _ = writer.write(PACKET, 1, repeated(b"abc", 1000))
+    assert writer.offset() > 3000
+}
+
+test "a partial record waits for more bytes" {
+    let writer = RecordWriter.new()
+    let _ = writer.write(PACKET, 300, repeated([1u8, 2], 100))
+    let file = writer.take_bytes()
+    for end in HEADER_SIZE + 1..file.len() {
+        let reader = RecordReader.new(file.view_of()[HEADER_SIZE..end], HEADER_SIZE)
+        assert (try reader.next()) == .Err(RecordError.Truncated)
+        assert reader.offset() == HEADER_SIZE
+    }
+}
+
+test "damaged records are refused" {
+    // Numbers must end, and sizes have a limit.
+    let endless = RecordReader.new(repeated([0x80u8], 20), 0)
+    assert (try endless.next()) == .Err(RecordError.Malformed)
+    let huge = RecordReader.new([7u8, 1, 0x81, 0x80, 0x80, 0x80, 0x04], 0)
+    assert (try huge.next()) == .Err(RecordError.Malformed)
+
+    // A bad block names its record, and the reader stays before it.
+    let corrupt = RecordReader.new([71u8, 1, 1, 0xFF], 50)
+    assert (try corrupt.next()) == .Err(RecordError.Corrupt { offset: 50 })
+    assert corrupt.offset() == 50
+}
+
+test "only replays have a header" {
+    assert DemoHeader.parse([]) == .None
+    assert DemoHeader.parse(b"PBDEMS1\0\0\0\0\0\0\0\0\0") == .None
+    assert DemoHeader.parse(b"PBDEMS2\0\0\0\0") == .None
+    assert DemoHeader.parse(b"PBDEMS2\0\x01\0\0\0\x02\0\0\0") == .Some(DemoHeader { file_info: 1, spawn_groups: 2 })
+}

@@ -1,0 +1,80 @@
+namespace dolly_ui
+
+/// RampColors are the colors of a control.
+@derive(Copy, Eq)
+pub struct RampColors {
+    /// rest is the color when nobody touches the control.
+    pub rest: Color,
+    /// hover is the color under the pointer.
+    pub hover: Color,
+    /// pressed is the color during a press. Without one, a press looks like hover.
+    pub pressed: Option<Color>,
+}
+
+/// ColorRamp fades a control between its rest, hover and pressed colors.
+@derive(Copy, Eq)
+pub struct ColorRamp {
+    /// colors are the colors to fade between.
+    pub colors: RampColors,
+    /// color is the color to draw now.
+    pub color: Color,
+    /// motion is the place on the ramp: 0 for rest, 1 for hover and 2 for pressed.
+    motion: Motion,
+}
+
+/// ramp_color returns the color at a place on the ramp.
+priv fn ramp_color(colors: RampColors, place: f64) -> Color {
+    if place <= 1.0 { colors.hover.over(colors.rest, place) } else { (colors.pressed ?? colors.hover).over(colors.hover, place - 1.0) }
+}
+
+/// at_rest returns a ramp that shows the rest color.
+pub fn ColorRamp.at_rest(colors: RampColors) -> ColorRamp { ColorRamp { colors, color: colors.rest, motion: .at_rest(0.0) } }
+
+/// is_moving reports whether the ramp still needs frames.
+pub fn ColorRamp.is_moving(ramp: ColorRamp) -> bool { ramp.motion.is_moving() }
+
+/// move_to fades to a place on the ramp, unless the ramp is there or on its way.
+priv fn ColorRamp.move_to(mut ramp: ColorRamp, place: f64, duration_ms: f64, frame: MotionFrame) {
+    if ramp.motion.target == place { return }
+    ramp.motion.move_to(place, duration_ms, frame)
+    ramp.color = ramp_color(ramp.colors, ramp.motion.value)
+}
+
+/// enter fades to hover when the pointer enters the control.
+pub fn ColorRamp.enter(mut ramp: ColorRamp, frame: MotionFrame) { ramp.move_to(1.0, HOVER_IN_MS, frame) }
+
+/// leave fades to rest when the pointer leaves the control.
+pub fn ColorRamp.leave(mut ramp: ColorRamp, frame: MotionFrame) { ramp.move_to(0.0, HOVER_OUT_MS, frame) }
+
+/// press fades to the pressed color.
+pub fn ColorRamp.press(mut ramp: ColorRamp, frame: MotionFrame) { ramp.move_to(if ramp.colors.pressed.is_some() { 2.0 } else { 1.0 }, PRESS_MS, frame) }
+
+/// release fades back to hover after a press.
+pub fn ColorRamp.release(mut ramp: ColorRamp, frame: MotionFrame) { ramp.move_to(1.0, PRESS_MS, frame) }
+
+/// jump shows a color at once. If it is one of the ramp's colors, the ramp goes on from there, and otherwise from rest.
+pub fn ColorRamp.jump(mut ramp: ColorRamp, color: Color) {
+    // Find the place of the color. Rest wins when two colors are equal.
+    let place: f64 = 0.0
+    if ramp.colors.pressed == .Some(color) { place = 2.0 }
+    if ramp.colors.hover == color { place = 1.0 }
+    if ramp.colors.rest == color { place = 0.0 }
+
+    // Stay there.
+    ramp.motion = .at_rest(place)
+    ramp.color = color
+}
+
+/// tick moves the ramp to where it belongs at a time.
+pub fn ColorRamp.tick(mut ramp: ColorRamp, now_ms: f64) {
+    if !ramp.motion.is_moving() { return }
+    ramp.motion.tick(now_ms)
+    ramp.color = ramp_color(ramp.colors, ramp.motion.value)
+}
+
+/// finish shows the color that the ramp is moving to.
+pub fn ColorRamp.finish(mut ramp: ColorRamp) {
+    if !ramp.motion.is_moving() { return }
+    ramp.motion.finish()
+    ramp.color = ramp_color(ramp.colors, ramp.motion.value)
+}

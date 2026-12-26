@@ -1,0 +1,77 @@
+namespace dolly_replay.catalog
+
+/// DEFAULT_TICK_RATE is the number of ticks for each second of a replay that does not say.
+pub const DEFAULT_TICK_RATE: f64 = 64.0
+
+/// RosterEntry is one player of a match.
+@derive(Eq)
+pub struct RosterEntry {
+    /// player_id is the number of the player in the replay.
+    pub player_id: i64 = 0,
+    /// player_name is the name of the player, or empty.
+    pub player_name: str = "",
+    /// hero is the name of the hero, or empty.
+    pub hero: str = "",
+    /// team is the name of the team, or empty.
+    pub team: str = "",
+}
+
+/// MomentEvent is one moment worth watching.
+@derive(Eq)
+pub struct MomentEvent {
+    /// kind says what happens.
+    pub kind: MomentKind,
+    /// tick is the tick at which it starts.
+    pub tick: i64,
+    /// time_s is the same time in seconds.
+    pub time_s: f64,
+    /// hero is the name of the hero who stands out, or empty.
+    pub hero: str = "",
+    /// player_name is the name of the player who stands out, or empty.
+    pub player_name: str = "",
+    /// description says what happens in one line.
+    pub description: str = "",
+    /// score orders moments. A search returns the highest first.
+    pub score: f64 = 1.0,
+}
+
+/// EventSource says where Dolly read the details of a replay.
+@derive(Copy, Eq)
+pub enum EventSource {
+    /// Cache is a file beside the replay.
+    Cache,
+    /// Indexer is the helper program that reads replays.
+    Indexer,
+    /// Metadata is the name of the file alone.
+    Metadata,
+}
+
+/// name returns the name of the source in the saved catalog.
+pub fn EventSource.name(source: EventSource) -> str {
+    match source {
+        .Cache => "cache",
+        .Indexer => "indexer",
+        .Metadata => "metadata",
+    }
+}
+
+/// ReplayDetails is what Dolly knows about the match in a replay.
+@derive(Eq)
+pub struct ReplayDetails {
+    /// match_id is the number of the match, or empty.
+    pub match_id: str = "",
+    /// map_name is the name of the map, or empty.
+    pub map_name: str = "",
+    /// duration_s is the length in seconds, or zero if unknown.
+    pub duration_s: f64 = 0.0,
+    /// tick_rate is the number of ticks for each second.
+    pub tick_rate: f64 = DEFAULT_TICK_RATE,
+    /// total_ticks is the length in ticks, or zero if unknown.
+    pub total_ticks: i64 = 0,
+    /// source says where the details come from.
+    pub source: EventSource = .Metadata,
+    /// roster lists the players.
+    pub roster: Vec<RosterEntry> = [],
+    /// moments lists the moments in the order of the source.
+    pub moments: Vec<MomentEvent> = [],
+}

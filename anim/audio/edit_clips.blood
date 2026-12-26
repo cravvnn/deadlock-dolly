@@ -1,0 +1,57 @@
+namespace dolly_anim.audio
+
+/// with_clip adds a clip and gives it the number after the highest one.
+pub fn AudioTrack.with_clip(track: AudioTrack, clip: AudioClip) -> AudioTrack fails { AudioError } {
+    let out = track.checked()?
+    if out.clips.len() >= MAX_CLIPS { fail invalid("A track holds at most $MAX_CLIPS audio clips") }
+    out.clips.push(AudioClip { id: 0, ..clip.clone() })
+    out.checked()?
+}
+
+/// without_clip removes the clip with a number. A number without a clip changes nothing.
+pub fn AudioTrack.without_clip(track: AudioTrack, id: u32) -> AudioTrack fails { AudioError } {
+    let out = track.checked()?
+    out.clips.retain { clip => clip.id != id }
+    out.checked()?
+}
+
+/// with_changed_clip replaces the clip that has the same number.
+pub fn AudioTrack.with_changed_clip(track: AudioTrack, clip: AudioClip) -> AudioTrack fails { AudioError } {
+    let out = track.checked()?
+    for at in 0..out.clips.len() {
+        if out.clips[at].id != clip.id { continue }
+        out.clips[at] = clip.clone()
+        return out.checked()?
+    }
+    fail invalid("No audio clip with id ${clip.id}")
+}
+
+/// sources returns every file of a checked track as a clip, with the main file first under number zero.
+/// Each one is muted when its own switch or its group silences it.
+pub fn AudioTrack.sources(track: AudioTrack) -> Vec<AudioClip> {
+    // Start with the main file.
+    let out: Vec<AudioClip> = []
+    if !track.path.is_empty() {
+        out.push(AudioClip {
+            path: track.path.clone(), name: track.name.clone(), bus: track.bus, start: track.offset, duration: track.duration, gain_db: track.gain_db,
+            is_muted: track.is_muted || track.is_silent(track.bus),
+        })
+    }
+
+    // Add the clips.
+    for clip in track.clips { out.push(AudioClip { is_muted: clip.is_muted || track.is_silent(clip.bus), ..clip.clone() }) }
+    out
+}
+
+/// uses_buses reports whether the track needs a mix of its groups. Otherwise the main file plays alone.
+pub fn AudioTrack.uses_buses(track: AudioTrack) -> bool { !track.clips.is_empty() || track.exports_stems || track.ducks_music }
+
+/// export_paths returns the files that an exported video needs, or nothing when it gets no sound. The export is ready when one of them exists.
+pub fn AudioTrack.export_paths(track: AudioTrack) -> Vec<str> {
+    if !track.is_exported && !track.exports_stems { return [] }
+    let out: Vec<str> = []
+    for source in track.sources() {
+        if !source.is_muted { out.push(source.path.clone()) }
+    }
+    out
+}

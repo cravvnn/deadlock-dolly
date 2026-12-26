@@ -1,0 +1,152 @@
+namespace dolly_anim.rig
+
+/// MAX_BONES is the most bones that one character may override.
+pub const MAX_BONES: u64 = 64
+
+/// Mode says whether the game shows the pose or the model's rest position.
+@derive(Copy, Eq)
+pub enum Mode {
+    /// Bind shows the rest position and keeps the pose for later.
+    Bind,
+    /// Posed shows the pose on top of the model's standing idle.
+    Posed,
+}
+
+/// name returns the saved name.
+pub fn Mode.name(mode: Mode) -> str { if mode == .Posed { "idle" } else { "bind" } }
+
+/// label returns the name shown to the user.
+pub fn Mode.label(mode: Mode) -> str { if mode == .Posed { "Posed" } else { "Bind" } }
+
+/// from_name returns the mode with a saved name.
+pub fn Mode.from_name(name: str) -> Option<Mode> {
+    match name {
+        "bind" => .Some(.Bind),
+        "idle" => .Some(.Posed),
+        _ => .None,
+    }
+}
+
+/// Pose is everything a placed character adds to its model: a mode, a clip, and the edits on top of it.
+@derive(Eq)
+pub struct Pose {
+    /// stated_mode is the saved mode. None means Bind. The saved form of a pose that holds nothing else leaves out a stated Bind.
+    pub stated_mode: Option<Mode> = .None,
+    /// clip is the animation that plays under the edits.
+    pub clip: Option<Clip> = .None,
+    /// cloth tunes the coat, hair and chains.
+    pub cloth: Cloth = Cloth {},
+    /// details shapes the hands, face and extras.
+    pub details: Details = Details {},
+    /// ik pins the limbs and moves the pelvis.
+    pub ik: LimbIk = LimbIk {},
+    /// mesh_groups shows mesh group i of the model for each set bit i, or the model's own choice when none.
+    pub mesh_groups: Option<u64> = .None,
+    /// look is what the eyes follow.
+    pub look: LookTarget = LookTarget.Camera,
+    /// root moves the whole skeleton.
+    pub root: Root = Root {},
+    /// controls holds the quick controls in wire order, in degrees.
+    pub controls: [f64; 16] = [0.0; 16],
+    /// bones holds the bone overrides in order of their keys.
+    pub bones: Vec<BonePose> = [],
+}
+
+/// mode returns the mode in effect.
+pub fn Pose.mode(pose: Pose) -> Mode { pose.stated_mode ?? .Bind }
+
+/// control returns the value of a quick control in degrees.
+pub fn Pose.control(pose: Pose, control: Control) -> f64 { pose.controls[control.index()] }
+
+/// is_authored reports whether the pose holds any edit or clip. Neither the mode nor the mesh groups count.
+pub fn Pose.is_authored(pose: Pose) -> bool {
+    pose != (Pose { stated_mode: pose.stated_mode, mesh_groups: pose.mesh_groups })
+}
+
+/// checked returns the pose in its saved form, with numbers rounded and parts at rest left out. It fails when a part is out of range.
+pub fn Pose.checked(pose: Pose) -> Pose fails { RigError } {
+    // Check the controls and bones.
+    let out = pose.clone()
+    for info in CONTROLS { out.controls[info.control.index()] = checked_control(info, pose.control(info.control), "Rig pose")? }
+    out.bones = checked_bones(pose.bones)?
+
+    // Check the other parts.
+    if pose.clip is .Some(clip) { out.clip = .Some(checked_clip(clip, "Rig pose clip")?) }
+    out.cloth = checked_cloth(pose.cloth, "Rig pose cloth")?
+    out.ik = checked_ik(pose.ik, "Rig pose IK")?
+    out.look = checked_look(pose.look, "Rig pose look target")?
+    let (at, turn) = (pose.root.position, pose.root.rotation)
+    out.root = checked_root([at.x, at.y, at.z], [turn.pitch, turn.yaw, turn.roll], "Rig pose")?
+    settle_mode(move out)
+}
+
+/// settle_mode drops a stated Bind from a pose that holds nothing else.
+priv fn settle_mode(move pose: Pose) -> Pose {
+    if pose.stated_mode == .Some(.Bind) && !pose.is_authored() && pose.mesh_groups is .None { pose.stated_mode = .None }
+    pose
+}
+
+/// checked_control returns the value of a control, which must be in range.
+priv fn checked_control(info: ControlInfo, degrees: f64, label: str) -> f64 fails { RigError } {
+    check_finite(degrees, "$label ${info.name}")?
+    if !info.range.contains(degrees) { fail invalid("$label ${info.name} must be ${info.range.text()}") }
+    degrees + 0.0
+}
+
+/// checked_bones returns the overrides that turn a bone, in order of their keys. Each bone may appear once.
+priv fn checked_bones(bones: [BonePose]) -> Vec<BonePose> fails { RigError } {
+    // Check the count and every angle.
+    if bones.len() > MAX_BONES { fail invalid("Rig pose can override at most $MAX_BONES bones") }
+    let out: Vec<BonePose> = []
+    for bone in bones {
+        check_bone_angles([bone.angles.pitch, bone.angles.yaw, bone.angles.roll], "Rig pose", bone.key.text())?
+        if bone.angles != (dolly_anim.cinema.Angles {}) { out.push(bone) }
+    }
+
+    // Sort them and look for a repeated key.
+    out.sort_by_key { bone => bone.key.to_bits() }
+    for at in 1..std.num.max(1u64, out.len()) {
+        if out[at].key == out[at - 1].key { fail invalid("Rig pose overrides bone ${out[at].key.text()} twice") }
+    }
+    out
+}
+
+/// check_bone_angles fails unless the angles of a bone are numbers in range.
+priv fn check_bone_angles(angles: [f64; 3], label: str, key: str) fails { RigError } {
+    for angle in angles { check_finite(angle, "$label bone $key")? }
+    for angle in angles {
+        if !BONE_ANGLE.contains(angle) { fail invalid("$label bone angles must be within +/-180") }
+    }
+}
+
+/// put_bone sets the override of one bone, or removes it when every angle is zero.
+priv fn put_bone(mut bones: Vec<BonePose>, bone: BonePose) {
+    bones.retain { other => other.key != bone.key }
+    if bone.angles != (dolly_anim.cinema.Angles {}) { bones.push(bone) }
+}
+
+/// to_rows returns the rows that send the pose to the game. A part at rest has no row.
+pub fn Pose.to_rows(pose: Pose) -> Vec<Row> fails { RigError } {
+    // Start with the mode, clip and cloth.
+    let ready = pose.checked()?
+    let rows: Vec<Row> = []
+    if ready.mode() == .Posed { rows.push(Row { key: PRESET_KEY, values: [1.0, 0.0, 0.0] }) }
+    if ready.clip is .Some(clip) { rows.push(clip.to_row()?) }
+    if ready.cloth != (Cloth {}) { rows.push(ready.cloth.to_row()?) }
+
+    // Add the parts that may have several rows.
+    for group in DETAIL_GROUPS {
+        if ready.details.has(group) { rows.push(ready.details.group_to_row(group)) }
+    }
+    rows.append_move(ready.ik.to_rows()?)
+    if ready.mesh_groups is .Some(mask) { rows.push(mesh_to_row(mask)) }
+    rows.append_move(ready.look.to_rows()?)
+    rows.append_move(ready.root.to_rows())
+
+    // End with the controls and bones.
+    for at in 0..CONTROLS.len() {
+        if ready.controls[at] != 0.0 { rows.push(Row { key: at.to_u32(), values: [ready.controls[at], 0.0, 0.0] }) }
+    }
+    for bone in ready.bones { rows.push(Row { key: bone.key.to_bits(), values: [bone.angles.pitch, bone.angles.yaw, bone.angles.roll] }) }
+    rows
+}

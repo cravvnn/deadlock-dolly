@@ -1,0 +1,211 @@
+namespace dolly_bridge
+
+/// editor_pid returns Dolly's process.
+pub fn NativeBridge.editor_pid(bridge: NativeBridge) -> u32 { bridge.editor_pid }
+
+/// game_pid returns the game's process, or zero before it started.
+pub fn NativeBridge.game_pid(bridge: NativeBridge) -> u32 { bridge.game_pid }
+
+/// is_closed reports whether the session ended.
+pub fn NativeBridge.is_closed(bridge: NativeBridge) -> bool { bridge.is_closed }
+
+/// is_prepared reports whether a shot can play.
+pub fn NativeBridge.is_prepared(bridge: NativeBridge) -> bool { bridge.is_prepared }
+
+/// is_manual reports whether the user flies the camera.
+pub fn NativeBridge.is_manual(bridge: NativeBridge) -> bool { bridge.is_manual }
+
+/// last_fault returns the last command that the game refused.
+pub fn NativeBridge.last_fault(bridge: NativeBridge) -> Option<NativeFault> { bridge.last_fault.clone() }
+
+/// graphics_history returns what the game reported about its drawing. It stays after the end of the session.
+pub fn NativeBridge.graphics_history(bridge: NativeBridge) -> ReportHistory<GraphicsReport> { bridge.graphics.clone() }
+
+/// input_history returns what the game reported about the mouse. It stays after the end of the session.
+pub fn NativeBridge.input_history(bridge: NativeBridge) -> ReportHistory<InputReport> { bridge.input.clone() }
+
+/// view_history returns what the camera did, also while the user flew. It stays after the end of the session.
+pub fn NativeBridge.view_history(bridge: NativeBridge) -> ReportHistory<NativeStatus> { bridge.views.clone() }
+
+/// sample_graphics looks at the game's drawing at most once in a second. A problem never stops the camera.
+priv fn sample_graphics<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, is_forced: bool) {
+    // Look at most once in a second.
+    if bridge.is_closed { return }
+    let now = memory.seconds_now()
+    if !start_sample(mut bridge.graphics, now, is_forced) { return }
+    let .Some(data) = read_message(mut memory, GRAPHICS_REPORT_OFFSET, GRAPHICS_REPORT_BYTES, 2) else {
+        bridge.graphics.problem = "Graphics snapshot was being updated; retained previous samples."
+        return
+    }
+
+    // Keep a report that is new.
+    bridge.graphics.problem = ""
+    let parsed = try parse_graphics_report(data)
+    match parsed {
+        .Ok(.Some(report)) => keep_sample(mut bridge.graphics, now, report.sample, report.clone()),
+        .Ok(.None) => {},
+        .Err(error) => { bridge.graphics.problem = error.message.clone() },
+    }
+}
+
+/// sample_input looks at the mouse in the same way.
+priv fn sample_input<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, is_forced: bool) {
+    // Look at most once in a second.
+    if bridge.is_closed { return }
+    let now = memory.seconds_now()
+    if !start_sample(mut bridge.input, now, is_forced) { return }
+    let .Some(data) = read_message(mut memory, INPUT_REPORT_OFFSET, INPUT_REPORT_BYTES, 2) else {
+        bridge.input.problem = "Input snapshot was being updated; retained previous samples."
+        return
+    }
+
+    // Keep a report that is new.
+    bridge.input.problem = ""
+    let parsed = try parse_input_report(data)
+    match parsed {
+        .Ok(.Some(report)) => keep_sample(mut bridge.input, now, report.sequence.to_u64(), report.clone()),
+        .Ok(.None) => {},
+        .Err(error) => { bridge.input.problem = error.message.clone() },
+    }
+}
+
+/// refresh_histories looks at the drawing and the mouse now, for a report of a problem.
+pub fn NativeBridge.refresh_histories<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M) {
+    sample_graphics(mut bridge, mut memory, true)
+    sample_input(mut bridge, mut memory, true)
+}
+
+/// read_capabilities reads what the game could start. Once a report was there, it must not go away.
+priv fn read_capabilities<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M) -> Option<CapabilityReport> fails { NativeError } {
+    // Any sequence shows that the game has started one.
+    if memory.atomic_word(CAPABILITIES_OFFSET + 8) != 0 { bridge.has_seen_capabilities = true }
+    let .Some(data) = read_message(mut memory, CAPABILITIES_OFFSET, CAPABILITIES_BYTES, READ_TRIES) else {
+        fail NativeError.Refused("Native capability report is busy; retry the feature")
+    }
+    if data.any({ byte => byte != 0 }) { bridge.has_seen_capabilities = true }
+    let report = or_refused(try parse_capabilities(data, bridge.game_pid))?
+    if report.is_none() && bridge.has_seen_capabilities { fail NativeError.Refused("Native capability report disappeared") }
+    report
+}
+
+/// capabilities returns what the game could start.
+pub fn NativeBridge.capabilities<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M) -> Reading<CapabilityReport> fails { NativeError } {
+    check_open(bridge)?
+    reading_of(try read_capabilities(mut bridge, mut memory))
+}
+
+/// require_feature fails with the reason when the game cannot do something.
+pub fn NativeBridge.require_feature<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M, feature: NativeFeature) fails { NativeError } {
+    let report = bridge.capabilities(mut memory)?
+    if !has_feature(report, feature) { fail NativeError.Refused(missing_feature_message(report, feature)) }
+}
+
+/// read_particles reads what the game did with the falling particles. A report that keeps changing counts as missing.
+priv fn read_particles<M: SharedMemory>(mut memory: M) -> Option<ParticleReport> fails { NativeError } {
+    let .Some(data) = read_message(mut memory, PARTICLE_REPORT_OFFSET, PARTICLE_REPORT_BYTES, READ_TRIES) else { return .None }
+    or_refused(try parse_particle_report(data))?
+}
+
+/// read_follow reads how the game moved the camera that follows a player. A report that keeps changing counts as missing.
+priv fn read_follow<M: SharedMemory>(mut memory: M) -> Option<FollowReport> fails { NativeError } {
+    let .Some(data) = read_message(mut memory, FOLLOW_REPORT_OFFSET, FOLLOW_REPORT_BYTES, READ_TRIES) else { return .None }
+    or_refused(try parse_follow_report(data))?
+}
+
+/// read_status_bytes returns the camera's report, waiting for the game between the tries.
+priv fn read_status_bytes<M: SharedMemory>(mut memory: M) -> Vec<u8> fails { NativeError } {
+    for _ in 0..8 {
+        let found = copy_message(mut memory, CONTROL_BYTES, NATIVE_STATUS_BYTES)
+        if found is .Some(data) { return data.clone() }
+        memory.wait_briefly()
+    }
+    fail NativeError.StatusBusy("Native camera status is busy; retry the operation")
+}
+
+/// status returns what the game's camera does now.
+pub fn NativeBridge.status<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M) -> NativeStatus fails { NativeError } {
+    // The other reports explain a problem later.
+    check_open(bridge)?
+    sample_graphics(mut bridge, mut memory, false)
+    sample_input(mut bridge, mut memory, false)
+    let data = read_status_bytes(mut memory)?
+    let status = or_refused(try parse_native_status(data, bridge.game_pid, bridge.command))?
+    if status.view.is_none() { return status }
+
+    // Add the parts that older game modules do not have.
+    status.particles = reading_of(try read_particles(mut memory))
+    status.follow = reading_of(try read_follow(mut memory))
+    status.capabilities = bridge.capabilities(mut memory)?
+    let now = memory.seconds_now()
+    if start_sample(mut bridge.views, now, false) { keep_sample(mut bridge.views, now, now.to_bits(), status.clone()) }
+    status
+}
+
+/// editor_status returns what the editor in the game does, or nothing before it has started.
+pub fn NativeBridge.editor_status<M: SharedMemory>(mut bridge: NativeBridge, mut memory: M) -> Option<EditorStatus> fails { NativeError } {
+    // While the user flies, only this function runs, so it also keeps the camera's history going.
+    check_open(bridge)?
+    sample_graphics(mut bridge, mut memory, false)
+    let now = memory.seconds_now()
+    let is_due = if bridge.editor_polled_at is .Some(before) { now - before >= 1.0 } else { true }
+    if is_due {
+        bridge.editor_polled_at = .Some(now)
+        let _ = try bridge.status(mut memory)
+    }
+
+    // Read the editor's own report.
+    let .Some(data) = read_message(mut memory, STATUS_OFFSET, STATUS_BYTES, READ_TRIES) else {
+        fail NativeError.EditorStatusBusy("Native editor status is being updated")
+    }
+    or_refused(try parse_status(data, bridge.ack_event))?
+}
+
+/// read_reply returns a reply of the game, or fails with `busy` while the game changes it.
+priv fn read_reply<M: SharedMemory>(bridge: NativeBridge, mut memory: M, offset: u64, size: u64, busy: NativeError) -> Vec<u8> fails { NativeError } {
+    check_open(bridge)?
+    let .Some(data) = read_message(mut memory, offset, size, READ_TRIES) else { fail busy.clone() }
+    data
+}
+
+/// is_all_zero reports whether the game has not written a reply.
+priv fn is_all_zero(data: [u8]) -> bool { data.all({ byte => byte == 0 }) }
+
+/// roster returns the players that the camera can follow.
+pub fn NativeBridge.roster<M: SharedMemory>(bridge: NativeBridge, mut memory: M) -> Roster fails { NativeError } {
+    let busy = NativeError.StatusBusy("The native attach roster is busy; retry in a moment.")
+    or_refused(try parse_roster(read_reply(bridge, mut memory, ROSTER_OFFSET, ROSTER_BYTES, busy)?))?
+}
+
+/// bones returns the bones of the chosen player, or nothing before the user has asked.
+pub fn NativeBridge.bones<M: SharedMemory>(bridge: NativeBridge, mut memory: M) -> Option<BoneList> fails { NativeError } {
+    let busy = NativeError.StatusBusy("The native bone picker is busy; retry in a moment.")
+    let data = read_reply(bridge, mut memory, BONES_OFFSET, BONES_BYTES, busy)?
+    if is_all_zero(data) { return .None }
+    .Some(or_refused(try parse_bones(data))?)
+}
+
+/// attach_result returns where the game attached the camera, or nothing before the user has asked.
+pub fn NativeBridge.attach_result<M: SharedMemory>(bridge: NativeBridge, mut memory: M) -> Option<AttachResult> fails { NativeError } {
+    let busy = NativeError.Refused("The native attach result is busy; retry in a moment.")
+    let data = read_reply(bridge, mut memory, ATTACH_RESULT_OFFSET, ATTACH_RESULT_BYTES, busy)?
+    if is_all_zero(data) { return .None }
+    .Some(or_refused(try parse_attach_result(data))?)
+}
+
+/// bone_picker returns the bone under the cursor.
+pub fn NativeBridge.bone_picker<M: SharedMemory>(bridge: NativeBridge, mut memory: M) -> Option<PickerReport> fails { NativeError } {
+    let busy = NativeError.StatusBusy("The Bone Picker is updating; retry in a moment.")
+    or_refused(try parse_picker(read_reply(bridge, mut memory, PICKER_OFFSET, PICKER_BYTES, busy)?))?
+}
+
+/// object_report returns the state of the object picker.
+pub fn NativeBridge.object_report<M: SharedMemory>(bridge: NativeBridge, mut memory: M) -> Option<ObjectReport> fails { NativeError } {
+    let busy = NativeError.Refused("The Object Picker is updating; retry in a moment.")
+    or_refused(try parse_object_report(read_reply(bridge, mut memory, OBJECT_REPORT_OFFSET, OBJECT_REPORT_BYTES, busy)?))?
+}
+
+/// scene_report returns what the game did with the placed scene.
+pub fn NativeBridge.scene_report<M: SharedMemory>(bridge: NativeBridge, mut memory: M) -> Option<SceneReport> fails { NativeError } {
+    let busy = NativeError.Refused("Native scene sandbox status is updating.")
+    or_refused(try parse_scene_report(read_reply(bridge, mut memory, SCENE_REPORT_OFFSET, SCENE_REPORT_BYTES, busy)?))?
+}

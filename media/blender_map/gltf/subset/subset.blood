@@ -1,0 +1,109 @@
+namespace dolly_media.blender_map.gltf
+
+/// SubsetParts are the items of the world's file that some of its nodes need.
+priv struct SubsetParts {
+    /// nodes are the nodes, the nodes above them and the bones of their skins.
+    nodes: Set<u64> = Set.new(),
+    /// skins are the skeletons.
+    skins: Set<u64> = Set.new(),
+    /// meshes are the meshes.
+    meshes: Set<u64> = Set.new(),
+    /// materials are the materials.
+    materials: Set<u64> = Set.new(),
+    /// accessors are the lists of values.
+    accessors: Set<u64> = Set.new(),
+    /// buffer_views are the places of the values.
+    buffer_views: Set<u64> = Set.new(),
+    /// buffers are the files with the values.
+    buffers: Set<u64> = Set.new(),
+}
+
+/// add_with_parents adds a node and every node above it.
+priv fn add_with_parents(world: World, at: u64, mut nodes: Set<u64>) fails { dolly_media.blender_map.MapError } {
+    // Stop at a node whose parents are already there.
+    let next: Option<u64> = .Some(at)
+    while next is .Some(node) {
+        if node >= world.parents.len() { fail dolly_media.blender_map.bad_world("node $node does not exist") }
+        if !nodes.insert(node) { break }
+        next = world.parents[node]
+    }
+}
+
+/// add_attributes adds the lists of values that an object names.
+priv fn add_attributes(attributes: std.json.Value, mut accessors: Set<u64>) fails { dolly_media.blender_map.MapError } {
+    if attributes is .Object { keys, .. } { for i in 0..keys.len() { let _ = accessors.insert(needed_count(attributes, keys[i])?) } }
+}
+
+/// subset_parts returns everything that some nodes need.
+priv fn World.subset_parts(world: World, kept: Set<u64>) -> SubsetParts fails { dolly_media.blender_map.MapError } {
+    // The nodes, and the bones of their skins.
+    let document: view std.json.Value = world.document
+    let parts = SubsetParts {}
+    for at in kept.items_view() { add_with_parents(world, at, mut parts.nodes)? }
+    for at in parts.nodes.items() {
+        let .Some(skin) = count_at(entry(document, "nodes", at)?, "skin")? else { continue }
+        if skin >= list_length(document, "skins") { continue }
+        let _ = parts.skins.insert(skin)
+        for bone in counts_of(entry(document, "skins", skin)?, "joints")? { add_with_parents(world, bone, mut parts.nodes)? }
+    }
+
+    // The meshes and their values.
+    for at in kept.items_view() { if count_at(entry(document, "nodes", at)?, "mesh")? is .Some(mesh) { let _ = parts.meshes.insert(mesh) } }
+    for at in parts.meshes.items() {
+        let mesh = entry(document, "meshes", at)?
+        for i in 0..list_length(mesh, "primitives") {
+            let primitive = entry(mesh, "primitives", i)?
+            if count_at(primitive, "material")? is .Some(material) { let _ = parts.materials.insert(material) }
+            if count_at(primitive, "indices")? is .Some(corners) { let _ = parts.accessors.insert(corners) }
+            if primitive.get_view("attributes") is .Some(attributes) { add_attributes(attributes, mut parts.accessors)? }
+            for j in 0..list_length(primitive, "targets") { add_attributes(entry(primitive, "targets", j)?, mut parts.accessors)? }
+        }
+    }
+    for at in parts.skins.items_view() {
+        if count_at(entry(document, "skins", at)?, "inverseBindMatrices")? is .Some(values) { let _ = parts.accessors.insert(values) }
+    }
+
+    // The files with the values.
+    for at in parts.accessors.items_view() {
+        let accessor = entry(document, "accessors", at)?
+        if count_at(accessor, "bufferView")? is .Some(view_at) { let _ = parts.buffer_views.insert(view_at) }
+        let .Some(sparse) = accessor.get_view("sparse") else { continue }
+        for name in ["indices", "values"] {
+            let .Some(part) = sparse.get_view(name) else { continue }
+            if count_at(part, "bufferView")? is .Some(view_at) { let _ = parts.buffer_views.insert(view_at) }
+        }
+    }
+    for at in parts.buffer_views.items_view() { let _ = parts.buffers.insert(needed_count(entry(document, "bufferViews", at)?, "buffer")?) }
+    parts
+}
+
+/// write_subset writes a glTF file with some nodes. It uses the map's own files with values.
+priv fn write_subset(
+    world: World, kept: Set<u64>, file: SliceFile,
+) needs { std.sys.Fs, dolly_media.blender_map.MapTools } fails { dolly_media.blender_map.MapError } {
+    // Give everything a new place.
+    let document: view std.json.Value = world.document
+    let parts = world.subset_parts(kept)?
+    let assets = material_assets(world, parts.materials, file)?
+    let (nodes, skins, meshes) = (renumber(parts.nodes), renumber(parts.skins), renumber(parts.meshes))
+    let (accessors, buffer_views, buffers) = (renumber(parts.accessors), renumber(parts.buffer_views), renumber(parts.buffers))
+
+    // Write the shapes.
+    let content = SliceContent { name: "DollySlice", roots: [] }
+    for at in scene_roots(document)? { if nodes.places.lookup(at) is .Some(place) { content.roots.push(place) } }
+    for at in nodes.kept { content.nodes.push(moved_node(entry(document, "nodes", at)?, kept.contains(at), nodes, meshes, skins)?) }
+    for at in meshes.kept { content.meshes.push(moved_mesh(entry(document, "meshes", at)?, assets.numbers, accessors)?) }
+    for at in accessors.kept { content.accessors.push(moved_accessor(entry(document, "accessors", at)?, buffer_views)?) }
+
+    // Write where the values lie.
+    let folder = std.path.parent(file.path) ?? "."
+    for at in buffer_views.kept { content.buffer_views.push(moved(entry(document, "bufferViews", at)?, "buffer", buffers)?) }
+    for at in buffers.kept {
+        let buffer = entry(document, "buffers", at)?
+        let uri = text_of(buffer, "uri")
+        if uri.is_empty() || is_embedded(uri) { content.buffers.push(buffer.to_owned()); continue }
+        content.buffers.push(with_member(buffer, "uri", text_json(relative_uri(file_path(world.folder, uri), folder))))
+    }
+    for at in skins.kept { content.skins.push(moved_skin(entry(document, "skins", at)?, nodes, accessors)?) }
+    write_slice(world, content, assets, file.path)?
+}

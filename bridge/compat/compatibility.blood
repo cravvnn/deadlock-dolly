@@ -1,0 +1,139 @@
+namespace dolly_bridge
+
+/// Compatibility is whether Dolly can drive the installed game.
+@derive(Copy, Eq)
+pub enum Compatibility {
+    /// Supported means that every module was reviewed.
+    Supported,
+    /// Unsupported means that a module, or a feature with it, was not reviewed.
+    Unsupported,
+    /// Incomplete means that a module is missing.
+    Incomplete,
+}
+
+/// CompatibilityReport compares the installed game with the reviewed builds.
+@derive(Eq)
+pub struct CompatibilityReport {
+    /// state is the result.
+    pub state: Compatibility,
+    /// modules lists the modules in the order of the manifest.
+    pub modules: Vec<ModuleStatus>,
+}
+
+/// check_modules compares the installed modules, by their path in the game folder, with a manifest.
+/// Dolly never approves a build that the manifest does not list, because the camera depends on the memory layout of each build.
+pub fn check_modules(manifest: ModuleManifest, installed: Map<str, InstalledModule>) -> CompatibilityReport {
+    // Compare each module.
+    let modules: Vec<ModuleStatus> = []
+    for review in manifest.modules {
+        let found = installed.lookup(review.relative)
+        let hash = if found is .Some(module) { module.sha256.clone() } else { "" }
+        let is_matched = review.accepted.any({ accepted => accepted == hash })
+        let unreviewed: Vec<str> = []
+        for pins in review.features { if found.is_some() && !pins.hashes.any({ known => known == hash }) { unreviewed.push(pins.feature.clone()) } }
+        modules.push(ModuleStatus { review: review.clone(), installed: found, is_matched, unreviewed_features: unreviewed })
+    }
+
+    // Every module and feature must be reviewed.
+    let is_reviewed = modules.all({ module => module.is_matched && module.unreviewed_features.is_empty() })
+    let state = if !modules.all({ module => module.installed.is_some() }) {
+        Compatibility.Incomplete
+    } else if is_reviewed { Compatibility.Supported } else { Compatibility.Unsupported }
+    CompatibilityReport { state, modules }
+}
+
+/// camera_report returns the report for only the modules that the native camera needs. Unreviewed features do not change its state.
+pub fn CompatibilityReport.camera_report(report: CompatibilityReport) -> CompatibilityReport {
+    // Keep the camera's modules.
+    let modules: Vec<ModuleStatus> = []
+    for module in report.modules { if CAMERA_MODULES.any({ known => known == module.review.relative }) { modules.push(module.clone()) } }
+
+    // The camera needs all of them.
+    let is_matched = modules.len() == CAMERA_MODULES.len() && modules.all({ module => module.is_matched })
+    let state = if !modules.all({ module => module.installed.is_some() }) {
+        Compatibility.Incomplete
+    } else if is_matched { Compatibility.Supported } else { Compatibility.Unsupported }
+    CompatibilityReport { state, modules }
+}
+
+/// newest_update returns the unreviewed module that was linked last, if any is newer than its review.
+pub fn CompatibilityReport.newest_update(report: CompatibilityReport) -> Option<ModuleStatus> {
+    let newest: Option<ModuleStatus> = .None
+    for module in report.modules {
+        if module.installed.is_none() || module.is_matched || !module.is_newer() { continue }
+        let is_later = if newest is .Some(other) { (link_time(module) ?? 0) > (link_time(other) ?? 0) } else { true }
+        if is_later { newest = .Some(module.clone()) }
+    }
+    newest
+}
+
+/// describe tells a person whether Dolly can drive the game and what to do if not.
+pub fn CompatibilityReport.describe(report: CompatibilityReport) -> str {
+    // Start with the good results.
+    if report.state == .Supported { return "The installed Deadlock modules match a reviewed Dolly compatibility profile." }
+    if report.camera_report().state == .Supported { return describe_partial(report) }
+
+    // Name the modules that are missing.
+    if report.state == .Incomplete {
+        let missing: Vec<str> = []
+        for module in report.modules { if module.installed.is_none() { missing.push(module.name()) } }
+        return "Native camera could not find the installed game module(s): ${std.text.join(missing, ", ")}."
+    }
+
+    // Name the modules that were not reviewed.
+    let unknown: Vec<str> = []
+    for module in report.modules { if module.installed.is_some() && !module.is_matched { unknown.push(module.name()) } }
+    let problem = "Native camera does not support this ${std.text.join(unknown, ", ")} build."
+    let .Some(update) = report.newest_update() else {
+        return "${problem} Choose Console camera mode or use a native Dolly build for this Deadlock update."
+    }
+    let cause = "Deadlock appears to have been updated after Dolly's last review (${update.review.reviewed_utc})."
+    "${problem} ${cause} Install a Dolly release that lists this build, or choose Console camera mode."
+}
+
+/// describe_partial tells which features do not work when only the camera was reviewed.
+priv fn describe_partial(report: CompatibilityReport) -> str {
+    // Name each module with its features.
+    let parts: Vec<str> = []
+    for module in report.modules {
+        if module.is_matched && module.unreviewed_features.is_empty() { continue }
+        let lost = if module.unreviewed_features.is_empty() { feature(module) } else { std.text.join(module.unreviewed_features, ", ") }
+        parts.push("${module.name()}: ${lost}")
+    }
+
+    // Tell what still works.
+    let names = std.text.join(parts, ", ")
+    let start = "Native camera matches a reviewed profile. Additional game modules are missing or unreviewed:"
+    "${start} ${names}. See build details before using these features."
+}
+
+/// details lists every module for a diagnostic export.
+pub fn CompatibilityReport.details(report: CompatibilityReport) -> str {
+    // Start with the result.
+    let state = match report.state {
+        .Supported => "supported",
+        .Unsupported => "unsupported",
+        .Incomplete => "incomplete",
+    }
+    let lines: Vec<str> = ["Compatibility: ${state}"]
+
+    // Add a line for each module.
+    for module in report.modules {
+        let result = if module.is_matched { "ok" } else if module.installed.is_none() { "missing" } else { "unrecognized" }
+        let hash = if module.installed is .Some(installed) { installed.sha256.clone() } else { "n/a" }
+        let newer = if module.is_newer() { "True" } else { "False" }
+        let line = "  ${module.name()}: ${result} sha256=${hash} reviewed=${module.review.reviewed_utc} newer=${newer} feature=${feature(module)}"
+        if !module.unreviewed_features.is_empty() { line.push(" unreviewed features=${std.text.join(module.unreviewed_features, ", ")}") }
+        lines.push(line)
+    }
+    std.text.join(lines, "\n")
+}
+
+/// identifier returns twelve hexadecimal digits that are equal for equal details.
+/// They start the version 5 UUID of the details in the URL namespace.
+pub fn CompatibilityReport.identifier(report: CompatibilityReport) -> str {
+    let data: Vec<u8> = [0x6b, 0xa7, 0xb8, 0x11, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8]
+    data.push_bytes(std.bytes.of_str(report.details()))
+    let hash = std.crypto.sha1(data)
+    std.text.to_hex(hash[0..6].to_vec())
+}

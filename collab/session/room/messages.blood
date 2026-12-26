@@ -1,0 +1,95 @@
+namespace dolly_collab
+
+/// quoted returns text as a JSON string.
+priv fn quoted(text: str) -> str {
+    let out = ""
+    push_string(mut out, text)
+    out
+}
+
+/// float_text returns a finite number as JSON.
+priv fn float_text(number: f64) -> str {
+    let out = ""
+    push_float(mut out, number)
+    out
+}
+
+/// Greeting is what a client says about itself when it enters a room.
+priv struct Greeting {
+    /// name is the peer's name.
+    name: str,
+    /// passcode is the room's passcode, or empty.
+    passcode: str,
+    /// is_new asks for a new room.
+    is_new: bool,
+    /// map is the map that the peer plays on, or empty.
+    map: str,
+    /// default_role is the role that a new room gives to peers.
+    default_role: Role,
+}
+
+/// greeting_message encodes the hello message.
+priv fn greeting_message(greeting: Greeting) -> str {
+    // The members that may be missing follow.
+    let out = "{\"t\":\"hello\",\"v\":$PROTOCOL_VERSION,\"name\":${quoted(greeting.name)}"
+    if !greeting.passcode.is_empty() { out.push(",\"passcode\":${quoted(greeting.passcode)}") }
+    if greeting.is_new { out.push(",\"create\":true,\"default_role\":\"${greeting.default_role.name()}\"") }
+    if !greeting.map.is_empty() { out.push(",\"map\":${quoted(greeting.map)}") }
+    out.push("}")
+    out
+}
+
+/// pose_text encodes a camera.
+priv fn pose_text(pose: Option<[f64; 7]>) -> str {
+    let .Some(numbers) = pose else { return "null" }
+    let parts: Vec<str> = []
+    for number in numbers { parts.push(float_text(number)) }
+    "[${std.text.join(parts, ",")}]"
+}
+
+/// presence_message encodes what the local peer shows of itself. The room passes a new name on to everybody.
+priv fn presence_message(presence: Presence, name: str) -> str {
+    // The members keep the order of the reference client.
+    let playback = presence.playback
+    let out = "{\"t\":\"presence\",\"pose\":${pose_text(presence.pose)},\"selected_uid\":${presence.selected_uid},\"dragging_uid\":${presence.dragging_uid}"
+    out.push(",\"follow_peer_id\":${presence.follow_peer_id},\"activity\":${quoted(presence.activity)}")
+    out.push(",\"playhead_s\":${float_text(playback.playhead_s)},\"duration_s\":${float_text(playback.duration_s)}")
+    out.push(",\"playing\":${playback.is_playing},\"loop\":${playback.is_loop},\"clean_view\":${playback.is_clean},\"name\":${quoted(name)}}")
+    out
+}
+
+/// lock_message asks the room for the lock of an object, or gives it back.
+priv fn lock_message(uid: u64, is_wanted: bool) -> str {
+    let action = if is_wanted { "acquire" } else { "release" }
+    "{\"t\":\"lock\",\"action\":\"$action\",\"uid\":$uid}"
+}
+
+/// barrier_message is a ping that the room answers after everything before it.
+priv fn barrier_message(barrier: u64) -> str { "{\"t\":\"ping\",\"ts\":\"b$barrier\"}" }
+
+/// refusal_text returns what to tell the user about an err message.
+priv fn refusal_text(code: str, message: str) -> str {
+    match ErrorCode.from_name(code) {
+        .Some(.ReadOnly) => "Read-only: the host made you a Viewer.",
+        .Some(.NotHost) => "Only the host can do that.",
+        .Some(.Locked) => if message.is_empty() { "Someone else is moving that object." } else { message.clone() },
+        _ => if !message.is_empty() { message.clone() } else if !code.is_empty() { code.clone() } else { "Room error" },
+    }
+}
+
+/// join_refusal_text returns what to tell the user when a room does not let them in.
+priv fn join_refusal_text(code: str, message: str) -> str {
+    match ErrorCode.from_name(code) {
+        .Some(.BadPasscode) => "Wrong passcode.",
+        .Some(.RoomFull) => "That room is full.",
+        .Some(.NoRoom) => "No room with that code.",
+        .Some(.RoomExists) => "A room with that code is already open.",
+        .Some(.BadVersion) => "That room runs a different Dolly collab version.",
+        _ => if message.is_empty() { code.clone() } else { message.clone() },
+    }
+}
+
+/// is_final_refusal reports whether asking again to enter the room is useless.
+priv fn is_final_refusal(code: str) -> bool {
+    ErrorCode.from_name(code) is .Some(.BadPasscode | .RoomFull | .BadVersion | .NoRoom | .RoomExists | .BadRequest)
+}

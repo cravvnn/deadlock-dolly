@@ -1,0 +1,72 @@
+namespace dolly_ui
+
+/// CONTRAST_TEXT is the lowest contrast at which a person can read body text.
+pub const CONTRAST_TEXT: f64 = 4.5
+
+/// CONTRAST_CONTROL is the lowest contrast at which a person can make out a control or an icon.
+pub const CONTRAST_CONTROL: f64 = 3.0
+
+/// Color is an opaque sRGB color.
+@derive(Copy, Eq)
+pub struct Color {
+    /// red is the red part.
+    pub red: u8,
+    /// green is the green part.
+    pub green: u8,
+    /// blue is the blue part.
+    pub blue: u8,
+}
+
+/// rgb returns the color written as 0xrrggbb.
+priv fn rgb(value: u32) -> Color { Color { red: (value >> 16 & 255).to_u8(), green: (value >> 8 & 255).to_u8(), blue: (value & 255).to_u8() } }
+
+/// mix_channel mixes one channel and rounds a half up.
+priv fn mix_channel(top: u8, under: u8, amount: f64) -> u8 {
+    let low = under.to_f64()
+    (low + (top.to_f64() - low) * std.num.clamp(amount, 0.0, 1.0) + 0.5).to_u8()
+}
+
+/// linear_channel returns the light of one sRGB channel, from 0 to 1.
+priv fn linear_channel(channel: u8) -> f64 {
+    let value = channel.to_f64() / 255.0
+    if value <= 0.04045 { value / 12.92 } else { ((value + 0.055) / 1.055).pow(2.4) }
+}
+
+/// parse_color reads a color written as "#rrggbb", with any space around it.
+pub fn parse_color(text: str) -> Result<Color, str> {
+    let value = std.text.trim(text)
+    if value.len() == 7 && value.byte(0) == '#' {
+        let part = std.text.from_hex(value[1..7]) ?? []
+        if part.len() == 3 { return .Ok(Color { red: part[0], green: part[1], blue: part[2] }) }
+    }
+    .Err("not a #rrggbb color: ${text}")
+}
+
+/// text returns the color as "#rrggbb".
+pub fn Color.text(color: Color) -> str { "#${std.text.to_hex([color.red, color.green, color.blue])}" }
+
+/// over mixes the color over another one. An amount of 1 gives this color and 0 gives the other.
+pub fn Color.over(color: Color, under: Color, amount: f64) -> Color {
+    Color {
+        red: mix_channel(color.red, under.red, amount), green: mix_channel(color.green, under.green, amount),
+        blue: mix_channel(color.blue, under.blue, amount),
+    }
+}
+
+/// luminance returns the relative luminance that WCAG defines, from 0 for black to 1 for white.
+pub fn Color.luminance(color: Color) -> f64 {
+    0.2126 * linear_channel(color.red) + 0.7152 * linear_channel(color.green) + 0.0722 * linear_channel(color.blue)
+}
+
+/// contrast returns the WCAG contrast ratio of two colors, from 1 to 21.
+pub fn Color.contrast(color: Color, other: Color) -> f64 {
+    let mine = color.luminance()
+    let theirs = other.luminance()
+    (std.num.max(mine, theirs) + 0.05) / (std.num.min(mine, theirs) + 0.05)
+}
+
+/// is_readable_on reports whether a person can read body text of this color on a background.
+pub fn Color.is_readable_on(color: Color, background: Color) -> bool { color.contrast(background) >= CONTRAST_TEXT }
+
+/// is_distinct_on reports whether a person can make out a control of this color on a background.
+pub fn Color.is_distinct_on(color: Color, background: Color) -> bool { color.contrast(background) >= CONTRAST_CONTROL }

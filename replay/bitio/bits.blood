@@ -1,0 +1,48 @@
+namespace dolly_replay.bitio
+
+/// bits_at returns up to 64 bits from a position in bits, lowest first. The caller keeps the range inside the bytes.
+pub fn bits_at(bytes: [u8], pos: u64, count: u64) -> u64 {
+    // Load the eight bytes that hold the first bit.
+    if count == 0 { return 0 }
+    let at = pos >> 3
+    let shift = pos & 7
+    let word: u64 = 0
+    if at + 8 <= bytes.len() {
+        word = std.bytes.load_u64_le(bytes, at) >> shift
+    } else {
+        for i in at..bytes.len() { word = word | (bytes[i].to_u64() << ((i - at) * 8)) }
+        word = word >> shift
+    }
+
+    // A ninth byte can hold the last bits.
+    if shift + count > 64 { word = word | (bytes[at + 8].to_u64() << (64 - shift)) }
+    if count == 64 { word } else { word & ((1u64 << count) - 1) }
+}
+
+/// zigzag64 stores the sign in the lowest bit, so small negative numbers stay small.
+pub fn zigzag64(value: i64) -> u64 { if value < 0 { ((-(value + 1)).to_u64() << 1) | 1 } else { value.to_u64() << 1 } }
+
+/// unzigzag64 undoes zigzag64.
+pub fn unzigzag64(value: u64) -> i64 {
+    let half = (value >> 1).to_i64()
+    if value & 1 == 1 { -half - 1 } else { half }
+}
+
+/// uvarint_bits returns how many bits write_uvarint uses.
+pub fn uvarint_bits(value: u64) -> u64 {
+    let bits: u64 = 8
+    let rest = value >> 7
+    while rest > 0 {
+        bits += 8
+        rest = rest >> 7
+    }
+    bits
+}
+
+/// ubitvar_bits returns how many bits write_ubitvar uses.
+pub fn ubitvar_bits(value: u32) -> u64 { if value < 0x10 { 6 } else if value < 0x100 { 10 } else if value < 0x1000 { 14 } else { 34 } }
+
+/// ubitvar_fp_bits returns how many bits write_ubitvar_fp uses.
+pub fn ubitvar_fp_bits(value: u32) -> u64 {
+    if value < 0x4 { 3 } else if value < 0x10 { 6 } else if value < 0x400 { 13 } else if value < 0x20000 { 21 } else { 35 }
+}

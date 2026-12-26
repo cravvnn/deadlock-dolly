@@ -1,0 +1,180 @@
+namespace dolly_core.runtime.updater
+
+/// UpdatePhase names each step in the update download and install state machine.
+@derive(Copy, Eq)
+pub enum UpdatePhase {
+    /// Idle means no update workflow is active.
+    Idle,
+    /// Checking means the latest release manifest is being fetched.
+    Checking,
+    /// Downloading means the verified release archive is being downloaded.
+    Downloading,
+    /// Verifying means checksums and required files are being validated.
+    Verifying,
+    /// Installing means staged files are being swapped into target.
+    Installing,
+    /// RollingBack means a failed install is restoring backups.
+    RollingBack,
+    /// Done means the update completed cleanly or no newer release exists.
+    Done,
+    /// Failed means an unrecoverable error halted the update.
+    Failed,
+}
+
+/// UpdatePlan lists the file replacements and removals for an atomic update install.
+@derive(Eq)
+pub struct UpdatePlan {
+    /// version is the target release version being installed.
+    pub version: str,
+    /// replace lists relative paths replaced from staged payload into target.
+    pub replace: Vec<str>,
+    /// remove lists relative paths removed from target when absent in the new payload.
+    pub remove: Vec<str>,
+}
+
+/// UpdateHost abstracts network, filesystem and health checks for pure update orchestration.
+pub trait UpdateHost {
+    /// rt_upd_fetch_latest returns the GitHub latest-release JSON bytes.
+    fn rt_upd_fetch_latest(mut host: Self) -> Vec<u8> fails { UpdaterError }
+    /// rt_upd_read_file reads a file inside the install or staging folder.
+    fn rt_upd_read_file(mut host: Self, path: str) -> Vec<u8> fails { UpdaterError }
+    /// rt_upd_sha256 returns the lowercase SHA-256 hex digest of path.
+    fn rt_upd_sha256(mut host: Self, path: str) -> str fails { UpdaterError }
+    /// rt_upd_replace atomically replaces target_path with source_path.
+    fn rt_upd_replace(mut host: Self, source_path: str, target_path: str) fails { UpdaterError }
+    /// rt_upd_remove deletes a managed file path if present.
+    fn rt_upd_remove(mut host: Self, path: str) fails { UpdaterError }
+    /// rt_upd_health_check verifies the newly installed application passes smoke checks.
+    fn rt_upd_health_check(mut host: Self, target_root: str) fails { UpdaterError }
+    /// rt_upd_progress receives human readable status updates.
+    fn rt_upd_progress(mut host: Self, message: str)
+}
+
+/// UpdateWorker executes release checking, payload verification and transactional install/rollback.
+@derive(Eq)
+pub struct UpdateWorker {
+    /// phase is the current update lifecycle state.
+    pub phase: UpdatePhase = .Idle,
+    /// last_error stores the error text when phase is Failed.
+    pub last_error: str = "",
+    /// applied records every relative path replaced so rollback can restore them in reverse.
+    pub applied: Vec<str> = [],
+}
+
+/// check_latest queries UpdateHost and selects a newer release when available.
+pub fn UpdateWorker.check_latest<H: UpdateHost>(
+    mut worker: UpdateWorker, mut host: H, current_version: str,
+) -> Option<ReleaseInfo> fails { UpdaterError } {
+    // Transition through Checking and reject oversized metadata.
+    worker.phase = .Checking
+    let raw = host.rt_upd_fetch_latest()?
+    if raw.len() > 2 * 1024 * 1024 {
+        worker.fail_with("Release metadata is too large")
+        fail upd_err("Release metadata is too large")
+    }
+    let doc = try { std.json.decode_bytes<std.json.Value>(raw)? } catch {
+        std.json.Bad { .. } => {
+            worker.fail_with("Release metadata is not valid JSON")
+            fail upd_err("Release metadata is not valid JSON")
+        },
+    }
+    let result = try select_release(doc, current_version)
+    match result {
+        .Ok(found) => {
+            worker.phase = if found.is_none() { .Done } else { .Idle }
+            found
+        },
+        .Err(error) => {
+            worker.fail_with(error.message)
+            fail error
+        },
+    }
+}
+
+/// verify_payload validates UPDATE_MANIFEST.json and every file checksum under destination.
+pub fn UpdateWorker.verify_payload<H: UpdateHost>(
+    mut worker: UpdateWorker, mut host: H, destination: str, expected_version: str,
+) -> UpdateManifest fails { UpdaterError } {
+    // Parse the manifest and confirm version agreement.
+    worker.phase = .Verifying
+    let raw = host.rt_upd_read_file("$destination/$MANIFEST_NAME")?
+    let manifest = try { parse_manifest_json(raw)? } catch {
+        error => {
+            worker.fail_with(error.message)
+            fail error
+        },
+    }
+    if manifest.version != expected_version {
+        worker.fail_with("Release version disagrees with package")
+        fail upd_err("Release version disagrees with package")
+    }
+
+    // Verify every file's SHA-256 digest matches the manifest.
+    for entry in manifest.files {
+        let actual = host.rt_upd_sha256("$destination/${entry.path}")?
+        if actual != entry.sha256 {
+            let msg = "Update package file checksum mismatch: ${entry.path}"
+            worker.fail_with(msg)
+            fail upd_err(msg)
+        }
+    }
+    manifest
+}
+
+/// apply_plan installs every file in plan and rolls back replaced files if health check fails.
+pub fn UpdateWorker.apply_plan<H: UpdateHost>(
+    mut worker: UpdateWorker, mut host: H, plan: UpdatePlan, payload_root: str, target_root: str, backup_root: str,
+) fails { UpdaterError } {
+    // Validate every path in the plan before touching the installation.
+    for path in plan.replace {
+        let _ = is_owned_name(path)?
+    }
+    for path in plan.remove {
+        let _ = is_owned_name(path)?
+    }
+    worker.phase = .Installing
+    worker.applied = []
+    host.rt_upd_progress("Installing Dolly ${plan.version}")
+
+    // Replace files one by one while recording applied paths for rollback.
+    for path in plan.replace {
+        let replaced = try host.rt_upd_replace("$payload_root/$path", "$target_root/$path")
+        if replaced is .Err(error) {
+            worker.rollback(mut host, target_root, backup_root)
+            worker.fail_with(error.message)
+            fail error
+        }
+        worker.applied.push(path.clone())
+    }
+
+    // Remove obsolete managed files and run the post-install health check.
+    for path in plan.remove { let _ = try host.rt_upd_remove("$target_root/$path") }
+    let health = try host.rt_upd_health_check(target_root)
+    if health is .Err(error) {
+        worker.rollback(mut host, target_root, backup_root)
+        worker.fail_with(error.message)
+        fail error
+    }
+    worker.phase = .Done
+}
+
+/// rollback restores every applied file from backup_root in reverse order.
+pub fn UpdateWorker.rollback<H: UpdateHost>(
+    mut worker: UpdateWorker, mut host: H, target_root: str, backup_root: str,
+) {
+    // Restore replaced files in reverse installation order.
+    worker.phase = .RollingBack
+    host.rt_upd_progress("Restoring previous Dolly installation")
+    let count = worker.applied.len()
+    for i in 0..count {
+        let rel = worker.applied[count - 1 - i].clone()
+        let _ = try host.rt_upd_replace("$backup_root/$rel", "$target_root/$rel")
+    }
+    worker.applied = []
+}
+
+/// fail_with records error text and enters the Failed phase.
+priv fn UpdateWorker.fail_with(mut worker: UpdateWorker, message: str) {
+    worker.last_error = message.clone()
+    worker.phase = .Failed
+}

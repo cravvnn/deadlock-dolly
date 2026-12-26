@@ -1,0 +1,136 @@
+namespace dolly_anim.pose_library
+
+/// SMALL_PNG is a picture of two pixels as Python's zlib packs it.
+priv const SMALL_PNG: str =
+    "89504e470d0a1a0a0000000d49484452000000020000000108020000007b40e8dd0000000f49444154789c636060646266610500002a00101acc8c240000000049454e44ae426082"
+
+/// FIGURES holds a pose, a size and the CRC-32 of the unpacked rows that the first release of Dolly drew.
+priv const FIGURES: [(str, u64, u32); 9] = [
+    ("{}", 96, 0x5c9b5417),
+    ("{}", 16, 0xb208159b),
+    ("{}", 33, 0xcc8028cb),
+    ("{\"controls\":{\"spine_lean\":30,\"head_roll\":-20,\"knee_l\":90,\"head_pitch\":-40},\"face_lr\":{\"smile_delta\":40}}", 96, 0xb616c7a4),
+    ("{\"controls\":{\"spine_lean\":30,\"head_roll\":-20,\"knee_l\":90,\"head_pitch\":-40},\"face_lr\":{\"smile_delta\":40}}", 33, 0xa501cec2),
+    ("{\"hands\":{\"curl_l\":5}}", 96, 0x77093fda),
+    ("{\"face\":{\"blink\":5}}", 96, 0x1a188f17),
+    ("{\"face\":{\"blink\":5}}", 16, 0x233c4449),
+    ("{\"extras\":{\"tail_sway\":5}}", 96, 0x5c9b5417),
+]
+
+/// BUILTIN_FIGURES holds the same sum for the built-in poses at the usual size.
+priv const BUILTIN_FIGURES: [u32; 6] = [0x530e6bc0, 0x50917dd0, 0x0cc8a90b, 0xfc5b02b6, 0x16b717ff, 0xdc969fa9]
+
+/// png_head returns the start of a PNG file with a size.
+priv fn png_head(width: u32, height: u32) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(PNG_MARK)
+    out.push_u32_be(13)
+    out.push_bytes(std.bytes.of_str("IHDR"))
+    out.push_u32_be(width)
+    out.push_u32_be(height)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+test "a picture becomes a PNG file" {
+    // Compare the parts before and after the pixels, which another program may pack in another way.
+    let file = encode_png(2, 1, [0, 1, 2, 3, 4, 5])?
+    let known = std.enc.hex_decode_vec(SMALL_PNG)?
+    assert file[..33] == known[..33] && file[file.len() - 12..] == known[known.len() - 12..]
+    assert pixel_rows(file)? == [0, 0, 1, 2, 3, 4, 5] && pixel_rows(known)? == pixel_rows(file)?
+
+    // The sum of the pixel part covers its name.
+    let end = file.len() - 16
+    assert std.bytes.load_u32_be(file, end) == std.hash.crc32(file[37..end]) && std.bytes.load_u32_be(file, 33).to_u64() == end - 41
+
+    // Four bytes for each pixel add transparency.
+    let clear = encode_png(1, 2, [1, 2, 3, 4, 5, 6, 7, 8])?
+    assert clear[24..26] == [8, 6] && file[24..26] == [8, 2]
+    assert pixel_rows(clear)? == [0, 1, 2, 3, 4, 0, 5, 6, 7, 8] && png_size(clear)? == (1, 2)
+}
+
+test "a picture needs the right number of bytes" {
+    // The number must suit three or four bytes for each pixel.
+    let mismatch = "Raw thumbnail byte count does not match width * height * channels"
+    for count in [0u64, 3, 8, 10, 11, 13, 20] { assert refusal(try encode_png(2, 2, [0u8; 24][..count])) == mismatch }
+    let flat: [(u32, u32); 3] = [(0, 1), (1, 0), (0, 0)]
+    for (width, height) in flat { assert refusal(try encode_png(width, height, [])) == "PNG dimensions must be positive" }
+    assert refusal(try encode_png(4294967295, 4294967295, [1, 2, 3])) == mismatch
+}
+
+test "Dolly reads the size of a PNG file" {
+    // Only the header counts.
+    assert png_size(png_head(3, 70000))? == (3, 70000)
+    assert refusal(try png_size(png_head(0, 1))) == "PNG has invalid dimensions" && refusal(try png_size(png_head(1, 0))) == "PNG has invalid dimensions"
+
+    // A file that is cut short or has another start is no PNG file.
+    let head = png_head(1, 1)
+    assert refusal(try png_size(head[..23])) == "Not a valid PNG image"
+    for at in [0u64, 7, 12, 15] {
+        let bad = head.clone()
+        bad[at] = 0
+        assert refusal(try png_size(bad)) == "Not a valid PNG image"
+    }
+}
+
+test "a thumbnail comes from a PNG file or raw pixels" {
+    // A PNG file stays as it is, whatever its size.
+    let file = encode_png(2, 1, [0, 1, 2, 3, 4, 5])?
+    assert thumbnail_png(file, 96)? == file
+    assert refusal(try thumbnail_png(PNG_MARK, 96)) == "Not a valid PNG image"
+
+    // Raw pixels fill a square.
+    let pixels: Vec<u8> = [(at % 251).to_u8() for at in 0..1024]
+    assert thumbnail_png(pixels[..768], 16)? == encode_png(16, 16, pixels[..768])?
+    assert thumbnail_png(pixels, 16)? == encode_png(16, 16, pixels)?
+    assert refusal(try thumbnail_png(pixels, 17)) == "Thumbnail bytes must be a valid PNG or 17x17 RGB/RGBA buffer"
+}
+
+test "a thumbnail has a limited size" {
+    // Both ends of the range work.
+    let sizes = "Thumbnail size must be an integer between 16 and 512"
+    for size in [0u64, 15, 513] {
+        assert refusal(try thumbnail_png([], size)) == sizes
+        assert refusal(try draw_thumbnail(PoseLayers {}, size)) == sizes
+    }
+    assert png_size(draw_thumbnail(PoseLayers {}, 512)?)? == (512, 512)
+
+    // The largest file is as long as the limit.
+    let file = png_head(1, 1)
+    while file.len() < MAX_THUMB_BYTES { file.push(0) }
+    assert thumbnail_png(file, 96)? == file
+    file.push(0)
+    assert refusal(try thumbnail_png(file, 96)) == "Thumbnail exceeds maximum allowed size"
+}
+
+test "a figure looks the same as in the first release" {
+    // Bones, pins and extras do not move the figure.
+    for (text, size, sum) in FIGURES {
+        let file = draw_thumbnail(PoseLayers.of_pose(pose_of(text)?)?, size)?
+        assert png_size(file)? == (size.to_u32(), size.to_u32())
+        assert std.hash.crc32(pixel_rows(file)?) == sum
+    }
+
+    // Draw the built-in poses too.
+    let poses = builtin_poses()?
+    for at in 0..BUILTIN_FIGURES.len() { assert std.hash.crc32(pixel_rows(draw_thumbnail(poses[at].layers, THUMB_SIZE)?)?) == BUILTIN_FIGURES[at] }
+}
+
+test "Dolly draws no figure of a pose that is out of range" {
+    let layers = PoseLayers {}
+    layers.controls[0] = std.f64.NAN
+    assert refusal(try draw_thumbnail(layers, 96)) == "Rig pose head_pitch must be a finite number"
+}
+
+test "a line outside the canvas paints nothing" {
+    // Lines beyond each edge miss the canvas.
+    let canvas = new_canvas(16)
+    let before = canvas.pixels.clone()
+    let paint = Paint { color: [255, 255, 255], alpha: 1.0 }
+    let outside: [(f64, f64); 4] = [(-20.0, 8.0), (40.0, 8.0), (8.0, -20.0), (8.0, 40.0)]
+    for (x, y) in outside { draw_dot(mut canvas, Point { x, y }, 3.0, paint) }
+    assert canvas.pixels == before
+
+    // One across the corner is cut off.
+    draw_dot(mut canvas, Point { x: 0.0, y: 0.0 }, 1.0, paint)
+    assert canvas.pixels[..3] == [255, 255, 255] && canvas.pixels[9..] != before[9..] && canvas.pixels[15..48] == before[15..48]
+}

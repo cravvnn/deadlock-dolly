@@ -1,0 +1,79 @@
+namespace dolly_replay.fetch
+
+/// GcResult is the status in an answer of the Steam game coordinator, as in CMsgClientToGCGetMatchMetaDataResponse.
+@derive(Eq, Show)
+pub enum GcResult {
+    /// InternalError means that the coordinator failed.
+    InternalError,
+    /// Success means that the answer holds the salts.
+    Success,
+    /// InvalidPermission means that the account may not ask.
+    InvalidPermission,
+    /// TemporarilyDisabled means that Valve has turned the request off.
+    TemporarilyDisabled,
+    /// TooBusy means that the coordinator has too much to do.
+    TooBusy,
+    /// RateLimited means that the account asked too often.
+    RateLimited,
+    /// InvalidMatch means that the match does not exist or is too old.
+    InvalidMatch,
+    /// MatchInFlight means that the match still goes on.
+    MatchInFlight,
+    /// Timeout means that the coordinator did not finish in time.
+    Timeout,
+    /// Unknown is a status that this program does not know.
+    Unknown {
+        /// code is the number of the status.
+        code: str,
+    },
+}
+
+/// KNOWN_RESULTS holds the known statuses in the order of their numbers.
+priv const KNOWN_RESULTS: [GcResult; 9] = [
+    .InternalError, .Success, .InvalidPermission, .TemporarilyDisabled, .TooBusy, .RateLimited, .InvalidMatch, .MatchInFlight, .Timeout,
+]
+
+/// name returns the name of a status in the words of a helper, or the number of an unknown one.
+pub fn GcResult.name(result: GcResult) -> str {
+    match result {
+        .InternalError => "internal_error",
+        .Success => "success",
+        .InvalidPermission => "invalid_permission",
+        .TemporarilyDisabled => "temporarily_disabled",
+        .TooBusy => "too_busy",
+        .RateLimited => "rate_limited",
+        .InvalidMatch => "invalid_match",
+        .MatchInFlight => "match_in_flight",
+        .Timeout => "timeout",
+        .Unknown { code } => code.clone(),
+    }
+}
+
+/// parse_gc_result reads a status from its number, from its name as in rate_limited or from Valve's name as in k_EResult_RateLimited.
+/// It returns none for anything else.
+pub fn parse_gc_result(value: std.json.Value) -> Option<GcResult> {
+    match value {
+        .Number { value: number } => {
+            // A fraction or an exponent makes no status.
+            let text: view str = number.text
+            let digits = if text.starts_with("-") { text[1..].clone() } else { number.text.clone() }
+            if !is_digits(digits) { return .None }
+            if digits != "0" && text.starts_with("-") { .Some(.Unknown { code: number.text.clone() }) } else { .Some(numbered_result(digits)) }
+        },
+        .Str { value: raw } => {
+            // The names differ only in the prefix and the underscores.
+            let key = std.text.lower(trim_space(raw))
+            if key == "ok" { return .Some(.Success) }
+            for known in KNOWN_RESULTS { if key == known.name() || key == "k_eresult_${known.name().replace("_", "")}" { return .Some(known.clone()) } }
+            if is_digits(key) { .Some(numbered_result(key)) } else { .None }
+        },
+        _ => .None,
+    }
+}
+
+/// numbered_result returns the status with a number in digits.
+priv fn numbered_result(digits: str) -> GcResult {
+    let code = without_zeros(digits)
+    for number in 0..KNOWN_RESULTS.len() { if code == "$number" { return KNOWN_RESULTS[number] } }
+    .Unknown { code }
+}

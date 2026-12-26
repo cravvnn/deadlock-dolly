@@ -1,0 +1,40 @@
+namespace dolly_media.blender_rig
+
+/// RigTarget is an armature in the Blender file and the plan for it.
+@derive(Eq)
+pub struct RigTarget {
+    /// armature is the name of the armature object.
+    pub armature: str,
+    /// plan is the plan for its rig.
+    pub plan: RigPlan,
+}
+
+/// rig_module returns a Python module for Blender 5.3 or newer. Its function build_rig(scene, armature, plan) takes a plan from RigPlan.to_json.
+pub fn rig_module() -> str {
+    // Collect the layers and the shapes.
+    let layers = list_json([list_json([text_json(layer.title()), flag_json(layer.is_visible())]) for layer in RIG_LAYERS])
+    let shapes: Vec<std.json.Value> = []
+    for shape in RIG_SHAPES {
+        let mesh = shape.mesh()
+        let points = list_json([place_json(point) for point in mesh.points])
+        let lines = list_json([list_json([whole_json(a), whole_json(b)]) for (a, b) in mesh.lines])
+        shapes.push(list_json([text_json(shape.object_name()), points, lines]))
+    }
+
+    // Write them into the module.
+    let tables = "LAYERS = ${python_value(layers)}\nSHAPES = ${python_value(list_json(shapes))}\nSIDEBAR = ${python_text(SIDEBAR_SCRIPT)}\n"
+    BUILD_SCRIPT.replace("# TABLES\n", tables)
+}
+
+/// rig_script returns a Python script that builds the rigs of several heroes in the open Blender file. It prints one report as JSON for each.
+pub fn rig_script(targets: Vec<RigTarget>) -> str {
+    let plans = [list_json([text_json(target.armature), target.plan.to_json()]) for target in targets]
+    let build = "    print(\"DOLLY_RIG \" + json.dumps(build_rig(bpy.context.scene, bpy.data.objects[_name], _plan)))"
+    "${rig_module()}\n\nfor _name, _plan in ${python_value(list_json(plans))}:\n$build\n"
+}
+
+/// python_value returns a Python expression that gives a JSON value.
+priv fn python_value(value: std.json.Value) -> str { "json.loads(${python_text(std.json.encode(value))})" }
+
+/// python_text returns a Python string. JSON writes text in a way that Python reads as the same text.
+priv fn python_text(text: str) -> str { std.json.encode(text_json(text)) }

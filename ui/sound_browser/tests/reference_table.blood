@@ -1,0 +1,64 @@
+namespace dolly_ui.sound_browser
+
+/// PEAK_ROWS lists the bars that the Python app draws for a text.
+priv const PEAK_ROWS: [(str, str); 6] = [
+    ("", "0.1"),
+    ("Haze", "0.1 0.1"),
+    ("Haze (02): Hello", "0.1 0.385 0.376 0.595 0.651 0.485 0.395 0.234 0.1"),
+    ("漢字", "0.1 0.516 0.768 0.514 0.1"),
+    ("sounds/vo/haze/7.vsnd_c", "0.1 0.226 0.285 0.406 0.631 0.807 0.751 0.46 0.592 0.583 0.342 0.1"),
+    ("loud 2", "0.1 0.422 0.851 0.95 0.705 0.29 0.1"),
+]
+
+/// TAG_ROWS lists the speaker and the turn that the Python app reads from a clip name.
+priv const TAG_ROWS: [(str, str, str); 13] = [
+    ("", "Clip", ""),
+    ("  ", "Clip", ""),
+    ("Haze", "Haze", ""),
+    (" Haze (02): Hello there", "Haze", "02"),
+    ("Lady Geist (12) : x", "Lady Geist", "12"),
+    ("(4): x", "(4)", "4"),
+    ("Mo & Krill: a: b", "Mo & Krill", ""),
+    ("a (b", "a (b", ""),
+    ("a) b", "a) b", ""),
+    ("a (b) c", "a (b) c", ""),
+    ("a(b(c)", "a", "b(c"),
+    ("( 3 )", "( 3 )", "3"),
+    (":x", "", ""),
+]
+
+/// ELIDE_ROWS lists what the Python app shows of a text in a width when each letter is 6 pixels wide.
+priv const ELIDE_ROWS: [(str, f64, str); 15] = [
+    ("", 90.0, ""),
+    ("Haze", 8.0, ""),
+    ("Haze", 9.0, ""),
+    ("Haze", 12.0, "H…"),
+    ("Haze", 13.0, "H…"),
+    ("Haze", 24.0, "Haze"),
+    ("Haze", 23.0, "Ha…"),
+    ("Lady Geist", 36.0, "Lady…"),
+    ("Lady Geist", 42.0, "Lady G…"),
+    ("漢字漢字", 18.0, "漢字…"),
+    ("Ünï Köde", 40.0, "Ünï K…"),
+    (" a", 15.0, " a"),
+    ("a", 8.0, ""),
+    ("a", 8.5, "a"),
+    ("abc", 13.0, "a…"),
+]
+
+/// DUCK_ROWS lists how loud the Python app leaves the music at a time, with speech from 1 to 2 and from 2.2 to 3 seconds at -12 dB.
+priv const DUCK_ROWS: [(f64, f64); 13] = [
+    (0.0, 1.0),
+    (0.95, 1.0),
+    (0.96, 1.0),
+    (0.98, 0.625594322),
+    (1.0, 0.251188643),
+    (1.5, 0.251188643),
+    (2.0, 0.251188643),
+    (2.1, 0.39964104),
+    (2.175, 0.625594322),
+    (2.35, 0.251188643),
+    (2.4, 0.251188643),
+    (3.02, 0.258244498),
+    (9.0, 1.0),
+]

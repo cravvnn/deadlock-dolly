@@ -1,0 +1,41 @@
+namespace dolly_camera
+
+/// CUT_HOLD_FRAMES is how long before a cut the outgoing camera's last value is written, in frames.
+priv const CUT_HOLD_FRAMES: f64 = 0.001
+
+/// usd_text writes text as a USD string. A question mark replaces each control character.
+priv fn usd_text(text: str) -> str {
+    let safe: str = "\""
+    for c in text.chars() {
+        if c < 32 || c >= 127 && c <= 159 { safe.push("?") } else {
+            if c == '"' || c == 92 { safe.push("\\") }
+            safe.push_char(c)
+        }
+    }
+    safe.push("\"")
+    safe
+}
+
+/// usd_tuple writes numbers as a USD tuple.
+priv fn usd_tuple(values: [f64]) -> str { "(${std.text.join([export_number(value) for value in values], ", ")})" }
+
+/// usd_point writes a vector as a USD tuple.
+priv fn usd_point(v: Vec3) -> str { usd_tuple([v.x, v.y, v.z]) }
+
+/// usd_samples writes one value for each frame. At a cut the old value stays until just before the new frame.
+priv fn usd_samples(take: CameraTake, values: [str]) -> str {
+    // Walk the cuts beside the frames.
+    let out: str = "{\n"
+    let next_cut: u64 = 0
+    for index in 0..std.num.min(take.frames.len(), values.len()) {
+        let frame = take.frames[index].frame
+        while next_cut < take.cuts.len() && take.cuts[next_cut].frame < frame { next_cut += 1 }
+        let is_cut = next_cut < take.cuts.len() && take.cuts[next_cut].frame == frame
+        if is_cut && index > 0 { out.push("            ${export_number(frame.to_f64() - CUT_HOLD_FRAMES)}: ${values[index - 1]},\n") }
+        out.push("            ${frame}: ${values[index]},\n")
+    }
+
+    // Close the block.
+    out.push("        }")
+    out
+}

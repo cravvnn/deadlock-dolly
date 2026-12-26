@@ -1,0 +1,296 @@
+namespace dolly_ui.pages.settings
+
+/// SettingsAction enumerates user intents handled by SettingsPage.
+@derive(Eq)
+pub enum SettingsAction {
+    /// SetGamePath edits the Deadlock executable path.
+    SetGamePath(str),
+    /// SetReplayFolder edits the replay directory path.
+    SetReplayFolder(str),
+    /// SetCacheFolder edits the cache directory path.
+    SetCacheFolder(str),
+    /// SetOverlayEnabled toggles the in-game overlay option.
+    SetOverlayEnabled(bool),
+    /// SetLaunchOptions edits custom Deadlock launch flags.
+    SetLaunchOptions(str),
+    /// SetUiScale selects a display scale id or label.
+    SetUiScale(str),
+    /// SetAutoUpdates toggles automatic update checks.
+    SetAutoUpdates(bool),
+    /// SetNvidiaDlss toggles NVIDIA DLSS support for next launch.
+    SetNvidiaDlss(bool),
+    /// SetDiscordPresence toggles Discord Rich Presence.
+    SetDiscordPresence(bool),
+    /// SetAllowModOverrides toggles loading installed mod overrides.
+    SetAllowModOverrides(bool),
+    /// SetShowLog toggles the diagnostic log panel.
+    SetShowLog(bool),
+    /// SetReshadeRuntime edits the ReShade runtime DLL path.
+    SetReshadeRuntime(str),
+    /// EnableReshade validates the runtime path and enables ReShade.
+    EnableReshade,
+    /// DisableReshade disables ReShade for the active session.
+    DisableReshade,
+    /// ForgetReshade clears the saved ReShade runtime path.
+    ForgetReshade,
+    /// SavePaths validates and persists path & launch settings.
+    SavePaths,
+    /// MarkSaved transitions persistence state to Saved.
+    MarkSaved(str),
+    /// MarkSaveFailed transitions persistence state to SaveFailed.
+    MarkSaveFailed(str),
+    /// CheckUpdates triggers an update check.
+    CheckUpdates,
+    /// RestartApp requests restarting Dolly.
+    RestartApp,
+    /// BrowseGame opens the game executable picker.
+    BrowseGame,
+    /// BrowseReplayFolder opens the replay folder picker.
+    BrowseReplayFolder,
+    /// BrowseReshade opens the ReShade DLL picker.
+    BrowseReshade,
+    /// BrowseReshadeLibrary opens the ReShade FX library picker.
+    BrowseReshadeLibrary,
+    /// OpenAdvancedStartup opens startup controls.
+    OpenAdvancedStartup,
+    /// RecoverGameConfig opens config recovery.
+    RecoverGameConfig,
+    /// ExportDiagnostics exports a diagnostic bundle.
+    ExportDiagnostics,
+    /// CheckDof checks Native DOF support.
+    CheckDof,
+    /// RefreshPreviews refreshes 3D character previews.
+    RefreshPreviews,
+    /// OpenLaunchOptions opens the launch options dialog.
+    OpenLaunchOptions,
+    /// ShowReshadeKeybinds navigates to ReShade shortcut settings.
+    ShowReshadeKeybinds,
+}
+
+/// SettingsCommand describes host side effects emitted by SettingsPage.dispatch.
+@derive(Eq)
+pub enum SettingsCommand {
+    /// None means state changed without host side effects.
+    None,
+    /// PersistPaths saves game, replay, cache, overlay, and launch settings.
+    PersistPaths,
+    /// PersistUiScale saves the selected UI scale id.
+    PersistUiScale(str),
+    /// PersistAutoUpdates saves auto-update preference.
+    PersistAutoUpdates(bool),
+    /// PersistDlss saves NVIDIA DLSS preference.
+    PersistDlss(bool),
+    /// PersistDiscord saves Discord Rich Presence preference.
+    PersistDiscord(bool),
+    /// PersistModOverrides saves mod override preference.
+    PersistModOverrides(bool),
+    /// ToggleLog toggles diagnostic log visibility.
+    ToggleLog(bool),
+    /// ConfigureReshade enables ReShade with the validated DLL path.
+    ConfigureReshade(str),
+    /// DisableReshadeSession turns ReShade off for this session.
+    DisableReshadeSession,
+    /// ForgetReshadeRuntime clears persisted ReShade runtime configuration.
+    ForgetReshadeRuntime,
+    /// CheckForUpdates queries the release channel.
+    CheckForUpdates,
+    /// RestartApp restarts the desktop application.
+    RestartApp,
+    /// OpenGamePicker opens the executable dialog.
+    OpenGamePicker,
+    /// OpenReplayFolderPicker opens the replay folder dialog.
+    OpenReplayFolderPicker,
+    /// OpenReshadePicker opens the ReShade runtime dialog.
+    OpenReshadePicker,
+    /// OpenReshadeLibraryPicker opens the FX library dialog.
+    OpenReshadeLibraryPicker,
+    /// OpenAdvancedStartup opens startup controls.
+    OpenAdvancedStartup,
+    /// RecoverGameConfig opens recovery controls.
+    RecoverGameConfig,
+    /// ExportDiagnostics writes diagnostic archives.
+    ExportDiagnostics,
+    /// CheckDofSupport probes Native DOF.
+    CheckDofSupport,
+    /// RefreshPreviews rebuilds 3D character previews.
+    RefreshPreviews,
+    /// OpenLaunchOptionsDialog opens the launch options dialog.
+    OpenLaunchOptionsDialog,
+    /// ShowReshadeKeybinds jumps to Controls for ReShade menu shortcut.
+    ShowReshadeKeybinds,
+}
+
+/// SettingsPage holds the pure view-model state of the Settings page.
+@derive(Eq)
+pub struct SettingsPage {
+    /// game_path holds the Deadlock executable path.
+    pub game_path: str = "",
+    /// replay_folder holds the replay directory path.
+    pub replay_folder: str = "",
+    /// cache_folder holds the cache directory path.
+    pub cache_folder: str = "",
+    /// overlay_enabled toggles the in-game overlay.
+    pub overlay_enabled: bool = true,
+    /// launch_options holds additional Deadlock command-line launch flags.
+    pub launch_options: str = "",
+    /// ui_scale_id holds the canonical scale id from dolly_ui.SCALE_CHOICES.
+    pub ui_scale_id: str = "auto",
+    /// auto_updates enables automatic update checks.
+    pub auto_updates: bool = true,
+    /// update_status holds the displayed update status line.
+    pub update_status: str = UPDATE_STATUS,
+    /// nvidia_dlss enables NVIDIA DLSS support for next launch.
+    pub nvidia_dlss: bool = false,
+    /// discord_presence enables Discord Rich Presence.
+    pub discord_presence: bool = true,
+    /// discord_status holds the Discord Rich Presence status line.
+    pub discord_status: str = DISCORD_STATUS_DEFAULT,
+    /// allow_mod_overrides enables loading installed mod overrides.
+    pub allow_mod_overrides: bool = false,
+    /// show_log controls diagnostic log visibility.
+    pub show_log: bool = false,
+    /// reshade_runtime_path holds the ReShade runtime DLL path.
+    pub reshade_runtime_path: str = "",
+    /// reshade_enabled is true when ReShade is active for the session.
+    pub reshade_enabled: bool = false,
+    /// reshade_status_text holds the ReShade status line.
+    pub reshade_status_text: str = "ReShade disabled.",
+    /// persistence tracks Clean, Dirty, Saving, Saved, or SaveFailed.
+    pub persistence: PersistenceState = .Clean,
+    /// last_error holds the most recent validation message, if any.
+    pub last_error: str = "",
+}
+
+/// new creates a default SettingsPage matching initial Python defaults.
+pub fn SettingsPage.new() -> SettingsPage { SettingsPage {} }
+
+/// ui_scale_label returns the display label matching ui_scale_id.
+pub fn SettingsPage.ui_scale_label(page: SettingsPage) -> str { ui_scale_label_for_id(page.ui_scale_id) }
+
+/// is_reshade_disable_enabled reports whether "Disable for this session" is active.
+pub fn SettingsPage.is_reshade_disable_enabled(page: SettingsPage) -> bool { page.reshade_enabled }
+
+/// validation returns per-field validation results for the current page state.
+pub fn SettingsPage.validation(page: SettingsPage) -> SettingsValidation {
+    validate_settings(page.game_path, page.replay_folder, page.cache_folder, page.reshade_runtime_path, page.launch_options)
+}
+
+/// is_dirty reports whether edits are waiting to be saved.
+pub fn SettingsPage.is_dirty(page: SettingsPage) -> bool { page.persistence == .Dirty }
+
+/// dispatch applies a SettingsAction to page and returns the resulting SettingsCommand.
+pub fn SettingsPage.dispatch(mut page: SettingsPage, action: SettingsAction) -> SettingsCommand {
+    page.last_error = ""
+    match action {
+        .SetGamePath(path) => {
+            page.game_path = path.clone()
+            page.persistence = .Dirty
+            let err = validate_executable_path(path)
+            if err != "" { page.last_error = err }
+            .None
+        },
+        .SetReplayFolder(path) => {
+            page.replay_folder = path.clone()
+            page.persistence = .Dirty
+            let err = validate_folder_path(path, "Replay folder")
+            if err != "" { page.last_error = err }
+            .None
+        },
+        .SetCacheFolder(path) => {
+            page.cache_folder = path.clone()
+            page.persistence = .Dirty
+            let err = validate_folder_path(path, "Cache folder")
+            if err != "" { page.last_error = err }
+            .None
+        },
+        .SetOverlayEnabled(enabled) => {
+            page.overlay_enabled = enabled
+            page.persistence = .Dirty
+            .None
+        },
+        .SetLaunchOptions(options) => {
+            page.launch_options = options.clone()
+            page.persistence = .Dirty
+            let err = validate_launch_options(options)
+            if err != "" { page.last_error = err }
+            .None
+        },
+        .SetUiScale(value) => {
+            page.ui_scale_id = ui_scale_id_for_label(value)
+            .PersistUiScale(page.ui_scale_id.clone())
+        },
+        .SetAutoUpdates(enabled) => { page.auto_updates = enabled; .PersistAutoUpdates(enabled) },
+        .SetNvidiaDlss(enabled) => { page.nvidia_dlss = enabled; .PersistDlss(enabled) },
+        .SetDiscordPresence(enabled) => { page.discord_presence = enabled; .PersistDiscord(enabled) },
+        .SetAllowModOverrides(enabled) => { page.allow_mod_overrides = enabled; .PersistModOverrides(enabled) },
+        .SetShowLog(enabled) => { page.show_log = enabled; .ToggleLog(enabled) },
+        .SetReshadeRuntime(path) => {
+            page.reshade_runtime_path = path.clone()
+            let err = validate_reshade_path(path)
+            if err != "" { page.last_error = err }
+            .None
+        },
+        .EnableReshade => {
+            let trimmed = std.text.trim(page.reshade_runtime_path)
+            if trimmed == "" {
+                page.last_error = "Choose a ReShade runtime .dll first."
+                return .None
+            }
+            let err = validate_reshade_path(trimmed)
+            if err != "" {
+                page.last_error = err
+                return .None
+            }
+            page.reshade_enabled = true
+            page.reshade_status_text = "ReShade enabled."
+            .ConfigureReshade(trimmed)
+        },
+        .DisableReshade => {
+            if !page.reshade_enabled { return .None }
+            page.reshade_enabled = false
+            page.reshade_status_text = "ReShade disabled for this session."
+            .DisableReshadeSession
+        },
+        .ForgetReshade => {
+            page.reshade_runtime_path = ""
+            page.reshade_enabled = false
+            page.reshade_status_text = "ReShade runtime forgotten."
+            .ForgetReshadeRuntime
+        },
+        .SavePaths => {
+            let result = page.validation()
+            if !result.is_valid() {
+                page.last_error = if result.game_path_error != "" {
+                    result.game_path_error
+                } else if result.replay_folder_error != "" {
+                    result.replay_folder_error
+                } else if result.cache_folder_error != "" {
+                    result.cache_folder_error
+                } else if result.reshade_path_error != "" {
+                    result.reshade_path_error
+                } else {
+                    result.launch_options_error
+                }
+                page.persistence = .SaveFailed(page.last_error.clone())
+                return .None
+            }
+            page.persistence = .Saving
+            .PersistPaths
+        },
+        .MarkSaved(msg) => { page.persistence = .Saved(msg.clone()); .None },
+        .MarkSaveFailed(msg) => { page.persistence = .SaveFailed(msg.clone()); page.last_error = msg.clone(); .None },
+        .CheckUpdates => .CheckForUpdates,
+        .RestartApp => .RestartApp,
+        .BrowseGame => .OpenGamePicker,
+        .BrowseReplayFolder => .OpenReplayFolderPicker,
+        .BrowseReshade => .OpenReshadePicker,
+        .BrowseReshadeLibrary => .OpenReshadeLibraryPicker,
+        .OpenAdvancedStartup => .OpenAdvancedStartup,
+        .RecoverGameConfig => .RecoverGameConfig,
+        .ExportDiagnostics => .ExportDiagnostics,
+        .CheckDof => .CheckDofSupport,
+        .RefreshPreviews => .RefreshPreviews,
+        .OpenLaunchOptions => .OpenLaunchOptionsDialog,
+        .ShowReshadeKeybinds => .ShowReshadeKeybinds,
+    }
+}

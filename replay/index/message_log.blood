@@ -1,0 +1,52 @@
+namespace dolly_replay.index
+
+/// Dated is a message with its tick.
+@derive(Eq)
+pub struct Dated {
+    /// tick is the tick of the replay.
+    pub tick: u32,
+    /// message is the message.
+    pub message: dolly_replay.demofile.Message,
+}
+
+/// LogWriter packs messages of many ticks into one compressed block.
+pub struct LogWriter {
+    /// bits holds the messages.
+    priv bits: dolly_replay.bitio.BitWriter,
+}
+
+/// new returns a writer without messages.
+pub fn LogWriter.new() -> LogWriter { LogWriter { bits: dolly_replay.bitio.BitWriter.new() } }
+
+/// is_empty says whether the writer has no messages.
+pub fn LogWriter.is_empty(w: LogWriter) -> bool { w.bits.len() == 0 }
+
+/// add appends a message.
+pub fn LogWriter.add(mut w: LogWriter, tick: u32, message: dolly_replay.demofile.Message) {
+    w.bits.write_uvarint(tick.to_u64())
+    w.bits.write_uvarint(message.kind.to_u64())
+    w.bits.write_uvarint(message.data.len())
+    w.bits.write_bytes(message.data)
+}
+
+/// finish returns the block and leaves the writer empty.
+pub fn LogWriter.finish(mut w: LogWriter) -> Vec<u8> { dolly_replay.snappy.encode(w.bits.finish()) }
+
+/// read_log returns the messages of a block in order.
+pub fn read_log(block: [u8]) -> Vec<Dated> fails { IndexError } {
+    let bytes = dolly_replay.snappy.decode(block, 0xFFFFFFFF) catch { _ => fail IndexError { cause: .Damaged } }
+    unpack_log(bytes) catch { _ => fail IndexError { cause: .Damaged } }
+}
+
+/// unpack_log reads the messages of a block after decompression.
+priv fn unpack_log(bytes: [u8]) -> Vec<Dated> fails { dolly_replay.bitio.BitError } {
+    let messages: Vec<Dated> = []
+    let r = dolly_replay.bitio.BitReader.new(bytes)
+    while r.remaining() > 0 {
+        let tick = r.read_uvarint32()?
+        let kind = r.read_uvarint32()?
+        let size = r.read_uvarint64()?
+        messages.push(Dated { tick, message: dolly_replay.demofile.Message { kind, data: r.read_bytes(size)? } })
+    }
+    messages
+}

@@ -1,0 +1,52 @@
+namespace dolly_collab
+
+/// tick does what is due. The caller calls it after events and when next_deadline has come.
+pub fn CollabSession.tick(mut session: CollabSession, now: Moment) {
+    // Look after the connection.
+    match session.link {
+        .Greeted { give_up_at, .. } => if now.seconds >= give_up_at {
+            hang_up(mut session)
+            fail_attempt(mut session, "The room did not answer in time.", false)
+        },
+        .Joined { ping_at } => if now.seconds >= ping_at {
+            send_text(mut session, "ping")
+            session.link = .Joined { ping_at: now.seconds + PING_INTERVAL_MS.to_f64() / 1000.0 }
+        },
+        _ => {},
+    }
+    if !session.is_connected() { return }
+
+    // Edits of others wait until the user's own are out, because the project of the next batch does not hold them yet.
+    if session.room.is_pending && now.seconds - session.room.synced_at >= SYNC_INTERVAL_S { session.flush(now) }
+    if !session.room.is_pending { apply_remote(mut session) }
+
+    // Look after the user and the followed peer.
+    expire_drag(mut session, now)
+    send_presence(mut session, now, .IfDue)
+    check_follow(mut session)
+    step_camera(mut session, now)
+    update_mirror(mut session)
+}
+
+/// next_deadline returns when tick or due_block has something to do without another event, on the clock of Moment.seconds. It may lie in the past.
+pub fn CollabSession.next_deadline(session: CollabSession) -> Option<f64> {
+    // The connection and the panel.
+    let next: Option<f64> = .None
+    if session.has_waiting_block { next = sooner(next, session.shown_at + PUBLISH_INTERVAL_S) }
+    if session.link is .Greeted { give_up_at, .. } { next = sooner(next, give_up_at) }
+    if session.link is .Joined { ping_at } { next = sooner(next, ping_at) }
+    if !session.is_connected() { return next }
+
+    // The edits of both sides.
+    let room: view Room = session.room
+    if room.is_pending { next = sooner(next, room.synced_at + SYNC_INTERVAL_S) } else if !room.replica.touched.is_empty() { next = sooner(next, LONG_AGO) }
+
+    // The user and the followed peer.
+    if room.drag is .Some(drag) { if drag.ends_at is .Some(ends_at) { next = sooner(next, ends_at) } }
+    if follow_step(session).is_some() { next = sooner(next, room.eased_at + FOLLOW_INTERVAL_S) }
+    if presence_due_at(session) is .Some(due_at) { next = sooner(next, due_at) }
+    next
+}
+
+/// sooner returns the earlier of two times.
+priv fn sooner(a: Option<f64>, b: f64) -> Option<f64> { if a is .Some(time) { .Some(std.num.min(time, b)) } else { .Some(b) } }

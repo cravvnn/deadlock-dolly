@@ -1,0 +1,184 @@
+namespace dolly_replay.index
+
+/// HEALTH is the place of an entity's health. Every class of the test replay has it.
+priv const HEALTH: u64 = 0
+
+/// KIND is the place of a number that only some entities set.
+priv const KIND: u64 = 1
+
+/// CLASSES holds the names of the classes, from number 1 on.
+priv const CLASSES: [str; 3] = ["CPlayer", "CTriggerBox", "CNPC_Trooper"]
+
+/// bytes_field returns a message with one field that holds bytes.
+priv fn bytes_field(number: u64, value: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_bytes_field(mut out, number, value)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// send_tables returns a CDemoSendTables that gives every class the two fields.
+priv fn send_tables() -> Vec<u8> {
+    // The symbols are the type, the names of the fields and the names of the classes.
+    let inner = std.bytes.Bytes.new()
+    for class in 0..CLASSES.len() {
+        let serializer = std.bytes.Bytes.new()
+        dolly_replay.wire.push_varint_field(mut serializer, 1, 3 + class)
+        for place in [HEALTH, KIND] { dolly_replay.wire.push_varint_field(mut serializer, 3, place) }
+        dolly_replay.wire.push_bytes_field(mut inner, 1, serializer)
+    }
+    for symbol in ["uint32", "m_iHealth", "m_nKind"] { dolly_replay.wire.push_bytes_field(mut inner, 2, std.bytes.of_str(symbol)) }
+    for name in CLASSES { dolly_replay.wire.push_bytes_field(mut inner, 2, std.bytes.of_str(name)) }
+    for name in [1u64, 2] {
+        let field = std.bytes.Bytes.new()
+        dolly_replay.wire.push_varint_field(mut field, 1, 0)
+        dolly_replay.wire.push_varint_field(mut field, 2, name)
+        dolly_replay.wire.push_bytes_field(mut inner, 3, field)
+    }
+
+    // The size comes first.
+    let sized = std.bytes.Bytes.new()
+    dolly_replay.wire.push_uvarint(mut sized, inner.len())
+    sized.push_bytes(inner)
+    bytes_field(1, sized)
+}
+
+/// class_info returns a CDemoClassInfo.
+priv fn class_info() -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for at in 0..CLASSES.len() {
+        let class = std.bytes.Bytes.new()
+        dolly_replay.wire.push_varint_field(mut class, 1, at + 1)
+        dolly_replay.wire.push_bytes_field(mut class, 2, std.bytes.of_str(CLASSES[at]))
+        dolly_replay.wire.push_bytes_field(mut out, 1, class)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// server_info returns a CSVCMsg_ServerInfo for 64 ticks per second.
+priv fn server_info() -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut out, 11, CLASSES.len() + 1)
+    dolly_replay.wire.push_f32_field(mut out, 13, 0.015625)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// message returns a network message.
+priv fn message(kind: u32, move data: Vec<u8>) -> dolly_replay.demofile.Message { dolly_replay.demofile.Message { kind, data } }
+
+/// packet returns a CDemoPacket.
+priv fn packet(messages: [dolly_replay.demofile.Message]) -> Vec<u8> {
+    let writer = dolly_replay.demofile.PacketWriter.new()
+    for entry in messages { writer.add(entry.kind, entry.data) }
+    bytes_field(3, writer.finish())
+}
+
+/// full_packet returns a CDemoFullPacket.
+priv fn full_packet(tables: [dolly_replay.tables.DemoTable], messages: [dolly_replay.demofile.Message]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_bytes_field(mut out, 1, demo_tables(tables))
+    dolly_replay.wire.push_bytes_field(mut out, 2, packet(messages))
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// demo_tables returns a CDemoStringTables.
+priv fn demo_tables(tables: [dolly_replay.tables.DemoTable]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for table in tables {
+        let raw = std.bytes.Bytes.new()
+        dolly_replay.wire.push_bytes_field(mut raw, 1, std.bytes.of_str(table.name))
+        for item in table.items {
+            let entry = std.bytes.Bytes.new()
+            if item.key is .Some(key) { dolly_replay.wire.push_bytes_field(mut entry, 1, key) }
+            if item.value is .Some(value) { dolly_replay.wire.push_bytes_field(mut entry, 2, value) }
+            dolly_replay.wire.push_bytes_field(mut raw, 2, entry)
+        }
+        dolly_replay.wire.push_bytes_field(mut out, 1, raw)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// create_table returns the message that makes a string table.
+priv fn create_table(name: str, items: [dolly_replay.tables.TableItem]) -> dolly_replay.demofile.Message {
+    // Encode the fields in order.
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_bytes_field(mut out, 1, std.bytes.of_str(name))
+    dolly_replay.wire.push_varint_field(mut out, 2, items.len())
+    dolly_replay.wire.push_bytes_field(mut out, 7, dolly_replay.tables.TableFormat {}.encode(items))
+    message(CREATE_STRING_TABLE, std.bytes.Bytes.into_vec(move out))
+}
+
+/// update_table returns the message that changes a string table.
+priv fn update_table(table: u64, items: [dolly_replay.tables.TableItem]) -> dolly_replay.demofile.Message {
+    // Encode the fields in order.
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut out, 1, table)
+    dolly_replay.wire.push_varint_field(mut out, 2, items.len())
+    dolly_replay.wire.push_bytes_field(mut out, 3, dolly_replay.tables.TableFormat {}.encode(items))
+    message(UPDATE_STRING_TABLE, std.bytes.Bytes.into_vec(move out))
+}
+
+/// model returns the model that the messages above describe.
+priv fn model() -> dolly_replay.entity.Model fails { dolly_replay.wire.WireError } {
+    // Read them as a replay does.
+    let schema = dolly_replay.s2.Schema {}
+    schema.read_server_info(server_info())?
+    schema.read_class_info(class_info())?
+    schema.read_send_tables(bytes_in(send_tables(), 1)?)?
+    dolly_replay.entity.Model.new(schema)
+}
+
+/// values returns the changes that set some fields.
+priv fn values(list: Vec<(u64, u64)>) -> Vec<dolly_replay.entity.Change> {
+    let changes: Vec<dolly_replay.entity.Change> = []
+    for (place, value) in list {
+        changes.push(dolly_replay.entity.Change { path: dolly_replay.s2.Path.of([place]), value: dolly_replay.s2.Value.of_uvarint(value) })
+    }
+    changes
+}
+
+/// created returns the entry that creates an entity.
+priv fn created(index: u32, class: u32, serial: u32, list: Vec<(u64, u64)>) -> dolly_replay.entity.Op {
+    dolly_replay.entity.Op { index, action: .Create { class, serial, extra: 0, changes: values(list) } }
+}
+
+/// updated returns the entry that changes an entity.
+priv fn updated(index: u32, class: u32, list: Vec<(u64, u64)>) -> dolly_replay.entity.Op {
+    dolly_replay.entity.Op { index, action: .Update { class, changes: values(list) } }
+}
+
+/// entities returns the message for some entries. The server is 1000 ticks ahead of the replay.
+priv fn entities(
+    tick: u32, is_delta: bool, ops: [dolly_replay.entity.Op],
+) -> dolly_replay.demofile.Message fails { dolly_replay.wire.WireError } {
+    // Encode the fields in order.
+    let out = std.bytes.Bytes.new()
+    dolly_replay.wire.push_varint_field(mut out, 2, ops.len())
+    dolly_replay.wire.push_varint_field(mut out, 3, if is_delta { 1 } else { 0 })
+    dolly_replay.wire.push_bytes_field(mut out, 7, dolly_replay.entity.encode(model()?, ops, .None).data)
+    dolly_replay.wire.push_varint_field(mut out, 12, tick.to_u64() + 1000)
+    message(PACKET_ENTITIES, std.bytes.Bytes.into_vec(move out))
+}
+
+/// baseline returns the item that gives new players a health.
+priv fn baseline(health: u64) -> dolly_replay.tables.TableItem {
+    let fields = dolly_replay.entity.Fields.new()
+    fields.apply(values([(HEALTH, health)]))
+    dolly_replay.tables.TableItem { index: 0, key: .Some(b"1".to_vec()), value: .Some(fields.pack()) }
+}
+
+/// write_signon returns a writer that has written everything before the match. New players have a health of 100.
+priv fn write_signon() -> dolly_replay.demofile.RecordWriter {
+    // The records come in the order of a real replay.
+    let writer = dolly_replay.demofile.RecordWriter.new()
+    let tables = [
+        create_table("other", [dolly_replay.tables.TableItem { index: 0, key: .Some(b"zero".to_vec()) }]),
+        create_table("instancebaseline", [baseline(100)]),
+    ]
+    let info = [message(SERVER_INFO, server_info())]
+    for (kind, payload) in [
+        (dolly_replay.demofile.FILE_HEADER, Vec.new<u8>()), (dolly_replay.demofile.SIGNON_PACKET, packet(info)),
+        (dolly_replay.demofile.SEND_TABLES, send_tables()), (dolly_replay.demofile.CLASS_INFO, class_info()),
+        (dolly_replay.demofile.SIGNON_PACKET, packet(tables)), (dolly_replay.demofile.SYNC_TICK, Vec.new<u8>()),
+    ] { let _ = writer.write(kind, dolly_replay.demofile.SIGNON_TICK, payload) }
+    writer
+}

@@ -1,0 +1,104 @@
+namespace dolly_media.vpk_sounds
+
+/// SAVED_FOLDER is the folder in Dolly's cache with the sounds taken out of the archive.
+priv const SAVED_FOLDER: str = "vpk_audio"
+
+/// SOUND_RATE is the number of samples in a second.
+pub const SOUND_RATE: u32 = 48000
+
+/// HEADER_BYTES is the size of everything in a saved sound before its samples.
+priv const HEADER_BYTES: u64 = 44
+
+/// MAX_NAME_CHARACTERS is how much of a sound's own name its file keeps.
+priv const MAX_NAME_CHARACTERS: u64 = 64
+
+/// SavedSound is a sound that was taken out of the archive.
+@derive(Eq)
+pub struct SavedSound {
+    /// path is the WAV file.
+    pub path: str,
+    /// duration_s is its length in seconds, rounded to 0.1 ms.
+    pub duration_s: f64,
+}
+
+/// sound_file returns where the WAV file of a sound lies in Dolly's cache. The start of the name tells apart sounds with the same name.
+pub fn sound_file(cache: str, sound: str) -> str {
+    let digest = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(std.text.lower(sound))))
+    std.path.join(std.path.join(cache, SAVED_FOLDER), "${digest[..12]}_${safe_name(sound_stem(sound))}.wav")
+}
+
+/// safe_name replaces the characters that Windows refuses in a file name.
+priv fn safe_name(stem: str) -> str {
+    // Replace the characters.
+    let name = ""
+    for c in stem.chars() {
+        let is_refused = c < 0x20 || c == 0x7F || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*'
+        std.text.push_scalar(mut name, if is_refused { 0x5F } else { c })
+    }
+    while name.contains("..") { name = name.replace("..", "_") }
+
+    // Shorten the name. It cannot start or end with a dot or a space.
+    let trimmed = std.text.trim_bytes(name, { b => b == ' ' || b == '.' })
+    let short = std.text.trim_bytes(dolly_media.vpk_particles.first_characters(trimmed, MAX_NAME_CHARACTERS), { b => b == ' ' || b == '.' })
+    if short.is_empty() { "vo" } else { short }
+}
+
+/// find returns the saved WAV file of a sound, if there is a whole one.
+pub fn SavedSound.find(cache: str, sound: str) -> Option<SavedSound> needs { std.sys.Fs } {
+    let path = sound_file(cache, sound)
+    let data = try std.sys.Fs.read(path)
+    let .Ok(bytes) = data else { return .None }
+    if sound_seconds(bytes) is .Some(duration) { .Some(SavedSound { path, duration_s: duration }) } else { .None }
+}
+
+/// sound_seconds returns the length of a saved sound. It returns none for a file that Dolly did not write or did not finish.
+priv fn sound_seconds(data: [u8]) -> Option<f64> {
+    if data.len() <= HEADER_BYTES { return .None }
+    let bytes = data.len() - HEADER_BYTES
+    if std.bytes.cmp(data[..HEADER_BYTES], sound_header(bytes.to_u32())) != .Equal { return .None }
+    .Some(rounded_seconds(bytes / 4))
+}
+
+/// rounded_seconds returns the length of a number of stereo samples, rounded to 0.1 ms.
+priv fn rounded_seconds(frames: u64) -> f64 {
+    let seconds = frames.to_f64() / SOUND_RATE.to_f64()
+    std.num.parse_f64(std.text.fmt_f64_fixed_ties_even(seconds, 4)) ?? seconds
+}
+
+/// sound_header returns the start of a WAV file with 16 bit stereo samples.
+priv fn sound_header(bytes: u32) -> Vec<u8> {
+    // Name the format, the channels and the rate.
+    let out = std.bytes.Bytes.with_capacity(HEADER_BYTES)
+    out.push_str("RIFF")
+    out.push_u32_le(36 + bytes)
+    out.push_str("WAVEfmt ")
+    out.push_u32_le(16)
+    out.push_u16_le(1)
+    out.push_u16_le(2)
+    out.push_u32_le(SOUND_RATE)
+
+    // State the bytes in a second and a sample, and the bits in a value.
+    out.push_u32_le(SOUND_RATE * 4)
+    out.push_u16_le(4)
+    out.push_u16_le(16)
+    out.push_str("data")
+    out.push_u32_le(bytes)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// save writes the decoded sound as a WAV file in one step. `samples` holds the left and the right channel in turns, at SOUND_RATE.
+pub fn SavedSound.save(cache: str, sound: str, samples: [i16]) -> SavedSound needs { std.sys.Fs } fails { dolly_media.vpk_particles.CatalogError } {
+    // Build the file.
+    let path = sound_file(cache, sound)
+    let bytes = std.num.min(samples.len(), 1073741800) / 2 * 4
+    let out = std.bytes.Bytes.with_capacity(HEADER_BYTES + bytes)
+    out.push_bytes(sound_header(bytes.to_u32()))
+    for i in 0..bytes / 2 { out.push_u16_le((samples[i].to_i32() & 0xFFFF).to_u16()) }
+
+    // Write it.
+    try {
+        std.sys.Fs.make_dir_all(std.path.join(cache, SAVED_FOLDER))?
+        std.sys.Fs.write_atomic(path, out)?
+    } catch { std.sys.IoError { .. } => fail dolly_media.vpk_particles.file_error(path) }
+    SavedSound { path, duration_s: rounded_seconds(bytes / 4) }
+}

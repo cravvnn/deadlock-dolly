@@ -1,0 +1,23 @@
+namespace dolly_anim.mocap
+
+/// MAX_FILE_BYTES is the size of the largest motion capture file or buffer that is read.
+pub const MAX_FILE_BYTES: u64 = 67108864
+/// MAX_JOINTS is the most joints that a clip may have.
+pub const MAX_JOINTS: u64 = 512
+/// MAX_FRAMES is the most frames that a clip may have.
+pub const MAX_FRAMES: u64 = 60000
+
+/// MocapError is a refused file, option or import, worded for the person making it.
+@derive(Eq)
+pub struct MocapError {
+    /// message says what is wrong.
+    pub message: str,
+}
+
+/// invalid creates a mocap error with this message.
+priv fn invalid(message: str) -> MocapError { MocapError { message: message.clone() } }
+
+/// check_size fails when a file or buffer is too large.
+priv fn check_size(bytes: u64, what: str) fails { MocapError } {
+    if bytes > MAX_FILE_BYTES { fail invalid("$what exceeds ${MAX_FILE_BYTES / 1048576} MiB limit") }
+}

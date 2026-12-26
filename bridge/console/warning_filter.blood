@@ -1,0 +1,40 @@
+namespace dolly_bridge
+
+/// REPLAY_WARNINGS lists two warnings that the game can repeat all the time while a replay plays.
+/// The first one has no line end, so the next message can follow it on the same line.
+priv const REPLAY_WARNINGS: [str; 2] = [
+    "Ignoring CSVCMsg_UserCommands_t with no command data",
+    "Ignoring CSVCMsg_UserCommands_t: Missing command to delta from",
+]
+
+/// WarningFilter removes the text of `REPLAY_WARNINGS` from a stream that may split it anywhere.
+pub struct WarningFilter {
+    /// pending is text that may be the start of a warning.
+    priv pending: str,
+    /// is_used is true once the filter removed a warning.
+    priv is_used: bool,
+}
+
+/// new_warning_filter starts filtering a reply.
+priv fn new_warning_filter() -> WarningFilter { WarningFilter { pending: "", is_used: false } }
+
+/// feed adds text and returns what is not part of a warning. It keeps the start of a possible warning for the next text.
+pub fn WarningFilter.feed(mut filter: WarningFilter, chunk: str) -> str {
+    // Remove whole warnings.
+    let text = "${filter.pending}${chunk}"
+    for warning in REPLAY_WARNINGS {
+        if !text.contains(warning) { continue }
+        filter.is_used = true
+        text = text.replace(warning, "")
+    }
+
+    // Both warnings start with the only capital I in them, so an unfinished one starts at the last I.
+    let start = text.rfind("I") ?? text.len()
+    let tail = text[start..text.len()].clone()
+    let is_unfinished = !tail.is_empty() && REPLAY_WARNINGS.any({ warning => warning.starts_with(tail) })
+    filter.pending = if is_unfinished { tail } else { "" }
+    if is_unfinished { text[0..start].clone() } else { text }
+}
+
+/// ends_warning reports whether a text is the end of a warning, whose start the game printed before the request.
+priv fn ends_warning(text: str) -> bool { !text.is_empty() && REPLAY_WARNINGS.any({ warning => warning.ends_with(text) }) }

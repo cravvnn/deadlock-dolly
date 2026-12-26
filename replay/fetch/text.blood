@@ -1,0 +1,49 @@
+namespace dolly_replay.fetch
+
+/// trim_space removes white space from both ends.
+priv fn trim_space(text: str) -> str {
+    // Find where the first and last other characters lie.
+    let start = text.len()
+    let end: u64 = 0
+    let at: u64 = 0
+    for c in text.chars() {
+        let next = at + std.text.scalar_len(text.byte(at))
+        if !std.text.is_whitespace(c) && !(c >= 0x1C && c <= 0x1F) {
+            if end == 0 { start = at }
+            end = next
+        }
+        at = next
+    }
+
+    // Blank text has no other characters.
+    if end == 0 { return "" }
+    text[start..end].clone()
+}
+
+/// is_digits says whether text has ASCII digits and nothing else.
+priv fn is_digits(text: str) -> bool {
+    for byte in std.bytes.of_str(text) {
+        if !std.text.is_ascii_digit(byte) { return false }
+    }
+    !text.is_empty()
+}
+
+/// without_zeros returns digits without the zeros in front. The number zero keeps one.
+priv fn without_zeros(digits: str) -> str {
+    let start: u64 = 0
+    while start + 1 < digits.len() && digits.byte(start) == '0' { start += 1 }
+    digits[start..].clone()
+}
+
+/// positive_number returns the number that digits spell, or none for zero, for a number beyond 64 bits and for other text.
+priv fn positive_number(text: str) -> Option<u64> {
+    if !is_digits(text) { return .None }
+    let number: Option<u64> = try std.num.parse_u64(without_zeros(text))
+    if number == .Some(0) { .None } else { number }
+}
+
+/// path_in returns the path of a file in a folder, with the separator that the folder uses.
+priv fn path_in(folder: str, name: str) -> str {
+    if folder.ends_with("/") || folder.ends_with("\\") { return "$folder$name" }
+    if folder.contains("\\") && !folder.contains("/") { "$folder\\$name" } else { "$folder/$name" }
+}

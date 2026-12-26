@@ -1,0 +1,164 @@
+namespace dolly_replay.lift.focus
+
+/// FakeFocusMemory emulates process memory with scripted mutations for player focus tests.
+priv struct FakeFocusMemory {
+    /// mem maps virtual addresses to single bytes.
+    mem: Map<u64, u8> = Map.new(),
+    /// owned controls focus_is_owned.
+    owned: bool = true,
+    /// cancelled controls focus_is_cancelled.
+    cancelled: bool = false,
+    /// status is returned by focus_status.
+    status: FocusSessionStatus = FocusSessionStatus { is_native_demo: true, is_paused: true, is_recording: false, tick: 400 },
+    /// entered holds the pose passed to focus_enter_flight.
+    entered: Option<FocusPose> = .None,
+    /// jitter_addr optionally flips a byte on alternating reads to simulate settling views.
+    jitter_addr: Option<u64> = .None,
+    /// jitter_count counts reads against jitter_addr.
+    jitter_count: u64 = 0,
+    /// jitter_stop_after stops jittering once jitter_count exceeds this value.
+    jitter_stop_after: u64 = 0,
+}
+
+/// write_u64 stores a little-endian u64 in fake memory.
+priv fn FakeFocusMemory.write_u64(mut mem: FakeFocusMemory, addr: u64, value: u64) {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(value)
+    let raw = std.bytes.Bytes.into_vec(move b)
+    for i in 0..8u64 { mem.mem.insert(addr + i, raw[i]) }
+}
+
+/// write_u32 stores a little-endian u32 in fake memory.
+priv fn FakeFocusMemory.write_u32(mut mem: FakeFocusMemory, addr: u64, value: u32) {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(value)
+    let raw = std.bytes.Bytes.into_vec(move b)
+    for i in 0..4u64 { mem.mem.insert(addr + i, raw[i]) }
+}
+
+/// write_vec3 stores three little-endian f32 values in fake memory.
+priv fn FakeFocusMemory.write_vec3(mut mem: FakeFocusMemory, addr: u64, v: [f32; 3]) {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(v[0].to_bits())
+    b.push_u32_le(v[1].to_bits())
+    b.push_u32_le(v[2].to_bits())
+    let raw = std.bytes.Bytes.into_vec(move b)
+    for i in 0..12u64 { mem.mem.insert(addr + i, raw[i]) }
+}
+
+impl FocusMemory for FakeFocusMemory {
+    /// focus_read_bytes reads size bytes from fake memory and applies optional jitter.
+    fn focus_read_bytes(mut mem: Self, address: u64, size: u64) -> Vec<u8> fails { FocusError } {
+        let out: Vec<u8> = []
+        for i in 0..size { out.push(mem.mem.lookup(address + i) ?? 0) }
+        if mem.jitter_addr == .Some(address) {
+            mem.jitter_count += 1
+            if mem.jitter_count <= mem.jitter_stop_after && (mem.jitter_count % 2) == 0 {
+                out[0] = out[0] ^ 1
+            }
+        }
+        out
+    }
+    /// focus_is_owned returns the fake ownership flag.
+    fn focus_is_owned(mut mem: Self) -> bool { mem.owned }
+    /// focus_status returns the fake replay session status.
+    fn focus_status(mut mem: Self) -> FocusSessionStatus fails { FocusError } { mem.status }
+    /// focus_is_cancelled returns the fake cancellation flag.
+    fn focus_is_cancelled(mut mem: Self) -> bool { mem.cancelled }
+    /// focus_enter_flight records the handoff camera pose.
+    fn focus_enter_flight(mut mem: Self, pose: FocusPose) fails { FocusError } { mem.entered = .Some(pose) }
+}
+
+/// test_profile returns a compact FocusProfile for unit tests.
+priv fn test_profile() -> FocusProfile {
+    FocusProfile {
+        base: 0x10000, entity_list: 0x100, identity_stride: 0x20, identity_handle: 0x08,
+        entity_identity: 0x10, controller_vtable: 0x200, controller_pawn: 0x18, pawn_controller: 0x18,
+        player_pawn_vtable: 0x300, familiar_clone_vtable: 0x310, observer_pawn_vtable: 0x320,
+    }
+}
+
+/// test_fields returns valid FocusFields for unit tests.
+priv fn test_fields() -> FocusFields {
+    FocusFields {
+        scene_node: 0x20, owner: 0x08, player_origin: 0x10, player_angles: 0x20,
+        eye_offset: 0x40, eye_angles: 0x30,
+    }
+}
+
+/// populate_player wires controller id 2 and pawn id 5 in fake memory.
+priv fn populate_player(direct_link: bool, is_observer: bool) -> (FakeFocusMemory, u32, u32) {
+    let mem = FakeFocusMemory {}
+    let p = test_profile()
+    let f = test_fields()
+    let (system, chunk, ctrl, pawn, node) = (0x20000u64, 0x30000u64, 0x40000u64, 0x50000u64, 0x60000u64)
+    let ctrl_handle: u32 = 0x10002
+    let pawn_handle: u32 = 0x20005
+    mem.write_u64(p.base + p.entity_list, system)
+    mem.write_u64(system, chunk)
+
+    // Controller identity at slot 2.
+    let ctrl_id = chunk + p.identity_stride * 2
+    mem.write_u64(ctrl_id, ctrl)
+    mem.write_u32(ctrl_id + p.identity_handle, ctrl_handle)
+    mem.write_u64(ctrl, p.base + p.controller_vtable)
+    mem.write_u64(ctrl + p.entity_identity, ctrl_id)
+    mem.write_u32(ctrl + p.controller_pawn, if direct_link { pawn_handle } else { 0 })
+
+    // Pawn identity at slot 5 with backlink to controller and valid scene node.
+    let pawn_id = chunk + p.identity_stride * 5
+    mem.write_u64(pawn_id, pawn)
+    mem.write_u32(pawn_id + p.identity_handle, pawn_handle)
+    mem.write_u64(pawn, p.base + (if is_observer { p.observer_pawn_vtable } else { p.player_pawn_vtable }))
+    mem.write_u64(pawn + p.entity_identity, pawn_id)
+    mem.write_u32(pawn + p.pawn_controller, ctrl_handle)
+    mem.write_u64(pawn + f.scene_node, node)
+    mem.write_u64(node + f.owner, pawn)
+    mem.write_vec3(node + f.player_origin, [100.0, 200.0, 50.0])
+    mem.write_vec3(node + f.player_angles, [0.0, 0.0, 0.0])
+    mem.write_vec3(pawn + f.eye_angles, [0.0, 0.0, 0.0])
+    mem.write_vec3(pawn + f.eye_offset + 24, [0.0, 0.0, 64.0])
+    (mem, ctrl_handle, pawn_handle)
+}
+
+test "resolve_player succeeds directly and rejects observer pawns" {
+    let (mem, ctrl_h, pawn_h) = populate_player(true, false)
+    let ev = FocusEvidence { player_id: 2 }
+    let player = resolve_player(mut mem, test_profile(), 2, mut ev)?
+    assert player == ResolvedPlayer { handle: pawn_h, entity_index: 5, controller_handle: ctrl_h }
+
+    let (obs_mem, _, _) = populate_player(true, true)
+    let obs_ev = FocusEvidence { player_id: 2 }
+    assert (try resolve_player(mut obs_mem, test_profile(), 2, mut obs_ev)) is .Err(FocusError.Unavailable { .. })
+}
+
+test "resolve_participant falls back to roster backlink scan" {
+    let (mem, ctrl_h, pawn_h) = populate_player(false, false)
+    let ev = FocusEvidence { player_id: 2 }
+    let roster: [RosterEntry; 1] = [RosterEntry { handle: pawn_h, entity_index: 5 }]
+    let found = resolve_participant(mut mem, test_profile(), 2, roster, mut ev)?
+    assert found == ResolvedPlayer { handle: pawn_h, entity_index: 5, controller_handle: ctrl_h }
+    assert ev.lookup == "pawn_controller_backlink"
+}
+
+test "focus_replay_player settles pose, hands off flight and defers persistent jitter" {
+    let (mem, _, _) = populate_player(true, false)
+    let current: [f64; 7] = [0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 16.0 / 9.0]
+    let (_, pose, ev) = focus_replay_player(mut mem, test_profile(), 2, test_fields(), current)?
+    assert ev.stage == "complete" && mem.entered == .Some(pose)
+    // Eye is at (100, 200, 114); heading 0 backs off 160 in X and lifts 24 in Z.
+    assert (pose.x - (-60.0)).abs() < 1e-4 && (pose.y - 200.0).abs() < 1e-4 && (pose.z - 138.0).abs() < 1e-4
+
+    // Persistent jitter exhausts POSE_SAMPLE_ATTEMPTS and returns Deferred.
+    let (jitter_mem, _, _) = populate_player(true, false)
+    jitter_mem.jitter_addr = .Some(0x60000 + test_fields().player_origin)
+    jitter_mem.jitter_stop_after = 100
+    assert (try focus_replay_player(mut jitter_mem, test_profile(), 2, test_fields(), current)) is .Err(FocusError.Deferred { .. })
+}
+
+test "build_spectate_command formats console commands and rejects invalid slots" {
+    assert build_spectate_command(3, .FirstPerson)?.command == "spec_mode 4; spec_player 3"
+    assert build_spectate_command(3, .ThirdPerson)?.command == "spec_mode 5; spec_player 3"
+    assert build_spectate_command(3, .Free)?.command == "spec_mode 6"
+    assert (try build_spectate_command(0, .FirstPerson)).is_err()
+}

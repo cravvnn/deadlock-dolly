@@ -1,0 +1,33 @@
+namespace dolly
+
+/// GuiRequest describes a desktop GUI launch request parsed from argv.
+@derive(Eq)
+pub struct GuiRequest {
+    /// shot_path is the optional shot file path passed to dolly gui [SHOT].
+    pub shot_path: str = "",
+}
+
+/// parse_gui_invocation returns a GuiRequest when argv launches the desktop GUI (empty args or "gui [SHOT]").
+pub fn parse_gui_invocation(argv: [str]) -> Option<GuiRequest> {
+    // Treat empty args or "gui [SHOT]" as a desktop launch request.
+    if argv.is_empty() { return .Some(GuiRequest {}) }
+    if argv[0] != "gui" { return .None }
+    if argv.len() == 1 { return .Some(GuiRequest {}) }
+    if argv.len() == 2 && !argv[1].starts_with("-") { return .Some(GuiRequest { shot_path: argv[1].clone() }) }
+    .None
+}
+
+/// build_gui_options builds AppLaunchOptions from a GuiRequest and user environment.
+pub fn build_gui_options(req: GuiRequest, env: [(str, str)]) -> dolly_app.AppLaunchOptions {
+    let host = dolly_host.HostConfig.default_for(env_home(env))
+    dolly_app.AppLaunchOptions { initial_shot: req.shot_path.clone(), host }
+}
+
+/// prepare_gui_startup_state seeds desktop state and loads any startup shot via dolly_app.load_startup_shot.
+pub fn prepare_gui_startup_state(req: GuiRequest) -> dolly_app.DollyAppState needs { std.sys.Fs } {
+    let state = dolly_app.seeded_state(req.shot_path)
+    if !req.shot_path.is_empty() {
+        dolly_app.load_startup_shot(mut state, req.shot_path)
+    }
+    state
+}

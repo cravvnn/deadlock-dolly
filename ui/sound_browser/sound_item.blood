@@ -1,0 +1,68 @@
+namespace dolly_ui.sound_browser
+
+/// SoundCategory is a group of sounds that the person can browse.
+@derive(Copy, Eq)
+pub enum SoundCategory {
+    /// Conversations are exchanges between two heroes.
+    Conversations,
+    /// Voicelines are single lines.
+    Voicelines,
+    /// Abilities are the sounds of abilities.
+    Abilities,
+    /// Weapons are the sounds of weapons.
+    Weapons,
+}
+
+/// CATEGORIES lists the categories in the order of the switch.
+pub const CATEGORIES: [SoundCategory; 4] = [SoundCategory.Conversations, SoundCategory.Voicelines, SoundCategory.Abilities, SoundCategory.Weapons]
+
+/// SoundItem is a sound of the game as the browser shows it.
+@derive(Eq)
+pub struct SoundItem {
+    /// path is where the sound lies in the archive.
+    pub path: str,
+    /// name is the name to show.
+    pub name: str,
+    /// category is the category in which the person finds it.
+    pub category: SoundCategory,
+    /// hero is the folder of the hero.
+    pub hero: str,
+    /// hero_name is the name to show for the hero.
+    pub hero_name: str,
+    /// turn is the number of a line within its conversation, or zero without one.
+    pub turn: u64 = 0,
+    /// conversation is the conversation that holds the line.
+    pub conversation: Option<ConversationLink> = .None,
+}
+
+/// ConversationLink names a conversation.
+@derive(Eq)
+pub struct ConversationLink {
+    /// id tells conversations apart.
+    pub id: str,
+    /// title is the name to show, such as "Haze ↔ Vindicta · Greeting".
+    pub title: str,
+}
+
+/// label returns the name shown on the switch.
+pub fn SoundCategory.label(category: SoundCategory) -> str {
+    match category {
+        .Conversations => "Conversations",
+        .Voicelines => "Voicelines",
+        .Abilities => "Abilities",
+        .Weapons => "Weapons",
+    }
+}
+
+/// category_width returns the width of the category on the switch in the design.
+priv fn category_width(category: SoundCategory) -> f64 {
+    match category {
+        .Conversations => 112.0,
+        .Voicelines => 92.0,
+        .Abilities => 76.0,
+        .Weapons => 80.0,
+    }
+}
+
+/// default_bus returns the lane to which the browser adds the sound.
+pub fn SoundItem.default_bus(sound: SoundItem) -> TrackBus { if sound.category == .Voicelines { .Voice } else { .Sfx } }

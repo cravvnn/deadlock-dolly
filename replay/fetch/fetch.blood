@@ -1,0 +1,54 @@
+namespace dolly_replay.fetch
+
+/// FetchOrder says which replay to get and where to look and save. An empty folder counts as none.
+@derive(Eq, Show)
+pub struct FetchOrder {
+    /// match_id is the match.
+    pub match_id: MatchId,
+    /// search_folders holds folders that may have the replay.
+    pub search_folders: Vec<str> = [],
+    /// destination is where a downloaded replay goes, or empty to choose one of the other folders.
+    pub destination: str = "",
+    /// game_folder is the folder in which the game keeps its replays, or empty.
+    pub game_folder: str = "",
+    /// cache_folder is Dolly's own folder for replays.
+    pub cache_folder: str,
+    /// expected_sha256 is the SHA-256 that the archive must have, or empty to use what the resolver says.
+    pub expected_sha256: str = "",
+    /// user_agent names this program.
+    pub user_agent: str,
+    /// timeout_s is how long a server may stay silent, in seconds.
+    pub timeout_s: f64 = HTTP_TIMEOUT_S,
+}
+
+/// fetch_match_replay returns the replay of a match. It downloads the replay only if none of the folders has it.
+pub fn fetch_match_replay<H: ReplayNetwork + ReplayFiles + Unpacker, R: SaltResolver>(
+    mut host: H, order: FetchOrder, resolvers: [R],
+) -> ReplayFetchResult fails { ReplayFetchError } {
+    // Look on this computer first.
+    check_cancelled(mut host)?
+    let folders = order.search_folders.clone()
+    for folder in [order.destination.clone(), order.game_folder.clone(), order.cache_folder.clone()] { folders.push(folder.clone()) }
+    if find_local_replay(mut host, order.match_id, folders) is .Some(file) {
+        return ReplayFetchResult { match_id: order.match_id, path: file.path, demo_bytes: file.size, origin: .Local }
+    }
+
+    // Find out where the replay is.
+    let salts = resolve_match_salts(mut host, order.match_id, resolvers)?
+    let number = order.match_id.number()
+    let .Some(demo_url) = salts.resolved_demo_url() else { fail .Unavailable { detail: "Resolved salt for match $number did not yield a replay URL." } }
+    let expected = if order.expected_sha256.is_empty() { salts.expected_sha256.clone() } else { order.expected_sha256.clone() }
+    download_and_extract_replay(mut host, DownloadOrder {
+        match_id: order.match_id, demo_url, folder: target_folder(mut host, order), expected_sha256: expected,
+        source: if salts.source.is_empty() { "network" } else { salts.source.clone() }, user_agent: order.user_agent.clone(), timeout_s: order.timeout_s,
+    })?
+}
+
+/// target_folder returns where a downloaded replay goes: the destination, or else the first search folder or the folder of the game if it exists,
+/// or else the folder of Dolly.
+priv fn target_folder<H: ReplayFiles>(mut host: H, order: FetchOrder) -> str {
+    if !order.destination.is_empty() { return order.destination.clone() }
+    let first = if order.search_folders.is_empty() { "" } else { order.search_folders[0].clone() }
+    for folder in [first, order.game_folder.clone()] { if !folder.is_empty() && host.is_folder(folder) { return folder.clone() } }
+    order.cache_folder.clone()
+}

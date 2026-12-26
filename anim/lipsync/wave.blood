@@ -1,0 +1,151 @@
+namespace dolly_anim.lipsync
+
+/// MAX_SECONDS is the longest recording. The rest of a longer WAV file is left out.
+pub const MAX_SECONDS: u64 = 900
+/// PCM is the format number of plain samples.
+priv const PCM: u16 = 1
+/// EXTENSIBLE is the format number of a file that names its format by a longer code.
+priv const EXTENSIBLE: u16 = 0xFFFE
+/// PCM_CODE is the longer code of plain samples.
+priv const PCM_CODE: [u8; 16] = [1, 0, 0, 0, 0, 0, 0x10, 0, 0x80, 0, 0, 0xAA, 0, 0x38, 0x9B, 0x71]
+/// HEADER_BYTES is the size of a written WAV file without its samples.
+priv const HEADER_BYTES: u64 = 44
+
+/// Recording is sound with one channel.
+@derive(Eq)
+pub struct Recording {
+    /// samples holds the sound wave, from -1 to 1.
+    pub samples: Vec<f64>,
+    /// rate is the number of samples in a second.
+    pub rate: u32,
+}
+
+/// WaveFormat is how a WAV file stores its samples.
+@derive(Copy)
+priv struct WaveFormat {
+    /// channels is the number of channels.
+    priv channels: u64,
+    /// rate is the number of samples in a second.
+    priv rate: u32,
+    /// width is the size of one value in bytes.
+    priv width: u64,
+}
+
+/// seconds returns the length of the recording. A recording without a rate has none.
+pub fn Recording.seconds(recording: Recording) -> f64 { if recording.rate == 0 { 0.0 } else { recording.samples.len().to_f64() / recording.rate.to_f64() } }
+
+/// from_wav reads a WAV file with whole-number samples of 8, 16, 24 or 32 bits and averages its channels.
+/// A file that was cut short keeps the samples it has. Any other format needs a converter first.
+pub fn Recording.from_wav(data: [u8]) -> Recording fails { LipSyncError } {
+    // Check the file type.
+    let reader = std.bytes.Reader.new(data)
+    if !is_name(reader.take(4) ?? b"", b"RIFF") { fail invalid("file does not start with RIFF id") }
+    if reader.skip(4).is_none() || !is_name(reader.take(4) ?? b"", b"WAVE") { fail invalid("not a WAVE file") }
+
+    // Walk the chunks until the samples; the format comes before them.
+    let format: Option<WaveFormat> = .None
+    while reader.remaining() >= 8 {
+        let name = reader.take(4) ?? b""
+        let (is_format, is_data) = (is_name(name, b"fmt "), is_name(name, b"data"))
+        let size = (reader.u32_le() ?? 0).to_u64()
+        let start = reader.pos()
+        let body = data[start..start + std.num.min(size, reader.remaining())]
+        if is_data {
+            let .Some(found) = format else { fail invalid("data chunk before fmt chunk") }
+            return read_samples(body, found)
+        }
+        if is_format { format = .Some(read_format(body)?) }
+
+        // Chunks start at even offsets.
+        if reader.skip(size + size % 2).is_none() { break }
+    }
+    fail invalid("fmt chunk and/or data chunk missing")
+}
+
+/// is_name reports whether four bytes are the expected ones.
+priv fn is_name(found: [u8], expected: [u8]) -> bool { std.bytes.cmp(found, expected) == .Equal }
+
+/// read_format reads a format chunk and refuses samples that are not whole numbers.
+priv fn read_format(body: [u8]) -> WaveFormat fails { LipSyncError } {
+    // Read the fields.
+    if body.len() < 16 { fail invalid("the fmt chunk is cut short") }
+    let format = std.bytes.load_u16_le(body, 0)
+    let channels = std.bytes.load_u16_le(body, 2).to_u64()
+    let rate = std.bytes.load_u32_le(body, 4)
+    let width = (std.bytes.load_u16_le(body, 14).to_u64() + 7) / 8
+
+    // Check the format, then the layout.
+    let is_named = format == EXTENSIBLE && body.len() >= 40 && std.bytes.cmp(body[24..40], PCM_CODE) == .Equal
+    if format != PCM && !is_named { fail invalid("unknown format: $format") }
+    if width == 0 { fail invalid("bad sample width") }
+    if channels == 0 { fail invalid("bad # of channels") }
+    if rate == 0 { fail invalid("invalid WAV header") }
+    if width > 4 { fail invalid("Unsupported WAV sample width: ${width * 8}-bit.") }
+    WaveFormat { channels, rate, width }
+}
+
+/// read_samples reads the whole frames of a data chunk.
+priv fn read_samples(body: [u8], format: WaveFormat) -> Recording {
+    // Leave out what exceeds the longest recording.
+    let size = format.width * format.channels
+    let frames = std.num.min(body.len() / size, MAX_SECONDS * format.rate.to_u64())
+    let samples: Vec<f64> = Vec.with_capacity(frames)
+
+    // Average the channels of each frame.
+    let share = 1.0 / format.channels.to_f64()
+    for frame in 0..frames {
+        let sum: f64 = 0.0
+        for channel in 0..format.channels { sum += read_value(body, frame * size + channel * format.width, format.width) }
+        samples.push(if format.channels == 1 { sum } else { sum * share })
+    }
+    Recording { samples: move samples, rate: format.rate }
+}
+
+/// read_value reads one value as a number from -1 to 1. Values of one byte have no sign and rest at 128.
+priv fn read_value(body: [u8], at: u64, width: u64) -> f64 {
+    // Handle values without a sign.
+    if width == 1 { return (body[at].to_f64() - 128.0) / 128.0 }
+
+    // Join the bytes, and take the upper half of the range as negative.
+    let bits: i64 = 0
+    for i in 0..width { bits = bits | body[at + i].to_i64() << (8 * i).to_i64() }
+    let half = 1i64 << (8 * width - 1).to_i64()
+    (if bits >= half { bits - 2 * half } else { bits }).to_f64() / half.to_f64()
+}
+
+/// to_wav writes the recording as a WAV file with 16-bit samples. Louder samples are cut off at full volume.
+pub fn Recording.to_wav(recording: Recording) -> Vec<u8> fails { LipSyncError } {
+    // The size must fit its field.
+    let bytes = recording.samples.len() * 2
+    if bytes > 0xFFFFFFFF - HEADER_BYTES { fail invalid("The recording is too long for a WAV file") }
+
+    // Write the header.
+    let out = std.bytes.Bytes.with_capacity(HEADER_BYTES + bytes)
+    out.push_str("RIFF")
+    out.push_u32_le((HEADER_BYTES - 8 + bytes).to_u32())
+    out.push_str("WAVEfmt ")
+    push_format(mut out, recording.rate)
+    out.push_str("data")
+    out.push_u32_le(bytes.to_u32())
+
+    // Write the samples as two's complement. One that is not a number is silent.
+    for sample in recording.samples {
+        let value = if sample.is_nan() { 0i64 } else { round_even(bounded(sample, -1.0, 1.0) * 32767.0).to_i64() }
+        out.push_u16_le((if value < 0 { value + 65536 } else { value }).to_u16())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// push_format appends the format of 16-bit samples with one channel, after its size.
+priv fn push_format(mut out: std.bytes.Bytes, rate: u32) {
+    // Name the format, the channels and the rate.
+    out.push_u32_le(16)
+    out.push_u16_le(PCM)
+    out.push_u16_le(1)
+    out.push_u32_le(rate)
+
+    // State the bytes in a second and a frame, and the bits in a value.
+    out.push_u32_le(rate.wrapping_mul(2))
+    out.push_u16_le(2)
+    out.push_u16_le(16)
+}

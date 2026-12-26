@@ -1,0 +1,90 @@
+namespace dolly_anim.pose_library
+
+/// LOWER_WORDS lists the words that name a bone from the pelvis down.
+priv const LOWER_WORDS: [str; 18] = [
+    "pelvis", "hips", "hip", "leg", "thigh", "calf", "shin", "knee", "ankle", "foot", "ball", "toe", "toes", "heel", "butt", "buttock", "glute", "glutes",
+]
+/// HAND_WORDS lists the words that name a bone of a hand.
+priv const HAND_WORDS: [str; 10] = ["hand", "wrist", "finger", "thumb", "index", "middle", "ring", "pinky", "palm", "knuckle"]
+/// FACE_WORDS lists the words that name a bone of the face.
+priv const FACE_WORDS: [str; 28] = [
+    "eye", "eyes", "eyelid", "lid", "brow", "eyebrow", "jaw", "jawbone", "jawline", "lip", "lips", "cheek", "cheekbone", "nose", "nostril", "tongue",
+    "teeth", "chin", "mouth", "squint", "ear", "face", "forehead", "temple", "philtrum", "nasolabial", "aboveeye", "nosebridge",
+]
+/// UPPER_WORDS lists the words that name any other bone above the hips.
+priv const UPPER_WORDS: [str; 23] = [
+    "spine", "chest", "upperchest", "torso", "rib", "ribs", "pec", "pecs", "pect", "pectoral", "clavicle", "clav", "collar", "shoulder", "scapula", "scap",
+    "neck", "head", "arm", "upperarm", "lowerarm", "forearm", "elbow",
+]
+
+/// BodyPart says which parts of the body the name of a bone points to. A name may point to several.
+@derive(Copy, Eq)
+priv struct BodyPart {
+    /// is_lower means from the pelvis down.
+    is_lower: bool = false,
+    /// is_upper means above the hips, which includes the hands and face.
+    is_upper: bool = false,
+    /// is_face means the face.
+    is_face: bool = false,
+    /// is_hand means a hand.
+    is_hand: bool = false,
+}
+
+/// BoneRegions knows which part of the body each bone belongs to. Building one hashes about a thousand names, so keep it for a character.
+pub struct BoneRegions {
+    /// regions maps the number of a bone's key to its parts. A bone that is missing belongs to none.
+    priv regions: Map<u32, BodyPart>,
+}
+
+/// of_skeleton returns the regions of the game's usual bones and of a character's own bones. A name that has no key is skipped.
+pub fn BoneRegions.of_skeleton(names: [str]) -> BoneRegions {
+    let bones = BoneRegions { regions: Map.new() }
+    for line in BONE_NAMES {
+        for name in std.text.split_whitespace(line) { add_bone(mut bones, name) }
+    }
+    for name in names { add_bone(mut bones, name) }
+    bones
+}
+
+/// add_bone records the regions of a bone. Names with the same key share their regions.
+priv fn add_bone(mut bones: BoneRegions, name: str) {
+    // Skip a bone that no mask covers.
+    let part = region_of_name(name)
+    let .Ok(key) = (try dolly_anim.rig.BoneKey.of_name(name)) else { return }
+    if part == (BodyPart {}) { return }
+
+    // Add to what another name gave the key.
+    let old = bones.regions.get(key.to_bits()) ?? BodyPart {}
+    bones.regions.insert(key.to_bits(), BodyPart {
+        is_lower: old.is_lower || part.is_lower, is_upper: old.is_upper || part.is_upper,
+        is_face: old.is_face || part.is_face, is_hand: old.is_hand || part.is_hand,
+    })
+}
+
+/// covers reports whether a mask changes a bone. Only a whole pose changes a bone of no known part.
+pub fn BoneRegions.covers(bones: BoneRegions, mask: PoseMask, key: dolly_anim.rig.BoneKey) -> bool {
+    let part = bones.regions.get(key.to_bits()) ?? BodyPart {}
+    match mask {
+        .Full => true,
+        .Upper => part.is_upper && !part.is_lower,
+        .Face => part.is_face,
+        .Hands => part.is_hand,
+    }
+}
+
+/// region_of_name returns the parts of the body that the words of a name point to. Case does not matter.
+priv fn region_of_name(name: str) -> BodyPart {
+    // Split the name into words.
+    let low = std.text.lower(name)
+    let spaced = ""
+    for char in low.chars() { if is_plain(char) { spaced.push_char(char) } else { spaced.push(" ") } }
+    let words = std.text.split_whitespace(spaced)
+
+    // The hands and face are above the hips.
+    let is_hand = has_word(words, HAND_WORDS)
+    let is_face = has_word(words, FACE_WORDS)
+    BodyPart { is_lower: low == "root_motion" || has_word(words, LOWER_WORDS), is_upper: is_hand || is_face || has_word(words, UPPER_WORDS), is_face, is_hand }
+}
+
+/// has_word reports whether two lists share a word.
+priv fn has_word(words: [str], known: [str]) -> bool { words.any({ word => known.any({ other => other == word }) }) }

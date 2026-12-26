@@ -1,0 +1,56 @@
+namespace dolly_host.collab.tests
+
+test "real loopback TCP WebSocket performs handshake, masked framing, and echo" {
+    provide { std.sys.Net.Live, std.sys.Clock.Live } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
+        let port = std.sys.Net.local_port(listener)?
+
+        // Connect real WsClientTransport to loopback listener.
+        let url = "ws://127.0.0.1:$port/room/ABCDEF"
+        let client = dolly_host.collab.connect_ws(url)?
+        defer dolly_host.collab.WsClientTransport.close(move client)
+
+        // Accept on the server side and complete the real HTTP 101 Upgrade handshake.
+        let srv_fd = std.sys.Net.accept_nonblocking(listener)?
+        defer std.sys.Net.close_quiet(move srv_fd)
+        let req_rx = std.bytes.Bytes.with_capacity(4096)
+        let _ = std.sys.Net.recv_upto(srv_fd, mut req_rx, 4096)?
+        let head_buf = req_rx.view_of().to_vec()
+        let req_head = (try dolly_collab.take_head(mut head_buf))?.get()?
+        let key = req_head.header("sec-websocket-key")
+        assert !key.is_empty()
+        let accept = dolly_collab.accept_key(key)
+        let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"
+        std.sys.Net.send(srv_fd, std.bytes.of_str(resp))?
+
+        // Client receives 101 Upgrade -> Opened event.
+        let open_events = client.poll()?
+        assert open_events.len() == 1 && open_events[0] == .Opened
+
+        // Client sends a masked WebSocket text message over loopback TCP.
+        client.send_text("hello-dolly")?
+        let srv_ws = dolly_collab.WebSocket.new(false, 65536)
+        let frame_rx = std.bytes.Bytes.with_capacity(4096)
+        let _ = std.sys.Net.recv_upto(srv_fd, mut frame_rx, 4096)?
+        let srv_events = srv_ws.receive(frame_rx.view_of())
+        assert srv_events.len() == 1
+        assert srv_events[0] == .Text { text: "hello-dolly" }
+
+        // Server echoes text frame back and client decodes it.
+        srv_ws.send_text("echo-ok")?
+        std.sys.Net.send(srv_fd, srv_ws.take_output([]))?
+        let reply_events = client.poll()?
+        assert reply_events.len() == 1
+        assert reply_events[0] == .Text { text: "echo-ok" }
+    }
+}
+
+test "Sha256PasscodeHasher produces deterministic 64-char hex digests" {
+    let hasher = dolly_host.collab.Sha256PasscodeHasher {}
+    let d1 = dolly_collab.PasscodeHasher.derive_key(hasher, "secret", "00112233")
+    let d2 = dolly_collab.PasscodeHasher.derive_key(hasher, "secret", "00112233")
+    let d3 = dolly_collab.PasscodeHasher.derive_key(hasher, "other", "00112233")
+    assert d1.len() == 64 && d1 == d2 && d1 != d3
+}

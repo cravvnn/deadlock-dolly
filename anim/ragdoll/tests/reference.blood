@@ -1,0 +1,216 @@
+namespace dolly_anim.ragdoll
+
+/// TestGround is any surface that a test names.
+priv enum TestGround {
+    /// Known is a list of built-in surfaces.
+    Known {
+        /// parts holds them.
+        parts: Vec<Ground>,
+    },
+    /// Field is the ground of HillField.
+    Field {
+        /// surface is the surface.
+        surface: HeightSurface<HillField>,
+    },
+}
+
+impl Surface for TestGround {
+    /// contact asks the surface inside.
+    fn contact(surface: TestGround, center: dolly_anim.cinema.Vec3, radius: f64) -> Contact {
+        match surface {
+            .Known { parts } => parts.contact(center, radius),
+            .Field { surface: field } => field.contact(center, radius),
+        }
+    }
+}
+
+/// HillField is a slope with a step that only something high enough stands on.
+@derive(Copy)
+priv struct HillField {}
+
+impl HeightField for HillField {
+    /// height returns the height of the slope.
+    fn height(field: HillField, x: f64, y: f64, z: f64) -> f64 { 0.1 * x - 0.05 * y + (if z > 40.0 && x > 10.0 { 8.0 } else { 0.0 }) }
+}
+
+/// numbers returns the numbers of a JSON list. True counts as one.
+priv fn numbers(value: std.json.Value) -> Vec<f64> {
+    let .List { items } = value else { return [] }
+    let out: Vec<f64> = []
+    for at in 0..value.len() { out.push(dolly_anim.number_of(items[at]) ?? 0.0) }
+    out
+}
+
+/// vec3_at returns three numbers of a list as a vector.
+priv fn vec3_at(list: [f64], at: u64) -> dolly_anim.cinema.Vec3 { dolly_anim.cinema.Vec3 { x: list[at], y: list[at + 1], z: list[at + 2] } }
+
+/// test_map returns a map with bridges, walls, empty cells and streets.
+priv fn test_map() -> MapSurface fails { RagdollError } {
+    // Fill the cells by a rule that puts every kind next to every other.
+    let kinds: [[f64; 4]; 5] = [
+        [0.0, 64.0, -1e6, -1e6], [8.0, -1e6, -1e6, -1e6], [-1e6, -1e6, -1e6, -1e6], [30.0, 2.0, 90.0, std.f64.NAN], [-200000.0, -100000.0, 4.0, -1e6],
+    ]
+    let floor_z: Vec<[f64; 4]> = []
+    let street_z: Vec<f64> = []
+    let air: Vec<u8> = []
+    for y in 0u64..5 {
+        for x in 0u64..6 {
+            floor_z.push(kinds[(x * 2 + y * 3) % 5])
+            street_z.push(if (x + y) % 3 == 0 { -1e6 } else { 5.0 + x.to_f64() })
+            air.push(if (x * y + x) % 4 == 3 { 255 } else if x % 2 == 1 { 127 } else { 0 })
+        }
+    }
+    MapSurface.new(MapGrid {
+        width: 6, height: 5, origin_x: -96.0, origin_y: -80.0, cell_units: 32.0,
+        floor_z: move floor_z, street_z: move street_z, air: move air, fallback_z: 1.5,
+    })?
+}
+
+/// flight_of returns a staircase from its numbers.
+priv fn flight_of(list: [f64]) -> Flight {
+    Flight { start_x: list[1], run: list[2], rise: list[3], count: list[4].to_u64(), base_z: list[5], descends: list[6] == 1.0 }
+}
+
+/// ground_of returns a built-in surface from its name and numbers.
+priv fn ground_of(value: std.json.Value) -> Ground fails { RagdollError } {
+    let list = numbers(value)
+    let .List { items } = value else { fail invalid("not a surface") }
+    let .Str { value: kind } = items[0] else { fail invalid("no name") }
+    match kind {
+        "floor" => Ground.Floor { floor: Floor { z: list[1] } },
+        "ramp" => Ground.Plane { plane: Plane.ramp(vec3_at(list, 1), vec3_at(list, 4)) },
+        "graded" => Ground.Plane { plane: Plane.graded(vec3_at(list, 1), list[4], list[5]) },
+        "wall" => Ground.Plane { plane: Plane.wall(vec3_at(list, 1), vec3_at(list, 4)) },
+        "ledge" => Ground.Stairs { stairs: Stairs.ledge(list[1], list[2], list[3], if list[4] == 1.0 { .AboveX } else { .BelowX }) },
+        "flight" => Ground.Stairs { stairs: Stairs.flight(flight_of(list)) },
+        "box" => Ground.Stairs { stairs: Stairs { steps: test_boxes(), floor_z: list[1] } },
+        "map" => Ground.Map { map: test_map()? },
+        _ => fail invalid("unknown surface $kind"),
+    }
+}
+
+/// test_boxes returns two overlapping blocks.
+priv fn test_boxes() -> Vec<StepBox> {
+    [
+        StepBox { min_x: -10.0, max_x: 14.0, min_y: -20.0, max_y: 9.0, top_z: 12.0, min_z: -3.0 },
+        StepBox { min_x: 0.0, max_x: 30.0, min_y: 0.0, max_y: 40.0, top_z: 20.0, min_z: 2.0 },
+    ]
+}
+
+/// surface_of returns the surface that a test names. "mix" holds several.
+priv fn surface_of(value: std.json.Value) -> TestGround fails { RagdollError } {
+    // Handle the height field.
+    let .List { items } = value else { fail invalid("not a surface") }
+    let .Str { value: kind } = items[0] else { fail invalid("no name") }
+    if kind == "field" { return TestGround.Field { surface: HeightSurface { field: HillField {}, spacing: numbers(value)[1] } } }
+
+    // Gather the built-in ones.
+    let parts: Vec<Ground> = []
+    if kind == "mix" {
+        for at in 1..value.len() { parts.push(ground_of(items[at])?) }
+    } else {
+        parts.push(ground_of(value)?)
+    }
+    TestGround.Known { parts: move parts }
+}
+
+/// contact_error returns the largest difference between a surface's contacts and the reference's.
+priv fn contact_error(scene: std.json.Value) -> f64 fails { std.NotFound, RagdollError } {
+    // Read the scene.
+    let surface = surface_of(scene.get("s")?)?
+    let .List { items } = scene.get("p")? else { fail invalid("no points") }
+
+    // Compare every ball.
+    let worst: f64 = 0.0
+    for at in 0..scene.get("p")?.len() {
+        // A point holds the ball, the place it ends in, whether it touched, and the normal.
+        let list = numbers(items[at])
+        let contact = surface.contact(vec3_at(list, 0), list[3])
+        let gap = contact.position.minus(vec3_at(list, 4)).length()
+        if contact.touches != (list[7] == 1.0) { return std.f64.INFINITY }
+        if contact.touches { gap = std.num.max(gap, contact.normal.minus(vec3_at(list, 8)).length()) }
+        worst = std.num.max(worst, gap)
+    }
+    worst
+}
+
+/// settings_of returns the settings that a scene changes.
+priv fn settings_of(value: std.json.Value) -> Settings {
+    // Read a number or keep the default.
+    let base = Settings {}
+    let pick = [
+        ("gravity", base.gravity), ("dt", base.step_seconds), ("damping", base.damping), ("friction", base.friction), ("restitution", base.restitution),
+        ("scale", base.scale), ("substeps", 2.0), ("constraint_iterations", 12.0), ("max_steps", 360.0), ("settle_hold_steps", 6.0),
+    ]
+    let read: [f64; 10] = [0.0; 10]
+    for at in 0..10 { read[at] = if value.get_view(pick[at].0) is .Some(found) { dolly_anim.loose_number(found) } else { pick[at].1 } }
+    Settings {
+        gravity: read[0], step_seconds: read[1], damping: read[2], friction: read[3], restitution: read[4], scale: read[5],
+        substeps: read[6].to_u64(), iterations: read[7].to_u64(), max_steps: read[8].to_u64(), calm_steps: read[9].to_u64(),
+    }
+}
+
+/// drop_of returns the start of a fall from ten numbers.
+priv fn drop_of(value: std.json.Value) -> Drop {
+    let list = numbers(value)
+    Drop { origin: vec3_at(list, 0), yaw: list[3], push: vec3_at(list, 4), spin: vec3_at(list, 7) }
+}
+
+/// Mismatch is how far a fall is from the reference's.
+@derive(Copy)
+priv struct Mismatch {
+    /// place is the largest difference between two positions or lengths in units.
+    priv place: f64,
+    /// angle is the largest difference between two angles in degrees.
+    priv angle: f64,
+    /// steps is whether the number of steps or the outcome differs.
+    priv steps: bool,
+}
+
+/// angle_gap returns the difference between two angles in degrees, across the end of the circle.
+priv fn angle_gap(a: f64, b: f64) -> f64 { wrap_degrees(a - b).abs() }
+
+/// mismatch lets the body of a scene fall and compares it with the reference.
+priv fn mismatch(scene: std.json.Value) -> Mismatch fails { std.NotFound, RagdollError, dolly_anim.rig.RigError } {
+    // Let the body fall.
+    let result = settle(drop_of(scene.get("d")?), surface_of(scene.get("s")?)?, settings_of(scene.get("c")?))?
+    let want = scene.get("r")?
+    let joints = numbers(want.get("j")?)
+    let lengths = numbers(want.get("b")?)
+
+    // Compare the positions and lengths.
+    let place = result.position.minus(vec3_at(numbers(want.get("p")?), 0)).length()
+    for i in 0..JOINT_COUNT { place = std.num.max(place, result.joints[i].minus(vec3_at(joints, i * 3)).length()) }
+    for i in 0..BONE_COUNT { place = std.num.max(place, (result.bone_lengths[i + 1] - lengths[i]).abs()) }
+
+    // Compare the single numbers.
+    place = std.num.max(place, (result.length_error - dolly_anim.loose_number(want.get("e")?)).abs())
+    place = std.num.max(place, (result.seconds - dolly_anim.loose_number(want.get("t")?)).abs())
+    place = std.num.max(place, (result.scale - dolly_anim.loose_number(want.get("m")?)).abs())
+
+    // Compare the pose.
+    let pose = dolly_anim.rig.Pose.from_json(want.get("o")?)?
+    let angle = angle_gap(result.yaw, dolly_anim.loose_number(want.get("y")?))
+    for i in 0..16 { angle = std.num.max(angle, (result.pose.controls[i] - pose.controls[i]).abs()) }
+    angle = std.num.max(angle, bones_gap(result.pose.bones, pose.bones))
+    let settled = want.get("k")? is .Bool { value: true }
+    let steps = result.steps.to_f64() != dolly_anim.loose_number(want.get("n")?) || result.settled != settled
+    Mismatch { place, angle, steps }
+}
+
+/// bones_gap returns the largest difference between the rotations of the same bones. A missing bone does not turn.
+priv fn bones_gap(a: [dolly_anim.rig.BonePose], b: [dolly_anim.rig.BonePose]) -> f64 { std.num.max(one_way_gap(a, b), one_way_gap(b, a)) }
+
+/// one_way_gap compares every bone of the first list with the second.
+priv fn one_way_gap(a: [dolly_anim.rig.BonePose], b: [dolly_anim.rig.BonePose]) -> f64 {
+    let worst: f64 = 0.0
+    for bone in a {
+        let other = dolly_anim.cinema.Angles {}
+        for item in b {
+            if item.key == bone.key { other = item.angles }
+        }
+        let turn = std.num.max(angle_gap(bone.angles.pitch, other.pitch), angle_gap(bone.angles.yaw, other.yaw))
+        worst = std.num.max(worst, std.num.max(turn, angle_gap(bone.angles.roll, other.roll)))
+    }
+    worst
+}

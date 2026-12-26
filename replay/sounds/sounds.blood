@@ -1,0 +1,153 @@
+namespace dolly_replay.sounds
+
+/// START starts a sound event (CMsgSosStartSoundEvent).
+pub const START: u32 = 208
+
+/// STOP stops a sound event (CMsgSosStopSoundEvent).
+pub const STOP: u32 = 209
+
+/// SET_PARAMS changes a sound event (CMsgSosSetSoundEventParams).
+pub const SET_PARAMS: u32 = 210
+
+/// PARTICIPANT_START starts a sound event for some players.
+pub const PARTICIPANT_START: u32 = 340
+
+/// PARTICIPANT_STOP stops a sound event for some players.
+pub const PARTICIPANT_STOP: u32 = 341
+
+/// PARTICIPANT_SET_PARAMS changes a sound event for some players.
+pub const PARTICIPANT_SET_PARAMS: u32 = 343
+
+/// DEFAULT_CAPACITY is how many live sound events a client tracks unless the caller says otherwise.
+pub const DEFAULT_CAPACITY: u64 = 512
+
+/// handles says whether messages with a type number start, stop or change one sound event.
+/// Messages that stop sounds by name do not, so they need no translation.
+pub fn handles(kind: u32) -> bool {
+    match kind {
+        START | STOP | SET_PARAMS | PARTICIPANT_START | PARTICIPANT_STOP | PARTICIPANT_SET_PARAMS => true,
+        _ => false,
+    }
+}
+
+/// GuidRange holds the lowest and the highest guid that a client has started.
+@derive(Copy, Eq)
+priv struct GuidRange {
+    /// low is the lowest guid.
+    priv low: i32,
+    /// high is the highest guid.
+    priv high: i32,
+}
+
+/// Client follows which sound events a game client plays, so a seek can stop them.
+/// It forgets the event that was started or changed longest ago when it holds too many.
+pub struct Client {
+    /// capacity is how many live events it tracks.
+    priv capacity: u64,
+    /// live holds the guids of the live events. The one that was started or changed last is at the end.
+    priv live: Set<i32>,
+    /// started covers every guid started since the last teardown, or is none before the first start.
+    priv started: Option<GuidRange> = .None,
+    /// dropped counts the messages that were withheld because the client never started their event.
+    pub dropped: u64 = 0,
+}
+
+/// new returns a client without live events that tracks at most a number of them. Zero stands for DEFAULT_CAPACITY.
+pub fn Client.new(capacity: u64) -> Client {
+    Client { capacity: if capacity == 0 { DEFAULT_CAPACITY } else { capacity }, live: Set.new<i32>() }
+}
+
+/// len returns the number of live events.
+pub fn Client.len(c: Client) -> u64 { c.live.len() }
+
+/// active returns the guids of the live events. The one that was started or changed last is at the end.
+pub fn Client.active(c: Client) -> Vec<i32> { c.live.items() }
+
+/// has says whether an event is live.
+pub fn Client.has(c: Client, guid: i32) -> bool { c.live.contains(guid) }
+
+/// known says whether an event is live or its guid lies among those started since the last teardown.
+pub fn Client.known(c: Client, guid: i32) -> bool {
+    if c.has(guid) { return true }
+    if c.started is .Some(range) { guid >= range.low && guid <= range.high } else { false }
+}
+
+/// accept follows a message to the client and says whether to send it.
+/// It withholds stops and changes of events that the client never started. Guid 0 names no event, so its messages pass.
+/// A malformed message changes nothing.
+pub fn Client.accept(mut c: Client, kind: u32, data: [u8]) -> bool fails { dolly_replay.wire.WireError } {
+    match kind {
+        START | PARTICIPANT_START => {
+            start(mut c, read_guid(kind, data)?)
+            true
+        },
+        STOP | PARTICIPANT_STOP => stop(mut c, read_guid(kind, data)?),
+        SET_PARAMS | PARTICIPANT_SET_PARAMS => change(mut c, read_guid(kind, data)?),
+        _ => true,
+    }
+}
+
+/// teardown returns the STOP messages that end every live event and forgets all events.
+/// The caller sends them before a seek. Later messages about the old events are withheld.
+pub fn Client.teardown(mut c: Client) -> Vec<Vec<u8>> {
+    // Write a CMsgSosStopSoundEvent for each event.
+    let messages: Vec<Vec<u8>> = []
+    for guid in c.live.items_view() {
+        let out = std.bytes.Bytes.new()
+        dolly_replay.wire.push_varint_field(mut out, 1, dolly_replay.wire.i32_varint(guid))
+        messages.push(std.bytes.Bytes.into_vec(move out))
+    }
+
+    // Forget them.
+    c.live.clear()
+    c.started = .None
+    messages
+}
+
+/// read_guid returns the guid in a message. The messages for some players wrap the plain ones.
+priv fn read_guid(kind: u32, data: [u8]) -> i32 fails { dolly_replay.wire.WireError } {
+    // Messages above the plain ones hold the event in field 1.
+    if kind <= SET_PARAMS { return dolly_replay.wire.low_i32(dolly_replay.wire.last_value(data, 1, .Varint)?) }
+    let .Some(event) = dolly_replay.wire.last_field(data, 1, .Bytes)? else { return 0 }
+    dolly_replay.wire.low_i32(dolly_replay.wire.last_value(data[event.body..event.end], 1, .Varint)?)
+}
+
+/// start records a started event.
+priv fn start(mut c: Client, guid: i32) {
+    if guid == 0 { return }
+    let range = c.started ?? GuidRange { low: guid, high: guid }
+    c.started = .Some(GuidRange { low: std.num.min(range.low, guid), high: std.num.max(range.high, guid) })
+    touch(mut c, guid)
+}
+
+/// stop forgets an event and says whether the client may know it.
+priv fn stop(mut c: Client, guid: i32) -> bool {
+    if guid == 0 { return true }
+    if !c.known(guid) {
+        c.dropped += 1
+        return false
+    }
+    c.live.shift_remove(guid)
+    true
+}
+
+/// change moves a changed event to the end and says whether the client may know it.
+priv fn change(mut c: Client, guid: i32) -> bool {
+    if guid == 0 { return true }
+    if !c.known(guid) {
+        c.dropped += 1
+        return false
+    }
+    touch(mut c, guid)
+    true
+}
+
+/// touch puts an event at the end and forgets the first ones when there are too many.
+priv fn touch(mut c: Client, guid: i32) {
+    c.live.shift_remove(guid)
+    while c.live.len() >= c.capacity {
+        let oldest = c.live.items_view()[0]
+        c.live.shift_remove(oldest)
+    }
+    let _ = c.live.insert(guid)
+}

@@ -1,0 +1,119 @@
+namespace dolly_media.aov_export
+
+/// ShadowFolders names the folders of a shadow pass.
+@derive(Eq)
+pub struct ShadowFolders {
+    /// beauty holds the lit frames.
+    pub beauty: str,
+    /// unshadowed holds the same frames without shadows.
+    pub unshadowed: str,
+    /// emission holds the emitted light to take off both, if there is any. A missing frame, or one of another size, takes off none.
+    pub emission: Option<str> = .None,
+    /// output is where the shadow frames go.
+    pub output: str,
+}
+
+/// ShadowManifest describes a shadow pass. Its fields are the saved form.
+@derive(Eq, std.Json)
+pub struct ShadowManifest {
+    /// format names the kind of file.
+    pub format: str = "deadlock-dolly-aov",
+    /// version is the version of the form.
+    pub version: u64 = 1,
+    /// pass is the name of the pass.
+    pub pass: str,
+    /// shadow_scope says what counts as shadow.
+    pub shadow_scope: str,
+    /// include_ao says whether ambient occlusion counts.
+    pub include_ao: bool,
+    /// emission_subtracted says whether the emitted light was taken off in any frame.
+    pub emission_subtracted: bool = false,
+    /// width is the number of pixels in a line.
+    pub width: u64 = 0,
+    /// height is the number of lines.
+    pub height: u64 = 0,
+    /// frames_written is the number of frames.
+    pub frames_written: u64 = 0,
+    /// compression is the name of the compression.
+    pub compression: str,
+    /// color_space says that the values are not colors.
+    pub color_space: str = "data_linear",
+    /// pattern is the form of the file names.
+    pub pattern: str = "frame_%06d.exr",
+}
+
+/// write_shadow_frames makes a shadow frame for every beauty frame and describes the pass.
+/// The caller can cancel before each frame.
+pub fn write_shadow_frames(
+    folders: ShadowFolders, includes_ao: bool, compression: dolly_media.aov_export.exr_io.ExrCompression, cancelled: () -> bool,
+    floor: f32 = DEFAULT_SHADOW_FLOOR,
+) -> ShadowManifest needs { std.sys.Fs } fails { AovExportError } {
+    // The beauty pass sets the frames.
+    let names = frame_files(folders.beauty)
+    if names.len() == 0 { fail AovExportError.NoFrames { folder: folders.beauty.clone() } }
+    let manifest = ShadowManifest {
+        pass: if includes_ao { "shadows_dynamic_ao" } else { "shadows_dynamic" },
+        shadow_scope: if includes_ao { "dynamic_cast_shadows_plus_ao" } else { "dynamic_cast_shadows_only" },
+        include_ao: includes_ao, compression: compression.name(),
+    }
+
+    // Compare each frame with the one without shadows.
+    for name in names {
+        if cancelled() { fail AovExportError.Cancelled }
+        let base_path = std.path.join(folders.unshadowed, name)
+        if !is_present(base_path) { fail AovExportError.MissingFrame { name: name.clone(), folder: folders.unshadowed.clone() } }
+        let lit = read_colors(std.path.join(folders.beauty, name))?
+        let base = read_colors(base_path)?
+        if !lit.has_size_of(base) { fail AovExportError.SizeMismatch { name: name.clone() } }
+        let glow = read_glow(folders, name, lit)?
+        let shadow = if glow is .Some(image) { shadow_multiply(lit, base, .Some(image), floor)? } else { shadow_multiply(lit, base, .None, floor)? }
+
+        // Count the frame once it is written.
+        let parts: Vec<dolly_media.aov_export.exr_io.ExrPart> = []
+        parts.push(shadow_part(shadow, manifest, compression, glow.is_some(), floor))
+        write_frame(std.path.join(folders.output, name), parts)?
+        if glow.is_some() { manifest.emission_subtracted = true }
+        manifest.width = lit.columns()
+        manifest.height = lit.rows()
+        manifest.frames_written += 1
+    }
+    write_manifest(folders.output, std.json.encode_pretty(manifest))?
+    manifest
+}
+
+/// read_glow reads the emitted light of a frame, if there is a picture of the right size.
+priv fn read_glow(folders: ShadowFolders, name: str, lit: RgbImage) -> Option<RgbImage> needs { std.sys.Fs } fails { AovExportError } {
+    // The light is optional.
+    let .Some(folder) = folders.emission else { return .None }
+    let path = std.path.join(folder, name)
+    if !is_present(path) { return .None }
+
+    // Check the size before the colors, because a picture of another size need not have any.
+    let part = read_frame(path)?
+    if part.width != lit.columns() || part.height != lit.rows() { return .None }
+    let colors = try RgbImage.from_part(part)
+    match move colors {
+        .Ok(image) => .Some(image),
+        .Err(reason) => fail AovExportError.Exr { path, reason },
+    }
+}
+
+/// shadow_part returns the picture that a shadow frame stores.
+priv fn shadow_part(
+    shadow: RgbImage, manifest: ShadowManifest, compression: dolly_media.aov_export.exr_io.ExrCompression, has_glow: bool, floor: f32,
+) -> dolly_media.aov_export.exr_io.ExrPart {
+    // The three colors can have different shadows.
+    let channels: Vec<dolly_media.aov_export.exr_io.ExrChannel> = []
+    for (color, name) in [(0u64, "shadow.R"), (1, "shadow.G"), (2, "shadow.B")] {
+        channels.push(dolly_media.aov_export.exr_io.ExrChannel { name: name.clone(), samples: .Half(shadow.half_channel(color)) })
+    }
+
+    // The ratios are data, so they have no chromaticities.
+    let texts: Vec<(str, str)> = [
+        ("dollyAovPass", manifest.pass.clone()), ("dollyShadowScope", manifest.shadow_scope.clone()), ("dollyColorSpace", manifest.color_space.clone()),
+        ("dollyEmissionSubtracted", if has_glow { "1" } else { "0" }),
+    ]
+    dolly_media.aov_export.exr_io.ExrPart {
+        width: shadow.columns(), height: shadow.rows(), channels, compression, texts, numbers: [("dollyShadowFloorRamp", floor)], chromaticities: .None,
+    }
+}

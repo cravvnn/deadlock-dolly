@@ -1,0 +1,63 @@
+namespace dolly_media.blender_map.env
+
+/// METERS_PER_UNIT is the length of one of the game's units.
+pub const METERS_PER_UNIT: f64 = 0.0254
+
+/// LIGHT_CLASSES are the kinds of lamps.
+priv const LIGHT_CLASSES: [str; 5] = ["light_omni2", "light_omni", "light_barn", "light_spot", "light_rect"]
+
+/// read_light returns a lamp, or none if it gives no light.
+priv fn read_light(entity: Entity, classname: str) -> Option<dolly_media.blender.MapLight> {
+    // A lamp can have a temperature instead of a color.
+    let has_temperature = entity.whole(["colormode"], 0.0) == 1
+    let color = if has_temperature { kelvin_to_linear(entity.number("colortemperature", 6500.0)) } else {
+        parse_linear_color(entity.text("color"), [1.0, 0.95, 0.9])
+    }
+    let size = entity.vector("size_params", [20.0, 20.0, 0.0])
+    let width = std.num.clamp(size[0].abs() * METERS_PER_UNIT, 0.05, 50.0)
+    let height = std.num.clamp(size[1].abs() * METERS_PER_UNIT, 0.05, 50.0)
+
+    // Skip a lamp without light.
+    let scale = entity.positive("brightnessscale", 1.0)
+    let brightness = entity.positive("brightness", 1.0) * scale
+    let lumens = light_lumens(entity, width * height) * scale
+    if lumens <= 0.0 && brightness <= 0.0 { return .None }
+
+    // Take the rest as it is.
+    let (outer_angle, spot_blend) = light_cone(entity, classname)
+    .Some(dolly_media.blender.MapLight {
+        classname: classname.clone(), origin: entity.vector("origin", [0.0, 0.0, 0.0]), angles: entity.vector("angles", [0.0, 0.0, 0.0]), color, brightness,
+        lumens, range_u: std.num.max(64.0, entity.number("range", 512.0)), outer_angle, casts_shadows: entity.has_flag("castshadows", true), spot_blend,
+        size_m: [width, height], area_shape: entity.whole(["shape"], 0.0), direct_light: entity.whole(["directlight"], 1.0),
+        fog_mode: entity.whole(["fog", "fog_lighting"], 0.0), fog_strength: parse_number(entity.first_text(["fogstrength", "fogcontributionstrength"]), 0.0),
+    })
+}
+
+/// light_lumens returns the amount of light. The map's files use one of four units.
+priv fn light_lumens(entity: Entity, area: f64) -> f64 {
+    // The first unit with a value counts.
+    let lumens = entity.positive("brightness_lumens", 0.0)
+    if lumens > 0.0 { return lumens }
+    let candelas = entity.positive("brightness_candelas", 0.0)
+    if candelas > 0.0 { return candelas * 4.0 * std.f64.PI }
+
+    // Nits count for each square meter.
+    let nits = entity.positive("brightness_nits", 0.0)
+    if nits > 0.0 { return nits * std.num.max(area, 0.01) * std.f64.PI }
+    entity.positive("brightness_legacy", 0.0) * 100.0
+}
+
+/// light_cone returns the width of a lamp's cone in degrees and how soft its edge is.
+priv fn light_cone(entity: Entity, classname: str) -> (f64, f64) {
+    // A barn light is a wide floodlight. Its softness and its skirt widen it.
+    if classname == "light_barn" {
+        let soft = std.num.max(entity.number("soft_x", 0.5), entity.number("soft_y", 0.5))
+        let width = 95.0 + soft * 25.0 + entity.number("skirt", 0.1) * 15.0
+        return (std.num.clamp(width, 75.0, 140.0), std.num.clamp(soft, 0.25, 1.0))
+    }
+
+    // The other lamps name their cones.
+    let outer = std.num.clamp(parse_number(entity.first_text(["outer_angle", "outerconeangle", "outercone"]), 90.0), 10.0, 175.0)
+    let inner = std.num.max(0.0, parse_number(entity.first_text(["inner_angle", "innercone"]), 0.0))
+    (outer, if inner > 0.0 { 1.0 - std.num.min(1.0, inner / outer) } else { 0.45 })
+}

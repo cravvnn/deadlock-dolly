@@ -1,0 +1,4 @@
+Package {
+    name: "dolly_common"
+    caps: []
+}

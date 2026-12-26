@@ -1,0 +1,110 @@
+namespace dolly_bridge
+
+/// RVA_LIMIT is the largest offset in a game module.
+priv const RVA_LIMIT: u32 = 0x7fff_ffff
+/// IMAGE_LIMIT is the largest size of a game module in memory.
+priv const IMAGE_LIMIT: u32 = 0x4000_0000
+
+/// bad_definitions is the refusal of a definitions document.
+priv fn bad_definitions(problem: str) -> BridgeError { refused("definitions: ${problem}") }
+
+/// definition_object returns an object, or fails naming its place in the document.
+/// A missing object counts as an empty one.
+priv fn definition_object(parent: std.json.Value, key: str, field: str) -> std.json.Value fails { BridgeError } {
+    let .Some(value) = parent.get_view(key) else { return std.json.object().finish() }
+    if !value.is_object() { fail bad_definitions("${field} must be an object") }
+    value.to_owned()
+}
+
+/// definition_list returns the values of a list with at most `limit` of them. A missing list counts as an empty one.
+priv fn definition_list(parent: std.json.Value, key: str, field: str, limit: u64) -> Vec<std.json.Value> fails { BridgeError } {
+    let .Some(value) = parent.get_view(key) else { return [] }
+    let .Some(items) = json_items(value) else { fail bad_definitions("${field} must be a list") }
+    if items.len() > limit { fail bad_definitions("${field} is over its limit") }
+    items
+}
+
+/// one_or_more returns the values of a list, or a single value that is not in one.
+priv fn one_or_more(value: std.json.Value) -> Vec<std.json.Value> { json_items(value) ?? [value.clone()] }
+
+/// definition_text returns text of 1 to `limit` characters.
+priv fn definition_text(value: std.json.Value, field: str, limit: u64) -> str fails { BridgeError } {
+    let text = value.as_str() ?? ""
+    if text.is_empty() || std.text.char_count(text) > limit { fail bad_definitions("${field} must be a bounded string") }
+    text
+}
+
+/// definition_hash returns the SHA-256 hash in a member.
+priv fn definition_hash(parent: std.json.Value, key: str, field: str) -> str fails { BridgeError } {
+    let text = (parent.get_view(key) ?? NO_JSON).as_str() ?? ""
+    if !is_lower_hex(text, SHA256_DIGITS) { fail bad_definitions("${field}.${key} is not a SHA-256 digest") }
+    text
+}
+
+/// definition_hashes returns the SHA-256 hashes in a list that must not be empty.
+priv fn definition_hashes(items: [std.json.Value], field: str) -> Vec<str> fails { BridgeError } {
+    if items.is_empty() { fail bad_definitions("${field} is empty") }
+    let hashes: Vec<str> = []
+    for item in items {
+        let text = item.as_str() ?? ""
+        if !is_lower_hex(text, SHA256_DIGITS) { fail bad_definitions("${field} is not a SHA-256 digest") }
+        hashes.push(text)
+    }
+    hashes
+}
+
+/// is_integer_number reports whether a number has neither a fraction nor an exponent.
+priv fn is_integer_number(value: std.json.Value) -> bool {
+    let .Number { value: number } = value else { return false }
+    !number.text.contains(".") && !number.text.contains("e") && !number.text.contains("E")
+}
+
+/// definition_number returns a whole number from 0 to `limit`. It may be text such as "0x1f" with lowercase digits.
+priv fn definition_number(value: std.json.Value, field: str, limit: u32) -> u32 fails { BridgeError } {
+    // Read either form.
+    let number: Option<i64> = .None
+    if is_integer_number(value) { number = .Some(value.as_i64() ?? -1) }
+    if value.as_str() is .Some(text) {
+        let digits = if text.starts_with("0x") { text[2..text.len()].clone() } else { "" }
+        if !digits.is_empty() && digits.len() <= 16 && is_lower_hex(digits, digits.len()) { number = .Some(hex_number(digits)) }
+    }
+
+    // Check the range.
+    let .Some(found) = number else { fail bad_definitions("${field} is not an integer") }
+    if found < 0 || found > limit.to_i64() { fail bad_definitions("${field} is out of range") }
+    found.to_u32()
+}
+
+/// hex_number returns the value of lowercase hexadecimal digits, or -1 when it does not fit 32 bits.
+priv fn hex_number(digits: str) -> i64 {
+    let number: i64 = 0
+    for byte in std.bytes.of_str(digits) {
+        number = number * 16 + (if is_ascii_digit(byte) { byte - '0' } else { byte - 'a' + 10 }).to_i64()
+        if number > 0xffff_ffff { return -1 }
+    }
+    number
+}
+
+/// definition_member returns the number in a member that must be there.
+priv fn definition_member(parent: std.json.Value, key: str, field: str, limit: u32) -> u32 fails { BridgeError } {
+    definition_number(parent.get_view(key) ?? NO_JSON, "${field}.${key}", limit)?
+}
+
+/// definition_optional returns the number in a member, or zero when it is missing.
+priv fn definition_optional(parent: std.json.Value, key: str, field: str, limit: u32) -> u32 fails { BridgeError } {
+    if parent.get_view(key) is .Some(value) { definition_number(value, "${field}.${key}", limit)? } else { 0 }
+}
+
+/// definition_bytes returns the bytes that lowercase hexadecimal text spells, up to 512 of them.
+priv fn definition_bytes(parent: std.json.Value, key: str, field: str) -> Vec<u8> fails { BridgeError } {
+    // Check the text.
+    let .Some(text) = (parent.get_view(key) ?? NO_JSON).as_str() else { fail bad_definitions("${field}.${key} is not bounded hex") }
+    if text.len() % 2 == 1 || text.len() > 1024 { fail bad_definitions("${field}.${key} is not bounded hex") }
+    if !is_lower_hex(text, text.len()) { fail bad_definitions("${field}.${key} is not lowercase hex") }
+    std.text.from_hex(text) ?? []
+}
+
+/// definition_switch returns a member that must be true or false.
+priv fn definition_switch(parent: std.json.Value, key: str, field: str) -> bool fails { BridgeError } {
+    (parent.get_view(key) ?? NO_JSON).as_bool() ?? { fail bad_definitions("${field}.${key} must be boolean") }
+}

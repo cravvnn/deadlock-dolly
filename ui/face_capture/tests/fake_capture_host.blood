@@ -1,0 +1,149 @@
+namespace dolly_ui.face_capture
+
+impl FaceCaptureHost for FakeCapture {
+    /// capture_seconds returns the clock.
+    fn capture_seconds(mut host: Self) -> f64 { host.clock }
+
+    /// capture_playhead returns the playhead.
+    fn capture_playhead(mut host: Self) -> f64 { host.head }
+
+    /// capture_scene returns the scene.
+    fn capture_scene(mut host: Self) -> Vec<SceneItem> { sample_scene(host.scene) }
+
+    /// show_capture_dialog notes the message.
+    fn show_capture_dialog(mut host: Self, dialog: CaptureDialog) {
+        let kind = if dialog.kind == .Info { "Info" } else { "Warning" }
+        host.log.push("dialog $kind|${dialog.title}|${dialog.text.replace("\n", "~")}")
+    }
+
+    /// publish_capture notes the call.
+    fn publish_capture(mut host: Self) { host.log.push("publish") }
+
+    /// copy_capture_text follows the flag.
+    fn copy_capture_text(mut host: Self, text: str) -> bool {
+        host.log.push("copy $text")
+        host.flags.clip
+    }
+
+    /// listen_for_faces follows the flag.
+    fn listen_for_faces(mut host: Self, config: CaptureConfig) -> u32 fails { CaptureFault } {
+        host.live = LiveFace {}
+        host.log.push("listen ${config.port} ${config_text(config)}")
+        if !host.flags.listen { fail CaptureFault { message: "in use" } }
+        config.port
+    }
+
+    /// watch_webcam follows the flag.
+    fn watch_webcam(mut host: Self, config: CaptureConfig, camera: i64) fails { CaptureFault } {
+        host.live = LiveFace {}
+        host.picture = .None
+        host.log.push("watch $camera ${config.port} ${config_text(config)}")
+        if !host.flags.camera { fail CaptureFault { message: "No camera." } }
+    }
+
+    /// stop_faces notes the call.
+    fn stop_faces(mut host: Self) { host.log.push("stop") }
+
+    /// configure_faces notes the settings.
+    fn configure_faces(mut host: Self, config: CaptureConfig) { host.log.push("configure ${config_text(config)}") }
+
+    /// calibrate_faces remembers the call.
+    fn calibrate_faces(mut host: Self) {
+        host.log.push("calibrate")
+        host.live.stats.is_calibrated = true
+    }
+
+    /// reset_faces remembers the call.
+    fn reset_faces(mut host: Self) {
+        host.log.push("reset")
+        host.live.stats.is_calibrated = false
+    }
+
+    /// live_face returns the face.
+    fn live_face(mut host: Self) -> LiveFace { host.live.clone() }
+
+    /// next_picture returns a new picture once.
+    fn next_picture(mut host: Self) -> Option<bool> {
+        let picture = host.picture
+        host.picture = .None
+        picture
+    }
+
+    /// stream_live_face notes the character.
+    fn stream_live_face(mut host: Self, hero: HeroChoice) { host.log.push("live ${hero.uid}") }
+
+    /// play_timeline follows the flag.
+    fn play_timeline(mut host: Self, plays: bool) -> bool {
+        host.log.push("play ${flag(plays)}")
+        host.flags.plays
+    }
+
+    /// begin_face_take notes the time.
+    fn begin_face_take(mut host: Self) {
+        host.log.push("begin")
+        host.began = host.clock
+    }
+
+    /// end_face_take returns the recording.
+    fn end_face_take(mut host: Self) -> FaceTake {
+        host.log.push("end")
+        FaceTake { frame_count: host.frames, first_seconds: host.began + host.lag }
+    }
+
+    /// write_face_take notes the place.
+    fn write_face_take(mut host: Self, hero: HeroChoice, start: f64, tolerance: f64) -> u64 {
+        host.log.push("take ${hero.uid} ${four(start)} ${four(tolerance)}")
+        host.keys
+    }
+
+    /// commit_face_keys notes the message.
+    fn commit_face_keys(mut host: Self, message: str) { host.log.push("commit $message") }
+
+    /// timeline_voice returns the clip.
+    fn timeline_voice(mut host: Self) -> Option<TimelineVoice> { host.audio.clone() }
+
+    /// analyze_voice keeps the job.
+    fn analyze_voice(mut host: Self, job: VoiceJob) {
+        host.log.push("analyze ${job.ticket} ${job.path} ${key_text(job.key)}")
+        host.ticket = job.ticket
+        host.jobs.push(job.clone())
+    }
+
+    /// refine_voice follows the flag.
+    fn refine_voice(mut host: Self, key: VoiceKey) -> VoiceClip fails { CaptureFault } {
+        host.log.push("refine ${key_text(key)}")
+        if !host.flags.refine { fail CaptureFault { message: "Refining broke." } }
+        sample_clip(host.held, key)
+    }
+
+    /// forget_cues notes the call.
+    fn forget_cues(mut host: Self) { host.log.push("forget") }
+
+    /// find_rhubarb follows the flag.
+    fn find_rhubarb(mut host: Self, chosen: Option<str>) -> Option<str> {
+        host.log.push("find ${chosen.clone() ?? "-"}")
+        if host.flags.rhubarb { .Some("/opt/rhubarb") } else { .None }
+    }
+
+    /// voice_face returns another face ten times in a second.
+    fn voice_face(mut host: Self, seconds: f64) -> FacePatch { sample_face((seconds * 10.0).to_i64() + host.held.to_i64()) }
+
+    /// stream_voice_face notes the time.
+    fn stream_voice_face(mut host: Self, hero: HeroChoice, seconds: f64, route: FaceRoute) {
+        host.log.push("speak ${hero.uid} ${four(seconds)} ${route_text(route)}")
+    }
+
+    /// write_voice notes the place.
+    fn write_voice(mut host: Self, hero: HeroChoice, start: f64, tolerance: f64, route: FaceRoute) -> u64 {
+        host.log.push("voice ${hero.uid} ${four(start)} ${four(tolerance)} ${route_text(route)}")
+        host.keys
+    }
+
+    /// webcam_addon reads the parts.
+    fn webcam_addon(mut host: Self) -> AddonStatus {
+        AddonStatus { has_opencv: host.addon.byte(0) == '1', has_mediapipe: host.addon.byte(1) == '1', has_model: host.addon.byte(2) == '1' }
+    }
+
+    /// install_addon notes the call.
+    fn install_addon(mut host: Self) { host.log.push("install") }
+}

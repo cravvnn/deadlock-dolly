@@ -20,26 +20,48 @@ that should be retained alongside it.
 Keep documentation concise and focused on setup, controls and troubleshooting.
 Detailed build procedures and test results belong in the guides under docs/.
 
-Use Python 3.10+ with Tcl/Tk to run from source. On Windows, use a 64-bit
-interpreter and run `Launch_Dolly.bat` or `python -m dolly` from the repository
-root. The basic source editor needs no pip packages; optional audio and build
-tools have additional dependencies. Native features require the matching native
-helper, assets and build metadata from the checkout. The Windows package bundles
-its own runtime; its build uses Python 3.12 x64 and the pinned
-`requirements-build.txt`. See [BUILDING.md](docs/BUILDING.md).
+This branch builds the host application and CLI in Blood from the workspace at
+the repository root (`workspace.blood`). Native in-game features require the
+matching C++ DX11 helper under `native/`, assets and build metadata from the
+checkout. See [DESIGN.md](DESIGN.md) and [BUILDING.md](docs/BUILDING.md).
 
-Run the core headless workflows and focused owner regressions from the repository root with
-`python -m unittest discover -s tests -q`. See the [testing guide](docs/internal/TESTING.md)
-for release gates and targeted manual checks. These tests do not qualify Windows,
-the game, or rendered output. For camera or transport changes, describe the
-tested replay state and distinguish simulated checks from observations in the
-native game. Do not commit personal replays, diagnostic exports, recovery
-journals, credentials or build outputs.
+### Installing Blood (and the `s4wave/blood` fork)
+
+Install the Blood toolchain (`blood`) and a C compiler (`clang`). If a feature
+or test requires changes from the public [s4wave/blood](https://github.com/s4wave/blood)
+fork before they land in an upstream release, build the fork from source using
+the upstream seed release pinned in `.github/release/seed.json`:
+
+```console
+git clone https://github.com/s4wave/blood.git
+cd blood
+blood build blood.drive.main -o blood-fork
+blood-fork build --std-store ./std-store
+```
+
+Prebuilt `s4wave/blood` CI artifacts (`blood-linux-x86_64`, `blood-linux-arm64`,
+`blood-macos-arm64`) are also available from the `fork.yml` workflow runs on
+[github.com/s4wave/blood/actions](https://github.com/s4wave/blood/actions).
+
+### Checking, testing and building
+
+Run workspace checks, linting, tests and the CLI build from the repository root:
+
+```console
+blood check
+blood lint
+blood test
+blood build cmd/dolly
+```
+
+These tests do not qualify Windows, the game, or rendered output. For camera or
+transport changes, describe the tested replay state and distinguish simulated
+checks from observations in the native game. Do not commit personal replays,
+diagnostic exports, recovery journals, credentials or build outputs.
 
 Keep the launcher restricted to its own development/insecure process and
 retain journaled gameinfo recovery. The bundled official unlocker has pinned
-provenance; do not replace it silently. Update `SOURCE_FILES.txt` when adding
-files that should be part of a source release.
+provenance; do not replace it silently.
 
 For bug reports, include the Dolly version, the action that failed and the
 relevant error text. Review diagnostics before posting them publicly: a local

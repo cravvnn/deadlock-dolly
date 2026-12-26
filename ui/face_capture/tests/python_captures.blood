@@ -1,0 +1,222 @@
+namespace dolly_ui.face_capture
+
+// The digests in this file come from the class FaceCaptureWindow in dolly/face_capture_ui.py.
+
+/// CAPTURE_RUNS has runs of the window. The steps are in the parity test beside it.
+priv const CAPTURE_RUNS: [CaptureRun; 80] = [
+    CaptureRun { steps: [], digest: 0xa35b3a0cd5b2cd54 },
+    CaptureRun { setup: CaptureSetup { scene: 1 }, steps: [], digest: 0x3dc49d96cca9fc86 },
+    CaptureRun { setup: CaptureSetup { scene: 2 }, steps: [], digest: 0x284201407b5ff5ff },
+    CaptureRun { setup: CaptureSetup { scene: 3 }, steps: [], digest: 0x7db4e61f2ea58850 },
+    CaptureRun { setup: CaptureSetup { ips: ["192.168.1.9"] }, steps: ["copy", "flag clip 0", "copy"], digest: 0xf87a1349f73f04c3 },
+    CaptureRun { setup: CaptureSetup { addon: "000" }, steps: [], digest: 0x68c5efc13d0f40ea },
+    CaptureRun { setup: CaptureSetup { addon: "101", rhubarb: true }, steps: [], digest: 0x77ccf7cdd3b88bf4 },
+    CaptureRun { setup: CaptureSetup { head: -3.0 }, steps: [], digest: 0x662c2a0b53713bf4 },
+    CaptureRun {
+        steps: [
+            "start", "poll", "wait 0.6", "poll", "lost 3", "poll", "wait 0.5", "poll", "packet 7", "poll", "poll", "wait 0.6", "poll", "wait 1", "poll", "calibrate",
+            "packet 12", "poll", "reset", "packet 13", "poll", "start", "calibrate", "reset", "poll",
+        ],
+        digest: 0x92052b468e6d0775,
+    },
+    CaptureRun { steps: ["flag listen 0", "start", "record", "flag listen 1", "set port 70000", "start", "copy", "start"], digest: 0x14204e1c6ecb18c7 },
+    CaptureRun {
+        steps: [
+            "source Webcam", "flag camera 0", "start", "flag camera 1", "set camera 3", "start", "poll", "picture 1", "poll", "picture 0", "packet 5", "poll",
+            "poll", "source VoiceClip", "problem Camera unplugged.", "poll", "poll", "start", "poll",
+        ],
+        digest: 0xaac2ae9a840e3d67,
+    },
+    CaptureRun {
+        steps: [
+            "start", "packet 0", "poll", "packet 1", "poll", "set live 0", "packet 2", "poll", "set live 1", "packet 3", "scene 3", "poll", "packet 4", "poll",
+            "scene 2", "packet 7", "poll", "packet 8", "poll",
+        ],
+        digest: 0x343ec035ad010c60,
+    },
+    CaptureRun { steps: ["record", "tick", "tick", "tick", "tick", "poll", "packet 3", "poll", "wait 2", "record", "poll"], digest: 0x462e46424453bff8 },
+    CaptureRun { steps: ["record", "tick", "record", "poll", "record", "start", "poll"], digest: 0xc6db0496c813f7ca },
+    CaptureRun { steps: ["record", "tick", "packet 3", "poll", "tick", "tick", "tick", "scene 1", "record"], digest: 0x8d3eb99ca0033375 },
+    CaptureRun { steps: ["set count 0", "record", "start"], digest: 0xe206d706173f6a26 },
+    CaptureRun { steps: ["set count 0", "set sync 0", "record", "record", "flag plays 0", "set sync 1", "record", "record"], digest: 0x8d6b887cceb49d14 },
+    CaptureRun { steps: ["set count 0", "head 3", "take 0 0", "record", "wait 5", "head 9", "record"], digest: 0xd5d8bfd78226741e },
+    CaptureRun { steps: ["set count 0", "head 3", "take 9 2", "record", "wait 5", "head 9", "record"], digest: 0x5b8fdd7d1c73a9d8 },
+    CaptureRun { steps: ["set count 0", "head 3", "take 9 2.0001", "record", "wait 5", "head 9", "record"], digest: 0x3eff3553a2084aff },
+    CaptureRun { steps: ["set count 0", "head 3", "take 9 0", "record", "wait 5", "head 9", "record"], digest: 0x332945560da6c10 },
+    CaptureRun { steps: ["set count 0", "head 3", "take 9 -0.001", "record", "wait 5", "head 9", "record"], digest: 0x6c37952f065dbf76 },
+    CaptureRun { steps: ["set count 0", "record", "keys 0", "record"], digest: 0x561bbc664165db8 },
+    CaptureRun { steps: ["set count 0", "record", "keys 0", "close"], digest: 0x823f7538a6a00212 },
+    CaptureRun { steps: ["set count 0", "record", "close"], digest: 0x1475cf61ca65dfc },
+    CaptureRun { steps: ["set count 0", "record", "scene 2", "close"], digest: 0xe822feb571b7e1b9 },
+    CaptureRun { steps: ["set count 0", "record", "scene 2", "record", "record", "scene 0", "refresh", "record", "record"], digest: 0x4457dc9ed34b8a12 },
+    CaptureRun { steps: ["record", "tick", "close"], digest: 0xaf5e47a9a62c1849 },
+    CaptureRun { steps: ["close"], digest: 0x9ff319ebb4bba6ae },
+    CaptureRun { steps: ["start", "close"], digest: 0xe656ede298fe7dac },
+    CaptureRun { setup: CaptureSetup { scene: 2 }, steps: ["record"], digest: 0x3936d7adb9c8b9f0 },
+    CaptureRun { steps: ["record", "tick", "tick", "tick", "scene 2", "refresh", "tick", "poll"], digest: 0xc697da2ae394b9c9 },
+    CaptureRun { steps: ["source Webcam", "set count 0", "record", "problem Lost.", "poll", "poll"], digest: 0xb8d4a4d3657de1da },
+    CaptureRun { steps: ["source Webcam", "record", "tick", "problem Lost.", "poll", "tick"], digest: 0xbcbcde10820846ee },
+    CaptureRun {
+        steps: [
+            "source VoiceClip", "start", "record", "set head 0", "set morphs 0", "record", "poll", "audio /t/line.wav 1.25", "poll", "wait 1", "poll", "timeline",
+            "analyzed ok", "audio -", "timeline", "poll", "wait 0.99", "poll", "wait 0.02", "poll",
+        ],
+        digest: 0x5ef28d38d9ce46fe,
+    },
+    CaptureRun {
+        steps: [
+            "source VoiceClip", "load /v/hello.wav", "analyzed ok", "start", "preview", "wait 0.5", "preview", "wait 1", "preview", "wait 0.4", "set head 0",
+            "preview", "set head 1", "set morphs 0", "preview", "set head 0", "preview", "wait 1", "preview", "preview",
+        ],
+        digest: 0x7b87b2f38ecf35e2,
+    },
+    CaptureRun {
+        steps: ["source VoiceClip", "load /v/hello.wav", "analyzed ok", "start", "preview", "start", "start", "preview", "record"],
+        digest: 0x2cbeaab1153b8e2,
+    },
+    CaptureRun {
+        steps: ["source VoiceClip", "load /v/hello.wav", "analyzed ok", "start", "wait 2", "preview", "wait 0.0001", "preview"],
+        digest: 0xcdc338257282e87e,
+    },
+    CaptureRun {
+        steps: ["source VoiceClip", "load /v/hello.wav", "analyzed ok", "start", "preview", "load /v/b.wav", "preview", "analyzed Bad file.", "start", "record"],
+        digest: 0xf0780f3b92a66da2,
+    },
+    CaptureRun {
+        steps: [
+            "source VoiceClip", "load /v/hello.wav", "analyzed ok", "set gain 2", "start", "preview", "start", "flag refine 0", "start", "set gain 1", "start",
+            "start", "record", "flag refine 1", "start", "start", "record",
+        ],
+        digest: 0xcc2855a005fd61c1,
+    },
+    CaptureRun {
+        steps: [
+            "source VoiceClip", "load /v/hello.wav", "analyzed ok", "set gain 1.23449", "start", "start", "set gain 1.2341", "start", "set smooth 45.04", "start",
+            "start",
+        ],
+        digest: 0x183bd0dc1941834f,
+    },
+    CaptureRun {
+        steps: [
+            "source VoiceClip", "load /v/hello.wav", "analyzed ok", "set blinks 0", "record", "set words x", "record", "set words ", "flag rhubarb 1",
+            "set analyzer Rhubarb", "analyzed ok", "record", "set words  x ", "record", "again", "analyzed ok", "pick /z/rh", "analyzed ok", "set analyzer BuiltIn",
+            "analyzed ok", "pick /y/rh",
+        ],
+        digest: 0xa514add90c44fbe7,
+    },
+    CaptureRun {
+        steps: [
+            "source VoiceClip", "load /v/hello.wav", "analyzed ok", "set analyzer Rhubarb", "start", "start", "pick /z/rh", "analyzed ok", "set analyzer Rhubarb",
+        ],
+        digest: 0x8f6e63311ddffa32,
+    },
+    CaptureRun { steps: ["source VoiceClip", "pick /z/rh", "set analyzer Rhubarb", "set analyzer BuiltIn", "again"], digest: 0xf0798c3568de5244 },
+    CaptureRun {
+        steps: ["source VoiceClip", "load /v/hello.wav", "analyzed ok", "set follow 0", "set start 3.5", "record", "set follow 1", "head 8", "record"],
+        digest: 0x4c55dac6e3e00c23,
+    },
+    CaptureRun {
+        steps: ["source VoiceClip", "load /v/hello.wav", "analyzed ok", "set follow 0", "set start x", "record", "set follow 1", "head 8", "record"],
+        digest: 0x30411f80711b7ea7,
+    },
+    CaptureRun {
+        steps: ["source VoiceClip", "load /v/hello.wav", "analyzed ok", "set follow 0", "set start ", "record", "set follow 1", "head 8", "record"],
+        digest: 0x94055b862eaea2e1,
+    },
+    CaptureRun {
+        steps: ["source VoiceClip", "load /v/hello.wav", "analyzed ok", "set follow 0", "set start  2 ", "record", "set follow 1", "head 8", "record"],
+        digest: 0xd364c5260a7db729,
+    },
+    CaptureRun {
+        steps: ["source VoiceClip", "load /v/hello.wav", "analyzed ok", "set follow 0", "set start inf", "record", "set follow 1", "head 8", "record"],
+        digest: 0x5045938373fce96,
+    },
+    CaptureRun {
+        steps: ["source VoiceClip", "load /v/hello.wav", "analyzed ok", "set follow 0", "set start nan", "record", "set follow 1", "head 8", "record"],
+        digest: 0x23adcb8e92d00838,
+    },
+    CaptureRun {
+        steps: ["source VoiceClip", "load /v/hello.wav", "analyzed ok", "set follow 0", "set start -1.5", "record", "set follow 1", "head 8", "record"],
+        digest: 0xcf01555f2459aab0,
+    },
+    CaptureRun {
+        steps: ["source VoiceClip", "load /v/hello.wav", "analyzed ok", "set follow 0", "set start 1e1", "record", "set follow 1", "head 8", "record"],
+        digest: 0x9bcb51a4025ce6f2,
+    },
+    CaptureRun {
+        steps: ["source VoiceClip", "load /v/hello.wav", "analyzed ok", "set follow 0", "set start .5", "record", "set follow 1", "head 8", "record"],
+        digest: 0x549bb9db59b3d5b0,
+    },
+    CaptureRun {
+        steps: ["source VoiceClip", "load /v/hello.wav", "analyzed ok", "set follow 0", "set start 5.", "record", "set follow 1", "head 8", "record"],
+        digest: 0x6a8203c7ef949816,
+    },
+    CaptureRun {
+        steps: ["source VoiceClip", "load /v/hello.wav", "analyzed ok", "set follow 0", "set start +2", "record", "set follow 1", "head 8", "record"],
+        digest: 0x34e17bee24fc5d2c,
+    },
+    CaptureRun {
+        steps: [
+            "source VoiceClip", "load /v/hello.wav", "analyzed ok", "set head 0", "record", "set head 1", "set morphs 0", "record", "set head 0", "record",
+            "set morphs 1", "keys 0", "record", "keys 3", "scene 3", "record", "record", "scene 2", "record", "record",
+        ],
+        digest: 0xa6fba7ba5d23ced6,
+    },
+    CaptureRun { steps: ["source VoiceClip", "clip 1", "load /v/z.wav", "analyzed ok", "start", "record"], digest: 0x10bcbafbf3d294f8 },
+    CaptureRun { steps: ["source VoiceClip", "load /v/1.wav", "load /v/2.wav", "late ok", "analyzed ok", "late Slow."], digest: 0x87c357de2ad9e94c },
+    CaptureRun {
+        steps: [
+            "load /v/1.wav", "analyzed ok", "source VoiceClip", "source LiveLink", "load /v/2.wav", "source VoiceClip", "analyzed ", "source LiveLink",
+            "load /v/3.wav", "analyzed Bad.", "source VoiceClip",
+        ],
+        digest: 0x65205f3984ee2708,
+    },
+    CaptureRun {
+        steps: [
+            "source VoiceClip", "audio /t/line.wav -0.5", "timeline", "clip 4", "analyzed ok", "record", "start", "preview", "set live 0", "wait 0.3", "preview",
+            "scene 2", "set live 1", "preview", "close",
+        ],
+        digest: 0xcdcc014d5cab3caa,
+    },
+    CaptureRun {
+        setup: CaptureSetup { addon: "010" },
+        steps: ["source Webcam", "install", "install", "installed ok", "addon 111", "install", "installed ok"],
+        digest: 0x5a938dd0d8281ee4,
+    },
+    CaptureRun {
+        setup: CaptureSetup { addon: "000" },
+        steps: ["source Webcam", "install", "installed ", "install", "installed Disk full.", "source LiveLink", "addon 111", "source Webcam"],
+        digest: 0x70c64cca0fea22b4,
+    },
+    CaptureRun {
+        setup: CaptureSetup { addon: "000" },
+        steps: ["source Webcam", "install", "source LiveLink", "source Webcam", "start", "installed ok"],
+        digest: 0xb6c9025a5fab5413,
+    },
+    CaptureRun {
+        steps: ["choose 1", "start", "packet 5", "poll", "choose 2", "packet 6", "poll", "scene 1", "refresh", "packet 7", "poll"],
+        digest: 0x172c67d60ff8fbe9,
+    },
+    CaptureRun { steps: ["start", "packet 7", "poll", "start", "start", "packet 7", "poll"], digest: 0x46496380e2b34204 },
+    CaptureRun {
+        steps: ["start", "packet 16", "poll", "packet 10", "poll", "packet 50", "poll", "wait 1", "poll", "wait 0.001", "poll"],
+        digest: 0xfc1acca65f1d8a56,
+    },
+    CaptureRun { steps: ["record", "tick", "tick", "scene 2", "refresh", "tick", "poll", "record"], digest: 0x2001f242b90291d1 },
+    CaptureRun { steps: ["set count 0", "take 9 0.1", "record", "record"], digest: 0xe415c60a7839eb16 },
+    CaptureRun { steps: ["start", "set smooth 150", "set smooth -20"], digest: 0xd89e3e62e49422f3 },
+    CaptureRun {
+        steps: ["source VoiceClip", "audio /t/line.wav 0", "timeline", "audio /t/line.wav 0.5", "timeline", "analyzed ok", "start", "audio -", "start"],
+        digest: 0x7ced84e5608543b,
+    },
+    CaptureRun { steps: ["set port 9000", "set camera 9000", "start", "start", "source Webcam", "start"], digest: 0x1fd3c12eb3578184 },
+    CaptureRun { steps: ["set port 0", "set camera 0", "start", "start", "source Webcam", "start"], digest: 0xd222f61932bd43fc },
+    CaptureRun { steps: ["set port 65536", "set camera 65536", "start", "start", "source Webcam", "start"], digest: 0xb9cedd8e96428e74 },
+    CaptureRun { steps: ["set port 65535", "set camera 65535", "start", "start", "source Webcam", "start"], digest: 0x9f0955c843a932e2 },
+    CaptureRun { steps: ["set port  12 ", "set camera  12 ", "start", "start", "source Webcam", "start"], digest: 0x90e0b2b1935af4d8 },
+    CaptureRun { steps: ["set port 1.5", "set camera 1.5", "start", "start", "source Webcam", "start"], digest: 0xf6a9a2806b8350b0 },
+    CaptureRun { steps: ["set port +7", "set camera +7", "start", "start", "source Webcam", "start"], digest: 0xa1992eafd547b7f0 },
+    CaptureRun { steps: ["set port ", "set camera ", "start", "start", "source Webcam", "start"], digest: 0x87909efd5298a6da },
+    CaptureRun { steps: ["set port 99999999999999999999", "start"], digest: 0x1a7337735029934c },
+    CaptureRun { steps: ["set port -99999999999999999999", "start"], digest: 0x49b869c25b25f45c },
+]

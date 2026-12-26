@@ -1,0 +1,124 @@
+namespace dolly_replay.microdemo
+
+/// Prepared holds the slow part of a seek.
+priv struct Prepared {
+    /// target is the match at the new tick.
+    priv target: Target,
+    /// template holds the fields that an entity message takes from the replay there, or none when the tick has no such message.
+    priv template: Option<Vec<u8>>,
+}
+
+/// prepare_target does the slow part of a seek to a tick. A tick outside the match stands for its first or last one.
+priv fn prepare_target<F: dolly_replay.index.ReplayFile>(
+    ix: dolly_replay.index.Index, mut file: F, mut cache: dolly_replay.index.Cache, tick: u32,
+) -> Prepared fails { DemoError } {
+    let target = load_target(ix, mut file, mut cache, tick)?
+    let template = template_at(ix, mut file, target.tick)?
+    Prepared { target, template }
+}
+
+/// seek_packet returns the packet that takes the client to another tick of the replay. In a jump the client does not interpolate moves.
+/// A full packet does not depend on the entities that the client holds, but on its string tables.
+/// It compares every entity and every string table entry of both ticks.
+priv fn seek_packet(mut w: Writer, ix: dolly_replay.index.Index, output_tick: u32, move prepared: Prepared, is_jump: bool, is_full: bool) -> Vec<u8> fails { DemoError } {
+    // The spawn groups come before the entities that need them.
+    let Prepared { target, template } = prepared
+    let before = client_handles(w, w.now.state, w.client_hidden)
+    let shift = shift_at(w, ix, output_tick, target.tick)
+    let server_tick = server_tick_at(w, output_tick)
+    w.template = template ?? default_template(w.now.state.count())
+    w.packet.add(dolly_replay.index.TICK, tick_message(w, ix, output_tick, true))
+    for message in groups_through(mut w.groups, ix.spawn_groups, target.tick, server_tick) { w.packet.add(message.kind, message.data) }
+
+    // Stop what the client shows and hears. The next packet creates the new particles.
+    replace_effects(mut w, ix, target.tick)?
+    let tables = table_messages(w, target.set, shift) catch { error => fail wire_fault(error, target.tick) }
+    send_tables(mut w, tables)?
+
+    // Change the entities.
+    prepare_client(mut w, ix, target.state, !is_full) catch { error => fail entity_fault(error, target.tick) }
+    let rules = client_rules(w, shift)
+    rules.is_jump = is_jump
+    let planned = if is_full { try plan_full(mut w, ix, target.state, rules) } else { try plan_change(mut w, ix, target.state, move rules, shift) }
+    let (ops, sleeps) = match move planned {
+        .Ok(plan) => plan,
+        .Err(error) => fail entity_fault(error, target.tick),
+    }
+    w.counts.jump_ops = ops.len()
+    w.shift_ticks = shift.ticks
+
+    // Remember what the client may still destroy.
+    w.client_mask = w.hide_mask
+    w.client_hidden = w.hidden.clone()
+    let after = client_handles(w, target.state, w.hidden)
+    for (index, serial) in before.entries() { if after.lookup(index) != .Some(serial) { note_gone(mut w.gone, index, serial, server_tick) } }
+    w.gone.last_seek = .Some(server_tick)
+
+    // The client shows the target now.
+    w.now = target
+    let message = frame_message(mut w, ix, output_tick, ops, shift, !is_full, sleeps)?
+    w.packet.add(dolly_replay.index.PACKET_ENTITIES, message)
+    finish_packet(mut w)
+}
+
+/// replace_effects removes the client's particles and sounds, and lets the next packet create the particles that show at a tick.
+priv fn replace_effects(mut w: Writer, ix: dolly_replay.index.Index, tick: u32) fails { DemoError } {
+    // Planning gives up every particle, so a changed filter has nothing left to remove afterwards.
+    let plan = w.particles.plan_seek(ix.particles, tick, tick_rate(w, ix), w.fx_filter) catch { error => fail wire_fault(error, tick) }
+    if std.mem.replace(mut w.purges_fx, false) { for message in w.particles.purge(w.fx_filter) { w.packet.add(dolly_replay.particles.KIND, message) } }
+    for message in plan.teardown { w.packet.add(dolly_replay.particles.KIND, message) }
+
+    // Stop the sounds.
+    let stops = w.sounds.teardown()
+    for message in stops { w.packet.add(dolly_replay.sounds.STOP, message) }
+    w.counts.jump_sounds = stops.len()
+    w.counts.jump_particles = plan.count
+
+    // Particles of the last seek that no packet has created yet are not needed any more.
+    plan.teardown.clear()
+    w.pending = plan.messages()
+}
+
+/// plan_full returns the entries and the dormant entities for a client that gets every entity again.
+priv fn plan_full(
+    mut w: Writer, ix: dolly_replay.index.Index, to: dolly_replay.entity.State, rules: dolly_replay.entity.Rules,
+) -> (Vec<dolly_replay.entity.Op>, Vec<Sleep>) fails { dolly_replay.entity.EntityError } {
+    let ops = dolly_replay.entity.full_frame_after(ix.signon.model, w.now.state, to, w.baselines.fields, rules, mut w.raised)?
+    let sleeps = visible_sleeps(to, w.hidden)
+    if !w.options.omits_sleeps { follow_full(mut w.dormants, sleeps) }
+    (ops, sleeps)
+}
+
+/// plan_change returns the entries and the dormant entities for a client that keeps the entities that both ticks have.
+priv fn plan_change(
+    mut w: Writer, ix: dolly_replay.index.Index, to: dolly_replay.entity.State, move rules: dolly_replay.entity.Rules, shift: dolly_replay.rebase.Shift,
+) -> (Vec<dolly_replay.entity.Op>, Vec<Sleep>) fails { dolly_replay.entity.EntityError } {
+    // A new shift also changes values that both ticks share. Going back to no shift is one too.
+    let is_moved = shift.ticks != w.shift_ticks
+    rules.resend_times = is_moved || shift.ticks != 0
+    rules.resend_pose = is_moved
+    if is_moved { rules.pose = .Some(shift) }
+    let ops = dolly_replay.entity.diff(ix.signon.model, w.now.state, to, w.baselines.fields, rules, w.raised)?.ops
+
+    // The client must not keep an entity that is hidden now, not even while it is dormant.
+    for at in 0..ops.len() {
+        if ops[at].action != .Leave { continue }
+        let is_hidden = if to.entities[ops[at].index.to_u64()] is .Some(entity) { w.hidden.contains(entity.class) } else { false }
+        if is_hidden { ops[at].action = .Delete }
+    }
+
+    // Follow the counters and the dormant entities.
+    if rules.is_jump { w.raised.follow_jump(ix.signon.model, ops) } else { w.raised.follow(ops) }
+    let sleeps = follow_seek(mut w.dormants, ops, w.now.state, to, w.hidden)
+    (ops, sleeps)
+}
+
+/// client_handles returns the serial of each entity that the client holds when it shows a state, by index.
+priv fn client_handles(w: Writer, state: dolly_replay.entity.State, hidden: Set<u32>) -> Map<u32, u32> {
+    let handles = Map.new<u32, u32>()
+    for at in 0..state.entities.len() {
+        if state.entities[at] is .Some(entity) && entity.is_active && !hidden.contains(entity.class) { handles.insert(at.to_u32(), entity.serial) }
+    }
+    for (index, kept) in w.dormants.held.entries() { if kept is .Some(sleeper) { handles.insert(index, sleeper.serial) } }
+    handles
+}

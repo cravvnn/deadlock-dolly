@@ -1,0 +1,211 @@
+/// Startup Deadlock installation discovery, replay folder scanning, and live bridge polling helpers.
+namespace dolly_app
+
+/// MAX_DISCOVERED_REPLAYS caps the number of real .dem entries populated into the Replay Library at startup.
+pub const MAX_DISCOVERED_REPLAYS: u64 = 32
+
+/// BRIDGE_POLL_INTERVAL_FRAMES controls how often run_desktop_live polls the shared-memory bridge (~500 ms at 60 Hz).
+pub const BRIDGE_POLL_INTERVAL_FRAMES: u64 = 30
+
+/// DEFAULT_BRIDGE_TOKEN names the default Deadlock Dolly Win32 shared-memory mapping token.
+pub const DEFAULT_BRIDGE_TOKEN: str = "default"
+
+/// DiscoveredReplays holds the detected Deadlock game directory, replay folder, and scanned .dem entries.
+@derive(Eq)
+pub struct DiscoveredReplays {
+    /// game_dir is the detected Deadlock `game` directory, or empty when none was found.
+    pub game_dir: str = ""
+    /// replays_dir is the scanned `citadel/replays` directory, or empty when none was found.
+    pub replays_dir: str = ""
+    /// entries holds up to MAX_DISCOVERED_REPLAYS real ReplayEntry values sorted by recency.
+    pub entries: Vec<dolly_ui.pages.library.ReplayEntry> = []
+}
+
+/// candidate_game_dirs returns Deadlock install paths to probe in priority order.
+pub fn candidate_game_dirs(configured: str, env_dir: str) -> Vec<str> {
+    // Prefer explicit configuration and DEADLOCK_DIR before default Steam and Proton paths.
+    let out: Vec<str> = []
+    if !std.text.trim(configured).is_empty() { out.push(std.text.trim(configured)) }
+    if !std.text.trim(env_dir).is_empty() { out.push(std.text.trim(env_dir)) }
+    out.push("Z:\\mnt\\persist\\steam\\steamapps\\common\\Deadlock\\game")
+    out.push("C:\\Program Files (x86)\\Steam\\steamapps\\common\\Deadlock\\game")
+    out.push("/mnt/persist/steam/steamapps/common/Deadlock/game")
+    out
+}
+
+/// is_dir_path reports whether path exists and is a directory via std.sys.Fs.stat.
+priv fn is_dir_path(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    match (try std.sys.Fs.stat(path)).ok() {
+        .Some(st) => st.kind is std.sys.FileKind.Dir,
+        .None => false,
+    }
+}
+
+/// is_dem_filename reports whether name ends with `.dem` ignoring ASCII case.
+priv fn is_dem_filename(name: str) -> bool {
+    std.text.lower(name).ends_with(".dem")
+}
+
+/// replay_sub_path joins folder and child using the parent folder's separator style.
+priv fn replay_sub_path(folder: str, child: str) -> str {
+    if folder.is_empty() { return child.clone() }
+    if folder.ends_with("/") || folder.ends_with("\\") { return "$folder$child" }
+    let sep = if folder.contains("\\") && !folder.contains("/") { "\\" } else { "/" }
+    "$folder$sep$child"
+}
+
+/// scan_dem_folder collects `.dem` files directly inside folder, tagging modified_label with tag.
+priv fn scan_dem_folder(
+    folder: str,
+    tag: str,
+    mut out: Vec<dolly_ui.pages.library.ReplayEntry>,
+) needs { std.sys.Fs } {
+    // Enumerate entries and stat each `.dem` candidate without failing on unreadable items.
+    let .Some(entries) = (try std.sys.Fs.list(folder)).ok() else { return }
+    for entry in entries {
+        if out.len() >= MAX_DISCOVERED_REPLAYS { return }
+        if !is_dem_filename(entry.name) { continue }
+        let full = replay_sub_path(folder, entry.name)
+        let .Some(st) = (try std.sys.Fs.stat(full)).ok() else { continue }
+        if !(st.kind is std.sys.FileKind.File) { continue }
+        let mb_text = "${fmt1(st.len.to_f64() / 1_048_576.0)} MB"
+        let label = if tag.is_empty() { mb_text } else { "$tag · $mb_text" }
+        out.push(dolly_ui.pages.library.ReplayEntry {
+            path: full,
+            name: entry.name.clone(),
+            size_bytes: st.len,
+            modified_ns: st.modified.ns,
+            modified_label: label,
+            workspace: "",
+            is_live: false,
+            needs_repair: false,
+        })
+    }
+}
+
+/// find_replays_dir resolves `<game>/citadel/replays` for a candidate Deadlock game folder.
+priv fn find_replays_dir(game_dir: str) -> str needs { std.sys.Fs } {
+    let direct = replay_sub_path(replay_sub_path(game_dir, "citadel"), "replays")
+    if is_dir_path(direct) { return direct }
+    ""
+}
+
+/// discover_deadlock_replays locates a Deadlock installation and scans `citadel/replays` plus 1 subdir level.
+pub fn discover_deadlock_replays(configured_game_dir: str) -> DiscoveredReplays needs { std.sys.Env, std.sys.Fs } {
+    // Resolve candidate game directories checking explicit config, DEADLOCK_DIR, and default paths.
+    let env_dir = std.sys.Env.var("DEADLOCK_DIR") ?? ""
+    let candidates = candidate_game_dirs(configured_game_dir, env_dir)
+    let found_game = ""
+    let found_replays = ""
+    for cand in candidates {
+        if !is_dir_path(cand) { continue }
+        if found_game.is_empty() { found_game = cand.clone() }
+        let rep = find_replays_dir(cand)
+        if !rep.is_empty() {
+            found_game = cand.clone()
+            found_replays = rep
+            break
+        }
+    }
+
+    // Stop early when no replays directory exists on disk.
+    if found_replays.is_empty() {
+        return DiscoveredReplays { game_dir: found_game, replays_dir: "", entries: [] }
+    }
+
+    // Scan top-level `.dem` files first, then one level of subdirectories such as `clipdive/`.
+    let entries: Vec<dolly_ui.pages.library.ReplayEntry> = []
+    scan_dem_folder(found_replays, "replays", mut entries)
+    if entries.len() < MAX_DISCOVERED_REPLAYS {
+        if (try std.sys.Fs.list(found_replays)).ok() is .Some(items) {
+            for item in items {
+                if entries.len() >= MAX_DISCOVERED_REPLAYS { break }
+                let sub = replay_sub_path(found_replays, item.name)
+                if is_dir_path(sub) {
+                    scan_dem_folder(sub, item.name.clone(), mut entries)
+                }
+            }
+        }
+    }
+    DiscoveredReplays { game_dir: found_game, replays_dir: found_replays, entries }
+}
+
+/// apply_discovered_replays populates LibraryPage and settings paths when real Deadlock replays are found.
+/// Returns true when real `.dem` files replaced the fallback sample rows.
+pub fn apply_discovered_replays(mut s: DollyAppState, found: DiscoveredReplays) -> bool {
+    // Always record a detected Deadlock game directory so StartSession uses the real path.
+    if !found.game_dir.is_empty() {
+        s.host_cfg.game_dir = found.game_dir.clone()
+        let _ = s.settings.dispatch(.SetGamePath(found.game_dir.clone()))
+    }
+    if found.entries.is_empty() { return false }
+
+    // Replace sample rows with discovered `.dem` files and select the first real path.
+    let first_path = found.entries[0].path.clone()
+    let count = found.entries.len()
+    s.library.set_entries(found.entries)
+    s.library.demo_path = first_path
+    s.settings.replay_folder = found.replays_dir.clone()
+    s.library.set_workspace("$count real replay(s) found", [])
+    s.shell.status_text = "Found $count Deadlock replay(s)."
+    true
+}
+
+/// probe_bridge_file performs a non-blocking check against an existing shm file without creating it.
+pub fn probe_bridge_file(fallback_path: str) -> (bool, str) needs { std.sys.Fs } {
+    if !fallback_path.is_empty() && ((try std.sys.Fs.exists(fallback_path)).ok() ?? false) {
+        if (try dolly_host.bridge.open_shm_block(fallback_path, 4096)) is .Ok(owner) {
+            let magic = owner.memory.atomic_word(0)
+            let _ = (try dolly_host.bridge.ShmOwner.close(move owner)).ok()
+            return (true, "Connected (shm file, header=$magic)")
+        }
+    }
+    (false, "Offline")
+}
+
+/// probe_bridge_status tries dolly_host.bridge.open_named_mapping first, then an existing fallback file.
+pub fn probe_bridge_status(
+    mapping_name: str,
+    fallback_path: str,
+) -> (bool, str) needs { std.sys.Fs, dolly_host.bridge.Win32ShmSys } {
+    // Only call open_named_mapping when a Win32 handle exists or the fallback file already exists.
+    let handle = dolly_host.bridge.win32_shm_open(mapping_name, dolly_host.bridge.NATIVE_MAPPING_BYTES)
+    if handle > 0 {
+        let _ = dolly_host.bridge.win32_shm_close(handle)
+        if !fallback_path.is_empty() && ((try std.sys.Fs.exists(fallback_path)).ok() ?? false) {
+            if (try dolly_host.bridge.open_named_mapping(mapping_name, fallback_path, dolly_host.bridge.NATIVE_MAPPING_BYTES)) is .Ok(owner) {
+                let magic = owner.memory.atomic_word(0)
+                let _ = (try dolly_host.bridge.ShmOwner.close_named(move owner)).ok()
+                return (true, "Connected (named shm, header=$magic)")
+            }
+        }
+        return (true, "Connected (named shm)")
+    }
+    probe_bridge_file(fallback_path)
+}
+
+/// poll_bridge_live_once updates DollyAppState.bridge_status using an existing fallback shm file.
+/// Returns true when the displayed bridge status changed and the UI should redraw.
+pub fn poll_bridge_live_once(
+    mut s: DollyAppState,
+    fallback_path: str,
+) -> bool needs { std.sys.Fs } {
+    let (_, next_status) = probe_bridge_file(fallback_path)
+    if s.bridge_status == next_status { return false }
+    s.bridge_status = next_status
+    true
+}
+
+/// poll_bridge_named_once updates DollyAppState.bridge_status via Win32 named mapping or fallback file.
+/// Returns true when the displayed bridge status changed and the UI should redraw.
+pub fn poll_bridge_named_once(
+    mut s: DollyAppState,
+    mapping_name: str,
+    fallback_path: str,
+) -> bool needs { std.sys.Fs, dolly_host.bridge.Win32ShmSys } {
+    let (_, next_status) = probe_bridge_status(mapping_name, fallback_path)
+    if s.bridge_status == next_status { return false }
+    s.bridge_status = next_status
+    true
+}

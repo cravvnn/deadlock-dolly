@@ -1,0 +1,69 @@
+namespace dolly_core.cli_render
+
+/// ExitCode is how a render command ends.
+@derive(Copy, Eq)
+pub enum ExitCode {
+    /// Success means that every item is done, or that the inputs are fine.
+    Success,
+    /// Usage means that the command line does not make sense.
+    Usage,
+    /// Validation means that a queue, a shot or a setting was refused.
+    Validation,
+    /// Runtime means that an item failed.
+    Runtime,
+    /// Interrupted means that the user stopped the command.
+    Interrupted,
+}
+
+/// number returns the exit code of the process. Scripts depend on these numbers.
+pub fn ExitCode.number(code: ExitCode) -> u8 {
+    match code {
+        .Success => 0,
+        .Usage => 2,
+        .Validation => 3,
+        .Runtime => 4,
+        .Interrupted => 130,
+    }
+}
+
+/// CliUsageError says why a command line does not make sense.
+@derive(Eq)
+pub struct CliUsageError {
+    /// message is the text for the user.
+    pub message: str,
+}
+
+/// ValidationError says why a queue, a shot or a setting was refused.
+@derive(Eq)
+pub struct ValidationError {
+    /// code names the problem for scripts, such as "shot_not_found".
+    pub code: str,
+    /// message is the text for the user.
+    pub message: str,
+    /// path is the file with the problem, or empty text.
+    pub path: str = "",
+    /// item_id is the item with the problem, or empty text.
+    pub item_id: str = "",
+}
+
+/// Interrupted means that the user stopped the command before it had checked every shot.
+@derive(Copy, Eq)
+pub struct Interrupted {}
+
+/// usage returns the error for a command line.
+priv fn usage(message: str) -> CliUsageError { CliUsageError { message: message.clone() } }
+
+/// has_control says whether text holds ASCII control characters, which no path or name may have.
+priv fn has_control(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < 32 || text.byte(i) == 127 { return true } }
+    false
+}
+
+/// is_blank says whether text holds nothing but spaces.
+priv fn is_blank(text: str) -> bool { std.text.trim(text).is_empty() }
+
+/// numbered returns a name with a number of at least three digits, such as "shot-001".
+priv fn numbered(prefix: str, number: u64) -> str {
+    let zeros = if number < 10 { "00" } else if number < 100 { "0" } else { "" }
+    "$prefix-$zeros$number"
+}

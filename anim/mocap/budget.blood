@@ -1,0 +1,155 @@
+namespace dolly_anim.mocap
+
+/// ROOT_CHANNELS is the number of channels of the root offset.
+priv const ROOT_CHANNELS: u64 = 3
+
+/// Budget is the room that a timeline has for new pose keys.
+@derive(Copy, Eq)
+pub struct Budget {
+    /// keys is the most pose keys.
+    pub keys: u64 = dolly_anim.timeline.MAX_POSE_KEYS,
+    /// rows is the most rows that the keys may need together.
+    pub rows: u64 = dolly_anim.timeline.MAX_POSE_ROWS,
+}
+
+/// RetargetedKey is a pose of the character at one time.
+@derive(Eq)
+pub struct RetargetedKey {
+    /// time is the time from the start of the clip in seconds.
+    pub time: f64,
+    /// pose holds the bones that differ from their rest rotation and the root offset.
+    pub pose: dolly_anim.rig.Pose,
+    /// foot_z is the height of the lowest foot joint before the floor lifted it, or none when the skeleton has no feet.
+    pub foot_z: Option<f64> = .None,
+}
+
+/// Motion is a list of keys as numbers, so that keys can be compared quickly.
+priv struct Motion {
+    /// times holds the time of each key.
+    priv times: Vec<f64> = [],
+    /// width is the count of numbers in a key.
+    priv width: u64,
+    /// numbers holds the root offset and the angles of every bone, key after key.
+    priv numbers: Vec<f64> = [],
+}
+
+/// motion_of returns the numbers of some keys. A bone that a key leaves out has zeros.
+priv fn motion_of(keys: [RetargetedKey]) -> Motion {
+    // Give each bone its place.
+    let places: std.Map<u32, u64> = std.Map.new()
+    for key in keys {
+        for bone in key.pose.bones {
+            if !places.contains(bone.key.to_bits()) { places.insert(bone.key.to_bits(), ROOT_CHANNELS + places.len() * 3) }
+        }
+    }
+
+    // Write the numbers of each key.
+    let out = Motion { width: ROOT_CHANNELS + places.len() * 3 }
+    for key in keys {
+        let start = out.numbers.len()
+        out.times.push(key.time)
+        for _ in 0..out.width { out.numbers.push(0.0) }
+        let at = key.pose.root.position
+        out.set(start, [at.x, at.y, at.z])
+        for bone in key.pose.bones {
+            if places.lookup(bone.key.to_bits()) is .Some(place) { out.set(start + place, [bone.angles.pitch, bone.angles.yaw, bone.angles.roll]) }
+        }
+    }
+    out
+}
+
+/// set writes three numbers.
+priv fn Motion.set(mut motion: Motion, at: u64, values: [f64; 3]) {
+    for offset in 0..3 { motion.numbers[at + offset] = values[offset] }
+}
+
+/// miss returns the largest difference between a key and the blend of the keys at both ends, in degrees or units.
+priv fn Motion.miss(motion: Motion, low: u64, high: u64, key: u64) -> f64 {
+    // Find how far the key lies between the ends.
+    let span = motion.times[high] - motion.times[low]
+    let part = if span > 1e-9 { (motion.times[key] - motion.times[low]) / span } else { 0.0 }
+
+    // Compare each number.
+    let worst = 0.0f64
+    let (a, b, c) = (low * motion.width, high * motion.width, key * motion.width)
+    for at in 0..motion.width {
+        let from = motion.numbers[a + at]
+        let miss = (motion.numbers[c + at] - (from + (motion.numbers[b + at] - from) * part)).abs()
+        if miss > worst { worst = miss }
+    }
+    worst
+}
+
+/// needed_keys returns the keys that must stay so that blending between them misses no other by more than a tolerance. It splits each range
+/// at its worst key, as the Ramer-Douglas-Peucker algorithm does.
+priv fn Motion.needed_keys(motion: Motion, tolerance: f64) -> Vec<u64> {
+    // Keep everything when there is nothing to drop.
+    let count = motion.times.len()
+    if count <= 2 || tolerance <= 0.0 { return [at for at in 0..count] }
+
+    // Split the ranges.
+    let keeps: Vec<bool> = [at == 0 || at == count - 1 for at in 0..count]
+    let ranges: Vec<(u64, u64)> = [(0, count - 1)]
+    while !ranges.is_empty() {
+        let (low, high) = ranges[ranges.len() - 1]
+        ranges.truncate(ranges.len() - 1)
+        let (worst, split) = (tolerance, low)
+        for at in low + 1..high {
+            let miss = motion.miss(low, high, at)
+            if !(miss > worst) { continue }
+            worst = miss
+            split = at
+        }
+        if split == low { continue }
+        keeps[split] = true
+        ranges.push((low, split))
+        ranges.push((split, high))
+    }
+    [at for at in 0..count if keeps[at]]
+}
+
+/// fits reports whether some of the keys stay within the budget, given the rows of each key.
+priv fn Budget.fits(budget: Budget, kept: [u64], rows: [u64]) -> bool {
+    let total = 0u64
+    for at in kept { total += rows[at] }
+    kept.len() <= budget.keys && total <= budget.rows
+}
+
+/// chosen_keys returns the keys to keep within a budget: those the tolerance needs, or those of the smallest larger tolerance that fits, or
+/// evenly spaced ones when no tolerance does. The list is empty when not even the first key fits.
+priv fn chosen_keys(keys: [RetargetedKey], rows: [u64], budget: Budget, tolerance: f64) -> Vec<u64> {
+    // Try the tolerance itself.
+    if keys.len() == 0 { return [] }
+    let motion = motion_of(keys)
+    let start = if tolerance > 0.0 { tolerance } else { 0.0 }
+    let kept = motion.needed_keys(start)
+    if budget.fits(kept, rows) { return kept }
+
+    // Double it until the keys fit, then narrow it down.
+    let low = std.num.max(start, 0.25f64)
+    let high = low
+    while high < 720.0 {
+        high *= 2.0
+        kept = motion.needed_keys(high)
+        if !budget.fits(kept, rows) { continue }
+        for _ in 0..10 {
+            let middle = 0.5 * (low + high)
+            let fewer = motion.needed_keys(middle)
+            if budget.fits(fewer, rows) {
+                kept = fewer
+                high = middle
+            } else {
+                low = middle
+            }
+        }
+        return kept
+    }
+
+    // Space the keys evenly.
+    let largest = 1u64
+    for count in rows { largest = std.num.max(largest, count) }
+    let count = std.num.min(std.num.min(budget.keys, keys.len()), std.num.max(1u64, budget.rows / largest))
+    if count == 1 { return if budget.fits([0], rows) { [0] } else { [] } }
+    let step = (keys.len() - 1).to_f64() / (count - 1).to_f64()
+    [std.f64.round_ties_even(at.to_f64() * step).to_u64() for at in 0..count]
+}

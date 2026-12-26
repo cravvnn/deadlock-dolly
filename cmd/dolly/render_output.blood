@@ -1,0 +1,20 @@
+namespace dolly
+
+/// CaptureRenderOutput collects JSONL render events using a fixed wall clock timestamp.
+pub struct CaptureRenderOutput {
+    /// lines stores each emitted JSON event line without its trailing newline.
+    pub lines: Vec<str> = [],
+    /// now stores the UTC timestamp attached to emitted events.
+    pub now: str,
+}
+
+impl dolly_core.cli_render.RenderOutput for CaptureRenderOutput {
+    /// write_line appends one event line to lines.
+    fn write_line(mut out: Self, line: str) fails { dolly_core.cli_render.OutputLost } { out.lines.push(line.clone()) }
+
+    /// now_utc returns the timestamp captured when output started.
+    fn now_utc(mut out: Self) -> str { out.now.clone() }
+
+    /// clock_seconds returns zero for single pass offline validation.
+    fn clock_seconds(mut _out: Self) -> f64 { 0.0 }
+}

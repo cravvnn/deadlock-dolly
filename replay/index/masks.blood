@@ -1,0 +1,51 @@
+namespace dolly_replay.index
+
+/// STRIP is the hide mask bit for entities that a viewer of a replay never needs, such as triggers.
+pub const STRIP: u8 = 1
+
+/// TROOPER is the bit for the troopers of both teams.
+pub const TROOPER: u8 = 2
+
+/// NEUTRAL is the bit for neutral creatures.
+pub const NEUTRAL: u8 = 4
+
+/// SOUL_ORB is the bit for the souls that players shoot.
+pub const SOUL_ORB: u8 = 8
+
+/// STRIP_CLASSES holds the classes with the STRIP bit. Every class whose name starts with CTrigger has it too.
+priv const STRIP_CLASSES: [str; 8] = [
+    "CCitadelObserverPawn", "CCitadelTrooperMinimap", "CCitadelTunnelTrigger", "CTriggerInvisVolume", "CCitadelTriggerNoPortals",
+    "CCitadelCatapultTrigger", "CTriggerPassthroughFakeWall", "CCitadelClimbRopeTrigger",
+]
+
+/// PRESERVE_PREFIXES holds how the names of classes start that the client must always have.
+priv const PRESERVE_PREFIXES: [str; 7] = [
+    "CEnvCombinedLightProbeVolume", "CEnvVolumetricFogVolume", "CEnvVolumetricFogController", "CCitadelPlayerController", "CCitadelTeam",
+    "CCitadelGameRulesProxy", "CWorld",
+]
+
+/// mask_for returns the hide mask bits of a class. A class with dolly_replay.stream.PRESERVED is never hidden.
+pub fn mask_for(name: str) -> u8 {
+    // A preserved class is never stripped.
+    let mask: u8 = 0
+    for prefix in PRESERVE_PREFIXES { if name.starts_with(prefix) { mask = dolly_replay.stream.PRESERVED } }
+    if mask == 0 {
+        if name.starts_with("CTrigger") { mask = STRIP }
+        for class in STRIP_CLASSES { if name == class { mask = STRIP } }
+    }
+
+    // A class belongs to one group at most. Neutral creatures use a name like the troopers.
+    if name.starts_with("CNPC_Trooper") && name != "CNPC_TrooperNeutral" { return mask | TROOPER }
+    if name == "CNPC_TrooperNeutral" || name.starts_with("CNPC_Neutral") { return mask | NEUTRAL }
+    if name == "CItemXP" { mask | SOUL_ORB } else { mask }
+}
+
+/// hidden_classes returns the classes that a hide mask hides, as dolly_replay.entity.Rules wants them.
+pub fn hidden_classes(schema: dolly_replay.s2.Schema, mask: u8) -> Set<u32> {
+    let hidden = Set.new<u32>()
+    for (number, class) in schema.classes.entries() {
+        let bits = mask_for(class.name)
+        if bits & mask != 0 && bits & dolly_replay.stream.PRESERVED == 0 { hidden.insert(number) }
+    }
+    hidden
+}

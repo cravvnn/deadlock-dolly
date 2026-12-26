@@ -1,0 +1,156 @@
+namespace dolly_bridge
+
+/// BITRATE_CHOICES is what Dolly says about the bitrate of a video.
+priv const BITRATE_CHOICES: str = "Video bitrate must be 10, 20, or 40 Mbps."
+/// EXPORT_PASSES is the number of render passes that are on or off.
+priv const EXPORT_PASSES: i64 = 6
+
+/// VideoSource says whose view a video shows.
+@derive(Copy, Eq)
+pub struct VideoSource {
+    /// is_player_view is true for the view of a player, and false for the path of the camera.
+    pub is_player_view: bool = false,
+    /// seconds is the length of a video from a player's view, from 0.1 to 120. It stays while the source is the path.
+    pub seconds: f64 = 10.0,
+}
+
+/// route_export handles the actions for the settings of a video. It returns false for other actions.
+priv fn route_export<H: EditorHost>(mut host: H, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // The source is not a part of the export settings.
+    let value = event.value
+    if action == "set_video_source" || action == "set_pov_duration" {
+        let source = host.video_source()
+        if action == "set_video_source" { source.is_player_view = need_switch(value, "Unknown video camera source")? } else {
+            source.seconds = need_number(value, 0.1, 120.0, "POV duration must be between 0.1 and 120 seconds")?
+        }
+        host.set_video_source(source)
+        host.publish_editor()
+        return true
+    }
+
+    // Every other action changes one setting, and some settings need another one.
+    let export = host.export_settings()
+    if action == "set_video_aov" { set_pass(mut export, value)? } else if !set_export(mut export, action, value)? && !set_layer(mut export, action, value)? {
+        if action != "set_video_sfx_ref" { return false }
+        export.sfx_reference = need_switch(value, "Reference SFX export must be on or off.")?
+        if !host.editor_activity().is_on_stage { fail refused("Reference SFX export belongs to Stage takes.") }
+    }
+    host.set_export_settings(export)
+    host.publish_editor()
+    true
+}
+
+/// export_whole returns a whole number, or says what is wrong.
+priv fn export_whole(value: f64) -> f64 fails { BridgeError } {
+    if !value.is_finite() { fail refused("Export option must be a finite number") }
+    if !is_whole(value) { fail refused("Export option must be a whole number") }
+    value
+}
+
+/// is_choice reports whether a number is one of a few.
+priv fn is_choice(value: f64, choices: [f64]) -> bool { choices.any({ choice => choice == value }) }
+
+/// set_export changes how a video is made. It returns false for other actions.
+priv fn set_export(mut export: ExportConfig, action: str, value: f64) -> bool fails { BridgeError } {
+    match action {
+        "set_video_fps" => {
+            if !is_choice(export_whole(value)?, [30.0, 60.0, 120.0, 300.0, 600.0]) { fail refused("Video FPS must be 30, 60, 120, 300, or 600.") }
+            export.fps = value.to_u32()
+        },
+        "set_video_bitrate" => {
+            if !is_choice(export_whole(value)?, [10.0, 20.0, 40.0]) { fail refused(BITRATE_CHOICES) }
+            export.bitrate_mbps = value.to_u32()
+        },
+        "set_video_encoder" => export.encoder = need_whole(export_whole(value)?, 0, 10, "Unknown video encoder.")?.to_u32(),
+        "set_video_speed" => export.speed = need_number(value, 0.05, 4.0, "Export speed must be between 0.05 and 4.")?,
+        "set_video_fixed_step" => export.is_fixed_step = value != 0.0,
+        "set_video_shutter_samples" => {
+            if !is_choice(value, [1.0, 4.0, 8.0, 16.0, 32.0]) { fail refused("Motion blur samples must be Off, 4, 8, 16 or 32.") }
+            export.shutter_samples = value.to_u32()
+        },
+        "set_video_shutter_angle" => {
+            if !is_choice(value, [90.0, 180.0, 360.0]) { fail refused("Shutter angle must be 90, 180 or 360 degrees.") }
+            export.shutter_angle = value.to_u32()
+        },
+        "set_video_depth" => {
+            // The depth of a frame must belong to exactly that frame.
+            let is_on = need_switch(value, "Depth master must be on or off.")?
+            if !is_on { export.depth = .Off } else if export.depth == .Off { export.depth = .Master }
+            if is_on { export.is_fixed_step = true }
+        },
+        "set_video_depth_exr" => {
+            // The files belong to the depth video.
+            let is_on = need_switch(value, "Depth EXR sequence must be on or off.")?
+            if export.depth != .Off { export.depth = if is_on { .MasterAndExr } else { .Master } }
+        },
+        "set_video_ae_camera" => export.ae_camera = need_switch(value, "After Effects camera export must be on or off.")?,
+        "set_video_usd_camera" => export.usd_camera = need_switch(value, "USD camera export must be on or off.")?,
+        _ => return false,
+    }
+    true
+}
+
+/// set_layer chooses whether a layer gets its own video. It returns false for other actions.
+priv fn set_layer(mut export: ExportConfig, action: str, value: f64) -> bool fails { BridgeError } {
+    // The list has the order of the fields below.
+    let actions = ["set_video_layer_world", "set_video_layer_players", "set_video_layer_effects", "set_video_layer_sky", "set_video_clean_world_plate"]
+    let layer = actions.find_index({ name => name == action }) ?? { return false }
+    let is_on = need_switch(value, "Video layer must be on or off.")?
+    match layer {
+        0 => export.layer_world = is_on,
+        1 => export.layer_players = is_on,
+        2 => export.layer_effects = is_on,
+        3 => export.layer_sky = is_on,
+        _ => export.clean_world_plate = is_on,
+    }
+    settle_layers(mut export)
+    true
+}
+
+/// settle_layers keeps the settings of the layers together after a change.
+priv fn settle_layers(mut export: ExportConfig) {
+    // The videos of the layers must show the same moments, which only fixed steps guarantee.
+    let passes = export.passes
+    let has_layer = export.layer_world || export.layer_players || export.layer_effects || export.layer_sky
+    let has_pass = passes.players_hdr || passes.emission || passes.shadows || passes.normals != .Off
+    if has_layer || has_pass { export.is_fixed_step = true }
+
+    // The clean world is a kind of the world layer.
+    if !export.layer_world { export.clean_world_plate = false }
+}
+
+/// set_pass changes a render pass. The number holds the pass above its lowest eight bits and the choice in them.
+priv fn set_pass(mut export: ExportConfig, value: f64) fails { BridgeError } {
+    // The last two passes have three choices.
+    let packed = need_whole(value, 0, (EXPORT_PASSES + 2) * 256 - 1, "Invalid Cinema HDR AOV setting.")?
+    let (pass, choice) = (packed / 256, packed % 256)
+    if pass == EXPORT_PASSES {
+        if choice > 2 { fail refused("Invalid AOV normal mode.") }
+        let modes: [NormalExport; 3] = [.Off, .World, .Geometric]
+        export.passes.normals = modes[choice.to_u64()]
+        return settle_layers(mut export)
+    }
+    if pass > EXPORT_PASSES {
+        if choice > 2 { fail refused("Invalid AOV EXR compression.") }
+        let kinds: [ExrCompression; 3] = [.Zip, .Zips, .Uncompressed]
+        export.passes.compression = kinds[choice.to_u64()]
+        return settle_layers(mut export)
+    }
+
+    // The others are switches.
+    if choice > 1 { fail refused("AOV switch must be on or off.") }
+    let is_on = choice == 1
+    match pass {
+        0 => export.passes.beauty_hdr = is_on,
+        1 => export.passes.players_hdr = is_on,
+        2 => export.passes.emission = is_on,
+        3 => {
+            // The shading in corners is a part of the shadows.
+            export.passes.shadows = is_on
+            if !is_on { export.passes.shadow_ao = false }
+        },
+        4 => export.passes.shadow_ao = is_on,
+        _ => export.passes.multipart = is_on,
+    }
+    settle_layers(mut export)
+}

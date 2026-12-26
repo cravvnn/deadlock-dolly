@@ -1,0 +1,68 @@
+namespace dolly_camera
+
+/// ae_point writes a place relative to the first camera, in After Effects axes.
+priv fn ae_point(position: Vec3, origin: Vec3) -> Vec<str> {
+    let point = to_ae(position).minus(origin)
+    [export_number(point.x), export_number(point.y), export_number(point.z)]
+}
+
+/// ae_marker writes the number, the time and the place of a key.
+priv fn ae_marker(marker: KeyMarker, origin: Vec3) -> str {
+    let place = ae_point(marker.position, origin)
+    script_list(["${marker.number}", export_number(marker.time), place[0].clone(), place[1].clone(), place[2].clone()])
+}
+
+/// ae_data writes the variables that hold the camera of every frame.
+priv fn ae_data(take: CameraTake, dof: DepthOfField) -> str {
+    // Write each column of the take.
+    let origin = to_ae(take.frames[0].position)
+    let numbers = script_list(["${frame.frame}" for frame in take.frames])
+    let positions = script_list([script_list(ae_point(frame.position, origin)) for frame in take.frames])
+    let turns = ae_rotations(take.frames)
+    let rotations = script_list([script_list([export_number(turn.x), export_number(turn.y), export_number(turn.z)]) for turn in turns])
+    let fovs = script_list([export_number(frame.fov) for frame in take.frames])
+    let markers = script_list([ae_marker(marker, origin) for marker in take.markers])
+    let lenses = script_list([script_list([export_number(lens.distance), export_number(lens.aperture)]) for lens in dof.lenses])
+
+    // Name the columns.
+    let start = script_list([export_number(origin.x), export_number(origin.y), export_number(origin.z)])
+    let lines: Vec<str> = [
+        "    var ORIGIN = ${start};", "    var frameNumbers = ${numbers};", "    var positions = ${positions};", "    var rotations = ${rotations};",
+        "    var fovs = ${fovs};", "    var dollyKeys = ${markers};",
+        "    var dof = ${if dof.lenses.is_empty() { "null" } else { lenses }}; // null, or per frame [focus distance, aperture]; aperture 0 is off",
+    ]
+    if !take.cuts.is_empty() {
+        let cuts = script_list([script_list(["${cut.frame}", script_text(cut.camera)]) for cut in take.cuts])
+        lines.push("    var cutFrames = ${cuts}; // [first frame, camera] of every camera cut")
+    }
+    "${std.text.join(lines, "\n")}\n"
+}
+
+/// ae_export returns an After Effects script (.jsx) that builds a composition with the camera of a take.
+/// `video` is the name of the video file beside the script, which the script then imports as well.
+/// The composition's X points right, Y down, and Z into the screen, and the first camera stands at its origin.
+pub fn ae_export(take: CameraTake, options: ExportOptions, dof: DepthOfField, video: Option<str>) -> CameraExport fails { CameraError } {
+    // Describe the shot.
+    check_export(take, options, dof)?
+    let size = export_size(take, options)
+    let file = video ?? ""
+    let video_name = if file.is_empty() { "null" } else { script_text(file) }
+    let header: Vec<str> = [
+        "// Dolly camera for After Effects.",
+        "// Camera source: ${take.source.name()}; timing: encoded-frame conform; projection: stable camera.",
+        "// Run with File > Scripts > Run Script File...",
+        "(function () {", "    var COMP_WIDTH = ${size.width};", "    var COMP_HEIGHT = ${size.height};", "",
+    ]
+    let shot: Vec<str> = [
+        "    var SHOT_NAME = ${script_text(options.name)};", "    var VIDEO_FILE = ${video_name};",
+        "    var SCRIPT_FOLDER = $$.fileName ? new File($$.fileName).parent : null;",
+        "    var FPS = ${export_number(options.fps)};", "    var FRAMES = ${take.video_frames};", "",
+    ]
+
+    // Put the data before the script that reads it.
+    let holds = if take.cuts.is_empty() { "" } else { AE_HOLDS }
+    let parts: Vec<str> = [
+        std.text.join(header, "\n"), AE_SETTINGS, std.text.join(shot, "\n"), ae_data(take, dof), "\n", AE_IMPORT, holds, AE_FINISH,
+    ]
+    CameraExport { text: std.text.join(parts, ""), warnings: all_warnings(take, dof) }
+}

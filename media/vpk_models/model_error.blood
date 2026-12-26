@@ -1,0 +1,30 @@
+namespace dolly_media.vpk_models
+
+/// ModelError says why a model could not be read or changed.
+@derive(Eq)
+pub enum ModelError {
+    /// NoList means that there is no saved list yet.
+    NoList,
+    /// UnknownModel means that the list has no such model.
+    UnknownModel,
+    /// InvalidPath means that text is not the path of a model.
+    InvalidPath,
+    /// Missing means that neither the game nor a mod has the model.
+    Missing {
+        /// path is the model.
+        path: str,
+    },
+    /// TooLarge means that the model's file is larger than the caller allows.
+    TooLarge,
+}
+
+/// message returns the sentence shown to the user.
+pub fn ModelError.message(e: ModelError) -> str {
+    match e {
+        .NoList => "Open the model browser before changing favorites",
+        .UnknownModel => "Choose a model from the stock catalog",
+        .InvalidPath => "Invalid VPK model path",
+        .Missing { path } => "Named VPK resource missing: $path",
+        .TooLarge => "Named VPK model is larger than this build supports",
+    }
+}

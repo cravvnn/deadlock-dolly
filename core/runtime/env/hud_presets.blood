@@ -1,0 +1,245 @@
+namespace dolly_core.runtime.env
+
+/// CAMERA_KINDS lists the supported camera kinds in ascending precedence order.
+pub const CAMERA_KINDS: [str; 4] = ["free", "path", "follow", "pov"]
+/// HUD_PRESETS lists the supported per-camera-kind HUD preset identifiers.
+pub const HUD_PRESETS: [str; 4] = ["clean", "clean_killfeed", "broadcast", "pov_full"]
+/// NON_COLOR_PLATES lists auxiliary export plates that always force the clean HUD preset.
+pub const NON_COLOR_PLATES: [str; 5] = ["world", "players", "effects", "sky", "depth"]
+
+/// HudPresetError reports why HUD preset validation or decoding failed.
+@derive(Eq)
+pub struct HudPresetError {
+    /// message explains the failure.
+    pub message: str,
+}
+
+/// hud_err constructs a HudPresetError from message.
+priv fn hud_err(message: str) -> HudPresetError { HudPresetError { message: message.clone() } }
+
+/// HudPresets maps each camera kind to a HUD preset for project format version 30.
+@derive(Eq)
+pub struct HudPresets {
+    /// follows_camera_kind enables automatic preset switching by camera kind.
+    pub follows_camera_kind: bool = false,
+    /// free selects the HUD preset for free camera shots.
+    pub free: str = "clean",
+    /// path selects the HUD preset for keyframed camera paths.
+    pub path: str = "clean",
+    /// follow selects the HUD preset for game follow cameras.
+    pub follow: str = "clean",
+    /// pov selects the HUD preset for first-person hero POV cameras.
+    pub pov: str = "pov_full",
+}
+
+/// default_hud_presets returns the default HudPresets configuration.
+pub fn default_hud_presets() -> HudPresets { HudPresets {} }
+
+/// preset_label returns the display label for preset.
+pub fn preset_label(preset: str) -> str fails { HudPresetError } {
+    match preset {
+        "clean" => "No HUD",
+        "clean_killfeed" => "Killfeed only",
+        "broadcast" => "Spectator HUD",
+        "pov_full" => "Full HUD",
+        _ => fail hud_err("Unknown HUD preset: $preset"),
+    }
+}
+
+/// preset_uses_native_killfeed reports whether preset keeps the native killfeed visible.
+pub fn preset_uses_native_killfeed(preset: str) -> bool { preset == "clean_killfeed" }
+
+/// hud_preset_index returns the 2-bit encoding index for preset.
+priv fn hud_preset_index(preset: str) -> u64 fails { HudPresetError } {
+    for i in 0..HUD_PRESETS.len() {
+        if HUD_PRESETS[i] == preset { return i }
+    }
+    fail hud_err("Unknown HUD preset: $preset")
+}
+
+/// hud_kind_index returns the precedence index for camera kind.
+priv fn hud_kind_index(kind: str) -> Option<u64> {
+    for i in 0..CAMERA_KINDS.len() {
+        if CAMERA_KINDS[i] == kind { return .Some(i) }
+    }
+    .None
+}
+
+/// is_non_color_plate reports whether plate is an auxiliary non-Color export plate.
+priv fn is_non_color_plate(plate: str) -> bool {
+    let lowered = std.text.lower(plate)
+    for name in NON_COLOR_PLATES {
+        if lowered == name { return true }
+    }
+    false
+}
+
+/// validate verifies that all camera kind preset names are known.
+pub fn HudPresets.validate(presets: HudPresets) fails { HudPresetError } {
+    let _ = hud_preset_index(presets.free)?
+    let _ = hud_preset_index(presets.path)?
+    let _ = hud_preset_index(presets.follow)?
+    let _ = hud_preset_index(presets.pov)?
+}
+
+/// is_default reports whether presets matches the default configuration.
+pub fn HudPresets.is_default(presets: HudPresets) -> bool { presets == HudPresets {} }
+
+/// preset_for returns the configured preset for camera kind.
+pub fn HudPresets.preset_for(presets: HudPresets, kind: str) -> str fails { HudPresetError } {
+    match kind {
+        "free" => presets.free.clone(),
+        "path" => presets.path.clone(),
+        "follow" => presets.follow.clone(),
+        "pov" => presets.pov.clone(),
+        _ => fail hud_err("Unknown camera kind: $kind"),
+    }
+}
+
+/// resolve returns the effective preset for camera kind and export plate, forcing clean on non-Color plates.
+pub fn HudPresets.resolve(presets: HudPresets, kind: str, plate: str = "color") -> str fails { HudPresetError } {
+    let _ = hud_kind_index(kind) ?? fail hud_err("Unknown camera kind: $kind")
+    if !plate.is_empty() && is_non_color_plate(plate) { return "clean" }
+    presets.preset_for(kind)?
+}
+
+/// with_enabled returns a validated copy with follows_camera_kind updated.
+pub fn HudPresets.with_enabled(presets: HudPresets, enabled: bool) -> HudPresets fails { HudPresetError } {
+    let next = HudPresets { follows_camera_kind: enabled, ..presets.clone() }
+    next.validate()?
+    next
+}
+
+/// with_kind_preset returns a validated copy with one camera kind's preset replaced.
+pub fn HudPresets.with_kind_preset(presets: HudPresets, kind: str, preset: str) -> HudPresets fails { HudPresetError } {
+    // Validate the preset name and assign it to the chosen camera kind.
+    let _ = hud_preset_index(preset)?
+    let next = presets.clone()
+    match kind {
+        "free" => next.free = preset.clone(),
+        "path" => next.path = preset.clone(),
+        "follow" => next.follow = preset.clone(),
+        "pov" => next.pov = preset.clone(),
+        _ => fail hud_err("Unknown camera kind: $kind"),
+    }
+    next.validate()?
+    next
+}
+
+/// pack_follow_reserved packs HUD preset state into EditorFollowConfig.reserved bits 2 and 4..11.
+/// Preserves Follow rig option bits 0 (custom_offsets), 1 (hero_chase), and 3 (steady_crouch).
+pub fn HudPresets.pack_follow_reserved(presets: HudPresets, base_options: u64 = 0) -> u64 fails { HudPresetError } {
+    // Preserve option bits 0, 1, and 3 while packing enable bit 2 and preset codes.
+    presets.validate()?
+    let bits = base_options & 0xB
+    if presets.follows_camera_kind { bits = bits | (1 << 2) }
+    bits = bits | ((hud_preset_index(presets.free)? & 0x3) << 4)
+    bits = bits | ((hud_preset_index(presets.path)? & 0x3) << 6)
+    bits = bits | ((hud_preset_index(presets.follow)? & 0x3) << 8)
+    bits = bits | ((hud_preset_index(presets.pov)? & 0x3) << 10)
+    bits
+}
+
+/// unpack_follow_reserved decodes HUD preset state from EditorFollowConfig.reserved bits.
+pub fn unpack_follow_reserved(reserved: u64) -> HudPresets {
+    // Return defaults when neither the enable bit nor any preset bits are set.
+    let follows = (reserved & (1 << 2)) != 0
+    if !follows && (reserved & 0xFF0) == 0 { return HudPresets {} }
+    let free = HUD_PRESETS[(reserved >> 4) & 0x3].clone()
+    let path = HUD_PRESETS[(reserved >> 6) & 0x3].clone()
+    let follow = HUD_PRESETS[(reserved >> 8) & 0x3].clone()
+    let pov = HUD_PRESETS[(reserved >> 10) & 0x3].clone()
+    HudPresets { follows_camera_kind: follows, free, path, follow, pov }
+}
+
+/// to_json validates and serializes presets as a JSON object.
+pub fn HudPresets.to_json(presets: HudPresets) -> std.json.Value fails { HudPresetError } {
+    // Validate and encode all five preset fields into a JSON object.
+    presets.validate()?
+    let out = std.json.object()
+    out.push("follows_camera_kind", .Bool { value: presets.follows_camera_kind })
+    out.push("free", .Str { value: presets.free.clone() })
+    out.push("path", .Str { value: presets.path.clone() })
+    out.push("follow", .Str { value: presets.follow.clone() })
+    out.push("pov", .Str { value: presets.pov.clone() })
+    out.finish()
+}
+
+/// hud_presets_from_json strictly validates and decodes a HudPresets JSON object.
+pub fn hud_presets_from_json(doc: std.json.Value) -> HudPresets fails { HudPresetError } {
+    // Require a JSON object and reject unknown keys.
+    let .Object { keys, values } = doc else { fail hud_err("HUD presets must be an object") }
+    let result = HudPresets {}
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let val = values[i]
+        match key {
+            "follows_camera_kind" => {
+                if val is .Bool { value } { result.follows_camera_kind = value }
+                else { fail hud_err("HUD follows_camera_kind must be true or false") }
+            },
+            "free" => result.free = hud_expect_str(val, "free")?,
+            "path" => result.path = hud_expect_str(val, "path")?,
+            "follow" => result.follow = hud_expect_str(val, "follow")?,
+            "pov" => result.pov = hud_expect_str(val, "pov")?,
+            _ => fail hud_err("Unknown HUD presets field: $key"),
+        }
+    }
+
+    // Validate all resolved preset names.
+    result.validate()?
+    result
+}
+
+/// hud_expect_str requires a JSON string for a HUD preset field.
+priv fn hud_expect_str(val: std.json.Value, field: str) -> str fails { HudPresetError } {
+    if val is .Str { value } { value.clone() } else { fail hud_err("Unknown HUD preset for $field") }
+}
+
+/// preset_cvar_targets returns the Source 2 console variable targets for preset.
+/// Forces citadel_hud_hide_own_health to 1.0 whenever allow_own_health is false.
+pub fn preset_cvar_targets(preset: str, allow_own_health: bool = false) -> Vec<(str, f64)> fails { HudPresetError } {
+    let hud_vis: f64 = match preset {
+        "clean" => 0.0,
+        "clean_killfeed" => 0.0,
+        "broadcast" => 1.0,
+        "pov_full" => 1.0,
+        _ => fail hud_err("Unknown HUD preset: $preset"),
+    }
+    let own_hide: f64 = if preset == "pov_full" && allow_own_health { 0.0 } else { 1.0 }
+    let viewmodel: f64 = if preset == "pov_full" { 1.0 } else { 0.0 }
+    [
+        ("citadel_hud_visible", hud_vis),
+        ("citadel_hide_replay_hud", 1.0),
+        ("hud_free_cursor", 0.0),
+        ("citadel_hud_hide_own_health", own_hide),
+        ("r_drawviewmodel", viewmodel),
+    ]
+}
+
+/// hud_cvar_diff returns only the target console variables whose values differ from current.
+pub fn hud_cvar_diff(current: [(str, f64)], target_preset: str, allow_own_health: bool = false) -> Vec<(str, f64)> fails { HudPresetError } {
+    let targets = preset_cvar_targets(target_preset, allow_own_health)?
+    let out: Vec<(str, f64)> = []
+    for (name, want) in targets {
+        let found: Option<f64> = .None
+        for (cur_name, cur_val) in current {
+            if cur_name == name { found = .Some(cur_val) }
+        }
+        if found != .Some(want) { out.push((name.clone(), want)) }
+    }
+    out
+}
+
+/// highest_precedence_kind returns the highest-precedence camera kind from kinds (pov > follow > path > free).
+pub fn highest_precedence_kind(kinds: [str]) -> str {
+    let best = "free"
+    let best_idx: u64 = 0
+    for kind in kinds {
+        if hud_kind_index(kind) is .Some(idx) && idx > best_idx {
+            best = kind.clone()
+            best_idx = idx
+        }
+    }
+    best
+}

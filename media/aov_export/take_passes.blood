@@ -1,0 +1,136 @@
+namespace dolly_media.aov_export
+
+/// TakeSummary says what was made of the EXR passes of a take.
+@derive(Eq)
+pub struct TakeSummary {
+    /// normals describes the normals made from depth.
+    pub normals: Option<NormalManifest> = .None,
+    /// emission says how much stored light the emission pass holds.
+    pub emission: Option<EmissionResidual> = .None,
+    /// shadows describes the shadow pass.
+    pub shadows: Option<ShadowManifest> = .None,
+    /// multipart describes the joined files.
+    pub multipart: Option<MultipartManifest> = .None,
+    /// warnings holds sentences to show to the user.
+    pub warnings: Vec<str> = [],
+}
+
+/// camera_path returns the file with the cameras of a take's depth frames. The normals need it.
+pub fn camera_path(take: str) -> str { std.path.join(take, "depth/camera.json") }
+
+/// finish_take_passes makes the passes that come from other passes, once a take is recorded: normals, shadows and joined files.
+/// It also looks for stored light in the emission pass, and removes the videos that were recorded only to drive a pass.
+/// `normals` works as in write_normal_frames, `log` gets a sentence after each step, and the caller can cancel before each frame.
+pub fn finish_take_passes(
+    take: str, choices: AovChoices, normals: DepthView -> Result<Vec<f32>, str>, log: str -> (), cancelled: () -> bool,
+) -> TakeSummary needs { std.sys.Fs } fails { AovExportError } {
+    // Without a pass there is nothing to do.
+    let summary = TakeSummary {}
+    if !choices.is_any() { return summary }
+    let root = std.path.join(take, "aov")
+    let depth = std.path.join(take, "depth/exr")
+
+    // Normals need the depth frames and their cameras.
+    if choices.normals == .DepthGeometric && is_folder(depth) && is_present(camera_path(take)) {
+        let made = write_normal_frames(depth, std.path.join(root, "normal_depth"), choices.compression, { shot => normals(shot) }, { => cancelled() })?
+        log("AOV Depth Normals (0-pass): wrote ${made.frames_written} EXR frames.")
+        summary.normals = .Some(made)
+    }
+
+    // Stored light makes the emission pass useless for the shadows.
+    let emission = std.path.join(root, "emission")
+    if choices.emission { summary.emission = check_emission(emission)? }
+    let has_residual = if summary.emission is .Some(found) { found.residual_detected } else { false }
+    if summary.emission is .Some(found) && found.residual_detected {
+        log("AOV Emission warning: ${found.warning}")
+        summary.warnings.push(found.warning.clone())
+    }
+
+    // Shadows compare two recordings.
+    let folders = ShadowFolders {
+        beauty: std.path.join(root, "beauty_hdr"), unshadowed: std.path.join(root, "unshadowed"),
+        emission: if choices.emission && !has_residual { .Some(emission) } else { .None }, output: std.path.join(root, "shadows"),
+    }
+    if choices.shadows && is_folder(folders.beauty) && is_folder(folders.unshadowed) {
+        let made = write_shadow_frames(folders, choices.includes_ao, choices.compression, { => cancelled() })?
+        log("AOV Dynamic Shadows: wrote ${made.frames_written} EXR frames (${made.shadow_scope}).")
+        summary.shadows = .Some(made)
+    }
+
+    // The joined files hold every pass with frames.
+    let passes = joined_passes(root, choices)
+    if choices.multipart && passes.len() > 0 {
+        let made = join_passes(passes, .Some(depth), std.path.join(root, "aov_multipart"), choices.compression, { => cancelled() })?
+        log("AOV Multi-Part EXR: packed ${made.parts.len()} parts across ${made.frames_written} frames.")
+        summary.multipart = .Some(made)
+    }
+    remove_driver_videos(root)
+    summary
+}
+
+/// joined_passes lists the passes with frames in the order of the parts.
+priv fn joined_passes(root: str, choices: AovChoices) -> Vec<PassFolder> needs { std.sys.Fs } {
+    // Select the active normal folder and collect every pass directory containing frames.
+    let normals = if choices.normals == .WorldSpace { "normal_ws" } else { "normal_depth" }
+    let passes: Vec<PassFolder> = []
+    let pass_entries: Vec<(str, str)> = [
+        ("beauty", "beauty_hdr"),
+        ("players", "players_hdr"),
+        ("normal", normals),
+        ("emission", "emission"),
+        ("shadows", "shadows"),
+        ("cryptomatte", "cryptomatte"),
+    ]
+    for (name, below) in pass_entries {
+        let folder = std.path.join(root, below)
+        if frame_files(folder).len() > 0 { passes.push(PassFolder { name: name.clone(), folder }) }
+    }
+    passes
+}
+
+/// check_emission measures the first emission frame and adds the result to the manifest of the pass. It returns none without a frame.
+priv fn check_emission(folder: str) -> Option<EmissionResidual> needs { std.sys.Fs } fails { AovExportError } {
+    // Every frame of a map has the same stored light, so one is enough.
+    let names = frame_files(folder)
+    if names.len() == 0 { return .None }
+    let residual = EmissionResidual.analyze(read_colors(std.path.join(folder, names[0]))?)
+
+    // The result is only a note, so a manifest that cannot be read or written stays as it is.
+    if noted_manifest(folder, residual) is .Some(text) { let _ = try write_manifest(folder, text) }
+    .Some(residual)
+}
+
+/// noted_manifest returns the manifest of the emission pass with the measured light, or none if the present one is not usable.
+priv fn noted_manifest(folder: str, residual: EmissionResidual) -> Option<str> needs { std.sys.Fs } {
+    // A pass without a manifest gets one.
+    let path = std.path.join(folder, MANIFEST_NAME)
+    let present: Vec<u8> = std.bytes.of_str("{}")
+    if is_present(path) {
+        let .Ok(bytes) = (try std.sys.Fs.read(path)) else { return .None }
+        present = bytes
+    }
+    let .Ok(value) = (try std.json.Value.parse_bytes(present)) else { return .None }
+    let .Object { keys, values } = value else { return .None }
+    let .Ok(note) = (try std.json.Value.parse(std.json.encode(residual))) else { return .None }
+
+    // Replace an earlier result in its place, and keep all other fields.
+    let names: Vec<str> = Vec { items: keys.clone() }
+    let fields: Vec<std.json.Value> = Vec { items: values.clone() }
+    let at = names.find_index({ name => name == "residual_preflight" }) ?? names.len()
+    if at < names.len() { fields[at] = note } else {
+        names.push("residual_preflight")
+        fields.push(note)
+    }
+    .Some(std.json.encode_pretty(std.json.Value.Object { keys: names.items, values: fields.items }))
+}
+
+/// remove_driver_videos removes the videos, and their timing files, that were recorded only to drive a pass. Links stay.
+priv fn remove_driver_videos(root: str) needs { std.sys.Fs } {
+    for pass in ["normal_ws", "emission", "unshadowed"] {
+        for ending in [".mp4", ".mkv", ".mov", ".mp4.shot.json", ".mkv.shot.json", ".mov.shot.json"] {
+            let path = std.path.join(std.path.join(root, pass), "$pass$ending")
+            let is_plain = if (try std.sys.Fs.stat(path)) is .Ok(stat) { stat.kind == .File } else { false }
+            if is_plain { let _ = try std.sys.Fs.remove(path) }
+        }
+    }
+}

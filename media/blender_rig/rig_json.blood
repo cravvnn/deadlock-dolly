@@ -1,0 +1,167 @@
+namespace dolly_media.blender_rig
+
+/// text_json returns text as JSON.
+priv fn text_json(text: str) -> std.json.Value { std.json.Value.Str { value: text.clone() } }
+
+/// number_json returns a number as JSON.
+priv fn number_json(number: f64) -> std.json.Value { std.json.Value.from_f64(number) }
+
+/// whole_json returns a whole number as JSON.
+priv fn whole_json(number: u64) -> std.json.Value { std.json.Value.from_i64(number.to_i64()) }
+
+/// flag_json returns yes or no as JSON.
+priv fn flag_json(flag: bool) -> std.json.Value { std.json.Value.Bool { value: flag } }
+
+/// list_json returns a list as JSON.
+priv fn list_json(move values: Vec<std.json.Value>) -> std.json.Value { std.json.Value.List { items: values.items } }
+
+/// names_json returns names as JSON.
+priv fn names_json(names: Vec<str>) -> std.json.Value { list_json([text_json(name) for name in names]) }
+
+/// place_json returns a place as JSON.
+priv fn place_json(place: Vector) -> std.json.Value { list_json([number_json(place.x), number_json(place.y), number_json(place.z)]) }
+
+/// to_json returns the plan for the script that builds the rig in Blender.
+pub fn RigPlan.to_json(plan: RigPlan) -> std.json.Value {
+    // The skeleton, so that the script can compare it with the armature.
+    let rest: Vec<std.json.Value> = []
+    for bone in plan.skeleton.bones {
+        let parent = if bone.parent is .Some(at) { plan.skeleton.bones[at].name.clone() } else { "" }
+        rest.push(list_json([text_json(bone.name), text_json(parent), place_json(bone.head)]))
+    }
+    let out = std.json.object()
+    out.push("rest", list_json(rest))
+    out.push("minimal", flag_json(plan.is_minimal))
+
+    // The new bones.
+    out.push("bones", list_json([bone_json(bone) for bone in plan.bones]))
+    out.push("links", list_json([link_json(link) for link in plan.links]))
+    let switches: Vec<std.json.Value> = []
+    for switch in plan.switches { switches.push(list_json([text_json(switch.name), number_json(switch.value), text_json(switch.note)])) }
+    out.push("switches", list_json(switches))
+
+    // The facts for the sidebar and for the caller.
+    out.push("meta", plan.sidebar_json())
+    out.push("report", plan.report_json())
+    out.finish()
+}
+
+/// bone_json returns a bone of the rig as JSON.
+priv fn bone_json(bone: RigBone) -> std.json.Value {
+    // The bone itself.
+    let out = std.json.object()
+    out.push("name", text_json(bone.name))
+    out.push("parent", text_json(bone.parent))
+    if bone.copied.is_empty() {
+        out.push("head", place_json(bone.head))
+        out.push("tail", place_json(bone.tail))
+        if bone.up is .Some(up) { out.push("up", place_json(up)) }
+    } else { out.push("copied", text_json(bone.copied)) }
+    if bone.is_connected { out.push("connected", flag_json(true)) }
+
+    // Its look.
+    out.push("layer", text_json(bone.layer.title()))
+    out.push("color", text_json(bone.color.palette()))
+    if bone.shape is .Some(shape) {
+        out.push("shape", text_json(shape.object_name()))
+        out.push("scale", number_json(bone.scale))
+        out.push("bone_sized", flag_json(bone.is_bone_sized))
+    }
+
+    // Its locks. Controls that turn around one axis are easier to use with three angles.
+    let locks = bone.locks
+    out.push("locks", list_json([flag_json(locks.is_place_locked), flag_json(locks.is_turn_locked), flag_json(locks.is_size_locked)]))
+    let has_angles = ["CTRL_FootRoll_", "CTRL_Fingers_Curl_", "CTRL_Finger_"].any({ start => bone.name.starts_with(start) })
+    out.push("rotation", text_json(if has_angles { "XYZ" } else { "QUATERNION" }))
+    out.finish()
+}
+
+/// link_json returns a constraint as JSON.
+priv fn link_json(link: RigLink) -> std.json.Value {
+    // Leave out what the constraint does not have.
+    let out = std.json.object()
+    out.push("bone", text_json(link.bone))
+    out.push("type", text_json(blender_type(link.kind)))
+    for (name, value) in [("target", link.target.clone()), ("pole", link.pole.clone()), ("switch", link.switch.clone())] {
+        if !value.is_empty() { out.push(name, text_json(value)) }
+    }
+    out.push("settings", settings_json(link))
+    out.finish()
+}
+
+/// sidebar_json returns what the sidebar needs to know. Blender keeps it on the armature.
+pub fn RigPlan.sidebar_json(plan: RigPlan) -> std.json.Value {
+    // The limbs.
+    let limbs = std.json.object()
+    for limb in plan.limbs { limbs.push(limb.name, limb_json(limb)) }
+    let out = std.json.object()
+    out.push("hero_name", text_json(plan.hero))
+    out.push("limbs", limbs.finish())
+
+    // The controls that take over a pose of the game.
+    let pairs: Vec<std.json.Value> = []
+    for bind in plan.binds {
+        if bind.control.is_empty() { continue }
+        let pair = std.json.object()
+        pair.push("ctrl", text_json(bind.control))
+        pair.push("deform", text_json(bind.deform))
+        pairs.push(pair.finish())
+    }
+    out.push("ctrl_to_deform", list_json(pairs))
+    if plan.is_minimal { return out.finish() }
+
+    // The numbers.
+    out.push("has_eyes", flag_json(plan.has_eyes))
+    out.push("has_jaw", flag_json(plan.has_jaw))
+    out.push("weapons", whole_json(plan.props))
+    out.push("cloth_chains", whole_json(plan.cloths))
+    out.finish()
+}
+
+/// limb_json returns a limb by the names that the sidebar reads.
+priv fn limb_json(limb: RigLimb) -> std.json.Value {
+    // The bones that both kinds of limbs have.
+    let out = std.json.object()
+    out.push("ik_prop", text_json(limb.switch))
+    out.push("fk", names_json(limb.controls))
+    out.push("mch", names_json(limb.parts))
+    out.push("ik_target", text_json(limb.target))
+    out.push("pole", text_json(limb.pole))
+
+    // Only an arm has a switch for the chest, and only a leg has a foot.
+    if !limb.chest_switch.is_empty() { out.push("space_prop", text_json(limb.chest_switch)) }
+    if !limb.roll.is_empty() {
+        out.push("ik_toe", text_json(limb.toe))
+        out.push("foot_roll", text_json(limb.roll))
+    }
+    out.finish()
+}
+
+/// report_json returns the numbers that the script reports after it built the rig.
+pub fn RigPlan.report_json(plan: RigPlan) -> std.json.Value {
+    // A minimal rig has little to report.
+    let out = std.json.object()
+    out.push("rigged", flag_json(true))
+    if plan.is_minimal {
+        out.push("minimal", flag_json(true))
+        out.push("controls", whole_json(plan.controls()))
+        return out.finish()
+    }
+
+    // The bones.
+    let limbs: Vec<str> = [limb.name.clone() for limb in plan.limbs]
+    limbs.sort()
+    out.push("hero_name", text_json(plan.hero))
+    out.push("source_bones", whole_json(plan.skeleton.bones.len()))
+    out.push("controls", whole_json(plan.controls()))
+    out.push("driven_deforms", whole_json(plan.binds.len()))
+    out.push("limbs", names_json(limbs))
+
+    // The loose parts.
+    out.push("has_eyes", flag_json(plan.has_eyes))
+    out.push("has_jaw", flag_json(plan.has_jaw))
+    out.push("weapons", whole_json(plan.props))
+    out.push("cloth_chains", whole_json(plan.cloths))
+    out.push("face_extra", whole_json(plan.faces))
+    out.finish()
+}

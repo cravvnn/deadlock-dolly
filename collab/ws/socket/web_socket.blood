@@ -1,0 +1,183 @@
+namespace dolly_collab
+
+/// MAX_FRAGMENTS is the largest number of frames in one message.
+pub const MAX_FRAGMENTS: u64 = 1024
+
+/// SocketEvent is something that arrived on a web socket.
+@derive(Eq, Show)
+pub enum SocketEvent {
+    /// Opened means that the server accepted the handshake.
+    Opened,
+    /// Text is a complete message.
+    Text {
+        /// text is the message.
+        text: str,
+    },
+    /// Binary is a complete message.
+    Binary {
+        /// bytes is the message.
+        bytes: Vec<u8>,
+    },
+    /// Closed is the last event. The caller sends the output that is left and hangs up.
+    Closed {
+        /// close says why, in the words of the side that closed first.
+        close: SocketClose,
+    },
+}
+
+/// SocketPhase is how far the life of a web socket has come.
+@derive(Eq, Show)
+priv enum SocketPhase {
+    /// Open means that messages flow.
+    Open,
+    /// Closing means that this side has said goodbye and waits for the answer.
+    Closing {
+        /// close is what this side said.
+        close: SocketClose,
+    },
+    /// Over means that nothing more will happen.
+    Over,
+}
+
+/// WebSocket is one side of an open web socket. It turns bytes into messages and messages into bytes, and does no input or output.
+pub struct WebSocket {
+    /// is_client says that this side masks its frames.
+    priv is_client: bool,
+    /// max_bytes is the largest message in either direction.
+    priv max_bytes: u64,
+    /// decoder cuts the bytes that arrive into frames.
+    priv decoder: FrameDecoder,
+    /// phase is how far its life has come.
+    priv phase: SocketPhase = .Open,
+    /// kind is the opcode of the message whose parts arrive, or none between messages.
+    priv kind: Option<Opcode> = .None,
+    /// parts counts the frames of that message.
+    priv parts: u64 = 0,
+    /// message holds the payloads of those frames.
+    priv message: Vec<u8> = [],
+    /// outbox holds the frames to send, oldest first.
+    priv outbox: Vec<Frame> = [],
+}
+
+/// new returns an open web socket for the client or the server.
+pub fn WebSocket.new(is_client: bool, max_bytes: u64) -> WebSocket {
+    WebSocket { is_client, max_bytes, decoder: FrameDecoder.new(max_bytes, !is_client) }
+}
+
+/// is_open reports whether this side can send.
+pub fn WebSocket.is_open(socket: WebSocket) -> bool { socket.phase is .Open }
+
+/// send_text sends a message. After this side has closed the message is dropped, because the other side no longer listens.
+pub fn WebSocket.send_text(mut socket: WebSocket, text: str) fails { ProtocolError } {
+    if text.len() > socket.max_bytes { fail ProtocolError { code: .TooLarge, message: "message of ${text.len()} bytes exceeds ${socket.max_bytes}" } }
+    socket.send(.Text, text)
+}
+
+/// send queues a frame while the socket is open.
+priv fn WebSocket.send(mut socket: WebSocket, opcode: Opcode, payload: [u8]) {
+    if socket.is_open() { socket.outbox.push(Frame { opcode, payload: payload.to_vec() }) }
+}
+
+/// close says goodbye. The answer of the other side ends the socket, and a caller that waits too long for it hangs up.
+pub fn WebSocket.close(mut socket: WebSocket, code: CloseCode, reason: str) {
+    if !socket.is_open() { return }
+    let close = SocketClose { code: code.number(), reason: reason.clone() }
+    socket.send(.Close, close.encode())
+    socket.phase = .Closing { close: move close }
+}
+
+/// entropy_len returns the number of random bytes that take_output needs now. A server needs none.
+pub fn WebSocket.entropy_len(socket: WebSocket) -> u64 { if socket.is_client { socket.outbox.len() * MASK_BYTES } else { 0 } }
+
+/// take_output returns the bytes to send. The random bytes mask the frames of a client.
+pub fn WebSocket.take_output(mut socket: WebSocket, entropy: [u8]) -> Vec<u8> requires entropy.len() >= socket.entropy_len() {
+    let out: Vec<u8> = []
+    let frames = std.mem.take(mut socket.outbox)
+    for index in 0..frames.len() {
+        let at = index * MASK_BYTES
+        let mask: Option<[u8; 4]> = if socket.is_client { .Some([entropy[at], entropy[at + 1], entropy[at + 2], entropy[at + 3]]) } else { .None }
+        out.push_bytes(frames[index].encode(mask))
+    }
+    out
+}
+
+/// receive takes bytes from the other side and returns what they mean. Bytes after the end are ignored.
+pub fn WebSocket.receive(mut socket: WebSocket, bytes: [u8]) -> Vec<SocketEvent> {
+    // The first broken frame ends the socket.
+    let events: Vec<SocketEvent> = []
+    if socket.phase is .Over { return events }
+    socket.decoder.feed(bytes)
+    while !(socket.phase is .Over) {
+        let read = try socket.decoder.next()
+        let event: Option<SocketEvent> = match move read {
+            .Err(error) => .Some(socket.give_up(error.code, error.message)),
+            .Ok(found) => match move found {
+                .Some(frame) => socket.take_frame(move frame),
+                .None => return events,
+            },
+        }
+        match move event {
+            .Some(known) => events.push(move known),
+            .None => {},
+        }
+    }
+    events
+}
+
+/// lost ends a socket whose connection broke. It returns nothing for one that has already ended.
+pub fn WebSocket.lost(mut socket: WebSocket, reason: str) -> Vec<SocketEvent> {
+    if socket.phase is .Over { return [] }
+    [socket.end(SocketClose { code: CLOSE_ABNORMAL, reason: reason.clone() })]
+}
+
+/// end returns the last event. This side's own goodbye counts more than what came after it.
+priv fn WebSocket.end(mut socket: WebSocket, move close: SocketClose) -> SocketEvent {
+    match std.mem.replace(mut socket.phase, .Over) {
+        .Closing { close: own } => .Closed { close: move own },
+        _ => .Closed { close: move close },
+    }
+}
+
+/// give_up ends the socket because the other side broke the rules, and tells it so.
+priv fn WebSocket.give_up(mut socket: WebSocket, code: CloseCode, reason: str) -> SocketEvent {
+    socket.close(code, reason)
+    socket.end(SocketClose { code: code.number(), reason: reason.clone() })
+}
+
+/// take_frame handles one frame and returns what it completes.
+priv fn WebSocket.take_frame(mut socket: WebSocket, move frame: Frame) -> Option<SocketEvent> {
+    // The other side may ask, answer or say goodbye between the parts of a message.
+    if frame.opcode == .Close {
+        socket.send(.Close, frame.payload)
+        return .Some(socket.end(SocketClose.decode(frame.payload)))
+    }
+    if frame.opcode == .Ping { socket.send(.Pong, frame.payload) }
+    if frame.opcode.is_control() || !socket.is_open() { return .None }
+
+    // Each message starts with its kind and goes on without one.
+    if frame.opcode == .Continuation {
+        if socket.kind.is_none() { return .Some(socket.give_up(.ProtocolError, "continuation without a message")) }
+    } else {
+        if socket.kind.is_some() { return .Some(socket.give_up(.ProtocolError, "new message inside a fragmented one")) }
+        socket.kind = .Some(frame.opcode)
+    }
+
+    // Many small parts cost as much as one large message.
+    if socket.parts >= MAX_FRAGMENTS { return .Some(socket.give_up(.TooBig, "message has more than $MAX_FRAGMENTS fragments")) }
+    if socket.message.len() + frame.payload.len() > socket.max_bytes { return .Some(socket.give_up(.TooBig, "message exceeds ${socket.max_bytes} bytes")) }
+    socket.parts = socket.parts + 1
+    socket.message.push_bytes(frame.payload)
+    if !frame.is_final { return .None }
+
+    // Start over for the next message.
+    let is_text = socket.kind == .Some(.Text)
+    let bytes = std.mem.take(mut socket.message)
+    socket.kind = .None
+    socket.parts = 0
+    if !is_text { return .Some(.Binary { bytes: move bytes }) }
+    let decoded = try std.text.from_utf8(bytes)
+    match move decoded {
+        .Ok(text) => .Some(.Text { text: move text }),
+        .Err(_) => .Some(socket.give_up(.InvalidData, "text message is not UTF-8")),
+    }
+}

@@ -1,0 +1,263 @@
+namespace dolly_anim.face
+
+/// osc_refusal returns the message of the error of decoding OSC data, or no text when it succeeds.
+priv fn osc_refusal(data: [u8]) -> str {
+    try {
+        let _ = decode_osc(data)?
+        ""
+    } catch {
+        FaceError { message } => message
+    }
+}
+
+/// face_refusal returns the message of the error of decoding face data, or no text when it succeeds.
+priv fn face_refusal(data: [u8]) -> str {
+    try {
+        let _ = decode_face(data)?
+        ""
+    } catch {
+        FaceError { message } => message
+    }
+}
+
+/// bundled returns a bundle with one element. Its time tag is zero.
+priv fn bundled(element: [u8]) -> Vec<u8> {
+    // Write the header and the time tag.
+    let out: Vec<u8> = std.bytes.of_str("#bundle")
+    out.push(0)
+    for _ in 0..8 {
+        out.push(0)
+    }
+
+    // Write the element size and the element.
+    let size: u32 = element.len().to_u32()
+    out.push(((size >> 24) & 0xFF).to_u8())
+    out.push(((size >> 16) & 0xFF).to_u8())
+    out.push(((size >> 8) & 0xFF).to_u8())
+    out.push((size & 0xFF).to_u8())
+    for b in element {
+        out.push(b)
+    }
+    out
+}
+
+/// read returns the reading of one OSC message with the given address and arguments.
+priv fn read(address: str, args: [OscValue]) -> FaceReading {
+    // Copy the arguments into a message.
+    let list: Vec<OscValue> = []
+    for arg in args {
+        list.push(arg.clone())
+    }
+
+    // Read the single message.
+    let messages: Vec<OscMessage> = [OscMessage { address: address.clone(), args: list }]
+    read_messages(messages)
+}
+
+test "a message survives the wire" {
+    // Encode a message with five arguments and compare the bytes.
+    let message = OscMessage {
+        address: "/a/jawOpen", args: [.Real { value: 0.75 }, .Int { value: 7 }, .Text { value: "hi" }, .Flag { value: true }, .Flag { value: false }],
+    }
+    let wire = message.encode()?
+    let want = std.text.from_hex("2f612f6a61774f70656e00002c666973544600003f4000000000000768690000")?
+    assert wire == want
+
+    // Decoding the wire gives the message back.
+    assert decode_osc(wire)? == [message]
+
+    // An address without a slash is refused.
+    let bad = OscMessage { address: "jawOpen", args: [] }
+    let result = try bad.encode()
+    assert result is .Err(error) && error.message == "OSC address must start with '/'"
+}
+
+test "rare tags are read" {
+    // Blob, double, nothing, impulse and float tags decode in order.
+    let blob: Vec<u8> = [1, 2, 3]
+    let wire = std.text.from_hex("2f6100002c62644e4966000000000003010203003fe00000000000003f000000")?
+    let want = OscMessage { address: "/a", args: [.Blob { value: blob }, .Real { value: 0.5 }, .Nothing, .Nothing, .Real { value: 0.5 }] }
+    assert decode_osc(wire)? == [want]
+
+    // A message without type tags has no arguments.
+    let short = std.text.from_hex("2f610000")?
+    assert decode_osc(short)? == [OscMessage { address: "/a", args: [] }]
+}
+
+test "bundles nest up to four deep" {
+    // Wrap a message in four bundles and read it back.
+    let message = OscMessage { address: "/jawOpen", args: [.Real { value: 0.5 }] }
+    let once = bundled(message.encode()?)
+    let twice = bundled(once)
+    let thrice = bundled(twice)
+    let four = bundled(thrice)
+    assert decode_osc(four)? == [message]
+
+    // A fifth bundle is refused.
+    assert osc_refusal(bundled(four)) == "OSC bundle nesting limit exceeded"
+}
+
+test "damaged messages are refused" {
+    // Every damaged packet gives its own message.
+    let refused: Vec<(str, str)> = [
+        ("", "OSC packet size out of bounds"),
+        ("2f6162", "Unterminated OSC string"),
+        ("2f6100", "Truncated OSC string padding"),
+        ("61000000", "OSC address must start with '/'"),
+        ("2f61000066000000", "OSC type tag string must start with ','"),
+        ("2f6100002c6600003f00", "Truncated OSC float32"),
+        ("2f6100002c64000000000000", "Truncated OSC float64"),
+        ("2f6100002c69000000", "Truncated OSC int32"),
+        ("2f6100002c62000000", "Truncated OSC blob size"),
+        ("2f6100002c620000ffffffff", "Invalid OSC blob size"),
+        ("2f6100002c62000000000005aabbccdd", "Invalid OSC blob size"),
+        ("2f6100002c780000", "Unsupported OSC type tag: 'x'"),
+        ("2362756e646c6500", "Truncated OSC bundle header"),
+        ("2362756e646c650000000000000000000000", "Truncated OSC bundle element size"),
+        ("2362756e646c6500000000000000000000000000", "Invalid OSC bundle element size"),
+        ("2362756e646c650000000000000000000000000c2f610000", "Invalid OSC bundle element size"),
+    ]
+    for (hex, message) in refused {
+        assert osc_refusal(std.text.from_hex(hex)?) == message
+    }
+}
+
+test "each address moves its channels" {
+    // The head rotation address fills pitch, yaw and roll in order.
+    let hrt = FaceReading.new()
+    hrt.set(.HeadPitch, 10.0)
+    hrt.set(.HeadYaw, -20.0)
+    hrt.set(.HeadRoll, 5.5)
+    assert read("/HRT", [.Real { value: 10.0 }, .Real { value: -20.0 }, .Real { value: 5.5 }]) == hrt
+
+    // The position address takes whole numbers too, and moves each one into range.
+    let pos = FaceReading.new()
+    pos.set(.HeadX, 200.0)
+    pos.set(.HeadY, -3.0)
+    pos.set(.HeadZ, -300.0)
+    let moved = read("/x/headPos", [.Real { value: 250.0 }, .Int { value: -3 }, .Real { value: -400.0 }])
+    assert moved == pos
+
+    // The W address names a blend shape by its position.
+    let open = FaceReading.new()
+    open.set(.JawOpen, 1.0)
+    assert read("/W", [.Int { value: 17 }, .Real { value: 1.5 }]) == open
+    assert read("/W", [.Int { value: 52 }, .Real { value: 1.0 }]) == FaceReading.new()
+
+    // The case of a name does not matter, and its first number counts.
+    let quarter = FaceReading.new()
+    quarter.set(.JawOpen, 0.25)
+    assert read("/a/JAWOPEN", [.Text { value: "x" }, .Real { value: 0.25 }]) == quarter
+
+    // A head yaw address reads radians as degrees.
+    let yaw_read = read("/headYaw", [.Real { value: std.f64.PI / 2.0 }])
+    let yaw = yaw_read.get(.HeadYaw) ?? -1.0
+    assert (yaw - 90.0).abs() < 1e-9
+
+    // A position has a limit, and a message without the right numbers changes nothing.
+    let side = FaceReading.new()
+    side.set(.HeadX, 300.0)
+    assert read("/headX", [.Real { value: 500.0 }]) == side
+    assert read("/jawOpen", [.Flag { value: true }]) == FaceReading.new()
+    assert read("/other", [.Real { value: 1.0 }]) == FaceReading.new()
+    assert read("/HRT", [.Real { value: 1.0 }, .Real { value: 2.0 }]) == FaceReading.new()
+}
+
+test "a packed message holds the whole face" {
+    // Build a LiveLink message with the 52 blendshapes and a tenth for the rest.
+    let args: Vec<OscValue> = []
+    for i in 0..61 {
+        if i < 52 {
+            args.push(.Real { value: i.to_f64() / 100.0 })
+        } else {
+            args.push(.Real { value: 0.1 })
+        }
+    }
+    let reading = read("/LiveLink", args)
+
+    // Every blendshape channel holds the value of its index.
+    for i in 0..52 {
+        let channel = Channel.at(i) ?? .HeadX
+        let value = reading.get(channel) ?? -1.0
+        assert value == i.to_f64() / 100.0
+    }
+
+    // The first and the last angle are a tenth of a radian in degrees.
+    let yaw = reading.get(.HeadYaw) ?? -1.0
+    let roll = reading.get(.RightEyeRoll) ?? -1.0
+    assert (yaw - 5.729577951308232).abs() < 1e-9 && (roll - 5.729577951308232).abs() < 1e-9
+    assert reading.get(.HeadX) == .None
+
+    // A message with only 51 reals gives an empty reading.
+    let short: Vec<OscValue> = []
+    for i in 0..51 {
+        short.push(.Real { value: i.to_f64() / 100.0 })
+    }
+    assert read("/LiveLink", short).is_empty()
+}
+
+test "Live Link packets survive the wire" {
+    // Build a reading with two blendshapes and two head angles.
+    let reading = FaceReading.new()
+    reading.set(.EyeBlinkLeft, 0.5)
+    reading.set(.TongueOut, 1.0)
+    reading.set(.HeadYaw, 90.0)
+    reading.set(.HeadPitch, -45.0)
+
+    // Every device id decodes with the same reading and source.
+    let devices: Vec<DeviceId> = [.Sized { id: "id" }, .Sized { id: "" }, .Fixed { id: "$$ABC" }, .Fixed { id: "" }]
+    for device in devices {
+        let header = LiveLinkHeader { device: device.clone(), subject: "Me" }
+        let packet = encode_live_link(reading, header)
+        let (got, source) = decode_face(packet)?
+        assert source == FaceSource.LiveLink { subject: "Me" } && source.label() == "LiveLink (Me)"
+        assert got.get(.EyeBlinkLeft) == .Some(0.5) && got.get(.TongueOut) == .Some(1.0)
+        assert got.get(.JawOpen) == .Some(0.0) && ((got.get(.HeadYaw) ?? -1.0) - 90.0).abs() < 1e-5
+        assert ((got.get(.HeadPitch) ?? -1.0) + 45.0).abs() < 1e-5 && got.get(.HeadX) == .None
+    }
+
+    // An empty subject still gives the LiveLink source with a bare label.
+    let bare = LiveLinkHeader { device: .Sized { id: "id" }, subject: "" }
+    let (_, bare_source) = decode_face(encode_live_link(reading, bare))?
+    assert bare_source == FaceSource.LiveLink { subject: "" } && bare_source.label() == "LiveLink"
+
+    // The start of a packet for a single blendshape matches the reference bytes.
+    let only = FaceReading.new()
+    only.set(.EyeBlinkLeft, 0.5)
+    let marked = LiveLinkHeader { device: .Sized { id: "id" }, subject: "Me" }
+    let packet = encode_live_link(only, marked)
+    let prefix = std.text.from_hex("06000000026964000000024d6500000000000000000000003c000000013d3f00000000000000000000")?
+    assert packet.slice(0, prefix.len()) == prefix
+}
+
+test "damaged Live Link packets are refused" {
+    // Encode an empty reading with the default header.
+    let packet = encode_live_link(FaceReading.new(), LiveLinkHeader {})
+    assert packet.len() == 312
+
+    // A packet cut to 100 bytes is too short, and a wrong version is refused.
+    assert face_refusal(packet[0..100]) == "Packet too short for Live Link Face binary format"
+    let wrong = packet.clone()
+    wrong[0] = 7
+    assert face_refusal(wrong) == "Unsupported Live Link Face binary version: 7"
+
+    // One byte too many and a blend shape that is too large break the layout.
+    let longer = packet.clone()
+    longer.push(0)
+    assert face_refusal(longer) == "Packet does not match Unreal Live Link Face binary layout"
+    let big = packet.clone()
+    big[68] = 0x3F
+    big[69] = 0xE0
+    assert face_refusal(big) == "Packet does not match Unreal Live Link Face binary layout"
+
+    // A head angle past the limit breaks the layout too.
+    let turned = packet.clone()
+    turned[68 + 52 * 4] = 0x40
+    turned[69 + 52 * 4] = 0x80
+    assert face_refusal(turned) == "Packet does not match Unreal Live Link Face binary layout"
+
+    // An empty or oversized datagram is refused before reading.
+    let empty: Vec<u8> = []
+    assert face_refusal(empty) == "Datagram size out of bounds"
+    assert face_refusal(Vec.filled<u8>(16385, 0x2F)) == "Datagram size out of bounds"
+}

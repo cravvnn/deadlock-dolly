@@ -1,0 +1,168 @@
+namespace dolly_replay.microdemo
+
+/// SpawnGroups follows which spawn groups the client has loaded.
+/// The game numbers the groups in the order of loading. It stops when a number is missing or when an entity needs a group that is gone,
+/// so the client gets the groups that only hold resources at the start, and keeps them over every seek.
+@derive(Eq)
+priv struct SpawnGroups {
+    /// sent says, for each message in Index.spawn_groups, whether the client has it.
+    priv sent: Vec<bool> = [],
+    /// kept holds the groups that must stay loaded.
+    priv kept: Set<u32> = Set.new<u32>(),
+    /// early holds the messages for groups that the client loads at the start although the server loads them later.
+    priv early: Vec<Vec<u8>> = [],
+}
+
+/// GroupLoad is the part of a CNETMsg_SpawnGroup_Load that decides when to send it.
+@derive(Copy)
+priv struct GroupLoad {
+    /// group is the number of the group.
+    priv group: u32,
+    /// is_resource says whether the group has no map of its own.
+    priv is_resource: bool,
+}
+
+/// read_load reads a CNETMsg_SpawnGroup_Load, or returns none when it is damaged.
+priv fn read_load(data: [u8]) -> Option<GroupLoad> {
+    let read = try {
+        let world = dolly_replay.wire.last_field(data, 1, .Bytes)?
+        let has_world = if world is .Some(field) { field.value > 0 } else { false }
+        let is_transition = dolly_replay.wire.last_value(data, 19, .Varint)? != 0
+        GroupLoad { group: group_in(data, 4)?, is_resource: !has_world && !is_transition }
+    }
+    if read is .Ok(load) { .Some(load) } else { .None }
+}
+
+/// group_in returns the number of the group in a field.
+priv fn group_in(data: [u8], number: u64) -> u32 fails { dolly_replay.wire.WireError } {
+    (dolly_replay.wire.last_value(data, number, .Varint)? & 0xFFFFFFFF).to_u32()
+}
+
+/// group_message returns a spawn group message whose tick is not after the client's server tick. A damaged message stays as it is.
+priv fn group_message(kind: u32, data: [u8], server_tick: u32) -> dolly_replay.demofile.Message {
+    // Each kind has the tick in another field.
+    let number: u64 = match kind {
+        dolly_replay.index.SPAWN_GROUP_LOAD => 10,
+        dolly_replay.index.SPAWN_GROUP_SET_CREATION => 2,
+        dolly_replay.index.SPAWN_GROUP_UNLOAD => 3,
+        _ => return dolly_replay.demofile.Message { kind, data: data.to_vec() },
+    }
+
+    // Only a tick in the client's future changes.
+    let now = server_tick.cast_signed()
+    let edited = try {
+        let tick = dolly_replay.wire.low_i32(dolly_replay.wire.last_value(data, number, .Varint)?)
+        if tick > now { edit_message(data, [set_number(number, dolly_replay.wire.i32_varint(now))])? } else { data.to_vec() }
+    }
+    dolly_replay.demofile.Message { kind, data: if edited is .Ok(message) { message.clone() } else { data.to_vec() } }
+}
+
+/// open_groups returns the messages for a client that starts at a tick. It reads each message in the index twice.
+priv fn open_groups(mut g: SpawnGroups, groups: Vec<dolly_replay.index.Dated>, tick: u32, server_tick: u32) -> Vec<dolly_replay.demofile.Message> {
+    // Count how often the server loads each group later. A number that it uses twice stands for different groups.
+    g = SpawnGroups { sent: Vec.filled<bool>(groups.len(), false) }
+    let later = Map.new<u32, u64>()
+    for entry in groups {
+        if entry.tick <= tick || entry.message.kind != dolly_replay.index.SPAWN_GROUP_LOAD { continue }
+        if read_load(entry.message.data) is .Some(load) { later.insert(load.group, (later.lookup(load.group) ?? 0) + 1) }
+    }
+
+    // Send everything up to the tick, and the later messages about groups that hold resources.
+    let messages: Vec<dolly_replay.demofile.Message> = []
+    let skipped = Set.new<u32>()
+    for at in 0..groups.len() {
+        let data: [u8] = groups[at].message.data
+        let kind = groups[at].message.kind
+        let message = group_message(kind, data, server_tick)
+        if groups[at].tick <= tick {
+            if kind == dolly_replay.index.SPAWN_GROUP_LOAD && read_load(data) is .Some(load) {
+                if load.is_resource && !later.contains(load.group) { keep_group(mut g, load.group) }
+            }
+        } else if !opens_early(mut g, mut skipped, later, message, data) { continue }
+        g.sent[at] = true
+        messages.push(message)
+    }
+    messages
+}
+
+/// opens_early says whether a client gets a later message at the start, and remembers its group.
+priv fn opens_early(
+    mut g: SpawnGroups, mut skipped: Set<u32>, later: Map<u32, u64>, message: dolly_replay.demofile.Message, data: [u8],
+) -> bool {
+    // A group with a map waits for its tick, and so does everything about it.
+    if message.kind == dolly_replay.index.SPAWN_GROUP_LOAD {
+        let .Some(load) = read_load(data) else { return false }
+        if !load.is_resource || later.lookup(load.group) != .Some(1) {
+            skipped.insert(load.group)
+            return false
+        }
+        keep_group(mut g, load.group)
+        g.early.push(message.data.clone())
+        return true
+    }
+
+    // The other kinds change a group.
+    let .Ok(group) = try group_in(data, 1) else { return false }
+    if skipped.contains(group) { return false }
+    if message.kind == dolly_replay.index.SPAWN_GROUP_MANIFEST_UPDATE && (later.lookup(group) ?? 0) <= 1 { keep_group(mut g, group) }
+    true
+}
+
+/// keep_group marks a group that must stay loaded. Group zero is the map itself.
+priv fn keep_group(mut g: SpawnGroups, group: u32) { if group != 0 { let _ = g.kept.insert(group) } }
+
+/// groups_through returns the messages up to a tick that the client does not have yet.
+priv fn groups_through(mut g: SpawnGroups, groups: Vec<dolly_replay.index.Dated>, tick: u32, server_tick: u32) -> Vec<dolly_replay.demofile.Message> {
+    let messages: Vec<dolly_replay.demofile.Message> = []
+    for at in 0..groups.len() {
+        if groups[at].tick > tick { break }
+        if g.sent[at] { continue }
+        g.sent[at] = true
+        messages.push(group_message(groups[at].message.kind, groups[at].message.data, server_tick))
+    }
+    messages
+}
+
+/// is_new_group says whether the client still needs a message that the replay has at a tick, and marks it as sent.
+priv fn is_new_group(mut g: SpawnGroups, groups: Vec<dolly_replay.index.Dated>, tick: u32, message: dolly_replay.demofile.Message) -> bool {
+    let is_known = false
+    for at in 0..groups.len() {
+        if groups[at].tick > tick { break }
+        if groups[at].tick != tick || groups[at].message != message { continue }
+        is_known = true
+        if g.sent[at] { continue }
+        g.sent[at] = true
+        return true
+    }
+    !is_known
+}
+
+/// keeps_group says whether an unload message is about a group that must stay loaded.
+priv fn keeps_group(g: SpawnGroups, data: [u8]) -> bool { if (try group_in(data, 1)) is .Ok(group) { g.kept.contains(group) } else { false } }
+
+/// add_early_groups returns a CDemoSpawnGroups with the groups that the client loads at the start. Groups that it already names stay as they are.
+priv fn add_early_groups(g: SpawnGroups, payload: [u8]) -> Vec<u8> fails { dolly_replay.wire.WireError } {
+    // Find the groups that it names.
+    let named = Set.new<u32>()
+    let at: u64 = 0
+    while at < payload.len() && !g.early.is_empty() {
+        let field = dolly_replay.wire.read_field(payload, at)?
+        at = field.end
+        if field.number != 3 || field.wire != .Bytes { continue }
+        let .Ok(messages) = try dolly_replay.demofile.read_messages(payload[field.body..field.end]) else { continue }
+        for message in messages {
+            if message.kind == dolly_replay.index.SPAWN_GROUP_LOAD && read_load(message.data) is .Some(load) { named.insert(load.group) }
+        }
+    }
+
+    // Add the others.
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(payload)
+    for data in g.early {
+        if read_load(data) is .Some(load) && !named.insert(load.group) { continue }
+        let packet = dolly_replay.demofile.PacketWriter.new()
+        packet.add(dolly_replay.index.SPAWN_GROUP_LOAD, data)
+        dolly_replay.wire.push_bytes_field(mut out, 3, packet.finish())
+    }
+    std.bytes.Bytes.into_vec(move out)
+}

@@ -1,0 +1,404 @@
+namespace dolly_core.controller.app.session
+
+/// PI is used for degree-to-radian conversion when computing lens scale from horizontal FOV.
+priv const PI: f64 = 3.14159265358979323846
+
+/// CapturedKeyframe holds a validated camera keyframe produced by capture or record_native_capture.
+@derive(Eq)
+pub struct CapturedKeyframe {
+    /// time is the shot timestamp in seconds.
+    pub time: f64,
+    /// pose holds the 7 camera coordinates, orientation angles, and aspect ratio.
+    pub pose: dolly_core.controller.CameraPose,
+    /// lens_scale stores the derived focal scale when horizontal FOV was supplied.
+    pub lens_scale: Option<f64> = .None,
+}
+
+/// CaptureOutcome bundles the captured keyframe with its replay tick and user-facing message.
+@derive(Eq)
+pub struct CaptureOutcome {
+    /// keyframe is the validated camera keyframe snapshot.
+    pub keyframe: CapturedKeyframe,
+    /// tick is the replay tick at capture time (0 in stage mode).
+    pub tick: i64,
+    /// replay_paused reports whether the replay remained paused after capture.
+    pub replay_paused: bool,
+    /// message is the user-facing confirmation message.
+    pub message: str,
+}
+
+/// parse_native_pose validates a 7-element finite pose array into a CameraPose.
+pub fn parse_native_pose(raw_pose: Option<Vec<f64>>) -> dolly_core.controller.CameraPose fails { ControllerError } {
+    let .Some(values) = raw_pose else {
+        fail runtime_error("Native camera telemetry has no valid view pose.")
+    }
+    if values.len() != 7 {
+        fail runtime_error("Native camera telemetry has no valid view pose.")
+    }
+    for v in values {
+        if !std.f64.is_finite(v) {
+            fail runtime_error("Native camera telemetry contains a non-finite view pose.")
+        }
+    }
+    dolly_core.controller.CameraPose {
+        x: values[0],
+        y: values[1],
+        z: values[2],
+        pitch: values[3],
+        yaw: values[4],
+        roll: values[5],
+        aspect_ratio: values[6],
+    }
+}
+
+/// lens_scale_from_fov derives Dolly's lens scale from horizontal FOV in degrees and framing aspect ratio.
+pub fn lens_scale_from_fov(horizontal_fov: f64, aspect_ratio: f64) -> f64 {
+    let radians = (horizontal_fov / 2.0) * (PI / 180.0)
+    std.f64.tan(radians) / aspect_ratio
+}
+
+/// angle_delta wraps a difference between two angles in degrees into [0, 180].
+priv fn angle_delta(a: f64, b: f64) -> f64 {
+    let rest = (a - b + 180.0) % 360.0
+    let wrapped = if rest < 0.0 { rest + 360.0 } else { rest }
+    std.f64.abs(wrapped - 180.0)
+}
+
+/// pose_distance_and_angle_error returns (position_distance, max_angle_error) between two camera poses.
+pub fn pose_distance_and_angle_error(
+    a: dolly_core.controller.CameraPose,
+    b: dolly_core.controller.CameraPose,
+) -> (f64, f64) {
+    // Compute Euclidean position distance.
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    let dz = a.z - b.z
+    let dist = std.f64.sqrt(dx * dx + dy * dy + dz * dz)
+
+    // Compute largest wrapped angular error across pitch, yaw, and roll.
+    let pitch_err = angle_delta(a.pitch, b.pitch)
+    let yaw_err = angle_delta(a.yaw, b.yaw)
+    let roll_err = angle_delta(a.roll, b.roll)
+    let max_ang = dolly_core.greater(pitch_err, dolly_core.greater(yaw_err, roll_err))
+    (dist, max_ang)
+}
+
+/// validate_capture_snapshot verifies pose finiteness, tick validity, pause flag, shot time, aspect bounds, and optional FOV.
+pub fn validate_capture_snapshot(
+    snapshot: NativeSnapshot,
+    shot_time: f64,
+) -> (dolly_core.controller.CameraPose, i64, bool, Option<f64>) fails { ControllerError } {
+    // Parse and validate the 7-element pose.
+    let pose = parse_native_pose(snapshot.pose)?
+
+    // Check tick, pause state, and nonnegative finite shot time.
+    let .Some(tick) = snapshot.tick else { fail value_error("Native capture has no valid replay tick.") }
+    if tick < 0 { fail value_error("Native capture has no valid replay tick.") }
+    let .Some(was_paused) = snapshot.is_paused else { fail value_error("Native capture has no valid replay pause state.") }
+    if !std.f64.is_finite(shot_time) || shot_time < 0.0 {
+        fail value_error("Shot time must be a finite, nonnegative number.")
+    }
+
+    // Check aspect ratio bounds and optional horizontal FOV bounds.
+    if pose.aspect_ratio < ASPECT_MIN || pose.aspect_ratio > ASPECT_MAX {
+        fail value_error("Native camera framing is outside the supported aspect range.")
+    }
+    let lens_scale: Option<f64> = .None
+    if snapshot.horizontal_fov is .Some(fov) {
+        if !std.f64.is_finite(fov) || fov <= 1.0 || fov >= 179.0 {
+            fail value_error("Native camera capture has an invalid rendered lens.")
+        }
+        lens_scale = .Some(lens_scale_from_fov(fov, pose.aspect_ratio))
+    }
+    (pose, tick, was_paused, lens_scale)
+}
+
+/// check_capture_tick_drift enforces that paused captures did not drift and playing captures did not rewind.
+pub fn check_capture_tick_drift(
+    snapshot_tick: i64,
+    snapshot_paused: bool,
+    current_tick: i64,
+    stage_active: bool,
+) fails { ControllerError } {
+    if stage_active { return }
+    if snapshot_paused && current_tick != snapshot_tick {
+        fail runtime_error("The replay moved after this camera capture. Capture the current view again.")
+    }
+    if !snapshot_paused && current_tick < snapshot_tick {
+        fail runtime_error("The replay rewound after this camera capture. Capture the current view again.")
+    }
+}
+
+/// validate_replay_capture_args checks tick_rate, start_tick, and tick-rate agreement with detected_rate.
+pub fn validate_replay_capture_args(
+    start_tick: Option<f64>,
+    tick_rate: f64,
+    detected_rate: Option<f64>,
+) -> (Option<i64>, f64) fails { ControllerError } {
+    // Validate positive finite tick rate and optional nonnegative integer start tick.
+    if !std.f64.is_finite(tick_rate) || tick_rate <= 0.0 {
+        fail value_error("Replay tick rate must be a positive finite number.")
+    }
+    let parsed_start: Option<i64> = .None
+    if start_tick is .Some(st) {
+        if !std.f64.is_finite(st) || st < 0.0 || std.f64.floor(st) != st {
+            fail value_error("Shot start tick must be a nonnegative integer.")
+        }
+        parsed_start = .Some(st.to_i64())
+    }
+
+    // Compare against the detected replay tick rate when known.
+    if detected_rate is .Some(det) {
+        let diff = std.f64.abs(det - tick_rate)
+        let tol = dolly_core.greater(0.01, det * 0.001)
+        if diff > tol {
+            fail runtime_error("Replay tick rate mismatch: replay reports $det Hz, shot uses $tick_rate Hz.")
+        }
+    }
+    (parsed_start, tick_rate)
+}
+
+/// compute_shot_time converts the current replay tick to shot time relative to start_tick at tick_rate.
+pub fn compute_shot_time(tick: i64, start_tick: Option<i64>, tick_rate: f64) -> f64 fails { ControllerError } {
+    let shot_time = match start_tick {
+        .None => 0.0,
+        .Some(st) => (tick - st).to_f64() / tick_rate,
+    }
+    if shot_time < 0.0 {
+        fail value_error("Replay is before this shot's start. Start a new path here or choose Timed shot.")
+    }
+    shot_time
+}
+
+/// capture_aspect_ratio reads r_aspectratio, falling back to client aspect or standard_aspect when 0.
+pub fn capture_aspect_ratio<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+) -> f64 fails { ControllerError } {
+    // Read r_aspectratio and fall back to the live client window or shot standard when 0.
+    let raw = host.ctrl_read_aspect_cvar()?
+    let (aspect, source) = if raw == 0.0 {
+        let pid = match session.session {
+            .Some(proc) => proc.pid,
+            .None => 0,
+        }
+        match host.ctrl_client_aspect_ratio(pid) {
+            .Some(native) => (native, "game_client_area"),
+            .None => (session.standard_aspect, "shot_standard"),
+        }
+    } else {
+        (raw, "r_aspectratio")
+    }
+
+    // Reject values outside editor bounds before updating session metadata.
+    if !std.f64.is_finite(aspect) || aspect < ASPECT_MIN || aspect > ASPECT_MAX {
+        fail value_error("Captured aspect ratio $aspect is outside the editor range $ASPECT_MIN-$ASPECT_MAX. Check the framing standard or game override.")
+    }
+    session.aspect_capture = AspectCapture { raw, resolved: aspect, source }
+    aspect
+}
+
+/// wait_paused_native_view waits until two new rendered frames report paused at the same valid tick.
+pub fn wait_paused_native_view<H: SessionHost>(
+    session: ControllerSession,
+    mut host: H,
+    after_frame: i64,
+    timeout: f64 = NATIVE_PAUSE_TIMEOUT,
+    expected_tick: Option<i64> = .None,
+    tick_tolerance: i64 = 0,
+) -> NativeBridgeStatus fails { ControllerError } {
+    let deadline = host.ctrl_clock_now() + timeout
+    let previous_frame = after_frame
+    let previous_tick: Option<i64> = .None
+    loop {
+        session.require_connection(mut host)?
+        if host.ctrl_is_cancelled() {
+            fail runtime_error("Paused camera wait cancelled.")
+        }
+        let .Some(current) = host.ctrl_native_status() else {
+            fail runtime_error("The native camera session is no longer available.")
+        }
+        session.require_native_demo(mut host, current, true)?
+        if current.frame_count > previous_frame {
+            let at_expected = match expected_tick {
+                .None => true,
+                .Some(exp) => current.tick >= exp && current.tick <= exp + tick_tolerance,
+            }
+            if current.paused && current.tick >= 0 && at_expected {
+                if previous_tick == .Some(current.tick) { return current }
+                previous_tick = .Some(current.tick)
+            } else {
+                previous_tick = .None
+            }
+            previous_frame = current.frame_count
+        }
+        let remaining = deadline - host.ctrl_clock_now()
+        if remaining <= 0.0 {
+            let pause_a = "The pause command was sent, but Deadlock has not rendered a stable paused view. "
+            let pause_b = "Wait for the game to respond before editing or capturing a camera."
+            fail runtime_error("$pause_a$pause_b")
+        }
+        host.ctrl_wait_seconds(dolly_core.lesser(0.01, remaining))
+    }
+}
+
+/// record_native_capture validates a native snapshot, checks tick drift, optionally pauses, and updates session state.
+pub fn record_native_capture<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+    snapshot: NativeSnapshot,
+    shot_time: f64,
+    pause: bool = true,
+) -> CaptureOutcome fails { ControllerError } {
+    // Validate snapshot contents before talking to the game.
+    let (pose, tick, was_paused, lens_scale) = validate_capture_snapshot(snapshot, shot_time)?
+    let .Some(before) = host.ctrl_native_status() else {
+        fail runtime_error("The native camera session is no longer available.")
+    }
+    let _ = host.ctrl_read_demo_info(true)?
+    session.require_native_demo(mut host, before, true)?
+    let stage_active = session.stage_map.is_some()
+    check_capture_tick_drift(tick, was_paused, before.tick, stage_active)?
+
+    // Optionally pause and wait for a stable rendered frame, then recheck drift.
+    let current = before
+    if !stage_active {
+        if pause {
+            let _ = host.ctrl_console_request("demo_pause", 3.0, false)?
+            current = wait_paused_native_view(session, mut host, current.frame_count)?
+        }
+        if (pause || was_paused) && !current.paused {
+            fail runtime_error("The replay resumed during Capture. Capture the current view again.")
+        }
+        if (was_paused && current.tick != tick) || current.tick < tick {
+            fail runtime_error("The replay moved after this camera capture. Capture the current view again.")
+        }
+    }
+
+    // Re-arm paused flight metadata when manual native editing stays active.
+    if session.native_manual && (current.paused || stage_active) {
+        let updated_pose = parse_native_pose(current.applied_pose)?
+        session.paused_pose = .Some(updated_pose)
+        session.paused_tick = .Some(current.tick)
+        session.paused_camera = true
+        session.paused_flight = true
+    }
+
+    // Record status and return the captured keyframe.
+    let out_tick = if stage_active { 0 } else { tick }
+    let out_paused = if stage_active { false } else { current.paused }
+    let msg = if stage_active {
+        "Captured the rendered camera view on the live stage."
+    } else if out_paused {
+        "Captured the rendered camera view. Replay remains paused."
+    } else {
+        "Captured the rendered camera view. Replay keeps playing."
+    }
+    session.tick = .Some(if stage_active { 0 } else { current.tick })
+    session.captured_tick = .Some(out_tick)
+    session.replay_paused = out_paused
+    session.set_message(msg)
+    CaptureOutcome {
+        keyframe: CapturedKeyframe { time: shot_time, pose, lens_scale },
+        tick: out_tick,
+        replay_paused: out_paused,
+        message: msg,
+    }
+}
+
+/// capture_console_view pauses the replay, reads spec_pos and aspect ratio, verifies tick stability, and returns a keyframe.
+pub fn capture_console_view<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+    shot_time: f64,
+) -> CaptureOutcome fails { ControllerError } {
+    // Check shot time and pause the replay before reading aspect and pose.
+    if !std.f64.is_finite(shot_time) || shot_time < 0.0 {
+        fail value_error("Shot time must be a finite, nonnegative number.")
+    }
+    let _ = host.ctrl_read_demo_info(false)?
+    let _ = host.ctrl_console_request("demo_pause", 3.0, false)?
+    let info = host.ctrl_read_demo_info(false)?
+    let capture_tick = info.tick
+    if session.paused_tick is .Some(pt) && capture_tick != .Some(pt) {
+        session.invalidate_paused_camera()
+        session.reset_camera_position()
+    }
+
+    // Capture aspect ratio and spec_pos keeping the last applied roll.
+    let aspect = capture_aspect_ratio(mut session, mut host)?
+    let roll = match session.last_applied_pose {
+        .Some(last) => last.roll,
+        .None => 0.0,
+    }
+    let pose = host.ctrl_read_spec_pos(roll, aspect)?
+    if capture_tick is .Some(ct) {
+        let after = host.ctrl_read_demo_info(true)?
+        if after.tick != .Some(ct) {
+            session.invalidate_paused_camera()
+            session.reset_camera_position()
+            fail runtime_error("The replay moved during Capture. Pause it and capture again.")
+        }
+    }
+
+    // Save the captured pose and report completion.
+    let out_tick = capture_tick ?? 0
+    if session.paused_tick.is_some() { session.paused_pose = .Some(pose.clone()) }
+    let msg = "Captured the current freecam view and aspect ratio; replay paused. Roll keeps Dolly's last applied value, or zero; edit Bank if needed."
+    session.set_message(msg)
+    CaptureOutcome {
+        keyframe: CapturedKeyframe { time: shot_time, pose },
+        tick: out_tick,
+        replay_paused: true,
+        message: msg.clone(),
+    }
+}
+
+/// capture_at_replay validates replay timing args and captures either via native snapshot or console spec_pos.
+pub fn capture_at_replay<H: SessionHost>(
+    mut session: ControllerSession,
+    mut host: H,
+    start_tick: Option<f64>,
+    tick_rate: f64,
+) -> CaptureOutcome fails { ControllerError } {
+    // Validate replay capture timing arguments before reading camera state.
+    let detected = host.ctrl_read_replay_tick_rate()
+    let (parsed_start, valid_rate) = validate_replay_capture_args(start_tick, tick_rate, detected)?
+
+    // Use native snapshot capture when the bridge exposes paused flight.
+    let has_native_flight = match session.session {
+        .Some(proc) => proc.has_native && proc.has_start_flight,
+        .None => false,
+    }
+    if has_native_flight {
+        let _ = host.ctrl_read_demo_info(false)?
+        let .Some(before) = host.ctrl_native_status() else {
+            fail runtime_error("The native camera session is no longer available.")
+        }
+        session.require_native_demo(mut host, before, true)?
+        let current = if session.stage_map.is_some() {
+            before
+        } else {
+            let _ = host.ctrl_console_request("demo_pause", 3.0, false)?
+            wait_paused_native_view(session, mut host, before.frame_count)?
+        }
+        let pose_src = if session.native_active { current.applied_pose.clone() } else { current.original_pose.clone() }
+        let fov_src = if session.native_active { current.applied_fov } else { current.original_fov }
+        let tick = if session.stage_map.is_some() { 0 } else { current.tick }
+        let shot_time = compute_shot_time(tick, parsed_start, valid_rate)?
+        let snapshot = NativeSnapshot { pose: pose_src, tick: .Some(tick), is_paused: .Some(true), horizontal_fov: fov_src }
+        return record_native_capture(mut session, mut host, snapshot, shot_time, false)?
+    }
+
+    // Fall back to console capture and verify the replay tick did not advance.
+    let info = host.ctrl_read_demo_info(true)?
+    let .Some(tick) = info.tick else { fail runtime_error("Current replay tick is unavailable.") }
+    let shot_time = compute_shot_time(tick, parsed_start, valid_rate)?
+    let outcome = capture_console_view(mut session, mut host, shot_time)?
+    let after = host.ctrl_read_demo_info(true)?
+    if after.tick != .Some(tick) {
+        fail runtime_error("The replay moved while capturing. Pause it and capture again.")
+    }
+    session.tick = .Some(tick)
+    outcome
+}

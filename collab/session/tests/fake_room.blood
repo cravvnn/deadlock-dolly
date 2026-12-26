@@ -1,0 +1,282 @@
+namespace dolly_collab
+
+/// FakePeer is a session with the project and the camera that its caller would keep.
+priv struct FakePeer {
+    /// session is the session under test.
+    session: CollabSession,
+    /// project is the project, the user's own timeline included.
+    project: FlatState,
+    /// connection is the open socket, or zero.
+    connection: u64 = 0,
+    /// peer_id is the ID that the room assigned, or zero.
+    peer_id: u64 = 0,
+    /// role is the peer's role in the room.
+    role: Role = .Editor,
+    /// inbox holds the frames that the room has sent and the session has not received.
+    inbox: Vec<str> = [],
+    /// sent holds every frame that the session sent, apart from barriers.
+    sent: Vec<str> = [],
+    /// moves holds the poses to which the camera moved.
+    moves: Vec<[f64; 7]> = [],
+    /// opens holds the delays of the attempts to open a socket.
+    opens: Vec<f64> = [],
+    /// log holds the names of the timeline effects, in order.
+    log: Vec<str> = [],
+    /// shown is the timeline of a peer that shows, or empty.
+    shown: FlatState,
+}
+
+/// FakeRoom is a room in memory that carries out the effects of its sessions.
+/// It follows the rules of the real host for joining, edits, locks, roles and presence, without limits on size or rate.
+priv struct FakeRoom {
+    /// peers holds the sessions.
+    peers: Vec<FakePeer> = [],
+    /// document is the state of the room.
+    document: CollabDocument,
+    /// locks holds the lock of each object.
+    locks: SoftLockTable,
+    /// next_id is the ID of the next peer to join.
+    next_id: u64 = 1,
+    /// is_down refuses new sockets.
+    is_down: bool = false,
+    /// now is the time.
+    now: Moment,
+}
+
+/// refusal returns the message of a refused request, or empty text for one that worked.
+priv fn refusal(result: std.Result<(), SessionError>) -> str { if result is .Err(error) { error.message() } else { "" } }
+
+/// flat_of parses a flat state from a JSON object.
+priv fn flat_of(text: str) -> FlatState fails { ProtocolError } {
+    let flat = FlatState.new()
+    if parse_json(text)? is .Object { keys, values } { for index in 0..keys.len() { flat.set(keys[index], values[index])? } }
+    flat
+}
+
+/// empty_fake_room returns a room that nobody has created yet.
+priv fn empty_fake_room() -> FakeRoom {
+    FakeRoom { document: CollabDocument.new(), locks: SoftLockTable.new(LOCK_TTL_MS), now: Moment { seconds: 100.0, wall_ms: 1_000_000 } }
+}
+
+/// fake_order returns the order for the room, as its creator or as a guest.
+priv fn fake_order(is_new: bool) -> RoomOrder { RoomOrder { mode: .Lan, url: "ws://host:47830", code: "ABC234", is_new, map: if is_new { "dl_hideout" } else { "" } } }
+
+/// enter_fake_room starts a session with a project and lets it join. The first one creates the room.
+priv fn enter_fake_room(mut room: FakeRoom, name: str, project: str) fails { ProtocolError, SessionError } {
+    // The caller keeps the project.
+    let flat = flat_of(project)?
+    let session = CollabSession.new(name, false)
+    session.start(fake_order(room.peers.is_empty()), flat)?
+    room.peers.push(FakePeer { session: move session, project: move flat, shown: FlatState.new() })
+    settle(mut room)
+}
+
+/// pass moves both clocks and lets every session do what is due.
+priv fn pass(mut room: FakeRoom, seconds: f64) {
+    room.now = Moment { seconds: room.now.seconds + seconds, wall_ms: room.now.wall_ms + (seconds * 1000.0).to_u64() }
+    for index in 0..room.peers.len() { room.peers[index].session.tick(room.now) }
+    settle(mut room)
+}
+
+/// edit_project changes keys of a project and tells its session. The changes are a JSON object in which null removes a key.
+priv fn edit_project(mut room: FakeRoom, index: u64, changes: str) fails { ProtocolError } {
+    if parse_json(changes)? is .Object { keys, values } {
+        for at in 0..keys.len() {
+            if values[at] is .Null { let _ = room.peers[index].project.remove(keys[at]) } else { room.peers[index].project.set(keys[at], values[at])? }
+        }
+    }
+    let project = room.peers[index].project.clone()
+    room.peers[index].session.sync(project, room.now)
+    settle(mut room)
+}
+
+/// break_socket breaks the connection of a session with a close code, or none for a peer whose computer vanished.
+priv fn break_socket(mut room: FakeRoom, index: u64, code: u16) {
+    let connection = room.peers[index].connection
+    drop_peer(mut room, index)
+    room.peers[index].session.closed(connection, code, "drop", room.now)
+    settle(mut room)
+}
+
+/// settle carries out effects and delivers frames until nothing is left to do.
+priv fn settle(mut room: FakeRoom) {
+    let is_busy = true
+    while is_busy {
+        is_busy = false
+        for index in 0..room.peers.len() {
+            for effect in room.peers[index].session.take_effects() {
+                is_busy = true
+                carry_out(mut room, index, effect)
+            }
+            for frame in std.mem.take(mut room.peers[index].inbox) {
+                is_busy = true
+                room.peers[index].session.received(room.peers[index].connection, frame, room.now)
+            }
+        }
+    }
+}
+
+/// carry_out does one effect.
+priv fn carry_out(mut room: FakeRoom, index: u64, effect: SessionEffect) {
+    match effect {
+        .Open { connection, delay_s, .. } => {
+            room.peers[index].opens.push(delay_s)
+            if room.is_down {
+                room.peers[index].session.closed(connection, 1006, "refused", room.now)
+            } else {
+                room.peers[index].connection = connection
+                room.peers[index].session.opened(connection, room.now)
+            }
+        },
+        .Send { connection, text } => if connection == room.peers[index].connection { take_frame(mut room, index, text) },
+        .Close { .. } => drop_peer(mut room, index),
+        .UseLane { peer_id } => room.peers[index].log.push("lane ${peer_id.unwrap_or(0)}"),
+        .Patch { shared, timeline } => {
+            room.peers[index].project.patch(shared)
+            room.peers[index].project.patch(timeline)
+        },
+        .ShowTimeline { peer_id, items, .. } => {
+            room.peers[index].log.push("show $peer_id")
+            room.peers[index].shown = items.clone()
+        },
+        .RestoreTimeline => {
+            room.peers[index].log.push("restore")
+            room.peers[index].shown = FlatState.new()
+        },
+        .CopyTimeline { peer_id, items, .. } => {
+            room.peers[index].log.push("copy $peer_id")
+            for key in room.peers[index].project.keys() { if domain_of(key) is .Anim | .Cameras { let _ = room.peers[index].project.remove(key) } }
+            for key in items.keys() { room.peers[index].project.items.insert(key.clone(), items.get(key).unwrap_or("")) }
+            let project = room.peers[index].project.clone()
+            room.peers[index].session.sync(project, room.now)
+        },
+        .MoveCamera { pose, .. } => room.peers[index].moves.push(pose),
+    }
+}
+
+/// broadcast sends a frame to everybody in the room but one session.
+priv fn broadcast(mut room: FakeRoom, text: str, except: Option<u64>) {
+    for index in 0..room.peers.len() {
+        if room.peers[index].peer_id != 0 && except != .Some(index) { room.peers[index].inbox.push(text.clone()) }
+    }
+}
+
+/// peer_rows encodes the list of peers.
+priv fn peer_rows(room: FakeRoom) -> str {
+    let rows: Vec<str> = []
+    for index in 0..room.peers.len() {
+        let peer: view FakePeer = room.peers[index]
+        if peer.peer_id != 0 {
+            let name = quoted(peer.session.display_name)
+            rows.push("{\"peer_id\":${peer.peer_id},\"name\":$name,\"role\":\"${peer.role.name()}\",\"color\":${peer_color(peer.peer_id - 1)}}")
+        }
+    }
+    "[${std.text.join(rows, ",")}]"
+}
+
+/// lock_rows encodes the map of locks.
+priv fn lock_rows(mut room: FakeRoom) -> str {
+    let map = room.locks.to_json(room.now.wall_ms) { peer => .Some(LockLabel { name: "P$peer", color: 0 }) }
+    (try encode_json(map, .Inserted)).unwrap_or("{}")
+}
+
+/// drop_peer takes a session out of the room.
+priv fn drop_peer(mut room: FakeRoom, index: u64) {
+    // Its frames are lost.
+    let peer_id = room.peers[index].peer_id
+    room.peers[index].connection = 0
+    room.peers[index].peer_id = 0
+    room.peers[index].inbox = []
+    if peer_id == 0 { return }
+
+    // Tell the others.
+    let _ = room.locks.release_all_for_peer(peer_id, room.now.wall_ms)
+    broadcast(mut room, "{\"t\":\"peers\",\"peers\":${peer_rows(room)}}", .None)
+    broadcast(mut room, "{\"t\":\"locks\",\"locks\":${lock_rows(mut room)}}", .None)
+}
+
+/// refuse_frame answers a session with an error.
+priv fn refuse_frame(mut room: FakeRoom, index: u64, code: ErrorCode, detail: str) {
+    room.peers[index].inbox.push("{\"t\":\"err\",\"code\":\"${code.name()}\",\"msg\":\"\"$detail}")
+}
+
+/// take_frame does what the room does with a frame.
+priv fn take_frame(mut room: FakeRoom, index: u64, text: str) {
+    // Barriers are not worth logging.
+    if text == "ping" { room.peers[index].inbox.push("pong") }
+    let parsed = try decode_message(text)
+    let .Ok(message) = parsed else { return }
+    let kind = text_field(message, "t", 32, "")
+    if kind == "ping" {
+        room.peers[index].inbox.push(text.replace("ping", "pong"))
+        return
+    }
+    room.peers[index].sent.push(text.clone())
+
+    // Handle what these tests need.
+    let peer_id = room.peers[index].peer_id
+    let role = room.peers[index].role
+    let from = "{\"from\":$peer_id,"
+    match kind {
+        "hello" => {
+            let id = room.next_id
+            room.next_id = id + 1
+            room.peers[index].peer_id = id
+            if is_true_field(message, "create") { room.peers[index].role = .Host }
+            let name = room.peers[index].role.name()
+            let rows = "\"peers\":${peer_rows(room)},\"locks\":${lock_rows(mut room)},\"state\":${room.document.export_state()}"
+            room.peers[index].inbox.push("{\"t\":\"welcome\",\"peer_id\":$id,\"role\":\"$name\",$rows}")
+            broadcast(mut room, "{\"t\":\"peers\",\"peers\":${peer_rows(room)}}", .Some(index))
+        },
+        "op" => {
+            // Keep what the sender may write.
+            let accepted: Vec<CrdtOp> = []
+            let locked: Vec<str> = []
+            if json_field(message, "ops") is .Some(.List { items }) {
+                for at in 0..items.len() {
+                    let read = try CrdtOp.from_json(items[at])
+                    let .Ok(op) = read else { continue }
+                    if role == .Viewer { continue }
+                    let uid = lock_uid_for_key(op.key).unwrap_or(0)
+                    if role != .Host && room.locks.is_locked_by_other(uid, peer_id, room.now.wall_ms) {
+                        locked.push("$uid")
+                    } else if room.document.apply_op(op, room.now.wall_ms) { accepted.push(op.clone()) }
+                }
+            }
+            if role == .Viewer { refuse_frame(mut room, index, .ReadOnly, "") }
+            if !locked.is_empty() { refuse_frame(mut room, index, .Locked, ",\"uids\":[${std.text.join(locked, ",")}]") }
+            let encoded = try encode_ops_message(accepted)
+            if encoded is .Ok(frame) { broadcast(mut room, frame, .Some(index)) }
+        },
+        "lock" => {
+            let uid = uid_field(message, "uid")
+            let override_lock: Override = if role == .Host { .Allowed } else { .Refused }
+            let is_done = if text_field(message, "action", 32, "") == "acquire" {
+                (try room.locks.acquire(uid, peer_id, override_lock, room.now.wall_ms)).unwrap_or(false)
+            } else { room.locks.release(uid, peer_id, override_lock, room.now.wall_ms) }
+            if !is_done { refuse_frame(mut room, index, .Locked, "") }
+            broadcast(mut room, "{\"t\":\"locks\",\"locks\":${lock_rows(mut room)}}", .None)
+        },
+        "role" => {
+            let target = uid_field(message, "target_peer_id")
+            for at in 0..room.peers.len() { if room.peers[at].peer_id == target { room.peers[at].role = role_field(message, "role").unwrap_or(.Viewer) } }
+            broadcast(mut room, "{\"t\":\"peers\",\"peers\":${peer_rows(room)}}", .None)
+        },
+        "presence" | "summon" => broadcast(mut room, "$from${text[1..]}", .Some(index)),
+        _ => {},
+    }
+}
+
+test "fake room: a guest takes over the stage of the host and keeps a timeline of their own" {
+    let room = empty_fake_room()
+    enter_fake_room(mut room, "Host", r#"{"scene:1":{"x":1.0},"cam:0":{"name":"A"},"stage:meta":{"warmup_seconds":3.0}}"#)?
+    enter_fake_room(mut room, "Guest", r#"{"scene:9":{"x":9.0},"cam:0":{"name":"B"}}"#)?
+    pass(mut room, 0.1)
+    assert room.peers[1].project.get("scene:1") == .Some("{\"x\":1.0}") && room.peers[1].project.get("scene:9").is_none()
+    assert room.peers[1].project.get("cam:0") == .Some("{\"name\":\"B\"}") && room.peers[0].project.get("cam:0") == .Some("{\"name\":\"A\"}")
+    assert room.document.get("tl:1:cam:0") == .Some("{\"name\":\"A\"}") && room.document.get("tl:2:cam:0") == .Some("{\"name\":\"B\"}")
+    assert room.document.get("stage:meta") == .Some("{\"map_events_paused\":false,\"map_name\":\"dl_hideout\",\"warmup_seconds\":3.0}")
+    assert !room.document.contains("cam:0") && !room.document.contains("scene:9")
+    assert room.peers[1].session.room_map() == "dl_hideout" && room.peers[1].session.status_text() == "DOLLY-ABC234 · LAN · 2 in room · You: Editor"
+    assert room.peers[0].log == ["lane 1"] && room.peers[1].log == ["lane 2"]
+}

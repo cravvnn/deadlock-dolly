@@ -1,0 +1,81 @@
+namespace dolly_camera
+
+/// GIMBAL is the sine from which a middle angle counts as a right angle, where the outer two turn about one axis.
+priv const GIMBAL: f64 = 1.0 - 1e-9
+
+/// Turn holds rotations about the X, Y, and Z axes in degrees.
+@derive(Copy, Eq)
+pub struct Turn {
+    /// x is the rotation about the X axis.
+    pub x: f64,
+    /// y is the rotation about the Y axis.
+    pub y: f64,
+    /// z is the rotation about the Z axis.
+    pub z: f64,
+}
+
+/// to_ae converts a world vector to After Effects, where Y points down and Z into the screen.
+priv fn to_ae(v: Vec3) -> Vec3 { Vec3 { x: v.x, y: -v.z, z: v.y } }
+
+/// ae_turns returns the ways to write a direction as After Effects rotations, where R = Rx * Ry * Rz.
+priv fn ae_turns(angles: Angles) -> Vec<Turn> {
+    // The columns of the rotation are the camera's right, down, and forward axes.
+    let axes = angles.view_axes()
+    let (right, up, forward) = (to_ae(axes.right), to_ae(axes.up), to_ae(axes.forward))
+    let sine = std.num.clamp(forward.x, -1.0, 1.0)
+
+    // Straight sideways, only the sum of the outer turns matters.
+    if sine.abs() >= GIMBAL { return [Turn { x: degrees((-up.z).atan2(-up.y)), y: std.f64.copysign(90.0, sine), z: 0.0 }] }
+    both_turns(degrees((-forward.y).atan2(forward.z)), degrees(sine.asin()), degrees(up.x.atan2(right.x)))
+}
+
+/// usd_turns returns the ways to write a direction as USD's rotateXYZ, where R = Rz * Ry * Rx.
+priv fn usd_turns(angles: Angles) -> Vec<Turn> {
+    // The columns of the rotation are the camera's right, up, and backward axes.
+    let axes = angles.view_axes()
+    let (right, up, forward) = (axes.right, axes.up, axes.forward)
+    let sine = std.num.clamp(right.z, -1.0, 1.0)
+
+    // On its side, only the sum of the outer turns matters.
+    if sine.abs() >= GIMBAL { return [Turn { x: degrees(forward.y.atan2(up.y)), y: -std.f64.copysign(90.0, sine), z: 0.0 }] }
+    both_turns(degrees(up.z.atan2(-forward.z)), degrees(-sine.asin()), degrees(right.y.atan2(right.x)))
+}
+
+/// both_turns returns the two sets of turns that give one rotation.
+priv fn both_turns(x: f64, y: f64, z: f64) -> Vec<Turn> { [Turn { x, y, z }, Turn { x: x + 180.0, y: 180.0 - y, z: z + 180.0 }] }
+
+/// nearest_turn returns the angle equal to `angle` that is nearest to `previous`.
+priv fn nearest_turn(angle: f64, previous: f64) -> f64 { angle - 360.0 * round_half_even((angle - previous) / 360.0) }
+
+/// next_turn returns the choice nearest to the previous frame's turn, so that an animated rotation never jumps.
+priv fn next_turn(choices: [Turn], previous: Turn) -> Turn {
+    // Unwrap each choice and keep the nearest. The first wins a tie.
+    let best = previous
+    let least = std.f64.INFINITY
+    for turn in choices {
+        let near = Turn { x: nearest_turn(turn.x, previous.x), y: nearest_turn(turn.y, previous.y), z: nearest_turn(turn.z, previous.z) }
+        let (dx, dy, dz) = (near.x - previous.x, near.y - previous.y, near.z - previous.z)
+        let distance = dx * dx + dy * dy + dz * dz
+        if distance < least {
+            least = distance
+            best = near
+        }
+    }
+    best
+}
+
+/// continuous_turns returns the rotation of every frame without jumps between frames.
+priv fn continuous_turns(frames: [TakeFrame], turns_of: (Angles) -> Vec<Turn>) -> Vec<Turn> {
+    let turns: Vec<Turn> = []
+    for frame in frames {
+        let choices = turns_of(frame.angles)
+        turns.push(if turns.is_empty() { choices[0] } else { next_turn(choices, turns[turns.len() - 1]) })
+    }
+    turns
+}
+
+/// ae_rotations returns the After Effects rotation of every frame, without jumps between frames.
+pub fn ae_rotations(frames: [TakeFrame]) -> Vec<Turn> { continuous_turns(frames, { angles => ae_turns(angles) }) }
+
+/// usd_rotations returns the USD rotateXYZ value of every frame, without jumps between frames.
+pub fn usd_rotations(frames: [TakeFrame]) -> Vec<Turn> { continuous_turns(frames, { angles => usd_turns(angles) }) }

@@ -1,0 +1,124 @@
+namespace dolly_bridge
+
+/// reason_of returns a text of the script, or nothing when it is empty.
+priv fn reason_of(script: std.json.Value, name: str) -> Option<str> {
+    let reason = script_text(script, name)
+    if reason.is_empty() { .None } else { .Some(reason) }
+}
+
+/// finish_shot_work finishes the task that an event has started, as the Python version did in the recording.
+priv fn finish_shot_work(mut host: ScriptedHost, mut state: DispatchState, script: std.json.Value) fails { BridgeError, std.NotFound } {
+    // A window can be open instead.
+    if script.get_view("chosen") is .Some(_) { return finish_lut_choice(mut host, reason_of(script, "chosen")) }
+    if !host.can_start { return }
+    let .Some(task) = host.started.clone() else { return }
+    match task {
+        .StepReplay { identity, .. } => finish_replay_step(mut host, identity, (script_real(script, "reached") ?? 0.0).to_i64()),
+        .FollowPlayer { .. } => finish_following(mut host, reason_of(script, "note")),
+        .ShowDebugView { .. } => finish_debug_view(mut host, (script_real(script, "view") ?? 0.0).to_u32()),
+        .LeaveFollow { identity } => finish_leaving_follow(mut host, identity)?,
+        .PrepareCinematic { request } => finish_cinematic(mut host, state, request, true),
+        .EditMarks { edit } => finish_mark_edit(mut host, edit, reason_of(script, "refuse")),
+        .LiftReplay { lift } => {
+            // The shot has some heroes, some objects and perhaps a file.
+            if reason_of(script, "fail") is .Some(reason) { return fail_lift(mut host, mut state, reason) }
+            let shot = script.get("lift")?
+            finish_lift(mut host, mut state, lift, LiftedShot { heroes: real(shot, 0)?.to_u64(), objects: real(shot, 1)?.to_u64(), file: words_at(shot, 2)? })
+        },
+        .OpenLiftedShot => finish_opening_lift(mut host, mut state, reason_of(script, "fail")),
+        _ => finish_task(mut host, task)?,
+    }
+}
+
+/// check_shot_events plays a recording from the Python version and returns the number of events.
+priv fn check_shot_events(text: str) -> u64 needs { std.test.Asserts } fails { std.json.Bad, std.NotFound } {
+    // Each case is a list of events that share the state of the router.
+    let whole = std.json.Value.parse(text)?
+    let tables = read_shot_tables(whole)?
+    let cases = whole.get("cases")?
+    let count = 0
+    for case_at in 0..cases.len() {
+        let events = cases.at(case_at)?
+        let state = DispatchState {}
+        for at in 0..events.len() {
+            // Play the event.
+            let row = events.at(at)?
+            let action = words_at(row, 0)?
+            let name = "$action ${real(row, 1)?} ${row.at(2)?.encode()} (case $case_at, event $at)"
+            let script = row.at(3)?
+            let host = read_shot_host(script, tables)?
+            let message = answer_to(mut host, mut state, event_of(action, real(row, 1)?, reals(row.at(2)?)?))
+            std.r#test.assert_eq_str(name, message, words_at(row, 5)?)
+
+            // Then finish what it has started.
+            finish_shot_work(mut host, mut state, script) catch {
+                BridgeError { message } => std.r#test.assert_eq_str("the end of $name", message, script_text(script, "later")),
+                std.NotFound => std.r#test.assert_eq_str("the script of $name", "incomplete", ""),
+            }
+            if script_real(script, "phase") is .Some(phase) { std.r#test.assert_eq("the lift of $name", phase_number(state.lift), phase.to_u64()) }
+
+            // Every step must be the same.
+            check_steps(host.steps, row.at(4)?, name)?
+            count += 1
+        }
+    }
+    count
+}
+
+/// phase_number returns the number of a phase as in the Python version.
+priv fn phase_number(phase: LiftPhase) -> u64 { match phase { .Idle => 0, .Sampling => 1, .Ready => 2, .Opening => 3, .Failed => 4 } }
+
+/// check_room_rules asks what every action may do in a room and what the others learn about it. It returns the number of answers.
+priv fn check_room_rules(text: str) -> u64 needs { std.test.Asserts } fails { std.json.Bad, std.NotFound } {
+    // Every row is a room with the answers that people get there.
+    let whole = std.json.Value.parse(text)?
+    let (items, rooms) = (read_items(whole.get("items")?)?, whole.get("rooms")?)
+    let count = 0
+    for room_at in 0..rooms.len() {
+        let room = read_room(rooms.at(room_at)?.at(0)?)?
+        let answers = rooms.at(room_at)?.at(1)?
+        for answer_at in 0..answers.len() {
+            // Many actions share an answer. Each of them has its number, a value and the first number of its pose.
+            let answer = answers.at(answer_at)?
+            let actions = answer.at(2)?
+            for at in 0..actions.len() {
+                let numbers = reals(actions.at(at)?)?
+                let host = ScriptedHost { items: items.clone(), shown: items.clone() }
+                host.shot.room = .Some(room.clone())
+                let event = EditorEvent {
+                    sequence: 1, action: numbers[0].to_u32(), value: numbers[1], pose: [numbers[2], 0.0, 0.0, 0.0, 0.0, 0.0, 0.0], tick: 0, is_paused: true,
+                }
+                let action = action_name(event)
+                let name = "$action ${numbers[1]} ${numbers[2]} in room $room_at"
+                let message = room_answer(mut host, action, event)
+                std.r#test.assert_eq_str(name, message, words_at(answer, 0)?)
+                check_steps(host.steps, answer.at(1)?, name)?
+                count += 1
+            }
+        }
+    }
+    count
+}
+
+/// room_answer returns why a room refuses an event, or tells the others about it and returns empty text.
+priv fn room_answer(mut host: ScriptedHost, action: str, event: EditorEvent) -> str {
+    guard_room(host, action, event) catch { BridgeError { message } => return message.clone() }
+    share_with_room(mut host, action, event)
+    ""
+}
+
+test "the list of cameras works as in the Python version" { assert check_shot_events(PYTHON_LIST_EVENTS)? == LIST_COUNT }
+
+test "curves change as in the Python version" { assert check_shot_events(PYTHON_CURVE_EVENTS)? == CURVE_COUNT }
+
+test "cameras ride on players as in the Python version" { assert check_shot_events(PYTHON_ATTACH_EVENTS)? == ATTACH_COUNT }
+
+test "view aids and camera rigs work as in the Python version" { assert check_shot_events(PYTHON_AIDS_EVENTS)? == AIDS_COUNT }
+
+test "the picture changes as in the Python version" { assert check_shot_events(PYTHON_PICTURE_EVENTS)? == PICTURE_COUNT }
+
+test "the game and the replay work as in the Python version" { assert check_shot_events(PYTHON_GAME_EVENTS)? == GAME_COUNT }
+
+test "rooms and loops work as in the Python version" { assert check_shot_events(PYTHON_ROOM_EVENTS)? == ROOM_COUNT }
+
+test "rooms guard every action as in the Python version" { assert check_room_rules(PYTHON_ROOM_RULES)? == RULE_COUNT }

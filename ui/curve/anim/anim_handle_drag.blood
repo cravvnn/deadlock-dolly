@@ -1,0 +1,47 @@
+namespace dolly_ui.curve
+
+/// AnimHandleDrag is a drag of an ease handle in the plot of an object.
+@derive(Eq)
+pub struct AnimHandleDrag {
+    /// row is the key that the curve starts at.
+    row: AnimRow,
+    /// side is the end of the curve.
+    side: HandleSide,
+    /// span is where the curve is on the canvas.
+    span: CurveSpan,
+    /// before are the handles before the drag.
+    before: [f64; 4],
+    /// handles are the new handles, or none before the pointer moves.
+    pub handles: Option<[f64; 4]> = .None,
+}
+
+/// begin starts to drag a handle next to a row of a track. It returns none when the curve has no such handle.
+pub fn AnimHandleDrag.begin(rows: [AnimRow], position: u64, side: HandleSide, plot: PlotBounds, scale: f64) -> Option<AnimHandleDrag> {
+    // Find the curve.
+    let .Some(first) = first_row(rows, position, side) else { return .None }
+    let (from, to) = (rows[first], rows[first + 1])
+    let .Some(before) = from.ease.handles() else { return .None }
+
+    // Place it on the canvas.
+    let span = curve_span(plot, plot.point(from.time, from.value), plot.point(to.time, to.value), scale)
+    .Some(AnimHandleDrag { row: from, side, span, before })
+}
+
+/// move_to moves the handle to a canvas position. A position that is not finite changes nothing.
+pub fn AnimHandleDrag.move_to(mut drag: AnimHandleDrag, x: f64, y: f64, scale: f64) {
+    if !x.is_finite() || !y.is_finite() { return }
+    drag.handles = .Some(drag.span.drag_handle(drag.side, drag.before, x, y, scale))
+}
+
+/// finish returns the change to save, or none when the curve stays the same. Handles on a preset save the preset.
+pub fn AnimHandleDrag.finish(drag: AnimHandleDrag) -> Option<AnimEdit> {
+    // Compare the handles with the ones before the drag.
+    let .Some(handles) = drag.handles else { return .None }
+    let preset = preset_of(handles)
+    let was_custom = drag.row.ease is .Custom { .. }
+    if handles == quantize_handles(drag.before) && (preset.is_none() || !was_custom) { return .None }
+
+    // Return the change.
+    let index = drag.row.index
+    if preset is .Some(ease) { .Some(.Ease { index, ease }) } else { .Some(.Handles { index, handles }) }
+}

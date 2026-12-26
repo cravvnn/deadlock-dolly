@@ -1,0 +1,90 @@
+namespace dolly_replay.catalog
+
+/// STREAK_SECONDS is the longest time between two kills of one streak.
+priv const STREAK_SECONDS: f64 = 15.0
+
+/// FIGHT_SECONDS is the longest time between two deaths of one teamfight.
+priv const FIGHT_SECONDS: f64 = 12.0
+
+/// MIN_STREAK is how many kills make a streak.
+priv const MIN_STREAK: u64 = 2
+
+/// MIN_FIGHT is how many deaths make a teamfight.
+priv const MIN_FIGHT: u64 = 4
+
+/// synthesize_moments finds the kill streaks and teamfights among the kills of a replay. The kills can have any order.
+/// The names belong to the numbers of the players. The moments are in the order of their ticks, and streaks come before a teamfight at the same tick.
+pub fn synthesize_moments(kills: [Kill], names: Map<i64, str>, tick_rate: f64) -> Vec<MomentEvent> {
+    // Every step needs the kills in order.
+    let rate = if tick_rate > 0.0 { tick_rate } else { DEFAULT_TICK_RATE }
+    let ordered = kills.to_vec()
+    ordered.sort_by_key { kill => kill.tick }
+
+    // Follow the kills of each player.
+    let by_killer = Map.new<i64, Vec<Kill>>()
+    for kill in kills {
+        if kill.is_credited() { by_killer.push_entry(kill.killer, kill) }
+    }
+    let moments: Vec<MomentEvent> = []
+    for (killer, own) in by_killer.into_entries() {
+        let name = clean_text(names.lookup(killer) ?? "Player $killer", MAX_NAME)
+        let sorted = own.clone()
+        sorted.sort_by_key { kill => kill.tick }
+        for streak in split_at_gaps(sorted, STREAK_SECONDS * rate) {
+            if streak.len() >= MIN_STREAK { moments.push(moment_of(.KillStreak, streak, name, "${streak.len()}x kill streak by $name", rate)) }
+        }
+    }
+
+    // Follow the deaths of all players.
+    for fight in split_at_gaps(ordered, FIGHT_SECONDS * rate) {
+        if fight.len() >= MIN_FIGHT { moments.push(teamfight(fight, names, rate)) }
+    }
+    moments.sort_by_key { moment => moment.tick }
+    moments
+}
+
+/// split_at_gaps cuts kills into groups wherever more than some ticks pass between two of them.
+priv fn split_at_gaps(ordered: [Kill], gap: f64) -> Vec<Vec<Kill>> {
+    let groups: Vec<Vec<Kill>> = []
+    let start: u64 = 0
+    for at in 0..ordered.len() {
+        let is_last = at + 1 == ordered.len()
+        if !is_last && (ordered[at + 1].tick - ordered[at].tick).to_f64() <= gap { continue }
+        groups.push(ordered[start..at + 1].to_vec())
+        start = at + 1
+    }
+    groups
+}
+
+/// teamfight describes a group of deaths. It names the player with the most kills, and the first of them when several have as many.
+priv fn teamfight(fight: [Kill], names: Map<i64, str>, rate: f64) -> MomentEvent {
+    // Count the kills of each player.
+    let counts = Map.new<i64, u64>()
+    for kill in fight {
+        if kill.is_credited() { counts.insert(kill.killer, (counts.lookup(kill.killer) ?? 0) + 1) }
+    }
+    let best: u64 = 0
+    let name = ""
+    for (killer, count) in counts.entries() {
+        if count <= best { continue }
+        best = count
+        name = clean_text(names.lookup(killer) ?? "", MAX_NAME)
+    }
+
+    // Say how long it takes.
+    let span = (fight[fight.len() - 1].tick - fight[0].tick).to_f64() / rate
+    moment_of(.Teamfight, fight, name, "Teamfight: ${fight.len()} kills in ${std.text.fmt_f64_fixed_ties_even(span, 1)}s", rate)
+}
+
+/// moment_of returns the moment for a group of kills. More kills give a higher score.
+priv fn moment_of(kind: MomentKind, group: [Kill], name: str, description: str, rate: f64) -> MomentEvent {
+    MomentEvent {
+        kind,
+        tick: group[0].tick,
+        time_s: to_seconds(group[0].tick, rate),
+        hero: name.clone(),
+        player_name: name.clone(),
+        description: description.clone(),
+        score: group.len().to_f64(),
+    }
+}

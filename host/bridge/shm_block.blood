@@ -1,0 +1,148 @@
+namespace dolly_host.bridge
+
+/// ShmBlockMemory backs dolly_bridge.SharedMemory with a real OS file mapping via
+/// std.sys.mmap_shm_rw_fd, or a pure byte mirror when ENOSYS triggers fallback mode.
+pub struct ShmBlockMemory {
+    /// path is the backing shared-memory file path on disk.
+    pub path: str,
+    /// byte_len is the fixed mapped byte length.
+    pub byte_len: u64,
+    /// handle pins the active SharedReadWriteMap when POSIX mmap succeeded.
+    pub handle: std.SharedRwHandle = std.SharedRwHandle.empty(),
+    /// is_fallback is true when mmap_shm_rw_fd returned ENOSYS and Fs I/O is used.
+    pub is_fallback: bool = false,
+    /// fallback_bytes mirrors memory in fallback mode for pure trait reads and writes.
+    pub fallback_bytes: Vec<u8> = [],
+}
+
+/// write_pin_bytes writes bytes to a pinned SharedReadWriteMap using aligned atomic stores.
+priv fn write_pin_bytes(pin: std.SharedRwPin, offset: u64, bytes: [u8]) {
+    // Handle aligned head bytes via read-modify-write on the enclosing u32 word.
+    let i: u64 = 0
+    let n = bytes.len()
+    while i < n && ((offset + i) & 7u64) != 0u64 {
+        let pos = offset + i
+        let aligned = pos & ~3u64
+        let shift = ((pos & 3u64) * 8u64).to_u32()
+        let cur = pin.load_u32_le(aligned)
+        let mask = 0xFFu32 << shift
+        let next = (cur & ~mask) | (bytes[i].to_u32() << shift)
+        let _ = pin.store_u32_le(aligned, next)
+        i += 1u64
+    }
+
+    // Stream bulk 8-byte aligned words directly into shared memory.
+    while i + 8u64 <= n {
+        let val = std.bytes.load_u64_le(bytes, i)
+        let _ = pin.store_u64_le(offset + i, val)
+        i += 8u64
+    }
+
+    // Handle trailing unaligned bytes via read-modify-write on the enclosing u32 word.
+    while i < n {
+        let pos = offset + i
+        let aligned = pos & ~3u64
+        let shift = ((pos & 3u64) * 8u64).to_u32()
+        let cur = pin.load_u32_le(aligned)
+        let mask = 0xFFu32 << shift
+        let next = (cur & ~mask) | (bytes[i].to_u32() << shift)
+        let _ = pin.store_u32_le(aligned, next)
+        i += 1u64
+    }
+    pin.fence_seq_cst()
+}
+
+/// sync_fallback_out flushes fallback_bytes to the backing file via std.sys.Fs.write_at.
+pub fn ShmBlockMemory.sync_fallback_out(memory: ShmBlockMemory) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !memory.is_fallback || memory.fallback_bytes.is_empty() { return }
+    let fd = std.sys.Fs.open(memory.path, std.sys.OpenHow.ReadWrite)?
+    defer std.sys.close_quiet(move fd)
+    let _ = std.sys.Fs.write_at(fd, 0u64, memory.fallback_bytes)?
+}
+
+/// sync_fallback_in refreshes fallback_bytes from the backing file via std.sys.Fs.read_at.
+pub fn ShmBlockMemory.sync_fallback_in(mut memory: ShmBlockMemory) needs { std.sys.Fs } fails { std.sys.IoError } {
+    // Open the backing file and refresh the fallback byte mirror.
+    if !memory.is_fallback { return }
+    let fd = std.sys.Fs.open(memory.path, std.sys.OpenHow.Read)?
+    defer std.sys.close_quiet(move fd)
+    let buf = std.bytes.Bytes.with_capacity(memory.byte_len)
+    let _ = std.sys.Fs.read_at(fd, 0u64, memory.byte_len, mut buf)?
+    memory.fallback_bytes = std.bytes.Bytes.into_vec(move buf)
+}
+
+impl dolly_bridge.SharedMemory for ShmBlockMemory {
+    /// mapped_size returns the fixed byte length of the backing shared-memory region.
+    fn mapped_size(memory: ShmBlockMemory) -> u64 { memory.byte_len }
+
+    /// atomic_word reads a little-endian u32 with Acquire order via the pinned map or fallback buffer.
+    fn atomic_word(mut memory: ShmBlockMemory, offset: u64) -> u32 {
+        if !memory.is_fallback && memory.handle.try_pin() is .Some(pin) {
+            let val = pin.load_u32_le(offset)
+            std.SharedRwPin.release(move pin)
+            return val
+        }
+        if offset + 4u64 <= memory.fallback_bytes.len() {
+            return std.bytes.load_u32_le(memory.fallback_bytes, offset)
+        }
+        0u32
+    }
+
+    /// set_atomic_word stores a little-endian u32 with Release order via the pinned map or fallback buffer.
+    fn set_atomic_word(mut memory: ShmBlockMemory, offset: u64, value: u32) {
+        if !memory.is_fallback && memory.handle.try_pin() is .Some(pin) {
+            let _ = pin.store_u32_le(offset, value)
+            pin.fence_seq_cst()
+            std.SharedRwPin.release(move pin)
+            return
+        }
+        if offset + 4u64 <= memory.fallback_bytes.len() {
+            std.bytes.store_u32_le_slice(mut memory.fallback_bytes, offset, value)
+        }
+    }
+
+    /// set_atomic_long stores a little-endian u64 with Release order via the pinned map or fallback buffer.
+    fn set_atomic_long(mut memory: ShmBlockMemory, offset: u64, value: u64) {
+        if !memory.is_fallback && memory.handle.try_pin() is .Some(pin) {
+            let _ = pin.store_u64_le(offset, value)
+            pin.fence_seq_cst()
+            std.SharedRwPin.release(move pin)
+            return
+        }
+        if offset + 8u64 <= memory.fallback_bytes.len() {
+            std.bytes.store_u64_le_slice(mut memory.fallback_bytes, offset, value)
+        }
+    }
+
+    /// copy_out copies count bytes from offset using the pinned shared map or fallback buffer.
+    fn copy_out(mut memory: ShmBlockMemory, offset: u64, count: u64) -> Vec<u8> {
+        if !memory.is_fallback && memory.handle.try_pin() is .Some(pin) {
+            let dst = Vec.zeroed_u8(count)
+            let got = pin.copy_out(offset, mut dst)
+            std.SharedRwPin.release(move pin)
+            if got == count { return dst }
+        }
+        if offset + count <= memory.fallback_bytes.len() {
+            return memory.fallback_bytes.view_of()[offset..offset + count].to_vec()
+        }
+        Vec.zeroed_u8(count)
+    }
+
+    /// copy_in writes bytes into the pinned shared mapping using aligned atomic stores.
+    fn copy_in(mut memory: ShmBlockMemory, offset: u64, bytes: [u8]) {
+        if !memory.is_fallback && memory.handle.try_pin() is .Some(pin) {
+            write_pin_bytes(pin, offset, bytes)
+            std.SharedRwPin.release(move pin)
+            return
+        }
+        if offset + bytes.len() <= memory.fallback_bytes.len() {
+            memory.fallback_bytes.copy_from_slice(offset, bytes, 0u64, bytes.len())
+        }
+    }
+
+    /// seconds_now returns zero in the pure handle view; callers with Clock pass monotonic timestamps.
+    fn seconds_now(mut memory: ShmBlockMemory) -> f64 { 0.0 }
+
+    /// wait_briefly yields during seqlock retries.
+    fn wait_briefly(mut memory: ShmBlockMemory) {}
+}

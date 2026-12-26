@@ -1,0 +1,43 @@
+namespace dolly_replay.microdemo
+
+/// sleeps_in returns the sleep entries of every entity message in the records, in order.
+priv fn sleeps_in(records: [dolly_replay.stream.Record]) -> Vec<Sleep> fails { dolly_replay.index.IndexError, dolly_replay.wire.WireError } {
+    let list: Vec<Sleep> = []
+    for record in records {
+        for message in messages_in(record)? {
+            if message.kind != dolly_replay.index.PACKET_ENTITIES { continue }
+            let .Some(field) = dolly_replay.wire.last_field(message.data, 19, .Bytes)? else { continue }
+            for entry in read_sleeps(message.data[field.body..field.end])? { list.push(entry) }
+        }
+    }
+    list
+}
+
+test "a rewind brings the dormant entities of the client back" {
+    // The trooper at index 9 is dormant from tick 160 to 190.
+    let file = sample()?
+    let index = index_of(mut file)?
+    defer dolly_replay.index.release_shared(move index)
+    let live = Live.new(index, file.clone(), LiveOptions { idle_ticks: 4 })?
+    defer live.release()
+    let stub = live.write_stub()?
+    live.attach(stub.stub.base)?
+    let _ = make(mut live, .Play(1))?
+
+    // Seeking to tick 165 puts entity 6 and entity 9 to sleep.
+    let both: Vec<Sleep> = [Sleep { index: 6, is_asleep: true }, Sleep { index: 9, is_asleep: true }]
+    assert sleeps_in([seek_record(mut live, 165)?])? == both
+    let snapshot = live.snapshot()
+
+    // The playback wakes it, so only the rewind can bring it back.
+    let woken: Vec<Sleep> = [Sleep { index: 9, is_asleep: false }]
+    for prepares in [false, true] {
+        assert sleeps_in(make(mut live, .Play(40))?)? == woken
+        if prepares { live.prepare_rewind(snapshot) }
+        live.rewind(snapshot)?
+
+        // A seek past tick 190 must tell the client again that it is awake.
+        assert sleeps_in([seek_record(mut live, 250)?])? == woken
+        live.rewind(snapshot)?
+    }
+}

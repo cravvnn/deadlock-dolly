@@ -1,0 +1,88 @@
+namespace dolly_bridge
+
+/// LOOP_KEYS lists the keys that a new installation uses.
+priv const LOOP_KEYS: [Option<KeyChord>; 5] = [
+    .Some(KeyChord { vk: 0xdb }), .Some(KeyChord { vk: 0xdd }), .Some(KeyChord { vk: 0x4c, shift: true }), .Some(KeyChord { vk: 0x4c, alt: true }),
+    .Some(KeyChord { vk: 0x4d }),
+]
+
+/// looped_replay returns a replay with a loop and two bookmarks.
+priv fn looped_replay() -> DemoWorkspace {
+    let fight = DemoBookmark { tick: 51840, color: 2, label: "Teamfight ult" }
+    let longest = DemoBookmark { tick: 52500, label: "abcdefghijklmnopqrstuvwxyz012345" }
+    DemoWorkspace {
+        is_loop_on: true, is_seamless: true, range_ticks: .Some(1920), revision: 7, loop_in: .Some(51200), loop_out: .Some(53120), chords: LOOP_KEYS,
+        bookmarks: [fight, longest],
+    }
+}
+
+test "the loop and the bookmarks match the game module's test message" {
+    // The rest of the message is zero.
+    let message = looped_replay().pack(2)?
+    let ticks = "444c59445753303102000000010000002f0100000700000000c8000080cf00000000000002000000"
+    let keys = "db000000dd0000004c0004004c0002004d0000000000000000000000000000008007000000000000"
+    let first = "80ca0000020000005465616d666967687420756c7400000000000000000000000000000000000000"
+    let second = "14cd0000000000006162636465666768696a6b6c6d6e6f707172737475767778797a303132333435"
+    assert message.len() == DEMO_WORKSPACE_BYTES
+    assert std.text.to_hex(message.view_of()[0..160].to_vec()) == "${ticks}${keys}${first}${second}"
+    assert message.view_of()[160..1360].all({ byte => byte == 0 })
+
+    // Read it back.
+    let report = parse_demo_workspace(message)? ?? { fail refused("missing") }
+    assert report.loop_in == .Some(51200) && report.loop_out == .Some(53120) && report.resume_tick == .None
+    assert report.bookmarks == looped_replay().bookmarks
+}
+
+test "without a replay only the revision and the keys are sent" {
+    let closed = looped_replay()
+    closed.is_available = false
+    closed.loop_out = .Some(1)
+    let report = parse_demo_workspace(closed.pack(2)?)? ?? { fail refused("missing") }
+    assert report.flags == 0 && report.range_ticks == 0 && report.bookmarks.is_empty()
+    assert report.revision == 7 && report.keys[0] == 0xdb
+}
+
+/// bookmark_refusal returns why bookmarks at these ticks with this color are refused.
+priv fn bookmark_refusal(ticks: [u32], color: u32) -> str {
+    let bookmarks: Vec<DemoBookmark> = [DemoBookmark { tick, color, label: "a" } for tick in ticks]
+    refusal(try DemoWorkspace { bookmarks }.pack(2))
+}
+
+test "bad loops and bookmarks are refused" {
+    assert bookmark_refusal([5, 5], 0) == "Bookmarks must be published in ascending tick order."
+    assert bookmark_refusal([0x8000_0000], 0) == "Bookmarks must be published in ascending tick order."
+    assert bookmark_refusal([5], 8) == "Bookmark colour is out of range."
+    let many: Vec<u32> = [index for index in 0u32..33]
+    assert bookmark_refusal(many, 0) == "At most 32 bookmarks are published."
+    let empty_loop = DemoWorkspace { loop_in: .Some(100), loop_out: .Some(100) }
+    assert refusal(try empty_loop.pack(2)) == "Loop Out must come after In."
+}
+
+test "a damaged workspace message is refused" {
+    // Zeros mean that Dolly has not written one.
+    assert parse_demo_workspace(zeros(DEMO_WORKSPACE_BYTES))? == .None
+    assert refusal(try parse_demo_workspace(zeros(8))) == "Demo workspace block returned the wrong size"
+
+    // Check the sequence, the flags, the count, and the reserved word.
+    for at in [8u64, 18, 36, 76] {
+        let message = looped_replay().pack(2)?
+        message[at] = 33
+        assert refusal(try parse_demo_workspace(message)) == "Demo workspace block does not match this build"
+    }
+}
+
+test "a bookmark's name travels in six pose values" {
+    let labels: [str; 5] = ["", "Mark 1", "abcdefghijklmnopqrstuvwxyz012345", "éééééééééééééééé", "团战团战团战"]
+    for label in labels { assert parse_label_pose(pack_label_pose(label))? == text_prefix(label, 32) }
+
+    // Each value holds six bytes.
+    assert pack_label_pose("A") == [65.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    assert refusal(try parse_label_pose([0.5, 0.0, 0.0, 0.0, 0.0, 0.0])) == "The bookmark label is invalid."
+    assert refusal(try parse_label_pose([281474976710656.0, 0.0, 0.0, 0.0, 0.0, 0.0])) == "The bookmark label is invalid."
+    assert refusal(try parse_label_pose([255.0, 0.0, 0.0, 0.0, 0.0, 0.0])) == "The bookmark label is not valid UTF-8."
+    assert refusal(try parse_label_pose([1.0])) == "A bookmark label needs six slots."
+
+    // Dolly refuses names of more than 32 bytes instead of cutting them.
+    let full = 71748523475265.0
+    assert refusal(try parse_label_pose([full, full, full, full, full, full])) == "The bookmark label is longer than 32 bytes."
+}

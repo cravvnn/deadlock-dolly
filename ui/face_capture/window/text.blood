@@ -1,0 +1,47 @@
+namespace dolly_ui.face_capture
+
+/// fixed_text returns a number with some decimals. A tie goes to the even digit.
+priv fn fixed_text(value: f64, decimals: u64) -> str { std.text.fmt_f64_fixed_ties_even(value, decimals) }
+
+/// signed_text returns a number with some decimals and its sign.
+priv fn signed_text(value: f64, decimals: u64) -> str {
+    let text = fixed_text(value, decimals)
+    if text.starts_with("-") { text } else { "+$text" }
+}
+
+/// padded puts spaces before a text until it has a length.
+priv fn padded(text: str, length: u64) -> str { if text.len() < length { "${std.text.repeat(" ", length - text.len())}$text" } else { text.clone() } }
+
+/// rounded rounds a number to some decimals. A tie goes to the even digit.
+priv fn rounded(value: f64, decimals: u64) -> f64 { std.num.parse_f64(fixed_text(value, decimals)) ?? value }
+
+/// grouped writes a count with a comma before each three digits.
+priv fn grouped(count: u64) -> str {
+    let digits = "$count"
+    let text = ""
+    for at in 0..digits.len() {
+        if at > 0 && (digits.len() - at) % 3 == 0 { text = "$text," }
+        text = "$text${digits[at..at + 1]}"
+    }
+    text
+}
+
+/// whole_number reads a whole number with spaces around it. A number that is too large becomes the largest one.
+priv fn whole_number(text: str) -> Option<i64> {
+    // Look at the sign and the digits.
+    let trimmed = std.text.trim(text)
+    let is_negative = trimmed.starts_with("-")
+    let digits: str = if is_negative || trimmed.starts_with("+") { trimmed[1..trimmed.len()].clone() } else { trimmed.clone() }
+    if digits.is_empty() || !std.bytes.of_str(digits).all({ byte => std.text.is_ascii_digit(byte) }) { return .None }
+
+    // Only a number that is too large can fail now.
+    let size = std.num.parse_i64(digits) ?? std.i64.MAX
+    .Some(if is_negative { -size } else { size })
+}
+
+/// file_name returns the last part of a path.
+priv fn file_name(path: str) -> str {
+    let start: u64 = 0
+    for at in 0..path.len() { if path.byte(at) == '/' || path.byte(at) == '\\' { start = at + 1 } }
+    path[start..path.len()].clone()
+}

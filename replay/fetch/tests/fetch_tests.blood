@@ -1,0 +1,81 @@
+namespace dolly_replay.fetch
+
+/// put_replay lists a file in a folder.
+priv fn put_replay(mut host: FakeHost, folder: str, name: str, modified_ns: i64) {
+    host.listed.push(FolderFile { path: "$folder/$name", name: name.clone(), size: name.len(), modified_ns })
+}
+
+/// found_path returns the path of the replay of match 51 in the folders a and b, or empty text.
+priv fn found_path(mut host: FakeHost) -> str fails { ReplayFetchError } {
+    if find_local_replay(mut host, parse_match_id("51")?, ["", "a", "b"]) is .Some(file) { file.path.clone() } else { "" }
+}
+
+/// order_all returns an order that names every folder.
+priv fn order_all() -> FetchOrder fails { ReplayFetchError } {
+    FetchOrder { match_id: parse_match_id("51")?, search_folders: ["s", "t"], destination: "d", game_folder: "g", cache_folder: "c", user_agent: "Dolly/1" }
+}
+
+/// web_host returns a host on which the Deadlock API and Valve have match 51.
+priv fn web_host() -> FakeHost {
+    let host = archive_host(b"BZh1", [part("demo", true, 0)])
+    serve(mut host, API_URL, 200, std.bytes.of_str(r#"{"cluster_id":7,"replay_salt":9}"#))
+    host
+}
+
+test "local replay: an exact name in any folder counts more than a newer file" {
+    let host = new_host()
+    for name in ["510.dem", "dolly_stream_51.dem", "51.dem.tmp", "51_1.txt", ".dem"] { put_replay(mut host, "a", name, 9) }
+    assert found_path(mut host)? == ""
+    put_replay(mut host, "b", "51_7.dem", 9)
+    assert found_path(mut host)? == "b/51_7.dem"
+    for name in ["51_B.dem", "51_a.dem"] { put_replay(mut host, "a", name, 5) }
+    assert found_path(mut host)? == "a/51_a.dem"
+    put_replay(mut host, "a", "51_d.dem", 6)
+    assert found_path(mut host)? == "a/51_d.dem"
+    put_replay(mut host, "b", "51.DEM", 1)
+    assert found_path(mut host)? == "b/51.DEM"
+}
+
+test "fetch: every folder is searched before anybody is asked" {
+    for folder in ["s", "t", "d", "g", "c"] {
+        let host = new_host()
+        put_replay(mut host, folder, "51_9.dem", 1)
+        let result = fetch_match_replay(mut host, order_all()?, default_salt_resolvers("gc", "Dolly/1", 30.0))?
+        assert result == ReplayFetchResult { match_id: parse_match_id("51")?, path: "$folder/51_9.dem", demo_bytes: 8, origin: .Local } && host.notes.is_empty()
+    }
+}
+
+test "fetch: a downloaded replay goes to the first folder that fits" {
+    let any = FetchOrder { destination: "", ..order_all()? }
+    let cases: Vec<(FetchOrder, Vec<str>, str)> = [
+        (order_all()?, ["s", "g"], "d"), (any.clone(), ["s", "t", "g"], "s"), (any.clone(), ["t", "g"], "g"), (any.clone(), ["t"], "c"),
+        (FetchOrder { search_folders: [], game_folder: "", ..any.clone() }, ["", "g"], "c"),
+    ]
+    for row in cases {
+        let host = web_host()
+        host.folders = row.1.clone()
+        let result = fetch_match_replay(mut host, row.0, default_salt_resolvers("", "Dolly/1", 30.0))?
+        assert result.path == "${row.2}/51.dem" && host.files.len() == 1
+        if result.origin is .Downloaded { source, demo_url, .. } { assert source == "deadlock_api" && demo_url == ARCHIVE_URL } else { assert false }
+    }
+}
+
+test "fetch: the digest of the caller counts more than the one of the resolver" {
+    let good = digest_of(b"BZh1")
+    let cases: Vec<(str, str, bool)> = [("", good.clone(), true), ("", "00", false), (good.clone(), "00", true), ("00", good.clone(), false)]
+    for row in cases {
+        let host = web_host()
+        serve(mut host, API_URL, 200, std.bytes.of_str("{\"cluster_id\":7,\"replay_salt\":9,\"sha256\":\"${row.1}\"}"))
+        let result = try fetch_match_replay(mut host, FetchOrder { expected_sha256: row.0.clone(), ..order_all()? }, default_salt_resolvers("", "Dolly/1", 30.0))
+        assert result.is_ok() == row.2
+    }
+}
+
+test "fetch: a match that nobody knows creates nothing" {
+    let host = new_host()
+    let result = try fetch_match_replay(mut host, order_all()?, default_salt_resolvers("", "Dolly/1", 30.0))
+    assert result == .Err(ReplayFetchError.Unavailable { detail: "Could not reach Deadlock API to resolve match 51: no route" })
+    assert host.folders.is_empty() && host.files.is_empty()
+    host.cancel_at = "start"
+    assert (try fetch_match_replay(mut host, order_all()?, default_salt_resolvers("", "Dolly/1", 30.0))) == .Err(ReplayFetchError.Cancelled)
+}

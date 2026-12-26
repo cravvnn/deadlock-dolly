@@ -1,0 +1,93 @@
+namespace dolly_media.blender_map.env
+
+/// sun_direction returns the direction to the sun from the pitch and the yaw of its light in degrees. The sun never sets.
+pub fn sun_direction(pitch: f64, yaw: f64) -> [f64; 3] {
+    // The light comes from the sun, so turn its direction around.
+    let (p, y) = (pitch * std.f64.PI / 180.0, yaw * std.f64.PI / 180.0)
+    let out = unit([-(p.cos() * y.cos()), -(p.cos() * y.sin()), p.sin()])
+
+    // Lift a sun that is near the horizon or below it.
+    if out[2] < 0.08 { out = unit([out[0], out[1], out[2].abs() + 0.25]) }
+    out
+}
+
+/// unit returns a direction with a length of one.
+priv fn unit(v: [f64; 3]) -> [f64; 3] {
+    let length = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+    if length == 0.0 { v } else { [v[0] / length, v[1] / length, v[2] / length] }
+}
+
+/// DISTANT_FOG_CLASSES are the kinds of fog that get thicker with the distance.
+priv const DISTANT_FOG_CLASSES: [str; 3] = ["env_gradient_fog", "env_fog_controller", "env_cubemap_fog"]
+
+/// parse returns the light, the sky and the effects from the map's list of entities.
+pub fn MapEnvironment.parse(text: str) -> MapEnvironment {
+    // A sky that is on replaces one that is off.
+    let env = MapEnvironment {}
+    let has_sky = false
+    for entity in read_entities(text) {
+        let classname = std.text.lower(entity.text("classname"))
+        let is_off = entity.is_disabled()
+        if classname == "env_sky" {
+            if !(has_sky && is_off) && read_sky(entity, mut env.sky) && !is_off { has_sky = true }
+            continue
+        }
+
+        // Places with a picture count even when they are off.
+        if (PROBE_CLASSES.any({ name => name == classname })) { if read_probe(entity) is .Some(probe) { env.probes.push(probe) } }
+        if is_off { continue }
+
+        // The other entities count only when they are on.
+        if classname == "light_environment" { read_sun(entity, mut env) }
+        if (DISTANT_FOG_CLASSES.any({ name => name == classname })) { read_distant_fog(entity, mut env.sky) }
+        if (LIGHT_CLASSES.any({ name => name == classname })) { if read_light(entity, classname) is .Some(light) { env.lights.push(light) } }
+        if classname == "env_volumetric_fog_volume" { if read_fog(entity) is .Some(fog) { env.fogs.push(fog) } }
+        if classname == "info_particle_system" { if read_glow(entity) is .Some(glow) { env.glows.push(glow) } }
+    }
+
+    // The direction follows from the last sun.
+    env.sky.sun_direction = sun_direction(env.sun_angles[0], env.sun_angles[1])
+    env
+}
+
+/// read_sun takes over the sunlight and the light of the sky.
+priv fn read_sun(entity: Entity, mut env: MapEnvironment) {
+    // An overcast map says so with a brightness of zero, or with zero lumens and no brightness.
+    env.sun_angles = entity.vector("angles", env.sun_angles)
+    env.sky.sun_color = parse_linear_color(entity.text("color"), env.sky.sun_color)
+    let is_dark = !entity.fields.contains("brightness") && entity.fields.contains("brightness_lumens") && entity.number("brightness_lumens", 1.0) <= 0.0
+    let brightness = if is_dark { 0.0 } else { entity.number("brightness", env.sky.sun_brightness) }
+    env.sky.sun_brightness = std.num.clamp(brightness * entity.positive("brightnessscale", 1.0), 0.0, 10.0)
+
+    // Dolly's script expects the color of the sky as it is in the files.
+    env.sky.color = parse_color(entity.text("skycolor"), env.sky.color)
+    env.sky.intensity = std.num.clamp(entity.number("skyintensity", env.sky.intensity), 0.15, 5.0)
+}
+
+/// read_sky takes over the picture of the sky. It says whether the entity names one.
+priv fn read_sky(entity: Entity, mut sky: dolly_media.blender.MapSky) -> bool {
+    // The name can stand after "resource_name:" and in quotes.
+    let raw = entity.text("skyname")
+    let name = raw.clone()
+    if std.text.find_sub_in(raw, 0, raw.len(), "resource_name:") is .Some(at) {
+        let rest: view str = raw[at + 14..]
+        let start: u64 = if rest.starts_with("\"") { 1 } else { 0 }
+        let end = std.text.skip_bytes(rest, start, { b => b != '"' })
+        if end > start { name = rest[start..end].clone() }
+    }
+    if name.is_empty() { return false }
+
+    // Take over its look.
+    sky.name = name
+    sky.tint = parse_linear_color(entity.text("tint_color"), [1.0, 1.0, 1.0])
+    sky.brightness_scale = std.num.max(0.05, entity.number("brightnessscale", 1.0))
+    sky.yaw = parse_vector(entity.first_text(["angles", "local.angles"]), [0.0, 0.0, 0.0])[1]
+    true
+}
+
+/// read_distant_fog takes over the fog that gets thicker with the distance.
+priv fn read_distant_fog(entity: Entity, mut sky: dolly_media.blender.MapSky) {
+    sky.fog_color = parse_color(entity.text("fogcolor"), sky.fog_color)
+    sky.fog_start_u = std.num.max(0.0, parse_number(entity.first_text(["fogstart", "cubemapfogstartdistance"]), sky.fog_start_u))
+    sky.fog_end_u = std.num.max(sky.fog_start_u + 100.0, parse_number(entity.first_text(["fogend", "cubemapfogenddistance"]), sky.fog_end_u))
+}

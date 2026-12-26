@@ -1,0 +1,56 @@
+namespace dolly_media.aov_export.exr_io
+
+/// ExrCompression is how a file stores its lines.
+@derive(Copy, Eq)
+pub enum ExrCompression {
+    /// Uncompressed stores each line as it is.
+    Uncompressed,
+    /// Zips compresses each line alone.
+    Zips,
+    /// Zip compresses blocks of sixteen lines.
+    Zip,
+}
+
+/// name returns the saved name.
+pub fn ExrCompression.name(c: ExrCompression) -> str {
+    match c {
+        .Uncompressed => "none",
+        .Zips => "zips",
+        .Zip => "zip",
+    }
+}
+
+/// from_name returns the compression with a saved name, in any case. "zip16" is another name for "zip".
+pub fn ExrCompression.from_name(name: str) -> Option<ExrCompression> {
+    match std.text.ascii_lower_str(name) {
+        "none" => .Some(.Uncompressed),
+        "zips" => .Some(.Zips),
+        "zip" | "zip16" => .Some(.Zip),
+        _ => .None,
+    }
+}
+
+/// compression_code returns the number that a file stores.
+priv fn compression_code(c: ExrCompression) -> u8 {
+    match c {
+        .Uncompressed => 0,
+        .Zips => 2,
+        .Zip => 3,
+    }
+}
+
+/// compression_from returns the compression with a stored number.
+priv fn compression_from(code: u8) -> ExrCompression fails { ExrError } {
+    match code {
+        0 => .Uncompressed,
+        2 => .Zips,
+        3 => .Zip,
+        _ => fail ExrError.Compression { code },
+    }
+}
+
+/// lines_per_chunk returns how many lines are stored together.
+priv fn lines_per_chunk(c: ExrCompression) -> u64 { if c == .Zip { 16 } else { 1 } }
+
+/// chunk_count returns how many blocks hold a number of lines.
+priv fn chunk_count(c: ExrCompression, height: u64) -> u64 { (height + lines_per_chunk(c) - 1) / lines_per_chunk(c) }

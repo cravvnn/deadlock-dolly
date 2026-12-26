@@ -1,0 +1,79 @@
+namespace dolly_ui
+
+/// FadeView is what a page shows at a moment.
+@derive(Copy, Eq)
+pub struct FadeView {
+    /// has_more_above is whether the page continues above the visible part.
+    pub has_more_above: bool,
+    /// has_more_below is whether the page continues below the visible part.
+    pub has_more_below: bool,
+    /// is_visible is whether the window is on screen.
+    pub is_visible: bool,
+}
+
+/// ScrollFade fades the cards at the edges that cut them off. Moving the window hides both bands until it has been still for a while.
+@derive(Eq)
+pub struct ScrollFade {
+    /// top is the strength of the upper band, from 0 to 1.
+    top: Motion,
+    /// bottom is the strength of the lower band, from 0 to 1.
+    bottom: Motion,
+    /// still_at_ms is when a moving window counts as still.
+    still_at_ms: Option<f64>,
+}
+
+/// new returns a fade with both bands hidden.
+pub fn ScrollFade.new() -> ScrollFade { ScrollFade { top: .at_rest(0.0), bottom: .at_rest(0.0), still_at_ms: .None } }
+
+/// show_band fades a band in or out, unless it is there or on its way.
+priv fn show_band(mut band: Motion, is_wanted: bool, frame: MotionFrame) {
+    let strength = if is_wanted { 1.0 } else { 0.0 }
+    if band.target != strength { band.move_to(strength, FADE_MS, frame) }
+}
+
+/// hide hides both bands at once.
+pub fn ScrollFade.hide(mut fade: ScrollFade) {
+    fade.top = .at_rest(0.0)
+    fade.bottom = .at_rest(0.0)
+}
+
+/// window_moved hides the bands while the window moves. Call `update` again at `next_update_ms`.
+pub fn ScrollFade.window_moved(mut fade: ScrollFade, now_ms: f64) {
+    fade.hide()
+    fade.still_at_ms = .Some(now_ms + RESIZE_SETTLE_MS)
+}
+
+/// next_update_ms returns when the bands may come back after a move.
+pub fn ScrollFade.next_update_ms(fade: ScrollFade) -> Option<f64> { fade.still_at_ms }
+
+/// update shows a band at each edge with more to see. Call it when the page scrolls or changes size.
+pub fn ScrollFade.update(mut fade: ScrollFade, view: FadeView, frame: MotionFrame) {
+    // Keep the bands hidden while they would show in the wrong place.
+    if fade.still_at_ms is .Some(still_at) {
+        if frame.now_ms < still_at { return }
+        fade.still_at_ms = .None
+    }
+    if !view.is_visible {
+        fade.hide()
+        return
+    }
+
+    // Fade each band in or out.
+    show_band(mut fade.top, view.has_more_above, frame)
+    show_band(mut fade.bottom, view.has_more_below, frame)
+}
+
+/// tick moves both bands to where they belong at a time.
+pub fn ScrollFade.tick(mut fade: ScrollFade, now_ms: f64) {
+    fade.top.tick(now_ms)
+    fade.bottom.tick(now_ms)
+}
+
+/// is_moving reports whether a band still needs frames.
+pub fn ScrollFade.is_moving(fade: ScrollFade) -> bool { fade.top.is_moving() || fade.bottom.is_moving() }
+
+/// alpha returns how opaque to draw a whole band. Skip a band whose alpha is 0.
+pub fn ScrollFade.alpha(fade: ScrollFade, edge: FadeEdge) -> u8 {
+    let band = if edge == .Top { fade.top } else { fade.bottom }
+    (255.0 * band.value).round_ties_even().to_u8()
+}

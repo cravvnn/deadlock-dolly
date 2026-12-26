@@ -1,0 +1,155 @@
+namespace dolly_media.aov_export.exr_io
+
+/// ExrError says why an OpenEXR file could not be read or written.
+@derive(Eq)
+pub enum ExrError {
+    /// Unreadable means the file could not be read.
+    Unreadable {
+        /// path is the file.
+        path: str,
+    },
+    /// Unwritable means the file could not be written. An older file at the path is still whole.
+    Unwritable {
+        /// path is the file.
+        path: str,
+    },
+    /// NotExr means the file does not start like an OpenEXR file.
+    NotExr,
+    /// Version means the file uses another version of the format.
+    Version {
+        /// found is the version number of the file.
+        found: i32,
+    },
+    /// Tiled means the file stores tiles instead of lines.
+    Tiled,
+    /// Deep means the file stores several samples for each pixel.
+    Deep,
+    /// PartType means a part stores something other than lines.
+    PartType {
+        /// name is the type that the part gives.
+        name: str,
+    },
+    /// Compression means the lines are compressed in a way this reader does not know.
+    Compression {
+        /// code is the stored compression number.
+        code: u8,
+    },
+    /// Truncated means the file ends inside the named piece.
+    Truncated {
+        /// piece names what was cut short.
+        piece: str,
+    },
+    /// MissingAttribute means a header lacks its channels, its data window or its compression.
+    MissingAttribute,
+    /// Subsampled means a channel does not have a value for every pixel.
+    Subsampled {
+        /// channel is its name.
+        channel: str,
+    },
+    /// PixelType means a channel holds something other than HALF or FLOAT values.
+    PixelType {
+        /// channel is its name.
+        channel: str,
+        /// code is the stored type number.
+        code: i32,
+    },
+    /// ChunkCount means a header gives the wrong number of line blocks.
+    ChunkCount {
+        /// found is the stored number.
+        found: i32,
+        /// expected is the number that fits the size of the picture.
+        expected: u64,
+    },
+    /// ChunkOffset means a line block lies outside the file or inside its header.
+    ChunkOffset,
+    /// ChunkShape means a line block has the wrong part, position or size.
+    ChunkShape,
+    /// Corrupt means a compressed line block does not decode.
+    Corrupt,
+    /// Dimensions means a picture is empty or too large.
+    Dimensions,
+    /// NoParts means there is no picture in the file.
+    NoParts,
+    /// NoChannels means a part has no channel.
+    NoChannels,
+    /// ChannelName means a channel's name is empty or not plain ASCII.
+    ChannelName {
+        /// name is the refused name.
+        name: str,
+    },
+    /// ChannelSize means a channel does not hold one value for each pixel.
+    ChannelSize {
+        /// channel is its name.
+        channel: str,
+    },
+    /// RepeatedChannel means two channels of a part have the same name.
+    RepeatedChannel {
+        /// name is the shared name.
+        name: str,
+    },
+    /// RepeatedPart means two parts of a file have the same name.
+    RepeatedPart {
+        /// name is the shared name.
+        name: str,
+    },
+    /// AttributeName means an attribute's name is empty, not plain ASCII, or used twice.
+    AttributeName {
+        /// name is the refused name.
+        name: str,
+    },
+    /// ReservedAttribute means an attribute has the name of a header field.
+    ReservedAttribute {
+        /// name is the header field.
+        name: str,
+    },
+    /// MissingChannel means a part lacks a channel that the caller needs.
+    MissingChannel {
+        /// part is the name of the part.
+        part: str,
+        /// channel is the name of the channel.
+        channel: str,
+    },
+    /// PartIndex means the file has fewer parts than the caller asked for.
+    PartIndex {
+        /// index is the place that was asked for, from zero.
+        index: u64,
+        /// count is the number of parts in the file.
+        count: u64,
+    },
+}
+
+/// message returns the sentence shown to the user.
+pub fn ExrError.message(e: ExrError) -> str {
+    match e {
+        .Unreadable { path } => "EXR file could not be read: $path",
+        .Unwritable { path } => "EXR file could not be written: $path",
+        .NotExr => "not an OpenEXR file",
+        .Version { found } => "unsupported EXR version $found",
+        .Tiled => "tiled EXR files are not supported",
+        .Deep => "deep EXR files are not supported",
+        .PartType { name } => "unsupported EXR part type $name",
+        .Compression { code } => "unsupported EXR compression code $code",
+        .Truncated { piece } => "truncated EXR $piece",
+        .MissingAttribute => "EXR header lacks its channels, dataWindow or compression",
+        .Subsampled { channel } => "subsampled channel $channel is not supported",
+        .PixelType { channel, code } => "unsupported pixel type $code for channel $channel",
+        .ChunkCount { found, expected } => "EXR chunkCount is $found instead of $expected",
+        .ChunkOffset => "EXR chunk offset out of range",
+        .ChunkShape => "unexpected EXR chunk shape",
+        .Corrupt => "corrupt EXR ZIP chunk",
+        .Dimensions => "unsupported EXR dimensions",
+        .NoParts => "an EXR file needs at least one part",
+        .NoChannels => "an EXR part needs at least one channel",
+        .ChannelName { name } => "invalid EXR channel name: $name",
+        .ChannelSize { channel } => "channel $channel does not match the size of its part",
+        .RepeatedChannel { name } => "duplicate EXR channel name: $name",
+        .RepeatedPart { name } => "duplicate EXR part name: $name",
+        .AttributeName { name } => "invalid EXR attribute name: $name",
+        .ReservedAttribute { name } => "an EXR attribute cannot replace the header field $name",
+        .MissingChannel { part, channel } => "EXR part $part lacks the channel $channel",
+        .PartIndex { index, count } => "EXR part $index is out of range, because the file has $count",
+    }
+}
+
+/// truncated returns the error for a file that ends inside a piece.
+priv fn truncated(piece: str) -> ExrError { ExrError.Truncated { piece: piece.clone() } }

@@ -1,0 +1,140 @@
+namespace dolly_bridge
+
+/// MAX_LAUNCH_OPTIONS is the most characters that the extra launch options may have.
+priv const MAX_LAUNCH_OPTIONS: u64 = 2048
+/// LAUNCH_OPTIONS_HELP lists what a user may add to the command.
+pub const LAUNCH_OPTIONS_HELP: str = "Additional options: -windowed, -fullscreen, -noborder, -w WIDTH, -h HEIGHT, -refresh HZ. Dolly always adds -dev -insecure -console."
+
+/// OptionNumber is a launch option that takes a number.
+priv struct OptionNumber {
+    /// flag is the option's short name.
+    flag: str,
+    /// low is the least number.
+    low: u64,
+    /// high is the greatest number.
+    high: u64,
+}
+
+/// option_switch returns the name that the game knows for an option without a value, or empty text.
+priv fn option_switch(flag: str) -> str {
+    match flag {
+        "-windowed" | "-window" | "-sw" => "-windowed",
+        "-fullscreen" => "-fullscreen",
+        "-noborder" => "-noborder",
+        "-dolly-lite" => "-dolly-lite",
+        _ => "",
+    }
+}
+
+/// option_number returns the limits of an option with a number.
+priv fn option_number(flag: str) -> Option<OptionNumber> {
+    match flag {
+        "-w" | "-width" => .Some(OptionNumber { flag: "-w", low: 320, high: 16384 }),
+        "-h" | "-height" => .Some(OptionNumber { flag: "-h", low: 200, high: 16384 }),
+        "-refresh" => .Some(OptionNumber { flag: "-refresh", low: 24, high: 1000 }),
+        _ => .None,
+    }
+}
+
+/// split_options splits text into words as a POSIX shell does, or returns nothing when a quote or a backslash has no end.
+/// The text has no control characters, so only a space separates words.
+priv fn split_options(text: str) -> Option<Vec<str>> {
+    // Follow the open quote, which is zero outside of quotes.
+    let words: Vec<str> = []
+    let word: str = ""
+    let has_word = false
+    let quote: u8 = 0
+    let at: u64 = 0
+    while at < text.len() {
+        let byte = text.byte(at)
+        at += 1
+        if quote != 0 && byte == quote {
+            quote = 0
+        } else if byte == 92 && quote != '\'' {
+            // A backslash keeps the next character. In quotes it stays unless that is a quote or a backslash.
+            if at >= text.len() { return .None }
+            let next = text.byte(at)
+            if quote != 0 && next != 92 && next != quote { word.push("\\") }
+            let length = std.text.decode_char(text, at).len
+            word.push(text[at..at + length])
+            at += length
+            has_word = true
+        } else if quote == 0 && (byte == '"' || byte == '\'') {
+            quote = byte
+            has_word = true
+        } else if quote == 0 && byte == ' ' {
+            if has_word { words.push(word.clone()) }
+            word = ""
+            has_word = false
+        } else {
+            let length = std.text.decode_char(text, at - 1).len
+            word.push(text[at - 1..at - 1 + length])
+            at += length - 1
+            has_word = true
+        }
+    }
+
+    // Keep the last word.
+    if quote != 0 { return .None }
+    if has_word { words.push(move word) }
+    .Some(words)
+}
+
+/// shown_word returns a word in quotes for an error message.
+priv fn shown_word(word: str) -> str {
+    let kept = word.replace("\\", "\\\\")
+    if word.contains("'") && !word.contains("\"") { "\"${kept}\"" } else { "'${kept.replace("'", "\\'")}'" }
+}
+
+/// add_option adds an option's name once.
+priv fn add_option(mut options: Vec<str>, flag: str) fails { BridgeError } {
+    if options.contains(flag) { fail refused("Launch option ${flag} is repeated.") }
+    options.push(flag.clone())
+}
+
+/// add_number adds an option with its number.
+priv fn add_number(mut options: Vec<str>, option: OptionNumber, flag: str, word: str) fails { BridgeError } {
+    // The name must be new and the word a whole number.
+    if options.contains(option.flag) { fail refused("Launch option ${option.flag} is repeated.") }
+    if !is_number(word) { fail refused("Launch option ${flag} needs an integer between ${option.low} and ${option.high}.") }
+
+    // A number too large to read is out of range as well.
+    let parsed: Option<u64> = try std.num.parse_u64(word)
+    let number = parsed ?? option.high + 1
+    if number < option.low || number > option.high { fail refused("Launch option ${flag} must be between ${option.low} and ${option.high}.") }
+    options.push(option.flag.clone())
+    options.push("${number}")
+}
+
+/// parse_launch_options returns the extra launch options that a user typed, with their short names.
+/// It leaves out the options that Dolly always adds.
+pub fn parse_launch_options(text: str) -> Vec<str> fails { BridgeError } {
+    // Split the text into words.
+    if std.text.char_count(text) > MAX_LAUNCH_OPTIONS { fail refused("Additional launch options must be text of at most 2048 characters.") }
+    if std.bytes.of_str(text).any({ byte => byte < 32 }) { fail refused("Additional launch options must be on one line without control characters.") }
+    let words = split_options(text) ?? { fail refused("Additional launch options contain an unmatched quote.") }
+
+    // Read each option.
+    let options: Vec<str> = []
+    let at: u64 = 0
+    while at < words.len() {
+        let flag = std.text.lower(words[at])
+        at += 1
+        if flag == "-dev" || flag == "-insecure" || flag == "-console" { continue }
+        let switch = option_switch(flag)
+        if !switch.is_empty() {
+            add_option(mut options, switch)?
+            if options.contains("-windowed") && options.contains("-fullscreen") { fail refused("Choose either -windowed or -fullscreen, not both.") }
+            continue
+        }
+        let .Some(option) = option_number(flag) else { fail refused("Launch option ${shown_word(words[at - 1])} is not supported. ${LAUNCH_OPTIONS_HELP}") }
+        add_number(mut options, option, flag, if at < words.len() { words[at] } else { "" })?
+        at += 1
+    }
+
+    // A full screen has no border.
+    if options.contains("-fullscreen") && options.contains("-noborder") {
+        fail refused("Use -noborder with windowed mode; remove -fullscreen or -noborder.")
+    }
+    options
+}

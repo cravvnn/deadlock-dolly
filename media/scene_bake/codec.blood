@@ -1,0 +1,296 @@
+/// Little-endian binary codec and filesystem helpers for DLYBAK01 (.dollybake) caches.
+namespace dolly_media.scene_bake
+
+/// HEADER_BYTES is the fixed size of the DLYBAK01 header (<8sIIffII).
+priv const HEADER_BYTES: u64 = 32
+/// ACTOR_HEADER_BYTES is the fixed size of an actor header (<IIII).
+priv const ACTOR_HEADER_BYTES: u64 = 16
+/// COLLIDER_BYTES is the fixed size of a cloth collider (<i8f).
+priv const COLLIDER_BYTES: u64 = 36
+/// MAT4_BYTES is the fixed size of a 4x4 float32 matrix (<16f).
+priv const MAT4_BYTES: u64 = 64
+/// JOINT_SAMPLE_BYTES is the fixed size of a joint sample (<7f).
+priv const JOINT_SAMPLE_BYTES: u64 = 28
+/// XFORM_SAMPLE_BYTES is the fixed size of an xform sample (<7f).
+priv const XFORM_SAMPLE_BYTES: u64 = 28
+
+/// push_f32_le appends a little-endian IEEE 754 float32 value.
+priv fn push_f32_le(mut out: std.bytes.Bytes, v: f32) {
+    out.push_u32_le(std.f32.to_bits(v))
+}
+
+/// read_f32_le reads a little-endian IEEE 754 float32 value or returns None when truncated.
+priv fn read_f32_le(mut reader: std.bytes.Reader) -> Option<f32> {
+    let bits = reader.u32_le()?
+    .Some(std.f32.from_bits(bits))
+}
+
+/// push_u16_str encodes a UTF-8 string with a little-endian u16 byte length prefix.
+priv fn push_u16_str(mut out: std.bytes.Bytes, text: str) {
+    let bytes = std.bytes.of_str(text)
+    out.push_u16_le(bytes.len().to_u16())
+    out.push_bytes(bytes)
+}
+
+/// read_u16_str decodes a u16 length-prefixed UTF-8 string.
+priv fn read_u16_str(data: [u8], mut reader: std.bytes.Reader) -> str fails { SceneBakeError } {
+    // Read length prefix and validate remaining buffer capacity.
+    let .Some(len_u16) = reader.u16_le() else { fail SceneBakeError.Truncated { field: "string length" } }
+    let len = len_u16.to_u64()
+    if reader.remaining() < len { fail SceneBakeError.Truncated { field: "string bytes" } }
+    let start = reader.pos()
+    let _ = reader.skip(len)
+    (try std.text.from_utf8(data[start..start + len].to_vec())).unwrap_or("")
+}
+
+/// serialize_bake encodes a SceneBake into little-endian DLYBAK01 bytes.
+pub fn serialize_bake(bake: SceneBake) -> Vec<u8> fails { SceneBakeError } {
+    // Validate version and finite timing metadata before encoding.
+    if bake.version != BAKE_VERSION { fail SceneBakeError.UnsupportedVersion { found: bake.version } }
+    let fps_d = bake.fps.to_f64()
+    let start_d = bake.start_s.to_f64()
+    if !std.f64.is_finite(fps_d) || fps_d <= 0.0 || !std.f64.is_finite(start_d) {
+        fail SceneBakeError.InvalidTiming
+    }
+
+    // Sort actors and xforms by uid for deterministic output.
+    let actors = bake.actors.clone()
+    actors.sort_by({ a, b => a.uid.cmp(b.uid) })
+    let xforms = bake.xforms.clone()
+    xforms.sort_by({ a, b => a.uid.cmp(b.uid) })
+
+    // Emit fixed-size DLYBAK01 header.
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(BAKE_MAGIC)
+    out.push_u32_le(bake.version)
+    out.push_u32_le(bake.frame_count)
+    push_f32_le(mut out, bake.fps)
+    push_f32_le(mut out, bake.start_s)
+    out.push_u32_le(actors.len().to_u32())
+    out.push_u32_le(xforms.len().to_u32())
+
+    // Serialize each actor hierarchy, matrices, colliders, and frame samples.
+    let fc = bake.frame_count.to_u64()
+    for actor in actors {
+        let jc = actor.joint_names.len()
+        let mc = actor.morph_names.len()
+        let cc = actor.colliders.len()
+        if actor.parent_indices.len() != jc || actor.bind_matrices.len() != jc || actor.rest_matrices.len() != jc {
+            fail SceneBakeError.ArrayMismatch { uid: actor.uid }
+        }
+        if actor.joint_samples.len() != fc || (mc > 0 && actor.morph_weights.len() != fc) {
+            fail SceneBakeError.ArrayMismatch { uid: actor.uid }
+        }
+        out.push_u32_le(actor.uid)
+        out.push_u32_le(jc.to_u32())
+        out.push_u32_le(mc.to_u32())
+        out.push_u32_le(cc.to_u32())
+        for jname in actor.joint_names { push_u16_str(mut out, jname) }
+        for p in actor.parent_indices { out.push_u16_le((p.to_i32() & 0xFFFF).to_u16()) }
+        for mat in actor.bind_matrices {
+            if mat.len() != 16 { fail SceneBakeError.ArrayMismatch { uid: actor.uid } }
+            for v in mat { push_f32_le(mut out, v) }
+        }
+        for mat in actor.rest_matrices {
+            if mat.len() != 16 { fail SceneBakeError.ArrayMismatch { uid: actor.uid } }
+            for v in mat { push_f32_le(mut out, v) }
+        }
+        for mname in actor.morph_names { push_u16_str(mut out, mname) }
+        for col in actor.colliders {
+            out.push_u32_le(col.bone_index.to_u32())
+            push_f32_le(mut out, col.p0[0])
+            push_f32_le(mut out, col.p0[1])
+            push_f32_le(mut out, col.p0[2])
+            push_f32_le(mut out, col.p1[0])
+            push_f32_le(mut out, col.p1[1])
+            push_f32_le(mut out, col.p1[2])
+            push_f32_le(mut out, col.r0)
+            push_f32_le(mut out, col.r1)
+        }
+        for row in actor.joint_samples {
+            if row.len() != jc { fail SceneBakeError.ArrayMismatch { uid: actor.uid } }
+            for s in row {
+                push_f32_le(mut out, s.tx)
+                push_f32_le(mut out, s.ty)
+                push_f32_le(mut out, s.tz)
+                push_f32_le(mut out, s.qx)
+                push_f32_le(mut out, s.qy)
+                push_f32_le(mut out, s.qz)
+                push_f32_le(mut out, s.qw)
+            }
+        }
+        for row in actor.morph_weights {
+            if mc > 0 && row.len() != mc { fail SceneBakeError.ArrayMismatch { uid: actor.uid } }
+            for w in row { push_f32_le(mut out, w) }
+        }
+    }
+
+    // Serialize world-space transform and visibility tracks.
+    for xf in xforms {
+        if xf.samples.len() != fc || xf.visible.len() != fc {
+            fail SceneBakeError.ArrayMismatch { uid: xf.uid }
+        }
+        out.push_u32_le(xf.uid)
+        for s in xf.samples {
+            push_f32_le(mut out, s.tx)
+            push_f32_le(mut out, s.ty)
+            push_f32_le(mut out, s.tz)
+            push_f32_le(mut out, s.pitch)
+            push_f32_le(mut out, s.yaw)
+            push_f32_le(mut out, s.roll)
+            push_f32_le(mut out, s.scale)
+        }
+        for vis in xf.visible { out.push_byte(if vis { 1 } else { 0 }) }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// parse_bake decodes a little-endian DLYBAK01 byte slice into a SceneBake.
+pub fn parse_bake(data: [u8]) -> SceneBake fails { SceneBakeError } {
+    // Validate magic prefix, version, and read header counts.
+    if data.len() < HEADER_BYTES { fail SceneBakeError.Truncated { field: "header" } }
+    if !std.bytes.starts_with(data, BAKE_MAGIC) { fail SceneBakeError.InvalidMagic }
+    let reader = std.bytes.Reader.new(data[8..])
+    let version = reader.u32_le() ?? 0
+    if version != BAKE_VERSION { fail SceneBakeError.UnsupportedVersion { found: version } }
+    let frame_count = reader.u32_le() ?? 0
+    let fps = read_f32_le(mut reader) ?? (0.0f32)
+    let start_s = read_f32_le(mut reader) ?? (0.0f32)
+
+    // Verify finite positive fps and non-NaN start time.
+    let actor_count = (reader.u32_le() ?? 0).to_u64()
+    let xform_count = (reader.u32_le() ?? 0).to_u64()
+    if !std.f64.is_finite(fps.to_f64()) || fps.to_f64() <= 0.0 || !std.f64.is_finite(start_s.to_f64()) {
+        fail SceneBakeError.InvalidTiming
+    }
+
+    // Decode each actor record and its frame tracks.
+    let fc = frame_count.to_u64()
+    let actors: Vec<ActorBake> = []
+    for _ in 0..actor_count {
+        if reader.remaining() < ACTOR_HEADER_BYTES { fail SceneBakeError.Truncated { field: "actor header" } }
+        let uid = reader.u32_le() ?? 0
+        let jc = (reader.u32_le() ?? 0).to_u64()
+        let mc = (reader.u32_le() ?? 0).to_u64()
+        let cc = (reader.u32_le() ?? 0).to_u64()
+
+        let joint_names: Vec<str> = []
+        for _ in 0..jc { joint_names.push(read_u16_str(data[8..], mut reader)?) }
+        if reader.remaining() < jc * 2 { fail SceneBakeError.Truncated { field: "parent indices" } }
+        let parent_indices: Vec<i16> = []
+        for _ in 0..jc { parent_indices.push((reader.u16_le() ?? 0).to_i16()) }
+        if reader.remaining() < jc * MAT4_BYTES * 2 { fail SceneBakeError.Truncated { field: "bind/rest matrices" } }
+        let bind_matrices: Vec<Vec<f32>> = []
+        for _ in 0..jc {
+            let mat: Vec<f32> = []
+            for _ in 0..16 { mat.push(read_f32_le(mut reader) ?? (0.0f32)) }
+            bind_matrices.push(mat)
+        }
+        let rest_matrices: Vec<Vec<f32>> = []
+        for _ in 0..jc {
+            let mat: Vec<f32> = []
+            for _ in 0..16 { mat.push(read_f32_le(mut reader) ?? (0.0f32)) }
+            rest_matrices.push(mat)
+        }
+        let morph_names: Vec<str> = []
+        for _ in 0..mc { morph_names.push(read_u16_str(data[8..], mut reader)?) }
+        if reader.remaining() < cc * COLLIDER_BYTES { fail SceneBakeError.Truncated { field: "colliders" } }
+        let colliders: Vec<ClothCollider> = []
+        for _ in 0..cc {
+            let bi = (reader.u32_le() ?? 0).to_i32()
+            let p0x = read_f32_le(mut reader) ?? (0.0f32)
+            let p0y = read_f32_le(mut reader) ?? (0.0f32)
+            let p0z = read_f32_le(mut reader) ?? (0.0f32)
+            let p1x = read_f32_le(mut reader) ?? (0.0f32)
+            let p1y = read_f32_le(mut reader) ?? (0.0f32)
+            let p1z = read_f32_le(mut reader) ?? (0.0f32)
+            let r0 = read_f32_le(mut reader) ?? (0.0f32)
+            let r1 = read_f32_le(mut reader) ?? (0.0f32)
+            colliders.push(ClothCollider { bone_index: bi, p0: [p0x, p0y, p0z], p1: [p1x, p1y, p1z], r0, r1 })
+        }
+        if reader.remaining() < fc * jc * JOINT_SAMPLE_BYTES { fail SceneBakeError.Truncated { field: "joint samples" } }
+        let joint_samples: Vec<Vec<JointSample>> = []
+        for _ in 0..fc {
+            let row: Vec<JointSample> = []
+            for _ in 0..jc {
+                let tx = read_f32_le(mut reader) ?? (0.0f32)
+                let ty = read_f32_le(mut reader) ?? (0.0f32)
+                let tz = read_f32_le(mut reader) ?? (0.0f32)
+                let qx = read_f32_le(mut reader) ?? (0.0f32)
+                let qy = read_f32_le(mut reader) ?? (0.0f32)
+                let qz = read_f32_le(mut reader) ?? (0.0f32)
+                let qw = read_f32_le(mut reader) ?? (1.0f32)
+                row.push(JointSample { tx, ty, tz, qx, qy, qz, qw })
+            }
+            joint_samples.push(row)
+        }
+        if reader.remaining() < fc * mc * 4 { fail SceneBakeError.Truncated { field: "morph weights" } }
+        let morph_weights: Vec<Vec<f32>> = []
+        for _ in 0..fc {
+            let row: Vec<f32> = []
+            for _ in 0..mc { row.push(read_f32_le(mut reader) ?? (0.0f32)) }
+            morph_weights.push(row)
+        }
+        actors.push(ActorBake {
+            uid, joint_names, parent_indices, bind_matrices, rest_matrices,
+            morph_names, colliders, joint_samples, morph_weights,
+        })
+    }
+
+    // Decode world transform and visibility records.
+    let xforms: Vec<XformBake> = []
+    for _ in 0..xform_count {
+        if reader.remaining() < 4 { fail SceneBakeError.Truncated { field: "xform uid" } }
+        let uid = reader.u32_le() ?? 0
+        if reader.remaining() < fc * XFORM_SAMPLE_BYTES + fc { fail SceneBakeError.Truncated { field: "xform samples" } }
+        let samples: Vec<XformSample> = []
+        for _ in 0..fc {
+            let tx = read_f32_le(mut reader) ?? (0.0f32)
+            let ty = read_f32_le(mut reader) ?? (0.0f32)
+            let tz = read_f32_le(mut reader) ?? (0.0f32)
+            let pitch = read_f32_le(mut reader) ?? (0.0f32)
+            let yaw = read_f32_le(mut reader) ?? (0.0f32)
+            let roll = read_f32_le(mut reader) ?? (0.0f32)
+            let scale = read_f32_le(mut reader) ?? (1.0f32)
+            samples.push(XformSample { tx, ty, tz, pitch, yaw, roll, scale })
+        }
+        let visible: Vec<bool> = []
+        for _ in 0..fc { visible.push((reader.u8() ?? 0) != 0) }
+        xforms.push(XformBake { uid, samples, visible })
+    }
+    SceneBake { version, frame_count, fps, start_s, actors, xforms }
+}
+
+/// save_bake writes a serialized DLYBAK01 cache atomically via publish_file.
+pub fn save_bake(bake: SceneBake, path: str) needs { std.sys.Fs } fails { SceneBakeError } {
+    let bytes = serialize_bake(bake)?
+    try {
+        dolly_media.aov_export.exr_io.publish_file(path, bytes)?
+    } catch {
+        std.sys.IoError { .. } => fail SceneBakeError.IoFailed { path: path.clone() },
+    }
+}
+
+/// load_bake reads and parses a DLYBAK01 cache file from disk.
+pub fn load_bake(path: str) -> SceneBake needs { std.sys.Fs } fails { SceneBakeError } {
+    let data = try {
+        std.sys.Fs.read(path)?
+    } catch {
+        std.sys.IoError { .. } => fail SceneBakeError.IoFailed { path: path.clone() },
+    }
+    parse_bake(data)?
+}
+
+/// resolve_vpk_path finds game/citadel/pak01_dir.vpk relative to game_path, if present.
+pub fn resolve_vpk_path(game_path: str) -> Option<str> needs { std.sys.Fs } {
+    if game_path.trim().len() == 0 { return .None }
+    let candidates: [str; 3] = [
+        std.path.join(game_path, "pak01_dir.vpk"),
+        std.path.join(std.path.join(game_path, "citadel"), "pak01_dir.vpk"),
+        std.path.join(std.path.join(std.path.join(game_path, "game"), "citadel"), "pak01_dir.vpk"),
+    ]
+    for cand in candidates {
+        if (try std.sys.Fs.exists(cand)).unwrap_or(false) { return .Some(cand.clone()) }
+    }
+    .None
+}

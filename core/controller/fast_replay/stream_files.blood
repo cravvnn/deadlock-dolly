@@ -1,0 +1,118 @@
+namespace dolly_core.controller
+
+/// STREAM_CACHE_DIR is the folder for stubs. It lies beside the replays, so that no list of replays shows them.
+pub const STREAM_CACHE_DIR: str = "dolly_stream_cache"
+
+/// STUB_START starts the name of each stub.
+priv const STUB_START: str = "dolly_stream_"
+
+/// REPLAY_ENDING ends the name of each replay.
+priv const REPLAY_ENDING: str = ".dem"
+
+/// StubFolder is the disk and the list of processes, as far as old stubs need them.
+pub trait StubFolder {
+    /// list_stub_names returns the names of the files in a folder, or an empty list if nobody can read it. Folders in it do not count.
+    fn list_stub_names(mut disk: Self, folder: str) -> Vec<str>
+    /// is_process_alive says whether a process runs. If the system does not tell, the answer is yes.
+    fn is_process_alive(mut disk: Self, pid: i64) -> bool
+    /// remove_stub deletes a file and returns whether that worked.
+    fn remove_stub(mut disk: Self, path: str) -> bool
+}
+
+/// file_name returns the last part of a path.
+priv fn file_name(path: str) -> str { path[name_start(path)..path.len()].clone() }
+
+/// name_start returns where the last part of a path starts.
+priv fn name_start(path: str) -> u64 {
+    let start: u64 = 0
+    for at in 0..path.len() { if is_slash(path.byte(at)) { start = at + 1 } }
+    start
+}
+
+/// is_slash says whether a character separates folders.
+priv fn is_slash(byte: u8) -> bool { byte == '/' || byte == '\\' }
+
+/// folder_of returns a path without its last part.
+priv fn folder_of(path: str) -> str { without_slash(path[0..name_start(path)]) }
+
+/// without_slash drops the separators at the end of a path, but not those of a root such as "/".
+priv fn without_slash(path: str) -> str {
+    let end = path.len()
+    while end > 1 && is_slash(path.byte(end - 1)) && path.byte(end - 2) != ':' { end -= 1 }
+    path[0..end].clone()
+}
+
+/// inside returns the path of something in a folder. It separates folders as the path does.
+priv fn inside(folder: str, name: str) -> str {
+    if folder.is_empty() || is_slash(folder.byte(folder.len() - 1)) { return "$folder$name" }
+    if folder.contains("\\") { "$folder\\$name" } else { "$folder/$name" }
+}
+
+/// citadel_dir returns the folder of the game's content. The user can choose the program, its folder or a folder above it.
+pub fn citadel_dir(game_path: str) -> str {
+    // Leave the folder of the program.
+    let path = without_slash(game_path)
+    let name = std.text.lower(file_name(path))
+    if name == "deadlock.exe" || name == "citadel.exe" { path = folder_of(path) }
+    if std.text.lower(file_name(path)) == "win64" && std.text.lower(file_name(folder_of(path))) == "bin" { path = folder_of(folder_of(path)) }
+
+    // Go down to the content.
+    match std.text.lower(file_name(path)) {
+        "citadel" => path,
+        "game" => inside(path, "citadel"),
+        _ => inside(inside(path, "game"), "citadel"),
+    }
+}
+
+/// stream_cache_dir returns the folder for the stubs of a game.
+pub fn stream_cache_dir(game_path: str) -> str { inside(citadel_dir(game_path), STREAM_CACHE_DIR) }
+
+/// engine_dll returns the file of the game that decides whether a stream works.
+pub fn engine_dll(game_path: str) -> str { inside(inside(inside(folder_of(citadel_dir(game_path)), "bin"), "win64"), "engine2.dll") }
+
+/// is_stream_stub says whether a replay file only stands in for a stream.
+pub fn is_stream_stub(name: str) -> bool {
+    let base = std.text.lower(file_name(name))
+    base.starts_with(STUB_START) && base.ends_with(REPLAY_ENDING)
+}
+
+/// stub_owner returns the process that a stub belongs to, such as 12 for "dolly_stream_12_34.dem" or "dolly_stream_12_34_5.dem". It returns none
+/// for every other file.
+priv fn stub_owner(name: str) -> Option<i64> {
+    // Take the numbers.
+    if !is_stream_stub(name) || name_start(name) > 0 { return .None }
+    let text: str = name[STUB_START.len()..name.len() - REPLAY_ENDING.len()].clone()
+    let numbers = std.text.split(text, "_")
+    if numbers.len() < 2 || numbers.len() > 3 { return .None }
+
+    // Each of them has to be whole, and the first has to be one that a process can have.
+    for number in numbers { if number.is_empty() || !std.bytes.of_str(number).all({ byte => std.text.is_ascii_digit(byte) }) { return .None } }
+    (try std.num.parse_i64(numbers[0])).ok()
+}
+
+/// clean_stale_stubs deletes the stubs of games that have ended, and returns their paths. A stub whose process may still run stays.
+pub fn clean_stale_stubs<D: StubFolder>(mut disk: D, folder: str) -> Vec<str> {
+    let removed: Vec<str> = []
+    for name in disk.list_stub_names(folder) {
+        let .Some(pid) = stub_owner(name) else { continue }
+        if pid > 0 && disk.is_process_alive(pid) { continue }
+        let path = inside(folder, name)
+        if disk.remove_stub(path) { removed.push(path) }
+    }
+    removed
+}
+
+/// is_same_replay says whether a name that the game reports belongs to a replay file. The game can leave folders and the ending out.
+pub fn is_same_replay(replay: str, reported: str) -> bool {
+    // A name with a line break is not one name.
+    if ["\0", "\r", "\n"].any({ mark => reported.contains(mark) }) { return false }
+    let wanted = std.text.lower(file_name(replay))
+    if !wanted.ends_with(REPLAY_ENDING) || wanted.len() <= REPLAY_ENDING.len() { return false }
+
+    // The name can have quotes around it.
+    let name: str = std.text.trim(reported).clone()
+    let end = name.len()
+    if end >= 2 && (name.byte(0) == '"' || name.byte(0) == '\'') && name.byte(end - 1) == name.byte(0) { name = name[1..end - 1].clone() }
+    let actual = std.text.lower(file_name(name))
+    actual == wanted || actual == wanted[0..wanted.len() - REPLAY_ENDING.len()]
+}

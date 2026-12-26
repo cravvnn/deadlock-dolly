@@ -1,0 +1,64 @@
+namespace dolly_anim.pose_library
+
+/// PoseMask says which part of a character a library pose changes.
+@derive(Copy, Eq)
+pub enum PoseMask {
+    /// Full changes the whole pose.
+    Full,
+    /// Upper changes the body above the hips, with the hands and face.
+    Upper,
+    /// Face changes the face.
+    Face,
+    /// Hands changes the hands.
+    Hands,
+}
+
+/// POSE_MASKS lists the masks in the order that the editor numbers them. Append only.
+pub const POSE_MASKS: [PoseMask; 4] = [PoseMask.Full, PoseMask.Upper, PoseMask.Face, PoseMask.Hands]
+
+/// name returns the saved name.
+pub fn PoseMask.name(mask: PoseMask) -> str {
+    match mask {
+        .Full => "full",
+        .Upper => "upper",
+        .Face => "face",
+        .Hands => "hands",
+    }
+}
+
+/// from_name returns the mask with a saved name.
+pub fn PoseMask.from_name(name: str) -> PoseMask fails { LibraryError } {
+    for mask in POSE_MASKS {
+        if mask.name() == name { return mask }
+    }
+    let names: Vec<str> = [mask.name() for mask in POSE_MASKS]
+    fail refused("Pose mask must be one of ${dolly_anim.listed(names)}")
+}
+
+/// covers_control reports whether the mask changes a quick control.
+pub fn PoseMask.covers_control(mask: PoseMask, control: dolly_anim.rig.Control) -> bool {
+    match mask {
+        .Full => true,
+        .Upper => control != .LegLStride && control != .LegRStride && control != .KneeL && control != .KneeR,
+        .Face | .Hands => false,
+    }
+}
+
+/// covers_details reports whether the mask changes a group of details. Only a whole pose changes the extras.
+pub fn PoseMask.covers_details(mask: PoseMask, group: dolly_anim.rig.DetailGroup) -> bool {
+    match mask {
+        .Full => true,
+        .Upper => group != .Extras,
+        .Face => group == .Face || group == .Expression || group == .Sides,
+        .Hands => group == .Hands,
+    }
+}
+
+/// covers_limb reports whether the mask changes the pin of a limb.
+pub fn PoseMask.covers_limb(mask: PoseMask, limb: dolly_anim.rig.Limb) -> bool {
+    match mask {
+        .Full => true,
+        .Upper => limb == .ArmL || limb == .ArmR,
+        .Face | .Hands => false,
+    }
+}

@@ -1,0 +1,256 @@
+namespace dolly_anim.constraints
+
+/// FakeRig puts each anchor at a place that depends on its name, as the reference's test resolver does.
+@derive(Copy)
+priv struct FakeRig {}
+
+impl AnchorResolver for FakeRig {
+    /// resolve moves and turns the target by an amount that tells the anchors apart.
+    fn resolve(rig: FakeRig, target: Placement, anchor: Anchor, bone: str) -> Placement {
+        if anchor == .Origin { return target }
+        let step = anchor.index().to_f64() + bone.len().to_f64()
+        let shift = Quat.from_angles(target.angles).rotate(dolly_anim.cinema.Vec3 { x: step, y: 2.0 * step, z: -3.0 })
+        let angles = dolly_anim.cinema.Angles { pitch: target.angles.pitch + step, yaw: target.angles.yaw, roll: target.angles.roll - step }
+        Placement { uid: target.uid, position: target.position.plus(shift), angles }
+    }
+}
+
+/// placements_of reads placements from [uid, position, angles] lists.
+priv fn placements_of(value: std.json.Value) -> Vec<Placement> {
+    let out: Vec<Placement> = []
+    let .List { items } = value else { return out }
+    for at in 0..value.len() {
+        let .List { items: parts } = items[at] else { continue }
+        let place = dolly_anim.triple(parts[1]) ?? [0.0; 3]
+        let turn = dolly_anim.triple(parts[2]) ?? [0.0; 3]
+        out.push(Placement {
+            uid: (parts[0].as_u64() ?? 0).to_u32(), position: dolly_anim.cinema.Vec3 { x: place[0], y: place[1], z: place[2] },
+            angles: dolly_anim.cinema.Angles { pitch: turn[0], yaw: turn[1], roll: turn[2] },
+        })
+    }
+    out
+}
+
+/// difference returns the largest gap between two lists of placements, taking angles the short way around.
+priv fn difference(got: [Placement], want: [Placement]) -> f64 {
+    let worst = if got.len() == want.len() { 0.0f64 } else { std.f64.INFINITY }
+    for at in 0..std.num.min(got.len(), want.len()) {
+        let (a, b) = (got[at], want[at])
+        let way = a.position.minus(b.position)
+        let turns = [a.angles.pitch - b.angles.pitch, a.angles.yaw - b.angles.yaw, a.angles.roll - b.angles.roll]
+        if a.uid != b.uid { return std.f64.INFINITY }
+        for gap in [way.x, way.y, way.z, dolly_anim.cinema.wrap_180(turns[0]), dolly_anim.cinema.wrap_180(turns[1]), dolly_anim.cinema.wrap_180(turns[2])] {
+            worst = std.num.max(worst, std.f64.abs(gap))
+        }
+    }
+    worst
+}
+
+/// handed_off returns the saved form after a scene's hand-off, or the refusal after an exclamation mark.
+priv fn handed_off(scene: std.json.Value, constraints: [Constraint], placements: [Placement]) -> str fails { std.NotFound } {
+    let h = scene.get("h")?
+    let named = h.at(4)?.as_str() ?? ""
+    let anchor = Anchor.from_name(named)
+    let handoff = HandOff {
+        prop_uid: (h.at(0)?.as_u64() ?? 0).to_u32(), target_uid: (h.at(1)?.as_u64() ?? 0).to_u32(), time: dolly_anim.loose_number(h.at(2)?),
+        transition: dolly_anim.loose_number(h.at(3)?), anchor: anchor ?? .Bone, bone: if anchor is .None { named } else { "" },
+        kind: Kind.from_name(h.at(5)?.as_str() ?? "") ?? .Parent,
+    }
+    try { to_json(handoff.apply(constraints, placements, FakeRig {})?)?.encode() } catch { ConstraintError { message } => "!$message" }
+}
+
+/// check_scene fails the test unless a scene solves and hands off as the reference does.
+priv fn check_scene(text: str) needs { std.r#test.Asserts } fails { std.json.Bad, std.NotFound, ConstraintError } {
+    // Solve the scene.
+    let scene = std.json.Value.parse(text)?
+    let constraints = from_json(scene.get("cs")?)?
+    let placements = placements_of(scene.get("m")?)
+    let order = ConstraintOrder.of(constraints)?
+    let solved = order.solve(placements, dolly_anim.loose_number(scene.get("t")?), FakeRig {})
+
+    // Compare every result.
+    let ids: Vec<u32> = [item.id for item in order.ordered]
+    std.r#test.assert_eq("order", numbers_text(ids), scene.get("o")?.encode())
+    std.r#test.assert_eq("rejected", numbers_text(order.rejected_ids), scene.get("r")?.encode())
+    std.r#test.assert_eq("cycles", numbers_text(order.cycle_uids), scene.get("c")?.encode())
+    assert difference(solved, placements_of(scene.get("p")?)) < 1e-9
+    std.r#test.assert_eq("hand-off", handed_off(scene, constraints, placements)?, scene.get("hr")?.as_str() ?? "")
+}
+
+/// numbers_text returns whole numbers as a JSON list.
+priv fn numbers_text(numbers: [u32]) -> str {
+    let items: buf<std.json.Value> = std.buf.new()
+    for number in numbers { items.push(std.json.Value.from_u64(number.to_u64())) }
+    (std.json.Value.List { items: move items }).encode()
+}
+
+/// scene_0 returns a random scene with the reference's results.
+priv fn scene_0() -> str {
+    std.text.join([
+        "{\"m\":[[1,[306.87,-105.44,-385.61],[33.28,-117.28,153.15]],[2,[159.12,108.54,-34.13],[130.02,-27.36,158.53]],[3,[243.43,185.43,-435.96],[27.52,-14.39,-",
+        "131.37]],[4,[-16.93,-119.52,-235.67],[-126.28,-129.59,-138.82]],[5,[442.15,98.68,-77.84],[-48.43,-26.65,34.63]],[6,[-308.62,412.41,-295.33],[-134.89,4",
+        "6.35,-114.45]]],\"cs\":[{\"id\":1,\"slave_uid\":5,\"target_uid\":2,\"kind\":\"parent\",\"influence\":0.503,\"maintain_offset\":true,\"muted\":false,\"offs",
+        "et_pos\":[-4.05,-46.35,10.43],\"offset_rot\":[145.98,-158.67,61.92],\"influence_keys\":[{\"time_s\":0.23,\"influence\":0.569,\"easing\":\"linear\"},{\"tim",
+        "e_s\":4.3,\"influence\":0.556,\"easing\":\"linear\"}],\"target_anchor\":\"tip_bone\"},{\"id\":2,\"slave_uid\":7,\"target_uid\":3,\"kind\":\"point\",\"infl",
+        "uence\":0.235,\"maintain_offset\":true,\"muted\":false,\"offset_pos\":[21.68,-10.5,-33.97],\"offset_rot\":[96.77,-80.83,-36.91],\"influence_keys\":[{\"tim",
+        "e_s\":0.05,\"influence\":0.78,\"easing\":\"smooth\"},{\"time_s\":1.64,\"influence\":0.53,\"easing\":\"smooth\"},{\"time_s\":2.7,\"influence\":0.419,\"easi",
+        "ng\":\"linear\"},{\"time_s\":3.4,\"influence\":0.985,\"easing\":\"linear\"}],\"target_anchor\":\"origin\"},{\"id\":3,\"slave_uid\":2,\"target_uid\":5,\"ki",
+        "nd\":\"aim\",\"influence\":0.314,\"maintain_offset\":false,\"muted\":false,\"offset_pos\":[-2.27,-15.13,20.26],\"offset_rot\":[-110.93,-12.84,161.37],\"in",
+        "fluence_keys\":[],\"target_anchor\":\"origin\"}],\"t\":-0.669,\"p\":[[1,[306.87,-105.44,-385.61],[33.28,-117.28,153.15]],[2,[159.12,108.54,-34.13],[130.02",
+        ",-27.36,158.53]],[3,[243.43,185.43,-435.96],[27.52,-14.39,-131.37]],[4,[-16.93,-119.52,-235.67],[-126.28,-129.59,-138.82]],[5,[442.15,98.68,-77.84],[-",
+        "48.43,-26.65,34.63]],[6,[-308.62,412.41,-295.33],[-134.89,46.35,-114.45]]],\"o\":[2],\"r\":[1,3],\"c\":[2,5],\"h\":[5,2,4.771,0,\"hand_r\",\"aim\"],\"hr\"",
+        ":\"!Constraint 5 -> 2 would create a dependency cycle\"}",
+    ], "")
+}
+
+/// scene_1 returns a random scene with the reference's results.
+priv fn scene_1() -> str {
+    std.text.join([
+        "{\"m\":[[1,[405.06,124.87,236.52],[-52.5,-138.86,-62.99]],[2,[30.98,286.13,-6.9],[-114.79,-81.67,29.03]],[3,[5.78,-370.71,-238.81],[-74.44,-74.58,-106.2",
+        "5]],[4,[268.32,246.19,-85.31],[121.8,72.39,-84.2]],[5,[363.22,33.78,-226.29],[156,159.25,-168.67]],[6,[-320.38,-439.62,28.99],[-127.17,28.94,-132.14]]",
+        "],\"cs\":[{\"id\":1,\"slave_uid\":1,\"target_uid\":4,\"kind\":\"parent\",\"influence\":0.645,\"maintain_offset\":false,\"muted\":false,\"offset_pos\":[-6.",
+        "96,9.04,-0.61],\"offset_rot\":[-34.49,37.23,-27.21],\"influence_keys\":[],\"target_anchor\":\"origin\"},{\"id\":2,\"slave_uid\":5,\"target_uid\":6,\"kind",
+        "\":\"orient\",\"influence\":0.583,\"maintain_offset\":true,\"muted\":false,\"offset_pos\":[-16.45,3.86,4.12],\"offset_rot\":[-58.87,105.46,-61.5],\"influe",
+        "nce_keys\":[],\"target_anchor\":\"head\"},{\"id\":3,\"slave_uid\":1,\"target_uid\":0,\"kind\":\"aim\",\"influence\":0.186,\"maintain_offset\":true,\"muted",
+        "\":false,\"offset_pos\":[33.92,3.28,7.45],\"offset_rot\":[160.59,175.29,166.25],\"influence_keys\":[]}],\"t\":6.294,\"p\":[[1,[316.8627,203.1214,28.939649",
+        "999999972],[49.148459436186855,-155.9866705541833,28.385270359695113]],[2,[30.98,286.13,-6.9],[-114.79,-81.67,29.03]],[3,[5.78,-370.71,-238.81],[-74.4",
+        "4,-74.58,-106.25]],[4,[268.32,246.19,-85.31],[121.8,72.39,-84.2]],[5,[363.22,33.78,-226.29],[-31.081904903570354,-3.40008815116262,-69.13301668510468]",
+        "],[6,[-320.38,-439.62,28.99],[-127.17,28.94,-132.14]]],\"o\":[1,3,2],\"r\":[],\"c\":[],\"h\":[2,6,3.039,0,\"head\",\"parent\"],\"hr\":\"[{\\\"id\\\":1,\\",
+        "\"slave_uid\\\":1,\\\"target_uid\\\":4,\\\"kind\\\":\\\"parent\\\",\\\"target_anchor\\\":\\\"origin\\\",\\\"influence\\\":0.645,\\\"maintain_offset\\\":fa",
+        "lse,\\\"offset_pos\\\":[-6.96,9.04,-0.61],\\\"offset_rot\\\":[-34.49,37.23,-27.21],\\\"muted\\\":false},{\\\"id\\\":2,\\\"slave_uid\\\":5,\\\"target_uid\\",
+        "\":6,\\\"kind\\\":\\\"orient\\\",\\\"target_anchor\\\":\\\"head\\\",\\\"influence\\\":0.583,\\\"maintain_offset\\\":true,\\\"offset_pos\\\":[-16.45,3.86,4",
+        ".12],\\\"offset_rot\\\":[-58.87,105.46,-61.5],\\\"muted\\\":false},{\\\"id\\\":3,\\\"slave_uid\\\":1,\\\"target_uid\\\":0,\\\"kind\\\":\\\"aim\\\",\\\"tar",
+        "get_anchor\\\":\\\"origin\\\",\\\"influence\\\":0.186,\\\"maintain_offset\\\":true,\\\"offset_pos\\\":[33.92,3.28,7.45],\\\"offset_rot\\\":[160.59,175.29,",
+        "166.25],\\\"muted\\\":false},{\\\"id\\\":4,\\\"slave_uid\\\":2,\\\"target_uid\\\":6,\\\"kind\\\":\\\"parent\\\",\\\"target_anchor\\\":\\\"head\\\",\\\"inf",
+        "luence\\\":1.0,\\\"maintain_offset\\\":true,\\\"offset_pos\\\":[-402.7602,34.473,702.8702],\\\"offset_rot\\\":[-46.4539,14.0813,54.9031],\\\"muted\\\":fal",
+        "se,\\\"influence_keys\\\":[{\\\"time_s\\\":0.0,\\\"influence\\\":0.0,\\\"easing\\\":\\\"step\\\"},{\\\"time_s\\\":3.039,\\\"influence\\\":1.0,\\\"easing\\",
+        "\":\\\"step\\\"}]}]\"}",
+    ], "")
+}
+
+/// scene_2 returns a random scene with the reference's results.
+priv fn scene_2() -> str {
+    std.text.join([
+        "{\"m\":[[1,[4.13,-31.39,28.92],[11.83,103.31,140.55]],[2,[-276.03,-477.79,-198.96],[-167.6,106.1,43.09]],[3,[-214.47,-308.74,368.62],[120.33,65.75,68.63",
+        "]],[4,[244.54,-45.37,-102.6],[18.93,136.2,175.91]],[5,[416.99,335.44,-425.62],[-90.6,168.62,15.58]],[6,[14.81,-190.17,361.97],[6.02,175.55,-151.95]]],",
+        "\"cs\":[{\"id\":1,\"slave_uid\":1,\"target_uid\":6,\"kind\":\"point\",\"influence\":0.799,\"maintain_offset\":false,\"muted\":false,\"offset_pos\":[-5.23,",
+        "48.96,39.6],\"offset_rot\":[32.95,16.79,-159.87],\"influence_keys\":[],\"target_anchor\":\"head\"},{\"id\":2,\"slave_uid\":4,\"target_uid\":5,\"kind\":\"p",
+        "oint\",\"influence\":0.674,\"maintain_offset\":true,\"muted\":false,\"offset_pos\":[4.36,-16.32,7.78],\"offset_rot\":[47.37,-173.57,-100.79],\"influence_k",
+        "eys\":[],\"target_anchor\":\"head\"},{\"id\":3,\"slave_uid\":2,\"target_uid\":6,\"kind\":\"orient\",\"influence\":0.334,\"maintain_offset\":false,\"muted",
+        "\":false,\"offset_pos\":[-39.87,13.68,-23.77],\"offset_rot\":[113.19,80.7,93],\"influence_keys\":[],\"target_anchor\":\"origin\"}],\"t\":2.438,\"p\":[[1,[",
+        "10.716974337447642,-152.72949214831175,294.63743200177595],[11.830000000000005,103.31000000000002,140.55000000000004]],[2,[-276.03,-477.79,-198.96],[-",
+        "3.2611999142090844,-110.52273628490427,-137.31356384778508]],[3,[-214.47,-308.74,368.62],[120.33,65.75,68.63]],[4,[362.01034937698626,196.110845357845",
+        "16,-313.04084887752333],[18.930000000000003,136.20000000000002,175.91]],[5,[416.99,335.44,-425.62],[-90.6,168.62,15.58]],[6,[14.81,-190.17,361.97],[6.",
+        "02,175.55,-151.95]]],\"o\":[2,1,3],\"r\":[],\"c\":[],\"h\":[6,5,0,0,\"tip_bone\",\"point\"],\"hr\":\"[{\\\"id\\\":1,\\\"slave_uid\\\":1,\\\"target_uid\\\"",
+        ":6,\\\"kind\\\":\\\"point\\\",\\\"target_anchor\\\":\\\"head\\\",\\\"influence\\\":0.799,\\\"maintain_offset\\\":false,\\\"offset_pos\\\":[-5.23,48.96,39.",
+        "6],\\\"offset_rot\\\":[32.95,16.79,-159.87],\\\"muted\\\":false},{\\\"id\\\":2,\\\"slave_uid\\\":4,\\\"target_uid\\\":5,\\\"kind\\\":\\\"point\\\",\\\"tar",
+        "get_anchor\\\":\\\"head\\\",\\\"influence\\\":0.674,\\\"maintain_offset\\\":true,\\\"offset_pos\\\":[4.36,-16.32,7.78],\\\"offset_rot\\\":[47.37,-173.57,-",
+        "100.79],\\\"muted\\\":false},{\\\"id\\\":3,\\\"slave_uid\\\":2,\\\"target_uid\\\":6,\\\"kind\\\":\\\"orient\\\",\\\"target_anchor\\\":\\\"origin\\\",\\\"i",
+        "nfluence\\\":0.334,\\\"maintain_offset\\\":false,\\\"offset_pos\\\":[-39.87,13.68,-23.77],\\\"offset_rot\\\":[113.19,80.7,93.0],\\\"muted\\\":false},{\\\"",
+        "id\\\":4,\\\"slave_uid\\\":6,\\\"target_uid\\\":5,\\\"kind\\\":\\\"point\\\",\\\"target_anchor\\\":\\\"bone\\\",\\\"influence\\\":1.0,\\\"maintain_offset",
+        "\\\":true,\\\"offset_pos\\\":[-401.5389,-495.4399,772.6449],\\\"offset_rot\\\":[0.0,0.0,0.0],\\\"muted\\\":false,\\\"target_bone\\\":\\\"tip_bone\\\",\\\"",
+        "influence_keys\\\":[{\\\"time_s\\\":0.0,\\\"influence\\\":1.0,\\\"easing\\\":\\\"step\\\"}]}]\"}",
+    ], "")
+}
+
+/// scene_3 returns a random scene with the reference's results.
+priv fn scene_3() -> str {
+    std.text.join([
+        "{\"m\":[[1,[-219.84,-77.91,27.09],[-169.12,-176.88,1.33]],[2,[260.1,219.26,-177.65],[70.16,59.75,60.15]],[3,[-402.92,-409.64,75.62],[38.55,62.77,-33.95]",
+        "],[4,[-313.49,316.62,-457.44],[45.6,-50.46,-173.29]],[5,[-123.23,235.65,46.26],[-5.22,-119.72,94.54]],[6,[146.32,148.92,75.5],[-50.39,9.76,-134.75]]],",
+        "\"cs\":[{\"id\":1,\"slave_uid\":1,\"target_uid\":4,\"kind\":\"orient\",\"influence\":0.661,\"maintain_offset\":true,\"muted\":false,\"offset_pos\":[3.93,-",
+        "46.18,-31.93],\"offset_rot\":[-162.79,46.23,128.59],\"influence_keys\":[{\"time_s\":4.04,\"influence\":0.053,\"easing\":\"smooth\"},{\"time_s\":4.44,\"inf",
+        "luence\":0.714,\"easing\":\"step\"}],\"target_anchor\":\"hand_r\"},{\"id\":2,\"slave_uid\":6,\"target_uid\":1,\"kind\":\"aim\",\"influence\":0.603,\"maint",
+        "ain_offset\":true,\"muted\":false,\"offset_pos\":[41.21,4.25,14.88],\"offset_rot\":[133.28,142.76,-26.77],\"influence_keys\":[],\"target_anchor\":\"tip_bo",
+        "ne\"},{\"id\":3,\"slave_uid\":6,\"target_uid\":3,\"kind\":\"aim\",\"influence\":0.264,\"maintain_offset\":false,\"muted\":false,\"offset_pos\":[-9.95,-27.",
+        "77,-15.95],\"offset_rot\":[67.23,118.78,-101.04],\"influence_keys\":[],\"target_anchor\":\"origin\"}],\"t\":-0.958,\"p\":[[1,[-219.84,-77.91,27.09],[-11.8",
+        "50606932642295,7.094022763389129,-179.13929937968018]],[2,[260.1,219.26,-177.65],[70.16,59.75,60.15]],[3,[-402.92,-409.64,75.62],[38.55,62.77,-33.95]]",
+        ",[4,[-313.49,316.62,-457.44],[45.6,-50.46,-173.29]],[5,[-123.23,235.65,46.26],[-5.22,-119.72,94.54]],[6,[146.32,148.92,75.5],[4.296037818272438,164.16",
+        "649173736434,98.71634381984985]]],\"o\":[1,2,3],\"r\":[],\"c\":[],\"h\":[3,5,0,0,\"tip_bone\",\"orient\"],\"hr\":\"[{\\\"id\\\":1,\\\"slave_uid\\\":1,\\\"",
+        "target_uid\\\":4,\\\"kind\\\":\\\"orient\\\",\\\"target_anchor\\\":\\\"hand_r\\\",\\\"influence\\\":0.661,\\\"maintain_offset\\\":true,\\\"offset_pos\\\":",
+        "[3.93,-46.18,-31.93],\\\"offset_rot\\\":[-162.79,46.23,128.59],\\\"muted\\\":false,\\\"influence_keys\\\":[{\\\"time_s\\\":4.04,\\\"influence\\\":0.053,\\",
+        "\"easing\\\":\\\"smooth\\\"},{\\\"time_s\\\":4.44,\\\"influence\\\":0.714,\\\"easing\\\":\\\"step\\\"}]},{\\\"id\\\":2,\\\"slave_uid\\\":6,\\\"target_uid",
+        "\\\":1,\\\"kind\\\":\\\"aim\\\",\\\"target_anchor\\\":\\\"bone\\\",\\\"influence\\\":0.603,\\\"maintain_offset\\\":true,\\\"offset_pos\\\":[41.21,4.25,14.",
+        "88],\\\"offset_rot\\\":[133.28,142.76,-26.77],\\\"muted\\\":false,\\\"target_bone\\\":\\\"tip_bone\\\"},{\\\"id\\\":3,\\\"slave_uid\\\":6,\\\"target_uid\\",
+        "\":3,\\\"kind\\\":\\\"aim\\\",\\\"target_anchor\\\":\\\"origin\\\",\\\"influence\\\":0.264,\\\"maintain_offset\\\":false,\\\"offset_pos\\\":[-9.95,-27.77,",
+        "-15.95],\\\"offset_rot\\\":[67.23,118.78,-101.04],\\\"muted\\\":false},{\\\"id\\\":4,\\\"slave_uid\\\":3,\\\"target_uid\\\":5,\\\"kind\\\":\\\"orient\\\",",
+        "\\\"target_anchor\\\":\\\"bone\\\",\\\"influence\\\":1.0,\\\"maintain_offset\\\":true,\\\"offset_pos\\\":[0.0,0.0,0.0],\\\"offset_rot\\\":[5.8647,-131.882",
+        "6,47.5321],\\\"muted\\\":false,\\\"target_bone\\\":\\\"tip_bone\\\",\\\"influence_keys\\\":[{\\\"time_s\\\":0.0,\\\"influence\\\":1.0,\\\"easing\\\":\\\"s",
+        "tep\\\"}]}]\"}",
+    ], "")
+}
+
+/// scene_4 returns a random scene with the reference's results.
+priv fn scene_4() -> str {
+    std.text.join([
+        "{\"m\":[[1,[-170.83,401.21,455.96],[-67.91,123.22,159.49]],[2,[101.96,-207.87,29.89],[-61.2,-56.09,17.99]],[3,[-150.14,33.74,481.48],[170.65,86.62,-111.",
+        "48]],[4,[200.05,-213.25,-188.22],[6.52,168.76,178.24]],[5,[-124.63,287.59,188.25],[20.84,2.58,-58.46]],[6,[482.45,-377.92,455.93],[75.34,35.05,-71.34]",
+        "]],\"cs\":[{\"id\":1,\"slave_uid\":5,\"target_uid\":6,\"kind\":\"orient\",\"influence\":0.281,\"maintain_offset\":true,\"muted\":false,\"offset_pos\":[-29",
+        ".73,-17.82,-22.58],\"offset_rot\":[-25.27,125.11,-121.56],\"influence_keys\":[],\"target_anchor\":\"head\"},{\"id\":2,\"slave_uid\":5,\"target_uid\":0,\"k",
+        "ind\":\"orient\",\"influence\":0.923,\"maintain_offset\":false,\"muted\":false,\"offset_pos\":[-44.44,40.08,-27.47],\"offset_rot\":[-86.84,-105.99,-42],\"",
+        "influence_keys\":[]},{\"id\":3,\"slave_uid\":4,\"target_uid\":1,\"kind\":\"aim\",\"influence\":0.288,\"maintain_offset\":true,\"muted\":false,\"offset_pos",
+        "\":[4.46,22.64,-3.58],\"offset_rot\":[-161.25,48.53,38.15],\"influence_keys\":[{\"time_s\":0.34,\"influence\":0.508,\"easing\":\"smooth\"},{\"time_s\":6.6",
+        "1,\"influence\":0.51,\"easing\":\"smooth\"}],\"target_anchor\":\"tip_bone\"}],\"t\":-0.616,\"p\":[[1,[-170.83,401.21,455.96],[-67.91,123.22,159.49]],[2,[1",
+        "01.96,-207.87,29.89],[-61.2,-56.09,17.99]],[3,[-150.14,33.74,481.48],[170.65,86.62,-111.48]],[4,[200.05,-213.25,-188.22],[41.565630052786105,-103.2393",
+        "1128850097,-148.0667672950012]],[5,[-124.63,287.59,188.25],[-10.15358635916681,37.620709630233655,4.047676236819894]],[6,[482.45,-377.92,455.93],[75.3",
+        "4,35.05,-71.34]]],\"o\":[3,1,2],\"r\":[],\"c\":[],\"h\":[3,0,2.074,0.5,\"hand_r\",\"orient\"],\"hr\":\"[{\\\"id\\\":1,\\\"slave_uid\\\":5,\\\"target_uid\\",
+        "\":6,\\\"kind\\\":\\\"orient\\\",\\\"target_anchor\\\":\\\"head\\\",\\\"influence\\\":0.281,\\\"maintain_offset\\\":true,\\\"offset_pos\\\":[-29.73,-17.82",
+        ",-22.58],\\\"offset_rot\\\":[-25.27,125.11,-121.56],\\\"muted\\\":false},{\\\"id\\\":2,\\\"slave_uid\\\":5,\\\"target_uid\\\":0,\\\"kind\\\":\\\"orient\\",
+        "\",\\\"target_anchor\\\":\\\"origin\\\",\\\"influence\\\":0.923,\\\"maintain_offset\\\":false,\\\"offset_pos\\\":[-44.44,40.08,-27.47],\\\"offset_rot\\\":",
+        "[-86.84,-105.99,-42.0],\\\"muted\\\":false},{\\\"id\\\":3,\\\"slave_uid\\\":4,\\\"target_uid\\\":1,\\\"kind\\\":\\\"aim\\\",\\\"target_anchor\\\":\\\"bone",
+        "\\\",\\\"influence\\\":0.288,\\\"maintain_offset\\\":true,\\\"offset_pos\\\":[4.46,22.64,-3.58],\\\"offset_rot\\\":[-161.25,48.53,38.15],\\\"muted\\\":fal",
+        "se,\\\"target_bone\\\":\\\"tip_bone\\\",\\\"influence_keys\\\":[{\\\"time_s\\\":0.34,\\\"influence\\\":0.508,\\\"easing\\\":\\\"smooth\\\"},{\\\"time_s\\",
+        "\":6.61,\\\"influence\\\":0.51,\\\"easing\\\":\\\"smooth\\\"}]},{\\\"id\\\":4,\\\"slave_uid\\\":3,\\\"target_uid\\\":0,\\\"kind\\\":\\\"orient\\\",\\\"tar",
+        "get_anchor\\\":\\\"origin\\\",\\\"influence\\\":1.0,\\\"maintain_offset\\\":true,\\\"offset_pos\\\":[0.0,0.0,0.0],\\\"offset_rot\\\":[9.35,-93.38,68.52],",
+        "\\\"muted\\\":false,\\\"influence_keys\\\":[{\\\"time_s\\\":0.0,\\\"influence\\\":0.0,\\\"easing\\\":\\\"step\\\"},{\\\"time_s\\\":2.074,\\\"influence\\\"",
+        ":0.0,\\\"easing\\\":\\\"smooth\\\"},{\\\"time_s\\\":2.574,\\\"influence\\\":1.0,\\\"easing\\\":\\\"smooth\\\"}]}]\"}",
+    ], "")
+}
+
+/// scene_5 returns a random scene with the reference's results.
+priv fn scene_5() -> str {
+    std.text.join([
+        "{\"m\":[[1,[175.77,390.73,-245.53],[-51.9,-10.75,-83.12]],[2,[12.25,440.07,-266.52],[118.49,139.24,-3.95]],[3,[-148.84,-382.02,49.34],[123.38,-42.31,-87",
+        ".76]],[4,[328.74,-342.6,63.39],[95.39,3.65,-74.11]],[5,[98.51,-163.46,168.87],[105.87,108.1,98.01]],[6,[-376.08,-230.21,167.99],[48.73,140.73,-21.38]]",
+        "],\"cs\":[{\"id\":1,\"slave_uid\":5,\"target_uid\":0,\"kind\":\"point\",\"influence\":0.049,\"maintain_offset\":true,\"muted\":false,\"offset_pos\":[-46.2",
+        "7,40.84,-43.52],\"offset_rot\":[-54.67,98.92,66.24],\"influence_keys\":[]},{\"id\":2,\"slave_uid\":4,\"target_uid\":5,\"kind\":\"aim\",\"influence\":0.736",
+        ",\"maintain_offset\":false,\"muted\":false,\"offset_pos\":[23.69,-33.21,-19.22],\"offset_rot\":[8.36,20.56,-18.38],\"influence_keys\":[],\"target_anchor\"",
+        ":\"tip_bone\"},{\"id\":3,\"slave_uid\":3,\"target_uid\":1,\"kind\":\"point\",\"influence\":0.351,\"maintain_offset\":false,\"muted\":false,\"offset_pos\":",
+        "[-29.52,16.96,0.37],\"offset_rot\":[147.01,-62.11,92.98],\"influence_keys\":[{\"time_s\":1.9,\"influence\":0.415,\"easing\":\"linear\"},{\"time_s\":2.05,",
+        "\"influence\":0.919,\"easing\":\"linear\"}],\"target_anchor\":\"hand_r\"}],\"t\":6.617,\"p\":[[1,[175.77,390.73,-245.53],[-51.9,-10.75,-83.12]],[2,[12.25,",
+        "440.07,-266.52],[118.49,139.24,-3.95]],[3,[159.26609445789651,324.6131509398824,-223.86307420098055],[56.62000000000003,137.69000000000003,92.24000000",
+        "000004]],[4,[328.74,-342.6,63.39],[12.547129683478378,128.52613109751687,12.897506062751086]],[5,[91.41578000000001,-153.4493,158.46289000000002],[74.",
+        "13000000000004,-71.90000000000006,-81.99000000000005]],[6,[-376.08,-230.21,167.99],[48.73,140.73,-21.38]]],\"o\":[3,1,2],\"r\":[],\"c\":[],\"h\":[6,3,0,0.",
+        "5,\"head\",\"aim\"],\"hr\":\"[{\\\"id\\\":1,\\\"slave_uid\\\":5,\\\"target_uid\\\":0,\\\"kind\\\":\\\"point\\\",\\\"target_anchor\\\":\\\"origin\\\",\\\"i",
+        "nfluence\\\":0.049,\\\"maintain_offset\\\":true,\\\"offset_pos\\\":[-46.27,40.84,-43.52],\\\"offset_rot\\\":[-54.67,98.92,66.24],\\\"muted\\\":false},{\\",
+        "\"id\\\":2,\\\"slave_uid\\\":4,\\\"target_uid\\\":5,\\\"kind\\\":\\\"aim\\\",\\\"target_anchor\\\":\\\"bone\\\",\\\"influence\\\":0.736,\\\"maintain_offse",
+        "t\\\":false,\\\"offset_pos\\\":[23.69,-33.21,-19.22],\\\"offset_rot\\\":[8.36,20.56,-18.38],\\\"muted\\\":false,\\\"target_bone\\\":\\\"tip_bone\\\"},{\\",
+        "\"id\\\":3,\\\"slave_uid\\\":3,\\\"target_uid\\\":1,\\\"kind\\\":\\\"point\\\",\\\"target_anchor\\\":\\\"hand_r\\\",\\\"influence\\\":0.351,\\\"maintain_o",
+        "ffset\\\":false,\\\"offset_pos\\\":[-29.52,16.96,0.37],\\\"offset_rot\\\":[147.01,-62.11,92.98],\\\"muted\\\":false,\\\"influence_keys\\\":[{\\\"time_s\\",
+        "\":1.9,\\\"influence\\\":0.415,\\\"easing\\\":\\\"linear\\\"},{\\\"time_s\\\":2.05,\\\"influence\\\":0.919,\\\"easing\\\":\\\"linear\\\"}]},{\\\"id\\\":4,",
+        "\\\"slave_uid\\\":6,\\\"target_uid\\\":3,\\\"kind\\\":\\\"aim\\\",\\\"target_anchor\\\":\\\"head\\\",\\\"influence\\\":1.0,\\\"maintain_offset\\\":true,\\",
+        "\"offset_pos\\\":[0.0,0.0,0.0],\\\"offset_rot\\\":[52.1511,76.0956,-71.1273],\\\"muted\\\":false,\\\"influence_keys\\\":[{\\\"time_s\\\":0.0,\\\"influence",
+        "\\\":0.0,\\\"easing\\\":\\\"smooth\\\"},{\\\"time_s\\\":0.5,\\\"influence\\\":1.0,\\\"easing\\\":\\\"smooth\\\"}]}]\"}",
+    ], "")
+}
+
+/// scene_6 returns a random scene with the reference's results.
+priv fn scene_6() -> str {
+    std.text.join([
+        "{\"m\":[[1,[393.32,-126.28,224.47],[6.81,-5.84,-41.09]],[2,[-407.93,466.06,-63.58],[-166.66,10.08,69.31]],[3,[315.2,-427.82,-319.95],[-49.78,111.47,-21.",
+        "25]],[4,[-26.26,-377.31,325.16],[70.51,-58.63,134.1]],[5,[-324.23,-335.06,111.12],[171.95,-148.1,125.4]],[6,[-390.95,-263.95,-314.19],[-170.78,-63.02,",
+        "-105.91]]],\"cs\":[{\"id\":1,\"slave_uid\":6,\"target_uid\":0,\"kind\":\"aim\",\"influence\":0.268,\"maintain_offset\":false,\"muted\":false,\"offset_pos",
+        "\":[-41.05,-38.62,-16.72],\"offset_rot\":[45.65,-96.9,30.27],\"influence_keys\":[]},{\"id\":2,\"slave_uid\":2,\"target_uid\":2,\"kind\":\"parent\",\"influ",
+        "ence\":0.411,\"maintain_offset\":true,\"muted\":false,\"offset_pos\":[-31.29,32.2,-17.32],\"offset_rot\":[105.17,-33.04,-99.67],\"influence_keys\":[{\"tim",
+        "e_s\":0.73,\"influence\":0.697,\"easing\":\"smooth\"},{\"time_s\":7.56,\"influence\":0.445,\"easing\":\"linear\"}],\"target_anchor\":\"hand_r\"},{\"id\":3",
+        ",\"slave_uid\":3,\"target_uid\":4,\"kind\":\"aim\",\"influence\":0.164,\"maintain_offset\":true,\"muted\":false,\"offset_pos\":[-9.97,29.41,33.35],\"offse",
+        "t_rot\":[59.74,57.61,59.92],\"influence_keys\":[],\"target_anchor\":\"hand_r\"}],\"t\":7.682,\"p\":[[1,[393.32,-126.28,224.47],[6.81,-5.84,-41.09]],[2,[-4",
+        "07.93,466.06,-63.58],[-166.66,10.08,69.31]],[3,[315.2,-427.82,-319.95],[-37.77939430555966,127.4317629726274,-23.354752434822966]],[4,[-26.26,-377.31,",
+        "325.16],[70.51,-58.63,134.1]],[5,[-324.23,-335.06,111.12],[171.95,-148.1,125.4]],[6,[-390.95,-263.95,-314.19],[-4.241750945718121,93.21609398043739,52",
+        ".341792884843336]]],\"o\":[3,1],\"r\":[2],\"c\":[2],\"h\":[4,3,6.551,0,\"hand_r\",\"aim\"],\"hr\":\"!Constraint 4 -> 3 would create a dependency cycle\"}",
+    ], "")
+}
+
+test "constraint scenes solve and hand off as the reference does" {
+    for text in [scene_0(), scene_1(), scene_2(), scene_3(), scene_4(), scene_5(), scene_6()] { check_scene(text)? }
+}

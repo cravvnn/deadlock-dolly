@@ -1,0 +1,142 @@
+namespace dolly_bridge
+
+/// STOCK_FILE_BYTES is the largest configuration file that Dolly compares.
+pub const STOCK_FILE_BYTES: u64 = 131072
+/// STOCK_INVENTORY_BYTES is the largest inventory that Dolly reads.
+pub const STOCK_INVENTORY_BYTES: u64 = 65536
+/// VIDEO_FILES lists the files with Valve's default video settings.
+pub const VIDEO_FILES: [str; 5] = [
+    "cfg/video_defaults_0.txt", "cfg/video_defaults_1.txt", "cfg/video_defaults_2.txt", "cfg/video_defaults_3.txt", "cfg/video_version.txt",
+]
+
+/// StockFile identifies the content of one of the game's own files.
+@derive(Eq)
+pub struct StockFile {
+    /// bytes is the file's size.
+    pub bytes: u64,
+    /// sha1 is its SHA-1 hash in lowercase hexadecimal.
+    pub sha1: str,
+}
+
+/// StockInventory lists the unmodified configuration files with which a release was reviewed.
+pub struct StockInventory {
+    /// files lists the files by their path in the game folder.
+    pub files: Map<str, StockFile>,
+    /// reviewed lists the installed versions that are known to contain these files.
+    pub reviewed: Vec<Vec<DepotVersion>>,
+    /// video lists the SHA-256 hashes of `VIDEO_FILES` by their path.
+    pub video: Map<str, str>,
+}
+
+/// has_repeated_name reports whether an object anywhere in a value uses a name twice.
+priv fn has_repeated_name(value: std.json.Value) -> bool {
+    match value {
+        .List { items } => {
+            for index in 0..items.len() { if has_repeated_name(items[index]) { return true } }
+            false
+        },
+        .Object { keys, values } => {
+            if member_names(value).len() != keys.len() { return true }
+            for index in 0..values.len() { if has_repeated_name(values[index]) { return true } }
+            false
+        },
+        _ => false,
+    }
+}
+
+/// check_content_path returns a path inside the game with slashes, or fails when it could lead elsewhere.
+priv fn check_content_path(path: str) -> str fails { BridgeError } {
+    // Steam uses either kind of slash.
+    let length = std.text.char_count(path)
+    if length < 1 || length > 512 { fail refused("Invalid stock content path") }
+    let plain = path.replace("\\", "/")
+
+    // No part may leave the folder or name a drive.
+    let has_bad_part = plain.split("/").any({ part => part.is_empty() || part == "." || part == ".." })
+    let has_bad_byte = std.bytes.of_str(plain).any({ byte => byte == ':' || byte == 0 || byte == 13 || byte == 10 })
+    if has_bad_part || has_bad_byte { fail refused("Unsafe stock content path") }
+    plain
+}
+
+/// is_stock_path reports whether Dolly compares the file at a path.
+priv fn is_stock_path(path: str) -> bool {
+    let is_config = path.starts_with("game/citadel/cfg/") && path.len() > 17 || path.starts_with("game/core/cfg/") && path.len() > 14
+    is_config || path == "game/citadel/gameinfo.gi"
+}
+
+/// parse_stock_files reads the inventory's files.
+priv fn parse_stock_files(value: std.json.Value) -> Map<str, StockFile> fails { BridgeError } {
+    // Count the files.
+    let names = member_names(value)
+    if names.is_empty() || names.len() > 128 { fail refused("Invalid pinned stock inventory") }
+
+    // Read the size and the hash of each one.
+    let files: Map<str, StockFile> = Map.new()
+    for name in names {
+        let row = value.get_view(name) ?? NO_JSON
+        let bytes = (row.get_view("bytes") ?? NO_JSON).as_u64() ?? STOCK_FILE_BYTES + 1
+        let sha1 = (row.get_view("sha1") ?? NO_JSON).as_str() ?? ""
+        let is_valid = has_only(row, ["bytes", "sha1"]) && bytes <= STOCK_FILE_BYTES && is_lower_hex(sha1, SHA1_DIGITS)
+        if !is_valid || check_content_path(name)? != name || !is_stock_path(name) { fail refused("Invalid pinned stock row") }
+        files.insert(name.clone(), StockFile { bytes, sha1 })
+    }
+    files
+}
+
+/// parse_reviewed_versions reads the installed versions that were reviewed.
+priv fn parse_reviewed_versions(value: std.json.Value) -> Vec<Vec<DepotVersion>> fails { BridgeError } {
+    // Keep room for a run of frequent game updates.
+    let items = json_items(value) ?? []
+    if items.is_empty() || items.len() > 64 { fail refused("Missing reviewed Steam depot identity") }
+
+    // Each review lists the version of every depot.
+    let reviewed: Vec<Vec<DepotVersion>> = []
+    for item in items {
+        let versions: Vec<DepotVersion> = []
+        for name in member_names(item) {
+            let manifest = parse_steam_number((item.get_view(name) ?? NO_JSON).as_str() ?? "", 20) ?? 0
+            let depot = parse_steam_number(name, 10) ?? 0
+            if depot == 0 || manifest == 0 { fail refused("Invalid reviewed Steam depot identity") }
+            versions.push(DepotVersion { depot, manifest })
+        }
+        if versions.is_empty() || versions.len() > 16 { fail refused("Invalid reviewed Steam depot identity") }
+        reviewed.push(versions)
+    }
+    reviewed
+}
+
+/// parse_video_pins reads the hashes of the default video settings.
+priv fn parse_video_pins(value: std.json.Value) -> Map<str, str> fails { BridgeError } {
+    if !has_only(value, VIDEO_FILES) { fail refused("Invalid pinned stock video inventory") }
+    let video: Map<str, str> = Map.new()
+    for name in VIDEO_FILES {
+        let hash = (value.get_view(name) ?? NO_JSON).as_str() ?? ""
+        if !is_lower_hex(hash, SHA256_DIGITS) { fail refused("Invalid pinned stock video inventory") }
+        video.insert(name.clone(), hash)
+    }
+    video
+}
+
+/// parse_stock_inventory reads the release's file `stock-provenance.json`.
+/// Its SHA-256 hash and the SHA-1 hash of the `gameinfo.gi` that it lists must be those in the release's editing profile.
+pub fn parse_stock_inventory(data: [u8], sha256: str, gameinfo_sha1: str) -> StockInventory fails { BridgeError } {
+    // Check that nobody changed the file.
+    if data.len() > STOCK_INVENTORY_BYTES { fail refused("Oversized or non-file stock provenance input") }
+    if std.enc.hex_32(std.crypto.sha256(data)) != sha256 { fail refused("Stock provenance asset failed its integrity check") }
+    let document = parse_json(data, "Invalid pinned stock inventory")?
+    if has_repeated_name(document) { fail refused("Duplicate stock provenance JSON key") }
+    if (document.get_view("format") ?? NO_JSON).as_i64() != .Some(1) { fail refused("Invalid pinned stock inventory") }
+
+    // Read the lists.
+    let files = parse_stock_files(document.get_view("files") ?? NO_JSON)?
+    let listed = if files.get_view("game/citadel/gameinfo.gi") is .Some(file) { file.sha1.clone() } else { "" }
+    if listed != gameinfo_sha1 { fail refused("Stock GameInfo identity disagrees with editing profile") }
+    let reviewed = parse_reviewed_versions(document.get_view("reviewed_depots") ?? NO_JSON)?
+    StockInventory { files, reviewed, video: parse_video_pins(document.get_view("video_resources") ?? NO_JSON)? }
+}
+
+/// is_reviewed reports whether these installed versions are known to contain the inventory's files.
+/// If so, the caller need not read Steam's file lists.
+pub fn StockInventory.is_reviewed(inventory: StockInventory, versions: [DepotVersion]) -> bool {
+    inventory.reviewed.any({ known => known.len() == versions.len() && known.all({ version => versions.any({ installed => installed == version }) }) })
+}

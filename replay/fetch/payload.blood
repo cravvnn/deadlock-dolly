@@ -1,0 +1,17 @@
+namespace dolly_replay.fetch
+
+/// positive_field returns a field that is a whole number above zero, or the digits of one. Anything else counts as missing.
+priv fn positive_field(payload: std.json.Value, name: str) -> Option<u64> {
+    let .Some(field) = payload.get_view(name) else { return .None }
+    match field {
+        .Number { value: number } => positive_number(number.text),
+        .Str { value } => positive_number(trim_space(value)),
+        _ => .None,
+    }
+}
+
+/// text_field returns a text field without white space around it, or empty text.
+priv fn text_field(payload: std.json.Value, name: str) -> str {
+    let .Some(field) = payload.get_view(name) else { return "" }
+    trim_space(field.as_str() ?? "")
+}

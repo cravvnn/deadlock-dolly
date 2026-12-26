@@ -1,0 +1,51 @@
+namespace dolly_media.blender_map.stage
+
+/// CacheHome says where Dolly can keep exported maps.
+@derive(Eq)
+pub struct CacheHome {
+    /// chosen is the folder in the setting DOLLY_BLENDER_MAP_CACHE, or empty text.
+    pub chosen: str = "",
+    /// local is the folder for the local data of programs.
+    pub local: str,
+}
+
+/// cache_folder returns the folder for exported maps. They are large, so they go to the game's drive if that is another one.
+pub fn cache_folder(home: CacheHome, game_path: str) -> str { cache_folder_in(std.path.host_flavor(), home, game_path) }
+
+/// cache_folder_in returns the folder in the paths of one system.
+priv fn cache_folder_in(flavor: std.path.PathFlavor, home: CacheHome, game_path: str) -> str {
+    // The setting comes first.
+    if !std.text.trim(home.chosen).is_empty() { return std.text.trim(home.chosen) }
+    let game = std.path.normalize_in(flavor, game_path)
+    let (game_drive, local_drive) = (drive(flavor, game), drive(flavor, home.local))
+    if game_drive.is_empty() || local_drive.is_empty() || std.text.lower(game_drive) == std.text.lower(local_drive) {
+        return std.path.join_in(flavor, std.path.join_in(flavor, home.local, "DeadlockDolly"), "blender_maps")
+    }
+
+    // Stay beside Steam's folder with the games if the game is in one.
+    let base = "$game_drive\\"
+    let folder = game.clone()
+    loop {
+        let above = std.path.parent_in(flavor, folder) ?? ""
+        if std.text.lower(std.path.file_name_in(flavor, folder) ?? "") == "steamapps" && !above.is_empty() {
+            base = above
+            break
+        }
+        if above.is_empty() || above == folder { break }
+        folder = above
+    }
+    std.path.join_in(flavor, std.path.join_in(flavor, base, "DeadlockDollyCache"), "blender_maps")
+}
+
+/// drive returns the drive of a path, such as "C:". Only Windows has drives.
+priv fn drive(flavor: std.path.PathFlavor, path: str) -> str {
+    if flavor != .Windows { return "" }
+    path[..std.path.parse_win_prefix(std.bytes.of_str(path)).prefix_end].clone()
+}
+
+/// archive_key returns a name for the state of a map's file. It changes when the game updates the map.
+pub fn archive_key(path: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(stat) = dolly_media.vpk_particles.file_stat(path) else { return .None }
+    let state = "${std.path.file_name(path) ?? ""}:${stat.len}:${stat.modified.ns}"
+    .Some(std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(state)))[..16].clone())
+}

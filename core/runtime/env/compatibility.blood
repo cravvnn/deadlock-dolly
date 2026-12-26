@@ -1,0 +1,171 @@
+namespace dolly_core.runtime.env
+
+/// COMPAT_SUPPORTED indicates every checked module matches a reviewed build pin.
+pub const COMPAT_SUPPORTED: str = "supported"
+/// COMPAT_UNSUPPORTED indicates at least one installed module has an unreviewed hash.
+pub const COMPAT_UNSUPPORTED: str = "unsupported"
+/// COMPAT_INCOMPLETE indicates one or more required game modules are missing.
+pub const COMPAT_INCOMPLETE: str = "incomplete"
+
+/// CompatError reports why compatibility checking could not read or parse a manifest.
+@derive(Eq)
+pub struct CompatError {
+    /// message explains the failure.
+    pub message: str,
+}
+
+/// compat_err builds a CompatError from message.
+priv fn compat_err(message: str) -> CompatError { CompatError { message: message.clone() } }
+
+/// CompatModulePin records accepted SHA-256 hashes and review metadata for one game module.
+@derive(Eq)
+pub struct CompatModulePin {
+    /// relative is the game-relative module path such as bin/win64/engine2.dll.
+    pub relative: str,
+    /// role describes the module's responsibility.
+    pub role: str,
+    /// accepted holds lowercase 64-character SHA-256 digests.
+    pub accepted: Vec<str>,
+    /// reviewed_utc records when this module was last reviewed.
+    pub reviewed_utc: str,
+    /// latest_timestamp holds the newest reviewed PE timestamp.
+    pub latest_timestamp: i64,
+    /// is_camera_required marks modules mandatory for native camera support.
+    pub is_camera_required: bool = true,
+}
+
+/// CompatModuleStatus holds the scan result for one installed or missing game module.
+@derive(Eq)
+pub struct CompatModuleStatus {
+    /// relative is the game-relative module path.
+    pub relative: str,
+    /// role describes the module's responsibility.
+    pub role: str,
+    /// installed is true when the file exists on disk.
+    pub installed: bool,
+    /// observed_sha256 holds the computed lowercase SHA-256 digest when installed.
+    pub observed_sha256: Option<str>,
+    /// observed_timestamp holds the PE COFF timestamp when readable.
+    pub observed_timestamp: Option<i64>,
+    /// matched is true when observed_sha256 is present in the accepted pins.
+    pub matched: bool,
+    /// reviewed_utc is the review date from the manifest.
+    pub reviewed_utc: str,
+    /// latest_timestamp is the newest reviewed PE timestamp.
+    pub latest_timestamp: i64,
+    /// is_camera_required marks camera-critical modules.
+    pub is_camera_required: bool,
+}
+
+/// name returns the basename of a module relative path.
+pub fn CompatModuleStatus.name(status: CompatModuleStatus) -> str {
+    std.path.file_name(status.relative) ?? status.relative.clone()
+}
+
+/// newer_than_reviewed reports whether the installed PE timestamp exceeds the reviewed build.
+pub fn CompatModuleStatus.newer_than_reviewed(status: CompatModuleStatus) -> bool {
+    if status.observed_timestamp is .Some(ts) { ts > status.latest_timestamp } else { false }
+}
+
+/// CompatReport aggregates compatibility statuses across all checked modules.
+@derive(Eq)
+pub struct CompatReport {
+    /// state is supported, unsupported or incomplete.
+    pub state: str,
+    /// modules lists every inspected module in manifest order.
+    pub modules: Vec<CompatModuleStatus>,
+}
+
+/// CompatHost abstracts file hashing and PE header reads for pure compatibility scans.
+pub trait CompatHost {
+    /// rt_compat_exists reports whether relative module path exists under game_root.
+    fn rt_compat_exists(mut host: Self, path: str) -> bool
+    /// rt_compat_sha256 returns the lowercase SHA-256 digest of path.
+    fn rt_compat_sha256(mut host: Self, path: str) -> str fails { CompatError }
+    /// rt_compat_pe_header reads the first 4096 bytes of path for PE timestamp extraction.
+    fn rt_compat_pe_header(mut host: Self, path: str) -> Vec<u8> fails { CompatError }
+}
+
+/// pe_timestamp extracts the COFF TimeDateStamp from a Windows PE header byte slice.
+pub fn pe_timestamp(head: [u8]) -> Option<i64> {
+    // Read the COFF TimeDateStamp from MZ -> PE signature header.
+    if head.len() < 64 || head[0] != 'M' || head[1] != 'Z' { return .None }
+    let pe_off = std.bytes.load_u32_le(head, 60).to_u64()
+    if pe_off + 12 > head.len() { return .None }
+    if head[pe_off] != 'P' || head[pe_off + 1] != 'E' || head[pe_off + 2] != 0 || head[pe_off + 3] != 0 { return .None }
+    .Some(std.bytes.load_u32_le(head, pe_off + 8).to_i64())
+}
+
+/// evaluate_compatibility scans pins through CompatHost and computes the overall state.
+pub fn evaluate_compatibility<H: CompatHost>(
+    mut host: H, game_root: str, pins: [CompatModulePin],
+) -> CompatReport fails { CompatError } {
+    // Scan every module pin in order.
+    let statuses: Vec<CompatModuleStatus> = []
+    for pin in pins {
+        let full = "$game_root/${pin.relative}"
+        if !host.rt_compat_exists(full) {
+            statuses.push(CompatModuleStatus {
+                relative: pin.relative.clone(), role: pin.role.clone(), installed: false,
+                observed_sha256: .None, observed_timestamp: .None, matched: false,
+                reviewed_utc: pin.reviewed_utc.clone(), latest_timestamp: pin.latest_timestamp,
+                is_camera_required: pin.is_camera_required,
+            })
+            continue
+        }
+        let digest = std.text.lower(host.rt_compat_sha256(full)?)
+        let ts: Option<i64> = if (try host.rt_compat_pe_header(full)) is .Ok(head) { pe_timestamp(head) } else { .None }
+        let matched = pin.accepted.any({ accepted => std.text.lower(accepted) == digest })
+        statuses.push(CompatModuleStatus {
+            relative: pin.relative.clone(), role: pin.role.clone(), installed: true,
+            observed_sha256: .Some(digest), observed_timestamp: ts, matched,
+            reviewed_utc: pin.reviewed_utc.clone(), latest_timestamp: pin.latest_timestamp,
+            is_camera_required: pin.is_camera_required,
+        })
+    }
+
+    // Derive overall state: incomplete > unsupported > supported.
+    let state = derive_compat_state(statuses)
+    CompatReport { state, modules: statuses }
+}
+
+/// derive_compat_state summarizes module statuses into supported, unsupported or incomplete.
+priv fn derive_compat_state(statuses: [CompatModuleStatus]) -> str {
+    if statuses.any({ s => !s.installed }) { return COMPAT_INCOMPLETE }
+    if statuses.any({ s => !s.matched }) { return COMPAT_UNSUPPORTED }
+    COMPAT_SUPPORTED
+}
+
+/// describe_report formats a user-facing summary message matching Python CompatibilityReport.describe.
+pub fn describe_report(report: CompatReport) -> str {
+    // Check whether all camera-critical modules match despite optional module gaps.
+    let cam_mods: Vec<CompatModuleStatus> = [m.clone() for m in report.modules if m.is_camera_required]
+    let cam_ok = !cam_mods.is_empty() && cam_mods.all({ m => m.installed && m.matched })
+    if report.state != COMPAT_SUPPORTED && cam_ok {
+        let names: Vec<str> = ["${m.name()}: ${m.role}" for m in report.modules if !m.matched]
+        return "Native camera matches a reviewed profile. Additional game modules are missing or unreviewed: ${std.text.join(names, ", ")}."
+    }
+    if report.state == COMPAT_SUPPORTED {
+        return "The installed Deadlock modules match a reviewed Dolly compatibility profile."
+    }
+
+    // Format the missing or unsupported module summary.
+    if report.state == COMPAT_INCOMPLETE {
+        let missing: Vec<str> = [m.name() for m in report.modules if !m.installed]
+        return "Native camera could not find the installed game module(s): ${std.text.join(missing, ", ")}."
+    }
+    let bad: Vec<str> = [m.name() for m in report.modules if m.installed && !m.matched]
+    let newer = report.modules.any({ m => m.installed && !m.matched && m.newer_than_reviewed() })
+    let tail = if newer {
+        " Deadlock appears to have been updated after Dolly's last review. Install a Dolly release that lists this build, or choose Console camera mode."
+    } else {
+        " Choose Console camera mode or use a native Dolly build for this Deadlock update."
+    }
+    "Native camera does not support this ${std.text.join(bad, ", ")} build.$tail"
+}
+
+/// report_identifier builds a stable digest string identifying the observed module hashes.
+pub fn report_identifier(report: CompatReport) -> str {
+    let parts: Vec<str> = ["${m.relative}=${m.observed_sha256.clone() ?? "missing"}" for m in report.modules]
+    std.text.join(parts, ";")
+}

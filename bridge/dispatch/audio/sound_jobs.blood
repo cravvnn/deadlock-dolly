@@ -1,0 +1,204 @@
+namespace dolly_bridge
+
+/// GameSound is a sound from the game's files.
+@derive(Eq)
+pub struct GameSound {
+    /// name is what people call it.
+    pub name: str,
+    /// hero is the name of the hero who speaks, or empty.
+    pub hero: str = "",
+    /// turn is the place of the sound in its conversation, or zero.
+    pub turn: u32 = 0,
+}
+
+/// title returns what the timeline shows for a sound.
+priv fn GameSound.title(sound: GameSound) -> str { if sound.turn == 0 { sound.name.clone() } else { "${sound.hero} ${two_digits(sound.turn.to_u64())}" } }
+
+/// FetchedSound is a sound that the host has copied out of the game's files.
+@derive(Eq)
+pub struct FetchedSound {
+    /// sound is the sound.
+    pub sound: GameSound,
+    /// path is the copy.
+    pub path: str,
+    /// seconds is how long it is.
+    pub seconds: f64,
+    /// bus is the usual group for it.
+    pub bus: AudioBus = .Voice,
+}
+
+/// FetchedConversation is a conversation that the host has copied out of the game's files.
+@derive(Eq)
+pub struct FetchedConversation {
+    /// title is what people call it.
+    pub title: str,
+    /// turns lists what the heroes say in order.
+    pub turns: Vec<FetchedSound>,
+}
+
+/// SoundDrop says where a sound or a conversation from the game goes.
+@derive(Copy, Eq)
+pub struct SoundDrop {
+    /// start is where it begins in seconds.
+    pub start: f64,
+    /// bus is the group, or nothing for the usual one.
+    pub bus: Option<AudioBus> = .None,
+    /// gap is the silence between the turns of a conversation in seconds.
+    pub gap: f64 = 0.0,
+}
+
+/// AuditionChoice is what the person wants to hear.
+@derive(Copy, Eq)
+pub enum AuditionChoice {
+    /// Sound is one sound.
+    Sound {
+        /// id is its number in the list.
+        id: i64,
+    },
+    /// Conversation is a whole conversation.
+    Conversation {
+        /// index is its number in the list.
+        index: i64,
+    },
+}
+
+/// SoundJob is work with sounds that the host does in the background. Each job says which function takes its result.
+@derive(Eq)
+pub enum SoundJob {
+    /// LoadFile reads the main file for the player. The host then calls `finish_sound_load`.
+    LoadFile {
+        /// ticket tells this request from others.
+        ticket: u64,
+        /// path is the file. `loaded_sound` returns it when the player has the sound.
+        path: str,
+    },
+    /// LoadMix mixes every sound of the timeline for the player. The host then calls `finish_sound_load`.
+    LoadMix {
+        /// ticket tells this request from others.
+        ticket: u64,
+        /// key names the mix. `loaded_sound` returns it when the player has the sound.
+        key: str,
+    },
+    /// DetectBeats looks for the beats of the main file. It is a task like those in `EditorTask`. The host then calls `finish_beats`.
+    DetectBeats {
+        /// path is the file.
+        path: str,
+    },
+    /// ScanSounds reads the list of the game's sounds. The host then calls `finish_sound_scan`, even after a failure.
+    ScanSounds,
+    /// FetchSound copies a sound out of the game's files. The host then calls `finish_sound_drop`.
+    FetchSound {
+        /// id is its number in the list.
+        id: i64,
+        /// drop says where it goes.
+        drop: SoundDrop,
+    },
+    /// FetchConversation copies a conversation. The host then calls `finish_conversation_drop`, unless the list has no such conversation.
+    FetchConversation {
+        /// index is its number in the list.
+        index: i64,
+        /// drop says where it goes.
+        drop: SoundDrop,
+    },
+    /// Audition plays sounds one after the other with a second player. The host calls `audition_plays` for each and `audition_ends` after the last one.
+    /// It also ends after a failure, and stops when `stop_audition` is called.
+    Audition {
+        /// ticket tells this request from others.
+        ticket: u64,
+        /// choice is what to play.
+        choice: AuditionChoice,
+    },
+}
+
+/// finish_beats puts the beats of a file on the timeline, unless the shot has another file by now.
+/// Without beats, the host passes nothing.
+pub fn finish_beats<H: EditorHost>(mut host: H, mut state: DispatchState, path: str, found: Option<FoundBeats>) fails { BridgeError } {
+    // The old beats stay if there are no new ones.
+    let audio = host.stage_audio() ?? StageAudio {}
+    let .Some(beats) = found else { return host.publish_editor() }
+    if audio.path.is_empty() || audio.path != path { return host.publish_editor() }
+    let count = beats.beats.len()
+    let tempo = if beats.bpm == 0.0 { "." } else { " at ${no_places(beats.bpm)} BPM." }
+    let _ = commit_audio(mut host, mut state, .SetBeats { beats: beats.clone() }, { _after => "Detected $count beat${plural_end(count)}$tempo" }, .None)?
+}
+
+/// finish_sound_scan shows the new list of sounds.
+pub fn finish_sound_scan<H: EditorHost>(mut host: H, mut state: DispatchState) {
+    state.is_scanning_sounds = false
+    host.publish_editor()
+}
+
+/// drop_sound asks for a sound from the game. The values hold its number, the start, and a group or zero.
+priv fn drop_sound<H: EditorHost>(mut host: H, values: [f64]) fails { BridgeError } requires values.len() == 7 {
+    let id = cut_whole(values[1])
+    if id < 0 || values[2] < 0.0 || values[2] > LAST_SOUND_TIME { fail refused("Invalid sound drop payload") }
+    let bus: Option<AudioBus> = match cut_whole(values[3]) { 0 => .None, 1 => .Some(.Voice), _ => .Some(.Sfx) }
+    host.start_sound_job(.FetchSound { id, drop: SoundDrop { start: values[2], bus } })
+}
+
+/// drop_conversation asks for a conversation from the game. The values hold its number, the start and the silence between the turns.
+priv fn drop_conversation<H: EditorHost>(mut host: H, values: [f64]) fails { BridgeError } requires values.len() == 7 {
+    let index = cut_whole(values[1])
+    if index < 0 || values[2] < 0.0 || values[2] > LAST_SOUND_TIME { fail refused("Invalid conversation drop payload") }
+    host.start_sound_job(.FetchConversation { index, drop: SoundDrop { start: values[2], gap: fit(values[3], 0.0, 5.0, 0.0) } })
+}
+
+/// finish_sound_drop adds a sound from the game to the timeline, or says why that is not possible.
+pub fn finish_sound_drop<H: EditorHost>(mut host: H, mut state: DispatchState, drop: SoundDrop, result: Result<FetchedSound, BridgeError>) {
+    try {
+        // The person can choose another group than the usual one.
+        let fetched = result.clone()?
+        let bus = drop.bus ?? fetched.bus
+        let title = fetched.sound.title()
+        let sound = NewSound { path: fetched.path.clone(), name: title.clone(), bus, start: round_decimals(drop.start, 4), length: round_decimals(fetched.seconds, 4) }
+        let words = "Added $title to ${bus.label()} at ${two_places(drop.start)} s."
+        let _ = commit_audio(mut host, mut state, .AddSounds { sounds: [sound] }, { _after => words.clone() }, .None)?
+    } catch { BridgeError { message } => tell(mut host, "Could not add sound: $message") }
+}
+
+/// finish_conversation_drop adds the turns of a conversation one after the other, or says why that is not possible.
+pub fn finish_conversation_drop<H: EditorHost>(mut host: H, mut state: DispatchState, drop: SoundDrop, result: Result<FetchedConversation, BridgeError>) {
+    try {
+        // Every turn begins after the one before it.
+        let fetched = result.clone()?
+        let sounds: Vec<NewSound> = []
+        let next = drop.start.max(0.0)
+        for turn in fetched.turns {
+            sounds.push(NewSound {
+                path: turn.path.clone(), name: turn.sound.title(), bus: .Voice, start: round_decimals(next, 4), length: round_decimals(turn.seconds, 4),
+            })
+            next += turn.seconds.max(SHORTEST_LOOP) + drop.gap
+        }
+
+        // All of them are one undo step.
+        let words = "Added ${fetched.title} (${fetched.turns.len()} turns) to Voice at ${two_places(drop.start)} s."
+        let _ = commit_audio(mut host, mut state, .AddSounds { sounds }, { _after => words.clone() }, .None)?
+    } catch { BridgeError { message } => tell(mut host, "Could not add conversation: $message") }
+}
+
+/// audition plays a sound or a conversation from the list, or stops when both numbers are negative.
+priv fn audition<H: EditorHost>(mut host: H, mut state: DispatchState, id: i64, index: i64) {
+    // Only the last request counts.
+    state.audition_ticket += 1
+    host.stop_audition()
+    if id < 0 && index < 0 { return show_audition(mut host, mut state, false, "", 0.0) }
+    let choice: AuditionChoice = if index >= 0 { .Conversation { index } } else { .Sound { id } }
+    host.start_sound_job(.Audition { ticket: state.audition_ticket, choice })
+}
+
+/// show_audition shows what the second player does.
+priv fn show_audition<H: EditorHost>(mut host: H, mut state: DispatchState, is_playing: bool, label: str, seconds: f64) {
+    state.audition_changes += 1
+    host.set_audition(Audition { is_playing, duration: seconds, request: state.audition_changes, label: label.clone() })
+    host.publish_editor()
+}
+
+/// audition_plays shows the sound that the second player has started.
+pub fn audition_plays<H: EditorHost>(mut host: H, mut state: DispatchState, ticket: u64, sound: GameSound, seconds: f64) {
+    if ticket == state.audition_ticket { show_audition(mut host, mut state, true, sound.title(), seconds) }
+}
+
+/// audition_ends shows that the second player is done.
+pub fn audition_ends<H: EditorHost>(mut host: H, mut state: DispatchState, ticket: u64) {
+    if ticket == state.audition_ticket { show_audition(mut host, mut state, false, "", 0.0) }
+}

@@ -1,0 +1,89 @@
+namespace dolly_media.vpk_thumbs
+
+/// FIRE is an effect of the environment.
+priv const FIRE: str = "particles/environment/creep_campfire.vpcf"
+
+/// sample_cache returns a cache in one folder.
+priv fn sample_cache(key: str) -> TileCache { TileCache { folder: "/cache", key: key.clone() } }
+
+/// sample_row returns a row of the effect browser.
+priv fn sample_row(path: str) -> dolly_media.vpk_particles.EffectRow {
+    dolly_media.vpk_particles.EffectRow { id: 0, category: .Environment, is_favorite: false, name: "x", path: path.clone() }
+}
+
+test "a tile stays until the game changes" {
+    provide { std.sys.MemFs } {
+        // Put files of others next to the tiles.
+        let others = ["/cache/thumbs/deadbeef01234567.png", "/cache/thumbs/lights/omni.png", "/cache/thumbs/particles/notes.txt"]
+        for folder in ["/cache/thumbs/lights", "/cache/thumbs/particles/deep.png"] { std.sys.Fs.make_dir_all(folder)? }
+        for path in others { std.sys.write_text(path, "keep")? }
+
+        // Draw a tile and keep it, even when its content differs from a new one.
+        let cache = sample_cache("one")
+        assert !cache.has(FIRE)?
+        let path = cache.ensure(FIRE, .None, b"")?
+        assert path == "/cache/thumbs/particles/8098049cf0bf080c.png" && is_tile(std.sys.Fs.read(path)?) && cache.has(FIRE)?
+        std.sys.write_text(path, "a tile from the game")?
+        assert cache.ensure(FIRE, .None, b"")? == path && std.sys.Fs.read_text(path)? == "a tile from the game"
+        assert cache.refresh()? == 0
+
+        // Another version of the game removes only the tiles.
+        let update = sample_cache("two")
+        assert update.refresh()? == 1 && !std.sys.Fs.exists(path)? && update.refresh()? == 0
+        for other in others { assert std.sys.Fs.read_text(other)? == "keep" }
+        assert std.sys.Fs.read_text("/cache/thumbs/particles/.particle_thumb_build")? == "two\n"
+    }
+}
+
+test "a file too short for a tile is drawn again" {
+    provide { std.sys.MemFs } {
+        let cache = sample_cache("one")
+        let path = cache.ensure(FIRE, .None, b"")?
+        std.sys.write_text(path, "8 bytes.")?
+        assert !cache.has(FIRE)? && cache.ensure(FIRE, .None, b"")? == path && is_tile(std.sys.Fs.read(path)?)
+        assert (try cache.ensure("models/a.vmdl", .None, b"")) == .Err(ThumbError.NotEffect)
+    }
+}
+
+test "only the tiles above the limit are removed" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/t")?
+        for name in ["a.png", "b.PNG", "c.png", "d.txt"] { std.sys.write_text("/t/$name", "x")? }
+        assert prune_tiles("/t", 3) == 0 && prune_tiles("/t", 1) == 2 && tile_files("/t").len() == 1
+        assert std.sys.Fs.exists("/t/d.txt")? && prune_tiles("/none", 0) == 0
+    }
+}
+
+test "each tile has one open job" {
+    provide { std.sys.MemFs } {
+        // Ask twice for two effects and one path of something else.
+        let cache = sample_cache("one")
+        let queue = TileQueue.new(256)
+        let rows = [sample_row(FIRE), sample_row(GUARD), sample_row("models/a.vmdl")]
+        assert queue.request(cache, rows)? == 2 && queue.request(cache, rows)? == 0
+
+        // The oldest job comes first and stays open while its tile is drawn.
+        let .Some(job) = queue.next() else { fail std.NotFound {} }
+        assert job == TileJob { path: FIRE, category: .Environment }
+        assert !queue.submit(cache, FIRE, .Environment)
+        let _ = cache.ensure(job.path, .Some(job.category), b"")?
+        queue.finish(job)
+        assert !queue.submit(cache, FIRE, .Environment) && !queue.is_idle()
+
+        // A job that failed can be asked for again.
+        let .Some(second) = queue.next() else { fail std.NotFound {} }
+        assert second.path == GUARD && queue.next().is_none()
+        queue.finish(second)
+        assert queue.is_idle() && queue.submit(cache, GUARD, .Npc)
+    }
+}
+
+test "a queue refuses jobs when it is full or closed" {
+    provide { std.sys.MemFs } {
+        let cache = sample_cache("one")
+        let queue = TileQueue.new(0)
+        assert queue.submit(cache, FIRE, .Environment) && !queue.submit(cache, GUARD, .Npc)
+        queue.close()
+        assert queue.is_idle() && queue.next().is_none() && !queue.submit(cache, GUARD, .Npc)
+    }
+}

@@ -1,0 +1,149 @@
+namespace dolly_media.vpk_models
+
+/// sample_stock returns an archive that no test opens.
+priv fn sample_stock() -> dolly_media.vpk_particles.StockArchive {
+    dolly_media.vpk_particles.StockArchive { path: "C:/game/citadel/pak01_dir.vpk", size: 123456, modified_ns: 789012 }
+}
+
+/// CRATE is one of the first favorites.
+priv const CRATE: str = "models/props_street/citi_crate_01.vmdl_c"
+
+/// ASTRO is the body of a hero.
+priv const ASTRO: str = "models/heroes_staging/astro/astro.vmdl_c"
+
+/// SAMPLE_MODELS are models of every kind.
+priv const SAMPLE_MODELS: [str; 10] = [
+    CRATE, "models/props_gameplay/gold_crate.vmdl_c", "models/props_vehicles/truck_01.vmdl_c", "models/foliage/oak.vmdl_c",
+    "models/architecture/arch_gov/desk.vmdl_c", ASTRO, "models/heroes_staging/astro/astro_gun.vmdl_c", "models/city/lamp.vmdl_c",
+    "models/props_city/lamp.vmdl_c", "models/dev/grid.vmdl_c",
+]
+
+/// sample_catalog returns the list of the sample models. A mod changes a hero and adds a prop.
+priv fn sample_catalog() -> ModelCatalog {
+    let modded = [
+        ModdedModel { path: "models/heroes_staging/ASTRO/astro.vmdl_c", mod_name: "old" }, ModdedModel { path: "models/new/box.vmdl_c", mod_name: "boxes" },
+        ModdedModel { path: ASTRO, mod_name: "hats" }, ModdedModel { path: stock_copy_path(ASTRO), mod_name: "wrong" },
+    ]
+    ModelCatalog.from_paths(sample_stock(), SAMPLE_MODELS, modded)
+}
+
+/// paths_of returns the paths of rows.
+priv fn paths_of(rows: [ModelRow]) -> Vec<str> { [row.path.clone() for row in rows] }
+
+test "a copy of a stock model has its own path" {
+    let copy = "models/dolly_stock/heroes_staging/astro/astro.vmdl_c"
+    assert stock_copy_path(ASTRO) == copy && stock_copy_path(copy) == copy && original_path(copy) == ASTRO && original_path(ASTRO) == ASTRO
+    assert is_stock_copy("Models\\Dolly_Stock\\a.vmdl_c") && !is_stock_copy(ASTRO) && stock_copy_path("a.vmdl_c") == "models/dolly_stock/a.vmdl_c"
+    assert is_placeable(copy) && ModelCategory.of_path(copy) == .Characters && library_name(copy) == "Holliday"
+}
+
+test "helpers and damaged paths are not offered" {
+    let hidden = [
+        "models/error.vmdl_c", "models/props_street/skybox_cube.vmdl_c", "models/dev/dev_grid.vmdl_c", "particles/smoke.vmdl_c", "models/abilities/bat.vmdl_c",
+        "models/npc/trooper_gibs/a_gibs.vmdl_c", "models/street/gutter_128_collision.vmdl_c", "models/props_street/nodraw_proxy.vmdl_c",
+        "models/../a.vmdl_c", "models//a.vmdl_c", "models/./a.vmdl_c", "/models/a.vmdl_c", "models\\a.vmdl_c", "models/a.vmdl", "",
+    ]
+    for path in hidden { assert !is_placeable(path) }
+    for path in FAVORITE_MODELS { assert is_placeable(path) }
+
+    // The limit counts characters.
+    assert is_model_path("models/${"é".repeat(241)}.vmdl_c") && !is_model_path("models/${"é".repeat(242)}.vmdl_c")
+}
+
+test "file names become readable names" {
+    assert model_name("models/props_street/ac_tall.vmdl_c") == "AC Tall" && model_name("a/citi-crate__01.VMDL_C") == "Citi Crate 01"
+    assert model_name("") == "Model" && model_name("a/___.vmdl_c") == "___"
+}
+
+test "only the bodies of heroes have a hero's name" {
+    let bodies = [
+        ("heroes_staging/astro/astro", "Holliday"), ("dolly_stock/heroes_staging/astro/astro", "Holliday"), ("heroes_staging/archer/archer", "Grey Talon"),
+        ("heroes_staging/archer_v2/archer_v2", "Grey Talon (Legacy)"), ("heroes_wip/familiar/familiar_wip", "Rem (WIP)"),
+        ("heroes_wip/werewolf/transform/werewolf_transform", "Silver (Transformed)"), ("heroes_staging/inferno_v4/inferno", "Infernus (Legacy)"),
+        ("heroes_wip/chessmaster/chessmaster", "Solomon"),
+    ]
+    for (path, name) in bodies { assert hero_model_name("models/$path.vmdl_c") == .Some(name.clone()) }
+    let others = [
+        ("heroes_staging/astro/astro_gun", "Astro Gun"), ("props_street/astro", "Astro"), ("npc/trooper/trooper", "Trooper"),
+        ("heroes_wip/familiar/helper/familiar_helper_hero_select", "Familiar Helper Hero Select"),
+    ]
+    for (path, name) in others { assert hero_codename("models/$path.vmdl_c") == "" && library_name("models/$path.vmdl_c") == name }
+    for hero in CURRENT_HEROES { assert hero_model_name("models/$hero.vmdl_c").is_some() }
+    let inflated = "models/heroes_staging/viscous/viscous_inflated.vmdl_c"
+    assert library_name(inflated) == "Viscous Inflated" && hero_codename(inflated) == "viscous_inflated"
+}
+
+test "the game's name of a hero shows only if it adds something" {
+    assert hidden_codename("Holliday (Stock)", ASTRO) == "astro" && hidden_codename("Haze", "models/heroes_staging/haze/haze.vmdl_c") == ""
+    assert hidden_codename("Gen Man", "models/heroes_staging/gen_man/gen_man.vmdl_c") == "" && hidden_codename("Astro", "models/props_street/astro.vmdl_c") == ""
+}
+
+test "characters fall into groups" {
+    let models = [
+        ("heroes_staging/astro/astro", CharacterGroup.Heroes), ("heroes_wip/new/new", .Heroes), ("heroes_staging/ghost/ghost", .Older),
+        ("heroes_staging/astro/astro_gun", .Weapons), ("heroes_wip/new/other", .Weapons), ("npc/boss/boss", .Npcs),
+    ]
+    for (path, group) in models { assert CharacterGroup.of_path("models/$path.vmdl_c") == group }
+    assert !is_character("models/heroes_staging/astro/astro_hat.vmdl_c") && is_character("models/heroes_staging/astro/astro_gun.vmdl_c")
+}
+
+test "the list starts with favorites and tells equal names apart" {
+    let catalog = sample_catalog()
+    let rows: Vec<str> = ["${row.category.label()}|${row.name}|${row.mod_name}" for row in catalog.rows]
+    assert rows == [
+        "Street|Citi Crate 01|", "Props|Gold Crate|", "Architecture|Desk|", "Misc|Lamp · City|", "Characters|Holliday (Stock)|", "Foliage|Oak|",
+        "Characters|Holliday|hats", "Characters|Astro Gun|", "Misc|Box|boxes", "Street|Lamp · City|", "Vehicles|Truck 01|",
+    ]
+    assert [row.id for row in catalog.rows] == [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10] && catalog.rows[0].is_favorite && !catalog.rows[2].is_favorite
+}
+
+test "search finds models by name, path and other names" {
+    let catalog = sample_catalog()
+    assert paths_of(catalog.search("STREET crate", .All, 9)) == [CRATE] && catalog.search("", .Favorites, 9).len() == 2
+    assert catalog.search("", .Only(.Characters), 9).len() == 3 && catalog.search("lamp", .All, 1).len() == 1 && catalog.search("nothing", .All, 9).is_empty()
+    assert paths_of(catalog.search_characters("hats mod", .All, 9)) == [ASTRO] && paths_of(catalog.search_characters("", .Modded, 9)) == [ASTRO]
+    assert catalog.search_characters("", .Only(.Heroes), 9).len() == 2 && catalog.search_characters("", .Only(.Weapons), 9).len() == 1
+
+    // People know a hero by several names.
+    let heroes = ModelCatalog.from_paths(sample_stock(), ["models/heroes_wip/mcginnis/mcginnis.vmdl_c"], [])
+    for query in ["mcginnis", "engineer", "FORGE"] { assert heroes.search(query, .All, 9).len() == 1 && heroes.search_characters(query, .All, 9).len() == 1 }
+}
+
+test "a saved list of models is read back" {
+    let catalog = sample_catalog()
+    let text = catalog.to_index()
+    let thumbnail = thumbnail_path(CRATE)
+    assert thumbnail.len() == 27 && thumbnail == "thumbs/${std.enc.hex_str(std.crypto.sha1(std.bytes.of_str(CRATE)))[..16]}.png"
+    assert text.starts_with("DLYVMIDX\t4\t123456\t789012\t11\tC:/game/citadel/pak01_dir.vpk\n0\tStreet\t1\tCiti Crate 01\t$CRATE\t$thumbnail\n1\t")
+    assert ModelCatalog.from_index(text) == .Some(catalog)
+}
+
+test "a damaged list of models is refused" {
+    let text = sample_catalog().to_index()
+    for end in 0..text.len() { if text.is_char_boundary(end) { assert ModelCatalog.from_index(text[..end]).is_none() } }
+    let changes = [
+        ("DLYVMIDX\t4", "DLYVMIDX\t3"), ("\t11\tC:", "\t12\tC:"), ("\n1\t", "\n2\t"), ("Street", "Road"), ("\t1\tCiti", "\t2\tCiti"), ("thumbs/", "thumb/"),
+        (CRATE, "custom/evil.vmdl_c"),
+    ]
+    for change in changes {
+        assert text.contains(change.0)
+        assert ModelCatalog.from_index(text.replace(change.0, change.1)).is_none()
+    }
+}
+
+test "favorites keep the person's changes" {
+    // Take a star away and give one.
+    let favorites = ModelFavorites {}
+    assert !favorites.toggle(CRATE) && favorites.toggle(ASTRO)
+    assert favorites.to_json() == "{\"format\":1,\"added\":[\"$ASTRO\"],\"removed\":[\"$CRATE\"]}"
+    let read = ModelFavorites.from_json(favorites.to_json())
+    assert read.has(ASTRO) && !read.has(CRATE) && read.toggle(CRATE) && read.removed.len() == 0
+
+    // Leave out what is damaged.
+    for text in ["{not json", "[]", "{\"format\": 2, \"added\": [\"$ASTRO\"]}"] { assert !ModelFavorites.from_json(text).has(ASTRO) }
+    let mixed = ModelFavorites.from_json("{\"format\": 1, \"added\": [7, null, \"../a.vmdl_c\", \"custom/evil.vmdl_c\", \"$ASTRO\"], \"removed\": \"no list\"}")
+    assert mixed.added.len() == 1 && mixed.has(ASTRO) && mixed.has(CRATE)
+    let many = ModelFavorites {}
+    for i in 0..MAX_FAVORITES + 40 { let _ = many.toggle("models/props/a${i}.vmdl_c") }
+    assert ModelFavorites.from_json(many.to_json()).added.len() == MAX_FAVORITES
+}

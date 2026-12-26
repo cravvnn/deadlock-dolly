@@ -1,0 +1,93 @@
+namespace dolly_replay.particles
+
+/// LINGER is how many ticks a system stays in the list after its last particle ends (4 seconds at 64 ticks per second).
+/// Without it the list would flicker during a fight.
+pub const LINGER: u32 = 256
+
+/// MAX_CATALOG is how many systems the list holds at most.
+pub const MAX_CATALOG: u64 = 128
+
+/// CatalogItem is a particle system in the list that the user sees.
+@derive(Eq)
+pub struct CatalogItem {
+    /// system is the resource id.
+    pub system: u64,
+    /// path is the path of the system, from fallback_path when it is unknown.
+    pub path: str = "",
+    /// label says how to show the system.
+    pub label: Label = Label { name: "", owner: "", category: .World },
+    /// instances is how many of its particles show now.
+    pub instances: u64 = 0,
+    /// last_tick is the last tick at which one of its particles showed.
+    pub last_tick: u32 = 0,
+    /// entity is the handle of the entity that had a particle last, or NO_ENTITY.
+    pub entity: u32 = NO_ENTITY,
+    /// hidden says whether the filter names the system as hidden.
+    pub hidden: bool = false,
+    /// solo says whether the filter shows this system only.
+    pub solo: bool = false,
+}
+
+/// catalog returns the systems that show at a tick or did so within a number of ticks before it.
+/// It also lists every system that the filter names, so the user can show it again.
+/// Systems that show now come first, then those that showed last. When there are too many, the named systems stay.
+pub fn Index.catalog(ix: Index, tick: u32, linger: u32, names: Names, filter: Filter) -> Vec<CatalogItem> {
+    // Collect the systems.
+    let items: Vec<CatalogItem> = []
+    let places = Map.new<u64, u64>()
+    for at in ix.seen(if tick > linger { tick - linger } else { 0 }, tick) {
+        let record: view Record = ix.records[at]
+        let place = place_for(mut items, mut places, record.system)
+        note(mut items[place], record, tick)
+    }
+
+    // Mark the ones that the filter names.
+    for system in filter.hidden.items_view() { items[place_for(mut items, mut places, system)].hidden = true }
+    if filter.solo is .Some(system) { items[place_for(mut items, mut places, system)].solo = true }
+
+    // Name and sort them.
+    for item in mut items {
+        item.path = names.path(item.system)
+        item.label = label_for(item.path)
+    }
+    items.sort_by({ (a: CatalogItem, b: CatalogItem) -> std.Ordering => by_recency(a, b) })
+    if items.len() <= MAX_CATALOG { return items }
+
+    // Drop the last ones that the filter does not name. A stable sort keeps the order inside each group.
+    items.sort_by({ (a: CatalogItem, b: CatalogItem) -> std.Ordering => is_named(b).cmp(is_named(a)) })
+    items.truncate(MAX_CATALOG)
+    items.sort_by({ (a: CatalogItem, b: CatalogItem) -> std.Ordering => by_recency(a, b) })
+    items
+}
+
+/// place_for returns the place of a system in the list, and adds the system when it is missing.
+priv fn place_for(mut items: Vec<CatalogItem>, mut places: Map<u64, u64>, system: u64) -> u64 {
+    if places.lookup(system) is .Some(place) { return place }
+    places.insert(system, items.len())
+    items.push(CatalogItem { system })
+    items.len() - 1
+}
+
+/// note counts a particle of a system.
+priv fn note(mut item: CatalogItem, record: Record, tick: u32) {
+    // Count it when it shows now.
+    let end = record.end()
+    if end > tick { item.instances += 1 }
+
+    // Keep the last tick and who had it.
+    let last = std.num.min(end - 1, tick)
+    if last < item.last_tick { return }
+    item.last_tick = last
+    if record.entity != NO_ENTITY { item.entity = record.entity }
+}
+
+/// is_named says whether the filter names a system.
+priv fn is_named(item: CatalogItem) -> bool { item.hidden || item.solo }
+
+/// by_recency orders systems that show now before others, then by the last tick, then by path.
+priv fn by_recency(a: CatalogItem, b: CatalogItem) -> std.Ordering {
+    let showing = (b.instances > 0).cmp(a.instances > 0)
+    if showing != .Equal { return showing }
+    let last = b.last_tick.cmp(a.last_tick)
+    if last != .Equal { last } else { a.path.cmp(b.path) }
+}

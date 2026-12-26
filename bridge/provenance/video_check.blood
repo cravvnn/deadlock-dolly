@@ -1,0 +1,33 @@
+namespace dolly_bridge
+
+/// find_video_files locates the default video settings in the start of the game's archive index, `citadel/pak01_dir.vpk`.
+pub fn find_video_files(index: [u8]) -> Vec<VpkEntry> fails { BridgeError } {
+    // Keep the files that Dolly compares.
+    let found: Vec<VpkEntry> = []
+    for entry in parse_vpk_files(index, "txt")? {
+        if !VIDEO_FILES.any({ name => name == entry.name }) { continue }
+        let is_repeated = found.any({ other => other.name == entry.name })
+        if is_repeated || entry.length + entry.preload.len() > STOCK_FILE_BYTES { fail refused("Duplicate or oversized named VPK resource.") }
+        found.push(entry.clone())
+    }
+
+    // All of them must be there.
+    let missing: Vec<str> = [name.clone() for name in VIDEO_FILES if !found.any({ entry => entry.name == name })]
+    if !missing.is_empty() { fail refused("Named VPK resource missing: ${std.text.join(missing, ", ")}") }
+    found
+}
+
+/// check_video_file fails when a file that `find_video_files` found is not the reviewed one.
+/// `rest` holds the bytes that the caller read from the archive.
+pub fn check_video_file(inventory: StockInventory, entry: VpkEntry, rest: [u8]) fails { BridgeError } {
+    // Check that the file was read correctly.
+    if rest.len() != entry.length { fail refused("Truncated VPK resource payload.") }
+    let content = entry.preload.clone()
+    content.push_bytes(rest)
+    if std.hash.crc32(content) != entry.crc { fail refused("VPK payload CRC mismatch.") }
+
+    // Check that it did not change since the review.
+    if inventory.video.lookup(entry.name) != .Some(std.enc.hex_32(std.crypto.sha256(content))) {
+        fail refused("Current stock video defaults changed; update Dolly before launching")
+    }
+}

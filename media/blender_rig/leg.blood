@@ -1,0 +1,113 @@
+namespace dolly_media.blender_rig
+
+/// add_leg adds a leg that reaches for a target or turns part by part, and a foot that rolls from the heel to the toes.
+priv fn add_leg(mut draft: RigDraft, side: RigSide) {
+    // A leg needs its three bones. The toes can be missing.
+    let (u, s) = (draft.unit, letter(side))
+    let .Some(thigh) = draft.plan.skeleton.find(["leg_upper_$s", "bip_hip_$s"]) else { return }
+    let .Some(shin) = draft.plan.skeleton.find(["leg_lower_$s", "bip_knee_$s"]) else { return }
+    let .Some(ankle) = draft.plan.skeleton.find(["ankle_$s", "foot_$s", "bip_foot_$s"]) else { return }
+    let toes = draft.plan.skeleton.find(["ball_$s", "toe_$s", "bip_toe_$s"])
+    let switch = "leg_ik_$s"
+    add_switch(mut draft, switch, 1.0, "1.0 = $s Leg IK; 0.0 = $s Leg FK")
+
+    // Measure it.
+    let (a, b, c) = (place(draft, thigh), place(draft, shin), place(draft, ankle))
+    let ball = if toes is .Some(at) { place(draft, at) } else { Vector { x: c.x, y: c.y - 0.16 * u, z: 0.04 * u } }
+    let ahead = direction(Vector { x: ball.x - c.x, y: ball.y - c.y }, FRONT)
+    let bend = bend_direction(a, b, c, FRONT)
+    let side_way = Vector { x: 1.0 }
+
+    // These four bones have the same place in every version of the leg.
+    let first = RigBone { name: "", parent: "CTRL_Pelvis", head: a, tail: b, up: .Some(roll_toward(a, b, bend, side_way)) }
+    let second = RigBone { name: "", parent: "", head: b, tail: c, up: .Some(roll_toward(b, c, bend, side_way)) }
+    let third = RigBone { name: "", parent: "", head: c, tail: ball, up: .Some(UP) }
+    let fourth = RigBone { name: "", parent: "", head: ball, tail: along(ball, ahead, 0.10 * u), up: .Some(UP) }
+
+    // Add the controls that turn each part.
+    let controls: Vec<str> = ["CTRL_Thigh_FK_$s", "CTRL_Shin_FK_$s", "CTRL_Foot_FK_$s"]
+    let look = ControlLook { layer: .LegsFk, color: side_color(side), shape: .Circle, locks: TURN_ONLY }
+    add_bone(mut draft, dressed(look, RigBone { name: controls[0].clone(), ..first.clone() }, 0.22 * u))
+    add_bone(mut draft, dressed(look, RigBone { name: controls[1].clone(), parent: controls[0].clone(), ..second.clone() }, 0.18 * u))
+    add_bone(mut draft, dressed(look, RigBone { name: controls[2].clone(), parent: controls[1].clone(), ..third.clone() }, 0.14 * u))
+    if toes.is_some() {
+        controls.push("CTRL_Toe_FK_$s")
+        add_bone(mut draft, dressed(look, RigBone { name: controls[3].clone(), parent: controls[2].clone(), ..fourth.clone() }, 0.10 * u))
+    }
+
+    // Add the foot and the version that reaches for it.
+    let toe = if toes.is_some() { "CTRL_Toe_IK_$s" } else { "" }
+    add_foot(mut draft, side, third, fourth, toe)
+    let reach = "MCH_Shin_IK_$s"
+    add_bone(mut draft, RigBone { name: "MCH_Thigh_IK_$s", ..first.clone() })
+    add_bone(mut draft, RigBone { name: reach.clone(), parent: "MCH_Thigh_IK_$s", is_connected: true, ..second.clone() })
+
+    // The knee points to the pole.
+    let pole = "CTRL_Knee_Pole_$s"
+    let knee = along(b, bend, (length(minus(b, a)) + length(minus(c, b))) * 0.55)
+    let point = RigBone { name: pole.clone(), parent: "CTRL_Root", head: knee, tail: along(knee, FRONT, 0.10 * u), up: .Some(UP) }
+    add_bone(mut draft, dressed(ControlLook { layer: .LegsIk, color: .Target, shape: .Pole, locks: MOVE_ONLY }, point, 0.11 * u))
+    add_link(mut draft, RigLink { bone: reach.clone(), target: "MCH_Ankle_IK_Target_$s", pole: pole.clone(), kind: .Reach })
+
+    // Add the hidden bones that mix the two versions and move the game's bones.
+    let parts: Vec<str> = ["MCH_Thigh_$s", "MCH_Shin_$s", "MCH_Foot_$s"]
+    add_bone(mut draft, RigBone { name: parts[0].clone(), ..first })
+    bind(mut draft, thigh, parts[0], controls[0])
+    add_bone(mut draft, RigBone { name: parts[1].clone(), parent: parts[0].clone(), ..second })
+    bind(mut draft, shin, parts[1], controls[1])
+    add_bone(mut draft, RigBone { name: parts[2].clone(), parent: parts[1].clone(), ..third })
+    bind(mut draft, ankle, parts[2], controls[2])
+
+    // Do the same for the toes.
+    let reached: Vec<str> = ["MCH_Thigh_IK_$s", reach, "MCH_Ankle_IK_Target_$s"]
+    if toes is .Some(at) {
+        parts.push("MCH_Toe_$s")
+        reached.push(toe.clone())
+        add_bone(mut draft, RigBone { name: parts[3].clone(), parent: parts[2].clone(), ..fourth })
+        bind(mut draft, at, parts[3], controls[3])
+    }
+
+    // Let the switch choose between the versions.
+    let limb = RigLimb { name: "leg_$s", switch, controls, parts, target: "CTRL_Foot_IK_$s", pole, toe, roll: "CTRL_FootRoll_$s" }
+    add_limb(mut draft, limb, reached)
+}
+
+/// add_foot adds the target of the leg on the floor and the control that rolls the foot over the heel, the ball and the tip of the toes.
+/// The foot goes from the ankle to the ball, and the toes go on from there. Without toes, the name of their control is empty.
+priv fn add_foot(mut draft: RigDraft, side: RigSide, foot: RigBone, toes: RigBone, toe: str) {
+    // Measure it on the floor.
+    let (u, s, ankle, ball) = (draft.unit, letter(side), foot.head, toes.head)
+    let ahead = direction(Vector { x: ball.x - ankle.x, y: ball.y - ankle.y }, FRONT)
+    let floor = Vector { z: 0.0, ..ankle }
+    let tip = along(Vector { z: 0.0, ..ball }, ahead, 0.10 * u)
+    let heel = along(floor, ahead, -0.08 * u)
+    let span = if length(minus(tip, heel)) > 0.24 * u { length(minus(tip, heel)) } else { 0.24 * u }
+
+    // Add the target and the control behind the heel.
+    let (target, roll) = ("CTRL_Foot_IK_$s", "CTRL_FootRoll_$s")
+    let look = ControlLook { layer: .LegsIk, color: .Target, shape: .Foot, locks: NOT_SIZE }
+    let sole = RigBone { name: target.clone(), parent: "CTRL_Root", head: floor, tail: along(floor, ahead, span), up: .Some(UP), is_bone_sized: true }
+    add_bone(mut draft, dressed(look, sole, 1.0))
+    let behind = plus(along(heel, ahead, -0.06 * u), Vector { z: 0.08 * u })
+    let handle = RigBone { name: roll.clone(), parent: target.clone(), head: behind, tail: along(behind, ahead, 0.12 * u), up: .Some(UP) }
+    add_bone(mut draft, dressed(ControlLook { shape: .Roll, locks: TURN_ONLY, ..look }, handle, 0.13 * u))
+
+    // Add the three places that the foot turns around, one below the other, and the place that the leg reaches for.
+    let (heel_name, tip_name, ball_name) = ("MCH_Heel_Pivot_$s", "MCH_ToeTip_Pivot_$s", "MCH_Ball_Pivot_$s")
+    add_bone(mut draft, RigBone { name: heel_name.clone(), parent: target, head: heel, tail: along(heel, ahead, 0.10 * u), up: .Some(UP) })
+    add_bone(mut draft, RigBone { name: tip_name.clone(), parent: heel_name.clone(), head: tip, tail: along(tip, ahead, 0.08 * u), up: .Some(UP) })
+    add_bone(mut draft, RigBone { name: ball_name.clone(), parent: tip_name.clone(), head: ball, tail: along(ball, ahead, -0.10 * u), up: .Some(UP) })
+    add_bone(mut draft, RigBone { name: "MCH_Ankle_IK_Target_$s", parent: ball_name.clone(), ..foot.clone() })
+    if !toe.is_empty() {
+        let tipped = RigBone { name: toe.clone(), parent: tip_name.clone(), ..toes.clone() }
+        add_bone(mut draft, dressed(ControlLook { shape: .Circle, locks: TURN_ONLY, ..look }, tipped, 0.085 * u))
+    }
+
+    // Turning the control back lifts the toes. Turning it forward lifts the heel, and past 40 degrees also the ball.
+    let pivots: Vec<(str, bool, f64)> = [(heel_name, true, 60.0), (ball_name, false, 45.0)]
+    for (name, is_reversed, most) in pivots {
+        add_link(mut draft, RigLink { bone: name.clone(), target: roll.clone(), kind: .CopyBend { is_reversed, is_added: false } })
+        add_link(mut draft, RigLink { bone: name.clone(), kind: .Limit { limits: TurnLimits { x: .Some([0.0, most]) } } })
+    }
+    add_link(mut draft, RigLink { bone: tip_name, target: roll, kind: .LiftToe })
+}

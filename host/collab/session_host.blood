@@ -1,0 +1,13 @@
+namespace dolly_host.collab
+
+/// Sha256PasscodeHasher implements dolly_collab.PasscodeHasher using std.crypto.sha256.
+@derive(Copy)
+pub struct Sha256PasscodeHasher {}
+
+impl dolly_collab.PasscodeHasher for Sha256PasscodeHasher {
+    /// derive_key returns a deterministic 64-char lowercase hex digest of salt and passcode.
+    fn derive_key(_hasher: Sha256PasscodeHasher, passcode: str, salt: str) -> str {
+        let material = "$salt:$passcode"
+        std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(material)))
+    }
+}

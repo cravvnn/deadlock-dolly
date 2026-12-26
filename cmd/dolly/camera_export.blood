@@ -1,0 +1,218 @@
+namespace dolly
+
+/// ExportFormat names the output file format for export-camera.
+@derive(Copy, Eq)
+pub enum ExportFormat {
+    /// Usd writes an OpenUSD camera layer (.usda).
+    Usd,
+    /// Ae writes an After Effects JSX script (.jsx).
+    Ae,
+    /// Track writes a Dolly camera track JSON file (.json).
+    Track,
+}
+
+/// ExportRequest configures a camera export run.
+@derive(Eq)
+pub struct ExportRequest {
+    /// input is the path to a camera bundle, camera track, or Dolly shot JSON file.
+    pub input: str,
+    /// format selects USD, After Effects JSX, or camera track JSON.
+    pub format: ExportFormat,
+    /// output is an optional output file path; empty prints to stdout.
+    pub output: str = "",
+    /// fps is the export frame rate.
+    pub fps: f64 = 60.0,
+    /// name overrides the exported camera shot name when non-empty.
+    pub name: str = "",
+    /// video is an optional sibling video filename imported by After Effects scripts.
+    pub video: str = "",
+}
+
+/// ExportOutcome holds the exported text and any warnings for stderr.
+@derive(Eq)
+pub struct ExportOutcome {
+    /// text is the rendered export document.
+    pub text: str,
+    /// warnings lists non-fatal caveats reported by dolly_camera.
+    pub warnings: Vec<str>,
+    /// output_path is the destination file written, or empty when returned for stdout.
+    pub output_path: str = "",
+}
+
+/// parse_export_format parses a format name for export-camera.
+pub fn parse_export_format(raw: str) -> ExportFormat fails { ShotError } {
+    match std.text.lower(std.text.trim(raw)) {
+        "usd" | "usda" => .Usd,
+        "ae" | "jsx" | "after-effects" => .Ae,
+        "track" | "json" | "camera-track" => .Track,
+        other => fail shot_err("Unknown export format '$other' (expected usd, ae, or track)."),
+    }
+}
+
+/// run_camera_export loads a camera bundle, track, or shot and renders USD, AE JSX, or track JSON.
+pub fn run_camera_export(request: ExportRequest) -> ExportOutcome needs { std.sys.Fs } fails { ShotError } {
+    // Validate the input file path and size.
+    let stat = try { std.sys.Fs.stat(request.input)? } catch {
+        std.sys.IoError { .. } => fail shot_err("Could not stat camera input: ${request.input}"),
+    }
+    if stat.kind != .File { fail shot_err("Camera input is not a file: ${request.input}") }
+    if stat.len > dolly_camera.MAX_BUNDLE_BYTES { fail shot_err("Camera input exceeds size limit: ${request.input}") }
+    let bytes = try { std.sys.Fs.read(request.input)? } catch {
+        std.sys.IoError { .. } => fail shot_err("Could not read camera input: ${request.input}"),
+    }
+
+    // Load the camera take from bundle, track, or shot JSON.
+    let (take, default_name) = load_take_bytes(request.input, bytes, request.fps)?
+    let shot_name = if !request.name.is_empty() { request.name.clone() } else if !default_name.is_empty() { default_name } else {
+        file_stem_of(request.input)
+    }
+    let options = dolly_camera.ExportOptions { name: shot_name, fps: request.fps }
+    let video: Option<str> = if request.video.is_empty() { .None } else { .Some(request.video.clone()) }
+
+    // Render the requested export format via dolly_camera.
+    let outcome = render_export(take, options, request.format, video)?
+    if !request.output.is_empty() {
+        try { std.sys.Fs.write_atomic(request.output, std.bytes.of_str(outcome.text))? } catch {
+            std.sys.IoError { .. } => fail shot_err("Could not write export file: ${request.output}"),
+        }
+        outcome.output_path = request.output.clone()
+    }
+    outcome
+}
+
+/// load_take_bytes detects whether bytes hold a camera bundle, a camera track, or a Dolly shot.
+priv fn load_take_bytes(path: str, bytes: [u8], fps: f64) -> (dolly_camera.CameraTake, str) fails { ShotError } {
+    // Parse JSON once to inspect the optional format field.
+    let doc = try { std.json.decode_bytes<std.json.Value>(bytes)? } catch {
+        std.json.Bad { .. } => fail shot_err("Camera input is not valid JSON: $path"),
+    }
+    let format = if doc.is_object() { read_opt_text(doc, "format") ?? "" } else { "" }
+
+    // Dispatch to the matching dolly_camera loader.
+    if format == dolly_camera.BUNDLE_FORMAT {
+        let bundle = try { dolly_camera.parse_bundle(bytes)? } catch {
+            dolly_camera.CameraError { message } => fail shot_err(message.clone()),
+        }
+        let take = try { dolly_camera.take_from_bundle(bundle, fps)? } catch {
+            dolly_camera.CameraError { message } => fail shot_err(message.clone()),
+        }
+        return (take, "")
+    }
+    if format == dolly_camera.TRACK_FORMAT {
+        let take = try { dolly_camera.parse_camera_track(bytes, fps, .None)? } catch {
+            dolly_camera.CameraError { message } => fail shot_err(message.clone()),
+        }
+        return (take, "")
+    }
+
+    // Fall back to loading and sampling a Dolly shot JSON file.
+    let shot = parse_shot_bytes(path, bytes)?
+    let take = sample_shot_take(shot, fps)?
+    (take, shot.name)
+}
+
+/// sample_shot_take samples a validated ShotFile through dolly_core and dolly_camera.
+priv fn sample_shot_take(shot: ShotFile, fps: f64) -> dolly_camera.CameraTake fails { ShotError } {
+    // Compile the shot path for playback evaluation.
+    let playback = try { shot.shot_path.compile()? } catch {
+        dolly_core.PathError { message, .. } => fail shot_err(message.clone()),
+    }
+    let cam_shot = convert_shot(shot)
+    let timing = try { dolly_camera.SampleTiming.at_speed(fps, shot.duration, 1.0)? } catch {
+        dolly_camera.CameraError { message } => fail shot_err(message.clone()),
+    }
+
+    // Sample the compiled camera path across every export frame.
+    let empty_spans: Vec<dolly_camera.CameraSpan> = []
+    let take = try {
+        dolly_camera.sample_camera(cam_shot, empty_spans, timing, { t => t }, { t => pose_to_camera(playback.pose(t)) })?
+    } catch {
+        dolly_camera.CameraError { message } => fail shot_err(message.clone()),
+    }
+    take
+}
+
+/// convert_shot converts a ShotFile into dolly_camera.Shot for export sampling.
+priv fn convert_shot(shot: ShotFile) -> dolly_camera.Shot {
+    // Convert every camera's keyframes.
+    let cameras: Vec<dolly_camera.ShotCamera> = []
+    let active_keys: Vec<dolly_camera.Keyframe> = []
+    for cam in shot.shot_path.cameras {
+        let converted: Vec<dolly_camera.Keyframe> = [convert_key(k) for k in cam.keys]
+        if cam.id == shot.shot_path.active {
+            active_keys = converted
+            cameras.push(dolly_camera.ShotCamera { id: cam.id, name: shot.camera_name_for(cam.id), keyframes: [] })
+        } else {
+            cameras.push(dolly_camera.ShotCamera { id: cam.id, name: shot.camera_name_for(cam.id), keyframes: converted })
+        }
+    }
+
+    // Convert camera cuts and rotation mode.
+    let cuts: Vec<dolly_camera.CameraCut> = []
+    for cut in shot.shot_path.cuts {
+        cuts.push(dolly_camera.CameraCut {
+            cam_id: cut.camera, start_s: cut.start, duration_s: cut.length, blend_s: cut.blend,
+        })
+    }
+    let rotation_mode: dolly_camera.RotationMode = match shot.shot_path.style.rotation {
+        .Shortest => .Shortest,
+        .Unwrapped => .Unwrapped,
+    }
+    dolly_camera.Shot {
+        keyframes: active_keys, cameras, camera_cuts: cuts, active_camera_id: shot.shot_path.active,
+        rotation_mode, tick_rate: shot.shot_path.tick_rate,
+    }
+}
+
+/// convert_key converts a dolly_core.CameraKey to a dolly_camera.Keyframe.
+priv fn convert_key(key: dolly_core.CameraKey) -> dolly_camera.Keyframe {
+    dolly_camera.Keyframe {
+        time: key.time, x: key.position.x, y: key.position.y, z: key.position.z,
+        pitch: key.pitch, yaw: key.yaw, roll: key.roll, fov: key.fov,
+        aspect_ratio: key.aspect_ratio, source_blend: key.source_blend, lens_scale: key.lens_scale,
+    }
+}
+
+/// pose_to_camera converts a sampled dolly_core.CameraPose to dolly_camera.SampledPose.
+priv fn pose_to_camera(pose: dolly_core.CameraPose) -> dolly_camera.SampledPose {
+    dolly_camera.SampledPose {
+        position: dolly_camera.Vec3 { x: pose.position.x, y: pose.position.y, z: pose.position.z },
+        angles: dolly_camera.Angles { pitch: pose.pitch, yaw: pose.yaw, roll: pose.roll },
+        aspect_ratio: pose.aspect_ratio,
+        lens_scale: pose.lens_scale,
+    }
+}
+
+/// render_export calls the selected dolly_camera exporter.
+priv fn render_export(
+    take: dolly_camera.CameraTake, options: dolly_camera.ExportOptions, format: ExportFormat, video: Option<str>,
+) -> ExportOutcome fails { ShotError } {
+    let dof = dolly_camera.DepthOfField {}
+    match format {
+        .Usd => {
+            let exported = try { dolly_camera.usd_export(take, options, dof)? } catch {
+                dolly_camera.CameraError { message } => fail shot_err(message.clone()),
+            }
+            ExportOutcome { text: exported.text, warnings: exported.warnings }
+        },
+        .Ae => {
+            let exported = try { dolly_camera.ae_export(take, options, dof, video)? } catch {
+                dolly_camera.CameraError { message } => fail shot_err(message.clone()),
+            }
+            ExportOutcome { text: exported.text, warnings: exported.warnings }
+        },
+        .Track => {
+            let text = try { dolly_camera.track_export(take, options, .None)? } catch {
+                dolly_camera.CameraError { message } => fail shot_err(message.clone()),
+            }
+            ExportOutcome { text, warnings: take.warnings.clone() }
+        },
+    }
+}
+
+/// file_stem_of returns the base filename without its last extension.
+priv fn file_stem_of(path: str) -> str {
+    let name = std.path.file_name(path) ?? path.clone()
+    let dot = std.text.rfind(name, ".") ?? 0
+    if dot == 0 || dot + 1 == name.len() { name } else { name[..dot].clone() }
+}

@@ -1,0 +1,139 @@
+namespace dolly_anim.mocap
+
+/// CENTER_NAMES pairs the names of joints in the middle of the body with their bone.
+priv const CENTER_NAMES: [(str, str); 7] = [
+    ("pelvis hips hip root cog", "pelvis"),
+    ("spine spine0 spine00 spine000 lowerback waist", "spine_0"),
+    ("spine1 spine01 spine001 abdomen chest", "spine_1"),
+    ("spine2 spine02 spine002 upperchest ribcage torso", "spine_2"),
+    ("spine3 spine03 spine003", "spine_3"),
+    ("neck neck0 neck1 spine004 spine005", "neck_0"),
+    ("head spine006", "head"),
+]
+
+/// SideNames holds the names of a joint that exists on both sides of the body.
+priv struct SideNames {
+    /// bone is the bone without its side.
+    priv bone: str,
+    /// after_word lists the names that follow "left" or "right".
+    priv after_word: str,
+    /// before_letter lists the names that come before "l" or "r".
+    priv before_letter: str,
+    /// numbered is the name that comes before "l001" or "r001", or empty when there is none.
+    priv numbered: str = "",
+}
+
+/// SIDE_NAMES lists the joints of the arms and legs.
+priv const SIDE_NAMES: [SideNames; 8] = [
+    SideNames { bone: "clavicle", after_word: "clavicle shoulder collar", before_letter: "clavicle shoulder collar" },
+    SideNames { bone: "arm_upper", after_word: "arm upperarm", before_letter: "armupper upperarm arm", numbered: "upperarm" },
+    SideNames { bone: "arm_lower", after_word: "forearm lowerarm", before_letter: "armlower lowerarm forearm", numbered: "forearm" },
+    SideNames { bone: "hand", after_word: "hand wrist", before_letter: "hand wrist" },
+    SideNames { bone: "leg_upper", after_word: "upleg upperleg thigh", before_letter: "legupper thigh upperleg upleg", numbered: "thigh" },
+    SideNames { bone: "leg_lower", after_word: "leg lowerleg shin calf", before_letter: "leglower shin calf lowerleg", numbered: "shin" },
+    SideNames { bone: "ankle", after_word: "foot ankle", before_letter: "ankle foot" },
+    SideNames { bone: "ball", after_word: "toebase toes toe", before_letter: "ball toe toes" },
+]
+/// FINGER_NAMES pairs the names of fingers with the name in their bones.
+priv const FINGER_NAMES: [(str, str); 6] = [
+    ("thumb", "thumb"), ("index", "index"), ("middle", "middle"), ("ring", "ring"), ("pinky", "pinky"), ("little", "pinky"),
+]
+/// SEGMENT_NAMES lists the names of finger segments, each with its part of the thumb and of the other fingers.
+priv const SEGMENT_NAMES: [(str, str, str); 5] = [
+    ("metacarpal", "0", "meta"), ("proximal", "0", "0"), ("medial", "1", "1"), ("intermediate", "1", "1"), ("distal", "2", "2"),
+]
+
+/// bone_of_token returns the bone for a token of a joint name, or none when no rig is known to use the name.
+priv fn bone_of_token(token: str) -> Option<str> {
+    // Look in the middle of the body.
+    for (names, bone) in CENTER_NAMES {
+        if lists(names, token) { return .Some(bone.clone()) }
+    }
+
+    // Read a side at the start.
+    for (word, side) in [("left", "L"), ("right", "R")] {
+        if token.starts_with(word) { return on_side(bone_after_word(token[word.len()..token.len()]), side) }
+    }
+
+    // Read a side at the end, or before a number.
+    let end = token.len()
+    if side_before(token, end) is .Some(side) { return on_side(bone_before_letter(token[0..end - 1]), side) }
+    if token.ends_with("001") && side_before(token, end - 3) is .Some(side) { return on_side(numbered_bone(token[0..end - 4]), side) }
+    if end > 2 && side_before(token, end - 2) is .Some(side) { return on_side(numbered_finger(token[0..end - 3], token[end - 2..end]), side) }
+    .None
+}
+
+/// on_side returns the name of a bone with its side.
+priv fn on_side(bone: Option<str>, side: str) -> Option<str> { if bone is .Some(name) { .Some("${name}_$side") } else { .None } }
+
+/// side_before returns the side that the letter before a position stands for.
+priv fn side_before(token: str, end: u64) -> Option<str> {
+    if end == 0 { return .None }
+    match token.byte(end - 1) {
+        'l' => .Some("L"),
+        'r' => .Some("R"),
+        _ => .None,
+    }
+}
+
+/// lists reports whether a list of words separated by spaces holds a word.
+priv fn lists(words: str, word: str) -> bool {
+    for known in words.split(" ") {
+        if known == word { return true }
+    }
+    false
+}
+
+/// bone_after_word returns the bone for a name that followed "left" or "right".
+priv fn bone_after_word(name: str) -> Option<str> {
+    // Look among the arms and legs.
+    for names in SIDE_NAMES {
+        if lists(names.after_word, name) { return .Some(names.bone.clone()) }
+    }
+
+    // Look among the fingers, as in "handindex1" and "indexproximal".
+    for (alias, finger) in FINGER_NAMES {
+        for (number, part) in [("1", "0"), ("2", "1"), ("3", "2")] {
+            if name == "hand$alias$number" { return .Some("finger_${finger}_$part") }
+        }
+        for (segment, thumb_part, part) in SEGMENT_NAMES {
+            if name == "$alias$segment" { return .Some("finger_${finger}_${if finger == "thumb" { thumb_part } else { part }}") }
+        }
+    }
+    .None
+}
+
+/// bone_before_letter returns the bone for a name that came before the letter of its side.
+priv fn bone_before_letter(name: str) -> Option<str> {
+    // Look among the arms and legs.
+    for names in SIDE_NAMES {
+        if lists(names.before_letter, name) { return .Some(names.bone.clone()) }
+    }
+
+    // Look among the game's own finger names, as in "fingerindex0".
+    for (alias, finger) in FINGER_NAMES {
+        for part in ["meta", "0", "1", "2"] {
+            if alias == finger && name == "finger$finger$part" { return .Some("finger_${finger}_$part") }
+        }
+    }
+    if name.len() < 2 { .None } else { numbered_finger(name[0..name.len() - 2], name[name.len() - 2..name.len()]) }
+}
+
+/// numbered_bone returns the bone for a name that came before "l001" or "r001".
+priv fn numbered_bone(name: str) -> Option<str> {
+    for names in SIDE_NAMES {
+        if !name.is_empty() && names.numbered == name { return .Some(names.bone.clone()) }
+    }
+    .None
+}
+
+/// numbered_finger returns the finger bone for a name such as "findex" or "thumb" and a number from "01" to "03".
+priv fn numbered_finger(name: str, number: str) -> Option<str> {
+    for (known, part) in [("01", "0"), ("02", "1"), ("03", "2")] {
+        if number != known { continue }
+        for (alias, finger) in FINGER_NAMES {
+            if name == alias || alias != "thumb" && name == "f$alias" { return .Some("finger_${finger}_$part") }
+        }
+    }
+    .None
+}

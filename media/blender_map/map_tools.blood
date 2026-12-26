@@ -1,0 +1,45 @@
+namespace dolly_media.blender_map
+
+/// ViewerRun is how a run of Source2Viewer ended.
+@derive(Eq)
+pub enum ViewerRun {
+    /// Exited means that the program ended by itself.
+    Exited {
+        /// code is the exit code. Zero means success.
+        code: i64,
+        /// output is what the program wrote to its standard output.
+        output: str,
+        /// errors is what it wrote to its standard error.
+        errors: str,
+    },
+    /// TimedOut means that the caller stopped the program because it took too long.
+    TimedOut,
+    /// NotStarted means that the system could not run the program.
+    NotStarted {
+        /// reason says why.
+        reason: str,
+    },
+}
+
+/// TextureCopy is a texture to save again with fewer pixels.
+@derive(Eq)
+pub struct TextureCopy {
+    /// source is the texture.
+    pub source: str,
+    /// target is where the smaller copy belongs. Its folder may not exist yet.
+    pub target: str,
+}
+
+/// MapTools is what the export of a map needs from other programs. The app provides a layer that runs them, and tests provide one that does not.
+pub service MapTools {
+    /// run_viewer runs Source2Viewer-CLI with these arguments and stops it after a number of seconds. It installs the program first if needed.
+    fn run_viewer(arguments: [str], seconds: u64) -> ViewerRun
+    /// shrink_textures writes a copy of each texture whose longer side has more than max_size pixels.
+    /// It writes a copy in one step and leaves out a texture that is small enough or that it cannot read.
+    fn shrink_textures(copies: [TextureCopy], max_size: u32)
+    /// report tells the user what happens now.
+    fn report(text: str)
+}
+
+/// file_error returns the error for a file that could not be read or written.
+pub fn file_error(path: str) -> MapError { MapError.File { path: path.clone() } }

@@ -1,0 +1,90 @@
+namespace dolly_ui.face_capture
+
+/// WAITING is the note below the port while nothing listens.
+priv const WAITING: str = "Waiting to start · accepts Live Link binary & OSC"
+
+/// FRESH_SECONDS is how long a face counts as live after its last packet.
+priv const FRESH_SECONDS: f64 = 1.0
+
+/// ActiveSource is a source of faces that runs.
+@derive(Copy, Eq)
+pub enum ActiveSource {
+    /// LiveLink listens on a UDP port for an iPhone.
+    LiveLink(u32),
+    /// Webcam watches the camera with a number.
+    Webcam(i64),
+}
+
+/// CaptureStats counts what a source has received.
+@derive(Eq)
+pub struct CaptureStats {
+    /// received counts the packets or pictures with a face.
+    pub received: u64 = 0,
+    /// dropped counts the packets that nobody understands.
+    pub dropped: u64 = 0,
+    /// sender is the address of the last sender.
+    pub sender: str = "",
+    /// protocol is the name of the last protocol, or empty.
+    pub protocol: str = "",
+    /// dropped_bytes shows the start of the last dropped packet.
+    pub dropped_bytes: str = "",
+    /// last_seconds is when the last packet came, on the clock of the host.
+    pub last_seconds: f64 = 0.0,
+    /// rate is how many packets come in a second.
+    pub rate: f64 = 0.0,
+    /// is_calibrated says whether the source knows the resting face.
+    pub is_calibrated: bool = false,
+}
+
+/// is_fresh says whether a packet came a moment ago.
+priv fn CaptureStats.is_fresh(stats: CaptureStats, now: f64) -> bool { stats.received > 0 && now - stats.last_seconds <= FRESH_SECONDS }
+
+/// LiveFace is what a source knows right now.
+@derive(Eq)
+pub struct LiveFace {
+    /// stats counts what it has received.
+    pub stats: CaptureStats = CaptureStats {},
+    /// patch is the last face, or none before the first.
+    pub patch: Option<FacePatch> = .None,
+    /// head_place is how far the head has moved from its resting place, in centimeters.
+    pub head_place: [f64; 3] = [0.0, 0.0, 0.0],
+    /// problem says why a webcam has stopped, or is empty.
+    pub problem: str = "",
+}
+
+/// live_pill returns the status of a source that runs.
+pub fn ActiveSource.live_pill(source: ActiveSource, stats: CaptureStats, now: f64) -> StatusPill {
+    // Nothing has come for a while.
+    if !stats.is_fresh(now) {
+        return match source {
+            .LiveLink(port) => pill(.Wait, "Listening · UDP $port"),
+            .Webcam(camera) => pill(.Wait, "Webcam #$camera · waiting"),
+        }
+    }
+
+    // Say where the faces come from.
+    let origin = match source {
+        .LiveLink(_) => if stats.protocol.is_empty() { "LiveLink" } else { stats.protocol.clone() },
+        .Webcam(camera) => "Webcam #$camera",
+    }
+    pill(.Live, "LIVE ${fixed_text(stats.rate, 0)} Hz · $origin${if stats.is_calibrated { " · calibrated" } else { "" }}")
+}
+
+/// no_packets returns the note below the port before the first packet.
+priv fn no_packets(port: u32) -> str { "Listening on UDP $port · 0 packets yet (check Firewall & same Wi-Fi)" }
+
+/// port_note returns the note below the port while Dolly listens.
+priv fn port_note(port: u32, stats: CaptureStats) -> str {
+    if stats.received > 0 { return "Received ${grouped(stats.received)} packets · dropped ${stats.dropped} · ${stats.sender}" }
+    if stats.dropped > 0 { return "Dropped ${stats.dropped} unrecognized packets (hex: ${stats.dropped_bytes})" }
+    no_packets(port)
+}
+
+/// address_label returns the first address of this computer and how many more it has.
+pub fn address_label(addresses: [str]) -> str {
+    let more = if addresses.len() > 1 { " (+${addresses.len() - 1})" } else { "" }
+    "${first_address(addresses)}$more"
+}
+
+/// first_address returns the address for the iPhone.
+priv fn first_address(addresses: [str]) -> str { if addresses.is_empty() { "127.0.0.1" } else { addresses[0].clone() } }

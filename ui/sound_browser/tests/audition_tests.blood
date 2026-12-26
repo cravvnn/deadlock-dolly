@@ -1,0 +1,114 @@
+namespace dolly_ui.sound_browser
+
+/// wave_of returns a decoded sound with a length.
+priv fn wave_of(seconds: f64) -> SoundWave { SoundWave { peaks: [0.25, 0.75], seconds } }
+
+test "a sound plays once the caller decoded it" {
+    // Ask for the sound.
+    let browser = sound_browser()
+    assert browser.toggle_play() == [.StopPlayer, .Decode { ticket: 1, path: "vo/c2/2" }] && browser.message() == "Decoding Vindicta: Line 2…" && !browser.is_playing()
+
+    // Play it and show its waveform.
+    assert browser.decoded(1, wave_of(1.25)) == [.PlayDecoded { ticket: 1, rest: 0.0 }] && browser.is_playing()
+    assert browser.message() == "Playing Vindicta: Line 2 (1.2 s)" && browser.wave() == [0.25, 0.75] && browser.script.playing().is_none()
+
+    // Finish.
+    assert browser.play_ended(1).is_empty() && !browser.is_playing() && browser.play_ended(1).is_empty()
+}
+
+test "the button stops a sound that plays and late answers do nothing" {
+    // Stop the sound.
+    let browser = sound_browser()
+    let _ = browser.toggle_play()
+    let _ = browser.decoded(1, wave_of(1.0))
+    assert browser.toggle_play() == [.StopPlayer] && browser.message() == "Playback stopped." && !browser.is_playing()
+    assert browser.decoded(1, wave_of(1.0)).is_empty() && browser.play_failed(1, "late").is_empty() && browser.message() == "Playback stopped."
+
+    // A second press while the caller decodes asks for the sound that is open now.
+    let _ = browser.toggle_play()
+    assert browser.on_list(.Play(1)) == [.StopPlayer, .Decode { ticket: 3, path: "weapons/gun" }]
+    assert browser.decoded(2, wave_of(1.0)).is_empty() && !browser.is_playing() && browser.decoded(3, wave_of(1.0)).len() == 1
+}
+
+test "a decoded sound shows its waveform only while it is open" {
+    let browser = sound_browser()
+    let _ = browser.toggle_play()
+    let _ = browser.on_list(.Select(1))
+    let _ = browser.decoded(1, wave_of(1.0))
+    assert browser.wave() == speech_peaks("weapons/gun", 96)
+}
+
+test "a conversation plays line by line" {
+    // Play the first line and wait for the pause behind it.
+    let browser = ready_browser()
+    let before = browser.message()
+    assert browser.toggle_play() == [.StopPlayer, .Decode { ticket: 1, path: "vo/c1/1" }] && browser.message() == before
+    assert browser.decoded(1, wave_of(1.5)) == [.PlayDecoded { ticket: 1, rest: 0.25 }] && browser.message() == "Haze (01/02) · 1.5 s"
+    assert browser.script.playing == .Some((0, 0.5))
+
+    // Go on, with a longer pause after a very short line.
+    assert browser.play_ended(1) == [.Decode { ticket: 2, path: "vo/c1/2" }] && browser.is_playing()
+    browser.gap_field = "1"
+    assert browser.decoded(2, wave_of(0.125)) == [.PlayDecoded { ticket: 2, rest: 1.075 }] && browser.script.playing() == .Some(1)
+
+    // Finish after the last line.
+    assert browser.play_ended(2).is_empty() && !browser.is_playing() && browser.script.playing().is_none()
+}
+
+test "a conversation skips a line that does not play" {
+    // Skip the first line without a message.
+    let browser = ready_browser()
+    let before = browser.message()
+    let _ = browser.toggle_play()
+    assert browser.play_failed(1, "bad") == [.Decode { ticket: 2, path: "vo/c1/2" }] && browser.message() == before
+    assert browser.play_failed(2, "bad").is_empty() && !browser.is_playing()
+
+    // Say why a single line does not play.
+    let _ = browser.on_script(.Play(1))
+    assert browser.play_failed(3, "bad").is_empty() && browser.message() == "Could not audition: bad"
+}
+
+test "a single line of a conversation plays alone" {
+    // Mark the line.
+    let browser = ready_browser()
+    assert browser.on_script(.Play(1)) == [.StopPlayer, .Decode { ticket: 1, path: "vo/c1/2" }] && browser.message() == "Decoding Vindicta: Line 2…"
+    assert browser.decoded(1, wave_of(2.0)) == [.PlayDecoded { ticket: 1, rest: 0.0 }] && browser.script.playing == .Some((1, 0.45))
+    assert browser.play_ended(1).is_empty() && browser.script.playing().is_none()
+
+    // Ignore a line past the end, and every line while a sound is open.
+    assert browser.on_script(.Play(2)).is_empty() && browser.on_script(.Add(2)).is_empty()
+    let other = sound_browser()
+    assert other.on_script(.Play(0)).is_empty()
+}
+
+test "a line is not marked in another conversation" {
+    let browser = ready_browser()
+    let _ = browser.toggle_play()
+    let _ = browser.on_list(.Select(1))
+    assert browser.decoded(1, wave_of(1.0)).len() == 1 && browser.script.playing().is_none()
+}
+
+test "a clip of the track plays with its loudness" {
+    // Stop what plays and play the file.
+    let track = sample_track()
+    track.clips[1].gain_db = -4.5
+    let browser = ready_browser()
+    browser.show_track(.Some(track), 0.0)
+    assert browser.on_track(.Audition(1)) == [.StopPlayer, .PlayFile { ticket: 1, path: "C:/clips/1.wav", gain_db: -4.5 }]
+    assert browser.message() == "Playing Haze (01): Hello…" && browser.is_playing() && browser.decoded(1, wave_of(1.0)).is_empty()
+
+    // Say why it does not play.
+    assert browser.play_failed(1, "gone").is_empty() && browser.message() == "Could not play clip: gone" && !browser.is_playing()
+    assert browser.on_track(.Audition(9)).is_empty()
+}
+
+test "the pause comes from its field" {
+    let rows: [(str, f64); 7] = [("0", 0.0), (" 1.5 ", 1.5), ("9", 2.0), ("-1", 0.0), ("", 0.25), ("abc", 0.25), ("nan", 0.25)]
+    for (field, gap) in rows { assert gap_seconds(field, 2.0) == gap }
+}
+
+test "a conversation without lines does nothing" {
+    let browser = ready_browser()
+    browser.show_results(current_request(browser), .Conversations([sample_talk("c1", 0)]))
+    assert browser.toggle_play().is_empty() && browser.add_open().is_empty()
+}

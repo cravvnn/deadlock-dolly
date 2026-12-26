@@ -1,0 +1,105 @@
+namespace dolly_bridge.publication.tests
+
+test "publication range plan and signatures" {
+    assert dolly_bridge.publication.session.export_source("Player POV", 2, "free") == "pov"
+    assert dolly_bridge.publication.session.export_source("Camera path", 1, "attach") == "bone"
+    assert dolly_bridge.publication.session.export_source("Camera path", 2, "attach") == "path"
+
+    let plan = dolly_bridge.publication.session.demo_range_plan(true, true, false, 100, 740, 64.0, "path", .Some(5.0))
+    assert plan.ok
+    assert !plan.on
+    assert std.f64.abs(plan.seconds - 5.0) < 1e-6
+    assert plan.range_ticks == 320
+
+    let pov = dolly_bridge.publication.session.demo_range_plan(true, true, false, 100, 420, 64.0, "pov", Option.None)
+    assert pov.ok && pov.on && pov.auto_pov
+    assert pov.range_ticks == 320
+
+    assert dolly_bridge.publication.session.post_fx_warp_hold(false, true, false, false)
+    assert !dolly_bridge.publication.session.post_fx_warp_hold(false, false, false, false)
+    assert dolly_bridge.publication.session.camera_signature(0, 3, "", "", "") == "3"
+    assert dolly_bridge.publication.session.camera_signature(2, 3, "c", "u", "s") == "2|3|c|u|s"
+}
+
+test "configure_publication caches and wire order" {
+    let cache = dolly_bridge.publication.session.PublicationCache {}
+    let host = FakePubHost {}
+    let snap = dolly_bridge.publication.session.PublicationSnapshot {
+        bridge_id: 1,
+        connected: true,
+        native_editor_active_status: true,
+        post_fx_sig: "pfx1",
+        fx_filter_sig: "fxf1",
+        demo_ws_sig: "dws1",
+        editor_sig: "ed1",
+        visualization_sig: "vis1",
+    }
+    let first = dolly_bridge.publication.session.configure_publication(mut cache, snap.clone(), mut host)
+    assert first.post_fx_published && first.fx_filter_published && first.demo_ws_published
+    assert first.editor_published && first.visualization_published && first.disabled_external_input
+    assert host.calls[0] == "post_fx:pfx1"
+    assert host.calls[1] == "fx_filter:1:fxf1"
+    assert host.calls[2] == "demo_ws:1:dws1"
+
+    // Second identical pass publishes nothing.
+    host.calls = []
+    let second = dolly_bridge.publication.session.configure_publication(mut cache, snap.clone(), mut host)
+    assert !second.post_fx_published && !second.editor_published && !second.visualization_published
+    assert host.calls.is_empty()
+
+    // Bridge swap clears cache and advances monotonic revisions.
+    let swap = dolly_bridge.publication.session.PublicationSnapshot { bridge_id: 2, ..snap }
+    host.fail_vis = true
+    let third = dolly_bridge.publication.session.configure_publication(mut cache, swap.clone(), mut host)
+    assert third.fx_filter_published && !third.visualization_published
+    assert cache.fx_filter_revision == 2
+    assert cache.demo_ws_revision == 2
+
+    // Failed visualization signature stays cached so retries do not spam logs.
+    host.calls = []
+    let fourth = dolly_bridge.publication.session.configure_publication(mut cache, swap, mut host)
+    assert !fourth.visualization_published
+    assert host.calls.is_empty()
+}
+
+test "session snap ordering and poll lifecycle" {
+    assert dolly_bridge.publication.session.snap_result_current(.Some(10), .Some(8), .Some(9))
+    assert !dolly_bridge.publication.session.snap_result_current(.Some(10), .Some(8), .Some(7))
+    assert dolly_bridge.publication.session.snap_result_current(.Some(2), .Some(0xFFFFFFFE), .Some(1))
+    assert dolly_bridge.publication.session.snap_failure_message(1).contains("too far")
+    assert dolly_bridge.publication.session.snap_failure_message(99).contains("could not read")
+
+    let state = dolly_bridge.publication.session.SessionState {
+        snap: dolly_bridge.publication.session.SnapContext {
+            bridge_id: 1, project_id: 5, camera_index: 0, key_digest: "k0", started_at: 10.0, pending: true,
+        },
+    }
+    let cache = dolly_bridge.publication.session.PublicationCache { bridge_id: 1 }
+    let host = FakePollHost {
+        enabled: true,
+        dropped: 2,
+        events: [
+            dolly_bridge.publication.session.EditorEvent { sequence: 10, action: "capture" },
+            dolly_bridge.publication.session.EditorEvent { sequence: 11, action: "play_pause" },
+            dolly_bridge.publication.session.EditorEvent { sequence: 12, action: "stop" },
+        ],
+        reject_seq: 11,
+    }
+    let res = dolly_bridge.publication.session.poll_session(
+        mut state, mut cache, 1, true, false, 16.0, 5, 0, 1, "k0", mut host,
+    )
+    assert res.active
+    assert res.refreshed_roster
+    assert res.dropped_warning
+    assert host.disabled_input == 1
+    assert !state.snap.pending
+    assert res.acked.len() == 1 && res.acked[0] == 10
+    assert host.dispatched.len() == 2 && host.dispatched[1] == 11
+
+    dolly_bridge.publication.session.close_session(mut state, mut cache)
+    assert state.closed && !state.active && cache.bridge_id == 0
+    let after_close = dolly_bridge.publication.session.poll_session(
+        mut state, mut cache, 1, true, false, 20.0, 5, 0, 1, "k0", mut host,
+    )
+    assert !after_close.active && after_close.acked.is_empty()
+}

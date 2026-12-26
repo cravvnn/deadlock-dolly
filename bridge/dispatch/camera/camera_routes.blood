@@ -1,0 +1,129 @@
+namespace dolly_bridge
+
+/// route_cameras handles the actions for the cameras of the shot, their cuts and the speed. It returns false for other actions.
+priv fn route_cameras<H: EditorHost>(mut host: H, mut state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    match action {
+        "scene_anim_camera" => edit_camera(mut host, state, event)?,
+        "scene_anim_cut" => edit_cut(mut host, state, event)?,
+        "scene_anim_speed" => edit_speed(mut host, state, event)?,
+        "pip_camera_edit" => edit_from_preview(mut host, mut state, event)?,
+        _ => return false,
+    }
+    true
+}
+
+/// commit_cameras changes the cameras and returns them, or returns nothing if they stay the same.
+priv fn commit_cameras<H: EditorHost>(mut host: H, edit: CameraEdit) -> Option<StageCameras> fails { BridgeError } {
+    if host.edit_cameras(edit)? { .Some(host.stage_cameras()) } else { .None }
+}
+
+/// edit_camera selects, adds, removes or renames a camera. The pose holds what to do and six numbers for a name.
+priv fn edit_camera<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Only a new name needs more numbers.
+    let values = scene_values(event, 7)?
+    let refusal = "The camera request is invalid"
+    if !is_whole_in(event.value, 0.0, CAMERA_LIMIT.to_f64() - 1.0) || !is_whole_in(values[0], 0.0, 3.0) { fail refused(refusal) }
+    let camera = event.value.to_u32()
+    if values[0] == 3.0 {
+        let sent = try { packed_name(values[1..7])? } catch { BridgeError { .. } => fail refused(refusal) }
+        return rename_camera(mut host, state, camera, std.text.trim(sent))?
+    }
+    if !all_rest(values[1..7]) { fail refused(refusal) }
+
+    // The message says how to set the first key.
+    let before = host.stage_cameras()
+    let capture = host.capture_key_label()
+    let message = match values[0].to_u64() {
+        0 => {
+            if camera == before.active { return }
+            let after = commit_cameras(mut host, .Select { camera })? ?? { return }
+            let hint = if capture.is_empty() { "Right-click the camera lane to capture into it." } else { "$capture captures into it." }
+            "Editing ${after.name_of(camera)}: $hint"
+        },
+        1 => {
+            let after = commit_cameras(mut host, .Add)? ?? { return }
+            let hint = if capture.is_empty() { "Right-click the camera lane to capture its first key." } else { "Press $capture to capture its first key." }
+            "Added ${after.name_of(after.active)}. $hint"
+        },
+        _ => {
+            let _ = commit_cameras(mut host, .Remove { camera })?
+            "Deleted ${before.name_of(camera)} and its cut strips."
+        },
+    }
+    finish_scene(mut host, state, .Some(message), .None)
+}
+
+/// rename_camera gives a camera a name. The same name needs no undo step.
+priv fn rename_camera<H: EditorHost>(mut host: H, state: DispatchState, camera: u32, name: str) fails { BridgeError } {
+    let previous = host.stage_cameras().name_of(camera)
+    if name == previous { return host.publish_editor() }
+    let _ = host.edit_cameras(.Rename { camera, name: name.clone() })?
+    finish_scene(mut host, state, .Some("Renamed $previous to $name."), .None)
+}
+
+/// is_cut_request reports whether the numbers for a cut strip make sense.
+priv fn is_cut_request(value: f64, pose: [f64]) -> bool requires pose.len() == 7 {
+    // Adding a strip and choosing a camera cannot be drags.
+    let has_place = is_shot_time(pose[1]) && pose[2] >= SHORTEST_STRIP - 0.000001 && pose[2] <= LONGEST_SHOT && all_rest(pose[3..6])
+    let is_known = is_whole_in(value, 0.0, CUT_LIMIT.to_f64() - 1.0) && is_whole_in(pose[0], 0.0, 5.0)
+    is_known && match pose[0].to_u64() {
+        0 => has_place && pose[6] == 0.0,
+        1 => has_place && is_switch(pose[6]),
+        2 => is_whole_in(pose[1], 0.0, 7.0) && all_rest(pose[2..7]),
+        3 => is_shot_time(pose[1]) && is_whole_in(pose[2], 0.0, 8.0) && all_rest(pose[3..7]),
+        4 => all_rest(pose[1..7]),
+        _ => pose[1] >= 0.0 && pose[1] <= 5.0 && is_whole_in(pose[2], 0.0, 3.0) && all_rest(pose[3..6]) && is_switch(pose[6]),
+    }
+}
+
+/// is_shot_time reports whether a moment can be in a shot.
+priv fn is_shot_time(seconds: f64) -> bool { seconds >= 0.0 && seconds <= LONGEST_SHOT }
+
+/// edit_cut adds, moves, switches, splits, removes or blends a cut strip.
+/// The value is a camera for a new strip and otherwise a strip. The pose holds what to do, up to two numbers for it, and whether the person drags.
+priv fn edit_cut<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Check everything at once.
+    let values = scene_values(event, 7)?
+    if !is_cut_request(event.value, values) { fail refused("The cut strip edit is invalid") }
+    let at = event.value.to_u64()
+    let is_drag = values[6] == 1.0
+    let time = two_places(values[1])
+
+    // Each edit has its own message. An edit without an effect says nothing.
+    let (message, key): (str, Option<str>) = match values[0].to_u64() {
+        0 => {
+            let camera = at.to_u32()
+            let after = commit_cameras(mut host, .AddCut { camera, start: values[1], length: values[2] })? ?? { return }
+            ("Cut to ${after.name_of(camera)} at $time s.", .None)
+        },
+        1 => {
+            let after = commit_cameras(mut host, .MoveCut { at, start: values[1], length: values[2] })? ?? { return }
+            let cut = after.cuts[at]
+            let span = "${two_places(cut.start)} s to ${two_places(cut.start + cut.length)} s"
+            ("${after.name_of(cut.camera)} plays $span.", if is_drag { .Some("anim:cut:$at") } else { .None })
+        },
+        2 => {
+            let camera = values[1].to_u32()
+            let after = commit_cameras(mut host, .SwitchCut { at, camera })? ?? { return }
+            ("Cut switched to ${after.name_of(camera)}.", .None)
+        },
+        3 => {
+            let camera: Option<u32> = if values[2] == 0.0 { .None } else { .Some(values[2].to_u32() - 1) }
+            let after = commit_cameras(mut host, .SplitCut { at, time: values[1], camera })? ?? { return }
+            (if camera is .Some(second) { "Cut to ${after.name_of(second)} at $time s." } else { "Split the cut at $time s." }, .None)
+        },
+        4 => {
+            let _ = commit_cameras(mut host, .RemoveCut { at })?
+            ("Deleted the cut strip.", .None)
+        },
+        _ => {
+            let edit: CameraEdit = .BlendCut { at, seconds: values[1], ease: BLEND_EASES[values[2].to_u64()].clone() }
+            let after = commit_cameras(mut host, edit)? ?? { return }
+            let cut = after.cuts[at]
+            let name = after.name_of(cut.camera)
+            let text = if cut.blend == 0.0 { "$name hard cuts." } else { "$name blends in over ${two_places(cut.blend)} s." }
+            (text, if is_drag { .Some("anim:cut:blend:$at") } else { .None })
+        },
+    }
+    finish_scene(mut host, state, .Some(message.clone()), key)
+}

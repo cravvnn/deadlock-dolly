@@ -1,0 +1,88 @@
+namespace dolly_ui.sound_browser
+
+test "the music shows what played and gets quieter under speech" {
+    // Duck a flat song under the voice line from 2 to 4 seconds.
+    let track = sample_track()
+    track.clips[0].peaks = [0.5]
+    track.mix.ducks_music = true
+    let view = sample_view(track)
+    view.playhead = 1.0
+    let bars = view.music_bars(track.clips[0])
+
+    // Draw a column every 2 pixels.
+    assert bars.len() == 498 && bars[0].x == 134.0 && bars[1].x == 136.0
+    assert bars[49].x == 232.0 && bars[49].is_played && !bars[50].is_played
+
+    // Keep the shape and lower the sound.
+    let quiet = duck_gain(3.0, [(2.0, 4.0)], -12.0)
+    assert bars[0].full == 7.74 && bars[0].envelope == 7.74 && is_near(bars[0].core, 7.74 * 0.56) && !bars[0].is_ducked
+    assert bars[149].full == 7.74 && is_near(bars[149].envelope, 7.74 * quiet) && is_near(bars[149].core, 7.74 * 0.56 * quiet) && bars[149].is_ducked
+}
+
+test "music is not ducked without the setting or a voice that sounds" {
+    // Turn the setting off.
+    let track = sample_track()
+    assert !sample_view(track).music_bars(track.clips[0]).any({ bar => bar.is_ducked })
+
+    // Mute the voice, the song, and then neither.
+    track.mix.ducks_music = true
+    track.clips[1].is_muted = true
+    assert !sample_view(track).music_bars(track.clips[0]).any({ bar => bar.is_ducked })
+    track.clips[1].is_muted = false
+    assert sample_view(track).music_bars(track.clips[0]).any({ bar => bar.is_ducked })
+    track.clips[0].is_muted = true
+    assert !sample_view(track).music_bars(track.clips[0]).any({ bar => bar.is_ducked })
+
+    // Follow the voice line while the person drags it.
+    track.clips[0].is_muted = false
+    let view = sample_view(track)
+    let _ = view.press(at(400.0, 70.0))
+    let _ = view.drag(at(900.0, 70.0))
+    let bars = view.music_bars(track.clips[0])
+    assert !bars[149].is_ducked && bars[400].is_ducked
+}
+
+test "a quiet song still shows a line and a song without a waveform a guess" {
+    // Keep a pixel of a silent song.
+    let track = sample_track()
+    track.clips[0].peaks = [0.0]
+    let flat = sample_view(track).music_bars(track.clips[0])
+    assert !flat.any({ bar => bar.full != 1.0 || bar.envelope != 1.0 || bar.core != 1.0 })
+
+    // Guess from the name.
+    track.clips[0].peaks = []
+    let guess = sample_view(track).music_bars(track.clips[0])
+    assert is_near(guess[249].full, std.num.max(1.0, peak_at(speech_peaks(track.clips[0].name, 96), 0.5) * 36.0 * 0.43))
+
+    // A song outside the view shows nothing.
+    let view = sample_view(track)
+    view.start = 200.0
+    assert view.music_bars(track.clips[0]).is_empty()
+}
+
+test "a clip shows its speaker, turn and bars as far as they fit" {
+    // Show all three on a clip of 200 pixels.
+    let view = sample_view(sample_track())
+    let clip = sample_clip(1, .Voice, 2.0, 2.0)
+    view.playhead = 3.0
+    let wide = view.clip_label(clip, Rect { left: 332.0, top: 60.0, right: 532.0, bottom: 86.0 }, { text => letters(text) * 6.0 })
+    assert wide.name == "Haze" && wide.name_x == 340.0 && wide.turn == "01" && wide.turn_x == 369.0
+    assert wide.bars.len() == 45 && wide.bars[0].x == 389.0 && wide.bars[1].x == 392.0 && wide.bars[14].is_played && !wide.bars[15].is_played
+    assert wide.bars[0].reach == 1.0 && is_near(wide.bars[22].reach, speech_peaks(clip.name, 28)[13] * 26.0 * 0.27)
+
+    // Drop first the bars and then the text, which leaves room for bars again.
+    let rows: [(f64, str, str, str, u64); 8] = [
+        (71.0, "Haze (01)", "Haze", "01", 2), (70.0, "Haze (01)", "Haze", "01", 0), (56.0, "Haze (01)", "Haze", "01", 0), (55.5, "Haze (01)", "", "", 12),
+        (27.0, "Haze (01)", "", "", 2), (26.0, "Haze (01)", "", "", 0), (91.0, "Lady Geist (12)", "Lady Geist", "12", 0), (90.0, "Lady Geist (12)", "Lady Geist", "", 2),
+    ]
+    for (width, full, name, turn, bars) in rows {
+        clip.name = full.clone()
+        let label = view.clip_label(clip, Rect { left: 332.0, top: 60.0, right: 332.0 + width, bottom: 86.0 }, { text => letters(text) * 6.0 })
+        assert label.name == name && label.turn == turn && label.bars.len() == bars
+    }
+
+    // A silent clip shows only its speaker.
+    clip.is_muted = true
+    let silent = view.clip_label(clip, Rect { left: 332.0, top: 60.0, right: 532.0, bottom: 86.0 }, { text => letters(text) * 6.0 })
+    assert silent.name == "Lady Geist" && silent.turn.is_empty() && silent.bars.is_empty()
+}

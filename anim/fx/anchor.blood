@@ -1,0 +1,52 @@
+namespace dolly_anim.fx
+
+/// ANCHORS lists the anchors in wire order. Append only.
+pub const ANCHORS: [Anchor; 9] = [
+    Anchor.Origin, Anchor.Pelvis, Anchor.Chest, Anchor.Head, Anchor.HandR, Anchor.HandL, Anchor.Muzzle, Anchor.MuzzleL, Anchor.MuzzleR,
+]
+
+/// Anchor is the part of an object that an effect rides on. A constraint has its own list with other numbers.
+@derive(Copy, Eq)
+pub enum Anchor {
+    /// Origin is the object's own position.
+    Origin,
+    /// Pelvis is the pelvis of a character.
+    Pelvis,
+    /// Chest is the upper spine.
+    Chest,
+    /// Head is the head.
+    Head,
+    /// HandR is the right hand.
+    HandR,
+    /// HandL is the left hand.
+    HandL,
+    /// Muzzle is the end of the barrel of the gun.
+    Muzzle,
+    /// MuzzleL is the end of the barrel of the left gun.
+    MuzzleL,
+    /// MuzzleR is the end of the barrel of the right gun.
+    MuzzleR,
+}
+
+/// name returns the saved name.
+pub fn Anchor.name(anchor: Anchor) -> str {
+    match anchor {
+        .Origin => "origin",
+        .Pelvis => "pelvis",
+        .Chest => "chest",
+        .Head => "head",
+        .HandR => "hand_r",
+        .HandL => "hand_l",
+        .Muzzle => "muzzle",
+        .MuzzleL => "muzzle_l",
+        .MuzzleR => "muzzle_r",
+    }
+}
+
+/// from_name returns the anchor with a saved name.
+pub fn Anchor.from_name(name: str) -> Option<Anchor> {
+    for anchor in ANCHORS {
+        if anchor.name() == name { return .Some(anchor) }
+    }
+    .None
+}

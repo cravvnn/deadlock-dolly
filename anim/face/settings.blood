@@ -1,0 +1,61 @@
+namespace dolly_anim.face
+
+/// GAIN is the range of the strength of the face and of the head's movement.
+pub const GAIN: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 2.5 }
+/// TURN_GAIN is the range of the strength of the angles of the head and eyes.
+pub const TURN_GAIN: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 2.0 }
+/// DEADZONE is the range of the value below which a blend shape counts as zero.
+pub const DEADZONE: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 0.25 }
+
+/// Travel says what a character does when the person's head moves through the room.
+@derive(Copy, Eq)
+pub enum Travel {
+    /// Off ignores the movement.
+    Off,
+    /// Lean bends the spine and keeps the feet in place.
+    Lean,
+    /// Root moves the whole skeleton.
+    Root,
+    /// Both bends the spine and moves the skeleton, each less than alone.
+    Both,
+}
+
+/// from_name returns the movement with a saved name.
+pub fn Travel.from_name(name: str) -> Option<Travel> {
+    match name {
+        "lean" => .Some(.Lean),
+        "root" => .Some(.Root),
+        "both" => .Some(.Both),
+        _ => .None,
+    }
+}
+
+/// CaptureSettings says how a captured face moves a character. Numbers out of range are moved into it.
+@derive(Copy, Eq)
+pub struct CaptureSettings {
+    /// cutoff is the lowest frequency that the filter removes from a face at rest, in hertz.
+    pub cutoff: f64 = 1.6,
+    /// beta says how much less the filter smooths a fast movement.
+    pub beta: f64 = 0.15,
+    /// gain is the strength of the face.
+    pub gain: f64 = 1.0,
+    /// head_gain is the strength of the angles of the head.
+    pub head_gain: f64 = 1.0,
+    /// eye_gain is the strength of the angles of the eyes.
+    pub eye_gain: f64 = 1.0,
+    /// travel_gain is the strength of the movement of the head through the room.
+    pub travel_gain: f64 = 1.0,
+    /// deadzone is the value below which a blend shape counts as zero.
+    pub deadzone: f64 = 0.02,
+    /// head turns the head. Without it, the movement through the room is ignored too.
+    pub head: bool = true,
+    /// travel says what the movement of the head through the room does.
+    pub travel: Travel = Travel.Lean,
+    /// eyes turns the eyes.
+    pub eyes: bool = true,
+    /// morphs moves the face.
+    pub morphs: bool = true,
+}
+
+/// limited returns a setting moved into its range. One that is not a number becomes the lowest value, which moves nothing.
+priv fn limited(value: f64, range: dolly_anim.Range) -> f64 { if value > range.low { std.num.min(value, range.high) } else { range.low } }

@@ -1,0 +1,306 @@
+namespace dolly_camera.object_picker
+
+/// LASH is the model of a character.
+priv const LASH: str = "models/heroes_wip/lash/lash.vmdl_c"
+
+/// CRATE is the model of a thing.
+priv const CRATE: str = "models/props_street/citi_crate_01.vmdl_c"
+
+/// same_name returns a model path as its name.
+priv fn same_name(model: str) -> str { model.clone() }
+
+/// cast returns two characters and then a crate.
+priv fn cast() -> Stage fails { dolly_camera.CameraError } {
+    let stage = Stage {}
+    for model in [LASH, LASH, CRATE] { stage = stage.place_stock_prop(model, [1.0, 2.0, 3.0], PlaceOptions {}, same_name)? }
+    stage
+}
+
+/// check_text returns the message for a stage with one object, or nothing when it is fine.
+priv fn check_text(object: PlacedObject) -> str { stage_text(Stage { objects: [object.clone()] }) }
+
+/// stage_text returns the message for a stage, or nothing when it is fine.
+priv fn stage_text(stage: Stage) -> str {
+    try { stage.check()? } catch { dolly_camera.CameraError { message } => { return message.clone() } }
+    ""
+}
+
+/// edit_error returns the message of a refused edit, or nothing.
+priv fn edit_error(edit: Result<StageEdit, dolly_camera.CameraError>) -> str {
+    match edit {
+        .Ok(_) => "",
+        .Err(error) => error.message.clone(),
+    }
+}
+
+/// chain returns objects that ride on the uids in a list. Uid 0 means that an object stands on its own.
+priv fn chain(holders: [u32]) -> Vec<PlacedObject> {
+    let objects: Vec<PlacedObject> = []
+    for at in 0..holders.len() {
+        let attachment: Option<Attachment> = if holders[at] == 0 { .None } else { .Some(Attachment { uid: holders[at], target: "head" }) }
+        objects.push(PlacedObject { uid: at.to_u32() + 1, attachment })
+    }
+    objects
+}
+
+test "each number of an object has its message" {
+    let nan = std.f64.NAN
+    let lamp = PlacedObject { library: .SpotLight }
+    let fog = PlacedObject { library: .FogVolume, inner_cone: 1.0, outer_cone: 1.0, radius: 100.0 }
+    let plume = PlacedObject { library: .Plume }
+    let rows: Vec<(PlacedObject, str)> = [
+        (PlacedObject {}, ""), (lamp.clone(), ""), (fog.clone(), ""), (plume.clone(), ""),
+        (PlacedObject { position: [0.0, nan, 0.0] }, ".position must be three finite numbers"),
+        (PlacedObject { angles: [0.0, 0.0, std.f64.INFINITY] }, ".angles must be three finite numbers"),
+        (PlacedObject { position: [0.0, 0.0, -1000001.0] }, " position is outside the reviewed range"),
+        (PlacedObject { position: [0.0, 0.0, -1000000.0] }, ""),
+        (PlacedObject { angles: [0.0, 100001.0, 0.0] }, " angles are outside the reviewed range"),
+        (PlacedObject { scale: nan }, " scale must be between 0.05 and 20"),
+        (PlacedObject { name: "a\0b" }, " name must be text no longer than 64 characters"),
+        (PlacedObject { color: [0.0, 0.0, nan] }, ".color must be between 0 and 1"),
+        (PlacedObject { intensity: nan }, " intensity must be between 0 and 100"),
+        (PlacedObject { radius: 16385.0 }, " radius must be between 16 and 16384"),
+        (PlacedObject { inner_cone: 89.1, outer_cone: 89.2 }, " inner cone must be between 0 and 89"),
+        (PlacedObject { inner_cone: 50.0 }, " outer cone must be at least its inner cone"),
+        (PlacedObject { outer_cone: 0.9, ..lamp.clone() }, " outer cone must be between 1 and 89.5"),
+        (PlacedObject { softness: -0.1 }, " softness must be between 0 and 1"),
+        (PlacedObject { soft_y: .Some(1.1), ..lamp.clone() }, " vertical softness must be between 0 and 1"),
+        (PlacedObject { luminaire_scale: 10.1, ..lamp.clone() }, " luminaire scale must be between 0.1 and 10"),
+        (PlacedObject { model: CRATE.clone(), ..lamp.clone() }, " light cannot name a model"),
+        (PlacedObject { soft_y: .Some(0.5) }, " only a light has fog, barn, camera-mount, falloff and luminaire settings"),
+        (PlacedObject { lights_fog: true }, " only a light has fog, barn, camera-mount, falloff and luminaire settings"),
+        (PlacedObject { follows_camera: true }, " only a light has fog, barn, camera-mount, falloff and luminaire settings"),
+        (PlacedObject { has_natural_falloff: true, ..plume.clone() }, " only a light has fog, barn, camera-mount, falloff and luminaire settings"),
+        (PlacedObject { intensity: 4.1, ..fog.clone() }, " density must be between 0 and 4"),
+        (PlacedObject { outer_cone: 20.1, ..fog.clone() }, " extent z ratio must be between 0.05 and 20"),
+        (PlacedObject { fog_height_falloff: 1.1, ..fog.clone() }, " height falloff must be between 0 and 1"),
+        (PlacedObject { model: CRATE.clone(), ..fog.clone() }, " fog volume cannot name a model"),
+        (PlacedObject { intensity: 4.1, ..plume.clone() }, " density must be between 0 and 4"),
+        (PlacedObject { radius: 31.0, ..plume.clone() }, " radius must be between 32 and 2048"),
+        (PlacedObject { outer_cone: 4.0, inner_cone: 0.0, ..plume.clone() }, " cone must be between 5 and 89.5"),
+        (PlacedObject { model: CRATE.clone(), ..plume.clone() }, " plume cannot name a model"),
+        (PlacedObject { model: "models/${std.text.repeat("a", 241)}.vmdl_c" }, ""),
+        (PlacedObject { model: "models/${std.text.repeat("a", 242)}.vmdl_c" }, " model path must be text no longer than 255 bytes"),
+        (PlacedObject { model: "models//a.vmdl_c" }, " model path must be a stock .vmdl_c path"),
+        (PlacedObject { model: CRATE.clone(), pose: idle_pose() }, " only a character model can hold a rig pose"),
+        (PlacedObject { model: LASH.clone(), pose: idle_pose() }, ""),
+        (PlacedObject { attachment: .Some(Attachment { uid: 0, target: "head" }) }, " attach bone needs an attach uid"),
+        (PlacedObject { attachment: .Some(Attachment { uid: 9, target: "foot" }) },
+            " attach bone must be one of hand_R, hand_L, head, pelvis, chest or a bone key"),
+        (PlacedObject { uid: 9, attachment: .Some(Attachment { uid: 9, target: "head" }) }, " cannot ride on itself"),
+    ]
+    for (object, want) in rows { assert check_text(object) == (if want == "" { "" } else { "Placed objects entry 0$want" }) }
+}
+
+test "a stage refuses objects that refer to nothing or run in a circle" {
+    assert stage_text(Stage { objects: chain([0, 1, 2]) }) == ""
+    assert stage_text(Stage { objects: chain([0, 9]) }) == "Placed objects entry 1 is parented to an object that is not placed"
+    assert stage_text(Stage { objects: chain([0, 3, 2]) }) == "Placed objects entry 1 has a parenting cycle"
+    assert stage_text(Stage { objects: chain([2, 3, 2]) }) == "Placed objects entry 1 has a parenting cycle"
+
+    // A character cannot look at itself or at nothing.
+    for (target, is_fine) in [(2u32, true), (1, false), (3, false)] {
+        let looking = PlacedObject { uid: 1, model: LASH.clone(), pose: RigPose { look_at: target } }
+        let text = stage_text(Stage { objects: [looking, PlacedObject { uid: 2 }] })
+        assert text == (if is_fine { "" } else { "Placed objects entry 0 looks at an object that is not placed" })
+    }
+}
+
+test "a stage refuses too many objects, plumes and pose rows" {
+    let marker = PlacedObject {}
+    assert stage_text(Stage { objects: [marker.clone() for _ in 0..64] }) == ""
+    assert stage_text(Stage { objects: [marker.clone() for _ in 0..65] }) == "A shot can hold at most 64 placed objects"
+    let plume = PlacedObject { library: .Plume }
+    assert stage_text(Stage { objects: [plume.clone() for _ in 0..17] }) == "Placed objects can hold at most 16 volumetric plumes"
+
+    // The rows of all characters count together.
+    let posed = PlacedObject { model: LASH.clone(), pose: RigPose { body: "{}", rows: 256 } }
+    assert stage_text(Stage { objects: [posed.clone(), posed.clone()] }) == ""
+    let full = "Placed objects can store at most 512 pose entries across all characters"
+    assert stage_text(Stage { objects: [posed.clone(), posed, PlacedObject { model: LASH.clone(), pose: idle_pose() }] }) == full
+}
+
+test "older objects get their own uids and the first use of a uid stays" {
+    let rows: [([u32; 4], [u32; 4]); 4] = [
+        ([0, 0, 0, 0], [1, 2, 3, 4]), ([5, 0, 5, 2], [5, 6, 7, 2]), ([0, 1, 0, 1], [2, 1, 3, 4]), ([4294967294, 0, 3, 3], [4294967294, 4294967295, 3, 4294967295]),
+    ]
+    for (uids, want) in rows {
+        let old: Vec<PlacedObject> = [PlacedObject { uid } for uid in uids]
+        let objects = with_uids(old)
+        for at in 0..4 { assert objects[at].uid == want[at] }
+    }
+}
+
+test "people who edit together get different uids" {
+    let stage = Stage { objects: chain([0, 0, 0]) }
+    assert stage.next_uid() == 4 && (Stage {}).next_uid() == 1
+    for (lane, want) in [(0i64, 8u32), (4, 4), (5, 5), (3, 11), (13, 5), (-3, 5), (-8, 8)] {
+        stage.lane = .Some(uid_lane(lane, 8)?)
+        assert stage.next_uid() == want
+    }
+
+    // Two people never get the same one.
+    for size in [0u64, 1, 5000] {
+        let is_refused = false
+        try { let _ = uid_lane(1, size)? } catch { dolly_camera.CameraError { message } => { is_refused = message == "uid lane modulus must be 2..4096" } }
+        assert is_refused
+    }
+    assert uid_lane(1, 2)? != uid_lane(2, 2)? && uid_lane(4097, 4096)? == uid_lane(1, 4096)?
+}
+
+test "an edit leaves the old stage alone" {
+    // Attach the crate, and move the second character.
+    let stage = cast()?
+    let before = stage.clone()
+    let held = stage.attach(2, 0, "hand_R", Placement { position: [4.0, 5.0, 6.0], scale: 2.0 })?
+    let moved = stage.with_transform(1, TransformChange { scale: .Some(3.0) })?
+    assert stage == before && held.stage != before && moved.objects[1].scale == 3.0 && moved.objects[1].position == [1.0, 2.0, 3.0]
+    assert held.stage.attached_props(0) == [2] && held.stage.attached_props(1).len() == 0 && held.stage.attached_props(9).len() == 0
+
+    // An empty change returns the same stage.
+    assert stage.with_changes(0, [])? == before && stage.selected(2) == .Some(2) && stage.selected(3).is_none()
+}
+
+test "a new character stands in its idle pose and a thing has none" {
+    let stage = cast()?
+    assert stage.objects[0].pose == RigPose { body: "{\"preset\": \"idle\"}", rows: 1 } && stage.objects[0].is_in_player_matte
+    assert stage.objects[2].pose == (RigPose {}) && !stage.objects[2].is_in_player_matte && stage.objects[2].name == CRATE
+    assert stage.timeline_objects() == [(1, true), (2, true), (3, false)] && stage.plume_count() == 0 && stage.fog_volume_count() == 0
+}
+
+test "moving an object to another bone drops its move keys" {
+    let stage = cast()?
+    let there = Placement { position: [4.0, 5.0, 6.0] }
+    let first = stage.attach(2, 0, "hand_R", there)?
+    assert first.timeline == .PruneAndClear(3)
+    assert first.stage.attach(2, 0, "hand_R", Placement {})?.timeline == .Prune
+    assert first.stage.attach(2, 0, "head", there)?.timeline == .PruneAndClear(3)
+    assert first.stage.attach(2, 1, "hand_R", there)?.timeline == .PruneAndClear(3)
+
+    // Letting go drops them too.
+    let free = first.stage.detach(2, there)?
+    assert free.timeline == .PruneAndClear(3) && free.stage.objects[2].attachment.is_none()
+    assert !free.timeline.is_kept(free.stage, 3, true) && free.timeline.is_kept(free.stage, 1, true) && !free.timeline.is_kept(free.stage, 3, false)
+}
+
+test "a placement without numbers is refused" {
+    let stage = cast()?
+    let nowhere = Placement { position: [0.0, 0.0, std.f64.NAN] }
+    let unturned = Placement { angles: [std.f64.INFINITY, 0.0, 0.0] }
+    assert edit_error(try stage.attach(2, 0, "head", nowhere)) == "Attach offset needs three finite numbers"
+    assert edit_error(try stage.attach(2, 0, "head", unturned)) == "Attach angles needs three finite numbers"
+    let held = stage.attach(2, 0, "head", Placement {})?.stage
+    assert edit_error(try held.detach(2, nowhere)) == "Detach position needs three finite numbers"
+    assert edit_error(try held.detach(2, unturned)) == "Detach angles needs three finite numbers"
+}
+
+test "removing a character takes what it holds and frees who looked at it" {
+    // The first character holds a crate, and the second one and the camera look at it.
+    let stage = cast()?.attach(2, 0, "head", Placement {})?.stage
+    stage.objects[1].pose.look_at = 1
+    stage.look_at = 3
+    stage.focus = 2
+    let edit = stage.without(0)?
+    assert edit.timeline == .Prune && edit.stage.objects.len() == 1 && edit.stage.objects[0].uid == 2
+    assert edit.stage.objects[0].pose == idle_pose() && edit.stage.look_at == 0 && edit.stage.focus == 2
+
+    // A hero of the replay is no placed object, so the camera keeps it.
+    stage.look_at = 0x80000001
+    stage.focus = 0x80000000
+    let empty = stage.cleared()
+    assert empty.stage.look_at == 0x80000001 && empty.stage.focus == 0 && empty.timeline == .Prune && empty.stage.objects.len() == 0
+    assert empty.stage.cleared().timeline == .Keep
+}
+
+test "a hero prop goes into the hand and out again" {
+    let stage = cast()?
+    stage.objects[1].casts_shadows = false
+    let added = stage.toggle_hero_prop(1, 1, same_name)?
+    let prop = added.edit.stage.objects[3]
+    assert added.is_added && added.edit.timeline == .Keep && added.edit.stage.held_prop(1, 1) == .Some(3)
+    assert prop.holder() == 2 && prop.position == [4.0, 0.0, 0.0] && !prop.casts_shadows && prop.is_in_player_matte
+    assert prop.name == "$LASH Sticky Bomb" && added.edit.stage.held_prop(1, 0).is_none() && added.edit.stage.held_prop(0, 1).is_none()
+
+    // The second press takes it away.
+    let gone = added.edit.stage.toggle_hero_prop(1, 1, same_name)?
+    assert !gone.is_added && gone.edit.stage == stage && gone.edit.timeline == .Prune
+}
+
+test "the camera cannot focus from too near, too far or without numbers" {
+    let marker = PlacedObject {}
+    for distance in [179.9f64, 240.1, std.f64.NAN] {
+        let text = ""
+        try { let _ = marker.focus_view(distance)? } catch { dolly_camera.CameraError { message } => { text = message.clone() } }
+        assert text == "Focus distance must be between 180 and 240 units"
+    }
+    let text = ""
+    let lost = PlacedObject { angles: [0.0, std.f64.NAN, 0.0] }
+    try { let _ = lost.focus_view(FOCUS_DISTANCE)? } catch { dolly_camera.CameraError { message } => { text = message.clone() } }
+    assert text == "Placed object transform is invalid"
+}
+
+test "a look and a holder each take a row of the pose block" {
+    let held = Attachment { uid: 9, target: "head" }
+    for (look_at, is_held, want) in [(0u32, false, 3u64), (7, false, 4), (0, true, 4), (7, true, 5)] {
+        let object = PlacedObject { pose: RigPose { rows: 3, look_at }, attachment: if is_held { .Some(held.clone()) } else { .None } }
+        assert object.rig_rows() == want
+    }
+
+    // Only a thing with the model of a character is one.
+    assert (PlacedObject { model: LASH.clone() }).is_character() && !(PlacedObject { library: .SpotLight, model: LASH.clone() }).is_character()
+}
+
+test "the last free row goes to a new pose or a new holder" {
+    // Leave one row for a new character.
+    let full = Stage { objects: [PlacedObject { uid: 1, model: LASH.clone(), pose: RigPose { body: "{}", rows: 511 } }] }
+    let posed = full.place_stock_prop(LASH, [0.0, 0.0, 0.0], PlaceOptions {}, same_name)?
+    assert posed.objects[1].pose == idle_pose()
+    let bare = posed.place_stock_prop(LASH, [0.0, 0.0, 0.0], PlaceOptions {}, same_name)?
+    assert bare.objects[2].pose == (RigPose {})
+
+    // A held object can change its bone without another row.
+    let crated = full.place_stock_prop(CRATE, [0.0, 0.0, 0.0], PlaceOptions {}, same_name)?
+    let held = crated.attach(1, 0, "head", Placement {})?.stage
+    assert held.attach(1, 0, "chest", Placement {})?.stage.objects[1].attachment == .Some(Attachment { uid: 1, target: "chest" })
+    let third = held.place_stock_prop(CRATE, [0.0, 0.0, 0.0], PlaceOptions {}, same_name)?
+    assert edit_error(try third.attach(2, 0, "head", Placement {})) == POSES_FULL
+}
+
+test "a copy at the edge stays in range and an aimed plume stays level" {
+    let edge = Stage { objects: [PlacedObject { uid: 1, position: [999990.0, 1.0, 2.0] }] }
+    assert edge.duplicate(0, 24.0)?.objects[1].position == [999990.0, 1.0, 2.0] && edge.duplicate(0, 10.0)?.objects[1].position == [1000000.0, 1.0, 2.0]
+
+    // Only a thing takes the roll of the camera.
+    for (library, roll) in [(LibraryObject.Marker, 30.0f64), (.FogVolume, 30.0), (.SpotLight, 0.0), (.Plume, 0.0)] {
+        let stage = (Stage {}).place(library, [0.0, 0.0, 0.0], PlaceOptions {})?
+        assert stage.aim_from_camera(0, [1.0, 2.0, 3.0], [10.0, 20.0, 30.0])?.objects[0].angles == [10.0, 20.0, roll]
+    }
+}
+
+test "a new light type changes the library entry and a preset has four decimals" {
+    let stage = (Stage {}).place_light(.Spot, [0.0, 0.0, 0.0], PlaceOptions {}, [])?
+    for (light_type, _) in LIGHT_TYPES {
+        let lamp = stage.with_changes(0, [.Type(light_type)])?.objects[0]
+        assert lamp.light_type == light_type && lamp.library == light_type.library_object() && lamp.library.light_type() == light_type
+    }
+    assert stage.with_changes(0, [.Type(.Barn)])?.objects[0].library != .SpotLight
+
+    // The lengths of the mist are 420 and 96.
+    let mist = fog_preset_changes("street_mist")?
+    assert mist.any({ change => change == .InnerCone(1.0) }) && mist.any({ change => change == .OuterCone(0.2286) })
+}
+
+test "edits of older or broken stages follow the Python app" {
+    // Two objects with one uid count as a circle.
+    let twins = Stage { objects: [PlacedObject { uid: 1, model: LASH.clone() }, PlacedObject { uid: 1, model: CRATE.clone() }] }
+    assert edit_error(try twins.attach(1, 0, "head", Placement {})) == "That parent link would form a cycle"
+    assert twins.with_changes(0, [])? == twins && stage_text(twins) == "Placed objects entry 1 has a duplicate uid"
+
+    // An object without a uid has no move keys.
+    let old = Stage { objects: [PlacedObject { uid: 1, model: LASH.clone() }, PlacedObject { attachment: .Some(Attachment { uid: 1, target: "head" }) }] }
+    assert old.detach(1, Placement {})?.timeline == .Prune
+
+    // A character that looks at itself looks ahead after an edit.
+    let own = PlacedObject { uid: 1, model: LASH.clone(), pose: RigPose { look_at: 1 } }
+    assert (Stage { objects: [own, PlacedObject { uid: 2 }] }).without(1)?.stage.objects[0].pose == (RigPose {})
+}

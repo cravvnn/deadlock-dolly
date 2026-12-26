@@ -1,0 +1,57 @@
+namespace dolly_core
+
+/// MIN_WINDOW is the shortest time range a graph shows, in seconds.
+priv const MIN_WINDOW: f64 = 0.001
+/// MAX_ZOOM is how many times narrower than the full shot a zoomed window can get.
+priv const MAX_ZOOM: f64 = 500.0
+
+/// TimelineView is the horizontal zoom the framing graphs share, so their time axes stay aligned.
+/// The full shot shows while `end` is at or before `start`.
+@derive(Copy, Eq)
+pub struct TimelineView {
+    /// start is the first visible time in seconds.
+    pub start: f64 = 0.0,
+    /// end is the last visible time in seconds.
+    pub end: f64 = 0.0,
+}
+
+/// window returns the visible start and end times for a shot of `duration` seconds.
+pub fn TimelineView.window(v: TimelineView, duration: f64) -> (f64, f64) {
+    let full = greater(duration, MIN_WINDOW)
+    if v.end <= v.start { return (0.0, full) }
+    let start = bound(v.start, 0.0, full)
+    (start, bound(v.end, start + MIN_WINDOW, full))
+}
+
+/// zoom scales the visible span by `factor` and keeps the `anchor` time where it is on screen.
+pub fn TimelineView.zoom(mut v: TimelineView, factor: f64, anchor: f64, duration: f64) {
+    // Scale the visible span within the zoom limits.
+    let full = greater(duration, MIN_WINDOW)
+    let window = v.window(full)
+    let span = window.1 - window.0
+    let new_span = bound(span * factor, full / MAX_ZOOM, full)
+
+    // Place the new window so the anchor keeps its share of the span.
+    let held = bound(anchor, window.0, window.1)
+    let ratio = if span > 0.0 { (held - window.0) / span } else { 0.0 }
+    v.start = bound(held - ratio * new_span, 0.0, full - new_span)
+    v.end = v.start + new_span
+}
+
+/// pan moves the window by `delta` seconds and stops at the ends of the shot.
+pub fn TimelineView.pan(mut v: TimelineView, delta: f64, duration: f64) {
+    // Measure the visible span.
+    let full = greater(duration, MIN_WINDOW)
+    let window = v.window(full)
+    let span = window.1 - window.0
+
+    // Slide it without changing its length.
+    v.start = bound(window.0 + delta, 0.0, full - span)
+    v.end = v.start + span
+}
+
+/// reset shows the full shot again.
+pub fn TimelineView.reset(mut v: TimelineView) {
+    v.start = 0.0
+    v.end = 0.0
+}

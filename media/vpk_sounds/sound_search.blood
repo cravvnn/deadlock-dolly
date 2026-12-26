@@ -1,0 +1,75 @@
+namespace dolly_media.vpk_sounds
+
+/// SoundFilter picks the sounds to show.
+@derive(Copy, Eq)
+pub enum SoundFilter {
+    /// All shows every sound.
+    All,
+    /// Conversations shows the lines of conversations.
+    Conversations,
+    /// Only shows one group.
+    Only(SoundCategory),
+}
+
+/// SoundQuery is what the person searches for.
+@derive(Eq)
+pub struct SoundQuery {
+    /// text holds words that must all appear.
+    pub text: str = "",
+    /// hero is a hero's folder or name, or empty text for every hero.
+    pub hero: str = "",
+    /// limit is the largest number of results.
+    pub limit: u64,
+}
+
+/// is_hero says whether a filter in lower case names a hero.
+priv fn is_hero(filter: str, hero: str, name: str) -> bool { filter.is_empty() || filter == std.text.lower(hero) || filter == std.text.lower(name) }
+
+/// search returns the sounds that match a query, in the order of the list.
+pub fn SoundCatalog.search(catalog: SoundCatalog, query: SoundQuery, filter: SoundFilter) -> Vec<SoundRow> {
+    // Prepare the query.
+    let hero = std.text.lower(std.text.trim(query.hero))
+    let words = std.text.split_whitespace(std.text.lower(query.text))
+    let found: Vec<SoundRow> = []
+
+    // Go through the list.
+    for row in catalog.rows {
+        // Check the group and the hero.
+        if found.len() >= query.limit { break }
+        let is_shown = match filter {
+            .All => true,
+            .Conversations => row.turn.is_some(),
+            .Only(category) => row.category == category,
+        }
+        if !is_shown || !is_hero(hero, row.hero, row.hero_name) { continue }
+
+        // Check the words.
+        let conversation = if row.turn is .Some(turn) { turn.conversation.clone() } else { "" }
+        let text = "${row.hero_name} ${row.hero} ${row.name} ${conversation} ${row.path} ${row.transcript}"
+        if dolly_media.vpk_particles.has_words(text, words) { found.push(row.clone()) }
+    }
+    found
+}
+
+/// search_conversations returns the conversations that match a query, in the order of the list.
+pub fn SoundCatalog.search_conversations(catalog: SoundCatalog, query: SoundQuery) -> Vec<Conversation> {
+    // Prepare the query.
+    let hero = std.text.lower(std.text.trim(query.hero))
+    let words = std.text.split_whitespace(std.text.lower(query.text))
+    let found: Vec<Conversation> = []
+
+    // Go through the list.
+    for conversation in catalog.conversations {
+        // Check the hero.
+        if found.len() >= query.limit { break }
+        if !conversation.speakers.any({ speaker => is_hero(hero, speaker.hero, speaker.name) }) { continue }
+
+        // Check the words, first in the names and then in the lines.
+        let parts: Vec<str> = [conversation.title.clone(), conversation.id.clone()]
+        for speaker in conversation.speakers { parts.push(speaker.name.clone()) }
+        for speaker in conversation.speakers { parts.push(speaker.hero.clone()) }
+        for id in conversation.rows { if !catalog.rows[id].transcript.is_empty() { parts.push(catalog.rows[id].transcript.clone()) } }
+        if dolly_media.vpk_particles.has_words(std.text.join(parts, " "), words) { found.push(conversation.clone()) }
+    }
+    found
+}

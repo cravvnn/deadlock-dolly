@@ -1,0 +1,356 @@
+namespace dolly_collab
+
+/// LONG_AGO is a time before every clock.
+priv const LONG_AGO: f64 = -1.0e9
+
+/// Moment is the time of an event on the two clocks that a session needs.
+@derive(Copy, Eq, Show)
+pub struct Moment {
+    /// seconds is the time of a clock that never goes back.
+    pub seconds: f64,
+    /// wall_ms is the Unix time in milliseconds, which stamps edits.
+    pub wall_ms: u64,
+}
+
+/// RoomOrder says which room to enter and how.
+@derive(Eq, Show)
+pub struct RoomOrder {
+    /// mode is how to reach the room.
+    pub mode: RoomMode,
+    /// url is the web socket address of the relay or the host, without the room.
+    pub url: str,
+    /// code is the room code in any spelling.
+    pub code: str,
+    /// share_url is the address that others use to join a room hosted here, or empty.
+    pub share_url: str = "",
+    /// is_new creates the room and fills it with the project.
+    pub is_new: bool = false,
+    /// default_role is the role that a new room gives to peers.
+    pub default_role: Role = .Editor,
+    /// map is the map that the game has loaded, or empty.
+    pub map: str = "",
+}
+
+/// SessionEffect is something that the caller does for a session.
+@derive(Eq)
+pub enum SessionEffect {
+    /// Open asks for a web socket. The caller reports opened or closed once.
+    Open {
+        /// connection numbers the socket in every later event and effect.
+        connection: u64,
+        /// url is the address with the room.
+        url: str,
+        /// delay_s is the longest wait before the attempt. Waiting a random half to whole of it keeps peers from returning all at once.
+        delay_s: f64,
+    },
+    /// Send sends one text frame.
+    Send {
+        /// connection is the socket.
+        connection: u64,
+        /// text is the frame.
+        text: str,
+    },
+    /// Close closes a socket, or gives up opening it. No event of it counts afterwards.
+    Close {
+        /// connection is the socket.
+        connection: u64,
+        /// code is the status of the close frame.
+        code: CloseCode,
+    },
+    /// UseLane makes new objects take IDs that no other peer takes, or any ID again without a peer ID.
+    UseLane {
+        /// peer_id chooses the lane.
+        peer_id: Option<u64>,
+    },
+    /// Patch changes the project and every state of its undo history, so that undo never takes back the work of others.
+    Patch {
+        /// shared holds the changes to the scene, the weather, the effects and the map.
+        shared: Vec<StageChange>,
+        /// timeline holds the changes to the user's own timeline, which is set aside while another one shows.
+        timeline: Vec<StageChange>,
+    },
+    /// ShowTimeline shows the timeline of a peer in place of the user's own, which the caller sets aside the first time.
+    ShowTimeline {
+        /// peer_id is the owner.
+        peer_id: u64,
+        /// items holds the timeline under the keys of a project.
+        items: FlatState,
+        /// playback gives the length of a timeline without items.
+        playback: Playback,
+    },
+    /// RestoreTimeline puts the user's own timeline back, also in the undo states that were made meanwhile.
+    RestoreTimeline,
+    /// CopyTimeline replaces the user's own timeline in one undo step. The caller then syncs the project.
+    CopyTimeline {
+        /// peer_id is the owner of the original.
+        peer_id: u64,
+        /// items holds the timeline under the keys of a project.
+        items: FlatState,
+        /// playback gives the length of a timeline without items.
+        playback: Playback,
+    },
+    /// MoveCamera moves the local camera.
+    MoveCamera {
+        /// pose is the new camera.
+        pose: [f64; 7],
+        /// is_jump says that the move must happen even right after another one.
+        is_jump: bool,
+    },
+}
+
+/// Link is the state of the connection to the room.
+@derive(Copy, Eq, Show)
+priv enum Link {
+    /// Idle means that there is no room.
+    Idle,
+    /// Failed means that the room could not be entered.
+    Failed,
+    /// Opening waits for the caller to open the socket.
+    Opening {
+        /// retry counts the attempts to come back, or is none for the first visit.
+        retry: Option<u64>,
+    },
+    /// Greeted waits for the room to answer hello.
+    Greeted {
+        /// retry counts the attempts to come back, or is none for the first visit.
+        retry: Option<u64>,
+        /// give_up_at is when to stop waiting.
+        give_up_at: f64,
+    },
+    /// Joined means that messages flow.
+    Joined {
+        /// ping_at is when to send the next keepalive.
+        ping_at: f64,
+    },
+}
+
+/// Drag is the object that the local peer moves.
+@derive(Copy, Eq, Show)
+priv struct Drag {
+    /// uid is the object.
+    uid: u64,
+    /// ends_at is when the lock goes back unless the drag goes on, or none to hold it until release_lock.
+    ends_at: Option<f64>,
+}
+
+/// Mirror is the timeline of a peer that shows in place of the user's own.
+@derive(Copy, Eq, Show)
+priv struct Mirror {
+    /// peer_id is the owner.
+    peer_id: u64,
+    /// length is the playback that gave the shown timeline its length.
+    length: Playback,
+}
+
+/// Room is everything that a session forgets when it leaves.
+priv struct Room {
+    /// order is how the session got here.
+    order: RoomOrder,
+    /// peer_id is the local peer, or zero before the room assigned one.
+    peer_id: u64 = 0,
+    /// role is what the local peer may do.
+    role: Role = .Viewer,
+    /// default_role is the role that new peers get.
+    default_role: Role = .Editor,
+    /// map is the map of the room.
+    map: str = "",
+    /// warning is a lasting problem to show, or empty.
+    warning: str = "",
+    /// peers holds everybody in the room, the local peer included.
+    peers: Vec<RoomPeer> = [],
+    /// locks holds the holder of each locked object.
+    locks: std.BTreeMap<u64, LockHolder>,
+    /// replica is the copy of the room's document.
+    replica: RoomReplica,
+    /// synced is what the project and the room last agreed on, with the timelines of all peers.
+    synced: FlatState,
+    /// project is the project as the caller last gave it, with the patches since.
+    project: FlatState,
+    /// is_pending says that the project may have edits to send.
+    is_pending: bool = false,
+    /// synced_at is when edits last went out.
+    synced_at: f64 = LONG_AGO,
+    /// unshared holds the keys whose values are too large to send. The project keeps them although the room lacks them.
+    unshared: std.BTreeMap<str, ()>,
+    /// missing_sky is the room's custom sky when this computer lacks it, or empty.
+    missing_sky: str = "",
+    /// missing_models holds the names of custom models that this computer lacks.
+    missing_models: Vec<str> = [],
+    /// drops holds the times at which the connection broke lately.
+    drops: Vec<f64> = [],
+    /// selected_uid is the selected object, or zero.
+    selected_uid: u64 = 0,
+    /// drag is the object that the local peer moves.
+    drag: Option<Drag> = .None,
+    /// activity says what the local peer is doing.
+    activity: str = "Idle",
+    /// camera is the local camera.
+    camera: Option<[f64; 7]> = .None,
+    /// sent is the presence that the room last got, or none to send it anew.
+    sent: Option<Presence> = .None,
+    /// sent_at is when it went out.
+    sent_at: f64 = LONG_AGO,
+    /// follow_peer_id is the followed peer, or zero.
+    follow_peer_id: u64 = 0,
+    /// eased is where the last step towards the followed camera ended.
+    eased: Option<[f64; 7]> = .None,
+    /// eased_at is when that step was.
+    eased_at: f64 = LONG_AGO,
+    /// mirror is the timeline that shows in place of the user's own.
+    mirror: Option<Mirror> = .None,
+    /// unmirrored is the followed peer whose timeline the user no longer wants to see, or zero.
+    unmirrored: u64 = 0,
+    /// push_seen is the number of the last timeline that the host handed out, or none before the first look.
+    push_seen: Option<u64> = .None,
+}
+
+/// empty_room returns a room that nobody has entered.
+priv fn empty_room(order: RoomOrder) -> Room {
+    Room { order: order.clone(), locks: std.BTreeMap.new(), replica: RoomReplica.new(), unshared: std.BTreeMap.new(), synced: FlatState.new(), project: FlatState.new() }
+}
+
+/// CollabSession is the local user in a shared room.
+/// It does no input or output. Methods and events change it and queue effects, which the caller takes and carries out in order.
+/// The caller calls tick after events and when next_deadline has come.
+pub struct CollabSession {
+    /// display_name is the name that others see.
+    priv display_name: str,
+    /// passcode is the passcode for rooms, or empty.
+    priv passcode: str = "",
+    /// wants_mirror shows the timeline of a followed peer.
+    priv wants_mirror: bool = true,
+    /// has_native_follow says that the game moves the camera of a follower itself.
+    priv has_native_follow: bool,
+    /// playback is what the user's own timeline is doing.
+    priv playback: Playback = Playback {},
+    /// notice is the last message for the user.
+    priv notice: str = "",
+    /// connection is the number of the last socket.
+    priv connection: u64 = 0,
+    /// link is the state of the connection.
+    priv link: Link = .Idle,
+    /// room is the current room, or an empty one.
+    priv room: Room,
+    /// effects holds what the caller has to do, oldest first.
+    priv effects: Vec<SessionEffect> = [],
+    /// shown is the last block that due_block returned.
+    priv shown: Option<Vec<u8>> = .None,
+    /// shown_at is when that was.
+    priv shown_at: f64 = LONG_AGO,
+    /// has_waiting_block says that due_block came too early and has to look again.
+    priv has_waiting_block: bool = false,
+}
+
+/// new returns a session outside any room. With native follow the game moves the camera of a follower, and the session only jumps.
+pub fn CollabSession.new(display_name: str, has_native_follow: bool) -> CollabSession {
+    let name = visible_name(display_name)
+    let order = RoomOrder { mode: .Relay, url: "", code: "" }
+    CollabSession { display_name: if name.is_empty() { "Player" } else { name }, has_native_follow, room: empty_room(order) }
+}
+
+/// visible_name trims a name, cuts it to MAX_NAME_CHARS characters and drops control and formatting characters.
+priv fn visible_name(text: str) -> str {
+    let out = ""
+    for character in clamp_string(json_from_text(text), MAX_NAME_CHARS, "").chars() {
+        let is_hidden = character < 0x20 || character >= 0x7f && character < 0xa0 || character != 0x20 && is_space(character)
+            || character == 0xad || character >= 0x200b && character <= 0x200f || character >= 0x202a && character <= 0x202e
+            || character >= 0x2060 && character <= 0x206f || character == 0xfeff
+        if !is_hidden { std.text.push_scalar(mut out, character) }
+    }
+    trim_space(out)
+}
+
+/// take_effects returns what the caller has to do, in order.
+pub fn CollabSession.take_effects(mut session: CollabSession) -> Vec<SessionEffect> { std.mem.take(mut session.effects) }
+
+/// state returns the state to show. A session that tries to come back still counts as connected, and edits go on.
+pub fn CollabSession.state(session: CollabSession) -> ConnectionState {
+    match session.link {
+        .Idle => .Disconnected,
+        .Failed => .Error,
+        .Opening { retry } => if retry.is_some() { .Connected } else { .Connecting },
+        .Greeted { retry, .. } => if retry.is_some() { .Connected } else { .Connecting },
+        .Joined { .. } => .Connected,
+    }
+}
+
+/// is_connected reports whether the session is in a room.
+pub fn CollabSession.is_connected(session: CollabSession) -> bool { session.state() == .Connected }
+
+/// is_online reports whether messages reach the room right now.
+pub fn CollabSession.is_online(session: CollabSession) -> bool { session.link is .Joined { .. } }
+
+/// is_host reports whether the local peer is the host.
+pub fn CollabSession.is_host(session: CollabSession) -> bool { session.is_connected() && session.room.role == .Host }
+
+/// can_edit reports whether the local peer may change the stage.
+pub fn CollabSession.can_edit(session: CollabSession) -> bool { session.is_connected() && session.room.role.can_write() }
+
+/// is_viewer reports whether the local peer may only watch.
+pub fn CollabSession.is_viewer(session: CollabSession) -> bool { session.is_connected() && !session.room.role.can_write() }
+
+/// peer_id returns the ID of the local peer, or zero.
+pub fn CollabSession.peer_id(session: CollabSession) -> u64 { session.room.peer_id }
+
+/// peers returns everybody in the room.
+pub fn CollabSession.peers(session: CollabSession) -> Vec<RoomPeer> { session.room.peers.clone() }
+
+/// peer returns somebody in the room.
+pub fn CollabSession.peer(session: CollabSession, peer_id: u64) -> Option<RoomPeer> { find_peer(session.room.peers, peer_id) }
+
+/// peer_name returns the name of a peer, or its number after it left.
+pub fn CollabSession.peer_name(session: CollabSession, peer_id: u64) -> str { if session.peer(peer_id) is .Some(peer) { peer.name.clone() } else { "Peer $peer_id" } }
+
+/// stage returns what the project and the room last agreed on. A patch that brings back an object finds its pose here.
+pub fn CollabSession.stage(session: CollabSession) -> FlatState { session.room.synced.clone() }
+
+/// room_map returns the map of the room.
+pub fn CollabSession.room_map(session: CollabSession) -> str { session.room.map.clone() }
+
+/// notice returns the last message for the user.
+pub fn CollabSession.notice(session: CollabSession) -> str { session.notice.clone() }
+
+/// warning returns the lasting problem to show, or empty text.
+pub fn CollabSession.warning(session: CollabSession) -> str { session.room.warning.clone() }
+
+/// set_display_name changes the name that others see, also in the current room.
+pub fn CollabSession.set_display_name(mut session: CollabSession, name: str, now: Moment) fails { SessionError } {
+    let clean = visible_name(name)
+    if clean.is_empty() { fail SessionError.NoName }
+    session.display_name = move clean
+    send_presence(mut session, now, .Always)
+}
+
+/// set_passcode changes the passcode for the next room.
+pub fn CollabSession.set_passcode(mut session: CollabSession, passcode: str) fails { SessionError } {
+    if std.text.char_count(passcode) > MAX_PASSCODE_CHARS { fail SessionError.LongPasscode }
+    session.passcode = passcode.clone()
+}
+
+/// status_text describes the session in one line.
+pub fn CollabSession.status_text(session: CollabSession) -> str {
+    // Without a room the last message says why.
+    let state = session.state()
+    if state == .Connecting { return "Connecting..." }
+    if state != .Connected {
+        if !session.notice.is_empty() { return session.notice.clone() }
+        return if state == .Error { "Connection failed." } else { "Not in a room." }
+    }
+
+    // Name the room and the user's role in it.
+    let mode = if session.room.order.mode == .Lan { "LAN" } else { "Relay" }
+    let role = match session.room.role {
+        .Host => "Host",
+        .Editor => "Editor",
+        .Viewer => "Viewer (read-only)",
+    }
+    "$ROOM_CODE_PREFIX${session.room.order.code} · $mode · ${session.room.peers.len()} in room · You: $role"
+}
+
+/// share_text returns what others need to join: the address of a room on the local network, or the code of one on the relay.
+pub fn CollabSession.share_text(session: CollabSession) -> str {
+    let order: view RoomOrder = session.room.order
+    if order.code.is_empty() { return "" }
+    if order.mode == .Relay { return "$ROOM_CODE_PREFIX${order.code}" }
+    if order.share_url.is_empty() { room_url(order.url, order.code) } else { order.share_url.clone() }
+}

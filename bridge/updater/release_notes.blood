@@ -1,0 +1,194 @@
+namespace dolly_bridge
+
+/// NOTES_BYTES is the longest release text that Dolly reads.
+priv const NOTES_BYTES: u64 = 32768
+/// NOTE_LIMIT is the number of changes that Dolly shows.
+priv const NOTE_LIMIT: u64 = 4
+/// NOTE_TITLE_CHARS is the longest title of a change.
+priv const NOTE_TITLE_CHARS: u64 = 120
+/// NOTE_DETAIL_CHARS is the longest description of a change.
+priv const NOTE_DETAIL_CHARS: u64 = 600
+
+/// ReleaseNote is one change of a release as plain text.
+@derive(Eq)
+pub struct ReleaseNote {
+    /// title names the change.
+    pub title: str,
+    /// before says how Dolly worked until this release.
+    pub before: str,
+    /// after says how it works now.
+    pub after: str,
+}
+
+/// NoteLine is what a line of the release text means.
+priv enum NoteLine {
+    /// Fence starts or ends a block of code. It has the sign, how often the sign repeats, and whether other text follows.
+    Fence(u8, u64, bool),
+    /// Heading is a heading, which is true when it names the wanted release.
+    Heading(bool),
+    /// Bullet starts an entry with this text.
+    Bullet(str),
+    /// Empty has no text.
+    Empty,
+    /// More is any other text, which continues an entry.
+    More(str),
+}
+
+/// skip_byte returns where a run of the same byte ends.
+priv fn skip_byte(text: str, at: u64, sign: u8) -> u64 { std.text.skip_bytes(text, at, { byte => byte == sign }) }
+
+/// names_version reports whether a text contains a version as a word of its own.
+priv fn names_version(text: str, version: str) -> bool {
+    let at: u64 = 0
+    while at < text.len() {
+        // A version starts and ends beside a sign or a space.
+        let end = at
+        if at == 0 || !std.text.is_ascii_alnum(text.byte(at - 1)) {
+            if find_version(text, at) is .Some(span) {
+                for place in [span.core, span.stage, span.end] {
+                    if place == text.len() || !std.text.is_ascii_alnum(text.byte(place)) { end = place }
+                }
+            }
+        }
+        if end > at && without_v(text[at..end].clone()) == version { return true }
+        at = if end > at { end } else { at + 1 }
+    }
+    false
+}
+
+/// read_heading returns whether a line is a heading that names the wanted release, or nothing when it is no heading.
+priv fn read_heading(line: str, version: str) -> Option<bool> {
+    // Count the signs before the text.
+    let signs = skip_byte(line, 0, '#')
+    let is_marked = signs >= 1 && signs <= 6 && (signs == line.len() || skip_space(line, signs) > signs)
+    let content = if is_marked { trim_space(line[signs..line.len()].clone()) } else { line.clone() }
+
+    // A bold line is a heading, which must be the version itself.
+    if content.len() > 4 && content.starts_with("**") && content.ends_with("**") {
+        let title = content[2..content.len() - 2].clone()
+        if !title.contains("*") { return .Some(is_version(trim_space(title)) && without_v(trim_space(title)) == version) }
+    }
+    if is_marked { .Some(names_version(content, version)) } else { .None }
+}
+
+/// read_bullet returns the text of a line that starts an entry.
+priv fn read_bullet(line: str) -> Option<str> {
+    // Up to three spaces may come before the sign.
+    let at = skip_byte(line, 0, ' ')
+    if at > 3 || at == line.len() { return .None }
+    let sign = line.byte(at)
+    let start = skip_space(line, at + 1)
+    if !(sign == '-' || sign == '+' || sign == '*') || start == at + 1 { return .None }
+
+    // An entry may start with an empty line.
+    if start == line.len() && char_start(line, start) == at + 1 { return .None }
+    .Some(trim_space(line[start..line.len()].clone()))
+}
+
+/// read_note_line tells what a line means.
+priv fn read_note_line(line: str, version: str) -> NoteLine {
+    // Three signs start a block of code.
+    let content = trim_space(line)
+    if content.is_empty() { return NoteLine.Empty }
+    let sign = content.byte(0)
+    let end = skip_byte(content, 0, sign)
+    if (sign == 96 || sign == '~') && end >= 3 { return NoteLine.Fence(sign, end, end < content.len()) }
+
+    // Look for headings and entries.
+    if read_heading(content, version) is .Some(is_wanted) { return NoteLine.Heading(is_wanted) }
+    if read_bullet(line) is .Some(text) { return NoteLine.Bullet(text) }
+    NoteLine.More(content)
+}
+
+/// read_tag returns where a label such as **Before:** or *Before:* ends.
+priv fn read_tag(text: str, at: u64, label: str) -> Option<u64> {
+    for tag in ["**${label}:**", "*${label}:*"] { if std.text.matches_at(text, at, tag) { return .Some(at + tag.len()) } }
+    .None
+}
+
+/// has_tag reports whether a part of an entry contains a label, which means that the entry has too many of them.
+priv fn has_tag(text: str) -> bool { text.contains("*Before:*") || text.contains("*After:*") }
+
+/// find_spaced_tag returns the end of the text before the first label after white space at or after `from`, and the end of the label.
+priv fn find_spaced_tag(text: str, from: u64, label: str) -> Option<(u64, u64)> {
+    let at = from
+    while find_after(text, "*", at) is .Some(found) {
+        at = found + 1
+        if found == from || !is_space(std.text.decode_char(text, char_start(text, found)).c) { continue }
+        if read_tag(text, found, label) is .Some(end) { return .Some((found, end)) }
+    }
+    .None
+}
+
+/// read_note reads an entry with a bold title, what was before, and what is now.
+priv fn read_note(text: str) -> Option<ReleaseNote> {
+    // The title ends with two stars that the first label follows.
+    if !text.starts_with("**") || text.len() < 3 { return .None }
+    let at: u64 = 2 + std.text.decode_char(text, 2).len
+    let title_end: u64 = 0
+    let start: u64 = 0
+    while start == 0 {
+        let .Some(end) = find_after(text, "**", at) else { return .None }
+        at = end + 1
+        let next = skip_space(text, end + 2)
+        if next == end + 2 { continue }
+        if read_tag(text, next, "Before") is .Some(after) {
+            title_end = end
+            start = after
+        }
+    }
+
+    // The second label ends the part before.
+    start = skip_space(text, start)
+    let .Some((before_end, after_start)) = find_spaced_tag(text, start, "After") else { return .None }
+    let parts = [text[2..title_end].clone(), text[start..before_end].clone(), text[after_start..text.len()].clone()]
+    if parts.any({ part => has_tag(part) }) { return .None }
+
+    // Every part needs text.
+    let note = ReleaseNote {
+        title: plain_text_of(parts[0], NOTE_TITLE_CHARS), before: plain_text_of(parts[1], NOTE_DETAIL_CHARS), after: plain_text_of(parts[2], NOTE_DETAIL_CHARS),
+    }
+    if note.title.is_empty() || note.before.is_empty() || note.after.is_empty() { .None } else { .Some(note) }
+}
+
+/// parse_release_notes returns up to four changes from the text of a release. It reads only the part under the heading of this version.
+pub fn parse_release_notes(body: str, version: str) -> Vec<ReleaseNote> {
+    // Only a version can have notes.
+    if !is_version(version) || body.len() > NOTES_BYTES { return [] }
+
+    // Collect the lines of one entry at a time.
+    let wanted = without_v(version)
+    let notes: Vec<ReleaseNote> = []
+    let entry: Vec<str> = []
+    let is_active = false
+    let fence: Option<(u8, u64)> = .None
+    for line in text_lines(body) {
+        // Skip blocks of code.
+        let meaning = read_note_line(body[line.start..line.end].clone(), wanted)
+        if fence is .Some((sign, count)) {
+            if meaning is .Fence(closing, size, has_text) { if closing == sign && size >= count && !has_text { fence = .None } }
+            continue
+        }
+
+        // Every other line but a continuation ends the entry before it.
+        if meaning is .More(text) {
+            if is_active && !entry.is_empty() { entry.push(text.clone()) }
+            continue
+        }
+        finish_note(mut entry, mut notes)
+        match meaning {
+            .Fence(sign, count, _) => { fence = .Some((sign, count)) },
+            .Heading(is_wanted) => { is_active = is_wanted },
+            .Bullet(text) => { if is_active { entry.push(text.clone()) } },
+            _ => {},
+        }
+    }
+    finish_note(mut entry, mut notes)
+    notes
+}
+
+/// finish_note adds the entry that the lines make, if it is complete and there is room, and clears the lines.
+priv fn finish_note(mut entry: Vec<str>, mut notes: Vec<ReleaseNote>) {
+    if !entry.is_empty() && notes.len() < NOTE_LIMIT { if read_note(std.text.join(entry, " ")) is .Some(note) { notes.push(note) } }
+    entry.clear()
+}

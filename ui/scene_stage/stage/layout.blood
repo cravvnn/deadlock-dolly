@@ -1,0 +1,101 @@
+namespace dolly_ui.scene_stage.stage
+
+/// ThumbGeometry holds vertical scrollbar thumb top and length matching stage_page.CanvasRail.thumb.
+@derive(Copy, Eq)
+pub struct ThumbGeometry {
+    /// top is the thumb top offset in pixels.
+    pub top: i64,
+    /// length is the thumb length in pixels.
+    pub length: i64,
+}
+
+/// DisclosureState tracks an expandable card section matching StageDisclosure.
+@derive(Eq)
+pub struct DisclosureState {
+    /// title is the header caption.
+    pub title: str,
+    /// is_open reports whether the disclosure body is expanded.
+    pub is_open: bool = false,
+}
+
+/// CardFitDecision holds whether a page fits its viewport without scrolling.
+@derive(Copy, Eq)
+pub struct CardFitDecision {
+    /// fits reports whether total content height stays within viewport plus rounding slack.
+    pub fits: bool,
+    /// overflow_px is the pixel overflow beyond the viewport (0 when it fits).
+    pub overflow_px: i64,
+}
+
+/// end_gap returns the bottom viewport gap in device pixels matching stage_page.end_gap.
+pub fn end_gap(scale: f64, is_compact: bool) -> i64 {
+    let base = if is_compact { END_GAP_COMPACT } else { END_GAP_NORMAL }
+    (base.to_f64() * scale + 1e-9).to_i64()
+}
+
+/// stage_card_inset computes the inner content inset matching StagePage.__init__.
+pub fn stage_card_inset(scale: f64) -> i64 {
+    dolly_ui.px(scale, CARD_PAD.to_f64()) + dolly_ui.hairline(scale)
+}
+
+/// rail_thumb computes thumb top and length matching CanvasRail.thumb in stage_page.py.
+pub fn rail_thumb(height: i64, minimum: i64, first_raw: f64, last_raw: f64) -> ThumbGeometry {
+    // Clamp the visible range and compute ttk-style thumb offset and length.
+    let first = std.num.clamp(first_raw, 0.0, 1.0)
+    let last = std.num.clamp(last_raw, first, 1.0)
+    let size = height - minimum
+    let top = (size.to_f64() * first).to_i64()
+    let length = (size.to_f64() * last).to_i64() + minimum - top
+    ThumbGeometry { top, length }
+}
+
+/// rail_hit_thumb reports whether pointer coordinate y lands inside the scrollbar thumb.
+pub fn rail_hit_thumb(thumb: ThumbGeometry, y: i64) -> bool {
+    y >= thumb.top && y < thumb.top + thumb.length
+}
+
+/// rail_fraction_for_drag computes the updated scroll fraction while dragging the thumb.
+pub fn rail_fraction_for_drag(height: i64, minimum: i64, start_y: f64, cur_y: f64, start_first: f64, visible_span: f64) -> f64 {
+    let span = std.num.max(1.0, (height - minimum).to_f64())
+    let delta = (cur_y - start_y) / span
+    let max_first = std.num.max(0.0, 1.0 - std.num.clamp(visible_span, 0.0, 1.0))
+    std.num.clamp(start_first + delta, 0.0, max_first)
+}
+
+/// stage_fits_viewport checks whether cards fit inside viewport height using FIT_ROUNDING slack.
+pub fn stage_fits_viewport(total_cards_px: i64, viewport_px: i64, scale: f64) -> CardFitDecision {
+    let slack = dolly_ui.px(scale, FIT_ROUNDING.to_f64())
+    let overflow = std.num.max(0i64, total_cards_px - viewport_px)
+    CardFitDecision { fits: total_cards_px <= viewport_px + slack, overflow_px: overflow }
+}
+
+/// is_valid_stage_map checks map names against [a-z0-9_]{1,64} matching stage_mode._MAP_NAME.
+pub fn is_valid_stage_map(name: str) -> bool {
+    if name.len() == 0 || name.len() > 64 { return false }
+    for at in 0..name.len() {
+        let ch = name.byte(at)
+        let is_lower = ch >= 'a' && ch <= 'z'
+        let is_digit = ch >= '0' && ch <= '9'
+        if !is_lower && !is_digit && ch != '_' { return false }
+    }
+    true
+}
+
+/// stage_identity formats the native bridge identity ("stage:<map>") matching stage_mode.py.
+pub fn stage_identity(map_id: str) -> str {
+    let clean = if is_valid_stage_map(map_id) { map_id.clone() } else { HIDEOUT_MAP }
+    "$STAGE_PREFIX$clean"
+}
+
+/// contains_str reports whether target appears in items.
+pub fn contains_str(items: [str], target: str) -> bool {
+    for item in items {
+        if item == target { return true }
+    }
+    false
+}
+
+/// toggle flips a disclosure open/closed state and returns the updated state.
+pub fn DisclosureState.toggle(state: DisclosureState) -> DisclosureState {
+    DisclosureState { title: state.title.clone(), is_open: !state.is_open }
+}

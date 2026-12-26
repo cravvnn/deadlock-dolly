@@ -1,0 +1,160 @@
+namespace dolly_ui
+
+/// SLOW_PAGE_MS is the cost of one step above which a page moves at once instead of gliding.
+priv const SLOW_PAGE_MS: f64 = 24.0
+
+/// COST_WEIGHT is how much the newest step counts in the average cost.
+priv const COST_WEIGHT: f64 = 0.35
+
+/// ScrollRoom is how far a page can still scroll.
+@derive(Copy, Eq)
+pub struct ScrollRoom {
+    /// back is the number of units before the visible part.
+    pub back: i64,
+    /// ahead is the number of units after the visible part.
+    pub ahead: i64,
+}
+
+/// ScrollGlide is a glide in progress. Its distances count from where the glide began.
+@derive(Copy, Eq)
+priv struct ScrollGlide {
+    /// start is the distance at the latest turn of the wheel.
+    start: f64,
+    /// end is the distance to reach.
+    end: f64,
+    /// began_ms is the time of the latest turn of the wheel.
+    began_ms: f64,
+    /// moved is the number of units that the page has moved.
+    moved: i64,
+    /// drawn_ms is the time of the latest step that moved the page.
+    drawn_ms: Option<f64>,
+}
+
+/// WheelScroll makes a page glide after the wheel. Its methods return the number of units for the page to move at once.
+/// Call `stop` before the page scrolls for any other reason.
+@derive(Eq)
+pub struct WheelScroll {
+    /// unit is the number of pixels in one unit of the page.
+    unit: f64,
+    /// cost_ms is the average time that the page takes to draw one step.
+    pub cost_ms: f64 = 0.0,
+    /// carry is the distance too small to move the page yet, in pixels.
+    carry: f64 = 0.0,
+    /// glide is the glide in progress, if there is one.
+    glide: Option<ScrollGlide> = .None,
+}
+
+/// clamp_units limits a move to the room on the page.
+priv fn clamp_units(room: ScrollRoom, units: i64) -> i64 { std.num.clamp(units, -room.back, room.ahead) }
+
+/// distance_at returns how far the glide should be at a time.
+priv fn ScrollGlide.distance_at(glide: ScrollGlide, now_ms: f64) -> f64 {
+    glide.start + (glide.end - glide.start) * ease_out((now_ms - glide.began_ms) / WHEEL_MS)
+}
+
+/// new returns a scroll for a page that moves in units of a number of pixels.
+pub fn WheelScroll.new(unit: f64) -> WheelScroll { WheelScroll { unit } }
+
+/// is_moving reports whether the page still needs frames.
+pub fn WheelScroll.is_moving(scroll: WheelScroll) -> bool { scroll.glide.is_some() }
+
+/// remaining returns how many pixels the page has left to glide.
+pub fn WheelScroll.remaining(scroll: WheelScroll) -> f64 { if scroll.glide is .Some(glide) { glide.end - glide.moved.to_f64() * scroll.unit } else { 0.0 } }
+
+/// record_cost adds the time that the page took to draw one step to the average.
+pub fn WheelScroll.record_cost(mut scroll: WheelScroll, cost_ms: f64) {
+    scroll.cost_ms = if scroll.cost_ms == 0.0 { cost_ms } else { scroll.cost_ms + (cost_ms - scroll.cost_ms) * COST_WEIGHT }
+}
+
+/// stop ends the glide where the page is.
+pub fn WheelScroll.stop(mut scroll: WheelScroll) {
+    scroll.carry = 0.0
+    scroll.glide = .None
+}
+
+/// carried returns the kept distance if it goes the same way as a new one.
+priv fn WheelScroll.carried(scroll: WheelScroll, pixels: f64) -> f64 { if scroll.carry * pixels > 0.0 { scroll.carry } else { 0.0 } }
+
+/// add takes a turn of the wheel in pixels. A slow or hidden page moves at once. Any other page starts to glide or glides further.
+pub fn WheelScroll.add(mut scroll: WheelScroll, pixels: f64, frame: MotionFrame, room: ScrollRoom) -> i64 {
+    // Move at once when gliding would not look smooth.
+    if pixels == 0.0 { return 0 }
+    if scroll.cost_ms > SLOW_PAGE_MS || !frame.is_smooth { return scroll.move_at_once(pixels, room) }
+
+    // Extend the glide. A turn the other way counts from where the page is.
+    if scroll.glide is .Some(glide) {
+        let here = glide.distance_at(frame.now_ms)
+        let from = if (glide.end - here) * pixels > 0.0 { glide.end } else { here }
+        scroll.glide = .Some(ScrollGlide { start: here, end: from + pixels, began_ms: frame.now_ms, ..glide })
+        return 0
+    }
+
+    // Start a glide.
+    scroll.glide = .Some(ScrollGlide { start: 0.0, end: scroll.carried(pixels) + pixels, began_ms: frame.now_ms, moved: 0, drawn_ms: .None })
+    scroll.carry = 0.0
+    0
+}
+
+/// move_at_once moves the page by the whole units in a distance and keeps the rest.
+priv fn WheelScroll.move_at_once(mut scroll: WheelScroll, pixels: f64, room: ScrollRoom) -> i64 {
+    // Split the distance.
+    if scroll.is_moving() { scroll.stop() }
+    let total = scroll.carried(pixels) + pixels
+    let units = (total / scroll.unit).to_i64()
+    scroll.carry = total - units.to_f64() * scroll.unit
+
+    // Drop the rest at the end of the page.
+    let moved = clamp_units(room, units)
+    if moved != units { scroll.carry = 0.0 }
+    moved
+}
+
+/// tick takes the next step of the glide. A page that is slow to draw gets fewer steps.
+pub fn WheelScroll.tick(mut scroll: WheelScroll, frame: MotionFrame, room: ScrollRoom) -> i64 {
+    // Wait until the page can take a step.
+    let .Some(glide) = scroll.glide else { return 0 }
+    if !frame.is_smooth { return scroll.finish(room) }
+    let is_done = frame.now_ms - glide.began_ms >= WHEEL_MS
+    let interval = std.num.max(frame.frame_ms, 2.0 * scroll.cost_ms)
+    if !is_done { if glide.drawn_ms is .Some(drawn) { if frame.now_ms - drawn < interval - 1.0 { return 0 } } }
+
+    // Move the page. The glide ends early at the end of the page.
+    let units = scroll.units_to(if is_done { glide.end } else { glide.distance_at(frame.now_ms) })
+    let moved = clamp_units(room, units)
+    if moved != units {
+        scroll.stop()
+        return moved
+    }
+
+    // Remember the step.
+    let next = ScrollGlide { moved: glide.moved + moved, ..glide }
+    if moved != 0 { next.drawn_ms = .Some(frame.now_ms) }
+    scroll.glide = .Some(next)
+    if is_done { scroll.settle() }
+    moved
+}
+
+/// finish moves the page by the rest of the glide.
+pub fn WheelScroll.finish(mut scroll: WheelScroll, room: ScrollRoom) -> i64 {
+    // Move the page.
+    let .Some(glide) = scroll.glide else { return 0 }
+    let moved = clamp_units(room, scroll.units_to(glide.end))
+
+    // Keep what is left.
+    scroll.glide = .Some(ScrollGlide { moved: glide.moved + moved, ..glide })
+    scroll.settle()
+    moved
+}
+
+/// units_to returns how many units the page has to move to reach a distance.
+priv fn WheelScroll.units_to(scroll: WheelScroll, distance: f64) -> i64 {
+    let .Some(glide) = scroll.glide else { return 0 }
+    (distance / scroll.unit).round_ties_even().to_i64() - glide.moved
+}
+
+/// settle ends the glide and keeps a rest smaller than one unit for the next turn of the wheel.
+priv fn WheelScroll.settle(mut scroll: WheelScroll) {
+    let rest = scroll.remaining()
+    scroll.carry = if rest.abs() >= scroll.unit { 0.0 } else { rest }
+    scroll.glide = .None
+}

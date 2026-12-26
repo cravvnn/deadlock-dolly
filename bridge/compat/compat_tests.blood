@@ -1,0 +1,139 @@
+namespace dolly_bridge
+
+/// fake_hash returns a hash that repeats one hexadecimal digit.
+priv fn fake_hash(digit: str) -> str { digit.repeat(64) }
+
+/// manifest_text returns a manifest that accepts the hash of ones for every module, with these members added to each module.
+priv fn manifest_text(extra: str) -> str {
+    let rows: Vec<str> = []
+    for relative in GAME_MODULES {
+        let hashes = "\"accepted\": [\"${fake_hash("1")}\"]"
+        rows.push("\"${relative}\": {\"role\": \"part\", \"reviewed_utc\": \"2026-12-22\", \"latest_timestamp\": 100, ${hashes}${extra}}")
+    }
+    "{\"manifest_format\": 1, \"native_abi\": 4, \"modules\": {${std.text.join(rows, ", ")}}}"
+}
+
+/// known_manifest reads a manifest with these members added to each module.
+priv fn known_manifest(extra: str) -> ModuleManifest fails { BridgeError } { parse_module_manifest(std.bytes.of_str(manifest_text(extra)))? }
+
+/// manifest_refusal returns why a manifest is refused.
+priv fn manifest_refusal(text: str) -> str { refusal(try parse_module_manifest(std.bytes.of_str(text))) }
+
+/// installed_game returns a game whose modules all have the hash of ones and were linked at second 100.
+priv fn installed_game() -> Map<str, InstalledModule> {
+    let modules: Map<str, InstalledModule> = Map.new()
+    for relative in GAME_MODULES { modules.insert(relative.clone(), InstalledModule { sha256: fake_hash("1"), timestamp: .Some(100) }) }
+    modules
+}
+
+/// replace_module changes one installed module to a build that nobody reviewed, linked at this second.
+priv fn replace_module(mut game: Map<str, InstalledModule>, relative: str, timestamp: u32) {
+    game.insert(relative.clone(), InstalledModule { sha256: fake_hash("2"), timestamp: .Some(timestamp) })
+}
+
+test "a reviewed game is supported" {
+    let report = check_modules(known_manifest("")?, installed_game())
+    assert report.state == .Supported
+    assert report.describe() == "The installed Deadlock modules match a reviewed Dolly compatibility profile."
+    assert report.newest_update() == .None
+
+    // The first line of the details names the result.
+    assert report.details().starts_with("Compatibility: supported\n  client.dll: ok sha256=1111")
+    assert report.identifier().len() == 12
+}
+
+test "an updated game is not supported" {
+    // The newest of the two unreviewed modules explains the update.
+    let game = installed_game()
+    replace_module(mut game, "bin/win64/engine2.dll", 101)
+    replace_module(mut game, "bin/win64/tier0.dll", 105)
+    let report = check_modules(known_manifest("")?, game)
+    assert report.state == .Unsupported
+    assert report.camera_report().state == .Unsupported
+    let newest = report.newest_update() ?? { fail refused("missing") }
+    assert newest.name() == "tier0.dll"
+
+    // The person learns what to do.
+    let start = "Native camera does not support this engine2.dll, tier0.dll build. Deadlock appears to have been updated after Dolly's last review (2026-12-22)."
+    assert report.describe() == "${start} Install a Dolly release that lists this build, or choose Console camera mode."
+
+    // An older build is not an update.
+    let older = installed_game()
+    replace_module(mut older, "bin/win64/tier0.dll", 99)
+    let advice = "Choose Console camera mode or use a native Dolly build for this Deadlock update."
+    assert check_modules(known_manifest("")?, older).describe() == "Native camera does not support this tier0.dll build. ${advice}"
+}
+
+test "a missing camera module is named" {
+    let game = installed_game()
+    let _ = game.remove("citadel/bin/win64/client.dll")
+    let report = check_modules(known_manifest("")?, game)
+    assert report.state == .Incomplete
+    assert report.describe() == "Native camera could not find the installed game module(s): client.dll."
+}
+
+test "the camera works without the other modules" {
+    // An unreviewed module costs only its own feature.
+    let game = installed_game()
+    replace_module(mut game, "bin/win64/scenesystem.dll", 101)
+    let report = check_modules(known_manifest("")?, game)
+    assert report.state == .Unsupported
+    assert report.camera_report().state == .Supported
+    assert report.describe().contains("unreviewed: scenesystem.dll: Players layer. See build details")
+
+    // A feature can need a review of its own.
+    let manifest = known_manifest(", \"feature_pins\": {\"automatic preload\": [\"${fake_hash("3")}\"]}")?
+    let pinned = check_modules(manifest, installed_game())
+    assert pinned.state == .Unsupported
+    assert pinned.camera_report().state == .Supported
+    assert pinned.modules[0].unreviewed_features == ["automatic preload"]
+}
+
+test "a damaged manifest is refused" {
+    assert manifest_refusal("{") == "The native compatibility manifest is missing or unreadable; extract the complete Dolly release."
+    assert manifest_refusal("[]") == "The native compatibility manifest must be a JSON object."
+    assert manifest_refusal("{\"manifest_format\": 2, \"native_abi\": 4}") == "The native compatibility manifest has an unsupported format."
+    let client = "citadel/bin/win64/client.dll"
+    assert manifest_refusal(manifest_text("").replace(client, "client.dll")) == "The compatibility manifest does not describe ${client}."
+    assert manifest_refusal(manifest_text("").replace("11", "1A")) == "The compatibility manifest has an invalid hash for ${client}."
+    assert manifest_refusal(manifest_text(", \"feature_pins\": {\"x\": []}")) == "Invalid feature pins for ${client}."
+}
+
+test "published hashes only add to those of the release" {
+    // Add a new hash and repeat an old one.
+    let release = known_manifest("")?.pins()
+    let published: Map<str, Vec<str>> = Map.new()
+    published.insert("bin/win64/tier0.dll", [fake_hash("a"), fake_hash("1"), fake_hash("a")])
+    let merged = merge_pins(release, published)?
+    assert merged.lookup("bin/win64/tier0.dll") == .Some([fake_hash("1"), fake_hash("a")])
+    assert merged.lookup("bin/win64/engine2.dll") == .Some([fake_hash("1")])
+
+    // The merged hashes replace those of the manifest.
+    let manifest = with_pins(.Some(known_manifest("")?), merged)?
+    assert manifest.modules[2].accepted.len() == 2 && manifest.modules[2].reviewed_utc == "2026-12-22"
+    assert with_pins(.None, merged)?.modules[2].role == "tier0"
+
+    // Unknown modules and bad hashes are refused.
+    let unknown: Map<str, Vec<str>> = Map.new()
+    unknown.insert("evil.dll", [fake_hash("a")])
+    assert refusal(try merge_pins(release, unknown)) == "Unknown module in published definitions: evil.dll"
+    assert refusal(try with_pins(.None, unknown)) == "No accepted hashes were provided for citadel/bin/win64/client.dll."
+}
+
+test "a module's link time is read from its headers" {
+    // The first header says that the second one starts at byte 128.
+    let start = new_block("MZ")
+    start.fill(60)
+    start.word(128)
+    start.fill(128)
+    start.raw(std.bytes.of_str("PE\0\0"))
+    start.words([0x8664, 1798000029])
+    let data = start.finish()
+    assert pe_timestamp(data) == .Some(1798000029)
+
+    // Cut or foreign files have no time.
+    assert pe_timestamp(data[0..139]) == .None
+    data[0] = 'X'
+    assert pe_timestamp(data) == .None
+    assert pe_timestamp([]) == .None
+}

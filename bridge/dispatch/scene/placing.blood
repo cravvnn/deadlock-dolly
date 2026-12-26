@@ -1,0 +1,110 @@
+namespace dolly_bridge
+
+/// PLACE_PLUME is the number that places a plume instead of a light.
+priv const PLACE_PLUME: i64 = 5
+/// PLACE_FOG_VOLUME is the number that places a fog volume instead of a light.
+priv const PLACE_FOG_VOLUME: i64 = 6
+/// DROP_DISTANCE is how far in front of the last camera key an object appears if the person did not click a place.
+priv const DROP_DISTANCE: f64 = 240.0
+
+/// place_for returns where a new object goes: where the person clicked, or else in front of the last camera key.
+priv fn place_for<H: EditorHost>(host: H, event: EditorEvent) -> [f64; 3] fails { BridgeError } {
+    if scene_point(event)? is .Some(point) { return point }
+    let .Some(camera) = host.last_camera() else { return [0.0, 0.0, 0.0] }
+    let yaw = camera.angles[1] * std.f64.PI / 180.0
+    [camera.position[0] + yaw.cos() * DROP_DISTANCE, camera.position[1] + yaw.sin() * DROP_DISTANCE, camera.position[2]]
+}
+
+/// angles_for returns the angles of a new object that the person dropped with a direction.
+priv fn angles_for(event: EditorEvent, pitch: f64) -> Option<[f64; 3]> { if drop_yaw(event) is .Some(yaw) { .Some([pitch, yaw, 0.0]) } else { .None } }
+
+/// place_and_select adds an object, selects it and names it in the message.
+priv fn place_and_select<H: EditorHost>(mut host: H, state: DispatchState, edit: SceneEdit, fallback: str) fails { BridgeError } {
+    // The host can give the object a name of its own.
+    host.edit_scene(edit)?
+    let items = host.stage_items()
+    let placed = last_item(items)
+    host.select_item(placed)
+    let label = if placed is .Some(at) { items[at].label_or(fallback) } else { fallback.clone() }
+    finish_scene(mut host, state, .Some("Placed $label."), .None)
+}
+
+/// place_prop places a model from the catalog.
+priv fn place_prop<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Find the model and the place.
+    let model = host.catalog_model(scene_index(event)?)?
+    let edit: SceneEdit = .PlaceProp { model: model.model.clone(), name: model.name.clone(), position: place_for(host, event)?, angles: angles_for(event, 0.0) }
+
+    // The message uses the name from the catalog, even if the shot has to change it.
+    host.edit_scene(edit)?
+    let placed = last_item(host.stage_items())
+    host.select_item(placed)
+    finish_scene(mut host, state, .Some("Placed ${model.name}."), .None)
+}
+
+/// place_light places a light, a plume or a fog volume.
+priv fn place_light<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // The two clouds share the action.
+    let kind = scene_index(event)?
+    if kind == PLACE_PLUME {
+        let edit: SceneEdit = .PlacePlume { position: place_for(host, event)?, angles: angles_for(event, -90.0) }
+        return place_and_select(mut host, state, edit, "a volumetric plume")?
+    }
+    if kind == PLACE_FOG_VOLUME {
+        let edit: SceneEdit = .PlaceFogVolume { position: place_for(host, event)?, angles: angles_for(event, 0.0) }
+        return place_and_select(mut host, state, edit, "a fog volume")?
+    }
+
+    // Everything else is a light.
+    let at = light_kind_at(kind)?
+    host.edit_scene(.PlaceLight { kind: LIGHT_KINDS[at].clone(), position: place_for(host, event)?, angles: angles_for(event, 0.0) })?
+    let placed = last_item(host.stage_items())
+    host.select_item(placed)
+    finish_scene(mut host, state, .Some("Placed a ${LIGHT_NAMES[at]} light."), .None)
+}
+
+/// light_kind_at returns a number from `LIGHT_KINDS`.
+priv fn light_kind_at(kind: i64) -> u64 fails { BridgeError } {
+    if kind < 0 || kind.to_u64() >= LIGHT_KINDS.len() { fail refused("Choose a light type from the library") }
+    kind.to_u64()
+}
+
+/// delete_item removes an object and selects the one that takes its place.
+priv fn delete_item<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // The next object moves into the free place.
+    let index = scene_index(event)?
+    host.edit_scene(.Remove { index: need_item(host.stage_items(), index)? })?
+    let next = item_in(host.stage_items(), index)
+    host.select_item(next)
+    finish_scene(mut host, state, .Some("Removed the placed object."), .None)
+}
+
+/// duplicate_item adds a copy of an object and selects it.
+priv fn duplicate_item<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Copy it.
+    host.edit_scene(.Duplicate { index: need_item(host.stage_items(), scene_index(event)?)? })?
+    let items = host.stage_items()
+    let copied = last_item(items)
+    host.select_item(copied)
+
+    // Name the copy.
+    let label = if copied is .Some(at) { items[at].label_or("the placed object") } else { "the placed object" }
+    finish_scene(mut host, state, .Some("Duplicated $label."), .None)
+}
+
+/// clear_items removes every object.
+priv fn clear_items<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Without objects there is nothing to undo later.
+    if event.value != 0.0 { fail refused("Invalid scene sandbox clear request") }
+    let count = host.stage_items().len()
+    if count == 0 {
+        tell(mut host, "There are no placed objects to clear.")
+        return
+    }
+
+    // Remove them.
+    host.edit_scene(.RemoveAll)?
+    host.select_item(.None)
+    let noun = if count == 1 { "object" } else { "objects" }
+    finish_scene(mut host, state, .Some("Cleared $count placed $noun."), .None)
+}

@@ -1,0 +1,93 @@
+namespace dolly
+
+/// SAMPLE_SHOT is a valid two-keyframe Dolly shot JSON document.
+priv const SAMPLE_SHOT: str = r#"{"name":"Midtown Intro","tick_rate":64,"keyframes":[
+    {"time":0,"position":[0,0,100],"pitch":-5,"yaw":0,"fov":90},
+    {"time":2,"position":[100,50,120],"pitch":0,"yaw":45,"fov":80}
+]}"#
+
+/// decode_lines parses every emitted event line as JSON.
+priv fn decode_lines(lines: [str]) -> Vec<std.json.Value> fails { std.json.Bad } {
+    let out: Vec<std.json.Value> = []
+    for line in lines { out.push(std.json.Value.parse(line)?) }
+    out
+}
+
+/// event_name returns the event field of a decoded JSONL object.
+priv fn event_name(value: std.json.Value) -> str { read_opt_text(value, "event") ?? "" }
+
+/// has_bool checks whether an object member equals expected.
+priv fn has_bool(value: std.json.Value, key: str, expected: bool) -> bool {
+    if value.get_view(key) is .Some(found) { found.as_bool() == .Some(expected) } else { false }
+}
+
+test "render validates a real shot file and reports offline dry run" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work")?
+        std.sys.Fs.write("/work/intro.dolly.json", std.bytes.of_str(SAMPLE_SHOT))?
+
+        let args = ["render", "-s", "/work/intro.dolly.json", "--dry-run"]
+        let files = preload_render_files(args, "/home/u", "/work")
+        let out = CaptureRenderOutput { now: NOW }
+        assert run_render_with(args, mut files, mut out) == 0
+
+        let events = decode_lines(out.lines)?
+        assert event_name(events[0]) == "run_started"
+        assert event_name(events[1]) == "validation_ok"
+        assert event_name(events[events.len() - 1]) == "run_finished"
+        assert has_bool(events[events.len() - 1], "ok", true)
+    }
+}
+
+test "render executes a queue manifest with enabled and disabled items" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/q")?
+        std.sys.Fs.write("/q/one.dolly.json", std.bytes.of_str(SAMPLE_SHOT))?
+        let queue_json = r#"{"format":"dolly-render-queue","version":1,"items":[
+            {"id":"first","shot_path":"one.dolly.json","output_path":"out/one.mp4","enabled":true},
+            {"id":"skipme","shot_path":"one.dolly.json","output_path":"out/two.mp4","enabled":false}
+        ]}"#
+        std.sys.Fs.write("/q/queue.json", std.bytes.of_str(queue_json))?
+
+        let args = ["render", "-q", "/q/queue.json"]
+        let files = preload_render_files(args, "/home/u", "/q")
+        let out = CaptureRenderOutput { now: NOW }
+        assert run_render_with(args, mut files, mut out) == 0
+
+        let names: Vec<str> = [event_name(v) for v in decode_lines(out.lines)?]
+        assert names.contains("validation_ok")
+        assert names.contains("item_completed")
+        assert names.contains("item_skipped")
+        assert names[names.len() - 1] == "run_finished"
+    }
+}
+
+test "render reports usage and validation errors as JSONL events" {
+    provide { std.sys.MemFs } {
+        let usage_out = CaptureRenderOutput { now: NOW }
+        let usage_args = ["render"]
+        let usage_files = preload_render_files(usage_args, "/home/u", "/work")
+        assert run_render_with(usage_args, mut usage_files, mut usage_out) == EXIT_USAGE
+        assert event_name(decode_lines(usage_out.lines)?[0]) == "cli_error"
+
+        let missing_args = ["render", "-s", "/work/missing.dolly.json", "--validate-only"]
+        let missing_out = CaptureRenderOutput { now: NOW }
+        let missing_files = preload_render_files(missing_args, "/home/u", "/work")
+        assert run_render_with(missing_args, mut missing_files, mut missing_out) == EXIT_VALIDATION
+        let ev = decode_lines(missing_out.lines)?
+        assert event_name(ev[0]) == "validation_error"
+        assert read_opt_text(ev[0], "code") == .Some("shot_not_found")
+    }
+}
+
+test "render refuses invalid shot JSON content" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/bad")?
+        std.sys.Fs.write("/bad/broken.dolly.json", b"{not json")?
+        let args = ["render", "-s", "/bad/broken.dolly.json", "--validate-only"]
+        let out = CaptureRenderOutput { now: NOW }
+        let files = preload_render_files(args, "/home/u", "/bad")
+        assert run_render_with(args, mut files, mut out) == EXIT_VALIDATION
+        assert read_opt_text(decode_lines(out.lines)?[0], "code") == .Some("invalid_shot")
+    }
+}

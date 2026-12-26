@@ -1,0 +1,77 @@
+namespace dolly_media.blender_map.gltf
+
+/// kept_places returns the new places of the items that a slice has.
+priv fn kept_places(old: [u64], numbers: Renumbering) -> std.json.Value {
+    let places: Vec<std.json.Value> = []
+    for at in old { if numbers.places.lookup(at) is .Some(place) { places.push(count_json(place)) } }
+    list_json(places)
+}
+
+/// moved_node returns a node of a slice. A node that is there only for the nodes below it loses its mesh.
+priv fn moved_node(
+    node: std.json.Value, is_kept: bool, nodes: Renumbering, meshes: Renumbering, skins: Renumbering,
+) -> std.json.Value fails { dolly_media.blender_map.MapError } {
+    // Keep the children that are in the slice.
+    let out = node.clone()
+    if node.get_view("children").is_some() {
+        let children = kept_places(counts_of(node, "children")?, nodes)
+        out = if children.len() > 0 { with_member(out, "children", children) } else { without_member(out, "children") }
+    }
+
+    // Keep the mesh and the skin.
+    out = if is_kept { moved(out, "mesh", meshes)? } else { without_member(out, "mesh") }
+    let has_skin = if count_at(node, "skin")? is .Some(skin) { skins.places.contains(skin) } else { false }
+    out = if has_skin { moved(out, "skin", skins)? } else { without_member(out, "skin") }
+
+    // Dolly places the map's lamps itself.
+    if node.get_view("extensions") is .Some(extensions) {
+        let others = without_member(extensions, "KHR_lights_punctual")
+        out = if others.len() > 0 { with_member(out, "extensions", others) } else { without_member(out, "extensions") }
+    }
+    out
+}
+
+/// moved_attributes returns an object after the lists of values that it names got their new places.
+priv fn moved_attributes(attributes: std.json.Value, accessors: Renumbering) -> std.json.Value fails { dolly_media.blender_map.MapError } {
+    let out = attributes.clone()
+    if attributes is .Object { keys, .. } { for i in 0..keys.len() { out = moved(out, keys[i], accessors)? } }
+    out
+}
+
+/// moved_mesh returns a mesh of a slice.
+priv fn moved_mesh(
+    mesh: std.json.Value, materials: Renumbering, accessors: Renumbering,
+) -> std.json.Value fails { dolly_media.blender_map.MapError } {
+    // Change each part of the mesh.
+    let primitives: Vec<std.json.Value> = []
+    for i in 0..list_length(mesh, "primitives") {
+        let primitive = entry(mesh, "primitives", i)?
+        let out = moved(moved(primitive, "material", materials)?, "indices", accessors)?
+        if primitive.get_view("attributes") is .Some(attributes) { out = with_member(out, "attributes", moved_attributes(attributes, accessors)?) }
+        let targets: Vec<std.json.Value> = []
+        for j in 0..list_length(primitive, "targets") { targets.push(moved_attributes(entry(primitive, "targets", j)?, accessors)?) }
+        primitives.push(if targets.is_empty() { out } else { with_member(out, "targets", list_json(targets)) })
+    }
+    with_member(mesh, "primitives", list_json(primitives))
+}
+
+/// moved_accessor returns the header of a list of values in a slice.
+priv fn moved_accessor(accessor: std.json.Value, buffer_views: Renumbering) -> std.json.Value fails { dolly_media.blender_map.MapError } {
+    // A sparse list has two more places.
+    let out = moved(accessor, "bufferView", buffer_views)?
+    let .Some(sparse) = accessor.get_view("sparse") else { return out }
+    let changed = sparse.to_owned()
+    for name in ["indices", "values"] {
+        if sparse.get_view(name) is .Some(part) { changed = with_member(changed, name, moved(part, "bufferView", buffer_views)?) }
+    }
+    with_member(out, "sparse", changed)
+}
+
+/// moved_skin returns a skeleton of a slice.
+priv fn moved_skin(skin: std.json.Value, nodes: Renumbering, accessors: Renumbering) -> std.json.Value fails { dolly_media.blender_map.MapError } {
+    // The node at the top of the skeleton can be missing.
+    let out = with_member(skin, "joints", kept_places(counts_of(skin, "joints")?, nodes))
+    let has_top = if count_at(skin, "skeleton")? is .Some(top) { nodes.places.contains(top) } else { false }
+    out = if has_top { moved(out, "skeleton", nodes)? } else { without_member(out, "skeleton") }
+    moved(out, "inverseBindMatrices", accessors)?
+}

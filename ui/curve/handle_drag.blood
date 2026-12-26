@@ -1,0 +1,67 @@
+namespace dolly_ui.curve
+
+/// SNAP_PIXELS is how close a handle has to come to a preset to snap to it, in design pixels.
+priv const SNAP_PIXELS: f64 = 6.0
+
+/// CurveSpan is where the curve between two keys is on the canvas, for drawing and dragging its handles.
+@derive(Copy, Eq)
+pub struct CurveSpan {
+    /// from is the first key.
+    pub from: (f64, f64),
+    /// to is the second key.
+    pub to: (f64, f64),
+    /// is_flat says whether the keys are too level to show the height of a handle.
+    pub is_flat: bool,
+    /// rise is the canvas distance that stands for the way from 0 to 1. A flat curve borrows one.
+    pub rise: f64,
+}
+
+/// curve_span places the curve between two keys. It keeps the keys inside the plot.
+pub fn curve_span(plot: PlotBounds, from: (f64, f64), to: (f64, f64), scale: f64) -> CurveSpan {
+    // Keep the keys inside the plot.
+    let (top, bottom) = (plot.rect.top + 2.0 * scale, plot.rect.bottom - 2.0 * scale)
+    let (first, second) = ((from.0, held(from.1, top, bottom)), (to.0, held(to.1, top, bottom)))
+
+    // A level curve shows its handles above the keys, or below them near the top edge.
+    let is_flat = (second.1 - first.1).abs() < 24.0 * scale
+    let borrowed = if first.1 - plot.rect.top < 64.0 * scale { 48.0 * scale } else { -48.0 * scale }
+    CurveSpan { from: first, to: second, is_flat, rise: if is_flat { borrowed } else { second.1 - first.1 } }
+}
+
+/// handle_point returns where one handle is on the canvas.
+pub fn CurveSpan.handle_point(span: CurveSpan, side: HandleSide, handles: [f64; 4]) -> (f64, f64) {
+    let (x, y) = (handles[handle_start(side)], handles[handle_start(side) + 1])
+    let from_start = !span.is_flat || side == .Out
+    (span.from.0 + x * (span.to.0 - span.from.0), if from_start { span.from.1 + y * span.rise } else { span.to.1 + (1.0 - y) * span.rise })
+}
+
+/// has_room reports whether the keys are far enough apart to show handles.
+pub fn CurveSpan.has_room(span: CurveSpan, scale: f64) -> bool { span.to.0 - span.from.0 >= 12.0 * scale }
+
+/// snapped moves one handle onto a preset if it is close to it on the canvas.
+pub fn CurveSpan.snapped(span: CurveSpan, side: HandleSide, handles: [f64; 4], scale: f64) -> [f64; 4] {
+    let here = span.handle_point(side, handles)
+    for preset in [LINEAR_HANDLES, SMOOTH_HANDLES] {
+        let there = span.handle_point(side, preset)
+        if std.f64.hypot(here.0 - there.0, here.1 - there.1) <= SNAP_PIXELS * scale { return quantize_handles(with_handle(handles, side, preset)) }
+    }
+    handles
+}
+
+/// with_handle returns handles with one of them taken from another list.
+priv fn with_handle(handles: [f64; 4], side: HandleSide, source: [f64; 4]) -> [f64; 4] {
+    if side == .Out { [source[0], source[1], handles[2], handles[3]] } else { [handles[0], handles[1], source[2], source[3]] }
+}
+
+/// drag_handle moves one handle to a finite canvas position, onto the grid of the game and onto a preset nearby.
+pub fn CurveSpan.drag_handle(span: CurveSpan, side: HandleSide, handles: [f64; 4], x: f64, y: f64, scale: f64) -> [f64; 4] {
+    // Read the position as parts of the way between the keys.
+    let part_x = (x - span.from.0) / std.num.max(1.0, span.to.0 - span.from.0)
+    let part_y = if !span.is_flat || side == .Out { (y - span.from.1) / span.rise } else { 1.0 - (y - span.to.1) / span.rise }
+
+    // Move the handle.
+    let next = handles
+    next[handle_start(side)] = std.num.clamp(part_x, 0.0, 1.0)
+    next[handle_start(side) + 1] = std.num.clamp(part_y, -0.5, 1.5)
+    span.snapped(side, quantize_handles(next), scale)
+}

@@ -1,0 +1,257 @@
+namespace dolly_bridge.wire
+
+/// CUSTOM_MESH_MAGIC identifies the DLYMSH01 custom mesh and 3D text wire block.
+pub const CUSTOM_MESH_MAGIC: str = "DLYMSH01"
+
+/// CUSTOM_MESH_ABI is the supported DLYMSH01 ABI version.
+pub const CUSTOM_MESH_ABI: u32 = 1
+
+/// CUSTOM_MESH_OFFSET is the DLYMSH01 byte offset in the editor shared memory mapping.
+pub const CUSTOM_MESH_OFFSET: u64 = 2342912
+
+/// CUSTOM_MESH_PAGE_BYTES is the dedicated page size for DLYMSH01.
+pub const CUSTOM_MESH_PAGE_BYTES: u64 = 32768
+
+/// CUSTOM_MESH_MAX_SLOTS is the maximum number of custom mesh/text3d rows.
+pub const CUSTOM_MESH_MAX_SLOTS: u64 = 64
+
+/// CUSTOM_MESH_HEADER_SIZE is the packed byte size of the DLYMSH01 header.
+pub const CUSTOM_MESH_HEADER_SIZE: u64 = 32
+
+/// CUSTOM_MESH_ROW_SIZE is the packed byte size of one DLYMSH01 row.
+pub const CUSTOM_MESH_ROW_SIZE: u64 = 320
+
+/// CUSTOM_MESH_BLOCK_BYTES is the total packed byte size of DLYMSH01 (32 + 64 * 320 = 20512).
+pub const CUSTOM_MESH_BLOCK_BYTES: u64 = 20512
+
+/// CUSTOM_MESH_KIND_FILE selects a .glb/.obj mesh loaded from disk.
+pub const CUSTOM_MESH_KIND_FILE: u32 = 0
+
+/// CUSTOM_MESH_KIND_TEXT3D selects procedural extruded 3D text.
+pub const CUSTOM_MESH_KIND_TEXT3D: u32 = 1
+
+/// CUSTOM_MESH_FONT_BYTES is the fixed font name buffer length.
+pub const CUSTOM_MESH_FONT_BYTES: u64 = 48
+
+/// CUSTOM_MESH_SOURCE_BYTES is the fixed path or text content buffer length.
+pub const CUSTOM_MESH_SOURCE_BYTES: u64 = 176
+
+/// CUSTOM_MESH_FLAG_UNLIT_OVERRIDE forces unlit rendering regardless of shader mode.
+pub const CUSTOM_MESH_FLAG_UNLIT_OVERRIDE: u32 = 1
+
+/// CUSTOM_MESH_FLAG_DOUBLE_SIDED disables backface culling.
+pub const CUSTOM_MESH_FLAG_DOUBLE_SIDED: u32 = 2
+
+/// CUSTOM_MESH_FLAG_CAST_FOG_OCCLUSION writes effective depth into fog occlusion.
+pub const CUSTOM_MESH_FLAG_CAST_FOG_OCCLUSION: u32 = 4
+
+/// CUSTOM_MESH_FLAG_MSAA_8X signals 8x MSAA rasterization for crisp mesh/text edges.
+pub const CUSTOM_MESH_FLAG_MSAA_8X: u32 = 8
+
+/// CUSTOM_MESH_WIRE_FLAG_MASK masks the three persisted DLYMSH01 flags defined in native headers.
+pub const CUSTOM_MESH_WIRE_FLAG_MASK: u32 = 7
+
+/// CUSTOM_MESH_SHADER_MODES lists shader mode identifiers in wire order.
+pub const CUSTOM_MESH_SHADER_MODES: [str; 3] = ["lit_npr", "lit_pbr", "unlit"]
+
+/// clamp_cm clamps a finite float to [lo, hi], returning fallback otherwise.
+priv fn clamp_cm(value: f64, lo: f64, hi: f64, fallback: f64) -> f64 {
+    if !std.f64.is_finite(value) { return fallback }
+    if value < lo { lo } else if value > hi { hi } else { value }
+}
+
+/// shader_mode_code returns the wire code for a shader mode name.
+pub fn shader_mode_code(mode: str) -> u32 {
+    for i in 0..CUSTOM_MESH_SHADER_MODES.len() {
+        if CUSTOM_MESH_SHADER_MODES[i] == mode { return i.to_u32() }
+    }
+    0
+}
+
+/// shader_mode_name returns the shader mode name for a wire code.
+pub fn shader_mode_name(code: u32) -> str {
+    let idx = code.to_u64()
+    if idx < CUSTOM_MESH_SHADER_MODES.len() { CUSTOM_MESH_SHADER_MODES[idx] } else { "lit_npr" }
+}
+
+/// CustomMeshWireRow holds one DLYMSH01 row matching native MeshWireRow.
+@derive(Eq)
+pub struct CustomMeshWireRow {
+    /// uid identifies the placed custom mesh or 3D text object.
+    pub uid: u32,
+    /// mesh_kind is CUSTOM_MESH_KIND_FILE (0) or CUSTOM_MESH_KIND_TEXT3D (1).
+    pub mesh_kind: u32 = 0,
+    /// shader_mode names lit_npr, lit_pbr, or unlit.
+    pub shader_mode: str = "lit_npr",
+    /// flags holds CUSTOM_MESH_FLAG_* wire bits (masked to CUSTOM_MESH_WIRE_FLAG_MASK).
+    pub flags: u32 = 4,
+    /// tint_rgba holds linear base color tint.
+    pub tint_rgba: [f64; 4] = [1.0, 1.0, 1.0, 1.0],
+    /// emissive_rgb holds emissive RGB color.
+    pub emissive_rgb: [f64; 3] = [1.0, 1.0, 1.0],
+    /// emissive_intensity scales emissive output in [0.0, 20.0].
+    pub emissive_intensity: f64 = 0.0,
+    /// roughness sets PBR roughness in [0.0, 1.0].
+    pub roughness: f64 = 0.55,
+    /// metallic sets PBR metallic factor in [0.0, 1.0].
+    pub metallic: f64 = 0.0,
+    /// outline_width sets NPR outline thickness in [0.0, 4.0].
+    pub outline_width: f64 = 0.0,
+    /// text_size sets 3D text height in [1.0, 512.0].
+    pub text_size: f64 = 24.0,
+    /// text_extrude sets 3D text extrusion depth in [0.0, 128.0].
+    pub text_extrude: f64 = 4.0,
+    /// text_bevel sets 3D text bevel width in [0.0, 16.0].
+    pub text_bevel: f64 = 0.5,
+    /// font_name names the font preset (up to 47 UTF-8 bytes).
+    pub font_name: str = "Segoe UI",
+    /// source_text_or_path holds the mesh file path or 3D text content (up to 175 UTF-8 bytes).
+    pub source_text_or_path: str = "",
+}
+
+/// CustomMeshWireBlock holds a decoded DLYMSH01 page.
+@derive(Eq)
+pub struct CustomMeshWireBlock {
+    /// sequence is the even seqlock sequence number.
+    pub sequence: u32,
+    /// abi is the DLYMSH01 ABI version.
+    pub abi: u32,
+    /// rows holds active custom mesh and 3D text entries.
+    pub rows: Vec<CustomMeshWireRow>,
+}
+
+/// pack_custom_mesh_rows encodes rows into the 20512-byte DLYMSH01 block.
+pub fn pack_custom_mesh_rows(rows: [CustomMeshWireRow], sequence: u32) -> Vec<u8> fails { dolly_bridge.publication.wire.WireError } {
+    // Enforce slot cap and distinct non-zero UIDs before encoding.
+    if rows.len() > CUSTOM_MESH_MAX_SLOTS {
+        fail dolly_bridge.publication.wire.wire_error("At most 64 custom mesh objects can be packed")
+    }
+    let seen: Vec<u32> = []
+    for row in rows {
+        if row.uid == 0 {
+            fail dolly_bridge.publication.wire.wire_error("Custom mesh uids must be distinct and non-zero")
+        }
+        for prev in seen {
+            if prev == row.uid {
+                fail dolly_bridge.publication.wire.wire_error("Custom mesh uids must be distinct and non-zero")
+            }
+        }
+        seen.push(row.uid)
+    }
+
+    // Write the 32-byte header.
+    let buf = dolly_bridge.publication.wire.zeros(CUSTOM_MESH_BLOCK_BYTES)
+    dolly_bridge.publication.wire.put_magic(mut buf, 0, CUSTOM_MESH_MAGIC)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 8, sequence & 0xFFFF_FFFE)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 12, CUSTOM_MESH_ABI)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 16, rows.len().to_u32())
+
+    // Write each 320-byte MeshWireRow.
+    let off = CUSTOM_MESH_HEADER_SIZE
+    for row in rows {
+        let kind = if row.mesh_kind == CUSTOM_MESH_KIND_TEXT3D { CUSTOM_MESH_KIND_TEXT3D } else { CUSTOM_MESH_KIND_FILE }
+        let shader = shader_mode_code(row.shader_mode)
+        let flags = row.flags & CUSTOM_MESH_WIRE_FLAG_MASK
+        dolly_bridge.publication.wire.put_u32_le(mut buf, off, row.uid)
+        dolly_bridge.publication.wire.put_u32_le(mut buf, off + 4, kind)
+        dolly_bridge.publication.wire.put_u32_le(mut buf, off + 8, shader)
+        dolly_bridge.publication.wire.put_u32_le(mut buf, off + 12, flags)
+
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 16, clamp_cm(row.tint_rgba[0], 0.0, 1.0, 1.0))
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 20, clamp_cm(row.tint_rgba[1], 0.0, 1.0, 1.0))
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 24, clamp_cm(row.tint_rgba[2], 0.0, 1.0, 1.0))
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 28, clamp_cm(row.tint_rgba[3], 0.0, 1.0, 1.0))
+
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 32, clamp_cm(row.emissive_rgb[0], 0.0, 1.0, 1.0))
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 36, clamp_cm(row.emissive_rgb[1], 0.0, 1.0, 1.0))
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 40, clamp_cm(row.emissive_rgb[2], 0.0, 1.0, 1.0))
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 44, clamp_cm(row.emissive_intensity, 0.0, 20.0, 0.0))
+
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 48, clamp_cm(row.roughness, 0.0, 1.0, 0.55))
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 52, clamp_cm(row.metallic, 0.0, 1.0, 0.0))
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 56, clamp_cm(row.outline_width, 0.0, 4.0, 0.0))
+
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 60, clamp_cm(row.text_size, 1.0, 512.0, 24.0))
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 64, clamp_cm(row.text_extrude, 0.0, 128.0, 4.0))
+        dolly_bridge.publication.wire.put_f32_le(mut buf, off + 68, clamp_cm(row.text_bevel, 0.0, 16.0, 0.5))
+
+        dolly_bridge.publication.wire.put_fixed_str(mut buf, off + 72, CUSTOM_MESH_FONT_BYTES, row.font_name)
+        dolly_bridge.publication.wire.put_fixed_str(mut buf, off + 120, CUSTOM_MESH_SOURCE_BYTES, row.source_text_or_path)
+        off += CUSTOM_MESH_ROW_SIZE
+    }
+    buf
+}
+
+/// unpack_custom_meshes decodes and validates a 20512-byte DLYMSH01 block.
+pub fn unpack_custom_meshes(data: [u8]) -> Option<CustomMeshWireBlock> fails { dolly_bridge.publication.wire.WireError } {
+    // Reject truncated blocks and return none for all-zero uninitialized pages.
+    if data.len() < CUSTOM_MESH_BLOCK_BYTES {
+        fail dolly_bridge.publication.wire.wire_error("Custom mesh wire block returned the wrong size")
+    }
+    let any_nonzero = false
+    for i in 0..CUSTOM_MESH_BLOCK_BYTES {
+        if data[i] != 0 { any_nonzero = true }
+    }
+    if !any_nonzero { return .None }
+
+    // Validate header magic, ABI, even seqlock sequence, count, and reserved words.
+    let magic = dolly_bridge.publication.wire.read_magic(data, 0, 8)
+    let seq = dolly_bridge.publication.wire.get_u32_le(data, 8)
+    let abi = dolly_bridge.publication.wire.get_u32_le(data, 12)
+    let count = dolly_bridge.publication.wire.get_u32_le(data, 16).to_u64()
+    let r0 = dolly_bridge.publication.wire.get_u32_le(data, 20)
+    let r1 = dolly_bridge.publication.wire.get_u32_le(data, 24)
+    let r2 = dolly_bridge.publication.wire.get_u32_le(data, 28)
+    if magic != CUSTOM_MESH_MAGIC || abi != CUSTOM_MESH_ABI || (seq & 1) != 0
+        || count > CUSTOM_MESH_MAX_SLOTS || r0 != 0 || r1 != 0 || r2 != 0 {
+        fail dolly_bridge.publication.wire.wire_error("Custom mesh wire block header is invalid")
+    }
+
+    // Decode each 320-byte MeshWireRow and verify reserved words are zero.
+    let rows: Vec<CustomMeshWireRow> = []
+    let off = CUSTOM_MESH_HEADER_SIZE
+    for _ in 0..count {
+        let uid = dolly_bridge.publication.wire.get_u32_le(data, off)
+        let kind = dolly_bridge.publication.wire.get_u32_le(data, off + 4)
+        let shader = dolly_bridge.publication.wire.get_u32_le(data, off + 8)
+        let flags = dolly_bridge.publication.wire.get_u32_le(data, off + 12)
+        if uid == 0 || (kind != CUSTOM_MESH_KIND_FILE && kind != CUSTOM_MESH_KIND_TEXT3D)
+            || shader >= CUSTOM_MESH_SHADER_MODES.len().to_u32()
+            || (flags & (0xFFFF_FFFF ^ CUSTOM_MESH_WIRE_FLAG_MASK)) != 0 {
+            fail dolly_bridge.publication.wire.wire_error("Custom mesh wire row is invalid")
+        }
+        for r in 0..6 {
+            if dolly_bridge.publication.wire.get_u32_le(data, off + 296 + r * 4) != 0 {
+                fail dolly_bridge.publication.wire.wire_error("Custom mesh wire row has nonzero reserved field")
+            }
+        }
+        rows.push(CustomMeshWireRow {
+            uid,
+            mesh_kind: kind,
+            shader_mode: shader_mode_name(shader),
+            flags,
+            tint_rgba: [
+                dolly_bridge.publication.wire.get_f32_le(data, off + 16),
+                dolly_bridge.publication.wire.get_f32_le(data, off + 20),
+                dolly_bridge.publication.wire.get_f32_le(data, off + 24),
+                dolly_bridge.publication.wire.get_f32_le(data, off + 28),
+            ],
+            emissive_rgb: [
+                dolly_bridge.publication.wire.get_f32_le(data, off + 32),
+                dolly_bridge.publication.wire.get_f32_le(data, off + 36),
+                dolly_bridge.publication.wire.get_f32_le(data, off + 40),
+            ],
+            emissive_intensity: dolly_bridge.publication.wire.get_f32_le(data, off + 44),
+            roughness: dolly_bridge.publication.wire.get_f32_le(data, off + 48),
+            metallic: dolly_bridge.publication.wire.get_f32_le(data, off + 52),
+            outline_width: dolly_bridge.publication.wire.get_f32_le(data, off + 56),
+            text_size: dolly_bridge.publication.wire.get_f32_le(data, off + 60),
+            text_extrude: dolly_bridge.publication.wire.get_f32_le(data, off + 64),
+            text_bevel: dolly_bridge.publication.wire.get_f32_le(data, off + 68),
+            font_name: dolly_bridge.publication.wire.get_fixed_str(data, off + 72, CUSTOM_MESH_FONT_BYTES, "font name")?,
+            source_text_or_path: dolly_bridge.publication.wire.get_fixed_str(data, off + 120, CUSTOM_MESH_SOURCE_BYTES, "source")?,
+        })
+        off += CUSTOM_MESH_ROW_SIZE
+    }
+    .Some(CustomMeshWireBlock { sequence: seq, abi, rows })
+}

@@ -1,0 +1,196 @@
+namespace dolly_anim.audio
+
+/// sound_of builds a sound from signed samples by writing them as two little endian bytes each.
+priv fn sound_of(samples: [i32], rate: u32, is_stereo: bool) -> Sound fails { AudioError } {
+    let bytes: Vec<u8> = []
+    for value in samples {
+        let bits = (if value < 0 { value + 65536 } else { value }).to_u32()
+        bytes.push((bits % 256).to_u8())
+        bytes.push((bits / 256).to_u8())
+    }
+    Sound.from_pcm(bytes, rate, is_stereo)?
+}
+
+/// assert_samples asserts that a sound holds exactly the wanted samples.
+priv fn assert_samples(sound: Sound, want: [i32]) {
+    let got = sound.samples()
+    assert got.len() == want.len()
+    for i in 0..want.len() {
+        assert got[i].to_i32() == want[i]
+    }
+}
+
+test "pcm bytes become samples" {
+    // Mono bytes with an odd tail become two samples.
+    let raw = std.text.from_hex("0080ff7f01")?
+    let mono = Sound.from_pcm(raw, 8000, false)?
+    assert_samples(mono, [-32768, 32767])
+    assert mono.frames() == 2 && mono.channels() == 1 && mono.rate() == 8000
+
+    // Stereo bytes hold two channels per frame, and the odd tail is left out.
+    let pair = std.text.from_hex("0100020003")?
+    let stereo = Sound.from_pcm(pair, 8000, true)?
+    assert_samples(stereo, [1, 2])
+    assert stereo.channels() == 2 && stereo.frames() == 1
+
+    // A rate of zero and a single byte are both refused.
+    let slow = try Sound.from_pcm(raw, 0, false)
+    assert slow is .Err(e) && e.message == "Invalid sample rate."
+    let tiny = std.text.from_hex("01")?
+    let empty = try Sound.from_pcm(tiny, 8000, false)
+    assert empty is .Err(e) && e.message == "Decoded audio contains no samples"
+}
+
+test "well formed wav files give their samples" {
+    // A mono file at 48 kilohertz reads its two samples.
+    let mono = std.text.from_hex("524946462800000057415645666d7420100000000100010080bb0000007701000200100064617461040000000080ff7f")?
+    let one = Sound.from_wav(mono)
+    let .Some(m1) = one else { assert false; return }
+    assert m1.rate() == 48000 && m1.channels() == 1
+    assert_samples(m1, [-32768, 32767])
+
+    // A three channel file at 8 kilohertz keeps the first two channels.
+    let three = std.text.from_hex("524946462a00000057415645666d74201000000001000300401f0000c05d00000300080064617461060000000080ffffc007")?
+    let .Some(m2) = Sound.from_wav(three) else { assert false; return }
+    assert m2.rate() == 8000 && m2.channels() == 2
+    assert_samples(m2, [-32767, 0, 32511, 16383])
+
+    // A mono file at 8 kilohertz reads two samples.
+    let eight = std.text.from_hex("524946462a00000057415645666d74201000000001000100401f0000c05d0000030018006461746106000000000080000040")?
+    let .Some(m3) = Sound.from_wav(eight) else { assert false; return }
+    assert m3.rate() == 8000 && m3.channels() == 1
+    assert_samples(m3, [-32767, 16383])
+}
+
+test "wav headers that cannot be played give none" {
+    // A file of 9000 frames in a second has a rate no card plays.
+    let odd = std.text.from_hex("524946462600000057415645666d7420100000000100010028230000504600000200100064617461020000006162")?
+    assert Sound.from_wav(odd) == .None
+
+    // A header alone, and a good file cut to its header, give no sound.
+    let head = std.text.from_hex("52494646")?
+    assert Sound.from_wav(head) == .None
+    let whole = std.text.from_hex("524946462800000057415645666d7420100000000100010080bb0000007701000200100064617461040000000080ff7f")?
+    let cut: Vec<u8> = []
+    for i in 0..44 {
+        cut.push(whole[i])
+    }
+    assert Sound.from_wav(cut) == .None
+}
+
+test "a recording becomes a sound" {
+    // Samples above one and below minus one are clamped, and the rate moves to 11025.
+    let loud: Vec<f64> = [0.5, -1.5, 1.0, -0.25, 0.1, 0.2]
+    let from_loud = Sound.from_recording(dolly_anim.lipsync.Recording { samples: loud, rate: 12000 })
+    assert from_loud.rate() == 11025
+    assert_samples(from_loud, [16383, -32767, 32767, -8191, 3276])
+
+    // A recording without a rate is read at 16000, and a broken sample becomes zero.
+    let flat: Vec<f64> = [0.5, 1.0]
+    let other = Sound.from_recording(dolly_anim.lipsync.Recording { samples: flat, rate: 0 })
+    assert other.rate() == 16000
+    assert_samples(other, [16383, 32767])
+    let broken: Vec<f64> = [std.f64.NAN]
+    let quiet = Sound.from_recording(dolly_anim.lipsync.Recording { samples: broken, rate: 8000 })
+    assert_samples(quiet, [0])
+
+    // An empty recording has no frames.
+    let none: Vec<f64> = []
+    let blank = Sound.from_recording(dolly_anim.lipsync.Recording { samples: none, rate: 8000 })
+    assert blank.frames() == 0
+}
+
+test "a render slides and scales the samples" {
+    // The window reaches before the start and after the end of the sound.
+    let sound = sound_of([1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007], 8000, false)?
+    assert_samples(sound.render(-0.00025, 0.00125, 0.0, 0.0), [0, 0, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 0, 0])
+
+    // The sound starts two samples late, so the window reaches less far into it.
+    assert_samples(sound.render(0.0005, 0.001, 0.00025, 0.0), [1002, 1003, 1004, 1005])
+
+    // A gain of minus six decibels halves the samples, and a small gain scales them.
+    assert_samples(sound.render(0.0, 0.0005, 0.0, -6.0), [501, 501, 502, 502])
+    assert_samples(sound.render(0.0, 0.0005, 0.0, 0.04), [1000, 1001, 1002, 1003])
+
+    // A big gain clips at the top, and empty or broken windows hold no frames.
+    assert_samples(sound.render(0.0, 0.00025, 0.0, 60.0), [32767, 32767])
+    assert sound.render(1.0, 1.0, 0.0, 0.0).frames() == 0 && sound.render(0.0, std.f64.NAN, 0.0, 0.0).frames() == 0
+
+    // A stereo sound renders its channels, and a very long window is capped.
+    let stereo = sound_of([1, 2, 3, 4], 8000, true)?
+    assert_samples(stereo.render(0.000125, 0.000375, 0.0, 0.0), [3, 4, 0, 0])
+    assert sound.render(0.0, 700.0, 0.0, 0.0).frames() == 4800000
+}
+
+test "a profile shows the peaks and the levels" {
+    // The loudest sample of a stereo sound is at the third frame.
+    let loud = sound_of([0, 0, 16384, -16384, -32768, -32768, 8192, 0], 8000, true)?
+    assert loud.profile(2) == WaveProfile { peaks: [0.0, 1.0], levels: [0.0, 0.7126] }
+    assert loud.profile(4) == WaveProfile { peaks: [0.0, 0.0, 1.0, 0.125], levels: [0.0, 0.0, 1.0, 0.125] }
+
+    // A step without a frame takes the next one.
+    let steps: Vec<f64> = [0.5556, 0.5556, 1.0, 1.0]
+    assert sound_of([5, -9], 8000, false)?.profile(4) == WaveProfile { peaks: steps.clone(), levels: steps.clone() }
+
+    // Silence stays at zero, and the number of steps has limits.
+    assert Sound.silence().profile(3) == WaveProfile { peaks: [0.0, 0.0, 0.0], levels: [0.0, 0.0, 0.0] }
+    assert loud.profile(0).peaks.len() == 1 && loud.profile(5000).peaks.len() == 2048
+}
+
+test "a playhead walks along its range" {
+    // A playhead moves with the clock, and a negative one starts at zero.
+    let free = Playback.new(2.0, 100.0, .None)
+    assert free.position(103.5) == 5.5
+    assert Playback.new(-3.0, 100.0, .None).playhead == 0.0
+
+    // A playhead past the range end is pulled back to the start, one inside stays.
+    assert Playback.new(5.0, 100.0, .Some((1.0, 3.0))).playhead == 1.0
+    assert Playback.new(3.0, 100.0, .Some((1.0, 3.0))).playhead == 1.0
+    let inside = Playback.new(2.0, 100.0, .Some((1.0, 3.0)))
+    assert inside.playhead == 2.0
+
+    // The playhead wraps around the range as the clock moves.
+    assert inside.position(101.5) == 1.5
+    assert inside.position(105.0) == 1.0
+
+    // A range of 40 milliseconds does not repeat, and a resume keeps the gain.
+    assert Playback.new(5.0, 100.0, .Some((1.0, 1.04))).playhead == 5.0
+    inside.gain_db = -6.0
+    let resumed = inside.resumed(101.5)
+    assert resumed.playhead == 1.5 && resumed.started == 101.5 && resumed.gain_db == -6.0
+}
+
+test "a playback cuts the sound at its playhead" {
+    // A playhead inside the sound plays only the samples after it.
+    let sound = sound_of([1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007], 8000, false)?
+    let played = Playback.new(0.00025, 0.0, .None)
+    let .Some(part) = played.output(sound) else { assert false; return }
+    assert_samples(part.head, [1002, 1003, 1004, 1005, 1006, 1007])
+    assert part.rest == .None
+
+    // An offset at the playhead plays the whole sound, and a mute plays nothing.
+    let shifted = Playback.new(0.00025, 0.0, .None)
+    shifted.offset = 0.00025
+    let .Some(whole) = shifted.output(sound) else { assert false; return }
+    assert_samples(whole.head, [1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007])
+    shifted.is_muted = true
+    assert shifted.output(sound) == .None
+
+    // A playhead past the end or an empty sound plays nothing.
+    assert Playback.new(0.002, 0.0, .None).output(sound) == .None
+    assert Playback.new(0.0, 0.0, .None).output(Sound.silence()) == .None
+
+    // A looping playback plays to the range end and then from the range start.
+    let eight_hundred: Vec<i32> = []
+    for _ in 0..800 {
+        eight_hundred.push(7)
+    }
+    let long = sound_of(eight_hundred, 8000, false)?
+    let .Some(first) = Playback.new(0.05, 0.0, .Some((0.0, 0.06))).output(long) else { assert false; return }
+    assert first.head.frames() == 80
+    if first.rest is .Some(tail) {
+        assert tail.frames() == 480
+    } else {
+        assert false
+    }
+}

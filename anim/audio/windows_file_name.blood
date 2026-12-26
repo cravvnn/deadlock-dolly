@@ -1,0 +1,5 @@
+// This file belongs to the namespace of the weather, because the rules for Windows paths are private there.
+namespace dolly_anim.weather
+
+/// windows_file_name returns the last name in a Windows path, or nothing when the path has only a drive or share.
+pub fn windows_file_name(path: str) -> str { file_name(path) }

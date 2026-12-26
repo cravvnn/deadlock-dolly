@@ -1,0 +1,175 @@
+namespace dolly_ui.sound_browser
+
+/// MIN_SPAN is the shortest time that the lanes show, in seconds.
+priv const MIN_SPAN: f64 = 3.0
+
+/// MIN_DURATION is the shortest time that the lanes cover, in seconds.
+priv const MIN_DURATION: f64 = 10.0
+
+/// ZOOM_IN is how much of the visible time is left after one notch of the wheel forward.
+priv const ZOOM_IN: f64 = 0.82
+
+/// ZOOM_OUT is how much longer the visible time gets after one notch of the wheel back.
+priv const ZOOM_OUT: f64 = 1.22
+
+/// PAN_STEP is the part of the visible time by which one notch of the wheel moves it.
+priv const PAN_STEP: f64 = 0.12
+
+/// DropGhost shows where a dragged sound would land.
+@derive(Copy, Eq)
+pub struct DropGhost {
+    /// bus is the lane.
+    pub bus: TrackBus,
+    /// start is the time in seconds.
+    pub start: f64,
+    /// duration is the length to show in seconds.
+    pub duration: f64,
+}
+
+/// ClipDrag is a clip that the person holds.
+@derive(Copy, Eq)
+priv struct ClipDrag {
+    /// id is the clip.
+    id: u32,
+    /// from is where the clip started, in seconds.
+    from: f64,
+    /// from_bus is the lane that it came from.
+    from_bus: TrackBus,
+    /// start is where the clip would start now, in seconds.
+    start: f64,
+    /// bus is the lane that it would land on.
+    bus: TrackBus,
+    /// press is where the person pressed, in pixels from the left.
+    press: f64,
+    /// has_moved is whether the pointer moved far enough to count.
+    has_moved: bool = false,
+}
+
+/// TrackHold is what the pointer holds between a press and a release.
+@derive(Copy, Eq)
+priv enum TrackHold {
+    /// Bar is the scroll bar.
+    Bar {
+        /// press is where the person pressed, in pixels from the left.
+        press: f64,
+        /// start was the first visible time, in seconds.
+        start: f64,
+    },
+    /// Playhead is the playhead.
+    Playhead,
+    /// Clip is a clip.
+    Clip(ClipDrag),
+}
+
+/// TrackView shows the lanes of a track and lets the person edit the clips on them.
+@derive(Eq)
+pub struct TrackView {
+    /// scale is the size of the interface.
+    scale: f64,
+    /// width is the width of the canvas.
+    width: f64 = 1.0,
+    /// height is the height of the canvas.
+    height: f64 = 1.0,
+    /// track is the saved track, if the shot has one.
+    track: Option<StageTrack> = .None,
+    /// playhead is the time at the playhead in seconds.
+    playhead: f64 = 0.0,
+    /// duration is the time that the lanes cover in seconds.
+    duration: f64 = 16.0,
+    /// start is the first visible time in seconds.
+    start: f64 = 0.0,
+    /// span is the visible time in seconds.
+    span: f64 = 16.0,
+    /// selected is the marked clip. The track holds it.
+    selected: Option<u32> = .None,
+    /// hold is what the pointer holds.
+    hold: Option<TrackHold> = .None,
+    /// ghost shows where a dragged sound would land.
+    ghost: Option<DropGhost> = .None,
+}
+
+/// new returns lanes without a track.
+pub fn TrackView.new(scale: f64) -> TrackView { TrackView { scale } }
+
+/// playhead returns the time at the playhead in seconds.
+pub fn TrackView.playhead(view: TrackView) -> f64 { view.playhead }
+
+/// window returns the first visible time and the visible length in seconds.
+pub fn TrackView.window(view: TrackView) -> (f64, f64) { (view.start, view.span) }
+
+/// duration returns the time that the lanes cover in seconds.
+pub fn TrackView.duration(view: TrackView) -> f64 { view.duration }
+
+/// track returns the saved track.
+pub fn TrackView.track(view: TrackView) -> Option<StageTrack> { view.track.clone() }
+
+/// selected_clip returns the marked clip as the track holds it.
+pub fn TrackView.selected_clip(view: TrackView) -> Option<TrackClip> {
+    let .Some(id) = view.selected else { return .None }
+    clip_with_id(view, id)
+}
+
+/// clip_with_id returns a clip of the track.
+priv fn clip_with_id(view: TrackView, id: u32) -> Option<TrackClip> { if view.track is .Some(track) { track.clip(id) } else { .None } }
+
+/// resize sets the size of the canvas.
+pub fn TrackView.resize(mut view: TrackView, width: f64, height: f64) {
+    view.width = width
+    view.height = height
+}
+
+/// show replaces the track and the playhead. A view of the whole track keeps showing all of it, and a zoomed one stays where it is.
+/// It lets go of a clip that the new track does not hold.
+pub fn TrackView.show(mut view: TrackView, move track: Option<StageTrack>, playhead: f64) {
+    // Cover every clip.
+    let end: f64 = 0.0
+    if track is .Some(held) {
+        for clip in held.clips { end = std.num.max(end, std.num.max(0.0, clip.start) + std.num.max(1.0, length_or(clip, 2.0))) }
+    }
+    let was_whole = (view.span - view.duration).abs() < 0.01
+    view.duration = std.num.max(MIN_DURATION, (end / 2.0).ceil() * 2.0)
+
+    // Keep the visible part inside.
+    if was_whole || view.span > view.duration { view.span = view.duration }
+    view.start = std.num.clamp(view.start, 0.0, view.duration - view.span)
+    view.playhead = std.num.max(0.0, playhead)
+    view.track = track
+
+    // Forget a clip that is gone.
+    if view.selected_clip().is_none() { view.selected = .None }
+    if view.hold is .Some(.Clip(drag)) && clip_with_id(view, drag.id).is_none() { view.hold = .None }
+}
+
+/// length_or returns the length of a clip, or another length while it is not known.
+priv fn length_or(clip: TrackClip, other: f64) -> f64 { if clip.duration > 0.0 { clip.duration } else { other } }
+
+/// show_ghost shows where a dragged sound would land.
+pub fn TrackView.show_ghost(mut view: TrackView, ghost: Option<DropGhost>) { view.ghost = ghost }
+
+/// zoom changes the visible time by one notch of the wheel and keeps the time under the pointer in place.
+pub fn TrackView.zoom(mut view: TrackView, x: f64, is_in: bool) {
+    // Find the time under the pointer.
+    let (left, right) = lane_sides(view)
+    let anchor = view.time_at(x)
+    let part = std.num.clamp((x - left) / std.num.max(1.0, right - left), 0.0, 1.0)
+
+    // Keep it in place.
+    view.span = std.num.clamp(view.span * if is_in { ZOOM_IN } else { ZOOM_OUT }, MIN_SPAN, view.duration)
+    view.start = std.num.clamp(anchor - part * view.span, 0.0, view.duration - view.span)
+}
+
+/// pan moves the visible time by one notch of the wheel.
+pub fn TrackView.pan(mut view: TrackView, is_back: bool) {
+    let step = view.span * PAN_STEP
+    view.start = std.num.clamp(view.start + if is_back { -step } else { step }, 0.0, view.duration - view.span)
+}
+
+/// lane_at returns the lane at a distance from the top of the canvas.
+pub fn TrackView.lane_at(view: TrackView, y: f64) -> Option<TrackBus> {
+    if !is_large_enough(view) { return .None }
+    for bus in LANES {
+        let (top, bottom) = lane_edges(view, bus)
+        if top <= y && y <= bottom { return .Some(bus) }
+    }
+    .None
+}

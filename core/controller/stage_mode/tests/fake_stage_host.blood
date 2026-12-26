@@ -1,0 +1,273 @@
+namespace dolly_core.controller
+
+impl StageHost for FakeStage {
+    /// ask_game notes the line with its limits.
+    fn ask_game(mut sim: Self, request: StageRequest) -> str fails { StageFault } {
+        let errors = if request.allows_errors { " e" } else { "" }
+        console_call(mut sim, "> ${request.command} [${four(request.limit_seconds)}$errors]")?
+        run_line(mut sim, request.command)?
+    }
+
+    /// has_console follows the setup.
+    fn has_console(mut sim: Self) -> bool { sim.setup.has_console }
+
+    /// plays_replay follows the setup.
+    fn plays_replay(mut sim: Self, limit_seconds: f64) -> Option<bool> fails { StageFault } {
+        console_call(mut sim, "replay? ${four(limit_seconds)}")?
+        if is_due(sim, sim.setup.timeout_at) { fail StageFault { kind: .TimedOut, message: "slow" } }
+        if sim.setup.is_unclear { .None } else { .Some(is_due(sim, sim.setup.replay_at)) }
+    }
+
+    /// has_game_command looks at the setup.
+    fn has_game_command(mut sim: Self, name: str) -> bool {
+        sim.log.push("knows $name")
+        !std.text.split(sim.setup.missing, ",").contains(name)
+    }
+
+    /// refuse_second_game notes the call.
+    fn refuse_second_game(mut sim: Self) fails { GameFault } { stage_call(mut sim, "second?")? }
+
+    /// check_startup follows the setup.
+    fn check_startup(mut sim: Self) fails { GameFault } {
+        if !is_due(sim, sim.setup.cancel_at) && !has_passed(sim, sim.setup.cancel_time) { return }
+        fail refused("Editing startup cancelled. The launched game remains open; close it before starting again.")
+    }
+
+    /// launch_stage notes every option.
+    fn launch_stage(mut sim: Self, map: StageMap, launch: StageLaunch) fails { GameFault } {
+        let flags = "${flag(launch.allows_mods)}${flag(launch.uses_dlss)}${flag(launch.skips_mods)}${flag(launch.has_no_snow)}"
+        let options = "[${launch.options}] [${launch.graphics_profile}] $flags"
+        stage_call(mut sim, "launch ${map.name()} ${launch.game_path} ${launch.protocol} $options")?
+        sim.map = .Some(map)
+    }
+
+    /// owns_console_port needs a few looks.
+    fn owns_console_port(mut sim: Self) -> bool {
+        sim.ports += 1
+        sim.ports > sim.setup.port_waits
+    }
+
+    /// connect_console notes the call.
+    fn connect_console(mut sim: Self) fails { GameFault } { stage_call(mut sim, "connect")? }
+
+    /// is_hideout_ready needs a few looks.
+    fn is_hideout_ready(mut sim: Self, first_frame: i64) -> bool fails { StageFault } {
+        console_call(mut sim, "hideout $first_frame")?
+        sim.hideouts += 1
+        sim.hideouts > sim.setup.hideout_waits
+    }
+
+    /// unlock_cvars notes the call.
+    fn unlock_cvars(mut sim: Self) fails { GameFault } { stage_call(mut sim, "unlock")? }
+
+    /// require_unlocker notes the call.
+    fn require_unlocker(mut sim: Self) fails { GameFault } { stage_call(mut sim, "unlocker?")? }
+
+    /// wait_preload notes the call.
+    fn wait_preload(mut sim: Self, first_frame: i64) fails { GameFault } { stage_call(mut sim, "preload $first_frame")? }
+
+    /// has_crashed follows the setup.
+    fn has_crashed(mut sim: Self) -> bool { sim.setup.is_crash }
+
+    /// death_message repeats the context.
+    fn death_message(mut _sim: Self, context: str) -> str { "death: $context" }
+
+    /// await_crash follows the setup.
+    fn await_crash(mut sim: Self, context: str) -> Option<str> {
+        sim.log.push("crash? $context")
+        if sim.setup.explains { .Some("crash: $context") } else { .None }
+    }
+
+    /// fail_startup finds a better message.
+    fn fail_startup(mut sim: Self, message: str) -> str {
+        sim.log.push("failed $message")
+        "explained $message"
+    }
+
+    /// note_startup notes the problem.
+    fn note_startup(mut sim: Self, name: str, message: str) { sim.log.push("note $name: $message") }
+
+    /// apply_appearance notes the call.
+    fn apply_appearance(mut sim: Self) fails { GameFault } { stage_call(mut sim, "appearance")? }
+
+    /// note_renderer notes the call.
+    fn note_renderer(mut sim: Self) { sim.log.push("renderer") }
+
+    /// has_stage_camera follows the setup.
+    fn has_stage_camera(mut sim: Self) -> bool { sim.setup.has_camera }
+
+    /// camera_status lets the shot play on.
+    fn camera_status(mut sim: Self) -> StageStatus fails { GameFault } {
+        // The game draws.
+        stage_call(mut sim, "status")?
+        sim.setup.frame += sim.setup.frame_step
+
+        // The shot plays on.
+        if sim.shot != .Playing { return report(sim) }
+        sim.phase += sim.setup.advance
+        if sim.phase < sim.duration { return report(sim) }
+
+        // It ends.
+        sim.phase = sim.duration + sim.setup.overshoot
+        sim.shot = .Completed
+        report(sim)
+    }
+
+    /// stage_world needs a few looks for a new map.
+    fn stage_world(mut sim: Self) -> StageWorld fails { GameFault } {
+        stage_call(mut sim, "world")?
+        let is_ready = sim.loads == 0
+        if !is_ready { sim.loads -= 1 }
+        StageWorld { generation: .Some(sim.world), is_ready }
+    }
+
+    /// publish_weather_map notes the map.
+    fn publish_weather_map(mut sim: Self, map: StageMap) fails { GameFault } { stage_call(mut sim, "weather ${map.name()}")? }
+
+    /// open_stage_editor notes the call.
+    fn open_stage_editor(mut sim: Self) fails { GameFault } { stage_call(mut sim, "editor")? }
+
+    /// drop_stage_camera forgets the camera.
+    fn drop_stage_camera(mut sim: Self) {
+        sim.log.push("drop")
+        sim.setup.owns = false
+    }
+
+    /// hold_stage_camera notes the call.
+    fn hold_stage_camera(mut sim: Self) fails { GameFault } { stage_call(mut sim, "hold")? }
+
+    /// release_stage_camera notes the call.
+    fn release_stage_camera(mut sim: Self) fails { GameFault } { stage_call(mut sim, "release")? }
+
+    /// has_free_camera follows the setup.
+    fn has_free_camera(mut sim: Self) -> bool { sim.setup.has_free }
+
+    /// fly_from hides what the game shows, as the real one does.
+    fn fly_from(mut sim: Self, mut stage: StageMode, mut ui: GameUi, pose: CameraPose) fails { GameFault } {
+        stage_call(mut sim, "fly ${pose_text(pose)}")?
+        stage.enter_camera_view(mut sim, mut ui)?
+    }
+
+    /// show_debug_view notes the call.
+    fn show_debug_view(mut sim: Self) { sim.log.push("debug") }
+
+    /// stop_stage notes the call.
+    fn stop_stage(mut sim: Self, mut _ui: GameUi) fails { GameFault } { stage_call(mut sim, "stop")? }
+
+    /// stop_for_shot notes the call.
+    fn stop_for_shot(mut sim: Self, mut _ui: GameUi, keeps_layers: bool) fails { GameFault } {
+        stage_call(mut sim, "stop_for_shot ${flag(keeps_layers)}")?
+    }
+
+    /// is_stage_stopped follows the setup.
+    fn is_stage_stopped(mut sim: Self) -> bool { is_due(sim, sim.setup.stop_at) || has_passed(sim, sim.setup.stop_time) }
+
+    /// clear_stage_stop notes the call.
+    fn clear_stage_stop(mut sim: Self) { sim.log.push("clear") }
+
+    /// check_shot_effects notes the call.
+    fn check_shot_effects(mut sim: Self) fails { GameFault } { stage_call(mut sim, "effects")? }
+
+    /// check_shot_depth notes the call.
+    fn check_shot_depth(mut sim: Self) fails { GameFault } { stage_call(mut sim, "depth")? }
+
+    /// shot_pose follows the shot.
+    fn shot_pose(mut _sim: Self, time: f64) -> CameraPose fails { GameFault } { path_pose(time) }
+
+    /// shot_effect_count follows the setup.
+    fn shot_effect_count(mut sim: Self, _time: f64) -> u64 { sim.setup.effects }
+
+    /// has_unrestored_settings follows the setup.
+    fn has_unrestored_settings(mut sim: Self) -> bool { sim.setup.has_leftovers }
+
+    /// save_shot_settings notes the call.
+    fn save_shot_settings(mut sim: Self) fails { GameFault } { stage_call(mut sim, "save")? }
+
+    /// set_while_playing notes the value.
+    fn set_while_playing(mut sim: Self, name: str, value: f64) fails { GameFault } { stage_call(mut sim, "temp $name ${four(value)}")? }
+
+    /// prepare_stage_shot arms the shot.
+    fn prepare_stage_shot(mut sim: Self, session: str, start: f64, speed: f64) fails { GameFault } {
+        // The plugin has the camera even after a failure.
+        sim.setup.owns = true
+        stage_call(mut sim, "prepare $session ${four(start)} ${four(speed)}")?
+
+        // The shot waits at its start.
+        sim.session = session.clone()
+        sim.phase = start
+        sim.shot = .Armed
+    }
+
+    /// play_stage_shot starts the shot.
+    fn play_stage_shot(mut sim: Self) fails { GameFault } {
+        stage_call(mut sim, "play")?
+        sim.shot = .Playing
+    }
+
+    /// note_stage_pose notes the camera.
+    fn note_stage_pose(mut sim: Self, pose: CameraPose, time: f64) { sim.log.push("pose ${pose_text(pose)} @${four(time)}") }
+
+    /// wants_panel follows the setup.
+    fn wants_panel(mut sim: Self) -> bool { sim.setup.wants_panel && !sim.setup.is_exporting }
+
+    /// is_exporting_take follows the setup.
+    fn is_exporting_take(mut sim: Self) -> bool { sim.setup.is_exporting }
+
+    /// finish_shot notes what the user gets.
+    fn finish_shot(mut sim: Self, to_flight: bool, to_panel: bool) fails { GameFault } {
+        stage_call(mut sim, "finish ${flag(to_flight)} ${flag(to_panel)}")?
+    }
+
+    /// is_capture_slow follows the setup.
+    fn is_capture_slow(mut sim: Self) -> bool { is_due(sim, sim.setup.slow_at) && !is_due(sim, sim.setup.fast_at) }
+
+    /// is_writer_busy follows the setup.
+    fn is_writer_busy(mut sim: Self) -> bool { sim.setup.is_writing }
+
+    /// wait_recorder notes the call.
+    fn wait_recorder(mut sim: Self) fails { GameFault } { stage_call(mut sim, "recorder")? }
+
+    /// is_stage_take_running follows the calls.
+    fn is_stage_take_running(mut sim: Self) -> bool { sim.has_take }
+
+    /// begin_stage_take notes the recording.
+    fn begin_stage_take(mut sim: Self, take: StageTakeStart) fails { GameFault } {
+        stage_call(mut sim, "take ${take.actor} ${take.hero} ${four(take.start_time)} ${four(take.samples_per_second)}")?
+        sim.has_take = true
+    }
+
+    /// end_stage_take returns two samples of a recording.
+    fn end_stage_take(mut sim: Self) -> Vec<StageHeroSample> {
+        // End the recording.
+        sim.log.push("stop_take")
+        let count: u64 = if sim.has_take { 2 } else { 0 }
+        sim.has_take = false
+
+        // Without one there are none.
+        [StageHeroSample { seconds: 0.0, position: [0.0, 0.0, 0.0], yaw: 0.0, hero: "" } for _ in 0..count]
+    }
+
+    /// drop_stage_take forgets the recording.
+    fn drop_stage_take(mut sim: Self) {
+        sim.log.push("cancel_take")
+        sim.has_take = false
+    }
+
+    /// show_stage notes the message and what it means.
+    fn show_stage(mut sim: Self, notice: StageNotice, message: str) {
+        let kind = match notice {
+            .Startup(step) => "step ${step.name()}",
+            .Remark => "remark",
+            .HeroPlays => "hero",
+            .ShotStarted(time) => "shot ${four(time)}",
+            .ShotFailed(problem) => "failed <$problem>",
+            .ShotFinished(.Panel(is_flying)) => "panel ${flag(is_flying)}",
+            .ShotFinished(.Flight) => "flight",
+            .ShotFinished(.Held) => "held",
+        }
+        sim.log.push("say $kind: $message")
+    }
+
+    /// log_stage notes the line.
+    fn log_stage(mut sim: Self, message: str) { sim.log.push("log $message") }
+}

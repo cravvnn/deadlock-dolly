@@ -1,0 +1,63 @@
+namespace dolly_core
+
+/// refusal returns why a saved binding is refused, or an empty string when it is accepted.
+priv fn refusal(text: str) -> str {
+    let value = std.json.Value.parse(text) ?? std.json.Value.Null
+    let loaded = try CaptureBinding.from_json(value)
+    match loaded {
+        .Ok(_) => "",
+        .Err(e) => e.message(),
+    }
+}
+
+test "default binding is Ctrl+Alt+K" {
+    let binding = CaptureBinding.default()
+    assert binding.label() == "Ctrl+Alt+K"
+    assert binding.vk() == 0x4B
+    assert binding == CaptureBinding.new("K", CaptureModifiers { ctrl: true, alt: true })?
+}
+
+test "label lists modifiers in order" {
+    assert CaptureBinding.new("F13", CaptureModifiers {})?.label() == "F13"
+    assert CaptureBinding.new("Mouse4", CaptureModifiers { ctrl: true, alt: true, shift: true })?.label() == "Ctrl+Alt+Shift+Mouse4"
+}
+
+test "key choices keep their order and codes" {
+    let names = key_choices()
+    assert names.len() == 78
+    assert names[0] == "Mouse4"
+    assert names[77] == "Down"
+    let cases: Vec<(str, u64)> = [
+        ("Mouse4", 0x05), ("MiddleMouse", 0x04), ("A", 0x41), ("Z", 0x5A), ("0", 0x30), ("9", 0x39), ("F1", 0x70), ("F24", 0x87),
+        ("Space", 0x20), ("Escape", 0x1B), ("PageUp", 0x21), ("Left", 0x25), ("Down", 0x28),
+    ]
+    for case in cases { std.r#test.assert_eq(case.0, CaptureBinding.new(case.0, CaptureModifiers {})?.vk(), case.1) }
+}
+
+test "unknown keys are refused" {
+    for name in ["", "k", "F25", "Ctrl"] {
+        let made = try CaptureBinding.new(name, CaptureModifiers {})
+        assert made.is_err()
+    }
+}
+
+test "saved bindings round trip" {
+    for name in key_choices() {
+        let binding = CaptureBinding.new(name, CaptureModifiers { shift: true })?
+        assert CaptureBinding.from_json(std.json.Value.parse(binding.to_json())?)? == binding
+    }
+    assert CaptureBinding.default().to_json() == r#"{"key":"K","ctrl":true,"alt":true,"shift":false}"#
+}
+
+test "malformed saved bindings are refused" {
+    let fields = "Capture binding must contain only key, ctrl, alt and shift."
+    assert refusal("[]") == fields
+    assert refusal("null") == fields
+    assert refusal(r#"{"key":"K","ctrl":true,"alt":true}"#) == fields
+    assert refusal(r#"{"key":"K","ctrl":true,"alt":true,"shift":false,"meta":true}"#) == fields
+    assert refusal(r#"{"key":"K","ctrl":true,"alt":true,"meta":false}"#) == fields
+    let unsupported = "Choose a supported capture key or Mouse4, Mouse5 or MiddleMouse."
+    assert refusal(r#"{"key":"k","ctrl":true,"alt":true,"shift":false}"#) == unsupported
+    assert refusal(r#"{"key":7,"ctrl":1,"alt":true,"shift":false}"#) == unsupported
+    assert refusal(r#"{"key":"K","ctrl":true,"alt":1,"shift":null}"#) == "Capture modifier alt must be true or false."
+}

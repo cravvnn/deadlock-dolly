@@ -1,0 +1,293 @@
+namespace dolly_collab
+
+/// JOIN_TIMEOUT_S is how long a room may take to answer hello.
+priv const JOIN_TIMEOUT_S: f64 = 10.0
+
+/// RETRY_LIMIT is the number of attempts to come back after the connection broke.
+priv const RETRY_LIMIT: u64 = 3
+
+/// RETRY_DELAY_S is the longest wait before the second attempt. It doubles for each one after that.
+priv const RETRY_DELAY_S: f64 = 0.25
+
+/// DROP_LIMIT is the number of broken connections within DROP_WINDOW_S after which the session gives up.
+priv const DROP_LIMIT: u64 = 5
+
+/// DROP_WINDOW_S is the time in which broken connections count.
+priv const DROP_WINDOW_S: f64 = 60.0
+
+/// start enters a room with a project, given as its keys and values. The room of an earlier failure is forgotten.
+/// A caller that hosts on the local network starts its server first, and stops it when the state is no longer connecting or connected.
+pub fn CollabSession.start(mut session: CollabSession, order: RoomOrder, project: FlatState) fails { SessionError } {
+    // Check the order.
+    if session.state() is .Connecting | .Connected { fail SessionError.InRoom }
+    let .Some(code) = normalize_room_code(order.code) else { fail SessionError.BadCode }
+    let clean = order.clone()
+    clean.code = code.clone()
+    clean.map = clamp_string(json_from_text(order.map), MAX_MAP_CHARS, "")
+
+    // The project counts as synced, so that a guest sends only what changes from here on.
+    session.room = empty_room(clean)
+    session.room.map = clean.map.clone()
+    session.room.project = project.clone()
+    session.room.synced = shared_state(project)
+    session.room.synced.items.insert(META_KEY.clone(), stage_meta(clean.map, false, warmup_s(session)))
+    session.notice = ""
+    session.open(.None)
+}
+
+/// open asks the caller for a socket.
+priv fn CollabSession.open(mut session: CollabSession, retry: Option<u64>) {
+    // The first attempt to come back is immediate.
+    let delay_s = 0.0f64
+    if retry is .Some(count) {
+        if count > 0 { delay_s = RETRY_DELAY_S }
+        for _ in 1..std.num.max(count, 1) { delay_s = delay_s * 2.0 }
+    }
+    session.connection = session.connection + 1
+    session.link = .Opening { retry }
+    session.effects.push(.Open { connection: session.connection, url: room_url(session.room.order.url, session.room.order.code), delay_s })
+}
+
+/// opened tells the session that a socket is open.
+pub fn CollabSession.opened(mut session: CollabSession, connection: u64, now: Moment) {
+    // Ignore sockets that nobody waits for any more.
+    if connection != session.connection { return }
+    let .Opening { retry } = session.link else { return }
+
+    // Only the first visit creates a room.
+    session.link = .Greeted { retry, give_up_at: now.seconds + JOIN_TIMEOUT_S }
+    let greeting = Greeting {
+        name: session.display_name.clone(),
+        passcode: session.passcode.clone(),
+        is_new: session.room.order.is_new && retry.is_none(),
+        map: session.room.order.map.clone(),
+        default_role: if session.room.order.default_role == .Viewer { .Viewer } else { .Editor },
+    }
+    send_text(mut session, greeting_message(greeting))
+}
+
+/// closed tells the session that a socket has closed, or could not open for the reason in the text.
+/// The code is the number in the close frame, or 1006 without one.
+pub fn CollabSession.closed(mut session: CollabSession, connection: u64, code: u16, reason: str, now: Moment) {
+    // Before the welcome a closed socket is a failed attempt.
+    if connection != session.connection { return }
+    if session.link is .Opening { .. } | .Greeted { .. } {
+        fail_attempt(mut session, if reason.is_empty() { "room closed the connection" } else { reason }, false)
+        return
+    }
+
+    // Some closes are final.
+    if !session.is_online() { return }
+    if code == CloseCode.Kicked.number() {
+        session.end("The host removed you from the room.")
+        return
+    }
+    if code == CloseCode.Normal.number() || code == CloseCode.GoingAway.number() {
+        session.end("The room closed.")
+        return
+    }
+
+    // Come back, unless that keeps failing soon after.
+    session.room.drops.retain { at => at >= now.seconds - DROP_WINDOW_S }
+    if session.room.drops.len() >= DROP_LIMIT {
+        session.end("Disconnected: room connection kept dropping.")
+        return
+    }
+    session.room.drops.push(now.seconds)
+    session.open(.Some(0))
+}
+
+/// fail_attempt handles an attempt to enter the room that failed. A final failure is not tried again.
+priv fn fail_attempt(mut session: CollabSession, message: str, is_final: bool) {
+    // The first visit has one attempt.
+    let retry: Option<u64> = match session.link {
+        .Opening { retry } => retry,
+        .Greeted { retry, .. } => retry,
+        _ => .None,
+    }
+    let .Some(count) = retry else {
+        session.link = .Failed
+        session.notice = message.clone()
+        return
+    }
+
+    // Coming back has several.
+    if is_final || count + 1 >= RETRY_LIMIT { session.end("Lost the room: $message") } else { session.open(.Some(count + 1)) }
+}
+
+/// leave leaves the room, if any, and says why.
+pub fn CollabSession.leave(mut session: CollabSession, notice: str) {
+    if !(session.link is .Idle | .Failed) { hang_up(mut session) }
+    session.end(notice)
+}
+
+/// hang_up closes the current socket.
+priv fn hang_up(mut session: CollabSession) { session.effects.push(.Close { connection: session.connection, code: .Normal }) }
+
+/// end forgets the room once its socket is closed.
+priv fn CollabSession.end(mut session: CollabSession, notice: str) {
+    // Give the user's own things back.
+    if session.room.mirror.is_some() { session.effects.push(.RestoreTimeline) }
+    if session.room.peer_id != 0 { session.effects.push(.UseLane { peer_id: .None }) }
+
+    // Leaving twice is harmless.
+    session.notice = if session.link == .Idle { "" } else { notice.clone() }
+    session.link = .Idle
+    session.room = empty_room(RoomOrder { mode: .Relay, url: "", code: "" })
+    session.republish()
+    session.shown_at = LONG_AGO
+}
+
+/// send_text sends a message if the socket is open.
+priv fn send_text(mut session: CollabSession, text: str) {
+    if session.link is .Greeted { .. } | .Joined { .. } { session.effects.push(.Send { connection: session.connection, text: text.clone() }) }
+}
+
+/// send_edits sends what the replica has queued. While there is no connection the messages are dropped, because joining makes the edits again.
+priv fn send_edits(mut session: CollabSession) {
+    for text in session.room.replica.take_messages() { if session.is_online() { send_text(mut session, text) } }
+}
+
+/// received takes one text frame from the room. Frames that make no sense are ignored.
+pub fn CollabSession.received(mut session: CollabSession, connection: u64, frame: str, now: Moment) {
+    // The bare words keep the connection alive.
+    if connection != session.connection || !(session.link is .Greeted { .. } | .Joined { .. }) { return }
+    if frame == "ping" { send_text(mut session, "pong") }
+    if frame == "ping" || frame == "pong" { return }
+
+    // Messages of newer rooms have unknown types.
+    let decoded = try decode_message(frame)
+    let .Ok(message) = decoded else { return }
+    let .Some(kind) = MessageType.from_name(text_field(message, "t", MAX_NAME_CHARS, "")) else { return }
+    if session.is_online() { session.handle(kind, message, now) } else { session.handle_answer(kind, message, now) }
+}
+
+/// handle_answer takes the answer to hello.
+priv fn CollabSession.handle_answer(mut session: CollabSession, kind: MessageType, message: std.json.Value, now: Moment) {
+    // The room refuses with an error.
+    if kind == .Err {
+        let code = text_field(message, "code", MAX_NAME_CHARS, "")
+        hang_up(mut session)
+        fail_attempt(mut session, join_refusal_text(code, text_field(message, "msg", MAX_FRAME_BYTES, "")), is_final_refusal(code))
+        return
+    }
+    if kind != .Welcome { return }
+
+    // A welcome without an ID or with a broken state is useless.
+    let entered = try session.enter(message, now)
+    if entered.is_err() {
+        hang_up(mut session)
+        fail_attempt(mut session, "The room sent a broken welcome.", true)
+    }
+}
+
+/// enter takes over the room from a welcome message. A malformed one changes nothing.
+priv fn CollabSession.enter(mut session: CollabSession, welcome: std.json.Value, now: Moment) fails { ProtocolError } {
+    // Read the room.
+    let peer_id = uid_field(welcome, "peer_id")
+    let .Some(role) = role_field(welcome, "role") else { fail bad_request("welcome needs a role") }
+    let .Some(state) = json_field(welcome, "state") else { fail bad_request("welcome needs a state") }
+    if peer_id == 0 { fail bad_request("welcome needs a peer ID") }
+    session.room.replica.join(session.room.peer_id, peer_id, role, state, now.wall_ms)?
+
+    // Take over what it says.
+    let is_return = session.link is .Greeted { retry: .Some(_), .. }
+    session.link = .Joined { ping_at: now.seconds + PING_INTERVAL_MS.to_f64() / 1000.0 }
+    session.room.peer_id = peer_id
+    session.room.role = role
+
+    // Take over the rest, which may be missing.
+    session.room.default_role = role_field(welcome, "default_role").unwrap_or(.Editor)
+    let map = text_field(welcome, "map", MAX_MAP_CHARS, "")
+    if !map.is_empty() { session.room.map = move map }
+    if json_field(welcome, "peers") is .Some(rows) { session.room.peers = peers_from_json(rows, session.room.peers) }
+    if json_field(welcome, "locks") is .Some(rows) { session.room.locks = locks_from_json(rows) }
+
+    // A new room starts with the project. In any other the project follows the room, so compare all of it.
+    if session.room.order.is_new && !is_return {
+        let refused = session.room.replica.seed(session.room.synced, now.wall_ms)
+        report_large(mut session, refused)
+    }
+    touch_keys(mut session.room.replica, session.room.synced.keys())
+    send_edits(mut session)
+
+    // The room forgot the lock and the presence of the old connection.
+    if session.room.drag is .Some(drag) {
+        if role.can_write() { send_request(mut session, lock_message(drag.uid, true)) }
+    }
+    session.room.sent = .None
+    session.room.sent_at = LONG_AGO
+
+    // Send the user's timeline under the new ID.
+    session.effects.push(.UseLane { peer_id: .Some(peer_id) })
+    if !is_return {
+        session.notice = "${if session.room.order.is_new { "Hosting" } else { "Joined" }} $ROOM_CODE_PREFIX${session.room.order.code}"
+    }
+    session.flush(now)
+}
+
+/// handle takes a message of the room that the session is in.
+priv fn CollabSession.handle(mut session: CollabSession, kind: MessageType, message: std.json.Value, now: Moment) {
+    match kind {
+        // A malformed edit changes nothing.
+        .Op | .Snapshot => {
+            let merged = try session.room.replica.merge_message(kind, message, now.wall_ms)
+            if merged is .Err(error) { session.notice = "Ignored a broken edit from the room: ${error.message}" }
+        },
+        .Pong => session.room.replica.confirm(message, now.wall_ms),
+        .Err => {
+            session.room.replica.refuse(message, now.wall_ms)
+            session.notice = refusal_text(text_field(message, "code", MAX_NAME_CHARS, ""), text_field(message, "msg", MAX_FRAME_BYTES, ""))
+        },
+        .Presence => {
+            let from = uid_field(message, "from")
+            let found = session.room.peers.find_index { peer => peer.peer_id == from }
+            if found is .Some(index) { session.room.peers[index].presence = presence_from_json(message) }
+        },
+        .Locks => if json_field(message, "locks") is .Some(rows) { session.room.locks = locks_from_json(rows) },
+        .Peers => session.handle_peers(message),
+        .Summon => session.handle_summon(message),
+        .Kicked => {
+            hang_up(mut session)
+            session.end("The host removed you from the room.")
+        },
+        _ => {},
+    }
+}
+
+/// handle_peers takes a new list of peers, which may give the local one another role.
+priv fn CollabSession.handle_peers(mut session: CollabSession, message: std.json.Value) {
+    // Take over the list.
+    if json_field(message, "peers") is .Some(rows) { session.room.peers = peers_from_json(rows, session.room.peers) }
+    if role_field(message, "default_role") is .Some(role) { session.room.default_role = role }
+    let .Some(local) = session.peer(session.room.peer_id) else { return }
+    if local.role == session.room.role { return }
+
+    // A viewer who may edit now has a timeline to send.
+    session.room.role = local.role
+    if local.role.can_write() {
+        session.room.is_pending = true
+        session.room.synced_at = LONG_AGO
+    } else if session.room.drag.is_some() {
+        // The room has released the lock.
+        session.room.drag = .None
+        session.room.activity = "Idle"
+    }
+}
+
+/// handle_summon moves the camera to the host's.
+priv fn CollabSession.handle_summon(mut session: CollabSession, message: std.json.Value) {
+    // Following would move it away again.
+    let .Some(member) = json_field(message, "pose") else { return }
+    let .Some(pose) = pose_from_json(member) else { return }
+    session.room.follow_peer_id = 0
+    move_camera(mut session, pose, true)
+    let name = text_field(message, "name", MAX_NAME_CHARS, "")
+    session.notice = "${if name.is_empty() { "The host" } else { name }} summoned everyone to their view."
+}
+
+/// send_request sends a message whose refusal the replica must not mistake for one of an edit.
+priv fn send_request(mut session: CollabSession, text: str) {
+    session.room.replica.request(text, [])
+    send_edits(mut session)
+}

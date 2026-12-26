@@ -1,0 +1,274 @@
+namespace dolly_core.controller
+
+/// ParityRun is a list of actions in one game. The game runs once without a failure and then once for each call, which fails.
+@derive(Eq)
+priv struct ParityRun {
+    /// setup is the game.
+    setup: Setup = Setup {},
+    /// steps are the actions with their values.
+    steps: Vec<str>,
+    /// runs is how often it runs.
+    runs: u64,
+    /// digest is the FNV-1a hash of everything that the Python app does in those runs.
+    digest: u64,
+}
+
+/// Rig is the controller with a fake game.
+priv struct Rig {
+    /// game is the game.
+    game: FakeGame,
+    /// layers are the layer modes.
+    layers: LayerModes = LayerModes {},
+    /// matte are the matte settings.
+    matte: MatteSettings = MatteSettings {},
+    /// scale is the render scale.
+    scale: RenderScale = RenderScale {},
+    /// timing is the export timing.
+    timing: ExportTiming = ExportTiming {},
+    /// readback belongs to the paused flight.
+    readback: Readback = Readback {},
+    /// warmup is the replay warmup.
+    warmup: ReplayWarmup = ReplayWarmup {},
+    /// ui is the handoff.
+    ui: GameUi = GameUi {},
+}
+
+/// session_of reads a session, or none from "-".
+priv fn session_of(text: str) -> Option<u64> { if text == "-" { .None } else { .Some(whole(text).to_u64()) } }
+
+/// speed_of reads a speed, or none from "-".
+priv fn speed_of(text: str) -> Option<f64> { if text == "-" { .None } else { .Some(real(text)) } }
+
+/// export_step does an action of an export.
+priv fn export_step(mut rig: Rig, w: [str]) -> str fails { GameFault } {
+    match w[0] {
+        "apply" => {
+            let layer = rig.layers.apply(mut rig.game, layer_mode(w[1])?)?
+            return "${std.text.join(layer.hidden, ",")}/${std.text.join(layer.classes, ",")}"
+        },
+        "reset" => { rig.layers.reset(mut rig.game, session_of(w[1]))? },
+        "note" => { rig.layers.note_hidden(std.text.split(w[1], ",")) },
+        "show" => {
+            let result = rig.layers.show_classes(mut rig.game, std.text.split(w[1], ","))
+            return "${std.text.join(result.remaining, ",")}/${std.text.join(result.problems, ",")}"
+        },
+        "matte" => { if w[1] == "1" { rig.matte.begin(mut rig.game)? } else { rig.matte.end(mut rig.game)? } },
+        "scale" => { if w[1] == "1" { rig.scale.pin(mut rig.game)? } else { rig.scale.restore(mut rig.game)? } },
+        "begin" => {
+            let (sub_steps, samples) = (whole(w[3]).to_u32(), whole(w[4]).to_u32())
+            let rate = ExportRate { fps: whole(w[1]).to_u32(), speed: real(w[2]), sub_steps, samples, slowest: speed_of(w[5]) }
+            let is_new = !rig.timing.is_active()
+            rig.timing.begin(mut rig.game, rate)?
+            return if is_new { rate.message() } else { "" }
+        },
+        "restore" => { rig.timing.restore(mut rig.game)? },
+        "suspend" => { rig.timing.suspend(mut rig.game, w[1] == "1")? },
+        "resume" => { rig.timing.resume(mut rig.game, speed_of(w[1]))? },
+        "up" => { rig.game.setup.drop_at = 0 },
+        _ => { rig.game.setup.stuck = "" },
+    }
+    ""
+}
+
+/// export_state writes the state of an export.
+priv fn export_state(rig: Rig) -> str {
+    let hidden = if rig.layers.hidden is .Some(names) { "[${std.text.join(names, ",")}]" } else { "-" }
+    let clean = if rig.layers.clean_session is .Some(session) { "$session" } else { "-" }
+    let phase = if rig.timing.state is .Some(state) {
+        match state.phase {
+            .Pending => "p",
+            .Running => "a",
+            .Suspended => "s",
+            .Restoring(was_suspended) => "r${flag(was_suspended)}",
+        }
+    } else { "-" }
+    let ends = "${flag(rig.matte.is_active())} ${flag(rig.scale.is_pinned())} $phase ${flag(rig.timing.owns_speed)} ${rig.timing.stage_rate()}"
+    "~ $hidden $clean $ends"
+}
+
+/// flight_step does an action of a paused flight.
+priv fn flight_step(mut rig: Rig, w: [str]) -> str fails { GameFault } {
+    // Move once.
+    if w[0] == "up" {
+        rig.game.setup.stop_at = 0
+        return ""
+    }
+    if w[0] == "nudge" {
+        return pose_text(nudge_camera(mut rig.game, mut rig.readback, motion_of(w[1]), real(w[2]), FlightSpeed { units: real(w[3]), degrees: real(w[4]) })?)
+    }
+
+    // Fly to the end.
+    let options = FlightOptions { speed: FlightSpeed { units: real(w[1]), degrees: real(w[2]) }, rate: whole(w[3]).to_u32() }
+    let .Some(flight) = start_paused_flight(mut rig.game, options)? else { return "native" }
+    while flight.step(mut rig.game) is .Some(seconds) { rig.game.wait_seconds(seconds) }
+    rig.readback = flight.readback
+    "${flight.updates} ${four(flight.elapsed)} ${four(flight.updates_per_second())} ${flight.end_message() ?? ""}"
+}
+
+/// sample_text writes a report of the plugin.
+priv fn sample_text(sample: Option<PauseSample>) -> str { if sample is .Some(s) { "${s.tick}:${flag(s.is_paused)}:${s.frame}" } else { "-" } }
+
+/// watch_text writes what the plugin reported.
+priv fn watch_text(watch: PauseWatch) -> str {
+    let ahead = "${watch.ahead_samples} ${sample_text(watch.first_ahead)} ${sample_text(watch.last_ahead)}"
+    let console = if watch.console_tick is .Some(tick) { "$tick" } else { "-" }
+    "${watch.samples} ${sample_text(watch.first)} ${sample_text(watch.last)} $ahead $console ${sample_text(watch.after_console)}"
+}
+
+/// outcome_text writes how a warmup ended.
+priv fn outcome_text(report: WarmupReport) -> str {
+    match report.outcome {
+        .Unfinished => " unfinished",
+        .Skipped(reason) => " ${reason.name()}",
+        .Settled(s) => {
+            let seconds = std.text.fmt_f64_fixed_ties_even(s.simulated_seconds, 6)
+            let proof = "${s.pause.fresh_frames} ${s.pause.first_frame} ${s.pause.last_frame}"
+            " ${s.lead_tick} ${s.server_tick} $seconds $proof ${watch_text(report.watch)}"
+        },
+    }
+}
+
+/// warmup_step does an action of a warmup.
+priv fn warmup_step(mut rig: Rig, w: [str]) -> str fails { GameFault } {
+    let setup = rig.game.setup.clone()
+    let clock = ShotClock { start_tick: setup.start_tick, tick_rate: 64.0, duration: setup.duration, warmup_seconds: setup.warmup }
+    if w[0] == "time" {
+        rig.game.tick = whole(w[1])
+        return ""
+    }
+    if w[0] == "warm" {
+        let is_done = rig.warmup.warm(mut rig.game, clock, real(w[1]), whole(w[2]), w[3] == "1")?
+        return "${flag(is_done)}${outcome_text(rig.warmup.report)}"
+    }
+    let .Some(place) = rig.warmup.jump_and_warm(mut rig.game, clock, real(w[1]))? else { return "-" }
+    let moved = if place.boundary is .Some(packet) { " ${packet.requested} ${packet.actual}" } else { "" }
+    "${place.tick}$moved${outcome_text(rig.warmup.report)}"
+}
+
+/// warmup_state writes the state of a warmup.
+priv fn warmup_state(rig: Rig) -> str { "~ ${flag(rig.warmup.is_active)} ${rig.game.seek.tick ?? -1} ${watch_text(rig.warmup.report.watch)}" }
+
+/// ui_step does an action of the handoff.
+priv fn ui_step(mut rig: Rig, w: [str]) -> str fails { GameFault } {
+    match w[0] {
+        "toggle" => {
+            let wish: Option<bool> = if w[1] == "?" { .None } else { .Some(w[1] == "1") }
+            let side = rig.ui.toggle(mut rig.game, wish, w[2] == "1", w[3] == "1")?
+            return if side == .Hero { "H" } else { side.message() ?? "" }
+        },
+        "restore" => { return rig.ui.restore(mut rig.game).message() ?? "" },
+        "detach" => {
+            rig.ui.detach_view(mut rig.game)?
+            rig.game.owns_camera = true
+        },
+        "release" => { rig.game.owns_camera = false },
+        "held" => { return flag(rig.ui.is_panel_held(mut rig.game, w[1] == "1")?) },
+        "show" => { rig.game.shown = whole(w[1]).to_u32() },
+        "set" => { for row in mut rig.game.cvars { if row.0 == w[1] { row.1 = real(w[2]) } } },
+        _ => {
+            rig.game.setup.stuck = ""
+            rig.game.fail_at = 0
+        },
+    }
+    ""
+}
+
+/// ui_state writes the state of the handoff.
+priv fn ui_state(rig: Rig) -> str {
+    let saved: Vec<str> = ["${setting.name()}=${numeric(value) ?? "?"}" for (setting, value) in rig.ui.saved.rows]
+    let hero = if rig.ui.hero is .Some(known) { known.model_path.clone() } else { "-" }
+    "~ ${std.text.join(saved, " ")} $hero ${flag(rig.ui.is_visible)}"
+}
+
+/// RunKind is the part of the controller that a table tests.
+@derive(Copy, Eq)
+priv enum RunKind {
+    /// Export is an export.
+    Export,
+    /// Flight is a paused flight.
+    Flight,
+    /// Warmup is a replay warmup.
+    Warmup,
+    /// Ui is the handoff.
+    Ui,
+}
+
+/// state_text writes the state of a part.
+priv fn state_text(kind: RunKind, rig: Rig) -> str {
+    match kind {
+        .Export => export_state(rig),
+        .Flight => "~ ${pose_text(rig.game.pose)}",
+        .Warmup => warmup_state(rig),
+        .Ui => ui_state(rig),
+    }
+}
+
+/// hash_line adds a line to an FNV-1a hash.
+priv fn hash_line(hash: u64, line: str) -> u64 {
+    let out = hash
+    for byte in std.bytes.of_str(line) { out = (out ^ byte.to_u64()).wrapping_mul(0x100_0000_01b3) }
+    (out ^ 10).wrapping_mul(0x100_0000_01b3)
+}
+
+/// replay runs the actions of each fourth row from the given one, and compares what Dolly does with the Python app.
+/// Each test runs only a part of a table, because the VM engine limits the memory of a test.
+priv fn replay(kind: RunKind, rows: [ParityRun], part: u64) {
+    for at in 0..rows.len() {
+        if at % 4 != part { continue }
+        let row = rows[at]
+        let hash: u64 = 0xcbf29ce484222325
+        for fail_at in 0..row.runs {
+            let rig = Rig { game: fake_game(row.setup, fail_at) }
+            rig.ui.is_visible = row.setup.visible
+            for action in row.steps {
+                let w = words(action)
+                let result: Result<str, GameFault> = match kind {
+                    .Export => try export_step(mut rig, w),
+                    .Flight => try flight_step(mut rig, w),
+                    .Warmup => try warmup_step(mut rig, w),
+                    .Ui => try ui_step(mut rig, w),
+                }
+                let text = match result {
+                    .Ok(answer) => "= $answer",
+                    .Err(fault) => "! ${fault.message}",
+                }
+                rig.game.log.push(text)
+                rig.game.log.push(state_text(kind, rig))
+            }
+            for line in rig.game.log { hash = hash_line(hash, line) }
+        }
+        assert (at, hash) == (at, row.digest)
+    }
+}
+
+test "an export matches the Python app at each failure, part 1" { replay(.Export, EXPORT_RUNS, 0) }
+
+test "an export matches the Python app at each failure, part 2" { replay(.Export, EXPORT_RUNS, 1) }
+
+test "an export matches the Python app at each failure, part 3" { replay(.Export, EXPORT_RUNS, 2) }
+
+test "an export matches the Python app at each failure, part 4" { replay(.Export, EXPORT_RUNS, 3) }
+
+test "a paused flight matches the Python app at each failure, part 1" { replay(.Flight, FLIGHT_RUNS, 0) }
+
+test "a paused flight matches the Python app at each failure, part 2" { replay(.Flight, FLIGHT_RUNS, 1) }
+
+test "a paused flight matches the Python app at each failure, part 3" { replay(.Flight, FLIGHT_RUNS, 2) }
+
+test "a paused flight matches the Python app at each failure, part 4" { replay(.Flight, FLIGHT_RUNS, 3) }
+
+test "a warmup matches the Python app at each failure, part 1" { replay(.Warmup, WARMUP_RUNS, 0) }
+
+test "a warmup matches the Python app at each failure, part 2" { replay(.Warmup, WARMUP_RUNS, 1) }
+
+test "a warmup matches the Python app at each failure, part 3" { replay(.Warmup, WARMUP_RUNS, 2) }
+
+test "a warmup matches the Python app at each failure, part 4" { replay(.Warmup, WARMUP_RUNS, 3) }
+
+test "the handoff of the game UI matches the Python app at each failure, part 1" { replay(.Ui, UI_RUNS, 0) }
+
+test "the handoff of the game UI matches the Python app at each failure, part 2" { replay(.Ui, UI_RUNS, 1) }
+
+test "the handoff of the game UI matches the Python app at each failure, part 3" { replay(.Ui, UI_RUNS, 2) }
+
+test "the handoff of the game UI matches the Python app at each failure, part 4" { replay(.Ui, UI_RUNS, 3) }

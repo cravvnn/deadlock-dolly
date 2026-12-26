@@ -1,0 +1,55 @@
+namespace dolly_media.blender_map.env
+
+/// GLOW_EFFECTS are parts of the names of the effects that glow around a lamp.
+priv const GLOW_EFFECTS: [str; 5] = [
+    "street_light_glow_01", "street_light_glow_02", "broken_winter_glow", "factory_pollution_glow_01", "storm_glow_01",
+]
+
+/// PROBE_CLASSES are the kinds of places with a picture for reflections.
+priv const PROBE_CLASSES: [str; 4] = ["env_combined_light_probe_volume", "env_light_probe_volume", "env_cubemap_box", "env_cubemap"]
+
+/// BOX_MINS is the lowest corner of a box without a size of its own.
+priv const BOX_MINS: [f64; 3] = [-256.0, -256.0, -256.0]
+
+/// BOX_MAXS is the highest corner of a box without a size of its own.
+priv const BOX_MAXS: [f64; 3] = [256.0, 256.0, 256.0]
+
+/// read_fog returns a box with fog, or none if its fog is too thin to see.
+priv fn read_fog(entity: Entity) -> Option<dolly_media.blender.MapFog> {
+    let strength = entity.number("fogstrength", 0.0)
+    if entity.is_disabled() || strength <= 0.001 { return .None }
+    .Some(dolly_media.blender.MapFog {
+        name: entity.text("targetname"), origin: entity.vector("origin", [0.0, 0.0, 0.0]), angles: entity.vector("angles", [0.0, 0.0, 0.0]),
+        box_mins: entity.vector("box_mins", BOX_MINS), box_maxs: entity.vector("box_maxs", BOX_MAXS), strength,
+        tint: parse_linear_color(entity.text("tintcolor"), [1.0, 1.0, 1.0]), has_tint: entity.has_flag("overridetintcolor", false),
+        shape: entity.whole(["shape"], 0.0), falloff: std.num.max(0.1, entity.number("falloffexponent", 1.0)),
+    })
+}
+
+/// read_glow returns a glowing picture, or none for another effect.
+priv fn read_glow(entity: Entity) -> Option<dolly_media.blender.MapGlow> {
+    // Keep the effects that belong to a lamp.
+    if entity.is_disabled() || !entity.has_flag("start_active", true) { return .None }
+    let path = std.text.lower(entity.text("effect_name")).replace("\"", "")
+    if (!GLOW_EFFECTS.any({ name => path.contains(name) })) { return .None }
+    let start = std.text.rskip_bytes(path, path.len(), { b => b != '/' })
+    let effect = std.text.trim(path[start..]).clone()
+
+    // A black glow gets a pale blue.
+    let raw = entity.vector("tint_cp_color", [180.0, 200.0, 235.0])
+    let tint: [f64; 3] = [std.num.clamp(raw[0] / 255.0, 0.0, 1.0), std.num.clamp(raw[1] / 255.0, 0.0, 1.0), std.num.clamp(raw[2] / 255.0, 0.0, 1.0)]
+    if tint[0] <= 0.01 && tint[1] <= 0.01 && tint[2] <= 0.01 { tint = [0.6, 0.7, 0.9] }
+    let is_beam = effect.contains("street_light_glow_01")
+    .Some(dolly_media.blender.MapGlow { effect, origin: entity.vector("origin", [0.0, 0.0, 0.0]), tint, is_beam })
+}
+
+/// read_probe returns a place with a picture, or none if it has no number.
+priv fn read_probe(entity: Entity) -> Option<dolly_media.blender.MapProbe> {
+    let index = entity.whole(["array_index"], -1.0)
+    if index < 0 { return .None }
+    .Some(dolly_media.blender.MapProbe {
+        index, origin: entity.vector("origin", [0.0, 0.0, 0.0]), indoor_level: entity.whole(["indoor_outdoor_level"], 0.0),
+        box_mins: entity.vector("box_mins", BOX_MINS), box_maxs: entity.vector("box_maxs", BOX_MAXS),
+        edge_fades: entity.vector("edge_fade_dists", [0.0, 0.0, 0.0]), angles: entity.vector("angles", [0.0, 0.0, 0.0]),
+    })
+}

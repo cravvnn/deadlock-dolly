@@ -1,0 +1,84 @@
+namespace dolly_replay.to_stage
+
+/// FULL is a record with every member, as Python writes it.
+priv const FULL: [str; 3] = [
+    "{'version':1,'source_demo':'a.dem','source_tick':5,'source_map':'street_test','stage_map':'dl_hideout','match_time_s':3.5,",
+    "'heroes':[{'uid':1,'slot':0,'hero_id':6,'hero_name':'Abrams','model_path':'m','team':2}],'bone_strips_attached':true,'source_start_tick':4,",
+    "'source_end_tick':9,'camera_source':'live_f9','scene_entities':[{'uid':2,'entity_slot':9,'kind':'walker','name':'Walker','model_path':'w'}]}",
+]
+
+/// full returns the text of the full record.
+priv fn full() -> str { std.text.join(FULL[..].to_vec(), "") }
+
+/// verdict returns the message for a refused record, or "fine".
+priv fn verdict(text: str) -> str {
+    let read = try ReplayMoment.from_json(json(text))
+    if read is .Err(error) { error.message.clone() } else { "fine" }
+}
+
+test "a full record survives a round trip" {
+    let .Some(moment) = ReplayMoment.from_json(json(full()))? else { fail refused("nothing read") }
+    assert moment.to_json().encode() == json(full()).encode()
+    assert moment.source_end_tick == .Some(9) && moment.heroes[0].hero_id == HeroId.Number(6) && moment.has_bone_strips
+}
+
+test "a record without members has defaults, and nothing gives none" {
+    assert ReplayMoment.from_json(json("{}"))? == .None && ReplayMoment.from_json(.Null)? == .None
+    assert ReplayMoment.from_json(json("{'version':1}"))? == .Some(ReplayMoment {})
+    let empty = "{'version':1,'scene_entities':[],'heroes':[{}]}"
+    assert ReplayMoment.from_json(json(empty))? == .Some(ReplayMoment { heroes: [HeroRecord {}], scene_entities: .Some([]) })
+}
+
+test "every broken rule has the message of Python" {
+    // Each case replaces one part of the full record.
+    let cases: Vec<(str, str, str)> = [
+        ("'version':1", "'version':2", "version must be 1"), ("'version':1", "'version':true", "version must be 1"),
+        ("'version':1", "'version':1.0", "version must be 1"),
+        ("'a.dem'", "5", "source_demo must be text"), ("a.dem", "é".repeat(513), "source_demo must be text"),
+        ("a.dem", "a\\u0000", "source_demo must be text"),
+        ("'source_tick':5", "'source_tick':-1", "source_tick must be a nonnegative integer"),
+        ("'source_tick':5", "'source_tick':5.0", "source_tick must be a nonnegative integer"),
+        ("street_test", "m".repeat(129), "source_map must be text"), (":3.5", ":-0.5", "match_time_s must be nonnegative"),
+        (":3.5", ":'x'", "match_time_s must be nonnegative"),
+        (":3.5", ":1e999", "match_time_s must be nonnegative"), ("attached':true", "attached':1", "bone_strips_attached must be true or false"),
+        ("'uid':1", "'uid':-1", "hero 0 uid is invalid"), ("'uid':1", "'uid':4294967296", "hero 0 uid is invalid"),
+        ("'slot':0", "'slot':-1", "hero 0 slot is invalid"),
+        ("'team':2", "'team':'2'", "hero 0 team is invalid"),
+        ("'hero_id':6", "'hero_id':null", "hero 0 hero_id is invalid"),
+        ("'Abrams'", "null", "hero 0 name and model_path must be text"),
+        ("'source_start_tick':4", "'source_start_tick':-4", "source_start_tick must be a nonnegative integer"),
+        ("'source_end_tick':9", "'source_end_tick':true", "source_end_tick must be a nonnegative integer"),
+        ("live_f9", "handheld", "camera_source must be live_f9, campath, or static"), ("'uid':2", "'uid':null", "scene_entity 0 uid is invalid"),
+        ("'entity_slot':9", "'entity_slot':-9", "scene_entity 0 entity_slot is invalid"),
+    ]
+    let wrong: Vec<str> = []
+    for (old, new, message) in cases {
+        if !full().contains(old) { wrong.push("missing: $old") }
+        let got = verdict(full().replace(old, new))
+        if got != "Replay moment $message" { wrong.push("$old: $got") }
+    }
+    assert std.text.join(wrong, "; ") == ""
+
+    // These cases do not fit the pattern.
+    assert verdict("5") == "Replay moment metadata must be a JSON object"
+    assert verdict("{'zz':1,'version':1,'aa':2}") == "Replay moment has unknown fields: aa, zz"
+    assert verdict(full().replace("dl_hideout", "dl_street")) == "Stage mode supports dl_hideout and dl_midtown."
+    assert verdict("{'heroes':[5]}") == "Replay moment hero 0 must be an object"
+    assert verdict("{'scene_entities':{}}") == "Replay moment scene_entities must be a list of at most 64 records"
+}
+
+test "a record holds at most 64 heroes and cuts long names" {
+    let list = "{}${",{}".repeat(63)}"
+    assert verdict("{'heroes':[$list]}") == "fine"
+    assert verdict("{'heroes':[$list,{}]}") == "Replay moment heroes must be a list of at most 64 records"
+    let long = full().replace("Abrams", "é".repeat(65)).replace("'walker'", "'${"k".repeat(33)}'")
+    let .Some(moment) = ReplayMoment.from_json(json(long))? else { fail refused("nothing read") }
+    assert moment.heroes[0].hero_name == "é".repeat(64)
+    let entities = moment.scene_entities ?? []
+    assert entities.len() == 1 && entities[0].kind == "k".repeat(32)
+}
+
+test "the limits themselves are fine" {
+    assert verdict(full().replace("a.dem", "é".repeat(512))) == "fine" && verdict(full().replace("street_test", "m".repeat(128))) == "fine"
+    assert verdict(full().replace("'uid':1", "'uid':4294967295")) == "fine" && verdict(full().replace(":3.5", ":0")) == "fine"
+}

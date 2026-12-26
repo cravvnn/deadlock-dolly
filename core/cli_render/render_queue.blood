@@ -1,0 +1,17 @@
+namespace dolly_core.cli_render
+
+/// RenderQueue is a list of shots that passed every check.
+@derive(Eq)
+pub struct RenderQueue {
+    /// source is the path of the queue's file, or "cli" for shots from the command line.
+    pub source: str,
+    /// items are the shots in order.
+    pub items: Vec<QueueItem>,
+}
+
+/// enabled_count returns the number of items to render.
+pub fn RenderQueue.enabled_count(queue: RenderQueue) -> u64 {
+    let count: u64 = 0
+    for item in queue.items { if item.enabled { count += 1 } }
+    count
+}

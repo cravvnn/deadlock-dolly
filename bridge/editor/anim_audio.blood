@@ -1,0 +1,176 @@
+namespace dolly_bridge
+
+/// PEAK_ROWS is the number of steps in the timeline's small waveform.
+priv const PEAK_ROWS: u64 = 256
+/// BEAT_ROWS is the number of beats that the timeline can show.
+priv const BEAT_ROWS: u64 = 256
+/// MARKER_ROWS is the number of markers that the timeline can show.
+priv const MARKER_ROWS: u64 = 64
+/// FACE_ROWS is the number of steps in the bar of face movement.
+priv const FACE_ROWS: u64 = 128
+/// LAST_BEAT is the last timeline second at which a beat is sent.
+priv const LAST_BEAT: f64 = 4200.0
+/// ANIM_AUDIO_BYTES is the size of the timeline's audio message.
+pub const ANIM_AUDIO_BYTES: u64 = 3312
+
+/// push_levels appends levels from 0 to 1 as bytes and fills the rest of the field with zeros. A level that is not finite becomes zero.
+priv fn push_levels(mut out: Block, levels: [f64], size: u64) {
+    let bytes: Vec<u8> = []
+    for index in 0..std.num.min(levels.len(), size) { bytes.push((fit(levels[index], 0.0, 1.0, 0.0) * 255.0).round_ties_even().to_u8()) }
+    out.field(bytes, size)
+}
+
+/// AudioMarker is a named point on the timeline.
+@derive(Eq)
+pub struct AudioMarker {
+    /// time is the timeline second.
+    pub time: f64,
+    /// label is the marker's name.
+    pub label: str,
+}
+
+/// MusicFile is the audio file that a timeline plays.
+pub struct MusicFile {
+    /// name is what the timeline calls it.
+    pub name: str,
+    /// duration is its length in seconds.
+    pub duration: f64,
+    /// gain_db is the change in loudness in decibels.
+    pub gain_db: f64 = 0.0,
+    /// bpm is the number of beats in a minute, or zero when unknown.
+    pub bpm: f64 = 0.0,
+    /// peaks lists the loudness from 0 to 1 at even steps.
+    pub peaks: Vec<f64> = [],
+    /// beats lists the seconds of the file at which a beat falls.
+    pub beats: Vec<f64> = [],
+}
+
+/// MusicTrack is the timeline's music.
+pub struct MusicTrack {
+    /// file is the audio file, which a track with only markers lacks.
+    pub file: Option<MusicFile> = .None,
+    /// offset is the timeline second at which the file starts.
+    pub offset: f64 = 0.0,
+    /// is_muted silences the music.
+    pub is_muted: bool = false,
+    /// snaps_to_beats moves keys to the nearest beat.
+    pub snaps_to_beats: bool = false,
+    /// is_exported adds the music to exported videos.
+    pub is_exported: bool = false,
+    /// markers lists the named points.
+    pub markers: Vec<AudioMarker> = [],
+}
+
+/// AnimAudio is what the timeline shows and asks about audio.
+pub struct AnimAudio {
+    /// track is the music, if there is any.
+    pub track: Option<MusicTrack> = .None,
+    /// face_peaks lists the amount of face movement from 0 to 1 at even steps.
+    pub face_peaks: Vec<f64> = [],
+    /// is_capturing_face is true while face capture is open.
+    pub is_capturing_face: bool = false,
+    /// is_recording_face is true while face capture records.
+    pub is_recording_face: bool = false,
+    /// play_request grows when Dolly asks the timeline to play or stop.
+    pub play_request: u32 = 0,
+    /// wants_play is true when the request is to play.
+    pub wants_play: bool = false,
+}
+
+/// timeline_beats returns the seconds of the timeline at which a beat falls, to a tenth of a millisecond.
+priv fn timeline_beats(file: MusicFile, offset: f64) -> Vec<f64> {
+    let beats: Vec<f64> = []
+    for beat in file.beats {
+        let time = beat + offset
+        let rounded = if time.is_finite() { round_decimals(time, 4) } else { time }
+        if rounded >= 0.0 && rounded <= LAST_BEAT && beats.len() < BEAT_ROWS { beats.push(rounded) }
+    }
+    beats
+}
+
+/// pack returns the message with the timeline's audio.
+pub fn AnimAudio.pack(audio: AnimAudio, sequence: u32) -> Vec<u8> fails { BridgeError } {
+    // Fill in what is missing.
+    let silence = MusicFile { name: "", duration: 0.0 }
+    let no_track = MusicTrack {}
+    let track = if audio.track is .Some(known) { known } else { no_track }
+    let file = if track.file is .Some(known) { known } else { silence }
+    let beats = timeline_beats(file, track.offset)
+
+    // Collect the switches.
+    let face = audio.face_peaks.view_of()[0..std.num.min(audio.face_peaks.len(), FACE_ROWS)]
+    let has_face = face.any({ level => level > 0.02 })
+    let switches = flag(track.file.is_some(), 1) | flag(track.is_muted, 2) | flag(track.snaps_to_beats, 4) | flag(track.is_exported, 8)
+    let capture = flag(has_face, 16) | flag(audio.is_capturing_face, 32) | flag(audio.is_recording_face, 64) | flag(audio.wants_play, 128)
+
+    // Write the numbers and the counts.
+    let out = new_block("DLYAUD01")
+    let marker_count = std.num.min(track.markers.len(), MARKER_ROWS)
+    out.words([sequence, 1, switches | capture, audio.play_request])
+    out.floats([file.duration, track.offset, file.gain_db, file.bpm])?
+    out.half(std.num.min(file.peaks.len(), PEAK_ROWS).to_u16())
+    out.half(beats.len().to_u16())
+    out.half(marker_count.to_u16())
+    out.half(if has_face { face.len().to_u16() } else { 0 })
+
+    // Write the name, the waveforms, the beats, and the markers.
+    out.text(file.name, 64)
+    push_levels(mut out, file.peaks, PEAK_ROWS)
+    push_levels(mut out, face[0..if has_face { face.len() } else { 0 }], FACE_ROWS)
+    out.floats(beats)?
+    out.fill(ANIM_AUDIO_BYTES - MARKER_ROWS * 28)
+    for index in 0..marker_count {
+        out.float(track.markers[index].time)?
+        out.text(track.markers[index].label, 24)
+    }
+    out.fill(ANIM_AUDIO_BYTES)
+    out.finish()
+}
+
+/// AnimAudioReport is the content of an audio message, for tests and diagnostics.
+@derive(Eq)
+pub struct AnimAudioReport {
+    /// sequence is the message's sequence.
+    pub sequence: u32,
+    /// flags holds the switches as bits.
+    pub flags: u32,
+    /// play_request is the number of the latest request to play or stop.
+    pub play_request: u32,
+    /// numbers holds the duration, the offset, the change in loudness, and the beats in a minute.
+    pub numbers: Vec<f64>,
+    /// name is the name of the music.
+    pub name: str,
+    /// peaks lists the loudness from 0 to 255.
+    pub peaks: Vec<u8>,
+    /// beats lists the timeline seconds at which a beat falls.
+    pub beats: Vec<f64>,
+    /// markers lists the named points.
+    pub markers: Vec<AudioMarker>,
+    /// face_peaks lists the amount of face movement from 0 to 255.
+    pub face_peaks: Vec<u8>,
+}
+
+/// bytes_at returns up to `limit` bytes of a field.
+priv fn bytes_at(data: [u8], at: u64, count: u32, limit: u64) -> Vec<u8> { [data[at + index] for index in 0..std.num.min(count.to_u64(), limit)] }
+
+/// parse_anim_audio reads an audio message.
+pub fn parse_anim_audio(data: [u8]) -> AnimAudioReport fails { BridgeError } {
+    // Check that this version knows the format.
+    if data.len() < ANIM_AUDIO_BYTES || !has_magic(data, "DLYAUD01") || word_at(data, 12) != 1 { fail refused("Invalid DLYAUD01 message") }
+
+    // Read the rows in use.
+    let beat_count = std.num.min(half_at(data, 42).to_u64(), BEAT_ROWS)
+    let markers: Vec<AudioMarker> = []
+    for row in 0..std.num.min(half_at(data, 44).to_u64(), MARKER_ROWS) {
+        let at = 1520 + row * 28
+        markers.push(AudioMarker { time: float_at(data, at), label: text_at(data, at + 4, 24) })
+    }
+
+    // Read the rest.
+    AnimAudioReport {
+        sequence: word_at(data, 8), flags: word_at(data, 16), play_request: word_at(data, 20), numbers: [float_at(data, 24 + index * 4) for index in 0..4],
+        name: text_at(data, 48, 64), peaks: bytes_at(data, 112, half_at(data, 40), PEAK_ROWS),
+        beats: [float_at(data, 496 + index * 4) for index in 0..beat_count], markers: move markers,
+        face_peaks: bytes_at(data, 368, half_at(data, 46), FACE_ROWS),
+    }
+}

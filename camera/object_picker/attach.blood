@@ -1,0 +1,94 @@
+namespace dolly_camera.object_picker
+
+/// TimelineCleanup is what the caller has to do to the animation timeline after an edit, before it shows the new stage.
+@derive(Copy, Eq)
+pub enum TimelineCleanup {
+    /// Keep changes nothing.
+    Keep,
+    /// Prune drops every part whose object is gone, and every clip and pose whose object is no character. `timeline_objects` lists what is left.
+    Prune,
+    /// PruneAndClear also drops the move keys of an object, because they belong to the space that it left.
+    PruneAndClear(u32),
+}
+
+/// StageEdit is a changed stage with the cleanup of the timeline.
+@derive(Eq)
+pub struct StageEdit {
+    /// stage is the new stage.
+    pub stage: Stage,
+    /// timeline is the cleanup.
+    pub timeline: TimelineCleanup,
+}
+
+/// timeline_objects returns the uid of every object with one, and whether it is a character.
+pub fn Stage.timeline_objects(stage: Stage) -> Vec<(u32, bool)> { [(object.uid, object.is_character()) for object in stage.objects if object.uid != 0] }
+
+/// is_kept reports whether a part of the timeline stays after a cleanup. The part belongs to an object. It is a move key, a clip or a pose.
+pub fn TimelineCleanup.is_kept(cleanup: TimelineCleanup, stage: Stage, uid: u32, is_move: bool) -> bool {
+    // Look for the object.
+    if cleanup == .Keep { return true }
+    let .Some(at) = place_of(stage.objects, uid) else { return false }
+
+    // A clip or a pose needs a character.
+    if !is_move { return stage.objects[at].is_character() }
+    if cleanup is .PruneAndClear(cleared) { uid != cleared } else { true }
+}
+
+/// cleared_moves returns the cleanup after an object changed what it rides on.
+priv fn cleared_moves(uid: u32) -> TimelineCleanup { if uid == 0 { .Prune } else { .PruneAndClear(uid) } }
+
+/// attach returns the stage with an object on a bone of another one. The placement is relative to the bone. The object loses its move keys
+/// unless it was on the same bone before.
+pub fn Stage.attach(stage: Stage, index: u64, parent: u64, target: str, placement: Placement) -> StageEdit fails { dolly_camera.CameraError } {
+    // Refuse what cannot be held.
+    let objects = stage.objects
+    if index >= objects.len() || parent >= objects.len() { fail refused("Choose a placed prop and character first") }
+    let object = objects[index]
+    if index == parent { fail refused("An object cannot ride on itself") }
+    if object.model == "" && object.kind() != .Light && object.kind() != .Plume { fail refused("Choose a valid placed object to attach") }
+
+    // Refuse a bone that cannot hold it.
+    if !is_attach_target(target) { fail refused("Choose a socket or a bone to attach to") }
+    let is_circle = objects[parent].uid == object.uid || is_held_by(objects, objects[parent], object.uid)
+    if object.uid != 0 && is_circle { fail refused("That parent link would form a cycle") }
+    if object.holder() == 0 && rig_rows_of(objects) + 1 > MAX_RIG_ROWS { fail refused(POSES_FULL) }
+    check_placement(placement, "Attach offset", "Attach angles")?
+
+    // Attach it.
+    let next = stage.clone()
+    next.objects = with_uids(objects)
+    let held = Attachment { uid: next.objects[parent].uid, target: target.clone() }
+    let is_same_bone = object.attachment == .Some(held.clone())
+    next.objects[index].attachment = .Some(held)
+    next.objects[index].put(placement)
+    let timeline = if is_same_bone { TimelineCleanup.Prune } else { cleared_moves(next.objects[index].uid) }
+    StageEdit { stage: checked(move next)?, timeline }
+}
+
+/// detach returns the stage with an object that stands on its own at a placement in the world. The object loses its move keys.
+pub fn Stage.detach(stage: Stage, index: u64, placement: Placement) -> StageEdit fails { dolly_camera.CameraError } {
+    // Refuse what is not held.
+    if index >= stage.objects.len() { fail refused("Choose a placed prop first") }
+    if stage.objects[index].holder() == 0 { fail refused("This prop is not attached to a character") }
+    check_placement(placement, "Detach position", "Detach angles")?
+
+    // Detach it.
+    let next = stage.clone()
+    next.objects[index].attachment = .None
+    next.objects[index].put(placement)
+    let timeline = cleared_moves(next.objects[index].uid)
+    StageEdit { stage: checked(move next)?, timeline }
+}
+
+/// check_placement fails when a position or an angle is not finite.
+priv fn check_placement(placement: Placement, position: str, angles: str) fails { dolly_camera.CameraError } {
+    if !is_finite_triple(placement.position) { fail refused("$position needs three finite numbers") }
+    if !is_finite_triple(placement.angles) { fail refused("$angles needs three finite numbers") }
+}
+
+/// attached_props returns the places of the objects that ride directly on an object.
+pub fn Stage.attached_props(stage: Stage, index: u64) -> Vec<u64> {
+    if index >= stage.objects.len() || stage.objects[index].uid == 0 { return [] }
+    let uid = stage.objects[index].uid
+    [at for at in 0..stage.objects.len() if stage.objects[at].holder() == uid]
+}

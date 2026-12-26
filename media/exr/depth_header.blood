@@ -1,0 +1,162 @@
+namespace dolly_media.exr
+
+/// MAGIC is the number every OpenEXR file starts with.
+priv const MAGIC: i32 = 20000630
+
+/// VERSION is the plain single part scanline format.
+priv const VERSION: i32 = 2
+
+/// MAX_PIXELS is the largest frame the reader accepts.
+priv const MAX_PIXELS: i64 = 67108864
+
+/// Z_CHANNELS is the channel list of a frame with one unsampled FLOAT channel named Z, without the ignored flag bytes.
+priv const Z_CHANNELS: [u8; 19] = [0x5A, 0, 2, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0]
+
+/// DepthCompression is how a frame stores its lines.
+@derive(Copy, Eq)
+priv enum DepthCompression {
+    /// Plain stores each line as it is.
+    Plain,
+    /// Zips compresses each line alone.
+    Zips,
+    /// Zip compresses blocks of sixteen lines.
+    Zip,
+}
+
+/// lines_per_block returns how many lines one block holds.
+priv fn lines_per_block(c: DepthCompression) -> u64 { if c == .Zip { 16 } else { 1 } }
+
+/// DepthHeader is what the header of a depth frame says about its lines.
+@derive(Copy)
+priv struct DepthHeader {
+    /// width is the number of pixels in a line.
+    priv width: u64,
+    /// height is the number of lines.
+    priv height: u64,
+    /// first_line is the number of the top line.
+    priv first_line: i64,
+    /// compression is how the lines are stored.
+    priv compression: DepthCompression,
+    /// end is the offset of the byte after the header.
+    priv end: u64,
+}
+
+/// HeaderFields are the attributes a depth frame needs, as far as they have been read.
+@derive(Copy)
+priv struct HeaderFields {
+    /// channels says whether the channel list was seen.
+    priv channels: bool = false,
+    /// is_depth says whether the channel list names just the Z channel.
+    priv is_depth: bool = false,
+    /// window holds the left, top, right and bottom pixel of the frame.
+    priv window: Option<(i64, i64, i64, i64)> = .None,
+    /// compression is the stored compression number.
+    priv compression: Option<u8> = .None,
+    /// line_order is the stored line order number.
+    priv line_order: Option<u8> = .None,
+}
+
+/// parse_header reads the header and refuses any frame that is not a plain depth frame.
+priv fn parse_header(data: [u8]) -> DepthHeader fails { DepthExrError } {
+    // Check the file type.
+    let reader = std.bytes.Reader.new(data)
+    if data.len() < 12 || reader.i32_le() != .Some(MAGIC) { fail DepthExrError.NotExr }
+    let version = reader.i32_le() ?? 0
+    if version != VERSION { fail DepthExrError.Version { found: version } }
+
+    // An empty name ends the attributes. The last of several attributes with one name counts.
+    let fields = HeaderFields {}
+    while true {
+        let .Some(next) = reader.peek_u8() else { fail truncated("header") }
+        if next == 0 { break }
+        read_attribute(data, mut reader, mut fields)?
+    }
+    let _ = reader.skip(1)
+
+    // Check how the lines are stored.
+    let .Some(window) = fields.window else { fail DepthExrError.MissingAttribute }
+    if !fields.channels { fail DepthExrError.MissingAttribute }
+    let compression = compression_from(fields.compression)?
+    if fields.line_order != .Some(0u8) { fail DepthExrError.LineOrder }
+    if !fields.is_depth { fail DepthExrError.Channels }
+
+    // Check the size of the frame.
+    let width = window.2 - window.0 + 1
+    let height = window.3 - window.1 + 1
+    if width <= 0 || height <= 0 || width > MAX_PIXELS || height > MAX_PIXELS || width * height > MAX_PIXELS { fail DepthExrError.Dimensions }
+    DepthHeader { width: width.to_u64(), height: height.to_u64(), first_line: window.1, compression, end: reader.pos() }
+}
+
+/// read_attribute reads one attribute and keeps it when a depth frame needs it.
+priv fn read_attribute(data: [u8], mut reader: std.bytes.Reader, mut fields: HeaderFields) fails { DepthExrError } {
+    // Read the name, the type and the value.
+    let name = read_name(data, mut reader, "attribute name")?
+    let kind = read_name(data, mut reader, "attribute type")?
+    let .Some(size) = reader.i32_le() else { fail truncated("attribute size") }
+    if size < 0 { fail truncated("attribute payload") }
+    let .Some(payload) = reader.take(size.to_u64()) else { fail truncated("attribute payload") }
+
+    // Keep the values that describe the lines.
+    match name {
+        "channels" => {
+            if kind != "chlist" { fail DepthExrError.Attribute { name } }
+            fields.channels = true
+            fields.is_depth = is_depth_channel(payload)
+        },
+        "dataWindow" => {
+            if kind != "box2i" || payload.len() != 16 { fail DepthExrError.Attribute { name } }
+            fields.window = .Some(read_window(payload))
+        },
+        "compression" => { fields.compression = first_byte(payload) },
+        "lineOrder" => { fields.line_order = first_byte(payload) },
+        _ => {},
+    }
+}
+
+/// read_name reads text that ends with a zero byte.
+priv fn read_name(data: [u8], mut reader: std.bytes.Reader, part: str) -> str fails { DepthExrError } {
+    // The zero byte must lie inside the file.
+    let start = reader.pos()
+    let end = std.bytes.find_byte(data, start, data.len(), 0)
+    if end == data.len() { fail truncated(part) }
+
+    // Continue after it.
+    let _ = reader.seek(end + 1)
+    std.text.from_utf8_lossy(data[start..end])
+}
+
+/// read_window reads the four corners of a data window.
+priv fn read_window(payload: [u8]) -> (i64, i64, i64, i64) {
+    let reader = std.bytes.Reader.new(payload)
+    let first = (next_corner(mut reader), next_corner(mut reader))
+    (first.0, first.1, next_corner(mut reader), next_corner(mut reader))
+}
+
+/// next_corner reads one coordinate.
+priv fn next_corner(mut reader: std.bytes.Reader) -> i64 { (reader.i32_le() ?? 0).to_i64() }
+
+/// is_depth_channel says whether a channel list holds just an unsampled FLOAT channel named Z.
+/// Bytes 6 to 9 only hint how the values are meant to be used.
+priv fn is_depth_channel(payload: [u8]) -> bool {
+    if payload.len() != Z_CHANNELS.len() { return false }
+    for i in 0..payload.len() {
+        if (i < 6 || i > 9) && payload[i] != Z_CHANNELS[i] { return false }
+    }
+    true
+}
+
+/// compression_from returns the compression with a stored number.
+priv fn compression_from(code: Option<u8>) -> DepthCompression fails { DepthExrError } {
+    match code {
+        .Some(0) => .Plain,
+        .Some(2) => .Zips,
+        .Some(3) => .Zip,
+        _ => fail DepthExrError.Compression,
+    }
+}
+
+/// first_byte returns the first byte of a value, or none when it is empty.
+priv fn first_byte(payload: [u8]) -> Option<u8> { if payload.len() == 0 { .None } else { .Some(payload[0]) } }
+
+/// truncated returns the error for a file that ends inside a part.
+priv fn truncated(part: str) -> DepthExrError { DepthExrError.Truncated { part: part.clone() } }

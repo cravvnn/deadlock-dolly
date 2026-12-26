@@ -1,0 +1,118 @@
+namespace dolly_replay.catalog
+
+/// MAX_REASON is the length of the longest reason for a failure in characters.
+priv const MAX_REASON: u64 = 256
+
+/// ReplayCatalog lists replays with their players and moments. It lives in memory, and its caller saves the changes.
+/// Calls must come one at a time.
+pub struct ReplayCatalog {
+    /// demos maps the hashes of replays to their records.
+    priv demos: Map<str, DemoRecord> = Map.new<str, DemoRecord>(),
+    /// failures lists the files that a helper could not read.
+    priv failures: Vec<FailedDemo> = [],
+    /// changes lists what the caller has not taken yet.
+    priv changes: Vec<CatalogChange> = [],
+    /// next_moment_id is higher than the number of any moment so far, so that no two moments ever share one.
+    priv next_moment_id: i64 = 1,
+}
+
+/// new returns an empty catalog.
+pub fn ReplayCatalog.new() -> ReplayCatalog { ReplayCatalog {} }
+
+/// restore rebuilds a catalog from what the caller saved. It accepts the saved changes, or one change for each record that they left.
+pub fn ReplayCatalog.restore(schema_version: i64, saved: [CatalogChange]) -> ReplayCatalog fails { CatalogSchemaError } {
+    if schema_version > SCHEMA_VERSION { fail CatalogSchemaError { found: schema_version } }
+    let catalog = ReplayCatalog {}
+    for change in saved { apply(mut catalog, change) }
+    catalog
+}
+
+/// take_changes returns the changes since the last call. The caller should call it after every change, because the list grows until then.
+pub fn ReplayCatalog.take_changes(mut catalog: ReplayCatalog) -> Vec<CatalogChange> { std.mem.take(mut catalog.changes) }
+
+/// upsert_demo adds a replay, or replaces the one with the same hash. All its moments get new numbers.
+pub fn ReplayCatalog.upsert_demo(mut catalog: ReplayCatalog, sha256: str, file: DemoFile, details: ReplayDetails, now: str) {
+    let demo = DemoRecord {
+        sha256: demo_key(sha256), file: file.clone(), indexed_utc: now.clone(), first_moment_id: catalog.next_moment_id, details: details.clone(),
+    }
+    change(mut catalog, .PutDemo { demo })
+}
+
+/// remove_demo removes a replay and its moments. It says whether the catalog had the replay.
+pub fn ReplayCatalog.remove_demo(mut catalog: ReplayCatalog, sha256: str) -> bool {
+    let key = demo_key(sha256)
+    if !catalog.demos.contains(key) { return false }
+    change(mut catalog, .RemoveDemo { sha256: key })
+    true
+}
+
+/// prune removes the replays whose files a function does not find, and returns how many. It never touches the files.
+pub fn ReplayCatalog.prune(mut catalog: ReplayCatalog, is_present: str -> bool) -> u64 {
+    let gone: Vec<str> = []
+    for demo in catalog.demos.values_view() {
+        if !is_present(demo.file.path) { gone.push(demo.sha256.clone()) }
+    }
+    for key in gone { change(mut catalog, .RemoveDemo { sha256: key.clone() }) }
+    gone.len()
+}
+
+/// demo returns the replay with a hash, if the catalog has it.
+pub fn ReplayCatalog.demo(catalog: ReplayCatalog, sha256: str) -> Option<DemoRecord> { catalog.demos.lookup(demo_key(sha256)) }
+
+/// has_failed says whether a helper already failed to read this state of a file.
+pub fn ReplayCatalog.has_failed(catalog: ReplayCatalog, file: DemoFile, helper_sha256: str) -> bool {
+    for failure in catalog.failures {
+        if failure.file == file && failure.helper_sha256 == helper_sha256 { return true }
+    }
+    false
+}
+
+/// record_failure remembers that a helper could not read a file.
+pub fn ReplayCatalog.record_failure(mut catalog: ReplayCatalog, file: DemoFile, helper_sha256: str, reason: str, now: str) {
+    let short = first_characters(reason, MAX_REASON)
+    let failure = FailedDemo { file: file.clone(), helper_sha256: helper_sha256.clone(), reason: short, failed_utc: now.clone() }
+    change(mut catalog, .PutFailure { failure })
+}
+
+/// clear_failures forgets the failures of the file at a path, or all of them. It returns how many there were.
+pub fn ReplayCatalog.clear_failures(mut catalog: ReplayCatalog, path: Option<str> = .None) -> u64 {
+    let before = catalog.failures.len()
+    let left = failures_without(catalog.failures, path).len()
+    if left < before { change(mut catalog, .ClearFailures { path: path.clone() }) }
+    before - left
+}
+
+/// change makes a change and keeps it for the caller.
+priv fn change(mut catalog: ReplayCatalog, next: CatalogChange) {
+    apply(mut catalog, next)
+    catalog.changes.push(next.clone())
+}
+
+/// apply makes a change.
+priv fn apply(mut catalog: ReplayCatalog, next: CatalogChange) {
+    match next {
+        .PutDemo { demo } => {
+            catalog.next_moment_id = std.num.max(catalog.next_moment_id, demo.first_moment_id + demo.moment_count().to_i64())
+            catalog.demos.insert(demo.sha256.clone(), demo.clone())
+        },
+        .RemoveDemo { sha256 } => { let _ = catalog.demos.remove(sha256) },
+        .PutFailure { failure } => {
+            catalog.failures.retain { old => old.file != failure.file || old.helper_sha256 != failure.helper_sha256 }
+            catalog.failures.push(failure.clone())
+        },
+        .ClearFailures { path } => { catalog.failures = failures_without(catalog.failures, path) },
+    }
+}
+
+/// failures_without returns the failures of other files than the one at a path, or none of them if there is no path.
+priv fn failures_without(failures: [FailedDemo], path: Option<str>) -> Vec<FailedDemo> {
+    let kept: Vec<FailedDemo> = []
+    let .Some(gone) = path else { return kept }
+    for failure in failures {
+        if failure.file.path != gone { kept.push(failure.clone()) }
+    }
+    kept
+}
+
+/// demo_key returns a hash in the form that the catalog uses.
+priv fn demo_key(sha256: str) -> str { std.text.lower(std.text.trim(sha256)) }

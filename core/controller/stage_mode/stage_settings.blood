@@ -1,0 +1,154 @@
+namespace dolly_core.controller
+
+/// PARTICLE_SECONDS is how long the particles around a hero take to fade.
+priv const PARTICLE_SECONDS: f64 = 2.5
+
+/// silence_events turns the events of a match off, unless the user wants them. It notes the user's values first. A build of the game does not
+/// have to know each of the cvars.
+priv fn silence_events<H: StageHost>(mut stage: StageMode, mut host: H) fails { GameFault } {
+    // Ask for what Dolly does not know yet.
+    if stage.map.is_none() || !stage.pauses_events { return }
+    let missing: Vec<(str, f64)> = [row.clone() for row in QUIET_VALUES if journal_value(stage.journal, row.0).is_none()]
+    for part in batches(missing) {
+        let output = ask(mut host, names_line(part), true)?
+        for (name, _) in part { if (try value_in(name, output)) is .Ok(value) { keep_value(mut stage.journal, name, value) } }
+    }
+
+    // Change what the game has.
+    let present: Vec<(str, f64)> = [row.clone() for row in QUIET_VALUES if journal_value(stage.journal, row.0).is_some()]
+    for part in batches(present) { tell(mut host, values_line(part)?)? }
+}
+
+/// resume_events gives the events of a match the user's values back.
+priv fn resume_events<H: StageHost>(mut stage: StageMode, mut host: H) fails { GameFault } {
+    // The user's values are in the journal.
+    let present: Vec<(str, f64)> = []
+    for (name, _) in QUIET_VALUES { if journal_value(stage.journal, name) is .Some(value) { present.push((name.clone(), value)) } }
+    for part in batches(present) { tell(mut host, values_line(part)?)? }
+
+    // Dolly has nothing to restore any more.
+    stage.journal.rows = [row.clone() for row in stage.journal.rows if !present.any({ known => known.0 == row.0 })]
+}
+
+/// set_map_events lets the user turn the events of a match off or on.
+pub fn StageMode.set_map_events<H: GameConsole + StageHost>(mut stage: StageMode, mut host: H, is_paused: bool) fails { GameFault } {
+    // A game that does not run gets the wish at the next start.
+    if stage.map.is_none() { fail refused("Pause map events is a Stage setting.") }
+    stage.pauses_events = is_paused
+    if host.is_alive() && host.has_console() { if is_paused { silence_events(mut stage, mut host)? } else { resume_events(mut stage, mut host)? } }
+    host.show_stage(.Remark, if is_paused { "Map events paused." } else { "Map events running." })
+}
+
+/// keep_npcs_away turns the computer's own characters off and removes those that are there.
+priv fn keep_npcs_away<H: StageHost>(mut stage: StageMode, mut host: H, removes: bool) fails { GameFault } {
+    // Note the user's values.
+    let missing: Vec<(str, f64)> = [row.clone() for row in NPC_OFF if journal_value(stage.journal, row.0).is_none()]
+    if !missing.is_empty() {
+        let output = ask(mut host, names_line(missing))?
+        for (name, _) in missing { keep_value(mut stage.journal, name, value_in(name, output)?) }
+    }
+
+    // Change them.
+    let _ = ask(mut host, values_line(NPC_OFF)?)?
+    silence_events(mut stage, mut host)?
+    if removes { tell(mut host, "citadel_destroy_all_npcs; citadel_force_kill troopers")? }
+}
+
+/// note_hud notes what the game shows, and returns whether it is in photo mode.
+priv fn note_hud<H: StageHost>(mut stage: StageMode, mut host: H) -> bool fails { GameFault } {
+    // Read everything before the first note.
+    let output = ask(mut host, names_line(CAMERA_HUD))?
+    let current: Vec<(str, f64)> = []
+    for (name, _) in CAMERA_HUD { current.push((name.clone(), value_in(name, output)?)) }
+
+    // Keep the first values.
+    for (name, value) in current { keep_value(mut stage.journal, name, value) }
+    current.any({ row => row.0 == PHOTO_MODE && row.1 == 1.0 })
+}
+
+/// send_checked sends cvars and asks the game whether it took them.
+priv fn send_checked<H: StageHost>(mut host: H, rows: [(str, f64)]) fails { GameFault } {
+    let _ = ask(mut host, values_line(rows)?)?
+    let output = ask(mut host, names_line(rows))?
+    for (name, value) in rows { if value_in(name, output)? != value { fail refused("The game did not apply $name. Retry the replay UI control.") } }
+}
+
+/// hide_hud hides what the game shows around the picture.
+pub fn StageMode.hide_hud<H: GameState + StageHost>(mut stage: StageMode, mut host: H) fails { GameFault } {
+    let was_hidden = note_hud(mut stage, mut host)?
+    send_checked(mut host, CAMERA_HUD)?
+    if !was_hidden { stage.particles_hidden_at = .Some(host.now_seconds()) }
+}
+
+/// enter_camera_view hides it if the user plays the hero.
+pub fn StageMode.enter_camera_view<H: GameState + StageHost>(mut stage: StageMode, mut host: H, mut ui: GameUi) fails { GameFault } {
+    if !ui.is_visible { return }
+    stage.hide_hud(mut host)?
+    ui.is_visible = false
+}
+
+/// show_hero_hud shows what a user needs who plays the hero.
+priv fn show_hero_hud<H: StageHost>(mut stage: StageMode, mut host: H) fails { GameFault } {
+    let _ = note_hud(mut stage, mut host)?
+    let rows: Vec<(str, f64)> = [row.clone() for row in HERO_HUD]
+    for name in HERO_OWN { if journal_value(stage.journal, name) is .Some(value) { rows.push((name.clone(), value)) } }
+    send_checked(mut host, rows)?
+}
+
+/// play_hero gives the camera and the mouse to the user's hero.
+pub fn StageMode.play_hero<H: GameState + GameUiHost + StageHost>(mut stage: StageMode, mut host: H, mut ui: GameUi) fails { GameFault } {
+    // Take the camera away from Dolly.
+    host.hand_over_camera(mut ui, false)?
+    host.forget_camera()
+    host.restore_playback(mut ui)?
+
+    // Show the hero.
+    show_hero_hud(mut stage, mut host)?
+    stage.particles_hidden_at = .None
+    ui.is_visible = true
+    host.show_stage(
+        .HeroPlays, "Playing the hero. Press Esc to swap hero; use your Dolly panel or free camera bind to return to Native Camera.",
+    )
+}
+
+/// wait_particles waits until the particles around the hero have faded.
+priv fn wait_particles<H: GameState + StageHost>(stage: StageMode, mut host: H) fails { GameFault } {
+    // They fade only once.
+    let cancelled = "Recording preparation was cancelled."
+    if host.is_stage_stopped() { fail refused(cancelled) }
+    let .Some(hidden_at) = stage.particles_hidden_at else { return }
+    let left = hidden_at + PARTICLE_SECONDS - host.now_seconds()
+    if left <= 0.0 { return }
+
+    // The user can stop meanwhile.
+    host.wait_seconds(left)
+    if host.is_stage_stopped() { fail refused(cancelled) }
+}
+
+/// restore_settings gives the game the user's values back before Dolly leaves it. After a failure it can run again.
+pub fn StageMode.restore_settings<H: GameConsole + StageHost>(mut stage: StageMode, mut host: H, mut ui: GameUi) fails { GameFault } {
+    // A game that has ended needs nothing.
+    if host.is_stage_take_running() { host.drop_stage_take() }
+    if !host.is_alive() {
+        stage.journal = CvarJournal {}
+        stage.particles_hidden_at = .None
+        return
+    }
+    if stage.journal.rows.is_empty() || !host.has_console() { return }
+
+    // Send the values in the order of their names.
+    let rows = stage.journal.rows.clone()
+    rows.sort_by({ a, b => a.0.cmp(b.0) })
+    for part in batches(rows) {
+        if (try send_line(mut host, part)) is .Err(fault) {
+            host.log_stage("Stage settings restoration remains pending: ${fault.message}")
+            fail refused("Stage HUD settings could not be restored. ${fault.message}")
+        }
+    }
+    stage.journal = CvarJournal {}
+    stage.particles_hidden_at = .None
+    ui.is_visible = true
+}
+
+/// send_line sends cvars in one line.
+priv fn send_line<H: StageHost>(mut host: H, rows: [(str, f64)]) fails { GameFault } { let _ = ask(mut host, values_line(rows)?)? }

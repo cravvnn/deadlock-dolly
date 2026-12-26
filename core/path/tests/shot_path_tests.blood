@@ -1,0 +1,301 @@
+namespace dolly_core
+
+test "spans and blends of a cut shot" {
+    // A cut with a half second blend splits playback into three spans.
+    let playback = cut_shot(0.5, .Smooth, 0.0, 90.0).compile()?
+    let spans = playback.spans_view()
+    assert spans.len() == 3
+    assert spans[0] == CutSpan { begin: 0.0, end: 2.0, camera: 0, offset: 0.0 }
+    assert spans[1] == CutSpan { begin: 2.0, end: 3.0, camera: 1, offset: -1.0 }
+    assert spans[2] == CutSpan { begin: 3.0, end: 5.0, camera: 0, offset: 0.0 }
+
+    // The one blend covers the first half second of the cut on the first camera.
+    let blends = playback.blends_view()
+    assert blends.len() == 1
+    let blend = CutBlend { span: 1, begin: 2.0, end: 2.5, ease: .Smooth, camera: 0, offset: 0.0 }
+    assert blends[0] == blend
+}
+
+test "each camera plays its own time" {
+    // Just before a cut the camera waits, so that no sample mixes the two sides.
+    let playback = cut_shot(0.5, .Smooth, 0.0, 90.0).compile()?
+    let (camera_a, time_a) = playback.locate(1.0)
+    assert camera_a == 0 && near(time_a, 1.0)
+    let (camera_b, time_b) = playback.locate(1.9999999)
+    assert camera_b == 0 && near(time_b, 1.999999)
+    let (camera_c, time_c) = playback.locate(2.75)
+
+    // The second camera has its own offset and the first one resumes after the cut.
+    assert camera_c == 1 && near(time_c, 1.75)
+    let (camera_d, time_d) = playback.locate(9.0)
+    assert camera_d == 0 && near(time_d, 9.0)
+
+    // The positions follow the first camera, then the second, then the first again.
+    assert near(playback.pose(1.0).position.x, 10.0) && near(playback.pose(2.0).position.x, 20.0)
+    assert near(playback.pose(2.5).position.x, 1005.0) && near(playback.pose(2.75).position.x, 1007.5)
+    assert near(playback.pose(3.0).position.x, 30.0) && near(playback.pose(9.0).position.x, 40.0)
+}
+
+test "blend eases match the references" {
+    // Each ease weights the blend from zero to one over its range.
+    for ease in [CutEase.Linear, CutEase.Smooth, CutEase.EaseIn, CutEase.EaseOut] {
+        assert ease.weight(-1.0) == 0.0 && ease.weight(2.0) == 1.0
+    }
+
+    // The linear blend is part way between the two cameras at 2.125.
+    let linear = cut_shot(0.5, .Linear, 0.0, 90.0).compile()?
+    let at_linear = linear.pose(2.125)
+    assert near(at_linear.position.x, 266.25) && near(at_linear.yaw, 22.5)
+
+    // The smooth blend is still close to the first camera at the same time.
+    let smooth = cut_shot(0.5, .Smooth, 0.0, 90.0).compile()?
+    let at_smooth = smooth.pose(2.125)
+    assert near(at_smooth.position.x, 174.375) && near(at_smooth.yaw, 14.0625)
+
+    // The ease in blend starts slowly and the ease out blend starts fast.
+    let ease_in = cut_shot(0.5, .EaseIn, 0.0, 90.0).compile()?
+    let at_in = ease_in.pose(2.125)
+    assert near(at_in.position.x, 82.5) && near(at_in.yaw, 5.625)
+    let ease_out = cut_shot(0.5, .EaseOut, 0.0, 90.0).compile()?
+    let at_out = ease_out.pose(2.125)
+    assert near(at_out.position.x, 450.0) && near(at_out.yaw, 39.375)
+}
+
+test "a blend turns the shorter way" {
+    // The blend turns from 170 degrees to -170 degrees the short way round.
+    let playback = cut_shot(1.0, .Linear, 170.0, -170.0).compile()?
+    assert near(playback.pose(1.9).yaw, 170.0)
+    assert near(playback.pose(2.0).yaw, -190.0)
+    assert near(playback.pose(2.5).yaw, -180.0)
+
+    // Near the end of the blend the yaw is almost back at the second camera.
+    assert (playback.pose(2.9999).yaw + 170.002).abs() < 1e-9
+    assert near(playback.pose(3.5).yaw, 170.0)
+}
+
+test "cuts that stay instant have no blend" {
+    // Most cuts have no blend.
+    let plain = cut_shot(0.0, .Smooth, 0.0, 90.0).compile()?
+    assert plain.blends_view().len() == 0
+
+    // A cut that starts at zero has nothing before it to blend with.
+    let at_start = cut_shot(0.5, .Smooth, 0.0, 90.0)
+    at_start.cuts[0].start = 0.0
+    let started = at_start.compile()?
+    assert started.blends_view().len() == 0
+
+    // An attached key on the target camera leaves an instant cut.
+    let attached_b = cut_shot(0.5, .Smooth, 0.0, 90.0)
+    attached_b.cameras[1].keys[0].is_attached = true
+    let cut_b = attached_b.compile()?
+    assert cut_b.blends_view().len() == 0
+
+    // An attached key on the source camera leaves an instant cut too.
+    let attached_a = cut_shot(0.5, .Smooth, 0.0, 90.0)
+    attached_a.cameras[0].keys[2].is_attached = true
+    let cut_a = attached_a.compile()?
+    assert cut_a.blends_view().len() == 0
+}
+
+test "lens scale follows the cameras" {
+    // A lens scale on one key gives every other key the default.
+    let shot = cut_shot(0.5, .Linear, 0.0, 90.0)
+    shot.cameras[1].keys[0].lens_scale = .Some(0.25)
+    let playback = shot.compile()?
+    assert playback.pose(1.0).lens_scale == .Some(0.75)
+    assert playback.pose(2.25).lens_scale == .Some(0.515625)
+    assert playback.pose(2.75).lens_scale == .Some(0.34375)
+
+    // Without any lens scale the pose has none.
+    let plain = cut_shot(0.5, .Linear, 0.0, 90.0).compile()?
+    assert plain.pose(1.0).lens_scale == .None
+}
+
+test "a cut to a camera without keys shows the first camera" {
+    // Clear the keys of the second camera and compile the shot.
+    let shot = cut_shot(0.5, .Smooth, 0.0, 90.0)
+    shot.cameras[1].keys = []
+    let playback = shot.compile()?
+
+    // The cut then replays the first camera from its first key.
+    let (camera, time) = playback.locate(2.5)
+    assert camera == 0 && near(time, 0.5)
+}
+
+test "retiming matches the references" {
+    // Build a shot with two cuts, authored tangents and a blend.
+    let shot = cut_shot(0.5, .EaseOut, 0.0, 90.0)
+    shot.cuts = [
+        PathCut { camera: 1, start: 2.0, length: 1.00003, blend: 0.5, ease: .EaseOut },
+        PathCut { camera: 0, start: 3.00003, length: 0.7, ease: .Linear },
+    ]
+    shot.cameras[0].keys[1].tangent_x = .Linked { slope: 10.0 }
+    shot.cameras[0].keys[1].tangent_y = .Broken { incoming: 4.0, outgoing: -8.0 }
+    shot.cameras[0].keys[1].source_blend = 1.5
+
+    // Add an fov track and retime the shot to 32 ticks per second.
+    let fov_keys: Vec<ValueKey> = [ValueKey { time: 1.0, numbers: [60.0] }, ValueKey { time: 3.0, numbers: [80.0] }]
+    shot.values = [ValueTrack { name: "fov", keys: fov_keys, interpolation: .Linear }]
+    let fast = shot.retimed(32.0)?
+
+    // Every key takes twice as long to reach.
+    assert fast.cameras[0].keys.len() == 3 && near(fast.cameras[0].keys[0].time, 0.0)
+    assert near(fast.cameras[0].keys[1].time, 4.0) && near(fast.cameras[0].keys[2].time, 8.0)
+    assert fast.cameras[1].keys.len() == 2 && near(fast.cameras[1].keys[0].time, 2.0)
+    assert near(fast.cameras[1].keys[1].time, 10.0)
+    assert fast.tick_rate == 32.0 && near(fast.duration(), 10.0)
+
+    // The authored tangents, blend and track scale with their times.
+    assert fast.cameras[0].keys[1].tangent_x == .Linked { slope: 5.0 }
+    assert fast.cameras[0].keys[1].tangent_y == .Broken { incoming: 2.0, outgoing: -4.0 }
+    assert near(fast.cameras[0].keys[1].source_blend, 3.0)
+    assert near(fast.values[0].keys[0].time, 2.0) && near(fast.values[0].keys[1].time, 6.0)
+
+    // The cuts land at the doubled times.
+    assert fast.cuts.len() == 2
+    assert fast.cuts[0].camera == 1 && near(fast.cuts[0].start, 4.0) && near(fast.cuts[0].length, 2.0001)
+    assert near(fast.cuts[0].blend, 1.0) && fast.cuts[0].ease == .EaseOut
+    assert fast.cuts[1].camera == 0 && near(fast.cuts[1].start, 6.0001) && near(fast.cuts[1].length, 1.4)
+    assert near(fast.cuts[1].blend, 0.0) && fast.cuts[1].ease == .Smooth
+}
+
+test "retiming at other tick rates matches the references" {
+    // Build the same shot with two cuts.
+    let shot = cut_shot(0.5, .EaseOut, 0.0, 90.0)
+    shot.cuts = [
+        PathCut { camera: 1, start: 2.0, length: 1.00003, blend: 0.5, ease: .EaseOut },
+        PathCut { camera: 0, start: 3.00003, length: 0.7, ease: .Linear },
+    ]
+
+    // At 48 ticks per second every time grows by a third.
+    let at_48 = shot.retimed(48.0)?
+    assert at_48.cuts.len() == 2
+    assert at_48.cuts[0].camera == 1 && near(at_48.cuts[0].start, 2.6667) && near(at_48.cuts[0].length, 1.3333)
+    assert near(at_48.cuts[0].blend, 0.6667) && at_48.cuts[0].ease == .EaseOut
+    assert at_48.cuts[1].camera == 0 && near(at_48.cuts[1].start, 4.0) && near(at_48.cuts[1].length, 0.9333)
+    assert near(at_48.cuts[1].blend, 0.0) && at_48.cuts[1].ease == .Smooth
+
+    // At 96 ticks per second every time shrinks by a third.
+    let at_96 = shot.retimed(96.0)?
+    assert at_96.cuts.len() == 2
+    assert at_96.cuts[0].camera == 1 && near(at_96.cuts[0].start, 1.3333) && near(at_96.cuts[0].length, 0.6667)
+    assert near(at_96.cuts[0].blend, 0.3333) && at_96.cuts[0].ease == .EaseOut
+    assert at_96.cuts[1].camera == 0 && near(at_96.cuts[1].start, 2.0) && near(at_96.cuts[1].length, 0.4667)
+    assert near(at_96.cuts[1].blend, 0.0) && at_96.cuts[1].ease == .Smooth
+}
+
+test "retiming refuses what does not fit" {
+    // A tick rate of zero is refused.
+    let plain = cut_shot(0.0, .Smooth, 0.0, 90.0)
+    assert path_refusal(try plain.retimed(0.0)) == "Tick rate must be positive"
+
+    // A source blend stretched past the limit is refused.
+    let long = cut_shot(0.0, .Smooth, 0.0, 90.0)
+    long.cameras[0].keys[1].source_blend = 6.0
+    let message = "Retiming would stretch camera 02's source blend to 12.0 s, past the 10 s limit. Shorten that blend first."
+    assert path_refusal(try long.retimed(32.0)) == message
+}
+
+test "speed keys retime" {
+    // Build a speed curve and double its times.
+    let curve = dolly_core.speed.SpeedCurve.from_keys([
+        dolly_core.speed.SpeedKey { time_s: 0.0, speed: 1.0, ease: .Smooth },
+        dolly_core.speed.SpeedKey { time_s: 1.0, speed: 0.5, ease: .Linear },
+        dolly_core.speed.SpeedKey { time_s: 1.01, speed: 2.0, ease: .Smooth },
+    ])?
+    let doubled = retimed_speed(curve, 2.0)?
+    assert doubled.keys_view().len() == 3
+
+    // The slower clock keeps every key at twice its time.
+    assert near(doubled.keys_view()[0].time_s, 0.0) && near(doubled.keys_view()[1].time_s, 2.0)
+    assert near(doubled.keys_view()[2].time_s, 2.02)
+
+    // A factor of two thirds drops the key that is too close to the one before.
+    let slow = retimed_speed(curve, 0.6666666666666666)?
+    assert slow.keys_view().len() == 2
+    assert near(slow.keys_view()[0].time_s, 0.0) && near(slow.keys_view()[1].time_s, 0.6667)
+}
+
+/// value_samples returns a fixed track at six times, from before its first key to after its last.
+priv fn value_samples(interpolation: ValueInterpolation) -> Vec<f64> fails { PathError } {
+    let points: [(f64, f64); 4] = [(0.0, 0.0), (1.0, 10.0), (2.5, 4.0), (4.0, 30.0)]
+    let track = ValueTrack { name: "fov", keys: [ValueKey { time: point.0, numbers: [point.1] } for point in points], interpolation }
+    let times: [f64; 6] = [-1.0, 0.5, 1.7, 2.5, 3.25, 9.0]
+    if track.compile()? is .Some(curves) { [curves.at(t)[0] for t in times] } else { [] }
+}
+
+test "value tracks match the references" {
+    expect_all("linear", value_samples(.Linear)?, [0.0, 5.0, 7.2, 4.0, 17.0, 30.0])
+    expect_all("smooth", value_samples(.Smooth)?, [0.0, 6.95, 7.299555555555556, 4.0, 11.75, 30.0])
+    expect_all("step", value_samples(.Step)?, [0.0, 0.0, 10.0, 4.0, 4.0, 30.0])
+}
+
+test "value tracks need keys of one size" {
+    let track = ValueTrack { name: "fov" }
+    assert track.compile()?.is_none()
+    track.keys = [ValueKey { time: 0.0, numbers: [1.0] }, ValueKey { time: 1.0, numbers: [1.0, 2.0] }]
+    assert path_refusal(try track.compile()) == "fov key 1 needs as many numbers as the other keys"
+}
+
+test "playable shots" {
+    // A shot with one camera and one key plays only with content past the key.
+    let shot = cut_shot(0.0, .Smooth, 0.0, 90.0)
+    shot.cameras = [CameraKeys { id: 0, keys: [sliding_key(1.0, 0.0, 0.0)] }]
+    shot.cuts = []
+    assert !shot.is_playable(0.0)
+    assert shot.is_playable(5.0)
+
+    // Holding the shot to a content end adds a key at that end when it is later.
+    let held = shot.held(5.0)
+    assert held.cameras[0].keys.len() == 2 && near(held.cameras[0].keys[1].time, 5.0)
+    let held_short = shot.held(0.5)
+    assert held_short.cameras[0].keys.len() == 1
+
+    // A cut shot lasts as long as its longest camera.
+    let cut = cut_shot(0.0, .Smooth, 0.0, 90.0)
+    assert cut.is_playable(0.0) && near(cut.duration(), 5.0)
+}
+
+test "bad shots are refused" {
+    // A cut that names a missing camera is refused.
+    let missing = cut_shot(0.0, .Smooth, 0.0, 90.0)
+    missing.cuts[0].camera = 5
+    assert path_refusal(try missing.validate()) == "Camera cut 0 names a camera that is not in the shot"
+
+    // A cut that is too short is refused.
+    let short = cut_shot(0.0, .Smooth, 0.0, 90.0)
+    short.cuts[0].length = 0.01
+    assert path_refusal(try short.validate()) == "Camera cut 0 must start at 0 s or later and last at least 0.05 s"
+
+    // A blend that does not fit inside its strip is refused.
+    let wide = cut_shot(0.0, .Smooth, 0.0, 90.0)
+    wide.cuts[0].blend = 1.5
+    assert path_refusal(try wide.validate()) == "Camera cut 0 blend must be 0 to 5 s and fit inside its strip"
+
+    // A cut that overlaps the one before is refused.
+    let unsorted = cut_shot(0.0, .Smooth, 0.0, 90.0)
+    unsorted.cuts.push(PathCut { camera: 0, start: 2.5, length: 1.0 })
+    assert path_refusal(try unsorted.validate()) == "Camera cuts must be sorted and must not overlap"
+
+    // Cameras with the same id are refused.
+    let duplicated = cut_shot(0.0, .Smooth, 0.0, 90.0)
+    duplicated.cameras[1].id = 0
+    assert path_refusal(try duplicated.validate()) == "Cameras must start with Cam A and have unique, ascending ids"
+
+    // An active camera that is not in the shot is refused.
+    let wrong_active = cut_shot(0.0, .Smooth, 0.0, 90.0)
+    wrong_active.active = 3
+    assert path_refusal(try wrong_active.validate()) == "The active camera is not in the shot"
+
+    // A bad field of view names the camera that holds it.
+    let bad_b = cut_shot(0.0, .Smooth, 0.0, 90.0)
+    bad_b.cameras[1].keys[0].fov = 0.0
+    let r_b = try bad_b.validate()
+    assert r_b is .Err(e) && e.camera == .Some(1) && e.message == "Camera keyframe 0.fov must be between 1 and 179 degrees"
+
+    // The same bad field of view on the first camera names no camera.
+    let bad_a = cut_shot(0.0, .Smooth, 0.0, 90.0)
+    bad_a.cameras[0].keys[0].fov = 0.0
+    let r_a = try bad_a.validate()
+    assert r_a is .Err(e) && e.camera == .None && e.message == "Camera keyframe 0.fov must be between 1 and 179 degrees"
+}

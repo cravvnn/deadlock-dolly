@@ -1,0 +1,204 @@
+namespace dolly_core.controller
+
+/// TimingHost is what an export has to know from Dolly beside the console.
+pub trait TimingHost {
+    /// publish_rate tells the camera of such a map the frame rate of the video, or 0 to follow the time again. Without a camera it does nothing.
+    fn publish_rate(mut game: Self, fps: u32) fails { GameFault }
+    /// chosen_speed returns the replay speed that the user chose in Dolly, or 1.
+    fn chosen_speed(mut game: Self) -> f64
+}
+
+/// TimingPhase is where an export is.
+@derive(Copy, Eq)
+priv enum TimingPhase {
+    /// Pending means that the game has not confirmed the new timing.
+    Pending,
+    /// Running means that the game counts frames.
+    Running,
+    /// Suspended means that the game runs normally until the next take.
+    Suspended,
+    /// Restoring means that the user's settings still have to come back. It says whether the export was suspended before.
+    Restoring(bool),
+}
+
+/// TimingState is an export with the user's settings from before it.
+@derive(Eq)
+priv struct TimingState {
+    /// rate is how fast the export runs.
+    rate: ExportRate,
+    /// frame_rate is the user's host_framerate.
+    frame_rate: f64,
+    /// wait is the user's r_wait_on_present.
+    wait: f64,
+    /// mute is the user's snd_mute_losefocus. Only a map without a replay changes it.
+    mute: Option<f64>,
+    /// phase is where the export is.
+    phase: TimingPhase = TimingPhase.Pending,
+}
+
+/// ExportTiming makes the game draw a fixed number of frames in each second of its time, no matter how long they take. It keeps the user's
+/// settings until the game has confirmed that they are back.
+@derive(Eq)
+pub struct ExportTiming {
+    /// state is the export, or none between two exports.
+    state: Option<TimingState> = .None,
+    /// owns_speed says whether the replay runs at the speed that the user chose in Dolly, which a stop has to undo.
+    pub owns_speed: bool = false,
+}
+
+/// is_active says whether an export has changed the timing.
+pub fn ExportTiming.is_active(timing: ExportTiming) -> bool { timing.state.is_some() }
+
+/// stage_rate returns the frame rate for the camera of a map without a replay, or 0 while the game does not count frames.
+pub fn ExportTiming.stage_rate(timing: ExportTiming) -> u32 {
+    if timing.state is .Some(state) { if state.phase == .Running { return state.rate.fps } }
+    0
+}
+
+/// enter moves an export to another phase.
+priv fn ExportTiming.enter(mut timing: ExportTiming, phase: TimingPhase) {
+    let .Some(state) = timing.state.clone() else { return }
+    timing.state = .Some(TimingState { phase, ..state })
+}
+
+/// begin sets the timing of an export. An export that runs already keeps its own. After a failure the user's settings come back.
+pub fn ExportTiming.begin<G: GameConsole + GameState + TimingHost>(mut timing: ExportTiming, mut game: G, rate: ExportRate) fails { GameFault } {
+    // Refuse a wrong rate, and an export that is not cleaned up.
+    rate.check()?
+    if timing.state is .Some(state) {
+        if state.phase is .Restoring(_) { fail refused("Restore the previous export timing before starting another export.") }
+        return
+    }
+    if !can_reach(mut game) { fail refused("Connect to the game before fixed-step export.") }
+
+    // Remember the user's settings before the first change.
+    let frame_rate = read_number(mut game, "host_framerate")?
+    let wait = read_number(mut game, "r_wait_on_present")?
+    let mute: Option<f64> = if game.is_stage() { .Some(read_number(mut game, "snd_mute_losefocus")?) } else { .None }
+    timing.state = .Some(TimingState { rate, frame_rate, wait, mute })
+
+    // Change them.
+    if (try timing.start(mut game, rate)) is .Err(fault) {
+        timing.restore(mut game)?
+        fail fault.clone()
+    }
+}
+
+/// start sends the timing of an export and checks it.
+priv fn ExportTiming.start<G: GameConsole + GameState + TimingHost>(mut timing: ExportTiming, mut game: G, rate: ExportRate) fails { GameFault } {
+    // The game draws a slow replay in more steps.
+    let last = if game.is_stage() { "; snd_mute_losefocus 0" } else { "; demo_timescale ${numeric(rate.speed)?}" }
+    if !count_frames(mut game, engine_fps(rate.fps, rate.slowest_speed(), rate.sub_steps), last)? {
+        fail refused("The game did not accept fixed-step export timing. Choose a lower video FPS or a higher export speed.")
+    }
+
+    // Tell the camera of a map without a replay.
+    timing.enter(.Running)
+    tell_stage(mut game, rate.fps)?
+}
+
+/// count_frames makes the game count frames, sends the rest of the commands with it, and returns whether the game took the frame rate.
+priv fn count_frames<C: GameConsole>(mut console: C, fps: f64, rest: str) -> bool fails { GameFault } {
+    let _ = console.send_commands("host_framerate ${numeric(fps)?}; r_wait_on_present 1$rest")?
+    let actual = read_number(mut console, "host_framerate")?
+    let wait = read_number(mut console, "r_wait_on_present")?
+    is_near(actual, fps) && wait == 1.0
+}
+
+/// tell_stage tells the camera of a map without a replay the frame rate of an export.
+priv fn tell_stage<G: GameState + TimingHost>(mut game: G, fps: u32) fails { GameFault } {
+    if !game.is_stage() { return }
+    if (try game.publish_rate(fps)) is .Err(fault) {
+        fail refused("The native stage camera did not accept the fixed-step export rate. ${fault.message}")
+    }
+}
+
+/// free_stage lets that camera follow the time again. A failure must not keep the user's settings from coming back.
+priv fn free_stage<G: GameState + TimingHost>(mut game: G, fps: u32) { if game.is_stage() { let _ = try game.publish_rate(fps) } }
+
+/// user_commands returns the commands that give the user's frame rate back.
+priv fn user_commands(state: TimingState) -> str fails { GameFault } {
+    let frame_rate = if state.frame_rate == 0.0 { "0" } else { numeric(state.frame_rate)? }
+    "host_framerate $frame_rate; r_wait_on_present ${numeric(state.wait)?}"
+}
+
+/// has_user_rate asks the game whether the user's frame rate is back.
+priv fn has_user_rate<C: GameConsole>(mut console: C, state: TimingState) -> bool fails { GameFault } {
+    is_near(read_number(mut console, "host_framerate")?, state.frame_rate) && is_near(read_number(mut console, "r_wait_on_present")?, state.wait)
+}
+
+/// restore gives the user's settings back and checks them. After a failure it can run again. If the game has ended, there is nothing to restore.
+pub fn ExportTiming.restore<G: GameConsole + GameState + TimingHost>(mut timing: ExportTiming, mut game: G) fails { GameFault } {
+    // The settings stay noted until the end.
+    let .Some(state) = timing.state.clone() else { return }
+    if !game.is_alive() {
+        timing.state = .None
+        return
+    }
+    let was_suspended = state.phase == .Suspended || state.phase == .Restoring(true)
+    timing.enter(.Restoring(was_suspended))
+    free_stage(mut game, 0)
+    if !game.is_connected() { fail refused("Reconnect and finish the recording to restore export timing.") }
+
+    // Send them with the speed that the user chose.
+    let commands = user_commands(state)?
+    if state.mute is .Some(mute) { commands = "$commands; snd_mute_losefocus ${numeric(mute)?}" }
+    let (is_stage, speed) = (game.is_stage(), game.chosen_speed())
+    if !is_stage { commands = "$commands; demo_timescale ${numeric(speed)?}" }
+    let _ = game.send_commands(commands)?
+    timing.owns_speed = !is_stage && speed != 1.0
+
+    // Ask the game whether it took them.
+    let is_back = has_user_rate(mut game, state)?
+    if is_back && state.mute is .Some(mute) { is_back = is_near(read_number(mut game, "snd_mute_losefocus")?, mute) }
+    if !is_back { fail refused("Could not restore export timing. Finish the recording again to retry.") }
+    timing.state = .None
+}
+
+/// suspend lets the game run normally between two takes. The caller says whether Dolly has changed the replay speed.
+pub fn ExportTiming.suspend<G: GameConsole + GameState + TimingHost>(mut timing: ExportTiming, mut game: G, has_changed_speed: bool) fails { GameFault } {
+    // Leave an export alone that does not run.
+    let .Some(state) = timing.state.clone() else { return }
+    if state.phase == .Suspended || state.phase == .Restoring(true) { return }
+    if state.phase is .Restoring(_) { fail refused(RESTORE_FIRST) }
+    if !can_reach(mut game) { return }
+
+    // The stage camera follows the time before the game does.
+    timing.enter(.Suspended)
+    free_stage(mut game, 0)
+    if (try to_user_rate(mut game, state, has_changed_speed)) is .Err(fault) {
+        timing.enter(.Running)
+        free_stage(mut game, state.rate.fps)
+        fail fault.clone()
+    }
+}
+
+/// RESTORE_FIRST is the message for a playback while the user's settings still have to come back.
+priv const RESTORE_FIRST: str = "Restore the previous export timing before continuing playback."
+
+/// to_user_rate gives the user's frame rate back during a pause of the export.
+priv fn to_user_rate<G: GameConsole + GameState + TimingHost>(mut game: G, state: TimingState, has_changed_speed: bool) fails { GameFault } {
+    let speed = if has_changed_speed && !game.is_stage() { "; demo_timescale 1" } else { "" }
+    let _ = game.send_commands("${user_commands(state)?}$speed")?
+    if !has_user_rate(mut game, state)? { fail refused("The game did not suspend export timing. Finish the recording to restore it.") }
+}
+
+/// resume makes the game count frames again for the next take. A shot whose speed changes starts at the given speed.
+pub fn ExportTiming.resume<G: GameConsole + GameState + TimingHost>(mut timing: ExportTiming, mut game: G, speed: Option<f64> = .None) fails { GameFault } {
+    // Only a suspended export can go on.
+    let .Some(state) = timing.state.clone() else { return }
+    if state.phase == .Restoring(true) { fail refused(RESTORE_FIRST) }
+    if state.phase != .Suspended || !can_reach(mut game) { return }
+
+    // Count frames.
+    let rate = state.rate
+    let present = speed ?? rate.slowest_speed()
+    let rest = if game.is_stage() { "" } else { "; demo_timescale ${numeric(present)?}" }
+    if !count_frames(mut game, engine_fps(rate.fps, present, rate.sub_steps), rest)? {
+        fail refused("The game did not resume export timing. Finish the recording to restore it.")
+    }
+
+    // The camera of a map without a replay goes last.
+    timing.enter(.Running)
+    tell_stage(mut game, rate.fps)?
+}

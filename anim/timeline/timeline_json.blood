@@ -1,0 +1,183 @@
+namespace dolly_anim.timeline
+
+/// TIMELINE_FIELDS lists the members a saved timeline may have.
+priv const TIMELINE_FIELDS: [str; 7] = ["duration_s", "loop", "clips", "poses", "moves", "fx", "constraints"]
+/// STRIP_FIELDS lists the members a saved strip may have.
+priv const STRIP_FIELDS: [str; 13] = [
+    "uid", "clip_id", "path", "start_s", "duration_s", "trim_in_s", "speed", "loop", "in_place", "mask", "additive", "additive_ref", "weight",
+]
+
+/// from_json reads a saved timeline. Null means an empty one.
+pub fn Timeline.from_json(value: std.json.Value) -> Timeline fails { TimelineError } {
+    // Check the members.
+    if value is .Null { return Timeline {} }
+    if !value.is_object() || dolly_anim.first_unknown(value, TIMELINE_FIELDS) is .Some(_) {
+        fail invalid("Anim timeline must hold only duration_s, loop, clips, poses, moves, fx and constraints")
+    }
+
+    // Read the settings, strips and keys.
+    let out = Timeline { duration: member_number(value, "duration_s", 15.0), loops: read_flag(value, "loop", true, "Anim timeline loop")? }
+    if value.get_view("clips") is .Some(list) {
+        let .List { items } = list else { fail invalid("Anim timeline clips must be a list") }
+        for at in 0..list.len() { out.strips.push(read_strip(items[at], "Anim timeline clip $at")?) }
+    }
+    if value.get_view("poses") is .Some(list) {
+        let .List { items } = list else { fail invalid("Anim timeline poses must be a list") }
+        for at in 0..list.len() { out.poses.push(read_pose_key(items[at], "Anim timeline pose $at")?) }
+    }
+    if value.get_view("moves") is .Some(list) {
+        let .List { items } = list else { fail invalid("Anim timeline moves must be a list") }
+        for at in 0..list.len() { out.moves.push(read_move_key(items[at], "Anim timeline move $at")?) }
+    }
+
+    // Read the cues and constraints.
+    if value.get_view("fx") is .Some(list) {
+        out.cues = try { dolly_anim.fx.from_json(list)? } catch { dolly_anim.fx.CueError { message } => fail invalid(message) }
+    }
+    if value.get_view("constraints") is .Some(list) {
+        out.constraints = try { dolly_anim.constraints.from_json(list)? } catch { dolly_anim.constraints.ConstraintError { message } => fail invalid(message) }
+    }
+    out.checked()?
+}
+
+/// member_number returns a member's number, a fallback when it is missing, or NaN for any other value.
+priv fn member_number(value: std.json.Value, key: str, fallback: f64) -> f64 {
+    if value.get_view(key) is .Some(member) { dolly_anim.loose_number(member) } else { fallback }
+}
+
+/// present returns a member that is neither missing nor null.
+priv fn present(value: std.json.Value, key: str) -> Option<view std.json.Value> {
+    let .Some(member) = value.get_view(key) else { return .None }
+    if member is .Null { .None } else { .Some(member) }
+}
+
+/// read_flag returns a member's truth value, or a fallback when it is missing or null.
+priv fn read_flag(value: std.json.Value, key: str, fallback: bool, label: str) -> bool fails { TimelineError } {
+    let .Some(member) = present(value, key) else { return fallback }
+    let .Bool { value: flag } = member else { fail invalid("$label must be true or false") }
+    flag
+}
+
+/// read_uid returns the uid of the object that a strip or key belongs to.
+priv fn read_uid(value: std.json.Value, label: str) -> u32 fails { TimelineError } {
+    let number = if value.get_view("uid") is .Some(member) { member.as_u64() ?? 0 } else { 0 }
+    if number == 0 || number > 0xFFFFFFFF { fail invalid("$label uid must name a placed object") }
+    number.to_u32()
+}
+
+/// read_strip reads one saved strip. Members that are missing take their defaults.
+priv fn read_strip(value: std.json.Value, label: str) -> Strip fails { TimelineError } {
+    // Find out which clip it is. An id beside a path must be the path's own.
+    if !value.is_object() || dolly_anim.first_unknown(value, STRIP_FIELDS) is .Some(_) {
+        fail invalid("$label must hold only ${dolly_anim.listed(STRIP_FIELDS)}")
+    }
+    let strip = Strip { uid: 0 }
+    if present(value, "path") is .Some(member) {
+        let .Str { value: path } = member else { fail invalid("A clip path must be text") }
+        if path.is_empty() { fail invalid("A clip must be a stock .vnmclip_c path") }
+        strip.path = path.clone()
+    }
+    if present(value, "clip_id") is .Some(member) {
+        let id = member.as_u64() ?? 0
+        if id == 0 || id > 0xFFFFFFFF { fail invalid("$label needs a clip path or a non-zero clip_id") }
+        strip.clip_id = id.to_u32()
+    }
+
+    // Read the numbers and check them before the switches.
+    strip.uid = read_uid(value, label)?
+    strip.start = member_number(value, "start_s", 0.0)
+    strip.duration = member_number(value, "duration_s", 1.0)
+    strip.trim_in = member_number(value, "trim_in_s", 0.0)
+    strip.speed = member_number(value, "speed", 1.0)
+    if present(value, "weight") is .Some(member) { strip.weight = dolly_anim.loose_number(member) }
+    let out = checked_strip(strip, label)?
+
+    // Read the switches.
+    out.looping = read_flag(value, "loop", true, "$label loop")?
+    out.in_place = read_flag(value, "in_place", true, "$label in place")?
+
+    // Read the choices. A reference means nothing on a strip that is not additive.
+    if present(value, "mask") is .Some(member) {
+        let .Some(mask) = mask_named(member.as_str() ?? "") else { fail invalid("$label mask must be one of full, upper, lower, arms, head") }
+        out.mask = mask
+    }
+    let is_additive = read_flag(value, "additive", false, "$label additive")?
+    let reference = Reference.Bind
+    if present(value, "additive_ref") is .Some(member) {
+        let .Some(known) = reference_named(member.as_str() ?? "") else { fail invalid("$label additive_ref must be one of bind, clip_first_frame, identity") }
+        reference = known
+    }
+    if is_additive { out.additive = .Some(reference) }
+    out
+}
+
+/// mask_named returns the mask with a saved name.
+priv fn mask_named(name: str) -> Option<Mask> {
+    for mask in MASKS {
+        if mask.name() == name { return .Some(mask) }
+    }
+    .None
+}
+
+/// reference_named returns the additive reference with a saved name.
+priv fn reference_named(name: str) -> Option<Reference> {
+    for reference in REFERENCES {
+        if reference.name() == name { return .Some(reference) }
+    }
+    .None
+}
+
+/// to_json returns the saved form. An empty timeline is an empty object, which the caller leaves out of the shot.
+pub fn Timeline.to_json(timeline: Timeline) -> std.json.Value fails { TimelineError } {
+    // Write the settings.
+    let ready = timeline.checked()?
+    let out = std.json.object()
+    if ready.is_empty() { return std.json.ObjectBuilder.finish(move out) }
+    out.push("duration_s", std.json.Value.from_f64(ready.duration))
+    out.push("loop", std.json.Value.Bool { value: ready.loops })
+
+    // Write the strips and keys.
+    let (strips, poses, moves): (buf<std.json.Value>, buf<std.json.Value>, buf<std.json.Value>) = (std.buf.new(), std.buf.new(), std.buf.new())
+    for strip in ready.strips { strips.push(strip_value(strip)) }
+    for key in ready.poses { poses.push(pose_key_value(key)?) }
+    for key in ready.moves { moves.push(move_key_value(key)) }
+    if strips.len() > 0 { out.push("clips", std.json.Value.List { items: move strips }) }
+    if poses.len() > 0 { out.push("poses", std.json.Value.List { items: move poses }) }
+    if moves.len() > 0 { out.push("moves", std.json.Value.List { items: move moves }) }
+
+    // Write the cues and constraints.
+    if ready.cues.len() > 0 {
+        out.push("fx", try { dolly_anim.fx.to_json(ready.cues)? } catch { dolly_anim.fx.CueError { message } => fail invalid(message) })
+    }
+    if ready.constraints.len() > 0 {
+        let items = try { dolly_anim.constraints.to_json(ready.constraints)? } catch { dolly_anim.constraints.ConstraintError { message } => fail invalid(message) }
+        out.push("constraints", items)
+    }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+/// strip_value returns the saved form of a strip. The path, mask, additive settings and weight are left out while they are at their defaults.
+priv fn strip_value(strip: Strip) -> std.json.Value {
+    // Write which clip plays.
+    let out = std.json.object()
+    out.push("uid", std.json.Value.from_u64(strip.uid.to_u64()))
+    out.push("clip_id", std.json.Value.from_u64(strip.clip_id.to_u64()))
+    if !strip.path.is_empty() { out.push("path", dolly_anim.text_value(strip.path)) }
+
+    // Write when and how it plays.
+    out.push("start_s", std.json.Value.from_f64(strip.start))
+    out.push("duration_s", std.json.Value.from_f64(strip.duration))
+    out.push("trim_in_s", std.json.Value.from_f64(strip.trim_in))
+    out.push("speed", std.json.Value.from_f64(strip.speed))
+    out.push("loop", std.json.Value.Bool { value: strip.looping })
+    out.push("in_place", std.json.Value.Bool { value: strip.in_place })
+
+    // Write how it mixes with the others.
+    if strip.mask != .Full { out.push("mask", dolly_anim.text_value(strip.mask.name())) }
+    if strip.additive is .Some(reference) {
+        out.push("additive", std.json.Value.Bool { value: true })
+        if reference != .Bind { out.push("additive_ref", dolly_anim.text_value(reference.name())) }
+    }
+    if strip.weight != 1.0 { out.push("weight", std.json.Value.from_f64(strip.weight)) }
+    std.json.ObjectBuilder.finish(move out)
+}

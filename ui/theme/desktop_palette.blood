@@ -1,0 +1,222 @@
+namespace dolly_ui
+
+/// DesktopPalette names the colors of the desktop app.
+pub struct DesktopPalette {
+    /// bg colors the window behind every page.
+    pub bg: Color,
+    /// panel colors a card or panel.
+    pub panel: Color,
+    /// panel_alt colors a plate that sits on a panel.
+    pub panel_alt: Color,
+    /// field colors an input box.
+    pub field: Color,
+    /// notes_pane colors the pane that shows release notes.
+    pub notes_pane: Color,
+    /// rail colors the rail beside the pages.
+    pub rail: Color,
+    /// rail_hover colors a rail entry under the pointer.
+    pub rail_hover: Color,
+    /// edge colors the border of a popup or check box.
+    pub edge: Color,
+    /// card_edge colors the border of a card.
+    pub card_edge: Color,
+    /// card_edge_pinned colors the border of a pinned or floating card.
+    pub card_edge_pinned: Color,
+    /// text colors body text.
+    pub text: Color,
+    /// strong colors text with emphasis.
+    pub strong: Color,
+    /// muted colors secondary text.
+    pub muted: Color,
+    /// dim colors disabled text and idle decoration.
+    pub dim: Color,
+    /// accent colors the action or value in use.
+    pub accent: Color,
+    /// accent_hover colors an accent control under the pointer.
+    pub accent_hover: Color,
+    /// accent_active colors an accent control while pressed.
+    pub accent_active: Color,
+    /// accent_ink colors text on the accent.
+    pub accent_ink: Color,
+    /// button colors a secondary button.
+    pub button: Color,
+    /// button_hover colors a secondary button under the pointer.
+    pub button_hover: Color,
+    /// button_active colors a secondary button while pressed.
+    pub button_active: Color,
+    /// selected colors a selected row.
+    pub selected: Color,
+    /// selected_ink colors text on a selected row.
+    pub selected_ink: Color,
+    /// selected_edge colors the border of a selected row.
+    pub selected_edge: Color,
+    /// selected_blue colors the mark of a selected item.
+    pub selected_blue: Color,
+    /// track colors the track of a slider or scrollbar.
+    pub track: Color,
+    /// scroll_hover colors a scrollbar under the pointer.
+    pub scroll_hover: Color,
+    /// status_ready colors the status when the app is ready.
+    pub status_ready: Color,
+    /// status_busy colors the status while the app works.
+    pub status_busy: Color,
+    /// status_error colors the status after an error.
+    pub status_error: Color,
+    /// danger colors an error or a destructive action.
+    pub danger: Color,
+    /// warn colors warning text.
+    pub warn: Color,
+    /// warn_bg colors the plate behind a warning.
+    pub warn_bg: Color,
+    /// disabled_bg colors the plate of a disabled control.
+    pub disabled_bg: Color,
+    /// disabled_fg colors the label of a disabled control.
+    pub disabled_fg: Color,
+    /// field_disabled colors a disabled input box on a panel.
+    pub field_disabled: Color,
+    /// muted_disabled colors disabled secondary text on a panel.
+    pub muted_disabled: Color,
+    /// text_disabled colors disabled body text on a panel.
+    pub text_disabled: Color,
+    /// edge_disabled colors the border of a disabled control on a panel.
+    pub edge_disabled: Color,
+    /// accent_disabled colors a disabled accent control on a panel.
+    pub accent_disabled: Color,
+    /// curve_x colors the curve of the X axis.
+    pub curve_x: Color,
+    /// curve_y colors the curve of the Y axis.
+    pub curve_y: Color,
+    /// curve_z colors the curve of the Z axis.
+    pub curve_z: Color,
+    /// curve_rotation colors a rotation curve.
+    pub curve_rotation: Color,
+    /// curve_before colors a curve before the edit.
+    pub curve_before: Color,
+    /// curve_key colors a key on a curve, and the focus ring.
+    pub curve_key: Color,
+    /// camera_marker_selected colors the marker of the selected camera.
+    pub camera_marker_selected: Color,
+    /// keycap colors a keycap.
+    pub keycap: Color,
+    /// keycap_ink colors text on a keycap.
+    pub keycap_ink: Color,
+    /// stage_top colors the top of the page gradient.
+    pub stage_top: Color,
+    /// backdrop colors the backdrop between cards.
+    pub backdrop: Color,
+    /// backdrop_shard colors the shard on the backdrop.
+    pub backdrop_shard: Color,
+    /// backdrop_rim colors the rim of the shard.
+    pub backdrop_rim: Color,
+    /// sidebar_top colors the top of the sidebar gradient.
+    pub sidebar_top: Color,
+    /// sidebar_edge_top colors the top of the sidebar border.
+    pub sidebar_edge_top: Color,
+    /// sidebar_edge_bottom colors the bottom of the sidebar border.
+    pub sidebar_edge_bottom: Color,
+    /// nav_selected_to colors the far end of the gradient on the selected page's entry.
+    pub nav_selected_to: Color,
+    /// nav_idle_to colors the far end of the gradient on an idle entry.
+    pub nav_idle_to: Color,
+    /// titlebar_left colors the left end of the title bar.
+    pub titlebar_left: Color,
+    /// titlebar_right colors the right end of the title bar.
+    pub titlebar_right: Color,
+    /// titlebar_line colors the line under the title bar.
+    pub titlebar_line: Color,
+    /// bar_line_clear colors the transparent end of the lines on the window bars.
+    pub bar_line_clear: Color,
+    /// linkbar_left colors the left end of the link bar.
+    pub linkbar_left: Color,
+    /// linkbar_right colors the right end of the link bar.
+    pub linkbar_right: Color,
+    /// linkbar_line colors the line above the link bar.
+    pub linkbar_line: Color,
+    /// linkbar_ink colors idle text on the link bar.
+    pub linkbar_ink: Color,
+    /// caption_tint colors the glyphs of the window buttons.
+    pub caption_tint: Color,
+    /// caption_close colors the close button under the pointer.
+    pub caption_close: Color,
+    /// tab_dim colors an unselected tab.
+    pub tab_dim: Color,
+    /// tab_dim_selected colors a selected tab in a dimmed bar.
+    pub tab_dim_selected: Color,
+    /// tab_dim_overline colors the line over a selected tab in a dimmed bar.
+    pub tab_dim_overline: Color,
+}
+
+/// DESKTOP holds the desktop colors that DESIGN.md lists under `colors`.
+pub const DESKTOP: DesktopPalette = DesktopPalette {
+    bg: rgb(0x070809),
+    panel: rgb(0x0f1012),
+    panel_alt: rgb(0x17171a),
+    field: rgb(0x17171a),
+    notes_pane: rgb(0x151718),
+    rail: rgb(0x0b0c0e),
+    rail_hover: rgb(0x1e1e1e),
+    edge: rgb(0x29292d),
+    card_edge: rgb(0x161616),
+    card_edge_pinned: rgb(0x373737),
+    text: rgb(0xffffff),
+    strong: rgb(0xffffff),
+    muted: rgb(0xa6a6a6),
+    dim: rgb(0x5d5d5d),
+    accent: rgb(0x2f5cb7),
+    accent_hover: rgb(0x3d6cc9),
+    accent_active: rgb(0x284f9d),
+    accent_ink: rgb(0xffffff),
+    button: rgb(0x29292d),
+    button_hover: rgb(0x34343a),
+    button_active: rgb(0x222226),
+    selected: rgb(0x29293f),
+    selected_ink: rgb(0xffffff),
+    selected_edge: rgb(0x2f5cb7),
+    selected_blue: rgb(0x2f5cb7),
+    track: rgb(0x29292d),
+    scroll_hover: rgb(0x34343a),
+    status_ready: rgb(0xa6a6a6),
+    status_busy: rgb(0x2f5cb7),
+    status_error: rgb(0xe0705f),
+    danger: rgb(0xe0705f),
+    warn: rgb(0xd9bd76),
+    warn_bg: rgb(0x332f22),
+    disabled_bg: rgb(0x17171a),
+    disabled_fg: rgb(0x5d5d5d),
+    field_disabled: rgb(0x131416),
+    muted_disabled: rgb(0x5b5b5c),
+    text_disabled: rgb(0x878889),
+    edge_disabled: rgb(0x1c1d20),
+    accent_disabled: rgb(0x1f3665),
+    curve_x: rgb(0x50aaff),
+    curve_y: rgb(0xa9c3a4),
+    curve_z: rgb(0x96b9d6),
+    curve_rotation: rgb(0xd7c27f),
+    curve_before: rgb(0xb8c5cb),
+    curve_key: rgb(0x6496fb),
+    camera_marker_selected: rgb(0xe8c879),
+    keycap: rgb(0xa2adb4),
+    keycap_ink: rgb(0x12161a),
+    stage_top: rgb(0x111827),
+    backdrop: rgb(0x08090b),
+    backdrop_shard: rgb(0x0a0c10),
+    backdrop_rim: rgb(0x111316),
+    sidebar_top: rgb(0x121a2a),
+    sidebar_edge_top: rgb(0x2e2e2e),
+    sidebar_edge_bottom: rgb(0x060709),
+    nav_selected_to: rgb(0x101626),
+    nav_idle_to: rgb(0x000000),
+    titlebar_left: rgb(0x101827),
+    titlebar_right: rgb(0x0a0e14),
+    titlebar_line: rgb(0x252525),
+    bar_line_clear: rgb(0x2c2d30),
+    linkbar_left: rgb(0x090a0b),
+    linkbar_right: rgb(0x050709),
+    linkbar_line: rgb(0x191919),
+    linkbar_ink: rgb(0x222222),
+    caption_tint: rgb(0xffffff),
+    caption_close: rgb(0xc42b1c),
+    tab_dim: rgb(0x181d21),
+    tab_dim_selected: rgb(0x243033),
+    tab_dim_overline: rgb(0x3d5f5a),
+}

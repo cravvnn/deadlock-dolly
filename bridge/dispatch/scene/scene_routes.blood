@@ -1,0 +1,75 @@
+namespace dolly_bridge
+
+/// route_scene handles the actions for placed objects. It returns false for other actions.
+priv fn route_scene<H: EditorHost>(mut host: H, state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    match action {
+        "scene_sandbox_active" => {
+            let shows_objects = need_switch(event.value, "The Scene sandbox switch must be on or off")?
+            host.set_scene_mode(if shows_objects { .Objects } else { .Weather })
+            host.publish_editor()
+        },
+        "scene_sandbox_place_prop" => place_prop(mut host, state, event)?,
+        "scene_sandbox_place_light" => place_light(mut host, state, event)?,
+        "scene_sandbox_select" => {
+            let selected = item_in(host.stage_items(), scene_index(event)?)
+            host.select_item(selected)
+            host.publish_editor()
+        },
+        "scene_sandbox_delete" => delete_item(mut host, state, event)?,
+        "scene_sandbox_duplicate" => duplicate_item(mut host, state, event)?,
+        "scene_sandbox_clear_all" => clear_items(mut host, state, event)?,
+        "scene_sandbox_transform" => move_item(mut host, state, event)?,
+        "scene_sandbox_set_light_type" => set_light_kind(mut host, state, event)?,
+        "scene_sandbox_set_color" => {
+            let color = triple_at(scene_values(event, 3)?, 0)
+            change_item(mut host, state, event, "color", [.Color { color }])?
+        },
+        "scene_sandbox_set_intensity" => {
+            let amount = scene_values(event, 1)?[0]
+            change_item(mut host, state, event, "intensity", [.Intensity { amount }])?
+        },
+        "scene_sandbox_set_radius" => {
+            let amount = scene_values(event, 1)?[0]
+            change_item(mut host, state, event, "radius", [.Radius { amount }])?
+        },
+        "scene_sandbox_set_cone" => {
+            let angles = scene_values(event, 2)?
+            change_item(mut host, state, event, "cone", [.Cone { inner: angles[0], outer: angles[1] }])?
+        },
+        "scene_sandbox_set_softness" => set_softness(mut host, state, event)?,
+        "scene_sandbox_set_flags" => set_item_flags(mut host, state, event)?,
+        "scene_sandbox_set_model" => set_item_model(mut host, state, event)?,
+        "scene_sandbox_request_thumbnail" => {
+            let model = host.catalog_model(scene_index(event)?)?
+            host.request_thumbnail(model)?
+            host.publish_editor()
+        },
+        "scene_sandbox_prewarm" => {
+            if event.value != 0.0 { fail refused("Invalid scene sandbox prewarm request") }
+            host.warm_thumbnails()?
+            host.publish_editor()
+        },
+        "scene_sandbox_toggle_favorite" => toggle_model_favorite(mut host, event)?,
+        "scene_sandbox_focus_camera" => focus_camera(mut host, event)?,
+        "scene_sandbox_aim_from_camera" => aim_item(mut host, state, event)?,
+        "scene_sandbox_add_three_point_rig" => add_light_rig(mut host, state, event)?,
+        "scene_sandbox_rig_prop" => toggle_hero_prop(mut host, state, event)?,
+        "scene_sandbox_attach" => attach_item(mut host, state, event)?,
+        "scene_sandbox_rename" => rename_item(mut host, state, event)?,
+        _ => return false,
+    }
+    true
+}
+
+/// finish_scene ends an edit of the scene: it records it, shows the message if there is one and tells the game.
+priv fn finish_scene<H: EditorHost>(mut host: H, state: DispatchState, message: Option<str>, key: Option<str>) {
+    host.record_edit(.Scene, batch_key(state.batch, key))
+    if message is .Some(text) { EditorHost.show_message(mut host, text) }
+    host.publish_editor()
+}
+
+/// item_key names the undo step for one kind of edit of one object, so that a drag becomes one step.
+priv fn item_key(items: [StageItem], index: u64, kind: str) -> Option<str> {
+    let uid = if index < items.len() { items[index].uid } else { 0 }
+    .Some("sandbox:$kind:$uid")
+}

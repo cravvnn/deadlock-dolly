@@ -1,0 +1,90 @@
+namespace dolly_bridge
+
+/// BONE_SOCKETS lists the named places on a character that can hold an object, at the number that the game sends for them.
+pub const BONE_SOCKETS: [str; 5] = ["hand_R", "hand_L", "head", "pelvis", "chest"]
+/// BONE_BIT marks the number of a bone.
+priv const BONE_BIT: u32 = 0x8000_0000
+
+/// AttachRequest is what the person wants to do with an object and a character.
+@derive(Eq)
+pub enum AttachRequest {
+    /// Detach takes the object off.
+    Detach {
+        /// index is the object.
+        index: i64,
+    },
+    /// Attach puts the object on a bone.
+    Attach {
+        /// index is the object.
+        index: i64,
+        /// parent is the character.
+        parent: i64,
+        /// bone is a name from `BONE_SOCKETS` or the eight hexadecimal digits of a bone.
+        bone: str,
+    },
+}
+
+/// bone_text returns the number of a bone as eight hexadecimal digits.
+priv fn bone_text(key: u32) -> str {
+    let digits = "0123456789abcdef"
+    let places = [(key >> (28 - at * 4) & 15).to_u64() for at in 0..8u32]
+    std.text.join([digits[digit..digit + 1].clone() for digit in places], "")
+}
+
+/// read_attach_request unpacks the value of an attachment event.
+/// From the low end, it holds six bits each for the object, the operation and the character, and then 32 bits for the bone.
+pub fn read_attach_request(value: f64) -> AttachRequest fails { BridgeError } {
+    // Take the number apart.
+    if !is_whole(value) || value < 0.0 || value >= 1125899906842624.0 { fail refused("The attachment request is invalid") }
+    let packed = value.to_u64()
+    let index = (packed & 63).to_i64()
+    let operation = packed >> 6 & 63
+    let parent = (packed >> 12 & 63).to_i64()
+    let target = (packed >> 18).to_u32()
+
+    // Check the parts that the operation needs.
+    if operation == 0 {
+        if parent != 0 || target != 0 { fail refused("A detach request carries no parent or target") }
+        return .Detach { index }
+    }
+    if operation != 1 { fail refused("Unknown attachment op") }
+    let is_socket = target.to_u64() < BONE_SOCKETS.len()
+    if !is_socket && target <= BONE_BIT || parent == index { fail refused("The attachment target is invalid") }
+    .Attach { index, parent, bone: if is_socket { BONE_SOCKETS[target.to_u64()].clone() } else { bone_text(target) } }
+}
+
+/// attach_item puts an object on a character's bone or takes it off. The object stays selected.
+priv fn attach_item<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Read the request and the new place.
+    let request = read_attach_request(event.value)?
+    let values = scene_values(event, 7)?
+    let place = ItemPlace { position: triple_at(values, 0), angles: triple_at(values, 3), scale: values[6] }
+    let items = host.stage_items()
+    let index = match request { .Detach { index: at } | .Attach { index: at, .. } => at }
+    let at = item_in(items, index) ?? { fail refused("Choose a placed prop first") }
+    let label = items[at].label_or("the prop")
+    let keys_before = host.move_key_count(items[at].uid)
+
+    // Change the scene.
+    let message = match request {
+        .Detach { .. } => {
+            host.edit_scene(.Detach { index: at, place })?
+            "Detached $label"
+        },
+        .Attach { parent, bone, .. } => {
+            let holder = item_in(items, parent) ?? { fail refused("Choose a placed prop and character first") }
+            host.edit_scene(.Attach { index: at, parent: holder, bone: bone.clone(), place })?
+            let where_on = if BONE_SOCKETS.any({ socket => socket == bone }) { std.text.replace(bone, "_", " ") } else { "a bone" }
+            "Attached $label to ${items[holder].label_or("the character")} ($where_on)"
+        },
+    }
+
+    // Keys from the old space would put the object in the wrong place, so the host removes them.
+    let keys_after = if items[at].uid == 0 { keys_before } else { host.move_key_count(items[at].uid) }
+    if keys_after < keys_before {
+        let cleared = keys_before - keys_after
+        message = "$message; cleared its $cleared move ${if cleared == 1 { "key" } else { "keys" }} from the old space"
+    }
+    host.select_item(.Some(at))
+    finish_scene(mut host, state, .Some("$message."), .None)
+}

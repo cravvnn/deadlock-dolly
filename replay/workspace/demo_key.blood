@@ -1,0 +1,51 @@
+namespace dolly_replay.workspace
+
+/// KEY_SAMPLE is how many bytes from each end of a replay go into its key.
+pub const KEY_SAMPLE: u64 = 65536
+
+/// KEY_SEED starts the hash, so that a key never equals the hash of a file.
+priv const KEY_SEED: str = "dolly-demo-key-v1"
+
+/// KeySamples says which bytes of a replay its key depends on.
+@derive(Copy, Eq)
+pub struct KeySamples {
+    /// head_len is how many bytes to read from the start of the file.
+    pub head_len: u64,
+    /// tail_start is where the bytes at the end start. It equals the size of the file when there are none to read.
+    pub tail_start: u64,
+}
+
+/// of_size returns the bytes to read from a replay with a size. The two parts never overlap.
+pub fn KeySamples.of_size(size: u64) -> KeySamples {
+    let head_len = std.num.min(KEY_SAMPLE, size)
+    KeySamples { head_len, tail_start: size - std.num.min(KEY_SAMPLE, size - head_len) }
+}
+
+/// demo_key returns the key of a replay, which stays the same when the user renames or moves the file.
+/// The caller reads the bytes that KeySamples names and must refuse a symbolic link, because its target can change.
+/// The key only finds a workspace again. It is no proof of what the file holds, so a workspace also remembers the hash of the whole replay.
+pub fn demo_key(size: u64, head: [u8], tail: [u8]) -> str {
+    // Hash the size with the samples, so that a longer copy gets another key.
+    let seed = std.bytes.Bytes.new()
+    seed.push_bytes(std.bytes.of_str(KEY_SEED))
+    seed.push_u64_le(size)
+    seed.push_bytes(head)
+    seed.push_bytes(tail)
+    std.enc.hex_32(std.crypto.sha256(std.bytes.Bytes.into_vec(move seed)))[..24].clone()
+}
+
+/// demo_key_of returns the key of a replay whose bytes are all in memory.
+pub fn demo_key_of(replay: [u8]) -> str {
+    let samples = KeySamples.of_size(replay.len())
+    demo_key(replay.len(), replay[..samples.head_len], replay[samples.tail_start..])
+}
+
+/// collision_key returns the key for another replay with the same demo_key but a different hash.
+priv fn collision_key(key: str, sha256: str) -> str { "$key-${sha256[..8]}" }
+
+/// is_demo_key says whether text is a key from demo_key, with or without the ending of a collision.
+pub fn is_demo_key(text: str) -> bool {
+    if text.len() == 24 { return is_lower_hex(text, 24) }
+    if text.len() != 33 || !std.text.is_ascii(text) { return false }
+    is_lower_hex(text[..24], 24) && text.byte(24) == 0x2D && is_lower_hex(text[25..], 8)
+}

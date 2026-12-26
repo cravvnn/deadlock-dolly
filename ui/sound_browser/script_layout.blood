@@ -1,0 +1,177 @@
+namespace dolly_ui.sound_browser
+
+/// BUBBLE_HEIGHT is the height of a bubble.
+priv const BUBBLE_HEIGHT: f64 = 36.0
+
+/// DISC_SIZE is the size of the disc in front of a speaker.
+priv const DISC_SIZE: f64 = 18.0
+
+/// PLAY_SIZE is the size of the play icon on a bubble.
+priv const PLAY_SIZE: f64 = 16.0
+
+/// SpeakerLine is the line above the bubbles of a speaker.
+@derive(Eq)
+pub struct SpeakerLine {
+    /// name is who speaks.
+    pub name: str,
+    /// initial is the letter on the disc.
+    pub initial: str,
+    /// turn is the number of the first line below.
+    pub turn: str,
+    /// disc is where to draw the disc.
+    pub disc: Rect,
+    /// name_x is where the name starts. A name at the right ends there instead.
+    pub name_x: f64,
+}
+
+/// TurnBox is where to draw a line of the conversation.
+@derive(Eq)
+pub struct TurnBox {
+    /// turn is the place of the line in the conversation.
+    pub turn: u64,
+    /// is_right is whether the bubble stands at the right.
+    pub is_right: bool,
+    /// speaker is the line above the bubble, if someone else spoke before.
+    pub speaker: Option<SpeakerLine>,
+    /// bubble is the bubble.
+    pub bubble: Rect,
+    /// play is the play icon.
+    pub play: Rect,
+    /// add is the button that adds the line. Only the line under the pointer shows it.
+    pub add: Rect,
+    /// is_hovered is whether the pointer is on the line.
+    pub is_hovered: bool,
+    /// is_playing is whether the line plays.
+    pub is_playing: bool,
+    /// is_decoded is whether the length and the bars are real and not a guess.
+    pub is_decoded: bool,
+    /// seconds is the length to show.
+    pub seconds: str,
+    /// bars is the waveform. Even the narrowest bubble has room for it.
+    pub bars: Vec<WaveBar>,
+}
+
+/// WaveBar is a bar of a waveform. It reaches as far above the middle as below.
+@derive(Copy, Eq)
+pub struct WaveBar {
+    /// x is the left edge.
+    pub x: f64,
+    /// reach is the height above the middle in pixels.
+    pub reach: f64,
+    /// is_played is whether the bar lies before the place that plays.
+    pub is_played: bool,
+}
+
+/// turn_reach returns the bubble together with its button and the space between them.
+priv fn turn_reach(turn: TurnBox) -> Rect {
+    Rect {
+        left: std.num.min(turn.bubble.left, turn.add.left), right: std.num.max(turn.bubble.right, turn.add.right), top: turn.bubble.top,
+        bottom: turn.bubble.bottom,
+    }
+}
+
+/// initial returns the first letter of a name as a capital.
+priv fn initial(name: str) -> str {
+    let out = ""
+    for letter in name.chars() {
+        std.text.push_scalar(mut out, letter)
+        return std.text.upper(out)
+    }
+    "?"
+}
+
+/// script_space returns the height of the script and of the canvas.
+priv fn script_space(script: ScriptView) -> ScrollSpace {
+    let boxes = script.layout()
+    if boxes.len() == 0 { return ScrollSpace { total: 0.0, height: script.height } }
+    ScrollSpace { total: boxes[boxes.len() - 1].bubble.bottom + script.offset + px(script.scale, 8.0), height: script.height }
+}
+
+/// thumb returns where to draw the scroll thumb, or nothing if the whole script fits.
+pub fn ScriptView.thumb(script: ScriptView) -> Option<Rect> { scroll_thumb(script_space(script), script.offset, script.width, script.scale, SCRIPT_THUMB) }
+
+/// layout returns the lines from the top, or none without a conversation or on a canvas that is too small.
+/// The first speaker stands at the left and everyone else at the right.
+pub fn ScriptView.layout(script: ScriptView) -> Vec<TurnBox> {
+    // Stop without lines to draw.
+    let out: Vec<TurnBox> = []
+    let .Some(conversation) = script.conversation else { return out }
+    if script.width < 100.0 || script.height < 40.0 { return out }
+    let scale = script.scale
+    let y = px(scale, 4.0) - script.offset
+
+    // Group the lines by speaker.
+    for at in 0..conversation.turns.len() {
+        let turn = conversation.turns[at]
+        let is_same = at > 0 && conversation.turns[at - 1].hero == turn.hero
+        let is_right = conversation.speakers.len() > 1 && turn.hero != conversation.speakers[0].hero
+        if at > 0 { y += px(scale, if is_same { 8.0 } else { 14.0 }) }
+        let speaker: Option<SpeakerLine> = if is_same { .None } else { .Some(script.speaker_line(turn, is_right, y)) }
+        if !is_same { y += px(scale, DISC_SIZE) + px(scale, 5.0) }
+        out.push(script.turn_box(at, turn, is_right, y, speaker))
+        y += px(scale, BUBBLE_HEIGHT)
+    }
+    out
+}
+
+/// sides returns the left and right edges of the script. The right one leaves room for the scroll thumb.
+priv fn ScriptView.sides(script: ScriptView) -> (f64, f64) {
+    let left = px(script.scale, 6.0)
+    (left, left + std.num.max(140.0, script.width - left - px(script.scale, 10.0)))
+}
+
+/// speaker_line places the line above the first bubble of a speaker.
+priv fn ScriptView.speaker_line(script: ScriptView, turn: SoundItem, is_right: bool, y: f64) -> SpeakerLine {
+    let size = px(script.scale, DISC_SIZE)
+    let (left, right) = script.sides()
+    let space = size + px(script.scale, 7.0)
+    SpeakerLine {
+        name: turn.hero_name.clone(), initial: initial(turn.hero_name), turn: two_digits(turn.turn),
+        disc: square(if is_right { right - size } else { left }, y, size), name_x: if is_right { right - space } else { left + space },
+    }
+}
+
+/// turn_box places a bubble and what it holds. A longer line gets a wider bubble.
+priv fn ScriptView.turn_box(script: ScriptView, at: u64, turn: SoundItem, is_right: bool, y: f64, move speaker: Option<SpeakerLine>) -> TurnBox {
+    // Use the real sound if it is decoded.
+    let scale = script.scale
+    let known = script.waves.lookup(turn.path)
+    let is_decoded = known.is_some()
+    let wave = known ?? SoundWave { peaks: speech_peaks(turn.path, 36), seconds: guessed_seconds(turn.path) }
+
+    // Place the bubble.
+    let (left, right) = script.sides()
+    let width = whole(std.num.max(px(scale, 140.0), std.num.min((right - left) * 0.70, px(scale, 76.0 + wave.seconds * 56.0))))
+    let start = if is_right { right - width } else { left }
+    let bubble = Rect { left: start, top: y, right: start + width, bottom: y + px(scale, BUBBLE_HEIGHT) }
+
+    // Place the icon and the button.
+    let (icon, button) = (px(scale, PLAY_SIZE), px(scale, BUTTON_SIZE))
+    let play = square(start + px(scale, 10.0), y + ((px(scale, BUBBLE_HEIGHT) - icon) / 2.0).floor(), icon)
+    let beside = if is_right { start - px(scale, 6.0) - button } else { bubble.right + px(scale, 6.0) }
+    let add = square(beside, y + ((px(scale, BUBBLE_HEIGHT) - button) / 2.0).floor(), button)
+
+    // Fill the rest with the waveform.
+    let part: Option<f64> = if script.playing is .Some(playing) && playing.0 == at { .Some(playing.1) } else { .None }
+    let bars = turn_bars(scale, play.right + px(scale, 8.0), bubble.right - px(scale, 10.0) - px(scale, 34.0), wave.peaks, part)
+    TurnBox {
+        turn: at, is_right, speaker, bubble, play, add, is_hovered: script.hover == .Some(at), is_playing: part.is_some(), is_decoded,
+        seconds: "${fixed_text(wave.seconds, 1)} s", bars,
+    }
+}
+
+/// turn_bars returns the waveform between two edges of a bubble. `part` is how much of a playing line looks played.
+priv fn turn_bars(scale: f64, left: f64, right: f64, peaks: [f64], part: Option<f64>) -> Vec<WaveBar> {
+    // Count the bars.
+    let out: Vec<WaveBar> = []
+    let step = px(scale, 3.0)
+    let count = ((right - left) / step).to_u64()
+
+    // Size each one by the sound at its place.
+    for at in 0..count {
+        let place = at.to_f64() / (count - 1).to_f64()
+        let reach = std.num.max(1.5, peak_at(peaks, place) * px(scale, 10.0))
+        out.push(WaveBar { x: left + at.to_f64() * step, reach, is_played: if part is .Some(played) { place <= played } else { false } })
+    }
+    out
+}

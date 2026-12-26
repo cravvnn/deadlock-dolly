@@ -1,0 +1,163 @@
+namespace dolly_anim.weather
+
+/// TRACK_STEP is the time in seconds between the positions in a track store.
+pub const TRACK_STEP: f64 = 1.0 / 15.0
+/// TRAILS_BYTES is the size of the hero trails block.
+pub const TRAILS_BYTES: u64 = 408
+/// TRAILS_OFFSET is the hero trails block's position in the shared mapping.
+pub const TRAILS_OFFSET: u64 = 2156608
+/// STORE_PATH_BYTES is the size of the store path in the block, which must also hold a final NUL.
+priv const STORE_PATH_BYTES: u64 = 240
+/// REPLAY_NAME_BYTES is the size of the replay name in the block, which must also hold a final NUL.
+priv const REPLAY_NAME_BYTES: u64 = 128
+/// STORE_HEADER is the size of a store before its time ranges.
+priv const STORE_HEADER: u64 = 16
+/// RANGE_BYTES is the size of one time range.
+priv const RANGE_BYTES: u64 = 16
+/// CELL_BYTES is the size of one position.
+priv const CELL_BYTES: u64 = 20
+
+/// TimeRange is a stretch of replay time.
+@derive(Copy, Eq)
+pub struct TimeRange {
+    /// start is the first second.
+    pub start: f64,
+    /// end is the last second.
+    pub end: f64,
+}
+
+/// TrackCell is where a hero or chess piece stood at one step.
+@derive(Copy, Eq)
+pub struct TrackCell {
+    /// step is the time as a number of track steps.
+    pub step: i32,
+    /// slot identifies the hero or piece.
+    pub slot: u32,
+    /// x is the world X position.
+    pub x: f64,
+    /// y is the world Y position.
+    pub y: f64,
+    /// z is the world Z position.
+    pub z: f64,
+}
+
+/// TrackStore is what Dolly has seen of a replay's movement.
+@derive(Eq)
+pub struct TrackStore {
+    /// seen lists the replay times that were watched.
+    pub seen: Vec<TimeRange> = [],
+    /// heroes lists the positions of heroes.
+    pub heroes: Vec<TrackCell> = [],
+    /// pieces lists the positions of chess pieces, which version 2 stores do not have.
+    pub pieces: Vec<TrackCell> = [],
+}
+
+/// track_store_name returns the name of the file that holds a replay's tracks, which depends only on the replay's path.
+pub fn track_store_name(replay: str) -> str {
+    let digest = std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(replay)))
+    "${digest[0..16]}.tracks"
+}
+
+/// parse_track_store reads the bytes of a whole store, version 2 or 3.
+pub fn parse_track_store(data: [u8]) -> TrackStore fails { WeatherError } {
+    // Read the sizes from the header.
+    if data.len() < STORE_HEADER || !has_store_magic(data) { fail invalid("Not a hero track store") }
+    let cells = std.bytes.load_u32_le(data, 8).to_u64()
+    let ranges = std.bytes.load_u32_le(data, 12).to_u64()
+    let heroes_at = STORE_HEADER + ranges * RANGE_BYTES
+    let heroes_end = heroes_at + cells * CELL_BYTES
+
+    // Version 2 ends after the heroes, and version 3 counts the pieces next.
+    let has_pieces = data[0..8].starts_with("DLYTRK03")
+    let pieces_at = if has_pieces { heroes_end + 4 } else { heroes_end }
+    if data.len() < pieces_at { fail invalid("The hero track store is truncated") }
+    let pieces = if has_pieces { std.bytes.load_u32_le(data, heroes_end).to_u64() } else { 0 }
+    if data.len() != pieces_at + pieces * CELL_BYTES { fail invalid("The hero track store is truncated") }
+
+    // Read the tables.
+    TrackStore { seen: load_ranges(data, ranges), heroes: load_cells(data, heroes_at, cells), pieces: load_cells(data, pieces_at, pieces) }
+}
+
+/// parse_track_ranges reads the watched times from the start of a store, or nothing when it is not a store or too short.
+/// The caller may pass only the first bytes of the file.
+pub fn parse_track_ranges(data: [u8]) -> Vec<TimeRange> {
+    if data.len() < STORE_HEADER || !has_store_magic(data) { return [] }
+    let ranges = std.bytes.load_u32_le(data, 12).to_u64()
+    if data.len() < STORE_HEADER + ranges * RANGE_BYTES { return [] }
+    load_ranges(data, ranges)
+}
+
+/// has_store_magic reports whether data starts like a store of a known version.
+priv fn has_store_magic(data: [u8]) -> bool { data[0..8].starts_with("DLYTRK02") || data[0..8].starts_with("DLYTRK03") }
+
+/// load_ranges reads the time ranges after the header.
+priv fn load_ranges(data: [u8], count: u64) -> Vec<TimeRange> {
+    [TimeRange { start: load_f64(data, STORE_HEADER + at * RANGE_BYTES), end: load_f64(data, STORE_HEADER + at * RANGE_BYTES + 8) } for at in 0..count]
+}
+
+/// load_f64 reads a little-endian double-precision float.
+priv fn load_f64(data: [u8], at: u64) -> f64 { std.f64.from_bits(std.bytes.load_u64_le(data, at)) }
+
+/// load_cells reads a table of positions.
+priv fn load_cells(data: [u8], from: u64, count: u64) -> Vec<TrackCell> { [load_cell(data, from + at * CELL_BYTES) for at in 0..count] }
+
+/// load_cell reads one position.
+priv fn load_cell(data: [u8], at: u64) -> TrackCell {
+    TrackCell {
+        step: std.bytes.load_i32_le(data, at),
+        slot: std.bytes.load_u32_le(data, at + 4),
+        x: dolly_anim.load_f32(data, at + 8),
+        y: dolly_anim.load_f32(data, at + 12),
+        z: dolly_anim.load_f32(data, at + 16),
+    }
+}
+
+/// track_coverage returns the share of a window that was watched, and counts a gap of up to half a second as none.
+pub fn track_coverage(seen: [TimeRange], window: TimeRange) -> f64 {
+    // An empty window is always covered.
+    let length = window.end - window.start
+    if window.end <= window.start { return 1.0 }
+
+    // Add the watched time inside the window.
+    let covered = 0.0
+    for range in seen { covered += std.num.max(0.0f64, std.num.min(range.end, window.end) - std.num.max(range.start, window.start)) }
+    if covered >= length - 0.5 { 1.0 } else { covered / length }
+}
+
+/// track_covered_until returns how far the watched time runs on from `start`, across gaps of up to one step.
+pub fn track_covered_until(seen: [TimeRange], start: f64) -> f64 {
+    // Ranges may come in any order.
+    let ordered: Vec<TimeRange> = [range for range in seen]
+    ordered.sort_by_key { range => range.start }
+
+    // Extend the end with each range that continues it.
+    let until = start
+    for range in ordered {
+        if range.start <= until + TRACK_STEP && range.end > until { until = range.end }
+    }
+    until
+}
+
+/// pack_trails returns the 408-byte block that tells the game which store to draw tracks from, or no store when the path is empty.
+/// `replay` is the path of the replay, of which the block carries only the file name.
+pub fn pack_trails(sequence: u32, store_path: str, replay: str, window: TimeRange) -> Vec<u8> fails { WeatherError } {
+    // Check the names and times.
+    let name = file_name(replay)
+    if store_path.len() >= STORE_PATH_BYTES || store_path.contains("\0") { fail invalid("The hero track store path is too long for the game to open") }
+    if name.len() >= REPLAY_NAME_BYTES || name.contains("\0") || store_path != "" && name == "" {
+        fail invalid("The hero track store needs its replay's file name")
+    }
+    if !std.f64.is_finite(window.start) || !std.f64.is_finite(window.end) || window.end < window.start {
+        fail invalid("The hero track window must run forwards")
+    }
+
+    // Write the block, whose second word after the version is reserved.
+    let block = begin_block("DLYTRLS2", sequence, 2, TRAILS_BYTES)
+    block.push_u32_le(flag(store_path != "", 1))
+    block.push_u32_le(0)
+    block.push_u64_le(std.f64.to_bits(window.start))
+    block.push_u64_le(std.f64.to_bits(window.end))
+    push_padded(mut block, store_path, STORE_PATH_BYTES)
+    push_padded(mut block, name, REPLAY_NAME_BYTES)
+    std.bytes.Bytes.into_vec(move block)
+}

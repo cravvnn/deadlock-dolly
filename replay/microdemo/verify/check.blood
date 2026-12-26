@@ -1,0 +1,109 @@
+namespace dolly_replay.microdemo
+
+/// MAX_MISMATCHES is how many mismatches a check describes.
+priv const MAX_MISMATCHES: u64 = 20
+
+/// COUNTERS holds the fields that a jump raises, so the client has other values than the replay afterwards.
+priv const COUNTERS: [str; 3] = [
+    "m_ubInterpolationFrame", "CBodyComponent.m_skeletonInstance.m_modelState.m_nAnimStateNoInterpSerialNumber",
+    "CBodyComponent.m_skeletonInstance.m_modelState.m_nRootBoneOffsetResetSerialNumber",
+]
+
+/// Check is the result of comparing a demo with its replay.
+@derive(Eq)
+pub struct Check {
+    /// records counts the records of the demo.
+    pub records: u64 = 0,
+    /// packets counts its packets.
+    pub packets: u64 = 0,
+    /// checked counts the ticks at which the whole match was compared.
+    pub checked: u64 = 0,
+    /// moved counts the values that differ from the replay only because the match times have moved.
+    pub moved: u64 = 0,
+    /// raised counts the counters that a jump has raised.
+    pub raised: u64 = 0,
+    /// pending counts the table entries that only one side has. The client keeps the entries of a later tick.
+    pub pending: u64 = 0,
+    /// mismatch_count counts all mismatches.
+    pub mismatch_count: u64 = 0,
+    /// mismatches describes the first MAX_MISMATCHES.
+    pub mismatches: Vec<str> = [],
+}
+
+/// note_mismatch adds a mismatch.
+priv fn note_mismatch(mut c: Check, move text: str) {
+    c.mismatch_count += 1
+    if c.mismatches.len() < MAX_MISMATCHES { c.mismatches.push(text) }
+}
+
+/// compare_states compares the entities of the client with those of the replay after a shift. It reads every value of both.
+/// After a jump the client may have raised counters.
+priv fn compare_states(
+    mut c: Check, model: dolly_replay.entity.Model, client: dolly_replay.entity.State, wanted: Target, hidden: Set<u32>, shift: dolly_replay.rebase.Shift,
+    tick: u32, has_jumped: bool,
+) fails { dolly_replay.entity.EntityError } {
+    // Every moved value counts as different. An entry other than an update means that the client has the wrong entities.
+    let rules = dolly_replay.entity.Rules { hidden: hidden.clone(), resend_times: shift.ticks != 0, pose: moving(shift), resend_pose: true }
+    let none = Map.new<u32, dolly_replay.entity.Fields>()
+    let updates: Vec<dolly_replay.entity.Op> = []
+    for op in dolly_replay.entity.diff(model, client, wanted.state, none, rules, dolly_replay.entity.Held.new())?.ops {
+        if op.action is .Update { .. } { updates.push(op.clone()) } else { note_mismatch(mut c, "tick $tick: entity ${op.index} is not the one of the replay") }
+    }
+
+    // Encoding moves the times, as it does for a client.
+    let encoded = dolly_replay.entity.encode(model, updates, moving(shift))
+    for op in dolly_replay.entity.parse(model, client, encoded.data, updates.len())?.ops {
+        let .Update { class, changes } = op.action else { continue }
+        let counters = if has_jumped { counter_paths(model, class) } else { Vec.new<dolly_replay.s2.Path>() }
+        let .Some(entity) = client.entities[op.index.to_u64()] else { continue }
+        let .Loaded(fields) = entity.content else { continue }
+        for change in changes {
+            if fields.get(change.path) is .Some(value) && value == change.value { c.moved += 1 } else if counters.contains(change.path) { c.raised += 1 } else {
+                note_mismatch(mut c, "tick $tick: entity ${op.index} of class $class has a wrong value at ${path_text(change.path)}")
+            }
+        }
+    }
+}
+
+/// counter_paths returns the places of COUNTERS in a class.
+priv fn counter_paths(model: dolly_replay.entity.Model, class: u32) -> Vec<dolly_replay.s2.Path> {
+    // A class without fields has none.
+    let paths: Vec<dolly_replay.s2.Path> = []
+    let .Some(found) = model.schema.classes.get_view(class) else { return paths }
+    let .Some(serializer) = found.serializer else { return paths }
+    for name in COUNTERS { if model.schema.find(serializer, name) is .Some(path) { paths.push(path) } }
+    paths
+}
+
+/// path_text returns a path as numbers with dots between them.
+priv fn path_text(path: dolly_replay.s2.Path) -> str {
+    let parts: Vec<str> = []
+    for at in 0..path.depth { parts.push("${path.part(at)}") }
+    std.text.join(parts, ".")
+}
+
+/// compare_tables compares the string tables of the client with those of the replay after a shift. It reads every entry of both.
+priv fn compare_tables(mut c: Check, client: TableSet, wanted: TableSet, shift: dolly_replay.rebase.Shift, tick: u32) fails { dolly_replay.wire.WireError } {
+    for table in wanted.tables {
+        let .Some(number) = table_number(client, table.name) else {
+            note_mismatch(mut c, "tick $tick: the table ${table.name} is missing")
+            continue
+        }
+
+        // One side can have more entries.
+        let entries: view Vec<Option<dolly_replay.tables.TableEntry>> = client.tables[number].entries
+        let count = std.num.min(entries.len(), table.entries.len())
+        c.pending += std.num.max(entries.len(), table.entries.len()) - count
+        for at in 0..count {
+            let .Some(entry) = table.entries[at] else {
+                if entries[at].is_some() { c.pending += 1 }
+                continue
+            }
+            let moved: Option<Vec<u8>> = .None
+            if table.name == MODIFIERS { moved = moved_modifier(entry.value, shift)? }
+            let value = if moved.is_some() { moved } else { entry.value.clone() }
+            let is_same = if entries[at] is .Some(held) { held.key == entry.key && held.value == value } else { false }
+            if !is_same { note_mismatch(mut c, "tick $tick: entry $at of the table ${table.name} differs") }
+        }
+    }
+}

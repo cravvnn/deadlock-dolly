@@ -1,0 +1,96 @@
+namespace dolly_media.blender_rig
+
+/// RigLayer is a bone collection in Blender. The sidebar shows and hides it.
+@derive(Copy, Eq)
+pub enum RigLayer {
+    /// Main holds the root, the spine, the neck and the head.
+    Main,
+    /// ArmsIk holds the targets that the arms reach for.
+    ArmsIk,
+    /// ArmsFk holds the controls that turn each part of an arm.
+    ArmsFk,
+    /// LegsIk holds the targets that the legs reach for.
+    LegsIk,
+    /// LegsFk holds the controls that turn each part of a leg.
+    LegsFk,
+    /// Fingers holds the control that curls all fingers of a hand.
+    Fingers,
+    /// FingersDetail holds a control for each part of a finger.
+    FingersDetail,
+    /// Face holds the jaw and the target of the eyes.
+    Face,
+    /// FaceDetail holds the small parts of the face.
+    FaceDetail,
+    /// Props holds the weapons and the things that the hero carries.
+    Props,
+    /// Cloth holds the swinging parts.
+    Cloth,
+    /// Mechanism holds the bones between the controls and the game's bones.
+    Mechanism,
+    /// Deform holds the game's bones.
+    Deform,
+}
+
+/// RIG_LAYERS lists the layers in the order of the sidebar.
+pub const RIG_LAYERS: [RigLayer; 13] = [
+    .Main, .ArmsIk, .ArmsFk, .LegsIk, .LegsFk, .Fingers, .FingersDetail, .Face, .FaceDetail, .Props, .Cloth, .Mechanism, .Deform,
+]
+
+/// title returns the name of the bone collection.
+pub fn RigLayer.title(layer: RigLayer) -> str {
+    match layer {
+        .Main => "Main",
+        .ArmsIk => "Arms IK",
+        .ArmsFk => "Arms FK",
+        .LegsIk => "Legs IK",
+        .LegsFk => "Legs FK",
+        .Fingers => "Fingers",
+        .FingersDetail => "Fingers Detail",
+        .Face => "Face & Eyes",
+        .FaceDetail => "Face Detail",
+        .Props => "Weapons & Props",
+        .Cloth => "Cloth & Hair",
+        .Mechanism => "Mechanism",
+        .Deform => "Deform (Source 2)",
+    }
+}
+
+/// is_visible says whether Blender shows the layer at first.
+pub fn RigLayer.is_visible(layer: RigLayer) -> bool {
+    layer == .Main || layer == .ArmsIk || layer == .LegsIk || layer == .Fingers || layer == .Face || layer == .Props
+}
+
+/// RigColor is the color of a control.
+@derive(Copy, Eq)
+pub enum RigColor {
+    /// Body is for the root, the spine, the neck and the head.
+    Body,
+    /// Left is for the hero's left side.
+    Left,
+    /// Right is for the hero's right side.
+    Right,
+    /// Target is for the targets of arms and legs.
+    Target,
+    /// Face is for the face.
+    Face,
+    /// Prop is for weapons and carried things.
+    Prop,
+    /// Cloth is for swinging parts.
+    Cloth,
+    /// Hidden is for the bones that nobody moves by hand.
+    Hidden,
+}
+
+/// palette returns Blender's name for the color.
+pub fn RigColor.palette(color: RigColor) -> str {
+    match color {
+        .Body => "THEME09",
+        .Left => "THEME04",
+        .Right => "THEME01",
+        .Target => "THEME03",
+        .Face => "THEME06",
+        .Prop => "THEME02",
+        .Cloth => "THEME07",
+        .Hidden => "THEME10",
+    }
+}

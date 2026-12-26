@@ -1,0 +1,81 @@
+/// Unit tests for tiled optical still grid planning, linear stitching, Lanczos-3, PNG output, and capture transactions.
+namespace dolly_media.tiled_still
+
+test "plan_tile_grid produces uniform window-sized tiles covering 4K and rejects invalid sizes" {
+    let tiles = plan_tile_grid(3840, 2160, 1280, 720, 1, true, .None)?
+    assert tiles.len() >= 4
+    let cols = tiles[0].cols
+    let rows = tiles[0].rows
+    assert tiles.len() == cols * rows
+    for t in tiles {
+        assert t.render_w == 1280 && t.render_h == 720
+        assert t.full_w == 3840 && t.full_h == 2160
+        assert t.frustum.scale_x > 0.0 && t.frustum.scale_y > 0.0
+    }
+    let bad = try plan_tile_grid(100, 100, 1280, 720, 1, true, .None)
+    assert bad is .Err(TiledStillError.InvalidResolution)
+    let bad_ssaa = try plan_tile_grid(3840, 2160, 1280, 720, 3, true, .None)
+    assert bad_ssaa is .Err(TiledStillError.InvalidSsaa)
+}
+
+test "optical_config_for_tile and true lens set expected anti-seam flags" {
+    let tiles = plan_tile_grid(2560, 1440, 1280, 720, 2, true, .None)?
+    let cfg = optical_config_for_tile(tiles[0], 2, 0, true, 0)
+    assert cfg.mode == "tiled_still" && cfg.tile_count == tiles.len()
+    assert (cfg.flags & FLAG_TILED) != 0 && (cfg.flags & FLAG_FREEZE_WEATHER) != 0
+    assert (cfg.flags & FLAG_EXPOSURE_PINNED) != 0
+
+    let lens = optical_config_for_true_lens_still(32, 4, 1)
+    assert lens.mode == "still_optical_hdr" && lens.optical_samples == 32 && lens.sharp_index == 16
+    assert (lens.flags & FLAG_OPTICAL_DOF) != 0 && (lens.flags & FLAG_SUPPRESS_POST_DOF) != 0
+}
+
+test "lanczos3 downsample, srgb roundtrip, stitch band, accumulate, and png encode work" {
+    let solid = LinearRgbImage.solid(16, 16, 0.5f32, 0.25f32, 0.75f32)
+    let down = lanczos3_downsample_2x(solid)
+    assert down.width == 8 && down.height == 8
+    assert std.f64.abs(down.data[0].to_f64() - 0.5) < 0.02
+    assert std.f64.abs(down.data[1].to_f64() - 0.25) < 0.02
+
+    let srgb = srgb_encode_linear(down, "passthrough")
+    let lin = srgb_to_linear(srgb)
+    assert std.f64.abs(lin[0].to_f64() - 0.5) < 0.02
+
+    let tiles = plan_tile_grid(640, 400, 360, 240, 1, false, .Some(16))?
+    let first_row: Vec<(TileSpec, LinearRgbImage)> = []
+    for t in tiles {
+        if t.row == 0 {
+            first_row.push((t, LinearRgbImage.solid(t.render_w, t.render_h, 0.25f32, 0.5f32, 0.75f32)))
+        }
+    }
+    let band = stitch_band_linear(first_row, tiles[0].full_w, 0, tiles[0].y1)?
+    assert band.width == 640 && band.height == tiles[0].y1
+    assert std.f64.abs(band.data[0].to_f64() - 0.25) < 0.01
+
+    let avg = accumulate_linear_frames([
+        LinearRgbImage.solid(2, 2, 0.2f32, 0.4f32, 0.6f32),
+        LinearRgbImage.solid(2, 2, 0.6f32, 0.8f32, 1.0f32),
+    ])?
+    assert std.f64.abs(avg.data[0].to_f64() - 0.4) < 0.001
+
+    let png = encode_rgb_png(2, 2, srgb_encode_linear(avg, "reinhard"))?
+    assert png.len() > 24 && std.bytes.starts_with(png, [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+}
+
+test "tiled still transaction enforces lifecycle and tracks cvar restore journal" {
+    let tx = TiledStillTx {}
+    let _ = tx.begin(2)?
+    assert tx.clock_frozen && tx.exposure_pinned && !tx.cvars_restored
+    tx.journal_cvar("sc_allow_dithered_lod", 1.0)
+    tx.journal_cvar("sc_allow_dithered_lod", 0.0)
+    assert tx.journal.len() == 1 && tx.journal[0].saved_value == 1.0
+    tx.start_capturing(2)?
+    tx.record_tile()?
+    assert tx.phase == .Capturing { completed: 1, total: 2 }
+    tx.record_tile()?
+    assert tx.phase == .Stitching
+    tx.finish("/tmp/still_tiled.png")?
+    assert tx.phase == .Completed("/tmp/still_tiled.png")
+    let restored = tx.mark_cvars_restored()
+    assert restored.len() == 1 && tx.cvars_restored
+}

@@ -1,0 +1,134 @@
+namespace dolly_anim.audio
+
+/// steady returns a sound with the same sample in each frame.
+priv fn steady(value: i32, frames: u64) -> Sound fails { AudioError } {
+    let samples: Vec<i32> = [value for _ in 0..frames]
+    sound_of(samples, MIX_RATE, false)?
+}
+
+/// clicks returns six seconds of a sound that clicks twice a second and is louder at every fourth click.
+priv fn clicks() -> Sound fails { AudioError } { clicks_with([])? }
+
+/// clicks_with returns the same sound with loud clicks at more frames.
+priv fn clicks_with(more: [u64]) -> Sound fails { AudioError } {
+    // Place the clicks.
+    let starts: Vec<(u64, f64)> = [(2000 + click * 4000, if click % 4 == 0 { 20000.0 } else { 14000.0 }) for click in 0..12]
+    for start in more { starts.push((start, 20000.0)) }
+
+    // Let each one die away.
+    let samples: Vec<i32> = [0 for _ in 0..48000]
+    for (start, loud) in starts {
+        for at in 0..400 {
+            let value = loud * std.f64.exp(-(at.to_f64()) / 80.0)
+            samples[start + at] = (if at / 5 % 2 == 1 { value } else { -value }).to_i32()
+        }
+    }
+    sound_of(samples, 8000, false)?
+}
+
+/// left_at returns the left sample of a frame.
+priv fn left_at(sound: Sound, frame: u64) -> i32 { sound.samples()[frame * 2].to_i32() }
+
+test "even clicks have a tempo and beats" {
+    // Load the clicks into a track that has other settings.
+    let sound = clicks()?
+    let old = AudioTrack { path: "old.wav", name: "Old", gain_db: -3.0, markers: [Marker { time: 1.0, label: "A" }] }
+    let track = old.with_sound("C:/new.wav", sound, sound.profile(2048))?
+    let beats: Vec<f64> = [0.25 + 0.5 * click.to_f64() for click in 0..12]
+    assert track.bpm == 120.0 && track.beats == beats
+
+    // The file changes, and the settings stay.
+    assert track.path == "C:/new.wav" && track.name == "new.wav" && track.duration == 6.0
+    assert track.gain_db == -3.0 && track.markers.len() == 1
+    assert track.peaks.len() == 256 && highest(track.peaks) == 1.0
+
+    // A recording of the same sound has the same beats.
+    let same = track.with_recording("C:/new.wav", sound.to_recording())?
+    assert same.beats == beats && same.bpm == 120.0 && same.peaks.len() == 256
+}
+
+test "a sound without a tempo keeps the times of its onsets" {
+    // Two clicks are too few for a tempo.
+    let sound = clicks()?
+    let short = sound.render(0.0, 1.0, 0.0, 0.0)
+    assert Beats.from_recording(short.to_recording()) == Beats { bpm: 0.0, times: [0.25, 0.75] }
+    assert Beats.from_recording(Sound.silence().to_recording()) == Beats {}
+}
+
+test "the music gets quieter under speech" {
+    // Speak for three frames in the middle of two seconds.
+    let track = (AudioTrack { path: "m", ducks_music: true, duck_db: -6.0, clips: [AudioClip { path: "v", start: 0.5 }] }).checked()?
+    let files: Vec<SoundFile> = [SoundFile { path: "m", sound: steady(10000, 96000)? }, SoundFile { path: "v", sound: sound_of([100, 200, 300], MIX_RATE, false)? }]
+    let mix = track.mixed(files)
+    assert mix.frames() == 96000 && mix.channels() == 2 && mix.rate() == MIX_RATE
+
+    // The music fades out before the speech and back in after it.
+    let wanted: [(u64, i32); 11] = [
+        (0, 10000), (22079, 10000), (22080, 10000), (23040, 7503), (23999, 5011), (24000, 5111), (24002, 5311), (24003, 5011), (30000, 7660),
+        (35522, 10000), (95999, 10000),
+    ]
+    for (frame, value) in wanted { assert left_at(mix, frame) == value }
+
+    // Without the switch it stays.
+    let plain = (AudioTrack { ducks_music: false, ..track.clone() }).mixed(files)
+    assert left_at(plain, 23999) == 10000 && left_at(plain, 24000) == 10100
+}
+
+test "a mix moves sounds to its rate and cuts what lies before the start" {
+    // The main file has half the rate, is quieter and starts five frames early. One file is missing.
+    let track = AudioTrack { path: "s", gain_db: -6.0, offset: -0.0001, clips: [AudioClip { path: "v" }, AudioClip { path: "gone" }] }
+    let files: Vec<SoundFile> = [
+        SoundFile { path: "s", sound: sound_of([0, 3000, -3000, 6000, 1000, -1000, 500, 700, -9000, 20], 24000, true)? },
+        SoundFile { path: "v", sound: sound_of([100, 200, 300], MIX_RATE, false)? },
+    ]
+    assert_samples(track.mixed(files), [545, -211, 534, 266, 21, 612, -2394, 161, -4510, 10, 0, 0])
+}
+
+test "a mix holds only what plays" {
+    // A muted file, one that ends before the start, one past the longest mix and an empty one add nothing.
+    let files: Vec<SoundFile> = [SoundFile { path: "a", sound: steady(5, 4)? }, SoundFile { path: "empty", sound: Sound.silence() }]
+    let clips: Vec<AudioClip> = [
+        AudioClip { path: "a", is_muted: true }, AudioClip { path: "a", start: -1.0 }, AudioClip { path: "a", start: 700.0 }, AudioClip { path: "empty", start: 2.0 },
+    ]
+    assert (AudioTrack { ducks_music: true, clips }).mixed(files) == Sound.silence()
+
+    // Loud sounds are cut off at full volume.
+    let loud: Vec<SoundFile> = [SoundFile { path: "a", sound: steady(-30000, 2)? }]
+    assert_samples((AudioTrack { clips: [AudioClip { path: "a" }, AudioClip { path: "a" }] }).mixed(loud), [-32767, -32767, -32767, -32767])
+}
+
+test "a WAV file may hold other chunks and end early" {
+    // A note of three bytes and its padding come before the samples, and the last sample is cut short.
+    let format = "524946462800000057415645666d7420100000000100010080bb00000077010002001000"
+    let data = std.text.from_hex("${format}4c4953540300000061626300646174610600000001000200ff")?
+    let .Some(sound) = Sound.from_wav(data) else { assert false; return }
+    assert_samples(sound, [1, 2])
+}
+
+/// face_key returns a pose key of a character with some details.
+priv fn face_key(uid: u32, time: f64, details: [(dolly_anim.rig.Detail, i32)]) -> dolly_anim.timeline.PoseKey fails { dolly_anim.rig.RigError } {
+    let all = (dolly_anim.rig.Pose {}).details
+    for (detail, value) in details { all = all.with(detail, value)? }
+    dolly_anim.timeline.PoseKey { uid, time, pose: dolly_anim.rig.Pose { details: all } }
+}
+
+test "the face bars follow the strongest detail" {
+    // The strength counts only with an expression. The look, the hands and other characters do not count.
+    let poses: Vec<dolly_anim.timeline.PoseKey> = [
+        face_key(3, 6.0, [(.Strength, 80), (.Preset, 2)])?, face_key(3, 2.0, [(.Smile, -50), (.LookAt, 1)])?, face_key(3, 4.0, [(.Strength, 80)])?,
+        face_key(3, 8.0, [(.CurlL, 9)])?, face_key(4, 1.0, [(.Jaw, 100)])?,
+    ]
+    let timeline = dolly_anim.timeline.Timeline { poses }
+    assert FaceBars.from_timeline(timeline, 3, 8.0, 4) == FaceBars { levels: [0.5, 0.5, 0.8, 0.8], spans: [(0.0, 8.0)] }
+
+    // A face at rest splits the spans.
+    let rest: Vec<dolly_anim.timeline.PoseKey> = [
+        face_key(3, 1.0, [(.Jaw, 100)])?, face_key(3, 2.0, [(.EyeYaw, 40)])?, face_key(3, 6.0, [(.EyeYaw, 40)])?, face_key(3, 7.0, [(.Jaw, 50)])?,
+    ]
+    let bars = FaceBars.from_timeline(dolly_anim.timeline.Timeline { poses: rest }, 3, 8.0, 8)
+    assert bars == FaceBars { levels: [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5], spans: [(0.0, 2.0), (6.0, 8.0)] }
+
+    // Without keys or length nothing moves.
+    let still = FaceBars { levels: [0.0, 0.0] }
+    assert FaceBars.from_timeline(timeline, 9, 8.0, 2) == still && FaceBars.from_timeline(timeline, 3, 0.0, 2) == still
+}

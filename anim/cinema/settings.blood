@@ -1,0 +1,91 @@
+namespace dolly_anim.cinema
+
+/// WEIGHT is the range of the Look-At blend.
+pub const WEIGHT: dolly_anim.Range = dolly_anim.UNIT
+/// LOOK_OFFSET is the range of each Look-At offset component.
+pub const LOOK_OFFSET: dolly_anim.Range = dolly_anim.Range { low: -1000.0, high: 1000.0 }
+/// FOCUS_OFFSET is the range of the focus offset.
+pub const FOCUS_OFFSET: dolly_anim.Range = dolly_anim.Range { low: -500.0, high: 500.0 }
+/// SMOOTHING is the range of the focus pull smoothing in seconds.
+pub const SMOOTHING: dolly_anim.Range = dolly_anim.Range { low: 0.0, high: 2.0 }
+/// SEED_MIN is the smallest shake seed.
+pub const SEED_MIN: u32 = 1
+/// SEED_MAX is the largest shake seed.
+pub const SEED_MAX: u32 = 9999
+
+/// CinemaSettings is what a shot adds to its authored camera path.
+@derive(Eq)
+pub struct CinemaSettings {
+    /// look_at_uid is the object to look at, or zero for none.
+    pub look_at_uid: u32 = 0,
+    /// look_at_anchor is the part of it to look at.
+    pub look_at_anchor: Anchor = Anchor.Head,
+    /// look_at_weight blends from the authored angles to the target.
+    pub look_at_weight: f64 = 1.0,
+    /// look_at_offset moves the aim point in world units.
+    pub look_at_offset: Vec3 = Vec3 {},
+    /// focus_uid is the object to keep in focus, or zero for none.
+    pub focus_uid: u32 = 0,
+    /// focus_anchor is the part of it to focus on.
+    pub focus_anchor: Anchor = Anchor.Head,
+    /// focus_offset is added to the focus distance.
+    pub focus_offset: f64 = 0.0,
+    /// focus_smoothing is the time constant of the focus pull in seconds.
+    pub focus_smoothing: f64 = 0.0,
+    /// shake_preset is the character of the shake.
+    pub shake_preset: ShakePreset = ShakePreset.Off,
+    /// shake_intensity scales the shake when there are no keys.
+    pub shake_intensity: f64 = 1.0,
+    /// shake_speed scales its speed when there are no keys.
+    pub shake_speed: f64 = 1.0,
+    /// shake_seed selects one of many different shakes.
+    pub shake_seed: u32 = 1,
+    /// shake_keys animates the strength, in order of time.
+    pub shake_keys: Vec<ShakeKey> = [],
+}
+
+/// validate fails with the first setting that is out of range.
+pub fn CinemaSettings.validate(settings: CinemaSettings) fails { CinemaError } {
+    // Check the Look-At and focus numbers.
+    check_number(settings.look_at_weight, "Look-At blend", WEIGHT)?
+    check_number(settings.look_at_offset.x, "Look-At offset", LOOK_OFFSET)?
+    check_number(settings.look_at_offset.y, "Look-At offset", LOOK_OFFSET)?
+    check_number(settings.look_at_offset.z, "Look-At offset", LOOK_OFFSET)?
+    check_number(settings.focus_offset, "Focus offset", FOCUS_OFFSET)?
+    check_number(settings.focus_smoothing, "Focus pull smoothing", SMOOTHING)?
+
+    // Check the shake.
+    check_number(settings.shake_intensity, "Shake intensity", INTENSITY)?
+    check_number(settings.shake_speed, "Shake speed", SPEED)?
+    if settings.shake_seed < SEED_MIN || settings.shake_seed > SEED_MAX {
+        fail invalid("Shake seed must be a whole number between $SEED_MIN and $SEED_MAX")
+    }
+    check_keys(settings.shake_keys)?
+}
+
+/// look_at_enabled reports whether Look-At turns the camera.
+pub fn CinemaSettings.look_at_enabled(settings: CinemaSettings) -> bool { settings.look_at_uid != 0 && settings.look_at_weight > 0.0 }
+
+/// focus_enabled reports whether a target drives the focus.
+pub fn CinemaSettings.focus_enabled(settings: CinemaSettings) -> bool { settings.focus_uid != 0 }
+
+/// shake_enabled reports whether the camera shakes at any time.
+pub fn CinemaSettings.shake_enabled(settings: CinemaSettings) -> bool {
+    // Keys replace the fixed intensity.
+    if settings.shake_preset == .Off { return false }
+    if settings.shake_keys.len() == 0 { return settings.shake_intensity > 0.0 }
+
+    // One audible key is enough.
+    for key in settings.shake_keys {
+        if key.intensity > 0.0 { return true }
+    }
+    false
+}
+
+/// summary names the active parts for the drawer badge, or says "Off".
+pub fn CinemaSettings.summary(settings: CinemaSettings) -> str {
+    let parts: Vec<str> = []
+    if settings.look_at_uid != 0 { parts.push("Look-At") }
+    if settings.shake_preset != .Off { parts.push(settings.shake_preset.label()) }
+    if parts.len() == 0 { "Off" } else { std.text.join(parts, " · ") }
+}

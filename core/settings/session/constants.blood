@@ -1,0 +1,120 @@
+namespace dolly_core.settings.session
+
+/// EDITING_DIR names the isolated editing config folder.
+pub const EDITING_DIR: str = "editing-config"
+
+/// EDITING_JOURNAL names the editing session journal file.
+pub const EDITING_JOURNAL: str = "editing-session.json"
+
+/// MAX_BYTES caps editing config file reads (128 KiB).
+pub const MAX_BYTES: u64 = 128 * 1024
+
+/// EMPTY_CONVARS is the canonical empty convar VCFG document.
+pub const EMPTY_CONVARS: str = "\"config\"\n{\n\t\"convars\"\n\t{\n\t}\n}\n"
+
+/// OWNER is the required session marker owner string.
+pub const OWNER: str = "Deadlock Dolly"
+
+/// PREFIX is the temporary plugin overlay directory prefix.
+pub const PREFIX: str = "citadel_dolly_"
+
+/// MARKER_FILE names the ownership marker inside an overlay directory.
+pub const MARKER_FILE: str = ".dolly-session.json"
+
+/// AUDIO_CONVARS lists the 16 allowed audio convars copied into isolated sessions.
+pub const AUDIO_CONVARS: [str; 16] = [
+    "volume",
+    "dsp_volume",
+    "snd_gamevolume",
+    "snd_musicvolume",
+    "snd_voipvolume",
+    "snd_gamevoicevolume",
+    "snd_toolvolume",
+    "snd_ducktovolume",
+    "snd_mute_losefocus",
+    "snd_mixahead",
+    "snd_gain",
+    "snd_duckerattacktime",
+    "snd_duckerreleasetime",
+    "snd_duckerthreshold",
+    "citadel_previous_umuted_audio_level",
+    "snd_steamaudio_enable_perspective_correction",
+]
+
+/// DisplayBound describes an allowed integer display key and its range.
+pub struct DisplayBound {
+    /// key is the video.cfg setting key.
+    pub key: str,
+    /// min_val is the lowest accepted integer value.
+    pub min_val: i64,
+    /// max_val is the highest accepted integer value.
+    pub max_val: i64,
+}
+
+/// DISPLAY_FIELDS lists all 15 display bounds matching editing_session.DISPLAY_FIELDS.
+pub const DISPLAY_FIELDS: [DisplayBound; 15] = [
+    DisplayBound { key: "vendorid", min_val: 0, max_val: 65535 },
+    DisplayBound { key: "deviceid", min_val: 0, max_val: 65535 },
+    DisplayBound { key: "setting.knowndevice", min_val: 0, max_val: 1 },
+    DisplayBound { key: "setting.defaultres", min_val: 320, max_val: 16384 },
+    DisplayBound { key: "setting.defaultresheight", min_val: 200, max_val: 16384 },
+    DisplayBound { key: "setting.refreshrate_numerator", min_val: 0, max_val: 1000000 },
+    DisplayBound { key: "setting.refreshrate_denominator", min_val: 0, max_val: 1000000 },
+    DisplayBound { key: "setting.fullscreen", min_val: 0, max_val: 1 },
+    DisplayBound { key: "setting.coop_fullscreen", min_val: 0, max_val: 1 },
+    DisplayBound { key: "setting.nowindowborder", min_val: 0, max_val: 1 },
+    DisplayBound { key: "setting.mat_vsync", min_val: 0, max_val: 1 },
+    DisplayBound { key: "setting.fullscreen_min_on_focus_loss", min_val: 0, max_val: 1 },
+    DisplayBound { key: "setting.high_dpi", min_val: 0, max_val: 1 },
+    DisplayBound { key: "setting.monitor_index", min_val: 0, max_val: 31 },
+    DisplayBound { key: "setting.aspectratiomode", min_val: 0, max_val: 4 },
+]
+
+/// GENERATED_FILES lists Dolly-owned files safe to remove during overlay cleanup.
+pub const GENERATED_FILES: [str; 36] = [
+    ".dolly-session.json",
+    "cvar_unlocker/bin/win64/server.dll",
+    "cvar_unlocker/bin/win64/dolly_cvar_unlocker.dll",
+    "cvar_unlocker/bin/win64/dolly_native.cfg",
+    "cvar_unlocker/bin/win64/dolly_definitions.txt",
+    "cvar_unlocker/bin/win64/dolly_hide_report.txt",
+    "cvar_unlocker/bin/win64/dolly_minimap_guard.txt",
+    "cvar_unlocker/bin/win64/dolly_unlocker_load.txt",
+    "cvar_unlocker/bin/win64/dolly_owner_start.txt",
+    "cvar_unlocker/bin/win64/dolly_owner_start.txt.tmp",
+    "cvar_unlocker/bin/win64/dolly_owner_start.tmp",
+    "cvar_unlocker/bin/win64/dolly_owner_status.txt",
+    "cvar_unlocker/bin/win64/dolly_owner_status.txt.tmp",
+    "cvar_unlocker/bin/win64/dolly_owner_events.bin",
+    "cvar_unlocker/bin/win64/dolly_owner_color_frame.bin",
+    "cvar_unlocker/bin/win64/dolly_owner_frame_meta.bin",
+    "cvar_unlocker/bin/win64/dolly_owner_matte.rgba",
+    "cvar_unlocker/bin/win64/dolly_owner_mattes.bin",
+    "cvar_unlocker/bin/win64/dolly_owner_colors.bin",
+    "cvar_unlocker/bin/win64/dolly_owner_stall.txt",
+    "cvar_unlocker/bin/win64/dolly_owner_timeline.txt",
+    "cvar_unlocker/bin/win64/dolly_owner_draws.txt",
+    "cvar_unlocker/bin/win64/dolly_owner_producers.txt",
+    "cvar_unlocker/bin/win64/dolly_owner_records.txt",
+    "cvar_unlocker/bin/win64/dolly_owner_frame_stats.txt",
+    "cvar_unlocker/bin/win64/dolly_owner_stop.txt",
+    "cvar_unlocker/bin/win64/dolly_owner_stop.txt.tmp",
+    "cvar_unlocker/bin/win64/dolly_owner_pacing.txt",
+    "cvar_unlocker/bin/win64/dolly_owner_pacing.txt.tmp",
+    "cvar_unlocker/bin/win64/dolly_owner_captures.txt",
+    "cvar_unlocker/pak01_dir.vpk",
+    "cvar_unlocker/pak02_dir.vpk",
+    "cvar_unlocker/pak03_dir.vpk",
+    "cvar_unlocker/pak04_dir.vpk",
+    "cvar_unlocker/maps/dl_midtown.vpk",
+    "cvar_unlocker/maps/dl_hideout.vpk",
+]
+
+/// GENERATED_DIRS lists Dolly-owned subdirectories removed deepest-first after files.
+pub const GENERATED_DIRS: [str; 5] = [
+    "cvar_unlocker", "cvar_unlocker/bin", "cvar_unlocker/bin/win64",
+    "cvar_unlocker/maps", "session-files",
+]
+
+/// GENERATED_TREES lists report subtree prefixes removed wholesale.
+pub const GENERATED_TREES: [str; 1] = ["cvar_unlocker/rpt"]

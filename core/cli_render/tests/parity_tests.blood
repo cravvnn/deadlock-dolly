@@ -1,0 +1,73 @@
+namespace dolly_core.cli_render
+
+/// Answer is what a command line gives.
+priv struct Answer {
+    /// code is the exit code.
+    code: u8,
+    /// events are the lines as JSON without their times.
+    events: std.json.Value,
+}
+
+/// ask answers a command line with the files of the Python version. The runner "offline" is the real one.
+priv fn ask(mut files: MemoryFiles, argv: std.json.Value, runner: str) -> Answer fails { std.json.Bad, std.NotFound } {
+    // Run it.
+    let words: Vec<str> = []
+    for i in 0..argv.len() { words.push(argv.at(i)?.as_str() ?? "") }
+    let out = MemoryOutput {}
+    let code = if runner == "offline" {
+        let offline = OfflineRunner { files: python_files()? }
+        run_cli(words, mut files, mut offline, mut out)
+    } else {
+        let scripted = ScriptedRunner { script: runner.clone() }
+        run_cli(words, mut files, mut scripted, mut out)
+    }
+
+    // Each line has the time as its last member.
+    let events: Vec<std.json.Value> = []
+    let time = ",\"timestamp_utc\":\"2026-12-23T08:30:00Z\"}"
+    for line in out.lines { events.push(std.json.Value.parse(if line.ends_with(time) { "${line[..line.len() - time.len()]}}" } else { "\"no time\"" })?) }
+    Answer { code: code.number(), events: json_list(events) }
+}
+
+test "whole runs give the events of the Python version" {
+    let files = python_files()?
+    let runs = std.json.Value.parse(PYTHON_RUNS)?
+    assert runs.len() == 14
+    for i in 0..runs.len() {
+        // Show the whole run if something differs.
+        let row = runs.at(i)?
+        let found = ask(mut files, row.at(0)?, row.at(1)?.as_str() ?? "")?
+        std.r#test.assert_eq("code of ${row.at(0)?.encode()}", found.code.to_i64(), row.at(2)?.as_i64() ?? -1)
+        if !is_same(found.events, row.at(3)?) { std.r#test.assert_eq_str("events of ${row.at(0)?.encode()}", found.events.encode(), row.at(3)?.encode()) }
+    }
+}
+
+test "wrong input is refused as in the Python version" {
+    let files = python_files()?
+    let rows = std.json.Value.parse(PYTHON_REFUSALS)?
+    assert rows.len() == 101
+    for i in 0..rows.len() {
+        // The first event says what is wrong.
+        let row = rows.at(i)?
+        let name = row.at(0)?.encode()
+        let found = ask(mut files, row.at(0)?, "done")?
+        std.r#test.assert_eq(name, found.code.to_i64(), row.at(1)?.as_i64() ?? -1)
+        std.r#test.assert_eq(name, found.events.len(), 2)
+        let first = found.events.at(0)?
+        let is_usage = found.code == 2
+        std.r#test.assert_eq_str(name, first.get("event")?.as_str() ?? "", if is_usage { "cli_error" } else { "validation_error" })
+        let message = first.get("message")?.as_str() ?? ""
+        let wanted = row.at(5)?.as_str() ?? ""
+        if !message.starts_with(wanted) { std.r#test.assert_eq_str(name, message, wanted) }
+        if !is_usage {
+            for (at, member) in [(2u64, "code"), (3, "item_id"), (4, "path")] {
+                std.r#test.assert_eq_str("$member of $name", first.get(member)?.as_str() ?? "", row.at(at)?.as_str() ?? "missing")
+            }
+        }
+
+        // The last event is the same for all of them.
+        let mode = if is_usage { "usage" } else { "validate" }
+        let last = "{\"event\":\"run_finished\",\"exit_code\":${found.code},\"ok\":false,\"mode\":\"$mode\",\"completed\":0,\"skipped\":0,\"failed\":0}"
+        std.r#test.assert_eq_str(name, found.events.at(1)?.encode(), last)
+    }
+}

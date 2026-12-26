@@ -1,0 +1,156 @@
+namespace dolly_replay.lift.focus
+
+/// POSE_SAMPLE_ATTEMPTS is the bounded retry budget for settling a player's mutable view.
+pub const POSE_SAMPLE_ATTEMPTS: u64 = 3
+/// MAX_ROSTER_PLAYERS bounds the roster length scanned during participant backlink lookup.
+pub const MAX_ROSTER_PLAYERS: u64 = 64
+
+/// FocusError categorizes why resolving or focusing a replay player failed.
+@derive(Eq)
+pub enum FocusError {
+    /// Unavailable means the participant has no usable player pawn at the current tick.
+    Unavailable {
+        /// message explains why the player is unavailable.
+        message: str,
+    },
+    /// Deferred means mutable view fields kept changing across the retry budget.
+    Deferred {
+        /// message explains why focus was deferred.
+        message: str,
+    },
+    /// PoseChanged signals that mutable fields changed between the two reads of one sample.
+    PoseChanged {
+        /// changed_fields lists the names of fields whose bytes changed.
+        changed_fields: Vec<str>,
+        /// identity captures the structural snapshot for settling retries.
+        identity: Vec<(str, Vec<u8>)>,
+    },
+    /// Rejected means ownership, vtable, structure or session invariants failed.
+    Rejected {
+        /// message explains the rejection reason.
+        message: str,
+    },
+}
+
+/// FocusProfile holds the relative memory offsets used to resolve controllers and pawns.
+@derive(Copy, Eq)
+pub struct FocusProfile {
+    /// base is the module base address of client.dll.
+    pub base: u64,
+    /// entity_list is the RVA of the entity system pointer.
+    pub entity_list: u64,
+    /// identity_stride is the byte stride between entity identities inside a chunk.
+    pub identity_stride: u64,
+    /// identity_handle is the offset of the entity handle inside an identity.
+    pub identity_handle: u64,
+    /// entity_identity is the offset of the backpointer inside an entity instance.
+    pub entity_identity: u64,
+    /// controller_vtable is the RVA of the player controller vtable.
+    pub controller_vtable: u64,
+    /// controller_pawn is the offset of the pawn handle inside a controller.
+    pub controller_pawn: u64,
+    /// pawn_controller is the offset of the controller handle inside a pawn.
+    pub pawn_controller: u64,
+    /// player_pawn_vtable is the RVA of the standard player pawn vtable.
+    pub player_pawn_vtable: u64,
+    /// familiar_clone_vtable is the RVA of the clone pawn vtable.
+    pub familiar_clone_vtable: u64,
+    /// observer_pawn_vtable is the RVA of the observer pawn vtable.
+    pub observer_pawn_vtable: u64,
+}
+
+/// FocusFields holds the validated field offsets required to sample a player camera pose.
+@derive(Copy, Eq)
+pub struct FocusFields {
+    /// scene_node is the pawn scene node pointer offset.
+    pub scene_node: u64,
+    /// owner is the scene node owner backpointer offset.
+    pub owner: u64,
+    /// player_origin is the scene node world origin offset.
+    pub player_origin: u64,
+    /// player_angles is the scene node angle offset.
+    pub player_angles: u64,
+    /// eye_offset is the pawn eye offset field offset.
+    pub eye_offset: u64,
+    /// eye_angles is the pawn eye angle field offset.
+    pub eye_angles: u64,
+}
+
+/// is_valid checks that every camera field offset falls within [8, 0x8000].
+pub fn FocusFields.is_valid(fields: FocusFields) -> bool {
+    let all: [u64; 6] = [
+        fields.scene_node, fields.owner, fields.player_origin,
+        fields.player_angles, fields.eye_offset, fields.eye_angles,
+    ]
+    all.all({ offset => offset >= 8 && offset <= 0x8000 })
+}
+
+/// RosterEntry represents one player entry from the current replay roster.
+@derive(Copy, Eq)
+pub struct RosterEntry {
+    /// handle is the pawn entity handle.
+    pub handle: u32,
+    /// entity_index is the entity slot index matching handle & 0x7FFF.
+    pub entity_index: u32,
+}
+
+/// ResolvedPlayer identifies a verified player pawn and its owning controller.
+@derive(Copy, Eq)
+pub struct ResolvedPlayer {
+    /// handle is the pawn entity handle.
+    pub handle: u32,
+    /// entity_index is the pawn entity slot index.
+    pub entity_index: u32,
+    /// controller_handle is the owning controller entity handle.
+    pub controller_handle: u32,
+}
+
+/// FocusPose holds the free-camera pose positioned behind a player's eye view.
+@derive(Copy, Eq)
+pub struct FocusPose {
+    /// x is the camera world X coordinate.
+    pub x: f64,
+    /// y is the camera world Y coordinate.
+    pub y: f64,
+    /// z is the camera world Z coordinate.
+    pub z: f64,
+    /// pitch is the camera vertical angle in degrees.
+    pub pitch: f64,
+    /// yaw is the camera horizontal angle in degrees.
+    pub yaw: f64,
+    /// roll is the preserved camera roll in degrees.
+    pub roll: f64,
+    /// aspect_ratio is the preserved framing aspect ratio.
+    pub aspect_ratio: f64,
+}
+
+/// FocusEvidence records diagnostic progress across a replay player focus attempt.
+@derive(Eq)
+pub struct FocusEvidence {
+    /// player_id is the requested controller entity index.
+    pub player_id: u32,
+    /// stage names the most recent step reached.
+    pub stage: str = "session",
+    /// lookup records whether direct or backlink lookup resolved the pawn.
+    pub lookup: str = "direct",
+    /// controller_handle is the observed controller handle.
+    pub controller_handle: u32 = 0,
+    /// pawn_handle is the observed pawn handle.
+    pub pawn_handle: u32 = 0,
+    /// candidates counts backlink matches when fallback ran.
+    pub candidates: u64 = 0,
+    /// attempt records the settling sample attempt number.
+    pub attempt: u64 = 0,
+    /// changed_fields lists fields that changed during the last retry.
+    pub changed_fields: Vec<str> = [],
+    /// structural_changes lists structural snapshot labels that mutated.
+    pub structural_changes: Vec<str> = [],
+    /// primary_unavailable stores the reason direct resolution fell back.
+    pub primary_unavailable: str = "",
+}
+
+/// unavailable_err builds FocusError.Unavailable.
+priv fn unavailable_err(message: str) -> FocusError { FocusError.Unavailable { message: message.clone() } }
+
+/// rejected_err builds FocusError.Rejected.
+priv fn rejected_err(message: str) -> FocusError { FocusError.Rejected { message: message.clone() } }

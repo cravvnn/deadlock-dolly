@@ -1,0 +1,90 @@
+namespace dolly_ui.shell
+
+/// PANEL_IDLE is the status when no replay streams.
+priv const PANEL_IDLE: str = "Open a replay in Native mode to use live replay controls."
+
+/// HIDE_TROOPERS hides the troopers.
+pub const HIDE_TROOPERS: u32 = 2
+
+/// HIDE_NEUTRALS hides the neutral camps.
+pub const HIDE_NEUTRALS: u32 = 4
+
+/// HIDE_SOUL_ORBS hides the soul orbs.
+pub const HIDE_SOUL_ORBS: u32 = 8
+
+/// ReplayStream is what a running replay reports.
+@derive(Copy, Eq)
+pub struct ReplayStream {
+    /// tick is the current tick, or none while the stream starts.
+    pub tick: Option<i64> = .None,
+    /// total_ticks is the length of the replay, if it is known.
+    pub total_ticks: Option<i64> = .None,
+    /// is_paused says whether the replay stands still.
+    pub is_paused: bool = false,
+    /// is_exporting says whether an export steps the replay.
+    pub is_exporting: bool = false,
+    /// hidden are the HIDE bits of what the game does not draw.
+    pub hidden: u32 = 0,
+}
+
+/// LoopRegion is the part of a replay that repeats.
+@derive(Copy, Eq)
+pub struct LoopRegion {
+    /// is_on says whether the part repeats.
+    pub is_on: bool = false,
+    /// start is the first tick, if it is set.
+    pub start: Option<i64> = .None,
+    /// end is the last tick, if it is set.
+    pub end: Option<i64> = .None,
+}
+
+/// ReplayStatus is what the app knows about the replay.
+@derive(Eq)
+pub struct ReplayStatus {
+    /// stream is the running replay, if there is one.
+    pub stream: Option<ReplayStream> = .None,
+    /// has_workspace says whether the bookmarks and notes of a replay are open, even when it does not run.
+    pub has_workspace: bool = false,
+    /// reason says why the last replay did not start, or is empty.
+    pub reason: str = "",
+    /// loop_part is the part that repeats.
+    pub loop_part: LoopRegion = LoopRegion {},
+    /// bookmarks are the bookmarks in the order to show them.
+    pub bookmarks: Vec<Bookmark> = [],
+    /// notes are the saved notes.
+    pub notes: str = "",
+}
+
+/// ReplayHeadline is the line at the top of the panel.
+@derive(Eq)
+pub struct ReplayHeadline {
+    /// text says what the replay does.
+    pub text: str,
+    /// tag is the same in one or two words.
+    pub tag: str,
+    /// ink is the color of the dot.
+    pub ink: dolly_ui.Color,
+}
+
+/// headline returns the line at the top of the panel.
+pub fn ReplayStatus.headline(status: ReplayStatus) -> ReplayHeadline {
+    // Say why nothing streams.
+    let .Some(stream) = status.stream else {
+        let reason = if status.reason == "" { "" } else { " Last attempt: ${status.reason}" }
+        return ReplayHeadline { text: "$PANEL_IDLE$reason", tag: "Inactive", ink: dolly_ui.DESKTOP.dim }
+    }
+
+    // Describe the stream.
+    let export = if stream.is_exporting { " · Lock-step export running" } else { "" }
+    let tag = if stream.is_exporting { "Exporting" } else if stream.is_paused { "Paused" } else { "Live stream" }
+    let ink = if stream.is_paused || stream.is_exporting { dolly_ui.DESKTOP.warn } else { dolly_ui.DESKTOP.status_busy }
+    ReplayHeadline { text: "${tick_text(stream)}$export", tag, ink }
+}
+
+/// tick_text says where a stream is and whether it moves.
+priv fn tick_text(stream: ReplayStream) -> str {
+    let .Some(tick) = stream.tick else { return "Starting the replay stream…" }
+    let total = stream.total_ticks ?? 0
+    let length = if total == 0 { "" } else { " / ${grouped(total)}" }
+    "Tick ${grouped(tick)}$length · ${if stream.is_paused { "Paused" } else { "Playing" }}"
+}

@@ -1,0 +1,54 @@
+namespace dolly_replay.workspace
+
+/// set_marker adds or replaces a bookmark. It returns a sentence for the user.
+pub fn WorkspaceSession.set_marker(mut s: WorkspaceSession, tick: i64, label: str = "", color: i64 = 0) -> str fails { WorkspaceError } {
+    // Change the workspace.
+    check_choice(.Some(tick))?
+    let updated = required(s)?.with_marker(tick, label, color)?
+    set_content(mut s, updated)
+
+    // Name the bookmark, because its label may be a new one.
+    let shown = ""
+    for marker in updated.markers {
+        if marker.tick == tick { shown = marker.label.clone() }
+    }
+    "Bookmark “$shown” at tick ${with_thousands(tick)}."
+}
+
+/// remove_marker removes the bookmark at a tick, if there is one.
+pub fn WorkspaceSession.remove_marker(mut s: WorkspaceSession, tick: i64) fails { WorkspaceError } {
+    check_choice(.Some(tick))?
+    let updated = required(s)?.without_marker(tick)?
+    set_content(mut s, updated)
+}
+
+/// set_notes replaces the notes. Like the functions below, it does nothing when the workspace cannot be saved.
+pub fn WorkspaceSession.set_notes(mut s: WorkspaceSession, text: str) fails { WorkspaceError } {
+    if writable(s) is .Some(w) { set_content(mut s, w.with_notes(text)?) }
+}
+
+/// record_shot remembers a shot made from the replay and forgets the ones that a function does not find.
+pub fn WorkspaceSession.record_shot(mut s: WorkspaceSession, path: str, is_file: str -> bool) fails { WorkspaceError } {
+    if path.is_empty() { return }
+    if writable(s) is .Some(w) { set_content(mut s, w.without_missing_shots({ shot => is_file(shot) }).with_recent_shot(path)?) }
+}
+
+/// record_render_take remembers a finished take and says whether it did. The time now dates a take without one.
+pub fn WorkspaceSession.record_render_take(mut s: WorkspaceSession, take: RenderTake, now: str) -> bool {
+    let .Some(w) = writable(s) else { return false }
+    let .Ok(updated) = try w.with_render_take(take, now) else { return false }
+    change_content(mut s, updated)
+}
+
+/// remember_fx_filter remembers which effects are hidden and says whether that changed.
+pub fn WorkspaceSession.remember_fx_filter(mut s: WorkspaceSession, fx: FxFilter) -> bool {
+    if s.on_stage { return false }
+    let .Some(w) = writable(s) else { return false }
+    let .Ok(updated) = try w.with_fx_filter(fx) else { return false }
+    change_content(mut s, updated)
+}
+
+/// remember_hide_mask remembers which kinds of entities are hidden.
+pub fn WorkspaceSession.remember_hide_mask(mut s: WorkspaceSession, mask: i64) fails { WorkspaceError } {
+    if writable(s) is .Some(w) { set_content(mut s, w.with_hide_mask(mask)?) }
+}

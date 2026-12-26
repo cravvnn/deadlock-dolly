@@ -1,0 +1,65 @@
+namespace dolly_core.controller
+
+// The expected values in this file come from the functions of the same purpose in dolly/replay_warmup.py.
+
+/// START is the camera at the start of a shot.
+priv const START: CameraPose = CameraPose { x: 10.0, y: 20.0, z: 30.0, pitch: 5.0, yaw: 359.5, roll: 1.0, aspect_ratio: 1.5 }
+
+/// check_at checks a camera of a replay that is paused at tick 100.
+priv fn check_at(shown: Option<CameraPose>, want: SettledView, tick: i64 = 100, is_paused: bool = true) -> str {
+    let result = try check_settled_view(NativeStatus { tick: 100, is_paused, frame: 1 }, shown, want, tick)
+    if result is .Err(fault) { fault.message.clone() } else { "" }
+}
+
+/// is_accepted says whether a camera is close enough to the start of the shot.
+priv fn is_accepted(shown: CameraPose, want: SettledView) -> bool { check_at(.Some(shown.clone()), want) == "" }
+
+test "seek_game_tick_offset reads only a clear answer" {
+    let line = "Demo Skipping: skipping to demo tick 100 (game tick 612)"
+    let cases: Vec<(str, Option<i64>)> = [
+        (line.clone(), .Some(512)), ("x\n$line\n$line", .Some(512)), ("$line\nDemo Skipping: skipping forward to demo tick 100 (game tick 613)", .None),
+        ("Demo Skipping:skipping forward to demo tick 100\t (game tick 612) y", .Some(512)), ("Demo Skipping: $line", .Some(512)),
+        ("Demo Skipping: skipping to demo tick 101 (game tick 612)", .None), ("Demo Skipping: skipping to demo tick 100(game tick 612)", .None),
+        ("Demo Skipping: skipping to demo tick 100 (game tick 612", .None), ("Demo Skipping: skipping back to demo tick 100 (game tick 612)", .None),
+        ("Demo Skipping: skipping to demo tick 100 (game tick 2147483647)", .Some(2147483547)),
+        ("Demo Skipping: skipping to demo tick 100 (game tick 2147483648)", .None),
+        ("Demo Skipping: skipping to demo tick 100 (game tick 99999999999999999999)", .None),
+        ("Demo Skipping: skipping to demo tick 100 (game tick 40)", .Some(-60)), ("Demo Skipping: skipping to demo tick -100 (game tick 612)", .None),
+        ("", .None),
+    ]
+    for (output, offset) in cases { assert (output.clone(), seek_game_tick_offset(output, 100)) == (output.clone(), offset) }
+}
+
+test "check_settled_view allows one unit and one degree" {
+    let want = SettledView.Exact(START.clone())
+    for x in [10.0f64, 11.0] { assert is_accepted(CameraPose { x, ..START.clone() }, want) }
+    for yaw in [359.5f64, 0.5, -361.0] { assert is_accepted(CameraPose { yaw, ..START.clone() }, want) }
+    assert is_accepted(CameraPose { pitch: 6.0, ..START.clone() }, want)
+    assert is_accepted(CameraPose { aspect_ratio: 1.5005, ..START.clone() }, want)
+    for x in [11.01f64, std.f64.NAN] { assert !is_accepted(CameraPose { x, ..START.clone() }, want) }
+    for yaw in [0.51f64, std.f64.NAN] { assert !is_accepted(CameraPose { yaw, ..START.clone() }, want) }
+    assert !is_accepted(CameraPose { pitch: 6.01, ..START.clone() }, want)
+    assert !is_accepted(CameraPose { roll: 3.0, ..START.clone() }, want)
+    assert !is_accepted(CameraPose { aspect_ratio: 1.502, ..START.clone() }, want)
+}
+
+test "check_settled_view leaves the direction of an aimed camera open" {
+    let want = SettledView.Aimed { pose: START.clone(), shake: 5.0, shake_roll: 2.0 }
+    let shown = CameraPose { roll: 3.0, ..START.clone() }
+    assert is_accepted(CameraPose { pitch: 80.0, yaw: 10.0, ..shown.clone() }, want)
+    for z in [30.0f64, 36.0] { assert is_accepted(CameraPose { z, ..shown.clone() }, want) }
+    for roll in [2.0f64, 4.0] { assert is_accepted(CameraPose { roll, ..shown.clone() }, want) }
+    for roll in [1.99f64, 4.01] { assert !is_accepted(CameraPose { roll, ..shown.clone() }, want) }
+    assert !is_accepted(CameraPose { z: 36.01, ..shown.clone() }, want)
+    assert !is_accepted(CameraPose { yaw: std.f64.NAN, ..shown.clone() }, want)
+    assert !is_accepted(CameraPose { aspect_ratio: 1.502, ..shown.clone() }, want)
+}
+
+test "check_settled_view needs a paused replay and a whole camera" {
+    let far = CameraPose { x: 999.0, ..START.clone() }
+    assert is_accepted(far, .Attached)
+    assert check_at(.Some(far.clone()), .Exact(START.clone())) == "The native camera did not match the settled shot start."
+    assert check_at(.None, .Attached) == "The settled shot camera has no valid native readback."
+    assert check_at(.Some(START.clone()), .Attached, 101) == "The replay moved after preparing the settled shot start."
+    assert check_at(.Some(START.clone()), .Attached, 100, false) == "The replay moved after preparing the settled shot start."
+}

@@ -1,0 +1,81 @@
+namespace dolly_bridge
+
+/// write_killfeed_block writes a validated 128-byte DLYKFD01 block at offset 2327552.
+pub fn NativeBridge.write_killfeed_block<M: SharedMemory>(
+    mut bridge: NativeBridge,
+    mut memory: M,
+    block: [u8],
+) -> u32 fails { NativeError } {
+    check_open(bridge)?
+    if !has_magic(block, "DLYKFD01") || block.len() != 128 {
+        fail NativeError.Invalid("Invalid DLYKFD01 killfeed block")
+    }
+    write_named_block(mut bridge, mut memory, block)?
+}
+
+/// write_light_mount_block writes a validated 4128-byte DLYLGT02 block at offset 2330624.
+pub fn NativeBridge.write_light_mount_block<M: SharedMemory>(
+    mut bridge: NativeBridge,
+    mut memory: M,
+    block: [u8],
+) -> u32 fails { NativeError } {
+    check_open(bridge)?
+    if !has_magic(block, "DLYLGT02") || block.len() != 4128 {
+        fail NativeError.Invalid("Invalid DLYLGT02 light mount block")
+    }
+    write_named_block(mut bridge, mut memory, block)?
+}
+
+/// write_render_queue_block writes a validated 2248-byte DLYQUE01 block at offset 2338816.
+pub fn NativeBridge.write_render_queue_block<M: SharedMemory>(
+    mut bridge: NativeBridge,
+    mut memory: M,
+    block: [u8],
+) -> u32 fails { NativeError } {
+    check_open(bridge)?
+    if !has_magic(block, "DLYQUE01") || block.len() != 2248 {
+        fail NativeError.Invalid("Invalid DLYQUE01 render queue block")
+    }
+    write_named_block(mut bridge, mut memory, block)?
+}
+
+/// write_custom_mesh_block writes a validated 20512-byte DLYMSH01 block at offset 2342912.
+pub fn NativeBridge.write_custom_mesh_block<M: SharedMemory>(
+    mut bridge: NativeBridge,
+    mut memory: M,
+    block: [u8],
+) -> u32 fails { NativeError } {
+    check_open(bridge)?
+    if !has_magic(block, "DLYMSH01") || block.len() != 20512 {
+        fail NativeError.Invalid("Invalid DLYMSH01 custom mesh block")
+    }
+    write_named_block(mut bridge, mut memory, block)?
+}
+
+/// write_named_block validates a block via block_places and publishes it under the next even seqlock sequence.
+priv fn write_named_block<M: SharedMemory>(
+    mut bridge: NativeBridge,
+    mut memory: M,
+    block: [u8],
+) -> u32 fails { NativeError } {
+    // Publish the block under the next odd/even seqlock pair.
+    let row = block_row(block)?
+    let odd = bridge.block_sequences[row].wrapping_add(1)
+    let even = write_block(mut memory, BLOCK_PLACES[row].offset, block, odd)
+    bridge.block_sequences[row] = even
+    even
+}
+
+/// write_optical_still_media_tail writes a 256-byte DLYOPT01 packet into the media mapping free tail (+7216).
+pub fn write_optical_still_media_tail<M: SharedMemory>(
+    mut media_memory: M,
+    packet: [u8],
+    prev_sequence: u32,
+) -> u32 fails { NativeError } {
+    if !has_magic(packet, "DLYOPT01") || packet.len() != 256 {
+        fail NativeError.Invalid("Invalid DLYOPT01 optical still block")
+    }
+    let even = next_even_sequence(prev_sequence)
+    let odd = even.wrapping_sub(1)
+    write_block(mut media_memory, dolly_bridge.wire.OPTICAL_STILL_OFFSET, packet, odd)
+}

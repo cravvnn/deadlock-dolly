@@ -1,0 +1,42 @@
+namespace dolly_core
+
+/// Vec3 is a camera position or velocity in game units.
+@derive(Copy, Eq)
+pub struct Vec3 {
+    /// x is the first world axis.
+    pub x: f64,
+    /// y is the second world axis.
+    pub y: f64,
+    /// z is the vertical world axis.
+    pub z: f64,
+}
+
+/// zero returns the origin.
+pub fn Vec3.zero() -> Vec3 { Vec3 { x: 0.0, y: 0.0, z: 0.0 } }
+
+/// plus returns the sum of two vectors.
+pub fn Vec3.plus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x + b.x, y: a.y + b.y, z: a.z + b.z } }
+
+/// minus returns the vector from `b` to `a`.
+pub fn Vec3.minus(a: Vec3, b: Vec3) -> Vec3 { Vec3 { x: a.x - b.x, y: a.y - b.y, z: a.z - b.z } }
+
+/// times returns the vector scaled by `k`.
+pub fn Vec3.times(a: Vec3, k: f64) -> Vec3 { Vec3 { x: a.x * k, y: a.y * k, z: a.z * k } }
+
+/// over returns the vector divided by `k`, and fails when `k` is zero.
+pub fn Vec3.over(a: Vec3, k: f64) -> Vec3 fails { std.DivByZero } {
+    Vec3 { x: divide(a.x, k)?, y: divide(a.y, k)?, z: divide(a.z, k)? }
+}
+
+/// norm returns the vector's length.
+pub fn Vec3.norm(a: Vec3) -> f64 { std.f64.sqrt(a.x * a.x + a.y * a.y + a.z * a.z) }
+
+/// is_finite says whether no component is infinite or NaN.
+pub fn Vec3.is_finite(a: Vec3) -> bool { std.f64.is_finite(a.x) && std.f64.is_finite(a.y) && std.f64.is_finite(a.z) }
+
+/// largest_magnitude returns the largest absolute coordinate in `points`, and at least 1.
+priv fn largest_magnitude(points: [Vec3]) -> f64 {
+    let largest: f64 = 0.0
+    for p in points { largest = greater(greater(greater(largest, std.f64.abs(p.x)), std.f64.abs(p.y)), std.f64.abs(p.z)) }
+    greater(1.0, largest)
+}

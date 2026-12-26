@@ -1,0 +1,136 @@
+namespace dolly_camera
+
+/// FOLLOW_PREFIX is the console variable prefix for Deadlock camera overrides.
+pub const FOLLOW_PREFIX: str = "citadel_camera_override_"
+/// FOLLOW_ENABLED is the master console variable enabling camera overrides.
+pub const FOLLOW_ENABLED: str = "citadel_camera_overrides_enabled"
+/// FOLLOW_AIM is the console variable enabling spectator auto target view.
+pub const FOLLOW_AIM: str = "citadel_camera_spectator_auto_target_view"
+/// MODE_HERO_CHASE is the Hero Chase follow camera mode value.
+pub const MODE_HERO_CHASE: i64 = 2
+/// MODE_PLAYER_VIEW is the stock PlayerView follow camera mode value.
+pub const MODE_PLAYER_VIEW: i64 = 3
+/// FOLLOW_REVIEWED_BUILD is the newest Deadlock build reviewed for follow targets.
+pub const FOLLOW_REVIEWED_BUILD: i64 = 6965
+/// FOLLOW_REVIEWED_CLIENT_SHA256 is the reviewed client.dll SHA-256 digest for FollowTarget.
+pub const FOLLOW_REVIEWED_CLIENT_SHA256: str = "e1afea21fd2ad66380e0eef49b1e83e2539b3f2c4776e8f39e11f5b2db089f14"
+
+/// FOLLOW_BOUNDS lists every reviewed override cvar suffix with its inclusive [low, high] range.
+priv const FOLLOW_BOUNDS: [(str, f64, f64); 17] = [
+    ("ads_fov", 20.0, 120.0),
+    ("fov", 50.0, 150.0),
+    ("ads_x_offset", -400.0, 100.0),
+    ("x_offset", -400.0, 100.0),
+    ("ads_y_offset", -150.0, 150.0),
+    ("y_offset", -150.0, 150.0),
+    ("ads_z_offset", -150.0, 150.0),
+    ("z_offset", -150.0, 150.0),
+    ("pivot_x_offset", -100.0, 100.0),
+    ("pivot_y_offset", -100.0, 100.0),
+    ("pivot_z_offset", 0.0, 200.0),
+    ("pivot_x_offset_crouching", -100.0, 100.0),
+    ("pivot_y_offset_crouching", -100.0, 100.0),
+    ("pivot_z_offset_crouching", 0.0, 200.0),
+    ("x_worst_case_offset", -100.0, 100.0),
+    ("y_worst_case_offset", -100.0, 100.0),
+    ("z_worst_case_offset", -100.0, 100.0),
+]
+
+/// FollowSettings configures the stock spectator rig with optional custom offsets and steady crouch pivot.
+@derive(Copy, Eq)
+pub struct FollowSettings {
+    /// distance is the camera distance behind the pivot in world units.
+    pub distance: f64 = 135.0,
+    /// shoulder is the lateral shoulder offset in world units.
+    pub shoulder: f64 = 34.0,
+    /// height is the vertical offset in world units.
+    pub height: f64 = 0.0,
+    /// mode selects MODE_PLAYER_VIEW (3) or MODE_HERO_CHASE (2).
+    pub mode: i64 = MODE_PLAYER_VIEW,
+    /// custom_offsets enables custom distance, shoulder, and height overrides.
+    pub custom_offsets: bool = false,
+    /// steady_crouch locks the crouch/slide pivot to standing while preserving stock offsets when custom_offsets is false.
+    pub steady_crouch: bool = false,
+}
+
+/// validate_follow_value checks that name is a reviewed follow cvar and value lies within its bounds.
+pub fn validate_follow_value(name: str, value: f64) -> f64 fails { CameraError } {
+    // Check finiteness, boolean flags, and reviewed numeric offset bounds.
+    if !value.is_finite() { fail invalid("Game Follow settings must be finite numbers") }
+    if name == FOLLOW_ENABLED || name == FOLLOW_AIM {
+        if value != 0.0 && value != 1.0 { fail invalid("Game Follow setting is outside its reviewed range: $name") }
+        return value
+    }
+    if !name.starts_with(FOLLOW_PREFIX) { fail invalid("Unreviewed Game Follow setting") }
+    let suffix = name[FOLLOW_PREFIX.len()..].clone()
+    for (known, low, high) in FOLLOW_BOUNDS {
+        if known == suffix {
+            if value < low || value > high { fail invalid("Game Follow setting is outside its reviewed range: $name") }
+            return value
+        }
+    }
+    fail invalid("Unreviewed Game Follow setting")
+}
+
+/// values validates settings and returns the console variable assignments to apply.
+pub fn FollowSettings.values(settings: FollowSettings) -> Vec<(str, f64)> fails { CameraError } {
+    // Reject invalid modes or non-finite/negative distance values.
+    if settings.mode != MODE_HERO_CHASE && settings.mode != MODE_PLAYER_VIEW {
+        fail invalid("Game Follow mode must be PlayerView (3) or Hero Chase (2)")
+    }
+    if !settings.distance.is_finite() || settings.distance < 0.0 {
+        fail invalid("Game Follow distance must be nonnegative")
+    }
+    if !settings.shoulder.is_finite() || !settings.height.is_finite() {
+        fail invalid("Game Follow offsets must be numbers")
+    }
+
+    // Validate full override set even when returning minimal stock/steady_crouch controls.
+    let use_overrides = settings.custom_offsets || settings.steady_crouch
+    let x_val = validate_follow_value("${FOLLOW_PREFIX}x_offset", -settings.distance)?
+    let y_val = validate_follow_value("${FOLLOW_PREFIX}y_offset", -settings.shoulder)?
+    let z_val = validate_follow_value("${FOLLOW_PREFIX}z_offset", settings.height)?
+    let aim_val = validate_follow_value(FOLLOW_AIM, 1.0)?
+    let enabled_val = validate_follow_value(FOLLOW_ENABLED, if use_overrides { 1.0 } else { 0.0 })?
+    if !settings.custom_offsets {
+        return [(FOLLOW_AIM, aim_val), (FOLLOW_ENABLED, if settings.steady_crouch { 1.0 } else { 0.0 })]
+    }
+    [
+        ("${FOLLOW_PREFIX}x_offset", x_val),
+        ("${FOLLOW_PREFIX}y_offset", y_val),
+        ("${FOLLOW_PREFIX}z_offset", z_val),
+        (FOLLOW_AIM, aim_val),
+        (FOLLOW_ENABLED, enabled_val),
+    ]
+}
+
+/// plan_follow_apply produces the exact cvar writes for settings given a snapshot of stock offsets.
+/// When steady_crouch is enabled without custom_offsets, stock x/y/z offsets are preserved from snapshot.
+pub fn plan_follow_apply(settings: FollowSettings, snapshot: [(str, f64)]) -> Vec<(str, f64)> fails { CameraError } {
+    let values = settings.values()?
+    if !settings.custom_offsets && settings.steady_crouch {
+        for axis in ["x", "y", "z"] {
+            let key = "${FOLLOW_PREFIX}${axis}_offset"
+            if follow_lookup(snapshot, key) is .Some(stock_val) {
+                values.push((key, validate_follow_value(key, stock_val)?))
+            }
+        }
+    }
+    values
+}
+
+/// follow_lookup finds a cvar value inside a snapshot list.
+priv fn follow_lookup(pairs: [(str, f64)], key: str) -> Option<f64> {
+    for (name, val) in pairs {
+        if name == key { return .Some(val) }
+    }
+    .None
+}
+
+/// status_label formats the human-readable status string for FollowSettings.
+pub fn FollowSettings.status_label(settings: FollowSettings) -> str {
+    let mode_label = if settings.mode == MODE_HERO_CHASE { "Hero Chase" } else { "PlayerView" }
+    let rig_label = if settings.custom_offsets { "custom offsets" } else { "stock hero rig" }
+    let steady_label = if settings.steady_crouch && !settings.custom_offsets { " · steady pivot" } else { "" }
+    "Game Follow ($mode_label · $rig_label$steady_label)"
+}

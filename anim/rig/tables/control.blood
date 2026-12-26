@@ -1,0 +1,161 @@
+namespace dolly_anim.rig
+
+/// CONTROLS describes the quick pose controls in wire order. Append only.
+pub const CONTROLS: [ControlInfo; 16] = [
+    ControlInfo {
+        control: Control.HeadPitch, name: "head_pitch", label: "Head pitch", range: dolly_anim.Range { low: -60.0, high: 60.0 },
+        partner: Control.HeadPitch, flips: false,
+    },
+    ControlInfo {
+        control: Control.HeadYaw, name: "head_yaw", label: "Head yaw", range: dolly_anim.Range { low: -80.0, high: 80.0 },
+        partner: Control.HeadYaw, flips: true,
+    },
+    ControlInfo {
+        control: Control.SpineBend, name: "spine_bend", label: "Spine bend", range: dolly_anim.Range { low: -45.0, high: 60.0 },
+        partner: Control.SpineBend, flips: false,
+    },
+    ControlInfo {
+        control: Control.SpineTwist, name: "spine_twist", label: "Spine twist", range: dolly_anim.Range { low: -60.0, high: 60.0 },
+        partner: Control.SpineTwist, flips: true,
+    },
+    ControlInfo {
+        control: Control.ArmLRaise, name: "arm_l_raise", label: "L arm raise", range: dolly_anim.Range { low: -30.0, high: 160.0 },
+        partner: Control.ArmRRaise, flips: false,
+    },
+    ControlInfo {
+        control: Control.ArmLSwing, name: "arm_l_swing", label: "L arm swing", range: dolly_anim.Range { low: -80.0, high: 170.0 },
+        partner: Control.ArmRSwing, flips: false,
+    },
+    ControlInfo {
+        control: Control.ArmRRaise, name: "arm_r_raise", label: "R arm raise", range: dolly_anim.Range { low: -30.0, high: 160.0 },
+        partner: Control.ArmLRaise, flips: false,
+    },
+    ControlInfo {
+        control: Control.ArmRSwing, name: "arm_r_swing", label: "R arm swing", range: dolly_anim.Range { low: -80.0, high: 170.0 },
+        partner: Control.ArmLSwing, flips: false,
+    },
+    ControlInfo {
+        control: Control.ElbowL, name: "elbow_l", label: "L elbow bend", range: dolly_anim.Range { low: 0.0, high: 150.0 },
+        partner: Control.ElbowR, flips: false,
+    },
+    ControlInfo {
+        control: Control.ElbowR, name: "elbow_r", label: "R elbow bend", range: dolly_anim.Range { low: 0.0, high: 150.0 },
+        partner: Control.ElbowL, flips: false,
+    },
+    ControlInfo {
+        control: Control.LegLStride, name: "leg_l_stride", label: "L leg stride", range: dolly_anim.Range { low: -60.0, high: 100.0 },
+        partner: Control.LegRStride, flips: false,
+    },
+    ControlInfo {
+        control: Control.LegRStride, name: "leg_r_stride", label: "R leg stride", range: dolly_anim.Range { low: -60.0, high: 100.0 },
+        partner: Control.LegLStride, flips: false,
+    },
+    ControlInfo {
+        control: Control.KneeL, name: "knee_l", label: "L knee bend", range: dolly_anim.Range { low: 0.0, high: 150.0 },
+        partner: Control.KneeR, flips: false,
+    },
+    ControlInfo {
+        control: Control.KneeR, name: "knee_r", label: "R knee bend", range: dolly_anim.Range { low: 0.0, high: 150.0 },
+        partner: Control.KneeL, flips: false,
+    },
+    ControlInfo {
+        control: Control.HeadRoll, name: "head_roll", label: "Head roll", range: dolly_anim.Range { low: -45.0, high: 45.0 },
+        partner: Control.HeadRoll, flips: true,
+    },
+    ControlInfo {
+        control: Control.SpineLean, name: "spine_lean", label: "Spine lean", range: dolly_anim.Range { low: -35.0, high: 35.0 },
+        partner: Control.SpineLean, flips: true,
+    },
+]
+
+/// Control is a quick pose slider in degrees.
+@derive(Copy, Eq)
+pub enum Control {
+    /// HeadPitch pitches the head.
+    HeadPitch,
+    /// HeadYaw turns the head.
+    HeadYaw,
+    /// SpineBend bends the spine.
+    SpineBend,
+    /// SpineTwist twists the spine.
+    SpineTwist,
+    /// ArmLRaise raises the left arm.
+    ArmLRaise,
+    /// ArmLSwing swings the left arm.
+    ArmLSwing,
+    /// ArmRRaise raises the right arm.
+    ArmRRaise,
+    /// ArmRSwing swings the right arm.
+    ArmRSwing,
+    /// ElbowL bends the left elbow.
+    ElbowL,
+    /// ElbowR bends the right elbow.
+    ElbowR,
+    /// LegLStride swings the left leg.
+    LegLStride,
+    /// LegRStride swings the right leg.
+    LegRStride,
+    /// KneeL bends the left knee.
+    KneeL,
+    /// KneeR bends the right knee.
+    KneeR,
+    /// HeadRoll tilts the head.
+    HeadRoll,
+    /// SpineLean leans the spine sideways.
+    SpineLean,
+}
+
+/// ControlInfo describes a control.
+pub struct ControlInfo {
+    /// control is the control described.
+    pub control: Control,
+    /// name is the saved name.
+    pub name: str,
+    /// label is the name shown to the user.
+    pub label: str,
+    /// range is the range in degrees.
+    pub range: dolly_anim.Range,
+    /// partner is the control on the other side of the body, or the control itself in the middle.
+    pub partner: Control,
+    /// flips reports whether mirroring the pose changes the sign.
+    pub flips: bool,
+}
+
+/// index returns the wire number.
+pub fn Control.index(control: Control) -> u64 {
+    match control {
+        .HeadPitch => 0,
+        .HeadYaw => 1,
+        .SpineBend => 2,
+        .SpineTwist => 3,
+        .ArmLRaise => 4,
+        .ArmLSwing => 5,
+        .ArmRRaise => 6,
+        .ArmRSwing => 7,
+        .ElbowL => 8,
+        .ElbowR => 9,
+        .LegLStride => 10,
+        .LegRStride => 11,
+        .KneeL => 12,
+        .KneeR => 13,
+        .HeadRoll => 14,
+        .SpineLean => 15,
+    }
+}
+
+/// name returns the saved name.
+pub fn Control.name(control: Control) -> str { CONTROLS[control.index()].name.clone() }
+
+/// label returns the name shown to the user.
+pub fn Control.label(control: Control) -> str { CONTROLS[control.index()].label.clone() }
+
+/// range returns the range in degrees.
+pub fn Control.range(control: Control) -> dolly_anim.Range { CONTROLS[control.index()].range }
+
+/// from_name returns the control with a saved name.
+pub fn Control.from_name(name: str) -> Option<Control> {
+    for info in CONTROLS {
+        if info.name == name { return .Some(info.control) }
+    }
+    .None
+}

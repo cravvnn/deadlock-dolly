@@ -1,0 +1,117 @@
+namespace dolly_bridge
+
+/// particle_bytes returns a report about the particles.
+priv fn particle_bytes(abi: u32, state: u32, handles: u32) -> Vec<u8> {
+    let out = new_block("DLYCFT01")
+    out.words([2u32, abi, state, handles])
+    for value in 11u32..24 { out.word(value) }
+    out.double(1.5)
+    out.finish()
+}
+
+test "a report about the particles has each number in its place" {
+    let report = parse_particle_report(particle_bytes(1, 7, 6))? ?? { fail refused("missing") }
+    assert report.state == 7 && report.handles == 6 && report.starts == 11 && report.start_failures == 12 && report.frames == 13
+    assert report.running_frames == 14 && report.resets == 15 && report.stops == [16u32, 17, 18, 19, 20, 21, 22]
+    assert report.state_changes == 23 && report.max_backward_delta == 1.5
+    assert PARTICLE_STATES[7] == "create_failed" && parse_particle_report(zeros_of(84))?.is_none()
+}
+
+test "a report about the particles from another version is refused" {
+    let unknown = "Native confetti diagnostics do not match this editor build"
+    let wrong = particle_bytes(1, 0, 0)
+    wrong[0] = 'X'
+    assert refusal(try parse_particle_report(wrong)) == unknown
+    assert refusal(try parse_particle_report(particle_bytes(2, 0, 0))) == unknown
+    let invalid = "Native confetti diagnostics are invalid"
+    assert refusal(try parse_particle_report(particle_bytes(1, 8, 0))) == invalid
+    assert refusal(try parse_particle_report(particle_bytes(1, 0, 7))) == invalid
+    assert refusal(try parse_particle_report(zeros_of(83))) == invalid
+}
+
+/// follow_bytes returns a report about the camera that follows a player.
+priv fn follow_bytes(abi: u32, flags: u32) -> Vec<u8> {
+    let out = new_block("DLYFANC1")
+    out.words([2u32, abi, flags, 9])
+    for value in 11u64..15 { out.long(value) }
+    out.finish()
+}
+
+test "a report about the followed player has each number in its place" {
+    // The only switch says whether the game can move the camera.
+    let report = parse_follow_report(follow_bytes(1, 1))? ?? { fail refused("missing") }
+    assert report == FollowReport { is_installed: true, target_handle: 9, scopes: 11, blends: 12, corrections: 13, rejected: 14 }
+    let other = parse_follow_report(follow_bytes(1, 0))? ?? { fail refused("missing") }
+    assert !other.is_installed && parse_follow_report(zeros_of(56))?.is_none()
+
+    // Another version is refused.
+    let message = "Native Follow camera diagnostics do not match this editor build"
+    let wrong = follow_bytes(1, 1)
+    wrong[7] = '2'
+    for data in [wrong, follow_bytes(2, 1), follow_bytes(1, 2), zeros_of(55)] { assert refusal(try parse_follow_report(data)) == message }
+}
+
+/// object_bytes returns a report about the object picker.
+priv fn object_bytes(sequence: u32, abi: u32, flags: u32, count: u32, selected: u32) -> Vec<u8> {
+    let out = new_block("DLYOBS01")
+    out.words([sequence, abi, flags, count, selected, 5])
+    out.finish()
+}
+
+test "a report about the object picker has each number in its place" {
+    // The highest numbers are for the last of 64 objects.
+    let report = parse_object_report(object_bytes(6, 1, 1, 64, 63))? ?? { fail refused("missing") }
+    let expected = ObjectReport {
+        sequence: 6, is_available: true, is_active: false, is_previewing: false, active_count: 64, selected: .Some(63), error: 5,
+    }
+    assert report == expected
+    let active = parse_object_report(object_bytes(6, 1, 2, 0, 0xffff_ffff))? ?? { fail refused("missing") }
+    assert !active.is_available && active.is_active && !active.is_previewing && active.selected.is_none()
+    let previewing = parse_object_report(object_bytes(6, 1, 4, 0, 0))? ?? { fail refused("missing") }
+    assert !previewing.is_active && previewing.is_previewing && parse_object_report(zeros_of(32))?.is_none()
+}
+
+test "a report about the object picker is refused outside the limits" {
+    // The format comes first.
+    let unknown = "Native object status does not match this build"
+    let wrong = object_bytes(2, 1, 0, 0, 0)
+    wrong[0] = 'X'
+    for data in [wrong, object_bytes(3, 1, 0, 0, 0), object_bytes(2, 2, 0, 0, 0), object_bytes(2, 1, 8, 0, 0)] {
+        assert refusal(try parse_object_report(data)) == unknown
+    }
+    assert refusal(try parse_object_report(zeros_of(31))) == "Native object status returned the wrong size"
+
+    // There are 64 objects.
+    let outside = "Native object status has an out-of-range index"
+    assert refusal(try parse_object_report(object_bytes(2, 1, 0, 65, 0))) == outside
+    assert refusal(try parse_object_report(object_bytes(2, 1, 0, 0, 64))) == outside
+    assert refusal(try parse_object_report(object_bytes(2, 1, 0, 0, 0xffff_fffe))) == outside
+}
+
+/// scene_bytes returns a report about the placed scene.
+priv fn scene_bytes(sequence: u32, abi: u32) -> Vec<u8> {
+    let out = new_block("DLYSNS01")
+    out.words([sequence, abi, 1, 0])
+    for value in 11u32..23 { out.word(value) }
+    out.long(99)
+    out.text("no model", 192)
+    out.finish()
+}
+
+test "a report about the scene has each number in its place" {
+    let report = parse_scene_report(scene_bytes(2, 1))? ?? { fail refused("missing") }
+    let expected = SceneReport {
+        sequence: 2, is_available: true, is_world_ready: false, spawned_props: 11, spawned_lights: 12, loading_models: 13, failed_models: 14,
+        pending_items: 15, rejected_rows: 16, world_generation: 17, last_error: 18, ticks: 19, cached_models: 20, last_owner_handle: 21,
+        rigged_characters: 22, world_address: 99, last_error_text: "no model",
+    }
+    assert report == expected && parse_scene_report(zeros_of(272))?.is_none()
+}
+
+test "a report about the scene from another version is refused" {
+    let unknown = "Scene sandbox status block does not match this build"
+    let wrong = scene_bytes(2, 1)
+    wrong[6] = '9'
+    for data in [wrong, scene_bytes(3, 1), scene_bytes(2, 2)] { assert refusal(try parse_scene_report(data)) == unknown }
+    assert refusal(try parse_scene_report(zeros_of(271))) == "Scene sandbox status block returned the wrong size"
+}

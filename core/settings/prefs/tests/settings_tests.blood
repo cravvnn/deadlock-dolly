@@ -1,0 +1,68 @@
+namespace dolly_core.settings
+
+test "encode and decode round trip preserves AppSettings fields" {
+    let settings = AppSettings {
+        game_path: "C:\\Games\\deadlock.exe",
+        replay_folder: "D:\\replays",
+        demo_path: "D:\\replays\\match_1.dem",
+        launch_options: "-novid",
+        movement_speed: 450.0,
+        mouse_sensitivity: 0.25,
+        reshade_runtime_path: "C:\\fx\\ReShade64.dll",
+        full_editor: true,
+        ffmpeg_path: "C:\\tools\\ffmpeg.exe",
+        export_folder: "D:\\exports",
+        auto_updates: false,
+        framing_grid_enabled: true,
+        pause_after_capture: true,
+        allow_mod_overrides: true,
+        nvidia_dlss: true,
+        discord_presence: false,
+    }
+    let .Ok(encoded) = encode_settings_json(settings) else { assert false; return }
+    let .Ok(decoded) = decode_settings_json(encoded) else { assert false; return }
+    assert decoded.game_path == settings.game_path && decoded.movement_speed == 450.0
+    assert decoded.mouse_sensitivity == 0.25 && decoded.full_editor && !decoded.auto_updates
+    assert decoded.nvidia_dlss && !decoded.discord_presence && decoded.migration_warnings.len() == 0
+}
+
+test "decode migrates v1, v2, and v12 legacy_replay_sort and rejects invalid inputs" {
+    let .Ok(v1) = decode_settings_json(r#"{"version":1}"#) else { assert false; return }
+    assert v1.version == SETTINGS_VERSION && v1.migration_warnings.len() == 1
+
+    let .Ok(v2) = decode_settings_json(r#"{"version":2,"game_path":"g.exe","movement_speed":320,"mouse_sensitivity":0.12}"#) else {
+        assert false; return
+    }
+    assert v2.game_path == "g.exe" && v2.migration_warnings.len() == 1
+
+    let .Ok(v12) = decode_settings_json(r#"{"version":12,"replay_sort":"name_asc","movement_speed":320,"mouse_sensitivity":0.12}"#) else {
+        assert false; return
+    }
+    assert v12.legacy_replay_sort == .Some("name_asc") && v12.migration_warnings.len() == 1
+
+    assert decode_settings_json(r#"{"version":99}"#).is_err()
+    assert decode_settings_json("not json").is_err()
+    assert validate_settings(AppSettings { movement_speed: 0.0 }).is_err()
+    assert validate_settings(AppSettings { mouse_sensitivity: 99.0 }).is_err()
+    assert validate_settings(AppSettings { ui_scale: "300%" }).is_err()
+    assert validate_settings(AppSettings { game_path: "a\nb" }).is_err()
+}
+
+test "normalization, collab prefs, and pick_steam_persona_name match settings.py" {
+    assert normalize_session_mode("stage") == "stage" && normalize_session_mode("bogus") == DEFAULT_SESSION_MODE
+    assert normalize_stage_map("dl_midtown") == "dl_midtown" && normalize_stage_map("other") == DEFAULT_STAGE_MAP
+    assert normalize_path("  C:\\Games\\Deadlock  ") == "C:/Games/Deadlock"
+    assert valid_collab_pref("collab_relay_url", "wss://relay.example.com", 0)
+    assert !valid_collab_pref("collab_relay_url", "http://bad", 0)
+    assert valid_collab_pref("collab_lan_port", "", 47777)
+    assert !valid_collab_pref("collab_lan_port", "", 80)
+
+    let users: Vec<SteamUser> = [
+        SteamUser { steamid64: STEAM_ID64_BASE + 10, account_name: "alice", persona_name: "Alice", timestamp: 100 },
+        SteamUser { steamid64: STEAM_ID64_BASE + 20, account_name: "bob", persona_name: "Bob", is_most_recent: true, timestamp: 200 },
+        SteamUser { steamid64: STEAM_ID64_BASE + 30, account_name: "carol", persona_name: "Carol", timestamp: 300 },
+    ]
+    assert pick_steam_persona_name(users, 10, "bob") == "Alice"
+    assert pick_steam_persona_name(users, 0, "bob") == "Bob"
+    assert pick_steam_persona_name(users, 0, "") == "Bob"
+}

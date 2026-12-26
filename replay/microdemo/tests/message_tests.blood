@@ -1,0 +1,116 @@
+namespace dolly_replay.microdemo
+
+/// item_of returns a table item with a value.
+priv fn item_of(index: u64, key: Option<Vec<u8>>, move value: Vec<u8>) -> dolly_replay.tables.TableItem {
+    dolly_replay.tables.TableItem { index, key: key.clone(), value: .Some(value) }
+}
+
+/// named_tables returns string tables with one table that has one entry.
+priv fn named_tables() -> ClientTables {
+    let entry = dolly_replay.tables.TableEntry { key: b"a".to_vec(), value: .Some([1]) }
+    ClientTables { set: TableSet { tables: [dolly_replay.tables.StringTable { name: "names", entries: [.Some(entry)] }] } }
+}
+
+test "an edit replaces, adds and removes fields and keeps the others" {
+    // Replace field 3, add field 4 and remove field 9.
+    let data = message_with([(1, 5), (3, 7), (9, 1)])
+    let changed = edit_message(data, [set_number(3, 8), set_number(4, 2), Edit { number: 9 }])?
+    assert changed == message_with([(1, 5), (3, 8), (4, 2)])
+
+    // With no edits the message stays as it is.
+    let none: Vec<Edit> = []
+    assert edit_message(data, none)? == data
+}
+
+test "only the wanted fields stay" {
+    let data = message_with([(1, 5), (3, 7), (9, 1)])
+    let kept = keep_fields(data, [1, 9])?
+    assert kept == message_with([(1, 5), (9, 1)])
+}
+
+test "a list of dormant entities survives a round trip" {
+    let lists: Vec<Vec<Sleep>> = [
+        [],
+        [Sleep { index: 0, is_asleep: true }],
+        [
+            Sleep { index: 3, is_asleep: false },
+            Sleep { index: 4, is_asleep: true },
+            Sleep { index: 200, is_asleep: true },
+            Sleep { index: 16383, is_asleep: false },
+        ],
+    ]
+    for list in lists {
+        assert read_sleeps(encode_sleeps(list))? == list
+    }
+    let empty: Vec<Sleep> = []
+    assert encode_sleeps(empty) == message_with([(1, 0)])
+}
+
+test "a damaged list of dormant entities is an error" {
+    assert (try read_sleeps(message_with([(1, 2)]))).is_err()
+    let big: Vec<Sleep> = [Sleep { index: 16384, is_asleep: true }]
+    assert (try read_sleeps(encode_sleeps(big))).is_err()
+}
+
+test "a client returns to earlier string tables" {
+    // Start with one table that holds one entry.
+    let c = named_tables()
+    let first = c.set.tables[0].clone()
+    let start = table_position(c)
+
+    // Change the table and add another one.
+    update_client_table(mut c, dolly_replay.tables.TableUpdate {
+        table: 0,
+        items: [item_of(0, .None, [2]), item_of(1, .Some(b"b".to_vec()), [3])],
+    })?
+    let middle = table_position(c)
+    let second = c.set.tables[0].clone()
+    create_client_table(mut c, NewTable {
+        name: "more",
+        format: dolly_replay.tables.TableFormat {},
+        items: [item_of(0, .Some(b"x".to_vec()), [9])],
+    })
+    assert c.set.tables.len() == 2
+
+    // Rewind to the middle and keep one table.
+    assert rewind_tables(mut c, middle)
+    assert c.set.tables.len() == 1
+    assert c.set.tables[0] == second
+
+    // Rewind to the start and get the first table back.
+    assert rewind_tables(mut c, start)
+    assert c.set.tables[0] == first
+}
+
+test "a client cannot return to a position that is gone" {
+    // Start with one table that holds one entry.
+    let c = named_tables()
+    let start = table_position(c)
+
+    // Update the table once and remember that position.
+    update_client_table(mut c, dolly_replay.tables.TableUpdate {
+        table: 0,
+        items: [item_of(0, .None, [5])],
+    })?
+    let late = table_position(c)
+
+    // Rewind to the start, then update with another value.
+    assert rewind_tables(mut c, start)
+    update_client_table(mut c, dolly_replay.tables.TableUpdate {
+        table: 0,
+        items: [item_of(0, .None, [7])],
+    })?
+    assert !can_rewind_tables(c, late)
+    assert !rewind_tables(mut c, late)
+
+    // Loading the tables drops the old start position as well.
+    let none: Vec<dolly_replay.tables.DemoTable> = []
+    load_client_tables(mut c, none)
+    assert !can_rewind_tables(c, start)
+}
+
+test "an update for an unknown table is an error" {
+    let c = ClientTables { set: TableSet {} }
+    let result = try update_client_table(mut c, dolly_replay.tables.TableUpdate { table: 5, items: [] })
+    assert result is .Err(error) && error == dolly_replay.tables.TableError.UnknownTable
+}

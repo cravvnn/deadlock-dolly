@@ -1,0 +1,30 @@
+namespace dolly_anim.lipsync
+
+/// FACS_NAMES lists the facial controllers of the game's own characters, in order. Speech leaves the first eight at rest.
+pub const FACS_NAMES: [str; 24] = [
+    "eyeClosedAndLidRaiser", "eyeClosed", "upperLidRaiser", "innerBrowRaiser", "outerBrowRaiser", "browLowerer", "innerBrowLowerer", "squint",
+    "cheekRaiser", "lipCornerPuller", "lipCornerDepressor", "lipStretcher", "chinRaiser", "upperLipRaiser", "noseWrinkler", "nostrilDilator",
+    "lipPuckerer", "upperLipTightener", "lowerLipTightener", "upperLipForward", "lowerLipForward", "lowerLipDepressor", "jawOpen", "jawSuckAndThrust",
+]
+
+/// facs returns the value of each facial controller for the viseme, in the order of FACS_NAMES.
+/// Controllers with two sides have the same value on both. The last one runs from -1 to 1 and the others from 0 to 1.
+pub fn Viseme.facs(viseme: Viseme) -> [f64; 24] {
+    // Split each percentage into its two directions.
+    let mouth = VISEMES[viseme_index(viseme)].mouth
+    let (smile, frown) = (part(mouth.smile), part(-mouth.smile))
+    let (pucker, stretch) = (part(mouth.pucker), part(-mouth.pucker))
+    let (raise, press) = (part(mouth.upper_lip), part(-mouth.upper_lip))
+    let (lower, tuck) = (part(mouth.lower_lip), part(-mouth.lower_lip))
+    let sneer = part(mouth.sneer)
+
+    // Fill the controllers from the cheeks to the jaw.
+    [
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        smile * 0.35, smile, frown, stretch, tuck * 0.7, raise, sneer, sneer * 0.5,
+        pucker, press, tuck, pucker * 0.85, pucker * 0.75, lower, part(mouth.jaw), pucker * 0.25 - tuck * 0.2,
+    ]
+}
+
+/// part converts a percentage to a number from 0 to 1.
+priv fn part(percent: f64) -> f64 { bounded(percent / 100.0, 0.0, 1.0) }

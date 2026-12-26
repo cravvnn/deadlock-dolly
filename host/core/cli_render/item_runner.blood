@@ -1,0 +1,66 @@
+namespace dolly_host.core
+
+/// OsItemRunner executes a real configured capture/encode command for each render queue item.
+pub struct OsItemRunner {
+/// command is the executable invoked for each item.
+pub command: str,
+/// base_args are fixed arguments passed before per-item flags.
+pub base_args: Vec<str> = [],
+/// cwd is the optional working directory for spawned processes.
+pub cwd: str = "",
+/// timeout_ns optionally bounds each item subprocess in nanoseconds.
+pub timeout_ns: u64 = 0,
+/// active holds the current item between start_item and next_step.
+priv active: Option<dolly_core.cli_render.QueueItem> = .None,
+/// stopped records whether stop_item was called.
+priv stopped: bool = false,
+}
+
+/// start_item stores the next queue item for execution.
+pub fn OsItemRunner.start_item(mut runner: OsItemRunner, item: dolly_core.cli_render.QueueItem) {
+    runner.active = .Some(item.clone())
+    runner.stopped = false
+}
+
+/// next_step executes the configured command via std.sys.Process and reports its real outcome.
+pub fn OsItemRunner.next_step(mut runner: OsItemRunner) -> dolly_core.cli_render.RunStep needs { std.sys.Clock, std.sys.Process } {
+    // Return immediately when stopped or idle.
+    if runner.stopped { runner.active = .None; return .Stopped }
+    let .Some(item) = runner.active.clone() else { return .Done }
+    runner.active = .None
+
+    // Assemble command arguments for this queue item.
+    let args: Vec<str> = [a.clone() for a in runner.base_args]
+    args.push("--shot")
+    args.push(item.shot_path.clone())
+    args.push("--output")
+    args.push(item.output_path.clone())
+
+    // Execute subprocess and measure elapsed wall time.
+    let start_s = core_monotonic_seconds()
+    let run_res =     try core_run_argv(runner.command, args, runner.cwd, runner.timeout_ns)
+    let elapsed = core_monotonic_seconds() - start_s
+    match run_res {
+        .Ok((code, _, stderr)) => {
+            let ok = code == 0
+            let msg = if ok { "Completed" } else { std.text.trim(stderr) }
+            .Reported {
+                result: dolly_core.cli_render.ItemResult {
+                    item_id: item.item_id.clone(),
+                    output_path: item.output_path.clone(),
+                    ok,
+                    status: if ok { "ok" } else { "failed" },
+                    message: if msg.is_empty() && !ok { "Process exited with code $code" } else { msg },
+                    duration_s: if elapsed > 0.0 { elapsed } else { 0.0 },
+                },
+            }
+        },
+        .Err(err) => .Failed { message: "Could not launch render command: ${err.path}" },
+    }
+}
+
+/// stop_item marks the active item stopped so no further subprocess launches.
+pub fn OsItemRunner.stop_item(mut runner: OsItemRunner) {
+    runner.stopped = true
+    runner.active = .None
+}

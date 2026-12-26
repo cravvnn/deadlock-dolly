@@ -1,0 +1,368 @@
+namespace dolly_replay.lift
+
+/// LiftBone holds one named bone rotation vector in degrees.
+@derive(Eq)
+pub struct LiftBone {
+    /// name is the bone identifier.
+    pub name: str,
+    /// angles are the pitch, yaw and roll rotation offsets.
+    pub angles: [f64; 3],
+}
+
+/// LiftSample holds one sampled actor state at a replay time.
+@derive(Eq)
+pub struct LiftSample {
+    /// tick is the replay tick of the sample.
+    pub tick: i64 = 0,
+    /// time_s is the sample timestamp in seconds.
+    pub time_s: f64 = 0.0,
+    /// origin is the world position of the actor root.
+    pub origin: [f64; 3] = [0.0, 0.0, 0.0],
+    /// angles are the pitch, yaw and roll root angles in degrees.
+    pub angles: [f64; 3] = [0.0, 0.0, 0.0],
+    /// pose_bones holds the sampled bone rotations for this frame.
+    pub pose_bones: Vec<LiftBone> = [],
+}
+
+/// LiftRawValidation summarizes raw bone readback health for a hero capture.
+@derive(Copy, Eq)
+pub struct LiftRawValidation {
+    /// total_samples is the number of raw samples recorded.
+    pub total_samples: i64 = 0,
+    /// finite_samples counts samples with finite bone values.
+    pub finite_samples: i64 = 0,
+    /// unit_quat_samples counts samples whose quaternions had unit length.
+    pub unit_quat_samples: i64 = 0,
+    /// non_zero_motion_samples counts samples exhibiting bone or root movement.
+    pub non_zero_motion_samples: i64 = 0,
+    /// max_bone_motion_u is the peak bone motion observed.
+    pub max_bone_motion_u: f64 = 0.0,
+    /// max_root_motion_u is the peak root motion observed.
+    pub max_root_motion_u: f64 = 0.0,
+}
+
+/// LiftHero holds one hero's sampled track and metadata from a .dlylift capture.
+@derive(Eq)
+pub struct LiftHero {
+    /// handle is the game entity handle of the hero.
+    pub handle: i64 = 0,
+    /// model_path is the hero model asset path.
+    pub model_path: str = "",
+    /// raw_validation holds optional raw bone oracle counters.
+    pub raw_validation: LiftRawValidation = LiftRawValidation {},
+    /// has_raw_validation records whether raw_validation was present in the payload.
+    pub has_raw_validation: bool = false,
+    /// samples are the hero's ordered lift samples.
+    pub samples: Vec<LiftSample> = [],
+}
+
+/// LiftSceneEntity holds one non-hero entity track from a .dlylift capture.
+@derive(Eq)
+pub struct LiftSceneEntity {
+    /// model_path is the entity model asset path.
+    pub model_path: str = "",
+    /// designer_name is the game class or designer name.
+    pub designer_name: str = "",
+    /// kind is the Dolly entity category label.
+    pub kind: str = "prop",
+    /// priority ranges from 1 (highest) to 5 (lowest).
+    pub priority: i64 = 3,
+    /// samples are the entity's ordered lift samples.
+    pub samples: Vec<LiftSample> = [],
+}
+
+/// LiftCameraSample holds one sampled camera pose during a lift capture.
+@derive(Copy, Eq)
+pub struct LiftCameraSample {
+    /// time_s is the sample time in seconds.
+    pub time_s: f64 = 0.0,
+    /// position is the camera world position.
+    pub position: [f64; 3] = [0.0, 0.0, 0.0],
+    /// angles are pitch, yaw and roll in degrees.
+    pub angles: [f64; 3] = [0.0, 0.0, 0.0],
+    /// fov is the camera field of view in degrees.
+    pub fov: f64 = dolly_replay.to_stage.DEFAULT_CAMERA_FOV,
+}
+
+/// LiftPayload is the typed representation of a .dlylift JSON capture artifact.
+@derive(Eq)
+pub struct LiftPayload {
+    /// version is the artifact format version.
+    pub version: i64 = FORMAT_VERSION,
+    /// demo_name is the source replay filename.
+    pub demo_name: str = "",
+    /// start_tick is the first lifted replay tick.
+    pub start_tick: i64 = 0,
+    /// end_tick is the last lifted replay tick.
+    pub end_tick: i64 = 0,
+    /// tick_rate is the replay tick rate in Hz.
+    pub tick_rate: f64 = 64.0,
+    /// sample_hz is the capture rate in Hz.
+    pub sample_hz: f64 = 15.0,
+    /// filter_mode is the default hero filter recorded in the capture.
+    pub filter_mode: FilterMode = .NearCamera,
+    /// camera is the initial camera pose of the capture.
+    pub camera: LiftCameraSample = LiftCameraSample {},
+    /// camera_samples holds the live camera track samples.
+    pub camera_samples: Vec<LiftCameraSample> = [],
+    /// heroes holds the captured hero tracks.
+    pub heroes: Vec<LiftHero> = [],
+    /// scene_entities holds the captured non-hero entity tracks.
+    pub scene_entities: Vec<LiftSceneEntity> = [],
+    /// error holds any error string reported by the capture helper.
+    pub error: str = "",
+}
+
+/// OraclePass records one hero that satisfied the L4-08 raw bone readback oracle.
+@derive(Eq)
+pub struct OraclePass {
+    /// handle is the hero entity handle.
+    pub handle: i64,
+    /// model_path is the hero model path.
+    pub model_path: str,
+    /// samples is the total sample count.
+    pub samples: i64,
+    /// motion_samples is the non-zero motion sample count.
+    pub motion_samples: i64,
+    /// max_bone_motion_u is the peak bone motion observed.
+    pub max_bone_motion_u: f64,
+    /// max_root_motion_u is the peak root motion observed.
+    pub max_root_motion_u: f64,
+}
+
+/// OracleReport summarizes L4-08 raw bone readback validation across all heroes.
+@derive(Eq)
+pub struct OracleReport {
+    /// ok is true when at least one hero passed all checks.
+    pub ok: bool,
+    /// hero_count is the total number of heroes inspected.
+    pub hero_count: u64,
+    /// passing_heroes lists every hero meeting all oracle thresholds.
+    pub passing_heroes: Vec<OraclePass>,
+    /// max_samples_seen is the largest sample count among inspected heroes.
+    pub max_samples_seen: i64,
+    /// max_bone_motion_u is the largest bone motion seen.
+    pub max_bone_motion_u: f64,
+    /// max_root_motion_u is the largest root motion seen.
+    pub max_root_motion_u: f64,
+    /// error forwards any capture error text.
+    pub error: str,
+}
+
+/// validate_lift_oracle evaluates raw bone readback criteria on a parsed LiftPayload.
+pub fn validate_lift_oracle(payload: LiftPayload, min_samples: i64 = 31) -> OracleReport {
+    // Track peak counters and heroes meeting every oracle condition.
+    let passing: Vec<OraclePass> = []
+    let max_samples: i64 = 0
+    let max_bone = 0.0
+    let max_root = 0.0
+
+    // Evaluate each hero independently.
+    for hero in payload.heroes {
+        let rv = hero.raw_validation
+        let total = if hero.has_raw_validation { rv.total_samples } else { hero.samples.len().to_i64() }
+        max_samples = std.num.max(max_samples, total)
+        max_bone = if rv.max_bone_motion_u > max_bone { rv.max_bone_motion_u } else { max_bone }
+        max_root = if rv.max_root_motion_u > max_root { rv.max_root_motion_u } else { max_root }
+        if total >= min_samples && rv.finite_samples == total && rv.unit_quat_samples == total && rv.non_zero_motion_samples > 0 {
+            passing.push(OraclePass {
+                handle: hero.handle, model_path: hero.model_path.clone(), samples: total,
+                motion_samples: rv.non_zero_motion_samples, max_bone_motion_u: rv.max_bone_motion_u,
+                max_root_motion_u: rv.max_root_motion_u,
+            })
+        }
+    }
+    OracleReport {
+        ok: !passing.is_empty(), hero_count: payload.heroes.len(), passing_heroes: passing,
+        max_samples_seen: max_samples, max_bone_motion_u: max_bone, max_root_motion_u: max_root, error: payload.error.clone(),
+    }
+}
+
+/// parse_lift_json decodes and checks the version of a .dlylift JSON string.
+pub fn parse_lift_json(text: str) -> LiftPayload fails { LiftError } {
+    // Decode JSON and require a top level object with matching format version.
+    let doc = try { std.json.Value.parse(text)? } catch {
+        std.json.Bad { .. } => fail lift_err("Invalid .dlylift payload: bad JSON"),
+    }
+    if !doc.is_object() { fail lift_err("Invalid .dlylift payload: expected JSON object") }
+    let version = opt_i64(doc, "version") ?? 0
+    if version != FORMAT_VERSION { fail lift_err("Unsupported .dlylift version: $version") }
+
+    // Parse metadata, camera track, heroes and scene entities.
+    let payload = LiftPayload {
+        version,
+        demo_name: opt_str(doc, "demo_name") ?? "",
+        start_tick: opt_i64(doc, "start_tick") ?? 0,
+        end_tick: opt_i64(doc, "end_tick") ?? 0,
+        tick_rate: positive_or(opt_f64(doc, "tick_rate") ?? 64.0, 64.0),
+        sample_hz: positive_or(opt_f64(doc, "sample_hz") ?? DEFAULT_SAMPLE_HZ.to_f64(), DEFAULT_SAMPLE_HZ.to_f64()),
+        filter_mode: parse_filter_field(doc),
+        camera: if doc.get_view("camera") is .Some(cam) { parse_cam_sample(cam) } else { LiftCameraSample {} },
+        camera_samples: parse_cam_samples(doc),
+        heroes: parse_heroes(doc),
+        scene_entities: parse_scene_entities(doc),
+        error: opt_str(doc, "error") ?? "",
+    }
+    payload
+}
+
+/// parse_filter_field reads filter_mode from either integer id or string name.
+priv fn parse_filter_field(doc: std.json.Value) -> FilterMode {
+    if opt_i64(doc, "filter_mode") is .Some(id) { return filter_mode_from_id(id) }
+    normalize_filter_mode(opt_str(doc, "filter_mode") ?? "near_camera")
+}
+
+/// parse_heroes reads the optional heroes array.
+priv fn parse_heroes(doc: std.json.Value) -> Vec<LiftHero> {
+    // Skip non-list or non-object entries to match the Python loader.
+    let out: Vec<LiftHero> = []
+    let .Some(.List { items }) = doc.get_view("heroes") else { return out }
+    for i in 0..items.len() {
+        let entry = items[i]
+        if !entry.is_object() { continue }
+        let samples = parse_samples(entry)
+        let (rv, has_rv) = parse_raw_validation(entry, samples.len().to_i64())
+        out.push(LiftHero {
+            handle: opt_i64(entry, "handle") ?? 0,
+            model_path: opt_str(entry, "model_path") ?? "",
+            raw_validation: rv,
+            has_raw_validation: has_rv,
+            samples,
+        })
+    }
+    out
+}
+
+/// parse_scene_entities reads the optional scene_entities array.
+priv fn parse_scene_entities(doc: std.json.Value) -> Vec<LiftSceneEntity> {
+    // Skip non-list or non-object entries.
+    let out: Vec<LiftSceneEntity> = []
+    let .Some(.List { items }) = doc.get_view("scene_entities") else { return out }
+    for i in 0..items.len() {
+        let entry = items[i]
+        if !entry.is_object() { continue }
+        out.push(LiftSceneEntity {
+            model_path: opt_str(entry, "model_path") ?? "",
+            designer_name: opt_str(entry, "designer_name") ?? "",
+            kind: opt_str(entry, "kind") ?? "prop",
+            priority: opt_i64(entry, "priority") ?? 3,
+            samples: parse_samples(entry),
+        })
+    }
+    out
+}
+
+/// parse_raw_validation decodes the optional raw_validation object on a hero.
+priv fn parse_raw_validation(hero: std.json.Value, fallback_samples: i64) -> (LiftRawValidation, bool) {
+    let .Some(rv) = hero.get_view("raw_validation") else { return (LiftRawValidation {}, false) }
+    if !rv.is_object() { return (LiftRawValidation {}, false) }
+    (LiftRawValidation {
+        total_samples: opt_i64(rv, "total_samples") ?? fallback_samples,
+        finite_samples: opt_i64(rv, "finite_samples") ?? 0,
+        unit_quat_samples: opt_i64(rv, "unit_quat_samples") ?? 0,
+        non_zero_motion_samples: opt_i64(rv, "non_zero_motion_samples") ?? 0,
+        max_bone_motion_u: opt_f64(rv, "max_bone_motion_u") ?? 0.0,
+        max_root_motion_u: opt_f64(rv, "max_root_motion_u") ?? 0.0,
+    }, true)
+}
+
+/// parse_samples reads the optional samples array on an actor.
+priv fn parse_samples(owner: std.json.Value) -> Vec<LiftSample> {
+    let out: Vec<LiftSample> = []
+    let .Some(.List { items }) = owner.get_view("samples") else { return out }
+    for i in 0..items.len() {
+        let entry = items[i]
+        if !entry.is_object() { continue }
+        out.push(LiftSample {
+            tick: opt_i64(entry, "tick") ?? 0,
+            time_s: opt_f64(entry, "time_s") ?? 0.0,
+            origin: opt_vec3(entry, "origin"),
+            angles: opt_vec3(entry, "angles"),
+            pose_bones: parse_bones(entry),
+        })
+    }
+    out
+}
+
+/// parse_bones reads the optional pose_bones object into a list of LiftBone entries.
+priv fn parse_bones(sample: std.json.Value) -> Vec<LiftBone> {
+    let out: Vec<LiftBone> = []
+    let .Some(.Object { keys, values }) = sample.get_view("pose_bones") else { return out }
+    for i in 0..keys.len() {
+        if as_vec3(values[i]) is .Some(angles) { out.push(LiftBone { name: keys[i].clone(), angles }) }
+    }
+    out
+}
+
+/// parse_cam_samples reads the optional camera_samples array.
+priv fn parse_cam_samples(doc: std.json.Value) -> Vec<LiftCameraSample> {
+    let out: Vec<LiftCameraSample> = []
+    let .Some(.List { items }) = doc.get_view("camera_samples") else { return out }
+    for i in 0..items.len() {
+        let entry = items[i]
+        if entry.is_object() && as_vec3_opt(entry, "position").is_some() && as_vec3_opt(entry, "angles").is_some() {
+            out.push(parse_cam_sample(entry))
+        }
+    }
+    out
+}
+
+/// parse_cam_sample decodes a camera object with optional fields.
+priv fn parse_cam_sample(cam: std.json.Value) -> LiftCameraSample {
+    let raw_fov = opt_f64(cam, "fov") ?? dolly_replay.to_stage.DEFAULT_CAMERA_FOV
+    LiftCameraSample {
+        time_s: opt_f64(cam, "time_s") ?? 0.0,
+        position: opt_vec3(cam, "position"),
+        angles: opt_vec3(cam, "angles"),
+        fov: if raw_fov > 0.0 && raw_fov.is_finite() { raw_fov } else { dolly_replay.to_stage.DEFAULT_CAMERA_FOV },
+    }
+}
+
+/// positive_or returns value if finite and positive, otherwise fallback.
+priv fn positive_or(value: f64, fallback: f64) -> f64 { if value.is_finite() && value > 0.0 { value } else { fallback } }
+
+/// opt_f64 reads an optional finite JSON number.
+priv fn opt_f64(owner: std.json.Value, key: str) -> Option<f64> {
+    let .Some(.Number { value: number }) = owner.get_view(key) else { return .None }
+    let parsed = (try std.num.parse_f64(number.text)).ok()?
+    if parsed.is_finite() { .Some(parsed) } else { .None }
+}
+
+/// opt_i64 reads an optional JSON integer.
+priv fn opt_i64(owner: std.json.Value, key: str) -> Option<i64> {
+    let .Some(value) = owner.get_view(key) else { return .None }
+    value.as_i64()
+}
+
+/// opt_str reads an optional JSON string.
+priv fn opt_str(owner: std.json.Value, key: str) -> Option<str> {
+    let .Some(value) = owner.get_view(key) else { return .None }
+    if value is .Str { value: text } { .Some(text.clone()) } else { .None }
+}
+
+/// opt_vec3 reads a 3-element float vector or returns zeroes.
+priv fn opt_vec3(owner: std.json.Value, key: str) -> [f64; 3] { as_vec3_opt(owner, key) ?? [0.0, 0.0, 0.0] }
+
+/// as_vec3_opt reads a 3-element finite float vector member when present.
+priv fn as_vec3_opt(owner: std.json.Value, key: str) -> Option<[f64; 3]> {
+    let .Some(value) = owner.get_view(key) else { return .None }
+    as_vec3(value)
+}
+
+/// as_vec3 converts a JSON list of at least three finite numbers into a fixed array.
+priv fn as_vec3(value: std.json.Value) -> Option<[f64; 3]> {
+    // Extract three finite numbers from a JSON list.
+    let .List { items } = value else { return .None }
+    if items.len() < 3 { return .None }
+    let x = num_of(items[0])?
+    let y = num_of(items[1])?
+    let z = num_of(items[2])?
+    .Some([x, y, z])
+}
+
+/// num_of parses a finite JSON number value into f64.
+priv fn num_of(value: std.json.Value) -> Option<f64> {
+    let .Number { value: number } = value else { return .None }
+    let parsed = (try std.num.parse_f64(number.text)).ok()?
+    if parsed.is_finite() { .Some(parsed) } else { .None }
+}

@@ -1,0 +1,62 @@
+namespace dolly_bridge
+
+/// LIMB_NAMES lists what people call the limbs.
+priv const LIMB_NAMES: [str; 4] = ["L Arm", "R Arm", "L Leg", "R Leg"]
+
+/// LimbChange is a change to the limbs of a character with its message.
+priv struct LimbChange {
+    /// edit is the change.
+    edit: RigEdit,
+    /// message is what Dolly says about it.
+    message: Option<str>,
+}
+
+/// limb_change reads what the person wants to do with the limbs.
+/// Numbers from 0 to 3 are limbs. 4 is the pelvis, 5 a reset, 6 a bone that takes the shape of a limb, and 7 the switch for legs that stretch.
+priv fn limb_change(operation: u64, values: [f64], before: RigLook, label: str) -> LimbChange fails { BridgeError } {
+    // Everything but a limb has its own check.
+    if operation == 4 {
+        if !all_rest(values[1..5]) || values[0].abs() > 40.0 { fail refused("The pelvis height is invalid") }
+        return LimbChange { edit: .SetPelvis { height: values[0] }, message: .None }
+    }
+    if operation == 5 {
+        if !all_rest(values) { fail refused("The limb IK reset is invalid") }
+        return LimbChange { edit: .ResetLimbs, message: .Some("Reset the limb IK of $label.") }
+    }
+    if operation == 6 {
+        if values[4] != 0.0 { fail refused("The baked bone is invalid") }
+        return LimbChange { edit: .SetBone { bone: FrozenBone { key: bone_key(values[0])?, angles: triple_at(values, 1) } }, message: .None }
+    }
+    if operation == 7 {
+        if !is_switch(values[0]) || !all_rest(values[1..5]) { fail refused("The leg stretch setting is invalid") }
+        let is_on = values[0] == 1.0
+        return LimbChange { edit: .SetStretch { is_on }, message: .Some("Legs ${if is_on { "stretch" } else { "lock to their limit" }} for $label.") }
+    }
+
+    // A limb has a point, a roll and a switch.
+    let is_far = values[0..3].any({ value => value.abs() > 4096.0 })
+    if !is_switch(values[4]) || values[3].abs() > 120.0 || is_far { fail refused("The limb IK settings are invalid") }
+    let limb = RIG_LIMBS[operation]
+    let is_on = values[4] == 1.0
+    let was_on = before.limbs.any({ name => name == limb })
+    let message: Option<str> = if is_on == was_on { .None } else { .Some("${LIMB_NAMES[operation]} IK ${if is_on { "on" } else { "off" }} for $label.") }
+    let edit: RigEdit = .SetLimb { limb: limb.clone(), target: if is_on { .Some(triple_at(values, 0)) } else { .None }, roll: values[3] }
+    LimbChange { edit, message }
+}
+
+/// set_rig_limb changes the limbs of a character.
+/// The last number selects the undo step: 0 makes a new one, 1 continues a drag, and a larger number is shared by all events of one click.
+priv fn set_rig_limb<H: EditorHost>(mut host: H, state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // Check the numbers before the character.
+    let index = scene_index(event)?
+    let values = scene_values(event, 7)?
+    if !is_whole_in(values[0], 0.0, 7.0) || !is_whole_in(values[6], 0.0, 2147483647.0) { fail refused("The limb IK settings are invalid") }
+    let target = rig_target(host, index)?
+    let change = limb_change(values[0].to_u64(), values[1..6], host.rig_look(target.index), target.label)?
+
+    // The same pose needs no undo step.
+    if !host.preview_rig(target.index, change.edit)?.is_changed { return }
+    let step = whole_of(values[6])
+    let key: Option<str> = if step == 0 { .None } else if step == 1 { rig_key(target, "ik") } else { rig_key(target, "ik:batch:$step") }
+    commit_rig(mut host, state, target, change.edit, change.message, key)?
+}

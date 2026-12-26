@@ -1,0 +1,99 @@
+namespace dolly_replay.lift.focus
+
+/// FocusSessionStatus summarizes the live replay state checked before and during sampling.
+@derive(Copy, Eq)
+pub struct FocusSessionStatus {
+    /// is_native_demo is true while a native demo session is attached.
+    pub is_native_demo: bool,
+    /// is_paused is true while replay playback is paused.
+    pub is_paused: bool,
+    /// is_recording is true while a capture recorder is active.
+    pub is_recording: bool,
+    /// tick is the current replay tick.
+    pub tick: u32,
+}
+
+/// MemoryRead records one verified address read for consistency re-checks.
+@derive(Eq)
+pub struct MemoryRead {
+    /// name labels the read in diagnostic evidence.
+    pub name: str,
+    /// address is the virtual address read.
+    pub address: u64,
+    /// data is the byte snapshot returned by the first read.
+    pub data: Vec<u8>,
+}
+
+/// FocusMemory abstracts memory reads, session guards and camera handoff for pure player focus.
+pub trait FocusMemory {
+    /// focus_read_bytes reads size bytes from address in the target process.
+    fn focus_read_bytes(mut mem: Self, address: u64, size: u64) -> Vec<u8> fails { FocusError }
+    /// focus_is_owned reports whether the session still owns the live replay process.
+    fn focus_is_owned(mut mem: Self) -> bool
+    /// focus_status returns the current pause/tick/recording status.
+    fn focus_status(mut mem: Self) -> FocusSessionStatus fails { FocusError }
+    /// focus_is_cancelled reports whether the user cancelled the paused focus operation.
+    fn focus_is_cancelled(mut mem: Self) -> bool
+    /// focus_enter_flight moves the free camera to pose after sampling succeeds.
+    fn focus_enter_flight(mut mem: Self, pose: FocusPose) fails { FocusError }
+}
+
+/// read_tracked reads size bytes and appends the snapshot to reads.
+pub fn read_tracked<M: FocusMemory>(mut mem: M, mut reads: Vec<MemoryRead>, name: str, address: u64, size: u64) -> Vec<u8> fails { FocusError } {
+    let data = mem.focus_read_bytes(address, size)?
+    if data.len() != size { fail rejected_err("Short memory read at $name.") }
+    reads.push(MemoryRead { name: name.clone(), address, data: data.clone() })
+    data
+}
+
+/// read_u64_le decodes a little-endian 64-bit unsigned integer from bytes.
+pub fn read_u64_le(bytes: [u8]) -> u64 { std.bytes.load_u64_le(bytes, 0) }
+
+/// read_u32_le decodes a little-endian 32-bit unsigned integer from bytes.
+pub fn read_u32_le(bytes: [u8]) -> u32 { std.bytes.load_u32_le(bytes, 0) }
+
+/// read_f32_vec3 decodes three little-endian IEEE 754 floats from a 12-byte slice.
+pub fn read_f32_vec3(bytes: [u8]) -> Option<[f64; 3]> {
+    // Decode three finite little-endian floats.
+    if bytes.len() < 12 { return .None }
+    let x = f32.from_bits(std.bytes.load_u32_le(bytes, 0)).to_f64()
+    let y = f32.from_bits(std.bytes.load_u32_le(bytes, 4)).to_f64()
+    let z = f32.from_bits(std.bytes.load_u32_le(bytes, 8)).to_f64()
+    if !x.is_finite() || !y.is_finite() || !z.is_finite() { return .None }
+    .Some([x, y, z])
+}
+
+/// decode_view_offset extracts the 3D eye offset vector from a 36-byte view offset block.
+pub fn decode_view_offset(raw: [u8]) -> Option<[f64; 3]> {
+    if raw.len() < 36 { return .None }
+    read_f32_vec3(raw[24..36])
+}
+
+/// verify_reads_unchanged fails if any recorded read changed bytes or session ownership was lost.
+pub fn verify_reads_unchanged<M: FocusMemory>(mut mem: M, reads: [MemoryRead], mut evidence: FocusEvidence) fails { FocusError } {
+    // Reject empty snapshots because identity was never verified.
+    if reads.is_empty() { fail rejected_err("The selected player camera identity is unavailable.") }
+    let changed: Vec<str> = []
+    for item in reads {
+        let current = mem.focus_read_bytes(item.address, item.data.len())?
+        if current != item.data { changed.push(item.name.clone()) }
+    }
+    if !changed.is_empty() {
+        evidence.structural_changes = changed
+        fail rejected_err("The selected player identity changed during camera sampling. Select them again.")
+    }
+    if !mem.focus_is_owned() { fail rejected_err("The replay session closed during camera sampling.") }
+}
+
+/// is_valid_current_pose validates a 7-element free-camera pose tuple (x, y, z, pitch, yaw, roll, aspect).
+pub fn is_valid_current_pose(pose: [f64; 7]) -> bool {
+    for i in 0..7 {
+        if !pose[i].is_finite() || pose[i].abs() > 1e8 { return false }
+    }
+    pose[6] >= 0.25 && pose[6] <= 8.0
+}
+
+/// is_player_vtable reports whether vtable matches either standard or clone player pawn vtables.
+pub fn is_player_vtable(profile: FocusProfile, vtable: u64) -> bool {
+    vtable == profile.base + profile.player_pawn_vtable || vtable == profile.base + profile.familiar_clone_vtable
+}

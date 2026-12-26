@@ -1,0 +1,149 @@
+namespace dolly_replay.s2
+
+/// MAX_TEXT is how many bytes a text value can have.
+priv const MAX_TEXT: u64 = 65536
+
+/// FloatDecoder says how the game stores a float.
+@derive(Copy, Eq)
+pub enum FloatDecoder {
+    /// Float32 is a plain 32 bit float.
+    Float32,
+    /// Coord is a map coordinate.
+    Coord,
+    /// SimTime is a server tick with variable length.
+    SimTime,
+    /// RuneTime is a number of four bits.
+    RuneTime,
+    /// Quantized is a step between two limits.
+    Quantized(Quantized),
+}
+
+/// Decoder says how the game stores the value of a field. This package only needs to know where a value ends.
+@derive(Copy, Eq)
+pub enum Decoder {
+    /// Bool is one bit.
+    Bool,
+    /// Component is one bit that says whether a part of the entity exists.
+    Component,
+    /// Fixed8 is a number of eight bits.
+    Fixed8,
+    /// SignedFixed8 is a signed number of eight bits.
+    SignedFixed8,
+    /// Uvarint32 is a number with variable length.
+    Uvarint32,
+    /// Varint32 is a signed number with variable length.
+    Varint32,
+    /// AbilitySlot is an ability slot with variable length.
+    AbilitySlot,
+    /// Uvarint64 is a number of up to 64 bits with variable length.
+    Uvarint64,
+    /// Fixed64 is a number of 64 bits.
+    Fixed64,
+    /// Float is a single float.
+    Float(FloatDecoder),
+    /// Vector is a number of floats.
+    Vector {
+        /// count is the number of floats.
+        count: u64,
+        /// part says how each float is stored.
+        part: FloatDecoder,
+    },
+    /// Normal is a direction whose third part follows from the other two.
+    Normal,
+    /// PitchYaw is two angles with a number of bits each.
+    PitchYaw(u64),
+    /// PreciseAngles is three angles of 20 bits, each of which can be left out.
+    PreciseAngles,
+    /// Angles is three angles with a number of bits each.
+    Angles(u64),
+    /// FloatAngles is three 32 bit floats.
+    FloatAngles,
+    /// CoordAngles is three coordinates, each of which can be left out.
+    CoordAngles,
+    /// Text is bytes up to a zero byte.
+    Text,
+    /// Block is a length and that many bytes.
+    Block,
+}
+
+/// skip moves a reader past a value.
+pub fn Decoder.skip(d: Decoder, mut r: dolly_replay.bitio.BitReader) fails { dolly_replay.bitio.BitError } {
+    match d {
+        .Bool | .Component => r.skip(1)?,
+        .Fixed8 | .SignedFixed8 => r.skip(8)?,
+        .Uvarint32 | .Varint32 | .AbilitySlot => { let _ = r.read_uvarint32()? },
+        .Uvarint64 => { let _ = r.read_uvarint64()? },
+        .Fixed64 => r.skip(64)?,
+        .Float(part) => part.skip(mut r)?,
+        .Vector { count, part } => { for _ in 0..count { part.skip(mut r)? } },
+        .Normal => {
+            let has_x = r.read_bool()?
+            let has_y = r.read_bool()?
+            r.skip(1 + (if has_x { 12u64 } else { 0 }) + (if has_y { 12u64 } else { 0 }))?
+        },
+        .PitchYaw(bits) => r.skip(2 * bits)?,
+        .PreciseAngles => { let _ = dolly_replay.bitio.PreciseAngles.read(mut r)? },
+        .Angles(bits) => r.skip(3 * bits)?,
+        .FloatAngles => r.skip(96)?,
+        .CoordAngles => {
+            let present = r.read_bits(3)?
+            for _ in 0..present.popcount() { let _ = dolly_replay.bitio.Coord.read(mut r)? }
+        },
+        .Text => skip_text(mut r)?,
+        .Block => {
+            let size = r.read_uvarint32()?.to_u64()
+            r.skip(size * 8)?
+        },
+    }
+}
+
+/// zero returns the value that the game takes as zero, empty or missing.
+pub fn Decoder.zero(d: Decoder) -> Value {
+    let w = dolly_replay.bitio.BitWriter.new()
+    match d {
+        .Bool | .Component => w.write_bits64(0, 1),
+        .Fixed8 | .SignedFixed8 | .Uvarint32 | .Varint32 | .AbilitySlot | .Uvarint64 | .Text | .Block => w.write_bits64(0, 8),
+        .Fixed64 => w.write_bits64(0, 64),
+        .Float(part) => part.write_zero(mut w),
+        .Vector { count, part } => { for _ in 0..count { part.write_zero(mut w) } },
+        .Normal | .PreciseAngles | .CoordAngles => w.write_bits64(0, 3),
+        .PitchYaw(bits) => write_zeros(mut w, 2 * bits),
+        .Angles(bits) => write_zeros(mut w, 3 * bits),
+        .FloatAngles => write_zeros(mut w, 96),
+    }
+    Value.take(mut w)
+}
+
+/// skip moves a reader past a float.
+pub fn FloatDecoder.skip(d: FloatDecoder, mut r: dolly_replay.bitio.BitReader) fails { dolly_replay.bitio.BitError } {
+    match d {
+        .Float32 => r.skip(32)?,
+        .Coord => { let _ = dolly_replay.bitio.Coord.read(mut r)? },
+        .SimTime => { let _ = r.read_uvarint32()? },
+        .RuneTime => r.skip(4)?,
+        .Quantized(encoding) => encoding.skip(mut r)?,
+    }
+}
+
+/// write_zero writes zero.
+pub fn FloatDecoder.write_zero(d: FloatDecoder, mut w: dolly_replay.bitio.BitWriter) {
+    match d {
+        .Float32 => w.write_bits64(0, 32),
+        .Coord => w.write_bits64(0, 2),
+        .SimTime => w.write_bits64(0, 8),
+        .RuneTime => w.write_bits64(0, 4),
+        .Quantized(encoding) => encoding.write_zero(mut w),
+    }
+}
+
+/// skip_text moves a reader past bytes and the zero byte that ends them.
+priv fn skip_text(mut r: dolly_replay.bitio.BitReader) fails { dolly_replay.bitio.BitError } {
+    for _ in 0..=MAX_TEXT { if r.read_byte()? == 0 { return } }
+    fail dolly_replay.bitio.BitError.TextTooLong
+}
+
+/// write_zeros writes any number of zero bits.
+priv fn write_zeros(mut w: dolly_replay.bitio.BitWriter, count: u64) {
+    for _ in 0..count / 64 { w.write_bits64(0, 64) }
+    w.write_bits64(0, count % 64)
+}

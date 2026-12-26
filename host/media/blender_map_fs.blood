@@ -1,0 +1,46 @@
+namespace dolly_host.media
+
+/// BlenderMapFs manages Blender map conversion manifests and extracted assets under work_dir.
+@derive(Eq)
+pub struct BlenderMapFs {
+    /// work_dir is the directory holding map conversion manifests and assets.
+    pub work_dir: str,
+}
+
+/// ensure_dir creates work_dir and returns its path.
+pub fn BlenderMapFs.ensure_dir(fs: BlenderMapFs) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(fs.work_dir)?
+    fs.work_dir.clone()
+}
+
+/// write_manifest_atomic writes manifest_name atomically inside work_dir.
+pub fn BlenderMapFs.write_manifest_atomic(
+    fs: BlenderMapFs, manifest_name: str, text: str,
+) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !media_safe_rel(manifest_name) { fail std.sys.io(.Invalid, manifest_name) }
+    let target = std.path.join(fs.work_dir, manifest_name)
+    media_write_atomic(target, std.bytes.of_str(text))?
+    target
+}
+
+/// read_manifest reads manifest_name from work_dir bounded by max_bytes.
+pub fn BlenderMapFs.read_manifest(
+    fs: BlenderMapFs, manifest_name: str, max_bytes: u64,
+) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !media_safe_rel(manifest_name) { fail std.sys.io(.Invalid, manifest_name) }
+    let buf = std.sys.Fs.read_regular_bounded(std.path.join(fs.work_dir, manifest_name), max_bytes)?
+    std.bytes.Bytes.into_vec(move buf)
+}
+
+/// list_assets lists sorted regular files under work_dir.
+pub fn BlenderMapFs.list_assets(fs: BlenderMapFs) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(fs.work_dir)?
+    let names: Vec<str> = [e.name.clone() for e in entries if e.kind == .File]
+    names.sort()
+    names
+}
+
+/// remove_work_dir deletes work_dir recursively when present.
+pub fn BlenderMapFs.remove_work_dir(fs: BlenderMapFs) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove_tree(fs.work_dir)?
+}

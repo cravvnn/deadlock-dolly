@@ -1,0 +1,87 @@
+namespace dolly_replay.index
+
+/// Cause says what went wrong.
+@derive(Eq)
+pub enum Cause {
+    /// Source means that the file could not be read, for the reason in the text.
+    Source(str),
+    /// NotAReplay means that the file does not start like a replay.
+    NotAReplay,
+    /// NoSignonEnd means that the file ends before the match starts.
+    NoSignonEnd,
+    /// NoStop means that the file ends before the recording does.
+    NoStop,
+    /// BadTick means that a record has a tick after MAX_TICK.
+    BadTick,
+    /// NoKeyframe means that the replay has no entities at the tick.
+    NoKeyframe,
+    /// Damaged means that the index itself does not decode.
+    Damaged,
+    /// Record means that a record is damaged.
+    Record(dolly_replay.demofile.RecordError),
+    /// Packet means that the messages of a packet are damaged.
+    Packet(dolly_replay.bitio.BitError),
+    /// Message means that a message is damaged.
+    Message(dolly_replay.wire.WireError),
+    /// Table means that a change to a string table is damaged.
+    Table(dolly_replay.tables.TableError),
+    /// Entity means that a change to an entity is damaged.
+    Entity(dolly_replay.entity.EntityError),
+}
+
+/// IndexError says why a replay could not be read, and where.
+@derive(Eq)
+pub struct IndexError {
+    /// cause says what went wrong.
+    pub cause: Cause,
+    /// tick is the tick at which it went wrong, or none when there is no such tick.
+    pub tick: Option<u32> = .None,
+}
+
+/// message returns the text for the user.
+pub fn IndexError.message(e: IndexError) -> str {
+    // Say what went wrong.
+    let text = match e.cause {
+        .Source(reason) => reason.clone(),
+        .NotAReplay => "not a replay file",
+        .NoSignonEnd => "the replay ends before the match starts",
+        .NoStop => "replay has no DEM_Stop",
+        .BadTick => "a tick is too high",
+        .NoKeyframe => "missing keyframe",
+        .Damaged => "the index is damaged",
+        .Record(_) => "damaged record",
+        .Packet(error) => "damaged packet: ${error.message()}",
+        .Message(_) => "damaged message",
+        .Table(error) => error.message(),
+        .Entity(error) => entity_text(error),
+    }
+
+    // Say where.
+    if e.tick is .Some(tick) { "index: tick $tick: $text" } else { "index: $text" }
+}
+
+/// entity_text describes an entity error.
+priv fn entity_text(error: dolly_replay.entity.EntityError) -> str {
+    // Say what went wrong.
+    let text = match error.reason {
+        .BadIndex => "bad entity index",
+        .UnknownClass => "unknown class",
+        .UnknownEntity => "update for unknown entity",
+        .BadPath => "bad field path",
+        .BadValue => "bad value",
+        .CutShort => "entity data ends too early",
+    }
+
+    // Say where.
+    let class = if error.class is .Some(number) { " of class $number" } else { "" }
+    if error.index is .Some(index) { "entity $index$class: $text" } else { "baseline$class: $text" }
+}
+
+/// wire_error returns the error for a damaged message at a tick.
+priv fn wire_error(error: dolly_replay.wire.WireError, tick: u32) -> IndexError { IndexError { cause: .Message(error), tick: .Some(tick) } }
+
+/// entity_error returns the error for a damaged change to an entity at a tick.
+priv fn entity_error(error: dolly_replay.entity.EntityError, tick: u32) -> IndexError { IndexError { cause: .Entity(error), tick: .Some(tick) } }
+
+/// table_error returns the error for a damaged change to a string table at a tick.
+priv fn table_error(error: dolly_replay.tables.TableError, tick: u32) -> IndexError { IndexError { cause: .Table(error), tick: .Some(tick) } }

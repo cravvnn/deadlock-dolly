@@ -1,0 +1,147 @@
+namespace dolly_bridge
+
+/// BAD_PREVIEW_EDIT is what Dolly says when the numbers from the camera preview make no sense.
+priv const BAD_PREVIEW_EDIT: str = "Invalid camera preview edit"
+/// NOT_FREE is what Dolly says when the camera rides on a player.
+priv const NOT_FREE: str = "Attach camera: edit its offsets in the Camera drawer."
+/// NEAR_KEY is how close the playhead must be to a key to change that key, in seconds.
+priv const NEAR_KEY: f64 = 0.05
+/// SAME_KEY is how far the time of a key may differ from the one that the game knows, in seconds.
+priv const SAME_KEY: f64 = 0.01
+
+/// PreviewDrag is the last drag in the camera preview that had a number.
+@derive(Eq)
+pub struct PreviewDrag {
+    /// camera is the number of the camera.
+    pub camera: u32,
+    /// token tells this drag from others.
+    pub token: u32,
+    /// step names the undo step of the whole drag.
+    pub step: str,
+}
+
+/// PreviewTarget is what an edit in the camera preview changes.
+@derive(Copy, Eq)
+priv enum PreviewTarget {
+    /// Key is a key that the preview shows.
+    Key {
+        /// at is the key.
+        at: i64,
+        /// time is where the game believes it to be, in seconds.
+        time: f64,
+    },
+    /// Moment is a place on the path.
+    Moment {
+        /// time is the moment in seconds.
+        time: f64,
+    },
+}
+
+/// PreviewEdit is what the person did in the camera preview.
+@derive(Copy, Eq)
+priv struct PreviewEdit {
+    /// camera is the number of the camera.
+    camera: u32,
+    /// target is what to change.
+    target: PreviewTarget,
+    /// pitch is the turn up or down in degrees.
+    pitch: f64,
+    /// yaw is the turn to the side in degrees.
+    yaw: f64,
+    /// zoom is the factor for the framing, or zero.
+    zoom: f64,
+    /// token tells drags apart, or is zero.
+    token: u32,
+}
+
+/// preview_edit reads an edit. The value is the camera.
+/// The pose holds what to do, a key or a moment, two turns, the factor, the number of the drag and the time of the key.
+priv fn preview_edit(event: EditorEvent) -> PreviewEdit fails { BridgeError } {
+    // Every edit must turn or zoom.
+    let pose = event.pose.clone()
+    if pose.len() != 7 || !all_finite(pose) || !is_whole_in(event.value, 0.0, CAMERA_LIMIT.to_f64() - 1.0) { fail refused(BAD_PREVIEW_EDIT) }
+    let (pitch, yaw, zoom, token) = (pose[2], pose[3], pose[4], pose[5])
+    let is_in_limits = pitch.abs() <= 180.0 && yaw.abs() <= 360.0 && (zoom == 0.0 || zoom >= 0.25 && zoom <= 4.0) && is_whole_in(token, 0.0, 2147483648.0)
+    let is_idle = pitch == 0.0 && yaw == 0.0 && (zoom == 0.0 || zoom == 1.0)
+    if !is_in_limits || is_idle { fail refused(BAD_PREVIEW_EDIT) }
+
+    // A key comes with its time, and a moment without one.
+    let is_key = pose[0] == 0.0 && is_whole(pose[1]) && pose[1] >= 0.0 && is_shot_time(pose[6])
+    let is_moment = pose[0] == 1.0 && is_shot_time(pose[1]) && pose[6] == 0.0
+    if !is_key && !is_moment { fail refused(BAD_PREVIEW_EDIT) }
+    let target: PreviewTarget = if is_key { .Key { at: whole_of(pose[1]), time: pose[6] } } else { .Moment { time: pose[1] } }
+    PreviewEdit { camera: event.value.to_u32(), target, pitch, yaw, zoom, token: token.to_u32() }
+}
+
+/// nearest_key returns the key that is closest to a moment. Of two, the earlier one counts.
+priv fn nearest_key(keys: [CameraKey], time: f64) -> u64 {
+    let best: u64 = 0
+    for at in 0..keys.len() { if (keys[at].time - time).abs() < (keys[best].time - time).abs() { best = at } }
+    best
+}
+
+/// turned returns where a key looks after an edit.
+priv fn turned(aim: KeyAim, edit: PreviewEdit) -> KeyAim {
+    // Zero leaves a number alone.
+    let next = aim
+    if edit.pitch != 0.0 { next.pitch = (aim.pitch + edit.pitch).max(-89.0).min(89.0) }
+    if edit.yaw != 0.0 { next.yaw = aim.yaw + edit.yaw }
+    if edit.zoom != 0.0 { next.aspect = (aim.aspect * edit.zoom).max(0.5).min(4.0) }
+    next
+}
+
+/// edit_from_preview turns or zooms a camera key in the small preview. Between two keys, it adds one.
+priv fn edit_from_preview<H: EditorHost>(mut host: H, mut state: DispatchState, event: EditorEvent) fails { BridgeError } {
+    // The shot must hold still. The host says why it cannot be edited.
+    let edit = preview_edit(event)?
+    if host.editor_activity().is_path_playing { fail refused("Stop path playback before editing the preview camera.") }
+    if !host.is_shot_editable() { return host.publish_editor() }
+    let cameras = host.stage_cameras()
+    if !cameras.has_camera(edit.camera) { fail refused("That camera is not in the shot anymore.") }
+    let keys = host.camera_keys(edit.camera)
+    if keys.is_empty() { fail refused("No keys yet: capture the camera first.") }
+
+    // Find the key, or the moment for a new one. A shot in the replay has its keys on ticks.
+    let (at, moment): (u64, Option<f64>) = match edit.target {
+        .Key { at: sent, time } => {
+            if sent >= keys.len().to_i64() || (keys[sent.to_u64()].time - time).abs() > SAME_KEY { fail refused("The camera changed. Aim again in the preview.") }
+            (sent.to_u64(), .None)
+        },
+        .Moment { time: sent } => {
+            let time = if host.replay_tick_rate() is .Some(rate) { (round_decimals(sent * rate, 0) / rate).max(0.0) } else { sent }
+            let near = nearest_key(keys, time)
+            let before = [key for key in keys if key.time <= time].len()
+            if keys.len() == 1 || (keys[near].time - time).abs() <= NEAR_KEY { (near, .None) } else { (before, .Some(time)) }
+        },
+    }
+
+    // A new key gets everything from the path, which the key before it owns.
+    let owner = if moment is .Some(_) { if at > 0 { at - 1 } else { 0 } } else { at }
+    if !keys[owner].is_free { fail refused(NOT_FREE) }
+    let time = moment ?? keys[at].time
+    let change: CameraEdit = if moment is .Some(_) {
+        .InsertKey { camera: edit.camera, time, aim: turned(host.camera_aim_at(edit.camera, time), edit) }
+    } else {
+        .AimKey { camera: edit.camera, at, aim: turned(keys[at].aim, edit) }
+    }
+    if !host.edit_cameras(change)? { return host.publish_editor() }
+
+    // A drag that has added a key goes on with that key as the same undo step.
+    let step = preview_step(state.preview_drag, edit, moment is .Some(_))
+    state.preview_drag = if step is .Some(name) { .Some(PreviewDrag { camera: edit.camera, token: edit.token, step: name.clone() }) } else { .None }
+    let name = cameras.name_of(edit.camera)
+    let message = if moment is .Some(_) {
+        "$name: new key ${at + 1} at ${two_places(time)} s from the preview."
+    } else {
+        "$name key ${at + 1} reframed from the preview."
+    }
+    finish_scene(mut host, state, .Some(message), step)
+    if edit.camera == cameras.active { host.show_camera_key(time) }
+}
+
+/// preview_step names the undo step of an edit. Edits without a number are steps of their own.
+priv fn preview_step(last: Option<PreviewDrag>, edit: PreviewEdit, is_new: bool) -> Option<str> {
+    if edit.token == 0 { return .None }
+    if last is .Some(drag) && drag.camera == edit.camera && drag.token == edit.token { return .Some(drag.step.clone()) }
+    .Some("${if is_new { "pip_insert" } else { "pip_fov" }}:${edit.camera}:${edit.token}")
+}

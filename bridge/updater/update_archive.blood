@@ -1,0 +1,57 @@
+namespace dolly_bridge
+
+/// UPDATE_UNPACKED_BYTES is the largest size of an unpacked update.
+pub const UPDATE_UNPACKED_BYTES: u64 = 4294967296
+/// UPDATE_ENTRIES is the number of files and folders that an update may have.
+pub const UPDATE_ENTRIES: u64 = 20000
+/// ARCHIVE_FOLDER is the folder in the archive that holds everything.
+priv const ARCHIVE_FOLDER: str = "DeadlockDolly/"
+
+/// ArchiveEntry is one row in the list of files at the end of a zip archive.
+pub struct ArchiveEntry {
+    /// name is the path, which ends with a slash for a folder.
+    pub name: str,
+    /// size is the unpacked size in bytes.
+    pub size: u64,
+    /// flags holds the general purpose bits.
+    pub flags: u32,
+    /// attributes holds the external attributes, whose upper half can hold Unix file modes.
+    pub attributes: u32,
+}
+
+/// UnpackedEntry is a file or a folder to create.
+@derive(Eq)
+pub struct UnpackedEntry {
+    /// path is where it goes in the update's folder.
+    pub path: str,
+    /// is_folder is true for a folder.
+    pub is_folder: bool,
+    /// size is the size of the file. The caller must stop when the content is larger.
+    pub size: u64,
+}
+
+/// plan_unpacking returns what to create for the entries of an update, in the same order.
+/// It fails before the caller writes anything when an entry could leave the folder or the update is too large.
+pub fn plan_unpacking(entries: [ArchiveEntry]) -> Vec<UnpackedEntry> fails { BridgeError } {
+    // Check every entry before the caller creates any.
+    let plan: Vec<UnpackedEntry> = []
+    let seen: Set<str> = Set.new()
+    let total: u64 = 0
+    for entry in entries {
+        // Everything is inside one folder.
+        let name = entry.name[0..std.text.rskip_bytes(entry.name, entry.name.len(), { byte => byte == '/' })].clone()
+        check_update_path(name)?
+        let path = name.strip_prefix(ARCHIVE_FOLDER) ?? ""
+        if path.is_empty() { fail refused("Unexpected archive layout") }
+
+        // The upper half of the attributes tells what a link is, and the lowest flag what is encrypted.
+        let is_link = entry.attributes >> 28 == 10
+        if !seen.insert(std.text.lower(path)) || is_link || entry.flags & 1 == 1 { fail refused("Duplicate, linked or encrypted archive entry") }
+
+        // Limit the size.
+        total = total.saturating_add(entry.size)
+        if total > UPDATE_UNPACKED_BYTES || seen.len() > UPDATE_ENTRIES { fail refused("Update expands beyond allowed size") }
+        plan.push(UnpackedEntry { path, is_folder: entry.name.ends_with("/"), size: entry.size })
+    }
+    plan
+}

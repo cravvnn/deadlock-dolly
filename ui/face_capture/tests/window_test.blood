@@ -1,0 +1,178 @@
+namespace dolly_ui.face_capture
+
+test "part_at is the opposite of cursor_rect" {
+    // The space has an eight pixel edge and a 200 pixel room for the clip.
+    let space = WaveformSpace { scale: 1.0, width: 216, height: 42 }
+    let wave = AudioWaveform { peaks: [0.5f64] }
+    assert wave.part_at(space, 8.0) == .Some(0.0)
+    assert wave.part_at(space, 58.0) == .Some(0.25)
+    assert wave.part_at(space, 208.0) == .Some(1.0)
+    assert wave.part_at(space, -5.0) == .Some(0.0)
+    assert wave.part_at(space, 900.0) == .Some(1.0)
+
+    // A waveform without peaks has no part under the pointer.
+    let empty = AudioWaveform {}
+    assert empty.part_at(space, 58.0).is_none()
+}
+
+test "a drag to a part puts the cursor there" {
+    // A pointer at the middle of the clip sets the cursor to one half.
+    let space = WaveformSpace { scale: 1.0, width: 216, height: 42 }
+    let wave = AudioWaveform { peaks: [0.5f64] }
+    let part = wave.part_at(space, 108.0)
+    wave.set_cursor(part)
+    assert wave.cursor() == .Some(0.5)
+
+    // The cursor line stands where the pointer was.
+    assert wave.cursor_rect(space) == .Some(rect(108, 4, 110, 38))
+}
+
+test "file_name works with both kinds of slashes" {
+    // Both slash kinds end a folder, and an empty name stays empty.
+    assert file_name("C:\\a\\b.wav") == "b.wav"
+    assert file_name("/a/c.wav") == "c.wav"
+    assert file_name("d.wav") == "d.wav"
+    assert file_name("/a/") == ""
+}
+
+test "grouped puts commas in counts" {
+    // A count gains a comma before each group of three digits.
+    let counts: [u64] = [0, 999, 1000, 1234567]
+    assert [grouped(count) for count in counts] == ["0", "999", "1,000", "1,234,567"]
+}
+
+test "whole_number reads only whole numbers" {
+    // A signed whole number with spaces works, while junk fails.
+    assert whole_number(" +7 ") == .Some(7)
+    assert whole_number("-").is_none()
+    assert whole_number("1_0").is_none()
+    assert whole_number("1.5").is_none()
+}
+
+test "a closed window ignores late answers" {
+    // Open a window, ask for a clip, and close it while the add-on installs.
+    let rig = capture_rig(CaptureSetup {})
+    rig.window.load_voice(mut rig.sim, "/v/a.wav")
+    let job = rig.sim.jobs[0].clone()
+    rig.window.install_addon(mut rig.sim)
+    rig.window.close(mut rig.sim)
+    let log_len = rig.sim.log.len()
+    let before = rig.window.clone()
+
+    // Late answers, a note and polls leave the closed window alone. Only the installation has ended.
+    before.addon.is_installing = false
+    rig.window.voice_analyzed(mut rig.sim, job, .Ok(sample_clip(0, job.key)))
+    rig.window.addon_progress("x")
+    rig.window.addon_installed(mut rig.sim, .Err(CaptureFault { message: "late" }))
+    rig.window.poll(mut rig.sim)
+    rig.window.close(mut rig.sim)
+    assert rig.sim.log.len() == log_len
+    assert rig.window == before
+
+    // The voice stays on its clip and the add-on note is not the late text.
+    assert rig.window.voice == .Analyzing("/v/a.wav")
+    assert rig.window.addon.note != "x"
+}
+
+test "an answer to an older job changes nothing" {
+    // Two clips load in turn, so the second job waits for its answer.
+    let rig = capture_rig(CaptureSetup {})
+    rig.window.load_voice(mut rig.sim, "/v/a.wav")
+    rig.window.load_voice(mut rig.sim, "/v/b.wav")
+    let first = rig.sim.jobs[0].clone()
+    let second = rig.sim.jobs[1].clone()
+    rig.window.voice_analyzed(mut rig.sim, first, .Ok(sample_clip(0, first.key)))
+
+    // The answer to the older job leaves the newer clip analyzing.
+    assert rig.window.voice == .Analyzing("/v/b.wav")
+    rig.window.voice_analyzed(mut rig.sim, second, .Ok(sample_clip(0, second.key)))
+
+    // The answer to the newer job makes its file ready.
+    assert rig.window.voice.file_text() == "b.wav"
+    assert rig.window.voice.is_ready()
+}
+
+test "countdown_tick and preview_tick do nothing on an idle window" {
+    // Ticks on an idle window change neither the log nor the window.
+    let rig = capture_rig(CaptureSetup {})
+    let log_len = rig.sim.log.len()
+    let before = rig.window.clone()
+    rig.window.countdown_tick(mut rig.sim)
+    rig.window.preview_tick(mut rig.sim)
+    assert rig.sim.log.len() == log_len
+    assert rig.window == before
+}
+
+test "labels and ranges keep their values" {
+    // Each head move and voice analyzer has its label.
+    assert HEAD_MOVES[0].label() == "Lean (Body)"
+    assert HEAD_MOVES[1].label() == "Root (6-DoF)"
+    assert HEAD_MOVES[2].label() == "Lean + Root"
+    assert VOICE_ANALYZERS[0].label() == "Built-in (Fast)"
+    assert VOICE_ANALYZERS[1].label() == "Rhubarb (Phoneme)"
+
+    // The settings ranges and the default port keep their bounds and value.
+    assert SMOOTHING.low == 0.0
+    assert SMOOTHING.high == 100.0
+    assert GAIN.low == 0.5
+    assert GAIN.high == 2.0
+    assert TOLERANCE.low == 1.0
+    assert TOLERANCE.high == 12.0
+    assert DEFAULT_PORT == 11111
+}
+
+test "an empty address list uses loopback" {
+    // An empty list has no address to show, so it falls back to loopback.
+    let none: [str] = []
+    assert address_label(none) == "127.0.0.1"
+}
+
+test "a closed window has no preview and does not look at the timeline" {
+    // Close the window while the clip plays.
+    let rig = capture_rig(CaptureSetup {})
+    let clip: u64 = 0
+    for step in ["source VoiceClip", "load /v/a.wav", "analyzed ok", "start"] { capture_step(mut rig, mut clip, step) }
+    assert rig.window.is_previewing()
+    rig.window.close(mut rig.sim)
+    assert !rig.window.is_previewing()
+
+    // A clip comes onto the timeline later.
+    rig.sim.audio = .Some(TimelineVoice { path: "/t/b.wav" })
+    rig.sim.clock += 5.0
+    rig.window.poll(mut rig.sim)
+    assert !rig.window.controls().can_use_timeline
+}
+
+test "a new clip takes the line of the preview away" {
+    let wave = AudioWaveform { peaks: [0.5], cursor: .Some(0.5) }
+    wave.set_peaks([0.25], "Analyzing…")
+    assert (wave.cursor(), wave.peaks(), wave.note) == (.None, [0.25], "Analyzing…")
+}
+
+test "a choice that is not in the list means the first character" {
+    let picker = HeroPicker {}
+    picker.refresh(sample_scene(0))
+    picker.chosen = "Gone (#99)"
+    assert picker.selected() == .Some(HeroChoice { index: 1, uid: 11, label: "Abrams (#11)" })
+}
+
+test "the summary of a clip writes whole kilohertz without a point" {
+    let clip = VoiceClip { seconds: 1.5, sample_rate: 11000, frame_count: 45 }
+    assert clip.summary() == "1.50 s · 11 kHz · 45 frames analyzed"
+}
+
+test "a source that has received nothing is not live at the start of the clock" {
+    assert ActiveSource.LiveLink(11111).live_pill(CaptureStats {}, 0.5) == pill(.Wait, "Listening · UDP 11111")
+    assert ActiveSource.Webcam(2).live_pill(CaptureStats {}, 0.5) == pill(.Wait, "Webcam #2 · waiting")
+}
+
+test "what the host does not know starts empty" {
+    // A host that leaves a value out must not change what the window does.
+    assert FaceTake {} == FaceTake { frame_count: 0, first_seconds: 0.0 }
+    assert AddonStatus {} == AddonStatus { has_opencv: false, has_mediapipe: false, has_model: false }
+    assert SceneItem { uid: 1 } == SceneItem { uid: 1, name: "", is_character: true }
+    assert TimelineVoice { path: "a" } == TimelineVoice { path: "a", offset: 0.0 }
+    let (stats, face) = (CaptureStats {}, LiveFace {})
+    assert (stats.received, stats.last_seconds, stats.rate) == (0, 0.0, 0.0)
+    assert face.head_place == [0.0, 0.0, 0.0]
+}

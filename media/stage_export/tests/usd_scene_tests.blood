@@ -1,0 +1,79 @@
+namespace dolly_media.stage_export.tests
+
+test "build_stage_usd emits complete USDA hierarchy with camera, lights, props, and actor skeleton" {
+    let take = dolly_media.stage_export.usd.StageCameraTake {
+        source: "authored",
+        video_frames: 2,
+        has_dof: true,
+        frames: [
+            dolly_media.stage_export.usd.CameraSample {
+                frame: 0, phase: 0.0, position: [100.0, 200.0, 50.0], angles: [0.0, 0.0, 0.0],
+                fov: 90.0, focus_distance: .Some(120.0), aperture: .Some(1.0),
+            },
+            dolly_media.stage_export.usd.CameraSample {
+                frame: 1, phase: 0.016, position: [110.0, 200.0, 50.0], angles: [5.0, 10.0, 0.0],
+                fov: 80.0, focus_distance: .Some(130.0), aperture: .Some(2.0),
+            },
+        ],
+        markers: [dolly_media.stage_export.usd.KeyMarker { key: 1, time: 0.0, position: [100.0, 200.0, 50.0] }],
+        cuts: [dolly_media.stage_export.usd.CameraCut { frame: 1, name: "CamB" }],
+    }
+    let spot = dolly_media.stage_export.usd.StageObjectSpec {
+        uid: 10, library_id: "light_spot", is_light: true, light_type: "spot",
+        position: [120.0, 200.0, 90.0], intensity: 500.0, volumetric_fog: true,
+    }
+    let prop = dolly_media.stage_export.usd.StageObjectSpec {
+        uid: 20, library_id: "crate", model: "models/props/crate.vmdl",
+        position: [150.0, 200.0, 50.0], visible: false,
+    }
+    let actor = dolly_media.stage_export.usd.StageObjectSpec {
+        uid: 30, library_id: "hero", is_character: true,
+        model: "models/heroes/atlas/atlas.vmdl",
+        clip_paths: ["anims/idle.vnmclip"],
+        base_pose: dolly_media.stage_export.usd.StageRigPose {
+            head_pitch: 12.0,
+            bones: [("cape_01", [5.0, 0.0, 0.0])],
+        },
+        pose_samples: [
+            dolly_media.stage_export.usd.StageRigPose { head_pitch: 10.0, bones: [("cape_01", [5.0, 0.0, 0.0])] },
+            dolly_media.stage_export.usd.StageRigPose { head_pitch: 15.0, bones: [("cape_01", [8.0, 0.0, 0.0])] },
+        ],
+    }
+    let input = dolly_media.stage_export.usd.StageSceneInput {
+        shot_name: "midtown_intro", map_name: "dl_midtown", fps: 60.0,
+        camera_take: .Some(take), objects: [spot, prop, actor],
+    }
+    let out = dolly_media.stage_export.usd.build_stage_usd(input)?
+    assert out.usda.starts_with("#usda 1.0")
+    assert out.usda.contains("metersPerUnit = 0.0254")
+    assert out.usda.contains("upAxis = \"Z\"")
+    assert out.usda.contains("def Camera \"Camera\"")
+    assert out.usda.contains("focusDistance.timeSamples")
+    assert out.usda.contains("def Xform \"Keys\"")
+    assert out.usda.contains("def Xform \"Key_01\"")
+    assert out.usda.contains("prepend apiSchemas = [\"ShapingAPI\"]")
+    assert out.usda.contains("dollyVolumetricFog = true")
+    assert out.usda.contains("token visibility = \"invisible\"")
+    assert out.usda.contains("string heroId = \"atlas\"")
+    assert out.usda.contains("def SkelRoot \"Rig\"")
+    assert out.usda.contains("root/bone_cape_01")
+    assert out.usda.contains("rotations.timeSamples")
+}
+
+test "build_stage_usd warns without camera and export_stage_usd enforces overwrite flag" {
+    let input = dolly_media.stage_export.usd.StageSceneInput { shot_name: "no_cam", fps: 30.0, anim_end_seconds: 1.0 }
+    let out = dolly_media.stage_export.usd.build_stage_usd(input)?
+    assert out.warnings.len() == 1
+    assert out.usda.contains("cameraSource = \"none\"")
+    assert out.usda.contains("endTimeCode = 30")
+
+    let fs = FakeStageFs {}
+    let _ = dolly_media.stage_export.usd.export_stage_usd(mut fs, input, "/out/stage.usda", false)?
+    assert (try dolly_media.stage_export.usd.export_stage_usd(mut fs, input, "/out/stage.usda", false)) is .Err(_)
+    assert (try dolly_media.stage_export.usd.export_stage_usd(mut fs, input, "/out/stage.usda", true)) is .Ok(_)
+
+    let bad_fps = dolly_media.stage_export.usd.StageSceneInput { fps: 0.0 }
+    assert (try dolly_media.stage_export.usd.build_stage_usd(bad_fps)) is .Err(_)
+    let bad_frames = dolly_media.stage_export.usd.StageSceneInput { video_frames: .Some(0) }
+    assert (try dolly_media.stage_export.usd.build_stage_usd(bad_frames)) is .Err(_)
+}

@@ -1,0 +1,176 @@
+namespace dolly_replay.microdemo
+
+/// state_of returns a new state with one entity for each entry of the list.
+priv fn state_of(list: [(u32, u32, u32, bool)]) -> dolly_replay.entity.State {
+    let state = dolly_replay.entity.State.new()
+    for (index, cls, serial, active) in list {
+        let entity = dolly_replay.entity.Entity {
+            class: cls,
+            serial: serial,
+            is_active: active,
+            content: .Loaded(dolly_replay.entity.Fields.new()),
+        }
+        state.entities[index.to_u64()] = .Some(entity)
+    }
+    state
+}
+
+test "a seek updates the list of dormant entities" {
+    // Hold six dormant indexes, the last two without an entity.
+    let d = Dormants {}
+    d.held.insert(1, .Some(Sleeper { serial: 10, class: 7 }))
+    d.held.insert(2, .Some(Sleeper { serial: 20, class: 7 }))
+    d.held.insert(3, .Some(Sleeper { serial: 30, class: 7 }))
+    d.held.insert(4, .Some(Sleeper { serial: 40, class: 9 }))
+    d.held.insert(5, .None)
+    d.held.insert(6, .None)
+
+    // Build the two states, the ops of the seek and an empty set of hidden classes.
+    let from = state_of([(8, 9, 80, true)])
+    let to = state_of([(1, 7, 10, true), (2, 7, 20, false), (3, 7, 31, false), (5, 9, 50, false), (8, 9, 80, false)])
+    let ops: Vec<dolly_replay.entity.Op> = [
+        dolly_replay.entity.Op { index: 1, action: .Create { class: 7, serial: 10, extra: 0, changes: [] } },
+        dolly_replay.entity.Op { index: 8, action: .Leave },
+    ]
+    let hidden: Set<u32> = Set.new<u32>()
+
+    // Follow the seek and compare the returned list with the expected sleeps.
+    let got: Vec<Sleep> = follow_seek(mut d, ops, from, to, hidden)
+    let want: Vec<Sleep> = [
+        Sleep { index: 1, is_asleep: false },
+        Sleep { index: 3, is_asleep: false },
+        Sleep { index: 4, is_asleep: false },
+        Sleep { index: 6, is_asleep: false },
+        Sleep { index: 8, is_asleep: true },
+    ]
+    assert got == want
+
+    // Exactly the three indexes 2, 5 and 8 stay held.
+    assert d.held.keys().len() == 3
+    assert d.held.lookup(2) == .Some(.Some(Sleeper { serial: 20, class: 7 }))
+    assert d.held.lookup(5) == .Some(.None)
+    assert d.held.lookup(8) == .Some(.Some(Sleeper { serial: 80, class: 9 }))
+    assert !d.held.contains(1)
+    assert !d.held.contains(3)
+    assert !d.held.contains(4)
+    assert !d.held.contains(6)
+}
+
+test "a full list replaces the dormant entities" {
+    // Hold three dormant indexes, one without an entity.
+    let d = Dormants {}
+    d.held.insert(2, .Some(Sleeper { serial: 20, class: 7 }))
+    d.held.insert(5, .None)
+    d.held.insert(8, .Some(Sleeper { serial: 80, class: 9 }))
+
+    // Take over a full list that names index 2 again and a new index 11.
+    follow_full(mut d, [Sleep { index: 2, is_asleep: true }, Sleep { index: 11, is_asleep: true }])
+
+    // Only the two named indexes stay, and index 2 keeps its sleeper while index 11 gets none.
+    assert d.held.keys().len() == 2
+    assert d.held.lookup(2) == .Some(.Some(Sleeper { serial: 20, class: 7 }))
+    assert d.held.lookup(11) == .Some(.None)
+    assert !d.held.contains(5)
+    assert !d.held.contains(8)
+}
+
+test "playback follows the list" {
+    // Hold two dormant entities.
+    let d = Dormants {}
+    d.held.insert(2, .Some(Sleeper { serial: 20, class: 7 }))
+    d.held.insert(3, .Some(Sleeper { serial: 30, class: 7 }))
+
+    // Follow a tick that wakes 2 and 3 and puts 12 to sleep.
+    let state = state_of([(3, 7, 30, true), (12, 7, 120, false)])
+    let list: Vec<Sleep> = [
+        Sleep { index: 2, is_asleep: false },
+        Sleep { index: 3, is_asleep: false },
+        Sleep { index: 12, is_asleep: true },
+    ]
+    let lost: Vec<(u32, u32)> = follow_sleeps(mut d, list, state)
+
+    // Only entity 2 is lost, and only index 12 stays held.
+    let want: Vec<(u32, u32)> = [(2, 20)]
+    assert lost == want
+    assert d.held.keys().len() == 1
+    assert d.held.lookup(12) == .Some(.Some(Sleeper { serial: 120, class: 7 }))
+}
+
+test "a hidden class does not stay dormant" {
+    // Hold one dormant entity and give its class as hidden.
+    let d = Dormants {}
+    d.held.insert(2, .Some(Sleeper { serial: 20, class: 7 }))
+    let hidden: Set<u32> = Set.new<u32>()
+    hidden.insert(7)
+
+    // Seek without ops to a state that still has the same entity asleep.
+    let to = state_of([(2, 7, 20, false)])
+    let ops: Vec<dolly_replay.entity.Op> = []
+    let list: Vec<Sleep> = follow_seek(mut d, ops, to, to, hidden)
+
+    // The entity wakes and nothing stays held.
+    let want: Vec<Sleep> = [Sleep { index: 2, is_asleep: false }]
+    assert list == want
+    assert d.held.is_empty()
+}
+
+test "removed entities count until their delay is over" {
+    // Lose entity 5 serial 9 at tick 100.
+    let g = Gone {}
+    note_gone(mut g, 5, 9, 100)
+
+    // At tick 419 the delay of 320 ticks is not over yet.
+    prune_gone(mut g, 419, 320)
+    assert !g.removed.is_empty()
+
+    // At tick 420 the entity is forgotten.
+    prune_gone(mut g, 420, 320)
+    assert g.removed.is_empty()
+}
+
+test "only the same entity comes back too early" {
+    // Lose entity 5 serial 9 at tick 100.
+    let g = Gone {}
+    note_gone(mut g, 5, 9, 100)
+    let no_hidden: Set<u32> = Set.new<u32>()
+
+    // The same entity awake brings it back; a dormant one, another serial or an empty state does not.
+    assert brings_back(g, state_of([(5, 1, 9, true)]), no_hidden)
+    assert !brings_back(g, state_of([(5, 1, 9, false)]), no_hidden)
+    assert !brings_back(g, state_of([(5, 1, 8, true)]), no_hidden)
+    assert !brings_back(g, state_of([]), no_hidden)
+
+    // A hidden class does not count either.
+    let hidden: Set<u32> = Set.new<u32>()
+    hidden.insert(1)
+    assert !brings_back(g, state_of([(5, 1, 9, true)]), hidden)
+
+    // Only a create of the same index and serial counts as a gone entity.
+    assert creates_gone(g, [dolly_replay.entity.Op { index: 5, action: .Create { class: 1, serial: 9, extra: 0, changes: [] } }])
+    assert !creates_gone(g, [dolly_replay.entity.Op { index: 5, action: .Create { class: 1, serial: 8, extra: 0, changes: [] } }])
+    assert !creates_gone(g, [dolly_replay.entity.Op { index: 5, action: .Update { class: 1, changes: [] } }])
+}
+
+test "playback watches for a while after a seek" {
+    // With one gone entity and no seek yet, playback does not watch.
+    let g = Gone {}
+    note_gone(mut g, 5, 9, 100)
+    assert !is_watching(g, 200, 320)
+
+    // After a seek at tick 100 playback watches for 320 ticks.
+    g.last_seek = .Some(100)
+    assert is_watching(g, 200, 320)
+    assert is_watching(g, 419, 320)
+    assert !is_watching(g, 420, 320)
+
+    // With nothing gone there is nothing to watch.
+    let empty = Gone {}
+    empty.last_seek = .Some(100)
+    assert !is_watching(empty, 200, 320)
+}
+
+test "a flush takes five seconds" {
+    assert flush_ticks(0.015625) == 320
+    assert flush_ticks(0.0) == 320
+    assert flush_ticks(0.03) == 167
+}

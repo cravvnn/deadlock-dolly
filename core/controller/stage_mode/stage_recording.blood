@@ -1,0 +1,87 @@
+namespace dolly_core.controller
+
+/// prepare_recording gets a stage ready for a video. With a shot the camera goes to its start, and otherwise it stays where it is.
+pub fn StageMode.prepare_recording<H: GameState + GameUiHost + StageHost>(
+    mut stage: StageMode, mut host: H, mut ui: GameUi, has_shot: bool,
+) fails { GameFault } {
+    // The camera must work, and no other recording may run.
+    stage.prepared = .None
+    if host.is_recording() { fail refused("Finish the current recording before preparing another.") }
+    host.require_camera()?
+    need_stage(stage, mut host)?
+    if !host.has_stage_camera() { fail refused("Recording preparation requires the native camera.") }
+    let status = host.camera_status()?
+    let pose = valid_pose(if host.owns_camera() { status.applied_pose.clone() } else { status.original_pose.clone() })?
+
+    // Stop, and go to the start of the shot.
+    host.stop_stage(mut ui)?
+    host.clear_stage_stop()
+    if has_shot {
+        host.check_shot_effects()?
+        pose = host.shot_pose(0.0)?
+    }
+    host.fly_from(mut stage, mut ui, pose)?
+    if !has_shot { host.show_debug_view() }
+
+    // The recording starts with the next shot.
+    wait_particles(stage, mut host)?
+    stage.prepared = .Some(PreparedTake { session: host.context().session, name: open_map(stage)?.session_name() })
+    host.show_stage(.Remark, "Stage prepared for recording. Play the shot once, then finish recording.")
+}
+
+/// use_prepared makes sure that a recording gets only the shot for which it is prepared, and waits for the recorder.
+priv fn use_prepared<H: GameState + StageHost>(mut stage: StageMode, mut host: H) fails { GameFault } {
+    // Each preparation counts once.
+    let prepared = stage.prepared.clone()
+    stage.prepared = .None
+    if !host.is_recording() { return }
+
+    // It must belong to this game and this map.
+    let wanted = PreparedTake { session: host.context().session, name: open_map(stage)?.session_name() }
+    if prepared != .Some(wanted) {
+        fail refused("This recording has no unused prepared shot. Finish recording and start a new recording before playing again.")
+    }
+    host.wait_recorder()?
+}
+
+/// start_hero_take records how the user walks with the hero, for a character of the shot. Without a name it asks the game which hero that is.
+pub fn StageMode.start_hero_take<H: GameConsole + StageHost>(mut stage: StageMode, mut host: H, take: StageTakeStart) fails { GameFault } {
+    // Find the hero.
+    if stage.map.is_none() { fail refused("Live hero take recording is a Stage feature.") }
+    let hero = take.hero.clone()
+    if hero.is_empty() && host.is_alive() && host.has_console() { hero = player_hero(mut host)? ?? "" }
+    if hero.is_empty() { hero = STAGE_HERO }
+
+    // Record it.
+    stage.take_hero = .Some(hero.clone())
+    host.begin_stage_take(StageTakeStart { hero, ..take.clone() })?
+    host.show_stage(.Remark, "Recording live hero take. Walk in Stage and stop to bake onto timeline.")
+}
+
+/// sample_hero returns where the user's hero is, or none if the plugin does not tell.
+pub fn StageMode.sample_hero<H: GameState + StageHost>(stage: StageMode, mut host: H) -> Option<StageHeroSample> {
+    // The camera of the game stands where the hero does.
+    if !host.has_stage_camera() { return .None }
+    let .Some(status) = (try host.camera_status()).ok() else { return .None }
+    let .Some(pose) = status.original_pose else { return .None }
+    if ![pose.x, pose.y, pose.z, pose.pitch, pose.yaw].all({ number => number.is_finite() }) { return .None }
+
+    // The roll and the picture format do not matter.
+    let hero: str = stage.take_hero.clone() ?? STAGE_HERO
+    .Some(StageHeroSample { seconds: host.now_seconds(), position: [pose.x, pose.y, pose.z], yaw: pose.yaw, hero })
+}
+
+/// stop_hero_take ends such a recording and returns it. Before the first recording it does nothing.
+pub fn StageMode.stop_hero_take<H: StageHost>(stage: StageMode, mut host: H) -> Vec<StageHeroSample> {
+    if stage.take_hero.is_none() { return [] }
+    let samples = host.end_stage_take()
+    host.show_stage(.Remark, "Live hero take stopped (${samples.len()} samples captured).")
+    samples
+}
+
+/// cancel_hero_take ends such a recording and forgets it.
+pub fn StageMode.cancel_hero_take<H: StageHost>(stage: StageMode, mut host: H) {
+    if stage.take_hero.is_none() { return }
+    host.drop_stage_take()
+    host.show_stage(.Remark, "Live hero take recording cancelled.")
+}

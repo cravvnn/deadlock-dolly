@@ -1,0 +1,118 @@
+namespace dolly_core.recording_session
+
+/// EXIT_OK reports that all runnable queue items succeeded (or waited after crash recovery).
+pub const EXIT_OK: i64 = 0
+
+/// EXIT_RUNTIME_ERROR reports that at least one queue item failed.
+pub const EXIT_RUNTIME_ERROR: i64 = 4
+
+/// EXIT_CANCELLED reports that the user cancelled queue execution.
+pub const EXIT_CANCELLED: i64 = 130
+
+/// execute_recording_item runs one validated queue item with resume-skip, resolution guard, and recovery.
+pub fn execute_recording_item<H: RecordingHost>(
+    mut host: H,
+    spec: dolly_core.render_queue.QueueItemSpec,
+    completed_passes: [str],
+) -> RecordingOutcome fails { RecordingError } {
+    // Reject items without a source shot file.
+    if spec.shot_path.is_empty() {
+        fail RecordingError { message: "Queue item '${spec.item_id}' has no shot_path." }
+    }
+    let options = build_recording_options(spec.clone(), completed_passes)
+    let color_done = completed_passes.any({ done => done == "color" })
+    if color_done && options.remaining_layers.is_empty() && host.rec_sess_output_exists(spec.output_path) {
+        return RecordingOutcome {
+            state: "completed",
+            output_path: spec.output_path.clone(),
+            resumed_skip: true,
+        }
+    }
+
+    // Guard resolution mismatch when explicitly requested on a live client.
+    if !spec.resolution.is_empty() {
+        let client_res = host.rec_sess_client_resolution()
+        if !client_res.is_empty() && std.text.lower(client_res) != std.text.lower(std.text.trim(spec.resolution)) {
+            fail RecordingError {
+                message: "Item '${spec.item_id}' requests ${spec.resolution}, but active game client is $client_res.",
+            }
+        }
+    }
+
+    // Execute the take and guarantee cleanup recovery on error or cancel.
+    let result = try host.rec_sess_run_take(spec.clone(), options)
+    match result {
+        .Ok(outcome) => {
+            if outcome.state == "cancelled" {
+                host.rec_sess_recover_failure()
+                return outcome
+            }
+            if outcome.state == "failed" {
+                host.rec_sess_recover_failure()
+                return outcome
+            }
+            host.rec_sess_finalize_sidecar(spec.clone())
+            host.rec_sess_record_history(spec)
+            outcome
+        },
+        .Err(fault) => {
+            host.rec_sess_recover_failure()
+            fail fault
+        },
+    }
+}
+
+/// run_queue_all drives a RenderQueueEngine end-to-end while refusing auto-resume after a crash.
+pub fn run_queue_all<H: RecordingHost>(
+    mut host: H,
+    mut engine: dolly_core.render_queue.RenderQueueEngine,
+    stop_on_error: bool = false,
+    pid: i64 = 1,
+    now_utc: str = "",
+) -> i64 {
+    // Never auto-resume after a crash without an explicit engine.resume().
+    if engine.status == .PausedAfterCrash { return EXIT_OK }
+
+    // Execute pending runnable items until paused, cancelled, or drained.
+    let failed_any = false
+    while true {
+        match engine.status {
+            .Paused | .Pausing | .Cancelled => break,
+            _ => {},
+        }
+        let .Some(next_id) = engine.next_runnable_item_id() else { break }
+        let .Some(spec) = engine.spec_of(next_id) else { break }
+        let prep_res = try engine.mark_preparing(next_id, pid, now_utc)
+        let .Ok(state) = prep_res else {
+            failed_any = true
+            if stop_on_error { break }
+            continue
+        }
+        let _ = try engine.mark_running(next_id, "", "color", pid, now_utc)
+        let run_res = try execute_recording_item(mut host, spec.clone(), state.checkpoint.completed_passes)
+        match run_res {
+            .Err(fault) => {
+                failed_any = true
+                engine.mark_failed(next_id, fault.message, "render_failed", now_utc)
+                if stop_on_error { break }
+            },
+            .Ok(outcome) => {
+                if outcome.state == "cancelled" {
+                    engine.cancel_all(now_utc)
+                    return EXIT_CANCELLED
+                }
+                if outcome.state == "failed" {
+                    failed_any = true
+                    engine.mark_failed(next_id, if outcome.error.is_empty() { "Render failed" } else { outcome.error }, "render_failed", now_utc)
+                    if stop_on_error { break }
+                    continue
+                }
+                engine.update_progress(next_id, "color", .None, .Some(1.0), "color", now_utc)
+                engine.mark_completed(next_id, outcome.output_path, now_utc)
+            },
+        }
+    }
+    if engine.status == .Cancelled { return EXIT_CANCELLED }
+    if failed_any || engine.items.any({ it => it.status == .Failed }) { return EXIT_RUNTIME_ERROR }
+    EXIT_OK
+}

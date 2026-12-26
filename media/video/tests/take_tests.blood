@@ -1,0 +1,112 @@
+namespace dolly_media.video
+
+/// take returns options for a take at the path that the reference vectors use.
+priv fn take() -> VideoOptions { VideoOptions { path: "C:/take/clip.mp4" } }
+
+test "shot names become safe file names" {
+    let cases: Vec<(str, str)> = [
+        ("Cafe\u{301}", "Cafe\u{301}"), ("名前 🌄", "名前 🌄"), ("Opening-shot_2", "Opening-shot_2"), ("a<b>:c\"d/e\\f|g?h*", "a_b__c_d_e_f_g_h_"),
+        ("tab\there\0", "tab_here_"), ("  name. . ", "name"), ("CON", "_CON"), ("con", "_con"), ("NUL ", "_NUL"), ("aux.backup", "_aux.backup"),
+        ("COM1", "_COM1"), ("LPT9.take", "_LPT9.take"), ("COM¹", "_COM¹"), ("CONIN$", "_CONIN$"), ("PRN .x", "_PRN .x"), ("CONSOLE", "CONSOLE"),
+        ("COM10", "COM10"), ("LPT", "LPT"), ("", "shot"), ("...", "shot"), ("   ", "shot"),
+    ]
+    for (name, stem) in cases { assert safe_stem(name, "shot") == stem }
+}
+
+test "names for records are short and plain" {
+    let cases: Vec<(str, str)> = [
+        ("a..b", "a_b"), ("...", "_"), ("CON", "_CON"), ("a\u{7f}b", "a_b"), ("LPT¹.a", "_LPT¹.a"), ("", "take"),
+        ("x".repeat(90), "x".repeat(80)), ("${"x".repeat(79)} .y", "x".repeat(79)),
+    ]
+    for (name, segment) in cases { assert safe_segment(name, "take") == segment }
+    assert project_stem("take.dolly.json") == "take" && project_stem("T.JSON") == "T" && project_stem("take.mp4") == "take.mp4"
+}
+
+test "paths keep their folders" {
+    assert partial_path("/v.1/clip.mp4") == "/v.1/clip.partial.mp4" && partial_path("C:\\v.1\\clip") == "C:\\v.1\\clip.partial"
+    assert without_suffix("/v/.hidden") == "/v/.hidden" && suffix_of("/v/a.b.mkv") == ".mkv" && suffix_of("/v/a.") == ""
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/v")?
+        let first = default_path("a/b.", "/v", "20261122_100000")
+        assert first == "/v/Dolly_a_b_20261122_100000.mp4" && default_path(" . ", "/v", "1") == "/v/Dolly_Dolly_1.mp4"
+        std.sys.write_text(partial_path(first), "x")?
+        assert default_path("a/b.", "/v", "20261122_100000") == "/v/Dolly_a_b_20261122_100000_2.mp4"
+        std.sys.write_text("/v/Dolly_a_b_20261122_100000_2.mp4", "x")?
+        assert default_path("a/b.", "/v", "20261122_100000") == "/v/Dolly_a_b_20261122_100000_3.mp4"
+    }
+}
+
+test "the longest file of a take limits its folder" {
+    // The limits come from the reference.
+    let cases: Vec<(VideoOptions, u64)> = [
+        (VideoOptions { has_audio_folder: true, ..take() }, 225), (VideoOptions { layers: VideoLayers { players: true }, ..take() }, 198),
+        (VideoOptions { layers: VideoLayers { npcs: true }, ..take() }, 204),
+        (VideoOptions { has_depth: true, has_depth_exr: true, ..take() }, 229), (VideoOptions { has_camera_track: true, ..take() }, 192),
+        (VideoOptions { layers: VideoLayers { world: true, sky: true }, ..take() }, 227),
+        (VideoOptions { passes: PassNeeds { is_enabled: true }, ..take() }, 200),
+    ]
+    for (options, limit) in cases { assert options.folder_limit() == limit }
+    assert take().take_entries() == [folder_entry(""), file_entry("clip.mp4.shot.json")]
+
+    // A long name leaves less room for the folder.
+    let long_name = VideoOptions { path: "/${"é".repeat(224)}.mp4", has_audio_folder: true }
+    assert long_name.folder_limit() == 20 && (try long_name.check_folder_length()).is_err()
+
+    // A folder at the limit fits. Characters count, not bytes.
+    let long = "/${"a".repeat(240)}/clip"
+    let refusal = try VideoOptions { path: "$long.mp4", has_audio_folder: true }.check_folder_length()
+    assert failure(refusal) == .Some(VideoError.TakeFolderTooLong { path: long, limit: 225 })
+    let accepted = VideoOptions { path: "/${"é".repeat(219)}/clip.mp4", has_audio_folder: true }
+    assert character_count(accepted.take_folder()) == 225
+    accepted.check_folder_length()?
+}
+
+test "timing files are removed or kept" {
+    provide { std.sys.MemFs } {
+        // Remove them by default.
+        std.sys.Fs.make_dir_all("/t/world")?
+        for path in ["/t/shot.json", "/t/t.mp4.shot.json", "/t/world/shot.json"] { std.sys.write_text(path, path)? }
+        assert finish_records("/t/t.mp4", .Some("/t"), false, .None) == TakeRecords {}
+        for path in ["/t/shot.json", "/t/t.mp4.shot.json", "/t/world/shot.json", "/t/metadata"] { assert !std.sys.Fs.exists(path)? }
+
+        // Keep the first one and those of the layers.
+        for path in ["/t/shot.json", "/t/t.mp4.shot.json", "/t/world/shot.json"] { std.sys.write_text(path, path)? }
+        let kept = finish_records("/t/t.mp4", .Some("/t"), true, .Some("{}"))
+        assert kept == TakeRecords { timing: .Some("/t/metadata/t_timing.json"), project: .Some("/t/project/t.dolly.json") }
+        assert std.sys.Fs.read_text("/t/metadata/t_timing.json")? == "/t/shot.json" && !std.sys.Fs.exists("/t/t.mp4.shot.json")?
+        assert std.sys.Fs.read_text("/t/metadata/t_world_timing.json")? == "/t/world/shot.json"
+        assert std.sys.Fs.read_text("/t/project/t.dolly.json")? == "{}"
+    }
+}
+
+test "a video without a folder keeps its records beside it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.write_text("/v/shot.json", "other")?
+        std.sys.write_text("/v/a.mp4.shot.json", "mine")?
+        let kept = finish_records("/v/a.mp4", .None, true, .Some("{}"))
+        assert kept == TakeRecords { timing: .Some("/v/metadata/a_timing.json"), project: .Some("/v/a.dolly.json") }
+        assert std.sys.Fs.read_text("/v/shot.json")? == "other" && std.sys.Fs.read_text("/v/metadata/a_timing.json")? == "mine"
+    }
+}
+
+test "a file that cannot be moved is reported" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/v")?
+        std.sys.write_text("/v/metadata", "a file in the way")?
+        std.sys.write_text("/v/a.mp4.shot.json", "mine")?
+        assert finish_records("/v/a.mp4", .None, true, .None) == TakeRecords { failed: ["/v/a.mp4.shot.json"] }
+        assert std.sys.Fs.read_text("/v/a.mp4.shot.json")? == "mine"
+    }
+}
+
+test "the recorder's timing file moves into the take" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/t")?
+        assert !adopt_record("/t/a.mp4", "/t")?
+        std.sys.write_text("/t/a.mp4.shot.json", "new")?
+        assert adopt_record("/t/a.mp4", "/t")? && std.sys.Fs.read_text("/t/shot.json")? == "new"
+        std.sys.write_text("/t/a.mp4.shot.json", "newer")?
+        assert !adopt_record("/t/a.mp4", "/t")? && std.sys.Fs.read_text("/t/shot.json")? == "new"
+    }
+}

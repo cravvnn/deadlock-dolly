@@ -1,0 +1,96 @@
+namespace dolly_core.speed
+
+/// POSE_LEN is how many numbers an editor action carries besides its value.
+priv const POSE_LEN: u64 = 7
+
+/// SpeedAction is one speed edit sent by the in-game editor.
+@derive(Copy, Eq)
+pub enum SpeedAction {
+    /// Add sets the speed at a time.
+    Add {
+        /// time_s is the shot time in seconds.
+        time_s: f64,
+        /// speed is the new speed, or none to keep the curve's own.
+        speed: Option<f64>,
+        /// ease is how the speed leaves the key.
+        ease: SpeedEase,
+    },
+    /// Edit moves a key.
+    Edit {
+        /// index is the key's position in the list.
+        index: u64,
+        /// time_s is the new shot time in seconds.
+        time_s: f64,
+        /// speed is the new speed.
+        speed: f64,
+        /// merge joins the edit to the drag before it as one undo step.
+        merge: bool,
+    },
+    /// SetEase changes how the speed leaves a key.
+    SetEase {
+        /// index is the key's position in the list.
+        index: u64,
+        /// ease is the new ease.
+        ease: SpeedEase,
+    },
+    /// Delete removes a key.
+    Delete {
+        /// index is the key's position in the list.
+        index: u64,
+    },
+    /// Reset removes every key.
+    Reset,
+}
+
+/// parse_action reads the editor's wire numbers and returns none when any is out of range.
+/// The pose starts with the operation: 0 add, 1 edit, 2 set ease, 3 delete, 4 reset. Unused numbers must be 0.
+pub fn parse_action(value: f64, pose: [f64]) -> Option<SpeedAction> {
+    // Refuse malformed numbers.
+    if pose.len() != POSE_LEN || !std.f64.is_finite(value) { return .None }
+    for v in pose {
+        if !std.f64.is_finite(v) { return .None }
+    }
+
+    // Adding and resetting take no key.
+    if pose[0] == 0.0 { return if value == 0.0 { parse_add(pose) } else { .None } }
+    if pose[0] == 4.0 { return if value == 0.0 && zero_from(pose, 1) { .Some(.Reset) } else { .None } }
+
+    // The rest name a key.
+    if value != std.f64.floor(value) || value < 0.0 || value >= MAX_KEYS.to_f64() { return .None }
+    let index = value.to_u64()
+    if pose[0] == 1.0 { return parse_edit(index, pose) }
+    if pose[0] == 2.0 && zero_from(pose, 2) {
+        if SpeedEase.from_wire(pose[1]) is .Some(ease) { return .Some(.SetEase { index, ease }) }
+    }
+    if pose[0] == 3.0 && zero_from(pose, 1) { .Some(.Delete { index }) } else { .None }
+}
+
+/// parse_add reads a new key's time, speed and ease; speed 0 keeps the curve's own.
+priv fn parse_add(pose: [f64]) -> Option<SpeedAction> {
+    let .Some(ease) = SpeedEase.from_wire(pose[3]) else { return .None }
+    if !time_in_range(pose[1]) || !zero_from(pose, 4) { return .None }
+    if pose[2] == 0.0 { return .Some(.Add { time_s: pose[1], speed: .None, ease }) }
+    if speed_in_range(pose[2]) { .Some(.Add { time_s: pose[1], speed: .Some(pose[2]), ease }) } else { .None }
+}
+
+/// parse_edit reads a key's new time and speed and the merge flag.
+priv fn parse_edit(index: u64, pose: [f64]) -> Option<SpeedAction> {
+    if !time_in_range(pose[1]) || !speed_in_range(pose[2]) { return .None }
+    if pose[3] != 0.0 || pose[4] != 0.0 || pose[5] != 0.0 { return .None }
+    if pose[6] != 0.0 && pose[6] != 1.0 { return .None }
+    .Some(.Edit { index, time_s: pose[1], speed: pose[2], merge: pose[6] == 1.0 })
+}
+
+/// time_in_range says whether a key can be at a time.
+priv fn time_in_range(time_s: f64) -> bool { time_s >= 0.0 && time_s <= TIME_LIMIT }
+
+/// speed_in_range says whether a key can have a speed.
+priv fn speed_in_range(speed: f64) -> bool { speed >= MIN_SPEED - SLACK && speed <= MAX_SPEED + SLACK }
+
+/// zero_from says whether every number from `first` on is 0.
+priv fn zero_from(pose: [f64], first: u64) -> bool {
+    for v in pose[first..] {
+        if v != 0.0 { return false }
+    }
+    true
+}

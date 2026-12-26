@@ -1,0 +1,26 @@
+namespace dolly_host.core
+
+/// OsSeasonalStore inspects cached pre-winter VPK files under cache_dir.
+@derive(Eq)
+pub struct OsSeasonalStore {
+/// cache_dir is the directory holding cached seasonal VPK files.
+pub cache_dir: str,
+}
+
+/// cfg_cached_map_size returns the byte length of a plain regular cached VPK.
+pub fn OsSeasonalStore.cfg_cached_map_size(store: OsSeasonalStore, name: str) -> Option<u64> needs { std.sys.Fs } {
+    if !core_safe_rel_path(name) { return .None }
+    let path = core_join(store.cache_dir, name)
+        let .Ok(st) = try std.sys.Fs.stat(path) else { return .None }
+    if st.kind == .File { .Some(st.len) } else { .None }
+}
+
+/// cfg_read_vpk_header reads the first 12 bytes of a plain cached VPK file.
+pub fn OsSeasonalStore.cfg_read_vpk_header(store: OsSeasonalStore, name: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    // Reject unsafe names and read the 12-byte header only from a regular file.
+    if !core_safe_rel_path(name) { return .None }
+    let path = core_join(store.cache_dir, name)
+    if !core_is_plain_file(path) { return .None }
+    let .Ok(head) = try core_read_head(path, 12) else { return .None }
+    .Some(head)
+}

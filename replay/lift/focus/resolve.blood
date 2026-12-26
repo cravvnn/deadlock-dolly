@@ -1,0 +1,172 @@
+namespace dolly_replay.lift.focus
+
+/// NO_HERO_MESSAGE guides the user when a player has no hero pawn at the current tick.
+priv const NO_HERO_MESSAGE: str = "This player has no hero at this tick. Camera unchanged. Scrub forward to the match start, then select again."
+/// CHANGED_MESSAGE reports concurrent mutation during sampling.
+priv const CHANGED_MESSAGE: str = "The selected player changed during camera sampling. Select them again."
+
+/// resolve_player resolves a controller entity index to its verified player pawn handle.
+pub fn resolve_player<M: FocusMemory>(
+    mut mem: M, profile: FocusProfile, identifier: u32, mut evidence: FocusEvidence,
+) -> ResolvedPlayer fails { FocusError } {
+    // Validate identifier and session ownership before reading memory.
+    evidence.stage = "controller_identity"
+    evidence.player_id = identifier
+    if identifier == 0 || identifier >= 0x7FFF { fail rejected_err("Choose a valid replay player.") }
+    if !mem.focus_is_owned() { fail rejected_err("The replay session is not active.") }
+
+    // Walk the entity system to read the controller identity and handle.
+    let reads: Vec<MemoryRead> = []
+    let system = read_u64_le(read_tracked(mut mem, mut reads, "entity_system", profile.base + profile.entity_list, 8)?)
+    if system == 0 { fail rejected_err("The player entity system is unavailable.") }
+    let chunk = read_u64_le(read_tracked(mut mem, mut reads, "ctrl_chunk", system + 8 * (identifier >> 9).to_u64(), 8)?)
+    if chunk == 0 {
+        verify_reads_unchanged(mut mem, reads, mut evidence)?
+        fail unavailable_err("This player is unavailable at this tick. Camera unchanged.")
+    }
+
+    // Read the controller instance and its handle from the identity entry.
+    let identity = chunk + profile.identity_stride * (identifier & 0x1FF).to_u64()
+    let controller = read_u64_le(read_tracked(mut mem, mut reads, "controller", identity, 8)?)
+    let handle = read_u32_le(read_tracked(mut mem, mut reads, "ctrl_handle", identity + profile.identity_handle, 4)?)
+    evidence.controller_handle = handle
+    if controller == 0 {
+        verify_reads_unchanged(mut mem, reads, mut evidence)?
+        fail unavailable_err("This player is unavailable at this tick. Camera unchanged.")
+    }
+
+    // Confirm the controller identity backpointer and vtable match.
+    let backptr = read_u64_le(read_tracked(mut mem, mut reads, "ctrl_backptr", controller + profile.entity_identity, 8)?)
+    let ctrl_vt = read_u64_le(read_tracked(mut mem, mut reads, "ctrl_vtable", controller, 8)?)
+    if (handle & 0x7FFF) != identifier || backptr != identity || ctrl_vt != profile.base + profile.controller_vtable {
+        fail rejected_err("The selected player controller changed. Select the player again.")
+    }
+
+    // Resolve and verify the referenced pawn instance.
+    let pawn = read_u32_le(read_tracked(mut mem, mut reads, "ctrl_pawn", controller + profile.controller_pawn, 4)?)
+    evidence.stage = "pawn_identity"
+    evidence.pawn_handle = pawn
+    let index = pawn & 0x7FFF
+    if pawn == 0 || pawn == 0xFFFFFFFF || pawn == 0xFFFFFFFE || index == 0 || index >= 0x7FFF {
+        verify_reads_unchanged(mut mem, reads, mut evidence)?
+        fail unavailable_err(NO_HERO_MESSAGE)
+    }
+
+    // Check the referenced pawn instance and final read consistency.
+    let resolved = verify_pawn_instance(mut mem, profile, system, mut reads, mut evidence, pawn, index, handle)?
+    evidence.stage = "identity_consistency"
+    verify_reads_unchanged(mut mem, reads, mut evidence)?
+    resolved
+}
+
+/// verify_pawn_instance reads and validates a pawn identity, handle, backpointer and vtable.
+priv fn verify_pawn_instance<M: FocusMemory>(
+    mut mem: M, profile: FocusProfile, system: u64, mut reads: Vec<MemoryRead>,
+    mut evidence: FocusEvidence, pawn: u32, index: u32, ctrl_handle: u32,
+) -> ResolvedPlayer fails { FocusError } {
+    // Look up the pawn chunk and identity entry.
+    let pawn_chunk = read_u64_le(read_tracked(mut mem, mut reads, "pawn_chunk", system + 8 * (index >> 9).to_u64(), 8)?)
+    if pawn_chunk == 0 {
+        verify_reads_unchanged(mut mem, reads, mut evidence)?
+        fail unavailable_err(NO_HERO_MESSAGE)
+    }
+    let pawn_id = pawn_chunk + profile.identity_stride * (index & 0x1FF).to_u64()
+    let instance = read_u64_le(read_tracked(mut mem, mut reads, "pawn_instance", pawn_id, 8)?)
+    let observed = read_u32_le(read_tracked(mut mem, mut reads, "pawn_handle", pawn_id + profile.identity_handle, 4)?)
+    if observed != pawn { fail rejected_err("The selected player pawn changed. Select the player again.") }
+    if instance == 0 {
+        verify_reads_unchanged(mut mem, reads, mut evidence)?
+        fail unavailable_err(NO_HERO_MESSAGE)
+    }
+
+    // Verify backpointer and vtable reject observer and unrelated entities.
+    let backptr = read_u64_le(read_tracked(mut mem, mut reads, "pawn_backptr", instance + profile.entity_identity, 8)?)
+    if backptr != pawn_id { fail rejected_err("The selected player pawn changed. Select the player again.") }
+    let vtable = read_u64_le(read_tracked(mut mem, mut reads, "pawn_vtable", instance, 8)?)
+    if vtable == profile.base + profile.observer_pawn_vtable {
+        verify_reads_unchanged(mut mem, reads, mut evidence)?
+        fail unavailable_err(NO_HERO_MESSAGE)
+    }
+    if !is_player_vtable(profile, vtable) { fail rejected_err("The selected player pawn identity differs. Select the player again.") }
+    ResolvedPlayer { handle: pawn, entity_index: index, controller_handle: ctrl_handle }
+}
+
+/// resolve_participant tries direct controller resolution and falls back to a roster backlink scan.
+pub fn resolve_participant<M: FocusMemory>(
+    mut mem: M, profile: FocusProfile, identifier: u32, roster: [RosterEntry], mut evidence: FocusEvidence,
+) -> ResolvedPlayer fails { FocusError } {
+    // Use direct controller-to-pawn resolution when available.
+    let direct = try resolve_player(mut mem, profile, identifier, mut evidence)
+    let absent_msg = match direct {
+        .Ok(player) => return player,
+        .Err(FocusError.Unavailable { message }) => message.clone(),
+        .Err(other) => fail other,
+    }
+    evidence.primary_unavailable = absent_msg.clone()
+
+    // Fall back to scanning roster pawns whose backlink matches controller_handle.
+    if roster.len() > MAX_ROSTER_PLAYERS { fail rejected_err("The current player roster is invalid. Select the player again.") }
+    if !mem.focus_is_owned() { fail rejected_err("The replay session is not active.") }
+    let reads: Vec<MemoryRead> = []
+    let system = read_u64_le(read_tracked(mut mem, mut reads, "entity_system", profile.base + profile.entity_list, 8)?)
+    let chunk = if system != 0 {
+        read_u64_le(read_tracked(mut mem, mut reads, "ctrl_chunk", system + 8 * (identifier >> 9).to_u64(), 8)?)
+    } else { 0 }
+
+    // Read the controller pointer and handle from its identity slot.
+    let identity = if chunk != 0 { chunk + profile.identity_stride * (identifier & 0x1FF).to_u64() } else { 0 }
+    let controller = if identity != 0 { read_u64_le(read_tracked(mut mem, mut reads, "controller", identity, 8)?) } else { 0 }
+    let ctrl_handle = if identity != 0 {
+        read_u32_le(read_tracked(mut mem, mut reads, "ctrl_handle", identity + profile.identity_handle, 4)?)
+    } else { 0 }
+    if controller == 0 {
+        verify_reads_unchanged(mut mem, reads, mut evidence)?
+        fail unavailable_err(absent_msg)
+    }
+
+    // Validate controller identity before scanning roster pawns.
+    let ctrl_back = read_u64_le(read_tracked(mut mem, mut reads, "ctrl_backptr", controller + profile.entity_identity, 8)?)
+    let ctrl_vt = read_u64_le(read_tracked(mut mem, mut reads, "ctrl_vtable", controller, 8)?)
+    if (ctrl_handle & 0x7FFF) != identifier || ctrl_back != identity || ctrl_vt != profile.base + profile.controller_vtable {
+        fail rejected_err("The selected player controller changed. Select the player again.")
+    }
+
+    // Match roster pawns by backlink and require a single candidate.
+    let matches = scan_roster_backlinks(mut mem, profile, system, roster, ctrl_handle, mut reads)?
+    verify_reads_unchanged(mut mem, reads, mut evidence)?
+
+    // Record lookup evidence and require exactly one matching hero pawn.
+    evidence.stage = "participant_backlink"
+    evidence.controller_handle = ctrl_handle
+    evidence.candidates = matches.len()
+    if matches.len() > 1 { fail unavailable_err("This player has more than one possible hero at this tick. Camera unchanged.") }
+    if matches.is_empty() { fail unavailable_err(NO_HERO_MESSAGE) }
+    evidence.lookup = "pawn_controller_backlink"
+    evidence.pawn_handle = matches[0].handle
+    matches[0]
+}
+
+/// scan_roster_backlinks returns unique valid player pawns whose owner handle matches ctrl_handle.
+priv fn scan_roster_backlinks<M: FocusMemory>(
+    mut mem: M, profile: FocusProfile, system: u64, roster: [RosterEntry], ctrl_handle: u32, mut reads: Vec<MemoryRead>,
+) -> Vec<ResolvedPlayer> fails { FocusError } {
+    // Filter invalid or duplicate handles and verify each pawn backlink.
+    let seen: Set<u32> = Set.new()
+    let matches: Vec<ResolvedPlayer> = []
+    for row in roster {
+        if row.handle == 0 || row.handle >= 0xFFFFFFFE || row.entity_index == 0 || row.entity_index >= 0x7FFF { continue }
+        if (row.handle & 0x7FFF) != row.entity_index || !seen.insert(row.handle) { continue }
+        let pawn_chunk = read_u64_le(read_tracked(mut mem, mut reads, "pawn_chunk", system + 8 * (row.entity_index >> 9).to_u64(), 8)?)
+        if pawn_chunk == 0 { continue }
+        let pawn_id = pawn_chunk + profile.identity_stride * (row.entity_index & 0x1FF).to_u64()
+        let pawn = read_u64_le(read_tracked(mut mem, mut reads, "pawn", pawn_id, 8)?)
+        let serial = read_u32_le(read_tracked(mut mem, mut reads, "pawn_serial", pawn_id + profile.identity_handle, 4)?)
+        if pawn == 0 || serial != row.handle { continue }
+        let backptr = read_u64_le(read_tracked(mut mem, mut reads, "pawn_backptr", pawn + profile.entity_identity, 8)?)
+        let vt = read_u64_le(read_tracked(mut mem, mut reads, "pawn_vtable", pawn, 8)?)
+        if backptr != pawn_id || !is_player_vtable(profile, vt) { continue }
+        let owner = read_u32_le(read_tracked(mut mem, mut reads, "pawn_owner", pawn + profile.pawn_controller, 4)?)
+        if owner == ctrl_handle { matches.push(ResolvedPlayer { handle: row.handle, entity_index: row.entity_index, controller_handle: ctrl_handle }) }
+    }
+    matches
+}

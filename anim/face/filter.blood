@@ -1,0 +1,15 @@
+// This file belongs to the lip-sync namespace, because the filter that it shares with the face capture is private there.
+namespace dolly_anim.lipsync
+
+/// Steady removes jitter from one channel of a captured face with the filter that lip-sync uses.
+@derive(Copy)
+pub struct Steady {
+    /// filter holds the settings and the last value.
+    priv filter: OneEuro,
+}
+
+/// new creates a filter. A signal at rest loses frequencies above the cutoff in hertz, at least 0.05, and beta raises the cutoff for each unit of speed.
+pub fn Steady.new(cutoff: f64, beta: f64) -> Steady { Steady { filter: OneEuro { cutoff: std.num.max(0.05f64, cutoff), beta: std.num.max(0.0f64, beta) } } }
+
+/// step returns the filtered value at a time in seconds. The first value passes unchanged, and one that is not finite repeats the last.
+pub fn Steady.step(mut steady: Steady, value: f64, time: f64) -> f64 { filtered(mut steady.filter, value, time) }

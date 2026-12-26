@@ -1,0 +1,47 @@
+namespace dolly_host.core
+
+/// OsSessionFs reads session markers and cleans owned overlay files under overlays_root.
+@derive(Eq)
+pub struct OsSessionFs {
+/// overlays_root is the parent directory containing Dolly overlay folders.
+pub overlays_root: str,
+/// process_name is the optional executable name checked for liveness via pgrep.
+pub process_name: str = "deadlock",
+}
+
+/// sess_is_game_running checks whether process_name is running on POSIX systems.
+pub fn OsSessionFs.sess_is_game_running(fs: OsSessionFs) -> bool needs { std.sys.Process } {
+    if fs.process_name.is_empty() { return false }
+        let .Ok((code, _, _)) = try core_run_argv("pgrep", ["-x", fs.process_name.clone()]) else { return false }
+    code == 0
+}
+
+/// sess_read_marker reads .dolly-session.json from an overlay folder.
+pub fn OsSessionFs.sess_read_marker(fs: OsSessionFs, overlay_name: str) -> Result<Option<str>, str> needs { std.sys.Fs } {
+    if !core_safe_rel_path(overlay_name) { return .Err("Invalid overlay name") }
+    let path = core_join(core_join(fs.overlays_root, overlay_name), ".dolly-session.json")
+        try { .Ok(core_read_opt_text(path)?) } catch {
+        std.sys.IoError { path: p, .. } => .Err("Could not read session marker: $p"),
+        std.Malformed { .. } => .Err("Session marker is not valid UTF-8"),
+    }
+}
+
+/// sess_remove_file deletes a single regular relative file inside an overlay folder.
+pub fn OsSessionFs.sess_remove_file(mut fs: OsSessionFs, overlay_name: str, rel_path: str) -> Result<bool, str> needs { std.sys.Fs } {
+    if !core_safe_rel_path(overlay_name) || !core_safe_rel_path(rel_path) { return .Err("Unsafe session path") }
+    let path = core_join(core_join(fs.overlays_root, overlay_name), rel_path)
+        if !core_is_plain_file(path) { return .Ok(false) }
+    try { std.sys.Fs.remove(path)?; .Ok(true) } catch {
+        std.sys.IoError { path: p, .. } => .Err("Could not remove file: $p"),
+    }
+}
+
+/// sess_remove_dir deletes an empty relative directory inside an overlay folder.
+pub fn OsSessionFs.sess_remove_dir(mut fs: OsSessionFs, overlay_name: str, rel_path: str) -> Result<bool, str> needs { std.sys.Fs } {
+    if !core_safe_rel_path(overlay_name) || !core_safe_rel_path(rel_path) { return .Err("Unsafe session path") }
+    let path = core_join(core_join(fs.overlays_root, overlay_name), rel_path)
+        if !core_is_plain_dir(path) { return .Ok(false) }
+    try { std.sys.Fs.remove(path)?; .Ok(true) } catch {
+        std.sys.IoError { path: p, .. } => .Err("Could not remove directory: $p"),
+    }
+}

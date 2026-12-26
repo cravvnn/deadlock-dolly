@@ -1,0 +1,141 @@
+namespace dolly_camera.object_picker
+
+/// POSITION_LIMIT is how far an object can be from the origin on each axis.
+priv const POSITION_LIMIT: f64 = 1000000.0
+
+/// ANGLE_LIMIT is the largest angle in degrees.
+priv const ANGLE_LIMIT: f64 = 100000.0
+
+/// NAME_MAX is the longest name in characters.
+pub const NAME_MAX: u64 = 64
+
+/// MODEL_BYTES is the room for a model path in the game, with a zero at the end.
+priv const MODEL_BYTES: u64 = 256
+
+/// ATTACH_POINTS lists the named places of a character that can hold something.
+pub const ATTACH_POINTS: [str; 5] = ["hand_R", "hand_L", "head", "pelvis", "chest"]
+
+/// refused creates an error with a message for the person.
+priv fn refused(message: str) -> dolly_camera.CameraError { dolly_camera.CameraError { message: message.clone() } }
+
+/// check_number fails when a number is not in a range.
+priv fn check_number(value: f64, low: f64, high: f64, label: str) fails { dolly_camera.CameraError } {
+    if low <= value && value <= high { return }
+    fail refused("$label must be between ${dolly_camera.format_significant(low, 6)} and ${dolly_camera.format_significant(high, 6)}")
+}
+
+/// is_finite_triple reports whether three numbers are finite.
+priv fn is_finite_triple(values: [f64; 3]) -> bool { values[0].is_finite() && values[1].is_finite() && values[2].is_finite() }
+
+/// is_outside reports whether one of three numbers is farther from zero than a limit.
+priv fn is_outside(values: [f64; 3], limit: f64) -> bool { values[0].abs() > limit || values[1].abs() > limit || values[2].abs() > limit }
+
+/// character_count returns the number of characters in a text.
+priv fn character_count(text: str) -> u64 {
+    let count: u64 = 0
+    for at in 0..text.len() { if text.byte(at) < 128 || text.byte(at) >= 192 { count += 1 } }
+    count
+}
+
+/// first_characters returns the start of a text.
+priv fn first_characters(text: str, limit: u64) -> str {
+    // Find the byte where the first extra character starts.
+    let count: u64 = 0
+    for at in 0..text.len() {
+        if text.byte(at) >= 128 && text.byte(at) < 192 { continue }
+        if count == limit { return text[0..at].clone() }
+        count += 1
+    }
+    text.clone()
+}
+
+/// is_attach_target reports whether a text names an attach point or a bone. The key of a bone is eight hexadecimal digits with the top bit set.
+pub fn is_attach_target(target: str) -> bool {
+    // Look for a named place.
+    if ATTACH_POINTS.any({ point => point == target }) { return true }
+
+    // Read the key.
+    if target.len() != 8 || target == "80000000" || target.byte(0) < '8' { return false }
+    for at in 0..8 {
+        let digit = target.byte(at)
+        if (digit < '0' || digit > '9') && (digit < 'a' || digit > 'f') { return false }
+    }
+    true
+}
+
+/// check_model_path fails when a path is not a clean path to a model of the game.
+priv fn check_model_path(model: str, label: str) fails { dolly_camera.CameraError } {
+    let is_clean = is_model_file(model) && std.text.lower(model).starts_with("models/") && !model.contains("\\")
+    for part in std.text.split(model, "/") { if part == "" || part == "." || part == ".." { is_clean = false } }
+    if !is_clean { fail refused("$label model path must be a stock .vmdl_c path") }
+}
+
+/// check_object fails with the first thing that is wrong with an object. The label names the object in the message.
+pub fn check_object(object: PlacedObject, label: str) fails { dolly_camera.CameraError } {
+    // Check where it is.
+    if object.model.len() >= MODEL_BYTES { fail refused("$label model path must be text no longer than 255 bytes") }
+    if !is_finite_triple(object.position) { fail refused("$label.position must be three finite numbers") }
+    if !is_finite_triple(object.angles) { fail refused("$label.angles must be three finite numbers") }
+    if is_outside(object.position, POSITION_LIMIT) { fail refused("$label position is outside the reviewed range") }
+    if is_outside(object.angles, ANGLE_LIMIT) { fail refused("$label angles are outside the reviewed range") }
+    check_number(object.scale, 0.05, 20.0, "$label scale")?
+
+    // Check how it looks.
+    if character_count(object.name) > NAME_MAX || object.name.contains("\0") { fail refused("$label name must be text no longer than $NAME_MAX characters") }
+    for part in object.color { if !(0.0 <= part && part <= 1.0) { fail refused("$label.color must be between 0 and 1") } }
+    check_light(object, label)?
+    check_model(object, label)?
+
+    // Check what holds it.
+    let .Some(held) = object.attachment else { return }
+    if held.uid == 0 { fail refused("$label attach bone needs an attach uid") }
+    if !is_attach_target(held.target) {
+        let points: Vec<str> = [point.clone() for point in ATTACH_POINTS]
+        fail refused("$label attach bone must be one of ${std.text.join(points, ", ")} or a bone key")
+    }
+    if held.uid == object.uid { fail refused("$label cannot ride on itself") }
+}
+
+/// check_light fails when a number of a light, a plume or a fog volume is out of range.
+priv fn check_light(object: PlacedObject, label: str) fails { dolly_camera.CameraError } {
+    // Check the light itself.
+    let kind = object.kind()
+    check_number(object.intensity, 0.0, 100.0, "$label intensity")?
+    check_number(object.radius, 16.0, 16384.0, "$label radius")?
+    if kind == .FogVolume {
+        check_number(object.intensity, 0.0, 4.0, "$label density")?
+        check_number(object.inner_cone, 0.05, 20.0, "$label extent y ratio")?
+        check_number(object.outer_cone, 0.05, 20.0, "$label extent z ratio")?
+        check_number(object.fog_height_falloff, 0.0, 1.0, "$label height falloff")?
+        if object.model != "" { fail refused("$label fog volume cannot name a model") }
+    } else {
+        check_number(object.inner_cone, 0.0, 89.0, "$label inner cone")?
+        check_number(object.outer_cone, 1.0, 89.5, "$label outer cone")?
+        if object.outer_cone < object.inner_cone { fail refused("$label outer cone must be at least its inner cone") }
+    }
+
+    // Check the settings that only a light has.
+    check_number(object.softness, 0.0, 1.0, "$label softness")?
+    if object.soft_y is .Some(softness) { check_number(softness, 0.0, 1.0, "$label vertical softness")? }
+    check_number(object.luminaire_scale, 0.1, 10.0, "$label luminaire scale")?
+    let has_flag = object.lights_fog || object.follows_camera || object.has_natural_falloff
+    if kind != .Light && (has_flag || object.soft_y.is_some() || object.luminaire_scale != 1.0) {
+        fail refused("$label only a light has fog, barn, camera-mount, falloff and luminaire settings")
+    }
+
+    // A plume has tighter limits.
+    if kind != .Plume { return }
+    check_number(object.intensity, 0.0, 4.0, "$label density")?
+    check_number(object.radius, 32.0, 2048.0, "$label radius")?
+    check_number(object.outer_cone, 5.0, 89.5, "$label cone")?
+    if object.model != "" { fail refused("$label plume cannot name a model") }
+}
+
+/// check_model fails when an object has a model or a pose that it cannot have.
+priv fn check_model(object: PlacedObject, label: str) fails { dolly_camera.CameraError } {
+    if object.model != "" {
+        if object.kind() == .Light { fail refused("$label light cannot name a model") }
+        check_model_path(object.model, label)?
+    }
+    if !is_rest(object.pose) && !object.is_character() { fail refused("$label only a character model can hold a rig pose") }
+}

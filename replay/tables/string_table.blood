@@ -1,0 +1,94 @@
+namespace dolly_replay.tables
+
+/// TableEntry is a named value of a string table.
+@derive(Eq)
+pub struct TableEntry {
+    /// key is the name. Names need not be valid UTF-8.
+    pub key: Vec<u8> = [],
+    /// value is the data, or none when the entry never had any.
+    pub value: Option<Vec<u8>> = .None,
+}
+
+/// StringTable is a numbered list of named values that the server keeps in step with its clients.
+@derive(Eq)
+pub struct StringTable {
+    /// name is the name of the table.
+    pub name: str,
+    /// format says how updates to the table are encoded.
+    pub format: TableFormat = TableFormat {},
+    /// entries holds the entries by index. An index that was never set has none.
+    pub entries: Vec<Option<TableEntry>> = [],
+    /// clientside holds the entries that only the recording client had.
+    pub clientside: Vec<TableEntry> = [],
+}
+
+/// merge applies items to the entries.
+pub fn StringTable.merge(mut t: StringTable, items: [TableItem]) {
+    // Make room for the last index at once.
+    let size = t.entries.len()
+    for item in items { size = std.num.max(size, item.index + 1) }
+    t.entries.reserve(size - t.entries.len())
+    for _ in t.entries.len()..size { t.entries.push(.None) }
+
+    // Take each entry out, change it and put it back.
+    for item in items {
+        let entry = (t.entries.replace(item.index, .None) ?? .None) ?? TableEntry {}
+        if item.key is .Some(key) { entry.key = key.clone() }
+        if item.value is .Some(value) { entry.value = .Some(value.clone()) }
+        t.entries[item.index] = .Some(entry)
+    }
+}
+
+/// load takes the entries of a table in the demo file. Entries beyond its last item stay.
+pub fn StringTable.load(mut t: StringTable, source: DemoTable) {
+    // Replace the entries by index. An empty item removes its entry.
+    if source.flags is .Some(flags) { t.format.flags = flags }
+    for i in 0..source.items.len() {
+        if i == t.entries.len() { t.entries.push(.None) }
+        let item: view DemoItem = source.items[i]
+        t.entries[i] = if item.key.is_none() && item.value.is_none() { .None } else { .Some(entry_from(item)) }
+    }
+
+    // Replace all entries of the recording client.
+    t.clientside.clear()
+    for item in source.clientside { t.clientside.push(entry_from(item)) }
+}
+
+/// to_demo returns the table as the demo file stores it.
+pub fn StringTable.to_demo(t: StringTable) -> DemoTable {
+    // An index without an entry becomes an empty item.
+    let items: Vec<DemoItem> = []
+    for entry in t.entries { items.push(if entry is .Some(set) { item_from(set) } else { DemoItem {} }) }
+
+    // The entries of the recording client have no gaps.
+    let clientside: Vec<DemoItem> = []
+    for entry in t.clientside { clientside.push(item_from(entry)) }
+    DemoTable { name: t.name.clone(), flags: .Some(t.format.flags), items, clientside }
+}
+
+/// changes_from returns the items that turn an earlier state of the table into this one, or every entry when all is set.
+/// Entries that this table lacks are left alone, because an item cannot remove an entry.
+/// It reads each entry once, and copies only those it returns.
+pub fn StringTable.changes_from(t: StringTable, earlier: StringTable, all: bool) -> Vec<TableItem> {
+    let items: Vec<TableItem> = []
+    for i in 0..t.entries.len() {
+        if t.entries[i] is .Some(entry) {
+            if i < earlier.entries.len() && earlier.entries[i] is .Some(old) {
+                // A value cannot be taken away, so an empty one replaces it.
+                if !all && old == entry { continue }
+                let key: Option<Vec<u8>> = if old.key == entry.key { .None } else { .Some(entry.key.clone()) }
+                let value: Option<Vec<u8>> = if entry.value.is_none() && old.value.is_some() { .Some(Vec.new<u8>()) } else { entry.value.clone() }
+                items.push(TableItem { index: i, key, value })
+            } else {
+                items.push(TableItem { index: i, key: .Some(entry.key.clone()), value: entry.value.clone() })
+            }
+        }
+    }
+    items
+}
+
+/// entry_from returns the entry that an item of the demo file describes.
+priv fn entry_from(item: DemoItem) -> TableEntry { TableEntry { key: item.key.clone() ?? Vec.new<u8>(), value: item.value.clone() } }
+
+/// item_from returns an entry as the demo file stores it.
+priv fn item_from(entry: TableEntry) -> DemoItem { DemoItem { key: .Some(entry.key.clone()), value: entry.value.clone() } }

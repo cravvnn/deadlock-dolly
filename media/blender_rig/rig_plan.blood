@@ -1,0 +1,161 @@
+namespace dolly_media.blender_rig
+
+/// BoneLocks says which changes of a control Blender refuses.
+@derive(Copy, Eq)
+pub struct BoneLocks {
+    /// is_place_locked keeps the control in its place.
+    pub is_place_locked: bool = false,
+    /// is_turn_locked keeps the direction of the control.
+    pub is_turn_locked: bool = false,
+    /// is_size_locked keeps the size of the control.
+    pub is_size_locked: bool = false,
+}
+
+/// TURN_ONLY lets a person turn a control and nothing else.
+priv const TURN_ONLY: BoneLocks = BoneLocks { is_place_locked: true, is_size_locked: true }
+
+/// MOVE_ONLY lets a person move a control and nothing else.
+priv const MOVE_ONLY: BoneLocks = BoneLocks { is_turn_locked: true, is_size_locked: true }
+
+/// NOT_SIZE lets a person move and turn a control.
+priv const NOT_SIZE: BoneLocks = BoneLocks { is_size_locked: true }
+
+/// RigBone is a bone that the rig adds to the armature.
+@derive(Eq)
+pub struct RigBone {
+    /// name is the name of the bone. A control starts with CTRL_ and a hidden bone with MCH_.
+    pub name: str,
+    /// parent is the name of an earlier bone of the rig, or empty text for the root.
+    pub parent: str,
+    /// copied is the bone of the game with the same place and roll. Then head, tail and up have no use.
+    pub copied: str = "",
+    /// head is where the bone starts.
+    pub head: Vector = Vector {},
+    /// tail is where the bone ends.
+    pub tail: Vector = Vector {},
+    /// up is where the z axis of the bone points. Without it, the bone has no roll.
+    pub up: Option<Vector> = .None,
+    /// is_connected ties the head to the tail of the parent.
+    pub is_connected: bool = false,
+    /// layer is the bone collection.
+    pub layer: RigLayer = .Mechanism,
+    /// color is the color of the bone.
+    pub color: RigColor = .Hidden,
+    /// shape is the drawing that stands for the bone.
+    pub shape: Option<RigShape> = .None,
+    /// scale is the size of the drawing.
+    pub scale: f64 = 1.0,
+    /// is_bone_sized makes the drawing as large as the bone, times the scale.
+    pub is_bone_sized: bool = false,
+    /// locks are the changes that Blender refuses.
+    pub locks: BoneLocks = BoneLocks {},
+}
+
+/// RigBind says which bone of the rig moves a bone of the game.
+@derive(Eq)
+pub struct RigBind {
+    /// deform is the bone of the game.
+    pub deform: str,
+    /// control is the control that takes over the pose of the game's bone, or empty text.
+    pub control: str = "",
+}
+
+/// RigSwitch is a number from 0 to 1 on the armature that a person or an animation can change.
+@derive(Eq)
+pub struct RigSwitch {
+    /// name is the name of the property.
+    pub name: str,
+    /// value is the number at first.
+    pub value: f64,
+    /// note explains the two ends.
+    pub note: str,
+}
+
+/// RigLimb names the bones that the sidebar needs to match the two ways of moving a limb.
+@derive(Eq)
+pub struct RigLimb {
+    /// name is arm_L, arm_R, leg_L or leg_R.
+    pub name: str,
+    /// switch is the property that chooses between the target and the single controls.
+    pub switch: str,
+    /// chest_switch is the property that lets the hand follow the chest. A leg has none.
+    pub chest_switch: str = "",
+    /// controls holds the controls that turn each part.
+    pub controls: Vec<str>,
+    /// parts holds the hidden bones that mix the two ways.
+    pub parts: Vec<str>,
+    /// target is the control that the limb reaches for.
+    pub target: str,
+    /// pole is the control that the elbow or the knee points to.
+    pub pole: str,
+    /// toe is the control that turns the toes while the leg follows its target, or empty text.
+    pub toe: str = "",
+    /// roll is the control that rolls the foot. An arm has none.
+    pub roll: str = "",
+}
+
+/// RigPlan is everything that Blender needs to build the control rig of a hero.
+@derive(Eq)
+pub struct RigPlan {
+    /// hero is the name of the hero.
+    pub hero: str,
+    /// skeleton is the skeleton that the rig is for. Blender refuses the plan for another one.
+    pub skeleton: Skeleton,
+    /// is_minimal means that the skeleton has no pelvis, so it only gets one layer and the sidebar.
+    pub is_minimal: bool = false,
+    /// switches holds the properties of the armature.
+    pub switches: Vec<RigSwitch> = [],
+    /// bones holds the new bones. A parent comes before its children.
+    pub bones: Vec<RigBone> = [],
+    /// links holds the constraints. Blender applies those of one bone in this order.
+    pub links: Vec<RigLink> = [],
+    /// binds holds the bones of the game that the rig moves.
+    pub binds: Vec<RigBind> = [],
+    /// limbs holds the arms and the legs.
+    pub limbs: Vec<RigLimb> = [],
+    /// has_eyes says whether the eyes follow a target.
+    pub has_eyes: bool = false,
+    /// has_jaw says whether the skeleton has a jaw.
+    pub has_jaw: bool = false,
+    /// props is the number of weapons and carried things.
+    pub props: u64 = 0,
+    /// cloths is the number of swinging parts and of loose parts of props.
+    pub cloths: u64 = 0,
+    /// faces is the number of small parts of the face.
+    pub faces: u64 = 0,
+}
+
+/// controls returns how many controls a person can move. A minimal rig counts the game's bones.
+pub fn RigPlan.controls(plan: RigPlan) -> u64 {
+    if plan.is_minimal { return plan.skeleton.bones.len() }
+    let count: u64 = 0
+    for bone in plan.bones { if bone.name.starts_with("CTRL_") { count += 1 } }
+    count
+}
+
+/// build plans the control rig for a skeleton. If the hero already has an animation, the rig starts switched off so that the animation plays.
+pub fn RigPlan.build(skeleton: Skeleton, hero: str, has_animation: bool) -> RigPlan fails { RigError } {
+    // Every rig has these switches.
+    skeleton.check()?
+    let influence_note = "1.0 = Pose with Dolly Control Rig; 0.0 = Play imported Deadlock Stage/Replay animation"
+    let plan = RigPlan { hero: hero.clone(), skeleton: skeleton.clone() }
+    plan.switches.push(RigSwitch { name: "dolly_rig_influence", value: if has_animation { 0.0 } else { 1.0 }, note: influence_note })
+    plan.switches.push(RigSwitch { name: "head_follow", value: 1.0, note: "1.0 = Head rotates with Neck; 0.0 = Head stays level with Root" })
+    plan.switches.push(RigSwitch { name: "eye_follow_head", value: 1.0, note: "1.0 = Eye Target follows Head; 0.0 = Eye Target stays locked in World" })
+
+    // A turret or another thing has no pelvis.
+    let .Some(pelvis) = skeleton.find(["pelvis", "hips", "bip_pelvis"]) else {
+        plan.is_minimal = true
+        return plan
+    }
+
+    // Build from the middle outward. The later steps look for the controls of the earlier ones.
+    plan.has_jaw = skeleton.find(["jaw_0", "jaw"]).is_some()
+    let draft = start_draft(plan, pelvis)
+    add_torso(mut draft, pelvis)
+    for side in [RigSide.Left, RigSide.Right] { add_arm(mut draft, side) }
+    for side in [RigSide.Left, RigSide.Right] { add_leg(mut draft, side) }
+    add_twists(mut draft)
+    add_loose_parts(mut draft)
+    draft.plan
+}

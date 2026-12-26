@@ -1,0 +1,126 @@
+namespace dolly_bridge
+
+/// TEST_WORK is the state of Dolly while nothing happens.
+priv const TEST_WORK: WorkState = WorkState {
+    has_players_job: false, video_state: "idle", is_playing: false, is_game_running: false, startup_stage: "not_launched", is_game_ui_visible: false, cameras: 0,
+}
+
+/// answer returns the bytes of a message from Discord.
+priv fn answer(opcode: DiscordOpcode, body: str) -> Vec<u8> fails { BridgeError } { DiscordFrame { opcode, body: std.bytes.of_str(body) }.bytes()? }
+
+/// sent_text returns the bodies that the effects send and the names of the other effects.
+priv fn sent_text(effects: [PresenceEffect]) -> str {
+    let out: Vec<str> = []
+    for effect in effects {
+        out.push(match effect {
+            .Open => "open",
+            .Close => "close",
+            .Send(bytes) => std.text.from_utf8_lossy(bytes[8..bytes.len()]),
+        })
+    }
+    std.text.join(out, "|")
+}
+
+/// read_once reads bytes at the start of a session.
+priv fn read_once(data: [u8]) -> Vec<DiscordFrame> fails { BridgeError } {
+    let reader = new_discord_frame_reader()
+    reader.feed(data)?
+}
+
+/// change creates an event with an activity.
+priv fn change(details: str, is_enabled: bool) -> PresenceEvent { PresenceEvent.Changed(work_activity(details), is_enabled) }
+
+/// ready_presence returns a session at the time zero in which Discord confirmed the activity "one".
+priv fn ready_presence() -> Presence fails { BridgeError } {
+    let presence = new_presence(DISCORD_APPLICATION, "9.9", 77, 5)?
+    let _ = presence.apply(change("one", true), 0.0)
+    let _ = presence.apply(.Opened, 0.0)
+    let _ = presence.apply(.Received(answer(.Request, "{\"evt\":\"READY\"}")?), 0.0)
+    let _ = presence.apply(.Received(answer(.Request, "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"${"0".repeat(31)}1\"}")?), 0.0)
+    presence
+}
+
+test "the activity names the work but no file" {
+    assert activity_for(TEST_WORK).details == "Ready to create"
+    assert activity_for(WorkState { cameras: 1, ..TEST_WORK.clone() }).state == "1 camera in the shot"
+    assert activity_for(WorkState { cameras: 10000, ..TEST_WORK.clone() }).state == "9999 cameras in the shot"
+    assert activity_for(WorkState { is_game_running: true, startup_stage: "launching", ..TEST_WORK.clone() }).details == "Preparing a replay"
+    assert activity_for(WorkState { is_game_running: true, startup_stage: "replay_ready", is_game_ui_visible: true, ..TEST_WORK.clone() }).details == "Browsing a replay"
+    assert activity_for(WorkState { video_state: "finalizing", is_playing: true, ..TEST_WORK.clone() }).details == "Saving a video export"
+    assert activity_for(WorkState { has_players_job: true, video_state: "recording", ..TEST_WORK.clone() }).details == "Processing the Players layer"
+}
+
+test "messages from Discord survive any split between reads" {
+    let stream = answer(.Request, "{\"a\":1}")?
+    stream.push_bytes(answer(.Ping, "")?)
+    let reader = new_discord_frame_reader()
+    let frames: Vec<DiscordFrame> = []
+    for byte in stream { for frame in reader.feed([byte])? { frames.push(frame.clone()) } }
+    assert frames.len() == 2 && frames[0].body == std.bytes.of_str("{\"a\":1}") && frames[1].opcode == .Ping
+}
+
+test "messages from Discord are limited" {
+    assert refusal(try read_once([5, 0, 0, 0, 0, 0, 0, 0])) == "Invalid Discord RPC frame"
+    assert refusal(try read_once([1, 0, 0, 0, 1, 0, 1, 0])) == "Invalid Discord RPC frame"
+    assert read_once(zeros(32 * 8))?.len() == 32
+    assert refusal(try read_once(zeros(33 * 8))) == "Too many Discord RPC frames"
+    assert refusal(try read_once(zeros(131089))) == "Discord RPC buffer limit exceeded"
+    assert refusal(try answer(.Request, "x".repeat(65537))) == "Discord RPC frame is too large"
+}
+
+test "sharing starts with a greeting and an activity" {
+    // Nothing happens until the person turns it on.
+    let presence = new_presence("123", "9.9", 77, 5)?
+    assert presence.apply(change("one", false), 0.0).is_empty() && presence.next_deadline().is_none()
+    assert sent_text(presence.apply(change("one", true), 0.0)) == "open"
+    assert sent_text(presence.apply(.Opened, 1.0)) == "{\"v\":1,\"client_id\":\"123\"}"
+    assert presence.next_deadline() == .Some(3.0)
+
+    // Discord shows the activity once it confirms the request.
+    let sent = sent_text(presence.apply(.Received(answer(.Request, "{\"evt\":\"READY\"}")?), 1.0))
+    assert sent.starts_with("{\"cmd\":\"SET_ACTIVITY\",\"args\":{\"pid\":77,\"activity\":{\"type\":0,\"details\":\"one\",") && sent.contains("Deadlock Dolly 9.9")
+    assert presence.status() == .Off
+    assert presence.apply(.Received(answer(.Request, "{\"cmd\":\"SET_ACTIVITY\",\"nonce\":\"${"0".repeat(31)}1\"}")?), 1.5).is_empty()
+    assert presence.status() == .Sharing && presence.next_deadline().is_none()
+    assert refusal(try new_presence("12a", "", 1, 1)) == "Invalid Discord application ID"
+}
+
+test "changes wait and the last one counts" {
+    let presence = ready_presence()?
+    assert presence.apply(change("two", true), 1.0).is_empty()
+    assert presence.apply(change("three", true), 2.0).is_empty()
+    assert presence.next_deadline() == .Some(15.0) && presence.apply(.Elapsed, 14.9).is_empty()
+    assert sent_text(presence.apply(.Elapsed, 15.0)).contains("\"details\":\"three\"")
+
+    // Without an answer, Dolly clears the activity and tries again later.
+    assert sent_text(presence.apply(.Elapsed, 17.0)).ends_with("\"activity\":null},\"nonce\":\"${"0".repeat(31)}3\"}|close")
+    assert presence.status() == .Waiting && presence.problem() == "Discord RPC response timed out"
+    assert presence.apply(.Elapsed, 46.9).is_empty() && sent_text(presence.apply(.Elapsed, 47.0)) == "open"
+}
+
+test "turning it off clears the activity" {
+    let presence = ready_presence()?
+    assert sent_text(presence.apply(change("one", false), 1.0)).ends_with("|close") && presence.status() == .Off
+    assert presence.apply(.Received([9]), 1.0).is_empty()
+
+    // Turning it on again does not wait.
+    assert sent_text(presence.apply(change("one", true), 1.5)) == "open"
+    assert sent_text(presence.apply(.Stopped, 2.0)) == "close"
+    assert presence.apply(change("two", true), 99.0).is_empty()
+}
+
+test "Discord can ping, refuse, or leave" {
+    let presence = ready_presence()?
+    assert presence.apply(.Received(answer(.Ping, "{}")?), 1.0) == [PresenceEffect.Send(answer(.Pong, "{}")?)]
+    let _ = presence.apply(.Received(answer(.Close, "{}")?), 1.0)
+    assert presence.problem() == "Discord closed the RPC session"
+    let refused_one = ready_presence()?
+    let _ = refused_one.apply(.Received(answer(.Request, "{\"evt\":\"ERROR\"}")?), 1.0)
+    assert refused_one.problem() == "Discord rejected the RPC request"
+
+    // A pipe that did not open needs no closing.
+    let missing = new_presence("1", "", 1, 1)?
+    let _ = missing.apply(change("one", true), 0.0)
+    assert missing.apply(.Lost("Discord desktop is not running"), 0.0).is_empty()
+    assert missing.status() == .Waiting && missing.next_deadline() == .Some(30.0)
+}

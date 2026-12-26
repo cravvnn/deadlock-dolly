@@ -1,0 +1,144 @@
+namespace dolly_bridge
+
+/// BAD_CLIPBOARD is what Dolly says when the numbers for the clipboard make no sense.
+priv const BAD_CLIPBOARD: str = "The timeline clipboard action is invalid"
+/// BAD_SELECTION is what Dolly says when the numbers of a selection make no sense.
+priv const BAD_SELECTION: str = "The timeline clipboard selection is invalid"
+/// MASK_BITS is how many items one number of a selection covers.
+priv const MASK_BITS: u64 = 48
+/// MASK_LIMIT is the first number that is too large for a selection.
+priv const MASK_LIMIT: f64 = 281474976710656.0
+
+/// route_clipboard handles the action for the clipboard of the timeline. It returns false for other actions.
+priv fn route_clipboard<H: EditorHost>(mut host: H, mut state: DispatchState, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // The value says what to do.
+    if action != "scene_anim_clipboard" { return false }
+    let values = scene_values(event, 7)?
+    if !is_whole_in(event.value, 0.0, 9.0) { fail refused(BAD_CLIPBOARD) }
+    match event.value.to_u64() {
+        0 => {
+            if !all_rest(values) { fail refused(BAD_CLIPBOARD) }
+            state.staged = []
+        },
+        1 => stage_items_of(host, mut state, values)?,
+        2 => copy_staged(mut host, mut state, values)?,
+        3 => {
+            if !all_rest(values[1..7]) || !is_timeline_time(values[0]) { fail refused(BAD_CLIPBOARD) }
+            paste_items(mut host, state, state.clipboard, values[0], false, false)?
+        },
+        4 => duplicate_staged(mut host, mut state, values)?,
+        9 => paste_onto(mut host, state, values)?,
+        _ => edit_staged_keys(mut host, mut state, event.value.to_u64(), values)?,
+    }
+    true
+}
+
+/// is_timeline_time reports whether a moment can be on a timeline.
+priv fn is_timeline_time(seconds: f64) -> bool { seconds >= 0.0 && seconds <= LONGEST_TIMELINE }
+
+/// item_list returns the list with a number from the game.
+priv fn item_list(kind: f64) -> Option<ItemList> {
+    if !is_whole_in(kind, 1.0, 8.0) { return .None }
+    match kind.to_u64() { 1 => .Some(.Clips), 2 => .Some(.Poses), 3 => .Some(.Moves), 5 => .Some(.Effects), 8 => .Some(.Cuts), _ => .None }
+}
+
+/// stage_items_of adds items to the selection.
+/// The values hold the list, the place of the first item, and five masks with a bit for each item from there.
+priv fn stage_items_of<H: EditorHost>(host: H, mut state: DispatchState, values: [f64]) fails { BridgeError } requires values.len() == 7 {
+    // A selection arrives in blocks.
+    let .Some(list) = item_list(values[0]) else { fail refused(BAD_SELECTION) }
+    if !is_whole(values[1]) || values[1] < 0.0 || values[1] % (5 * MASK_BITS).to_f64() != 0.0 { fail refused(BAD_SELECTION) }
+    let first = whole_of(values[1]).to_u64()
+
+    // If one item is missing, the selection stays as it was.
+    let staged = state.staged.clone()
+    for block in 0..5 {
+        if !is_whole_in(values[2 + block], 0.0, MASK_LIMIT - 1.0) { fail refused(BAD_SELECTION) }
+        let mask = values[2 + block].to_u64()
+        for bit in 0..MASK_BITS {
+            if mask >> bit & 1 == 0 { continue }
+            let at = first + block * MASK_BITS + bit
+            let .Some(item) = host.copy_item(list, at) else {
+                fail refused(if list == .Cuts { "Choose a cut strip on the Camera lane first" } else { NO_TIMELINE_ITEM })
+            }
+            staged.push(StagedItem { at, item: item.clone() })
+        }
+    }
+    state.staged = move staged
+}
+
+/// take_staged returns the selection and empties it.
+priv fn take_staged(mut state: DispatchState) -> Vec<StagedItem> {
+    let staged = state.staged.clone()
+    state.staged = []
+    staged
+}
+
+/// copy_staged puts the selection on the clipboard.
+priv fn copy_staged<H: EditorHost>(mut host: H, mut state: DispatchState, values: [f64]) fails { BridgeError } {
+    // An empty selection keeps the clipboard.
+    if !all_rest(values) { fail refused(BAD_CLIPBOARD) }
+    let staged = take_staged(mut state)
+    if staged.is_empty() { fail refused("Select a clip, key, effect or cut to copy") }
+    let count = staged.len()
+    state.clipboard = [one.item.clone() for one in staged]
+    tell(mut host, "Copied $count timeline item${plural_end(count)}. Ctrl+V pastes at the playhead; Ctrl+Shift+V pastes onto selected object.")
+}
+
+/// paste_onto gives copies to another object. The values hold the moment and the identity of the object.
+priv fn paste_onto<H: EditorHost>(mut host: H, state: DispatchState, values: [f64]) fails { BridgeError } requires values.len() == 7 {
+    // Everything must come from one object.
+    let is_valid = all_rest(values[2..7]) && is_timeline_time(values[0]) && is_whole_in(values[1], 1.0, 4294967295.0)
+    if !is_valid { fail refused(BAD_CLIPBOARD) }
+    if state.clipboard.is_empty() { fail refused("Copy keys or clips from a character or prop first") }
+    let items: Vec<CopiedItem> = [item.clone() for item in state.clipboard if can_retarget(item.list)]
+    if items.is_empty() { fail refused("Copy pose keys, move keys or clips to paste onto another object") }
+    let source = items[0].owner
+    if items.any({ item => item.owner != source }) { fail refused("Copy keys from a single character or prop to paste onto another object") }
+
+    // Only a character can take a pose or a clip.
+    let owner = values[1].to_u32()
+    let scene = host.stage_items()
+    let index = index_of_uid(scene, owner) ?? { fail refused("Select a character or prop in the shot first") }
+    if scene[index].kind != .Character && items.any({ item => needs_character(item.list) }) { fail refused("Pose keys and clips can only paste onto a character") }
+    let copies: Vec<CopiedItem> = [CopiedItem { owner, ..item.clone() } for item in items]
+    paste_items(mut host, state, copies, values[0], false, false)?
+}
+
+/// edit_staged_keys changes the ease or the times of the selected keys.
+priv fn edit_staged_keys<H: EditorHost>(mut host: H, mut state: DispatchState, op: u64, values: [f64]) fails { BridgeError } requires values.len() == 7 {
+    // Other items of the selection do not matter.
+    let keys: Vec<KeyRef> = []
+    for one in take_staged(mut state) {
+        if one.item.list == .Poses { keys.push(KeyRef { track: .Poses, at: one.at }) }
+        if one.item.list == .Moves { keys.push(KeyRef { track: .Moves, at: one.at }) }
+    }
+    if keys.is_empty() { fail refused("Select pose or move keys first") }
+    let count = keys.len()
+
+    // Each change uses the first number in its own way, or not at all.
+    let is_alone = all_rest(values[1..7])
+    let (edit, message): (TimelineEdit, str) = match op {
+        5 => {
+            if !is_alone || !is_whole_in(values[0], 0.0, 2.0) { fail refused("The timeline easing action is invalid") }
+            let ease = values[0].to_u64()
+            (.SetKeyEase { keys, ease: KEY_EASES[ease].clone() }, "Set $count key${plural_end(count)} to ${KEY_EASE_NAMES[ease]}.")
+        },
+        6 => {
+            if !all_rest(values) { fail refused("The timeline reverse action is invalid") }
+            (.ReverseKeys { keys }, "Reversed timing of $count keys.")
+        },
+        7 => {
+            if !all_rest(values) { fail refused("The timeline spacing action is invalid") }
+            (.SpaceKeys { keys }, "Spaced $count keys evenly.")
+        },
+        _ => {
+            let factor = values[0]
+            if !is_alone || factor < 0.25 || factor > 4.0 || (factor - 1.0).abs() < 0.0001 { fail refused("The timeline scale action is invalid") }
+            (.ScaleKeys { keys, factor }, "Scaled timing of $count keys by ${short_number(factor)}x.")
+        },
+    }
+
+    // Even without a change, the game must hear that the selection is gone.
+    if host.edit_timeline(edit)? { finish_scene(mut host, state, .Some(message.clone()), .None) } else { host.publish_editor() }
+}

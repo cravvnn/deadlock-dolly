@@ -1,0 +1,123 @@
+namespace dolly_bridge
+
+/// formula_refusal returns why a formula is refused.
+priv fn formula_refusal(text: str) -> str { refusal(try evaluate_formula(text, 1.0, 10.0)) }
+
+test "picture effects match the Python message and are held in range" {
+    let fx = PostFx { has_god_rays: true, has_zebras: true, peaking_color: 9, intensity: 1.25, zebra_threshold: 0.1 }
+    let message = fx.pack(15)?
+    assert message.len() == POST_FX_BYTES
+    assert digest(message) == 0x54c9_a783_20c9_b11b
+
+    // The game would read an odd sequence as unfinished.
+    assert word_at(message, 8) == 14
+    let read = parse_post_fx(message)?
+    assert read.has_god_rays && read.finds_sun && read.has_zebras && !read.has_peaking
+    assert read.peaking_color == 3 && read.intensity == 1.25
+    assert is_near(read.zebra_threshold, 0.7)
+}
+
+test "camera modifiers match the Python message and are held in range" {
+    let spring = CameraModifier { kind: .SpringDrag, weight: 0.5, values: [0.4, 0.0, 0.0, 0.0] }
+    let horizon = CameraModifier { kind: .HorizonLock, weight: 0.9, seed: 0 }
+    let guarded = CameraExt { has_guard: true, overrides_clip: true, cushion: 24.0, floor_clearance: 16.0, near_clip: 0.1, far_clip: 16000.0 }
+    let message = CameraExt { modifiers: [spring, horizon], ..guarded }.pack(8)?
+    assert message.len() == CAMERA_EXT_BYTES
+    assert digest(message) == 0x844c_191d_4746_7e23
+
+    // The game needs a nearest distance of at least 1.
+    let read = parse_camera_ext(message)?
+    assert read.has_guard && read.overrides_clip && read.near_clip == 1.0
+    assert read.modifiers.len() == 2
+    assert read.modifiers[0].kind == .SpringDrag && read.modifiers[1].seed == 1
+}
+
+test "shader curves match the Python message and ease between keys" {
+    let curve = ShaderCurve { uniform_name: "Exposure", base_value: 0.5, keys: [ShaderKey { time: 2.0, value: 0.8 }, ShaderKey { time: 0.0, value: 0.2 }] }
+    let message = pack_shader_curves([curve.clone()], 4)?
+    assert message.len() == SHADER_CURVES_BYTES
+    assert digest(message) == 0x5ed9_75e9_554b_8213
+
+    // Outside the keys, the setting has the nearest key's value.
+    let read = parse_shader_curves(message)?
+    assert read.len() == 1 && read[0].uniform_name == "Exposure"
+    assert is_near(curve.value_at(1.0), 0.5)
+    assert curve.value_at(-1.0) == 0.2 && curve.value_at(9.0) == 0.8
+}
+
+test "attached cameras match the Python message and follow the player" {
+    let attach = CutAttach { camera: 1, target_handle: 102, role: 2, part: 1, bone_key: 7, offsets: [10.0, -40.0, 20.0, 5.0, 90.0, 0.0], fov: 85.0 }
+    let message = pack_cut_attach([attach.clone()], 6)?
+    assert message.len() == CUT_ATTACH_BYTES
+    assert digest(message) == 0x1691_1ad1_fff6_abe9
+    assert parse_cut_attach(message)? == [attach.clone()]
+
+    // The camera stays 20 units above the player.
+    let placed = attach.pose(CameraPose { position: [100.0, 200.0, 64.0], angles: [0.0, 90.0, 0.0] }, 0.0)
+    assert is_near(placed.pose.position[2], 84.0)
+    assert placed.fov == 85.0
+
+    // A camera that is off leaves its row empty.
+    let off = CutAttach { is_enabled: false, ..attach }
+    assert parse_cut_attach(pack_cut_attach([off], 6)?)?.is_empty()
+}
+
+test "a message with another name or version is refused" {
+    let data = PostFx {}.pack(2)?
+    data[12] = 2
+    assert refusal(try parse_post_fx(data)) == "Invalid DLYPFX02 header"
+    assert refusal(try parse_camera_ext(zeros(CAMERA_EXT_BYTES))) == "Invalid DLYCAM02 header"
+    assert refusal(try parse_shader_curves(zeros(SHADER_CURVES_BYTES))) == "Invalid DLYSHC01 header"
+    assert refusal(try parse_cut_attach(zeros(CUT_ATTACH_BYTES - 1))) == "DLYCUT02 buffer too short"
+}
+
+test "a formula computes numbers" {
+    assert is_near(evaluate_formula("sin(t * pi / 2) * 10 + 5", 1.0, 10.0)?, 15.0)
+    assert evaluate_formula("max(u, 2) - -3", 1.0, 10.0)? == 5.0
+    assert evaluate_formula("1/0", 1.0, 10.0)? == 0.0
+    assert evaluate_formula("1e999", 1.0, 10.0)? == 0.0
+    assert evaluate_formula("-9999", 1.0, 10.0)? == -1000.0
+}
+
+test "a formula refuses everything else" {
+    let unsafe_texts: [str; 9] = [
+        "__import__('os').system('echo hi')", "open('foo.txt')", "(1).__class__.__bases__", "lambda x: x", "t ** 100", "t // 2", "1 2", "sin", "(1+2",
+    ]
+    for text in unsafe_texts { assert !formula_refusal(text).is_empty() }
+    assert formula_refusal("") == "Expression must be 1..120 characters."
+    assert formula_refusal("speed") == "Unsupported identifier: speed"
+
+    // Too much nesting is refused before it can use up the stack.
+    assert formula_refusal("-----------1").is_empty()
+    assert formula_refusal("------------1") == "Expression nesting too deep."
+}
+
+test "the guard keeps the camera off the floor and out of walls" {
+    let wall = SurfaceHit { position: [6.0, 0.0, 20.0], normal: [-1.0, 0.0, 0.0] }
+    let moved = guard_surfaces([0.0, 0.0, 5.0], .Some(0.0), .Some(wall), 18.0, 14.0)
+    assert is_near(moved[0], -12.0)
+    assert is_near(moved[2], 14.0)
+    assert guard_surfaces([0.0, 0.0, 5.0], .None, .None, 18.0, 14.0) == [0.0, 0.0, 5.0]
+
+    // The guard also moves the camera out of a character.
+    let hero = Capsule { x: 100.0, y: 200.0, radius: 22.0 }
+    assert is_near(guard_characters([105.0, 200.0, 50.0], [hero], 18.0)[0], 140.0)
+}
+
+test "modifiers move the camera in order" {
+    // The horizon lock removes the roll, and the orbit moves the camera a quarter turn.
+    let horizon = CameraModifier { kind: .HorizonLock }
+    let orbit = CameraModifier { kind: .OrbitOffset, values: [10.0, 90.0, 5.0, 0.0] }
+    let turned = apply_modifiers([horizon, orbit.clone()], CameraPose { position: [0.0, 0.0, 50.0], angles: [5.0, 10.0, 25.0] }, 1.0, 10.0)?
+    assert is_near(turned.angles[2], 0.0)
+    assert is_near(turned.position[1], 10.0) && is_near(turned.position[2], 55.0)
+
+    // The other kinds match the Python pose.
+    let spring = CameraModifier { kind: .SpringDrag, values: [2.0, 0.0, 0.0, 0.0] }
+    let shake = CameraModifier { kind: .Handheld, values: [1.5, 0.0, 0.0, 0.0], seed: 7 }
+    let wave = CameraModifier { kind: .SafeMath, values: [3.0, 0.5, 2.0, 0.0] }
+    let pose = apply_modifiers([spring, shake, orbit, wave], CameraPose { position: [1.0, 2.0, 3.0], angles: [4.0, 5.0, 6.0] }, 1.5, 10.0)?
+    let position: [f64; 3] = [-16.77027660355173, 10.030328173711132, 4.829309227803555]
+    let angles: [f64; 3] = [4.814237047666897, 38.575197802078435, 4.836583293438144]
+    for axis in 0..3 { assert is_near(pose.position[axis], position[axis]) && is_near(pose.angles[axis], angles[axis]) }
+}

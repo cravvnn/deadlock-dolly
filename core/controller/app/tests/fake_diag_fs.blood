@@ -1,0 +1,190 @@
+namespace dolly_core.controller.app.tests
+
+/// FakeDiagEntry models one in-memory file, directory, or symlink for diagnostics tests.
+@derive(Eq)
+pub struct FakeDiagEntry {
+    /// path is the normalized forward-slash path.
+    pub path: str,
+    /// is_dir marks directory entries.
+    pub is_dir: bool = false,
+    /// is_symlink marks symlink entries.
+    pub is_symlink: bool = false,
+    /// is_plain is false for symlinks, junctions, or reparse points.
+    pub is_plain: bool = true,
+    /// content holds the text returned by read helpers.
+    pub content: str = "",
+    /// read_error forces read helpers to fail with this message when non-empty.
+    pub read_error: str = "",
+    /// raw_size overrides content length for file_size checks when set.
+    pub raw_size: Option<u64> = .None,
+    /// compressed_override overrides file_compressed_size when set.
+    pub compressed_override: Option<u64> = .None,
+}
+
+/// FakeDiagFs is an in-memory DiagFs implementation that records calls and simulates locks and budgets.
+@derive(Eq)
+pub struct FakeDiagFs {
+    /// entries holds all simulated filesystem entries.
+    pub entries: Vec<FakeDiagEntry> = [],
+    /// blocked_writes lists paths where exclusive creation fails.
+    pub blocked_writes: Vec<str> = [],
+    /// timestamp is returned by ctrl_diag_timestamp_utc.
+    pub timestamp: str = "20261225_133400",
+    /// compressed_divisor divides input lengths to simulate compression (default 1 = uncompressed).
+    pub compressed_divisor: u64 = 1,
+    /// created_dirs records every path passed to ctrl_diag_mkdir_all.
+    pub created_dirs: Vec<str> = [],
+    /// structured_reads records every path read as a diagnostic log.
+    pub structured_reads: Vec<str> = [],
+    /// tail_reads records every path read via tail.
+    pub tail_reads: Vec<str> = [],
+    /// probe_limits records (path, limit_bytes) passed to ctrl_diag_file_compressed_size.
+    pub probe_limits: Vec<(str, i64)> = [],
+}
+
+/// find_entry looks up a normalized path in entries.
+priv fn find_entry(fs: FakeDiagFs, path: str) -> Option<FakeDiagEntry> {
+    let target = dolly_core.controller.app.diagnostics.normalize_slash(path)
+    for entry in fs.entries {
+        if dolly_core.controller.app.diagnostics.normalize_slash(entry.path) == target {
+            return .Some(entry.clone())
+        }
+    }
+    .None
+}
+
+/// is_blocked checks whether path appears in blocked_writes.
+priv fn is_blocked(fs: FakeDiagFs, path: str) -> bool {
+    let target = dolly_core.controller.app.diagnostics.normalize_slash(path)
+    for item in fs.blocked_writes {
+        if dolly_core.controller.app.diagnostics.normalize_slash(item) == target { return true }
+    }
+    false
+}
+
+/// list_direct_children returns the immediate child names under dir_path.
+priv fn list_direct_children(fs: FakeDiagFs, dir_path: str) -> Option<Vec<str>> {
+    // Return direct child names under dir_path without descending into subdirectories.
+    let base = dolly_core.controller.app.diagnostics.normalize_slash(dir_path)
+    let entry = find_entry(fs, base)?
+    if !entry.is_dir { return .None }
+    let prefix = if base == "/" { "/" } else { "$base/" }
+    let children: Vec<str> = []
+    for item in fs.entries {
+        let norm = dolly_core.controller.app.diagnostics.normalize_slash(item.path)
+        if norm.starts_with(prefix) && norm.len() > prefix.len() {
+            let rest = norm[prefix.len()..norm.len()].clone()
+            if !rest.contains("/") { children.push(rest) }
+        }
+    }
+    .Some(children)
+}
+
+/// tail_text returns at most limit trailing bytes of text.
+priv fn tail_text(text: str, limit: u64) -> str {
+    if text.len() <= limit { text.clone() } else { text[text.len() - limit..text.len()].clone() }
+}
+
+impl dolly_core.controller.app.diagnostics.DiagFs for FakeDiagFs {
+    /// ctrl_diag_exists checks whether path exists in memory.
+    fn ctrl_diag_exists(mut fs: Self, path: str) -> bool { find_entry(fs, path).is_some() }
+
+    /// ctrl_diag_is_symlink checks whether path is marked as a symlink.
+    fn ctrl_diag_is_symlink(mut fs: Self, path: str) -> bool {
+        match find_entry(fs, path) {
+            .Some(entry) => entry.is_symlink,
+            .None => false,
+        }
+    }
+
+    /// ctrl_diag_is_dir checks whether path is marked as a directory.
+    fn ctrl_diag_is_dir(mut fs: Self, path: str) -> bool {
+        match find_entry(fs, path) {
+            .Some(entry) => entry.is_dir,
+            .None => false,
+        }
+    }
+
+    /// ctrl_diag_is_plain checks whether path is neither a symlink nor a junction.
+    fn ctrl_diag_is_plain(mut fs: Self, path: str) -> bool {
+        match find_entry(fs, path) {
+            .Some(entry) => entry.is_plain && !entry.is_symlink,
+            .None => false,
+        }
+    }
+
+    /// ctrl_diag_mkdir_all records created directory paths.
+    fn ctrl_diag_mkdir_all(mut fs: Self, path: str) -> bool {
+        fs.created_dirs.push(dolly_core.controller.app.diagnostics.normalize_slash(path))
+        true
+    }
+
+    /// ctrl_diag_try_create_exclusive fails if path already exists or is blocked.
+    fn ctrl_diag_try_create_exclusive(mut fs: Self, path: str) -> bool {
+        if find_entry(fs, path).is_some() || is_blocked(fs, path) { return false }
+        true
+    }
+
+    /// ctrl_diag_list_dir returns direct child names for a directory entry.
+    fn ctrl_diag_list_dir(mut fs: Self, path: str) -> Option<Vec<str>> {
+        list_direct_children(fs, path)
+    }
+
+    /// ctrl_diag_read_tail records the read and returns trailing bytes or the configured error.
+    fn ctrl_diag_read_tail(mut fs: Self, path: str, limit: u64) -> str fails { dolly_core.controller.app.diagnostics.DiagError } {
+        fs.tail_reads.push(dolly_core.controller.app.diagnostics.normalize_slash(path))
+        let .Some(entry) = find_entry(fs, path) else {
+            fail dolly_core.controller.app.diagnostics.DiagError { message: "No such file" }
+        }
+        if !entry.read_error.is_empty() {
+            fail dolly_core.controller.app.diagnostics.DiagError { message: entry.read_error }
+        }
+        tail_text(entry.content, limit)
+    }
+
+    /// ctrl_diag_read_diagnostic_log records the structured read and prefixes "DIAG:".
+    fn ctrl_diag_read_diagnostic_log(mut fs: Self, path: str, limit: u64) -> str fails { dolly_core.controller.app.diagnostics.DiagError } {
+        fs.structured_reads.push(dolly_core.controller.app.diagnostics.normalize_slash(path))
+        let .Some(entry) = find_entry(fs, path) else {
+            fail dolly_core.controller.app.diagnostics.DiagError { message: "No such file" }
+        }
+        if !entry.read_error.is_empty() {
+            fail dolly_core.controller.app.diagnostics.DiagError { message: entry.read_error }
+        }
+        "DIAG:${tail_text(entry.content, limit)}"
+    }
+
+    /// ctrl_diag_file_size returns the simulated file byte size.
+    fn ctrl_diag_file_size(mut fs: Self, path: str) -> Option<u64> {
+        let entry = find_entry(fs, path)?
+        if entry.is_dir { return .None }
+        .Some(entry.raw_size ?? entry.content.len())
+    }
+
+    /// ctrl_diag_compressed_size returns the simulated compressed length.
+    fn ctrl_diag_compressed_size(mut fs: Self, data: [u8]) -> u64 {
+        let div = if fs.compressed_divisor == 0 { 1 } else { fs.compressed_divisor }
+        (data.len() + div - 1) / div
+    }
+
+    /// ctrl_diag_file_compressed_size records the probe limit and returns size when within limit_bytes.
+    fn ctrl_diag_file_compressed_size(mut fs: Self, path: str, limit_bytes: i64) -> Option<u64> {
+        // Record probe inputs and return none when no budget remains.
+        fs.probe_limits.push((dolly_core.controller.app.diagnostics.normalize_slash(path), limit_bytes))
+        if limit_bytes <= 0 { return .None }
+        let entry = find_entry(fs, path)?
+        if entry.is_dir { return .None }
+        let size = match entry.compressed_override {
+            .Some(value) => value,
+            .None => {
+                let raw = entry.raw_size ?? entry.content.len()
+                let div = if fs.compressed_divisor == 0 { 1 } else { fs.compressed_divisor }
+                (raw + div - 1) / div
+            }
+        }
+        if size <= limit_bytes.to_u64() { .Some(size) } else { .None }
+    }
+
+    /// ctrl_diag_timestamp_utc returns the fixed test timestamp.
+    fn ctrl_diag_timestamp_utc(mut fs: Self) -> str { fs.timestamp.clone() }
+}

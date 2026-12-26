@@ -1,0 +1,315 @@
+namespace dolly_core.custom_maps
+
+/// CUSTOM_MAP_PAK_PREFIX is the contiguous Source 2 pak slot used for staged asset-pack maps.
+pub const CUSTOM_MAP_PAK_PREFIX: str = "pak05"
+
+/// CUSTOM_MAP_SUBDIR is the optional folder under Dolly settings scanned for custom maps.
+pub const CUSTOM_MAP_SUBDIR: str = "custom_maps"
+
+/// WEATHER_MAP_NAME_MAX is the longest map slug supported by baked weather collision lookups.
+pub const WEATHER_MAP_NAME_MAX: u64 = 31
+
+/// MAX_MAP_NAME_LEN is the longest valid custom map slug.
+pub const MAX_MAP_NAME_LEN: u64 = 64
+
+/// CustomMapFormat distinguishes standalone map VPKs from multi-archive *_dir.vpk packs.
+@derive(Copy, Eq)
+pub enum CustomMapFormat {
+    /// MapVpk is a standalone compiled map pack staged under cvar_unlocker/maps/<slug>.vpk.
+    MapVpk,
+    /// AssetPack is a multi-archive *_dir.vpk pack staged as pak05_dir.vpk with shards.
+    AssetPack,
+}
+
+/// name returns the canonical wire name for a CustomMapFormat.
+pub fn CustomMapFormat.name(format: CustomMapFormat) -> str {
+    match format {
+        .MapVpk => "map_vpk",
+        .AssetPack => "asset_pack",
+    }
+}
+
+/// CustomMapError reports an invalid, unreadable, or policy-denied custom map VPK.
+@derive(Eq)
+pub struct CustomMapError {
+    /// message explains the refusal for the user.
+    pub message: str,
+    /// is_policy_denial is true when mod policy blocked the pack without allow_mod_overrides.
+    pub is_policy_denial: bool = false,
+    /// evidence lists up to MAX_EVIDENCE mod policy refusal strings.
+    pub evidence: Vec<str> = [],
+}
+
+/// CustomMapSpec describes a validated custom Source 2 map VPK ready for overlay staging.
+@derive(Eq)
+pub struct CustomMapSpec {
+    /// map_name is the validated lowercase ASCII map slug.
+    pub map_name: str,
+    /// source_path is the original user-selected VPK path.
+    pub source_path: str,
+    /// format_kind identifies MapVpk or AssetPack staging.
+    pub format_kind: CustomMapFormat,
+    /// shard_names holds matching *_NNN.vpk filenames for AssetPack maps.
+    pub shard_names: Vec<str> = [],
+    /// weather_supported is true when baked weather collisions are available for this map.
+    pub weather_supported: bool,
+    /// weather_note explains why baked weather collisions are disabled when unsupported.
+    pub weather_note: str,
+    /// mod_evidence records any override findings allowed under allow_mod_overrides.
+    pub mod_evidence: Vec<str> = [],
+}
+
+/// display_label returns the UI label for a custom map entry.
+pub fn CustomMapSpec.display_label(spec: CustomMapSpec) -> str { "${spec.map_name} (Custom)" }
+
+/// map_err creates a non-policy CustomMapError.
+priv fn map_err(message: str) -> CustomMapError { CustomMapError { message: message.clone() } }
+
+/// validate_custom_map_name checks that name is 1..64 lowercase ASCII letters, digits, or underscores.
+pub fn validate_custom_map_name(name: str) -> str fails { CustomMapError } {
+    let ok = !name.is_empty() && name.len() <= MAX_MAP_NAME_LEN && std.bytes.of_str(name).all({ b =>
+        (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+    })
+    if !ok {
+        fail map_err("Custom map names must be 1 to 64 lowercase ASCII letters, digits, or underscores.")
+    }
+    name.clone()
+}
+
+/// validate_staged_custom_map_relpath enforces the exact allowed overlay-relative staged VPK paths.
+pub fn validate_staged_custom_map_relpath(relpath: str) -> bool {
+    // Accept only Format A map VPKs or Format B pak05 archive files inside cvar_unlocker.
+    let map_prefix = "cvar_unlocker/maps/"
+    if relpath.starts_with(map_prefix) && relpath.ends_with(".vpk") {
+        let slug = relpath[map_prefix.len()..relpath.len() - 4].clone()
+        return !slug.is_empty() && slug.len() <= MAX_MAP_NAME_LEN && std.bytes.of_str(slug).all({ b =>
+            (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_'
+        })
+    }
+    let pak_prefix = "cvar_unlocker/$CUSTOM_MAP_PAK_PREFIX"
+    if relpath == "${pak_prefix}_dir.vpk" { return true }
+    if relpath.starts_with("${pak_prefix}_") && relpath.ends_with(".vpk") && relpath.len() == pak_prefix.len() + 8 {
+        let digits = relpath[pak_prefix.len() + 1..relpath.len() - 4].clone()
+        return std.bytes.of_str(digits).all({ b => b >= '0' && b <= '9' })
+    }
+    false
+}
+
+/// weather_note_for_map_name reports whether baked weather collisions support map_name.
+pub fn weather_note_for_map_name(map_name: str) -> (bool, str) {
+    if map_name.len() <= WEATHER_MAP_NAME_MAX { return (true, "") }
+    (
+        false,
+        "Map name '$map_name' is ${map_name.len()} characters (weather collision baking requires <= $WEATHER_MAP_NAME_MAX characters); the map loads normally.",
+    )
+}
+
+/// shard_suffix extracts the 3-digit archive suffix from a *_NNN.vpk filename, if present.
+pub fn shard_suffix(filename: str) -> Option<str> {
+    // Match trailing _NNN.vpk digits case-insensitively.
+    let lower = std.text.lower(filename)
+    if !lower.ends_with(".vpk") || lower.len() < 9 { return .None }
+    let base = lower[..lower.len() - 4].clone()
+    let cut = base.len() - 3
+    if base.byte(cut - 1) != '_' { return .None }
+    let digits = base[cut..].clone()
+    if std.bytes.of_str(digits).all({ b => b >= '0' && b <= '9' }) { return .Some(digits) }
+    .None
+}
+
+/// file_basename returns the filename after the last slash or backslash.
+priv fn file_basename(path: str) -> str {
+    let norm = path.replace("\\", "/")
+    let parts = std.text.split(norm, "/")
+    if parts.is_empty() { norm } else { parts[parts.len() - 1].clone() }
+}
+
+/// world_slug_of extracts the map slug from maps/<slug>/world.vwrld_c or maps/<slug>.vwrld_c.
+priv fn world_slug_of(entry_key: str) -> Option<str> {
+    // Normalize separators and match maps/<slug>/world.vwrld_c or maps/<slug>.vwrld_c.
+    let norm = std.text.lower(entry_key.replace("\\", "/"))
+    while norm.starts_with("/") { norm = norm[1..].clone() }
+    if !norm.starts_with("maps/") { return .None }
+    let rest = norm[5..].clone()
+    if rest.ends_with("/world.vwrld_c") {
+        let slug = rest[..rest.len() - 14].clone()
+        if !slug.contains("/") && !slug.is_empty() { return .Some(slug) }
+        return .None
+    }
+    if rest.ends_with(".vwrld_c") {
+        let slug = rest[..rest.len() - 8].clone()
+        if !slug.contains("/") && !slug.is_empty() { return .Some(slug) }
+    }
+    .None
+}
+
+/// extract_map_slug_from_keys picks the compiled world map slug from VPK virtual paths.
+pub fn extract_map_slug_from_keys(keys: [str], source_name: str) -> str fails { CustomMapError } {
+    // Collect unique compiled world slugs from the VPK directory entries.
+    let slugs: Vec<str> = []
+    for key in keys {
+        if world_slug_of(key) is .Some(slug) {
+            if !slugs.any({ seen => seen == slug }) { slugs.push(slug) }
+        }
+    }
+    if slugs.is_empty() {
+        fail map_err("$source_name does not contain a compiled Source 2 world (maps/<name>/world.vwrld_c).")
+    }
+
+    // Prefer the archive stem when multiple worlds exist, else the first sorted slug.
+    if slugs.len() == 1 { return validate_custom_map_name(slugs[0])? }
+    let lower_name = std.text.lower(source_name)
+    let stem = if lower_name.ends_with("_dir.vpk") {
+        lower_name[..lower_name.len() - 8].clone()
+    } else if lower_name.ends_with(".vpk") {
+        lower_name[..lower_name.len() - 4].clone()
+    } else { lower_name }
+    if slugs.any({ seen => seen == stem }) { return validate_custom_map_name(stem)? }
+    slugs.sort()
+    validate_custom_map_name(slugs[0])?
+}
+
+/// scan_policy_evidence screens VPK entry paths using mod_policy rules plus traversal/root checks.
+priv fn scan_policy_evidence(pack_name: str, entry_keys: [str]) -> Vec<str> {
+    let evidence: Vec<str> = []
+    for key in entry_keys {
+        let norm = key.replace("\\", "/")
+        let raw_parts: Vec<str> = []
+        for part in std.text.split(norm, "/") {
+            if !part.is_empty() { raw_parts.push(part.clone()) }
+        }
+        if raw_parts.is_empty() { continue }
+        if raw_parts.any({ part => part == "." || part == ".." }) {
+            if evidence.len() < dolly_core.runtime.env.MAX_EVIDENCE {
+                evidence.push("$pack_name: unsafe relative path ($key)")
+            }
+            continue
+        }
+        if raw_parts.len() < 2 {
+            if evidence.len() < dolly_core.runtime.env.MAX_EVIDENCE {
+                evidence.push("$pack_name: root-level override ($key)")
+            }
+            continue
+        }
+        if dolly_core.runtime.env.denial_reason(norm) is .Some(reason) {
+            if evidence.len() < dolly_core.runtime.env.MAX_EVIDENCE {
+                evidence.push("$pack_name: $reason ($key)")
+            }
+        }
+    }
+    evidence
+}
+
+/// inspect_custom_map_entries validates a custom map VPK from its parsed directory entries and shards.
+pub fn inspect_custom_map_entries(
+    source_path: str,
+    entry_keys: [str],
+    archive_indices: [u16],
+    available_shards: [str],
+    allow_mod_overrides: bool = false,
+) -> CustomMapSpec fails { CustomMapError } {
+    // Validate the selected source filename before inspecting entries.
+    if source_path.is_empty() { fail map_err("Choose a custom .vpk map file first.") }
+    let base_name = file_basename(source_path)
+    let lower_name = std.text.lower(base_name)
+    if !lower_name.ends_with(".vpk") {
+        fail map_err("Custom map must be a .vpk file: $base_name")
+    }
+    if shard_suffix(base_name).is_some() {
+        fail map_err("Select the matching *_dir.vpk directory file instead of archive shard $base_name.")
+    }
+
+    // Apply mod policy screening across all VPK virtual paths.
+    let evidence = scan_policy_evidence(base_name, entry_keys)
+    if !evidence.is_empty() && !allow_mod_overrides {
+        let detail = if evidence.len() >= 2 { "${evidence[0]}; ${evidence[1]}" } else { evidence[0].clone() }
+        fail CustomMapError {
+            message: "Custom map $base_name overrides restricted game content ($detail). Enable mixed mod overrides if you trust this pack.",
+            is_policy_denial: true,
+            evidence,
+        }
+    }
+
+    // Extract the compiled map slug and validate Format A vs Format B shard completeness.
+    let map_name = extract_map_slug_from_keys(entry_keys, base_name)?
+    let is_dir_pack = lower_name.ends_with("_dir.vpk")
+    let format_kind: CustomMapFormat = if is_dir_pack { .AssetPack } else { .MapVpk }
+    let shards: Vec<str> = []
+    if is_dir_pack {
+        for idx in archive_indices {
+            if idx == 0x7FFF { continue }
+            let want = format_shard_code(idx)
+            let found = available_shards.any({ shard => shard_suffix(shard) == .Some(want.clone()) })
+            if !found {
+                fail map_err("$base_name references missing archive shard(s): _${want}.vpk")
+            }
+        }
+        for shard in available_shards {
+            if shard_suffix(shard).is_some() { shards.push(shard.clone()) }
+        }
+        shards.sort()
+    } else if archive_indices.any({ idx => idx != 0x7FFF }) {
+        fail map_err("$base_name references external archive shards; rename or package it as <name>_dir.vpk beside its <name>_000.vpk shard files.")
+    }
+
+    // Compute weather collision compatibility note.
+    let (weather_ok, weather_note) = weather_note_for_map_name(map_name)
+    if format_kind == .AssetPack && weather_ok {
+        weather_ok = false
+        weather_note = "Multi-archive asset pack maps (pak05_dir.vpk) load normally without baked weather collisions."
+    }
+    CustomMapSpec {
+        map_name,
+        source_path: source_path.clone(),
+        format_kind,
+        shard_names: shards,
+        weather_supported: weather_ok,
+        weather_note,
+        mod_evidence: evidence,
+    }
+}
+
+/// format_shard_code formats an archive shard index as a zero-padded 3-digit string.
+priv fn format_shard_code(idx: u16) -> str {
+    let raw = "$idx"
+    if raw.len() == 1 { return "00$raw" }
+    if raw.len() == 2 { return "0$raw" }
+    raw
+}
+
+/// planned_staged_files returns the validated overlay-relative files staged for spec.
+pub fn planned_staged_files(spec: CustomMapSpec) -> Vec<str> fails { CustomMapError } {
+    match spec.format_kind {
+        .MapVpk => {
+            let rel = "cvar_unlocker/maps/${spec.map_name}.vpk"
+            if !validate_staged_custom_map_relpath(rel) {
+                fail map_err("Refused invalid staged map path: $rel")
+            }
+            [rel]
+        },
+        .AssetPack => {
+            let staged: Vec<str> = ["cvar_unlocker/${CUSTOM_MAP_PAK_PREFIX}_dir.vpk"]
+            for shard in spec.shard_names {
+                let .Some(code) = shard_suffix(shard) else {
+                    fail map_err("Invalid shard filename: $shard")
+                }
+                let rel = "cvar_unlocker/${CUSTOM_MAP_PAK_PREFIX}_$code.vpk"
+                if !validate_staged_custom_map_relpath(rel) {
+                    fail map_err("Refused invalid staged shard path: $rel")
+                }
+                staged.push(rel)
+            }
+            staged.sort()
+            staged
+        },
+    }
+}
+
+/// placeholder_paks_needed returns empty pakNN_dir.vpk slots needed so Source 2 reaches pak05.
+pub fn placeholder_paks_needed(native_dll_present: bool) -> Vec<str> {
+    if native_dll_present {
+        ["pak03_dir.vpk", "pak04_dir.vpk"]
+    } else {
+        ["pak01_dir.vpk", "pak02_dir.vpk", "pak03_dir.vpk", "pak04_dir.vpk"]
+    }
+}

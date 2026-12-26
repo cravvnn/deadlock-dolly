@@ -1,0 +1,119 @@
+namespace dolly_bridge
+
+/// SideChannel is the state of a memory of its own that holds the path guides or their preview.
+/// The game finds it by the name of the session's memory with `.viewer` or `.viewer.preview` at the end.
+/// While a channel is closed, a message that shows nothing does not touch the memory, so the host can create it at the first other one.
+@derive(Eq)
+pub struct SideChannel {
+    /// label names the channel in messages.
+    priv label: str,
+    /// is_open is true once the memory was cleared for its first message.
+    priv is_open: bool = false,
+    /// is_closed is true after the session ended, when the host may have freed the memory.
+    priv is_closed: bool = false,
+    /// sequence is the even sequence of the last message.
+    priv sequence: u32 = 0,
+    /// is_shown is true while the last message draws something.
+    priv is_shown: bool = false,
+    /// problem says why the last message was not sent, or is empty.
+    priv problem: str = "",
+}
+
+/// new_viewer_channel creates the channel for the path guides.
+pub fn new_viewer_channel() -> SideChannel { SideChannel { label: "Path viewer" } }
+
+/// new_preview_channel creates the channel for the preview of a dragged curve.
+pub fn new_preview_channel() -> SideChannel { SideChannel { label: "Path preview" } }
+
+/// is_open reports whether the host has to keep the memory.
+pub fn SideChannel.is_open(channel: SideChannel) -> bool { channel.is_open }
+
+/// sequence returns the sequence of the last message.
+pub fn SideChannel.sequence(channel: SideChannel) -> u32 { channel.sequence }
+
+/// is_shown reports whether the game draws something.
+pub fn SideChannel.is_shown(channel: SideChannel) -> bool { channel.is_shown }
+
+/// problem returns why the last message was not sent, or empty text.
+pub fn SideChannel.problem(channel: SideChannel) -> str { channel.problem.clone() }
+
+/// write_side_message writes a message whose sequence is already in it.
+priv fn write_side_message<M: SharedMemory>(mut channel: SideChannel, mut memory: M, message: [u8]) {
+    let sequence = word_at(message, 8)
+    let _ = write_block(mut memory, 0, message, sequence - 1)
+    channel.sequence = sequence
+    channel.is_shown = word_at(message, 16) != 0
+}
+
+/// send_side_message sends a message, opening the channel when it is the first one that shows something.
+priv fn send_side_message<M: SharedMemory>(mut channel: SideChannel, mut memory: M, message: [u8]) fails { BridgeError } {
+    if channel.is_closed { fail refused("Native camera session is closed") }
+    if !channel.is_open {
+        // Nothing has to be hidden before the first message.
+        if word_at(message, 16) == 0 { return }
+        if memory.mapped_size() != VIEWER_BYTES { fail refused("${channel.label} mapping has an unexpected size") }
+        memory.copy_in(0, zeros_of(VIEWER_BYTES))
+        channel.is_open = true
+    }
+    write_side_message(mut channel, mut memory, message)
+}
+
+/// zeros_of returns this many zero bytes.
+priv fn zeros_of(count: u64) -> Vec<u8> { Vec.zeroed_u8(count) }
+
+/// finish_side_message notes the result of a message and says whether it was sent.
+/// After a wrong message the channel sends `clearing`, so that the game does not keep drawing something old.
+priv fn finish_side_message<M: SharedMemory>(mut channel: SideChannel, mut memory: M, problem: str, clearing: [u8]) -> bool {
+    channel.problem = problem.clone()
+    if problem.is_empty() { return true }
+    if channel.is_open { write_side_message(mut channel, mut memory, clearing) }
+    false
+}
+
+/// send_visualization draws a shot's guides, or hides them without a shot. It says whether it could.
+/// The channel sets the sequence in the options.
+pub fn SideChannel.send_visualization<M: SharedMemory>(
+    mut channel: SideChannel, mut memory: M, shot: Option<ViewerShot>, options: ViewerOptions,
+) -> bool fails { BridgeError } {
+    let sequence = next_even_sequence(channel.sequence)
+    let problem = try {
+        let numbered = ViewerOptions { sequence, ..options }
+        let message = if shot is .Some(known) { pack_visualization(known, numbered)? } else { hide_visualization(numbered)? }
+        send_side_message(mut channel, mut memory, message)?
+        ""
+    } catch { BridgeError { message } => message.clone() }
+    finish_side_message(mut channel, mut memory, problem, hide_visualization(ViewerOptions { sequence })?)
+}
+
+/// send_preview shows guides while a curve is dragged, as `pack_preview` describes. It says whether it could.
+pub fn SideChannel.send_preview<M: SharedMemory>(
+    mut channel: SideChannel, mut memory: M, gesture: Option<PreviewGesture>, guides: Option<Vec<u8>>,
+) -> bool fails { BridgeError } {
+    let sequence = next_even_sequence(channel.sequence)
+    let problem = try {
+        let message = pack_preview(sequence, gesture, guides)?
+        send_side_message(mut channel, mut memory, message)?
+        ""
+    } catch { BridgeError { message } => message.clone() }
+    finish_side_message(mut channel, mut memory, problem, pack_preview(sequence, .None, .None)?)
+}
+
+/// close_side_channel clears the memory, leaving only a message.
+priv fn close_side_channel<M: SharedMemory>(mut channel: SideChannel, mut memory: M, message: [u8]) {
+    // Everything after the message becomes zero.
+    channel.is_closed = true
+    if !channel.is_open { return }
+    let whole = message.to_vec()
+    whole.resize_u8(VIEWER_BYTES, 0)
+    let _ = write_block(mut memory, 0, whole, next_even_sequence(channel.sequence) - 1)
+    channel.is_open = false
+    channel.is_shown = false
+}
+
+/// close_visualization clears the memory of the path guides. The host can free it afterwards.
+pub fn SideChannel.close_visualization<M: SharedMemory>(mut channel: SideChannel, mut memory: M) { close_side_channel(mut channel, mut memory, zeros_of(12)) }
+
+/// close_preview clears the memory of the preview. The host can free it afterwards.
+pub fn SideChannel.close_preview<M: SharedMemory>(mut channel: SideChannel, mut memory: M) fails { BridgeError } {
+    close_side_channel(mut channel, mut memory, pack_preview(next_even_sequence(channel.sequence), .None, .None)?)
+}

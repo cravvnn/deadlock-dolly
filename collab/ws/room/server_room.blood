@@ -1,0 +1,261 @@
+namespace dolly_collab
+
+/// RoomEffect is something that a room wants done with the connections of its peers.
+@derive(Eq, Show)
+pub enum RoomEffect {
+    /// Send sends one text message to every listed connection.
+    Send {
+        /// connections holds the receivers.
+        connections: Vec<u64>,
+        /// text is the message.
+        text: str,
+    },
+    /// Close says goodbye on a connection. The room has already forgotten it.
+    Close {
+        /// connection is the connection.
+        connection: u64,
+        /// code is the status of the close frame.
+        code: CloseCode,
+        /// reason explains it.
+        reason: str,
+    },
+}
+
+/// Newcomer is a connection that has not said hello.
+priv struct Newcomer {
+    /// connection is its number.
+    connection: u64,
+    /// entropy holds the random bytes that salt the passcode if the newcomer creates the room.
+    entropy: Vec<u8>,
+    /// bucket limits its messages.
+    bucket: RateBucket,
+    /// give_up_at is when the room stops waiting.
+    give_up_at: f64,
+}
+
+/// ServerPeer is somebody in the room.
+priv struct ServerPeer {
+    /// connection is the number of the peer's connection.
+    connection: u64,
+    /// bucket limits the peer's messages.
+    bucket: RateBucket,
+    /// peer_id is the ID that the room assigned.
+    peer_id: u64,
+    /// name is the name that others see.
+    name: str,
+    /// role is what the peer may do.
+    role: Role,
+    /// color is the peer's color as 0xRRGGBBAA.
+    color: u32,
+    /// selected_uid is the selected object, or zero.
+    selected_uid: u64 = 0,
+    /// dragging_uid is the dragged object, or zero.
+    dragging_uid: u64 = 0,
+    /// follow_peer_id is the peer whose camera this one follows, or zero.
+    follow_peer_id: u64 = 0,
+    /// activity says what the peer is doing.
+    activity: str = "Idle",
+    /// presence is the last presence message when the others have not seen it.
+    presence: Option<str> = .None,
+    /// shown_at is when the others last saw one.
+    shown_at: f64 = LONG_AGO,
+}
+
+/// Passcode is what a room keeps to check a passcode. Both texts are empty in a room without one.
+@derive(Eq)
+priv struct Passcode {
+    /// salt is random hex.
+    salt: str = "",
+    /// digest is the digest of the passcode with the salt.
+    digest: str = "",
+}
+
+/// ServerRoom is the host's side of a room: its members, its document, its locks and its rules.
+/// It works on text messages and does no input or output. After every call the caller takes the effects and carries them out in order.
+pub struct ServerRoom {
+    /// code is the bare room code.
+    priv code: str,
+    /// limits holds the numbers that the room enforces.
+    priv limits: RoomLimits,
+    /// document is the state that every replica follows.
+    priv document: CollabDocument,
+    /// state_bytes is the size of the document.
+    priv state_bytes: u64 = 0,
+    /// locks holds the locks of the peers.
+    priv locks: SoftLockTable,
+    /// shown_locks pairs each locked object with its owner as the peers last saw them.
+    priv shown_locks: Vec<(u64, u64)> = [],
+    /// map is the map that the host plays on, or empty.
+    priv map: str = "",
+    /// default_role is the role that new peers get.
+    priv default_role: Role = .Editor,
+    /// passcode is what the room keeps to check a passcode.
+    priv passcode: Passcode,
+    /// next_peer_id is the ID of the next peer.
+    priv next_peer_id: u64 = 1,
+    /// is_created says that a host has created the room and its state still counts.
+    priv is_created: bool = false,
+    /// forget_at is when an empty room forgets its state, or none while somebody is in it.
+    priv forget_at: Option<f64> = .None,
+    /// newcomers holds the connections that have not said hello, oldest first.
+    priv newcomers: Vec<Newcomer> = [],
+    /// peers holds everybody in the room, by ID.
+    priv peers: Vec<ServerPeer> = [],
+    /// effects holds what the caller has to do, oldest first.
+    priv effects: Vec<RoomEffect> = [],
+}
+
+/// new returns a room that nobody has created yet.
+pub fn ServerRoom.new(code: str, limits: RoomLimits) -> ServerRoom {
+    let locks = SoftLockTable.new(limits.lock_ttl_ms)
+    ServerRoom { code: code.clone(), limits: limits.clone(), document: CollabDocument.new(), locks: move locks, passcode: Passcode {} }
+}
+
+/// take_effects returns what the caller has to do, in order.
+pub fn ServerRoom.take_effects(mut room: ServerRoom) -> Vec<RoomEffect> { std.mem.take(mut room.effects) }
+
+/// is_unused reports whether nothing would be lost with the room.
+pub fn ServerRoom.is_unused(room: ServerRoom) -> bool { !room.is_created && room.peers.is_empty() && room.newcomers.is_empty() }
+
+/// connections returns the number of connections, including those that have not said hello.
+pub fn ServerRoom.connections(room: ServerRoom) -> u64 { room.peers.len() + room.newcomers.len() }
+
+/// add lets a connection say hello. The random bytes salt the passcode if it creates the room.
+pub fn ServerRoom.add(mut room: ServerRoom, connection: u64, entropy: [u8], now: Moment) requires entropy.len() == SALT_BYTES {
+    room.newcomers.push(Newcomer {
+        connection, entropy: entropy.to_vec(),
+        bucket: RateBucket { tokens: room.limits.burst, at: now.seconds },
+        give_up_at: now.seconds + room.limits.hello_timeout_s,
+    })
+}
+
+/// evict_newcomer drops the oldest connection that has not said hello, so that silent ones cannot keep others out.
+pub fn ServerRoom.evict_newcomer(mut room: ServerRoom) {
+    if room.newcomers.try_remove(0) is .Some(oldest) { close_connection(mut room, oldest.connection, .Policy, "hello timeout") }
+}
+
+/// peer_at returns the position of the peer on a connection.
+priv fn peer_at(room: ServerRoom, connection: u64) -> Option<u64> { room.peers.find_index { peer => peer.connection == connection } }
+
+/// peer_with_id returns the position of the peer with an ID.
+priv fn peer_with_id(room: ServerRoom, peer_id: u64) -> Option<u64> { room.peers.find_index { peer => peer.peer_id == peer_id } }
+
+/// send_to sends a message to one connection.
+priv fn send_to(mut room: ServerRoom, connection: u64, text: str) { room.effects.push(.Send { connections: [connection], text: text.clone() }) }
+
+/// send_all sends a message to everybody in the room, or to everybody but one connection.
+priv fn send_all(mut room: ServerRoom, text: str, except: Option<u64>) {
+    let connections = [peer.connection for peer in room.peers if except != .Some(peer.connection)]
+    if !connections.is_empty() { room.effects.push(.Send { connections: move connections, text: text.clone() }) }
+}
+
+/// close_connection says goodbye on a connection.
+priv fn close_connection(mut room: ServerRoom, connection: u64, code: CloseCode, reason: str) {
+    room.effects.push(.Close { connection, code, reason: reason.clone() })
+}
+
+/// refuse answers a request with an error.
+priv fn refuse(mut room: ServerRoom, connection: u64, code: ErrorCode, message: str) { refuse_about(mut room, connection, code, message, "") }
+
+/// refuse_about answers a request with an error that carries more members, given as JSON with a comma before each.
+priv fn refuse_about(mut room: ServerRoom, connection: u64, code: ErrorCode, message: str, members: str) {
+    send_to(mut room, connection, "{\"t\":\"err\",\"code\":\"${code.name()}\",\"msg\":${quoted(message)}$members}")
+}
+
+/// refuse_binary answers a binary message, which the protocol does not have.
+pub fn ServerRoom.refuse_binary(mut room: ServerRoom, connection: u64) { refuse(mut room, connection, .BadFrame, "Binary frames are not supported") }
+
+/// receive takes one text message from a connection. The hasher checks passcodes.
+pub fn ServerRoom.receive<H: PasscodeHasher>(mut room: ServerRoom, connection: u64, text: str, hasher: H, now: Moment) {
+    // The bare word keeps the connection alive and costs nothing.
+    if text == "ping" {
+        send_to(mut room, connection, "pong")
+        return
+    }
+    if !pay(mut room, connection, now) { return }
+
+    // A message that is too large ends the connection, because its sender ignores the limits.
+    let decoded = try decode_message(text)
+    match move decoded {
+        .Err(error) => {
+            refuse(mut room, connection, error.code, error.message)
+            if error.code == .TooLarge { expel(mut room, connection, .TooBig, "too_large", now) }
+        },
+        .Ok(message) => dispatch(mut room, connection, message, hasher, now),
+    }
+}
+
+/// pay takes a token for a message and reports whether the room reads it. A peer that never slows down is disconnected.
+priv fn pay(mut room: ServerRoom, connection: u64, now: Moment) -> bool {
+    // Newcomers and peers have buckets of their own.
+    let newcomer = room.newcomers.find_index { newcomer => newcomer.connection == connection }
+    let peer = peer_at(room, connection)
+    let dropped: u64 = 0
+    if newcomer is .Some(at) {
+        take_token(mut room.newcomers[at].bucket, room.limits, now.seconds)
+        dropped = room.newcomers[at].bucket.dropped
+    } else if peer is .Some(at) {
+        take_token(mut room.peers[at].bucket, room.limits, now.seconds)
+        dropped = room.peers[at].bucket.dropped
+    } else { return false }
+
+    // One warning is enough.
+    if dropped == 1 { refuse(mut room, connection, .RateLimited, "Too many messages; slow down") }
+    if dropped >= room.limits.max_dropped { expel(mut room, connection, .RateLimited, "rate_limited", now) }
+    dropped == 0
+}
+
+/// dispatch hands a message to its handler.
+priv fn dispatch<H: PasscodeHasher>(mut room: ServerRoom, connection: u64, message: std.json.Value, hasher: H, now: Moment) {
+    // Anybody may ping and say hello.
+    let name = text_field(message, "t", MAX_NAME_CHARS, "")
+    let kind = MessageType.from_name(name)
+    let peer = peer_at(room, connection)
+    if kind == .Some(.Ping) {
+        answer_ping(mut room, connection, message)
+        return
+    }
+    if kind == .Some(.Hello) {
+        if peer.is_some() { refuse(mut room, connection, .AlreadyJoined, "Already joined") } else { take_hello(mut room, connection, message, hasher, now) }
+        return
+    }
+
+    // The rest is for peers, and some of it for the host.
+    let .Some(at) = peer else {
+        refuse(mut room, connection, .NotJoined, "Send hello first")
+        return
+    }
+    if kind is .Some(known) {
+        if known.is_host_only() && room.peers[at].role != .Host {
+            refuse(mut room, connection, .NotHost, "Only the host can do that")
+            return
+        }
+    }
+    match kind {
+        .Some(.Op) => take_ops(mut room, at, message, now),
+        .Some(.SnapshotPush) => take_push(mut room, at, message, now),
+        .Some(.Presence) => take_presence(mut room, at, message, now),
+        .Some(.Lock) => take_lock(mut room, at, message, now),
+        .Some(.Role) => take_role(mut room, at, message, now),
+        .Some(.Workshop) => take_workshop(mut room, at, message, now),
+        .Some(.Kick) => take_kick(mut room, at, message, now),
+        .Some(.Summon) => take_summon(mut room, at, message),
+        _ => refuse(mut room, connection, .BadRequest, "Unknown frame type: $name"),
+    }
+}
+
+/// answer_ping returns the stamp of a ping. The answers keep the order of the requests, so the peer knows that those before the ping are done.
+priv fn answer_ping(mut room: ServerRoom, connection: u64, message: std.json.Value) {
+    let stamp = "null"
+    if json_field(message, "ts") is .Some(member) {
+        let encoded = try encode_json(member, .Inserted)
+        match move encoded {
+            .Ok(text) => stamp = move text,
+            .Err(error) => {
+                refuse(mut room, connection, error.code, error.message)
+                return
+            },
+        }
+    }
+    send_to(mut room, connection, "{\"t\":\"pong\",\"ts\":$stamp}")
+}

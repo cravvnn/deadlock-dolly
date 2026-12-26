@@ -1,0 +1,71 @@
+namespace dolly_camera
+
+/// AttachedViewStart is a request to begin a shot with a camera attached to a player.
+@derive(Copy)
+pub struct AttachedViewStart {
+    /// leaves_follow asks the editor to enter free flight before it captures the camera.
+    pub leaves_follow: bool,
+    /// pauses_replay asks the editor to pause the replay before capturing the camera.
+    pub pauses_replay: bool = false,
+    /// open_bone_picker opens the bone picker immediately after attaching when true.
+    pub open_bone_picker: bool = false,
+    /// bridge identifies the game connection the request belongs to.
+    priv bridge: u64,
+}
+
+/// attached_view_status returns the guidance message shown after starting an attached view.
+pub fn attached_view_status(open_bone_picker: bool) -> str {
+    if open_bone_picker { return "Bone Picker ready." }
+    "Bone target selected. Choose Eyes, Weapon, or Bone Picker, then click Attach here."
+}
+
+/// CapturedView is the game camera at the replay's current tick.
+pub struct CapturedView {
+    /// key is the captured camera.
+    pub key: Keyframe,
+    /// tick is the replay tick, when the game reports one.
+    pub tick: Option<u64>,
+}
+
+/// start_attached_view begins an attached camera for a shot without keys.
+/// The editor then captures the view and passes it to `finish`.
+pub fn start_attached_view(shot: Shot, host: PickerHost, open_bone_picker: bool = false) -> AttachedViewStart fails { CameraError } {
+    if host.busy || host.playing || !shot.keyframes.is_empty() { fail invalid("Finish the current operation before starting a bone camera.") }
+    let .Some(bridge) = host.bridge else { fail invalid("Bone cameras require a connected Native replay.") }
+    if !host.can_attach { fail invalid("Bone cameras require a connected Native replay.") }
+    AttachedViewStart { leaves_follow: host.is_following, pauses_replay: !host.paused, open_bone_picker, bridge }
+}
+
+/// finish returns the shot with the captured view as its only key, attached by `attach` and starting at the captured tick.
+/// `is_unchanged` reports whether the editor still holds the shot that the request started from.
+pub fn AttachedViewStart.finish(
+    start: AttachedViewStart, shot: Shot, is_unchanged: bool, host: PickerHost, view_: CapturedView, tick_rate: f64, attach: (mut Keyframe) -> (),
+) -> Shot fails { CameraError } {
+    // The capture must have a tick and belong to this shot and game.
+    let .Some(tick) = view_.tick else { fail invalid("The replay start tick is unavailable. Retry while paused.") }
+    if !is_unchanged || host.bridge != .Some(start.bridge) { fail invalid("The replay or shot changed while starting the bone camera.") }
+
+    // Build the shot around the attached key.
+    let key = view_.key.clone()
+    attach(mut key)
+    let next = shot.clone()
+    next.keyframes = [move key]
+    next.start_tick = tick
+    next.tick_rate = tick_rate
+    next.validate()?
+    next
+}
+
+/// timed_attachment returns a shot with one attached camera extended to last `duration` seconds.
+pub fn timed_attachment(shot: Shot, duration: f64) -> Shot fails { CameraError } {
+    // Check the camera and the duration.
+    if shot.keyframes.len() != 1 || shot.keyframes[0].source is .Free { fail invalid("Choose a single attached camera first.") }
+    if !(duration >= 0.1 && duration <= 120.0) { fail invalid("Choose a bone camera duration between 0.1 and 120 replay seconds.") }
+
+    // Hold the same view from zero to the end.
+    let next = shot.clone()
+    next.keyframes[0].time = 0.0
+    next.keyframes.push(Keyframe { time: duration, ..next.keyframes[0].clone() })
+    next.validate()?
+    next
+}

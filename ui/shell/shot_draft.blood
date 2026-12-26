@@ -1,0 +1,72 @@
+namespace dolly_ui.shell
+
+/// ShotKey is a camera key as the shot commands see it. V is the rest of the view, and A is what the camera is attached to.
+@derive(Eq)
+pub struct ShotKey<V, A> {
+    /// time is the time in seconds.
+    pub time: f64,
+    /// view is the rest of the view, such as the position and the zoom. The commands only carry it along.
+    pub view: V,
+    /// attached is what the camera follows, or none for a free camera.
+    pub attached: Option<A> = .None,
+    /// aspect is the aspect ratio.
+    pub aspect: f64,
+    /// curves are the pitch, yaw and roll that replace the captured angles.
+    pub curves: [Option<f64>; 3] = NO_CURVES,
+    /// tangents are the tangents of each camera channel, in the order of the shot file.
+    pub tangents: [dolly_ui.curve.Tangent; 8] = AUTO_TANGENTS,
+    /// ease is how the camera moves to the next key, or none to follow the shot.
+    pub ease: Option<dolly_ui.curve.CurveEase> = .None,
+    /// source_blend is how many seconds the camera takes to change what it follows.
+    pub source_blend: f64 = 0.0,
+}
+
+/// NO_CURVES keeps the captured angles.
+pub const NO_CURVES: [Option<f64>; 3] = [.None, .None, .None]
+
+/// AUTO_TANGENTS works out every speed from the keys around.
+pub const AUTO_TANGENTS: [dolly_ui.curve.Tangent; 8] = [.Auto, .Auto, .Auto, .Auto, .Auto, .Auto, .Auto, .Auto]
+
+/// SettingValue is the value of an animated setting of the game.
+@derive(Eq)
+pub enum SettingValue {
+    /// Number is a single number.
+    Number(f64),
+    /// Numbers is a list, such as a color.
+    Numbers(Vec<f64>),
+}
+
+/// SettingKey is a value at a time.
+@derive(Eq)
+pub struct SettingKey {
+    /// time is the time in seconds.
+    pub time: f64,
+    /// value is the value from this time on.
+    pub value: SettingValue,
+}
+
+/// SettingTrack animates a setting of the game.
+@derive(Eq)
+pub struct SettingTrack {
+    /// name is the name of the setting.
+    pub name: str,
+    /// keys are the values.
+    pub keys: Vec<SettingKey> = [],
+}
+
+/// ShotDraft is a copy of a shot that a command changed. The app checks a draft that has cameras before it replaces the shot.
+@derive(Eq)
+pub struct ShotDraft<V, A> {
+    /// keys are the camera keys.
+    pub keys: Vec<ShotKey<V, A>> = [],
+    /// tracks are the animated settings.
+    pub tracks: Vec<SettingTrack> = [],
+    /// start_tick is the replay tick at time zero.
+    pub start_tick: i64 = 0,
+    /// tick_rate is the number of replay ticks in a second.
+    pub tick_rate: f64 = 64.0,
+    /// interpolation is how the camera moves between keys that have no ease.
+    pub interpolation: dolly_ui.curve.Interpolation = dolly_ui.curve.Interpolation.Spline,
+    /// has_cuts says whether the shot cuts between several cameras.
+    pub has_cuts: bool = false,
+}

@@ -1,0 +1,45 @@
+namespace dolly_bridge
+
+/// KEPT_SAMPLES is how many reports a history keeps, which is two minutes of them.
+priv const KEPT_SAMPLES: u64 = 120
+
+/// Sample is a report with the time when Dolly first saw it.
+@derive(Eq)
+pub struct Sample<T> {
+    /// seconds is the time of the host's clock, not of the game's frame.
+    pub seconds: f64,
+    /// report is what the game reported.
+    pub report: T,
+}
+
+/// ReportHistory keeps the newest reports, at most one for each second, for the diagnostics.
+@derive(Eq)
+pub struct ReportHistory<T> {
+    /// samples holds the reports from the oldest to the newest.
+    pub samples: Vec<Sample<T>>,
+    /// problem says why the last report could not be read, or is empty. The older ones stay.
+    pub problem: str,
+    /// sampled_at is when Dolly last looked.
+    priv sampled_at: Option<f64>,
+    /// last_id identifies the newest report, so that the same one is not kept twice.
+    priv last_id: Option<u64>,
+}
+
+/// new_history creates an empty history.
+priv fn new_history<T>() -> ReportHistory<T> { ReportHistory { samples: [], problem: "", sampled_at: .None, last_id: .None } }
+
+/// start_sample reports whether it is time to look again, and notes that Dolly does.
+priv fn start_sample<T>(mut history: ReportHistory<T>, now: f64, is_forced: bool) -> bool {
+    let is_recent = if history.sampled_at is .Some(before) { now - before < 1.0 } else { false }
+    if is_recent && !is_forced { return false }
+    history.sampled_at = .Some(now)
+    true
+}
+
+/// keep_sample adds a report and forgets the oldest one when there are too many.
+priv fn keep_sample<T>(mut history: ReportHistory<T>, now: f64, id: u64, move report: T) {
+    if history.last_id == .Some(id) { return }
+    history.last_id = .Some(id)
+    if history.samples.len() == KEPT_SAMPLES { let _ = try history.samples.remove(0) }
+    history.samples.push(Sample { seconds: now, report: move report })
+}
