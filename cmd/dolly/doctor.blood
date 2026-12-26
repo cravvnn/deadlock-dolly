@@ -1,6 +1,10 @@
 namespace dolly
 
-/// format_doctor reports version, environment checks and wired workspace packages.
+/// WIRED_MODULES lists all 11 workspace modules linked into the desktop binary.
+pub const WIRED_MODULES: str =
+    "dolly_app, dolly_host, dolly_ui, dolly_anim, dolly_bridge, dolly_camera, dolly_collab, dolly_common, dolly_core, dolly_media, dolly_replay"
+
+/// format_doctor reports version, environment checks, live capabilities, and all wired workspace modules.
 pub fn format_doctor(env: [(str, str)], now: str) -> str needs { std.sys.Fs } {
     // Check working directory and home resolution.
     let cwd = current_cwd()
@@ -15,8 +19,9 @@ pub fn format_doctor(env: [(str, str)], now: str) -> str needs { std.sys.Fs } {
         "cwd: $cwd_line",
         "home: $home_line",
         "relay_default: ${dolly_collab.DEFAULT_RELAY_URL}",
-        "modules: dolly_core, dolly_camera, dolly_collab, dolly_replay",
-        "render_mode: offline (shot and output validation; game launch disabled)",
+        "modules: $WIRED_MODULES",
+        "caps: Clock, Env, Fs, Net, Process, Stdio",
+        "render_mode: live (dolly_host.core, dolly_host.media, dolly_host.replay, dolly_host.bridge)",
         "status: ok",
     ]
     "${std.text.join(lines, "\n")}\n"

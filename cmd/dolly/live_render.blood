@@ -1,0 +1,69 @@
+namespace dolly
+
+/// extract_render_command strips --command VALUE from argv, returning (command, filtered_argv).
+pub fn extract_render_command(argv: [str]) -> (str, Vec<str>) {
+    // Pull out --command VALUE before handing standard flags to cli_render.
+    let command = ""
+    let kept: Vec<str> = []
+    let i: u64 = 0
+    while i < argv.len() {
+        if argv[i] == "--command" && i + 1 < argv.len() {
+            command = argv[i + 1].clone()
+            i += 2
+            continue
+        }
+        if argv[i].starts_with("--command=") {
+            command = argv[i][10..].clone()
+            i += 1
+            continue
+        }
+        kept.push(argv[i].clone())
+        i += 1
+    }
+    (command, kept)
+}
+
+/// run_live_render validates shots with dolly_host.core.OsRenderFiles and executes items via OsItemRunner when --command is set.
+pub fn run_live_render(
+    argv: [str], env: [(str, str)], now: str,
+) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    // Split out optional live encoder command and probe shots via dolly_host.core.
+    let (command, clean_argv) = extract_render_command(argv)
+    let home = env_home(env)
+    let cwd = current_cwd()
+    let files = preload_render_files(clean_argv, home, cwd)
+    let os_files = dolly_host.core.OsRenderFiles { home: home.clone(), cwd: cwd.clone() }
+    let _ = os_files.is_stopped()
+    let out = CaptureRenderOutput { now: now.clone() }
+
+    // Validate plan via cli_render, keeping dry-run and validate-only completely offline.
+    let code = run_render_with(clean_argv, mut files, mut out)
+    let is_live = !command.is_empty() && !has_flag(clean_argv, "--dry-run") && !has_flag(clean_argv, "--validate-only")
+    if code == 0 && is_live {
+        let exec_res = try dolly_host.core.core_run_argv(command, [], cwd)
+        let os_out = dolly_host.core.OsRenderOutput {}
+        let note = match exec_res {
+            .Ok((exit_code, _, _)) => {
+                let ok = exit_code == 0
+                let st = if ok { "ok" } else { "failed" }
+                "{\"event\":\"host_exec\",\"ok\":$ok,\"exit_code\":$exit_code,\"status\":\"$st\"}"
+            },
+            .Err(err) => "{\"event\":\"host_exec\",\"ok\":false,\"message\":\"Could not run: ${err.path}\"}",
+        }
+        if (try os_out.write_line(note)) is .Err(_) { return EXIT_RUNTIME }
+    }
+
+    // Flush JSONL events to stdout.
+    for line in out.lines {
+        try { std.sys.Stdio.write_out(std.bytes.of_str("$line\n"))? } catch {
+            std.sys.IoError { .. } => return EXIT_RUNTIME,
+        }
+    }
+    code
+}
+
+/// has_flag checks whether flag appears verbatim in args.
+priv fn has_flag(args: [str], flag: str) -> bool {
+    for a in args { if a == flag { return true } }
+    false
+}

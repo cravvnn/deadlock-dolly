@@ -1,0 +1,49 @@
+namespace dolly
+
+test "parse_gui_invocation routes empty args and gui subcommand without a display server" {
+    let empty: Vec<str> = []
+    assert parse_gui_invocation(empty) == .Some(GuiRequest { shot_path: "" })
+    assert parse_gui_invocation(["gui"]) == .Some(GuiRequest { shot_path: "" })
+    assert parse_gui_invocation(["gui", "/tmp/intro.dolly.json"]) == .Some(GuiRequest { shot_path: "/tmp/intro.dolly.json" })
+    assert parse_gui_invocation(["--help"]).is_none()
+    assert parse_gui_invocation(["doctor"]).is_none()
+    assert parse_gui_invocation(["render", "--dry-run"]).is_none()
+    assert is_replay_serve_invocation(["replay", "serve", "/tmp/a.dem"])
+    assert !is_replay_serve_invocation(["replay", "info", "/tmp/a.dem"])
+}
+
+test "extract_render_command pulls live encoder executable from argv" {
+    let (cmd1, rest1) = extract_render_command(["render", "--command", "/bin/echo", "--dry-run"])
+    assert cmd1 == "/bin/echo" && rest1 == ["render", "--dry-run"]
+    let (cmd2, rest2) = extract_render_command(["render", "--command=/bin/true", "-s", "a.json"])
+    assert cmd2 == "/bin/true" && rest2 == ["render", "-s", "a.json"]
+}
+
+test "export-stage, bridge status, and bridge recover execute real dolly_host paths" {
+    provide { std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemEnv } {
+        let tmp = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+        let dir = std.path.join(tmp, "dolly_cmd_live_${std.sys.Clock.now()}")
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+
+        // export-stage writes a real USDA file atomically through OsStageExportFs.
+        let shot_path = std.path.join(dir, "shot.json")
+        let usda_path = std.path.join(dir, "stage.usda")
+        let shot_json = r#"{"name":"Stage Live","tick_rate":64,"keyframes":[
+            {"time":0,"position":[0,0,10],"pitch":0,"yaw":0,"fov":90},
+            {"time":1,"position":[10,0,10],"pitch":0,"yaw":0,"fov":90}
+        ]}"#
+        std.sys.Fs.write_atomic(shot_path, std.bytes.of_str(shot_json))?
+        let stage_out = format_export_stage(shot_path, usda_path, false)?
+        assert stage_out.contains("wrote:") && std.sys.Fs.read_text(usda_path)?.contains("#usda 1.0")
+
+        // bridge status opens a real shared-memory block file and reports wire blocks.
+        let shm_path = std.path.join(dir, "bridge.shm")
+        let status = format_bridge_status(shm_path)?
+        assert status.contains("pfx03:") && status.contains("odof1:")
+
+        // bridge recover scans journaled recovery sessions via LauncherHost.
+        let rec = format_bridge_recover(dir, "")?
+        assert rec.contains("sessions: 0")
+    }
+}

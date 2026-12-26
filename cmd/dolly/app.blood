@@ -24,8 +24,24 @@ pub enum Action {
     Inspect,
     /// ExportCamera converts a bundle, camera track, or shot to USD, AE JSX, or track JSON.
     ExportCamera,
+    /// Gui opens the native GPU desktop studio window.
+    Gui,
     /// ReplayInfo reads a Source 2 demo file and prints its header and packet index summary.
     ReplayInfo,
+    /// ReplayServe runs the live JSONL replay stream server over stdio.
+    ReplayServe,
+    /// ReplayRepair repairs an incomplete Source 2 demo file using dolly_host.replay.
+    ReplayRepair,
+    /// BridgeStatus inspects a shared-memory bridge block file.
+    BridgeStatus,
+    /// BridgeRecover lists journaled gameinfo.gi recovery sessions.
+    BridgeRecover,
+    /// ExportStage writes a stage USDA scene atomically via dolly_host.media.
+    ExportStage,
+    /// Pack builds a deterministic shot bundle ZIP archive.
+    Pack,
+    /// Unpack extracts a shot bundle ZIP archive into a directory.
+    Unpack,
     /// Doctor checks the runtime environment and wired modules.
     Doctor,
     /// Version prints the version.
@@ -48,10 +64,16 @@ pub fn build_app() -> blood_cli.App<Action> {
     app.suggest = true
     app.slice_separator = ""
 
-    // Register top level commands.
+    // Register desktop, render, inspect, and export commands.
+    app.command(.{ name: "gui", usage: "open the native GPU desktop studio", args_usage: "[SHOT.dolly.json]", action: .Some(.Gui) })
     app.command(render_command())
     app.command(inspect_command())
     app.command(export_camera_command())
+    app.command(export_stage_command())
+
+    // Register bundle and utility commands.
+    app.command(pack_command())
+    app.command(unpack_command())
     app.command(.{ name: "doctor", usage: "check the environment and wired modules", action: .Some(.Doctor) })
     app.command(.{ name: "version", usage: "print the version", action: .Some(.Version) })
 
@@ -62,6 +84,24 @@ pub fn build_app() -> blood_cli.App<Action> {
             flags: [
                 .{ name: "json", value: .Bool(false), usage: "print JSON output" },
                 .{ name: "no-index", value: .Bool(false), usage: "read only the header without scanning packets" },
+            ],
+        })
+        replay.command(.{
+            name: "serve", usage: "serve live replay stream JSONL over stdio", args_usage: "FILE.dem [RING_PATH]", action: .Some(.ReplayServe),
+        })
+        replay.command(.{
+            name: "repair", usage: "repair a Source 2 demo file without overwriting", args_usage: "SRC.dem DST.dem", action: .Some(.ReplayRepair),
+        })
+    }
+    app.group(.{ name: "bridge", usage: "native bridge tools" }) { bridge =>
+        bridge.command(.{
+            name: "status", usage: "inspect a shared-memory bridge block file", args_usage: "SHM_PATH", action: .Some(.BridgeStatus),
+        })
+        bridge.command(.{
+            name: "recover", usage: "inspect journaled gameinfo.gi recovery sessions", action: .Some(.BridgeRecover),
+            flags: [
+                .{ name: "app-dir", value: .Path(""), usage: "Dolly app directory" },
+                .{ name: "game-dir", value: .Path(""), usage: "Deadlock installation directory" },
             ],
         })
     }
@@ -109,9 +149,28 @@ priv fn render_command() -> blood_cli.Command<Action> {
             .{ name: "passes", value: .String("color"), usage: "passes separated by commas" },
             .{ name: "validate-only", value: .Bool(false), usage: "check the inputs and stop" },
             .{ name: "dry-run", value: .Bool(false), usage: "check the inputs and list the planned work" },
+            .{ name: "command", value: .String(""), usage: "live capture/encode command executable" },
             .{ name: "stop-on-error", value: .Bool(false), usage: "stop after the first failed item" },
         ],
     }
+}
+
+/// export_stage_command describes the stage USDA export command.
+priv fn export_stage_command() -> blood_cli.Command<Action> {
+    .{
+        name: "export-stage", usage: "export a shot as a stage USDA scene", args_usage: "SHOT.json OUTPUT.usda", action: .Some(.ExportStage),
+        flags: [.{ name: "overwrite", value: .Bool(false), usage: "allow replacing an existing USDA file" }],
+    }
+}
+
+/// pack_command describes the shot bundle pack command.
+priv fn pack_command() -> blood_cli.Command<Action> {
+    .{ name: "pack", usage: "pack a shot file into a deterministic ZIP bundle", args_usage: "SHOT.json OUT.zip", action: .Some(.Pack) }
+}
+
+/// unpack_command describes the shot bundle unpack command.
+priv fn unpack_command() -> blood_cli.Command<Action> {
+    .{ name: "unpack", usage: "unpack a shot bundle ZIP archive into a directory", args_usage: "ARCHIVE.zip OUT_DIR", action: .Some(.Unpack) }
 }
 
 /// inspect_command describes the shot inspection command.
@@ -167,7 +226,7 @@ pub fn is_render_invocation(argv: [str]) -> bool {
 }
 
 /// run_with_fs answers any command line including filesystem-backed commands.
-pub fn run_with_fs(args: [str], env: [(str, str)], now: str) -> blood_cli.Report needs { std.sys.Fs } {
+priv fn run_with_fs(args: [str], env: [(str, str)], now: str) -> blood_cli.Report needs { std.sys.Fs } {
     // Handle invalid command lines with usage exit code.
     let argv = normalize_args(args)
     let app = build_app()
@@ -212,6 +271,58 @@ priv fn perform_pure(action: Action, context: blood_cli.Context, mut out: str) f
     }
 }
 
+/// run_with_host answers any command line using live OS Fs and Process capabilities.
+pub fn run_with_host(args: [str], env: [(str, str)], now: str) -> blood_cli.Report needs { std.sys.Fs, std.sys.Process } {
+    // Handle invalid command lines with usage exit code.
+    let argv = normalize_args(args)
+    let app = build_app()
+    if blood_cli.resolve(app, argv, env) is .Invalid { error, .. } {
+        let report = blood_cli.run(app, argv, env) { _, _ => .Ok(()) }
+        if report.code != 1 && error.code() != 1 { report.code = EXIT_USAGE }
+        return report
+    }
+
+    // Dispatch non-process actions via run_with_fs and handle pack/unpack with Process.
+    if !is_bundle_invocation(argv) { return run_with_fs(args, env, now) }
+    let out: str = ""
+    let report = blood_cli.run(app, argv, env) { action, context => try perform_host(action, context, env, now, mut out) }
+    if !out.is_empty() { report.stdout = out }
+    report
+}
+
+/// perform_host runs commands requiring Fs and Process capabilities.
+priv fn perform_host(
+    action: Action, context: blood_cli.Context, env: [(str, str)], now: str, mut out: str,
+) needs { std.sys.Fs, std.sys.Process } fails { blood_cli.ExitError } {
+    match action {
+        .Pack => {
+            let args = take_two_args(context)?
+            out.push(format_pack(args.0, args.1)?)
+        },
+        .Unpack => {
+            let args = take_two_args(context)?
+            out.push(format_unpack(args.0, args.1)?)
+        },
+        _ => perform_fs(action, context, env, now, mut out)?,
+    }
+}
+
+/// is_bundle_invocation reports whether argv targets pack or unpack.
+priv fn is_bundle_invocation(argv: [str]) -> bool {
+    !argv.is_empty() && (argv[0] == "pack" || argv[0] == "unpack")
+}
+
+/// take_two_args requires exactly two positional arguments.
+priv fn take_two_args(context: blood_cli.Context) -> (str, str) fails { blood_cli.ExitError } {
+    // Validate argument count and copy both positional arguments.
+    let args = context.args()
+    if args.len() < 2 { fail blood_cli.ExitError { code: EXIT_USAGE, message: "Missing required argument." } }
+    if args.len() > 2 { fail blood_cli.ExitError { code: EXIT_USAGE, message: "Too many arguments." } }
+    let a = if args.get_view(0) is .Some(v) { v.to_owned() } else { "" }
+    let b = if args.get_view(1) is .Some(v) { v.to_owned() } else { "" }
+    (a, b)
+}
+
 /// perform_fs runs every command including filesystem-backed subcommands.
 priv fn perform_fs(
     action: Action, context: blood_cli.Context, env: [(str, str)], now: str, mut out: str,
@@ -220,6 +331,24 @@ priv fn perform_fs(
         .Inspect => run_inspect(context, mut out)?,
         .ExportCamera => run_export_camera_cmd(context, mut out)?,
         .ReplayInfo => run_replay_info(context, mut out)?,
+        .ReplayRepair => {
+            let args = take_two_args(context)?
+            out.push(format_replay_repair(args.0, args.1)?)
+        },
+        .BridgeStatus => out.push(format_bridge_status(take_args(context, 1)?)?),
+        .BridgeRecover => {
+            let app_dir = context.string("app-dir")
+            let resolved_app = if app_dir.is_empty() { dolly_host.HostConfig.default_for(env_home(env)).app_dir } else { app_dir }
+            out.push(format_bridge_recover(resolved_app, context.string("game-dir"))?)
+        },
+        .ExportStage => {
+            let args = take_two_args(context)?
+            out.push(format_export_stage(args.0, args.1, context.bool("overwrite"))?)
+        },
+        .Pack => fail blood_cli.ExitError { code: EXIT_RUNTIME, message: "Use run_with_host for pack." },
+        .Unpack => fail blood_cli.ExitError { code: EXIT_RUNTIME, message: "Use run_with_host for unpack." },
+        .ReplayServe => fail blood_cli.ExitError { code: EXIT_RUNTIME, message: "Use dolly replay serve via main." },
+        .Gui => fail blood_cli.ExitError { code: EXIT_RUNTIME, message: "Use dolly gui via main." },
         .Doctor => {
             take_args(context, 0)?
             out.push(format_doctor(env, now))

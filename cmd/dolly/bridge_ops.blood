@@ -1,0 +1,50 @@
+namespace dolly
+
+/// SHM_MIN_BYTES covers DLYCAM01, DLYEDIT1, DLYCON01, DLYPFX03, and DLYODOF1 blocks.
+priv const SHM_MIN_BYTES: u64 = dolly_host.bridge.OFFSET_ODOF1 + dolly_host.bridge.SIZE_ODOF1
+
+/// format_bridge_status opens shm_path via dolly_host.bridge and summarizes optics and DOF wire blocks.
+pub fn format_bridge_status(shm_path: str) -> str needs { std.sys.Fs } fails { blood_cli.ExitError } {
+    // Open the real shared-memory block file and verify mapping state.
+    let owner = try { dolly_host.bridge.open_shm_block(shm_path, SHM_MIN_BYTES)? } catch {
+        std.sys.IoError { path, .. } => fail runtime_err("Could not open bridge shared memory: $path"),
+    }
+    let mem = dolly_host.bridge.ShmBlockMemory {
+        path: owner.memory.path.clone(), byte_len: owner.memory.byte_len,
+        handle: owner.memory.handle, is_fallback: owner.memory.is_fallback,
+        fallback_bytes: owner.memory.fallback_bytes.clone(),
+    }
+    defer { let _ = (try dolly_host.bridge.ShmOwner.close(move owner)).ok() }
+
+    // Decode optional PFX03 and ODOF1 seqlock blocks.
+    let pfx_state = match (try dolly_host.bridge.read_pfx03(mut mem)) {
+        .Ok(.Some(_)) => "present",
+        .Ok(.None) => "empty",
+        .Err(_) => "invalid",
+    }
+    let odof_state = match (try dolly_host.bridge.read_odof1(mut mem)) {
+        .Ok(.Some(_)) => "present",
+        .Ok(.None) => "empty",
+        .Err(_) => "invalid",
+    }
+    let mode = if mem.is_fallback { "fallback_fs" } else { "mmap_rw" }
+    "shm_path: $shm_path\nbyte_len: ${mem.byte_len}\nmode: $mode\npfx03: $pfx_state\nodof1: $odof_state\n"
+}
+
+/// format_bridge_recover inspects journaled gameinfo.gi recovery sessions via dolly_host.bridge.LauncherHost.
+pub fn format_bridge_recover(app_dir: str, game_dir: str) -> str needs { std.sys.Fs } fails { blood_cli.ExitError } {
+    // Query persisted session directories from LauncherHost.
+    let host = dolly_host.bridge.new_launcher_host(app_dir, game_dir)
+    let reply = host.handle_recovery(.ListSessions)
+    let out = "app_dir: $app_dir\n"
+    if !game_dir.is_empty() { out.push("game_dir: $game_dir\n") }
+    match reply {
+        .Paths(dirs) => {
+            out.push("sessions: ${dirs.len()}\n")
+            for dir in dirs { out.push("session: $dir\n") }
+            out
+        },
+        .Failed(detail) => fail runtime_err("Recovery scan failed: $detail"),
+        _ => "${out}sessions: 0\n",
+    }
+}
