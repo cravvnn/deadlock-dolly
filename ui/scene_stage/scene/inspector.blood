@@ -13,6 +13,10 @@ pub enum ObjectKind {
     Plume,
     /// FogVolume is a localized volumetric fog volume.
     FogVolume,
+    /// CustomMesh is an imported .glb or .obj mesh asset.
+    CustomMesh,
+    /// Text3D is an extruded 3D text mesh placed in the scene.
+    Text3D,
 }
 
 /// PlacedObject holds the complete pure state of one object in the Scene list.
@@ -60,6 +64,18 @@ pub struct PlacedObject {
     pub natural_falloff: bool = false,
     /// attached_bone names an optional target bone for hero/prop attachment.
     pub attached_bone: str = "",
+    /// mount_target_uid is the actor or object uid this light is mounted onto, or 0 for free.
+    pub mount_target_uid: u64 = 0,
+    /// text3d_content holds the string displayed when kind is Text3D.
+    pub text3d_content: str = "",
+    /// text3d_font names the font preset when kind is Text3D.
+    pub text3d_font: str = "Segoe UI",
+    /// text3d_size sets glyph height in Source units (1..512).
+    pub text3d_size: f64 = 24.0,
+    /// text3d_extrude sets extrusion depth in Source units (0..128).
+    pub text3d_extrude: f64 = 4.0,
+    /// text3d_bevel sets bevel size in Source units (0..16).
+    pub text3d_bevel: f64 = 0.5,
 }
 
 /// InspectorRow summarizes one placed object in the Placed objects table.
@@ -159,6 +175,8 @@ pub fn object_kind_label(obj: PlacedObject) -> str {
         .Light => light_label_for_type(obj.light_type),
         .Plume => PLUME_LABEL,
         .FogVolume => "Fog",
+        .CustomMesh => "Mesh",
+        .Text3D => "3D Text",
         .Hero => "Hero",
         .Prop => "Prop",
     }

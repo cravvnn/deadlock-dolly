@@ -2,7 +2,7 @@
 namespace dolly_app
 
 /// APP_VERSION is the version label displayed beneath the sidebar wordmark.
-pub const APP_VERSION: str = "v0.9.23-beta"
+pub const APP_VERSION: str = "v0.9.28-beta"
 
 /// SceneTab chooses between Objects & Lights, Stage & Rig, and Collab on the Scene page.
 @derive(Copy, Eq)
@@ -258,6 +258,42 @@ pub enum DollyMsg {
     ExportDiscard,
     /// ExportOpenScreenshot opens the Screenshot Card dialog.
     ExportOpenScreenshot,
+    /// ExportCycleTiledPreset cycles Window / 4K / 8K / 16K tiled still output.
+    ExportCycleTiledPreset,
+    /// ExportCycleOpticalSamples cycles 1x / 16x / 32x / 64x true-lens optical still samples.
+    ExportCycleOpticalSamples,
+    /// RenderQueueToggleDrawer expands or collapses the Render Queue drawer.
+    RenderQueueToggleDrawer,
+    /// RenderQueueAddCurrent enqueues the active shot with current export settings.
+    RenderQueueAddCurrent,
+    /// RenderQueueStart begins or resumes the render queue.
+    RenderQueueStart,
+    /// RenderQueuePause pauses the render queue after the active shot.
+    RenderQueuePause,
+    /// RenderQueueRetryFailed resets all failed queue items back to Pending.
+    RenderQueueRetryFailed,
+    /// RenderQueueCancelAll cancels all pending and running queue items.
+    RenderQueueCancelAll,
+    /// RenderQueueMoveUp moves a queue item one slot earlier.
+    RenderQueueMoveUp(str),
+    /// RenderQueueMoveDown moves a queue item one slot later.
+    RenderQueueMoveDown(str),
+    /// RenderQueueSkip marks a queue item skipped.
+    RenderQueueSkip(str),
+    /// RenderQueueRetry resets a single queue item back to Pending.
+    RenderQueueRetry(str),
+    /// RenderQueueRemove removes a queue item from the drawer list.
+    RenderQueueRemove(str),
+    /// RenderQueueSelect selects a queue item by id.
+    RenderQueueSelect(Option<str>),
+    /// SceneAddCustomMesh places a sample custom GLB/OBJ mesh into the scene.
+    SceneAddCustomMesh,
+    /// SceneAddText3D places a 3D text object into the scene.
+    SceneAddText3D,
+    /// SceneToggleLightMount binds or clears a light mount target on the selected object.
+    SceneToggleLightMount,
+    /// SceneResetFacePins resets all 14 face gizmo pins to zero.
+    SceneResetFacePins,
     /// ToolsSelectTab switches between Studio, Sound, and Face tabs.
     ToolsSelectTab(ToolsTab),
     /// ToolsToggleIndex toggles background replay indexing.
@@ -372,6 +408,8 @@ pub struct DollyAppState {
     pub profiles: dolly_ui.app.dialogs.GraphicsProfilesView = dolly_ui.app.dialogs.GraphicsProfilesView {},
     /// screenshot owns the Screenshot card preconditions state.
     pub screenshot: dolly_ui.app.dialogs.ScreenshotCardState = dolly_ui.app.dialogs.ScreenshotCardState { is_ready: true },
+    /// render_queue owns the Kara Render Queue drawer view-model and reducer state.
+    pub render_queue: dolly_ui.render_queue.RenderQueueState = dolly_ui.render_queue.RenderQueueState {},
     /// active_dialog holds the currently displayed modal dialog, if any.
     pub active_dialog: ActiveDialog = .None,
     /// scene_tab selects Objects, Stage, or Collab on the Scene page.

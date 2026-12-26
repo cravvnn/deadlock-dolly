@@ -1,0 +1,294 @@
+/// Linear float32 RGB image math, Lanczos-3 downsampling, sRGB encoding, and AO band stitching.
+namespace dolly_media.tiled_still
+
+/// PNG_SIG is the 8-byte PNG file signature.
+priv const PNG_SIG: [u8; 8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
+
+/// LinearRgbImage stores packed row-major linear RGB f32 pixels (length == width * height * 3).
+@derive(Eq)
+pub struct LinearRgbImage {
+    /// width is the pixel count per row.
+    pub width: u64,
+    /// height is the row count.
+    pub height: u64,
+    /// data stores interleaved R, G, B linear float32 samples.
+    pub data: Vec<f32>,
+}
+
+/// new creates a zero-filled linear RGB image.
+pub fn LinearRgbImage.new(width: u64, height: u64) -> LinearRgbImage {
+    LinearRgbImage { width, height, data: Vec.filled(width * height * 3, 0.0f32) }
+}
+
+/// solid creates a uniform-color linear RGB image (useful for tests and blank tiles).
+pub fn LinearRgbImage.solid(width: u64, height: u64, r: f32, g: f32, b: f32) -> LinearRgbImage {
+    let data: Vec<f32> = Vec.with_capacity(width * height * 3)
+    for _ in 0..width * height {
+        data.push(r)
+        data.push(g)
+        data.push(b)
+    }
+    LinearRgbImage { width, height, data }
+}
+
+/// sinc computes normalized sin(pi * x) / (pi * x) with sinc(0) == 1.
+priv fn sinc(x: f64) -> f64 {
+    if std.f64.abs(x) < 0.00000001 { return 1.0 }
+    let px = std.f64.PI * x
+    std.f64.sin(px) / px
+}
+
+/// lanczos3_weights computes normalized 7-tap Lanczos-3 2x downsample weights for offsets -3..+3.
+pub fn lanczos3_weights() -> Vec<f64> {
+    // Compute normalized 7-tap Lanczos-3 weights for 2x downsampling.
+    let raw: Vec<f64> = []
+    let sum: f64 = 0.0
+    for i in 0..7 {
+        let off = (i.to_i64() - 3).to_f64() + 0.5
+        let x = off * 0.5
+        let w = if std.f64.abs(x) < 3.0 { sinc(x) * sinc(x / 3.0) } else { 0.0 }
+        raw.push(w)
+        sum += w
+    }
+    if std.f64.abs(sum) < 0.000000001 { return raw }
+    [w / sum for w in raw]
+}
+
+/// lanczos3_downsample_2x performs separable Lanczos-3 2x downsampling in linear float32 light.
+pub fn lanczos3_downsample_2x(src: LinearRgbImage) -> LinearRgbImage {
+    // Prepare output dimensions and Lanczos-3 weights.
+    if src.width == 0 || src.height == 0 { return LinearRgbImage.new(0, 0) }
+    let out_w = std.num.max(1, src.width / 2)
+    let out_h = std.num.max(1, src.height / 2)
+    let wk = lanczos3_weights()
+
+    // Horizontal pass.
+    let horiz: Vec<f64> = Vec.filled(src.height * out_w * 3, 0.0)
+    let max_x = (src.width - 1).to_i64()
+    for y in 0..src.height {
+        let row_in = y * src.width * 3
+        let row_out = y * out_w * 3
+        for ox in 0..out_w {
+            let r: f64 = 0.0
+            let g: f64 = 0.0
+            let b: f64 = 0.0
+            let base = (ox * 2).to_i64()
+            for k in 0..7 {
+                let cx = std.num.clamp(base + k.to_i64() - 3, 0, max_x).to_u64()
+                let p = row_in + cx * 3
+                let w = wk[k]
+                r += src.data[p].to_f64() * w
+                g += src.data[p + 1].to_f64() * w
+                b += src.data[p + 2].to_f64() * w
+            }
+            let d = row_out + ox * 3
+            horiz[d] = r
+            horiz[d + 1] = g
+            horiz[d + 2] = b
+        }
+    }
+
+    // Vertical pass with non-negative clamp.
+    let out = Vec.with_capacity(out_h * out_w * 3)
+    let max_y = (src.height - 1).to_i64()
+    for oy in 0..out_h {
+        let base = (oy * 2).to_i64()
+        for ox in 0..out_w {
+            let r: f64 = 0.0
+            let g: f64 = 0.0
+            let b: f64 = 0.0
+            for k in 0..7 {
+                let cy = std.num.clamp(base + k.to_i64() - 3, 0, max_y).to_u64()
+                let p = (cy * out_w + ox) * 3
+                let w = wk[k]
+                r += horiz[p] * w
+                g += horiz[p + 1] * w
+                b += horiz[p + 2] * w
+            }
+            out.push(std.num.max(0.0, r).to_f32())
+            out.push(std.num.max(0.0, g).to_f32())
+            out.push(std.num.max(0.0, b).to_f32())
+        }
+    }
+    LinearRgbImage { width: out_w, height: out_h, data: out }
+}
+
+/// tonemap_channel applies the selected ODT curve to one non-negative linear sample.
+priv fn tonemap_channel(v: f64, odt: str) -> f64 {
+    let lin = std.num.max(0.0, v)
+    if odt == "none" || odt == "passthrough" {
+        return std.num.clamp(lin, 0.0, 1.0)
+    }
+    if odt == "aces" {
+        let num = lin * (2.51 * lin + 0.03)
+        let den = lin * (2.43 * lin + 0.59) + 0.14
+        return std.num.clamp(num / den, 0.0, 1.0)
+    }
+    lin / (1.0 + lin)
+}
+
+/// linear_to_srgb_u8 converts one linear [0..1] sample to 8-bit sRGB.
+priv fn linear_to_srgb_u8(mapped: f64) -> u8 {
+    let s = if mapped <= 0.0031308 {
+        mapped * 12.92
+    } else {
+        1.055 * std.f64.pow(std.num.max(mapped, 0.000000000001), 1.0 / 2.4) - 0.055
+    }
+    std.num.clamp(std.f64.round_ties_even(std.num.clamp(s, 0.0, 1.0) * 255.0), 0.0, 255.0).to_u8()
+}
+
+/// srgb_encode_linear converts scene-linear RGB float32 pixels to 8-bit sRGB bytes.
+pub fn srgb_encode_linear(img: LinearRgbImage, odt: str = "reinhard") -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(img.data.len())
+    for i in 0..img.data.len() {
+        out.push(linear_to_srgb_u8(tonemap_channel(img.data[i].to_f64(), odt)))
+    }
+    out
+}
+
+/// srgb_to_linear converts 8-bit sRGB bytes into linear float32 values.
+pub fn srgb_to_linear(u8_rgb: [u8]) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(u8_rgb.len())
+    for b in u8_rgb {
+        let v = b.to_f64() / 255.0
+        let lin = if v <= 0.04045 { v / 12.92 } else { std.f64.pow((v + 0.055) / 1.055, 2.4) }
+        out.push(lin.to_f32())
+    }
+    out
+}
+
+/// cosine_ramp generates a smooth [0..1] half-cosine cross-fade ramp of the given length.
+pub fn cosine_ramp(length: u64) -> Vec<f64> {
+    // Generate smooth half-cosine blend weights across length samples.
+    if length == 0 { return [] }
+    let out: Vec<f64> = Vec.with_capacity(length)
+    let len_f = length.to_f64()
+    for i in 0..length {
+        let t = (i.to_f64() + 0.5) / len_f
+        out.push(0.5 - 0.5 * std.f64.cos(std.f64.PI * t))
+    }
+    out
+}
+
+/// stitch_band_linear stitches one horizontal tile band in linear float32 with AO cosine cross-fade.
+pub fn stitch_band_linear(
+    row_tiles: [(TileSpec, LinearRgbImage)], full_w: u64, band_y0: u64, band_y1: u64,
+) -> LinearRgbImage fails { TiledStillError } {
+    // Allocate single-band linear accumulator and weight buffers.
+    if band_y1 <= band_y0 { return LinearRgbImage.new(full_w, 0) }
+    let band_h = band_y1 - band_y0
+    let count = band_h * full_w
+    let accum: Vec<f64> = Vec.filled(count * 3, 0.0)
+    let weights: Vec<f64> = Vec.filled(count, 0.0)
+
+    // Accumulate each tile into the band with horizontal cosine cross-fade.
+    for entry in row_tiles {
+        let tile = entry.0
+        let img = entry.1
+        if img.width != tile.render_w || img.height != tile.render_h || img.data.len() != img.width * img.height * 3 {
+            fail TiledStillError.DimensionMismatch
+        }
+        let min_x = std.num.max(0, tile.origin_x + MIN_CROP_PX.to_i64()).to_u64()
+        let max_x = std.num.min(full_w.to_i64(), tile.origin_x + tile.render_w.to_i64() - MIN_CROP_PX.to_i64()).to_u64()
+        let use_x0 = std.num.max(min_x, tile.x0.saturating_sub(tile.blend_l))
+        let use_x1 = std.num.min(max_x, tile.x1 + tile.blend_r)
+        if use_x1 <= use_x0 { continue }
+
+        let ramp_l = if tile.blend_l > 0 { cosine_ramp(tile.blend_l * 2) } else { [] }
+        let ramp_r = if tile.blend_r > 0 { cosine_ramp(tile.blend_r * 2) } else { [] }
+
+        for by in 0..band_h {
+            let cy = (band_y0 + by).to_i64()
+            let sy_i = cy - tile.origin_y
+            if sy_i < 0 || sy_i >= tile.render_h.to_i64() { continue }
+            let sy = sy_i.to_u64()
+            for cx in use_x0..use_x1 {
+                let sx_i = cx.to_i64() - tile.origin_x
+                if sx_i < 0 || sx_i >= tile.render_w.to_i64() { continue }
+                let sx = sx_i.to_u64()
+                let wx: f64 = 1.0
+                if tile.blend_l > 0 && cx < tile.x0 + tile.blend_l {
+                    let pos = cx.saturating_sub(tile.x0.saturating_sub(tile.blend_l))
+                    if pos < ramp_l.len() { wx = std.num.min(wx, ramp_l[pos]) }
+                }
+                if tile.blend_r > 0 && cx >= tile.x1.saturating_sub(tile.blend_r) {
+                    let pos = cx.saturating_sub(tile.x1.saturating_sub(tile.blend_r))
+                    let rev = ramp_r.len().saturating_sub(1 + pos)
+                    if pos < ramp_r.len() { wx = std.num.min(wx, ramp_r[rev]) }
+                }
+                let src_p = (sy * img.width + sx) * 3
+                let dst_i = by * full_w + cx
+                let dst_p = dst_i * 3
+                accum[dst_p] += img.data[src_p].to_f64() * wx
+                accum[dst_p + 1] += img.data[src_p + 1].to_f64() * wx
+                accum[dst_p + 2] += img.data[src_p + 2].to_f64() * wx
+                weights[dst_i] += wx
+            }
+        }
+    }
+
+    // Normalize accumulated RGB pixels by total blend weight.
+    let out: Vec<f32> = Vec.with_capacity(count * 3)
+    for i in 0..count {
+        let denom = std.num.max(weights[i], 0.000001)
+        let p = i * 3
+        out.push((accum[p] / denom).to_f32())
+        out.push((accum[p + 1] / denom).to_f32())
+        out.push((accum[p + 2] / denom).to_f32())
+    }
+    LinearRgbImage { width: full_w, height: band_h, data: out }
+}
+
+/// accumulate_linear_frames averages N equal-sized linear RGB frames into one HDR image.
+pub fn accumulate_linear_frames(frames: [LinearRgbImage]) -> LinearRgbImage fails { TiledStillError } {
+    // Validate matching frame dimensions and sum in float64 precision.
+    if frames.len() == 0 { fail TiledStillError.EmptyFrames }
+    let w = frames[0].width
+    let h = frames[0].height
+    let n_elem = w * h * 3
+    let accum: Vec<f64> = Vec.filled(n_elem, 0.0)
+    for frame in frames {
+        if frame.width != w || frame.height != h || frame.data.len() != n_elem {
+            fail TiledStillError.DimensionMismatch
+        }
+        for i in 0..n_elem { accum[i] += frame.data[i].to_f64() }
+    }
+    let inv = 1.0 / frames.len().to_f64()
+    LinearRgbImage { width: w, height: h, data: [(v * inv).to_f32() for v in accum] }
+}
+
+/// encode_rgb_png encodes width x height packed 8-bit RGB bytes into a PNG byte vector.
+pub fn encode_rgb_png(width: u64, height: u64, rgb: [u8]) -> Vec<u8> fails { TiledStillError } {
+    // Validate byte length and pack filter-0 RGB scanlines.
+    if rgb.len() != width * height * 3 { fail TiledStillError.DimensionMismatch }
+    let stride = width * 3
+    let rows = std.bytes.Bytes.with_capacity((stride + 1) * height)
+    for y in 0..height {
+        rows.push_byte(0)
+        rows.push_bytes(rgb[y * stride..(y + 1) * stride])
+    }
+
+    // Write PNG signature, IHDR, compressed IDAT, and IEND chunks.
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(PNG_SIG)
+    let ihdr = std.bytes.Bytes.new()
+    ihdr.push_u32_be(width.to_u32())
+    ihdr.push_u32_be(height.to_u32())
+    ihdr.push_bytes([8, 2, 0, 0, 0])
+
+    // Append IHDR, IDAT, and IEND chunks.
+    push_png_chunk(mut out, "IHDR", std.bytes.Bytes.into_vec(move ihdr))
+    push_png_chunk(mut out, "IDAT", std.compress.deflate.deflate_zlib_level(rows, 4))
+    push_png_chunk(mut out, "IEND", [])
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// push_png_chunk appends a CRC-protected PNG chunk to out.
+priv fn push_png_chunk(mut out: std.bytes.Bytes, kind: str, content: [u8]) {
+    // Append chunk length, tag, payload, and CRC32.
+    let name = std.bytes.of_str(kind)
+    out.push_u32_be(content.len().to_u32())
+    out.push_bytes(name)
+    out.push_bytes(content)
+    out.push_u32_be(std.hash.crc32_from(std.hash.crc32(name), content))
+}

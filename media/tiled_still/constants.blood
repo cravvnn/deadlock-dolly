@@ -1,0 +1,230 @@
+/// Constants, tile specifications, and error types for zero-relaunch off-axis tiled stills.
+namespace dolly_media.tiled_still
+
+/// MAX_TILED_DIMENSION is the maximum allowed width or height in pixels for a tiled still.
+pub const MAX_TILED_DIMENSION: u64 = 16384
+
+/// MIN_TILED_WIDTH is the minimum allowed target or window width in pixels.
+pub const MIN_TILED_WIDTH: u64 = 320
+
+/// MIN_TILED_HEIGHT is the minimum allowed target or window height in pixels.
+pub const MIN_TILED_HEIGHT: u64 = 200
+
+/// MIN_CROP_PX is the minimum border crop in pixels for standard 1x tiled captures.
+pub const MIN_CROP_PX: u64 = 2
+
+/// LANCZOS3_CROP_PX is the minimum border crop in pixels when 2x Lanczos-3 SSAA is enabled.
+pub const LANCZOS3_CROP_PX: u64 = 4
+
+/// DEFAULT_APRON_PX is the default guard-band apron around each tile when AO overlap is off.
+pub const DEFAULT_APRON_PX: u64 = 64
+
+/// AO_OVERLAP_PX is the guard-band apron requested when screen-space AO overlap blending is active.
+pub const AO_OVERLAP_PX: u64 = 320
+
+/// OPTICAL_STILL_SAMPLES lists the supported sample counts for true-lens optical HDR stills.
+pub const OPTICAL_STILL_SAMPLES: [u64; 4] = [1, 16, 32, 64]
+
+/// TILED_SSAA_MODES lists the supported supersampling modes for tiled stills.
+pub const TILED_SSAA_MODES: [u64; 3] = [1, 2, 4]
+
+/// FLAG_ACTIVE marks an active optical still capture configuration.
+pub const FLAG_ACTIVE: u32 = 1 << 0
+/// FLAG_TILED marks an off-axis tiled still capture.
+pub const FLAG_TILED: u32 = 1 << 1
+/// FLAG_OPTICAL_DOF enables physical thin-lens aperture jittering.
+pub const FLAG_OPTICAL_DOF: u32 = 1 << 2
+/// FLAG_SSAA_HALTON enables Halton sub-pixel jittering.
+pub const FLAG_SSAA_HALTON: u32 = 1 << 3
+/// FLAG_SUPPRESS_POST_FX disables view-dependent post effects across tiles.
+pub const FLAG_SUPPRESS_POST_FX: u32 = 1 << 4
+/// FLAG_SUPPRESS_POST_DOF disables screen-space post DOF when optical DOF runs.
+pub const FLAG_SUPPRESS_POST_DOF: u32 = 1 << 5
+/// FLAG_FREEZE_WEATHER locks weather simulation time during accumulation.
+pub const FLAG_FREEZE_WEATHER: u32 = 1 << 6
+/// FLAG_PRESERVE_SHEAR preserves off-axis projection shear terms.
+pub const FLAG_PRESERVE_SHEAR: u32 = 1 << 7
+/// FLAG_EXPOSURE_PINNED pins auto-exposure to the metering frame.
+pub const FLAG_EXPOSURE_PINNED: u32 = 1 << 8
+
+/// TiledStillError reports invalid parameters or I/O failures during tiled still planning or output.
+@derive(Eq)
+pub enum TiledStillError {
+    /// InvalidResolution means target or window dimensions fall outside supported bounds.
+    InvalidResolution,
+    /// InvalidSsaa means the requested SSAA mode is not 1, 2, or 4.
+    InvalidSsaa,
+    /// DegenerateFrustum means a tile projection spans zero width or height.
+    DegenerateFrustum,
+    /// EmptyFrames means no frames were provided for accumulation.
+    EmptyFrames,
+    /// DimensionMismatch means a frame does not match expected dimensions or pixel count.
+    DimensionMismatch,
+    /// InvalidTransition means a capture transaction event is invalid for its current state.
+    InvalidTransition {
+        /// state names the state that rejected the event.
+        state: str,
+    },
+    /// IoFailed means writing a tiled still output or manifest failed.
+    IoFailed {
+        /// path is the file that could not be written.
+        path: str,
+    },
+}
+
+/// message returns a plain-English error description.
+pub fn TiledStillError.message(err: TiledStillError) -> str {
+    match err {
+        .InvalidResolution => "Tiled still resolution must be within 320x200 .. 16384x16384.",
+        .InvalidSsaa => "SSAA mode must be 1, 2, or 4.",
+        .DegenerateFrustum => "Degenerate tile frustum dimensions.",
+        .EmptyFrames => "Cannot accumulate an empty frame list.",
+        .DimensionMismatch => "Sub-frame dimension mismatch during optical still accumulation.",
+        .InvalidTransition { state } => "Invalid tiled still transaction transition from $state.",
+        .IoFailed { path } => "Could not write tiled still output: $path",
+    }
+}
+
+/// TileFrustum holds the exact (scale_x, scale_y, offset_x, offset_y) transform for T_tile * P_full.
+@derive(Copy, Eq)
+pub struct TileFrustum {
+    /// scale_x is the horizontal NDC zoom factor.
+    pub scale_x: f64,
+    /// scale_y is the vertical NDC zoom factor.
+    pub scale_y: f64,
+    /// offset_x is the horizontal off-axis shift.
+    pub offset_x: f64,
+    /// offset_y is the vertical off-axis shift.
+    pub offset_y: f64,
+}
+
+/// TileSpec describes one uniformly sized window-resolution tile in an off-axis still grid.
+@derive(Copy, Eq)
+pub struct TileSpec {
+    /// index is the zero-based row-major tile index.
+    pub index: u64,
+    /// col is the zero-based column index.
+    pub col: u64,
+    /// row is the zero-based row index.
+    pub row: u64,
+    /// cols is the total column count in the grid.
+    pub cols: u64,
+    /// rows is the total row count in the grid.
+    pub rows: u64,
+    /// x0 is the inclusive left edge of the interior rect on the full canvas.
+    pub x0: u64,
+    /// y0 is the inclusive top edge of the interior rect on the full canvas.
+    pub y0: u64,
+    /// x1 is the exclusive right edge of the interior rect on the full canvas.
+    pub x1: u64,
+    /// y1 is the exclusive bottom edge of the interior rect on the full canvas.
+    pub y1: u64,
+    /// pad_l is the rendered guard apron on the left.
+    pub pad_l: u64,
+    /// pad_r is the rendered guard apron on the right.
+    pub pad_r: u64,
+    /// pad_t is the rendered guard apron on the top.
+    pub pad_t: u64,
+    /// pad_b is the rendered guard apron on the bottom.
+    pub pad_b: u64,
+    /// blend_l is the left AO cross-fade overlap width.
+    pub blend_l: u64,
+    /// blend_r is the right AO cross-fade overlap width.
+    pub blend_r: u64,
+    /// blend_t is the top AO cross-fade overlap width.
+    pub blend_t: u64,
+    /// blend_b is the bottom AO cross-fade overlap width.
+    pub blend_b: u64,
+    /// frustum holds the exact off-axis projection transform.
+    pub frustum: TileFrustum,
+    /// origin_x is the signed canvas x origin of the rendered tile.
+    pub origin_x: i64,
+    /// origin_y is the signed canvas y origin of the rendered tile.
+    pub origin_y: i64,
+    /// render_w is the rendered tile width (always equal to window_w).
+    pub render_w: u64,
+    /// render_h is the rendered tile height (always equal to window_h).
+    pub render_h: u64,
+    /// full_w is the full canvas width before SSAA downsample.
+    pub full_w: u64,
+    /// full_h is the full canvas height before SSAA downsample.
+    pub full_h: u64,
+}
+
+/// OpticalTileConfig mirrors the DLYOPT01 payload fields for tiled or true-lens stills.
+@derive(Eq)
+pub struct OpticalTileConfig {
+    /// mode names the optical capture mode ("tiled_still" or "still_optical_hdr").
+    pub mode: str,
+    /// flags stores FLAG_* bitmask values.
+    pub flags: u32,
+    /// optical_samples is the total optical aperture sample count.
+    pub optical_samples: u64,
+    /// ssaa_samples is the supersampling factor (1, 2, or 4).
+    pub ssaa_samples: u64,
+    /// sample_index is the current zero-based sub-frame sample index.
+    pub sample_index: u64,
+    /// sharp_index is the reference sharp sample index.
+    pub sharp_index: u64,
+    /// tile_index is the current zero-based tile index.
+    pub tile_index: u64,
+    /// tile_count is the total tile count.
+    pub tile_count: u64,
+    /// tile_origin_x is the signed tile origin x in full-canvas pixels.
+    pub tile_origin_x: f64,
+    /// tile_origin_y is the signed tile origin y in full-canvas pixels.
+    pub tile_origin_y: f64,
+    /// tile_w is the rendered tile width in pixels.
+    pub tile_w: f64,
+    /// tile_h is the rendered tile height in pixels.
+    pub tile_h: f64,
+    /// full_w is the full canvas width in pixels.
+    pub full_w: f64,
+    /// full_h is the full canvas height in pixels.
+    pub full_h: f64,
+    /// proj_scale_x is the horizontal off-axis frustum scale.
+    pub proj_scale_x: f64,
+    /// proj_scale_y is the vertical off-axis frustum scale.
+    pub proj_scale_y: f64,
+    /// proj_offset_x is the horizontal off-axis frustum offset.
+    pub proj_offset_x: f64,
+    /// proj_offset_y is the vertical off-axis frustum offset.
+    pub proj_offset_y: f64,
+    /// odt_mode is the selected display transform code.
+    pub odt_mode: u32,
+}
+
+/// anti_seam_cvar_names returns the culling invariance CVARs journaled for tiled captures.
+pub fn anti_seam_cvar_names() -> Vec<str> {
+    [
+        "sc_fade_distance_scale_override",
+        "r_size_cull_threshold",
+        "r_size_cull_threshold_fade",
+        "lb_sun_csm_size_cull_threshold_texels",
+        "sc_allow_dithered_lod",
+        "sc_aggregate_gpu_culling",
+        "sc_aggregate_gpu_occlusion_culling",
+        "sc_instanced_mesh_gpu_culling",
+        "sc_instanced_mesh_gpu_occlusion_culling",
+        "sc_mesh_gpu_occlusion_culling",
+        "sc_mesh_gpu_volume_culling",
+    ]
+}
+
+/// anti_seam_cvar_target returns the override value applied during a tiled capture transaction.
+pub fn anti_seam_cvar_target(name: str) -> Option<f64> {
+    match name {
+        "sc_fade_distance_scale_override" => .Some(100.0),
+        "r_size_cull_threshold"
+        | "r_size_cull_threshold_fade"
+        | "lb_sun_csm_size_cull_threshold_texels"
+        | "sc_allow_dithered_lod"
+        | "sc_aggregate_gpu_culling"
+        | "sc_aggregate_gpu_occlusion_culling"
+        | "sc_instanced_mesh_gpu_culling"
+        | "sc_instanced_mesh_gpu_occlusion_culling"
+        | "sc_mesh_gpu_occlusion_culling"
+        | "sc_mesh_gpu_volume_culling" => .Some(0.0),
+        _ => .None,
+    }
+}

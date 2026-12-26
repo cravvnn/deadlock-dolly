@@ -54,6 +54,44 @@ pub struct SceneObject {
     pub kind: SceneKind = .Model,
     /// pose is its own pose as the stage stores it.
     pub pose: std.json.Value = .Null,
+    /// visible reports whether the object is visible in renders.
+    pub visible: bool = true,
+    /// attach_uid is the parent actor uid when mounted or attached, or 0.
+    pub attach_uid: u64 = 0,
+    /// attach_bone is the bone name when attached to a hero skeleton.
+    pub attach_bone: str = "",
+    /// inner_cone is the inner spotlight cone angle in degrees.
+    pub inner_cone: f64 = 0.0,
+    /// softness is the lamp penumbra softness.
+    pub softness: f64 = 0.0,
+    /// radius is the lamp influence radius in Source units.
+    pub radius: f64 = 512.0,
+    /// cast_shadows reports whether a lamp casts shadows.
+    pub cast_shadows: bool = true,
+    /// volumetric_fog reports whether a lamp contributes to volumetric fog.
+    pub volumetric_fog: bool = false,
+    /// natural_falloff reports whether a lamp uses inverse-square falloff.
+    pub natural_falloff: bool = false,
+    /// luminaire_scale scales lamp emitter size.
+    pub luminaire_scale: f64 = 1.0,
+}
+
+/// decimate_actor_positions deduplicates positions onto a 3D Source-unit voxel grid.
+pub fn decimate_actor_positions(positions: [[f64; 3]], cell_u: f64 = 80.0) -> Vec<[f64; 3]> {
+    // Deduplicate onto a 3D Source-unit voxel grid.
+    if positions.len() <= 1 || cell_u <= 0.0 { return [p for p in positions] }
+    let inv = 1.0 / cell_u
+    let seen: Set<(i64, i64, i64)> = Set.new()
+    let out: Vec<[f64; 3]> = []
+    for pos in positions {
+        let key = (
+            std.f64.floor(pos[0] * inv).to_i64(),
+            std.f64.floor(pos[1] * inv).to_i64(),
+            std.f64.floor(pos[2] * inv).to_i64(),
+        )
+        if seen.insert(key) { out.push(pos) }
+    }
+    out
 }
 
 /// size_of returns the size of an object. Zero counts as one.
@@ -77,31 +115,64 @@ priv fn lamp_json(object: SceneObject) -> Option<std.json.Value> {
         .Barn => "AREA",
     }
 
-    // The place.
+    // Map internal lamp enum to lowercase light_type token.
+    let light_type = match kind {
+        .Omni => "omni",
+        .Spot => "spot",
+        .Directional => "directional",
+        .Ortho => "ortho",
+        .Barn => "barn",
+    }
+
+    // Write lamp identity and kind.
     let out = std.json.object()
+    out.push("uid", whole_json(object.uid.to_i64()))
     out.push("name", text_json(object.label()))
     out.push("kind", text_json(blender_kind))
+    out.push("light_type", text_json(light_type))
+
+    // Write world position and Euler orientation.
     out.push("position", numbers_json(object.position))
     out.push("pitch", number_json(object.angles[0]))
     out.push("yaw", number_json(object.angles[1]))
     out.push("roll", number_json(object.angles[2]))
 
     // The light. A strength or a cone of zero counts as the usual one.
+    // Write energy, cone geometry, and radius.
+    let cone = if outer_cone == 0.0 { 42.0 } else { outer_cone }
     out.push("color", numbers_json(color))
     out.push("energy", number_json((if intensity == 0.0 { 100.0 } else { intensity }) * 100.0))
-    out.push("spot_angle_deg", number_json((if outer_cone == 0.0 { 42.0 } else { outer_cone }) * 2.0))
+    out.push("spot_angle_deg", number_json(cone * 2.0))
+    out.push("inner_cone", number_json(object.inner_cone))
+    out.push("outer_cone", number_json(cone))
+    out.push("softness", number_json(object.softness))
+    out.push("radius", number_json(if object.radius == 0.0 { 512.0 } else { object.radius }))
+
+    // Write shadow, fog, falloff, and visibility flags.
+    out.push("cast_shadows", std.json.Value.Bool(object.cast_shadows))
+    out.push("volumetric_fog", std.json.Value.Bool(object.volumetric_fog))
+    out.push("natural_falloff", std.json.Value.Bool(object.natural_falloff))
+    out.push("luminaire_scale", number_json(if object.luminaire_scale == 0.0 { 1.0 } else { object.luminaire_scale }))
+    out.push("visible", std.json.Value.Bool(object.visible))
     .Some(out.finish())
 }
 
 /// model_json returns a character or a thing for Dolly's script. Only a character has a motion.
 priv fn model_json(object: SceneObject, motion: Option<ObjectMotion>, file: str) -> std.json.Value {
     // The model and its place.
+    // Write model identity, placement, and scale.
     let out = std.json.object()
+    out.push("uid", whole_json(object.uid.to_i64()))
     out.push("name", text_json(object.label()))
     out.push("model", text_json(std.text.trim(object.model)))
     out.push("position", numbers_json(object.position))
     out.push("angles", numbers_json(object.angles))
     out.push("scale", numbers_json([size_of(object), size_of(object), size_of(object)]))
+
+    // Write visibility, attachment metadata, and resolved glb path.
+    out.push("visible", std.json.Value.Bool(object.visible))
+    out.push("attach_uid", whole_json(object.attach_uid.to_i64()))
+    out.push("attach_bone", text_json(object.attach_bone))
     out.push("glb_path", text_json(file))
 
     // The movement.

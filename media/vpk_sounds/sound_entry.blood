@@ -9,6 +9,19 @@ priv const SOUND_ENDING: str = ".vsnd_c"
 /// SHORT_WORDS lists the words that a label shows in capitals.
 priv const SHORT_WORDS: [str; 5] = ["vo", "sfx", "ult", "alt", "hp"]
 
+/// VO_SUFFIX_ENDINGS lists voice-over suffixes stripped when formatting hero labels.
+pub const VO_SUFFIX_ENDINGS: [str; 6] = ["3d", "2d", "announcer", "tutorial", "shopkeeper", "idol"]
+
+/// sanitize_control_chars replaces ASCII control characters (0x00..0x1F, 0x7F) with spaces.
+pub fn sanitize_control_chars(text: str) -> str {
+    let out: Vec<u8> = Vec.with_capacity(text.len())
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        out.push(if b < 0x20 || b == 0x7F { ' ' } else { b })
+    }
+    (try std.text.from_utf8(out)).unwrap_or("")
+}
+
 /// SoundCategory is a group of sounds.
 @derive(Copy, Eq)
 pub enum SoundCategory {

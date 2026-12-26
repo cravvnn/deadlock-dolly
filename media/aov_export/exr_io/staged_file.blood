@@ -3,13 +3,20 @@ namespace dolly_media.aov_export.exr_io
 /// STAGING_ATTEMPTS is how many names are tried for the file beside the target.
 priv const STAGING_ATTEMPTS: u64 = 64
 
-/// publish_file replaces a file in one step and creates its folder. A failure leaves an older file whole and removes the new one.
-/// The name of the staged file, such as ".frame_000001.exr.0123abcd.dolly_tmp", fits the longest path that a take's folder leaves room for.
+/// publish_file replaces a file in one step with ordered fsync and creates its folder.
 pub fn publish_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    publish_file_opt(path, bytes, true)?
+}
+
+/// publish_file_opt replaces a file atomically, optionally skipping fsync for batch assembly.
+pub fn publish_file_opt(path: str, bytes: [u8], fsync: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
     // Write a new file beside the target.
     std.sys.Fs.make_dir_all(std.path.parent(path) ?? ".")?
     let (staged, fd) = open_staged(path)?
-    let written = try { std.sys.Fs.write_all(fd, bytes)?; std.sys.Fs.sync(fd, .Ordered)? }
+    let written = try {
+        std.sys.Fs.write_all(fd, bytes)?
+        if fsync { std.sys.Fs.sync(fd, .Ordered)? }
+    }
     let closed = try std.sys.Fs.close(move fd)
 
     // Windows only renames a closed file.

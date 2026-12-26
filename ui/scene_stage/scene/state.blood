@@ -52,6 +52,34 @@ pub enum SceneAction {
     PickFogColor,
     /// BrowseSky opens the custom sky picker.
     BrowseSky,
+    /// AddCustomMesh places an imported GLB/OBJ mesh into the scene.
+    AddCustomMesh {
+        /// name is the display name for the mesh.
+        name: str,
+        /// path is the source .glb or .obj path.
+        path: str,
+    },
+    /// AddText3D places an extruded 3D text object into the scene.
+    AddText3D {
+        /// text is the initial 3D text content.
+        text: str,
+    },
+    /// SetLightMount binds or clears the selected light's mount target uid and bone.
+    SetLightMount {
+        /// target_uid is the actor uid to mount onto, or 0 to unmount.
+        target_uid: u64,
+        /// bone is the optional attachment bone name.
+        bone: str,
+    },
+    /// SetFacePinWeight sets one of the 14 face gizmo pin weights clamped to [0, 1].
+    SetFacePinWeight {
+        /// pin_index is the zero-based pin index (0..13).
+        pin_index: u64,
+        /// weight is the normalized pin strength.
+        weight: f64,
+    },
+    /// ResetFacePins resets all 14 face gizmo pins to zero.
+    ResetFacePins,
 }
 
 /// SceneCommand describes host side effects emitted by ScenePage.dispatch.
@@ -121,6 +149,8 @@ pub struct ScenePage {
     pub selected_index: Option<u64> = .None,
     /// next_uid assigns unique ids to newly added or duplicated objects.
     next_uid: u64 = 1,
+    /// face_pins stores normalized weights for the 14-pin face gizmo rig.
+    pub face_pins: Vec<f64> = Vec.filled(14, 0.0),
     /// last_error holds the latest validation or cap error message.
     pub last_error: str = "",
 }
@@ -394,5 +424,40 @@ pub fn ScenePage.dispatch(mut page: ScenePage, action: SceneAction) -> SceneComm
         },
         .PickFogColor => .OpenFogColorPicker,
         .BrowseSky => .OpenSkyPicker,
+        .AddCustomMesh { name, path } => {
+            let label = if std.text.trim(name) == "" { "Custom mesh" } else { name.clone() }
+            if !add_object(mut page, PlacedObject { uid: 0, name: label, model: path.clone(), kind: .CustomMesh }) {
+                return .None
+            }
+            .SyncObjects
+        },
+        .AddText3D { text } => {
+            let content = if std.text.trim(text) == "" { "DOLLY" } else { text.clone() }
+            if !add_object(mut page, PlacedObject {
+                uid: 0,
+                name: content.clone(),
+                kind: .Text3D,
+                text3d_content: content,
+            }) {
+                return .None
+            }
+            .SyncObjects
+        },
+        .SetLightMount { target_uid, bone } => {
+            let .Some(idx) = page.selected_index else { return .None }
+            page.objects[idx].mount_target_uid = target_uid
+            page.objects[idx].attached_bone = bone.clone()
+            .SyncObjects
+        },
+        .SetFacePinWeight { pin_index, weight } => {
+            if page.face_pins.len() < 14 { page.face_pins = Vec.filled(14, 0.0) }
+            if pin_index >= 14 { return .None }
+            page.face_pins[pin_index] = std.num.clamp(weight, 0.0, 1.0)
+            .SyncObjects
+        },
+        .ResetFacePins => {
+            page.face_pins = Vec.filled(14, 0.0)
+            .SyncObjects
+        },
     }
 }

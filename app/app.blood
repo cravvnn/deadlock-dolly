@@ -290,6 +290,28 @@ priv fn apply_look_scene_msg(mut s: DollyAppState, move msg: DollyMsg) {
         .SceneSelectObject(i) => { let _ = s.scene.dispatch(.SelectObject(.Some(i))) },
         .SceneDuplicateObject => { let _ = s.scene.dispatch(.DuplicateSelected); record_shot_edit(mut s, "dup_obj") },
         .SceneDeleteObject => { let _ = s.scene.dispatch(.DeleteSelected); record_shot_edit(mut s, "del_obj") },
+        .SceneAddCustomMesh => {
+            let _ = s.scene.dispatch(.AddCustomMesh { name: "Custom Mesh", path: "custom/mesh.glb" })
+            record_shot_edit(mut s, "add_custom_mesh")
+        },
+        .SceneAddText3D => {
+            let _ = s.scene.dispatch(.AddText3D { text: "DOLLY" })
+            record_shot_edit(mut s, "add_text3d")
+        },
+        .SceneToggleLightMount => {
+            let cur_mount = match s.scene.selected_object() {
+                .Some(obj) => obj.mount_target_uid,
+                .None => 0,
+            }
+            let next_target: u64 = if cur_mount == 0 { 1 } else { 0 }
+            let next_bone = if next_target == 0 { "" } else { "head" }
+            let _ = s.scene.dispatch(.SetLightMount { target_uid: next_target, bone: next_bone })
+            record_shot_edit(mut s, "toggle_light_mount")
+        },
+        .SceneResetFacePins => {
+            let _ = s.scene.dispatch(.ResetFacePins)
+            record_shot_edit(mut s, "reset_face_pins")
+        },
         .StageSetMap(m) => {
             let setup = dolly_ui.scene_stage.stage.StageSetup { map_id: m.clone(), ..s.stage.setup.clone() }
             let _ = s.stage.dispatch(.UpdateSetup(setup))
@@ -401,6 +423,34 @@ priv fn apply_export_tools_msg(mut s: DollyAppState, move msg: DollyMsg) {
         .ExportFinish => { let _ = s.export.dispatch(.FinishRecording) },
         .ExportDiscard => { let _ = s.export.dispatch(.DiscardRecording) },
         .ExportOpenScreenshot => { s.active_dialog = .Screenshot },
+        .ExportCycleTiledPreset => {
+            s.screenshot.tiled_preset = (s.screenshot.tiled_preset + 1) % 4
+        },
+        .ExportCycleOpticalSamples => {
+            s.screenshot.optical_samples = match s.screenshot.optical_samples {
+                1 => 16,
+                16 => 32,
+                32 => 64,
+                _ => 1,
+            }
+        },
+        .RenderQueueToggleDrawer => { let _ = s.render_queue.dispatch(.ToggleDrawer) },
+        .RenderQueueAddCurrent => {
+            let next_id = "job_${s.render_queue.items.len() + 1}"
+            let shot_name = if s.shot_path == "" { "Active Shot" } else { dolly_ui.pages.path_basename(s.shot_path) }
+            let _ = s.render_queue.dispatch(.AddCurrent { id: next_id, shot_name, passes_summary: "Beauty + Depth" })
+            s.render_queue.drawer_open = true
+        },
+        .RenderQueueStart => { let _ = s.render_queue.dispatch(.StartOrResume) },
+        .RenderQueuePause => { let _ = s.render_queue.dispatch(.Pause) },
+        .RenderQueueRetryFailed => { let _ = s.render_queue.dispatch(.RetryFailed) },
+        .RenderQueueCancelAll => { let _ = s.render_queue.dispatch(.CancelAll) },
+        .RenderQueueMoveUp(id) => { let _ = s.render_queue.dispatch(.MoveUp(id)) },
+        .RenderQueueMoveDown(id) => { let _ = s.render_queue.dispatch(.MoveDown(id)) },
+        .RenderQueueSkip(id) => { let _ = s.render_queue.dispatch(.SkipItem(id)) },
+        .RenderQueueRetry(id) => { let _ = s.render_queue.dispatch(.RetryItem(id)) },
+        .RenderQueueRemove(id) => { let _ = s.render_queue.dispatch(.RemoveItem(id)) },
+        .RenderQueueSelect(id) => { let _ = s.render_queue.dispatch(.SelectItem(id)) },
         .ToolsSelectTab(tab) => { s.tools_tab = tab },
         .ToolsToggleIndex => { let _ = s.tools.dispatch(.ToggleIndexing) },
         .ToolsSelectMoment(i) => { let _ = s.tools.dispatch(.SelectMoment(.Some(i))) },

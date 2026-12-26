@@ -22,8 +22,14 @@ pub fn draw_sidebar(s: DollyAppState, mut v: ui.View<DollyMsg>) {
             draw_nav_row(page, s.shell.active_page == page, mut v)
         }
 
-        // Pin offline/connected status indicator at the bottom of the rail.
+        // Pin Render Queue drawer toggle and offline/connected status indicator at the bottom of the rail.
         v.space()
+        let q_label = if s.render_queue.drawer_open {
+            "Hide queue (${s.render_queue.items.len()})"
+        } else {
+            "Render queue (${s.render_queue.items.len()})"
+        }
+        dolly_btn_sm(mut v, "sb_queue", q_label, s.render_queue.drawer_open, .RenderQueueToggleDrawer)
         hairline_h(mut v, "sb_div")
         v.spacer("sb_foot_gap", .Fill, .Fixed(6.0))
         let mode_badge = if s.session_running { "Connected" } else { "Offline preview" }

@@ -98,6 +98,42 @@ pub fn usd_tuple(values: [f64]) -> str {
 /// usd_bool formats a boolean for USDA metadata and attributes.
 pub fn usd_bool(value: bool) -> str { if value { "true" } else { "false" } }
 
+/// row_matrix4d formats a 16-element row-major matrix as a USD matrix4d tuple literal.
+pub fn row_matrix4d(mat16: [f64]) -> str {
+    // Slice the 16 floats into four row tuples.
+    if mat16.len() < 16 { return "((1, 0, 0, 0), (0, 1, 0, 0), (0, 0, 1, 0), (0, 0, 0, 1))" }
+    let r0 = usd_tuple(mat16[0..4])
+    let r1 = usd_tuple(mat16[4..8])
+    let r2 = usd_tuple(mat16[8..12])
+    let r3 = usd_tuple(mat16[12..16])
+    "($r0, $r1, $r2, $r3)"
+}
+
+/// bake_frame_indices maps timeline phases to clamped DLYBAK01 frame indices.
+pub fn bake_frame_indices(phases: [f64], frame_count: u64, fps: f64, start_s: f64) -> Vec<u64> {
+    // Convert each phase time into a clamped zero-based bake frame index.
+    if frame_count == 0 || fps <= 0.0 || !std.f64.is_finite(fps) || !std.f64.is_finite(start_s) {
+        return []
+    }
+    let last = (frame_count - 1).to_i64()
+    let out: Vec<u64> = Vec.with_capacity(phases.len())
+    for ph in phases {
+        let raw = std.f64.round_ties_even((ph - start_s) * fps).to_i64()
+        out.push(std.num.clamp(raw, 0, last).to_u64())
+    }
+    out
+}
+
+/// usd_samples_with_prefixes formats pre-prefixed USD timeSample blocks with minimal allocations.
+pub fn usd_samples_with_prefixes(prefixes: [str], values: [str], indent: str = "        ") -> str {
+    // Return an empty block when no samples are present.
+    if prefixes.len() == 0 || values.len() == 0 { return "{\n$indent}" }
+    let n = std.num.min(prefixes.len(), values.len())
+    let lines: Vec<str> = Vec.with_capacity(n)
+    for i in 0..n { lines.push("${prefixes[i]}${values[i]}") }
+    "{\n${std.text.join(lines, ",\n")},\n$indent}"
+}
+
 /// usd_token_array formats a slice of strings as a USDA token or string array literal.
 pub fn usd_token_array(tokens: [str]) -> str {
     let parts: Vec<str> = []

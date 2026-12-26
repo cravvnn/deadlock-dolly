@@ -1,0 +1,38 @@
+/// Unit tests for zero-PIL PNG RGBA decoding, Lanczos-3 downscaling, alpha coverage preservation, and DLYSPX01 magic.
+namespace dolly_media.blender_map.png_fallback
+
+test "zero-pil png decode roundtrips, downscales with lanczos3, and preserves foliage alpha coverage" {
+    let w: u64 = 8
+    let h: u64 = 8
+    let pixels: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w {
+            let opaque = (x + y) % 2 == 0
+            pixels.push(80u8)
+            pixels.push(160u8)
+            pixels.push(60u8)
+            pixels.push(if opaque { 255u8 } else { 0u8 })
+        }
+    }
+    let img = DecodedRgba { width: w, height: h, has_alpha: true, pixels }
+    let encoded = encode_rgba_png(img)
+    let .Some(decoded) = decode_png_rgba_no_pil(encoded) else { assert false; return }
+    assert decoded.width == 8 && decoded.height == 8 && decoded.has_alpha
+    assert decoded.pixels == img.pixels
+
+    let small = lanczos3_downscale_rgba(decoded, 4, 4)
+    assert small.width == 4 && small.height == 4
+    let preserved = preserve_alpha_coverage(decoded, small, 0.5)
+    assert preserved.width == 4 && preserved.height == 4
+    assert std.f64.abs(alpha_coverage(decoded.pixels, 0.5) - 0.5) < 0.01
+
+    assert decode_png_rgba_no_pil([1u8, 2u8, 3u8]).is_none()
+}
+
+test "spatial index header check validates DLYSPX01 magic and version" {
+    let buf = std.bytes.Bytes.new()
+    buf.push_bytes(SPATIAL_INDEX_MAGIC)
+    buf.push_u32_le(SPATIAL_INDEX_VERSION)
+    assert has_valid_spatial_index_header(std.bytes.Bytes.into_vec(move buf))
+    assert !has_valid_spatial_index_header([0u8, 1u8, 2u8, 3u8])
+}

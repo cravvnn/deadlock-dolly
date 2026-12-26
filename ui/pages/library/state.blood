@@ -135,6 +135,15 @@ pub enum LibraryAction {
     OpenSeasonalDialog,
     /// ToggleHotkey toggles the in-game capture hotkey.
     ToggleHotkey(bool),
+    /// SetCustomMap selects a custom VPK map path and optional note.
+    SetCustomMap {
+        /// vpk_path is the chosen custom .vpk file path.
+        vpk_path: str,
+        /// note is an optional status note for the custom map.
+        note: str,
+    },
+    /// ClearCustomMap clears any selected custom VPK map back to stock maps.
+    ClearCustomMap,
 }
 
 /// LibraryCommand describes the side effect requested of the host shell.
@@ -210,6 +219,10 @@ pub struct LibraryPage {
     pub seasonal_cache_ready: bool = false,
     /// hotkey_enabled reflects whether the in-game capture hotkey is active.
     pub hotkey_enabled: bool = false,
+    /// custom_map_vpk stores the selected custom map VPK path, or empty for stock maps.
+    pub custom_map_vpk: str = "",
+    /// custom_map_note stores an optional validation/status note for the custom map.
+    pub custom_map_note: str = "",
     /// startup_phase tracks Idle, Starting, or Running.
     pub startup_phase: StartupPhase = .Idle,
     /// workspace_summary is the summary label above the recent-shot chips.
@@ -257,6 +270,13 @@ pub fn LibraryPage.is_start_enabled(page: LibraryPage) -> bool {
 /// is_cancel_enabled reports whether the CANCEL sticker is active.
 pub fn LibraryPage.is_cancel_enabled(page: LibraryPage) -> bool {
     if page.startup_phase is .Starting(_) { true } else { false }
+}
+
+/// custom_map_summary returns the custom map filename or stock map summary text.
+pub fn LibraryPage.custom_map_summary(page: LibraryPage) -> str {
+    let raw = std.text.trim(page.custom_map_vpk)
+    if raw == "" { return "Stock map (Hideout / Midtown)" }
+    dolly_ui.pages.path_basename(raw)
 }
 
 /// seasonal_map_view computes the header status text, button label, and visibility.
@@ -410,5 +430,15 @@ pub fn LibraryPage.dispatch(mut page: LibraryPage, action: LibraryAction) -> Lib
         .OpenRecentShot(path) => .OpenShot(path.clone()),
         .OpenSeasonalDialog => .OpenSeasonalMapDialog,
         .ToggleHotkey(enabled) => { page.hotkey_enabled = enabled; .SetCaptureHotkey(enabled) },
+        .SetCustomMap { vpk_path, note } => {
+            page.custom_map_vpk = vpk_path.clone()
+            page.custom_map_note = note.clone()
+            .None
+        },
+        .ClearCustomMap => {
+            page.custom_map_vpk = ""
+            page.custom_map_note = ""
+            .None
+        },
     }
 }

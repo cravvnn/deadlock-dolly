@@ -3,6 +3,9 @@ namespace dolly_media.vpk_thumbs
 /// MAX_TILES is how many tiles the cache keeps.
 pub const MAX_TILES: u64 = 4096
 
+/// PRUNE_INTERVAL controls how many writes occur between directory prune scans.
+pub const PRUNE_INTERVAL: u64 = 64
+
 /// STAMP_FILE is the name of the file with the key of the tiles.
 priv const STAMP_FILE: str = ".particle_thumb_build"
 
@@ -52,6 +55,12 @@ pub fn TileCache.ensure(
     save_file(path, render_tile(effect, category, content)?)?
     let _ = prune_tiles(std.path.join(cache.folder, TILE_FOLDER), MAX_TILES)
     path
+}
+
+/// maybe_prune_tiles prunes only on PRUNE_INTERVAL boundaries to avoid per-tile directory scans.
+pub fn TileCache.maybe_prune_tiles(cache: TileCache, write_count: u64, force: bool = false) -> u64 needs { std.sys.Fs } {
+    if !force && (write_count % PRUNE_INTERVAL) != 0 { return 0 }
+    prune_tiles(std.path.join(cache.folder, TILE_FOLDER), MAX_TILES)
 }
 
 /// prune_tiles removes the oldest tiles in a folder above a limit and returns how many it removed.

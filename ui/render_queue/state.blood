@@ -1,0 +1,306 @@
+/// Pure Render Queue drawer view-model and reducer matching dolly/render_queue_gui.py and dolly/ui/render_queue_ui.py.
+namespace dolly_ui.render_queue
+
+/// QueueItemStatus tracks the lifecycle of one queued shot render job.
+@derive(Copy, Eq)
+pub enum QueueItemStatus {
+    /// Pending waits for the queue runner to pick it up.
+    Pending,
+    /// Running is actively rendering passes for this shot.
+    Running,
+    /// Completed finished cleanly with all outputs written.
+    Completed,
+    /// Failed stopped with an error and can be retried.
+    Failed,
+    /// Skipped was skipped by the user and stays in the list.
+    Skipped,
+    /// Cancelled was cancelled before completion.
+    Cancelled,
+}
+
+/// label returns the Status column display text in the Render Queue drawer.
+pub fn QueueItemStatus.label(status: QueueItemStatus) -> str {
+    match status {
+        .Pending => "Pending",
+        .Running => "Running",
+        .Completed => "Completed",
+        .Failed => "Failed",
+        .Skipped => "Skipped",
+        .Cancelled => "Cancelled",
+    }
+}
+
+/// QueuePhase tracks the overall state of the render queue runner.
+@derive(Copy, Eq)
+pub enum QueuePhase {
+    /// Idle means no queue run is active.
+    Idle,
+    /// Running means queued shots are actively rendering.
+    Running,
+    /// Paused means execution paused cleanly at a shot boundary.
+    Paused,
+    /// PausedAfterCrash means a prior run was interrupted and partial files were cleaned.
+    PausedAfterCrash,
+    /// Completed means all runnable items finished.
+    Completed,
+}
+
+/// label returns the title-cased queue status prefix matching render_queue_ui.py.
+pub fn QueuePhase.label(phase: QueuePhase) -> str {
+    match phase {
+        .Idle => "Idle",
+        .Running => "Running",
+        .Paused => "Paused",
+        .PausedAfterCrash => "Paused After Crash",
+        .Completed => "Completed",
+    }
+}
+
+/// RenderQueueItem stores one shot entry displayed in the Render Queue drawer.
+@derive(Eq)
+pub struct RenderQueueItem {
+    /// id uniquely identifies the queue entry.
+    pub id: str,
+    /// shot_name is the display name of the shot.
+    pub shot_name: str,
+    /// passes_summary describes requested output passes (e.g. "Beauty, Depth, Crypto").
+    pub passes_summary: str,
+    /// status is the item lifecycle state.
+    pub status: QueueItemStatus = .Pending,
+    /// last_error holds the failure reason when status is Failed.
+    pub last_error: str = "",
+}
+
+/// RenderQueueAction enumerates every user intent from the Render Queue drawer.
+@derive(Eq)
+pub enum RenderQueueAction {
+    /// ToggleDrawer expands or collapses the Render Queue drawer.
+    ToggleDrawer,
+    /// SelectItem highlights a queue item by id.
+    SelectItem(Option<str>),
+    /// AddCurrent enqueues a shot entry using the current Export settings.
+    AddCurrent {
+        /// id is the assigned item identifier.
+        id: str,
+        /// shot_name is the active shot name.
+        shot_name: str,
+        /// passes_summary summarizes enabled passes.
+        passes_summary: str,
+    },
+    /// StartOrResume begins or resumes running pending items.
+    StartOrResume,
+    /// Pause pauses the queue after the current shot.
+    Pause,
+    /// RetryFailed resets every Failed item back to Pending.
+    RetryFailed,
+    /// CancelAll marks Pending and Running items Cancelled.
+    CancelAll,
+    /// MoveUp swaps the selected or named item one slot earlier.
+    MoveUp(str),
+    /// MoveDown swaps the selected or named item one slot later.
+    MoveDown(str),
+    /// SkipItem marks the named item Skipped.
+    SkipItem(str),
+    /// RetryItem resets the named item back to Pending.
+    RetryItem(str),
+    /// RemoveItem deletes the named item from the queue.
+    RemoveItem(str),
+    /// MarkItemStatus updates an item's status from the runner callback.
+    MarkItemStatus {
+        /// id identifies the queue item.
+        id: str,
+        /// status is the new status.
+        status: QueueItemStatus,
+        /// error holds failure text if status is Failed.
+        error: str,
+    },
+    /// MarkInterrupted transitions an active queue to PausedAfterCrash.
+    MarkInterrupted,
+    /// RequestLoadManifest requests loading a saved queue manifest.
+    RequestLoadManifest,
+    /// RequestSaveManifest requests saving the current queue manifest.
+    RequestSaveManifest,
+}
+
+/// RenderQueueCommand describes host persistence or runner side effects.
+@derive(Eq)
+pub enum RenderQueueCommand {
+    /// None means only pure UI state changed.
+    None,
+    /// PersistSpecs asks the host to save the updated desktop queue manifest.
+    PersistSpecs,
+    /// StartRunner asks the host to begin or resume the queue runner.
+    StartRunner,
+    /// PauseRunner asks the host to pause the queue runner.
+    PauseRunner,
+    /// CancelRunner asks the host to cancel all active and pending jobs.
+    CancelRunner,
+    /// OpenLoadManifest asks the host to open a manifest file picker.
+    OpenLoadManifest,
+    /// OpenSaveManifest asks the host to save a manifest file picker.
+    OpenSaveManifest,
+}
+
+/// RenderQueueState holds the complete pure state of the Kara Render Queue drawer.
+@derive(Eq)
+pub struct RenderQueueState {
+    /// drawer_open tracks whether the collapsible Render Queue drawer is expanded.
+    pub drawer_open: bool = false,
+    /// phase is the overall queue runner state.
+    pub phase: QueuePhase = .Idle,
+    /// items stores the ordered queue entries.
+    pub items: Vec<RenderQueueItem> = [],
+    /// selected_id tracks the currently highlighted item id.
+    pub selected_id: Option<str> = .None,
+}
+
+/// count_status counts how many items are in the given status.
+pub fn RenderQueueState.count_status(state: RenderQueueState, target: QueueItemStatus) -> u64 {
+    let n: u64 = 0
+    for item in state.items {
+        if item.status == target { n += 1 }
+    }
+    n
+}
+
+/// status_line formats the summary line matching render_queue_ui.py.
+pub fn RenderQueueState.status_line(state: RenderQueueState) -> str {
+    // Format idle label when empty, otherwise summarize counts by status.
+    let total = state.items.len()
+    if total == 0 { return "Queue idle (0 shots)." }
+    let pending = state.count_status(.Pending)
+    let running = state.count_status(.Running)
+    let done = state.count_status(.Completed)
+    let failed = state.count_status(.Failed)
+    "${state.phase.label()} · $total shots ($pending pending, $running running, $done done, $failed failed)"
+}
+
+/// crash_banner returns the recovery banner shown only after an interrupted run.
+pub fn RenderQueueState.crash_banner(state: RenderQueueState) -> Option<str> {
+    if state.phase == .PausedAfterCrash {
+        .Some("Previous render queue was interrupted. Partial files were cleaned; click Start / Resume or Retry failed when ready.")
+    } else {
+        .None
+    }
+}
+
+/// index_of returns the position of the item with id, if present.
+priv fn index_of(items: [RenderQueueItem], id: str) -> Option<u64> {
+    for i in 0..items.len() {
+        if items[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// dispatch applies one RenderQueueAction and returns the requested host command.
+pub fn RenderQueueState.dispatch(mut state: RenderQueueState, action: RenderQueueAction) -> RenderQueueCommand {
+    match action {
+        .ToggleDrawer => {
+            state.drawer_open = !state.drawer_open
+            .None
+        },
+        .SelectItem(id) => {
+            state.selected_id = id.clone()
+            .None
+        },
+        .AddCurrent { id, shot_name, passes_summary } => {
+            if id.is_empty() || index_of(state.items, id).is_some() { return .None }
+            state.items.push(RenderQueueItem {
+                id: id.clone(),
+                shot_name: shot_name.clone(),
+                passes_summary: passes_summary.clone(),
+            })
+            state.selected_id = .Some(id.clone())
+            if state.phase == .Completed { state.phase = .Idle }
+            .PersistSpecs
+        },
+        .StartOrResume => {
+            if state.count_status(.Pending) == 0 { return .None }
+            state.phase = .Running
+            .StartRunner
+        },
+        .Pause => {
+            if state.phase != .Running { return .None }
+            state.phase = .Paused
+            .PauseRunner
+        },
+        .RetryFailed => {
+            let changed = false
+            for i in 0..state.items.len() {
+                if state.items[i].status == .Failed {
+                    state.items[i].status = .Pending
+                    state.items[i].last_error = ""
+                    changed = true
+                }
+            }
+            if !changed { return .None }
+            if state.phase == .Completed || state.phase == .PausedAfterCrash { state.phase = .Idle }
+            .PersistSpecs
+        },
+        .CancelAll => {
+            let changed = false
+            for i in 0..state.items.len() {
+                if state.items[i].status == .Pending || state.items[i].status == .Running {
+                    state.items[i].status = .Cancelled
+                    changed = true
+                }
+            }
+            state.phase = .Idle
+            if changed { .CancelRunner } else { .None }
+        },
+        .MoveUp(id) => {
+            let .Some(idx) = index_of(state.items, id) else { return .None }
+            if idx == 0 { return .None }
+            state.items.swap(idx, idx - 1)
+            .PersistSpecs
+        },
+        .MoveDown(id) => {
+            let .Some(idx) = index_of(state.items, id) else { return .None }
+            if idx + 1 >= state.items.len() { return .None }
+            state.items.swap(idx, idx + 1)
+            .PersistSpecs
+        },
+        .SkipItem(id) => {
+            let .Some(idx) = index_of(state.items, id) else { return .None }
+            if state.items[idx].status == .Completed { return .None }
+            state.items[idx].status = .Skipped
+            .PersistSpecs
+        },
+        .RetryItem(id) => {
+            let .Some(idx) = index_of(state.items, id) else { return .None }
+            if state.items[idx].status != .Failed && state.items[idx].status != .Cancelled && state.items[idx].status != .Skipped {
+                return .None
+            }
+            state.items[idx].status = .Pending
+            state.items[idx].last_error = ""
+            .PersistSpecs
+        },
+        .RemoveItem(id) => {
+            let .Some(idx) = index_of(state.items, id) else { return .None }
+            let _ = try state.items.remove(idx)
+            if state.selected_id == .Some(id.clone()) { state.selected_id = .None }
+            .PersistSpecs
+        },
+        .MarkItemStatus { id, status, error } => {
+            let .Some(idx) = index_of(state.items, id) else { return .None }
+            state.items[idx].status = status
+            state.items[idx].last_error = error.clone()
+            if state.phase == .Running && state.count_status(.Pending) == 0 && state.count_status(.Running) == 0 {
+                state.phase = .Completed
+            }
+            .PersistSpecs
+        },
+        .MarkInterrupted => {
+            state.phase = .PausedAfterCrash
+            for i in 0..state.items.len() {
+                if state.items[i].status == .Running {
+                    state.items[i].status = .Failed
+                    state.items[i].last_error = "Interrupted by crash"
+                }
+            }
+            .PersistSpecs
+        },
+        .RequestLoadManifest => .OpenLoadManifest,
+        .RequestSaveManifest => .OpenSaveManifest,
+    }
+}

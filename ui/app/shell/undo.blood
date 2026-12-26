@@ -39,6 +39,12 @@ pub struct ShotHistory {
     merge_key: str = "",
     /// merge_time_s records the timestamp of the last merged edit.
     merge_time_s: f64 = 0.0,
+    /// drag_active tracks an active pointer drag for unconditional storm coalescing.
+    drag_active: bool = false,
+    /// drag_key identifies the active drag stream key.
+    drag_key: str = "",
+    /// drag_coalesced_count counts how many intermediate drag snapshots merged in place.
+    drag_coalesced_count: u64 = 0,
 }
 
 /// make_snapshot constructs a ShotSnapshot with tracked UTF-8 byte length.
@@ -102,7 +108,33 @@ pub fn ShotHistory.is_dirty(history: ShotHistory, payload: str) -> bool { payloa
 pub fn ShotHistory.mark_saved(mut history: ShotHistory, payload: str) {
     history.saved_payload = payload.clone()
     history.merge_key = ""
+    history.drag_active = false
+    history.drag_key = ""
 }
+
+/// begin_drag_coalesce starts coalescing all subsequent matching drag updates into one undo step.
+pub fn ShotHistory.begin_drag_coalesce(mut history: ShotHistory, drag_key: str) {
+    history.drag_active = true
+    history.drag_key = drag_key.clone()
+    history.drag_coalesced_count = 0
+}
+
+/// end_drag_coalesce ends the active drag coalescing session and returns merged step count.
+pub fn ShotHistory.end_drag_coalesce(mut history: ShotHistory) -> u64 {
+    // Reset drag coalescing state and return merged step count.
+    let count = history.drag_coalesced_count
+    history.drag_active = false
+    history.drag_key = ""
+    history.merge_key = ""
+    history.drag_coalesced_count = 0
+    count
+}
+
+/// is_drag_coalescing reports whether a drag undo coalescing session is active.
+pub fn ShotHistory.is_drag_coalescing(history: ShotHistory) -> bool { history.drag_active }
+
+/// drag_coalesced_steps returns how many intermediate drag updates were merged so far.
+pub fn ShotHistory.drag_coalesced_steps(history: ShotHistory) -> u64 { history.drag_coalesced_count }
 
 /// record pushes a new snapshot, coalescing matching merge_key edits within MERGE_WINDOW_S.
 pub fn ShotHistory.record(
@@ -115,15 +147,23 @@ pub fn ShotHistory.record(
     // Skip no-op records matching the active snapshot.
     if payload == history.states[history.index].payload { return false }
     let snap = make_snapshot(payload, selected_time)
-    let can_merge = merge_key != ""
+    let drag_match = history.drag_active
+        && merge_key != ""
+        && merge_key == history.drag_key
+        && merge_key == history.merge_key
+        && history.index > 0
+        && history.index + 1 == history.states.len()
+    let window_match = merge_key != ""
         && merge_key == history.merge_key
         && history.index > 0
         && history.index + 1 == history.states.len()
         && now_s - history.merge_time_s <= MERGE_WINDOW_S
+    let can_merge = drag_match || window_match
 
     // Either coalesce in place or truncate redo entries and append.
     if can_merge {
         history.states[history.index] = snap
+        if drag_match { history.drag_coalesced_count += 1 }
     } else {
         let kept: Vec<ShotSnapshot> = []
         for at in 0..(history.index + 1) { kept.push(history.states[at].clone()) }

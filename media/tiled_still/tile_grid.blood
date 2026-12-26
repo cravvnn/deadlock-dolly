@@ -1,0 +1,167 @@
+/// Off-axis frustum math, zero-relaunch tile grid planning, and optical config builders.
+namespace dolly_media.tiled_still
+
+/// compute_tile_frustum computes the exact (scale_x, scale_y, offset_x, offset_y) for T_tile * P_full.
+pub fn compute_tile_frustum(
+    full_w: u64, full_h: u64, x0: u64, y0: u64, x1: u64, y1: u64,
+    pad_l: u64, pad_r: u64, pad_t: u64, pad_b: u64,
+) -> TileFrustum fails { TiledStillError } {
+    // Compute normalized NDC edges for the padded tile frustum.
+    if full_w == 0 || full_h == 0 { fail TiledStillError.DegenerateFrustum }
+    let fw = full_w.to_f64()
+    let fh = full_h.to_f64()
+    let left = 2.0 * (x0.to_f64() - pad_l.to_f64()) / fw - 1.0
+    let right = 2.0 * (x1.to_f64() + pad_r.to_f64()) / fw - 1.0
+    let top = 1.0 - 2.0 * (y0.to_f64() - pad_t.to_f64()) / fh
+    let bottom = 1.0 - 2.0 * (y1.to_f64() + pad_b.to_f64()) / fh
+
+    // Invert span into exact T_tile * P_full scale and offset terms.
+    let dx = right - left
+    let dy = top - bottom
+    if dx <= 0.000000001 || dy <= 0.000000001 { fail TiledStillError.DegenerateFrustum }
+    TileFrustum {
+        scale_x: 2.0 / dx,
+        scale_y: 2.0 / dy,
+        offset_x: -(right + left) / dx,
+        offset_y: -(top + bottom) / dy,
+    }
+}
+
+/// plan_tile_grid plans uniformly sized window-resolution tiles covering target_w x target_h.
+pub fn plan_tile_grid(
+    target_w: u64, target_h: u64, window_w: u64, window_h: u64,
+    ssaa: u64 = 1, ao_overlap: bool = true, apron_px: Option<u64> = .None,
+) -> Vec<TileSpec> fails { TiledStillError } {
+    // Validate dimensions and SSAA factor.
+    let valid_target = target_w >= MIN_TILED_WIDTH && target_w <= MAX_TILED_DIMENSION
+        && target_h >= MIN_TILED_HEIGHT && target_h <= MAX_TILED_DIMENSION
+    if !valid_target { fail TiledStillError.InvalidResolution }
+    let valid_win = window_w >= MIN_TILED_WIDTH && window_w <= MAX_TILED_DIMENSION
+        && window_h >= MIN_TILED_HEIGHT && window_h <= MAX_TILED_DIMENSION
+    if !valid_win { fail TiledStillError.InvalidResolution }
+    if ssaa != 1 && ssaa != 2 && ssaa != 4 { fail TiledStillError.InvalidSsaa }
+
+    // Derive full canvas size and feasible guard-band apron.
+    let scale: u64 = if ssaa == 2 { 2 } else { 1 }
+    let full_w = target_w * scale
+    let full_h = target_h * scale
+    let min_crop = if ssaa == 2 { LANCZOS3_CROP_PX } else { MIN_CROP_PX }
+    let max_feasible_pad = std.num.max(min_crop, std.num.min(window_w / 4, window_h / 4))
+    let raw_pad = match apron_px {
+        .Some(v) => v,
+        .None => if ao_overlap { AO_OVERLAP_PX } else { DEFAULT_APRON_PX },
+    }
+    let pad = std.num.max(min_crop, std.num.min(raw_pad, max_feasible_pad))
+
+    // Compute tile step and evenly partition canvas edges.
+    let step_w = std.num.max(64, window_w - 2 * pad)
+    let step_h = std.num.max(64, window_h - 2 * pad)
+    let cols = std.num.max(1, (full_w + step_w - 1) / step_w)
+    let rows = std.num.max(1, (full_h + step_h - 1) / step_h)
+    let xs = split_edges(full_w, cols)
+    let ys = split_edges(full_h, rows)
+    let blend_band = if ao_overlap { std.num.min(pad / 2, 64) } else { 0 }
+
+    // Build row-major uniform window-sized tiles.
+    let tiles: Vec<TileSpec> = []
+    let idx: u64 = 0
+    for r in 0..rows {
+        let y0 = ys[r]
+        let y1 = ys[r + 1]
+        let interior_h = y1 - y0
+        let rem_y = window_h - interior_h
+        let pad_t = rem_y / 2
+        let pad_b = rem_y - pad_t
+        for c in 0..cols {
+            let x0 = xs[c]
+            let x1 = xs[c + 1]
+            let interior_w = x1 - x0
+            let rem_x = window_w - interior_w
+            let pad_l = rem_x / 2
+            let pad_r = rem_x - pad_l
+            let frustum = compute_tile_frustum(full_w, full_h, x0, y0, x1, y1, pad_l, pad_r, pad_t, pad_b)?
+            tiles.push(TileSpec {
+                index: idx, col: c, row: r, cols, rows, x0, y0, x1, y1,
+                pad_l, pad_r, pad_t, pad_b,
+                blend_l: if c > 0 { std.num.min(blend_band, pad_l) } else { 0 },
+                blend_r: if c + 1 < cols { std.num.min(blend_band, pad_r) } else { 0 },
+                blend_t: if r > 0 { std.num.min(blend_band, pad_t) } else { 0 },
+                blend_b: if r + 1 < rows { std.num.min(blend_band, pad_b) } else { 0 },
+                frustum,
+                origin_x: x0.to_i64() - pad_l.to_i64(),
+                origin_y: y0.to_i64() - pad_t.to_i64(),
+                render_w: window_w, render_h: window_h,
+                full_w, full_h,
+            })
+            idx += 1
+        }
+    }
+    tiles
+}
+
+/// split_edges partitions total into count evenly distributed integer spans.
+priv fn split_edges(total: u64, count: u64) -> Vec<u64> {
+    let edges: Vec<u64> = []
+    for i in 0..count + 1 {
+        let edge = std.f64.round_ties_even(i.to_f64() * total.to_f64() / count.to_f64()).to_u64()
+        edges.push(edge)
+    }
+    edges
+}
+
+/// optical_config_for_tile constructs the DLYOPT01 configuration for one off-axis tile.
+pub fn optical_config_for_tile(
+    tile: TileSpec, ssaa: u64 = 1, sample_index: u64 = 0, exposure_pinned: bool = true, odt_mode: u32 = 0,
+) -> OpticalTileConfig {
+    let flags = FLAG_ACTIVE | FLAG_TILED | FLAG_SUPPRESS_POST_FX | FLAG_FREEZE_WEATHER | FLAG_PRESERVE_SHEAR
+        | (if exposure_pinned { FLAG_EXPOSURE_PINNED } else { 0 })
+        | (if ssaa == 4 { FLAG_SSAA_HALTON } else { 0 })
+    OpticalTileConfig {
+        mode: "tiled_still",
+        flags,
+        optical_samples: if ssaa == 4 { 4 } else { 1 },
+        ssaa_samples: ssaa,
+        sample_index,
+        sharp_index: 0,
+        tile_index: tile.index,
+        tile_count: tile.cols * tile.rows,
+        tile_origin_x: tile.origin_x.to_f64(),
+        tile_origin_y: tile.origin_y.to_f64(),
+        tile_w: tile.render_w.to_f64(),
+        tile_h: tile.render_h.to_f64(),
+        full_w: tile.full_w.to_f64(),
+        full_h: tile.full_h.to_f64(),
+        proj_scale_x: tile.frustum.scale_x,
+        proj_scale_y: tile.frustum.scale_y,
+        proj_offset_x: tile.frustum.offset_x,
+        proj_offset_y: tile.frustum.offset_y,
+        odt_mode,
+    }
+}
+
+/// optical_config_for_true_lens_still constructs the DLYOPT01 config for a paused-frame optical still.
+pub fn optical_config_for_true_lens_still(samples: u64 = 16, sample_index: u64 = 0, odt_mode: u32 = 0) -> OpticalTileConfig {
+    let n = if samples == 1 || samples == 4 || samples == 8 || samples == 16 || samples == 32 || samples == 64 { samples } else { 16 }
+    let flags = FLAG_ACTIVE | FLAG_OPTICAL_DOF | FLAG_SSAA_HALTON | FLAG_SUPPRESS_POST_DOF | FLAG_FREEZE_WEATHER | FLAG_PRESERVE_SHEAR
+    OpticalTileConfig {
+        mode: "still_optical_hdr",
+        flags,
+        optical_samples: n,
+        ssaa_samples: 4,
+        sample_index,
+        sharp_index: n / 2,
+        tile_index: 0,
+        tile_count: 1,
+        tile_origin_x: 0.0,
+        tile_origin_y: 0.0,
+        tile_w: 0.0,
+        tile_h: 0.0,
+        full_w: 0.0,
+        full_h: 0.0,
+        proj_scale_x: 1.0,
+        proj_scale_y: 1.0,
+        proj_offset_x: 0.0,
+        proj_offset_y: 0.0,
+        odt_mode,
+    }
+}

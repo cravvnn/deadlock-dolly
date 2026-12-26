@@ -85,21 +85,81 @@ pub fn draw_export_page(s: DollyAppState, mut v: ui.View<DollyMsg>) {
 
         // Estimate & actions card.
         v.col("rec_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 10.0 }) { mut v =>
+            // Estimate line and tiled optical still preset controls.
             dolly_kv(mut v, "est_line", "Estimate", "${est.video_frames} frames · ${est.extra_takes} extra takes · ~${mb} MB")
+            v.row("tiled_opt_row", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+                hint_line(mut v, "to_lbl", "Tiled optical still:")
+                dolly_btn_sm(mut v, "btn_tiled_preset", s.screenshot.tiled_mode_label(), s.screenshot.tiled_preset > 0, .ExportCycleTiledPreset)
+                dolly_btn_sm(mut v, "btn_opt_samples", s.screenshot.optical_sample_label(), s.screenshot.optical_samples > 1, .ExportCycleOpticalSamples)
+            }
             hint_line(mut v, "rec_status", s.export.status_text)
             error_banner(mut v, "exp_err", s.export.last_error)
             v.row("rec_btns", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
-                // Recording lifecycle, companion camera export, packaging, and still capture actions.
+                // Recording lifecycle actions.
                 dolly_btn(mut v, "btn_rec", "Start recording", true, .ExportStart)
                 if s.export.is_recording() {
                     dolly_btn(mut v, "btn_fin", "Finish", false, .ExportFinish)
                     dolly_btn_danger(mut v, "btn_disc", "Discard", .ExportDiscard)
                 }
                 v.space()
+
+                // Queue drawer, companion exports, packaging, and still capture buttons.
+                let rq_btn_lbl = if s.render_queue.drawer_open { "Hide queue" } else { "Render queue" }
+                dolly_btn_sm(mut v, "btn_rq_tog", rq_btn_lbl, s.render_queue.drawer_open, .RenderQueueToggleDrawer)
                 dolly_btn_sm(mut v, "btn_exp_usd", "Export USD", false, .ExportCameraUsd)
                 dolly_btn_sm(mut v, "btn_exp_ae", "Export AE", false, .ExportCameraAe)
                 dolly_btn_sm(mut v, "btn_pack", "Pack shot (.dlypack)", false, .ExportPackShot)
                 dolly_btn_sm(mut v, "btn_shot", "Screenshot still", false, .ExportOpenScreenshot)
+            }
+        }
+        if s.render_queue.drawer_open {
+            draw_render_queue_drawer(s, card_st, mut v)
+        }
+    }
+}
+
+/// draw_render_queue_drawer renders the collapsible Kara Render Queue drawer controls and job list.
+priv fn draw_render_queue_drawer(s: DollyAppState, card_st: ui.StyleId, mut v: ui.View<DollyMsg>) {
+    // Configure row and text styles for the queue drawer.
+    let row_sel = v.style(ui.Style { bg: .Some(c_selected()), radius: 4.0, pad: ui.Insets.xy(10.0, 6.0) })
+    let row_idle = v.style(ui.Style { bg: .Some(c_field()), hover_bg: .Some(c_button()), radius: 4.0, pad: ui.Insets.xy(10.0, 6.0) })
+    let text_st = txt_style(mut v, c_text(), 12.0, ui.FACE_MEDIUM)
+    let dim_st = txt_style(mut v, c_text_dim(), 11.0, ui.FACE_REGULAR)
+
+    // Render queue toolbar, status line, crash banner, and job rows.
+    v.col("rq_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
+        // Queue action toolbar.
+        v.row("rq_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }) { mut v =>
+            // Drawer heading and batch controls.
+            section_heading(mut v, "rq_t", "Render Queue")
+            v.space()
+            dolly_btn_sm(mut v, "rq_add", "+ Add current shot", true, .RenderQueueAddCurrent)
+            dolly_btn_sm(mut v, "rq_start", "Start / Resume", false, .RenderQueueStart)
+            dolly_btn_sm(mut v, "rq_pause", "Pause", false, .RenderQueuePause)
+            dolly_btn_sm(mut v, "rq_retry_all", "Retry failed", false, .RenderQueueRetryFailed)
+            dolly_btn_danger(mut v, "rq_cancel", "Cancel all", .RenderQueueCancelAll)
+        }
+        hint_line(mut v, "rq_status", s.render_queue.status_line())
+        if s.render_queue.crash_banner() is .Some(banner) {
+            error_banner(mut v, "rq_crash", banner)
+        }
+        for item in s.render_queue.items {
+            let item_id = item.id.clone()
+            let is_sel = Option.Some(item_id.clone()) == s.render_queue.selected_id
+            v.row("rq_$item_id", ui.Box { style: if is_sel { row_sel } else { row_idle }, w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                // Selectable queue item summary.
+                v.on_click(.RenderQueueSelect(.Some(item_id.clone())))
+                v.text("st", item.status.label(), dim_st)
+                v.text("nm", item.shot_name.clone(), text_st)
+                v.text("ps", item.passes_summary.clone(), dim_st)
+                v.space()
+
+                // Per-item reorder and lifecycle buttons.
+                dolly_btn_sm(mut v, "rqu_$item_id", "Up", false, .RenderQueueMoveUp(item_id.clone()))
+                dolly_btn_sm(mut v, "rqd_$item_id", "Down", false, .RenderQueueMoveDown(item_id.clone()))
+                dolly_btn_sm(mut v, "rqs_$item_id", "Skip", false, .RenderQueueSkip(item_id.clone()))
+                dolly_btn_sm(mut v, "rqr_$item_id", "Retry", false, .RenderQueueRetry(item_id.clone()))
+                dolly_btn_danger(mut v, "rqx_$item_id", "Remove", .RenderQueueRemove(item_id))
             }
         }
     }

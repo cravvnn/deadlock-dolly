@@ -202,3 +202,33 @@ test "compressions have saved names" {
     for c in [ExrCompression.Uncompressed, ExrCompression.Zips, ExrCompression.Zip] { assert ExrCompression.from_name(c.name()) == .Some(c) }
     assert ExrCompression.from_name("ZIP16") == .Some(ExrCompression.Zip) && ExrCompression.from_name("piz") == .None
 }
+
+test "raw multipart streaming validates zlib header, worker sizing, and roundtrips chunks" {
+    assert has_valid_zlib_header([0x78u8, 0x9Cu8, 0u8, 0u8, 0u8, 0u8], 0, 6)
+    assert !has_valid_zlib_header([0x78u8, 0x00u8, 0u8, 0u8, 0u8, 0u8], 0, 6)
+    assert !has_valid_zlib_header([0x78u8, 0x9Cu8], 0, 2)
+    assert codec_worker_count(2, 10 * 1024 * 1024, 16) == 1
+    assert codec_worker_count(8, 10 * 1024 * 1024, 16) == 8
+    assert codec_worker_count(24, 10 * 1024 * 1024, 32) == MAX_CODEC_WORKERS
+
+    let part_a = ExrPart {
+        name: "beauty",
+        width: 4,
+        height: 4,
+        channels: [ExrChannel { name: "R", samples: .Float(Vec.filled(16, 1.0f32)) }],
+        compression: .Zip,
+    }
+    let part_b = ExrPart {
+        name: "depth",
+        width: 4,
+        height: 4,
+        channels: [ExrChannel { name: "Z", samples: .Float(Vec.filled(16, 5.0f32)) }],
+        compression: .Zip,
+    }
+    let bytes = encode_exr([part_a, part_b])?
+    let .Some(raw_parts) = try_parse_raw_exr_parts(bytes, .Zip) else { assert false; return }
+    assert raw_parts.len() == 2 && raw_parts[0].name == "beauty" && raw_parts[1].name == "depth"
+    let streamed = encode_raw_multipart_exr(raw_parts)?
+    let decoded = parse_exr(streamed)?
+    assert decoded.len() == 2 && decoded[0].name == "beauty" && decoded[1].name == "depth"
+}

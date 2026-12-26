@@ -1,0 +1,202 @@
+/// Types and binary format constants for the DLYBAK01 (.dollybake) scene bake cache.
+namespace dolly_media.scene_bake
+
+/// BAKE_MAGIC is the 8-byte header magic identifying a DLYBAK01 buffer.
+pub const BAKE_MAGIC: [u8; 8] = ['D', 'L', 'Y', 'B', 'A', 'K', '0', '1']
+
+/// BAKE_VERSION is the supported DLYBAK01 format version.
+pub const BAKE_VERSION: u32 = 1
+
+/// DEFAULT_CLOTH_PREWARM_S is the default cloth simulation prewarm duration in seconds.
+pub const DEFAULT_CLOTH_PREWARM_S: f64 = 1.5
+
+/// SceneBakeError reports malformed or unreadable DLYBAK01 scene bake files.
+@derive(Eq)
+pub enum SceneBakeError {
+    /// Truncated means the buffer ended before the expected field.
+    Truncated {
+        /// field names what was cut short.
+        field: str,
+    },
+    /// InvalidMagic means the header does not begin with DLYBAK01.
+    InvalidMagic,
+    /// UnsupportedVersion means the version differs from BAKE_VERSION.
+    UnsupportedVersion {
+        /// found is the version stored in the file.
+        found: u32,
+    },
+    /// InvalidTiming means fps or start_s is non-finite or fps <= 0.
+    InvalidTiming,
+    /// ArrayMismatch means actor or xform arrays do not match header counts.
+    ArrayMismatch {
+        /// uid is the offending actor or xform id.
+        uid: u32,
+    },
+    /// IoFailed means reading or writing a bake file failed.
+    IoFailed {
+        /// path is the file path.
+        path: str,
+    },
+}
+
+/// ClothCollider describes a tapered capsule collider in bone_index local space (Source units).
+@derive(Copy, Eq)
+pub struct ClothCollider {
+    /// bone_index is the skeleton bone owning this collider.
+    pub bone_index: i32,
+    /// p0 is the capsule start point (x, y, z).
+    pub p0: [f32; 3],
+    /// p1 is the capsule end point (x, y, z).
+    pub p1: [f32; 3],
+    /// r0 is the radius at p0.
+    pub r0: f32,
+    /// r1 is the radius at p1.
+    pub r1: f32,
+}
+
+/// JointSample stores one joint's local transform (tx, ty, tz, qx, qy, qz, qw).
+@derive(Copy, Eq)
+pub struct JointSample {
+    /// tx is translation X.
+    pub tx: f32,
+    /// ty is translation Y.
+    pub ty: f32,
+    /// tz is translation Z.
+    pub tz: f32,
+    /// qx is quaternion X.
+    pub qx: f32,
+    /// qy is quaternion Y.
+    pub qy: f32,
+    /// qz is quaternion Z.
+    pub qz: f32,
+    /// qw is quaternion W.
+    pub qw: f32,
+}
+
+/// XformSample stores one world-space transform (tx, ty, tz, pitch, yaw, roll, scale).
+@derive(Copy, Eq)
+pub struct XformSample {
+    /// tx is world X.
+    pub tx: f32,
+    /// ty is world Y.
+    pub ty: f32,
+    /// tz is world Z.
+    pub tz: f32,
+    /// pitch is Euler pitch in degrees.
+    pub pitch: f32,
+    /// yaw is Euler yaw in degrees.
+    pub yaw: f32,
+    /// roll is Euler roll in degrees.
+    pub roll: f32,
+    /// scale is uniform scale.
+    pub scale: f32,
+}
+
+/// ActorBake stores per-actor hierarchy, matrices, morph names, colliders, and baked frames.
+@derive(Eq)
+pub struct ActorBake {
+    /// uid is the Stage actor uid.
+    pub uid: u32,
+    /// joint_names holds the ordered skeleton joint names.
+    pub joint_names: Vec<str>,
+    /// parent_indices maps each joint to its parent index, or -1 for roots.
+    pub parent_indices: Vec<i16>,
+    /// bind_matrices holds 16 row-major floats per joint.
+    pub bind_matrices: Vec<Vec<f32>>,
+    /// rest_matrices holds 16 row-major floats per joint.
+    pub rest_matrices: Vec<Vec<f32>>,
+    /// morph_names holds ordered FACS / shape-key morph names.
+    pub morph_names: Vec<str>,
+    /// colliders holds tapered cloth capsule colliders.
+    pub colliders: Vec<ClothCollider>,
+    /// joint_samples stores [frame][joint] samples.
+    pub joint_samples: Vec<Vec<JointSample>>,
+    /// morph_weights stores [frame][morph] weights.
+    pub morph_weights: Vec<Vec<f32>>,
+}
+
+/// XformBake stores per-frame world transform and visibility for a Stage item.
+@derive(Eq)
+pub struct XformBake {
+    /// uid is the Stage object uid.
+    pub uid: u32,
+    /// samples stores one XformSample per frame.
+    pub samples: Vec<XformSample>,
+    /// visible stores one visibility flag per frame.
+    pub visible: Vec<bool>,
+}
+
+/// SceneBake is a decoded DLYBAK01 scene bake cache.
+@derive(Eq)
+pub struct SceneBake {
+    /// version is the format version (BAKE_VERSION).
+    pub version: u32 = BAKE_VERSION,
+    /// frame_count is the baked frame count.
+    pub frame_count: u32,
+    /// fps is the sampling rate in frames per second.
+    pub fps: f32,
+    /// start_s is the timeline start time in seconds.
+    pub start_s: f32,
+    /// actors holds baked actors sorted or keyed by uid.
+    pub actors: Vec<ActorBake> = [],
+    /// xforms holds baked item transforms sorted or keyed by uid.
+    pub xforms: Vec<XformBake> = [],
+}
+
+/// usd_joint_paths builds unique sanitized UsdSkel hierarchical joint paths.
+pub fn ActorBake.usd_joint_paths(actor: ActorBake) -> Vec<str> {
+    // Resolve every joint path recursively, then deduplicate collisions.
+    let n = actor.joint_names.len()
+    let raw_paths: Vec<str> = Vec.filled(n, "")
+    let resolved: Vec<bool> = Vec.filled(n, false)
+    for i in 0..n {
+        resolve_joint_path(actor, i, mut raw_paths, mut resolved, 0)
+    }
+    let used: Set<str> = Set.new()
+    let out: Vec<str> = Vec.with_capacity(n)
+    for i in 0..n {
+        let base = raw_paths[i].clone()
+        let cand = base.clone()
+        let suffix: u64 = 2
+        while used.contains(cand) {
+            cand = "${base}_${suffix}"
+            suffix += 1
+        }
+        used.insert(cand.clone())
+        out.push(cand)
+    }
+    out
+}
+
+/// sanitize_joint_name keeps ASCII alphanumerics and underscores, prefixing leading digits.
+priv fn sanitize_joint_name(raw: str, idx: u64) -> str {
+    // Keep ASCII alphanumerics and underscores; fall back when empty.
+    let out: Vec<u8> = []
+    for i in 0..raw.len() {
+        let b = raw.byte(i)
+        let ok = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_'
+        out.push(if ok { b } else { '_' })
+    }
+    if out.len() == 0 { return "joint_${idx}" }
+    let first = out[0]
+    let clean = (try std.text.from_utf8(out)).unwrap_or("joint_${idx}")
+    if first >= '0' && first <= '9' { "_$clean" } else { clean }
+}
+
+/// resolve_joint_path recursively composes parent/child joint paths with cycle guarding.
+priv fn resolve_joint_path(actor: ActorBake, idx: u64, mut cache: Vec<str>, mut done: Vec<bool>, depth: u64) {
+    // Compose parent path recursively with depth guard against cycles.
+    if done[idx] { return }
+    let n = actor.joint_names.len()
+    let seg = sanitize_joint_name(actor.joint_names[idx], idx)
+    let parent = if idx < actor.parent_indices.len() { actor.parent_indices[idx].to_i64() } else { -1 }
+    let path = if parent < 0 || parent.to_u64() >= n || parent.to_u64() == idx || depth > n {
+        seg
+    } else {
+        let pi = parent.to_u64()
+        resolve_joint_path(actor, pi, mut cache, mut done, depth + 1)
+        "${cache[pi]}/${seg}"
+    }
+    cache[idx] = path
+    done[idx] = true
+}

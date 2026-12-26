@@ -68,8 +68,12 @@ priv fn draw_scene_objects_tab(s: DollyAppState, card_st: ui.StyleId, mut v: ui.
         // Right: Placed objects list & inspector actions.
         v.col("placed_card", ui.Box { style: card_st, w: .Fill, h: .Hug, gap: 8.0 }) { mut v =>
             v.row("pl_hdr", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+                // Custom mesh, 3D text, light mount, duplicate, and delete controls.
                 section_heading(mut v, "pl_t", "Placed (${s.scene.object_count_text()})")
                 v.space()
+                dolly_btn_sm(mut v, "pl_mesh", "+ Mesh", false, .SceneAddCustomMesh)
+                dolly_btn_sm(mut v, "pl_text3d", "+ 3D Text", false, .SceneAddText3D)
+                dolly_btn_sm(mut v, "pl_mount", "Mount light", false, .SceneToggleLightMount)
                 dolly_btn_sm(mut v, "pl_dup", "Duplicate", false, .SceneDuplicateObject)
                 dolly_btn_danger(mut v, "pl_del", "Delete", .SceneDeleteObject)
             }
@@ -109,7 +113,10 @@ priv fn draw_stage_rig_tab(s: DollyAppState, card_st: ui.StyleId, mut v: ui.View
             dolly_btn_sm(mut v, "stg_posek", "Add pose key", false, .StageAddPoseKey)
             let rag_lbl = if s.stage.ragdoll_status is .Settling { .. } { "Stop ragdoll" } else { "Settle ragdoll" }
             dolly_btn_sm(mut v, "stg_rag", rag_lbl, false, .StageToggleRagdoll)
+
+            // Stage USD export, 14-pin face rig reset, and counts.
             dolly_btn_sm(mut v, "stg_usd", "Stage USD", false, .ExportStageUsd)
+            dolly_btn_sm(mut v, "stg_pins", "Reset 14 face pins", false, .SceneResetFacePins)
             v.space()
             v.text("counts", "Poses: ${s.stage.timeline.pose_key_count} · Constraints: ${s.stage.constraints.len()}", dim_st)
         }

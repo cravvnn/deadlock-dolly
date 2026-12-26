@@ -16,10 +16,10 @@ pub const BENTO_GAP: i64 = 20
 pub const LABEL_WIDTH: i64 = 85
 
 /// POV_INFO explains Player POV capture setup.
-pub const POV_INFO: str = "Select a hero with Game Follow or F9, then pause at the start. F8: return to Export. HUD hides automatically."
+pub const POV_INFO: str = "Select a hero in Follow or toggle True POV (F9), then pause at the start. F8: return to Export. HUD hides automatically."
 
 /// POV_HINT is shown under Camera Source while Player POV is active.
-pub const POV_HINT: str = "Player POV (F9 / normal replay): records Deadlock's live F9 / hero view without a camera path."
+pub const POV_HINT: str = "Player POV (Follow / True POV): records the live followed hero view without a camera path."
 
 /// AUDIO_INFO describes automatic helper installation for reconstructed audio.
 pub const AUDIO_INFO: str = "Reconstructed audio installs a verified helper automatically on first use."

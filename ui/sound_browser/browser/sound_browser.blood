@@ -12,6 +12,9 @@ priv const USUAL_GAP: f64 = 0.25
 /// MIN_LINE is the shortest time that a line of a conversation takes, in seconds.
 priv const MIN_LINE: f64 = 0.2
 
+/// SEARCH_DEBOUNCE_MS is the debounce interval for search refreshes matching sound_browser_ui.py.
+pub const SEARCH_DEBOUNCE_MS: u64 = 60
+
 /// OpenItem is what the pane beside the list shows.
 @derive(Eq)
 pub enum OpenItem {
@@ -65,6 +68,8 @@ pub struct SoundBrowser {
     ticket: u64 = 0,
     /// audition is what the person listens to.
     audition: Option<Audition> = .None,
+    /// search_pending tracks whether a debounced search refresh is scheduled.
+    search_pending: bool = false,
 }
 
 /// new returns the window before the caller has read the sounds.
@@ -92,6 +97,22 @@ pub fn SoundBrowser.results(browser: SoundBrowser) -> SearchResults { browser.re
 
 /// open_item returns what the pane beside the list shows.
 pub fn SoundBrowser.open_item(browser: SoundBrowser) -> OpenItem { browser.open.clone() }
+
+/// is_search_pending reports whether a debounced search refresh is queued.
+pub fn SoundBrowser.is_search_pending(browser: SoundBrowser) -> bool { browser.search_pending }
+
+/// schedule_search_refresh marks a debounced search refresh pending.
+pub fn SoundBrowser.schedule_search_refresh(mut browser: SoundBrowser) { browser.search_pending = true }
+
+/// cancel_scheduled_search clears any queued debounced search refresh.
+pub fn SoundBrowser.cancel_scheduled_search(mut browser: SoundBrowser) { browser.search_pending = false }
+
+/// run_scheduled_search clears the pending flag and reports whether a refresh should execute.
+pub fn SoundBrowser.run_scheduled_search(mut browser: SoundBrowser) -> bool {
+    if !browser.search_pending { return false }
+    browser.search_pending = false
+    true
+}
 
 /// wave returns the waveform of the open sound.
 pub fn SoundBrowser.wave(browser: SoundBrowser) -> Vec<f64> { browser.wave.clone() }

@@ -136,3 +136,23 @@ test "scene tabs, look optics, tools tabs, and dialogs update state" {
     let _ = on_app(mut s, .DialogMatchFetchStart, ui.Cmds.new())
     assert s.active_dialog is .None
 }
+
+test "v0.9.28 version, render queue drawer, tiled optical preset, and scene custom controls work" {
+    assert APP_VERSION == "v0.9.28-beta"
+    let s = seeded_state("/shots/demo.dolly.json")
+    let _ = on_app(mut s, .RenderQueueToggleDrawer, ui.Cmds.new())
+    assert s.render_queue.drawer_open
+    let _ = on_app(mut s, .RenderQueueAddCurrent, ui.Cmds.new())
+    assert s.render_queue.items.len() == 1
+    let _ = on_app(mut s, .ExportCycleTiledPreset, ui.Cmds.new())
+    assert s.screenshot.tiled_preset == 1
+    let _ = on_app(mut s, .ExportCycleOpticalSamples, ui.Cmds.new())
+    assert s.screenshot.optical_samples == 16
+    let _ = on_app(mut s, .SceneAddCustomMesh, ui.Cmds.new())
+    let _ = on_app(mut s, .SceneAddText3D, ui.Cmds.new())
+    assert s.scene.objects.len() >= 2
+    let _ = on_app(mut s, .SceneToggleLightMount, ui.Cmds.new())
+    assert s.scene.selected_object().is_some()
+    let _ = on_app(mut s, .SceneResetFacePins, ui.Cmds.new())
+    assert s.scene.face_pins.len() == 14
+}

@@ -1,0 +1,267 @@
+/// Streaming raw multipart EXR passthrough, zlib header validation, and codec worker sizing.
+namespace dolly_media.aov_export.exr_io
+
+/// MAX_DEPTH_EXR_PIXELS caps single-channel float Z depth EXRs accepted for raw passthrough.
+pub const MAX_DEPTH_EXR_PIXELS: u64 = 64 * 1024 * 1024
+
+/// PARALLEL_MIN_BYTES is the minimum total chunk payload before parallel codec workers apply.
+pub const PARALLEL_MIN_BYTES: u64 = 2 * 1024 * 1024
+
+/// PARALLEL_MIN_CHUNKS is the minimum chunk count before parallel codec workers apply.
+pub const PARALLEL_MIN_CHUNKS: u64 = 4
+
+/// MAX_CODEC_WORKERS caps the parallel codec worker count.
+pub const MAX_CODEC_WORKERS: u64 = 12
+
+/// RawChunkSpan locates one pre-validated compressed or raw scanline payload inside source_data.
+@derive(Copy, Eq)
+pub struct RawChunkSpan {
+    /// line is the scanline index (y) stored in the chunk header.
+    pub line: i32,
+    /// offset is the byte offset of the chunk payload in source_data.
+    pub offset: u64,
+    /// size is the byte length of the chunk payload.
+    pub size: u64,
+}
+
+/// RawChannelSpec holds one channel name and OpenEXR pixel type code (1 = HALF, 2 = FLOAT).
+@derive(Eq)
+pub struct RawChannelSpec {
+    /// name is the ASCII channel name.
+    pub name: str,
+    /// pixel_type is 1 for HALF or 2 for FLOAT.
+    pub pixel_type: u32,
+}
+
+/// RawExrPart holds a pre-validated scanline EXR part whose chunk bytes can be streamed without decoding.
+@derive(Eq)
+pub struct RawExrPart {
+    /// name is the multipart part name.
+    pub name: str,
+    /// width is the picture width in pixels.
+    pub width: u64,
+    /// height is the picture height in pixels.
+    pub height: u64,
+    /// compression is the source and target compression mode.
+    pub compression: ExrCompression,
+    /// channels lists channels in sorted OpenEXR chlist order.
+    pub channels: Vec<RawChannelSpec>,
+    /// source_data backs all RawChunkSpan slices.
+    pub source_data: Vec<u8>,
+    /// chunk_spans locates each scanline block in top-to-bottom order.
+    pub chunk_spans: Vec<RawChunkSpan>,
+    /// texts stores extra string header attributes.
+    pub texts: Vec<(str, str)>,
+    /// numbers stores extra float header attributes.
+    pub numbers: Vec<(str, f32)>,
+    /// chromaticities stores optional Rec.709 or custom chromaticity primaries.
+    pub chromaticities: Option<[f32; 8]>,
+}
+
+/// has_valid_zlib_header validates an RFC 1950 2-byte zlib header and minimum 6-byte stream length.
+pub fn has_valid_zlib_header(data: [u8], offset: u64, size: u64) -> bool {
+    if size < 6 || offset + size > data.len() { return false }
+    let cmf = data[offset].to_u32()
+    let flg = data[offset + 1].to_u32()
+    (cmf & 0x0F) == 8 && (cmf >> 4) <= 7 && (((cmf << 8) | flg) % 31) == 0
+}
+
+/// codec_worker_count picks a bounded worker count matching upstream parallel EXR heuristics.
+pub fn codec_worker_count(chunk_count: u64, total_bytes: u64, cpu_count: u64) -> u64 {
+    if chunk_count < PARALLEL_MIN_CHUNKS || total_bytes < PARALLEL_MIN_BYTES || cpu_count <= 1 {
+        return 1
+    }
+    let target = std.num.min(MAX_CODEC_WORKERS, std.num.max(1, (cpu_count * 3) / 4))
+    std.num.min(chunk_count, target)
+}
+
+/// try_load_raw_exr_parts returns zero-copy RawExrPart entries when every part matches target_compression.
+pub fn try_load_raw_exr_parts(path: str, target_compression: ExrCompression) -> Option<Vec<RawExrPart>> needs { std.sys.Fs } {
+    let data = (try std.sys.Fs.read(path)).ok()?
+    try_parse_raw_exr_parts(data, target_compression)
+}
+
+/// try_parse_raw_exr_parts validates raw multipart chunk spans directly from bytes.
+pub fn try_parse_raw_exr_parts(data: [u8], target_compression: ExrCompression) -> Option<Vec<RawExrPart>> {
+    // Validate header and parse scanline part headers matching target compression.
+    if data.len() < 12 { return .None }
+    let reader = std.bytes.Reader.new(data)
+    let (headers, has_parts) = (try parse_headers(data, mut reader)).ok()?
+    let total_chunks: u64 = 0
+    for header in headers {
+        if header.compression != target_compression { return .None }
+        total_chunks += chunk_count(header.compression, header.height)
+    }
+    if reader.remaining() < total_chunks * 8 { return .None }
+    let data_start = reader.pos() + total_chunks * 8
+
+    // Build RawExrPart descriptors and verify every chunk offset and zlib header.
+    let parts: Vec<RawExrPart> = []
+    for p_idx in 0..headers.len() {
+        let header = headers[p_idx]
+        let lines = lines_per_chunk(header.compression)
+        let n_chunks = chunk_count(header.compression, header.height)
+        let line_bytes: u64 = 0
+        let specs: Vec<RawChannelSpec> = []
+        for ch in header.channels {
+            line_bytes += header.width * (if ch.is_half { 2 } else { 4 })
+            specs.push(RawChannelSpec { name: ch.name.clone(), pixel_type: if ch.is_half { 1 } else { 2 } })
+        }
+        let spans: Vec<RawChunkSpan> = []
+        for c_idx in 0..n_chunks {
+            let offset = reader.u64_le()?
+            if offset < data_start || offset >= data.len() { return .None }
+            let creader = std.bytes.Reader.new(data[offset..])
+            if has_parts {
+                let stored_part = creader.u32_le()?.to_i32()
+                if stored_part != p_idx.to_i32() { return .None }
+            }
+            let expected_line = (header.first_line + (c_idx * lines).to_i64()).to_i32()
+            let stored_line = creader.u32_le()?.to_i32()
+            if stored_line != expected_line { return .None }
+            let payload_size = creader.u32_le()?.to_u64()
+            let payload_off = offset + creader.pos()
+            if payload_off + payload_size > data.len() { return .None }
+            let max_raw = std.num.min(lines, header.height - c_idx * lines) * line_bytes
+            if header.compression == .Uncompressed {
+                if payload_size != max_raw { return .None }
+            } else if payload_size > max_raw {
+                return .None
+            } else if payload_size < max_raw && !has_valid_zlib_header(data, payload_off, payload_size) {
+                return .None
+            }
+            spans.push(RawChunkSpan { line: stored_line, offset: payload_off, size: payload_size })
+        }
+        parts.push(RawExrPart {
+            name: header.name.clone(),
+            width: header.width,
+            height: header.height,
+            compression: header.compression,
+            channels: specs,
+            source_data: data.to_vec(),
+            chunk_spans: spans,
+            texts: header.texts.clone(),
+            numbers: header.numbers.clone(),
+            chromaticities: header.chromaticities,
+        })
+    }
+    .Some(parts)
+}
+
+/// try_load_depth_part_raw returns a zero-copy RawExrPart for a standard single-channel FLOAT Z depth EXR.
+pub fn try_load_depth_part_raw(path: str, target_compression: ExrCompression) -> Option<RawExrPart> needs { std.sys.Fs } {
+    // Validate depth-only FLOAT Z channel and pixel cap.
+    let parts = try_load_raw_exr_parts(path, target_compression)?
+    if parts.len() != 1 { return .None }
+    let part = parts[0]
+    if part.channels.len() != 1 || part.channels[0].name != "Z" || part.channels[0].pixel_type != 2 {
+        return .None
+    }
+    let .Ok(pixels) = (try part.width.checked_mul(part.height)) else { return .None }
+    if pixels == 0 || pixels > MAX_DEPTH_EXR_PIXELS { return .None }
+    .Some(RawExrPart {
+        name: "depth",
+        width: part.width,
+        height: part.height,
+        compression: part.compression,
+        channels: part.channels.clone(),
+        source_data: part.source_data.clone(),
+        chunk_spans: part.chunk_spans.clone(),
+        texts: [("dollyAovPass", "depth"), ("dollyColorSpace", "data_linear")],
+        numbers: [],
+        chromaticities: .None,
+    })
+}
+
+/// encode_raw_multipart_exr writes pre-validated RawExrPart chunks directly into a multipart EXR buffer.
+pub fn encode_raw_multipart_exr(parts: [RawExrPart]) -> Vec<u8> fails { ExrError } {
+    // Compute OpenEXR version flags for multipart and long names.
+    if parts.len() == 0 { fail ExrError.NoParts }
+    let has_parts = parts.len() > 1
+    let flags: u32 = if has_parts { FLAG_MULTIPART } else { 0 }
+    for part in parts {
+        if part.channels.any({ ch => ch.name.len() > MAX_SHORT_NAME })
+            || part.texts.any({ e => e.0.len() > MAX_SHORT_NAME })
+            || part.numbers.any({ e => e.0.len() > MAX_SHORT_NAME }) {
+            flags |= FLAG_LONG_NAMES
+        }
+    }
+
+    // Write magic, flags, and every part header.
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(MAGIC)
+    out.push_u32_le(VERSION | flags)
+    for part in parts {
+        push_raw_header(mut out, part, if has_parts { .Some(part.name.clone()) } else { .None })
+    }
+    if has_parts { out.push_byte(0) }
+
+    // Reserve offset table, then stream each pre-validated chunk span verbatim.
+    let table = out.len()
+    for part in parts { out.resize(out.len() + 8 * part.chunk_spans.len(), 0) }
+    for p_idx in 0..parts.len() {
+        let part = parts[p_idx]
+        for span in part.chunk_spans {
+            out.put_u64_le(table, out.len())
+            table += 8
+            if has_parts { out.push_u32_le(p_idx.to_u32()) }
+            out.push_u32_le(span.line.to_u32())
+            out.push_u32_le(span.size.to_u32())
+            out.push_bytes(part.source_data[span.offset..span.offset + span.size])
+        }
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+/// write_raw_multipart_exr writes a multipart EXR from RawExrPart entries with optional fsync.
+pub fn write_raw_multipart_exr(path: str, parts: [RawExrPart], fsync: bool = true) needs { std.sys.Fs } fails { ExrError } {
+    let bytes = encode_raw_multipart_exr(parts)?
+    try {
+        publish_file_opt(path, bytes, fsync)?
+    } catch {
+        std.sys.IoError { .. } => fail ExrError.Unwritable { path: path.clone() },
+    }
+}
+
+/// push_raw_header serializes one RawExrPart header.
+priv fn push_raw_header(mut out: std.bytes.Bytes, part: RawExrPart, name: Option<str>) {
+    // Encode the alphabetically sorted channel list attribute.
+    let list = std.bytes.Bytes.new()
+    for ch in part.channels {
+        list.push_str(ch.name)
+        list.push_byte(0)
+        list.push_u32_le(ch.pixel_type)
+        for word in [0u32, 1, 1] { list.push_u32_le(word) }
+    }
+    list.push_byte(0)
+    push_attribute(mut out, "channels", "chlist", list)
+
+    // Write required scanline window, compression, and view attributes.
+    let window = std.bytes.Bytes.zeroed(8)
+    window.push_u32_le((part.width - 1).to_u32())
+    window.push_u32_le((part.height - 1).to_u32())
+    push_attribute(mut out, "compression", "compression", [compression_code(part.compression)])
+    push_attribute(mut out, "dataWindow", "box2i", window)
+    push_attribute(mut out, "displayWindow", "box2i", window)
+    push_attribute(mut out, "lineOrder", "lineOrder", [0u8])
+
+    // Write aspect, screen window, chromaticities, multipart metadata, and custom attributes.
+    push_floats(mut out, "pixelAspectRatio", "float", [1.0f32])
+    push_floats(mut out, "screenWindowCenter", "v2f", [0.0f32, 0.0f32])
+    push_floats(mut out, "screenWindowWidth", "float", [1.0f32])
+    if part.chromaticities is .Some(values) { push_floats(mut out, "chromaticities", "chromaticities", values) }
+    if name is .Some(own) {
+        let count = std.bytes.Bytes.new()
+        count.push_u32_le(part.chunk_spans.len().to_u32())
+        push_attribute(mut out, "name", "string", std.bytes.of_str(own))
+        push_attribute(mut out, "type", "string", b"scanlineimage")
+        push_attribute(mut out, "chunkCount", "int", count)
+    }
+    for at in sorted_places(entry_names(part.texts)) {
+        push_attribute(mut out, part.texts[at].0, "string", std.bytes.of_str(part.texts[at].1))
+    }
+    for at in sorted_places(entry_names(part.numbers)) {
+        push_floats(mut out, part.numbers[at].0, "float", [part.numbers[at].1])
+    }
+    out.push_byte(0)
+}
