@@ -9,7 +9,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net,
     if parse_gui_invocation(args) is .Some(req) {
         let _ = prepare_gui_startup_state(req)
         let opts = build_gui_options(req, env)
-        return provide { ui.WindowHost } { dolly_app.run_desktop_live(opts) }
+        return provide { ui.WindowHost, dolly_host.bridge.Win32ShmSys } { dolly_app.run_desktop_named_live(opts) }
     }
 
     // Handle live stdio replay server and render invocations directly.
