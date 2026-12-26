@@ -1,0 +1,100 @@
+namespace dolly_host.collab
+
+/// WsClientTransport drives dolly_collab.ClientSocket over a real std.sys.Net TCP socket.
+pub linear struct WsClientTransport {
+    /// fd is the connected TCP socket descriptor.
+    priv fd: std.os.Fd,
+    /// socket is the pure WebSocket client protocol state machine.
+    pub socket: dolly_collab.ClientSocket,
+    /// entropy_seq derives deterministic nonzero mask bytes when OS RNG is unavailable.
+    priv entropy_seq: u64 = 1,
+}
+
+/// next_entropy returns count bytes seeded from monotonic time and counter.
+priv fn next_entropy(mut seq: u64, count: u64) -> Vec<u8> needs { std.sys.Clock } {
+    // Mix monotonic clock ticks with an LCG counter for mask bytes.
+    let seed = std.sys.Clock.now()
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < count {
+        seq = seq.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+        let mixed = seed ^ seq
+        out.push(((mixed >> ((i % 8) * 8)) & 0xFF).to_u8())
+        i += 1
+    }
+    out
+}
+
+/// connect_ws opens a TCP socket to ws://host:port/path and sends the HTTP Upgrade request.
+pub fn connect_ws(
+    url: str,
+    max_bytes: u64 = 1_048_576,
+) -> WsClientTransport needs { std.sys.Net, std.sys.Clock } fails { dolly_collab.HandshakeError, std.sys.IoError } {
+    // Parse ws:// address and connect over real TCP.
+    let addr = dolly_collab.SocketAddress.parse(url)?
+    let target = (try std.sys.SocketAddr.parse_ip(addr.host, addr.port)).ok() ?? std.sys.SocketAddr.localhost(addr.port)
+    let fd = std.sys.Net.connect(target, .None)?
+
+    // Prepare the WebSocket client handshake and transmit the upgrade request immediately.
+    let socket = dolly_collab.ClientSocket.new(addr, max_bytes)
+    let seq: u64 = 1
+    let key_entropy = next_entropy(mut seq, dolly_collab.SOCKET_KEY_BYTES)
+    socket.connected(key_entropy)
+    let req_bytes = socket.take_output([])
+    let sent = try std.sys.Net.send(fd, req_bytes)
+    if sent is .Err(err) {
+        std.sys.Net.close_quiet(move fd)
+        fail err
+    }
+    WsClientTransport { fd, socket, entropy_seq: seq }
+}
+
+/// flush writes all queued masked WebSocket frames onto the live TCP socket.
+pub fn WsClientTransport.flush(mut transport: WsClientTransport) needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    let need = transport.socket.entropy_len()
+    let mask = next_entropy(mut transport.entropy_seq, need)
+    let out = transport.socket.take_output(mask)
+    if !out.is_empty() { std.sys.Net.send(transport.fd, out)? }
+}
+
+/// send_text queues and sends a masked WebSocket text message.
+pub fn WsClientTransport.send_text(
+    mut transport: WsClientTransport,
+    text: str,
+) needs { std.sys.Net, std.sys.Clock } fails { dolly_collab.ProtocolError, std.sys.IoError } {
+    transport.socket.send_text(text)?
+    transport.flush()?
+}
+
+/// poll reads up to max_bytes from TCP and feeds them through ClientSocket.
+pub fn WsClientTransport.poll(
+    mut transport: WsClientTransport,
+    max_bytes: u64 = 65536,
+) -> Vec<dolly_collab.SocketEvent> needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    // Read available bytes from TCP, feed ClientSocket, and flush control replies.
+    let rx = std.bytes.Bytes.with_capacity(max_bytes)
+    let got = std.sys.Net.recv_upto(transport.fd, mut rx, max_bytes)?
+    if got == 0 {
+        return transport.socket.lost("connection closed")
+    }
+    let events = transport.socket.receive(rx.view_of())
+    transport.flush()?
+    events
+}
+
+/// close initiates a graceful WebSocket close frame and shuts down the TCP socket.
+pub fn WsClientTransport.close(
+    move transport: WsClientTransport,
+    code: dolly_collab.CloseCode = dolly_collab.CloseCode.Normal,
+    reason: str = "",
+) needs { std.sys.Net, std.sys.Clock } {
+    // Emit a graceful WebSocket close frame before closing the TCP socket.
+    let WsClientTransport { fd, socket, entropy_seq } = move transport
+    let ws = socket
+    let seq = entropy_seq
+    let _ = ws.close(code, reason)
+    let mask = next_entropy(mut seq, ws.entropy_len())
+    let out = ws.take_output(mask)
+    if !out.is_empty() { let _ = (try std.sys.Net.send(fd, out)).ok() }
+    std.sys.Net.close_quiet(move fd)
+}

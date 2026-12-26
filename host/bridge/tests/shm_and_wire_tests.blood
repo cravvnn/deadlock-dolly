@@ -1,0 +1,78 @@
+namespace dolly_host.bridge.tests
+
+test "real mmap_shm_rw_fd roundtrips DLYCAM01, DLYEDIT1, DLYCON01, DLYPFX03, and DLYODOF1" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+        let dir = std.path.join(base, "g3_host_shm_${std.sys.Clock.now()}")
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+
+        let shm_path = std.path.join(dir, "dolly_bridge.shm")
+        let owner = dolly_host.bridge.open_shm_block(shm_path, dolly_bridge.NATIVE_MEMORY_BYTES)?
+        let mem = dolly_host.bridge.ShmBlockMemory {
+            path: owner.memory.path.clone(), byte_len: owner.memory.byte_len,
+            handle: owner.memory.handle, is_fallback: owner.memory.is_fallback,
+        }
+        defer { let _ = (try dolly_host.bridge.ShmOwner.close(move owner)).ok() }
+        assert !mem.is_fallback
+        assert dolly_bridge.SharedMemory.mapped_size(mem) == dolly_bridge.NATIVE_MEMORY_BYTES
+
+        // Write and verify DLYCAM01, DLYEDIT1, and DLYCON01 headers.
+        let cam = dolly_bridge.publication.wire.zeros(16)
+        dolly_bridge.publication.wire.put_magic(mut cam, 0, "DLYCAM01")
+        dolly_bridge.publication.wire.put_u32_le(mut cam, 12, 1u32)
+        assert dolly_host.bridge.write_cam01_header(mut mem, cam) == 2u32
+        let cam_read = dolly_host.bridge.read_seqlock_block(mut mem, 0, 16).get()?
+        assert dolly_bridge.publication.wire.read_magic(cam_read, 0, 8) == "DLYCAM01"
+
+        let edit = dolly_bridge.publication.wire.zeros(dolly_host.bridge.SIZE_EDIT1)
+        dolly_bridge.publication.wire.put_magic(mut edit, 0, "DLYEDIT1")
+        dolly_bridge.publication.wire.put_u32_le(mut edit, 12, 2u32)
+        assert dolly_host.bridge.write_edit1(mut mem, edit) == 2u32
+        assert dolly_host.bridge.read_seqlock_block(mut mem, dolly_host.bridge.OFFSET_EDIT1, dolly_host.bridge.SIZE_EDIT1).is_some()
+
+        let con = dolly_bridge.publication.wire.zeros(dolly_host.bridge.SIZE_CON01)
+        dolly_bridge.publication.wire.put_magic(mut con, 0, "DLYCON01")
+        dolly_bridge.publication.wire.put_u32_le(mut con, 12, 1u32)
+        assert dolly_host.bridge.write_con01(mut mem, con) == 2u32
+        assert dolly_host.bridge.read_seqlock_block(mut mem, dolly_host.bridge.OFFSET_CON01, dolly_host.bridge.SIZE_CON01).is_some()
+
+        // Write and decode DLYPFX03 and DLYODOF1 through the live shared mapping.
+        let pfx = dolly_bridge.publication.fx.PostFx { moustache_enabled: true, warp_k1: -0.15, warp_k2: 0.04, glass_edge_enabled: true, edge_ca: 0.25 }
+        assert dolly_host.bridge.write_pfx03(mut mem, pfx)? == 2u32
+        let opt = dolly_host.bridge.read_pfx03(mut mem)?.get()?
+        assert opt.moustache_enabled && opt.glass_edge_enabled && std.f64.abs(opt.warp_k1 + 0.15) < 1e-5
+
+        let dof = dolly_bridge.publication.fx.OpticalDof { enabled: true, blades: 9, aperture_fstop: 1.8, quality: "cinema" }
+        assert dolly_host.bridge.write_odof1(mut mem, dof) == 2u32
+        let got_dof = dolly_host.bridge.read_odof1(mut mem)?.get()?
+        assert got_dof.enabled && got_dof.blades == 9 && got_dof.quality == "cinema"
+
+        // Drive NativePubHost and NativePollHost against the same real shm block.
+        let shm_pub = dolly_host.bridge.ShmBlockMemory {
+            path: mem.path.clone(), byte_len: mem.byte_len,
+            handle: mem.handle, is_fallback: mem.is_fallback,
+        }
+        let pub_host = dolly_host.bridge.NativePubHost { shm: shm_pub }
+        let cache = dolly_bridge.publication.session.PublicationCache {}
+        let snap = dolly_bridge.publication.session.PublicationSnapshot {
+            bridge_id: 1, connected: true, native_editor_active_status: true,
+            post_fx_sig: "p1", optical_dof_sig: "d1", fx_filter_sig: "f1", demo_ws_sig: "w1", editor_sig: "e1", visualization_sig: "v1",
+        }
+        let report = dolly_bridge.publication.session.configure_publication(mut cache, snap, mut pub_host)
+        assert report.post_fx_published && report.optical_dof_published && report.editor_published
+
+        let shm_poll = dolly_host.bridge.ShmBlockMemory {
+            path: mem.path.clone(), byte_len: mem.byte_len,
+            handle: mem.handle, is_fallback: mem.is_fallback,
+        }
+        let poll_host = dolly_host.bridge.NativePollHost {
+            shm: shm_poll,
+            pending_events: [dolly_bridge.publication.session.EditorEvent { sequence: 7, action: "capture" }],
+        }
+        let state = dolly_bridge.publication.session.SessionState { active: true }
+        let res = dolly_bridge.publication.session.poll_session(mut state, mut cache, 1, true, false, 1.0, 1, 0, 1, "k0", mut poll_host)
+        assert res.acked.len() == 1 && res.acked[0] == 7
+        assert dolly_bridge.SharedMemory.atomic_word(mut mem, dolly_host.bridge.OFFSET_EDIT1 + 36) == 7u32
+    }
+}

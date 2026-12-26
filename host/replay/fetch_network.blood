@@ -1,0 +1,167 @@
+namespace dolly_host.replay
+
+/// OsReplayNetwork provides real HTTP/file fetches and Process helper runs for replay downloads.
+pub struct OsReplayNetwork {
+    /// cancelled tracks user cancellation requests.
+    pub cancelled: bool = false,
+    /// logs records progress and diagnostic log lines.
+    pub logs: Vec<str> = [],
+    /// pending_body holds unread bytes from the active open_url response.
+    pub pending_body: Vec<u8> = [],
+    /// read_cursor tracks the next unread byte offset in pending_body.
+    pub read_cursor: u64 = 0,
+    /// last_done records the latest downloaded byte count.
+    pub last_done: u64 = 0,
+    /// last_total records the latest known total archive size.
+    pub last_total: Option<u64> = .None,
+}
+
+/// parse_http_url splits a plain http://host[:port]/path URL into (host, port, path).
+priv fn parse_http_url(url: str) -> Option<(str, u16, str)> {
+    // Strip the http:// prefix and split authority from request path.
+    if !url.starts_with("http://") { return .None }
+    let rest = url[7..url.len()]
+    let slash = (try std.text.find(rest, "/")).ok() ?? rest.len()
+    let authority = rest[0..slash]
+    let path = if slash < rest.len() { rest[slash..rest.len()].clone() } else { "/" }
+    let colon = (try std.text.rfind(authority, ":")).ok()
+    match colon {
+        .Some(c) => {
+            let host = authority[0..c].clone()
+            let port = (try std.num.parse_u64(authority[c + 1..authority.len()])).ok() ?? 80
+            .Some((host, port.to_u16(), path))
+        },
+        .None => .Some((authority.clone(), 80u16, path)),
+    }
+}
+
+/// parse_http_response splits an HTTP/1.x response into (status_code, body_bytes).
+priv fn parse_http_response(raw: [u8]) -> (u16, Vec<u8>) {
+    // Split HTTP headers from body at the CRLFCRLF boundary.
+    let text = (try std.text.from_utf8(raw.to_vec())).unwrap_or("")
+    let split = (try std.text.find(text, "\r\n\r\n")).ok()
+    let .Some(head_end) = split else { return (0u16, []) }
+    let line_end = (try std.text.find(text, "\r\n")).ok() ?? head_end
+
+    // Parse the numeric status code from the HTTP status line and slice body bytes.
+    let status_line = text[0..line_end]
+    let sp1 = (try std.text.find(status_line, " ")).ok() ?? 0
+    let after = status_line[sp1 + 1..status_line.len()]
+    let sp2 = (try std.text.find(after, " ")).ok() ?? after.len()
+    let status = ((try std.num.parse_u64(after[0..sp2])).ok() ?? 0).to_u16()
+    let body_start = head_end + 4
+    let body = if body_start < raw.len() { raw[body_start..raw.len()].to_vec() } else { [] }
+    (status, body)
+}
+
+/// is_cancelled reports whether the fetch has been cancelled.
+pub fn OsReplayNetwork.is_cancelled(host: OsReplayNetwork) -> bool { host.cancelled }
+
+/// unix_time returns the current Unix timestamp in seconds.
+pub fn OsReplayNetwork.unix_time(_host: OsReplayNetwork) -> u64 needs { std.sys.Clock } {
+    let ns = std.sys.Clock.wall().ns
+    if ns > 0 { (ns / 1_000_000_000).to_u64() } else { 0u64 }
+}
+
+/// log_line appends line to the host log buffer.
+pub fn OsReplayNetwork.log_line(mut host: OsReplayNetwork, line: str) { host.logs.push(line.clone()) }
+
+/// run_helper runs a helper binary via std.sys.Process.run and maps exit results.
+pub fn OsReplayNetwork.run_helper(
+    _host: OsReplayNetwork,
+    program: str,
+    arguments: [str],
+) -> dolly_replay.fetch.HelperRun needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    for a in arguments { std.sys.arg(mut cmd, a) }
+    match (try std.sys.Process.run_status(cmd)) {
+        .Ok(out) => {
+            let status: i64 = match out.status {
+                .Code { code } => code.to_i64(),
+                .Signal { number } => -(number.to_i64()),
+                .Unknown => -1,
+            }
+            dolly_replay.fetch.HelperRun.Exited {
+                status,
+                stdout: std.bytes.of_str(out.stdout),
+                stderr: std.bytes.of_str(out.stderr),
+            }
+        },
+        .Err(_) => dolly_replay.fetch.HelperRun.Failed { detail: "helper process failed: $program" },
+    }
+}
+
+/// open_url fetches file:// paths from Fs or plain http:// URLs via std.sys.Net.
+pub fn OsReplayNetwork.open_url(
+    mut host: OsReplayNetwork,
+    request: dolly_replay.fetch.HttpRequest,
+) -> dolly_replay.fetch.HttpHead needs { std.sys.Fs, std.sys.Net } fails { dolly_replay.fetch.HostError } {
+    // Support direct local file:// URLs cleanly for offline replays and tests.
+    if request.url.starts_with("file://") {
+        let path = request.url[7..request.url.len()]
+        let .Ok(bytes) = (try std.sys.Fs.read(path)) else {
+            fail dolly_replay.fetch.HostError { detail: "Could not read file URL: $path" }
+        }
+        let len = bytes.len()
+        host.pending_body = bytes
+        host.read_cursor = 0
+        return dolly_replay.fetch.HttpHead { status: 200u16, content_length: .Some(len) }
+    }
+
+    // Perform a real HTTP/1.1 GET over std.sys.Net TCP.
+    let .Some((addr_host, port, path)) = parse_http_url(request.url) else {
+        fail dolly_replay.fetch.HostError { detail: "Unsupported URL scheme: ${request.url}" }
+    }
+    let addr = (try std.sys.SocketAddr.parse_ip(addr_host, port)).ok() ?? std.sys.SocketAddr.localhost(port)
+    let fd = try std.sys.Net.connect(addr, .None)
+    let .Ok(sock) = move fd else { fail dolly_replay.fetch.HostError { detail: "TCP connect failed" } }
+    defer std.sys.Net.close_quiet(move sock)
+
+    // Send the HTTP request and accumulate the complete response body until EOF.
+    let req_text = "GET $path HTTP/1.1\r\nHost: $addr_host\r\nUser-Agent: ${request.user_agent}\r\nConnection: close\r\n\r\n"
+    let _ = (try std.sys.Net.send(sock, std.bytes.of_str(req_text))).ok()
+    let acc: Vec<u8> = []
+    let rx = std.bytes.Bytes.with_capacity(4096)
+    while true {
+        rx.clear()
+        let got = try std.sys.Net.recv_upto(sock, mut rx, 4096)
+        match move got {
+            .Ok(0) => break,
+            .Ok(_) => acc.push_bytes(rx.view_of()),
+            .Err(_) => break,
+        }
+    }
+
+    // Parse status line and body bytes into the buffered response state.
+    let (status, body) = parse_http_response(acc)
+    let len = body.len()
+    host.pending_body = body
+    host.read_cursor = 0
+    dolly_replay.fetch.HttpHead { status, content_length: .Some(len) }
+}
+
+/// read_body returns up to limit bytes from the active response body.
+pub fn OsReplayNetwork.read_body(
+    mut host: OsReplayNetwork,
+    limit: u64,
+) -> Vec<u8> {
+    // Slice at most limit unread bytes and advance the response cursor.
+    if host.read_cursor >= host.pending_body.len() || limit == 0 { return [] }
+    let remain = host.pending_body.len() - host.read_cursor
+    let take = if remain < limit { remain } else { limit }
+    let out = host.pending_body.view_of()[host.read_cursor..host.read_cursor + take].to_vec()
+    host.read_cursor += take
+    out
+}
+
+/// close_body discards buffered response data.
+pub fn OsReplayNetwork.close_body(mut host: OsReplayNetwork) {
+    host.pending_body = []
+    host.read_cursor = 0
+}
+
+/// report_progress records the latest byte transfer progress.
+pub fn OsReplayNetwork.report_progress(mut host: OsReplayNetwork, done: u64, total: Option<u64>) {
+    host.last_done = done
+    host.last_total = total
+}

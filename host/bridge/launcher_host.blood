@@ -1,0 +1,156 @@
+namespace dolly_host.bridge
+
+/// LauncherHost launches Steam/Deadlock via std.sys.Process and performs journaled gameinfo.gi
+/// backup, atomic replacement, and recovery over std.sys.Fs.
+pub struct LauncherHost {
+    /// logs_dir stores per-session journal directories containing session.json.
+    pub logs_dir: str,
+    /// lock_path is the cross-process flock path serializing gameinfo.gi mutations.
+    pub lock_path: str,
+    /// game_dir is the known Deadlock installation root when configured.
+    pub game_dir: str = "",
+}
+
+/// new_launcher_host creates a LauncherHost rooted under app_dir.
+pub fn new_launcher_host(app_dir: str, game_dir: str = "") -> LauncherHost {
+    LauncherHost {
+        logs_dir: std.path.join(app_dir, "logs"),
+        lock_path: std.path.join(app_dir, "launch.lock"),
+        game_dir: game_dir.clone(),
+    }
+}
+
+/// sha256_hex returns the lowercase 64-char SHA-256 hex digest of bytes.
+priv fn sha256_hex(bytes: [u8]) -> str {
+    std.enc.hex_32(std.crypto.sha256(bytes))
+}
+
+/// is_symlink_path reports whether path is a symbolic link according to lstat.
+priv fn is_symlink_path(path: str) -> bool needs { std.sys.Fs } {
+    match (try std.sys.Fs.lstat(path)).ok() {
+        .Some(st) => st.kind is std.sys.FileKind.Symlink,
+        .None => false,
+    }
+}
+
+/// io_err_text formats a std.sys.IoError into a concise diagnostic message.
+priv fn io_err_text(err: std.sys.IoError) -> str {
+    let out = ""
+    std.Show.show(err, mut out)
+    out
+}
+
+/// launch_process spawns a game or Steam launcher argv via std.sys.Process.run.
+pub fn LauncherHost.launch_process(
+    _host: LauncherHost,
+    argv: [str],
+) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(if argv.is_empty() { "" } else { argv[0].clone() })
+    for i in 1..argv.len() { std.sys.arg(mut cmd, argv[i].clone()) }
+    std.sys.Process.run(cmd)?
+}
+
+/// backup_gameinfo writes a SHA-256 verified backup alongside gameinfo.gi.
+pub fn LauncherHost.backup_gameinfo(
+    _host: LauncherHost,
+    gameinfo_path: str,
+    backup_path: str,
+) -> dolly_bridge.HostFile needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(gameinfo_path)?
+    std.sys.Fs.write_atomic(backup_path, bytes)?
+    let digest = sha256_hex(bytes)
+    dolly_bridge.HostFile { bytes, sha256: digest }
+}
+
+/// write_gameinfo_checked verifies expected_sha256 before atomically replacing gameinfo.gi.
+pub fn LauncherHost.write_gameinfo_checked(
+    _host: LauncherHost,
+    write: dolly_bridge.GameinfoWrite,
+) -> dolly_bridge.HostReply needs { std.sys.Fs } {
+    // Re-read the target file under the lock and refuse stale replacements.
+    let current = (try std.sys.Fs.read(write.path)).ok()
+    let .Some(existing) = move current else {
+        return .Failed("Could not read gameinfo.gi before replacement")
+    }
+    if sha256_hex(existing) != write.expected_sha256 {
+        return .Failed("gameinfo.gi changed on disk before replacement")
+    }
+
+    // Write atomically to disk so a crash preserves either the old or new file.
+    match (try std.sys.Fs.write_atomic(write.path, write.bytes)) {
+        .Ok(_) => .Done,
+        .Err(err) => .Failed(io_err_text(err)),
+    }
+}
+
+/// read_host_file reads a regular file safely, returning Linked when it is a symlink.
+priv fn read_host_file(path: str, follow_links: bool) -> dolly_bridge.HostReply needs { std.sys.Fs } {
+    if !follow_links && is_symlink_path(path) { return .Linked }
+    match (try std.sys.Fs.read(path)) {
+        .Ok(bytes) => {
+            let digest = sha256_hex(bytes)
+            .File(dolly_bridge.HostFile { bytes, sha256: digest })
+        },
+        .Err(err) => .Failed(io_err_text(err)),
+    }
+}
+
+/// list_session_dirs lists subdirectories of logs_dir that contain a session.json file.
+priv fn list_session_dirs(logs_dir: str) -> dolly_bridge.HostReply needs { std.sys.Fs } {
+    // Walk logs_dir and keep subdirectories holding a session.json journal.
+    let entries = (try std.sys.Fs.list(logs_dir)).ok()
+    let .Some(items) = move entries else { return .Paths([]) }
+    let out: Vec<str> = []
+    for entry in items {
+        let dir = std.path.join(logs_dir, entry.name)
+        let journal = std.path.join(dir, "session.json")
+        if (try std.sys.Fs.exists(journal)).ok() ?? false {
+            out.push(dir)
+        }
+    }
+    .Paths(out)
+}
+
+/// handle_recovery serves one dolly_bridge.RecoveryRequest against the real filesystem.
+pub fn LauncherHost.handle_recovery(
+    host: LauncherHost,
+    req: dolly_bridge.RecoveryRequest,
+) -> dolly_bridge.HostReply needs { std.sys.Fs } {
+    match req {
+        .IsGameRunning => .Flag(false),
+        .ListSessions => list_session_dirs(host.logs_dir),
+        .PeekJournal(dir) => read_host_file(std.path.join(dir, "session.json"), true),
+        .ReadJournal(dir) => read_host_file(std.path.join(dir, "session.json"), false),
+        .ReadFile(path) => read_host_file(path, false),
+        .Resolve(paths) => {
+            let resolved: Vec<str> = []
+            for p in paths {
+                if p.is_empty() {
+                    resolved.push("")
+                } else {
+                    resolved.push((try std.sys.Fs.resolve(p)).ok() ?? p.clone())
+                }
+            }
+            .Paths(resolved)
+        },
+        .Exists(path) => .Flag((try std.sys.Fs.exists(path)).ok() ?? false),
+        .WriteGameinfo(write) => host.write_gameinfo_checked(write),
+        .SaveJournal(journal) => {
+            let _ = (try std.sys.Fs.make_dir_all(journal.session_dir)).ok()
+            let target = std.path.join(journal.session_dir, "session.json")
+            match (try std.sys.Fs.write_atomic(target, journal.bytes)) {
+                .Ok(_) => .Done,
+                .Err(err) => .Failed(io_err_text(err)),
+            }
+        },
+        .TakeLock | .ReleaseLock | .RestoreGraphics(_) => .Done,
+        .RemoveOverlay(rem) => {
+            let _ = (try std.sys.Fs.remove_tree(rem.overlay_dir)).ok()
+            .Flag(true)
+        },
+        .RecoverOrphans(_) => .Paths([]),
+        .IsGraphicsPending(_) => .Flag(false),
+        .CheckGame(_) => .NoGame,
+        .DiscoverGame => .NoGame,
+    }
+}

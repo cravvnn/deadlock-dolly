@@ -1,0 +1,100 @@
+namespace dolly_host.bridge.tests
+
+test "real loopback TCP netcon sends VConsole CMND and reads PRNT reply" {
+    provide { std.sys.Net.Live } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 8 })?
+        defer std.sys.Net.close_quiet(move listener)
+        std.sys.Net.set_nonblocking(listener, true)?
+        let port = std.sys.Net.local_port(listener)?
+
+        let client = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None)?
+        defer std.sys.Net.close_quiet(move client)
+        let cmd = dolly_bridge.encode_command("sv_cheats", dolly_bridge.VCONSOLE_VERSION)?
+        std.sys.Net.send(client, cmd)?
+
+        let server = std.sys.Net.accept_nonblocking(listener)?
+        defer std.sys.Net.close_quiet(move server)
+        let rx = std.bytes.Bytes.with_capacity(256)
+        let got = std.sys.Net.recv_upto(server, mut rx, 256)?
+        assert got == cmd.len()
+        assert dolly_bridge.publication.wire.read_magic(rx.view_of(), 0, 4) == "CMND"
+
+        // Build and send a valid VConsole PRNT response back to the client reader.
+        let text = std.bytes.of_str("1\n")
+        let pkt_len = (12u64 + 28u64 + text.len()).to_u16()
+        let prnt = dolly_bridge.publication.wire.zeros(pkt_len.to_u64())
+        dolly_bridge.publication.wire.put_magic(mut prnt, 0, "PRNT")
+        let ver = dolly_bridge.VCONSOLE_VERSION.swap_bytes()
+        dolly_bridge.publication.wire.put_u32_le(mut prnt, 4, ver)
+        prnt[8] = (pkt_len >> 8).to_u8()
+        prnt[9] = (pkt_len & 0xFF).to_u8()
+        prnt.copy_from_slice(40, text, 0, text.len())
+        std.sys.Net.send(server, prnt)?
+
+        let crx = std.bytes.Bytes.with_capacity(256)
+        let _ = std.sys.Net.recv_upto(client, mut crx, 256)?
+        let console = dolly_host.bridge.new_tcp_console_host("127.0.0.1", port)
+        let prints = console.reader.feed(crx.view_of())?
+        assert prints.len() == 1
+        assert (try std.text.from_utf8(prints[0])).unwrap_or("") == "1\n"
+    }
+}
+
+test "OsLauncherHost backs up gameinfo.gi, checks hashes, and recovers journals" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemProcess } {
+        let base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+        let dir = std.path.join(base, "g3_host_launcher_${std.sys.Clock.now()}")
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+
+        let gi = std.path.join(dir, "gameinfo.gi")
+        let bak = std.path.join(dir, "gameinfo.gi.bak")
+        std.sys.Fs.write_atomic(gi, std.bytes.of_str("original gameinfo"))?
+
+        let host = dolly_host.bridge.new_launcher_host(dir, dir)
+        let saved = host.backup_gameinfo(gi, bak)?
+        assert saved.sha256.len() == 64
+
+        // Wrong expected hash must be refused without mutating gameinfo.gi.
+        let bad = host.write_gameinfo_checked(dolly_bridge.GameinfoWrite {
+            path: gi.clone(), expected_sha256: "0".repeat(64), bytes: std.bytes.of_str("bad"), mode: .None,
+        })
+        assert bad is .Failed(_)
+        assert std.sys.Fs.read_text(gi)? == "original gameinfo"
+
+        // Matching expected hash replaces atomically.
+        let ok = host.write_gameinfo_checked(dolly_bridge.GameinfoWrite {
+            path: gi.clone(), expected_sha256: saved.sha256, bytes: std.bytes.of_str("patched"), mode: .None,
+        })
+        assert ok is .Done
+        assert std.sys.Fs.read_text(gi)? == "patched"
+
+        // SaveJournal + ListSessions + ReadJournal roundtrip on real disk.
+        let sess_dir = std.path.join(host.logs_dir, "s1")
+        assert host.handle_recovery(.SaveJournal(dolly_bridge.JournalWrite { session_dir: sess_dir.clone(), bytes: std.bytes.of_str("{}") })) is .Done
+        assert host.handle_recovery(.ListSessions) is .Paths(paths) && paths.len() == 1
+        assert host.handle_recovery(.ReadJournal(sess_dir)) is .File(_)
+
+        // Real std.sys.Process execution check.
+        let out = host.launch_process(["/bin/echo", "dolly-ok"])?
+        assert std.text.trim(out.stdout) == "dolly-ok"
+    }
+}
+
+test "OsDofCheckFs reads steam.inf build and VPK presence on real disk" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+        let dir = std.path.join(base, "g3_host_dof_${std.sys.Clock.now()}")
+        let citadel = std.path.join(dir, "citadel")
+        std.sys.Fs.make_dir_all(citadel)?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+
+        std.sys.Fs.write_atomic(std.path.join(citadel, "steam.inf"), std.bytes.of_str("ClientVersion=5555\n"))?
+        std.sys.Fs.write_atomic(std.path.join(citadel, "shaders_pc_dir.vpk"), [])?
+        std.sys.Fs.write_atomic(std.path.join(citadel, "pak01_dir.vpk"), [])?
+
+        let fs = dolly_host.bridge.OsDofCheckFs {}
+        let report = fs.check_installation(dir, "dx11")
+        assert report.ok && report.game_build == .Some(5555)
+    }
+}

@@ -1,0 +1,57 @@
+namespace dolly_host.bridge
+
+/// OsDofCheckFs probes a real Deadlock install directory over std.sys.Fs for DOF preflight.
+@derive(Copy)
+pub struct OsDofCheckFs {}
+
+/// parse_steam_inf_build extracts ClientVersion digits from steam.inf text.
+priv fn parse_steam_inf_build(text: str) -> Option<i64> {
+    for line in text.split("\n") {
+        let trimmed = std.text.trim(line)
+        if !trimmed.starts_with("ClientVersion") { continue }
+        let eq = (try std.text.find(trimmed, "=")).ok() ?? { continue }
+        let rhs = std.text.trim(trimmed[eq + 1..trimmed.len()])
+        if (try std.num.parse_i64(rhs)).ok() is .Some(build) { return .Some(build) }
+    }
+    .None
+}
+
+/// check_installation inspects game_dir via std.sys.Fs and builds a DofPreflightReport.
+pub fn OsDofCheckFs.check_installation(
+    _fs: OsDofCheckFs,
+    game_dir: str,
+    renderer: str = "dx11",
+) -> dolly_bridge.publication.fx.DofPreflightReport needs { std.sys.Fs } {
+    // Check dynamic compiler DLLs beside the game executable.
+    let norm = std.text.lower(renderer)
+    let win64 = std.path.join(game_dir, "bin/win64")
+    let citadel = std.path.join(game_dir, "citadel")
+    let missing: Vec<str> = []
+    let compiler_files: [str; 2] = ["vfx_dx11.dll", "slang.dll"]
+    for dll in compiler_files {
+        let path = std.path.join(win64, dll)
+        if !((try std.sys.Fs.exists(path)).ok() ?? false) { missing.push(dll.clone()) }
+    }
+
+    // Check shipped precompiled shader VPK, material VPK, and steam.inf build number.
+    let pack = if norm == "vulkan" { "shaders_vulkan_dir.vpk" } else { "shaders_pc_dir.vpk" }
+    let has_shader = (try std.sys.Fs.exists(std.path.join(citadel, pack))).ok() ?? false
+    let has_mat = (try std.sys.Fs.exists(std.path.join(citadel, "pak01_dir.vpk"))).ok() ?? false
+    let build: Option<i64> = match (try std.sys.Fs.read_text(std.path.join(citadel, "steam.inf"))).ok() {
+        .Some(text) => parse_steam_inf_build(text),
+        .None => .None,
+    }
+    let problems: Vec<str> = []
+    if !has_shader { problems.push("Missing shipped precompiled DOF shader for $norm.") }
+    if !has_mat { problems.push("Missing shipped DOF material entry.") }
+    dolly_bridge.publication.fx.DofPreflightReport {
+        ok: has_shader && has_mat && problems.is_empty(),
+        renderer: norm,
+        game_build: build,
+        has_dynamic_compiler: missing.is_empty(),
+        missing_compiler_files: missing,
+        has_precompiled_shader: has_shader,
+        has_material: has_mat,
+        problems,
+    }
+}

@@ -1,0 +1,51 @@
+namespace dolly_host.replay
+
+/// OsLiftHost provides real OS home dir, wall clock, and atomic file operations for replay lifts.
+pub struct OsLiftHost {
+    /// base_dir overrides HOME when non-empty.
+    pub base_dir: str = "",
+    /// cancelled tracks user cancellation requests for the active lift.
+    pub cancelled: bool = false,
+}
+
+/// lift_home_dir returns base_dir or reads HOME from std.sys.Env.
+pub fn OsLiftHost.lift_home_dir(host: OsLiftHost) -> str needs { std.sys.Env } {
+    if !host.base_dir.is_empty() { return host.base_dir.clone() }
+    std.sys.Env.var("HOME") ?? "."
+}
+
+/// lift_now_ms returns wall-clock Unix epoch milliseconds from std.sys.Clock.
+pub fn OsLiftHost.lift_now_ms(_host: OsLiftHost) -> i64 needs { std.sys.Clock } {
+    std.sys.Clock.wall().ns / 1_000_000
+}
+
+/// lift_write_request creates parent directories and writes request_path atomically.
+pub fn OsLiftHost.lift_write_request(
+    _host: OsLiftHost,
+    request_path: str,
+    content: str,
+) needs { std.sys.Fs } fails { dolly_replay.lift.LiftError } {
+    let parent = (try std.path.parent(request_path)).ok() ?? ""
+    if !parent.is_empty() {
+        let _ = (try std.sys.Fs.make_dir_all(parent)).ok()
+    }
+    match (try std.sys.Fs.write_atomic(request_path, std.bytes.of_str(content))) {
+        .Ok(_) => {},
+        .Err(_) => fail dolly_replay.lift.LiftError { message: "Could not write lift request: $request_path" },
+    }
+}
+
+/// lift_read_file reads a UTF-8 file from disk.
+pub fn OsLiftHost.lift_read_file(
+    _host: OsLiftHost,
+    path: str,
+) -> str needs { std.sys.Fs } fails { dolly_replay.lift.LiftError } {
+    try {
+        std.sys.Fs.read_text(path)?
+    } catch {
+        _ => fail dolly_replay.lift.LiftError { message: "Could not read lift file: $path" },
+    }
+}
+
+/// lift_is_cancelled reports whether cancellation was requested.
+pub fn OsLiftHost.lift_is_cancelled(host: OsLiftHost) -> bool { host.cancelled }

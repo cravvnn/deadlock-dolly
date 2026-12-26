@@ -1,0 +1,46 @@
+namespace dolly_host.replay
+
+/// OsRepairHost provides real std.sys.Fs stamping, reading, and exclusive creation for replay repair.
+@derive(Copy)
+pub struct OsRepairHost {}
+
+/// repair_file_stamp returns the current device, inode, length, and modified timestamp for path.
+pub fn OsRepairHost.repair_file_stamp(
+    _host: OsRepairHost,
+    path: str,
+) -> dolly_replay.lift.repair.FileStamp needs { std.sys.Fs } fails { dolly_replay.lift.repair.RepairError } {
+    match (try std.sys.Fs.stat(path)) {
+        .Ok(st) => dolly_replay.lift.repair.FileStamp {
+            dev: st.dev,
+            ino: st.inode,
+            size: st.len,
+            mtime_ns: st.modified.ns,
+        },
+        .Err(_) => fail dolly_replay.lift.repair.RepairError { message: "Could not stat replay file: $path" },
+    }
+}
+
+/// repair_read_all reads the complete byte contents of path.
+pub fn OsRepairHost.repair_read_all(
+    _host: OsRepairHost,
+    path: str,
+) -> Vec<u8> needs { std.sys.Fs } fails { dolly_replay.lift.repair.RepairError } {
+    match (try std.sys.Fs.read(path)) {
+        .Ok(bytes) => bytes,
+        .Err(_) => fail dolly_replay.lift.repair.RepairError { message: "Could not read replay file: $path" },
+    }
+}
+
+/// repair_write_new atomically creates path only when it does not already exist.
+pub fn OsRepairHost.repair_write_new(
+    _host: OsRepairHost,
+    path: str,
+    bytes: [u8],
+) needs { std.sys.Fs } fails { dolly_replay.lift.repair.RepairError } {
+    let exists = (try std.sys.Fs.exists(path)).ok() ?? false
+    if exists { fail dolly_replay.lift.repair.RepairError { message: "Refusing to overwrite existing file: $path" } }
+    match (try std.sys.Fs.write_atomic(path, bytes)) {
+        .Ok(_) => {},
+        .Err(_) => fail dolly_replay.lift.repair.RepairError { message: "Could not write repaired replay: $path" },
+    }
+}

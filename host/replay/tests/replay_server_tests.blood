@@ -1,0 +1,59 @@
+namespace dolly_host.replay.tests
+
+test "real mmap_shm_rw_fd FileRingMemory backs SharedRing and ReplayStreamServer JSONL session" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live } {
+        let base = std.sys.Env.var("TMPDIR") ?? "/tmp"
+        let dir = std.path.join(base, "g3_host_replay_${std.sys.Clock.now()}")
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+
+        let ring_path = std.path.join(dir, "replay.ring")
+        let dem_path = std.path.join(dir, "match.dem")
+        std.sys.Fs.write_atomic(dem_path, std.bytes.of_str("PBDEMS2\0demo-body"))?
+
+        let ring_cap: u64 = 16384
+        let owner = dolly_host.replay.open_file_ring(ring_path, dolly_replay.ipc.size_for(ring_cap))?
+        let mem = dolly_host.replay.FileRingMemory {
+            path: owner.memory.path.clone(), byte_len: owner.memory.byte_len,
+            handle: owner.memory.handle, is_fallback: owner.memory.is_fallback,
+            fallback_bytes: owner.memory.fallback_bytes.clone(),
+        }
+        defer { let _ = (try dolly_host.replay.FileRingOwner.close(move owner)).ok() }
+        assert !mem.is_fallback
+
+        let srv = dolly_host.replay.open_replay_server(mem, ring_cap, dem_path, "stub.dem", 500)?
+        assert srv.replay_bytes == 17
+
+        // Exercise real JSONL control commands matching the retired Go replay server protocol.
+        let r_open = srv.handle_line(std.bytes.of_str("{\"op\":\"open\",\"seq\":1,\"epoch\":1}"))
+        assert r_open.contains("\"ok\":true") && r_open.contains("\"total_ticks\":500")
+
+        let r_play = srv.handle_line(std.bytes.of_str("{\"op\":\"play\",\"seq\":2,\"rate\":1.5}"))
+        assert r_play.contains("\"playing\":true") && srv.rate == 1.5
+
+        let r_seek = srv.handle_line(std.bytes.of_str("{\"op\":\"seek\",\"seq\":3,\"replay_tick\":240}"))
+        assert r_seek.contains("\"replay_tick\":240") && srv.current_tick == 240
+
+        let r_step = srv.handle_line(std.bytes.of_str("{\"op\":\"step\",\"seq\":4,\"count\":10}"))
+        assert r_step.contains("\"replay_tick\":250") && srv.current_tick == 250
+
+        let r_loop = srv.handle_line(std.bytes.of_str("{\"op\":\"set_loop\",\"seq\":5,\"in_tick\":100,\"out_tick\":300,\"enabled\":true}"))
+        assert r_loop.contains("\"loop_enabled\":true") && srv.loop_start == 100 && srv.loop_end == 300
+
+        let r_filter = srv.handle_line(std.bytes.of_str("{\"op\":\"set_filter\",\"seq\":6,\"hide_mask\":5}"))
+        assert r_filter.contains("\"hide_mask\":5") && srv.hide_mask == 5
+
+        let r_bad = srv.handle_line(std.bytes.of_str("{\"op\":\"bogus\"}"))
+        assert r_bad.contains("\"ok\":false")
+
+        // Append a real framed packet into the shared-memory ring and verify state.
+        let env = dolly_replay.stream.Envelope { server_tick: 10, replay_tick: 250, replay_time: 3.9, seek_seq: 3, flags: 0 }
+        let frame = dolly_replay.stream.frame(1, 250, std.bytes.of_str("pkt"))
+        let next_pos = dolly_replay.stream.Ring.append(mut srv.ring, env, frame)?
+        assert next_pos > 0
+        assert dolly_replay.stream.Ring.state(srv.ring).write_pos == next_pos
+
+        let r_close = srv.handle_line(std.bytes.of_str("{\"op\":\"close\",\"seq\":7}"))
+        assert r_close.contains("\"ok\":true") && srv.closed
+    }
+}

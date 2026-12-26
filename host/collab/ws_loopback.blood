@@ -1,0 +1,90 @@
+namespace dolly_host.collab
+
+/// WsLoopbackServer binds a real loopback TCP listener and drives dolly_collab.LanServer.
+pub linear struct WsLoopbackServer {
+    /// listener is the bound std.sys.Net TCP listening socket.
+    priv listener: std.os.Fd,
+    /// port is the OS-assigned listening port.
+    pub port: u16,
+    /// server is the pure dolly_collab.LanServer state machine.
+    pub server: dolly_collab.LanServer,
+}
+
+/// start_loopback_server binds localhost:0 and creates a ready WsLoopbackServer.
+pub fn start_loopback_server(
+    limits: dolly_collab.RoomLimits = dolly_collab.RoomLimits {},
+) -> WsLoopbackServer needs { std.sys.Net } fails { std.sys.IoError } {
+    let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0u16), std.sys.ListenOptions { backlog: 16 })?
+    let port_res = try std.sys.Net.local_port(listener)
+    let port = match port_res {
+        .Ok(p) => p,
+        .Err(err) => {
+            std.sys.Net.close_quiet(move listener)
+            fail err
+        },
+    }
+    WsLoopbackServer { listener, port, server: dolly_collab.LanServer.new(limits) }
+}
+
+/// serve_one_echo accepts one WebSocket client, finishes its handshake, and echoes text frames.
+pub fn WsLoopbackServer.serve_one_echo(
+    mut srv: WsLoopbackServer,
+) -> Vec<str> needs { std.sys.Net } fails { std.sys.IoError } {
+    // Accept one incoming TCP connection on the bound loopback listener.
+    let client_fd = std.sys.Net.accept(srv.listener)?
+    defer std.sys.Net.close_quiet(move client_fd)
+    let received_texts: Vec<str> = []
+    let head: Vec<u8> = []
+    let rx = std.bytes.Bytes.with_capacity(8192)
+    let upgraded = false
+    let ws = dolly_collab.WebSocket.new(false, 1_048_576)
+
+    // Read HTTP Upgrade request, reply 101 Switching Protocols, then echo WebSocket text messages.
+    while true {
+        rx.clear()
+        let got = try std.sys.Net.recv_upto(client_fd, mut rx, 8192)
+        let .Ok(n) = got else { break }
+        if n == 0 { break }
+        if !upgraded {
+            head.push_bytes(rx.view_of())
+            let found = (try dolly_collab.take_head(mut head)).ok() ?? Option.None
+            let .Some(req_head) = move found else { continue }
+            let key = req_head.header("sec-websocket-key")
+            let accept = dolly_collab.accept_key(key)
+            let resp = "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: $accept\r\n\r\n"
+            std.sys.Net.send(client_fd, std.bytes.of_str(resp))?
+            upgraded = true
+            if head.is_empty() { continue }
+            let rest = std.mem.take(mut head)
+            for ev in ws.receive(rest) {
+                if ev is .Text { text } {
+                    received_texts.push(text.clone())
+                    let _ = (try ws.send_text(text)).ok()
+                }
+            }
+        } else {
+            let events = ws.receive(rx.view_of())
+            let done = false
+            for ev in events {
+                match ev {
+                    .Text { text } => {
+                        received_texts.push(text.clone())
+                        let _ = (try ws.send_text(text)).ok()
+                    },
+                    .Closed { .. } => done = true,
+                    _ => {},
+                }
+            }
+            let out = ws.take_output([])
+            if !out.is_empty() { std.sys.Net.send(client_fd, out)? }
+            if done { break }
+        }
+    }
+    received_texts
+}
+
+/// close closes the loopback TCP listener socket.
+pub fn WsLoopbackServer.close(move srv: WsLoopbackServer) needs { std.sys.Net } {
+    let WsLoopbackServer { listener, port: _, server: _ } = move srv
+    std.sys.Net.close_quiet(move listener)
+}
