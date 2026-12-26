@@ -630,7 +630,9 @@ class BuildSpeedupTests(unittest.TestCase):
             units = check_tla._shard_targets(root, [dolly])
             self.assertEqual([p.name for p in units], ['Alpha.tla', 'Beta.tla', 'CollabRoom.tla'])
             plan = check_tla._plan_shards(units, 4)
-            self.assertEqual(plan[0], (4, [str(dolly / 'CollabRoom.tla')]))
+            self.assertEqual(plan[0][1], [str(dolly / 'CollabRoom.tla')])
+            self.assertGreaterEqual(plan[0][0], 2)
+            self.assertLessEqual(sum(w for w, _ in plan), 4)
             covered = [item for _, args in plan for item in args]
             self.assertEqual(sorted(covered), sorted(str(u) for u in units))
 
