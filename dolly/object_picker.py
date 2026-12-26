@@ -548,10 +548,14 @@ def select(project, index):
     return int(index)
 
 
+def _is_real_project(project):
+    cls = type(project)
+    return cls.__name__ == "Project" and cls.__module__ == "dolly.path"
+
+
 def _clone_project_fast(project):
     from .shot_history import clone_project
-    cls = type(project)
-    if cls.__name__ == "Project" and cls.__module__ == "dolly.path":
+    if _is_real_project(project):
         return clone_project(project)
     return deepcopy(project)
 
@@ -568,7 +572,7 @@ def set_transform(project, index, *, position=None, angles=None, scale=None):
         item.angles = [float(v) for v in angles]
     if scale is not None:
         item.scale = float(scale)
-    if isinstance(item, PlacedObject):
+    if isinstance(item, PlacedObject) and _is_real_project(candidate):
         item.validate(f"Placed objects entry {index}")
     else:
         candidate.validate()
