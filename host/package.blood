@@ -11,4 +11,23 @@ Package {
         Dep { name: "dolly_media", caps: [.Fs] }
         Dep { name: "dolly_replay" }
     ]
+    ffi: .Some { value: Ffi {
+        symbols: ["dolly_win32_shm_*"]
+        common: Link { include_dirs: ["bridge"] }
+        macos: Link {
+            c_sources: ["bridge/win32_shm.c"]
+            include_dirs: ["bridge"]
+            c_flags: ["-std=c23"]
+        }
+        linux: Link {
+            c_sources: ["bridge/win32_shm.c"]
+            include_dirs: ["bridge"]
+            c_flags: ["-std=c23"]
+        }
+        windows: Link {
+            c_sources: ["bridge/win32_shm.c"]
+            include_dirs: ["bridge"]
+            c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE"]
+        }
+    } }
 }

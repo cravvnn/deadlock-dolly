@@ -6,6 +6,8 @@ pub linear struct ShmOwner {
     priv map: std.SharedReadWriteMap,
     /// memory is the SharedMemory handle view sharing the mapped pages.
     pub memory: ShmBlockMemory,
+    /// win32_handle is non-zero when backed by a Win32 named file mapping.
+    pub win32_handle: i64 = 0,
 }
 
 /// open_shm_block creates or opens path sized to byte_len and maps it with mmap_shm_rw_fd.
@@ -48,8 +50,30 @@ pub fn open_shm_block(path: str, byte_len: u64) -> ShmOwner needs { std.sys.Fs }
     }
 }
 
+/// open_named_mapping tries Win32 OpenFileMappingW first and falls back to open_shm_block on ENOSYS or POSIX.
+pub fn open_named_mapping(
+    name: str, fallback_path: str, byte_len: u64,
+) -> ShmOwner needs { std.sys.Fs, Win32ShmSys } fails { std.sys.IoError } {
+    let handle = win32_shm_open(name, byte_len)
+    if handle > 0 {
+        let memory = ShmBlockMemory {
+            path: name.clone(), byte_len, handle: std.SharedRwHandle.empty(),
+            is_fallback: true, fallback_bytes: Vec.zeroed_u8(byte_len),
+        }
+        return ShmOwner { map: std.SharedReadWriteMap.empty(), memory, win32_handle: handle }
+    }
+    open_shm_block(fallback_path, byte_len)?
+}
+
+/// close_named unmaps the linear shared-memory mapping and closes any Win32 handle.
+pub fn ShmOwner.close_named(move owner: ShmOwner) needs { Win32ShmSys } fails { std.os.Errno } {
+    let ShmOwner { map, memory: _, win32_handle } = move owner
+    if win32_handle > 0 { let _ = win32_shm_close(win32_handle) }
+    std.SharedReadWriteMap.close(move map)?
+}
+
 /// close unmaps the linear shared-memory mapping after releasing all pins.
 pub fn ShmOwner.close(move owner: ShmOwner) fails { std.os.Errno } {
-    let ShmOwner { map, memory: _ } = move owner
+    let ShmOwner { map, memory: _, win32_handle: _ } = move owner
     std.SharedReadWriteMap.close(move map)?
 }

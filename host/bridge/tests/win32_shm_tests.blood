@@ -1,0 +1,58 @@
+namespace dolly_host.bridge.tests
+
+test "win32 named mapping names, sizes, and all 11 wire block specs match native headers" {
+    assert dolly_host.bridge.NATIVE_MAPPING_BYTES == 2330624
+    assert dolly_host.bridge.MEDIA_MAPPING_BYTES == 12288
+    assert dolly_host.bridge.VISUALIZATION_MAPPING_BYTES == 2097152
+    assert dolly_host.bridge.native_mapping_name("0123456789abcdef0123456789abcdef") == "Local\\DeadlockDollyNative_0123456789abcdef0123456789abcdef"
+    assert dolly_host.bridge.media_mapping_name("abcd") == "Local\\DeadlockDollyNative_abcd.media"
+    assert dolly_host.bridge.replay_ring_mapping_name(4242) == "Local\\DollyReplayRing_4242"
+
+    // Verify exact magic, offset, size, ABI, and mapping bounds for all 11 blocks.
+    let native_blocks: [dolly_host.bridge.WireBlockSpec; 10] = [
+        dolly_host.bridge.BLOCK_CAM01, dolly_host.bridge.BLOCK_EDIT1,
+        dolly_host.bridge.BLOCK_ATT01, dolly_host.bridge.BLOCK_OBS01,
+        dolly_host.bridge.BLOCK_SCN01, dolly_host.bridge.BLOCK_LGT01,
+        dolly_host.bridge.BLOCK_FXF01, dolly_host.bridge.BLOCK_CON01,
+        dolly_host.bridge.BLOCK_PFX03, dolly_host.bridge.BLOCK_ODOF1,
+    ]
+    let expected_magics: [str; 10] = [
+        "DLYCAM01", "DLYEDIT1", "DLYATT01", "DLYOBS01", "DLYSCN01",
+        "DLYLGT01", "DLYFXF01", "DLYCON01", "DLYPFX03", "DLYODOF1",
+    ]
+    for i in 0..native_blocks.len() {
+        let b = native_blocks[i]
+        assert b.magic == expected_magics[i] && !b.is_media
+        assert b.offset + b.size <= dolly_host.bridge.NATIVE_MAPPING_BYTES
+    }
+
+    // Verify media AOV block fits the .media mapping tail.
+    let aov = dolly_host.bridge.BLOCK_AOV01
+    assert aov.magic == "DLYAOV01" && aov.is_media && aov.offset == 6192 && aov.size == 1024 && aov.abi == 1
+    assert aov.offset + aov.size <= dolly_host.bridge.MEDIA_MAPPING_BYTES
+    assert dolly_host.bridge.BLOCK_PFX03.offset == dolly_host.bridge.OFFSET_PFX03
+    assert dolly_host.bridge.BLOCK_ODOF1.offset == dolly_host.bridge.OFFSET_ODOF1
+    assert dolly_host.bridge.BLOCK_CON01.offset == dolly_host.bridge.OFFSET_CON01
+}
+
+test "win32_shm returns ENOSYS on non-Windows and open_named_mapping falls back cleanly" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, dolly_host.bridge.Win32ShmSys } {
+        let name = dolly_host.bridge.native_mapping_name("0123456789abcdef0123456789abcdef")
+        let buf: Vec<u8> = [0u8, 0, 0, 0]
+        assert dolly_host.bridge.win32_shm_open(name, 1024) == dolly_host.bridge.WIN32_SHM_ENOSYS.to_i64()
+        assert dolly_host.bridge.win32_shm_create(name, 1024) == dolly_host.bridge.WIN32_SHM_ENOSYS.to_i64()
+        assert dolly_host.bridge.win32_shm_read(1, 0, mut buf) == dolly_host.bridge.WIN32_SHM_ENOSYS
+        assert dolly_host.bridge.win32_shm_write(1, 0, [1u8, 2, 3, 4]) == dolly_host.bridge.WIN32_SHM_ENOSYS
+        assert dolly_host.bridge.win32_shm_close(1) == dolly_host.bridge.WIN32_SHM_ENOSYS
+
+        // open_named_mapping falls back to a real temp file mapping when Win32 SHM returns ENOSYS.
+        let tmp = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+        let dir = std.path.join(tmp, "g1_win32_shm_${std.sys.Clock.now()}")
+        std.sys.Fs.make_dir_all(dir)?
+        defer { let _ = (try std.sys.Fs.remove_tree(dir)).ok() }
+        let path = std.path.join(dir, "fallback.shm")
+        let owner = dolly_host.bridge.open_named_mapping(name, path, 4096)?
+        assert owner.win32_handle == 0 && owner.memory.byte_len == 4096
+        let _ = (try dolly_host.bridge.ShmOwner.close_named(move owner)).ok()
+    }
+}

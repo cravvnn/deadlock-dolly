@@ -1,0 +1,108 @@
+namespace dolly_host.bridge
+
+/// WIN32_SHM_OK indicates a Win32 shared-memory call succeeded.
+pub const WIN32_SHM_OK: i32 = 0
+/// WIN32_SHM_ENOSYS indicates Win32 named shared memory is unavailable on this platform.
+pub const WIN32_SHM_ENOSYS: i32 = -1
+/// WIN32_SHM_EINVAL indicates invalid arguments, handle, or bounds.
+pub const WIN32_SHM_EINVAL: i32 = -2
+
+/// WIN32_NATIVE_MAPPING_PREFIX is the Win32 named mapping prefix opened by bridge_win.cpp.
+pub const WIN32_NATIVE_MAPPING_PREFIX: str = "Local\\DeadlockDollyNative_"
+/// WIN32_MEDIA_MAPPING_SUFFIX is appended to the native mapping name by dolly_media_win.cpp.
+pub const WIN32_MEDIA_MAPPING_SUFFIX: str = ".media"
+/// WIN32_REPLAY_RING_PREFIX is the per-PID Win32 replay ring prefix opened by dolly_replay_stream_win.cpp.
+pub const WIN32_REPLAY_RING_PREFIX: str = "Local\\DollyReplayRing_"
+
+/// NATIVE_MAPPING_BYTES matches dolly::kMappingBytes in native/include/dolly_protocol.hpp.
+pub const NATIVE_MAPPING_BYTES: u64 = 2330624
+/// MEDIA_MAPPING_BYTES matches kMediaMappingBytes in native/include/dolly_media.hpp.
+pub const MEDIA_MAPPING_BYTES: u64 = 12288
+/// VISUALIZATION_MAPPING_BYTES matches kVisualizationMappingBytes in native/include/dolly_visualization.hpp.
+pub const VISUALIZATION_MAPPING_BYTES: u64 = 2097152
+
+/// WireBlockSpec describes the magic, mapping offset, byte size, and ABI version of one DLL wire block.
+@derive(Eq)
+pub struct WireBlockSpec {
+    /// magic is the 8-byte ASCII block signature.
+    pub magic: str,
+    /// offset is the byte offset inside its named mapping.
+    pub offset: u64,
+    /// size is the exact C++ struct byte length.
+    pub size: u64,
+    /// abi is the block ABI version checked by the DLL.
+    pub abi: u32,
+    /// is_media is true when this block lives in the .media mapping instead of the main native mapping.
+    pub is_media: bool = false,
+}
+
+/// BLOCK_CAM01 describes the DLYCAM01 ControlHeader at offset 0.
+pub const BLOCK_CAM01: WireBlockSpec = WireBlockSpec { magic: "DLYCAM01", offset: 0, size: 576, abi: 4 }
+/// BLOCK_EDIT1 describes the DLYEDIT1 EditorConfig at offset 576.
+pub const BLOCK_EDIT1: WireBlockSpec = WireBlockSpec { magic: "DLYEDIT1", offset: 576, size: 448, abi: 1 }
+/// BLOCK_ATT01 describes the DLYATT01 EditorAttachConfig at offset 2101016.
+pub const BLOCK_ATT01: WireBlockSpec = WireBlockSpec { magic: "DLYATT01", offset: 2101016, size: 228, abi: 1 }
+/// BLOCK_OBS01 describes the DLYOBS01 EditorObjectStatus at offset 2124328.
+pub const BLOCK_OBS01: WireBlockSpec = WireBlockSpec { magic: "DLYOBS01", offset: 2124328, size: 32, abi: 1 }
+/// BLOCK_SCN01 describes the DLYSCN01 SceneSandboxWireBlock at offset 2158592.
+pub const BLOCK_SCN01: WireBlockSpec = WireBlockSpec { magic: "DLYSCN01", offset: 2158592, size: 25640, abi: 2 }
+/// BLOCK_LGT01 describes the DLYLGT01 LightExtBlock at offset 2184256.
+pub const BLOCK_LGT01: WireBlockSpec = WireBlockSpec { magic: "DLYLGT01", offset: 2184256, size: 1040, abi: 1 }
+/// BLOCK_FXF01 describes the DLYFXF01 live FX filter block at offset 2281472.
+pub const BLOCK_FXF01: WireBlockSpec = WireBlockSpec { magic: "DLYFXF01", offset: 2281472, size: 13104, abi: 1 }
+/// BLOCK_CON01 describes the DLYCON01 stage constraints block at offset 2314240.
+pub const BLOCK_CON01: WireBlockSpec = WireBlockSpec { magic: "DLYCON01", offset: 2314240, size: 13088, abi: 1 }
+/// BLOCK_PFX03 describes the DLYPFX03 post-FX optics block at offset 2327328.
+pub const BLOCK_PFX03: WireBlockSpec = WireBlockSpec { magic: "DLYPFX03", offset: 2327328, size: 128, abi: 1 }
+/// BLOCK_ODOF1 describes the DLYODOF1 5-stage optical DOF block at offset 2327456.
+pub const BLOCK_ODOF1: WireBlockSpec = WireBlockSpec { magic: "DLYODOF1", offset: 2327456, size: 96, abi: 1 }
+/// BLOCK_AOV01 describes the DLYAOV01 MediaAovCommand inside the .media mapping at offset 6192.
+pub const BLOCK_AOV01: WireBlockSpec = WireBlockSpec { magic: "DLYAOV01", offset: 6192, size: 1024, abi: 1, is_media: true }
+
+/// Win32ShmSys binds the C23 Win32 named shared-memory shim in win32_shm.c.
+pub extern service Win32ShmSys {
+    /// open attaches to an existing Win32 named file mapping.
+    fn open(name: [u8], size: u64) -> i64 = "dolly_win32_shm_open"
+    /// create creates or opens a pagefile-backed Win32 named file mapping.
+    fn create(name: [u8], size: u64) -> i64 = "dolly_win32_shm_create"
+    /// read copies len bytes starting at offset into out.
+    fn read(handle: i64, offset: u64, mut out: [u8]) -> i32 = "dolly_win32_shm_read"
+    /// write copies data bytes into handle starting at offset.
+    fn write(handle: i64, offset: u64, data: [u8]) -> i32 = "dolly_win32_shm_write"
+    /// close unmaps and closes handle.
+    fn close(handle: i64) -> i32 = "dolly_win32_shm_close"
+}
+
+/// native_mapping_name builds the exact Local\DeadlockDollyNative_<token> mapping name.
+pub fn native_mapping_name(token: str) -> str { "$WIN32_NATIVE_MAPPING_PREFIX$token" }
+
+/// media_mapping_name builds the exact Local\DeadlockDollyNative_<token>.media mapping name.
+pub fn media_mapping_name(token: str) -> str { "$WIN32_NATIVE_MAPPING_PREFIX$token$WIN32_MEDIA_MAPPING_SUFFIX" }
+
+/// replay_ring_mapping_name builds the exact Local\DollyReplayRing_<pid> mapping name.
+pub fn replay_ring_mapping_name(pid: u32) -> str { "$WIN32_REPLAY_RING_PREFIX$pid" }
+
+/// win32_shm_open attaches to an existing named Win32 file mapping, returning ENOSYS (-1) off Windows.
+pub fn win32_shm_open(name: str, size: u64) -> i64 needs { Win32ShmSys } {
+    Win32ShmSys.open(std.bytes.of_str(name), size)
+}
+
+/// win32_shm_create creates or opens a named Win32 file mapping, returning ENOSYS (-1) off Windows.
+pub fn win32_shm_create(name: str, size: u64) -> i64 needs { Win32ShmSys } {
+    Win32ShmSys.create(std.bytes.of_str(name), size)
+}
+
+/// win32_shm_read reads into out from offset inside handle.
+pub fn win32_shm_read(handle: i64, offset: u64, mut out: [u8]) -> i32 needs { Win32ShmSys } {
+    Win32ShmSys.read(handle, offset, mut out)
+}
+
+/// win32_shm_write writes data at offset inside handle.
+pub fn win32_shm_write(handle: i64, offset: u64, data: [u8]) -> i32 needs { Win32ShmSys } {
+    Win32ShmSys.write(handle, offset, data)
+}
+
+/// win32_shm_close unmaps and closes handle.
+pub fn win32_shm_close(handle: i64) -> i32 needs { Win32ShmSys } {
+    Win32ShmSys.close(handle)
+}
