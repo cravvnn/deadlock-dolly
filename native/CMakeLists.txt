@@ -355,7 +355,7 @@ if(WIN32)
 
     add_library(dolly_custom_mesh_dx11 STATIC src/dolly_custom_mesh_dx11.cpp)
     target_include_directories(dolly_custom_mesh_dx11 PUBLIC include src)
-    target_link_libraries(dolly_custom_mesh_dx11 PUBLIC dolly_scene_sandbox dolly_depth_scene d3d11 d3dcompiler windowscodecs ole32)
+    target_link_libraries(dolly_custom_mesh_dx11 PUBLIC dolly_scene_sandbox dolly_depth_scene dolly_env_dx11 d3d11 d3dcompiler windowscodecs ole32)
     if(MSVC)
         target_compile_options(dolly_custom_mesh_dx11 PRIVATE /W4 /EHsc /permissive-)
     endif()

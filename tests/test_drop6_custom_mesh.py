@@ -403,6 +403,38 @@ class TestDrop6CustomMesh(unittest.TestCase):
         finally:
             bridge.close()
 
+    def test_deep_path_staging_and_draco_rejection(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            deep = root / ("nested_export_folder_" * 8)
+            deep.mkdir(parents=True, exist_ok=True)
+            glb = deep / "deep_cube.glb"
+            glb.write_bytes(_make_valid_glb_bytes())
+            self.assertGreater(len(str(glb).encode("utf-8")), custom_mesh.MAX_PATH_UTF8)
+
+            cache_dir = root / "cache"
+            entry = custom_mesh.import_mesh(glb, cache_dir=cache_dir)
+            self.assertLessEqual(len(entry.path.encode("utf-8")), custom_mesh.MAX_PATH_UTF8)
+            self.assertTrue(Path(entry.path).is_file())
+
+            # Draco-compressed GLB returns a clear actionable error
+            doc = {
+                "asset": {"version": "2.0"},
+                "extensionsRequired": ["KHR_draco_mesh_compression"],
+                "meshes": [],
+            }
+            jraw = json.dumps(doc).encode("utf-8")
+            jraw += b" " * ((4 - len(jraw) % 4) % 4)
+            draco_glb = (
+                struct.pack("<4sII", b"glTF", 2, 12 + 8 + len(jraw))
+                + struct.pack("<II", len(jraw), 0x4E4F534A)
+                + jraw
+            )
+            draco_path = root / "draco.glb"
+            draco_path.write_bytes(draco_glb)
+            with self.assertRaisesRegex(ValueError, "Draco"):
+                custom_mesh.inspect_mesh(draco_path)
+
 
 if __name__ == "__main__":
     unittest.main()

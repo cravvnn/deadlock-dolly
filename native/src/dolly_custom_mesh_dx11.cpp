@@ -1,4 +1,5 @@
 #include "dolly_custom_mesh_dx11.hpp"
+#include "dolly_weather_view_dx11.hpp"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -23,15 +24,19 @@
 #include <atomic>
 #include <cctype>
 #include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fstream>
 #include <limits>
 #include <map>
 #include <mutex>
 #include <sstream>
+#include <thread>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace dolly::custom_mesh_wire {
 
@@ -607,8 +612,24 @@ void earcut_polygon(const std::vector<Pt2>& pts, std::vector<std::uint32_t>& out
     if (poly_signed_area(pts) < 0.0f)
         std::reverse(idx.begin(), idx.end());
 
+    // Track reflex vertices; only a reflex vertex can ever lie inside a candidate ear.
+    std::vector<std::uint32_t> reflex;
+    reflex.reserve(n);
+    auto rebuild_reflex = [&]() {
+        reflex.clear();
+        const std::size_t m = idx.size();
+        for (std::size_t k = 0; k < m; ++k) {
+            const Pt2& a = pts[idx[(k + m - 1) % m]];
+            const Pt2& b = pts[idx[k]];
+            const Pt2& c = pts[idx[(k + 1) % m]];
+            if (cross2(a, b, c) <= 1e-6f)
+                reflex.push_back(idx[k]);
+        }
+    };
+    rebuild_reflex();
+
     std::size_t guard = 0;
-    const std::size_t max_iters = n * n + 16;
+    const std::size_t max_iters = n * 4 + 32;
     while (idx.size() > 3 && guard++ < max_iters) {
         bool ear_found = false;
         const std::size_t m = idx.size();
@@ -621,12 +642,18 @@ void earcut_polygon(const std::vector<Pt2>& pts, std::vector<std::uint32_t>& out
             const Pt2& c = pts[ic];
             if (cross2(a, b, c) <= 1e-6f)
                 continue;
+            const float min_x = std::min(a.x, std::min(b.x, c.x)) - 1e-5f;
+            const float max_x = std::max(a.x, std::max(b.x, c.x)) + 1e-5f;
+            const float min_y = std::min(a.y, std::min(b.y, c.y)) - 1e-5f;
+            const float max_y = std::max(a.y, std::max(b.y, c.y)) + 1e-5f;
             bool contains_other = false;
-            for (std::size_t j = 0; j < m; ++j) {
-                const std::uint32_t ip = idx[j];
+            for (const std::uint32_t ip : reflex) {
                 if (ip == ia || ip == ib || ip == ic)
                     continue;
-                if (point_in_tri(pts[ip], a, b, c)) {
+                const Pt2& p = pts[ip];
+                if (p.x < min_x || p.x > max_x || p.y < min_y || p.y > max_y)
+                    continue;
+                if (point_in_tri(p, a, b, c)) {
                     contains_other = true;
                     break;
                 }
@@ -636,6 +663,8 @@ void earcut_polygon(const std::vector<Pt2>& pts, std::vector<std::uint32_t>& out
                 out_tris.push_back(ib);
                 out_tris.push_back(ic);
                 idx.erase(idx.begin() + static_cast<std::ptrdiff_t>(i));
+                // Update reflex list only when small/periodic or directly remove ib
+                reflex.erase(std::remove(reflex.begin(), reflex.end(), ib), reflex.end());
                 ear_found = true;
                 break;
             }
@@ -646,6 +675,7 @@ void earcut_polygon(const std::vector<Pt2>& pts, std::vector<std::uint32_t>& out
             out_tris.push_back(idx[1]);
             out_tris.push_back(idx[2]);
             idx.erase(idx.begin() + 1);
+            rebuild_reflex();
         }
     }
     if (idx.size() == 3) {
@@ -746,7 +776,7 @@ public:
             const Pt2 p1 = to_pt(beziers[i].point1.x, beziers[i].point1.y);
             const Pt2 p2 = to_pt(beziers[i].point2.x, beziers[i].point2.y);
             const Pt2 p3 = to_pt(beziers[i].point3.x, beziers[i].point3.y);
-            constexpr int kSteps = 6;
+            constexpr int kSteps = 8;
             for (int s = 1; s <= kSteps; ++s) {
                 const float t = float(s) / float(kSteps);
                 const float u = 1.0f - t;
@@ -761,8 +791,17 @@ public:
 
     void STDMETHODCALLTYPE EndFigure(D2D1_FIGURE_END end) override {
         if (end == D2D1_FIGURE_END_CLOSED && cur_.size() >= 3) {
-            if (dist2(cur_.front(), cur_.back()) < 1e-6f)
+            if (dist2(cur_.front(), cur_.back()) < min_dist2)
                 cur_.pop_back();
+            // Cap excessively dense contours so ornate fonts never stall triangulation
+            if (cur_.size() > 1024) {
+                std::vector<Pt2> dec;
+                dec.reserve(512);
+                const float step = float(cur_.size()) / 512.0f;
+                for (int k = 0; k < 512; ++k)
+                    dec.push_back(cur_[std::min(cur_.size() - 1, std::size_t(k * step))]);
+                cur_ = std::move(dec);
+            }
             if (cur_.size() >= 3 && std::fabs(poly_signed_area(cur_)) > 1e-4f)
                 rings.push_back(std::move(cur_));
         }
@@ -770,6 +809,8 @@ public:
     }
 
     HRESULT STDMETHODCALLTYPE Close() override { return S_OK; }
+
+    float min_dist2 = 1e-4f;
 
 private:
     std::vector<Pt2> cur_;
@@ -784,7 +825,7 @@ private:
     }
     void push_raw(float x, float y) {
         const Pt2 p{x, y};
-        if (cur_.empty() || dist2(cur_.back(), p) > 1e-5f)
+        if (cur_.empty() || dist2(cur_.back(), p) > min_dist2)
             cur_.push_back(p);
     }
     void push_pt(float x, float y) {
@@ -822,31 +863,46 @@ void append_fallback_text_rings(std::string_view text, float size,
     }
 }
 
-bool extract_dwrite_rings(std::string_view text, std::string_view font_name, float size,
-                          std::vector<std::vector<Pt2>>& rings) noexcept {
-    try {
-        using DWriteCreateFactoryFn = HRESULT(WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
-        static HMODULE gDWriteMod =
-            LoadLibraryExW(L"dwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
-        if (!gDWriteMod)
-            return false;
-        auto create_fn = reinterpret_cast<DWriteCreateFactoryFn>(
-            GetProcAddress(gDWriteMod, "DWriteCreateFactory"));
-        if (!create_fn)
-            return false;
+struct DWriteFontCache {
+    std::mutex mtx;
+    HMODULE mod = nullptr;
+    ComPtr<IDWriteFactory> factory;
+    ComPtr<IDWriteFontCollection> coll;
+    std::unordered_map<std::string, ComPtr<IDWriteFontFace>> faces;
+    bool failed = false;
 
-        ComPtr<IUnknown> unk;
-        if (FAILED(create_fn(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), &unk)) || !unk)
-            return false;
-        ComPtr<IDWriteFactory> factory;
-        if (FAILED(unk.As(&factory)) || !factory)
-            return false;
+    ComPtr<IDWriteFontFace> get_face(std::string_view font_name) noexcept {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (failed)
+            return {};
+        if (!factory) {
+            using DWriteCreateFactoryFn =
+                HRESULT(WINAPI*)(DWRITE_FACTORY_TYPE, REFIID, IUnknown**);
+            if (!mod)
+                mod = LoadLibraryExW(L"dwrite.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+            if (!mod) {
+                failed = true;
+                return {};
+            }
+            auto create_fn = reinterpret_cast<DWriteCreateFactoryFn>(
+                GetProcAddress(mod, "DWriteCreateFactory"));
+            ComPtr<IUnknown> unk;
+            if (!create_fn ||
+                FAILED(create_fn(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory), &unk)) ||
+                !unk || FAILED(unk.As(&factory)) || !factory ||
+                FAILED(factory->GetSystemFontCollection(&coll, FALSE)) || !coll) {
+                factory.Reset();
+                coll.Reset();
+                failed = true;
+                return {};
+            }
+        }
+        const std::string key(font_name.empty() ? "Segoe UI" : font_name);
+        auto it = faces.find(key);
+        if (it != faces.end())
+            return it->second;
 
-        ComPtr<IDWriteFontCollection> coll;
-        if (FAILED(factory->GetSystemFontCollection(&coll, FALSE)) || !coll)
-            return false;
-
-        std::wstring wfont = utf8_to_wide(font_name.empty() ? "Segoe UI" : font_name);
+        std::wstring wfont = utf8_to_wide(key);
         UINT32 fam_idx = 0;
         BOOL exists = FALSE;
         coll->FindFamilyName(wfont.c_str(), &fam_idx, &exists);
@@ -858,15 +914,32 @@ bool extract_dwrite_rings(std::string_view text, std::string_view font_name, flo
             fam_idx = 0;
 
         ComPtr<IDWriteFontFamily> family;
-        if (FAILED(coll->GetFontFamily(fam_idx, &family)) || !family)
-            return false;
         ComPtr<IDWriteFont> font;
-        if (FAILED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_BOLD,
-                                                DWRITE_FONT_STRETCH_NORMAL,
-                                                DWRITE_FONT_STYLE_NORMAL, &font)) || !font)
-            return false;
         ComPtr<IDWriteFontFace> face;
-        if (FAILED(font->CreateFontFace(&face)) || !face)
+        if (FAILED(coll->GetFontFamily(fam_idx, &family)) || !family ||
+            FAILED(family->GetFirstMatchingFont(DWRITE_FONT_WEIGHT_BOLD,
+                                                DWRITE_FONT_STRETCH_NORMAL,
+                                                DWRITE_FONT_STYLE_NORMAL, &font)) ||
+            !font || FAILED(font->CreateFontFace(&face)) || !face) {
+            return {};
+        }
+        if (faces.size() >= 32)
+            faces.clear();
+        faces.emplace(key, face);
+        return face;
+    }
+};
+
+DWriteFontCache& dwrite_cache() noexcept {
+    static DWriteFontCache* cache = new DWriteFontCache();
+    return *cache;
+}
+
+bool extract_dwrite_rings(std::string_view text, std::string_view font_name, float size,
+                          std::vector<std::vector<Pt2>>& rings) noexcept {
+    try {
+        ComPtr<IDWriteFontFace> face = dwrite_cache().get_face(font_name);
+        if (!face)
             return false;
 
         const std::wstring wtext = utf8_to_wide(text);
@@ -896,6 +969,8 @@ bool extract_dwrite_rings(std::string_view text, std::string_view font_name, flo
 
         OutlineSink sink;
         sink.scale = 1.0f;
+        const float eps = std::max(0.004f, size * 0.0008f);
+        sink.min_dist2 = eps * eps;
         float pen_x = 0.0f;
         for (std::size_t i = 0; i < glyphs.size(); ++i) {
             const UINT16 gid = glyphs[i];
@@ -942,6 +1017,15 @@ const char* kMeshHlsl = R"(
 Texture2D<float4> albedoTex : register(t0);
 SamplerState linearWrap : register(s0);
 
+struct ViewData {
+    row_major float4x4 viewProj;
+    row_major float4x4 invViewProj;
+    float4 cameraPos;
+    float4 right;
+    float4 up;
+};
+StructuredBuffer<ViewData> gpuView : register(t1);
+
 struct StageLight {
     float4 posRadius;
     float4 dirCosOuter;
@@ -980,7 +1064,18 @@ VSOut VSMain(VSIn inp) {
     VSOut o;
     float4 wp = mul(worldMat, float4(inp.pos, 1.0));
     o.worldPos = wp.xyz;
-    o.clipPos = mul(viewProj, wp);
+    if (flagsAndLights.w > 0.5) {
+        ViewData vd = gpuView[0];
+        if (vd.cameraPos.w < 0.5) {
+            o.clipPos = float4(0.0, 0.0, 0.0, 0.0);
+            o.worldNormal = float3(0.0, 0.0, 1.0);
+            o.uv = inp.uv;
+            return o;
+        }
+        o.clipPos = mul(vd.viewProj, wp);
+    } else {
+        o.clipPos = mul(viewProj, wp);
+    }
     float3 wn = mul((float3x3)normalMat, inp.normal);
     float nLen2 = dot(wn, wn);
     o.worldNormal = (nLen2 > 1e-8) ? wn * rsqrt(nLen2) : float3(0.0, 0.0, 1.0);
@@ -1014,7 +1109,8 @@ float4 PSMain(VSOut inp, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     float3 N = normalize(inp.worldNormal);
     if (!isFrontFace)
         N = -N;
-    float3 toCam = cameraPos.xyz - inp.worldPos;
+    float3 camPos = (flagsAndLights.w > 0.5) ? gpuView[0].cameraPos.xyz : cameraPos.xyz;
+    float3 toCam = camPos - inp.worldPos;
     float camDist = length(toCam);
     float3 V = (camDist > 1e-4) ? (toCam / camDist) : float3(0.0, 0.0, 1.0);
     float ndotvRaw = saturate(dot(N, V));
@@ -1107,21 +1203,67 @@ float4 PSMain(VSOut inp, bool isFrontFace : SV_IsFrontFace) : SV_Target {
     float outlineW = clamp(pbrParams.z, 0.0, 4.0);
     if (outlineW > 0.001) {
         float edgeThresh = saturate(0.18 + outlineW * 0.14);
-        float feather = max(0.03, edgeThresh * 0.18);
-        float inkMask = 1.0 - smoothstep(max(0.0, edgeThresh - feather), edgeThresh, ndotvRaw);
+        float feather = max(fwidth(ndotvRaw) * 1.5, max(0.035, edgeThresh * 0.22));
+        float inkMask = 1.0 - smoothstep(max(0.0, edgeThresh - feather), edgeThresh + feather * 0.25, ndotvRaw);
         float3 inkCol = float3(0.04, 0.035, 0.045);
         finalRgb = lerp(finalRgb, inkCol, inkMask * 0.92);
     }
 
     // Distance atmospheric fog (honors cast_fog_occlusion bit 2)
     if (fogColorAlpha.w > 1e-4 && ((flags & 4u) != 0u)) {
-        float dist = length(cameraPos.xyz - inp.worldPos);
+        float dist = length(camPos - inp.worldPos);
         float t = saturate((dist - fogRange.x) / max(fogRange.y - fogRange.x, 1.0));
         float fogFactor = saturate(t * fogColorAlpha.w);
         finalRgb = lerp(finalRgb, fogColorAlpha.rgb, fogFactor);
     }
 
-    return float4(saturate(finalRgb), baseCol.a);
+    // Output premultiplied alpha so hardware MSAA sample resolve has zero edge halos.
+    float3 outRgb = saturate(finalRgb);
+    return float4(outRgb * baseCol.a, baseCol.a);
+}
+)";
+
+const char* kMsaaHlsl = R"(
+cbuffer ResolveCB : register(b0) {
+    float4 resolveParams; // x: reverse_z (1 or 0), y: sample_count
+};
+
+Texture2D<float> srcDepth1x : register(t0);
+Texture2DMS<float4> msaaColor : register(t1);
+Texture2DMS<float> msaaDepth : register(t2);
+
+float4 FSQuadVS(uint vid : SV_VertexID) : SV_Position {
+    float2 p = float2((vid == 2u) ? 3.0 : -1.0, (vid == 1u) ? 3.0 : -1.0);
+    return float4(p, 0.0, 1.0);
+}
+
+float SeedDepthPS(float4 pos : SV_Position) : SV_Depth {
+    return srcDepth1x.Load(int3(int2(pos.xy), 0));
+}
+
+float4 ResolveCompositePS(float4 pos : SV_Position) : SV_Target {
+    int2 p = int2(pos.xy);
+    uint n = max(1u, uint(resolveParams.y + 0.5));
+    float4 sum = float4(0.0, 0.0, 0.0, 0.0);
+    [loop] for (uint s = 0u; s < n; ++s) {
+        sum += msaaColor.Load(p, int(s));
+    }
+    float4 avg = sum / float(n);
+    if (avg.a < 1e-4)
+        discard;
+    return avg;
+}
+
+float ResolveDepthPS(float4 pos : SV_Position) : SV_Depth {
+    int2 p = int2(pos.xy);
+    uint n = max(1u, uint(resolveParams.y + 0.5));
+    float d = msaaDepth.Load(p, 0);
+    bool revZ = (resolveParams.x > 0.5);
+    [loop] for (uint s = 1u; s < n; ++s) {
+        float ds = msaaDepth.Load(p, int(s));
+        d = revZ ? max(d, ds) : min(d, ds);
+    }
+    return d;
 }
 )";
 
@@ -1152,56 +1294,204 @@ struct GpuMeshEntry {
     bool failed = false;
 };
 
+struct FileStatCacheEntry {
+    std::uint64_t mtime = 0;
+    std::uint64_t fsize = 0;
+    std::uint64_t checked_ms = 0;
+};
+
 struct GpuState {
     ID3D11Device* device = nullptr;
     ComPtr<ID3D11VertexShader> vs;
     ComPtr<ID3D11PixelShader> ps;
+    ComPtr<ID3D11VertexShader> fs_vs;
+    ComPtr<ID3D11PixelShader> seed_depth_ps;
+    ComPtr<ID3D11PixelShader> resolve_color_ps;
+    ComPtr<ID3D11PixelShader> resolve_depth_ps;
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D11Buffer> cb;
+    ComPtr<ID3D11Buffer> resolve_cb;
     ComPtr<ID3D11SamplerState> sampler;
-    ComPtr<ID3D11BlendState> blend_alpha;
+    ComPtr<ID3D11BlendState> blend_premul;
     ComPtr<ID3D11RasterizerState> rast_cull_back;
     ComPtr<ID3D11RasterizerState> rast_cull_none;
     ComPtr<ID3D11DepthStencilState> dss_rev_z;
     ComPtr<ID3D11DepthStencilState> dss_std_z;
+    ComPtr<ID3D11DepthStencilState> dss_depth_always;
+    ComPtr<ID3D11DepthStencilState> dss_disabled;
     ComPtr<ID3D11Texture2D> mesh_depth_tex;
     ComPtr<ID3D11DepthStencilView> mesh_dsv;
-    ComPtr<ID3D11Buffer> calib_staging;
-    UINT calib_bytes = 0;
+    ComPtr<ID3D11ShaderResourceView> mesh_depth_srv;
+    ComPtr<ID3D11Texture2D> msaa_color_tex;
+    ComPtr<ID3D11RenderTargetView> msaa_color_rtv;
+    ComPtr<ID3D11ShaderResourceView> msaa_color_srv;
+    ComPtr<ID3D11Texture2D> msaa_depth_tex;
+    ComPtr<ID3D11DepthStencilView> msaa_dsv;
+    ComPtr<ID3D11ShaderResourceView> msaa_depth_srv;
+    UINT msaa_samples = 1;
+    env::GpuViewBuilderDX11 view_builder;
     std::uint32_t depth_w = 0;
     std::uint32_t depth_h = 0;
     DXGI_FORMAT depth_fmt = DXGI_FORMAT_UNKNOWN;
-    depth::Projection cached_proj{};
-    bool has_cached_proj = false;
     std::uint64_t lru_clock = 0;
     std::uint32_t idle_frames = 0;
     std::unordered_map<std::string, GpuMeshEntry> cache;
+    std::unordered_map<std::uint32_t, std::string> last_good_key;
+    std::unordered_map<std::string, FileStatCacheEntry> stat_cache;
 };
 
 std::mutex gGpuMutex;
 GpuState gGpu{};
 
+// ---------------------------------------------------------------------------
+// Async background CPU mesh builder (eliminates Present-thread freezes during
+// 3D Text edits and large .glb/.obj loads while keeping last-good GPU mesh)
+// ---------------------------------------------------------------------------
+struct MeshBuildRequest {
+    std::uint32_t uid = 0;
+    std::string cache_key;
+    custom_mesh_wire::MeshWireRow row{};
+};
+
+struct MeshBuildResult {
+    std::uint32_t uid = 0;
+    std::string cache_key;
+    CpuMesh cpu;
+    bool ok = false;
+};
+
+bool build_cpu_mesh_for_row(const custom_mesh_wire::MeshWireRow& row, CpuMesh& cpu) noexcept {
+    if (row.mesh_kind == custom_mesh_wire::kMeshKindText3d) {
+        return build_text3d_mesh(row.source_text_or_path, row.font_name, row.text_size,
+                                 row.text_extrude, row.text_bevel, cpu);
+    }
+    const std::string_view p(row.source_text_or_path);
+    if (p.size() < 4)
+        return false;
+    std::string ext(p.substr(p.size() - 4));
+    for (char& ch : ext)
+        ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    if (ext == ".glb")
+        return load_glb_file(p, cpu);
+    if (ext == ".obj")
+        return load_obj_file(p, cpu);
+    return false;
+}
+
+struct AsyncMeshWorker {
+    std::mutex mtx;
+    std::condition_variable cv;
+    std::deque<MeshBuildRequest> pending;
+    std::unordered_set<std::string> inflight_keys;
+    std::deque<MeshBuildResult> completed;
+    bool started = false;
+
+    void ensure_started_locked() noexcept {
+        if (started)
+            return;
+        try {
+            std::thread([this]() { run_loop(); }).detach();
+            started = true;
+        } catch (...) {
+        }
+    }
+
+    void enqueue(std::uint32_t uid, const std::string& key,
+                 const custom_mesh_wire::MeshWireRow& row) noexcept {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (inflight_keys.count(key) != 0)
+            return;
+        // Coalesce stale pending builds for the same uid so rapid scrubs stay instant.
+        for (auto& req : pending) {
+            if (req.uid == uid) {
+                inflight_keys.erase(req.cache_key);
+                req.cache_key = key;
+                req.row = row;
+                inflight_keys.insert(key);
+                ensure_started_locked();
+                cv.notify_one();
+                return;
+            }
+        }
+        if (pending.size() >= 32)
+            return;
+        inflight_keys.insert(key);
+        pending.push_back(MeshBuildRequest{uid, key, row});
+        ensure_started_locked();
+        cv.notify_one();
+    }
+
+    void drain_completed(std::vector<MeshBuildResult>& out, std::size_t limit) noexcept {
+        std::lock_guard<std::mutex> lock(mtx);
+        while (!completed.empty() && out.size() < limit) {
+            out.push_back(std::move(completed.front()));
+            completed.pop_front();
+        }
+    }
+
+    void run_loop() noexcept {
+        for (;;) {
+            MeshBuildRequest req{};
+            {
+                std::unique_lock<std::mutex> lock(mtx);
+                cv.wait(lock, [this]() { return !pending.empty(); });
+                req = std::move(pending.front());
+                pending.pop_front();
+            }
+            MeshBuildResult res{};
+            res.uid = req.uid;
+            res.cache_key = req.cache_key;
+            res.ok = build_cpu_mesh_for_row(req.row, res.cpu);
+            {
+                std::lock_guard<std::mutex> lock(mtx);
+                inflight_keys.erase(req.cache_key);
+                if (completed.size() < 64)
+                    completed.push_back(std::move(res));
+            }
+        }
+    }
+};
+
+AsyncMeshWorker& mesh_worker() noexcept {
+    static AsyncMeshWorker* worker = new AsyncMeshWorker();
+    return *worker;
+}
+
 void release_gpu_locked() noexcept {
     gGpu.vs.Reset();
     gGpu.ps.Reset();
+    gGpu.fs_vs.Reset();
+    gGpu.seed_depth_ps.Reset();
+    gGpu.resolve_color_ps.Reset();
+    gGpu.resolve_depth_ps.Reset();
     gGpu.layout.Reset();
     gGpu.cb.Reset();
+    gGpu.resolve_cb.Reset();
     gGpu.sampler.Reset();
-    gGpu.blend_alpha.Reset();
+    gGpu.blend_premul.Reset();
     gGpu.rast_cull_back.Reset();
     gGpu.rast_cull_none.Reset();
     gGpu.dss_rev_z.Reset();
     gGpu.dss_std_z.Reset();
+    gGpu.dss_depth_always.Reset();
+    gGpu.dss_disabled.Reset();
     gGpu.mesh_depth_tex.Reset();
     gGpu.mesh_dsv.Reset();
-    gGpu.calib_staging.Reset();
-    gGpu.calib_bytes = 0;
+    gGpu.mesh_depth_srv.Reset();
+    gGpu.msaa_color_tex.Reset();
+    gGpu.msaa_color_rtv.Reset();
+    gGpu.msaa_color_srv.Reset();
+    gGpu.msaa_depth_tex.Reset();
+    gGpu.msaa_dsv.Reset();
+    gGpu.msaa_depth_srv.Reset();
+    gGpu.msaa_samples = 1;
+    gGpu.view_builder.shutdown();
     gGpu.depth_w = 0;
     gGpu.depth_h = 0;
     gGpu.depth_fmt = DXGI_FORMAT_UNKNOWN;
-    gGpu.cached_proj = {};
-    gGpu.has_cached_proj = false;
     gGpu.cache.clear();
+    gGpu.last_good_key.clear();
+    gGpu.stat_cache.clear();
     gGpu.device = nullptr;
     gGpu.idle_frames = 0;
 }
@@ -1223,28 +1513,118 @@ void recompute_active_locked() noexcept {
     gActiveCount.store(n, std::memory_order_release);
 }
 
-bool ensure_pipeline_locked(ID3D11Device* device) noexcept {
-    if (gGpu.device == device && gGpu.vs && gGpu.ps && gGpu.layout && gGpu.cb && gGpu.sampler &&
-        gGpu.blend_alpha && gGpu.rast_cull_back && gGpu.rast_cull_none && gGpu.dss_rev_z &&
-        gGpu.dss_std_z)
+struct ShaderBlobs {
+    ComPtr<ID3DBlob> vs;
+    ComPtr<ID3DBlob> ps;
+    ComPtr<ID3DBlob> fs_vs;
+    ComPtr<ID3DBlob> seed_depth_ps;
+    ComPtr<ID3DBlob> resolve_color_ps;
+    ComPtr<ID3DBlob> resolve_depth_ps;
+};
+
+struct PrecompiledMeshShaders {
+    std::mutex mtx;
+    std::atomic<bool> ready{false};
+    ShaderBlobs blobs;
+    bool attempted = false;
+    std::once_flag async_once;
+
+    bool ensure_compiled(ShaderBlobs& out) noexcept {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (blobs.vs && blobs.ps) {
+            out = blobs;
+            return true;
+        }
+        if (attempted)
+            return false;
+        attempted = true;
+        auto compile = [](const char* src, const char* file, const char* entry,
+                          const char* target, ComPtr<ID3DBlob>& dst) -> bool {
+            ComPtr<ID3DBlob> err;
+            return SUCCEEDED(D3DCompile(src, std::strlen(src), file, nullptr, nullptr, entry,
+                                        target, D3DCOMPILE_OPTIMIZATION_LEVEL1, 0, &dst, &err)) &&
+                   dst;
+        };
+        ShaderBlobs tmp{};
+        if (!compile(kMeshHlsl, "dolly_custom_mesh.hlsl", "VSMain", "vs_5_0", tmp.vs) ||
+            !compile(kMeshHlsl, "dolly_custom_mesh.hlsl", "PSMain", "ps_5_0", tmp.ps) ||
+            !compile(kMsaaHlsl, "dolly_custom_mesh_msaa.hlsl", "FSQuadVS", "vs_5_0", tmp.fs_vs) ||
+            !compile(kMsaaHlsl, "dolly_custom_mesh_msaa.hlsl", "SeedDepthPS", "ps_5_0",
+                     tmp.seed_depth_ps) ||
+            !compile(kMsaaHlsl, "dolly_custom_mesh_msaa.hlsl", "ResolveCompositePS", "ps_5_0",
+                     tmp.resolve_color_ps) ||
+            !compile(kMsaaHlsl, "dolly_custom_mesh_msaa.hlsl", "ResolveDepthPS", "ps_5_0",
+                     tmp.resolve_depth_ps)) {
+            return false;
+        }
+        blobs = std::move(tmp);
+        out = blobs;
+        ready.store(true, std::memory_order_release);
         return true;
+    }
+
+    bool try_get_compiled(ShaderBlobs& out) noexcept {
+        precompile_async();
+        if (!ready.load(std::memory_order_acquire))
+            return false;
+        std::unique_lock<std::mutex> lock(mtx, std::try_to_lock);
+        if (!lock.owns_lock() || !blobs.vs || !blobs.ps)
+            return false;
+        out = blobs;
+        return true;
+    }
+
+    void precompile_async() noexcept {
+        try {
+            std::call_once(async_once, [this]() {
+                std::thread([this]() {
+                    env::GpuViewBuilderDX11::precompile();
+                    ShaderBlobs b{};
+                    (void)ensure_compiled(b);
+                }).detach();
+            });
+        } catch (...) {
+        }
+    }
+};
+
+PrecompiledMeshShaders& precompiled_shaders() noexcept {
+    static PrecompiledMeshShaders* s = new PrecompiledMeshShaders();
+    return *s;
+}
+
+bool ensure_pipeline_locked(ID3D11Device* device, bool allow_async = false) noexcept {
+    if (gGpu.device == device && gGpu.vs && gGpu.ps && gGpu.fs_vs && gGpu.seed_depth_ps &&
+        gGpu.resolve_color_ps && gGpu.resolve_depth_ps && gGpu.layout && gGpu.cb &&
+        gGpu.resolve_cb && gGpu.sampler && gGpu.blend_premul && gGpu.rast_cull_back &&
+        gGpu.rast_cull_none && gGpu.dss_rev_z && gGpu.dss_std_z && gGpu.dss_depth_always &&
+        gGpu.dss_disabled)
+        return true;
+    ShaderBlobs b{};
+    if (allow_async) {
+        if (!precompiled_shaders().try_get_compiled(b))
+            return false;
+    } else if (!precompiled_shaders().ensure_compiled(b)) {
+        return false;
+    }
     release_gpu_locked();
     gGpu.device = device;
 
-    ComPtr<ID3DBlob> vs_blob, ps_blob, err;
-    const std::size_t len = std::strlen(kMeshHlsl);
-    if (FAILED(D3DCompile(kMeshHlsl, len, "dolly_custom_mesh.hlsl", nullptr, nullptr, "VSMain",
-                          "vs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &vs_blob, &err)))
-        return false;
-    err.Reset();
-    if (FAILED(D3DCompile(kMeshHlsl, len, "dolly_custom_mesh.hlsl", nullptr, nullptr, "PSMain",
-                          "ps_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &ps_blob, &err)))
-        return false;
-
-    if (FAILED(device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(),
+    if (FAILED(device->CreateVertexShader(b.vs->GetBufferPointer(), b.vs->GetBufferSize(),
                                           nullptr, &gGpu.vs)) ||
-        FAILED(device->CreatePixelShader(ps_blob->GetBufferPointer(), ps_blob->GetBufferSize(),
-                                         nullptr, &gGpu.ps))) {
+        FAILED(device->CreatePixelShader(b.ps->GetBufferPointer(), b.ps->GetBufferSize(),
+                                         nullptr, &gGpu.ps)) ||
+        FAILED(device->CreateVertexShader(b.fs_vs->GetBufferPointer(), b.fs_vs->GetBufferSize(),
+                                          nullptr, &gGpu.fs_vs)) ||
+        FAILED(device->CreatePixelShader(b.seed_depth_ps->GetBufferPointer(),
+                                         b.seed_depth_ps->GetBufferSize(), nullptr,
+                                         &gGpu.seed_depth_ps)) ||
+        FAILED(device->CreatePixelShader(b.resolve_color_ps->GetBufferPointer(),
+                                         b.resolve_color_ps->GetBufferSize(), nullptr,
+                                         &gGpu.resolve_color_ps)) ||
+        FAILED(device->CreatePixelShader(b.resolve_depth_ps->GetBufferPointer(),
+                                         b.resolve_depth_ps->GetBufferSize(), nullptr,
+                                         &gGpu.resolve_depth_ps))) {
         release_gpu_locked();
         return false;
     }
@@ -1254,8 +1634,8 @@ bool ensure_pipeline_locked(ID3D11Device* device) noexcept {
         {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
     };
-    if (FAILED(device->CreateInputLayout(elems, 3, vs_blob->GetBufferPointer(),
-                                         vs_blob->GetBufferSize(), &gGpu.layout))) {
+    if (FAILED(device->CreateInputLayout(elems, 3, b.vs->GetBufferPointer(),
+                                         b.vs->GetBufferSize(), &gGpu.layout))) {
         release_gpu_locked();
         return false;
     }
@@ -1266,6 +1646,16 @@ bool ensure_pipeline_locked(ID3D11Device* device) noexcept {
     cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
     cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
     if (FAILED(device->CreateBuffer(&cbd, nullptr, &gGpu.cb))) {
+        release_gpu_locked();
+        return false;
+    }
+
+    D3D11_BUFFER_DESC rcbd{};
+    rcbd.ByteWidth = 16;
+    rcbd.Usage = D3D11_USAGE_DYNAMIC;
+    rcbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    rcbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(device->CreateBuffer(&rcbd, nullptr, &gGpu.resolve_cb))) {
         release_gpu_locked();
         return false;
     }
@@ -1283,14 +1673,14 @@ bool ensure_pipeline_locked(ID3D11Device* device) noexcept {
 
     D3D11_BLEND_DESC bd{};
     bd.RenderTarget[0].BlendEnable = TRUE;
-    bd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    bd.RenderTarget[0].SrcBlend = D3D11_BLEND_ONE;
     bd.RenderTarget[0].DestBlend = D3D11_BLEND_INV_SRC_ALPHA;
     bd.RenderTarget[0].BlendOp = D3D11_BLEND_OP_ADD;
     bd.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_ONE;
     bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
     bd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
     bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
-    if (FAILED(device->CreateBlendState(&bd, &gGpu.blend_alpha))) {
+    if (FAILED(device->CreateBlendState(&bd, &gGpu.blend_premul))) {
         release_gpu_locked();
         return false;
     }
@@ -1300,6 +1690,7 @@ bool ensure_pipeline_locked(ID3D11Device* device) noexcept {
     rd.CullMode = D3D11_CULL_BACK;
     rd.FrontCounterClockwise = TRUE;
     rd.DepthClipEnable = TRUE;
+    rd.MultisampleEnable = TRUE;
     if (FAILED(device->CreateRasterizerState(&rd, &gGpu.rast_cull_back))) {
         release_gpu_locked();
         return false;
@@ -1323,28 +1714,55 @@ bool ensure_pipeline_locked(ID3D11Device* device) noexcept {
         release_gpu_locked();
         return false;
     }
+    dsd.DepthFunc = D3D11_COMPARISON_ALWAYS;
+    if (FAILED(device->CreateDepthStencilState(&dsd, &gGpu.dss_depth_always))) {
+        release_gpu_locked();
+        return false;
+    }
+    dsd.DepthEnable = FALSE;
+    dsd.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ZERO;
+    if (FAILED(device->CreateDepthStencilState(&dsd, &gGpu.dss_disabled))) {
+        release_gpu_locked();
+        return false;
+    }
+
+    // Prefer hardware 8x MSAA on desktop GPUs, falling back cleanly to 4x MSAA or 1x.
+    gGpu.msaa_samples = 1;
+    for (UINT cand : {8u, 4u}) {
+        UINT qc = 0, qd = 0;
+        if (SUCCEEDED(device->CheckMultisampleQualityLevels(DXGI_FORMAT_R8G8B8A8_UNORM, cand, &qc)) &&
+            SUCCEEDED(device->CheckMultisampleQualityLevels(DXGI_FORMAT_D32_FLOAT, cand, &qd)) &&
+            qc > 0 && qd > 0) {
+            gGpu.msaa_samples = cand;
+            break;
+        }
+    }
     return true;
 }
 
-bool depth_formats_for(DXGI_FORMAT src_fmt, DXGI_FORMAT& tex_fmt, DXGI_FORMAT& dsv_fmt) noexcept {
+bool depth_formats_for(DXGI_FORMAT src_fmt, DXGI_FORMAT& tex_fmt, DXGI_FORMAT& dsv_fmt,
+                       DXGI_FORMAT& srv_fmt) noexcept {
     switch (src_fmt) {
     case DXGI_FORMAT_D32_FLOAT:
     case DXGI_FORMAT_R32_TYPELESS:
     case DXGI_FORMAT_R32_FLOAT:
         tex_fmt = DXGI_FORMAT_R32_TYPELESS;
         dsv_fmt = DXGI_FORMAT_D32_FLOAT;
+        srv_fmt = DXGI_FORMAT_R32_FLOAT;
         return true;
     case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
     case DXGI_FORMAT_R32G8X24_TYPELESS:
     case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
         tex_fmt = DXGI_FORMAT_R32G8X24_TYPELESS;
         dsv_fmt = DXGI_FORMAT_D32_FLOAT_S8X24_UINT;
+        srv_fmt = DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS;
         return true;
     case DXGI_FORMAT_D24_UNORM_S8_UINT:
     case DXGI_FORMAT_R24G8_TYPELESS:
     case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
         tex_fmt = DXGI_FORMAT_R24G8_TYPELESS;
         dsv_fmt = DXGI_FORMAT_D24_UNORM_S8_UINT;
+        srv_fmt = DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
         return true;
     default:
         return false;
@@ -1359,13 +1777,22 @@ bool prepare_mesh_depth_locked(ID3D11Device* device, ID3D11DeviceContext* ctx,
     scene_depth_tex->GetDesc(&td);
     DXGI_FORMAT tex_fmt = DXGI_FORMAT_UNKNOWN;
     DXGI_FORMAT dsv_fmt = DXGI_FORMAT_UNKNOWN;
-    if (!depth_formats_for(td.Format, tex_fmt, dsv_fmt) || td.SampleDesc.Count != 1u)
+    DXGI_FORMAT srv_fmt = DXGI_FORMAT_UNKNOWN;
+    if (!depth_formats_for(td.Format, tex_fmt, dsv_fmt, srv_fmt) || td.SampleDesc.Count != 1u)
         return false;
 
     if (!gGpu.mesh_depth_tex || !gGpu.mesh_dsv || gGpu.depth_w != td.Width ||
         gGpu.depth_h != td.Height || gGpu.depth_fmt != tex_fmt) {
         gGpu.mesh_depth_tex.Reset();
         gGpu.mesh_dsv.Reset();
+        gGpu.mesh_depth_srv.Reset();
+        gGpu.msaa_color_tex.Reset();
+        gGpu.msaa_color_rtv.Reset();
+        gGpu.msaa_color_srv.Reset();
+        gGpu.msaa_depth_tex.Reset();
+        gGpu.msaa_dsv.Reset();
+        gGpu.msaa_depth_srv.Reset();
+
         D3D11_TEXTURE2D_DESC ntd{};
         ntd.Width = td.Width;
         ntd.Height = td.Height;
@@ -1383,6 +1810,69 @@ bool prepare_mesh_depth_locked(ID3D11Device* device, ID3D11DeviceContext* ctx,
         if (FAILED(device->CreateDepthStencilView(gGpu.mesh_depth_tex.Get(), &dsvd, &gGpu.mesh_dsv))) {
             gGpu.mesh_depth_tex.Reset();
             return false;
+        }
+        D3D11_SHADER_RESOURCE_VIEW_DESC srvd{};
+        srvd.Format = srv_fmt;
+        srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+        srvd.Texture2D.MipLevels = 1;
+        (void)device->CreateShaderResourceView(gGpu.mesh_depth_tex.Get(), &srvd, &gGpu.mesh_depth_srv);
+
+        if (gGpu.msaa_samples > 1 && gGpu.mesh_depth_srv) {
+            D3D11_TEXTURE2D_DESC ctd{};
+            ctd.Width = td.Width;
+            ctd.Height = td.Height;
+            ctd.MipLevels = 1;
+            ctd.ArraySize = 1;
+            ctd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            ctd.SampleDesc.Count = gGpu.msaa_samples;
+            ctd.Usage = D3D11_USAGE_DEFAULT;
+            ctd.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+
+            D3D11_TEXTURE2D_DESC mdd{};
+            mdd.Width = td.Width;
+            mdd.Height = td.Height;
+            mdd.MipLevels = 1;
+            mdd.ArraySize = 1;
+            mdd.Format = DXGI_FORMAT_R32_TYPELESS;
+            mdd.SampleDesc.Count = gGpu.msaa_samples;
+            mdd.Usage = D3D11_USAGE_DEFAULT;
+            mdd.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+
+            D3D11_RENDER_TARGET_VIEW_DESC rtvd{};
+            rtvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            rtvd.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2DMS;
+
+            D3D11_SHADER_RESOURCE_VIEW_DESC csrvd{};
+            csrvd.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            csrvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
+
+            D3D11_DEPTH_STENCIL_VIEW_DESC mdsvd{};
+            mdsvd.Format = DXGI_FORMAT_D32_FLOAT;
+            mdsvd.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DMS;
+
+            D3D11_SHADER_RESOURCE_VIEW_DESC dsrvd{};
+            dsrvd.Format = DXGI_FORMAT_R32_FLOAT;
+            dsrvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DMS;
+
+            const bool msaa_ok =
+                SUCCEEDED(device->CreateTexture2D(&ctd, nullptr, &gGpu.msaa_color_tex)) &&
+                SUCCEEDED(device->CreateRenderTargetView(gGpu.msaa_color_tex.Get(), &rtvd,
+                                                         &gGpu.msaa_color_rtv)) &&
+                SUCCEEDED(device->CreateShaderResourceView(gGpu.msaa_color_tex.Get(), &csrvd,
+                                                           &gGpu.msaa_color_srv)) &&
+                SUCCEEDED(device->CreateTexture2D(&mdd, nullptr, &gGpu.msaa_depth_tex)) &&
+                SUCCEEDED(device->CreateDepthStencilView(gGpu.msaa_depth_tex.Get(), &mdsvd,
+                                                         &gGpu.msaa_dsv)) &&
+                SUCCEEDED(device->CreateShaderResourceView(gGpu.msaa_depth_tex.Get(), &dsrvd,
+                                                           &gGpu.msaa_depth_srv));
+            if (!msaa_ok) {
+                gGpu.msaa_color_tex.Reset();
+                gGpu.msaa_color_rtv.Reset();
+                gGpu.msaa_color_srv.Reset();
+                gGpu.msaa_depth_tex.Reset();
+                gGpu.msaa_dsv.Reset();
+                gGpu.msaa_depth_srv.Reset();
+            }
         }
         gGpu.depth_w = td.Width;
         gGpu.depth_h = td.Height;
@@ -1435,7 +1925,8 @@ bool upload_cpu_mesh_locked(ID3D11Device* device, const CpuMesh& cpu, GpuMeshEnt
     return true;
 }
 
-std::string make_cache_key(const custom_mesh_wire::MeshWireRow& row) {
+std::string make_cache_key_locked(const custom_mesh_wire::MeshWireRow& row,
+                                  bool allow_stat_cache) {
     if (row.mesh_kind == custom_mesh_wire::kMeshKindText3d) {
         char buf[384];
         std::snprintf(buf, sizeof(buf), "T3D|%s|%s|%.2f|%.2f|%.2f",
@@ -1445,13 +1936,31 @@ std::string make_cache_key(const custom_mesh_wire::MeshWireRow& row) {
     }
     if (!custom_mesh_wire::is_safe_mesh_file_path(row.source_text_or_path))
         return {};
-    const std::wstring wpath = utf8_to_wide(row.source_text_or_path);
     std::uint64_t mtime = 0, fsize = 0;
-    WIN32_FILE_ATTRIBUTE_DATA fad{};
-    if (!wpath.empty() && GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fad)) {
-        mtime = (std::uint64_t(fad.ftLastWriteTime.dwHighDateTime) << 32) |
-                std::uint64_t(fad.ftLastWriteTime.dwLowDateTime);
-        fsize = (std::uint64_t(fad.nFileSizeHigh) << 32) | std::uint64_t(fad.nFileSizeLow);
+    const std::string path_key(row.source_text_or_path);
+    const std::uint64_t now_ms = GetTickCount64();
+    bool have_stat = false;
+    if (allow_stat_cache) {
+        auto it = gGpu.stat_cache.find(path_key);
+        if (it != gGpu.stat_cache.end() && (now_ms - it->second.checked_ms) < 2000ull) {
+            mtime = it->second.mtime;
+            fsize = it->second.fsize;
+            have_stat = true;
+        }
+    }
+    if (!have_stat) {
+        const std::wstring wpath = utf8_to_wide(path_key);
+        WIN32_FILE_ATTRIBUTE_DATA fad{};
+        if (!wpath.empty() && GetFileAttributesExW(wpath.c_str(), GetFileExInfoStandard, &fad)) {
+            mtime = (std::uint64_t(fad.ftLastWriteTime.dwHighDateTime) << 32) |
+                    std::uint64_t(fad.ftLastWriteTime.dwLowDateTime);
+            fsize = (std::uint64_t(fad.nFileSizeHigh) << 32) | std::uint64_t(fad.nFileSizeLow);
+        }
+        if (allow_stat_cache) {
+            if (gGpu.stat_cache.size() >= 64)
+                gGpu.stat_cache.clear();
+            gGpu.stat_cache[path_key] = FileStatCacheEntry{mtime, fsize, now_ms};
+        }
     }
     char buf[384];
     std::snprintf(buf, sizeof(buf), "FILE|%s|%llu|%llu",
@@ -1471,9 +1980,25 @@ void evict_lru_if_needed_locked() noexcept {
     }
 }
 
+void drain_completed_meshes_locked(ID3D11Device* device) noexcept {
+    std::vector<MeshBuildResult> ready;
+    mesh_worker().drain_completed(ready, 4u);
+    for (auto& res : ready) {
+        evict_lru_if_needed_locked();
+        GpuMeshEntry entry;
+        entry.cache_key = res.cache_key;
+        entry.last_used = ++gGpu.lru_clock;
+        entry.failed = !(res.ok && upload_cpu_mesh_locked(device, res.cpu, entry));
+        if (!entry.failed && res.uid != 0)
+            gGpu.last_good_key[res.uid] = res.cache_key;
+        gGpu.cache.insert_or_assign(res.cache_key, std::move(entry));
+    }
+}
+
 const GpuMeshEntry* resolve_gpu_mesh_locked(ID3D11Device* device,
                                             const custom_mesh_wire::MeshWireRow& row,
-                                            const CpuMesh* override_cpu) noexcept {
+                                            const CpuMesh* override_cpu,
+                                            bool allow_async) noexcept {
     try {
         if (override_cpu) {
             char kbuf[64];
@@ -1495,37 +2020,41 @@ const GpuMeshEntry* resolve_gpu_mesh_locked(ID3D11Device* device,
             return ins->second.failed ? nullptr : &ins->second;
         }
 
-        std::string key = make_cache_key(row);
+        std::string key = make_cache_key_locked(row, allow_async);
         if (key.empty())
             return nullptr;
         auto it = gGpu.cache.find(key);
         if (it != gGpu.cache.end()) {
             it->second.last_used = ++gGpu.lru_clock;
+            if (!it->second.failed && row.uid != 0)
+                gGpu.last_good_key[row.uid] = key;
             return it->second.failed ? nullptr : &it->second;
+        }
+
+        if (allow_async) {
+            mesh_worker().enqueue(row.uid, key, row);
+            if (row.uid != 0) {
+                auto prev = gGpu.last_good_key.find(row.uid);
+                if (prev != gGpu.last_good_key.end()) {
+                    auto hit = gGpu.cache.find(prev->second);
+                    if (hit != gGpu.cache.end() && !hit->second.failed) {
+                        hit->second.last_used = ++gGpu.lru_clock;
+                        return &hit->second;
+                    }
+                }
+            }
+            return nullptr;
         }
 
         evict_lru_if_needed_locked();
         CpuMesh cpu;
-        bool loaded = false;
-        if (row.mesh_kind == custom_mesh_wire::kMeshKindText3d) {
-            loaded = build_text3d_mesh(row.source_text_or_path, row.font_name,
-                                       row.text_size, row.text_extrude, row.text_bevel, cpu);
-        } else {
-            const std::string_view p(row.source_text_or_path);
-            if (p.size() >= 4) {
-                std::string ext(p.substr(p.size() - 4));
-                for (char& ch : ext)
-                    ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
-                if (ext == ".glb")
-                    loaded = load_glb_file(p, cpu);
-                else if (ext == ".obj")
-                    loaded = load_obj_file(p, cpu);
-            }
-        }
+        const bool loaded = build_cpu_mesh_for_row(row, cpu);
         GpuMeshEntry entry;
         entry.cache_key = key;
         entry.last_used = ++gGpu.lru_clock;
         entry.failed = !(loaded && upload_cpu_mesh_locked(device, cpu, entry));
+        if (!entry.failed && row.uid != 0)
+            gGpu.last_good_key[row.uid] = key;
         auto [ins, _] = gGpu.cache.emplace(std::move(key), std::move(entry));
         return ins->second.failed ? nullptr : &ins->second;
     } catch (...) {
@@ -1533,79 +2062,252 @@ const GpuMeshEntry* resolve_gpu_mesh_locked(ID3D11Device* device,
     }
 }
 
-void mul_4x4_p_transpose_v(const float p[16], const float v[16], float out[16]) noexcept {
-    for (int r = 0; r < 4; ++r) {
-        for (int c = 0; c < 4; ++c) {
-            float sum = 0.0f;
-            for (int k = 0; k < 4; ++k)
-                sum += p[r * 4 + k] * v[c * 4 + k];
-            out[r * 4 + c] = sum;
-        }
-    }
-}
+ID3D11Texture2D* render_internal_locked(
+    ID3D11Device* device, ID3D11DeviceContext* ctx, ID3D11RenderTargetView* target,
+    ID3D11Texture2D* scene_depth_tex, std::uint32_t width, std::uint32_t height,
+    const float* view_proj, const float* cam_pos, ID3D11ShaderResourceView* gpu_view_srv,
+    bool reverse_z, const ExplicitInstance* instances, std::uint32_t instance_count,
+    const fog::StageLightScatter* lights, std::uint32_t light_count,
+    const atmosphere::Settings* atmo, const D3D11_VIEWPORT* explicit_vp,
+    bool allow_async) noexcept {
+    if (!device || !ctx || !target || !scene_depth_tex || width == 0 || height == 0 ||
+        !instances || instance_count == 0 || (!gpu_view_srv && (!view_proj || !cam_pos)))
+        return nullptr;
 
-bool read_frame_projection_locked(ID3D11Device* device, ID3D11DeviceContext* ctx,
-                                  const depth::SceneFrame& frame,
-                                  depth::Projection& out) noexcept {
-    constexpr std::size_t kCalibSlots = 14;
-    depth::ProjectionBuffer bufs[kCalibSlots]{};
-    const std::size_t n = frame.calibration(bufs, kCalibSlots);
-    depth::Projection chosen{};
-    bool have = false;
-    bool ambiguous = false;
-    for (std::size_t i = 0; i < n; ++i) {
-        if (!bufs[i].buffer)
+    gGpu.idle_frames = 0;
+    if (!ensure_pipeline_locked(device, allow_async))
+        return nullptr;
+    if (allow_async)
+        drain_completed_meshes_locked(device);
+    if (!prepare_mesh_depth_locked(device, ctx, scene_depth_tex))
+        return nullptr;
+
+    D3D11_VIEWPORT vp{};
+    if (explicit_vp && explicit_vp->Width > 0.0f && explicit_vp->Height > 0.0f) {
+        vp = *explicit_vp;
+    } else {
+        vp.TopLeftX = 0.0f;
+        vp.TopLeftY = 0.0f;
+        vp.Width = static_cast<float>(width);
+        vp.Height = static_cast<float>(height);
+        vp.MinDepth = 0.0f;
+        vp.MaxDepth = 1.0f;
+    }
+
+    // Resolve ready GPU meshes first so async cold-start frames skip MSAA seed/resolve completely.
+    std::array<const GpuMeshEntry*, scene_sandbox::kMaxItems> resolved{};
+    std::uint32_t ready_count = 0;
+    const std::uint32_t capped = std::min<std::uint32_t>(instance_count, scene_sandbox::kMaxItems);
+    for (std::uint32_t i = 0; i < capped; ++i) {
+        if (!instances[i].item.visible())
             continue;
-        D3D11_BUFFER_DESC src_desc{};
-        bufs[i].buffer->GetDesc(&src_desc);
-        if (bufs[i].offset >= src_desc.ByteWidth)
-            continue;
-        const std::uint32_t avail = src_desc.ByteWidth - bufs[i].offset;
-        const std::uint32_t sz =
-            (std::min)(640u, bufs[i].bytes ? (std::min)(bufs[i].bytes, avail) : avail);
-        if (sz < 464u)
-            continue;
-        if (!gGpu.calib_staging || gGpu.calib_bytes < sz) {
-            gGpu.calib_staging.Reset();
-            gGpu.calib_bytes = 0;
-            D3D11_BUFFER_DESC bd{};
-            bd.ByteWidth = sz;
-            bd.Usage = D3D11_USAGE_STAGING;
-            bd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
-            if (FAILED(device->CreateBuffer(&bd, nullptr, &gGpu.calib_staging)))
-                break;
-            gGpu.calib_bytes = sz;
+        const GpuMeshEntry* gm = resolve_gpu_mesh_locked(
+            device, instances[i].mesh, instances[i].override_cpu_mesh, allow_async);
+        if (gm && gm->vb && gm->ib && gm->index_count >= 3) {
+            resolved[i] = gm;
+            ++ready_count;
         }
-        D3D11_BOX box{bufs[i].offset, 0, 0, bufs[i].offset + sz, 1, 1};
-        ctx->CopySubresourceRegion(gGpu.calib_staging.Get(), 0, 0, 0, 0, bufs[i].buffer, 0, &box);
+    }
+    if (ready_count == 0)
+        return nullptr;
+
+    const bool use_msaa = gGpu.msaa_samples > 1 && gGpu.msaa_color_rtv && gGpu.msaa_color_srv &&
+                          gGpu.msaa_dsv && gGpu.msaa_depth_srv && gGpu.mesh_depth_srv;
+    const float blend_factor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    D3D11_VIEWPORT full_vp{0.0f, 0.0f, static_cast<float>(gGpu.depth_w),
+                           static_cast<float>(gGpu.depth_h), 0.0f, 1.0f};
+
+    if (use_msaa) {
+        const float clear_zero[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        ctx->ClearRenderTargetView(gGpu.msaa_color_rtv.Get(), clear_zero);
+
+        // Pass 1: Seed 4x/8x MSAA depth from 1x scene depth (1 fullscreen triangle)
+        ctx->RSSetViewports(1, &full_vp);
+        ctx->OMSetRenderTargets(0, nullptr, gGpu.msaa_dsv.Get());
+        ctx->OMSetDepthStencilState(gGpu.dss_depth_always.Get(), 0);
+        ctx->OMSetBlendState(nullptr, blend_factor, 0xFFFFFFFFu);
+        ctx->RSSetState(gGpu.rast_cull_none.Get());
+        ctx->IASetInputLayout(nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(gGpu.fs_vs.Get(), nullptr, 0);
+        ctx->PSSetShader(gGpu.seed_depth_ps.Get(), nullptr, 0);
+        ID3D11ShaderResourceView* depth_srv = gGpu.mesh_depth_srv.Get();
+        ctx->PSSetShaderResources(0, 1, &depth_srv);
+        ctx->Draw(3, 0);
+        ID3D11ShaderResourceView* null1[1] = {nullptr};
+        ctx->PSSetShaderResources(0, 1, null1);
+
+        ID3D11RenderTargetView* msaa_rtv = gGpu.msaa_color_rtv.Get();
+        ctx->OMSetRenderTargets(1, &msaa_rtv, gGpu.msaa_dsv.Get());
+    } else {
+        ctx->OMSetRenderTargets(1, &target, gGpu.mesh_dsv.Get());
+    }
+
+    ctx->RSSetViewports(1, &vp);
+    ctx->OMSetDepthStencilState(reverse_z ? gGpu.dss_rev_z.Get() : gGpu.dss_std_z.Get(), 0);
+    ctx->OMSetBlendState(gGpu.blend_premul.Get(), blend_factor, 0xFFFFFFFFu);
+    ctx->IASetInputLayout(gGpu.layout.Get());
+    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx->VSSetShader(gGpu.vs.Get(), nullptr, 0);
+    ctx->PSSetShader(gGpu.ps.Get(), nullptr, 0);
+    ID3D11SamplerState* samps[1] = {gGpu.sampler.Get()};
+    ctx->PSSetSamplers(0, 1, samps);
+    if (gpu_view_srv) {
+        ctx->VSSetShaderResources(1, 1, &gpu_view_srv);
+        ctx->PSSetShaderResources(1, 1, &gpu_view_srv);
+    }
+
+    const std::uint32_t lc =
+        lights ? std::min<std::uint32_t>(light_count, kMaxStageLights) : 0u;
+    bool drew_any = false;
+
+    for (std::uint32_t i = 0; i < capped; ++i) {
+        const GpuMeshEntry* gpu_mesh = resolved[i];
+        if (!gpu_mesh)
+            continue;
+        const auto& inst = instances[i];
+
+        scene_sandbox::Transform tr{};
+        if (!scene_sandbox::build_transform(inst.item, tr))
+            continue;
+
+        MeshConstants cb{};
+        if (view_proj)
+            std::memcpy(cb.view_proj, view_proj, sizeof(cb.view_proj));
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 4; ++c)
+                cb.world[r * 4 + c] = tr.matrix[r][c];
+        cb.world[15] = 1.0f;
+
+        const float inv_scale = (tr.scale > 1e-6f) ? (1.0f / tr.scale) : 1.0f;
+        for (int r = 0; r < 3; ++r)
+            for (int c = 0; c < 3; ++c)
+                cb.normal_mat[r * 4 + c] = tr.matrix[r][c] * inv_scale;
+        cb.normal_mat[15] = 1.0f;
+
+        if (cam_pos) {
+            cb.camera_pos[0] = cam_pos[0];
+            cb.camera_pos[1] = cam_pos[1];
+            cb.camera_pos[2] = cam_pos[2];
+        }
+        cb.camera_pos[3] = 1.0f;
+
+        for (int k = 0; k < 4; ++k)
+            cb.tint_rgba[k] = inst.mesh.tint_rgba[k] * gpu_mesh->base_color[k];
+        cb.emissive_rgba[0] = inst.mesh.emissive_rgb[0];
+        cb.emissive_rgba[1] = inst.mesh.emissive_rgb[1];
+        cb.emissive_rgba[2] = inst.mesh.emissive_rgb[2];
+        cb.emissive_rgba[3] = inst.mesh.emissive_intensity;
+        cb.pbr_params[0] = inst.mesh.roughness;
+        cb.pbr_params[1] = inst.mesh.metallic;
+        cb.pbr_params[2] = inst.mesh.outline_width;
+        cb.pbr_params[3] = static_cast<float>(inst.mesh.shader_mode);
+        cb.flags_and_lights[0] = static_cast<float>(inst.mesh.flags);
+        cb.flags_and_lights[1] = static_cast<float>(lc);
+        cb.flags_and_lights[2] = gpu_mesh->tex_srv ? 1.0f : 0.0f;
+        cb.flags_and_lights[3] = gpu_view_srv ? 1.0f : 0.0f;
+
+        if (atmo && atmo->fog_on()) {
+            cb.fog_color_alpha[0] = atmo->fog_color[0];
+            cb.fog_color_alpha[1] = atmo->fog_color[1];
+            cb.fog_color_alpha[2] = atmo->fog_color[2];
+            cb.fog_color_alpha[3] = atmo->fog_alpha;
+            cb.fog_range[0] = atmo->fog_start;
+            cb.fog_range[1] = atmo->fog_end;
+        }
+
+        for (std::uint32_t li = 0; li < lc; ++li) {
+            const auto& sl = lights[li];
+            auto& dst = cb.lights[li];
+            dst.pos_radius[0] = sl.position[0];
+            dst.pos_radius[1] = sl.position[1];
+            dst.pos_radius[2] = sl.position[2];
+            dst.pos_radius[3] = sl.radius;
+            dst.dir_cos_outer[0] = sl.direction[0];
+            dst.dir_cos_outer[1] = sl.direction[1];
+            dst.dir_cos_outer[2] = sl.direction[2];
+            dst.dir_cos_outer[3] = sl.cos_outer;
+            dst.color_int[0] = sl.color[0];
+            dst.color_int[1] = sl.color[1];
+            dst.color_int[2] = sl.color[2];
+            dst.color_int[3] = sl.intensity;
+            dst.params[0] = sl.cos_inner;
+        }
+
         D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(ctx->Map(gGpu.calib_staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)))
+        if (FAILED(ctx->Map(gGpu.cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
             continue;
-        depth::Projection cand{};
-        const bool ok = depth::read_per_view_projection(mapped.pData, sz, frame.viewport, cand);
-        ctx->Unmap(gGpu.calib_staging.Get(), 0);
-        if (!ok || !cand.view_valid)
-            continue;
-        if (!have) {
-            chosen = cand;
-            have = true;
-        } else {
-            ambiguous |= chosen.inverse_z != cand.inverse_z ||
-                         chosen.position != cand.position ||
-                         chosen.forward != cand.forward;
+        std::memcpy(mapped.pData, &cb, sizeof(cb));
+        ctx->Unmap(gGpu.cb.Get(), 0);
+
+        const bool double_sided =
+            (inst.mesh.flags & custom_mesh_wire::kFlagDoubleSided) != 0 ||
+            inst.mesh.mesh_kind == custom_mesh_wire::kMeshKindFile;
+        ctx->RSSetState(double_sided ? gGpu.rast_cull_none.Get() : gGpu.rast_cull_back.Get());
+
+        ID3D11Buffer* cbs[1] = {gGpu.cb.Get()};
+        ctx->VSSetConstantBuffers(0, 1, cbs);
+        ctx->PSSetConstantBuffers(0, 1, cbs);
+        ID3D11ShaderResourceView* srv = gpu_mesh->tex_srv.Get();
+        ctx->PSSetShaderResources(0, 1, &srv);
+
+        const UINT stride = sizeof(MeshVertex);
+        const UINT offset = 0;
+        ID3D11Buffer* vb = gpu_mesh->vb.Get();
+        ctx->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
+        ctx->IASetIndexBuffer(gpu_mesh->ib.Get(), DXGI_FORMAT_R32_UINT, 0);
+        ctx->DrawIndexed(gpu_mesh->index_count, 0, 0);
+        drew_any = true;
+    }
+
+    ID3D11ShaderResourceView* null_srvs[2] = {nullptr, nullptr};
+    ctx->PSSetShaderResources(0, 2, null_srvs);
+    if (gpu_view_srv) {
+        ID3D11ShaderResourceView* null_vs[1] = {nullptr};
+        ctx->VSSetShaderResources(1, 1, null_vs);
+    }
+
+    if (drew_any && use_msaa) {
+        D3D11_MAPPED_SUBRESOURCE rmapped{};
+        if (SUCCEEDED(ctx->Map(gGpu.resolve_cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &rmapped))) {
+            const float rdata[4] = {reverse_z ? 1.0f : 0.0f,
+                                    static_cast<float>(gGpu.msaa_samples), 0.0f, 0.0f};
+            std::memcpy(rmapped.pData, rdata, sizeof(rdata));
+            ctx->Unmap(gGpu.resolve_cb.Get(), 0);
         }
+        ID3D11Buffer* rcb[1] = {gGpu.resolve_cb.Get()};
+        ctx->PSSetConstantBuffers(0, 1, rcb);
+        ctx->IASetInputLayout(nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->RSSetState(gGpu.rast_cull_none.Get());
+        ctx->VSSetShader(gGpu.fs_vs.Get(), nullptr, 0);
+
+        // Pass 3: Resolve 4x/8x MSAA premultiplied color and composite over backbuffer
+        ctx->RSSetViewports(1, &vp);
+        ctx->OMSetRenderTargets(1, &target, nullptr);
+        ctx->OMSetDepthStencilState(gGpu.dss_disabled.Get(), 0);
+        ctx->OMSetBlendState(gGpu.blend_premul.Get(), blend_factor, 0xFFFFFFFFu);
+        ctx->PSSetShader(gGpu.resolve_color_ps.Get(), nullptr, 0);
+        ID3D11ShaderResourceView* col_srv = gGpu.msaa_color_srv.Get();
+        ctx->PSSetShaderResources(1, 1, &col_srv);
+        ctx->Draw(3, 0);
+        ID3D11ShaderResourceView* null_t12[2] = {nullptr, nullptr};
+        ctx->PSSetShaderResources(1, 2, null_t12);
+
+        // Pass 4: Resolve 4x/8x MSAA depth back to 1x effective depth for downstream weather/DOF
+        ctx->RSSetViewports(1, &full_vp);
+        ctx->OMSetRenderTargets(0, nullptr, gGpu.mesh_dsv.Get());
+        ctx->OMSetDepthStencilState(gGpu.dss_depth_always.Get(), 0);
+        ctx->OMSetBlendState(nullptr, blend_factor, 0xFFFFFFFFu);
+        ctx->PSSetShader(gGpu.resolve_depth_ps.Get(), nullptr, 0);
+        ID3D11ShaderResourceView* d_srv = gGpu.msaa_depth_srv.Get();
+        ctx->PSSetShaderResources(2, 1, &d_srv);
+        ctx->Draw(3, 0);
+        ctx->PSSetShaderResources(1, 2, null_t12);
     }
-    if (have && !ambiguous) {
-        gGpu.cached_proj = chosen;
-        gGpu.has_cached_proj = true;
-        out = chosen;
-        return true;
-    }
-    if (gGpu.has_cached_proj) {
-        out = gGpu.cached_proj;
-        return true;
-    }
-    return false;
+
+    ctx->OMSetRenderTargets(1, &target, nullptr);
+    return drew_any ? gGpu.mesh_depth_tex.Get() : nullptr;
 }
 
 }  // namespace
@@ -2317,6 +3019,8 @@ bool build_text3d_mesh(std::string_view text, std::string_view font_name, float 
 // Runtime Config & Rendering Entry Points
 // ---------------------------------------------------------------------------
 void update_config(const custom_mesh_wire::Config& config) noexcept {
+    if (config.count > 0)
+        precompiled_shaders().precompile_async();
     std::lock_guard<std::mutex> lock(gStateMutex);
     gState.mesh_cfg = config;
     gState.has_mesh_cfg = true;
@@ -2369,149 +3073,11 @@ ID3D11Texture2D* render_explicit(ID3D11Device* device, ID3D11DeviceContext* ctx,
                                  std::uint32_t light_count,
                                  const atmosphere::Settings* atmo,
                                  const D3D11_VIEWPORT* explicit_vp) noexcept {
-    if (!device || !ctx || !target || !scene_depth_tex || width == 0 || height == 0 ||
-        !view_proj || !cam_pos || !instances || instance_count == 0)
-        return nullptr;
-
     std::lock_guard<std::mutex> lock(gGpuMutex);
-    gGpu.idle_frames = 0;
-    if (!ensure_pipeline_locked(device))
-        return nullptr;
-    if (!prepare_mesh_depth_locked(device, ctx, scene_depth_tex))
-        return nullptr;
-
-    // Viewport matching the explicit sub-rect (e.g. FSR / <100% render scale) or full target
-    D3D11_VIEWPORT vp{};
-    if (explicit_vp && explicit_vp->Width > 0.0f && explicit_vp->Height > 0.0f) {
-        vp = *explicit_vp;
-    } else {
-        vp.TopLeftX = 0.0f;
-        vp.TopLeftY = 0.0f;
-        vp.Width = static_cast<float>(width);
-        vp.Height = static_cast<float>(height);
-        vp.MinDepth = 0.0f;
-        vp.MaxDepth = 1.0f;
-    }
-    ctx->RSSetViewports(1, &vp);
-    ctx->OMSetRenderTargets(1, &target, gGpu.mesh_dsv.Get());
-    ctx->OMSetDepthStencilState(reverse_z ? gGpu.dss_rev_z.Get() : gGpu.dss_std_z.Get(), 0);
-    const float blend_factor[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    ctx->OMSetBlendState(gGpu.blend_alpha.Get(), blend_factor, 0xFFFFFFFFu);
-    ctx->IASetInputLayout(gGpu.layout.Get());
-    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ctx->VSSetShader(gGpu.vs.Get(), nullptr, 0);
-    ctx->PSSetShader(gGpu.ps.Get(), nullptr, 0);
-    ID3D11SamplerState* samps[1] = {gGpu.sampler.Get()};
-    ctx->PSSetSamplers(0, 1, samps);
-
-    const std::uint32_t lc =
-        lights ? std::min<std::uint32_t>(light_count, kMaxStageLights) : 0u;
-    bool drew_any = false;
-
-    for (std::uint32_t i = 0; i < instance_count; ++i) {
-        const auto& inst = instances[i];
-        if (!inst.item.visible())
-            continue;
-        const GpuMeshEntry* gpu_mesh =
-            resolve_gpu_mesh_locked(device, inst.mesh, inst.override_cpu_mesh);
-        if (!gpu_mesh || !gpu_mesh->vb || !gpu_mesh->ib || gpu_mesh->index_count < 3)
-            continue;
-
-        scene_sandbox::Transform tr{};
-        if (!scene_sandbox::build_transform(inst.item, tr))
-            continue;
-
-        MeshConstants cb{};
-        std::memcpy(cb.view_proj, view_proj, sizeof(cb.view_proj));
-        // Row-major 4x4 world matrix from Source 2 3x4
-        for (int r = 0; r < 3; ++r)
-            for (int c = 0; c < 4; ++c)
-                cb.world[r * 4 + c] = tr.matrix[r][c];
-        cb.world[15] = 1.0f;
-
-        const float inv_scale = (tr.scale > 1e-6f) ? (1.0f / tr.scale) : 1.0f;
-        for (int r = 0; r < 3; ++r)
-            for (int c = 0; c < 3; ++c)
-                cb.normal_mat[r * 4 + c] = tr.matrix[r][c] * inv_scale;
-        cb.normal_mat[15] = 1.0f;
-
-        cb.camera_pos[0] = cam_pos[0];
-        cb.camera_pos[1] = cam_pos[1];
-        cb.camera_pos[2] = cam_pos[2];
-        cb.camera_pos[3] = 1.0f;
-
-        for (int k = 0; k < 4; ++k)
-            cb.tint_rgba[k] = inst.mesh.tint_rgba[k] * gpu_mesh->base_color[k];
-        cb.emissive_rgba[0] = inst.mesh.emissive_rgb[0];
-        cb.emissive_rgba[1] = inst.mesh.emissive_rgb[1];
-        cb.emissive_rgba[2] = inst.mesh.emissive_rgb[2];
-        cb.emissive_rgba[3] = inst.mesh.emissive_intensity;
-        cb.pbr_params[0] = inst.mesh.roughness;
-        cb.pbr_params[1] = inst.mesh.metallic;
-        cb.pbr_params[2] = inst.mesh.outline_width;
-        cb.pbr_params[3] = static_cast<float>(inst.mesh.shader_mode);
-        cb.flags_and_lights[0] = static_cast<float>(inst.mesh.flags);
-        cb.flags_and_lights[1] = static_cast<float>(lc);
-        cb.flags_and_lights[2] = gpu_mesh->tex_srv ? 1.0f : 0.0f;
-        cb.flags_and_lights[3] = 0.0f;
-
-        if (atmo && atmo->fog_on()) {
-            cb.fog_color_alpha[0] = atmo->fog_color[0];
-            cb.fog_color_alpha[1] = atmo->fog_color[1];
-            cb.fog_color_alpha[2] = atmo->fog_color[2];
-            cb.fog_color_alpha[3] = atmo->fog_alpha;
-            cb.fog_range[0] = atmo->fog_start;
-            cb.fog_range[1] = atmo->fog_end;
-        }
-
-        for (std::uint32_t li = 0; li < lc; ++li) {
-            const auto& sl = lights[li];
-            auto& dst = cb.lights[li];
-            dst.pos_radius[0] = sl.position[0];
-            dst.pos_radius[1] = sl.position[1];
-            dst.pos_radius[2] = sl.position[2];
-            dst.pos_radius[3] = sl.radius;
-            dst.dir_cos_outer[0] = sl.direction[0];
-            dst.dir_cos_outer[1] = sl.direction[1];
-            dst.dir_cos_outer[2] = sl.direction[2];
-            dst.dir_cos_outer[3] = sl.cos_outer;
-            dst.color_int[0] = sl.color[0];
-            dst.color_int[1] = sl.color[1];
-            dst.color_int[2] = sl.color[2];
-            dst.color_int[3] = sl.intensity;
-            dst.params[0] = sl.cos_inner;
-        }
-
-        D3D11_MAPPED_SUBRESOURCE mapped{};
-        if (FAILED(ctx->Map(gGpu.cb.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)))
-            continue;
-        std::memcpy(mapped.pData, &cb, sizeof(cb));
-        ctx->Unmap(gGpu.cb.Get(), 0);
-
-        const bool double_sided =
-            (inst.mesh.flags & custom_mesh_wire::kFlagDoubleSided) != 0 ||
-            inst.mesh.mesh_kind == custom_mesh_wire::kMeshKindFile;
-        ctx->RSSetState(double_sided ? gGpu.rast_cull_none.Get() : gGpu.rast_cull_back.Get());
-
-        ID3D11Buffer* cbs[1] = {gGpu.cb.Get()};
-        ctx->VSSetConstantBuffers(0, 1, cbs);
-        ctx->PSSetConstantBuffers(0, 1, cbs);
-        ID3D11ShaderResourceView* srv = gpu_mesh->tex_srv.Get();
-        ctx->PSSetShaderResources(0, 1, &srv);
-
-        const UINT stride = sizeof(MeshVertex);
-        const UINT offset = 0;
-        ID3D11Buffer* vb = gpu_mesh->vb.Get();
-        ctx->IASetVertexBuffers(0, 1, &vb, &stride, &offset);
-        ctx->IASetIndexBuffer(gpu_mesh->ib.Get(), DXGI_FORMAT_R32_UINT, 0);
-        ctx->DrawIndexed(gpu_mesh->index_count, 0, 0);
-        drew_any = true;
-    }
-
-    ID3D11ShaderResourceView* null_srv[1] = {nullptr};
-    ctx->PSSetShaderResources(0, 1, null_srv);
-    ctx->OMSetRenderTargets(1, &target, nullptr);
-    return drew_any ? gGpu.mesh_depth_tex.Get() : nullptr;
+    return render_internal_locked(device, ctx, target, scene_depth_tex, width, height,
+                                  view_proj, cam_pos, nullptr, reverse_z, instances,
+                                  instance_count, lights, light_count, atmo, explicit_vp,
+                                  /*allow_async=*/false);
 }
 
 ID3D11Texture2D* render(ID3D11Device* device, ID3D11DeviceContext* ctx,
@@ -2556,53 +3122,63 @@ ID3D11Texture2D* render(ID3D11Device* device, ID3D11DeviceContext* ctx,
     if (!depth_tex)
         return nullptr;
 
-    depth::Projection proj{};
-    {
-        std::lock_guard<std::mutex> lock(gGpuMutex);
-        if (!read_frame_projection_locked(device, ctx, *frame, proj))
-            return nullptr;
-    }
-
-    float p_f[16]{}, v_f[16]{}, vp_mat[16]{};
-    for (int i = 0; i < 16; ++i) {
-        p_f[i] = static_cast<float>(proj.projection_matrix[i]);
-        v_f[i] = static_cast<float>(proj.view_matrix[i]);
-    }
-    mul_4x4_p_transpose_v(p_f, v_f, vp_mat);
-    const float cam_pos[3] = {
-        static_cast<float>(proj.position[0]),
-        static_cast<float>(proj.position[1]),
-        static_cast<float>(proj.position[2]),
-    };
-
-    float d_hi = 0.0f, d_lo = 0.0f;
-    bool reverse_z = true;
-    if (proj.linearize(0.9, d_hi) && proj.linearize(0.1, d_lo))
-        reverse_z = (d_hi < d_lo);
-
     D3D11_TEXTURE2D_DESC td{};
     depth_tex->GetDesc(&td);
+
+    const std::uint32_t vp_x = frame->viewport.vp_w > 0 ? frame->viewport.vp_x : 0u;
+    const std::uint32_t vp_y = frame->viewport.vp_h > 0 ? frame->viewport.vp_y : 0u;
+    const std::uint32_t vp_w = frame->viewport.vp_w > 0 ? frame->viewport.vp_w : td.Width;
+    const std::uint32_t vp_h = frame->viewport.vp_h > 0 ? frame->viewport.vp_h : td.Height;
+    if (vp_w == 0 || vp_h == 0)
+        return nullptr;
+
+    std::array<depth::ProjectionBuffer, env::GpuViewBuilderDX11::kMaxCandidates> bufs{};
+    const std::size_t n_bufs = frame->calibration(bufs.data(), bufs.size());
+    std::array<ID3D11Buffer*, env::GpuViewBuilderDX11::kMaxCandidates> candidates{};
+    std::array<std::uint32_t, env::GpuViewBuilderDX11::kMaxCandidates> sizes{};
+    std::uint32_t used = 0;
+    for (std::size_t i = 0; i < n_bufs; ++i) {
+        if (!bufs[i].buffer || bufs[i].offset != 0)
+            continue;
+        std::uint32_t bytes = bufs[i].bytes;
+        if (!bytes) {
+            D3D11_BUFFER_DESC bd{};
+            bufs[i].buffer->GetDesc(&bd);
+            bytes = bd.ByteWidth;
+        }
+        candidates[used] = bufs[i].buffer;
+        sizes[used] = bytes;
+        ++used;
+    }
 
     D3D11_VIEWPORT sub_vp{};
     const D3D11_VIEWPORT* vp_ptr = nullptr;
     if (frame->viewport.vp_w > 0 && frame->viewport.vp_h > 0) {
-        sub_vp.TopLeftX = static_cast<float>(frame->viewport.vp_x);
-        sub_vp.TopLeftY = static_cast<float>(frame->viewport.vp_y);
-        sub_vp.Width = static_cast<float>(frame->viewport.vp_w);
-        sub_vp.Height = static_cast<float>(frame->viewport.vp_h);
-        sub_vp.MinDepth = static_cast<float>(std::clamp(proj.viewport_min, 0.0, 1.0));
-        sub_vp.MaxDepth = static_cast<float>(std::clamp(proj.viewport_max, 0.0, 1.0));
-        if (sub_vp.MaxDepth <= sub_vp.MinDepth) {
-            sub_vp.MinDepth = 0.0f;
-            sub_vp.MaxDepth = 1.0f;
-        }
+        sub_vp.TopLeftX = static_cast<float>(vp_x);
+        sub_vp.TopLeftY = static_cast<float>(vp_y);
+        sub_vp.Width = static_cast<float>(vp_w);
+        sub_vp.Height = static_cast<float>(vp_h);
+        sub_vp.MinDepth = 0.0f;
+        sub_vp.MaxDepth = 1.0f;
         vp_ptr = &sub_vp;
     }
 
-    return render_explicit(device, ctx, target, depth_tex, td.Width, td.Height, vp_mat, cam_pos,
-                           reverse_z, instances.data(), inst_count,
-                           local_light_count ? local_lights.data() : nullptr, local_light_count,
-                           atmo, vp_ptr);
+    // Zero-stall GPU view selection (no CPU staging readback / Map(D3D11_MAP_READ))
+    std::lock_guard<std::mutex> lock(gGpuMutex);
+    if (!ensure_pipeline_locked(device, /*allow_async=*/true))
+        return nullptr;
+    if (!gGpu.view_builder.ready() && !gGpu.view_builder.initialize(device))
+        return nullptr;
+    ID3D11ShaderResourceView* gpu_view_srv =
+        gGpu.view_builder.build(ctx, candidates.data(), sizes.data(), used, vp_w, vp_h, vp_x, vp_y);
+    if (!gpu_view_srv)
+        return nullptr;
+
+    return render_internal_locked(device, ctx, target, depth_tex, td.Width, td.Height,
+                                  nullptr, nullptr, gpu_view_srv, /*reverse_z=*/true,
+                                  instances.data(), inst_count,
+                                  local_light_count ? local_lights.data() : nullptr,
+                                  local_light_count, atmo, vp_ptr, /*allow_async=*/true);
 }
 
 void release_gpu() noexcept {

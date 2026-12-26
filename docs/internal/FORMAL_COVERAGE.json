@@ -1743,7 +1743,7 @@
     },
     {
       "path": "dolly/custom_mesh.py",
-      "sha256": "91eaa0ddfe44fa7704604d70d1d154d70049255b38afd127cd93f35d2abe6eff",
+      "sha256": "b8c44b01708dae43d8859961945cd5771d47f47e073170eece143ee7778ecdde",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "dolly",
       "disposition": "unit_tested",
@@ -3807,7 +3807,7 @@
     },
     {
       "path": "dolly/gui.py",
-      "sha256": "7a5caf591dddb553c64cbb6f410f112655b959c9cae3a7464d033eb1145f4b33",
+      "sha256": "c6ded7ecfe4d03a4c7f10ba3f402aea1eccb951477e24f3bded42cb93f51ca64",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "stateful partial/open",
@@ -15491,7 +15491,7 @@
     },
     {
       "path": "native/src/dolly_custom_mesh_dx11.cpp",
-      "sha256": "5600f194b0e3d5907990886e2b9814ae16bbb1b60955ef06fb4b8c7ade47a1ff",
+      "sha256": "bb670d89b8416c7c8880dc55f627e42b22d45c73bc78f9f025831e9861f9d143",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "native",
       "disposition": "unit_tested",
@@ -16801,7 +16801,7 @@
     },
     {
       "path": "native/src/dolly_rail_design.hpp",
-      "sha256": "10da6c065bb6cb9d10a7985a39485334c2ec40b1ad7b2e62a65edf3c571d6c7b",
+      "sha256": "876d476e4bdacd013e35323fd314515c2cce3e24d88a6b10e061d7a57f9a969f",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -16854,7 +16854,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "ad71acbae684eb3dc5ecd0106c95b97b5f36bf78a99802c4aa7087634e52bbbd",
+      "sha256": "a6dcedf15514277f508a0da98564efba002280fdbf330e83d6316d1092b0b7a1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -20613,7 +20613,7 @@
         "dolly/CloseFlow.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "7a5caf591dddb553c64cbb6f410f112655b959c9cae3a7464d033eb1145f4b33"
+      "owner_utf8_lf_sha256": "c6ded7ecfe4d03a4c7f10ba3f402aea1eccb951477e24f3bded42cb93f51ca64"
     },
     "dolly/CollabRoom.tla": {
       "path": "dolly/collab_ws.py",
@@ -20695,7 +20695,7 @@
         "dolly/DialogRule.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "7a5caf591dddb553c64cbb6f410f112655b959c9cae3a7464d033eb1145f4b33"
+      "owner_utf8_lf_sha256": "c6ded7ecfe4d03a4c7f10ba3f402aea1eccb951477e24f3bded42cb93f51ca64"
     },
     "dolly/DollyRoot.tla": {
       "path": "dolly/controller.py",
@@ -21062,7 +21062,7 @@
       "instances": [
         "ProjectOpenSnapshotApi"
       ],
-      "owner_utf8_lf_sha256": "7a5caf591dddb553c64cbb6f410f112655b959c9cae3a7464d033eb1145f4b33"
+      "owner_utf8_lf_sha256": "c6ded7ecfe4d03a4c7f10ba3f402aea1eccb951477e24f3bded42cb93f51ca64"
     },
     "dolly/PublishReplay.tla": {
       "path": "dolly/replay_repair.py",

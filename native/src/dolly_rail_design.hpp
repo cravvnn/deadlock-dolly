@@ -479,8 +479,12 @@ struct SandboxUiState {
     struct CustomMeshUiState {
         std::vector<CustomMeshEntryUi> rows;
         double last_poll = 0.0;
+        std::uint64_t idx_mtime = 0;
+        std::uint64_t idx_size = 0;
+        bool idx_loaded = false;
         std::uint32_t edit_uid = 0;
         char text3d_buf[176]{};
+        double text3d_pending_until = -1.0;
         double emissive_color[3] = {1.0, 1.0, 1.0};
         bool emissive_dirty = false;
         bool emissive_editing = false;

@@ -5249,31 +5249,94 @@ class DollyApp:
         return custom_mesh.list_catalog()
 
     def _scene_import_custom_mesh(self, *, place_after=False, position=None, angles=None):
+        import threading
         from . import custom_mesh, object_picker as picks
-        def operation():
-            chosen = filedialog.askopenfilename(
-                title="Import custom 3D mesh (.glb / .obj)",
-                filetypes=[("3D Meshes", "*.glb *.obj"), ("glTF Binary", "*.glb"), ("Wavefront OBJ", "*.obj")],
-                parent=self.root,
-            )
-            if not chosen:
-                return
-            entry = custom_mesh.import_mesh(chosen)
-            view = getattr(self, "scene_view", None)
-            if view is not None and view.catalog_source() == "custom":
-                view._custom_rows = custom_mesh.list_catalog()
-                view._redraw_tile_grid()
+
+        if getattr(self, "_custom_mesh_import_inflight", False):
+            self.status_text.set("Mesh file picker is already open.")
+            return
+        self._custom_mesh_import_inflight = True
+
+        def finish_ok(entry):
+            self._custom_mesh_import_inflight = False
+            def operation():
+                view = getattr(self, "scene_view", None)
+                if view is not None and view.catalog_source() == "custom":
+                    view._custom_rows = custom_mesh.list_catalog()
+                    view._redraw_tile_grid()
+                if place_after:
+                    pos = position if position is not None else self._scene_spawn_point()[0]
+                    ang = angles if angles is not None else [0.0, self._scene_spawn_point()[1], 0.0]
+                    self.project = picks.place_custom_mesh(
+                        self.project, entry.path, pos, name=entry.name, angles=ang)
+                    self._scene_selected = len(self.project.objects) - 1
+                    self._scene_after_change(f"Imported and placed {entry.name}.")
+                else:
+                    self.status_text.set(
+                        f"Imported {entry.name} ({entry.triangle_count:,} tris) into Custom Library.")
             if place_after:
-                pos = position if position is not None else self._scene_spawn_point()[0]
-                ang = angles if angles is not None else [0.0, self._scene_spawn_point()[1], 0.0]
-                self.project = picks.place_custom_mesh(
-                    self.project, entry.path, pos, name=entry.name, angles=ang)
-                self._scene_selected = len(self.project.objects) - 1
-                self._scene_after_change(f"Imported and placed {entry.name}.")
+                try:
+                    operation()
+                except Exception as exc:
+                    self.status_text.set(f"Import failed: {exc}")
+                    publish = getattr(self, "_publish_editor_snapshot", None)
+                    if callable(publish):
+                        publish()
             else:
-                self.status_text.set(
-                    f"Imported {entry.name} ({entry.triangle_count:,} tris) into Custom Library.")
-        self._guard("Importing custom mesh", operation)
+                self._guard("Importing custom mesh", operation)
+
+        def finish_cancel():
+            self._custom_mesh_import_inflight = False
+            self.status_text.set("Mesh import cancelled.")
+
+        def finish_err(err_msg):
+            self._custom_mesh_import_inflight = False
+            self.status_text.set(f"Mesh import failed: {err_msg}")
+            if place_after:
+                publish = getattr(self, "_publish_editor_snapshot", None)
+                if callable(publish):
+                    publish()
+            else:
+                messagebox.showerror("Importing custom mesh", err_msg, parent=self.root)
+
+        def worker():
+            try:
+                chosen = custom_mesh.pick_mesh_file_win32(
+                    "Import custom 3D mesh (.glb / .obj)")
+                if not chosen:
+                    self.root.after(0, finish_cancel)
+                    return
+                self.root.after(0, lambda: self.status_text.set(
+                    f"Importing {Path(chosen).name}..."))
+                entry = custom_mesh.import_mesh(chosen)
+                self.root.after(0, lambda e=entry: finish_ok(e))
+            except Exception as exc:
+                msg = str(exc) or exc.__class__.__name__
+                self.root.after(0, lambda m=msg: finish_err(m))
+
+        if sys.platform == "win32":
+            self.status_text.set("Choose a .glb or .obj mesh file...")
+            threading.Thread(target=worker, name="dolly-mesh-import", daemon=True).start()
+            return
+
+        # Non-Windows fallback
+        def fallback_op():
+            try:
+                chosen = filedialog.askopenfilename(
+                    title="Import custom 3D mesh (.glb / .obj)",
+                    filetypes=[("3D Meshes", "*.glb *.obj"), ("glTF Binary", "*.glb"),
+                               ("Wavefront OBJ", "*.obj")],
+                    parent=self.root,
+                )
+                if not chosen:
+                    finish_cancel()
+                    return
+                entry = custom_mesh.import_mesh(chosen)
+                finish_ok(entry)
+            except Exception:
+                self._custom_mesh_import_inflight = False
+                raise
+        self._guard("Importing custom mesh", fallback_op)
 
     def _scene_add_custom_mesh(self, entry_id):
         from . import custom_mesh, object_picker as picks

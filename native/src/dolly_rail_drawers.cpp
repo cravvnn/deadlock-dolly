@@ -11021,38 +11021,70 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                 auto& cm = sandbox.custom_mesh;
                 const double now_cm = ImGui::GetTime();
                 if (!measuring && !cache_dir.empty() &&
-                    (cm.last_poll <= 0.0 || now_cm - cm.last_poll > 1.0)) {
+                    (!cm.idx_loaded || now_cm - cm.last_poll > 1.0)) {
                     cm.last_poll = now_cm;
-                    cm.rows.clear();
                     std::string idx_path(cache_dir);
                     if (!idx_path.empty() && idx_path.back() != '\\' && idx_path.back() != '/')
                         idx_path.push_back('\\');
                     idx_path += "custom_meshes.idx";
-                    std::ifstream in(std::filesystem::u8path(idx_path));
-                    std::string ln;
-                    while (std::getline(in, ln)) {
-                        if (ln.empty() || ln[0] == '#')
-                            continue;
-                        std::vector<std::string> cols;
-                        std::size_t start = 0;
-                        while (start <= ln.size()) {
-                            const std::size_t tab = ln.find('\t', start);
-                            if (tab == std::string::npos) {
-                                cols.push_back(ln.substr(start));
-                                break;
+                    std::uint64_t mtime = 0, fsize = 0;
+                    bool exists = false;
+                    {
+                        const int wn = MultiByteToWideChar(
+                            CP_UTF8, 0, idx_path.c_str(), int(idx_path.size()), nullptr, 0);
+                        if (wn > 0) {
+                            std::wstring wp(std::size_t(wn), L'\0');
+                            MultiByteToWideChar(CP_UTF8, 0, idx_path.c_str(),
+                                                int(idx_path.size()), wp.data(), wn);
+                            WIN32_FILE_ATTRIBUTE_DATA fad{};
+                            if (GetFileAttributesExW(wp.c_str(), GetFileExInfoStandard, &fad)) {
+                                exists = true;
+                                mtime = (std::uint64_t(fad.ftLastWriteTime.dwHighDateTime) << 32) |
+                                        std::uint64_t(fad.ftLastWriteTime.dwLowDateTime);
+                                fsize = (std::uint64_t(fad.nFileSizeHigh) << 32) |
+                                        std::uint64_t(fad.nFileSizeLow);
                             }
-                            cols.push_back(ln.substr(start, tab - start));
-                            start = tab + 1;
                         }
-                        if (cols.size() >= 6) {
-                            SandboxUiState::CustomMeshEntryUi e{};
-                            e.idx = static_cast<std::uint32_t>(std::strtoul(cols[0].c_str(), nullptr, 10));
-                            e.name = cols[1];
-                            e.path = cols[2];
-                            e.thumb_rel = cols[3];
-                            e.verts = static_cast<std::uint32_t>(std::strtoul(cols[4].c_str(), nullptr, 10));
-                            e.tris = static_cast<std::uint32_t>(std::strtoul(cols[5].c_str(), nullptr, 10));
-                            cm.rows.push_back(std::move(e));
+                    }
+                    if (!exists) {
+                        cm.rows.clear();
+                        cm.idx_mtime = 0;
+                        cm.idx_size = 0;
+                        cm.idx_loaded = true;
+                    } else if (!cm.idx_loaded || mtime != cm.idx_mtime || fsize != cm.idx_size) {
+                        cm.idx_mtime = mtime;
+                        cm.idx_size = fsize;
+                        cm.idx_loaded = true;
+                        cm.rows.clear();
+                        std::ifstream in(std::filesystem::u8path(idx_path));
+                        std::string ln;
+                        while (std::getline(in, ln)) {
+                            if (ln.empty() || ln[0] == '#')
+                                continue;
+                            std::vector<std::string> cols;
+                            std::size_t start = 0;
+                            while (start <= ln.size()) {
+                                const std::size_t tab = ln.find('\t', start);
+                                if (tab == std::string::npos) {
+                                    cols.push_back(ln.substr(start));
+                                    break;
+                                }
+                                cols.push_back(ln.substr(start, tab - start));
+                                start = tab + 1;
+                            }
+                            if (cols.size() >= 6) {
+                                SandboxUiState::CustomMeshEntryUi e{};
+                                e.idx = static_cast<std::uint32_t>(
+                                    std::strtoul(cols[0].c_str(), nullptr, 10));
+                                e.name = cols[1];
+                                e.path = cols[2];
+                                e.thumb_rel = cols[3];
+                                e.verts = static_cast<std::uint32_t>(
+                                    std::strtoul(cols[4].c_str(), nullptr, 10));
+                                e.tris = static_cast<std::uint32_t>(
+                                    std::strtoul(cols[5].c_str(), nullptr, 10));
+                                cm.rows.push_back(std::move(e));
+                            }
                         }
                     }
                 }
@@ -12919,12 +12951,19 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                         }
                         k::BeginRow(30, 6);
                         k::Label("Text", 64);
-                        const bool entered =
-                            k::InputField("##sandbox-text3d-content", cm.text3d_buf,
-                                          int(sizeof(cm.text3d_buf)), k::Avail() - 56.0f);
+                        (void)k::InputField("##sandbox-text3d-content", cm.text3d_buf,
+                                            int(sizeof(cm.text3d_buf)), k::Avail() - 56.0f);
+                        const bool text_active = ImGui::IsItemActive();
+                        const bool text_committed = ImGui::IsItemDeactivatedAfterEdit();
                         const bool apply_clk = k::Button("Set##sandbox-text3d-apply", 50.0f);
                         k::EndRow();
-                        if ((entered || apply_clk) && !measuring) {
+                        if (!text_active && !text_committed && !apply_clk && mrow &&
+                            now > cm.text3d_pending_until &&
+                            std::strcmp(cm.text3d_buf, mrow->source_text_or_path) != 0) {
+                            std::snprintf(cm.text3d_buf, sizeof(cm.text3d_buf), "%s",
+                                          mrow->source_text_or_path);
+                        }
+                        if ((text_committed || apply_clk) && !measuring) {
                             const std::size_t tlen = std::strlen(cm.text3d_buf);
                             const std::size_t chunks = std::max<std::size_t>(1, (tlen + 22u) / 23u);
                             for (std::size_t ci = 0; ci < chunks; ++ci) {
@@ -12942,6 +12981,7 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
                                 }
                                 d.send(EditorAction::SceneSandboxSetMeshLook, double(selected_index), &p);
                             }
+                            cm.text3d_pending_until = now + 0.8;
                         }
                         k::VGap(8);
                         const float t_size_cur = mrow ? mrow->text_size : 24.0f;
