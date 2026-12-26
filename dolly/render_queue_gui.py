@@ -88,13 +88,27 @@ def build_render_queue_actions(app) -> RenderQueueUiActions:
     """Attach render-queue callbacks to *app* and return actions for RenderQueueCard."""
 
     def add_current() -> None:
+        proj = getattr(app, "project", None)
+        is_playable = bool(
+            proj is not None
+            and callable(getattr(proj, "is_playable_shot", None))
+            and proj.is_playable_shot()
+        )
+        duration = float(getattr(proj, "duration", 0.0) or 0.0) if proj is not None else 0.0
+        keyframes = list(getattr(proj, "keyframes", ()) or ()) if proj is not None else []
+        if not (is_playable and len(keyframes) >= 2 and duration > 0.05):
+            msg = "Add at least 2 camera keyframes with non-zero duration before adding a shot to the Render Queue."
+            if hasattr(app, "status_text"):
+                app.status_text.set(msg)
+            if callable(getattr(app, "_error", None)):
+                app._error("Render Queue", ValueError(msg))
+            return
         engine = _ensure_engine(app)
         qdir = default_desktop_queue_dir()
         shots_dir = qdir / "desktop_queue.shots"
         shots_dir.mkdir(parents=True, exist_ok=True)
         item_id = f"shot-{len(engine.order) + 1:03d}-{secrets.token_hex(2)}"
         shot_file = shots_dir / f"{item_id}.dolly.json"
-        proj = getattr(app, "project", None)
         if proj is not None and callable(getattr(proj, "save", None)):
             proj.save(shot_file)
         name = (getattr(proj, "name", "") or "Untitled shot") if proj is not None else "Untitled shot"

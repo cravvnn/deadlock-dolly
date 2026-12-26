@@ -388,6 +388,86 @@ class TestDrop3OpticalAndTiledStills(unittest.TestCase):
             self.assertEqual(rows[0], 0)
             self.assertAlmostEqual(rows[1], 137, delta=2)
 
+            # PPM P6 decoder (zero-PIL path for frozen Windows EXE).
+            ppm_bytes = b"P6\n# comment\n2 2\n255\n" + bytes([
+                10, 20, 30, 40, 50, 60,
+                70, 80, 90, 100, 110, 120,
+            ])
+            decoded = tiled_still._decode_ppm_rgb(ppm_bytes)
+            self.assertEqual(decoded.shape, (2, 2, 3))
+            self.assertEqual(tuple(int(x) for x in decoded[0, 0]), (10, 20, 30))
+            self.assertEqual(tuple(int(x) for x in decoded[1, 1]), (100, 110, 120))
+            # Ensure tiled_still.py has zero PIL imports (frozen EXE does not bundle Pillow).
+            src_text = (Path(__file__).resolve().parents[1] / "dolly" / "tiled_still.py").read_text(encoding="utf-8")
+            self.assertNotIn("from PIL", src_text)
+            self.assertNotIn("import PIL", src_text)
+
+    def test_render_queue_rejects_unplayable_shot_and_waits_for_playback_start(self):
+        from types import SimpleNamespace
+        from dolly import render_queue_gui, recording_session
+        from dolly.path import Project
+
+        # 1. add_current rejects 0- or 1-keyframe project cleanly instead of queuing a 0-frame failure.
+        errors = []
+        status = []
+        fake_app = SimpleNamespace(
+            project=Project(name="EmptyShot", keyframes=[]),
+            status_text=SimpleNamespace(set=status.append),
+            _error=lambda title, exc: errors.append((title, str(exc))),
+        )
+        actions = render_queue_gui.build_render_queue_actions(fake_app)
+        actions.add_current()
+        self.assertEqual(len(errors), 1)
+        self.assertIn("2 camera keyframes", errors[0][1])
+
+        # 2. RecordingSession does not prematurely stop when video state is "recording"
+        # before controller reports playing=True (fixes 0-frame race).
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            shot = _make_shot(root, "race_shot")
+            spec = rq.QueueItemSpec(
+                item_id="r1",
+                shot_path=shot,
+                output_path=root / "r1.mp4",
+                shot_name="RaceShot",
+            )
+            polls = [
+                # Poll 1: recorder entered "recording" BEFORE playback thread flipped playing=True!
+                ({"state": "recording", "frames_written": 0}, {"playing": False}),
+                # Poll 2: playback starts and writes frames.
+                ({"state": "recording", "frames_written": 15}, {"playing": True}),
+                # Poll 3: playback finishes cleanly.
+                ({"state": "recording", "frames_written": 60}, {"playing": False}),
+            ]
+            idx = {"i": 0}
+            stopped_at = []
+
+            class _FakeExport:
+                _layer_folder = None
+                def start(self, *a, **kw):
+                    pass
+                def status(self):
+                    return polls[min(idx["i"], len(polls) - 1)][0]
+                def stop(self, cancel=False):
+                    stopped_at.append((idx["i"], cancel))
+                    return {"state": "completed", "frames_written": 60}
+
+            class _FakeCtrl:
+                def status(self):
+                    cur = polls[min(idx["i"], len(polls) - 1)][1]
+                    idx["i"] += 1
+                    return cur
+                def play(self, *a, **kw):
+                    pass
+                def stop(self):
+                    pass
+
+            sess = recording_session.RecordingSession(_FakeCtrl(), _FakeExport(), poll_interval_s=0.01)
+            res = sess.execute_item(spec)
+            self.assertEqual(res["state"], "completed")
+            # Must NOT stop on poll 0 (index 1); must stop only on poll 2 (index 3) after playing=True->False.
+            self.assertEqual(stopped_at, [(3, False)])
+
 
 if __name__ == "__main__":
     unittest.main()

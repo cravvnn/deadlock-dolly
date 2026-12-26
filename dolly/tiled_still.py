@@ -657,6 +657,38 @@ def _wait_native_frames(bridge, min_delta: int = 4, timeout: float = 10.0) -> tu
     return int(m.get("width", 0) or 0), int(m.get("height", 0) or 0)
 
 
+def _decode_ppm_rgb(data: bytes) -> np.ndarray:
+    """Decode binary PPM (P6, maxval 255) bytes into an (H, W, 3) uint8 RGB array without PIL."""
+    if not data.startswith(b"P6"):
+        raise RuntimeError("FFmpeg did not emit a binary P6 PPM frame.")
+    idx = 2
+    n = len(data)
+    tokens: list[bytes] = []
+    while len(tokens) < 3:
+        while idx < n and data[idx] in b" \t\r\n":
+            idx += 1
+        if idx < n and data[idx] == ord("#"):
+            while idx < n and data[idx] != ord("\n"):
+                idx += 1
+            continue
+        start = idx
+        while idx < n and data[idx] not in b" \t\r\n#":
+            idx += 1
+        if idx == start:
+            raise RuntimeError("Truncated PPM header from FFmpeg.")
+        tokens.append(data[start:idx])
+    w, h, maxval = int(tokens[0]), int(tokens[1]), int(tokens[2])
+    if w <= 0 or h <= 0 or maxval != 255:
+        raise RuntimeError(f"Unsupported PPM header: {w}x{h} maxval={maxval}")
+    if idx >= n or data[idx] not in b" \t\r\n":
+        raise RuntimeError("Malformed PPM header separator.")
+    payload = data[idx + 1:]
+    expected = w * h * 3
+    if len(payload) < expected:
+        raise RuntimeError(f"Truncated PPM payload ({len(payload)} < {expected} bytes).")
+    return np.frombuffer(payload[:expected], dtype=np.uint8).reshape((h, w, 3)).copy()
+
+
 def _capture_live_linear_frame(
     bridge,
     ffmpeg_path: Path,
@@ -670,8 +702,8 @@ def _capture_live_linear_frame(
 ) -> tuple[np.ndarray, tuple[int, int]]:
     """Capture one settled linear float32 RGB frame from the running game."""
     import subprocess
-    from PIL import Image
     from . import media_wire as mwire
+    from .runtime import external_program_environment
 
     _wait_native_frames(bridge, min_delta=settle_frames, timeout=timeout)
     clip_path = scratch_dir / f"{tag}.mkv"
@@ -695,7 +727,7 @@ def _capture_live_linear_frame(
         encoder=encoder_code,
         codec=codec_code,
         ffmpeg_path=ffmpeg_path,
-        fixed_step=False,
+        fixed_step=True,
         max_frames=capture_frames,
         aov=aov_arg,
     )
@@ -745,35 +777,57 @@ def _capture_live_linear_frame(
         if exrs:
             arr = exr_io.read_exr_rgb(exrs[-1])
             return np.asarray(arr[:, :, :3], dtype=np.float32), (arr.shape[1], arr.shape[0])
-    png_out = scratch_dir / f"{tag}.png"
-    res = subprocess.run(
-        [
-            str(ffmpeg_path),
-            "-y",
-            "-sseof",
-            "-0.15",
-            "-i",
-            str(clip_path),
-            "-frames:v",
-            "1",
-            str(png_out),
-        ],
-        capture_output=True,
-        check=False,
-    )
-    if res.returncode != 0 or not png_out.is_file():
-        res2 = subprocess.run(
-            [str(ffmpeg_path), "-y", "-i", str(clip_path), "-frames:v", "1", str(png_out)],
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    with external_program_environment() as env:
+        res = subprocess.run(
+            [
+                str(ffmpeg_path),
+                "-v",
+                "error",
+                "-sseof",
+                "-0.15",
+                "-i",
+                str(clip_path),
+                "-frames:v",
+                "1",
+                "-f",
+                "image2pipe",
+                "-vcodec",
+                "ppm",
+                "-",
+            ],
             capture_output=True,
             check=False,
+            env=env,
+            creationflags=creationflags,
         )
-        if res2.returncode != 0 or not png_out.is_file():
-            raise RuntimeError(f"Failed to decode tile frame {tag}: {res2.stderr.decode(errors='replace')}")
-    u8 = np.asarray(Image.open(png_out).convert("RGB"), dtype=np.uint8)
-    size = (u8.shape[1], u8.shape[0])
+        if res.returncode != 0 or not res.stdout.startswith(b"P6"):
+            res = subprocess.run(
+                [
+                    str(ffmpeg_path),
+                    "-v",
+                    "error",
+                    "-i",
+                    str(clip_path),
+                    "-frames:v",
+                    "1",
+                    "-f",
+                    "image2pipe",
+                    "-vcodec",
+                    "ppm",
+                    "-",
+                ],
+                capture_output=True,
+                check=False,
+                env=env,
+                creationflags=creationflags,
+            )
+            if res.returncode != 0 or not res.stdout.startswith(b"P6"):
+                raise RuntimeError(f"Failed to decode tile frame {tag}: {res.stderr.decode(errors='replace')}")
+    u8 = _decode_ppm_rgb(res.stdout)
+    size = (int(u8.shape[1]), int(u8.shape[0]))
     try:
         clip_path.unlink(missing_ok=True)
-        png_out.unlink(missing_ok=True)
     except OSError:
         pass
     return srgb_to_linear(u8), size
@@ -825,6 +879,8 @@ def capture_tiled_still(
             pinned_here = False
 
     observed_size: tuple[int, int] | None = None
+    out_dir = Path(output_dir)
+    created_dir = not out_dir.exists()
     try:
         with tempfile.TemporaryDirectory(prefix="dolly_tiled_") as td:
             scratch = Path(td)
@@ -894,6 +950,14 @@ def capture_tiled_still(
                 "window_size": (win_w, win_h),
                 "target_size": (target_w, target_h),
             }
+    except Exception:
+        if created_dir and out_dir.is_dir():
+            try:
+                if not any(out_dir.iterdir()):
+                    out_dir.rmdir()
+            except OSError:
+                pass
+        raise
     finally:
         try:
             bridge.clear_optical_still()
@@ -932,6 +996,8 @@ def capture_optical_still(
         raise RuntimeError("Native bridge is not connected.")
     n = samples if samples in (1, 4, 8, 16, 32, 64) else 16
     acc: np.ndarray | None = None
+    out_dir = Path(output_dir)
+    created_dir = not out_dir.exists()
     try:
         with tempfile.TemporaryDirectory(prefix="dolly_optstill_") as td:
             scratch = Path(td)
@@ -1004,6 +1070,14 @@ def capture_optical_still(
             "camera_json": str(cam_path),
             "samples": n,
         }
+    except Exception:
+        if created_dir and out_dir.is_dir():
+            try:
+                if not any(out_dir.iterdir()):
+                    out_dir.rmdir()
+            except OSError:
+                pass
+        raise
     finally:
         try:
             bridge.clear_optical_still()

@@ -132,7 +132,8 @@ class RecordingSession:
                     play_fn(project)
 
             deadline = started + self.take_timeout_s
-            saw_playing = False
+            saw_ctrl_playing = False
+            saw_frames = False
             while True:
                 if cancel_event is not None and cancel_event.is_set():
                     recover_export_failure(
@@ -147,15 +148,24 @@ class RecordingSession:
                 frames = int(st.get("frames_written", 0) or 0)
                 ctrl_st = self.controller.status() if callable(getattr(self.controller, "status", None)) else {}
                 playing_now = bool((ctrl_st or {}).get("playing", False))
-                if playing_now or state == "recording" or frames > 0:
-                    saw_playing = True
+                shot_finished = bool((ctrl_st or {}).get("shot_finished", False))
+                if playing_now:
+                    saw_ctrl_playing = True
+                if frames > 0:
+                    saw_frames = True
                 total_est = max(1, int(round(project.duration * options.fps / max(options.speed, 1e-3))))
                 frac = min(0.99, frames / total_est)
                 if on_progress is not None:
                     on_progress("color", frames, frac)
 
-                if state == "completed" or (saw_playing and not playing_now and state != "starting"):
+                playback_ended = (
+                    (saw_ctrl_playing and not playing_now)
+                    or (shot_finished and saw_frames and not playing_now)
+                )
+                if state == "completed" or (playback_ended and state != "starting"):
                     final = self.video_export.stop(cancel=False) or st
+                    if str(final.get("state") or "") in ("failed", "cancelled"):
+                        raise RuntimeError(str(final.get("error") or f"Take ended with state={final.get('state')}"))
                     try:
                         from .video_export import finalize_take_sidecar
                         take_folder = getattr(self.video_export, "_layer_folder", None)

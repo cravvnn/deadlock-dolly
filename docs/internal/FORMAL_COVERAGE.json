@@ -112,7 +112,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "2e6dc14171ce4ee173f18bb295e0188bf97844133cba4fb3cd91819d0ed3dbed",
+      "sha256": "460c5944ae9fb8e8e404d7a2dd213dc78429896ac98e6ec25faa99e8025582c1",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -5812,7 +5812,7 @@
     },
     {
       "path": "dolly/recording_session.py",
-      "sha256": "26d5165a04ddb07380906c7f96c685be8dad77f7c2caf916ac76936aa0e7b834",
+      "sha256": "2d1bdf16e9dc15e36dc803b5822790dcad947ad016a3c64578d4854bd9dde3d6",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "dolly",
       "disposition": "unit_tested",
@@ -5931,7 +5931,7 @@
     },
     {
       "path": "dolly/render_queue_gui.py",
-      "sha256": "faa30d6d5d583af82ebf3f264c04006039aba3e098ed22a015520a60b4795eae",
+      "sha256": "21d012d88f1ce008856ea00cbc11b8b6cd2e651e21e05c60a476a9e0337eb296",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "dolly",
       "disposition": "unit_tested",
@@ -7443,7 +7443,7 @@
     },
     {
       "path": "dolly/tiled_still.py",
-      "sha256": "8b85bb9f3f29e746c7f9f5372cac7889067e4962da7eece19ca36aa01e672558",
+      "sha256": "2b5ea754e57e209a73cffd44577b139e9c9f4c34810918576f65e0c63077da77",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "dolly",
       "disposition": "unit_tested",
@@ -21017,7 +21017,7 @@
         "dolly/TiledStillTransaction.cfg"
       ],
       "instances": [],
-      "owner_utf8_lf_sha256": "8b85bb9f3f29e746c7f9f5372cac7889067e4962da7eece19ca36aa01e672558"
+      "owner_utf8_lf_sha256": "2b5ea754e57e209a73cffd44577b139e9c9f4c34810918576f65e0c63077da77"
     },
     "dolly/TimingSwitch.tla": {
       "path": "dolly/export_timing.py",
@@ -23009,6 +23009,11 @@
     },
     {
       "path": "docs/RELEASE_NOTES_0.9.25-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/RELEASE_NOTES_0.9.26-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },
