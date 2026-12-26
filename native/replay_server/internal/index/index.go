@@ -134,9 +134,10 @@ type Index struct {
 	Keyframes []*Keyframe
 	Blocks    [][]byte
 	Segments  []Segment
-	FirstTick uint32
-	LastTick  uint32
-	Particles *particles.Index
+	FirstTick      uint32
+	LastTick       uint32
+	Particles      *particles.Index
+	FireBullets    []particles.BulletEvent
 	SpawnGroupMsgs []SpawnGroupMsg
 	// TickOffsets[t] is the file offset of the first record with tick >= t.
 	TickOffsets []int64
@@ -308,6 +309,7 @@ func Build(path string, opt Options) (*Index, error) {
 				return nil, err
 			}
 		}
+		ix.FireBullets = append(ix.FireBullets, res.bullets...)
 		ix.SpawnGroupMsgs = append(ix.SpawnGroupMsgs, res.spawnGroups...)
 		ix.Stats.Messages += res.messages
 		ix.Stats.ParticleMsg += len(res.particles)
@@ -317,6 +319,15 @@ func Build(path string, opt Options) (*Index, error) {
 		ix.Stats.ChunkBytes += res.chunkBytes
 	}
 	slices.SortStableFunc(ix.SpawnGroupMsgs, func(a, b SpawnGroupMsg) int {
+		if a.Tick < b.Tick {
+			return -1
+		}
+		if a.Tick > b.Tick {
+			return 1
+		}
+		return 0
+	})
+	slices.SortStableFunc(ix.FireBullets, func(a, b particles.BulletEvent) int {
 		if a.Tick < b.Tick {
 			return -1
 		}
@@ -375,9 +386,10 @@ type segResult struct {
 	keyframes []indexedKeyframe
 	blobs     []Blob
 	chunks    [][]byte
-	blocks    map[int][]byte
-	particles []particleMsg
-	spawnGroups []SpawnGroupMsg
+	blocks          map[int][]byte
+	particles       []particleMsg
+	bullets         []particles.BulletEvent
+	spawnGroups     []SpawnGroupMsg
 	spawnGroupLoads int
 	messages        int
 	uniqueBlobs     int
@@ -599,6 +611,10 @@ func (ix *Index) indexSegment(seg Segment, next uint32, seed *tables.Snapshot) (
 			res.spawnGroups = append(res.spawnGroups, SpawnGroupMsg{tick, m.Kind, append([]byte(nil), m.Data...)})
 		case MsgParticleManager:
 			res.particles = append(res.particles, particleMsg{rec.Tick, append([]byte(nil), m.Data...)})
+		case MsgFireBullets:
+			if ev, err := particles.DecodeFireBullets(rec.Tick, m.Data); err == nil {
+				res.bullets = append(res.bullets, ev)
+			}
 		case MsgPacketEntities, MsgUpdateStringTable, MsgCreateStringTable:
 			if rec.Tick == 0 || !ix.inMemory {
 				return nil

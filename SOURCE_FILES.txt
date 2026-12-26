@@ -484,6 +484,8 @@ dolly/ExportCleanup.mutants.json
 dolly/ExportCleanup.tla
 dolly/ExportCleanupApi.tla
 dolly/FileOpsApi.tla
+dolly/FilmHotSwitch.cfg
+dolly/FilmHotSwitch.tla
 dolly/FollowLens.cfg
 dolly/FollowLens.mutants.json
 dolly/FollowLens.tla
@@ -789,6 +791,10 @@ dolly/fast_replay_control.py
 dolly/ffmpeg_color.py
 dolly/ffmpeg_run.py
 dolly/file_ops.py
+dolly/film.py
+dolly/film_export.py
+dolly/film_gui.py
+dolly/film_wire.py
 dolly/fog_volumes.py
 dolly/follow_camera.py
 dolly/follow_capabilities.py
@@ -1033,6 +1039,7 @@ native/include/dolly_effects.hpp
 native/include/dolly_encoder_error.hpp
 native/include/dolly_env_render_dx11.hpp
 native/include/dolly_exr_writer.hpp
+native/include/dolly_film_wire.hpp
 native/include/dolly_flight.hpp
 native/include/dolly_fog_volume.hpp
 native/include/dolly_follow_anchor.hpp
@@ -1203,6 +1210,8 @@ native/replay_server/internal/microdemo/verify.go
 native/replay_server/internal/particles/client.go
 native/replay_server/internal/particles/filter.go
 native/replay_server/internal/particles/filter_test.go
+native/replay_server/internal/particles/lift.go
+native/replay_server/internal/particles/lift_test.go
 native/replay_server/internal/particles/names.go
 native/replay_server/internal/particles/particles.go
 native/replay_server/internal/particles/particles_test.go
@@ -1650,6 +1659,9 @@ tests/test_display.py
 tests/test_drop2_lighting_pov.py
 tests/test_drop3_queue_optics.py
 tests/test_drop4_maps_face_ik.py
+tests/test_drop5_film.py
+tests/test_drop5_hotswitch.py
+tests/test_drop5_replay_lift_v2.py
 tests/test_drop6_bake_blender.py
 tests/test_drop6_custom_mesh.py
 tests/test_e04_undo_and_capture.py

@@ -828,6 +828,8 @@ void OverlayPanel::draw_camera_pip(const EditorSnapshot& state) {
             scene.rig_sequence = rig->sequence;
         if (const auto fx = editor_stage_fx_snapshot())
             scene.stage_fx_sequence = fx->sequence;
+        if (const auto fx_ext = editor_stage_fx_ext_snapshot())
+            print.add(std::uint64_t(fx_ext->sequence));
         if (const auto filter = editor_fx_filter_snapshot()) {
             scene.fx_filter_sequence = filter->sequence;
             scene.fx_filter_revision = filter->revision;

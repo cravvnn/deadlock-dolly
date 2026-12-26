@@ -88,6 +88,55 @@ class RecordingSession:
         self.poll_interval_s = max(0.01, float(poll_interval_s))
         self.take_timeout_s = max(5.0, float(take_timeout_s))
 
+    def _execute_film_stitch(
+        self,
+        spec: QueueItemSpec,
+        *,
+        on_progress: Callable[[str, int, float], None] | None = None,
+        on_pass_done: Callable[[str], None] | None = None,
+        cancel_event: threading.Event | None = None,
+    ) -> dict[str, Any]:
+        from . import film as film_mod
+        from . import film_export
+
+        ov = spec.overrides or {}
+        payload = ov.get("film_stitch")
+        if not isinstance(payload, dict):
+            raise ValueError(f"Queue item '{spec.item_id}' missing overrides['film_stitch'] payload.")
+        clips = payload.get("clips")
+        if not isinstance(clips, list) or not clips:
+            raise ValueError(f"Queue item '{spec.item_id}' has no clips to stitch.")
+
+        film_obj = None
+        film_dict = payload.get("film_dict")
+        if isinstance(film_dict, dict):
+            try:
+                film_obj = film_mod.Film.from_dict(film_dict)
+            except Exception as exc:
+                LOG.warning("Film stitch metadata parse skipped: %s", exc)
+
+        def _heartbeat(frac: float) -> None:
+            if on_progress is not None:
+                on_progress("stitch", 0, max(0.0, min(1.0, float(frac))))
+
+        result = film_export.stitch_film_outputs(
+            clips,
+            spec.output_path,
+            fps=int(payload.get("fps", spec.fps) or spec.fps),
+            codec=str(payload.get("codec", spec.codec) or spec.codec),
+            resolution=str(payload.get("resolution", spec.resolution) or spec.resolution),
+            ffmpeg_path=self.ffmpeg_path,
+            export_otio=bool(payload.get("export_otio", True)),
+            export_edl=bool(payload.get("export_edl", True)),
+            film=film_obj,
+            on_progress=_heartbeat,
+            cancel_event=cancel_event,
+        )
+        if isinstance(result, dict) and result.get("state") == "completed":
+            if on_pass_done is not None:
+                on_pass_done("stitch")
+        return result
+
     def execute_item(
         self,
         spec: QueueItemSpec,
@@ -98,16 +147,41 @@ class RecordingSession:
         cancel_event: threading.Event | None = None,
     ) -> dict[str, Any]:
         """Run one validated queue item synchronously without mutating its .dolly.json."""
+        if spec.kind == "film_stitch":
+            return self._execute_film_stitch(
+                spec,
+                on_progress=on_progress,
+                on_pass_done=on_pass_done,
+                cancel_event=cancel_event,
+            )
+
         if spec.shot_path is None:
             raise ValueError(f"Queue item '{spec.item_id}' has no shot_path.")
         project = copy.deepcopy(Project.load(spec.shot_path))
+        spec.output_path.parent.mkdir(parents=True, exist_ok=True)
         options = build_video_options_for_spec(
             spec, ffmpeg_path=self.ffmpeg_path, completed_passes=completed_passes
         )
-        spec.output_path.parent.mkdir(parents=True, exist_ok=True)
         done_passes = set(completed_passes or ())
         if "color" in done_passes and spec.output_path.is_file() and not options.layers:
             return {"state": "completed", "output_path": str(spec.output_path), "resumed_skip": True}
+
+        # Multi-shot film items hot-switch the live game session across Replay/Stage before recording.
+        if spec.kind == "film_shot":
+            switch_fn = getattr(self.controller, "switch_session_for_shot", None)
+            if callable(switch_fn):
+                if on_progress is not None:
+                    on_progress("switching", 0, 0.0)
+                raw_stage_map = (spec.overrides or {}).get("stage_map")
+                stage_map = raw_stage_map if raw_stage_map else ("dl_midtown" if spec.mode == "stage" else None)
+                switch_fn(
+                    target_mode=spec.mode,
+                    demo_path=spec.demo_path,
+                    stage_map=stage_map,
+                    cancel_event=cancel_event,
+                )
+                if cancel_event is not None and cancel_event.is_set():
+                    return {"state": "cancelled", "output_path": str(spec.output_path)}
 
         # Guard resolution mismatch when explicitly requested on a live client.
         if spec.resolution:

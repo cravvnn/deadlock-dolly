@@ -8391,6 +8391,7 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
     case Sec::ExportCapture:
     case Sec::ExportSource:
     case Sec::ExportLayers:
+    case Sec::ExportFilm:
     case Sec::ExportQueue: {
         const bool recording =
             rec.state == video::State::starting || rec.state == video::State::recording;
@@ -8894,6 +8895,14 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                         k::VGap(8);
                         k::Checkbox("Include Guardians, Troopers and props##lift-scene",
                                     &lift_include_scene);
+                        static bool lift_include_ragdolls = true;
+                        static bool lift_include_fx = true;
+                        k::VGap(6);
+                        k::Checkbox("Include death ragdolls##lift-ragdolls",
+                                    &lift_include_ragdolls);
+                        k::VGap(6);
+                        k::Checkbox("Include ability FX & bullet tracers##lift-fx",
+                                    &lift_include_fx);
                         k::VGap(10);
                         const bool lift_disabled =
                             !live || locked || recording || finishing || s.busy;
@@ -8915,10 +8924,13 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                             }
                             pose[3] = double(has_campath ? lift_cam_src : 0);
                             pose[4] = lift_include_scene ? 0.0 : 1.0;
+                            pose[5] = lift_include_ragdolls ? 0.0 : 1.0;
+                            pose[6] = lift_include_fx ? 0.0 : 1.0;
                             d.send(EditorAction::ReplayLiftToStage, double(lift_filter), &pose);
                         }
-                        k::ItemTooltip("Samples animated heroes, nearby Guardians/Walkers/Troopers/"
-                                       "props, and camera motion.");
+                        k::ItemTooltip("Samples animated heroes, death ragdolls, nearby "
+                                       "Guardians/Walkers/Troopers/props, 1:1 ability FX, bullet "
+                                       "tracers, and camera motion into Stage.");
                     }
                 }
             }
@@ -9085,6 +9097,108 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                               kEditorAovFieldMultipart,
                               "Combine all enabled AOV passes into one multi-part .exr sequence "
                               "per frame for Nuke, Blender, and After Effects.");
+                }
+            }
+        } else if (sec_enum == Sec::ExportFilm) {
+            f::Greyed dim(!live, !visual_live);
+            const auto flm = editor_film_strip_snapshot();
+            char flm_badge[32];
+            if (flm.is_switching())
+                std::snprintf(flm_badge, sizeof(flm_badge), "Switching...");
+            else if (flm.shot_count > 0)
+                std::snprintf(flm_badge, sizeof(flm_badge), "%u shot%s", flm.shot_count,
+                              flm.shot_count == 1u ? "" : "s");
+            else
+                std::snprintf(flm_badge, sizeof(flm_badge), "Empty");
+            if (draw_kara_section_header(
+                    d, sec, section_idx, "Film sequence",
+                    "Multi-shot .dlyfilm sequence with 4-way Replay/Stage hot switching, "
+                    "stitched xfade export, and Resolve/Premiere .otio/.edl timelines.",
+                    flm_badge, floating, measuring)) {
+                k::VGap(12);
+                if (flm.has_missing()) {
+                    k::Notice("One or more shots reference a missing .dolly.json or .dem. "
+                              "Check the desktop Export tab before stitching.");
+                    k::VGap(8);
+                }
+                const bool flm_busy = !live || locked || recording || finishing || s.playing ||
+                                      s.busy || flm.is_switching();
+                k::BeginRow(32, 6);
+                if (k::Button("+ Add shot##flm-add", 92.0f, k::Btn::Primary, flm_busy) &&
+                    !d.measuring)
+                    d.send_pose(EditorAction::FilmStripAction, 0.0, {0.0});
+                if (k::Button("Queue & stitch##flm-stitch", 112.0f, k::Btn::Secondary,
+                              flm_busy || !flm.can_export()) &&
+                    !d.measuring)
+                    d.send_pose(EditorAction::FilmStripAction, 5.0, {0.0});
+                if (k::Button("OTIO/EDL##flm-nle", 78.0f, k::Btn::Secondary,
+                              flm_busy || flm.shot_count == 0u) &&
+                    !d.measuring)
+                    d.send_pose(EditorAction::FilmStripAction, 6.0, {0.0});
+                k::EndRow();
+
+                if (flm.shot_count > 0u) {
+                    k::VGap(8);
+                    char sum[128];
+                    const double total_s = double(flm.total_duration_ms) / 1000.0;
+                    if (flm.status_line[0])
+                        std::snprintf(sum, sizeof(sum), "%s", flm.status_line);
+                    else
+                        std::snprintf(sum, sizeof(sum), "%s · %.1fs total",
+                                      flm.film_name[0] ? flm.film_name : "Untitled Film", total_s);
+                    const std::string fit_sum = k::FitText(sum, k::Avail(), k::Role::Small);
+                    k::Text(fit_sum.c_str(), t::text_muted, k::Role::Small, 16);
+                    k::VGap(8);
+                    static const char* const kTrShort[5]{"Cut", "Dis", "Fade", "WipL", "WipR"};
+                    for (std::uint32_t i = 0; i < flm.visible_count; ++i) {
+                        if (i > 0)
+                            k::VGap(6);
+                        const auto& row = flm.rows[i];
+                        const bool is_active = (row.flags & film_wire::kRowActive) != 0u;
+                        const bool is_missing = (row.flags & film_wire::kRowMissing) != 0u;
+                        const bool is_disabled = (row.flags & film_wire::kRowEnabled) == 0u;
+                        const bool is_first_shot = (flm.window_start + i) == 0u;
+                        const char mode_ch = row.mode == film_wire::kModeStage ? 'S' : 'R';
+                        const char* tr_txt = row.transition < 5u ? kTrShort[row.transition] : "Cut";
+                        char lbl[120];
+                        std::snprintf(lbl, sizeof(lbl), "[%c] %s (%.1fs)", mode_ch,
+                                      row.label[0] ? row.label : "Shot",
+                                      double(row.duration_ds) / 10.0);
+                        k::BeginRow(28, 6);
+                        const float btns_w = 42.0f + 44.0f + 26.0f + 18.0f;
+                        const float txt_w = std::max(72.0f, k::Avail() - btns_w);
+                        const ImVec4 col = is_missing    ? t::status_error
+                                           : is_disabled ? t::text_dim
+                                           : is_active   ? t::key_gold
+                                                         : t::text_primary;
+                        const std::string fit_lbl = k::FitText(lbl, txt_w, k::Role::Small);
+                        k::Text(fit_lbl.c_str(), col, k::Role::Small, 28, txt_w);
+                        char tr_id[32];
+                        std::snprintf(tr_id, sizeof(tr_id), "%s##flm-tr-%u", tr_txt, i);
+                        if (k::Button(tr_id, 44.0f, k::Btn::Quiet, flm_busy || is_first_shot) &&
+                            !d.measuring) {
+                            const unsigned next_tr = (row.transition + 1u) % 5u;
+                            d.send_pose(EditorAction::FilmStripAction, 3.0,
+                                        {double(row.shot_hash), double(next_tr),
+                                         next_tr == 0u ? 0.0 : 0.4});
+                        }
+                        char go_id[32];
+                        std::snprintf(go_id, sizeof(go_id), "Go##flm-go-%u", i);
+                        if (k::Button(go_id, 42.0f, k::Btn::Secondary, flm_busy || is_missing) &&
+                            !d.measuring)
+                            d.send_pose(EditorAction::FilmStripAction, 1.0,
+                                        {double(row.shot_hash)});
+                        char rm_id[32];
+                        std::snprintf(rm_id, sizeof(rm_id), "x##flm-rm-%u", i);
+                        if (k::Button(rm_id, 26.0f, k::Btn::Quiet, flm_busy) && !d.measuring)
+                            d.send_pose(EditorAction::FilmStripAction, 4.0,
+                                        {double(row.shot_hash)});
+                        k::EndRow();
+                    }
+                } else {
+                    k::VGap(8);
+                    k::Notice("Add Replay or Stage shots to hot-switch between them and stitch "
+                              "into one film or .otio/.edl timeline.");
                 }
             }
         } else if (sec_enum == Sec::ExportQueue) {
@@ -9662,7 +9776,12 @@ void OverlayPanel::draw_stage_sandbox_section(const EditorSnapshot& s, int secti
         if (s.stage) {
             k::VGap(14);
             const auto fx = editor_stage_fx_snapshot();
-            const unsigned cues = fx ? fx->count : 0u;
+            const auto fx_ext = editor_stage_fx_ext_snapshot();
+            const unsigned cues =
+                (fx ? std::min<unsigned>(fx->count, unsigned(stage_fx::kMaxCues)) : 0u) +
+                (fx && fx_ext
+                     ? std::min<unsigned>(fx_ext->count, unsigned(stage_fx::kExtMaxCues))
+                     : 0u);
             char count[32];
             if (cues)
                 std::snprintf(count, sizeof(count), "%u cue%s", cues, cues == 1 ? "" : "s");

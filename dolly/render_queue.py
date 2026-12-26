@@ -542,22 +542,97 @@ class RenderQueueEngine:
                 _atomic_write_json(self.state_path, self.to_state_dict())
 
     def add_item(self, spec: QueueItemSpec) -> None:
+        self.append_specs((spec,))
+
+    def append_specs(self, specs: Sequence[QueueItemSpec]) -> list[str]:
+        """Atomically validate and append a batch of specs (e.g. a compiled film DAG) in one WAL write."""
+        batch = list(specs)
+        if not batch:
+            return []
         with self._lock:
-            if spec.item_id in self.specs:
-                raise ValueError(f"Duplicate queue item id: {spec.item_id}")
-            candidate = [self.specs[i] for i in self.order] + [spec]
+            seen_batch: set[str] = set()
+            for spec in batch:
+                if spec.item_id in self.specs or spec.item_id in seen_batch:
+                    raise ValueError(f"Duplicate queue item id: {spec.item_id}")
+                seen_batch.add(spec.item_id)
+            candidate = [self.specs[i] for i in self.order] + batch
             validate_dag(candidate)
-            self.specs[spec.item_id] = spec
-            self.order.append(spec.item_id)
-            self.items[spec.item_id] = QueueItemState(
-                item_id=spec.item_id,
-                status="skipped" if not spec.enabled else "pending",
-                spec_sha256=spec.spec_sha256(),
-                max_retries=spec.max_retries,
-            )
+            added_ids: list[str] = []
+            for spec in batch:
+                self.specs[spec.item_id] = spec
+                self.order.append(spec.item_id)
+                self.items[spec.item_id] = QueueItemState(
+                    item_id=spec.item_id,
+                    status="skipped" if not spec.enabled else "pending",
+                    spec_sha256=spec.spec_sha256(),
+                    max_retries=spec.max_retries,
+                )
+                added_ids.append(spec.item_id)
             if self.status == "completed":
                 self.status = "idle"
             self.persist()
+            return added_ids
+
+    @classmethod
+    def from_film(
+        cls,
+        film: Any,
+        *,
+        output_path: str | Path,
+        film_path: str | Path | None = None,
+        clips_dir: str | Path | None = None,
+        passes: Sequence[str] = ("color",),
+        export_otio: bool = True,
+        export_edl: bool = True,
+        state_path: Path | None = None,
+        base_dir: str | Path | None = None,
+        staged_custom_map: Any = None,
+        pid_alive_fn: Callable[[int | None], bool] = is_pid_alive,
+    ) -> "RenderQueueEngine":
+        """Compile a `.dlyfilm` into its shot + stitch DAG and return a WAL-backed queue engine."""
+        from . import film_export
+
+        specs = film_export.compile_film_to_queue_specs(
+            film,
+            output_path=output_path,
+            film_path=film_path,
+            clips_dir=clips_dir,
+            passes=passes,
+            export_otio=export_otio,
+            export_edl=export_edl,
+            base_dir=base_dir,
+            staged_custom_map=staged_custom_map,
+        )
+        return cls(specs, state_path=state_path, pid_alive_fn=pid_alive_fn)
+
+    def enqueue_film(
+        self,
+        film: Any,
+        *,
+        output_path: str | Path,
+        film_path: str | Path | None = None,
+        clips_dir: str | Path | None = None,
+        passes: Sequence[str] = ("color",),
+        export_otio: bool = True,
+        export_edl: bool = True,
+        base_dir: str | Path | None = None,
+        staged_custom_map: Any = None,
+    ) -> list[str]:
+        """Compile a `.dlyfilm` and append all shot + stitch items atomically in one WAL write."""
+        from . import film_export
+
+        specs = film_export.compile_film_to_queue_specs(
+            film,
+            output_path=output_path,
+            film_path=film_path,
+            clips_dir=clips_dir,
+            passes=passes,
+            export_otio=export_otio,
+            export_edl=export_edl,
+            base_dir=base_dir,
+            staged_custom_map=staged_custom_map,
+        )
+        return self.append_specs(specs)
 
     def remove_item(self, item_id: str) -> bool:
         with self._lock:

@@ -757,6 +757,34 @@ class FastReplay:
     def fx_list(self) -> dict:
         return self._call("fx_list")
 
+    def lift_fx_span(self, start_tick: int, end_tick: int, *,
+                     max_particles: int = 145, max_tracers: int = 450) -> dict:
+        """Query read-only replay FX particles (145) and bullet tracers (450) in [start_tick, end_tick]."""
+        start_t = max(0, int(start_tick))
+        end_t = max(start_t, int(end_tick))
+        max_p = max(0, int(max_particles))
+        max_tr = max(0, int(max_tracers))
+        client = self._require()
+        try:
+            if hasattr(client, "lift_fx_span"):
+                reply = client.lift_fx_span(
+                    start_t, end_t, max_particles=max_p, max_tracers=max_tr,
+                )
+            else:
+                reply = client.request(
+                    "lift_fx_span",
+                    ordered=False,
+                    start_tick=start_t,
+                    end_tick=end_t,
+                    max_particles=max_p,
+                    max_tracers=max_tr,
+                )
+        except ReplayStreamError as exc:
+            raise FastReplayError(str(exc)) from exc
+        if isinstance(reply, dict) and "lift_fx" in reply:
+            return dict(reply.get("lift_fx") or {})
+        return dict(reply) if isinstance(reply, dict) else {}
+
     def begin_export(self, ticks) -> None:
         """Lock-step export: the server only produces the ticks the shot steps through.
         The loop is suspended first: an export crosses Out linearly."""

@@ -4918,6 +4918,8 @@ def dispatch(app, event, bridge, *, publish):
         sel_handle = int(pose[2]) if len(pose) > 2 and pose[2] > 0 else 0
         cam_src_id = int(pose[3]) if len(pose) > 3 and pose[3] >= 0 else 0
         include_scene_entities = not (len(pose) > 4 and int(pose[4]) == 1)
+        include_ragdolls = not (len(pose) > 5 and int(pose[5]) == 1)
+        include_fx = not (len(pose) > 6 and int(pose[6]) == 1)
         filter_mode = replay_lift.normalize_filter_mode(mode_id)
         camera_source = replay_lift.normalize_camera_source(cam_src_id)
         if filter_mode == "selected" and sel_handle <= 0:
@@ -4932,7 +4934,7 @@ def dispatch(app, event, bridge, *, publish):
             else None
         )
         app.controller._replay_lift_state = 1
-        app.status_text.set("Sampling replay span & camera motion...")
+        app.status_text.set("Sampling replay span, ragdolls, FX & camera motion...")
         publish()
 
         def run_lift():
@@ -4946,15 +4948,29 @@ def dispatch(app, event, bridge, *, publish):
                     camera_source=camera_source,
                     replay_keyframes=replay_keys,
                     include_scene_entities=include_scene_entities,
+                    include_ragdolls=include_ragdolls,
+                    include_fx=include_fx,
                 )
-                heroes = sum(1 for o in proj.objects if o.is_character)
-                scene_objs = max(0, len(proj.objects) - heroes)
+                rm = getattr(proj, "replay_moment", None) or {}
+                lsum = rm.get("lift_summary") if isinstance(rm, dict) else None
+                heroes = int((lsum or {}).get("heroes", sum(1 for o in proj.objects if o.is_character)))
+                ragdolls = int((lsum or {}).get("ragdolls", 0))
+                scene_objs = int((lsum or {}).get("scene_entities", max(0, len(proj.objects) - heroes)))
+                fx_cues = int((lsum or {}).get("fx_cues", 0))
+                tracer_cues = int((lsum or {}).get("tracer_cues", 0))
+                parts = [f"{heroes} hero(es)"]
+                if ragdolls:
+                    parts.append(f"{ragdolls} ragdoll(s)")
+                if scene_objs:
+                    parts.append(f"{scene_objs} NPC/prop(s)")
+                if fx_cues or tracer_cues:
+                    parts.append(f"{fx_cues + tracer_cues} FX/tracer(s)")
                 cam_note = "camera path" if camera_source == "campath" else "live F9 camera"
-                scene_note = f" + {scene_objs} map object(s)" if scene_objs else ""
+                summary_txt = " + ".join(parts) + f" + {cam_note}"
                 msg = (
-                    f"Lifted {heroes} hero(es){scene_note} + {cam_note}: {saved.name}"
+                    f"Lifted {summary_txt}: {saved.name}"
                     if saved
-                    else f"Lifted {heroes} hero(es){scene_note} + {cam_note} to Stage."
+                    else f"Lifted {summary_txt} to Stage."
                 )
                 return ("ok", proj, saved, msg)
             except Exception as exc:  # noqa: BLE001
@@ -5468,6 +5484,8 @@ def _dispatch(app, event, bridge, *, publish):
                     "render_queue_skip_job", "render_queue_retry_job",
                     "render_queue_cancel_all"):
         _dispatch_render_queue_action(app, action, event, bridge, publish)
+    elif action == "film_strip_action":
+        _dispatch_film_strip_action(app, event, bridge, publish)
     elif action == "set_optical_still_config":
         _dispatch_optical_still_action(app, event, bridge, publish)
     elif action == "object_picker_open":
@@ -7146,6 +7164,253 @@ def _dispatch_render_queue_action(app, action: str, event: dict, bridge, publish
     from . import editor_publication
     editor_publication.publish_render_queue(app, bridge=bridge, force=True)
     publish()
+
+
+def _dispatch_film_strip_action(app, event, bridge, publish):
+    """Dispatch Drop 5 (C4-5/C4-6) Multi-Shot .dlyfilm Strip & 4-Way Hot Switcher actions."""
+    from . import editor_publication, film as film_mod, film_export, film_wire as fwire
+    from .render_queue import RenderQueueEngine, default_desktop_queue_dir
+    from .video_export import safe_stem
+    from pathlib import Path
+    import secrets
+
+    op = int(round(float(event.get("value", 0.0) or 0.0)))
+    pose = event.get("pose") or ()
+    shot_hash = int(round(float(pose[0]))) & 0xFFFFFFFF if len(pose) > 0 else 0
+
+    film_obj = getattr(app, "active_film", None)
+    if film_obj is None:
+        film_obj = film_mod.Film(name="Untitled Film")
+        app.active_film = film_obj
+        app.active_film_path = None
+
+    def _find_shot_by_hash(target_hash: int):
+        for sh in film_obj.shots:
+            if fwire.shot_hash32(sh.shot_id) == target_hash:
+                return sh
+        return None
+
+    def _sync_film():
+        base_dir = Path(app.active_film_path).parent if getattr(app, "active_film_path", None) else None
+        staged_custom = getattr(getattr(app.controller, "_session", None), "custom_map", None) or {}
+        staged_map = staged_custom.get("map_name") if isinstance(staged_custom, dict) else None
+        try:
+            app._film_preflight_report = film_mod.preflight_film(
+                film_obj, base_dir=base_dir, staged_custom_map=staged_map
+            )
+        except Exception:
+            app._film_preflight_report = None
+        panel = getattr(app, "film_strip_panel", None)
+        if panel is not None and hasattr(panel, "set_film"):
+            try:
+                panel.set_film(
+                    film_obj,
+                    film_path=getattr(app, "active_film_path", None),
+                    active_shot_id=getattr(app, "_active_film_shot_id", None),
+                    dirty=bool(getattr(app, "_film_dirty", False)),
+                    emit=False,
+                )
+            except Exception:
+                pass
+        editor_publication.publish_film_strip(app, bridge=bridge, force=True)
+        publish()
+
+    if op == 0:  # add_current
+        proj = getattr(app, "project", None)
+        if proj is None:
+            app.status_text.set("No active shot to add to film sequence.")
+            _sync_film()
+            return
+        shot_path = getattr(app, "file_path", None)
+        if shot_path is None or not Path(shot_path).is_file():
+            fdir = default_desktop_queue_dir() / "film_shots"
+            fdir.mkdir(parents=True, exist_ok=True)
+            stem = safe_stem(getattr(proj, "name", "") or "shot")
+            shot_path = fdir / f"{stem}_{secrets.token_hex(3)}.dolly.json"
+            proj.save(shot_path)
+        ctrl = getattr(app, "controller", None)
+        stage_map = getattr(ctrl, "_stage_map", None) if ctrl is not None else None
+        demo_path = str(getattr(ctrl, "_demo", "") or "") if (ctrl is not None and not stage_map) else ""
+        try:
+            shot = film_mod.film_shot_from_project(
+                proj,
+                shot_path,
+                demo_path=demo_path or None,
+                stage_map=stage_map,
+            )
+            added_shot = film_mod.add_shot(film_obj, shot)
+            app.active_film = film_obj
+            app._active_film_shot_id = added_shot.shot_id
+            app._film_dirty = True
+            app._film_status_line = f"Added {added_shot.label}"
+            app.status_text.set(f"Added '{added_shot.label}' to film ({len(film_obj.shots)} shots).")
+        except ValueError as exc:
+            app._film_status_line = "Add shot failed"
+            app.status_text.set(f"Could not add shot to film: {exc}")
+        _sync_film()
+        return
+
+    if op == 1:  # jump_shot (4-way hot switch!)
+        target = _find_shot_by_hash(shot_hash)
+        if target is None:
+            app.status_text.set("Film shot not found.")
+            _sync_film()
+            return
+        app._film_switching = True
+        app._film_status_line = f"Switching to {target.label}..."
+        app.status_text.set(f"Hot-switching to {target.mode.title()} shot '{target.label}'...")
+        editor_publication.publish_film_strip(app, bridge=bridge, force=True)
+        publish()
+
+        def _run_jump():
+            try:
+                from .path import Project
+                base_dir = Path(app.active_film_path).parent if getattr(app, "active_film_path", None) else None
+                shot_p = film_mod.resolve_film_asset_path(target.shot_path, base_dir=base_dir, field_name="shot_path")
+                demo_p = (
+                    film_mod.resolve_film_asset_path(target.demo_path, base_dir=base_dir, field_name="demo_path")
+                    if target.demo_path
+                    else None
+                )
+                app.controller.switch_session_for_shot(
+                    target.mode,
+                    demo_path=demo_p,
+                    stage_map=target.stage_map or "dl_midtown",
+                )
+                loaded = Project.load(shot_p)
+                return ("ok", loaded, shot_p, target)
+            except Exception as exc:  # noqa: BLE001
+                return ("err", str(exc), None, target)
+
+        def _finish_jump(outcome=None):
+            app._film_switching = False
+            if isinstance(outcome, tuple) and outcome and outcome[0] == "ok":
+                proj_obj, shot_p, tgt = outcome[1], outcome[2], outcome[3]
+                if callable(getattr(app, "_adopt_loaded_project", None)):
+                    app._adopt_loaded_project(proj_obj, shot_p)
+                else:
+                    app.project = proj_obj
+                    app.file_path = shot_p
+                app._active_film_shot_id = tgt.shot_id
+                app._film_status_line = f"Active: {tgt.label}"
+                app.status_text.set(f"Switched to '{tgt.label}'.")
+            else:
+                err = outcome[1] if isinstance(outcome, tuple) and len(outcome) > 1 else "Switch failed."
+                app._film_status_line = "Switch failed"
+                app.status_text.set(f"Film hot-switch failed: {err}")
+            _sync_film()
+
+        _native_operation(app, f"Switching to {target.label}", _run_jump, bridge, complete=_finish_jump)
+        return
+
+    if op == 2:  # move_shot
+        target = _find_shot_by_hash(shot_hash)
+        delta = int(round(float(pose[1]))) if len(pose) > 1 else 0
+        if target is not None and delta:
+            if film_mod.move_shot(film_obj, target.shot_id, delta):
+                app._film_dirty = True
+                app.status_text.set(f"Moved '{target.label}'.")
+        _sync_film()
+        return
+
+    if op == 3:  # cycle_transition
+        target = _find_shot_by_hash(shot_hash)
+        tr_code = int(round(float(pose[1]))) if len(pose) > 1 else 0
+        tr_dur = float(pose[2]) if len(pose) > 2 else 0.4
+        if target is not None and 0 <= tr_code < len(film_mod.VALID_TRANSITIONS):
+            tr_name = film_mod.VALID_TRANSITIONS[tr_code]
+            try:
+                shot_idx = next(i for i, sh in enumerate(film_obj.shots) if sh.shot_id == target.shot_id)
+                prev_sh = film_obj.shots[shot_idx - 1] if shot_idx > 0 else None
+                clamped_dur = (
+                    0.0
+                    if tr_name == "cut" or prev_sh is None
+                    else film_mod.clamp_transition_duration_s(prev_sh, target, tr_dur)
+                )
+                if tr_name != "cut" and clamped_dur <= 0.0:
+                    tr_name = "cut"
+                film_mod.update_shot(
+                    film_obj,
+                    target.shot_id,
+                    transition_in=tr_name,
+                    transition_duration_s=clamped_dur,
+                )
+                app._film_dirty = True
+                app.status_text.set(f"Set transition before '{target.label}' to {tr_name}.")
+            except (StopIteration, ValueError) as exc:
+                app.status_text.set(f"Could not set transition: {exc}")
+        _sync_film()
+        return
+
+    if op == 4:  # remove_shot
+        target = _find_shot_by_hash(shot_hash)
+        if target is not None:
+            if film_mod.remove_shot(film_obj, target.shot_id):
+                app._film_dirty = True
+                app.status_text.set(f"Removed '{target.label}' from film.")
+        _sync_film()
+        return
+
+    if op == 5:  # queue_stitch
+        out_raw = app.video_path.get().strip() if hasattr(app, "video_path") else ""
+        out_dir = Path(out_raw).parent if out_raw else default_desktop_queue_dir()
+        out_path = out_dir / f"{safe_stem(film_obj.name or 'film')}_stitched.mp4"
+        engine = getattr(app, "render_queue_engine", None)
+        if engine is None:
+            qdir = default_desktop_queue_dir()
+            engine = RenderQueueEngine([], state_path=qdir / "desktop_queue.state.json")
+            app.render_queue_engine = engine
+        staged_custom = getattr(getattr(app.controller, "_session", None), "custom_map", None) or {}
+        staged_map = staged_custom.get("map_name") if isinstance(staged_custom, dict) else None
+        base_dir = Path(app.active_film_path).parent if getattr(app, "active_film_path", None) else None
+        try:
+            added = engine.enqueue_film(
+                film_obj,
+                output_path=out_path,
+                film_path=getattr(app, "active_film_path", None),
+                base_dir=base_dir,
+                staged_custom_map=staged_map,
+            )
+            if callable(getattr(app, "_refresh_render_queue_ui", None)):
+                app._refresh_render_queue_ui()
+            editor_publication.publish_render_queue(app, bridge=bridge, force=True)
+            app._film_status_line = f"Queued {len(added)} jobs"
+            app.status_text.set(f"Queued {len(added) - 1} shot(s) + stitch -> {out_path.name}.")
+        except Exception as exc:  # noqa: BLE001
+            app.status_text.set(f"Queue film failed: {exc}")
+        _sync_film()
+        return
+
+    if op == 6:  # export_nle (.otio / .edl)
+        out_raw = app.video_path.get().strip() if hasattr(app, "video_path") else ""
+        out_dir = Path(out_raw).parent if out_raw else default_desktop_queue_dir()
+        out_dir.mkdir(parents=True, exist_ok=True)
+        stem = safe_stem(film_obj.name or "film")
+        clips_dir = out_dir / f"{stem}_stitched_clips"
+        clips = [
+            clips_dir / f"{idx:03d}_{safe_stem(sh.shot_id)}.mp4"
+            for idx, sh in enumerate(film_obj.enabled_shots(), 1)
+        ]
+        try:
+            otio_p = film_export.export_otio(film_obj, clips, out_dir / f"{stem}.otio")
+            edl_p = film_export.export_edl(film_obj, clips, out_dir / f"{stem}.edl")
+            app._film_status_line = f"Exported {otio_p.name} & {edl_p.name}"
+            app.status_text.set(f"Exported NLE timelines: {otio_p.name} and {edl_p.name}.")
+        except Exception as exc:  # noqa: BLE001
+            app.status_text.set(f"NLE export failed: {exc}")
+        _sync_film()
+        return
+
+    if op == 7:  # toggle_enabled
+        target = _find_shot_by_hash(shot_hash)
+        if target is not None:
+            try:
+                film_mod.update_shot(film_obj, target.shot_id, enabled=not target.enabled)
+                app._film_dirty = True
+            except ValueError as exc:
+                app.status_text.set(f"Could not toggle shot: {exc}")
+        _sync_film()
+        return
 
 
 def _dispatch_optical_still_action(app, event: dict, bridge, publish) -> None:

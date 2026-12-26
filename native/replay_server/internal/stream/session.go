@@ -449,7 +449,7 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 		return rep
 	}
 	switch req.Op {
-	case ipc.OpStatus, ipc.OpOpen, ipc.OpClose, ipc.OpFxList:
+	case ipc.OpStatus, ipc.OpOpen, ipc.OpClose, ipc.OpFxList, ipc.OpLiftFxSpan:
 	default:
 		if !s.fresh(req) {
 			rep.Stale = true
@@ -586,6 +586,25 @@ func (s *Session) Handle(req *ipc.Request, info any) *ipc.Reply {
 			tick = min(*req.ReplayTick, s.ix.LastTick)
 		}
 		rep.Fx = s.fxListLocked(tick)
+	case ipc.OpLiftFxSpan:
+		startTick := s.handedReplay()
+		if req.StartTick != nil {
+			startTick = min(*req.StartTick, s.ix.LastTick)
+		}
+		endTick := min(startTick+192, s.ix.LastTick)
+		if req.EndTick != nil {
+			endTick = min(*req.EndTick, s.ix.LastTick)
+		}
+		tickRate := 64.0
+		if s.ix.Signon != nil && s.ix.Signon.Schema != nil && s.ix.Signon.Schema.TickInterval > 0 {
+			tickRate = 1.0 / float64(s.ix.Signon.Schema.TickInterval)
+		}
+		rep.LiftFx = s.ix.Particles.LiftSpan(
+			startTick, endTick,
+			s.names, s.live.FxFilter(),
+			s.ix.FireBullets, tickRate,
+			int(req.MaxParticles), int(req.MaxTracers),
+		)
 	case ipc.OpSetExport:
 		enabled := req.Enabled != nil && *req.Enabled
 		s.export = enabled

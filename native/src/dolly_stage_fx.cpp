@@ -47,7 +47,7 @@ bool size_control(const SizeSpec& spec, const Cue& cue, float out[3]) noexcept {
 }
 
 const Cue* Config::find(std::uint32_t id) const noexcept {
-    const std::uint32_t n = std::min<std::uint32_t>(count, std::uint32_t(kMaxCues));
+    const std::uint32_t n = std::min<std::uint32_t>(count, std::uint32_t(kMaxCuesTotal));
     for (std::uint32_t i = 0; i < n; ++i)
         if (cues[i].id == id)
             return &cues[i];
@@ -155,6 +155,95 @@ bool encode(const Config& config, std::uint32_t sequence, WireBlock& out) noexce
     return true;
 }
 
+bool decode_ext(const ExtWireBlock& block, ExtConfig& out) noexcept {
+    if (std::memcmp(block.magic, kExtWireMagic, 8) != 0 || block.abi != kExtWireAbi ||
+        block.flags != 0 || block.count > kExtMaxCues || (block.sequence & 1u))
+        return false;
+    ExtConfig parsed{};
+    parsed.sequence = block.sequence;
+    parsed.count = block.count;
+    for (std::uint32_t i = 0; i < block.count; ++i) {
+        const WireCue& wire = block.cues[i];
+        if (!wire.id || (wire.flags & ~kCueTrackMask) != 0 || wire.anchor >= kAnchorCount ||
+            (wire.uid == 0 && wire.anchor != 0) || !valid_path(wire.path))
+            return false;
+        for (std::uint32_t j = 0; j < i; ++j)
+            if (block.cues[j].id == wire.id)
+                return false;
+        if (!within(wire.start, 0.0f, kStartMax) ||
+            !within(wire.duration, kDurationMin, kDurationMax) ||
+            !within(wire.scale, kScaleMin, kScaleMax) || !within(wire.cp1_radius, 0.0f, kCp1Max))
+            return false;
+        const float limit = wire.uid ? kOffsetLimit : kPositionLimit;
+        for (int axis = 0; axis < 3; ++axis)
+            if (!within(wire.position[axis], -limit, limit) ||
+                !within(wire.angles[axis], -kAngleLimit, kAngleLimit))
+                return false;
+        Cue& cue = parsed.cues[i];
+        cue.id = wire.id;
+        cue.uid = wire.uid;
+        cue.anchor = Anchor(wire.anchor);
+        cue.track = std::uint8_t((wire.flags & kCueTrackMask) >> kCueTrackShift);
+        cue.start = wire.start;
+        cue.duration = wire.duration;
+        for (int axis = 0; axis < 3; ++axis) {
+            cue.position[axis] = wire.position[axis];
+            cue.angles[axis] = wire.angles[axis];
+        }
+        cue.scale = wire.scale;
+        cue.cp1_radius = wire.cp1_radius;
+        std::memcpy(cue.path, wire.path, kPathBytes);
+        cue.path[kPathBytes - 1] = '\0';
+    }
+    out = parsed;
+    return true;
+}
+
+bool encode_ext(const ExtConfig& config, std::uint32_t sequence, ExtWireBlock& out) noexcept {
+    if (config.count > kExtMaxCues)
+        return false;
+    ExtWireBlock block{};
+    std::memcpy(block.magic, kExtWireMagic, 8);
+    block.sequence = sequence;
+    block.abi = kExtWireAbi;
+    block.count = config.count;
+    for (std::uint32_t i = 0; i < config.count; ++i) {
+        const Cue& cue = config.cues[i];
+        WireCue& wire = block.cues[i];
+        wire.id = cue.id;
+        wire.uid = cue.uid;
+        wire.anchor = std::uint32_t(cue.anchor);
+        wire.flags = (std::uint32_t(cue.track) & 0x7u) << kCueTrackShift;
+        wire.start = cue.start;
+        wire.duration = cue.duration;
+        for (int axis = 0; axis < 3; ++axis) {
+            wire.position[axis] = cue.position[axis];
+            wire.angles[axis] = cue.angles[axis];
+        }
+        wire.scale = cue.scale;
+        wire.cp1_radius = cue.cp1_radius;
+        std::memcpy(wire.path, cue.path, kPathBytes);
+        wire.path[kPathBytes - 1] = '\0';
+    }
+    ExtConfig check{};
+    if (!decode_ext(block, check))
+        return false;
+    out = block;
+    return true;
+}
+
+void merge_ext(Config& base, const ExtConfig& ext) noexcept {
+    if (base.count > kMaxCuesTotal)
+        base.count = std::uint32_t(kMaxCuesTotal);
+    const std::uint32_t ext_n = std::min<std::uint32_t>(ext.count, std::uint32_t(kExtMaxCues));
+    for (std::uint32_t i = 0; i < ext_n && base.count < kMaxCuesTotal; ++i) {
+        const Cue& cue = ext.cues[i];
+        if (!cue.id || base.find(cue.id) != nullptr)
+            continue;
+        base.cues[base.count++] = cue;
+    }
+}
+
 std::uint32_t active_mask(const Config& config, double t) noexcept {
     if (!std::isfinite(t))
         return 0;
@@ -166,9 +255,20 @@ std::uint32_t active_mask(const Config& config, double t) noexcept {
     return mask;
 }
 
+std::bitset<kMaxCuesTotal> active_bits(const Config& config, double t) noexcept {
+    std::bitset<kMaxCuesTotal> bits;
+    if (!std::isfinite(t))
+        return bits;
+    const std::uint32_t n = std::min<std::uint32_t>(config.count, std::uint32_t(kMaxCuesTotal));
+    for (std::uint32_t i = 0; i < n; ++i)
+        if (config.cues[i].live(t))
+            bits.set(i);
+    return bits;
+}
+
 double content_end(const Config& config) noexcept {
     double end = 0.0;
-    const std::uint32_t n = std::min<std::uint32_t>(config.count, std::uint32_t(kMaxCues));
+    const std::uint32_t n = std::min<std::uint32_t>(config.count, std::uint32_t(kMaxCuesTotal));
     for (std::uint32_t i = 0; i < n; ++i)
         end = std::max(end, config.cues[i].end());
     return end;
@@ -334,7 +434,7 @@ bool valid_action(unsigned kind, double value, const double pose[7]) noexcept {
                 return false;
         return true;
     }
-    if (kind != 1 || !whole(value, 0, kMaxCues - 1))
+    if (kind != 1 || !whole(value, 0, kMaxCuesTotal - 1))
         return false;
     auto zero_from = [&](int first) {
         for (int i = first; i < 7; ++i)
@@ -620,15 +720,15 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
     }
     last_time_ = t;
     have_time_ = true;
-    const std::uint32_t n = std::min<std::uint32_t>(config->count, std::uint32_t(kMaxCues));
-    SizeSpec specs[kMaxCues]{};
-    SpecState states[kMaxCues]{};
+    const std::uint32_t n = std::min<std::uint32_t>(config->count, std::uint32_t(kMaxCuesTotal));
+    SizeSpec specs[kMaxCuesTotal]{};
+    SpecState states[kMaxCuesTotal]{};
     for (std::uint32_t i = 0; i < n; ++i)
         states[i] = lookup ? lookup(lookup_context, config->cues[i].path, specs[i])
                            : SpecState::Failed;
     if (seeking)
         return;
-    const std::uint32_t mask = active_mask(*config, t);
+    const std::bitset<kMaxCuesTotal> mask = active_bits(*config, t);
     for (Slot& slot : slots_) {
         if (!slot.used)
             continue;
@@ -639,7 +739,7 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
         const bool resized = now && slot.sized &&
                              (now->scale != slot.cue.scale ||
                               now->cp1_radius != slot.cue.cp1_radius);
-        if (!now || !now->same_identity(slot.cue) || !(mask & (1u << index)) || resized) {
+        if (!now || !now->same_identity(slot.cue) || !mask.test(index) || resized) {
             const bool natural_end =
                 now && now->same_identity(slot.cue) && t >= now->end() && !resized;
             release(backend, slot, natural_end);
@@ -648,7 +748,7 @@ void Reconciler::frame(Backend& backend, const Config* config, double t, bool ac
         }
     }
     for (std::uint32_t i = 0; i < n; ++i) {
-        if (!(mask & (1u << i)))
+        if (!mask.test(i))
             continue;
         const Cue& cue = config->cues[i];
         float size[3]{};

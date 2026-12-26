@@ -169,6 +169,7 @@ class ExportActions:
     export_loop_range_changed: Callable[..., object] | None = None
     output_template_changed: Callable[..., object] | None = None
     render_queue_actions: object | None = None
+    film_strip_callbacks: object | None = None
 
 
 class ExportPage:
@@ -182,6 +183,15 @@ class ExportPage:
         self._build_recording(main, state, commands)
         self._build_video_export(main, state, commands)
         self.screenshot_card = main.add_card("Screenshot (High-Res Still)", info=SCREENSHOT_INFO)
+        self.film_strip_panel = None
+        if commands.film_strip_callbacks is not None:
+            from ..film_gui import FilmStripPanel
+            fcard = main.add_card(
+                "Film Sequence (.dlyfilm)",
+                info="Sequence Replay and Stage shots, 4-way hot-switch without relaunching, and stitch into one MP4 + .otio/.edl.",
+            )
+            self.film_strip_panel = FilmStripPanel(fcard.host, callbacks=commands.film_strip_callbacks)
+            fcard.block(self.film_strip_panel, top=8, height=360)
         self.render_queue_card = None
         if commands.render_queue_actions is not None:
             from .render_queue_ui import RenderQueueCard

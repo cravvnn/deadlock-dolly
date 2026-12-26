@@ -59,7 +59,7 @@ CONTROL_BYTES = 2 * 1024 * 1024
 # filter (DLYFXF01) a 16 KiB page (whose unused tail holds DLYDWS01), the
 # Stage FX multi-CP animation page (DLYFX002) a 16 KiB page, and the Stage
 # Constraints page (DLYCON01) a 16 KiB page last; no existing offsets move.
-MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384 + 8192 + 4096 + 32768
+MAPPING_BYTES = CONTROL_BYTES + 24576 + 4096 + 32768 + 32768 + 12288 + 65536 + 8192 + 4096 + 16384 + 16384 + 16384 + 8192 + 4096 + 32768 + 8192 + 16384
 PAYLOAD_OFFSET = 1024
 MAX_PAYLOAD_BYTES = CONTROL_BYTES - PAYLOAD_OFFSET
 CONTROL = struct.Struct("<8s6IQ2I2d512s")
@@ -1385,16 +1385,25 @@ class NativeBridge(MediaTransport):
                     self._scene_anim_packed = None
                     cache.pop("anim", None)
 
-            # Its Stage FX cues follow in the same page's tail (DLYFX001), so
-            # a publication never leaves the game with another shot's cues.
+            # Its Stage FX cues follow in the same page's tail (DLYFX001), plus
+            # additive overflow cues 32..95 in DLYFX003 and CP0-CP3 curves in DLYFX002.
             cues = (anim or {}).get("fx", []) if isinstance(anim, dict) or anim is None else None
             fx_entry = cache.get("fx")
             has_cp_page = len(self._mapping) >= stage_fx.CP_OFFSET + stage_fx.CP_BLOCK_BYTES
+            has_ext_page = (
+                hasattr(stage_fx, "EXT_OFFSET")
+                and hasattr(stage_fx, "pack_ext")
+                and len(self._mapping) >= stage_fx.EXT_OFFSET + stage_fx.EXT_BLOCK_BYTES
+            )
             if cues is not None and fx_entry is not None and fx_entry[0] == cues:
                 if not skip_unchanged:
                     fx_bytes, cp_bytes = fx_entry[1], fx_entry[2]
+                    ext_bytes = fx_entry[3] if len(fx_entry) > 3 else None
                     self._publish_block(stage_fx.FX_OFFSET, "_editor_stage_fx_sequence",
                                         lambda _odd: fx_bytes)
+                    if has_ext_page and ext_bytes is not None:
+                        self._publish_block(stage_fx.EXT_OFFSET, "_editor_stage_fx_ext_sequence",
+                                            lambda _odd: ext_bytes)
                     if has_cp_page and cp_bytes is not None:
                         self._publish_block(stage_fx.CP_OFFSET, "_editor_stage_fx_cp_sequence",
                                             lambda _odd: cp_bytes)
@@ -1402,6 +1411,7 @@ class NativeBridge(MediaTransport):
                 cues_arg = (anim or {}).get("fx", [])
                 fx_box: list[bytes] = []
                 cp_box: list[bytes] = []
+                ext_box: list[bytes] = []
 
                 def _pack_fx(odd):
                     data = stage_fx.pack(odd, cues_arg)
@@ -1409,6 +1419,13 @@ class NativeBridge(MediaTransport):
                     return data
 
                 self._publish_block(stage_fx.FX_OFFSET, "_editor_stage_fx_sequence", _pack_fx)
+                if has_ext_page:
+                    def _pack_ext(odd):
+                        data = stage_fx.pack_ext(odd, cues_arg)
+                        ext_box.append(data)
+                        return data
+
+                    self._publish_block(stage_fx.EXT_OFFSET, "_editor_stage_fx_ext_sequence", _pack_ext)
                 if has_cp_page:
                     def _pack_cp(odd):
                         data = stage_fx.pack_cp(odd, cues_arg)
@@ -1417,7 +1434,12 @@ class NativeBridge(MediaTransport):
 
                     self._publish_block(stage_fx.CP_OFFSET, "_editor_stage_fx_cp_sequence", _pack_cp)
                 if cues is not None and fx_box:
-                    cache["fx"] = (clone_plain(cues), fx_box[0], cp_box[0] if cp_box else None)
+                    cache["fx"] = (
+                        clone_plain(cues),
+                        fx_box[0],
+                        cp_box[0] if cp_box else None,
+                        ext_box[0] if ext_box else None,
+                    )
                 else:
                     cache.pop("fx", None)
 
@@ -1483,8 +1505,7 @@ class NativeBridge(MediaTransport):
 
     def configure_stage_fx(self, fx_cues):
         """Optional Stage FX block (DLYFX001) in the Anim page's tail plus the
-        additive DLYFX002 multi-CP animation page: the timeline's stock particle
-        cues and CP0-CP3 curves for the native spawner and the dock."""
+        additive DLYFX003 overflow cue page (32..95) and DLYFX002 multi-CP page."""
         from . import stage_fx
         cues = stage_fx.validate(fx_cues)
         with self._lock:
@@ -1492,6 +1513,11 @@ class NativeBridge(MediaTransport):
             self._sandbox_block_cache.pop("fx", None)
             self._publish_block(stage_fx.FX_OFFSET, "_editor_stage_fx_sequence",
                                 lambda odd: stage_fx.pack(odd, cues))
+            if (hasattr(stage_fx, "EXT_OFFSET")
+                    and hasattr(stage_fx, "pack_ext")
+                    and len(self._mapping) >= stage_fx.EXT_OFFSET + stage_fx.EXT_BLOCK_BYTES):
+                self._publish_block(stage_fx.EXT_OFFSET, "_editor_stage_fx_ext_sequence",
+                                    lambda odd: stage_fx.pack_ext(odd, cues))
             if len(self._mapping) >= stage_fx.CP_OFFSET + stage_fx.CP_BLOCK_BYTES:
                 self._publish_block(stage_fx.CP_OFFSET, "_editor_stage_fx_cp_sequence",
                                     lambda odd: stage_fx.pack_cp(odd, cues))
@@ -1639,6 +1665,17 @@ class NativeBridge(MediaTransport):
             return self._publish_block(
                 qwire.WIRE_OFFSET, "_render_queue_sequence",
                 lambda odd: qwire.pack_queue_snapshot(snapshot, sequence=odd))
+
+    def configure_film_strip(self, snapshot):
+        """Publish DLYFLM01 (Drop 5 C4-5/C4-6 Multi-Shot Film Strip snapshot)."""
+        from . import film_wire as fwire
+        with self._lock:
+            self._check_open()
+            if len(self._mapping) < fwire.WIRE_OFFSET + fwire.WIRE_SIZE:
+                return 0
+            return self._publish_block(
+                fwire.WIRE_OFFSET, "_film_strip_sequence",
+                lambda odd: fwire.pack_film_snapshot(snapshot, sequence=odd))
 
     def configure_fx_filter(self, items, fx, *, available=True, stage=False, revision=0, tick=0,
                             key=0):

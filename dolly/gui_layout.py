@@ -454,7 +454,7 @@ def build_export(app):
         format_choices=tuple(label for _key, label in CONTAINER_CHOICES),
         bitrate_choices=tuple(BITRATE_PRESETS),
     )
-    from . import render_queue_gui
+    from . import render_queue_gui, film_gui
     commands = ExportActions(
         browse_ffmpeg=app._browse_ffmpeg,
         browse_players_scratch=app._browse_players_scratch,
@@ -474,9 +474,11 @@ def build_export(app):
         export_loop_range_changed=getattr(app, "_export_loop_range_changed", None),
         output_template_changed=getattr(app, "_output_template_changed", None),
         render_queue_actions=render_queue_gui.build_render_queue_actions(app),
+        film_strip_callbacks=_build_desktop_film_strip_callbacks(app),
     )
     view = ExportPage(app.export_tab, state, commands)
     app.export_view = view
+    app.film_strip_panel = getattr(view, "film_strip_panel", None)
     app.render_queue_card = getattr(view, "render_queue_card", None)
     from . import screenshot_ui
     screenshot_ui.build(app, card=view.screenshot_card)
@@ -535,3 +537,98 @@ def build_export(app):
         app.blender_export_button = view.blender_export_button
         app.blender_cancel_button = view.blender_cancel_button
         app.blender_status_text = view.blender_status_text
+
+
+def _build_desktop_film_strip_callbacks(app):
+    """Connect desktop ExportPage's FilmStripPanel to 4-way hot switcher, Render Queue, and DLYFLM01."""
+    from pathlib import Path
+    import secrets
+    from . import editor_publication, film as film_mod, film_gui
+    from .render_queue import RenderQueueEngine, default_desktop_queue_dir
+    from .video_export import safe_stem
+
+    def _on_add_current(film_obj):
+        proj = getattr(app, "project", None)
+        if proj is None:
+            return None
+        shot_path = getattr(app, "file_path", None)
+        if shot_path is None or not Path(shot_path).is_file():
+            fdir = default_desktop_queue_dir() / "film_shots"
+            fdir.mkdir(parents=True, exist_ok=True)
+            stem = safe_stem(getattr(proj, "name", "") or "shot")
+            shot_path = fdir / f"{stem}_{secrets.token_hex(3)}.dolly.json"
+            proj.save(shot_path)
+        ctrl = getattr(app, "controller", None)
+        stage_map = getattr(ctrl, "_stage_map", None) if ctrl is not None else None
+        demo_path = str(getattr(ctrl, "_demo", "") or "") if (ctrl is not None and not stage_map) else ""
+        return film_mod.film_shot_from_project(
+            proj, shot_path, demo_path=demo_path or None, stage_map=stage_map
+        )
+
+    def _on_jump_to_shot(shot):
+        from . import editor_dispatch, film_wire as fwire
+        ctrl = getattr(app, "controller", None)
+        bridge = ctrl._native_bridge() if (ctrl is not None and callable(getattr(ctrl, "_native_bridge", None))) else None
+        publish_fn = getattr(app, "_publish_editor_state", None)
+        if not callable(publish_fn):
+            publish_fn = lambda: None
+        editor_dispatch._dispatch_film_strip_action(
+            app,
+            {
+                "action": "film_strip_action",
+                "value": 1.0,
+                "pose": [float(fwire.shot_hash32(shot.shot_id)), 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            },
+            bridge,
+            publish_fn,
+        )
+
+    def _on_queue_and_stitch(film_obj, film_path):
+        out_raw = app.video_path.get().strip() if hasattr(app, "video_path") else ""
+        out_dir = Path(out_raw).parent if out_raw else default_desktop_queue_dir()
+        out_path = out_dir / f"{safe_stem(film_obj.name or 'film')}_stitched.mp4"
+        engine = getattr(app, "render_queue_engine", None)
+        if engine is None:
+            qdir = default_desktop_queue_dir()
+            engine = RenderQueueEngine([], state_path=qdir / "desktop_queue.state.json")
+            app.render_queue_engine = engine
+        staged_custom = getattr(getattr(app.controller, "_session", None), "custom_map", None) or {}
+        staged_map = staged_custom.get("map_name") if isinstance(staged_custom, dict) else None
+        base_dir = Path(film_path).parent if film_path else None
+        added = engine.enqueue_film(
+            film_obj,
+            output_path=out_path,
+            film_path=film_path,
+            base_dir=base_dir,
+            staged_custom_map=staged_map,
+        )
+        if callable(getattr(app, "_refresh_render_queue_ui", None)):
+            app._refresh_render_queue_ui()
+        if callable(getattr(app, "_queue_start_runner", None)):
+            app._queue_start_runner()
+        try:
+            bridge = app.controller._native_bridge() if hasattr(app, "controller") else None
+            editor_publication.publish_render_queue(app, bridge=bridge, force=True)
+        except Exception:
+            pass
+        if hasattr(app, "status_text"):
+            app.status_text.set(f"Queued {len(added) - 1} shot(s) + stitch -> {out_path.name}.")
+
+    def _on_film_changed(film_obj, film_path, preflight_report):
+        app.active_film = film_obj
+        app.active_film_path = film_path
+        app._film_preflight_report = preflight_report
+        panel = getattr(app, "film_strip_panel", None)
+        app._film_dirty = bool(getattr(panel, "dirty", True))
+        try:
+            bridge = app.controller._native_bridge() if hasattr(app, "controller") else None
+            editor_publication.publish_film_strip(app, bridge=bridge, force=True)
+        except Exception:
+            pass
+
+    return film_gui.FilmStripCallbacks(
+        on_add_current_shot=_on_add_current,
+        on_jump_to_shot=_on_jump_to_shot,
+        on_queue_and_stitch=_on_queue_and_stitch,
+        on_film_changed=_on_film_changed,
+    )

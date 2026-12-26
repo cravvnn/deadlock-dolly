@@ -922,19 +922,31 @@ struct DemoState {
 // callback only acquires a try-lock and performs bounded read_memory calls
 // into preallocated slots (zero allocations, zero new engine hooks).
 struct ActiveSceneEntity {
+    bool active = false;
     attach_runtime::SceneEntity entity{};
     attach_runtime::Cache skel_cache{};
     bool has_skeleton = false;
 };
 
+struct ActiveRagdollSlot {
+    bool active = false;
+    attach_runtime::SceneEntity entity{};
+    attach_runtime::Cache skel_cache{};
+};
+
 struct ActiveReplayLift {
+    static constexpr std::size_t kMaxRagdollSlots = 16;
     replay_lift::ReplayLiftCapture capture;
     attach_runtime::Offsets schema{};
     std::vector<attach_runtime::Cache> caches;
     std::vector<ActiveSceneEntity> scene_caches;
+    std::array<ActiveRagdollSlot, kMaxRagdollSlots> ragdoll_slots{};
+    std::size_t scene_active_count = 0;
     double next_sample_time = -1.0;
     double started_wall = 0.0;
     double last_sample_wall = 0.0;
+    double last_rediscover_wall = 0.0;
+    double timeout_wall_s = 22.0;
     std::size_t samples_taken = 0;
     bool complete = false;
 };
@@ -1013,41 +1025,116 @@ static void sample_replay_lift_view(const DemoState& demo, bool demo_ok, bool st
             continue;
         AttachSample check{};
         const char* err = nullptr;
-        if (!attach_runtime::sample(session->schema, cache, seg, check, err))
-            continue;
+        bool pawn_ok = attach_runtime::sample(session->schema, cache, seg, check, err);
         auto& frame = track.frames[track.frame_count];
-        const std::uint32_t copy_count = static_cast<std::uint32_t>(
-            std::min<std::size_t>(cache.bone_count, frame.transforms.size()));
-        float origin[3]{};
-        float angles[3]{};
-        if (copy_count == 0 ||
-            !read_memory(cache.bone_array, frame.transforms.data(),
-                         std::size_t(copy_count) * sizeof(replay_lift::RawBoneTransform)) ||
-            !read_memory(cache.node + session->schema.origin, origin, sizeof(origin)) ||
-            !read_memory(cache.node + session->schema.angles, angles, sizeof(angles)) ||
-            !attach_runtime::sample(session->schema, cache, seg, check, err)) {
-            continue;
+        bool sampled = false;
+        if (pawn_ok) {
+            const std::uint32_t copy_count = static_cast<std::uint32_t>(
+                std::min<std::size_t>(cache.bone_count, frame.transforms.size()));
+            float origin[3]{};
+            float angles[3]{};
+            if (copy_count > 0 &&
+                read_memory(cache.bone_array, frame.transforms.data(),
+                            std::size_t(copy_count) * sizeof(replay_lift::RawBoneTransform)) &&
+                read_memory(cache.node + session->schema.origin, origin, sizeof(origin)) &&
+                read_memory(cache.node + session->schema.angles, angles, sizeof(angles)) &&
+                attach_runtime::sample(session->schema, cache, seg, check, err)) {
+                frame.tick = demo.tick;
+                frame.time_s = demo.time;
+                frame.is_ragdoll = false;
+                frame.bone_count = copy_count;
+                for (int i = 0; i < 3; ++i) {
+                    frame.origin[i] = origin[i];
+                    frame.angles[i] = angles[i];
+                    frame.eye_angles[i] = float(check.aim[i]);
+                }
+                sampled = true;
+            }
         }
-        frame.tick = demo.tick;
-        frame.time_s = demo.time;
-        frame.bone_count = copy_count;
-        for (int i = 0; i < 3; ++i) {
-            frame.origin[i] = origin[i];
-            frame.angles[i] = angles[i];
-            frame.eye_angles[i] = float(check.aim[i]);
+        // Hero death->ragdoll handoff: if pawn sampling failed, look for a matched
+        // nearby active ragdoll with the same model_token and sample its live bones
+        // + full 3-axis (pitch, yaw, roll) root transform with is_ragdoll = true.
+        if (!sampled && req.include_ragdolls && track.model_token != 0) {
+            const bool have_prev = track.frame_count > 0;
+            const float prev_org[3] = {
+                have_prev ? track.frames[track.frame_count - 1].origin[0] : 0.0f,
+                have_prev ? track.frames[track.frame_count - 1].origin[1] : 0.0f,
+                have_prev ? track.frames[track.frame_count - 1].origin[2] : 0.0f,
+            };
+            const ActiveRagdollSlot* best_rag = nullptr;
+            float best_d2 = 1e30f;
+            float best_org[3]{};
+            float best_ang[3]{};
+            for (const auto& rag : session->ragdoll_slots) {
+                if (!rag.active || rag.entity.model != track.model_token ||
+                    !rag.skel_cache.bone_ready)
+                    continue;
+                if (!attach_runtime::sample_scene_entity_valid(session->schema, rag.entity))
+                    continue;
+                float rorg[3]{};
+                float rang[3]{};
+                if (!read_memory(rag.entity.node + session->schema.origin, rorg, sizeof(rorg)) ||
+                    !read_memory(rag.entity.node + session->schema.angles, rang, sizeof(rang)))
+                    continue;
+                if (!std::isfinite(rorg[0]) || !std::isfinite(rorg[1]) || !std::isfinite(rorg[2]) ||
+                    !std::isfinite(rang[0]) || !std::isfinite(rang[1]) || !std::isfinite(rang[2]))
+                    continue;
+                float d2 = 0.0f;
+                if (have_prev) {
+                    const float dx = rorg[0] - prev_org[0];
+                    const float dy = rorg[1] - prev_org[1];
+                    const float dz = rorg[2] - prev_org[2];
+                    d2 = dx * dx + dy * dy + dz * dz;
+                    if (d2 > 1200.0f * 1200.0f)
+                        continue;
+                }
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    best_rag = &rag;
+                    for (int i = 0; i < 3; ++i) {
+                        best_org[i] = rorg[i];
+                        best_ang[i] = rang[i];
+                    }
+                }
+            }
+            if (best_rag) {
+                const std::uint32_t copy_count = static_cast<std::uint32_t>(
+                    std::min<std::size_t>(best_rag->skel_cache.bone_count,
+                                          frame.transforms.size()));
+                if (copy_count > 0 &&
+                    attach_runtime::sample_scene_skeleton_valid(best_rag->skel_cache) &&
+                    read_memory(best_rag->skel_cache.bone_array, frame.transforms.data(),
+                                std::size_t(copy_count) * sizeof(replay_lift::RawBoneTransform)) &&
+                    attach_runtime::sample_scene_entity_valid(session->schema, best_rag->entity) &&
+                    attach_runtime::sample_scene_skeleton_valid(best_rag->skel_cache)) {
+                    frame.tick = demo.tick;
+                    frame.time_s = demo.time;
+                    frame.is_ragdoll = true;
+                    frame.bone_count = copy_count;
+                    for (int i = 0; i < 3; ++i) {
+                        frame.origin[i] = best_org[i];
+                        frame.angles[i] = best_ang[i];
+                        frame.eye_angles[i] = best_ang[i];
+                    }
+                    sampled = true;
+                }
+            }
         }
-        ++track.frame_count;
-        any_ok = true;
+        if (sampled) {
+            ++track.frame_count;
+            any_ok = true;
+        }
     }
 
-    // Sample nearby world NPCs / objectives / props (Guardians, Walkers, Patrons, Troopers,
-    // breakables, etc.) into preallocated slots with zero allocations.
+    // Sample nearby world NPCs / objectives / ragdolls / props into preallocated
+    // slots with zero allocations.
     const std::size_t scene_count =
-        std::min(session->scene_caches.size(), session->capture.scene_entities.size());
+        std::min(session->scene_active_count,
+                 std::min(session->scene_caches.size(), session->capture.scene_entities.size()));
     for (std::size_t si = 0; si < scene_count; ++si) {
         const auto& sc = session->scene_caches[si];
         auto& track = session->capture.scene_entities[si];
-        if (track.frame_count >= track.frames.size())
+        if (!sc.active || track.frame_count >= track.frames.size())
             continue;
         if (!attach_runtime::sample_scene_entity_valid(session->schema, sc.entity))
             continue;
@@ -1065,9 +1152,11 @@ static void sample_replay_lift_view(const DemoState& demo, bool demo_ok, bool st
             const std::uint32_t copy_count = static_cast<std::uint32_t>(
                 std::min<std::size_t>(sc.skel_cache.bone_count, frame.transforms.size()));
             if (copy_count > 0 &&
+                attach_runtime::sample_scene_skeleton_valid(sc.skel_cache) &&
                 read_memory(sc.skel_cache.bone_array, frame.transforms.data(),
                             std::size_t(copy_count) * sizeof(replay_lift::RawBoneTransform)) &&
-                attach_runtime::sample_scene_entity_valid(session->schema, sc.entity)) {
+                attach_runtime::sample_scene_entity_valid(session->schema, sc.entity) &&
+                attach_runtime::sample_scene_skeleton_valid(sc.skel_cache)) {
                 frame.bone_count = copy_count;
             }
         }
@@ -1077,6 +1166,9 @@ static void sample_replay_lift_view(const DemoState& demo, bool demo_ok, bool st
             frame.origin[i] = origin[i];
             frame.angles[i] = angles[i];
         }
+        if (track.spawn_time_s < 0.0)
+            track.spawn_time_s = demo.time;
+        track.despawn_time_s = demo.time;
         ++track.frame_count;
     }
 
@@ -1096,6 +1188,11 @@ static void flush_replay_lift_capture(std::shared_ptr<ActiveReplayLift> session)
     if (!session)
         return;
     try {
+        // Drop unused preallocated placeholder slots before pose solving & serialization.
+        if (session->scene_active_count < session->capture.scene_entities.size()) {
+            session->capture.scene_entities.resize(session->scene_active_count);
+        }
+
         // Solve Stage-parity bone overrides against each hero's VPK bind skeleton.
         const auto exe = std::filesystem::path(module_path(nullptr));
         const auto vpk_path =
@@ -1158,8 +1255,17 @@ static void flush_replay_lift_capture(std::shared_ptr<ActiveReplayLift> session)
 }
 
 static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
-    // 1. Check if an active session finished or timed out.
+    // 1. Check if an active session finished, timed out, or needs periodic mid-span
+    // re-discovery (~250ms) of newly spawned NPCs / ragdolls into preallocated slots.
     std::shared_ptr<ActiveReplayLift> finished;
+    std::shared_ptr<ActiveReplayLift> active_for_rediscover;
+    attach_runtime::Offsets rediscover_schema{};
+    replay_lift::ReplayLiftRequest rediscover_req{};
+    std::vector<std::uint32_t> tracked_scene_handles;
+    std::vector<std::uint32_t> tracked_ragdoll_handles;
+    std::vector<std::array<float, 3>> rediscover_refs;
+    std::size_t scene_room = 0;
+
     while (gReplayLiftLock.test_and_set(std::memory_order_acquire))
         Sleep(1);
     if (gReplayLift) {
@@ -1167,18 +1273,199 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
             gReplayLift->samples_taken > 0 && (now - gReplayLift->last_sample_wall) > 3.5;
         const bool no_sample_timeout =
             gReplayLift->samples_taken == 0 && (now - gReplayLift->started_wall) > 10.0;
-        const bool hard_timeout = (now - gReplayLift->started_wall) > 18.0;
+        const bool hard_timeout = (now - gReplayLift->started_wall) > gReplayLift->timeout_wall_s;
         if (gReplayLift->complete || idle_done || no_sample_timeout || hard_timeout) {
             if ((no_sample_timeout || hard_timeout) && gReplayLift->samples_taken == 0 &&
                 gReplayLift->capture.error.empty())
                 gReplayLift->capture.error = "Timed out waiting for replay ticks in span.";
             gReplayLift->complete = true;
             finished = std::move(gReplayLift);
+        } else if (client && (now - gReplayLift->last_rediscover_wall) >= 0.25) {
+            gReplayLift->last_rediscover_wall = now;
+            active_for_rediscover = gReplayLift;
+            rediscover_schema = gReplayLift->schema;
+            rediscover_req = gReplayLift->capture.request;
+            scene_room = (gReplayLift->scene_active_count < gReplayLift->scene_caches.size())
+                             ? (gReplayLift->scene_caches.size() - gReplayLift->scene_active_count)
+                             : 0;
+            for (std::size_t si = 0; si < gReplayLift->scene_active_count; ++si) {
+                if (gReplayLift->scene_caches[si].active)
+                    tracked_scene_handles.push_back(gReplayLift->scene_caches[si].entity.handle);
+            }
+            for (auto& rag : gReplayLift->ragdoll_slots) {
+                if (rag.active) {
+                    if (!attach_runtime::sample_scene_entity_valid(gReplayLift->schema, rag.entity)) {
+                        rag.active = false;
+                    } else {
+                        tracked_ragdoll_handles.push_back(rag.entity.handle);
+                    }
+                }
+            }
+            for (const auto& h : gReplayLift->capture.heroes) {
+                if (h.frame_count > 0) {
+                    const auto& f = h.frames[h.frame_count - 1];
+                    rediscover_refs.push_back({f.origin[0], f.origin[1], f.origin[2]});
+                }
+            }
         }
     }
     gReplayLiftLock.clear(std::memory_order_release);
     if (finished) {
         flush_replay_lift_capture(std::move(finished));
+        return;
+    }
+    if (active_for_rediscover) {
+        try {
+            std::uintptr_t entity_system = 0;
+            if (attach_runtime::locate_entity_system(client, entity_system)) {
+                auto has_handle = [](const std::vector<std::uint32_t>& vec, std::uint32_t h) {
+                    return std::find(vec.begin(), vec.end(), h) != vec.end();
+                };
+                // 1a. Refresh ragdoll pool for hero death->ragdoll handoff.
+                std::vector<ActiveRagdollSlot> new_ragdolls;
+                if (rediscover_req.include_ragdolls) {
+                    std::vector<attach_runtime::SceneEntity> rags;
+                    if (attach_runtime::walk_ragdoll_entities(entity_system, rediscover_schema,
+                                                              rags)) {
+                        for (const auto& r : rags) {
+                            if (has_handle(tracked_ragdoll_handles, r.handle))
+                                continue;
+                            ActiveRagdollSlot slot{};
+                            if (attach_runtime::resolve_scene_entity_skeleton(
+                                    rediscover_schema, r, slot.skel_cache)) {
+                                slot.active = true;
+                                slot.entity = r;
+                                new_ragdolls.push_back(std::move(slot));
+                            }
+                        }
+                    }
+                }
+                // 1b. Discover newly spawned NPCs / ragdolls into remaining preallocated slots.
+                struct PreparedScene {
+                    ActiveSceneEntity cache;
+                    replay_lift::SceneEntityTrack track;
+                };
+                std::vector<PreparedScene> new_scenes;
+                if (rediscover_req.include_scene_entities && scene_room > 0) {
+                    std::vector<attach_runtime::SceneEntity> raw_ents;
+                    if (attach_runtime::walk_scene_entities(entity_system, rediscover_schema,
+                                                            raw_ents)) {
+                        struct Ranked {
+                            attach_runtime::SceneEntity ent;
+                            std::string kind;
+                            int priority = 3;
+                            float d2 = 0.0f;
+                        };
+                        std::vector<Ranked> ranked;
+                        for (const auto& ent : raw_ents) {
+                            if (has_handle(tracked_scene_handles, ent.handle))
+                                continue;
+                            std::string kind;
+                            int prio = 3;
+                            if (!replay_lift::classify_scene_entity(ent.designer_name,
+                                                                    ent.model_path, kind, prio))
+                                continue;
+                            if (kind == "ragdoll" && !rediscover_req.include_ragdolls)
+                                continue;
+                            float best_d2 = 0.0f;
+                            if (!rediscover_refs.empty()) {
+                                best_d2 = 1e30f;
+                                for (const auto& ref : rediscover_refs) {
+                                    const float dx = ent.origin[0] - ref[0];
+                                    const float dy = ent.origin[1] - ref[1];
+                                    const float dz = ent.origin[2] - ref[2];
+                                    const float d2 = dx * dx + dy * dy + dz * dz;
+                                    if (d2 < best_d2)
+                                        best_d2 = d2;
+                                }
+                                const float max_r =
+                                    (prio == 1) ? std::max(rediscover_req.scene_radius, 4800.0f)
+                                    : (prio == 2) ? rediscover_req.scene_radius
+                                                  : std::min(rediscover_req.scene_radius, 1800.0f);
+                                if (best_d2 > max_r * max_r)
+                                    continue;
+                            }
+                            ranked.push_back({ent, std::move(kind), prio, best_d2});
+                        }
+                        std::sort(ranked.begin(), ranked.end(),
+                                  [](const Ranked& a, const Ranked& b) {
+                                      if (a.priority != b.priority)
+                                          return a.priority < b.priority;
+                                      return a.d2 < b.d2;
+                                  });
+                        const std::size_t take = std::min(ranked.size(), scene_room);
+                        for (std::size_t i = 0; i < take; ++i) {
+                            const auto& item = ranked[i];
+                            PreparedScene prep;
+                            prep.cache.active = true;
+                            prep.cache.entity = item.ent;
+                            prep.track.handle = item.ent.handle;
+                            prep.track.entity_index = item.ent.entity_index;
+                            prep.track.model_token = item.ent.model;
+                            prep.track.kind = item.kind;
+                            prep.track.designer_name = item.ent.designer_name;
+                            prep.track.model_path = item.ent.model_path;
+                            prep.track.priority = item.priority;
+                            if (item.priority <= 2 &&
+                                attach_runtime::resolve_scene_entity_skeleton(
+                                    rediscover_schema, item.ent, prep.cache.skel_cache)) {
+                                prep.cache.has_skeleton = true;
+                                prep.track.has_skeleton = true;
+                                prep.track.root_index = prep.cache.skel_cache.root_index;
+                                prep.track.bone_names.reserve(
+                                    prep.cache.skel_cache.picker->bones.size());
+                                prep.track.bone_source_indices.reserve(
+                                    prep.cache.skel_cache.picker->bones.size());
+                                for (const auto& b : prep.cache.skel_cache.picker->bones) {
+                                    prep.track.bone_names.emplace_back(b.name);
+                                    prep.track.bone_source_indices.push_back(b.source_index);
+                                }
+                            }
+                            const std::size_t bone_cap =
+                                prep.cache.has_skeleton
+                                    ? std::min<std::size_t>(prep.cache.skel_cache.bone_count,
+                                                            replay_lift::kMaxBones)
+                                    : 0u;
+                            prep.track.frames.resize(
+                                static_cast<std::size_t>(rediscover_req.max_samples));
+                            if (bone_cap > 0) {
+                                for (auto& f : prep.track.frames)
+                                    f.transforms.resize(bone_cap);
+                            }
+                            new_scenes.push_back(std::move(prep));
+                        }
+                    }
+                }
+                if (!new_ragdolls.empty() || !new_scenes.empty()) {
+                    while (gReplayLiftLock.test_and_set(std::memory_order_acquire))
+                        Sleep(1);
+                    if (gReplayLift == active_for_rediscover && !gReplayLift->complete) {
+                        for (auto& rag : new_ragdolls) {
+                            for (auto& dst : gReplayLift->ragdoll_slots) {
+                                if (!dst.active ||
+                                    !attach_runtime::sample_scene_entity_valid(
+                                        gReplayLift->schema, dst.entity)) {
+                                    dst = std::move(rag);
+                                    break;
+                                }
+                            }
+                        }
+                        for (auto& prep : new_scenes) {
+                            if (gReplayLift->scene_active_count >=
+                                    gReplayLift->scene_caches.size() ||
+                                gReplayLift->scene_active_count >=
+                                    gReplayLift->capture.scene_entities.size())
+                                break;
+                            const std::size_t slot = gReplayLift->scene_active_count++;
+                            gReplayLift->scene_caches[slot] = std::move(prep.cache);
+                            gReplayLift->capture.scene_entities[slot] = std::move(prep.track);
+                        }
+                    }
+                    gReplayLiftLock.clear(std::memory_order_release);
+                }
+            }
+        } catch (...) {
+        }
         return;
     }
 
@@ -1214,6 +1501,11 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
         session->capture.request = req;
         session->started_wall = now;
         session->last_sample_wall = now;
+        session->last_rediscover_wall = now;
+        const double span_s = (req.end_tick > req.start_tick)
+                                  ? double(req.end_tick - req.start_tick) / 64.0
+                                  : 3.0;
+        session->timeout_wall_s = std::max(22.0, span_s * 3.0 + 12.0);
 
         EditorAttachConfig attach_cfg{};
         if (!client) {
@@ -1298,10 +1590,34 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
             return;
         }
 
+        // Pre-seed live ragdoll pool if ragdolls are already present at span start.
+        if (req.include_ragdolls) {
+            std::vector<attach_runtime::SceneEntity> init_rags;
+            if (attach_runtime::walk_ragdoll_entities(entity_system, session->schema, init_rags)) {
+                std::size_t ridx = 0;
+                for (const auto& r : init_rags) {
+                    if (ridx >= ActiveReplayLift::kMaxRagdollSlots)
+                        break;
+                    ActiveRagdollSlot slot{};
+                    if (attach_runtime::resolve_scene_entity_skeleton(session->schema, r,
+                                                                      slot.skel_cache)) {
+                        slot.active = true;
+                        slot.entity = r;
+                        session->ragdoll_slots[ridx++] = std::move(slot);
+                    }
+                }
+            }
+        }
+
         // Collect nearby non-player map entities (Guardians, Walkers, Patrons, Shrines,
-        // Mid Boss, Troopers, Neutrals, Turrets, breakables, and nearby props) around
-        // the lifted heroes so Stage scenes include the living world around the player.
+        // Mid Boss, Troopers, Neutrals, Turrets, Ragdolls, breakables, and nearby props)
+        // into preallocated slots so mid-span re-discovery never reallocates on view thread.
         if (req.include_scene_entities && req.max_scene_entities > 0) {
+            const std::size_t max_slots = static_cast<std::size_t>(req.max_scene_entities);
+            session->scene_caches.resize(max_slots);
+            session->capture.scene_entities.resize(max_slots);
+            session->scene_active_count = 0;
+
             std::vector<std::array<float, 3>> ref_origins;
             ref_origins.reserve(session->caches.size());
             for (const auto& hc : session->caches) {
@@ -1328,6 +1644,8 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
                                                             kind, prio)) {
                         continue;
                     }
+                    if (kind == "ragdoll" && !req.include_ragdolls)
+                        continue;
                     float best_d2 = 0.0f;
                     if (!ref_origins.empty()) {
                         best_d2 = 1e30f;
@@ -1359,11 +1677,11 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
                                   return a.priority < b.priority;
                               return a.min_dist_sq < b.min_dist_sq;
                           });
-                const std::size_t cap = std::min<std::size_t>(
-                    ranked.size(), static_cast<std::size_t>(req.max_scene_entities));
+                const std::size_t cap = std::min<std::size_t>(ranked.size(), max_slots);
                 for (std::size_t ri = 0; ri < cap; ++ri) {
                     const auto& item = ranked[ri];
                     ActiveSceneEntity active;
+                    active.active = true;
                     active.entity = item.ent;
                     replay_lift::SceneEntityTrack track;
                     track.handle = item.ent.handle;
@@ -1373,7 +1691,7 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
                     track.designer_name = item.ent.designer_name;
                     track.model_path = item.ent.model_path;
                     track.priority = item.priority;
-                    // Resolve live skeleton on objectives/NPCs/turrets (priorities 1-2).
+                    // Resolve live skeleton on objectives/NPCs/ragdolls/turrets (priorities 1-2).
                     if (item.priority <= 2 &&
                         attach_runtime::resolve_scene_entity_skeleton(session->schema, item.ent,
                                                                       active.skel_cache)) {
@@ -1396,8 +1714,9 @@ static void poll_replay_lift_worker(HMODULE client, double now) noexcept {
                         for (auto& f : track.frames)
                             f.transforms.resize(bone_cap);
                     }
-                    session->scene_caches.push_back(std::move(active));
-                    session->capture.scene_entities.push_back(std::move(track));
+                    session->scene_caches[ri] = std::move(active);
+                    session->capture.scene_entities[ri] = std::move(track);
+                    session->scene_active_count = ri + 1;
                 }
             }
         }

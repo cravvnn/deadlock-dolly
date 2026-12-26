@@ -7162,6 +7162,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         camera_source="live_f9",
         replay_keyframes=None,
         include_scene_entities=True,
+        include_ragdolls=True,
+        include_fx=True,
         max_scene_entities=None,
         scene_radius=None,
     ):
@@ -7207,6 +7209,8 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 loop_out=loop_out,
             )
         span_ticks = max(1, e_tick - s_tick)
+        span_s = span_ticks / max(1.0, tick_rate)
+        effective_timeout_s = max(float(timeout_s), span_s * 3.0 + 14.0)
 
         fields = None
         try:
@@ -7237,6 +7241,16 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                 except Exception:
                     LOG.warning("replay lift: demo_gototick %s failed", seek_target, exc_info=True)
 
+        # Query 1:1 stock .vpcf particles (145) + bullet tracers (450) from Fast Replay
+        # using logical demo ticks (not synthetic stream ticks).
+        fx_span = None
+        if used_fast and include_fx and callable(getattr(self._fast, "lift_fx_span", None)):
+            try:
+                fx_span = self._fast.lift_fx_span(s_tick, e_tick)
+            except Exception:  # noqa: BLE001 - non-fatal; bones/NPCs still lift
+                LOG.warning("replay lift: lift_fx_span(%s, %s) failed", s_tick, e_tick, exc_info=True)
+                fx_span = None
+
         req_id, req_path, out_file = replay_lift.write_lift_request(
             start_tick=native_start_tick,
             end_tick=native_end_tick,
@@ -7245,6 +7259,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             selected_handle=selected_handle,
             offsets=fields,
             include_scene_entities=bool(include_scene_entities),
+            include_ragdolls=bool(include_ragdolls),
             max_scene_entities=max_scene_entities,
             scene_radius=scene_radius,
         )
@@ -7254,7 +7269,7 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
         else:
             self._request("demo_resume", timeout=2.0, allow_error=True)
 
-        deadline = time.monotonic() + max(5.0, float(timeout_s))
+        deadline = time.monotonic() + max(5.0, effective_timeout_s)
         try:
             while time.monotonic() < deadline:
                 if hasattr(bridge, "heartbeat"):
@@ -7303,40 +7318,57 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
             camera_source=camera_source,
             replay_keyframes=replay_keyframes,
             include_scene_entities=bool(include_scene_entities),
+            include_ragdolls=bool(include_ragdolls),
+            include_fx=bool(include_fx),
+            fx_span=fx_span,
             allow_custom=allow_custom,
             max_scene_entities=max_scene_entities,
             scene_radius=scene_radius,
         )
         return project, _save_stage_project(project, destination, save, base_root)
 
-    def transition_replay_to_stage_in_place(self, stage_map="dl_midtown", cancel_event=None):
-        """Switch the already-running Deadlock Replay session into Stage mode in-place.
+    def _stop_active_world_for_switch(self, bridge, *, target_is_stage, cancel_event=None):
+        """Release camera, tear down active Replay/Stage state, flush journals, and stop world.
 
-        Supports Fast Replay stream sessions (closes the local stream server cleanly
-        first), classic demos, both Midtown/Hideout maps, and Classic map (no snow)
-        seasonal ConVars.
+        Follows FilmHotSwitch.tla: BridgeRelease -> TeardownActive -> CleanJournals -> StopWorld.
         """
-        from . import stage_mode
-        import contextlib
+        was_stage = self._stage_map is not None
+        release_fn = getattr(bridge, "release", None)
+        if callable(release_fn):
+            _best_effort(release_fn)
+        self._native_active = self._native_manual = False
 
-        with (self._op_lock if hasattr(self, "_op_lock") else contextlib.nullcontext()):
-            bridge = self._native_bridge()
-            if bridge is None or not self._alive():
-                raise RuntimeError("Open in Stage requires an active Deadlock session.")
-            staged_custom = getattr(getattr(self, "_session", None), "custom_map", None) or {}
-            staged_map_name = staged_custom.get("map_name") if isinstance(staged_custom, dict) else None
-            resolved_map = stage_mode.validate_stage_map(
-                stage_map, allow_custom=bool(staged_map_name and stage_map == staged_map_name)
-            )
-            release_fn = getattr(bridge, "release", None)
-            if callable(release_fn):
-                _best_effort(release_fn)
-            self._native_active = self._native_manual = False
-            if callable(getattr(self, "_fast_active", None)) and self._fast_active():
-                fast = getattr(self, "_fast", None)
-                if fast is not None and callable(getattr(fast, "pause", None)):
-                    _best_effort(fast.pause)
-                _best_effort(self._close_fast_replay)
+        # TeardownActive: close Fast Replay stream OR clear Stage sandbox/FX wire blocks.
+        if callable(getattr(self, "_fast_active", None)) and self._fast_active():
+            fast = getattr(self, "_fast", None)
+            if fast is not None and callable(getattr(fast, "pause", None)):
+                _best_effort(fast.pause)
+            _best_effort(self._close_fast_replay)
+        if not was_stage:
+            rel_cam = getattr(self, "_release_replay_camera", None)
+            if callable(rel_cam):
+                _best_effort(rel_cam)
+        else:
+            # Clear Stage-owned native wire overlays so zero stale props/FX/lights bleed.
+            sandbox_fn = getattr(bridge, "configure_scene_sandbox", None)
+            if callable(sandbox_fn):
+                _best_effort(lambda: sandbox_fn([], active=False))
+            for fn_name, arg in (
+                ("configure_stage_fx", ()),
+                ("configure_stage_constraints", ()),
+            ):
+                fn = getattr(bridge, fn_name, None)
+                if callable(fn):
+                    _best_effort(lambda f=fn, a=arg: f(a))
+
+        # CleanJournals BEFORE switching _stage_map / _demo.
+        if was_stage:
+            restore_stage = getattr(self, "_restore_stage_settings", None)
+            if callable(restore_stage):
+                _best_effort(restore_stage)
+            self._stage_restore = {}
+            self._stage_particles_hidden_at = None
+        else:
             if getattr(self, "_game_ui_restore", None) or getattr(self, "_game_hero_restore", None) is not None:
                 restore_ui = getattr(self, "_restore_game_ui_settings", None)
                 if callable(restore_ui):
@@ -7347,20 +7379,28 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     journal.clear()
             self._game_hero_restore = None
             self._participant_follow = None
-            _best_effort(lambda: (
-                self._request("demo_stop", timeout=4.0, allow_error=True),
-                self._request("disconnect", timeout=6.0, allow_error=True),
-                self._request("sv_cheats 1", timeout=4.0, allow_error=True),
-            ))
-            # disconnect unwinds a running replay back to the Hideout asynchronously;
-            # wait until demo_info confirms playback is no longer active so
-            # dl_hideout (which skips `map`) and _require_stage never race teardown.
+
+        if cancel_event is not None and cancel_event.is_set():
+            raise RuntimeError("Session switch cancelled.")
+
+        # StopWorld: stop active replay/map cleanly and assert sv_cheats when targeting Stage.
+        def _send_stop():
+            if not was_stage:
+                self._request("demo_stop", timeout=4.0, allow_error=True)
+            self._request("disconnect", timeout=6.0, allow_error=True)
+            if target_is_stage:
+                self._request("sv_cheats 1", timeout=4.0, allow_error=True)
+
+        _best_effort(_send_stop)
+        if not was_stage:
             stop_started = time.monotonic()
             stop_deadline = stop_started + 15.0
             retried_stop = False
             while time.monotonic() < stop_deadline:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeError("Session switch cancelled.")
                 if not self._alive():
-                    raise RuntimeError("Deadlock closed while switching from Replay to Stage.")
+                    raise RuntimeError("Deadlock closed while stopping the active replay.")
                 try:
                     info_out = self._request("demo_info", timeout=3.0, allow_error=True)
                 except Exception:  # noqa: BLE001 - console can pause briefly during disconnect
@@ -7381,16 +7421,233 @@ class Controller(DemoWorkspaceMixin, FastReplayMixin, StageModeMixin, ReplayWarm
                     except Exception:  # noqa: BLE001 - best-effort retry
                         pass
                 time.sleep(0.25)
-            self._demo = None
-            self._stage_map = resolved_map
-            self._enter_stage_map(bridge, cancel_event)
-            self._reassert_session_look_cvars(include_heavy=False, best_effort=True)
-            self._publish_stage_weather_map(bridge)
-            self._native_active = self._native_manual = False
-            self._game_ui_visible = True
-            bridge.configure_editor(enabled=True, stage=True, owner="panel")
-            self.probe()
-            return self.status()
+        else:
+            # Brief settle for Stage map disconnect before loading next map or demo.
+            deadline = time.monotonic() + 0.35
+            while time.monotonic() < deadline:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise RuntimeError("Session switch cancelled.")
+                time.sleep(0.05)
+
+    def _resolve_target_stage_map(self, stage_map):
+        from . import stage_mode
+        target = stage_map or stage_mode.MIDTOWN_MAP
+        staged_custom = getattr(getattr(self, "_session", None), "custom_map", None) or {}
+        staged_map_name = staged_custom.get("map_name") if isinstance(staged_custom, dict) else None
+        allow_custom = bool(staged_map_name and str(target).strip().lower() == str(staged_map_name).strip().lower())
+        try:
+            return stage_mode.validate_stage_map(target, allow_custom=allow_custom)
+        except ValueError as exc:
+            if target and str(target).strip().lower() not in stage_mode.STAGE_MAPS:
+                raise ValueError(
+                    f"Shot requires custom Stage map '{target}', which is not mounted in this session. "
+                    "Relaunch Deadlock with that custom map selected."
+                ) from exc
+            raise
+
+    def _wait_hideout_ready(self, bridge, cancel_event=None):
+        """After disconnecting into Hideout, wait for the console + world to settle."""
+        from . import stage_mode
+        if self._stage_map != stage_mode.HIDEOUT_MAP:
+            return
+        deadline = time.monotonic() + 20.0
+        while time.monotonic() < deadline:
+            if cancel_event is not None and cancel_event.is_set():
+                raise RuntimeError("Session switch cancelled.")
+            if not self._alive():
+                raise RuntimeError("Deadlock closed while returning to Hideout.")
+            sandbox = bridge.scene_sandbox_status() if callable(getattr(bridge, "scene_sandbox_status", None)) else {}
+            world_ok = not isinstance(sandbox, dict) or ("world_ready" not in sandbox) or bool(sandbox.get("world_ready"))
+            if world_ok:
+                try:
+                    self._request("echo DOLLY_STAGE_READY", timeout=3.0)
+                    return
+                except Exception:  # noqa: BLE001 - Hideout console can still be reloading
+                    pass
+            time.sleep(0.15)
+
+    def transition_replay_to_stage_in_place(self, stage_map="dl_midtown", cancel_event=None):
+        """Switch the already-running Deadlock Replay session into Stage mode in-place.
+
+        Supports Fast Replay stream sessions (closes the local stream server cleanly
+        first), classic demos, both Midtown/Hideout maps, and Classic map (no snow)
+        seasonal ConVars.
+        """
+        import contextlib
+
+        with (self._op_lock if hasattr(self, "_op_lock") else contextlib.nullcontext()):
+            bridge = self._native_bridge()
+            if bridge is None or not self._alive():
+                raise RuntimeError("Open in Stage requires an active Deadlock session.")
+            resolved_map = self._resolve_target_stage_map(stage_map)
+            stopped = False
+            try:
+                self._stop_active_world_for_switch(bridge, target_is_stage=True, cancel_event=cancel_event)
+                stopped = True
+                self._demo = None
+                self._stage_map = resolved_map
+                self._wait_hideout_ready(bridge, cancel_event)
+                self._enter_stage_map(bridge, cancel_event)
+                self._reassert_session_look_cvars(include_heavy=False, best_effort=True)
+                self._publish_stage_weather_map(bridge)
+                self._native_active = self._native_manual = False
+                self._game_ui_visible = True
+                bridge.configure_editor(enabled=True, stage=True, owner="panel")
+                self.probe()
+                return self.status()
+            except Exception:
+                if stopped:
+                    self._demo = None
+                    self._stage_map = None
+                self._native_active = self._native_manual = False
+                release_fn = getattr(bridge, "release", None)
+                if callable(release_fn):
+                    _best_effort(release_fn)
+                raise
+
+    def transition_stage_to_replay_in_place(self, demo_path, cancel_event=None):
+        """Switch the already-running Deadlock Stage session into Replay mode in-place."""
+        import contextlib
+
+        validated = launcher._validate_demo(demo_path)
+        if validated is None:
+            raise ValueError(f"Replay file not found or invalid: {demo_path!r}")
+        with (self._op_lock if hasattr(self, "_op_lock") else contextlib.nullcontext()):
+            bridge = self._native_bridge()
+            if bridge is None or not self._alive():
+                raise RuntimeError("Switch to Replay requires an active Deadlock session.")
+            initial_frame = int((bridge.status() or {}).get("frame_count", 0) or 0)
+            stopped = False
+            try:
+                self._stop_active_world_for_switch(bridge, target_is_stage=False, cancel_event=cancel_event)
+                stopped = True
+                self._stage_map = None
+                self._demo = Path(validated)
+                self._native_active = self._native_manual = False
+                self._game_ui_visible = True
+                self._finish_replay_startup(bridge, initial_frame, cancel_event)
+                bridge.configure_editor(enabled=True, stage=False, owner="panel")
+                self._reassert_session_look_cvars(include_heavy=False, best_effort=True)
+                self.probe()
+                return self.status()
+            except Exception:
+                if stopped:
+                    self._demo = None
+                    self._stage_map = None
+                self._native_active = self._native_manual = False
+                release_fn = getattr(bridge, "release", None)
+                if callable(release_fn):
+                    _best_effort(release_fn)
+                raise
+
+    def switch_replay_demo_in_place(self, demo_path, cancel_event=None):
+        """Switch to another .dem replay in-place (or fast-path reuse if already loaded)."""
+        import contextlib
+
+        validated = launcher._validate_demo(demo_path)
+        if validated is None:
+            raise ValueError(f"Replay file not found or invalid: {demo_path!r}")
+        target = Path(validated)
+        with (self._op_lock if hasattr(self, "_op_lock") else contextlib.nullcontext()):
+            bridge = self._native_bridge()
+            if bridge is None or not self._alive():
+                raise RuntimeError("Switch Replay requires an active Deadlock session.")
+            cur_demo = launcher._validate_demo(self._demo) if self._demo is not None else None
+            if self._stage_map is None and cur_demo is not None and Path(cur_demo).resolve() == target.resolve():
+                release_fn = getattr(bridge, "release", None)
+                if callable(release_fn):
+                    _best_effort(release_fn)
+                self._native_active = self._native_manual = False
+                return self.status()
+            initial_frame = int((bridge.status() or {}).get("frame_count", 0) or 0)
+            stopped = False
+            try:
+                self._stop_active_world_for_switch(bridge, target_is_stage=False, cancel_event=cancel_event)
+                stopped = True
+                self._stage_map = None
+                self._demo = target
+                self._native_active = self._native_manual = False
+                self._game_ui_visible = True
+                self._finish_replay_startup(bridge, initial_frame, cancel_event)
+                bridge.configure_editor(enabled=True, stage=False, owner="panel")
+                self._reassert_session_look_cvars(include_heavy=False, best_effort=True)
+                self.probe()
+                return self.status()
+            except Exception:
+                if stopped:
+                    self._demo = None
+                    self._stage_map = None
+                self._native_active = self._native_manual = False
+                release_fn = getattr(bridge, "release", None)
+                if callable(release_fn):
+                    _best_effort(release_fn)
+                raise
+
+    def switch_stage_map_in_place(self, stage_map="dl_midtown", cancel_event=None):
+        """Switch to another Stage map in-place (or fast-path reuse if already loaded)."""
+        import contextlib
+
+        with (self._op_lock if hasattr(self, "_op_lock") else contextlib.nullcontext()):
+            bridge = self._native_bridge()
+            if bridge is None or not self._alive():
+                raise RuntimeError("Switch Stage requires an active Deadlock session.")
+            resolved_map = self._resolve_target_stage_map(stage_map)
+            if self._stage_map == resolved_map:
+                release_fn = getattr(bridge, "release", None)
+                if callable(release_fn):
+                    _best_effort(release_fn)
+                self._native_active = self._native_manual = False
+                return self.status()
+            stopped = False
+            try:
+                self._stop_active_world_for_switch(bridge, target_is_stage=True, cancel_event=cancel_event)
+                stopped = True
+                self._demo = None
+                self._stage_map = resolved_map
+                self._wait_hideout_ready(bridge, cancel_event)
+                self._enter_stage_map(bridge, cancel_event)
+                self._reassert_session_look_cvars(include_heavy=False, best_effort=True)
+                self._publish_stage_weather_map(bridge)
+                self._native_active = self._native_manual = False
+                self._game_ui_visible = True
+                bridge.configure_editor(enabled=True, stage=True, owner="panel")
+                self.probe()
+                return self.status()
+            except Exception:
+                if stopped:
+                    self._demo = None
+                    self._stage_map = None
+                self._native_active = self._native_manual = False
+                release_fn = getattr(bridge, "release", None)
+                if callable(release_fn):
+                    _best_effort(release_fn)
+                raise
+
+    def switch_session_for_shot(
+        self,
+        target_mode,
+        *,
+        demo_path=None,
+        stage_map="dl_midtown",
+        cancel_event=None,
+    ):
+        """4-way in-place hot switcher (Replay<->Replay, Stage<->Stage, Replay<->Stage)."""
+        mode = str(target_mode or "replay").strip().casefold()
+        if mode not in ("replay", "stage"):
+            raise ValueError(f"Unsupported target session mode: {target_mode!r}")
+        currently_stage = self._stage_map is not None
+        if mode == "stage":
+            if currently_stage:
+                return self.switch_stage_map_in_place(stage_map=stage_map, cancel_event=cancel_event)
+            return self.transition_replay_to_stage_in_place(stage_map=stage_map, cancel_event=cancel_event)
+        if not demo_path:
+            if not currently_stage and self._demo is not None:
+                demo_path = self._demo
+            else:
+                raise ValueError("Switching to a Replay shot requires a demo_path.")
+        if currently_stage:
+            return self.transition_stage_to_replay_in_place(demo_path, cancel_event=cancel_event)
+        return self.switch_replay_demo_in_place(demo_path, cancel_event=cancel_event)
 
     def close(self):
         try:

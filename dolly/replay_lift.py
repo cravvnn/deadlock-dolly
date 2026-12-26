@@ -14,12 +14,13 @@ import math
 import os
 from pathlib import Path
 import time
-from typing import Any, Mapping, Sequence
+from typing import Any, Iterable, Mapping, Sequence
 
-from . import anim_timeline, replay_to_stage, rig_pose
+from . import anim_timeline, replay_to_stage, rig_pose, stage_fx, vpk_models
 from .path import Keyframe, Project, STANDARD_ASPECT
 
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2
+SUPPORTED_FORMAT_VERSIONS = (1, 2)
 DEFAULT_SPAN_SECONDS = 3.0
 MIN_SPAN_SECONDS = 0.5
 MAX_SPAN_SECONDS = 300.0
@@ -34,6 +35,37 @@ MAX_SAMPLES = 9000
 DEFAULT_NEAR_CAMERA_RADIUS = 2400.0
 DEFAULT_POS_EPSILON = 1.5
 DEFAULT_YAW_EPSILON = 1.5
+TRACER_BURST_SECONDS = 0.15
+DEFAULT_TRACER_PATH = "particles/weapon_fx/default_tracer.vpcf"
+
+HERO_TRACER_PATHS: dict[str, str] = {
+    "abrams": "particles/weapon_fx/atlas/atlas_tracer.vpcf",
+    "atlas": "particles/weapon_fx/atlas/atlas_tracer.vpcf",
+    "archer": "particles/weapon_fx/orion/orion_tracer.vpcf",
+    "astro": "particles/weapon_fx/astro/astro_tracer.vpcf",
+    "bebop": "particles/weapon_fx/bebop/bebop_tracer.vpcf",
+    "chrono": "particles/weapon_fx/chrono/chrono_tracer.vpcf",
+    "digger": "particles/weapon_fx/krill/krill_tracer.vpcf",
+    "dynamo": "particles/weapon_fx/dynamo/dynamo_tracer.vpcf",
+    "geist": "particles/weapon_fx/ghost/ghost_tracer.vpcf",
+    "gigawatt": "particles/weapon_fx/gigawatt/gigawatt_tracer.vpcf",
+    "haze": "particles/weapon_fx/haze/haze_tracer.vpcf",
+    "hornet": "particles/weapon_fx/hornet/hornet_tracer.vpcf",
+    "inferno": "particles/weapon_fx/inferno/inferno_tracer.vpcf",
+    "ivy": "particles/weapon_fx/tengu/tengu_tracer.vpcf",
+    "kelvin": "particles/weapon_fx/kelvin/kelvin_tracer.vpcf",
+    "lash": "particles/weapon_fx/lash/lash_tracer.vpcf",
+    "mcginnis": "particles/weapon_fx/forge/forge_tracer.vpcf",
+    "mirage": "particles/weapon_fx/mirage/mirage_tracer.vpcf",
+    "nano": "particles/weapon_fx/nano/nano_tracer.vpcf",
+    "pocket": "particles/weapon_fx/synth/synth_tracer.vpcf",
+    "shiv": "particles/weapon_fx/shiv/shiv_tracer.vpcf",
+    "viper": "particles/weapon_fx/viper/viper_tracer.vpcf",
+    "viscous": "particles/weapon_fx/viscous/viscous_tracer.vpcf",
+    "warden": "particles/weapon_fx/warden/warden_tracer.vpcf",
+    "wraith": "particles/weapon_fx/wraith/wraith_tracer.vpcf",
+    "yamato": "particles/weapon_fx/yamato/yamato_tracer.vpcf",
+}
 
 HERO_FILTERS = ("near_camera", "selected", "all")
 HERO_FILTER_LABELS = {
@@ -123,6 +155,7 @@ def write_lift_request(
     filter_mode: str | int = "near_camera",
     selected_handle: int = 0,
     include_scene_entities: bool = True,
+    include_ragdolls: bool = True,
     max_scene_entities: int | None = DEFAULT_MAX_SCENE_ENTITIES,
     scene_radius: float | None = DEFAULT_SCENE_RADIUS,
     output_path: str | Path | None = None,
@@ -159,6 +192,7 @@ def write_lift_request(
         f"filter_mode={HERO_FILTER_TO_ID[norm_filter]}",
         f"selected_handle={max(0, int(selected_handle or 0))}",
         f"include_scene_entities={1 if include_scene_entities else 0}",
+        f"include_ragdolls={1 if include_ragdolls else 0}",
         f"max_scene_entities={scene_cap}",
         f"scene_radius={radius_u:.1f}",
         f"output_path={out_file}",
@@ -178,11 +212,11 @@ def write_lift_request(
 
 
 def load_lift_file(path: str | Path) -> dict[str, Any]:
-    """Load and lightly validate a ``.dlylift`` JSON artifact."""
+    """Load and lightly validate a ``.dlylift`` JSON artifact (v1 or v2)."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("Invalid .dlylift payload: expected JSON object")
-    if int(data.get("version", 0) or 0) != FORMAT_VERSION:
+    if int(data.get("version", 0) or 0) not in SUPPORTED_FORMAT_VERSIONS:
         raise ValueError(f"Unsupported .dlylift version: {data.get('version')!r}")
     return data
 
@@ -254,9 +288,11 @@ def rdp_decimate_move_samples(
         p = samples[idx].get("origin") or (0.0, 0.0, 0.0)
         return (float(p[0]), float(p[1]), float(p[2]))
 
-    def _yaw(idx: int) -> float:
+    def _ang(idx: int) -> tuple[float, float, float]:
         a = samples[idx].get("angles") or (0.0, 0.0, 0.0)
-        return float(a[1])
+        return (float(a[0]), float(a[1]), float(a[2]))
+
+    has_ragdoll = any(bool(s.get("is_ragdoll")) for s in samples)
 
     keep = {0, n - 1}
     stack = [(0, n - 1)]
@@ -267,7 +303,7 @@ def rdp_decimate_move_samples(
         t0, t1 = _time(lo), _time(hi)
         dt = max(1e-6, t1 - t0)
         p0, p1 = _pos(lo), _pos(hi)
-        y0, y1 = _yaw(lo), _yaw(hi)
+        a0, a1 = _ang(lo), _ang(hi)
         best_idx = -1
         best_score = 0.0
         for idx in range(lo + 1, hi):
@@ -277,10 +313,17 @@ def rdp_decimate_move_samples(
             iz = p0[2] + (p1[2] - p0[2]) * frac
             px, py, pz = _pos(idx)
             pos_err = math.sqrt((px - ix) ** 2 + (py - iy) ** 2 + (pz - iz) ** 2)
-            yaw_err = _angle_diff_deg(_yaw(idx), _lerp_angle_deg(y0, y1, frac))
+            ai = _ang(idx)
+            ang_err = _angle_diff_deg(ai[1], _lerp_angle_deg(a0[1], a1[1], frac))
+            if has_ragdoll or bool(samples[idx].get("is_ragdoll")):
+                ang_err = max(
+                    ang_err,
+                    _angle_diff_deg(ai[0], _lerp_angle_deg(a0[0], a1[0], frac)),
+                    _angle_diff_deg(ai[2], _lerp_angle_deg(a0[2], a1[2], frac)),
+                )
             score = max(
                 pos_err / max(1e-3, pos_epsilon),
-                yaw_err / max(1e-3, yaw_epsilon),
+                ang_err / max(1e-3, yaw_epsilon),
             )
             if score > best_score:
                 best_score = score
@@ -575,6 +618,474 @@ def _apply_lifted_camera_track(
             project.replay_moment["camera_source"] = "live_f9"
 
 
+def _map_replay_attachment_to_anchor(
+    attachment_name: str,
+    attach_type: int,
+    is_character: bool,
+) -> str:
+    if not is_character:
+        return "origin"
+    name = str(attachment_name or "").strip().casefold()
+    if any(tok in name for tok in ("muzzle_l", "muzzle_left", "left_muzzle")):
+        return "muzzle_l"
+    if any(tok in name for tok in ("muzzle_r", "muzzle_right", "right_muzzle")):
+        return "muzzle_r"
+    if any(tok in name for tok in ("muzzle", "weapon", "barrel", "gun")):
+        return "muzzle"
+    if any(tok in name for tok in ("hand_l", "left_hand", "l_hand")):
+        return "hand_l"
+    if any(tok in name for tok in ("hand_r", "right_hand", "r_hand")):
+        return "hand_r"
+    if any(tok in name for tok in ("head", "eye", "face", "mouth")):
+        return "head"
+    if any(tok in name for tok in ("chest", "spine", "torso", "hitloc", "body")):
+        return "chest"
+    if any(tok in name for tok in ("pelvis", "hip", "waist")):
+        return "pelvis"
+    # Source 2 PATTACH_POINT / PATTACH_POINT_FOLLOW (4/5) without explicit name -> chest.
+    if attach_type in (4, 5):
+        return "chest"
+    return "origin"
+
+
+def _forward_from_qangles(angles: Sequence[float]) -> tuple[float, float, float]:
+    pitch_rad = math.radians(float(angles[0]))
+    yaw_rad = math.radians(float(angles[1]))
+    cp = math.cos(pitch_rad)
+    sp = math.sin(pitch_rad)
+    cy = math.cos(yaw_rad)
+    sy = math.sin(yaw_rad)
+    return (cp * cy, cp * sy, -sp)
+
+
+def _resolve_tracer_vpcf_path(
+    explicit_path: str,
+    shooter_model_path: str,
+    catalog_set: set[str] | None = None,
+) -> str:
+    def _clean(raw: str) -> str | None:
+        if not isinstance(raw, str):
+            return None
+        p = raw.strip().replace("\\", "/").casefold()
+        if p.endswith(".vpcf_c"):
+            p = p[:-2]
+        return p if stage_fx.valid_path(p) else None
+
+    explicit = _clean(explicit_path)
+    if explicit is not None:
+        return explicit
+
+    candidates: list[str] = []
+    if shooter_model_path:
+        code = vpk_models.hero_codename(shooter_model_path).casefold()
+        if code in HERO_TRACER_PATHS:
+            candidates.append(HERO_TRACER_PATHS[code])
+        if catalog_set and code:
+            for item in sorted(catalog_set):
+                if f"/{code}/" in item and "tracer" in item:
+                    candidates.append(item)
+                    break
+    candidates.append(DEFAULT_TRACER_PATH)
+
+    for cand in candidates:
+        valid = _clean(cand)
+        if valid is None:
+            continue
+        if catalog_set is None or valid in catalog_set:
+            return valid
+    return DEFAULT_TRACER_PATH
+
+
+def _rdp_decimate_cp_points(
+    points: Sequence[tuple[float, list[float]]],
+    *,
+    pos_epsilon: float = 6.0,
+    max_keys: int = 12,
+) -> list[dict[str, Any]]:
+    n = len(points)
+    if n == 0 or max_keys <= 0:
+        return []
+    if n == 1:
+        return [{"t": round(points[0][0], 4) + 0.0, "value": list(points[0][1])}]
+
+    keep: set[int] = {0, n - 1}
+    stack: list[tuple[int, int]] = [(0, n - 1)]
+    while stack:
+        lo, hi = stack.pop()
+        if hi <= lo + 1:
+            continue
+        t0, p0 = points[lo]
+        t1, p1 = points[hi]
+        dt = max(1e-6, t1 - t0)
+        best_idx = -1
+        best_err = pos_epsilon
+        for idx in range(lo + 1, hi):
+            ti, pi = points[idx]
+            u = max(0.0, min(1.0, (ti - t0) / dt))
+            ex = pi[0] - (p0[0] + (p1[0] - p0[0]) * u)
+            ey = pi[1] - (p0[1] + (p1[1] - p0[1]) * u)
+            ez = pi[2] - (p0[2] + (p1[2] - p0[2]) * u)
+            err = math.sqrt(ex * ex + ey * ey + ez * ez)
+            if err > best_err:
+                best_err = err
+                best_idx = idx
+        if best_idx > 0:
+            keep.add(best_idx)
+            stack.append((lo, best_idx))
+            stack.append((best_idx, hi))
+
+    ordered = sorted(keep)
+    if len(ordered) > max_keys:
+        sub = _uniform_sample_indices(len(ordered), max_keys)
+        ordered = [ordered[i] for i in sorted(sub)]
+
+    out: list[dict[str, Any]] = []
+    for idx in ordered:
+        t_val = round(max(stage_fx.CP_TIME_RANGE[0], min(stage_fx.CP_TIME_RANGE[1], points[idx][0])), 4) + 0.0
+        if out and t_val <= out[-1]["t"] + stage_fx.CP_KEY_SAME_TIME * 2.0:
+            continue
+        vec = [
+            round(max(-stage_fx.CP_VALUE_LIMIT, min(stage_fx.CP_VALUE_LIMIT, float(v))), 4) + 0.0
+            for v in points[idx][1][:3]
+        ]
+        out.append({"t": t_val, "value": vec})
+    return out
+
+
+def build_lifted_fx_cues(
+    fx_span: Mapping[str, Any],
+    *,
+    start_tick: int,
+    span_s: float,
+    tick_rate: float = 64.0,
+    handle_to_actor: Mapping[int, Mapping[str, Any]] | None = None,
+    ref_positions: Sequence[Sequence[float]] = (),
+    hidden_paths: Iterable[str | int] | None = None,
+    catalog_paths: Iterable[str] | None = None,
+    max_cues: int = stage_fx.MAX_FX_CUES,
+) -> tuple[list[dict[str, Any]], int, int]:
+    """Convert replay ``lift_fx_span`` particles (145) and tracers (450) into
+    validated Stage FX cues (up to ``MAX_FX_CUES = 96``) with pinned anchors
+    and RDP-decimated ``DLYFX002`` CP0..CP3 tracks.
+
+    Returns ``(cues, particle_cue_count, tracer_cue_count)``.
+    """
+    if not isinstance(fx_span, Mapping) or max_cues <= 0:
+        return [], 0, 0
+    rate = float(fx_span.get("tick_rate") or tick_rate or 64.0)
+    if not math.isfinite(rate) or rate <= 1.0:
+        rate = 64.0
+    span_len = max(stage_fx.DURATION_RANGE[0], min(stage_fx.START_RANGE[1], float(span_s)))
+    actors = handle_to_actor or {}
+
+    hidden_strs: set[str] = set()
+    hidden_hashes: set[int] = set()
+    for item in hidden_paths or ():
+        if isinstance(item, int) and not isinstance(item, bool):
+            hidden_hashes.add(item)
+        elif isinstance(item, str) and item.strip():
+            norm = item.strip().replace("\\", "/").casefold()
+            if norm.endswith(".vpcf_c"):
+                norm = norm[:-2]
+            hidden_strs.add(norm)
+
+    catalog_set: set[str] | None = None
+    if catalog_paths is not None:
+        catalog_set = set()
+        for p in catalog_paths:
+            if isinstance(p, str) and p.strip():
+                norm = p.strip().replace("\\", "/").casefold()
+                if norm.endswith(".vpcf_c"):
+                    norm = norm[:-2]
+                catalog_set.add(norm)
+
+    def _lookup_actor(handle: int) -> Mapping[str, Any] | None:
+        if not handle or handle in (0xFFFFFF, 0xFFFFFFFF):
+            return None
+        if handle in actors:
+            return actors[handle]
+        ent_idx15 = handle & 0x7FFF
+        if ent_idx15 and ent_idx15 in actors:
+            return actors[ent_idx15]
+        # Networked Source 2 CEntityHandle (UM_ParticleManager 145 / GE_FireBullets 450)
+        # packs a 14-bit entity index (0x3FFF) + serial << 14; odd serials set bit 14.
+        ent_idx14 = handle & 0x3FFF
+        if ent_idx14 and ent_idx14 in actors:
+            return actors[ent_idx14]
+        return None
+
+    def _is_hidden(path: str, name_hash: int = 0) -> bool:
+        if name_hash and name_hash in hidden_hashes:
+            return True
+        return path.casefold() in hidden_strs
+
+    def _min_ref_dist(pos: Sequence[float]) -> float:
+        if not ref_positions:
+            return 0.0
+        return min(_dist3(pos, r) for r in ref_positions)
+
+    raw_particles = fx_span.get("particles") if isinstance(fx_span.get("particles"), list) else []
+    raw_tracers = fx_span.get("tracers") if isinstance(fx_span.get("tracers"), list) else []
+
+    particle_candidates: list[tuple[int, float, float, dict[str, Any], dict[int, list[tuple[float, list[float]]]]]] = []
+    for p in raw_particles:
+        if not isinstance(p, Mapping):
+            continue
+        raw_path = str(p.get("path") or "").strip().replace("\\", "/")
+        if raw_path.casefold().endswith(".vpcf_c"):
+            raw_path = raw_path[:-2]
+        if not stage_fx.valid_path(raw_path):
+            continue
+        name_hash = int(p.get("name_hash", 0) or 0)
+        if _is_hidden(raw_path, name_hash):
+            continue
+
+        p_start_tick = int(p.get("start_tick", start_tick) or start_tick)
+        p_end_tick = int(p.get("end_tick", p_start_tick + 32) or (p_start_tick + 32))
+        cue_start_s = max(0.0, min(span_len, (p_start_tick - start_tick) / rate))
+        raw_dur_s = max(0.15, (p_end_tick - max(p_start_tick, start_tick)) / rate)
+        cue_dur_s = max(
+            stage_fx.DURATION_RANGE[0],
+            min(stage_fx.DURATION_RANGE[1], min(raw_dur_s, max(0.25, span_len - cue_start_s + 0.5))),
+        )
+
+        ent_handle = int(p.get("entity_handle", 0) or 0)
+        actor = _lookup_actor(ent_handle)
+
+        cp_grouped: dict[int, list[tuple[float, list[float]]]] = {}
+        for sample in p.get("cp_samples") or ():
+            if not isinstance(sample, Mapping):
+                continue
+            cp = int(sample.get("cp", -1))
+            pos = sample.get("pos")
+            if not (0 <= cp < stage_fx.CP_COUNT) or not isinstance(pos, (list, tuple)) or len(pos) < 3:
+                continue
+            vals = [float(pos[0]), float(pos[1]), float(pos[2])]
+            if not all(math.isfinite(v) and abs(v) <= stage_fx.POSITION_LIMIT for v in vals):
+                continue
+            s_tick = int(sample.get("tick", p_start_tick) or p_start_tick)
+            local_t = max(0.0, min(cue_dur_s, ((s_tick - start_tick) / rate) - cue_start_s))
+            cp_grouped.setdefault(cp, []).append((local_t, vals))
+
+        if actor is not None:
+            uid = int(actor["uid"])
+            is_char = bool(actor.get("is_character", True))
+            anchor = _map_replay_attachment_to_anchor(
+                str(p.get("attachment_name") or ""),
+                int(p.get("attach_type", 0) or 0),
+                is_char,
+            )
+            raw_off = p.get("offset")
+            if isinstance(raw_off, (list, tuple)) and len(raw_off) >= 3 and all(
+                math.isfinite(float(v)) for v in raw_off[:3]
+            ):
+                position = [
+                    round(max(-stage_fx.OFFSET_LIMIT, min(stage_fx.OFFSET_LIMIT, float(v))), 4) + 0.0
+                    for v in raw_off[:3]
+                ]
+            else:
+                position = [0.0, 0.0, 0.0]
+            priority = 0 if actor.get("is_hero", False) else 1
+            dist = 0.0
+            # Attached cues already drive CP0 via actor anchor; keep CP1..CP3 tracks.
+            cp_for_tracks = {cp: pts for cp, pts in cp_grouped.items() if cp >= 1}
+        else:
+            cp0_pts = cp_grouped.get(0) or []
+            if not cp0_pts:
+                continue
+            uid = 0
+            anchor = "origin"
+            position = [round(v, 4) + 0.0 for v in cp0_pts[0][1]]
+            low_p = raw_path.casefold()
+            is_combat_or_ability = any(
+                pref in low_p
+                for pref in ("particles/abilities/", "particles/weapon_fx/", "particles/impact_fx/",
+                             "particles/heroes/", "particles/items/")
+            )
+            priority = 2 if is_combat_or_ability else 3
+            dist = _min_ref_dist(position)
+            cp_for_tracks = {}
+            if len(cp0_pts) >= 2:
+                cp_for_tracks[0] = cp0_pts
+            for cp, pts in cp_grouped.items():
+                if cp >= 1:
+                    cp_for_tracks[cp] = pts
+
+        base_cue = {
+            "path": raw_path,
+            "start_s": round(cue_start_s, 4) + 0.0,
+            "duration_s": round(cue_dur_s, 4) + 0.0,
+            "uid": uid,
+            "anchor": anchor,
+            "position": position,
+            "angles": [0.0, 0.0, 0.0],
+            "scale": 1.0,
+            "cp1_radius": 0.0,
+        }
+        particle_candidates.append((priority, dist, cue_start_s, base_cue, cp_for_tracks))
+
+    particle_candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+
+    tracer_candidates: list[tuple[int, float, float, dict[str, Any], list[float]]] = []
+    for tr in raw_tracers:
+        if not isinstance(tr, Mapping):
+            continue
+        org = tr.get("origin")
+        ang = tr.get("angles")
+        if (not isinstance(org, (list, tuple)) or len(org) < 3
+                or not isinstance(ang, (list, tuple)) or len(ang) < 3):
+            continue
+        origin = [float(org[0]), float(org[1]), float(org[2])]
+        angles = [float(ang[0]), float(ang[1]), float(ang[2])]
+        if not all(math.isfinite(v) for v in (*origin, *angles)):
+            continue
+        if any(abs(v) > stage_fx.POSITION_LIMIT for v in origin):
+            continue
+
+        shooter_handle = int(tr.get("shooter_entity", 0) or 0)
+        actor = _lookup_actor(shooter_handle)
+        shooter_model = str(actor.get("model_path") or "") if actor else ""
+        tracer_hash = int(tr.get("tracer_hash", 0) or 0)
+        tracer_path = _resolve_tracer_vpcf_path(
+            str(tr.get("tracer_path") or ""), shooter_model, catalog_set
+        )
+        if _is_hidden(tracer_path, tracer_hash):
+            continue
+
+        t_tick = int(tr.get("tick", start_tick) or start_tick)
+        cue_start_s = max(0.0, min(span_len, (t_tick - start_tick) / rate))
+        raw_range = float(tr.get("max_range", 1800.0) or 1800.0)
+        if not math.isfinite(raw_range) or raw_range <= 0.0:
+            raw_range = 1800.0
+        clamped_range = max(600.0, min(3500.0, raw_range))
+        fx_dir = _forward_from_qangles(angles)
+        cp1_end = [
+            round(max(-stage_fx.CP_VALUE_LIMIT, min(stage_fx.CP_VALUE_LIMIT, origin[i] + fx_dir[i] * clamped_range)), 4) + 0.0
+            for i in range(3)
+        ]
+
+        if actor is not None:
+            uid = int(actor["uid"])
+            is_char = bool(actor.get("is_character", True))
+            muzzle_num = int(tr.get("muzzle_number", 0) or 0)
+            if not is_char:
+                anchor = "origin"
+            elif muzzle_num == 1:
+                anchor = "muzzle_l"
+            elif muzzle_num == 2:
+                anchor = "muzzle_r"
+            else:
+                anchor = "muzzle"
+            position = [0.0, 0.0, 0.0]
+            cue_angles = [0.0, 0.0, 0.0]
+            priority = 0 if actor.get("is_hero", False) else 1
+            dist = 0.0
+        else:
+            uid = 0
+            anchor = "origin"
+            position = [round(v, 4) + 0.0 for v in origin]
+            cue_angles = [round(max(-stage_fx.ANGLE_LIMIT, min(stage_fx.ANGLE_LIMIT, v)), 4) + 0.0 for v in angles]
+            priority = 2
+            dist = _min_ref_dist(origin)
+
+        base_cue = {
+            "path": tracer_path,
+            "start_s": round(cue_start_s, 4) + 0.0,
+            "duration_s": TRACER_BURST_SECONDS,
+            "uid": uid,
+            "anchor": anchor,
+            "position": position,
+            "angles": cue_angles,
+            "scale": 1.0,
+            "cp1_radius": 0.0,
+        }
+        tracer_candidates.append((priority, dist, cue_start_s, base_cue, cp1_end))
+
+    tracer_candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+
+    limit = min(stage_fx.MAX_FX_CUES, int(max_cues))
+    if particle_candidates and tracer_candidates:
+        # Reserve up to 1/3 of the cue budget for tracers when particles would otherwise crowd them out.
+        tracer_reserve = min(len(tracer_candidates), max(1, limit // 3))
+        particle_limit = min(len(particle_candidates), limit - tracer_reserve)
+        tracer_limit = min(len(tracer_candidates), limit - particle_limit)
+    elif particle_candidates:
+        particle_limit = min(len(particle_candidates), limit)
+        tracer_limit = 0
+    else:
+        particle_limit = 0
+        tracer_limit = min(len(tracer_candidates), limit)
+
+    chosen_particles = particle_candidates[:particle_limit]
+    chosen_tracers = tracer_candidates[:tracer_limit]
+
+    # Allocate DLYFX002 CP tracks/keys cleanly within MAX_CP_TRACKS=128, MAX_CP_KEYS=512.
+    tracks_used = 0
+    keys_used = 0
+    cues: list[dict[str, Any]] = []
+    next_cue_id = 1
+
+    # Reserve 1 track + 1 key per tracer first so tracers always get their CP1 ballistic endpoint.
+    tracer_cp_reserve_tracks = min(len(chosen_tracers), stage_fx.MAX_CP_TRACKS)
+    tracer_cp_reserve_keys = min(len(chosen_tracers), stage_fx.MAX_CP_KEYS)
+    particle_track_budget = max(0, stage_fx.MAX_CP_TRACKS - tracer_cp_reserve_tracks)
+    particle_key_budget = max(0, stage_fx.MAX_CP_KEYS - tracer_cp_reserve_keys)
+
+    total_particle_cp_tracks = sum(len(item[4]) for item in chosen_particles)
+    per_track_key_cap = max(
+        2,
+        min(12, particle_key_budget // max(1, min(total_particle_cp_tracks, max(1, particle_track_budget)))),
+    )
+
+    particle_count = 0
+    for _prio, _dist, _st, base_cue, cp_map in chosen_particles:
+        cue = dict(base_cue)
+        cue["id"] = next_cue_id
+        next_cue_id += 1
+        cp_tracks: dict[str, dict[str, Any]] = {}
+        for cp_idx in sorted(cp_map):
+            if tracks_used >= particle_track_budget or keys_used + 1 > particle_key_budget:
+                break
+            pts = sorted(cp_map[cp_idx], key=lambda item: item[0])
+            avail_keys = min(per_track_key_cap, particle_key_budget - keys_used)
+            dec = _rdp_decimate_cp_points(pts, pos_epsilon=6.0, max_keys=avail_keys)
+            if not dec:
+                continue
+            cp_tracks[str(cp_idx)] = {
+                "interp": "linear",
+                "target_uid": 0,
+                "target_anchor": "origin",
+                "keys": dec,
+            }
+            tracks_used += 1
+            keys_used += len(dec)
+        if cp_tracks:
+            cue["cp_tracks"] = cp_tracks
+        cues.append(cue)
+        particle_count += 1
+
+    tracer_count = 0
+    for _prio, _dist, _st, base_cue, cp1_end in chosen_tracers:
+        cue = dict(base_cue)
+        cue["id"] = next_cue_id
+        next_cue_id += 1
+        if tracks_used < stage_fx.MAX_CP_TRACKS and keys_used + 1 <= stage_fx.MAX_CP_KEYS:
+            cue["cp_tracks"] = {
+                "1": {
+                    "interp": "linear",
+                    "target_uid": 0,
+                    "target_anchor": "origin",
+                    "keys": [{"t": 0.0, "value": cp1_end}],
+                }
+            }
+            tracks_used += 1
+            keys_used += 1
+        cues.append(cue)
+        tracer_count += 1
+
+    return stage_fx.validate(cues), particle_count, tracer_count
+
+
 def build_stage_project_from_lift(
     payload: Mapping[str, Any],
     *,
@@ -588,8 +1099,13 @@ def build_stage_project_from_lift(
     camera_source: str | int = "live_f9",
     replay_keyframes: Sequence[Keyframe] | None = None,
     include_scene_entities: bool = True,
+    include_ragdolls: bool = True,
     max_scene_entities: int = DEFAULT_MAX_SCENE_ENTITIES,
     scene_radius: float = DEFAULT_SCENE_RADIUS,
+    fx_span: Mapping[str, Any] | None = None,
+    include_fx: bool = True,
+    fx_hidden_paths: Iterable[str | int] | None = None,
+    fx_catalog_paths: Iterable[str] | None = None,
 ) -> Project:
     """Convert a ``.dlylift`` capture into an editable Stage :class:`Project`."""
     cam = payload.get("camera") if isinstance(payload.get("camera"), Mapping) else {}
@@ -621,6 +1137,11 @@ def build_stage_project_from_lift(
     )
     if include_scene_entities and eff_max_scene > 0:
         raw_scene = payload.get("scene_entities") if isinstance(payload.get("scene_entities"), list) else []
+        if not include_ragdolls:
+            raw_scene = [
+                e for e in raw_scene
+                if not (isinstance(e, Mapping) and str(e.get("kind") or "").casefold() == "ragdoll")
+            ]
         if raw_scene:
             ref_pts = [cam_pos] + [
                 tuple(float(v) for v in (h["samples"][0].get("origin") or (0.0, 0.0, 0.0))[:3])
@@ -700,6 +1221,7 @@ def build_stage_project_from_lift(
         init_bones = _select_top_bones(pose0, init_bones_per_actor)
         init_pose = {"preset": "bind", "bones": init_bones} if init_bones else {}
 
+        first_is_ragdoll = bool(first.get("is_ragdoll"))
         frozen_heroes.append(
             replay_to_stage.FrozenHeroSnapshot(
                 slot=slot_idx,
@@ -707,18 +1229,33 @@ def build_stage_project_from_lift(
                 hero_name="",
                 model_path=model_path,
                 position=origin0,
-                angles=(0.0, angles0[1], 0.0),
+                angles=angles0 if first_is_ragdoll else (0.0, angles0[1], 0.0),
                 alive=True,
                 pose_patch=init_pose,
+                preserve_pitch_roll=first_is_ragdoll,
             )
         )
 
         rdp_indices = rdp_decimate_move_samples(
             samples, pos_epsilon=pos_epsilon, yaw_epsilon=yaw_epsilon
         )
+        rag_transitions = [
+            i
+            for i in range(1, len(samples))
+            if bool(samples[i].get("is_ragdoll")) and not bool(samples[i - 1].get("is_ragdoll"))
+        ]
+        rdp_indices = sorted(set(rdp_indices).union(rag_transitions))
         if len(rdp_indices) > max_move_per_actor:
-            keep_pos = _uniform_sample_indices(len(rdp_indices), max_move_per_actor)
-            move_keep = {rdp_indices[i] for i in keep_pos}
+            forced = set(rag_transitions)
+            if rdp_indices:
+                forced.add(rdp_indices[0])
+                forced.add(rdp_indices[-1])
+            if len(forced) >= max_move_per_actor:
+                move_keep = set(sorted(forced)[:max_move_per_actor])
+            else:
+                remaining = [i for i in rdp_indices if i not in forced]
+                keep_pos = _uniform_sample_indices(len(remaining), max_move_per_actor - len(forced))
+                move_keep = forced | {remaining[i] for i in keep_pos}
         else:
             move_keep = set(rdp_indices)
         pose_keep = _uniform_sample_indices(len(samples), max_pose_per_hero)
@@ -727,6 +1264,7 @@ def build_stage_project_from_lift(
         last_pose: Mapping[str, Any] | None = None
         for idx, s in enumerate(samples):
             rel_t = max(0.0, float(s.get("time_s", t0) or t0) - t0)
+            is_rag = bool(s.get("is_ragdoll"))
             want_move = idx in move_keep
             raw_bones = s.get("pose_bones") if isinstance(s.get("pose_bones"), Mapping) else {}
             want_pose = bool(raw_bones) and (idx in pose_keep) and (
@@ -736,7 +1274,14 @@ def build_stage_project_from_lift(
                 continue
             pos = tuple(float(v) for v in (s.get("origin") or origin0)[:3]) if want_move else None
             ang_raw = s.get("angles") or angles0
-            ang = (0.0, float(ang_raw[1]), 0.0) if want_move else None
+            if want_move:
+                ang = (
+                    (float(ang_raw[0]), float(ang_raw[1]), float(ang_raw[2]))
+                    if is_rag
+                    else (0.0, float(ang_raw[1]), 0.0)
+                )
+            else:
+                ang = None
             pose_patch: dict[str, Any] = {}
             if want_pose:
                 bones_capped = _select_top_bones(raw_bones, bones_per_key)
@@ -882,6 +1427,108 @@ def build_stage_project_from_lift(
         t0=t0,
         span_s=span_s,
     )
+
+    # C4-2: 1:1 Stock .vpcf Replay Particles (145) + Bullet Tracers (450).
+    fx_cue_count = 0
+    tracer_cue_count = 0
+    if include_fx and fx_span is not None:
+        obj_by_uid = {obj.uid: obj for obj in project.objects if obj.uid}
+        handle_to_actor: dict[int, dict[str, Any]] = {}
+        meta = project.replay_moment or {}
+        slot_to_hero_uid = {
+            int(row["slot"]): int(row["uid"])
+            for row in (meta.get("heroes") or ())
+            if isinstance(row, Mapping) and "slot" in row and "uid" in row
+        }
+        for slot_idx, hero in enumerate(kept):
+            uid = slot_to_hero_uid.get(slot_idx)
+            if not uid or uid not in obj_by_uid:
+                continue
+            obj = obj_by_uid[uid]
+            actor_info = {
+                "uid": uid,
+                "model_path": obj.model,
+                "is_character": bool(obj.is_character),
+                "is_hero": True,
+            }
+            for raw_h in (hero.get("handle"), hero.get("entity_index")):
+                h_int = int(raw_h or 0)
+                if h_int > 0:
+                    handle_to_actor[h_int] = actor_info
+                    idx15 = h_int & 0x7FFF
+                    if idx15 > 0:
+                        handle_to_actor[idx15] = actor_info
+                    idx14 = h_int & 0x3FFF
+                    if idx14 > 0 and idx15 < 0x4000:
+                        handle_to_actor[idx14] = actor_info
+
+        eslot_to_uid = {
+            int(row["entity_slot"]): int(row["uid"])
+            for row in (meta.get("scene_entities") or ())
+            if isinstance(row, Mapping) and "entity_slot" in row and "uid" in row
+        }
+        for eslot, ent in enumerate(kept_scene):
+            uid = eslot_to_uid.get(eslot)
+            if not uid or uid not in obj_by_uid:
+                continue
+            obj = obj_by_uid[uid]
+            actor_info = {
+                "uid": uid,
+                "model_path": obj.model,
+                "is_character": bool(obj.is_character),
+                "is_hero": False,
+            }
+            for raw_h in (ent.get("handle"), ent.get("entity_index")):
+                h_int = int(raw_h or 0)
+                if h_int > 0:
+                    handle_to_actor.setdefault(h_int, actor_info)
+                    idx15 = h_int & 0x7FFF
+                    if idx15 > 0:
+                        handle_to_actor.setdefault(idx15, actor_info)
+                    idx14 = h_int & 0x3FFF
+                    if idx14 > 0 and idx15 < 0x4000:
+                        handle_to_actor.setdefault(idx14, actor_info)
+
+        fx_ref_pts = [cam_pos] + [
+            tuple(float(v) for v in (h["samples"][0].get("origin") or (0.0, 0.0, 0.0))[:3])
+            for h in kept
+        ]
+        lifted_cues, fx_cue_count, tracer_cue_count = build_lifted_fx_cues(
+            fx_span,
+            start_tick=start_tick,
+            span_s=span_s,
+            tick_rate=tick_rate,
+            handle_to_actor=handle_to_actor,
+            ref_positions=fx_ref_pts,
+            hidden_paths=fx_hidden_paths,
+            catalog_paths=fx_catalog_paths,
+        )
+        if lifted_cues:
+            project.anim_timeline = anim_timeline.set_fx(
+                project.anim_timeline or anim_timeline.validate({}),
+                lifted_cues,
+            )
+
+    if isinstance(project.replay_moment, dict):
+        hero_ragdoll_count = sum(
+            1 for h in kept
+            if any(bool(s.get("is_ragdoll")) for s in h.get("samples") or ())
+        )
+        scene_ragdoll_count = sum(
+            1 for e in kept_scene
+            if str(e.get("kind") or "").casefold() == "ragdoll"
+        )
+        project.replay_moment["lift_summary"] = {
+            "heroes": len(project.replay_moment.get("heroes") or ()),
+            "ragdolls": hero_ragdoll_count + scene_ragdoll_count,
+            "scene_entities": len(project.replay_moment.get("scene_entities") or ()),
+            "fx_cues": fx_cue_count,
+            "tracer_cues": tracer_cue_count,
+        }
+        project.replay_moment = replay_to_stage.validate_replay_moment_metadata(
+            project.replay_moment
+        )
+    project.validate()
     return project
 
 
@@ -895,12 +1542,14 @@ __all__ = [
     "DEFAULT_SAMPLE_HZ",
     "DEFAULT_SCENE_RADIUS",
     "DEFAULT_SPAN_SECONDS",
+    "DEFAULT_TRACER_PATH",
     "DEFAULT_YAW_EPSILON",
     "FORMAT_VERSION",
     "HERO_FILTERS",
     "HERO_FILTER_FROM_ID",
     "HERO_FILTER_LABELS",
     "HERO_FILTER_TO_ID",
+    "HERO_TRACER_PATHS",
     "MAX_HEROES",
     "MAX_SAMPLES",
     "MAX_SAMPLE_HZ",
@@ -908,6 +1557,9 @@ __all__ = [
     "MAX_SPAN_SECONDS",
     "MIN_SAMPLE_HZ",
     "MIN_SPAN_SECONDS",
+    "SUPPORTED_FORMAT_VERSIONS",
+    "TRACER_BURST_SECONDS",
+    "build_lifted_fx_cues",
     "build_stage_project_from_lift",
     "default_cache_dir",
     "filter_lifted_heroes",

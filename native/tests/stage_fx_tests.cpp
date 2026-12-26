@@ -163,14 +163,15 @@ void test_actions() {
     const double retarget[7]{2, 4242, 3, 1.5, 120, 0, 0};
     const double retarget_track[7]{2, 4242, 3, 1.5, 120, 3, 0};
     const double retarget_bad_track[7]{2, 4242, 3, 1.5, 120, 8, 0};
-    require(valid_action(1, 0, move) && valid_action(1, 31, del) && valid_action(1, 3, retarget) &&
-                valid_action(1, 3, retarget_track) && !valid_action(1, 3, retarget_bad_track),
+    require(valid_action(1, 0, move) && valid_action(1, 31, del) && valid_action(1, 95, del) &&
+                valid_action(1, 3, retarget) && valid_action(1, 3, retarget_track) &&
+                !valid_action(1, 3, retarget_bad_track),
             "edits");
     const double move_junk[7]{0, 2.0, 1.5, 1, 0, 0, 0};
     const double del_junk[7]{1, 1, 0, 0, 0, 0, 0};
     const double op_bad[7]{9, 0, 0, 0, 0, 0, 0};
     const double retarget_scale[7]{2, 0, 0, 20, 0, 0, 0};
-    require(!valid_action(1, 32, del) && !valid_action(1, 0, move_junk) &&
+    require(!valid_action(1, 96, del) && !valid_action(1, 0, move_junk) &&
                 !valid_action(1, 0, del_junk) && !valid_action(1, 0, op_bad) &&
                 !valid_action(1, 0, retarget_scale) && !valid_action(2, 0, del) &&
                 !valid_action(1, 0, nullptr),
@@ -752,7 +753,7 @@ static_assert(offsetof(CpWireTrack, target_uid) == 12, "target_uid at 12");
 static_assert(offsetof(CpWireTrack, first_key) == 20, "first_key at 20");
 static_assert(offsetof(CpWireKey, value) == 4, "value follows t");
 static_assert(kEditorStageFxCpOffset == 2297856 && kEditorStageFxCpPageBytes == 16384 &&
-                  kEditorStageConstraintsOffset == 2314240 && kMappingBytes == 2375680,
+                  kEditorStageConstraintsOffset == 2314240 && kMappingBytes == 2400256,
               "DLYFX002 appended cleanly after SCENE_FX_FILTER_MAPPING_BYTES");
 
 void test_multicp_wire_and_eval() {

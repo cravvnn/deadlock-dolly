@@ -1263,6 +1263,17 @@ std::shared_ptr<const custom_mesh_wire::Config> custom_mesh_stub;
 std::shared_ptr<const custom_mesh_wire::Config> editor_custom_mesh_snapshot() noexcept {
     return custom_mesh_stub;
 }
+film_wire::Snapshot film_strip_stub{};
+film_wire::Snapshot editor_film_strip_snapshot() noexcept {
+    return film_strip_stub;
+}
+void editor_set_film_strip_snapshot_for_test(const film_wire::Snapshot* snap) noexcept {
+    film_strip_stub = snap ? *snap : film_wire::Snapshot{};
+}
+std::shared_ptr<const stage_fx::ExtConfig> stage_fx_ext_stub;
+std::shared_ptr<const stage_fx::ExtConfig> editor_stage_fx_ext_snapshot() noexcept {
+    return stage_fx_ext_stub;
+}
 void editor_set_custom_mesh_snapshot_for_test(
     std::shared_ptr<const custom_mesh_wire::Config> snap) noexcept {
     custom_mesh_stub = std::move(snap);

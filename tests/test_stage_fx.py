@@ -209,10 +209,11 @@ class WireTests(unittest.TestCase):
         edit = [
             (True, 0, [0, 2.0, 1.5, 0, 0, 0, 0]),
             (True, 31, [1, 0, 0, 0, 0, 0, 0]),
+            (True, 95, [1, 0, 0, 0, 0, 0, 0]),
             (True, 3, [2, 4242, 3, 1.5, 120, 0, 0]),
             (True, 3, [2, 4242, 3, 1.5, 120, 2, 0]),
             (False, 3, [2, 4242, 3, 1.5, 120, 8, 0]),
-            (False, 32, [1, 0, 0, 0, 0, 0, 0]),
+            (False, 96, [1, 0, 0, 0, 0, 0, 0]),
             (False, 0, [0, 2.0, 1.5, 1, 0, 0, 0]),
             (False, 0, [1, 1, 0, 0, 0, 0, 0]),
             (False, 0, [9, 0, 0, 0, 0, 0, 0]),
@@ -253,11 +254,11 @@ class WireTests(unittest.TestCase):
     def test_action_ids_are_appended_after_the_cinematography_pack(self):
         self.assertEqual(editor_wire.STAGE_FX_ACTIONS, ("scene_anim_fx_add", "scene_anim_fx_edit"))
         names = editor_wire.EXTRA_ACTIONS
-        self.assertEqual(names[-82:-80], editor_wire.STAGE_FX_ACTIONS)
+        self.assertEqual(names[-83:-81], editor_wire.STAGE_FX_ACTIONS)
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("EditorAction::SceneAnimFxAdd) == 192", header)
         self.assertIn("EditorAction::SceneAnimFxEdit) == 193", header)
-        self.assertIn("kEditorActionLast) == 273", header)
+        self.assertIn("kEditorActionLast) == 274", header)
         source = (ROOT / "native" / "src" / "dolly_editor_win.cpp").read_text(encoding="utf-8")
         self.assertIn("stage_fx::valid_action", source)
         doc = (ROOT / "docs" / "internal" / "SCENE_SANDBOX_WIRE.md").read_text(encoding="utf-8")
@@ -488,10 +489,10 @@ class FavoriteTests(unittest.TestCase):
     def test_action_is_appended_after_the_surface_extras(self):
         names = editor_wire.EXTRA_ACTIONS
         self.assertEqual(editor_wire.STAGE_FX_FAVORITE_ACTIONS, ("scene_anim_fx_favorite",))
-        self.assertEqual(names[-63], "scene_anim_fx_favorite")
+        self.assertEqual(names[-64], "scene_anim_fx_favorite")
         header = (ROOT / "native" / "include" / "dolly_editor.hpp").read_text(encoding="utf-8")
         self.assertIn("SceneAnimFxFavorite) == 211", header)
-        self.assertIn("kEditorActionLast = EditorAction::SceneSandboxSetMeshLook", header)
+        self.assertIn("kEditorActionLast = EditorAction::FilmStripAction", header)
         panel = (ROOT / "native" / "src" / "dolly_anim_panel.cpp").read_text(encoding="utf-8")
         self.assertIn("EditorAction::SceneAnimFxFavorite", panel)
 

@@ -158,6 +158,11 @@ bool classify_scene_entity(std::string_view designer_name, std::string_view mode
             has(dn, "point_")) {
             return false;
         }
+        if (has(dn, "ragdoll") && !has(dn, "manager")) {
+            out_kind = "ragdoll";
+            out_priority = 1;
+            return true;
+        }
         if (has(mp, "models/heroes_staging/") || has(mp, "models/heroes_wip/") ||
             has(mp, "models/heroes/")) {
             if (!has(mp, "turret") && !has(mp, "zombietrooper") && !has(mp, "wall") &&
@@ -282,6 +287,8 @@ bool parse_request_text(std::string_view text, ReplayLiftRequest& out) noexcept 
                     static_cast<std::uint32_t>(std::strtoul(val.c_str(), nullptr, 10));
             } else if (key == "include_scene_entities") {
                 parsed.include_scene_entities = (val != "0" && lower_copy(val) != "false");
+            } else if (key == "include_ragdolls") {
+                parsed.include_ragdolls = (val != "0" && lower_copy(val) != "false");
             } else if (key == "max_scene_entities") {
                 parsed.max_scene_entities =
                     std::clamp(std::atoi(val.c_str()), 0, kMaxSceneEntities);
@@ -546,6 +553,9 @@ std::string serialize_lift_json(const ReplayLiftCapture& capture) {
             append_json_vec3(out, f.origin, 3);
             out += ",\"angles\":";
             append_json_vec3(out, f.angles, 3);
+            if (f.is_ragdoll) {
+                out += ",\"is_ragdoll\":true";
+            }
             out += ",\"pose_bones\":{";
             for (std::size_t bi = 0; bi < f.pose_bones.size(); ++bi) {
                 if (bi > 0)
@@ -587,6 +597,16 @@ std::string serialize_lift_json(const ReplayLiftCapture& capture) {
         out += std::to_string(ent.bone_names.size());
         out += ",\"sample_count\":";
         out += std::to_string(n);
+        const double spawn_t = (ent.spawn_time_s >= 0.0)
+                                   ? ent.spawn_time_s
+                                   : (n > 0 ? ent.frames[0].time_s : -1.0);
+        const double despawn_t = (ent.despawn_time_s >= 0.0)
+                                     ? ent.despawn_time_s
+                                     : (n > 0 ? ent.frames[n - 1].time_s : -1.0);
+        out += ",\"spawn_time_s\":";
+        append_json_double(out, spawn_t, 4);
+        out += ",\"despawn_time_s\":";
+        append_json_double(out, despawn_t, 4);
         out += ",\"samples\":[";
         for (std::size_t fi = 0; fi < n; ++fi) {
             if (fi > 0)

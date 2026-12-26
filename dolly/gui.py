@@ -8561,6 +8561,8 @@ class DollyApp:
             result = {"ok": False}
             filter_var = tk.StringVar(dialog, value="near_camera")
             scene_var = tk.BooleanVar(dialog, value=chosen_include_scene)
+            ragdoll_var = tk.BooleanVar(dialog, value=True)
+            fx_var = tk.BooleanVar(dialog, value=True)
             try:
                 chrome.style_title_bar(dialog)
                 branding.apply_window_icon(dialog)
@@ -8634,6 +8636,20 @@ class DollyApp:
                     style="Card.TCheckbutton",
                 ).grid(row=2, column=1, sticky="w", pady=dp((12, 0)))
 
+                ttk.Checkbutton(
+                    card,
+                    text="Include death ragdolls",
+                    variable=ragdoll_var,
+                    style="Card.TCheckbutton",
+                ).grid(row=3, column=1, sticky="w", pady=dp((6, 0)))
+
+                ttk.Checkbutton(
+                    card,
+                    text="Include ability FX & bullet tracers (1:1 stock .vpcf)",
+                    variable=fx_var,
+                    style="Card.TCheckbutton",
+                ).grid(row=4, column=1, sticky="w", pady=dp((6, 0)))
+
                 def _close(ok: bool):
                     result["ok"] = ok
                     if not dialog.winfo_exists():
@@ -8684,6 +8700,11 @@ class DollyApp:
                 return False
             chosen_filter = filter_var.get()
             chosen_include_scene = bool(scene_var.get())
+            chosen_include_ragdolls = bool(ragdoll_var.get())
+            chosen_include_fx = bool(fx_var.get())
+        else:
+            chosen_include_ragdolls = True
+            chosen_include_fx = True
 
         self._saving_shot = True
         self.status_text.set("Lifting animated replay span to Stage…")
@@ -8707,11 +8728,21 @@ class DollyApp:
                 else:
                     path = Path(destination)
                 project.save(path)
-                hero_count = sum(1 for obj in project.objects if obj.is_character)
-                scene_count = max(0, len(project.objects) - hero_count)
-                scene_note = f", {scene_count} map objects" if scene_count else ""
+                rm = getattr(project, "replay_moment", None) or {}
+                lsum = rm.get("lift_summary") if isinstance(rm, dict) else None
+                hero_count = int((lsum or {}).get("heroes", sum(1 for obj in project.objects if obj.is_character)))
+                ragdoll_count = int((lsum or {}).get("ragdolls", 0))
+                scene_count = int((lsum or {}).get("scene_entities", max(0, len(project.objects) - hero_count)))
+                fx_count = int((lsum or {}).get("fx_cues", 0)) + int((lsum or {}).get("tracer_cues", 0))
+                parts = [f"{hero_count} heroes"]
+                if ragdoll_count:
+                    parts.append(f"{ragdoll_count} ragdolls")
+                if scene_count:
+                    parts.append(f"{scene_count} NPCs/props")
+                if fx_count:
+                    parts.append(f"{fx_count} FX/tracers")
                 self.status_text.set(
-                    f"Lifted replay span saved to Stage ({hero_count} heroes{scene_note}): {path.name}."
+                    f"Lifted replay span saved to Stage ({', '.join(parts)}): {path.name}."
                 )
                 self._log(f"Lifted replay span saved to {path}")
                 return True
@@ -8729,6 +8760,8 @@ class DollyApp:
                     filter_mode=chosen_filter,
                     save=False,
                     include_scene_entities=chosen_include_scene,
+                    include_ragdolls=chosen_include_ragdolls,
+                    include_fx=chosen_include_fx,
                 )
             except Exception as exc:
                 self._saving_shot = False
@@ -8743,6 +8776,8 @@ class DollyApp:
                     filter_mode=chosen_filter,
                     save=False,
                     include_scene_entities=chosen_include_scene,
+                    include_ragdolls=chosen_include_ragdolls,
+                    include_fx=chosen_include_fx,
                 )
             except Exception as exc:
                 LOG.exception("Lift Replay Span to Stage failed")

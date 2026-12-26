@@ -379,6 +379,7 @@ _SCENE_KIND_LABELS: dict[str, str] = {
     "neutral": "Neutral",
     "turret": "Turret",
     "npc": "NPC",
+    "ragdoll": "Ragdoll",
     "breakable": "Crate",
     "prop": "Prop",
 }
@@ -474,6 +475,11 @@ def resolve_scene_entity_display_name(
     if "turret" in mp:
         return "Turret"
     k = str(kind or "").strip().casefold()
+    if k == "ragdoll":
+        hero_label = vpk_models.hero_display_name(model_path) if model_path else ""
+        if hero_label:
+            return f"{hero_label} (Ragdoll)"[:NAME_MAX]
+        return "Ragdoll"
     if k in _SCENE_KIND_LABELS:
         return _SCENE_KIND_LABELS[k]
     if mp:
@@ -550,6 +556,7 @@ class FrozenHeroSnapshot:
     pose_patch: dict[str, Any] | None = None
     clip_path: str | None = None
     clip_time: float | None = None
+    preserve_pitch_roll: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -568,6 +575,8 @@ class FrozenHeroSnapshot:
             result["clip_path"] = str(self.clip_path)
         if self.clip_time is not None:
             result["clip_time"] = float(self.clip_time)
+        if self.preserve_pitch_roll:
+            result["preserve_pitch_roll"] = True
         return result
 
     @classmethod
@@ -589,6 +598,7 @@ class FrozenHeroSnapshot:
             pose_patch=copy.deepcopy(pose) if isinstance(pose, dict) and pose else None,
             clip_path=str(clip_path) if isinstance(clip_path, str) and clip_path.strip() else None,
             clip_time=_finite_float(clip_time, 0.0) if clip_time is not None else None,
+            preserve_pitch_roll=bool(raw.get("preserve_pitch_roll", False)),
         )
 
 
@@ -903,6 +913,7 @@ def validate_replay_moment_metadata(value: Any, label: str = "Replay moment") ->
         "source_end_tick",
         "camera_source",
         "scene_entities",
+        "lift_summary",
     }
     extra = set(value) - allowed
     if extra:
@@ -1019,6 +1030,23 @@ def validate_replay_moment_metadata(value: Any, label: str = "Replay moment") ->
                 "model_path": mpath,
             })
         result["scene_entities"] = se_clean
+    if "lift_summary" in value and value["lift_summary"] is not None:
+        ls = value["lift_summary"]
+        if not isinstance(ls, dict):
+            raise ValueError(f"{label} lift_summary must be a JSON object")
+        summary_keys = ("heroes", "ragdolls", "scene_entities", "fx_cues", "tracer_cues")
+        extra_ls = set(ls) - set(summary_keys)
+        if extra_ls:
+            raise ValueError(
+                f"{label} lift_summary has unknown fields: {', '.join(sorted(str(k) for k in extra_ls))}"
+            )
+        ls_clean: dict[str, int] = {}
+        for k in summary_keys:
+            raw_v = ls.get(k, 0)
+            if isinstance(raw_v, bool) or not isinstance(raw_v, int) or raw_v < 0:
+                raise ValueError(f"{label} lift_summary.{k} must be a nonnegative integer")
+            ls_clean[k] = raw_v
+        result["lift_summary"] = ls_clean
     return result
 
 
@@ -1100,9 +1128,10 @@ def build_stage_project_from_moment(
         )
         actor_name = _unique_actor_name(display, used_names)
 
-        pitch = float(hero.angles[0]) if preserve_pitch_roll else 0.0
+        keep_hero_pr = preserve_pitch_roll or hero.preserve_pitch_roll
+        pitch = float(hero.angles[0]) if keep_hero_pr else 0.0
         yaw = float(hero.angles[1])
-        roll = float(hero.angles[2]) if preserve_pitch_roll else 0.0
+        roll = float(hero.angles[2]) if keep_hero_pr else 0.0
 
         pose_dict: dict[str, Any] = {}
         override = pose_overrides.get(hero.slot) if pose_overrides else None
@@ -1172,7 +1201,7 @@ def build_stage_project_from_moment(
         )
         ent_name = _unique_actor_name(display, used_names)
         ent_is_char = is_character_model(resolved_model)
-        keep_pr = preserve_pitch_roll or (not ent_is_char)
+        keep_pr = preserve_pitch_roll or (not ent_is_char) or (str(ent.kind).casefold() == "ragdoll")
         epitch = float(ent.angles[0]) if keep_pr else 0.0
         eyaw = float(ent.angles[1])
         eroll = float(ent.angles[2]) if keep_pr else 0.0

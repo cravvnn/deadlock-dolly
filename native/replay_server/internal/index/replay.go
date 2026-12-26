@@ -26,6 +26,7 @@ const (
 	MsgPacketEntities           = int32(protocol.SVC_Messages_svc_PacketEntities)
 	MsgUserCmds                 = int32(protocol.SVC_Messages_svc_UserCmds)
 	MsgParticleManager          = int32(protocol.EBaseUserMessages_UM_ParticleManager)
+	MsgFireBullets              = int32(protocol.ECitadelGameEvents_GE_FireBullets)
 )
 
 type Baselines struct {

@@ -956,9 +956,47 @@ struct SceneEntity {
     char model_path[256]{};
 };
 
+inline bool str_contains_ci(const char* hay, const char* needle) noexcept;
+
+inline bool is_ragdoll_designer_name(const char* name) noexcept {
+    if (!name || !name[0])
+        return false;
+    return str_contains_ci(name, "ragdoll") && !str_contains_ci(name, "manager");
+}
+
+inline bool is_excluded_scene_designer_name(const char* name) noexcept {
+    if (!name || !name[0])
+        return false;
+    if (is_ragdoll_designer_name(name))
+        return false;
+    if (std::strcmp(name, "player") == 0 || std::strcmp(name, "citadel_player_pawn") == 0 ||
+        std::strcmp(name, "worldent") == 0 || std::strcmp(name, "worldspawn") == 0)
+        return true;
+    static constexpr const char* kReject[] = {
+        "viewmodel", "trigger_", "env_", "info_", "light_", "func_brush", "point_",
+    };
+    for (const char* r : kReject)
+        if (str_contains_ci(name, r))
+            return true;
+    return false;
+}
+
+inline bool is_excluded_scene_model_path(const char* path) noexcept {
+    if (!path || !path[0])
+        return true;
+    static constexpr const char* kReject[] = {
+        "viewmodel", "/skybox", "sky_", "trigger", "dev/", "error.vmdl",
+        "editor/",   "_gib",    "/piece_", "/debris",
+    };
+    for (const char* r : kReject)
+        if (str_contains_ci(path, r))
+            return true;
+    return false;
+}
+
 inline bool walk_scene_entities(std::uintptr_t entity_system, const Offsets& offsets,
                                 std::vector<SceneEntity>& out,
-                                std::size_t max_candidates = 512) noexcept {
+                                std::size_t max_candidates = 4096) noexcept {
     out.clear();
     const auto base = reinterpret_cast<std::uintptr_t>(configured_client);
     if (!entity_system || !base)
@@ -982,6 +1020,10 @@ inline bool walk_scene_entities(std::uintptr_t entity_system, const Offsets& off
                 continue;
             if (vtable == player_vtable || vtable == clone_vtable)
                 continue;
+            char dname[64]{};
+            read_class_name(identity, dname, sizeof(dname));
+            if (is_excluded_scene_designer_name(dname))
+                continue;
             std::uintptr_t node = 0, owner = 0;
             if (!read_value(instance + offsets.scene_node, node) || !node ||
                 !read_value(node + offsets.owner, owner) || owner != instance)
@@ -1003,12 +1045,14 @@ inline bool walk_scene_entities(std::uintptr_t entity_system, const Offsets& off
                 continue;
             if (!read_c_string(ent.name_pointer, ent.model_path, sizeof(ent.model_path)))
                 continue;
+            if (is_excluded_scene_model_path(ent.model_path))
+                continue;
             ent.instance = instance;
             ent.identity = identity;
             ent.node = node;
             read_value(identity + dolly::reviewed::FollowTarget::IDENTITY_HANDLE, ent.handle);
             ent.entity_index = ent.handle & 0x7fffu;
-            read_class_name(identity, ent.designer_name, sizeof(ent.designer_name));
+            std::memcpy(ent.designer_name, dname, sizeof(ent.designer_name));
             for (int i = 0; i < 3; ++i) {
                 ent.origin[i] = origin[i];
                 ent.angles[i] = angles[i];
@@ -1019,7 +1063,80 @@ inline bool walk_scene_entities(std::uintptr_t entity_system, const Offsets& off
                 out.clear();
                 return false;
             }
-            if (out.size() >= max_candidates)
+            if (max_candidates > 0 && out.size() >= max_candidates)
+                return true;
+        }
+    }
+    return !out.empty();
+}
+
+// Walks all 0x40 * 512 entity slots for live ragdoll bodies (C_ClientRagdoll,
+// C_CitadelRagdoll, prop_ragdoll) with valid models and scene nodes.
+inline bool walk_ragdoll_entities(std::uintptr_t entity_system, const Offsets& offsets,
+                                  std::vector<SceneEntity>& out,
+                                  std::size_t max_candidates = 64) noexcept {
+    out.clear();
+    const auto base = reinterpret_cast<std::uintptr_t>(configured_client);
+    if (!entity_system || !base)
+        return false;
+    constexpr unsigned chunk_count = 0x40;
+    constexpr unsigned chunk_slots = 512;
+    for (unsigned chunk_index = 0; chunk_index < chunk_count; ++chunk_index) {
+        std::uintptr_t chunk = 0;
+        if (!read_value(entity_system + 8 * chunk_index, chunk) || !chunk)
+            continue;
+        for (unsigned slot = 0; slot < chunk_slots; ++slot) {
+            const std::uintptr_t identity =
+                chunk + dolly::reviewed::FollowTarget::IDENTITY_STRIDE * slot;
+            std::uintptr_t instance = 0, backlink = 0;
+            if (!read_value(identity, instance) || !instance ||
+                !read_value(instance + dolly::reviewed::FollowTarget::ENTITY_IDENTITY, backlink) ||
+                backlink != identity)
+                continue;
+            char dname[64]{};
+            if (!read_class_name(identity, dname, sizeof(dname)) ||
+                !is_ragdoll_designer_name(dname))
+                continue;
+            std::uintptr_t node = 0, owner = 0;
+            if (!read_value(instance + offsets.scene_node, node) || !node ||
+                !read_value(node + offsets.owner, owner) || owner != instance)
+                continue;
+            float origin[3]{};
+            float angles[3]{};
+            if (!read_memory(node + offsets.origin, origin, sizeof(origin)) ||
+                !read_memory(node + offsets.angles, angles, sizeof(angles)))
+                continue;
+            if (!std::isfinite(origin[0]) || !std::isfinite(origin[1]) ||
+                !std::isfinite(origin[2]) || !std::isfinite(angles[0]) ||
+                !std::isfinite(angles[1]) || !std::isfinite(angles[2]))
+                continue;
+            const float mag2 = origin[0] * origin[0] + origin[1] * origin[1] + origin[2] * origin[2];
+            if (mag2 < 1.0f || mag2 > 1e12f)
+                continue;
+            SceneEntity ent{};
+            if (!discover_model_name(node, ent.name_offset, ent.name_pointer, ent.model))
+                continue;
+            if (!read_c_string(ent.name_pointer, ent.model_path, sizeof(ent.model_path)))
+                continue;
+            if (is_excluded_scene_model_path(ent.model_path))
+                continue;
+            ent.instance = instance;
+            ent.identity = identity;
+            ent.node = node;
+            read_value(identity + dolly::reviewed::FollowTarget::IDENTITY_HANDLE, ent.handle);
+            ent.entity_index = ent.handle & 0x7fffu;
+            std::memcpy(ent.designer_name, dname, sizeof(ent.designer_name));
+            for (int i = 0; i < 3; ++i) {
+                ent.origin[i] = origin[i];
+                ent.angles[i] = angles[i];
+            }
+            try {
+                out.push_back(ent);
+            } catch (...) {
+                out.clear();
+                return false;
+            }
+            if (max_candidates > 0 && out.size() >= max_candidates)
                 return true;
         }
     }
@@ -1042,7 +1159,7 @@ inline bool resolve_scene_entity_skeleton(const Offsets& offsets, const SceneEnt
     out.bones.entity_index = ent.entity_index;
     out.bones.model = ent.model;
     dolly::AttachSegment seg{};
-    seg.point = dolly::AttachPoint::bone;
+    seg.point = dolly::AttachPoint::eyes;
     const char* err = nullptr;
     if (!resolve_bone(offsets, out.node, seg, out, err, true) || !out.bone_ready || !out.picker) {
         out.bone_ready = false;
@@ -1064,6 +1181,19 @@ inline bool sample_scene_entity_valid(const Offsets& offsets, const SceneEntity&
         !read_value(instance + offsets.scene_node, node) || node != ent.node ||
         !read_value(node + offsets.owner, owner) || owner != ent.instance ||
         !read_value(node + ent.name_offset, name_ptr) || name_ptr != ent.name_pointer)
+        return false;
+    return true;
+}
+
+inline bool sample_scene_skeleton_valid(const Cache& cache) noexcept {
+    if (!cache.bone_ready || !cache.model_handle_slot || !cache.model_state || !cache.bone_array)
+        return false;
+    std::uintptr_t binding = 0, object = 0, array = 0;
+    std::uint32_t count = 0;
+    if (!read_value(cache.model_handle_slot, binding) || binding != cache.model_handle ||
+        !read_value(binding, object) || object != cache.model_object ||
+        !read_value(cache.model_state + 0x80, array) || array != cache.bone_array ||
+        !read_value(cache.model_state + 0x90, count) || count != cache.bone_count)
         return false;
     return true;
 }

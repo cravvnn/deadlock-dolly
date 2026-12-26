@@ -17,45 +17,51 @@ const (
 	OpSetFilter = "set_filter"
 	OpSetExport = "set_export"
 	OpStatus    = "status"
-	OpClose     = "close"
+	OpClose       = "close"
 	OpSetFxFilter = "set_fx_filter"
 	OpFxList      = "fx_list"
+	OpLiftFxSpan  = "lift_fx_span"
 )
 
 // Request is one control command. Seq is monotonic per session and Epoch increases when
 // Collab ownership changes; a request older than the newest applied one is ignored.
 // ReplaySHA256, when set, must match the replay the server holds.
 type Request struct {
-	Op           string  `json:"op"`
-	Seq          uint32  `json:"seq,omitempty"`
-	Epoch        uint32  `json:"epoch,omitempty"`
-	ReplaySHA256 string  `json:"replay_sha256,omitempty"`
-	ReplayTick   *uint32 `json:"replay_tick,omitempty"`
-	Snap         *bool   `json:"snap,omitempty"`
-	Full     bool    `json:"full,omitempty"`
-	Rate     float64 `json:"rate,omitempty"`
-	Count    uint32  `json:"count,omitempty"`
-	InTick   uint32  `json:"in_tick,omitempty"`
-	OutTick  uint32  `json:"out_tick,omitempty"`
-	Enabled  *bool   `json:"enabled,omitempty"`
-	HideMask *uint32 `json:"hide_mask,omitempty"`
-	HideAll *bool    `json:"hide_all,omitempty"`
-	Hidden  []uint64 `json:"hidden,omitempty"`
-	Solo    uint64   `json:"solo,omitempty"`
+	Op           string   `json:"op"`
+	Seq          uint32   `json:"seq,omitempty"`
+	Epoch        uint32   `json:"epoch,omitempty"`
+	ReplaySHA256 string   `json:"replay_sha256,omitempty"`
+	ReplayTick   *uint32  `json:"replay_tick,omitempty"`
+	StartTick    *uint32  `json:"start_tick,omitempty"`
+	EndTick      *uint32  `json:"end_tick,omitempty"`
+	MaxParticles uint32   `json:"max_particles,omitempty"`
+	MaxTracers   uint32   `json:"max_tracers,omitempty"`
+	Snap         *bool    `json:"snap,omitempty"`
+	Full         bool     `json:"full,omitempty"`
+	Rate         float64  `json:"rate,omitempty"`
+	Count        uint32   `json:"count,omitempty"`
+	InTick       uint32   `json:"in_tick,omitempty"`
+	OutTick      uint32   `json:"out_tick,omitempty"`
+	Enabled      *bool    `json:"enabled,omitempty"`
+	HideMask     *uint32  `json:"hide_mask,omitempty"`
+	HideAll      *bool    `json:"hide_all,omitempty"`
+	Hidden       []uint64 `json:"hidden,omitempty"`
+	Solo         uint64   `json:"solo,omitempty"`
 }
 
 type Reply struct {
-	OK    bool   `json:"ok"`
-	Op    string `json:"op"`
-	Seq   uint32 `json:"seq,omitempty"`
-	Error string `json:"error,omitempty"`
-	Stale bool `json:"stale,omitempty"`
+	OK      bool   `json:"ok"`
+	Op      string `json:"op"`
+	Seq     uint32 `json:"seq,omitempty"`
+	Error   string `json:"error,omitempty"`
+	Stale   bool   `json:"stale,omitempty"`
 	Pending bool   `json:"pending,omitempty"`
 	Status  any    `json:"status,omitempty"`
 	Info    any    `json:"info,omitempty"`
 	Seek    any    `json:"seek,omitempty"`
 	Records uint32 `json:"records,omitempty"`
 	Fx      any    `json:"fx,omitempty"`
+	LiftFx  any    `json:"lift_fx,omitempty"`
 }
 
 const MaxRequestBytes = 64 << 10

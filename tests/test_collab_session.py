@@ -222,7 +222,7 @@ class CollabWireTests(unittest.TestCase):
         self.assertEqual(object_wire.SCENE_FX_FILTER_OFFSET, object_wire.SCENE_COLLAB_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_FX_CP_OFFSET, object_wire.SCENE_FX_FILTER_MAPPING_BYTES)
         self.assertEqual(object_wire.SCENE_CONSTRAINTS_OFFSET, object_wire.SCENE_FX_CP_MAPPING_BYTES)
-        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_CUSTOM_MESH_MAPPING_BYTES)
+        self.assertEqual(native_bridge.MAPPING_BYTES, object_wire.SCENE_STAGE_FX_EXT_MAPPING_BYTES)
 
     def test_bridge_publishes_a_seqlocked_block(self):
         memory = bytearray(native_bridge.MAPPING_BYTES)
@@ -246,18 +246,18 @@ class CollabWireTests(unittest.TestCase):
     def test_action_218_is_collab_command(self):
         from dolly.editor_actions import ACTION_ORDER
         names = ACTION_ORDER + editor_wire.EXTRA_ACTIONS
-        self.assertEqual(editor_wire.LAST_ACTION, 273)
-        self.assertEqual(len(names), 274)
+        self.assertEqual(editor_wire.LAST_ACTION, 274)
+        self.assertEqual(len(names), 275)
         self.assertEqual(names[218], "collab_command")
         self.assertEqual(names[217], "set_sky_tint")
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-56:-55], editor_wire.COLLAB_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-55:-51], editor_wire.EXPOSURE_AND_PLATE_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-51:-45], editor_wire.POST_FX_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-45:-41], editor_wire.FX_FILTER_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-41:-32], editor_wire.DEMO_WORKSPACE_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-32:-31], editor_wire.SPEED_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-31:-29], editor_wire.SHUTTER_ACTIONS)
-        self.assertEqual(editor_wire.EXTRA_ACTIONS[-29:-28], editor_wire.PIP_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-57:-56], editor_wire.COLLAB_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-56:-52], editor_wire.EXPOSURE_AND_PLATE_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-52:-46], editor_wire.POST_FX_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-46:-42], editor_wire.FX_FILTER_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-42:-33], editor_wire.DEMO_WORKSPACE_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-33:-32], editor_wire.SPEED_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-32:-30], editor_wire.SHUTTER_ACTIONS)
+        self.assertEqual(editor_wire.EXTRA_ACTIONS[-30:-29], editor_wire.PIP_ACTIONS)
         self.assertEqual(len(editor_wire.COLLAB_OPS), 18)
         self.assertEqual(editor_wire.COLLAB_OPS[11:], (
             "drag_lock", "copy_peer_timeline", "push_timeline_all", "set_display_name", "set_passcode",

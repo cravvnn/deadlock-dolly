@@ -45,7 +45,13 @@ import struct
 
 MAGIC = b"DLYFX001"
 ABI = 1
-MAX_FX_CUES = 32
+WIRE_BASE_CUES = 32
+EXT_MAGIC = b"DLYFX003"
+EXT_ABI = 1
+EXT_MAX_CUES = 64
+EXT_OFFSET = 2383872
+EXT_PAGE_BYTES = 16384
+MAX_FX_CUES = WIRE_BASE_CUES + EXT_MAX_CUES
 PATH_BYTES = 184
 MAX_PATH_BYTES = PATH_BYTES - 1
 MAX_NAME_CHARS = 64
@@ -107,12 +113,14 @@ assert CP_BLOCK_BYTES == 12320 and CP_BLOCK_BYTES <= CP_PAGE_BYTES
 
 HEADER = struct.Struct("<8s4I")
 CUE = struct.Struct(f"<4I10f{PATH_BYTES}s")
-BLOCK_BYTES = HEADER.size + MAX_FX_CUES * CUE.size
+BLOCK_BYTES = HEADER.size + WIRE_BASE_CUES * CUE.size
+EXT_BLOCK_BYTES = HEADER.size + EXT_MAX_CUES * CUE.size
 # Offset of the block inside the Anim page, and the page's spare tail.
 PAGE_OFFSET = 57344
 PAGE_TAIL = 65536 - PAGE_OFFSET
 assert HEADER.size == 24 and CUE.size == 240
 assert BLOCK_BYTES == 7704 and BLOCK_BYTES <= PAGE_TAIL
+assert EXT_BLOCK_BYTES == 15384 and EXT_BLOCK_BYTES <= EXT_PAGE_BYTES
 
 
 FX_OFFSET = 2203648 + PAGE_OFFSET
@@ -737,14 +745,15 @@ def valid_action(kind, value, pose) -> bool:
 # -- DLYFX001 -------------------------------------------------------------------
 
 def pack(sequence, cues) -> bytes:
-    """The DLYFX001 block (``BLOCK_BYTES``) for one cue list."""
+    """The DLYFX001 block (``BLOCK_BYTES`` = 7,704 bytes) carrying cues ``0..31``."""
     if isinstance(sequence, bool) or not isinstance(sequence, int) \
             or not 0 <= sequence <= 0xFFFFFFFF:
         raise ValueError("sequence must be an unsigned 32-bit integer")
     cues = validate(cues)
+    base_cues = cues[:WIRE_BASE_CUES]
     data = bytearray(BLOCK_BYTES)
-    HEADER.pack_into(data, 0, MAGIC, sequence, ABI, 0, len(cues))
-    for index, cue in enumerate(cues):
+    HEADER.pack_into(data, 0, MAGIC, sequence, ABI, 0, len(base_cues))
+    for index, cue in enumerate(base_cues):
         cflags = (int(cue.get("track", 0)) & 0x7) << CUE_TRACK_SHIFT
         CUE.pack_into(data, HEADER.size + index * CUE.size, cue["id"], cue["uid"],
                       ANCHORS.index(cue["anchor"]), cflags, cue["start_s"], cue["duration_s"],
@@ -761,7 +770,7 @@ def unpack(data) -> dict | None:
     if not any(data):
         return None
     magic, sequence, abi, flags, count = HEADER.unpack_from(data)
-    if magic != MAGIC or abi != ABI or flags or count > MAX_FX_CUES or sequence & 1:
+    if magic != MAGIC or abi != ABI or flags or count > WIRE_BASE_CUES or sequence & 1:
         raise ValueError("Stage FX block does not match this build")
     cues = []
     for index in range(count):
@@ -772,6 +781,68 @@ def unpack(data) -> dict | None:
         if (cflags & ~CUE_TRACK_MASK) or anchor >= len(ANCHORS) or (uid == 0 and anchor != 0) \
                 or b"\0" not in raw:
             raise ValueError("Stage FX cue is out of range")
+        track = (cflags & CUE_TRACK_MASK) >> CUE_TRACK_SHIFT
+        path = raw.split(b"\0", 1)[0].decode("ascii", "replace")
+        item = {"id": identity, "path": path, "start_s": round(start, 4),
+                "duration_s": round(length, 4), "uid": uid, "anchor": ANCHORS[anchor],
+                "position": [round(v, 4) for v in values[6:9]],
+                "angles": [round(v, 4) for v in values[9:12]],
+                "scale": round(values[12], 4), "cp1_radius": round(values[13], 4)}
+        if track:
+            item["track"] = track
+        cues.append(item)
+    return {"sequence": sequence, "cues": validate(cues)}
+
+
+# -- DLYFX003 (extended cue overflow block, cues 32..95) ------------------------
+
+def pack_ext(cues_or_seq, sequence_or_cues=0, *, sequence=None) -> bytes:
+    """The additive DLYFX003 overflow block (``EXT_BLOCK_BYTES`` = 15,384 bytes)
+    carrying cues ``32..95`` at ``EXT_OFFSET`` (2,383,872).
+
+    Accepts ``pack_ext(cues, sequence=seq)`` (or ``pack_ext(seq, cues)`` to
+    mirror ``pack``/``pack_cp``).
+    """
+    if isinstance(cues_or_seq, int) and not isinstance(cues_or_seq, bool):
+        seq = cues_or_seq if sequence is None else sequence
+        cues = sequence_or_cues
+    else:
+        cues = cues_or_seq
+        seq = sequence_or_cues if sequence is None else sequence
+    if isinstance(seq, bool) or not isinstance(seq, int) or not 0 <= seq <= 0xFFFFFFFF:
+        raise ValueError("sequence must be an unsigned 32-bit integer")
+    validated = validate(cues)
+    overflow = validated[WIRE_BASE_CUES:WIRE_BASE_CUES + EXT_MAX_CUES]
+    data = bytearray(EXT_BLOCK_BYTES)
+    HEADER.pack_into(data, 0, EXT_MAGIC, seq, EXT_ABI, 0, len(overflow))
+    for index, cue in enumerate(overflow):
+        cflags = (int(cue.get("track", 0)) & 0x7) << CUE_TRACK_SHIFT
+        CUE.pack_into(data, HEADER.size + index * CUE.size, cue["id"], cue["uid"],
+                      ANCHORS.index(cue["anchor"]), cflags, cue["start_s"], cue["duration_s"],
+                      *cue["position"], *cue["angles"], cue["scale"], cue["cp1_radius"],
+                      cue["path"].encode("ascii"))
+    return bytes(data)
+
+
+def unpack_ext(data) -> dict | None:
+    """Parse a DLYFX003 overflow block back into ``{"sequence", "cues"}``
+    (``None`` for an unpublished, all-zero block)."""
+    if len(data) != EXT_BLOCK_BYTES:
+        raise ValueError("Stage FX ext block returned the wrong size")
+    if not any(data):
+        return None
+    magic, sequence, abi, flags, count = HEADER.unpack_from(data)
+    if magic != EXT_MAGIC or abi != EXT_ABI or flags or count > EXT_MAX_CUES or sequence & 1:
+        raise ValueError("Stage FX ext block does not match this build")
+    cues = []
+    for index in range(count):
+        values = CUE.unpack_from(data, HEADER.size + index * CUE.size)
+        identity, uid, anchor, cflags = values[:4]
+        start, length = values[4:6]
+        raw = values[-1]
+        if (cflags & ~CUE_TRACK_MASK) or anchor >= len(ANCHORS) or (uid == 0 and anchor != 0) \
+                or b"\0" not in raw:
+            raise ValueError("Stage FX ext cue is out of range")
         track = (cflags & CUE_TRACK_MASK) >> CUE_TRACK_SHIFT
         path = raw.split(b"\0", 1)[0].decode("ascii", "replace")
         item = {"id": identity, "path": path, "start_s": round(start, 4),
@@ -877,13 +948,16 @@ __all__ = [
     "CP_KEY_SAME_TIME", "CP_MAGIC", "CP_OFFSET", "CP_PAGE_BYTES", "CP_TIME_RANGE",
     "CP_TRACK_CLEAR", "CP_TRACK_DELETE_KEY", "CP_TRACK_SET", "CP_VALUE_LIMIT",
     "DURATION_DEFAULT", "DURATION_RANGE", "EDIT_CLIP_FX", "EDIT_CP_KEY", "EDIT_CP_TRACK",
-    "EDIT_DELETE", "EDIT_MOVE", "EDIT_MUZZLE", "EDIT_PLACE", "EDIT_RETARGET", "FX_OFFSET",
+    "EDIT_DELETE", "EDIT_MOVE", "EDIT_MUZZLE", "EDIT_PLACE", "EDIT_RETARGET",
+    "EXT_ABI", "EXT_BLOCK_BYTES", "EXT_MAGIC", "EXT_MAX_CUES", "EXT_OFFSET", "EXT_PAGE_BYTES",
+    "FX_OFFSET",
     "MAGIC", "MAX_CP_KEYS", "MAX_CP_TRACKS", "MAX_FX_CUES", "MUZZLE_ANCHORS", "MUZZLE_BURST",
     "OFFSET_LIMIT", "PAGE_OFFSET", "PLACE_ANGLES", "PLACE_OFFSET", "PLACE_RESET", "SCALE_RANGE",
-    "START_RANGE", "active", "add_cue", "anchor_index", "clear_cp_track", "content_end",
+    "START_RANGE", "WIRE_BASE_CUES", "active", "add_cue", "anchor_index", "clear_cp_track",
+    "content_end",
     "cue_end", "delete_cp_key", "delete_cue", "display_name", "effect_path", "evaluate_cp_track",
-    "live", "next_id", "pack", "pack_cp", "place_cue", "prune", "retime", "set_cp_key",
-    "set_cp_track", "set_id_lane", "unpack", "unpack_cp", "update_cue", "valid_action",
+    "live", "next_id", "pack", "pack_cp", "pack_ext", "place_cue", "prune", "retime", "set_cp_key",
+    "set_cp_track", "set_id_lane", "unpack", "unpack_cp", "unpack_ext", "update_cue", "valid_action",
     "valid_path", "validate", "validate_cp_key", "validate_cp_track", "validate_cp_tracks",
     "validate_cue",
 ]

@@ -1194,6 +1194,8 @@ def configure(app):
             app._native_attach_bridge, app._native_attach_cache = bridge, attach
     if callable(fn := getattr(bridge, "configure_render_queue", None)):
         publish_render_queue(app, bridge=bridge)
+    if callable(fn := getattr(bridge, "configure_film_strip", None)):
+        publish_film_strip(app, bridge=bridge)
 
 
 def publish_render_queue(app, *, bridge=None, force: bool = False):
@@ -1213,4 +1215,41 @@ def publish_render_queue(app, *, bridge=None, force: bool = False):
         return 0
     seq = bridge.configure_render_queue(snap)
     app._native_rq_bridge, app._native_rq_cache = bridge, sig
+    return seq
+
+
+def publish_film_strip(app, *, bridge=None, force: bool = False):
+    """Publish DLYFLM01 Multi-Shot Film Strip snapshot for Kara ExportFilm drawer."""
+    if bridge is None:
+        ctrl = getattr(app, "controller", None)
+        bridge = ctrl._native_bridge() if ctrl is not None and hasattr(ctrl, "_native_bridge") else None
+    if bridge is None or not callable(getattr(bridge, "configure_film_strip", None)):
+        return 0
+    from . import film_wire as fwire
+    film_obj = getattr(app, "active_film", None)
+    active_shot_id = str(getattr(app, "_active_film_shot_id", "") or "")
+    switching = bool(getattr(app, "_film_switching", False))
+    dirty = bool(getattr(app, "_film_dirty", False))
+    preflight = getattr(app, "_film_preflight_report", None)
+    status_line = str(getattr(app, "_film_status_line", "") or "")
+    if film_obj is not None:
+        snap = fwire.build_film_wire_snapshot(
+            film_obj,
+            active_shot_id=active_shot_id,
+            switching=switching,
+            dirty=dirty,
+            preflight_report=preflight,
+            status_line=status_line,
+        )
+    else:
+        snap = fwire.FilmWireSnapshot()
+    sig = (
+        snap.flags, snap.shot_count, snap.active_index, snap.window_start,
+        snap.total_duration_ms, snap.film_name, snap.status_line, snap.rows,
+    )
+    if (not force and getattr(app, "_native_film_bridge", None) is bridge
+            and getattr(app, "_native_film_cache", None) == sig):
+        return 0
+    seq = bridge.configure_film_strip(snap)
+    app._native_film_bridge, app._native_film_cache = bridge, sig
     return seq
