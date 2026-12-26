@@ -1,0 +1,31 @@
+namespace dolly_bridge
+
+/// CustomMapSpec describes an optional custom map overlay passed to launch.
+@derive(Eq)
+pub struct CustomMapSpec {
+    /// map_name is the Source 2 map name without file extension.
+    pub map_name: str,
+    /// vpk_path is the local path to the custom map VPK or directory.
+    pub vpk_path: str,
+    /// addon_name is the mounted addon directory label.
+    pub addon_name: str = "",
+}
+
+/// validate_custom_map rejects empty names, traversal segments, and NUL bytes.
+pub fn validate_custom_map(spec: CustomMapSpec) -> CustomMapSpec fails { BridgeError } {
+    // Require non-empty fields and reject separators or traversal.
+    if spec.map_name.is_empty() || spec.vpk_path.is_empty() {
+        fail refused("Custom map requires both a map name and a local path.")
+    }
+    for b in std.bytes.of_str(spec.map_name) {
+        if b == 0 || b == '/' || b == '\\' { fail refused("Custom map name is invalid.") }
+    }
+    for b in std.bytes.of_str(spec.vpk_path) {
+        if b == 0 { fail refused("Custom map path contains NUL bytes.") }
+    }
+    let norm = spec.vpk_path.replace("\\", "/")
+    for seg in norm.split("/") {
+        if seg == ".." { fail refused("Custom map path must not contain path traversal.") }
+    }
+    spec.clone()
+}

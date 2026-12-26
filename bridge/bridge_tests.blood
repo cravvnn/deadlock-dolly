@@ -37,7 +37,7 @@ test "the messages do not overlap in the shared memory" {
 }
 
 test "every action keeps its number" {
-    assert ACTIONS.len() == 262
+    assert ACTIONS.len() == 274
     assert action_id("capture") == .Some(0)
     assert action_id("roll_right") == .Some(KEY_ACTIONS.to_u32() - 1)
     assert action_id("scene_sandbox_place_prop") == .Some(150)
@@ -49,6 +49,18 @@ test "every action keeps its number" {
     assert action_id("set_hud_preset") == .Some(259)
     assert action_id("set_attach_dead_eyes") == .Some(260)
     assert action_id("viewport_pick_commit") == .Some(261)
+    assert action_id("scene_sandbox_light_mount") == .Some(262)
+    assert action_id("set_kill_feed_config") == .Some(263)
+    assert action_id("render_queue_add_current") == .Some(264)
+    assert action_id("render_queue_pause_resume") == .Some(265)
+    assert action_id("render_queue_skip_job") == .Some(266)
+    assert action_id("render_queue_retry_job") == .Some(267)
+    assert action_id("render_queue_cancel_all") == .Some(268)
+    assert action_id("set_optical_still_config") == .Some(269)
+    assert action_id("scene_sandbox_rig_face_pins") == .Some(270)
+    assert action_id("scene_sandbox_rig_ik_space") == .Some(271)
+    assert action_id("scene_sandbox_place_mesh") == .Some(272)
+    assert action_id("scene_sandbox_set_mesh_look") == .Some(273)
     assert action_id("fly_home") == .None
 }
 

@@ -73,7 +73,7 @@ pub struct NativeBridge {
     /// ack_event is the last event of the editor that Dolly handled.
     priv ack_event: u32 = 0,
     /// block_sequences holds the sequence of the last block of each kind.
-    priv block_sequences: [u32; 42] = [0u32; 42],
+    priv block_sequences: [u32; 48] = [0u32; 48],
     /// is_shader_loading is true while the game loads ReShade's shaders.
     priv is_shader_loading: bool = false,
     /// has_seen_capabilities is true once the game reported what it can do.

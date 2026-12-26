@@ -39,8 +39,29 @@ pub const SCENE_FX_FILTER_OFFSET: u64 = 2281472
 /// SCENE_DEMO_WORKSPACE_OFFSET is the byte offset of DLYDWS01 inside the FX filter tail.
 pub const SCENE_DEMO_WORKSPACE_OFFSET: u64 = 2294784
 
-/// SCENE_CONSTRAINTS_MAPPING_BYTES is the total shared memory mapping length.
+/// SCENE_CONSTRAINTS_MAPPING_BYTES is the mapping length ending at DLYCON01.
 pub const SCENE_CONSTRAINTS_MAPPING_BYTES: u64 = 2330624
+
+/// SCENE_LIGHT_MOUNT_OFFSET is the byte offset of DLYLGT02.
+pub const SCENE_LIGHT_MOUNT_OFFSET: u64 = 2330624
+
+/// SCENE_LIGHT_MOUNT_PAGE_BYTES is the dedicated page size for DLYLGT02.
+pub const SCENE_LIGHT_MOUNT_PAGE_BYTES: u64 = 8192
+
+/// SCENE_RENDER_QUEUE_OFFSET is the byte offset of DLYQUE01.
+pub const SCENE_RENDER_QUEUE_OFFSET: u64 = 2338816
+
+/// SCENE_RENDER_QUEUE_PAGE_BYTES is the dedicated page size for DLYQUE01.
+pub const SCENE_RENDER_QUEUE_PAGE_BYTES: u64 = 4096
+
+/// SCENE_CUSTOM_MESH_OFFSET is the byte offset of DLYMSH01.
+pub const SCENE_CUSTOM_MESH_OFFSET: u64 = 2342912
+
+/// SCENE_CUSTOM_MESH_PAGE_BYTES is the dedicated page size for DLYMSH01.
+pub const SCENE_CUSTOM_MESH_PAGE_BYTES: u64 = 32768
+
+/// SCENE_CUSTOM_MESH_MAPPING_BYTES is the full v0.9.28 shared memory mapping size.
+pub const SCENE_CUSTOM_MESH_MAPPING_BYTES: u64 = 2375680
 
 /// OBJECT_CONFIG_SIZE is the packed byte length of DLYOBJ01 (40 + 64 * 40 = 2600).
 pub const OBJECT_CONFIG_SIZE: u64 = 2600
@@ -104,6 +125,12 @@ pub const SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF: u32 = 1024
 
 /// SCENE_SANDBOX_ROW_FLAG_FOG_VOLUME marks localized fog volume rows.
 pub const SCENE_SANDBOX_ROW_FLAG_FOG_VOLUME: u32 = 2048
+
+/// SCENE_SANDBOX_ROW_FLAG_CUSTOM_MESH marks custom mesh and 3D text rows.
+pub const SCENE_SANDBOX_ROW_FLAG_CUSTOM_MESH: u32 = 1 << 26
+
+/// SCENE_SANDBOX_ROW_FLAG_HERO_ISOLATION marks lights with hero-only isolation enabled.
+pub const SCENE_SANDBOX_ROW_FLAG_HERO_ISOLATION: u32 = 1 << 27
 
 /// SCENE_SANDBOX_ROW_FOG_HEIGHT_SHIFT locates the 8-bit fog height falloff field inside row flags.
 pub const SCENE_SANDBOX_ROW_FOG_HEIGHT_SHIFT: u32 = 16
@@ -239,6 +266,7 @@ pub fn scene_row_flags(obj: PlacedObject) -> u32 fails { WireError } {
         if obj.volumetric_fog { flags |= SCENE_SANDBOX_ROW_FLAG_VOLUMETRIC_FOG }
         if obj.attach_camera { flags |= SCENE_SANDBOX_ROW_FLAG_ATTACH_CAMERA }
         if obj.natural_falloff { flags |= SCENE_SANDBOX_ROW_FLAG_NATURAL_FALLOFF }
+        if obj.isolation_mode != "off" { flags |= SCENE_SANDBOX_ROW_FLAG_HERO_ISOLATION }
     } else if obj.is_plume() {
         flags |= SCENE_SANDBOX_ROW_FLAG_PLUME
     } else if obj.is_fog_volume() {
@@ -248,6 +276,8 @@ pub fn scene_row_flags(obj: PlacedObject) -> u32 fails { WireError } {
         }
         let q = std.f64.round_ties_even(obj.fog_height_falloff * 255.0).to_u32() & 0xFF
         flags |= q << SCENE_SANDBOX_ROW_FOG_HEIGHT_SHIFT
+    } else if obj.is_custom_mesh() {
+        flags |= SCENE_SANDBOX_ROW_FLAG_CUSTOM_MESH
     } else if is_character_model(obj.model) {
         flags |= SCENE_SANDBOX_ROW_FLAG_RIG
     }

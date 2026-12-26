@@ -1,0 +1,307 @@
+namespace dolly_bridge.wire
+
+/// LIGHT_MOUNT_MAGIC identifies the DLYLGT02 light mount wire block.
+pub const LIGHT_MOUNT_MAGIC: str = "DLYLGT02"
+
+/// LIGHT_MOUNT_ABI is the supported DLYLGT02 ABI version.
+pub const LIGHT_MOUNT_ABI: u32 = 1
+
+/// LIGHT_MOUNT_OFFSET is the DLYLGT02 byte offset in the editor shared memory mapping.
+pub const LIGHT_MOUNT_OFFSET: u64 = 2330624
+
+/// LIGHT_MOUNT_PAGE_BYTES is the size of the dedicated DLYLGT02 page.
+pub const LIGHT_MOUNT_PAGE_BYTES: u64 = 8192
+
+/// LIGHT_MOUNT_MAX_ROWS is the maximum number of light mount rows.
+pub const LIGHT_MOUNT_MAX_ROWS: u64 = 64
+
+/// LIGHT_MOUNT_HEADER_SIZE is the packed byte size of the DLYLGT02 header.
+pub const LIGHT_MOUNT_HEADER_SIZE: u64 = 32
+
+/// LIGHT_MOUNT_ROW_SIZE is the packed byte size of one DLYLGT02 row.
+pub const LIGHT_MOUNT_ROW_SIZE: u64 = 64
+
+/// LIGHT_MOUNT_BLOCK_SIZE is the total packed byte size of DLYLGT02 (32 + 64 * 64 = 4128).
+pub const LIGHT_MOUNT_BLOCK_SIZE: u64 = 4128
+
+/// LIGHT_MOUNT_REPLAY_UID_BIT marks replay-sourced light mount UIDs.
+pub const LIGHT_MOUNT_REPLAY_UID_BIT: u32 = 0x8000_0000
+
+/// LIGHT_MOUNT_HAZE_FLAG_ENABLED enables per-light spotlight beam haze.
+pub const LIGHT_MOUNT_HAZE_FLAG_ENABLED: u8 = 1
+
+/// LIGHT_MOUNT_MAX_OFFSET bounds per-axis mount offset in Source units.
+pub const LIGHT_MOUNT_MAX_OFFSET: f64 = 8192.0
+
+/// LIGHT_MOUNT_MAX_ORBIT_SPEED bounds orbit speed in degrees per second.
+pub const LIGHT_MOUNT_MAX_ORBIT_SPEED: f64 = 720.0
+
+/// LIGHT_MOUNT_MAX_LAG_SECONDS bounds mount follow lag in seconds.
+pub const LIGHT_MOUNT_MAX_LAG_SECONDS: f64 = 4.0
+
+/// LIGHT_MOUNT_MODES lists light mount mode identifiers in wire order.
+pub const LIGHT_MOUNT_MODES: [str; 6] = ["world", "camera", "mounted", "chase", "drone", "orbit"]
+
+/// LIGHT_LOCK_ON_MODES lists lock-on mode identifiers in wire order.
+pub const LIGHT_LOCK_ON_MODES: [str; 2] = ["off", "target"]
+
+/// LIGHT_ANCHOR_POINTS lists anchor point identifiers in wire order.
+pub const LIGHT_ANCHOR_POINTS: [str; 6] = ["origin", "pelvis", "chest", "head", "hand_l", "hand_r"]
+
+/// LIGHT_ISOLATION_MODES lists hero-only isolation modes in wire order.
+pub const LIGHT_ISOLATION_MODES: [str; 3] = ["off", "all_heroes", "specific_hero"]
+
+/// clamp_lm clamps a finite float to [lo, hi], returning fallback otherwise.
+priv fn clamp_lm(value: f64, lo: f64, hi: f64, fallback: f64) -> f64 {
+    if !std.f64.is_finite(value) { return fallback }
+    if value < lo { lo } else if value > hi { hi } else { value }
+}
+
+/// index_of_str returns the index of needle in list, or fallback when absent.
+priv fn index_of_str(list: [str], needle: str, fallback: u8) -> u8 {
+    for i in 0..list.len() {
+        if list[i] == needle { return i.to_u8() }
+    }
+    fallback
+}
+
+/// mount_mode_code returns the wire code for a mount mode name.
+pub fn mount_mode_code(mode: str, attach_camera: bool = false) -> u8 {
+    let code = index_of_str(LIGHT_MOUNT_MODES, mode, 0)
+    if code == 0 && attach_camera { 1u8 } else { code }
+}
+
+/// mount_mode_name returns the mount mode name for a wire code.
+pub fn mount_mode_name(code: u8) -> str {
+    let idx = code.to_u64()
+    if idx < LIGHT_MOUNT_MODES.len() { LIGHT_MOUNT_MODES[idx] } else { "world" }
+}
+
+/// lock_on_code returns the wire code for a lock-on mode name.
+pub fn lock_on_code(mode: str) -> u8 { index_of_str(LIGHT_LOCK_ON_MODES, mode, 0) }
+
+/// lock_on_name returns the lock-on mode name for a wire code.
+pub fn lock_on_name(code: u8) -> str {
+    let idx = code.to_u64()
+    if idx < LIGHT_LOCK_ON_MODES.len() { LIGHT_LOCK_ON_MODES[idx] } else { "off" }
+}
+
+/// anchor_code returns the wire code for an anchor name (defaulting to chest = 2).
+pub fn anchor_code(anchor: str) -> u8 { index_of_str(LIGHT_ANCHOR_POINTS, anchor, 2) }
+
+/// anchor_name returns the anchor name for a wire code.
+pub fn anchor_name(code: u8) -> str {
+    let idx = code.to_u64()
+    if idx < LIGHT_ANCHOR_POINTS.len() { LIGHT_ANCHOR_POINTS[idx] } else { "chest" }
+}
+
+/// isolation_code returns the wire code for a hero isolation mode name.
+pub fn isolation_code(mode: str) -> u8 { index_of_str(LIGHT_ISOLATION_MODES, mode, 0) }
+
+/// isolation_name returns the hero isolation mode name for a wire code.
+pub fn isolation_name(code: u8) -> str {
+    let idx = code.to_u64()
+    if idx < LIGHT_ISOLATION_MODES.len() { LIGHT_ISOLATION_MODES[idx] } else { "off" }
+}
+
+/// is_local_light_type reports whether light_type uses quadratic falloff.
+priv fn is_local_light_type(light_type: str) -> bool {
+    light_type == "omni" || light_type == "spot" || light_type == "barn"
+}
+
+/// lossless_light_type_intensity converts light intensity across local and parallel types.
+pub fn lossless_light_type_intensity(intensity: f64, old_type: str, new_type: str, ref_distance: f64 = 240.0) -> f64 {
+    // Skip conversion when both types share the same attenuation model.
+    let val = clamp_lm(intensity, 0.0, 100.0, 1.0)
+    let old_local = is_local_light_type(old_type)
+    let new_local = is_local_light_type(new_type)
+    if old_local == new_local { return val }
+
+    // Apply quadratic reference-distance scaling across local and parallel types.
+    let dist = clamp_lm(ref_distance, 100.0, 1000.0, 240.0)
+    let ratio = (dist / 100.0) * (dist / 100.0)
+    let scaled = if old_local && !new_local { val / ratio } else { val * ratio }
+    let floor_val = if val > 0.0 { 0.05 } else { 0.0 }
+    clamp_lm(scaled, floor_val, 100.0, val)
+}
+
+/// LightMountRow holds one decoded DLYLGT02 light mount entry.
+@derive(Eq)
+pub struct LightMountRow {
+    /// uid identifies the stage or replay light.
+    pub uid: u32,
+    /// mount_mode selects world, camera, mounted, chase, drone, or orbit.
+    pub mount_mode: str = "world",
+    /// lock_on_mode selects off or target.
+    pub lock_on_mode: str = "off",
+    /// mount_anchor names the anchor on mount_target_uid.
+    pub mount_anchor: str = "chest",
+    /// lock_anchor names the anchor on lock_target_uid.
+    pub lock_anchor: str = "chest",
+    /// isolation_mode selects off, all_heroes, or specific_hero.
+    pub isolation_mode: str = "off",
+    /// beam_haze enables lightweight spotlight beam haze.
+    pub beam_haze: bool = false,
+    /// mount_target_uid names the mounted target object or hero.
+    pub mount_target_uid: u32 = 0,
+    /// lock_target_uid names the lock-on target object or hero.
+    pub lock_target_uid: u32 = 0,
+    /// isolation_target_uid names the isolated hero when isolation_mode is specific_hero.
+    pub isolation_target_uid: u32 = 0,
+    /// mount_offset gives the local offset vector in Source units.
+    pub mount_offset: [f64; 3] = [0.0, 0.0, 0.0],
+    /// orbit_speed_deg gives orbit angular velocity in degrees per second.
+    pub orbit_speed_deg: f64 = 0.0,
+    /// mount_lag gives follow smoothing time constant in seconds.
+    pub mount_lag: f64 = 0.0,
+    /// beam_haze_intensity sets beam haze strength in [0.0, 2.5].
+    pub beam_haze_intensity: f64 = 0.65,
+    /// beam_haze_g sets Henyey-Greenstein anisotropy in [0.0, 0.92].
+    pub beam_haze_g: f64 = 0.55,
+    /// beam_haze_falloff sets beam haze falloff exponent in [0.2, 4.0].
+    pub beam_haze_falloff: f64 = 1.2,
+}
+
+/// LightMountBlock holds a decoded DLYLGT02 page.
+@derive(Eq)
+pub struct LightMountBlock {
+    /// sequence is the even seqlock sequence number.
+    pub sequence: u32,
+    /// abi is the DLYLGT02 ABI version.
+    pub abi: u32,
+    /// rows holds active light mount entries.
+    pub rows: Vec<LightMountRow>,
+}
+
+/// pack_light_mount_rows encodes light mount rows into the 4128-byte DLYLGT02 block.
+pub fn pack_light_mount_rows(rows: [LightMountRow], sequence: u32) -> Vec<u8> {
+    // Sanitize rows, break self-target cycles, and clamp numeric fields.
+    let seq = sequence & 0xFFFF_FFFE
+    let packed_rows: Vec<LightMountRow> = []
+    for row in rows {
+        if packed_rows.len() >= LIGHT_MOUNT_MAX_ROWS { break }
+        if row.uid == 0 { continue }
+
+        let mount_mode = mount_mode_name(mount_mode_code(row.mount_mode))
+        let lock_mode = lock_on_name(lock_on_code(row.lock_on_mode))
+        let mount_target = row.mount_target_uid
+        let lock_target = row.lock_target_uid
+        if mount_target == row.uid {
+            mount_target = 0
+            if mount_mode == "mounted" || mount_mode == "chase" || mount_mode == "drone" || mount_mode == "orbit" {
+                mount_mode = "world"
+            }
+        }
+        if lock_target == row.uid {
+            lock_target = 0
+            lock_mode = "off"
+        }
+
+        packed_rows.push(LightMountRow {
+            uid: row.uid,
+            mount_mode,
+            lock_on_mode: lock_mode,
+            mount_anchor: anchor_name(anchor_code(row.mount_anchor)),
+            lock_anchor: anchor_name(anchor_code(row.lock_anchor)),
+            isolation_mode: isolation_name(isolation_code(row.isolation_mode)),
+            beam_haze: row.beam_haze,
+            mount_target_uid: mount_target,
+            lock_target_uid: lock_target,
+            isolation_target_uid: row.isolation_target_uid,
+            mount_offset: [
+                clamp_lm(row.mount_offset[0], -LIGHT_MOUNT_MAX_OFFSET, LIGHT_MOUNT_MAX_OFFSET, 0.0),
+                clamp_lm(row.mount_offset[1], -LIGHT_MOUNT_MAX_OFFSET, LIGHT_MOUNT_MAX_OFFSET, 0.0),
+                clamp_lm(row.mount_offset[2], -LIGHT_MOUNT_MAX_OFFSET, LIGHT_MOUNT_MAX_OFFSET, 0.0),
+            ],
+            orbit_speed_deg: clamp_lm(row.orbit_speed_deg, -LIGHT_MOUNT_MAX_ORBIT_SPEED, LIGHT_MOUNT_MAX_ORBIT_SPEED, 0.0),
+            mount_lag: clamp_lm(row.mount_lag, 0.0, LIGHT_MOUNT_MAX_LAG_SECONDS, 0.0),
+            beam_haze_intensity: clamp_lm(row.beam_haze_intensity, 0.0, 2.5, 0.65),
+            beam_haze_g: clamp_lm(row.beam_haze_g, 0.0, 0.92, 0.55),
+            beam_haze_falloff: clamp_lm(row.beam_haze_falloff, 0.2, 4.0, 1.2),
+        })
+    }
+
+    // Write the 32-byte header and each 64-byte row.
+    let buf = dolly_bridge.publication.wire.zeros(LIGHT_MOUNT_BLOCK_SIZE)
+    dolly_bridge.publication.wire.put_magic(mut buf, 0, LIGHT_MOUNT_MAGIC)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 8, seq)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 12, LIGHT_MOUNT_ABI)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 16, 0)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 20, packed_rows.len().to_u32())
+
+    // Serialize each sanitized 64-byte row.
+    let pos = LIGHT_MOUNT_HEADER_SIZE
+    for r in packed_rows {
+        dolly_bridge.publication.wire.put_u32_le(mut buf, pos, r.uid)
+        buf[pos + 4] = mount_mode_code(r.mount_mode)
+        buf[pos + 5] = lock_on_code(r.lock_on_mode)
+        buf[pos + 6] = anchor_code(r.mount_anchor)
+        buf[pos + 7] = anchor_code(r.lock_anchor)
+        buf[pos + 8] = isolation_code(r.isolation_mode)
+        buf[pos + 9] = if r.beam_haze { LIGHT_MOUNT_HAZE_FLAG_ENABLED } else { 0u8 }
+        dolly_bridge.publication.wire.put_u32_le(mut buf, pos + 12, r.mount_target_uid)
+        dolly_bridge.publication.wire.put_u32_le(mut buf, pos + 16, r.lock_target_uid)
+        dolly_bridge.publication.wire.put_u32_le(mut buf, pos + 20, r.isolation_target_uid)
+        dolly_bridge.publication.wire.put_f32_le(mut buf, pos + 24, r.mount_offset[0])
+        dolly_bridge.publication.wire.put_f32_le(mut buf, pos + 28, r.mount_offset[1])
+        dolly_bridge.publication.wire.put_f32_le(mut buf, pos + 32, r.mount_offset[2])
+        dolly_bridge.publication.wire.put_f32_le(mut buf, pos + 36, r.orbit_speed_deg)
+        dolly_bridge.publication.wire.put_f32_le(mut buf, pos + 40, r.mount_lag)
+        dolly_bridge.publication.wire.put_f32_le(mut buf, pos + 44, r.beam_haze_intensity)
+        dolly_bridge.publication.wire.put_f32_le(mut buf, pos + 48, r.beam_haze_g)
+        dolly_bridge.publication.wire.put_f32_le(mut buf, pos + 52, r.beam_haze_falloff)
+        pos += LIGHT_MOUNT_ROW_SIZE
+    }
+    buf
+}
+
+/// unpack_light_mounts decodes and validates a 4128-byte DLYLGT02 block.
+pub fn unpack_light_mounts(data: [u8]) -> LightMountBlock fails { dolly_bridge.publication.wire.WireError } {
+    // Validate block size, header magic, ABI, flags, and row count.
+    if data.len() < LIGHT_MOUNT_BLOCK_SIZE {
+        fail dolly_bridge.publication.wire.wire_error("DLYLGT02 buffer too short")
+    }
+    let magic = dolly_bridge.publication.wire.read_magic(data, 0, 8)
+    let seq = dolly_bridge.publication.wire.get_u32_le(data, 8)
+    let abi = dolly_bridge.publication.wire.get_u32_le(data, 12)
+    let flags = dolly_bridge.publication.wire.get_u32_le(data, 16)
+    let count = dolly_bridge.publication.wire.get_u32_le(data, 20).to_u64()
+    if magic != LIGHT_MOUNT_MAGIC || abi != LIGHT_MOUNT_ABI || flags != 0 || count > LIGHT_MOUNT_MAX_ROWS {
+        fail dolly_bridge.publication.wire.wire_error("Invalid DLYLGT02 header")
+    }
+
+    // Decode and validate each active 64-byte row.
+    let rows: Vec<LightMountRow> = []
+    let pos = LIGHT_MOUNT_HEADER_SIZE
+    for _ in 0..count {
+        let uid = dolly_bridge.publication.wire.get_u32_le(data, pos)
+        let haze_flags = data[pos + 9]
+        if uid == 0 || (haze_flags & (0xFF ^ LIGHT_MOUNT_HAZE_FLAG_ENABLED)) != 0 {
+            fail dolly_bridge.publication.wire.wire_error("Invalid DLYLGT02 row")
+        }
+        rows.push(LightMountRow {
+            uid,
+            mount_mode: mount_mode_name(data[pos + 4]),
+            lock_on_mode: lock_on_name(data[pos + 5]),
+            mount_anchor: anchor_name(data[pos + 6]),
+            lock_anchor: anchor_name(data[pos + 7]),
+            isolation_mode: isolation_name(data[pos + 8]),
+            beam_haze: (haze_flags & LIGHT_MOUNT_HAZE_FLAG_ENABLED) != 0,
+            mount_target_uid: dolly_bridge.publication.wire.get_u32_le(data, pos + 12),
+            lock_target_uid: dolly_bridge.publication.wire.get_u32_le(data, pos + 16),
+            isolation_target_uid: dolly_bridge.publication.wire.get_u32_le(data, pos + 20),
+            mount_offset: [
+                dolly_bridge.publication.wire.get_f32_le(data, pos + 24),
+                dolly_bridge.publication.wire.get_f32_le(data, pos + 28),
+                dolly_bridge.publication.wire.get_f32_le(data, pos + 32),
+            ],
+            orbit_speed_deg: dolly_bridge.publication.wire.get_f32_le(data, pos + 36),
+            mount_lag: dolly_bridge.publication.wire.get_f32_le(data, pos + 40),
+            beam_haze_intensity: dolly_bridge.publication.wire.get_f32_le(data, pos + 44),
+            beam_haze_g: dolly_bridge.publication.wire.get_f32_le(data, pos + 48),
+            beam_haze_falloff: dolly_bridge.publication.wire.get_f32_le(data, pos + 52),
+        })
+        pos += LIGHT_MOUNT_ROW_SIZE
+    }
+    LightMountBlock { sequence: seq, abi, rows }
+}

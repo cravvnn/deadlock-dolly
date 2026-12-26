@@ -1,0 +1,92 @@
+namespace dolly_bridge
+
+/// PlaceMeshRequest encodes a decoded Action 272 (scene_sandbox_place_mesh) payload.
+@derive(Eq)
+pub struct PlaceMeshRequest {
+    /// mode is 0 (desktop import dialog), 1 (place 3D Text), or >= 2 (catalog index = mode - 2).
+    pub mode: i64,
+    /// position is the world XYZ placement coordinate.
+    pub position: [f64; 3],
+    /// yaw is the optional initial yaw angle in degrees.
+    pub yaw: f64,
+}
+
+/// decode_place_mesh validates and decodes an Action 272 event payload.
+pub fn decode_place_mesh(event: EditorEvent) -> PlaceMeshRequest fails { BridgeError } {
+    // Validate placement mode, world position, and yaw angle.
+    let mode = need_whole(event.value, 0, 1000000, "Invalid custom mesh placement mode.")?
+    let x = need_number(event.pose[0], -1000000.0, 1000000.0, "Invalid mesh placement X.")?
+    let y = need_number(event.pose[1], -1000000.0, 1000000.0, "Invalid mesh placement Y.")?
+    let z = need_number(event.pose[2], -1000000.0, 1000000.0, "Invalid mesh placement Z.")?
+    let yaw = need_number(event.pose[3], -100000.0, 100000.0, "Invalid mesh placement yaw.")?
+    PlaceMeshRequest { mode, position: [x, y, z], yaw }
+}
+
+/// MeshLookEdit represents one decoded Action 273 (scene_sandbox_set_mesh_look) operation.
+@derive(Eq)
+pub enum MeshLookEdit {
+    /// Shader updates shader mode (0=lit_npr, 1=lit_pbr, 2=unlit) and unlit override.
+    Shader { index: i64, mode: str, unlit: bool },
+    /// Emissive updates emissive RGB color and intensity in [0.0, 20.0].
+    Emissive { index: i64, rgb: [f64; 3], intensity: f64 },
+    /// Surface updates PBR roughness, metallic, and NPR outline width.
+    Surface { index: i64, roughness: f64, metallic: f64, outline: f64 },
+    /// TextGeom updates 3D text size, extrude depth, bevel width, and font preset index.
+    TextGeom { index: i64, size: f64, extrude: f64, bevel: f64, font_name: str },
+    /// TextReplace replaces 3D text content from up to 24 packed UTF-8 bytes in pose[1..7].
+    TextReplace { index: i64, chunk: str },
+    /// TextAppend appends up to 24 packed UTF-8 bytes in pose[1..7] (capped at 175 bytes by owner).
+    TextAppend { index: i64, chunk: str },
+}
+
+/// decode_text3d_chunk unpacks 6 little-endian uint32 words from pose[1..7] into a UTF-8 chunk stopping at NUL.
+pub fn decode_text3d_chunk(pose: [f64]) -> str fails { BridgeError } {
+    let bytes: Vec<u8> = []
+    for i in 1..7 {
+        let w = need_whole(pose[i], 0, 4294967295, "Invalid 3D text chunk word.")?.to_u32()
+        for shift in 0..4 {
+            let b = ((w >> (shift.to_u32() * 8)) & 0xFF).to_u8()
+            if b == 0 {
+                return std.text.from_utf8_lossy(bytes)
+            }
+            bytes.push(b)
+        }
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// decode_mesh_look validates and decodes an Action 273 event payload.
+pub fn decode_mesh_look(event: EditorEvent) -> MeshLookEdit fails { BridgeError } {
+    // Validate slot index and operation selector before decoding payload.
+    let index = need_whole(event.value, 0, 63, "Choose a custom mesh or 3D Text first.")?
+    let op = need_whole(event.pose[0], 0, 5, "Unknown mesh look operation.")?
+    if op == 0 {
+        let sm = need_whole(event.pose[1], 0, 2, "Unknown mesh shader mode.")?
+        let mode = dolly_bridge.wire.shader_mode_name(sm.to_u32())
+        let unlit = need_number(event.pose[2], 0.0, 1.0, "Invalid unlit flag.")? >= 0.5
+        return .Shader { index, mode, unlit }
+    }
+    if op == 1 {
+        let r = fit(event.pose[1], 0.0, 1.0, 1.0)
+        let g = fit(event.pose[2], 0.0, 1.0, 1.0)
+        let b = fit(event.pose[3], 0.0, 1.0, 1.0)
+        let intensity = fit(event.pose[4], 0.0, 20.0, 0.0)
+        return .Emissive { index, rgb: [r, g, b], intensity }
+    }
+    if op == 2 {
+        let roughness = fit(event.pose[1], 0.0, 1.0, 0.55)
+        let metallic = fit(event.pose[2], 0.0, 1.0, 0.0)
+        let outline = fit(event.pose[3], 0.0, 4.0, 0.0)
+        return .Surface { index, roughness, metallic, outline }
+    }
+    if op == 3 {
+        let size = fit(event.pose[1], 1.0, 512.0, 24.0)
+        let extrude = fit(event.pose[2], 0.0, 128.0, 4.0)
+        let bevel = fit(event.pose[3], 0.0, 16.0, 0.5)
+        let fidx = need_whole(event.pose[4], 0, 7, "Invalid font preset index.")?.to_u64()
+        let font_name = dolly_bridge.mesh.MESH_FONT_PRESETS[fidx]
+        return .TextGeom { index, size, extrude, bevel, font_name }
+    }
+    let chunk = decode_text3d_chunk(event.pose)?
+    if op == 4 { .TextReplace { index, chunk } } else { .TextAppend { index, chunk } }
+}

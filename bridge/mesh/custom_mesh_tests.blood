@@ -1,0 +1,77 @@
+namespace dolly_bridge.mesh
+
+/// make_test_glb constructs a minimal valid glTF 2.0 binary buffer containing one triangle.
+priv fn make_test_glb() -> Vec<u8> {
+    let p1 = "{\"asset\":{\"version\":\"2.0\"},\"meshes\":[{\"primitives\":[{\"attributes\":{\"POSITION\":0},\"indices\":1}]}],"
+    let p2a = "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":3,\"type\":\"VEC3\"},"
+    let p2b = "{\"bufferView\":1,\"componentType\":5123,\"count\":3,\"type\":\"SCALAR\"}],"
+    let p3 = "\"bufferViews\":[{\"buffer\":0,\"byteOffset\":0,\"byteLength\":36},{\"buffer\":0,\"byteOffset\":36,\"byteLength\":6}]}"
+    let json = "${p1}${p2a}${p2b}${p3}"
+    let json_bytes = std.bytes.of_str(json)
+    while json_bytes.len() % 4 != 0 { json_bytes.push(' ') }
+
+    let bin: Vec<u8> = dolly_bridge.publication.wire.zeros(44)
+    // Triangle (0,0,0), (1,0,0), (0,2,3) in glTF Y-up space.
+    dolly_bridge.publication.wire.put_f32_le(mut bin, 12, 1.0)
+    dolly_bridge.publication.wire.put_f32_le(mut bin, 28, 2.0)
+    dolly_bridge.publication.wire.put_f32_le(mut bin, 32, 3.0)
+    dolly_bridge.publication.wire.put_u16_le(mut bin, 36, 0)
+    dolly_bridge.publication.wire.put_u16_le(mut bin, 38, 1)
+    dolly_bridge.publication.wire.put_u16_le(mut bin, 40, 2)
+
+    let total = 12 + 8 + json_bytes.len() + 8 + bin.len()
+    let out = dolly_bridge.publication.wire.zeros(total)
+    dolly_bridge.publication.wire.put_magic(mut out, 0, "glTF")
+    dolly_bridge.publication.wire.put_u32_le(mut out, 4, 2)
+    dolly_bridge.publication.wire.put_u32_le(mut out, 8, total.to_u32())
+
+    let pos: u64 = 12
+    dolly_bridge.publication.wire.put_u32_le(mut out, pos, json_bytes.len().to_u32())
+    dolly_bridge.publication.wire.put_u32_le(mut out, pos + 4, GLB_CHUNK_JSON)
+    for i in 0..json_bytes.len() { out[pos + 8 + i] = json_bytes[i] }
+    pos += 8 + json_bytes.len()
+
+    dolly_bridge.publication.wire.put_u32_le(mut out, pos, bin.len().to_u32())
+    dolly_bridge.publication.wire.put_u32_le(mut out, pos + 4, GLB_CHUNK_BIN)
+    for i in 0..bin.len() { out[pos + 8 + i] = bin[i] }
+    out
+}
+
+test "mesh path validation rejects unsafe paths and accepts glb/obj" {
+    assert is_safe_mesh_path("C:/meshes/hero.glb")
+    assert is_safe_mesh_path("assets/crate.OBJ")
+    assert !is_safe_mesh_path("")
+    assert !is_safe_mesh_path("../secret.glb")
+    assert !is_safe_mesh_path("\\\\server\\share\\x.glb")
+    assert !is_safe_mesh_path("//server/share/x.obj")
+    assert !is_safe_mesh_path("C:/meshes/evil.exe")
+    assert (try validate_mesh_path("C:/meshes/bad/../x.obj")).is_err()
+}
+
+test "GLB loader parses vertex and index buffers with MSAA 8x" {
+    let glb = make_test_glb()
+    let mesh = load_glb_bytes(glb)?
+    assert mesh.vertices.len() == 3
+    assert mesh.triangle_count() == 1
+    assert mesh.has_msaa_8x()
+    assert mesh.vertices[2].pos[1] == -3.0 && mesh.vertices[2].pos[2] == 2.0
+    assert (try load_glb_bytes([0u8, 1, 2, 3])).is_err()
+}
+
+test "OBJ loader triangulates quads and resolves negative indices" {
+    let obj = "v 0 0 0\nv 2 0 0\nv 2 3 0\nv 0 3 0\nvn 0 0 1\nvt 0 0\nvt 1 1\nf 1/1/1 2/2/1 3/2/1 4/1/1\n"
+    let mesh = load_obj_text(obj)?
+    assert mesh.vertices.len() == 4
+    assert mesh.triangle_count() == 2
+    assert mesh.has_msaa_8x()
+    assert mesh.bounds_max[0] == 2.0 && mesh.bounds_max[1] == 3.0
+    assert (try load_obj_text("v 0 0 0\n")).is_err()
+}
+
+test "3D text extrusion builds beveled geometry with MSAA 8x" {
+    let mesh = build_text3d_mesh("HI", "Impact", 32.0, 6.0, 1.0)
+    assert mesh.vertices.len() > 0 && mesh.triangle_count() > 0
+    assert mesh.has_msaa_8x()
+    assert mesh.bounds_max[2] > 3.0
+    assert mesh.bounds_min[2] < -3.0
+}

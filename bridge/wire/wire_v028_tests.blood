@@ -1,0 +1,266 @@
+namespace dolly_bridge.wire
+
+test "v028 wire constants match native/include headers" {
+    assert KILLFEED_MAGIC == "DLYKFD01"
+    assert KILLFEED_OFFSET == 2327552
+    assert KILLFEED_SIZE == 128
+    assert KILLFEED_ABI == 1
+
+    assert LIGHT_MOUNT_MAGIC == "DLYLGT02"
+    assert LIGHT_MOUNT_OFFSET == 2330624
+    assert LIGHT_MOUNT_PAGE_BYTES == 8192
+    assert LIGHT_MOUNT_HEADER_SIZE == 32
+    assert LIGHT_MOUNT_ROW_SIZE == 64
+    assert LIGHT_MOUNT_BLOCK_SIZE == 4128
+    assert LIGHT_MOUNT_OFFSET + LIGHT_MOUNT_PAGE_BYTES == RENDER_QUEUE_OFFSET
+
+    assert RENDER_QUEUE_MAGIC == "DLYQUE01"
+    assert RENDER_QUEUE_OFFSET == 2338816
+    assert RENDER_QUEUE_PAGE_BYTES == 4096
+    assert RENDER_QUEUE_HEADER_SIZE == 200
+    assert RENDER_QUEUE_ROW_SIZE == 128
+    assert RENDER_QUEUE_WIRE_SIZE == 2248
+    assert RENDER_QUEUE_OFFSET + RENDER_QUEUE_PAGE_BYTES == CUSTOM_MESH_OFFSET
+
+    assert CUSTOM_MESH_MAGIC == "DLYMSH01"
+    assert CUSTOM_MESH_OFFSET == 2342912
+    assert CUSTOM_MESH_PAGE_BYTES == 32768
+    assert CUSTOM_MESH_HEADER_SIZE == 32
+    assert CUSTOM_MESH_ROW_SIZE == 320
+    assert CUSTOM_MESH_BLOCK_BYTES == 20512
+    assert CUSTOM_MESH_OFFSET + CUSTOM_MESH_PAGE_BYTES == 2375680
+    assert dolly_bridge.NATIVE_MEMORY_BYTES == 2375680
+    assert dolly_bridge.FAST_POLL_HZ == 50
+
+    assert OPTICAL_STILL_MAGIC == "DLYOPT01"
+    assert OPTICAL_STILL_OFFSET == 7216
+    assert OPTICAL_STILL_SIZE == 256
+    assert OPTICAL_STILL_OFFSET + OPTICAL_STILL_SIZE <= 8192
+}
+
+test "DLYKFD01 killfeed pack unpack roundtrip and validation" {
+    let cfg = KillFeedConfig {
+        enabled: true,
+        show_portraits: true,
+        team_colors: false,
+        include_objectives: true,
+        filter_mode: "followed_hero",
+        target_player: 77,
+        target_team: KILLFEED_TEAM_AMBER,
+        corner: "bottom_left",
+        max_rows: 12,
+        duration_s: 20.0,
+        fade_s: 1.25,
+        scale: 1.5,
+        projectile_follow: true,
+        projectile_return_hero: true,
+        projectile_target: 404,
+        projectile_behind: 200.0,
+        projectile_height: 48.0,
+        projectile_return_s: 0.75,
+        true_pov_active: true,
+        ally_enemy_minimap: true,
+    }
+    let teams: [u8; 3] = [2, 3, 9]
+    let packed = pack_killfeed(cfg, 11, teams, 1234, KILLFEED_TEAM_SAPPHIRE)
+    assert packed.len() == 128
+    assert dolly_bridge.publication.wire.read_magic(packed, 0, 8) == "DLYKFD01"
+    assert dolly_bridge.publication.wire.get_u32_le(packed, 8) == 10
+    assert dolly_bridge.publication.wire.get_u32_le(packed, 12) == 1
+
+    let decoded = unpack_killfeed(packed)?
+    assert decoded.sequence == 10
+    assert decoded.config.enabled && !decoded.config.team_colors && decoded.config.include_objectives
+    assert decoded.config.filter_mode == "followed_hero" && decoded.config.corner == "bottom_left"
+    assert decoded.config.max_rows == 8 && decoded.config.duration_s == 15.0
+    assert decoded.config.projectile_follow && decoded.config.projectile_target == 404
+    assert decoded.config.true_pov_active && decoded.config.ally_enemy_minimap
+    assert decoded.player_teams[0] == 2 && decoded.player_teams[1] == 3 && decoded.player_teams[2] == 0
+    assert decoded.followed_userid == 1234 && decoded.followed_team == 3
+
+    let bad = packed.clone()
+    bad[0] = 'X'
+    assert (try unpack_killfeed(bad)).is_err()
+}
+
+test "DLYLGT02 light mount pack unpack and lossless conversion" {
+    let rows: [LightMountRow; 2] = [
+        LightMountRow {
+            uid: 10,
+            mount_mode: "orbit",
+            mount_target_uid: 20,
+            mount_anchor: "head",
+            lock_on_mode: "target",
+            lock_target_uid: 20,
+            lock_anchor: "chest",
+            isolation_mode: "specific_hero",
+            isolation_target_uid: 20,
+            beam_haze: true,
+            mount_offset: [100.0, -50.0, 25.0],
+            orbit_speed_deg: 90.0,
+            mount_lag: 0.5,
+            beam_haze_intensity: 1.5,
+            beam_haze_g: 0.75,
+            beam_haze_falloff: 2.0,
+        },
+        LightMountRow {
+            uid: 30,
+            mount_mode: "mounted",
+            mount_target_uid: 30,
+            lock_on_mode: "target",
+            lock_target_uid: 30,
+        },
+    ]
+    let packed = pack_light_mount_rows(rows, 4)
+    assert packed.len() == 4128
+    assert dolly_bridge.publication.wire.read_magic(packed, 0, 8) == "DLYLGT02"
+    assert dolly_bridge.publication.wire.get_u32_le(packed, 20) == 2
+
+    let block = unpack_light_mounts(packed)?
+    assert block.sequence == 4 && block.rows.len() == 2
+    assert block.rows[0].mount_mode == "orbit" && block.rows[0].beam_haze
+    assert block.rows[0].isolation_mode == "specific_hero" && block.rows[0].isolation_target_uid == 20
+    assert block.rows[1].mount_mode == "world" && block.rows[1].mount_target_uid == 0
+    assert block.rows[1].lock_on_mode == "off" && block.rows[1].lock_target_uid == 0
+
+    let par = lossless_light_type_intensity(5.76, "spot", "directional")
+    assert std.f64.abs(par - 1.0) < 0.01
+    let back = lossless_light_type_intensity(par, "directional", "spot")
+    assert std.f64.abs(back - 5.76) < 0.05
+}
+
+test "DLYQUE01 render queue pack unpack and FNV-1a hash" {
+    let h1 = item_hash32("shot-001")
+    let h2 = item_hash32("shot-001")
+    assert h1 != 0 && h1 == h2 && h1 != item_hash32("shot-002")
+
+    let rows: Vec<QueueRowSnapshot> = [
+        QueueRowSnapshot {
+            item_id: "shot-001",
+            state: "running",
+            kind: "film_shot",
+            mode: "stage",
+            attempt: 2,
+            progress: 0.5,
+            active: true,
+            can_skip: true,
+            label: "Intro Shot",
+            summary: "Rendering 50%",
+        },
+    ]
+    let snap = QueueWireSnapshot {
+        queue_state: "running",
+        flags: RENDER_QUEUE_FLAG_CAN_PAUSE | RENDER_QUEUE_FLAG_CAN_CANCEL,
+        total_count: 3,
+        completed_count: 1,
+        active_index: 1,
+        active_progress: 0.5,
+        eta_seconds: 12.5,
+        wal_generation: 7,
+        active_label: "Intro Shot",
+        status_line: "1 of 3 complete",
+        rows,
+    }
+    let packed = pack_queue_snapshot(snap, 2)?
+    assert packed.len() == 2248
+    assert dolly_bridge.publication.wire.read_magic(packed, 0, 8) == "DLYQUE01"
+    assert dolly_bridge.publication.wire.get_u32_le(packed, 8) == 2
+
+    let decoded = unpack_queue_snapshot(packed)?.get()?
+    assert decoded.queue_state == "running" && decoded.total_count == 3
+    assert decoded.rows.len() == 1 && decoded.rows[0].item_hash == h1
+    assert decoded.rows[0].mode == "stage" && decoded.rows[0].kind == "film_shot"
+    assert decoded.rows[0].active && decoded.rows[0].can_skip
+    assert std.f64.abs(decoded.rows[0].progress - 0.5) < 0.001
+    assert (try pack_queue_snapshot(snap, 0)).is_err()
+}
+
+test "DLYOPT01 optical still pack unpack and clamping" {
+    let cfg = OpticalStillConfig {
+        mode: "tiled_still",
+        flags: OPTICAL_STILL_FLAG_ACTIVE | OPTICAL_STILL_FLAG_TILED | OPTICAL_STILL_FLAG_PRESERVE_SHEAR,
+        optical_samples: 32,
+        ssaa_samples: 4,
+        sample_index: 5,
+        sharp_index: 0,
+        sobol_seed: 99,
+        blades: 9,
+        aperture_fstop: 2.0,
+        focal_length_mm: 85.0,
+        focus_distance: 300.0,
+        tile_index: 2,
+        tile_count: 4,
+        tile_origin_px: [1920.0, 0.0],
+        tile_size_px: [1920.0, 2160.0],
+        full_size_px: [3840.0, 2160.0],
+        proj_scale: [2.0, 1.0],
+        proj_offset: [-0.5, 0.25],
+        jitter_px: [0.25, -0.25],
+        manual_aperture_uv: [0.1, -0.2],
+        use_manual_uv: true,
+        odt_mode: 1,
+    }
+    let packed = pack_optical_still(cfg, 6)?
+    assert packed.len() == 256
+    assert dolly_bridge.publication.wire.read_magic(packed, 0, 8) == "DLYOPT01"
+    assert dolly_bridge.publication.wire.get_u32_le(packed, 8) == 6
+    let decoded = unpack_optical_still(packed)?
+    assert decoded.mode == "tiled_still" && decoded.optical_samples == 32 && decoded.ssaa_samples == 4
+    assert decoded.tile_index == 2 && decoded.tile_count == 4
+    assert decoded.use_manual_uv && decoded.odt_mode == 1
+    assert (try pack_optical_still(cfg, 0)).is_err()
+}
+
+test "DLYMSH01 custom mesh pack unpack and sandbox row flags" {
+    let rows: [CustomMeshWireRow; 2] = [
+        CustomMeshWireRow {
+            uid: 101,
+            mesh_kind: CUSTOM_MESH_KIND_FILE,
+            shader_mode: "lit_pbr",
+            flags: CUSTOM_MESH_FLAG_CAST_FOG_OCCLUSION | CUSTOM_MESH_FLAG_DOUBLE_SIDED | CUSTOM_MESH_FLAG_MSAA_8X,
+            roughness: 0.35,
+            metallic: 0.8,
+            source_text_or_path: "C:/meshes/statue.glb",
+        },
+        CustomMeshWireRow {
+            uid: 102,
+            mesh_kind: CUSTOM_MESH_KIND_TEXT3D,
+            shader_mode: "unlit",
+            flags: CUSTOM_MESH_FLAG_UNLIT_OVERRIDE | CUSTOM_MESH_FLAG_CAST_FOG_OCCLUSION,
+            emissive_intensity: 4.5,
+            text_size: 48.0,
+            text_extrude: 8.0,
+            text_bevel: 1.0,
+            font_name: "Impact",
+            source_text_or_path: "DEADLOCK",
+        },
+    ]
+    let packed = pack_custom_mesh_rows(rows, 8)?
+    assert packed.len() == 20512
+    assert dolly_bridge.publication.wire.read_magic(packed, 0, 8) == "DLYMSH01"
+    assert dolly_bridge.publication.wire.get_u32_le(packed, 16) == 2
+
+    let block = unpack_custom_meshes(packed)?.get()?
+    assert block.sequence == 8 && block.rows.len() == 2
+    assert block.rows[0].shader_mode == "lit_pbr" && block.rows[0].source_text_or_path == "C:/meshes/statue.glb"
+    assert block.rows[0].flags == (CUSTOM_MESH_FLAG_CAST_FOG_OCCLUSION | CUSTOM_MESH_FLAG_DOUBLE_SIDED)
+    assert block.rows[1].mesh_kind == CUSTOM_MESH_KIND_TEXT3D && block.rows[1].font_name == "Impact"
+    assert block.rows[1].source_text_or_path == "DEADLOCK"
+
+    let dup: [CustomMeshWireRow; 2] = [CustomMeshWireRow { uid: 5 }, CustomMeshWireRow { uid: 5 }]
+    assert (try pack_custom_mesh_rows(dup, 2)).is_err()
+
+    let mesh_obj = dolly_bridge.publication.wire.PlacedObject { library_id: "custom_mesh", uid: 101 }
+    assert mesh_obj.is_custom_mesh()
+    let mflags = dolly_bridge.publication.wire.scene_row_flags(mesh_obj)?
+    assert (mflags & dolly_bridge.publication.wire.SCENE_SANDBOX_ROW_FLAG_CUSTOM_MESH) != 0
+
+    let iso_light = dolly_bridge.publication.wire.PlacedObject { library_id: "spot_light", uid: 202, isolation_mode: "all_heroes" }
+    let lflags = dolly_bridge.publication.wire.scene_row_flags(iso_light)?
+    assert (lflags & dolly_bridge.publication.wire.SCENE_SANDBOX_ROW_FLAG_HERO_ISOLATION) != 0
+
+    let tail = dolly_bridge.publication.wire.zeros(16)
+    dolly_bridge.publication.wire.put_u32_le(mut tail, 12, 42)
+    let ext = dolly_bridge.publication.wire.unpack_aov_status_ext(tail, 0)?
+    assert ext.optical_patched_cbvs == 42
+}

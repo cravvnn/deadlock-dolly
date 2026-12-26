@@ -1,0 +1,138 @@
+namespace dolly_bridge.mesh
+
+/// parse_obj_f64 parses one finite coordinate value from an OBJ token.
+priv fn parse_obj_f64(token: str) -> f64 fails { MeshError } {
+    let val = try { std.num.parse_f64(token)? } catch {
+        std.Malformed { .. } => { fail mesh_error("Invalid numeric value in OBJ file") }
+    }
+    if !std.f64.is_finite(val) {
+        fail mesh_error("Non-finite numeric value in OBJ file")
+    }
+    val
+}
+
+/// resolve_obj_index resolves a 1-based or negative OBJ face index against count.
+priv fn resolve_obj_index(raw: str, count: u64) -> Option<u64> {
+    if raw.is_empty() || count == 0 { return .None }
+    let idx = try { std.num.parse_i64(raw)? } catch {
+        std.Overflow { .. } | std.Malformed { .. } => { return .None }
+    }
+    let resolved: i64 = if idx > 0 { idx - 1 } else if idx < 0 { count.to_i64() + idx } else { -1 }
+    if resolved < 0 || resolved.to_u64() >= count { .None } else { .Some(resolved.to_u64()) }
+}
+
+/// split_ws splits a line on ASCII spaces and tabs, dropping empty runs.
+priv fn split_ws(line: str) -> Vec<str> {
+    // Scan byte ranges between ASCII space, tab, and CR delimiters.
+    let out: Vec<str> = []
+    let bytes = std.bytes.of_str(line)
+    let start: u64 = 0
+    let in_tok = false
+    for i in 0..bytes.len() {
+        let is_sp = bytes[i] == ' ' || bytes[i] == '\t' || bytes[i] == '\r'
+        if !is_sp && !in_tok {
+            start = i
+            in_tok = true
+        } else if is_sp && in_tok {
+            out.push(line[start..i].clone())
+            in_tok = false
+        }
+    }
+    if in_tok { out.push(line[start..bytes.len()].clone()) }
+    out
+}
+
+/// parse_face_corner parses a "v", "v/vt", "v//vn", or "v/vt/vn" OBJ corner token.
+priv fn parse_face_corner(tok: str) -> (str, str, str) {
+    // Split slash-delimited vertex, UV, and normal indices.
+    let parts: Vec<str> = tok.split("/")
+    let v_str = if parts.len() > 0 { parts[0].clone() } else { "" }
+    let vt_str = if parts.len() > 1 { parts[1].clone() } else { "" }
+    let vn_str = if parts.len() > 2 { parts[2].clone() } else { "" }
+    (v_str, vt_str, vn_str)
+}
+
+/// load_obj_text parses Wavefront ASCII OBJ text into an indexed CpuMesh.
+pub fn load_obj_text(text: str) -> CpuMesh fails { MeshError } {
+    // Accumulate vertex attributes and triangulated indices.
+    let positions: Vec<[f64; 3]> = []
+    let normals: Vec<[f64; 3]> = []
+    let uvs: Vec<[f64; 2]> = []
+    let vertices: Vec<MeshVertex> = []
+    let indices: Vec<u32> = []
+    let bmin: [f64; 3] = [0.0, 0.0, 0.0]
+    let bmax: [f64; 3] = [0.0, 0.0, 0.0]
+    let has_bounds = false
+
+    // Parse vertex, normal, UV, and face lines.
+    for raw_line in text.split("\n") {
+        let toks = split_ws(raw_line)
+        if toks.is_empty() { continue }
+        let tag = toks[0]
+        if tag == "v" && toks.len() >= 4 {
+            if positions.len() >= CUSTOM_MESH_MAX_VERTICES {
+                fail mesh_error("OBJ vertex count exceeds limit")
+            }
+            let x = parse_obj_f64(toks[1])?
+            let y = parse_obj_f64(toks[2])?
+            let z = parse_obj_f64(toks[3])?
+            positions.push([x, y, z])
+            let (nbmin, nbmax, nhas) = update_bounds(bmin, bmax, has_bounds, x, y, z)
+            bmin = nbmin
+            bmax = nbmax
+            has_bounds = nhas
+        } else if tag == "vn" && toks.len() >= 4 {
+            let nx = parse_obj_f64(toks[1])?
+            let ny = parse_obj_f64(toks[2])?
+            let nz = parse_obj_f64(toks[3])?
+            normals.push([nx, ny, nz])
+        } else if tag == "vt" && toks.len() >= 3 {
+            let u = parse_obj_f64(toks[1])?
+            let v = parse_obj_f64(toks[2])?
+            uvs.push([u, v])
+        } else if tag == "f" && toks.len() >= 4 {
+            let face_verts: Vec<u32> = []
+            for k in 1..toks.len() {
+                let (v_str, vt_str, vn_str) = parse_face_corner(toks[k])
+                let .Some(vi) = resolve_obj_index(v_str, positions.len()) else {
+                    fail mesh_error("OBJ face references invalid vertex index")
+                }
+                let uv: [f64; 2] = if resolve_obj_index(vt_str, uvs.len()) is .Some(ti) {
+                    uvs[ti]
+                } else {
+                    [0.0, 0.0]
+                }
+                let norm: [f64; 3] = if resolve_obj_index(vn_str, normals.len()) is .Some(ni) {
+                    normals[ni]
+                } else {
+                    [0.0, 0.0, 1.0]
+                }
+                let v_out = vertices.len().to_u32()
+                vertices.push(MeshVertex { pos: positions[vi], normal: norm, uv })
+                face_verts.push(v_out)
+            }
+            for k in 2..face_verts.len() {
+                if indices.len() / 3 >= CUSTOM_MESH_MAX_TRIANGLES {
+                    fail mesh_error("OBJ triangle count exceeds limit")
+                }
+                indices.push(face_verts[0])
+                indices.push(face_verts[k - 1])
+                indices.push(face_verts[k])
+            }
+        }
+    }
+
+    // Require at least one drawable triangle before returning the mesh.
+    if positions.is_empty() || indices.is_empty() {
+        fail mesh_error("OBJ file contains no drawable triangles")
+    }
+    CpuMesh {
+        vertices,
+        indices,
+        base_color: [1.0, 1.0, 1.0, 1.0],
+        bounds_min: bmin,
+        bounds_max: bmax,
+        render_flags: MESH_RENDER_CAST_FOG_OCCLUSION | MESH_RENDER_MSAA_8X,
+        has_textures: false,
+    }
+}

@@ -1,0 +1,161 @@
+namespace dolly_bridge.mesh
+
+/// CUSTOM_MESH_MAX_BYTES caps imported mesh file size at 64 MiB.
+pub const CUSTOM_MESH_MAX_BYTES: u64 = 67108864
+
+/// CUSTOM_MESH_MAX_VERTICES caps parsed mesh vertex count.
+pub const CUSTOM_MESH_MAX_VERTICES: u64 = 2000000
+
+/// CUSTOM_MESH_MAX_TRIANGLES caps parsed mesh triangle count.
+pub const CUSTOM_MESH_MAX_TRIANGLES: u64 = 2000000
+
+/// CUSTOM_MESH_MAX_PATH_UTF8 caps wire-encoded mesh path length in UTF-8 bytes.
+pub const CUSTOM_MESH_MAX_PATH_UTF8: u64 = 175
+
+/// GLB_MAGIC is the 4-byte glTF 2.0 binary header signature.
+pub const GLB_MAGIC: str = "glTF"
+
+/// GLB_VERSION is the supported glTF binary format version.
+pub const GLB_VERSION: u32 = 2
+
+/// GLB_CHUNK_JSON identifies a glTF JSON chunk ("JSON").
+pub const GLB_CHUNK_JSON: u32 = 0x4E4F_534A
+
+/// GLB_CHUNK_BIN identifies a glTF binary buffer chunk ("BIN\0").
+pub const GLB_CHUNK_BIN: u32 = 0x004E_4942
+
+/// MESH_RENDER_MSAA_8X enables 8x multisample anti-aliasing for custom meshes and 3D text.
+pub const MESH_RENDER_MSAA_8X: u32 = 8
+
+/// MESH_RENDER_MSAA_SAMPLE_COUNT is the sample count selected when MESH_RENDER_MSAA_8X is set.
+pub const MESH_RENDER_MSAA_SAMPLE_COUNT: u32 = 8
+
+/// MESH_RENDER_DOUBLE_SIDED disables backface culling during mesh rasterization.
+pub const MESH_RENDER_DOUBLE_SIDED: u32 = 2
+
+/// MESH_RENDER_CAST_FOG_OCCLUSION writes effective depth into fog occlusion passes.
+pub const MESH_RENDER_CAST_FOG_OCCLUSION: u32 = 4
+
+/// MESH_FONT_PRESETS lists built-in 3D text font preset names.
+pub const MESH_FONT_PRESETS: [str; 8] = [
+    "Segoe UI", "Arial", "Impact", "Georgia", "Consolas", "Bahnschrift", "Times New Roman", "Verdana",
+]
+
+/// MESH_SUPPORTED_EXTENSIONS lists accepted custom mesh file extensions.
+pub const MESH_SUPPORTED_EXTENSIONS: [str; 2] = [".glb", ".obj"]
+
+/// MeshError reports invalid mesh paths, headers, geometry, or buffers.
+@derive(Eq)
+pub struct MeshError {
+    /// message explains why mesh validation or loading failed.
+    pub message: str,
+}
+
+/// mesh_error creates a MeshError with the given message.
+pub fn mesh_error(message: str) -> MeshError { MeshError { message: message.clone() } }
+
+/// MeshVertex stores one interleaved position, normal, and UV vertex.
+@derive(Copy, Eq)
+pub struct MeshVertex {
+    /// pos holds XYZ coordinates in Source Z-up units.
+    pub pos: [f64; 3] = [0.0, 0.0, 0.0],
+    /// normal holds the unit surface normal vector.
+    pub normal: [f64; 3] = [0.0, 0.0, 1.0],
+    /// uv holds texture coordinates.
+    pub uv: [f64; 2] = [0.0, 0.0],
+}
+
+/// CpuMesh holds indexed triangle geometry ready for GPU upload or preview inspection.
+@derive(Eq)
+pub struct CpuMesh {
+    /// vertices holds the vertex buffer.
+    pub vertices: Vec<MeshVertex> = [],
+    /// indices holds triangle index triples (length is a multiple of 3).
+    pub indices: Vec<u32> = [],
+    /// base_color holds linear RGBA base color tint.
+    pub base_color: [f64; 4] = [1.0, 1.0, 1.0, 1.0],
+    /// bounds_min holds minimum XYZ coordinates.
+    pub bounds_min: [f64; 3] = [0.0, 0.0, 0.0],
+    /// bounds_max holds maximum XYZ coordinates.
+    pub bounds_max: [f64; 3] = [0.0, 0.0, 0.0],
+    /// render_flags holds MESH_RENDER_* flags (including MESH_RENDER_MSAA_8X).
+    pub render_flags: u32 = 12,
+    /// has_textures reports whether the source GLB referenced embedded textures.
+    pub has_textures: bool = false,
+}
+
+/// triangle_count returns the number of complete triangles in mesh.indices.
+pub fn CpuMesh.triangle_count(mesh: CpuMesh) -> u64 { mesh.indices.len() / 3 }
+
+/// has_msaa_8x reports whether MESH_RENDER_MSAA_8X is enabled on this mesh.
+pub fn CpuMesh.has_msaa_8x(mesh: CpuMesh) -> bool { (mesh.render_flags & MESH_RENDER_MSAA_8X) != 0 }
+
+/// update_bounds expands bmin and bmax to include (x, y, z).
+pub fn update_bounds(bmin: [f64; 3], bmax: [f64; 3], has_any: bool, x: f64, y: f64, z: f64) -> ([f64; 3], [f64; 3], bool) {
+    if !has_any {
+        return ([x, y, z], [x, y, z], true)
+    }
+    let lo = [if (bmin[0]) < (x) { bmin[0] } else { x }, if (bmin[1]) < (y) { bmin[1] } else { y }, if (bmin[2]) < (z) { bmin[2] } else { z }]
+    let hi = [if (bmax[0]) > (x) { bmax[0] } else { x }, if (bmax[1]) > (y) { bmax[1] } else { y }, if (bmax[2]) > (z) { bmax[2] } else { z }]
+    (lo, hi, true)
+}
+
+/// ascii_lower returns a lowercase copy of text for ASCII characters.
+pub fn ascii_lower(text: str) -> str {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(text) {
+        if b >= 'A' && b <= 'Z' { out.push(b + 32) } else { out.push(b) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// has_mesh_extension reports whether raw ends with .glb or .obj (case-insensitive).
+pub fn has_mesh_extension(raw: str) -> bool {
+    let lower = ascii_lower(raw)
+    lower.ends_with(".glb") || lower.ends_with(".obj")
+}
+
+/// is_safe_mesh_path validates a mesh path against NUL bytes, UNC/device prefixes, traversal, extension, and length.
+pub fn is_safe_mesh_path(raw: str, allow_long_path: bool = false) -> bool {
+    // Reject empty strings, UNC/device prefixes, NUL bytes, and long paths.
+    if raw.is_empty() { return false }
+    if raw.starts_with("\\\\") || raw.starts_with("//") || raw.starts_with("\\/")
+        || raw.starts_with("/\\") || raw.starts_with("\\??") || raw.starts_with("/??") {
+        return false
+    }
+    for b in std.bytes.of_str(raw) {
+        if b == 0 { return false }
+    }
+    if !allow_long_path && raw.len() > CUSTOM_MESH_MAX_PATH_UTF8 { return false }
+
+    // Reject path traversal segments and require a .glb or .obj extension.
+    let normalized = raw.replace("\\", "/")
+    for segment in normalized.split("/") {
+        if segment == ".." { return false }
+    }
+    has_mesh_extension(raw)
+}
+
+/// validate_mesh_path returns a MeshError if raw fails is_safe_mesh_path.
+pub fn validate_mesh_path(raw: str, allow_long_path: bool = false) -> str fails { MeshError } {
+    // Reject empty, NUL-containing, UNC/device, traversal, or invalid extensions.
+    if raw.is_empty() { fail mesh_error("Mesh path is empty") }
+    for b in std.bytes.of_str(raw) {
+        if b == 0 { fail mesh_error("Mesh path contains NUL bytes") }
+    }
+    if raw.starts_with("\\\\") || raw.starts_with("//") || raw.starts_with("\\/")
+        || raw.starts_with("/\\") || raw.starts_with("\\??") || raw.starts_with("/??") {
+        fail mesh_error("Mesh path must not be a UNC or Windows device path")
+    }
+    let normalized = raw.replace("\\", "/")
+    for segment in normalized.split("/") {
+        if segment == ".." { fail mesh_error("Mesh path must not contain path traversal ('..')") }
+    }
+    if !has_mesh_extension(raw) {
+        fail mesh_error("Only .glb (glTF 2.0 binary) and .obj (Wavefront ASCII) meshes are supported")
+    }
+    if !allow_long_path && raw.len() > CUSTOM_MESH_MAX_PATH_UTF8 {
+        fail mesh_error("Mesh path exceeds 175 UTF-8 bytes")
+    }
+    raw.clone()
+}

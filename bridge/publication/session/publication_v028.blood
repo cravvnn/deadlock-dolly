@@ -1,0 +1,179 @@
+namespace dolly_bridge.publication.session
+
+/// is_coalescable_editor_action reports whether repeated rapid events for action can merge into one publish.
+pub fn is_coalescable_editor_action(action: str) -> bool {
+    action == "scene_sandbox_transform"
+        || action == "scene_sandbox_set_color"
+        || action == "scene_sandbox_set_intensity"
+        || action == "scene_sandbox_set_radius"
+        || action == "scene_sandbox_set_cone"
+        || action == "scene_sandbox_light_mount"
+        || action == "scene_sandbox_rig_face_pins"
+        || action == "scene_sandbox_rig_ik_space"
+        || action == "scene_sandbox_set_mesh_look"
+        || action == "set_kill_feed_config"
+        || action == "set_optical_still_config"
+}
+
+/// PublishBatchState coalesces multiple editor publications while defer_depth > 0.
+@derive(Copy, Eq)
+pub struct PublishBatchState {
+    /// defer_depth counts active nested batch_publications scopes.
+    pub defer_depth: u32 = 0,
+    /// dirty tracks whether at least one publish was requested during batching.
+    pub dirty: bool = false,
+}
+
+/// begin_publish_batch enters a deferred publish scope.
+pub fn begin_publish_batch(mut state: PublishBatchState) {
+    state.defer_depth = state.defer_depth.saturating_add(1)
+}
+
+/// request_deferred_publish returns true when publication should run immediately, or records dirty when batched.
+pub fn request_deferred_publish(mut state: PublishBatchState) -> bool {
+    if state.defer_depth > 0 {
+        state.dirty = true
+        false
+    } else {
+        true
+    }
+}
+
+/// end_publish_batch leaves a deferred publish scope and returns true when a coalesced flush should run.
+pub fn end_publish_batch(mut state: PublishBatchState) -> bool {
+    if state.defer_depth == 0 { return false }
+    state.defer_depth -= 1
+    if state.defer_depth == 0 && state.dirty {
+        state.dirty = false
+        true
+    } else {
+        false
+    }
+}
+
+/// has_empty_cvar_tracks reports whether DOF evaluation can short-circuit with zero tracks and setup values.
+pub fn has_empty_cvar_tracks(track_count: u64, setup_value_count: u64) -> bool {
+    track_count == 0 && setup_value_count == 0
+}
+
+/// SandboxSnapshot caches scalar and object signatures to skip unchanged DLYSCN01/DLYLGT02/DLYMSH01 writes.
+@derive(Eq)
+pub struct SandboxSnapshot {
+    /// bridge_id identifies the bridge that last received this snapshot.
+    pub bridge_id: u64 = 0,
+    /// scalars_sig summarizes sandbox header flags, selection, and cache path.
+    pub scalars_sig: str = "",
+    /// objects_sig summarizes every placed object row.
+    pub objects_sig: str = "",
+    /// light_mounts_sig summarizes DLYLGT02 rows.
+    pub light_mounts_sig: str = "",
+    /// custom_meshes_sig summarizes DLYMSH01 rows.
+    pub custom_meshes_sig: str = "",
+    /// killfeed_sig summarizes DLYKFD01 state.
+    pub killfeed_sig: str = "",
+    /// render_queue_sig summarizes DLYQUE01 state.
+    pub render_queue_sig: str = "",
+}
+
+/// PublicationV028Host abstracts v0.9.28 extended wire block writes with uniquely prefixed methods.
+pub trait PublicationV028Host {
+    /// pub_v028_write_killfeed publishes a DLYKFD01 killfeed block.
+    fn pub_v028_write_killfeed(mut host: Self, bytes: [u8]) -> bool
+    /// pub_v028_write_light_mounts publishes a DLYLGT02 light mount block.
+    fn pub_v028_write_light_mounts(mut host: Self, bytes: [u8]) -> bool
+    /// pub_v028_write_render_queue publishes a DLYQUE01 render queue block.
+    fn pub_v028_write_render_queue(mut host: Self, bytes: [u8]) -> bool
+    /// pub_v028_write_custom_meshes publishes a DLYMSH01 custom mesh block.
+    fn pub_v028_write_custom_meshes(mut host: Self, bytes: [u8]) -> bool
+}
+
+/// publish_killfeed_if_changed encodes and publishes DLYKFD01 only when signature or bridge_id changes.
+pub fn publish_killfeed_if_changed<H: PublicationV028Host>(
+    mut snap: SandboxSnapshot,
+    mut host: H,
+    bridge_id: u64,
+    sig: str,
+    cfg: dolly_bridge.wire.KillFeedConfig,
+    sequence: u32,
+    player_teams: [u8],
+    followed_userid: u32,
+    followed_team: u8,
+    force: bool = false,
+) -> bool {
+    if bridge_id == 0 { return false }
+    if !force && snap.bridge_id == bridge_id && snap.killfeed_sig == sig { return false }
+    let bytes = dolly_bridge.wire.pack_killfeed(cfg, sequence, player_teams, followed_userid, followed_team)
+    if host.pub_v028_write_killfeed(bytes) {
+        snap.bridge_id = bridge_id
+        snap.killfeed_sig = sig.clone()
+        true
+    } else {
+        false
+    }
+}
+
+/// publish_light_mounts_if_changed encodes and publishes DLYLGT02 only when changed.
+pub fn publish_light_mounts_if_changed<H: PublicationV028Host>(
+    mut snap: SandboxSnapshot,
+    mut host: H,
+    bridge_id: u64,
+    sig: str,
+    rows: [dolly_bridge.wire.LightMountRow],
+    sequence: u32,
+    force: bool = false,
+) -> bool {
+    if bridge_id == 0 { return false }
+    if !force && snap.bridge_id == bridge_id && snap.light_mounts_sig == sig { return false }
+    let bytes = dolly_bridge.wire.pack_light_mount_rows(rows, sequence)
+    if host.pub_v028_write_light_mounts(bytes) {
+        snap.bridge_id = bridge_id
+        snap.light_mounts_sig = sig.clone()
+        true
+    } else {
+        false
+    }
+}
+
+/// publish_render_queue_if_changed encodes and publishes DLYQUE01 only when changed.
+pub fn publish_render_queue_if_changed<H: PublicationV028Host>(
+    mut snap: SandboxSnapshot,
+    mut host: H,
+    bridge_id: u64,
+    sig: str,
+    queue_snap: dolly_bridge.wire.QueueWireSnapshot,
+    sequence: u32,
+    force: bool = false,
+) -> bool fails { dolly_bridge.publication.wire.WireError } {
+    if bridge_id == 0 { return false }
+    if !force && snap.bridge_id == bridge_id && snap.render_queue_sig == sig { return false }
+    let bytes = dolly_bridge.wire.pack_queue_snapshot(queue_snap, sequence)?
+    if host.pub_v028_write_render_queue(bytes) {
+        snap.bridge_id = bridge_id
+        snap.render_queue_sig = sig.clone()
+        true
+    } else {
+        false
+    }
+}
+
+/// publish_custom_meshes_if_changed encodes and publishes DLYMSH01 only when changed.
+pub fn publish_custom_meshes_if_changed<H: PublicationV028Host>(
+    mut snap: SandboxSnapshot,
+    mut host: H,
+    bridge_id: u64,
+    sig: str,
+    rows: [dolly_bridge.wire.CustomMeshWireRow],
+    sequence: u32,
+    force: bool = false,
+) -> bool fails { dolly_bridge.publication.wire.WireError } {
+    if bridge_id == 0 { return false }
+    if !force && snap.bridge_id == bridge_id && snap.custom_meshes_sig == sig { return false }
+    let bytes = dolly_bridge.wire.pack_custom_mesh_rows(rows, sequence)?
+    if host.pub_v028_write_custom_meshes(bytes) {
+        snap.bridge_id = bridge_id
+        snap.custom_meshes_sig = sig.clone()
+        true
+    } else {
+        false
+    }
+}

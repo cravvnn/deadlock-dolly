@@ -187,7 +187,7 @@ pub fn pack_aov_command(cmd: AovCommand) -> Vec<u8> fails { WireError } {
     buf
 }
 
-/// AovStatusExt carries the v0.9.23 extended status fields reported by DLYAOS01.
+/// AovStatusExt carries the v0.9.23+ extended status fields reported by DLYAOS01.
 @derive(Copy, Eq)
 pub struct AovStatusExt {
     /// crypto_unique_ids counts unique Cryptomatte IDs written during export.
@@ -196,14 +196,18 @@ pub struct AovStatusExt {
     pub crypto_overflow: bool = false,
     /// shutter_linear_active reports whether linear HDR shutter accumulation ran.
     pub shutter_linear_active: bool = false,
+    /// optical_patched_cbvs counts constant buffers patched for tiled/optical stills.
+    pub optical_patched_cbvs: u32 = 0,
 }
 
-/// unpack_aov_status_ext reads the three extended status words from DLYAOS01 tail offset.
+/// unpack_aov_status_ext reads the extended status words from DLYAOS01 tail offset.
 pub fn unpack_aov_status_ext(data: [u8], tail_offset: u64) -> AovStatusExt fails { WireError } {
     if data.len() < tail_offset + 12 { fail wire_error("AOV status block is truncated") }
+    let patched = if data.len() >= tail_offset + 16 { get_u32_le(data, tail_offset + 12) } else { 0u32 }
     AovStatusExt {
         crypto_unique_ids: get_u32_le(data, tail_offset),
         crypto_overflow: get_u32_le(data, tail_offset + 4) != 0,
         shutter_linear_active: get_u32_le(data, tail_offset + 8) != 0,
+        optical_patched_cbvs: patched,
     }
 }

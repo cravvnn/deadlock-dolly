@@ -3,7 +3,11 @@ namespace dolly_bridge
 /// CONTROL_BYTES is the size of the part of the shared memory for the shot. Everything else comes after it.
 pub const CONTROL_BYTES: u64 = 2097152
 /// NATIVE_MEMORY_BYTES is the size of the memory that Dolly shares with the game's camera.
-pub const NATIVE_MEMORY_BYTES: u64 = 2330624
+pub const NATIVE_MEMORY_BYTES: u64 = 2375680
+/// FAST_POLL_INTERVAL_S is the 50 Hz fast native poll interval.
+pub const FAST_POLL_INTERVAL_S: f64 = 0.02
+/// FAST_POLL_HZ is the native bridge fast polling frequency in hertz.
+pub const FAST_POLL_HZ: u32 = 50
 /// READ_TRIES is how often Dolly reads a message that the game is changing.
 priv const READ_TRIES: u64 = 4
 

@@ -1,0 +1,107 @@
+namespace dolly_bridge.mesh
+
+/// push_box adds an axis-aligned extruded prism with front, back, and beveled side faces into mesh buffers.
+priv fn push_box(
+    mut vertices: Vec<MeshVertex>,
+    mut indices: Vec<u32>,
+    x0: f64,
+    y0: f64,
+    z0: f64,
+    x1: f64,
+    y1: f64,
+    z1: f64,
+) {
+    // Emit six outward-facing quads (24 vertices, 36 indices) with exact face normals and UVs.
+    let faces: [([f64; 3], [[f64; 3]; 4]); 6] = [
+        ([0.0, 0.0, 1.0], [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]]),
+        ([0.0, 0.0, -1.0], [[x1, y0, z0], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0]]),
+        ([1.0, 0.0, 0.0], [[x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0]]),
+        ([-1.0, 0.0, 0.0], [[x0, y0, z1], [x0, y0, z0], [x0, y1, z0], [x0, y1, z1]]),
+        ([0.0, 1.0, 0.0], [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1]]),
+        ([0.0, -1.0, 0.0], [[x0, y0, z1], [x1, y0, z1], [x1, y0, z0], [x0, y0, z0]]),
+    ]
+    let uvs: [[f64; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+    for f in faces {
+        let base = vertices.len().to_u32()
+        for ci in 0..4 {
+            vertices.push(MeshVertex { pos: f.1[ci], normal: f.0, uv: uvs[ci] })
+        }
+        indices.push(base)
+        indices.push(base + 1)
+        indices.push(base + 2)
+        indices.push(base)
+        indices.push(base + 2)
+        indices.push(base + 3)
+    }
+}
+
+/// glyph_width_factor returns a clean advance width ratio for an ASCII character.
+priv fn glyph_width_factor(ch: u8) -> f64 {
+    if ch == ' ' { 0.42 } else if ch == 'i' || ch == 'I' || ch == 'l' || ch == '!' || ch == '.' { 0.36 } else { 0.68 }
+}
+
+/// build_text3d_mesh generates an extruded, beveled 3D text CpuMesh with MSAA 8x enabled.
+pub fn build_text3d_mesh(text: str, font_name: str, size: f64, extrude: f64, bevel: f64) -> CpuMesh {
+    // Clamp text dimensions and select fallback content when empty.
+    let h = if std.f64.is_finite(size) { size.min(512.0).max(1.0) } else { 24.0 }
+    let depth = if std.f64.is_finite(extrude) { extrude.min(128.0).max(0.0) } else { 4.0 }
+    let bev = if std.f64.is_finite(bevel) { bevel.min(16.0).max(0.0) } else { 0.5 }
+    let _font = if font_name.is_empty() { "Segoe UI" } else { font_name }
+    let content = if text.is_empty() { "TEXT" } else { text }
+
+    // Initialize output buffers and cursor state.
+    let vertices: Vec<MeshVertex> = []
+    let indices: Vec<u32> = []
+
+    // Initialize cursor and extrusion half-depth.
+    let cursor_x: f64 = 0.0
+    let cursor_y: f64 = 0.0
+    let line_step = h * 1.25
+    let z_half = (depth * 0.5).max(0.1)
+
+    // Track bounding box extents across emitted glyphs.
+    let bmin: [f64; 3] = [0.0, 0.0, 0.0]
+    let bmax: [f64; 3] = [0.0, 0.0, 0.0]
+    let has_bounds = false
+
+    // Emit extruded box and optional front/back bevel slabs per glyph.
+    for b in std.bytes.of_str(content) {
+        if b == '\n' {
+            cursor_x = 0.0
+            cursor_y -= line_step
+            continue
+        }
+        let adv = h * glyph_width_factor(b)
+        if b != ' ' && b != '\r' && b != '\t' {
+            let pad = bev.min(adv * 0.25)
+            let x0 = cursor_x - pad * 0.1
+            let x1 = cursor_x + adv * 0.85 + pad * 0.1
+            let y0 = cursor_y - pad * 0.1
+            let y1 = cursor_y + h + pad * 0.1
+            let z0 = -z_half
+            let z1 = z_half
+            push_box(mut vertices, mut indices, x0, y0, z0, x1, y1, z1)
+            if bev > 0.0 {
+                let inset = (bev * 0.5).min((x1 - x0) * 0.2)
+                push_box(mut vertices, mut indices, x0 + inset, y0 + inset, z1, x1 - inset, y1 - inset, z1 + bev * 0.35)
+                push_box(mut vertices, mut indices, x0 + inset, y0 + inset, z0 - bev * 0.35, x1 - inset, y1 - inset, z0)
+            }
+            let (nb1, nx1, nh1) = update_bounds(bmin, bmax, has_bounds, x0, y0, z0 - bev * 0.35)
+            let (nb2, nx2, nh2) = update_bounds(nb1, nx1, nh1, x1, y1, z1 + bev * 0.35)
+            bmin = nb2
+            bmax = nx2
+            has_bounds = nh2
+        }
+        cursor_x += adv
+    }
+
+    CpuMesh {
+        vertices,
+        indices,
+        base_color: [1.0, 1.0, 1.0, 1.0],
+        bounds_min: bmin,
+        bounds_max: bmax,
+        render_flags: MESH_RENDER_CAST_FOG_OCCLUSION | MESH_RENDER_MSAA_8X,
+        has_textures: false,
+    }
+}

@@ -1,0 +1,170 @@
+namespace dolly_bridge
+
+/// KillFeedEdit represents one decoded Action 263 (set_kill_feed_config) operation (ops 0..13).
+@derive(Eq)
+pub struct KillFeedEdit {
+    /// op selects the field update (0..13).
+    pub op: u8,
+    /// p0 carries the first validated parameter for op.
+    pub p0: f64,
+    /// p1 carries the second parameter when used by op.
+    pub p1: f64,
+    /// p2 carries the third parameter when used by op.
+    pub p2: f64,
+    /// p3 carries the fourth parameter when used by op.
+    pub p3: f64,
+    /// p4 carries the fifth parameter when used by op.
+    pub p4: f64,
+}
+
+/// decode_killfeed_edit validates an Action 263 event payload.
+pub fn decode_killfeed_edit(event: EditorEvent) -> KillFeedEdit fails { BridgeError } {
+    let op = need_whole(event.value, 0, 13, "Invalid kill-feed or POV configuration payload.")?.to_u8()
+    for i in 0..5 {
+        let _ = need_number(event.pose[i], -1000000.0, 4294967295.0, "Invalid kill-feed parameter.")?
+    }
+    KillFeedEdit { op, p0: event.pose[0], p1: event.pose[1], p2: event.pose[2], p3: event.pose[3], p4: event.pose[4] }
+}
+
+/// apply_killfeed_edit applies an Action 263 update to cfg, returning the normalized configuration.
+pub fn apply_killfeed_edit(cfg: dolly_bridge.wire.KillFeedConfig, edit: KillFeedEdit) -> dolly_bridge.wire.KillFeedConfig {
+    let out = cfg.normalized()
+    if edit.op == 0 { out.enabled = edit.p0 != 0.0 }
+    else if edit.op == 1 { out.filter_mode = dolly_bridge.wire.filter_name(fit(edit.p0, 0.0, 5.0, 0.0).to_u8()) }
+    else if edit.op == 2 { out.target_player = fit(edit.p0, 0.0, 4294967295.0, 0.0).to_u32() }
+    else if edit.op == 3 {
+        let t = fit(edit.p0, 0.0, 3.0, 0.0).to_u8()
+        out.target_team = if t == 2 || t == 3 { t } else { 0u8 }
+    } else if edit.op == 4 { out.corner = dolly_bridge.wire.corner_name(fit(edit.p0, 0.0, 3.0, 0.0).to_u8()) }
+    else if edit.op == 5 { out.max_rows = fit(edit.p0, 1.0, 8.0, 5.0).to_u8() }
+    else if edit.op == 6 { out.duration_s = fit(edit.p0, 1.0, 15.0, 5.5) }
+    else if edit.op == 7 { out.fade_s = fit(edit.p0, 0.0, 3.0, 0.5) }
+    else if edit.op == 8 { out.scale = fit(edit.p0, 0.65, 1.60, 1.0) }
+    else if edit.op == 9 { out.show_portraits = edit.p0 != 0.0 }
+    else if edit.op == 10 { out.team_colors = edit.p0 != 0.0 }
+    else if edit.op == 11 {
+        out.projectile_follow = edit.p0 != 0.0
+        out.projectile_return_hero = edit.p1 != 0.0
+        out.projectile_behind = fit(edit.p2, 24.0, 900.0, 120.0)
+        out.projectile_height = fit(edit.p3, -200.0, 300.0, 32.0)
+        out.projectile_return_s = fit(edit.p4, 0.0, 3.0, 0.6)
+    } else if edit.op == 12 {
+        out.true_pov_active = if edit.p0 == 2.0 { !out.true_pov_active } else { edit.p0 != 0.0 }
+    } else if edit.op == 13 {
+        out.ally_enemy_minimap = edit.p0 != 0.0
+    }
+    out.normalized()
+}
+
+/// RenderQueueCommand describes a decoded Action 264..268 render queue event.
+@derive(Copy, Eq)
+pub enum RenderQueueCommand {
+    /// AddCurrent enqueues the active shot with current export settings.
+    AddCurrent,
+    /// PauseResume toggles (0), starts/resumes (1), or pauses (2) the queue.
+    PauseResume { mode: u8 },
+    /// SkipJob skips the active or targeted item hash.
+    SkipJob { item_hash: u32 },
+    /// RetryJob retries one failed item hash, or all failed items when item_hash == 0.
+    RetryJob { item_hash: u32 },
+    /// CancelAll cancels the active take and halts the queue.
+    CancelAll,
+}
+
+/// decode_render_queue_action parses Actions 264..268 into a typed RenderQueueCommand.
+pub fn decode_render_queue_action(action: str, event: EditorEvent) -> Option<RenderQueueCommand> fails { BridgeError } {
+    // Match each render queue action name to its typed command.
+    if action == "render_queue_add_current" { return .Some(.AddCurrent) }
+    if action == "render_queue_pause_resume" {
+        let mode = need_whole(event.value, 0, 2, "Invalid render queue pause/resume mode.")?.to_u8()
+        return .Some(.PauseResume { mode })
+    }
+    if action == "render_queue_skip_job" {
+        let ih = need_whole(event.pose[0], 0, 4294967295, "Invalid render queue item hash.")?.to_u32()
+        return .Some(.SkipJob { item_hash: ih })
+    }
+    if action == "render_queue_retry_job" {
+        let ih = need_whole(event.pose[0], 0, 4294967295, "Invalid render queue item hash.")?.to_u32()
+        return .Some(.RetryJob { item_hash: ih })
+    }
+    if action == "render_queue_cancel_all" { return .Some(.CancelAll) }
+    .None
+}
+
+/// EditorV028Host handles Actions 262..273 using uniquely prefixed trait methods.
+pub trait EditorV028Host {
+    /// ed_v028_light_mount applies a validated Action 262 light mount edit.
+    fn ed_v028_light_mount(mut host: Self, edit: LightMountEdit) fails { BridgeError }
+    /// ed_v028_killfeed applies a validated Action 263 killfeed/POV edit.
+    fn ed_v028_killfeed(mut host: Self, edit: KillFeedEdit) fails { BridgeError }
+    /// ed_v028_render_queue executes a validated Action 264..268 queue command.
+    fn ed_v028_render_queue(mut host: Self, cmd: RenderQueueCommand) fails { BridgeError }
+    /// ed_v028_optical_still applies an Action 269 optical still / tiled still configuration event.
+    fn ed_v028_optical_still(mut host: Self, event: EditorEvent) fails { BridgeError }
+    /// ed_v028_face_pins applies a validated Action 270 atomic face pins commit.
+    fn ed_v028_face_pins(mut host: Self, commit: FacePinsCommit) fails { BridgeError }
+    /// ed_v028_ik_pole_space applies a validated Action 271 IK pole or space switch.
+    fn ed_v028_ik_pole_space(mut host: Self, edit: IkPoleSpaceEdit) fails { BridgeError }
+    /// ed_v028_place_mesh executes a validated Action 272 custom mesh / 3D text placement.
+    fn ed_v028_place_mesh(mut host: Self, req: PlaceMeshRequest) fails { BridgeError }
+    /// ed_v028_mesh_look applies a validated Action 273 custom mesh / 3D text look edit.
+    fn ed_v028_mesh_look(mut host: Self, edit: MeshLookEdit) fails { BridgeError }
+}
+
+/// is_v028_action reports whether action is one of the v0.9.24..v0.9.28 Actions 262..273.
+pub fn is_v028_action(action: str) -> bool {
+    action == "scene_sandbox_light_mount"
+        || action == "set_kill_feed_config"
+        || action == "render_queue_add_current"
+        || action == "render_queue_pause_resume"
+        || action == "render_queue_skip_job"
+        || action == "render_queue_retry_job"
+        || action == "render_queue_cancel_all"
+        || action == "set_optical_still_config"
+        || action == "scene_sandbox_rig_face_pins"
+        || action == "scene_sandbox_rig_ik_space"
+        || action == "scene_sandbox_place_mesh"
+        || action == "scene_sandbox_set_mesh_look"
+}
+
+/// dispatch_v028_action validates and dispatches Actions 262..273 to host.
+pub fn dispatch_v028_action<H: EditorV028Host>(mut host: H, action: str, event: EditorEvent) -> bool fails { BridgeError } {
+    // Route scene light mount and killfeed configuration events.
+    if action == "scene_sandbox_light_mount" {
+        host.ed_v028_light_mount(decode_light_mount(event)?)?
+        return true
+    }
+    if action == "set_kill_feed_config" {
+        host.ed_v028_killfeed(decode_killfeed_edit(event)?)?
+        return true
+    }
+
+    // Route render queue and optical still events.
+    if decode_render_queue_action(action, event)? is .Some(cmd) {
+        host.ed_v028_render_queue(cmd)?
+        return true
+    }
+    if action == "set_optical_still_config" {
+        host.ed_v028_optical_still(event)?
+        return true
+    }
+
+    // Route face pins, IK pole/space, and custom mesh events.
+    if action == "scene_sandbox_rig_face_pins" {
+        host.ed_v028_face_pins(decode_face_pins(event)?)?
+        return true
+    }
+    if action == "scene_sandbox_rig_ik_space" {
+        host.ed_v028_ik_pole_space(decode_ik_pole_space(event)?)?
+        return true
+    }
+    if action == "scene_sandbox_place_mesh" {
+        host.ed_v028_place_mesh(decode_place_mesh(event)?)?
+        return true
+    }
+    if action == "scene_sandbox_set_mesh_look" {
+        host.ed_v028_mesh_look(decode_mesh_look(event)?)?
+        return true
+    }
+    false
+}

@@ -1,12 +1,24 @@
 namespace dolly_bridge.publication.wire
 
 /// OBJECT_IDS lists every allowed library identifier in wire index order.
-pub const OBJECT_IDS: [str; 17] = [
+pub const OBJECT_IDS: [str; 19] = [
     "marker", "arrow", "sphere", "crate", "barrel", "pillar", "poster",
     "flat_light", "point_light", "omni_light", "spot_light",
     "directional_light", "ortho_light", "barn_light",
-    "stock_prop", "plume", "fog_volume",
+    "stock_prop", "plume", "fog_volume", "custom_mesh", "text3d",
 ]
+
+/// CUSTOM_MESH_ID is the library identifier for imported .glb/.obj meshes.
+pub const CUSTOM_MESH_ID: str = "custom_mesh"
+
+/// TEXT3D_ID is the library identifier for procedural 3D text.
+pub const TEXT3D_ID: str = "text3d"
+
+/// MESH_SHADERS lists supported custom mesh shading modes.
+pub const MESH_SHADERS: [str; 3] = ["lit_npr", "lit_pbr", "unlit"]
+
+/// DEFAULT_TEXT3D_FONT is the default font preset for 3D text objects.
+pub const DEFAULT_TEXT3D_FONT: str = "Segoe UI"
 
 /// LIGHT_TYPES lists supported light mode names in wire ID order.
 pub const LIGHT_TYPES: [str; 5] = ["omni", "spot", "directional", "ortho", "barn"]
@@ -95,6 +107,12 @@ pub fn is_plume_id(library_id: str) -> bool { library_id == "plume" }
 /// is_fog_volume_id reports whether library_id is a localized fog volume.
 pub fn is_fog_volume_id(library_id: str) -> bool { library_id == "fog_volume" }
 
+/// is_custom_mesh_id reports whether library_id is a custom mesh or 3D text entry.
+pub fn is_custom_mesh_id(library_id: str) -> bool { library_id == CUSTOM_MESH_ID || library_id == TEXT3D_ID }
+
+/// is_text3d_id reports whether library_id is a procedural 3D text entry.
+pub fn is_text3d_id(library_id: str) -> bool { library_id == TEXT3D_ID }
+
 /// library_index returns the wire index for library_id, or none if unknown.
 pub fn library_index(library_id: str) -> Option<u32> {
     for i in 0..OBJECT_IDS.len() {
@@ -113,9 +131,11 @@ pub fn light_type_id(name: str) -> Option<u32> {
 
 /// inferred_kind derives the canonical object kind from library_id.
 pub fn inferred_kind(library_id: str) -> str {
+    // Match special library families before defaulting to prop.
     if is_light_id(library_id) { return "light" }
     if is_plume_id(library_id) { return "plume" }
     if is_fog_volume_id(library_id) { return "fog_volume" }
+    if is_custom_mesh_id(library_id) { return "custom_mesh" }
     "prop"
 }
 
@@ -201,15 +221,81 @@ pub struct PlacedObject {
     pub natural_falloff: bool = false,
     /// fog_height_falloff sets localized fog volume height falloff in [0, 1].
     pub fog_height_falloff: f64 = 0.25,
+    /// mount_mode selects light mount mode (world, camera, mounted, chase, drone, orbit).
+    pub mount_mode: str = "world",
+    /// mount_target_uid targets the object UID for mounted/chase/drone/orbit lights.
+    pub mount_target_uid: u32 = 0,
+    /// mount_anchor names the anchor point on the mount target.
+    pub mount_anchor: str = "chest",
+    /// mount_offset gives local mount offset in Source units.
+    pub mount_offset: [f64; 3] = [0.0, 0.0, 0.0],
+    /// orbit_speed_deg gives orbit angular velocity in degrees per second.
+    pub orbit_speed_deg: f64 = 0.0,
+    /// mount_lag gives follow lag in seconds.
+    pub mount_lag: f64 = 0.0,
+    /// lock_on_mode selects off or target lock-on.
+    pub lock_on_mode: str = "off",
+    /// lock_target_uid names the lock-on target UID.
+    pub lock_target_uid: u32 = 0,
+    /// lock_anchor names the anchor point on the lock-on target.
+    pub lock_anchor: str = "chest",
+    /// isolation_mode selects off, all_heroes, or specific_hero light isolation.
+    pub isolation_mode: str = "off",
+    /// isolation_target_uid targets a specific hero when isolation_mode is specific_hero.
+    pub isolation_target_uid: u32 = 0,
+    /// beam_haze enables per-light spotlight beam haze.
+    pub beam_haze: bool = false,
+    /// beam_haze_intensity sets spotlight beam haze strength.
+    pub beam_haze_intensity: f64 = 0.65,
+    /// beam_haze_g sets Henyey-Greenstein scattering anisotropy.
+    pub beam_haze_g: f64 = 0.55,
+    /// beam_haze_falloff sets spotlight beam haze falloff exponent.
+    pub beam_haze_falloff: f64 = 1.2,
+    /// mesh_path stores the local .glb/.obj path for custom_mesh objects.
+    pub mesh_path: str = "",
+    /// mesh_shader selects lit_npr, lit_pbr, or unlit.
+    pub mesh_shader: str = "lit_npr",
+    /// mesh_unlit forces unlit shading when true.
+    pub mesh_unlit: bool = false,
+    /// mesh_emissive_color sets emissive RGB tint.
+    pub mesh_emissive_color: [f64; 3] = [1.0, 1.0, 1.0],
+    /// mesh_emissive sets emissive intensity in [0.0, 20.0].
+    pub mesh_emissive: f64 = 0.0,
+    /// mesh_roughness sets PBR roughness in [0.0, 1.0].
+    pub mesh_roughness: f64 = 0.55,
+    /// mesh_metallic sets PBR metallic factor in [0.0, 1.0].
+    pub mesh_metallic: f64 = 0.0,
+    /// mesh_outline sets NPR outline width in [0.0, 4.0].
+    pub mesh_outline: f64 = 0.0,
+    /// text3d_content stores the text string for text3d objects.
+    pub text3d_content: str = "",
+    /// text3d_font stores the font preset name for text3d objects.
+    pub text3d_font: str = "Segoe UI",
+    /// text3d_size sets 3D text height in [1.0, 512.0].
+    pub text3d_size: f64 = 24.0,
+    /// text3d_extrude sets 3D text extrusion depth in [0.0, 128.0].
+    pub text3d_extrude: f64 = 4.0,
+    /// text3d_bevel sets 3D text bevel width in [0.0, 16.0].
+    pub text3d_bevel: f64 = 0.5,
 }
 
 /// resolved_kind returns the explicit kind when valid or infers it from library_id.
 pub fn PlacedObject.resolved_kind(obj: PlacedObject) -> str {
-    let valid: [str; 4] = ["prop", "light", "plume", "fog_volume"]
+    let valid: [str; 5] = ["prop", "light", "plume", "fog_volume", "custom_mesh"]
     for k in valid {
         if obj.kind == k { return obj.kind.clone() }
     }
     inferred_kind(obj.library_id)
+}
+
+/// is_custom_mesh reports whether this object is a custom mesh or 3D text object.
+pub fn PlacedObject.is_custom_mesh(obj: PlacedObject) -> bool { obj.resolved_kind() == "custom_mesh" }
+
+/// has_light_mount_ext reports whether this object sets non-default mount, lock-on, isolation, or beam haze state.
+pub fn PlacedObject.has_light_mount_ext(obj: PlacedObject) -> bool {
+    obj.mount_mode != "world" || obj.mount_target_uid != 0 || obj.lock_on_mode != "off"
+        || obj.lock_target_uid != 0 || obj.isolation_mode != "off" || obj.isolation_target_uid != 0
+        || obj.beam_haze || obj.orbit_speed_deg != 0.0 || obj.mount_lag != 0.0
 }
 
 /// is_light reports whether this object is a light emitter.
@@ -226,7 +312,7 @@ pub fn PlacedObject.is_attached(obj: PlacedObject) -> bool { obj.attach_uid != 0
 
 /// is_character reports whether this object represents a posable character model.
 pub fn PlacedObject.is_character(obj: PlacedObject) -> bool {
-    !obj.is_light() && !obj.is_plume() && !obj.is_fog_volume() && is_character_model(obj.model)
+    !obj.is_light() && !obj.is_plume() && !obj.is_fog_volume() && !obj.is_custom_mesh() && is_character_model(obj.model)
 }
 
 /// validate checks object library id, path length, transforms, scale, and kind agreement.

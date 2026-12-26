@@ -1,0 +1,326 @@
+namespace dolly_bridge.wire
+
+/// RENDER_QUEUE_MAGIC identifies the DLYQUE01 render queue wire block.
+pub const RENDER_QUEUE_MAGIC: str = "DLYQUE01"
+
+/// RENDER_QUEUE_ABI is the supported DLYQUE01 ABI version.
+pub const RENDER_QUEUE_ABI: u32 = 1
+
+/// RENDER_QUEUE_OFFSET is the DLYQUE01 byte offset in the editor shared memory mapping.
+pub const RENDER_QUEUE_OFFSET: u64 = 2338816
+
+/// RENDER_QUEUE_PAGE_BYTES is the dedicated page size for DLYQUE01.
+pub const RENDER_QUEUE_PAGE_BYTES: u64 = 4096
+
+/// RENDER_QUEUE_MAX_VISIBLE_ROWS is the maximum row count packed into DLYQUE01.
+pub const RENDER_QUEUE_MAX_VISIBLE_ROWS: u64 = 16
+
+/// RENDER_QUEUE_HEADER_SIZE is the packed byte size of the DLYQUE01 header.
+pub const RENDER_QUEUE_HEADER_SIZE: u64 = 200
+
+/// RENDER_QUEUE_ROW_SIZE is the packed byte size of one DLYQUE01 row.
+pub const RENDER_QUEUE_ROW_SIZE: u64 = 128
+
+/// RENDER_QUEUE_WIRE_SIZE is the total packed byte size of DLYQUE01 (200 + 16 * 128 = 2248).
+pub const RENDER_QUEUE_WIRE_SIZE: u64 = 2248
+
+/// RENDER_QUEUE_FLAG_CAN_START enables the Start action in the in-game drawer.
+pub const RENDER_QUEUE_FLAG_CAN_START: u32 = 1
+
+/// RENDER_QUEUE_FLAG_CAN_PAUSE enables the Pause action.
+pub const RENDER_QUEUE_FLAG_CAN_PAUSE: u32 = 2
+
+/// RENDER_QUEUE_FLAG_CAN_RESUME enables the Resume action.
+pub const RENDER_QUEUE_FLAG_CAN_RESUME: u32 = 4
+
+/// RENDER_QUEUE_FLAG_CAN_SKIP enables the Skip action.
+pub const RENDER_QUEUE_FLAG_CAN_SKIP: u32 = 8
+
+/// RENDER_QUEUE_FLAG_CAN_RETRY enables the Retry action.
+pub const RENDER_QUEUE_FLAG_CAN_RETRY: u32 = 16
+
+/// RENDER_QUEUE_FLAG_CAN_CANCEL enables the Cancel action.
+pub const RENDER_QUEUE_FLAG_CAN_CANCEL: u32 = 32
+
+/// RENDER_QUEUE_FLAG_HAS_WAL_RECOVERY indicates WAL crash recovery data is present.
+pub const RENDER_QUEUE_FLAG_HAS_WAL_RECOVERY: u32 = 64
+
+/// RENDER_QUEUE_FLAG_MASK masks all defined DLYQUE01 header flags.
+pub const RENDER_QUEUE_FLAG_MASK: u32 = 0x7F
+
+/// RENDER_QUEUE_ROW_ACTIVE marks the currently executing row.
+pub const RENDER_QUEUE_ROW_ACTIVE: u16 = 1
+
+/// RENDER_QUEUE_ROW_CAN_RETRY marks a row eligible for retry.
+pub const RENDER_QUEUE_ROW_CAN_RETRY: u16 = 2
+
+/// RENDER_QUEUE_ROW_CAN_SKIP marks a row eligible to skip.
+pub const RENDER_QUEUE_ROW_CAN_SKIP: u16 = 4
+
+/// RENDER_QUEUE_ROW_BLOCKED_DEP marks a row waiting on a dependency.
+pub const RENDER_QUEUE_ROW_BLOCKED_DEP: u16 = 8
+
+/// RENDER_QUEUE_STATES lists queue state identifiers in wire order.
+pub const RENDER_QUEUE_STATES: [str; 7] = [
+    "idle", "running", "pausing", "paused", "paused_after_crash", "fault", "completed",
+]
+
+/// RENDER_QUEUE_ITEM_STATES lists row state identifiers in wire order.
+pub const RENDER_QUEUE_ITEM_STATES: [str; 8] = [
+    "pending", "preparing", "running", "paused_crash", "completed", "failed", "skipped", "cancelled",
+]
+
+/// RENDER_QUEUE_ITEM_KINDS lists row kind identifiers in wire order.
+pub const RENDER_QUEUE_ITEM_KINDS: [str; 4] = ["shot", "film_shot", "film_stitch", "still"]
+
+/// item_hash32 computes the deterministic non-zero FNV-1a 32-bit hash for a queue item ID.
+pub fn item_hash32(item_id: str) -> u32 {
+    let h: u32 = 0x811C_9DC5
+    for b in std.bytes.of_str(item_id) {
+        h = (h ^ b.to_u32()).wrapping_mul(0x0100_0193)
+    }
+    if h == 0 { 1u32 } else { h }
+}
+
+/// code_of_str returns the index of needle in table, or 0 when absent.
+priv fn code_of_str(table: [str], needle: str) -> u32 {
+    for i in 0..table.len() {
+        if table[i] == needle { return i.to_u32() }
+    }
+    0
+}
+
+/// name_of_code returns table[code], or fallback when out of bounds.
+priv fn name_of_code(table: [str], code: u32, fallback: str) -> str {
+    let idx = code.to_u64()
+    if idx < table.len() { table[idx] } else { fallback.clone() }
+}
+
+/// clamp_unit clamps a finite float to [0.0, 1.0], returning 0.0 when non-finite.
+priv fn clamp_unit(value: f64) -> f64 {
+    if !std.f64.is_finite(value) { return 0.0 }
+    if value < 0.0 { 0.0 } else if value > 1.0 { 1.0 } else { value }
+}
+
+/// sanitize_label replaces ASCII control bytes with spaces before fixed-width packing.
+priv fn sanitize_label(text: str) -> str {
+    let out: Vec<u8> = []
+    for b in std.bytes.of_str(text) {
+        if b < 32 || b == 127 { out.push(32u8) } else { out.push(b) }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// QueueRowSnapshot represents one visible row inside DLYQUE01.
+@derive(Eq)
+pub struct QueueRowSnapshot {
+    /// item_id identifies the queue item before hashing.
+    pub item_id: str = "",
+    /// item_hash stores a precomputed hash, or 0 to hash item_id.
+    pub item_hash: u32 = 0,
+    /// state names the item execution state.
+    pub state: str = "pending",
+    /// kind names the item kind (shot, film_shot, film_stitch, still).
+    pub kind: str = "shot",
+    /// mode is "replay" or "stage".
+    pub mode: str = "replay",
+    /// attempt counts execution attempts (0..255).
+    pub attempt: u8 = 0,
+    /// progress ranges from 0.0 to 1.0.
+    pub progress: f64 = 0.0,
+    /// active marks the executing row.
+    pub active: bool = false,
+    /// can_retry allows retrying this row.
+    pub can_retry: bool = false,
+    /// can_skip allows skipping this row.
+    pub can_skip: bool = false,
+    /// blocked_by_dep marks dependency blocking.
+    pub blocked_by_dep: bool = false,
+    /// label holds the display name (up to 63 bytes).
+    pub label: str = "",
+    /// summary holds the short status text (up to 51 bytes).
+    pub summary: str = "",
+}
+
+/// QueueWireSnapshot holds the full DLYQUE01 queue drawer snapshot.
+@derive(Eq)
+pub struct QueueWireSnapshot {
+    /// queue_state names the overall queue state.
+    pub queue_state: str = "idle",
+    /// flags holds RENDER_QUEUE_FLAG_* bits.
+    pub flags: u32 = 0,
+    /// total_count counts all items in the queue.
+    pub total_count: u32 = 0,
+    /// completed_count counts finished items.
+    pub completed_count: u32 = 0,
+    /// failed_count counts failed items.
+    pub failed_count: u32 = 0,
+    /// skipped_count counts skipped items.
+    pub skipped_count: u32 = 0,
+    /// active_index identifies the active row, or 0xFFFFFFFF when none.
+    pub active_index: u32 = 0xFFFF_FFFF,
+    /// window_start is the index of rows[0] inside the full queue.
+    pub window_start: u32 = 0,
+    /// active_progress is the active job progress in [0.0, 1.0].
+    pub active_progress: f64 = 0.0,
+    /// eta_seconds estimates remaining duration, or -1.0 when unknown.
+    pub eta_seconds: f64 = -1.0,
+    /// wal_generation increments on write-ahead-log updates.
+    pub wal_generation: u32 = 0,
+    /// active_label names the currently running item.
+    pub active_label: str = "",
+    /// status_line shows the drawer summary line.
+    pub status_line: str = "",
+    /// rows holds up to 16 visible rows.
+    pub rows: Vec<QueueRowSnapshot> = [],
+}
+
+/// pack_queue_snapshot encodes snapshot into the 2248-byte DLYQUE01 block.
+pub fn pack_queue_snapshot(snapshot: QueueWireSnapshot, sequence: u32) -> Vec<u8> fails { dolly_bridge.publication.wire.WireError } {
+    // Validate positive sequence and clamp header scalars.
+    if sequence == 0 {
+        fail dolly_bridge.publication.wire.wire_error("Render queue wire sequence must be a positive uint32")
+    }
+    let vis_count = std.num.min(snapshot.rows.len(), RENDER_QUEUE_MAX_VISIBLE_ROWS)
+    let qstate = code_of_str(RENDER_QUEUE_STATES, snapshot.queue_state)
+    let flags = snapshot.flags & RENDER_QUEUE_FLAG_MASK
+    let progress = clamp_unit(snapshot.active_progress)
+    let eta = if std.f64.is_finite(snapshot.eta_seconds) { snapshot.eta_seconds } else { -1.0 }
+
+    // Write the 200-byte header.
+    let buf = dolly_bridge.publication.wire.zeros(RENDER_QUEUE_WIRE_SIZE)
+    dolly_bridge.publication.wire.put_magic(mut buf, 0, RENDER_QUEUE_MAGIC)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 8, sequence)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 12, RENDER_QUEUE_ABI)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 16, qstate)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 20, flags)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 24, snapshot.total_count)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 28, snapshot.completed_count)
+
+    // Write remaining counters, window metadata, and label strings.
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 32, snapshot.failed_count)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 36, snapshot.skipped_count)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 40, snapshot.active_index)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 44, snapshot.window_start)
+
+    // Write visible row count, progress, ETA, WAL generation, and labels.
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 48, vis_count.to_u32())
+    dolly_bridge.publication.wire.put_f32_le(mut buf, 52, progress)
+    dolly_bridge.publication.wire.put_f32_le(mut buf, 56, eta)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 60, snapshot.wal_generation)
+    dolly_bridge.publication.wire.put_fixed_str(mut buf, 72, 64, sanitize_label(snapshot.active_label))
+    dolly_bridge.publication.wire.put_fixed_str(mut buf, 136, 64, sanitize_label(snapshot.status_line))
+
+    // Write each visible 128-byte row.
+    let offset = RENDER_QUEUE_HEADER_SIZE
+    for i in 0..vis_count {
+        let row = snapshot.rows[i].clone()
+        let ihash = if row.item_hash != 0 {
+            row.item_hash
+        } else if !row.item_id.is_empty() {
+            item_hash32(row.item_id)
+        } else {
+            0u32
+        }
+        let rstate = code_of_str(RENDER_QUEUE_ITEM_STATES, row.state).to_u8()
+        let rkind = code_of_str(RENDER_QUEUE_ITEM_KINDS, row.kind).to_u8()
+        let rmode: u8 = if row.mode == "stage" { 1 } else { 0 }
+        let pq15 = std.f64.round_ties_even(clamp_unit(row.progress) * 32768.0).to_u16()
+        let rflags: u16 = 0
+        if row.active { rflags |= RENDER_QUEUE_ROW_ACTIVE }
+        if row.can_retry { rflags |= RENDER_QUEUE_ROW_CAN_RETRY }
+        if row.can_skip { rflags |= RENDER_QUEUE_ROW_CAN_SKIP }
+        if row.blocked_by_dep { rflags |= RENDER_QUEUE_ROW_BLOCKED_DEP }
+
+
+        // Serialize row fields and fixed-width UTF-8 labels.
+        let label_text = if !row.label.is_empty() { row.label } else { row.item_id }
+        dolly_bridge.publication.wire.put_u32_le(mut buf, offset, ihash)
+        buf[offset + 4] = rstate
+        buf[offset + 5] = rkind
+        buf[offset + 6] = rmode
+        buf[offset + 7] = row.attempt
+        dolly_bridge.publication.wire.put_u16_le(mut buf, offset + 8, pq15)
+        dolly_bridge.publication.wire.put_u16_le(mut buf, offset + 10, rflags)
+        dolly_bridge.publication.wire.put_fixed_str(mut buf, offset + 12, 64, sanitize_label(label_text))
+        dolly_bridge.publication.wire.put_fixed_str(mut buf, offset + 76, 52, sanitize_label(row.summary))
+        offset += RENDER_QUEUE_ROW_SIZE
+    }
+    buf
+}
+
+/// unpack_queue_snapshot decodes and validates a 2248-byte DLYQUE01 block.
+pub fn unpack_queue_snapshot(data: [u8]) -> Option<QueueWireSnapshot> fails { dolly_bridge.publication.wire.WireError } {
+    // Return none for short or all-zero uninitialized queue pages.
+    if data.len() < RENDER_QUEUE_WIRE_SIZE { return .None }
+    let any_nonzero = false
+    for i in 0..RENDER_QUEUE_WIRE_SIZE {
+        if data[i] != 0 { any_nonzero = true }
+    }
+    if !any_nonzero { return .None }
+
+    // Validate header magic, even sequence, ABI, state, flags, and count.
+    let magic = dolly_bridge.publication.wire.read_magic(data, 0, 8)
+    let seq = dolly_bridge.publication.wire.get_u32_le(data, 8)
+    let abi = dolly_bridge.publication.wire.get_u32_le(data, 12)
+    let qstate = dolly_bridge.publication.wire.get_u32_le(data, 16)
+    let flags = dolly_bridge.publication.wire.get_u32_le(data, 20)
+    let vis_count = dolly_bridge.publication.wire.get_u32_le(data, 48).to_u64()
+
+    // Read progress scalars and validate header invariants.
+    let progress = dolly_bridge.publication.wire.get_f32_le(data, 52)
+    let eta = dolly_bridge.publication.wire.get_f32_le(data, 56)
+    if magic != RENDER_QUEUE_MAGIC || (seq & 1) != 0 || abi != RENDER_QUEUE_ABI
+        || qstate >= RENDER_QUEUE_STATES.len().to_u32() || (flags & (0xFFFF_FFFF ^ RENDER_QUEUE_FLAG_MASK)) != 0
+        || vis_count > RENDER_QUEUE_MAX_VISIBLE_ROWS || !std.f64.is_finite(progress) || !std.f64.is_finite(eta) {
+        fail dolly_bridge.publication.wire.wire_error("Invalid DLYQUE01 render queue wire block")
+    }
+
+    // Decode each visible 128-byte row.
+    let rows: Vec<QueueRowSnapshot> = []
+    let offset = RENDER_QUEUE_HEADER_SIZE
+    for _ in 0..vis_count {
+        let ihash = dolly_bridge.publication.wire.get_u32_le(data, offset)
+        let rstate = data[offset + 4].to_u32()
+        let rkind = data[offset + 5].to_u32()
+        let rmode = data[offset + 6]
+        let rattempt = data[offset + 7]
+        let pq15 = dolly_bridge.publication.wire.get_u16_le(data, offset + 8).to_f64()
+        let rflags = dolly_bridge.publication.wire.get_u16_le(data, offset + 10)
+        let label = dolly_bridge.publication.wire.get_fixed_str(data, offset + 12, 64, "row label")?
+        let summary = dolly_bridge.publication.wire.get_fixed_str(data, offset + 76, 52, "row summary")?
+        let rp = std.num.min(1.0, pq15 / 32768.0)
+        rows.push(QueueRowSnapshot {
+            item_hash: ihash,
+            state: name_of_code(RENDER_QUEUE_ITEM_STATES, rstate, "pending"),
+            kind: name_of_code(RENDER_QUEUE_ITEM_KINDS, rkind, "shot"),
+            mode: if rmode != 0 { "stage" } else { "replay" },
+            attempt: rattempt,
+            progress: rp,
+            active: (rflags & RENDER_QUEUE_ROW_ACTIVE) != 0,
+            can_retry: (rflags & RENDER_QUEUE_ROW_CAN_RETRY) != 0,
+            can_skip: (rflags & RENDER_QUEUE_ROW_CAN_SKIP) != 0,
+            blocked_by_dep: (rflags & RENDER_QUEUE_ROW_BLOCKED_DEP) != 0,
+            label,
+            summary,
+        })
+        offset += RENDER_QUEUE_ROW_SIZE
+    }
+
+    .Some(QueueWireSnapshot {
+        queue_state: name_of_code(RENDER_QUEUE_STATES, qstate, "idle"),
+        flags,
+        total_count: dolly_bridge.publication.wire.get_u32_le(data, 24),
+        completed_count: dolly_bridge.publication.wire.get_u32_le(data, 28),
+        failed_count: dolly_bridge.publication.wire.get_u32_le(data, 32),
+        skipped_count: dolly_bridge.publication.wire.get_u32_le(data, 36),
+        active_index: dolly_bridge.publication.wire.get_u32_le(data, 40),
+        window_start: dolly_bridge.publication.wire.get_u32_le(data, 44),
+        active_progress: progress,
+        eta_seconds: eta,
+        wal_generation: dolly_bridge.publication.wire.get_u32_le(data, 60),
+        active_label: dolly_bridge.publication.wire.get_fixed_str(data, 72, 64, "active label")?,
+        status_line: dolly_bridge.publication.wire.get_fixed_str(data, 136, 64, "status line")?,
+        rows,
+    })
+}

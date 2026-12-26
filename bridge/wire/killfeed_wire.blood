@@ -1,0 +1,289 @@
+namespace dolly_bridge.wire
+
+/// KILLFEED_MAGIC identifies the DLYKFD01 killfeed wire block.
+pub const KILLFEED_MAGIC: str = "DLYKFD01"
+
+/// KILLFEED_ABI is the supported DLYKFD01 ABI version.
+pub const KILLFEED_ABI: u32 = 1
+
+/// KILLFEED_OFFSET is the byte offset of DLYKFD01 inside the editor mapping.
+pub const KILLFEED_OFFSET: u64 = 2327552
+
+/// KILLFEED_SIZE is the packed byte size of DLYKFD01.
+pub const KILLFEED_SIZE: u64 = 128
+
+/// KILLFEED_FLAG_ENABLED enables the clean killfeed overlay.
+pub const KILLFEED_FLAG_ENABLED: u32 = 1
+
+/// KILLFEED_FLAG_SHOW_PORTRAITS shows hero portraits in killfeed rows.
+pub const KILLFEED_FLAG_SHOW_PORTRAITS: u32 = 2
+
+/// KILLFEED_FLAG_TEAM_COLORS tints killfeed rows by team.
+pub const KILLFEED_FLAG_TEAM_COLORS: u32 = 4
+
+/// KILLFEED_FLAG_INCLUDE_OBJECTIVES includes objective kills in the feed.
+pub const KILLFEED_FLAG_INCLUDE_OBJECTIVES: u32 = 8
+
+/// KILLFEED_FLAG_PROJECTILE_FOLLOW enables follow-only projectile tracking.
+pub const KILLFEED_FLAG_PROJECTILE_FOLLOW: u32 = 16
+
+/// KILLFEED_FLAG_PROJECTILE_RETURN_HERO blends back to the hero after detonation.
+pub const KILLFEED_FLAG_PROJECTILE_RETURN_HERO: u32 = 32
+
+/// KILLFEED_FLAG_TRUE_POV_ACTIVE marks replay true-POV perspective active.
+pub const KILLFEED_FLAG_TRUE_POV_ACTIVE: u32 = 64
+
+/// KILLFEED_FLAG_ALLY_ENEMY_MINIMAP toggles ally/enemy minimap coloring.
+pub const KILLFEED_FLAG_ALLY_ENEMY_MINIMAP: u32 = 128
+
+/// KILLFEED_FLAG_MASK masks all defined DLYKFD01 flag bits.
+pub const KILLFEED_FLAG_MASK: u32 = 0xFF
+
+/// KILLFEED_TEAM_ANY matches either team.
+pub const KILLFEED_TEAM_ANY: u8 = 0
+
+/// KILLFEED_TEAM_AMBER matches the Amber team.
+pub const KILLFEED_TEAM_AMBER: u8 = 2
+
+/// KILLFEED_TEAM_SAPPHIRE matches the Sapphire team.
+pub const KILLFEED_TEAM_SAPPHIRE: u8 = 3
+
+/// KILLFEED_FILTER_MODES lists filter mode identifiers in wire order.
+pub const KILLFEED_FILTER_MODES: [str; 6] = [
+    "all", "followed_hero", "followed_team", "specific_player", "kills_only", "deaths_only",
+]
+
+/// KILLFEED_CORNERS lists overlay corner identifiers in wire order.
+pub const KILLFEED_CORNERS: [str; 4] = ["top_right", "top_left", "bottom_right", "bottom_left"]
+
+/// clamp_kf clamps a finite float to [lo, hi], returning default otherwise.
+priv fn clamp_kf(value: f64, lo: f64, hi: f64, fallback: f64) -> f64 {
+    if !std.f64.is_finite(value) { return fallback }
+    if value < lo { lo } else if value > hi { hi } else { value }
+}
+
+/// norm_team maps valid team IDs through and defaults others to KILLFEED_TEAM_ANY.
+priv fn norm_team(team: u8) -> u8 {
+    if team == KILLFEED_TEAM_AMBER || team == KILLFEED_TEAM_SAPPHIRE { team } else { KILLFEED_TEAM_ANY }
+}
+
+/// filter_code returns the wire code for a killfeed filter mode name.
+pub fn filter_code(mode: str) -> u8 {
+    for i in 0..KILLFEED_FILTER_MODES.len() {
+        if KILLFEED_FILTER_MODES[i] == mode { return i.to_u8() }
+    }
+    0
+}
+
+/// filter_name returns the filter mode name for a wire code.
+pub fn filter_name(code: u8) -> str {
+    let idx = code.to_u64()
+    if idx < KILLFEED_FILTER_MODES.len() { KILLFEED_FILTER_MODES[idx] } else { "all" }
+}
+
+/// corner_code returns the wire code for an overlay corner name.
+pub fn corner_code(corner: str) -> u8 {
+    for i in 0..KILLFEED_CORNERS.len() {
+        if KILLFEED_CORNERS[i] == corner { return i.to_u8() }
+    }
+    0
+}
+
+/// corner_name returns the corner name for a wire code.
+pub fn corner_name(code: u8) -> str {
+    let idx = code.to_u64()
+    if idx < KILLFEED_CORNERS.len() { KILLFEED_CORNERS[idx] } else { "top_right" }
+}
+
+/// KillFeedConfig holds clean killfeed overlay and projectile-follow settings.
+@derive(Eq)
+pub struct KillFeedConfig {
+    /// enabled toggles the clean killfeed overlay.
+    pub enabled: bool = false,
+    /// show_portraits draws hero portraits on killfeed entries.
+    pub show_portraits: bool = true,
+    /// team_colors tints killfeed entries using team colors.
+    pub team_colors: bool = true,
+    /// include_objectives includes objective kills.
+    pub include_objectives: bool = false,
+    /// filter_mode names the active entry filter.
+    pub filter_mode: str = "all",
+    /// target_player selects the player userid when filter_mode is specific_player.
+    pub target_player: u32 = 0,
+    /// target_team selects team filtering (0 any, 2 Amber, 3 Sapphire).
+    pub target_team: u8 = 0,
+    /// corner places the overlay in one of the four screen corners.
+    pub corner: str = "top_right",
+    /// max_rows bounds simultaneous entries in [1, 8].
+    pub max_rows: u8 = 5,
+    /// duration_s controls entry lifetime in [1.0, 15.0] seconds.
+    pub duration_s: f64 = 5.5,
+    /// fade_s controls fade-out duration in [0.0, 3.0] seconds.
+    pub fade_s: f64 = 0.5,
+    /// scale scales overlay geometry in [0.65, 1.60].
+    pub scale: f64 = 1.0,
+    /// projectile_follow enables follow-only projectile camera tracking.
+    pub projectile_follow: bool = false,
+    /// projectile_return_hero blends back to the hero after detonation.
+    pub projectile_return_hero: bool = true,
+    /// projectile_target targets a specific entity index, or 0 for automatic.
+    pub projectile_target: u32 = 0,
+    /// projectile_behind sets camera distance behind the projectile.
+    pub projectile_behind: f64 = 120.0,
+    /// projectile_height sets camera vertical offset above the projectile.
+    pub projectile_height: f64 = 32.0,
+    /// projectile_return_s sets blend-back duration in seconds.
+    pub projectile_return_s: f64 = 0.6,
+    /// true_pov_active enables replay true-POV perspective flags.
+    pub true_pov_active: bool = false,
+    /// ally_enemy_minimap toggles ally/enemy minimap coloring.
+    pub ally_enemy_minimap: bool = false,
+}
+
+/// normalized returns a copy of cfg with all fields clamped to valid wire bounds.
+pub fn KillFeedConfig.normalized(cfg: KillFeedConfig) -> KillFeedConfig {
+    let rows = if cfg.max_rows < 1 { 1u8 } else if cfg.max_rows > 8 { 8u8 } else { cfg.max_rows }
+    KillFeedConfig {
+        enabled: cfg.enabled,
+        show_portraits: cfg.show_portraits,
+        team_colors: cfg.team_colors,
+        include_objectives: cfg.include_objectives,
+        filter_mode: filter_name(filter_code(cfg.filter_mode)),
+        target_player: cfg.target_player,
+        target_team: norm_team(cfg.target_team),
+        corner: corner_name(corner_code(cfg.corner)),
+        max_rows: rows,
+        duration_s: clamp_kf(cfg.duration_s, 1.0, 15.0, 5.5),
+        fade_s: clamp_kf(cfg.fade_s, 0.0, 3.0, 0.5),
+        scale: clamp_kf(cfg.scale, 0.65, 1.60, 1.0),
+        projectile_follow: cfg.projectile_follow,
+        projectile_return_hero: cfg.projectile_return_hero,
+        projectile_target: cfg.projectile_target,
+        projectile_behind: clamp_kf(cfg.projectile_behind, 0.0, 2000.0, 120.0),
+        projectile_height: clamp_kf(cfg.projectile_height, -500.0, 500.0, 32.0),
+        projectile_return_s: clamp_kf(cfg.projectile_return_s, 0.0, 10.0, 0.6),
+        true_pov_active: cfg.true_pov_active,
+        ally_enemy_minimap: cfg.ally_enemy_minimap,
+    }
+}
+
+/// KillFeedPacket holds a decoded DLYKFD01 block.
+@derive(Eq)
+pub struct KillFeedPacket {
+    /// sequence is the even seqlock sequence number.
+    pub sequence: u32,
+    /// config holds the normalized killfeed configuration.
+    pub config: KillFeedConfig,
+    /// player_teams holds team IDs for up to 32 replay player slots.
+    pub player_teams: [u8; 32],
+    /// followed_userid is the followed hero replay userid (0 when unknown).
+    pub followed_userid: u32,
+    /// followed_team is the followed hero team ID (0, 2, or 3).
+    pub followed_team: u8,
+}
+
+/// pack_killfeed encodes a 128-byte DLYKFD01 seqlocked wire block.
+pub fn pack_killfeed(
+    cfg: KillFeedConfig,
+    sequence: u32,
+    player_teams: [u8],
+    followed_userid: u32,
+    followed_team: u8,
+) -> Vec<u8> {
+    // Pack normalized boolean options into the DLYKFD01 flag bitmask.
+    let c = cfg.normalized()
+    let flags: u32 = 0
+
+    // Pack overlay display flags.
+    if c.enabled { flags |= KILLFEED_FLAG_ENABLED }
+    if c.show_portraits { flags |= KILLFEED_FLAG_SHOW_PORTRAITS }
+    if c.team_colors { flags |= KILLFEED_FLAG_TEAM_COLORS }
+    if c.include_objectives { flags |= KILLFEED_FLAG_INCLUDE_OBJECTIVES }
+
+    // Pack projectile follow and true-POV flags.
+    if c.projectile_follow { flags |= KILLFEED_FLAG_PROJECTILE_FOLLOW }
+    if c.projectile_return_hero { flags |= KILLFEED_FLAG_PROJECTILE_RETURN_HERO }
+    if c.true_pov_active { flags |= KILLFEED_FLAG_TRUE_POV_ACTIVE }
+    if c.ally_enemy_minimap { flags |= KILLFEED_FLAG_ALLY_ENEMY_MINIMAP }
+
+    // Write header, settings, projectile fields, and player slot teams.
+    let buf = dolly_bridge.publication.wire.zeros(KILLFEED_SIZE)
+
+    // Write fixed header and filter configuration.
+    dolly_bridge.publication.wire.put_magic(mut buf, 0, KILLFEED_MAGIC)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 8, sequence & 0xFFFF_FFFE)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 12, KILLFEED_ABI)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 16, flags)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 20, c.target_player)
+
+    // Write filter, team, corner, and row count bytes.
+    buf[24] = filter_code(c.filter_mode)
+    buf[25] = c.target_team
+    buf[26] = corner_code(c.corner)
+    buf[27] = c.max_rows
+
+    // Write timing, scale, and follow-only projectile camera parameters.
+    dolly_bridge.publication.wire.put_f32_le(mut buf, 28, c.duration_s)
+    dolly_bridge.publication.wire.put_f32_le(mut buf, 32, c.fade_s)
+    dolly_bridge.publication.wire.put_f32_le(mut buf, 36, c.scale)
+    dolly_bridge.publication.wire.put_f32_le(mut buf, 40, c.projectile_behind)
+    dolly_bridge.publication.wire.put_f32_le(mut buf, 44, c.projectile_height)
+    dolly_bridge.publication.wire.put_f32_le(mut buf, 48, c.projectile_return_s)
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 52, c.projectile_target)
+
+    // Copy up to 32 player team IDs and followed hero metadata.
+    let team_limit = std.num.min(player_teams.len(), 32)
+    for i in 0..team_limit { buf[56 + i] = norm_team(player_teams[i]) }
+    dolly_bridge.publication.wire.put_u32_le(mut buf, 88, followed_userid)
+    buf[92] = norm_team(followed_team)
+    buf
+}
+
+/// unpack_killfeed decodes and validates a 128-byte DLYKFD01 block.
+pub fn unpack_killfeed(data: [u8]) -> KillFeedPacket fails { dolly_bridge.publication.wire.WireError } {
+    // Validate buffer size, header magic, ABI, and flag mask.
+    if data.len() < KILLFEED_SIZE {
+        fail dolly_bridge.publication.wire.wire_error("DLYKFD01 buffer too short")
+    }
+    let magic = dolly_bridge.publication.wire.read_magic(data, 0, 8)
+    let seq = dolly_bridge.publication.wire.get_u32_le(data, 8)
+    let abi = dolly_bridge.publication.wire.get_u32_le(data, 12)
+    let flags = dolly_bridge.publication.wire.get_u32_le(data, 16)
+    if magic != KILLFEED_MAGIC || abi != KILLFEED_ABI || (flags & (0xFFFF_FFFF ^ KILLFEED_FLAG_MASK)) != 0 {
+        fail dolly_bridge.publication.wire.wire_error("Invalid DLYKFD01 header")
+    }
+
+    // Copy per-slot team IDs and decode the normalized config.
+    let teams: [u8; 32] = [0u8; 32]
+    for i in 0..32 { teams[i] = data[56 + i] }
+    let cfg = KillFeedConfig {
+        enabled: (flags & KILLFEED_FLAG_ENABLED) != 0,
+        show_portraits: (flags & KILLFEED_FLAG_SHOW_PORTRAITS) != 0,
+        team_colors: (flags & KILLFEED_FLAG_TEAM_COLORS) != 0,
+        include_objectives: (flags & KILLFEED_FLAG_INCLUDE_OBJECTIVES) != 0,
+        filter_mode: filter_name(data[24]),
+        target_player: dolly_bridge.publication.wire.get_u32_le(data, 20),
+        target_team: data[25],
+        corner: corner_name(data[26]),
+        max_rows: data[27],
+        duration_s: dolly_bridge.publication.wire.get_f32_le(data, 28),
+        fade_s: dolly_bridge.publication.wire.get_f32_le(data, 32),
+        scale: dolly_bridge.publication.wire.get_f32_le(data, 36),
+        projectile_follow: (flags & KILLFEED_FLAG_PROJECTILE_FOLLOW) != 0,
+        projectile_return_hero: (flags & KILLFEED_FLAG_PROJECTILE_RETURN_HERO) != 0,
+        projectile_target: dolly_bridge.publication.wire.get_u32_le(data, 52),
+        projectile_behind: dolly_bridge.publication.wire.get_f32_le(data, 40),
+        projectile_height: dolly_bridge.publication.wire.get_f32_le(data, 44),
+        projectile_return_s: dolly_bridge.publication.wire.get_f32_le(data, 48),
+        true_pov_active: (flags & KILLFEED_FLAG_TRUE_POV_ACTIVE) != 0,
+        ally_enemy_minimap: (flags & KILLFEED_FLAG_ALLY_ENEMY_MINIMAP) != 0,
+    }.normalized()
+
+    KillFeedPacket {
+        sequence: seq,
+        config: cfg,
+        player_teams: teams,
+        followed_userid: dolly_bridge.publication.wire.get_u32_le(data, 88),
+        followed_team: norm_team(data[92]),
+    }
+}
