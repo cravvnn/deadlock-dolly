@@ -6,7 +6,7 @@ Package {
         Dep { name: "blood_cli", source: .Git { url: "https://github.com/aperturerobotics/blood-cli.git", rev: "e6e24dceb3fc8a7b06d6e38c93f7c09eba7c55c5" } }
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "dolly_app", caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio] }
-        Dep { name: "dolly_host", caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio] }
+        Dep { name: "dolly_host", caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio], allow_ffi: true }
         Dep { name: "dolly_ui" }
         Dep { name: "dolly_anim" }
         Dep { name: "dolly_bridge" }

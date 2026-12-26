@@ -1,7 +1,7 @@
 namespace dolly
 
 /// main launches the native GPU desktop studio on empty args or "gui [SHOT]", or dispatches CLI subcommands.
-pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
     // Read arguments, environment, and wall timestamp.
     let args = std.os.args()
     let env = std.sys.Env.vars()
@@ -9,7 +9,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
     if parse_gui_invocation(args) is .Some(req) {
         let _ = prepare_gui_startup_state(req)
         let opts = build_gui_options(req, env)
-        return provide { ui.WindowHost } { dolly_app.run_desktop(opts) }
+        return provide { ui.WindowHost } { dolly_app.run_desktop_live(opts) }
     }
 
     // Handle live stdio replay server and render invocations directly.
