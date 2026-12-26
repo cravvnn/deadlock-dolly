@@ -1679,6 +1679,27 @@ void OverlayPanel::draw_kara_transport(const EditorSnapshot& state) {
                 ImGui::SetItemKeyOwner(ImGuiKey_MouseWheelY);
             if (ruler_hovered && track_ready && !timeline_bar_drag_ && !grip_hovered)
                 ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
+            if (ruler_hovered && !track_ready) {
+                if (state.attach_preview) {
+                    char stop_key[32]{}, tip[160]{};
+                    action_key_label(EditorAction::Stop, stop_key, sizeof(stop_key));
+                    if (stop_key[0])
+                        std::snprintf(tip, sizeof(tip),
+                                      "Timeline locked during Bone Attach preview \xC2\xB7 Click "
+                                      "Stop / restore or press %s to scrub",
+                                      stop_key);
+                    else
+                        std::snprintf(tip, sizeof(tip),
+                                      "Timeline locked during Bone Attach preview \xC2\xB7 Click "
+                                      "Stop / restore to scrub");
+                    k::ShowTooltip(tip);
+                } else if (state.playing) {
+                    k::ShowTooltip(
+                        "Timeline locked during playback \xC2\xB7 Click Stop cinematic to scrub");
+                } else if (shot && state.camera_count == 0) {
+                    k::ShowTooltip("Add a camera to scrub Shot time");
+                }
+            }
             if (ruler_hovered && ImGui::IsMouseDoubleClicked(0)) {
                 timeline_ruler_scrubbing_ = false;
                 set_view(range_min, range_max);

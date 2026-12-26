@@ -112,7 +112,7 @@
     },
     {
       "path": "dolly/__init__.py",
-      "sha256": "bd36e1666c05395033f79c44444b03a6482ca71173def52b3c7554f7dfb92896",
+      "sha256": "2e6dc14171ce4ee173f18bb295e0188bf97844133cba4fb3cd91819d0ed3dbed",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "value",
       "disposition": "no independent lifecycle",
@@ -2471,7 +2471,7 @@
     },
     {
       "path": "dolly/editor_dispatch.py",
-      "sha256": "c093f4e4fd2dbaeade0e02cf4651897511f5e0dc48e39038f4bffa39e951220a",
+      "sha256": "a58c1b8d0db3ef4ff803ee24a94d9a9b8615643784f8c56b8ad1fb1f9dcdad3a",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -3565,7 +3565,7 @@
     },
     {
       "path": "dolly/game_ui_handoff.py",
-      "sha256": "12104e36a2a59103218515a3f320457909e6fcc1cd5127dd6ea7ae2680d4475f",
+      "sha256": "6af21f231644b592f612b508d08169861b3158a4976f9aac3d12034acc07119d",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L01",
       "disposition": "stateful partial/open",
@@ -16674,7 +16674,7 @@
     },
     {
       "path": "native/src/dolly_rail_drawers.cpp",
-      "sha256": "825906679c9d01cee3ebe876c1618e7de545774d1a7c6850cadb3682bb0a1435",
+      "sha256": "8ce8dde1e9c80e3765294def5466d9e6e6780acc5e17e59adde4b4636294ec2e",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -17021,7 +17021,7 @@
     },
     {
       "path": "native/src/dolly_rail_transport.cpp",
-      "sha256": "5bf3fb6d10ac6d4777aa5cd0cb47b7685860480cfcd58c8f372f562d243d62a3",
+      "sha256": "cefae5830230fb436cce37fb2070c68c254e495dd27301fc4636a3ebc7092e9b",
       "digest_kind": "utf8-bom-stripped-lf",
       "family": "L04",
       "disposition": "native owner/delegated contract open",
@@ -23004,6 +23004,11 @@
     },
     {
       "path": "docs/RELEASE_NOTES_0.9.24-beta.md",
+      "category": "metadata/configuration/documentation input",
+      "coverage": "explicit source role, not proof or execution coverage"
+    },
+    {
+      "path": "docs/RELEASE_NOTES_0.9.25-beta.md",
       "category": "metadata/configuration/documentation input",
       "coverage": "explicit source role, not proof or execution coverage"
     },

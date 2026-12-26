@@ -273,6 +273,88 @@ class Drop2WireAndModelTests(unittest.TestCase):
         self.assertEqual(kf_kw["followed_team"], 2)
         self.assertEqual(kf_kw["player_teams"], (2, 3))
 
+    def test_true_pov_preserves_followed_hero_and_toggles_cleanly(self):
+        import threading
+        from types import SimpleNamespace
+        from dolly.game_ui_handoff import GameUiHandoffMixin
+
+        class _FakeCtrl(GameUiHandoffMixin):
+            def __init__(self):
+                self._op_lock = threading.RLock()
+                self._stage_map = None
+                self._follow_active = True
+                self._participant_follow = {"handle": 222, "name": "Danny"}
+                self._game_ui_visible = False
+                self._playing = False
+                self._follow_settings = None
+                self.started_with = []
+                self.stopped = 0
+                self.flight = 0
+                self.requests = []
+                self.messages = []
+
+            def _require_demo(self, require_tick=True):
+                return {}
+
+            def _native_bridge(self):
+                return SimpleNamespace(
+                    editor_roster=lambda: {
+                        "players": [
+                            {"handle": 111, "name": "HeroOne"},
+                            {"handle": 222, "name": "Danny"},
+                        ]
+                    }
+                )
+
+            def start_selected_game_follow(self, settings, player, _from_panel=False):
+                self.started_with.append(dict(player))
+                self._follow_active = True
+                self._participant_follow = dict(player)
+
+            def stop_game_follow(self):
+                self.stopped += 1
+                self._follow_active = False
+
+            def _hide_game_ui(self):
+                pass
+
+            def enter_native_flight(self):
+                self.flight += 1
+
+            def _message(self, msg):
+                self.messages.append(msg)
+
+            def status(self):
+                return {"game_follow_active": self._follow_active}
+
+            def _request(self, cmd):
+                self.requests.append(cmd)
+                return ""
+
+        ctrl = _FakeCtrl()
+        # Already following Danny (handle=222): enabling True POV with roster_player=None
+        # must NOT switch away to players[0] (handle=111).
+        ctrl.toggle_true_pov(enabled=True, roster_player=None)
+        self.assertEqual(ctrl.started_with, [])
+        self.assertEqual(ctrl._participant_follow["handle"], 222)
+
+        # Toggling OFF stops Follow and returns to free camera.
+        ctrl.toggle_true_pov(enabled=False)
+        self.assertEqual(ctrl.stopped, 1)
+        self.assertEqual(ctrl.flight, 1)
+
+        # Re-enabling True POV with Danny remembered restores Danny (handle=222), not players[0].
+        ctrl.toggle_true_pov(enabled=True, roster_player={"handle": 222, "name": "Danny"})
+        self.assertEqual(len(ctrl.started_with), 1)
+        self.assertEqual(ctrl.started_with[0]["handle"], 222)
+
+        # Stale handle from a previous replay safely falls back to players[0].
+        ctrl._follow_active = False
+        ctrl.started_with.clear()
+        ctrl.toggle_true_pov(enabled=True, roster_player={"handle": 999, "name": "OldReplayHero"})
+        self.assertEqual(len(ctrl.started_with), 1)
+        self.assertEqual(ctrl.started_with[0]["handle"], 111)
+
 
 if __name__ == "__main__":
     unittest.main()

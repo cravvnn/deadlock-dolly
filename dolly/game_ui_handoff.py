@@ -129,12 +129,28 @@ class GameUiHandoffMixin:
                 return self.status()
             self._require_demo(require_tick=False)
             bridge = self._native_bridge()
-            player = roster_player
-            if player is None and callable(getattr(bridge, "editor_roster", None)):
+            roster_players = []
+            if callable(getattr(bridge, "editor_roster", None)):
                 roster = bridge.editor_roster() or {}
-                players = roster.get("players") or []
-                if players:
-                    player = dict(players[0])
+                roster_players = list(roster.get("players") or [])
+            player = dict(roster_player) if isinstance(roster_player, dict) else None
+            if player is not None and roster_players:
+                want_handle = player.get("handle")
+                matched = next((dict(p) for p in roster_players if p.get("handle") == want_handle), None)
+                player = matched
+            if getattr(self, "_follow_active", False):
+                # Keep the currently followed hero intact unless the caller explicitly
+                # requested a different valid roster hero.
+                pf = getattr(self, "_participant_follow", None)
+                cur_handle = pf.get("handle") if isinstance(pf, dict) else None
+                if player is None or (cur_handle is not None and player.get("handle") == cur_handle):
+                    self._request("citadel_hud_visible 1; citadel_hide_replay_hud 1; "
+                                  "citadel_hud_hide_own_health 0; hud_free_cursor 0")
+                    self._game_ui_visible = False
+                    self._message("True POV active on current followed hero.")
+                    return self.status()
+            if player is None and roster_players:
+                player = dict(roster_players[0])
             from .follow_camera import FollowSettings
             settings = getattr(self, "_follow_settings", None)
             if not isinstance(settings, FollowSettings):

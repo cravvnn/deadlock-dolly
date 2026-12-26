@@ -5249,8 +5249,10 @@ def _dispatch(app, event, bridge, *, publish):
         if op == 12:
             # Replay F9 / True POV toggle (replaces legacy F9 native Deadlock UI handoff).
             want_raw = int(pose[0])
-            want_on = (not cur.true_pov_active) if want_raw == 2 else bool(want_raw)
-            toggle_pov = getattr(getattr(app, "controller", None), "toggle_true_pov", None)
+            ctrl = getattr(app, "controller", None)
+            currently_on = bool(cur.true_pov_active or getattr(ctrl, "_follow_active", False))
+            want_on = (not currently_on) if want_raw == 2 else bool(want_raw)
+            toggle_pov = getattr(ctrl, "toggle_true_pov", None)
             if callable(toggle_pov):
                 selected_hero = getattr(app, "_selected_follow_hero", None)
                 def _applied_pov(_status=None):
@@ -5632,6 +5634,7 @@ def _dispatch(app, event, bridge, *, publish):
                     app.controller._request('demo_pause', timeout=2.0, allow_error=True)
                 app.controller._wait_paused_native_view(bridge, int(status.get('frame_count', 0)))
             res = app.controller.start_selected_game_follow(settings, player, _from_panel=True)
+            app._selected_follow_hero = dict(player)
             hp = getattr(app.project, "hud_presets", None)
             if hp is not None and getattr(hp, "follows_camera_kind", False):
                 sync_fn = getattr(app.controller, "sync_live_hud_preset", None)

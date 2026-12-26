@@ -8642,6 +8642,14 @@ void OverlayPanel::draw_kara_section_card(const EditorSnapshot& s, int section_i
                 k::VGap(18);
                 k::Divider();
                 k::VGap(18);
+                if (!s.stage && s.follow_active && !pov && !recording && !finishing) {
+                    k::Notice("Follow is active, but Source is Camera path. Switch to Player POV "
+                              "to record this hero view.");
+                    k::VGap(8);
+                    if (k::Button("Switch to Player POV##export-switch-pov", 0, k::Btn::Secondary))
+                        d.send(EditorAction::SetVideoSource, 1);
+                    k::VGap(12);
+                }
                 const char* record_label = recording   ? "Finish recording"
                                            : finishing ? "Finalizing video..."
                                            : pov       ? "Record POV"
@@ -9499,13 +9507,16 @@ void OverlayPanel::draw_kara_drawer(const EditorSnapshot& s, unsigned tab, bool 
                 if (any_rig_open)
                     rig_pose_stage_footer(d, d.sandbox, rig_sel, s.stage, s.hero_take_recording);
             }
-            if (tab == 0 && col == vis_cols[0] && (locked || s.busy)) {
+            if (tab == 0 && col == vis_cols[0] &&
+                (locked || s.busy || s.attach_preview || s.playing)) {
                 k::VGap(14);
                 k::Divider();
                 k::VGap(12);
                 k::BeginRow(34, 8);
                 if (k::Button("Stop / restore", k::HUG, k::Btn::Secondary))
                     d.send(EditorAction::Stop);
+                if (s.attach_preview)
+                    k::ItemTooltip("Exit Bone Attach preview and unlock timeline scrubbing.");
                 if (locked) {
                     const bool fin = rec.state == video::State::finalizing;
                     if (k::Button(fin ? "Finalizing video..." : "Finish recording", 0,
