@@ -1,0 +1,17 @@
+Package {
+    name: "dolly_app"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "dolly_anim" }
+        Dep { name: "dolly_bridge" }
+        Dep { name: "dolly_camera" }
+        Dep { name: "dolly_collab" }
+        Dep { name: "dolly_common" }
+        Dep { name: "dolly_core" }
+        Dep { name: "dolly_host", caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio] }
+        Dep { name: "dolly_media", caps: [.Fs] }
+        Dep { name: "dolly_replay" }
+        Dep { name: "dolly_ui" }
+    ]
+}

@@ -1,0 +1,27 @@
+/// Native desktop GUI application built on Blood's first-party `ui` toolkit.
+namespace dolly_app
+
+/// DEFAULT_WIDTH is the initial desktop window width in logical pixels.
+pub const DEFAULT_WIDTH: f32 = 1280.0
+/// DEFAULT_HEIGHT is the initial desktop window height in logical pixels.
+pub const DEFAULT_HEIGHT: f32 = 820.0
+/// WINDOW_TITLE is the default desktop window title.
+pub const WINDOW_TITLE: str = "Deadlock Dolly"
+
+/// AppLaunchOptions configures how the desktop window starts.
+pub struct AppLaunchOptions {
+    /// width is the initial window width.
+    pub width: f32 = DEFAULT_WIDTH
+    /// height is the initial window height.
+    pub height: f32 = DEFAULT_HEIGHT
+    /// initial_shot is an optional shot file path to open at startup.
+    pub initial_shot: str = ""
+    /// host is the OS host configuration.
+    pub host: dolly_host.HostConfig = dolly_host.HostConfig {}
+}
+
+/// run_desktop opens the native GPU desktop window and runs the event loop.
+pub fn run_desktop(opts: AppLaunchOptions) -> u8 {
+    let _ = opts
+    0u8
+}

@@ -1,0 +1,14 @@
+Package {
+    name: "dolly_host"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "dolly_anim" }
+        Dep { name: "dolly_bridge" }
+        Dep { name: "dolly_camera" }
+        Dep { name: "dolly_collab" }
+        Dep { name: "dolly_common" }
+        Dep { name: "dolly_core" }
+        Dep { name: "dolly_media", caps: [.Fs] }
+        Dep { name: "dolly_replay" }
+    ]
+}

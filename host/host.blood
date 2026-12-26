@@ -1,0 +1,24 @@
+/// Real operating system host adapters for Deadlock Dolly.
+namespace dolly_host
+
+/// HostConfig configures paths and runtime options for the OS host layer.
+pub struct HostConfig {
+    /// app_dir is the directory where Dolly stores settings, history, and logs.
+    pub app_dir: str = ""
+    /// game_dir is the Deadlock installation directory when known.
+    pub game_dir: str = ""
+    /// ffmpeg_bin is the ffmpeg executable name or path.
+    pub ffmpeg_bin: str = "ffmpeg"
+    /// ffprobe_bin is the ffprobe executable name or path.
+    pub ffprobe_bin: str = "ffprobe"
+    /// blender_bin is the Blender executable name or path.
+    pub blender_bin: str = "blender"
+    /// s2v_bin is the Source2Viewer CLI executable name or path.
+    pub s2v_bin: str = "Source2Viewer-CLI"
+}
+
+/// default_for builds a HostConfig from the user home directory.
+pub fn HostConfig.default_for(home_dir: str) -> HostConfig {
+    let base = if home_dir.is_empty() { ".dolly" } else { "$home_dir/.dolly" }
+    HostConfig { app_dir: base }
+}
